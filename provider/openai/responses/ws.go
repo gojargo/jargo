@@ -71,32 +71,16 @@ var errConnectionLimit = errors.New("openai responses: connection limit reached"
 //nolint:gochecknoglobals // sentinel error
 var errConnectionClosed = errors.New("openai responses: connection closed")
 
-// wsEvent is one item from the read loop: an event, or the failure that ended
-// the connection.
-type wsEvent struct {
-	ev  event
-	err error
-}
-
-// session is one live connection and the read loop draining it.
+// session is one live connection.
 type session struct {
-	conn   *wsutil.Conn
+	conn *wsutil.Conn
+	// ctx is what the session's writes go out under, and cancel ends it.
 	ctx    context.Context
 	cancel context.CancelFunc
-	events chan wsEvent
-	// ended is closed once the read loop has stopped: the connection is gone.
-	ended chan struct{}
 }
 
-// live reports whether the session's connection is still being read.
-func (sess *session) live() bool {
-	select {
-	case <-sess.ended:
-		return false
-	default:
-		return true
-	}
-}
+// live reports whether the session's connection is still open.
+func (sess *session) live() bool { return !sess.conn.Closed() }
 
 // LLMService is a Responses LLM processor over a persistent WebSocket.
 type LLMService struct {
@@ -126,7 +110,6 @@ type LLMService struct {
 	// draining an abandoned response (see chooseNextLane).
 	currentLane string
 	draining    map[string]bool
-	wg          sync.WaitGroup
 }
 
 // createMessage is the client message that starts a turn: the request's own
@@ -411,9 +394,9 @@ func (s *LLMService) turn(
 	return nil
 }
 
-// readTurn consumes the events of the response on lane until it ends. It
-// watches the turn's context rather than passing it to the socket, so an
-// interruption leaves the connection open for the next turn.
+// readTurn consumes the events of the response on lane until it ends, reading
+// them off the connection under the turn's context: a read given up on leaves
+// the connection open, so an interruption leaves it usable for the next turn.
 //
 // A non-zero outputTimeout bounds the wait for the response to get under way:
 // with nothing past response.created by then it reports errResponseTimeout.
@@ -426,47 +409,50 @@ func (s *LLMService) readTurn(
 ) (*streamState, error) {
 	state := newStreamState(sink, "WebSocket API error")
 	state.push = func(f frames.Frame) error { return s.PushFrame(ctx, f, processor.Downstream) }
-	var deadline <-chan time.Time
+	var deadline time.Time
 	if outputTimeout > 0 {
-		timer := time.NewTimer(outputTimeout)
-		defer timer.Stop()
-		deadline = timer.C
+		deadline = time.Now().Add(outputTimeout)
 	}
-	t := tasks.Current()
 	for {
-		var (
-			m      wsEvent
-			ok     bool
-			waited error
-		)
-		t.Await(func() {
-			select {
-			case <-ctx.Done():
-				waited = ctx.Err()
-			case <-deadline:
-				waited = fmt.Errorf("%w: no output within %s", errResponseTimeout, outputTimeout)
-			case m, ok = <-sess.events:
-			}
-		})
-		if waited != nil {
-			return state, waited
+		ev, err := s.receiveEvent(ctx, sess, deadline)
+		switch {
+		case err == nil:
+		case ctx.Err() != nil:
+			return state, ctx.Err()
+		case errors.Is(err, context.DeadlineExceeded):
+			return state, fmt.Errorf("%w: no output within %s", errResponseTimeout, outputTimeout)
+		case err != nil:
+			return state, fmt.Errorf("%w: %w", errConnectionClosed, err)
 		}
-		if !ok {
-			return state, errConnectionClosed
-		}
-		if m.err != nil {
-			return state, fmt.Errorf("%w: %w", errConnectionClosed, m.err)
-		}
-		if !s.followLane(m.ev, lane) {
+		if !s.followLane(ev, lane) {
 			continue
 		}
-		if m.ev.Type != evtCreated {
+		if ev.Type != evtCreated {
 			// The response is under way, so the window for abandoning and
 			// re-issuing it has closed.
-			deadline = nil
+			deadline = time.Time{}
 		}
-		if done, err := s.turnEvent(ctx, state, m.ev); err != nil || done {
+		if done, err := s.turnEvent(ctx, state, ev); err != nil || done {
 			return state, err
+		}
+	}
+}
+
+// receiveEvent reads the next event off the connection, skipping a malformed
+// one rather than ending the session. A non-zero deadline bounds the wait.
+func (s *LLMService) receiveEvent(ctx context.Context, sess *session, deadline time.Time) (event, error) {
+	if !deadline.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
+	for {
+		_, data, err := sess.conn.Read(ctx)
+		if err != nil {
+			return event{}, err
+		}
+		if ev, ok := decodeEvent(data); ok {
+			return ev, nil
 		}
 	}
 }
@@ -711,8 +697,6 @@ func (s *LLMService) connect(ctx context.Context) (*session, error) {
 		conn:   conn,
 		ctx:    sessCtx,
 		cancel: cancel,
-		events: make(chan wsEvent, 32),
-		ended:  make(chan struct{}),
 	}
 
 	s.mu.Lock()
@@ -720,47 +704,11 @@ func (s *LLMService) connect(ctx context.Context) (*session, error) {
 	// A new connection holds nothing, so the next turn starts from scratch.
 	s.cont = continuation{}
 	s.mu.Unlock()
-
-	s.wg.Add(1)
-	go s.readLoop(sess)
 	return sess, nil
 }
 
-// readLoop drains the socket into the session's event channel until the
-// connection ends or the session is torn down.
-//
-// It is a goroutine of its own rather than a read in the turn, because
-// canceling a read closes the connection: the turn has to be able to give up
-// on its response, when it is interrupted, and leave the socket open for the
-// next one. It touches nothing of the session but the channel, which the turn
-// waits on off the loop.
-func (s *LLMService) readLoop(sess *session) {
-	defer s.wg.Done()
-	defer close(sess.ended)
-	defer close(sess.events)
-	for {
-		_, data, err := sess.conn.Read(sess.ctx)
-		if err != nil {
-			select {
-			case sess.events <- wsEvent{err: err}:
-			case <-sess.ctx.Done():
-			}
-			return
-		}
-		ev, ok := decodeEvent(data)
-		if !ok {
-			continue // skip a malformed event rather than ending the session
-		}
-		select {
-		case sess.events <- wsEvent{ev: ev}:
-		case <-sess.ctx.Done():
-			return
-		}
-	}
-}
-
-// disconnect closes the connection, stops the read loop, and forgets what the
-// server held and which lanes were in use. It is safe to call more than once.
+// disconnect closes the connection and forgets what the server held and which
+// lanes were in use. It is safe to call more than once.
 func (s *LLMService) disconnect() {
 	s.mu.Lock()
 	sess := s.sess
@@ -772,16 +720,8 @@ func (s *LLMService) disconnect() {
 	if sess == nil {
 		return
 	}
-	// The close goes first: the read loop reads under the session's context,
-	// and ending it while a read is in progress drops the connection without
-	// its closing handshake. The read in progress takes in the server's answer
-	// to the close and ends the loop, and ending the context then releases a
-	// loop still waiting to hand an event over.
-	tasks.Await(func() {
-		_ = sess.conn.Close(websocket.StatusNormalClosure, "")
-		sess.cancel()
-		s.wg.Wait()
-	})
+	_ = sess.conn.Close(websocket.StatusNormalClosure, "")
+	sess.cancel()
 }
 
 // reportUsage forwards the turn's token accounting, when usage metrics are on.

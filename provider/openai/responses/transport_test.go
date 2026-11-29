@@ -772,7 +772,7 @@ func TestWSReconnectsAfterTheServerCloses(t *testing.T) {
 		svc.mu.Lock()
 		sess := svc.sess
 		svc.mu.Unlock()
-		if sess == nil || len(sess.events) > 0 {
+		if sess == nil || sess.conn.Closed() {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
