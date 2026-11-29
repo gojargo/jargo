@@ -30,6 +30,7 @@ import (
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/internal/zoomaiutil"
 	"github.com/gojargo/jargo/retry"
+	"github.com/gojargo/jargo/tasks"
 )
 
 const (
@@ -501,12 +502,5 @@ func count(value any) int {
 
 // sleep waits for d, or until ctx is done.
 func sleep(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return tasks.Sleep(ctx, d)
 }

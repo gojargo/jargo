@@ -27,6 +27,7 @@ import (
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/tasks"
 	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
 )
@@ -462,12 +463,7 @@ func (s *synthesizer) PrepareReconnectWebsocket(ctx context.Context) {
 	s.CloseConnectionContexts()
 	s.svc.ReplaceConnection()
 	slog.Debug("heygen tts: waiting before reconnecting, as HeyGen asked", "delay", delay)
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-	case <-timer.C:
-	}
+	_ = tasks.Sleep(ctx, delay)
 }
 
 // CloseConnectionContexts forgets the contexts a replaced or closed connection

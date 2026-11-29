@@ -396,12 +396,7 @@ func (s *synthesizer) PrepareReconnectWebsocket(ctx context.Context) {
 		return
 	}
 	slog.Debug("waiting before reconnecting to assemblyai tts, as the server asked", "delay", delay)
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-	case <-timer.C:
-	}
+	_ = tasks.Sleep(ctx, delay)
 }
 
 // DisconnectWebsocket closes the socket, implementing tts.WebsocketHandler.
