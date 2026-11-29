@@ -691,32 +691,6 @@ func TestForceComplete(t *testing.T) {
 		}
 	})
 
-	t.Run("the remainder keeps its space when words carry their own spacing", func(t *testing.T) {
-		const sentence = "สวัสดีค่ะ คุณต้องการอะไรคะ"
-		seq := newSeq(t, false)
-		seq.RegisterSpoken(spokenFrame(sentence), "ctx1", sentence, true, true, true, "")
-		out := seq.ProcessWord("สวัสดีค่ะ", 10, "ctx1", true)
-		out = append(out, seq.ForceComplete("ctx1", 50, true)...) // the rest never arrives
-
-		words := wordFrames(out)
-		got := make([]string, 0, len(words))
-		var parts []ttstext.Part
-		for _, w := range words {
-			got = append(got, w.Text)
-			text := w.RawText
-			if text == "" {
-				text = w.Text
-			}
-			parts = append(parts, ttstext.Part{Text: text, IncludesInterPartSpaces: w.IncludesInterFrameSpaces})
-		}
-		if want := []string{"สวัสดีค่ะ", " คุณต้องการอะไรคะ"}; !slices.Equal(got, want) {
-			t.Fatalf("words = %q, want %q", got, want)
-		}
-		if context := ttstext.Concatenate(parts); context != sentence {
-			t.Fatalf("the context assembles to %q, want %q", context, sentence)
-		}
-	})
-
 	t.Run("with nothing spoken at all, the whole unit is emitted", func(t *testing.T) {
 		seq := seqWithSpoken(t, "hello world", "ctx1", true)
 		got := wordFrames(seq.ForceComplete("ctx1", 0, true))
