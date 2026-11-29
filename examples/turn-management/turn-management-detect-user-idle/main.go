@@ -36,6 +36,7 @@ import (
 	"github.com/gojargo/jargo/provider/openai/chat"
 	"github.com/gojargo/jargo/runner"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
@@ -89,20 +90,10 @@ func (h *idleHandler) handleIdle(ctx context.Context, aggregator processor.Proce
 	}
 }
 
-// sleep waits for d, or until ctx is done.
-func sleep(ctx context.Context, d time.Duration) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(d):
-		return nil
-	}
-}
-
 // getCurrentWeather gets the current weather.
 func getCurrentWeather(ctx context.Context, params llm.FunctionCallParams) error {
 	// Simulate a slow API call, waiting longer than the user idle timeout.
-	if err := sleep(ctx, 3*time.Second); err != nil {
+	if err := tasks.Sleep(ctx, 3*time.Second); err != nil {
 		return err
 	}
 	return params.Result(ctx, `{"conditions": "nice", "temperature": "75"}`, nil)
@@ -110,7 +101,7 @@ func getCurrentWeather(ctx context.Context, params llm.FunctionCallParams) error
 
 // getRestaurantRecommendation gets a restaurant recommendation.
 func getRestaurantRecommendation(ctx context.Context, params llm.FunctionCallParams) error {
-	if err := sleep(ctx, 6*time.Second); err != nil {
+	if err := tasks.Sleep(ctx, 6*time.Second); err != nil {
 		return err
 	}
 	return params.Result(ctx, `{"name": "The Golden Dragon"}`, nil)
@@ -249,12 +240,12 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 		worker.QueueFrames([]frames.Frame{frames.NewLLMRunFrame()})
 
 		go func() {
-			if sleep(ctx, toggleDelay) != nil {
+			if tasks.Sleep(ctx, toggleDelay) != nil {
 				return
 			}
 			slog.Info("Disabling idle detection")
 			worker.QueueFrames([]frames.Frame{frames.NewUserIdleTimeoutUpdateFrame(0)})
-			if sleep(ctx, toggleDelay) != nil {
+			if tasks.Sleep(ctx, toggleDelay) != nil {
 				return
 			}
 			slog.Info("Enabling idle detection")

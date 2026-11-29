@@ -39,6 +39,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/provider/anthropic"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/workers/llmworker"
 )
 
@@ -222,12 +223,8 @@ func work(ctx context.Context, seconds float64) error {
 		}
 		scale = parsed
 	}
-	select {
-	case <-time.After(time.Duration(seconds * scale * float64(time.Second))):
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	// The tools run on the backend session's loop, so the wait lets go of it.
+	return tasks.Sleep(ctx, time.Duration(seconds*scale*float64(time.Second)))
 }
 
 // result reports v, encoded as JSON, as a tool call's result.

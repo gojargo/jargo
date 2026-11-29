@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/flows"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // This file has two layers, and the split is the point.
@@ -42,10 +43,8 @@ func (s *mockReservationSystem) checkAvailability(
 	ctx context.Context, _ int, requestedTime string,
 ) (bool, []string, error) {
 	// Simulate API call delay
-	select {
-	case <-ctx.Done():
-		return false, nil, ctx.Err()
-	case <-time.After(500 * time.Millisecond):
+	if err := tasks.Sleep(ctx, 500*time.Millisecond); err != nil {
+		return false, nil, err
 	}
 
 	isAvailable := !slices.Contains(s.bookedTimes, requestedTime)

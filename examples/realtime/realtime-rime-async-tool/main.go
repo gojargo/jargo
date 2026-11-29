@@ -29,6 +29,7 @@ import (
 	"github.com/gojargo/jargo/runner"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
@@ -59,10 +60,8 @@ func getCurrentWeather(ctx context.Context, params llm.FunctionCallParams) error
 		return err
 	}
 
-	select {
-	case <-time.After(weatherDelay):
-	case <-ctx.Done():
-		return ctx.Err()
+	if err = tasks.Sleep(ctx, weatherDelay); err != nil {
+		return err
 	}
 	temperature := 24
 	if args.Format == "fahrenheit" {

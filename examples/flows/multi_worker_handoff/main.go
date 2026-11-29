@@ -57,6 +57,7 @@ import (
 	"github.com/gojargo/jargo/provider/deepgram"
 	"github.com/gojargo/jargo/runner"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
@@ -113,10 +114,8 @@ func newMockReservationSystem() *mockReservationSystem {
 // alternatives.
 func (m *mockReservationSystem) checkAvailability(ctx context.Context, _ int, t string) (bool, []string, error) {
 	// Simulate a network call.
-	select {
-	case <-time.After(500 * time.Millisecond):
-	case <-ctx.Done():
-		return false, nil, ctx.Err()
+	if err := tasks.Sleep(ctx, 500*time.Millisecond); err != nil {
+		return false, nil, err
 	}
 	isAvailable := !slices.Contains(m.bookedTimes, t)
 	var alternatives []string

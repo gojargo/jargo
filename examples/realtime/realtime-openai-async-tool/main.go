@@ -28,6 +28,7 @@ import (
 	"github.com/gojargo/jargo/provider/openai/realtime/protocol"
 	"github.com/gojargo/jargo/runner"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
@@ -42,10 +43,8 @@ func getCurrentWeather(ctx context.Context, params llm.FunctionCallParams) error
 		Format   string `json:"format"`
 	}
 	_ = json.Unmarshal(params.Arguments, &args)
-	select {
-	case <-time.After(10 * time.Second):
-	case <-ctx.Done():
-		return ctx.Err()
+	if err := tasks.Sleep(ctx, 10*time.Second); err != nil {
+		return err
 	}
 	temperature := 15 + rand.IntN(16) //nolint:gosec // a made-up temperature
 	if args.Format == "fahrenheit" {

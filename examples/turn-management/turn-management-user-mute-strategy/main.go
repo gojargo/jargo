@@ -31,6 +31,7 @@ import (
 	"github.com/gojargo/jargo/provider/openai/chat"
 	"github.com/gojargo/jargo/runner"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
@@ -41,10 +42,8 @@ import (
 func getCurrentWeather(ctx context.Context, params llm.FunctionCallParams) error {
 	// A delay, to test interruption during function calls.
 	slog.Info("Weather API call starting...")
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(5 * time.Second): // 5-second delay
+	if err := tasks.Sleep(ctx, 5*time.Second); err != nil {
+		return err
 	}
 	slog.Info("Weather API call completed")
 	return params.Result(ctx, `{"conditions": "nice", "temperature": "75"}`, nil)

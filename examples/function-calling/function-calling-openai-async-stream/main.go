@@ -34,21 +34,12 @@ import (
 	"github.com/gojargo/jargo/provider/openai/chat"
 	"github.com/gojargo/jargo/runner"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
 	"github.com/gojargo/jargo/workers"
 )
-
-// sleep waits for d, or until the call is canceled.
-func sleep(ctx context.Context, d time.Duration) error {
-	select {
-	case <-time.After(d):
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
 
 // update marks a result as an intermediate update rather than the final one.
 func update() *frames.FunctionCallResultProperties {
@@ -69,7 +60,7 @@ func trackCurrentLocation(ctx context.Context, params llm.FunctionCallParams) er
 	}
 
 	// Second update: revised city estimate.
-	if err := sleep(ctx, 10*time.Second); err != nil {
+	if err := tasks.Sleep(ctx, 10*time.Second); err != nil {
 		return err
 	}
 	if err := params.Result(ctx,
@@ -78,7 +69,7 @@ func trackCurrentLocation(ctx context.Context, params llm.FunctionCallParams) er
 	}
 
 	// Final result: confirmed city.
-	if err := sleep(ctx, 10*time.Second); err != nil {
+	if err := tasks.Sleep(ctx, 10*time.Second); err != nil {
 		return err
 	}
 	return params.Result(ctx, `{"gps": {"lat": 32.743569, "lng": -117.20466}, "city": "San Diego"}`, nil)

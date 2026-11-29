@@ -28,26 +28,17 @@ import (
 	"github.com/gojargo/jargo/provider/deepgram"
 	"github.com/gojargo/jargo/runner"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
 	"github.com/gojargo/jargo/workers"
 )
 
-// sleep waits for d, or until the call is canceled.
-func sleep(ctx context.Context, d time.Duration) error {
-	select {
-	case <-time.After(d):
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
 // getCurrentWeather gets the current weather. It simulates a long-running API
 // call, to show an asynchronous call that an interruption does not cancel.
 func getCurrentWeather(ctx context.Context, params llm.FunctionCallParams) error {
-	if err := sleep(ctx, 15*time.Second); err != nil {
+	if err := tasks.Sleep(ctx, 15*time.Second); err != nil {
 		return err
 	}
 	slog.Debug("Returning get_current_weather result.")
@@ -60,7 +51,7 @@ func getCurrentWeather(ctx context.Context, params llm.FunctionCallParams) error
 // is distinctive on purpose: if the bot ever quotes a share price, a canceled
 // handler's result reached the conversation.
 func getStockPrice(ctx context.Context, params llm.FunctionCallParams) error {
-	if err := sleep(ctx, 20*time.Second); err != nil {
+	if err := tasks.Sleep(ctx, 20*time.Second); err != nil {
 		return err
 	}
 	slog.Debug("Returning get_stock_price result.")
@@ -76,7 +67,7 @@ func writeReport(ctx context.Context, params llm.FunctionCallParams) error {
 		Topic string `json:"topic"`
 	}
 	_ = json.Unmarshal(params.Arguments, &args)
-	if err := sleep(ctx, 25*time.Second); err != nil {
+	if err := tasks.Sleep(ctx, 25*time.Second); err != nil {
 		return err
 	}
 	slog.Debug("Returning write_report result.")

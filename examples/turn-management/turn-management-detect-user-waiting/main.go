@@ -32,6 +32,7 @@ import (
 	"github.com/gojargo/jargo/provider/openai/chat"
 	"github.com/gojargo/jargo/runner"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
@@ -54,21 +55,11 @@ func handleWait(ctx context.Context, aggregator processor.Processor) {
 	_ = aggregator.PushFrame(ctx, appendFrame, processor.Downstream)
 }
 
-// sleep waits for d, or until ctx is done.
-func sleep(ctx context.Context, d time.Duration) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(d):
-		return nil
-	}
-}
-
 // getRestaurantRecommendation gets a restaurant recommendation.
 func getRestaurantRecommendation(ctx context.Context, params llm.FunctionCallParams) error {
 	// Simulate a slow lookup, several times longer than the user waiting
 	// timeout.
-	if err := sleep(ctx, 40*time.Second); err != nil {
+	if err := tasks.Sleep(ctx, 40*time.Second); err != nil {
 		return err
 	}
 	return params.Result(ctx, `{"name": "The Golden Dragon"}`, nil)
