@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/bus"
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/pipeline/jobcontext"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/llm"
@@ -1070,6 +1071,23 @@ func TestTheLLMRunsAtItsProvidersDefaultThinking(t *testing.T) {
 	}
 	if !model.UseProviderThinkingDefault() {
 		t.Error("the backend left the model at the lowest thinking setting")
+	}
+}
+
+// The pipeline worker's own settings reach the worker a backend runs.
+func TestThePipelineWorkerSettingsReachTheBackend(t *testing.T) {
+	backend, err := llmworker.NewBackend(llmworker.BackendConfig{
+		LLM:          newScriptedLLM(0),
+		WorkerConfig: pipeline.WorkerConfig{ConversationID: "conversation-1", IdleTimeout: 30 * time.Second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := configOf(backend.Worker).FieldByName("ConversationID").String(); got != "conversation-1" {
+		t.Errorf("conversation id = %q, want conversation-1", got)
+	}
+	if d := idleTimeoutOf(backend.Worker); d != 30*time.Second {
+		t.Errorf("idle timeout = %s, want the 30s asked for", d)
 	}
 }
 

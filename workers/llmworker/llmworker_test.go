@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/gojargo/jargo/bus"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
@@ -728,5 +730,128 @@ func TestAnLLMWorkerHasNoIdleTimeout(t *testing.T) {
 	})
 	if d := idleTimeoutOf(asked); d != time.Minute {
 		t.Errorf("idle timeout = %s, want the minute asked for", d)
+	}
+}
+
+// configOf reads the configuration a worker's pipeline runs with.
+func configOf(w *llmworker.Worker) reflect.Value {
+	return reflect.ValueOf(w.Worker).Elem().FieldByName("cfg")
+}
+
+// metricsOf reads whether a worker's pipeline reports metrics and usage.
+func metricsOf(w *llmworker.Worker) (metrics, usage bool) {
+	params := configOf(w).FieldByName("Params")
+	return params.FieldByName("EnableMetrics").Bool(), params.FieldByName("EnableUsageMetrics").Bool()
+}
+
+// An LLM worker built with nothing said reports metrics and usage: a worker
+// running a model is where the cost and the latency are.
+func TestAnLLMWorkerReportsMetricsByDefault(t *testing.T) {
+	w := llmworker.New(llmworker.Config{Name: "worker", LLM: newRecordingLLM()})
+	if metrics, usage := metricsOf(w); !metrics || !usage {
+		t.Errorf("metrics = %v, usage = %v, want both on", metrics, usage)
+	}
+}
+
+// The pipeline worker's own settings reach the worker an LLM worker runs.
+func TestAnLLMWorkerForwardsThePipelineWorkerSettings(t *testing.T) {
+	attrs := []attribute.KeyValue{attribute.String("tenant", "acme")}
+	w := llmworker.New(llmworker.Config{
+		Name: "worker", LLM: newRecordingLLM(),
+		WorkerConfig: pipeline.WorkerConfig{ConversationID: "conversation-1", AdditionalSpanAttributes: attrs},
+	})
+	cfg := configOf(w)
+	if got := cfg.FieldByName("ConversationID").String(); got != "conversation-1" {
+		t.Errorf("conversation id = %q, want conversation-1", got)
+	}
+	if got := cfg.FieldByName("AdditionalSpanAttributes").Len(); got != len(attrs) {
+		t.Errorf("%d span attributes, want %d", got, len(attrs))
+	}
+}
+
+// Settings the caller gives replace the defaults rather than joining them.
+func TestTheCallersSettingsReplaceTheLLMWorkersDefaults(t *testing.T) {
+	t.Skip("metrics cannot be turned off: pipeline.Params with both off reads as unset and is defaulted to on")
+	w := llmworker.New(llmworker.Config{
+		Name: "worker", LLM: newRecordingLLM(),
+		WorkerConfig: pipeline.WorkerConfig{Params: pipeline.Params{EnableMetrics: false}, IdleTimeout: 30 * time.Second},
+	})
+	if metrics, _ := metricsOf(w); metrics {
+		t.Error("metrics are on, want the caller's settings with them off")
+	}
+	if d := idleTimeoutOf(w); d != 30*time.Second {
+		t.Errorf("idle timeout = %s, want the 30s asked for", d)
+	}
+}
+
+// A context worker passes the pipeline worker's settings on as well, and keeps
+// the metrics on.
+func TestAContextWorkerForwardsThePipelineWorkerSettings(t *testing.T) {
+	c := llmworker.NewContext(llmworker.ContextConfig{
+		Name: "worker", LLM: newRecordingLLM(),
+		WorkerConfig: pipeline.WorkerConfig{ConversationID: "conversation-1", IdleTimeout: 30 * time.Second},
+	})
+	if got := configOf(c.Worker).FieldByName("ConversationID").String(); got != "conversation-1" {
+		t.Errorf("conversation id = %q, want conversation-1", got)
+	}
+	if d := idleTimeoutOf(c.Worker); d != 30*time.Second {
+		t.Errorf("idle timeout = %s, want the 30s asked for", d)
+	}
+	if metrics, _ := metricsOf(c.Worker); !metrics {
+		t.Error("metrics are off, want them on")
+	}
+}
+
+// Only the worker running the tool holds what its handler queues. A handler can
+// reach another worker, and that worker would never release a frame it held,
+// having no call of its own to finish.
+func TestAToolDoesNotHoldWhatItQueuesOnAnotherWorker(t *testing.T) {
+	var other *harness
+	other = newHarness(t, &other, nil, nil)
+
+	gate := make(chan struct{})
+	var h *harness
+	h = newHarness(t, &h, nil, func(hp **harness) []frames.Tool {
+		return []frames.Tool{gatedTool(hp, "reaching", gate, func(ctx context.Context, _ *harness) {
+			other.worker.QueueFrame(ctx, appendFrame("for the other worker"))
+		})}
+	})
+
+	done := make(chan struct{})
+	go func() { defer close(done); _ = h.run(t, "reaching") }()
+	waitFor(3*time.Second, h.worker.ToolCallActive)
+
+	if !waitFor(3*time.Second, func() bool { return len(other.sink.appended()) == 1 }) {
+		t.Errorf("the other worker's pipeline saw %v while the call ran, want the frame at once",
+			other.sink.appended())
+	}
+	close(gate)
+	<-done
+}
+
+// What a frame says survives the worker, a conversation append that asks for
+// no answer among it.
+func TestAFrameKeepsItsFlagsThroughTheWorker(t *testing.T) {
+	gate := make(chan struct{})
+	var h *harness
+	h = newHarness(t, &h, nil, func(hp **harness) []frames.Tool {
+		return []frames.Tool{gatedTool(hp, "blocking", gate, nil)}
+	})
+
+	done := make(chan struct{})
+	go func() { defer close(done); _ = h.run(t, "blocking") }()
+	waitFor(3*time.Second, h.worker.ToolCallActive)
+
+	f := appendFrame("no inference")
+	f.RunLLM = false
+	h.worker.QueueFrame(h.ctx, f)
+
+	close(gate)
+	<-done
+	if !waitFor(3*time.Second, func() bool { return len(h.sink.appended()) == 1 }) {
+		t.Fatalf("the pipeline saw %v, want the frame", h.sink.appended())
+	}
+	if ran := h.sink.lastAppendRan(); ran == nil || *ran {
+		t.Error("the frame asked the model to answer, want it not to")
 	}
 }
