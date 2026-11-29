@@ -2,6 +2,12 @@
 // The streaming STT and TTS providers each dial a vendor WebSocket the same way;
 // this package factors out that dial boilerplate so a provider only writes the
 // request and reads the vendor's message frames.
+//
+// Every call that waits on the network (dialing, reading, writing, pinging,
+// closing) lets go of the session's loop while it waits (see package tasks),
+// so a provider calling it from a task of its session holds no other part of
+// the session up. Called from a goroutine that is not a task, or from inside
+// tasks.Await, it simply blocks.
 package wsutil
 
 import (
@@ -16,6 +22,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // DefaultReadLimit bounds a single inbound WebSocket message. It guards against
@@ -73,11 +80,20 @@ type Conn struct {
 }
 
 // Read reads the next message. It is the underlying connection's, marked as a
-// read in progress for the keepalive.
-func (c *Conn) Read(ctx context.Context) (websocket.MessageType, []byte, error) {
+// read in progress for the keepalive, and lets go of the session's loop while
+// it waits.
+func (c *Conn) Read(ctx context.Context) (typ websocket.MessageType, p []byte, err error) {
 	c.reading.Add(1)
 	defer c.reading.Add(-1)
-	return c.Conn.Read(ctx)
+	tasks.Await(func() { typ, p, err = c.Conn.Read(ctx) })
+	return typ, p, err
+}
+
+// Ping sends a ping and waits for the pong, letting go of the session's loop
+// while it waits. A pong is only taken in while a read is in progress.
+func (c *Conn) Ping(ctx context.Context) (err error) {
+	tasks.Await(func() { err = c.Conn.Ping(ctx) })
+	return err
 }
 
 // startKeepalive pings the peer every interval and drops the connection when a
@@ -154,13 +170,16 @@ func (c *Conn) endKeepalive() {
 // that outlasts it closes the connection, as the library does whenever a
 // write's context ends, so the send fails the way any dropped connection does
 // and the service's reconnect handling takes over.
-func (c *Conn) Write(ctx context.Context, typ websocket.MessageType, p []byte) error {
+//
+// It lets go of the session's loop while it sends.
+func (c *Conn) Write(ctx context.Context, typ websocket.MessageType, p []byte) (err error) {
 	if c.sendTimeout <= 0 {
-		return c.Conn.Write(ctx, typ, p)
+		tasks.Await(func() { err = c.Conn.Write(ctx, typ, p) })
+		return err
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, c.sendTimeout)
 	defer cancel()
-	err := c.Conn.Write(sendCtx, typ, p)
+	tasks.Await(func() { err = c.Conn.Write(sendCtx, typ, p) })
 	if err != nil && ctx.Err() == nil && errors.Is(sendCtx.Err(), context.DeadlineExceeded) {
 		slog.Warn("websocket send did not complete in time; the peer has stopped reading, "+
 			"dropping the connection", "timeout", c.sendTimeout)
@@ -185,18 +204,21 @@ func (c *Conn) SetSendTimeout(d time.Duration) {
 // timeout passes rather than waiting the library's own deadline out. The peer
 // not answering is logged, since a teardown that quietly cost the full timeout
 // would otherwise go unnoticed; the library drops the connection behind us.
-func (c *Conn) Close(code websocket.StatusCode, reason string) error {
+//
+// It lets go of the session's loop while it waits for the peer.
+func (c *Conn) Close(code websocket.StatusCode, reason string) (err error) {
 	c.endKeepalive()
 	done := make(chan error, 1)
 	go func() { done <- c.Conn.Close(code, reason) }()
-	select {
-	case err := <-done:
-		return err
-	case <-time.After(c.closeTimeout):
-		slog.Debug("peer did not acknowledge the websocket close, dropping the connection",
-			"timeout", c.closeTimeout)
-		return nil
-	}
+	tasks.Await(func() {
+		select {
+		case err = <-done:
+		case <-time.After(c.closeTimeout):
+			slog.Debug("peer did not acknowledge the websocket close, dropping the connection",
+				"timeout", c.closeTimeout)
+		}
+	})
+	return err
 }
 
 // SetCloseTimeout sets how long Close waits for the peer to answer. Raise it for
@@ -304,7 +326,15 @@ func dialWith(
 	ctx context.Context, url string, header http.Header, readLimit int64, subprotocols []string,
 	pingInterval, pingTimeout time.Duration,
 ) (*Conn, error) {
-	conn, resp, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: header, Subprotocols: subprotocols})
+	var (
+		conn *websocket.Conn
+		resp *http.Response
+		err  error
+	)
+	tasks.Await(func() {
+		//nolint:bodyclose // closed below, once the dial is back on the loop
+		conn, resp, err = websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: header, Subprotocols: subprotocols})
+	})
 	status := 0
 	var respHeader http.Header
 	var respBody []byte

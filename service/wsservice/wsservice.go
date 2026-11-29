@@ -26,6 +26,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/retry"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // DefaultMaxRetries is how many times the base redials before it reports the
@@ -175,8 +176,10 @@ func (b *Base) Disconnecting() bool {
 
 // ReceiveTaskHandler reads from the connection until there is nothing left to
 // recover, reconnecting in between. It returns when the service is
-// disconnecting, or when reconnecting has stopped being worth trying. Run it in a goroutine of its own for as long
-// as the service is connected.
+// disconnecting, or when reconnecting has stopped being worth trying. Run it as
+// a task of the session for as long as the service is connected: it runs on the
+// session's loop, and the handler's I/O is what lets go of it (a wsutil
+// connection does so on its own), as does the backoff between two attempts.
 func (b *Base) ReceiveTaskHandler(ctx context.Context, report ReportError) {
 	for {
 		b.setLastConnect(b.now())
@@ -413,12 +416,8 @@ func isNormalClosure(err error) bool {
 	}
 }
 
-// sleepContext waits for d, or until ctx ends.
+// sleepContext waits for d, or until ctx ends, letting the other tasks of the
+// session run meanwhile.
 func sleepContext(ctx context.Context, d time.Duration) {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-	case <-timer.C:
-	}
+	_ = tasks.Sleep(ctx, d)
 }
