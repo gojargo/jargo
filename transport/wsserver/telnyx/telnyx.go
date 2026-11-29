@@ -19,6 +19,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport/wsserver"
 )
 
@@ -262,7 +263,10 @@ func (s *Serializer) hangUpCall(callCtrl string) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+s.cfg.APIKey)
-	resp, err := s.http.Do(req)
+	// The request waits off the loop, so the rest of the session runs while the
+	// provider answers.
+	var resp *http.Response
+	tasks.Await(func() { resp, err = s.http.Do(req) }) //nolint:bodyclose // closed below, outside the closure
 	if err != nil {
 		slog.Error("telnyx: failed to hang up call", "err", err)
 		return
@@ -273,7 +277,8 @@ func (s *Serializer) hangUpCall(callCtrl string) {
 		slog.Info("telnyx: terminated call", "call_control_id", callCtrl)
 		return
 	}
-	text, _ := io.ReadAll(io.LimitReader(resp.Body, wsserver.HangUpErrorBodyLimit))
+	var text []byte
+	tasks.Await(func() { text, _ = io.ReadAll(io.LimitReader(resp.Body, wsserver.HangUpErrorBodyLimit)) })
 	if resp.StatusCode == http.StatusUnprocessableEntity && alreadyEnded(text) {
 		slog.Debug("telnyx: call was already terminated", "call_control_id", callCtrl)
 		return

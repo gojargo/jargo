@@ -31,6 +31,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/security"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 )
 
@@ -300,7 +301,7 @@ type Session struct {
 	pending [][]byte
 	// holds counts the sides of the transport still using the connection.
 	holds int
-	// stopRead ends the read loop, registered by the input once it starts
+	// stopRead ends the receive task, registered by the input once it starts
 	// reading. The read is ended here, as the connection closes, rather than
 	// when the input stops: canceling a read closes the connection underneath,
 	// and the output may still have audio to send.
@@ -310,6 +311,7 @@ type Session struct {
 	closeTimeout time.Duration
 }
 
+// read returns the next message, waiting for it off the loop.
 func (s *Session) read(ctx context.Context) ([]byte, error) {
 	s.mu.Lock()
 	if len(s.pending) > 0 {
@@ -319,7 +321,11 @@ func (s *Session) read(ctx context.Context) ([]byte, error) {
 		return data, nil
 	}
 	s.mu.Unlock()
-	_, data, err := s.conn.Read(ctx)
+	var (
+		data []byte
+		err  error
+	)
+	tasks.Await(func() { _, data, err = s.conn.Read(ctx) })
 	return data, err
 }
 
@@ -327,16 +333,23 @@ func (s *Session) read(ctx context.Context) ([]byte, error) {
 // when ctx ends while a write is under way, since the peer would otherwise be
 // left with half a frame, so ctx has to be one whose end means the call is over:
 // the output's lifetime, bounded by its write timeout. A barge-in must never
-// cancel it. The base output keeps its audio loop running through one for that
+// cancel it. The base output keeps its audio task running through one for that
 // reason, so a write it lands on is left to finish.
+//
+// The write waits off the loop, and so does the lock that keeps two writes
+// from going out at once: it is never held by a task that holds the loop.
 func (s *Session) write(ctx context.Context, m Message) error {
 	typ := websocket.MessageText
 	if m.Binary {
 		typ = websocket.MessageBinary
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	return s.conn.Write(ctx, typ, m.Data)
+	var err error
+	tasks.Await(func() {
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
+		err = s.conn.Write(ctx, typ, m.Data)
+	})
+	return err
 }
 
 // hold registers one side of the transport as a user of the connection. Both
@@ -363,16 +376,17 @@ func (s *Session) release() {
 	}
 }
 
-// setStopRead registers how the read loop is ended, which only the input knows.
+// setStopRead registers how the receive task is ended, which only the input
+// knows.
 func (s *Session) setStopRead(stop func()) {
 	s.mu.Lock()
 	s.stopRead = stop
 	s.mu.Unlock()
 }
 
-// endRead ends the read loop and waits for it, so nothing is still reading the
-// connection by the time it is closed. It does nothing for a session that never
-// started reading.
+// endRead ends the receive task and waits for it, so nothing is still reading
+// the connection by the time it is closed. It does nothing for a session that
+// never started reading.
 func (s *Session) endRead() {
 	s.mu.Lock()
 	stop := s.stopRead
@@ -419,16 +433,20 @@ func (s *Session) signalDone() {
 	s.doneOnce.Do(func() { close(s.done) })
 }
 
-// Close sends the client a normal close, ends the read loop, takes the socket
-// down and signals Done. It is idempotent.
+// Close sends the client a normal close, ends the receive task, takes the
+// socket down and signals Done. It is idempotent.
 //
 // The close frame goes out first, so the client sees the session end normally
 // (1000) rather than the connection drop. The wait for the client's answer is
-// bounded by the close timeout: a peer that has gone holds a frame-processing
-// goroutine up for no longer than that, rather than for the library's own five
-// seconds. The close itself goes on past the timeout, and the read loop and the
+// bounded by the close timeout: a peer that has gone holds the frame handling
+// up for no longer than that, rather than for the library's own five seconds.
+// The close itself goes on past the timeout, and the receive task and the
 // socket are taken down once it is over: cutting the socket when the timeout
 // expires could cut the close frame before it has gone out.
+//
+// The close runs on a goroutine of its own and is waited for off the loop, so
+// the rest of the session runs meanwhile, the receive task reading the
+// client's answer included.
 func (s *Session) Close() {
 	s.closeOnce.Do(func() {
 		s.signalDone()
@@ -439,20 +457,21 @@ func (s *Session) Close() {
 			s.endRead()
 			_ = s.conn.CloseNow()
 		}()
-		timer := time.NewTimer(s.closeTimeout)
-		defer timer.Stop()
-		select {
-		case <-closed:
-		case <-timer.C:
-			slog.Debug("wsserver: the client did not answer the close in time; proceeding with shutdown",
-				"timeout", s.closeTimeout)
-		}
+		tasks.Await(func() {
+			timer := time.NewTimer(s.closeTimeout)
+			defer timer.Stop()
+			select {
+			case <-closed:
+			case <-timer.C:
+				slog.Debug("wsserver: the client did not answer the close in time; proceeding with shutdown",
+					"timeout", s.closeTimeout)
+			}
+		})
 	})
 }
 
 // abort tears the socket down without the close handshake and signals Done. It
-// is for a session that never started: there is no conversation to end politely,
-// and the caller is a frame-processing goroutine that must not block.
+// is for a session that never started: there is no conversation to end politely.
 func (s *Session) abort() {
 	s.closeOnce.Do(func() {
 		s.endRead()
@@ -477,11 +496,10 @@ type InputTransport struct {
 	// sessionTimeout bounds how long the session may run before the event fires.
 	sessionTimeout time.Duration
 
-	readWG sync.WaitGroup
-	mu     sync.Mutex
-	setup  processor.Setup
+	mu    sync.Mutex
+	setup processor.Setup
 	// stopping records that the pipeline has stopped, so a message that arrives
-	// after it is not delivered and the read loop ending is not mistaken for the
+	// after it is not delivered and the read ending is not mistaken for the
 	// peer hanging up.
 	stopping bool
 
@@ -505,25 +523,19 @@ func NewInputTransport(t *Transport, self transport.InputDriver) *InputTransport
 	return in
 }
 
-// watchSessionLength raises EventSessionTimeout once the session has run for as
+// monitorWebsocket raises EventSessionTimeout once the session has run for as
 // long as it is allowed to, and does nothing for one that ends first. It is
-// started with the read loop, so the clock runs from the point the session
+// started with the receive task, so the clock runs from the point the session
 // begins carrying conversation rather than from the socket being accepted.
-func (in *InputTransport) watchSessionLength(ctx context.Context) {
-	defer in.readWG.Done()
-	timer := time.NewTimer(in.sessionTimeout)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		select {
-		case <-in.sess.done:
-			// The session ended as the timer fired; there is nothing to report.
-		default:
-			in.Events().Call(ctx, EventSessionTimeout, in, struct{}{})
-		}
-	case <-in.sess.done:
-	case <-ctx.Done():
+func (in *InputTransport) monitorWebsocket(ctx context.Context) {
+	if tasks.Sleep(ctx, in.sessionTimeout) != nil {
+		return
 	}
+	if in.sess.closed() {
+		// The session ended as the timeout passed; there is nothing to report.
+		return
+	}
+	in.Events().Call(ctx, EventSessionTimeout, in, struct{}{})
 }
 
 // Setup records the pipeline's configuration for the serializer and defers to
@@ -534,7 +546,7 @@ func (in *InputTransport) watchSessionLength(ctx context.Context) {
 // serializer first would mean a failure swallowed the StartFrame, leaving every
 // processor downstream uninitialized and the pipeline unable to finish.
 func (in *InputTransport) Setup(ctx context.Context, s processor.Setup) error {
-	// Taken here rather than when the read loop starts, so the output cannot
+	// Taken here rather than when the reading starts, so the output cannot
 	// find the connection closed before its own StartFrame has reached it.
 	in.holdOnce.Do(in.sess.hold)
 
@@ -544,7 +556,7 @@ func (in *InputTransport) Setup(ctx context.Context, s processor.Setup) error {
 	return in.BaseInput.Setup(ctx, s)
 }
 
-// StartReading configures the serializer and launches the socket read loop. It
+// StartReading configures the serializer and starts the receive task. It
 // runs after the StartFrame has reached the rest of the pipeline and before any
 // inbound message is deserialized, so the serializer always sees the pipeline's
 // configuration before the first frame it must decode.
@@ -571,23 +583,20 @@ func (in *InputTransport) StartReading(ctx context.Context) error {
 	in.PushClientConnected(ctx)
 	in.Events().Call(ctx, EventClientConnected, in, struct{}{})
 
-	// The read deliberately outlives the context the base hands over. That one
-	// is canceled the moment the pipeline stops streaming, and canceling a read
-	// closes the connection underneath, which would cut off audio the output has
-	// still to send: on a call that ends politely, the goodbye. The read is ended
-	// by the session instead, when the connection is closed.
-	readCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	in.sess.setStopRead(func() {
-		cancel()
-		in.readWG.Wait()
-	})
-
-	in.readWG.Add(1)
-	go in.readLoop(readCtx)
+	// The read deliberately outlives the input. Canceling a read closes the
+	// connection underneath, which would cut off audio the output has still to
+	// send: on a call that ends politely, the goodbye. The read is ended by the
+	// session instead, when the connection is closed.
+	readCtx := context.WithoutCancel(ctx)
+	receiveTask := in.CreateTask(readCtx, "receive_messages", in.receiveMessages)
+	var monitorTask *tasks.Task
 	if in.sessionTimeout > 0 {
-		in.readWG.Add(1)
-		go in.watchSessionLength(readCtx)
+		monitorTask = in.CreateTask(readCtx, "monitor_websocket", in.monitorWebsocket)
 	}
+	in.sess.setStopRead(func() {
+		_ = in.CancelTask(context.Background(), monitorTask, processor.DefaultCancelTaskTimeout)
+		_ = in.CancelTask(context.Background(), receiveTask, processor.DefaultCancelTaskTimeout)
+	})
 	return nil
 }
 
@@ -607,16 +616,19 @@ func (in *InputTransport) StopReading(context.Context) error {
 	return nil
 }
 
-// stopped reports that the pipeline has stopped and the read loop is no longer
-// to deliver what it reads.
+// stopped reports that the pipeline has stopped and the receive task is no
+// longer to deliver what it reads.
 func (in *InputTransport) stopped() bool {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	return in.stopping
 }
 
-func (in *InputTransport) readLoop(ctx context.Context) {
-	defer in.readWG.Done()
+// receiveMessages reads the socket, deserializes each message and pushes what
+// it carries into the pipeline: audio through the base's audio queue, a client
+// message broadcast, and anything else downstream. Only the read waits off the
+// loop; the rest is done holding it, as one step among the session's tasks.
+func (in *InputTransport) receiveMessages(ctx context.Context) {
 	defer in.reportPeerGone(ctx)
 	for {
 		data, err := in.sess.read(ctx)
@@ -784,8 +796,9 @@ func (out *OutputTransport) dropBufferedPacket() {
 	out.packetMu.Unlock()
 }
 
-// writeAudioSleep blocks until the next chunk is due, so audio leaves at the
-// rate it plays rather than the rate it is produced.
+// writeAudioSleep waits until the next chunk is due, so audio leaves at the
+// rate it plays rather than the rate it is produced. The rest of the session
+// runs meanwhile.
 func (out *OutputTransport) writeAudioSleep(ctx context.Context) {
 	out.paceMu.Lock()
 	interval, next := out.sendInterval, out.nextSend
@@ -795,12 +808,8 @@ func (out *OutputTransport) writeAudioSleep(ctx context.Context) {
 	}
 
 	if wait := time.Until(next); wait > 0 {
-		timer := time.NewTimer(wait)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
+		if tasks.Sleep(ctx, wait) != nil {
 			return
-		case <-timer.C:
 		}
 
 		out.paceMu.Lock()
@@ -902,7 +911,7 @@ func (out *OutputTransport) ProcessFrame(ctx context.Context, f frames.Frame, di
 	case *frames.EndFrame, *frames.CancelFrame:
 		out.sendControl(ctx, f)
 		// The last use of the serializer in either direction. The frame reached
-		// the input first, which stopped the read loop and waited for it, and
+		// the input first, which stopped delivering what it reads, and
 		// the base has drained the outgoing audio above, so nothing is still
 		// converting by the time this releases what the serializer holds.
 		if c, ok := out.ser.(closableSerializer); ok {

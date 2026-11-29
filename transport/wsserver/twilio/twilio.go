@@ -20,6 +20,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport/wsserver"
 )
 
@@ -344,7 +345,10 @@ func (s *Serializer) hangUpCall(callSID string) {
 		req.SetBasicAuth(s.cfg.AccountSID, s.cfg.AuthToken)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := s.http.Do(req)
+	// The request waits off the loop, so the rest of the session runs while the
+	// provider answers.
+	var resp *http.Response
+	tasks.Await(func() { resp, err = s.http.Do(req) }) //nolint:bodyclose // closed below, outside the closure
 	if err != nil {
 		slog.Error("twilio: failed to hang up call", "err", err)
 		return
@@ -355,7 +359,8 @@ func (s *Serializer) hangUpCall(callSID string) {
 		slog.Info("twilio: terminated call", "call_sid", callSID)
 		return
 	}
-	text, _ := io.ReadAll(io.LimitReader(resp.Body, wsserver.HangUpErrorBodyLimit))
+	var text []byte
+	tasks.Await(func() { text, _ = io.ReadAll(io.LimitReader(resp.Body, wsserver.HangUpErrorBodyLimit)) })
 	if resp.StatusCode == http.StatusNotFound {
 		var e struct {
 			Code int `json:"code"`

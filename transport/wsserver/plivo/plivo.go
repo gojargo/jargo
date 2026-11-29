@@ -19,6 +19,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport/wsserver"
 )
 
@@ -252,7 +253,10 @@ func (s *Serializer) hangUpCall(callID string) {
 		return
 	}
 	req.SetBasicAuth(s.cfg.AuthID, s.cfg.AuthToken)
-	resp, err := s.http.Do(req)
+	// The request waits off the loop, so the rest of the session runs while the
+	// provider answers.
+	var resp *http.Response
+	tasks.Await(func() { resp, err = s.http.Do(req) }) //nolint:bodyclose // closed below, outside the closure
 	if err != nil {
 		slog.Error("plivo: failed to hang up call", "err", err)
 		return
@@ -265,7 +269,8 @@ func (s *Serializer) hangUpCall(callID string) {
 	case http.StatusNotFound:
 		slog.Debug("plivo: call already terminated", "call_id", callID)
 	default:
-		text, _ := io.ReadAll(io.LimitReader(resp.Body, wsserver.HangUpErrorBodyLimit))
+		var text []byte
+		tasks.Await(func() { text, _ = io.ReadAll(io.LimitReader(resp.Body, wsserver.HangUpErrorBodyLimit)) })
 		slog.Error("plivo: failed to terminate call",
 			"call_id", callID, "status", resp.StatusCode, "response", string(text))
 	}
