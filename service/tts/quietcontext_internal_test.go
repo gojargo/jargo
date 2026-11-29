@@ -243,7 +243,8 @@ func TestSpeakFrameInTheMiddleOfAReplyDoesNotHoldTheReply(t *testing.T) {
 		t.Fatalf("%d audio frames, want 3: %s", len(audio), frameNames(down))
 	}
 	reply := audio[0].ContextID
-	if got := []bool{audio[0].ContextID == reply, audio[1].ContextID == reply, audio[2].ContextID == reply}; !slices.Equal(got, []bool{true, true, false}) {
+	got := []bool{audio[0].ContextID == reply, audio[1].ContextID == reply, audio[2].ContextID == reply}
+	if !slices.Equal(got, []bool{true, true, false}) {
 		t.Errorf("audio on the reply's context %v, want the reply's two sentences then the utterance", got)
 	}
 	stopped := map[string]bool{}

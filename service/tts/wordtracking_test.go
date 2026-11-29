@@ -62,7 +62,9 @@ func wordsPerCall(calls ...[]align.WordTiming) wordsBy {
 	}
 }
 
-func word(w string, offset float64) align.WordTiming { return align.WordTiming{Word: w, Offset: offset} }
+func word(w string, offset float64) align.WordTiming {
+	return align.WordTiming{Word: w, Offset: offset}
+}
 
 func trackingAudio() *frames.TTSAudioRawFrame {
 	return frames.NewTTSAudioRawFrame(make([]byte, trackingChunk), trackingRate, 1)
@@ -769,7 +771,10 @@ func checkMarkupTracked(t *testing.T, down []frames.Frame) {
 	}
 }
 
-var spellTags = []ttstext.StartEndTags{{Start: "<spell>", End: "</spell>"}}
+// spellTags are the tags the services below keep whole.
+func spellTags() []ttstext.StartEndTags {
+	return []ttstext.StartEndTags{{Start: "<spell>", End: "</spell>"}}
+}
 
 // A tag inline in a sentence does not cost the words around it their tracking.
 func TestATagInsideASentenceKeepsTheWordsAroundItTracked(t *testing.T) {
@@ -777,7 +782,7 @@ func TestATagInsideASentenceKeepsTheWordsAroundItTracked(t *testing.T) {
 		word("I", 0), word("love", 0.2), word("to", 0.4), word("count", 0.6), word("1234.", 0.8),
 	})}
 	base := newReceiveService("MarkupTTS", syn, true)
-	base.SetTextAggregator(ttstext.NewSkipTagsAggregator(frames.TextTypeSentence, "", spellTags))
+	base.SetTextAggregator(ttstext.NewSkipTagsAggregator(frames.TextTypeSentence, "", spellTags()))
 
 	checkMarkupTracked(t, runSpeech(t, markupResponse(), base))
 }
@@ -790,7 +795,7 @@ func TestATagInsideStreamedTokensKeepsTheWordsAroundItTracked(t *testing.T) {
 		{word("to", 0.4), word("count", 0.6), word("1234.", 0.8)},
 	}}
 	base := tts.New("MarkupTTS", synth)
-	base.SetTextAggregator(ttstext.NewSkipTagsAggregator(frames.TextTypeToken, "", spellTags))
+	base.SetTextAggregator(ttstext.NewSkipTagsAggregator(frames.TextTypeToken, "", spellTags()))
 
 	down := runSpeech(t, markupResponse(), base)
 	synth.wg.Wait()
@@ -902,7 +907,8 @@ func TestResponseEndFollowsTheWordsReportedOnAReceiveLoop(t *testing.T) {
 				t.Fatal("the end pushed is not the one queued")
 			}
 			endPTS, _ := end.PTS()
-			lastPTS, _ := seq[1].(*frames.TTSTextFrame).PTS()
+			lastWord, _ := seq[1].(*frames.TTSTextFrame) // checked by the types above
+			lastPTS, _ := lastWord.PTS()
 			if endPTS != lastPTS {
 				t.Errorf("the end is timed at %d, want the last word's %d", endPTS, lastPTS)
 			}
@@ -959,4 +965,3 @@ func TestFrameOrderingAsyncProviderPausing(t *testing.T) {
 
 	assertGroupOrdering(t, down, []string{"1", "2"})
 }
-
