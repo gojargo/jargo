@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/tasks"
 )
 
 const (
@@ -272,7 +273,8 @@ func connect(ctx context.Context, o connectOptions) (*session, error) {
 	}
 
 	dialCtx, cancel := context.WithTimeout(ctx, o.timeouts.Connect)
-	conn, err := wsutil.Dial(dialCtx, endpoint, header, readLimit)
+	var conn *wsutil.Conn
+	tasks.Await(func() { conn, err = wsutil.Dial(dialCtx, endpoint, header, readLimit) })
 	cancel()
 	if err != nil {
 		return nil, dialError(ctx, dialCtx, err)
@@ -397,10 +399,8 @@ func connectWithRetry(ctx context.Context, policy StartupParams, o connectOption
 		if !retry || delay >= time.Until(deadline) {
 			return nil, err
 		}
-		select {
-		case <-time.After(delay):
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		if err := tasks.Sleep(ctx, delay); err != nil {
+			return nil, err
 		}
 	}
 }

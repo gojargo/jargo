@@ -18,6 +18,7 @@ import (
 	"github.com/gojargo/jargo/provider/rime/internal/rimepcm"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // errNotGenerator is returned by the generation entry point this service does
@@ -74,15 +75,18 @@ type LLMService struct {
 	// closes.
 	lifeCtx context.Context
 	cancel  context.CancelFunc
-	tasks   sync.WaitGroup
-	// controls carries the operations to the loop that does them.
-	controls        chan operation
+	// owned are the tasks the service started and that have not finished,
+	// which closing cancels. Guarded by mu.
+	owned map[*tasks.Task]struct{}
+	// controls carries the operations to the control task that does them.
+	controls        *tasks.Queue[operation]
 	controlsPending atomic.Int64
-	// ready is closed once the opening has finished, one way or the other.
-	ready     chan struct{}
-	readyOnce sync.Once
-	closeOnce sync.Once
-	closing   atomic.Bool
+	// ready is set once the opening has finished, one way or the other.
+	ready tasks.Event
+	// closing is set by the first close, and closed once it is done, which a
+	// later close waits for.
+	closing atomic.Bool
+	closed  tasks.Event
 	// replyLock serializes the replies asked for.
 	replyLock lock
 	// inputResampler converts audio at a rate Prism does not take. It is the
@@ -91,9 +95,10 @@ type LLMService struct {
 	convertedInputRate int
 
 	// audioMu guards the audio waiting to be sent.
-	audioMu           sync.Mutex
-	audioQueue        []frames.AudioRawData
-	audioWake         chan struct{}
+	audioMu    sync.Mutex
+	audioQueue []frames.AudioRawData
+	// audioWake is set when audio is queued, for the audio task to wake on.
+	audioWake         tasks.Event
 	pendingAudioBytes int
 	audioPending      atomic.Int64
 
@@ -159,10 +164,9 @@ func New(cfg Config) *LLMService {
 		playbackMode:       cfg.Playback,
 		timeouts:           cfg.Timeouts.withDefaults(),
 		shutdownTimeout:    defaultShutdownTimeout,
-		controls:           make(chan operation, maxPendingOperations),
-		ready:              make(chan struct{}),
+		owned:              map[*tasks.Task]struct{}{},
+		controls:           tasks.NewQueue[operation](),
 		replyLock:          newLock(),
-		audioWake:          make(chan struct{}, 1),
 		conversation:       newConversation(),
 		toolChoice:         frames.ToolChoiceAuto,
 		owedAudioResponse:  true,
@@ -245,11 +249,31 @@ func (s *LLMService) ServiceMetadataFrame() frames.ServiceMetadata {
 // usable reports whether the service can still be given work.
 func (s *LLMService) usable() bool { return !s.closing.Load() && s.Usable() }
 
-// start starts the loops that do the session's work, apart from one another so
+// start starts the tasks that do the session's work, apart from one another so
 // audio and control never hold each other up.
 func (s *LLMService) start() {
-	s.tasks.Go(s.controlLoop)
-	s.tasks.Go(s.audioLoop)
+	s.spawn("control_loop", s.controlLoop)
+	s.spawn("audio_loop", s.audioLoop)
+}
+
+// spawn starts fn as a task the service owns, which closing cancels. Nothing is
+// started once the service is closing.
+func (s *LLMService) spawn(name string, fn func(ctx context.Context)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing.Load() {
+		return
+	}
+	var task *tasks.Task
+	task = s.CreateTask(s.lifeCtx, name, func(ctx context.Context) {
+		defer func() {
+			s.mu.Lock()
+			delete(s.owned, task)
+			s.mu.Unlock()
+		}()
+		fn(ctx)
+	})
+	s.owned[task] = struct{}{}
 }
 
 // enqueue queues an operation behind the earlier ones.
@@ -257,13 +281,12 @@ func (s *LLMService) enqueue(op operation) {
 	if !s.usable() {
 		return
 	}
-	s.controlsPending.Add(1)
-	select {
-	case s.controls <- op:
-	default:
-		s.controlsPending.Add(-1)
+	if s.controls.Len() >= maxPendingOperations {
 		s.fail(&failureError{message: "Prism pending operation limit exceeded"})
+		return
 	}
+	s.controlsPending.Add(1)
+	s.controls.Put(op)
 }
 
 // ProcessFrame queues the session's work without holding up audio and control
@@ -281,9 +304,9 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 		return nil
 	case *frames.EndFrame:
 		// Before the frame travels on, so what the drain produces precedes it.
-		s.stop()
+		s.stop(ctx)
 	case *frames.CancelFrame:
-		s.close()
+		s.close(ctx)
 	}
 	if err := s.Base.ProcessFrame(ctx, f, dir); err != nil {
 		return err
@@ -369,10 +392,7 @@ func (s *LLMService) handleInputAudio(audio frames.AudioRawData) {
 	s.audioQueue = append(s.audioQueue, audio)
 	s.audioPending.Add(1)
 	s.audioMu.Unlock()
-	select {
-	case s.audioWake <- struct{}{}:
-	default:
-	}
+	s.audioWake.Set()
 }
 
 // handleBotStoppedSpeaking takes a stop of the bot's speech. Stops name no
@@ -409,15 +429,17 @@ func (s *LLMService) handleInterruption() {
 // Prism conversation the first time.
 func (s *LLMService) bindContext(convo *frames.LLMContext) (bool, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.convo != nil && s.convo != convo {
+		s.mu.Unlock()
 		return false, settingsError("A Prism conversation requires one shared LLMContext")
 	}
 	initial := s.convo == nil
 	s.convo = convo
-	if !s.opening {
-		s.opening = true
-		s.tasks.Go(s.open)
+	open := !s.opening
+	s.opening = true
+	s.mu.Unlock()
+	if open {
+		s.spawn("open", s.open)
 	}
 	return initial, nil
 }
@@ -589,8 +611,8 @@ func (s *LLMService) connectOptions() (connectOptions, error) {
 }
 
 // open opens the Prism conversation.
-func (s *LLMService) open() {
-	defer s.readyOnce.Do(func() { close(s.ready) })
+func (s *LLMService) open(context.Context) {
+	defer s.ready.Set()
 	if s.cfgErr != nil {
 		s.fail(s.cfgErr)
 		return
@@ -615,7 +637,7 @@ func (s *LLMService) open() {
 		s.playback = newDiscardPlayback(sess)
 	}
 	s.mu.Unlock()
-	s.tasks.Go(func() { s.eventLoop(sess) })
+	s.spawn("event_loop", func(context.Context) { s.eventLoop(sess) })
 	if info, err := sess.sessionInfo(); err == nil {
 		s.Events().Call(s.lifeCtx, EventSessionUpdated, s, info)
 	}
@@ -632,20 +654,20 @@ func (s *LLMService) sess() (*session, error) {
 }
 
 // controlLoop does the operations queued, one at a time and in order.
-func (s *LLMService) controlLoop() {
+func (s *LLMService) controlLoop(ctx context.Context) {
+	t := tasks.Current()
 	for {
-		select {
-		case op := <-s.controls:
-			s.runOperation(op)
-			s.controlsPending.Add(-1)
-		case <-s.lifeCtx.Done():
+		op, ok := s.controls.Get(ctx, t)
+		if !ok {
 			return
 		}
+		s.runOperation(ctx, op)
+		s.controlsPending.Add(-1)
 	}
 }
 
 // runOperation does one operation, once the conversation has opened.
-func (s *LLMService) runOperation(op operation) {
+func (s *LLMService) runOperation(ctx context.Context, op operation) {
 	unwritten := op.answerable
 	written := func() {
 		if unwritten {
@@ -656,9 +678,7 @@ func (s *LLMService) runOperation(op operation) {
 		}
 	}
 	defer written()
-	select {
-	case <-s.ready:
-	case <-s.lifeCtx.Done():
+	if !s.ready.Wait(ctx, tasks.Current()) {
 		return
 	}
 	if !s.usable() {
@@ -830,12 +850,12 @@ func (s *LLMService) spawnRequest(work func(ctx context.Context) error) {
 	s.mu.Lock()
 	if s.requests >= maxPendingOperations {
 		s.mu.Unlock()
-		s.tasks.Go(func() { s.fail(&failureError{message: "Prism request limit exceeded"}) })
+		s.spawn("fail", func(context.Context) { s.fail(&failureError{message: "Prism request limit exceeded"}) })
 		return
 	}
 	s.requests++
 	s.mu.Unlock()
-	s.tasks.Go(func() {
+	s.spawn("request", func(context.Context) {
 		defer func() {
 			s.mu.Lock()
 			s.requests--
@@ -1044,10 +1064,16 @@ func (s *LLMService) createdReply(ctx context.Context, sess *session, ref Respon
 		s.responseSeen.reset()
 		seen := s.responseSeen.ch
 		s.mu.Unlock()
-		select {
-		case <-seen:
-		case <-ctx.Done():
-			return ctx.Err()
+		var err error
+		tasks.Await(func() {
+			select {
+			case <-seen:
+			case <-ctx.Done():
+				err = ctx.Err()
+			}
+		})
+		if err != nil {
+			return err
 		}
 	}
 }
@@ -1228,22 +1254,24 @@ func (s *LLMService) updateSession(sess *session, delta *Settings) (
 }
 
 // audioLoop sends the audio queued, in order.
-func (s *LLMService) audioLoop() {
+func (s *LLMService) audioLoop(ctx context.Context) {
+	t := tasks.Current()
 	for {
 		s.audioMu.Lock()
 		if len(s.audioQueue) == 0 {
+			// Cleared before the lock is let go, so audio queued after the
+			// check sets it again.
+			s.audioWake.Clear()
 			s.audioMu.Unlock()
-			select {
-			case <-s.audioWake:
-				continue
-			case <-s.lifeCtx.Done():
+			if !s.audioWake.Wait(ctx, t) {
 				return
 			}
+			continue
 		}
 		audio := s.audioQueue[0]
 		s.audioQueue = s.audioQueue[1:]
 		s.audioMu.Unlock()
-		s.sendQueuedAudio(audio)
+		s.sendQueuedAudio(ctx, audio)
 		s.audioMu.Lock()
 		s.pendingAudioBytes -= len(audio.Audio)
 		s.audioMu.Unlock()
@@ -1251,10 +1279,8 @@ func (s *LLMService) audioLoop() {
 	}
 }
 
-func (s *LLMService) sendQueuedAudio(audio frames.AudioRawData) {
-	select {
-	case <-s.ready:
-	case <-s.lifeCtx.Done():
+func (s *LLMService) sendQueuedAudio(ctx context.Context, audio frames.AudioRawData) {
+	if !s.ready.Wait(ctx, tasks.Current()) {
 		return
 	}
 	if !s.usable() {
@@ -2177,26 +2203,28 @@ func (s *LLMService) drained() bool {
 
 // stop drains the requests queued, then closes the session, within the
 // shutdown timeout.
-func (s *LLMService) stop() {
+func (s *LLMService) stop(ctx context.Context) {
 	s.mu.Lock()
 	opened := s.opening
 	s.mu.Unlock()
-	if opened && !s.drain(time.Now().Add(s.shutdownTimeout)) {
+	if opened && !s.drain(ctx, time.Now().Add(s.shutdownTimeout)) {
 		slog.Warn("prism shutdown drain deadline expired", "service", s.Name())
 	}
-	s.close()
+	s.close(ctx)
 }
 
 // drain waits until deadline for the operations and the audio queued to be
 // done, sends the audio the resampler still holds, then waits for the requests
 // to settle and every reply to end. It reports whether everything drained.
-func (s *LLMService) drain(deadline time.Time) bool {
+func (s *LLMService) drain(ctx context.Context, deadline time.Time) bool {
 	wait := func(done func() bool) bool {
 		for !done() {
 			if time.Now().After(deadline) {
 				return false
 			}
-			time.Sleep(5 * time.Millisecond)
+			if tasks.Sleep(ctx, drainPollInterval) != nil {
+				return false
+			}
 		}
 		return true
 	}
@@ -2216,32 +2244,50 @@ func (s *LLMService) drain(deadline time.Time) bool {
 	return wait(s.drained)
 }
 
+// drainPollInterval is how often a graceful stop checks whether everything
+// has drained.
+const drainPollInterval = 5 * time.Millisecond
+
 // close cancels the work the service owns, without waiting for playback to
-// complete, and closes the session.
-func (s *LLMService) close() {
-	s.closeOnce.Do(func() {
-		s.closing.Store(true)
-		s.cancel()
-		s.mu.Lock()
-		sess := s.session
-		s.mu.Unlock()
-		if sess != nil {
-			// Ends what the loops are waiting on the session for.
-			sess.close()
+// complete, and closes the session. A close while another is under way waits
+// for that one.
+func (s *LLMService) close(ctx context.Context) {
+	if !s.closing.CompareAndSwap(false, true) {
+		s.closed.Wait(ctx, tasks.Current())
+		return
+	}
+	defer s.closed.Set()
+	s.cancel()
+	s.mu.Lock()
+	sess := s.session
+	s.mu.Unlock()
+	if sess != nil {
+		// Ends what the tasks are waiting on the session for.
+		sess.close()
+	}
+	s.mu.Lock()
+	owned := make([]*tasks.Task, 0, len(s.owned))
+	for task := range s.owned {
+		owned = append(owned, task)
+	}
+	s.mu.Unlock()
+	current := tasks.Current()
+	for _, task := range owned {
+		if task != current {
+			_ = s.CancelTask(ctx, task, processor.DefaultCancelTaskTimeout)
 		}
-		s.tasks.Wait()
-		s.mu.Lock()
-		if s.playback != nil {
-			s.playback.close()
-		}
-		s.conversation.close()
-		s.mu.Unlock()
-	})
+	}
+	s.mu.Lock()
+	if s.playback != nil {
+		s.playback.close()
+	}
+	s.conversation.close()
+	s.mu.Unlock()
 }
 
 // Cleanup closes the session after a startup that failed or when the pipeline
 // is torn down.
 func (s *LLMService) Cleanup(ctx context.Context) error {
-	s.close()
+	s.close(ctx)
 	return s.Base.Cleanup(ctx)
 }

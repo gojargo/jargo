@@ -195,6 +195,14 @@ func TestReplyHeldWhileTheBotSpeaksIsSkippedOncePrismAnswers(t *testing.T) {
 				ref := h.peer.start(nil, nil)
 				h.peer.message(ref, messageOptions{text: "Answer that took it in"})
 				h.peer.complete(ref)
+				// Prism answers while the bot still speaks: the service has taken
+				// the answer in before the bot stops.
+				until(t, "the answer taken in", func() bool {
+					h.svc.mu.Lock()
+					defer h.svc.mu.Unlock()
+					_, ok := h.svc.conversation.responses[ref]
+					return ok
+				})
 			}
 			release()
 			until(t, "the bot to stop", func() bool { return has[*frames.BotStoppedSpeakingFrame](h.down) })
@@ -898,12 +906,11 @@ func TestUnversionedSettingsChangesDoNotRequireRevisionTracking(t *testing.T) {
 func TestCleanupLeavesNoOwnedTasks(t *testing.T) {
 	h := converse(t, harnessOptions{})
 	h.close()
-	waited := make(chan struct{})
-	go func() {
-		h.svc.tasks.Wait()
-		close(waited)
-	}()
-	waitFor(t, "the service's tasks", waited)
+	until(t, "the service's tasks", func() bool {
+		h.svc.mu.Lock()
+		defer h.svc.mu.Unlock()
+		return len(h.svc.owned) == 0
+	})
 	if h.requestsPending() != 0 || !h.svc.closing.Load() {
 		t.Errorf("%d requests pending, closing = %v", h.requestsPending(), h.svc.closing.Load())
 	}

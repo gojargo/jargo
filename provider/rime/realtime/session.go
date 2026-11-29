@@ -18,6 +18,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/provider/rime/internal/rimepcm"
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/google/uuid"
 )
 
@@ -64,18 +65,23 @@ func (s *signal) reset() {
 	}
 }
 
-// lock is a mutex whose acquisition can be given up on.
+// lock is a mutex whose acquisition can be given up on. A task waiting for it
+// lets the other tasks of its session run, which is what lets the holder take
+// the loop back to finish and release it.
 type lock chan struct{}
 
 func newLock() lock { return make(lock, 1) }
 
 func (l lock) acquire(ctx context.Context) error {
-	select {
-	case l <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	var err error
+	tasks.Await(func() {
+		select {
+		case l <- struct{}{}:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	})
+	return err
 }
 
 func (l lock) release() { <-l }
@@ -288,10 +294,16 @@ func (s *session) next(ctx context.Context) (*Event, error) {
 		if closed {
 			return nil, io.EOF
 		}
-		select {
-		case <-s.queueWake:
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		var err error
+		tasks.Await(func() {
+			select {
+			case <-s.queueWake:
+			case <-ctx.Done():
+				err = ctx.Err()
+			}
+		})
+		if err != nil {
+			return nil, err
 		}
 	}
 }
@@ -305,14 +317,20 @@ func (s *session) wakeConsumer() {
 
 // initialize waits for the session to be created and configures it.
 func (s *session) initialize(ctx context.Context, settings map[string]any) error {
-	timer := time.NewTimer(s.timeouts.Connect)
-	defer timer.Stop()
-	select {
-	case <-s.createdCh:
-	case <-timer.C:
-		return newError(KindTimeout, "No session.created event arrived")
-	case <-ctx.Done():
-		return ctx.Err()
+	var waitErr error
+	tasks.Await(func() {
+		timer := time.NewTimer(s.timeouts.Connect)
+		defer timer.Stop()
+		select {
+		case <-s.createdCh:
+		case <-timer.C:
+			waitErr = newError(KindTimeout, "No session.created event arrived")
+		case <-ctx.Done():
+			waitErr = ctx.Err()
+		}
+	})
+	if waitErr != nil {
+		return waitErr
 	}
 	s.mu.Lock()
 	err := s.createdErr
@@ -466,7 +484,8 @@ func (s *session) send(event map[string]any, abandoned, submitted *atomic.Bool) 
 	if submitted != nil {
 		submitted.Store(true)
 	}
-	if err := s.conn.Write(ctx, websocket.MessageText, encoded); err != nil {
+	tasks.Await(func() { err = s.conn.Write(ctx, websocket.MessageText, encoded) })
+	if err != nil {
 		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, wsutil.ErrSendTimeout) {
 			return s.writeTimedOut()
 		}
@@ -530,34 +549,45 @@ func (s *session) request(
 		done <- requestOutcome{ack: ack, err: err}
 	}()
 
-	select {
-	case outcome := <-done:
-		if outcome.err != nil {
-			return nil, outcome.err
-		}
-		if err := req.check(outcome.ack); err != nil {
-			return nil, err
-		}
-		return outcome.ack, nil
-	case <-ctx.Done():
-		abandoned.Store(true)
-		if req.kind != kindResponseNew {
-			// The locks of an operation are held until its request has a known
-			// outcome.
-			<-done
-			return nil, ctx.Err()
-		}
-		// The request may have been accepted already. A reply it started that
-		// its caller never received is canceled, without replaying anything.
+	var (
+		outcome  requestOutcome
+		answered bool
+	)
+	// The wait lets the other tasks of the session run.
+	tasks.Await(func() {
 		select {
-		case outcome := <-done:
-			if started, ok := outcome.ack.(ResponseStarted); ok && outcome.err == nil {
-				s.abandonResponse(started.Response)
+		case outcome = <-done:
+			answered = true
+		case <-ctx.Done():
+			abandoned.Store(true)
+			if req.kind != kindResponseNew {
+				// The locks of an operation are held until its request has a
+				// known outcome.
+				<-done
+				return
 			}
-		default:
+			// The request may have been accepted already. A reply it started
+			// that its caller never received is canceled, without replaying
+			// anything.
+			select {
+			case late := <-done:
+				if started, ok := late.ack.(ResponseStarted); ok && late.err == nil {
+					s.abandonResponse(started.Response)
+				}
+			default:
+			}
 		}
+	})
+	if !answered {
 		return nil, ctx.Err()
 	}
+	if outcome.err != nil {
+		return nil, outcome.err
+	}
+	if err := req.check(outcome.ack); err != nil {
+		return nil, err
+	}
+	return outcome.ack, nil
 }
 
 // abandonResponse cancels a reply nobody is waiting for any more, and says
@@ -744,9 +774,15 @@ func (s *session) create(ctx context.Context, body map[string]any, req *request)
 		}
 		ready := s.ready.ch
 		s.mu.Unlock()
-		select {
-		case <-ready:
-		case <-deadline.Done():
+		var admitted bool
+		tasks.Await(func() {
+			select {
+			case <-ready:
+				admitted = true
+			case <-deadline.Done():
+			}
+		})
+		if !admitted {
 			if ctx.Err() != nil {
 				return ResponseRef{}, ctx.Err()
 			}
@@ -1010,9 +1046,15 @@ func (s *session) continueReply(ctx context.Context, parent ResponseRef) (Respon
 		response.changed.reset()
 		changed := response.changed.ch
 		s.mu.Unlock()
-		select {
-		case <-changed:
-		case <-deadline.Done():
+		var woken bool
+		tasks.Await(func() {
+			select {
+			case <-changed:
+				woken = true
+			case <-deadline.Done():
+			}
+		})
+		if !woken {
 			if ctx.Err() != nil {
 				return ResponseRef{}, ctx.Err()
 			}
@@ -1165,14 +1207,20 @@ func (s *session) reportFinished(ctx context.Context, report playbackFinished) e
 	if err != nil {
 		return err
 	}
-	timer := time.NewTimer(s.timeouts.Ready)
-	defer timer.Stop()
-	select {
-	case <-state.doneCh:
-	case <-timer.C:
-		return newError(KindTimeout, "Response did not finish before playback report deadline")
-	case <-ctx.Done():
-		return ctx.Err()
+	var waitErr error
+	tasks.Await(func() {
+		timer := time.NewTimer(s.timeouts.Ready)
+		defer timer.Stop()
+		select {
+		case <-state.doneCh:
+		case <-timer.C:
+			waitErr = newError(KindTimeout, "Response did not finish before playback report deadline")
+		case <-ctx.Done():
+			waitErr = ctx.Err()
+		}
+	})
+	if waitErr != nil {
+		return waitErr
 	}
 	s.mu.Lock()
 	err = s.checkLocked()
@@ -1674,8 +1722,13 @@ func (s *session) publishLocked(payload EventPayload, eventID, requestID string,
 }
 
 // close ends the session. Its events end normally, and everything it holds is
-// let go.
+// let go. The closing handshake and the wait for the reader let the other
+// tasks of the session run.
 func (s *session) close() {
+	tasks.Await(s.closeNow)
+}
+
+func (s *session) closeNow() {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
 		if !s.closed {
