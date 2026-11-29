@@ -20,6 +20,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 	"github.com/jfreymuth/pulse"
 	"github.com/jfreymuth/pulse/proto"
@@ -124,18 +125,26 @@ func (in *inputTransport) StartReading(ctx context.Context) error {
 	in.ctx = ctx
 	in.mu.Unlock()
 
-	stream, err := in.client.NewRecord(
-		pulse.Int16Writer(in.onSamples),
-		pulse.RecordSampleRate(rate),
-		pulse.RecordChannels(monoMap),
+	// Talking to the sound server waits off the loop. The captured audio
+	// arrives on the client's own goroutine, which only queues it.
+	var (
+		stream *pulse.RecordStream
+		err    error
 	)
+	tasks.Await(func() {
+		stream, err = in.client.NewRecord(
+			pulse.Int16Writer(in.onSamples),
+			pulse.RecordSampleRate(rate),
+			pulse.RecordChannels(monoMap),
+		)
+	})
 	if err != nil {
 		return fmt.Errorf("localaudio: open capture stream: %w", err)
 	}
 	in.mu.Lock()
 	in.stream = stream
 	in.mu.Unlock()
-	stream.Start()
+	tasks.Await(stream.Start)
 	return nil
 }
 
@@ -164,8 +173,10 @@ func (in *inputTransport) StopReading(context.Context) error {
 	in.stream = nil
 	in.mu.Unlock()
 	if stream != nil {
-		stream.Stop()
-		stream.Close()
+		tasks.Await(func() {
+			stream.Stop()
+			stream.Close()
+		})
 	}
 	return nil
 }
@@ -220,18 +231,25 @@ func (out *outputTransport) openStream() error {
 	if rate == 0 {
 		rate = defaultOutRate
 	}
-	stream, err := out.client.NewPlayback(
-		pulse.Int16Reader(out.fill),
-		pulse.PlaybackSampleRate(rate),
-		pulse.PlaybackChannels(monoMap),
+	// Talking to the sound server waits off the loop.
+	var (
+		stream *pulse.PlaybackStream
+		err    error
 	)
+	tasks.Await(func() {
+		stream, err = out.client.NewPlayback(
+			pulse.Int16Reader(out.fill),
+			pulse.PlaybackSampleRate(rate),
+			pulse.PlaybackChannels(monoMap),
+		)
+	})
 	if err != nil {
 		return fmt.Errorf("localaudio: open playback stream: %w", err)
 	}
 	out.mu.Lock()
 	out.stream = stream
 	out.mu.Unlock()
-	stream.Start()
+	tasks.Await(stream.Start)
 	return nil
 }
 
@@ -246,8 +264,9 @@ const drainPoll = 2 * time.Millisecond
 // consumed.
 //
 // PulseAudio pulls through fill rather than accepting a blocking write, so the
-// wait is on the backlog draining instead of on a write returning. It ends early
-// if the stream closes or the pipeline stops, so a stop is never held up.
+// wait is on the backlog draining instead of on a write returning, polled with
+// the rest of the session running in between. It ends early if the stream
+// closes or the pipeline stops, so a stop is never held up.
 func (out *outputTransport) WriteAudio(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
 	pcm := f.AudioData().Audio
 
@@ -271,10 +290,8 @@ func (out *outputTransport) WriteAudio(ctx context.Context, f frames.OutputAudio
 		if queued <= len(pcm) {
 			return true, nil
 		}
-		select {
-		case <-ctx.Done():
-			return false, ctx.Err()
-		case <-time.After(drainPoll):
+		if err := tasks.Sleep(ctx, drainPoll); err != nil {
+			return false, err
 		}
 	}
 }
@@ -308,8 +325,10 @@ func (out *outputTransport) closeStream() {
 	out.buf = nil
 	out.mu.Unlock()
 	if stream != nil {
-		stream.Stop()
-		stream.Close()
+		tasks.Await(func() {
+			stream.Stop()
+			stream.Close()
+		})
 	}
 }
 
