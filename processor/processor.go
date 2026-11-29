@@ -897,16 +897,30 @@ func (b *Base) internalPushFrame(ctx context.Context, f frames.Frame, dir Direct
 	switch dir {
 	case Downstream:
 		if b.next != nil {
+			b.logPush(ctx, f, dir, b.next)
 			b.notifyPush(f, dir, b.next)
 			return b.next.QueueFrame(ctx, f, dir)
 		}
 	case Upstream:
 		if b.prev != nil {
+			b.logPush(ctx, f, dir, b.prev)
 			b.notifyPush(f, dir, b.prev)
 			return b.prev.QueueFrame(ctx, f, dir)
 		}
 	}
 	return nil
+}
+
+// levelTrace is the level below debug that the most verbose logs go out at.
+const levelTrace = slog.LevelDebug - 4
+
+// logPush logs a frame going to a neighbor, at trace level. The message is
+// built only when something will read it.
+func (b *Base) logPush(ctx context.Context, f frames.Frame, dir Direction, to Processor) {
+	if !slog.Default().Enabled(ctx, levelTrace) {
+		return
+	}
+	slog.Log(ctx, levelTrace, fmt.Sprintf("Pushing %s %s from %s to %s", f, dir, b.name, to.Name()))
 }
 
 // TrackFlushProbe reports a flush probe from another worker entering the

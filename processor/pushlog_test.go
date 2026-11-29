@@ -19,8 +19,6 @@ const levelTrace = slog.LevelDebug - 4
 // Every push is logged below debug, in both directions, naming the frame and the
 // two processors it goes between.
 func TestPushingAFrameIsLoggedBelowDebug(t *testing.T) {
-	t.Skip("the base does not log a frame it pushes; that log belongs in Base.internalPushFrame")
-
 	var buf bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: levelTrace})))
