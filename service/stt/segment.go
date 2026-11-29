@@ -188,7 +188,11 @@ func newSegment(
 		s.model = d.Metadata().Model
 	}
 	s.Base = service.New(name, selfOr(s, opts))
-	s.set = &providerSettings{provider: provider, name: s.Name, onModel: s.setModel, onChanged: s.SettingsUpdated}
+	s.set = &providerSettings{
+		provider: provider, name: s.Name, onModel: s.setModel, onChanged: s.SettingsUpdated,
+		// A segment provider is a blocking one, run off the loop.
+		call: tasks.Await,
+	}
 	s.diarization = diarization{set: s.set, name: s.Name}
 	s.ttfb = newTTFBTracker(s.Base.Base, s.modelName)
 	s.work = newProcessingMeter(s.Base.Base, s.modelName)

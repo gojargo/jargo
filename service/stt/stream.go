@@ -614,7 +614,10 @@ func NewStream(name string, conn Connector, sampleRate int, opts ...Option) *Str
 	}
 	s.canReopen = true
 	s.Base = service.New(name, selfOr(s, opts))
-	s.set = &providerSettings{provider: conn, name: s.Name, onModel: s.setModel, onChanged: s.SettingsUpdated}
+	s.set = &providerSettings{
+		provider: conn, name: s.Name, onModel: s.setModel, onChanged: s.SettingsUpdated,
+		call: s.callProvider,
+	}
 	s.diarization = diarization{set: s.set, name: s.Name}
 	// The connection's reconnection settings come from the provider's
 	// configuration, where it has any.
@@ -703,8 +706,9 @@ func (s *StreamService) Setup(ctx context.Context, st processor.Setup) error {
 	// switcher to move off it; anything else is retried by the read loop.
 	//
 	// The connection outlives this call, so it is not tied to a context that
-	// ends with it.
-	s.connect(context.WithoutCancel(ctx))
+	// ends with it. Setting up is not a task of the session, so connecting takes
+	// the session's loop: a failed dial is reported from here.
+	s.EventLoop().Run(func() { s.connect(context.WithoutCancel(ctx)) })
 	return nil
 }
 
@@ -822,11 +826,18 @@ func (s *StreamService) PushFrame(ctx context.Context, f frames.Frame, dir proce
 	}
 }
 
+// awaitsIO reports whether the provider's waits let go of the session's loop
+// on their own (see IOAwaiter).
+func (s *StreamService) awaitsIO() bool {
+	a, ok := s.conn.(IOAwaiter)
+	return ok && a.AwaitsIO()
+}
+
 // callProvider runs fn, a call into the provider: on the loop for a provider
 // whose waits let go of it on their own (see IOAwaiter), and off it, through
 // tasks.Await, for one that blocks.
 func (s *StreamService) callProvider(fn func()) {
-	if a, ok := s.conn.(IOAwaiter); ok && a.AwaitsIO() {
+	if s.awaitsIO() {
 		fn()
 		return
 	}
@@ -994,9 +1005,17 @@ func (s *StreamService) ConnectWebsocket(ctx context.Context) error {
 		stream Stream
 		err    error
 	)
-	s.callProvider(func() {
-		s.set.hold(func() { stream, err = s.conn.Connect(sessionCtx, s.sendRate) })
-	})
+	//
+	// A provider called on the loop reads its settings and dials in one step no
+	// update can come between, and must not hold the lock across the dial,
+	// which lets go of the loop.
+	if s.awaitsIO() {
+		stream, err = s.conn.Connect(sessionCtx, s.sendRate)
+	} else {
+		tasks.Await(func() {
+			s.set.hold(func() { stream, err = s.conn.Connect(sessionCtx, s.sendRate) })
+		})
+	}
 	if err != nil {
 		cancel()
 		return err
@@ -1066,7 +1085,9 @@ func (s *StreamService) ReceiveMessages(ctx context.Context) error {
 		s.callProvider(func() { results, err = stream.Recv() })
 		if err != nil {
 			if ender, ok := stream.(SessionEnder); ok && !s.ws.Disconnecting() {
-				for _, r := range ender.EndSession() {
+				var ended []Result
+				s.callProvider(func() { ended = ender.EndSession() })
+				for _, r := range ended {
 					s.emit(ctx, r)
 				}
 			}
@@ -1373,7 +1394,7 @@ func (s *StreamService) speechStarted() {
 		return
 	}
 	if ss, ok := stream.(SpeechStarter); ok {
-		ss.SpeechStarted()
+		s.callProvider(ss.SpeechStarted)
 	}
 }
 
@@ -1393,7 +1414,9 @@ func (s *StreamService) finalize() {
 	if !ok {
 		return
 	}
-	if err := fin.Finalize(); err != nil {
+	var err error
+	s.callProvider(func() { err = fin.Finalize() })
+	if err != nil {
 		slog.Debug("stt finalize failed", "service", s.Name(), "err", err)
 	}
 }

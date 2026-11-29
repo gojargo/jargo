@@ -36,6 +36,9 @@ type providerSettings struct {
 	// onChanged is called whenever an update actually changed something, so the
 	// service can act on having been reconfigured.
 	onChanged func(ctx context.Context)
+	// call runs a call into the provider the way the service calls it: on the
+	// session's loop or off it (see IOAwaiter).
+	call func(fn func())
 }
 
 // hold runs fn with the settings held steady. Work that reads the provider's
@@ -127,7 +130,8 @@ func (p *providerSettings) apply(ctx context.Context, f *frames.STTUpdateSetting
 	if !ok {
 		return false, nil
 	}
-	reopen, err := updater.UpdateSettings(ctx, changed)
+	var reopen bool
+	p.call(func() { reopen, err = updater.UpdateSettings(ctx, changed) })
 	// Acting on the change may settle the provider on another model than the
 	// one the store held, a model the new language does not publish replaced
 	// by one it does, say, and that is the model now in force.
