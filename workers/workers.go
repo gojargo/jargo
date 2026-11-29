@@ -45,6 +45,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/pipeline/jobcontext"
 	"github.com/gojargo/jargo/registry"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // The events a worker raises. Attach handlers with the Add method it inherits
@@ -197,6 +198,10 @@ type Config struct {
 	Name string
 	// Active reports whether the worker starts active; nil defaults to true.
 	Active *bool
+	// TaskManager creates the tasks the worker runs its job handlers and group
+	// timeouts as. A pipeline worker passes its session's, so that work takes
+	// turns with the pipeline. Nil runs them as plain goroutines.
+	TaskManager *tasks.Manager
 }
 
 // ActivateOptions are the choices activating another worker offers.
@@ -226,6 +231,8 @@ type Base struct {
 	// own version rather than the base's.
 	self Worker
 	name string
+	// tm creates the worker's tasks. See Config.TaskManager.
+	tm *tasks.Manager
 
 	mu sync.Mutex
 	// msgBus is the bus the worker is attached to, nil until it is.
@@ -275,6 +282,7 @@ func New(cfg Config, self Worker) *Base {
 	w := &Base{
 		self:          self,
 		name:          cfg.Name,
+		tm:            cfg.TaskManager,
 		active:        cfg.Active == nil || *cfg.Active,
 		finished:      make(chan struct{}),
 		activeJobs:    make(map[string]*bus.JobRequestMessage),

@@ -461,7 +461,7 @@ func NewWorker(pipe processor.Processor, cfg WorkerConfig) *Worker {
 	}
 	t.taskManager = tasks.NewManager(t.loop)
 	t.monitors.tm = t.taskManager
-	t.Base = workers.New(workers.Config{Name: cfg.Name, Active: cfg.Active}, t)
+	t.Base = workers.New(workers.Config{Name: cfg.Name, Active: cfg.Active, TaskManager: t.taskManager}, t)
 	t.registerEvents()
 
 	pipe = t.maybeAddRTVI(pipe, &cfg)
@@ -720,7 +720,16 @@ func (t *Worker) registerEvents() {
 //
 // A request to speak becomes a frame in this worker's pipeline. A pipeline with
 // no speech in it simply lets the frame through.
+//
+// The bus delivers from a goroutine of its own, which belongs to no session, so
+// the message is handled through this worker's loop, as one step among the
+// session's tasks.
 func (t *Worker) OnBusMessage(ctx context.Context, m bus.Message) {
+	t.loop.Run(func() { t.onBusMessage(ctx, m) })
+}
+
+// onBusMessage is OnBusMessage, on the worker's loop.
+func (t *Worker) onBusMessage(ctx context.Context, m bus.Message) {
 	t.Base.OnBusMessage(ctx, m)
 
 	// The base drops a message addressed elsewhere, but it returns before

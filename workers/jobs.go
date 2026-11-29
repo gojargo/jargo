@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/bus"
 	"github.com/gojargo/jargo/pipeline/jobcontext"
 	"github.com/gojargo/jargo/registry"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/google/uuid"
 )
 
@@ -382,7 +383,7 @@ func (w *Base) OnJobCancelled(context.Context, *bus.JobCancelMessage) {}
 
 // handleJobRequest takes on a job and starts its handler.
 //
-// The handler runs on a goroutine of its own so the messages queued behind the
+// The handler runs as a task of its own so the messages queued behind the
 // request are not held up by the work. A handler declared sequential waits for
 // the previous request of the same name to finish first.
 func (w *Base) handleJobRequest(ctx context.Context, m *bus.JobRequestMessage) {
@@ -417,7 +418,11 @@ func (w *Base) handleJobRequest(ctx context.Context, m *bus.JobRequestMessage) {
 		fn = func(ctx context.Context, m *bus.JobRequestMessage) { w.self.OnJobRequest(ctx, m) }
 	}
 
-	go w.runJobHandler(jobCtx, running, m, fn, wait, release)
+	// Created detached from the job's context, so a job called off before its
+	// task runs still marks itself done.
+	w.tm.CreateTask(context.WithoutCancel(jobCtx), "job::"+m.JobName, func(context.Context) {
+		w.runJobHandler(jobCtx, running, m, fn, wait, release)
+	})
 
 	w.Call(ctx, EventJobRequest, w.self, m)
 }
@@ -431,9 +436,15 @@ func (w *Base) runJobHandler(
 	defer w.forgetJobHandler(m.JobID)
 
 	if wait != nil {
-		select {
-		case <-wait:
-		case <-ctx.Done():
+		var turn bool
+		tasks.Await(func() {
+			select {
+			case <-wait:
+				turn = true
+			case <-ctx.Done():
+			}
+		})
+		if !turn {
 			// Called off while queued, it leaves the queue: the request behind it
 			// is let go once the request holding the turn finishes, not now, so
 			// the two never run at once.
@@ -582,16 +593,21 @@ func (w *Base) startGroupTimeout(ctx context.Context, group *jobcontext.Group, t
 	stop := make(chan struct{})
 	group.SetTimeout(func() { close(stop) })
 
-	go func() {
-		timer := time.NewTimer(timeout)
-		defer timer.Stop()
-		select {
-		case <-stop:
-			return
-		case <-timer.C:
+	w.tm.CreateTask(timeoutCtx, "group_timeout", func(ctx context.Context) {
+		expired := false
+		tasks.Await(func() {
+			timer := time.NewTimer(timeout)
+			defer timer.Stop()
+			select {
+			case <-stop:
+			case <-timer.C:
+				expired = true
+			}
+		})
+		if expired {
+			w.CancelGroup(ctx, group.JobID, "timeout")
 		}
-		w.CancelGroup(timeoutCtx, group.JobID, "timeout")
-	}()
+	})
 }
 
 // waitWorkersReady waits for every named worker to be registered, for at most
