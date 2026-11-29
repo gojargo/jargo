@@ -147,7 +147,7 @@ func (s *LLMTurnCompletionStop) startReprompt(kind string) {
 	if kind == kindLong {
 		timeout, prompt = s.config.LongTimeout(), s.config.LongPrompt()
 	}
-	s.cancelReprompt = s.after(timeout, func() {
+	s.cancelReprompt = s.After(timeout, func() {
 		s.cancelReprompt = nil
 		s.reprompt(timeout, prompt)
 	})

@@ -154,6 +154,35 @@ says how:
   they are added to the service's (or to the defaults, while no service has
   recommended any).
 
+A stop strategy of your own embeds `turns.StopStrategyBase`, or a strategy it
+builds on. One built on another can change when the turn ends: it implements
+`turns.StopReportInterceptor`, and every turn end the strategy underneath
+reports reaches its `InterceptStopped` with a `report` function that hands the
+decision on. It may call `report` at once, change the decision, drop it, or
+hold it with `After` (which runs a function later in the session, with the turn
+state locked) and call it off when the user speaks again:
+
+```go
+type gracePeriodStop struct {
+	*turns.ExternalStop
+	pending func()
+}
+
+func (s *gracePeriodStop) Process(f frames.Frame) turns.ProcessFrameResult {
+	if _, ok := f.(*frames.ProposedUserStartedSpeakingFrame); ok && s.pending != nil {
+		s.pending()
+		s.pending = nil
+	}
+	return s.ExternalStop.Process(f)
+}
+
+func (s *gracePeriodStop) InterceptStopped(p turns.UserTurnStoppedParams, report func(turns.UserTurnStoppedParams)) {
+	if s.pending == nil {
+		s.pending = s.After(200*time.Millisecond, func() { s.pending = nil; report(p) })
+	}
+}
+```
+
 The controller runs the turn's inference itself, once every stop strategy that
 listens to the user has decided. A stop strategy that decides from the answer
 instead, such as one reading the LLM's turn-completion marker, returns true from

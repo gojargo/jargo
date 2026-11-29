@@ -12,7 +12,7 @@ import (
 // strategyEnv is the shared environment the controller hands each strategy: the
 // single mutex that serializes ALL turn state (controller + every strategy), the
 // session context, and the callbacks a strategy uses to signal decisions and
-// push frames. Every callback and every Trigger* method runs with mu held (the
+// push frames. Every callback and every Report* method runs with mu held (the
 // controller's Process and all timer callbacks acquire mu first), so strategies
 // need no locking of their own. A strategy may wait while holding mu, so it is
 // a lock the session's other tasks wait for without holding the session up.
@@ -217,8 +217,8 @@ func (b *StartStrategyBase) TriggerResetAggregation() {
 // StopStrategyBase and implement Process.
 type StopStrategy interface {
 	// Process examines one frame; returning Stop short-circuits the stop chain.
-	// Stop strategies usually return Continue and signal via Trigger*. It runs
-	// with the shared mutex held.
+	// Stop strategies usually return Continue and report a decision through
+	// ReportStopped. It runs with the shared mutex held.
 	Process(f frames.Frame) ProcessFrameResult
 	// TurnStarted readies per-turn state when a turn begins.
 	TurnStarted()
@@ -269,7 +269,7 @@ type StopStrategyBase struct {
 }
 
 func (b *StopStrategyBase) attach(self StopStrategy, env strategyEnv) {
-	b.self, b.env = self, env
+	b.self, b.env = self, env.reportingThrough(self)
 }
 
 // TurnStarted is the default no-op.
@@ -388,5 +388,52 @@ func (b *StopStrategyBase) Broadcast(build func() frames.Frame) {
 	}
 }
 
-// after schedules a mutex-guarded timeout for the strategy.
-func (b *StopStrategyBase) after(d time.Duration, fn func()) func() { return b.env.after(d, fn) }
+// After runs fn once d has passed, as a task of the session and with the turn
+// state locked, as every Process call is. It returns what calls it off: call it
+// with the turn state locked too, from Process, TurnStarted, TurnStopped,
+// Cleanup or another function After runs. Calling it after fn has run does
+// nothing.
+//
+// It is how a strategy decides on its own a while after a frame, as a silence
+// timeout does, or holds a decision back, as a StopReportInterceptor does. A
+// strategy the controller never attached has no session to run fn in, so fn
+// never runs.
+func (b *StopStrategyBase) After(d time.Duration, fn func()) (cancel func()) {
+	return b.env.after(d, fn)
+}
+
+// StopReportInterceptor is an optional interface for a stop strategy built on
+// another one. Every turn end the strategy underneath reports reaches
+// InterceptStopped before the controller, which decides what becomes of it: it
+// may hand it on at once, change it, hold it for a while, or drop it.
+//
+// A strategy embeds the one it builds on and implements InterceptStopped.
+// report hands a decision on as the strategy underneath would have. Call it
+// with the turn state locked: from InterceptStopped itself, or later from a
+// function scheduled with After. A strategy that holds a report back cancels
+// what it scheduled when the user speaks again, so the held report does not
+// end the turn the user resumed.
+//
+// A strategy that embeds another interceptor and implements InterceptStopped
+// again takes the reports first, and hands them on to the one it embeds by
+// calling its InterceptStopped with report.
+type StopReportInterceptor interface {
+	StopStrategy
+	// InterceptStopped takes the turn end the strategy underneath reported,
+	// and calls report, now or later, with the decision to hand on.
+	InterceptStopped(params UserTurnStoppedParams, report func(UserTurnStoppedParams))
+}
+
+// reportingThrough returns the environment with the turn ends reported in it
+// handed to self first, when self intercepts them.
+func (e strategyEnv) reportingThrough(self StopStrategy) strategyEnv {
+	interceptor, ok := self.(StopReportInterceptor)
+	if !ok || e.stopped == nil {
+		return e
+	}
+	stopped := e.stopped
+	e.stopped = func(s StopStrategy, params UserTurnStoppedParams) {
+		interceptor.InterceptStopped(params, func(p UserTurnStoppedParams) { stopped(s, p) })
+	}
+	return e
+}

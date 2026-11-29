@@ -229,7 +229,7 @@ func (s *TurnAnalyzerStop) armTimeout() {
 // armTimeoutFor restarts the safety net over d.
 func (s *TurnAnalyzerStop) armTimeoutFor(d time.Duration) {
 	s.cancel()
-	s.cancelTimeout = s.after(d, func() {
+	s.cancelTimeout = s.After(d, func() {
 		s.timeoutExpired = true
 		s.cancelTimeout = nil
 		s.maybeTrigger()
@@ -444,7 +444,7 @@ func (s *SpeechTimeoutStop) handleVADStopped(fr *frames.VADUserStoppedSpeakingFr
 		s.sttDone = true
 		return
 	}
-	s.cancelSTT = s.after(s.sttWait(), func() {
+	s.cancelSTT = s.After(s.sttWait(), func() {
 		s.sttDone = true
 		s.cancelSTT = nil
 		s.maybeTrigger()
@@ -500,7 +500,7 @@ func (s *SpeechTimeoutStop) restartUserSpeechTimer() {
 		s.cancelUser = nil
 	}
 	s.userSpeechDone = false
-	s.cancelUser = s.after(s.userSpeechTimeout, func() {
+	s.cancelUser = s.After(s.userSpeechTimeout, func() {
 		s.userSpeechDone = true
 		s.cancelUser = nil
 		s.maybeTrigger()
@@ -687,7 +687,7 @@ func (s *ExternalStop) handleTranscription(fr *frames.TranscriptionFrame) {
 		s.maybeReportStopped()
 		return
 	}
-	s.cancelTranscript = s.after(s.timeout, func() {
+	s.cancelTranscript = s.After(s.timeout, func() {
 		s.cancelTranscript = nil
 		if s.turnOpen {
 			s.maybeReportStopped()

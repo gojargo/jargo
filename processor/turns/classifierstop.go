@@ -288,7 +288,7 @@ func (s *ClassifierStop) handleSpeechStopped(sttWait time.Duration) {
 	s.cancelSTTTimer()
 	if sttWait > 0 {
 		s.sttWaitScheduled = true
-		s.cancelSTTWait = s.after(sttWait, func() {
+		s.cancelSTTWait = s.After(sttWait, func() {
 			s.cancelSTTWait = nil
 			s.sttWaitScheduled = false
 			s.maybeClassify()
@@ -394,7 +394,7 @@ func (s *ClassifierStop) handleVerdict(text string, results map[string]classifie
 }
 
 func (s *ClassifierStop) startWait(d time.Duration) {
-	s.cancelWait = s.after(d, func() {
+	s.cancelWait = s.After(d, func() {
 		slog.Debug("turns: the user did not continue", "after", d)
 		s.cancelWait = nil
 		s.ReportStopped()

@@ -101,6 +101,8 @@ func (s *EagerStop) MatchPolicy() EagerMatchPolicy { return s.policy }
 
 // attach hands the strategy underneath an environment whose decisions come back
 // here first, so a turn ending can be answered with what the speculation knows.
+// A strategy built on this one that intercepts the reports takes them before
+// that.
 func (s *EagerStop) attach(self StopStrategy, env strategyEnv) {
 	s.self, s.env = self, env
 	inner := env
@@ -110,7 +112,7 @@ func (s *EagerStop) attach(self StopStrategy, env strategyEnv) {
 		}
 	}
 	inner.stopped = s.onInnerStopped
-	s.inner.attach(s.inner, inner)
+	s.inner.attach(s.inner, inner.reportingThrough(self))
 }
 
 // Process starts a speculation on an eager end of turn, withdraws one, or

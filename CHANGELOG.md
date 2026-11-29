@@ -52,6 +52,14 @@ loop of its own, which is what the breaking changes below come from. Build on
   called through `tasks.Await`. A `wsutil.Conn` dials, reads, writes, pings and
   closes through `tasks.Await`, sends writes in the order they were called, and
   `wsutil.Next` waits for what a reading goroutine hands over off the loop.
+- **A stop strategy built on another can change when the turn ends.** One that
+  implements `turns.StopReportInterceptor` is handed every turn end the
+  strategy it embeds reports (`InterceptStopped`), with the function that hands
+  the decision on, so it can pass it on, change it, drop it or hold it. This
+  works for a strategy written outside the package, over `turns.ExternalStop`,
+  `turns.EagerStop` or any other. `StopStrategyBase.After` runs a function
+  later in the session with the turn state locked, and is what holds a decision
+  back.
 
 ### Changed
 
