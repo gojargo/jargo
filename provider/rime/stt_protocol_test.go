@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/provider/rime/internal/rimepb"
 	"github.com/gojargo/jargo/provider/rime/internal/rimepcm"
+	"github.com/gojargo/jargo/tasks"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -208,7 +209,7 @@ func (p *peer) next(t *testing.T) *peerCall {
 
 // peerServer starts a peer, and returns it with a factory for clients
 // connected to it.
-func peerServer(t *testing.T) (*peer, func(string) (transcriber, error)) {
+func peerServer(t *testing.T) (*peer, newClientFunc) {
 	t.Helper()
 	p := &peer{requests: make(chan *peerCall, 16)}
 	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -219,13 +220,13 @@ func peerServer(t *testing.T) (*peer, func(string) (transcriber, error)) {
 	rimepb.RegisterSpeechToTextServer(server, p)
 	go func() { _ = server.Serve(lis) }()
 	t.Cleanup(server.Stop)
-	return p, func(apiKey string) (transcriber, error) {
+	return p, func(apiKey string, manager *tasks.Manager) (transcriber, error) {
 		conn, err := grpc.NewClient(lis.Addr().String(),
 			grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDisableRetry())
 		if err != nil {
 			return nil, err
 		}
-		return newSTTClient(apiKey, conn)
+		return newSTTClient(apiKey, conn, manager)
 	}
 }
 
@@ -476,7 +477,7 @@ func TestSTTRateConversionKeepsPaceWithNoDelay(t *testing.T) {
 // Ported from upstream (test_cleanup_closes_the_sdk_client).
 func TestSTTCleanupClosesTheClient(t *testing.T) {
 	_, newClient := peerServer(t)
-	client, err := newClient("local-peer")
+	client, err := newClient("local-peer", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

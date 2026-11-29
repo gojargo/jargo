@@ -225,9 +225,13 @@ func buildSTT(cfg STTConfig, opts ...stt.Option) *stt.StreamService {
 	return newSTT(cfg, nil, opts...).svc
 }
 
+// newClientFunc creates the client a session streams on, authenticating with
+// apiKey. The client starts the tasks of its streams on manager, the service's.
+type newClientFunc func(apiKey string, manager *tasks.Manager) (transcriber, error)
+
 // newSTT builds the service's connector, creating each session's client with
 // newClient, or on Rime's endpoint when it is nil.
-func newSTT(cfg STTConfig, newClient func(apiKey string) (transcriber, error), opts ...stt.Option) *sttConnector {
+func newSTT(cfg STTConfig, newClient newClientFunc, opts ...stt.Option) *sttConnector {
 	c := &sttConnector{cfg: cfg, live: newSTTSettings(cfg), newClient: newClient}
 	c.current = c.snapshot()
 	c.svc = stt.NewStream("RimeSTT", c, cfg.SampleRate, opts...)
@@ -237,6 +241,11 @@ func newSTT(cfg STTConfig, newClient func(apiKey string) (transcriber, error), o
 // sttConnector opens the sessions of a Rime STT service. A session is the
 // connection to Rime for the length of the call, and streams each stretch of
 // speech as its own request on it.
+//
+// The sessions run on the session's loop (see AwaitsIO): each segment is a
+// task of the service, the client's streams start their tasks there too, and
+// they let go of the loop only at each wait, on the gRPC call and on their
+// queues and events. So the state they share needs no lock.
 type sttConnector struct {
 	cfg STTConfig
 	// live is the settings store updates are merged into.
@@ -247,14 +256,16 @@ type sttConnector struct {
 	svc *stt.StreamService
 	// newClient creates the client a session streams on; nil creates one on
 	// Rime's endpoint.
-	newClient func(apiKey string) (transcriber, error)
+	newClient newClientFunc
 
-	mu sync.Mutex
 	// current is a copy of the settings as they stand, which a segment takes
-	// its own copy of when it starts. The store itself is written on the
-	// goroutine applying updates, and a segment starts on another.
+	// its own copy of when it starts.
 	current STTSettings
 }
+
+// AwaitsIO reports that every wait of the sessions lets go of the session's
+// loop, so the service calls them on the loop (see stt.IOAwaiter).
+func (c *sttConnector) AwaitsIO() bool { return true }
 
 // snapshot copies the settings store.
 func (c *sttConnector) snapshot() STTSettings {
@@ -267,8 +278,6 @@ func (c *sttConnector) snapshot() STTSettings {
 
 // segmentSettings is the settings a segment starting now streams with.
 func (c *sttConnector) segmentSettings() STTSettings {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	return c.current
 }
 
@@ -331,10 +340,7 @@ func (c *sttConnector) PrepareSettings(delta any) error {
 // afterwards. Rime is told the settings as each segment's stream opens, so
 // there is no session to reopen.
 func (c *sttConnector) UpdateSettings(context.Context, settings.Changed) (bool, error) {
-	current := c.snapshot()
-	c.mu.Lock()
-	c.current = current
-	c.mu.Unlock()
+	c.current = c.snapshot()
 	return false, nil
 }
 
@@ -380,7 +386,7 @@ func (c *sttConnector) Connect(ctx context.Context, sampleRate int) (stt.Stream,
 	if newClient == nil {
 		newClient = newRimeSTTClient
 	}
-	client, err := newClient(c.cfg.APIKey)
+	client, err := newClient(c.cfg.APIKey, c.taskManager())
 	if err != nil {
 		return nil, err
 	}
@@ -395,7 +401,6 @@ func (c *sttConnector) Connect(ctx context.Context, sampleRate int) (stt.Stream,
 		client:    client,
 		sendRate:  sampleRate,
 		preSpeech: preSpeech,
-		wake:      make(chan struct{}, 1),
 	}, nil
 }
 
@@ -426,11 +431,7 @@ func (c *sttConnector) reportError(ctx context.Context, err error) {
 	if re := asRimeError(err); re != nil {
 		category = errorCategory(re)
 	}
-	// The Rime client blocks, so the session runs off the session's loop, and
-	// the report takes the loop.
-	c.svc.EventLoop().Run(func() {
-		c.svc.PushError(ctx, msg, err, false, processor.WithErrorCategory(category))
-	})
+	c.svc.PushError(ctx, msg, err, false, processor.WithErrorCategory(category))
 }
 
 // frameLanguage is the language a transcript is labeled with: tag when it
@@ -452,19 +453,8 @@ type segment struct {
 	previous *segment
 	// audio is the audio for the stream, ended by close.
 	audio *audioQueue
-	// published is closed once this segment's final is published or
-	// abandoned.
-	published chan struct{}
-}
-
-// isPublished reports whether the segment's final is out.
-func (s *segment) isPublished() bool {
-	select {
-	case <-s.published:
-		return true
-	default:
-		return false
-	}
+	// published is set once this segment's final is published or abandoned.
+	published tasks.Event
 }
 
 // sessionItem is what a session hands the service: a result, or a failure to
@@ -478,6 +468,9 @@ type sessionItem struct {
 // utterance per stream, so each VAD speech segment is streamed as its own
 // request: the audio between segments is kept only as the pre-speech of the
 // next one.
+//
+// The service calls it on the session's loop, and its segments are tasks of
+// the service, so its state is only touched on the loop.
 type sttSession struct {
 	c *sttConnector
 	// ctx is the segments' context, canceled when the session closes.
@@ -487,12 +480,11 @@ type sttSession struct {
 	// sendRate is the rate of the audio the session is given.
 	sendRate int
 	// wake tells the read that something changed.
-	wake chan struct{}
+	wake tasks.Event
 	// segmentTasks transcribe the segments, one task each; Close waits for
-	// them. Guarded by mu.
+	// them.
 	segmentTasks []*tasks.Task
 
-	mu    sync.Mutex
 	queue []sessionItem
 	// preSpeech holds the audio from just before speech, which starts the next
 	// segment.
@@ -515,28 +507,16 @@ type sttSession struct {
 	closed   bool
 }
 
-// signal wakes the read.
-func (s *sttSession) signal() {
-	select {
-	case s.wake <- struct{}{}:
-	default:
-	}
-}
-
 // enqueue hands an item to the read.
 func (s *sttSession) enqueue(item sessionItem) {
-	s.mu.Lock()
 	s.queue = append(s.queue, item)
-	s.mu.Unlock()
-	s.signal()
+	s.wake.Set()
 }
 
 // Send streams audio within a speech segment, and keeps the audio just before
 // one. The audio kept has been through the same resampling as the audio
 // streamed, so a segment's audio stays continuous where its pre-speech ends.
 func (s *sttSession) Send(pcm []byte) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
 		return nil
 	}
@@ -552,8 +532,6 @@ func (s *sttSession) Send(pcm []byte) error {
 // TakeAudioUsage returns the audio submitted to Rime since it was last called:
 // the segments' audio, their pre-speech included.
 func (s *sttSession) TakeAudioUsage() int64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	n := s.usage
 	s.usage = 0
 	return n
@@ -561,26 +539,18 @@ func (s *sttSession) TakeAudioUsage() int64 {
 
 // SpeechStarted starts a segment, streamed as its own request.
 func (s *sttSession) SpeechStarted() {
-	s.mu.Lock()
 	// A finalize from the speech before is not this one's.
 	s.finalizeRequested = false
-	s.endSegmentLocked()
-	stopped := s.closed || s.stopping
-	s.mu.Unlock()
-	if stopped || s.c.muted() || !s.c.usable() {
+	s.endSegment()
+	if s.closed || s.stopping || s.c.muted() || !s.c.usable() {
 		return
 	}
-	segmentSettings := s.c.segmentSettings()
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.segmentCount++
 	seg := &segment{
-		number:    s.segmentCount,
-		settings:  segmentSettings,
-		previous:  s.lastSegment,
-		audio:     newAudioQueue(),
-		published: make(chan struct{}),
+		number:   s.segmentCount,
+		settings: s.c.segmentSettings(),
+		previous: s.lastSegment,
+		audio:    newAudioQueue(),
 	}
 	s.segment, s.lastSegment = seg, seg
 	if preSpeech := s.preSpeech.Stop(); len(preSpeech) > 0 {
@@ -588,14 +558,13 @@ func (s *sttSession) SpeechStarted() {
 		seg.audio.put(preSpeech)
 	}
 	s.running++
-	// A task of the service per segment. The Rime client blocks on its own
-	// goroutines, so the transcription runs off the session's loop. The task is
-	// not canceled before it runs: the transcription notices the session's
-	// context ending itself, and accounts for the segment either way.
+	// A task of the service per segment. The task is not canceled before it
+	// runs: the transcription notices the session's context ending itself, and
+	// accounts for the segment either way.
 	name := fmt.Sprintf("rime_stt_%d", seg.number)
 	s.segmentTasks = append(s.segmentTasks,
 		s.c.taskManager().CreateTask(context.WithoutCancel(s.ctx), name, func(context.Context) {
-			tasks.Await(func() { s.transcribe(seg) })
+			s.transcribe(seg)
 		}))
 }
 
@@ -612,7 +581,6 @@ func (c *sttConnector) taskManager() *tasks.Manager {
 // segment streaming, the finalize is recorded with the service, so the
 // segment's final confirms it.
 func (s *sttSession) Finalize() error {
-	s.mu.Lock()
 	streaming := s.segment != nil
 	if streaming && s.c != nil && s.c.svc != nil {
 		// Recorded before the segment ends, so its final has a request to
@@ -622,27 +590,22 @@ func (s *sttSession) Finalize() error {
 	if streaming {
 		s.finalizeRequested = true
 	}
-	s.endSegmentLocked()
-	s.mu.Unlock()
+	s.endSegment()
 	return nil
 }
 
 // Stop ends the segment in progress so it can finish, and starts no other: the
 // pipeline is ending gracefully.
 func (s *sttSession) Stop() error {
-	s.mu.Lock()
-	s.endSegmentLocked()
+	s.endSegment()
 	s.stopping = true
-	s.mu.Unlock()
-	s.signal()
+	s.wake.Set()
 	return nil
 }
 
 // Drain gives the segments still streaming when the pipeline ends gracefully
 // the time they can take to finish. The read ends once they all have.
 func (s *sttSession) Drain() (time.Duration, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if !s.stopping {
 		return 0, nil
 	}
@@ -650,32 +613,25 @@ func (s *sttSession) Drain() (time.Duration, error) {
 }
 
 // Close stops at once, dropping the segments in progress, and closes the
-// client.
+// client. It lets go of the loop while it waits for the segments to end.
 func (s *sttSession) Close() error {
-	s.mu.Lock()
 	if s.closed {
-		s.mu.Unlock()
 		return nil
 	}
 	s.closed = true
-	s.endSegmentLocked()
-	s.mu.Unlock()
+	s.endSegment()
 	s.cancel()
-	s.mu.Lock()
 	segmentTasks := s.segmentTasks
 	s.segmentTasks = nil
-	s.mu.Unlock()
-	// Close is called off the session's loop (the client blocks), so the wait
-	// is a plain one.
 	for _, t := range segmentTasks {
-		<-t.Done()
+		_ = t.Wait(context.Background())
 	}
-	s.signal()
+	s.wake.Set()
 	return s.client.close()
 }
 
-// endSegmentLocked ends the audio of the segment streaming, if any.
-func (s *sttSession) endSegmentLocked() {
+// endSegment ends the audio of the segment streaming, if any.
+func (s *sttSession) endSegment() {
 	if s.segment != nil {
 		s.segment.audio.close()
 		s.segment = nil
@@ -684,30 +640,27 @@ func (s *sttSession) endSegmentLocked() {
 
 // Recv returns the next result, reporting the failures that come before it. It
 // ends when the session closes, or once the segments have finished after the
-// pipeline asked it to stop.
+// pipeline asked it to stop. It lets go of the loop while it waits.
 func (s *sttSession) Recv() ([]stt.Result, error) {
+	task := tasks.Current()
 	for {
-		s.mu.Lock()
 		if len(s.queue) > 0 {
 			item := s.queue[0]
 			s.queue = s.queue[1:]
-			s.mu.Unlock()
 			if item.err != nil {
 				s.c.reportError(s.ctx, item.err)
 				continue
 			}
 			return []stt.Result{item.result}, nil
 		}
-		closed := s.closed
-		drained := s.stopping && s.running == 0
-		s.mu.Unlock()
-		if closed {
+		if s.closed {
 			return nil, errSTTSessionClosed
 		}
-		if drained {
+		if s.stopping && s.running == 0 {
 			return nil, io.EOF
 		}
-		<-s.wake
+		s.wake.Wait(context.Background(), task)
+		s.wake.Clear()
 	}
 }
 
@@ -715,15 +668,13 @@ func (s *sttSession) Recv() ([]stt.Result, error) {
 // order.
 func (s *sttSession) transcribe(seg *segment) {
 	defer func() {
-		close(seg.published)
+		seg.published.Set()
 		seg.previous = nil
-		s.mu.Lock()
 		if s.segment == seg {
 			s.segment = nil
 		}
 		s.running--
-		s.mu.Unlock()
-		s.signal()
+		s.wake.Set()
 	}()
 
 	segmentSettings := &seg.settings
@@ -739,7 +690,7 @@ func (s *sttSession) transcribe(seg *segment) {
 			// Drop a later segment's interims until the earlier final is out;
 			// the next interim replaces them.
 			previous := seg.previous
-			if text != "" && (previous == nil || previous.isPublished()) {
+			if text != "" && (previous == nil || previous.published.IsSet()) {
 				s.enqueue(sessionItem{result: stt.Result{Text: text, Language: interimLanguage}})
 			}
 		})
@@ -751,9 +702,7 @@ func (s *sttSession) transcribe(seg *segment) {
 		return
 	}
 	if previous := seg.previous; previous != nil {
-		select {
-		case <-previous.published:
-		case <-s.ctx.Done():
+		if !previous.published.Wait(s.ctx, tasks.Current()) {
 			return
 		}
 	}
@@ -762,21 +711,18 @@ func (s *sttSession) transcribe(seg *segment) {
 
 // pushFinal hands a segment's final transcript on.
 func (s *sttSession) pushFinal(seg *segment, final transcriptFinal) {
-	s.mu.Lock()
 	// Once the user speaks again, this final covers only the words before they
 	// resumed, so only the latest segment's final is finalized.
 	latest := seg.number == s.segmentCount
 	// An empty final has no words to add, but the latest one still tells the
 	// user turn that no more transcripts are coming.
 	if final.text == "" && !latest {
-		s.mu.Unlock()
 		return
 	}
 	fromFinalize := latest && s.finalizeRequested
 	if fromFinalize {
 		s.finalizeRequested = false
 	}
-	s.mu.Unlock()
 	s.enqueue(sessionItem{result: stt.Result{
 		Text:         final.text,
 		Final:        true,
@@ -786,22 +732,19 @@ func (s *sttSession) pushFinal(seg *segment, final transcriptFinal) {
 	}})
 }
 
-// audioQueue is the audio of one segment, in order, until it is closed.
+// audioQueue is the audio of one segment, in order, until it is closed. The
+// session fills it on the loop; what reads it may be a task of the loop, which
+// waits for it with the loop let go, or another goroutine, so it keeps its own
+// lock, never held across a wait.
 type audioQueue struct {
 	mu     sync.Mutex
 	items  [][]byte
 	closed bool
-	ready  chan struct{}
+	// ready is set while there may be something to take.
+	ready tasks.Event
 }
 
-func newAudioQueue() *audioQueue { return &audioQueue{ready: make(chan struct{}, 1)} }
-
-func (q *audioQueue) notify() {
-	select {
-	case q.ready <- struct{}{}:
-	default:
-	}
-}
+func newAudioQueue() *audioQueue { return &audioQueue{} }
 
 // put adds a chunk.
 func (q *audioQueue) put(pcm []byte) {
@@ -810,7 +753,7 @@ func (q *audioQueue) put(pcm []byte) {
 		q.items = append(q.items, pcm)
 	}
 	q.mu.Unlock()
-	q.notify()
+	q.ready.Set()
 }
 
 // close ends the audio.
@@ -818,11 +761,12 @@ func (q *audioQueue) close() {
 	q.mu.Lock()
 	q.closed = true
 	q.mu.Unlock()
-	q.notify()
+	q.ready.Set()
 }
 
 // next returns the next chunk, or false once the audio has ended.
 func (q *audioQueue) next(ctx context.Context) ([]byte, bool, error) {
+	task := tasks.Current()
 	for {
 		q.mu.Lock()
 		if len(q.items) > 0 {
@@ -832,13 +776,14 @@ func (q *audioQueue) next(ctx context.Context) ([]byte, bool, error) {
 			return pcm, true, nil
 		}
 		closed := q.closed
+		// Cleared while the queue is seen empty, under the lock a put takes,
+		// so a put after this sets it again.
+		q.ready.Clear()
 		q.mu.Unlock()
 		if closed {
 			return nil, false, nil
 		}
-		select {
-		case <-q.ready:
-		case <-ctx.Done():
+		if !q.ready.Wait(ctx, task) {
 			return nil, false, ctx.Err()
 		}
 	}

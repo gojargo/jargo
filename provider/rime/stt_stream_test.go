@@ -105,7 +105,7 @@ func TestSTTFinalsKeepSpeechOrderAndEachSegmentKeepsItsSettings(t *testing.T) {
 	first := nextStream(t, client)
 	r.send(frames.NewSTTUpdateSettingsFrame(&settings.STT{Language: settings.Set("es-MX")}))
 	waitFor(t, "the language was never updated", func() bool {
-		return r.c.segmentSettings().Language.Or("") == "es-MX"
+		return r.segmentSettings().Language.Or("") == "es-MX"
 	})
 	r.speak(audioFrame(pcm(1), 16000))
 	second := nextStream(t, client)
@@ -254,7 +254,7 @@ func TestSTTCredentialFailureRecoversWhenMarkedUsable(t *testing.T) {
 // in part): a client that cannot be created for want of a key is an
 // authentication failure, which leaves the service unusable.
 func TestSTTMissingKeyIsAnAuthenticationFailure(t *testing.T) {
-	_, err := newSTTClient("", nil)
+	_, err := newSTTClient("", nil, nil)
 	re := asRimeError(err)
 	if re == nil || re.kind != kindAuthentication {
 		t.Fatalf("error = %v, want an authentication failure", err)

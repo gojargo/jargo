@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // waitTimeout bounds every wait in these tests.
@@ -88,7 +89,10 @@ func (f *fakeRime) stream(
 	}
 	f.streams = append(f.streams, s)
 	f.mu.Unlock()
-	f.newStream <- s
+	// The stream is called on the session's loop, as the client it stands in
+	// for is, so its waits let go of the loop. The audio is read by a plain
+	// goroutine, which the queue it reads from allows.
+	tasks.Await(func() { f.newStream <- s })
 	defer close(s.closed)
 
 	uploadCtx, cancel := context.WithCancel(ctx)
@@ -116,23 +120,32 @@ func (f *fakeRime) stream(
 
 	var final *transcriptFinal
 	for {
-		select {
-		case u := <-s.updates:
-			switch v := u.(type) {
-			case transcriptUpdate:
-				onUpdate(v)
-			case transcriptFinal:
-				final = &v
-			case error:
-				return transcriptFinal{}, v
-			case nil:
-				if final == nil {
-					return transcriptFinal{}, newRimeError(kindStream, "The service ended without a final transcript")
-				}
-				return *final, nil
+		var (
+			u        any
+			canceled bool
+		)
+		tasks.Await(func() {
+			select {
+			case u = <-s.updates:
+			case <-ctx.Done():
+				canceled = true
 			}
-		case <-ctx.Done():
+		})
+		if canceled {
 			return transcriptFinal{}, newRimeError(kindCancelled, "Transcription canceled")
+		}
+		switch v := u.(type) {
+		case transcriptUpdate:
+			onUpdate(v)
+		case transcriptFinal:
+			final = &v
+		case error:
+			return transcriptFinal{}, v
+		case nil:
+			if final == nil {
+				return transcriptFinal{}, newRimeError(kindStream, "The service ended without a final transcript")
+			}
+			return *final, nil
 		}
 	}
 }
@@ -156,7 +169,7 @@ type sttRun struct {
 func runSTT(t *testing.T, cfg STTConfig, client *fakeRime, downstream ...processor.Processor) *sttRun {
 	t.Helper()
 	r := &sttRun{client: client}
-	return r.run(t, cfg, func(apiKey string) (transcriber, error) {
+	return r.run(t, cfg, func(apiKey string, _ *tasks.Manager) (transcriber, error) {
 		r.mu.Lock()
 		r.keys = append(r.keys, apiKey)
 		r.mu.Unlock()
@@ -167,14 +180,14 @@ func runSTT(t *testing.T, cfg STTConfig, client *fakeRime, downstream ...process
 // runSTTWith starts a service with cfg whose sessions create their client with
 // newClient.
 func runSTTWith(
-	t *testing.T, cfg STTConfig, newClient func(string) (transcriber, error), downstream ...processor.Processor,
+	t *testing.T, cfg STTConfig, newClient newClientFunc, downstream ...processor.Processor,
 ) *sttRun {
 	t.Helper()
 	return (&sttRun{}).run(t, cfg, newClient, downstream...)
 }
 
 func (r *sttRun) run(
-	t *testing.T, cfg STTConfig, newClient func(string) (transcriber, error), downstream ...processor.Processor,
+	t *testing.T, cfg STTConfig, newClient newClientFunc, downstream ...processor.Processor,
 ) *sttRun {
 	t.Helper()
 	r.done = make(chan error, 1)
@@ -228,6 +241,14 @@ func (r *sttRun) start(t *testing.T, downstream ...processor.Processor) {
 			t.Error("the pipeline did not finish")
 		}
 	})
+}
+
+// segmentSettings is the settings a segment starting now would stream with,
+// read on the session's loop, where they are written.
+func (r *sttRun) segmentSettings() STTSettings {
+	var s STTSettings
+	r.c.svc.EventLoop().Run(func() { s = r.c.segmentSettings() })
+	return s
 }
 
 // waitConnected waits for the service to hold its session.

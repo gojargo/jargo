@@ -13,6 +13,7 @@ import (
 
 	"github.com/gojargo/jargo/provider/rime/internal/rimepb"
 	"github.com/gojargo/jargo/provider/rime/internal/rimepcm"
+	"github.com/gojargo/jargo/tasks"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
@@ -244,10 +245,20 @@ type transcriber interface {
 
 // sttClient is a connection to Rime's speech recognition, which any number of
 // streams share.
+//
+// A stream runs on the session's loop when it is called from a task of it: it
+// lets go of the loop at each wait (for the connection, at each call on the
+// gRPC stream, and on its source and events), and sends its audio from a task
+// of the service, started on manager.
 type sttClient struct {
 	apiKey string
 	conn   *grpc.ClientConn
+	// manager starts the tasks of the streams: the service's, or nil for
+	// plain goroutines.
+	manager *tasks.Manager
 
+	// mu guards closed, for a client closed from another goroutine. It is
+	// never held across a wait.
 	mu     sync.Mutex
 	closed bool
 }
@@ -260,13 +271,13 @@ func dialSTT() (*grpc.ClientConn, error) {
 }
 
 // newRimeSTTClient creates a client on Rime's endpoint, authenticating with
-// apiKey.
-func newRimeSTTClient(apiKey string) (transcriber, error) {
+// apiKey, whose streams start their tasks on manager.
+func newRimeSTTClient(apiKey string, manager *tasks.Manager) (transcriber, error) {
 	conn, err := dialSTT()
 	if err != nil {
 		return nil, err
 	}
-	client, err := newSTTClient(apiKey, conn)
+	client, err := newSTTClient(apiKey, conn, manager)
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -274,15 +285,17 @@ func newRimeSTTClient(apiKey string) (transcriber, error) {
 	return client, nil
 }
 
-// newSTTClient builds a client authenticating with apiKey over conn.
-func newSTTClient(apiKey string, conn *grpc.ClientConn) (*sttClient, error) {
+// newSTTClient builds a client authenticating with apiKey over conn, whose
+// streams start their tasks on manager.
+func newSTTClient(apiKey string, conn *grpc.ClientConn, manager *tasks.Manager) (*sttClient, error) {
 	if strings.TrimSpace(apiKey) == "" {
 		return nil, newRimeError(kindAuthentication, "Provide an API key")
 	}
-	return &sttClient{apiKey: apiKey, conn: conn}, nil
+	return &sttClient{apiKey: apiKey, conn: conn, manager: manager}, nil
 }
 
-// close closes the connection. A stream started afterwards fails.
+// close closes the connection, letting go of the loop while it shuts down. A
+// stream started afterwards fails.
 func (c *sttClient) close() error {
 	c.mu.Lock()
 	if c.closed {
@@ -291,7 +304,9 @@ func (c *sttClient) close() error {
 	}
 	c.closed = true
 	c.mu.Unlock()
-	return c.conn.Close()
+	var err error
+	tasks.Await(func() { err = c.conn.Close() })
+	return err
 }
 
 func (c *sttClient) checkOpen() error {
@@ -304,8 +319,15 @@ func (c *sttClient) checkOpen() error {
 }
 
 // ready waits for the connection to be ready, for as long as
-// sttConnectionTimeout allows.
+// sttConnectionTimeout allows, letting go of the loop while it does.
 func (c *sttClient) ready(ctx context.Context) error {
+	var err error
+	tasks.Await(func() { err = c.awaitReady(ctx) })
+	return err
+}
+
+// awaitReady is ready, blocking.
+func (c *sttClient) awaitReady(ctx context.Context) error {
 	waitCtx, cancel := context.WithTimeout(ctx, sttConnectionTimeout)
 	defer cancel()
 	c.conn.Connect()
@@ -341,7 +363,7 @@ func (c *sttClient) stream(
 	if err := c.ready(ctx); err != nil {
 		return transcriptFinal{}, err
 	}
-	call := &transcriptionCall{opts: opts, source: source, onUpdate: onUpdate, accepted: make(chan struct{})}
+	call := &transcriptionCall{opts: opts, source: source, onUpdate: onUpdate}
 	return call.run(ctx, c)
 }
 
@@ -354,18 +376,23 @@ type transcriptionCall struct {
 
 	stream rimepb.SpeechToText_TranscribeStreamingClient
 	cancel context.CancelCauseFunc
-	// accepted is closed once Rime accepts the configuration, which is when
-	// the audio starts going out.
-	accepted  chan struct{}
+	// accepted is set once Rime accepts the configuration, which is when the
+	// audio starts going out.
+	accepted  tasks.Event
 	inputDone atomic.Bool
 
+	// mu guards what the two halves of the call share, for a call whose halves
+	// run as plain goroutines. On the session's loop they take turns. It is
+	// never held across a wait.
 	mu        sync.Mutex
 	requestID string
 	timers    []*time.Timer
 }
 
-// run makes the call and waits for both of its halves. The first failure is
-// the one reported, whichever half met it.
+// run makes the call and waits for both of its halves: the audio goes out from
+// a task of its own while the responses are read here. The first failure is
+// the one reported, whichever half met it. Each wait on the call lets go of
+// the loop, and each response is handled on it.
 func (t *transcriptionCall) run(ctx context.Context, c *sttClient) (transcriptFinal, error) {
 	callCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -373,23 +400,30 @@ func (t *transcriptionCall) run(ctx context.Context, c *sttClient) (transcriptFi
 	defer t.stopTimers()
 
 	md := metadata.Pairs("authorization", "Bearer "+c.apiKey)
-	stream, err := rimepb.NewSpeechToTextClient(c.conn).TranscribeStreaming(
-		metadata.NewOutgoingContext(callCtx, md),
-		grpc.MaxCallRecvMsgSize(sttReceiveBytes),
-		grpc.MaxCallSendMsgSize(sttSendBytes),
+	var (
+		stream rimepb.SpeechToText_TranscribeStreamingClient
+		err    error
 	)
+	tasks.Await(func() {
+		stream, err = rimepb.NewSpeechToTextClient(c.conn).TranscribeStreaming(
+			metadata.NewOutgoingContext(callCtx, md),
+			grpc.MaxCallRecvMsgSize(sttReceiveBytes),
+			grpc.MaxCallSendMsgSize(sttSendBytes),
+		)
+	})
 	if err != nil {
 		return transcriptFinal{}, t.failure(callCtx, t.statusError(err, nil))
 	}
 	t.stream = stream
 	admission := t.deadline(sttAcceptanceTimeout, "Transcription acceptance timed out")
-	if err := stream.Send(t.configRequest()); err != nil && !errors.Is(err, io.EOF) {
+	config := t.configRequest()
+	tasks.Await(func() { err = stream.Send(config) })
+	if err != nil && !errors.Is(err, io.EOF) {
 		return transcriptFinal{}, t.failure(callCtx, t.statusError(err, nil))
 	}
 
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		if err := t.produce(callCtx); err != nil {
+	producer := c.manager.CreateTask(callCtx, "rime_stt_audio", func(ctx context.Context) {
+		if err := t.produce(ctx); err != nil {
 			cancel(err)
 		}
 	})
@@ -397,7 +431,7 @@ func (t *transcriptionCall) run(ctx context.Context, c *sttClient) (transcriptFi
 	if readErr != nil {
 		cancel(readErr)
 	}
-	wg.Wait()
+	_ = producer.Wait(context.WithoutCancel(ctx))
 	if readErr != nil {
 		return transcriptFinal{}, t.failure(callCtx, readErr)
 	}
@@ -481,10 +515,12 @@ func (t *transcriptionCall) setRequestID(id string) {
 
 // statusError is the failure a gRPC error means, with the request identity
 // the call's metadata carries.
+//
+// Reading the headers waits for them, so it lets go of the loop.
 func (t *transcriptionCall) statusError(err error, trailers metadata.MD) *rimeError {
 	var headers metadata.MD
 	if t.stream != nil {
-		headers, _ = t.stream.Header()
+		tasks.Await(func() { headers, _ = t.stream.Header() })
 		if trailers == nil {
 			trailers = t.stream.Trailer()
 		}
@@ -497,10 +533,11 @@ func (t *transcriptionCall) statusError(err error, trailers metadata.MD) *rimeEr
 
 // produce sends the audio once Rime has accepted the stream, and ends the
 // input when the source ends, which asks Rime for the final transcript.
+//
+// It waits for the acceptance and for the source, and sends, with the loop let
+// go.
 func (t *transcriptionCall) produce(ctx context.Context) error {
-	select {
-	case <-t.accepted:
-	case <-ctx.Done():
+	if !t.accepted.Wait(ctx, tasks.Current()) {
 		return nil
 	}
 	input, err := newInputAudio(t.opts.sampleRate)
@@ -508,8 +545,8 @@ func (t *transcriptionCall) produce(ctx context.Context) error {
 		return err
 	}
 	for {
-		data, ok, err := t.source.next(ctx)
-		if err != nil {
+		data, ok, nextErr := t.source.next(ctx)
+		if nextErr != nil {
 			return sourceFailure(ctx)
 		}
 		if !ok {
@@ -522,22 +559,27 @@ func (t *transcriptionCall) produce(ctx context.Context) error {
 			}
 		}
 	}
-	if err := input.finish(); err != nil {
+	if err = input.finish(); err != nil {
 		return err
 	}
 	t.inputDone.Store(true)
 	t.deadline(sttCompletionTimeout, "Transcription completion timed out")
-	if err := t.stream.CloseSend(); err != nil {
+	tasks.Await(func() { err = t.stream.CloseSend() })
+	if err != nil {
 		return t.statusError(err, nil)
 	}
 	return nil
 }
 
-// sendAudio sends one message of audio, and reports whether the call took it.
+// sendAudio sends one message of audio, letting go of the loop until the call
+// has taken it, and reports whether it did.
 func (t *transcriptionCall) sendAudio(part []byte) bool {
-	return t.stream.Send(&rimepb.StreamingTranscriptionRequest{
+	req := &rimepb.StreamingTranscriptionRequest{
 		Payload: &rimepb.StreamingTranscriptionRequest_Audio{Audio: part},
-	}) == nil
+	}
+	var err error
+	tasks.Await(func() { err = t.stream.Send(req) })
+	return err == nil
 }
 
 // sourceFailure is what a failed read of the audio source means: the failure
@@ -550,15 +592,22 @@ func sourceFailure(ctx context.Context) error {
 }
 
 // read takes the responses until the call ends, handing each interim update on,
-// and returns the final transcript.
+// and returns the final transcript. It lets go of the loop while it waits for
+// the headers and for each response.
 func (t *transcriptionCall) read(ctx context.Context, admission *time.Timer) (transcriptFinal, error) {
-	if headers, err := t.stream.Header(); err == nil {
+	var (
+		headers metadata.MD
+		err     error
+	)
+	tasks.Await(func() { headers, err = t.stream.Header() })
+	if err == nil {
 		t.setRequestID(requestID(headers, nil, ""))
 	}
 	state := newTranscriptState(sttTranscriptBytes, t.opts.outputContract)
 	accepted := false
 	for {
-		message, err := t.stream.Recv()
+		var message *rimepb.StreamingTranscriptionResponse
+		tasks.Await(func() { message, err = t.stream.Recv() })
 		if errors.Is(err, io.EOF) {
 			break
 		}
@@ -574,7 +623,7 @@ func (t *transcriptionCall) read(ctx context.Context, admission *time.Timer) (tr
 		}
 		if state.language != "" && !accepted {
 			accepted = true
-			close(t.accepted)
+			t.accepted.Set()
 			admission.Stop()
 		}
 		if hasUpdate {

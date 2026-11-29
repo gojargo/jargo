@@ -10,13 +10,14 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // Ported from upstream (test_default_settings_and_lazy_client): the defaults,
 // and no client until the service starts.
 func TestSTTDefaultSettingsAndLazyClient(t *testing.T) {
 	created := 0
-	c := newSTT(STTConfig{APIKey: "test"}, func(string) (transcriber, error) {
+	c := newSTT(STTConfig{APIKey: "test"}, func(string, *tasks.Manager) (transcriber, error) {
 		created++
 		return newFakeRime(), nil
 	})
@@ -73,7 +74,7 @@ func TestSTTLanguageIsStoredAsItsTag(t *testing.T) {
 	for _, want := range []string{string(language.EnglishUS), "xx-YY"} {
 		r.send(frames.NewSTTUpdateSettingsFrame(&settings.STT{Language: settings.Set(want)}))
 		waitFor(t, "the language never became "+want, func() bool {
-			return r.c.segmentSettings().Language.Or("") == want
+			return r.segmentSettings().Language.Or("") == want
 		})
 	}
 }
@@ -119,9 +120,9 @@ func TestSTTModelAndExtraUpdatesAreIgnored(t *testing.T) {
 	delta.Extra = map[string]any{"speed": 2}
 	r.send(frames.NewSTTUpdateSettingsFrame(delta))
 	waitFor(t, "the language was never updated", func() bool {
-		return r.c.segmentSettings().Language.Or("") == "es"
+		return r.segmentSettings().Language.Or("") == "es"
 	})
-	s := r.c.segmentSettings()
+	s := r.segmentSettings()
 	if _, ok := s.Model.Value(); ok {
 		t.Errorf("model = %v, want none", s.Model)
 	}
@@ -154,7 +155,7 @@ func TestSTTInvalidSettingsUpdateIsRejectedWhole(t *testing.T) {
 
 	r.send(frames.NewSTTUpdateSettingsFrame(&settings.STT{Language: settings.Set("es-MX")}))
 	waitFor(t, "a valid update was not applied", func() bool {
-		return r.c.segmentSettings().Language.Or("") == "es-MX"
+		return r.segmentSettings().Language.Or("") == "es-MX"
 	})
 }
 
