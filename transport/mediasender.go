@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/audio/resample"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // mediaSender streams one outgoing destination. Everything it holds is per
@@ -19,6 +20,12 @@ import (
 // mixer blended into it, and whether the bot currently holds the floor on it. A
 // transport carrying several outgoing streams has one sender each, so a turn on
 // one stream neither shares a buffer with nor silences another.
+//
+// Its work runs as three tasks of the session: the audio task paces the audio
+// queue out to the transport, the clock task delivers the frames waiting for
+// their timestamp, and the video task sends the outgoing video. They are
+// created, canceled and waited for from the output's frame handling, and the
+// state they share with it needs no more protection than the loop gives.
 type mediaSender struct {
 	out         *BaseOutput
 	destination string
@@ -32,23 +39,16 @@ type mediaSender struct {
 	filter audio.Filter
 	// volume (VolumeFrame) and volumeGain (VolumeGainFrame) scale the audio
 	// taken from the queue, after the filter and before the mixer. They are
-	// updated in order with the audio, and only the audio loop touches them.
+	// updated in order with the audio, and only the audio task touches them.
 	volume     float64
 	volumeGain float64
 
-	// resampleMu guards the resampler. Converting happens on the process
-	// goroutine, but the audio loop ends a turn and resets it from its own, so
-	// the two have to be kept apart.
+	// resampleMu guards the resampler. Converting happens on the process task,
+	// and the audio task ends a turn and resets it, so the two are kept apart
+	// even when they are not taking turns on a loop.
 	resampleMu sync.Mutex
 	resampler  *resample.Resampler
 	resampleIn int
-
-	// writeMu serializes the calls into the transport's WriteAudio for this
-	// destination. The audio loop writes from its own goroutine, and an urgent
-	// keypress is sounded from the process goroutine ahead of the queued audio,
-	// so without it the two would drive the transport's encoder (a serializer's
-	// resampler, say) at the same time.
-	writeMu sync.Mutex
 
 	bufMu sync.Mutex
 	// audioRuns is the incoming audio waiting to be cut into chunks, as runs of
@@ -61,18 +61,17 @@ type mediaSender struct {
 	// reads that type to tell which of the two it is pacing out.
 	newChunk func(pcm []byte, sampleRate, numChannels int) frames.Frame
 
-	// lifeMu serializes starting and stopping the audio loop.
-	lifeMu      sync.Mutex
-	audioOut    *frameQueue
-	audioCtx    context.Context
-	audioCancel context.CancelFunc
-	audioWG     sync.WaitGroup
-	// clockQ delivers frames carrying a presentation timestamp at the moment
-	// that timestamp names. See clockqueue.go.
-	clockQ *clockQueue
-	// drainWait, set under bufMu before a drain marker is queued, is closed by
-	// the audio loop once it has paced out everything ahead of the marker.
-	drainWait chan struct{}
+	// audioQueue holds the frames the audio task paces out, in order: the
+	// chunks of audio, and the frames that wait behind them. It is made anew
+	// each time the audio task is created.
+	audioQueue *frameQueue
+	audioTask  *tasks.Task
+	// clockQueue holds the frames carrying a presentation timestamp until the
+	// clock task delivers them at the moment it names. See clockqueue.go.
+	clockQueue *clockQueue
+	clockTask  *tasks.Task
+	// clockFrame is the frame the clock task is waiting to push, if any.
+	clockFrame frames.Frame
 
 	// Bot-speaking detection: BotStartedSpeakingFrame is broadcast when the
 	// bot's audio starts flowing on this destination and BotStoppedSpeakingFrame
@@ -89,7 +88,7 @@ type mediaSender struct {
 	// botSpeechLastAt is when the bot was last audibly speaking.
 	botSpeechLastAt time.Time
 
-	// video is the outgoing video: the images shown and the loop sending them.
+	// video is the outgoing video: the images shown and the task sending them.
 	video videoOut
 }
 
@@ -106,73 +105,87 @@ func newMediaSender(out *BaseOutput, destination string) *mediaSender {
 		filter:      out.filterFor(destination),
 		volume:      out.params.AudioOutStartVolume(),
 		volumeGain:  1.0,
+		clockQueue:  newClockQueue(),
 	}
 }
 
-// start brings the sender's audio loop and clock up.
+// start brings the sender up: its tasks, and the mixer blended into its audio.
 func (s *mediaSender) start(ctx context.Context) {
-	s.lifeMu.Lock()
-	defer s.lifeMu.Unlock()
-
 	s.bufMu.Lock()
 	s.clearAudioBuffer()
 	s.bufMu.Unlock()
 
+	s.createVideoTask(ctx)
+	s.createClockTask(ctx)
+	s.createAudioTask(ctx)
+
 	if s.mixer != nil {
 		_ = s.mixer.Start(ctx, s.sampleRate)
 	}
-
-	s.audioCtx, s.audioCancel = context.WithCancel(ctx)
-	s.audioOut = newFrameQueue()
-	s.audioWG.Add(1)
-	go s.audioLoop(s.audioCtx)
-
-	if s.clockQ == nil {
-		s.clockQ = newClockQueue(s.out)
-	}
-	s.clockQ.start(ctx)
-
-	s.createVideoTask(ctx)
 }
 
-// drainClock waits for the frames held for their presentation timestamp to go
-// out, for an ending stream. See clockQueue.drain.
-func (s *mediaSender) drainClock(ctx context.Context) {
-	s.lifeMu.Lock()
-	q := s.clockQ
-	s.lifeMu.Unlock()
-	if q != nil {
-		q.drain(ctx)
+// stop ends the sender for a graceful end: the audio task and the clock task
+// work through what is queued up to f, which ends them, and are waited for.
+// What the pipeline produced before it ended so still goes out, the audio at
+// its pace and the timed frames each at its time, ahead of the end. The video
+// task goes last, since it may still be drawing what the others waited on.
+//
+// The sub-chunk tail of the audio is flushed first, padded out to a chunk, so
+// the last of the audio plays too.
+//
+// A bot still holding the floor is not reported as stopping: the session is
+// ending, not the bot's turn, and nothing downstream is left to act on it.
+func (s *mediaSender) stop(ctx context.Context, f *frames.EndFrame) {
+	if s.audioTask != nil {
+		s.enqueueFlushedAudioBuffer()
 	}
-}
 
-// stop tears the sender down. A bot still holding the floor is not reported as
-// stopping: the session is ending, not the bot's turn, and nothing downstream
-// is left to act on it.
-func (s *mediaSender) stop(ctx context.Context) {
-	s.botMu.Lock()
-	s.botSpeaking = false
-	s.ttsAudioReceived = false
-	s.botMu.Unlock()
-
-	s.lifeMu.Lock()
-	defer s.lifeMu.Unlock()
+	// Let the tasks process their queues until they reach the EndFrame.
+	s.clockQueue.put(endPTS, f)
+	if s.audioQueue != nil {
+		s.audioQueue.push(f)
+	}
+	if s.audioTask != nil {
+		_ = s.audioTask.Wait(ctx)
+	}
+	if s.clockTask != nil {
+		_ = s.clockTask.Wait(ctx)
+	}
+	s.forgetBotSpeaking()
 
 	if s.mixer != nil {
 		_ = s.mixer.Stop(ctx)
 	}
-	cancel := s.audioCancel
-	s.audioCancel = nil
-	if cancel != nil {
-		cancel()
-		s.audioWG.Wait()
+
+	// The video task can go now.
+	s.cancelVideoTask(ctx)
+}
+
+// cancel ends the sender at once, for a CancelFrame: whatever is still queued
+// is dropped.
+func (s *mediaSender) cancel(ctx context.Context) {
+	s.cleanup(ctx)
+}
+
+// cleanup cancels the sender's tasks and stops its mixer, so it generates
+// nothing more. Since everything is being canceled, the order does not matter.
+func (s *mediaSender) cleanup(ctx context.Context) {
+	s.forgetBotSpeaking()
+	s.cancelAudioTask(ctx)
+	s.cancelClockTask(ctx)
+	s.cancelVideoTask(ctx)
+	if s.mixer != nil {
+		_ = s.mixer.Stop(ctx)
 	}
-	if s.clockQ != nil {
-		s.clockQ.stop()
-	}
-	// The video loop goes last: it may still be drawing what the audio and
-	// the clock were waiting on.
-	s.cancelVideoTask()
+}
+
+// forgetBotSpeaking clears the bot-speaking state without reporting it, for a
+// sender that is ending.
+func (s *mediaSender) forgetBotSpeaking() {
+	s.botMu.Lock()
+	s.botSpeaking = false
+	s.ttsAudioReceived = false
+	s.botMu.Unlock()
 }
 
 // closeResampler frees the native resampler handle, if one was created.
@@ -207,34 +220,6 @@ func (s *mediaSender) resetResampler() {
 	}
 }
 
-// drainAudio blocks until the audio loop has paced out everything it has queued,
-// so a graceful EndFrame lets the bot finish speaking (a farewell, say) instead
-// of cutting off. A CancelFrame or an interruption skips it and stops at once. It
-// queues a marker behind the buffered audio and waits for the loop to reach it.
-func (s *mediaSender) drainAudio(ctx context.Context) {
-	s.bufMu.Lock()
-	ac := s.audioCtx
-	s.bufMu.Unlock()
-	if ac == nil {
-		return
-	}
-
-	// Pad and flush the sub-chunk tail so the last of the audio plays too.
-	s.enqueueFlushedAudioBuffer()
-
-	s.bufMu.Lock()
-	done := make(chan struct{})
-	s.drainWait = done
-	s.bufMu.Unlock()
-
-	s.audioOut.push(drainMarker)
-	select {
-	case <-done:
-	case <-ac.Done():
-	case <-ctx.Done():
-	}
-}
-
 // handleAudioFrame resamples incoming audio to the output rate, buffers it, and
 // emits fixed-size chunks, each rebuilt as the frame type it was buffered from
 // and addressed to this sender's destination.
@@ -256,11 +241,13 @@ func (s *mediaSender) handleAudioFrame(f frames.Frame) {
 		chunk.Base().SetInterruptible(!uninterruptible)
 		chunks = append(chunks, chunk)
 	}
-	out := s.audioOut
 	s.bufMu.Unlock()
 
+	if s.audioQueue == nil {
+		return
+	}
 	for _, chunk := range chunks {
-		out.push(chunk)
+		s.audioQueue.push(chunk)
 	}
 }
 
@@ -278,16 +265,12 @@ func (s *mediaSender) address(f frames.Frame) frames.Frame {
 // it to be discarded when the buffer is cleared.
 func (s *mediaSender) handleTTSStopped(ctx context.Context, f *frames.TTSStoppedFrame) error {
 	s.enqueueFlushedAudioBuffer()
-
-	s.bufMu.Lock()
-	audioCtx, out := s.audioCtx, s.audioOut
-	s.bufMu.Unlock()
-	if audioCtx == nil || out == nil {
+	if s.audioTask == nil {
 		return s.out.PushFrame(ctx, f, processor.Downstream)
 	}
-	// The audio loop forwards it downstream once it reaches it, so that the stop
+	// The audio task forwards it downstream once it reaches it, so that the stop
 	// lands after the audio it ends rather than ahead of it.
-	out.push(f)
+	s.audioQueue.push(f)
 	return nil
 }
 
@@ -296,15 +279,18 @@ func (s *mediaSender) handleTTSStopped(ctx context.Context, f *frames.TTSStopped
 // as it arrives. A text frame that belongs with the words being spoken, say,
 // would otherwise overtake the audio it describes by however much is buffered.
 func (s *mediaSender) handleSyncFrame(ctx context.Context, f frames.Frame) {
-	s.bufMu.Lock()
-	audioCtx, out := s.audioCtx, s.audioOut
-	s.bufMu.Unlock()
-	if audioCtx == nil || out == nil {
-		// Nothing is pacing anything yet, so there is nothing to wait behind.
+	if s.audioTask == nil {
+		// Nothing is pacing anything, so there is nothing to wait behind.
 		_ = s.out.PushFrame(ctx, f, processor.Downstream)
 		return
 	}
-	out.push(f)
+	s.audioQueue.push(f)
+}
+
+// handleTimedFrame queues a frame carrying a presentation timestamp on the
+// clock, to be pushed downstream when the clock reaches it.
+func (s *mediaSender) handleTimedFrame(pts int64, f frames.Frame) {
+	s.clockQueue.put(time.Duration(pts), f)
 }
 
 // enqueueFlushedAudioBuffer queues every bit of audio still held back at the end
@@ -350,14 +336,13 @@ func (s *mediaSender) enqueueFlushedAudioBuffer() {
 		audio, uninterruptible := s.takeAudioChunk()
 		enqueue(padChunk(audio, s.chunkSize), uninterruptible)
 	}
-	audioCtx, out := s.audioCtx, s.audioOut
 	s.bufMu.Unlock()
 
-	if audioCtx == nil || out == nil {
+	if s.audioQueue == nil {
 		return
 	}
 	for _, chunk := range flushed {
-		out.push(chunk)
+		s.audioQueue.push(chunk)
 	}
 }
 
@@ -462,17 +447,16 @@ func (s *mediaSender) resample(pcm []byte, sampleRate, channels int) []byte {
 // handleInterruption drops what the bot had yet to say on a barge-in, keeping
 // whatever has to be delivered through one.
 //
-// The audio loop keeps running and only its queue is drained of interruptible
+// The audio task keeps running and only its queue is drained of interruptible
 // frames, so the frame being written and the uninterruptible ones still pending
-// are delivered. Stopping the loop instead would cut short the write in flight,
-// which a transport may not survive (a WebSocket closes the whole connection on
-// a write abandoned halfway), and with a mixer it would also stop the mixer's
-// own output while the loop restarted, leaving an audible gap in the background
-// audio.
+// are delivered. Canceling the task instead would cut short the write in
+// flight, which a transport may not survive (a WebSocket closes the whole
+// connection on a write abandoned halfway), and with a mixer it would also stop
+// the mixer's own output while the task restarted, leaving an audible gap in
+// the background audio.
 func (s *mediaSender) handleInterruption(ctx context.Context) {
-	q := s.audioOut
-	if q != nil {
-		q.reset()
+	if s.audioQueue != nil {
+		s.audioQueue.reset()
 	}
 	// The same goes for the audio still waiting to fill a chunk.
 	s.bufMu.Lock()
@@ -480,20 +464,24 @@ func (s *mediaSender) handleInterruption(ctx context.Context) {
 	audioLeft := len(s.audioRuns) > 0
 	s.bufMu.Unlock()
 
-	// Likewise, the clock keeps running and only its interruptible frames are
-	// dropped: they belong to audio that will never play.
-	if s.clockQ != nil {
-		s.clockQ.reset()
+	// Likewise, the clock task keeps running and only its interruptible frames
+	// are dropped, since they belong to audio that will never play. The task is
+	// canceled if the frame it is waiting to push is one of them.
+	s.clockQueue.reset()
+	if s.clockFrame != nil && frames.Interruptible(s.clockFrame) {
+		s.cancelClockTask(ctx)
 	}
 
 	// Live images still queued are dropped with the rest of the turn; the
 	// images being repeated stay.
-	s.cancelVideoTask()
+	s.cancelVideoTask(ctx)
+
 	s.createVideoTask(ctx)
+	s.createClockTask(ctx)
 
 	// The bot keeps the floor while uninterruptible audio is still to play, and
 	// after the reset everything left in the queue is uninterruptible.
-	if !audioLeft && (q == nil || !q.hasAudio()) {
+	if !audioLeft && (s.audioQueue == nil || !s.audioQueue.hasAudio()) {
 		s.botStoppedSpeaking(ctx)
 	}
 }
@@ -604,65 +592,116 @@ func (s *mediaSender) ttsStopped(ctx context.Context) {
 	}
 }
 
-// audioLoop paces queued frames out to the transport. A mixer changes how the
-// gaps between frames are handled, so the two cases are separate loops.
-func (s *mediaSender) audioLoop(ctx context.Context) {
-	defer s.audioWG.Done()
-	if s.mixer != nil {
-		s.audioLoopWithMixer(ctx)
+// createAudioTask starts the audio task with an empty queue, unless it is
+// running already.
+func (s *mediaSender) createAudioTask(ctx context.Context) {
+	if s.audioTask != nil {
 		return
 	}
-	s.audioLoopWithoutMixer(ctx)
+	s.audioQueue = newFrameQueue()
+	s.audioTask = s.out.CreateTask(context.WithoutCancel(ctx), "audio", s.audioTaskHandler)
 }
 
-// audioLoopWithMixer blends the mixer into queued audio and fills the gaps
-// between frames with the mixer's own audio. Without that filling, auxiliary
-// audio would only be audible while the bot speaks and would cut out between
-// turns. The generated audio is plain output audio, so it paces the loop through
-// the transport without ever marking the bot as speaking.
-func (s *mediaSender) audioLoopWithMixer(ctx context.Context) {
-	q := s.audioOut
-	silence := make([]byte, s.chunkSize)
-	var lastAudioAt time.Time
+// cancelAudioTask stops the audio task and waits for it.
+func (s *mediaSender) cancelAudioTask(ctx context.Context) {
+	if s.audioTask == nil {
+		return
+	}
+	_ = s.out.CancelTask(ctx, s.audioTask, processor.DefaultCancelTaskTimeout)
+	s.audioTask = nil
+}
 
+// audioTaskHandler paces the queued frames out to the transport. An EndFrame
+// ends it, once a short run of silence has followed the last of the audio. A
+// mixer changes how the gaps between frames are handled, so the two cases take
+// their frames differently.
+func (s *mediaSender) audioTaskHandler(ctx context.Context) {
+	next := s.nextFrameWithoutMixer
+	if s.mixer != nil {
+		next = s.nextFrameWithMixer()
+	}
+	t := tasks.Current()
 	for {
-		select {
-		case <-ctx.Done():
+		f, ok := next(ctx, t)
+		if !ok {
 			return
-		default:
 		}
+		// The EndFrame is not pushed from here: the output pushes it once the
+		// sender has stopped.
+		if _, end := f.(*frames.EndFrame); end {
+			// Send some final silence, so the closing words are not clipped.
+			s.sendEndSilence(ctx)
+			return
+		}
+		if !s.handleQueuedFrame(ctx, f) {
+			return
+		}
+	}
+}
 
-		if queued, ok := q.tryGet(); ok {
-			if queued == drainMarker {
-				// Everything queued has been paced out; the turn is over.
-				s.sendEndSilence(ctx)
-				s.signalDrained()
-				continue
-			}
-			s.filterAudio(ctx, queued)
-			s.applyVolume(queued)
-			if s.blendMixer(ctx, queued) {
-				lastAudioAt = time.Now()
-			}
-			if !s.handleQueuedFrame(ctx, queued) {
-				return
-			}
+// nextFrameWithoutMixer takes the next queued frame, filtered and at its
+// volume. Receiving nothing at all for botVADStopFallback is the fallback that
+// ends the bot's turn when no explicit stop reaches the output. It reports
+// false once ctx is done.
+func (s *mediaSender) nextFrameWithoutMixer(ctx context.Context, t *tasks.Task) (frames.Frame, bool) {
+	for {
+		f, ok, err := s.audioQueue.get(ctx, t, botVADStopFallback)
+		if err != nil {
+			return nil, false
+		}
+		if !ok {
+			s.botStoppedSpeaking(ctx)
 			continue
 		}
+		s.filterAudio(ctx, f)
+		s.applyVolume(f)
+		return f, true
+	}
+}
 
+// nextFrameWithMixer returns a source of frames that blends the mixer into the
+// queued audio and fills the gaps between frames with the mixer's own audio.
+// Without that filling, auxiliary audio would only be audible while the bot
+// speaks and would cut out between turns. The generated audio is plain output
+// audio, so it paces the task through the transport without ever marking the
+// bot as speaking.
+func (s *mediaSender) nextFrameWithMixer() func(ctx context.Context, t *tasks.Task) (frames.Frame, bool) {
+	silence := make([]byte, s.chunkSize)
+	var lastFrameAt time.Time
+	// generated says the last frame was the mixer's own audio.
+	generated := false
+	return func(ctx context.Context, t *tasks.Task) (frames.Frame, bool) {
+		if generated {
+			// Let the other tasks run after each frame of the mixer's own
+			// audio. A transport that takes audio as fast as it comes, or a
+			// write that returns at once because the task is being canceled,
+			// would otherwise have the task go round without ever letting go
+			// of the loop.
+			generated = false
+			t.Yield()
+		}
+		if ctx.Err() != nil {
+			return nil, false
+		}
+		if f, ok := s.audioQueue.tryGet(); ok {
+			s.filterAudio(ctx, f)
+			s.applyVolume(f)
+			if s.blendMixer(ctx, f) {
+				lastFrameAt = time.Now()
+			}
+			return f, true
+		}
 		// Nothing is queued. The bot has stopped speaking once it has been quiet
 		// for long enough, and the mixer plays on regardless.
-		if time.Since(lastAudioAt) > botVADStopFallback {
+		if time.Since(lastFrameAt) > botVADStopFallback {
 			s.botStoppedSpeaking(ctx)
 		}
 		mixed, err := s.mixer.Mix(ctx, silence)
 		if err != nil {
 			mixed = silence
 		}
-		if !s.handleQueuedFrame(ctx, s.address(
-			frames.NewOutputAudioRawFrame(mixed, s.sampleRate, s.channels))) {
-			return
-		}
+		generated = true
+		return s.address(frames.NewOutputAudioRawFrame(mixed, s.sampleRate, s.channels)), true
 	}
 }
 
@@ -698,7 +737,7 @@ func (s *mediaSender) applyVolume(f frames.Frame) {
 }
 
 // blendMixer mixes the mixer's audio into a queued frame, in place. It reports
-// whether the frame carried any audio to mix into, which is how the loop knows
+// whether the frame carried any audio to mix into, which is how the task knows
 // when audio last flowed. A mix that fails leaves the frame as it was, so the
 // bot is still heard without the auxiliary audio behind it.
 func (s *mediaSender) blendMixer(ctx context.Context, f frames.Frame) bool {
@@ -710,56 +749,6 @@ func (s *mediaSender) blendMixer(ctx context.Context, f frames.Frame) bool {
 		setOutputAudio(f, mixed)
 	}
 	return true
-}
-
-// audioLoopWithoutMixer paces queued frames out to the transport. Receiving
-// nothing at all for botVADStopFallback is the fallback that ends the bot's turn
-// when no explicit stop reaches the output.
-func (s *mediaSender) audioLoopWithoutMixer(ctx context.Context) {
-	q := s.audioOut
-	idle := time.NewTimer(botVADStopFallback)
-	defer idle.Stop()
-	for {
-		// Check for a stop before taking anything else off the queue. A loop
-		// that only looked when the queue ran dry would keep writing a cut-off
-		// turn's audio all the way to the end of it.
-		select {
-		case <-ctx.Done():
-			return
-		default:
-		}
-
-		if queued, ok := q.tryGet(); ok {
-			if !idle.Stop() {
-				select {
-				case <-idle.C:
-				default:
-				}
-			}
-			idle.Reset(botVADStopFallback)
-
-			if queued == drainMarker {
-				// Everything queued has been paced out; the turn is over.
-				s.sendEndSilence(ctx)
-				s.signalDrained()
-				continue
-			}
-			s.filterAudio(ctx, queued)
-			s.applyVolume(queued)
-			if !s.handleQueuedFrame(ctx, queued) {
-				return
-			}
-			continue
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-idle.C:
-			s.botStoppedSpeaking(ctx)
-			idle.Reset(botVADStopFallback)
-		case <-q.wait():
-		}
-	}
 }
 
 // sendEndSilence writes a short run of silence after the last of the audio, so
@@ -785,7 +774,7 @@ func (s *mediaSender) sendEndSilence(ctx context.Context) {
 // A peer that stops reading blocks the write on socket buffers that never drain.
 // Nothing about that is an error the transport can report, so the only signal
 // available is that the write never returns, and by then the connection is no
-// longer usable. Left unbounded the audio loop parks: the bot goes silent, the
+// longer usable. Left unbounded the audio task parks: the bot goes silent, the
 // queue grows without limit, and the frame that ends the session is stranded
 // inside the transport, since it is forwarded only once the stop returns.
 //
@@ -800,7 +789,7 @@ func (s *mediaSender) writeAudio(ctx context.Context, af frames.OutputAudioFrame
 	writeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	sent, err := s.writeTransportAudio(writeCtx, af)
+	sent, err := s.out.self.WriteAudio(writeCtx, af)
 	if errors.Is(writeCtx.Err(), context.DeadlineExceeded) && !canceled(ctx) {
 		s.out.PushError(ctx, fmt.Sprintf(
 			"timed out after %s writing audio to the transport, the peer has stopped reading",
@@ -812,25 +801,6 @@ func (s *mediaSender) writeAudio(ctx context.Context, af frames.OutputAudioFrame
 			"processor", s.out.Name(), "destination", s.destination, "err", err)
 	}
 	return sent && err == nil
-}
-
-// writeTransportAudio hands one chunk to the transport, never while another
-// write to this destination is in flight.
-func (s *mediaSender) writeTransportAudio(ctx context.Context, af frames.OutputAudioFrame) (bool, error) {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	return s.out.self.WriteAudio(ctx, af)
-}
-
-// signalDrained releases a drainAudio waiter once the loop reaches its marker.
-func (s *mediaSender) signalDrained() {
-	s.bufMu.Lock()
-	w := s.drainWait
-	s.drainWait = nil
-	s.bufMu.Unlock()
-	if w != nil {
-		close(w)
-	}
 }
 
 // setVolume applies a volume frame taken from the queue: a VolumeFrame sets the
@@ -849,10 +819,10 @@ func (s *mediaSender) setVolume(f frames.Frame) {
 // A frame whose audio the transport did not send is not forwarded, so nothing
 // downstream treats it as having been heard.
 //
-// It reports whether the loop that called it should carry on. Cancellation ends
-// it: the loop is being torn down by a stop, so the frame it was holding will
+// It reports whether the task that called it should carry on. Cancellation ends
+// it: the task is being torn down by a stop, so the frame it was holding will
 // never be heard. That frame is abandoned where it stands, unreported and
-// unforwarded, and the loop ends with it. A barge-in does not cancel the loop,
+// unforwarded, and the task ends with it. A barge-in does not cancel the task,
 // so a frame already handed to the transport is always seen through.
 func (s *mediaSender) handleQueuedFrame(ctx context.Context, f frames.Frame) bool {
 	// A frame left with no audio (a filter buffering it, say) has nothing to
@@ -867,8 +837,8 @@ func (s *mediaSender) handleQueuedFrame(ctx context.Context, f frames.Frame) boo
 	case frames.OutputAudioFrame:
 		s.handleBotSpeech(ctx, f)
 
-		// The mixer has already been blended in by the loop that sourced this
-		// frame, so what the frame carries is what goes out, destination and all.
+		// The mixer has already been blended in where this frame was taken
+		// from the queue, so what the frame carries is what goes out, destination and all.
 		//
 		// Audio the transport had nowhere to put is no more heard than audio a
 		// failed write dropped, so neither is forwarded.
@@ -938,7 +908,7 @@ func (s *mediaSender) writeTransportFrame(ctx context.Context, f frames.Frame) {
 }
 
 // canceled reports whether ctx is done, which is how a stop tearing the audio
-// loop down cuts short whatever send is in flight at the time. That is the
+// task down cuts short whatever send is in flight at the time. That is the
 // teardown doing its job rather than the transport failing, so the send it
 // caught is abandoned instead of being reported.
 //

@@ -9,6 +9,7 @@ import (
 	"github.com/gojargo/jargo/audio/dtmf"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 )
 
@@ -118,12 +119,15 @@ func (o *nativeDTMFOutput) WriteDTMFNative(_ context.Context, f frames.DTMFOutpu
 
 func (o *nativeDTMFOutput) WriteAudio(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
 	cp := append([]byte(nil), f.AudioData().Audio...)
-	select {
-	case o.pcm <- cp:
-		return true, nil
-	case <-ctx.Done():
-		return false, ctx.Err()
-	}
+	var err error
+	tasks.Await(func() {
+		select {
+		case o.pcm <- cp:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	})
+	return err == nil, err
 }
 
 // TestNativeDTMFBypassesTheAudioPath checks a transport whose protocol carries
@@ -177,7 +181,9 @@ func TestUrgentDTMFGoesOutAtOnce(t *testing.T) {
 }
 
 // pacedDTMFOutput takes a chunk as long as it plays, like a network transport
-// emulating a device, and counts writes that land while another is in flight.
+// emulating a device, and counts writes that start encoding while another is
+// encoding. The encoding is the part of a write a transport does on the loop,
+// before it waits for the chunk to play.
 type pacedDTMFOutput struct {
 	*transport.BaseOutput
 	inside  atomic.Int32
@@ -189,22 +195,26 @@ func (o *pacedDTMFOutput) WriteAudio(ctx context.Context, f frames.OutputAudioFr
 	if o.inside.Add(1) > 1 {
 		o.overlap.Add(1)
 	}
-	defer o.inside.Add(-1)
 	o.writes.Add(1)
+	// Stand in for the encoding: real work, long enough for a write from
+	// another goroutine to land in the middle of it if one could.
+	time.Sleep(time.Millisecond)
+	o.inside.Add(-1)
+
 	a := f.AudioData()
 	d := time.Duration(len(a.Audio)/2) * time.Second / time.Duration(a.SampleRate)
-	select {
-	case <-time.After(d):
-		return true, nil
-	case <-ctx.Done():
-		return false, ctx.Err()
+	if err := tasks.Sleep(ctx, d); err != nil {
+		return false, err
 	}
+	return true, nil
 }
 
 // TestUrgentDTMFIsNotWrittenOverQueuedAudio checks the tones of an urgent
-// keypress are not handed to the transport while the audio loop is in the middle
-// of writing a chunk. A transport encodes what it writes (a serializer resamples
-// it, say), and two writes at once would drive that encoder from two goroutines.
+// keypress are not encoded while the audio task is in the middle of encoding a
+// chunk. A transport encodes what it writes (a serializer resamples it, say),
+// and two writes encoding at once would drive that encoder from two goroutines.
+// The audio task waiting for its chunk to play lets the keypress go out
+// meanwhile, ahead of the audio still queued.
 func TestUrgentDTMFIsNotWrittenOverQueuedAudio(t *testing.T) {
 	params := transport.DefaultParams()
 	params.AudioOutSampleRate = 16000

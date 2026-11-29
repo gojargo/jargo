@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 )
 
@@ -47,9 +48,15 @@ func (o *gatedOutput) WriteAudio(ctx context.Context, f frames.OutputAudioFrame)
 	case o.entered <- struct{}{}:
 	default:
 	}
-	select {
-	case <-o.gate:
-	case <-ctx.Done():
+	var aborted bool
+	tasks.Await(func() {
+		select {
+		case <-o.gate:
+		case <-ctx.Done():
+			aborted = true
+		}
+	})
+	if aborted {
 		o.aborted.Add(1)
 		return false, ctx.Err()
 	}

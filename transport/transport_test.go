@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 )
 
@@ -374,15 +375,18 @@ func (o *fakeOutput) WriteAudio(ctx context.Context, f frames.OutputAudioFrame) 
 	pcm := f.AudioData().Audio
 	cp := make([]byte, len(pcm))
 	copy(cp, pcm)
-	// Recording the write must not outlast the send loop it runs on: a test
+	// Recording the write must not outlast the audio task it runs on: a test
 	// that stops reading leaves this channel full, and a send that ignored ctx
 	// would hold the shutdown open the way a real transport never may.
-	select {
-	case o.writes <- cp:
-		return true, nil
-	case <-ctx.Done():
-		return false, ctx.Err()
-	}
+	var err error
+	tasks.Await(func() {
+		select {
+		case o.writes <- cp:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	})
+	return err == nil, err
 }
 
 // fakeFilter is an AudioFilter that increments every byte and records its
@@ -585,8 +589,8 @@ func newPacedOutput(p transport.Params) *pacedOutput {
 	return o
 }
 
-func (o *pacedOutput) WriteAudio(context.Context, frames.OutputAudioFrame) (bool, error) {
-	time.Sleep(3 * time.Millisecond) // stand in for real-time pacing
+func (o *pacedOutput) WriteAudio(ctx context.Context, _ frames.OutputAudioFrame) (bool, error) {
+	_ = tasks.Sleep(ctx, 3*time.Millisecond) // stand in for real-time pacing
 	o.writes.Add(1)
 	return true, nil
 }
@@ -932,14 +936,17 @@ func (o *blockingOutput) WriteAudio(ctx context.Context, _ frames.OutputAudioFra
 	case o.entered <- struct{}{}:
 	default:
 	}
-	select {
-	case <-o.release:
-		return true, nil
-	case <-ctx.Done():
-		// What a real transport reports when the send loop is stopped under it,
-		// which is how a teardown cuts short the write in flight.
-		return false, ctx.Err()
-	}
+	var err error
+	tasks.Await(func() {
+		select {
+		case <-o.release:
+		case <-ctx.Done():
+			// What a real transport reports when the audio task is stopped
+			// under it, which is how a teardown cuts short the write in flight.
+			err = ctx.Err()
+		}
+	})
+	return err == nil, err
 }
 
 // TestBaseOutputKeepsUninterruptibleFramesThroughBargeIn covers the frames that
@@ -1195,12 +1202,15 @@ func (o *multiDestOutput) WriteAudio(ctx context.Context, f frames.OutputAudioFr
 	pcm := f.AudioData().Audio
 	cp := make([]byte, len(pcm))
 	copy(cp, pcm)
-	select {
-	case o.writes <- addressedWrite{destination: f.Base().TransportDestination(), pcm: cp}:
-		return true, nil
-	case <-ctx.Done():
-		return false, ctx.Err()
-	}
+	var err error
+	tasks.Await(func() {
+		select {
+		case o.writes <- addressedWrite{destination: f.Base().TransportDestination(), pcm: cp}:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	})
+	return err == nil, err
 }
 
 // TestBaseOutputRoutesByDestination covers a transport carrying more than one
@@ -1335,10 +1345,12 @@ func (o *mixerBargeInOutput) WriteAudio(ctx context.Context, f frames.OutputAudi
 		case o.entered <- struct{}{}:
 		default:
 		}
-		select {
-		case <-o.release:
-		case <-ctx.Done():
-		}
+		tasks.Await(func() {
+			select {
+			case <-o.release:
+			case <-ctx.Done():
+			}
+		})
 	})
 	if ctx.Err() != nil {
 		return false, ctx.Err()
@@ -1949,14 +1961,12 @@ func newWedgedOutput(p transport.Params, delay time.Duration) *wedgedOutput {
 func (o *wedgedOutput) WriteAudio(ctx context.Context, _ frames.OutputAudioFrame) (bool, error) {
 	o.writes.Add(1)
 	if o.delay > 0 {
-		select {
-		case <-time.After(o.delay):
-			return true, nil
-		case <-ctx.Done():
-			return false, ctx.Err()
+		if err := tasks.Sleep(ctx, o.delay); err != nil {
+			return false, err
 		}
+		return true, nil
 	}
-	<-ctx.Done()
+	tasks.Await(func() { <-ctx.Done() })
 	return false, ctx.Err()
 }
 
@@ -2024,4 +2034,30 @@ func TestOutputDoesNotCutShortASlowWrite(t *testing.T) {
 
 	task.Cancel(context.Background(), "")
 	<-runDone
+}
+
+// TestOutputEndFrameStillReachesDownstream covers a graceful end behind a peer
+// that stopped reading. The output forwards the EndFrame only once its audio
+// task has worked through the queue up to it, so the bounded write is what
+// lets it get there: the session still ends.
+func TestOutputEndFrameStillReachesDownstream(t *testing.T) {
+	params := transport.DefaultParams()
+	params.AudioOutSampleRate = 16000
+	params.AudioOutEndSilenceSecs = new(0)
+	params.AudioOutWriteTimeout = 500 * time.Millisecond
+
+	o := newWedgedOutput(params, 0)
+	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+	runDone := make(chan error, 1)
+	go func() { runDone <- task.Run(context.Background()) }()
+
+	task.QueueFrame(oneSecondOfAudio())
+	time.Sleep(100 * time.Millisecond)
+	task.StopWhenDone()
+
+	select {
+	case <-runDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the EndFrame never got through an output whose peer stopped reading")
+	}
 }

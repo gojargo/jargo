@@ -160,26 +160,11 @@ func (bo *BaseOutput) writeDTMFAudio(ctx context.Context, f frames.DTMFOutput) e
 		}
 		audio := frames.NewOutputAudioRawFrame(pcm, bo.sampleRate, 1)
 		audio.SetTransportDestination(f.Base().TransportDestination())
-		if _, err := bo.writeAudioFrame(ctx, audio); err != nil {
+		if _, err := bo.self.WriteAudio(ctx, audio); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// writeAudioFrame hands one frame of audio straight to the transport, outside
-// the audio loop, as an urgent keypress needs. It goes through the sender for
-// the frame's destination, so it waits for a chunk that loop is writing rather
-// than being written on top of it. Before the senders exist there is no loop to
-// collide with, and the frame is written directly.
-func (bo *BaseOutput) writeAudioFrame(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
-	bo.sendersMu.RLock()
-	s, ok := bo.senders[f.Base().TransportDestination()]
-	bo.sendersMu.RUnlock()
-	if ok {
-		return s.writeTransportAudio(ctx, f)
-	}
-	return bo.self.WriteAudio(ctx, f)
 }
 
 // WriteTransportFrame is the default no-op; a concrete transport overrides it.
@@ -266,15 +251,12 @@ func (bo *BaseOutput) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 		// A graceful end delivers what is still due first: the audio queued, and
 		// the frames held for their timestamp, each at its time, so the last
 		// words of a goodbye reach the conversation and the transcripts ahead
-		// of the end.
-		bo.eachSender(func(s *mediaSender) {
-			s.drainAudio(ctx)
-			s.drainClock(ctx)
-		})
-		bo.stopStreaming(ctx)
+		// of the end. The EndFrame is pushed on once that is done, so the whole
+		// pipeline stops in order.
+		bo.eachSender(func(s *mediaSender) { s.stop(ctx, fr) })
 		return bo.PushFrame(ctx, f, dir)
 	case *frames.CancelFrame:
-		bo.stopStreaming(ctx)
+		bo.eachSender(func(s *mediaSender) { s.cancel(ctx) })
 		return bo.PushFrame(ctx, f, dir)
 	case *frames.InterruptionFrame:
 		if err := bo.PushFrame(ctx, f, dir); err != nil {
@@ -337,8 +319,8 @@ func (bo *BaseOutput) handleFrame(ctx context.Context, f frames.Frame) error {
 	case *frames.TTSStoppedFrame:
 		return s.handleTTSStopped(ctx, fr)
 	default:
-		if pts, timed := f.Base().PTS(); timed && s.clockQ != nil {
-			s.clockQ.push(pts, f)
+		if pts, timed := f.Base().PTS(); timed {
+			s.handleTimedFrame(pts, f)
 			return nil
 		}
 		s.handleSyncFrame(ctx, f)
@@ -348,8 +330,8 @@ func (bo *BaseOutput) handleFrame(ctx context.Context, f frames.Frame) error {
 
 // Cleanup stops the senders, the output filter and the processor.
 func (bo *BaseOutput) Cleanup(ctx context.Context) error {
-	bo.stopStreaming(ctx)
-	// Paired with the start in Setup. The audio loops have finished by now, so
+	bo.eachSender(func(s *mediaSender) { s.cleanup(ctx) })
+	// Paired with the start in Setup. The audio tasks have finished by now, so
 	// no Filter call can race with this Stop.
 	if bo.filterActive {
 		bo.filterActive = false
@@ -481,10 +463,6 @@ func (bo *BaseOutput) setTransportReady(ctx context.Context) {
 	}
 }
 
-func (bo *BaseOutput) stopStreaming(ctx context.Context) {
-	bo.eachSender(func(s *mediaSender) { s.stop(ctx) })
-}
-
 // sendTransportMessage hands a message frame to the concrete transport, which
 // encodes it. It serves both message frames: the ordered one, which reaches here
 // in step with the surrounding audio, and the urgent one, which is a system
@@ -569,10 +547,3 @@ func padChunk(b []byte, size int) []byte {
 	copy(chunk, b)
 	return chunk
 }
-
-// drainMarker is a sentinel queued on a sender's audio channel to detect when its
-// loop has paced out everything ahead of it. It is compared by identity and never
-// played.
-//
-//nolint:gochecknoglobals // sentinel value
-var drainMarker = &frames.OutputAudioRawFrame{}

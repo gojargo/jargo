@@ -11,12 +11,16 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline/capabilities"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // BaseInput is the head of a pipeline: it turns received audio into
 // InputAudioRawFrames and pushes them downstream. A concrete transport embeds
 // it and implements InputDriver to supply the media reading; the driver calls
 // PushAudioFrame for each chunk of audio it receives.
+//
+// The audio received is queued, and a task of the session (the audio task)
+// takes it from there, runs it through the input filter and pushes it on.
 type BaseInput struct {
 	*processor.Base
 	params Params
@@ -25,23 +29,21 @@ type BaseInput struct {
 
 	sampleRate int
 	// filterActive reports whether the input filter came up, and so whether the
-	// audio goroutine runs audio through it. It is written in Setup, before that
-	// goroutine exists, and in Cleanup, once it has finished.
+	// audio task runs audio through it. It is written in Setup, before that
+	// task exists, and in Cleanup, once it has finished.
 	filterActive bool
 
-	// lifeMu serializes the streaming lifecycle (start, pause, stop) so that the
-	// audio goroutine is only ever torn down and recreated by one caller at a
-	// time. Without it a pause racing a teardown would add to the wait group
-	// while the other was waiting on it. It is never held by PushAudioFrame, so
-	// a driver blocked delivering audio cannot deadlock a stop.
-	lifeMu sync.Mutex
+	// audioTask is the audio task. It is created and canceled from the frame
+	// handling only.
+	audioTask *tasks.Task
 
-	mu          sync.Mutex
-	paused      bool
-	audioIn     chan frames.InputAudioFrame
-	audioCtx    context.Context
-	audioCancel context.CancelFunc
-	audioWG     sync.WaitGroup
+	// mu guards what a driver reads from wherever it delivers audio.
+	mu     sync.Mutex
+	paused bool
+	// audioInQueue is the audio waiting for the audio task. It is made anew
+	// each time the task is created, so a restart does not replay audio from
+	// before it.
+	audioInQueue *tasks.Queue[frames.InputAudioFrame]
 }
 
 // NewBaseInput builds a BaseInput. self is the embedding transport, used to
@@ -137,19 +139,21 @@ func (bi *BaseInput) EnableAudioInStreamOnStart(enabled bool) {
 	bi.params.AudioInStreamOnStart = &enabled
 }
 
-// PushAudioFrame queues a received audio frame to be pushed downstream. The
-// driver calls it for each chunk of audio it reads from the transport.
-func (bi *BaseInput) PushAudioFrame(ctx context.Context, f frames.InputAudioFrame) {
+// PushAudioFrame queues a received audio frame to be pushed downstream by the
+// audio task. The driver calls it for each chunk of audio it reads from the
+// transport. It never blocks, so it can be called from anywhere, a goroutine
+// reading the transport included.
+func (bi *BaseInput) PushAudioFrame(_ context.Context, f frames.InputAudioFrame) {
 	if !bi.params.AudioInEnabled {
 		return
 	}
 	bi.mu.Lock()
-	paused, ch := bi.paused, bi.audioIn
+	paused, queue := bi.paused, bi.audioInQueue
 	bi.mu.Unlock()
-	if paused || ch == nil {
+	if paused || queue == nil {
 		return
 	}
-	sendAudio(ctx, ch, f)
+	queue.Put(f)
 }
 
 // Capabilities is the media this transport receives from the user: audio and
@@ -240,9 +244,7 @@ func (bi *BaseInput) Setup(ctx context.Context, s processor.Setup) error {
 		if err := bi.filter.Start(ctx, bi.sampleRate); err != nil {
 			bi.PushError(ctx, "audio input filter failed to start", err, false)
 		} else {
-			bi.lifeMu.Lock()
 			bi.filterActive = true
-			bi.lifeMu.Unlock()
 		}
 	}
 	return nil
@@ -279,7 +281,7 @@ func (bi *BaseInput) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 		return nil
 	case *frames.EndFrame:
 		// Push EndFrame before stopping, because stopping waits for the audio
-		// goroutine to finish.
+		// task to finish.
 		if err := bi.PushFrame(ctx, f, dir); err != nil {
 			return err
 		}
@@ -306,105 +308,94 @@ func (bi *BaseInput) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 	}
 }
 
-// Cleanup stops the audio goroutine, the input filter and the processor.
+// Cleanup stops the audio task, the input filter and the processor.
 func (bi *BaseInput) Cleanup(ctx context.Context) error {
 	bi.stopStreaming(ctx)
 
-	// Paired with the start in Setup. The audio goroutine has finished by now,
-	// so no Filter call can race with this Stop.
-	bi.lifeMu.Lock()
-	active := bi.filterActive
-	bi.filterActive = false
-	bi.lifeMu.Unlock()
-	if active {
+	// Paired with the start in Setup. The audio task has finished by now, so
+	// no Filter call can race with this Stop.
+	if bi.filterActive {
+		bi.filterActive = false
 		_ = bi.filter.Stop(ctx)
 	}
 	return bi.Base.Cleanup(ctx)
 }
 
+// startStreaming starts the transport: the audio task first, then the
+// driver's reading, so the first audio read has a queue to go to.
 func (bi *BaseInput) startStreaming(ctx context.Context) error {
-	bi.lifeMu.Lock()
-	defer bi.lifeMu.Unlock()
-
 	bi.mu.Lock()
 	bi.paused = false
-	bi.audioCtx, bi.audioCancel = context.WithCancel(ctx)
-	bi.audioIn = make(chan frames.InputAudioFrame, audioFrameChanCap)
-	audioCtx := bi.audioCtx
 	bi.mu.Unlock()
 
-	bi.audioWG.Add(1)
-	go bi.audioLoop(audioCtx)
+	bi.createAudioTask(ctx)
 
-	return bi.self.StartReading(audioCtx)
+	return bi.self.StartReading(ctx)
 }
 
 // pause stops received audio from reaching the pipeline while leaving the
 // transport reading, so the pipeline can be stopped and started again without
-// tearing the connection down. Canceling the audio goroutine and starting a
-// fresh one also drops whatever was already queued, so a restart does not replay
+// tearing the connection down. Canceling the audio task and starting a fresh
+// one also drops whatever was already queued, so a restart does not replay
 // audio from before the stop.
 func (bi *BaseInput) pause(ctx context.Context) {
-	bi.lifeMu.Lock()
-	defer bi.lifeMu.Unlock()
-
 	bi.mu.Lock()
 	bi.paused = true
-	cancel := bi.audioCancel
-	bi.audioCancel = nil
 	bi.mu.Unlock()
 
-	if cancel != nil {
-		cancel()
-		bi.audioWG.Wait()
-	}
-
-	bi.mu.Lock()
-	bi.audioCtx, bi.audioCancel = context.WithCancel(ctx)
-	bi.audioIn = make(chan frames.InputAudioFrame, audioFrameChanCap)
-	audioCtx := bi.audioCtx
-	bi.mu.Unlock()
-
-	bi.audioWG.Add(1)
-	go bi.audioLoop(audioCtx)
+	// Cancel the task, so the queue is cleared, and start it again.
+	bi.cancelAudioTask(ctx)
+	bi.createAudioTask(ctx)
 }
 
+// stopStreaming stops the driver's reading and the audio task.
 func (bi *BaseInput) stopStreaming(ctx context.Context) {
-	bi.lifeMu.Lock()
-	defer bi.lifeMu.Unlock()
-
 	_ = bi.self.StopReading(ctx)
-
-	bi.mu.Lock()
-	cancel := bi.audioCancel
-	bi.audioCancel = nil
-	bi.mu.Unlock()
-
-	if cancel != nil {
-		cancel()
-		bi.audioWG.Wait()
-	}
+	bi.cancelAudioTask(ctx)
 }
 
-// audioLoop drains received audio frames, runs them through the input filter,
-// and pushes them downstream when passthrough is set.
+// createAudioTask starts the audio task with an empty queue, if audio input is
+// enabled and the task is not running already.
+func (bi *BaseInput) createAudioTask(ctx context.Context) {
+	if bi.audioTask != nil || !bi.params.AudioInEnabled {
+		return
+	}
+	queue := tasks.NewQueue[frames.InputAudioFrame]()
+	bi.mu.Lock()
+	bi.audioInQueue = queue
+	bi.mu.Unlock()
+	bi.audioTask = bi.CreateTask(context.WithoutCancel(ctx), "audio", func(ctx context.Context) {
+		bi.audioTaskHandler(ctx, queue)
+	})
+}
+
+// cancelAudioTask stops the audio task and waits for it.
+func (bi *BaseInput) cancelAudioTask(ctx context.Context) {
+	if bi.audioTask == nil {
+		return
+	}
+	_ = bi.CancelTask(ctx, bi.audioTask, processor.DefaultCancelTaskTimeout)
+	bi.audioTask = nil
+}
+
+// audioTaskHandler takes the received audio off the queue, runs it through
+// the input filter, and pushes it downstream when passthrough is set.
 //
 // The filter runs whatever passthrough is set to. It is stateful, so feeding it
 // only the audio that happens to be forwarded would leave it working from a
 // signal with holes in it.
-func (bi *BaseInput) audioLoop(ctx context.Context) {
-	defer bi.audioWG.Done()
+func (bi *BaseInput) audioTaskHandler(ctx context.Context, queue *tasks.Queue[frames.InputAudioFrame]) {
+	t := tasks.Current()
 	for {
-		select {
-		case <-ctx.Done():
+		f, ok := queue.Get(ctx, t)
+		if !ok {
 			return
-		case f := <-bi.audioIn:
-			if !bi.applyFilter(ctx, f) {
-				continue
-			}
-			if !bi.params.AudioInPassesThrough() {
-				continue
-			}
+		}
+		// Skip a frame left with no audio (the filter buffering it, say).
+		if !bi.applyFilter(ctx, f) {
+			continue
+		}
+		if bi.params.AudioInPassesThrough() {
 			_ = bi.PushFrame(ctx, f, processor.Downstream)
 		}
 	}

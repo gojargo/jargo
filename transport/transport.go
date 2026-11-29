@@ -394,10 +394,15 @@ func (b BaseTransport) CaptureParticipantVideo(context.Context, string, int, str
 // InputDriver is implemented by a concrete input transport so the base can
 // start and stop the transport-specific media reading. A driver produces audio
 // by calling BaseInput.PushAudioFrame.
+//
+// The base calls its methods from a task of the session's loop (see package
+// tasks). A driver reads the transport from tasks of its own, made with
+// CreateTask, each blocking read wrapped in [tasks.Await], so that whatever it
+// pushes into the pipeline is pushed from the session's loop. Only
+// PushAudioFrame may be called from anywhere: it queues and never blocks.
 type InputDriver interface {
 	processor.Processor
-	// StartReading begins reading media from the transport. It runs under ctx,
-	// which is canceled when the transport stops.
+	// StartReading begins reading media from the transport.
 	StartReading(ctx context.Context) error
 	// StopReading stops reading media from the transport.
 	StopReading(ctx context.Context) error
@@ -418,6 +423,14 @@ type InputDriver interface {
 
 // OutputDriver is implemented by a concrete output transport so the base can
 // hand it audio chunks and messages to send.
+//
+// The base calls every method from a task of the session's loop (see package
+// tasks): the audio task, the video task, or the output's frame handling. A
+// method that waits for anything (the network, a pacing clock, room
+// downstream) waits through package tasks, with [tasks.Await] around the
+// blocking call or [tasks.Sleep] for a pause, so the rest of the session runs
+// meanwhile. The work around the wait (encoding the audio, say) stays on the
+// loop, which is what keeps two writes from encoding at the same time.
 type OutputDriver interface {
 	processor.Processor
 	// WriteAudio sends one chunk of audio over the transport. The frame carries
@@ -426,8 +439,8 @@ type OutputDriver interface {
 	// send it on the right one.
 	//
 	// It must return once ctx is done, however far it had got. Stopping the
-	// output cancels ctx and then waits for the send loop to finish, and the
-	// loop is inside this call whenever it is sending, so a write that blocks
+	// output cancels ctx and then waits for the audio task to finish, and the
+	// task is inside this call whenever it is sending, so a write that blocks
 	// past cancellation holds the pipeline open for good. A transport that
 	// paces its sends, or waits for room downstream, waits on ctx.Done()
 	// alongside whatever else it waits for.
@@ -485,16 +498,4 @@ type OutputDriver interface {
 	//
 	// Like WriteAudio, it must return once ctx is done.
 	WriteVideoFrame(ctx context.Context, f *frames.OutputImageRawFrame) (sent bool, err error)
-}
-
-// audioFrameChanCap bounds the buffered audio channels between the media
-// goroutines and the pipeline.
-const audioFrameChanCap = 256
-
-// sendAudio enqueues f on ch, dropping it if ctx is done.
-func sendAudio[T frames.Frame](ctx context.Context, ch chan T, f T) {
-	select {
-	case ch <- f:
-	case <-ctx.Done():
-	}
 }

@@ -1,10 +1,13 @@
 package transport
 
 import (
+	"context"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // frameQueue holds the frames a sender has yet to pace out. It is a queue rather
@@ -17,23 +20,37 @@ import (
 type frameQueue struct {
 	mu    sync.Mutex
 	items []frames.Frame
-	// notify carries one wake-up for a waiting reader.
-	notify chan struct{}
+	// ready is set while there may be a frame to take.
+	ready tasks.Event
 }
 
 func newFrameQueue() *frameQueue {
-	return &frameQueue{notify: make(chan struct{}, 1)}
+	return &frameQueue{}
 }
 
-// push adds a frame to the back of the queue and wakes a waiting reader.
+// push adds a frame to the back of the queue and wakes a waiting reader. It
+// never blocks.
 func (q *frameQueue) push(f frames.Frame) {
 	q.mu.Lock()
 	q.items = append(q.items, f)
 	q.mu.Unlock()
+	q.ready.Set()
+}
 
-	select {
-	case q.notify <- struct{}{}:
-	default:
+// get takes the frame at the front, waiting up to timeout for one. It reports
+// false when there was none in time, and then a nil error for the timeout and
+// ctx's error when ctx ended the wait. t is the calling task.
+func (q *frameQueue) get(ctx context.Context, t *tasks.Task, timeout time.Duration) (frames.Frame, bool, error) {
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	for {
+		if f, ok := q.tryGet(); ok {
+			return f, true, nil
+		}
+		if !q.ready.Wait(waitCtx, t) {
+			return nil, false, ctx.Err()
+		}
+		q.ready.Clear()
 	}
 }
 
@@ -48,9 +65,6 @@ func (q *frameQueue) tryGet() (frames.Frame, bool) {
 	q.items = q.items[1:]
 	return f, true
 }
-
-// wait returns the channel a reader blocks on while the queue is empty.
-func (q *frameQueue) wait() <-chan struct{} { return q.notify }
 
 // hasUninterruptible reports whether the queue holds a frame that must survive
 // an interruption.
