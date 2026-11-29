@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // gatedLookup is a tool whose result waits until the returned function is
@@ -28,9 +29,13 @@ func gatedLookup(t *testing.T) (llm.FunctionCallHandler, func()) {
 	}
 	t.Cleanup(finish)
 	return func(ctx context.Context, p llm.FunctionCallParams) error {
-		select {
-		case <-finished:
-		case <-ctx.Done():
+		tasks.Await(func() {
+			select {
+			case <-finished:
+			case <-ctx.Done():
+			}
+		})
+		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return p.Result(ctx, `{"status": "paid"}`, nil)

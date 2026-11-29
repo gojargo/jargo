@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/tasks"
 )
 
 func TestRefusedReplyAllowsNextTurn(t *testing.T) {
@@ -110,9 +111,14 @@ func TestPendingToolSurvivesMoreThan128CompletedResponses(t *testing.T) {
 	release := make(chan struct{})
 	handler := func(ctx context.Context, p llm.FunctionCallParams) error {
 		calls.add()
-		select {
-		case <-release:
-		case <-ctx.Done():
+		// A handler runs on the session's loop, so it waits off it.
+		tasks.Await(func() {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		})
+		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return p.Result(ctx, "false", nil)
@@ -240,9 +246,13 @@ func testProgressThenFinal(t *testing.T, finalRun, progressRun bool) {
 		}); err != nil {
 			return err
 		}
-		select {
-		case <-release:
-		case <-ctx.Done():
+		tasks.Await(func() {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		})
+		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return p.Result(ctx, `"Finished"`, &frames.FunctionCallResultProperties{RunLLM: new(finalRun)})
@@ -348,7 +358,7 @@ func TestToolFailureSettlesOnceWithoutRepeatExecution(t *testing.T) {
 			}); err != nil {
 				return err
 			}
-			<-ctx.Done()
+			tasks.Await(func() { <-ctx.Done() })
 			return ctx.Err()
 		}
 		h := converse(t, harnessOptions{config: withTools(lookup("lookup", handler))})

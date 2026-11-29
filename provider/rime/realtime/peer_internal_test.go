@@ -21,6 +21,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 )
 
@@ -589,7 +590,8 @@ func (o *testOutput) WriteAudio(ctx context.Context, f frames.OutputAudioFrame) 
 	o.n++
 	o.mu.Unlock()
 	if gate != nil {
-		gate(ctx, index)
+		// A real transport waits for its peer here, off the session's loop.
+		tasks.Await(func() { gate(ctx, index) })
 	}
 	if ctx.Err() != nil {
 		return false, ctx.Err()

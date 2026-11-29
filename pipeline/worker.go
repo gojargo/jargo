@@ -825,9 +825,15 @@ func (t *Worker) FlushWithProbe(ctx context.Context, probe *frames.PipelineFlush
 	// Nothing goes into the pipeline before it is running, and a probe handed to
 	// a processor that has yet to see its StartFrame would be dropped, leaving
 	// the caller waiting for nothing.
-	select {
-	case <-t.startSig:
-	case <-ctx.Done():
+	started := true
+	tasks.Await(func() {
+		select {
+		case <-t.startSig:
+		case <-ctx.Done():
+			started = false
+		}
+	})
+	if !started {
 		return ctx.Err()
 	}
 
@@ -853,14 +859,28 @@ func (t *Worker) FlushWithProbe(ctx context.Context, probe *frames.PipelineFlush
 	for {
 		atSink, reports := t.framesAtSink.Load(), t.flushReports(probe.FlushID)
 		timer := time.NewTimer(FlushNoProgressTimeout)
-		select {
-		case <-done:
-			timer.Stop()
+		var (
+			flushed bool
+			err     error
+		)
+		// Waited for off the loop: the probe travels on the session's tasks,
+		// which is what this caller would be holding up if it is one of them.
+		tasks.Await(func() {
+			select {
+			case <-done:
+				flushed = true
+			case <-ctx.Done():
+				err = ctx.Err()
+			case <-timer.C:
+			}
+		})
+		timer.Stop()
+		switch {
+		case flushed:
 			return nil
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
+		case err != nil:
+			return err
+		default:
 			reported := t.flushReports(probe.FlushID) != reports
 			if t.framesAtSink.Load() == atSink && !reported {
 				slog.WarnContext(ctx, "pipeline flush gave up with nothing happening",

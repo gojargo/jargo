@@ -1240,11 +1240,7 @@ func (p *Processor) interruptAndSettle(ctx context.Context) error {
 	if err := p.BroadcastInterruption(ctx); err != nil {
 		return err
 	}
-	var err error
-	// The flush waits for the rest of the session to drain this processor's
-	// own frames among others, so the task lets go of the loop while it waits.
-	tasks.Await(func() { err = p.FlushPipeline(ctx) })
-	if err != nil {
+	if err := p.FlushPipeline(ctx); err != nil {
 		slog.Warn("RTVI pipeline flush did not settle", "err", err)
 	}
 	return nil

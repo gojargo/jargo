@@ -9,6 +9,7 @@ import (
 
 	"github.com/gojargo/jargo/audio/resample"
 	"github.com/gojargo/jargo/internal/onnxrt"
+	"github.com/gojargo/jargo/tasks"
 )
 
 //go:embed smart-turn-v3.2-cpu.onnx
@@ -167,7 +168,14 @@ func (b *smartTurnBase) processSpeechSegment() (EndOfTurnState, *MetricsData, er
 	}
 
 	start := time.Now()
-	complete, prob, err := b.self.predictEndpoint(audio)
+	// The prediction runs a model or calls a service, so a task of a session
+	// lets the session's other tasks run until it is back.
+	var (
+		complete bool
+		prob     float64
+		err      error
+	)
+	tasks.Await(func() { complete, prob, err = b.self.predictEndpoint(audio) })
 	if err != nil {
 		return Incomplete, nil, err
 	}
