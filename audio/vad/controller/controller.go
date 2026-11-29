@@ -23,6 +23,7 @@ import (
 	"github.com/gojargo/jargo/audio/vad"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // analyzerSampleRate is the fallback analyzer rate, used when the input rate is
@@ -89,23 +90,21 @@ type Controller struct {
 	inRate       int
 	analyzerRate int
 
-	// mu guards the speaking state, which the idle watch reads and writes
-	// alongside whatever is feeding in audio.
+	// taskManager creates the audio idle task. It is the one the controller
+	// was set up with.
+	taskManager *tasks.Manager
+
+	// mu guards the speaking state, which the audio idle task reads and writes
+	// alongside whatever is feeding in audio, and the task itself, which Stop
+	// reaches from the teardown as well as from the frame handling.
 	mu          sync.Mutex
 	speaking    bool
 	lastAudioAt time.Time
 	// activityAt is when the last OnSpeechActivity went out, which is what paces
 	// the next one.
 	activityAt time.Time
-
-	// watchMu serializes the idle watch's lifecycle, which Start, Stop and
-	// Cleanup all reach and which the frame goroutine and the teardown reach
-	// from different goroutines. Upstream is single-threaded and needs none of
-	// this; it is jargo's own. It is never taken by the watch itself, so holding
-	// it while waiting for the watch to finish cannot deadlock.
-	watchMu    sync.Mutex
-	idleCancel context.CancelFunc
-	idleWG     sync.WaitGroup
+	// audioIdleTask ends the speech when the audio stops arriving.
+	audioIdleTask *tasks.Task
 }
 
 // New builds a Controller around analyzer. The analyzer is required.
@@ -143,24 +142,25 @@ func (c *Controller) ProcessFrame(ctx context.Context, f frames.Frame) error {
 	return nil
 }
 
-// Start announces the parameters the detector runs with and brings up the watch
-// for the audio going missing. Its owner calls it on the StartFrame. It pairs
-// with Stop.
+// Start announces the parameters the detector runs with and starts the audio
+// idle task, which watches for the audio going missing. Its owner calls it on
+// the StartFrame. It pairs with Stop.
 //
-// The watch runs from here rather than from Setup because it looks for audio
+// The task runs from here rather than from Setup because it looks for audio
 // going missing mid-turn, and there is no audio to miss until the session starts.
 func (c *Controller) Start(ctx context.Context) {
 	c.ReportParams(ctx)
-	c.startIdleWatch(ctx)
+	c.createAudioIdleTask(ctx)
 }
 
-// Stop tears the idle watch down, leaving the detector alone. Its owner calls it
-// at the end of the session: left running, the watch reports what ending looks
-// like rather than anything real, since no audio arrives once the session is
-// over. The detector may be shared, so releasing it waits for Cleanup.
-func (c *Controller) Stop() { c.stopIdleWatch() }
+// Stop cancels the audio idle task and waits for it, leaving the detector
+// alone. Its owner calls it at the end of the session: left running, the task
+// reports what ending looks like rather than anything real, since no audio
+// arrives once the session is over. The detector may be shared, so releasing
+// it waits for Cleanup.
+func (c *Controller) Stop() { c.cancelAudioIdleTask() }
 
-// Cleanup stops the idle watch and releases the detector and resampler.
+// Cleanup stops the audio idle task and releases the detector and resampler.
 func (c *Controller) Cleanup() {
 	c.Stop()
 	if c.analyzer != nil {
@@ -197,8 +197,12 @@ func (c *Controller) ReportParams(ctx context.Context) {
 }
 
 // Setup configures the detector for the pipeline's input rate, which is known
-// from the moment the controller is set up.
+// from the moment the controller is set up, and keeps the task manager the
+// audio idle task is created with.
 func (c *Controller) Setup(s processor.Setup) error {
+	c.mu.Lock()
+	c.taskManager = s.TaskManager
+	c.mu.Unlock()
 	// Prefer the input rate so no resampling is needed: Silero runs natively at
 	// 8 kHz as well as 16 kHz. Fall back to the default rate, and resample, only
 	// if the detector rejects the input rate.
@@ -256,55 +260,49 @@ func (c *Controller) handleAudio(ctx context.Context, f *frames.AudioRawData) {
 	}
 }
 
-// startIdleWatch brings up the watch that ends speech when the audio stops
-// arriving altogether.
-func (c *Controller) startIdleWatch(ctx context.Context) {
+// createAudioIdleTask starts the audio idle task, unless it is turned off or
+// running already.
+func (c *Controller) createAudioIdleTask(ctx context.Context) {
 	if c.idleTimeout <= 0 {
 		return
 	}
-	c.watchMu.Lock()
-	defer c.watchMu.Unlock()
-	c.stopIdleWatchLocked()
-
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.audioIdleTask != nil {
+		return
+	}
 	c.lastAudioAt = time.Now()
-	c.mu.Unlock()
-
 	// Detached from the frame's context, which does not outlive the frame.
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	c.idleCancel = cancel
-	c.idleWG.Add(1)
-	go c.idleWatch(runCtx)
+	c.audioIdleTask = c.taskManager.CreateTask(context.WithoutCancel(ctx),
+		"VADController::audio_idle_handler", c.audioIdleHandler)
 }
 
-// stopIdleWatch tears the watch down.
-func (c *Controller) stopIdleWatch() {
-	c.watchMu.Lock()
-	defer c.watchMu.Unlock()
-	c.stopIdleWatchLocked()
-}
-
-// stopIdleWatchLocked tears the watch down and waits for it to finish. The
-// caller holds watchMu.
+// cancelAudioIdleTask cancels the audio idle task and waits for it.
 //
 // It waits whether or not it was the one to cancel: a second stop returning
-// while the watch is still running would let the cleanup behind it release the
-// detector out from under it.
-func (c *Controller) stopIdleWatchLocked() {
-	cancel := c.idleCancel
-	c.idleCancel = nil
-	if cancel != nil {
-		cancel()
+// while the task is still running would let the cleanup behind it go ahead
+// with the task still reporting.
+func (c *Controller) cancelAudioIdleTask() {
+	c.mu.Lock()
+	task, tm := c.audioIdleTask, c.taskManager
+	c.mu.Unlock()
+	if task == nil {
+		return
 	}
-	c.idleWG.Wait()
+	_ = tm.CancelTask(context.Background(), task, processor.DefaultCancelTaskTimeout)
+	c.mu.Lock()
+	if c.audioIdleTask == task {
+		c.audioIdleTask = nil
+	}
+	c.mu.Unlock()
 }
 
-// idleWatch ends the user's speech when no audio has arrived for the idle
-// timeout. The detector only ever hears silence as speech ending, so audio that
-// stops mid-utterance (a microphone muted part-way through, typically) would
-// otherwise leave the user speaking for good, and the turn would never close.
-func (c *Controller) idleWatch(ctx context.Context) {
-	defer c.idleWG.Done()
+// audioIdleHandler ends the user's speech when no audio has arrived for the
+// idle timeout. The detector only ever hears silence as speech ending, so
+// audio that stops mid-utterance (a microphone muted part-way through,
+// typically) would otherwise leave the user speaking for good, and the turn
+// would never close.
+func (c *Controller) audioIdleHandler(ctx context.Context) {
 	for {
 		c.mu.Lock()
 		deadline := c.lastAudioAt.Add(c.idleTimeout)
@@ -312,7 +310,7 @@ func (c *Controller) idleWatch(ctx context.Context) {
 
 		if remaining := time.Until(deadline); remaining > 0 {
 			// Audio is still recent, so wait out only what is left of the window.
-			if !sleepCtx(ctx, remaining) {
+			if tasks.Sleep(ctx, remaining) != nil {
 				return
 			}
 			continue
@@ -333,21 +331,10 @@ func (c *Controller) idleWatch(ctx context.Context) {
 			}
 		}
 
-		if !sleepCtx(ctx, c.idleTimeout) {
+		// Wait for the next idle window.
+		if tasks.Sleep(ctx, c.idleTimeout) != nil {
 			return
 		}
-	}
-}
-
-// sleepCtx waits for d, reporting false if ctx was done first.
-func sleepCtx(ctx context.Context, d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
 	}
 }
 
