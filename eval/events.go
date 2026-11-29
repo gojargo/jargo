@@ -16,6 +16,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor/rtvi"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
 )
 
@@ -253,13 +254,20 @@ func (s *EventStream) waitFor(ctx context.Context, timeout time.Duration, cond f
 			return false
 		}
 		timer := time.NewTimer(remaining)
-		select {
-		case <-ch:
-			timer.Stop()
-		case <-timer.C:
-			// Read once more: the deadline check then ends the wait.
-		case <-ctx.Done():
-			timer.Stop()
+		canceled := false
+		// A processor of the client's session waits here for what that session
+		// goes on to report, so it waits off the session's loop.
+		tasks.Await(func() {
+			select {
+			case <-ch:
+			case <-timer.C:
+				// Read once more: the deadline check then ends the wait.
+			case <-ctx.Done():
+				canceled = true
+			}
+		})
+		timer.Stop()
+		if canceled {
 			return false
 		}
 	}

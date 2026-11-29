@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // IdleFrameProcessor calls back when nothing it is watching for has come
@@ -25,10 +26,10 @@ type IdleFrameProcessor struct {
 	timeout  time.Duration
 	types    []func(frames.Frame) bool
 
-	mu     sync.Mutex
-	seen   chan struct{}
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	// idleEvent is set by each frame watched for, which starts the wait over.
+	idleEvent tasks.Event
+	mu        sync.Mutex
+	idleTask  *tasks.Task
 }
 
 // NewIdleFrameProcessor builds a processor calling back when timeout passes with
@@ -44,7 +45,6 @@ func NewIdleFrameProcessor(
 		callback: callback,
 		timeout:  timeout,
 		types:    types,
-		seen:     make(chan struct{}, 1),
 	}
 	p.Base = New(name, p)
 	return p
@@ -58,7 +58,7 @@ func (p *IdleFrameProcessor) ProcessFrame(
 		return err
 	}
 	if _, ok := frame.(*frames.StartFrame); ok {
-		p.startWatching()
+		p.createIdleTask()
 	}
 	if err := p.PushFrame(ctx, frame, dir); err != nil {
 		return err
@@ -68,12 +68,12 @@ func (p *IdleFrameProcessor) ProcessFrame(
 	// the gap between frames leaving rather than the time this processor spent
 	// on one.
 	if len(p.types) == 0 {
-		p.restart()
+		p.idleEvent.Set()
 		return nil
 	}
 	for _, match := range p.types {
 		if match(frame) {
-			p.restart()
+			p.idleEvent.Set()
 			return nil
 		}
 	}
@@ -82,59 +82,43 @@ func (p *IdleFrameProcessor) ProcessFrame(
 
 // Cleanup implements Processor.
 func (p *IdleFrameProcessor) Cleanup(ctx context.Context) error {
-	p.stopWatching()
+	p.cancelIdleTask(ctx)
 	return p.Base.Cleanup(ctx)
 }
 
-// restart tells the watching goroutine a frame came through. It never blocks: a
-// restart already pending says the same thing.
-func (p *IdleFrameProcessor) restart() {
-	select {
-	case p.seen <- struct{}{}:
-	default:
-	}
-}
-
-// startWatching begins the clock, once.
-func (p *IdleFrameProcessor) startWatching() {
+// createIdleTask starts the task that runs the clock, once.
+func (p *IdleFrameProcessor) createIdleTask() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.cancel != nil {
-		return
+	if p.idleTask == nil {
+		p.idleTask = p.CreateTask(context.Background(), "idle", p.idleTaskHandler)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	p.cancel = cancel
-	p.wg.Add(1)
-	go p.watch(ctx)
 }
 
-// stopWatching ends the clock and waits for the goroutine to finish.
-func (p *IdleFrameProcessor) stopWatching() {
+// cancelIdleTask ends the clock and waits for its task.
+func (p *IdleFrameProcessor) cancelIdleTask(ctx context.Context) {
 	p.mu.Lock()
-	cancel := p.cancel
-	p.cancel = nil
+	task := p.idleTask
+	p.idleTask = nil
 	p.mu.Unlock()
-	if cancel == nil {
-		return
+	if task != nil {
+		_ = p.CancelTask(ctx, task, DefaultCancelTaskTimeout)
 	}
-	cancel()
-	p.wg.Wait()
 }
 
-// watch runs the clock, calling back each time it runs out.
-func (p *IdleFrameProcessor) watch(ctx context.Context) {
-	defer p.wg.Done()
-	timer := time.NewTimer(p.timeout)
-	defer timer.Stop()
+// idleTaskHandler runs the clock, calling back each time it runs out.
+func (p *IdleFrameProcessor) idleTaskHandler(ctx context.Context) {
+	t := tasks.Current()
 	for {
-		select {
-		case <-ctx.Done():
+		set, err := p.idleEvent.WaitFor(ctx, t, p.timeout)
+		switch {
+		case err != nil:
 			return
-		case <-p.seen:
+		case set:
 			// A frame came through, so the wait starts again from here.
-		case <-timer.C:
+			p.idleEvent.Clear()
+		default:
 			p.callback(p)
 		}
-		timer.Reset(p.timeout)
 	}
 }

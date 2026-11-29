@@ -2,12 +2,12 @@
 // owner using the same model and settings shares one.
 package modelcache
 
-import "sync"
+import "github.com/gojargo/jargo/tasks"
 
 // Cache holds the models loaded so far, by what identifies each one and its
 // settings.
 type Cache[K comparable, M any] struct {
-	mu     sync.Mutex
+	mu     tasks.Mutex
 	models map[K]M
 }
 
@@ -20,7 +20,13 @@ func (c *Cache[K, M]) Load(key K, load func() (M, error)) (M, error) {
 	if m, ok := c.models[key]; ok {
 		return m, nil
 	}
-	m, err := load()
+	var (
+		m   M
+		err error
+	)
+	// Loading reads a model from disk or downloads it, so it is waited for off
+	// the loop of the session that asked.
+	tasks.Await(func() { m, err = load() })
 	if err != nil {
 		return m, err
 	}

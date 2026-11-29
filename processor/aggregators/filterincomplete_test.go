@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // speechTimeout is how long the speech-timeout stop strategy these tests run
@@ -325,9 +326,8 @@ func (g *scriptedMarkerLLM) Generate(ctx context.Context, convo *frames.LLMConte
 		delay, g.delays = g.delays[0], g.delays[1:]
 	}
 	g.mu.Unlock()
-	select {
-	case <-time.After(delay):
-	case <-ctx.Done():
+	// A provider waits for its answer off the session's loop.
+	if tasks.Sleep(ctx, delay) != nil {
 		return nil
 	}
 	return emit(reply)
