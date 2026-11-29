@@ -1662,3 +1662,112 @@ func TestStopStrategyBaseEmitsNoStoppedFrameWhenToldNotTo(t *testing.T) {
 		t.Fatalf("stops = %+v, want one without the user speaking frames", spy.stopped)
 	}
 }
+
+// While the bot speaks, each transcription is counted on its own, and the
+// strategy needs the words again once the next turn has started.
+func TestMinWordsStartBotSpeakingTranscriptions(t *testing.T) {
+	s := NewMinWordsStart(MinWordsStartConfig{MinWords: 2})
+	spy := attachStart(s)
+
+	spy.send(s, frames.NewBotStartedSpeakingFrame())
+	spy.send(s, transcript("Hello"))
+	if spy.starts() != 0 {
+		t.Fatal("one word interrupted the bot with MinWords=2")
+	}
+	spy.send(s, transcript("Hello there!"))
+	if spy.starts() != 1 {
+		t.Fatalf("starts = %d, want 1", spy.starts())
+	}
+
+	spy.mu.Lock()
+	s.TurnStarted()
+	spy.mu.Unlock()
+
+	spy.send(s, frames.NewBotStartedSpeakingFrame())
+	spy.send(s, transcript("Hello!"))
+	if spy.starts() != 1 {
+		t.Fatal("one word interrupted the bot in the next turn")
+	}
+	spy.send(s, transcript("How are you?"))
+	if spy.starts() != 2 {
+		t.Fatalf("starts = %d, want 2", spy.starts())
+	}
+}
+
+// Single words one after another do not add up to an interruption.
+func TestMinWordsStartBotSpeakingSingleWords(t *testing.T) {
+	s := NewMinWordsStart(MinWordsStartConfig{MinWords: 3})
+	spy := attachStart(s)
+
+	spy.send(s, frames.NewBotStartedSpeakingFrame())
+	for _, word := range []string{"One", "Two", "Three"} {
+		spy.send(s, transcript(word))
+		if spy.starts() != 0 {
+			t.Fatalf("%q interrupted the bot with MinWords=3", word)
+		}
+	}
+}
+
+// Interim transcriptions count while the bot speaks, alone or before a final
+// one.
+func TestMinWordsStartBotSpeakingInterimTranscriptions(t *testing.T) {
+	t.Run("interims", func(t *testing.T) {
+		s := NewMinWordsStart(MinWordsStartConfig{MinWords: 2})
+		spy := attachStart(s)
+
+		spy.send(s, frames.NewBotStartedSpeakingFrame())
+		spy.send(s, interim("Hello"))
+		if spy.starts() != 0 {
+			t.Fatal("one word interrupted the bot with MinWords=2")
+		}
+		spy.send(s, frames.NewBotStartedSpeakingFrame())
+		spy.send(s, interim("Hello there!"))
+		if spy.starts() != 1 {
+			t.Fatalf("starts = %d, want 1", spy.starts())
+		}
+	})
+
+	t.Run("an interim then a transcription", func(t *testing.T) {
+		s := NewMinWordsStart(MinWordsStartConfig{MinWords: 2})
+		spy := attachStart(s)
+
+		spy.send(s, frames.NewBotStartedSpeakingFrame())
+		spy.send(s, interim("Hello"))
+		if spy.starts() != 0 {
+			t.Fatal("one word interrupted the bot with MinWords=2")
+		}
+		spy.send(s, transcript("Hello there!"))
+		if spy.starts() != 1 {
+			t.Fatalf("starts = %d, want 1", spy.starts())
+		}
+	})
+}
+
+// A transcription start strategy takes no cue from the VAD.
+func TestTranscriptionStartIgnoresTheVAD(t *testing.T) {
+	s := NewTranscriptionStart(TranscriptionStartConfig{})
+	spy := attachStart(s)
+
+	spy.send(s, frames.NewVADUserStartedSpeakingFrame(0, time.Now()))
+	if spy.starts() != 0 {
+		t.Fatal("the VAD started a turn")
+	}
+	spy.send(s, transcript("Hello!"))
+	if spy.starts() != 1 {
+		t.Fatalf("starts = %d, want 1", spy.starts())
+	}
+}
+
+// A start strategy built not to emit the user's started frame reports its
+// decisions that way.
+func TestStartStrategyBaseEmitsNoStartedFrameWhenToldNotTo(t *testing.T) {
+	s := NewVADStart()
+	s.EnableUserSpeakingFrames = new(false)
+	spy := attachStart(s)
+
+	spy.send(s, frames.NewVADUserStartedSpeakingFrame(0, time.Now()))
+
+	if spy.starts() != 1 || spy.started[0].EnableUserSpeakingFrames {
+		t.Fatalf("starts = %+v, want one without the user speaking frames", spy.started)
+	}
+}
