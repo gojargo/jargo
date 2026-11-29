@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/llm/adapter"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // advertisingGen exposes the adapter the service adds its built-in tools to, so
@@ -274,7 +275,7 @@ func cancelResult(
 	started := make(chan struct{}, len(running))
 	svc.RegisterFunction(target, func(ctx context.Context, p llm.FunctionCallParams) error {
 		started <- struct{}{}
-		<-ctx.Done()
+		tasks.Await(func() { <-ctx.Done() })
 		return nil
 	}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
 	syncTools(svc)
@@ -456,7 +457,7 @@ func TestCancelFunctionCallsStopsEveryCallInFlight(t *testing.T) {
 	stopped := make(chan string, 2)
 	blocking := func(ctx context.Context, p llm.FunctionCallParams) error {
 		started <- struct{}{}
-		<-ctx.Done()
+		tasks.Await(func() { <-ctx.Done() })
 		stopped <- p.ToolCallID
 		return nil
 	}

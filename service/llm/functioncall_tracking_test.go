@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // TestInterruptionCancelsACallDispatchedJustBefore checks a call is tracked from
@@ -25,7 +26,7 @@ func TestInterruptionCancelsACallDispatchedJustBefore(t *testing.T) {
 	ran := make(chan struct{}, 1)
 	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 		ran <- struct{}{}
-		<-ctx.Done()
+		tasks.Await(func() { <-ctx.Done() })
 		return nil
 	})
 	canceled := make(chan []frames.ToolCall, 1)
@@ -85,6 +86,10 @@ func TestFunctionUnregisteredBetweenQueueAndExecute(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = svc.Cleanup(ctx) }()
+	// The runner of sequential calls starts with the pipeline.
+	if err := svc.ProcessFrame(ctx, frames.NewStartFrame(), processor.Downstream); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := svc.RunFunctionCalls(ctx, frames.NewLLMContext(""), []frames.ToolCall{
 		{ID: "call_1", Name: "swap", Args: json.RawMessage(`{}`)},

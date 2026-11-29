@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/text/align"
 )
 
@@ -82,13 +83,19 @@ func GenerateSummary(
 }
 
 // handleSummaryRequest answers a summarization request from the aggregator. The
-// generation runs on a goroutine of its own, so a conversation is never held up
+// generation runs as a task of its own, so a conversation is never held up
 // waiting for its own history to be compressed, and the outcome is broadcast so
 // it reaches the summarizer whichever side of this service it sits on.
-func (b *Base) handleSummaryRequest(request *frames.LLMContextSummaryRequestFrame) {
+func (b *Base) handleSummaryRequest(ctx context.Context, request *frames.LLMContextSummaryRequestFrame) {
 	slog.Debug("processing a summarization request", "request_id", request.RequestID)
 
-	b.summaryWG.Go(func() { b.generateSummaryTask(request) })
+	parent := b.summaryCtx
+	if parent == nil {
+		parent = ctx
+	}
+	b.summaryTask = b.CreateTask(parent, "generate_summary_task", func(ctx context.Context) {
+		b.generateSummaryTask(ctx, request)
+	})
 }
 
 // generateSummaryTask runs one summary generation and broadcasts its outcome.
@@ -98,18 +105,23 @@ func (b *Base) handleSummaryRequest(request *frames.LLMContextSummaryRequestFram
 // running out of time closes the request out with a summary that covers
 // nothing, where a failure is handed on so whatever asked for the summary
 // learns why there is none.
-func (b *Base) generateSummaryTask(request *frames.LLMContextSummaryRequestFrame) {
+func (b *Base) generateSummaryTask(taskCtx context.Context, request *frames.LLMContextSummaryRequestFrame) {
 	timeout := request.SummarizationTimeout
 	if timeout == 0 {
 		timeout = frames.DefaultSummarizationTimeout
 	}
-	ctx, cancel := context.WithTimeout(b.summaryCtx, timeout)
+	ctx, cancel := context.WithTimeout(taskCtx, timeout)
 	defer cancel()
 
 	summary, lastIndex := "", -1
 	inf, err := b.inferencer()
 	if err == nil {
-		summary, lastIndex, err = GenerateSummary(ctx, inf, request)
+		// The inference is a request to the provider, waited for off the loop.
+		tasks.Await(func() { summary, lastIndex, err = GenerateSummary(ctx, inf, request) })
+	}
+	if taskCtx.Err() != nil {
+		// Canceled with the pipeline: there is no one left to tell.
+		return
 	}
 
 	var result *frames.LLMContextSummaryResultFrame
@@ -117,15 +129,15 @@ func (b *Base) generateSummaryTask(request *frames.LLMContextSummaryRequestFrame
 	case err == nil:
 		result = frames.NewLLMContextSummaryResultFrame(request.RequestID, summary, lastIndex)
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		b.PushError(b.summaryCtx,
+		b.PushError(taskCtx,
 			fmt.Sprintf("context summarization timed out after %s", timeout), err, false)
 		result = frames.NewLLMContextSummaryResultFrame(request.RequestID, "", -1)
 	default:
-		b.PushError(b.summaryCtx, "context summarization failed", err, false)
+		b.PushError(taskCtx, "context summarization failed", err, false)
 		result = frames.NewLLMContextSummaryErrorFrame(request.RequestID, err.Error())
 	}
 
-	if err := b.Broadcast(b.summaryCtx, func() frames.Frame {
+	if err := b.Broadcast(taskCtx, func() frames.Frame {
 		f := *result
 		return &f
 	}); err != nil {

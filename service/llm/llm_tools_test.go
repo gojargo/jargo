@@ -18,6 +18,7 @@ import (
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/llm/adapter"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // fakeToolGen requests one tool call on its first turn, then answers with text.
@@ -169,10 +170,12 @@ func TestToolHandlerDoesNotBlockFrames(t *testing.T) {
 
 	release := make(chan struct{})
 	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
-		select {
-		case <-release:
-		case <-ctx.Done():
-		}
+		tasks.Await(func() {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		})
 		return p.Result(ctx, "sunny, 20C", nil)
 	})
 
@@ -262,10 +265,7 @@ func (p *delayResults) ProcessFrame(ctx context.Context, f frames.Frame, dir pro
 		return err
 	}
 	if _, ok := f.(*frames.FunctionCallResultFrame); ok {
-		select {
-		case <-time.After(p.d):
-		case <-ctx.Done():
-		}
+		_ = tasks.Sleep(ctx, p.d)
 	}
 	return p.PushFrame(ctx, f, dir)
 }
@@ -415,7 +415,7 @@ func TestInterruptionCancelsTheCall(t *testing.T) {
 	canceled := make(chan struct{})
 	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 		close(running)
-		<-ctx.Done()
+		tasks.Await(func() { <-ctx.Done() })
 		close(canceled)
 		// A handler that ignores its cancellation and reports anyway must not
 		// reach the conversation.
@@ -478,9 +478,13 @@ func TestAsyncToolSurvivesInterruption(t *testing.T) {
 	release := make(chan struct{})
 	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 		close(running)
-		select {
-		case <-release:
-		case <-ctx.Done():
+		tasks.Await(func() {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		})
+		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return p.Result(ctx, "sunny", nil)
@@ -598,16 +602,22 @@ func TestFunctionCallTimeout(t *testing.T) {
 	release := make(chan struct{})
 	rolledBack := make(chan struct{}, 1)
 	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
-		select {
-		case <-release:
-			return p.Result(ctx, "far too late", nil)
-		case <-ctx.Done():
+		released := false
+		tasks.Await(func() {
 			select {
-			case rolledBack <- struct{}{}:
-			default:
+			case <-release:
+				released = true
+			case <-ctx.Done():
 			}
-			return ctx.Err()
+		})
+		if released {
+			return p.Result(ctx, "far too late", nil)
 		}
+		select {
+		case rolledBack <- struct{}{}:
+		default:
+		}
+		return ctx.Err()
 	})
 
 	canceled := make(chan *frames.FunctionCallCancelFrame, 4)
@@ -735,16 +745,22 @@ func TestAnIntermediateResultKeepsTheDeadlineArmed(t *testing.T) {
 		}); err != nil {
 			return err
 		}
-		select {
-		case <-release:
-			return p.Result(ctx, "far too late", nil)
-		case <-ctx.Done():
+		released := false
+		tasks.Await(func() {
 			select {
-			case rolledBack <- struct{}{}:
-			default:
+			case <-release:
+				released = true
+			case <-ctx.Done():
 			}
-			return ctx.Err()
+		})
+		if released {
+			return p.Result(ctx, "far too late", nil)
 		}
+		select {
+		case rolledBack <- struct{}{}:
+		default:
+		}
+		return ctx.Err()
 	}, llm.WithCancelOnInterruption(false), llm.WithTimeout(50*time.Millisecond))
 
 	canceled := make(chan *frames.FunctionCallCancelFrame, 4)
@@ -893,7 +909,7 @@ func TestFunctionCallEvents(t *testing.T) {
 	running := make(chan struct{})
 	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 		close(running)
-		<-ctx.Done()
+		tasks.Await(func() { <-ctx.Done() })
 		return ctx.Err()
 	})
 
@@ -1541,7 +1557,7 @@ func TestCancelAsyncToolCallAbandonsTheCall(t *testing.T) {
 	canceled := make(chan struct{})
 	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 		close(running)
-		<-ctx.Done()
+		tasks.Await(func() { <-ctx.Done() })
 		close(canceled)
 		return p.Result(context.Background(), "far too late", nil)
 	}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))

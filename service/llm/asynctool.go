@@ -180,7 +180,7 @@ func (b *Base) hasBuiltinTools() bool {
 func (b *Base) CancelAsyncToolCall(ctx context.Context, toolCallID string) error {
 	canceled := b.cancelFunctionCallTasks(ctx, func(call *functionCall) bool {
 		return call.toolCallID == toolCallID
-	}, "user request")
+	}, "user request", false)
 	if len(canceled) == 0 {
 		slog.DebugContext(ctx, "asked to cancel a call that is not running",
 			"service", b.Name(), "tool_call_id", toolCallID)

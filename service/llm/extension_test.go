@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // How an LLM service runs its LLM extensions, with the service running in a
@@ -662,7 +663,7 @@ func TestRunningFunctionCallsAndCancelFunctionCall(t *testing.T) {
 	canceled := make(chan struct{})
 	svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
 		close(running)
-		<-ctx.Done()
+		tasks.Await(func() { <-ctx.Done() })
 		close(canceled)
 		return nil
 	}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))

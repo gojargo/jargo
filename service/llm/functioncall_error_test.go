@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // The failures a tool handler returns in these tests.
@@ -246,10 +247,12 @@ func TestAnAsyncCallCanceledByItsDeadlineIsSettledInTheConversation(t *testing.T
 	svc := llm.New("FakeToolLLM", gen, llm.WithFunctionCallTimeout(50*time.Millisecond))
 	release := make(chan struct{})
 	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
-		select {
-		case <-release:
-		case <-ctx.Done():
-		}
+		tasks.Await(func() {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		})
 		return nil
 	}, llm.WithCancelOnInterruption(false))
 
@@ -351,7 +354,7 @@ func runCanceledCall(t *testing.T, opts []llm.Option, interrupt bool) *callWatch
 	running := make(chan struct{}, 1)
 	svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
 		running <- struct{}{}
-		<-ctx.Done()
+		tasks.Await(func() { <-ctx.Done() })
 		return ctx.Err()
 	})
 	watch := newCallWatch()

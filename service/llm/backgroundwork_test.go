@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // An async call is work the conversation waits on; a synchronous one holds it.
@@ -156,7 +157,7 @@ func TestAModelRequestedCancellationFinishesTheWork(t *testing.T) {
 	running := make(chan struct{})
 	svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
 		close(running)
-		<-ctx.Done()
+		tasks.Await(func() { <-ctx.Done() })
 		return ctx.Err()
 	}, llm.WithCancelOnInterruption(false))
 
@@ -215,7 +216,7 @@ func TestAnAsyncToolTimingOutAfterAnUpdateFinishesItsWork(t *testing.T) {
 		}); err != nil {
 			return err
 		}
-		<-ctx.Done()
+		tasks.Await(func() { <-ctx.Done() })
 		return ctx.Err()
 	}, llm.WithCancelOnInterruption(false), llm.WithTimeout(50*time.Millisecond))
 
@@ -236,7 +237,7 @@ func TestAnAsyncToolTimingOutAfterAnUpdateFinishesItsWork(t *testing.T) {
 func TestAHangingAsyncToolTimesOutAndFinishesItsWork(t *testing.T) {
 	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
 	svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
-		<-ctx.Done()
+		tasks.Await(func() { <-ctx.Done() })
 		return ctx.Err()
 	}, llm.WithCancelOnInterruption(false), llm.WithTimeout(50*time.Millisecond))
 

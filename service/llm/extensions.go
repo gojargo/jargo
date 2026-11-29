@@ -651,5 +651,5 @@ func (b *Base) RunningFunctionCalls() []FunctionCallRunnerItem {
 func (b *Base) CancelFunctionCall(ctx context.Context, toolCallID, reason string) {
 	b.cancelFunctionCallTasks(ctx, func(call *functionCall) bool {
 		return call.toolCallID == toolCallID
-	}, reason)
+	}, reason, false)
 }

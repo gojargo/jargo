@@ -34,6 +34,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/telemetry/metrics"
 	"github.com/gojargo/jargo/telemetry/tracing"
 	"github.com/google/uuid"
@@ -182,6 +183,11 @@ type FunctionCallParams struct {
 //
 // A handler that does blocking work must honor ctx: it is canceled when the call
 // is, which for an ordinary tool means the moment the user interrupts.
+//
+// The handler runs as a task of the session (see package tasks), so it takes
+// turns with the rest of the pipeline. Anything that blocks (a network call, a
+// channel, a lock held for long) goes through tasks.Await, or the whole session
+// waits with it.
 type FunctionCallHandler func(ctx context.Context, params FunctionCallParams) error
 
 // catchAllFunction is the registry key of the handler that takes every call no
@@ -337,20 +343,22 @@ type functionCall struct {
 	convo      *frames.LLMContext
 	groupID    string
 
-	// ctx is the lifetime the handler runs under, and cancel ends it. Both are
-	// set when the call starts being tracked, which can be before its goroutine
-	// runs: a call canceled by then never runs at all.
+	// ctx is the lifetime the handler's task runs under, and cancel ends it.
+	// Both are set when the call starts being tracked, which can be before its
+	// task is created: a call canceled by then never runs at all.
 	ctx    context.Context
 	cancel context.CancelFunc
+	// task runs the handler. It is nil until the call is launched.
+	task *tasks.Task
 	// settled reports that the call is over: it has reported a final result,
 	// timed out, or been canceled. It stops the result callback from reporting
-	// again. A goroutine cannot be killed the way a task can, so a handler that
-	// outlives its call and reports anyway is silenced here rather than
-	// broadcasting a result the conversation has already answered for.
+	// again, so a handler that outlives its call and reports anyway is silenced
+	// here rather than broadcasting a result the conversation has already
+	// answered for.
 	settled bool
-	// stopTimeout disarms the bound on how long the call may take. Reporting
-	// anything at all disarms it: a tool that has spoken is not stuck.
-	stopTimeout func()
+	// timeoutTask bounds how long the call may take. It is nil when no bound
+	// applies.
+	timeoutTask *tasks.Task
 }
 
 // SettingsHolder is an optional interface a Generator implements when part of
@@ -426,17 +434,19 @@ type Base struct {
 	// handlersMu.
 	warnedRedundantRegistrations map[string]bool
 
-	// Tool calls in flight, keyed by tool call id. They run off the frame path,
-	// on a lifetime of their own, so that a handler taking its time does not hold
-	// up the frames queued behind it, including the speech that covers the wait.
+	// Tool calls in flight, keyed by tool call id. Each runs as a task of its
+	// own, on a lifetime of its own, so that a handler taking its time does not
+	// hold up the frames queued behind it, including the speech that covers the
+	// wait.
 	callsMu     sync.Mutex
 	calls       map[string]*functionCall
 	callsCtx    context.Context
 	callsCancel context.CancelFunc
-	callsWG     sync.WaitGroup
-	// sequential carries the calls of a response to the runner that takes them
-	// one at a time. Nil unless the service was built to run them that way.
-	sequential chan *functionCall
+	// sequentialQueue carries the calls of a response to the runner task that
+	// takes them one at a time. Nil unless the service was built to run them
+	// that way.
+	sequentialQueue *tasks.Queue[*functionCall]
+	sequentialTask  *tasks.Task
 
 	// The LLM extensions (see extension.go). attached is them in the order they
 	// were attached, which the settings hold; extensions is them in running
@@ -451,18 +461,20 @@ type Base struct {
 	extensionSetup *processor.Setup
 	metadataFrames map[reflect.Type]frames.ServiceMetadata
 
-	// Summary generations in flight. They run on the session's lifetime rather
+	// The summary generation in flight. It runs on the session's lifetime rather
 	// than the turn's, like the tool calls above: compressing the conversation
 	// must not be abandoned because the turn that crossed the threshold ended.
-	summaryCtx    context.Context
-	summaryCancel context.CancelFunc
-	summaryWG     sync.WaitGroup
+	summaryCtx  context.Context
+	summaryTask *tasks.Task
 
 	// Notifications about the calls of a response, set by the application.
 	eventsMu   sync.RWMutex
 	onStarted  FunctionCallsHandler
 	onCanceled FunctionCallsHandler
 	onTimeout  CompletionTimeoutHandler
+	// eventTasks are the tasks running those callbacks, waited for at cleanup.
+	// Guarded by eventsMu.
+	eventTasks map[*tasks.Task]struct{}
 
 	ttfbMu    sync.Mutex
 	ttfbStart time.Time
@@ -547,6 +559,9 @@ func New(name string, gen Generator, opts ...Option) *Base {
 	for _, opt := range opts {
 		opt(b)
 	}
+	if !b.runInParallel {
+		b.sequentialQueue = tasks.NewQueue[*functionCall]()
+	}
 	// The base dispatches through the concrete service, not through itself. A
 	// service embeds the base, so the base embedded in it is not the processor
 	// the pipeline runs: handing the base its own address would leave anything
@@ -575,8 +590,8 @@ func New(name string, gen Generator, opts ...Option) *Base {
 func (b *Base) LLMService() {}
 
 // OnFunctionCallsStarted registers a callback run when the model requests tool
-// calls, with the calls of that response. It runs off the frame path, so what it
-// does cannot hold up the pipeline.
+// calls, with the calls of that response. It runs as a task of its own, so what
+// it does cannot hold up the frame that raised it.
 func (b *Base) OnFunctionCallsStarted(h FunctionCallsHandler) {
 	b.eventsMu.Lock()
 	b.onStarted = h
@@ -584,7 +599,7 @@ func (b *Base) OnFunctionCallsStarted(h FunctionCallsHandler) {
 }
 
 // OnFunctionCallsCanceled registers a callback run when tool calls are
-// canceled, with the calls that were. It runs off the frame path.
+// canceled, with the calls that were. It runs as a task of its own.
 func (b *Base) OnFunctionCallsCanceled(h FunctionCallsHandler) {
 	b.eventsMu.Lock()
 	b.onCanceled = h
@@ -593,8 +608,8 @@ func (b *Base) OnFunctionCallsCanceled(h FunctionCallsHandler) {
 
 // OnCompletionTimeout registers a callback run when a generation gives up
 // waiting for the provider. It is the signal a switcher fails over on, so it is
-// reported apart from the error frame that also goes out. It runs off the frame
-// path.
+// reported apart from the error frame that also goes out. It runs as a task of
+// its own.
 func (b *Base) OnCompletionTimeout(h CompletionTimeoutHandler) {
 	b.eventsMu.Lock()
 	b.onTimeout = h
@@ -614,18 +629,58 @@ func (b *Base) reportGenerationFailure(ctx context.Context, err error) {
 	h := b.onTimeout
 	b.eventsMu.RUnlock()
 	if h != nil {
-		go h(context.WithoutCancel(ctx))
+		b.callEventHandler(ctx, "on_completion_timeout", func(ctx context.Context) {
+			h(context.WithoutCancel(ctx))
+		})
 	}
 	b.PushError(ctx, "LLM completion timeout", err, false)
 }
 
-// notify runs one of the two callbacks on a goroutine of its own, tracked so
-// Cleanup waits for it.
-func (b *Base) notify(ctx context.Context, h FunctionCallsHandler, calls []frames.ToolCall) {
+// notify runs one of the two callbacks about tool calls as a task of its own,
+// tracked so Cleanup waits for it.
+func (b *Base) notify(ctx context.Context, name string, h FunctionCallsHandler, calls []frames.ToolCall) {
 	if h == nil || len(calls) == 0 {
 		return
 	}
-	b.callsWG.Go(func() { h(ctx, calls) })
+	b.callEventHandler(ctx, name, func(ctx context.Context) { h(ctx, calls) })
+}
+
+// callEventHandler runs an application callback as a task named after its
+// event, so what it does cannot hold up the frame that raised it. Cleanup waits
+// for the ones still running.
+func (b *Base) callEventHandler(ctx context.Context, name string, fn func(ctx context.Context)) {
+	b.eventsMu.Lock()
+	defer b.eventsMu.Unlock()
+	if b.eventTasks == nil {
+		b.eventTasks = make(map[*tasks.Task]struct{})
+	}
+	var task *tasks.Task
+	task = b.CreateTask(context.WithoutCancel(ctx), name, func(ctx context.Context) {
+		defer func() {
+			b.eventsMu.Lock()
+			delete(b.eventTasks, task)
+			b.eventsMu.Unlock()
+		}()
+		fn(ctx)
+	})
+	b.eventTasks[task] = struct{}{}
+}
+
+// waitEventHandlers waits for the callbacks still running, except the one the
+// caller runs on, since a task cannot wait for itself.
+func (b *Base) waitEventHandlers(ctx context.Context) {
+	cur := tasks.Current()
+	b.eventsMu.Lock()
+	running := make([]*tasks.Task, 0, len(b.eventTasks))
+	for t := range b.eventTasks {
+		if t != cur {
+			running = append(running, t)
+		}
+	}
+	b.eventsMu.Unlock()
+	for _, t := range running {
+		_ = t.Wait(ctx)
+	}
 }
 
 // Setup opens the lifetime the tool calls run under. It is the session's, not
@@ -637,32 +692,103 @@ func (b *Base) Setup(ctx context.Context, s processor.Setup) error {
 		return err
 	}
 	b.callsCtx, b.callsCancel = context.WithCancel(ctx)
-	b.summaryCtx, b.summaryCancel = context.WithCancel(ctx)
+	b.summaryCtx = ctx
 	b.setupExpression(s)
-	if !b.runInParallel {
-		b.sequential = make(chan *functionCall, sequentialQueueDepth)
-		b.callsWG.Go(b.runSequentially)
-	}
 	return b.setupExtensions(ctx, s)
 }
 
-// sequentialQueueDepth bounds the calls waiting for the sequential runner. It is
-// generous: a response requesting more calls than this at once would be
-// remarkable, and a full queue only makes the service wait its turn to enqueue.
-const sequentialQueueDepth = 64
+// start begins what the service runs for as long as the pipeline does: the
+// runner of sequential tool calls, for a service built to run them that way.
+func (b *Base) start() {
+	if !b.runInParallel {
+		b.createSequentialRunnerTask()
+	}
+}
 
-// runSequentially takes queued calls one at a time, so a service built with
-// WithSequentialFunctionCalls never has two handlers running at once.
-func (b *Base) runSequentially() {
+// stop ends what start began, and the summary generation in flight, when the
+// pipeline ends or is canceled.
+func (b *Base) stop(ctx context.Context) {
+	if !b.runInParallel {
+		b.cancelSequentialRunnerTask(ctx)
+	}
+	b.cancelSummaryTask(ctx)
+}
+
+// handleLifecycle starts what the service runs for as long as the pipeline
+// does on the StartFrame, and stops it on the EndFrame or CancelFrame, before
+// the frame goes on.
+func (b *Base) handleLifecycle(ctx context.Context, f frames.Frame) {
+	switch f.(type) {
+	case *frames.StartFrame:
+		b.start()
+	case *frames.EndFrame, *frames.CancelFrame:
+		b.stop(ctx)
+	}
+}
+
+// createSequentialRunnerTask starts the task that runs queued calls one at a
+// time.
+func (b *Base) createSequentialRunnerTask() {
+	if b.sequentialTask == nil && b.callsCtx != nil {
+		b.sequentialTask = b.CreateTask(b.callsCtx, "sequential_runner", b.sequentialRunnerHandler)
+	}
+}
+
+// cancelSequentialRunnerTask stops the runner of sequential calls, which
+// cancels the call it was running.
+func (b *Base) cancelSequentialRunnerTask(ctx context.Context) {
+	if b.sequentialTask != nil {
+		_ = b.CancelTask(ctx, b.sequentialTask, processor.DefaultCancelTaskTimeout)
+		b.sequentialTask = nil
+	}
+}
+
+// cancelSummaryTask stops the summary generation in flight, if any.
+func (b *Base) cancelSummaryTask(ctx context.Context) {
+	if b.summaryTask != nil {
+		_ = b.CancelTask(ctx, b.summaryTask, processor.DefaultCancelTaskTimeout)
+		b.summaryTask = nil
+	}
+}
+
+// sequentialRunnerHandler takes queued calls one at a time, so a service built
+// with WithSequentialFunctionCalls never has two handlers running at once. Each
+// call still runs as a task of its own, which the runner waits for: a call
+// canceled from elsewhere (an interruption, its timeout) does not take the
+// runner down with it.
+func (b *Base) sequentialRunnerHandler(ctx context.Context) {
+	t := tasks.Current()
 	for {
-		select {
-		case <-b.callsCtx.Done():
+		call, ok := b.sequentialQueue.Get(ctx, t)
+		if !ok {
 			return
-		case call := <-b.sequential:
-			// Tracked only once the runner takes it, so a call still queued is
-			// not one an interruption finds in flight.
-			b.trackFunctionCall(call)
-			b.runFunctionCall(call)
+		}
+		// Tracked only once the runner takes it, so a call still queued is not
+		// one an interruption finds in flight.
+		b.trackFunctionCall(call)
+		task := b.launchFunctionCall(call)
+		if err := task.Wait(ctx); err != nil {
+			// Waiting does not hand the cancellation down, so a runner going
+			// away cancels the call it was running itself.
+			_ = b.CancelTask(ctx, task, processor.DefaultCancelTaskTimeout)
+		}
+		b.untrackFunctionCall(call)
+	}
+}
+
+// cancelAllFunctionCallTasks cancels every call in flight and waits for each.
+func (b *Base) cancelAllFunctionCallTasks(ctx context.Context) {
+	b.callsMu.Lock()
+	running := make([]*functionCall, 0, len(b.calls))
+	for _, call := range b.calls {
+		running = append(running, call)
+	}
+	clear(b.calls)
+	b.callsMu.Unlock()
+	for _, call := range running {
+		call.cancel()
+		if call.task != nil {
+			_ = b.CancelTask(ctx, call.task, processor.DefaultCancelTaskTimeout)
 		}
 	}
 }
@@ -670,14 +796,12 @@ func (b *Base) runSequentially() {
 // Cleanup cancels every tool call still running and waits for the handlers to
 // return.
 func (b *Base) Cleanup(ctx context.Context) error {
+	b.stop(ctx)
+	b.cancelAllFunctionCallTasks(ctx)
 	if b.callsCancel != nil {
 		b.callsCancel()
 	}
-	b.callsWG.Wait()
-	if b.summaryCancel != nil {
-		b.summaryCancel()
-	}
-	b.summaryWG.Wait()
+	b.waitEventHandlers(ctx)
 	// Released after the calls that were using them have been stopped and waited
 	// for, so nothing is mid-call against a connection being closed.
 	b.runToolCleanups(ctx)
@@ -1392,6 +1516,7 @@ func (b *Base) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.D
 		return err
 	}
 	b.handleExpressionMetadata(f)
+	b.handleLifecycle(ctx, f)
 	switch fr := f.(type) {
 	case *frames.LLMContextFrame:
 		// Before the generation starts, so the gate knows what this inference
@@ -1421,7 +1546,7 @@ func (b *Base) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.D
 		}
 		return nil
 	case *frames.LLMContextSummaryRequestFrame:
-		b.handleSummaryRequest(fr)
+		b.handleSummaryRequest(ctx, fr)
 		return nil
 	case *frames.LLMConfigureOutputFrame:
 		b.setSkipTTS(fr.SkipTTS)
@@ -1729,7 +1854,7 @@ func (b *Base) announceFunctionCalls(
 		b.eventsMu.RLock()
 		started := b.onStarted
 		b.eventsMu.RUnlock()
-		b.notify(ctx, started, visible)
+		b.notify(ctx, "on_function_calls_started", started, visible)
 		if err := b.Broadcast(ctx, func() frames.Frame {
 			return frames.NewFunctionCallsStartedFrame(visible)
 		}); err != nil {
@@ -1752,9 +1877,9 @@ func (b *Base) userVisibleCalls(calls []frames.ToolCall) []frames.ToolCall {
 
 // runFunctionCalls tracks every call the model requested this turn and returns
 // what starts them, without waiting for them. A handler runs for as long as the
-// work it does takes. Running it on the goroutine that processes this service's
+// work it does takes. Running it on the task that processes this service's
 // frames would hold up every frame queued behind it, including the speech a bot
-// plays to cover the wait.
+// plays to cover the wait, so each call runs as a task of its own.
 //
 // The calls are tracked here, before they start, so an interruption handled
 // before the launch finds them and cancels them; a call canceled that way never
@@ -1793,15 +1918,11 @@ func (b *Base) runFunctionCalls(ctx context.Context, convo *frames.LLMContext, c
 	return func() {
 		for _, call := range tracked {
 			if b.runInParallel {
-				b.callsWG.Go(func() { b.runFunctionCall(call) })
+				b.launchFunctionCall(call)
 				continue
 			}
 			// Sequential: one runner takes them in turn, so no two handlers overlap.
-			select {
-			case b.sequential <- call:
-			case <-b.callsCtx.Done():
-				return
-			}
+			b.sequentialQueue.Put(call)
 		}
 	}
 }
@@ -1817,27 +1938,38 @@ func (b *Base) trackFunctionCall(call *functionCall) {
 	b.callsMu.Unlock()
 }
 
-// runFunctionCall executes one tracked tool call: it announces the call as in
-// progress, which is what writes it and the message answering it to the
-// conversation, then dispatches it to its handler.
-func (b *Base) runFunctionCall(call *functionCall) {
-	ctx := call.ctx
-	defer call.cancel()
-	defer func() {
-		b.callsMu.Lock()
-		// Only if it is still this call: a cancellation may already have dropped
-		// it, and the model may have called the same tool again since.
-		if b.calls[call.toolCallID] == call {
-			delete(b.calls, call.toolCallID)
-		}
-		b.callsMu.Unlock()
-	}()
-	if ctx.Err() != nil {
-		// Canceled before it started: whatever canceled it has settled it, and
-		// its handler never runs.
-		return
+// untrackFunctionCall drops a call that has finished from the calls in flight.
+// Only if it is still this call: a cancellation may already have dropped it,
+// and the model may have called the same tool again since.
+func (b *Base) untrackFunctionCall(call *functionCall) {
+	b.callsMu.Lock()
+	if b.calls[call.toolCallID] == call {
+		delete(b.calls, call.toolCallID)
 	}
+	b.callsMu.Unlock()
+}
 
+// launchFunctionCall creates the task that runs a tracked call. A call
+// canceled before this never runs its handler: the task is created under the
+// call's lifetime, which has ended.
+func (b *Base) launchFunctionCall(call *functionCall) *tasks.Task {
+	task := b.CreateTask(call.ctx, "run_function_call", func(ctx context.Context) {
+		defer call.cancel()
+		if b.runInParallel {
+			defer b.untrackFunctionCall(call)
+		}
+		b.runFunctionCall(ctx, call)
+	})
+	b.callsMu.Lock()
+	call.task = task
+	b.callsMu.Unlock()
+	return task
+}
+
+// runFunctionCall executes one tracked tool call on its own task: it announces
+// the call as in progress, which is what writes it and the message answering
+// it to the conversation, then dispatches it to its handler.
+func (b *Base) runFunctionCall(ctx context.Context, call *functionCall) {
 	item := b.resolveFunctionCall(ctx, call)
 
 	slog.DebugContext(ctx, "calling function", "service", b.Name(),
@@ -1859,10 +1991,10 @@ func (b *Base) runFunctionCall(call *functionCall) {
 	}
 
 	report := b.resultCallback(call, item)
-	stopTimeout := b.startCallTimeout(ctx, call, item)
-	defer stopTimeout()
+	timeoutTask := b.startCallTimeout(ctx, call, item)
+	defer b.stopCallTimeout(ctx, call)
 	b.callsMu.Lock()
-	call.stopTimeout = stopTimeout
+	call.timeoutTask = timeoutTask
 	b.callsMu.Unlock()
 
 	params := FunctionCallParams{
@@ -1939,30 +2071,63 @@ func (b *Base) resolveFunctionCall(ctx context.Context, call *functionCall) regi
 // itself is deliberately left out.
 const functionCallErrorTemplate = "The function `%s` failed and returned no result."
 
-// startCallTimeout arms the bound on how long a call may take, returning the
-// function that disarms it. A call that overruns is canceled: the call is
-// settled first, so a result racing in while the handler unwinds is rejected
-// rather than broadcast, and the handler's context is then canceled so a
-// cancel-aware handler can run its cleanup.
+// startCallTimeout arms the bound on how long a call may take: a task that
+// sleeps for it and then cancels the call. The call is settled first, so a
+// result racing in while the handler unwinds is rejected rather than
+// broadcast. Canceling goes through a task of its own, because it waits for the
+// call's task, which this one is not.
 //
-// It returns a no-op when no bound applies, so a call with none costs nothing.
-func (b *Base) startCallTimeout(ctx context.Context, call *functionCall, item registryItem) func() {
+// It returns nil when no bound applies, so a call with none costs nothing.
+func (b *Base) startCallTimeout(ctx context.Context, call *functionCall, item registryItem) *tasks.Task {
 	timeout := item.timeout
 	if timeout == 0 {
 		timeout = b.callTimeout
 	}
 	if timeout <= 0 {
-		return func() {}
+		return nil
 	}
-	timer := time.AfterFunc(timeout, func() {
+	// Under the session's lifetime rather than the call's: the timeout outlives
+	// the call's context, which canceling the call ends.
+	return b.CreateTask(b.callsCtx, "timeout_handler", func(timeoutCtx context.Context) {
+		if tasks.Sleep(timeoutCtx, timeout) != nil {
+			return
+		}
+		b.callsMu.Lock()
+		if call.settled {
+			// It reported while the deadline was being reached, so there is
+			// nothing left to settle.
+			b.callsMu.Unlock()
+			return
+		}
+		call.settled = true
+		b.callsMu.Unlock()
 		slog.WarnContext(ctx, "function call timed out", "service", b.Name(),
 			"function", call.name, "tool_call_id", call.toolCallID, "timeout", timeout)
-		b.timeoutFunctionCall(ctx, call)
+		b.CreateTask(b.callsCtx, "timeout_function_call", func(ctx context.Context) {
+			b.timeoutFunctionCall(ctx, call)
+		})
 	})
-	return func() { timer.Stop() }
+}
+
+// stopCallTimeout disarms the bound on how long a call may take, if it is
+// still armed.
+func (b *Base) stopCallTimeout(ctx context.Context, call *functionCall) {
+	b.callsMu.Lock()
+	task := call.timeoutTask
+	call.timeoutTask = nil
+	b.callsMu.Unlock()
+	if task != nil {
+		_ = b.CancelTask(ctx, task, processor.DefaultCancelTaskTimeout)
+	}
 }
 
 // timeoutFunctionCall cancels a call that ran past its deadline.
+//
+// The handler usually still owns the call and is canceled outright. If it
+// happened to finish while the timeout was being processed, there is nothing
+// left to cancel, but the deadline has settled the call, so its result is
+// rejected: the pipeline is told the call is over regardless, or it waits on a
+// result that can never arrive.
 //
 // A deadline is the one cancellation nothing else follows up on, so it asks for
 // inference: without it the model never learns the call is over and the user is
@@ -1971,29 +2136,19 @@ func (b *Base) startCallTimeout(ctx context.Context, call *functionCall, item re
 // either, because the result of the tool that requested it runs inference
 // already.
 func (b *Base) timeoutFunctionCall(ctx context.Context, call *functionCall) {
-	b.callsMu.Lock()
-	if call.settled {
-		// It reported while the deadline was being processed, so there is
-		// nothing left to settle.
-		b.callsMu.Unlock()
+	canceled := b.cancelFunctionCallTasks(ctx, func(c *functionCall) bool {
+		return c.toolCallID == call.toolCallID
+	}, "timeout", true)
+	if len(canceled) > 0 {
 		return
 	}
-	// Settled before canceling, so a handler that notices its context is done
-	// and reports while unwinding cannot reopen a call the pipeline has stopped
-	// tracking.
-	call.settled = true
-	if b.calls[call.toolCallID] == call {
-		delete(b.calls, call.toolCallID)
-	}
-	b.callsMu.Unlock()
-
-	call.cancel()
 	b.broadcastFunctionCallCanceled(ctx, call, true)
 
 	b.eventsMu.RLock()
 	h := b.onCanceled
 	b.eventsMu.RUnlock()
-	b.notify(ctx, h, []frames.ToolCall{{ID: call.toolCallID, Name: call.name, Args: call.args}})
+	b.notify(ctx, "on_function_calls_canceled", h,
+		[]frames.ToolCall{{ID: call.toolCallID, Name: call.name, Args: call.args}})
 }
 
 // broadcastFunctionCallCanceled settles a canceled call downstream, asking for
@@ -2017,9 +2172,14 @@ func (b *Base) broadcastFunctionCallCanceled(
 // resultCallback builds the callback the handler reports through. It is bound to
 // the call rather than to a turn, so a result reports against the call that
 // produced it however much has happened since.
+//
+// A handler may report from a goroutine of its own, so the result enters the
+// session through its loop.
 func (b *Base) resultCallback(call *functionCall, item registryItem) FunctionCallResultCallback {
 	return func(ctx context.Context, result string, props *frames.FunctionCallResultProperties) error {
-		return b.settleCall(ctx, call, item, result, "", props)
+		var err error
+		b.EventLoop().Run(func() { err = b.settleCall(ctx, call, item, result, "", props) })
+		return err
 	}
 }
 
@@ -2047,18 +2207,16 @@ func (b *Base) settleCall(
 			"service", b.Name(), "function", call.name, "tool_call_id", call.toolCallID)
 		return nil
 	}
-	var stop func()
 	if props.Final() {
 		call.settled = true
+	}
+	b.callsMu.Unlock()
+	if props.Final() {
 		// Only a final result settles the call, so only a final result disarms
 		// the bound on how long it may take. An intermediate update leaves it
 		// armed: an update is not a result, and a handler that reports progress
 		// and then hangs would otherwise have bought itself unbounded time.
-		stop = call.stopTimeout
-	}
-	b.callsMu.Unlock()
-	if stop != nil {
-		stop()
+		b.stopCallTimeout(ctx, call)
 	}
 	if err := b.Broadcast(ctx, func() frames.Frame {
 		f := frames.NewFunctionCallResultFrame(call.toolCallID, call.name, call.args, result)
@@ -2093,7 +2251,7 @@ func (b *Base) handleInterruptions(ctx context.Context) {
 	for _, name := range names {
 		b.cancelFunctionCallTasks(ctx, func(call *functionCall) bool {
 			return call.item.name == name
-		}, "interruption")
+		}, "interruption", false)
 	}
 }
 
@@ -2108,7 +2266,7 @@ func (b *Base) handleInterruptions(ctx context.Context) {
 // is how a caller lets go of the asynchronous ones too, when whoever asked for
 // the work has gone.
 func (b *Base) CancelFunctionCalls(ctx context.Context, reason string) []frames.ToolCall {
-	return b.cancelFunctionCallTasks(ctx, func(*functionCall) bool { return true }, reason)
+	return b.cancelFunctionCallTasks(ctx, func(*functionCall) bool { return true }, reason, false)
 }
 
 // BackendRole is a role a service can fill in a pairing of a
@@ -2157,14 +2315,16 @@ type IntermediateResultAcceptor interface {
 func (b *Base) AcceptsIntermediateFunctionCallResults() bool { return true }
 
 // cancelFunctionCallTasks cancels the calls in flight that match, and returns
-// them. Each handler's context is canceled so a cancel-aware handler runs its
-// cleanup, a FunctionCallCancelFrame is broadcast so the rest of the pipeline
-// settles the call, and OnFunctionCallsCanceled is told. No inference is asked
-// for once the canceled calls are settled in the conversation: an interruption
-// means the user is talking, and a cancellation the model asked for is answered
-// by the result of the tool that asked.
+// them. Each handler's task is canceled and waited for, so a cancel-aware
+// handler runs its cleanup, a FunctionCallCancelFrame is broadcast so the rest
+// of the pipeline settles the call, and OnFunctionCallsCanceled is told.
+//
+// runLLM says whether inference runs once the canceled calls are settled in
+// the conversation. Only a deadline asks for it: an interruption means the
+// user is talking, and a cancellation the model asked for is answered by the
+// result of the tool that asked.
 func (b *Base) cancelFunctionCallTasks(
-	ctx context.Context, match func(*functionCall) bool, reason string,
+	ctx context.Context, match func(*functionCall) bool, reason string, runLLM bool,
 ) []frames.ToolCall {
 	b.callsMu.Lock()
 	var canceled []*functionCall
@@ -2189,14 +2349,20 @@ func (b *Base) cancelFunctionCallTasks(
 		slog.DebugContext(ctx, "canceling function call", "service", b.Name(),
 			"function", call.name, "tool_call_id", call.toolCallID, "reason", reason)
 		call.cancel()
-		b.broadcastFunctionCallCanceled(ctx, call, false)
+		b.callsMu.Lock()
+		task := call.task
+		b.callsMu.Unlock()
+		if task != nil {
+			_ = b.CancelTask(ctx, task, processor.DefaultCancelTaskTimeout)
+		}
+		b.broadcastFunctionCallCanceled(ctx, call, runLLM)
 		items = append(items, frames.ToolCall{ID: call.toolCallID, Name: call.name, Args: call.args})
 	}
 
 	b.eventsMu.RLock()
 	h := b.onCanceled
 	b.eventsMu.RUnlock()
-	b.notify(ctx, h, items)
+	b.notify(ctx, "on_function_calls_canceled", h, items)
 	return items
 }
 
