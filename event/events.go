@@ -21,7 +21,8 @@
 // firings of one object in the order that object raised them, and they take
 // turns with the rest of the session: a handler that blocks without going
 // through package tasks holds the whole session up. Fired from a goroutine that
-// is not a task, each handler runs on a goroutine of its own.
+// is not a task, the handlers run on a loop of the registry's own instead, so
+// they too run one at a time, in the order they were fired.
 //
 // A handler that panics is reported and does not bring down the object that
 // raised the event, nor stop the other handlers for it.
@@ -90,6 +91,10 @@ type Registry struct {
 	// manager creates the handlers' tasks on the loop of the task firing the
 	// event, kept while firings keep coming from that loop.
 	manager *tasks.Manager
+	// ownLoop runs the handlers of the events fired from outside any session,
+	// one at a time and in the order they were fired, the way a session's loop
+	// would. It is made with the first such firing and closed by Cleanup.
+	ownLoop *tasks.Loop
 }
 
 // Register declares an event this object raises. sync fixes how its handlers
@@ -232,6 +237,12 @@ func (r *Registry) createEventTask(ctx context.Context, name string, fn Handler,
 	loop := tasks.Current().Loop()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if loop == nil {
+		if r.ownLoop == nil {
+			r.ownLoop = tasks.New(tasks.Config{})
+		}
+		loop = r.ownLoop
+	}
 	if r.manager == nil || r.manager.EventLoop() != loop {
 		r.manager = tasks.NewManager(loop)
 	}
@@ -271,15 +282,27 @@ func (r *Registry) Cleanup(ctx context.Context) {
 		}
 	}
 	r.mu.Unlock()
-	if len(running) == 0 {
-		return
-	}
-	slog.Debug("waiting on event handlers to finish", "events", names)
-	for _, task := range running {
-		if task.Wait(ctx) != nil {
-			return
+	if len(running) > 0 {
+		slog.Debug("waiting on event handlers to finish", "events", names)
+		for _, task := range running {
+			if task.Wait(ctx) != nil {
+				return
+			}
 		}
 	}
+	r.closeOwnLoop(current)
+}
+
+// closeOwnLoop closes the registry's own loop once no handler runs on it, so
+// its watchdog does not outlive the object. A later firing makes a new one.
+func (r *Registry) closeOwnLoop(current *tasks.Task) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.ownLoop == nil || len(r.eventTasks) > 0 || current.Loop() == r.ownLoop {
+		return
+	}
+	r.ownLoop.Close()
+	r.ownLoop = nil
 }
 
 // run calls one handler, turning a panic into a report. A handler belongs to the
