@@ -1,7 +1,7 @@
 // Package tts is the shared base for text-to-speech services. The base
 // aggregates incoming text into sentences and sends each one on the turn's audio
 // context, a queue that holds a turn's audio in the order it was generated and
-// is drained downstream by a goroutine of its own. Bracketing a turn with
+// is played downstream by a task of its own. Bracketing a turn with
 // TTSStarted/TTSStopped, sentence aggregation, and the HTTP response streaming
 // helper live here; the context machinery is in audiocontext.go.
 //
@@ -9,6 +9,18 @@
 // implements ContextSynthesizer and appends the audio itself as its receive loop
 // reads it. Either way the audio reaches the pipeline through a context, so one
 // sentence never waits on the one before it.
+//
+// # The session's loop
+//
+// The service runs on its session's loop (see package tasks), and a provider's
+// code is the service's I/O: the base lets go of the loop for every call it
+// makes into the provider (RunTTS and the optional hooks), so a synthesis that
+// waits on the network holds no other part of the session up. Whatever a
+// provider calls back into the service (yielding audio, appending to a context,
+// pushing a frame or an error) takes the loop for as long as the call runs,
+// from RunTTS and from a receive loop of the provider's own alike. A provider
+// must therefore not hold a lock of its own while it calls into the service if
+// the service's call into the provider could be waiting on that lock.
 package tts
 
 import (
@@ -31,6 +43,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/telemetry/metrics"
 	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
@@ -192,7 +205,7 @@ type Closer interface {
 // do before the first synthesis, such as dialing the connection it will reuse.
 // The Base calls it when the pipeline starts (the counterpart to Closer at
 // teardown), so the cost lands while the transport is still negotiating rather
-// than in front of the first thing the bot says. It runs off the frame goroutine.
+// than in front of the first thing the bot says. It runs off the frame task.
 // A Synthesizer that does not implement it is unaffected.
 type Starter interface {
 	Start(ctx context.Context)
@@ -240,19 +253,20 @@ type Base struct {
 	// listed in creation order.
 	audioCtxSeq uint64
 	// ttsContexts records what each context carries beyond its audio. It is read
-	// on the drain goroutine, long after the call that set it, which is why the
+	// on the audio context task, long after the call that set it, which is why the
 	// answers are kept here rather than passed along with each frame.
 	ttsContexts map[string]ttsContext
 	// audioRemainders holds, per context, the trailing bytes of a sample split
 	// across audio chunks. See alignAudioFrame.
 	audioRemainders map[string]audioRemainder
 	serial          *serialQueue
-	ctxCancel       context.CancelFunc
-	ctxWG           sync.WaitGroup
+	// audioContextTask plays the audio contexts and the frames between them,
+	// in order. See audioContextTaskHandler.
+	audioContextTask *tasks.Task
 	// audioTornDown records that the queue was torn down rather than drained, so
 	// a graceful end has nothing left to wait for.
 	audioTornDown bool
-	// playingContext is the context the drain goroutine is playing, or "" between
+	// playingContext is the context the audio context task is playing, or "" between
 	// contexts. An interruption cuts it off only when it is interruptible.
 	playingContext string
 	// uninterruptibleLastPTS is when the last word of uninterruptible speech is
@@ -338,6 +352,14 @@ type Base struct {
 	websocket *Websocket
 }
 
+// onLoop runs fn holding the session's loop: directly when the caller already
+// holds it, after waiting its turn when the caller is a provider's receive loop
+// or a call into the provider the base made with tasks.Await. A service not
+// running in a pipeline has no loop, and fn just runs.
+func (b *Base) onLoop(fn func()) {
+	b.EventLoop().Run(fn)
+}
+
 // model is the identifier the synthesis is measured and priced against.
 func (b *Base) model() string {
 	b.metaMu.Lock()
@@ -391,9 +413,9 @@ func (b *Base) Synthesizer() Synthesizer { return b.syn }
 // Cleanup releases the Synthesizer's resources, when it holds any, and tears
 // down the processor.
 func (b *Base) Cleanup(ctx context.Context) error {
-	b.stopAudioContexts()
+	b.stopAudioContexts(ctx)
 	if c, ok := b.syn.(Closer); ok {
-		_ = c.Close()
+		tasks.Await(func() { _ = c.Close() })
 	}
 	if b.websocket != nil {
 		b.websocket.disconnect(context.WithoutCancel(ctx))
@@ -620,7 +642,7 @@ func (b *Base) Setup(ctx context.Context, s processor.Setup) error {
 	if st, ok := b.syn.(Starter); ok {
 		// The connection outlives this call, so it is not tied to a context that
 		// ends with it.
-		st.Start(context.WithoutCancel(ctx))
+		tasks.Await(func() { st.Start(context.WithoutCancel(ctx)) })
 	}
 	return nil
 }
@@ -673,7 +695,8 @@ func (b *Base) processFrame(ctx context.Context, f frames.Frame, dir processor.D
 		// A new turn gets one context id, shared by all of its sentences.
 		b.setTurnContextID(b.createContextID())
 		if c, ok := b.syn.(TurnContextCreator); ok {
-			c.OnTurnContextCreated(ctx, b.turnContextID())
+			id := b.turnContextID()
+			tasks.Await(func() { c.OnTurnContextCreated(ctx, id) })
 		}
 		// Through the serialization queue, so this frame is emitted only after any
 		// context already queued has drained rather than racing ahead of it.
@@ -704,7 +727,7 @@ func (b *Base) processControlFrame(ctx context.Context, f frames.Frame, dir proc
 		return b.PushFrame(ctx, f, dir)
 	case *frames.CancelFrame:
 		b.handleInterruption(ctx)
-		b.stopAudioContexts()
+		b.stopAudioContexts(ctx)
 		if b.websocket != nil {
 			// The receive loop runs apart from the audio contexts, so stopping
 			// them halts the output but not the reading: the prompt teardown
@@ -909,7 +932,9 @@ func (b *Base) updateSettings(ctx context.Context, f *frames.TTSUpdateSettingsFr
 	}
 
 	if updater, ok := b.syn.(SettingsUpdater); ok {
-		if err := updater.UpdateSettings(ctx, changed); err != nil {
+		var err error
+		tasks.Await(func() { err = updater.UpdateSettings(ctx, changed) })
+		if err != nil {
 			b.PushError(ctx, "tts: settings update", err, false)
 		}
 	}
@@ -1079,10 +1104,10 @@ func (b *Base) onTurnContextCompleted(ctx context.Context) {
 	// Anything the provider is still holding is flushed before the context is
 	// closed, so a provider that waits to be told generates what it has.
 	if f, ok := b.syn.(AudioFlusher); ok && b.AudioContextAvailable(id) {
-		f.FlushAudio(ctx, id)
+		tasks.Await(func() { f.FlushAudio(ctx, id) })
 	}
 	if c, ok := b.syn.(TurnContextCompleter); ok {
-		c.OnTurnContextCompleted(ctx, id)
+		tasks.Await(func() { c.OnTurnContextCompleted(ctx, id) })
 	}
 }
 
@@ -1102,7 +1127,7 @@ func (b *Base) handleInterruption(ctx context.Context) {
 	}
 	// Interruptible contexts are dropped, along with their place in the
 	// sequencer and the turn they were spoken on. Uninterruptible speech carries
-	// on, and the drain goroutine is restarted only if it was stopped.
+	// on, and the audio context task is restarted only if it was stopped.
 	b.interruptAudioContexts(ctx)
 	b.createAudioContextTask(ctx)
 	// Uninterruptible speech still open holds frames, even when the reply it was
@@ -1151,7 +1176,7 @@ func (b *Base) handleSpeak(ctx context.Context, fr *frames.TTSSpeakFrame, _ proc
 	})
 	b.setTurnContextID(speakContextID)
 	if c, ok := b.syn.(TurnContextCreator); ok {
-		c.OnTurnContextCreated(ctx, speakContextID)
+		tasks.Await(func() { c.OnTurnContextCreated(ctx, speakContextID) })
 	}
 	// A fixed utterance was never aggregated, so it stands as one sentence and
 	// the text is its own written form.
@@ -1286,7 +1311,30 @@ func (b *Base) wordPath() bool {
 // It is done here rather than where the stop frame is built because there is
 // more than one place that builds one, the base's own and a provider's, and
 // every one of them passes through here.
+//
+// A provider pushing from a receive loop of its own takes the session's loop
+// for the push.
 func (b *Base) PushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	var err error
+	b.onLoop(func() { err = b.pushFrame(ctx, f, dir) })
+	return err
+}
+
+// PushError reports a failure as the processor's PushError does, taking the
+// session's loop for it: a provider reports failures from its own receive loop
+// too.
+func (b *Base) PushError(ctx context.Context, msg string, err error, fatal bool, opts ...processor.ErrorOption) {
+	b.onLoop(func() { b.Base.PushError(ctx, msg, err, fatal, opts...) })
+}
+
+// PushErrorFrame pushes an error frame as the processor's PushErrorFrame does,
+// taking the session's loop for it.
+func (b *Base) PushErrorFrame(ctx context.Context, ef *frames.ErrorFrame, forceTreatAsPermanent bool) {
+	b.onLoop(func() { b.Base.PushErrorFrame(ctx, ef, forceTreatAsPermanent) })
+}
+
+// pushFrame is PushFrame on the loop.
+func (b *Base) pushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if b.websocket != nil {
 		b.websocket.trackPush(f)
 	}
@@ -1436,7 +1484,7 @@ func (b *Base) prepareText(text string) string {
 // from it.
 //
 // The audio does not go downstream from here. It is appended to the context and
-// pushed by the context's drain loop, so a provider whose audio arrives later on
+// pushed by the audio context task, so a provider whose audio arrives later on
 // its own receive loop and one that returns it inline reach the pipeline the
 // same way, in the order the audio was generated.
 //
@@ -1577,7 +1625,7 @@ func (b *Base) speakText(
 		b.AppendToAudioContext(contextID, aggregated)
 	}
 
-	// Recorded before the context opens, so the drain loop has the answers in
+	// Recorded before the context opens, so the audio context task has the answers in
 	// hand by the time the first frame of the context reaches it.
 	tc := b.ttsContextOrDefault(contextID, ttsContext{appendToContext: true, interruptible: interruptible})
 	appendToContext := tc.appendToContext
@@ -1614,13 +1662,17 @@ func (b *Base) runTTS(
 ) error {
 	// Every frame the provider yields is routed to its context, so audio and
 	// anything else it reports stay in the order it produced them.
+	//
+	// The provider runs off the loop, as the I/O it is, and what it yields
+	// takes the loop to be appended.
 	yielded := false
-	yield := func(f frames.Frame) error {
-		if _, audio := f.(*frames.TTSAudioRawFrame); audio {
-			yielded = true
-		}
-		b.AppendToAudioContext(contextID, f)
-		return nil
+	appendYielded := func(f frames.Frame) {
+		b.onLoop(func() {
+			if _, audio := f.(*frames.TTSAudioRawFrame); audio {
+				yielded = true
+			}
+			b.appendToAudioContext(contextID, f)
+		})
 	}
 	var err error
 	usable := b.Usable()
@@ -1634,13 +1686,24 @@ func (b *Base) runTTS(
 		slog.WarnContext(ctx, "service is no longer usable, not speaking",
 			"service", b.Name(), "text", prepared)
 	} else if wt, ok := b.syn.(WordTimestamps); ok {
-		word := func(words []align.WordTiming, opts WordTimingOptions) error {
-			b.AddWordTimestamps(contextID, words, opts)
-			return nil
-		}
-		err = wt.RunTTSTimed(withUsageReporter(ctx, b), prepared, contextID, yield, word)
+		tasks.Await(func() {
+			err = wt.RunTTSTimed(withUsageReporter(ctx, b), prepared, contextID,
+				func(f frames.Frame) error {
+					appendYielded(f)
+					return nil
+				},
+				func(words []align.WordTiming, opts WordTimingOptions) error {
+					b.AddWordTimestamps(contextID, words, opts)
+					return nil
+				})
+		})
 	} else {
-		err = b.syn.RunTTS(withUsageReporter(ctx, b), prepared, contextID, yield)
+		tasks.Await(func() {
+			err = b.syn.RunTTS(withUsageReporter(ctx, b), prepared, contextID, func(f frames.Frame) error {
+				appendYielded(f)
+				return nil
+			})
+		})
 	}
 	if err != nil && ctx.Err() == nil {
 		c.span.RecordError(err)

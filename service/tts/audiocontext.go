@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/internal/timeutil"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/telemetry/tracing"
 	"github.com/gojargo/jargo/text/align"
 	"github.com/google/uuid"
@@ -169,9 +170,10 @@ type audioContext struct {
 	// model, the voice and the settings at the time.
 	traceAttrs tracing.TTSAttributes
 
-	mu     sync.Mutex
-	items  []ctxItem
-	notify chan struct{}
+	mu    sync.Mutex
+	items []ctxItem
+	// ready is set while there may be an item to take.
+	ready tasks.Event
 	// sequencedQueued counts the frames the sequencer returned that are still
 	// queued, so a word processed meanwhile goes out behind them.
 	sequencedQueued int
@@ -205,7 +207,6 @@ type audioContext struct {
 
 func newAudioContext(report bool, spanCtx context.Context, span trace.Span) *audioContext {
 	return &audioContext{
-		notify:               make(chan struct{}, 1),
 		start:                time.Now(),
 		meter:                ttfaMeter{report: report},
 		span:                 span,
@@ -297,7 +298,7 @@ func (c *audioContext) spoken() string {
 	return strings.Join(c.texts, " ")
 }
 
-// push appends an item and wakes the drain loop. It never blocks.
+// push appends an item and wakes the audio context task. It never blocks.
 func (c *audioContext) push(it ctxItem) {
 	c.mu.Lock()
 	c.items = append(c.items, it)
@@ -308,18 +309,19 @@ func (c *audioContext) push(it ctxItem) {
 		c.sequencedQueued++
 	}
 	c.mu.Unlock()
-	select {
-	case c.notify <- struct{}{}:
-	default:
-	}
+	c.ready.Set()
 }
 
 // get returns the next item, waiting up to timeout for one. It reports timedOut
-// when nothing arrived in time and ok=false when ctx was canceled.
-func (c *audioContext) get(ctx context.Context, timeout time.Duration) (it ctxItem, ok, timedOut bool) {
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
+// when nothing arrived in time and ok=false when ctx was canceled, even with
+// items still queued: a canceled task stops at its next wait. t is the calling
+// task.
+func (c *audioContext) get(ctx context.Context, t *tasks.Task, timeout time.Duration) (it ctxItem, ok, timedOut bool) {
+	deadline := time.Now().Add(timeout)
 	for {
+		if ctx.Err() != nil {
+			return ctxItem{}, false, false
+		}
 		c.mu.Lock()
 		if len(c.items) > 0 {
 			next := c.items[0]
@@ -328,13 +330,18 @@ func (c *audioContext) get(ctx context.Context, timeout time.Duration) (it ctxIt
 			return next, true, false
 		}
 		c.mu.Unlock()
-		select {
-		case <-c.notify:
-		case <-timer.C:
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
 			return ctxItem{}, false, true
-		case <-ctx.Done():
-			return ctxItem{}, false, false
 		}
+		set, err := c.ready.WaitFor(ctx, t, remaining)
+		switch {
+		case err != nil:
+			return ctxItem{}, false, false
+		case !set:
+			return ctxItem{}, false, true
+		}
+		c.ready.Clear()
 	}
 }
 
@@ -349,32 +356,30 @@ type serialItem struct {
 	uninterruptible bool
 	frame           frames.Frame
 	end             bool
-	// reached is closed when the drain goroutine reaches the sentinel, or when
+	// reached is set when the audio context task reaches the sentinel, or when
 	// the queue is torn down before it could.
-	reached chan struct{}
+	reached *tasks.Event
 }
 
 // serialQueue is an unbounded FIFO of serialization items. Unbounded because its
-// consumer blocks pushing audio downstream at playout speed while its producer
-// is the frame goroutine, which must not be held up behind playback.
+// consumer waits on each context's audio while its producer is the frame task,
+// which must not be held up behind playback.
 type serialQueue struct {
-	mu     sync.Mutex
-	items  []serialItem
-	notify chan struct{}
+	mu    sync.Mutex
+	items []serialItem
+	// ready is set while there may be an item to take.
+	ready tasks.Event
 }
 
 func newSerialQueue() *serialQueue {
-	return &serialQueue{notify: make(chan struct{}, 1)}
+	return &serialQueue{}
 }
 
 func (q *serialQueue) push(it serialItem) {
 	q.mu.Lock()
 	q.items = append(q.items, it)
 	q.mu.Unlock()
-	select {
-	case q.notify <- struct{}{}:
-	default:
-	}
+	q.ready.Set()
 }
 
 // reset drops everything queued, for an interruption, except what is
@@ -404,14 +409,19 @@ func (q *serialQueue) releaseEnds() {
 	defer q.mu.Unlock()
 	q.items = slices.DeleteFunc(q.items, func(it serialItem) bool {
 		if it.end && it.reached != nil {
-			close(it.reached)
+			it.reached.Set()
 		}
 		return it.end
 	})
 }
 
-func (q *serialQueue) get(ctx context.Context) (serialItem, bool) {
+// get returns the next item, waiting for one. It reports false when ctx ended
+// the wait, even with items still queued. t is the calling task.
+func (q *serialQueue) get(ctx context.Context, t *tasks.Task) (serialItem, bool) {
 	for {
+		if ctx.Err() != nil {
+			return serialItem{}, false
+		}
 		q.mu.Lock()
 		if len(q.items) > 0 {
 			it := q.items[0]
@@ -420,17 +430,16 @@ func (q *serialQueue) get(ctx context.Context) (serialItem, bool) {
 			return it, true
 		}
 		q.mu.Unlock()
-		select {
-		case <-q.notify:
-		case <-ctx.Done():
+		if !q.ready.Wait(ctx, t) {
 			return serialItem{}, false
 		}
+		q.ready.Clear()
 	}
 }
 
-// startAudioContexts brings up the drain goroutine and the context registry.
+// startAudioContexts brings up the audio context task and the context registry.
 func (b *Base) startAudioContexts(ctx context.Context) {
-	b.stopAudioContexts()
+	b.stopAudioContexts(ctx)
 	b.audioCtxMu.Lock()
 	b.audioContexts = map[string]*audioContext{}
 	b.ttsContexts = map[string]ttsContext{}
@@ -442,24 +451,24 @@ func (b *Base) startAudioContexts(ctx context.Context) {
 	b.createAudioContextTask(ctx)
 }
 
-// createAudioContextTask starts the drain goroutine if it is not running. The
-// serialization queue is kept: an interruption restarts the goroutine without
-// losing the uninterruptible contexts and frames still queued on it.
+// createAudioContextTask starts the audio context task if it is not running.
+// The serialization queue is kept: an interruption restarts the task without
+// losing the uninterruptible contexts and frames still queued on it. The task
+// lives as long as the session, not as long as the frame that started it.
 func (b *Base) createAudioContextTask(ctx context.Context) {
-	if b.ctxCancel != nil {
+	b.audioCtxMu.Lock()
+	defer b.audioCtxMu.Unlock()
+	if b.audioContextTask != nil {
 		return
 	}
-	loopCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	b.ctxCancel = cancel
-	b.ctxWG.Add(1)
-	go b.audioContextLoop(loopCtx)
+	b.audioContextTask = b.CreateTask(context.WithoutCancel(ctx), "audio_context", b.audioContextTaskHandler)
 }
 
-// stopAudioContexts tears the drain goroutine down and waits for it. What was
+// stopAudioContexts cancels the audio context task and waits for it. What was
 // queued is dropped, which is what a cancel wants; a graceful end goes through
 // drainAudioContexts instead, and is released here if it was still waiting.
-func (b *Base) stopAudioContexts() {
-	if b.stopAudioContextLoop() {
+func (b *Base) stopAudioContexts(ctx context.Context) {
+	if b.stopAudioContextTask(ctx) {
 		b.abandonOpenAudioContexts()
 	}
 	b.audioCtxMu.Lock()
@@ -470,34 +479,35 @@ func (b *Base) stopAudioContexts() {
 	b.audioCtxMu.Unlock()
 }
 
-// stopAudioContextLoop cancels the drain goroutine and waits for it, leaving the
-// contexts it had not finished registered. It reports whether a goroutine was
+// stopAudioContextTask cancels the audio context task and waits for it, leaving
+// the contexts it had not finished registered. It reports whether a task was
 // running.
-func (b *Base) stopAudioContextLoop() bool {
-	cancel := b.ctxCancel
-	b.ctxCancel = nil
-	if cancel == nil {
+func (b *Base) stopAudioContextTask(ctx context.Context) bool {
+	b.audioCtxMu.Lock()
+	task := b.audioContextTask
+	b.audioContextTask = nil
+	b.audioCtxMu.Unlock()
+	if task == nil {
 		return false
 	}
-	cancel()
-	b.ctxWG.Wait()
+	_ = b.CancelTask(ctx, task, processor.DefaultCancelTaskTimeout)
 	return true
 }
 
 // interruptAudioContexts drops the interruptible contexts for an interruption,
 // while the synthesis and playback of uninterruptible speech carry on.
 //
-// The drain goroutine is stopped only when what it is playing can be cut off;
+// The audio context task is stopped only when what it is playing can be cut off;
 // otherwise it goes on playing it. Either way the queue behind it loses
 // everything interruptible. The provider is told about each context dropped
 // while it is still registered, so a hook that looks the context up still finds
 // it, and only then is the context removed. The one being played is among them
-// when it was cut off: the drain loop leaves it in place.
+// when it was cut off: the audio context task leaves it in place.
 func (b *Base) interruptAudioContexts(ctx context.Context) {
 	preserved := b.uninterruptibleContexts()
 	interruptPlaying := !slices.Contains(preserved, b.playingContextID())
 	if interruptPlaying {
-		b.stopAudioContextLoop()
+		b.stopAudioContextTask(ctx)
 		// The next words are timed after the uninterruptible ones still to play,
 		// not the end of the words just dropped.
 		b.audioCtxMu.Lock()
@@ -519,7 +529,7 @@ func (b *Base) interruptAudioContexts(ctx context.Context) {
 			continue
 		}
 		if interrupter != nil {
-			interrupter.OnAudioContextInterrupted(ctx, id)
+			tasks.Await(func() { interrupter.OnAudioContextInterrupted(ctx, id) })
 		}
 		b.removeInterruptedAudioContext(id)
 	}
@@ -569,7 +579,7 @@ func (b *Base) onlyUninterruptibleAudioContextsOpen() bool {
 // ResetActiveAudioContext forgets which context is playing, for a provider
 // whose server has failed the context: nothing is reported as playing until the
 // drain goroutine starts the next one.
-func (b *Base) ResetActiveAudioContext() { b.setPlayingContextID("") }
+func (b *Base) ResetActiveAudioContext() { b.onLoop(func() { b.setPlayingContextID("") }) }
 
 // AudioContextIDs lists the open contexts, in the order they were created.
 func (b *Base) AudioContextIDs() []string { return b.openAudioContexts() }
@@ -627,6 +637,11 @@ func (b *Base) takesAudio(contextID string) bool {
 // RemoveActiveAudioContext closes the context playing, if any, once the audio
 // queued for it has been pushed, and forgets it is playing.
 func (b *Base) RemoveActiveAudioContext() {
+	b.onLoop(func() { b.removeActiveAudioContext() })
+}
+
+// removeActiveAudioContext is RemoveActiveAudioContext on the loop.
+func (b *Base) removeActiveAudioContext() {
 	id := b.playingContextID()
 	if id == "" {
 		return
@@ -635,7 +650,7 @@ func (b *Base) RemoveActiveAudioContext() {
 	b.ResetActiveAudioContext()
 }
 
-// playingContextID is the context the drain goroutine is playing, or "" when it
+// playingContextID is the context the audio context task is playing, or "" when it
 // is between contexts.
 func (b *Base) playingContextID() string {
 	b.audioCtxMu.Lock()
@@ -643,7 +658,7 @@ func (b *Base) playingContextID() string {
 	return b.playingContext
 }
 
-// setPlayingContextID records the context the drain goroutine is playing.
+// setPlayingContextID records the context the audio context task is playing.
 func (b *Base) setPlayingContextID(id string) {
 	b.audioCtxMu.Lock()
 	defer b.audioCtxMu.Unlock()
@@ -710,21 +725,26 @@ func (b *Base) drainAudioContexts() {
 		b.audioCtxMu.Unlock()
 		return
 	}
-	reached := make(chan struct{})
+	reached := &tasks.Event{}
 	b.serial.push(serialItem{end: true, reached: reached})
 	b.audioCtxMu.Unlock()
-	<-reached
+	reached.Wait(context.Background(), tasks.Current())
 }
 
 // CreateAudioContext opens a context and queues it for playback behind whatever
 // is already queued, so contexts are played in the order they were created.
 func (b *Base) CreateAudioContext(contextID string) {
+	b.onLoop(func() { b.createAudioContext(contextID) })
+}
+
+// createAudioContext is CreateAudioContext on the loop.
+func (b *Base) createAudioContext(contextID string) {
 	// The context is played out on the serialization queue, long after the frame
 	// that opened it was processed, so the span is parented explicitly to the
 	// turn being spoken rather than through a context that is already gone.
 	spanCtx, span := b.StartSpan(context.Background(), "tts")
-	// The settings are rendered here, on the frame goroutine, once: the span is
-	// closed on the playback goroutine, where a settings update could be
+	// The settings are rendered here, on the frame task, once: the span is
+	// closed on the audio context task, where a settings update could be
 	// writing them, so it reuses these rather than reading them again.
 	attrs := tracing.TTSAttributes{
 		Service:  b.TypeName(),
@@ -765,6 +785,11 @@ func (b *Base) CreateAudioContext(contextID string) {
 // for the turn still being spoken opens the context again, queued behind what
 // is already there, rather than being dropped.
 func (b *Base) AppendToAudioContext(contextID string, f frames.Frame) {
+	b.onLoop(func() { b.appendToAudioContext(contextID, f) })
+}
+
+// appendToAudioContext is AppendToAudioContext on the loop.
+func (b *Base) appendToAudioContext(contextID string, f frames.Frame) {
 	if contextID != "" && f != nil && !b.AudioContextAvailable(contextID) && contextID == b.turnContextID() {
 		slog.Debug("recreating audio context", "service", b.Name(), "context", contextID)
 		b.CreateAudioContext(contextID)
@@ -861,6 +886,11 @@ func (b *Base) flushAudioRemainder(contextID string, c *audioContext) {
 // reports tokens nothing downstream expects, and there is no way to tell from
 // the outside which of them did.
 func (b *Base) AddWordTimestamps(contextID string, words []align.WordTiming, opts WordTimingOptions) {
+	b.onLoop(func() { b.addWordTimestamps(contextID, words, opts) })
+}
+
+// addWordTimestamps is AddWordTimestamps on the loop.
+func (b *Base) addWordTimestamps(contextID string, words []align.WordTiming, opts WordTimingOptions) {
 	if opts.PreMergeTokens {
 		words = align.MergePunctTokens(words)
 	}
@@ -882,15 +912,25 @@ func (b *Base) AddWordTimestamps(contextID string, words []align.WordTiming, opt
 // AppendWordToAudioContext adds one spoken token to an open context, so its text
 // frame is pushed in step with the audio around it.
 func (b *Base) AppendWordToAudioContext(contextID, word string, offset float64) {
+	b.onLoop(func() { b.appendWordToAudioContext(contextID, word, offset) })
+}
+
+// appendWordToAudioContext is AppendWordToAudioContext on the loop.
+func (b *Base) appendWordToAudioContext(contextID, word string, offset float64) {
 	if c := b.audioContextFor(contextID); c != nil {
 		c.push(ctxItem{word: word, offset: offset, isWord: true})
 	}
 }
 
-// RemoveAudioContext marks a context for deletion. The drain loop reaches the
+// RemoveAudioContext marks a context for deletion. The audio context task reaches the
 // sentinel once it has pushed everything queued ahead of it, which is what keeps
 // the last of the audio from being cut off.
 func (b *Base) RemoveAudioContext(contextID string) {
+	b.onLoop(func() { b.removeAudioContext(contextID) })
+}
+
+// removeAudioContext is RemoveAudioContext on the loop.
+func (b *Base) removeAudioContext(contextID string) {
 	if c := b.audioContextFor(contextID); c != nil {
 		// The context's audio ends here, so a held-back partial sample must be
 		// queued before the end marker.
@@ -915,6 +955,11 @@ func (b *Base) AudioContextAvailable(contextID string) bool {
 // error or speak without the settings it was opened with. A provider holding
 // one connection across requests calls it before it dials a replacement.
 func (b *Base) ReplaceConnection() {
+	b.onLoop(func() { b.replaceConnection() })
+}
+
+// replaceConnection is ReplaceConnection on the loop.
+func (b *Base) replaceConnection() {
 	for _, id := range b.openAudioContexts() {
 		b.RemoveAudioContext(id)
 	}
@@ -931,6 +976,11 @@ func (b *Base) ReplaceConnection() {
 // provider, rather than reusing an ID the provider has closed. A turn spoken on
 // another context, or no turn at all, is left as it is.
 func (b *Base) RenewTurnContext(contextID string) {
+	b.onLoop(func() { b.renewTurnContext(contextID) })
+}
+
+// renewTurnContext is RenewTurnContext on the loop.
+func (b *Base) renewTurnContext(contextID string) {
 	b.audioCtxMu.Lock()
 	defer b.audioCtxMu.Unlock()
 	if contextID != "" && b.turnContext == contextID {
@@ -949,9 +999,14 @@ func (b *Base) RenewTurnContext(contextID string) {
 // already-heard prefix is still reported. Without that a change landing
 // mid-sentence would abandon it before it was promoted, and that prefix would
 // go missing from the transcript.
-// It runs on the frame goroutine, which is where the turn's context is owned and
+// It runs on the frame task, which is where the turn's context is owned and
 // where a settings update is handled.
 func (b *Base) RotateTurnContext(ctx context.Context) {
+	b.onLoop(func() { b.rotateTurnContext(ctx) })
+}
+
+// rotateTurnContext is RotateTurnContext on the loop.
+func (b *Base) rotateTurnContext(ctx context.Context) {
 	current := b.turnContextID()
 	if current == "" {
 		// Nothing is being spoken, so the next turn opens its own context with
@@ -962,7 +1017,7 @@ func (b *Base) RotateTurnContext(ctx context.Context) {
 	b.pushSequencerFrames(ctx, b.sequencer.Finalize(current), current)
 	if b.AudioContextAvailable(current) {
 		if f, ok := b.syn.(AudioFlusher); ok {
-			f.FlushAudio(ctx, current)
+			tasks.Await(func() { f.FlushAudio(ctx, current) })
 		}
 	}
 	b.setTurnContextID(uuid.NewString())
@@ -1165,12 +1220,13 @@ func (b *Base) deleteAudioContext(contextID string) {
 	delete(b.audioRemainders, contextID)
 }
 
-// audioContextLoop drains the serialization queue, preserving downstream frame
-// order: a context is played out in full before whatever was queued behind it.
-// It runs until the queue is torn down or the shutdown sentinel is reached,
-// which it reports so a graceful end knows the queue has drained.
-func (b *Base) audioContextLoop(ctx context.Context) {
-	defer b.ctxWG.Done()
+// audioContextTaskHandler plays the audio contexts and the frames between them
+// in the order they were queued: a context is played out in full before
+// whatever was queued behind it. It runs until the task is canceled or the
+// shutdown sentinel is reached, which it reports so a graceful end knows the
+// queue has drained.
+func (b *Base) audioContextTaskHandler(ctx context.Context) {
+	t := tasks.Current()
 	b.audioCtxMu.Lock()
 	serial := b.serial
 	b.audioCtxMu.Unlock()
@@ -1178,14 +1234,14 @@ func (b *Base) audioContextLoop(ctx context.Context) {
 		return
 	}
 	for {
-		it, ok := serial.get(ctx)
+		it, ok := serial.get(ctx, t)
 		if !ok {
 			return
 		}
 		if it.end {
 			// Everything queued ahead of the sentinel has been processed.
 			if it.reached != nil {
-				close(it.reached)
+				it.reached.Set()
 			}
 			return
 		}
@@ -1199,7 +1255,7 @@ func (b *Base) audioContextLoop(ctx context.Context) {
 			continue
 		}
 		b.setPlayingContextID(it.contextID)
-		if !b.handleAudioContext(ctx, it.contextID) {
+		if !b.handleAudioContext(ctx, t, it.contextID) {
 			// Cut off mid-play: the context stays registered so whoever stopped
 			// the loop can report it interrupted rather than completed.
 			return
@@ -1207,7 +1263,7 @@ func (b *Base) audioContextLoop(ctx context.Context) {
 		b.deleteAudioContext(it.contextID)
 		b.deleteTTSContext(it.contextID)
 		if c, ok := b.syn.(AudioContextCompleter); ok {
-			c.OnAudioContextCompleted(ctx, it.contextID)
+			tasks.Await(func() { c.OnAudioContextCompleted(ctx, it.contextID) })
 		}
 		b.setPlayingContextID("")
 		b.releaseFramesIfAudioContextsEnded()
@@ -1218,7 +1274,7 @@ func (b *Base) audioContextLoop(ctx context.Context) {
 // marked finished, or until it has been idle long enough to be taken as
 // finished on its own. It reports false when the loop was canceled before the
 // context ended.
-func (b *Base) handleAudioContext(ctx context.Context, contextID string) bool {
+func (b *Base) handleAudioContext(ctx context.Context, t *tasks.Task, contextID string) bool {
 	c := b.audioContextFor(contextID)
 	if c == nil {
 		return true
@@ -1236,7 +1292,7 @@ func (b *Base) handleAudioContext(ctx context.Context, contextID string) bool {
 	var rs contextResampler
 	defer rs.close()
 	for {
-		it, ok, timedOut := c.get(ctx, b.stopFrameTimeout)
+		it, ok, timedOut := c.get(ctx, t, b.stopFrameTimeout)
 		if timedOut {
 			break
 		}
@@ -1507,7 +1563,7 @@ func (c *audioContext) queueAfterSequenced(fs []frames.Frame) bool {
 	return true
 }
 
-// sequencedItemPushed records that the drain loop is pushing a frame the
+// sequencedItemPushed records that the audio context task is pushing a frame the
 // sequencer returned. A word queued this way is a word spoken all the same, so
 // the next context times its words after it.
 func (b *Base) sequencedItemPushed(c *audioContext, it ctxItem) {
@@ -1519,7 +1575,7 @@ func (b *Base) sequencedItemPushed(c *audioContext, it ctxItem) {
 	}
 }
 
-// sequencedPushed records that the drain loop pushed a frame the sequencer
+// sequencedPushed records that the audio context task pushed a frame the sequencer
 // returned.
 func (c *audioContext) sequencedPushed() {
 	c.mu.Lock()
@@ -1532,7 +1588,7 @@ func (c *audioContext) sequencedPushed() {
 //
 // These frames (skipped text the spoken text before it has released and,
 // streaming tokens, a promoted sentence and the words replayed against it)
-// follow text queued in a context whose audio and text the drain loop emits.
+// follow text queued in a context whose audio and text the audio context task emits.
 // They go through that context's queue, so one goroutine emits everything in
 // order; pushed from here they would overtake it. With the context gone, they
 // are pushed directly.

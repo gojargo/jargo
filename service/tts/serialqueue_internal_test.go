@@ -24,16 +24,16 @@ func TestSerialQueueResetKeepsUninterruptibleFrames(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if got, ok := q.get(t.Context()); !ok || got.contextID != "kept" {
+	if got, ok := q.get(t.Context(), nil); !ok || got.contextID != "kept" {
 		t.Fatalf("reset kept %+v first, want the uninterruptible context", got)
 	}
-	if got, ok := q.get(t.Context()); !ok || got.frame != result {
+	if got, ok := q.get(t.Context(), nil); !ok || got.frame != result {
 		t.Fatalf("reset kept %+v next, want the function call result", got)
 	}
-	if got, ok := q.get(t.Context()); !ok || !got.end {
+	if got, ok := q.get(t.Context(), nil); !ok || !got.end {
 		t.Fatalf("reset kept %+v last, want the shutdown sentinel", got)
 	}
-	if it, ok := q.get(ctx); ok {
+	if it, ok := q.get(ctx, nil); ok {
 		t.Fatalf("reset kept %+v as well", it)
 	}
 }

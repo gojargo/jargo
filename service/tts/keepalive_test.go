@@ -70,7 +70,7 @@ func waitForKeepalives(t *testing.T, r *keepaliveRecorder, count int) {
 func TestKeepaliveSentPeriodically(t *testing.T) {
 	r := &keepaliveRecorder{open: true}
 	var k tts.Keepalive
-	k.Start(t.Context(), keepaliveInterval, r)
+	k.Start(t.Context(), nil, keepaliveInterval, r)
 	waitForKeepalives(t, r, 3)
 	k.Stop()
 	if k.Running() {
@@ -82,7 +82,7 @@ func TestKeepaliveSentPeriodically(t *testing.T) {
 func TestKeepaliveSurvivesFailedSend(t *testing.T) {
 	r := &keepaliveRecorder{open: true, failuresLeft: 2}
 	var k tts.Keepalive
-	k.Start(t.Context(), keepaliveInterval, r)
+	k.Start(t.Context(), nil, keepaliveInterval, r)
 	defer k.Stop()
 	waitForKeepalives(t, r, 2)
 	if _, left := r.counts(); left != 0 {
@@ -98,7 +98,7 @@ func TestKeepaliveSurvivesFailedSend(t *testing.T) {
 func TestKeepaliveSkippedWhileWebsocketNotOpen(t *testing.T) {
 	r := &keepaliveRecorder{}
 	var k tts.Keepalive
-	k.Start(t.Context(), keepaliveInterval, r)
+	k.Start(t.Context(), nil, keepaliveInterval, r)
 	defer k.Stop()
 	time.Sleep(5 * keepaliveInterval)
 	if got, _ := r.counts(); got != 0 {
@@ -113,9 +113,9 @@ func TestKeepaliveStartKeepsRunningLoop(t *testing.T) {
 	first := &keepaliveRecorder{open: true}
 	second := &keepaliveRecorder{open: true}
 	var k tts.Keepalive
-	k.Start(t.Context(), keepaliveInterval, first)
+	k.Start(t.Context(), nil, keepaliveInterval, first)
 	defer k.Stop()
-	k.Start(t.Context(), keepaliveInterval, second)
+	k.Start(t.Context(), nil, keepaliveInterval, second)
 	waitForKeepalives(t, first, 2)
 	if got, _ := second.counts(); got != 0 {
 		t.Errorf("the second Start replaced the running loop: %d keepalives went to it", got)
@@ -127,7 +127,7 @@ func TestKeepaliveStartReplacesFinishedLoop(t *testing.T) {
 	r := &keepaliveRecorder{open: true}
 	var k tts.Keepalive
 	ended, end := context.WithCancel(t.Context())
-	k.Start(ended, keepaliveInterval, r)
+	k.Start(ended, nil, keepaliveInterval, r)
 	end()
 	deadline := time.Now().Add(time.Second)
 	for k.Running() {
@@ -136,7 +136,7 @@ func TestKeepaliveStartReplacesFinishedLoop(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	k.Start(t.Context(), keepaliveInterval, r)
+	k.Start(t.Context(), nil, keepaliveInterval, r)
 	defer k.Stop()
 	if !k.Running() {
 		t.Fatal("Start did not replace the ended loop")

@@ -8,14 +8,16 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/tasks"
 )
 
-// receiveTaskStopTimeout bounds the wait for the receive loop to end when the
-// service disconnects. A loop that is still handing audio to a context the
+// receiveTaskStopTimeout bounds the wait for the receive task to end when the
+// service disconnects. A task that is still handing audio to a context the
 // output has stopped draining would otherwise hold the disconnect up.
-const receiveTaskStopTimeout = time.Second
+const receiveTaskStopTimeout = processor.DefaultCancelTaskTimeout
 
 // WebsocketHandler is the connection half of a TTS service that speaks over a
 // WebSocket held open for the call. The service owns the socket; these are what
@@ -119,10 +121,8 @@ type Websocket struct {
 	keepsContexts bool
 
 	mu sync.Mutex
-	// receiveStop ends the receive loop, and receiveDone is closed once it has
-	// ended. Both are nil while no loop runs.
-	receiveStop context.CancelFunc
-	receiveDone chan struct{}
+	// receiveTask reads the provider's messages. It is nil while none runs.
+	receiveTask *tasks.Task
 	// botSpeaking is whether the bot is speaking, as BotStartedSpeakingFrame
 	// and BotStoppedSpeakingFrame report it.
 	botSpeaking bool
@@ -230,61 +230,65 @@ func (w *Websocket) closeConnectionContexts() {
 	w.tts.ReplaceConnection()
 }
 
-// StartReceiveTask starts the receive loop, unless one is running. The loop
+// StartReceiveTask starts the receive task, unless one is running. The task
 // reads the provider's messages, and when the connection fails it reconnects
 // with backoff and goes on reading. It runs until CancelReceiveTask, or until
 // reconnecting has stopped being worth trying. ctx is the connection's, so the
-// loop is not tied to the call that opened it.
+// task is not tied to the call that opened it.
+//
+// The reading is the provider's I/O, so the task lets go of the session's loop
+// while it reads. What the provider does with a message (appending its audio,
+// pushing a frame, reporting an error) takes the loop for as long as it runs.
 func (w *Websocket) StartReceiveTask(ctx context.Context) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.receiveStop != nil {
+	if w.receiveTask != nil {
 		return
 	}
-	runCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
-	done := make(chan struct{})
-	w.receiveStop, w.receiveDone = stop, done
-	go func() {
-		defer close(done)
-		w.ws.ReceiveTaskHandler(runCtx, w.ReportError)
+	var task *tasks.Task
+	task = w.tts.CreateTask(context.WithoutCancel(ctx), "receive", func(ctx context.Context) {
+		tasks.Await(func() { w.ws.ReceiveTaskHandler(ctx, w.ReportError) })
 		w.mu.Lock()
-		if w.receiveDone == done {
-			w.receiveStop, w.receiveDone = nil, nil
+		if w.receiveTask == task {
+			w.receiveTask = nil
 		}
 		w.mu.Unlock()
-	}()
+	})
+	w.receiveTask = task
 }
 
-// CancelReceiveTask stops the receive loop, if one runs, and waits a moment for
-// it to end.
+// CancelReceiveTask stops the receive task, if one runs, and waits a moment for
+// it to end. Called from the receive task itself, as a provider disconnecting
+// on a message it read does, it stops the task without waiting for it.
 func (w *Websocket) CancelReceiveTask() {
 	w.mu.Lock()
-	stop, done := w.receiveStop, w.receiveDone
-	w.receiveStop, w.receiveDone = nil, nil
+	task := w.receiveTask
+	w.receiveTask = nil
 	w.mu.Unlock()
-	if stop == nil {
+	if task == nil {
 		return
 	}
-	stop()
-	select {
-	case <-done:
-	case <-time.After(receiveTaskStopTimeout):
-		slog.Debug("tts receive loop did not stop in time", "service", w.tts.Name())
+	if tasks.Current() == task {
+		task.Cancel()
+		return
+	}
+	if err := w.tts.CancelTask(context.Background(), task, receiveTaskStopTimeout); err != nil {
+		slog.Debug("tts receive task did not stop", "service", w.tts.Name(), "err", err)
 	}
 }
 
-// ReceiveTaskRunning reports whether the receive loop is running.
+// ReceiveTaskRunning reports whether the receive task is running.
 func (w *Websocket) ReceiveTaskRunning() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.receiveStop != nil
+	return w.receiveTask != nil
 }
 
 // CreateKeepaliveTask starts the keepalive loop if it isn't running, for a
 // provider that closes an idle connection: every interval it sends h's
 // keepalive while the websocket is open. A service calls it from its Connect.
 func (w *Websocket) CreateKeepaliveTask(ctx context.Context, interval time.Duration, h KeepaliveHandler) {
-	w.keepalive.Start(context.WithoutCancel(ctx), interval, h)
+	w.keepalive.Start(context.WithoutCancel(ctx), w.tts.TaskManager(), interval, h)
 }
 
 // CancelKeepaliveTask stops the keepalive loop, if running. A service calls it
@@ -314,13 +318,17 @@ func (w *Websocket) Disconnecting() bool { return w.ws.Disconnecting() }
 // ReportError reports a connection error: it raises the service's
 // on-connection-error event and pushes the error, as permanent when
 // forceTreatAsPermanent is set.
+//
+// It takes the session's loop for the report, since the receive task reports
+// while it reads.
 func (w *Websocket) ReportError(ctx context.Context, ef *frames.ErrorFrame, forceTreatAsPermanent bool) {
-	w.tts.ReportConnectionError(ctx, ef, forceTreatAsPermanent)
+	w.tts.onLoop(func() { w.tts.ReportConnectionError(ctx, ef, forceTreatAsPermanent) })
 }
 
 // disconnect runs the service's own disconnect, for the end of the pipeline.
+// It is the provider's I/O, so it runs off the loop.
 func (w *Websocket) disconnect(ctx context.Context) {
-	w.svc.Disconnect(ctx)
+	tasks.Await(func() { w.svc.Disconnect(ctx) })
 }
 
 // trackFrame follows the frames an interruptible service needs to tell whether
@@ -385,8 +393,10 @@ func (w *Websocket) beginInterruption() bool {
 // resetConnection disconnects and connects again, for an interruption that cut
 // off speech the provider is still generating.
 func (w *Websocket) resetConnection(ctx context.Context) {
-	w.svc.Disconnect(ctx)
-	w.svc.Connect(ctx)
+	tasks.Await(func() {
+		w.svc.Disconnect(ctx)
+		w.svc.Connect(ctx)
+	})
 }
 
 // wsHandler adapts the service to the wsservice base. A redial gives the service
