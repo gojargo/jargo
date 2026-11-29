@@ -309,15 +309,21 @@ func (bi *BaseInput) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 }
 
 // Cleanup stops the audio task, the input filter and the processor.
+//
+// The teardown runs on the session's loop, as one step among its tasks: the
+// pipeline cleans up from a goroutine of its own, and the frame that ended the
+// session may still be stopping the same task.
 func (bi *BaseInput) Cleanup(ctx context.Context) error {
-	bi.stopStreaming(ctx)
+	bi.EventLoop().Run(func() {
+		bi.stopStreaming(ctx)
 
-	// Paired with the start in Setup. The audio task has finished by now, so
-	// no Filter call can race with this Stop.
-	if bi.filterActive {
-		bi.filterActive = false
-		_ = bi.filter.Stop(ctx)
-	}
+		// Paired with the start in Setup. The audio task has finished by now,
+		// so no Filter call can race with this Stop.
+		if bi.filterActive {
+			bi.filterActive = false
+			_ = bi.filter.Stop(ctx)
+		}
+	})
 	return bi.Base.Cleanup(ctx)
 }
 

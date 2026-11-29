@@ -329,14 +329,20 @@ func (bo *BaseOutput) handleFrame(ctx context.Context, f frames.Frame) error {
 }
 
 // Cleanup stops the senders, the output filter and the processor.
+//
+// The senders are torn down on the session's loop, as one step among its
+// tasks: the pipeline cleans up from a goroutine of its own, and the frame
+// that ended the session may still be stopping the same tasks.
 func (bo *BaseOutput) Cleanup(ctx context.Context) error {
-	bo.eachSender(func(s *mediaSender) { s.cleanup(ctx) })
-	// Paired with the start in Setup. The audio tasks have finished by now, so
-	// no Filter call can race with this Stop.
-	if bo.filterActive {
-		bo.filterActive = false
-		_ = bo.params.AudioOutFilter.Stop(ctx)
-	}
+	bo.EventLoop().Run(func() {
+		bo.eachSender(func(s *mediaSender) { s.cleanup(ctx) })
+		// Paired with the start in Setup. The audio tasks have finished by now,
+		// so no Filter call can race with this Stop.
+		if bo.filterActive {
+			bo.filterActive = false
+			_ = bo.params.AudioOutFilter.Stop(ctx)
+		}
+	})
 	// Free the resampler handles after the base stops the process goroutine, so
 	// no in-flight resample touches a freed native resampler.
 	err := bo.Base.Cleanup(ctx)
