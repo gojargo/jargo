@@ -105,6 +105,32 @@ func TestSegmentServiceReportsNoUsageWhenDisabled(t *testing.T) {
 	}
 }
 
+// speakingHalfRateTranscriber reads segments at half the service's rate and
+// transcribes each into words.
+type speakingHalfRateTranscriber struct{ halfRateTranscriber }
+
+func (tr *speakingHalfRateTranscriber) Transcribe(ctx context.Context, audio []byte, rate int) (string, error) {
+	_, _ = tr.halfRateTranscriber.Transcribe(ctx, audio, rate)
+	return "buffered words", nil
+}
+
+// TestSegmentUsageMeasuresTheAudioOfAResampledSegment covers a segment handed
+// over at another rate: it is billed on how long it lasts, which resampling
+// does not change.
+func TestSegmentUsageMeasuresTheAudioOfAResampledSegment(t *testing.T) {
+	svc := stt.NewSegment("FakeSTT", &speakingHalfRateTranscriber{}, 16000)
+	svc.SetTrailingSilence(0)
+
+	got := collectSTTUsage(t, svc, true)
+	if len(got) != 1 {
+		t.Fatalf("got %d STT usage reports, want 1", len(got))
+	}
+	// 32000 bytes of 16-bit mono at 16 kHz is one second of audio, at any rate.
+	if got[0].Value.AudioSeconds != 1 {
+		t.Errorf("audio seconds = %v, want 1", got[0].Value.AudioSeconds)
+	}
+}
+
 // TestSegmentUsageIncludesTheTrailingSilence covers the padding being part of
 // what the provider is submitted, and so part of what usage is measured on.
 func TestSegmentUsageIncludesTheTrailingSilence(t *testing.T) {

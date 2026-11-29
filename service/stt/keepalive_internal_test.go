@@ -121,6 +121,30 @@ func TestKeepaliveSilenceCountsTowardUsage(t *testing.T) {
 	}
 }
 
+// The silence goes straight to the provider, so it is built at the rate the
+// provider is sent audio at, not the rate the pipeline runs at.
+func TestKeepaliveSilenceIsAtTheSendSampleRate(t *testing.T) {
+	t.Parallel()
+
+	st := &kaStream{}
+	conn := &kaConnector{stream: st, wants: true, opts: KeepaliveOptions{Timeout: time.Second}}
+	s := NewStream("FakeSTT", conn, 48000)
+	s.sampleRate, s.sendRate = 48000, 8000
+	s.stream = st
+
+	if err := s.sendKeepalive(); err != nil {
+		t.Fatalf("sending the keepalive failed: %v", err)
+	}
+
+	sends := st.sends()
+	if len(sends) != 1 {
+		t.Fatalf("submitted %d times, want 1", len(sends))
+	}
+	if len(sends[0]) != silenceBytes(8000) {
+		t.Fatalf("submitted %d bytes, want %d: 100 ms at 8 kHz", len(sends[0]), silenceBytes(8000))
+	}
+}
+
 // A provider that swaps the silence for a message of its own submitted no audio,
 // so there is nothing to bill for.
 func TestKeepaliveProtocolMessageIsNotBilled(t *testing.T) {
