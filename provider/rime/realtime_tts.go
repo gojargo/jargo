@@ -240,7 +240,7 @@ type realtimeSynthesizer struct {
 	// mu guards everything below. It is never held across a call into the host
 	// or a write.
 	mu   sync.Mutex
-	conn *readerConn
+	conn *wsutil.Conn
 	// timedContext is the context the word timings are being accumulated for,
 	// and cumulativeTime where its audio so far ends. Rime times each message's
 	// words from zero, so each batch is offset by the ones before it.
@@ -386,13 +386,13 @@ func (s *realtimeSynthesizer) ConnectWebsocket(ctx context.Context) error {
 	old := s.conn
 	s.conn = nil
 	if err == nil {
-		s.conn = newReaderConn(conn)
+		s.conn = conn
 	}
 	s.mu.Unlock()
 	if old != nil {
 		// A connection whose reading had already ended, replaced rather than
 		// closed: nothing is left to say to Rime on it.
-		old.drop()
+		_ = old.CloseNow()
 	}
 	if err != nil {
 		ef := frames.NewErrorFrame(fmt.Sprintf("Error connecting: %v", err))
@@ -415,17 +415,16 @@ func (s *realtimeSynthesizer) DisconnectWebsocket(ctx context.Context) error {
 	if c == nil {
 		return nil
 	}
-	if !c.open() {
+	if c.Closed() {
 		// The connection is already gone: there is no one left to tell.
-		c.drop()
+		_ = c.CloseNow()
 		return nil
 	}
-	c.halt()
 	err := s.write(ctx, c, map[string]any{fieldOperation: realtimeOpEOS})
 	if err == nil {
-		err = c.conn.Close(websocket.StatusNormalClosure, "")
+		err = c.Close(websocket.StatusNormalClosure, "")
 	} else {
-		_ = c.conn.CloseNow()
+		_ = c.CloseNow()
 	}
 	if err != nil {
 		s.host.PushError(ctx, fmt.Sprintf("Error disconnecting: %v", err), err, false)
@@ -438,7 +437,7 @@ func (s *realtimeSynthesizer) DisconnectWebsocket(ctx context.Context) error {
 func (s *realtimeSynthesizer) Connected() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.conn != nil && s.conn.open()
+	return s.conn != nil && !s.conn.Closed()
 }
 
 // UpdateSettings acts on a change, implementing tts.SettingsUpdater. Every
@@ -465,12 +464,12 @@ func (s *realtimeSynthesizer) send(ctx context.Context, msg map[string]any) erro
 }
 
 // write writes one JSON message on c, serialized against the other writers.
-func (s *realtimeSynthesizer) write(ctx context.Context, c *readerConn, msg map[string]any) error {
+func (s *realtimeSynthesizer) write(ctx context.Context, c *wsutil.Conn, msg map[string]any) error {
 	payload, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}
-	return c.conn.Write(ctx, websocket.MessageText, payload)
+	return c.Write(ctx, websocket.MessageText, payload)
 }
 
 // closeContext clears Rime's speech queue and reports what the service was
@@ -564,7 +563,7 @@ func (s *realtimeSynthesizer) ReceiveMessages(ctx context.Context) error {
 		return errRealtimeNotConnected
 	}
 	for {
-		_, data, err := c.next(ctx)
+		_, data, err := c.Read(ctx)
 		if err != nil {
 			return err
 		}

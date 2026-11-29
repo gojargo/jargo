@@ -544,11 +544,11 @@ func TestWebsocketTTSRunTTSReconnectsAClosedConnection(t *testing.T) {
 	if err := s.ConnectWebsocket(t.Context()); err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	// Marked closed the way the receive loop marks a connection whose read
-	// ended.
+	// The connection has closed under the service.
 	s.mu.Lock()
-	s.conn.readEnded.Store(true)
+	conn := s.conn
 	s.mu.Unlock()
+	_ = conn.CloseNow()
 
 	if err := s.RunTTS(t.Context(), "hello", "c1", nil); err != nil {
 		t.Fatalf("RunTTS: %v", err)

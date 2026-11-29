@@ -279,7 +279,7 @@ type v1Synthesizer struct {
 	// mu guards everything below. It is never held across a call into the host
 	// or a write.
 	mu   sync.Mutex
-	conn *readerConn
+	conn *wsutil.Conn
 	// contexts are the contexts open on the current connection, from their
 	// start until done, error or cancel. Audio for any other context is stale
 	// and dropped.
@@ -428,7 +428,7 @@ func (s *v1Synthesizer) send(ctx context.Context, req *rimepb.WebSocketRequest) 
 	if err != nil {
 		return err
 	}
-	return c.conn.Write(ctx, typ, data)
+	return c.Write(ctx, typ, data)
 }
 
 // Start connects when the pipeline starts, implementing tts.Starter, so the
@@ -469,7 +469,7 @@ func (s *v1Synthesizer) ConnectWebsocket(ctx context.Context) error {
 	old := s.conn
 	s.conn = nil
 	if err == nil {
-		s.conn = newReaderConn(conn)
+		s.conn = conn
 		clear(s.contexts)
 		clear(s.failedContexts)
 	}
@@ -477,7 +477,7 @@ func (s *v1Synthesizer) ConnectWebsocket(ctx context.Context) error {
 	if old != nil {
 		// A connection whose reading had already ended, replaced rather than
 		// closed.
-		old.drop()
+		_ = old.CloseNow()
 	}
 	if err != nil {
 		if conn != nil {
@@ -540,13 +540,12 @@ func (s *v1Synthesizer) DisconnectWebsocket(ctx context.Context) error {
 	if c == nil {
 		return nil
 	}
-	if !c.open() {
-		c.drop()
+	if c.Closed() {
+		_ = c.CloseNow()
 		return nil
 	}
 	slog.Debug("disconnecting from rime websocket v1")
-	c.halt()
-	if err := c.conn.Close(websocket.StatusNormalClosure, ""); err != nil {
+	if err := c.Close(websocket.StatusNormalClosure, ""); err != nil {
 		s.host.PushError(ctx, fmt.Sprintf("Error disconnecting: %v", err), err, false)
 	}
 	return nil
@@ -557,7 +556,7 @@ func (s *v1Synthesizer) DisconnectWebsocket(ctx context.Context) error {
 func (s *v1Synthesizer) Connected() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.conn != nil && s.conn.open()
+	return s.conn != nil && !s.conn.Closed()
 }
 
 // OnAudioContextInterrupted cancels the Rime context when the bot is
@@ -640,7 +639,7 @@ func (s *v1Synthesizer) ReceiveMessages(ctx context.Context) error {
 		return errV1NotConnected
 	}
 	for {
-		typ, data, err := c.next(ctx)
+		typ, data, err := c.Read(ctx)
 		if err != nil {
 			return err
 		}
@@ -648,7 +647,7 @@ func (s *v1Synthesizer) ReceiveMessages(ctx context.Context) error {
 		if err != nil {
 			// The connection cannot be read any further; it is dropped and
 			// the receive loop reconnects.
-			c.drop()
+			_ = c.CloseNow()
 			return err
 		}
 		s.handleResponse(ctx, resp)

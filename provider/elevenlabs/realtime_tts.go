@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -229,7 +228,7 @@ type realtimeSynthesizer struct {
 	// mu guards everything below. It is never held across a call into the
 	// host or a write.
 	mu   sync.Mutex
-	conn *realtimeConn
+	conn *wsutil.Conn
 	// connURL is the endpoint the next connection dials, and spaceless whether
 	// the language set is written without spaces between words.
 	connURL   string
@@ -262,60 +261,6 @@ type wordClock struct {
 	// near zero.
 	cumulative float64
 }
-
-// realtimeConn is one connection, with the goroutine reading it.
-//
-// The reading runs apart from the receive loop so stopping the loop does not
-// close the connection: the service still has to ask the server to close it,
-// and wait for it to, which a read cut short would make impossible.
-type realtimeConn struct {
-	conn *wsutil.Conn
-	// reads carries each message read, and finally the error that ended the
-	// reading.
-	reads chan realtimeRead
-	// stop is closed when the connection is being closed, which ends the reading
-	// goroutine once nothing takes its messages any more.
-	stop     chan struct{}
-	stopOnce sync.Once
-	// readEnded is set once the reading has failed, which is the connection
-	// closing as far as the service is concerned.
-	readEnded atomic.Bool
-}
-
-// realtimeRead is one message read from the connection, or the error that ended
-// the reading.
-type realtimeRead struct {
-	data []byte
-	err  error
-}
-
-func newRealtimeConn(conn *wsutil.Conn) *realtimeConn {
-	c := &realtimeConn{conn: conn, reads: make(chan realtimeRead), stop: make(chan struct{})}
-	go c.read()
-	return c
-}
-
-// read reads the connection until it ends, handing each message to whoever
-// receives from reads.
-func (c *realtimeConn) read() {
-	for {
-		_, data, err := c.conn.Read(context.Background())
-		if err != nil {
-			c.readEnded.Store(true)
-		}
-		select {
-		case c.reads <- realtimeRead{data: data, err: err}:
-		case <-c.stop:
-			return
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
-// halt stops handing messages on, for a connection about to be closed.
-func (c *realtimeConn) halt() { c.stopOnce.Do(func() { close(c.stop) }) }
 
 // SetAudioContextHost records the host this provider appends its audio to,
 // implementing tts.ContextSynthesizer.
@@ -431,13 +376,12 @@ func (s *realtimeSynthesizer) ConnectWebsocket(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	old := s.conn
-	s.conn = newRealtimeConn(conn)
+	s.conn = conn
 	s.mu.Unlock()
 	if old != nil {
 		// A connection whose reading had already ended, replaced rather than
 		// closed: nothing is left to say to the server on it.
-		old.halt()
-		_ = old.conn.CloseNow()
+		_ = old.CloseNow()
 	}
 	return nil
 }
@@ -459,7 +403,6 @@ func (s *realtimeSynthesizer) DisconnectWebsocket(ctx context.Context) error {
 	s.mu.Unlock()
 	if c != nil {
 		slog.Debug("disconnecting from elevenlabs realtime tts")
-		c.halt()
 		err := s.writeTo(ctx, c, map[string]any{keyCloseSocket: true})
 		switch {
 		case err == nil, closedConnection(err):
@@ -469,7 +412,7 @@ func (s *realtimeSynthesizer) DisconnectWebsocket(ctx context.Context) error {
 		case s.host != nil:
 			s.host.PushError(ctx, "Unknown error occurred", err, false)
 		}
-		_ = c.conn.Close(websocket.StatusNormalClosure, "")
+		_ = c.Close(websocket.StatusNormalClosure, "")
 		slog.Debug("disconnected from elevenlabs realtime tts")
 	}
 	s.clearConnectionState()
@@ -495,7 +438,7 @@ func (s *realtimeSynthesizer) clearConnectionState() {
 func (s *realtimeSynthesizer) Connected() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.conn != nil && !s.conn.readEnded.Load()
+	return s.conn != nil && !s.conn.Closed()
 }
 
 // ReceiveMessages handles the connection's messages until it ends, implementing
@@ -508,14 +451,11 @@ func (s *realtimeSynthesizer) ReceiveMessages(ctx context.Context) error {
 		return errNotConnected
 	}
 	for {
-		r, err := wsutil.Next(ctx, c.reads)
+		_, data, err := c.Read(ctx)
 		if err != nil {
 			return err
 		}
-		if r.err != nil {
-			return r.err
-		}
-		if err := s.handleMessage(r.data); err != nil {
+		if err := s.handleMessage(data); err != nil {
 			return err
 		}
 	}
@@ -703,12 +643,12 @@ func (s *realtimeSynthesizer) send(ctx context.Context, msg map[string]any) erro
 }
 
 // writeTo writes one JSON message on c.
-func (s *realtimeSynthesizer) writeTo(ctx context.Context, c *realtimeConn, msg map[string]any) error {
+func (s *realtimeSynthesizer) writeTo(ctx context.Context, c *wsutil.Conn, msg map[string]any) error {
 	payload, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}
-	return c.conn.Write(ctx, websocket.MessageText, payload)
+	return c.Write(ctx, websocket.MessageText, payload)
 }
 
 // RunTTS sends one sentence on the turn's context, opening that context on the

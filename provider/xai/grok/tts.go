@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"strconv"
 	"sync"
-	"sync/atomic"
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/frames"
@@ -272,7 +271,7 @@ type ttsSynthesizer struct {
 	live *WebsocketTTSSettings
 
 	mu       sync.Mutex
-	conn     *ttsConn
+	conn     *wsutil.Conn
 	endpoint string
 
 	// The character timings of an utterance are assembled into words across
@@ -302,60 +301,6 @@ func (s *timedTTSSynthesizer) RunTTSTimed(
 ) error {
 	return s.RunTTS(ctx, text, contextID, yield)
 }
-
-// ttsConn is one connection, with the goroutine reading it.
-//
-// The reading runs apart from the receive loop so stopping the loop does not
-// close the connection: closing it still waits for the server to answer.
-type ttsConn struct {
-	conn *wsutil.Conn
-	// reads carries each message read, and finally the error that ended the
-	// reading.
-	reads chan ttsRead
-	// stop is closed when the connection is being closed, which ends the reading
-	// goroutine once nothing takes its messages any more.
-	stop     chan struct{}
-	stopOnce sync.Once
-	// readEnded is set once the reading has failed, which is the connection
-	// closing as far as the service is concerned.
-	readEnded atomic.Bool
-}
-
-// ttsRead is one message read from the connection, or the error that ended
-// the reading.
-type ttsRead struct {
-	typ  websocket.MessageType
-	data []byte
-	err  error
-}
-
-func newTTSConn(conn *wsutil.Conn) *ttsConn {
-	c := &ttsConn{conn: conn, reads: make(chan ttsRead), stop: make(chan struct{})}
-	go c.read()
-	return c
-}
-
-// read reads the connection until it ends, handing each message to whoever
-// receives from reads.
-func (c *ttsConn) read() {
-	for {
-		typ, data, err := c.conn.Read(context.Background())
-		if err != nil {
-			c.readEnded.Store(true)
-		}
-		select {
-		case c.reads <- ttsRead{typ: typ, data: data, err: err}:
-		case <-c.stop:
-			return
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
-// halt stops handing messages on, for a connection about to be closed.
-func (c *ttsConn) halt() { c.stopOnce.Do(func() { close(c.stop) }) }
 
 // SetAudioContextHost records the host this provider appends its audio to,
 // implementing tts.ContextSynthesizer.
@@ -459,13 +404,12 @@ func (s *ttsSynthesizer) ConnectWebsocket(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	old := s.conn
-	s.conn = newTTSConn(conn)
+	s.conn = conn
 	s.mu.Unlock()
 	if old != nil {
 		// A connection whose reading had already ended, replaced rather than
 		// closed: nothing is left to say to the server on it.
-		old.halt()
-		_ = old.conn.CloseNow()
+		_ = old.CloseNow()
 	}
 	return nil
 }
@@ -485,8 +429,7 @@ func (s *ttsSynthesizer) DisconnectWebsocket(ctx context.Context) error {
 		return nil
 	}
 	slog.Debug("disconnecting from xai tts")
-	c.halt()
-	if err := c.conn.Close(websocket.StatusNormalClosure, ""); err != nil && s.host != nil {
+	if err := c.Close(websocket.StatusNormalClosure, ""); err != nil && s.host != nil {
 		s.host.PushError(ctx, fmt.Sprintf("Error disconnecting from xAI TTS: %v", err), err, false)
 	}
 	return nil
@@ -497,7 +440,7 @@ func (s *ttsSynthesizer) DisconnectWebsocket(ctx context.Context) error {
 func (s *ttsSynthesizer) Connected() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.conn != nil && !s.conn.readEnded.Load()
+	return s.conn != nil && !s.conn.Closed()
 }
 
 // ReceiveMessages handles the connection's messages until it ends, implementing
@@ -510,18 +453,15 @@ func (s *ttsSynthesizer) ReceiveMessages(ctx context.Context) error {
 		return errTTSNotConnected
 	}
 	for {
-		r, err := wsutil.Next(ctx, c.reads)
+		typ, data, err := c.Read(ctx)
 		if err != nil {
 			return err
 		}
-		if r.err != nil {
-			return r.err
-		}
-		if r.typ != websocket.MessageText {
+		if typ != websocket.MessageText {
 			slog.Warn("xai tts: unexpected binary frame")
 			continue
 		}
-		if err := s.handleMessage(ctx, r.data); err != nil {
+		if err := s.handleMessage(ctx, data); err != nil {
 			return err
 		}
 	}
@@ -758,7 +698,7 @@ func (s *ttsSynthesizer) send(ctx context.Context, msg map[string]any) error {
 	if err != nil {
 		return err
 	}
-	return c.conn.Write(ctx, websocket.MessageText, payload)
+	return c.Write(ctx, websocket.MessageText, payload)
 }
 
 // httpTTSSynthesizer synthesizes each sentence in a single HTTP request.

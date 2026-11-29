@@ -544,8 +544,8 @@ func TestFailedSendResetsTheConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = conn.CloseNow()
-	s.conn = &wsConn{conn: conn, reads: make(chan wsRead), stop: make(chan struct{})}
+	_ = conn.Conn.CloseNow()
+	s.conn = conn
 
 	var got []frames.Frame
 	err = s.RunTTS(context.Background(), "Hello.", "c1", func(f frames.Frame) error {

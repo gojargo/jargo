@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/frames"
@@ -230,72 +229,11 @@ type wsSynth struct {
 	// mu guards the connection. It is never held across a call into the host:
 	// appending blocks while the audio plays out.
 	mu   sync.Mutex
-	conn *auraConn
+	conn *wsutil.Conn
 	// endpoint is the URL a connection is dialed on, built from live on the
 	// frame goroutine, where the settings are written, and read under mu,
 	// since a redial dials it from the receive loop.
 	endpoint string
-}
-
-// auraConn is one connection, with the goroutine reading it.
-//
-// The reading runs apart from the receive loop so stopping the loop does not
-// close the connection: closing it still sends Aura a Close and waits for the
-// server to answer.
-type auraConn struct {
-	conn *wsutil.Conn
-	// reads carries each message read, and finally the error that ended the
-	// reading.
-	reads chan auraRead
-	// stop is closed when the connection is being closed, which ends the reading
-	// goroutine once nothing takes its messages any more.
-	stop     chan struct{}
-	stopOnce sync.Once
-	// readEnded is set once the reading has failed, which is the connection
-	// closing as far as the service is concerned.
-	readEnded atomic.Bool
-}
-
-// auraRead is one message read from the connection, or the error that ended
-// the reading.
-type auraRead struct {
-	typ  websocket.MessageType
-	data []byte
-	err  error
-}
-
-func newAuraConn(conn *wsutil.Conn) *auraConn {
-	c := &auraConn{conn: conn, reads: make(chan auraRead), stop: make(chan struct{})}
-	go c.read()
-	return c
-}
-
-// read reads the connection until it ends, handing each message to whoever
-// receives from reads.
-func (c *auraConn) read() {
-	for {
-		typ, data, err := c.conn.Read(context.Background())
-		if err != nil {
-			c.readEnded.Store(true)
-		}
-		select {
-		case c.reads <- auraRead{typ: typ, data: data, err: err}:
-		case <-c.stop:
-			return
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
-// halt stops handing messages on, for a connection about to be closed.
-func (c *auraConn) halt() { c.stopOnce.Do(func() { close(c.stop) }) }
-
-// drop closes the connection outright, for one with nothing left to say.
-func (c *auraConn) drop() {
-	c.halt()
-	_ = c.conn.CloseNow()
 }
 
 // SetAudioContextHost records the host this provider appends its audio to,
@@ -407,7 +345,7 @@ func (s *wsSynth) ConnectWebsocket(ctx context.Context) error {
 		s.conn = nil
 		s.mu.Unlock()
 		if old != nil {
-			old.drop()
+			_ = old.CloseNow()
 		}
 		msg := describeRefusal(err)
 		if msg == "" {
@@ -420,12 +358,12 @@ func (s *wsSynth) ConnectWebsocket(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	old := s.conn
-	s.conn = newAuraConn(conn)
+	s.conn = conn
 	s.mu.Unlock()
 	if old != nil {
 		// A connection whose reading had already ended, replaced rather than
 		// closed: nothing is left to say to the server on it.
-		old.drop()
+		_ = old.CloseNow()
 	}
 	return nil
 }
@@ -443,19 +381,18 @@ func (s *wsSynth) DisconnectWebsocket(ctx context.Context) error {
 	if c == nil {
 		return nil
 	}
-	if c.readEnded.Load() {
+	if c.Closed() {
 		// The connection is already gone: there is no one left to send the
 		// Close to.
-		c.drop()
+		_ = c.CloseNow()
 		return nil
 	}
 	slog.Debug("disconnecting from deepgram websocket tts", "service", s.base.Name())
-	c.halt()
-	err := s.write(ctx, c.conn, wsMessage{Type: auraMsgClose})
+	err := s.write(ctx, c, wsMessage{Type: auraMsgClose})
 	if err == nil {
-		err = c.conn.Close(websocket.StatusNormalClosure, "")
+		err = c.Close(websocket.StatusNormalClosure, "")
 	} else {
-		_ = c.conn.CloseNow()
+		_ = c.CloseNow()
 	}
 	if err != nil {
 		slog.Error("deepgram websocket tts: disconnecting failed", "service", s.base.Name(), "err", err)
@@ -469,7 +406,7 @@ func (s *wsSynth) DisconnectWebsocket(ctx context.Context) error {
 func (s *wsSynth) Connected() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.conn != nil && !s.conn.readEnded.Load()
+	return s.conn != nil && !s.conn.Closed()
 }
 
 // wsMessage is a message sent to Aura: a Speak carrying text, or a bare Flush,
@@ -488,7 +425,7 @@ func (s *wsSynth) send(ctx context.Context, msg wsMessage) error {
 	if c == nil {
 		return errWebsocketNotConnected
 	}
-	return s.write(ctx, c.conn, msg)
+	return s.write(ctx, c, msg)
 }
 
 // write writes one JSON message on conn, serialized against the other writers.
@@ -518,18 +455,15 @@ func (s *wsSynth) ReceiveMessages(ctx context.Context) error {
 		return errWebsocketNotConnected
 	}
 	for {
-		r, err := wsutil.Next(ctx, c.reads)
+		typ, data, err := c.Read(ctx)
 		if err != nil {
 			return err
 		}
-		if r.err != nil {
-			return r.err
-		}
-		if r.typ == websocket.MessageBinary {
-			s.handleAudio(r.data)
+		if typ == websocket.MessageBinary {
+			s.handleAudio(data)
 			continue
 		}
-		s.handleMessage(r.data)
+		s.handleMessage(data)
 	}
 }
 

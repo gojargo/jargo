@@ -1197,6 +1197,12 @@ func TestRealtimeTTSDisconnectDoesNotPushErrorWhenServerClosedFirst(t *testing.T
 	}
 
 	server.drop()
+	// The receive loop is what reads the drop, as it would in a pipeline.
+	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := s.ReceiveMessages(readCtx); err == nil || readCtx.Err() != nil {
+		t.Fatalf("receive = %v, want the dropped connection reported", err)
+	}
 	waitUntil(t, "the closed connection still reads as open", func() bool { return !s.Connected() })
 
 	if err := s.DisconnectWebsocket(ctx); err != nil {

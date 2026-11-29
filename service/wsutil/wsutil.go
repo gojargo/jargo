@@ -202,6 +202,22 @@ func (c *Conn) readMessages() {
 	}
 }
 
+// Closed reports whether the connection is no longer open: it was closed, or
+// reading it failed (the peer closed it, or it dropped). A connection that has
+// not been read yet is open until it is closed: the peer closing it is only
+// seen by reading.
+func (c *Conn) Closed() bool {
+	c.reads.init()
+	select {
+	case <-c.reads.failed:
+		return true
+	case <-c.reads.closing:
+		return true
+	default:
+		return false
+	}
+}
+
 // endReads tells the reader the connection is being closed.
 func (c *Conn) endReads() {
 	c.reads.init()
@@ -213,20 +229,6 @@ func (c *Conn) endReads() {
 func (c *Conn) Ping(ctx context.Context) (err error) {
 	tasks.Await(func() { err = c.Conn.Ping(ctx) })
 	return err
-}
-
-// Next waits for the next value on reads, where a goroutine reading a
-// connection hands over what it read, letting go of the session's loop while it
-// waits. It returns ctx's error when ctx ends first.
-func Next[T any](ctx context.Context, reads <-chan T) (v T, err error) {
-	tasks.Await(func() {
-		select {
-		case v = <-reads:
-		case <-ctx.Done():
-			err = ctx.Err()
-		}
-	})
-	return v, err
 }
 
 // startKeepalive pings the peer every interval and drops the connection when a

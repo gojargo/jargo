@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -19,7 +18,6 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsutil"
-	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/text/align"
 )
 
@@ -129,7 +127,7 @@ type synthesizer struct {
 	live *TTSSettings
 
 	mu   sync.Mutex
-	conn *wsConn
+	conn *wsutil.Conn
 
 	// stateMu guards the request bookkeeping, which a sentence writes on the
 	// frame goroutine and the receive loop reads. It is never held across a
@@ -145,59 +143,6 @@ type synthesizer struct {
 	// playbackStarted says whether a context's jitter buffer has filled.
 	playbackStarted map[string]bool
 }
-
-// wsConn is one connection, with the goroutine reading it.
-//
-// The reading runs apart from the receive loop so stopping the loop does not
-// cut the connection before the close goes out.
-type wsConn struct {
-	conn *wsutil.Conn
-	// reads carries each message read, and finally the error that ended the
-	// reading.
-	reads chan wsRead
-	// stop is closed when the connection is being closed, which ends the reading
-	// goroutine once nothing takes its messages any more.
-	stop     chan struct{}
-	stopOnce sync.Once
-	// readEnded is set once the reading has failed, which is the connection
-	// closing as far as the service is concerned.
-	readEnded atomic.Bool
-}
-
-// wsRead is one message read from the connection, or the error that ended the
-// reading.
-type wsRead struct {
-	data []byte
-	err  error
-}
-
-func newWSConn(conn *wsutil.Conn) *wsConn {
-	c := &wsConn{conn: conn, reads: make(chan wsRead), stop: make(chan struct{})}
-	go c.read()
-	return c
-}
-
-// read reads the connection until it ends, handing each message to whoever
-// receives from reads.
-func (c *wsConn) read() {
-	for {
-		_, data, err := c.conn.Read(context.Background())
-		if err != nil {
-			c.readEnded.Store(true)
-		}
-		select {
-		case c.reads <- wsRead{data: data, err: err}:
-		case <-c.stop:
-			return
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
-// halt stops handing messages on, for a connection about to be closed.
-func (c *wsConn) halt() { c.stopOnce.Do(func() { close(c.stop) }) }
 
 // SetAudioContextHost records the host this provider appends its audio to,
 // implementing tts.ContextSynthesizer.
@@ -248,8 +193,7 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 		s.conn = nil
 		s.mu.Unlock()
 		if old != nil {
-			old.halt()
-			_ = old.conn.CloseNow()
+			_ = old.CloseNow()
 		}
 		ef := frames.NewErrorFrame(fmt.Sprintf("Unknown error occurred: %v", err))
 		ef.Err = err
@@ -258,13 +202,12 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	old := s.conn
-	s.conn = newWSConn(conn)
+	s.conn = conn
 	s.mu.Unlock()
 	if old != nil {
 		// A connection whose reading had already ended, replaced rather than
 		// closed: nothing is left to say to the server on it.
-		old.halt()
-		_ = old.conn.CloseNow()
+		_ = old.CloseNow()
 	}
 	return nil
 }
@@ -284,8 +227,7 @@ func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
 		return nil
 	}
 	slog.Debug("disconnecting from resemble ai tts")
-	c.halt()
-	if err := c.conn.Close(websocket.StatusNormalClosure, ""); err != nil && s.host != nil {
+	if err := c.Close(websocket.StatusNormalClosure, ""); err != nil && s.host != nil {
 		s.host.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err, false)
 	}
 	return nil
@@ -300,12 +242,20 @@ func (s *synthesizer) clearRequests() {
 	clear(s.requestToContext)
 }
 
+// replaced reports whether c is no longer the service's connection: it was
+// closed or replaced on this side.
+func (s *synthesizer) replaced(c *wsutil.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conn != c
+}
+
 // Connected reports whether a connection is open, implementing
 // tts.WebsocketHandler.
 func (s *synthesizer) Connected() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.conn != nil && !s.conn.readEnded.Load()
+	return s.conn != nil && !s.conn.Closed()
 }
 
 // ReceiveMessages handles the connection's messages until it ends, implementing
@@ -319,37 +269,24 @@ func (s *synthesizer) ReceiveMessages(ctx context.Context) error {
 		return errNotConnected
 	}
 	for {
-		var (
-			r       wsRead
-			got     bool
-			stopped bool
-		)
-		tasks.Await(func() {
-			select {
-			case <-ctx.Done():
-			case <-c.stop:
-				stopped = true
-			case r = <-c.reads:
-				got = true
+		_, data, err := c.Read(ctx)
+		if err != nil {
+			switch {
+			case ctx.Err() != nil:
+				return err
+			case s.replaced(c):
+				// The connection was closed on this side, by an error message
+				// that redialed: its reading is over.
+				return nil
 			}
-		})
-		switch {
-		case stopped:
-			// The connection was closed on this side, by an error message that
-			// redialed: its reading is over.
-			return nil
-		case !got:
-			return ctx.Err()
-		}
-		if r.err != nil {
-			switch websocket.CloseStatus(r.err) {
+			switch websocket.CloseStatus(err) {
 			case websocket.StatusNormalClosure, websocket.StatusGoingAway:
 				return nil
 			default:
-				return r.err
+				return err
 			}
 		}
-		redialed, err := s.handleMessage(ctx, r.data)
+		redialed, err := s.handleMessage(ctx, data)
 		if err != nil {
 			return err
 		}
@@ -642,7 +579,7 @@ func (s *synthesizer) send(ctx context.Context, payload []byte) error {
 	if c == nil {
 		return errNotConnected
 	}
-	return c.conn.Write(ctx, websocket.MessageText, payload)
+	return c.Write(ctx, websocket.MessageText, payload)
 }
 
 var (

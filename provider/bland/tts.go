@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -185,62 +184,8 @@ type synthesizer struct {
 	readyTimeout time.Duration
 
 	mu   sync.Mutex
-	conn *wsConn
-}
-
-// wsConn is one connection, with the goroutine reading it.
-//
-// The reading runs apart from the receive loop so stopping the loop does not
-// close the connection: the session still has to be settled on it.
-type wsConn struct {
 	conn *wsutil.Conn
-	// reads carries each message read, and finally the error that ended the
-	// reading.
-	reads chan wsRead
-	// stop is closed when the connection is being closed, which ends the reading
-	// goroutine once nothing takes its messages any more.
-	stop     chan struct{}
-	stopOnce sync.Once
-	// readEnded is set once the reading has failed, which is the connection
-	// closing as far as the service is concerned.
-	readEnded atomic.Bool
 }
-
-// wsRead is one message read from the connection, or the error that ended the
-// reading.
-type wsRead struct {
-	typ  websocket.MessageType
-	data []byte
-	err  error
-}
-
-func newWSConn(conn *wsutil.Conn) *wsConn {
-	c := &wsConn{conn: conn, reads: make(chan wsRead), stop: make(chan struct{})}
-	go c.read()
-	return c
-}
-
-// read reads the connection until it ends, handing each message to whoever
-// receives from reads.
-func (c *wsConn) read() {
-	for {
-		typ, data, err := c.conn.Read(context.Background())
-		if err != nil {
-			c.readEnded.Store(true)
-		}
-		select {
-		case c.reads <- wsRead{typ: typ, data: data, err: err}:
-		case <-c.stop:
-			return
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
-// halt stops handing messages on, for a connection about to be closed.
-func (c *wsConn) halt() { c.stopOnce.Do(func() { close(c.stop) }) }
 
 // SetAudioContextHost records the host this provider appends its audio to,
 // implementing tts.ContextSynthesizer.
@@ -341,13 +286,12 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	old := s.conn
-	s.conn = newWSConn(conn)
+	s.conn = conn
 	s.mu.Unlock()
 	if old != nil {
 		// A connection whose reading had already ended, replaced rather than
 		// settled: nothing is left to say to the server on it.
-		old.halt()
-		_ = old.conn.CloseNow()
+		_ = old.CloseNow()
 	}
 	return nil
 }
@@ -413,7 +357,7 @@ func (s *synthesizer) closeSocket(ctx context.Context) {
 	if c == nil {
 		return
 	}
-	if !c.readEnded.Load() {
+	if !c.Closed() {
 		slog.Debug("disconnecting from bland")
 		if err := s.settle(ctx, c); err != nil {
 			if closedConnection(err) || errors.Is(err, context.DeadlineExceeded) {
@@ -423,33 +367,29 @@ func (s *synthesizer) closeSocket(ctx context.Context) {
 			}
 		}
 	}
-	c.halt()
-	if err := c.conn.Close(websocket.StatusNormalClosure, ""); err != nil && !closedConnection(err) {
+	if err := c.Close(websocket.StatusNormalClosure, ""); err != nil && !closedConnection(err) {
 		slog.Debug("failed to close the bland websocket", "service", s.svc.Name(), "err", err)
 	}
 }
 
 // settle sends close and reads the session's last messages until done. The
 // receive loop has already stopped, so they are read here.
-func (s *synthesizer) settle(ctx context.Context, c *wsConn) error {
-	if err := writeJSON(ctx, c.conn, map[string]any{keyType: msgClose}); err != nil {
+func (s *synthesizer) settle(ctx context.Context, c *wsutil.Conn) error {
+	if err := writeJSON(ctx, c, map[string]any{keyType: msgClose}); err != nil {
 		return err
 	}
 	waitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
 	defer cancel()
 	for {
-		r, err := wsutil.Next(waitCtx, c.reads)
+		typ, data, err := c.Read(waitCtx)
 		if err != nil {
-			return context.DeadlineExceeded
+			return err
 		}
-		if r.err != nil {
-			return r.err
-		}
-		if r.typ != websocket.MessageText {
+		if typ != websocket.MessageText {
 			continue
 		}
 		var msg map[string]any
-		if err := json.Unmarshal(r.data, &msg); err != nil {
+		if err := json.Unmarshal(data, &msg); err != nil {
 			return err
 		}
 		if msg[keyType] == msgDone {
@@ -468,7 +408,7 @@ func closedConnection(err error) bool {
 func (s *synthesizer) Connected() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.conn != nil && !s.conn.readEnded.Load()
+	return s.conn != nil && !s.conn.Closed()
 }
 
 // ReceiveMessages handles the session's messages until it ends, implementing
@@ -481,14 +421,11 @@ func (s *synthesizer) ReceiveMessages(ctx context.Context) error {
 		return errNotConnected
 	}
 	for {
-		r, err := wsutil.Next(ctx, c.reads)
+		typ, data, err := c.Read(ctx)
 		if err != nil {
 			return err
 		}
-		if r.err != nil {
-			return r.err
-		}
-		s.handleMessage(ctx, r.typ, r.data)
+		s.handleMessage(ctx, typ, data)
 	}
 }
 
@@ -623,7 +560,7 @@ func (s *synthesizer) send(ctx context.Context, msg map[string]any) error {
 	if c == nil {
 		return errNotConnected
 	}
-	return writeJSON(ctx, c.conn, msg)
+	return writeJSON(ctx, c, msg)
 }
 
 func writeJSON(ctx context.Context, conn *wsutil.Conn, msg map[string]any) error {

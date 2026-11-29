@@ -105,3 +105,50 @@ func TestCloseEndsTheReader(t *testing.T) {
 		})
 	}
 }
+
+// A connection reports itself closed once it was closed, or once reading it
+// failed, and open while a read is merely given up on.
+func TestClosedFollowsTheConnection(t *testing.T) {
+	conn, err := dial(t.Context(), burstPeer(t, 0), nil, 0, time.Hour, time.Hour)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	if conn.Closed() {
+		t.Fatal("a connection just dialed reports itself closed")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, _, err := conn.Read(ctx); err == nil {
+		t.Fatal("read got a message from a peer that sent none")
+	}
+	if conn.Closed() {
+		t.Error("a read given up on closed the connection")
+	}
+	_ = conn.Close(websocket.StatusNormalClosure, "")
+	if !conn.Closed() {
+		t.Error("a closed connection reports itself open")
+	}
+}
+
+// A connection the peer closes reports itself closed once the close is read.
+func TestClosedSeesThePeerClose(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		_ = c.Close(websocket.StatusGoingAway, "")
+	}))
+	t.Cleanup(srv.Close)
+	conn, err := dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil, 0, time.Hour, time.Hour)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.CloseNow() })
+	if _, _, err := conn.Read(t.Context()); websocket.CloseStatus(err) != websocket.StatusGoingAway {
+		t.Fatalf("read = %v, want the peer's close", err)
+	}
+	if !conn.Closed() {
+		t.Error("a connection the peer closed reports itself open")
+	}
+}
