@@ -51,6 +51,34 @@ func TestAFrameIsForgottenOnceThePipelineLetsGoOfIt(t *testing.T) {
 	runtime.KeepAlive(kept)
 }
 
+// firstPushObserver reports whether each push it is told about is the frame's
+// first.
+type firstPushObserver struct{ pushes chan bool }
+
+func (o *firstPushObserver) OnPushFrame(d processor.FramePushed) { o.pushes <- d.FirstPush }
+
+// TestTheFirstObserverCanBeAddedAfterStart checks a proxy started with no
+// observers delivers to one added later, the frame's first push marked as
+// such.
+func TestTheFirstObserverCanBeAddedAfterStart(t *testing.T) {
+	p := newObserverProxy(nil)
+	p.start(nil)
+	t.Cleanup(p.stop)
+	o := &firstPushObserver{pushes: make(chan bool, 1)}
+	p.add(o)
+
+	p.OnPushFrame(processor.FramePushed{Frame: frames.NewTextFrame("hello"), Direction: processor.Downstream})
+
+	select {
+	case first := <-o.pushes:
+		if !first {
+			t.Error("the push was not marked as the frame's first")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the observer added after the start was never told about the push")
+	}
+}
+
 // selfRemovingObserver removes itself from the proxy on the first text frame it
 // is told about, and counts every push it hears.
 type selfRemovingObserver struct {
