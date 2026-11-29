@@ -15,14 +15,15 @@ import (
 	"net"
 	"os/exec"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
+
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/service/llm"
-	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // Sentinel errors.
@@ -168,8 +169,9 @@ type Client struct {
 	baseCtx context.Context //nolint:containedctx // the connection's own lifetime, not a call's
 
 	// mu owns the session's lifetime: opening one, closing it, dropping a dead
-	// one, and the reconnect a tool call does.
-	mu      sync.Mutex
+	// one, and the reconnect a tool call does. It is held across the connect
+	// and the close, which wait on the server.
+	mu      tasks.Mutex
 	session *mcpsdk.ClientSession
 	// wanted records that an owner has asked this client for a session, which is
 	// what tells a session that was dropped, and which a tool call may reconnect,
@@ -224,7 +226,11 @@ func (c *Client) openSession(asOwner bool) (*mcpsdk.ClientSession, error) {
 	}
 	if c.wanted && c.session == nil {
 		client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "jargo", Version: "0.0.1"}, nil)
-		session, err := client.Connect(c.baseCtx, c.dial(c.baseCtx), nil)
+		var (
+			session *mcpsdk.ClientSession
+			err     error
+		)
+		tasks.Await(func() { session, err = client.Connect(c.baseCtx, c.dial(c.baseCtx), nil) })
 		if err != nil {
 			return nil, err
 		}
@@ -247,7 +253,7 @@ func (c *Client) dropSession(session *mcpsdk.ClientSession) error {
 		return nil
 	}
 	c.session = nil
-	return session.Close()
+	return closeSession(session)
 }
 
 // Tools lists the server's tools converted to jargo tools, honoring the filter.
@@ -261,7 +267,8 @@ func (c *Client) Tools(ctx context.Context) ([]frames.Tool, error) {
 	if err != nil {
 		return nil, err
 	}
-	res, err := session.ListTools(ctx, nil)
+	var res *mcpsdk.ListToolsResult
+	tasks.Await(func() { res, err = session.ListTools(ctx, nil) })
 	if err != nil {
 		return nil, err
 	}
@@ -438,7 +445,11 @@ func (c *Client) callOnSession(
 		slog.Error("an MCP tool call could not connect", "tool", name, "err", err)
 		return nil, fmt.Sprintf(callFailedTemplate, name, errorDetail(err)), nil
 	}
-	res, err := session.CallTool(ctx, &mcpsdk.CallToolParams{Name: name, Arguments: args})
+	var res *mcpsdk.CallToolResult
+	// The call waits on the server, off the loop of the session it answers.
+	tasks.Await(func() {
+		res, err = session.CallTool(ctx, &mcpsdk.CallToolParams{Name: name, Arguments: args})
+	})
 	if err == nil {
 		return res, "", nil
 	}
@@ -515,10 +526,17 @@ func (c *Client) Close() error {
 	if session == nil {
 		return nil
 	}
-	return session.Close()
+	return closeSession(session)
 }
 
 // CloseTools ends the session when the LLM service that registered this
 // server's tools is cleaned up, so a pipeline that used an MCP server does not
 // leave it connected. It implements llm.ToolCleanup.
 func (c *Client) CloseTools(context.Context) error { return c.Close() }
+
+// closeSession closes a session, waiting for the server off the loop.
+func closeSession(session *mcpsdk.ClientSession) error {
+	var err error
+	tasks.Await(func() { err = session.Close() })
+	return err
+}

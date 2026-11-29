@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"maps"
 	"sync"
+
+	"github.com/gojargo/jargo/tasks"
 )
 
 // The event kinds a worker reports while a job runs.
@@ -179,10 +181,16 @@ func (g *Group) Events() <-chan GroupEvent {
 // Wait blocks until the group finishes, or ctx ends. It reports ErrGroup when
 // the group was cut short, and the context's error when ctx ended first.
 func (g *Group) Wait(ctx context.Context) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-g.done:
+	var err error
+	tasks.Await(func() {
+		select {
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-g.done:
+		}
+	})
+	if err != nil {
+		return err
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -245,9 +253,15 @@ func (g *Group) NextEvent(ctx context.Context) (GroupEvent, bool) {
 		if finished {
 			return GroupEvent{}, false
 		}
-		select {
-		case <-g.arrived:
-		case <-ctx.Done():
+		arrived := true
+		tasks.Await(func() {
+			select {
+			case <-g.arrived:
+			case <-ctx.Done():
+				arrived = false
+			}
+		})
+		if !arrived {
 			return GroupEvent{}, false
 		}
 	}

@@ -11,8 +11,6 @@
 package shared
 
 import (
-	"sync"
-
 	"github.com/gojargo/jargo/tasks"
 )
 
@@ -28,7 +26,7 @@ import (
 // others wait for the lock with the loop let go: one holding the loop while it
 // waited would keep the first from ever finishing.
 type Resource struct {
-	mu     sync.Mutex
+	mu     tasks.Mutex
 	owners int
 	// err is what acquiring returned, if it failed, so later owners fail the
 	// same way.
@@ -49,7 +47,7 @@ type Resource struct {
 // The lock is not reentrant, so build must not acquire or release the same
 // resource.
 func (r *Resource) Acquire(build func() error) error {
-	r.lock()
+	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.err != nil {
 		return r.err
@@ -75,7 +73,7 @@ func (r *Resource) Acquire(build func() error) error {
 // The lock is not reentrant, so undo must not acquire or release the same
 // resource.
 func (r *Resource) Release(undo func() error) error {
-	r.lock()
+	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.owners == 0 {
 		return nil
@@ -85,9 +83,4 @@ func (r *Resource) Release(undo func() error) error {
 		return undo()
 	}
 	return nil
-}
-
-// lock takes the lock with the caller's loop let go, if it holds one.
-func (r *Resource) lock() {
-	tasks.Await(r.mu.Lock)
 }

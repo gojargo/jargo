@@ -9,6 +9,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // The built-in action types.
@@ -271,11 +272,14 @@ func (am *actionManager) waitForOngoing(previous, upcoming string) {
 		return
 	}
 
-	am.mu.Lock()
-	for am.ongoing > 0 {
-		am.cond.Wait()
-	}
-	am.mu.Unlock()
+	// Waited for off the loop: what finishes the actions runs on the session.
+	tasks.Await(func() {
+		am.mu.Lock()
+		for am.ongoing > 0 {
+			am.cond.Wait()
+		}
+		am.mu.Unlock()
+	})
 }
 
 // scheduleDeferredPostActions holds a node's post-actions back until the

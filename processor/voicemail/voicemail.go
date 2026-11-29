@@ -612,14 +612,15 @@ func (g *TTSGate) waitForConversation(ctx context.Context) {
 		return
 	}
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	g.gating = false
-	for _, h := range g.buffer {
+	held := g.buffer
+	g.buffer = nil
+	g.mu.Unlock()
+	for _, h := range held {
 		if err := g.PushFrame(ctx, h.frame, h.dir); err != nil {
 			slog.DebugContext(ctx, "voicemail: releasing held speech failed", "error", err)
 		}
 	}
-	g.buffer = nil
 }
 
 func (g *TTSGate) waitForVoicemail(ctx context.Context) {
