@@ -10,21 +10,22 @@
 //
 // # The session's loop
 //
-// A service runs on its session's loop (see package tasks). A streaming
-// provider whose waits all let go of the loop on their own (a session over a
-// wsutil connection, through a Connector that says so with IOAwaiter) is
-// called on the loop: opening, writing to, reading from and closing a session
+// A service runs on its session's loop (see package tasks). A provider whose
+// waits all let go of the loop on their own (a session over a wsutil
+// connection, or a segment sent through an awaiting HTTP client, from a
+// provider that says so with IOAwaiter) is called on the loop: opening,
+// writing to, reading from and closing a session, and transcribing a segment,
 // run as the session's tasks do, and only the I/O inside them lets go of the
 // loop. Such a provider never holds a lock across one of those waits, since
 // another task could be waiting on the lock while holding the loop the waiter
 // needs back. A provider that starts work of its own in the background starts
 // it as a task of the service (see processor.Base.CreateTask).
 //
-// Any other provider (a vendor SDK, a gRPC stream, a blocking HTTP client, a
-// local model) is called off the loop with tasks.Await, as the blocking library
-// it is: a Stream's Send, Recv and Close, and a whole segment's transcription.
-// What a segment's transcription yields, and what it reports, take the loop as
-// they reach the service.
+// Any other provider (a vendor SDK, a gRPC stream, a local model) is called off
+// the loop with tasks.Await, as the blocking library it is: a Stream's Send,
+// Recv and Close, and a whole segment's transcription. What a segment's
+// transcription yields, and what it reports, take the loop as they reach the
+// service.
 package stt
 
 import (
@@ -152,11 +153,12 @@ type Stream interface {
 	Close() error
 }
 
-// IOAwaiter is an optional interface a Connector implements to say whether
-// everything its sessions wait on lets go of the session's loop on its own, as a
-// wsutil connection does. One that reports true is called on the loop; any other
-// is called with tasks.Await, so a blocking client it uses holds no other part
-// of the session up.
+// IOAwaiter is an optional interface a Connector, a Transcriber or a
+// SegmentRunner implements to say whether everything it waits on lets go of the
+// session's loop on its own, as a wsutil connection or an awaiting HTTP client
+// does. One that reports true is called on the loop; any other is called with
+// tasks.Await, so a blocking client it uses holds no other part of the session
+// up.
 type IOAwaiter interface {
 	AwaitsIO() bool
 }

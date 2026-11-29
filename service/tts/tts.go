@@ -15,17 +15,18 @@
 // The service runs on its session's loop (see package tasks). A provider whose
 // waits all let go of the loop on their own (a websocket service, whose
 // connection is a wsutil one, and any Synthesizer that says so through
-// IOAwaiter) is called on the loop: RunTTS, the optional hooks, the receive
-// task and the keepalive run as the session's tasks do, and only the I/O inside
-// them lets go of the loop. Such a provider never holds a lock across one of
-// those waits, since another task could be waiting on the lock while holding the
-// loop the waiter needs back. A provider that starts work of its own in the
-// background starts it as a task of the service (see processor.Base.CreateTask).
+// IOAwaiter, such as one sending its requests through an awaiting HTTP client)
+// is called on the loop: RunTTS, the optional hooks, the receive task and the
+// keepalive run as the session's tasks do, and only the I/O inside them lets
+// go of the loop. Such a provider never holds a lock across one of those waits,
+// since another task could be waiting on the lock while holding the loop the
+// waiter needs back. A provider that starts work of its own in the background
+// starts it as a task of the service (see processor.Base.CreateTask).
 //
-// Any other Synthesizer (one calling a blocking HTTP client, a vendor SDK or a
-// local model) is run off the loop with tasks.Await, as the blocking library it
-// is, and what it yields and the usage it reports take the loop as they reach
-// the service.
+// Any other Synthesizer (one calling a vendor SDK, a gRPC stream or a local
+// model) is run off the loop with tasks.Await, as the blocking library it is,
+// and what it yields and the usage it reports take the loop as they reach the
+// service.
 package tts
 
 import (
@@ -359,7 +360,7 @@ type Base struct {
 
 // IOAwaiter is an optional interface a Synthesizer implements to say whether
 // everything it waits on lets go of the session's loop on its own, as a wsutil
-// connection does. One that reports true is called on the loop, as a websocket
+// connection or an awaiting HTTP client does. One that reports true is called on the loop, as a websocket
 // service (see Websocket) always is. Any other is called with tasks.Await, so a
 // blocking client it uses holds no other part of the session up.
 type IOAwaiter interface {

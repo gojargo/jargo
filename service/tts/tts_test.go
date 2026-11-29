@@ -35,10 +35,17 @@ func (s *fakeSynth) RunTTS(_ context.Context, text, _ string, yield func(f frame
 // sequence and audio sample rates.
 func runTTS(t *testing.T, syn *fakeSynth, feed func(task *pipeline.Worker)) []string {
 	t.Helper()
+	return runTTSBase(t, tts.New("FakeTTS", syn), syn.rate, feed)
+}
+
+// runTTSBase runs svc in a task and records the downstream frame sequence,
+// checking every audio frame is at rate.
+func runTTSBase(t *testing.T, svc *tts.Base, rate int, feed func(task *pipeline.Worker)) []string {
+	t.Helper()
 	var mu sync.Mutex
 	var seq []string
 	stopped := make(chan struct{}, 4)
-	task := pipeline.NewWorker(pipeline.New(tts.New("FakeTTS", syn)), pipeline.WorkerConfig{
+	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -49,8 +56,8 @@ func runTTS(t *testing.T, syn *fakeSynth, feed func(task *pipeline.Worker)) []st
 			seq = append(seq, "started")
 		case *frames.TTSAudioRawFrame:
 			seq = append(seq, "audio")
-			if fr.SampleRate != syn.rate {
-				t.Errorf("audio sample rate = %d, want %d", fr.SampleRate, syn.rate)
+			if fr.SampleRate != rate {
+				t.Errorf("audio sample rate = %d, want %d", fr.SampleRate, rate)
 			}
 		case *frames.TTSStoppedFrame:
 			seq = append(seq, "stopped")

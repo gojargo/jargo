@@ -190,8 +190,7 @@ func newSegment(
 	s.Base = service.New(name, selfOr(s, opts))
 	s.set = &providerSettings{
 		provider: provider, name: s.Name, onModel: s.setModel, onChanged: s.SettingsUpdated,
-		// A segment provider is a blocking one, run off the loop.
-		call: tasks.Await,
+		call: s.callProvider,
 	}
 	s.diarization = diarization{set: s.set, name: s.Name}
 	s.ttfb = newTTFBTracker(s.Base.Base, s.modelName)
@@ -495,8 +494,9 @@ func (s *SegmentService) segmentTaskHandler(ctx context.Context) {
 // A transcription going downstream is rewritten with the text transforms
 // first, so nothing after this service sees the text as heard.
 //
-// A SegmentRunner runs off the session's loop (see the package documentation),
-// so a frame it pushes takes the loop for the push.
+// A provider run off the session's loop (see the package documentation) pushes
+// from there, so a frame it pushes takes the loop for the push. Called on the
+// loop, the push just runs.
 func (s *SegmentService) PushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	var err error
 	s.EventLoop().Run(func() { err = s.pushFrame(ctx, f, dir) })
@@ -504,7 +504,8 @@ func (s *SegmentService) PushFrame(ctx context.Context, f frames.Frame, dir proc
 }
 
 // PushError reports a failure as the processor's PushError does, taking the
-// session's loop for it: a SegmentRunner reports failures from off the loop.
+// session's loop for it: a SegmentRunner run off the loop reports failures
+// from there.
 func (s *SegmentService) PushError(
 	ctx context.Context, msg string, err error, fatal bool, opts ...processor.ErrorOption,
 ) {
@@ -621,7 +622,9 @@ func (s *SegmentService) StopProcessingMetrics(ctx context.Context) {
 // SetRunSTT replaces how the service transcribes a segment. A caller that tags
 // or adds to what each segment yields wraps the run RunSTT returned, which it
 // calls from its own. The service pushes what the run yields, as it does its
-// own transcripts. Set it before the pipeline starts.
+// own transcripts. The run is called as the provider is: on the session's loop
+// for one that says so through IOAwaiter, so a wrapping run does not block
+// there. Set it before the pipeline starts.
 func (s *SegmentService) SetRunSTT(run RunSTTFunc) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -647,11 +650,13 @@ func (s *SegmentService) transcribe(ctx context.Context, audio []byte, rate int)
 // frame arrives, so that only the last of a segment's speaker runs is
 // finalized. Any other frame is pushed as soon as it is yielded.
 //
-// The run is the provider's I/O, so it runs off the session's loop, and each
-// frame it yields takes the loop to be pushed.
+// A provider whose waits let go of the loop on their own (see IOAwaiter) runs
+// on it, and pushes what it yields as it yields it. Any other is the blocking
+// library it is, so its run goes off the session's loop, and each frame it
+// yields takes the loop to be pushed.
 func (s *SegmentService) pushSegmentFrames(ctx context.Context, run iter.Seq[frames.Frame]) {
 	var held *frames.TranscriptionFrame
-	tasks.Await(func() {
+	s.callProvider(func() {
 		for f := range run {
 			if f != nil {
 				s.EventLoop().Run(func() { held = s.pushSegmentFrame(ctx, f, held) })
@@ -692,6 +697,24 @@ func (s *SegmentService) pushSegmentFrame(
 	}
 
 	return held
+}
+
+// awaitsIO reports whether the provider's waits let go of the session's loop
+// on their own (see IOAwaiter).
+func (s *SegmentService) awaitsIO() bool {
+	a, ok := s.provider.(IOAwaiter)
+	return ok && a.AwaitsIO()
+}
+
+// callProvider runs fn, a call into the provider: on the loop for a provider
+// whose waits let go of it on their own (see IOAwaiter), and off it, through
+// tasks.Await, for one that blocks.
+func (s *SegmentService) callProvider(fn func()) {
+	if s.awaitsIO() {
+		fn()
+		return
+	}
+	tasks.Await(fn)
 }
 
 // setHasMoreTranscripts records whether the transcript being pushed has more
