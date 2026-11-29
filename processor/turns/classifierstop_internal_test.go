@@ -525,6 +525,8 @@ func newClassifierController(
 	if err := h.c.Setup(t.Context(), processor.Setup{}); err != nil {
 		t.Fatal(err)
 	}
+	// Started, so the stop timeout runs: a held turn has to outlast it.
+	h.c.Start()
 	t.Cleanup(h.c.Cleanup)
 	return h
 }
