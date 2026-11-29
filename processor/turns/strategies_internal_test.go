@@ -10,7 +10,6 @@ package turns
 import (
 	"context"
 	"errors"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,11 +20,12 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // spy records everything a strategy signals through its environment.
 type spy struct {
-	mu sync.Mutex
+	mu tasks.Mutex
 
 	started     []UserTurnStartedParams
 	startedBy   []StartStrategy
@@ -1602,4 +1602,47 @@ func TestSpeechTimeoutFinalizedFrameShortCircuitsTheSTTWait(t *testing.T) {
 		t.Errorf("released after %v, want about the %v speech timeout rather than the STT wait",
 			elapsed, speechTimeout)
 	}
+}
+
+// A transcript finalized while the analyzer is still judging the turn releases
+// the turn as soon as the verdict lands, rather than after the safety net.
+func TestTurnAnalyzerFinalizedTranscriptDuringInferenceReleasesAtOnce(t *testing.T) {
+	const inference = 300 * time.Millisecond
+	s := NewTurnAnalyzerStop(TurnAnalyzerConfig{Analyzer: slowAnalyzer{took: inference}})
+	sp := attachStop(s)
+	cleanupStop(t, sp, s)
+
+	// The safety net is far out, so an immediate release is unambiguous.
+	sp.sendStop(s, frames.NewSTTMetadataFrame(5*time.Second))
+	sp.sendStop(s, frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
+
+	judged := make(chan struct{})
+	go func() {
+		defer close(judged)
+		sp.sendStop(s, frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
+	}()
+	time.Sleep(inference / 3)
+	final := transcript("hello")
+	final.Finalized = true
+	sp.sendStop(s, final)
+	<-judged
+
+	eventually(t, func() bool { return sp.stops() == 1 }, time.Second, "turn never released")
+}
+
+// Without waiting for a transcript, the analyzer's verdict alone releases the
+// turn.
+func TestTurnAnalyzerNotWaitingForATranscriptReleasesOnTheVerdict(t *testing.T) {
+	s := NewTurnAnalyzerStop(TurnAnalyzerConfig{
+		Analyzer:          slowAnalyzer{took: 100 * time.Millisecond},
+		WaitForTranscript: new(false),
+	})
+	sp := attachStop(s)
+	cleanupStop(t, sp, s)
+
+	sp.sendStop(s, frames.NewSTTMetadataFrame(5*time.Second))
+	sp.sendStop(s, frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
+	sp.sendStop(s, frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
+
+	eventually(t, func() bool { return sp.stops() == 1 }, time.Second, "turn never released")
 }

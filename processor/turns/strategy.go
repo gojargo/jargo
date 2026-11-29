@@ -2,11 +2,11 @@ package turns
 
 import (
 	"context"
-	"sync"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // strategyEnv is the shared environment the controller hands each strategy: the
@@ -14,9 +14,10 @@ import (
 // session context, and the callbacks a strategy uses to signal decisions and
 // push frames. Every callback and every Trigger* method runs with mu held (the
 // controller's Process and all timer callbacks acquire mu first), so strategies
-// need no locking of their own.
+// need no locking of their own. A strategy may wait while holding mu, so it is
+// a lock the session's other tasks wait for without holding the session up.
 type strategyEnv struct {
-	mu *sync.Mutex
+	mu *tasks.Mutex
 	// later runs fn after d as a task of the session and returns what calls
 	// it off, and createTask starts fn as one straight away. Both are nil for
 	// a strategy the controller never attached.

@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // recorder captures the turn-decision frames the processor broadcasts.
@@ -643,4 +644,43 @@ func TestIdleWaitingForUser(t *testing.T) {
 	if h.ctrl.WaitingForUser() {
 		t.Fatal("waiting for the user again as soon as they stopped")
 	}
+}
+
+// awaitingTurn is an analyzer whose judgment lets the session's other tasks run
+// while it takes its time, as a model run off the loop does.
+type awaitingTurn struct {
+	fakeTurn
+	took time.Duration
+}
+
+func (a awaitingTurn) AnalyzeEndOfTurn() (turn.EndOfTurnState, *turn.MetricsData, error) {
+	tasks.Await(func() { time.Sleep(a.took) })
+	return turn.Complete, &turn.MetricsData{Complete: true, Probability: 1}, nil
+}
+
+// The stop timeout running out while the end-of-turn model judges the turn
+// waits for the turn's lock without holding the session up, so the model gets
+// the session back and the turn still ends.
+func TestTheStopTimeoutDuringTheEndOfTurnModelDoesNotDeadlock(t *testing.T) {
+	cfg := turns.Config{
+		Strategies: turns.UserTurnStrategies{
+			Start: []turns.StartStrategy{turns.NewVADStart()},
+			Stop: []turns.StopStrategy{turns.NewTurnAnalyzerStop(turns.TurnAnalyzerConfig{
+				Analyzer: awaitingTurn{took: 300 * time.Millisecond},
+			})},
+		},
+		StopTimeout: 100 * time.Millisecond,
+	}
+	rec, task, done := runTurns(t, cfg)
+
+	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
+	rec.expect(t, "started")
+	rec.expect(t, "interruption")
+
+	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
+	time.Sleep(50 * time.Millisecond)
+	task.QueueFrame(finalTranscript("hello there"))
+	rec.expect(t, "stopped")
+
+	finish(t, task, done)
 }

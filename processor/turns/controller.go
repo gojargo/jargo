@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -103,7 +102,10 @@ type UserTurnController struct {
 	stopTimeout    time.Duration
 	hooks          ControllerHooks
 
-	mu  sync.Mutex
+	// mu serializes the turn state. A strategy may wait while holding it, as
+	// the end-of-turn model does while it runs, so it is a lock the session's
+	// other tasks wait for without holding the session up.
+	mu  tasks.Mutex
 	ctx context.Context
 	// setup is the pipeline configuration the strategies were set up with, so
 	// a strategy added later is given the same one. setupDone records that it
