@@ -9,6 +9,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // startProbe passes every frame on and says when the StartFrame went past it.
@@ -51,12 +52,16 @@ func (b *blockedSetup) Setup(ctx context.Context, s processor.Setup) error {
 	if err := b.Base.Setup(ctx, s); err != nil {
 		return err
 	}
-	select {
-	case <-b.after:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	<-ctx.Done()
+	// Setting up is a task of the session, so the waits let go of its loop,
+	// which the processors ahead need to start.
+	tasks.Await(func() {
+		select {
+		case <-b.after:
+		case <-ctx.Done():
+			return
+		}
+		<-ctx.Done()
+	})
 	return ctx.Err()
 }
 

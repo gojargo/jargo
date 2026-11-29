@@ -706,9 +706,8 @@ func (s *StreamService) Setup(ctx context.Context, st processor.Setup) error {
 	// switcher to move off it; anything else is retried by the read loop.
 	//
 	// The connection outlives this call, so it is not tied to a context that
-	// ends with it. Setting up is not a task of the session, so connecting takes
-	// the session's loop: a failed dial is reported from here.
-	s.EventLoop().Run(func() { s.connect(context.WithoutCancel(ctx)) })
+	// ends with it.
+	s.connect(context.WithoutCancel(ctx))
 	return nil
 }
 

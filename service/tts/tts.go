@@ -675,11 +675,8 @@ func (b *Base) Setup(ctx context.Context, s processor.Setup) error {
 	b.setupExpression(s)
 	if st, ok := b.syn.(Starter); ok {
 		// The connection outlives this call, so it is not tied to a context that
-		// ends with it. Setting up is not a task of the session, so starting
-		// takes the session's loop: a provider reports a failed dial from here.
-		b.onLoop(func() {
-			b.callProvider(func() { st.Start(context.WithoutCancel(ctx)) })
-		})
+		// ends with it.
+		b.callProvider(func() { st.Start(context.WithoutCancel(ctx)) })
 	}
 	return nil
 }
