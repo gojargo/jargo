@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline/capabilities"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/text"
 )
 
@@ -34,9 +35,9 @@ import (
 type Processor struct {
 	*processor.Base
 
-	// mu guards baseCtx, which an Observer uses to send from its own goroutine,
-	// and llmSkipTTS, which the message goroutine reads while the frame path
-	// updates it.
+	// mu guards the fields below, which an application calling in from a
+	// goroutine of its own reads, and the message task and its queue, which the
+	// frame path and cleanup both reach.
 	mu      sync.Mutex
 	baseCtx context.Context //nolint:containedctx // outlives the frame that set it
 	// clientVersion is the protocol version the client declared in its
@@ -49,26 +50,22 @@ type Processor struct {
 	// false, which is what an LLM service nothing has configured does.
 	llmSkipTTS bool
 
-	// messages carries client messages from the frame path to the goroutine that
-	// carries them out. Acting on one can mean waiting for the pipeline to
-	// settle, and the probe that reports settling has to travel through this
-	// processor, so the wait cannot happen on the frame path.
-	messages chan queuedMessage
-	// messagesWG tracks that goroutine, so cleanup does not race it.
-	messagesWG sync.WaitGroup
+	// messageQueue carries client messages from the frame path to the message
+	// task, which carries them out. Acting on one can mean waiting for the
+	// pipeline to settle, and the probe that reports settling has to travel
+	// through this processor, so the wait cannot happen on the frame path.
+	messageQueue *tasks.Queue[queuedMessage]
+	// messageTask carries out client messages, one at a time and in order. It
+	// runs from the StartFrame until the EndFrame or CancelFrame.
+	messageTask *tasks.Task
 }
 
-// queuedMessage is a client message waiting for the message goroutine, with
-// who sent it when the transport knows.
+// queuedMessage is a client message waiting for the message task, with who
+// sent it when the transport knows.
 type queuedMessage struct {
 	in     Incoming
 	userID string
 }
-
-// messageBuffer is how many client messages may be queued for the handler
-// goroutine. A client sends control messages, not a stream, so a handful in
-// flight is generous.
-const messageBuffer = 32
 
 // NewProcessor builds an RTVI processor.
 func NewProcessor() *Processor {
@@ -84,47 +81,59 @@ func NewProcessor() *Processor {
 // SendServerResponse.
 const EventClientMessage = "on_client_message"
 
-// Setup records the context an out-of-band send runs under, and starts the
-// goroutine that carries out client messages.
+// Setup records the context an out-of-band send runs under.
 func (p *Processor) Setup(ctx context.Context, s processor.Setup) error {
 	p.mu.Lock()
 	p.baseCtx = ctx
 	p.mu.Unlock()
-	if err := p.Base.Setup(ctx, s); err != nil {
-		return err
-	}
-	p.messages = make(chan queuedMessage, messageBuffer)
-	p.messagesWG.Add(1)
-	go p.messageLoop(ctx)
-	return nil
+	return p.Base.Setup(ctx, s)
 }
 
-// Cleanup stops the message goroutine and waits for it.
+// Cleanup stops the message task and tears down the processor.
 func (p *Processor) Cleanup(ctx context.Context) error {
 	err := p.Base.Cleanup(ctx)
-	if p.messages != nil {
-		close(p.messages)
-		p.messagesWG.Wait()
-		p.messages = nil
-	}
+	p.cancelTasks(ctx)
 	return err
 }
 
-// messageLoop carries out client messages, one at a time and in order, off the
-// frame path.
-func (p *Processor) messageLoop(ctx context.Context) {
-	defer p.messagesWG.Done()
+// start starts the message task, unless it is already running.
+func (p *Processor) start(ctx context.Context) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.messageTask != nil {
+		return
+	}
+	p.messageQueue = tasks.NewQueue[queuedMessage]()
+	// The task lives as long as the session, not as long as the frame that
+	// started it.
+	p.messageTask = p.CreateTask(context.WithoutCancel(ctx), "message", p.messageTaskHandler)
+}
+
+// cancelTasks cancels the message task and waits for it.
+func (p *Processor) cancelTasks(ctx context.Context) {
+	p.mu.Lock()
+	task := p.messageTask
+	p.messageTask = nil
+	p.mu.Unlock()
+	if task != nil {
+		_ = p.CancelTask(ctx, task, processor.DefaultCancelTaskTimeout)
+	}
+}
+
+// messageTaskHandler carries out client messages, one at a time and in order,
+// off the frame path.
+func (p *Processor) messageTaskHandler(ctx context.Context) {
+	p.mu.Lock()
+	queue := p.messageQueue
+	p.mu.Unlock()
+	t := tasks.Current()
 	for {
-		select {
-		case m, ok := <-p.messages:
-			if !ok {
-				return
-			}
-			if err := p.handleMessage(ctx, m.in, m.userID); err != nil {
-				slog.Warn("RTVI message failed", "type", m.in.Type, "err", err)
-			}
-		case <-ctx.Done():
+		m, ok := queue.Get(ctx, t)
+		if !ok {
 			return
+		}
+		if err := p.handleMessage(ctx, m.in, m.userID); err != nil {
+			slog.Warn("RTVI message failed", "type", m.in.Type, "err", err)
 		}
 	}
 }
@@ -134,6 +143,28 @@ func (p *Processor) messageLoop(ctx context.Context) {
 func (p *Processor) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if err := p.Base.ProcessFrame(ctx, f, dir); err != nil {
 		return err
+	}
+
+	switch f.(type) {
+	case *frames.StartFrame:
+		// Pushed before the message task starts, so every processor has the
+		// StartFrame before any frame a client message produces.
+		if err := p.PushFrame(ctx, f, dir); err != nil {
+			return err
+		}
+		p.start(ctx)
+		return nil
+	case *frames.CancelFrame:
+		p.cancelTasks(ctx)
+		return p.PushFrame(ctx, f, dir)
+	case *frames.EndFrame:
+		// Pushed before the message task is stopped, so what the task is in the
+		// middle of goes out ahead of nothing the EndFrame closes.
+		if err := p.PushFrame(ctx, f, dir); err != nil {
+			return err
+		}
+		p.cancelTasks(ctx)
+		return nil
 	}
 
 	// Client messages are consumed here, not forwarded downstream.
@@ -829,7 +860,7 @@ func metricsMessage(f *frames.MetricsFrame) Message {
 }
 
 // handleIncoming parses a message received from the client and hands it to the
-// goroutine that carries it out. Parsing is cheap and stays on the frame path;
+// message task, which carries it out. Parsing is cheap and stays on the frame path;
 // acting on the message does not, because it may have to wait for the pipeline
 // to settle.
 func (p *Processor) handleIncoming(ctx context.Context, f *frames.InputTransportMessageFrame) error {
@@ -848,15 +879,20 @@ func (p *Processor) handleIncoming(ctx context.Context, f *frames.InputTransport
 	}
 	// A transport that knows who sent the message, such as LiveKit, says so on
 	// the frame.
-	select {
-	case p.messages <- queuedMessage{in: in, userID: f.ParticipantID}:
-	case <-ctx.Done():
+	p.mu.Lock()
+	queue := p.messageQueue
+	p.mu.Unlock()
+	if queue == nil {
+		// Only a client message arriving before the StartFrame finds no queue,
+		// and nothing reaches ProcessFrame before that.
+		return nil
 	}
+	queue.Put(queuedMessage{in: in, userID: f.ParticipantID})
 	return nil
 }
 
 // handleMessage carries out one client message, sent by userID when the
-// transport knows. It runs on the message goroutine, never the frame path.
+// transport knows. It runs on the message task, never the frame path.
 func (p *Processor) handleMessage(ctx context.Context, in Incoming, userID string) error {
 	switch in.Type {
 	case TypeClientReady:
@@ -974,19 +1010,32 @@ func (p *Processor) handleAudioBuffer(
 }
 
 // SendServerMessage sends an unprompted message to the client, for a caller
-// holding the processor rather than pushing a ServerMessageFrame.
+// holding the processor rather than pushing a ServerMessageFrame. It may be
+// called from any goroutine.
 func (p *Processor) SendServerMessage(ctx context.Context, data any) error {
-	return p.send(ctx, ServerMessage(data))
+	return p.sendOnLoop(ctx, ServerMessage(data))
 }
 
-// SendServerResponse answers a client message.
+// SendServerResponse answers a client message. It may be called from any
+// goroutine.
 func (p *Processor) SendServerResponse(ctx context.Context, msg *ClientMessageFrame, data any) error {
-	return p.send(ctx, ServerResponse(msg.MsgID, msg.Type, data))
+	return p.sendOnLoop(ctx, ServerResponse(msg.MsgID, msg.Type, data))
 }
 
-// SendErrorResponse refuses a client message, giving reason.
+// SendErrorResponse refuses a client message, giving reason. It may be called
+// from any goroutine.
 func (p *Processor) SendErrorResponse(ctx context.Context, msg *ClientMessageFrame, reason string) error {
-	return p.send(ctx, ErrorResponse(msg.MsgID, reason))
+	return p.sendOnLoop(ctx, ErrorResponse(msg.MsgID, reason))
+}
+
+// sendOnLoop is send for a caller that may not be a task of the session: an
+// application answering from a handler or a goroutine of its own. The message
+// is pushed as one step of the session's loop, like a frame any of its
+// processors pushes.
+func (p *Processor) sendOnLoop(ctx context.Context, msg Message) error {
+	var err error
+	p.EventLoop().Run(func() { err = p.send(ctx, msg) })
+	return err
 }
 
 // handleClientReady completes the handshake.
@@ -1191,7 +1240,11 @@ func (p *Processor) interruptAndSettle(ctx context.Context) error {
 	if err := p.BroadcastInterruption(ctx); err != nil {
 		return err
 	}
-	if err := p.FlushPipeline(ctx); err != nil {
+	var err error
+	// The flush waits for the rest of the session to drain this processor's
+	// own frames among others, so the task lets go of the loop while it waits.
+	tasks.Await(func() { err = p.FlushPipeline(ctx) })
+	if err != nil {
 		slog.Warn("RTVI pipeline flush did not settle", "err", err)
 	}
 	return nil

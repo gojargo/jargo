@@ -804,10 +804,10 @@ func (o *Observer) holdUnlessSpeaking(seg segment) bool {
 }
 
 // Send hands an RTVI message to the client. It is safe to call from any
-// goroutine: the message is queued to the next processor like any other frame.
+// goroutine: the message is pushed to the next processor like any other frame,
+// as one step of the session's loop.
 func (p *Processor) Send(msg Message) {
-	ctx := p.sendContext()
-	_ = p.PushFrame(ctx, frames.NewOutputTransportMessageUrgentFrame(msg), processor.Downstream)
+	_ = p.sendOnLoop(p.sendContext(), msg)
 }
 
 // sendContext is the context an out-of-band send runs under.
