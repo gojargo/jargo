@@ -33,8 +33,7 @@ func measuredMeter(ttfb time.Duration) *ttfaMeter {
 
 func nearly(got, want, tol time.Duration) bool { return (got - want).Abs() <= tol }
 
-// Ported from upstream (TestTTFAMetrics). The leading silence spans two chunks,
-// and TTFA is TTFB plus all of it.
+// The leading silence spans two chunks, and TTFA is TTFB plus all of it.
 func TestTTFASpansMultipleChunks(t *testing.T) {
 	m := measuredMeter(200 * time.Millisecond)
 	if m.processTTFA(meterSilence(0.3), ttfaTestRate, 1) {
@@ -57,7 +56,7 @@ func TestTTFASpansMultipleChunks(t *testing.T) {
 	}
 }
 
-// Ported from upstream. Later audio of the same response does not report again.
+// Later audio of the same response does not report again.
 func TestTTFAReportedOncePerResponse(t *testing.T) {
 	m := measuredMeter(100 * time.Millisecond)
 	if !m.processTTFA(meterTone(0.2), ttfaTestRate, 1) {
@@ -68,7 +67,7 @@ func TestTTFAReportedOncePerResponse(t *testing.T) {
 	}
 }
 
-// Ported from upstream. With no TTFB measured the scan is never armed.
+// With no TTFB measured the scan is never armed.
 func TestNoTTFAWithoutTTFB(t *testing.T) {
 	m := &ttfaMeter{report: true}
 	if m.processTTFA(meterTone(0.2), ttfaTestRate, 1) {
@@ -76,7 +75,7 @@ func TestNoTTFAWithoutTTFB(t *testing.T) {
 	}
 }
 
-// Ported from upstream. A response that is all silence reports nothing.
+// A response that is all silence reports nothing.
 func TestAllSilenceResponseEmitsNoTTFA(t *testing.T) {
 	m := measuredMeter(100 * time.Millisecond)
 	if m.processTTFA(meterSilence(0.5), ttfaTestRate, 1) {
@@ -84,8 +83,8 @@ func TestAllSilenceResponseEmitsNoTTFA(t *testing.T) {
 	}
 }
 
-// Ported from upstream. Each response is measured afresh: its own TTFB rearms
-// the scan, with the buffer and the silence reset.
+// Each response is measured afresh: its own TTFB rearms the scan, with the
+// buffer and the silence reset.
 func TestTTFARearmedEachResponse(t *testing.T) {
 	first := measuredMeter(100 * time.Millisecond)
 	if !first.processTTFA(meterTone(0.2), ttfaTestRate, 1) {

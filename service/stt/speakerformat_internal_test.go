@@ -26,8 +26,7 @@ func (c *diarizingConnector) Connect(context.Context, int) (Stream, error) { ret
 
 func (c *diarizingConnector) Settings() any { return &c.store }
 
-// Ported from upstream (test_apply_speaker_format). The format is applied only
-// when both a format and a speaker are present.
+// The format is applied only when both a format and a speaker are present.
 func TestApplySpeakerFormat(t *testing.T) {
 	speakerA := &frames.TranscriptionSpeaker{Label: "A", Number: 2}
 	cases := []struct {
@@ -56,8 +55,7 @@ func TestApplySpeakerFormat(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_apply_speaker_format_without_the_setting). A
-// service whose settings have no speaker_format leaves the text unchanged.
+// A service whose settings have no speaker_format leaves the text unchanged.
 func TestApplySpeakerFormatWithoutTheSetting(t *testing.T) {
 	speakerA := &frames.TranscriptionSpeaker{Label: "A", Number: 2}
 	svc := NewStream("PlainSTT", &settingsConnector{}, 16000)
@@ -77,8 +75,7 @@ func (diarizingConnectorWithoutSettings) Connect(context.Context, int) (Stream, 
 	return nil, errNoSession
 }
 
-// Ported from upstream (test_speaker_runs_from_word_pairs). Speaker runs are
-// built from plain (text, speaker) pairs.
+// Speaker runs are built from plain (text, speaker) pairs.
 func TestSpeakerRunsFromWordPairs(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -102,8 +99,8 @@ func TestSpeakerRunsFromWordPairs(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_speaker_runs_locate_repeated_words_in_order). A
-// repeated word is matched after the previous one, not at its first occurrence.
+// A repeated word is matched after the previous one, not at its first
+// occurrence.
 func TestSpeakerRunsLocateRepeatedWordsInOrder(t *testing.T) {
 	got := SpeakerRuns("no, no, no.", []SpeakerWord{{"no", 0}, {"no", 1}, {"no", 0}})
 	want := []SpeakerRun{{0, "no,"}, {1, "no,"}, {0, "no."}}
@@ -112,8 +109,7 @@ func TestSpeakerRunsLocateRepeatedWordsInOrder(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_speaker_runs_keep_provider_label_type). String
-// labels pass through unchanged.
+// String labels pass through unchanged.
 func TestSpeakerRunsKeepProviderLabelType(t *testing.T) {
 	got := SpeakerRuns("Hi. Hello.", []SpeakerWord{{"Hi.", "A"}, {"Hello.", "B"}})
 	want := []SpeakerRun{{"A", "Hi."}, {"B", "Hello."}}
@@ -122,7 +118,6 @@ func TestSpeakerRunsKeepProviderLabelType(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_speaker_numbers_follow_order_of_first_appearance).
 // Labels are numbered in the order speakers first appear, whatever the provider
 // calls them, and both kinds of service number them the same way.
 func TestSpeakerNumbersFollowOrderOfFirstAppearance(t *testing.T) {
@@ -152,7 +147,7 @@ func TestSpeakerNumbersFollowOrderOfFirstAppearance(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_diarized_runs_give_each_run_its_speaker_and_format).
+// Diarized runs give each run its speaker and format.
 func TestDiarizedRunsGiveEachRunItsSpeakerAndFormat(t *testing.T) {
 	conn := &diarizingConnector{}
 	conn.store.SpeakerFormat = settings.Set("{speaker}: {text}")
@@ -168,7 +163,7 @@ func TestDiarizedRunsGiveEachRunItsSpeakerAndFormat(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_diarized_runs_fall_back_to_the_whole_transcript).
+// Diarized runs fall back to the whole transcript.
 func TestDiarizedRunsFallBackToTheWholeTranscript(t *testing.T) {
 	for name, words := range map[string][]SpeakerWord{
 		"no speaker information": nil,

@@ -140,10 +140,9 @@ func sameEvents(got, want []any) bool {
 	return slices.Equal(got, want)
 }
 
-// Ported from upstream (test_emit_reports_accumulated_audio_and_resets). Each
-// final transcript is a billing event: the audio since the last one is reported
-// ahead of it, so the span it closes carries it, and what was reported is not
-// reported again.
+// Each final transcript is a billing event: the audio since the last one is
+// reported ahead of it, so the span it closes carries it, and what was reported
+// is not reported again.
 func TestStreamServiceReportsUsageAheadOfEachFinalTranscript(t *testing.T) {
 	r := startUsageRun(t, true)
 	r.sendAudio(t, 1)
@@ -156,8 +155,7 @@ func TestStreamServiceReportsUsageAheadOfEachFinalTranscript(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_stop_flushes_trailing_audio_usage). The audio no
-// final transcript reported is reported when the pipeline stops.
+// The audio no final transcript reported is reported when the pipeline stops.
 func TestStreamServiceStopFlushesTrailingUsage(t *testing.T) {
 	r := startUsageRun(t, true)
 	r.sendAudio(t, 1)
@@ -168,9 +166,7 @@ func TestStreamServiceStopFlushesTrailingUsage(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_usage_metrics_disabled_by_default and
-// test_emit_gated_off_pushes_nothing_but_resets_pending). With usage metrics
-// off, nothing is reported.
+// With usage metrics off, nothing is reported.
 func TestStreamServiceUsageMetricsOffReportsNothing(t *testing.T) {
 	r := startUsageRun(t, false)
 	r.sendAudio(t, 1)
@@ -181,9 +177,8 @@ func TestStreamServiceUsageMetricsOffReportsNothing(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_traced_stt_accumulates_pending_usage_for_span). The
-// usage reported ahead of a final transcript lands on the transcription span
-// that transcript closes.
+// The usage reported ahead of a final transcript lands on the transcription
+// span that transcript closes.
 func TestStreamServiceSpanCarriesItsUsage(t *testing.T) {
 	rec := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))

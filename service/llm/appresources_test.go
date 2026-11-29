@@ -11,8 +11,7 @@ import (
 	"github.com/gojargo/jargo/service/llm"
 )
 
-// Ported from upstream (test_function_call_params_receives_app_resources). A
-// tool handler is given what the application shares across the session, the
+// A tool handler is given what the application shares across the session, the
 // same value the worker was configured with, and the worker itself.
 func TestFunctionCallParamsReceivesAppResources(t *testing.T) {
 	type resources struct{ db string }

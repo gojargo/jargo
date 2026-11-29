@@ -196,8 +196,7 @@ type SendRater interface {
 // leaves the shared classification to decide.
 //
 // The service holds it, since the service is the processor whose usability an
-// error decides. It mirrors the classification hook the original puts on the
-// service class for the same reason.
+// error decides.
 type ErrorClassifier interface {
 	ClassifyError(err error) errclass.Category
 }

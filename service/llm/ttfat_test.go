@@ -132,9 +132,8 @@ func ttfatsOf(t *testing.T, got []stamped) ([]frames.TTFATMetricsData, []time.Ti
 
 const streamGap = 200 * time.Millisecond
 
-// Ported from upstream (test_streamed_response_pushes_a_ttfat_frame). The
-// TTFAT goes out in a frame of its own when the answer token is produced, not
-// with the processing time at the end of the response.
+// The TTFAT goes out in a frame of its own when the answer token is produced,
+// not with the processing time at the end of the response.
 func TestTTFATIsPushedWhenTheAnswerTokenArrives(t *testing.T) {
 	got := runScripted(t, false, func(ctx context.Context, g *scriptGen, emit llm.Emit) error {
 		g.StartTTFBMetrics()
@@ -164,7 +163,7 @@ func TestTTFATIsPushedWhenTheAnswerTokenArrives(t *testing.T) {
 	}
 }
 
-// Ported from upstream. Later tokens of the same response do not report again.
+// Later tokens of the same response do not report again.
 func TestTTFATReportedOncePerResponse(t *testing.T) {
 	got := runScripted(t, false, func(ctx context.Context, g *scriptGen, emit llm.Emit) error {
 		g.StartTTFBMetrics()
@@ -179,8 +178,8 @@ func TestTTFATReportedOncePerResponse(t *testing.T) {
 	}
 }
 
-// Ported from upstream. Nothing arms TTFAT if the response produced no output
-// before its answer: no TTFB was measured.
+// Nothing arms TTFAT if the response produced no output before its answer: no
+// TTFB was measured.
 func TestNoTTFATWithoutTTFB(t *testing.T) {
 	got := runScripted(t, false, func(_ context.Context, g *scriptGen, emit llm.Emit) error {
 		g.StartTTFBMetrics()
@@ -191,8 +190,7 @@ func TestNoTTFATWithoutTTFB(t *testing.T) {
 	}
 }
 
-// Ported from upstream. An answer token arriving with the first output reports
-// no thinking time.
+// An answer token arriving with the first output reports no thinking time.
 func TestAnswerTokenWithFirstOutputReportsNoThinking(t *testing.T) {
 	got := runScripted(t, false, func(ctx context.Context, g *scriptGen, emit llm.Emit) error {
 		g.StartTTFBMetrics()
@@ -209,8 +207,8 @@ func TestAnswerTokenWithFirstOutputReportsNoThinking(t *testing.T) {
 	}
 }
 
-// Ported from upstream. A response cut off before its answer token reports
-// nothing, and the next is measured from its own request.
+// A response cut off before its answer token reports nothing, and the next is
+// measured from its own request.
 func TestInterruptedResponseDoesNotLeakTTFATIntoTheNext(t *testing.T) {
 	const gap = 150 * time.Millisecond
 	got := runScripted(t, false,
@@ -235,8 +233,8 @@ func TestInterruptedResponseDoesNotLeakTTFATIntoTheNext(t *testing.T) {
 	}
 }
 
-// Ported from upstream. Reporting only the initial TTFB, a later request
-// measures nothing, so it has no request start to measure TTFAT from either.
+// Reporting only the initial TTFB, a later request measures nothing, so it has
+// no request start to measure TTFAT from either.
 func TestInterruptedResponseDoesNotLeakTTFATWhenReportingOnlyInitialTTFB(t *testing.T) {
 	got := runScripted(t, true,
 		func(ctx context.Context, g *scriptGen, _ llm.Emit) error {
@@ -255,7 +253,6 @@ func TestInterruptedResponseDoesNotLeakTTFATWhenReportingOnlyInitialTTFB(t *test
 	}
 }
 
-// Ported from upstream (test_recorded_even_when_turn_completion_withholds_the_text).
 // The TTFAT is measured where the model produces the token, before the
 // extensions filter it: the turn-completion extension holds unmarked text back
 // until the response ends, and timing downstream of it would time the filter

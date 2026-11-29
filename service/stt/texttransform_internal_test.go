@@ -204,8 +204,8 @@ func TestATranscriptionGoingUpstreamIsNotTransformed(t *testing.T) {
 	}
 }
 
-// (Not a port of an upstream test: a Go transform can fail.) A transcript
-// whose transform failed is not pushed as heard.
+// A transform can fail. A transcript whose transform failed is not pushed as
+// heard.
 func TestATranscriptWhoseTransformFailedIsNotPushed(t *testing.T) {
 	t.Parallel()
 	s := newConfirmingService(t)

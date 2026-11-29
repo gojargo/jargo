@@ -539,8 +539,7 @@ func TestBuiltInToolsAreSentAloneWhenThereAreNoOthers(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_user_tool_keeps_a_colliding_cancel_tool_name). A
-// tool of the toolset named like a cancellable tool's cancel tool keeps the
+// A tool of the toolset named like a cancellable tool's cancel tool keeps the
 // name, whichever order the two are listed in, and the cancel tool is not
 // advertised: the cancel tools are settled once every advertised handler is in.
 func TestUserToolKeepsACollidingCancelToolName(t *testing.T) {

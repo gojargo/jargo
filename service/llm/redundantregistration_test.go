@@ -29,10 +29,9 @@ func lookupOrderTool() frames.Tool {
 	}
 }
 
-// Ported from upstream (test_explicit_registration_wins_and_warns and
-// test_warning_fires_once_across_repeated_syncs). A handler registered by hand
-// wins over the one its advertised tool carries, and the redundant registration
-// is warned about once, however often the tools are synced.
+// A handler registered by hand wins over the one its advertised tool carries,
+// and the redundant registration is warned about once, however often the tools
+// are synced.
 func TestExplicitRegistrationWinsAndWarnsOnce(t *testing.T) {
 	logs := captureWarningLog(t)
 	svc := llm.New("FakeLLM", &advertisingGen{})
@@ -48,9 +47,8 @@ func TestExplicitRegistrationWinsAndWarnsOnce(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_no_warning_for_advertise_only_schema). Registering
-// by hand the handler of a tool advertised without one is the ordinary pattern,
-// and is not warned about.
+// Registering by hand the handler of a tool advertised without one is the
+// ordinary pattern, and is not warned about.
 func TestNoWarningForAnAdvertiseOnlyTool(t *testing.T) {
 	logs := captureWarningLog(t)
 	svc := llm.New("FakeLLM", &advertisingGen{})

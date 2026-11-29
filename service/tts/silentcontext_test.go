@@ -5,8 +5,6 @@ package tts_test
 // without reporting an error. The Base reports every context that completes in
 // silence and, past a configurable limit, reports itself unable to do its job so
 // the pipeline worker and any switcher can act on it.
-//
-// Ported from upstream's tests for the same behavior.
 
 import (
 	"context"

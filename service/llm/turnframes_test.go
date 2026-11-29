@@ -10,7 +10,7 @@ import (
 )
 
 // A realtime service emitting no turn frames is reported once; one that emits
-// them is not reported. (Not a port of an upstream test.)
+// them is not reported.
 func TestARealtimeServiceWithoutTurnFramesIsReportedOnce(t *testing.T) {
 	var buf bytes.Buffer
 	prev := slog.Default()

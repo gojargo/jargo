@@ -19,8 +19,7 @@ func captureWarnings(t *testing.T) (*bytes.Buffer, func()) {
 }
 
 // The settings an update changed that will not take effect are reported once,
-// named in a stable order, and nothing is reported when there are none. (Not a
-// port of an upstream test.)
+// named in a stable order, and nothing is reported when there are none.
 func TestWarnUnhandledUpdatedSettings(t *testing.T) {
 	buf, restore := captureWarnings(t)
 	defer restore()

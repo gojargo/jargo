@@ -627,9 +627,8 @@ func runResponseEnds(t *testing.T, send []frames.Frame) []*frames.LLMFullRespons
 	return ends
 }
 
-// Ported from upstream's frame-ordering suite. With word timestamps, a response
-// with nothing to speak still reports its end: nothing downstream may be left
-// waiting for a response that already finished.
+// With word timestamps, a response with nothing to speak still reports its end:
+// nothing downstream may be left waiting for a response that already finished.
 func TestResponseEndOfAResponseWithoutTextIsPushed(t *testing.T) {
 	end := frames.NewLLMFullResponseEndFrame()
 	ends := runResponseEnds(t, []frames.Frame{frames.NewLLMFullResponseStartFrame(), end})
@@ -638,10 +637,10 @@ func TestResponseEndOfAResponseWithoutTextIsPushed(t *testing.T) {
 	}
 }
 
-// Ported from upstream's frame-ordering suite. A response that times no words
-// leaves its end unstamped, right behind its start, while a response that does
-// time words has its end stamped with the last of them. This response sends only
-// whitespace, which reaches no synthesis at all.
+// A response that times no words leaves its end unstamped, right behind its
+// start, while a response that does time words has its end stamped with the
+// last of them. This response sends only whitespace, which reaches no synthesis
+// at all.
 func TestResponseEndOfAResponseWithoutTimedWordsHasNoPTS(t *testing.T) {
 	first, second := frames.NewLLMFullResponseEndFrame(), frames.NewLLMFullResponseEndFrame()
 	ends := runResponseEnds(t, []frames.Frame{
@@ -663,11 +662,10 @@ func TestResponseEndOfAResponseWithoutTimedWordsHasNoPTS(t *testing.T) {
 	}
 }
 
-// Ported from upstream's frame-ordering suite. The frame closing the assistant
-// turn has to be timed past the last word of the utterance. Word frames carry
-// their moment and travel the transport's queue for timed frames; an untimed
-// frame takes the other queue and would overtake them, leaving the last words
-// out of the message it commits.
+// The frame closing the assistant turn has to be timed past the last word of
+// the utterance. Word frames carry their moment and travel the transport's
+// queue for timed frames; an untimed frame takes the other queue and would
+// overtake them, leaving the last words out of the message it commits.
 func TestPushAggregationTimedAfterTheLastWord(t *testing.T) {
 	var mu sync.Mutex
 	var wordPTS []int64
@@ -768,9 +766,8 @@ func TestPushAggregationUntimedWithoutWordTimestamps(t *testing.T) {
 	}
 }
 
-// Ported from upstream. The started frame is what tells the aggregator whether
-// this speech opens an assistant turn, so it has to carry the caller's answer
-// either way round.
+// The started frame is what tells the aggregator whether this speech opens an
+// assistant turn, so it has to carry the caller's answer either way round.
 func TestStartedFrameCarriesAppendToContext(t *testing.T) {
 	for _, appendToContext := range []bool{true, false} {
 		t.Run(map[bool]string{true: "recorded", false: "not recorded"}[appendToContext], func(t *testing.T) {
@@ -813,13 +810,12 @@ func TestStartedFrameCarriesAppendToContext(t *testing.T) {
 	}
 }
 
-// Ported from upstream's frame-ordering suite. A language written without
-// spaces between words, Chinese or Japanese, has its tokens reported as
-// continuous text, so each says it carries whatever spacing separates it from
-// the ones around it and a consumer joining them adds none of its own. Without
-// that the turn is assembled with a space between every token, which is how the
-// conversation ends up holding "こんにちは、私は... AIアシスタントです。" with
-// spaces that were never spoken.
+// A language written without spaces between words, Chinese or Japanese, has its
+// tokens reported as continuous text, so each says it carries whatever spacing
+// separates it from the ones around it and a consumer joining them adds none of
+// its own. Without that the turn is assembled with a space between every token,
+// which is how the conversation ends up holding
+// "こんにちは、私は... AIアシスタントです。" with spaces that were never spoken.
 func TestWordsCarryingTheirOwnSpacingAssembleWithNone(t *testing.T) {
 	var mu sync.Mutex
 	var parts []text.Part
@@ -905,10 +901,10 @@ func (s *spacingSynth) RunTTSTimed(
 	return nil
 }
 
-// Ported from upstream's frame-ordering suite. An utterance the service says
-// after a model response has ended has no response around it, so it closes the
-// assistant turn it opens itself, behind the response's own end. It holds for a
-// provider that times its words and for one that does not.
+// An utterance the service says after a model response has ended has no
+// response around it, so it closes the assistant turn it opens itself, behind
+// the response's own end. It holds for a provider that times its words and for
+// one that does not.
 func TestSpeakFrameAfterAResponseCommitsItsText(t *testing.T) {
 	t.Run("word timestamps", func(t *testing.T) {
 		testSpeakFrameAfterAResponse(t, &fakeTimedSynth{rate: 24000, words: []timedWord{

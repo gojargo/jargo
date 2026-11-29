@@ -985,9 +985,9 @@ func TestRealtimeTracingOptionAppliedTwiceTracesOnce(t *testing.T) {
 	}
 }
 
-// (Not a port of an upstream test.) A call's arguments and result are recorded
-// as JSON: no arguments are an empty object, a structured result stays as it
-// is, and any other result is a JSON string.
+// A call's arguments and result are recorded as JSON: no arguments are an empty
+// object, a structured result stays as it is, and any other result is a JSON
+// string.
 func TestRealtimeToolAttributeRendering(t *testing.T) {
 	if got := toolArgumentsAttr(nil); got != "{}" {
 		t.Errorf("no arguments = %q, want an empty object", got)

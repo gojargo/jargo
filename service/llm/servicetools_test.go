@@ -181,9 +181,8 @@ func TestStartWithoutServiceToolsRegistersNothing(t *testing.T) {
 
 // Syncing settles the system instruction from what it registered: a toolset
 // bringing an asynchronous tool brings the guidance on asynchronous results
-// with it, and withdrawing it takes the guidance away. (Not a port of an
-// upstream test: it covers the instruction being recomposed at the end of every
-// sync, as upstream does.)
+// with it, and withdrawing it takes the guidance away. The instruction is
+// recomposed at the end of every sync.
 func TestSyncComposesTheAsyncToolGuidance(t *testing.T) {
 	keep := false
 	tool := sampleTool("slow_lookup", sampleHandler)

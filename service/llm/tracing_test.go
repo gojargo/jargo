@@ -133,9 +133,8 @@ func llmSpanAttrs(t *testing.T, convo *frames.LLMContext) map[string]string {
 	return nil
 }
 
-// test_falls_back_to_context_system_message: with no instruction of the
-// service's own and no system field, a system message at the head of the
-// conversation's messages is what the span names.
+// With no instruction of the service's own and no system field, a system
+// message at the head of the conversation's messages is what the span names.
 func TestTraceFallsBackToContextSystemMessage(t *testing.T) {
 	convo := frames.NewLLMContext("")
 	convo.SetMessages([]frames.Message{

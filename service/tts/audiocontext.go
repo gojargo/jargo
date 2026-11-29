@@ -601,10 +601,7 @@ func (b *Base) HasActiveAudioContext() bool {
 // otherwise the oldest open context still taking audio stands in for it, which
 // is where playback is headed. Without that, audio arriving before playback
 // had caught up would be labeled with a context already ended, or with none
-// once a fixed utterance had put the turn's context back, and be dropped. The
-// rule is jargo's own: with a single event loop, playback always catches up
-// before a reply can be read, and the playing context or else the turn's is
-// enough.
+// once a fixed utterance had put the turn's context back, and be dropped.
 func (b *Base) ActiveAudioContextID() string {
 	b.audioCtxMu.Lock()
 	playing, turn := b.playingContext, b.turnContext

@@ -1,9 +1,8 @@
 package tts
 
-// Ported from upstream's TTS frame-ordering suite: speech marked uninterruptible
-// is synthesized and played through an interruption, while the interruptible
-// speech around it is dropped, and every frame it produces is marked
-// uninterruptible so the transport keeps it too.
+// Speech marked uninterruptible is synthesized and played through an
+// interruption, while the interruptible speech around it is dropped, and every
+// frame it produces is marked uninterruptible so the transport keeps it too.
 
 import (
 	"context"

@@ -14,8 +14,6 @@ import (
 
 // A continuously generating service reports its time to first byte when the
 // first output arrives, once, and its processing time when the response ends.
-// (Not a port of an upstream test: upstream's processor metrics do this for
-// every service.)
 func TestContinuousServicesReportTheirTiming(t *testing.T) {
 	svc := llm.New("ContinuousLLM", &fakeGen{}, llm.WithContinuousGeneration())
 	var mu sync.Mutex

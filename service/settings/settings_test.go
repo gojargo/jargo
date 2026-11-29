@@ -249,8 +249,7 @@ func TestApplyTakesASharedDeltaIntoAProvidersType(t *testing.T) {
 }
 
 // TestApplyMergesADeltaOfAnotherTypeByName checks a delta of a type the store
-// neither is nor embeds merges as pipecat merges one: the fields both have, by
-// name, and nothing else.
+// neither is nor embeds merges the fields both have, by name, and nothing else.
 func TestApplyMergesADeltaOfAnotherTypeByName(t *testing.T) {
 	t.Parallel()
 

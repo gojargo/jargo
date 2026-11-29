@@ -505,10 +505,10 @@ func Apply(store, delta any) (Changed, error) {
 //
 // It is the merge every settings type gets, and the one an [Updater] builds on.
 //
-// The delta need not be of the store's type. As in pipecat, each of the
-// store's fields is read from the delta by name, so a delta of the shared
-// [LLM] type, which the flows manager sends a node's persona as, reaches a
-// service whose settings embed [LLM] and add their own. A field the store does
+// The delta need not be of the store's type. Each of the store's fields is
+// read from the delta by name, so a delta of the shared [LLM] type, which the
+// flows manager sends a node's persona as, reaches a service whose settings
+// embed [LLM] and add their own. A field the store does
 // not have is ignored. A field the store has under another type is converted
 // as [Opt.SetAny] converts a value, and refused with [ErrType] when that would
 // lose something, before anything is applied.

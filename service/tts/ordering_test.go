@@ -1,10 +1,9 @@
 package tts_test
 
-// Ported from upstream's TTS frame-ordering suite. Each unit spoken has to reach
-// the pipeline as one intact, ordered run: the aggregated text describing it,
-// the start of its audio, its audio, and the end of it, with nothing from the
-// next unit interleaved. A frame sent behind a unit has to land behind all of
-// it.
+// Each unit spoken has to reach the pipeline as one intact, ordered run: the
+// aggregated text describing it, the start of its audio, its audio, and the end
+// of it, with nothing from the next unit interleaved. A frame sent behind a
+// unit has to land behind all of it.
 //
 // It is checked for both shapes a provider can take, because they populate the
 // audio context by different routes: one answers inline, the other delivers on

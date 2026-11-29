@@ -1,10 +1,10 @@
 package tts_test
 
-// Ported from upstream's TTS frame-ordering suite: text streamed token by token
-// is regrouped into sentences by the sequencer, which only promotes a sentence
-// once a following token confirms its boundary. The end of a response and a
-// TTSSpeakFrame have no following token, so the sentence they leave pending has
-// to be promoted explicitly or its words never reach the conversation.
+// Text streamed token by token is regrouped into sentences by the sequencer,
+// which only promotes a sentence once a following token confirms its boundary.
+// The end of a response and a TTSSpeakFrame have no following token, so the
+// sentence they leave pending has to be promoted explicitly or its words never
+// reach the conversation.
 
 import (
 	"context"
