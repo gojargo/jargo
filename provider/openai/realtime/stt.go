@@ -149,9 +149,18 @@ func (c STTConfig) serverVAD() bool {
 	return c.TurnDetection != nil && !c.TurnDetection.Disabled
 }
 
+// sttConnector opens the transcription sessions. Everything a session waits on
+// is its wsutil connection (dialing it, writing to it, reading from it and
+// closing it), whose every wait lets go of the session's loop, and a session
+// keeps no state another task touches. So it runs on the loop (see AwaitsIO).
 type sttConnector struct {
 	cfg STTConfig
 }
+
+// AwaitsIO reports that everything the sessions wait on is their wsutil
+// connection, whose waits let go of the session's loop, so the service calls
+// them on the loop (see stt.IOAwaiter).
+func (c *sttConnector) AwaitsIO() bool { return true }
 
 // Metadata recommends the external turn strategies when the server-side VAD
 // drives the turns: the server detects the speech boundaries and the service
