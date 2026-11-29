@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+
+	"github.com/gojargo/jargo/tasks"
 )
 
 // The original Nova Sonic model does not start speaking on a text prompt: it
@@ -143,14 +145,8 @@ func (s *LLMService) sendAssistantResponseTrigger(ctx context.Context) {
 	}
 }
 
-// sleep waits d, reporting false when ctx ends first.
+// sleep waits d, letting the other tasks of the session run, and reports false
+// when ctx ends first.
 func sleep(ctx context.Context, d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return true
-	case <-ctx.Done():
-		return false
-	}
+	return tasks.Sleep(ctx, d) == nil
 }

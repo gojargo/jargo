@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/llm/adapter"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/google/uuid"
 )
 
@@ -104,9 +105,28 @@ type LLMService struct {
 	audioInputStarted              bool
 	pendingSpeculativeText         string
 
-	// background tracks the session work run off the frame path: a handover, a
-	// reset after an error, closing a session handed over.
+	// background tracks the tasks run off the frame path: a handover, a reset
+	// after an error, closing a session handed over.
 	background sync.WaitGroup
+}
+
+// runInBackground runs fn as a task of the session, tracked so cleanup waits
+// for it. It lives as long as the session, not as long as the frame or event
+// that started it.
+func (s *LLMService) runInBackground(ctx context.Context, name string, fn func(ctx context.Context)) {
+	s.background.Add(1)
+	s.CreateTask(context.WithoutCancel(ctx), name, func(ctx context.Context) {
+		defer s.background.Done()
+		fn(ctx)
+	})
+}
+
+// startReceiving starts the task that reads one session's events, which closes
+// done when it ends.
+func (s *LLMService) startReceiving(ctx context.Context, stream sessionStream, done chan struct{}) {
+	s.CreateTask(context.WithoutCancel(ctx), "receive", func(ctx context.Context) {
+		s.receive(ctx, stream, done)
+	})
 }
 
 // New builds a Nova Sonic service.
@@ -136,7 +156,10 @@ func New(cfg Config) *LLMService {
 		params = *cfg.SessionContinuation
 	}
 	s.sc = newSessionContinuation(params, s)
-	s.sc.handoff = func() { s.background.Go(func() { s.runHandoff(context.Background()) }) }
+	s.sc.handoff = func() { s.runInBackground(context.Background(), "sc_handoff", s.runHandoff) }
+	s.sc.createTask = func(name string, fn func(ctx context.Context)) *tasks.Task {
+		return s.CreateTask(context.Background(), name, fn)
+	}
 	// A model service, so it keeps the tool registry and the machinery that runs
 	// what the model calls. It generates continuously rather than being run by a
 	// conversation arriving, which is what the option says.
@@ -190,7 +213,7 @@ func (s *LLMService) Setup(ctx context.Context, setup processor.Setup) error {
 func (s *LLMService) Cleanup(ctx context.Context) error {
 	err := s.Base.Cleanup(ctx)
 	s.teardown(ctx)
-	s.background.Wait()
+	tasks.Await(s.background.Wait)
 	return err
 }
 
@@ -333,7 +356,7 @@ func (s *LLMService) finishConnectingIfContextAvailable(ctx context.Context) {
 	connected := s.connectedTime
 	triggering := s.triggeringAssistantResponse
 	s.mu.Unlock()
-	go s.receive(context.WithoutCancel(ctx), stream, done)
+	s.startReceiving(ctx, stream, done)
 	slog.InfoContext(ctx, "finished connecting", "service", s.Name())
 
 	s.sc.setConnected(connected)
@@ -368,15 +391,19 @@ func (s *LLMService) disconnect(ctx context.Context) {
 	s.convo = nil
 	s.stream = nil
 	s.mu.Unlock()
-	if stream != nil {
-		_ = stream.Close()
-	}
-	if done != nil {
-		select {
-		case <-done:
-		case <-time.After(receiveWaitTimeout):
+	// Closing the stream and waiting for its receive task let the other tasks
+	// of the session run, that one among them.
+	tasks.Await(func() {
+		if stream != nil {
+			_ = stream.Close()
 		}
-	}
+		if done != nil {
+			select {
+			case <-done:
+			case <-time.After(receiveWaitTimeout):
+			}
+		}
+	})
 
 	s.mu.Lock()
 	s.receiveDone = nil
@@ -775,14 +802,14 @@ func (s *LLMService) runHandoff(ctx context.Context) {
 		s.audioInputStarted = true
 		s.receiveDone = done
 		s.mu.Unlock()
-		go s.receive(context.WithoutCancel(ctx), ns.stream, done)
+		s.startReceiving(ctx, ns.stream, done)
 	})
 	if !ok {
 		return
 	}
 	s.sc.setConnected(connected)
 	slog.InfoContext(ctx, "session continuation: swap complete, closing the old session in the background")
-	s.background.Go(func() {
+	s.runInBackground(ctx, "close_old_session", func(ctx context.Context) {
 		s.sc.closeOldSession(ctx, oldStream, oldDone, oldPrompt, oldContent)
 	})
 }
@@ -811,8 +838,8 @@ func (s *LLMService) receive(ctx context.Context, stream sessionStream, done cha
 	}
 	s.PushError(ctx, fmt.Sprintf("Error processing responses: %v", err), err, false)
 	if wants {
-		// Off this loop: the reset disconnects, which waits for this loop.
-		s.background.Go(func() { s.ResetConversation(ctx) })
+		// Off this task: the reset disconnects, which waits for this task.
+		s.runInBackground(ctx, "reset_conversation", s.ResetConversation)
 	}
 }
 
@@ -826,7 +853,12 @@ func (s *LLMService) receiveEvents(ctx context.Context, stream sessionStream) er
 		if stream == nil || disconnecting {
 			return nil
 		}
-		data, err := stream.Recv()
+		var (
+			data []byte
+			err  error
+		)
+		// The read lets the other tasks of the session run.
+		tasks.Await(func() { data, err = stream.Recv() })
 		if err != nil {
 			return err
 		}
@@ -872,7 +904,7 @@ func (s *LLMService) handleEvent(ctx context.Context, ev map[string]json.RawMess
 		return s.handleContentEnd(ctx, ev["contentEnd"])
 	case ev["completionEnd"] != nil:
 		if s.sc.onCompletionEnd() {
-			s.background.Go(func() { s.runHandoff(ctx) })
+			s.runInBackground(ctx, "sc_handoff", s.runHandoff)
 		}
 		return nil
 	case ev["usageEvent"] != nil:
@@ -922,7 +954,7 @@ func (s *LLMService) handleContentStart(ctx context.Context, raw json.RawMessage
 		s.sc.onAssistantAudioStarted(ctx)
 	case start.Role == string(roleUser):
 		if s.sc.onUserContentStarted() {
-			s.background.Go(func() { s.runHandoff(ctx) })
+			s.runInBackground(ctx, "sc_handoff", s.runHandoff)
 		}
 	}
 	return nil
@@ -1069,7 +1101,7 @@ func (s *LLMService) handleAssistantTextEnd(ctx context.Context, content *curren
 			s.reportLLMText(ctx, content.text)
 		}
 		if content.textStage == stageFinal && s.sc.onContentEndAssistantFinalText(content.text) {
-			s.background.Go(func() { s.runHandoff(ctx) })
+			s.runInBackground(ctx, "sc_handoff", s.runHandoff)
 		}
 		return
 	}
@@ -1086,7 +1118,7 @@ func (s *LLMService) handleAssistantTextEnd(ctx context.Context, content *curren
 		s.reportAssistantResponseEnded(ctx)
 	}
 	if s.sc.onContentEndTextInterrupted() {
-		s.background.Go(func() { s.runHandoff(ctx) })
+		s.runInBackground(ctx, "sc_handoff", s.runHandoff)
 	}
 }
 

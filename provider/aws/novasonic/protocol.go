@@ -14,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/google/uuid"
 )
 
@@ -158,7 +159,9 @@ func sendEvent(ctx context.Context, stream sessionStream, ev map[string]any) err
 	if err != nil {
 		return err
 	}
-	return stream.Send(ctx, data)
+	// The send lets the other tasks of the session run.
+	tasks.Await(func() { err = stream.Send(ctx, data) })
+	return err
 }
 
 // sessionStartEvent opens a session with the inference settings, and the
@@ -325,12 +328,22 @@ func (s *LLMService) sendAudio(ctx context.Context, audio []byte, prompt, conten
 
 // openStream opens a session on client.
 func (s *LLMService) openStream(ctx context.Context, client sessionClient) (sessionStream, error) {
-	return client.OpenStream(ctx, s.model())
+	var (
+		stream sessionStream
+		err    error
+	)
+	tasks.Await(func() { stream, err = client.OpenStream(ctx, s.model()) })
+	return stream, err
 }
 
 // createClient builds a client to open sessions with.
 func (s *LLMService) createClient(ctx context.Context) (sessionClient, error) {
-	return s.newClient(ctx, s.cfg)
+	var (
+		client sessionClient
+		err    error
+	)
+	tasks.Await(func() { client, err = s.newClient(ctx, s.cfg) })
+	return client, err
 }
 
 // audioConfig is the audio the sessions take in and send back.

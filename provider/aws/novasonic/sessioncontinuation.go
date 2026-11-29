@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/gojargo/jargo/tasks"
 	"github.com/google/uuid"
 )
 
@@ -117,6 +118,9 @@ type sessionContinuation struct {
 	nextSessionCreatedAt time.Time
 	monitorCancel        context.CancelFunc
 	monitorDone          chan struct{}
+	// createTask starts the monitor as a task of the session the service runs
+	// in. A nil one starts it as a plain goroutine.
+	createTask           func(name string, fn func(ctx context.Context)) *tasks.Task
 	connectedTime        time.Time
 	wantsConnection      bool
 	speculativeTextCount int
@@ -191,13 +195,18 @@ func (c *sessionContinuation) startMonitor() {
 	if !c.params.Enabled || c.monitorCancel != nil {
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	c.monitorCancel, c.monitorDone = cancel, done
-	go func() {
+	create := c.createTask
+	if create == nil {
+		create = func(_ string, fn func(ctx context.Context)) *tasks.Task {
+			return (*tasks.Manager)(nil).CreateTask(context.Background(), "", fn)
+		}
+	}
+	task := create("session_monitor", func(ctx context.Context) {
 		defer close(done)
 		c.monitorLoop(ctx)
-	}()
+	})
+	c.monitorCancel, c.monitorDone = task.Cancel, done
 }
 
 // stopMonitor stops watching the session's age.
@@ -210,10 +219,12 @@ func (c *sessionContinuation) stopMonitor() {
 		return
 	}
 	cancel()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-	}
+	tasks.Await(func() {
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+		}
+	})
 }
 
 // onAudioInput buffers a chunk of the user's audio during the handover, keeping
@@ -476,27 +487,31 @@ func (c *sessionContinuation) closeOldSession(ctx context.Context, stream sessio
 		_ = sendEvent(ctx, stream, promptEnd(prompt))
 		_ = sendEvent(ctx, stream, sessionEnd())
 	}
-	if stream != nil {
-		closed := make(chan struct{})
-		go func() {
-			_ = stream.CloseInput()
-			close(closed)
-		}()
-		select {
-		case <-closed:
-		case <-time.After(oldSessionInputCloseTimeout):
+	// Closing the old stream and waiting for its receive task let the other
+	// tasks of the session run, that one among them.
+	tasks.Await(func() {
+		if stream != nil {
+			closed := make(chan struct{})
+			go func() {
+				_ = stream.CloseInput()
+				close(closed)
+			}()
+			select {
+			case <-closed:
+			case <-time.After(oldSessionInputCloseTimeout):
+			}
 		}
-	}
-	if receiveDone != nil {
-		select {
-		case <-receiveDone:
-		case <-time.After(oldSessionReceiveTimeout):
+		if receiveDone != nil {
+			select {
+			case <-receiveDone:
+			case <-time.After(oldSessionReceiveTimeout):
+			}
 		}
-	}
-	// The stream is released once its receive loop is done with it.
-	if stream != nil {
-		_ = stream.Close()
-	}
+		// The stream is released once its receive task is done with it.
+		if stream != nil {
+			_ = stream.Close()
+		}
+	})
 	slog.DebugContext(ctx, "session continuation: old session closed")
 }
 
@@ -518,13 +533,9 @@ func (c *sessionContinuation) cleanupNextSession() {
 // waiting for the assistant to speak, hands over anyway when it does not within
 // the timeout, and replaces a prepared session left unused too long.
 func (c *sessionContinuation) monitorLoop(ctx context.Context) {
-	ticker := time.NewTicker(c.tick)
-	defer ticker.Stop()
 	for {
-		select {
-		case <-ctx.Done():
+		if tasks.Sleep(ctx, c.tick) != nil {
 			return
-		case <-ticker.C:
 		}
 		c.mu.Lock()
 		wants := c.wantsConnection
