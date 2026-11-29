@@ -880,3 +880,266 @@ func TestABareStopStrategyBesideABuiltInKeepsTheTurnFrame(t *testing.T) {
 		t.Errorf("turn params = %+v, want the user speaking frames on", p)
 	}
 }
+
+// A decision on the inference that lands while the user speaks is stale, so it
+// does not end the turn. Once they stop, a fresh one does.
+func TestADecisionOnTheInferenceWhileTheUserSpeaksDoesNotEndTheTurn(t *testing.T) {
+	captureWarnings(t)
+	completion := newWaitingStop()
+	h := newHarness(t, turns.UserTurnStrategies{
+		Start: []turns.StartStrategy{turns.NewVADStart()},
+		Stop:  []turns.StopStrategy{completion},
+	}, turns.UserTurnStrategiesParams{}, shortStopTimeout)
+
+	h.send(vadStarted())
+	h.do(completion.decide)
+	if len(h.stops) != 0 {
+		t.Fatal("a decision made while the user spoke ended the turn")
+	}
+
+	h.send(vadStopped())
+	h.do(completion.decide)
+	if len(h.stops) != 1 {
+		t.Fatalf("stops = %d once the user stopped, want 1", len(h.stops))
+	}
+}
+
+// With only a stop strategy given, the default start strategies open the turn,
+// and the speech timeout ends it.
+func TestTheDefaultStartStrategiesOpenTheTurn(t *testing.T) {
+	h := newHarness(t, turns.UserTurnStrategies{
+		Stop: []turns.StopStrategy{turns.NewSpeechTimeoutStop(turns.SpeechTimeoutConfig{
+			UserSpeechTimeout: speechTimeout,
+		})},
+	}, turns.UserTurnStrategiesParams{}, 0)
+
+	h.send(vadStarted())
+	h.read(func() {
+		if len(h.starts) != 1 || len(h.stops) != 0 {
+			t.Fatalf("after speech started: starts = %d, stops = %d, want 1 and 0", len(h.starts), len(h.stops))
+		}
+	})
+	h.send(transcription("Hello!"))
+	h.read(func() {
+		if len(h.starts) != 1 || len(h.stops) != 0 {
+			t.Fatalf("after the transcription: starts = %d, stops = %d, want 1 and 0", len(h.starts), len(h.stops))
+		}
+	})
+
+	h.send(vadStopped())
+	time.Sleep(speechTimeout + 100*time.Millisecond)
+	h.read(func() {
+		if len(h.starts) != 1 || len(h.stops) != 1 {
+			t.Fatalf("after the speech timeout: starts = %d, stops = %d, want 1 and 1", len(h.starts), len(h.stops))
+		}
+	})
+}
+
+// Applying the same strategies again does not make them report twice.
+func TestReapplyingTheSameStrategiesReportsEachDecisionOnce(t *testing.T) {
+	start, stop := newDecidingStart(), newDecidingStop()
+	strategies := turns.UserTurnStrategies{
+		Start: []turns.StartStrategy{start},
+		Stop:  []turns.StopStrategy{stop},
+	}
+	h := newHarness(t, strategies, turns.UserTurnStrategiesParams{}, 0)
+
+	for range 3 {
+		if err := h.c.UpdateStrategies(strategies); err != nil {
+			t.Fatalf("UpdateStrategies: %v", err)
+		}
+	}
+
+	h.do(start.decide)
+	h.do(stop.decide)
+	if len(h.starts) != 1 || len(h.stops) != 1 {
+		t.Fatalf("starts = %d, stops = %d, want one of each", len(h.starts), len(h.stops))
+	}
+}
+
+// A start strategy that wants a few words while the bot speaks is ready for the
+// next turn once the stop timeout has ended the one before.
+func TestAMinWordsStartIsReadyForTheNextTurn(t *testing.T) {
+	h := newHarness(t, turns.UserTurnStrategies{
+		Start: []turns.StartStrategy{turns.NewMinWordsStart(turns.MinWordsStartConfig{MinWords: 3})},
+		Stop: []turns.StopStrategy{turns.NewSpeechTimeoutStop(turns.SpeechTimeoutConfig{
+			UserSpeechTimeout: speechTimeout,
+		})},
+	}, turns.UserTurnStrategiesParams{}, shortStopTimeout)
+	starts := func() (n int) {
+		h.read(func() { n = len(h.starts) })
+		return n
+	}
+
+	h.send(frames.NewBotStartedSpeakingFrame(), frames.NewTranscriptionFrame("One", "cat", ""))
+	if n := starts(); n != 0 {
+		t.Fatalf("starts = %d after one word, want 0", n)
+	}
+	h.send(frames.NewTranscriptionFrame("One two three!", "cat", ""))
+	if n := starts(); n != 1 {
+		t.Fatalf("starts = %d after three words, want 1", n)
+	}
+
+	// The stop timeout ends the turn, so the next one can start.
+	time.Sleep(shortStopTimeout + 100*time.Millisecond)
+
+	h.send(frames.NewBotStartedSpeakingFrame(), frames.NewTranscriptionFrame("Hi!", "cat", ""))
+	if n := starts(); n != 1 {
+		t.Fatalf("starts = %d after one word, want 1", n)
+	}
+	h.send(frames.NewTranscriptionFrame("How are you?", "cat", ""))
+	if n := starts(); n != 2 {
+		t.Fatalf("starts = %d after three words, want 2", n)
+	}
+}
+
+// A proposal leaves the decision to the strategy, which emits the turn frames.
+func TestProposalsDriveTheTurnAndEmit(t *testing.T) {
+	h := newHarness(t, turns.ExternalStrategies(turns.ExternalStrategiesConfig{}),
+		turns.UserTurnStrategiesParams{}, shortStopTimeout)
+
+	h.send(frames.NewProposedUserStartedSpeakingFrame())
+	if len(h.starts) != 1 {
+		t.Fatalf("starts = %d, want 1", len(h.starts))
+	}
+	if p := h.starts[0].params; !p.EnableUserSpeakingFrames || !p.EnableInterruptions {
+		t.Fatalf("start params = %+v, want both on", p)
+	}
+
+	h.send(transcription("Hello!"), frames.NewProposedUserStoppedSpeakingFrame())
+	if len(h.stops) != 1 {
+		t.Fatalf("stops = %d, want 1", len(h.stops))
+	}
+	if p := h.stops[0].params; !p.EnableUserSpeakingFrames {
+		t.Fatalf("stop params = %+v, want the user speaking frames on", p)
+	}
+}
+
+// The emitter already announced the turn, so the strategy emits nothing.
+func TestTurnFramesDriveTheTurnButEmitNothing(t *testing.T) {
+	h := newHarness(t, turns.ExternalStrategies(turns.ExternalStrategiesConfig{}),
+		turns.UserTurnStrategiesParams{}, shortStopTimeout)
+
+	h.send(frames.NewUserStartedSpeakingFrame())
+	if len(h.starts) != 1 {
+		t.Fatalf("starts = %d, want 1", len(h.starts))
+	}
+	if p := h.starts[0].params; p.EnableUserSpeakingFrames || p.EnableInterruptions {
+		t.Fatalf("start params = %+v, want both off", p)
+	}
+
+	h.send(transcription("Hello!"), frames.NewUserStoppedSpeakingFrame())
+	if len(h.stops) != 1 {
+		t.Fatalf("stops = %d, want 1", len(h.stops))
+	}
+	if p := h.stops[0].params; p.EnableUserSpeakingFrames {
+		t.Fatalf("stop params = %+v, want the user speaking frames off", p)
+	}
+}
+
+// The controller follows the speech from the proposals too, so a verdict that
+// lands mid-speech does not end the turn.
+func TestAVerdictWhileAProposalSaysTheUserSpeaksDoesNotEndTheTurn(t *testing.T) {
+	h := newHarness(t, turns.ExternalStrategies(turns.ExternalStrategiesConfig{}),
+		turns.UserTurnStrategiesParams{}, shortStopTimeout)
+
+	h.send(frames.NewProposedUserStartedSpeakingFrame(), frames.NewUserTurnInferenceCompletedFrame())
+
+	if len(h.stops) != 0 {
+		t.Fatal("the turn ended while the user was speaking")
+	}
+}
+
+// A controller whose strategies cannot resolve a proposal says so.
+func TestOnlyResolvingStrategiesResolveProposals(t *testing.T) {
+	external := turns.NewUserTurnController(turns.ExternalStrategies(turns.ExternalStrategiesConfig{}), 0)
+	if !external.ResolvesProposedTurnStartFrames() || !external.ResolvesProposedTurnStopFrames() {
+		t.Fatal("the external strategies do not resolve proposals")
+	}
+
+	local := turns.NewUserTurnController(turns.UserTurnStrategies{
+		Start: []turns.StartStrategy{turns.NewVADStart()},
+		Stop: []turns.StopStrategy{turns.NewSpeechTimeoutStop(turns.SpeechTimeoutConfig{
+			UserSpeechTimeout: speechTimeout,
+		})},
+	}, 0)
+	if local.ResolvesProposedTurnStartFrames() || local.ResolvesProposedTurnStopFrames() {
+		t.Fatal("the VAD and speech timeout strategies resolve proposals")
+	}
+}
+
+// Resolving turn starts says nothing about turn stops, and the other way round.
+func TestEachSideReportsItsOwnProposalResolution(t *testing.T) {
+	c := turns.NewUserTurnController(turns.UserTurnStrategies{
+		Start: []turns.StartStrategy{turns.NewExternalStart(turns.ExternalStartConfig{})},
+		Stop: []turns.StopStrategy{turns.NewSpeechTimeoutStop(turns.SpeechTimeoutConfig{
+			UserSpeechTimeout: speechTimeout,
+		})},
+	}, 0)
+	if !c.ResolvesProposedTurnStartFrames() {
+		t.Error("the external start strategy does not resolve proposals")
+	}
+	if c.ResolvesProposedTurnStopFrames() {
+		t.Error("the speech timeout strategy resolves proposals")
+	}
+}
+
+// resolvingStart is a start strategy that says it resolves proposals.
+type resolvingStart struct{ turns.StartStrategyBase }
+
+func (s *resolvingStart) Process(frames.Frame) turns.ProcessFrameResult { return turns.Continue }
+func (s *resolvingStart) ResolvesProposedTurnStartFrames() bool         { return true }
+
+// resolvingStop is a stop strategy that says it resolves proposals.
+type resolvingStop struct{ turns.StopStrategyBase }
+
+func (s *resolvingStop) Process(frames.Frame) turns.ProcessFrameResult { return turns.Continue }
+func (s *resolvingStop) ResolvesProposedTurnStopFrames() bool          { return true }
+
+// Resolution follows what a strategy says, not what type it is.
+func TestCustomStrategiesCanResolveProposals(t *testing.T) {
+	c := turns.NewUserTurnController(turns.UserTurnStrategies{
+		Start: []turns.StartStrategy{&resolvingStart{}},
+		Stop:  []turns.StopStrategy{&resolvingStop{}},
+	}, 0)
+	if !c.ResolvesProposedTurnStartFrames() || !c.ResolvesProposedTurnStopFrames() {
+		t.Fatal("the controller does not resolve what its strategies say they resolve")
+	}
+}
+
+// A transcription that arrives late, between two turns, does not end the next
+// turn before its own transcription is in.
+func TestALateTranscriptionBetweenTurnsDoesNotEndTheNextOneEarly(t *testing.T) {
+	h := newHarness(t, turns.UserTurnStrategies{
+		Start: []turns.StartStrategy{turns.NewVADStart()},
+		Stop: []turns.StopStrategy{turns.NewSpeechTimeoutStop(turns.SpeechTimeoutConfig{
+			UserSpeechTimeout: speechTimeout,
+		})},
+	}, turns.UserTurnStrategiesParams{}, 2*speechTimeout)
+	counts := func() (starts, stops int) {
+		h.read(func() { starts, stops = len(h.starts), len(h.stops) })
+		return starts, stops
+	}
+
+	h.send(vadStarted(), transcription("Hello!"), vadStopped())
+	time.Sleep(speechTimeout + 100*time.Millisecond)
+	if starts, stops := counts(); starts != 1 || stops != 1 {
+		t.Fatalf("first turn: starts = %d, stops = %d, want 1 and 1", starts, stops)
+	}
+
+	// The late transcription lands between the turns.
+	h.send(transcription("Hello!"))
+
+	h.send(vadStarted())
+	if starts, stops := counts(); starts != 2 || stops != 1 {
+		t.Fatalf("second turn opened: starts = %d, stops = %d, want 2 and 1", starts, stops)
+	}
+	h.send(transcription("How are you?"), vadStopped())
+	if _, stops := counts(); stops != 1 {
+		t.Fatal("the second turn ended before its speech timeout")
+	}
+	time.Sleep(speechTimeout + 100*time.Millisecond)
+	if _, stops := counts(); stops != 2 {
+		t.Fatalf("second turn: stops = %d, want 2", stops)
+	}
+}
