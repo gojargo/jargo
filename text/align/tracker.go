@@ -120,30 +120,7 @@ func (t *WordCompletionTracker) AddWord(word string) bool {
 		// dropped from the turn.
 		t.frameWord, t.frameSet = spoken, true
 	} else {
-		// Neither end of the token is necessarily this frame's: the head can
-		// repeat punctuation the previous word already carried, and the tail can
-		// run into the next frame. The map measures both; keep what is between.
-		// Without an original text there is no recorded span that could already
-		// have carried the mark, so it is new text on this frame.
-		wr := []rune(word)
-		head := 0
-		if t.hasLLM {
-			head = t.segmentMap.LastLeadingDuplicate()
-		}
-		tail := len(wr)
-		if overflow != "" {
-			tail = len(wr) - len([]rune(overflow))
-		}
-		if head > tail {
-			head = tail
-		}
-		t.frameWord, t.frameSet = string(wr[head:tail]), true
-		if len(wr) == 0 || !unicode.IsSpace(wr[0]) {
-			// Kept for callers that put no space before the word themselves
-			// (FrameWord with strip false), so the word brings the one the text
-			// has.
-			t.frameWord = leadingSpace(spoken) + t.frameWord
-		}
+		t.frameWord, t.frameSet = t.frameShare(word, overflow, spoken), true
 	}
 
 	t.userFacingPos = t.segmentMap.UserFacingPos()
@@ -163,6 +140,34 @@ func (t *WordCompletionTracker) AddWord(word string) bool {
 		t.userFacingPos = len(t.userFacingRunes)
 	}
 	return complete
+}
+
+// frameShare is this frame's share of word, which took the tracker across
+// spoken in the text sent.
+//
+// Neither end of the token is necessarily this frame's: the head can repeat
+// punctuation the previous word already carried, and the tail can run into the
+// next frame. The map measures both; keep what is between. Without an original
+// text there is no recorded span that could already have carried the mark, so
+// it is new text on this frame.
+func (t *WordCompletionTracker) frameShare(word, overflow, spoken string) string {
+	wr := []rune(word)
+	head := 0
+	if t.hasLLM {
+		head = t.segmentMap.LastLeadingDuplicate()
+	}
+	tail := len(wr)
+	if overflow != "" {
+		tail = len(wr) - len([]rune(overflow))
+	}
+	head = min(head, tail)
+	share := string(wr[head:tail])
+	if len(wr) == 0 || !unicode.IsSpace(wr[0]) {
+		// Kept for callers that put no space before the word themselves
+		// (FrameWord with strip false), so the word brings the one the text has.
+		share = leadingSpace(spoken) + share
+	}
+	return share
 }
 
 // forceComplete ends this frame early because word does not belong to it.

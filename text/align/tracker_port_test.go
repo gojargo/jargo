@@ -27,13 +27,6 @@ func checkFrameWord(t *testing.T, tr *WordCompletionTracker, want string) {
 	}
 }
 
-func checkNoFrameWord(t *testing.T, tr *WordCompletionTracker) {
-	t.Helper()
-	if got, ok := tr.FrameWord(true); ok {
-		t.Fatalf("frame word = %q, want none", got)
-	}
-}
-
 func checkRawText(t *testing.T, tr *WordCompletionTracker, want string) {
 	t.Helper()
 	if got, ok := tr.RawText(true); !ok || got != want {
