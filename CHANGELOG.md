@@ -123,8 +123,12 @@ loop of its own, which is what the breaking changes below come from. Build on
   the LLM with backend and the backend worker** run their background work as
   tasks of the session. The eval client paces its audio from tasks and injects a
   turn through its session's loop.
-
-## [1.0.1] - 2026-11-27
+- **The ONNX Runtime can come from NuGet.** `make deps-onnx` and the runtime
+  image take `ORT_SOURCE`: `github`, Microsoft's release archive, or `nuget`,
+  Microsoft's `Microsoft.ML.OnnxRuntime` package, checked against a pinned
+  SHA-256 (`ORT_NUGET_SHA256`). The package's `libonnxruntime.so` is the same
+  file as the archive's. `nuget` is the default while the GitHub release is
+  unavailable, so the image builds again and CI tests the local models again.
 
 ### Fixed
 
@@ -133,15 +137,6 @@ loop of its own, which is what the breaking changes below come from. Build on
   context finished, read on the playback goroutine while a settings update
   could be writing them. The span now keeps the settings it was opened with,
   read once on the frame goroutine.
-
-### Changed
-
-- **The ONNX Runtime can come from NuGet.** `make deps-onnx` and the runtime
-  image take `ORT_SOURCE`: `github`, Microsoft's release archive, or `nuget`,
-  Microsoft's `Microsoft.ML.OnnxRuntime` package, checked against a pinned
-  SHA-256 (`ORT_NUGET_SHA256`). The package's `libonnxruntime.so` is the same
-  file as the archive's. `nuget` is the default while the GitHub release is
-  unavailable, so the image builds again and CI tests the local models again.
 
 ## [1.0.0] - 2026-11-27
 
@@ -8890,8 +8885,7 @@ framework for Go, ported from [Pipecat](https://github.com/pipecat-ai/pipecat).
   tracing) and `twiliobot` bots, plus `examples/voice/<provider>` — one small
   bot per provider, each wiring its STT/LLM/TTS explicitly in Go.
 
-[Unreleased]: https://github.com/gojargo/jargo/compare/v1.0.1...HEAD
-[1.0.1]: https://github.com/gojargo/jargo/compare/v1.0.0...v1.0.1
+[Unreleased]: https://github.com/gojargo/jargo/compare/v1.0.0...HEAD
 [1.0.0]: https://github.com/gojargo/jargo/compare/v0.7.0...v1.0.0
 [0.7.0]: https://github.com/gojargo/jargo/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/gojargo/jargo/compare/v0.6.0...v0.6.1
