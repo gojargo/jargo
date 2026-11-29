@@ -13,6 +13,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/videocodec"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
@@ -303,16 +304,10 @@ func convertFrame(frame *VideoFrame) ([]byte, error) {
 	}
 }
 
-// sleepFor waits for d, and reports false if ctx was done first.
+// sleepFor waits for d, letting the other tasks of the session run, and
+// reports false if ctx was done first.
 func sleepFor(ctx context.Context, d time.Duration) bool {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
+	return tasks.Sleep(ctx, d) == nil
 }
 
 // readVideoFrames yields the pictures of a video source as RGB
@@ -320,7 +315,8 @@ func sleepFor(ctx context.Context, d time.Duration) bool {
 //
 // It waits while the source has no track. A track that ended is forgotten, so
 // the loop waits for the track a reconnection brings rather than reading the
-// dead one again.
+// dead one again. Receiving a picture and converting it are done off the loop
+// when the caller is a task; yielding it is done holding the loop.
 func (c *client) readVideoFrames(ctx context.Context, videoSource string) iter.Seq[*frames.UserImageRawFrame] {
 	return func(yield func(*frames.UserImageRawFrame) bool) {
 		for ctx.Err() == nil {
@@ -332,7 +328,11 @@ func (c *client) readVideoFrames(ctx context.Context, videoSource string) iter.S
 				continue
 			}
 
-			frame, err := c.recvVideoFrame(ctx, videoSource, track)
+			var (
+				frame *VideoFrame
+				err   error
+			)
+			tasks.Await(func() { frame, err = c.recvVideoFrame(ctx, videoSource, track) })
 			if err != nil {
 				return
 			}
@@ -343,7 +343,8 @@ func (c *client) readVideoFrames(ctx context.Context, videoSource string) iter.S
 				continue
 			}
 
-			rgb, err := convertFrame(frame)
+			var rgb []byte
+			tasks.Await(func() { rgb, err = convertFrame(frame) })
 			if err != nil {
 				slog.Error("rtc: cannot convert the video frame", "source", videoSource, "err", err)
 				continue

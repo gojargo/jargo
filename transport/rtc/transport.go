@@ -16,10 +16,12 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
+	"github.com/pion/webrtc/v4"
 )
 
-// readDeadline bounds a blocking RTP read so the read loop can notice
+// readDeadline bounds a blocking RTP read so the audio task can notice
 // cancellation between packets.
 const readDeadline = 500 * time.Millisecond
 
@@ -88,15 +90,21 @@ func (t *Transport) GetClientID(client any) string {
 	return ""
 }
 
+// The connection raises its events on a goroutine of its own, one at a time.
+// Each handler below enters the session's loop to do its work, so what it
+// pushes and the state it touches take turns with the session's tasks.
+
 // onAppMessage surfaces a message from the client as a frame in the pipeline,
 // then raises EventAppMessage with the message and the peer connection's id.
 func (t *Transport) onAppMessage(raw []byte) {
-	ctx := t.in.readContext()
-	if ctx == nil {
-		return
-	}
-	t.in.PushTransportMessage(ctx, raw)
-	t.in.Events().Call(ctx, transport.EventAppMessage, t, json.RawMessage(raw), t.conn.PCID())
+	t.in.EventLoop().Run(func() {
+		ctx := t.in.readContext()
+		if ctx == nil {
+			return
+		}
+		t.in.PushTransportMessage(ctx, raw)
+		t.in.Events().Call(ctx, transport.EventAppMessage, t, json.RawMessage(raw), t.conn.PCID())
+	})
 }
 
 // onClientConnected picks up the client's tracks, captures the video sources
@@ -107,6 +115,10 @@ func (t *Transport) onAppMessage(raw []byte) {
 // The sources are captured before the event handlers run, so a handler that
 // captures a source itself takes precedence.
 func (t *Transport) onClientConnected() {
+	t.in.EventLoop().Run(t.clientConnected)
+}
+
+func (t *Transport) clientConnected() {
 	ctx := t.in.readContext()
 	if ctx == nil {
 		return
@@ -131,13 +143,17 @@ func (t *Transport) onClientConnected() {
 // onPeerDisconnected forgets the client's tracks while the peer connection is
 // down. They are picked up again when it reconnects.
 func (t *Transport) onPeerDisconnected() {
-	t.client.handlePeerDisconnected()
+	t.in.EventLoop().Run(t.client.handlePeerDisconnected)
 }
 
 // onClientClosed forgets the client's tracks and, when the client went away
 // rather than the bot disconnecting, answers the image requests waiting on its
 // video and raises EventClientDisconnected.
 func (t *Transport) onClientClosed() {
+	t.in.EventLoop().Run(t.clientClosed)
+}
+
+func (t *Transport) clientClosed() {
 	t.client.handlePeerDisconnected()
 	if t.closing.Load() {
 		return
@@ -158,11 +174,13 @@ func (t *Transport) onTrackStatus(receiverIndex int, enabled bool) {
 	if !ok || source == micAudioSource || enabled {
 		return
 	}
-	ctx := t.in.readContext()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	t.in.stopVideo(context.WithoutCancel(ctx), source)
+	t.in.EventLoop().Run(func() {
+		ctx := t.in.readContext()
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		t.in.stopVideo(context.WithoutCancel(ctx), source)
+	})
 }
 
 // CaptureParticipantVideo captures the peer's camera or screen share,
@@ -189,9 +207,8 @@ type inputTransport struct {
 	client *client
 	// videoSamplers decide which pictures of each video source are pushed.
 	videoSamplers *transport.VideoInSamplers
-	// receiveVideo holds the cancel function of each video source being read.
-	receiveVideo map[string]context.CancelFunc
-	videoWG      sync.WaitGroup
+	// receiveVideo holds the task reading each video source being read.
+	receiveVideo map[string]*tasks.Task
 	// pushVideoFrame pushes a picture downstream: PushVideoFrame.
 	pushVideoFrame func(context.Context, frames.InputImageFrame)
 	dec            *opus.Decoder
@@ -199,9 +216,10 @@ type inputTransport struct {
 	// transport reads at. It passes audio through when the two match.
 	resampler *resample.Resampler
 
-	readWG     sync.WaitGroup
-	mu         sync.Mutex // guards readCancel, readCtx and receiveVideo
-	readCancel context.CancelFunc
+	// receiveAudioTask reads the client's audio.
+	receiveAudioTask *tasks.Task
+	mu               sync.Mutex // guards readCancel, readCtx and receiveVideo
+	readCancel       context.CancelFunc
 	// readCtx is the context the input reads under, nil while it is not.
 	readCtx context.Context //nolint:containedctx // the reading's lifetime, for the connection's callbacks
 }
@@ -219,7 +237,7 @@ func newInput(conn *Connection, params transport.Params, c *client) *inputTransp
 		conn:          conn,
 		client:        c,
 		videoSamplers: transport.NewVideoInSamplers(),
-		receiveVideo:  map[string]context.CancelFunc{},
+		receiveVideo:  map[string]*tasks.Task{},
 	}
 	in.BaseInput = transport.NewBaseInput("PionInput", params, in)
 	in.pushVideoFrame = in.PushVideoFrame
@@ -243,29 +261,32 @@ func (in *inputTransport) ProcessFrame(ctx context.Context, f frames.Frame, dir 
 	return nil
 }
 
-// startReceiveVideo starts reading a video source, unless it is being read
-// already or the input is not reading.
+// startReceiveVideo starts the task reading a video source, unless it is being
+// read already or the input is not reading.
 func (in *inputTransport) startReceiveVideo(videoSource string) {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	if in.readCtx == nil || in.receiveVideo[videoSource] != nil {
 		return
 	}
-	ctx, cancel := context.WithCancel(in.readCtx)
-	in.receiveVideo[videoSource] = cancel
-	in.videoWG.Go(func() { in.receiveVideoFrames(ctx, videoSource) })
+	in.receiveVideo[videoSource] = in.CreateTask(in.readCtx, "receive_video", func(ctx context.Context) {
+		in.receiveVideoFrames(ctx, videoSource)
+	})
 }
 
 // stopReceiveVideo stops reading every video source and waits for the reading
 // to finish.
-func (in *inputTransport) stopReceiveVideo() {
+func (in *inputTransport) stopReceiveVideo(ctx context.Context) {
 	in.mu.Lock()
-	for source, cancel := range in.receiveVideo {
-		cancel()
+	receiving := make([]*tasks.Task, 0, len(in.receiveVideo))
+	for source, task := range in.receiveVideo {
+		receiving = append(receiving, task)
 		delete(in.receiveVideo, source)
 	}
 	in.mu.Unlock()
-	in.videoWG.Wait()
+	for _, task := range receiving {
+		_ = in.CancelTask(ctx, task, processor.DefaultCancelTaskTimeout)
+	}
 }
 
 // receiveVideoFrames pushes the pictures of a video source its sampler passes
@@ -346,7 +367,7 @@ func channels(n int) int {
 	return n
 }
 
-// StartReading decodes incoming audio on its own goroutine.
+// StartReading starts the task reading the client's audio.
 func (in *inputTransport) StartReading(ctx context.Context) error {
 	ch := channels(in.Params().AudioInChannels)
 	dec, err := opus.NewDecoder(ch)
@@ -363,13 +384,12 @@ func (in *inputTransport) StartReading(ctx context.Context) error {
 	in.dec = dec
 	in.resampler = r
 
-	readCtx, cancel := context.WithCancel(ctx)
+	readCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	in.mu.Lock()
 	in.readCancel = cancel
 	in.readCtx = readCtx
 	in.mu.Unlock()
-	in.readWG.Add(1)
-	go in.readLoop(readCtx)
+	in.receiveAudioTask = in.CreateTask(readCtx, "receive_audio", in.receiveAudio)
 
 	// The camera is read from the start; the screen share once something
 	// captures it.
@@ -387,8 +407,11 @@ func (in *inputTransport) StartReading(ctx context.Context) error {
 	return nil
 }
 
-// StopReading stops the read goroutine.
-func (in *inputTransport) StopReading(context.Context) error {
+// StopReading stops the reading tasks and waits for them.
+//
+// The audio task is waited for without a bound: its read gives up within
+// readDeadline, and the resampler it uses is closed right after.
+func (in *inputTransport) StopReading(ctx context.Context) error {
 	in.mu.Lock()
 	cancel := in.readCancel
 	in.readCtx = nil
@@ -396,8 +419,11 @@ func (in *inputTransport) StopReading(context.Context) error {
 	if cancel != nil {
 		cancel()
 	}
-	in.readWG.Wait()
-	in.stopReceiveVideo()
+	if in.receiveAudioTask != nil {
+		_ = in.CancelTask(context.WithoutCancel(ctx), in.receiveAudioTask, 0)
+		in.receiveAudioTask = nil
+	}
+	in.stopReceiveVideo(context.WithoutCancel(ctx))
 	if in.resampler != nil {
 		in.resampler.Close()
 		in.resampler = nil
@@ -414,53 +440,71 @@ func (in *inputTransport) sampleRate() int {
 	return opus.SampleRate
 }
 
-func (in *inputTransport) readLoop(ctx context.Context) {
-	defer in.readWG.Done()
-
-	track, err := in.conn.RemoteAudioTrack(ctx)
+// receiveAudio reads the client's audio and queues it for the pipeline, until
+// ctx is done or the connection closes. The reading and the decoding are done
+// off the loop; only the queueing is done holding it.
+func (in *inputTransport) receiveAudio(ctx context.Context) {
+	var (
+		track *webrtc.TrackRemote
+		err   error
+	)
+	tasks.Await(func() { track, err = in.conn.RemoteAudioTrack(ctx) })
 	if err != nil {
 		return
 	}
 	ch := channels(in.Params().AudioInChannels)
 	rate := in.sampleRate()
 
-	for {
-		if ctx.Err() != nil {
+	for ctx.Err() == nil {
+		var (
+			pcm  []byte
+			gone bool
+		)
+		tasks.Await(func() { pcm, track, gone = in.readAudio(ctx, track) })
+		if gone {
 			return
 		}
-		_ = track.SetReadDeadline(time.Now().Add(readDeadline))
-		pkt, _, err := track.ReadRTP()
-		if err != nil {
-			// A deadline lets us re-check ctx.
-			if errors.Is(err, os.ErrDeadlineExceeded) {
-				continue
-			}
-			// Any other error means the track is gone. Reading it again would
-			// fail the same way, so park until a restart brings a fresh one;
-			// that is how the session survives the client restarting its peer
-			// connection.
-			slog.Warn("rtc: audio track stopped, waiting for a new one", "err", err)
-			track, err = in.conn.nextRemoteAudioTrack(ctx, track)
-			if err != nil {
-				return
-			}
-			continue
-		}
-		if len(pkt.Payload) == 0 {
-			continue
-		}
-		pcm, err := in.dec.Decode(pkt.Payload)
-		if err != nil {
-			continue
-		}
-		// The codec always decodes at 48 kHz; the pipeline gets the rate it
-		// asked for.
-		pcm = in.resampler.Process(pcm)
 		if len(pcm) == 0 {
 			continue
 		}
 		in.PushAudioFrame(ctx, frames.NewInputAudioRawFrame(pcm, rate, ch))
 	}
+}
+
+// readAudio reads the next packet of the audio track and decodes it to PCM at
+// the rate the transport reads at. It returns no audio when there was none to
+// decode this time, the track to read from next, and whether reading is over.
+func (in *inputTransport) readAudio(
+	ctx context.Context, track *webrtc.TrackRemote,
+) (pcm []byte, next *webrtc.TrackRemote, gone bool) {
+	_ = track.SetReadDeadline(time.Now().Add(readDeadline))
+	pkt, _, err := track.ReadRTP()
+	if err != nil {
+		// A deadline lets us re-check ctx.
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return nil, track, false
+		}
+		// Any other error means the track is gone. Reading it again would
+		// fail the same way, so park until a restart brings a fresh one;
+		// that is how the session survives the client restarting its peer
+		// connection.
+		slog.Warn("rtc: audio track stopped, waiting for a new one", "err", err)
+		track, err = in.conn.nextRemoteAudioTrack(ctx, track)
+		if err != nil {
+			return nil, nil, true
+		}
+		return nil, track, false
+	}
+	if len(pkt.Payload) == 0 {
+		return nil, track, false
+	}
+	pcm, err = in.dec.Decode(pkt.Payload)
+	if err != nil {
+		return nil, track, false
+	}
+	// The codec always decodes at 48 kHz; the pipeline gets the rate it asked
+	// for.
+	return in.resampler.Process(pcm), track, false
 }
 
 // queuedFrames is how far the writer may run ahead of the sender. It has to be
@@ -582,10 +626,10 @@ func (out *outputTransport) ProcessFrame(ctx context.Context, f frames.Frame, di
 		// the sender goes away, or the farewell loses its last words.
 		out.waitDrained(ctx)
 		out.stopSending()
-		out.disconnect()
+		out.disconnect(ctx)
 	case *frames.CancelFrame:
 		out.stopSending()
-		out.disconnect()
+		out.disconnect(ctx)
 	}
 	return nil
 }
@@ -593,7 +637,9 @@ func (out *outputTransport) ProcessFrame(ctx context.Context, f frames.Frame, di
 // disconnect tells the client the bot has left and closes the connection, once.
 // It happens here rather than on the input, which sees the EndFrame first:
 // closing there would cut off the audio the output is still draining.
-func (out *outputTransport) disconnect() {
+//
+// Closing the connection waits off the loop.
+func (out *outputTransport) disconnect(context.Context) {
 	out.disconnectOnce.Do(func() {
 		select {
 		case <-out.conn.Done():
@@ -603,7 +649,7 @@ func (out *outputTransport) disconnect() {
 		}
 		slog.Info("rtc: disconnecting from the peer")
 		out.closing.Store(true)
-		_ = out.conn.Disconnect()
+		tasks.Await(func() { _ = out.conn.Disconnect() })
 		out.client.handlePeerDisconnected()
 	})
 }
@@ -626,7 +672,9 @@ func (out *outputTransport) SendMessage(_ context.Context, f frames.OutputTransp
 	if err != nil {
 		return err
 	}
-	return out.conn.SendMessage(data)
+	// The send waits off the loop, for a data channel with no room left.
+	tasks.Await(func() { err = out.conn.SendMessage(data) })
+	return err
 }
 
 // encodeMessage encodes an application message for the data channel as JSON.
@@ -637,6 +685,11 @@ func encodeMessage(message any) ([]byte, error) {
 // startSending brings up the sender goroutine. It runs for the whole session, so
 // the receiver is already being fed before the first word rather than having to
 // build its buffer from a cold start mid-sentence.
+//
+// It is a goroutine rather than a task of the session: it is the clock of the
+// outgoing track, pushes nothing into the pipeline and shares nothing with it
+// but the queue, and has to write on every frame boundary whatever the session
+// is doing.
 func (out *outputTransport) startSending() error {
 	out.mu.Lock()
 	defer out.mu.Unlock()
@@ -681,7 +734,7 @@ func (out *outputTransport) stopSending() {
 		return
 	}
 	cancel()
-	out.sendWG.Wait()
+	tasks.Await(out.sendWG.Wait)
 }
 
 // discardQueued drops audio that has not been sent yet. A barge-in has to take
@@ -704,25 +757,27 @@ func (out *outputTransport) discardQueued() {
 	}
 }
 
-// waitDrained blocks until everything handed to the sender has gone out, so a
-// graceful end plays the last of the audio instead of clipping it. Bounded, so a
-// sender that has already stopped cannot hang the shutdown.
+// waitDrained waits, off the loop, until everything handed to the sender has
+// gone out, so a graceful end plays the last of the audio instead of clipping
+// it. Bounded, so a sender that has already stopped cannot hang the shutdown.
 func (out *outputTransport) waitDrained(ctx context.Context) {
-	deadline := time.NewTimer(5 * time.Second)
-	defer deadline.Stop()
-	tick := time.NewTicker(opus.FrameDuration)
-	defer tick.Stop()
-	for out.queued.Load() > 0 {
-		select {
-		case <-tick.C:
-		case <-ctx.Done():
-			return
-		case <-out.conn.Done():
-			return
-		case <-deadline.C:
-			return
+	tasks.Await(func() {
+		deadline := time.NewTimer(5 * time.Second)
+		defer deadline.Stop()
+		tick := time.NewTicker(opus.FrameDuration)
+		defer tick.Stop()
+		for out.queued.Load() > 0 {
+			select {
+			case <-tick.C:
+			case <-ctx.Done():
+				return
+			case <-out.conn.Done():
+				return
+			case <-deadline.C:
+				return
+			}
 		}
-	}
+	})
 }
 
 // sendLoop writes one frame on every frame boundary until the session ends,
@@ -818,11 +873,11 @@ func (out *outputTransport) nextChunk(
 	}
 }
 
-// WriteAudio hands PCM to the sender a frame at a time. It blocks only when the
-// sender is already as far ahead as the queue allows, which is what paces the
-// pipeline to real time; waiting on each frame individually would instead keep
-// the queue empty and starve the sender. Audio that does not fill a whole frame
-// is held until the next call.
+// WriteAudio hands PCM to the sender a frame at a time. It waits, off the loop,
+// only when the sender is already as far ahead as the queue allows, which is
+// what paces the pipeline to real time; waiting on each frame individually
+// would instead keep the queue empty and starve the sender. Audio that does not
+// fill a whole frame is held until the next call.
 func (out *outputTransport) WriteAudio(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
 	pcm := f.AudioData().Audio
 
@@ -844,19 +899,27 @@ func (out *outputTransport) WriteAudio(ctx context.Context, f frames.OutputAudio
 	}
 	out.mu.Unlock()
 
-	for _, frame := range batch {
-		out.queued.Add(1)
-		select {
-		case q <- frame:
-		case <-ctx.Done():
-			out.queued.Add(-1)
-			return false, ctx.Err()
-		case <-out.conn.Done():
-			out.queued.Add(-1)
-			// The connection went away with the chunk part queued, so the rest
-			// of it is never heard.
-			return false, nil
+	var (
+		sent = true
+		err  error
+	)
+	tasks.Await(func() {
+		for _, frame := range batch {
+			out.queued.Add(1)
+			select {
+			case q <- frame:
+			case <-ctx.Done():
+				out.queued.Add(-1)
+				sent, err = false, ctx.Err()
+				return
+			case <-out.conn.Done():
+				out.queued.Add(-1)
+				// The connection went away with the chunk part queued, so the
+				// rest of it is never heard.
+				sent = false
+				return
+			}
 		}
-	}
-	return true, nil
+	})
+	return sent, err
 }

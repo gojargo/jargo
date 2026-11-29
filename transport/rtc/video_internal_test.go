@@ -105,7 +105,7 @@ func newVideoInput(t *testing.T, params transport.Params) *videoInput {
 		v.in.mu.Lock()
 		v.in.readCtx = nil
 		v.in.mu.Unlock()
-		v.in.stopReceiveVideo()
+		v.in.stopReceiveVideo(context.Background())
 	})
 	return v
 }

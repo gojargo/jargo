@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/rtc"
 	"github.com/pion/webrtc/v4"
@@ -184,7 +185,7 @@ func (s *burstSource) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 		return err
 	}
 	if _, ok := f.(*frames.StartFrame); ok {
-		go s.emit(ctx)
+		s.CreateTask(context.WithoutCancel(ctx), "emit", s.emit)
 	}
 	return s.PushFrame(ctx, f, dir)
 }
@@ -202,15 +203,10 @@ func (s *burstSource) emit(ctx context.Context) {
 		}
 	}
 	burst()
-	select {
-	case <-time.After(stallGap):
-	case <-ctx.Done():
+	if tasks.Sleep(ctx, stallGap) != nil {
 		return
 	}
 	burst()
 	// Give the sender time to drain the second burst before the test tears down.
-	select {
-	case <-time.After(500 * time.Millisecond):
-	case <-ctx.Done():
-	}
+	_ = tasks.Sleep(ctx, 500*time.Millisecond)
 }
