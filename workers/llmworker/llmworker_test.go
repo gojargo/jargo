@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"go.opentelemetry.io/otel/attribute"
-
 	"github.com/gojargo/jargo/bus"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
@@ -21,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/workers"
 	"github.com/gojargo/jargo/workers/llmworker"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // Ported from upstream's LLM worker suite. What it guards is the holding: a

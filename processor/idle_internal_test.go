@@ -14,7 +14,7 @@ func TestIdleProcessorKeepsASignalLeftDuringTheCallback(t *testing.T) {
 		p.idleEvent.Set()
 		// Leaves the clock's loop right after the callback, which is where a
 		// clear would have to happen to lose the signal.
-		panic(sentinel{})
+		panic(sentinel{}) //nolint:forbidigo // nothing else leaves the loop between the callback and the next wait
 	})
 
 	func() {

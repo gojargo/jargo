@@ -67,10 +67,13 @@ var vadStateFragments = []string{
 // passthroughFilter is an input filter that leaves the audio untouched.
 type passthroughFilter struct{}
 
-func (passthroughFilter) Start(context.Context, int) error                              { return nil }
-func (passthroughFilter) Stop(context.Context) error                                    { return nil }
+func (passthroughFilter) Start(context.Context, int) error { return nil }
+
+func (passthroughFilter) Stop(context.Context) error { return nil }
+
 func (passthroughFilter) ProcessFrame(context.Context, frames.FilterControlFrame) error { return nil }
-func (passthroughFilter) Filter(_ context.Context, pcm []byte) ([]byte, error)          { return pcm, nil }
+
+func (passthroughFilter) Filter(_ context.Context, pcm []byte) ([]byte, error) { return pcm, nil }
 
 // suppressingFilter attenuates everything to silence. It stands for noise
 // cancellation that removes the speaker: with transcription done on the
@@ -152,7 +155,7 @@ func newReadyInput(filter audio.Filter) *readyInput {
 
 // speechAudio is loud noise, which the energy scorer hears as speech.
 func speechAudio(d time.Duration) script {
-	rng := rand.New(rand.NewPCG(0, 0))
+	rng := rand.New(rand.NewPCG(0, 0)) //nolint:gosec // seeded, so every run hears the same speech
 	var out script
 	for range int(d / (vadStateFrameMs * time.Millisecond)) {
 		pcm := make([]byte, vadStateFrameSamples*2)
