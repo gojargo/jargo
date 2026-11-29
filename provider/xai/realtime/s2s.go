@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // LLMService is the xAI Realtime speech-to-speech processor.
@@ -28,10 +29,12 @@ type LLMService struct {
 
 	mu      sync.Mutex
 	conn    *wsutil.Conn
-	connCtx context.Context
+	connCtx context.Context //nolint:containedctx // the session's lifetime, which ends its writes
 	cancel  context.CancelFunc
 	writeMu sync.Mutex
-	wg      sync.WaitGroup
+	// receiveTask reads the server's events for as long as the session is
+	// open.
+	receiveTask *tasks.Task
 
 	// established reports whether the server has opened the conversation. xAI
 	// only accepts session configuration from that point on, so a tool change
@@ -185,7 +188,7 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 		s.SyncToolHandlers(ctx, frames.ToolsSchema{Standard: fr.Tools})
 		return nil
 	case *frames.EndFrame, *frames.CancelFrame:
-		s.disconnect()
+		s.disconnect(ctx)
 		return nil
 	default:
 		// A tool-choice change reaches no session control: the model always
@@ -194,20 +197,24 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 	}
 }
 
-// Cleanup tears down the session and stops the read loop.
+// Cleanup tears down the session and stops the receive task.
 func (s *LLMService) Cleanup(ctx context.Context) error {
-	s.disconnect()
+	s.disconnect(ctx)
 	return s.Base.Cleanup(ctx)
 }
 
-// connect dials the Realtime WebSocket and starts the read loop. The session is
-// configured once the server opens the conversation, not here.
+// connect dials the Realtime WebSocket and starts the receive task. The
+// session is configured once the server opens the conversation, not here.
 func (s *LLMService) connect(ctx context.Context) error {
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+s.cfg.APIKey)
 
 	endpoint := s.cfg.BaseURL + "?model=" + url.QueryEscape(s.cfg.Model)
-	conn, err := wsutil.Dial(ctx, endpoint, header, readLimit)
+	var (
+		conn *wsutil.Conn
+		err  error
+	)
+	tasks.Await(func() { conn, err = wsutil.Dial(ctx, endpoint, header, readLimit) })
 	if err != nil {
 		return err
 	}
@@ -218,10 +225,10 @@ func (s *LLMService) connect(ctx context.Context) error {
 	s.connCtx = connCtx
 	s.cancel = cancel
 	s.established = false
+	s.receiveTask = s.CreateTask(connCtx, "receive", func(ctx context.Context) {
+		s.receiveTaskHandler(ctx, conn)
+	})
 	s.mu.Unlock()
-
-	s.wg.Add(1)
-	go s.readLoop(conn, connCtx)
 	return nil
 }
 
@@ -885,7 +892,8 @@ func (s *LLMService) sendAudio(ctx context.Context, pcm []byte) {
 	})
 }
 
-// send marshals v and writes it as a text frame, serializing concurrent writes.
+// send marshals v and writes it as a text frame, serializing concurrent
+// writes. The write lets the other tasks of the session run.
 func (s *LLMService) send(v any) error {
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -897,17 +905,22 @@ func (s *LLMService) send(v any) error {
 	if conn == nil {
 		return errNotConnected
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	return conn.Write(connCtx, websocket.MessageText, data)
+	// The write lock is taken with the loop let go, so a task waiting for it
+	// never holds the loop the writer needs back.
+	tasks.Await(func() {
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
+		err = conn.Write(connCtx, websocket.MessageText, data)
+	})
+	return err
 }
 
 // disconnect cancels the session context, closes the socket, and waits for the
-// read loop to exit. It is safe to call more than once.
-func (s *LLMService) disconnect() {
+// receive task to exit. It is safe to call more than once.
+func (s *LLMService) disconnect(ctx context.Context) {
 	s.mu.Lock()
-	conn, cancel := s.conn, s.cancel
-	s.conn, s.cancel, s.connCtx = nil, nil, nil
+	conn, cancel, receive := s.conn, s.cancel, s.receiveTask
+	s.conn, s.cancel, s.connCtx, s.receiveTask = nil, nil, nil, nil
 	s.established = false
 	s.sessionReady = false
 	s.loggedAudioDrop = false
@@ -923,9 +936,11 @@ func (s *LLMService) disconnect() {
 		cancel()
 	}
 	if conn != nil {
-		_ = conn.Close(websocket.StatusNormalClosure, "")
+		tasks.Await(func() { _ = conn.Close(websocket.StatusNormalClosure, "") })
 	}
-	s.wg.Wait()
+	if receive != nil {
+		_ = s.CancelTask(ctx, receive, processor.DefaultCancelTaskTimeout)
+	}
 }
 
 // serverEvent is the subset of Realtime server events the service handles. The
@@ -988,13 +1003,18 @@ func (u usage) tokenUsage() frames.LLMTokenUsage {
 	}
 }
 
-// readLoop reads server events until the connection is closed or canceled.
-func (s *LLMService) readLoop(conn *wsutil.Conn, connCtx context.Context) {
-	defer s.wg.Done()
+// receiveTaskHandler reads server events until the connection is closed or
+// the task is canceled. Each read lets the other tasks of the session run; each
+// event is handled holding the loop.
+func (s *LLMService) receiveTaskHandler(ctx context.Context, conn *wsutil.Conn) {
 	for {
-		_, data, err := conn.Read(connCtx)
+		var (
+			data []byte
+			err  error
+		)
+		tasks.Await(func() { _, data, err = conn.Read(ctx) })
 		if err != nil {
-			if connCtx.Err() == nil {
+			if ctx.Err() == nil {
 				slog.Debug("xai realtime read ended", "err", err)
 			}
 			return
@@ -1003,7 +1023,7 @@ func (s *LLMService) readLoop(conn *wsutil.Conn, connCtx context.Context) {
 		if json.Unmarshal(data, &ev) != nil {
 			continue
 		}
-		if stop := s.handleEvent(connCtx, ev); stop {
+		if stop := s.handleEvent(ctx, ev); stop {
 			return
 		}
 	}

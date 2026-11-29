@@ -151,6 +151,10 @@ func asyncPayload(t *testing.T, item map[string]any) frames.AsyncToolMessage {
 	return m
 }
 
+// onLoop runs fn as one step of the service's session, as the frames and
+// server events that drive the service in a real session are handled.
+func onLoop(s *LLMService, fn func()) { s.EventLoop().Run(fn) }
+
 func (s *LLMService) isOpen(callID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -176,7 +180,7 @@ func TestAnIntermediateResultGoesInBesideTheCall(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
 
-	s.handleFunctionCallResult(t.Context(), resultFrame(false))
+	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(false)) })
 	settle()
 
 	items := srv.items()
@@ -197,7 +201,7 @@ func TestAFinalResultAnswersTheCall(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
 
-	s.handleFunctionCallResult(t.Context(), resultFrame(true))
+	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(true)) })
 	settle()
 
 	items := srv.items()
@@ -218,7 +222,7 @@ func TestAResultForACallTheSessionLostGoesInAsAMessage(t *testing.T) {
 	s.openCalls = map[string]bool{}
 	s.mu.Unlock()
 
-	s.handleFunctionCallResult(t.Context(), resultFrame(true))
+	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(true)) })
 	settle()
 
 	items := srv.items()
@@ -234,13 +238,13 @@ func TestNothingRunsTheModelUntilTheAggregatorAsks(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
 
-	s.handleFunctionCallResult(t.Context(), resultFrame(false))
+	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(false)) })
 	settle()
 	if n := srv.responses(); n != 0 {
 		t.Fatalf("responses = %d before the aggregator asked, want none", n)
 	}
 
-	s.pushContextUpstream(t.Context())
+	onLoop(s, func() { s.pushContextUpstream(t.Context()) })
 	settle()
 	if n := srv.responses(); n != 1 {
 		t.Fatalf("responses = %d, want one", n)
@@ -251,11 +255,11 @@ func TestAContextFrameFromDownstreamRecordsRatherThanRuns(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
 
-	s.handleFunctionCallResult(t.Context(), resultFrame(false))
+	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(false)) })
 	s.mu.Lock()
 	convo := s.convo
 	s.mu.Unlock()
-	s.handleContext(t.Context(), convo, processor.Downstream)
+	onLoop(s, func() { s.handleContext(t.Context(), convo, processor.Downstream) })
 	settle()
 
 	if n := srv.responses(); n != 0 {
@@ -267,15 +271,15 @@ func TestARunAskedForDuringAResponseWaitsForItToFinish(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
 
-	s.responseCreated(t.Context())
-	s.handleFunctionCallResult(t.Context(), resultFrame(true))
-	s.pushContextUpstream(t.Context())
+	onLoop(s, func() { s.responseCreated(t.Context()) })
+	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(true)) })
+	onLoop(s, func() { s.pushContextUpstream(t.Context()) })
 	settle()
 	if n := srv.responses(); n != 0 {
 		t.Fatalf("responses = %d while one was running, want none", n)
 	}
 
-	s.responseDone(t.Context())
+	onLoop(s, func() { s.responseDone(t.Context()) })
 	settle()
 	if n := srv.responses(); n != 1 {
 		t.Fatalf("responses = %d once it was done, want one", n)
@@ -286,10 +290,10 @@ func TestAResponseTakesInWhatWasDeliveredBeforeIt(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
 
-	s.handleFunctionCallResult(t.Context(), resultFrame(true))
-	s.responseCreated(t.Context())
-	s.responseDone(t.Context())
-	s.pushContextUpstream(t.Context())
+	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(true)) })
+	onLoop(s, func() { s.responseCreated(t.Context()) })
+	onLoop(s, func() { s.responseDone(t.Context()) })
+	onLoop(s, func() { s.pushContextUpstream(t.Context()) })
 	settle()
 
 	if n := srv.responses(); n != 0 {
@@ -301,14 +305,16 @@ func TestAnInterruptionDropsARunThatWasWaiting(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
 
-	s.responseCreated(t.Context())
-	s.handleFunctionCallResult(t.Context(), resultFrame(true))
-	s.pushContextUpstream(t.Context())
+	onLoop(s, func() { s.responseCreated(t.Context()) })
+	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(true)) })
+	onLoop(s, func() { s.pushContextUpstream(t.Context()) })
 
-	if err := s.ProcessFrame(t.Context(), frames.NewInterruptionFrame(), processor.Downstream); err != nil {
+	var err error
+	onLoop(s, func() { err = s.ProcessFrame(t.Context(), frames.NewInterruptionFrame(), processor.Downstream) })
+	if err != nil {
 		t.Fatal(err)
 	}
-	s.responseDone(t.Context())
+	onLoop(s, func() { s.responseDone(t.Context()) })
 	settle()
 
 	if n := srv.responses(); n != 0 {
@@ -320,7 +326,8 @@ func TestACanceledCallIsSettled(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
 
-	s.handleFunctionCallCancel(t.Context(), frames.NewFunctionCallCancelFrame("call_1", "delegate"))
+	cancel := frames.NewFunctionCallCancelFrame("call_1", "delegate")
+	onLoop(s, func() { s.handleFunctionCallCancel(t.Context(), cancel) })
 	settle()
 
 	items := srv.items()
@@ -340,7 +347,7 @@ func TestAnAppendedMessageGoesInAsAnItemAndRunsWhenTheAggregatorAsks(t *testing.
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
 
-	s.handleMessagesAppend(t.Context(), appendFrame(true))
+	onLoop(s, func() { s.handleMessagesAppend(t.Context(), appendFrame(true)) })
 	settle()
 
 	items := srv.items()
@@ -352,7 +359,7 @@ func TestAnAppendedMessageGoesInAsAnItemAndRunsWhenTheAggregatorAsks(t *testing.
 		t.Fatalf("responses = %d before the aggregator asked, want none", n)
 	}
 
-	s.pushContextUpstream(t.Context())
+	onLoop(s, func() { s.pushContextUpstream(t.Context()) })
 	settle()
 	if n := srv.responses(); n != 1 {
 		t.Fatalf("responses = %d, want one", n)
@@ -363,7 +370,7 @@ func TestAnAppendedMessageNobodyAsksAboutRunsNothing(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
 
-	s.handleMessagesAppend(t.Context(), appendFrame(false))
+	onLoop(s, func() { s.handleMessagesAppend(t.Context(), appendFrame(false)) })
 	settle()
 
 	if n := len(srv.items()); n != 1 {
@@ -381,7 +388,7 @@ func TestNothingIsAppendedBeforeTheConversationIsSetUp(t *testing.T) {
 	s.convo = nil
 	s.mu.Unlock()
 
-	s.handleMessagesAppend(t.Context(), appendFrame(true))
+	onLoop(s, func() { s.handleMessagesAppend(t.Context(), appendFrame(true)) })
 	settle()
 
 	if items := srv.items(); len(items) != 0 {
@@ -400,8 +407,8 @@ func TestTheContextScanNeitherErrorsNorResends(t *testing.T) {
 		mu.Unlock()
 	})
 
-	s.handleFunctionCallResult(t.Context(), resultFrame(false))
-	s.handleFunctionCallResult(t.Context(), resultFrame(true))
+	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(false)) })
+	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(true)) })
 	settle()
 	sent := len(srv.items())
 
@@ -410,7 +417,7 @@ func TestTheContextScanNeitherErrorsNorResends(t *testing.T) {
 	s.convo.AddMessage(frames.NewAsyncToolIntermediateMessage("call_1", weather))
 	s.convo.AddMessage(frames.NewAsyncToolFinalMessage("call_1", weather))
 	s.mu.Unlock()
-	s.pushContextUpstream(t.Context())
+	onLoop(s, func() { s.pushContextUpstream(t.Context()) })
 	settle()
 
 	if n := len(srv.items()); n != sent {
