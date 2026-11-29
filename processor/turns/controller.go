@@ -10,6 +10,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // defaultStopTimeout is how long an open turn may go without user activity
@@ -123,7 +124,11 @@ type UserTurnController struct {
 	enableInterruptions bool
 	// warnedProcessFrameResult records that a deprecated Stop was honored.
 	warnedProcessFrameResult bool
-	watchdogCancel           func()
+	// stopTimeoutEvent is set by whatever shows the user is still there, which
+	// starts the stop timeout over. stopTimeoutTask is the task that waits on
+	// it.
+	stopTimeoutEvent tasks.Event
+	stopTimeoutTask  *tasks.Task
 }
 
 // NewUserTurnController builds a controller with the default
@@ -170,21 +175,38 @@ func (c *UserTurnController) Setup(ctx context.Context, st processor.Setup) erro
 	return c.setupStrategies()
 }
 
-// Stop tears the turn watchdog down, leaving the strategies alone. Its owner
-// calls it at the end of the session: left running the watchdog reports what
+// Start starts watching for a turn that stops without the user stopping. It is
+// paired with Stop.
+func (c *UserTurnController) Start() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stopTimeoutTask != nil {
+		return
+	}
+	ctx := c.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.stopTimeoutTask = c.setup.TaskManager.CreateTask(
+		context.WithoutCancel(ctx), "UserTurnController::user_turn_stop_timeout", c.stopTimeoutTaskHandler)
+}
+
+// Stop stops the turn stop timeout, leaving the strategies alone. Its owner
+// calls it at the end of the session: left running the timeout reports what
 // ending looks like rather than a turn that really stalled, since no turn
 // finishes once the session is over. The strategies may be shared, so cleaning
 // them up waits for Cleanup.
 func (c *UserTurnController) Stop() {
 	c.mu.Lock()
-	if c.watchdogCancel != nil {
-		c.watchdogCancel()
-		c.watchdogCancel = nil
-	}
+	task := c.stopTimeoutTask
+	c.stopTimeoutTask = nil
 	c.mu.Unlock()
+	if task != nil {
+		_ = c.setup.TaskManager.CancelTask(context.Background(), task, processor.DefaultCancelTaskTimeout)
+	}
 }
 
-// Cleanup stops the watchdog and cleans up the strategies.
+// Cleanup stops the stop timeout and cleans up the strategies.
 func (c *UserTurnController) Cleanup() {
 	c.Stop()
 	c.cleanupStrategies()
@@ -358,14 +380,14 @@ func (c *UserTurnController) processLocked(f frames.Frame) {
 		*frames.VADUserStartedSpeakingFrame:
 		c.handleSpeechStarted()
 		// The user started talking, so the stop timeout starts over.
-		c.rearmWatchdog()
+		c.stopTimeoutEvent.Set()
 	case *frames.UserStoppedSpeakingFrame, *frames.ProposedUserStoppedSpeakingFrame,
 		*frames.VADUserStoppedSpeakingFrame:
 		c.userSpeaking = false
-		c.rearmWatchdog()
+		c.stopTimeoutEvent.Set()
 		c.endUserTurnIfDecided()
 	case *frames.TranscriptionFrame, *frames.InterimTranscriptionFrame:
-		c.rearmWatchdog()
+		c.stopTimeoutEvent.Set()
 	}
 
 	c.processStartStrategies(f)
@@ -437,8 +459,10 @@ func (c *UserTurnController) handleSpeechStarted() {
 // startEnv builds the environment shared with start strategies.
 func (c *UserTurnController) startEnv() strategyEnv {
 	return strategyEnv{
-		mu:      &c.mu,
-		started: c.onUserTurnStarted,
+		mu:         &c.mu,
+		later:      c.callLater,
+		createTask: c.createTask,
+		started:    c.onUserTurnStarted,
 		resetAggregation: func(s StartStrategy) {
 			if c.hooks.ResetAggregation != nil {
 				c.hooks.ResetAggregation(c.ctx, s)
@@ -453,6 +477,8 @@ func (c *UserTurnController) startEnv() strategyEnv {
 func (c *UserTurnController) stopEnv() strategyEnv {
 	return strategyEnv{
 		mu:                  &c.mu,
+		later:               c.callLater,
+		createTask:          c.createTask,
 		inferenceTriggered:  c.onUserTurnInferenceTriggered,
 		speculationCanceled: c.onUserTurnSpeculationCanceled,
 		stopped:             c.onUserTurnStopped,
@@ -518,7 +544,7 @@ func (c *UserTurnController) triggerUserTurnStart(s StartStrategy, params UserTu
 	}
 	c.userTurn = true
 	c.startDecisions = nil
-	c.rearmWatchdog()
+	c.stopTimeoutEvent.Set()
 	c.enableInterruptions = params.EnableInterruptions
 	c.notifyTurnStarted()
 	if c.hooks.Started != nil {
@@ -591,9 +617,9 @@ func (c *UserTurnController) triggerUserTurnInference(s StopStrategy, speculatio
 	if speculation != nil {
 		c.inference = inferenceSpeculative
 	}
-	// Re-arm the watchdog, so a stuck turn (the inference ran but nothing
+	// Start the stop timeout over, so a stuck turn (the inference ran but nothing
 	// decided on it) still times out and ends.
-	c.rearmWatchdog()
+	c.stopTimeoutEvent.Set()
 	if c.hooks.InferenceTriggered != nil {
 		c.hooks.InferenceTriggered(c.ctx, s, speculation)
 	}
@@ -732,7 +758,7 @@ func (c *UserTurnController) triggerUserTurnStop(s StopStrategy, params UserTurn
 	c.userTurn = false
 	c.stopDecisions = nil
 	c.inference = inferenceNone
-	c.rearmWatchdog()
+	c.stopTimeoutEvent.Set()
 	c.notifyTurnStopped()
 	if c.hooks.Stopped != nil {
 		c.hooks.Stopped(c.ctx, s, params)
@@ -762,45 +788,57 @@ func (c *UserTurnController) notifyTurnStopped() {
 	}
 }
 
-// rearmWatchdog restarts the stop-timeout timer. It runs with the mutex held.
-func (c *UserTurnController) rearmWatchdog() {
-	if c.watchdogCancel != nil {
-		c.watchdogCancel()
-	}
-	stopped := false
-	timer := time.AfterFunc(c.stopTimeout, func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if stopped {
+// stopTimeoutTaskHandler ends a turn that has gone a whole stop timeout with
+// nothing having started the timeout over.
+func (c *UserTurnController) stopTimeoutTaskHandler(ctx context.Context) {
+	t := tasks.Current()
+	for {
+		set, err := c.stopTimeoutEvent.WaitFor(ctx, t, c.stopTimeout)
+		switch {
+		case err != nil:
 			return
+		case set:
+			c.stopTimeoutEvent.Clear()
+		default:
+			c.mu.Lock()
+			if ctx.Err() == nil {
+				c.onStopTimeout()
+			}
+			c.mu.Unlock()
 		}
-		c.onWatchdog()
-	})
-	c.watchdogCancel = func() {
-		stopped = true
-		timer.Stop()
 	}
 }
 
-// onWatchdog ends a turn that has gone a whole stop timeout without user
-// activity. A stop strategy with a decision of its own scheduled ends the turn
-// when it fires, so the timeout waits for it, and goes on watching the turn
-// while it stays open.
-func (c *UserTurnController) onWatchdog() {
-	if !c.userTurn {
+// callLater runs fn after d as a task of the session. It runs with the mutex
+// held, which is what guards the setup it reads.
+func (c *UserTurnController) callLater(name string, d time.Duration, fn func()) (stop func()) {
+	return callLater(c.ctx, c.setup.TaskManager, name, d, fn)
+}
+
+// createTask starts fn as a task of the session. It runs with the mutex held,
+// like callLater.
+func (c *UserTurnController) createTask(name string, fn func(ctx context.Context)) {
+	ctx := c.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.setup.TaskManager.CreateTask(ctx, name, fn)
+}
+
+// onStopTimeout ends an open turn the user is not speaking in. A stop strategy
+// with a decision of its own scheduled ends the turn when it fires, so the
+// timeout waits for it. It runs with the mutex held.
+func (c *UserTurnController) onStopTimeout() {
+	if !c.userTurn || c.userSpeaking || c.decisionScheduled() {
 		return
 	}
-	if !c.userSpeaking && !c.decisionScheduled() {
-		if c.hooks.StopTimeout != nil {
-			c.hooks.StopTimeout(c.ctx)
-		}
-		// The turn ends with what the decisions made so far said about it, so a
-		// confirmed speculation is not answered a second time. Nothing decided
-		// the end itself, so there is no strategy to attribute it to.
-		c.triggerUserTurnStop(nil, c.userTurnStopParams())
-		return
+	if c.hooks.StopTimeout != nil {
+		c.hooks.StopTimeout(c.ctx)
 	}
-	c.rearmWatchdog()
+	// The turn ends with what the decisions made so far said about it, so a
+	// confirmed speculation is not answered a second time. Nothing decided
+	// the end itself, so there is no strategy to attribute it to.
+	c.triggerUserTurnStop(nil, c.userTurnStopParams())
 }
 
 // decisionScheduled reports whether a stop strategy has a decision of its own

@@ -7,6 +7,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/notify"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // GatedContext holds the conversation back from the model until a notifier says
@@ -24,8 +25,8 @@ type GatedContext struct {
 	mu        sync.Mutex
 	startOpen bool
 	last      *frames.LLMContextFrame
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
+	// task waits on the notifier, from start to stop.
+	task *tasks.Task
 }
 
 // GatedContextConfig configures a GatedContext aggregator.
@@ -89,33 +90,30 @@ func (g *GatedContext) Cleanup(ctx context.Context) error {
 func (g *GatedContext) start() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.cancel != nil {
+	if g.task != nil {
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	g.cancel = cancel
-	g.wg.Add(1)
-	go g.wait(ctx)
+	g.task = g.CreateTask(context.Background(), "wait", g.wait)
 }
 
-// stop ends the waiting goroutine and waits for it to finish.
+// stop cancels the waiting task and waits for it to finish.
 func (g *GatedContext) stop() {
 	g.mu.Lock()
-	cancel := g.cancel
-	g.cancel = nil
+	task := g.task
+	g.task = nil
 	g.mu.Unlock()
-	if cancel == nil {
+	if task == nil {
 		return
 	}
-	cancel()
-	g.wg.Wait()
+	_ = g.CancelTask(context.Background(), task, processor.DefaultCancelTaskTimeout)
 }
 
 // wait releases the held conversation each time the notifier fires.
 func (g *GatedContext) wait(ctx context.Context) {
-	defer g.wg.Done()
 	for {
-		if !g.notifier.Wait(ctx) {
+		notified := false
+		tasks.Await(func() { notified = g.notifier.Wait(ctx) })
+		if !notified {
 			return
 		}
 		g.mu.Lock()

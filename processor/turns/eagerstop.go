@@ -238,9 +238,9 @@ func (s *EagerStop) speculate(fr *frames.EagerTranscriptionFrame) {
 	speculation := &UserTurnSpeculation{Text: fr.Text, Perception: fr.Perception}
 	s.committed = nil
 
-	timer := time.AfterFunc(s.timeout, func() { s.speculationTimedOut(speculation) })
+	stop := s.env.runLater("speculation_timeout", s.timeout, func() { s.speculationTimedOut(speculation) })
 	s.mu.Lock()
-	s.speculation, s.stopTimer = speculation, func() { timer.Stop() }
+	s.speculation, s.stopTimer = speculation, stop
 	s.mu.Unlock()
 	s.confirmed = nil
 

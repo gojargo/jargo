@@ -1,6 +1,7 @@
 package turns
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -16,6 +17,11 @@ import (
 // need no locking of their own.
 type strategyEnv struct {
 	mu *sync.Mutex
+	// later runs fn after d as a task of the session and returns what calls
+	// it off, and createTask starts fn as one straight away. Both are nil for
+	// a strategy the controller never attached.
+	later      func(name string, d time.Duration, fn func()) (stop func())
+	createTask func(name string, fn func(ctx context.Context))
 
 	// Each decision callback carries the strategy that made it, so whatever the
 	// controller reports the decision to can say which strategy decided. A turn
@@ -57,7 +63,7 @@ func (e strategyEnv) after(d time.Duration, fn func()) (cancel func()) {
 	}
 	stopped := false
 	mu := e.mu
-	timer := time.AfterFunc(d, func() {
+	stop := e.runLater("timeout", d, func() {
 		mu.Lock()
 		defer mu.Unlock()
 		if stopped {
@@ -67,8 +73,29 @@ func (e strategyEnv) after(d time.Duration, fn func()) (cancel func()) {
 	})
 	return func() {
 		stopped = true
-		timer.Stop()
+		stop()
 	}
+}
+
+// runLater runs fn after d, as a task of the session when the strategy is
+// attached to a controller, and returns what calls it off. It takes no lock:
+// fn takes whichever it needs.
+func (e strategyEnv) runLater(name string, d time.Duration, fn func()) (stop func()) {
+	if e.later == nil {
+		timer := time.AfterFunc(d, fn)
+		return func() { timer.Stop() }
+	}
+	return e.later(name, d, fn)
+}
+
+// run starts fn in the background, as a task of the session when the strategy
+// is attached to a controller.
+func (e strategyEnv) run(ctx context.Context, name string, fn func(ctx context.Context)) {
+	if e.createTask == nil {
+		go fn(ctx)
+		return
+	}
+	e.createTask(name, func(context.Context) { fn(ctx) })
 }
 
 // boolOr returns *p, or configured when p is nil. A nil override is what "leave
@@ -184,9 +211,6 @@ func (b *StartStrategyBase) TriggerResetAggregation() {
 		b.env.resetAggregation(b.self)
 	}
 }
-
-// after schedules a mutex-guarded timeout for the strategy.
-func (b *StartStrategyBase) after(d time.Duration, fn func()) func() { return b.env.after(d, fn) }
 
 // StopStrategy decides when the user's turn ends. Concrete strategies embed
 // StopStrategyBase and implement Process.

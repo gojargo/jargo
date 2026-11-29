@@ -403,7 +403,7 @@ func (c *UserIdleController) startWaitingTimer() {
 func (c *UserIdleController) armTimer(timeout time.Duration, callback IdleCallback) {
 	c.cancelTimer()
 	stopped := false
-	timer := time.AfterFunc(timeout, func() {
+	stop := callLater(c.ctx, taskManagerOf(c.emit), "user_idle", timeout, func() {
 		c.mu.Lock()
 		if stopped {
 			c.mu.Unlock()
@@ -416,7 +416,7 @@ func (c *UserIdleController) armTimer(timeout time.Duration, callback IdleCallba
 	})
 	c.timerCancel = func() {
 		stopped = true
-		timer.Stop()
+		stop()
 	}
 }
 

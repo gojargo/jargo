@@ -36,6 +36,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/text"
 )
 
@@ -680,6 +681,7 @@ func (u *UserAggregator) startControllers(ctx context.Context) {
 	if u.vad != nil {
 		u.vad.Start(ctx)
 	}
+	u.turn.Start()
 }
 
 // stopControllers stops the controllers' timers at the end of the session. Left
@@ -3176,7 +3178,10 @@ func (u *UserAggregator) realtimeHandoff() {
 		ctx = context.Background()
 	}
 	stopped := false
-	timer := time.AfterFunc(wait, func() {
+	timer := u.CreateTask(ctx, "realtime_handoff_flush", func(ctx context.Context) {
+		if tasks.Sleep(ctx, wait) != nil {
+			return
+		}
 		u.mu.Lock()
 		if stopped {
 			u.mu.Unlock()
@@ -3188,7 +3193,7 @@ func (u *UserAggregator) realtimeHandoff() {
 	})
 	u.handoffCancel = func() {
 		stopped = true
-		timer.Stop()
+		timer.Cancel()
 	}
 	u.mu.Unlock()
 }

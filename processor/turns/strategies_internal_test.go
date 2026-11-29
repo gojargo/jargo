@@ -92,10 +92,12 @@ func (s *spy) stops() int {
 	return len(s.stopped)
 }
 
-// attachStart wires a start strategy to a fresh spy.
+// attachStart wires a start strategy to a fresh spy and sets it up, as the
+// controller does.
 func attachStart(str StartStrategy) *spy {
 	s := newSpy()
 	str.attach(str, s.env())
+	_ = str.Setup(processor.Setup{})
 	return s
 }
 

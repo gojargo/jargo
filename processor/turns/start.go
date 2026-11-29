@@ -1,12 +1,16 @@
 package turns
 
 import (
+	"context"
 	"log/slog"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/text"
 )
 
@@ -182,9 +186,13 @@ type WakePhraseStart struct {
 	detected func(phrase string)
 	timedOut func()
 
-	awake       bool
-	accum       string
-	cancelTimer func()
+	awake bool
+	accum string
+	// timeoutEvent is set by whatever keeps the strategy awake, which starts
+	// the inactivity timeout over.
+	timeoutEvent tasks.Event
+	taskMu       sync.Mutex
+	timeoutTask  *tasks.Task
 }
 
 // NewWakePhraseStart builds a wake-phrase start strategy.
@@ -325,17 +333,46 @@ func (s *WakePhraseStart) transitionToIdle() {
 	}
 }
 
-// refresh restarts the inactivity timer.
+// refresh starts the inactivity timeout over.
 func (s *WakePhraseStart) refresh() {
-	if s.cancelTimer != nil {
-		s.cancelTimer()
+	s.timeoutEvent.Set()
+}
+
+// Setup starts the task that watches the inactivity timeout.
+func (s *WakePhraseStart) Setup(st processor.Setup) error {
+	if err := s.StartStrategyBase.Setup(st); err != nil {
+		return err
 	}
-	s.cancelTimer = s.after(s.timeout, func() {
-		s.cancelTimer = nil
-		if s.awake {
-			s.transitionToIdle()
+	s.taskMu.Lock()
+	defer s.taskMu.Unlock()
+	if s.timeoutTask == nil {
+		s.timeoutTask = st.TaskManager.CreateTask(
+			context.Background(), "WakePhraseStart::timeout_task_handler", s.timeoutTaskHandler)
+	}
+	return nil
+}
+
+// timeoutTaskHandler puts the strategy back to sleep each time the timeout
+// passes with nothing having started it over.
+func (s *WakePhraseStart) timeoutTaskHandler(ctx context.Context) {
+	t := tasks.Current()
+	for {
+		set, err := s.timeoutEvent.WaitFor(ctx, t, s.timeout)
+		switch {
+		case err != nil:
+			return
+		case set:
+			s.timeoutEvent.Clear()
+		default:
+			s.env.locked(func() {
+				// Cleanup cancels the task without waiting for it, so the
+				// timeout may pass after the strategy was cleaned up.
+				if ctx.Err() == nil && s.awake {
+					s.transitionToIdle()
+				}
+			})
 		}
-	})
+	}
 }
 
 // TurnStarted readies the strategy for a new turn.
@@ -351,11 +388,14 @@ func (s *WakePhraseStart) TurnStarted() {
 	}
 }
 
-// Cleanup stops the inactivity timer.
+// Cleanup stops the task that watches the inactivity timeout. It does not wait
+// for it: the caller holds the mutex the task takes before it acts.
 func (s *WakePhraseStart) Cleanup() {
-	if s.cancelTimer != nil {
-		s.cancelTimer()
-		s.cancelTimer = nil
+	s.taskMu.Lock()
+	defer s.taskMu.Unlock()
+	if s.timeoutTask != nil {
+		s.timeoutTask.Cancel()
+		s.timeoutTask = nil
 	}
 }
 

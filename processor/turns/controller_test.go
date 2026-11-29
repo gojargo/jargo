@@ -135,6 +135,7 @@ func newHarness(
 	if err := h.c.Setup(t.Context(), processor.Setup{}); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
+	h.c.Start()
 	t.Cleanup(h.c.Cleanup)
 	return h
 }

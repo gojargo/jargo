@@ -169,6 +169,12 @@ func (p *UserTurnProcessor) forward(
 	ctx context.Context, f frames.Frame, dir processor.Direction,
 ) error {
 	switch f.(type) {
+	case *frames.StartFrame:
+		if err := p.PushFrame(ctx, f, dir); err != nil {
+			return err
+		}
+		p.turn.Start()
+		return nil
 	case *frames.ProposedUserStartedSpeakingFrame:
 		if p.turn.ResolvesProposedTurnStartFrames() {
 			return nil
