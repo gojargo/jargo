@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/gojargo/jargo/frames"
-	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/text/align"
 )
 
@@ -116,8 +115,7 @@ func (b *Base) generateSummaryTask(taskCtx context.Context, request *frames.LLMC
 	summary, lastIndex := "", -1
 	inf, err := b.inferencer()
 	if err == nil {
-		// The inference is a request to the provider, waited for off the loop.
-		tasks.Await(func() { summary, lastIndex, err = GenerateSummary(ctx, inf, request) })
+		summary, lastIndex, err = GenerateSummary(ctx, inf, request)
 	}
 	if taskCtx.Err() != nil {
 		// Canceled with the pipeline: there is no one left to tell.
