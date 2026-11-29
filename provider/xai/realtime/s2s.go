@@ -31,7 +31,6 @@ type LLMService struct {
 	conn    *wsutil.Conn
 	connCtx context.Context //nolint:containedctx // the session's lifetime, which ends its writes
 	cancel  context.CancelFunc
-	writeMu sync.Mutex
 	// receiveTask reads the server's events for as long as the session is
 	// open.
 	receiveTask *tasks.Task
@@ -892,8 +891,9 @@ func (s *LLMService) sendAudio(ctx context.Context, pcm []byte) {
 	})
 }
 
-// send marshals v and writes it as a text frame, serializing concurrent
-// writes. The write lets the other tasks of the session run.
+// send marshals v and writes it as a text frame. The connection sends writes
+// in the order they were made, and lets the other tasks of the session run
+// while one waits.
 func (s *LLMService) send(v any) error {
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -905,14 +905,7 @@ func (s *LLMService) send(v any) error {
 	if conn == nil {
 		return errNotConnected
 	}
-	// The write lock is taken with the loop let go, so a task waiting for it
-	// never holds the loop the writer needs back.
-	tasks.Await(func() {
-		s.writeMu.Lock()
-		defer s.writeMu.Unlock()
-		err = conn.Write(connCtx, websocket.MessageText, data)
-	})
-	return err
+	return conn.Write(connCtx, websocket.MessageText, data)
 }
 
 // disconnect cancels the session context, closes the socket, and waits for the

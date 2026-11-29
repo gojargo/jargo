@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -255,7 +254,6 @@ type sttStream struct {
 	// serverVAD reports whether the server delimits the utterances. When it
 	// does not, the service commits the audio buffer on the local VAD's stop.
 	serverVAD bool
-	writeMu   sync.Mutex
 	// partial accumulates the utterance in progress. The API streams each
 	// interim as a fragment rather than the running text, and every other jargo
 	// STT service reports interims cumulatively, so the fragments are joined
@@ -278,8 +276,6 @@ func (s *sttStream) Send(audio []byte) error {
 	if len(audio) == 0 {
 		return nil
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	payload, err := json.Marshal(map[string]any{
 		keyType:  "input_audio_buffer.append",
 		keyAudio: base64.StdEncoding.EncodeToString(audio),
@@ -343,8 +339,6 @@ func (s *sttStream) Finalize() error {
 	if err != nil {
 		return err
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageText, payload)
 }
 
