@@ -36,9 +36,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   the session's manager and loop. `processor.Setup.TaskManager` and
   `workers.Config.TaskManager` carry the manager.
 - **Loop diagnostics, through the logger.** A loop logs a warning for each
-  task that holds it for longer than 100 ms (`tasks.DefaultStallTimeout`), with
-  the task's stack. When the default logger logs at debug level, a processor
-  also warns of each frame queued at it by a goroutine that is not a task of
+  task that holds it for longer than 100 ms (`tasks.DefaultStallTimeout`), by
+  name. When the default logger logs at debug level, the warning carries the
+  task's stack, and a processor also warns of each frame queued at it by a goroutine that is not a task of
   its session, once per call site. `tasks.Config.StallTimeout` and `OnStall`
   tune the first check on a loop of your own.
 - **`tts.IOAwaiter` and `stt.IOAwaiter`.** A synthesizer or connector whose

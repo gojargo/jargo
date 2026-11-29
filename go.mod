@@ -26,6 +26,7 @@ require (
 	github.com/livekit/server-sdk-go/v2 v2.19.0
 	github.com/microsoft/onnxruntime/go v0.0.0-20261006082247-e0227cb9d34a
 	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/petermattis/goid v0.0.0-20260918085751-abfca077860b
 	github.com/pion/interceptor v0.1.51
 	github.com/pion/opus v0.1.1-0.20260831205537-1e54f79ccbe1
 	github.com/pion/rtcp v1.2.20
@@ -118,7 +119,6 @@ require (
 	github.com/pb33f/go-yaml v0.1.1 // indirect
 	github.com/pb33f/ordered-map/v2 v2.3.2 // indirect
 	github.com/pelletier/go-toml/v2 v2.4.3 // indirect
-	github.com/petermattis/goid v0.0.0-20260918085751-abfca077860b // indirect
 	github.com/pion/datachannel v1.6.3 // indirect
 	github.com/pion/dtls/v3 v3.1.15 // indirect
 	github.com/pion/ice/v4 v4.4.8 // indirect

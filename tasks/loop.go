@@ -67,10 +67,13 @@ type Config struct {
 // Stall describes a task that held the loop for longer than
 // [Config.StallTimeout].
 type Stall struct {
+	// Task is the name of the task that holds the loop.
+	Task string
 	// Held is how long the task had held the loop when the stall was noticed.
 	Held time.Duration
 	// Stack is the stack of the task's goroutine at that moment, which shows
-	// what it is blocked on.
+	// what it is blocked on. It is collected for an OnStall callback, and for
+	// the log when the default logger logs at debug level.
 	Stack string
 }
 

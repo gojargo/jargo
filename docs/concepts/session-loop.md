@@ -184,12 +184,13 @@ need, release it, then wait.
 ## Finding mistakes
 
 jargo reports the two mistakes this page warns about through the standard
-logger (`log/slog`), each with the stack that made it:
+logger (`log/slog`):
 
 - **A task holding its session up.** Always on. A task that holds the loop for
   longer than 100 ms (`tasks.DefaultStallTimeout`) is logged as a warning, *"a
-  task is holding its session up"*, with the stack of the task at fault, which
-  shows what it is blocked on.
+  task is holding its session up"*, with the task's name. At debug level the
+  warning also carries the stack of the task at fault, which shows what it is
+  blocked on.
 - **A frame queued from outside the session's loop.** On when the default
   logger logs at debug level, because finding the caller's task costs about a
   microsecond per frame. A frame queued at a processor by a goroutine that is

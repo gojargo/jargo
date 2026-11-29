@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"runtime"
 	"strconv"
@@ -32,14 +33,23 @@ func (l *Loop) watch() {
 			continue
 		}
 		reported = grants
-		stall := Stall{Held: held, Stack: stackOf(running.gid.Load())}
+		// The stack is taken only for someone who will read it: collecting it
+		// stops every goroutine of the process for a moment.
+		detailed := l.cfg.OnStall != nil || slog.Default().Enabled(context.Background(), slog.LevelDebug)
+		stall := Stall{Task: running.name, Held: held}
+		if detailed {
+			stall.Stack = stackOf(running.gid.Load())
+		}
 		if l.cfg.OnStall != nil {
 			l.cfg.OnStall(stall)
 			continue
 		}
+		args := []any{"task", stall.Task, "held", stall.Held}
+		if detailed {
+			args = append(args, "stack", stall.Stack)
+		}
 		slog.Warn("a task is holding its session up: it blocks without tasks.Await, "+
-			"or computes something that belongs off the loop",
-			"held", stall.Held, "stack", stall.Stack)
+			"or computes something that belongs off the loop", args...)
 	}
 }
 
