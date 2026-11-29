@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // scriptGen runs each generation through the next script in line, so a test
@@ -141,7 +142,7 @@ func TestTTFATIsPushedWhenTheAnswerTokenArrives(t *testing.T) {
 		if err := emit("Hello"); err != nil {
 			return err
 		}
-		time.Sleep(streamGap)
+		_ = tasks.Sleep(ctx, streamGap)
 		return emit(" there.")
 	})
 	ttfat, at := ttfatsOf(t, got)
@@ -215,7 +216,7 @@ func TestInterruptedResponseDoesNotLeakTTFATIntoTheNext(t *testing.T) {
 		func(ctx context.Context, g *scriptGen, _ llm.Emit) error {
 			g.StartTTFBMetrics()
 			g.StopTTFBMetrics(ctx)
-			time.Sleep(gap) // No answer token arrives.
+			_ = tasks.Sleep(ctx, gap) // No answer token arrives.
 			return nil
 		},
 		func(ctx context.Context, g *scriptGen, emit llm.Emit) error {
@@ -269,7 +270,7 @@ func TestTTFATIsRecordedBeforeTheTurnCompletionExtensionHoldsTheTextBack(t *test
 		if err := emit("Hello"); err != nil {
 			return err
 		}
-		time.Sleep(streamGap)
+		_ = tasks.Sleep(ctx, streamGap)
 		return nil
 	})
 	ttfat, _ := ttfatsOf(t, got)

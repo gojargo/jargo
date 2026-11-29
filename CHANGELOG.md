@@ -182,6 +182,10 @@ the breaking changes below come from. Build on 1.1.0.
 
 ### Fixed
 
+- **A refused handshake's wait no longer holds the session up.** The HeyGen
+  and AssemblyAI synthesizers waited the delay their server asked for before a
+  redial while holding the session's loop, so nothing else of the session ran
+  for that long.
 - **A websocket connection is no longer left open behind its service.** A
   Gradium TTS message that could not be read marked the connection gone while
   it was still open, so the redial skipped closing it; it is now closed. A
