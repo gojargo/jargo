@@ -102,3 +102,17 @@ func TestTTFARearmedEachResponse(t *testing.T) {
 		t.Errorf("second ttfa = %s, want about 500ms", second.ttfa)
 	}
 }
+
+// The onset scan reads audio that ends partway through a sample, as a chunk cut
+// at any byte does.
+func TestSpeechOnsetToleratesAPartialTrailingSample(t *testing.T) {
+	silence := make([]byte, 2*1600)
+	var speech []byte
+	for range 1600 {
+		speech = append(speech, 0x00, 0x40, 0x00, 0xc0)
+	}
+	m := measuredMeter(0)
+	if !m.processTTFA(append(append(silence, speech...), 0x01), ttfaTestRate, 1) {
+		t.Fatal("no speech onset found in audio ending mid-sample")
+	}
+}
