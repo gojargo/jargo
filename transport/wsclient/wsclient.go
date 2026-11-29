@@ -26,6 +26,7 @@ import (
 	"github.com/gojargo/jargo/internal/shared"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/protobuf"
@@ -108,14 +109,17 @@ type Session struct {
 
 	writeMu sync.Mutex
 
-	mu    sync.Mutex
-	conn  *websocket.Conn
-	state connState
-	// stopping records that this side is disconnecting, so the read loop ending
-	// is not reported as the server going away.
-	stopping   bool
-	readCancel context.CancelFunc
-	readDone   chan struct{}
+	mu sync.Mutex
+	// taskManager creates the client task. It is the one the transports were
+	// set up with.
+	taskManager *tasks.Manager
+	conn        *websocket.Conn
+	state       connState
+	// stopping records that this side is disconnecting, so the read ending is
+	// not reported as the server going away.
+	stopping bool
+	// clientTask reads the connection.
+	clientTask *tasks.Task
 	// closeErr is the error the server ending the connection made the read
 	// fail with, which carries its close code and reason when it sent them.
 	closeErr error
@@ -130,6 +134,17 @@ func NewSession(uri string, params Params, callbacks Callbacks, transportName st
 // String implements fmt.Stringer.
 func (s *Session) String() string { return s.transportName + "::WebsocketClientSession" }
 
+// Setup gives the session the task manager its client task is created with.
+// The transports sharing the session both call it while they are set up; the
+// first manager given is kept.
+func (s *Session) Setup(tm *tasks.Manager) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.taskManager == nil {
+		s.taskManager = tm
+	}
+}
+
 // Connect connects to the WebSocket server.
 //
 // An input and an output transport share this session and both connect it
@@ -141,7 +156,15 @@ func (s *Session) Connect(ctx context.Context) error {
 func (s *Session) connect(ctx context.Context) error {
 	dialCtx, cancel := context.WithTimeout(ctx, openTimeout)
 	defer cancel()
-	conn, resp, err := websocket.Dial(dialCtx, s.uri, &websocket.DialOptions{HTTPHeader: s.params.AdditionalHeaders})
+	var (
+		conn *websocket.Conn
+		resp *http.Response
+		err  error
+	)
+	tasks.Await(func() {
+		//nolint:bodyclose // closed below, outside the closure
+		conn, resp, err = websocket.Dial(dialCtx, s.uri, &websocket.DialOptions{HTTPHeader: s.params.AdditionalHeaders})
+	})
 	if err != nil && resp != nil && resp.StatusCode != http.StatusSwitchingProtocols {
 		// The server answered and refused the upgrade: a typed refusal, so a
 		// caller can tell it from a bug on this side.
@@ -161,14 +184,18 @@ func (s *Session) connect(ctx context.Context) error {
 
 	// The read outlives the context it was connected under, which belongs to
 	// setting the pipeline up. It is ended by Disconnect.
-	readCtx, readCancel := context.WithCancel(context.WithoutCancel(ctx))
-	done := make(chan struct{})
+	readCtx := context.WithoutCancel(ctx)
 	s.mu.Lock()
 	s.conn, s.state, s.stopping, s.closeErr = conn, stateOpen, false, nil
-	s.readCancel, s.readDone = readCancel, done
+	tm := s.taskManager
 	s.mu.Unlock()
 
-	go s.clientTaskHandler(readCtx, conn, done)
+	task := tm.CreateTask(readCtx, s.String()+"::client_task_handler", func(ctx context.Context) {
+		s.clientTaskHandler(ctx, conn)
+	})
+	s.mu.Lock()
+	s.clientTask = task
+	s.mu.Unlock()
 	if s.callbacks.OnConnected != nil {
 		s.callbacks.OnConnected(ctx, conn)
 	}
@@ -179,33 +206,49 @@ func (s *Session) connect(ctx context.Context) error {
 //
 // It runs once the last of the transports sharing this session has let go, so
 // neither is left sending over a closed socket.
-func (s *Session) Disconnect(context.Context) error {
-	return s.connection.Release(func() error {
-		s.disconnect()
+//
+// The connection is closed once the release is over rather than inside it,
+// since closing waits for the server and for the client task, and the release
+// holds a lock the other transport may be waiting on.
+func (s *Session) Disconnect(ctx context.Context) error {
+	var conn *websocket.Conn
+	var task *tasks.Task
+	err := s.connection.Release(func() error {
+		conn, task = s.beginDisconnect()
 		return nil
 	})
+	if conn != nil {
+		s.disconnect(ctx, conn, task)
+	}
+	return err
 }
 
-func (s *Session) disconnect() {
+// beginDisconnect marks the connection as closing and returns it with its
+// client task, or nil when there is none.
+func (s *Session) beginDisconnect() (*websocket.Conn, *tasks.Task) {
 	s.mu.Lock()
-	conn := s.conn
-	if conn == nil {
-		s.mu.Unlock()
-		return
+	defer s.mu.Unlock()
+	if s.conn == nil {
+		return nil, nil
 	}
 	s.state, s.stopping = stateClosing, true
-	cancel, done := s.readCancel, s.readDone
-	s.mu.Unlock()
+	return s.conn, s.clientTask
+}
 
+// disconnect closes conn and ends its client task. The waits are off the loop,
+// so the rest of the session runs meanwhile, the client task reading the
+// server's answer to the close included.
+func (s *Session) disconnect(ctx context.Context, conn *websocket.Conn, task *tasks.Task) {
 	// The close frame goes out first so the server sees the session end
 	// normally. Canceling the read first would drop the connection under it.
-	_ = conn.Close(websocket.StatusNormalClosure, "")
-	cancel()
-	<-done
+	tasks.Await(func() { _ = conn.Close(websocket.StatusNormalClosure, "") })
+	if task != nil {
+		_ = s.taskManager.CancelTask(context.WithoutCancel(ctx), task, 0)
+	}
 	_ = conn.CloseNow()
 
 	s.mu.Lock()
-	s.conn, s.state = nil, stateNone
+	s.conn, s.state, s.clientTask = nil, stateNone, nil
 	s.mu.Unlock()
 }
 
@@ -221,9 +264,14 @@ func (s *Session) Send(ctx context.Context, message wsserver.Message) bool {
 	if message.Binary {
 		typ = websocket.MessageBinary
 	}
-	s.writeMu.Lock()
-	err := conn.Write(ctx, typ, message.Data)
-	s.writeMu.Unlock()
+	// The write waits off the loop, and so does the lock that keeps two writes
+	// from going out at once: it is never held by a task that holds the loop.
+	var err error
+	tasks.Await(func() {
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
+		err = conn.Write(ctx, typ, message.Data)
+	})
 	if err != nil {
 		slog.Error("exception sending data", "session", s.String(), "err", err)
 		return false
@@ -256,11 +304,15 @@ func (s *Session) IsClosing() bool {
 }
 
 // clientTaskHandler reads the connection's messages until it closes, then
-// reports the connection gone unless this side closed it.
-func (s *Session) clientTaskHandler(ctx context.Context, conn *websocket.Conn, done chan struct{}) {
-	defer close(done)
+// reports the connection gone unless this side closed it. Only the read waits
+// off the loop; each message is handled holding it.
+func (s *Session) clientTaskHandler(ctx context.Context, conn *websocket.Conn) {
 	for {
-		_, message, err := conn.Read(ctx)
+		var (
+			message []byte
+			err     error
+		)
+		tasks.Await(func() { _, message, err = conn.Read(ctx) })
 		if err != nil {
 			s.mu.Lock()
 			stopping := s.stopping
@@ -332,6 +384,7 @@ func (in *InputTransport) Setup(ctx context.Context, s processor.Setup) error {
 	if err := in.BaseInput.Setup(ctx, s); err != nil {
 		return err
 	}
+	in.session.Setup(s.TaskManager)
 	if in.params.Serializer != nil {
 		if err := in.params.Serializer.Setup(s); err != nil {
 			return err
@@ -440,6 +493,7 @@ func (out *OutputTransport) Setup(ctx context.Context, s processor.Setup) error 
 	if err := out.BaseOutput.Setup(ctx, s); err != nil {
 		return err
 	}
+	out.session.Setup(s.TaskManager)
 
 	bytesPerSecond := out.SampleRate() * out.channels() * 2
 	out.paceMu.Lock()
@@ -527,8 +581,8 @@ func (out *OutputTransport) WriteFrame(ctx context.Context, f frames.Frame) (boo
 	return true, nil
 }
 
-// writeAudioSleep simulates audio playback timing, blocking until the next
-// chunk is due.
+// writeAudioSleep simulates audio playback timing, waiting until the next
+// chunk is due while the rest of the session runs.
 func (out *OutputTransport) writeAudioSleep(ctx context.Context) {
 	out.paceMu.Lock()
 	interval, next := out.sendInterval, out.nextSendTime
@@ -536,12 +590,7 @@ func (out *OutputTransport) writeAudioSleep(ctx context.Context) {
 
 	sleep := max(0, time.Until(next))
 	if sleep > 0 {
-		timer := time.NewTimer(sleep)
-		select {
-		case <-ctx.Done():
-		case <-timer.C:
-		}
-		timer.Stop()
+		_ = tasks.Sleep(ctx, sleep)
 	}
 
 	out.paceMu.Lock()
