@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"net/http"
 	neturl "net/url"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -77,6 +78,16 @@ type Conn struct {
 	// ended. Both are nil when the connection has none.
 	stopPinging   context.CancelFunc
 	keepaliveDone chan struct{}
+
+	// Writes go out in the order Write was called, although each waits off the
+	// session's loop: a write takes a ticket when it is called and is sent once
+	// every ticket before it has been. A write whose context ends while it waits
+	// gives its ticket up, and the ones after it do not wait for it.
+	writeMu      sync.Mutex
+	writeTurn    *sync.Cond
+	nextTicket   uint64
+	servedTicket uint64
+	givenUp      map[uint64]bool
 }
 
 // Read reads the next message. It is the underlying connection's, marked as a
@@ -94,6 +105,20 @@ func (c *Conn) Read(ctx context.Context) (typ websocket.MessageType, p []byte, e
 func (c *Conn) Ping(ctx context.Context) (err error) {
 	tasks.Await(func() { err = c.Conn.Ping(ctx) })
 	return err
+}
+
+// Next waits for the next value on reads, where a goroutine reading a
+// connection hands over what it read, letting go of the session's loop while it
+// waits. It returns ctx's error when ctx ends first.
+func Next[T any](ctx context.Context, reads <-chan T) (v T, err error) {
+	tasks.Await(func() {
+		select {
+		case v = <-reads:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	})
+	return v, err
 }
 
 // startKeepalive pings the peer every interval and drops the connection when a
@@ -171,21 +196,85 @@ func (c *Conn) endKeepalive() {
 // write's context ends, so the send fails the way any dropped connection does
 // and the service's reconnect handling takes over.
 //
-// It lets go of the session's loop while it sends.
+// It lets go of the session's loop while it sends. Messages still go out in the
+// order Write was called, as they would on a connection a single goroutine
+// writes to.
 func (c *Conn) Write(ctx context.Context, typ websocket.MessageType, p []byte) (err error) {
+	ticket := c.takeTicket()
 	if c.sendTimeout <= 0 {
-		tasks.Await(func() { err = c.Conn.Write(ctx, typ, p) })
+		tasks.Await(func() {
+			if err = c.waitTurn(ctx, ticket); err != nil {
+				return
+			}
+			defer c.endTurn()
+			err = c.Conn.Write(ctx, typ, p)
+		})
 		return err
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, c.sendTimeout)
 	defer cancel()
-	tasks.Await(func() { err = c.Conn.Write(sendCtx, typ, p) })
+	tasks.Await(func() {
+		if err = c.waitTurn(ctx, ticket); err != nil {
+			return
+		}
+		defer c.endTurn()
+		err = c.Conn.Write(sendCtx, typ, p)
+	})
 	if err != nil && ctx.Err() == nil && errors.Is(sendCtx.Err(), context.DeadlineExceeded) {
 		slog.Warn("websocket send did not complete in time; the peer has stopped reading, "+
 			"dropping the connection", "timeout", c.sendTimeout)
 		return fmt.Errorf("%w within %s: %w", ErrSendTimeout, c.sendTimeout, err)
 	}
 	return err
+}
+
+// takeTicket gives a write its place in the order writes go out.
+func (c *Conn) takeTicket() uint64 {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.writeTurn == nil {
+		c.writeTurn = sync.NewCond(&c.writeMu)
+	}
+	t := c.nextTicket
+	c.nextTicket++
+	return t
+}
+
+// waitTurn waits until every write that took a ticket before this one has been
+// sent, or until ctx ends, which gives the ticket up. It runs off the session's
+// loop.
+func (c *Conn) waitTurn(ctx context.Context, ticket uint64) error {
+	stop := context.AfterFunc(ctx, func() {
+		c.writeMu.Lock()
+		defer c.writeMu.Unlock()
+		c.writeTurn.Broadcast()
+	})
+	defer stop()
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	for c.servedTicket != ticket {
+		if err := ctx.Err(); err != nil {
+			if c.givenUp == nil {
+				c.givenUp = map[uint64]bool{}
+			}
+			c.givenUp[ticket] = true
+			return err
+		}
+		c.writeTurn.Wait()
+	}
+	return nil
+}
+
+// endTurn lets the next write go, past the tickets given up.
+func (c *Conn) endTurn() {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	c.servedTicket++
+	for c.givenUp[c.servedTicket] {
+		delete(c.givenUp, c.servedTicket)
+		c.servedTicket++
+	}
+	c.writeTurn.Broadcast()
 }
 
 // ErrSendTimeout is wrapped by the error of a send that outlasted the send

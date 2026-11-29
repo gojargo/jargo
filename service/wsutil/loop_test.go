@@ -2,6 +2,8 @@ package wsutil_test
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -49,6 +51,60 @@ func TestReadLetsGoOfTheLoop(t *testing.T) {
 	}
 	if !heldAfterRead {
 		t.Error("the reader did not hold the loop again after its read")
+	}
+}
+
+// stallingServer accepts a WebSocket and reads one message, then stops reading,
+// so a large write to it gets stuck once the buffers fill.
+func stallingServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{"*"}})
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.CloseNow() }()
+		_, _, _ = c.Read(r.Context())
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// A write waits for the writes called before it, and gives up its turn when its
+// context ends first: a write stuck behind a peer that stopped reading does not
+// hold up one that is bounded.
+func TestWriteGivesUpItsTurnWhenItsContextEnds(t *testing.T) {
+	srv := stallingServer(t)
+	conn, err := wsutil.Dial(t.Context(), wsURL(srv), nil, wsutil.DefaultReadLimit)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer func() { _ = conn.CloseNow() }()
+	conn.SetSendTimeout(0)
+	if err := conn.Write(t.Context(), websocket.MessageText, []byte("first")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	stuck := make(chan error, 1)
+	go func() { stuck <- conn.Write(t.Context(), websocket.MessageBinary, make([]byte, 64<<20)) }()
+	time.Sleep(200 * time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err = conn.Write(ctx, websocket.MessageText, []byte("bounded"))
+	if err == nil {
+		t.Fatal("a write behind a stuck one went out")
+	}
+	if waited := time.Since(start); waited > 2*time.Second {
+		t.Errorf("the bounded write waited %s behind the stuck one", waited)
+	}
+	_ = conn.CloseNow()
+	select {
+	case <-stuck:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stuck write did not end with the connection")
 	}
 }
 
