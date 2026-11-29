@@ -18,6 +18,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/tasks"
 	"golang.org/x/oauth2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -68,8 +69,7 @@ func bareStream(t *testing.T, elapsed time.Duration) *sttStream {
 		ctx:       ctx,
 		cancel:    cancel,
 		queue:     newRequestQueue(),
-		results:   make(chan []stt.Result, 8),
-		done:      make(chan struct{}),
+		results:   tasks.NewQueue[recognized](),
 	}
 	s.setStreamStartTime(time.Now().Add(-elapsed))
 	return s
@@ -79,12 +79,11 @@ func bareStream(t *testing.T, elapsed time.Duration) *sttStream {
 func drained(s *sttStream) []stt.Result {
 	var out []stt.Result
 	for {
-		select {
-		case r := <-s.results:
-			out = append(out, r...)
-		default:
+		r, ok := s.results.GetNowait()
+		if !ok {
 			return out
 		}
+		out = append(out, r.results...)
 	}
 }
 

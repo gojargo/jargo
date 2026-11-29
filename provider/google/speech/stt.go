@@ -291,7 +291,9 @@ func newSTT(
 	return svc, c
 }
 
-// sttConnector opens streaming recognition sessions.
+// sttConnector opens streaming recognition sessions. They run on the session's
+// loop (see AwaitsIO): their tasks are the service's, and they let go of the
+// loop only at each wait, on the gRPC call and on their queues.
 type sttConnector struct {
 	cfg  STTConfig
 	live *STTSettings
@@ -304,6 +306,10 @@ type sttConnector struct {
 	// with. Tests point the client at a local server this way.
 	clientOptions func() []option.ClientOption
 }
+
+// AwaitsIO reports that every wait of the sessions lets go of the session's
+// loop, so the service calls them on the loop (see stt.IOAwaiter).
+func (c *sttConnector) AwaitsIO() bool { return true }
 
 // Metadata reports the transcript latency the turn strategies size their wait
 // by, and the model recognition is billed against.
@@ -458,18 +464,30 @@ func (c *sttConnector) newClient(ctx context.Context) (*speechapi.Client, error)
 // and starts the task that streams the audio Send queues to Google. A setting
 // Google's API cannot represent, or a project that cannot be found, will not
 // change on a retry, so either is reported as permanent.
+//
+// It runs on the session's loop. The settings are all read before its first
+// wait, so the session opens from one state of them; it lets go of the loop
+// while it reads the key file for the project and builds the client.
 func (c *sttConnector) Connect(ctx context.Context, sampleRate int) (stt.Stream, error) {
 	slog.Debug("Connecting to Google Speech-to-Text")
 
-	project, err := c.cfg.projectID()
-	if err != nil {
-		return nil, stt.Permanent(err)
-	}
 	config, err := c.streamingConfig(sampleRate)
 	if err != nil {
 		return nil, stt.Permanent(err)
 	}
-	client, err := c.newClient(ctx)
+	primary := c.languageCodes()[0]
+	var (
+		project string
+		client  *speechapi.Client
+	)
+	tasks.Await(func() {
+		project, err = c.cfg.projectID()
+		if err != nil {
+			err = stt.Permanent(err)
+			return
+		}
+		client, err = c.newClient(ctx)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -480,18 +498,16 @@ func (c *sttConnector) Connect(ctx context.Context, sampleRate int) (stt.Stream,
 		client:     client,
 		config:     config,
 		recognizer: fmt.Sprintf("projects/%s/locations/%s/recognizers/_", project, c.cfg.Location),
-		language:   c.languageCodes()[0],
+		language:   primary,
 		limit:      c.streamingLimit,
 		ctx:        streamCtx,
 		cancel:     cancel,
 		queue:      newRequestQueue(),
-		results:    make(chan []stt.Result),
-		done:       make(chan struct{}),
+		results:    tasks.NewQueue[recognized](),
 	}
 	s.setStreamStartTime(time.Now())
-	// The streaming task. It is not canceled before it
-	// runs: it notices the stream's context ending itself, and closes done
-	// either way.
+	// The streaming task. It is not canceled before it runs: it notices the
+	// stream's context ending itself, and reports its end either way.
 	c.taskManager().CreateTask(context.WithoutCancel(streamCtx), "stream_audio",
 		func(context.Context) { s.streamAudio() })
 	return s, nil
@@ -538,16 +554,28 @@ type sttStream struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	queue  *requestQueue
-	// results carries what a call recognized to Recv.
-	results chan []stt.Result
-	// done is closed when the streaming task ends, and err says why.
-	done chan struct{}
-	err  error
+	// results carries what a call recognized to Recv, and then the end of the
+	// streaming task, when err says why it ended.
+	results *tasks.Queue[recognized]
+	err     error
+	// ended is set once the streaming task has ended.
+	ended tasks.Event
 
+	// mu guards streamStartTime, which the streaming task and the task sending
+	// a call's requests both use. They take turns on the session's loop, but a
+	// session opened by a connector driving no service runs them as plain
+	// goroutines. It is never held across a wait.
 	mu sync.Mutex
 	// streamStartTime is when the current call was opened, which is what the
 	// streaming limit is measured from.
 	streamStartTime time.Time
+}
+
+// recognized is what the streaming task hands Recv: what a call recognized,
+// or the end of the task.
+type recognized struct {
+	results []stt.Result
+	end     bool
 }
 
 // Send queues a chunk of PCM for the streaming task to send.
@@ -556,24 +584,27 @@ func (s *sttStream) Send(audio []byte) error {
 	return nil
 }
 
-// Recv returns the next batch of results. It returns io.EOF when the streaming
-// task ended because Google ended a call before the limit, and the context's
-// error when the session was closed.
+// Recv returns the next batch of results, waiting for it with the loop let go.
+// It returns io.EOF when the streaming task ended because Google ended a call
+// before the limit, and the context's error when the session was closed.
 func (s *sttStream) Recv() ([]stt.Result, error) {
-	select {
-	case r := <-s.results:
-		return r, nil
-	case <-s.done:
+	item, _ := s.results.Get(context.Background(), tasks.Current())
+	if item.end {
+		// Left for any later read, which the session has ended for too.
+		s.results.Put(item)
 		return nil, s.err
 	}
+	return item.results, nil
 }
 
 // Close stops the streaming task, which ends the call it is on, and releases
-// the client.
+// the client. It lets go of the loop while it waits for both.
 func (s *sttStream) Close() error {
 	s.cancel()
-	<-s.done
-	return s.client.Close()
+	s.ended.Wait(context.Background(), tasks.Current())
+	var err error
+	tasks.Await(func() { err = s.client.Close() })
+	return err
 }
 
 func (s *sttStream) setStreamStartTime(t time.Time) {
@@ -595,20 +626,21 @@ func (s *sttStream) limitReached() bool {
 // followed by the next at once; one that failed is reported and followed by
 // the next a second later; one Google ended on its own ends the session.
 //
-// It runs on the session's loop, and lets go of it while it waits: the gRPC
-// client blocks, so each call runs off the loop.
+// It is a task of the service, running on the session's loop, and lets go of
+// it only while it waits: for audio, for a call to open and for its responses,
+// and through the delay after a failure.
 func (s *sttStream) streamAudio() {
-	defer close(s.done)
+	defer func() {
+		s.results.Put(recognized{end: true})
+		s.ended.Set()
+	}()
 	for {
-		var queued bool
-		tasks.Await(func() { queued = s.queue.wait(s.ctx) })
-		if !queued {
+		if !s.queue.wait(s.ctx) {
 			s.err = s.ctx.Err()
 			return
 		}
 
-		var err error
-		tasks.Await(func() { err = s.recognize() })
+		err := s.recognize()
 		if s.ctx.Err() != nil {
 			s.err = s.ctx.Err()
 			return
@@ -634,21 +666,26 @@ func (s *sttStream) streamAudio() {
 	}
 }
 
-// recognize runs one streaming call: the requests go out on a task of their
-// own while the responses are read here, until Google ends the call.
+// recognize runs one streaming call: the requests go out on a task of the
+// service of their own while the responses are read here, until Google ends
+// the call. Each wait on the call lets go of the loop.
 func (s *sttStream) recognize() error {
 	callCtx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
-	call, err := s.client.StreamingRecognize(callCtx)
+	var (
+		call speechpb.Speech_StreamingRecognizeClient
+		err  error
+	)
+	tasks.Await(func() { call, err = s.client.StreamingRecognize(callCtx) })
 	if err != nil {
 		return err
 	}
-	var requests sync.WaitGroup
-	requests.Go(func() { s.requestGenerator(callCtx, call) })
+	requests := s.connector.taskManager().CreateTask(callCtx, "request_generator",
+		func(ctx context.Context) { s.requestGenerator(ctx, call) })
 	err = s.processResponses(call)
 	// The responses have ended, so the requests have nowhere to go.
 	cancel()
-	requests.Wait()
+	_ = requests.Wait(context.WithoutCancel(s.ctx))
 	return err
 }
 
@@ -660,11 +697,10 @@ func (s *sttStream) requestGenerator(ctx context.Context, call speechpb.Speech_S
 	slog.Debug("Using recognizer path", "recognizer", s.recognizer)
 
 	// Send initial config.
-	err := call.Send(&speechpb.StreamingRecognizeRequest{
+	if !s.sendRequest(call, &speechpb.StreamingRecognizeRequest{
 		Recognizer:       s.recognizer,
 		StreamingRequest: &speechpb.StreamingRecognizeRequest_StreamingConfig{StreamingConfig: s.config},
-	})
-	if err != nil {
+	}) {
 		// The call has failed, which its responses report.
 		return
 	}
@@ -679,17 +715,27 @@ func (s *sttStream) requestGenerator(ctx context.Context, call speechpb.Speech_S
 			slog.Debug("Streaming limit reached, initiating graceful reconnection")
 			// Put the current audio chunk back in the queue.
 			s.queue.put(audio)
-			_ = call.CloseSend()
+			tasks.Await(func() { _ = call.CloseSend() })
 			return
 		}
 
-		err := call.Send(&speechpb.StreamingRecognizeRequest{
+		if !s.sendRequest(call, &speechpb.StreamingRecognizeRequest{
 			StreamingRequest: &speechpb.StreamingRecognizeRequest_Audio{Audio: audio},
-		})
-		if err != nil {
+		}) {
 			return
 		}
 	}
+}
+
+// sendRequest sends one request on the call, letting go of the loop until the
+// call has taken it, and reports whether it did. A call that failed reports
+// why through its responses.
+func (s *sttStream) sendRequest(
+	call speechpb.Speech_StreamingRecognizeClient, req *speechpb.StreamingRecognizeRequest,
+) bool {
+	var err error
+	tasks.Await(func() { err = call.Send(req) })
+	return err == nil
 }
 
 // processResponses reads a call's responses until Google ends it, handing
@@ -700,9 +746,16 @@ func (s *sttStream) requestGenerator(ctx context.Context, call speechpb.Speech_S
 // A call Google aborts for inactivity, which it does after ten seconds with no
 // audio, is not unexpected and is only logged; the session replaces it all the
 // same.
+//
+// It lets go of the loop while it waits for a response, and handles each one
+// on it.
 func (s *sttStream) processResponses(call recognizeStream) error {
 	for {
-		response, err := call.Recv()
+		var (
+			response *speechpb.StreamingRecognizeResponse
+			err      error
+		)
+		tasks.Await(func() { response, err = call.Recv() })
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
@@ -718,14 +771,8 @@ func (s *sttStream) processResponses(call recognizeStream) error {
 			return err
 		}
 
-		results := s.responseResults(response)
-		if len(results) == 0 {
-			continue
-		}
-		select {
-		case s.results <- results:
-		case <-s.ctx.Done():
-			return s.ctx.Err()
+		if results := s.responseResults(response); len(results) > 0 {
+			s.results.Put(recognized{results: results})
 		}
 	}
 }
@@ -756,64 +803,45 @@ func (s *sttStream) responseResults(response *speechpb.StreamingRecognizeRespons
 }
 
 // requestQueue is the audio waiting to be sent, unbounded so queuing never
-// blocks the pipeline.
+// blocks the pipeline. Its waits let go of the session's loop.
 type requestQueue struct {
-	mu    sync.Mutex
-	items [][]byte
-	// ready is signaled when an item is added.
-	ready chan struct{}
+	// queue holds the chunks. wait looks at the front without taking it, so
+	// what it takes is kept in head, and held set, until get hands it out.
+	queue *tasks.Queue[[]byte]
+	head  []byte
+	held  bool
 }
 
 func newRequestQueue() *requestQueue {
-	return &requestQueue{ready: make(chan struct{}, 1)}
+	return &requestQueue{queue: tasks.NewQueue[[]byte]()}
 }
 
 // put adds a chunk at the back of the queue.
 func (q *requestQueue) put(audio []byte) {
-	q.mu.Lock()
-	q.items = append(q.items, audio)
-	q.mu.Unlock()
-	select {
-	case q.ready <- struct{}{}:
-	default:
-	}
+	q.queue.Put(audio)
 }
 
 // get takes the chunk at the front of the queue, waiting for one. It reports
 // false when ctx ends first.
 func (q *requestQueue) get(ctx context.Context) ([]byte, bool) {
-	for {
-		q.mu.Lock()
-		if len(q.items) > 0 {
-			audio := q.items[0]
-			q.items[0] = nil
-			q.items = q.items[1:]
-			q.mu.Unlock()
-			return audio, true
-		}
-		q.mu.Unlock()
-		select {
-		case <-q.ready:
-		case <-ctx.Done():
-			return nil, false
-		}
+	if !q.wait(ctx) {
+		return nil, false
 	}
+	audio := q.head
+	q.head, q.held = nil, false
+	return audio, true
 }
 
-// wait blocks until the queue holds a chunk, without taking it. It reports
+// wait waits until the queue holds a chunk, without taking it. It reports
 // false when ctx ends first.
 func (q *requestQueue) wait(ctx context.Context) bool {
-	for {
-		q.mu.Lock()
-		waiting := len(q.items) > 0
-		q.mu.Unlock()
-		if waiting {
-			return true
-		}
-		select {
-		case <-q.ready:
-		case <-ctx.Done():
-			return false
-		}
+	if q.held {
+		return true
 	}
+	audio, ok := q.queue.Get(ctx, tasks.Current())
+	if !ok {
+		return false
+	}
+	q.head, q.held = audio, true
+	return true
 }

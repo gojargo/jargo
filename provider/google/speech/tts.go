@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"sync"
 
 	ttsapi "cloud.google.com/go/texttospeech/apiv1"
 	"cloud.google.com/go/texttospeech/apiv1/texttospeechpb"
@@ -16,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/provider/google/internal/gcloud"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/tasks"
 	"google.golang.org/api/option"
 )
 
@@ -152,6 +152,10 @@ func newTTSSettings(cfg TTSConfig) *TTSSettings {
 // synthesizeStream is a streaming synthesis call.
 type synthesizeStream = texttospeechpb.TextToSpeech_StreamingSynthesizeClient
 
+// ttsSynthesizer runs on the session's loop (see AwaitsIO), and lets go of it
+// at each call that waits: building the client, which resolves the
+// credentials, and on the streaming call, opening it, sending a request,
+// half-closing it and receiving the next response.
 type ttsSynthesizer struct {
 	cfg  TTSConfig
 	live *TTSSettings
@@ -160,14 +164,17 @@ type ttsSynthesizer struct {
 	// with. Tests point the client at a local server this way.
 	clientOptions func() []option.ClientOption
 
-	// mu guards the client, built on first use and reused across syntheses so
-	// a sentence does not pay for a fresh connection.
-	mu     sync.Mutex
+	// client is built on first use and reused across syntheses so a sentence
+	// does not pay for a fresh connection. It is only touched on the loop.
 	client *ttsapi.Client
 }
 
 // SampleRate reports the requested PCM output rate.
 func (s *ttsSynthesizer) SampleRate() int { return s.cfg.SampleRate }
+
+// AwaitsIO reports that every wait of the synthesizer lets go of the session's
+// loop, so the base calls it on the loop (see tts.IOAwaiter).
+func (s *ttsSynthesizer) AwaitsIO() bool { return true }
 
 // Settings is the configuration a caller may change while the pipeline runs,
 // implementing tts.SettingsHolder.
@@ -185,27 +192,45 @@ func (s *ttsSynthesizer) Metadata() tts.Metadata {
 	return tts.Metadata{VoiceID: voice}
 }
 
-// Close releases the client, implementing tts.Closer.
+// Close releases the client, implementing tts.Closer. It lets go of the loop
+// while the client shuts down.
 func (s *ttsSynthesizer) Close() error {
-	s.mu.Lock()
 	client := s.client
 	s.client = nil
-	s.mu.Unlock()
 	if client == nil {
 		return nil
 	}
-	return client.Close()
+	var err error
+	tasks.Await(func() { err = client.Close() })
+	return err
 }
 
-// textToSpeechClient returns the shared client, building it on first use. The
-// token source it is authorized with outlives the call that built it, so it is
-// not tied to that call's context.
+// textToSpeechClient returns the shared client, building it on first use with
+// the loop let go. A client another synthesis built meanwhile is the one kept.
 func (s *ttsSynthesizer) textToSpeechClient(ctx context.Context) (*ttsapi.Client, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.client != nil {
 		return s.client, nil
 	}
+	var (
+		client *ttsapi.Client
+		err    error
+	)
+	tasks.Await(func() { client, err = s.newClient(ctx) })
+	if err != nil {
+		return nil, err
+	}
+	if s.client != nil {
+		tasks.Await(func() { _ = client.Close() })
+		return s.client, nil
+	}
+	s.client = client
+	return client, nil
+}
+
+// newClient builds a client. The token source it is authorized with outlives
+// the call that built it, so it is not tied to that call's context. It reads
+// the key file, so it is called off the loop.
+func (s *ttsSynthesizer) newClient(ctx context.Context) (*ttsapi.Client, error) {
 	ctx = context.WithoutCancel(ctx)
 	var opts []option.ClientOption
 	if s.clientOptions != nil {
@@ -220,12 +245,7 @@ func (s *ttsSynthesizer) textToSpeechClient(ctx context.Context) (*ttsapi.Client
 			opts = append(opts, option.WithEndpoint(s.cfg.Location+"-texttospeech.googleapis.com:443"))
 		}
 	}
-	client, err := ttsapi.NewClient(ctx, opts...)
-	if err != nil {
-		return nil, err
-	}
-	s.client = client
-	return client, nil
+	return ttsapi.NewClient(ctx, opts...)
 }
 
 // streamingConfig builds the configuration a streaming call opens with: the
@@ -267,11 +287,16 @@ func (s *ttsSynthesizer) streamTTS(
 	if err != nil {
 		return err
 	}
-	call, err := client.StreamingSynthesize(ctx)
+	// The call is canceled however the synthesis ends, which releases a call
+	// left before Google ended it.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var call synthesizeStream
+	tasks.Await(func() { call, err = client.StreamingSynthesize(ctx) })
 	if err != nil {
 		return err
 	}
-	if err := s.sendRequests(call, config, text); err != nil {
+	if err = s.sendRequests(call, config, text); err != nil {
 		return err
 	}
 	tts.StartUsageMetrics(ctx, text)
@@ -280,7 +305,8 @@ func (s *ttsSynthesizer) streamTTS(
 	chunkSize := tts.ChunkSize(s.SampleRate())
 	var audioBuffer []byte
 	for {
-		response, err := call.Recv()
+		var response *texttospeechpb.StreamingSynthesizeResponse
+		tasks.Await(func() { response, err = call.Recv() })
 		if errors.Is(err, io.EOF) {
 			break
 		}
@@ -316,24 +342,26 @@ func (s *ttsSynthesizer) sendRequests(
 	return err
 }
 
+// send writes the requests and half-closes the call, letting go of the loop
+// for each.
 func (s *ttsSynthesizer) send(
 	call synthesizeStream, config *texttospeechpb.StreamingSynthesizeConfig, text string,
 ) error {
-	err := call.Send(&texttospeechpb.StreamingSynthesizeRequest{
-		StreamingRequest: &texttospeechpb.StreamingSynthesizeRequest_StreamingConfig{StreamingConfig: config},
-	})
-	if err != nil {
-		return err
-	}
-	err = call.Send(&texttospeechpb.StreamingSynthesizeRequest{
-		StreamingRequest: &texttospeechpb.StreamingSynthesizeRequest_Input{
+	requests := []*texttospeechpb.StreamingSynthesizeRequest{
+		{StreamingRequest: &texttospeechpb.StreamingSynthesizeRequest_StreamingConfig{StreamingConfig: config}},
+		{StreamingRequest: &texttospeechpb.StreamingSynthesizeRequest_Input{
 			Input: &texttospeechpb.StreamingSynthesisInput{
 				InputSource: &texttospeechpb.StreamingSynthesisInput_Text{Text: text},
 			},
-		},
-	})
-	if err != nil {
-		return err
+		}},
 	}
-	return call.CloseSend()
+	var err error
+	for _, req := range requests {
+		tasks.Await(func() { err = call.Send(req) })
+		if err != nil {
+			return err
+		}
+	}
+	tasks.Await(func() { err = call.CloseSend() })
+	return err
 }
