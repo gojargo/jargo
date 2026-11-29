@@ -8,6 +8,12 @@
 // so a provider calling it from a task of its session holds no other part of
 // the session up. Called from a goroutine that is not a task, or from inside
 // tasks.Await, it simply blocks.
+//
+// A read is safe to give up on: when the context of a Read ends, only that
+// wait ends. The connection stays open and the message the read was waiting
+// for goes to the next Read. A service can therefore cancel the task that
+// receives its messages and then go on talking on the connection, to send a
+// last message or close it with the closing handshake.
 package wsutil
 
 import (
@@ -16,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	neturl "net/url"
 	"sync"
@@ -70,10 +77,12 @@ type Conn struct {
 	// sendTimeout is how long one Write may wait on a peer that has stopped
 	// reading; zero waits indefinitely.
 	sendTimeout time.Duration
-	// reading counts the reads in progress. The library only takes in a pong
-	// while a read is in progress, so a ping that goes unanswered says the peer
-	// is gone only while something was reading.
+	// reading is one while the reader is reading the connection. The library
+	// only takes in a pong while a read is in progress, so a ping that goes
+	// unanswered says the peer is gone only while something was reading.
 	reading atomic.Int32
+	// reads is how the connection is read; see Read.
+	reads reads
 	// stopPinging ends the keepalive, and keepaliveDone is closed once it has
 	// ended. Both are nil when the connection has none.
 	stopPinging   context.CancelFunc
@@ -90,14 +99,113 @@ type Conn struct {
 	givenUp      map[uint64]bool
 }
 
-// Read reads the next message. It is the underlying connection's, marked as a
-// read in progress for the keepalive, and lets go of the session's loop while
-// it waits.
+// reads is the state of a connection's reader: one goroutine, started by the
+// first Read, that reads the connection and hands each message over to a Read.
+type reads struct {
+	once sync.Once
+	// received hands a message the reader read over to a Read. It is
+	// unbuffered, so the reader reads one message ahead of the Reads at most.
+	received chan message
+	// failed is closed once the reader has ended, err telling why. Every Read
+	// from then on returns err.
+	failed chan struct{}
+	err    error
+	// closing is closed when the connection is closed, so a reader holding a
+	// message no Read will take ends.
+	closing     chan struct{}
+	closingOnce sync.Once
+	// started reports whether the reader was started, and done is closed once
+	// it has ended.
+	started atomic.Bool
+	done    chan struct{}
+}
+
+// message is one message read from the connection.
+type message struct {
+	typ  websocket.MessageType
+	data []byte
+}
+
+// errClosed is what a Read returns once the connection was closed while a
+// message was still waiting to be read.
+//
+//nolint:gochecknoglobals // sentinel error
+var errClosed = fmt.Errorf("wsutil: read: %w", net.ErrClosed)
+
+// init makes the reader's channels, once.
+func (r *reads) init() {
+	r.once.Do(func() {
+		r.received = make(chan message)
+		r.failed = make(chan struct{})
+		r.closing = make(chan struct{})
+		r.done = make(chan struct{})
+	})
+}
+
+// Read reads the next message, letting go of the session's loop while it
+// waits.
+//
+// It is safe to give up on, as a read from a connection that is read in the
+// background is: when ctx ends, Read returns ctx's error and the connection
+// stays open. The message it was waiting for is returned by the next Read, and
+// messages come back in the order they arrived, none lost and none twice. So a
+// service may cancel the task that receives its messages and then still send a
+// last message on the connection or close it with the closing handshake. A
+// caller that wants the connection gone when it stops reading closes it.
+//
+// The connection is read by one goroutine, started by the first Read, which
+// reads one message ahead of the Reads at most. Once reading the connection
+// fails (the peer closed it, it was closed, it dropped), every Read returns
+// that error.
 func (c *Conn) Read(ctx context.Context) (typ websocket.MessageType, p []byte, err error) {
-	c.reading.Add(1)
-	defer c.reading.Add(-1)
-	tasks.Await(func() { typ, p, err = c.Conn.Read(ctx) })
+	c.reads.init()
+	if c.reads.started.CompareAndSwap(false, true) {
+		//nolint:gosec // G118: the reader outlives the Read that starts it and ends with the connection
+		go c.readMessages()
+	}
+	tasks.Await(func() {
+		select {
+		case m := <-c.reads.received:
+			typ, p = m.typ, m.data
+		case <-c.reads.failed:
+			err = c.reads.err
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	})
 	return typ, p, err
+}
+
+// readMessages is the reader: it reads the connection with a context of its
+// own, so no caller giving up on a Read closes the connection, and hands each
+// message over to a Read before it reads the next one. It ends when reading
+// fails, or when the connection is closed while it holds a message.
+func (c *Conn) readMessages() {
+	r := &c.reads
+	defer close(r.done)
+	for {
+		c.reading.Add(1)
+		typ, data, err := c.Conn.Read(context.Background())
+		c.reading.Add(-1)
+		if err != nil {
+			r.err = err
+			close(r.failed)
+			return
+		}
+		select {
+		case r.received <- message{typ: typ, data: data}:
+		case <-r.closing:
+			r.err = errClosed
+			close(r.failed)
+			return
+		}
+	}
+}
+
+// endReads tells the reader the connection is being closed.
+func (c *Conn) endReads() {
+	c.reads.init()
+	c.reads.closingOnce.Do(func() { close(c.reads.closing) })
 }
 
 // Ping sends a ping and waits for the pong, letting go of the session's loop
@@ -173,9 +281,11 @@ func (c *Conn) keepalive(ctx context.Context, interval, timeout time.Duration) {
 	}
 }
 
-// CloseNow closes the connection without the closing handshake.
+// CloseNow closes the connection without the closing handshake. A Read waiting
+// meanwhile returns the error of reading a closed connection.
 func (c *Conn) CloseNow() error {
 	c.endKeepalive()
+	c.endReads()
 	return c.Conn.CloseNow()
 }
 
@@ -294,9 +404,15 @@ func (c *Conn) SetSendTimeout(d time.Duration) {
 // not answering is logged, since a teardown that quietly cost the full timeout
 // would otherwise go unnoticed; the library drops the connection behind us.
 //
+// A Read waiting meanwhile returns once the connection is closed, with the
+// peer's close when it answered. A message read before the close and not yet
+// taken by a Read is dropped, as every message the peer sends during the
+// closing handshake is.
+//
 // It lets go of the session's loop while it waits for the peer.
 func (c *Conn) Close(code websocket.StatusCode, reason string) (err error) {
 	c.endKeepalive()
+	c.endReads()
 	done := make(chan error, 1)
 	go func() { done <- c.Conn.Close(code, reason) }()
 	tasks.Await(func() {
