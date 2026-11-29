@@ -22,7 +22,7 @@ func TestTagsOnlyTheLLMTextCarriesAreAttributedWhole(t *testing.T) {
 	var consumed []string
 	for _, word := range []string{"It's", "[laughter]", "fine", "now."} {
 		tracker.AddWord(word)
-		raw, ok := tracker.RawText()
+		raw, ok := tracker.RawText(true)
 		if !ok {
 			raw = "<none>"
 		}
@@ -40,7 +40,7 @@ func TestWhatIsLeftStartsAfterTheWordsSpoken(t *testing.T) {
 		`<emotion value="calm"/> I'm so sorry.`, "I'm so sorry.", "<<calm>> I'm so sorry.", expressionTags())
 	tracker.AddWord("I'm")
 
-	if got := tracker.RemainingRawText(); got != "so sorry." {
+	if got, _ := tracker.RemainingRawText(true); got != "so sorry." {
 		t.Fatalf("remaining = %q", got)
 	}
 }

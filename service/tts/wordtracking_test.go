@@ -309,7 +309,6 @@ func checkTimedBeforeAudio(t *testing.T, down []frames.Frame, want []string) {
 // A provider answering inline reports its words before the audio of the call.
 // They are pushed ahead of that audio, each timed after the one before it.
 func TestWordsAnsweredInlineAreTimedAndPushedAheadOfTheAudio(t *testing.T) {
-	t.Skip("the word tracker trims every word it reports, where tokens that carry their own spacing keep it (text/align)")
 	syn := &inlineWordSynth{
 		words: sameWords(word("hello", 0), word("world", 0.2)),
 		opts:  tts.WordTimingOptions{IncludesInterFrameSpaces: true},
@@ -322,7 +321,6 @@ func TestWordsAnsweredInlineAreTimedAndPushedAheadOfTheAudio(t *testing.T) {
 // The same holds for a provider reporting its words later, on its receive loop:
 // they arrive before the audio and are held until it sets their timing.
 func TestWordsAnsweredLaterAreTimedAndPushedAheadOfTheAudio(t *testing.T) {
-	t.Skip("the word tracker trims every word it reports, where tokens that carry their own spacing keep it (text/align)")
 	syn := &receiveSynth{
 		words: sameWords(word("hello", 0), word("world", 0.2)),
 		opts:  tts.WordTimingOptions{IncludesInterFrameSpaces: true},

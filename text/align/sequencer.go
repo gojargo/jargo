@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/gojargo/jargo/frames"
 )
@@ -287,12 +288,13 @@ func (s *AggregatedFrameSequencer) emitWord(
 		emitContextID = active.contextID
 		segmentID = active.frame.ID()
 	}
+	strip := !slotIFS
 	if active != nil && active.tracker != nil {
 		frameText = ""
-		if fw, ok := active.tracker.FrameWord(); ok {
+		if fw, ok := active.tracker.FrameWord(strip); ok {
 			frameText = fw
 		}
-		if rt, ok := active.tracker.RawText(); ok {
+		if rt, ok := active.tracker.RawText(strip); ok {
 			rawText = rt
 		}
 		suppress = active.tracker.Suppress()
@@ -388,8 +390,15 @@ func (s *AggregatedFrameSequencer) forceCompleteLocked(
 func (s *AggregatedFrameSequencer) forceCompleteSlotLocked(
 	slot *aggregatedFrameSlot, lastWordPTS int64, emitRemaining bool,
 ) []frames.Frame {
-	remaining := slot.tracker.RemainingTTSText(true)
-	rawRemaining, hasRaw := slot.tracker.RemainingRawTextOnly()
+	// Words that carry their own spacing get no space put before them, so the
+	// rest of the text brings the one it starts with.
+	strip := !slot.includesInterFrame
+	remaining := strings.TrimRightFunc(slot.tracker.RemainingTTSText(strip), unicode.IsSpace)
+	rawRemaining, hasRaw := slot.tracker.RemainingRawText(strip)
+	rawRemaining = strings.TrimRightFunc(rawRemaining, unicode.IsSpace)
+	if strings.TrimSpace(remaining) == "" {
+		remaining = ""
+	}
 	// The words left, not the markup the service was sent for its tags, are
 	// what the LLM's text has to hold, read without its own tags.
 	remainingWords := strings.Join(strings.Fields(stripCompleteMarkup(remaining)), " ")

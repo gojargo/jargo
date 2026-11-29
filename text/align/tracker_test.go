@@ -17,7 +17,7 @@ func spoken(ttsText, originalText string, words []string) (context string, compl
 	for i, w := range words {
 		done := t.AddWord(w)
 		if !t.Suppress() {
-			if raw, ok := t.RawText(); ok && raw != "" {
+			if raw, ok := t.RawText(true); ok && raw != "" {
 				parts = append(parts, raw)
 			}
 		}
@@ -52,14 +52,14 @@ func TestTrackerAtomicCurrencySpan(t *testing.T) {
 	if !tr.Suppress() {
 		t.Fatal("expected suppression mid transformed span (after 'two')")
 	}
-	if raw, ok := tr.RawText(); ok && raw != "" {
+	if raw, ok := tr.RawText(true); ok && raw != "" {
 		t.Fatalf("mid-span raw text = %q, want none", raw)
 	}
 	tr.AddWord("dollars")
 	tr.AddWord("and")
 	tr.AddWord("fifty")
 	tr.AddWord("cents")
-	if raw, _ := tr.RawText(); raw != "$42.50" {
+	if raw, _ := tr.RawText(true); raw != "$42.50" {
 		t.Fatalf("completing-word raw text = %q, want %q", raw, "$42.50")
 	}
 	if tr.Suppress() {
@@ -123,7 +123,7 @@ func TestTrackerRemainingRawTextClosesFrame(t *testing.T) {
 	if tr.IsComplete() {
 		t.Fatal("unexpectedly complete after two of four words")
 	}
-	if rem := tr.RemainingRawText(); rem != "new world" {
+	if rem, _ := tr.RemainingRawText(true); rem != "new world" {
 		t.Fatalf("remaining raw text = %q, want %q", rem, "new world")
 	}
 }
@@ -140,16 +140,16 @@ func TestPunctuationLeadingTheNextToken(t *testing.T) {
 		tr := NewWordCompletionTracker(sentence, sentence, sentence)
 
 		tr.AddWord("Yeah")
-		if raw, ok := tr.RawText(); !ok || raw != "Yeah," {
+		if raw, ok := tr.RawText(true); !ok || raw != "Yeah," {
 			t.Fatalf("first word attributed to %q (set=%v), want %q: the comma belongs to "+
 				"the word it trails", raw, ok, "Yeah,")
 		}
 
 		tr.AddWord(", I")
-		if word, _ := tr.FrameWord(); word != "I" {
+		if word, _ := tr.FrameWord(true); word != "I" {
 			t.Fatalf("frame word = %q, want %q: the comma must not be emitted twice", word, "I")
 		}
-		if raw, ok := tr.RawText(); !ok || raw != "I" {
+		if raw, ok := tr.RawText(true); !ok || raw != "I" {
 			t.Fatalf("attributed span = %q (set=%v), want %q", raw, ok, "I")
 		}
 	})
@@ -178,7 +178,7 @@ func TestOverflowAcrossTheFrameBoundary(t *testing.T) {
 		if !tr.AddWord("helloworld") {
 			t.Fatal("the frame did not complete")
 		}
-		if word, _ := tr.FrameWord(); word != "hello" {
+		if word, _ := tr.FrameWord(true); word != "hello" {
 			t.Fatalf("frame word = %q, want %q", word, "hello")
 		}
 		if over, ok := tr.OverflowWord(); !ok || over != "world" {
@@ -201,7 +201,7 @@ func TestOverflowAcrossTheFrameBoundary(t *testing.T) {
 		if !tr.AddWord("41111111") {
 			t.Fatal("the frame did not complete")
 		}
-		if word, _ := tr.FrameWord(); word != "4111" {
+		if word, _ := tr.FrameWord(true); word != "4111" {
 			t.Fatalf("frame word = %q, want %q", word, "4111")
 		}
 		if over, _ := tr.OverflowWord(); over != "1111" {
@@ -218,7 +218,7 @@ func TestOverflowAcrossTheFrameBoundary(t *testing.T) {
 		if !second.AddWord(over) {
 			t.Fatal("the next frame did not complete on the overflow")
 		}
-		if word, _ := second.FrameWord(); word != "world" {
+		if word, _ := second.FrameWord(true); word != "world" {
 			t.Fatalf("next frame word = %q, want %q", word, "world")
 		}
 	})
@@ -242,7 +242,7 @@ func TestAWordThatDoesNotBelongClosesTheFrameOut(t *testing.T) {
 		if !tr.AddWord("4111") {
 			t.Fatal("the frame was not closed out")
 		}
-		if word, _ := tr.FrameWord(); word != "number is" {
+		if word, _ := tr.FrameWord(true); word != "number is" {
 			t.Fatalf("frame word = %q, want the whole unspoken text %q", word, "number is")
 		}
 		if over, _ := tr.OverflowWord(); over != "4111" {
@@ -256,7 +256,7 @@ func TestAWordThatDoesNotBelongClosesTheFrameOut(t *testing.T) {
 		if !tr.AddWord("4111") {
 			t.Fatal("the frame was not closed out")
 		}
-		if word, _ := tr.FrameWord(); word != "is" {
+		if word, _ := tr.FrameWord(true); word != "is" {
 			t.Fatalf("frame word = %q, want the unspoken remainder %q", word, "is")
 		}
 	})
@@ -269,7 +269,7 @@ func TestAWordThatDoesNotBelongClosesTheFrameOut(t *testing.T) {
 		if !tr.AddWord("4111") {
 			t.Fatal("the frame was not closed out")
 		}
-		if word, _ := tr.FrameWord(); word != "number is" {
+		if word, _ := tr.FrameWord(true); word != "number is" {
 			t.Fatalf("frame word = %q, want %q", word, "number is")
 		}
 	})
@@ -556,18 +556,18 @@ func TestATransformFollowedByPunctuationNobodySpeaks(t *testing.T) {
 			tr.AddWord(w)
 		}
 		// The words inside the expansion carry no written form of their own.
-		if raw, ok := tr.RawText(); ok && raw != "" {
+		if raw, ok := tr.RawText(true); ok && raw != "" {
 			t.Fatalf("a word inside the expansion was attributed %q, want nothing", raw)
 		}
 
 		tr.AddWord("cents")
-		if raw, _ := tr.RawText(); raw != "$42.50," {
+		if raw, _ := tr.RawText(true); raw != "$42.50," {
 			t.Fatalf("the completing word was attributed %q, want the whole written span %q",
 				raw, "$42.50,")
 		}
 
 		tr.AddWord("and")
-		if raw, _ := tr.RawText(); raw != "and" {
+		if raw, _ := tr.RawText(true); raw != "and" {
 			t.Fatalf("the word after the span was attributed %q, want %q", raw, "and")
 		}
 	})
@@ -691,7 +691,7 @@ func TestATransformThatEndsTheUtterance(t *testing.T) {
 		if !tr.AddWord("dollars") {
 			t.Fatal("the frame did not complete on its last word")
 		}
-		raw, ok := tr.RawText()
+		raw, ok := tr.RawText(true)
 		if !ok || raw != "$5" {
 			t.Fatalf("attributed %q (set=%v), want the written form %q", raw, ok, "$5")
 		}
@@ -706,7 +706,7 @@ func TestATransformThatEndsTheUtterance(t *testing.T) {
 		if !tr.AddWord("percent") {
 			t.Fatal("the frame did not complete on its last word")
 		}
-		raw, ok := tr.RawText()
+		raw, ok := tr.RawText(true)
 		if !ok || !strings.Contains(raw, "50%") {
 			t.Fatalf("attributed %q (set=%v), want it to carry %q", raw, ok, "50%")
 		}
@@ -718,15 +718,15 @@ func TestATransformThatEndsTheUtterance(t *testing.T) {
 		for _, w := range []string{"Your", "balance", "is", "five"} {
 			tr.AddWord(w)
 		}
-		if raw, ok := tr.RawText(); ok && raw != "" {
+		if raw, ok := tr.RawText(true); ok && raw != "" {
 			t.Fatalf("a word inside the expansion was attributed %q, want nothing", raw)
 		}
 		tr.AddWord("dollars")
-		if raw, _ := tr.RawText(); raw != "$5" {
+		if raw, _ := tr.RawText(true); raw != "$5" {
 			t.Fatalf("the completing word was attributed %q, want %q", raw, "$5")
 		}
 		tr.AddWord("due")
-		if raw, ok := tr.RawText(); !ok || raw == "" {
+		if raw, ok := tr.RawText(true); !ok || raw == "" {
 			t.Fatal("the word after the expansion was attributed nothing")
 		}
 		tr.AddWord("now")
@@ -748,7 +748,7 @@ func TestReplacementsThatChangeTheShapeOfAWord(t *testing.T) {
 
 		tr.AddWord("Try")
 		tr.AddWord("body")
-		if raw, ok := tr.RawText(); ok && raw != "" {
+		if raw, ok := tr.RawText(true); ok && raw != "" {
 			t.Fatalf("the first half was attributed %q, want nothing", raw)
 		}
 		if !tr.Suppress() {
@@ -756,7 +756,7 @@ func TestReplacementsThatChangeTheShapeOfAWord(t *testing.T) {
 		}
 
 		tr.AddWord("pump")
-		if raw, _ := tr.RawText(); raw != "BODYPUMP" {
+		if raw, _ := tr.RawText(true); raw != "BODYPUMP" {
 			t.Fatalf("the second half was attributed %q, want the written word %q", raw, "BODYPUMP")
 		}
 		if tr.Suppress() {
@@ -778,7 +778,7 @@ func TestReplacementsThatChangeTheShapeOfAWord(t *testing.T) {
 
 		tr.AddWord("Contact")
 		tr.AddWord("sql")
-		if raw, _ := tr.RawText(); raw != "SQL" {
+		if raw, _ := tr.RawText(true); raw != "SQL" {
 			t.Fatalf("attributed %q, want the written form %q", raw, "SQL")
 		}
 		for _, w := range []string{"support", "today."} {
@@ -796,7 +796,7 @@ func TestReplacementsThatChangeTheShapeOfAWord(t *testing.T) {
 
 		tr.AddWord("Try")
 		tr.AddWord("body-pump")
-		if raw, _ := tr.RawText(); raw != "BODYPUMP" {
+		if raw, _ := tr.RawText(true); raw != "BODYPUMP" {
 			t.Fatalf("attributed %q, want the written form %q", raw, "BODYPUMP")
 		}
 	})
@@ -820,7 +820,7 @@ func TestReplacementsThatChangeTheShapeOfAWord(t *testing.T) {
 		tr := NewWordCompletionTracker(spoken, written, written)
 		tr.AddWord("The")
 		tr.AddWord("lezher")
-		if raw, _ := tr.RawText(); !strings.Contains(raw, "leisure") {
+		if raw, _ := tr.RawText(true); !strings.Contains(raw, "leisure") {
 			t.Fatalf("attributed %q, want it to carry the written word %q", raw, "leisure")
 		}
 	})
@@ -833,7 +833,7 @@ func TestReplacementsThatChangeTheShapeOfAWord(t *testing.T) {
 		tr.AddWord("The")
 		tr.AddWord("<<l|ɛ|ʒ|ə|r>>")
 		tr.AddWord("center")
-		if raw, _ := tr.RawText(); raw != "center" {
+		if raw, _ := tr.RawText(true); raw != "center" {
 			t.Fatalf("the word after the tag was attributed %q, want its own span %q", raw, "center")
 		}
 	})
@@ -856,10 +856,10 @@ func TestEmojiInASentence(t *testing.T) {
 		tr := NewWordCompletionTracker(spoken, "", written)
 		for i, s := range steps {
 			complete := tr.AddWord(s.word)
-			if word, _ := tr.FrameWord(); word != s.frameWord {
+			if word, _ := tr.FrameWord(true); word != s.frameWord {
 				t.Fatalf("word %d (%q): frame word = %q, want %q", i+1, s.word, word, s.frameWord)
 			}
-			raw, ok := tr.RawText()
+			raw, ok := tr.RawText(true)
 			if ok != s.rawSet || (s.rawSet && raw != s.raw) {
 				t.Fatalf("word %d (%q): attributed %q (set=%v), want %q (set=%v)",
 					i+1, s.word, raw, ok, s.raw, s.rawSet)
@@ -908,10 +908,10 @@ func TestEmojiInASentence(t *testing.T) {
 			tr.AddWord(w)
 		}
 		tr.AddWord("😊")
-		if word, _ := tr.FrameWord(); word != "😊" {
+		if word, _ := tr.FrameWord(true); word != "😊" {
 			t.Fatalf("frame word = %q, want the emoji: it was spoken, so it is part of the frame", word)
 		}
-		if raw, ok := tr.RawText(); ok && raw != "" {
+		if raw, ok := tr.RawText(true); ok && raw != "" {
 			t.Fatalf("attributed %q, want nothing: the written text does not carry it", raw)
 		}
 		if !tr.IsComplete() {
@@ -954,7 +954,7 @@ func TestSeveralFramesOfOneTurn(t *testing.T) {
 		}
 
 		second.AddWord("4111")
-		if raw, _ := second.RawText(); raw != "<card>4111" {
+		if raw, _ := second.RawText(true); raw != "<card>4111" {
 			t.Fatalf("the first word was attributed %q, want the opening tag with it", raw)
 		}
 		second.AddWord("1111")
@@ -962,7 +962,7 @@ func TestSeveralFramesOfOneTurn(t *testing.T) {
 		if !second.AddWord("1111") {
 			t.Fatal("the frame did not complete on its last word")
 		}
-		if raw, _ := second.RawText(); raw != "1111</card>" {
+		if raw, _ := second.RawText(true); raw != "1111</card>" {
 			t.Fatalf("the last word was attributed %q, want the closing tag with it", raw)
 		}
 	})
@@ -979,13 +979,13 @@ func TestSeveralFramesOfOneTurn(t *testing.T) {
 		if !first.AddWord("4111") {
 			t.Fatal("the first frame was not closed out")
 		}
-		if word, _ := first.FrameWord(); word != "number is" {
+		if word, _ := first.FrameWord(true); word != "number is" {
 			t.Fatalf("frame word = %q, want the unspoken remainder %q", word, "number is")
 		}
 		over, _ := first.OverflowWord()
 
 		second.AddWord(over)
-		if raw, _ := second.RawText(); raw != "<card>4111" {
+		if raw, _ := second.RawText(true); raw != "<card>4111" {
 			t.Fatalf("the handed-on word was attributed %q in the next frame", raw)
 		}
 		second.AddWord("1111")
@@ -1000,13 +1000,13 @@ func TestSeveralFramesOfOneTurn(t *testing.T) {
 		second := NewWordCompletionTracker("And", "", "")
 
 		first.AddWord("4111")
-		if raw, _ := first.RawText(); raw != "<card>4111" {
+		if raw, _ := first.RawText(true); raw != "<card>4111" {
 			t.Fatalf("attributed %q, want the opening tag with the first word", raw)
 		}
 		if !first.AddWord("1111And") {
 			t.Fatal("the frame did not complete on the straddling word")
 		}
-		if raw, _ := first.RawText(); raw != "1111</card>" {
+		if raw, _ := first.RawText(true); raw != "1111</card>" {
 			t.Fatalf("attributed %q, want the closing tag with the last word", raw)
 		}
 		over, _ := first.OverflowWord()
@@ -1026,7 +1026,7 @@ func TestSeveralFramesOfOneTurn(t *testing.T) {
 		if !first.AddWord("four") {
 			t.Fatal("the frame was not closed out")
 		}
-		if word, _ := first.FrameWord(); word != "one two three" {
+		if word, _ := first.FrameWord(true); word != "one two three" {
 			t.Fatalf("frame word = %q, want the whole frame %q", word, "one two three")
 		}
 		if second.AddWord("four") {
@@ -1085,7 +1085,7 @@ func TestTrackerBasics(t *testing.T) {
 			t.Fatalf("the late word was handed on as %q, which would put it in the "+
 				"next sentence", over)
 		}
-		if word, ok := tr.FrameWord(); ok && word != "" {
+		if word, ok := tr.FrameWord(true); ok && word != "" {
 			t.Fatalf("the late word was emitted as %q", word)
 		}
 	})
@@ -1121,12 +1121,12 @@ func TestTrackerReset(t *testing.T) {
 		const written = "<card>4111</card>"
 		tr := NewWordCompletionTracker("4111", "", written)
 		tr.AddWord("4111")
-		if raw, _ := tr.RawText(); raw != written {
+		if raw, _ := tr.RawText(true); raw != written {
 			t.Fatalf("attributed %q, want %q", raw, written)
 		}
 		tr.Reset()
 		tr.AddWord("4111")
-		if raw, _ := tr.RawText(); raw != written {
+		if raw, _ := tr.RawText(true); raw != written {
 			t.Fatalf("after the reset, attributed %q, want %q again", raw, written)
 		}
 	})
@@ -1135,13 +1135,13 @@ func TestTrackerReset(t *testing.T) {
 		tr := NewWordCompletionTracker("number is", "", "")
 		tr.AddWord("number")
 		tr.AddWord("4111") // closes the frame out with " is" unspoken
-		if word, _ := tr.FrameWord(); word != "is" {
+		if word, _ := tr.FrameWord(true); word != "is" {
 			t.Fatalf("frame word = %q, want %q", word, "is")
 		}
 
 		tr.Reset()
 		tr.AddWord("4111")
-		if word, _ := tr.FrameWord(); word != "number is" {
+		if word, _ := tr.FrameWord(true); word != "number is" {
 			t.Fatalf("after the reset, frame word = %q, want the whole frame", word)
 		}
 	})
@@ -1235,19 +1235,23 @@ func TestRemainingText(t *testing.T) {
 }
 
 // The same for the written text, which is what a closed-out frame contributes to
-// the conversation.
+// the conversation. Nothing is reported once only whitespace is left.
 func TestRemainingWrittenText(t *testing.T) {
 	t.Run("with no written text there is none to report", func(t *testing.T) {
 		tr := NewWordCompletionTracker("hello world", "", "")
-		if _, ok := tr.RemainingRawTextOnly(); ok {
+		if _, ok := tr.RemainingRawText(true); ok {
 			t.Fatal("a frame with no written text reported some")
+		}
+		tr.AddWord("hello")
+		if _, ok := tr.RemainingRawText(true); ok {
+			t.Fatal("a frame with no written text reported some after a word")
 		}
 	})
 
 	t.Run("before anything is spoken, all of it is left", func(t *testing.T) {
 		const written = "<card>4111 1111</card>"
 		tr := NewWordCompletionTracker("4111 1111", "", written)
-		got, ok := tr.RemainingRawTextOnly()
+		got, ok := tr.RemainingRawText(true)
 		if !ok || got != written {
 			t.Fatalf("what is left = %q (set=%v), want %q", got, ok, written)
 		}
@@ -1256,7 +1260,7 @@ func TestRemainingWrittenText(t *testing.T) {
 	t.Run("partway through, the tail is left", func(t *testing.T) {
 		tr := NewWordCompletionTracker("4111 1111", "", "<card>4111 1111</card>")
 		tr.AddWord("4111")
-		got, _ := tr.RemainingRawTextOnly()
+		got, _ := tr.RemainingRawText(true)
 		if got != "1111</card>" {
 			t.Fatalf("what is left = %q, want %q", got, "1111</card>")
 		}
@@ -1266,8 +1270,16 @@ func TestRemainingWrittenText(t *testing.T) {
 		tr := NewWordCompletionTracker("4111 1111", "", "<card>4111 1111</card>")
 		tr.AddWord("4111")
 		tr.AddWord("1111")
-		if got, _ := tr.RemainingRawTextOnly(); got != "" {
+		if got, ok := tr.RemainingRawText(true); ok {
 			t.Fatalf("what is left = %q, want nothing", got)
+		}
+	})
+
+	t.Run("the space before the tail is trimmed", func(t *testing.T) {
+		tr := NewWordCompletionTracker("hello world", "", "<card>hello world</card>")
+		tr.AddWord("hello")
+		if got, _ := tr.RemainingRawText(true); got != "world</card>" {
+			t.Fatalf("what is left = %q, want %q", got, "world</card>")
 		}
 	})
 
@@ -1278,7 +1290,7 @@ func TestRemainingWrittenText(t *testing.T) {
 		if !tr.IsComplete() {
 			t.Fatal("the frame was not closed out")
 		}
-		if got, _ := tr.RemainingRawTextOnly(); got != "" {
+		if got, ok := tr.RemainingRawText(true); ok {
 			t.Fatalf("what is left = %q, want nothing: closing out sweeps the rest", got)
 		}
 	})
@@ -1288,8 +1300,11 @@ func TestRemainingWrittenText(t *testing.T) {
 		tr := NewWordCompletionTracker("hello world", "", written)
 		tr.AddWord("hello")
 		tr.AddWord("world")
+		if got, ok := tr.RemainingRawText(true); ok {
+			t.Fatalf("what is left = %q, want nothing before the reset", got)
+		}
 		tr.Reset()
-		got, _ := tr.RemainingRawTextOnly()
+		got, _ := tr.RemainingRawText(true)
 		if got != written {
 			t.Fatalf("what is left = %q, want the whole written text again", got)
 		}
@@ -1486,7 +1501,7 @@ func TestSynthesisTagSplitAcrossWords(t *testing.T) {
 		if !tr.AddWord(words[len(words)-1]) {
 			t.Fatal("the frame did not complete on the piece closing the tag")
 		}
-		if raw, _ := tr.RawText(); raw != "Siobhan." {
+		if raw, _ := tr.RawText(true); raw != "Siobhan." {
 			t.Fatalf("attributed %q, want the written word %q", raw, "Siobhan.")
 		}
 	})
@@ -1564,10 +1579,10 @@ func TestTypographicPunctuationIsTolerated(t *testing.T) {
 		tr.AddWord("you're")
 		// The frame word is the token the synthesizer reported; the recorded span
 		// keeps the original typography, which is what reaches the context.
-		if got, _ := tr.FrameWord(); got != "you're" {
+		if got, _ := tr.FrameWord(true); got != "you're" {
 			t.Fatalf("the frame word = %q, want %q", got, "you're")
 		}
-		if got, _ := tr.RawText(); got != "you’re" {
+		if got, _ := tr.RawText(true); got != "you’re" {
 			t.Fatalf("the recorded span = %q, want %q", got, "you’re")
 		}
 		tr.AddWord("welcome")
@@ -1583,10 +1598,10 @@ func TestTypographicPunctuationIsTolerated(t *testing.T) {
 			t.Fatal("the curly apostrophe was rejected")
 		}
 		tr.AddWord("you’re")
-		if got, _ := tr.FrameWord(); got != "you’re" {
+		if got, _ := tr.FrameWord(true); got != "you’re" {
 			t.Fatalf("the frame word = %q, want %q", got, "you’re")
 		}
-		if got, _ := tr.RawText(); got != "you're" {
+		if got, _ := tr.RawText(true); got != "you're" {
 			t.Fatalf("the recorded span = %q, want %q", got, "you're")
 		}
 		tr.AddWord("welcome")
@@ -1606,7 +1621,7 @@ func TestTypographicPunctuationIsTolerated(t *testing.T) {
 		if !tr.AddWord("so") {
 			t.Fatal("the frame did not complete on its last word")
 		}
-		if got, _ := tr.FrameWord(); got != "so" {
+		if got, _ := tr.FrameWord(true); got != "so" {
 			t.Fatalf("the frame word = %q, want %q", got, "so")
 		}
 	})
@@ -1683,7 +1698,7 @@ func TestTextNoWordArrivesFor(t *testing.T) {
 		if !tr.AddWord("ABCNext") {
 			t.Fatal("the frame did not complete on its last word")
 		}
-		if got, _ := tr.FrameWord(); got != "ABC" {
+		if got, _ := tr.FrameWord(true); got != "ABC" {
 			t.Fatalf("the frame word = %q, want %q", got, "ABC")
 		}
 		if got, _ := tr.OverflowWord(); got != "Next" {
@@ -1709,7 +1724,7 @@ func TestRepeatedMarkIsKeptWithoutAnOriginalText(t *testing.T) {
 	var got []string
 	for _, w := range []string{"Yeah", ", I", " can"} {
 		tr.AddWord(w)
-		word, _ := tr.FrameWord()
+		word, _ := tr.FrameWord(true)
 		got = append(got, word)
 	}
 
@@ -1730,7 +1745,7 @@ func TestRepeatedMarkIsRecordedOnceWithAnOriginalText(t *testing.T) {
 	var spans []string
 	for _, w := range []string{"Yeah", ", I", " can"} {
 		tr.AddWord(w)
-		raw, _ := tr.RawText()
+		raw, _ := tr.RawText(true)
 		spans = append(spans, raw)
 	}
 
@@ -1757,10 +1772,10 @@ func TestALoneMarkRecordsNothing(t *testing.T) {
 
 	tr.AddWord(",")
 	if !tr.Suppress() {
-		raw, _ := tr.RawText()
+		raw, _ := tr.RawText(true)
 		t.Errorf("the lone mark recorded %q, want it suppressed: Yeah already carried it", raw)
 	}
-	if word, ok := tr.FrameWord(); !ok || word != "," {
+	if word, ok := tr.FrameWord(true); !ok || word != "," {
 		t.Errorf("frame word = %q, want the mark: it was spoken", word)
 	}
 }
@@ -1775,7 +1790,7 @@ func TestAWordAfterADroppedEventCarriesTheTextBeforeIt(t *testing.T) {
 	if !tr.AddWord("여러분의") {
 		t.Fatal("the frame did not complete")
 	}
-	word, ok := tr.FrameWord()
+	word, ok := tr.FrameWord(true)
 	if !ok || word != "저는 여러분의" {
 		t.Errorf("frame word = %q, want the skipped text carried with it", word)
 	}
@@ -1800,7 +1815,7 @@ func TestAWordAfterAnUnrepeatedCommaIsConsumedNormally(t *testing.T) {
 		if tr.AddWord(w) {
 			t.Fatalf("the frame completed early on %q", w)
 		}
-		if got, _ := tr.FrameWord(); got != w {
+		if got, _ := tr.FrameWord(true); got != w {
 			t.Errorf("frame word = %q, want %q", got, w)
 		}
 	}
@@ -1909,7 +1924,37 @@ func TestTrackerTheClosingTagGoesWithTheWordItTouches(t *testing.T) {
 	)
 	tr.AddWord("Call")
 	tr.AddWord("4111")
-	if got, _ := tr.RawText(); got != "<card>4111</card>" {
+	if got, _ := tr.RawText(true); got != "<card>4111</card>" {
 		t.Fatalf("RawText() = %q, want %q", got, "<card>4111</card>")
 	}
+}
+
+// A word that carries its own spacing gets no space put before it downstream,
+// so the space the text has in front of it comes with the word.
+func TestWordsCarryingTheirOwnSpacing(t *testing.T) {
+	t.Run("a word brings the space before it", func(t *testing.T) {
+		const text = "ค่ะ คุณ"
+		tr := NewWordCompletionTracker(text, "", text)
+		tr.AddWord("ค่ะ")
+		tr.AddWord("คุ")
+		if got, _ := tr.FrameWord(false); got != " คุ" {
+			t.Fatalf("FrameWord(false) = %q, want %q", got, " คุ")
+		}
+		if got, _ := tr.RawText(false); got != " คุ" {
+			t.Fatalf("RawText(false) = %q, want %q", got, " คุ")
+		}
+	})
+
+	t.Run("word based timings are trimmed", func(t *testing.T) {
+		const text = "Hello world"
+		tr := NewWordCompletionTracker(text, "", text)
+		tr.AddWord("Hello")
+		tr.AddWord("world")
+		if got, _ := tr.FrameWord(true); got != "world" {
+			t.Fatalf("FrameWord(true) = %q, want %q", got, "world")
+		}
+		if got, _ := tr.RawText(true); got != "world" {
+			t.Fatalf("RawText(true) = %q, want %q", got, "world")
+		}
+	})
 }

@@ -138,6 +138,12 @@ func (t *WordCompletionTracker) AddWord(word string) bool {
 			head = tail
 		}
 		t.frameWord, t.frameSet = string(wr[head:tail]), true
+		if len(wr) == 0 || !unicode.IsSpace(wr[0]) {
+			// Kept for callers that put no space before the word themselves
+			// (FrameWord with strip false), so the word brings the one the text
+			// has.
+			t.frameWord = leadingSpace(spoken) + t.frameWord
+		}
 	}
 
 	t.userFacingPos = t.segmentMap.UserFacingPos()
@@ -264,13 +270,24 @@ func (t *WordCompletionTracker) Suppress() bool {
 		(t.hasLLM && strings.TrimSpace(t.llmConsumed) == "")
 }
 
-// FrameWord returns the portion of the last word belonging to this frame,
-// whitespace-trimmed, and whether one was recorded.
-func (t *WordCompletionTracker) FrameWord() (string, bool) {
+// FrameWord returns this frame's share of the last word, the text to emit for
+// it, and whether one was recorded.
+//
+// Usually that is the whole word. A word straddling the boundary gives up its
+// tail ("1111" out of "1111And"), and a word that repeats the previous word's
+// punctuation gives up that mark. A word matched past an event the synthesizer
+// never sent brings along the text it passed over, and after a force-complete
+// this is the frame's unspoken remainder instead: either way, nothing is
+// missing from the turn.
+//
+// strip trims surrounding whitespace. Pass false for words that carry their own
+// spacing (IncludesInterFrameSpaces): nothing downstream puts a space before
+// them, so the word brings the one the text has ("ค่ะ" then " คุณ").
+func (t *WordCompletionTracker) FrameWord(strip bool) (string, bool) {
 	if !t.frameSet {
 		return "", false
 	}
-	return strings.TrimSpace(t.frameWord), true
+	return wordSpan(t.frameWord, strip), true
 }
 
 // OverflowWord returns the raw suffix of the last word that overflows into the
@@ -282,30 +299,35 @@ func (t *WordCompletionTracker) OverflowWord() (string, bool) {
 	return strings.TrimSpace(t.overflowWord), true
 }
 
-// RawText returns the original-text span consumed for the last added word,
-// whitespace-trimmed, and whether one was recorded. It is never set when no
-// original text was provided, or for an intermediate word of a transformed
-// segment.
-func (t *WordCompletionTracker) RawText() (string, bool) {
-	if !t.llmSet || t.llmConsumed == "" {
+// RawText returns the original text the last word stands for, and whether
+// there is any. This is what the conversation context records, so it keeps the
+// tags and spellings the original text has ("<card>4111") rather than what the
+// synthesizer reported speaking ("4111").
+//
+// There is none when no original text was given, the word is inside a
+// transformed segment, or the original text is already exhausted (a trailing
+// emoji it never carried).
+//
+// strip trims surrounding whitespace. Pass false to keep the leading space, as
+// FrameWord does.
+func (t *WordCompletionTracker) RawText(strip bool) (string, bool) {
+	if !t.llmSet || strings.TrimSpace(t.llmConsumed) == "" {
 		return "", false
 	}
-	trimmed := strings.TrimSpace(t.llmConsumed)
-	if trimmed == "" {
-		return "", false
-	}
-	return trimmed, true
+	return wordSpan(t.llmConsumed, strip), true
 }
 
-// RemainingRawText returns the unspoken portion of the original text, trimmed.
-// It is used to close out a frame so the context receives the full original
-// text when the frame was not interrupted. Returns "" when nothing remains or no
-// original text was provided.
-func (t *WordCompletionTracker) RemainingRawText() string {
-	if !t.hasLLM {
-		return strings.TrimSpace(string(t.userFacingRunes[t.userFacingPos:]))
+// wordSpan returns text trimmed, or as written when strip is false.
+func wordSpan(text string, strip bool) string {
+	if !strip {
+		return text
 	}
-	return strings.TrimSpace(string(t.llmRunes[t.llmPos:]))
+	return strings.TrimSpace(text)
+}
+
+// leadingSpace returns the whitespace text starts with.
+func leadingSpace(text string) string {
+	return text[:len(text)-len(strings.TrimLeftFunc(text, unicode.IsSpace))]
 }
 
 // AccumulatedUserFacingText returns the user-facing text consumed so far.
@@ -350,14 +372,23 @@ func (t *WordCompletionTracker) AccumulatedRawText() (string, bool) {
 	return string(t.llmRunes[:t.llmSpokenPos]), true
 }
 
-// RemainingRawTextOnly returns the unspoken portion of the original text,
-// trimmed, and whether any original text was provided. It differs from
-// RemainingRawText, which falls back to the user-facing text when there is none.
-func (t *WordCompletionTracker) RemainingRawTextOnly() (string, bool) {
+// RemainingRawText returns what this frame still has left to speak, as the
+// original text has it, and whether there is any. It is the companion to
+// RemainingTTSText when ending a frame early: that supplies the text to emit,
+// this the text to record. There is none without an original text, or when
+// nothing but whitespace is left.
+//
+// strip trims surrounding whitespace. Pass false to keep the leading space, as
+// RemainingTTSText does.
+func (t *WordCompletionTracker) RemainingRawText(strip bool) (string, bool) {
 	if !t.hasLLM {
 		return "", false
 	}
-	return strings.TrimSpace(string(t.llmRunes[t.llmSpokenPos:])), true
+	remaining := string(t.llmRunes[t.llmSpokenPos:])
+	if strings.TrimSpace(remaining) == "" {
+		return "", false
+	}
+	return wordSpan(remaining, strip), true
 }
 
 // IsComplete reports whether this frame's TTS text has been fully accounted for.
