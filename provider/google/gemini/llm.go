@@ -21,6 +21,7 @@ import (
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/llm/adapter"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/google/uuid"
 )
 
@@ -209,20 +210,32 @@ func (s *LLMService) RunInference(
 	if err != nil {
 		return "", err
 	}
+	// The request and its answer are waited for off the session's loop.
+	var answer genChunk
+	tasks.Await(func() { answer, err = s.infer(ctx, req) })
+	if err != nil {
+		return "", err
+	}
+	return s.answerText(answer), nil
+}
+
+// infer sends a one-shot request and reads its answer.
+func (s *LLMService) infer(ctx context.Context, req *http.Request) (genChunk, error) {
 	resp, err := s.http.Do(req)
 	if err != nil {
-		return "", llm.AsCompletionTimeout(ctx, err)
+		return genChunk{}, llm.AsCompletionTimeout(ctx, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return "", errclass.NewHTTPStatusError(resp.StatusCode, fmt.Errorf("%w %d: %s", errStatus, resp.StatusCode, msg))
+		return genChunk{}, errclass.NewHTTPStatusError(resp.StatusCode,
+			fmt.Errorf("%w %d: %s", errStatus, resp.StatusCode, msg))
 	}
 	var answer genChunk
 	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
-		return "", err
+		return genChunk{}, err
 	}
-	return s.answerText(answer), nil
+	return answer, nil
 }
 
 // answerText reads the answer out of a one-shot response, logging why the model
@@ -616,7 +629,24 @@ func (r *responseStream) keepThoughtSignature(p genPart, callID string) error {
 // streamChunks issues req and hands each chunk of the streamed answer to rs,
 // bounding how long the model may go quiet for and re-issuing a request that
 // never began answering once, when RetryOnTimeout asks for it.
+//
+// The stream is read off the session's loop, and each chunk is handled back on
+// it, so the frames it makes are pushed from the session's task.
 func (s *LLMService) streamChunks(req *http.Request, rs *responseStream) error {
+	var err error
+	loop := s.EventLoop()
+	tasks.Await(func() {
+		err = s.readChunks(req, func(ctx context.Context, data string) error {
+			var cerr error
+			loop.Run(func() { cerr = s.handleChunk(ctx, rs, data) })
+			return cerr
+		})
+	})
+	return err
+}
+
+// readChunks issues req and hands each chunk's data to onData.
+func (s *LLMService) readChunks(req *http.Request, onData func(ctx context.Context, data string) error) error {
 	return stream.WithRetry(req, stream.Config{
 		Client:         s.http,
 		IdleTimeout:    s.cfg.streamIdleTimeout(),
@@ -632,22 +662,25 @@ func (s *LLMService) streamChunks(req *http.Request, rs *responseStream) error {
 			return errclass.NewHTTPStatusError(resp.StatusCode,
 				fmt.Errorf("%w %d: %s", errStatus, resp.StatusCode, msg))
 		},
-	}, func(ctx context.Context, data string) error {
-		chunk, ok := parseChunk(data)
-		if !ok {
-			return nil
-		}
-		if chunk.UsageMetadata != nil {
-			rs.usage = *chunk.UsageMetadata
-		}
-		if len(chunk.Candidates) == 0 {
-			return nil
-		}
-		// A leading chunk can carry usage metadata and no candidates, so TTFB
-		// ends at the first chunk that holds model output.
-		s.StopTTFBMetrics(ctx)
-		return rs.consume(chunk)
-	})
+	}, onData)
+}
+
+// handleChunk reads one chunk of the streamed answer into rs.
+func (s *LLMService) handleChunk(ctx context.Context, rs *responseStream, data string) error {
+	chunk, ok := parseChunk(data)
+	if !ok {
+		return nil
+	}
+	if chunk.UsageMetadata != nil {
+		rs.usage = *chunk.UsageMetadata
+	}
+	if len(chunk.Candidates) == 0 {
+		return nil
+	}
+	// A leading chunk can carry usage metadata and no candidates, so TTFB
+	// ends at the first chunk that holds model output.
+	s.StopTTFBMetrics(ctx)
+	return rs.consume(chunk)
 }
 
 // parseChunk reads one streamed chunk, reporting whether it could be read at
