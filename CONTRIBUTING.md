@@ -28,8 +28,7 @@ design, and port its tests alongside the code. Where the Go version has to
 differ, say why in the pull request.
 
 Package layout is the exception: it follows Go conventions, not Pipecat's Python
-module tree. See [Package layout and naming](AGENTS.md#package-layout-and-naming)
-in `AGENTS.md`.
+module tree. See the [coding rules](AGENTS.md#coding-rules) in `AGENTS.md`.
 
 Keep Pipecat and Python out of `.go` comments and commit messages, though:
 attribution lives only in `LICENSE`, `NOTICE` and the README.
