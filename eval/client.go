@@ -289,9 +289,13 @@ func newBotFrameSink(stream *EventStream, persona *Persona, personaHears bool) *
 	return s
 }
 
-// inject pushes a user turn into the pipeline, past the bot's side.
+// inject pushes a user turn into the pipeline, past the bot's side. The driver
+// calls it from outside the session, so the frame enters through the session's
+// loop.
 func (s *botFrameSink) inject(ctx context.Context, f frames.Frame) error {
-	return s.PushFrame(ctx, f, processor.Downstream)
+	var err error
+	s.EventLoop().Run(func() { err = s.PushFrame(ctx, f, processor.Downstream) })
+	return err
 }
 
 // ProcessFrame turns the bot's RTVI messages into events.

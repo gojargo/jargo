@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/rtvi"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport/wsclient"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
@@ -259,8 +260,7 @@ type ClientOutputTransport struct {
 	mu      sync.Mutex
 	pending []byte
 
-	sendCancel context.CancelFunc
-	sendDone   chan struct{}
+	sendTask *tasks.Task
 
 	// sendFrame serializes and sends one paced frame; pushFrame pushes it on.
 	// A test stands in for them.
@@ -294,7 +294,7 @@ func (o *ClientOutputTransport) ProcessFrame(ctx context.Context, f frames.Frame
 		}
 		o.mu.Unlock()
 	case *frames.EndFrame, *frames.CancelFrame:
-		o.cancelSendTask()
+		o.cancelSendTask(ctx)
 	}
 	if err := o.OutputTransport.ProcessFrame(ctx, f, dir); err != nil {
 		return err
@@ -307,7 +307,7 @@ func (o *ClientOutputTransport) ProcessFrame(ctx context.Context, f frames.Frame
 
 // Cleanup stops the send stream, then cleans the transport up.
 func (o *ClientOutputTransport) Cleanup(ctx context.Context) error {
-	o.cancelSendTask()
+	o.cancelSendTask(ctx)
 	return o.OutputTransport.Cleanup(ctx)
 }
 
@@ -336,32 +336,26 @@ func (o *ClientOutputTransport) WriteAudio(_ context.Context, f frames.OutputAud
 func (o *ClientOutputTransport) startSendTask(ctx context.Context) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.sendCancel != nil {
+	if o.sendTask != nil {
 		return
 	}
 	// The stream outlives the frame that started it; it is ended by the
 	// pipeline's end or cancel.
-	taskCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	done := make(chan struct{})
-	o.sendCancel, o.sendDone = cancel, done
 	rate := o.SampleRate()
-	go func() {
-		defer close(done)
-		o.sendTaskHandler(taskCtx, rate)
-	}()
+	o.sendTask = o.CreateTask(context.WithoutCancel(ctx), "send_task", func(ctx context.Context) {
+		o.sendTaskHandler(ctx, rate)
+	})
 }
 
 // cancelSendTask stops the send stream and waits for it.
-func (o *ClientOutputTransport) cancelSendTask() {
+func (o *ClientOutputTransport) cancelSendTask(ctx context.Context) {
 	o.mu.Lock()
-	cancel, done := o.sendCancel, o.sendDone
-	o.sendCancel, o.sendDone = nil, nil
+	task := o.sendTask
+	o.sendTask = nil
 	o.mu.Unlock()
-	if cancel == nil {
-		return
+	if task != nil {
+		_ = o.CancelTask(ctx, task, processor.DefaultCancelTaskTimeout)
 	}
-	cancel()
-	<-done
 }
 
 // sendTaskHandler sends one 40 ms frame every tick: queued audio, or silence
@@ -393,13 +387,13 @@ func (o *ClientOutputTransport) sendTaskHandler(ctx context.Context, sampleRate 
 }
 
 // sendToBot serializes and sends one frame (raw PCM, through the RTVI
-// serializer).
+// serializer), off the session's loop while it writes to the socket.
 func (o *ClientOutputTransport) sendToBot(ctx context.Context, f *frames.OutputAudioRawFrame) {
 	session := o.Session()
 	if session.IsClosing() || !session.IsConnected() {
 		return
 	}
-	_, _ = o.WriteFrame(ctx, f)
+	tasks.Await(func() { _, _ = o.WriteFrame(ctx, f) })
 }
 
 // ClientInputTransport feeds the bot's audio to the harness's VAD and STT as a
@@ -417,8 +411,7 @@ type ClientInputTransport struct {
 	mu     sync.Mutex
 	botPCM []byte
 
-	fillCancel context.CancelFunc
-	fillDone   chan struct{}
+	fillTask *tasks.Task
 }
 
 func newClientInputTransport(t *wsclient.Transport, recorder *ClientRecorder) *ClientInputTransport {
@@ -432,7 +425,7 @@ func newClientInputTransport(t *wsclient.Transport, recorder *ClientRecorder) *C
 func (i *ClientInputTransport) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	switch f.(type) {
 	case *frames.EndFrame, *frames.CancelFrame:
-		i.cancelFillTask()
+		i.cancelFillTask(ctx)
 	}
 	if err := i.InputTransport.ProcessFrame(ctx, f, dir); err != nil {
 		return err
@@ -445,7 +438,7 @@ func (i *ClientInputTransport) ProcessFrame(ctx context.Context, f frames.Frame,
 
 // Cleanup stops the gap-fill stream, then cleans the transport up.
 func (i *ClientInputTransport) Cleanup(ctx context.Context) error {
-	i.cancelFillTask()
+	i.cancelFillTask(ctx)
 	return i.InputTransport.Cleanup(ctx)
 }
 
@@ -493,32 +486,26 @@ func (i *ClientInputTransport) PushAudioFrame(_ context.Context, f frames.InputA
 func (i *ClientInputTransport) startFillTask(ctx context.Context) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if i.fillCancel != nil {
+	if i.fillTask != nil {
 		return
 	}
 	// The stream outlives the frame that started it; it is ended by the
 	// pipeline's end or cancel.
-	taskCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	done := make(chan struct{})
-	i.fillCancel, i.fillDone = cancel, done
 	rate := i.SampleRate()
-	go func() {
-		defer close(done)
-		i.fillTaskHandler(taskCtx, rate)
-	}()
+	i.fillTask = i.CreateTask(context.WithoutCancel(ctx), "fill_task", func(ctx context.Context) {
+		i.fillTaskHandler(ctx, rate)
+	})
 }
 
 // cancelFillTask stops the gap-fill stream and waits for it.
-func (i *ClientInputTransport) cancelFillTask() {
+func (i *ClientInputTransport) cancelFillTask(ctx context.Context) {
 	i.mu.Lock()
-	cancel, done := i.fillCancel, i.fillDone
-	i.fillCancel, i.fillDone = nil, nil
+	task := i.fillTask
+	i.fillTask = nil
 	i.mu.Unlock()
-	if cancel == nil {
-		return
+	if task != nil {
+		_ = i.CancelTask(ctx, task, processor.DefaultCancelTaskTimeout)
 	}
-	cancel()
-	<-done
 }
 
 // fillTaskHandler pushes one 40 ms frame every tick: buffered bot audio, or
