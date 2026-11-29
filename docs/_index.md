@@ -17,9 +17,11 @@ turn-taking and barge-in, and audio back out.
 
 **I want to understand it.** → [Architecture](concepts/architecture.md) →
 [Frames](concepts/frames.md) → [Processors](concepts/processors.md) →
+[The session loop](concepts/session-loop.md) →
 [Pipeline & Task](concepts/pipeline.md)
 
-**I want to extend it.** → [Writing a processor](extending/custom-processor.md) →
+**I want to extend it.** → [The session loop](concepts/session-loop.md) →
+[Writing a processor](extending/custom-processor.md) →
 [Writing a service](extending/custom-service.md)
 
 ## Concepts
@@ -31,7 +33,8 @@ between them. Understanding it makes everything else obvious.
 |---|---|
 | [Architecture](concepts/architecture.md) | The whole system on one page, with a full turn traced end to end. |
 | [Frames](concepts/frames.md) | The three categories, why they exist, and the complete catalog. |
-| [Processors](concepts/processors.md) | The two goroutines inside every processor, and why. |
+| [Processors](concepts/processors.md) | The two tasks inside every processor, and why. |
+| [The session loop](concepts/session-loop.md) | How the work of a session takes turns, and the one rule for code that runs in it. |
 | [Pipeline & Task](concepts/pipeline.md) | Building the chain and driving it. |
 | [Interruptions](concepts/interruptions.md) | Barge-in: the mechanism, not the metaphor. |
 | [LLM context](concepts/llm-context.md) | How the conversation accumulates, and when the LLM runs. |

@@ -38,22 +38,24 @@ Two rules, and they matter:
    `StartFrame`, `InterruptionFrame`, `CancelFrame`. Skip it and your processor
    never starts, and never responds to barge-in.
 
-## Two goroutines per processor
+## Two tasks per processor
 
 This is the part that repays understanding. Every processor runs **two**
-goroutines, and system frames are handled on a different one from data frames.
+tasks, and system frames are handled on a different one from data frames. Both
+are tasks of the session's loop (see [The session loop](session-loop.md)), so
+they take turns with each other and with the rest of the session.
 
 ```mermaid
 flowchart TB
     QF(["QueueFrame(ctx, f, dir)"]) --> IQ[["inputQueue"]]
 
-    IQ --> IL{{"input goroutine<br/><i>started by Setup</i>"}}
+    IQ --> IL{{"input task<br/><i>started by Setup</i>"}}
     IL --> Cat{"SystemFrame?"}
 
     Cat -->|yes| PF1["ProcessFrame<br/><b>immediately</b>"]
     Cat -->|no| PQ[["procQueue"]]
 
-    PQ --> PL{{"process goroutine<br/><i>created on StartFrame,<br/>recreated on interruption</i>"}}
+    PQ --> PL{{"process task<br/><i>created on StartFrame,<br/>recreated on interruption</i>"}}
     PL --> PF2["ProcessFrame<br/><b>in order</b>"]
 
     PF1 --> Push(["PushFrame → Next / Prev"])
@@ -70,26 +72,33 @@ has ten seconds of synthesized audio queued and the user interrupts, the
 `InterruptionFrame` cannot wait behind that audio. It has to be handled *now*,
 and its whole job is to throw that audio away.
 
-Splitting the goroutines is what makes that possible. The input goroutine only
-ever sorts frames; it never blocks on slow work. The process goroutine does the
-slow, in-order work, and it is **cancelable and disposable**: an interruption
-kills it and starts a fresh one.
+Splitting the tasks is what makes that possible. The input task only ever sorts
+frames; it never waits on slow work. The process task does the slow, in-order
+work, and it is **cancelable and disposable**: an interruption cancels it and
+starts a fresh one.
 
 ### Consequences worth internalizing
 
-- **Your `ProcessFrame` runs on two different goroutines** depending on the frame
-  category. Guard any state it touches. The `Base` metrics flags are the model
-  here: written once on the input goroutine before the process goroutine exists.
+- **Your `ProcessFrame` runs on two different tasks** depending on the frame
+  category, but never on both at once: the two take turns on the session's
+  loop, so state touched only from `ProcessFrame` needs no lock. What can
+  happen is a switch at a wait. While the process task waits in `tasks.Await`,
+  the input task may handle a system frame, so re-read anything that a system
+  frame could have changed after the wait returns.
 - **System frames are not ordered against data frames.** A `TranscriptionFrame`
   pushed before an `InterruptionFrame` may well be processed after it.
-- **Blocking on a data frame does not block system frames.** This is the property
-  that keeps barge-in responsive when a provider stalls.
+- **Waiting on a data frame does not block system frames**, as long as the wait
+  goes through package `tasks`. This is the property that keeps barge-in
+  responsive when a provider stalls. A `ProcessFrame` that blocks without
+  letting go of the loop (a plain network call, `time.Sleep`, a channel) holds
+  up the input task, and the whole session with it.
 
 ### Direct mode
 
 Routing processors (a `Pipeline` and its source and sink) do no real work and
-would only add a goroutine hop per frame. `processor.WithDirectMode()` makes them
-process inline on the caller's goroutine, with no queues and no goroutines:
+would only add a hop between tasks per frame. `processor.WithDirectMode()` makes
+them process inline on the caller's task, with no queues and no tasks of their
+own:
 
 ```go
 p.Base = processor.New("Pipeline", p, processor.WithDirectMode())
@@ -113,7 +122,7 @@ p.ResumeProcessingSystemFrames()
 
 A pause takes effect from the next frame, not the one being handled, and is
 one-shot: after a resume the processor keeps going until it is paused again. An
-interruption clears it, because the process goroutine is replaced.
+interruption clears it, because the process task is replaced.
 
 The two are separate on purpose. Pausing data and control frames leaves system
 frames flowing, which is what lets the resume arrive at all; a `TTS` service
@@ -137,9 +146,9 @@ sequenceDiagram
     participant N as Next
 
     T->>P: Setup(ctx, Setup{Clock})
-    Note over P: input goroutine starts
+    Note over P: input task starts
     T->>P: StartFrame (system)
-    Note over P: process goroutine created,<br/>metrics flags captured
+    Note over P: process task created,<br/>metrics flags captured
     P->>N: StartFrame
 
     loop conversation
@@ -151,7 +160,7 @@ sequenceDiagram
     Note over P: flushes in order
     P->>N: EndFrame
     T->>P: Cleanup(ctx)
-    Note over P: both goroutines stop
+    Note over P: both tasks stop
 ```
 
 `Setup` must be called before frames are queued, and `PushFrame` **drops frames
@@ -193,8 +202,9 @@ _ = p.PushFrame(ctx, down, processor.Downstream)
 _ = p.PushFrame(ctx, up, processor.Upstream)
 ```
 
-Two reasons this is not just paranoia. The directions are processed on separate
-goroutines, so a shared frame would be mutated concurrently. And a consumer that
+Two reasons this is not just paranoia. The directions are processed by separate
+tasks, which interleave wherever one of them waits, so a shared frame could
+change under the processor still handling it. And a consumer that
 sees both halves (an observer counting turns) can use the sibling id to
 recognize the pair and report the event once instead of twice.
 
@@ -221,5 +231,6 @@ STT/LLM/TTS from `provider/`.
 
 ---
 
-Next: **[Pipeline & Task](pipeline.md)**, on how processors get linked and driven.
+Next: **[The session loop](session-loop.md)**, on how the tasks of a session take
+turns and what that asks of the code you write.
 See **[Writing a processor](../extending/custom-processor.md)** to build your own.

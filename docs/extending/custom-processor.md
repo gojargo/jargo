@@ -62,7 +62,7 @@ silently ignores your method.
 
 **2. Call `p.Base.ProcessFrame` first.** The base handles `StartFrame`,
 `InterruptionFrame` and `CancelFrame`. Skip it and your processor never starts its
-process goroutine and never responds to barge-in.
+process task and never responds to barge-in.
 
 **3. Always push, unless you mean to drop.** A frame you neither push nor
 deliberately consume disappears. Dropping a `StartFrame` or `EndFrame` will hang
@@ -85,7 +85,8 @@ func (p *Redactor) ProcessFrame(ctx context.Context, f frames.Frame, dir process
 ```
 
 Mutating before the push is fine; you own the frame until then. After pushing,
-the frame belongs to the next processor; touching it is a data race.
+the frame belongs to the next processor, which may already be changing it, so
+leave it alone.
 
 ## Emitting new frames
 
@@ -120,43 +121,61 @@ processor.NewFunctionFilter("no-interim", processor.Downstream, func(f frames.Fr
 })
 ```
 
-## Concurrency: the part that bites
+## Waiting: the part that bites
 
-**Your `ProcessFrame` runs on two different goroutines.** System frames are
-handled on the input goroutine; data and control frames on the process goroutine.
-Any state touched by both needs a mutex:
+**Your `ProcessFrame` runs on the session's loop.** System frames are handled on
+the processor's input task, data and control frames on its process task, and
+the two take turns with each other and with every other task of the session.
+State touched only from `ProcessFrame` therefore needs no mutex:
 
 ```go
 type Counter struct {
     *processor.Base
-    mu sync.Mutex
-    n  int
+    n int // only touched from ProcessFrame
 }
 
 func (p *Counter) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
     if err := p.Base.ProcessFrame(ctx, f, dir); err != nil {
         return err
     }
-    p.mu.Lock()
     p.n++
-    p.mu.Unlock()
     return p.PushFrame(ctx, f, dir)
 }
 ```
 
-Run your tests with `-race`. See [Processors](../concepts/processors.md#two-goroutines-per-processor).
+The price is the one rule of the loop: **do not block while holding it.** A
+network call, `time.Sleep`, a channel receive or a slow computation made
+straight from `ProcessFrame` holds up the whole session: the audio, the
+timeouts, and the interruption that should cancel you. Wait through package
+`tasks` instead, with `tasks.Await` around the blocking call:
+
+```go
+var status string
+var err error
+tasks.Await(func() { status, err = p.orders.Status(ctx, id) })   // the session runs meanwhile
+if err != nil {
+    return err
+}
+return p.PushFrame(ctx, frames.NewTextFrame(status), processor.Downstream)
+```
+
+Do the blocking call inside `tasks.Await` and everything else (pushing frames,
+changing your fields) after it returns. A mutex is still right for a field your
+own code reads from outside the session, but never hold one across a wait. See
+[The session loop](../concepts/session-loop.md) for every way to wait and for
+work you start in the background.
 
 ## Honor `ctx`
 
-`ctx` is canceled on interruption. Anything slow must respect it, or barge-in
-stalls up to three seconds while the pipeline waits for you:
+`ctx` is canceled on interruption. Anything slow must respect it: the
+interruption waits for your `ProcessFrame` to return before it starts a fresh
+process task, so one that ignores `ctx` holds barge-in up for as long as it
+runs. Pass `ctx` to the call you wait for, so the wait ends with it:
 
 ```go
-select {
-case res := <-p.slowCall(f):
-    return p.PushFrame(ctx, res, dir)
-case <-ctx.Done():
-    return ctx.Err()          // abandon the work; the user is talking
+tasks.Await(func() { res, err = p.client.Lookup(ctx, f.OrderID) })
+if err != nil {
+    return err          // canceled: abandon the work, the user is talking
 }
 ```
 
@@ -191,6 +210,12 @@ Call the base first, before anything that can block: the processor holds the
 `StartFrame` until its `Setup` returns, and one whose setup is cut short before
 the base ran has nothing to start with.
 
+`Setup` and `Cleanup` run on the session's loop too, each processor's setup as a
+task of its own. Opening a file is quick enough to do directly; dialing a
+server or loading a model goes inside `tasks.Await`, so the other processors
+are set up meanwhile. A task you start with `CreateTask` is yours to stop:
+cancel it in `Cleanup` with `CancelTask`.
+
 ## Reporting errors
 
 ```go
@@ -214,13 +239,13 @@ See [worker frames](../concepts/pipeline.md#worker-frames-talking-back-to-the-ta
 
 ## Direct mode
 
-For a pure router that buffers nothing, skip the goroutines:
+For a pure router that buffers nothing, skip the queues and tasks:
 
 ```go
 p.Base = processor.New("Router", p, processor.WithDirectMode())
 ```
 
-It then runs on the caller's goroutine and ignores interruptions. Correct for
+It then runs on the caller's task and ignores interruptions. Correct for
 `FunctionFilter`; **wrong** for anything holding queued work, since there would be
 nothing to flush on barge-in.
 
@@ -248,31 +273,43 @@ frame. Add `frames.UninterruptibleMixin` if the work must survive one, or call
 ## Testing
 
 Processors test well in isolation: link a sink, queue frames, assert what comes
-out.
+out. Give the processor a loop, as a pipeline would, so it runs the way it does
+in a session; without a task manager its two tasks run in parallel.
 
 ```go
 func TestRedactor(t *testing.T) {
     p := NewRedactor()
-    var got []frames.Frame
+    got := make(chan frames.Frame, 8)
     sink := processor.NewSink("sink", func(_ context.Context, f frames.Frame, _ processor.Direction) error {
-        got = append(got, f)
+        got <- f // buffered, so the sink never blocks the loop
         return nil
     })
     p.Link(sink)
 
+    loop := tasks.New(tasks.Config{})
+    defer loop.Close()
     ctx := context.Background()
-    if err := p.Setup(ctx, processor.Setup{Clock: clock.NewSystem()}); err != nil {
+    var err error
+    loop.Run(func() {
+        err = p.Setup(ctx, processor.Setup{Clock: clock.NewSystem(), TaskManager: tasks.NewManager(loop)})
+    })
+    if err != nil {
         t.Fatal(err)
     }
-    defer p.Cleanup(ctx)
+    defer loop.Run(func() { _ = p.Cleanup(ctx) })
 
-    p.QueueFrame(ctx, frames.NewStartFrame(), processor.Downstream)
-    p.QueueFrame(ctx, frames.NewTranscriptionFrame("my card is 4111111111111111", "user", ""),
-        processor.Downstream)
-    // … wait for the frame to arrive, then assert on got
+    loop.Run(func() {
+        _ = p.QueueFrame(ctx, frames.NewStartFrame(), processor.Downstream)
+        _ = p.QueueFrame(ctx, frames.NewTranscriptionFrame("my card is 4111111111111111", "user", ""),
+            processor.Downstream)
+    })
+    // … read from got until the transcription arrives, then assert on it
 }
 ```
 
-Because `QueueFrame` is asynchronous, synchronize before asserting, with a channel the
-sink signals, or `pipeline.Worker.Flush` if you are driving a whole pipeline. See
-`processor/*_test.go` for the patterns in use.
+`loop.Run` is how the test, which is not a task, enters the session: frames are
+queued and the processor set up and cleaned up as steps of the loop. Because
+`QueueFrame` is asynchronous, wait for what the sink receives before asserting,
+or use `pipeline.Worker.Flush` if you are driving a whole pipeline. Run the test
+with `JARGO_LOOP_DEBUG=1` to have a blocking `ProcessFrame` reported, and with
+`-race`. See `processor/*_test.go` for the patterns in use.

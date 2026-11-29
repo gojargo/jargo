@@ -31,6 +31,31 @@ flowchart LR
 Follow the repository conventions: a plain `Config` struct validated with
 `go-playground/validator` tags, no environment variables, no functional options.
 
+## The session's loop
+
+A service runs on its session's loop, like every processor (see
+[The session loop](../concepts/session-loop.md)), and so does part of your
+provider. Which part depends on the kind of service:
+
+- **An LLM** `Generator` or `ToolGenerator` is called on the loop. Wait for every
+  request and every streamed chunk through `tasks.Await`, and call `emit` or the
+  sink after the wait returns, on the loop, never from inside it.
+- **A TTS or STT provider that blocks** (an HTTP client, a vendor SDK, a gRPC
+  stream, a local model) needs nothing special: the base calls `RunTTS`, and a
+  `Stream`'s `Send`, `Recv` and `Close`, through `tasks.Await`, and whatever
+  you yield or report takes the loop as it reaches the service.
+- **A TTS or STT provider whose waits all let go of the loop on their own** (one
+  speaking over a `service/wsutil` connection, which waits through
+  `tasks.Await` itself) implements `IOAwaiter` and returns true from
+  `AwaitsIO`. The base then calls it on the loop, which saves a handoff per
+  call. Such a provider must never hold a lock across one of its waits.
+
+Work a provider starts in the background (a reader, a keepalive, a watchdog) is
+started as a task of the service with `CreateTask`, not with `go`, and canceled
+when the service disconnects. A goroutine of the provider's own must not call
+into the service: `PushFrame`, `PushError` and the service's other methods are
+called on the loop.
+
 ## An LLM
 
 Implement one method:
@@ -66,27 +91,25 @@ func NewLLM(cfg Config) *LLMService {
 }
 
 func (s *LLMService) Generate(ctx context.Context, convo *frames.LLMContext, emit llm.Emit) error {
-    stream, err := s.startStream(ctx, convo.Messages())
+    var stream *chatStream
+    var err error
+    // Generate runs on the session's loop: wait for the network off it.
+    tasks.Await(func() { stream, err = s.startStream(ctx, convo.Messages()) })
     if err != nil {
         return err
     }
-    defer stream.Close()
+    defer tasks.Await(func() { _ = stream.Close() })
 
     for {
-        select {
-        case <-ctx.Done():
-            return ctx.Err()      // interruption: stop immediately
-        default:
-        }
-
-        delta, err := stream.Recv()
+        var delta string
+        tasks.Await(func() { delta, err = stream.Recv() })
         if errors.Is(err, io.EOF) {
             return nil
         }
         if err != nil {
-            return err
+            return err            // includes ctx ending: the interruption
         }
-        if err := emit(delta); err != nil {
+        if err := emit(delta); err != nil {   // back on the loop
             return err
         }
     }
@@ -97,8 +120,9 @@ func (s *LLMService) Generate(ctx context.Context, convo *frames.LLMContext, emi
 `LLMFullResponseEndFrame`, records TTFB and token usage, and opens the span.
 
 **Honoring `ctx` is not optional.** Cancellation *is* the interruption mechanism:
-ignore it and every barge-in stalls up to three seconds. Check it in the loop, and
-pass it to your HTTP or WebSocket calls.
+the interruption waits for `Generate` to return, so a provider that ignores
+`ctx` holds every barge-in up for as long as it keeps reading. Pass it to your
+HTTP or WebSocket calls, so the wait inside `tasks.Await` ends with it.
 
 ### Tool calling
 
@@ -245,6 +269,8 @@ a default.
 - [ ] `Config` struct with `validate` tags; no env vars, no options.
 - [ ] Defaults applied in the constructor for empty fields.
 - [ ] `ctx` honored everywhere, including inside network calls.
+- [ ] Nothing blocks on the session's loop: an LLM waits through `tasks.Await`,
+      and background work is a task of the service, not a goroutine.
 - [ ] Output streamed incrementally, not buffered whole.
 - [ ] `SetModel` called, so traces attribute correctly.
 - [ ] Errors returned, not swallowed; the base converts them to `ErrorFrame`s.

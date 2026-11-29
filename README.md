@@ -86,7 +86,9 @@ a caller hears, and cost the same on both. [Method](docs/benchmarks.md).
 - **RTVI** data channel: works with existing RTVI clients, and with the
   [jargo web clients](https://github.com/gojargo/jargo-web) (JavaScript, React,
   Vue and web components).
-- **Concurrent by design**: independent processors; interruptions are frames.
+- **Concurrent by design**: sessions run in parallel on every core, each on a
+  [loop of its own](docs/concepts/session-loop.md) where its processors take
+  turns in a predictable order; interruptions are frames.
 
 ## Providers
 

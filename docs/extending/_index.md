@@ -15,5 +15,8 @@ Two extension points cover nearly everything.
   Usually one interface method; the shared base handles frames, metrics, tracing,
   interruption and the tool loop.
 
-Read **[Processors](../concepts/processors.md)** first, particularly the part about
-the two goroutines. It is the thing that catches people out.
+Read **[The session loop](../concepts/session-loop.md)** first. Everything you
+write here runs on it, and code that blocks without going through package
+`tasks` holds the whole session up. It is the thing that catches people out.
+**[Processors](../concepts/processors.md)** explains the two tasks inside every
+processor.

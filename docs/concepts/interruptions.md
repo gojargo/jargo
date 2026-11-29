@@ -1,6 +1,6 @@
 ---
 title: Interruptions
-weight: 5
+weight: 6
 ---
 
 # Interruptions
@@ -44,7 +44,7 @@ sequenceDiagram
         TU->>V: InterruptionFrame (upstream)
     end
 
-    Note over L: process goroutine canceled,<br/>queue flushed
+    Note over L: process task canceled,<br/>queue flushed
     L->>TS: InterruptionFrame
     Note over TS: synthesis aborted
     TS->>O: InterruptionFrame
@@ -57,12 +57,12 @@ Inside each processor, `Base.ProcessFrame` sees the `InterruptionFrame` and call
 
 ```mermaid
 flowchart TB
-    I["InterruptionFrame arrives<br/><i>on the input goroutine</i>"] --> D{"direct mode?"}
+    I["InterruptionFrame arrives<br/><i>on the input task</i>"] --> D{"direct mode?"}
     D -->|yes| Skip["ignore: nothing buffered"]
     D -->|no| U{"is the current frame<br/>uninterruptible?"}
 
     U -->|yes| Keep["<b>Let it finish.</b><br/>Flush only the queued<br/>interruptible frames."]
-    U -->|no| Kill["<b>Cancel the process goroutine</b><br/>(wait up to 3s)<br/>then start a fresh one"]
+    U -->|no| Kill["<b>Cancel the process task</b><br/>(wait for it to return)<br/>then start a fresh one"]
 
     Kill --> Reset["procQueue.reset():<br/>drop all interruptible frames,<br/>keep uninterruptible ones"]
 
@@ -73,12 +73,14 @@ flowchart TB
 
 Three details in there carry real weight:
 
-- **The process goroutine is disposable.** Interruption cancels its context and
+- **The process task is disposable.** Interruption cancels its context and
   starts a new one. Whatever it was doing is abandoned, which is why work that
   must not be abandoned has to be uninterruptible.
-- **Cancellation is bounded at 3 seconds.** If a `ProcessFrame` implementation
-  ignores `ctx`, the pipeline logs a warning and moves on rather than hanging.
-  Honor `ctx` in anything slow.
+- **Cancellation waits for the frame in progress.** A fresh process task is
+  started only once the canceled one has returned, so two never handle frames
+  at once. A `ProcessFrame` that ignores `ctx`, or that blocks without going
+  through package `tasks` (see [The session loop](session-loop.md)), holds the
+  interruption up for as long as it runs. Honor `ctx` in anything slow.
 - **The system queue is untouched.** `reset()` only clears data and control
   frames. Lifecycle signals never get dropped by a barge-in.
 
@@ -124,7 +126,7 @@ if params.EnableInterruptions {
 
 Note `Broadcast` takes a **builder**, not a frame. It calls it twice, once per
 direction, and cross-links the two frames with `BroadcastSiblingID`. Never push
-one frame both ways: the directions run on separate goroutines.
+one frame both ways: the directions are handled by separate tasks.
 
 Anything else can request an interruption without knowing about the `Task`, by
 pushing an `InterruptionWorkerFrame`; the `Task` converts it into a pipeline-wide

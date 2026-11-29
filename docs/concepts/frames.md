@@ -272,7 +272,7 @@ frames of the turn they are changing.
 | `LLMServiceMetadataFrame` / `STTMetadataFrame` | system | Per-category service details. |
 | `MetricsFrame` | system | A list of measurements: TTFB, TTFA, processing time, token and audio usage, turn predictions. |
 
-## Ownership: one goroutine at a time
+## Ownership: one processor at a time
 
 Frames carry mutable state behind pointer receivers and are **not
 synchronized**. The rule:
@@ -280,8 +280,11 @@ synchronized**. The rule:
 > A processor may read and mutate a frame until it pushes it onward, and must not
 > touch it afterwards.
 
-Pushing the same frame in both directions is a bug: the two ends run on separate
-goroutines. Where a component genuinely needs to signal both ways, it builds
+The processors of a session take turns on its loop (see
+[The session loop](session-loop.md)), but they interleave wherever one of them
+waits, so a frame touched after it was pushed can change under the processor
+that now owns it. Pushing the same frame in both directions is a bug for the
+same reason: the two ends are handled by separate tasks. Where a component genuinely needs to signal both ways, it builds
 **two** frames and pairs them with `BroadcastSiblingID`, so a consumer can
 recognize the pair and count the event once. `processor/turns` does exactly this;
 `observers/` uses the sibling id to deduplicate.

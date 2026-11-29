@@ -1,7 +1,7 @@
 ---
 title: Pipeline & Task
 description: "Pipeline links processors into a chain, Task runs one pipeline per session, and Runner ends the Task on an interrupt signal."
-weight: 4
+weight: 5
 ---
 
 # Pipeline & Task
@@ -70,6 +70,10 @@ task := pipeline.NewWorker(pipeline.New(procs...), pipeline.WorkerConfig{
 err := task.Run(ctx)
 ```
 
+A task runs its session on a loop of its own: the work of its processors, its
+observers and its handlers takes turns there, while the tasks of other sessions
+run in parallel on other cores. See [The session loop](session-loop.md).
+
 With `EnableMetrics` set, the task sends one `MetricsFrame` once the pipeline is
 ready, carrying a zeroed time to first byte and processing time for every
 processor that reports metrics, so a consumer knows which processors to expect
@@ -137,7 +141,7 @@ it: the processors still being set up never get the `StartFrame` and never start
 The pipeline is only cleaned up, and no `CancelFrame` is pushed into it.
 
 Note the last step: cleanup runs on a **fresh context**, so a canceled `ctx` does
-not abort goroutine shutdown.
+not abort the shutdown of the session's tasks.
 
 `Run` returns only after an `EndFrame`, `StopFrame` or `CancelFrame` has traveled
 the *whole* way through the pipeline, not merely been queued. That round trip is
@@ -153,6 +157,9 @@ task.StopWhenDone()        // EndFrame: stop once queued frames flush
 task.Cancel(ctx, "why")    // CancelFrame: stop now
 task.HasFinished()         // has Run returned?
 ```
+
+These may be called from anywhere, an HTTP handler or a goroutine of your own
+included: each enters the session's loop by itself.
 
 `Flush` is the one that is easy to miss and often exactly what you want:
 

@@ -145,7 +145,9 @@ complete steps.
 ## Where to go next
 
 - **[Frames](frames.md)**: the three categories, and what the 62 frame types are for.
-- **[Processors](processors.md)**: the two goroutines inside every processor.
+- **[Processors](processors.md)**: the two tasks inside every processor.
+- **[The session loop](session-loop.md)**: how a session's work takes turns, and
+  the one rule for code that runs inside it.
 - **[Pipeline & Task](pipeline.md)**: how the chain is built and driven.
 - **[Interruptions](interruptions.md)**: barge-in, and why it is a frame.
 - **[LLM context](llm-context.md)**: how the conversation accumulates.

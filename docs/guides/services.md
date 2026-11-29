@@ -128,7 +128,9 @@ type Generator interface {
 ```
 
 Stream deltas to `emit` until done or `ctx` is canceled. **Cancellation is an
-interruption**: honor it, or barge-in stalls for up to three seconds.
+interruption**: honor it, or barge-in stalls until `Generate` returns. It is
+called on the session's loop, so it waits for the provider through
+`tasks.Await` (see [Writing a service](../extending/custom-service.md#the-sessions-loop)).
 
 Tool-capable providers implement `ToolGenerator` as well:
 
@@ -196,7 +198,9 @@ llm.RegisterFunction("get_order_status", func(ctx context.Context, p llm.Functio
     if err := json.Unmarshal(p.Arguments, &in); err != nil {
         return err
     }
-    status, err := lookup(ctx, in.OrderID)
+    var status string
+    var err error
+    tasks.Await(func() { status, err = lookup(ctx, in.OrderID) }) // the session runs meanwhile
     if err != nil {
         return err
     }
@@ -220,8 +224,16 @@ one thing to say. A returned error is reported as a non-fatal pipeline error and
 puts nothing in the tool's mouth, so a failure the model should see belongs in
 the result instead.
 
-A handler that blocks **must honor `ctx`**, the same interruption rule as
-`Generate`: the call's context is canceled when the user barges in.
+A handler runs as a task on the session's loop (see
+[The session loop](../concepts/session-loop.md)), so **anything it waits for goes
+through package `tasks`**, as `lookup` does above: the HTTP call or database
+query inside `tasks.Await`, a pause with `tasks.Sleep`. A handler that blocks
+directly holds the whole session up until it returns, audio included.
+
+It **must honor `ctx`** as well, the same interruption rule as `Generate`: the
+call's context is canceled when the user barges in, when the call times out, and
+when the model cancels it. A result reported from a goroutine the handler
+started enters the session by itself, so `p.Result` may be called from there.
 
 The call and the message answering it are written together the moment the call
 starts, so the conversation is valid at every instant, and the result replaces

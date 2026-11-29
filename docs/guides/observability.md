@@ -174,8 +174,15 @@ two frames, one per direction. Observers count only the downstream half, using
 twice. If you write an observer that reacts to `UserStartedSpeakingFrame`,
 `UserStoppedSpeakingFrame` or `InterruptionFrame`, handle that pairing.
 
-Observers run off the frame path, each on a goroutine of its own, so a slow one
-falls behind rather than holding up the conversation.
+Observers run off the frame path: each is handed the frames through a queue read
+by a task of its own, so a push never waits for an observer. That task runs on
+the session's loop with everything else (see
+[The session loop](../concepts/session-loop.md)), so an observer must not block
+in `OnPushFrame`. One that writes to a slow sink or calls out over the network
+first copies what it needs out of the frame (the processors may change the frame
+while the observer waits), then writes the copy inside `tasks.Await` or hands it
+to a goroutine it owns and stops in `Cleanup`. One that blocks directly holds
+the whole session up.
 
 ## Metrics
 
