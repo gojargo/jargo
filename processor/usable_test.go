@@ -200,6 +200,24 @@ func TestExplicitCategoryNeedsNoOptIn(t *testing.T) {
 	}
 }
 
+// A caller that knows better than the error's own classification keeps the
+// processor usable by passing a category that is not permanent: a service that
+// dropped the message a provider rejected, say, where the rejection alone
+// classifies as a permanent invalid request.
+func TestAnExplicitCategoryOverridesTheErrorsClassification(t *testing.T) {
+	p := newReporting(&rejection{status: 400})
+	p.category = errclass.Application
+
+	got := reportOnce(t, p)
+
+	if got[0].Category != errclass.Application {
+		t.Errorf("category: got %q, want %q", got[0].Category, errclass.Application)
+	}
+	if !p.Usable() {
+		t.Error("the explicit category should have kept the processor usable")
+	}
+}
+
 func TestAnErrorReportedAsTerminalNeedsNoCategory(t *testing.T) {
 	p := newReporting(nil)
 	p.permanent = true
