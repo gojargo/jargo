@@ -94,9 +94,8 @@ type stopDecision struct {
 // timer callbacks acquire it, so strategies need no locking of their own.
 type UserTurnController struct {
 	strategies UserTurnStrategies
-	// stopStrategies are the stop strategies the controller runs: the stop
-	// chain, with a deferred wrapper replaced by the strategy it wraps, since
-	// the controller runs the turn's inference itself.
+	// stopStrategies are the stop strategies the controller runs: a copy of
+	// the stop chain.
 	stopStrategies []StopStrategy
 	params         UserTurnStrategiesParams
 	stopTimeout    time.Duration
