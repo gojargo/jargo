@@ -10,7 +10,11 @@
 // while the rest wait for it, and only the last owner to release runs the undo.
 package shared
 
-import "sync"
+import (
+	"sync"
+
+	"github.com/gojargo/jargo/tasks"
+)
 
 // Resource counts the owners holding a shared resource and serializes them. Use
 // one Resource per resource, so paired operations on the same object (setting a
@@ -18,6 +22,11 @@ import "sync"
 // owners separately.
 //
 // The zero value is ready to use. It is safe for concurrent use.
+//
+// The owners are usually tasks of one session. The first runs its body holding
+// the lock, and lets go of the session's loop whenever the body waits, so the
+// others wait for the lock with the loop let go: one holding the loop while it
+// waited would keep the first from ever finishing.
 type Resource struct {
 	mu     sync.Mutex
 	owners int
@@ -40,7 +49,7 @@ type Resource struct {
 // The lock is not reentrant, so build must not acquire or release the same
 // resource.
 func (r *Resource) Acquire(build func() error) error {
-	r.mu.Lock()
+	r.lock()
 	defer r.mu.Unlock()
 	if r.err != nil {
 		return r.err
@@ -66,7 +75,7 @@ func (r *Resource) Acquire(build func() error) error {
 // The lock is not reentrant, so undo must not acquire or release the same
 // resource.
 func (r *Resource) Release(undo func() error) error {
-	r.mu.Lock()
+	r.lock()
 	defer r.mu.Unlock()
 	if r.owners == 0 {
 		return nil
@@ -76,4 +85,9 @@ func (r *Resource) Release(undo func() error) error {
 		return undo()
 	}
 	return nil
+}
+
+// lock takes the lock with the caller's loop let go, if it holds one.
+func (r *Resource) lock() {
+	tasks.Await(r.mu.Lock)
 }

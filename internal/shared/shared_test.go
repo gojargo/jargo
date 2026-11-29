@@ -1,12 +1,14 @@
 package shared_test
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/gojargo/jargo/internal/shared"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // client stands in for a client an input and an output transport share.
@@ -295,5 +297,47 @@ func TestNothingIsReleasedWhenAcquiringFailed(t *testing.T) {
 
 	if c.cleanups != 0 {
 		t.Errorf("cleanups = %d, want 0", c.cleanups)
+	}
+}
+
+// TestOwnersThatAreTasksOfOneLoopWaitForTheFirst checks owners that are tasks
+// of one session: the first lets go of the loop while its body waits, and the
+// others, waiting for it to finish, must not hold the loop it needs back.
+func TestOwnersThatAreTasksOfOneLoopWaitForTheFirst(t *testing.T) {
+	loop := tasks.New(tasks.Config{})
+	defer loop.Close()
+	tm := tasks.NewManager(loop)
+
+	var res shared.Resource
+	builds := 0
+	connected := false
+	seen := make([]bool, 2)
+	setup := func(i int) func(ctx context.Context) {
+		return func(ctx context.Context) {
+			err := res.Acquire(func() error {
+				builds++
+				if err := tasks.Sleep(ctx, 20*time.Millisecond); err != nil {
+					return err
+				}
+				connected = true
+				return nil
+			})
+			if err != nil {
+				t.Error(err)
+			}
+			seen[i] = connected
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	owners := []*tasks.Task{tm.CreateTask(ctx, "first", setup(0)), tm.CreateTask(ctx, "second", setup(1))}
+	for _, owner := range owners {
+		if err := owner.Wait(ctx); err != nil {
+			t.Fatal("an owner never finished: the one waiting for the lock held the loop")
+		}
+	}
+
+	if builds != 1 || !seen[0] || !seen[1] {
+		t.Errorf("builds = %d, owners saw connected = %v; want 1, [true true]", builds, seen)
 	}
 }
