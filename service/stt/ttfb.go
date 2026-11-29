@@ -8,6 +8,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/telemetry/metrics"
 )
 
@@ -49,10 +50,9 @@ type ttfbTracker struct {
 	// lastTranscript is when the last transcript arrived, zero when none has
 	// since the measurement began.
 	lastTranscript time.Time
-	// cancel ends the deadline waiting on the closing transcript, nil when none
-	// is running.
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	// timeoutTask waits out the deadline for the closing transcript, nil when
+	// none is running.
+	timeoutTask *tasks.Task
 }
 
 // newTTFBTracker builds a tracker reporting for svc, labeling what it reports
@@ -191,43 +191,44 @@ func (t *ttfbTracker) report(ctx context.Context, end time.Time) {
 }
 
 // startDeadline replaces the running deadline with one for the utterance that
-// has just ended.
+// has just ended: a task of the session that waits it out.
 func (t *ttfbTracker) startDeadline(ctx context.Context) {
 	t.stopDeadline()
-	dctx, cancel := context.WithCancel(ctx)
 	t.mu.Lock()
-	t.cancel = cancel
 	timeout := t.timeout
 	t.mu.Unlock()
-	t.wg.Go(func() { t.waitForTranscript(dctx, timeout) })
+	task := t.svc.CreateTask(ctx, "stt_ttfb_timeout", func(ctx context.Context) {
+		t.ttfbTimeoutHandler(ctx, timeout)
+	})
+	t.mu.Lock()
+	t.timeoutTask = task
+	t.mu.Unlock()
 }
 
-// stopDeadline ends the running deadline and waits for it to finish.
+// stopDeadline cancels the running deadline and waits for it to finish.
 func (t *ttfbTracker) stopDeadline() {
 	t.mu.Lock()
-	cancel := t.cancel
-	t.cancel = nil
+	task := t.timeoutTask
+	t.timeoutTask = nil
 	t.mu.Unlock()
-	if cancel == nil {
+	if task == nil {
 		return
 	}
-	cancel()
-	t.wg.Wait()
+	_ = t.svc.CancelTask(context.Background(), task, processor.DefaultCancelTaskTimeout)
 }
 
-// waitForTranscript reports the wait once the deadline passes, measured to the
+// ttfbTimeoutHandler reports the wait once the deadline passes, measured to the
 // last transcript that arrived. Nothing is reported when none did: a latency
 // measured to a transcript that never came would be reporting the deadline
 // rather than the service.
-func (t *ttfbTracker) waitForTranscript(ctx context.Context, timeout time.Duration) {
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
+func (t *ttfbTracker) ttfbTimeoutHandler(ctx context.Context, timeout time.Duration) {
+	if tasks.Sleep(ctx, timeout) != nil {
 		return
-	case <-timer.C:
 	}
 	t.mu.Lock()
+	if t.timeoutTask == tasks.Current() {
+		t.timeoutTask = nil
+	}
 	last := t.lastTranscript
 	t.mu.Unlock()
 	if last.IsZero() {

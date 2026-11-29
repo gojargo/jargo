@@ -7,6 +7,16 @@
 // A concrete provider supplies only the part that differs (a Connector that
 // opens a session, or a Transcriber that transcribes one segment) while the
 // frame contract and lifecycle live here.
+//
+// # The session's loop
+//
+// A service runs on its session's loop (see package tasks), and a provider's
+// code is the service's I/O: the base lets go of the loop for every call it
+// makes into the provider (opening, writing to, reading from and closing a
+// session, transcribing a segment), so a provider waiting on the network holds
+// no other part of the session up. What the provider hands back (a result, a
+// frame, an error) takes the loop to be pushed, whichever goroutine it comes
+// from.
 package stt
 
 import (
@@ -25,6 +35,7 @@ import (
 	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/wsservice"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/telemetry/metrics"
 	"github.com/gojargo/jargo/telemetry/tracing"
 )
@@ -458,11 +469,9 @@ type StreamService struct {
 	// readCancel ends the read loop, and with it the whole connection. It
 	// outlives any one session, so a reconnect does not stop the loop.
 	readCancel context.CancelFunc
-	// readDone is closed when the read loop started with readCancel ends. A
-	// drain waits on it, bounded by its window, rather than on the wait group:
-	// a wait left behind on the group once the window passed would still be
-	// running when a reopen starts the next read loop.
-	readDone chan struct{}
+	// receiveTask is the read loop started with readCancel. A drain waits for
+	// it to end, bounded by its window.
+	receiveTask *tasks.Task
 	// receiving is whether the read loop hands what it reads on. It stops as
 	// the session is closed, ahead of the read itself.
 	receiving bool
@@ -472,7 +481,6 @@ type StreamService struct {
 	// reported, so the frames go out in pairs however the provider repeats
 	// itself.
 	speaking bool
-	wg       sync.WaitGroup
 
 	// The finalize asked of the provider and the answer that came back. A
 	// provider that confirms the flush it was asked for is the only one that
@@ -492,9 +500,8 @@ type StreamService struct {
 	// watchdogWanted whether it asked at all.
 	watchdog       TurnWatchdogOptions
 	watchdogWanted bool
-	// watchdogCancel stops the watchdog goroutine, nil when none is running.
-	watchdogCancel context.CancelFunc
-	watchdogWG     sync.WaitGroup
+	// watchdogTask is the turn watchdog, nil when none is running.
+	watchdogTask *tasks.Task
 	// lastChunk is how long the last chunk of audio submitted plays for. The
 	// watchdog waits out at least two of them, so a pipeline sending long chunks
 	// is not nudged in the gap between two ordinary ones.
@@ -502,9 +509,8 @@ type StreamService struct {
 	// lastAudio is when audio last went to the provider, which is what says
 	// whether the session has gone idle.
 	lastAudio time.Time
-	// keepaliveCancel stops the keepalive goroutine, nil when none is running.
-	keepaliveCancel context.CancelFunc
-	keepaliveWG     sync.WaitGroup
+	// keepaliveTask is the keepalive, nil when none is running.
+	keepaliveTask *tasks.Task
 
 	// Reopening the session for a settings change. Doing it while the user is
 	// mid-sentence would drop what they are saying, so it waits for the turn to
@@ -769,7 +775,31 @@ func (s *StreamService) Cleanup(ctx context.Context) error {
 //
 // A transcription going downstream is rewritten with the text transforms
 // first, so nothing after this service sees the text as heard.
+//
+// A provider pushing from a goroutine of its own takes the session's loop for
+// the push.
 func (s *StreamService) PushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	var err error
+	s.EventLoop().Run(func() { err = s.pushFrame(ctx, f, dir) })
+	return err
+}
+
+// PushError reports a failure as the processor's PushError does, taking the
+// session's loop for it: a provider reports failures from its own goroutines.
+func (s *StreamService) PushError(
+	ctx context.Context, msg string, err error, fatal bool, opts ...processor.ErrorOption,
+) {
+	s.EventLoop().Run(func() { s.Base.PushError(ctx, msg, err, fatal, opts...) })
+}
+
+// PushErrorFrame pushes an error frame as the processor's PushErrorFrame does,
+// taking the session's loop for it.
+func (s *StreamService) PushErrorFrame(ctx context.Context, ef *frames.ErrorFrame, forceTreatAsPermanent bool) {
+	s.EventLoop().Run(func() { s.Base.PushErrorFrame(ctx, ef, forceTreatAsPermanent) })
+}
+
+// pushFrame is PushFrame on the loop.
+func (s *StreamService) pushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if dir == processor.Downstream {
 		if err := s.transformTranscription(ctx, f); err != nil {
 			return err
@@ -833,13 +863,15 @@ func (s *StreamService) ServiceMetadataFrame() frames.ServiceMetadata {
 // A session that fails to open is reported, and the read loop starts all the
 // same: it is what retries, so a failed dial is recovered from the way a dropped
 // session is, with the same backoff and the same limit on attempts.
+//
+// The read loop is the service's receive task. Reading is the provider's I/O,
+// so the task lets go of the session's loop while it reads, and each result it
+// reads takes the loop to be pushed.
 func (s *StreamService) connect(ctx context.Context) {
 	readCtx, cancel := context.WithCancel(ctx)
-	readDone := make(chan struct{})
 	s.ws.Connect()
 	s.mu.Lock()
 	s.readCancel = cancel
-	s.readDone = readDone
 	s.receiving = true
 	s.mu.Unlock()
 	if err := s.ConnectWebsocket(readCtx); err != nil {
@@ -850,10 +882,12 @@ func (s *StreamService) connect(ctx context.Context) {
 		s.PushError(readCtx, "stt: unable to connect", err, false, opts...)
 	}
 	s.startKeepalive(readCtx)
-	s.wg.Go(func() {
-		defer close(readDone)
-		s.ws.ReceiveTaskHandler(readCtx, s.reportConnectionError)
+	task := s.CreateTask(readCtx, "receive", func(ctx context.Context) {
+		tasks.Await(func() { s.ws.ReceiveTaskHandler(ctx, s.reportConnectionError) })
 	})
+	s.mu.Lock()
+	s.receiveTask = task
+	s.mu.Unlock()
 }
 
 // disconnect closes the session. stopping says the pipeline is ending
@@ -879,7 +913,9 @@ func (s *StreamService) disconnect(ctx context.Context, stopping bool) {
 		return
 	}
 	if st, ok := stream.(Stopper); ok && stopping {
-		if err := st.Stop(); err != nil {
+		var err error
+		tasks.Await(func() { err = st.Stop() })
+		if err != nil {
 			slog.Debug("telling the transcription session the audio is over failed",
 				"service", s.Name(), "err", err)
 		}
@@ -894,7 +930,11 @@ func (s *StreamService) disconnect(ctx context.Context, stopping bool) {
 	s.mu.Unlock()
 	_ = s.DisconnectWebsocket(ctx)
 	cancel()
-	s.wg.Wait()
+	s.mu.Lock()
+	task := s.receiveTask
+	s.receiveTask = nil
+	s.mu.Unlock()
+	_ = s.CancelTask(context.WithoutCancel(ctx), task, 0)
 	// A session the read loop opened while this one was closing, as a reconnect
 	// it was partway through, is closed too.
 	_ = s.DisconnectWebsocket(ctx)
@@ -909,13 +949,17 @@ func (s *StreamService) disconnect(ctx context.Context, stopping bool) {
 func (s *StreamService) drainSession() {
 	s.mu.Lock()
 	stream := s.stream
-	readDone := s.readDone
+	task := s.receiveTask
 	s.mu.Unlock()
 	d, ok := stream.(Drainer)
-	if !ok {
+	if !ok || task == nil {
 		return
 	}
-	window, err := d.Drain()
+	var (
+		window time.Duration
+		err    error
+	)
+	tasks.Await(func() { window, err = d.Drain() })
 	if err != nil {
 		slog.Debug("asking the transcription session to finish failed",
 			"service", s.Name(), "err", err)
@@ -924,14 +968,16 @@ func (s *StreamService) drainSession() {
 	if window <= 0 {
 		return
 	}
-	timer := time.NewTimer(window)
-	defer timer.Stop()
-	select {
-	case <-readDone:
-	case <-timer.C:
-		slog.Debug("the transcription session did not finish within its drain window",
-			"service", s.Name(), "window", window)
-	}
+	tasks.Await(func() {
+		timer := time.NewTimer(window)
+		defer timer.Stop()
+		select {
+		case <-task.Done():
+		case <-timer.C:
+			slog.Debug("the transcription session did not finish within its drain window",
+				"service", s.Name(), "window", window)
+		}
+	})
 }
 
 // ConnectWebsocket opens a transcription session. The read loop calls it for
@@ -945,7 +991,9 @@ func (s *StreamService) ConnectWebsocket(ctx context.Context) error {
 		stream Stream
 		err    error
 	)
-	s.set.hold(func() { stream, err = s.conn.Connect(sessionCtx, s.sendRate) })
+	tasks.Await(func() {
+		s.set.hold(func() { stream, err = s.conn.Connect(sessionCtx, s.sendRate) })
+	})
 	if err != nil {
 		cancel()
 		return err
@@ -978,7 +1026,9 @@ func (s *StreamService) DisconnectWebsocket(context.Context) error {
 	s.sessionCancel = nil
 	s.mu.Unlock()
 	if stream != nil {
-		if err := stream.Close(); err != nil {
+		var err error
+		tasks.Await(func() { err = stream.Close() })
+		if err != nil {
 			slog.Debug("closing the transcription session failed", "service", s.Name(), "err", err)
 		}
 		// What the session submitted and no report has counted yet is still
@@ -998,6 +1048,9 @@ func (s *StreamService) DisconnectWebsocket(context.Context) error {
 // ReceiveMessages reads results until the session ends, pushing each one
 // downstream. It returns the failure that ended the session, leaving the read
 // loop to decide whether to open another.
+//
+// The receive task calls it off the session's loop, and each result takes the
+// loop to be pushed.
 func (s *StreamService) ReceiveMessages(ctx context.Context) error {
 	s.mu.Lock()
 	stream := s.stream
@@ -1010,7 +1063,7 @@ func (s *StreamService) ReceiveMessages(ctx context.Context) error {
 		if err != nil {
 			if ender, ok := stream.(SessionEnder); ok && !s.ws.Disconnecting() {
 				for _, r := range ender.EndSession() {
-					s.emit(ctx, r)
+					s.EventLoop().Run(func() { s.emit(ctx, r) })
 				}
 			}
 			return err
@@ -1020,9 +1073,11 @@ func (s *StreamService) ReceiveMessages(ctx context.Context) error {
 			// completes, but what it brings in is not handed on.
 			continue
 		}
-		for _, r := range results {
-			s.emit(ctx, r)
-		}
+		s.EventLoop().Run(func() {
+			for _, r := range results {
+				s.emit(ctx, r)
+			}
+		})
 	}
 }
 
@@ -1266,7 +1321,9 @@ func (s *StreamService) send(audio []byte) {
 	if stream == nil || failed {
 		return
 	}
-	if err := stream.Send(audio); err != nil {
+	var err error
+	tasks.Await(func() { err = stream.Send(audio) })
+	if err != nil {
 		// The session is gone as far as the audio is concerned. Reopening it is
 		// the read loop's job, which the same failure ends; this only says so
 		// once, and stops feeding a session that is not listening.
@@ -1398,7 +1455,7 @@ func (s *StreamService) pushTranscriptionFinalized(ctx context.Context) {
 	_ = s.PushFrame(ctx, f, processor.Downstream)
 }
 
-// startKeepalive replaces the running keepalive, if any, with one for the
+// startKeepalive replaces the running keepalive task, if any, with one for the
 // connection just opened. It runs across the sessions the read loop reopens,
 // and does nothing when the provider asked for none.
 func (s *StreamService) startKeepalive(ctx context.Context) {
@@ -1406,38 +1463,34 @@ func (s *StreamService) startKeepalive(ctx context.Context) {
 		return
 	}
 	s.stopKeepalive()
-	kaCtx, cancel := context.WithCancel(ctx)
 	s.mu.Lock()
-	s.keepaliveCancel = cancel
 	s.lastAudio = time.Now()
 	s.mu.Unlock()
-	s.keepaliveWG.Go(func() { s.keepaliveLoop(kaCtx) })
+	task := s.CreateTask(ctx, "keepalive", s.keepaliveTaskHandler)
+	s.mu.Lock()
+	s.keepaliveTask = task
+	s.mu.Unlock()
 }
 
-// stopKeepalive ends the running keepalive and waits for it to finish.
+// stopKeepalive cancels the running keepalive task and waits for it.
 func (s *StreamService) stopKeepalive() {
 	s.mu.Lock()
-	cancel := s.keepaliveCancel
-	s.keepaliveCancel = nil
+	task := s.keepaliveTask
+	s.keepaliveTask = nil
 	s.mu.Unlock()
-	if cancel == nil {
+	if task == nil {
 		return
 	}
-	cancel()
-	s.keepaliveWG.Wait()
+	_ = s.CancelTask(context.Background(), task, processor.DefaultCancelTaskTimeout)
 }
 
-// keepaliveLoop submits silence to a session that has carried no audio for long
-// enough that the provider might close it. A failed send is logged and the loop
-// keeps going, so the next keepalive goes out on schedule.
-func (s *StreamService) keepaliveLoop(ctx context.Context) {
-	ticker := time.NewTicker(s.keepalive.Interval)
-	defer ticker.Stop()
+// keepaliveTaskHandler submits silence to a session that has carried no audio
+// for long enough that the provider might close it. A failed send is logged and
+// the task keeps going, so the next keepalive goes out on schedule.
+func (s *StreamService) keepaliveTaskHandler(ctx context.Context) {
 	for {
-		select {
-		case <-ctx.Done():
+		if tasks.Sleep(ctx, s.keepalive.Interval) != nil {
 			return
-		case <-ticker.C:
 		}
 		if !s.Connected() {
 			continue
@@ -1472,12 +1525,15 @@ func (s *StreamService) sendKeepalive() error {
 	// 16-bit mono silence, which is what every provider is fed.
 	silence := make([]byte, int(float64(rate)*keepaliveSilence.Seconds())*2)
 
+	var err error
 	if ks, ok := stream.(KeepaliveSender); ok {
 		// The provider swapped the silence for something of its own, so there
 		// is no audio to bill for.
-		return ks.SendKeepalive(silence)
+		tasks.Await(func() { err = ks.SendKeepalive(silence) })
+		return err
 	}
-	if err := stream.Send(silence); err != nil {
+	tasks.Await(func() { err = stream.Send(silence) })
+	if err != nil {
 		return err
 	}
 	// Silence submitted as audio is audio the provider bills for.
@@ -1487,31 +1543,29 @@ func (s *StreamService) sendKeepalive() error {
 	return nil
 }
 
-// startTurnWatchdog replaces the running watchdog, if any, with one for the
-// session just opened. It does nothing when the provider asked for none.
+// startTurnWatchdog replaces the running watchdog task, if any, with one for
+// the session just opened. It does nothing when the provider asked for none.
 func (s *StreamService) startTurnWatchdog(ctx context.Context) {
 	if !s.watchdogWanted {
 		return
 	}
 	s.stopTurnWatchdog()
-	wdCtx, cancel := context.WithCancel(ctx)
+	task := s.CreateTask(ctx, "turn_watchdog", s.turnWatchdogTaskHandler)
 	s.mu.Lock()
-	s.watchdogCancel = cancel
+	s.watchdogTask = task
 	s.mu.Unlock()
-	s.watchdogWG.Go(func() { s.turnWatchdogLoop(wdCtx) })
 }
 
-// stopTurnWatchdog ends the running watchdog and waits for it to finish.
+// stopTurnWatchdog cancels the running watchdog task and waits for it.
 func (s *StreamService) stopTurnWatchdog() {
 	s.mu.Lock()
-	cancel := s.watchdogCancel
-	s.watchdogCancel = nil
+	task := s.watchdogTask
+	s.watchdogTask = nil
 	s.mu.Unlock()
-	if cancel == nil {
+	if task == nil {
 		return
 	}
-	cancel()
-	s.watchdogWG.Wait()
+	_ = s.CancelTask(context.Background(), task, processor.DefaultCancelTaskTimeout)
 }
 
 // turnWatchdogLoop submits silence when the audio stops arriving in the middle
@@ -1522,14 +1576,10 @@ func (s *StreamService) stopTurnWatchdog() {
 //
 // Nothing is submitted outside a turn: an idle session with no turn open has
 // nothing stalled, and holding one open is the keepalive's business.
-func (s *StreamService) turnWatchdogLoop(ctx context.Context) {
-	ticker := time.NewTicker(s.watchdog.Interval)
-	defer ticker.Stop()
+func (s *StreamService) turnWatchdogTaskHandler(ctx context.Context) {
 	for {
-		select {
-		case <-ctx.Done():
+		if tasks.Sleep(ctx, s.watchdog.Interval) != nil {
 			return
-		case <-ticker.C:
 		}
 		if !s.Connected() {
 			continue

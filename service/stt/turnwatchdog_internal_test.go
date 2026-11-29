@@ -79,7 +79,7 @@ func TestTurnWatchdogSubmitsSilenceMidTurn(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go s.turnWatchdogLoop(ctx)
+	go s.turnWatchdogTaskHandler(ctx)
 
 	deadline := time.Now().Add(2 * time.Second)
 	for len(st.sends()) == 0 && time.Now().Before(deadline) {
@@ -116,7 +116,7 @@ func TestTurnWatchdogStaysQuietOutsideATurn(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go s.turnWatchdogLoop(ctx)
+	go s.turnWatchdogTaskHandler(ctx)
 
 	time.Sleep(100 * time.Millisecond)
 	if n := len(st.sends()); n != 0 {
@@ -139,7 +139,7 @@ func TestTurnWatchdogWaitsOutTwoChunks(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	go s.turnWatchdogLoop(ctx)
+	go s.turnWatchdogTaskHandler(ctx)
 
 	time.Sleep(100 * time.Millisecond)
 	if n := len(st.sends()); n != 0 {

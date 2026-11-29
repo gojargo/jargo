@@ -238,7 +238,7 @@ func TestKeepaliveOffWhenTheProviderDoesNotAskForIt(t *testing.T) {
 		t.Errorf("sent %d keepalives for a provider that asked for none, want 0", got)
 	}
 	svc.mu.Lock()
-	running := svc.keepaliveCancel != nil
+	running := svc.keepaliveTask != nil
 	svc.mu.Unlock()
 	if running {
 		t.Error("a keepalive is running for a provider that asked for none")
@@ -261,7 +261,7 @@ func TestKeepaliveStopsWithTheSession(t *testing.T) {
 	stop()
 
 	svc.mu.Lock()
-	running := svc.keepaliveCancel != nil
+	running := svc.keepaliveTask != nil
 	svc.mu.Unlock()
 	if running {
 		t.Error("the keepalive outlived the session it was holding open")

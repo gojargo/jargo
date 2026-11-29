@@ -2,6 +2,7 @@ package stt
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,19 +93,14 @@ func TestCleanupStopsTheTranscriptionTask(t *testing.T) {
 	}
 
 	svc.mu.Lock()
-	running := svc.segmentCancel != nil
+	running := svc.segmentTask != nil
 	svc.mu.Unlock()
 	if running {
 		t.Error("the transcription task is still running after cleanup")
 	}
-	stopped := make(chan struct{})
-	go func() {
-		svc.segmentWG.Wait()
-		close(stopped)
-	}()
-	select {
-	case <-stopped:
-	case <-time.After(time.Second):
-		t.Error("the transcription task did not stop at cleanup")
+	for _, task := range svc.TaskManager().CurrentTasks() {
+		if strings.HasSuffix(task.Name(), "::segment") {
+			t.Errorf("the transcription task %s did not stop at cleanup", task.Name())
+		}
 	}
 }

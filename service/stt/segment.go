@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/telemetry/metrics"
 	"github.com/gojargo/jargo/telemetry/tracing"
 )
@@ -130,14 +131,13 @@ type SegmentService struct {
 	// See SetRunSTT.
 	runSTT RunSTTFunc
 	// queue holds the segments waiting to be transcribed, with their numbers,
-	// in the order they were cut. queued is signaled when one is added.
+	// in the order they were cut. queued is set when one is added.
 	queue  []queuedSegment
-	queued chan struct{}
+	queued tasks.Event
 	// finishing tells the segment task to stop once the queue is empty.
 	finishing bool
-	// segmentCancel stops the segment task at once, nil when none is running.
-	segmentCancel context.CancelFunc
-	segmentWG     sync.WaitGroup
+	// segmentTask transcribes the queued segments, nil when none is running.
+	segmentTask *tasks.Task
 
 	// muted records the last STTMuteFrame. It is reported by Muted but does
 	// not stop the buffering: a segment is cut by the VAD, and the speech in it
@@ -182,7 +182,6 @@ func newSegment(
 	s := &SegmentService{
 		provider: provider, tr: tr, runner: runner,
 		cfgRate: sampleRate, trailingSilence: DefaultTrailingSilence,
-		queued: make(chan struct{}, 1),
 		speech: audio.NewSpeechSegmentBuffer(audio.DefaultPreSpeech, 0),
 	}
 	if d, ok := provider.(Describer); ok {
@@ -314,10 +313,10 @@ func (s *SegmentService) ProcessFrame(ctx context.Context, f frames.Frame, dir p
 		return s.PushFrame(ctx, f, dir)
 	case *frames.EndFrame:
 		// What was queued is transcribed before the service stops.
-		s.stopSegmentTask(true)
+		s.stopSegmentTask(ctx, true)
 		return s.PushFrame(ctx, f, dir)
 	case *frames.CancelFrame:
-		s.stopSegmentTask(false)
+		s.stopSegmentTask(ctx, false)
 		return s.PushFrame(ctx, f, dir)
 	case *frames.STTUpdateSettingsFrame:
 		return s.handleSettings(ctx, fr, dir)
@@ -396,10 +395,7 @@ func (s *SegmentService) endSegment() {
 		segment, rate = resampled, s.segmentRate
 	}
 	s.queue = append(s.queue, queuedSegment{audio: segment, rate: rate, number: s.segmentCount})
-	select {
-	case s.queued <- struct{}{}:
-	default:
-	}
+	s.queued.Set()
 }
 
 // queuedSegment is a segment waiting to be transcribed, with its sample rate
@@ -413,43 +409,43 @@ type queuedSegment struct {
 // startSegmentTask starts the task that transcribes queued segments, replacing
 // any still running.
 func (s *SegmentService) startSegmentTask(ctx context.Context) {
-	s.stopSegmentTask(false)
-	taskCtx, cancel := context.WithCancel(ctx)
+	s.stopSegmentTask(ctx, false)
 	s.mu.Lock()
-	s.segmentCancel = cancel
 	s.finishing = false
 	s.mu.Unlock()
-	s.segmentWG.Go(func() { s.segmentTask(taskCtx) })
+	task := s.CreateTask(ctx, "segment", s.segmentTaskHandler)
+	s.mu.Lock()
+	s.segmentTask = task
+	s.mu.Unlock()
 }
 
 // stopSegmentTask stops the segment task and waits for it. Draining, the task
-// first transcribes every segment already queued; otherwise they are dropped.
-func (s *SegmentService) stopSegmentTask(drain bool) {
+// first transcribes every segment already queued; otherwise they are dropped
+// and the task is canceled.
+func (s *SegmentService) stopSegmentTask(ctx context.Context, drain bool) {
 	s.mu.Lock()
-	cancel := s.segmentCancel
-	s.segmentCancel = nil
+	task := s.segmentTask
+	s.segmentTask = nil
 	s.finishing = true
 	if !drain {
 		s.queue = nil
 	}
 	s.mu.Unlock()
-	if cancel == nil {
+	if task == nil {
 		return
 	}
-	select {
-	case s.queued <- struct{}{}:
-	default:
+	s.queued.Set()
+	if drain {
+		_ = task.Wait(context.WithoutCancel(ctx))
+		return
 	}
-	if !drain {
-		cancel()
-	}
-	s.segmentWG.Wait()
-	cancel()
+	_ = s.CancelTask(ctx, task, processor.DefaultCancelTaskTimeout)
 }
 
-// segmentTask transcribes queued segments one at a time, in the order they were
-// cut, until it is told to finish and the queue is empty.
-func (s *SegmentService) segmentTask(ctx context.Context) {
+// segmentTaskHandler transcribes queued segments one at a time, in the order
+// they were cut, until it is told to finish and the queue is empty.
+func (s *SegmentService) segmentTaskHandler(ctx context.Context) {
+	t := tasks.Current()
 	for {
 		s.mu.Lock()
 		if len(s.queue) == 0 {
@@ -458,12 +454,11 @@ func (s *SegmentService) segmentTask(ctx context.Context) {
 			if finishing {
 				return
 			}
-			select {
-			case <-s.queued:
-				continue
-			case <-ctx.Done():
+			if !s.queued.Wait(ctx, t) {
 				return
 			}
+			s.queued.Clear()
+			continue
 		}
 		segment := s.queue[0]
 		s.queue = s.queue[1:]
@@ -495,7 +490,31 @@ func (s *SegmentService) segmentTask(ctx context.Context) {
 //
 // A transcription going downstream is rewritten with the text transforms
 // first, so nothing after this service sees the text as heard.
+//
+// A provider pushing from a goroutine of its own takes the session's loop for
+// the push.
 func (s *SegmentService) PushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	var err error
+	s.EventLoop().Run(func() { err = s.pushFrame(ctx, f, dir) })
+	return err
+}
+
+// PushError reports a failure as the processor's PushError does, taking the
+// session's loop for it: a provider reports failures from its own goroutines.
+func (s *SegmentService) PushError(
+	ctx context.Context, msg string, err error, fatal bool, opts ...processor.ErrorOption,
+) {
+	s.EventLoop().Run(func() { s.Base.PushError(ctx, msg, err, fatal, opts...) })
+}
+
+// PushErrorFrame pushes an error frame as the processor's PushErrorFrame does,
+// taking the session's loop for it.
+func (s *SegmentService) PushErrorFrame(ctx context.Context, ef *frames.ErrorFrame, forceTreatAsPermanent bool) {
+	s.EventLoop().Run(func() { s.Base.PushErrorFrame(ctx, ef, forceTreatAsPermanent) })
+}
+
+// pushFrame is PushFrame on the loop.
+func (s *SegmentService) pushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if dir == processor.Downstream {
 		if err := s.transformTranscription(ctx, f); err != nil {
 			return err
@@ -540,7 +559,7 @@ func (s *SegmentService) ServiceMetadataFrame() frames.ServiceMetadata {
 
 // Cleanup stops the segment task before tearing down.
 func (s *SegmentService) Cleanup(ctx context.Context) error {
-	s.stopSegmentTask(false)
+	s.stopSegmentTask(ctx, false)
 	s.ttfb.close()
 	s.tracer.close()
 	return s.Base.Cleanup(ctx)
@@ -623,39 +642,52 @@ func (s *SegmentService) transcribe(ctx context.Context, audio []byte, rate int)
 // A diarized transcription frame (one with a Speaker) is held until the next
 // frame arrives, so that only the last of a segment's speaker runs is
 // finalized. Any other frame is pushed as soon as it is yielded.
+//
+// The run is the provider's I/O, so it runs off the session's loop, and each
+// frame it yields takes the loop to be pushed.
 func (s *SegmentService) pushSegmentFrames(ctx context.Context, run iter.Seq[frames.Frame]) {
 	var held *frames.TranscriptionFrame
-	for f := range run {
-		if f == nil {
-			continue
-		}
-		if held != nil {
-			_, more := f.(*frames.TranscriptionFrame)
-			s.setHasMoreTranscripts(more)
-			_ = s.PushFrame(ctx, held, processor.Downstream)
-			s.setHasMoreTranscripts(false)
-			held = nil
-		}
-		switch fr := f.(type) {
-		case *frames.TranscriptionFrame:
-			if fr.Speaker != nil {
-				held = fr
-				continue
+	tasks.Await(func() {
+		for f := range run {
+			if f != nil {
+				s.EventLoop().Run(func() { held = s.pushSegmentFrame(ctx, f, held) })
 			}
-			_ = s.PushFrame(ctx, fr, processor.Downstream)
-		case *frames.ErrorFrame:
-			if fr.Err != nil {
-				// The segment produced no words, and its span says why.
-				s.tracer.recordError(fr.Err)
-			}
-			s.PushErrorFrame(ctx, fr, false)
-		default:
-			_ = s.PushFrame(ctx, f, processor.Downstream)
 		}
-	}
+	})
 	if held != nil {
 		_ = s.PushFrame(ctx, held, processor.Downstream)
 	}
+}
+
+// pushSegmentFrame pushes one frame a segment's run yielded, given the diarized
+// transcription frame held back from before it, and returns the one held now.
+func (s *SegmentService) pushSegmentFrame(
+	ctx context.Context, f frames.Frame, held *frames.TranscriptionFrame,
+) *frames.TranscriptionFrame {
+	if held != nil {
+		_, more := f.(*frames.TranscriptionFrame)
+		s.setHasMoreTranscripts(more)
+		_ = s.PushFrame(ctx, held, processor.Downstream)
+		s.setHasMoreTranscripts(false)
+		held = nil
+	}
+	switch fr := f.(type) {
+	case *frames.TranscriptionFrame:
+		if fr.Speaker != nil {
+			return fr
+		}
+		_ = s.PushFrame(ctx, fr, processor.Downstream)
+	case *frames.ErrorFrame:
+		if fr.Err != nil {
+			// The segment produced no words, and its span says why.
+			s.tracer.recordError(fr.Err)
+		}
+		s.PushErrorFrame(ctx, fr, false)
+	default:
+		_ = s.PushFrame(ctx, f, processor.Downstream)
+	}
+
+	return held
 }
 
 // setHasMoreTranscripts records whether the transcript being pushed has more
