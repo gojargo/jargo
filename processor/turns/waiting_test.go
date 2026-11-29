@@ -417,10 +417,20 @@ func TestTheUserAggregatorEmitsOnUserWaiting(t *testing.T) {
 	down, up := silenceFrames(t, []processor.Processor{pair.User(), pair.Assistant()},
 		workStarted("w1"), frames.NewBotStoppedSpeakingFrame())
 
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Equal(fired, []string{"waiting"}) {
-		t.Errorf("events = %v, want one waiting", fired)
+	// The handler runs as a task of its own, so it may still be on its way
+	// when the frames have arrived.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		got := slices.Clone(fired)
+		mu.Unlock()
+		if slices.Equal(got, []string{"waiting"}) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("events = %v, want one waiting", got)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	wantOneEachWay[*frames.UserWaitingFrame](t, down, up, waitingTimeout)
 }
@@ -448,10 +458,20 @@ func TestTheUserTurnProcessorEmitsOnUserWaiting(t *testing.T) {
 
 	down, up := silenceFrames(t, []processor.Processor{p}, workStarted("w1"), frames.NewBotStoppedSpeakingFrame())
 
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Equal(fired, []string{"waiting"}) {
-		t.Errorf("events = %v, want one waiting", fired)
+	// The handler runs as a task of its own, so it may still be on its way
+	// when the frames have arrived.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		got := slices.Clone(fired)
+		mu.Unlock()
+		if slices.Equal(got, []string{"waiting"}) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("events = %v, want one waiting", got)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	wantOneEachWay[*frames.UserWaitingFrame](t, down, up, waitingTimeout)
 }
