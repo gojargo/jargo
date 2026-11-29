@@ -12,6 +12,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+This release becomes 1.1.0, and it retracts 1.0.0. That release was published
+before the way a session runs its work was settled: each session now runs on a
+loop of its own, which is what the breaking changes below come from. Build on
+1.1.0.
+
 ### Added
 
 - **Every session runs on a loop of its own.** A pipeline worker owns a

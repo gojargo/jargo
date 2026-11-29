@@ -4,6 +4,10 @@ go 1.27
 
 toolchain go1.27.4
 
+// Published before the way a session runs its work was settled. v1.1.0 is the
+// first release to build on.
+retract [v1.0.0, v1.0.1]
+
 require (
 	cloud.google.com/go/speech v1.38.1
 	cloud.google.com/go/texttospeech v1.24.1
