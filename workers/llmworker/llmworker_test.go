@@ -770,13 +770,13 @@ func TestAnLLMWorkerForwardsThePipelineWorkerSettings(t *testing.T) {
 
 // Settings the caller gives replace the defaults rather than joining them.
 func TestTheCallersSettingsReplaceTheLLMWorkersDefaults(t *testing.T) {
-	t.Skip("metrics cannot be turned off: pipeline.Params with both off reads as unset and is defaulted to on")
 	w := llmworker.New(llmworker.Config{
 		Name: "worker", LLM: newRecordingLLM(),
-		WorkerConfig: pipeline.WorkerConfig{Params: pipeline.Params{EnableMetrics: false}, IdleTimeout: 30 * time.Second},
+		Params:       &pipeline.Params{EnableMetrics: false},
+		WorkerConfig: pipeline.WorkerConfig{IdleTimeout: 30 * time.Second},
 	})
-	if metrics, _ := metricsOf(w); metrics {
-		t.Error("metrics are on, want the caller's settings with them off")
+	if metrics, usage := metricsOf(w); metrics || usage {
+		t.Errorf("metrics = %v, usage = %v, want the caller's settings with both off", metrics, usage)
 	}
 	if d := idleTimeoutOf(w); d != 30*time.Second {
 		t.Errorf("idle timeout = %s, want the 30s asked for", d)
@@ -798,6 +798,16 @@ func TestAContextWorkerForwardsThePipelineWorkerSettings(t *testing.T) {
 	}
 	if metrics, _ := metricsOf(c.Worker); !metrics {
 		t.Error("metrics are off, want them on")
+	}
+}
+
+// A context worker hands the caller's parameters on as given.
+func TestAContextWorkerTakesTheCallersParams(t *testing.T) {
+	c := llmworker.NewContext(llmworker.ContextConfig{
+		Name: "worker", LLM: newRecordingLLM(), Params: &pipeline.Params{},
+	})
+	if metrics, usage := metricsOf(c.Worker); metrics || usage {
+		t.Errorf("metrics = %v, usage = %v, want the caller's settings with both off", metrics, usage)
 	}
 }
 

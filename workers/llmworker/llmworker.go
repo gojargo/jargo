@@ -47,8 +47,14 @@ type Config struct {
 	// every call in flight has finished. Nil holds it, which is what keeps a
 	// tool's own frames behind the result the model is waiting for.
 	DeferToolFrames *bool
+	// Params are the pipeline's parameters, used as given and in place of
+	// WorkerConfig.Params. Nil takes WorkerConfig.Params with metrics and usage
+	// metrics on, unless it turns either of them on itself: a worker running a
+	// model is where the cost and the latency are, and both are worth having by
+	// default. Set it to turn them off.
+	Params *pipeline.Params
 	// WorkerConfig is the rest of the pipeline worker's configuration. Name,
-	// Active and Bridged are taken from the fields above.
+	// Active, Bridged and Params are taken from the fields above.
 	WorkerConfig pipeline.WorkerConfig
 }
 
@@ -123,10 +129,13 @@ func New(cfg Config) *Worker {
 	if wc.IdleTimeout == 0 {
 		wc.IdleTimeout = -1
 	}
-	// Metrics are on unless the caller turned them on itself: a worker running a
-	// model is where the cost and the latency are, and both are worth having by
-	// default.
-	if !wc.Params.EnableMetrics && !wc.Params.EnableUsageMetrics {
+	// Metrics are on unless the caller gave the parameters or turned them on
+	// itself: a worker running a model is where the cost and the latency are,
+	// and both are worth having by default.
+	switch {
+	case cfg.Params != nil:
+		wc.Params = *cfg.Params
+	case !wc.Params.EnableMetrics && !wc.Params.EnableUsageMetrics:
 		wc.Params.EnableMetrics = true
 		wc.Params.EnableUsageMetrics = true
 	}

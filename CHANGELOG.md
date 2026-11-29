@@ -60,6 +60,12 @@ loop of its own, which is what the breaking changes below come from. Build on
   `turns.EagerStop` or any other. `StopStrategyBase.After` runs a function
   later in the session with the turn state locked, and is what holds a decision
   back.
+- **An LLM worker's metrics can be turned off.** `llmworker.Config.Params`
+  (and the same field on `ContextConfig` and `BackendConfig`) gives the
+  pipeline's parameters, used as given in place of `WorkerConfig.Params`. Left
+  nil, a worker keeps metrics and usage metrics on unless `WorkerConfig.Params`
+  turns either on, as before; with both off there, it could not tell off from
+  not set.
 
 ### Changed
 

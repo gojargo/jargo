@@ -437,6 +437,9 @@ type BackendConfig struct {
 	// others: the backend has no audio, so the default strategies, and any model
 	// they load, have nothing to do here.
 	AggregatorOptions []aggregators.Option
+	// Params are the pipeline's parameters, used as given; nil takes
+	// WorkerConfig.Params with metrics and usage metrics on. See Config.Params.
+	Params *pipeline.Params
 	// WorkerConfig is the rest of the pipeline worker's configuration.
 	WorkerConfig pipeline.WorkerConfig
 }
@@ -540,6 +543,7 @@ func NewBackend(cfg BackendConfig) (*BackendWorker, error) {
 		Active:            &active,
 		Context:           cfg.Context,
 		AggregatorOptions: append([]aggregators.Option{external}, cfg.AggregatorOptions...),
+		Params:            cfg.Params,
 		WorkerConfig:      cfg.WorkerConfig,
 	})
 	// The base reaches the hooks through the worker it is bound to, so this one
