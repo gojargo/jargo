@@ -112,7 +112,7 @@ func (g *GatedContext) stop() {
 func (g *GatedContext) wait(ctx context.Context) {
 	for {
 		notified := false
-		tasks.Await(func() { notified = g.notifier.Wait(ctx) })
+		notified = g.notifier.Wait(ctx)
 		if !notified {
 			return
 		}

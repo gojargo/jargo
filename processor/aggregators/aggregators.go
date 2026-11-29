@@ -1346,7 +1346,8 @@ type AssistantAggregator struct {
 	// Cleanup cancels them and waits for them to return.
 	taskCtx    context.Context
 	taskCancel context.CancelFunc
-	taskWG     sync.WaitGroup
+	// contextUpdatedTasks are the context-updated callbacks still running.
+	contextUpdatedTasks taskSet
 }
 
 func newAssistant(
@@ -1434,6 +1435,7 @@ func (a *AssistantAggregator) Setup(ctx context.Context, s processor.Setup) erro
 	}
 	a.expressive = s.EnableExpressiveConversation
 	a.taskCtx, a.taskCancel = context.WithCancel(ctx)
+	a.summarizer.Setup(s)
 	return nil
 }
 
@@ -1637,7 +1639,7 @@ func (a *AssistantAggregator) releaseWork(ctx context.Context) {
 	if a.taskCancel != nil {
 		a.taskCancel()
 	}
-	a.taskWG.Wait()
+	a.contextUpdatedTasks.cancel(ctx, a.TaskManager())
 	a.summarizer.Cleanup(ctx)
 }
 
@@ -2352,19 +2354,20 @@ func (a *AssistantAggregator) pushDeferredContext(ctx context.Context) error {
 	return a.pushContextFrame(ctx, processor.Upstream)
 }
 
-// runContextUpdated runs a result's context-updated callback on a goroutine of
-// its own, tracked so Cleanup can cancel it and wait for it.
+// runContextUpdated runs a result's context-updated callback on a task of its
+// own, kept so that the end of the session can cancel it and wait for it.
 func (a *AssistantAggregator) runContextUpdated(fn func(ctx context.Context) error) {
 	taskCtx := a.taskCtx
 	if taskCtx == nil {
 		// Setup has not run, so there is no lifetime to attach to.
 		return
 	}
-	a.taskWG.Go(func() {
-		if err := fn(taskCtx); err != nil && taskCtx.Err() == nil {
-			slog.Error("tool result context-updated callback", "processor", a.Name(), "err", err)
-		}
-	})
+	a.contextUpdatedTasks.create(taskCtx, a.TaskManager(), a.Name()+"::on_context_updated",
+		func(ctx context.Context) {
+			if err := fn(ctx); err != nil && ctx.Err() == nil {
+				slog.Error("tool result context-updated callback", "processor", a.Name(), "err", err)
+			}
+		})
 }
 
 // handleSpeakingState tracks who holds the floor, which is what tells a tool

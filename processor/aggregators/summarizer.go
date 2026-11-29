@@ -9,7 +9,9 @@ import (
 
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/text/align"
 	"github.com/google/uuid"
 )
@@ -79,10 +81,11 @@ type Summarizer struct {
 	// request that has since been abandoned is recognized and dropped.
 	pendingRequestID string
 
-	// Goroutines for the dedicated-LLM path, waited on by Cleanup.
-	taskCtx    context.Context
-	taskCancel context.CancelFunc
-	taskWG     sync.WaitGroup
+	// The tasks of the dedicated-LLM path, canceled and waited for by Cleanup.
+	taskCtx     context.Context
+	taskCancel  context.CancelFunc
+	taskManager *tasks.Manager
+	tasks       taskSet
 }
 
 // NewSummarizer builds a Summarizer over convo. autoTrigger enables the
@@ -124,11 +127,17 @@ func (s *Summarizer) ProcessFrame(ctx context.Context, f frames.Frame) {
 	}
 }
 
-// Cleanup abandons any summarization in flight and waits for the goroutines of
-// the dedicated-LLM path and of the asynchronous events.
+// Setup hands the summarizer the session's task manager, which the
+// dedicated-LLM path runs on. Its owner calls it when it is set up itself.
+func (s *Summarizer) Setup(st processor.Setup) {
+	s.taskManager = st.TaskManager
+}
+
+// Cleanup abandons any summarization in flight and waits for the tasks of the
+// dedicated-LLM path and of the asynchronous events.
 func (s *Summarizer) Cleanup(ctx context.Context) {
 	s.taskCancel()
-	s.taskWG.Wait()
+	s.tasks.cancel(ctx, s.taskManager)
 	s.Registry.Cleanup(ctx)
 	s.clearState()
 }
@@ -240,7 +249,8 @@ func (s *Summarizer) requestSummarization(ctx context.Context, override *frames.
 
 	if inf, ok := cfg.LLM.(llm.Inferencer); ok {
 		// A dedicated LLM answers directly, so the pipeline is never involved.
-		s.taskWG.Go(func() { s.generateWithDedicatedLLM(inf, request) })
+		s.tasks.create(s.taskCtx, s.taskManager, "Summarizer::dedicated_llm_summary",
+			func(context.Context) { s.generateWithDedicatedLLM(inf, request) })
 		return
 	}
 	if cfg.LLM != nil {

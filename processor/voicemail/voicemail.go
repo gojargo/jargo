@@ -607,7 +607,7 @@ func isTTS(f frames.Frame) bool {
 
 func (g *TTSGate) waitForConversation(ctx context.Context) {
 	var notified bool
-	tasks.Await(func() { notified = g.conversation.Wait(ctx) })
+	notified = g.conversation.Wait(ctx)
 	if !notified {
 		return
 	}
@@ -624,7 +624,7 @@ func (g *TTSGate) waitForConversation(ctx context.Context) {
 
 func (g *TTSGate) waitForVoicemail(ctx context.Context) {
 	var notified bool
-	tasks.Await(func() { notified = g.voicemail.Wait(ctx) })
+	notified = g.voicemail.Wait(ctx)
 	if !notified {
 		return
 	}

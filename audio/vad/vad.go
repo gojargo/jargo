@@ -14,6 +14,7 @@ import (
 	"math"
 
 	"github.com/gojargo/jargo/audio/loudness"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // State is the voice-activity state of the audio stream.
@@ -256,7 +257,17 @@ func (m *Base) advance(speaking bool) {
 
 // AnalyzeAudio buffers the chunk and advances the state machine over every
 // complete frame it now holds, returning the resulting state.
+//
+// The analysis runs a model, so a task of a session that calls this lets the
+// session's other tasks run until it returns.
 func (m *Base) AnalyzeAudio(buffer []byte) State {
+	var state State
+	tasks.Await(func() { state = m.runAnalyzer(buffer) })
+	return state
+}
+
+// runAnalyzer is the analysis AnalyzeAudio waits for.
+func (m *Base) runAnalyzer(buffer []byte) State {
 	m.buf = append(m.buf, buffer...)
 	if len(m.buf) < m.frameNumBytes {
 		return m.state
