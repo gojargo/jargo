@@ -11,16 +11,17 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
 
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/provider/google/internal/gcloud"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/tasks"
 	"golang.org/x/oauth2"
 )
 
@@ -193,7 +194,7 @@ func NewTTS(cfg TTSConfig) *TTSService {
 // buildTTS builds the service NewTTS returns, registering the
 // service opts names as the processor the pipeline runs.
 func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
-	return tts.New("GoogleTTS", newTTSSynthesizer(cfg, &http.Client{}), opts...)
+	return tts.New("GoogleTTS", newTTSSynthesizer(cfg, awaitio.Client(nil)), opts...)
 }
 
 // newTTSSynthesizer builds the synthesizer behind NewTTS, sending its requests
@@ -213,14 +214,18 @@ type ttsSynthesizer struct {
 	live *TTSSettings
 	http *http.Client
 
-	// mu guards source, which is resolved from the credentials on first use:
-	// the service is built without a context to exchange a key in.
-	mu     sync.Mutex
+	// source is resolved from the credentials on first use: the service is
+	// built without a context to exchange a key in.
 	source oauth2.TokenSource
 }
 
 // SampleRate reports the requested PCM output rate.
 func (s *ttsSynthesizer) SampleRate() int { return s.cfg.SampleRate }
+
+// AwaitsIO reports that every request the synthesizer makes goes through an
+// awaiting client, so the service calls it on the session's loop,
+// implementing tts.IOAwaiter.
+func (s *ttsSynthesizer) AwaitsIO() bool { return true }
 
 // Settings is the configuration a caller may change while the pipeline runs,
 // implementing tts.SettingsHolder.
@@ -244,17 +249,25 @@ func (s *ttsSynthesizer) endpoint() string {
 // tokenSource resolves the credentials into a token source on first use. The
 // token source outlives the request that resolved it, so it is not tied to
 // that request's context.
+//
+// Resolving can read a file or ask the metadata server, so it lets go of the
+// session's loop while it runs. Two requests that both found no source may
+// both resolve one; the first kept is the one used from then on.
 func (s *ttsSynthesizer) tokenSource(ctx context.Context) (oauth2.TokenSource, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.source != nil {
 		return s.source, nil
 	}
-	resolved, err := s.cfg.Credentials.Resolve(context.WithoutCancel(ctx))
+	var (
+		resolved gcloud.Resolved
+		err      error
+	)
+	tasks.Await(func() { resolved, err = s.cfg.Credentials.Resolve(context.WithoutCancel(ctx)) })
 	if err != nil {
 		return nil, err
 	}
-	s.source = oauth2.ReuseTokenSource(nil, resolved.TokenSource)
+	if s.source == nil {
+		s.source = oauth2.ReuseTokenSource(nil, resolved.TokenSource)
+	}
 	return s.source, nil
 }
 
@@ -275,7 +288,10 @@ func (s *ttsSynthesizer) authorize(ctx context.Context, body []byte) (*http.Requ
 		if err != nil {
 			return nil, err
 		}
-		tok, err := source.Token()
+		// A token is fetched over the network when the one held has expired,
+		// through a client of the credentials' own, so the loop is let go.
+		var tok *oauth2.Token
+		tasks.Await(func() { tok, err = source.Token() })
 		if err != nil {
 			return nil, fmt.Errorf("google tts: access token: %w", err)
 		}

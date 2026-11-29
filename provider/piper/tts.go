@@ -135,6 +135,11 @@ type TTSService struct {
 // them takes effect from the next one. The voice is loaded once, so a change to
 // it is stored but not applied, and is reported as not supported; NewHTTPTTS
 // switches voices while running.
+//
+// The voice runs on the CPU, so the service calls each synthesis off the
+// session's loop, as it does any synthesizer that does not implement
+// tts.IOAwaiter: the inference runs beside the session rather than holding it
+// up, and each chunk of audio takes the loop as it is handed back.
 func NewTTS(cfg Config) (*TTSService, error) {
 	s := &TTSService{}
 	svc, err := buildTTS(cfg, tts.WithSelf(s))

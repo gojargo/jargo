@@ -1,6 +1,11 @@
 // Package ttsstream holds the loops the HTTP text-to-speech providers share:
 // reading a raw PCM response body in chunks and turning the chunks into audio
 // frames.
+//
+// The loops wait only through the client they are given. A provider called on
+// the session's loop hands them a client from awaitio.Client, so the request
+// and each read of its body let go of the loop, and each chunk is handled on
+// it.
 package ttsstream
 
 import (

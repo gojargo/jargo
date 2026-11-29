@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/service/tts"
@@ -35,7 +36,8 @@ type TTSConfig struct {
 	Speed *float64
 	// HTTPClient makes the requests; nil uses one with the standard library's
 	// defaults. Supply one to set a longer timeout, a proxy, or connection
-	// limits of your own.
+	// limits of your own. The service sends through a copy of it, so the
+	// client itself is left as it is.
 	HTTPClient *http.Client
 }
 
@@ -74,7 +76,7 @@ func NewCompatTTS(name, baseURL, defaultModel, defaultVoice string, cfg TTSConfi
 	if cfg.Voice == "" {
 		cfg.Voice = defaultVoice
 	}
-	return tts.New(name, &synthesizer{cfg: cfg, http: httpClientOr(cfg.HTTPClient)}, opts...)
+	return tts.New(name, &synthesizer{cfg: cfg, http: awaitio.Client(cfg.HTTPClient)}, opts...)
 }
 
 type synthesizer struct {
@@ -84,6 +86,11 @@ type synthesizer struct {
 
 // SampleRate reports OpenAI's fixed PCM output rate.
 func (s *synthesizer) SampleRate() int { return ttsSampleRate }
+
+// AwaitsIO reports that every request the synthesizer makes goes through an
+// awaiting client, so the service calls it on the session's loop,
+// implementing tts.IOAwaiter.
+func (s *synthesizer) AwaitsIO() bool { return true }
 
 // Synthesize requests speech for text and streams the raw PCM downstream.
 func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {

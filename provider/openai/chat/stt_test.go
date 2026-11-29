@@ -16,6 +16,7 @@ import (
 
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/pipeline"
 )
@@ -84,7 +85,7 @@ func newSTTServer(t *testing.T, transcript string) (*httptest.Server, *uploaded)
 func transcribe(t *testing.T, srv *httptest.Server, cfg STTConfig, pcm []byte, rate int) string {
 	t.Helper()
 	cfg.BaseURL = srv.URL
-	tr := &transcriber{cfg: cfg, http: httpClientOr(cfg.HTTPClient), shaper: defaultSTTShaper{}}
+	tr := &transcriber{cfg: cfg, http: awaitio.Client(cfg.HTTPClient), shaper: defaultSTTShaper{}}
 	text, err := tr.Transcribe(t.Context(), pcm, rate)
 	if err != nil {
 		t.Fatalf("Transcribe: %v", err)
@@ -301,19 +302,6 @@ func TestTranscribeStatusError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "unsupported audio") {
 		t.Errorf("error = %v, want it to carry the response body", err)
-	}
-}
-
-// TestHTTPClientOr checks a caller-supplied client is adopted as-is and a nil
-// one yields a usable default, so a caller can set their own timeout, proxy or
-// connection limits.
-func TestHTTPClientOr(t *testing.T) {
-	mine := &http.Client{}
-	if got := httpClientOr(mine); got != mine {
-		t.Error("a supplied client was not adopted")
-	}
-	if got := httpClientOr(nil); got == nil {
-		t.Error("httpClientOr(nil) = nil, want a default client")
 	}
 }
 

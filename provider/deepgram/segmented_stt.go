@@ -17,12 +17,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
 	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/settings"
@@ -87,7 +87,8 @@ type SegmentedSTTConfig struct {
 	Settings *SegmentedSTTSettings
 	// HTTPClient makes the requests; nil uses one with the standard library's
 	// defaults. Supply one to set a timeout, a proxy, or connection limits of
-	// your own.
+	// your own. The service sends through a copy of it, so the client itself
+	// is left as it is.
 	HTTPClient *http.Client
 
 	// TTFSP99 overrides the measured transcript latency the turn strategies
@@ -163,17 +164,17 @@ type segmentedTranscriber struct {
 	baseURL string
 	http    *http.Client
 
-	// store is the settings the service updates. The service writes it, under
-	// its own lock, and then calls UpdateSettings, which is the only place it
-	// is read once the service is built.
+	// store is the settings the service updates, and what every request is
+	// built from. The service writes it and then calls UpdateSettings, on the
+	// session's loop, where the requests are built too, so a request never
+	// sees an update half applied.
 	store *SegmentedSTTSettings
-
-	mu sync.Mutex
-	// live is a copy of store taken whenever it changed, which the requests
-	// are built from: they run on the service's segment task, while store is
-	// written on the frame goroutine.
-	live *SegmentedSTTSettings
 }
+
+// AwaitsIO reports that every request the transcriber makes goes through an
+// awaiting client, so the service calls it on the session's loop,
+// implementing stt.IOAwaiter.
+func (t *segmentedTranscriber) AwaitsIO() bool { return true }
 
 // newSegmentedTranscriber builds the transcriber with its defaults applied.
 func newSegmentedTranscriber(cfg SegmentedSTTConfig) *segmentedTranscriber {
@@ -181,10 +182,9 @@ func newSegmentedTranscriber(cfg SegmentedSTTConfig) *segmentedTranscriber {
 	if baseURL == "" {
 		baseURL = defaultSegmentedBaseURL
 	}
-	client := cfg.HTTPClient
-	if client == nil {
-		client = &http.Client{}
-	}
+	// The requests go through a copy of the client whose waits let go of the
+	// session's loop, so the caller's own is left as it is.
+	client := awaitio.Client(cfg.HTTPClient)
 
 	store := defaultSegmentedSettings()
 	if cfg.Settings != nil {
@@ -202,31 +202,13 @@ func newSegmentedTranscriber(cfg SegmentedSTTConfig) *segmentedTranscriber {
 	}
 	syncExtraToFields(store, store.Extra)
 
-	t := &segmentedTranscriber{
+	return &segmentedTranscriber{
 		cfg: cfg, baseURL: strings.TrimRight(baseURL, "/"), http: client, store: store,
 	}
-	t.snapshot()
-	return t
-}
-
-// snapshot copies the store into live, which the requests are built from.
-func (t *segmentedTranscriber) snapshot() {
-	c, err := settings.Copy(t.store)
-	if err != nil {
-		return
-	}
-	live, _ := c.(*SegmentedSTTSettings)
-	t.mu.Lock()
-	t.live = live
-	t.mu.Unlock()
 }
 
 // current is the settings as they stand.
-func (t *segmentedTranscriber) current() *SegmentedSTTSettings {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.live
-}
+func (t *segmentedTranscriber) current() *SegmentedSTTSettings { return t.store }
 
 // Metadata reports the model in use and the transcript latency the turn
 // strategies size their wait by.
@@ -250,13 +232,12 @@ func (t *segmentedTranscriber) PrepareSettings(delta any) error {
 	return nil
 }
 
-// UpdateSettings keeps the store unambiguous after an update and takes the
-// settings the next request is built from, implementing stt.SettingsUpdater.
+// UpdateSettings keeps the store unambiguous after an update, implementing
+// stt.SettingsUpdater.
 // There is no session to reopen: the next segment is transcribed with the
 // settings as they now stand.
 func (t *segmentedTranscriber) UpdateSettings(context.Context, settings.Changed) (bool, error) {
 	syncExtraToFields(t.store, t.store.Extra)
-	t.snapshot()
 	return false, nil
 }
 

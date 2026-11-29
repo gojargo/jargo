@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/errclass"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/stt"
@@ -56,7 +57,7 @@ func NewSTT(cfg STTConfig) *STTService {
 // buildSTT builds the service NewSTT returns, registering the
 // service opts names as the processor the pipeline runs.
 func buildSTT(cfg STTConfig, opts ...stt.Option) *stt.SegmentService {
-	t := &sttTranscriber{cfg: cfg, http: &http.Client{}}
+	t := &sttTranscriber{cfg: cfg, http: awaitio.Client(nil)}
 	return stt.NewSegment("GoogleSTT", t, cfg.SampleRate, opts...)
 }
 
@@ -64,6 +65,11 @@ type sttTranscriber struct {
 	cfg  STTConfig
 	http *http.Client
 }
+
+// AwaitsIO reports that every request the transcriber makes goes through an
+// awaiting client, so the service calls it on the session's loop,
+// implementing stt.IOAwaiter.
+func (t *sttTranscriber) AwaitsIO() bool { return true }
 
 // Metadata reports the transcript latency the turn strategies size their
 // wait by.

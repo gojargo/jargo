@@ -12,9 +12,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/settings"
@@ -77,7 +77,8 @@ type HTTPTTSConfig struct {
 	// frames.TextTypeSentence (the zero value) sends a sentence at a time,
 	// frames.TextTypeToken streams the tokens as they arrive.
 	TextAggregation frames.TextType
-	// Client makes the requests; nil uses a client of its own.
+	// Client makes the requests; nil uses a client of its own. The service
+	// sends through a copy of it, so the client itself is left as it is.
 	Client *http.Client
 }
 
@@ -203,9 +204,9 @@ func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer)
 	if cfg.Voice == "" {
 		cfg.Voice = defaultVoice
 	}
-	if cfg.Client == nil {
-		cfg.Client = &http.Client{}
-	}
+	// The service sends through a copy of the client whose waits let go of
+	// the session's loop, so the caller's own is left as it is.
+	cfg.Client = awaitio.Client(cfg.Client)
 	s := &synthesizer{
 		cfg:  cfg,
 		url:  strings.TrimRight(cfg.URL, "/") + streamPath,
@@ -231,15 +232,21 @@ type synthesizer struct {
 	// from cfg, and is what every request is built from.
 	live *TTSSettings
 
-	// mu guards cumulativeTime. Speech-mark times restart at zero for every
-	// request, so successive utterances in a turn are offset by the duration of
-	// everything synthesized before them.
-	mu             sync.Mutex
+	// cumulativeTime is where the turn's timeline stands. Speech-mark times
+	// restart at zero for every request, so successive utterances in a turn
+	// are offset by the duration of everything synthesized before them. The
+	// synthesizer and the callbacks that reset it run on the session's loop,
+	// so they take turns with each other and need no lock.
 	cumulativeTime float64
 }
 
 // SampleRate reports the PCM output rate.
 func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
+
+// AwaitsIO reports that every request the synthesizer makes goes through an
+// awaiting client, so the service calls it on the session's loop,
+// implementing tts.IOAwaiter.
+func (s *synthesizer) AwaitsIO() bool { return true }
 
 // Metadata reports the Speechify model and voice synthesis is billed against.
 func (s *synthesizer) Metadata() tts.Metadata {
@@ -255,11 +262,7 @@ func (s *synthesizer) Settings() any { return s.live }
 func (s *synthesizer) ServiceLanguage(l language.Language) string { return speechifyLanguage(l) }
 
 // resetTurn starts the speech-mark timeline of a turn from zero.
-func (s *synthesizer) resetTurn() {
-	s.mu.Lock()
-	s.cumulativeTime = 0
-	s.mu.Unlock()
-}
+func (s *synthesizer) resetTurn() { s.cumulativeTime = 0 }
 
 // Start starts the timeline from zero when the pipeline starts.
 func (s *synthesizer) Start(context.Context) { s.resetTurn() }
@@ -373,10 +376,7 @@ func (s *synthesizer) processStream(
 	yield func(f frames.Frame) error,
 	word func(words []align.WordTiming, opts tts.WordTimingOptions) error,
 ) error {
-	s.mu.Lock()
-	offset := s.cumulativeTime
-	s.mu.Unlock()
-	words := newSpeechMarkAccumulator(text, offset)
+	words := newSpeechMarkAccumulator(text, s.cumulativeTime)
 	utteranceDuration := 0.0
 	report := func(timed []align.WordTiming) error {
 		if word == nil || len(timed) == 0 {
@@ -427,9 +427,7 @@ func (s *synthesizer) processStream(
 	if err := report(words.flush()); err != nil {
 		return err
 	}
-	s.mu.Lock()
 	s.cumulativeTime += max(utteranceDuration, words.endTime)
-	s.mu.Unlock()
 	return nil
 }
 

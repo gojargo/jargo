@@ -13,6 +13,7 @@ import (
 
 	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/errclass"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/stt"
@@ -44,7 +45,8 @@ type STTConfig struct {
 	SampleRate int
 	// HTTPClient makes the requests; nil uses one with the standard library's
 	// defaults. Supply one to set a longer timeout, a proxy, or connection
-	// limits of your own.
+	// limits of your own. The service sends through a copy of it, so the
+	// client itself is left as it is.
 	HTTPClient *http.Client
 
 	// TTFSP99 overrides the measured transcript latency the turn strategies
@@ -111,7 +113,7 @@ func NewShapedSTT(
 	if cfg.Model == "" {
 		cfg.Model = defaultModel
 	}
-	t := &transcriber{cfg: cfg, http: httpClientOr(cfg.HTTPClient), shaper: shaper}
+	t := &transcriber{cfg: cfg, http: awaitio.Client(cfg.HTTPClient), shaper: shaper}
 	return stt.NewSegment(name, t, cfg.SampleRate, opts...)
 }
 
@@ -120,6 +122,11 @@ type transcriber struct {
 	http   *http.Client
 	shaper STTRequestShaper
 }
+
+// AwaitsIO reports that every request the transcriber makes goes through an
+// awaiting client, so the service calls it on the session's loop,
+// implementing stt.IOAwaiter.
+func (t *transcriber) AwaitsIO() bool { return true }
 
 // Metadata reports the model in use and the transcript latency the turn
 // strategies size their wait by.

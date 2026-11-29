@@ -12,6 +12,7 @@ import (
 
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/pipeline"
 )
 
@@ -20,7 +21,7 @@ import (
 func speak(t *testing.T, srv *httptest.Server, cfg TTSConfig, text string) ([]byte, int) {
 	t.Helper()
 	cfg.BaseURL = srv.URL
-	s := &synthesizer{cfg: cfg, http: httpClientOr(cfg.HTTPClient)}
+	s := &synthesizer{cfg: cfg, http: awaitio.Client(cfg.HTTPClient)}
 
 	var pcm bytes.Buffer
 	rate := 0

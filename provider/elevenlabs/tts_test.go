@@ -260,9 +260,7 @@ func testPreviousTextOmitted(t *testing.T, model string) {
 			(*reqs)[1].body["previous_text"])
 	}
 	// The speech is still tracked; only the sending is gated on the model.
-	s.mu.Lock()
 	remembered := s.previousText
-	s.mu.Unlock()
 	if remembered != "Hello! How can I assist you today?" {
 		t.Errorf("previousText = %q, want the turn's speech still tracked", remembered)
 	}
@@ -292,9 +290,7 @@ func TestTurnResetDropsTheContext(t *testing.T) {
 				t.Errorf("previous_text = %v, want the turn's context dropped",
 					(*reqs)[1].body["previous_text"])
 			}
-			s.mu.Lock()
 			cumulative := s.cumulative
-			s.mu.Unlock()
 			// The reply is "Hello!", six characters ending at 0.6s, and the new
 			// turn's timeline starts from zero rather than from the last one.
 			if cumulative != 0.6 {

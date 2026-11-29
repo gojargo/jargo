@@ -124,6 +124,11 @@ type TTSService struct {
 // along with espeak-ng, so a missing library, a missing voice or a model that
 // fails to load is reported now rather than on the first sentence. A missing
 // espeak-ng is ErrEspeakNotAvailable.
+//
+// The model runs on the CPU, so the service calls each synthesis off the
+// session's loop, as it does any synthesizer that does not implement
+// tts.IOAwaiter: the inference runs beside the session rather than holding it
+// up, and each batch of audio takes the loop as it is handed back.
 func NewTTS(cfg Config) (*TTSService, error) {
 	s := &TTSService{}
 	svc, err := buildTTS(cfg, tts.WithSelf(s))

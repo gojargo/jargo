@@ -12,11 +12,11 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/errclass"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
-	"github.com/gojargo/jargo/tasks"
 )
 
 // STTService is the Gladia speech-to-text service NewSTT builds.
@@ -36,7 +36,7 @@ func NewSTT(cfg Config) *STTService {
 // service opts names as the processor the pipeline runs.
 func buildSTT(cfg Config, opts ...stt.Option) *stt.StreamService {
 	cfg = withDefaults(cfg)
-	c := &connector{cfg: cfg, http: &http.Client{}}
+	c := &connector{cfg: cfg, http: awaitio.Client(nil)}
 	svc := stt.NewStream("GladiaSTT", c, cfg.SampleRate, opts...)
 	// The connector is handed the service it drives, so it can report a failure
 	// Gladia attaches to a message without ending the session. There is no call
@@ -184,10 +184,9 @@ func (c *connector) initSession(ctx context.Context, sampleRate int) (string, er
 	req.Header.Set("x-gladia-key", c.cfg.APIKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	// The HTTP client blocks, so the exchange runs off the session's loop.
-	var sessionURL string
-	tasks.Await(func() { sessionURL, err = c.exchange(req) })
-	return sessionURL, err
+	// The client lets go of the session's loop while it waits, so the
+	// exchange runs on it.
+	return c.exchange(req)
 }
 
 // exchange posts the session request and returns the URL of the session's

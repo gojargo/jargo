@@ -16,11 +16,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/tts"
@@ -178,7 +178,7 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 	if cfg.SampleRate == 0 {
 		cfg.SampleRate = defaultSampleRate
 	}
-	s := &synthesizer{cfg: cfg, http: &http.Client{}}
+	s := &synthesizer{cfg: cfg, http: awaitio.Client(nil)}
 	b := tts.New("ElevenLabsTTS", s, opts...)
 	s.expressive = b.ExpressiveConversation
 	return b
@@ -191,10 +191,10 @@ type synthesizer struct {
 	// in which the audio tags sent mark when the sounds are performed.
 	expressive func() bool
 
-	// mu guards the state carried across the sentences of one turn. The base
-	// synthesizes a turn's sentences one after another, but the lifecycle
-	// callbacks that reset this state arrive on the frame goroutine.
-	mu sync.Mutex
+	// The state below is carried across the sentences of one turn. The
+	// synthesizer runs on the session's loop, as do the lifecycle callbacks
+	// that reset it, so they take turns with each other and need no lock.
+	//
 	// previousText is everything spoken so far this turn, sent as context on the
 	// next request so the prosody carries across sentence boundaries.
 	previousText string
@@ -209,8 +209,6 @@ type synthesizer struct {
 
 // resetTurn drops everything carried between the sentences of a turn.
 func (s *synthesizer) resetTurn() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.previousText = ""
 	s.cumulative = 0
 	s.acc.Reset()
@@ -245,6 +243,11 @@ func (s *synthesizer) Metadata() tts.Metadata {
 // SampleRate reports the PCM output rate.
 func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
 
+// AwaitsIO reports that every request the synthesizer makes goes through an
+// awaiting client, so the service calls it on the session's loop,
+// implementing tts.IOAwaiter.
+func (s *synthesizer) AwaitsIO() bool { return true }
+
 // RunTTS requests speech for text and streams the raw PCM downstream. The
 // service always asks for timestamps, so this is the same synthesis as
 // RunTTSTimed with nobody listening for the word timing.
@@ -270,9 +273,7 @@ func (s *synthesizer) requestBody(text string) ([]byte, error) {
 		keyText:    text,
 		"model_id": s.cfg.Model,
 	}
-	s.mu.Lock()
 	previous := s.previousText
-	s.mu.Unlock()
 	if _, unsupported := contextUnsupportedModels[s.cfg.Model]; previous != "" && !unsupported {
 		payload["previous_text"] = previous
 	}
@@ -493,7 +494,6 @@ func (u *utterance) align(a *httpAlignment) error {
 			"service", "ElevenLabsTTS", "characters", len(a.Characters), "times", len(a.StartTimesSecs))
 		return nil
 	}
-	u.syn.mu.Lock()
 	starts := make([]float64, len(a.StartTimesSecs))
 	for i, t := range a.StartTimesSecs {
 		starts[i] = u.syn.cumulative + t
@@ -502,7 +502,6 @@ func (u *utterance) align(a *httpAlignment) error {
 	// performed, each reported as one word.
 	u.syn.acc.AudioTags = u.syn.expressive != nil && u.syn.expressive()
 	words, err := u.syn.acc.Add(a.Characters, starts)
-	u.syn.mu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -521,7 +520,6 @@ func (u *utterance) report(words []textalign.WordTiming) error {
 // rather than on a space, the turn's timeline advances past this request's
 // audio, and what was spoken becomes context for the next sentence.
 func (u *utterance) finish(text string) error {
-	u.syn.mu.Lock()
 	last, ok := u.syn.acc.Flush()
 	u.syn.cumulative += u.duration
 	if u.syn.previousText == "" {
@@ -529,7 +527,6 @@ func (u *utterance) finish(text string) error {
 	} else {
 		u.syn.previousText += " " + text
 	}
-	u.syn.mu.Unlock()
 	if !ok {
 		return nil
 	}

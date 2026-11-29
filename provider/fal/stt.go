@@ -12,6 +12,7 @@ import (
 
 	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/errclass"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/service/stt"
 )
 
@@ -34,13 +35,18 @@ func buildSTT(cfg Config, opts ...stt.Option) *stt.SegmentService {
 	if cfg.Endpoint == "" {
 		cfg.Endpoint = defaultEndpoint
 	}
-	return stt.NewSegment("FalSTT", &transcriber{cfg: cfg, http: &http.Client{}}, cfg.SampleRate, opts...)
+	return stt.NewSegment("FalSTT", &transcriber{cfg: cfg, http: awaitio.Client(nil)}, cfg.SampleRate, opts...)
 }
 
 type transcriber struct {
 	cfg  Config
 	http *http.Client
 }
+
+// AwaitsIO reports that every request the transcriber makes goes through an
+// awaiting client, so the service calls it on the session's loop,
+// implementing stt.IOAwaiter.
+func (t *transcriber) AwaitsIO() bool { return true }
 
 // Metadata reports the transcript latency the turn strategies size their
 // wait by.

@@ -16,6 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
@@ -245,7 +246,7 @@ func NewHTTPTTS(cfg TTSConfig) *HTTPTTSService {
 // service opts names as the processor the pipeline runs.
 func buildHTTPTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 	cfg = applyTTSDefaults(cfg, defaultTTSHTTPURL)
-	return tts.New("XAIHTTPTTS", &httpTTSSynthesizer{cfg: cfg, http: &http.Client{}}, opts...)
+	return tts.New("XAIHTTPTTS", &httpTTSSynthesizer{cfg: cfg, http: awaitio.Client(nil)}, opts...)
 }
 
 // ttsService is the part of the TTS service the synthesizer asks about the
@@ -768,6 +769,11 @@ type httpTTSSynthesizer struct {
 
 // SampleRate reports the requested PCM output rate.
 func (s *httpTTSSynthesizer) SampleRate() int { return s.cfg.SampleRate }
+
+// AwaitsIO reports that every request the synthesizer makes goes through an
+// awaiting client, so the service calls it on the session's loop,
+// implementing tts.IOAwaiter.
+func (s *httpTTSSynthesizer) AwaitsIO() bool { return true }
 
 // Metadata reports the xAI voice synthesis is billed against.
 func (s *httpTTSSynthesizer) Metadata() tts.Metadata {

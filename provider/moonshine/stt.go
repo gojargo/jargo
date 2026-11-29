@@ -191,6 +191,11 @@ type STTService struct {
 // reported now rather than on the first utterance. A missing library is
 // ErrLibraryNotAvailable.
 //
+// The model runs on the CPU, so the service transcribes each segment off the
+// session's loop, as it does any transcriber that does not implement
+// stt.IOAwaiter: the inference runs beside the session rather than holding it
+// up, and the transcript takes the loop as it is handed back.
+//
 // The models are MIT-licensed in every language and size, except the legacy
 // non-streaming models for languages other than English (ModelTiny and
 // ModelBase), which are under the non-commercial Moonshine Community License
