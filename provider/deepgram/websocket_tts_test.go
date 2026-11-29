@@ -20,6 +20,7 @@ import (
 	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/service/wsutil"
 )
 
 // auraAudioChunk is the audio the fake Aura endpoint answers a Flush with.
@@ -545,9 +546,10 @@ func TestWebsocketTTSRunTTSReconnectsAClosedConnection(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	// The connection has closed under the service.
-	s.mu.Lock()
-	conn := s.conn
-	s.mu.Unlock()
+	conn, ok := s.ws.Websocket().(*wsutil.Conn)
+	if !ok {
+		t.Fatal("the synthesizer did not connect")
+	}
 	_ = conn.CloseNow()
 
 	if err := s.RunTTS(t.Context(), "hello", "c1", nil); err != nil {

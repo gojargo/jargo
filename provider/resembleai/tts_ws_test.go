@@ -777,7 +777,7 @@ func TestFailedSendResetsTheConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = conn.Conn.CloseNow()
-	s.conn = conn
+	s.ws.SetWebsocket(conn)
 
 	var got []frames.Frame
 	err = s.RunTTS(context.Background(), "Hello.", "c1", func(f frames.Frame) error {

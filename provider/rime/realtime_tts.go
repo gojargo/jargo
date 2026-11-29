@@ -239,8 +239,7 @@ type realtimeSynthesizer struct {
 
 	// mu guards everything below. It is never held across a call into the host
 	// or a write.
-	mu   sync.Mutex
-	conn *wsutil.Conn
+	mu sync.Mutex
 	// timedContext is the context the word timings are being accumulated for,
 	// and cumulativeTime where its audio so far ends. Rime times each message's
 	// words from zero, so each batch is offset by the ones before it.
@@ -382,18 +381,7 @@ func (s *realtimeSynthesizer) ConnectWebsocket(ctx context.Context) error {
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+s.cfg.APIKey)
 	conn, err := s.ws.Dial(ctx, s.cfg.URL+"?"+s.wsParams().Encode(), header, wsutil.DefaultReadLimit)
-	s.mu.Lock()
-	old := s.conn
-	s.conn = nil
-	if err == nil {
-		s.conn = conn
-	}
-	s.mu.Unlock()
-	if old != nil {
-		// A connection whose reading had already ended, replaced rather than
-		// closed: nothing is left to say to Rime on it.
-		_ = old.CloseNow()
-	}
+	s.ws.SetWebsocket(conn)
 	if err != nil {
 		ef := frames.NewErrorFrame(fmt.Sprintf("Error connecting: %v", err))
 		ef.Err = err
@@ -408,23 +396,20 @@ func (s *realtimeSynthesizer) ConnectWebsocket(ctx context.Context) error {
 // come on this connection.
 func (s *realtimeSynthesizer) DisconnectWebsocket(ctx context.Context) error {
 	s.base.StopAllMetrics(ctx)
-	s.mu.Lock()
-	c := s.conn
-	s.conn = nil
-	s.mu.Unlock()
+	defer s.ws.SetWebsocket(nil)
+	c := s.ws.Websocket()
 	if c == nil {
 		return nil
 	}
 	if c.Closed() {
 		// The connection is already gone: there is no one left to tell.
-		_ = c.CloseNow()
 		return nil
 	}
+	// A connection the end of stream could not go out on is aborted as it
+	// is cleared.
 	err := s.write(ctx, c, map[string]any{fieldOperation: realtimeOpEOS})
 	if err == nil {
 		err = c.Close(websocket.StatusNormalClosure, "")
-	} else {
-		_ = c.CloseNow()
 	}
 	if err != nil {
 		s.host.PushError(ctx, fmt.Sprintf("Error disconnecting: %v", err), err, false)
@@ -435,9 +420,8 @@ func (s *realtimeSynthesizer) DisconnectWebsocket(ctx context.Context) error {
 // Connected reports whether a connection is open, implementing
 // tts.WebsocketHandler.
 func (s *realtimeSynthesizer) Connected() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.conn != nil && !s.conn.Closed()
+	c := s.ws.Websocket()
+	return c != nil && !c.Closed()
 }
 
 // UpdateSettings acts on a change, implementing tts.SettingsUpdater. Every
@@ -454,9 +438,7 @@ func (s *realtimeSynthesizer) UpdateSettings(ctx context.Context, changed settin
 // send writes one JSON message on the connection, serialized against the other
 // writers, failing with errRealtimeNotConnected when there is none.
 func (s *realtimeSynthesizer) send(ctx context.Context, msg map[string]any) error {
-	s.mu.Lock()
-	c := s.conn
-	s.mu.Unlock()
+	c := s.ws.Websocket()
 	if c == nil {
 		return errRealtimeNotConnected
 	}
@@ -464,7 +446,7 @@ func (s *realtimeSynthesizer) send(ctx context.Context, msg map[string]any) erro
 }
 
 // write writes one JSON message on c, serialized against the other writers.
-func (s *realtimeSynthesizer) write(ctx context.Context, c *wsutil.Conn, msg map[string]any) error {
+func (s *realtimeSynthesizer) write(ctx context.Context, c wsservice.Connection, msg map[string]any) error {
 	payload, err := json.Marshal(msg)
 	if err != nil {
 		return err
@@ -503,9 +485,7 @@ func (s *realtimeSynthesizer) FlushAudio(ctx context.Context, contextID string) 
 	if flushID == "" {
 		flushID = s.base.ActiveAudioContextID()
 	}
-	s.mu.Lock()
-	connected := s.conn != nil
-	s.mu.Unlock()
+	connected := s.ws.Websocket() != nil
 	if flushID == "" || !connected {
 		return
 	}
@@ -556,9 +536,7 @@ type realtimeMessage struct {
 // ReceiveMessages handles the connection's messages until it ends,
 // implementing tts.WebsocketHandler.
 func (s *realtimeSynthesizer) ReceiveMessages(ctx context.Context) error {
-	s.mu.Lock()
-	c := s.conn
-	s.mu.Unlock()
+	c := s.ws.Websocket()
 	if c == nil {
 		return errRealtimeNotConnected
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -522,15 +523,13 @@ func TestTTSFailedSendReconnects(t *testing.T) {
 	endpoint, url := newTTSEndpoint(t)
 	_, s := testTTS(url)
 	t.Cleanup(func() { s.Disconnect(context.Background()) })
-	// Dialed with no receive loop, so nothing notices the close before the
-	// send: the send is what finds the connection dead.
 	if err := s.ConnectWebsocket(t.Context()); err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	s.mu.Lock()
-	conn := s.conn
-	s.mu.Unlock()
-	_ = conn.CloseNow()
+	// The connection dialed is swapped for one that reads as open but takes
+	// nothing, as one the peer dropped unseen does: the send is what finds it
+	// dead.
+	s.ws.SetWebsocket(deadConnection{})
 
 	var yielded []frames.Frame
 	yield := func(f frames.Frame) error {
@@ -616,3 +615,22 @@ func TestTTSSampleRate(t *testing.T) {
 		t.Errorf("SampleRate() = %d, want %d", got, ttsSampleRate)
 	}
 }
+
+// deadConnection is a connection that reads as open but takes no message, as
+// one whose peer dropped it unseen does.
+type deadConnection struct{}
+
+func (deadConnection) Read(ctx context.Context) (websocket.MessageType, []byte, error) {
+	<-ctx.Done()
+	return 0, nil, ctx.Err()
+}
+
+func (deadConnection) Write(context.Context, websocket.MessageType, []byte) error {
+	return net.ErrClosed
+}
+
+func (deadConnection) Ping(context.Context) error { return net.ErrClosed }
+
+func (deadConnection) Close(websocket.StatusCode, string) error { return nil }
+
+func (deadConnection) Closed() bool { return false }

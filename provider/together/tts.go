@@ -184,7 +184,6 @@ type synthesizer struct {
 	live *TTSSettings
 
 	mu       sync.Mutex
-	conn     *wsutil.Conn
 	endpoint string
 	session  []byte
 	// sessionID is the id Together gave the session on the open connection.
@@ -306,15 +305,7 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 		}
 		return nil
 	}
-	s.mu.Lock()
-	old := s.conn
-	s.conn = conn
-	s.mu.Unlock()
-	if old != nil {
-		// A connection whose reading had already ended, replaced rather than
-		// closed: nothing is left to say to the server on it.
-		_ = old.CloseNow()
-	}
+	s.ws.SetWebsocket(conn)
 	if err := conn.Write(ctx, websocket.MessageText, session); err != nil {
 		slog.Warn("together tts: sending the voice setting failed", "err", err)
 	} else {
@@ -327,9 +318,10 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 // DisconnectWebsocket closes the connection and forgets its session,
 // implementing tts.WebsocketHandler.
 func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer s.ws.SetWebsocket(nil)
+	c := s.ws.Websocket()
 	s.mu.Lock()
-	c := s.conn
-	s.conn, s.sessionID = nil, ""
+	s.sessionID = ""
 	s.mu.Unlock()
 	if c == nil {
 		return nil
@@ -343,18 +335,15 @@ func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
 // Connected reports whether a connection is open, implementing
 // tts.WebsocketHandler.
 func (s *synthesizer) Connected() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.conn != nil && !s.conn.Closed()
+	c := s.ws.Websocket()
+	return c != nil && !c.Closed()
 }
 
 // ReceiveMessages handles the connection's messages until it ends, implementing
 // tts.WebsocketHandler. An error event ends it with that error, so the
 // connection is opened again.
 func (s *synthesizer) ReceiveMessages(ctx context.Context) error {
-	s.mu.Lock()
-	c := s.conn
-	s.mu.Unlock()
+	c := s.ws.Websocket()
 	if c == nil {
 		return errTTSNotConnected
 	}
@@ -550,9 +539,7 @@ func (s *synthesizer) wsSend(ctx context.Context, msg map[string]any) {
 	if err == nil || errors.Is(err, errTTSNotConnected) {
 		return
 	}
-	s.mu.Lock()
-	gone := s.conn == nil
-	s.mu.Unlock()
+	gone := s.ws.Websocket() == nil
 	if s.ws.Disconnecting() || gone || s.host == nil {
 		return
 	}
@@ -561,9 +548,7 @@ func (s *synthesizer) wsSend(ctx context.Context, msg map[string]any) {
 
 // send writes one JSON message on the open connection.
 func (s *synthesizer) send(ctx context.Context, msg map[string]any) error {
-	s.mu.Lock()
-	c := s.conn
-	s.mu.Unlock()
+	c := s.ws.Websocket()
 	if c == nil {
 		return errTTSNotConnected
 	}

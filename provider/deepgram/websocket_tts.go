@@ -20,7 +20,6 @@ import (
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
-	"github.com/gojargo/jargo/service/wsutil"
 )
 
 const (
@@ -222,14 +221,13 @@ type wsSynth struct {
 	// its audio is appended to.
 	base *tts.Base
 	host tts.AudioContextHost
-	// ws is the connection lifecycle: it runs the receive loop, restores a lost
-	// connection with backoff, and reports what fails.
+	// ws is the connection lifecycle: it holds the connection, runs the receive
+	// loop, restores a lost connection with backoff, and reports what fails.
 	ws *tts.Websocket
 
-	// mu guards the connection. It is never held across a call into the host:
+	// mu guards the endpoint. It is never held across a call into the host:
 	// appending blocks while the audio plays out.
-	mu   sync.Mutex
-	conn *wsutil.Conn
+	mu sync.Mutex
 	// endpoint is the URL a connection is dialed on, built from live on the
 	// frame goroutine, where the settings are written, and read under mu,
 	// since a redial dials it from the receive loop.
@@ -340,13 +338,7 @@ func (s *wsSynth) ConnectWebsocket(ctx context.Context) error {
 	s.mu.Unlock()
 	conn, err := s.ws.Dial(ctx, endpoint, header, websocketTTSReadLimit)
 	if err != nil {
-		s.mu.Lock()
-		old := s.conn
-		s.conn = nil
-		s.mu.Unlock()
-		if old != nil {
-			_ = old.CloseNow()
-		}
+		s.ws.SetWebsocket(nil)
 		msg := describeRefusal(err)
 		if msg == "" {
 			msg = fmt.Sprintf("%s error: %v", s.base.Name(), err)
@@ -356,15 +348,7 @@ func (s *wsSynth) ConnectWebsocket(ctx context.Context) error {
 		s.ws.ReportError(ctx, ef, false)
 		return nil
 	}
-	s.mu.Lock()
-	old := s.conn
-	s.conn = conn
-	s.mu.Unlock()
-	if old != nil {
-		// A connection whose reading had already ended, replaced rather than
-		// closed: nothing is left to say to the server on it.
-		_ = old.CloseNow()
-	}
+	s.ws.SetWebsocket(conn)
 	return nil
 }
 
@@ -373,26 +357,20 @@ func (s *wsSynth) ConnectWebsocket(ctx context.Context) error {
 // got first: the audio it was waiting for will not come on this connection.
 // Aura is sent a Close message first, which ends the session gracefully.
 func (s *wsSynth) DisconnectWebsocket(ctx context.Context) error {
+	// A connection the Close or the close itself left open is aborted as it
+	// is cleared.
+	defer s.ws.SetWebsocket(nil)
 	s.base.StopAllMetrics(ctx)
-	s.mu.Lock()
-	c := s.conn
-	s.conn = nil
-	s.mu.Unlock()
-	if c == nil {
-		return nil
-	}
-	if c.Closed() {
-		// The connection is already gone: there is no one left to send the
-		// Close to.
-		_ = c.CloseNow()
+	c := s.ws.Websocket()
+	if c == nil || c.Closed() {
+		// Nothing to close, or a connection already gone: there is no one left
+		// to send the Close to.
 		return nil
 	}
 	slog.Debug("disconnecting from deepgram websocket tts", "service", s.base.Name())
 	err := s.write(ctx, c, wsMessage{Type: auraMsgClose})
 	if err == nil {
 		err = c.Close(websocket.StatusNormalClosure, "")
-	} else {
-		_ = c.CloseNow()
 	}
 	if err != nil {
 		slog.Error("deepgram websocket tts: disconnecting failed", "service", s.base.Name(), "err", err)
@@ -404,9 +382,8 @@ func (s *wsSynth) DisconnectWebsocket(ctx context.Context) error {
 // Connected reports whether there is a live connection, implementing
 // tts.WebsocketHandler.
 func (s *wsSynth) Connected() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.conn != nil && !s.conn.Closed()
+	c := s.ws.Websocket()
+	return c != nil && !c.Closed()
 }
 
 // wsMessage is a message sent to Aura: a Speak carrying text, or a bare Flush,
@@ -419,9 +396,7 @@ type wsMessage struct {
 // send sends one message on the open connection, failing with
 // errWebsocketNotConnected when there is none.
 func (s *wsSynth) send(ctx context.Context, msg wsMessage) error {
-	s.mu.Lock()
-	c := s.conn
-	s.mu.Unlock()
+	c := s.ws.Websocket()
 	if c == nil {
 		return errWebsocketNotConnected
 	}
@@ -429,7 +404,7 @@ func (s *wsSynth) send(ctx context.Context, msg wsMessage) error {
 }
 
 // write writes one JSON message on conn, serialized against the other writers.
-func (s *wsSynth) write(ctx context.Context, conn *wsutil.Conn, msg wsMessage) error {
+func (s *wsSynth) write(ctx context.Context, conn wsservice.Connection, msg wsMessage) error {
 	payload, err := json.Marshal(msg)
 	if err != nil {
 		return err
@@ -448,9 +423,7 @@ type auraMessage struct {
 // implementing tts.WebsocketHandler: binary frames are audio, text frames
 // metadata and control messages.
 func (s *wsSynth) ReceiveMessages(ctx context.Context) error {
-	s.mu.Lock()
-	c := s.conn
-	s.mu.Unlock()
+	c := s.ws.Websocket()
 	if c == nil {
 		return errWebsocketNotConnected
 	}

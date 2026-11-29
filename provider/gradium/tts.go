@@ -145,12 +145,9 @@ type ttsSynthesizer struct {
 	// connection with backoff, and reports what fails.
 	ws *tts.Websocket
 
-	// mu guards the connection and the requests set up on it. It is never held
-	// across a call into the host: appending blocks while the audio plays out.
-	mu   sync.Mutex
-	conn *wsutil.Conn
-	// closed records that the read on conn ended: the connection is gone.
-	closed bool
+	// mu guards the requests set up on the connection. It is never held across
+	// a call into the host: appending blocks while the audio plays out.
+	mu sync.Mutex
 	// setupContexts are the contexts a request has been set up for on this
 	// connection.
 	setupContexts map[string]bool
@@ -229,17 +226,13 @@ func (s *ttsSynthesizer) ConnectWebsocket(ctx context.Context) error {
 	header.Set("x-api-source", ttsAPISource)
 	conn, err := s.ws.Dial(ctx, s.cfg.URL, header, wsutil.DefaultReadLimit)
 	if err != nil {
-		s.mu.Lock()
-		s.conn, s.closed = nil, false
-		s.mu.Unlock()
+		s.ws.SetWebsocket(nil)
 		ef := frames.NewErrorFrame(fmt.Sprintf("Unknown error occurred: %v", err))
 		ef.Err = err
 		s.ws.ReportError(ctx, ef, false)
 		return nil
 	}
-	s.mu.Lock()
-	s.conn, s.closed = conn, false
-	s.mu.Unlock()
+	s.ws.SetWebsocket(conn)
 	return nil
 }
 
@@ -248,13 +241,13 @@ func (s *ttsSynthesizer) ConnectWebsocket(ctx context.Context) error {
 // reported as far as it got first: the audio it was waiting for will not come
 // on this connection.
 func (s *ttsSynthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer s.ws.SetWebsocket(nil)
 	s.base.StopAllMetrics(ctx)
+	conn := s.ws.Websocket()
 	s.mu.Lock()
-	conn, open := s.conn, s.conn != nil && !s.closed
-	s.conn, s.closed = nil, false
 	clear(s.setupContexts)
 	s.mu.Unlock()
-	if !open {
+	if conn == nil || conn.Closed() {
 		return nil
 	}
 	if err := conn.Close(websocket.StatusNormalClosure, ""); err != nil {
@@ -266,17 +259,14 @@ func (s *ttsSynthesizer) DisconnectWebsocket(ctx context.Context) error {
 // Connected reports whether there is a live connection, implementing
 // tts.WebsocketHandler.
 func (s *ttsSynthesizer) Connected() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.conn != nil && !s.closed
+	conn := s.ws.Websocket()
+	return conn != nil && !conn.Closed()
 }
 
 // send sends one JSON message on the connection, serialized against the other
 // writers, failing with errTTSNotConnected when there is none.
 func (s *ttsSynthesizer) send(ctx context.Context, msg map[string]any) error {
-	s.mu.Lock()
-	conn := s.conn
-	s.mu.Unlock()
+	conn := s.ws.Websocket()
 	if conn == nil {
 		return errTTSNotConnected
 	}
@@ -328,25 +318,18 @@ type ttsMessage struct {
 // its request id names. A message that cannot be read ends the connection,
 // which the receive loop restores.
 func (s *ttsSynthesizer) ReceiveMessages(ctx context.Context) error {
-	s.mu.Lock()
-	conn, closed := s.conn, s.closed
-	s.mu.Unlock()
-	if conn == nil || closed {
+	conn := s.ws.Websocket()
+	if conn == nil || conn.Closed() {
 		return errTTSNotConnected
 	}
 	for {
+		// A read given up on, as the receive task is canceled, leaves the
+		// connection open for the disconnect to close.
 		_, data, err := conn.Read(ctx)
 		if err == nil {
 			err = s.handleMessage(ctx, data)
 		}
 		if err != nil {
-			s.mu.Lock()
-			// A read given up on, as the receive task is canceled, leaves the
-			// connection open for the disconnect to close.
-			if s.conn == conn && ctx.Err() == nil {
-				s.closed = true
-			}
-			s.mu.Unlock()
 			return err
 		}
 	}
@@ -476,10 +459,7 @@ func (s *ttsSynthesizer) FlushAudio(ctx context.Context, contextID string) {
 	if flushID == "" {
 		flushID = s.base.ActiveAudioContextID()
 	}
-	s.mu.Lock()
-	connected := s.conn != nil
-	s.mu.Unlock()
-	if flushID == "" || !connected {
+	if flushID == "" || s.ws.Websocket() == nil {
 		return
 	}
 	err := s.send(ctx, map[string]any{msgType: msgEndStream, keyClientReqID: flushID})

@@ -961,6 +961,12 @@ func (s *sttStream) Close() error {
 	return s.conn.Close(websocket.StatusNormalClosure, "")
 }
 
+// Websocket is the session's connection, implementing stt.WebsocketStream.
+func (s *sttStream) Websocket() wsservice.Connection {
+	c, _ := s.conn.(wsservice.Connection)
+	return c
+}
+
 // Compile-time checks that the connector and its sessions answer to what the
 // stream base asks of them.
 var (

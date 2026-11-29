@@ -564,6 +564,11 @@ func (s *stream) Close() error {
 	return s.conn.Close(websocket.StatusNormalClosure, "")
 }
 
+// Websocket is the session's connection, implementing stt.WebsocketStream.
+func (s *stream) Websocket() wsservice.Connection {
+	return s.conn
+}
+
 // message is the subset of a Soniox result message we use.
 type message struct {
 	Tokens       []token         `json:"tokens"`

@@ -19,7 +19,6 @@ import (
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
-	"github.com/gojargo/jargo/service/wsutil"
 )
 
 // errTTSNotConnected is returned when there is no connection to use.
@@ -327,7 +326,6 @@ type synthesizer struct {
 	mc   ttsModelConfig
 
 	mu       sync.Mutex
-	conn     *wsutil.Conn
 	endpoint string
 	config   []byte
 }
@@ -430,31 +428,24 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 	conn, err := s.ws.Dial(ctx, endpoint, header, readLimitTTS)
 	if err == nil {
 		slog.Debug("connected to sarvam tts websocket")
-		if err = s.writeConfig(ctx, conn, config); err != nil {
-			_ = conn.CloseNow()
-		}
+		s.ws.SetWebsocket(conn)
+		err = s.writeConfig(ctx, conn, config)
 	}
 	if err != nil {
+		// A connection the config could not go out on is aborted as it is
+		// cleared.
+		s.ws.SetWebsocket(nil)
 		ef := frames.NewErrorFrame(fmt.Sprintf("Error connecting to Sarvam TTS Websocket: %v", err))
 		ef.Err = err
 		s.ws.ReportError(ctx, ef, false)
 		return nil
-	}
-	s.mu.Lock()
-	old := s.conn
-	s.conn = conn
-	s.mu.Unlock()
-	if old != nil {
-		// A connection whose reading had already ended, replaced rather than
-		// closed: nothing is left to say to the server on it.
-		_ = old.CloseNow()
 	}
 	return nil
 }
 
 // writeConfig sends the config message on conn. A failure is reported before it
 // is returned.
-func (s *synthesizer) writeConfig(ctx context.Context, conn *wsutil.Conn, config []byte) error {
+func (s *synthesizer) writeConfig(ctx context.Context, conn wsservice.Connection, config []byte) error {
 	if err := conn.Write(ctx, websocket.MessageText, config); err != nil {
 		if s.host != nil {
 			s.host.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err, false)
@@ -468,8 +459,9 @@ func (s *synthesizer) writeConfig(ctx context.Context, conn *wsutil.Conn, config
 // sendConfig sends the config message on the open connection, for a change of
 // settings the live session takes.
 func (s *synthesizer) sendConfig(ctx context.Context) error {
+	c := s.ws.Websocket()
 	s.mu.Lock()
-	c, config := s.conn, s.config
+	config := s.config
 	s.mu.Unlock()
 	if c == nil {
 		return errTTSNotConnected
@@ -484,10 +476,8 @@ func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
 	if s.svc != nil {
 		s.svc.StopAllMetrics(ctx)
 	}
-	s.mu.Lock()
-	c := s.conn
-	s.conn = nil
-	s.mu.Unlock()
+	defer s.ws.SetWebsocket(nil)
+	c := s.ws.Websocket()
 	if c == nil {
 		return nil
 	}
@@ -501,17 +491,14 @@ func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
 // Connected reports whether a connection is open, implementing
 // tts.WebsocketHandler.
 func (s *synthesizer) Connected() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.conn != nil && !s.conn.Closed()
+	c := s.ws.Websocket()
+	return c != nil && !c.Closed()
 }
 
 // ReceiveMessages handles the connection's messages until it ends, implementing
 // tts.WebsocketHandler.
 func (s *synthesizer) ReceiveMessages(ctx context.Context) error {
-	s.mu.Lock()
-	c := s.conn
-	s.mu.Unlock()
+	c := s.ws.Websocket()
 	if c == nil {
 		return errTTSNotConnected
 	}
@@ -632,9 +619,7 @@ func (s *synthesizer) sendText(ctx context.Context, text string) error {
 // FlushAudio has Sarvam generate the text it is still buffering, implementing
 // tts.AudioFlusher.
 func (s *synthesizer) FlushAudio(ctx context.Context, _ string) {
-	s.mu.Lock()
-	connected := s.conn != nil
-	s.mu.Unlock()
+	connected := s.ws.Websocket() != nil
 	if !connected {
 		return
 	}
@@ -645,9 +630,7 @@ func (s *synthesizer) FlushAudio(ctx context.Context, _ string) {
 
 // send writes one JSON message on the open connection.
 func (s *synthesizer) send(ctx context.Context, msg map[string]any) error {
-	s.mu.Lock()
-	c := s.conn
-	s.mu.Unlock()
+	c := s.ws.Websocket()
 	if c == nil {
 		return errTTSNotConnected
 	}

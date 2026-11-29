@@ -728,6 +728,11 @@ func (s *turnsStream) Close() error {
 	return s.conn.Close(websocket.StatusNormalClosure, "")
 }
 
+// Websocket is the session's connection, implementing stt.WebsocketStream.
+func (s *turnsStream) Websocket() wsservice.Connection {
+	return s.conn
+}
+
 // call runs an optional turn listener.
 func call(fn func(string), transcript string) {
 	if fn != nil {

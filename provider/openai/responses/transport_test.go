@@ -769,10 +769,7 @@ func TestWSReconnectsAfterTheServerCloses(t *testing.T) {
 	// two turns of a call.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		svc.mu.Lock()
-		sess := svc.sess
-		svc.mu.Unlock()
-		if sess == nil || sess.conn.Closed() {
+		if !svc.Connected() {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)

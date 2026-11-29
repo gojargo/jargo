@@ -265,11 +265,7 @@ type synthesizer struct {
 
 	// mu guards everything below. It is never held across a call into the host
 	// or a write.
-	mu   sync.Mutex
-	conn *wsutil.Conn
-	// closed records that reading from conn failed, so the connection is gone
-	// although it has not been disconnected yet.
-	closed bool
+	mu sync.Mutex
 	// connectNotBefore is the time before which a refused handshake asked for no
 	// other.
 	connectNotBefore time.Time
@@ -386,17 +382,13 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 	header.Set(headerAPIKey, s.cfg.APIKey)
 	conn, err := s.ws.Dial(ctx, s.endpoint(), header, wsutil.DefaultReadLimit)
 	if err != nil {
-		s.mu.Lock()
-		s.conn, s.closed = nil, false
-		s.mu.Unlock()
+		s.ws.SetWebsocket(nil)
 		ef := frames.NewErrorFrame("Error connecting to HeyGen: " + s.refusal(err))
 		ef.Err = err
 		s.ws.ReportError(ctx, ef, false)
 		return nil
 	}
-	s.mu.Lock()
-	s.conn, s.closed = conn, false
-	s.mu.Unlock()
+	s.ws.SetWebsocket(conn)
 	return nil
 }
 
@@ -432,10 +424,10 @@ func isDigits(v string) bool {
 // tts.WebsocketHandler. What the service was timing is reported as far as it
 // got, and the contexts HeyGen held open on the connection are forgotten.
 func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer s.ws.SetWebsocket(nil)
 	s.svc.StopAllMetrics(ctx)
+	conn := s.ws.Websocket()
 	s.mu.Lock()
-	conn := s.conn
-	s.conn, s.closed = nil, false
 	clear(s.openContexts)
 	s.mu.Unlock()
 	if conn == nil {
@@ -491,17 +483,14 @@ func (s *synthesizer) CloseConnectionContexts() {
 // Connected reports whether a connection is open, implementing
 // tts.WebsocketHandler.
 func (s *synthesizer) Connected() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.conn != nil && !s.closed
+	conn := s.ws.Websocket()
+	return conn != nil && !conn.Closed()
 }
 
 // send writes one message naming a context. A connection that has closed is
 // left to the receive loop, which handles it and its contexts.
 func (s *synthesizer) send(ctx context.Context, contextID string, fields map[string]any) {
-	s.mu.Lock()
-	conn := s.conn
-	s.mu.Unlock()
+	conn := s.ws.Websocket()
 	if conn == nil {
 		return
 	}
@@ -511,7 +500,9 @@ func (s *synthesizer) send(ctx context.Context, contextID string, fields map[str
 }
 
 // write writes one message naming a context on conn.
-func (s *synthesizer) write(ctx context.Context, conn *wsutil.Conn, contextID string, fields map[string]any) error {
+func (s *synthesizer) write(
+	ctx context.Context, conn wsservice.Connection, contextID string, fields map[string]any,
+) error {
 	msg := map[string]any{keyContextID: contextID}
 	maps.Copy(msg, fields)
 	payload, err := json.Marshal(msg)
@@ -605,22 +596,13 @@ func (s *synthesizer) SendKeepalive(ctx context.Context) error {
 // ReceiveMessages handles the connection's messages until it ends,
 // implementing tts.WebsocketHandler.
 func (s *synthesizer) ReceiveMessages(ctx context.Context) error {
-	s.mu.Lock()
-	conn := s.conn
-	s.mu.Unlock()
+	conn := s.ws.Websocket()
 	if conn == nil {
 		return errNotConnected
 	}
 	for {
 		_, data, err := conn.Read(ctx)
 		if err != nil {
-			s.mu.Lock()
-			// A read given up on, as the receive task is canceled, leaves the
-			// connection open for the disconnect to close.
-			if s.conn == conn && ctx.Err() == nil {
-				s.closed = true
-			}
-			s.mu.Unlock()
 			return err
 		}
 		if err := s.handleMessage(ctx, data); err != nil {
@@ -790,9 +772,7 @@ func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, yield 
 
 // sendText sends text on the context, which opens it at HeyGen.
 func (s *synthesizer) sendText(ctx context.Context, text, contextID string) error {
-	s.mu.Lock()
-	conn := s.conn
-	s.mu.Unlock()
+	conn := s.ws.Websocket()
 	if conn == nil {
 		return errNotConnected
 	}

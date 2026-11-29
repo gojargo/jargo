@@ -22,7 +22,6 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
-	"github.com/gojargo/jargo/service/wsutil"
 	"github.com/gojargo/jargo/tasks"
 	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
@@ -245,11 +244,7 @@ type synthesizer struct {
 
 	// mu guards everything below. It is never held across a call into the
 	// host or the service.
-	mu   sync.Mutex
-	conn *wsutil.Conn
-	// closed records that reading from conn failed, so the connection is gone
-	// although it has not been disconnected yet.
-	closed bool
+	mu sync.Mutex
 
 	// Session state reported by Begin. A session ID means Begin arrived.
 	sessionID        string
@@ -378,17 +373,13 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 	header.Set("User-Agent", ttsUserAgent)
 	conn, err := s.ws.Dial(ctx, endpoint, header, readLimit)
 	if err != nil {
-		s.mu.Lock()
-		s.conn, s.closed = nil, false
-		s.mu.Unlock()
+		s.ws.SetWebsocket(nil)
 		ef := frames.NewErrorFrame(fmt.Sprintf("Error connecting to AssemblyAI TTS: %v", err))
 		ef.Err = err
 		s.ws.ReportError(ctx, ef, false)
 		return nil
 	}
-	s.mu.Lock()
-	s.conn, s.closed = conn, false
-	s.mu.Unlock()
+	s.ws.SetWebsocket(conn)
 	return nil
 }
 
@@ -426,12 +417,12 @@ func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
 // Closing discards synthesis still in flight, which is what a disconnect wants;
 // by the end of a pipeline every reply has already been played.
 func (s *synthesizer) disconnectWebsocket(ctx context.Context) {
+	defer s.ws.SetWebsocket(nil)
+	conn := s.ws.Websocket()
 	s.mu.Lock()
-	conn, open := s.conn, s.conn != nil && !s.closed
-	s.conn, s.closed = nil, false
 	s.resetSessionState()
 	s.mu.Unlock()
-	if !open {
+	if conn == nil || conn.Closed() {
 		// Nothing to close, or a connection that is gone already.
 		return
 	}
@@ -471,22 +462,15 @@ func (s *synthesizer) CloseConnectionContexts() {
 // ReceiveMessages receives and dispatches server frames until the session
 // ends, implementing tts.WebsocketHandler.
 func (s *synthesizer) ReceiveMessages(ctx context.Context) error {
-	s.mu.Lock()
-	conn := s.conn
-	s.mu.Unlock()
+	conn := s.ws.Websocket()
 	if conn == nil {
 		return wsservice.ErrNotConnected
 	}
 	for {
+		// A read given up on, as the receive task is canceled, leaves the
+		// connection open for the disconnect to close.
 		_, data, err := conn.Read(ctx)
 		if err != nil {
-			s.mu.Lock()
-			// A read given up on, as the receive task is canceled, leaves the
-			// connection open for the disconnect to close.
-			if s.conn == conn && ctx.Err() == nil {
-				s.closed = true
-			}
-			s.mu.Unlock()
 			return err
 		}
 		var m ttsServerMessage
@@ -515,9 +499,8 @@ func (s *synthesizer) ReceiveMessages(ctx context.Context) error {
 // Connected reports whether there is a live session, implementing
 // tts.WebsocketHandler.
 func (s *synthesizer) Connected() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.conn != nil && !s.closed
+	conn := s.ws.Websocket()
+	return conn != nil && !conn.Closed()
 }
 
 // send writes one JSON message.
@@ -529,9 +512,7 @@ func (s *synthesizer) send(ctx context.Context, msg map[string]any) error {
 // made (see wsutil.Conn.Write), so a Flush or Cancel numbered just before it
 // is written takes its number in the order it goes out.
 func (s *synthesizer) sendMessage(ctx context.Context, msg map[string]any) error {
-	s.mu.Lock()
-	conn := s.conn
-	s.mu.Unlock()
+	conn := s.ws.Websocket()
 	if conn == nil {
 		return wsservice.ErrNotConnected
 	}
@@ -706,11 +687,10 @@ func (s *synthesizer) OnAudioContextInterrupted(_ context.Context, contextID str
 // sendCancel discards the synthesis in flight, which takes the next number.
 // Nothing is sent without a session.
 func (s *synthesizer) sendCancel(ctx context.Context) error {
-	s.mu.Lock()
-	if s.conn == nil || s.closed {
-		s.mu.Unlock()
+	if !s.Connected() {
 		return nil
 	}
+	s.mu.Lock()
 	s.nextFlushID++
 	s.mu.Unlock()
 	return s.sendMessage(ctx, map[string]any{fieldType: ttsMsgCancel})

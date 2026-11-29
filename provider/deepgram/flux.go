@@ -1409,6 +1409,11 @@ func (s *fluxStream) Close() error {
 	return nil
 }
 
+// Websocket is the session's connection, implementing stt.WebsocketStream.
+func (s *fluxStream) Websocket() wsservice.Connection {
+	return s.conn
+}
+
 // AwaitsIO reports that everything the sessions wait on is their wsutil
 // connection, which lets go of the session's loop, so the service calls them
 // on the loop. It implements stt.IOAwaiter.

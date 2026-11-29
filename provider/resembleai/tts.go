@@ -17,6 +17,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
 	"github.com/gojargo/jargo/text/align"
 )
@@ -126,9 +127,6 @@ type synthesizer struct {
 	// goroutine, where every request is built from it.
 	live *TTSSettings
 
-	mu   sync.Mutex
-	conn *wsutil.Conn
-
 	// stateMu guards the request bookkeeping, which a sentence writes on the
 	// frame goroutine and the receive loop reads. It is never held across a
 	// call into the host: appending blocks while the audio plays out.
@@ -188,27 +186,13 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 	header.Set("Authorization", "Bearer "+s.cfg.APIKey)
 	conn, err := s.ws.Dial(ctx, s.cfg.URL, header, wsutil.DefaultReadLimit)
 	if err != nil {
-		s.mu.Lock()
-		old := s.conn
-		s.conn = nil
-		s.mu.Unlock()
-		if old != nil {
-			_ = old.CloseNow()
-		}
+		s.ws.SetWebsocket(nil)
 		ef := frames.NewErrorFrame(fmt.Sprintf("Unknown error occurred: %v", err))
 		ef.Err = err
 		s.ws.ReportError(ctx, ef, false)
 		return nil
 	}
-	s.mu.Lock()
-	old := s.conn
-	s.conn = conn
-	s.mu.Unlock()
-	if old != nil {
-		// A connection whose reading had already ended, replaced rather than
-		// closed: nothing is left to say to the server on it.
-		_ = old.CloseNow()
-	}
+	s.ws.SetWebsocket(conn)
 	return nil
 }
 
@@ -218,10 +202,8 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 // dropped: their audio will not come on another.
 func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
 	s.svc.StopAllMetrics(ctx)
-	s.mu.Lock()
-	c := s.conn
-	s.conn = nil
-	s.mu.Unlock()
+	defer s.ws.SetWebsocket(nil)
+	c := s.ws.Websocket()
 	defer s.clearRequests()
 	if c == nil {
 		return nil
@@ -244,27 +226,22 @@ func (s *synthesizer) clearRequests() {
 
 // replaced reports whether c is no longer the service's connection: it was
 // closed or replaced on this side.
-func (s *synthesizer) replaced(c *wsutil.Conn) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.conn != c
+func (s *synthesizer) replaced(c wsservice.Connection) bool {
+	return s.ws.Websocket() != c
 }
 
 // Connected reports whether a connection is open, implementing
 // tts.WebsocketHandler.
 func (s *synthesizer) Connected() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.conn != nil && !s.conn.Closed()
+	c := s.ws.Websocket()
+	return c != nil && !c.Closed()
 }
 
 // ReceiveMessages handles the connection's messages until it ends, implementing
 // tts.WebsocketHandler. The server closing the connection ends it without an
 // error, which the base reads as a connection to restore.
 func (s *synthesizer) ReceiveMessages(ctx context.Context) error {
-	s.mu.Lock()
-	c := s.conn
-	s.mu.Unlock()
+	c := s.ws.Websocket()
 	if c == nil {
 		return errNotConnected
 	}
@@ -573,9 +550,7 @@ func (s *synthesizer) buildMsg(text string) ([]byte, error) {
 // send writes one message on the open connection, serialized against the other
 // writers, failing with errNotConnected when there is none.
 func (s *synthesizer) send(ctx context.Context, payload []byte) error {
-	s.mu.Lock()
-	c := s.conn
-	s.mu.Unlock()
+	c := s.ws.Websocket()
 	if c == nil {
 		return errNotConnected
 	}

@@ -278,8 +278,7 @@ type v1Synthesizer struct {
 
 	// mu guards everything below. It is never held across a call into the host
 	// or a write.
-	mu   sync.Mutex
-	conn *wsutil.Conn
+	mu sync.Mutex
 	// contexts are the contexts open on the current connection, from their
 	// start until done, error or cancel. Audio for any other context is stale
 	// and dropped.
@@ -418,9 +417,7 @@ func (s *v1Synthesizer) decode(typ websocket.MessageType, data []byte) (*rimepb.
 // send writes one envelope on the connection, serialized against the other
 // writers, failing with errV1NotConnected when there is none.
 func (s *v1Synthesizer) send(ctx context.Context, req *rimepb.WebSocketRequest) error {
-	s.mu.Lock()
-	c := s.conn
-	s.mu.Unlock()
+	c := s.ws.Websocket()
 	if c == nil {
 		return errV1NotConnected
 	}
@@ -465,31 +462,24 @@ func (s *v1Synthesizer) ConnectWebsocket(ctx context.Context) error {
 	}
 	slog.Debug("connecting to rime websocket v1")
 	conn, err := s.dial(ctx)
-	s.mu.Lock()
-	old := s.conn
-	s.conn = nil
 	if err == nil {
-		s.conn = conn
+		s.mu.Lock()
 		clear(s.contexts)
 		clear(s.failedContexts)
+		s.mu.Unlock()
+		s.ws.SetWebsocket(conn)
+		return nil
 	}
-	s.mu.Unlock()
-	if old != nil {
-		// A connection whose reading had already ended, replaced rather than
-		// closed.
-		_ = old.CloseNow()
+	s.ws.SetWebsocket(nil)
+	if conn != nil {
+		_ = conn.Close(websocket.StatusNormalClosure, "")
 	}
-	if err != nil {
-		if conn != nil {
-			_ = conn.Close(websocket.StatusNormalClosure, "")
-		}
-		ef := frames.NewErrorFrame(fmt.Sprintf("Error connecting: %v", err))
-		ef.Err = err
-		if rerr, ok := errors.AsType[*v1Error](err); ok {
-			ef.Category = v1ErrorCategories[rerr.kind]
-		}
-		s.ws.ReportError(ctx, ef, false)
+	ef := frames.NewErrorFrame(fmt.Sprintf("Error connecting: %v", err))
+	ef.Err = err
+	if rerr, ok := errors.AsType[*v1Error](err); ok {
+		ef.Category = v1ErrorCategories[rerr.kind]
 	}
+	s.ws.ReportError(ctx, ef, false)
 	return nil
 }
 
@@ -530,18 +520,14 @@ func (s *v1Synthesizer) dial(ctx context.Context) (*wsutil.Conn, error) {
 // tts.WebsocketHandler. What the service was timing is reported as far as it
 // got first: the audio it was waiting for will not come on this connection.
 func (s *v1Synthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer s.ws.SetWebsocket(nil)
 	s.base.StopAllMetrics(ctx)
+	c := s.ws.Websocket()
 	s.mu.Lock()
-	c := s.conn
-	s.conn = nil
 	clear(s.contexts)
 	clear(s.failedContexts)
 	s.mu.Unlock()
-	if c == nil {
-		return nil
-	}
-	if c.Closed() {
-		_ = c.CloseNow()
+	if c == nil || c.Closed() {
 		return nil
 	}
 	slog.Debug("disconnecting from rime websocket v1")
@@ -554,9 +540,8 @@ func (s *v1Synthesizer) DisconnectWebsocket(ctx context.Context) error {
 // Connected reports whether a connection is open, implementing
 // tts.WebsocketHandler.
 func (s *v1Synthesizer) Connected() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.conn != nil && !s.conn.Closed()
+	c := s.ws.Websocket()
+	return c != nil && !c.Closed()
 }
 
 // OnAudioContextInterrupted cancels the Rime context when the bot is
@@ -613,7 +598,7 @@ func (s *v1Synthesizer) FlushAudio(ctx context.Context, contextID string) {
 		flushID = s.base.ActiveAudioContextID()
 	}
 	s.mu.Lock()
-	ok := flushID != "" && s.conn != nil && s.contexts[flushID]
+	ok := flushID != "" && s.ws.Websocket() != nil && s.contexts[flushID]
 	s.mu.Unlock()
 	if !ok {
 		return
@@ -632,9 +617,7 @@ func (s *v1Synthesizer) FlushAudio(ctx context.Context, contextID string) {
 // implementing tts.WebsocketHandler. A message that cannot be decoded ends the
 // read, as a connection that has failed.
 func (s *v1Synthesizer) ReceiveMessages(ctx context.Context) error {
-	s.mu.Lock()
-	c := s.conn
-	s.mu.Unlock()
+	c := s.ws.Websocket()
 	if c == nil {
 		return errV1NotConnected
 	}
@@ -645,9 +628,9 @@ func (s *v1Synthesizer) ReceiveMessages(ctx context.Context) error {
 		}
 		resp, err := s.decode(typ, data)
 		if err != nil {
-			// The connection cannot be read any further; it is dropped and
-			// the receive loop reconnects.
-			_ = c.CloseNow()
+			// The connection cannot be read any further; it is dropped as it
+			// is cleared, and the receive loop reconnects.
+			s.ws.SetWebsocket(nil)
 			return err
 		}
 		s.handleResponse(ctx, resp)

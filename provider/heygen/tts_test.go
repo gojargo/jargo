@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -24,7 +25,6 @@ import (
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
-	"github.com/gojargo/jargo/service/wsutil"
 )
 
 // TestTTSConfigValidate pins which fields the service requires.
@@ -523,18 +523,12 @@ func TestTTSOnDemandConnectWaitsAsLongAsARefusedHandshakeAsks(t *testing.T) {
 func TestTTSUnsentTextEndsItsContext(t *testing.T) {
 	f := newFakeHeyGen(t, nil)
 	svc, s := service(f, TTSConfig{})
-	// The service sends on a socket that has closed under it, while the receive
-	// loop goes on reading the one it was reading.
+	// The service sends on a connection that reads as open but takes nothing,
+	// as one the peer dropped unseen does. The receive loop is stopped first,
+	// so it does not notice and redial before the text goes out.
 	breakSocket := func() {
-		dead, err := wsutil.Dial(context.Background(), f.url, nil, 0)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		_ = dead.CloseNow()
-		s.mu.Lock()
-		s.conn = dead
-		s.mu.Unlock()
+		s.ws.CancelReceiveTask()
+		s.ws.SetWebsocket(deadConnection{})
 	}
 
 	down, up := runTest(t, svc, sleep(200*time.Millisecond), do(breakSocket),
@@ -862,3 +856,22 @@ func TestTTSBackToBackSpeechStaysUnderContextLimit(t *testing.T) {
 		t.Fatalf("held %d contexts open at once, want at most 5", f.peakOpen)
 	}
 }
+
+// deadConnection is a connection that reads as open but takes no message, as
+// one whose peer dropped it unseen does.
+type deadConnection struct{}
+
+func (deadConnection) Read(ctx context.Context) (websocket.MessageType, []byte, error) {
+	<-ctx.Done()
+	return 0, nil, ctx.Err()
+}
+
+func (deadConnection) Write(context.Context, websocket.MessageType, []byte) error {
+	return net.ErrClosed
+}
+
+func (deadConnection) Ping(context.Context) error { return net.ErrClosed }
+
+func (deadConnection) Close(websocket.StatusCode, string) error { return nil }
+
+func (deadConnection) Closed() bool { return false }

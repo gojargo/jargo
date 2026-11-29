@@ -79,6 +79,18 @@ loop of its own, which is what the breaking changes below come from. Build on
   that added a worker, nil before one has. A pipeline worker has it too. A
   processor reaches the same runner through `Base.WorkerRunner`, which a
   `Running` provides by implementing `processor.WorkerRunnerHost`.
+- **The websocket service base holds the service's connection.**
+  `wsservice.Base.Websocket` and `SetWebsocket` read and set it, through the
+  new `wsservice.Connection` interface, which a `*wsutil.Conn` implements.
+  Replacing or clearing a connection that is still open aborts it (no closing
+  handshake), so a connection replaced by a redial, one whose setup message
+  failed, or one a disconnect gave up on before its close is never left open.
+  A connection already closed keeps its clean close, and a `Connection` that
+  is not a `*wsutil.Conn` is left to its owner. `tts.Websocket` and
+  `llm.Websocket` forward `Websocket` and `SetWebsocket` to the base. A
+  `stt.Stream` that runs over a WebSocket implements the new
+  `stt.WebsocketStream`, and `stt.StreamService` then holds its connection
+  from the moment the session opens until it is closed.
 
 ### Changed
 
@@ -156,9 +168,23 @@ loop of its own, which is what the breaking changes below come from. Build on
   SHA-256 (`ORT_NUGET_SHA256`). The package's `libonnxruntime.so` is the same
   file as the archive's. `nuget` is the default while the GitHub release is
   unavailable, so the image builds again and CI tests the local models again.
+- **Every websocket TTS service, the WebSocket transcription services and the
+  OpenAI Responses service keep their connection in the websocket base.** The
+  connection fields of the providers, their own record of a connection whose
+  read ended (now `Closed()` on the connection itself), and their hand-written
+  aborts of a connection being replaced are gone. A `WebsocketHandler` written
+  outside jargo keeps working unchanged; to get the guarantees above it hands
+  its connection to the base with `SetWebsocket` and clears it with
+  `SetWebsocket(nil)` after closing it.
 
 ### Fixed
 
+- **A websocket connection is no longer left open behind its service.** A
+  Gradium TTS message that could not be read marked the connection gone while
+  it was still open, so the redial skipped closing it; it is now closed. A
+  transcription session whose close failed before closing its connection, or
+  one replaced without being closed, left that connection open; it is now
+  aborted.
 - **A TTS settings update no longer races the tracing of the audio playing.**
   The span of an audio context was given the service's settings again when the
   context finished, read on the playback goroutine while a settings update

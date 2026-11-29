@@ -298,6 +298,11 @@ func (s *sttStream) Close() error {
 	return s.conn.Close(websocket.StatusNormalClosure, "")
 }
 
+// Websocket is the session's connection, implementing stt.WebsocketStream.
+func (s *sttStream) Websocket() wsservice.Connection {
+	return s.conn
+}
+
 // sttMessage is the subset of Mistral realtime STT events we use.
 type sttMessage struct {
 	Type          string `json:"type"`

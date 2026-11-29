@@ -224,6 +224,11 @@ func (s *sttStream) Close() error {
 	return s.conn.Close(websocket.StatusNormalClosure, "")
 }
 
+// Websocket is the session's connection, implementing stt.WebsocketStream.
+func (s *sttStream) Websocket() wsservice.Connection {
+	return s.conn
+}
+
 // AwaitsIO reports that everything the sessions wait on is their wsutil
 // connection, which lets go of the session's loop, so the service calls them
 // on the loop. It implements stt.IOAwaiter.

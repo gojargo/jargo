@@ -22,7 +22,6 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
-	"github.com/gojargo/jargo/service/wsutil"
 	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
 )
@@ -222,9 +221,6 @@ type ttsSynthesizer struct {
 	// is taken from live on the frame goroutine, and read by the receive loop.
 	spaceless atomic.Bool
 
-	mu   sync.Mutex
-	conn *wsutil.Conn
-
 	// stateMu guards the streams' bookkeeping, which the frame goroutine and
 	// the receive loop both keep. It is never held across a call into the host:
 	// appending blocks while the audio plays out.
@@ -342,27 +338,13 @@ func (s *ttsSynthesizer) ConnectWebsocket(ctx context.Context) error {
 	slog.Debug("connecting to soniox tts")
 	conn, err := s.ws.Dial(ctx, s.cfg.URL, authHeader(s.cfg.APIKey), readLimit)
 	if err != nil {
-		s.mu.Lock()
-		old := s.conn
-		s.conn = nil
-		s.mu.Unlock()
-		if old != nil {
-			_ = old.CloseNow()
-		}
+		s.ws.SetWebsocket(nil)
 		ef := frames.NewErrorFrame(fmt.Sprintf("Unable to connect to Soniox TTS: %v", err))
 		ef.Err = err
 		s.ws.ReportError(ctx, ef, false)
 		return nil
 	}
-	s.mu.Lock()
-	old := s.conn
-	s.conn = conn
-	s.mu.Unlock()
-	if old != nil {
-		// A connection whose reading had already ended, replaced rather than
-		// closed: nothing is left to say to the server on it.
-		_ = old.CloseNow()
-	}
+	s.ws.SetWebsocket(conn)
 	return nil
 }
 
@@ -372,10 +354,8 @@ func (s *ttsSynthesizer) ConnectWebsocket(ctx context.Context) error {
 // dropped: Soniox does not carry a stream over to another.
 func (s *ttsSynthesizer) DisconnectWebsocket(ctx context.Context) error {
 	s.svc.StopAllMetrics(ctx)
-	s.mu.Lock()
-	c := s.conn
-	s.conn = nil
-	s.mu.Unlock()
+	defer s.ws.SetWebsocket(nil)
+	c := s.ws.Websocket()
 	defer s.clearStreams()
 	if c == nil {
 		return nil
@@ -399,17 +379,14 @@ func (s *ttsSynthesizer) clearStreams() {
 // Connected reports whether a connection is open, implementing
 // tts.WebsocketHandler.
 func (s *ttsSynthesizer) Connected() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.conn != nil && !s.conn.Closed()
+	c := s.ws.Websocket()
+	return c != nil && !c.Closed()
 }
 
 // send writes one JSON message on the open connection, serialized against the
 // other writers, failing with errTTSNotConnected when there is none.
 func (s *ttsSynthesizer) send(ctx context.Context, msg map[string]any) error {
-	s.mu.Lock()
-	c := s.conn
-	s.mu.Unlock()
+	c := s.ws.Websocket()
 	if c == nil {
 		return errTTSNotConnected
 	}
@@ -540,9 +517,7 @@ func (s *ttsSynthesizer) FlushAudio(ctx context.Context, contextID string) {
 	if flushID == "" {
 		flushID = s.svc.ActiveAudioContextID()
 	}
-	s.mu.Lock()
-	connected := s.conn != nil
-	s.mu.Unlock()
+	connected := s.ws.Websocket() != nil
 	if flushID == "" || !connected {
 		return
 	}
@@ -584,9 +559,7 @@ func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, contextID string, yie
 // tts.WebsocketHandler. A stream that fails does not end the connection: the
 // other streams on it carry on.
 func (s *ttsSynthesizer) ReceiveMessages(ctx context.Context) error {
-	s.mu.Lock()
-	c := s.conn
-	s.mu.Unlock()
+	c := s.ws.Websocket()
 	if c == nil {
 		return errTTSNotConnected
 	}

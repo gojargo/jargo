@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -666,18 +667,9 @@ func TestRunTTSFailedSendReconnects(t *testing.T) {
 	host := &ttsHost{}
 	s.SetAudioContextHost(host)
 	t.Cleanup(func() { s.Disconnect(context.Background()) })
-	// Dialed with no receive loop, so nothing notices the close and redials
-	// before the send: the send is what finds the connection dead.
-	if err := s.ConnectWebsocket(t.Context()); err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	s.mu.Lock()
-	conn := s.conn
-	s.mu.Unlock()
-	if conn == nil {
-		t.Fatal("the synthesizer did not connect")
-	}
-	_ = conn.CloseNow()
+	// A connection that reads as open but takes nothing, as one the peer
+	// dropped unseen does: the send is what finds it dead.
+	s.ws.SetWebsocket(deadConnection{})
 
 	yield := func(f frames.Frame) error {
 		host.AppendToAudioContext("c1", f)
@@ -1155,3 +1147,22 @@ func TestAGracefulCloseIsDialedAgainAtOnce(t *testing.T) {
 			got, b.Usable())
 	}
 }
+
+// deadConnection is a connection that reads as open but takes no message, as
+// one whose peer dropped it unseen does.
+type deadConnection struct{}
+
+func (deadConnection) Read(ctx context.Context) (websocket.MessageType, []byte, error) {
+	<-ctx.Done()
+	return 0, nil, ctx.Err()
+}
+
+func (deadConnection) Write(context.Context, websocket.MessageType, []byte) error {
+	return net.ErrClosed
+}
+
+func (deadConnection) Ping(context.Context) error { return net.ErrClosed }
+
+func (deadConnection) Close(websocket.StatusCode, string) error { return nil }
+
+func (deadConnection) Closed() bool { return false }

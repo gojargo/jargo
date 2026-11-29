@@ -724,6 +724,11 @@ func (s *stream) Close() error {
 	return s.conn.Close(websocket.StatusNormalClosure, "")
 }
 
+// Websocket is the session's connection, implementing stt.WebsocketStream.
+func (s *stream) Websocket() wsservice.Connection {
+	return s.conn
+}
+
 // endOfStream sends EndOfStream with the number of audio chunks sent, once.
 func (s *stream) endOfStream() error {
 	end, _ := json.Marshal(map[string]any{ //nolint:errchkjson // known-serializable values

@@ -1211,10 +1211,7 @@ func TestRealtimeTTSDisconnectDoesNotPushErrorWhenServerClosedFirst(t *testing.T
 	if errs := host.pushedErrors(); len(errs) != 0 {
 		t.Errorf("errors pushed = %v, want none", errs)
 	}
-	s.mu.Lock()
-	conn := s.conn
-	s.mu.Unlock()
-	if conn != nil {
+	if s.ws.Websocket() != nil {
 		t.Error("the connection is still held after disconnecting")
 	}
 }

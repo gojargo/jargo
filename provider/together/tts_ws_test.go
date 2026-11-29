@@ -649,7 +649,7 @@ func TestFailedSendIsReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = conn.Conn.CloseNow()
-	s.conn = conn
+	s.ws.SetWebsocket(conn)
 
 	if err := s.RunTTS(context.Background(), "Hello.", "c1", nil); err != nil {
 		t.Errorf("RunTTS failed the sentence: %v", err)

@@ -562,7 +562,7 @@ func stallSends(s *realtimeSynthesizer, timeout time.Duration, shouldStall func(
 	write := s.write
 	var mu sync.Mutex
 	stalled := false
-	s.write = func(ctx context.Context, conn *wsutil.Conn, payload []byte) error {
+	s.write = func(ctx context.Context, conn wsservice.Connection, payload []byte) error {
 		var msg map[string]any
 		_ = json.Unmarshal(payload, &msg)
 		mu.Lock()
@@ -573,7 +573,9 @@ func stallSends(s *realtimeSynthesizer, timeout time.Duration, shouldStall func(
 		mu.Unlock()
 		if stall {
 			time.Sleep(timeout)
-			_ = conn.CloseNow()
+			if c, ok := conn.(*wsutil.Conn); ok {
+				_ = c.CloseNow()
+			}
 			return fmt.Errorf("%w within %s", wsutil.ErrSendTimeout, timeout)
 		}
 		return write(ctx, conn, payload)

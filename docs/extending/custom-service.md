@@ -195,6 +195,13 @@ common mistake in a TTS integration.
 `tts.Base` handles chunking, the `TTSStartedFrame` / `TTSStoppedFrame` bracket,
 `TTSAudioRawFrame`s, and TTFA measured from the first *audible* sample.
 
+A websocket TTS service built on `tts.Websocket` keeps no connection field of
+its own: `ConnectWebsocket` hands the connection it dials to the base with
+`SetWebsocket`, everything else reads it back with `Websocket`, and
+`DisconnectWebsocket` closes it gracefully and then clears it with
+`SetWebsocket(nil)`. A connection replaced or cleared while still open is
+aborted by the base.
+
 ### Word timings
 
 If your provider returns them, implement `WordTimestamps` as well. This is what
@@ -239,7 +246,11 @@ func NewSTT(cfg Config) *STTService {
 
 `stt.StreamService` turns that into a processor: `Send` gets the audio, and each
 `Result` becomes an `InterimTranscriptionFrame` or a `TranscriptionFrame`
-depending on its final flag. `service/wsutil` helps with WebSocket providers.
+depending on its final flag. `service/wsutil` helps with WebSocket providers. A
+stream that runs over a `wsutil` connection implements `stt.WebsocketStream`
+(`Websocket() wsservice.Connection`), so the service holds that connection
+while the session is open and aborts it if the session is replaced or its
+`Close` leaves it open.
 
 Mark interim results honestly. Reporting partials as final makes the bot answer
 half-sentences.

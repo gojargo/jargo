@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
-	"sync"
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/frames"
@@ -19,7 +18,6 @@ import (
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
-	"github.com/gojargo/jargo/service/wsutil"
 	ttstext "github.com/gojargo/jargo/text"
 )
 
@@ -340,16 +338,9 @@ type fluxSynth struct {
 	// its audio is appended to.
 	base *tts.Base
 	host tts.AudioContextHost
-	// ws is the connection lifecycle: it runs the receive loop, restores a lost
-	// connection with backoff, and reports what fails.
+	// ws is the connection lifecycle: it holds the connection, runs the receive
+	// loop, restores a lost connection with backoff, and reports what fails.
 	ws *tts.Websocket
-
-	// mu guards the connection. It is never held across a call into the host:
-	// appending blocks while the audio plays out.
-	mu   sync.Mutex
-	conn *wsutil.Conn
-	// closed records that the read on conn ended: the connection is gone.
-	closed bool
 }
 
 // SetAudioContextHost records the host this provider appends its audio to,
@@ -440,9 +431,7 @@ func (s *fluxSynth) ConnectWebsocket(ctx context.Context) error {
 	endpoint := s.cfg.SpeakURL + "?" + fluxTTSQuery(s.cfg, s.live).Encode()
 	conn, err := s.ws.Dial(ctx, endpoint, header, fluxTTSReadLimit)
 	if err != nil {
-		s.mu.Lock()
-		s.conn, s.closed = nil, false
-		s.mu.Unlock()
+		s.ws.SetWebsocket(nil)
 		msg := describeRefusal(err)
 		if msg == "" {
 			msg = fmt.Sprintf("%s error: %v", s.base.Name(), err)
@@ -452,9 +441,7 @@ func (s *fluxSynth) ConnectWebsocket(ctx context.Context) error {
 		s.ws.ReportError(ctx, ef, false)
 		return nil
 	}
-	s.mu.Lock()
-	s.conn, s.closed = conn, false
-	s.mu.Unlock()
+	s.ws.SetWebsocket(conn)
 	return nil
 }
 
@@ -475,12 +462,10 @@ func (s *fluxSynth) validateSampleRate() {
 // active turn, which a teardown has no use for. Closing the socket ends the
 // session outright.
 func (s *fluxSynth) DisconnectWebsocket(ctx context.Context) error {
+	defer s.ws.SetWebsocket(nil)
 	s.base.StopAllMetrics(ctx)
-	s.mu.Lock()
-	conn, open := s.conn, s.conn != nil && !s.closed
-	s.conn, s.closed = nil, false
-	s.mu.Unlock()
-	if !open {
+	conn := s.ws.Websocket()
+	if conn == nil || conn.Closed() {
 		return nil
 	}
 	slog.Debug("disconnecting from deepgram flux tts")
@@ -493,17 +478,14 @@ func (s *fluxSynth) DisconnectWebsocket(ctx context.Context) error {
 // Connected reports whether there is a live connection, implementing
 // tts.WebsocketHandler.
 func (s *fluxSynth) Connected() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.conn != nil && !s.closed
+	conn := s.ws.Websocket()
+	return conn != nil && !conn.Closed()
 }
 
 // send sends one JSON message on the connection, serialized against the other
 // writers, failing with errFluxTTSNotConnected when there is none.
 func (s *fluxSynth) send(ctx context.Context, msg any) error {
-	s.mu.Lock()
-	conn := s.conn
-	s.mu.Unlock()
+	conn := s.ws.Websocket()
 	if conn == nil {
 		return errFluxTTSNotConnected
 	}
@@ -518,22 +500,13 @@ func (s *fluxSynth) send(ctx context.Context, msg any) error {
 // implementing tts.WebsocketHandler: binary frames are audio, text frames
 // control messages.
 func (s *fluxSynth) ReceiveMessages(ctx context.Context) error {
-	s.mu.Lock()
-	conn := s.conn
-	s.mu.Unlock()
+	conn := s.ws.Websocket()
 	if conn == nil {
 		return errFluxTTSNotConnected
 	}
 	for {
 		typ, data, err := conn.Read(ctx)
 		if err != nil {
-			s.mu.Lock()
-			// A read given up on, as the receive task is canceled, leaves the
-			// connection open for the disconnect to close.
-			if s.conn == conn && ctx.Err() == nil {
-				s.closed = true
-			}
-			s.mu.Unlock()
 			return err
 		}
 		if typ == websocket.MessageBinary {

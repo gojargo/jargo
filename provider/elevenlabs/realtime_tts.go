@@ -227,8 +227,7 @@ type realtimeSynthesizer struct {
 
 	// mu guards everything below. It is never held across a call into the
 	// host or a write.
-	mu   sync.Mutex
-	conn *wsutil.Conn
+	mu sync.Mutex
 	// connURL is the endpoint the next connection dials, and spaceless whether
 	// the language set is written without spaces between words.
 	connURL   string
@@ -374,15 +373,7 @@ func (s *realtimeSynthesizer) ConnectWebsocket(ctx context.Context) error {
 		s.ws.ReportError(ctx, ef, false)
 		return nil
 	}
-	s.mu.Lock()
-	old := s.conn
-	s.conn = conn
-	s.mu.Unlock()
-	if old != nil {
-		// A connection whose reading had already ended, replaced rather than
-		// closed: nothing is left to say to the server on it.
-		_ = old.CloseNow()
-	}
+	s.ws.SetWebsocket(conn)
 	return nil
 }
 
@@ -397,10 +388,8 @@ func (s *realtimeSynthesizer) DisconnectWebsocket(ctx context.Context) error {
 	if s.svc != nil {
 		s.svc.StopAllMetrics(ctx)
 	}
-	s.mu.Lock()
-	c := s.conn
-	s.conn = nil
-	s.mu.Unlock()
+	defer s.ws.SetWebsocket(nil)
+	c := s.ws.Websocket()
 	if c != nil {
 		slog.Debug("disconnecting from elevenlabs realtime tts")
 		err := s.writeTo(ctx, c, map[string]any{keyCloseSocket: true})
@@ -436,17 +425,14 @@ func (s *realtimeSynthesizer) clearConnectionState() {
 // Connected reports whether a connection is open, implementing
 // tts.WebsocketHandler.
 func (s *realtimeSynthesizer) Connected() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.conn != nil && !s.conn.Closed()
+	c := s.ws.Websocket()
+	return c != nil && !c.Closed()
 }
 
 // ReceiveMessages handles the connection's messages until it ends, implementing
 // tts.WebsocketHandler.
 func (s *realtimeSynthesizer) ReceiveMessages(ctx context.Context) error {
-	s.mu.Lock()
-	c := s.conn
-	s.mu.Unlock()
+	c := s.ws.Websocket()
 	if c == nil {
 		return errNotConnected
 	}
@@ -633,9 +619,7 @@ func (s *realtimeSynthesizer) SendKeepalive(ctx context.Context) error {
 
 // send writes one JSON message on the open connection.
 func (s *realtimeSynthesizer) send(ctx context.Context, msg map[string]any) error {
-	s.mu.Lock()
-	c := s.conn
-	s.mu.Unlock()
+	c := s.ws.Websocket()
 	if c == nil {
 		return errNotConnected
 	}
@@ -643,7 +627,7 @@ func (s *realtimeSynthesizer) send(ctx context.Context, msg map[string]any) erro
 }
 
 // writeTo writes one JSON message on c.
-func (s *realtimeSynthesizer) writeTo(ctx context.Context, c *wsutil.Conn, msg map[string]any) error {
+func (s *realtimeSynthesizer) writeTo(ctx context.Context, c wsservice.Connection, msg map[string]any) error {
 	payload, err := json.Marshal(msg)
 	if err != nil {
 		return err
@@ -763,9 +747,7 @@ func (s *realtimeSynthesizer) closeContext(ctx context.Context, contextID string
 	if contextID == "" {
 		return
 	}
-	s.mu.Lock()
-	c := s.conn
-	s.mu.Unlock()
+	c := s.ws.Websocket()
 	if c == nil {
 		return
 	}

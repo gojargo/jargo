@@ -23,6 +23,7 @@ import (
 	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/service/wsutil"
 	ttstext "github.com/gojargo/jargo/text"
 )
 
@@ -814,14 +815,16 @@ func TestFluxTTSRunTTSRedialsAClosedConnection(t *testing.T) {
 	server, endpoint := newFluxTTSServer(t, fluxTTSServerOptions{})
 	_, s := newFluxTTS(fluxTTSTestConfig(endpoint))
 	t.Cleanup(func() { s.Disconnect(context.Background()) })
-	// Dialed with no receive loop, then marked closed the way the loop marks a
-	// connection whose read ended.
+	// Dialed with no receive loop, then closed, which is how a connection whose
+	// read ended reads.
 	if err := s.ConnectWebsocket(t.Context()); err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	s.mu.Lock()
-	s.closed = true
-	s.mu.Unlock()
+	conn, ok := s.ws.Websocket().(*wsutil.Conn)
+	if !ok {
+		t.Fatal("the synthesizer did not connect")
+	}
+	_ = conn.CloseNow()
 
 	if err := s.RunTTS(t.Context(), "hello", "c1", nil); err != nil {
 		t.Fatalf("RunTTS: %v", err)

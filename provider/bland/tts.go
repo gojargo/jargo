@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -177,14 +176,10 @@ type synthesizer struct {
 	ws        *tts.Websocket
 
 	// live is the settings store, which the base updates on the frame
-	// goroutine. The init message built from it is read under mu, since a
-	// redial sends it from the receive loop.
+	// goroutine. The init message every dial sends is built from it.
 	live *TTSSettings
 	// readyTimeout bounds the wait for the session to be admitted.
 	readyTimeout time.Duration
-
-	mu   sync.Mutex
-	conn *wsutil.Conn
 }
 
 // SetAudioContextHost records the host this provider appends its audio to,
@@ -268,14 +263,16 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 	header.Set("Authorization", "Bearer "+s.cfg.APIKey)
 	conn, err := s.ws.Dial(ctx, s.cfg.URL, header, wsutil.DefaultReadLimit)
 	if err == nil {
+		s.ws.SetWebsocket(conn)
 		var sessionID any
-		if sessionID, err = s.openSession(ctx, conn); err != nil {
-			_ = conn.CloseNow()
-		} else {
+		if sessionID, err = s.openSession(ctx, conn); err == nil {
 			slog.Debug("bland session ready", "service", s.svc.Name(), "session_id", sessionID)
 		}
 	}
 	if err != nil {
+		// A connection whose session did not open is aborted as it is
+		// cleared.
+		s.ws.SetWebsocket(nil)
 		if ctx.Err() != nil {
 			return nil //nolint:nilerr // a dial stopped with the session is not a failure
 		}
@@ -284,22 +281,13 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 		s.ws.ReportError(ctx, ef, false)
 		return nil
 	}
-	s.mu.Lock()
-	old := s.conn
-	s.conn = conn
-	s.mu.Unlock()
-	if old != nil {
-		// A connection whose reading had already ended, replaced rather than
-		// settled: nothing is left to say to the server on it.
-		_ = old.CloseNow()
-	}
 	return nil
 }
 
 // openSession sends the init message and waits for the session to be ready,
 // checking it carries the audio format asked for: audio is never labeled with
 // a format the server did not acknowledge. It returns the session's id.
-func (s *synthesizer) openSession(ctx context.Context, conn *wsutil.Conn) (any, error) {
+func (s *synthesizer) openSession(ctx context.Context, conn wsservice.Connection) (any, error) {
 	if err := writeJSON(ctx, conn, s.initMessage()); err != nil {
 		return nil, err
 	}
@@ -350,10 +338,8 @@ func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
 // socket is closed. A settle that does not complete costs nothing, since the
 // server bills on disconnect regardless: it is logged, not reported.
 func (s *synthesizer) closeSocket(ctx context.Context) {
-	s.mu.Lock()
-	c := s.conn
-	s.conn = nil
-	s.mu.Unlock()
+	defer s.ws.SetWebsocket(nil)
+	c := s.ws.Websocket()
 	if c == nil {
 		return
 	}
@@ -374,7 +360,7 @@ func (s *synthesizer) closeSocket(ctx context.Context) {
 
 // settle sends close and reads the session's last messages until done. The
 // receive loop has already stopped, so they are read here.
-func (s *synthesizer) settle(ctx context.Context, c *wsutil.Conn) error {
+func (s *synthesizer) settle(ctx context.Context, c wsservice.Connection) error {
 	if err := writeJSON(ctx, c, map[string]any{keyType: msgClose}); err != nil {
 		return err
 	}
@@ -406,17 +392,14 @@ func closedConnection(err error) bool {
 // Connected reports whether a connection is open, implementing
 // tts.WebsocketHandler.
 func (s *synthesizer) Connected() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.conn != nil && !s.conn.Closed()
+	c := s.ws.Websocket()
+	return c != nil && !c.Closed()
 }
 
 // ReceiveMessages handles the session's messages until it ends, implementing
 // tts.WebsocketHandler.
 func (s *synthesizer) ReceiveMessages(ctx context.Context) error {
-	s.mu.Lock()
-	c := s.conn
-	s.mu.Unlock()
+	c := s.ws.Websocket()
 	if c == nil {
 		return errNotConnected
 	}
@@ -554,16 +537,14 @@ func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, yield 
 
 // send writes one JSON message on the open connection.
 func (s *synthesizer) send(ctx context.Context, msg map[string]any) error {
-	s.mu.Lock()
-	c := s.conn
-	s.mu.Unlock()
+	c := s.ws.Websocket()
 	if c == nil {
 		return errNotConnected
 	}
 	return writeJSON(ctx, c, msg)
 }
 
-func writeJSON(ctx context.Context, conn *wsutil.Conn, msg map[string]any) error {
+func writeJSON(ctx context.Context, conn wsservice.Connection, msg map[string]any) error {
 	payload, err := json.Marshal(msg)
 	if err != nil {
 		return err

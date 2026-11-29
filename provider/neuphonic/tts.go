@@ -116,7 +116,6 @@ type synthesizer struct {
 	live *TTSSettings
 
 	mu       sync.Mutex
-	conn     *wsutil.Conn
 	endpoint string
 }
 
@@ -202,15 +201,7 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 		s.ws.ReportError(ctx, ef, false)
 		return nil
 	}
-	s.mu.Lock()
-	old := s.conn
-	s.conn = conn
-	s.mu.Unlock()
-	if old != nil {
-		// A connection whose reading had already ended, replaced rather than
-		// closed: nothing is left to say to the server on it.
-		_ = old.CloseNow()
-	}
+	s.ws.SetWebsocket(conn)
 	return nil
 }
 
@@ -221,10 +212,8 @@ func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
 	if s.svc != nil {
 		s.svc.StopAllMetrics(ctx)
 	}
-	s.mu.Lock()
-	c := s.conn
-	s.conn = nil
-	s.mu.Unlock()
+	defer s.ws.SetWebsocket(nil)
+	c := s.ws.Websocket()
 	if c == nil {
 		return nil
 	}
@@ -238,17 +227,14 @@ func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
 // Connected reports whether a connection is open, implementing
 // tts.WebsocketHandler.
 func (s *synthesizer) Connected() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.conn != nil && !s.conn.Closed()
+	c := s.ws.Websocket()
+	return c != nil && !c.Closed()
 }
 
 // ReceiveMessages handles the connection's messages until it ends, implementing
 // tts.WebsocketHandler.
 func (s *synthesizer) ReceiveMessages(ctx context.Context) error {
-	s.mu.Lock()
-	c := s.conn
-	s.mu.Unlock()
+	c := s.ws.Websocket()
 	if c == nil {
 		return errNotConnected
 	}
@@ -347,9 +333,7 @@ func (s *synthesizer) FlushAudio(ctx context.Context, _ string) {
 // there is nothing to send on, and nothing is sent: reopening it is the
 // caller's business.
 func (s *synthesizer) send(ctx context.Context, msg map[string]any) error {
-	s.mu.Lock()
-	c := s.conn
-	s.mu.Unlock()
+	c := s.ws.Websocket()
 	if c == nil {
 		return nil
 	}
