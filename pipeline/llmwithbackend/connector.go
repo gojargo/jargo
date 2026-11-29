@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/workers/llmworker"
 )
 
@@ -138,11 +139,12 @@ type BackendConnector struct {
 	requestStrategy BackendRequestStrategy
 	timeout         time.Duration
 
-	mu          sync.Mutex
-	bound       *ConnectorContext
-	tools       []frames.Tool
-	session     backendSession
-	sessionOpen chan struct{}
+	mu      sync.Mutex
+	bound   *ConnectorContext
+	tools   []frames.Tool
+	session backendSession
+	// sessionOpen is set while the session is open.
+	sessionOpen tasks.Event
 	// backendWorking is whether the pipeline was told the backend's background
 	// work started and not yet that it finished.
 	backendWorking bool
@@ -161,7 +163,6 @@ func NewBackendConnector(cfg ConnectorConfig) *BackendConnector {
 		cfg:             cfg,
 		requestStrategy: cfg.RequestStrategy,
 		timeout:         timeout,
-		sessionOpen:     make(chan struct{}),
 	}
 }
 
@@ -279,36 +280,33 @@ func (c *BackendConnector) RunSession(ctx context.Context, requester jobcontext.
 // setSession records the session with the backend, or that there is none.
 func (c *BackendConnector) setSession(session backendSession) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.session = session
+	c.mu.Unlock()
 	if session != nil {
-		c.session = session
-		close(c.sessionOpen)
+		c.sessionOpen.Set()
 		return
 	}
-	c.session = nil
-	c.sessionOpen = make(chan struct{})
+	c.sessionOpen.Clear()
 }
 
 // openSession is the session, once it is open; it waits for it up to the
 // timeout.
 func (c *BackendConnector) openSession(ctx context.Context) (backendSession, error) {
 	c.mu.Lock()
-	session, open := c.session, c.sessionOpen
+	session := c.session
 	c.mu.Unlock()
 	if session != nil {
 		return session, nil
 	}
-	var expired <-chan time.Time
 	if c.timeout > 0 {
-		timer := time.NewTimer(c.timeout)
-		defer timer.Stop()
-		expired = timer.C
-	}
-	select {
-	case <-open:
-	case <-expired:
-		return nil, errNotAttached
-	case <-ctx.Done():
+		open, err := c.sessionOpen.WaitFor(ctx, tasks.Current(), c.timeout)
+		if err != nil {
+			return nil, err
+		}
+		if !open {
+			return nil, errNotAttached
+		}
+	} else if !c.sessionOpen.Wait(ctx, tasks.Current()) {
 		return nil, ctx.Err()
 	}
 	c.mu.Lock()

@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/google/uuid"
 )
 
@@ -360,8 +361,7 @@ type PredictiveDelegation struct {
 	// lastRaced is the user message last raced, so a context frame ending with
 	// it is not raced again.
 	lastRaced    racedMessage
-	classifyStop context.CancelFunc
-	classifyDone chan struct{}
+	classifyTask *tasks.Task
 	warned       map[string]bool
 	// reporting says the classifier's metrics are already reported here.
 	reporting bool
@@ -418,7 +418,7 @@ func (p *PredictiveDelegation) Setup(ctx context.Context, s processor.Setup) err
 
 // Cleanup stops any classification in progress and cleans up the classifier.
 func (p *PredictiveDelegation) Cleanup(ctx context.Context) error {
-	p.cancelClassification()
+	p.cancelClassification(ctx)
 	err := p.classifier.Cleanup(ctx)
 	return errors.Join(err, p.Base.Cleanup(ctx))
 }
@@ -430,10 +430,10 @@ func (p *PredictiveDelegation) ProcessFrame(ctx context.Context, f frames.Frame,
 	}
 	switch f.(type) {
 	case *frames.InterruptionFrame, *frames.UserStartedSpeakingFrame:
-		p.cancelClassification()
+		p.cancelClassification(ctx)
 	}
 	if cf, ok := f.(*frames.LLMContextFrame); ok && dir == processor.Downstream && p.shouldStartRace(ctx, cf) {
-		p.cancelClassification()
+		p.cancelClassification(ctx)
 		p.race.start(cf)
 		state := p.classifierState(cf)
 		if err := p.PushFrame(ctx, cf, dir); err != nil {
@@ -518,27 +518,28 @@ func (p *PredictiveDelegation) classifierState(f *frames.LLMContextFrame) classi
 	}
 }
 
-// startClassification asks the classifier about a turn on a goroutine of its
-// own.
+// startClassification asks the classifier about a turn in a task of its own.
 func (p *PredictiveDelegation) startClassification(
 	ctx context.Context, f *frames.LLMContextFrame, state classifierState,
 ) {
-	classifyCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
-	done := make(chan struct{})
+	task := p.CreateTask(context.WithoutCancel(ctx), "classify", func(ctx context.Context) {
+		p.classify(ctx, f, state)
+	})
 	p.mu.Lock()
-	p.classifyStop, p.classifyDone = stop, done
+	p.classifyTask = task
 	p.mu.Unlock()
-	go func() {
-		defer close(done)
-		p.classify(classifyCtx, f, state)
-	}()
 }
 
 // classify asks the classifier about a turn; on a "yes", it asks the frontend to
 // delegate it early.
 func (p *PredictiveDelegation) classify(ctx context.Context, f *frames.LLMContextFrame, state classifierState) {
-	answers, err := p.classifier.YesNo(ctx, state, []classifier.Named[classifier.YesNoQuestion]{
-		{Name: needsBackendQuestion, Question: p.question},
+	var answers map[string]classifier.YesNoResult
+	var err error
+	// The classifier's answer is a request to a model, waited for off the loop.
+	tasks.Await(func() {
+		answers, err = p.classifier.YesNo(ctx, state, []classifier.Named[classifier.YesNoQuestion]{
+			{Name: needsBackendQuestion, Question: p.question},
+		})
 	})
 	if ctx.Err() != nil {
 		return
@@ -565,14 +566,13 @@ func (p *PredictiveDelegation) classify(ctx context.Context, f *frames.LLMContex
 
 // cancelClassification stops the classification in progress, if any, and waits
 // for it to end.
-func (p *PredictiveDelegation) cancelClassification() {
+func (p *PredictiveDelegation) cancelClassification(ctx context.Context) {
 	p.mu.Lock()
-	stop, done := p.classifyStop, p.classifyDone
-	p.classifyStop, p.classifyDone = nil, nil
+	task := p.classifyTask
+	p.classifyTask = nil
 	p.mu.Unlock()
-	if stop != nil {
-		stop()
-		<-done
+	if task != nil {
+		_ = p.CancelTask(ctx, task, processor.DefaultCancelTaskTimeout)
 	}
 }
 

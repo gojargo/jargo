@@ -17,6 +17,7 @@ import (
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/llm/adapter"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // streamingFrontend is a text frontend whose inference waits before its first
@@ -75,16 +76,15 @@ func (f *streamingFrontend) stream(
 	return text(" there")
 }
 
-// sleep waits for d, reporting false, and recording the cancellation, when ctx
-// ends first.
+// sleep waits for d, letting the session's other tasks run the way a provider
+// waiting on the network does, and reports false, recording the cancellation,
+// when ctx ends first.
 func (f *streamingFrontend) sleep(ctx context.Context, d time.Duration) bool {
-	select {
-	case <-time.After(d):
-		return true
-	case <-ctx.Done():
+	if tasks.Sleep(ctx, d) != nil {
 		f.canceled.Store(true)
 		return false
 	}
+	return true
 }
 
 // scriptedClassifier answers after a while, "yes" for the user messages in yes.

@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/pipeline/jobcontext"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/workers"
 	"github.com/gojargo/jargo/workers/llmworker"
 )
@@ -112,9 +113,9 @@ type LLMWithBackend struct {
 	connector   *BackendConnector
 	predictive  *PredictiveDelegation
 
-	mu      sync.Mutex
-	cancel  context.CancelFunc
-	session chan struct{}
+	mu sync.Mutex
+	// sessionTask holds the session with the backend, from setup to cleanup.
+	sessionTask *tasks.Task
 }
 
 // New builds an LLMWithBackend. It reports an error when the frontend service
@@ -227,27 +228,23 @@ func (l *LLMWithBackend) Setup(ctx context.Context, s processor.Setup) error {
 	if err := l.Pipeline.Setup(ctx, s); err != nil {
 		return err
 	}
-	sessionCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	done := make(chan struct{})
+	task := l.CreateTask(context.WithoutCancel(ctx), "backend_session", func(ctx context.Context) {
+		l.connector.RunSession(ctx, host, l.frontend)
+	})
 	l.mu.Lock()
-	l.cancel, l.session = cancel, done
+	l.sessionTask = task
 	l.mu.Unlock()
-	go func() {
-		defer close(done)
-		l.connector.RunSession(sessionCtx, host, l.frontend)
-	}()
 	return nil
 }
 
 // Cleanup closes the session with the backend, then cleans up the frontend.
 func (l *LLMWithBackend) Cleanup(ctx context.Context) error {
 	l.mu.Lock()
-	cancel, done := l.cancel, l.session
-	l.cancel, l.session = nil, nil
+	task := l.sessionTask
+	l.sessionTask = nil
 	l.mu.Unlock()
-	if cancel != nil {
-		cancel()
-		<-done
+	if task != nil {
+		_ = l.CancelTask(ctx, task, processor.DefaultCancelTaskTimeout)
 	}
 	return l.Pipeline.Cleanup(ctx)
 }
