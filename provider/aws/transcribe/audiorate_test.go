@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // The rate Transcribe is sent the user's audio at. It takes 8 or 16 kHz only,
@@ -59,13 +60,16 @@ type recordingStream struct {
 	sent chan []byte
 }
 
+// The session is called on the loop, as the connector it stands in for is, so
+// its waits let go of it.
 func (s *recordingStream) Send(audio []byte) error {
-	s.sent <- append([]byte(nil), audio...)
+	audio = append([]byte(nil), audio...)
+	tasks.Await(func() { s.sent <- audio })
 	return nil
 }
 
 func (s *recordingStream) Recv() ([]stt.Result, error) {
-	<-s.ctx.Done()
+	tasks.Await(func() { <-s.ctx.Done() })
 	return nil, s.ctx.Err()
 }
 

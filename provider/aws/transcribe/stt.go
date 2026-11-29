@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -16,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // loadOptions builds the AWS config load options from the static fields. An
@@ -57,15 +57,27 @@ func newConnector(cfg Config) *connector {
 	return &connector{cfg: cfg, live: newSTTSettings(cfg)}
 }
 
+// connector runs on the session's loop (see AwaitsIO). The SDK waits in ways
+// no HTTP client given to it can let go of the loop for: a retry sleeps on a
+// timer of its own, callers wait on a channel for a credentials refresh they
+// share, the configuration is read from files, and the event stream is
+// written and read by goroutines of the SDK's own that a session hands its
+// events to over channels. So each SDK call is awaited whole: opening the
+// stream, sending an event, waiting for the next one, and closing it.
 type connector struct {
 	cfg Config
-	// live is the settings store updates are merged into. The service holds it
-	// steady while a session opens from it.
+	// live is the settings store updates are merged into. A session reads it
+	// on the loop, before it lets go to open the stream.
 	live *STTSettings
 
-	mu     sync.Mutex
+	// client is built on first use and reused across sessions. It is only
+	// touched on the loop.
 	client *transcribestreaming.Client
 }
+
+// AwaitsIO reports that every wait of the sessions lets go of the session's
+// loop, so the service calls them on the loop (see stt.IOAwaiter).
+func (c *connector) AwaitsIO() bool { return true }
 
 // Metadata reports Transcribe's turn strategy and latency to downstream
 // processors. It finalizes per segment, so it leaves turn detection to the
@@ -126,41 +138,52 @@ func (c *connector) SendSampleRate(sampleRate int) int {
 // Connect opens a streaming transcription session for audio at sampleRate,
 // which is the rate SendSampleRate gave, with the settings as they stand.
 func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, error) {
+	// The settings are all read here, before the first wait, so the session
+	// opens from one state of them.
 	in, err := c.request(sampleRate)
 	if err != nil {
 		return nil, err
 	}
+	lang := c.live.Language.Or("")
 	client, err := c.transcribeClient(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out, err := client.StartStreamTranscription(ctx, in)
+	var out *transcribestreaming.StartStreamTranscriptionOutput
+	tasks.Await(func() { out, err = client.StartStreamTranscription(ctx, in) })
 	if err != nil {
 		return nil, err
 	}
-	es := out.GetStream()
-	return &stream{
-		ctx:      ctx,
-		es:       es,
-		events:   es.Events(),
-		lang:     c.live.Language.Or(""),
-		identify: in.LanguageCode == "",
-	}, nil
+	return newStream(ctx, out.GetStream(), lang, in.LanguageCode == ""), nil
+}
+
+// newStream is a session on es, opened to transcribe lang, or to identify the
+// language when identify is set.
+func newStream(
+	ctx context.Context, es *transcribestreaming.StartStreamTranscriptionEventStream, lang string, identify bool,
+) *stream {
+	return &stream{ctx: ctx, es: es, events: es.Events(), lang: lang, identify: identify}
 }
 
 // transcribeClient lazily loads AWS config (which may read the environment,
-// shared config files or instance metadata) and caches a client.
+// shared config files or instance metadata) and caches a client. The config is
+// loaded letting go of the loop, and a client another session built meanwhile
+// is kept.
 func (c *connector) transcribeClient(ctx context.Context) (*transcribestreaming.Client, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.client != nil {
 		return c.client, nil
 	}
-	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, c.cfg.loadOptions()...)
+	var (
+		awsCfg aws.Config
+		err    error
+	)
+	tasks.Await(func() { awsCfg, err = awsconfig.LoadDefaultConfig(ctx, c.cfg.loadOptions()...) })
 	if err != nil {
 		return nil, err
 	}
-	c.client = transcribestreaming.NewFromConfig(awsCfg)
+	if c.client == nil {
+		c.client = transcribestreaming.NewFromConfig(awsCfg)
+	}
 	return c.client, nil
 }
 
@@ -221,21 +244,28 @@ type stream struct {
 	identify bool
 }
 
-// Send writes a chunk of PCM audio as an AudioEvent.
+// Send writes a chunk of PCM audio as an AudioEvent, letting go of the loop
+// until the stream has taken it.
 func (s *stream) Send(audio []byte) error {
 	if len(audio) == 0 {
 		return nil
 	}
-	return s.es.Send(s.ctx, &types.AudioStreamMemberAudioEvent{
-		Value: types.AudioEvent{AudioChunk: audio},
-	})
+	event := &types.AudioStreamMemberAudioEvent{Value: types.AudioEvent{AudioChunk: audio}}
+	var err error
+	tasks.Await(func() { err = s.es.Send(s.ctx, event) })
+	return err
 }
 
 // Recv reads the next transcript event and maps its results. It returns io.EOF
-// when the event stream ends, or the stream's error if one occurred.
+// when the event stream ends, or the stream's error if one occurred. It lets go
+// of the loop while it waits for an event, and maps the event on it.
 func (s *stream) Recv() ([]stt.Result, error) {
 	for {
-		ev, ok := <-s.events
+		var (
+			ev types.TranscriptResultStream
+			ok bool
+		)
+		tasks.Await(func() { ev, ok = <-s.events })
 		if !ok {
 			if err := s.es.Err(); err != nil {
 				return nil, err
@@ -290,7 +320,10 @@ func (s *stream) resultLanguage(r types.Result) string {
 	return s.lang
 }
 
-// Close tears down the event stream.
+// Close tears down the event stream, letting go of the loop while it waits for
+// the stream's writer to close.
 func (s *stream) Close() error {
-	return s.es.Close()
+	var err error
+	tasks.Await(func() { err = s.es.Close() })
+	return err
 }

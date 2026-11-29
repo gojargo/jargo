@@ -7,7 +7,6 @@ import (
 	"io"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
@@ -15,8 +14,10 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/polly"
 	"github.com/aws/aws-sdk-go-v2/service/polly/types"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // loadOptions builds the AWS config load options from the static fields. An
@@ -61,33 +62,48 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 	return tts.New("PollyTTS", &synthesizer{cfg: cfg}, opts...)
 }
 
+// synthesizer runs on the session's loop (see AwaitsIO). The SDK waits in ways
+// no HTTP client given to it can let go of the loop for: a retry sleeps on a
+// timer of its own, callers wait on a channel for a credentials refresh they
+// share, and the configuration is read from files. So each SDK call is
+// awaited whole, and the audio is read with each read letting go.
 type synthesizer struct {
 	cfg Config
+	// optFns adjust the client as it is built. Tests point it at a local
+	// server this way.
+	optFns []func(*polly.Options)
 
-	mu     sync.Mutex
+	// client is built on first use and reused across syntheses. It is only
+	// touched on the loop.
 	client *polly.Client
 }
 
 // SampleRate reports the requested PCM output rate.
 func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
 
-// Synthesize requests speech for text and streams the raw PCM downstream.
+// AwaitsIO reports that every wait of the synthesizer lets go of the session's
+// loop, so the base calls it on the loop (see tts.IOAwaiter).
+func (s *synthesizer) AwaitsIO() bool { return true }
+
+// RunTTS requests speech for text and streams the raw PCM downstream.
 func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
 	emit := ttsstream.PCMYielder(yield, s.SampleRate())
 	client, err := s.pollyClient(ctx)
 	if err != nil {
 		return err
 	}
-	out, err := client.SynthesizeSpeech(ctx, s.cfg.request(text))
+	var out *polly.SynthesizeSpeechOutput
+	tasks.Await(func() { out, err = client.SynthesizeSpeech(ctx, s.cfg.request(text)) })
 	if err != nil {
 		return err
 	}
-	defer func() { _ = out.AudioStream.Close() }()
+	defer tasks.Await(func() { _ = out.AudioStream.Close() })
 	tts.StartUsageMetrics(ctx, text)
 
+	audio := awaitio.Reader(out.AudioStream)
 	buf := make([]byte, readChunk)
 	for {
-		n, err := out.AudioStream.Read(buf)
+		n, err := audio.Read(buf)
 		if n > 0 {
 			chunk := make([]byte, n)
 			copy(chunk, buf[:n])
@@ -105,18 +121,24 @@ func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f f
 }
 
 // pollyClient lazily loads AWS config (which may read the environment, shared
-// config files or instance metadata) and caches a client.
+// config files or instance metadata) and caches a client. The config is
+// loaded letting go of the loop, and a client another synthesis built
+// meanwhile is kept.
 func (s *synthesizer) pollyClient(ctx context.Context) (*polly.Client, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.client != nil {
 		return s.client, nil
 	}
-	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, s.cfg.loadOptions()...)
+	var (
+		awsCfg aws.Config
+		err    error
+	)
+	tasks.Await(func() { awsCfg, err = awsconfig.LoadDefaultConfig(ctx, s.cfg.loadOptions()...) })
 	if err != nil {
 		return nil, err
 	}
-	s.client = polly.NewFromConfig(awsCfg)
+	if s.client == nil {
+		s.client = polly.NewFromConfig(awsCfg, s.optFns...)
+	}
 	return s.client, nil
 }
 

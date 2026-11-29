@@ -202,11 +202,12 @@ func (r *settingsRun) waitErrors(t *testing.T, n int) []*frames.ErrorFrame {
 // request is the request the next session opens with.
 func (r *settingsRun) request(t *testing.T) *transcribestreaming.StartStreamTranscriptionInput {
 	t.Helper()
-	// Taking the lock the recording takes orders this read after the update
-	// the last session was opened for.
-	r.conn.mu.Lock()
-	defer r.conn.mu.Unlock()
-	in, err := r.conn.connector.request(16000)
+	// The settings are written on the session's loop, so they are read on it.
+	var (
+		in  *transcribestreaming.StartStreamTranscriptionInput
+		err error
+	)
+	r.svc.EventLoop().Run(func() { in, err = r.conn.connector.request(16000) })
 	if err != nil {
 		t.Fatalf("request: %v", err)
 	}
