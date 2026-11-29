@@ -48,9 +48,10 @@ func TestAggregatorFlushesOnTerminator(t *testing.T) {
 
 // dtmfRun is what reached the end of a pipeline running one aggregator.
 type dtmfRun struct {
-	mu    sync.Mutex
-	names []string
-	texts []string
+	mu        sync.Mutex
+	names     []string
+	texts     []string
+	finalized []bool
 }
 
 // runKeys runs an aggregator built from cfg, feeding it each step: a key, or a
@@ -73,6 +74,7 @@ func runKeys(t *testing.T, cfg aggregators.DTMFAggregatorConfig, end bool, steps
 		case *frames.TranscriptionFrame:
 			r.names = append(r.names, "text")
 			r.texts = append(r.texts, fr.Text)
+			r.finalized = append(r.finalized, fr.Finalized)
 		}
 	})
 	runDone := make(chan error, 1)
@@ -140,5 +142,60 @@ func TestAggregatorFlushesAtTheEnd(t *testing.T) {
 	r := runKeys(t, aggregators.DTMFAggregatorConfig{Timeout: time.Second}, true, frames.KeypadOne, frames.KeypadTwo)
 	if got := r.gotTexts(); len(got) != 1 || got[0] != "DTMF: 12" {
 		t.Errorf("transcriptions = %q, want the pending entry flushed at the end", got)
+	}
+}
+
+// TestAggregatorFlushesEachEntryOnItsTimeout checks an entry with no
+// terminator goes out when the keys stop coming, each as a finalized
+// transcription, and that the next entry interrupts the bot again.
+func TestAggregatorFlushesEachEntryOnItsTimeout(t *testing.T) {
+	r := runKeys(t, aggregators.DTMFAggregatorConfig{Timeout: 100 * time.Millisecond}, true,
+		frames.KeypadOne, frames.KeypadTwo, 250*time.Millisecond, frames.KeypadThree, 250*time.Millisecond)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	want := []string{"key", "interruption", "key", "text", "key", "interruption", "text"}
+	if !slices.Equal(r.names, want) {
+		t.Errorf("frames = %v, want %v", r.names, want)
+	}
+	if !slices.Equal(r.texts, []string{"DTMF: 12", "DTMF: 3"}) {
+		t.Errorf("transcriptions = %q, want [DTMF: 12 DTMF: 3]", r.texts)
+	}
+	if slices.Contains(r.finalized, false) {
+		t.Errorf("finalized = %v, want every transcription finalized", r.finalized)
+	}
+}
+
+// TestAggregatorTakesOneEntryAfterAnother checks an entry ended by the
+// terminator is followed by one ended by the timeout.
+func TestAggregatorTakesOneEntryAfterAnother(t *testing.T) {
+	r := runKeys(t, aggregators.DTMFAggregatorConfig{Timeout: 200 * time.Millisecond}, true,
+		frames.KeypadOne, frames.KeypadTwo, frames.KeypadPound, 100*time.Millisecond,
+		frames.KeypadFour, frames.KeypadFive, 400*time.Millisecond)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	want := []string{"key", "interruption", "key", "key", "text", "key", "interruption", "key", "text"}
+	if !slices.Equal(r.names, want) {
+		t.Errorf("frames = %v, want %v", r.names, want)
+	}
+	if !slices.Equal(r.texts, []string{"DTMF: 12#", "DTMF: 45"}) {
+		t.Errorf("transcriptions = %q, want [DTMF: 12# DTMF: 45]", r.texts)
+	}
+}
+
+// TestAggregatorTakesEveryKey checks every key of the keypad is collected.
+func TestAggregatorTakesEveryKey(t *testing.T) {
+	keys := []any{
+		frames.KeypadZero, frames.KeypadOne, frames.KeypadTwo, frames.KeypadThree,
+		frames.KeypadFour, frames.KeypadFive, frames.KeypadSix, frames.KeypadSeven,
+		frames.KeypadEight, frames.KeypadNine, frames.KeypadStar, frames.KeypadPound,
+	}
+	r := runKeys(t, aggregators.DTMFAggregatorConfig{}, true, keys...)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !slices.Equal(r.texts, []string{"DTMF: 0123456789*#"}) {
+		t.Errorf("transcriptions = %q, want [DTMF: 0123456789*#]", r.texts)
+	}
+	if n := len(r.names); n != len(keys)+2 {
+		t.Errorf("%d frames came out, want every key, one interruption and the transcription", n)
 	}
 }
