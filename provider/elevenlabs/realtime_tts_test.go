@@ -220,6 +220,12 @@ func (s *realtimeServer) query(n int) url.Values {
 // drop ends every connection without a closing handshake, the way a network
 // failure does.
 func (s *realtimeServer) drop() {
+	// The client's dial returns as soon as the handshake is answered, which is
+	// just before the connection is recorded here.
+	deadline := time.Now().Add(2 * time.Second)
+	for s.connections() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, c := range s.conns {

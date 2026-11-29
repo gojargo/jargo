@@ -111,6 +111,18 @@ func (s *ttsFakeServer) header(i int) http.Header {
 
 // drop ends every connection without a closing handshake.
 func (s *ttsFakeServer) drop() {
+	// The client's dial returns as soon as the handshake is answered, which is
+	// just before the connection is recorded here.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		s.mu.Lock()
+		recorded := len(s.conns) > 0
+		s.mu.Unlock()
+		if recorded || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, c := range s.conns {
