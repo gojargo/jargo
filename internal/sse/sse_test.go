@@ -1,12 +1,19 @@
 package sse_test
 
 import (
+	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/gojargo/jargo/internal/sse"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // Tests for the Server-Sent Events scanner every streaming provider reads its
@@ -192,4 +199,72 @@ func TestScanRejectsAnUnboundedLine(t *testing.T) {
 	if !errors.Is(err, io.ErrShortBuffer) && !strings.Contains(err.Error(), "too long") {
 		t.Fatalf("Scan = %v, want it to report the line as too long", err)
 	}
+}
+
+// TestScanLetsTheSessionRunWhileItWaits checks a task scanning a stream lets
+// go of its session's loop while it waits for the next bytes, and handles each
+// payload back on it. The server sends its first event only once another task
+// of the same loop has run, so a scan that held the loop through the read would
+// never see it.
+func TestScanLetsTheSessionRunWhileItWaits(t *testing.T) {
+	release := make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(release) }) }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = io.WriteString(w, "data: one\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(open)
+
+	resp, err := http.Get(srv.URL) //nolint:noctx // a test against a local server
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	loop := tasks.New(tasks.Config{})
+	defer loop.Close()
+	mgr := tasks.NewManager(loop)
+	// order is what the two tasks did, in the order they did it. Only the loop
+	// keeps them apart, so the race detector fails the test if it does not.
+	var order []string
+	done := make(chan error, 1)
+	loop.Run(func() {
+		mgr.CreateTask(t.Context(), "reader", func(context.Context) {
+			done <- sse.Scan(resp.Body, func(data string) error {
+				if !loop.Running() {
+					t.Error("a payload was handled off the session's loop")
+				}
+				order = append(order, "payload "+data)
+				return nil
+			})
+		})
+		mgr.CreateTask(t.Context(), "other", func(context.Context) {
+			order = append(order, "other")
+			open()
+		})
+	})
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Scan: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the scan held the loop while it waited, so the other task never ran")
+	}
+	loop.Run(func() {
+		if want := []string{"other", "payload one"}; !slices.Equal(order, want) {
+			t.Errorf("the tasks ran as %q, want %q", order, want)
+		}
+	})
 }
