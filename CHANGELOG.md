@@ -12,6 +12,108 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- **Every session runs on a loop of its own.** A pipeline worker owns a
+  `tasks.Loop` and a `tasks.Manager`, and the work of its session runs as tasks
+  on that loop: each processor's input and process tasks, the setup of each
+  processor, the delivery to each observer, function calls and their timeouts,
+  the handlers of asynchronous events, job handlers, the turn and idle
+  timeouts, a transport's audio, clock and reads, a service's receive loop and
+  keepalive. One task runs at a time, in the order the tasks become ready, so
+  what a task does between two waits is one step no other task of the session
+  sees half done. Sessions stay independent and their loops run in parallel on
+  every core. See the new [session loop](docs/concepts/session-loop.md) page.
+- **Package `tasks`** (*Experimental*): `Manager` (`CreateTask`, `CancelTask`,
+  `CurrentTasks`), `Loop` (`Run`, `Running`), `Task` (`Await`, `Yield`, `Wait`,
+  `Cancel`), and the ways a task waits without holding its session up:
+  `tasks.Await` around any blocking call, `tasks.Sleep`, `tasks.Event`
+  (`Wait`, `WaitFor`), `tasks.Queue` and `tasks.Gather`. Code written against it
+  also runs on a manager with no loop, where every wait blocks plainly.
+- **`processor.Base` creates and cancels tasks.** `CreateTask` starts a task
+  named after the processor, `CancelTask` cancels one and waits for it (pass
+  `processor.DefaultCancelTaskTimeout`), and `TaskManager` and `EventLoop` give
+  the session's manager and loop. `processor.Setup.TaskManager` and
+  `workers.Config.TaskManager` carry the manager.
+- **Loop debug mode.** With `JARGO_LOOP_DEBUG` set (`tasks.DebugEnv`), a loop
+  logs each task that holds it for longer than 100 ms
+  (`tasks.DebugStallTimeout`) with the task's stack, and a processor logs each
+  frame queued at it by a goroutine that is not a task of its session, once per
+  call site. `tasks.Config.StallTimeout` and `OnStall` set the same check on a
+  loop of your own.
+- **`tts.IOAwaiter` and `stt.IOAwaiter`.** A synthesizer or connector whose
+  waits all let go of the loop on their own (one on a `service/wsutil`
+  connection) reports it and is called on the loop; any other provider is
+  called through `tasks.Await`. A `wsutil.Conn` dials, reads, writes, pings and
+  closes through `tasks.Await`, sends writes in the order they were called, and
+  `wsutil.Next` waits for what a reading goroutine hands over off the loop.
+
+### Changed
+
+- **BREAKING: code that runs inside a session must not block.** A processor's
+  `ProcessFrame`, `Setup` and `Cleanup`, a function call handler and the
+  function call callbacks, a pipeline worker's job handlers, an observer's
+  `OnPushFrame`, a handler of an asynchronous event, a transport's drivers and a
+  service's provider run on the session's loop. Code there that blocks without
+  going through package `tasks` (an HTTP call, a database query, a channel
+  receive, `time.Sleep`, a mutex held across I/O) holds the whole session up
+  while it waits, audio included. Wrap a blocking call in `tasks.Await` and
+  sleep with `tasks.Sleep`. The examples do.
+- **BREAKING: frames enter a session from its loop.** Work started in the
+  background inside a session is a task (`CreateTask`), not a `go` statement or
+  a `time.AfterFunc`. Code outside the session (an HTTP handler, a vendor SDK's
+  callback) queues frames with `pipeline.Worker.QueueFrame`, which may be called
+  from anywhere, or enters with `EventLoop().Run`, or hands over through a
+  `tasks.Queue`. `FunctionCallParams.Result` and `transport.BaseInput.PushAudioFrame`
+  may also be called from anywhere.
+- **BREAKING: a provider calling its service from a goroutine of its own starts
+  that goroutine as a task of the service.** A service's `PushFrame`,
+  `PushError` and host methods are called on the loop and no longer take it for
+  the caller. What a provider run through `tasks.Await` hands back (yielded
+  audio, timed words, usage, a segment's frames) still takes the loop as it
+  reaches the service. An LLM `Generator` or `ToolGenerator` is called on the
+  loop, so it waits for its requests through `tasks.Await`.
+- **BREAKING: transport drivers run on the session's loop.** An
+  `OutputDriver`'s methods are called from tasks of the session, and one that
+  waits for the network, a pacing clock or room downstream waits through
+  `tasks.Await` or `tasks.Sleep`; the base calls the writes holding the loop, so
+  they no longer need a lock of their own. An `InputDriver` reads its transport
+  from tasks of its own, each blocking read inside `tasks.Await`; only
+  `PushAudioFrame` may be called from anywhere. `StartReading`'s context is no
+  longer canceled when the transport stops.
+- **BREAKING: an observer runs as a task of the session.** Each observer is
+  handed the frames through a queue read by a task of its own, created through
+  the worker's task manager, so what it does takes turns with the rest of the
+  session. An observer removing itself from one of its callbacks ends its task
+  once the callback returns; any other removal cancels the task. Stopping still
+  lets each observer work through what is queued.
+- **BREAKING: the handlers of an asynchronous event run as tasks.** Firing the
+  event creates a task per handler on the loop of the task that fired it, so the
+  handlers start in the order they were created. Fired from a goroutine that is
+  not a task, they run one at a time, in the order they were fired, on a loop of
+  the registry's own, which `Cleanup` closes. `Cleanup` waits for the handlers
+  still running, except the one it is called from.
+- **BREAKING: `turns.UserTurnController` has a `Start` method** that starts its
+  stop timeout. The user aggregator and the user turn processor call it on the
+  `StartFrame`; code driving a controller directly calls it.
+- **BREAKING: `tts.Keepalive.Start` takes the `*tasks.Manager`** its task runs
+  on.
+- **BREAKING: a processor set up without a task manager runs its tasks in
+  parallel.** Its input and process tasks are then plain goroutines, as in 1.0;
+  a test driving a processor on its own gives it a loop
+  (`processor.Setup{TaskManager: tasks.NewManager(loop)}`) and queues frames
+  through `loop.Run`.
+- **Timeouts are tasks.** The turn strategies' timeouts, user idle and
+  waiting, the eager speculation, the realtime handoff, the gated context wait,
+  the turn controller's stop timeout, the wake phrase inactivity timeout, the
+  DTMF idle flush, function call timeouts and job group timeouts are tasks of
+  the session instead of timer callbacks, so what they do when they fire takes
+  turns with the frames being handled.
+- **The speech-to-speech services, the voicemail detector, perception, RTVI,
+  the LLM with backend and the backend worker** run their background work as
+  tasks of the session. The eval client paces its audio from tasks and injects a
+  turn through its session's loop.
+
 ## [1.0.1] - 2026-11-27
 
 ### Fixed
