@@ -5,6 +5,8 @@ package turns_test
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
 )
 
@@ -334,5 +337,134 @@ func TestUserTurnProcessorUserTurnResumed(t *testing.T) {
 	case <-resumes:
 		t.Error("the turn was resumed twice")
 	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// collect gathers the frames that reach the end of the pipeline for d.
+func collect(seen chan frames.Frame, d time.Duration) []frames.Frame {
+	var out []frames.Frame
+	deadline := time.After(d)
+	for {
+		select {
+		case f := <-seen:
+			out = append(out, f)
+		case <-deadline:
+			return out
+		}
+	}
+}
+
+// The processor announces the turn around the frames that drove it: the
+// user's start and the interruption after the VAD start, and the user's stop
+// after the VAD stop.
+func TestUserTurnProcessorEmitsTheTurnFramesInOrder(t *testing.T) {
+	p := turns.NewUserTurnProcessor(turns.Config{
+		Strategies: turns.UserTurnStrategies{
+			Stop: []turns.StopStrategy{turns.NewSpeechTimeoutStop(turns.SpeechTimeoutConfig{
+				UserSpeechTimeout: 100 * time.Millisecond,
+			})},
+		},
+	})
+	task, seen, runDone := runProcessor(t, p)
+	defer func() { task.StopWhenDone(); <-runDone }()
+
+	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
+	task.QueueFrame(frames.NewTranscriptionFrame("Hello!", "", "now"))
+	time.Sleep(50 * time.Millisecond)
+	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
+
+	var got []string
+	for _, f := range collect(seen, 400*time.Millisecond) {
+		switch f.(type) {
+		case *frames.VADUserStartedSpeakingFrame, *frames.UserStartedSpeakingFrame,
+			*frames.InterruptionFrame, *frames.TranscriptionFrame,
+			*frames.VADUserStoppedSpeakingFrame, *frames.UserStoppedSpeakingFrame:
+			got = append(got, fmt.Sprintf("%T", f))
+		}
+	}
+	want := []string{
+		"*frames.VADUserStartedSpeakingFrame", "*frames.UserStartedSpeakingFrame",
+		"*frames.InterruptionFrame", "*frames.TranscriptionFrame",
+		"*frames.VADUserStoppedSpeakingFrame", "*frames.UserStoppedSpeakingFrame",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("frames = %v, want %v", got, want)
+	}
+}
+
+// A stop strategy that ends the turn before the stop timeout leaves the
+// timeout out of it.
+func TestUserTurnProcessorStopStrategyEndsTheTurnBeforeTheTimeout(t *testing.T) {
+	p := turns.NewUserTurnProcessor(turns.Config{
+		Strategies: turns.UserTurnStrategies{
+			Stop: []turns.StopStrategy{turns.NewSpeechTimeoutStop(turns.SpeechTimeoutConfig{
+				UserSpeechTimeout: 100 * time.Millisecond,
+			})},
+		},
+		StopTimeout: 300 * time.Millisecond,
+	})
+	stopped := make(chan struct{}, 1)
+	timedOut := make(chan struct{}, 1)
+	event.On(p.Events(), turns.EventUserTurnStopped, func(context.Context, turns.StopStrategy) {
+		select {
+		case stopped <- struct{}{}:
+		default:
+		}
+	})
+	event.OnSignal(p.Events(), turns.EventUserTurnStopTimeout, func(context.Context) {
+		select {
+		case timedOut <- struct{}{}:
+		default:
+		}
+	})
+	task, _, runDone := runProcessor(t, p)
+	defer func() { task.StopWhenDone(); <-runDone }()
+
+	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
+	task.QueueFrame(frames.NewTranscriptionFrame("Hello!", "", "now"))
+	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
+
+	select {
+	case <-stopped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the turn never stopped")
+	}
+	select {
+	case <-timedOut:
+		t.Error("the stop timeout ended a turn the stop strategy had ended")
+	case <-time.After(400 * time.Millisecond):
+	}
+}
+
+// With a user aggregator downstream, the proposal is resolved once: the
+// processor consumes it, and the aggregator adopts the turn frames it emitted.
+func TestUserTurnProcessorResolvesAProposalOnceWithAnAggregatorDownstream(t *testing.T) {
+	p := turns.NewUserTurnProcessor(turns.Config{
+		Strategies: turns.ExternalStrategies(turns.ExternalStrategiesConfig{}),
+	})
+	agg := aggregators.New(frames.NewLLMContext(""), aggregators.WithTurns(turns.Config{
+		Strategies: turns.ExternalStrategies(turns.ExternalStrategiesConfig{}),
+	}))
+	task, seen, runDone := runProcessor(t, p, agg.User())
+	defer func() { task.StopWhenDone(); <-runDone }()
+
+	task.QueueFrame(frames.NewProposedUserStartedSpeakingFrame())
+	task.QueueFrame(frames.NewTranscriptionFrame("Hello!", "", "now"))
+	task.QueueFrame(frames.NewProposedUserStoppedSpeakingFrame())
+
+	counts := map[string]int{}
+	for _, f := range collect(seen, time.Second) {
+		counts[fmt.Sprintf("%T", f)]++
+	}
+	for name, want := range map[string]int{
+		"*frames.UserStartedSpeakingFrame":         1,
+		"*frames.UserStoppedSpeakingFrame":         1,
+		"*frames.InterruptionFrame":                1,
+		"*frames.ProposedUserStartedSpeakingFrame": 0,
+		"*frames.ProposedUserStoppedSpeakingFrame": 0,
+	} {
+		if counts[name] != want {
+			t.Errorf("%s reached the end %d times, want %d", name, counts[name], want)
+		}
 	}
 }
