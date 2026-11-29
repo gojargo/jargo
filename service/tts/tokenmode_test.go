@@ -205,6 +205,11 @@ func TestTokenModeTracksTheWholeSentence(t *testing.T) {
 	if got := strings.Join(spokenWords(down), " "); got != "Hi there." {
 		t.Fatalf("words = %q, want %q", got, "Hi there.")
 	}
+	// The words carry no spacing of their own, so the conversation puts it
+	// back between them.
+	if got := assembled(wordFrames(down)); got != "Hi there." {
+		t.Fatalf("the conversation assembles %q, want %q", got, "Hi there.")
+	}
 }
 
 // TestTokenModeSpeaksAnUnpunctuatedTrailingSentence covers a response whose
