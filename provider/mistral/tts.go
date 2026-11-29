@@ -22,6 +22,7 @@ import (
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/service/tts"
@@ -75,7 +76,7 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 	if cfg.Model == "" {
 		cfg.Model = ttsDefaultModel
 	}
-	return tts.New("MistralTTS", &ttsSynthesizer{cfg: cfg, http: &http.Client{}}, opts...)
+	return tts.New("MistralTTS", &ttsSynthesizer{cfg: cfg, http: awaitio.Client(nil)}, opts...)
 }
 
 type ttsSynthesizer struct {
@@ -85,6 +86,11 @@ type ttsSynthesizer struct {
 
 // SampleRate reports Mistral's native 24 kHz PCM rate.
 func (s *ttsSynthesizer) SampleRate() int { return ttsSampleRate }
+
+// AwaitsIO reports that every request the synthesizer makes goes through an
+// awaiting client, so the service calls it on the session's loop,
+// implementing tts.IOAwaiter.
+func (s *ttsSynthesizer) AwaitsIO() bool { return true }
 
 // ExpressionAdapter implements tts.ExpressionAdapterProvider: emotion tags on
 // Voxtral 3 models, and none on the others.

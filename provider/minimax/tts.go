@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/service/tts"
 )
@@ -47,7 +48,7 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 	if cfg.SampleRate == 0 {
 		cfg.SampleRate = defaultSampleRate
 	}
-	s := &synthesizer{cfg: cfg, http: &http.Client{}}
+	s := &synthesizer{cfg: cfg, http: awaitio.Client(nil)}
 	b := tts.New("MiniMaxTTS", s, opts...)
 	s.expressionSettings = b.ExpressionSettings
 	return b
@@ -63,6 +64,11 @@ type synthesizer struct {
 
 // SampleRate reports the PCM output rate.
 func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
+
+// AwaitsIO reports that every request the synthesizer makes goes through an
+// awaiting client, so the service calls it on the session's loop,
+// implementing tts.IOAwaiter.
+func (s *synthesizer) AwaitsIO() bool { return true }
 
 // ExpressionAdapter implements tts.ExpressionAdapterProvider: speech-2.8 models
 // perform expression, and the others none.

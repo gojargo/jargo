@@ -17,6 +17,7 @@ import (
 
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
@@ -45,7 +46,7 @@ func buildPocketTTS(cfg PocketTTSConfig, opts ...tts.Option) *tts.Base {
 	if cfg.Voice != "" {
 		live.Voice = settings.Set(cfg.Voice)
 	}
-	return tts.New("PocketTTS", &pocketSynthesizer{cfg: cfg, http: &http.Client{}, live: live}, opts...)
+	return tts.New("PocketTTS", &pocketSynthesizer{cfg: cfg, http: awaitio.Client(nil), live: live}, opts...)
 }
 
 type pocketSynthesizer struct {
@@ -80,6 +81,11 @@ func (s *pocketSynthesizer) UpdateSettings(_ context.Context, changed settings.C
 
 // SampleRate reports the rate the service expects the server to generate at.
 func (s *pocketSynthesizer) SampleRate() int { return s.cfg.SampleRate }
+
+// AwaitsIO reports that every request the synthesizer makes goes through an
+// awaiting client, so the service calls it on the session's loop,
+// implementing tts.IOAwaiter.
+func (s *pocketSynthesizer) AwaitsIO() bool { return true }
 
 // RunTTS asks the server for one sentence and streams the audio downstream as it
 // is generated. The response is a WAV whose header goes out before the samples

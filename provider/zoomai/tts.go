@@ -14,6 +14,7 @@ import (
 
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/internal/zoomaiutil"
@@ -61,7 +62,8 @@ type HTTPTTSConfig struct {
 	// Volume is the volume multiplier, greater than 0 and up to 10. Nil uses
 	// the voice's normal volume.
 	Volume *float64
-	// Client makes the requests; nil uses a client of its own.
+	// Client makes the requests; nil uses a client of its own. The service
+	// sends through a copy of it, so the client itself is left as it is.
 	Client *http.Client
 }
 
@@ -117,9 +119,9 @@ func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *httpSynthesi
 	if cfg.SampleRate == 0 {
 		cfg.SampleRate = defaultSampleRate
 	}
-	if cfg.Client == nil {
-		cfg.Client = &http.Client{}
-	}
+	// The service sends through a copy of the client whose waits let go of
+	// the session's loop, so the caller's own is left as it is.
+	cfg.Client = awaitio.Client(cfg.Client)
 	s := &httpSynthesizer{cfg: cfg, live: newHTTPTTSSettings(cfg)}
 	return tts.New("ZoomAIHTTPTTS", s, opts...), s
 }
@@ -152,6 +154,11 @@ type httpSynthesizer struct {
 
 // SampleRate reports the PCM output rate.
 func (s *httpSynthesizer) SampleRate() int { return s.cfg.SampleRate }
+
+// AwaitsIO reports that every request the synthesizer makes goes through an
+// awaiting client, so the service calls it on the session's loop,
+// implementing tts.IOAwaiter.
+func (s *httpSynthesizer) AwaitsIO() bool { return true }
 
 // Metadata reports the voice synthesis is billed against. Zoom TTS has no
 // model to name.

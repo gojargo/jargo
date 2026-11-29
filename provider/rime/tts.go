@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/service/tts"
 )
@@ -35,7 +36,7 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 	if cfg.SampleRate == 0 {
 		cfg.SampleRate = defaultSampleRate
 	}
-	return tts.New("RimeTTS", &synthesizer{cfg: cfg, http: &http.Client{}}, opts...)
+	return tts.New("RimeTTS", &synthesizer{cfg: cfg, http: awaitio.Client(nil)}, opts...)
 }
 
 type synthesizer struct {
@@ -45,6 +46,11 @@ type synthesizer struct {
 
 // SampleRate reports the requested PCM output rate.
 func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
+
+// AwaitsIO reports that every request the synthesizer makes goes through an
+// awaiting client, so the service calls it on the session's loop,
+// implementing tts.IOAwaiter.
+func (s *synthesizer) AwaitsIO() bool { return true }
 
 // requestBody builds the Rime request body for text, including the controls the
 // chosen model accepts.

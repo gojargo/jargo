@@ -12,6 +12,7 @@ import (
 
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/service/tts"
@@ -74,7 +75,7 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 	if cfg.Voice == "" {
 		cfg.Voice = defaultTTSVoice
 	}
-	return tts.New("GroqTTS", &ttsSynthesizer{cfg: cfg, http: &http.Client{}}, opts...)
+	return tts.New("GroqTTS", &ttsSynthesizer{cfg: cfg, http: awaitio.Client(nil)}, opts...)
 }
 
 type ttsSynthesizer struct {
@@ -84,6 +85,11 @@ type ttsSynthesizer struct {
 
 // SampleRate reports Groq's fixed PCM output rate.
 func (s *ttsSynthesizer) SampleRate() int { return ttsSampleRate }
+
+// AwaitsIO reports that every request the synthesizer makes goes through an
+// awaiting client, so the service calls it on the session's loop,
+// implementing tts.IOAwaiter.
+func (s *ttsSynthesizer) AwaitsIO() bool { return true }
 
 // Synthesize requests speech for text and streams the decoded PCM downstream.
 func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {

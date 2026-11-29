@@ -16,6 +16,7 @@ import (
 
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/settings"
@@ -55,7 +56,8 @@ type HTTPTTSConfig struct {
 	Encoding string
 	// Container is the audio container; empty uses "raw".
 	Container string
-	// Client makes the requests; nil uses a client of its own.
+	// Client makes the requests; nil uses a client of its own. The service
+	// sends through a copy of it, so the client itself is left as it is.
 	Client *http.Client
 }
 
@@ -104,9 +106,9 @@ func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *httpSynthesi
 	if cfg.Container == "" {
 		cfg.Container = defaultContainer
 	}
-	if cfg.Client == nil {
-		cfg.Client = &http.Client{}
-	}
+	// The service sends through a copy of the client whose waits let go of
+	// the session's loop, so the caller's own is left as it is.
+	cfg.Client = awaitio.Client(cfg.Client)
 	s := &httpSynthesizer{cfg: cfg, live: &settings.TTS{}}
 	s.live.Model = settings.Set(cfg.Model)
 	s.live.Voice = settings.Set(cfg.Voice)
@@ -127,6 +129,11 @@ type httpSynthesizer struct {
 
 // SampleRate reports the requested PCM output rate.
 func (s *httpSynthesizer) SampleRate() int { return s.cfg.SampleRate }
+
+// AwaitsIO reports that every request the synthesizer makes goes through an
+// awaiting client, so the service calls it on the session's loop,
+// implementing tts.IOAwaiter.
+func (s *httpSynthesizer) AwaitsIO() bool { return true }
 
 // Metadata reports the Async model and voice synthesis is billed against.
 func (s *httpSynthesizer) Metadata() tts.Metadata {

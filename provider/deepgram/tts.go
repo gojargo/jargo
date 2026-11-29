@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/query"
 	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/internal/validate"
@@ -94,7 +95,7 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 // newSynthesizer builds the HTTP synthesizer with its defaults applied.
 func newSynthesizer(cfg TTSConfig) *synthesizer {
 	cfg = cfg.withDefaults()
-	return &synthesizer{cfg: cfg, live: newTTSSettings(cfg.Voice, cfg.Speed), http: &http.Client{}}
+	return &synthesizer{cfg: cfg, live: newTTSSettings(cfg.Voice, cfg.Speed), http: awaitio.Client(nil)}
 }
 
 type synthesizer struct {
@@ -113,6 +114,11 @@ func (s *synthesizer) Metadata() tts.Metadata {
 
 // SampleRate reports the requested PCM output rate.
 func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
+
+// AwaitsIO reports that every request the synthesizer makes goes through an
+// awaiting client, so the service calls it on the session's loop,
+// implementing tts.IOAwaiter.
+func (s *synthesizer) AwaitsIO() bool { return true }
 
 // Settings is the configuration a caller may change while the pipeline runs,
 // implementing tts.SettingsHolder. Every request is built from the settings as

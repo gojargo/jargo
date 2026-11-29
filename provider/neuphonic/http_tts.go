@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/tts"
@@ -55,7 +56,8 @@ type HTTPTTSConfig struct {
 	// text are read with, either "es-castilian" or "pt-br". Empty leaves it to
 	// Neuphonic.
 	IPAKey string
-	// Client makes the requests; nil uses a client of its own.
+	// Client makes the requests; nil uses a client of its own. The service
+	// sends through a copy of it, so the client itself is left as it is.
 	Client *http.Client
 }
 
@@ -98,9 +100,9 @@ func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *httpSynthesi
 	if cfg.Speed == 0 {
 		cfg.Speed = defaultSpeed
 	}
-	if cfg.Client == nil {
-		cfg.Client = &http.Client{}
-	}
+	// The service sends through a copy of the client whose waits let go of
+	// the session's loop, so the caller's own is left as it is.
+	cfg.Client = awaitio.Client(cfg.Client)
 	s := &httpSynthesizer{cfg: cfg, live: newTTSSettings(Config{
 		VoiceID:     cfg.VoiceID,
 		Language:    cfg.Language,
@@ -121,6 +123,11 @@ type httpSynthesizer struct {
 
 // SampleRate reports the requested PCM output rate.
 func (s *httpSynthesizer) SampleRate() int { return s.cfg.SampleRate }
+
+// AwaitsIO reports that every request the synthesizer makes goes through an
+// awaiting client, so the service calls it on the session's loop,
+// implementing tts.IOAwaiter.
+func (s *httpSynthesizer) AwaitsIO() bool { return true }
 
 // Settings is the configuration a caller may change while the pipeline runs,
 // implementing tts.SettingsHolder. Each request is built from it, so a change

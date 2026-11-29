@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/service/tts"
@@ -41,7 +42,8 @@ type HTTPTTSConfig struct {
 	// AutoFormatting rewrites numbers into the form the voice reads best before
 	// synthesis. Nil leaves it off.
 	AutoFormatting *bool
-	// Client makes the requests; nil uses a client of its own.
+	// Client makes the requests; nil uses a client of its own. The service
+	// sends through a copy of it, so the client itself is left as it is.
 	Client *http.Client
 }
 
@@ -78,9 +80,9 @@ func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *httpSynthesi
 	if cfg.SampleRate == 0 {
 		cfg.SampleRate = defaultSampleRate
 	}
-	if cfg.Client == nil {
-		cfg.Client = &http.Client{}
-	}
+	// The service sends through a copy of the client whose waits let go of
+	// the session's loop, so the caller's own is left as it is.
+	cfg.Client = awaitio.Client(cfg.Client)
 	s := &httpSynthesizer{
 		cfg:       cfg,
 		blandRate: resolveSampleRate(cfg.SampleRate),
@@ -101,6 +103,11 @@ type httpSynthesizer struct {
 
 // SampleRate reports the PCM output rate.
 func (s *httpSynthesizer) SampleRate() int { return s.cfg.SampleRate }
+
+// AwaitsIO reports that every request the synthesizer makes goes through an
+// awaiting client, so the service calls it on the session's loop,
+// implementing tts.IOAwaiter.
+func (s *httpSynthesizer) AwaitsIO() bool { return true }
 
 // Metadata reports the Bland voice synthesis is billed against.
 func (s *httpSynthesizer) Metadata() tts.Metadata {
