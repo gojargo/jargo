@@ -34,6 +34,7 @@ import (
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/llm/adapter"
 	"github.com/gojargo/jargo/service/wsservice"
+	"github.com/gojargo/jargo/tasks"
 )
 
 const (
@@ -450,7 +451,7 @@ func runInference(
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return "", apierror.FromResponse(resp, errStatus)
+		return "", statusError(resp)
 	}
 	var answer struct {
 		Output []struct {
@@ -460,7 +461,9 @@ func runInference(
 			} `json:"content"`
 		} `json:"output"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
+	// The answer is read off the session's loop.
+	tasks.Await(func() { err = json.NewDecoder(resp.Body).Decode(&answer) })
+	if err != nil {
 		return "", err
 	}
 	var out strings.Builder
@@ -476,7 +479,7 @@ func runInference(
 
 // post sends a request body to the Responses endpoint over HTTP. A request that
 // fails for a reason that may not repeat is sent again, as OpenAI's SDK client
-// does.
+// does. The response is waited for off the session's loop (see sdkretry.Do).
 func (c Config) post(ctx context.Context, client *http.Client, body []byte) (*http.Response, error) {
 	return sdkretry.DoRetryingOnTimeout(ctx, client, c.RetryOnTimeout, c.retryTimeout(),
 		func(attemptCtx context.Context) (*http.Request, error) {
@@ -499,6 +502,14 @@ func (c Config) post(ctx context.Context, client *http.Client, body []byte) (*ht
 			}
 			return req, nil
 		})
+}
+
+// statusError reads the error a response with a status other than 200 carries,
+// waiting for its body off the session's loop.
+func statusError(resp *http.Response) error {
+	var err error
+	tasks.Await(func() { err = apierror.FromResponse(resp, errStatus) })
+	return err
 }
 
 // defaultRetryTimeout is how long a first attempt may go without output when

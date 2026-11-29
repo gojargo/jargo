@@ -21,6 +21,7 @@ import (
 	"github.com/gojargo/jargo/provider/openai/internal/sdkretry"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/llm/adapter"
+	"github.com/gojargo/jargo/tasks"
 )
 
 const (
@@ -518,13 +519,23 @@ func (s *LLMService) generate(ctx context.Context, reqBody chatRequest, sink llm
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return apierror.FromResponse(resp, errStatus)
+		return statusError(resp)
 	}
 	return s.consume(ctx, resp.Body, sink)
 }
 
+// statusError reads the error a response with a status other than 200 carries,
+// waiting for its body off the session's loop.
+func statusError(resp *http.Response) error {
+	var err error
+	tasks.Await(func() { err = apierror.FromResponse(resp, errStatus) })
+	return err
+}
+
 // consume reads the stream: text and tool-call fragments reach the sink as they
-// arrive, whole calls once the stream ends.
+// arrive, whole calls once the stream ends. Each chunk is handled on the
+// session's loop, which is let go only while the next one is waited for (see
+// sse.Scan).
 //
 // Providers differ over how often they report the token counts, some once at
 // the end and some as a running total on every chunk, so the latest is held and
@@ -622,7 +633,7 @@ func filterDelta(ctx context.Context, filter StreamFilter, delta *chatDelta) err
 // to retry a timed-out request bounds the wait for the first attempt and, if
 // nothing has come back by then, asks again with no bound at all: the point is
 // to give up on an attempt that has stalled, not on one that is answering
-// slowly.
+// slowly. The response is waited for off the session's loop (see sdkretry.Do).
 func (s *LLMService) send(ctx context.Context, body []byte) (*http.Response, error) {
 	return sdkretry.DoRetryingOnTimeout(ctx, s.http, s.cfg.RetryOnTimeout, s.cfg.RetryTimeout,
 		func(attemptCtx context.Context) (*http.Request, error) {
@@ -759,7 +770,7 @@ func (s *LLMService) RunInference(
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return "", apierror.FromResponse(resp, errStatus)
+		return "", statusError(resp)
 	}
 	var completion struct {
 		Choices []struct {
@@ -768,7 +779,9 @@ func (s *LLMService) RunInference(
 			} `json:"message"`
 		} `json:"choices"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&completion); err != nil {
+	// The answer is read off the session's loop.
+	tasks.Await(func() { err = json.NewDecoder(resp.Body).Decode(&completion) })
+	if err != nil {
 		return "", err
 	}
 	if len(completion.Choices) == 0 {

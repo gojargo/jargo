@@ -5,10 +5,14 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gojargo/jargo/tasks"
 )
 
 // statusServer answers each request with the next status in statuses, and the
@@ -133,4 +137,61 @@ func TestRetryAfterDate(t *testing.T) {
 	if got, ok := retryAfter(h, now); !ok || got != 3*time.Second {
 		t.Errorf("retryAfter = %v, %v, want 3s", got, ok)
 	}
+}
+
+// TestDoLetsTheSessionRunWhileItWaits checks a task sending a request lets go
+// of its session's loop while it waits for the response. The server answers
+// only once another task of the same loop has run, so a request that held the
+// loop through the round trip would never be answered.
+func TestDoLetsTheSessionRunWhileItWaits(t *testing.T) {
+	release := make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(release) }) }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(open)
+
+	loop := tasks.New(tasks.Config{})
+	defer loop.Close()
+	mgr := tasks.NewManager(loop)
+	// order is what the two tasks did, in the order they did it. Only the loop
+	// keeps them apart, so the race detector fails the test if it does not.
+	var order []string
+	done := make(chan error, 1)
+	loop.Run(func() {
+		mgr.CreateTask(t.Context(), "sender", func(ctx context.Context) {
+			resp, err := Do(ctx, srv.Client(), func() (*http.Request, error) {
+				order = append(order, "request")
+				return http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, http.NoBody)
+			})
+			if err == nil {
+				order = append(order, "response")
+				_ = resp.Body.Close()
+			}
+			done <- err
+		})
+		mgr.CreateTask(t.Context(), "other", func(context.Context) {
+			order = append(order, "other")
+			open()
+		})
+	})
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Do: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request held the loop while it waited, so the other task never ran")
+	}
+	loop.Run(func() {
+		if want := []string{"request", "other", "response"}; !slices.Equal(order, want) {
+			t.Errorf("the tasks ran as %q, want %q", order, want)
+		}
+	})
 }

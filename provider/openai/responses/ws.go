@@ -22,6 +22,7 @@ import (
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/llm/adapter"
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // maxTurnAttempts bounds how many times a turn is retried after a recoverable
@@ -379,7 +380,9 @@ func (s *LLMService) turn(
 	s.mu.Lock()
 	s.currentLane = lane
 	s.mu.Unlock()
-	if werr := sess.conn.Write(sess.ctx, websocket.MessageText, body); werr != nil {
+	var werr error
+	tasks.Await(func() { werr = sess.conn.Write(sess.ctx, websocket.MessageText, body) })
+	if werr != nil {
 		// The server closed the connection since the last turn.
 		return fmt.Errorf("%w: %w", errConnectionClosed, werr)
 	}
@@ -416,6 +419,8 @@ func (s *LLMService) turn(
 // with nothing past response.created by then it reports errResponseTimeout.
 // Once the response is under way the wait is unbounded, since its output is
 // already on its way and re-issuing it would repeat it.
+//
+// Each event is waited for off the session's loop and handled on it.
 func (s *LLMService) readTurn(
 	ctx context.Context, sess *session, sink llm.Sink, lane string, outputTimeout time.Duration,
 ) (*streamState, error) {
@@ -427,30 +432,41 @@ func (s *LLMService) readTurn(
 		defer timer.Stop()
 		deadline = timer.C
 	}
+	t := tasks.Current()
 	for {
-		select {
-		case <-ctx.Done():
-			return state, ctx.Err()
-		case <-deadline:
-			return state, fmt.Errorf("%w: no output within %s", errResponseTimeout, outputTimeout)
-		case m, ok := <-sess.events:
-			if !ok {
-				return state, errConnectionClosed
+		var (
+			m      wsEvent
+			ok     bool
+			waited error
+		)
+		t.Await(func() {
+			select {
+			case <-ctx.Done():
+				waited = ctx.Err()
+			case <-deadline:
+				waited = fmt.Errorf("%w: no output within %s", errResponseTimeout, outputTimeout)
+			case m, ok = <-sess.events:
 			}
-			if m.err != nil {
-				return state, fmt.Errorf("%w: %w", errConnectionClosed, m.err)
-			}
-			if !s.followLane(m.ev, lane) {
-				continue
-			}
-			if m.ev.Type != evtCreated {
-				// The response is under way, so the window for abandoning and
-				// re-issuing it has closed.
-				deadline = nil
-			}
-			if done, err := s.turnEvent(ctx, state, m.ev); err != nil || done {
-				return state, err
-			}
+		})
+		if waited != nil {
+			return state, waited
+		}
+		if !ok {
+			return state, errConnectionClosed
+		}
+		if m.err != nil {
+			return state, fmt.Errorf("%w: %w", errConnectionClosed, m.err)
+		}
+		if !s.followLane(m.ev, lane) {
+			continue
+		}
+		if m.ev.Type != evtCreated {
+			// The response is under way, so the window for abandoning and
+			// re-issuing it has closed.
+			deadline = nil
+		}
+		if done, err := s.turnEvent(ctx, state, m.ev); err != nil || done {
+			return state, err
 		}
 	}
 }
@@ -681,7 +697,9 @@ func (s *LLMService) connect(ctx context.Context) (*session, error) {
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+s.cfg.APIKey)
 
-	conn, err := s.cfg.Websocket.Dial(ctx, s.cfg.WSURL, header, readLimit)
+	var conn *wsutil.Conn
+	var err error
+	tasks.Await(func() { conn, err = s.cfg.Websocket.Dial(ctx, s.cfg.WSURL, header, readLimit) })
 	if err != nil {
 		return nil, err
 	}
@@ -710,6 +728,12 @@ func (s *LLMService) connect(ctx context.Context) (*session, error) {
 
 // readLoop drains the socket into the session's event channel until the
 // connection ends or the session is torn down.
+//
+// It is a goroutine of its own rather than a read in the turn, because
+// canceling a read closes the connection: the turn has to be able to give up
+// on its response, when it is interrupted, and leave the socket open for the
+// next one. It touches nothing of the session but the channel, which the turn
+// waits on off the loop.
 func (s *LLMService) readLoop(sess *session) {
 	defer s.wg.Done()
 	defer close(sess.ended)
@@ -749,8 +773,10 @@ func (s *LLMService) disconnect() {
 		return
 	}
 	sess.cancel()
-	_ = sess.conn.Close(websocket.StatusNormalClosure, "")
-	s.wg.Wait()
+	tasks.Await(func() {
+		_ = sess.conn.Close(websocket.StatusNormalClosure, "")
+		s.wg.Wait()
+	})
 }
 
 // reportUsage forwards the turn's token accounting, when usage metrics are on.

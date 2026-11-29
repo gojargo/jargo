@@ -167,7 +167,7 @@ func (s *HTTPLLMService) run(ctx context.Context, convo *frames.LLMContext, sink
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return apierror.FromResponse(resp, errStatus)
+		return statusError(resp)
 	}
 
 	state := newStreamState(sink, "Responses API error")
@@ -188,7 +188,8 @@ func (s *HTTPLLMService) run(ctx context.Context, convo *frames.LLMContext, sink
 }
 
 // consume feeds a response's event stream to the state machine, through the
-// variant's filter when it has one.
+// variant's filter when it has one. Each event is handled on the session's
+// loop, which is let go only while the next one is waited for (see sse.Scan).
 func (s *HTTPLLMService) consume(ctx context.Context, r io.Reader, state *streamState) error {
 	handle := func(data []byte) error {
 		ev, ok := decodeEvent(data)

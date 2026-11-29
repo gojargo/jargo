@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // The SDK's defaults: how many times a request is sent again, and the bounds of
@@ -37,6 +38,11 @@ const (
 // attempt. A request is sent again when it could not be sent at all, or when
 // the response says it may succeed if repeated (see ShouldRetry). The response
 // of the last attempt is returned whatever its status, for the caller to read.
+//
+// Called from a task (see package tasks), Do lets go of the session's loop
+// while it waits: for each response, and for the pause before a retry.
+// newRequest runs on the loop. Reading the returned body is the caller's to
+// wait for.
 func Do(ctx context.Context, client *http.Client, newRequest func() (*http.Request, error)) (*http.Response, error) {
 	return do(ctx, client, newRequest, sleep)
 }
@@ -46,13 +52,17 @@ func do(
 	ctx context.Context, client *http.Client, newRequest func() (*http.Request, error),
 	wait func(context.Context, time.Duration),
 ) (*http.Response, error) {
+	t := tasks.Current()
 	for attempt := 0; ; attempt++ {
 		req, err := newRequest()
 		if err != nil {
 			return nil, err
 		}
 		remaining := MaxRetries - attempt
-		resp, err := client.Do(req)
+		var resp *http.Response
+		// The body is closed below or by the caller, outside the closure the
+		// linter looks in.
+		t.Await(func() { resp, err = client.Do(req) }) //nolint:bodyclose // see above
 		if err != nil {
 			if ctx.Err() != nil || remaining <= 0 {
 				return nil, err
@@ -69,8 +79,10 @@ func do(
 		}
 		slog.DebugContext(ctx, "retrying a request the server may answer next time",
 			"attempt", attempt+1, "status", resp.StatusCode)
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		_ = resp.Body.Close()
+		t.Await(func() {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+		})
 		wait(ctx, retryDelay(attempt, resp.Header))
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -134,14 +146,10 @@ func retryAfter(header http.Header, now time.Time) (time.Duration, bool) {
 	return 0, false
 }
 
-// sleep waits for d, or until ctx ends.
+// sleep waits for d, or until ctx ends, letting the other tasks of the
+// session run.
 func sleep(ctx context.Context, d time.Duration) {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-	case <-timer.C:
-	}
+	_ = tasks.Sleep(ctx, d)
 }
 
 // DoWithin is Do with the wait for the response bounded: a request that has
