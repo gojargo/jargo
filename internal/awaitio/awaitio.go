@@ -17,8 +17,11 @@
 package awaitio
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/gojargo/jargo/tasks"
 )
@@ -44,7 +47,12 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	)
 	// The body is wrapped below and closed by whoever reads it, outside the
 	// closure the linter looks in.
-	tasks.Await(func() { resp, err = base.RoundTrip(req) }) //nolint:bodyclose // see above
+	tasks.Await(func() {
+		resp, err = base.RoundTrip(req) //nolint:bodyclose // see above
+		if err != nil {
+			awaitClientTimeout(req, err)
+		}
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -54,6 +62,30 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		resp.Body = &body{rc: resp.Body}
 	}
 	return resp, nil
+}
+
+// clientTimeoutGrace bounds the wait of awaitClientTimeout.
+const clientTimeoutGrace = 10 * time.Millisecond
+
+// awaitClientTimeout gives a client's timeout the moment it needs to be
+// recognized as one. For a transport that is not the standard library's, a
+// client enforces its Timeout twice over: a deadline on the request's context,
+// and a timer that marks the request timed out and then closes req.Cancel. The
+// deadline can win by an instant, and the client then reports a bare context
+// error where it would have named its timeout. Waiting for the timer here makes
+// it report the same error either way.
+func awaitClientTimeout(req *http.Request, err error) {
+	//nolint:staticcheck // req.Cancel is how the client's timer is seen from a transport
+	cancel := req.Cancel
+	if cancel == nil || !errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
+	timer := time.NewTimer(clientTimeoutGrace)
+	defer timer.Stop()
+	select {
+	case <-cancel:
+	case <-timer.C:
+	}
 }
 
 // Client returns a client that sends its requests as c does, through a
