@@ -431,6 +431,8 @@ func (s *mediaSender) resample(pcm []byte, sampleRate, channels int) []byte {
 			s.resampler.Close()
 			s.resampler = nil
 		}
+		slog.Debug("resampling output audio", "processor", s.out.Name(),
+			"destination", s.destination, "from", sampleRate, "to", s.sampleRate)
 		r, err := resample.NewWithConfig(sampleRate, s.sampleRate, channels,
 			resample.Config{ClearAfter: resample.NeverClear})
 		if err != nil {

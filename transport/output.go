@@ -200,6 +200,14 @@ func (bo *BaseOutput) Setup(ctx context.Context, s processor.Setup) error {
 		return err
 	}
 	bo.sampleRate = pick(bo.params.AudioOutSampleRate, s.AudioOutSampleRate)
+	if bo.params.AudioOutEnabled {
+		source := "pipeline"
+		if bo.params.AudioOutSampleRate != 0 {
+			source = "transport params"
+		}
+		slog.DebugContext(ctx, "output audio sample rate", "processor", bo.Name(),
+			"sample_rate", bo.sampleRate, "from", source)
+	}
 
 	// The audio shape is settled here rather than when the pipeline starts,
 	// because it is known as soon as the transport is set up and every sender
