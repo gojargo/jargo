@@ -119,8 +119,8 @@ func wantFrames(t *testing.T, got []frames.Frame, want ...string) {
 	}
 }
 
-// Ported from upstream. Reasoning is observable only after its TTFB is
-// reported, whether it streams in its own field or in <think> tags.
+// Reasoning is observable only after its TTFB is reported, whether it streams
+// in its own field or in <think> tags.
 func TestReasoningOutputReportsTTFBBeforeThoughtFrames(t *testing.T) {
 	for name, delta := range map[string]map[string]any{
 		"reasoning-content": {"reasoning_content": "Let me think."},
@@ -147,8 +147,7 @@ func TestReasoningOutputReportsTTFBBeforeThoughtFrames(t *testing.T) {
 	}
 }
 
-// Ported from upstream. A normal response reports its TTFB without pushing
-// thought frames.
+// A normal response reports its TTFB without pushing thought frames.
 func TestNonReasoningOutputReportsTTFBWithoutThoughtFrames(t *testing.T) {
 	got, _ := nvidiaFrames(t, chat.LLMConfig{APIKey: "test-key"}, sse(map[string]any{"content": "Answer"}))
 	wantFrames(t, got, "ttfb", "text:Answer")

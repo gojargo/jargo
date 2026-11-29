@@ -29,7 +29,7 @@ func withTools(tools frames.ToolsSchema) *LLMService {
 	return New(Config{APIKey: "test-key", Tools: tools})
 }
 
-// The ports of the upstream service-tool sync cases, bound to Gemini Live.
+// The service-tool sync cases, bound to Gemini Live.
 
 func TestServiceSchemaHandlerRegisters(t *testing.T) {
 	s := withTools(frames.ToolsSchema{Standard: []frames.Tool{sampleTool("sample")}})
@@ -82,9 +82,7 @@ func TestContextToolsTakePrecedence(t *testing.T) {
 	}
 }
 
-// The tests below are not ports of upstream tests: they cover how the session
-// settles its instruction and tools, which upstream does in _connect and
-// _handle_context.
+// The tests below cover how the session settles its instruction and tools.
 
 // declaredNames are the function names a setup body declares. It reads the
 // body as it travels, so one built in memory and one received read the same.

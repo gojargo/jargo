@@ -31,7 +31,7 @@ var sevenLanguages = []language.Language{
 	language.German, language.Hindi, language.Japanese,
 }
 
-// Ported from upstream (test_cartesia_turns_websocket_url_includes_language_hints_as_base_codes).
+// The turns URL carries the language hints as base codes.
 func TestTurnsURLIncludesLanguageHintsAsBaseCodes(t *testing.T) {
 	q := turnsQuery(t, TurnsSTTConfig{LanguageHints: []language.Language{
 		language.Hindi, language.EnglishUS, language.English, language.PortugueseBR,
@@ -42,7 +42,7 @@ func TestTurnsURLIncludesLanguageHintsAsBaseCodes(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_cartesia_turns_rejects_more_than_six_distinct_language_hints).
+// More than six distinct language hints are refused.
 func TestTurnsRejectsMoreThanSixDistinctLanguageHints(t *testing.T) {
 	err := TurnsSTTConfig{APIKey: "k", LanguageHints: sevenLanguages}.Validate()
 	if !errors.Is(err, errTooManyLanguageHints) ||
@@ -54,7 +54,7 @@ func TestTurnsRejectsMoreThanSixDistinctLanguageHints(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_cartesia_turns_websocket_url_omits_language_hints_when_not_set).
+// The turns URL leaves out language hints that are not set.
 func TestTurnsURLOmitsLanguageHintsWhenNotSet(t *testing.T) {
 	for _, hints := range [][]language.Language{nil, {}} {
 		if q := turnsQuery(t, TurnsSTTConfig{LanguageHints: hints}); q["language_hint"] != nil {
@@ -190,7 +190,7 @@ func waitUntil(t *testing.T, msg string, cond func() bool) {
 	}
 }
 
-// Ported from upstream (test_cartesia_turns_update_language_hints_sends_config).
+// Updating the language hints sends a config message.
 func TestTurnsUpdateLanguageHintsSendsConfig(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -224,7 +224,7 @@ func TestTurnsUpdateLanguageHintsSendsConfig(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_cartesia_turns_rejects_an_oversized_language_hint_update).
+// An update with too many language hints is refused.
 func TestTurnsRejectsAnOversizedLanguageHintUpdate(t *testing.T) {
 	r := runHints(t, TurnsSTTConfig{LanguageHints: []language.Language{language.Hindi}})
 
@@ -246,8 +246,7 @@ func TestTurnsRejectsAnOversizedLanguageHintUpdate(t *testing.T) {
 	}
 }
 
-// Ported from upstream
-// (test_cartesia_turns_update_language_hints_without_a_connection_waits_for_the_url).
+// Hints updated with no connection open wait for the next URL.
 func TestTurnsUpdateLanguageHintsWithoutAConnectionWaitsForTheURL(t *testing.T) {
 	c := newTurnsConnector(TurnsSTTConfig{APIKey: "k"})
 	delta := &TurnsSTTSettings{LanguageHints: settings.Set([]language.Language{language.Japanese})}
@@ -266,8 +265,7 @@ func TestTurnsUpdateLanguageHintsWithoutAConnectionWaitsForTheURL(t *testing.T) 
 	}
 }
 
-// Ported from upstream
-// (test_cartesia_turns_update_with_a_reconnect_carries_language_hints_in_the_url).
+// An update that reopens the session carries the hints in the URL.
 func TestTurnsUpdateWithAReopenCarriesLanguageHintsInTheURL(t *testing.T) {
 	r := runHints(t, TurnsSTTConfig{})
 
@@ -307,7 +305,7 @@ func turnsResults(t *testing.T, cfg TurnsSTTConfig, n int, evs ...map[string]any
 	return out
 }
 
-// Ported from upstream (test_cartesia_turns_labels_transcripts_with_the_detected_language).
+// Transcripts are labeled with the detected language.
 func TestTurnsLabelsTranscriptsWithTheDetectedLanguage(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -331,7 +329,7 @@ func TestTurnsLabelsTranscriptsWithTheDetectedLanguage(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_cartesia_turns_uses_each_events_language_detection).
+// Each event's transcript is labeled with that event's own detection.
 func TestTurnsUsesEachEventsLanguageDetection(t *testing.T) {
 	got := turnsResults(t, TurnsSTTConfig{EnableEagerEndOfTurn: true}, 4,
 		map[string]any{

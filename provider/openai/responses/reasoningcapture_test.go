@@ -27,8 +27,6 @@ func feedPushing(t *testing.T, events ...string) []frames.Frame {
 
 const reasoningCompleted = `{"type":"response.completed","response":{"id":"resp_1","model":"gpt-5.4-mini"}}`
 
-// Ported from upstream (TestHttpReasoningCapture and
-// TestReceiveResponseEventsReasoning::test_summary_streamed_and_reasoning_item_persisted).
 // The streamed summary becomes a thought, and the reasoning item is appended to
 // the conversation, encrypted reasoning and all, so it goes back to the model.
 func TestReasoningSummaryStreamedAndItemPersisted(t *testing.T) {
@@ -73,7 +71,6 @@ func TestReasoningSummaryStreamedAndItemPersisted(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_reasoning_without_encrypted_content_not_persisted).
 // With no encrypted reasoning (effort none, say) there is nothing to carry
 // over.
 func TestReasoningWithoutEncryptedContentNotPersisted(t *testing.T) {
@@ -88,9 +85,8 @@ func TestReasoningWithoutEncryptedContentNotPersisted(t *testing.T) {
 	}
 }
 
-// Ported from upstream (TestStartsWithResponseOutputReasoning). A reasoning
-// item in the output is matched on its id, so a turn that reasoned can still
-// be continued from.
+// A reasoning item in the output is matched on its id, so a turn that reasoned
+// can still be continued from.
 func TestStartsWithResponseOutputReasoning(t *testing.T) {
 	output := outputOf(t, `[{"type":"reasoning","id":"rs_1","encrypted_content":"ENC"}]`)
 	items := []inputItem{
@@ -105,10 +101,8 @@ func TestStartsWithResponseOutputReasoning(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_gpt_6_1_sol_explicit_effort_honored,
-// test_explicit_reasoning_overrides_default and
-// test_empty_reasoning_config_falls_back_to_default). Configured reasoning asks
-// for the encrypted reasoning; the default effort does not.
+// Configured reasoning asks for the encrypted reasoning; the default effort
+// does not.
 func TestConfiguredReasoningIncludesEncryptedContent(t *testing.T) {
 	req := mustRequest(t, Config{Model: "gpt-6.1-sol", Reasoning: &ReasoningConfig{Effort: "low"}}, convo())
 	if !reflect.DeepEqual(req.Include, []string{"reasoning.encrypted_content"}) {

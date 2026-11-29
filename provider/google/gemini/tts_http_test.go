@@ -10,9 +10,8 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// Ported from upstream (test_text_is_escaped_inside_ssml). The text spoken by a
-// voice that takes SSML is escaped, so characters that are markup in SSML are
-// read as text rather than breaking the document.
+// The text spoken by a voice that takes SSML is escaped, so characters that are
+// markup in SSML are read as text rather than breaking the document.
 func TestTextIsEscapedInsideSSML(t *testing.T) {
 	syn := newTTSSynthesizer(TTSConfig{APIKey: "k", VoiceName: "en-US-Neural2-A"}, &http.Client{})
 

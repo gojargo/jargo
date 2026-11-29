@@ -234,8 +234,7 @@ func TestIsU3ProModel(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_language_code_omitted_by_default). With no language
-// declared nothing is sent, so the session is not steered.
+// With no language declared nothing is sent, so the session is not steered.
 func TestLanguageCodeIsLeftOutByDefault(t *testing.T) {
 	cfg := Config{APIKey: "k"}.withDefaults()
 	q := cfg.query(16000)
@@ -244,8 +243,7 @@ func TestLanguageCodeIsLeftOutByDefault(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_language_code_sent_when_set). A declared language is
-// sent as its code.
+// A declared language is sent as its code.
 func TestLanguageCodeIsSentWhenSet(t *testing.T) {
 	cfg := Config{APIKey: "k", Language: language.Spanish}.withDefaults()
 	q := cfg.query(16000)
@@ -254,9 +252,8 @@ func TestLanguageCodeIsSentWhenSet(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_language_code_sent_for_universal_streaming). Unlike
-// the declared-language list, a single language is not U3 Pro only: it reaches
-// any model.
+// Unlike the declared-language list, a single language is not U3 Pro only: it
+// reaches any model.
 func TestLanguageCodeIsSentForUniversalStreaming(t *testing.T) {
 	cfg := Config{APIKey: "k", Model: "universal-streaming-english", Language: language.English}
 	cfg = cfg.withDefaults()
@@ -265,8 +262,7 @@ func TestLanguageCodeIsSentForUniversalStreaming(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_language_codes_omitted_by_default). With no
-// languages declared nothing is sent, so the session is not steered.
+// With no languages declared nothing is sent, so the session is not steered.
 func TestLanguageCodesAreLeftOutByDefault(t *testing.T) {
 	cfg := Config{APIKey: "k"}.withDefaults()
 	q := cfg.query(16000)
@@ -275,7 +271,6 @@ func TestLanguageCodesAreLeftOutByDefault(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_language_code_with_language_detection_warns).
 // Declaring a language and detecting one are independent on the server, so
 // setting both warns about which does what, and both are still sent.
 func TestLanguageCodeWithLanguageDetectionWarns(t *testing.T) {
@@ -297,7 +292,6 @@ func TestLanguageCodeWithLanguageDetectionWarns(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_language_codes_with_language_detection_warns).
 // Declaring languages and detecting one are independent on the server, so
 // setting both warns about which does what, and both are still sent.
 func TestLanguageCodesWithLanguageDetectionWarns(t *testing.T) {
@@ -319,7 +313,6 @@ func TestLanguageCodesWithLanguageDetectionWarns(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_language_code_and_language_codes_together_warns).
 // The two are names for one server parameter, which binds the list and ignores
 // the single language. Setting both warns about that, and both are still sent.
 func TestLanguageCodeAndLanguageCodesTogetherWarn(t *testing.T) {

@@ -8,8 +8,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 )
 
-// These tests are not ports of upstream tests: upstream has none for how a
-// session is seeded (_create_initial_response and _handle_session_ready).
+// These tests cover how a session is seeded.
 
 // clientContents are the clientContent messages the session received, in order.
 func (r *recordingSession) clientContents() []map[string]any {
@@ -127,13 +126,12 @@ func TestA25SeedEndsOnAUserTurnAndTheFirstTurnCompletesIt(t *testing.T) {
 	}
 }
 
-// An empty first conversation with an instruction configured is not seeded,
-// as upstream behaves: converting it against the instruction finds content
-// (the instruction itself, put in as a user turn when there is no other text),
-// so the instruction is not added for the model to answer, and converting it
-// without the instruction to seed it finds nothing. The bot does not speak
-// first. To have it greet, put a message in the conversation, as the upstream
-// examples do.
+// An empty first conversation with an instruction configured is not seeded:
+// converting it against the instruction finds content (the instruction itself,
+// put in as a user turn when there is no other text), so the instruction is not
+// added for the model to answer, and converting it without the instruction to
+// seed it finds nothing. The bot does not speak first. To have it greet, put a
+// message in the conversation.
 func TestAnEmptyConversationWithAnInstructionIsNotSeeded(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedServiceBuilt(t, New(Config{APIKey: "k", BaseURL: wsURL(srv), Instructions: "Greet the user."}))

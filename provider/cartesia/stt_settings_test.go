@@ -199,8 +199,6 @@ func TestKeytermsAreCapped(t *testing.T) {
 	}
 }
 
-// Ported from upstream
-// (test_cartesia_connect_websocket_url_clamps_keyterms_to_character_budget).
 // The list is cut at the first term that overflows the character budget: a
 // shorter term after it is not sent, so what is sent is a prefix of what was
 // asked for.
@@ -245,10 +243,8 @@ func TestTurnsKeytermChangeReopensAndTheRestIsReported(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_cartesia_connect_websocket_url_includes_finalization_settings
-// and ..._omits_finalization_settings_when_not_set). The settings tuning
-// Cartesia's own finalization go on the endpoint of an ink-whisper model when
-// set, and not otherwise.
+// The settings tuning Cartesia's own finalization go on the endpoint of an
+// ink-whisper model when set, and not otherwise.
 func TestFinalizationSettingsReachAnInkWhisperEndpoint(t *testing.T) {
 	t.Parallel()
 
@@ -264,7 +260,7 @@ func TestFinalizationSettingsReachAnInkWhisperEndpoint(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_cartesia_connect_websocket_url_omits_finalization_for_non_ink_whisper_model).
+// The finalization settings are left off a model other than ink-whisper.
 func TestFinalizationSettingsAreLeftOffAnotherModel(t *testing.T) {
 	t.Parallel()
 

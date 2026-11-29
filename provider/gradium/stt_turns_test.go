@@ -67,7 +67,7 @@ func (s *sttStream) steps(inactivity ...float64) []stt.Result {
 	return res
 }
 
-// Ported from upstream (test_gradium_recommends_external_strategies_only_with_turn_detection).
+// External strategies are recommended only with turn detection.
 func TestExternalStrategiesAreRecommendedOnlyWithTurnDetection(t *testing.T) {
 	on := newSTTConnector(STTConfig{APIKey: "k", EnableTurnDetection: true}).Metadata()
 	strategies, ok := on.UserTurnStrategies.(turns.UserTurnStrategies)
@@ -84,7 +84,7 @@ func TestExternalStrategiesAreRecommendedOnlyWithTurnDetection(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_gradium_turn_detection_settings_are_set_only_with_turn_detection).
+// The turn detection settings are set only with turn detection.
 func TestTurnDetectionSettingsAreSetOnlyWithTurnDetection(t *testing.T) {
 	on := newSTTSettings(STTConfig{EnableTurnDetection: true})
 	horizon, _ := on.EOTHorizonS.Value()
@@ -111,7 +111,7 @@ func hasValue[T any](o settings.Opt[T]) bool {
 	return ok
 }
 
-// Ported from upstream (test_gradium_turn_detection_settings_passed_in_win_over_the_defaults).
+// Turn detection settings given win over the defaults.
 func TestTurnDetectionSettingsGivenWinOverTheDefaults(t *testing.T) {
 	threshold := 0.7
 	s := newSTTSettings(STTConfig{EnableTurnDetection: true, EOTThreshold: &threshold})
@@ -123,7 +123,6 @@ func TestTurnDetectionSettingsGivenWinOverTheDefaults(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_gradium_update_reconnects_only_for_connection_bound_settings).
 // The turn detection fields are read as steps arrive, so changing them alone
 // reopens nothing, while what the setup message carries reopens the session.
 func TestAnUpdateReopensOnlyForConnectionBoundSettings(t *testing.T) {
@@ -166,7 +165,7 @@ func TestAnUpdateReopensOnlyForConnectionBoundSettings(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_gradium_supports_ttfs_only_without_turn_detection).
+// TTFS is reported as applying only without turn detection.
 func TestTTFSAppliesOnlyWithoutTurnDetection(t *testing.T) {
 	on := newSTTConnector(STTConfig{APIKey: "k", EnableTurnDetection: true}).Metadata()
 	if on.SupportsTTFS == nil || *on.SupportsTTFS {
@@ -178,7 +177,6 @@ func TestTTFSAppliesOnlyWithoutTurnDetection(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_gradium_a_vad_stop_flushes_only_without_turn_detection).
 // Without turn detection the pipeline's VAD ends the utterance, and the server
 // is flushed for it. With turn detection on the end-pointing signal decides, so
 // the VAD flushes nothing: the next thing the server sees is the audio.
@@ -263,7 +261,6 @@ func flushAnsweringServer(t *testing.T, answer ...map[string]any) (string, *sttC
 	return "ws" + strings.TrimPrefix(srv.URL, "http"), c
 }
 
-// Ported from upstream (test_gradium_a_vad_stop_transcript_is_finalized_by_its_flush_ack).
 // The VAD stop's flush asks for the transcript to be finalized, and the
 // server's acknowledgement of that flush confirms it.
 func TestAVADStopTranscriptIsFinalizedByItsFlushAck(t *testing.T) {
@@ -311,7 +308,6 @@ func TestAVADStopTranscriptIsFinalizedByItsFlushAck(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_gradium_the_ack_of_an_earlier_flush_does_not_finalize_the_transcript).
 // Two VAD stops in a row: the first flush's acknowledgement arrives after the
 // second flush, and says nothing about the audio sent between them.
 func TestTheAckOfAnEarlierFlushDoesNotFinalizeTheTranscript(t *testing.T) {
@@ -363,8 +359,8 @@ func TestAnEmptyAckOfTheLatestFlushStillConfirmsTheFinalize(t *testing.T) {
 	}
 }
 
-// Ported from upstream (end_of_stream is only logged). The end of the stream
-// settles nothing: the words held stay for the flush that settles them.
+// The end of the stream settles nothing: the words held stay for the flush that
+// settles them.
 func TestTheEndOfTheStreamIsOnlyLogged(t *testing.T) {
 	s := newTestStream()
 	s.accumulated = []string{"held"}
@@ -379,7 +375,6 @@ func TestTheEndOfTheStreamIsOnlyLogged(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_gradium_turn_detection_the_signal_falling_below_the_threshold_proposes_a_turn_start).
 // The service only proposes the start; the strategies own the interruption.
 func TestTheSignalFallingBelowTheThresholdProposesATurnStart(t *testing.T) {
 	s := turnStream()
@@ -394,7 +389,6 @@ func TestTheSignalFallingBelowTheThresholdProposesATurnStart(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_gradium_turn_detection_a_signal_that_starts_low_opens_nothing).
 // With nothing heard yet the estimate starts low and climbs; that is not
 // speech. Only a dip after the signal has read inactive is.
 func TestASignalThatStartsLowOpensNothing(t *testing.T) {
@@ -408,7 +402,7 @@ func TestASignalThatStartsLowOpensNothing(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_gradium_turn_detection_watches_the_horizon_closest_to_the_setting).
+// The horizon closest to the setting is the one watched.
 func TestTheHorizonClosestToTheSettingIsWatched(t *testing.T) {
 	s := turnStream(func(c *STTConfig) { c.EOTHorizonS = new(1.0) })
 	one, three := 1.0, 3.0
@@ -424,7 +418,7 @@ func TestTheHorizonClosestToTheSettingIsWatched(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_gradium_turn_detection_a_step_at_the_threshold_ends_an_open_turn_with_a_flush).
+// A step at the threshold ends an open turn with a flush.
 func TestAStepAtTheThresholdEndsAnOpenTurnWithAFlush(t *testing.T) {
 	stepReply := func(p float64) map[string]any {
 		return map[string]any{msgType: msgStep, "vad": []map[string]any{{"horizon_s": 3.0, "inactivity_prob": p}}}
@@ -460,7 +454,6 @@ func TestAStepAtTheThresholdEndsAnOpenTurnWithAFlush(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_gradium_turn_detection_the_flush_ack_starts_the_cooldown_and_holds_the_ending_phase).
 // The turn's transcript is still gathering after the acknowledgement, so the
 // steps read meanwhile start nothing; they count against the cooldown the
 // acknowledgement started.
@@ -484,7 +477,6 @@ func TestTheFlushAckStartsTheCooldownAndHoldsTheEndingPhase(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_gradium_turn_detection_speech_continuing_through_a_flush_opens_a_turn).
 // After a flush the signal follows the audio: a user who keeps talking reads
 // low straight away, without first reading inactive.
 func TestSpeechContinuingThroughAFlushOpensATurn(t *testing.T) {
@@ -503,7 +495,7 @@ func TestSpeechContinuingThroughAFlushOpensATurn(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_gradium_turn_detection_an_empty_turn_still_arms_the_next_turn).
+// An empty turn still arms the next turn.
 func TestAnEmptyTurnStillArmsTheNextTurn(t *testing.T) {
 	s := turnStream()
 	s.phase = phaseEnding
@@ -516,7 +508,6 @@ func TestAnEmptyTurnStillArmsTheNextTurn(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_gradium_turn_detection_no_start_before_the_previous_transcript_is_pushed).
 // With no cooldown, steps after the acknowledgement are read at once; the
 // turn's transcript still goes out before the next start is proposed.
 func TestNoStartBeforeThePreviousTranscriptIsOut(t *testing.T) {
@@ -533,7 +524,7 @@ func TestNoStartBeforeThePreviousTranscriptIsOut(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_gradium_without_turn_detection_a_flush_ack_leaves_turns_alone).
+// Without turn detection, a flush ack leaves turns alone.
 func TestWithoutTurnDetectionAFlushAckLeavesTurnsAlone(t *testing.T) {
 	s := turnStream(func(c *STTConfig) { c.EnableTurnDetection = false })
 	s.accumulated = []string{"hello"}
@@ -554,8 +545,6 @@ func TestWithoutTurnDetectionAFlushAckLeavesTurnsAlone(t *testing.T) {
 	}
 }
 
-// Ported from upstream
-// (test_gradium_turn_detection_the_transcript_finalizes_on_the_spot_when_the_flush_cannot_be_sent).
 // No acknowledgement is coming for a flush that was never sent, so the
 // transcript settles on what has arrived, behind the stop, and nothing confirms
 // it as finalized.
@@ -577,7 +566,6 @@ func TestTheTranscriptFinalizesOnTheSpotWhenTheFlushCannotBeSent(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_gradium_turn_detection_ignores_the_signal_during_the_post_flush_cooldown).
 // The steps right after a flush can read as speech resuming; none of them may
 // open a turn, and the first one past the cooldown may.
 func TestTheSignalIsIgnoredDuringThePostFlushCooldown(t *testing.T) {
@@ -593,7 +581,7 @@ func TestTheSignalIsIgnoredDuringThePostFlushCooldown(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_gradium_turn_detection_no_new_start_while_the_flush_is_unacknowledged).
+// No new start is proposed while the flush is unacknowledged.
 func TestNoNewStartWhileTheFlushIsUnacknowledged(t *testing.T) {
 	s := turnStream()
 	s.phase = phaseEnding
@@ -621,7 +609,6 @@ func reconnected(t *testing.T, c *sttConnector) *sttStream {
 	return s
 }
 
-// Ported from upstream (test_gradium_a_reconnect_pushes_the_text_so_far_and_keeps_an_open_turn_open).
 // The user may still be speaking; the new session's signal ends the turn.
 func TestAReconnectPushesTheTextSoFarAndKeepsAnOpenTurnOpen(t *testing.T) {
 	endpoint, _ := sttServer(t, nil, nil)
@@ -648,7 +635,7 @@ func TestAReconnectPushesTheTextSoFarAndKeepsAnOpenTurnOpen(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_gradium_a_reconnect_while_ending_pushes_the_transcript_without_a_second_stop).
+// A reconnect while ending pushes the transcript without a second stop.
 func TestAReconnectWhileEndingPushesTheTranscriptWithoutASecondStop(t *testing.T) {
 	endpoint, _ := sttServer(t, nil, nil)
 	s := turnStream()

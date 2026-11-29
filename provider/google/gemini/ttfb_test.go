@@ -22,10 +22,10 @@ func ttfbService(t *testing.T, body string) *LLMService {
 	return svc
 }
 
-// Ported from upstream. Gemini can open a stream with a chunk carrying only
-// usage metadata and no candidates. That chunk is not the model answering, so
-// TTFB has to run past it to the first chunk that holds output; stopping on it
-// would report a latency the model never achieved.
+// Gemini can open a stream with a chunk carrying only usage metadata and no
+// candidates. That chunk is not the model answering, so TTFB has to run past it
+// to the first chunk that holds output; stopping on it would report a latency
+// the model never achieved.
 func TestTTFBEndsAtTheFirstOutputChunk(t *testing.T) {
 	const usageOnly = "data: {\"usageMetadata\":{\"promptTokenCount\":10}}\n\n"
 	const text = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hello\"}]}}]}\n\n"

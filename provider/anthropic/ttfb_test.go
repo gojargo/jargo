@@ -43,8 +43,8 @@ const (
 	messageStop = "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
 )
 
-// Ported from upstream. The events that open the stream (message_start, ping)
-// carry no model output, so TTFB runs past them to the first content block.
+// The events that open the stream (message_start, ping) carry no model output,
+// so TTFB runs past them to the first content block.
 func TestTTFBEndsAtTheFirstContentBlock(t *testing.T) {
 	t.Run("message_start does not end it", func(t *testing.T) {
 		if providertest.TTFBReported(t, ttfbService(t, messageStart+ping+messageStop)) {

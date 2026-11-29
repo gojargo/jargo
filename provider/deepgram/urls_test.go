@@ -2,7 +2,7 @@ package deepgram
 
 import "testing"
 
-// TestDeriveDeepgramURLs ports upstream's table. The streaming and REST
+// TestDeriveDeepgramURLs checks a table. The streaming and REST
 // endpoints have to agree on how secure the connection is, so the scheme the
 // caller chose is carried into both, and the port and path come along with the
 // host.

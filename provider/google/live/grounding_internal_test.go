@@ -8,8 +8,7 @@ import (
 	googleframes "github.com/gojargo/jargo/provider/google/grounding"
 )
 
-// These tests are not ports of upstream tests: upstream has none for the
-// grounding Gemini Live reports.
+// These tests cover the grounding Gemini Live reports.
 
 const groundingJSON = `{
 	"searchEntryPoint": {"renderedContent": "<div>suggestions</div>"},

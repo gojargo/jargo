@@ -10,8 +10,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 )
 
-// These tests are not ports of upstream tests: upstream has none for holding
-// the EndFrame while the model answers.
+// These tests cover holding the EndFrame while the model answers.
 
 // runningService runs a service for srv in a pipeline, returning the worker and
 // a channel closed when the run ends.

@@ -19,9 +19,9 @@ func ttfbService(t *testing.T, body string) *HTTPLLMService {
 	return NewHTTPLLM(Config{APIKey: "k", BaseURL: srv.URL})
 }
 
-// Ported from upstream. response.created only acknowledges the request, so TTFB
-// runs past it to the first event carrying output: a chunk of text, or the item
-// announcing a function call for a turn that produces no text at all.
+// response.created only acknowledges the request, so TTFB runs past it to the
+// first event carrying output: a chunk of text, or the item announcing a
+// function call for a turn that produces no text at all.
 func TestTTFBEndsAtTheFirstOutputEvent(t *testing.T) {
 	const created = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\n"
 	const completed = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\"}}\n\n"

@@ -58,7 +58,7 @@ func recordLogs(t *testing.T) *logRecorder {
 	return rec
 }
 
-// Ported from upstream (test_a_server_log_is_logged_at_its_own_level).
+// A server log is logged at its own level.
 func TestAServerLogIsLoggedAtItsOwnLevel(t *testing.T) {
 	for _, tc := range []struct{ level, want string }{
 		{"debug", "DEBUG gradium debug: m"},
@@ -79,8 +79,7 @@ func TestAServerLogIsLoggedAtItsOwnLevel(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_stt_asks_for_server_logs_only_when_enabled). A log
-// that comes before ready is logged, and the connection still completes.
+// A log that comes before ready is logged, and the connection still completes.
 func TestSTTAsksForServerLogsOnlyWhenEnabled(t *testing.T) {
 	for _, tc := range []struct {
 		level LogLevel
@@ -110,7 +109,7 @@ func TestSTTAsksForServerLogsOnlyWhenEnabled(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_stt_logs_a_server_log_received_during_the_session).
+// The STT logs a server log received during the session.
 func TestSTTLogsAServerLogReceivedDuringTheSession(t *testing.T) {
 	rec := recordLogs(t)
 	s := newTestStream()
@@ -125,7 +124,7 @@ func TestSTTLogsAServerLogReceivedDuringTheSession(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_tts_asks_for_server_logs_only_when_enabled).
+// The TTS asks for server logs only when enabled.
 func TestTTSAsksForServerLogsOnlyWhenEnabled(t *testing.T) {
 	for _, tc := range []struct {
 		level LogLevel
@@ -141,7 +140,6 @@ func TestTTSAsksForServerLogsOnlyWhenEnabled(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_tts_logs_a_server_log_received_during_the_session).
 // The log is logged, raises no error and pushes no frame: the request goes on.
 func TestTTSLogsAServerLogReceivedDuringTheSession(t *testing.T) {
 	rec := recordLogs(t)

@@ -35,7 +35,7 @@ func turnsQuery(t *testing.T, cfg TurnsSTTConfig) map[string][]string {
 	return nil
 }
 
-// Ported from upstream (test_cartesia_turns_websocket_url_includes_turn_detection_thresholds).
+// The turns URL carries the turn detection thresholds.
 func TestTurnsURLIncludesTheTurnDetectionThresholds(t *testing.T) {
 	q := turnsQuery(t, TurnsSTTConfig{
 		TurnStartThreshold: new(0.7), TurnEagerEndThreshold: new(0.5),
@@ -51,7 +51,7 @@ func TestTurnsURLIncludesTheTurnDetectionThresholds(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_cartesia_turns_websocket_url_omits_unset_turn_detection_thresholds).
+// The turns URL leaves out the thresholds that are not set.
 func TestTurnsURLOmitsUnsetTurnDetectionThresholds(t *testing.T) {
 	q := turnsQuery(t, TurnsSTTConfig{TurnEndTimeoutMs: new(8000)})
 	if got := q["turn_end_timeout_ms"]; len(got) != 1 || got[0] != "8000" {
@@ -77,8 +77,7 @@ func TestTurnsTurnDetectionChangeReopens(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_cartesia_turns_recommends_eager_strategies_when_asked
-// and ..._external_strategies_by_default).
+// The eager strategies are recommended only with eager end of turn on.
 func TestTurnsRecommendsEagerStrategiesWhenAsked(t *testing.T) {
 	isEager := func(recommended any) bool {
 		s, _ := recommended.(turns.UserTurnStrategies)
@@ -97,7 +96,6 @@ func TestTurnsRecommendsEagerStrategiesWhenAsked(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_cartesia_turns_reports_an_eager_end_of_turn_only_when_enabled).
 // The server's predicted end of a turn becomes an EagerTranscriptionFrame only
 // with eager end of turn on; either way its text is not pushed as a transcript.
 func TestTurnsReportsAnEagerEndOfTurnOnlyWhenEnabled(t *testing.T) {

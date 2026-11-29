@@ -99,7 +99,7 @@ func captureWarnings(t *testing.T) (*bytes.Buffer, func()) {
 	return &buf, func() { slog.SetDefault(prev) }
 }
 
-// Ports of the service cases of tests/test_openai_realtime_reasoning.py.
+// The reasoning cases of the service.
 
 func TestOutgoingSessionUpdateStripsReasoningOnUnsupportedModel(t *testing.T) {
 	buf, restore := captureWarnings(t)
@@ -188,7 +188,7 @@ func TestRuntimeSettingsUpdateStripsReasoningOnUnsupportedModel(t *testing.T) {
 	}
 }
 
-// Ports of TestOpenAIRealtimeSettingsApplyUpdate (tests/test_settings.py).
+// Applying a settings update.
 
 func store(sp protocol.SessionProperties, instruction string) *Settings {
 	return newSettings(Config{Model: "gpt-realtime-1.5", Instructions: instruction, SessionProperties: sp})
@@ -282,7 +282,7 @@ func TestNonSyncedFieldUpdateDoesNotAffectSP(t *testing.T) {
 	}
 }
 
-// Ports of TestOpenAIRealtimeSessionProperties.
+// The session properties.
 
 func TestRealtimeWhisperPromptIsOmitted(t *testing.T) {
 	s := store(protocol.SessionProperties{Audio: &protocol.AudioConfiguration{Input: &protocol.AudioInput{
@@ -310,7 +310,7 @@ func TestSupportedTranscriptionModelKeepsPrompt(t *testing.T) {
 	}
 }
 
-// Ports of TestOpenAIRealtimeSettingsFromMapping.
+// Settings built from a mapping.
 
 func fromMap(t *testing.T, values map[string]any) *Settings {
 	t.Helper()
@@ -365,9 +365,8 @@ func TestRoundtripFromMappingApplyUpdate(t *testing.T) {
 	}
 }
 
-// Ports of the OpenAI binding of tests/test_realtime_service_tool_sync.py. A
-// plain list of standard tools is the same Go type as a schema's, so the case
-// normalizing one has no counterpart.
+// The service-tool sync cases, bound to OpenAI Realtime. A plain list of
+// standard tools is the same Go type as a schema's, so no case normalizes one.
 
 func sampleHandler(ctx context.Context, p llm.FunctionCallParams) error {
 	return p.Result(ctx, "{}", nil)
@@ -450,8 +449,7 @@ func TestBuiltInToolsAreSentWhenTheServiceHasNone(t *testing.T) {
 	}
 }
 
-// Ports of tests/test_realtime_tool_sync.py. jargo has no direct functions: a
-// tool carrying its handler is their counterpart.
+// Tool sync, with tools that carry their handler.
 
 func TestSetToolsFrameRegistersAndPrunesCarriedHandlers(t *testing.T) {
 	s, _ := offlineService(t, Config{})

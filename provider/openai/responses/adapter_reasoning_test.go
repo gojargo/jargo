@@ -24,7 +24,7 @@ func itemJSON(t *testing.T, item InputItem) map[string]any {
 	return got
 }
 
-// Ported from upstream (test_reasoning_message_becomes_reasoning_item).
+// A reasoning message becomes a reasoning item.
 func TestReasoningMessageBecomesReasoningItem(t *testing.T) {
 	convo := frames.NewLLMContext("")
 	convo.AddMessage(NewReasoningMessage("rs_1",
@@ -42,7 +42,7 @@ func TestReasoningMessageBecomesReasoningItem(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_reasoning_precedes_assistant_message).
+// Reasoning precedes the assistant message.
 func TestReasoningPrecedesAssistantMessage(t *testing.T) {
 	convo := frames.NewLLMContext("")
 	convo.AddMessage(NewReasoningMessage("rs_1", nil, "ENCRYPTED"))
@@ -54,7 +54,6 @@ func TestReasoningPrecedesAssistantMessage(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_reasoning_without_encrypted_content_omits_field).
 // The summary is sent even when empty: the API requires one.
 func TestReasoningWithoutEncryptedContentOmitsField(t *testing.T) {
 	convo := frames.NewLLMContext("")
@@ -82,9 +81,7 @@ func reasoningConvo(encrypted string) *frames.LLMContext {
 	return convo
 }
 
-// Ported from upstream (test_reasoning_encrypted_content_is_elided,
-// test_messages_for_logging_are_json_serializable and
-// test_standard_messages_pass_through).
+// Encrypted reasoning content is elided from the logs.
 func TestReasoningEncryptedContentIsElidedFromLogs(t *testing.T) {
 	encrypted := strings.Repeat("gAAAA", 300)
 	convo := reasoningConvo(encrypted)
@@ -104,14 +101,13 @@ func TestReasoningEncryptedContentIsElidedFromLogs(t *testing.T) {
 		t.Errorf("messages are not serializable: %v", err)
 	}
 
-	// Ported from upstream (test_context_not_mutated_by_elision).
 	stored, ok := convo.MessagesFor(LLMSpecificID)[1].Native.(InputItem)
 	if !ok || stored.EncryptedContent != encrypted {
 		t.Error("eliding for the log changed the conversation")
 	}
 }
 
-// Ported from upstream (test_reasoning_without_encrypted_content_is_untouched).
+// Reasoning without encrypted content is logged as is.
 func TestReasoningWithoutEncryptedContentLoggedAsIs(t *testing.T) {
 	convo := frames.NewLLMContext("")
 	convo.AddMessage(NewReasoningMessage("rs_9", nil, ""))

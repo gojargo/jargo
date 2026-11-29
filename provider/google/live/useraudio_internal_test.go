@@ -9,11 +9,10 @@ import (
 	"github.com/gojargo/jargo/frames"
 )
 
-// Ports of tests/test_gemini_live_user_audio.py. They drive the service's audio
-// and turn handlers against a recording session and assert on the realtime
-// input it sends: with server-side detection off, audio is kept while the user
-// is not in a turn and replayed after the turn starts; with it on, audio is
-// streamed continuously.
+// These drive the service's audio and turn handlers against a recording session
+// and assert on the realtime input it sends: with server-side detection off,
+// audio is kept while the user is not in a turn and replayed after the turn
+// starts; with it on, audio is streamed continuously.
 
 // audioService is a service on a ready, seeded session, with server-side
 // detection off when vadDisabled, and the pre-roll pinned when prerollSecs is
@@ -263,8 +262,6 @@ func TestServerVADDoesNotSendActivityMarkers(t *testing.T) {
 		}
 	}
 }
-
-// The tests below are not ports of upstream tests.
 
 // Paused audio does not reach the session.
 func TestPausedAudioIsNotSent(t *testing.T) {

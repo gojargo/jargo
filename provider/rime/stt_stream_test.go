@@ -18,7 +18,7 @@ import (
 	"github.com/gojargo/jargo/service/settings"
 )
 
-// Ported from upstream (test_stream_starts_with_audio_from_before_speech).
+// A stream starts with the audio from before speech.
 func TestSTTStreamStartsWithAudioFromBeforeSpeech(t *testing.T) {
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{}, client)
@@ -40,7 +40,7 @@ func TestSTTStreamStartsWithAudioFromBeforeSpeech(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_audio_without_vad_is_not_streamed).
+// Audio with no VAD around it is not streamed.
 func TestSTTAudioWithoutVADIsNotStreamed(t *testing.T) {
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{}, client)
@@ -54,7 +54,7 @@ func TestSTTAudioWithoutVADIsNotStreamed(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_interims_are_cumulative_for_both_contracts).
+// Interims are cumulative for both contracts.
 func TestSTTInterimsAreCumulativeForBothContracts(t *testing.T) {
 	cases := []struct {
 		contract string
@@ -95,8 +95,7 @@ func TestSTTInterimsAreCumulativeForBothContracts(t *testing.T) {
 	}
 }
 
-// Ported from upstream
-// (test_finals_keep_speech_order_and_each_segment_keeps_its_settings).
+// Finals keep speech order, and each segment keeps its settings.
 func TestSTTFinalsKeepSpeechOrderAndEachSegmentKeepsItsSettings(t *testing.T) {
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{}, client)
@@ -129,7 +128,7 @@ func TestSTTFinalsKeepSpeechOrderAndEachSegmentKeepsItsSettings(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_final_is_not_finalized_once_the_user_speaks_again).
+// A final is not finalized once the user speaks again.
 func TestSTTFinalIsNotFinalizedOnceTheUserSpeaksAgain(t *testing.T) {
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{}, client)
@@ -145,7 +144,7 @@ func TestSTTFinalIsNotFinalizedOnceTheUserSpeaksAgain(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_stream_error_category_and_usability).
+// Each stream error gets its category and usability.
 func TestSTTStreamErrorCategoryAndUsability(t *testing.T) {
 	cases := []struct {
 		kind     errorKind
@@ -197,7 +196,7 @@ func TestSTTStreamErrorCategoryAndUsability(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_failed_segment_does_not_block_the_next).
+// A failed segment does not block the next.
 func TestSTTFailedSegmentDoesNotBlockTheNext(t *testing.T) {
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{}, client)
@@ -216,7 +215,7 @@ func TestSTTFailedSegmentDoesNotBlockTheNext(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_credential_failure_recovers_when_marked_usable).
+// A credential failure recovers once the service is marked usable.
 func TestSTTCredentialFailureRecoversWhenMarkedUsable(t *testing.T) {
 	for _, kind := range []errorKind{kindAuthentication, kindPermission} {
 		t.Run(kind.String(), func(t *testing.T) {
@@ -250,9 +249,8 @@ func TestSTTCredentialFailureRecoversWhenMarkedUsable(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_startup_credential_failure_recovers_when_marked_usable,
-// in part): a client that cannot be created for want of a key is an
-// authentication failure, which leaves the service unusable.
+// A client that cannot be created for want of a key is an authentication
+// failure, which leaves the service unusable.
 func TestSTTMissingKeyIsAnAuthenticationFailure(t *testing.T) {
 	_, err := newSTTClient("", nil, nil)
 	re := asRimeError(err)
@@ -265,7 +263,7 @@ func TestSTTMissingKeyIsAnAuthenticationFailure(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_supported_rate_is_sent_as_is).
+// A supported rate is sent as is.
 func TestSTTSupportedRateIsSentAsIs(t *testing.T) {
 	for _, rate := range sttSupportedSampleRates {
 		t.Run("", func(t *testing.T) {
@@ -286,7 +284,7 @@ func TestSTTSupportedRateIsSentAsIs(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_unsupported_rate_is_resampled).
+// An unsupported rate is resampled.
 func TestSTTUnsupportedRateIsResampled(t *testing.T) {
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{SampleRate: 44100}, client)
@@ -303,7 +301,7 @@ func TestSTTUnsupportedRateIsResampled(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_pre_speech_and_speech_are_resampled_as_one_stream).
+// Pre-speech and speech audio are resampled as one stream.
 func TestSTTPreSpeechAndSpeechAreResampledAsOneStream(t *testing.T) {
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{SampleRate: 44100}, client)
@@ -330,8 +328,7 @@ func TestSTTPreSpeechAndSpeechAreResampledAsOneStream(t *testing.T) {
 	}
 }
 
-// Ported from upstream
-// (test_a_segment_does_not_start_with_the_previous_segments_audio).
+// A segment does not start with the previous segment's audio.
 func TestSTTASegmentDoesNotStartWithThePreviousSegmentsAudio(t *testing.T) {
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{SampleRate: 44100}, client)
@@ -362,7 +359,7 @@ func TestSTTASegmentDoesNotStartWithThePreviousSegmentsAudio(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_usage_and_ttfb_are_reported_with_the_final).
+// Usage and TTFB are reported with the final.
 func TestSTTUsageAndTTFBAreReportedWithTheFinal(t *testing.T) {
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{}, client)
@@ -394,7 +391,7 @@ func TestSTTUsageAndTTFBAreReportedWithTheFinal(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_mute_stops_audio_and_new_segments).
+// Muting stops the audio and new segments.
 func TestSTTMuteStopsAudioAndNewSegments(t *testing.T) {
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{}, client)
@@ -416,7 +413,7 @@ func TestSTTMuteStopsAudioAndNewSegments(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_interruption_keeps_the_segment_streaming).
+// An interruption keeps the segment streaming.
 func TestSTTInterruptionKeepsTheSegmentStreaming(t *testing.T) {
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{}, client)
@@ -431,7 +428,7 @@ func TestSTTInterruptionKeepsTheSegmentStreaming(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_end_frame_finishes_the_segment_in_progress).
+// An EndFrame finishes the segment in progress.
 func TestSTTEndFrameFinishesTheSegmentInProgress(t *testing.T) {
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{}, client)
@@ -455,7 +452,7 @@ func TestSTTEndFrameFinishesTheSegmentInProgress(t *testing.T) {
 	r.done <- nil
 }
 
-// Ported from upstream (test_cancel_drops_segments_without_errors).
+// A cancel drops segments without errors.
 func TestSTTCancelDropsSegmentsWithoutErrors(t *testing.T) {
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{}, client)
@@ -506,7 +503,7 @@ func userTurns(t *testing.T, client *fakeRime, cfg STTConfig, opts ...aggregator
 	}
 }
 
-// Ported from upstream (test_user_turn_waits_for_the_latest_final).
+// The user turn waits for the latest final.
 func TestSTTUserTurnWaitsForTheLatestFinal(t *testing.T) {
 	for _, secondText := range []string{"second", ""} {
 		t.Run(secondText, func(t *testing.T) {
@@ -545,7 +542,7 @@ func TestSTTUserTurnWaitsForTheLatestFinal(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_empty_final_adds_no_user_message).
+// An empty final adds no user message.
 func TestSTTEmptyFinalAddsNoUserMessage(t *testing.T) {
 	client := newFakeRime()
 	r, convo, _ := userTurns(t, client, STTConfig{}, aggregators.WithTurns(turns.Config{

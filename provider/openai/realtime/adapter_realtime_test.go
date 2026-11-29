@@ -18,7 +18,7 @@ func TestIDForLLMSpecificMessages(t *testing.T) {
 	}
 }
 
-// weatherTool is the tool upstream's adapter tests describe.
+// weatherTool is the tool the adapter tests describe.
 func weatherTool() frames.Tool {
 	return frames.Tool{
 		Name:        "get_weather",
@@ -59,8 +59,6 @@ const weatherExpected = `{
 	}
 }`
 
-// Ports of the OpenAI Realtime cases of tests/test_function_calling_adapters.py.
-
 func TestOpenAIRealtimeAdapter(t *testing.T) {
 	got := (&Adapter{}).ToProviderToolsFormat(frames.ToolsSchema{Standard: []frames.Tool{weatherTool()}})
 	var want any
@@ -83,8 +81,7 @@ func TestOpenAIRealtimeAdapterWithCustomTools(t *testing.T) {
 	}
 }
 
-// Ports of TestOpenAIRealtimeGetLLMInvocationParams. jargo keeps a
-// conversation's system prompt beside its messages, so upstream's initial
+// A conversation keeps its system prompt beside its messages, so an initial
 // system message is the conversation's prompt here.
 
 func params(t *testing.T, convo *frames.LLMContext, instruction string) Params {
@@ -182,8 +179,7 @@ func TestSystemInstructionOnly(t *testing.T) {
 	}
 }
 
-// Port of TestRealtimePackedHistoryKeepsNonAscii: a history packed into one
-// text item keeps non-ASCII text readable.
+// A history packed into one text item keeps non-ASCII text readable.
 func TestPackedHistoryIsNotEscaped(t *testing.T) {
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("मेरा ऑर्डर कहाँ है?")
@@ -194,8 +190,6 @@ func TestPackedHistoryIsNotEscaped(t *testing.T) {
 		t.Errorf("packed text = %q, want the history readable", text)
 	}
 }
-
-// The tests below are not ports of upstream tests.
 
 // A single user message goes in as it stands, as an input_text item.
 func TestASingleUserMessageGoesInAsItStands(t *testing.T) {

@@ -10,8 +10,6 @@ import (
 
 const baseURL = "wss://my-resource.openai.azure.com/openai/v1/realtime"
 
-// Ports of tests/test_azure_realtime.py.
-
 func TestAuthHeadersUseAPIKey(t *testing.T) {
 	c := &connector{baseURL: baseURL, apiKey: "test-key"}
 	_, header, err := c.Endpoint(context.Background())
@@ -35,8 +33,6 @@ func TestAuthHeadersPreferTokenProvider(t *testing.T) {
 		t.Errorf("header = %v, want the bearer token alone", header)
 	}
 }
-
-// The tests below are not ports of upstream tests.
 
 // Either an API key or a token provider is required, and the URL always.
 func TestConfigValidate(t *testing.T) {

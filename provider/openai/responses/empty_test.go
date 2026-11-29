@@ -73,20 +73,20 @@ func wantEmptyResponseError(t *testing.T, errs []*frames.ErrorFrame) {
 	}
 }
 
-// Ported from upstream (test_reasoning_only_response_pushes_error).
+// A response holding only reasoning pushes an error.
 func TestReasoningOnlyResponsePushesError(t *testing.T) {
 	wantEmptyResponseError(t, turnErrors(t, created1,
 		`{"type":"response.completed","response":{"id":"resp_1","output":[{"type":"reasoning","id":"rs_1"}]}}`))
 }
 
-// Ported from upstream (test_refusal_is_named_in_the_warning).
+// A refusal pushes an error.
 func TestRefusalPushesError(t *testing.T) {
 	wantEmptyResponseError(t, turnErrors(t, created1,
 		`{"type":"response.completed","response":{"id":"resp_1","output":[{"type":"message",`+
 			`"role":"assistant","content":[{"type":"refusal","refusal":"I can't help with that."}]}]}}`))
 }
 
-// Ported from upstream (test_whitespace_only_text_pushes_error).
+// A response of whitespace only pushes an error.
 func TestWhitespaceOnlyTextPushesError(t *testing.T) {
 	wantEmptyResponseError(t, turnErrors(t, created1,
 		`{"type":"response.output_text.delta","delta":"  \n"}`,

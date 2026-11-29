@@ -123,7 +123,7 @@ func speak(t *testing.T, s *synthesizer, text string) timed {
 	return out
 }
 
-// spokenWords is just the words, for comparing against upstream's expectations.
+// spokenWords is just the words, for comparing against the expected ones.
 func spokenWords(got timed) []string {
 	out := make([]string, 0, len(got.words))
 	for _, w := range got.words {
@@ -209,10 +209,8 @@ func TestRunTTSRequestShape(t *testing.T) {
 	}
 }
 
-// TestPreviousTextCarriesAcrossTheTurn is upstream's
-// test_http_payload_includes_previous_text_when_supported: what has already been
-// spoken this turn is sent as context so the prosody carries across the sentence
-// boundary.
+// TestPreviousTextCarriesAcrossTheTurn checks what has already been spoken this
+// turn is sent as context so the prosody carries across the sentence boundary.
 func TestPreviousTextCarriesAcrossTheTurn(t *testing.T) {
 	srv, reqs := newTTSServer(t, []string{alignmentJSON(t, "Hello!", nil)})
 	s := &synthesizer{cfg: ttsCfg(srv), http: &http.Client{}}
@@ -234,9 +232,8 @@ func TestPreviousTextCarriesAcrossTheTurn(t *testing.T) {
 	}
 }
 
-// TestPreviousTextOmittedForUnsupportedModel is upstream's
-// test_http_payload_omits_previous_text_for_eleven_v3_models: the model rejects
-// the context parameters, so it is left off however much has been spoken.
+// TestPreviousTextOmittedForUnsupportedModel checks an eleven_v3 model, which
+// rejects the context parameters, gets none however much has been spoken.
 func TestPreviousTextOmittedForUnsupportedModel(t *testing.T) {
 	for _, model := range []string{"eleven_v3", "eleven_v3_conversational"} {
 		t.Run(model, func(t *testing.T) {
@@ -449,10 +446,9 @@ func TestRunTTSSkipsUnparseableLines(t *testing.T) {
 	}
 }
 
-// TestFlashAlignmentPreservesInterWordChunkSpace is upstream's
-// test_elevenlabs_flash_alignment_preserves_inter_word_chunk_space: the flash
-// models split a sentence mid-word and mark the join with a leading space on the
-// next chunk, so only the utterance's own leading space may be stripped.
+// TestFlashAlignmentPreservesInterWordChunkSpace checks the flash models, which
+// split a sentence mid-word and mark the join with a leading space on the next
+// chunk: only the utterance's own leading space may be stripped.
 func TestFlashAlignmentPreservesInterWordChunkSpace(t *testing.T) {
 	srv, _ := newTTSServer(t, []string{
 		alignmentJSON(t, " Why did the math book", nil),
@@ -471,8 +467,7 @@ func TestFlashAlignmentPreservesInterWordChunkSpace(t *testing.T) {
 	}
 }
 
-// TestStripLeadingSpaces is upstream's
-// test_elevenlabs_alignment_strips_only_utterance_leading_spaces.
+// TestStripLeadingSpaces checks only an utterance's leading spaces are stripped.
 func TestStripLeadingSpaces(t *testing.T) {
 	first := stripLeadingSpaces(charAlignmentOf("  Hello"), true)
 	if strings.Join(first.Characters, "") != "Hello" {
@@ -489,7 +484,7 @@ func TestStripLeadingSpaces(t *testing.T) {
 	}
 }
 
-// TestSelectAlignment ports upstream's five _select_alignment cases. The plain
+// TestSelectAlignment covers five cases of choosing an alignment. The plain
 // alignment is the input as written and the normalized one is what was actually
 // spoken, so the written form wins unless a pronunciation dictionary has
 // rewritten the speech.
@@ -548,10 +543,9 @@ func TestSelectAlignmentPrefersNormalizedWithDictionary(t *testing.T) {
 	}
 }
 
-// TestSpacelessLanguageTimings ports upstream's
-// test_elevenlabs_timestamp_spacing_languages and its Japanese reassembly case:
-// a language written without spaces reports tokens that already read as
-// continuous text, so nothing downstream adds spacing.
+// TestSpacelessLanguageTimings checks a language written without spaces reports
+// tokens that already read as continuous text, so nothing downstream adds
+// spacing.
 func TestSpacelessLanguageTimings(t *testing.T) {
 	for _, l := range []language.Language{language.Japanese, language.ChineseCN, language.Chinese} {
 		s := &synthesizer{cfg: Config{Language: l}}

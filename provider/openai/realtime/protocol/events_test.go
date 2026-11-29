@@ -30,8 +30,6 @@ func session(t *testing.T, sp protocol.SessionProperties) map[string]any {
 	return msg.Session
 }
 
-// Ports of tests/test_openai_realtime_events.py.
-
 // An event of a type with no model here parses to nothing.
 func TestParseServerEventReturnsNoneForUnmodeledType(t *testing.T) {
 	ev, err := protocol.ParseServerEvent([]byte(`{"event_id":"ev_1","type":"output_audio_buffer.cleared"}`))
@@ -76,9 +74,7 @@ func TestParseResponseDoneWithOnlyStatus(t *testing.T) {
 	}
 }
 
-// Ports of the session-properties cases of tests/test_openai_realtime_reasoning.py.
-// (The case coercing a dict into Reasoning is pydantic's own behavior, which a
-// typed Go field has no counterpart for.)
+// The reasoning cases of the session properties.
 
 func TestSessionPropertiesAcceptsReasoningObject(t *testing.T) {
 	sp := protocol.SessionProperties{Reasoning: &protocol.Reasoning{Effort: "high"}}
@@ -101,8 +97,7 @@ func TestReasoningSerializesIntoSessionUpdate(t *testing.T) {
 	}
 }
 
-// The tests below are not ports of upstream tests: they cover the wire shape
-// upstream's models produce when dumped without their unset fields.
+// The tests below cover the wire shape, with unset fields left out.
 
 // Unset properties are left out, the session type is always sent, and the
 // configured tools travel only in the API's form.

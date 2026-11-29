@@ -31,7 +31,7 @@ func languageRequest(t *testing.T, c *connector) *transcribestreaming.StartStrea
 	return in
 }
 
-// Ported from upstream (test_configured_language_is_sent_without_language_options).
+// A configured language is sent without language options.
 func TestConfiguredLanguageIsSentWithoutLanguageOptions(t *testing.T) {
 	in := languageRequest(t, newConnector(Config{Language: "es-ES"}))
 
@@ -43,7 +43,7 @@ func TestConfiguredLanguageIsSentWithoutLanguageOptions(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_language_options_replace_the_configured_language).
+// Language options replace the configured language.
 func TestLanguageOptionsReplaceTheConfiguredLanguage(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -97,7 +97,7 @@ func TestLanguageOptionsReplaceTheConfiguredLanguage(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_conflicting_settings_fail_at_construction).
+// Conflicting settings are refused by Validate.
 func TestConflictingSettingsAreRefusedByValidate(t *testing.T) {
 	tests := []struct {
 		name string
@@ -214,8 +214,7 @@ func (r *settingsRun) request(t *testing.T) *transcribestreaming.StartStreamTran
 	return in
 }
 
-// Ported from upstream
-// (test_runtime_update_turns_language_identification_on_and_reconnects).
+// An update turning language identification on reopens the session.
 func TestRuntimeUpdateTurnsLanguageIdentificationOnAndReopens(t *testing.T) {
 	r := runSettings(t, Config{})
 
@@ -234,7 +233,7 @@ func TestRuntimeUpdateTurnsLanguageIdentificationOnAndReopens(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_runtime_update_is_checked_against_the_settings_it_joins).
+// An update is checked against the settings it joins.
 func TestRuntimeUpdateIsCheckedAgainstTheSettingsItJoins(t *testing.T) {
 	r := runSettings(t, Config{LanguageOptions: []string{"en-US", "es-ES"}})
 
@@ -246,7 +245,7 @@ func TestRuntimeUpdateIsCheckedAgainstTheSettingsItJoins(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_conflicting_runtime_update_is_rejected_whole).
+// A conflicting update is rejected whole.
 func TestConflictingRuntimeUpdateIsRejectedWhole(t *testing.T) {
 	r := runSettings(t, Config{LanguageOptions: []string{"en-US", "es-ES"}, PreferredLanguage: "es-ES"})
 
@@ -279,7 +278,7 @@ func TestConflictingRuntimeUpdateIsRejectedWhole(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_runtime_update_turns_language_identification_off).
+// An update can turn language identification off.
 func TestRuntimeUpdateTurnsLanguageIdentificationOff(t *testing.T) {
 	r := runSettings(t, Config{
 		Language:          "fr-FR",
@@ -300,7 +299,7 @@ func TestRuntimeUpdateTurnsLanguageIdentificationOff(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_frames_carry_the_identified_language).
+// Results carry the identified language.
 func TestResultsCarryTheIdentifiedLanguage(t *testing.T) {
 	s := &stream{lang: defaultLanguage, identify: true}
 
@@ -315,8 +314,7 @@ func TestResultsCarryTheIdentifiedLanguage(t *testing.T) {
 	}
 }
 
-// Ported from upstream
-// (test_frames_carry_the_configured_language_without_identification).
+// Without identification, results carry the configured language.
 func TestResultsCarryTheConfiguredLanguageWithoutIdentification(t *testing.T) {
 	s := &stream{lang: "fr-FR"}
 

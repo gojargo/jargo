@@ -173,7 +173,6 @@ func TestHTTPTTSOptionalFields(t *testing.T) {
 	if got.body["accent"] != "british" {
 		t.Errorf("accent = %v, want british", got.body["accent"])
 	}
-	// Ported from upstream (test_requests_send_the_normalization_only_when_set).
 	if got.body["normalization"] != "off" {
 		t.Errorf("normalization = %v, want off", got.body["normalization"])
 	}

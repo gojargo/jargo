@@ -6,8 +6,8 @@ import (
 	"github.com/gojargo/jargo/frames"
 )
 
-// Ported from upstream. xAI reports reasoning apart from the completion tokens,
-// with the total covering both, so they are added to the completion count.
+// xAI reports reasoning apart from the completion tokens, with the total
+// covering both, so they are added to the completion count.
 func TestAddsReasoningReportedApartFromCompletionTokens(t *testing.T) {
 	got := tokenUsage(frames.LLMTokenUsage{
 		PromptTokens: 32, CompletionTokens: 9, TotalTokens: 135, ReasoningTokens: new(int64(94)),
@@ -19,8 +19,8 @@ func TestAddsReasoningReportedApartFromCompletionTokens(t *testing.T) {
 	}
 }
 
-// Ported from upstream. A total that already matches the prompt and completion
-// counts means reasoning was included, and the counts are kept as reported.
+// A total that already matches the prompt and completion counts means reasoning
+// was included, and the counts are kept as reported.
 func TestKeepsReasoningAlreadyInCompletionTokens(t *testing.T) {
 	got := tokenUsage(frames.LLMTokenUsage{
 		PromptTokens: 32, CompletionTokens: 103, TotalTokens: 135, ReasoningTokens: new(int64(94)),

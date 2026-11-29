@@ -240,7 +240,7 @@ func startSpeech(t *testing.T, r *sttRun, p *peer) *peerCall {
 	return call
 }
 
-// Ported from upstream (test_streaming_config_pcm_and_transcript_contract).
+// The streaming config, PCM and transcripts follow each contract.
 func TestSTTStreamingConfigPCMAndTranscriptContract(t *testing.T) {
 	for _, contract := range []string{contractRevised, contractAppendFragments} {
 		for _, rate := range sttSupportedSampleRates {
@@ -317,7 +317,7 @@ func TestSTTStreamingConfigPCMAndTranscriptContract(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_later_reply_waits_for_the_earlier_final).
+// A later reply waits for the earlier final.
 func TestSTTLaterReplyWaitsForTheEarlierFinal(t *testing.T) {
 	p, newClient := peerServer(t)
 	r := runSTTWith(t, STTConfig{APIKey: "local-peer"}, newClient)
@@ -376,7 +376,7 @@ func TestSTTInsufficientCreditsIsAQuotaFailure(t *testing.T) {
 	waitClosed(t, "the call never closed", call.closed)
 }
 
-// Ported from upstream (test_grpc_failure_category_and_request_id).
+// A gRPC failure gets its category, usability and request id.
 func TestSTTGRPCFailureCategoryAndRequestID(t *testing.T) {
 	cases := []struct {
 		code     codes.Code
@@ -421,8 +421,7 @@ func TestSTTGRPCFailureCategoryAndRequestID(t *testing.T) {
 	}
 }
 
-// Ported from upstream
-// (test_invalid_completion_reports_an_error_without_a_final).
+// An invalid completion reports an error and no final.
 func TestSTTInvalidCompletionReportsAnErrorWithoutAFinal(t *testing.T) {
 	for _, malformed := range []string{"missing_final", "mismatched_final"} {
 		t.Run(malformed, func(t *testing.T) {
@@ -474,7 +473,7 @@ func TestSTTRateConversionKeepsPaceWithNoDelay(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_cleanup_closes_the_sdk_client).
+// Cleanup closes the client.
 func TestSTTCleanupClosesTheClient(t *testing.T) {
 	_, newClient := peerServer(t)
 	client, err := newClient("local-peer", nil)

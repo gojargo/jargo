@@ -37,10 +37,8 @@ func captureWarnings(t *testing.T) (*bytes.Buffer, func()) {
 	return &buf, func() { slog.SetDefault(prev) }
 }
 
-// Ports of TestAWSNovaSonicGetLLMInvocationParams in
-// tests/test_get_llm_invocation_params.py. jargo keeps a conversation's system
-// prompt beside its messages, so upstream's initial system message is the
-// conversation's prompt here.
+// A conversation keeps its system prompt beside its messages, so an initial
+// system message is the conversation's prompt here.
 
 func TestSystemMessageExtractedAsInstruction(t *testing.T) {
 	convo := frames.NewLLMContext("You are helpful.")
@@ -110,8 +108,6 @@ func TestSystemInstructionOnly(t *testing.T) {
 		t.Errorf("instruction = %q, want the one given", p.SystemInstruction)
 	}
 }
-
-// The tests below are not ports of upstream tests.
 
 // A tool is declared as a toolSpec carrying its object schema as JSON text.
 func TestToolsAreToolSpecsWithASchemaAsText(t *testing.T) {

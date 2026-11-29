@@ -869,10 +869,8 @@ func TestCreateMessageCarriesTheRequestAtTheTopLevel(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_token_usage_metrics and
-// test_token_usage_metrics_without_a_cache_write_count). Every count the usage
-// gives is reported, the reasoning tokens included, and a cache write count a
-// server without prompt caching leaves out is zero.
+// Every count the usage gives is reported, the reasoning tokens included, and a
+// cache write count a server without prompt caching leaves out is zero.
 func TestTokenUsageMetrics(t *testing.T) {
 	for _, tc := range []struct {
 		name, usage                string

@@ -12,9 +12,6 @@ import (
 	"github.com/gojargo/jargo/service/llm"
 )
 
-// (Not ports of upstream tests: upstream has none for the session's
-// lifecycle, its output, or its resets.)
-
 func TestDefaults(t *testing.T) {
 	s := New(Config{})
 	if got := s.Model(); got != "amazon.nova-2-5-sonic" {

@@ -28,8 +28,7 @@ func TestSTTMetadataReportsTheModel(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_default_model_is_pulse). A service built without a
-// model opens its session on Pulse.
+// A service built without a model opens its session on Pulse.
 func TestTheDefaultModelIsPulse(t *testing.T) {
 	models := make(chan string, 4)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

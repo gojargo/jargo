@@ -10,9 +10,8 @@ import (
 	"github.com/gojargo/jargo/service/settings"
 )
 
-// These tests are not ports of upstream tests: they cover how frames travel
-// through the service, which upstream sets in process_frame, and the report of
-// an async tool on a model that takes no non-blocking calls.
+// These tests cover how frames travel through the service, and the report of an
+// async tool on a model that takes no non-blocking calls.
 
 // The session opens when the service is set up, before the pipeline starts.
 func TestTheSessionOpensAtSetup(t *testing.T) {

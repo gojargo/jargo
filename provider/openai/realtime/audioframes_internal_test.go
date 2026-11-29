@@ -12,9 +12,8 @@ import (
 	"github.com/gojargo/jargo/provider/openai/realtime/protocol"
 )
 
-// Ports of tests/test_openai_realtime_audio_frames.py: a response whose audio
-// spans several output items is one spoken turn, and an interruption truncates
-// the item being heard.
+// A response whose audio spans several output items is one spoken turn, and an
+// interruption truncates the item being heard.
 
 // recorder is a processor recording the frames a service pushes to it.
 type recorder struct {
@@ -206,9 +205,8 @@ func TestInterruptDuringSecondItemTruncatesAgainstSecondItem(t *testing.T) {
 	}
 }
 
-// Ports of the service cases of tests/test_openai_realtime_usage_metrics.py.
-// (The span-attribute cases are covered where jargo records usage on spans,
-// in telemetry/tracing.)
+// The usage the service reports. Usage recorded on spans is covered in
+// telemetry/tracing.
 
 func TestFailedResponseWithoutStatusDetailsPushesError(t *testing.T) {
 	s, _, _ := framedService(t)

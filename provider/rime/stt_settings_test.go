@@ -13,8 +13,7 @@ import (
 	"github.com/gojargo/jargo/tasks"
 )
 
-// Ported from upstream (test_default_settings_and_lazy_client): the defaults,
-// and no client until the service starts.
+// The defaults, and no client until the service starts.
 func TestSTTDefaultSettingsAndLazyClient(t *testing.T) {
 	created := 0
 	c := newSTT(STTConfig{APIKey: "test"}, func(string, *tasks.Manager) (transcriber, error) {
@@ -42,7 +41,7 @@ func TestSTTDefaultSettingsAndLazyClient(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_invalid_construction_settings_raise).
+// Invalid construction settings are refused.
 func TestSTTInvalidConstructionSettingsAreRefused(t *testing.T) {
 	s := newSTTSettings(STTConfig{})
 	s.Model = settings.Set("unknown")
@@ -64,7 +63,7 @@ func TestSTTInvalidConstructionSettingsAreRefused(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_language_is_stored_as_its_tag).
+// The language is stored as its tag.
 func TestSTTLanguageIsStoredAsItsTag(t *testing.T) {
 	r := runSTT(t, STTConfig{Language: language.Spanish}, newFakeRime())
 	r.waitConnected(t)
@@ -79,7 +78,7 @@ func TestSTTLanguageIsStoredAsItsTag(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_invalid_context_terms).
+// Invalid context terms are refused.
 func TestSTTInvalidContextTerms(t *testing.T) {
 	cases := []struct {
 		terms []string
@@ -98,7 +97,7 @@ func TestSTTInvalidContextTerms(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_context_terms_at_the_byte_limit).
+// Context terms at the byte limit are accepted.
 func TestSTTContextTermsAtTheByteLimit(t *testing.T) {
 	terms := []string{strings.Repeat("x", 511), strings.Repeat("y", 511)}
 	cfg := STTConfig{APIKey: "test", ContextTerms: terms}
@@ -110,7 +109,7 @@ func TestSTTContextTermsAtTheByteLimit(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_model_and_extra_updates_are_ignored).
+// Model and extra updates are ignored.
 func TestSTTModelAndExtraUpdatesAreIgnored(t *testing.T) {
 	r := runSTT(t, STTConfig{}, newFakeRime())
 	r.waitConnected(t)
@@ -134,7 +133,7 @@ func TestSTTModelAndExtraUpdatesAreIgnored(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_invalid_settings_update_is_rejected_whole).
+// An invalid settings update is rejected whole.
 func TestSTTInvalidSettingsUpdateIsRejectedWhole(t *testing.T) {
 	r := runSTT(t, STTConfig{}, newFakeRime())
 	r.waitConnected(t)
@@ -159,7 +158,7 @@ func TestSTTInvalidSettingsUpdateIsRejectedWhole(t *testing.T) {
 	})
 }
 
-// Ported from upstream (test_client_is_created_on_start_and_closed_on_cleanup).
+// The client is created on start and closed on cleanup.
 func TestSTTClientIsCreatedOnStartAndClosedOnCleanup(t *testing.T) {
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{APIKey: "secret"}, client)

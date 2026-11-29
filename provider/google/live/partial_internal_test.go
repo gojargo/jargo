@@ -10,9 +10,8 @@ import (
 	"github.com/gojargo/jargo/processor/aggregators"
 )
 
-// Port of test_partial_assistant_message_survives_interruption: text streamed
-// before a barge-in reaches the conversation even though the frames closing the
-// turn are still held waiting for an idle status.
+// Text streamed before a barge-in reaches the conversation even though the
+// frames closing the turn are still held waiting for an idle status.
 func TestPartialAssistantMessageSurvivesInterruption(t *testing.T) {
 	// The frames the service pushes while streaming a reply that is cut short:
 	// transcript chunks arrive, the turn's completion is held because the
@@ -34,10 +33,10 @@ func TestPartialAssistantMessageSurvivesInterruption(t *testing.T) {
 		streamed = append(streamed, f)
 	}
 
-	// Replay that sequence into an assistant aggregator, with the interruption
-	// the pipeline broadcasts at the barge-in, one frame after another as
-	// upstream's harness delivers them, and the EndFrame it closes with. The
-	// interrupted turn closes behind whatever is queued after the interruption,
+	// Replay that sequence into an assistant aggregator, one frame after
+	// another, with the interruption the pipeline broadcasts at the barge-in
+	// and the EndFrame it closes with. The interrupted turn closes behind
+	// whatever is queued after the interruption,
 	// and the frame that closes it is never drained here, so the session ending
 	// is what writes it.
 	convo := frames.NewLLMContext("")

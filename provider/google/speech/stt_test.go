@@ -87,7 +87,6 @@ func drained(s *sttStream) []stt.Result {
 	}
 }
 
-// Ported from upstream (test_google_final_result_emits_finalized_transcription_frame).
 // An interim goes out as an interim, and a final as a transcript that ends the
 // turn, labeled with the primary language.
 func TestGoogleFinalResultEmitsFinalizedTranscriptionFrame(t *testing.T) {
@@ -111,7 +110,6 @@ func TestGoogleFinalResultEmitsFinalizedTranscriptionFrame(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_google_results_past_the_streaming_limit_reach_the_pipeline).
 // Everything Google delivers is handed on, including past the streaming limit:
 // the final is produced by the call half-closing at the limit, so it arrives
 // after the limit and behind any interim still in flight.
@@ -166,7 +164,7 @@ func TestAbortedCallIsReturned(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_normalize_speech_adaptation_accepts_native_message).
+// A native adaptation message is accepted as is.
 func TestNormalizeSpeechAdaptationAcceptsNativeMessage(t *testing.T) {
 	adaptation := &speechpb.SpeechAdaptation{}
 
@@ -179,7 +177,7 @@ func TestNormalizeSpeechAdaptationAcceptsNativeMessage(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_normalize_speech_adaptation_accepts_single_phrase_set_string).
+// A single phrase set name is accepted.
 func TestNormalizeSpeechAdaptationAcceptsSinglePhraseSetString(t *testing.T) {
 	phraseSet := "projects/test/locations/global/phraseSets/support-terms"
 
@@ -195,7 +193,7 @@ func TestNormalizeSpeechAdaptationAcceptsSinglePhraseSetString(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_normalize_speech_adaptation_accepts_single_inline_phrase_set).
+// A single inline phrase set is accepted.
 func TestNormalizeSpeechAdaptationAcceptsSingleInlinePhraseSet(t *testing.T) {
 	normalized, err := normalizeSpeechAdaptation(map[string]any{
 		"phrase_sets": map[string]any{"phrases": []any{map[string]any{"value": "jargo"}}},
@@ -211,7 +209,7 @@ func TestNormalizeSpeechAdaptationAcceptsSingleInlinePhraseSet(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_normalize_speech_adaptation_converts_string_and_inline_phrase_sets).
+// Phrase set names and inline phrase sets are both converted.
 func TestNormalizeSpeechAdaptationConvertsStringAndInlinePhraseSets(t *testing.T) {
 	normalized, err := normalizeSpeechAdaptation(map[string]any{
 		"phrase_sets": []any{
@@ -241,7 +239,7 @@ func TestNormalizeSpeechAdaptationConvertsStringAndInlinePhraseSets(t *testing.T
 	}
 }
 
-// Ported from upstream (test_normalize_speech_adaptation_rejects_invalid_phrase_set_entries).
+// Invalid phrase set entries are refused.
 func TestNormalizeSpeechAdaptationRejectsInvalidPhraseSetEntries(t *testing.T) {
 	_, err := normalizeSpeechAdaptation(map[string]any{"phrase_sets": []any{123}})
 	if !errors.Is(err, errInvalidPhraseSet) {
@@ -258,9 +256,8 @@ func invalidAdaptation() map[string]any {
 	return map[string]any{"phrase_sets": []any{map[string]any{"phrases": []any{"hello"}}}}
 }
 
-// Ported from upstream (test_google_stt_rejects_invalid_adaptation_during_initialization).
-// The service is built without failing; the configuration is refused when it
-// is validated, which the service does when the pipeline starts.
+// The service is built without failing; the configuration is refused when it is
+// validated, which the service does when the pipeline starts.
 func TestGoogleSTTRejectsInvalidAdaptationDuringInitialization(t *testing.T) {
 	cfg := STTConfig{Credentials: testCredentials(), ProjectID: "p", Adaptation: invalidAdaptation()}
 
@@ -269,7 +266,6 @@ func TestGoogleSTTRejectsInvalidAdaptationDuringInitialization(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_google_stt_rejects_invalid_runtime_adaptation_before_commit).
 // An update carrying an adaptation Google's API cannot represent is refused
 // before anything is stored.
 func TestGoogleSTTRejectsInvalidRuntimeAdaptationBeforeCommit(t *testing.T) {
@@ -303,7 +299,7 @@ func connectedRecognitionConfig(t *testing.T, adaptation any, model string, deno
 	return config.GetConfig()
 }
 
-// Ported from upstream (test_google_connect_sends_adaptation_for_supporting_models).
+// Connecting sends the adaptation for a model that supports it.
 func TestGoogleConnectSendsAdaptationForSupportingModels(t *testing.T) {
 	phraseSet := "projects/test/locations/global/phraseSets/catalog"
 	for _, model := range []string{"latest_long", "short", "chirp_2", "telephony_short"} {
@@ -318,7 +314,7 @@ func TestGoogleConnectSendsAdaptationForSupportingModels(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_google_connect_omits_adaptation_for_the_telephony_model).
+// Connecting leaves the adaptation out for the telephony model.
 func TestGoogleConnectOmitsAdaptationForTheTelephonyModel(t *testing.T) {
 	phraseSet := "projects/test/locations/global/phraseSets/catalog"
 	for _, model := range []string{"telephony", "TELEPHONY"} {
@@ -330,7 +326,7 @@ func TestGoogleConnectOmitsAdaptationForTheTelephonyModel(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_google_connect_sends_denoiser_config).
+// Connecting sends the denoiser config.
 func TestGoogleConnectSendsDenoiserConfig(t *testing.T) {
 	config := connectedRecognitionConfig(t, nil, "chirp_3", map[string]any{"denoise_audio": true})
 
@@ -339,14 +335,14 @@ func TestGoogleConnectSendsDenoiserConfig(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_google_connect_leaves_denoiser_config_unset_when_not_configured).
+// An unconfigured denoiser is left unset.
 func TestGoogleConnectLeavesDenoiserConfigUnsetWhenNotConfigured(t *testing.T) {
 	if config := connectedRecognitionConfig(t, nil, "", nil); config.GetDenoiserConfig() != nil {
 		t.Errorf("denoiser config = %v, want none", config.GetDenoiserConfig())
 	}
 }
 
-// Ported from upstream (test_google_connect_leaves_adaptation_unset_when_not_configured).
+// An unconfigured adaptation is left unset.
 func TestGoogleConnectLeavesAdaptationUnsetWhenNotConfigured(t *testing.T) {
 	if config := connectedRecognitionConfig(t, nil, "", nil); config.GetAdaptation() != nil {
 		t.Errorf("adaptation = %v, want none", config.GetAdaptation())

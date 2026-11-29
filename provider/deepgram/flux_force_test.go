@@ -118,7 +118,7 @@ func openForcingSession(t *testing.T, f *forcingFlux, cfg FluxConfig) *fluxStrea
 	return s
 }
 
-// Ported from upstream (test_flux_rejects_eager_end_of_turn_with_vad_force_turn_endpoint).
+// Eager end of turn is refused with the VAD force turn endpoint.
 func TestFluxRejectsEagerEndOfTurnWithVADForceTurnEndpoint(t *testing.T) {
 	cfg := FluxConfig{APIKey: "k", VADForceTurnEndpoint: true, EagerEOTThreshold: new(0.5)}
 	if err := cfg.Validate(); err == nil {
@@ -129,12 +129,9 @@ func TestFluxRejectsEagerEndOfTurnWithVADForceTurnEndpoint(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_vad_force_turn_endpoint_force_ends_turn_on_vad_stop,
-// test_vad_force_turn_endpoint_suppresses_turn_proposals and
-// test_manual_trigger_confirms_a_requested_finalize). The VAD stop asks Flux to
-// finalize the audio sent so far, and the EndOfTurn that answers it reaches the
-// pipeline as a finalized transcript, with neither turn edge proposed: the
-// configured strategies own the turn.
+// The VAD stop asks Flux to finalize the audio sent so far, and the EndOfTurn
+// that answers it reaches the pipeline as a finalized transcript, with neither
+// turn edge proposed: the configured strategies own the turn.
 func TestFluxVADForceTurnEndpointForceEndsTheTurnOnVADStop(t *testing.T) {
 	flux := newForcingFlux(t,
 		turnInfo(fluxEventStartOfTurn, nil),
@@ -200,8 +197,7 @@ func TestFluxVADForceTurnEndpointForceEndsTheTurnOnVADStop(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_flux_turn_detection_ignores_vad_stop). When Flux
-// owns the turn, the VAD must not cut it short.
+// When Flux owns the turn, the VAD must not cut it short.
 func TestFluxTurnDetectionIgnoresTheVADStop(t *testing.T) {
 	flux := newForcingFlux(t, turnInfo(fluxEventStartOfTurn, nil), turnInfo(fluxEventUpdate, nil))
 	s := openForcingSession(t, flux, FluxConfig{})
@@ -214,8 +210,7 @@ func TestFluxTurnDetectionIgnoresTheVADStop(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_force_end_turn_is_inert_with_no_active_turn). With
-// no turn in progress there is nothing to finalize, so nothing is asked.
+// With no turn in progress there is nothing to finalize, so nothing is asked.
 func TestForceEndTurnIsInertWithNoActiveTurn(t *testing.T) {
 	flux := newForcingFlux(t, turnInfo(fluxEventStartOfTurn, nil), turnInfo(fluxEventUpdate, nil))
 	s := openForcingSession(t, flux, FluxConfig{VADForceTurnEndpoint: true})
@@ -231,8 +226,7 @@ func TestForceEndTurnIsInertWithNoActiveTurn(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_force_end_turn_is_inert_on_dead_transport). A
-// closed connection cannot carry a ForceEndTurn.
+// A closed connection cannot carry a ForceEndTurn.
 func TestForceEndTurnIsInertOnAClosedSession(t *testing.T) {
 	flux := newForcingFlux(t, turnInfo(fluxEventStartOfTurn, nil), turnInfo(fluxEventUpdate, nil))
 	s := openForcingSession(t, flux, FluxConfig{VADForceTurnEndpoint: true})
@@ -262,7 +256,6 @@ func TestForceEndTurnNeedsAFluxSession(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_vad_force_turn_endpoint_suppresses_turn_proposals).
 // The service transcribes only: the configured strategies own the turn.
 func TestVADForceTurnEndpointSuppressesTurnProposals(t *testing.T) {
 	s := &fluxStream{model: defaultFluxModel, forceTurns: true}
@@ -281,7 +274,6 @@ func TestVADForceTurnEndpointSuppressesTurnProposals(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_flux_turn_detection_proposes_both_turn_edges).
 // Flux's turn edges go to the external turn strategies.
 func TestFluxTurnDetectionProposesBothTurnEdges(t *testing.T) {
 	s := &fluxStream{model: defaultFluxModel}
@@ -308,9 +300,8 @@ func TestADroppedManualEndOfTurnStillConfirmsTheFinalize(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_manual_trigger_confirms_a_requested_finalize). An
-// EndOfTurn answering a ForceEndTurn confirms the finalize asked for; one Flux
-// ended on its own does not.
+// An EndOfTurn answering a ForceEndTurn confirms the finalize asked for; one
+// Flux ended on its own does not.
 func TestOnlyAManualTriggerConfirmsTheFinalize(t *testing.T) {
 	for trigger, want := range map[string]bool{"timeout": false, "model": false, "manual": true} {
 		m := fluxMessage{Type: fluxMsgTurnInfo, Event: fluxEventEndOfTurn, Transcript: "hi", Trigger: trigger}
@@ -321,10 +312,8 @@ func TestOnlyAManualTriggerConfirmsTheFinalize(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_force_end_turn_losing_the_race_is_not_an_error and
-// test_unrecognized_warning_is_not_an_error). Flux may have ended the turn
-// already, and warnings never interrupt the stream, so none of them is
-// reported as an error.
+// Flux may have ended the turn already, and warnings never interrupt the
+// stream, so none of them is reported as an error.
 func TestFluxWarningsAreNotErrors(t *testing.T) {
 	warning := func(code string) map[string]any {
 		return map[string]any{"type": fluxMsgWarning, "code": code, "description": "a warning"}

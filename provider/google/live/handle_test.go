@@ -128,8 +128,7 @@ func audioMessage(pcm []byte) string {
 //
 // The API reports an interruption and never a turn starting or ending, so a
 // start emitted here would never be matched by a stop, and everything keyed off
-// those frames would be left believing the user is still speaking. The reference
-// implementation makes the same choice for the same reason.
+// those frames would be left believing the user is still speaking.
 func TestHandleInterruptionEmitsNoUserSpeech(t *testing.T) {
 	s, sink := newTestService(t)
 
@@ -159,8 +158,8 @@ func TestHandleInterruptionEmitsNoUserSpeech(t *testing.T) {
 }
 
 // TestHandleModelTurnTakesTheFirstPart covers a model turn carrying several
-// parts: only the first is taken, as upstream does. Text opens the response
-// without a TTS start, since text is not spoken.
+// parts: only the first is taken. Text opens the response without a TTS start,
+// since text is not spoken.
 func TestHandleModelTurnTakesTheFirstPart(t *testing.T) {
 	s, sink := newTestService(t)
 
@@ -358,7 +357,7 @@ func TestHandleSetupCompleteMarksReady(t *testing.T) {
 // TestFramesTravelOnce covers what the service forwards. The LLM base forwards
 // what it handles, so a service pushing again would deliver two of every frame,
 // and describe itself to the pipeline twice with them. The input audio travels
-// on once, after the session has been sent it, as upstream forwards it.
+// on once, after the session has been sent it.
 func TestFramesTravelOnce(t *testing.T) {
 	s, sink, _ := newTestServiceBothWays(t)
 	ctx := context.Background()

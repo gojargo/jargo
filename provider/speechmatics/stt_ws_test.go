@@ -664,7 +664,6 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
-// Ported from upstream (test_server_error_rejecting_the_request_is_permanent).
 // A server Error that rejects the request or the account would fail a fresh
 // session the same way, so it is reported as permanent: the service is no
 // longer usable, and the read loop does not reconnect into it.
@@ -686,8 +685,7 @@ func TestAServerErrorRejectingTheRequestIsPermanent(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_server_error_ending_the_session_reconnects). A
-// server Error that only ends the session, such as a timeout, is reported as
+// A server Error that only ends the session, such as a timeout, is reported as
 // recoverable and followed by a new session.
 func TestAServerErrorEndingTheSessionReconnects(t *testing.T) {
 	server, endpoint := newErroringServer(t, "session_timeout")
@@ -767,8 +765,7 @@ func (f *startingServer) opened() int {
 	return f.sessions
 }
 
-// Ported from upstream (test_connect_does_not_reconnect_after_rejection). An
-// Error in place of RecognitionStarted is a rejected session, which a retry
+// An Error in place of RecognitionStarted is a rejected session, which a retry
 // would meet the same way: it is reported as permanent, the service is no
 // longer usable, and no further session is opened.
 func TestAnErrorWhileTheSessionStartsIsPermanent(t *testing.T) {
@@ -799,8 +796,7 @@ func TestAnErrorWhileTheSessionStartsIsPermanent(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_open_connection_transient_drop_stays_retryable). A
-// connection that drops before the session starts is not a rejection: the
+// A connection that drops before the session starts is not a rejection: the
 // service stays usable and opens another session.
 func TestADropWhileTheSessionStartsIsRetried(t *testing.T) {
 	server, endpoint := newStartingServer(t, func(session int) map[string]any {
@@ -892,11 +888,10 @@ func (f *endingServer) counts() (sessions, audio int) {
 	return f.sessions, f.audio
 }
 
-// Ported from upstream (the session client's disconnect, which sends
-// EndOfStream and waits for EndOfTranscript). Ending the pipeline tells
-// Speechmatics the audio is over with one EndOfStream, carrying the number of
-// audio chunks sent, while the socket is still open, and the teardown ends on
-// the EndOfTranscript that answers it rather than waiting out its window.
+// Ending the pipeline tells Speechmatics the audio is over with one
+// EndOfStream, carrying the number of audio chunks sent, while the socket is
+// still open, and the teardown ends on the EndOfTranscript that answers it
+// rather than waiting out its window.
 func TestStopSendsEndOfStreamAndWaitsForEndOfTranscript(t *testing.T) {
 	server, endpoint := newEndingServer(t, false)
 	svc := NewSTT(Config{APIKey: "test-key", URL: endpoint, SampleRate: 16000})

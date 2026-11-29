@@ -14,8 +14,8 @@ import (
 	"github.com/gojargo/jargo/service/settings"
 )
 
-// Ported from upstream (test_pocket_tts_voice_update). A voice set while the
-// pipeline runs is the one the next sentence is spoken in.
+// A voice set while the pipeline runs is the one the next sentence is spoken
+// in.
 func TestPocketTTSVoiceUpdate(t *testing.T) {
 	var mu sync.Mutex
 	var voices []string

@@ -267,7 +267,6 @@ func TestRecvReportsAServerError(t *testing.T) {
 	}
 }
 
-// Ported from upstream (the endpoint_and_finalize_push_one_transcription case).
 // Soniox answers a finalize with "<fin>", alongside the "<end>" of an endpoint
 // it detected or in a message of its own after it. Either way the utterance is
 // pushed once: the marker behind the one that ended it has nothing left to end.
@@ -309,7 +308,6 @@ func TestEndpointAndFinalizePushOneTranscription(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_stop_completes_teardown_when_the_end_of_audio_send_fails).
 // The end-of-audio frame is best effort: when it cannot be sent, the failure is
 // handed back without waiting on anything, and closing the session still
 // completes.
@@ -334,9 +332,9 @@ func TestTeardownCompletesWhenTheEndOfAudioSendFails(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_stop_disconnects_once). Ending the pipeline
-// closes the session once: one end-of-audio frame and one close, though both
-// the end of the pipeline and the service's cleanup tear it down.
+// Ending the pipeline closes the session once: one end-of-audio frame and one
+// close, though both the end of the pipeline and the service's cleanup tear it
+// down.
 func TestStopDisconnectsOnce(t *testing.T) {
 	r := runSonioxSTT(t, Config{})
 	r.stop(t)
@@ -361,8 +359,8 @@ func TestStopDisconnectsOnce(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_cancel_does_not_send_end_of_audio). A canceled
-// pipeline closes the session without telling Soniox the audio is complete.
+// A canceled pipeline closes the session without telling Soniox the audio is
+// complete.
 func TestCancelDoesNotSendEndOfAudio(t *testing.T) {
 	r := runSonioxSTT(t, Config{})
 	r.task.Cancel(context.Background(), "test")
@@ -380,7 +378,6 @@ func TestCancelDoesNotSendEndOfAudio(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_endpoint_transcript_emits_usage_before_transcription_frame).
 // The audio a transcript covers is reported as usage ahead of the transcript,
 // so the span the transcript closes carries it, and is not reported again.
 func TestEndpointTranscriptReportsUsageBeforeTheTranscript(t *testing.T) {
@@ -401,9 +398,8 @@ func TestEndpointTranscriptReportsUsageBeforeTheTranscript(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_soniox_error_code_sets_category). The error code
-// Soniox reports is an HTTP status, which gives the error its category; an
-// error without one is left unknown.
+// The error code Soniox reports is an HTTP status, which gives the error its
+// category; an error without one is left unknown.
 func TestSTTErrorCodeSetsTheCategory(t *testing.T) {
 	r := runSonioxSTT(t, Config{})
 	defer r.stop(t)
@@ -430,7 +426,6 @@ func TestSTTErrorCodeSetsTheCategory(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_language_update_reconnects_with_that_language_as_the_hint).
 // Soniox reads the language hints when a session opens, not the language, so a
 // language update replaces the hints and reopens the session with it.
 func TestLanguageUpdateReconnectsWithThatLanguageAsTheHint(t *testing.T) {
@@ -446,7 +441,6 @@ func TestLanguageUpdateReconnectsWithThatLanguageAsTheHint(t *testing.T) {
 	if hints := handshakeOf(t, r.got)["language_hints"]; !slices.Equal(anyStrings(hints), []string{"sv"}) {
 		t.Errorf("reopened session language_hints = %v, want [sv]", hints)
 	}
-	// Ported from upstream (test_language_update_leaves_the_callers_delta_unchanged).
 	// The language is moved into the hints of the service's own settings, not
 	// in the update the caller handed over.
 	if got, _ := delta.Language.Value(); got != "sv" {
@@ -454,7 +448,6 @@ func TestLanguageUpdateReconnectsWithThatLanguageAsTheHint(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_language_update_outside_the_language_enum_does_not_raise).
 // A language the catalog does not name is not made a hint: the hints stay as
 // they were, and the session is reopened for the change all the same.
 func TestLanguageUpdateOutsideTheCatalogKeepsTheHints(t *testing.T) {
@@ -468,7 +461,6 @@ func TestLanguageUpdateOutsideTheCatalogKeepsTheHints(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_constructor_language_connects_with_that_language_as_the_hint).
 // The language the service is built with is the hint of its first session.
 func TestConstructorLanguageConnectsWithThatLanguageAsTheHint(t *testing.T) {
 	r := runSonioxSTT(t, Config{Language: language.Swedish})
@@ -478,9 +470,8 @@ func TestConstructorLanguageConnectsWithThatLanguageAsTheHint(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_connect_failure_clears_stale_websocket_without_raising).
-// A session that fails to open leaves the service holding none, rather than
-// the one it had before, and the failure is returned rather than raised.
+// A session that fails to open leaves the service holding none, rather than the
+// one it had before, and the failure is returned rather than raised.
 func TestConnectFailureLeavesNoSession(t *testing.T) {
 	refused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -505,7 +496,6 @@ func TestConnectUsesTheCurrentModelByDefault(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_receive_messages_sets_final_transcription_language).
 // The transcript is labeled with the language most of its tokens were
 // identified as, and its text is the tokens as Soniox spaced them.
 func TestFinalTranscriptCarriesTheIdentifiedLanguage(t *testing.T) {
@@ -521,10 +511,8 @@ func TestFinalTranscriptCarriesTheIdentifiedLanguage(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_receive_messages_allows_final_transcription_without_language
-// and test_transcript_is_not_split_without_diarization). Tokens naming no
-// language leave the transcript unlabeled, and without diarization the
-// utterance goes out whole whoever spoke it.
+// Tokens naming no language leave the transcript unlabeled, and without
+// diarization the utterance goes out whole whoever spoke it.
 func TestFinalTranscriptWithoutALanguageIsUnlabeledAndWhole(t *testing.T) {
 	s, got := dialSoniox(t, Config{})
 	got.send <- `{"tokens":[{"text":"Tell","is_final":true,"speaker":"1"},` +
@@ -556,19 +544,17 @@ func TestTranscriptTextIsKeptAsSonioxSpacedIt(t *testing.T) {
 	}
 }
 
-// Ported from upstream (the default-mode service metadata cases, which leave
-// the turn strategies unset). The pipeline's own turn strategies decide when
-// the user's turn ends, so the service recommends none of its own.
+// The pipeline's own turn strategies decide when the user's turn ends, so the
+// service recommends none of its own.
 func TestServiceMetadataRecommendsNoTurnStrategies(t *testing.T) {
 	if got := NewSTT(Config{APIKey: "k"}).ServiceMetadataFrame().RecommendedUserTurnStrategies(); got != nil {
 		t.Errorf("recommended turn strategies = %v, want none", got)
 	}
 }
 
-// Ported from upstream (the default-mode cases where neither transcripts nor
-// VAD frames emit turn frames). The service proposes no turns: the VAD and the
-// transcripts pass through, and nothing else is added.
-// The VAD stop asks Soniox to finalize, so the transcript arrives sooner.
+// The service proposes no turns: the VAD and the transcripts pass through, and
+// nothing else is added. The VAD stop asks Soniox to finalize, so the
+// transcript arrives sooner.
 func TestServiceProposesNoTurnsAndFinalizesOnTheVADStop(t *testing.T) {
 	r := runSonioxSTT(t, Config{})
 	var mu sync.Mutex
@@ -853,7 +839,6 @@ func recvSonioxResults(t *testing.T, s stt.Stream) ([]stt.Result, error) {
 	}
 }
 
-// Ported from upstream (test_connect_enables_endpoint_detection_in_both_modes).
 // Endpoint detection is always on: it ends the transcript of speech the VAD
 // missed, so a configuration asking for it off is not followed.
 func TestConnectEnablesEndpointDetection(t *testing.T) {

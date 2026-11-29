@@ -29,7 +29,6 @@ func ttfatService(t *testing.T, first, rest string) *LLMService {
 	return svc
 }
 
-// Ported from upstream (test_google_stops_at_the_tool_call_not_end_of_stream).
 // A tool-only turn ends TTFAT at the chunk carrying the call, not at the end of
 // the trailing chunks.
 func TestTTFATStopsAtTheToolCallNotEndOfStream(t *testing.T) {
@@ -42,8 +41,7 @@ func TestTTFATStopsAtTheToolCallNotEndOfStream(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_answer_text_before_a_tool_call_wins). Text and
-// tool calls share one measurement, and whichever comes first ends it.
+// Text and tool calls share one measurement, and whichever comes first ends it.
 func TestTTFATAnswerTextBeforeAToolCallWins(t *testing.T) {
 	got, ok := providertest.TTFATReported(t, ttfatService(t, answerChunk, callChunk))
 	if !ok {

@@ -334,10 +334,9 @@ func TestRecvDoesNotReportASuccessfulTranslation(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_stop_disconnects_once). Ending the pipeline closes
-// the session once: the end frame and the cleanup after it both tear the
-// service down, and the second must find nothing left to close, or Gladia is
-// told twice that the recording stopped.
+// Ending the pipeline closes the session once: the end frame and the cleanup
+// after it both tear the service down, and the second must find nothing left to
+// close, or Gladia is told twice that the recording stopped.
 func TestStopDisconnectsOnce(t *testing.T) {
 	stops := runToTheEnd(t, func(task *pipeline.Worker) { task.StopWhenDone() })
 	if stops != 1 {
@@ -345,8 +344,8 @@ func TestStopDisconnectsOnce(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_cancel_does_not_send_stop_recording). A canceled
-// pipeline closes the session without telling Gladia the recording stopped.
+// A canceled pipeline closes the session without telling Gladia the recording
+// stopped.
 func TestCancelDoesNotSendStopRecording(t *testing.T) {
 	stops := runToTheEnd(t, func(task *pipeline.Worker) { task.Cancel(context.Background(), "test") })
 	if stops != 0 {

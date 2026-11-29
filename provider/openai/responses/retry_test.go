@@ -33,7 +33,7 @@ func generateText(t *testing.T, svc interface {
 	return said.String(), err
 }
 
-// Ported from upstream (TestRetryOnTimeout::test_disabled_by_default).
+// Retrying on a timeout is off by default.
 func TestRetryOnTimeoutIsOffByDefault(t *testing.T) {
 	var c Config
 	if c.RetryOnTimeout || c.retryTimeout() != 0 {
@@ -45,10 +45,8 @@ func TestRetryOnTimeoutIsOffByDefault(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_silent_response_times_out and
-// test_timeout_reconnects_and_retries_with_full_context). A response that says
-// nothing in time is abandoned with its connection, and the turn is retried on
-// a new one with the full context and no bound.
+// A response that says nothing in time is abandoned with its connection, and
+// the turn is retried on a new one with the full context and no bound.
 func TestWSSilentResponseIsRetriedOnANewConnection(t *testing.T) {
 	srv := newFakeResponsesWS(t, [][]string{
 		{"__pause__10s"},
@@ -69,7 +67,6 @@ func TestWSSilentResponseIsRetriedOnANewConnection(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_response_created_alone_does_not_close_the_window).
 // An acknowledged but silent response is just what retrying is for.
 func TestWSResponseCreatedAloneDoesNotCloseTheWindow(t *testing.T) {
 	srv := newFakeResponsesWS(t, [][]string{
@@ -84,8 +81,7 @@ func TestWSResponseCreatedAloneDoesNotCloseTheWindow(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_first_output_makes_the_wait_unbounded). Once
-// output is on its way, a stall does not abandon the response.
+// Once output is on its way, a stall does not abandon the response.
 func TestWSFirstOutputMakesTheWaitUnbounded(t *testing.T) {
 	srv := newFakeResponsesWS(t, [][]string{{replyHi, "__pause__150ms", replyCompleted}})
 	svc := NewLLM(Config{APIKey: "k", WSURL: srv.wsURL(), RetryOnTimeout: true, RetryTimeout: 50 * time.Millisecond})
@@ -99,7 +95,7 @@ func TestWSFirstOutputMakesTheWaitUnbounded(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_no_timeout_when_not_requested).
+// No timeout applies when none is asked for.
 func TestWSNoTimeoutWhenNotRequested(t *testing.T) {
 	srv := newFakeResponsesWS(t, [][]string{{"__pause__100ms", replyHi, replyCompleted}})
 	svc := NewLLM(Config{APIKey: "k", WSURL: srv.wsURL(), RetryTimeout: 20 * time.Millisecond})
@@ -132,7 +128,7 @@ func stallingHTTP(t *testing.T, stalls ...time.Duration) (*httptest.Server, *ato
 	return srv, &attempts
 }
 
-// Ported from upstream (TestHttpRetryOnTimeout::test_reissues_request_on_timeout).
+// Over HTTP, a request that times out is issued again.
 func TestHTTPReissuesTheRequestOnTimeout(t *testing.T) {
 	srv, attempts := stallingHTTP(t, 10*time.Second)
 	svc := NewHTTPLLM(Config{APIKey: "k", BaseURL: srv.URL, RetryOnTimeout: true, RetryTimeout: 50 * time.Millisecond})
@@ -144,8 +140,7 @@ func TestHTTPReissuesTheRequestOnTimeout(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_retry_is_unbounded). The retry outlives the bound,
-// or it would be pointless.
+// The retry outlives the bound, or it would be pointless.
 func TestHTTPRetryIsUnbounded(t *testing.T) {
 	srv, attempts := stallingHTTP(t, 10*time.Second, 150*time.Millisecond)
 	svc := NewHTTPLLM(Config{APIKey: "k", BaseURL: srv.URL, RetryOnTimeout: true, RetryTimeout: 50 * time.Millisecond})
@@ -157,7 +152,7 @@ func TestHTTPRetryIsUnbounded(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_no_timeout_applied_when_disabled).
+// Over HTTP, no timeout applies when retrying is off.
 func TestHTTPNoTimeoutAppliedWhenDisabled(t *testing.T) {
 	srv, attempts := stallingHTTP(t, 100*time.Millisecond)
 	svc := NewHTTPLLM(Config{APIKey: "k", BaseURL: srv.URL, RetryTimeout: 20 * time.Millisecond})

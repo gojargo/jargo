@@ -70,8 +70,7 @@ func TestUsageMetadataTotalFallback(t *testing.T) {
 // the prompt and the response: the tool results fed back to the model are input
 // and the reasoning is output, and the total is computed rather than taken,
 // since the reported one sometimes leaves the reasoning out. Nothing read from
-// the cache leaves the cache count unreported rather than zero. (Not a port of
-// an upstream test: upstream's covering test runs against the live API.)
+// the cache leaves the cache count unreported rather than zero.
 func TestUsageCountsToolResultsAndReasoning(t *testing.T) {
 	raw := `{"usageMetadata": {
 		"promptTokenCount": 100, "toolUsePromptTokenCount": 20,

@@ -358,7 +358,7 @@ func TestLLMRequestReachesVertex(t *testing.T) {
 
 // The Vertex Live endpoint takes no non-blocking tool calls and no history
 // configuration, so the service built for it offers neither, even on a model
-// that would take them, the default included. (Not a port of an upstream test.)
+// that would take them, the default included.
 func TestVertexLiveOffersWhatItsEndpointTakes(t *testing.T) {
 	creds := Credentials{TokenSource: staticSource{"t"}}
 	s2s := NewS2S(S2SConfig{ProjectID: "p", Credentials: creds})

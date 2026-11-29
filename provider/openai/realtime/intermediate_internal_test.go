@@ -127,7 +127,7 @@ func startedService(t *testing.T, srv *recordingSession) *LLMService {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	// A conversation already set up, as upstream's harness has it.
+	// A conversation already set up.
 	s.mu.Lock()
 	s.convo = frames.NewLLMContext("")
 	s.needsConversationSetup = false

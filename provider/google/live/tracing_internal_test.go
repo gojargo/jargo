@@ -172,9 +172,9 @@ func TestHeldThinkingTurnSumsUsageOfEveryChunk(t *testing.T) {
 	}
 }
 
-// (Not a port of an upstream test.) A function call the model makes is traced
-// as one llm_tool_call span from the frames the service pushes, and the spans
-// this service used to raise for it are gone.
+// A function call the model makes is traced as one llm_tool_call span from the
+// frames the service pushes, and the spans this service used to raise for it
+// are gone.
 func TestToolCallIsTracedFromThePushedFrames(t *testing.T) {
 	s, rec := tracedService(t, Config{Model: "gemini-live-test"}, true)
 	ctx := context.Background()

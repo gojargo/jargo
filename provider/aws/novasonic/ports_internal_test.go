@@ -9,10 +9,8 @@ import (
 	"github.com/gojargo/jargo/service/llm"
 )
 
-// Ports of TestNovaSonicIntermediateResults in
-// tests/test_realtime_intermediate_results.py: Nova Sonic takes a tool's
-// intermediate results as text beside the call, and appended messages as text,
-// interactive as asked.
+// Nova Sonic takes a tool's intermediate results as text beside the call, and
+// appended messages as text, interactive as asked.
 
 const weather = `{"temperature":75}`
 
@@ -123,8 +121,8 @@ func TestNothingIsAppendedBeforeTheSessionIsSetUp(t *testing.T) {
 	}
 }
 
-// Ports of tests/test_nova_sonic_usage_metrics.py: a usage event reports its
-// delta, the speech and text tokens of each direction added together.
+// A usage event reports its delta, the speech and text tokens of each direction
+// added together.
 
 func TestCanGenerateMetrics(t *testing.T) {
 	if !New(Config{}).CanGenerateMetrics() {
@@ -191,9 +189,8 @@ func TestUsageEventWithMissingDetailsIsSafe(t *testing.T) {
 	}
 }
 
-// Ports of the Nova Sonic binding of tests/test_realtime_service_tool_sync.py.
-// A plain list of standard tools is the same Go type as a schema's, so the case
-// normalizing one has no counterpart.
+// The service-tool sync cases, bound to Nova Sonic. A plain list of standard
+// tools is the same Go type as a schema's, so no case normalizes one.
 
 func sampleHandler(ctx context.Context, p llm.FunctionCallParams) error {
 	return p.Result(ctx, "{}", nil)

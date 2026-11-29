@@ -191,7 +191,7 @@ func TestASilentResultAsksTheModelNotToAnswer(t *testing.T) {
 	if len(got) != 1 || got[0]["scheduling"] != "SILENT" {
 		t.Fatalf("responses = %v, want one SILENT", got)
 	}
-	// The guides put scheduling inside the response, the reference beside it.
+	// Scheduling goes beside the response and, as the guides put it, inside.
 	inner, _ := got[0]["response"].(map[string]any)
 	if inner["scheduling"] != "SILENT" {
 		t.Errorf("response = %v, want scheduling inside it too", inner)

@@ -137,9 +137,8 @@ func TestSTTAnyChangeAsksForANewSession(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_norwegian_bokmal_maps_to_soniox_norwegian). Soniox
-// takes Bokmål as Norwegian, under "no", whether it is named as a language
-// update or as the language the service was built with.
+// Soniox takes Bokmål as Norwegian, under "no", whether it is named as a
+// language update or as the language the service was built with.
 func TestNorwegianBokmalMapsToSonioxNorwegian(t *testing.T) {
 	t.Parallel()
 
@@ -187,9 +186,8 @@ func TestLanguageUpdateReplacesTheHints(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_language_hints_given_with_a_language_are_kept).
-// Hints given alongside the language the service is built with are the
-// hints, rather than being replaced by that language.
+// Hints given alongside the language the service is built with are the hints,
+// rather than being replaced by that language.
 func TestLanguageHintsGivenWithALanguageAreKept(t *testing.T) {
 	t.Parallel()
 
@@ -202,10 +200,9 @@ func TestLanguageHintsGivenWithALanguageAreKept(t *testing.T) {
 	}
 }
 
-// Ported from upstream (the test_language_from_tokens cases). A transcript is
-// labeled with the language most of its tokens were identified as, the first
-// one on a tie. Tokens naming no language, or one the catalog does not know,
-// do not count.
+// A transcript is labeled with the language most of its tokens were identified
+// as, the first one on a tie. Tokens naming no language, or one the catalog
+// does not know, do not count.
 func TestLanguageFromTokens(t *testing.T) {
 	t.Parallel()
 

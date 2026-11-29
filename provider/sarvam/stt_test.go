@@ -272,9 +272,8 @@ func TestSTTEncoding(t *testing.T) {
 }
 
 // openSTT opens a session against the fake endpoint. The service picks its own
-// endpoint from the model rather than from configuration (as upstream does), so
-// the connection is dialed here the way Connect dials it and handed to the same
-// stream.
+// endpoint from the model rather than from configuration, so the connection is
+// dialed here the way Connect dials it and handed to the same stream.
 func openSTT(t *testing.T, c *connector, endpoint string) stt.Stream {
 	t.Helper()
 	header := http.Header{}
@@ -404,10 +403,9 @@ func recvOneSTT(t *testing.T, s stt.Stream) stt.Result {
 	return res[0]
 }
 
-// Ported from upstream (test_default_configuration_leaves_language_unset). With
-// no language configured the session is opened with Sarvam's "unknown"
-// auto-detect placeholder, and a transcript that reports no language of its
-// own is left without one rather than labeled with a guess.
+// With no language configured the session is opened with Sarvam's "unknown"
+// auto-detect placeholder, and a transcript that reports no language of its own
+// is left without one rather than labeled with a guess.
 func TestATranscriptWithNoLanguageUnderTheDefaultConfigurationHasNone(t *testing.T) {
 	endpoint, _ := sttServer(t, []map[string]any{
 		{"type": "data", "data": map[string]any{"transcript": "Hello there"}},
@@ -419,7 +417,6 @@ func TestATranscriptWithNoLanguageUnderTheDefaultConfigurationHasNone(t *testing
 	}
 }
 
-// Ported from upstream (test_unrecognized_language_code_leaves_language_unset).
 // A code the table has no entry for leaves the transcript without a language,
 // and is warned about once however often it comes back.
 func TestAnUnrecognizedLanguageCodeLeavesTheLanguageUnset(t *testing.T) {
@@ -459,7 +456,6 @@ func TestARecognizedLanguageCodeIsMapped(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_configured_language_is_used_when_message_has_none).
 // A language the caller configured labels a transcript that carries none.
 func TestTheConfiguredLanguageIsUsedWhenATranscriptHasNone(t *testing.T) {
 	endpoint, _ := sttServer(t, []map[string]any{
@@ -472,9 +468,8 @@ func TestTheConfiguredLanguageIsUsedWhenATranscriptHasNone(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_undecodable_messages_are_skipped). A message that
-// is not JSON, binary or text, is stepped over, and the transcript after it
-// still arrives.
+// A message that is not JSON, binary or text, is stepped over, and the
+// transcript after it still arrives.
 func TestUndecodableMessagesAreSkipped(t *testing.T) {
 	transcript, err := json.Marshal(map[string]any{"type": "data", "data": map[string]any{"transcript": "hello"}})
 	if err != nil {

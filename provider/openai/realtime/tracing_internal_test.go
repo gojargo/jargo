@@ -141,8 +141,8 @@ func TestAzureRealtimeReportsItsProviderName(t *testing.T) {
 	}
 }
 
-// (Not a port of an upstream test.) The setup span records the conversation's
-// tools, and nothing of the session's properties.
+// The setup span records the conversation's tools, and nothing of the session's
+// properties.
 func TestSetupSpanRecordsTheConversationTools(t *testing.T) {
 	s, rec := tracedService(t)
 	convo := frames.NewLLMContext("")
@@ -165,8 +165,8 @@ func TestSetupSpanRecordsTheConversationTools(t *testing.T) {
 	}
 }
 
-// (Not a port of an upstream test.) The user's transcript is the input of the
-// reply it is answered by, not a transcription span of its own.
+// The user's transcript is the input of the reply it is answered by, not a
+// transcription span of its own.
 func TestUserTranscriptIsTheReplyInput(t *testing.T) {
 	s, rec := tracedService(t)
 	ctx := context.Background()

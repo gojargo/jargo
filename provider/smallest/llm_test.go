@@ -22,9 +22,8 @@ func smallestLLM(cfg chat.LLMConfig) *smallest.LLMService {
 	return smallest.NewLLM(smallest.LLMConfig{LLMConfig: cfg})
 }
 
-// Ported from upstream (test_default_model_is_electron and
-// test_model_can_be_overridden): Electron is the default model, a caller can
-// pick another, and the service is an ordinary OpenAI-compatible one.
+// Electron is the default model, a caller can pick another, and the service is
+// an ordinary OpenAI-compatible one.
 func TestNewLLM(t *testing.T) {
 	providertest.CompatLLM(t, "SmallestLLM", "electron", providertest.Builder(smallestLLM))
 }
@@ -102,8 +101,8 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// Ported from upstream (test_base_url_defaults_to_waves_api). The request is
-// caught before it leaves the process, so no real host is contacted.
+// The request is caught before it leaves the process, so no real host is
+// contacted.
 func TestBaseURLDefaultsToWavesAPI(t *testing.T) {
 	var got string
 	prev := http.DefaultTransport
@@ -129,8 +128,7 @@ func TestBaseURLDefaultsToWavesAPI(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_temperature_reaches_the_request): the standard
-// OpenAI-compatible parameters pass through untouched.
+// The standard OpenAI-compatible parameters pass through untouched.
 func TestTemperatureReachesTheRequest(t *testing.T) {
 	temperature := 0.3
 	req := generate(t, newLLMServer(t), smallest.LLMConfig{Temperature: &temperature})
@@ -139,8 +137,7 @@ func TestTemperatureReachesTheRequest(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_unset_params_are_omitted): a parameter nobody set
-// stays off the wire, as does the prompt cache key.
+// A parameter nobody set stays off the wire, as does the prompt cache key.
 func TestUnsetParamsAreOmitted(t *testing.T) {
 	req := generate(t, newLLMServer(t), smallest.LLMConfig{})
 	for _, key := range []string{"max_tokens", "frequency_penalty", "prompt_cache_key"} {
@@ -150,9 +147,8 @@ func TestUnsetParamsAreOmitted(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_developer_messages_are_converted_to_user): Electron
-// does not support the developer role, so a developer message is sent as a user
-// message.
+// Electron does not support the developer role, so a developer message is sent
+// as a user message.
 func TestDeveloperMessagesAreConvertedToUser(t *testing.T) {
 	srv := newLLMServer(t)
 	convo := frames.NewLLMContext("")
@@ -223,9 +219,7 @@ func TestSourceHeaderIsSent(t *testing.T) {
 	}
 }
 
-// Ported from upstream (the Smallest cases of test_missing_api_key_raises and
-// test_explicit_api_key_is_used): the service needs an API key, and sends the
-// one it is given.
+// The service needs an API key, and sends the one it is given.
 func TestAPIKeyIsRequired(t *testing.T) {
 	if err := (smallest.LLMConfig{}).Validate(); err == nil || !strings.Contains(err.Error(), "requires an api_key") {
 		t.Errorf("Validate() = %v, want the missing key refused", err)

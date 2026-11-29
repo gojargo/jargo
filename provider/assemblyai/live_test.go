@@ -220,10 +220,9 @@ func TestDrainTerminatesTheSession(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_disconnect_terminates_an_open_session_before_closing).
 // Ending the pipeline sends one Terminate while the socket is still open, and
-// the teardown ends on the Termination that acknowledges it rather than
-// waiting out its window.
+// the teardown ends on the Termination that acknowledges it rather than waiting
+// out its window.
 func TestStopTerminatesTheSessionBeforeClosing(t *testing.T) {
 	endpoint, got := terminatingServer(t)
 	svc := NewSTT(Config{APIKey: "test-key", BaseURL: endpoint, SampleRate: 16000})
@@ -362,9 +361,8 @@ func recvAAIError(t *testing.T, s stt.Stream) ([]stt.Result, error) {
 	}
 }
 
-// Ported from upstream (test_explicit_sample_rate_overrides_setup). A rate
-// configured on the service wins over the pipeline's input rate, and it is the
-// one the session is opened at.
+// A rate configured on the service wins over the pipeline's input rate, and it
+// is the one the session is opened at.
 func TestExplicitSampleRateOverridesSetup(t *testing.T) {
 	endpoint, got := aaiServer(t)
 	svc := NewSTT(Config{APIKey: "test-key", BaseURL: endpoint, SampleRate: 16000})
@@ -382,7 +380,6 @@ func TestExplicitSampleRateOverridesSetup(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_termination_acknowledges_without_ending_pipeline).
 // AssemblyAI sends Termination in reply to the Terminate a closing session
 // sends, including on a reopen a settings change asked for, so it is an
 // acknowledgment: it surfaces nothing and does not end the read.

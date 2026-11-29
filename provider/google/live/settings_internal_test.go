@@ -13,8 +13,6 @@ import (
 	"github.com/gojargo/jargo/service/settings"
 )
 
-// Ports of tests/test_gemini_live_language.py.
-
 func TestConstructorConvertsLanguageToLocaleCode(t *testing.T) {
 	s := New(Config{APIKey: "test-key", Language: language.Spanish})
 	if got := s.live.Language.Or(""); got != "es-ES" {
@@ -54,11 +52,10 @@ func TestSettingsUpdateKeepsLanguageStringAsGiven(t *testing.T) {
 	}
 }
 
-// The tests below are not ports of upstream tests: they cover the setup message
-// built from the settings, which upstream builds in _connect through the SDK.
+// The tests below cover the setup message built from the settings.
 
-// The defaults are upstream's: the Charon voice, US English, 4096 tokens, the
-// audio modality and the model's own media resolution. The sampling settings
+// The defaults are the Charon voice, US English, 4096 tokens, the audio
+// modality and the model's own media resolution. The sampling settings
 // left unset are not sent.
 func TestTheSetupCarriesTheDefaults(t *testing.T) {
 	gen, _ := setupOf(t, New(Config{APIKey: "k"}))["generationConfig"].(map[string]any)

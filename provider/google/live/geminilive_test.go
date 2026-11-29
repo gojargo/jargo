@@ -133,7 +133,6 @@ func TestParallelToolCallsSummarizedTogether(t *testing.T) {
 }
 
 // A result whose call is not in the conversation is named with the fallback.
-// (Not a port of an upstream test: it covers the fallback name upstream uses.)
 func TestAResultWithoutItsCallIsNamedWithTheFallback(t *testing.T) {
 	convo := frames.NewLLMContext("")
 	convo.AddToolResult(frames.ToolResult{ID: "lost", Content: "42"})

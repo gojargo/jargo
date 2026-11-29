@@ -22,8 +22,7 @@ import (
 	"github.com/gojargo/jargo/service/stt"
 )
 
-// Ported from upstream (test_default_turn_detection_mode). The default drives
-// turn events and endpointing, so it is pinned.
+// The default drives turn events and endpointing, so it is pinned.
 func TestDefaultTurnDetectionMode(t *testing.T) {
 	if got := conn("").live.TurnDetectionMode.Or(""); got != TurnDetectionExternal {
 		t.Errorf("turn detection mode = %q, want %q", got, TurnDetectionExternal)
@@ -33,8 +32,7 @@ func TestDefaultTurnDetectionMode(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_diarization_config_built_when_enabled and
-// test_no_diarization_leaves_config_empty).
+// Diarization sets its config only when it is on.
 func TestDiarizationConfig(t *testing.T) {
 	tc := conn("", func(c *Config) {
 		c.EnableDiarization = new(true)
@@ -64,7 +62,7 @@ func TestDiarizationConfig(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_punctuation_overrides_reach_the_wire_config).
+// Punctuation overrides reach the wire config.
 func TestPunctuationOverridesReachTheWireConfig(t *testing.T) {
 	overrides := map[string]any{"permitted_marks": []string{".", ","}}
 	tc := conn("", func(c *Config) { c.PunctuationOverrides = overrides }).live.transcriptionConfig()
@@ -76,7 +74,6 @@ func TestPunctuationOverridesReachTheWireConfig(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_emit_sentences_reaches_the_wire_config_only_when_set).
 // Unset means the service default, so the key stays off the wire.
 func TestEmitSentencesReachesTheWireConfigOnlyWhenSet(t *testing.T) {
 	if _, ok := conn("").live.transcriptionConfig()["emit_sentences"]; ok {
@@ -88,8 +85,7 @@ func TestEmitSentencesReachesTheWireConfigOnlyWhenSet(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_service_closes_turns_true_for_vad and
-// test_service_closes_turns_false_for_external).
+// The service closes turns in VAD mode and not in external mode.
 func TestServiceClosesTurns(t *testing.T) {
 	vad := conn("", func(c *Config) { c.TurnDetectionMode = TurnDetectionVAD })
 	if !vad.live.serviceClosesTurns() {
@@ -101,8 +97,7 @@ func TestServiceClosesTurns(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_metadata_frame_routes_should_interrupt_to_external_strategies
-// and test_metadata_frame_recommends_no_strategies_in_external_mode).
+// The metadata recommends strategies only when the service closes turns.
 func TestMetadataRecommendsStrategiesWhenTheServiceClosesTurns(t *testing.T) {
 	c := conn("", func(c *Config) {
 		c.TurnDetectionMode = TurnDetectionVAD
@@ -122,9 +117,7 @@ func TestMetadataRecommendsStrategiesWhenTheServiceClosesTurns(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_locale_maps_regional_variant,
-// test_locale_none_without_regional_variant and
-// test_unsupported_regional_variant_constructs_and_falls_back).
+// A regional variant sets the output locale; another language sets none.
 func TestOutputLocale(t *testing.T) {
 	if got := speechmaticsLocale("en", language.EnglishGB); got != "en-GB" {
 		t.Errorf("locale = %q, want en-GB", got)
@@ -156,8 +149,7 @@ func applyUpdate(t *testing.T, c *connector, delta *Settings) (settings.Changed,
 	return changed, reopen
 }
 
-// Ported from upstream (test_update_speaker_format_does_not_reconnect). The
-// speaker format is applied locally.
+// The speaker format is applied locally.
 func TestUpdateSpeakerFormatDoesNotReconnect(t *testing.T) {
 	changed, reopen := applyUpdate(t, conn(""), &Settings{SpeakerFormat: settings.Set("{speaker}: {text}")})
 	if !changed.Has("speaker_format") {
@@ -168,7 +160,7 @@ func TestUpdateSpeakerFormatDoesNotReconnect(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_update_settings_model_reresolves_into_model).
+// A model update reaches the wire model and reopens the session.
 func TestUpdateModelReresolvesIntoModel(t *testing.T) {
 	c := conn("")
 	delta := &Settings{}
@@ -182,7 +174,7 @@ func TestUpdateModelReresolvesIntoModel(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_update_settings_unrelated_field_leaves_model_untouched).
+// An update of another field leaves the model untouched.
 func TestUpdateUnrelatedFieldLeavesModelUntouched(t *testing.T) {
 	c := conn("")
 	changed, reopen := applyUpdate(t, c, &Settings{Domain: settings.Set("finance")})
@@ -200,7 +192,6 @@ func TestUpdateUnrelatedFieldLeavesModelUntouched(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_open_connection_unsupported_sample_rate_is_permanent).
 // A rate the service does not accept fails every attempt the same way, so it is
 // permanent, and nothing is dialed.
 func TestConnectUnsupportedSampleRateIsPermanent(t *testing.T) {
@@ -217,7 +208,6 @@ func TestConnectUnsupportedSampleRateIsPermanent(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_open_connection_supported_sample_rate_connects).
 // Both rates the service accepts reach the audio format unchanged.
 func TestConnectSupportedSampleRateConnects(t *testing.T) {
 	for _, rate := range supportedSampleRates {
@@ -234,8 +224,7 @@ func TestConnectSupportedSampleRateConnects(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_open_connection_auth_rejection_is_permanent). A
-// handshake rejected for its credentials stops the session for good rather
+// A handshake rejected for its credentials stops the session for good rather
 // than being retried.
 func TestAnAuthRejectionIsPermanent(t *testing.T) {
 	var dialed atomic.Int32
@@ -259,9 +248,7 @@ func TestAnAuthRejectionIsPermanent(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_send_message_without_connection_raises and
-// test_send_message_propagates_send_failure). Sending with no session open
-// fails, and so does a send the session refuses.
+// Sending with no session open fails, and so does a send the session refuses.
 func TestSendMessage(t *testing.T) {
 	svc := NewSTT(Config{APIKey: "k"})
 	if err := SendMessage(svc.StreamService, "GetSpeakers", nil); !errors.Is(err, errNotConnected) {
@@ -350,13 +337,9 @@ func runTranscripts(t *testing.T, cfg Config, reply []map[string]any, before ...
 	return r
 }
 
-// Ported from upstream (test_segment_to_frame_final_vs_interim_type,
-// test_segment_to_frame_carries_speaker_and_keeps_user_id,
-// test_segment_to_frame_without_speaker_has_no_label and
-// test_segment_to_frame_applies_speaker_format). A final segment is a
-// TranscriptionFrame and a partial one an interim; the speaker goes on the
-// frame, the user stays the transport participant, and the speaker format
-// labels the text only when there is a speaker.
+// A final segment is a TranscriptionFrame and a partial one an interim; the
+// speaker goes on the frame, the user stays the transport participant, and the
+// speaker format labels the text only when there is a speaker.
 func TestSegmentsBecomeTranscripts(t *testing.T) {
 	r := runTranscripts(t,
 		Config{EnableDiarization: new(true), SpeakerFormat: "{speaker}: {text}"},

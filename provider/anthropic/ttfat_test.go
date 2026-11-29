@@ -23,7 +23,6 @@ const (
 		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
 )
 
-// Ported from upstream (test_anthropic_stops_at_the_tool_call_not_end_of_stream).
 // A tool-only turn ends TTFAT where the tool_use block starts; the arguments
 // streaming after it are not thinking.
 func TestTTFATStopsAtTheToolCallNotEndOfStream(t *testing.T) {

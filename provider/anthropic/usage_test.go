@@ -81,8 +81,8 @@ func usageStream(start, delta string) string {
 		sseEvent("message_stop", `{"type":"message_stop"}`)
 }
 
-// Ported from upstream. message_delta's counts are cumulative, so they replace
-// message_start's, and the thinking tokens it reports are the reasoning tokens.
+// message_delta's counts are cumulative, so they replace message_start's, and
+// the thinking tokens it reports are the reasoning tokens.
 func TestReportsThinkingTokensFromTheFinalUsage(t *testing.T) {
 	got := usageReports(t, usageStream(
 		`{"input_tokens":40,"output_tokens":2,"cache_creation_input_tokens":0,"cache_read_input_tokens":100}`,
@@ -102,8 +102,8 @@ func TestReportsThinkingTokensFromTheFinalUsage(t *testing.T) {
 	}
 }
 
-// Ported from upstream. A count message_delta leaves out keeps message_start's,
-// and a response that reports no thinking tokens has no reasoning count.
+// A count message_delta leaves out keeps message_start's, and a response that
+// reports no thinking tokens has no reasoning count.
 func TestKeepsInputCountsAMessageDeltaLeavesOut(t *testing.T) {
 	got := usageReports(t, usageStream(
 		`{"input_tokens":40,"output_tokens":2,"cache_read_input_tokens":100}`,
@@ -122,9 +122,7 @@ func TestKeepsInputCountsAMessageDeltaLeavesOut(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_llm_token_usage_totals.py, the Bedrock case, which
-// runs through this service). A response that counted no tokens at all is not
-// reported.
+// A response that counted no tokens at all is not reported.
 func TestAnEmptyUsageReportIsSkipped(t *testing.T) {
 	if got := usageReports(t, usageStream(`{"input_tokens":0,"output_tokens":0}`, `{"output_tokens":0}`)); len(got) != 0 {
 		t.Errorf("got %+v, want no report for a usage that counted nothing", got)

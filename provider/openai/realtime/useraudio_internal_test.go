@@ -13,10 +13,10 @@ import (
 	"github.com/gojargo/jargo/provider/openai/realtime/protocol"
 )
 
-// Ports of tests/test_openai_realtime_user_audio.py: with the server's turn
-// detection off, user audio is appended to the input buffer and mirrored into a
-// rolling pre-roll, which is put back after an interruption clears the buffer;
-// with it on, no pre-roll is kept. Pipeline audio reaches the session at 24 kHz.
+// With the server's turn detection off, user audio is appended to the input
+// buffer and mirrored into a rolling pre-roll, which is put back after an
+// interruption clears the buffer; with it on, no pre-roll is kept. Pipeline
+// audio reaches the session at 24 kHz.
 
 // kinds are the types of the client events the service sent, in order.
 func (r *sentEvents) kinds() []string {
@@ -198,7 +198,7 @@ func sendSecondOfUserAudio(s *LLMService, rate int) {
 	}
 }
 
-// (test_pipeline_audio_is_resampled_to_24khz is ported in resample_test.go.)
+// (Resampling pipeline audio to 24 kHz is tested in resample_test.go.)
 
 func TestPrerollHoldsResampledAudio(t *testing.T) {
 	s, _ := userAudioService(t, true, nil)
@@ -208,8 +208,6 @@ func TestPrerollHoldsResampledAudio(t *testing.T) {
 		t.Errorf("pre-roll = %d bytes, want 24000", got)
 	}
 }
-
-// The tests below are not ports of upstream tests.
 
 // With the server's turn detection off, the user's stopping commits the turn
 // and asks for a response; with it on, the server does both.

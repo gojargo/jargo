@@ -12,9 +12,6 @@ import (
 	"github.com/gojargo/jargo/processor"
 )
 
-// (Not ports of upstream tests: upstream has none for session continuation or
-// the assistant response trigger.)
-
 // continuingHarness is a session set up with continuation looking to hand over
 // at once, its monitor ticking fast.
 func continuingHarness(t *testing.T, params SessionContinuationParams) (*harness, *fakeStream) {
