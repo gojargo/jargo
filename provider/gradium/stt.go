@@ -24,6 +24,7 @@ import (
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // errSTTProtocol is returned when Gradium reports an STT error or an unexpected
@@ -457,14 +458,22 @@ func (c *sttConnector) Connect(ctx context.Context, sampleRate int) (stt.Stream,
 		lang:          lang,
 		owner:         c,
 		turnDetection: c.cfg.EnableTurnDetection,
-		reads:         make(chan sttRead, 8),
-		done:          make(chan struct{}),
+		reads:         tasks.NewQueue[sttRead](),
 	}
 	if c.takeOpenTurn() {
 		s.phase = phaseOpen
 	}
-	go s.readLoop()
+	s.readTask = c.taskManager().CreateTask(ctx, "read", s.readTaskHandler)
 	return s, nil
+}
+
+// taskManager is the task manager of the service the connector drives, nil
+// when it drives none.
+func (c *sttConnector) taskManager() *tasks.Manager {
+	if c.svc == nil {
+		return nil
+	}
+	return c.svc.TaskManager()
 }
 
 // setup builds the initial setup message carrying the model, input format, and
@@ -562,8 +571,7 @@ type sttStream struct {
 	// it. It is nil for a stream built outside Connect.
 	owner *sttConnector
 
-	writeMu sync.Mutex
-	buf     []byte
+	buf []byte
 	// flushCounter numbers the flushes sent on this session.
 	flushCounter int
 
@@ -577,60 +585,69 @@ type sttStream struct {
 	phase    turnPhase
 	cooldown int
 
-	// reads carries what the reader goroutine has read. Waiting for trailing
-	// text on a timer needs a read that can be given up on, and giving up on a
-	// read by canceling its context closes the connection under it, so the read
-	// runs on its own and the wait happens here instead.
-	reads chan sttRead
+	// reads carries what the read task has read. Waiting for trailing text on a
+	// timer needs a read that can be given up on, and giving up on a read by
+	// canceling its context closes the connection under it, so the read runs on
+	// a task of its own and the wait happens here instead.
+	reads *tasks.Queue[sttRead]
+	// readTask reads the connection; Close cancels it.
+	readTask *tasks.Task
+	// readEnded records that the read that ended the reading has been taken,
+	// after which there is nothing more to take.
+	readEnded bool
 	// pending holds a message taken off reads while waiting for trailing text
 	// that was not text itself, so it is acted on rather than dropped.
-	pending *sttRead
-	// done stops the reader when the stream is closed.
-	done      chan struct{}
+	pending   *sttRead
 	closeOnce sync.Once
 }
 
-// sttRead is one message from the reader goroutine, or the failure that ended
-// it.
+// sttRead is one message from the read task, or the failure that ended it.
 type sttRead struct {
 	msg sttMessage
 	err error
 }
 
-// readLoop reads messages until the connection fails or the stream is closed. It
-// reads under the stream's own context, which outlives any single wait.
-func (s *sttStream) readLoop() {
-	defer close(s.reads)
-	for {
+// readTaskHandler reads messages until the connection fails or the stream is
+// closed. It reads under the stream's own context, which outlives any single
+// wait, so canceling the task stops it between two reads without closing the
+// connection under one.
+func (s *sttStream) readTaskHandler(ctx context.Context) {
+	for ctx.Err() == nil {
 		_, data, err := s.conn.Read(s.ctx)
 		if err != nil {
-			select {
-			case s.reads <- sttRead{err: err}:
-			case <-s.done:
-			}
+			s.reads.Put(sttRead{err: err})
 			return
 		}
 		var m sttMessage
 		if json.Unmarshal(data, &m) != nil {
 			continue
 		}
-		select {
-		case s.reads <- sttRead{msg: m}:
-		case <-s.done:
-			return
-		}
+		s.reads.Put(sttRead{msg: m})
 	}
 }
 
-// next returns the next message, preferring one already taken off the channel
+// take waits up to the context for the next message the read task handed over.
+// It reports false once the reading has ended and its failure was taken, or
+// when ctx ended the wait.
+func (s *sttStream) take(ctx context.Context) (sttRead, bool) {
+	if s.readEnded {
+		return sttRead{}, false
+	}
+	r, ok := s.reads.Get(ctx, tasks.Current())
+	if ok && r.err != nil {
+		s.readEnded = true
+	}
+	return r, ok
+}
+
+// next returns the next message, preferring one already taken off the queue
 // while waiting for trailing text.
 func (s *sttStream) next() (sttRead, bool) {
 	if p := s.pending; p != nil {
 		s.pending = nil
 		return *p, true
 	}
-	r, ok := <-s.reads
-	return r, ok
+	return s.take(s.ctx)
 }
 
 // aggregateTrailing keeps the transcript open for a moment after a flush,
@@ -639,25 +656,21 @@ func (s *sttStream) next() (sttRead, bool) {
 // is ignored, and while a turn is ending it counts only against the cooldown.
 // Anything else is held for the next call rather than dropped.
 func (s *sttStream) aggregateTrailing() {
-	timer := time.NewTimer(transcriptAggregationDelay)
-	defer timer.Stop()
+	waitCtx, cancel := context.WithTimeout(s.ctx, transcriptAggregationDelay)
+	defer cancel()
 	for {
-		select {
-		case r, ok := <-s.reads:
-			if !ok {
-				return
-			}
-			switch {
-			case r.err == nil && r.msg.Type == msgText:
-				s.accumulated = append(s.accumulated, r.msg.Text)
-			case r.err == nil && r.msg.Type == msgStep && !s.turnDetection:
-			case r.err == nil && r.msg.Type == msgStep && s.phase == phaseEnding:
-				s.handleStep(r.msg)
-			default:
-				s.pending = &r
-				return
-			}
-		case <-timer.C:
+		r, ok := s.take(waitCtx)
+		if !ok {
+			return
+		}
+		switch {
+		case r.err == nil && r.msg.Type == msgText:
+			s.accumulated = append(s.accumulated, r.msg.Text)
+		case r.err == nil && r.msg.Type == msgStep && !s.turnDetection:
+		case r.err == nil && r.msg.Type == msgStep && s.phase == phaseEnding:
+			s.handleStep(r.msg)
+		default:
+			s.pending = &r
 			return
 		}
 	}
@@ -689,9 +702,6 @@ type vadEntry struct {
 // Send resamples the audio to the rate it is sent at, then buffers it and
 // streams it in fixed 80 ms chunks, base64-encoded.
 func (s *sttStream) Send(audio []byte) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-
 	if s.rs != nil {
 		audio = s.rs.Process(audio)
 	}
@@ -738,8 +748,6 @@ func (s *sttStream) requestFinalize() {
 
 // sendFlush asks the server to process the audio it is holding right away.
 func (s *sttStream) sendFlush() error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	if s.conn == nil {
 		return errSTTNotConnected
 	}
@@ -839,9 +847,7 @@ func (s *sttStream) flushed(m sttMessage) []stt.Result {
 // acknowledgesLatestFlush reports whether a "flushed" message acknowledges the
 // last flush sent on this session.
 func (s *sttStream) acknowledgesLatestFlush(m sttMessage) bool {
-	s.writeMu.Lock()
 	latest := strconv.Itoa(s.flushCounter)
-	s.writeMu.Unlock()
 	return strings.Trim(string(m.FlushID), `"`) == latest
 }
 
@@ -972,11 +978,9 @@ func (s *sttStream) finalizeOnDrop(r sttRead) ([]stt.Result, bool) {
 
 // Close tears the session down, stops the reader and releases the resampler.
 func (s *sttStream) Close() error {
-	s.closeOnce.Do(func() { close(s.done) })
+	s.closeOnce.Do(func() { s.readTask.Cancel() })
 	if s.rs != nil {
-		s.writeMu.Lock()
 		s.rs.Close()
-		s.writeMu.Unlock()
 	}
 	return s.conn.Close(websocket.StatusNormalClosure, "")
 }
@@ -989,3 +993,8 @@ var (
 	_ stt.Describer       = (*sttConnector)(nil)
 	_ stt.Finalizer       = (*sttStream)(nil)
 )
+
+// AwaitsIO reports that everything the sessions wait on is their wsutil
+// connection, which lets go of the session's loop, so the service calls them
+// on the loop. It implements stt.IOAwaiter.
+func (c *sttConnector) AwaitsIO() bool { return true }

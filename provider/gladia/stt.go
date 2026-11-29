@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"sync"
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/errclass"
@@ -17,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // STTService is the Gladia speech-to-text service NewSTT builds.
@@ -184,6 +184,15 @@ func (c *connector) initSession(ctx context.Context, sampleRate int) (string, er
 	req.Header.Set("x-gladia-key", c.cfg.APIKey)
 	req.Header.Set("Content-Type", "application/json")
 
+	// The HTTP client blocks, so the exchange runs off the session's loop.
+	var sessionURL string
+	tasks.Await(func() { sessionURL, err = c.exchange(req) })
+	return sessionURL, err
+}
+
+// exchange posts the session request and returns the URL of the session's
+// WebSocket.
+func (c *connector) exchange(req *http.Request) (string, error) {
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return "", err
@@ -203,9 +212,8 @@ func (c *connector) initSession(ctx context.Context, sampleRate int) (string, er
 }
 
 type stream struct {
-	conn    *wsutil.Conn
-	ctx     context.Context
-	writeMu sync.Mutex
+	conn *wsutil.Conn
+	ctx  context.Context
 	// vad is whether Gladia's own detection drives the turn, which is what makes
 	// its speech boundaries something to act on.
 	vad bool
@@ -249,8 +257,6 @@ func (m message) errorMessage() string {
 
 // Send writes a chunk of PCM audio as a binary frame.
 func (s *stream) Send(audio []byte) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageBinary, audio)
 }
 
@@ -328,8 +334,6 @@ func (s *stream) reportProblem(msg string) {
 // The transcripts still on their way are not waited for, since Gladia
 // finalizes the session and its stored result either way.
 func (s *stream) Stop() error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageText, []byte(`{"type":"stop_recording"}`))
 }
 
@@ -338,3 +342,8 @@ func (s *stream) Stop() error {
 func (s *stream) Close() error {
 	return s.conn.Close(websocket.StatusNormalClosure, "")
 }
+
+// AwaitsIO reports that everything the sessions wait on is their wsutil
+// connection, which lets go of the session's loop, so the service calls them
+// on the loop. It implements stt.IOAwaiter.
+func (c *connector) AwaitsIO() bool { return true }

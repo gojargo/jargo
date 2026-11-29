@@ -237,12 +237,6 @@ type realtimeSynthesizer struct {
 	base *tts.Base
 	ws   *tts.Websocket
 
-	// dialMu serializes opening and closing the connection: the receive loop
-	// redials while a sentence may be reconnecting on the frame goroutine.
-	dialMu sync.Mutex
-	// writeMu serializes writes; the connection permits one writer at a time.
-	writeMu sync.Mutex
-
 	// mu guards everything below. It is never held across a call into the host
 	// or a write.
 	mu   sync.Mutex
@@ -382,8 +376,6 @@ func (s *realtimeSynthesizer) Disconnect(ctx context.Context) {
 // here and leaves no connection behind, which a redial reads as a failed
 // attempt.
 func (s *realtimeSynthesizer) ConnectWebsocket(ctx context.Context) error {
-	s.dialMu.Lock()
-	defer s.dialMu.Unlock()
 	if s.Connected() {
 		return nil
 	}
@@ -415,8 +407,6 @@ func (s *realtimeSynthesizer) ConnectWebsocket(ctx context.Context) error {
 // is reported as far as it got first: the audio it was waiting for will not
 // come on this connection.
 func (s *realtimeSynthesizer) DisconnectWebsocket(ctx context.Context) error {
-	s.dialMu.Lock()
-	defer s.dialMu.Unlock()
 	s.base.StopAllMetrics(ctx)
 	s.mu.Lock()
 	c := s.conn
@@ -480,8 +470,6 @@ func (s *realtimeSynthesizer) write(ctx context.Context, c *readerConn, msg map[
 	if err != nil {
 		return err
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return c.conn.Write(ctx, websocket.MessageText, payload)
 }
 

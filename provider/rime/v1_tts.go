@@ -276,11 +276,6 @@ type v1Synthesizer struct {
 	// is built.
 	endpointModel string
 
-	// dialMu serializes connecting, which waits for Rime to be ready.
-	dialMu sync.Mutex
-	// writeMu serializes writes; the connection permits one writer at a time.
-	writeMu sync.Mutex
-
 	// mu guards everything below. It is never held across a call into the host
 	// or a write.
 	mu   sync.Mutex
@@ -433,8 +428,6 @@ func (s *v1Synthesizer) send(ctx context.Context, req *rimepb.WebSocketRequest) 
 	if err != nil {
 		return err
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return c.conn.Write(ctx, typ, data)
 }
 
@@ -467,8 +460,6 @@ func (s *v1Synthesizer) Disconnect(ctx context.Context) {
 // failure is reported here, with its category when Rime gave one, and leaves no
 // connection behind, which a redial reads as a failed attempt.
 func (s *v1Synthesizer) ConnectWebsocket(ctx context.Context) error {
-	s.dialMu.Lock()
-	defer s.dialMu.Unlock()
 	if s.Connected() {
 		return nil
 	}
@@ -539,8 +530,6 @@ func (s *v1Synthesizer) dial(ctx context.Context) (*wsutil.Conn, error) {
 // tts.WebsocketHandler. What the service was timing is reported as far as it
 // got first: the audio it was waiting for will not come on this connection.
 func (s *v1Synthesizer) DisconnectWebsocket(ctx context.Context) error {
-	s.dialMu.Lock()
-	defer s.dialMu.Unlock()
 	s.base.StopAllMetrics(ctx)
 	s.mu.Lock()
 	c := s.conn

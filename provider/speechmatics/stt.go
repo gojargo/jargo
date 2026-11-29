@@ -495,7 +495,6 @@ type stream struct {
 	conn       *wsutil.Conn
 	ctx        context.Context
 	sampleRate int
-	writeMu    sync.Mutex
 	seqNo      atomic.Uint64
 	// audioBytes is the audio sent so far, which stamps a finalize with the
 	// point in the audio the speech ended at.
@@ -570,8 +569,6 @@ func (s *stream) awaitStarted(ctx context.Context) error {
 
 // Send writes a chunk of PCM as a binary frame (Speechmatics' AddAudio).
 func (s *stream) Send(audio []byte) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	if err := s.conn.Write(s.ctx, websocket.MessageBinary, audio); err != nil {
 		return err
 	}
@@ -586,8 +583,6 @@ func (s *stream) writeJSON(msg map[string]any) error {
 	if err != nil {
 		return err
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageText, b)
 }
 
@@ -735,8 +730,6 @@ func (s *stream) endOfStream() error {
 		fieldMessage:  "EndOfStream",
 		"last_seq_no": s.seqNo.Load(),
 	})
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	if s.ending.Swap(true) {
 		return nil
 	}
@@ -776,3 +769,8 @@ func (m *message) describeStatus() string {
 	}
 	return strings.Join(parts, " ")
 }
+
+// AwaitsIO reports that everything the sessions wait on is their wsutil
+// connection, which lets go of the session's loop, so the service calls them
+// on the loop. It implements stt.IOAwaiter.
+func (c *connector) AwaitsIO() bool { return true }

@@ -381,7 +381,6 @@ type stream struct {
 	ctx        context.Context
 	encoding   string
 	sampleRate int
-	writeMu    sync.Mutex
 	// language resolves the language a transcript is labeled with from the
 	// code Sarvam reported on it.
 	language func(code string) string
@@ -411,8 +410,6 @@ func (s *stream) Send(audio []byte) error {
 	if err != nil {
 		return err
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageText, b)
 }
 
@@ -450,3 +447,8 @@ func (s *stream) Recv() ([]stt.Result, error) {
 func (s *stream) Close() error {
 	return s.conn.Close(websocket.StatusNormalClosure, "")
 }
+
+// AwaitsIO reports that everything the sessions wait on is their wsutil
+// connection, which lets go of the session's loop, so the service calls them
+// on the loop. It implements stt.IOAwaiter.
+func (c *connector) AwaitsIO() bool { return true }

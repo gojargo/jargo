@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -193,7 +192,6 @@ type sttStream struct {
 	// lang is the configured language hint echoed on results, or "".
 	lang string
 
-	writeMu sync.Mutex
 	// ready gates audio on the session acknowledgement, which arrives on the
 	// read side. Audio sent before it would be rejected, so it is dropped.
 	ready atomic.Bool
@@ -215,8 +213,6 @@ func (s *sttStream) Send(audio []byte) error {
 	if !s.ready.Load() {
 		return nil
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageBinary, audio)
 }
 
@@ -265,10 +261,13 @@ func (s *sttStream) Recv() ([]stt.Result, error) {
 
 // Close tells xAI the audio is complete, then tears the session down.
 func (s *sttStream) Close() error {
-	s.writeMu.Lock()
 	// Sent on the background context, so it goes out whatever becomes of the
 	// session's: this is the signal that flushes the server's final transcript.
 	_ = s.conn.Write(context.Background(), websocket.MessageText, []byte(`{"type":"audio.done"}`))
-	s.writeMu.Unlock()
 	return s.conn.Close(websocket.StatusNormalClosure, "")
 }
+
+// AwaitsIO reports that everything the sessions wait on is their wsutil
+// connection, which lets go of the session's loop, so the service calls them
+// on the loop. It implements stt.IOAwaiter.
+func (c *sttConnector) AwaitsIO() bool { return true }

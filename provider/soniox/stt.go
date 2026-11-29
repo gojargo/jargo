@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/errclass"
@@ -386,9 +385,8 @@ func putOpt[T any](cfg map[string]any, key string, o settings.Opt[T]) {
 }
 
 type stream struct {
-	conn    *wsutil.Conn
-	ctx     context.Context
-	writeMu sync.Mutex
+	conn *wsutil.Conn
+	ctx  context.Context
 	// report puts an error Soniox sent on the pipeline.
 	report func(ctx context.Context, code json.RawMessage, message string)
 
@@ -404,16 +402,12 @@ type stream struct {
 
 // Send writes a chunk of PCM as a binary frame.
 func (s *stream) Send(audio []byte) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageBinary, audio)
 }
 
 // SendKeepalive sends Soniox's own keepalive message in place of the silence,
 // implementing stt.KeepaliveSender.
 func (s *stream) SendKeepalive([]byte) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageText, []byte(keepaliveMessage))
 }
 
@@ -421,8 +415,6 @@ func (s *stream) SendKeepalive([]byte) error {
 // implementing stt.Finalizer, so the transcript arrives sooner than the
 // endpoint would bring it. Soniox answers with the "<fin>" marker.
 func (s *stream) Finalize() error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageText, []byte(finalizeMessage))
 }
 
@@ -562,8 +554,6 @@ func (s *stream) reportProblem(m *message) {
 // for a transcript that starts no further turn. The send is best effort, and
 // the teardown goes on whether or not it succeeds.
 func (s *stream) Stop() error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageBinary, []byte{})
 }
 
@@ -599,3 +589,8 @@ type token struct {
 
 // isEnd reports whether the token is one of the markers that end an utterance.
 func (t token) isEnd() bool { return t.Text == endToken || t.Text == finToken }
+
+// AwaitsIO reports that everything the sessions wait on is their wsutil
+// connection, which lets go of the session's loop, so the service calls them
+// on the loop. It implements stt.IOAwaiter.
+func (c *connector) AwaitsIO() bool { return true }

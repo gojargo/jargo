@@ -23,6 +23,7 @@ import (
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/tasks"
 	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
 )
@@ -216,14 +217,10 @@ type ttsContextState struct {
 	// awaitingWords maps the flush IDs whose WordBoundaries frame is still due to
 	// where each request's audio starts within the context.
 	awaitingWords map[int]float64
-	// grace closes the context if WordBoundaries never come.
-	grace *graceTimer
-}
-
-// graceTimer is the wait for a context's WordBoundaries. It is compared by
-// identity, so a timer that fires after being replaced finds it is stale.
-type graceTimer struct {
-	t *time.Timer
+	// grace is the task that closes the context if WordBoundaries never come.
+	// It is compared by identity, so one that ends its wait after being
+	// replaced finds it is stale.
+	grace *tasks.Task
 }
 
 // synthesizer speaks over one WebSocket session at a time. The receive loop is
@@ -245,10 +242,6 @@ type synthesizer struct {
 	wordBoundariesGrace  time.Duration
 	sessionRenewalMargin time.Duration
 	now                  func() time.Time
-
-	// writeMu serializes writes; the connection permits one writer at a time,
-	// and a Flush or Cancel takes its number in the order it is written.
-	writeMu sync.Mutex
 
 	// mu guards everything below. It is never held across a call into the
 	// host or the service.
@@ -527,13 +520,13 @@ func (s *synthesizer) Connected() bool {
 
 // send writes one JSON message.
 func (s *synthesizer) send(ctx context.Context, msg map[string]any) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	return s.sendLocked(ctx, msg)
+	return s.sendMessage(ctx, msg)
 }
 
-// sendLocked writes one JSON message. Callers hold writeMu.
-func (s *synthesizer) sendLocked(ctx context.Context, msg map[string]any) error {
+// sendMessage writes one JSON message. Writes go out in the order they are
+// made (see wsutil.Conn.Write), so a Flush or Cancel numbered just before it
+// is written takes its number in the order it goes out.
+func (s *synthesizer) sendMessage(ctx context.Context, msg map[string]any) error {
 	s.mu.Lock()
 	conn := s.conn
 	s.mu.Unlock()
@@ -550,12 +543,10 @@ func (s *synthesizer) sendLocked(ctx context.Context, msg map[string]any) error 
 // sendFlush concludes the request text is being written to, which takes the
 // next number.
 func (s *synthesizer) sendFlush(ctx context.Context) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	s.mu.Lock()
 	s.nextFlushID++
 	s.mu.Unlock()
-	return s.sendLocked(ctx, map[string]any{fieldType: ttsMsgFlush})
+	return s.sendMessage(ctx, map[string]any{fieldType: ttsMsgFlush})
 }
 
 // KeepaliveReady reports whether the session is connected, implementing
@@ -604,9 +595,8 @@ func (s *synthesizer) maybeCloseContext(contextID string) {
 	}
 	if len(st.awaitingWords) > 0 {
 		if st.grace == nil {
-			g := &graceTimer{}
-			g.t = time.AfterFunc(s.wordBoundariesGrace, func() { s.wordBoundariesGraceExpired(contextID, g) })
-			st.grace = g
+			st.grace = s.svc.CreateTask(context.Background(), "word_boundaries_grace",
+				func(ctx context.Context) { s.wordBoundariesGraceTaskHandler(ctx, contextID) })
 		}
 		s.mu.Unlock()
 		return
@@ -615,11 +605,15 @@ func (s *synthesizer) maybeCloseContext(contextID string) {
 	s.closeContext(contextID)
 }
 
-// wordBoundariesGraceExpired closes a context whose WordBoundaries never came.
-func (s *synthesizer) wordBoundariesGraceExpired(contextID string, g *graceTimer) {
+// wordBoundariesGraceTaskHandler closes a context whose WordBoundaries never
+// came within the grace period.
+func (s *synthesizer) wordBoundariesGraceTaskHandler(ctx context.Context, contextID string) {
+	if tasks.Sleep(ctx, s.wordBoundariesGrace) != nil {
+		return
+	}
 	s.mu.Lock()
 	st := s.contexts[contextID]
-	if st == nil || st.grace != g {
+	if st == nil || st.grace != tasks.Current() {
 		s.mu.Unlock()
 		return
 	}
@@ -638,7 +632,9 @@ func (s *synthesizer) forgetContext(contextID string) bool {
 	st, ok := s.contexts[contextID]
 	delete(s.contexts, contextID)
 	if ok && st.grace != nil {
-		st.grace.t.Stop()
+		// Canceled without waiting for it, since the lock is held: a grace task
+		// that still gets to run finds it has been replaced.
+		st.grace.Cancel()
 		st.grace = nil
 	}
 	maps.DeleteFunc(s.wordContexts, func(_ int, owner string) bool { return owner == contextID })
@@ -708,8 +704,6 @@ func (s *synthesizer) OnAudioContextInterrupted(_ context.Context, contextID str
 // sendCancel discards the synthesis in flight, which takes the next number.
 // Nothing is sent without a session.
 func (s *synthesizer) sendCancel(ctx context.Context) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	s.mu.Lock()
 	if s.conn == nil || s.closed {
 		s.mu.Unlock()
@@ -717,7 +711,7 @@ func (s *synthesizer) sendCancel(ctx context.Context) error {
 	}
 	s.nextFlushID++
 	s.mu.Unlock()
-	return s.sendLocked(ctx, map[string]any{fieldType: ttsMsgCancel})
+	return s.sendMessage(ctx, map[string]any{fieldType: ttsMsgCancel})
 }
 
 // OnAudioContextCompleted forgets a context's bookkeeping once it has finished
@@ -901,8 +895,6 @@ func (s *synthesizer) sendText(ctx context.Context, text, contextID string) erro
 		s.Connect(ctx)
 	}
 
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	s.mu.Lock()
 	owner := s.requests[s.nextFlushID]
 	takesOver := owner != "" && owner != contextID
@@ -912,7 +904,7 @@ func (s *synthesizer) sendText(ctx context.Context, text, contextID string) erro
 	s.mu.Unlock()
 	if takesOver {
 		// A separate utterance must not take over unflushed token text.
-		if err := s.sendLocked(ctx, map[string]any{fieldType: ttsMsgFlush}); err != nil {
+		if err := s.sendMessage(ctx, map[string]any{fieldType: ttsMsgFlush}); err != nil {
 			return err
 		}
 	}
@@ -924,7 +916,7 @@ func (s *synthesizer) sendText(ctx context.Context, text, contextID string) erro
 	s.mu.Unlock()
 	// Consecutive Generate texts are joined exactly as sent.
 	for _, part := range splitRunes(text, size) {
-		if err := s.sendLocked(ctx, map[string]any{fieldType: ttsMsgGenerate, "text": part}); err != nil {
+		if err := s.sendMessage(ctx, map[string]any{fieldType: ttsMsgGenerate, "text": part}); err != nil {
 			return err
 		}
 	}
@@ -934,7 +926,7 @@ func (s *synthesizer) sendText(ctx context.Context, text, contextID string) erro
 	s.mu.Lock()
 	s.nextFlushID++
 	s.mu.Unlock()
-	return s.sendLocked(ctx, map[string]any{fieldType: ttsMsgFlush})
+	return s.sendMessage(ctx, map[string]any{fieldType: ttsMsgFlush})
 }
 
 // yieldStopped ends the context of text that will not be spoken.

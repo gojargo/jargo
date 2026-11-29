@@ -25,6 +25,7 @@ import (
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/tasks"
 )
 
 const (
@@ -601,7 +602,7 @@ func (c *fluxConnector) Connect(ctx context.Context, sampleRate int) (stt.Stream
 		lastAudio:   time.Now(),
 		connectWait: c.connectionTimeout,
 		closeWait:   c.closeStreamTimeout,
-		stop:        make(chan struct{}),
+		tasks:       c.taskManager(),
 		fail:        c.reportFailure,
 		// The finalizes a ForceEndTurn asks for are recorded with the service
 		// the connector drives.
@@ -634,6 +635,19 @@ func (c *fluxConnector) reportProblem(ctx context.Context, msg string) {
 		return
 	}
 	c.svc.PushError(ctx, msg, nil, false)
+}
+
+// fluxWatchdogCancelTimeout bounds the wait for the watchdog task to end when
+// the session closes.
+const fluxWatchdogCancelTimeout = 2 * time.Second
+
+// taskManager is the task manager of the service the connector drives, nil
+// when it drives none.
+func (c *fluxConnector) taskManager() *tasks.Manager {
+	if c.svc == nil {
+		return nil
+	}
+	return c.svc.TaskManager()
 }
 
 // requestFinalize records with the service that Flux was asked to finalize,
@@ -720,16 +734,14 @@ type fluxStream struct {
 	closeWait time.Duration
 	// confirmed records that Flux has confirmed the session. Read loop only.
 	confirmed bool
-	// lifeMu guards closed, which Close sets so a confirmation arriving as the
-	// session closes does not start a watchdog Close is no longer waiting for.
-	lifeMu sync.Mutex
-	closed bool
-	// stop is closed by Close, which ends the watchdog: Close runs while the
-	// session's context is still live.
-	stop chan struct{}
-
-	writeMu sync.Mutex
-	wg      sync.WaitGroup
+	// lifeMu guards closed and the watchdog task, which Close cancels; closed
+	// keeps a confirmation arriving as the session closes from starting a
+	// watchdog Close is no longer waiting for.
+	lifeMu       sync.Mutex
+	closed       bool
+	watchdogTask *tasks.Task
+	// tasks runs the watchdog task.
+	tasks *tasks.Manager
 
 	stateMu   sync.Mutex
 	speaking  bool
@@ -814,8 +826,8 @@ func (s *fluxStream) handleUnconfirmed(data []byte) (bool, error) {
 func (s *fluxStream) startWatchdog() {
 	s.lifeMu.Lock()
 	defer s.lifeMu.Unlock()
-	if !s.closed {
-		s.wg.Go(s.watchdog)
+	if !s.closed && s.watchdogTask == nil {
+		s.watchdogTask = s.tasks.CreateTask(s.ctx, "watchdog", s.watchdogTaskHandler)
 	}
 }
 
@@ -955,9 +967,7 @@ func (s *fluxStream) writeConfigure(values map[string]any) {
 		slog.Error("encoding a deepgram flux configure message failed", "err", err)
 		return
 	}
-	s.writeMu.Lock()
 	err = s.conn.Write(s.ctx, websocket.MessageText, payload)
-	s.writeMu.Unlock()
 	if err != nil {
 		slog.Warn("sending a deepgram flux configure message failed", "err", err)
 	}
@@ -1021,8 +1031,6 @@ func (s *fluxStream) Send(audio []byte) error {
 	}
 	s.stateMu.Unlock()
 
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	if err := s.conn.Write(s.ctx, websocket.MessageBinary, audio); err != nil {
 		return fmt.Errorf("deepgram flux: send: %w", err)
 	}
@@ -1174,8 +1182,6 @@ func (s *fluxStream) turnInProgress() bool {
 // with an EndOfTurn whose trigger is "manual".
 func (s *fluxStream) sendForceEndTurn() error {
 	slog.Debug("deepgram flux: sending ForceEndTurn")
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	if err := s.conn.Write(s.ctx, websocket.MessageText, []byte(fluxForceEndTurn)); err != nil {
 		return fmt.Errorf("deepgram flux: sending ForceEndTurn: %w", err)
 	}
@@ -1347,28 +1353,23 @@ func averageConfidence(words []fluxWord) (float64, bool) {
 	return sum / float64(n), true
 }
 
-// watchdog injects a short block of silence when audio stops flowing mid-turn,
-// so an active turn does not dangle without an end-of-turn event.
-func (s *fluxStream) watchdog() {
-	ticker := time.NewTicker(watchdogTick)
-	defer ticker.Stop()
+// watchdogTaskHandler injects a short block of silence when audio stops
+// flowing mid-turn, so an active turn does not dangle without an end-of-turn
+// event.
+func (s *fluxStream) watchdogTaskHandler(ctx context.Context) {
 	for {
-		select {
-		case <-s.ctx.Done():
+		if tasks.Sleep(ctx, watchdogTick) != nil {
 			return
-		case <-s.stop:
-			return
-		case <-ticker.C:
-			s.stateMu.Lock()
-			speaking := s.speaking
-			last := s.lastAudio
-			threshold := max(s.watchdogMin, s.lastChunk*2)
-			s.stateMu.Unlock()
+		}
+		s.stateMu.Lock()
+		speaking := s.speaking
+		last := s.lastAudio
+		threshold := max(s.watchdogMin, s.lastChunk*2)
+		s.stateMu.Unlock()
 
-			if speaking && !last.IsZero() && time.Since(last) > threshold {
-				if err := s.sendSilence(watchdogSilenceSeconds); err != nil {
-					return
-				}
+		if speaking && !last.IsZero() && time.Since(last) > threshold {
+			if err := s.sendSilence(watchdogSilenceSeconds); err != nil {
+				return
 			}
 		}
 	}
@@ -1392,15 +1393,13 @@ func (s *fluxStream) sendSilence(durationSecs float64) error {
 // is closed whether or not the ask went out.
 func (s *fluxStream) Close() error {
 	s.lifeMu.Lock()
-	already := s.closed
 	s.closed = true
+	watchdog := s.watchdogTask
+	s.watchdogTask = nil
 	s.lifeMu.Unlock()
-	if !already {
-		// The watchdog stops with the session, which may still be running.
-		close(s.stop)
-	}
-	open := sendCloseStream(s.ctx, s.conn, &s.writeMu, s.closeWait)
-	s.wg.Wait()
+	// The watchdog stops with the session, which may still be running.
+	_ = s.tasks.CancelTask(context.Background(), watchdog, fluxWatchdogCancelTimeout)
+	open := sendCloseStream(s.ctx, s.conn, s.closeWait)
 	if !open {
 		return nil
 	}
@@ -1409,3 +1408,8 @@ func (s *fluxStream) Close() error {
 	}
 	return nil
 }
+
+// AwaitsIO reports that everything the sessions wait on is their wsutil
+// connection, which lets go of the session's loop, so the service calls them
+// on the loop. It implements stt.IOAwaiter.
+func (c *fluxConnector) AwaitsIO() bool { return true }

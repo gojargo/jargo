@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,6 +46,9 @@ type fakeFlux struct {
 	open       int
 	closeCodes []websocket.StatusCode
 	srv        *httptest.Server
+	// stall stops the server reading after the message it reads next, so a
+	// large send to it gets stuck on a full write buffer.
+	stall atomic.Bool
 }
 
 func (f *fakeFlux) start(t *testing.T) string {
@@ -110,6 +114,11 @@ func (f *fakeFlux) serve(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			code = websocket.CloseStatus(err)
 			return
+		}
+		if f.stall.CompareAndSwap(true, false) {
+			// Long enough for a send to get stuck and the close behind it to
+			// give up, after which reading finds the connection gone.
+			time.Sleep(500 * time.Millisecond)
 		}
 		if kind != websocket.MessageBinary {
 			continue
@@ -423,7 +432,12 @@ func TestFluxADisconnectStuckBeforeCloseStreamStillClosesTheConnection(t *testin
 	stream := openFluxSession(t, server, 100*time.Millisecond)
 
 	// A send waiting on a full write buffer holds the session's writes.
-	stream.writeMu.Lock()
+	server.stall.Store(true)
+	if err := stream.Send([]byte{0, 0}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	go func() { _ = stream.Send(make([]byte, 64<<20)) }()
+	time.Sleep(200 * time.Millisecond)
 	closed := make(chan error, 1)
 	go func() { closed <- stream.Close() }()
 	select {
@@ -438,5 +452,4 @@ func TestFluxADisconnectStuckBeforeCloseStreamStillClosesTheConnection(t *testin
 		open, _ := server.connections()
 		return open == 0
 	})
-	stream.writeMu.Unlock()
 }

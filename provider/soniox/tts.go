@@ -222,12 +222,6 @@ type ttsSynthesizer struct {
 	// is taken from live on the frame goroutine, and read by the receive loop.
 	spaceless atomic.Bool
 
-	// dialMu serializes opening and closing the connection: the receive loop
-	// redials while a sentence may be reconnecting on the frame goroutine.
-	dialMu sync.Mutex
-	// writeMu serializes writes; the connection permits one writer at a time.
-	writeMu sync.Mutex
-
 	mu   sync.Mutex
 	conn *ttsConn
 
@@ -395,8 +389,6 @@ func (s *ttsSynthesizer) Disconnect(ctx context.Context) {
 // tts.WebsocketHandler. A failure is reported here and leaves no connection
 // behind, which a redial reads as a failed attempt.
 func (s *ttsSynthesizer) ConnectWebsocket(ctx context.Context) error {
-	s.dialMu.Lock()
-	defer s.dialMu.Unlock()
 	if s.Connected() {
 		return nil
 	}
@@ -434,8 +426,6 @@ func (s *ttsSynthesizer) ConnectWebsocket(ctx context.Context) error {
 // got first, and the bookkeeping of the streams opened on the connection is
 // dropped: Soniox does not carry a stream over to another.
 func (s *ttsSynthesizer) DisconnectWebsocket(ctx context.Context) error {
-	s.dialMu.Lock()
-	defer s.dialMu.Unlock()
 	s.svc.StopAllMetrics(ctx)
 	s.mu.Lock()
 	c := s.conn
@@ -483,8 +473,6 @@ func (s *ttsSynthesizer) send(ctx context.Context, msg map[string]any) error {
 	if err != nil {
 		return err
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return c.conn.Write(ctx, websocket.MessageText, payload)
 }
 
@@ -659,16 +647,15 @@ func (s *ttsSynthesizer) ReceiveMessages(ctx context.Context) error {
 		return errTTSNotConnected
 	}
 	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case r := <-c.reads:
-			if r.err != nil {
-				return r.err
-			}
-			if err := s.handleMessage(ctx, r.data); err != nil {
-				return err
-			}
+		r, err := wsutil.Next(ctx, c.reads)
+		if err != nil {
+			return err
+		}
+		if r.err != nil {
+			return r.err
+		}
+		if err := s.handleMessage(ctx, r.data); err != nil {
+			return err
 		}
 	}
 }

@@ -351,7 +351,14 @@ func handle(t *testing.T, s *ttsSynthesizer, msgs ...map[string]any) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.handleMessage(context.Background(), b); err != nil {
+		// The test stands in for the receive task, so it takes the session's
+		// loop to hand the message over.
+		run := func(fn func()) { fn() }
+		if base, ok := s.host.(*tts.Base); ok {
+			run = base.EventLoop().Run
+		}
+		run(func() { err = s.handleMessage(context.Background(), b) })
+		if err != nil {
 			t.Fatalf("handleMessage(%s): %v", b, err)
 		}
 	}

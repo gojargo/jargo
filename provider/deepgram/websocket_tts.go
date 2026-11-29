@@ -227,12 +227,6 @@ type wsSynth struct {
 	// connection with backoff, and reports what fails.
 	ws *tts.Websocket
 
-	// writeMu serializes writes; the connection permits one writer at a time.
-	writeMu sync.Mutex
-	// dialMu serializes opening and closing the connection: the receive loop
-	// redials while a sentence may be reconnecting on the frame goroutine.
-	dialMu sync.Mutex
-
 	// mu guards the connection. It is never held across a call into the host:
 	// appending blocks while the audio plays out.
 	mu   sync.Mutex
@@ -396,8 +390,6 @@ func websocketTTSQuery(cfg WebsocketTTSConfig, live *TTSSettings) url.Values {
 // here, with Deepgram's reason when it refused the handshake, and leaves no
 // connection behind, which the receive loop reads as a failed attempt.
 func (s *wsSynth) ConnectWebsocket(ctx context.Context) error {
-	s.dialMu.Lock()
-	defer s.dialMu.Unlock()
 	if s.Connected() {
 		return nil
 	}
@@ -443,8 +435,6 @@ func (s *wsSynth) ConnectWebsocket(ctx context.Context) error {
 // got first: the audio it was waiting for will not come on this connection.
 // Aura is sent a Close message first, which ends the session gracefully.
 func (s *wsSynth) DisconnectWebsocket(ctx context.Context) error {
-	s.dialMu.Lock()
-	defer s.dialMu.Unlock()
 	s.base.StopAllMetrics(ctx)
 	s.mu.Lock()
 	c := s.conn
@@ -507,8 +497,6 @@ func (s *wsSynth) write(ctx context.Context, conn *wsutil.Conn, msg wsMessage) e
 	if err != nil {
 		return err
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return conn.Write(ctx, websocket.MessageText, payload)
 }
 
@@ -530,19 +518,18 @@ func (s *wsSynth) ReceiveMessages(ctx context.Context) error {
 		return errWebsocketNotConnected
 	}
 	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case r := <-c.reads:
-			if r.err != nil {
-				return r.err
-			}
-			if r.typ == websocket.MessageBinary {
-				s.handleAudio(r.data)
-				continue
-			}
-			s.handleMessage(r.data)
+		r, err := wsutil.Next(ctx, c.reads)
+		if err != nil {
+			return err
 		}
+		if r.err != nil {
+			return r.err
+		}
+		if r.typ == websocket.MessageBinary {
+			s.handleAudio(r.data)
+			continue
+		}
+		s.handleMessage(r.data)
 	}
 }
 

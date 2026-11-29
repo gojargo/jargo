@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -205,7 +204,6 @@ type realtimeSTTStream struct {
 	// sampleRate is the rate of the audio the session is sent, which every
 	// chunk restates.
 	sampleRate int
-	writeMu    sync.Mutex
 }
 
 // realtimeSTTMessage is the subset of a transcription message we read.
@@ -239,8 +237,6 @@ func (s *realtimeSTTStream) Send(audio []byte) error {
 	if err != nil {
 		return err
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageText, payload)
 }
 
@@ -277,3 +273,8 @@ func (s *realtimeSTTStream) Recv() ([]stt.Result, error) {
 func (s *realtimeSTTStream) Close() error {
 	return s.conn.Close(websocket.StatusNormalClosure, "")
 }
+
+// AwaitsIO reports that everything the sessions wait on is their wsutil
+// connection, which lets go of the session's loop, so the service calls them
+// on the loop. It implements stt.IOAwaiter.
+func (c *realtimeSTTConnector) AwaitsIO() bool { return true }

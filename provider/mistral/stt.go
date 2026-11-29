@@ -211,9 +211,8 @@ func (c *sttConnector) sessionUpdate(sampleRate int) []byte {
 }
 
 type sttStream struct {
-	conn    *wsutil.Conn
-	ctx     context.Context
-	writeMu sync.Mutex
+	conn *wsutil.Conn
+	ctx  context.Context
 	// textMu guards the transcript being built, which the read loop extends and
 	// the start of an utterance clears.
 	textMu      sync.Mutex
@@ -227,8 +226,6 @@ func (s *sttStream) Send(audio []byte) error {
 		msgType: sttMsgAudioAppend,
 		"audio": base64.StdEncoding.EncodeToString(audio),
 	})
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageText, b)
 }
 
@@ -239,8 +236,6 @@ func (s *sttStream) Send(audio []byte) error {
 // transcript long after the turn it belonged to.
 func (s *sttStream) Finalize() error {
 	b, _ := json.Marshal(map[string]any{msgType: sttMsgAudioFlush}) //nolint:errchkjson // map of known-serializable values
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageText, b)
 }
 
@@ -312,3 +307,8 @@ type sttMessage struct {
 		Message string `json:"message"`
 	} `json:"error"`
 }
+
+// AwaitsIO reports that everything the sessions wait on is their wsutil
+// connection, which lets go of the session's loop, so the service calls them
+// on the loop. It implements stt.IOAwaiter.
+func (c *sttConnector) AwaitsIO() bool { return true }

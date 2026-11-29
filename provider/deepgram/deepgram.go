@@ -16,7 +16,6 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -31,15 +30,14 @@ const closeStreamMessage = `{"type":"CloseStream"}`
 
 // sendCloseStream tells a transcription session on conn that no more audio is
 // coming, and reports whether the socket is still open for the closing
-// handshake. writeMu is the session's own write lock.
+// handshake.
 //
 // The message is bounded by wait (wsutil.DefaultCloseTimeout when not
 // positive). An open session holds one of the account's concurrent connections,
 // and a send stuck behind a peer that has stopped reading would otherwise hold
 // the teardown, and the connection with it, for as long as the peer stays
-// silent: once wait passes the socket is dropped instead, which also releases
-// the stuck send.
-func sendCloseStream(ctx context.Context, conn *wsutil.Conn, writeMu *sync.Mutex, wait time.Duration) bool {
+// silent: once wait passes the socket is dropped instead.
+func sendCloseStream(ctx context.Context, conn *wsutil.Conn, wait time.Duration) bool {
 	if wait <= 0 {
 		wait = wsutil.DefaultCloseTimeout
 	}
@@ -47,24 +45,13 @@ func sendCloseStream(ctx context.Context, conn *wsutil.Conn, writeMu *sync.Mutex
 	// what the teardown is waiting on, so it goes out on one of its own.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wait)
 	defer cancel()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		if ctx.Err() != nil {
-			return
-		}
-		_ = conn.Write(ctx, websocket.MessageText, []byte(closeStreamMessage))
-	}()
-	select {
-	case <-done:
-		return true
-	case <-ctx.Done():
+	_ = conn.Write(ctx, websocket.MessageText, []byte(closeStreamMessage))
+	if ctx.Err() != nil {
 		slog.Debug("deepgram did not take the close in time, dropping the connection", "timeout", wait)
 		_ = conn.CloseNow()
 		return false
 	}
+	return true
 }
 
 // defaultHost is the Deepgram API host the services address when no base URL is

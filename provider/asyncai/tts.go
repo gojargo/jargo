@@ -130,10 +130,6 @@ type synthesizer struct {
 	// copied into init under mu, since a redial sends it from the receive loop.
 	live *settings.TTS
 
-	// dialMu serializes opening and closing the connection: the receive loop
-	// redials while a sentence may be reconnecting on the frame goroutine.
-	dialMu sync.Mutex
-
 	mu   sync.Mutex
 	conn *wsConn
 	// init is the message that opens a session.
@@ -300,8 +296,6 @@ func (s *synthesizer) Disconnect(ctx context.Context) {
 // here and leaves no connection behind, which a redial reads as a failed
 // attempt.
 func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
-	s.dialMu.Lock()
-	defer s.dialMu.Unlock()
 	if s.Connected() {
 		return nil
 	}
@@ -339,8 +333,6 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 // tts.WebsocketHandler. With a context still playing, the server is first told
 // to terminate every context on it.
 func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
-	s.dialMu.Lock()
-	defer s.dialMu.Unlock()
 	if s.svc != nil {
 		s.svc.StopAllMetrics(ctx)
 	}
@@ -385,16 +377,15 @@ func (s *synthesizer) ReceiveMessages(ctx context.Context) error {
 		return errNotConnected
 	}
 	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case r := <-c.reads:
-			if r.err != nil {
-				return r.err
-			}
-			if err := s.handleMessage(r.data); err != nil {
-				return err
-			}
+		r, err := wsutil.Next(ctx, c.reads)
+		if err != nil {
+			return err
+		}
+		if r.err != nil {
+			return r.err
+		}
+		if err := s.handleMessage(r.data); err != nil {
+			return err
 		}
 	}
 }

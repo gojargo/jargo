@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/url"
 	"strconv"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -172,9 +171,8 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 }
 
 type stream struct {
-	conn    *wsutil.Conn
-	ctx     context.Context
-	writeMu sync.Mutex
+	conn *wsutil.Conn
+	ctx  context.Context
 	// terminating is set once Terminate has been sent, so the Termination
 	// answering it ends the read.
 	terminating atomic.Bool
@@ -190,8 +188,6 @@ type turnMessage struct {
 
 // Send writes a chunk of PCM audio as a binary frame.
 func (s *stream) Send(audio []byte) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageBinary, audio)
 }
 
@@ -228,8 +224,6 @@ func (s *stream) Recv() ([]stt.Result, error) {
 // ends the wait early. The service drains every session it ends deliberately,
 // whether the pipeline stops or is canceled.
 func (s *stream) Drain() (time.Duration, error) {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	s.terminating.Store(true)
 	if err := s.conn.Write(s.ctx, websocket.MessageText, []byte(`{"type":"Terminate"}`)); err != nil {
 		return 0, err
@@ -242,3 +236,8 @@ func (s *stream) Drain() (time.Duration, error) {
 func (s *stream) Close() error {
 	return s.conn.Close(websocket.StatusNormalClosure, "")
 }
+
+// AwaitsIO reports that everything the sessions wait on is their wsutil
+// connection, which lets go of the session's loop, so the service calls them
+// on the loop. It implements stt.IOAwaiter.
+func (c *connector) AwaitsIO() bool { return true }

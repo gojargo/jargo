@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -168,9 +167,8 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 }
 
 type sttStream struct {
-	conn    *wsutil.Conn
-	ctx     context.Context
-	writeMu sync.Mutex
+	conn *wsutil.Conn
+	ctx  context.Context
 }
 
 // sttMessage is the subset of a Pulse transcription message we read.
@@ -183,8 +181,6 @@ type sttMessage struct {
 
 // Send writes a chunk of 16-bit mono PCM to the session.
 func (s *sttStream) Send(audio []byte) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageBinary, audio)
 }
 
@@ -192,8 +188,6 @@ func (s *sttStream) Send(audio []byte) error {
 // stays open for the next one, so there is no reconnection to pay for between
 // turns.
 func (s *sttStream) Finalize() error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageText, []byte(`{"type":"finalize"}`))
 }
 
@@ -229,3 +223,8 @@ func (s *sttStream) Recv() ([]stt.Result, error) {
 func (s *sttStream) Close() error {
 	return s.conn.Close(websocket.StatusNormalClosure, "")
 }
+
+// AwaitsIO reports that everything the sessions wait on is their wsutil
+// connection, which lets go of the session's loop, so the service calls them
+// on the loop. It implements stt.IOAwaiter.
+func (c *connector) AwaitsIO() bool { return true }

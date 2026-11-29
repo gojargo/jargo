@@ -4,30 +4,31 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/tasks"
 )
 
-// newTestStream builds a stream with no connection under it. The reader
-// goroutine is what talks to the connection, so feeding its channel drives the
-// stream exactly as the server would.
+// newTestStream builds a stream with no connection under it. The read task is
+// what talks to the connection, so feeding its queue drives the stream exactly
+// as the server would.
 func newTestStream() *sttStream {
 	return &sttStream{
 		ctx:   context.Background(),
 		lang:  "en",
-		reads: make(chan sttRead, 16),
-		done:  make(chan struct{}),
+		reads: tasks.NewQueue[sttRead](),
 	}
 }
 
-// feed queues messages as the reader would have delivered them.
+// feed queues messages as the read task would have delivered them.
 func (s *sttStream) feed(msgs ...sttMessage) {
 	for _, m := range msgs {
-		s.reads <- sttRead{msg: m}
+		s.reads.Put(sttRead{msg: m})
 	}
 }
 
@@ -175,10 +176,10 @@ func TestRecvIgnoresAFlushWithNothingToSettle(t *testing.T) {
 }
 
 // TestRecvEndsWhenTheReaderStops covers the connection going away: the stream
-// reports the end rather than blocking on a channel nobody will write to again.
+// reports the end rather than blocking on a queue nobody will add to again.
 func TestRecvEndsWhenTheReaderStops(t *testing.T) {
 	s := newTestStream()
-	close(s.reads)
+	s.reads.Put(sttRead{err: io.EOF})
 
 	if _, err := s.Recv(); err == nil {
 		t.Error("the stream did not report the reader having stopped")
@@ -191,7 +192,7 @@ func TestRecvEndsWhenTheReaderStops(t *testing.T) {
 var errDropped = errors.New("connection dropped")
 
 // drop queues the connection failing, as the reader would have delivered it.
-func (s *sttStream) drop() { s.reads <- sttRead{err: errDropped} }
+func (s *sttStream) drop() { s.reads.Put(sttRead{err: errDropped}) }
 
 // TestRecvADropReturnsTheTextSoFarWithoutEndingTheTurn covers the connection
 // dropping mid-utterance. The server's decoder state goes with the connection,

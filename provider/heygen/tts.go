@@ -263,10 +263,6 @@ type synthesizer struct {
 	// keepaliveInterval is held here so a test can shorten it.
 	keepaliveInterval time.Duration
 
-	// dialMu serializes opening and closing the connection: the receive loop
-	// redials while a sentence may be connecting on the frame goroutine.
-	dialMu sync.Mutex
-
 	// mu guards everything below. It is never held across a call into the host
 	// or a write.
 	mu   sync.Mutex
@@ -382,8 +378,6 @@ func (s *synthesizer) Disconnect(ctx context.Context) {
 // HeyGen's reason, and the wait it asks for in Retry-After holds off the next
 // handshake.
 func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
-	s.dialMu.Lock()
-	defer s.dialMu.Unlock()
 	if s.Connected() {
 		return nil
 	}
@@ -438,8 +432,6 @@ func isDigits(v string) bool {
 // tts.WebsocketHandler. What the service was timing is reported as far as it
 // got, and the contexts HeyGen held open on the connection are forgotten.
 func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
-	s.dialMu.Lock()
-	defer s.dialMu.Unlock()
 	s.svc.StopAllMetrics(ctx)
 	s.mu.Lock()
 	conn := s.conn

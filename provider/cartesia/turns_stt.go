@@ -463,10 +463,9 @@ func (c *turnsConnector) report(ctx context.Context, err error) {
 }
 
 type turnsStream struct {
-	conn    *wsutil.Conn
-	ctx     context.Context
-	cfg     TurnsSTTConfig
-	writeMu sync.Mutex
+	conn *wsutil.Conn
+	ctx  context.Context
+	cfg  TurnsSTTConfig
 	// report puts an error the server sent on the pipeline.
 	report func(ctx context.Context, err error)
 	// closed is told once the session is closed.
@@ -620,8 +619,6 @@ func (m turnsMessage) serverError() error {
 
 // Send writes a chunk of PCM as a binary frame.
 func (s *turnsStream) Send(audio []byte) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageBinary, audio)
 }
 
@@ -704,8 +701,6 @@ func (s *turnsStream) Drain() (time.Duration, error) {
 	if err != nil {
 		return 0, err
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	// Its own context: the session's is canceled as the pipeline stops, and the
 	// request is what the drain is waiting on.
 	if err := s.conn.Write(context.Background(), websocket.MessageText, b); err != nil {
@@ -720,8 +715,6 @@ func (s *turnsStream) sendConfig(hints []string) error {
 	if err != nil {
 		return err
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageText, b)
 }
 
@@ -741,3 +734,8 @@ func call(fn func(string), transcript string) {
 		fn(transcript)
 	}
 }
+
+// AwaitsIO reports that everything the sessions wait on is their wsutil
+// connection, which lets go of the session's loop, so the service calls them
+// on the loop. It implements stt.IOAwaiter.
+func (c *turnsConnector) AwaitsIO() bool { return true }

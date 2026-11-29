@@ -63,14 +63,14 @@ func (c *readerConn) read() {
 	}
 }
 
-// next waits for the next message, until ctx ends.
+// next waits for the next message, until ctx ends, letting go of the session's
+// loop while it waits.
 func (c *readerConn) next(ctx context.Context) (websocket.MessageType, []byte, error) {
-	select {
-	case <-ctx.Done():
-		return 0, nil, ctx.Err()
-	case r := <-c.reads:
-		return r.typ, r.data, r.err
+	r, err := wsutil.Next(ctx, c.reads)
+	if err != nil {
+		return 0, nil, err
 	}
+	return r.typ, r.data, r.err
 }
 
 // open reports whether the connection is still being read.

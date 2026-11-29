@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -120,10 +119,9 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 }
 
 type stream struct {
-	conn    *wsutil.Conn
-	ctx     context.Context
-	writeMu sync.Mutex
-	lang    string
+	conn *wsutil.Conn
+	ctx  context.Context
+	lang string
 }
 
 // sttEvent is the subset of a Together transcription event we read.
@@ -145,8 +143,6 @@ func (s *stream) Send(audio []byte) error {
 	if err != nil {
 		return err
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageText, msg)
 }
 
@@ -181,3 +177,8 @@ func (s *stream) Recv() ([]stt.Result, error) {
 func (s *stream) Close() error {
 	return s.conn.Close(websocket.StatusNormalClosure, "")
 }
+
+// AwaitsIO reports that everything the sessions wait on is their wsutil
+// connection, which lets go of the session's loop, so the service calls them
+// on the loop. It implements stt.IOAwaiter.
+func (c *connector) AwaitsIO() bool { return true }

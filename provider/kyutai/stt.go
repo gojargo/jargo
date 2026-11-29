@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"strings"
-	"sync"
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/service/stt"
@@ -89,9 +88,6 @@ type stream struct {
 	conn *wsutil.Conn
 	ctx  context.Context
 
-	// Send side (pipeline goroutine): writeMu guards writes against Close, and
-	// pending holds samples awaiting a full 1920-sample frame.
-	writeMu sync.Mutex
 	pending []float32
 
 	// Receive side (read-loop goroutine): the running utterance and whether a
@@ -120,8 +116,6 @@ func (s *stream) sendAudio(pcm []float32) error {
 	if err != nil {
 		return err
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageBinary, b)
 }
 
@@ -181,3 +175,8 @@ func (s *stream) handle(m sttMsg) (stt.Result, bool) {
 func (s *stream) Close() error {
 	return s.conn.Close(websocket.StatusNormalClosure, "")
 }
+
+// AwaitsIO reports that everything the sessions wait on is their wsutil
+// connection, which lets go of the session's loop, so the service calls them
+// on the loop. It implements stt.IOAwaiter.
+func (c *connector) AwaitsIO() bool { return true }

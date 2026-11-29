@@ -240,9 +240,6 @@ type realtimeSynthesizer struct {
 	// write sends one message on a connection.
 	write func(ctx context.Context, conn *wsutil.Conn, payload []byte) error
 
-	// writeMu serializes writes; the connection permits one writer at a time.
-	writeMu sync.Mutex
-
 	// mu guards everything below. It is never held across a call into the host
 	// or a write.
 	mu   sync.Mutex
@@ -811,8 +808,6 @@ func (s *realtimeSynthesizer) send(ctx context.Context, msg map[string]any) erro
 	if err != nil {
 		return err
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.write(ctx, conn, payload)
 }
 

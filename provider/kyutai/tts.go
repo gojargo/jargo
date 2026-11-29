@@ -78,6 +78,10 @@ type synthesizer struct {
 // SampleRate reports the PCM rate emitted downstream.
 func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
 
+// AwaitsIO reports that everything the synthesizer waits on is its wsutil
+// connection, which lets go of the session's loop, implementing tts.IOAwaiter.
+func (s *synthesizer) AwaitsIO() bool { return true }
+
 // Synthesize opens a TTS session, streams the sentence word-by-word, then emits
 // the returned PCM audio chunks until the server closes the stream.
 func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {

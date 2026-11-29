@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -373,9 +372,8 @@ func encodeQuery(q url.Values) string {
 }
 
 type sttStream struct {
-	conn    *wsutil.Conn
-	ctx     context.Context
-	writeMu sync.Mutex
+	conn *wsutil.Conn
+	ctx  context.Context
 	// report puts an error the server sent on the pipeline.
 	report func(ctx context.Context, msg string)
 }
@@ -391,8 +389,6 @@ type sttMessage struct {
 
 // Send writes a chunk of PCM as a binary frame.
 func (s *sttStream) Send(audio []byte) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageBinary, audio)
 }
 
@@ -400,8 +396,6 @@ func (s *sttStream) Send(audio []byte) error {
 // what it has rather than waiting on its own endpointing. The session carries on
 // afterwards for the next utterance.
 func (s *sttStream) Finalize() error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageText, []byte("finalize"))
 }
 
@@ -434,9 +428,12 @@ func (s *sttStream) Recv() ([]stt.Result, error) {
 
 // Close signals end of audio and closes the socket.
 func (s *sttStream) Close() error {
-	s.writeMu.Lock()
 	// "done" tells Cartesia the audio stream is complete.
 	_ = s.conn.Write(context.Background(), websocket.MessageText, []byte("done"))
-	s.writeMu.Unlock()
 	return s.conn.Close(websocket.StatusNormalClosure, "")
 }
+
+// AwaitsIO reports that everything the sessions wait on is their wsutil
+// connection, which lets go of the session's loop, so the service calls them
+// on the loop. It implements stt.IOAwaiter.
+func (c *sttConnector) AwaitsIO() bool { return true }

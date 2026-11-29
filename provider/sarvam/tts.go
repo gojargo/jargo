@@ -327,10 +327,6 @@ type synthesizer struct {
 	live *TTSSettings
 	mc   ttsModelConfig
 
-	// dialMu serializes opening and closing the connection: the receive loop
-	// redials while a sentence may be reconnecting on the frame goroutine.
-	dialMu sync.Mutex
-
 	mu       sync.Mutex
 	conn     *ttsConn
 	endpoint string
@@ -478,8 +474,6 @@ func (s *synthesizer) Disconnect(ctx context.Context) {
 // reported here and leaves no connection behind, which a redial reads as a
 // failed attempt.
 func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
-	s.dialMu.Lock()
-	defer s.dialMu.Unlock()
 	if s.Connected() {
 		return nil
 	}
@@ -543,8 +537,6 @@ func (s *synthesizer) sendConfig(ctx context.Context) error {
 // tts.WebsocketHandler. What the service was timing is reported as far as it
 // got first: the audio it was waiting for will not come on this connection.
 func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
-	s.dialMu.Lock()
-	defer s.dialMu.Unlock()
 	if s.svc != nil {
 		s.svc.StopAllMetrics(ctx)
 	}
@@ -581,19 +573,18 @@ func (s *synthesizer) ReceiveMessages(ctx context.Context) error {
 		return errTTSNotConnected
 	}
 	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case r := <-c.reads:
-			if r.err != nil {
-				return r.err
-			}
-			if r.typ != websocket.MessageText {
-				continue
-			}
-			if err := s.handleMessage(ctx, r.data); err != nil {
-				return err
-			}
+		r, err := wsutil.Next(ctx, c.reads)
+		if err != nil {
+			return err
+		}
+		if r.err != nil {
+			return r.err
+		}
+		if r.typ != websocket.MessageText {
+			continue
+		}
+		if err := s.handleMessage(ctx, r.data); err != nil {
+			return err
 		}
 	}
 }

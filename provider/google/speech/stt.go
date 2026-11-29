@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/tasks"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -488,8 +489,21 @@ func (c *sttConnector) Connect(ctx context.Context, sampleRate int) (stt.Stream,
 		done:       make(chan struct{}),
 	}
 	s.setStreamStartTime(time.Now())
-	go s.streamAudio()
+	// The streaming task, as the reference has. It is not canceled before it
+	// runs: it notices the stream's context ending itself, and closes done
+	// either way.
+	c.taskManager().CreateTask(context.WithoutCancel(streamCtx), "stream_audio",
+		func(context.Context) { s.streamAudio() })
 	return s, nil
+}
+
+// taskManager is the task manager of the service the connector drives, nil
+// when it drives none.
+func (c *sttConnector) taskManager() *tasks.Manager {
+	if c.svc == nil {
+		return nil
+	}
+	return c.svc.TaskManager()
 }
 
 // pushError reports a failed call on the pipeline. It is not fatal: the call
@@ -580,15 +594,21 @@ func (s *sttStream) limitReached() bool {
 // opens once there is audio to send. One that ended at the streaming limit is
 // followed by the next at once; one that failed is reported and followed by
 // the next a second later; one Google ended on its own ends the session.
+//
+// It runs on the session's loop, and lets go of it while it waits: the gRPC
+// client blocks, so each call runs off the loop.
 func (s *sttStream) streamAudio() {
 	defer close(s.done)
 	for {
-		if !s.queue.wait(s.ctx) {
+		var queued bool
+		tasks.Await(func() { queued = s.queue.wait(s.ctx) })
+		if !queued {
 			s.err = s.ctx.Err()
 			return
 		}
 
-		err := s.recognize()
+		var err error
+		tasks.Await(func() { err = s.recognize() })
 		if s.ctx.Err() != nil {
 			s.err = s.ctx.Err()
 			return
@@ -606,11 +626,9 @@ func (s *sttStream) streamAudio() {
 		}
 
 		s.connector.pushError(s.ctx, err)
-		select {
-		case <-s.ctx.Done():
+		if tasks.Sleep(s.ctx, reconnectDelay) != nil {
 			s.err = s.ctx.Err()
 			return
-		case <-time.After(reconnectDelay):
 		}
 		s.setStreamStartTime(time.Now())
 	}

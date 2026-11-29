@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/tasks"
 )
 
 const (
@@ -425,7 +426,11 @@ func (c *sttConnector) reportError(ctx context.Context, err error) {
 	if re := asRimeError(err); re != nil {
 		category = errorCategory(re)
 	}
-	c.svc.PushError(ctx, msg, err, false, processor.WithErrorCategory(category))
+	// The Rime client blocks, so the session runs off the session's loop, and
+	// the report takes the loop.
+	c.svc.EventLoop().Run(func() {
+		c.svc.PushError(ctx, msg, err, false, processor.WithErrorCategory(category))
+	})
 }
 
 // frameLanguage is the language a transcript is labeled with: tag when it
@@ -483,7 +488,9 @@ type sttSession struct {
 	sendRate int
 	// wake tells the read that something changed.
 	wake chan struct{}
-	wg   sync.WaitGroup
+	// segmentTasks transcribe the segments, one task each; Close waits for
+	// them. Guarded by mu.
+	segmentTasks []*tasks.Task
 
 	mu    sync.Mutex
 	queue []sessionItem
@@ -581,7 +588,24 @@ func (s *sttSession) SpeechStarted() {
 		seg.audio.put(preSpeech)
 	}
 	s.running++
-	s.wg.Go(func() { s.transcribe(seg) })
+	// A task of the service per segment. The Rime client blocks on its own
+	// goroutines, so the transcription runs off the session's loop. The task is
+	// not canceled before it runs: the transcription notices the session's
+	// context ending itself, and accounts for the segment either way.
+	name := fmt.Sprintf("rime_stt_%d", seg.number)
+	s.segmentTasks = append(s.segmentTasks,
+		s.c.taskManager().CreateTask(context.WithoutCancel(s.ctx), name, func(context.Context) {
+			tasks.Await(func() { s.transcribe(seg) })
+		}))
+}
+
+// taskManager is the task manager of the service the connector drives, nil
+// when it drives none.
+func (c *sttConnector) taskManager() *tasks.Manager {
+	if c == nil || c.svc == nil {
+		return nil
+	}
+	return c.svc.TaskManager()
 }
 
 // Finalize ends the segment, which asks Rime for its final transcript. With a
@@ -637,7 +661,15 @@ func (s *sttSession) Close() error {
 	s.endSegmentLocked()
 	s.mu.Unlock()
 	s.cancel()
-	s.wg.Wait()
+	s.mu.Lock()
+	segmentTasks := s.segmentTasks
+	s.segmentTasks = nil
+	s.mu.Unlock()
+	// Close is called off the session's loop (the client blocks), so the wait
+	// is a plain one.
+	for _, t := range segmentTasks {
+		<-t.Done()
+	}
 	s.signal()
 	return s.client.close()
 }

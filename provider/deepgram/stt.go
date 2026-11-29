@@ -14,10 +14,12 @@ import (
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/tasks"
 )
 
 const (
@@ -447,22 +449,31 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 		return nil, err
 	}
 	s := &stream{
-		conn: conn, ctx: ctx, stop: make(chan struct{}), closeWait: c.closeStreamTimeout,
+		conn: conn, ctx: ctx, closeWait: c.closeStreamTimeout,
 		requestFinalize: c.requestFinalize,
+		tasks:           c.taskManager(),
 	}
-	s.wg.Go(s.keepAlive)
+	s.keepaliveTask = s.tasks.CreateTask(ctx, "keepalive", s.keepaliveTaskHandler)
 	return s, nil
 }
 
+// taskManager is the task manager of the service the connector drives, nil
+// when it drives none.
+func (c *connector) taskManager() *tasks.Manager {
+	if c.svc == nil {
+		return nil
+	}
+	return c.svc.TaskManager()
+}
+
 type stream struct {
-	conn    *wsutil.Conn
-	ctx     context.Context
-	writeMu sync.Mutex
-	wg      sync.WaitGroup
-	// stop is closed by Close, which ends the keepalive: Close runs while the
+	conn *wsutil.Conn
+	ctx  context.Context
+	// tasks runs the keepalive task, which Close cancels: Close runs while the
 	// session's context is still live.
-	stop      chan struct{}
-	closeOnce sync.Once
+	tasks         *tasks.Manager
+	keepaliveTask *tasks.Task
+	closeOnce     sync.Once
 	// closeWait bounds telling Deepgram the session is ending.
 	closeWait time.Duration
 	// requestFinalize records a finalize asked for with the service; nil for a
@@ -487,8 +498,6 @@ type dgMessage struct {
 
 // Send writes a chunk of PCM audio as a binary frame.
 func (s *stream) Send(audio []byte) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageBinary, audio)
 }
 
@@ -551,32 +560,22 @@ func (s *stream) Finalize() error {
 	if s.requestFinalize != nil {
 		s.requestFinalize()
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageText, []byte(`{"type":"Finalize"}`))
 }
 
-// keepAlive sends a periodic KeepAlive so Deepgram does not close an idle
-// connection during silence.
-func (s *stream) keepAlive() {
-	ticker := time.NewTicker(keepAlivePeriod)
-	defer ticker.Stop()
+// keepaliveTaskHandler sends a periodic KeepAlive so Deepgram does not close
+// an idle connection during silence.
+func (s *stream) keepaliveTaskHandler(ctx context.Context) {
 	for {
-		select {
-		case <-s.ctx.Done():
+		if tasks.Sleep(ctx, keepAlivePeriod) != nil {
 			return
-		case <-s.stop:
-			return
-		case <-ticker.C:
-			s.writeMu.Lock()
-			err := s.conn.Write(s.ctx, websocket.MessageText, []byte(`{"type":"KeepAlive"}`))
-			s.writeMu.Unlock()
-			if err != nil {
-				// Deepgram closes the session ten seconds after the last thing
-				// it heard, so a keepalive that does not land is the session
-				// about to go with it.
-				slog.Warn("keeping the deepgram transcription session alive failed", "err", err)
-			}
+		}
+		err := s.conn.Write(ctx, websocket.MessageText, []byte(`{"type":"KeepAlive"}`))
+		if err != nil && ctx.Err() == nil {
+			// Deepgram closes the session ten seconds after the last thing it
+			// heard, so a keepalive that does not land is the session about to
+			// go with it.
+			slog.Warn("keeping the deepgram transcription session alive failed", "err", err)
 		}
 	}
 }
@@ -585,11 +584,17 @@ func (s *stream) keepAlive() {
 // holds one of the account's concurrent connections, so the socket is closed
 // whether or not the ask went out (see sendCloseStream).
 func (s *stream) Close() error {
-	s.closeOnce.Do(func() { close(s.stop) })
-	open := sendCloseStream(s.ctx, s.conn, &s.writeMu, s.closeWait)
-	s.wg.Wait()
+	s.closeOnce.Do(func() {
+		_ = s.tasks.CancelTask(context.Background(), s.keepaliveTask, processor.DefaultCancelTaskTimeout)
+	})
+	open := sendCloseStream(s.ctx, s.conn, s.closeWait)
 	if !open {
 		return nil
 	}
 	return s.conn.Close(websocket.StatusNormalClosure, "")
 }
+
+// AwaitsIO reports that everything the sessions wait on is their wsutil
+// connection, which lets go of the session's loop, so the service calls them
+// on the loop. It implements stt.IOAwaiter.
+func (c *connector) AwaitsIO() bool { return true }

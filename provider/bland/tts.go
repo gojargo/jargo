@@ -184,10 +184,6 @@ type synthesizer struct {
 	// readyTimeout bounds the wait for the session to be admitted.
 	readyTimeout time.Duration
 
-	// dialMu serializes opening and closing the connection: the receive loop
-	// redials while a turn may be reconnecting on the frame goroutine.
-	dialMu sync.Mutex
-
 	mu   sync.Mutex
 	conn *wsConn
 }
@@ -319,8 +315,6 @@ func (s *synthesizer) Disconnect(ctx context.Context) {
 // which a redial reads as a failed attempt; one the caller canceled is not
 // reported.
 func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
-	s.dialMu.Lock()
-	defer s.dialMu.Unlock()
 	if s.Connected() {
 		return nil
 	}
@@ -338,7 +332,7 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 	}
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil
+			return nil //nolint:nilerr // a dial stopped with the session is not a failure
 		}
 		ef := frames.NewErrorFrame(fmt.Sprintf("%s error: %v", s.svc.Name(), err))
 		ef.Err = err
@@ -412,8 +406,6 @@ func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
 // socket is closed. A settle that does not complete costs nothing, since the
 // server bills on disconnect regardless: it is logged, not reported.
 func (s *synthesizer) closeSocket(ctx context.Context) {
-	s.dialMu.Lock()
-	defer s.dialMu.Unlock()
 	s.mu.Lock()
 	c := s.conn
 	s.conn = nil
@@ -443,26 +435,25 @@ func (s *synthesizer) settle(ctx context.Context, c *wsConn) error {
 	if err := writeJSON(ctx, c.conn, map[string]any{keyType: msgClose}); err != nil {
 		return err
 	}
-	timeout := time.NewTimer(closeTimeout)
-	defer timeout.Stop()
+	waitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
+	defer cancel()
 	for {
-		select {
-		case <-timeout.C:
+		r, err := wsutil.Next(waitCtx, c.reads)
+		if err != nil {
 			return context.DeadlineExceeded
-		case r := <-c.reads:
-			if r.err != nil {
-				return r.err
-			}
-			if r.typ != websocket.MessageText {
-				continue
-			}
-			var msg map[string]any
-			if err := json.Unmarshal(r.data, &msg); err != nil {
-				return err
-			}
-			if msg[keyType] == msgDone {
-				return nil
-			}
+		}
+		if r.err != nil {
+			return r.err
+		}
+		if r.typ != websocket.MessageText {
+			continue
+		}
+		var msg map[string]any
+		if err := json.Unmarshal(r.data, &msg); err != nil {
+			return err
+		}
+		if msg[keyType] == msgDone {
+			return nil
 		}
 	}
 }
@@ -490,15 +481,14 @@ func (s *synthesizer) ReceiveMessages(ctx context.Context) error {
 		return errNotConnected
 	}
 	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case r := <-c.reads:
-			if r.err != nil {
-				return r.err
-			}
-			s.handleMessage(ctx, r.typ, r.data)
+		r, err := wsutil.Next(ctx, c.reads)
+		if err != nil {
+			return err
 		}
+		if r.err != nil {
+			return r.err
+		}
+		s.handleMessage(ctx, r.typ, r.data)
 	}
 }
 

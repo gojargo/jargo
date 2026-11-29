@@ -184,10 +184,6 @@ type synthesizer struct {
 	// mu, since a redial uses them from the receive loop.
 	live *TTSSettings
 
-	// dialMu serializes opening and closing the connection: the receive loop
-	// redials while a sentence may be reconnecting on the frame goroutine.
-	dialMu sync.Mutex
-
 	mu       sync.Mutex
 	conn     *ttsConn
 	endpoint string
@@ -349,8 +345,6 @@ func (s *synthesizer) Disconnect(ctx context.Context) {
 // failed attempt. The session update failing is only warned about: the URL
 // already names the voice.
 func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
-	s.dialMu.Lock()
-	defer s.dialMu.Unlock()
 	if s.Connected() {
 		return nil
 	}
@@ -389,8 +383,6 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 // DisconnectWebsocket closes the connection and forgets its session,
 // implementing tts.WebsocketHandler.
 func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
-	s.dialMu.Lock()
-	defer s.dialMu.Unlock()
 	s.mu.Lock()
 	c := s.conn
 	s.conn, s.sessionID = nil, ""
@@ -424,19 +416,18 @@ func (s *synthesizer) ReceiveMessages(ctx context.Context) error {
 		return errTTSNotConnected
 	}
 	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case r := <-c.reads:
-			if r.err != nil {
-				return r.err
-			}
-			if r.typ != websocket.MessageText {
-				continue
-			}
-			if err := s.handleMessage(ctx, r.data); err != nil {
-				return err
-			}
+		r, err := wsutil.Next(ctx, c.reads)
+		if err != nil {
+			return err
+		}
+		if r.err != nil {
+			return r.err
+		}
+		if r.typ != websocket.MessageText {
+			continue
+		}
+		if err := s.handleMessage(ctx, r.data); err != nil {
+			return err
 		}
 	}
 }

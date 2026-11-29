@@ -145,9 +145,6 @@ type ttsSynthesizer struct {
 	// connection with backoff, and reports what fails.
 	ws *tts.Websocket
 
-	// writeMu serializes writes; the connection permits one writer at a time.
-	writeMu sync.Mutex
-
 	// mu guards the connection and the requests set up on it. It is never held
 	// across a call into the host: appending blocks while the audio plays out.
 	mu   sync.Mutex
@@ -287,8 +284,6 @@ func (s *ttsSynthesizer) send(ctx context.Context, msg map[string]any) error {
 	if err != nil {
 		return err
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return conn.Write(ctx, websocket.MessageText, payload)
 }
 

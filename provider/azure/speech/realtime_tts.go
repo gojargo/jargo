@@ -12,7 +12,9 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/tasks"
 	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
 )
@@ -137,6 +139,7 @@ func newRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) (*tts.Base, *real
 	}
 	b := tts.New("AzureRealtimeTTS", s, opts...)
 	s.base = b
+	s.speech.createTask = b.CreateTask
 	if cfg.TextAggregation == frames.TextTypeToken {
 		b.SetTextAggregator(ttstext.NewTokenAggregator())
 	}
@@ -162,11 +165,14 @@ type wordItem struct {
 
 // realtimeSynthesizer synthesizes one sentence at a time, streaming its audio
 // as it arrives. The synthesis reports its audio, its word boundaries and its
-// end through handlers called from the goroutine reading the connection; the
-// audio goes on a queue that RunTTS yields from, and the words on a queue a
-// goroutine of their own reports to the base. The end of the synthesis is
-// routed through the word queue, so every word is reported before the audio
-// stream ends.
+// end through handlers called from the task reading the connection; the audio
+// goes on a queue that RunTTS yields from, and the words on a queue the word
+// processor task reports to the base. The end of the synthesis is routed
+// through the word queue, so every word is reported before the audio stream
+// ends.
+//
+// Everything it waits on is the connection or one of its queues, which let go
+// of the session's loop, so the base calls it on the loop (see AwaitsIO).
 type realtimeSynthesizer struct {
 	cfg    RealtimeTTSConfig
 	live   *TTSSettings
@@ -176,12 +182,11 @@ type realtimeSynthesizer struct {
 	audioQueue        *queue[audioItem]
 	wordBoundaryQueue *queue[*wordItem]
 
-	// taskMu guards the word processor.
+	// taskMu guards the word processor task.
 	taskMu            sync.Mutex
-	wordProcessorStop context.CancelFunc
-	wordProcessorDone chan struct{}
+	wordProcessorTask *tasks.Task
 
-	// mu guards everything below, which the handlers write from the goroutine
+	// mu guards everything below, which the handlers write from the task
 	// reading the connection.
 	mu sync.Mutex
 	// cumulativeAudioOffset is how much audio the turn's earlier sentences
@@ -230,17 +235,16 @@ func (s *realtimeSynthesizer) ExpressionAdapter() expressive.ExpressionAdapter {
 func (s *realtimeSynthesizer) Start(ctx context.Context) {
 	s.taskMu.Lock()
 	defer s.taskMu.Unlock()
-	if s.wordProcessorStop != nil {
+	if s.wordProcessorTask != nil {
 		return
 	}
-	runCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
-	done := make(chan struct{})
-	s.wordProcessorStop, s.wordProcessorDone = stop, done
-	go func() {
-		defer close(done)
-		s.wordProcessorTaskHandler(runCtx)
-	}()
+	s.wordProcessorTask = s.base.CreateTask(context.WithoutCancel(ctx), "word_processor",
+		s.wordProcessorTaskHandler)
 }
+
+// AwaitsIO reports that everything the synthesizer waits on lets go of the
+// session's loop, implementing tts.IOAwaiter.
+func (s *realtimeSynthesizer) AwaitsIO() bool { return true }
 
 // Close stops the word processor and closes the connection, implementing
 // tts.Closer.
@@ -249,15 +253,15 @@ func (s *realtimeSynthesizer) Close() error {
 	return s.speech.close()
 }
 
-// stopTasks stops the word processor. It is idempotent.
+// stopTasks cancels the word processor task and waits for it. It is
+// idempotent.
 func (s *realtimeSynthesizer) stopTasks() {
 	s.taskMu.Lock()
-	stop, done := s.wordProcessorStop, s.wordProcessorDone
-	s.wordProcessorStop, s.wordProcessorDone = nil, nil
+	task := s.wordProcessorTask
+	s.wordProcessorTask = nil
 	s.taskMu.Unlock()
-	if stop != nil {
-		stop()
-		<-done
+	if task != nil {
+		_ = s.base.CancelTask(context.Background(), task, processor.DefaultCancelTaskTimeout)
 	}
 }
 
@@ -586,61 +590,33 @@ func (s *realtimeSynthesizer) RunTTSTimed(
 	return s.RunTTS(ctx, text, contextID, yield)
 }
 
-// queue is an unbounded FIFO queue. A put never blocks, so the goroutine
-// reading the connection is never held up by a consumer.
+// queue is an unbounded FIFO queue. A put never blocks, so the task reading
+// the connection is never held up by a consumer.
 type queue[T any] struct {
-	mu    sync.Mutex
-	items []T
-	ready chan struct{}
+	q *tasks.Queue[T]
 }
 
-func newQueue[T any]() *queue[T] { return &queue[T]{ready: make(chan struct{}, 1)} }
+func newQueue[T any]() *queue[T] { return &queue[T]{q: tasks.NewQueue[T]()} }
 
 // put adds v to the back of the queue.
-func (q *queue[T]) put(v T) {
-	q.mu.Lock()
-	q.items = append(q.items, v)
-	q.mu.Unlock()
-	q.signal()
-}
+func (q *queue[T]) put(v T) { q.q.Put(v) }
 
 // get takes the item at the front of the queue, waiting for one until ctx is
-// done.
+// done, and letting the session's other tasks run meanwhile.
 func (q *queue[T]) get(ctx context.Context) (T, error) {
-	for {
-		q.mu.Lock()
-		if len(q.items) > 0 {
-			v := q.items[0]
-			q.items = q.items[1:]
-			more := len(q.items) > 0
-			q.mu.Unlock()
-			if more {
-				q.signal()
-			}
-			return v, nil
-		}
-		q.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			var zero T
-			return zero, ctx.Err()
-		case <-q.ready:
-		}
+	v, ok := q.q.Get(ctx, tasks.Current())
+	if !ok {
+		return v, ctx.Err()
 	}
+	return v, nil
 }
 
 // drain empties the queue.
 func (q *queue[T]) drain() {
-	q.mu.Lock()
-	q.items = nil
-	q.mu.Unlock()
-}
-
-// signal wakes a waiting get.
-func (q *queue[T]) signal() {
-	select {
-	case q.ready <- struct{}{}:
-	default:
+	for {
+		if _, ok := q.q.GetNowait(); !ok {
+			return
+		}
 	}
 }
 
@@ -653,4 +629,5 @@ var (
 	_ tts.AudioContextInterrupter   = (*realtimeSynthesizer)(nil)
 	_ tts.Describer                 = (*realtimeSynthesizer)(nil)
 	_ tts.ExpressionAdapterProvider = (*realtimeSynthesizer)(nil)
+	_ tts.IOAwaiter                 = (*realtimeSynthesizer)(nil)
 )

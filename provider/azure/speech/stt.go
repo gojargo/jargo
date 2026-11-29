@@ -210,13 +210,9 @@ type sttStream struct {
 	// lang is the configured locale echoed on results.
 	lang string
 
-	writeMu sync.Mutex
-
 	// idMu guards requestID, which correlates every message of the current turn.
 	// Azure ends a turn after each utterance and the next runs under a fresh id,
-	// so the send side reads it while the receive side rewrites it. It is
-	// deliberately not writeMu: rendering a message's headers reads the id
-	// before taking the write lock.
+	// so the send side reads it while the receive side rewrites it.
 	idMu      sync.RWMutex
 	requestID string
 }
@@ -302,8 +298,6 @@ func messageHeaders(path, requestID, contentType string) string {
 // sendText writes a text message: the headers, a blank line, then the body.
 func (s *sttStream) sendText(path, body string) error {
 	payload := s.headers(path, "application/json") + "\r\n" + body
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageText, []byte(payload))
 }
 
@@ -316,8 +310,6 @@ func (s *sttStream) sendBinary(path, contentType string, payload []byte) error {
 	copy(frame[2:], headers)
 	copy(frame[2+len(headers):], payload)
 
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return s.conn.Write(s.ctx, websocket.MessageBinary, frame)
 }
 
@@ -445,3 +437,8 @@ func (s *sttStream) Close() error {
 	_ = s.sendBinary(pathAudio, "", nil)
 	return s.conn.Close(websocket.StatusNormalClosure, "")
 }
+
+// AwaitsIO reports that everything the sessions wait on is their wsutil
+// connection, which lets go of the session's loop, so the service calls them
+// on the loop. It implements stt.IOAwaiter.
+func (c *sttConnector) AwaitsIO() bool { return true }

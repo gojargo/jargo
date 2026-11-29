@@ -14,6 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // This file speaks Azure's speech synthesis WebSocket protocol: the part of the
@@ -140,9 +141,9 @@ type speechSynthesizer struct {
 	// when the service does not report its length.
 	bytesPerSecond int
 	handlers       synthesisHandlers
-
-	// writeMu serializes writes; the connection permits one writer at a time.
-	writeMu sync.Mutex
+	// createTask starts a task of the service, which the connection is read
+	// on.
+	createTask func(ctx context.Context, name string, fn func(ctx context.Context)) *tasks.Task
 
 	// mu guards everything below. It is never held across a handler or a write.
 	mu        sync.Mutex
@@ -304,7 +305,7 @@ func (s *speechSynthesizer) fetchConnection(ctx context.Context, requestID strin
 	if old != nil {
 		_ = old.CloseNow()
 	}
-	go s.receive(context.WithoutCancel(ctx), conn)
+	s.createTask(context.WithoutCancel(ctx), "receive", func(ctx context.Context) { s.receive(ctx, conn) })
 	return conn, nil
 }
 
@@ -316,8 +317,6 @@ func (s *speechSynthesizer) send(
 		return errSynthesisNotConnected
 	}
 	payload := messageHeaders(path, requestID, contentType) + "\r\n" + body
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return conn.Write(ctx, websocket.MessageText, []byte(payload))
 }
 

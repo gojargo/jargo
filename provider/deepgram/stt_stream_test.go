@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +23,9 @@ type listenSession struct {
 	text   chan string
 	// ended is closed once the connection is over, from the server's side.
 	ended chan struct{}
+	// stall stops the server reading after the message it reads next, so a
+	// large send to it gets stuck on a full write buffer.
+	stall atomic.Bool
 }
 
 // listenServer starts a fake Deepgram live endpoint that records what the client
@@ -42,6 +46,11 @@ func listenServer(t *testing.T) (endpoint string, got *listenSession) {
 			typ, data, err := c.Read(r.Context())
 			if err != nil {
 				return
+			}
+			if got.stall.CompareAndSwap(true, false) {
+				// Long enough for a send to get stuck and the close behind it
+				// to give up, after which reading finds the connection gone.
+				time.Sleep(500 * time.Millisecond)
 			}
 			if typ == websocket.MessageBinary {
 				select {
@@ -146,7 +155,12 @@ func TestACloseStuckBehindASendStillClosesTheConnection(t *testing.T) {
 	}
 
 	// A send waiting on a full write buffer holds the session's writes.
-	st.writeMu.Lock()
+	got.stall.Store(true)
+	if err := st.Send([]byte{0, 0}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	go func() { _ = st.Send(make([]byte, 64<<20)) }()
+	time.Sleep(200 * time.Millisecond)
 	closed := make(chan struct{})
 	go func() {
 		_ = st.Close()
@@ -162,7 +176,6 @@ func TestACloseStuckBehindASendStillClosesTheConnection(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("the connection is still open after Close")
 	}
-	st.writeMu.Unlock()
 }
 
 // TestConnectDescribesTheSession checks the session is dialed with Deepgram's

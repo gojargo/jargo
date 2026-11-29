@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/text/align"
 )
 
@@ -127,12 +128,6 @@ type synthesizer struct {
 	// goroutine, where every request is built from it.
 	live *TTSSettings
 
-	// dialMu serializes opening and closing the connection: the receive loop
-	// redials while a sentence may be reconnecting on the frame goroutine.
-	dialMu sync.Mutex
-	// writeMu serializes writes; the connection permits one writer at a time.
-	writeMu sync.Mutex
-
 	mu   sync.Mutex
 	conn *wsConn
 
@@ -240,8 +235,6 @@ func (s *synthesizer) Disconnect(ctx context.Context) {
 // tts.WebsocketHandler. A failure is reported here and leaves no connection
 // behind, which a redial reads as a failed attempt.
 func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
-	s.dialMu.Lock()
-	defer s.dialMu.Unlock()
 	if s.Connected() {
 		return nil
 	}
@@ -281,8 +274,6 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 // got first, and the bookkeeping of the requests sent on the connection is
 // dropped: their audio will not come on another.
 func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
-	s.dialMu.Lock()
-	defer s.dialMu.Unlock()
 	s.svc.StopAllMetrics(ctx)
 	s.mu.Lock()
 	c := s.conn
@@ -328,29 +319,42 @@ func (s *synthesizer) ReceiveMessages(ctx context.Context) error {
 		return errNotConnected
 	}
 	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-c.stop:
+		var (
+			r       wsRead
+			got     bool
+			stopped bool
+		)
+		tasks.Await(func() {
+			select {
+			case <-ctx.Done():
+			case <-c.stop:
+				stopped = true
+			case r = <-c.reads:
+				got = true
+			}
+		})
+		switch {
+		case stopped:
 			// The connection was closed on this side, by an error message that
 			// redialed: its reading is over.
 			return nil
-		case r := <-c.reads:
-			if r.err != nil {
-				switch websocket.CloseStatus(r.err) {
-				case websocket.StatusNormalClosure, websocket.StatusGoingAway:
-					return nil
-				default:
-					return r.err
-				}
-			}
-			redialed, err := s.handleMessage(ctx, r.data)
-			if err != nil {
-				return err
-			}
-			if redialed {
+		case !got:
+			return ctx.Err()
+		}
+		if r.err != nil {
+			switch websocket.CloseStatus(r.err) {
+			case websocket.StatusNormalClosure, websocket.StatusGoingAway:
 				return nil
+			default:
+				return r.err
 			}
+		}
+		redialed, err := s.handleMessage(ctx, r.data)
+		if err != nil {
+			return err
+		}
+		if redialed {
+			return nil
 		}
 	}
 }
@@ -638,8 +642,6 @@ func (s *synthesizer) send(ctx context.Context, payload []byte) error {
 	if c == nil {
 		return errNotConnected
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
 	return c.conn.Write(ctx, websocket.MessageText, payload)
 }
 
