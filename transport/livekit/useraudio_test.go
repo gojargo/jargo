@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 )
 
@@ -203,18 +204,18 @@ func pushParticipants(t *testing.T, opts options, audio []participantAudio) []fr
 	}
 	// The input starts reading once it has passed the StartFrame on, so the
 	// pipeline can be started before it has.
-	var ch chan participantAudio
-	for deadline := time.Now().Add(3 * time.Second); ch == nil; {
+	var q *tasks.Queue[participantAudio]
+	for deadline := time.Now().Add(3 * time.Second); q == nil; {
 		in.mu.Lock()
-		ch = in.audio
+		q = in.audio
 		in.mu.Unlock()
-		if ch == nil && time.Now().After(deadline) {
+		if q == nil && time.Now().After(deadline) {
 			t.Fatal("the input never started reading")
 		}
 		time.Sleep(time.Millisecond)
 	}
 	for _, a := range audio {
-		ch <- a
+		q.Put(a)
 	}
 	// Everything handed over has been pushed once the audio goroutine and the
 	// pipeline have gone quiet.

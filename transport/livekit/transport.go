@@ -14,11 +14,12 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 	"github.com/pion/webrtc/v4"
 )
 
-// readDeadline bounds a blocking RTP read so the read loop can notice
+// readDeadline bounds a blocking RTP read so the reading task can notice
 // cancellation between packets.
 const readDeadline = 500 * time.Millisecond
 
@@ -195,24 +196,28 @@ type inputTransport struct {
 	// was last empty.
 	otherJoined bool
 
-	// audio carries every participant's decoded audio to the one goroutine
-	// that converts and pushes it, in the order it was decoded. mu guards it.
-	audio chan participantAudio
+	// audio carries every participant's decoded audio to the audio task, which
+	// converts and pushes it, in the order it was decoded. mu guards it.
+	audio *tasks.Queue[participantAudio]
+	// audioInTask is the audio task.
+	audioInTask *tasks.Task
 	// resamplers convert each participant's audio from the 48 kHz the codec
 	// decodes to into the rate the transport reads at, one each: a stream
 	// resampler keeps filter state between calls, so sharing one would mix
-	// the audio of participants who talk at once. Only the audio goroutine
-	// touches them.
+	// the audio of participants who talk at once. Only the audio task touches
+	// them.
 	resamplers map[string]*resample.Resampler
 	// mixer and mixedResampler serve the mixed stream, with user tracks off.
 	mixer          *participantAudioMixer
 	mixedResampler *resample.Resampler
 
-	readWG     sync.WaitGroup
-	mu         sync.Mutex // guards readCancel and readers
+	mu         sync.Mutex // guards audio, readCancel, readers and readerTasks
 	readCancel context.CancelFunc
-	// readers stop each participant's track reader, by identity.
-	readers map[string]context.CancelFunc
+	// readers are the tasks reading each participant's track, by identity.
+	readers map[string]*tasks.Task
+	// readerTasks are every track reading task started, for StopReading to
+	// wait for, the ones a newer track replaced included.
+	readerTasks []*tasks.Task
 }
 
 func newInput(conn *Connection, params transport.Params, opts options) *inputTransport {
@@ -221,57 +226,74 @@ func newInput(conn *Connection, params transport.Params, opts options) *inputTra
 	return in
 }
 
-// StartReading reads every participant's audio on goroutines of its own.
+// StartReading starts the audio task, and has the connection's events handled
+// from here on.
+//
+// The connection raises its events on goroutines of its own. Each is handled
+// by a task of the session created for it, so what it pushes and the state it
+// touches take turns with the session's tasks, in the order the events came.
 func (in *inputTransport) StartReading(ctx context.Context) error {
-	readCtx, cancel := context.WithCancel(ctx)
-	audio := make(chan participantAudio, 64)
+	readCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	audio := tasks.NewQueue[participantAudio]()
 	in.resamplers = map[string]*resample.Resampler{}
 	in.mixer, in.mixedResampler = nil, nil
 	in.mu.Lock()
 	in.readCancel = cancel
-	in.readers = map[string]context.CancelFunc{}
+	in.readers = map[string]*tasks.Task{}
+	in.readerTasks = nil
 	in.audio = audio
 	in.mu.Unlock()
-	in.readWG.Go(func() { in.audioLoop(readCtx, audio) })
+	in.audioInTask = in.CreateTask(readCtx, "audio_in_task_handler", func(ctx context.Context) {
+		in.audioInTaskHandler(ctx, audio)
+	})
+
+	// handle runs fn as a task of the session, unless the input has stopped
+	// reading. fn works under readCtx, which outlives the task, as what it
+	// raises and pushes may.
+	handle := func(name string, fn func()) {
+		if readCtx.Err() != nil {
+			return
+		}
+		in.CreateTask(readCtx, name, func(context.Context) { fn() })
+	}
+	// handleAlways is handle for an event reported even once the input has
+	// stopped reading, under a context that is never canceled.
+	detached := context.WithoutCancel(readCtx)
+	handleAlways := func(name string, fn func()) {
+		in.CreateTask(detached, name, func(context.Context) { fn() })
+	}
 
 	in.conn.OnAudioTrack(func(track *webrtc.TrackRemote, participant string) {
-		if readCtx.Err() != nil {
-			return
-		}
-		in.Events().Call(readCtx, EventAudioTrackSubscribed, in, participant)
-		// Nothing would take the decoded audio without audio input.
-		if !in.Params().AudioInEnabled {
-			return
-		}
-		in.readTrack(readCtx, audio, track, participant)
+		handle("on_track_subscribed", func() {
+			in.Events().Call(readCtx, EventAudioTrackSubscribed, in, participant)
+			// Nothing would take the decoded audio without audio input.
+			if !in.Params().AudioInEnabled {
+				return
+			}
+			in.readTrack(readCtx, audio, track, participant)
+		})
 	})
 	in.conn.OnAudioTrackUnsubscribed(func(participant string) {
-		select {
-		case audio <- participantAudio{participant: participant, released: true}:
-		case <-readCtx.Done():
-		}
-		in.Events().Call(context.WithoutCancel(readCtx), EventAudioTrackUnsubscribed, in, participant)
+		// Queued at once, behind the audio already decoded, so the
+		// participant's resampler goes after the last of their audio.
+		audio.Put(participantAudio{participant: participant, released: true})
+		handleAlways("on_track_unsubscribed", func() {
+			in.Events().Call(detached, EventAudioTrackUnsubscribed, in, participant)
+		})
 	})
 	in.conn.OnActiveSpeakerChanged(func(identity string) {
-		if readCtx.Err() != nil {
-			return
-		}
-		in.Events().Call(readCtx, EventActiveSpeakerChanged, in, Client{ID: identity})
+		handle("on_active_speaker_changed", func() {
+			in.Events().Call(readCtx, EventActiveSpeakerChanged, in, Client{ID: identity})
+		})
 	})
 
 	in.conn.OnMessage(func(raw []byte, sender string) {
-		if readCtx.Err() != nil {
-			return
-		}
-		in.dataReceived(readCtx, raw, sender)
+		handle("on_data_received", func() { in.dataReceived(readCtx, raw, sender) })
 	})
 	// A key a SIP caller presses becomes a frame, so the DTMF aggregator works
 	// on a LiveKit call the same way it does on a telephony one.
 	in.conn.OnDTMF(func(e DTMFEvent) {
-		if readCtx.Err() != nil {
-			return
-		}
-		in.dtmfReceived(readCtx, e)
+		handle("on_sip_dtmf_received", func() { in.dtmfReceived(readCtx, e) })
 	})
 
 	// The bot is a participant in the room like any other, and it joined when
@@ -282,13 +304,10 @@ func (in *inputTransport) StartReading(ctx context.Context) error {
 	in.Events().Call(readCtx, EventConnected, in)
 
 	in.conn.OnParticipantConnected(func(identity string) {
-		if readCtx.Err() != nil {
-			return
-		}
-		in.participantConnected(readCtx, identity)
+		handle("on_participant_connected", func() { in.participantConnected(readCtx, identity) })
 	})
 	in.conn.OnParticipantDisconnected(func(identity string) {
-		in.participantDisconnected(context.WithoutCancel(readCtx), identity)
+		handleAlways("on_participant_disconnected", func() { in.participantDisconnected(detached, identity) })
 	})
 	return nil
 }
@@ -357,15 +376,27 @@ func (in *inputTransport) dataReceived(ctx context.Context, raw []byte, sender s
 	in.Events().Call(ctx, EventDataReceived, in, raw, sender)
 }
 
-// StopReading stops the read goroutines.
-func (in *inputTransport) StopReading(context.Context) error {
+// StopReading stops the reading tasks and waits for them.
+//
+// The audio task is waited for without a bound, since the resamplers it uses
+// are closed right after; it ends as soon as it is canceled.
+func (in *inputTransport) StopReading(ctx context.Context) error {
+	ctx = context.WithoutCancel(ctx)
 	in.mu.Lock()
 	cancel := in.readCancel
+	readers := in.readerTasks
+	in.readerTasks = nil
 	in.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	in.readWG.Wait()
+	for _, task := range readers {
+		_ = in.CancelTask(ctx, task, processor.DefaultCancelTaskTimeout)
+	}
+	if in.audioInTask != nil {
+		_ = in.CancelTask(ctx, in.audioInTask, 0)
+		in.audioInTask = nil
+	}
 	for id, r := range in.resamplers {
 		r.Close()
 		delete(in.resamplers, id)
@@ -386,12 +417,12 @@ func (in *inputTransport) sampleRate() int {
 	return opus.SampleRate
 }
 
-// readTrack starts reading a participant's audio track. A participant who
-// publishes again (a mute and unmute cycle, say) has the reader of their
-// previous track stopped first, so two readers never feed the audio goroutine
-// for the same participant.
+// readTrack starts the task reading a participant's audio track. A participant
+// who publishes again (a mute and unmute cycle, say) has the reader of their
+// previous track canceled first, so two readers never feed the audio task for
+// the same participant.
 func (in *inputTransport) readTrack(
-	ctx context.Context, audio chan<- participantAudio, track *webrtc.TrackRemote, participant string,
+	ctx context.Context, audio *tasks.Queue[participantAudio], track *webrtc.TrackRemote, participant string,
 ) {
 	ch := channels(in.Params().AudioInChannels)
 	dec, err := opus.NewDecoder(ch)
@@ -399,60 +430,69 @@ func (in *inputTransport) readTrack(
 		slog.Error("livekit can't decode a participant's audio", "participant", participant, "err", err)
 		return
 	}
-	trackCtx, stop := context.WithCancel(ctx)
 	in.mu.Lock()
-	if prev := in.readers[participant]; prev != nil {
-		prev()
-	}
-	in.readers[participant] = stop
-	in.mu.Unlock()
-
-	in.readWG.Go(func() { in.readLoop(trackCtx, audio, track, dec, participant) })
+	defer in.mu.Unlock()
+	in.readers[participant].Cancel()
+	task := in.CreateTask(ctx, "process_audio_stream", func(ctx context.Context) {
+		in.processAudioStream(ctx, audio, track, dec, participant)
+	})
+	in.readers[participant] = task
+	in.readerTasks = append(in.readerTasks, task)
 }
 
-// readLoop decodes one participant's track, handing each frame to the audio
-// goroutine, until the track ends or ctx is done.
-func (in *inputTransport) readLoop(
-	ctx context.Context, audio chan<- participantAudio, track *webrtc.TrackRemote, dec *opus.Decoder,
+// processAudioStream decodes one participant's track, queueing each frame for
+// the audio task, until the track ends or ctx is done. The reading and the
+// decoding are done off the loop.
+func (in *inputTransport) processAudioStream(
+	ctx context.Context, audio *tasks.Queue[participantAudio], track *webrtc.TrackRemote, dec *opus.Decoder,
 	participant string,
 ) {
-	for {
-		if ctx.Err() != nil {
+	for ctx.Err() == nil {
+		var (
+			pcm  []byte
+			gone bool
+		)
+		tasks.Await(func() { pcm, gone = readPacket(track, dec) })
+		if gone {
 			return
 		}
-		_ = track.SetReadDeadline(time.Now().Add(readDeadline))
-		pkt, _, err := track.ReadRTP()
-		if err != nil {
-			if errors.Is(err, os.ErrDeadlineExceeded) {
-				continue
-			}
-			return
-		}
-		if len(pkt.Payload) == 0 {
+		if len(pcm) == 0 {
 			continue
 		}
-		pcm, err := dec.Decode(pkt.Payload)
-		if err != nil {
-			continue
-		}
-		select {
-		case audio <- participantAudio{participant: participant, pcm: pcm}:
-		case <-ctx.Done():
-			return
-		}
+		audio.Put(participantAudio{participant: participant, pcm: pcm})
 	}
 }
 
-// audioLoop converts the participants' audio and pushes it into the pipeline,
-// in the order it was decoded.
-func (in *inputTransport) audioLoop(ctx context.Context, audio <-chan participantAudio) {
+// readPacket reads the next packet of a track and decodes it. It returns no
+// audio when there was none to decode this time, and reports whether the track
+// has ended.
+func readPacket(track *webrtc.TrackRemote, dec *opus.Decoder) (pcm []byte, gone bool) {
+	_ = track.SetReadDeadline(time.Now().Add(readDeadline))
+	pkt, _, err := track.ReadRTP()
+	if err != nil {
+		// A deadline lets the task re-check ctx.
+		return nil, !errors.Is(err, os.ErrDeadlineExceeded)
+	}
+	if len(pkt.Payload) == 0 {
+		return nil, false
+	}
+	pcm, err = dec.Decode(pkt.Payload)
+	if err != nil {
+		return nil, false
+	}
+	return pcm, false
+}
+
+// audioInTaskHandler converts the participants' audio and pushes it into the
+// pipeline, in the order it was decoded.
+func (in *inputTransport) audioInTaskHandler(ctx context.Context, audio *tasks.Queue[participantAudio]) {
+	t := tasks.Current()
 	for {
-		select {
-		case <-ctx.Done():
+		a, ok := audio.Get(ctx, t)
+		if !ok {
 			return
-		case a := <-audio:
-			in.handleAudio(ctx, a)
 		}
+		in.handleAudio(ctx, a)
 	}
 }
 
@@ -557,7 +597,9 @@ func (out *outputTransport) SendMessage(_ context.Context, f frames.OutputTransp
 	if err != nil {
 		return err
 	}
-	return out.conn.SendMessage(data)
+	// Publishing waits off the loop.
+	tasks.Await(func() { err = out.conn.SendMessage(data) })
+	return err
 }
 
 // SupportsNativeDTMF reports that LiveKit carries keypresses itself, as SIP
@@ -566,12 +608,16 @@ func (out *outputTransport) SupportsNativeDTMF() bool { return true }
 
 // WriteDTMFNative presses each key in order on the room's SIP legs.
 func (out *outputTransport) WriteDTMFNative(_ context.Context, f frames.DTMFOutput) error {
-	for _, key := range f.Keys() {
-		if err := out.conn.SendDTMF(key); err != nil {
-			return err
+	var err error
+	// Publishing waits off the loop.
+	tasks.Await(func() {
+		for _, key := range f.Keys() {
+			if err = out.conn.SendDTMF(key); err != nil {
+				return
+			}
 		}
-	}
-	return nil
+	})
+	return err
 }
 
 // encodeMessage encodes an application message for the room.
@@ -617,7 +663,9 @@ func (out *outputTransport) WriteAudio(ctx context.Context, f frames.OutputAudio
 			return false, err
 		}
 		out.pace(ctx)
-		if err := out.conn.WriteAudio(packet, opus.FrameDuration); err != nil {
+		// Sending waits off the loop.
+		tasks.Await(func() { err = out.conn.WriteAudio(packet, opus.FrameDuration) })
+		if err != nil {
 			return false, err
 		}
 		out.tail = out.tail[frameBytes:]
@@ -625,21 +673,17 @@ func (out *outputTransport) WriteAudio(ctx context.Context, f frames.OutputAudio
 	return true, nil
 }
 
-// pace blocks until it is time to send the next 20 ms Opus frame, keeping output
-// at real time. The clock resets after a gap longer than one frame so playback
-// resumes immediately rather than bursting to catch up.
+// pace waits until it is time to send the next 20 ms Opus frame, keeping output
+// at real time, while the rest of the session runs. The clock resets after a
+// gap longer than one frame so playback resumes immediately rather than
+// bursting to catch up.
 func (out *outputTransport) pace(ctx context.Context) {
 	now := time.Now()
 	if out.nextSend.IsZero() || now.Sub(out.nextSend) > opus.FrameDuration {
 		out.nextSend = now
 	}
 	if d := time.Until(out.nextSend); d > 0 {
-		timer := time.NewTimer(d)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-		case <-timer.C:
-		}
+		_ = tasks.Sleep(ctx, d)
 	}
 	out.nextSend = out.nextSend.Add(opus.FrameDuration)
 }
