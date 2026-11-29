@@ -111,9 +111,7 @@ func (g *GatedContext) stop() {
 // wait releases the held conversation each time the notifier fires.
 func (g *GatedContext) wait(ctx context.Context) {
 	for {
-		notified := false
-		notified = g.notifier.Wait(ctx)
-		if !notified {
+		if !g.notifier.Wait(ctx) {
 			return
 		}
 		g.mu.Lock()

@@ -54,7 +54,8 @@ import (
 // Config configures a [Loop].
 type Config struct {
 	// StallTimeout is how long one task may hold the loop before it is reported
-	// as a stall. Zero disables the check. A task that holds the loop this long
+	// as a stall. Zero uses [DefaultStallTimeout]; a negative value disables
+	// the check. A task that holds the loop this long
 	// is either blocking without [Await] or computing something that belongs
 	// off the loop.
 	StallTimeout time.Duration
@@ -93,13 +94,14 @@ type Loop struct {
 	stop     chan struct{}
 }
 
+// DefaultStallTimeout is how long a task may hold a loop before it is reported,
+// for a loop given no timeout of its own.
+const DefaultStallTimeout = 100 * time.Millisecond
+
 // New returns a loop. Call [Loop.Close] when the session is over.
-//
-// In debug mode (see [Debug]) a loop given no StallTimeout uses
-// [DebugStallTimeout].
 func New(cfg Config) *Loop {
-	if cfg.StallTimeout == 0 && Debug() {
-		cfg.StallTimeout = DebugStallTimeout
+	if cfg.StallTimeout == 0 {
+		cfg.StallTimeout = DefaultStallTimeout
 	}
 	l := &Loop{cfg: cfg}
 	if cfg.StallTimeout > 0 {

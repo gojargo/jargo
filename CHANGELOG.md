@@ -35,12 +35,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `processor.DefaultCancelTaskTimeout`), and `TaskManager` and `EventLoop` give
   the session's manager and loop. `processor.Setup.TaskManager` and
   `workers.Config.TaskManager` carry the manager.
-- **Loop debug mode.** With `JARGO_LOOP_DEBUG` set (`tasks.DebugEnv`), a loop
-  logs each task that holds it for longer than 100 ms
-  (`tasks.DebugStallTimeout`) with the task's stack, and a processor logs each
-  frame queued at it by a goroutine that is not a task of its session, once per
-  call site. `tasks.Config.StallTimeout` and `OnStall` set the same check on a
-  loop of your own.
+- **Loop diagnostics, through the logger.** A loop logs a warning for each
+  task that holds it for longer than 100 ms (`tasks.DefaultStallTimeout`), with
+  the task's stack. When the default logger logs at debug level, a processor
+  also warns of each frame queued at it by a goroutine that is not a task of
+  its session, once per call site. `tasks.Config.StallTimeout` and `OnStall`
+  tune the first check on a loop of your own.
 - **`tts.IOAwaiter` and `stt.IOAwaiter`.** A synthesizer or connector whose
   waits all let go of the loop on their own (one on a `service/wsutil`
   connection) reports it and is called on the loop; any other provider is

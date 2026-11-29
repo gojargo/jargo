@@ -310,6 +310,5 @@ func TestRedactor(t *testing.T) {
 `loop.Run` is how the test, which is not a task, enters the session: frames are
 queued and the processor set up and cleaned up as steps of the loop. Because
 `QueueFrame` is asynchronous, wait for what the sink receives before asserting,
-or use `pipeline.Worker.Flush` if you are driving a whole pipeline. Run the test
-with `JARGO_LOOP_DEBUG=1` to have a blocking `ProcessFrame` reported, and with
-`-race`. See `processor/*_test.go` for the patterns in use.
+or use `pipeline.Worker.Flush` if you are driving a whole pipeline. A blocking
+`ProcessFrame` is logged as a warning; run the test with `-race` too. See `processor/*_test.go` for the patterns in use.

@@ -18,12 +18,11 @@ import (
 	"syscall"
 	"time"
 
-	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/tasks"
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // Sentinel errors.
@@ -443,6 +442,7 @@ func (c *Client) callOnSession(
 		// The connect that replaces a dropped session failed. The model is told
 		// why, and the call after it connects again.
 		slog.Error("an MCP tool call could not connect", "tool", name, "err", err)
+		//nolint:nilerr // the failure is the model's to read, not the caller's
 		return nil, fmt.Sprintf(callFailedTemplate, name, errorDetail(err)), nil
 	}
 	var res *mcpsdk.CallToolResult

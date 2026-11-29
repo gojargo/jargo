@@ -12,7 +12,7 @@ import (
 // timeout, once.
 func (l *Loop) watch() {
 	timeout := l.cfg.StallTimeout
-	ticker := time.NewTicker(max(timeout/4, time.Millisecond))
+	ticker := time.NewTicker(max(timeout/2, time.Millisecond))
 	defer ticker.Stop()
 	var reported uint64
 	for {

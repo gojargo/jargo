@@ -63,4 +63,5 @@ class of bug and lets the port follow upstream structure directly.
 (`Await`, `Sleep`, `Event`, `Queue`), or it holds its whole session up. Code
 outside a session enters it through the loop. This applies to user code too:
 function-call handlers, observers, event handlers, custom processors,
-transports and providers. `JARGO_LOOP_DEBUG=1` reports violations.
+transports and providers. Violations are logged: a task holding its session up
+always, a frame queued from outside the loop at debug level.

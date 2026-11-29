@@ -1,12 +1,11 @@
 package processor
 
 import (
+	"context"
 	"log/slog"
 	"runtime"
 	"runtime/debug"
 	"sync"
-
-	"github.com/gojargo/jargo/tasks"
 )
 
 // offLoop remembers the call sites already reported, so each is reported once.
@@ -17,9 +16,10 @@ var offLoop sync.Map
 // checkOnLoop reports a frame queued at this processor by a goroutine that is
 // not a task of the session's loop: a timer callback or a plain goroutine doing
 // what should be done from a task. Each call site is reported once. It does
-// nothing unless debug mode is on (see [tasks.Debug]).
+// nothing unless the default logger logs at debug level: finding the calling
+// goroutine's task costs too much to do for every frame otherwise.
 func (b *Base) checkOnLoop() {
-	if !tasks.Debug() {
+	if !slog.Default().Enabled(context.Background(), slog.LevelDebug) {
 		return
 	}
 	loop := b.EventLoop()

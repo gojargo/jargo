@@ -181,26 +181,29 @@ task waiting for the mutex holds the loop, and the one holding the mutex waits
 for the loop to come back: the session deadlocks. Take the lock, copy what you
 need, release it, then wait.
 
-## Debug mode
+## Finding mistakes
 
-Set `JARGO_LOOP_DEBUG=1` while developing or testing:
+jargo reports the two mistakes this page warns about through the standard
+logger (`log/slog`), each with the stack that made it:
 
-```sh
-JARGO_LOOP_DEBUG=1 go run ./cmd/mybot
-JARGO_LOOP_DEBUG=1 go test ./...
+- **A task holding its session up.** Always on. A task that holds the loop for
+  longer than 100 ms (`tasks.DefaultStallTimeout`) is logged as a warning, *"a
+  task is holding its session up"*, with the stack of the task at fault, which
+  shows what it is blocked on.
+- **A frame queued from outside the session's loop.** On when the default
+  logger logs at debug level, because finding the caller's task costs about a
+  microsecond per frame. A frame queued at a processor by a goroutine that is
+  not a task of its session is logged as a warning, *"frame queued from outside
+  the session's loop"*, once per call site.
+
+So run with debug logging while developing or testing:
+
+```go
+slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr,
+	&slog.HandlerOptions{Level: slog.LevelDebug})))
 ```
 
-It reports two mistakes, each with the stack that made it:
-
-- **A task holding its session up.** A task that holds the loop for longer than
-  100 ms (`tasks.DebugStallTimeout`) is logged as *"a task is holding its session
-  up"*, with the stack of the task at fault, which shows what it is blocked on.
-- **A frame queued from outside the session's loop.** A frame queued at a
-  processor by a goroutine that is not a task of its session is logged as
-  *"frame queued from outside the session's loop"*, once per call site.
-
-Both checks cost time on every frame, so leave the mode off in production. A
-100 ms report from a test double doing real work on a loaded machine can be
+A 100 ms report from a test double doing real work on a loaded machine can be
 noise; read the stack before changing anything.
 
 ## Moving from 1.0

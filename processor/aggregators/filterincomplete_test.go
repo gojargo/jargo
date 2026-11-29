@@ -328,7 +328,7 @@ func (g *scriptedMarkerLLM) Generate(ctx context.Context, convo *frames.LLMConte
 	g.mu.Unlock()
 	// A provider waits for its answer off the session's loop.
 	if tasks.Sleep(ctx, delay) != nil {
-		return nil
+		return nil //nolint:nilerr // a canceled generation is not a failure
 	}
 	return emit(reply)
 }
