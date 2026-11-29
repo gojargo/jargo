@@ -28,6 +28,7 @@ import (
 	"github.com/gojargo/jargo/provider/deepgram"
 	"github.com/gojargo/jargo/provider/openai/chat"
 	"github.com/gojargo/jargo/runner"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/livekit"
 	"github.com/gojargo/jargo/workers"
@@ -88,8 +89,12 @@ func run(ctx context.Context) error {
 
 	// Register an event handler so we can play the audio when the participant
 	// joins.
-	event.On(t.Events(), livekit.EventFirstParticipantJoined, func(context.Context, string) {
-		time.Sleep(time.Second)
+	event.On(t.Events(), livekit.EventFirstParticipantJoined, func(ctx context.Context, _ string) {
+		// The handler runs on the session's loop, so it waits through package
+		// tasks: a plain time.Sleep would hold the whole session up.
+		if tasks.Sleep(ctx, time.Second) != nil {
+			return
+		}
 		worker.QueueFrame(frames.NewTTSSpeakFrame(
 			"Hello there! How are you doing today? Would you like to talk about the weather?"))
 	})

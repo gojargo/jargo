@@ -38,6 +38,7 @@ import (
 	"github.com/gojargo/jargo/provider/deepgram"
 	"github.com/gojargo/jargo/provider/openai/chat"
 	"github.com/gojargo/jargo/runner"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
@@ -48,11 +49,18 @@ import (
 const recordingsDir = "recordings"
 
 // saveAudioFile saves audio to a WAV file.
+//
+// It is called on the session's loop, so the write waits through tasks.Await:
+// a recording can be large, and the rest of the session keeps running while
+// it is written.
 func saveAudioFile(pcm []byte, filename string, sampleRate, numChannels int) {
 	if len(pcm) == 0 {
 		return
 	}
-	if err := os.WriteFile(filename, audio.PCMToWAV(pcm, sampleRate, numChannels), 0o600); err != nil {
+	wav := audio.PCMToWAV(pcm, sampleRate, numChannels)
+	var err error
+	tasks.Await(func() { err = os.WriteFile(filename, wav, 0o600) })
+	if err != nil {
 		slog.Error("Error saving audio", "file", filename, "err", err)
 		return
 	}

@@ -22,6 +22,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // sensorReadingFrame is a single temperature reading emitted by sensorReader.
@@ -86,8 +87,10 @@ type sensorReader struct {
 	current      float64
 	target       float64
 	responseRate float64
-	cancel       context.CancelFunc
-	wg           sync.WaitGroup
+
+	// tickTask runs the tick loop. It is only touched from the session's
+	// loop (ProcessFrame and Cleanup), so it needs no lock.
+	tickTask *tasks.Task
 }
 
 func newSensorReader(cfg sensorReaderConfig) *sensorReader {
@@ -151,39 +154,35 @@ func (s *sensorReader) ProcessFrame(ctx context.Context, f frames.Frame, dir pro
 	return s.PushFrame(ctx, f, dir)
 }
 
-// Cleanup stops the tick loop.
+// Cleanup stops the tick loop and waits for it.
 func (s *sensorReader) Cleanup(ctx context.Context) error {
-	s.mu.Lock()
-	cancel := s.cancel
-	s.cancel = nil
-	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
-		s.wg.Wait()
+	if s.tickTask != nil {
+		_ = s.CancelTask(ctx, s.tickTask, processor.DefaultCancelTaskTimeout)
+		s.tickTask = nil
 	}
 	return s.Base.Cleanup(ctx)
 }
 
-// startTicking starts the tick loop, once.
+// startTicking starts the tick loop, once. The loop is a task of the session:
+// it pushes frames, so it has to run on the session's loop rather than on a
+// goroutine of its own.
 func (s *sensorReader) startTicking(ctx context.Context) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.cancel != nil {
+	if s.tickTask != nil {
 		return
 	}
-	tickCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	s.cancel = cancel
-	s.wg.Go(func() { s.tickLoop(tickCtx) })
+	// The task lives as long as the session, not as long as the frame that
+	// started it.
+	s.tickTask = s.CreateTask(context.WithoutCancel(ctx), "tick", s.tickLoop)
 }
 
 // tickLoop moves the reading toward the target every sample period and pushes
 // it downstream.
 func (s *sensorReader) tickLoop(ctx context.Context) {
 	for {
-		select {
-		case <-ctx.Done():
+		// Sleeping through package tasks lets the rest of the session run
+		// between two readings.
+		if tasks.Sleep(ctx, s.samplePeriod) != nil {
 			return
-		case <-time.After(s.samplePeriod):
 		}
 		s.mu.Lock()
 		gap := s.target - s.current

@@ -154,8 +154,10 @@ func loadConversation(s2s *novasonic.LLMService) llm.FunctionCallHandler {
 			// s2s.TriggerAssistantResponse(ctx)
 		}
 		// The reset closes the session the call came from, so it runs on its
-		// own, outliving the call.
-		go reset(context.WithoutCancel(ctx))
+		// own, outliving the call. It is a task of the service rather than a
+		// goroutine, since it changes the conversation and the service, which
+		// is only done from the session's loop.
+		s2s.CreateTask(context.WithoutCancel(ctx), "reset", reset)
 		return nil
 	}
 }
