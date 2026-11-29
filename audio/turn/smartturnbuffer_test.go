@@ -112,8 +112,7 @@ func TestSmartTurnSegmentIsNormalizedFloat32(t *testing.T) {
 // speaking on it. Nothing closes a turn that never opened, so without the trim
 // the buffer would grow for as long as the call lasts.
 func TestSmartTurnTrimsThePreSpeechBuffer(t *testing.T) {
-	// A short window, so the trim can be observed without a slow test. Upstream
-	// uses 0.1 + 0.2 + 0.5; the shape is the same, the scale is smaller.
+	// A short window, so the trim can be observed without a slow test.
 	params := Params{PreSpeechMs: 50, StopSecs: 0.05, MaxDurationSecs: 0.1}
 	b, _ := newBufferTestBase(t, params)
 

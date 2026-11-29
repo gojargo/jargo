@@ -13,9 +13,8 @@ import (
 	"github.com/gojargo/jargo/bus"
 )
 
-// Ported from upstream's bus suite. Upstream sleeps for a fixed spell after
-// sending and then asserts; these wait for the expected count instead, which
-// says the same thing without pinning the test to a delivery latency.
+// These wait for the expected count rather than sleeping for a fixed spell,
+// which says the same thing without pinning the test to a delivery latency.
 
 // collector records every message it receives.
 type collector struct {

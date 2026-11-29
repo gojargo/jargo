@@ -507,8 +507,8 @@ func TestDownloads(t *testing.T) {
 	if _, ok := resolveDownloadPath(dir, "../outside"); ok {
 		t.Fatal("a path leaving the folder resolved")
 	}
-	// test_resolve_download_path_blocks_absolute_paths: an absolute path is
-	// refused as access to somewhere else, not answered as a missing file.
+	// An absolute path is refused as access to somewhere else, not answered
+	// as a missing file.
 	if _, ok := resolveDownloadPath(dir, "/etc/passwd"); ok {
 		t.Fatal("an absolute path resolved")
 	}
@@ -593,8 +593,7 @@ func TestTelephonyBotGetsTheRunnerBody(t *testing.T) {
 		t.Fatalf("body = %s", body)
 	}
 
-	// test_telephony_bot_without_a_runner_body: no body at all, not an empty
-	// one.
+	// A telephony bot without a runner body: no body at all, not an empty one.
 	plain := newTestRunner(t, &Args{})
 	plain.dialWS(t, "/ws", nil)
 	if body := plain.waitSession(t).Base().Body; body != nil {

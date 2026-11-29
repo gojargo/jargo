@@ -732,8 +732,8 @@ func TestVoiceFormatterOrderingPreventsCorruption(t *testing.T) {
 	}
 }
 
-// Ported from upstream. A quantity of exactly one takes the singular form of
-// the unit, so a bot does not say "one kilometers".
+// A quantity of exactly one takes the singular form of the unit, so a bot does
+// not say "one kilometers".
 func TestExpandUnitsSingular(t *testing.T) {
 	cases := map[string]string{
 		"Only 1km left":  "Only 1 kilometer left",
@@ -761,8 +761,8 @@ func TestExpandUnitsSingular(t *testing.T) {
 	}
 }
 
-// Ported from upstream. Every written digit is spoken, trailing zeros included,
-// so a decimal keeps agreeing with the plural unit ExpandUnits picked for it.
+// Every written digit is spoken, trailing zeros included, so a decimal keeps
+// agreeing with the plural unit ExpandUnits picked for it.
 func TestExpandNumbersSpeaksEveryFractionalDigit(t *testing.T) {
 	expand := ExpandNumbers(2025)
 	cases := map[string]string{
@@ -793,10 +793,10 @@ func TestExpandNumbersSpeaksEveryFractionalDigit(t *testing.T) {
 	}
 }
 
-// Ported from upstream. ExpandUnits keeps the plural for a decimal such as
-// "1.0" because it reads as "one point zero" in speech, and ExpandNumbers runs
-// after it. Both have to spell the decimal out the same way, or the composed
-// output is ungrammatical: "one kilometers".
+// ExpandUnits keeps the plural for a decimal such as "1.0" because it reads as
+// "one point zero" in speech, and ExpandNumbers runs after it. Both have to
+// spell the decimal out the same way, or the composed output is ungrammatical:
+// "one kilometers".
 func TestUnitsAndNumbersComposition(t *testing.T) {
 	alone, err := NewVoiceFormatter(FormatterOptions{
 		ExpandUnits:       true,

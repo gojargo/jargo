@@ -128,11 +128,11 @@ func TestTrackerRemainingRawTextClosesFrame(t *testing.T) {
 	}
 }
 
-// Ported from upstream. A provider that reports punctuation with the following
-// word (", I") rather than the preceding one ("Yeah,") presents it twice:
-// punctuation trailing a word is swept into that word's span already. The
-// duplicate is dropped from the frame word, and the attribution is kept, because
-// discarding it would lose the written form of the word entirely.
+// A provider that reports punctuation with the following word (", I") rather
+// than the preceding one ("Yeah,") presents it twice: punctuation trailing a
+// word is swept into that word's span already. The duplicate is dropped from
+// the frame word, and the attribution is kept, because discarding it would lose
+// the written form of the word entirely.
 func TestPunctuationLeadingTheNextToken(t *testing.T) {
 	const sentence = "Yeah, I can do that. "
 
@@ -168,10 +168,10 @@ func TestPunctuationLeadingTheNextToken(t *testing.T) {
 	})
 }
 
-// Ported from upstream. A synthesizer sometimes reports one token spanning the
-// boundary between two frames ("helloworld" where this frame ends at "hello").
-// The part belonging here is emitted for this frame and the rest is handed to
-// the next one, split by counting letters and digits rather than bytes.
+// A synthesizer sometimes reports one token spanning the boundary between two
+// frames ("helloworld" where this frame ends at "hello"). The part belonging
+// here is emitted for this frame and the rest is handed to the next one, split
+// by counting letters and digits rather than bytes.
 func TestOverflowAcrossTheFrameBoundary(t *testing.T) {
 	t.Run("a word straddling the boundary splits", func(t *testing.T) {
 		tr := NewWordCompletionTracker("hello", "", "")
@@ -231,10 +231,10 @@ func TestOverflowAcrossTheFrameBoundary(t *testing.T) {
 	})
 }
 
-// Ported from upstream. A synthesizer that drops a word-timestamp event reports
-// a word belonging to the next frame while this one is unfinished. The frame is
-// closed out with whatever of it went unspoken, so the conversation still
-// records it, and the word is handed on.
+// A synthesizer that drops a word-timestamp event reports a word belonging to
+// the next frame while this one is unfinished. The frame is closed out with
+// whatever of it went unspoken, so the conversation still records it, and the
+// word is handed on.
 func TestAWordThatDoesNotBelongClosesTheFrameOut(t *testing.T) {
 	t.Run("with nothing spoken yet, the whole frame is closed out", func(t *testing.T) {
 		tr := NewWordCompletionTracker("number is", "", "")
@@ -317,11 +317,11 @@ func TestAWordThatDoesNotBelongClosesTheFrameOut(t *testing.T) {
 	})
 }
 
-// Ported from upstream. A synthesizer may report a word with terminal
-// punctuation the written text does not have: reading a list, it speaks each
-// line as its own sentence and reports "account." where the text has "account"
-// followed by a newline. A tracker that rejected such a word would desync on it
-// and reject every word after it, losing the rest of the turn.
+// A synthesizer may report a word with terminal punctuation the written text
+// does not have: reading a list, it speaks each line as its own sentence and
+// reports "account." where the text has "account" followed by a newline. A
+// tracker that rejected such a word would desync on it and reject every word
+// after it, losing the rest of the turn.
 func TestPunctuationTheSynthesizerAddedIsTolerated(t *testing.T) {
 	const sentence = "To better assist you, please choose one of the following options:\n\n" +
 		"        A. I need help with my account\n" +
@@ -376,9 +376,8 @@ func TestPunctuationTheSynthesizerAddedIsTolerated(t *testing.T) {
 	})
 }
 
-// Ported from upstream. A synthesizer may report a word in a different case
-// than the text has it, an acronym spoken back as "sql" for "SQL". The word is
-// still the word.
+// A synthesizer may report a word in a different case than the text has it, an
+// acronym spoken back as "sql" for "SQL". The word is still the word.
 func TestACaseDifferenceIsTolerated(t *testing.T) {
 	const sentence = "Please open the SQL database now."
 	spokenWords := []string{"Please", "open", "the", "sql", "database", "now."}
@@ -401,8 +400,8 @@ func TestACaseDifferenceIsTolerated(t *testing.T) {
 	}
 }
 
-// Ported from upstream. A synthesizer may strip the diacritics from a word,
-// reporting "cafe" for "café".
+// A synthesizer may strip the diacritics from a word, reporting "cafe" for
+// "café".
 func TestAnAccentDifferenceIsTolerated(t *testing.T) {
 	const sentence = "Bienvenue au café parisien."
 	spokenWords := []string{"Bienvenue", "au", "cafe", "parisien."}
@@ -425,11 +424,11 @@ func TestAnAccentDifferenceIsTolerated(t *testing.T) {
 	}
 }
 
-// Ported from upstream. Scripts written without spaces between words are
-// reported differently by different providers: Korean word by word, Japanese
-// and Chinese as whole groups of characters merged into one token. Tracking has
-// to hold for both, and the cursor has to land in the right place so what is
-// left of a frame can still be emitted if the rest never arrives.
+// Scripts written without spaces between words are reported differently by
+// different providers: Korean word by word, Japanese and Chinese as whole
+// groups of characters merged into one token. Tracking has to hold for both,
+// and the cursor has to land in the right place so what is left of a frame can
+// still be emitted if the rest never arrives.
 func TestCJKCompletion(t *testing.T) {
 	t.Run("Korean, one word at a time", func(t *testing.T) {
 		const sentence = "저는 여러분의 AI 어시스턴트입니다."
@@ -528,10 +527,10 @@ func TestCJKCompletion(t *testing.T) {
 	})
 }
 
-// Ported from upstream. A transformed span whose written form ends in
-// punctuation the synthesizer never speaks ("$42.50," read as "forty two
-// dollars and fifty cents"): the word after it has to be placed past
-// punctuation the cursor reached by the span's jump rather than by speaking it.
+// A transformed span whose written form ends in punctuation the synthesizer
+// never speaks ("$42.50," read as "forty two dollars and fifty cents"): the
+// word after it has to be placed past punctuation the cursor reached by the
+// span's jump rather than by speaking it.
 func TestATransformFollowedByPunctuationNobodySpeaks(t *testing.T) {
 	const spoken = "Your balance is forty two dollars and fifty cents, and it is ready"
 	const written = "Your balance is $42.50, and it is ready"
@@ -576,11 +575,11 @@ func TestATransformFollowedByPunctuationNobodySpeaks(t *testing.T) {
 	})
 }
 
-// Ported from upstream. French and other typographies put a space before ?, !,
-// : and ;. The cursor stops at that space, so once the last word is spoken it
-// still has to reach the end of the text. Otherwise what is left never empties,
-// the segment stays open, and a client that commits its caption when the
-// segment completes drops the sentence as the next one begins.
+// French and other typographies put a space before ?, !, : and ;. The cursor
+// stops at that space, so once the last word is spoken it still has to reach
+// the end of the text. Otherwise what is left never empties, the segment stays
+// open, and a client that commits its caption when the segment completes drops
+// the sentence as the next one begins.
 func TestPunctuationSeparatedFromItsWordByASpace(t *testing.T) {
 	t.Run("a question mark completes the frame", func(t *testing.T) {
 		tr := NewWordCompletionTracker("Comment ça va ?", "", "")
@@ -686,10 +685,10 @@ func TestPunctuationSeparatedFromItsWordByASpace(t *testing.T) {
 	})
 }
 
-// Ported from upstream. A transformed span that ends the utterance completes on
-// its last spoken word, and that word will not appear in the written text: the
-// synthesizer says "dollars" for "$5". The written form has to survive anyway,
-// or the conversation records the expansion rather than what the model wrote.
+// A transformed span that ends the utterance completes on its last spoken word,
+// and that word will not appear in the written text: the synthesizer says
+// "dollars" for "$5". The written form has to survive anyway, or the
+// conversation records the expansion rather than what the model wrote.
 func TestATransformThatEndsTheUtterance(t *testing.T) {
 	t.Run("the written form survives the last word", func(t *testing.T) {
 		tr := NewWordCompletionTracker("Your total is five dollars",
@@ -745,10 +744,10 @@ func TestATransformThatEndsTheUtterance(t *testing.T) {
 	})
 }
 
-// Ported from upstream. A pronunciation replacement can change how the text is
-// broken into words, or only its case or its connector. Whichever it does, the
-// conversation has to record what the model wrote rather than the respelling
-// the synthesizer was handed.
+// A pronunciation replacement can change how the text is broken into words, or
+// only its case or its connector. Whichever it does, the conversation has to
+// record what the model wrote rather than the respelling the synthesizer was
+// handed.
 func TestReplacementsThatChangeTheShapeOfAWord(t *testing.T) {
 	t.Run("one word split into two commits the original on the second", func(t *testing.T) {
 		const written = "Try BODYPUMP on Monday morning."
@@ -848,10 +847,10 @@ func TestReplacementsThatChangeTheShapeOfAWord(t *testing.T) {
 	})
 }
 
-// Ported from upstream. A sentence carrying emoji, alongside tags and currency
-// in the written text. An emoji contributes no letters or digits, so it moves
-// no cursor of its own and has to be found where it sits; the words after it
-// must not lose their own span to it.
+// A sentence carrying emoji, alongside tags and currency in the written text.
+// An emoji contributes no letters or digits, so it moves no cursor of its own
+// and has to be found where it sits; the words after it must not lose their own
+// span to it.
 func TestEmojiInASentence(t *testing.T) {
 	// step is one spoken word and what it should produce.
 	type step struct {
@@ -935,9 +934,9 @@ func TestEmojiInASentence(t *testing.T) {
 	})
 }
 
-// Ported from upstream. The tracker as the sequencer drives it: several frames
-// of one turn, with words arriving in order, dropped, or straddling a boundary,
-// and the written text carrying tags around a span the model produced.
+// The tracker as the sequencer drives it: several frames of one turn, with
+// words arriving in order, dropped, or straddling a boundary, and the written
+// text carrying tags around a span the model produced.
 func TestSeveralFramesOfOneTurn(t *testing.T) {
 	t.Run("two plain frames, words in order", func(t *testing.T) {
 		first := NewWordCompletionTracker("Your credit card", "", "")
@@ -1613,12 +1612,11 @@ func TestASymbolReportedAsAnother(t *testing.T) {
 	})
 }
 
-// Ported from upstream. A synthesizer may normalize the typographic punctuation
-// in the text it was sent, reporting "don't" for "don’t" or "2020-2021" for
-// "2020–2021", or add it where the text had the ASCII form. Folding it away is
-// what keeps the word matching: without it the word is rejected, the frame is
-// force-completed on the spot, and the rest of the sentence collapses into one
-// frame word.
+// A synthesizer may normalize the typographic punctuation in the text it was
+// sent, reporting "don't" for "don’t" or "2020-2021" for "2020–2021", or add it
+// where the text had the ASCII form. Folding it away is what keeps the word
+// matching: without it the word is rejected, the frame is force-completed on
+// the spot, and the rest of the sentence collapses into one frame word.
 func TestTypographicPunctuationIsTolerated(t *testing.T) {
 	t.Run("a curly apostrophe in the text matches a straight one spoken", func(t *testing.T) {
 		const written = "you’re welcome"
@@ -1686,10 +1684,9 @@ func TestTypographicPunctuationIsTolerated(t *testing.T) {
 	})
 }
 
-// Ported from upstream. Markup occupies a segment of its own and no
-// word-timestamp event ever names one, so once everything speakable has been
-// spoken the frame takes what is left. Otherwise a tag ending a frame is missing
-// from the turn for good.
+// Markup occupies a segment of its own and no word-timestamp event ever names
+// one, so once everything speakable has been spoken the frame takes what is
+// left. Otherwise a tag ending a frame is missing from the turn for good.
 func TestTextNoWordArrivesFor(t *testing.T) {
 	t.Run("a tag closing the frame is included", func(t *testing.T) {
 		const written = `Hello there <break time="1s"/>`

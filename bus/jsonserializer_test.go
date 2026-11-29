@@ -10,12 +10,12 @@ import (
 	"github.com/gojargo/jargo/processor"
 )
 
-// Ported from upstream's bus serializer suite. What it guards is that a frame
-// crossing a bus that leaves the process arrives as the same thing: the
-// conversation, the toolset, and the tools written in one provider's own format
-// in particular, which are the ones a round trip is most likely to flatten.
+// What it guards is that a frame crossing a bus that leaves the process arrives
+// as the same thing: the conversation, the toolset, and the tools written in
+// one provider's own format in particular, which are the ones a round trip is
+// most likely to flatten.
 
-// standardTool is upstream's fixture tool.
+// standardTool is the fixture tool.
 func standardTool() frames.Tool {
 	return frames.Tool{
 		Name:        "get_weather",
@@ -60,10 +60,9 @@ func contextRoundTrip(t *testing.T, c *frames.LLMContext) *frames.LLMContext {
 	return cf.Context
 }
 
-// TestToolsSchemaPreservesCustomTools is upstream's
-// test_tools_schema_preserves_custom_tools: the tools written in one provider's
-// own format have to survive the crossing. They are the reason to configure that
-// provider, and nothing else carries them.
+// TestToolsSchemaPreservesCustomTools checks the tools written in one
+// provider's own format survive the crossing. They are the reason to configure
+// that provider, and nothing else carries them.
 func TestToolsSchemaPreservesCustomTools(t *testing.T) {
 	c := frames.NewLLMContext("")
 	c.SetToolsSchema(frames.ToolsSchema{
@@ -91,10 +90,9 @@ func TestToolsSchemaPreservesCustomTools(t *testing.T) {
 	}
 }
 
-// TestToolsSchemaWithoutCustomToolsStaysEmpty is upstream's
-// test_tools_schema_without_custom_tools_round_trips_to_none: a toolset that
-// advertised nothing in a provider's own format must not arrive advertising an
-// empty set, which reads differently to an adapter.
+// TestToolsSchemaWithoutCustomToolsStaysEmpty checks a toolset that advertised
+// nothing in a provider's own format does not arrive advertising an empty set,
+// which reads differently to an adapter.
 func TestToolsSchemaWithoutCustomToolsStaysEmpty(t *testing.T) {
 	c := frames.NewLLMContext("")
 	c.SetToolsSchema(frames.ToolsSchema{Standard: []frames.Tool{standardTool()}})
@@ -159,9 +157,8 @@ func TestToolCallsAndResultsCross(t *testing.T) {
 	}
 }
 
-// TestFrameMessageCrossesWithItsEnvelope is upstream's
-// test_bytes_round_trip_through_serialize_deserialize: the whole message, not
-// just the frame inside it, has to arrive intact.
+// TestFrameMessageCrossesWithItsEnvelope checks the whole message, not just the
+// frame inside it, arrives intact.
 func TestFrameMessageCrossesWithItsEnvelope(t *testing.T) {
 	msg := &bus.FrameMessage{
 		Frame:     frames.NewTranscriptionFrame("bonjour", "user-1", "ts"),

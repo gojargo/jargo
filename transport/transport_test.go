@@ -191,8 +191,7 @@ func TestBaseInputStartAudioStreamingFrame(t *testing.T) {
 
 // TestBaseInputStopFramePausesAudio covers the pause: a StopFrame stops the
 // pipeline while leaving its processors running, so the transport keeps reading
-// but what it receives must no longer reach the pipeline. Upstream has no test
-// for this; it covers the ported behavior.
+// but what it receives must no longer reach the pipeline.
 func TestBaseInputStopFramePausesAudio(t *testing.T) {
 	params := transport.DefaultParams()
 	params.AudioInSampleRate = 48000
@@ -952,8 +951,6 @@ func (o *blockingOutput) WriteAudio(ctx context.Context, _ frames.OutputAudioFra
 // TestBaseOutputKeepsUninterruptibleFramesThroughBargeIn covers the frames that
 // must be delivered even when the bot is cut off. A barge-in drops the audio
 // still queued, but a frame marked uninterruptible stays and is still forwarded.
-// Upstream has no test for this at the output; the marker-frame technique is
-// borrowed from its ordering tests.
 func TestBaseOutputKeepsUninterruptibleFramesThroughBargeIn(t *testing.T) {
 	params := transport.DefaultParams()
 	params.AudioOutSampleRate = 48000 // 1920-byte chunks
@@ -1025,8 +1022,7 @@ func newMarkerFrame() *markerFrame {
 // TestBaseOutputOrdersSyncFramesWithAudio covers a frame that carries neither
 // audio nor a timestamp. It has to wait behind the audio queued before it, so it
 // is forwarded in step with what is being heard, instead of overtaking it by
-// however much audio is buffered. Upstream has no test for this at the output;
-// the marker-frame technique is borrowed from its TTS ordering tests.
+// however much audio is buffered.
 func TestBaseOutputOrdersSyncFramesWithAudio(t *testing.T) {
 	params := transport.DefaultParams()
 	params.AudioOutSampleRate = 48000 // 1920-byte chunks
@@ -1978,8 +1974,6 @@ func oneSecondOfAudio() *frames.TTSAudioRawFrame {
 // TestOutputWritesOffAPeerThatStoppedReading covers the bounded write. Paying the
 // timeout per queued chunk would hang the session by a slower route, so the peer
 // is written off once however much audio is queued behind it.
-//
-// Ported from upstream's test_peer_is_written_off_once.
 func TestOutputWritesOffAPeerThatStoppedReading(t *testing.T) {
 	params := transport.DefaultParams()
 	params.AudioOutSampleRate = 16000
@@ -2007,8 +2001,6 @@ func TestOutputWritesOffAPeerThatStoppedReading(t *testing.T) {
 
 // TestOutputDoesNotCutShortASlowWrite is the other half: long playout is
 // legitimately slow, and only a stalled write is written off.
-//
-// Ported from upstream's test_slow_write_within_the_bound_is_not_cut_short.
 func TestOutputDoesNotCutShortASlowWrite(t *testing.T) {
 	params := transport.DefaultParams()
 	params.AudioOutSampleRate = 16000

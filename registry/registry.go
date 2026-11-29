@@ -137,9 +137,9 @@ func (r *WorkerRegistry) Contains(workerName string) bool {
 // straight away when it already has.
 //
 // key identifies the watcher, so watching the same worker twice from the same
-// place is a no-op rather than firing the handler twice. Upstream compares the
-// handler functions themselves; Go cannot, so the caller names the interest
-// instead. It matters because a parent can reach the same watch by two routes,
+// place is a no-op rather than firing the handler twice. Handler functions
+// cannot be compared, so the caller names the interest instead. It matters
+// because a parent can reach the same watch by two routes,
 // adding a child worker and declaring a ready handler for it by name.
 func (r *WorkerRegistry) Watch(ctx context.Context, workerName, key string, handler WatchHandler) {
 	r.mu.Lock()

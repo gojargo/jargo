@@ -572,8 +572,7 @@ func TestOutboundAudioDropped(t *testing.T) {
 // TestOutboundAudioIsPaced checks audio leaves at the rate it plays rather than
 // the rate it is produced. Without pacing a whole utterance lands in the
 // provider's playout buffer at once, and a barge-in then cuts only audio that
-// has not been handed over yet, so the caller keeps hearing the bot. Upstream
-// has no test for this.
+// has not been handed over yet, so the caller keeps hearing the bot.
 func TestOutboundAudioIsPaced(t *testing.T) {
 	p := params()
 	p.AudioOut10msChunks = 10 // 100 ms chunks, long enough to time reliably

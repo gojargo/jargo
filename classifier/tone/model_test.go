@@ -10,8 +10,8 @@ import (
 	"github.com/gojargo/jargo/internal/onnxrt"
 )
 
-// referenceTags is the reader's tags as the reference implementation, in
-// Python, writes them out.
+// referenceTags is the reader's tags as the reference implementation writes
+// them out.
 type referenceTags struct {
 	Emotion struct {
 		Label         string             `json:"label"`

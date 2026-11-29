@@ -605,8 +605,7 @@ turns:
 // anchor rather than an expectation.
 //
 // The wait is bounded at 30s, which is too long to sit through here, so the run
-// is cut short instead; what this checks is the shape of the failure. Upstream
-// leaves the 30s bound itself untested too.
+// is cut short instead; what this checks is the shape of the failure.
 func TestHarnessSendAfterNeverFires(t *testing.T) {
 	scenario, err := loadScript(writeScenario(t, `
 name: never-fires

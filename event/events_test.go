@@ -13,8 +13,6 @@ import (
 	"github.com/gojargo/jargo/tasks"
 )
 
-// Upstream ships no test for the object this package ports, so these are ours.
-
 type source struct{ Registry }
 
 func TestHandlersRunInTheOrderTheyWereAdded(t *testing.T) {

@@ -625,10 +625,10 @@ func Resolve(l Language, codes map[Language]string, useBaseCode bool) string {
 
 // All returns every language the catalog names, in the order it names them.
 //
-// It is what a Python enum gives for free by being iterable: a caller building a
-// service's map, or listing what an application can be asked for, needs the set
-// rather than the names one at a time. The slice is fresh on each call, so a
-// caller sorting or filtering it cannot edit the catalog.
+// A caller building a service's map, or listing what an application can be
+// asked for, needs the set rather than the names one at a time. The slice is
+// fresh on each call, so a caller sorting or filtering it cannot edit the
+// catalog.
 func All() []Language {
 	return []Language{
 		Afrikaans,

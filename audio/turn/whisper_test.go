@@ -6,7 +6,7 @@ import (
 )
 
 // refAudio reproduces the deterministic 2-second signal used to generate the
-// reference log-mel features from the Python implementation.
+// reference log-mel features.
 func refAudio() []float32 {
 	const n = 32000
 	audio := make([]float32, n)

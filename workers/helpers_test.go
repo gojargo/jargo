@@ -13,11 +13,9 @@ import (
 	"github.com/gojargo/jargo/workers"
 )
 
-// The suites here are ported from upstream's worker and job-group suites.
-// Upstream reaches inside a running bus by replacing its send method to record
-// what went out; Go cannot, so a recorder subscribes to the bus instead and
-// sees the same messages as they are delivered. Where upstream then sleeps for
-// a fixed spell before asserting, these wait for the message they expect.
+// A recorder subscribes to the bus and sees the messages as they are
+// delivered, and the tests wait for the message they expect rather than
+// sleeping for a fixed spell.
 
 const runnerName = "test-runner"
 

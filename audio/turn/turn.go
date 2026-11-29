@@ -43,7 +43,7 @@ type MetricsData struct {
 	E2EProcessing time.Duration
 }
 
-// Default timing parameters, matching the Smart Turn defaults jargo ports.
+// Default timing parameters, matching the Smart Turn defaults.
 const (
 	defaultStopSecs        = 3.0
 	defaultPreSpeechMs     = 500.0

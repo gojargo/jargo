@@ -298,10 +298,10 @@ func TestStartupTimingReportsOnlyTheFirstClient(t *testing.T) {
 	}
 }
 
-// Ported from upstream. A client that connects before the StartFrame is still
-// measured. A transport connects while it is being set up, so it can report a
-// connection before the StartFrame is pushed; timings run from the pipeline
-// starting to set up, so there is nothing to wait for.
+// A client that connects before the StartFrame is still measured. A transport
+// connects while it is being set up, so it can report a connection before the
+// StartFrame is pushed; timings run from the pipeline starting to set up, so
+// there is nothing to wait for.
 func TestStartupTimingMeasuresAClientBeforeTheStart(t *testing.T) {
 	r := newRecorder[observers.TransportTimingReport]()
 	o := observers.NewStartupTiming(observers.StartupTimingConfig{
@@ -373,10 +373,10 @@ func TestStartupTimingKeepsTheFirstBotConnection(t *testing.T) {
 	}
 }
 
-// Ported from upstream. A processor that connects while being set up is
-// measured for it. Services connect during setup rather than while handling the
-// StartFrame, so a report that only measured starting would show a fast startup
-// for a pipeline that spent its time connecting.
+// A processor that connects while being set up is measured for it. Services
+// connect during setup rather than while handling the StartFrame, so a report
+// that only measured starting would show a fast startup for a pipeline that
+// spent its time connecting.
 func TestStartupTimingCountsWhatSetupCost(t *testing.T) {
 	r := newRecorder[observers.StartupTimingReport]()
 	o := observers.NewStartupTiming(observers.StartupTimingConfig{
@@ -411,10 +411,9 @@ func TestStartupTimingCountsWhatSetupCost(t *testing.T) {
 	}
 }
 
-// Ported from upstream. Processors are set up concurrently, so their cost does
-// not add up. Summing what each cost would report three concurrent 100ms
-// connections as 300ms, so a pipeline would read as slower the more it
-// overlapped.
+// Processors are set up concurrently, so their cost does not add up. Summing
+// what each cost would report three concurrent 100ms connections as 300ms, so a
+// pipeline would read as slower the more it overlapped.
 func TestStartupTimingTotalIsTheSpanNotTheSum(t *testing.T) {
 	r := newRecorder[observers.StartupTimingReport]()
 	o := observers.NewStartupTiming(observers.StartupTimingConfig{

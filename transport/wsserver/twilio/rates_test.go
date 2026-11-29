@@ -1,8 +1,8 @@
 package twilio_test
 
-// Ported from upstream's telephony serializer rate tests: outgoing audio is
-// converted to the wire rate, incoming audio to the pipeline's, and an
-// interruption discards what the outgoing resampler held of the cut-off reply.
+// Outgoing audio is converted to the wire rate, incoming audio to the
+// pipeline's, and an interruption discards what the outgoing resampler held of
+// the cut-off reply.
 
 import (
 	"encoding/base64"
@@ -80,7 +80,7 @@ func sentBytes(t *testing.T, s wsserver.Serializer, f frames.Frame) int {
 	return total
 }
 
-// test_audio_at_the_wire_rate_is_encoded_as_is: no conversion at the wire rate.
+// No conversion at the wire rate.
 func TestRatesAudioAtTheWireRateIsEncodedAsIs(t *testing.T) {
 	s := readySerializer(t, 16000)
 	f := frames.NewOutputAudioRawFrame(repeated([]byte{0x00, 0x10}, 160), 8000, 1)
@@ -89,7 +89,7 @@ func TestRatesAudioAtTheWireRateIsEncodedAsIs(t *testing.T) {
 	}
 }
 
-// test_audio_at_another_rate_is_converted_to_the_wire_rate: converted once.
+// Audio at another rate is converted once.
 func TestRatesAudioAtAnotherRateIsConvertedToTheWireRate(t *testing.T) {
 	s := readySerializer(t, 16000)
 	f := frames.NewOutputAudioRawFrame(repeated([]byte{0x00, 0x10}, 480), 24000, 1)
@@ -99,7 +99,7 @@ func TestRatesAudioAtAnotherRateIsConvertedToTheWireRate(t *testing.T) {
 	}
 }
 
-// test_incoming_audio_is_converted_to_the_pipeline_rate: and back on the way in.
+// And back to the pipeline rate on the way in.
 func TestRatesIncomingAudioIsConvertedToThePipelineRate(t *testing.T) {
 	s := readySerializer(t, 16000)
 	payload := base64.StdEncoding.EncodeToString(repeated([]byte{0x7f}, 160))
@@ -131,8 +131,8 @@ func TestRatesIncomingAudioIsConvertedToThePipelineRate(t *testing.T) {
 	}
 }
 
-// test_an_interruption_discards_the_cut_off_audio: what follows an
-// interruption starts clean, with none of the cut-off reply's tail in it.
+// What follows an interruption starts clean, with none of the cut-off reply's
+// tail in it.
 func TestRatesAnInterruptionDiscardsTheCutOffAudio(t *testing.T) {
 	s := readySerializer(t, 16000)
 	loud := frames.NewOutputAudioRawFrame(repeated([]byte{0x00, 0x40}, 480), 24000, 1)

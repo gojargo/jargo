@@ -1,9 +1,8 @@
 package redis_test
 
-// Ported from upstream's Redis bus suite. Upstream runs against an in-memory
-// fake of the Redis client; these run against miniredis, an in-process Redis
-// server, so the real client and protocol are exercised. Upstream sleeps for a
-// fixed spell after sending; these wait for the expected messages instead.
+// These run against miniredis, an in-process Redis server, so the real client
+// and protocol are exercised, and wait for the expected messages rather than
+// sleeping for a fixed spell after sending.
 
 import (
 	"context"

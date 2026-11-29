@@ -1,8 +1,7 @@
 package resample_test
 
-// Ported from upstream's streaming and one-shot sinc resampler tests: the
-// output of a stream keeps pace with its input, chunking does not change it,
-// the passband is kept and aliasing and images are removed, and a stream is
+// The output of a stream keeps pace with its input, chunking does not change
+// it, the passband is kept and aliasing and images are removed, and a stream is
 // flushed, reset and cleared as a stream ends.
 
 import (
@@ -40,7 +39,7 @@ func noisePCM(rate int) []int16 {
 	return out
 }
 
-// tonePCM is secs of a tone at freq, truncated to int16 as upstream builds it.
+// tonePCM is secs of a tone at freq, truncated to int16.
 func tonePCM(freq float64, rate int, secs float64) []int16 {
 	n := int(float64(rate) * secs)
 	out := make([]int16, n)
@@ -117,7 +116,7 @@ func levelDB(samples []float64, rate int, freq float64) float64 {
 	return 20 * math.Log10(peak/amplitude)
 }
 
-// test_every_chunk_keeps_pace_with_its_input: ported as is.
+// Every chunk keeps pace with its input.
 func TestSincStreamEveryChunkKeepsPace(t *testing.T) {
 	for _, p := range ratePairs {
 		in, out := p[0], p[1]
@@ -131,8 +130,7 @@ func TestSincStreamEveryChunkKeepsPace(t *testing.T) {
 	}
 }
 
-// test_streamed_output_matches_resampling_at_once and
-// test_any_chunk_sizes_give_the_same_output: ported as is.
+// Streamed output matches resampling at once, whatever the chunk sizes.
 func TestSincStreamChunkingDoesNotChangeTheOutput(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 1)) //nolint:gosec // fixed test chunking
 	for _, p := range ratePairs {
@@ -186,7 +184,7 @@ func resampledTone(t *testing.T, freq float64, in, out int) []float64 {
 	return f
 }
 
-// test_passband_is_kept: ported as is.
+// The passband is kept.
 func TestSincStreamPassbandIsKept(t *testing.T) {
 	for _, c := range []struct {
 		in, out int
@@ -198,7 +196,7 @@ func TestSincStreamPassbandIsKept(t *testing.T) {
 	}
 }
 
-// test_downsampling_removes_what_would_alias: ported as is.
+// Downsampling removes what would alias.
 func TestSincStreamDownsamplingRemovesAliases(t *testing.T) {
 	for _, c := range []struct {
 		in, out int
@@ -211,7 +209,7 @@ func TestSincStreamDownsamplingRemovesAliases(t *testing.T) {
 	}
 }
 
-// test_upsampling_removes_images: ported as is.
+// Upsampling removes images.
 func TestSincStreamUpsamplingRemovesImages(t *testing.T) {
 	for _, c := range []struct {
 		in, out int
@@ -230,7 +228,7 @@ func freshOutput(t *testing.T) []byte {
 	return newStream(t, 24000, 8000, resample.Config{}).Process(pcmBytes(noisePCM(24000)[:960]))
 }
 
-// test_flush_emits_the_delayed_end_and_starts_over: ported as is.
+// A flush emits the delayed end and starts over.
 func TestSincStreamFlushEmitsTheDelayedEnd(t *testing.T) {
 	r := newStream(t, 24000, 8000, resample.Config{})
 	streamChunks(t, r, tonePCM(1000, 24000, 1), 960)
@@ -250,8 +248,7 @@ func TestSincStreamFlushEmitsTheDelayedEnd(t *testing.T) {
 	}
 }
 
-// test_flush_before_any_audio_is_empty and
-// test_flush_without_new_audio_is_empty: ported as is.
+// A flush before any audio, or with no new audio, is empty.
 func TestSincStreamFlushWithoutNewAudioIsEmpty(t *testing.T) {
 	r := newStream(t, 24000, 8000, resample.Config{})
 	if len(r.Flush()) != 0 {
@@ -272,7 +269,7 @@ func TestSincStreamFlushWithoutNewAudioIsEmpty(t *testing.T) {
 	}
 }
 
-// test_reset_discards_the_held_audio: ported as is.
+// Clear discards the held audio.
 func TestSincStreamClearDiscardsTheHeldAudio(t *testing.T) {
 	r := newStream(t, 24000, 8000, resample.Config{})
 	streamChunks(t, r, tonePCM(1000, 24000, 1), 960)
@@ -282,8 +279,7 @@ func TestSincStreamClearDiscardsTheHeldAudio(t *testing.T) {
 	}
 }
 
-// test_inactivity_discards_the_held_audio and
-// test_a_long_pause_keeps_the_held_audio_by_default: ported as is.
+// Inactivity discards the held audio; a long pause keeps it by default.
 func TestSincStreamInactivity(t *testing.T) {
 	chunk := pcmBytes(noisePCM(24000)[:960])
 
@@ -302,8 +298,8 @@ func TestSincStreamInactivity(t *testing.T) {
 	}
 }
 
-// test_output_lines_up_with_the_input: a clip converted in one pass lines up
-// with the ideal tone at the output rate.
+// A clip converted in one pass lines up with the ideal tone at the output
+// rate.
 func TestSincClipLinesUpWithTheInput(t *testing.T) {
 	for _, p := range ratePairs {
 		in, out := p[0], p[1]

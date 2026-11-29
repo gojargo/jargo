@@ -1,7 +1,6 @@
 package bus_test
 
-// Ported from upstream's bus serializer suite and its serializer source: every
-// field of a frame crosses a bus that leaves the process, its base state
+// Every field of a frame crosses a bus that leaves the process, its base state
 // (id, name, timestamp, metadata, transport routing) and a settings delta
 // included, and a number keeps its kind.
 
@@ -129,8 +128,7 @@ func (s *textSink) ProcessFrame(ctx context.Context, f frames.Frame, dir process
 	return s.PushFrame(ctx, f, dir)
 }
 
-// test_llm_delta_clears_settings: a typed delta crosses typed, with the fields
-// it cleared, and still applies.
+// A typed delta crosses typed, with the fields it cleared, and still applies.
 func TestLLMDeltaClearsSettings(t *testing.T) {
 	delta := &settings.LLM{Temperature: settings.Cleared[float64](), MaxTokens: settings.Cleared[int]()}
 	got := crossedFrame[*frames.LLMUpdateSettingsFrame](t, frames.NewLLMUpdateSettingsFrame(delta))
@@ -157,7 +155,7 @@ func TestLLMDeltaClearsSettings(t *testing.T) {
 	}
 }
 
-// test_stt_delta_clears_language: a cleared language crosses as cleared.
+// A cleared language crosses as cleared.
 func TestSTTDeltaClearsLanguage(t *testing.T) {
 	delta := &settings.STT{Language: settings.Cleared[string]()}
 	got := crossedFrame[*frames.STTUpdateSettingsFrame](t, frames.NewSTTUpdateSettingsFrame(delta))
@@ -171,7 +169,7 @@ func TestSTTDeltaClearsLanguage(t *testing.T) {
 	}
 }
 
-// test_falsy_and_unspecified_settings: a zero is a value like any other.
+// A zero is a value like any other.
 func TestFalsyAndUnspecifiedSettings(t *testing.T) {
 	delta := &settings.LLM{
 		Temperature: settings.Set(0.0), MaxTokens: settings.Set(0),

@@ -162,8 +162,6 @@ func TestSequencerStreamingPromotesOnBoundary(t *testing.T) {
 	}
 }
 
-// Ported from upstream's sequencer suite.
-//
 // A unit the synthesizer never speaks, a code block held back from it, still
 // belongs in the conversation, and it belongs where it was written. It waits at
 // its place in the queue until every spoken unit ahead of it has been said.

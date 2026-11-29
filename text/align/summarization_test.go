@@ -7,21 +7,13 @@ import (
 	"github.com/gojargo/jargo/frames"
 )
 
-// The cases here are ported from upstream's summarization suite. Two of its
-// tests have no counterpart and are left out on purpose: one drives a message
-// whose content is a list of typed parts (an image beside text), which jargo has
-// no representation for, and one covers a configuration type upstream has
-// already deprecated for removal.
-//
-// Upstream writes a tool result as its own message with role "tool" and a
-// tool_call_id. jargo writes the same thing as a message carrying ToolResults,
-// so the messages below are that shape; the sequences and the indices they
-// assert are upstream's.
+// A tool result is a message carrying ToolResults, so the messages below are
+// that shape.
 
 // contextOf builds a conversation whose message list is exactly msgs. The system
-// prompt is left empty: these cases put the system message in the list, as
-// upstream does, so the selection logic that preserves a leading system message
-// is the thing under test.
+// prompt is left empty: these cases put the system message in the list, so the
+// selection logic that preserves a leading system message is the thing under
+// test.
 func contextOf(msgs ...frames.Message) *frames.LLMContext {
 	c := frames.NewLLMContext("")
 	c.SetMessages(msgs)
@@ -495,8 +487,8 @@ func TestFunctionCallTrackingSkipsLLMSpecificMessages(t *testing.T) {
 }
 
 // TestEstimateContextTokensCountsToolResultContent checks a tool result is
-// counted as upstream counts its tool message: the structure, the content, and
-// the addressing to the call it answers.
+// counted with its structure, its content, and the addressing to the call it
+// answers.
 func TestEstimateContextTokensCountsToolResultContent(t *testing.T) {
 	big := strings.Repeat("x", 4000)
 	c := contextOf(
@@ -522,8 +514,8 @@ func TestEstimateContextTokensCountsEachToolResultAsAMessage(t *testing.T) {
 	}
 }
 
-// TestEstimateTokensCountsCharacters checks text is measured in characters, as
-// upstream measures it, rather than in the bytes its encoding takes.
+// TestEstimateTokensCountsCharacters checks text is measured in characters,
+// rather than in the bytes its encoding takes.
 func TestEstimateTokensCountsCharacters(t *testing.T) {
 	if got := EstimateTokens("éééééééé"); got != 2 {
 		t.Errorf("EstimateTokens = %d, want 2: eight characters", got)

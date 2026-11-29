@@ -125,7 +125,7 @@ func TestDetectLocksOntoSpeechAfterABlip(t *testing.T) {
 	if got < 0 {
 		t.Fatal("expected an onset at the sustained tone, got none")
 	}
-	// Upstream allows 20 ms of slack here; the same window applies.
+	// 20 ms of slack is allowed here.
 	if slack := rate * 2 / 100; got < wantAt-slack || got > wantAt+slack {
 		t.Errorf("onset = %d samples (%.0f ms), want ~%d (250 ms): the blip anchored the measurement",
 			got, float64(got)/rate*1000, wantAt)

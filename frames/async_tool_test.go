@@ -146,10 +146,9 @@ func TestAsyncToolDescriptionsSayOnlyWhatToDo(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_non_ascii_result_is_not_escaped). The result is
-// already serialized, and the payload carries it without escaping it again:
-// neither non-ASCII text nor &, < and >, which the model would otherwise read
-// as escapes.
+// The result is already serialized, and the payload carries it without escaping
+// it again: neither non-ASCII text nor &, < and >, which the model would
+// otherwise read as escapes.
 func TestAsyncToolResultIsNotEscaped(t *testing.T) {
 	for result, text := range map[string]string{
 		`{"status": "आपका ऑर्डर कल पहुँचेगा"}`: "आपका ऑर्डर कल पहुँचेगा",

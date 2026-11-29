@@ -7,7 +7,7 @@ import (
 	"gonum.org/v1/gonum/dsp/fourier"
 )
 
-// Whisper-style log-mel feature extraction for Smart Turn v3, ported from the
+// Whisper-style log-mel feature extraction for Smart Turn v3, matching the
 // numpy reference (transformers.WhisperFeatureExtractor with chunk_length=8).
 // The model consumes a fixed [80, 800] feature matrix computed from exactly 8
 // seconds of 16 kHz audio.

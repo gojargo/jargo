@@ -1,7 +1,7 @@
 package wsserver_test
 
-// Ported from upstream's telephony serializer suites: a DTMF digit that is not
-// one of the twelve keypad keys is dropped, not pushed as a keypress.
+// A DTMF digit that is not one of the twelve keypad keys is dropped, not pushed
+// as a keypress.
 
 import (
 	"testing"

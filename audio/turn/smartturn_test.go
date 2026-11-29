@@ -9,7 +9,7 @@ import (
 
 // TestSmartTurnModelMatchesReference runs the embedded smart-turn-v3 model over
 // features computed for the reference signal and checks the completion
-// probability against the Python reference. It needs the ONNX runtime.
+// probability against the reference. It needs the ONNX runtime.
 //
 // The tolerance is wide because of what this test can actually pin down. The
 // features are jargo's own arithmetic, and TestComputeLogMel holds them to 1e-6

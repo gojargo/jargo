@@ -11,9 +11,9 @@ import (
 	"github.com/gojargo/jargo/processor"
 )
 
-// Upstream ships no test for the bridge processors, so these are ours. They
-// cover the filtering rules, which is where all of the logic is: what may cross
-// the bus, what must stay local, and which arriving frames a bridge accepts.
+// These cover the bridge processors' filtering rules, which is where all of the
+// logic is: what may cross the bus, what must stay local, and which arriving
+// frames a bridge accepts.
 
 // sink records the frames pushed past it.
 type sink struct {

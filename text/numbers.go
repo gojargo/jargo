@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// English cardinal-number spelling, matching the num2words "en" conventions the
-// upstream transforms rely on: hyphenated tens ("forty-two"), an "and" before a
+// English cardinal-number spelling, matching the num2words "en" conventions:
+// hyphenated tens ("forty-two"), an "and" before a
 // sub-hundred remainder ("one hundred and one"), and magnitude groups joined by
 // ", " with a final sub-hundred group joined by " and " ("one thousand and
 // five", "one million, two hundred and thirty-four thousand, five hundred and

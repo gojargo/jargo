@@ -24,11 +24,10 @@ import (
 	"github.com/gojargo/jargo/workers/llmworker"
 )
 
-// Ported from upstream's backend worker suite. A scripted LLM service stands in
-// for the backend model: each context frame plays the next scripted response
-// (text and/or function calls), so the tests exercise the real aggregators, tool
-// loop and job plumbing under a runner, driven through a BackendSession as a
-// frontend drives them.
+// A scripted LLM service stands in for the backend model: each context frame
+// plays the next scripted response (text and/or function calls), so the tests
+// exercise the real aggregators, tool loop and job plumbing under a runner,
+// driven through a BackendSession as a frontend drives them.
 
 // step is one part of a scripted response: text, a thought, an error, or a
 // function call.
@@ -317,10 +316,10 @@ func waitStarted(t *testing.T, started <-chan struct{}) {
 // call from a synchronous one.
 //
 // The tests that act on a running call wait for it after the call's handler has
-// started. Upstream's test loop has handled the frame by the time the handler
-// tells the test it started; goroutines give no such order, and a message or a
-// cancellation sent before the frame is handled finds the call announced but not
-// yet started. Call it before the call is made.
+// started. Nothing orders the frame being handled before the handler tells the
+// test it started, and a message or a cancellation sent before the frame is
+// handled finds the call announced but not yet started. Call it before the call
+// is made.
 func inProgressHandled(backend *llmworker.BackendWorker, name string) <-chan struct{} {
 	done := make(chan struct{})
 	var once sync.Once

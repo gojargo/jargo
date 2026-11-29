@@ -40,8 +40,7 @@ func valued(name string, v float64) expressive.PerceptionSignal {
 	return expressive.PerceptionSignal{Name: name, Value: &v}
 }
 
-// Ported from upstream
-// (test_merging_keeps_every_label_with_its_highest_confidence_likeliest_first).
+// Merging keeps every label at its highest confidence, likeliest first.
 func TestMergingKeepsEveryLabelWithItsHighestConfidenceLikeliestFirst(t *testing.T) {
 	earlier := []expressive.PerceptionSignal{tone(
 		expressive.PerceptionLabel{Label: "neutral", Confidence: 0.80},
@@ -58,7 +57,7 @@ func TestMergingKeepsEveryLabelWithItsHighestConfidenceLikeliestFirst(t *testing
 	}
 }
 
-// Ported from upstream (test_merging_keeps_the_higher_value_whichever_comes_first).
+// Merging keeps the higher value, whichever reading comes first.
 func TestMergingKeepsTheHigherValueWhicheverComesFirst(t *testing.T) {
 	unsure := []expressive.PerceptionSignal{valued("hesitation", 0.6)}
 	sure := []expressive.PerceptionSignal{valued("hesitation", 0.2)}
@@ -70,8 +69,7 @@ func TestMergingKeepsTheHigherValueWhicheverComesFirst(t *testing.T) {
 	}
 }
 
-// Ported from upstream
-// (test_merging_keeps_the_signals_only_one_reading_has_in_the_order_first_read).
+// Merging keeps the signals only one reading has, in the order first read.
 func TestMergingKeepsTheSignalsOnlyOneReadingHasInTheOrderFirstRead(t *testing.T) {
 	earlier := []expressive.PerceptionSignal{
 		tone(expressive.PerceptionLabel{Label: "frustrated", Confidence: 0.86}), valued("hesitation", 0.3),

@@ -389,9 +389,6 @@ func TestControllerAdoptsNewParams(t *testing.T) {
 // only runs at fixed rates. The input rate is preferred, since matching it needs
 // no resampling, but a detector that will not take it has to be given one it
 // will rather than left unconfigured.
-//
-// This has no counterpart upstream, which sets the input rate on the detector
-// and does not handle it being refused.
 func TestControllerFallsBackWhenTheDetectorRejectsTheRate(t *testing.T) {
 	a := newMockAnalyzer()
 	a.accept = 16000
@@ -415,9 +412,6 @@ func TestControllerFallsBackWhenTheDetectorRejectsTheRate(t *testing.T) {
 // from that fallback: once the detector is running at a rate the input does not
 // match, every chunk has to be converted before it is analyzed, or the detector
 // hears an utterance at the wrong speed.
-//
-// This has no counterpart upstream, which passes the frame's audio to the
-// detector unconverted.
 func TestControllerResamplesToTheDetectorRate(t *testing.T) {
 	a := newMockAnalyzer()
 	a.accept = 16000

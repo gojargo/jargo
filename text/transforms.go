@@ -462,7 +462,7 @@ func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 
 // Two or more consecutive uppercase letters standing as a whole word. The
 // trailing \b excludes the uppercase prefix of a CamelCase word ("IPhone") and a
-// trailing lowercase plural ("APIs"), matching the upstream (?![a-z]) guard.
+// trailing lowercase plural ("APIs"), as a (?![a-z]) lookahead would.
 //
 //nolint:gochecknoglobals // compiled once, immutable
 var acronymRE = regexp.MustCompile(`\b[A-Z]{2,}\b`)

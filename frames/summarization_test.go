@@ -2,10 +2,6 @@ package frames
 
 import "testing"
 
-// The configuration cases here are ported from upstream's summarization suite.
-// Its coverage of the deprecated configuration type is left out: upstream has
-// already marked that one for removal in 2.0.0.
-
 func TestSummaryConfigDefaults(t *testing.T) {
 	c := SummaryConfig{}.WithDefaults()
 

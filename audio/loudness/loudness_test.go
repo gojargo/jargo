@@ -27,7 +27,7 @@ type referenceCase struct {
 // makes: samples scaled to [-1, 1) as float32, and the loudness normalized from
 // the -110..-10 LUFS range.
 //
-// They are what makes this a port rather than an interpretation. A filter
+// They are what pins the arithmetic down. A filter
 // coefficient or a gating bound that is subtly wrong still produces plausible
 // numbers, and only a comparison against the reference catches it. The window
 // lengths are the ones the Tracker measures (400 ms rounded up to a whole

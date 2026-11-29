@@ -22,13 +22,12 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 )
 
-// Ported from upstream's LLM worker suite. What it guards is the holding: a
-// tool handler runs while the model is still waiting for its result, so
-// anything the handler queues has to land behind that result rather than ahead
-// of it. Get it wrong and the turn is delivered out of order.
+// What it guards is the holding: a tool handler runs while the model is still
+// waiting for its result, so anything the handler queues has to land behind
+// that result rather than ahead of it. Get it wrong and the turn is delivered
+// out of order.
 //
-// Upstream drives the handlers by reaching for the worker's private wrapper.
-// Here the handlers are run through the ones the worker registered on the model,
+// The handlers are run through the ones the worker registered on the model,
 // which is the same path a real call takes, and each handler queues with the
 // context it was given, as a real one would.
 
@@ -311,8 +310,8 @@ func appendFrame(text string) *frames.LLMMessagesAppendFrame {
 	return frames.NewLLMMessagesAppendFrame([]frames.Message{{Role: frames.RoleUser, Text: text}})
 }
 
-// TestToolCallActiveTracksTheCall is upstream's
-// test_tool_call_active_initially_false and test_tool_call_active_during_execution.
+// TestToolCallActiveTracksTheCall checks ToolCallActive is false at first and
+// true while a tool runs.
 func TestToolCallActiveTracksTheCall(t *testing.T) {
 	gate := make(chan struct{})
 	var h *harness
@@ -337,8 +336,8 @@ func TestToolCallActiveTracksTheCall(t *testing.T) {
 	}
 }
 
-// TestFramesGoStraightThroughWhenNoToolIsRunning is upstream's
-// test_queue_frame_delivers_immediately_when_idle.
+// TestFramesGoStraightThroughWhenNoToolIsRunning checks an idle worker
+// delivers a queued frame at once.
 func TestFramesGoStraightThroughWhenNoToolIsRunning(t *testing.T) {
 	var h *harness
 	h = newHarness(t, &h, nil, nil)
@@ -350,8 +349,7 @@ func TestFramesGoStraightThroughWhenNoToolIsRunning(t *testing.T) {
 	}
 }
 
-// TestAToolsOwnFrameIsHeld is upstream's
-// test_queue_frame_defers_a_frame_the_tool_queued.
+// TestAToolsOwnFrameIsHeld checks a frame the running tool queued is held.
 func TestAToolsOwnFrameIsHeld(t *testing.T) {
 	gate := make(chan struct{})
 	var h *harness
@@ -378,8 +376,7 @@ func TestAToolsOwnFrameIsHeld(t *testing.T) {
 	}
 }
 
-// TestTrafficFromElsewhereIsNotHeld is upstream's
-// test_queue_frame_does_not_defer_traffic_from_elsewhere.
+// TestTrafficFromElsewhereIsNotHeld checks frames from elsewhere are not held.
 func TestTrafficFromElsewhereIsNotHeld(t *testing.T) {
 	gate := make(chan struct{})
 	var h *harness
@@ -402,8 +399,8 @@ func TestTrafficFromElsewhereIsNotHeld(t *testing.T) {
 	<-done
 }
 
-// TestConcurrentToolsReleaseOnlyWhenTheLastFinishes is upstream's
-// test_concurrent_tools_flush_only_when_all_done.
+// TestConcurrentToolsReleaseOnlyWhenTheLastFinishes checks held frames wait
+// for every running tool.
 func TestConcurrentToolsReleaseOnlyWhenTheLastFinishes(t *testing.T) {
 	gateA, gateB := make(chan struct{}), make(chan struct{})
 	var h *harness
@@ -437,8 +434,7 @@ func TestConcurrentToolsReleaseOnlyWhenTheLastFinishes(t *testing.T) {
 	}
 }
 
-// TestHeldFramesAreReleasedInOrder is upstream's
-// test_multiple_deferred_frames_flush_in_order.
+// TestHeldFramesAreReleasedInOrder checks held frames go out in order.
 func TestHeldFramesAreReleasedInOrder(t *testing.T) {
 	gate := make(chan struct{})
 	var h *harness
@@ -464,8 +460,8 @@ func TestHeldFramesAreReleasedInOrder(t *testing.T) {
 	}
 }
 
-// TestAFailingToolStillReleasesWhatItHeld is upstream's
-// test_tool_error_still_decrements_and_flushes.
+// TestAFailingToolStillReleasesWhatItHeld checks a tool that fails still
+// releases the frames it held.
 func TestAFailingToolStillReleasesWhatItHeld(t *testing.T) {
 	var h *harness
 	h = newHarness(t, &h, nil, func(hp **harness) []frames.Tool {

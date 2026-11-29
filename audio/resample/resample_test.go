@@ -285,8 +285,8 @@ func TestFlushPassesThroughNothingWhenRatesMatch(t *testing.T) {
 	}
 }
 
-// test_output_keeps_the_clip_length: a clip converted in one pass keeps its
-// length, as many samples at the output rate as it lasts, to the nearest one.
+// A clip converted in one pass keeps its length, as many samples at the output
+// rate as it lasts, to the nearest one.
 func TestResampleKeepsTheClipLength(t *testing.T) {
 	for _, p := range [][2]int{
 		{24000, 8000},

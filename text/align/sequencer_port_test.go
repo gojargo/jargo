@@ -9,9 +9,8 @@ import (
 	ttstext "github.com/gojargo/jargo/text"
 )
 
-// The tests in this file follow the sequencer's reference suite class by class,
-// with the same inputs and the same checks. They sit inside the package because
-// several of them check the queue and buffers the sequencer keeps.
+// The tests in this file sit inside the package because several of them check
+// the queue and buffers the sequencer keeps.
 
 // seqSpoken is a sentence frame to register as spoken, with raw as its original
 // text ("" for none).

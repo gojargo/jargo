@@ -10,10 +10,9 @@ import "errors"
 // to hold and comes back as a bare map, with nothing left to say what it was.
 //
 // The wire form therefore tags such a value with the name of its type, and the
-// name is resolved back to a value through a TypeRegistry. That registry is
-// this package's own machinery rather than a port: Python reads a type out of
-// its own module path at run time, and Go has no equivalent, so the types that
-// may cross a bus name themselves in advance.
+// name is resolved back to a value through a TypeRegistry. Go cannot find a
+// type by its name at run time, so the types that may cross a bus name
+// themselves in advance.
 
 // MessageSerializer converts bus messages to bytes and back. A bus that leaves
 // the process holds one and uses it at each edge.
@@ -36,9 +35,9 @@ type DeserializeFunc func(v any) (any, error)
 // the serializer cannot take apart itself: one whose state is private, or whose
 // wire form is deliberately not its field layout.
 //
-// Register one with JSONSerializer.RegisterAdapter. Unlike upstream, the
-// adapter is not told which type to build: it is registered against exactly one
-// type and is the only thing that builds it.
+// Register one with JSONSerializer.RegisterAdapter. The adapter is not told
+// which type to build: it is registered against exactly one type and is the
+// only thing that builds it.
 type TypeAdapter interface {
 	// Serialize converts obj to a map, using serialize for whatever its own
 	// fields hold that it cannot convert itself.
@@ -65,8 +64,8 @@ var (
 	ErrNotJSON = errors.New("bus: the raw JSON is not JSON")
 )
 
-// The keys a tagged value carries on the wire. They match the shape upstream
-// writes, so a bus carrying both is reading the same envelope.
+// The keys a tagged value carries on the wire, the envelope every process on
+// a bus reads.
 const (
 	typeKey = "__type__"
 	dataKey = "__data__"

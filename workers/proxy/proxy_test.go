@@ -18,13 +18,11 @@ import (
 	"github.com/gojargo/jargo/workers/proxy"
 )
 
-// Ported from upstream's proxy suite. What it guards is the routing: which
-// messages leave this process and which arriving ones this process acts on. Get
-// either wrong and a bus either leaks its whole traffic onto the wire or
-// silently drops the work it was carrying.
+// What it guards is the routing: which messages leave this process and which
+// arriving ones this process acts on. Get either wrong and a bus either leaks
+// its whole traffic onto the wire or silently drops the work it was carrying.
 //
-// Upstream drives the two proxies against a fake socket object. Here they are
-// driven against a real one, since Go has a WebSocket at both ends of a test.
+// The two proxies are driven against a real WebSocket at both ends of a test.
 
 const runnerName = "test-runner"
 
@@ -151,7 +149,7 @@ func (r *recorder) sawFrom(source string) bool {
 	return false
 }
 
-// dataMessage is a plain addressed message, which is what upstream's tests send.
+// dataMessage is a plain addressed message, which is what the tests send.
 func dataMessage(source, target string) bus.Message {
 	m := &bus.TTSSpeakMessage{Text: "hello"}
 	m.From, m.To = source, target
@@ -220,8 +218,7 @@ func startServer(t *testing.T, e *env, url string, forward ...bus.Message) *prox
 // The client proxy.
 //
 
-// TestClientForwardsTargetedMessages is upstream's
-// test_forwards_targeted_messages.
+// TestClientForwardsTargetedMessages checks a targeted message is forwarded.
 func TestClientForwardsTargetedMessages(t *testing.T) {
 	e := newEnv(t)
 	p := newPeer()
@@ -239,8 +236,8 @@ func TestClientForwardsTargetedMessages(t *testing.T) {
 	}
 }
 
-// TestClientSkipsMessagesForOtherWorkers is upstream's
-// test_skips_messages_for_other_workers.
+// TestClientSkipsMessagesForOtherWorkers checks messages for other workers
+// stay here.
 func TestClientSkipsMessagesForOtherWorkers(t *testing.T) {
 	e := newEnv(t)
 	p := newPeer()
@@ -253,8 +250,8 @@ func TestClientSkipsMessagesForOtherWorkers(t *testing.T) {
 	}
 }
 
-// TestClientSkipsBroadcastMessages is upstream's test_skips_broadcast_messages.
-// A broadcast is addressed to nobody, so it is not the far side's.
+// TestClientSkipsBroadcastMessages checks a broadcast is not forwarded. A
+// broadcast is addressed to nobody, so it is not the far side's.
 func TestClientSkipsBroadcastMessages(t *testing.T) {
 	e := newEnv(t)
 	p := newPeer()
@@ -267,9 +264,9 @@ func TestClientSkipsBroadcastMessages(t *testing.T) {
 	}
 }
 
-// TestClientSkipsLocalMessages is upstream's test_skips_local_messages. A local
-// message carries an object rather than data, which the far side could not act
-// on even if it arrived.
+// TestClientSkipsLocalMessages checks a local message is not forwarded. It
+// carries an object rather than data, which the far side could not act on even
+// if it arrived.
 func TestClientSkipsLocalMessages(t *testing.T) {
 	e := newEnv(t)
 	p := newPeer()
@@ -284,8 +281,8 @@ func TestClientSkipsLocalMessages(t *testing.T) {
 	}
 }
 
-// TestClientAcceptsInboundForLocalWorker is upstream's
-// test_accepts_inbound_for_local_worker.
+// TestClientAcceptsInboundForLocalWorker checks inbound for a local worker
+// is taken in.
 func TestClientAcceptsInboundForLocalWorker(t *testing.T) {
 	e := newEnv(t)
 	p := newPeer()
@@ -303,8 +300,8 @@ func TestClientAcceptsInboundForLocalWorker(t *testing.T) {
 	}
 }
 
-// TestClientDropsInboundForOtherWorkers is upstream's
-// test_drops_inbound_for_other_workers.
+// TestClientDropsInboundForOtherWorkers checks inbound for others is
+// dropped.
 func TestClientDropsInboundForOtherWorkers(t *testing.T) {
 	e := newEnv(t)
 	p := newPeer()
@@ -325,8 +322,8 @@ func TestClientDropsInboundForOtherWorkers(t *testing.T) {
 // The server proxy.
 //
 
-// TestServerForwardsMessagesFromLocalWorker is upstream's
-// test_forwards_messages_from_local_worker.
+// TestServerForwardsMessagesFromLocalWorker checks a local worker's messages
+// are forwarded.
 func TestServerForwardsMessagesFromLocalWorker(t *testing.T) {
 	e := newEnv(t)
 	p := newPeer()
@@ -344,9 +341,9 @@ func TestServerForwardsMessagesFromLocalWorker(t *testing.T) {
 	}
 }
 
-// TestServerSkipsMessagesFromOtherWorkers is upstream's
-// test_skips_messages_from_other_workers. This side may carry the traffic of
-// several workers and the client has no business seeing the rest.
+// TestServerSkipsMessagesFromOtherWorkers checks other workers' messages stay
+// here. This side may carry the traffic of several workers and the client has
+// no business seeing the rest.
 func TestServerSkipsMessagesFromOtherWorkers(t *testing.T) {
 	e := newEnv(t)
 	p := newPeer()
@@ -359,8 +356,8 @@ func TestServerSkipsMessagesFromOtherWorkers(t *testing.T) {
 	}
 }
 
-// TestServerSkipsMessagesToOtherTargets is upstream's
-// test_skips_messages_to_other_targets.
+// TestServerSkipsMessagesToOtherTargets checks messages to other targets stay
+// here.
 func TestServerSkipsMessagesToOtherTargets(t *testing.T) {
 	e := newEnv(t)
 	p := newPeer()
@@ -373,8 +370,8 @@ func TestServerSkipsMessagesToOtherTargets(t *testing.T) {
 	}
 }
 
-// TestServerAcceptsInboundForLocalWorker is upstream's
-// test_accepts_inbound_for_local_worker.
+// TestServerAcceptsInboundForLocalWorker checks inbound for a local worker
+// is taken in.
 func TestServerAcceptsInboundForLocalWorker(t *testing.T) {
 	e := newEnv(t)
 	p := newPeer()
@@ -392,8 +389,8 @@ func TestServerAcceptsInboundForLocalWorker(t *testing.T) {
 	}
 }
 
-// TestServerDropsInboundForOtherWorkers is upstream's
-// test_drops_inbound_for_other_workers.
+// TestServerDropsInboundForOtherWorkers checks inbound for others is
+// dropped.
 func TestServerDropsInboundForOtherWorkers(t *testing.T) {
 	e := newEnv(t)
 	p := newPeer()
@@ -411,7 +408,7 @@ func TestServerDropsInboundForOtherWorkers(t *testing.T) {
 }
 
 //
-// The rules upstream has but does not test directly.
+// The rules the cases above do not reach.
 //
 
 // TestForwardedTypesCrossWhoeverTheyAreAddressedTo checks the exception the

@@ -21,11 +21,7 @@ import (
 // A worker's own lifecycle: becoming active, ending, canceling, and the
 // children whose lifetime it manages.
 //
-// Upstream drives some of these through a pipeline worker and its runner,
-// because that is what its harness has to hand. Neither exists here yet, so the
-// ones whose subject is a pipeline (queueing frames, the bus edges, speaking)
-// are left for that port; the ones below are the base's own behavior and are
-// driven straight through it.
+// These are the base's own behavior and are driven straight through it.
 
 func TestStartedAtUnsetBeforeStart(t *testing.T) {
 	t.Parallel()
@@ -1678,8 +1674,6 @@ func (w *gatedWorker) messages() []bus.Message {
 // Work addressed to it, and everything it would merely observe, never reaches
 // its message handling. Activation, deactivation, end and cancel always do, or
 // nothing could wake it and nothing could stop it.
-//
-// Ported from upstream's inactive worker gating tests.
 func TestInactiveWorkerIsHandedOnlyWhatCanChangeThat(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

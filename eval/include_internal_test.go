@@ -32,8 +32,7 @@ func loadIncluded(t *testing.T, files map[string]string, top string) any {
 	return out
 }
 
-// test_nested_include_resolves_against_including_file: an included file's own
-// includes resolve against its directory.
+// An included file's own includes resolve against its directory.
 func TestNestedIncludeResolvesAgainstTheIncludingFile(t *testing.T) {
 	got := loadIncluded(t, map[string]string{
 		"leaf.yaml":       "leaf: top\n",
@@ -47,7 +46,7 @@ func TestNestedIncludeResolvesAgainstTheIncludingFile(t *testing.T) {
 	}
 }
 
-// test_nested_includes_chain_across_directories: each hop resolves from where it is.
+// Includes chain across directories: each hop resolves from where it is.
 func TestNestedIncludesChainAcrossDirectories(t *testing.T) {
 	got := loadIncluded(t, map[string]string{
 		"shared/rubric.yaml":      "criterion: polite\n",

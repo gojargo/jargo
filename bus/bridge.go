@@ -179,8 +179,8 @@ type EdgeConfig struct {
 // and matching ones are copied across.
 //
 // It is placed by a pipeline worker at the source and sink of a bridged
-// pipeline. Upstream keeps it private to the worker; Go's package boundary
-// makes that impossible, so it is exported and documented as the worker's own.
+// pipeline. It is the worker's own, exported only because the worker lives in
+// another package.
 type EdgeProcessor struct {
 	*processor.Base
 	cfg EdgeConfig

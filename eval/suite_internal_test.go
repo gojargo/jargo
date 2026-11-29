@@ -1118,7 +1118,7 @@ func TestResultsRecordKeepsWhatEachExpectationMatched(t *testing.T) {
 	if _, ok := record["events_seen"]; ok {
 		t.Fatal("a passed run carries events_seen")
 	}
-	// Exactly the reference's keys.
+	// Exactly a record's keys.
 	keys := slices.Sorted(func(yield func(string) bool) {
 		for k := range record {
 			if !yield(k) {

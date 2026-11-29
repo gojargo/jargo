@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// The tests in this file follow the word tracker's reference suite class by
-// class, with the same inputs and the same checks.
-
 // plainTracker is a tracker with only the text sent to the synthesizer.
 func plainTracker(text string) *WordCompletionTracker {
 	return NewWordCompletionTracker(text, "", "")

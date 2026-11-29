@@ -2,8 +2,7 @@ package llmworker
 
 import "testing"
 
-// Ported from upstream's backend worker suite: the parts that read a private
-// helper.
+// The parts that read a private helper.
 
 func TestAMarkOnALaterLineIsNotSpokenAsText(t *testing.T) {
 	note, spoken := splitSpoken("Found it.\n\n>> The test is fixed.\n>> All 42 pass.")

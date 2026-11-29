@@ -8,10 +8,8 @@ import (
 	"github.com/gojargo/jargo/registry"
 )
 
-// Ported from upstream's registry suite. Upstream dedups a watch by comparing
-// the handler functions; Go cannot compare functions, so the watcher names its
-// interest with a key and the idempotence case below watches twice under the
-// same key.
+// Functions cannot be compared, so a watcher names its interest with a key, and
+// the idempotence case below watches twice under the same key.
 
 func newRegistry() *registry.WorkerRegistry { return registry.New("runner_a") }
 
