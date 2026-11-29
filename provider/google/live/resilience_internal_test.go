@@ -98,7 +98,7 @@ func startedOn(t *testing.T, url string) (*LLMService, *capture, *capture) {
 	if err := s.Base.ProcessFrame(ctx, frames.NewStartFrame(), processor.Downstream); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	t.Cleanup(s.stop)
+	t.Cleanup(func() { s.stop(context.Background()) })
 	return s, sink, source
 }
 
@@ -153,7 +153,7 @@ func TestAStoppedServiceDoesNotReopen(t *testing.T) {
 	s, _, _ := startedOn(t, wsURL(&recordingSession{Server: srv.Server}))
 	waitFor(t, "the session to be ready", s.ready.Load)
 
-	s.stop()
+	s.stop(t.Context())
 	time.Sleep(200 * time.Millisecond)
 	if n := srv.setupCount(); n != 1 {
 		t.Errorf("opened %d sessions, want the one", n)
@@ -326,7 +326,7 @@ func TestAnEndFrameHeldForTheReplyIsReleasedWhenItDrops(t *testing.T) {
 func TestASendErrorWhileDisconnectingIsIgnored(t *testing.T) {
 	for name, disconnect := range map[string]func(s *LLMService){
 		"stopping":  func(s *LLMService) { s.stopped.Store(true) },
-		"reopening": func(s *LLMService) { s.disconnect() },
+		"reopening": func(s *LLMService) { s.disconnect(context.Background()) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, _, source := newTestServiceBothWays(t)

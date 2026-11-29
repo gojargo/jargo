@@ -131,20 +131,19 @@ func TestAnInterruptionDropsAHeldTurn(t *testing.T) {
 // everything downstream waiting on a turn that never ends, so the turn is closed
 // anyway. The watch measures silence, so a reply still streaming keeps it at bay.
 func TestAQuietSessionEndsAHeldTurnAnyway(t *testing.T) {
+	// The watch is brought forward rather than waited out.
+	defer func(d time.Duration) { heldTurnTimeout = d }(heldTurnTimeout)
+	heldTurnTimeout = 50 * time.Millisecond
 	s, sink := newTestService(t)
 	ctx := context.Background()
 	s.handle(ctx, decode(t, audioMessage([]byte{1, 2})))
 	s.handle(ctx, decode(t, `{"serverContent":{"turnComplete":true,"interactionStatus":"IN_PROGRESS"}}`))
 
-	// Bring the watch forward rather than waiting out its own timeout.
 	s.mu.Lock()
 	watchdog := s.heldTurnWatchdog
 	s.mu.Unlock()
 	if watchdog == nil {
 		t.Fatal("a held turn is not being watched, so a quiet session would never end it")
-	}
-	if !watchdog.Reset(time.Millisecond) {
-		t.Fatal("the watch had already fired")
 	}
 
 	deadline := time.Now().Add(2 * time.Second)
@@ -189,7 +188,7 @@ func TestDisconnectDropsAHeldTurn(t *testing.T) {
 	s.handle(ctx, decode(t, audioMessage([]byte{1, 2})))
 	s.handle(ctx, decode(t, `{"serverContent":{"turnComplete":true,"interactionStatus":"IN_PROGRESS"}}`))
 
-	s.disconnect()
+	s.disconnect(ctx)
 
 	s.mu.Lock()
 	held, watchdog := s.turnHeld, s.heldTurnWatchdog

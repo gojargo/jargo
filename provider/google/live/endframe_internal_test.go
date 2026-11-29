@@ -41,9 +41,13 @@ func runningService(t *testing.T, srv *recordingSession) (*LLMService, *pipeline
 
 // An EndFrame arriving while the model answers is held until the answer
 // finishes, so the pipeline does not end mid-reply.
+// onLoop runs fn as one step of the service's session, as the frames and
+// server messages that drive the service in a real session are handled.
+func onLoop(s *LLMService, fn func()) { s.EventLoop().Run(fn) }
+
 func TestAnEndFrameWaitsForTheTurnToFinish(t *testing.T) {
 	s, w, done := runningService(t, newRecordingSession(t))
-	s.startResponse(t.Context(), true)
+	onLoop(s, func() { s.startResponse(t.Context(), true) })
 
 	w.StopWhenDone()
 	select {
@@ -52,7 +56,7 @@ func TestAnEndFrameWaitsForTheTurnToFinish(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 
-	s.handleTurnComplete(t.Context())
+	onLoop(s, func() { s.handleTurnComplete(t.Context()) })
 	select {
 	case <-done:
 	case <-time.After(3 * time.Second):
@@ -62,19 +66,13 @@ func TestAnEndFrameWaitsForTheTurnToFinish(t *testing.T) {
 
 // A held EndFrame is released anyway if the turn never finishes.
 func TestAHeldEndFrameIsReleasedAfterTheDeferral(t *testing.T) {
+	// The deferral is brought forward rather than waited out.
+	defer func(d time.Duration) { endFrameDeferral = d }(endFrameDeferral)
+	endFrameDeferral = 50 * time.Millisecond
 	s, w, done := runningService(t, newRecordingSession(t))
-	s.startResponse(t.Context(), true)
+	onLoop(s, func() { s.startResponse(t.Context(), true) })
 
 	w.StopWhenDone()
-	var timer *time.Timer
-	waitFor(t, "the EndFrame to be held", func() bool {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		timer = s.endDeferral
-		return timer != nil
-	})
-	// Bring the deferral forward rather than waiting it out.
-	timer.Reset(time.Millisecond)
 
 	select {
 	case <-done:

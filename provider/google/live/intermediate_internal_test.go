@@ -171,7 +171,7 @@ func TestAnIntermediateResultKeepsTheCallOpen(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv, defaultModel)
 
-	s.handleFunctionCallResult(t.Context(), resultFrame(false, true))
+	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(false, true)) })
 	settle()
 
 	got := srv.functionResponses()
@@ -184,7 +184,7 @@ func TestASilentResultAsksTheModelNotToAnswer(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv, defaultModel)
 
-	s.handleFunctionCallResult(t.Context(), resultFrame(false, false))
+	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(false, false)) })
 	settle()
 
 	got := srv.functionResponses()
@@ -202,7 +202,7 @@ func TestAFinalResultSettlesTheCall(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv, defaultModel)
 
-	s.handleFunctionCallResult(t.Context(), resultFrame(true, true))
+	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(true, true)) })
 	settle()
 
 	got := srv.functionResponses()
@@ -220,7 +220,7 @@ func TestAnAppendedMessageGoesInWithoutCompletingTheTurn(t *testing.T) {
 	s := startedService(t, srv, defaultModel)
 	s.withConvo(frames.NewLLMContext(""))
 
-	s.handleMessagesAppend(t.Context(), appendFrame())
+	onLoop(s, func() { s.handleMessagesAppend(t.Context(), appendFrame()) })
 	settle()
 
 	got := srv.withKey("clientContent")
@@ -241,9 +241,9 @@ func TestTheAggregatorAskingToRunCompletesTheTurn(t *testing.T) {
 	s := startedService(t, srv, defaultModel)
 	convo := frames.NewLLMContext("")
 	s.withConvo(convo)
-	s.handleMessagesAppend(t.Context(), appendFrame())
+	onLoop(s, func() { s.handleMessagesAppend(t.Context(), appendFrame()) })
 
-	s.handleContext(t.Context(), convo, processor.Upstream)
+	onLoop(s, func() { s.handleContext(t.Context(), convo, processor.Upstream) })
 	settle()
 
 	got := srv.withKey("clientContent")
@@ -251,7 +251,7 @@ func TestTheAggregatorAskingToRunCompletesTheTurn(t *testing.T) {
 		t.Fatalf("client content = %v, want the turn completed", got)
 	}
 	// Answered once: a later push with nothing new completes no turn.
-	s.handleContext(t.Context(), convo, processor.Upstream)
+	onLoop(s, func() { s.handleContext(t.Context(), convo, processor.Upstream) })
 	settle()
 	if n := len(srv.withKey("clientContent")); n != 2 {
 		t.Errorf("client content sent %d times, want 2", n)
@@ -263,12 +263,14 @@ func TestAnInterruptionDropsAReplyOwedForAppendedContent(t *testing.T) {
 	s := startedService(t, srv, defaultModel)
 	convo := frames.NewLLMContext("")
 	s.withConvo(convo)
-	s.handleMessagesAppend(t.Context(), appendFrame())
+	onLoop(s, func() { s.handleMessagesAppend(t.Context(), appendFrame()) })
 
-	if err := s.ProcessFrame(t.Context(), frames.NewInterruptionFrame(), processor.Downstream); err != nil {
+	var err error
+	onLoop(s, func() { err = s.ProcessFrame(t.Context(), frames.NewInterruptionFrame(), processor.Downstream) })
+	if err != nil {
 		t.Fatal(err)
 	}
-	s.handleContext(t.Context(), convo, processor.Upstream)
+	onLoop(s, func() { s.handleContext(t.Context(), convo, processor.Upstream) })
 	settle()
 
 	if n := len(srv.withKey("clientContent")); n != 1 {
@@ -280,7 +282,7 @@ func TestNothingIsAppendedBeforeTheFirstConversation(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv, defaultModel)
 
-	s.handleMessagesAppend(t.Context(), appendFrame())
+	onLoop(s, func() { s.handleMessagesAppend(t.Context(), appendFrame()) })
 	settle()
 
 	if got := srv.withKey("clientContent"); len(got) != 0 {
@@ -295,7 +297,7 @@ func TestAModelWithoutNonBlockingToolsTakesNoIntermediateResults(t *testing.T) {
 		t.Fatal("AcceptsIntermediateFunctionCallResults() = true, want false")
 	}
 
-	s.handleFunctionCallResult(t.Context(), resultFrame(false, true))
+	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(false, true)) })
 	settle()
 
 	if got := srv.functionResponses(); len(got) != 0 {

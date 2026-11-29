@@ -24,6 +24,7 @@ import (
 	"github.com/gojargo/jargo/service/llm/adapter"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/tasks"
 	textutil "github.com/gojargo/jargo/text"
 	"github.com/google/uuid"
 )
@@ -39,14 +40,16 @@ type LLMService struct {
 	// runs, which the setup message is built from.
 	live *Settings
 
-	mu        sync.Mutex
-	conn      *wsutil.Conn
-	connCtx   context.Context
-	cancel    context.CancelFunc
-	writeMu   sync.Mutex
-	wg        sync.WaitGroup
-	ready     atomic.Bool
-	connector Connector
+	mu      sync.Mutex
+	conn    *wsutil.Conn
+	connCtx context.Context
+	cancel  context.CancelFunc
+	writeMu sync.Mutex
+	// connectionTask reads the server's messages for as long as the session is
+	// open. Guarded by mu.
+	connectionTask *tasks.Task
+	ready          atomic.Bool
+	connector      Connector
 
 	// convo is the conversation this session is part of, as the pipeline last
 	// reported it. The model generates continuously and so never re-reads it,
@@ -70,7 +73,7 @@ type LLMService struct {
 	turnHeld bool
 	// heldTurnWatchdog ends a held turn if the session goes quiet without ever
 	// reporting that it has finished. Guarded by mu.
-	heldTurnWatchdog *time.Timer
+	heldTurnWatchdog *tasks.Task
 	// contentAwaitingResponse says content was appended to the session that no
 	// turn has answered yet; the aggregator's next upstream conversation
 	// completes the turn. Guarded by mu.
@@ -106,7 +109,7 @@ type LLMService struct {
 	// go quiet for transcriptFlushAfter. Guarded by mu.
 	userTranscript string
 	// transcriptFlush flushes userTranscript once the words stop. Guarded by mu.
-	transcriptFlush *time.Timer
+	transcriptFlush *tasks.Task
 	// warnedMimeType keeps the report of audio without a sample rate to one.
 	warnedMimeType sync.Once
 	// asyncToolWarned keeps the report of an async tool on a session that takes
@@ -154,13 +157,15 @@ type LLMService struct {
 	// the pipeline does not end mid-reply; endDeferral releases it anyway if the
 	// reply never finishes. Guarded by mu.
 	deferredEnd *frames.EndFrame
-	endDeferral *time.Timer
+	endDeferral *tasks.Task
 }
 
 // endFrameDeferral bounds how long an EndFrame is held for the model to finish
 // answering, so a reply that never completes does not leave the pipeline
 // unable to end.
-const endFrameDeferral = 30 * time.Second
+//
+//nolint:gochecknoglobals // a seam for tests
+var endFrameDeferral = 30 * time.Second
 
 // A session lost maxConsecutiveFailures times in a row is not opened again; one
 // that stays up for stableConnection resets the count.
@@ -317,7 +322,7 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 		s.handleMessagesAppend(ctx, fr)
 		return nil
 	case *frames.EndFrame, *frames.CancelFrame:
-		s.stop()
+		s.stop(ctx)
 		return nil
 	default:
 		s.handleUserInput(ctx, f)
@@ -348,7 +353,7 @@ func (s *LLMService) Setup(ctx context.Context, setup processor.Setup) error {
 	if err := s.Base.Setup(ctx, setup); err != nil {
 		return err
 	}
-	s.connMu.Lock()
+	s.lockConn()
 	defer s.connMu.Unlock()
 	if err := s.connect(ctx); err != nil {
 		s.PushError(ctx, "gemini live: initialization error", err, false)
@@ -356,29 +361,67 @@ func (s *LLMService) Setup(ctx context.Context, setup processor.Setup) error {
 	return nil
 }
 
-// Cleanup tears down the session and stops the read loop.
+// Cleanup tears down the session and stops the connection task.
 func (s *LLMService) Cleanup(ctx context.Context) error {
-	s.stop()
+	s.stop(ctx)
 	return s.Base.Cleanup(ctx)
 }
 
 // stop closes the session for good: a session lost from now on is not opened
 // again.
-func (s *LLMService) stop() {
+func (s *LLMService) stop(ctx context.Context) {
 	s.stopped.Store(true)
-	s.connMu.Lock()
+	s.lockConn()
 	defer s.connMu.Unlock()
-	s.disconnect()
+	s.disconnect(ctx)
 }
 
-// connect dials the Live WebSocket, sends the setup message, and starts the read
-// loop.
-func (s *LLMService) connect(ctx context.Context) error {
-	endpoint, header, err := s.connector.Endpoint(ctx)
-	if err != nil {
-		return err
+// lockConn takes connMu with the loop let go: opening and closing the session
+// wait on the network while holding it, so a task waiting for it must not hold
+// the loop its holder needs back.
+func (s *LLMService) lockConn() {
+	tasks.Await(s.connMu.Lock)
+}
+
+// callLater starts a task that sleeps for d and then runs fn, unless it is
+// canceled first. It lives as long as the session, not as long as the frame
+// that started it.
+func (s *LLMService) callLater(
+	ctx context.Context, name string, d time.Duration, fn func(ctx context.Context),
+) *tasks.Task {
+	return s.CreateTask(context.WithoutCancel(ctx), name, func(ctx context.Context) {
+		if tasks.Sleep(ctx, d) != nil || ctx.Err() != nil {
+			return
+		}
+		fn(ctx)
+	})
+}
+
+// cancelUnlessCurrent cancels a timeout task without waiting for it, unless it
+// is the task running: a timeout that acts on its own expiry must not cut
+// itself off partway through.
+func cancelUnlessCurrent(task *tasks.Task) {
+	if task != nil && task != tasks.Current() {
+		task.Cancel()
 	}
-	conn, err := wsutil.Dial(ctx, endpoint, header, readLimit)
+}
+
+// connect dials the Live WebSocket, sends the setup message, and starts the
+// connection task. The dial lets the other tasks of the session run.
+func (s *LLMService) connect(ctx context.Context) error {
+	var (
+		endpoint string
+		header   http.Header
+		conn     *wsutil.Conn
+		err      error
+	)
+	tasks.Await(func() {
+		endpoint, header, err = s.connector.Endpoint(ctx)
+		if err != nil {
+			return
+		}
+		conn, err = wsutil.Dial(ctx, endpoint, header, readLimit)
+	})
 	if err != nil {
 		return err
 	}
@@ -393,17 +436,21 @@ func (s *LLMService) connect(ctx context.Context) error {
 	setup, err := s.setup()
 	if err != nil {
 		cancel()
-		_ = conn.Close(websocket.StatusInternalError, "setup failed")
+		tasks.Await(func() { _ = conn.Close(websocket.StatusInternalError, "setup failed") })
 		return err
 	}
 	if err := s.send(setup); err != nil {
 		cancel()
-		_ = conn.Close(websocket.StatusInternalError, "setup failed")
+		tasks.Await(func() { _ = conn.Close(websocket.StatusInternalError, "setup failed") })
 		return err
 	}
 
-	s.wg.Add(1)
-	go s.readLoop(conn, connCtx)
+	task := s.CreateTask(connCtx, "connection", func(ctx context.Context) {
+		s.connectionTaskHandler(ctx, conn)
+	})
+	s.mu.Lock()
+	s.connectionTask = task
+	s.mu.Unlock()
 	return nil
 }
 
@@ -967,13 +1014,13 @@ func (s *LLMService) sendTurnComplete(ctx context.Context, content map[string]an
 // reconnect opens the session again, so its setup carries what the conversation
 // settled, and resumes it from the last handle the server gave.
 func (s *LLMService) reconnect(ctx context.Context) {
-	s.connMu.Lock()
+	s.lockConn()
 	defer s.connMu.Unlock()
 	if s.stopped.Load() {
 		return
 	}
 	slog.InfoContext(ctx, "reopening the live session", "service", s.Name())
-	s.disconnect()
+	s.disconnect(ctx)
 	if err := s.connect(ctx); err != nil {
 		s.PushError(ctx, "gemini live reconnect failed", err, true)
 	}
@@ -1400,20 +1447,26 @@ func (s *LLMService) send(v any) error {
 	if conn == nil {
 		return nil
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	return conn.Write(connCtx, websocket.MessageText, data)
+	// The write lock is taken with the loop let go, so a task waiting for it
+	// never holds the loop the writer needs back.
+	tasks.Await(func() {
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
+		err = conn.Write(connCtx, websocket.MessageText, data)
+	})
+	return err
 }
 
-// disconnect cancels the session, closes the socket, and waits for the read loop.
-func (s *LLMService) disconnect() {
+// disconnect cancels the session, closes the socket, and waits for the
+// connection task.
+func (s *LLMService) disconnect(ctx context.Context) {
 	s.StopAllMetrics(context.Background())
 	// Nothing is going to report this session finished now, so a turn held open
 	// waiting for it is dropped rather than left with a watch running on it.
 	s.discardHeldTurn()
 	s.mu.Lock()
-	conn, cancel := s.conn, s.cancel
-	s.conn, s.cancel, s.connCtx = nil, nil, nil
+	conn, cancel, connection := s.conn, s.cancel, s.connectionTask
+	s.conn, s.cancel, s.connCtx, s.connectionTask = nil, nil, nil, nil
 	s.ready.Store(false)
 	s.stopTranscriptFlushLocked()
 	s.stopEndDeferralLocked()
@@ -1428,9 +1481,11 @@ func (s *LLMService) disconnect() {
 		cancel()
 	}
 	if conn != nil {
-		_ = conn.Close(websocket.StatusNormalClosure, "")
+		tasks.Await(func() { _ = conn.Close(websocket.StatusNormalClosure, "") })
 	}
-	s.wg.Wait()
+	if connection != nil {
+		_ = s.CancelTask(ctx, connection, processor.DefaultCancelTaskTimeout)
+	}
 }
 
 // serverMessage is the subset of Live API server messages the service handles.
@@ -1610,18 +1665,25 @@ type textPayload struct {
 	Text string `json:"text"`
 }
 
-// readLoop reads server messages until the connection is closed or canceled.
-func (s *LLMService) readLoop(conn *wsutil.Conn, connCtx context.Context) {
-	defer s.wg.Done()
+// connectionTaskHandler reads server messages until the connection is closed
+// or the task is canceled. Each read lets the other tasks of the session run;
+// each message is handled holding the loop.
+func (s *LLMService) connectionTaskHandler(ctx context.Context, conn *wsutil.Conn) {
 	for {
-		_, data, err := conn.Read(connCtx)
+		var (
+			data []byte
+			err  error
+		)
+		tasks.Await(func() { _, data, err = conn.Read(ctx) })
 		if err != nil {
-			if connCtx.Err() == nil && !s.stopped.Load() {
+			if ctx.Err() == nil && !s.stopped.Load() {
 				// Not closed by this service, so the session was lost. Opening it
-				// again closes this one, which waits for this loop, so it is done
-				// once this loop has ended, and outlives this session's context,
-				// which closing it cancels.
-				go s.handleConnectionLost(context.WithoutCancel(connCtx), conn, err)
+				// again closes this one, which waits for this task, so that is
+				// done by a task of its own once this one has ended, outliving
+				// this session's context, which closing it cancels.
+				s.CreateTask(context.WithoutCancel(ctx), "handle_connection_lost", func(ctx context.Context) {
+					s.handleConnectionLost(ctx, conn, err)
+				})
 			}
 			return
 		}
@@ -1629,7 +1691,7 @@ func (s *LLMService) readLoop(conn *wsutil.Conn, connCtx context.Context) {
 		if json.Unmarshal(data, &msg) != nil {
 			continue
 		}
-		s.handle(connCtx, msg)
+		s.handle(ctx, msg)
 	}
 }
 
@@ -1863,7 +1925,7 @@ func (s *LLMService) deferEnd(ctx context.Context, end *frames.EndFrame) bool {
 	slog.DebugContext(ctx, "deferring the EndFrame until the bot's turn is finished", "service", s.Name())
 	s.deferredEnd = end
 	s.stopEndDeferralLocked()
-	s.endDeferral = time.AfterFunc(endFrameDeferral, func() {
+	s.endDeferral = s.callLater(ctx, "end_frame_deferral_timeout", endFrameDeferral, func(ctx context.Context) {
 		slog.WarnContext(ctx, "the EndFrame deferral timed out without the turn completing; "+
 			"releasing the EndFrame", "service", s.Name(), "after", endFrameDeferral)
 		s.releaseDeferredEnd(ctx)
@@ -1887,12 +1949,10 @@ func (s *LLMService) releaseDeferredEnd(ctx context.Context) {
 	}
 }
 
-// stopEndDeferralLocked stops the release timer. Call it with mu held.
+// stopEndDeferralLocked stops the release timeout. Call it with mu held.
 func (s *LLMService) stopEndDeferralLocked() {
-	if s.endDeferral != nil {
-		s.endDeferral.Stop()
-		s.endDeferral = nil
-	}
+	cancelUnlessCurrent(s.endDeferral)
+	s.endDeferral = nil
 }
 
 // pushGrounding reports the web search an answer drew on: the suggestions to
@@ -1956,7 +2016,7 @@ func (s *LLMService) handleInputTranscription(ctx context.Context, text string) 
 		s.userTranscript = s.userTranscript[end:]
 	}
 	if s.userTranscript != "" {
-		s.transcriptFlush = time.AfterFunc(transcriptFlushAfter, func() { s.flushUserTranscript(ctx) })
+		s.transcriptFlush = s.callLater(ctx, "transcription_timeout", transcriptFlushAfter, s.flushUserTranscript)
 	}
 	s.mu.Unlock()
 	for _, text := range sentences {
@@ -1979,10 +2039,8 @@ func (s *LLMService) flushUserTranscript(ctx context.Context) {
 
 // stopTranscriptFlushLocked stops the pending flush. Call it with mu held.
 func (s *LLMService) stopTranscriptFlushLocked() {
-	if s.transcriptFlush != nil {
-		s.transcriptFlush.Stop()
-		s.transcriptFlush = nil
-	}
+	cancelUnlessCurrent(s.transcriptFlush)
+	s.transcriptFlush = nil
 }
 
 // pushUserTranscript sends the user's words upstream, where the user aggregator
@@ -2021,7 +2079,9 @@ func (s *LLMService) handleOutputTranscription(ctx context.Context, text string,
 // a long reply still streaming keeps it at bay, and a session that stops
 // speaking without ever reporting itself finished does not leave everything
 // downstream waiting on a turn that never ends.
-const heldTurnTimeout = 30 * time.Second
+//
+//nolint:gochecknoglobals // a seam for tests
+var heldTurnTimeout = 30 * time.Second
 
 // holdTurn keeps the bot's turn open past a completed generation, because the
 // model is still reasoning in the background and has more to say.
@@ -2044,19 +2104,18 @@ func (s *LLMService) restartHeldTurnWatchdog(ctx context.Context) {
 		return
 	}
 	s.stopHeldTurnWatchdogLocked()
-	s.heldTurnWatchdog = time.AfterFunc(heldTurnTimeout, func() {
-		slog.WarnContext(ctx, "the session went quiet with the model still reporting that it is "+
-			"working, so the bot's turn is being ended", "service", s.Name(), "after", heldTurnTimeout)
-		s.completeHeldTurn(ctx)
-	})
+	s.heldTurnWatchdog = s.callLater(ctx, "deferred_turn_complete_timeout", heldTurnTimeout,
+		func(ctx context.Context) {
+			slog.WarnContext(ctx, "the session went quiet with the model still reporting that it is "+
+				"working, so the bot's turn is being ended", "service", s.Name(), "after", heldTurnTimeout)
+			s.completeHeldTurn(ctx)
+		})
 }
 
 // stopHeldTurnWatchdogLocked stops the watch. Call it with mu held.
 func (s *LLMService) stopHeldTurnWatchdogLocked() {
-	if s.heldTurnWatchdog != nil {
-		s.heldTurnWatchdog.Stop()
-		s.heldTurnWatchdog = nil
-	}
+	cancelUnlessCurrent(s.heldTurnWatchdog)
+	s.heldTurnWatchdog = nil
 }
 
 // completeHeldTurn closes a turn that was held while the model worked. Taking
