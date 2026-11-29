@@ -19,7 +19,7 @@ func (o *countingObserver) OnPushFrame(processor.FramePushed) { o.pushes <- stru
 func TestAFrameIsForgottenOnceThePipelineLetsGoOfIt(t *testing.T) {
 	o := &countingObserver{pushes: make(chan struct{}, 16)}
 	p := newObserverProxy([]processor.Observer{o})
-	p.start()
+	p.start(nil)
 	t.Cleanup(p.stop)
 
 	push := func(f frames.Frame) {
@@ -74,7 +74,7 @@ func TestAnObserverCanBeRemovedFromItsOwnCallback(t *testing.T) {
 	o := &selfRemovingObserver{removed: make(chan struct{}), pushes: make(chan struct{}, 16)}
 	p := newObserverProxy([]processor.Observer{o})
 	o.p = p
-	p.start()
+	p.start(nil)
 	defer p.stop()
 
 	p.OnPushFrame(processor.FramePushed{Frame: frames.NewTextFrame("hi")})

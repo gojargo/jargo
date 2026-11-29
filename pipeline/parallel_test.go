@@ -371,14 +371,12 @@ func (p *interruptAfterEnd) ProcessFrame(ctx context.Context, f frames.Frame, di
 		return err
 	}
 	if _, ok := f.(*frames.EndFrame); ok {
-		go func() {
-			select {
-			case <-time.After(p.delay):
-			case <-ctx.Done():
+		p.CreateTask(ctx, "interrupt_after_end", func(ctx context.Context) {
+			if tasks.Sleep(ctx, p.delay) != nil {
 				return
 			}
 			_ = p.PushFrame(ctx, frames.NewInterruptionFrame(), processor.Downstream)
-		}()
+		})
 	}
 	return nil
 }

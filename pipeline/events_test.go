@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // Tests for the lifecycle events the Task reports and for the filters selecting
@@ -555,7 +556,7 @@ type slowObserver struct {
 }
 
 func (o *slowObserver) OnPushFrame(processor.FramePushed) {
-	time.Sleep(o.delay)
+	_ = tasks.Sleep(context.Background(), o.delay)
 	o.mu.Lock()
 	o.seen++
 	o.mu.Unlock()

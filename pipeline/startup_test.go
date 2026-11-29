@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // Each processor holds the StartFrame only for its own setup.
@@ -99,17 +100,13 @@ func (r *startRecorder) cleaned() bool {
 	return r.cleanedUp
 }
 
-// sleepCtx sleeps for d, and reports false when ctx ends first.
+// sleepCtx sleeps for d, letting the session's other tasks run, and reports
+// false when ctx ends first.
 func sleepCtx(ctx context.Context, d time.Duration) bool {
 	if d <= 0 {
 		return true
 	}
-	select {
-	case <-time.After(d):
-		return true
-	case <-ctx.Done():
-		return false
-	}
+	return tasks.Sleep(ctx, d) == nil
 }
 
 // mustStart reports when the recorder got the StartFrame, failing the test

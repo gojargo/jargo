@@ -9,6 +9,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // setupTracker remembers which processors finished being set up.
@@ -60,7 +61,7 @@ func (t *setupTracker) settled(p processor.Processor) bool {
 	return !t.began[p.ID()] || t.done[p.ID()]
 }
 
-// setupProcessors sets procs up concurrently.
+// setupProcessors sets procs up concurrently, each in a task of its own.
 //
 // A processor connects and does its other slow start-up work while it is set up,
 // so running them together means the pipeline pays for the slowest processor
@@ -91,30 +92,49 @@ func setupProcessors(
 	}
 	release()
 
-	var wg sync.WaitGroup
+	setupTasks := make([]*tasks.Task, 0, len(procs))
 	for _, p := range procs {
-		wg.Go(func() {
-			defer func() {
-				if ctx.Err() == nil {
-					p.SetupFinished()
-				}
-			}()
-			startedAt := time.Now()
-			if err := p.Setup(ctx, s); err != nil {
-				ef := frames.NewErrorFrame(fmt.Sprintf("error setting up the processor: %v", err))
-				ef.Err = err
-				ef.Source = p
-				p.PushErrorFrame(ctx, ef, true)
-			}
-			t.finish(p)
-			processor.NotifyProcessorSetup(s.Observers, processor.SetupTiming{
-				Processor:  p,
-				StartedAt:  startedAt,
-				FinishedAt: time.Now(),
-			})
-		})
+		setupTasks = append(setupTasks, createSetupTask(ctx, t, p, s))
 	}
-	wg.Wait()
+	for _, task := range setupTasks {
+		_ = task.Wait(context.Background())
+	}
+}
+
+// createSetupTask sets p up in a task of its own, and releases it once it is
+// set up, unless setting it up was abandoned (ctx ended).
+//
+// p is set up with ctx itself, not with the task's context, because a processor
+// keeps the context it was set up with for as long as it runs.
+func createSetupTask(
+	ctx context.Context, t *setupTracker, p processor.Processor, s processor.Setup,
+) *tasks.Task {
+	return s.TaskManager.CreateTask(ctx, "setup::"+p.Name(), func(context.Context) {
+		defer func() {
+			if ctx.Err() == nil {
+				p.SetupFinished()
+			}
+		}()
+		setupProcessor(ctx, t, p, s)
+	})
+}
+
+// setupProcessor sets p up, reporting a failure as a permanent error, and
+// tells the observers how long it took.
+func setupProcessor(ctx context.Context, t *setupTracker, p processor.Processor, s processor.Setup) {
+	startedAt := time.Now()
+	if err := p.Setup(ctx, s); err != nil {
+		ef := frames.NewErrorFrame(fmt.Sprintf("error setting up the processor: %v", err))
+		ef.Err = err
+		ef.Source = p
+		p.PushErrorFrame(ctx, ef, true)
+	}
+	t.finish(p)
+	processor.NotifyProcessorSetup(s.Observers, processor.SetupTiming{
+		Processor:  p,
+		StartedAt:  startedAt,
+		FinishedAt: time.Now(),
+	})
 }
 
 // cleanupProcessors cleans procs up concurrently.
@@ -125,19 +145,19 @@ func setupProcessors(
 // state they never finished reaching, and one still inside its own setup is left
 // alone rather than torn down underneath itself.
 func cleanupProcessors(ctx context.Context, t *setupTracker, procs []processor.Processor) {
-	var wg sync.WaitGroup
+	cleanups := make([]func(context.Context), 0, len(procs))
 	for _, p := range procs {
 		if !t.settled(p) {
 			slog.WarnContext(ctx, "leaving a processor that never finished setting up",
 				"processor", p.Name())
 			continue
 		}
-		wg.Go(func() {
+		cleanups = append(cleanups, func(context.Context) {
 			if err := p.Cleanup(ctx); err != nil {
 				slog.ErrorContext(ctx, "cleaning a processor up failed",
 					"processor", p.Name(), "error", err)
 			}
 		})
 	}
-	wg.Wait()
+	tasks.Gather(ctx, cleanups...)
 }

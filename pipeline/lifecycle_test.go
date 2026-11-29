@@ -207,7 +207,7 @@ func (p *pacedEcho) ProcessFrame(ctx context.Context, f frames.Frame, dir proces
 		return err
 	}
 	if _, ok := f.(*frames.TextFrame); ok {
-		time.Sleep(100 * time.Millisecond)
+		_ = tasks.Sleep(ctx, 100*time.Millisecond)
 	}
 	return p.PushFrame(ctx, f, dir)
 }
@@ -490,10 +490,7 @@ func (p *holdText) ProcessFrame(ctx context.Context, f frames.Frame, dir process
 		return err
 	}
 	if _, ok := f.(*frames.TextFrame); ok {
-		select {
-		case <-time.After(p.delay):
-		case <-ctx.Done():
-		}
+		_ = tasks.Sleep(ctx, p.delay)
 	}
 	return p.PushFrame(ctx, f, dir)
 }

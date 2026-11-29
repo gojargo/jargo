@@ -139,7 +139,7 @@ func (b *setupBlocker) Setup(ctx context.Context, s processor.Setup) error {
 	if err := b.Base.Setup(ctx, s); err != nil {
 		return err
 	}
-	<-b.release
+	tasks.Await(func() { <-b.release })
 	return nil
 }
 

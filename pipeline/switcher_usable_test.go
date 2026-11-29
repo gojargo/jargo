@@ -333,9 +333,12 @@ func TestAnErrorFromAServiceInReserveGoesNoFurther(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() { done <- worker.Run(context.Background()) }()
-	// Reported from beside the frame path, the way a reconnect loop reports.
+	// Reported from beside the frame path, the way a reconnect loop reports:
+	// from a task of the session, not from a frame being processed.
 	time.Sleep(100 * time.Millisecond)
-	reserve.PushError(context.Background(), "service connection lost", errBoom, false)
+	reserve.EventLoop().Run(func() {
+		reserve.PushError(context.Background(), "service connection lost", errBoom, false)
+	})
 	time.Sleep(100 * time.Millisecond)
 	worker.StopWhenDone()
 	<-done

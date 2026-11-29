@@ -46,7 +46,7 @@ func (failingCleanup) Cleanup(context.Context) error { return errCleanupFailed }
 func TestARemovedObserverIsCleanedUp(t *testing.T) {
 	o := &cleanupRecorder{}
 	p := newObserverProxy([]processor.Observer{o})
-	p.start()
+	p.start(nil)
 	t.Cleanup(p.stop)
 
 	p.remove(o)
@@ -66,7 +66,7 @@ func TestAnObserverRemovedFromItsOwnCallbackIsCleanedUp(t *testing.T) {
 		close(removed)
 	}}
 	p = newObserverProxy([]processor.Observer{o})
-	p.start()
+	p.start(nil)
 	t.Cleanup(p.stop)
 
 	p.OnPushFrame(processor.FramePushed{Frame: frames.NewTextFrame("hello"), Direction: processor.Downstream})
@@ -86,7 +86,7 @@ func TestAnObserverRemovedFromItsOwnCallbackIsCleanedUp(t *testing.T) {
 func TestAnObserverFailingCleanupDoesNotStopTheOthers(t *testing.T) {
 	later := &cleanupRecorder{}
 	p := newObserverProxy([]processor.Observer{failingCleanup{}, later})
-	p.start()
+	p.start(nil)
 
 	p.stop()
 

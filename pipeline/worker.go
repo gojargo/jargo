@@ -1162,7 +1162,9 @@ func (t *Worker) startPipeline(
 	setupCtx, abandon := context.WithCancel(pipeCtx)
 	setupDone := make(chan error, 1)
 	t.pipeline.SetupStarted()
-	go func() {
+	// A task under the pipeline's context rather than the setup's, so it runs
+	// even when setting up is abandoned before it starts, and reports back.
+	t.taskManager.CreateTask(pipeCtx, t.Name()+"::setup_pipeline", func(context.Context) {
 		err := t.pipeline.Setup(setupCtx, setup)
 		// Released once set up, unless setting up was abandoned: then the
 		// StartFrame stays held, so the pipeline never starts.
@@ -1170,7 +1172,7 @@ func (t *Worker) startPipeline(
 			t.pipeline.SetupFinished()
 		}
 		setupDone <- err
-	}()
+	})
 
 	// Pushing it can wait too, while the pipeline is still held, so giving up
 	// on starting gives up on that as well.
@@ -1329,7 +1331,7 @@ func (t *Worker) Run(ctx context.Context) error {
 
 	// The processors are handed one observer, the proxy, which passes each
 	// report on to the real ones off the frame path.
-	t.observerProxy.start()
+	t.observerProxy.start(t.taskManager)
 
 	// Processors connect while they are set up and push frames as they do, so
 	// the clock runs from here rather than from the StartFrame, which would
