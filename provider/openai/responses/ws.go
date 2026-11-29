@@ -772,9 +772,14 @@ func (s *LLMService) disconnect() {
 	if sess == nil {
 		return
 	}
-	sess.cancel()
+	// The close goes first: the read loop reads under the session's context,
+	// and ending it while a read is in progress drops the connection without
+	// its closing handshake. The read in progress takes in the server's answer
+	// to the close and ends the loop, and ending the context then releases a
+	// loop still waiting to hand an event over.
 	tasks.Await(func() {
 		_ = sess.conn.Close(websocket.StatusNormalClosure, "")
+		sess.cancel()
 		s.wg.Wait()
 	})
 }

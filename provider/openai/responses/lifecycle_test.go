@@ -153,3 +153,39 @@ func TestUnreachableEndpointMakesTheServiceUnusable(t *testing.T) {
 		t.Error("Usable = true, want the service given up on")
 	}
 }
+
+// TestDisconnectClosesTheConnectionGracefully checks closing the connection
+// goes through the closing handshake, so the server sees a normal closure
+// rather than the connection dropping, although its read loop is reading it.
+func TestDisconnectClosesTheConnectionGracefully(t *testing.T) {
+	ended := make(chan error, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.CloseNow() }()
+		for {
+			if _, _, err := c.Read(r.Context()); err != nil {
+				ended <- err
+				return
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	svc := quickService(t, "ws"+strings.TrimPrefix(srv.URL, "http"))
+	if err := svc.Setup(t.Context(), processor.Setup{Clock: clock.NewSystem()}); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+
+	svc.disconnect()
+
+	select {
+	case err := <-ended:
+		if got := websocket.CloseStatus(err); got != websocket.StatusNormalClosure {
+			t.Errorf("the server saw the connection end with %v, want a normal closure", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server never saw the connection end")
+	}
+}
