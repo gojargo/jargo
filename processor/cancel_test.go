@@ -13,14 +13,12 @@ import (
 )
 
 // stubborn ignores its context while handling the text frame "stuck", the way a
-// blocking call with no deadline does, and records how many goroutines are
-// inside ProcessFrame at once.
+// blocking call with no deadline does, and counts the other frames it handles.
 type stubborn struct {
 	*processor.Base
-	stuckFor          time.Duration
-	entered           chan struct{}
-	active, maxActive atomic.Int32
-	handled           atomic.Int32
+	stuckFor time.Duration
+	entered  chan struct{}
+	handled  atomic.Int32
 }
 
 func (s *stubborn) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
@@ -30,14 +28,6 @@ func (s *stubborn) ProcessFrame(ctx context.Context, f frames.Frame, dir process
 	tf, ok := f.(*frames.TextFrame)
 	if !ok {
 		return s.PushFrame(ctx, f, dir)
-	}
-	n := s.active.Add(1)
-	defer s.active.Add(-1)
-	for {
-		m := s.maxActive.Load()
-		if n <= m || s.maxActive.CompareAndSwap(m, n) {
-			break
-		}
 	}
 	if tf.Text == "stuck" {
 		close(s.entered)
@@ -49,10 +39,10 @@ func (s *stubborn) ProcessFrame(ctx context.Context, f frames.Frame, dir process
 	return nil
 }
 
-// TestInterruptionWaitsForAProcessFrameThatIgnoresItsContext checks an
-// interruption never gives up on the process goroutine it canceled, however
-// long that takes, so a second one never handles frames alongside it.
-func TestInterruptionWaitsForAProcessFrameThatIgnoresItsContext(t *testing.T) {
+// An interruption gives up on a ProcessFrame that ignores its context once the
+// cancel timeout has passed, so the frames that follow are handled while the
+// stuck one is still inside.
+func TestInterruptionGivesUpOnAProcessFrameThatIgnoresItsContext(t *testing.T) {
 	if testing.Short() {
 		t.Skip("holds a frame for several seconds")
 	}
@@ -64,10 +54,8 @@ func TestInterruptionWaitsForAProcessFrameThatIgnoresItsContext(t *testing.T) {
 	queue(t, ctx, s, frames.NewStartFrame())
 	queue(t, ctx, s, frames.NewTextFrame("stuck"))
 	<-s.entered
+	stuckSince := time.Now()
 	queue(t, ctx, s, frames.NewInterruptionFrame())
-	// Sent once any bound on the wait would have run out, so a goroutine
-	// started then would take them while the stuck one is still inside.
-	time.Sleep(3100 * time.Millisecond)
 	for range 4 {
 		queue(t, ctx, s, frames.NewTextFrame("after"))
 	}
@@ -75,8 +63,8 @@ func TestInterruptionWaitsForAProcessFrameThatIgnoresItsContext(t *testing.T) {
 	if !waitFor(t, func() bool { return s.handled.Load() == 4 }) {
 		t.Fatalf("handled %d of the frames sent after the interruption, want 4", s.handled.Load())
 	}
-	if n := s.maxActive.Load(); n != 1 {
-		t.Fatalf("ProcessFrame ran on %d goroutines at once", n)
+	if waited := time.Since(stuckSince); waited >= s.stuckFor {
+		t.Fatalf("the frames were handled after %v, once the stuck frame had returned", waited)
 	}
 }
 

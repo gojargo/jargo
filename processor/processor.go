@@ -49,8 +49,7 @@ func (d Direction) String() string {
 // inputCancelTimeout bounds how long tearing a processor down waits for its
 // input goroutine to exit after its context is canceled. It guards against a
 // ProcessFrame implementation that ignores cancellation while handling a system
-// frame. The process goroutine is waited for without a bound: see
-// stopProcessTask.
+// frame.
 const inputCancelTimeout = 3 * time.Second
 
 // Running is the pipeline a processor belongs to, for the few things a
@@ -523,7 +522,7 @@ func (b *Base) Setup(ctx context.Context, s Setup) error {
 //
 // The input goroutine is stopped first. Its context is the parent of the process
 // goroutine's, so canceling it reaches both at once. The process goroutine is
-// then waited for without a bound, like any cancel of it (see stopProcessTask).
+// then canceled and waited for like any other task of the processor.
 func (b *Base) Cleanup(ctx context.Context) error {
 	// A processor left holding frames could not handle the ones that shut it
 	// down, so the hold is lifted before anything else.
@@ -1181,11 +1180,9 @@ func (b *Base) cancelProcessTask() {
 // the goroutine itself takes, with the wait left until after the lock is
 // released.
 //
-// The wait has no bound. A goroutine cannot be stopped from outside, so one
-// that is given up on keeps running, and a processor that then starts another
-// would have two handling its frames at once, out of order. A ProcessFrame
-// that ignores its context therefore holds up whoever canceled it until it
-// returns.
+// The wait is bounded by DefaultCancelTaskTimeout. A ProcessFrame that ignores
+// its context is given up on after that: it is logged, and it finishes the
+// frame it holds beside whatever handles the frames that follow.
 //
 // A request made from the process goroutine itself is ignored, since waiting
 // for itself to exit would never return.
@@ -1207,7 +1204,7 @@ func (b *Base) stopProcessTask() (wait func()) {
 	b.procMu.Unlock()
 
 	task.Cancel()
-	return func() { _ = b.CancelTask(context.Background(), task, 0) }
+	return func() { _ = b.CancelTask(context.Background(), task, DefaultCancelTaskTimeout) }
 }
 
 // onProcessGoroutine reports whether the caller is running on this processor's

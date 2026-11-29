@@ -50,6 +50,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **BREAKING: an interruption no longer waits forever for a `ProcessFrame`
+  that ignores its context.** A canceled process task is waited for one second
+  (`processor.DefaultCancelTaskTimeout`), then logged and left to finish the
+  frame it holds while the frames that follow are handled. A handler that
+  ignores its context used to hold the interruption up until it returned.
 - **BREAKING: code that runs inside a session must not block.** A processor's
   `ProcessFrame`, `Setup` and `Cleanup`, a function call handler and the
   function call callbacks, a pipeline worker's job handlers, an observer's
