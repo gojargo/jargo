@@ -489,7 +489,7 @@ func (c *sttConnector) Connect(ctx context.Context, sampleRate int) (stt.Stream,
 		done:       make(chan struct{}),
 	}
 	s.setStreamStartTime(time.Now())
-	// The streaming task, as the reference has. It is not canceled before it
+	// The streaming task. It is not canceled before it
 	// runs: it notices the stream's context ending itself, and closes done
 	// either way.
 	c.taskManager().CreateTask(context.WithoutCancel(streamCtx), "stream_audio",
