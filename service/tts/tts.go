@@ -1220,7 +1220,7 @@ func (b *Base) handleSpeak(ctx context.Context, fr *frames.TTSSpeakFrame, _ proc
 		textType = frames.TextTypeSentence
 	}
 	spoken := ttstext.Aggregation{Text: fr.Text, Type: textType}
-	if err := b.pushSpeech(ctx, spoken, interruptible); err != nil {
+	if err := b.pushSpeech(ctx, spoken, speakContextID, interruptible); err != nil {
 		return err
 	}
 	// Streaming tokens, the utterance is held as a pending sentence with no
@@ -1267,7 +1267,7 @@ func (b *Base) handleText(ctx context.Context, tf *frames.TextFrame, _ frames.Fr
 // tags if it is text the model writes in, and spoken otherwise.
 func (b *Base) handleAggregatedText(ctx context.Context, f *frames.AggregatedTextFrame) error {
 	agg := ttstext.Aggregation{Text: f.Text, Type: f.TextType, RawText: f.RawText}
-	return b.pushTTSFrames(ctx, agg, frames.Interruptible(f), false)
+	return b.pushTTSFrames(ctx, agg, "", frames.Interruptible(f), false)
 }
 
 // aggregate folds text into the aggregator and synthesizes every unit it
@@ -1282,7 +1282,7 @@ func (b *Base) aggregate(ctx context.Context, text string) error {
 			// was waiting for. Later ones find it already stopped.
 			b.stopTextAggregationMetrics(ctx)
 		}
-		if err := b.pushTTSFrames(ctx, agg, true, false); err != nil {
+		if err := b.pushTTSFrames(ctx, agg, "", true, false); err != nil {
 			return err
 		}
 	}
@@ -1301,7 +1301,7 @@ func (b *Base) flush(ctx context.Context) error {
 	if !ok || strings.TrimSpace(rest.Text) == "" {
 		return nil
 	}
-	return b.pushTTSFrames(ctx, rest, true, false)
+	return b.pushTTSFrames(ctx, rest, "", true, false)
 }
 
 // setLLMResponding records whether a model response is driving the speech.
@@ -1500,16 +1500,25 @@ func (b *Base) prepareText(text string) string {
 // its own receive loop and one that returns it inline reach the pipeline the
 // same way, in the order the audio was generated.
 //
+// contextID is the context to speak on, or "" for the one createContextID
+// settles on. A TTSSpeakFrame names the context it opened, so its settings
+// reach its speech even for a service that gives every unit a context of its
+// own.
+//
 // whole says the text stands on its own, apart from any response, as a
 // TTSSpeakFrame's does; it is only read with expressive conversation on.
-func (b *Base) pushTTSFrames(ctx context.Context, agg ttstext.Aggregation, interruptible, whole bool) error {
+func (b *Base) pushTTSFrames(
+	ctx context.Context, agg ttstext.Aggregation, contextID string, interruptible, whole bool,
+) error {
 	original := agg.Text
 	streaming := b.isStreamingTokens()
 
 	// The id is settled first, before anything can drop this unit, because
 	// reading it is also what keeps an open context from timing out while the
 	// turn is still being generated.
-	contextID := b.createContextID()
+	if contextID == "" {
+		contextID = b.createContextID()
+	}
 
 	// A unit grouped a way that is not spoken goes straight on downstream, held
 	// by the sequencer until whatever was spoken before it has been said, so it

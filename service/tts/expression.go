@@ -89,15 +89,15 @@ func expressiveTextType(t frames.TextType) bool {
 	return t == frames.TextTypeSentence || t == frames.TextTypeToken
 }
 
-// pushSpeech speaks a TTSSpeakFrame's text. With expressive conversation on it
-// is read as text of its own, apart from any response it is spoken in the
-// middle of.
-func (b *Base) pushSpeech(ctx context.Context, agg ttstext.Aggregation, interruptible bool) error {
+// pushSpeech speaks a TTSSpeakFrame's text on contextID, the context the frame
+// opened. With expressive conversation on it is read as text of its own, apart
+// from any response it is spoken in the middle of.
+func (b *Base) pushSpeech(ctx context.Context, agg ttstext.Aggregation, contextID string, interruptible bool) error {
 	if b.exprFormatter == nil || !expressiveTextType(agg.Type) {
-		return b.pushTTSFrames(ctx, agg, interruptible, false)
+		return b.pushTTSFrames(ctx, agg, contextID, interruptible, false)
 	}
 	b.exprFormatter.RestateDelivery()
-	err := b.pushTTSFrames(ctx, agg, interruptible, true)
+	err := b.pushTTSFrames(ctx, agg, contextID, interruptible, true)
 	b.exprFormatter.RestateDelivery()
 	return err
 }
