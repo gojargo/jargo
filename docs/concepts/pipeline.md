@@ -238,6 +238,11 @@ cancels its workers on `SIGINT` (add `HandleTerminate` for `SIGTERM`), which
 drains a `CancelFrame` through each pipeline rather than dropping it where it
 stands.
 
+A worker reaches another one on the same runner by name:
+`worker.Runner().Worker("helper")` returns it, or nil when no worker of that
+name was added to this runner (one on another runner is reached over the bus
+instead).
+
 For a server that runs one worker per connection, call `worker.Run` directly
 and cancel on connection close, which is what the examples do:
 

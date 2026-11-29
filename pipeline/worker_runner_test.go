@@ -205,3 +205,23 @@ func TestAnIdleTimeoutCancelsTheRunnersOtherWorkers(t *testing.T) {
 		t.Error("the peer was not canceled with the idle worker")
 	}
 }
+
+// A pipeline worker added to a runner reaches it, and through it a peer by
+// name, which is the way from the processors it runs to the other workers.
+func TestAPipelineWorkerReachesAPeerThroughItsRunner(t *testing.T) {
+	t.Parallel()
+	noSignals := false
+	r := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
+	w, _, _ := runnerWorker()
+	helper := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+		Name: "helper", IdleTimeout: -1,
+	})
+	r.AddWorkers(t.Context(), w, helper)
+
+	if got := w.Runner(); got != r {
+		t.Fatalf("runner = %v, want the one that added the worker", got)
+	}
+	if got := w.Runner().Worker("helper"); got != helper {
+		t.Errorf("peer = %v, want the helper", got)
+	}
+}

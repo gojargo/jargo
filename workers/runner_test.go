@@ -262,3 +262,44 @@ func TestRunnerEndsWhenItsLastRootWorkerFinishes(t *testing.T) {
 
 	awaitRun(t, done)
 }
+
+// Reaching a runner's workers by name.
+
+func TestRunnerWorkerReturnsAnAddedWorker(t *testing.T) {
+	t.Parallel()
+	runner, _ := newTestRunner(t)
+	helper := newStubWorker("helper")
+	runner.AddWorkers(t.Context(), helper)
+
+	if got := runner.Worker("helper"); got != helper {
+		t.Errorf("worker = %v, want the one added", got)
+	}
+}
+
+// A worker on another runner has no value here, the same as an unknown name.
+func TestRunnerWorkerIsNilForAnUnknownName(t *testing.T) {
+	t.Parallel()
+	runner, _ := newTestRunner(t)
+
+	if got := runner.Worker("elsewhere"); got != nil {
+		t.Errorf("worker = %v, want none", got)
+	}
+}
+
+func TestAnAddedWorkerReachesItsRunner(t *testing.T) {
+	t.Parallel()
+	runner, _ := newTestRunner(t)
+	helper := newStubWorker("helper")
+	runner.AddWorkers(t.Context(), helper)
+
+	if got := helper.Runner(); got != runner {
+		t.Errorf("runner = %v, want the one that added it", got)
+	}
+}
+
+func TestAWorkerHasNoRunnerBeforeOneAddsIt(t *testing.T) {
+	t.Parallel()
+	if got := newStubWorker("helper").Runner(); got != nil {
+		t.Errorf("runner = %v, want none", got)
+	}
+}

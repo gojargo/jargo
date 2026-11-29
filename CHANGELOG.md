@@ -73,6 +73,10 @@ loop of its own, which is what the breaking changes below come from. Build on
   whether the group was called off. `jobcontext.Group.Cancellable` carries the
   setting. What the worker calls off on its own (shutdown, a timeout, a worker
   failing a group) still goes through `CancelGroup`, which is never refused.
+- **A worker reaches the others on its runner by name.** `Runner.Worker`
+  returns the worker of that name added to the runner, or nil (a worker on
+  another runner has no value there), and `workers.Base.Runner` is the runner
+  that added a worker, nil before one has. A pipeline worker has it too.
 
 ### Changed
 

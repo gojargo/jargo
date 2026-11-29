@@ -239,6 +239,8 @@ type Base struct {
 	msgBus *bus.Bus
 	// reg is the shared registry, nil until the worker is attached.
 	reg *registry.WorkerRegistry
+	// runner is the runner hosting the worker, nil until one adds it.
+	runner *Runner
 
 	// active, pendingActivation and activationArgs are the activation state. An
 	// activation that arrives before the worker starts is held pending until it
@@ -375,6 +377,23 @@ func (w *Base) WorkerRegistry() *registry.WorkerRegistry {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.reg
+}
+
+// Runner is the runner hosting the worker, and is nil until a runner adds it.
+// It is how a worker reaches another one on the same runner by name, with
+// Runner.Worker.
+func (w *Base) Runner() *Runner {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.runner
+}
+
+// setRunner records the runner adding the worker, which it does just before
+// attaching it.
+func (w *Base) setRunner(r *Runner) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.runner = r
 }
 
 // alwaysDelivered are the messages an inactive worker still receives: the ones

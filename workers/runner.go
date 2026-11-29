@@ -189,6 +189,7 @@ func (r *Runner) AddWorkers(ctx context.Context, added ...Worker) {
 		// Attached, and so subscribed, before anything else happens: a worker
 		// added later has to be listening before the ones already there send
 		// their first messages.
+		worker.base().setRunner(r)
 		worker.Attach(ctx, r.reg, r.msgBus)
 		r.reg.Watch(ctx, worker.Name(), r.name, r.onLocalWorkerReady)
 		slog.Debug("worker added to the runner", "runner", r.name, "worker", worker.Name())
@@ -197,6 +198,21 @@ func (r *Runner) AddWorkers(ctx context.Context, added ...Worker) {
 			r.startWorker(ctx, entry)
 		}
 	}
+}
+
+// Worker returns the worker of that name added to this runner, or nil.
+//
+// Only a worker added to this runner has a value here to return. A worker on
+// another runner is reached over the bus by its name, and has no value here, so
+// it looks the same as an unknown name.
+func (r *Runner) Worker(name string) Worker {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entry, ok := r.entries[name]
+	if !ok {
+		return nil
+	}
+	return entry.worker
 }
 
 // Run starts the workers added to the runner and blocks until it stops.
