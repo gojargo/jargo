@@ -24,6 +24,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/pytext"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // speechEndWait is the longest a transcription waits for the user to stop
@@ -104,18 +105,17 @@ type Reader struct {
 	audio     *recentSpeech
 	clipReads *reads
 	clipTasks map[int]*read
-	// held is the transcriptions held until their speech is read, and release
-	// is closed once the goroutine pushing them on is done, or nil when none
-	// runs.
-	held       []heldTranscription
-	release    chan struct{}
-	sttLatency time.Duration
+	// held is the transcriptions held until their speech is read, and
+	// releaseTask the task that pushes them on once the STT's latency has
+	// passed, or nil when none runs.
+	held        []heldTranscription
+	releaseTask *tasks.Task
+	sttLatency  time.Duration
+	// readTasks is every read still running, which cleaning up stops.
+	readTasks map[*tasks.Task]struct{}
 
-	// ctx is what every read and the release run under; cleaning up cancels it
-	// and waits for them in wg.
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	// ctx is what every read and the release run under.
+	ctx context.Context //nolint:containedctx // outlives the frame that starts a read
 }
 
 // New builds a Reader. It fails with ErrInvalidConfig when there are no
@@ -128,6 +128,7 @@ func New(cfg Config) (*Reader, error) {
 		sources:   slices.Clone(cfg.Sources),
 		replace:   cfg.ReplacePerception,
 		clipTasks: map[int]*read{},
+		readTasks: map[*tasks.Task]struct{}{},
 	}
 	r.Base = processor.New(cfg.Name, r)
 	if len(r.sources) == 0 {
@@ -177,7 +178,7 @@ func (r *Reader) Setup(ctx context.Context, s processor.Setup) error {
 	}
 	r.mu.Lock()
 	r.audio.setSampleRate(s.AudioInSampleRate)
-	r.ctx, r.cancel = context.WithCancel(ctx)
+	r.ctx = context.WithoutCancel(ctx)
 	r.mu.Unlock()
 	for _, source := range r.sources {
 		if err := source.Classifier().Setup(ctx); err != nil {
@@ -196,11 +197,15 @@ func (r *Reader) Setup(ctx context.Context, s processor.Setup) error {
 func (r *Reader) Cleanup(ctx context.Context) error {
 	err := r.Base.Cleanup(ctx)
 	r.mu.Lock()
-	if r.cancel != nil {
-		r.cancel()
-	}
+	release := r.releaseTask
+	running := slices.Collect(maps.Keys(r.readTasks))
 	r.mu.Unlock()
-	r.wg.Wait()
+	if release != nil {
+		_ = r.CancelTask(ctx, release, processor.DefaultCancelTaskTimeout)
+	}
+	for _, task := range running {
+		_ = r.CancelTask(ctx, task, processor.DefaultCancelTaskTimeout)
+	}
 	r.mu.Lock()
 	r.clipReads = nil
 	r.mu.Unlock()
@@ -261,9 +266,9 @@ func (r *Reader) ProcessFrame(ctx context.Context, f frames.Frame, dir processor
 	case *frames.VADUserStoppedSpeakingFrame:
 		r.handleVADUserStoppedSpeaking(fr)
 	case *frames.UserMuteStartedFrame:
-		r.handleMute(true)
+		r.handleMute(ctx, true)
 	case *frames.UserMuteStoppedFrame:
-		r.handleMute(false)
+		r.handleMute(ctx, false)
 	case *frames.BotStoppedSpeakingFrame:
 		r.mu.Lock()
 		r.audio.botStoppedSpeaking()
@@ -296,10 +301,8 @@ func (r *Reader) holdTranscription(f *frames.TranscriptionFrame) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.held = append(r.held, heldTranscription{frame: f, reads: reads})
-	if r.release == nil {
-		done := make(chan struct{})
-		r.release = done
-		r.wg.Go(func() { r.releaseTranscriptions(r.ctx, done) })
+	if r.releaseTask == nil {
+		r.releaseTask = r.CreateTask(r.ctx, "release_transcriptions", r.releaseTranscriptions)
 	}
 }
 
@@ -340,29 +343,24 @@ func (r *Reader) handleVADUserStoppedSpeaking(f *frames.VADUserStoppedSpeakingFr
 	}
 }
 
-func (r *Reader) handleMute(muted bool) {
+func (r *Reader) handleMute(ctx context.Context, muted bool) {
 	r.mu.Lock()
 	r.audio.mute(muted)
 	r.mu.Unlock()
 	if muted {
-		r.cancelClipReads()
+		r.cancelClipReads(ctx)
 	}
 }
 
 // waitForRelease waits for the transcriptions held to go on.
 func (r *Reader) waitForRelease(ctx context.Context) error {
 	r.mu.Lock()
-	done := r.release
+	release := r.releaseTask
 	r.mu.Unlock()
-	if done == nil {
+	if release == nil {
 		return nil
 	}
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return release.Wait(ctx)
 }
 
 // declareSignals pushes the signals the reader's transcriptions can carry, if
@@ -412,19 +410,18 @@ func labels(q classifier.Question) []string {
 // reply before it.
 func (r *Reader) readText(text string) *reads {
 	r.mu.Lock()
-	previous := r.previous
-	r.mu.Unlock()
+	defer r.mu.Unlock()
 	state := map[string]any{"user": text}
-	if previous != "" {
-		state["assistant"] = previous
+	if r.previous != "" {
+		state["assistant"] = r.previous
 	}
-	tasks := make([]sourceRead, 0, len(r.textSources))
+	started := make([]sourceRead, 0, len(r.textSources))
 	for _, i := range r.textSources {
-		tasks = append(tasks, sourceRead{source: i, read: r.startRead(func(ctx context.Context, _ *read) result {
+		started = append(started, sourceRead{source: i, read: r.startRead("read", func(ctx context.Context, _ *read) result {
 			return r.read(ctx, i, state)
 		})})
 	}
-	return &reads{startedAt: time.Now(), tasks: tasks}
+	return &reads{startedAt: time.Now(), tasks: started}
 }
 
 // readSpeech starts each audio source's read of the clip that ends with the
@@ -439,7 +436,7 @@ func (r *Reader) readSpeech() {
 	if r.previous != "" {
 		state["assistant"] = r.previous
 	}
-	var tasks []sourceRead
+	var started []sourceRead
 	for _, i := range r.audioSources {
 		source := r.sources[i]
 		// Each classifier takes clips of its own lengths.
@@ -449,10 +446,10 @@ func (r *Reader) readSpeech() {
 		}
 		slog.Debug(fmt.Sprintf("%s: %s is reading %.1fs of the user's audio",
 			r.Name(), source.Classifier().Name(), clip.Duration().Seconds()))
-		tasks = append(tasks, sourceRead{source: i, read: r.readClip(i, state, clip)})
+		started = append(started, sourceRead{source: i, read: r.readClip(i, state, clip)})
 	}
-	if len(tasks) > 0 {
-		r.clipReads = &reads{startedAt: endedAt, tasks: tasks}
+	if len(started) > 0 {
+		r.clipReads = &reads{startedAt: endedAt, tasks: started}
 	}
 }
 
@@ -463,13 +460,11 @@ func (r *Reader) readSpeech() {
 // that came while it was busy, only about the newest.
 func (r *Reader) readClip(i int, state map[string]any, clip classifier.Audio) *read {
 	earlier := r.clipTasks[i]
-	current := r.startRead(func(ctx context.Context, self *read) result {
+	current := r.startRead("read_in_turn", func(ctx context.Context, self *read) result {
 		if earlier != nil {
 			// A wait that doesn't cancel the earlier read, nor fails when a mute
 			// cancels it.
-			select {
-			case <-earlier.done:
-			case <-ctx.Done():
+			if earlier.task.Wait(ctx) != nil {
 				return result{}
 			}
 			r.mu.Lock()
@@ -485,19 +480,23 @@ func (r *Reader) readClip(i int, state map[string]any, clip classifier.Audio) *r
 	return current
 }
 
-// startRead runs a read on a goroutine of its own, which cleaning up stops.
-func (r *Reader) startRead(run func(ctx context.Context, self *read) result) *read {
-	ctx, cancel := context.WithCancel(r.ctx)
-	rd := &read{done: make(chan struct{}), cancel: cancel}
-	r.wg.Go(func() {
-		defer close(rd.done)
-		defer cancel()
+// startRead runs a read in a task of its own, kept until it is done so
+// cleaning up can stop it. The caller holds mu.
+func (r *Reader) startRead(name string, run func(ctx context.Context, self *read) result) *read {
+	rd := &read{}
+	rd.task = r.CreateTask(r.ctx, name, func(ctx context.Context) {
+		defer func() {
+			r.mu.Lock()
+			delete(r.readTasks, rd.task)
+			r.mu.Unlock()
+		}()
 		res := run(ctx, rd)
 		// A read stopped while it ran found nothing.
 		if ctx.Err() == nil {
 			rd.result = res
 		}
 	})
+	r.readTasks[rd.task] = struct{}{}
 	return rd
 }
 
@@ -535,7 +534,12 @@ func (r *Reader) ask(
 	if err != nil {
 		return nil, err
 	}
-	results, err := source.Classifier().Ask(ctx, state, classifierQuestions(questions), inputs...)
+	var results map[string]classifier.Result
+	// A classifier asks over the network or runs a model, which the rest of the
+	// session does not wait for.
+	tasks.Await(func() {
+		results, err = source.Classifier().Ask(ctx, state, classifierQuestions(questions), inputs...)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -544,12 +548,11 @@ func (r *Reader) ask(
 
 // releaseTranscriptions pushes the held transcriptions on with the reading, in
 // order.
-func (r *Reader) releaseTranscriptions(ctx context.Context, done chan struct{}) {
-	defer close(done)
+func (r *Reader) releaseTranscriptions(ctx context.Context) {
 	for {
 		r.mu.Lock()
 		if len(r.held) == 0 || ctx.Err() != nil {
-			r.release = nil
+			r.releaseTask = nil
 			r.mu.Unlock()
 			return
 		}
@@ -596,23 +599,17 @@ func (r *Reader) releaseSpeech(ctx context.Context) {
 // has passed, or zero if they have not yet.
 func (r *Reader) waitForSpeechEnd(ctx context.Context) time.Time {
 	r.mu.Lock()
-	speaking, ended := r.audio.speaking, r.audio.ended
+	speaking := r.audio.speaking()
 	r.mu.Unlock()
 	if speaking {
 		slog.Debug(r.Name() + ": transcriptions are waiting for the user to stop speaking")
-		timer := time.NewTimer(speechEndWait)
-		select {
-		case <-ended:
-		case <-timer.C:
-		case <-ctx.Done():
-		}
-		timer.Stop()
 	}
+	r.audio.waitForEnd(ctx, speechEndWait)
 	r.mu.Lock()
 	speechEnd, latency := r.audio.endedAt, r.sttLatency
 	r.mu.Unlock()
 	if !speechEnd.IsZero() {
-		sleep(ctx, time.Until(speechEnd.Add(latency)))
+		_ = tasks.Sleep(ctx, max(0, time.Until(speechEnd.Add(latency))))
 	}
 	return speechEnd
 }
@@ -641,7 +638,7 @@ func (r *Reader) wait(ctx context.Context, rs *reads) map[int][]expressive.Perce
 		source := r.sources[t.source]
 		// A wait that doesn't stop a late read, which still broadcasts its
 		// reading, nor fails when a mute stops it.
-		if !sleepUntilDone(ctx, t.read.done, time.Until(rs.startedAt.Add(source.Timeout()))) && ctx.Err() == nil {
+		if !waitDone(ctx, t.read.task, time.Until(rs.startedAt.Add(source.Timeout()))) && ctx.Err() == nil {
 			slog.Warn(fmt.Sprintf("%s: no reading from %s after %s, the turn goes on without it",
 				r.Name(), source.Classifier().Name(), source.Timeout()))
 		}
@@ -690,7 +687,7 @@ func (r *Reader) setReading(f *frames.TranscriptionFrame, reading []expressive.P
 }
 
 // cancelClipReads stops the reads of the latest clips still running, if any.
-func (r *Reader) cancelClipReads() {
+func (r *Reader) cancelClipReads(ctx context.Context) {
 	r.mu.Lock()
 	clipReads := r.clipReads
 	r.clipReads = nil
@@ -701,8 +698,7 @@ func (r *Reader) cancelClipReads() {
 	for _, t := range clipReads.tasks {
 		if !t.read.isDone() {
 			slog.Debug(r.Name() + ": dropping a clip still being read")
-			t.read.cancel()
-			<-t.read.done
+			_ = r.CancelTask(ctx, t.read.task, processor.DefaultCancelTaskTimeout)
 		}
 	}
 }
@@ -772,14 +768,17 @@ func choiceProbabilities(q classifier.Question, probabilities map[string]float64
 }
 
 // onClassifierMetrics pushes a classifier's metrics into the pipeline, when
-// metrics are on.
+// metrics are on. The classifier reports them from whatever goroutine it runs
+// on, so the push is made as one step of the session's loop.
 func (r *Reader) onClassifierMetrics(ctx context.Context, data []frames.MetricsData) {
 	if !r.MetricsEnabled() {
 		return
 	}
-	if err := r.PushFrame(ctx, frames.NewMetricsFrame(data...), processor.Downstream); err != nil {
-		slog.DebugContext(ctx, "perception: pushing classifier metrics failed", "reader", r.Name(), "error", err)
-	}
+	r.EventLoop().Run(func() {
+		if err := r.PushFrame(ctx, frames.NewMetricsFrame(data...), processor.Downstream); err != nil {
+			slog.DebugContext(ctx, "perception: pushing classifier metrics failed", "reader", r.Name(), "error", err)
+		}
+	})
 }
 
 // result is what a read found: a source's signals, or nothing when it is late,
@@ -789,18 +788,17 @@ type result struct {
 	ok      bool
 }
 
-// read is one source's read of a turn, running on a goroutine of its own.
+// read is one source's read of a turn, running in a task of its own.
 type read struct {
-	done   chan struct{}
-	cancel context.CancelFunc
-	// result is set before done is closed.
+	task *tasks.Task
+	// result is set before the task is done.
 	result result
 }
 
 // isDone reports whether the read has finished.
 func (rd *read) isDone() bool {
 	select {
-	case <-rd.done:
+	case <-rd.task.Done():
 		return true
 	default:
 		return false
@@ -837,32 +835,25 @@ type heldTranscription struct {
 	reads *reads
 }
 
-// sleep waits for d, or until ctx ends.
-func sleep(ctx context.Context, d time.Duration) {
-	if d <= 0 {
-		return
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-	case <-ctx.Done():
-	}
-}
-
-// sleepUntilDone waits up to d for done to close, or until ctx ends, and
-// reports whether it closed.
-func sleepUntilDone(ctx context.Context, done <-chan struct{}, d time.Duration) bool {
-	timer := time.NewTimer(max(d, 0))
-	defer timer.Stop()
-	select {
-	case <-done:
+// waitDone waits up to d for task to finish, or until ctx ends, letting the
+// other tasks of the session run, and reports whether it finished.
+func waitDone(ctx context.Context, task *tasks.Task, d time.Duration) bool {
+	finished := false
+	tasks.Await(func() {
+		timer := time.NewTimer(max(d, 0))
+		defer timer.Stop()
+		select {
+		case <-task.Done():
+			finished = true
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+	})
+	if finished {
 		return true
-	case <-timer.C:
-	case <-ctx.Done():
 	}
 	select {
-	case <-done:
+	case <-task.Done():
 		return true
 	default:
 		return false

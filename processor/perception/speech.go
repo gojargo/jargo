@@ -2,10 +2,12 @@ package perception
 
 import (
 	"bytes"
+	"context"
 	"time"
 
 	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/classifier"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // recentSpeech is the user's recent speech, kept to cut a clip from each time
@@ -31,12 +33,10 @@ type recentSpeech struct {
 	// stretches is the user's recent stretches of speech, the latest last.
 	stretches [][]byte
 	muted     bool
-	// speaking is whether the user is speaking; ended is closed while they are
-	// silent, and endedAt is when they stopped, or zero while they speak and
-	// before they ever have.
-	speaking bool
-	ended    chan struct{}
-	endedAt  time.Time
+	// ended is set while the user is silent, and endedAt is when they stopped,
+	// or zero while they speak and before they ever have.
+	ended   tasks.Event
+	endedAt time.Time
 }
 
 func newRecentSpeech(classifiers []classifier.Classifier) *recentSpeech {
@@ -53,13 +53,17 @@ func newRecentSpeech(classifiers []classifier.Classifier) *recentSpeech {
 	if !bounded {
 		longest = 0
 	}
-	ended := make(chan struct{})
-	close(ended)
-	return &recentSpeech{
+	s := &recentSpeech{
 		reach:   reach,
 		segment: audio.NewSpeechSegmentBuffer(audio.DefaultPreSpeech, longest),
-		ended:   ended,
 	}
+	s.ended.Set()
+	return s
+}
+
+// speaking reports whether the user is speaking.
+func (s *recentSpeech) speaking() bool {
+	return !s.ended.IsSet()
 }
 
 // setSampleRate sets the sample rate of the user's audio.
@@ -78,28 +82,25 @@ func (s *recentSpeech) append(pcm []byte) {
 // start marks the start of the user's speech.
 func (s *recentSpeech) start() {
 	s.segment.Start()
-	if !s.speaking {
-		s.ended = make(chan struct{})
-	}
-	s.speaking = true
+	s.ended.Clear()
 	s.endedAt = time.Time{}
 }
 
 // stop keeps the user's speech, which ended stopSecs before the VAD said so.
 func (s *recentSpeech) stop(stopSecs float64) {
-	if s.speaking {
+	if s.speaking() {
 		s.keep(s.segment.Stop())
 	}
 	// The stop strategies count from when the user stopped, too.
 	s.endedAt = time.Now().Add(-time.Duration(stopSecs * float64(time.Second)))
-	s.end()
+	s.ended.Set()
 }
 
-// end marks the user silent.
-func (s *recentSpeech) end() {
-	if s.speaking {
-		s.speaking = false
-		close(s.ended)
+// waitForEnd waits up to timeout for the user to stop speaking, or until ctx
+// ends, letting the other tasks of the session run.
+func (s *recentSpeech) waitForEnd(ctx context.Context, timeout time.Duration) {
+	if s.speaking() {
+		_, _ = s.ended.WaitFor(ctx, tasks.Current(), timeout)
 	}
 }
 
@@ -133,9 +134,9 @@ func (s *recentSpeech) mute(muted bool) {
 	}
 	s.segment.Stop()
 	s.stretches = nil
-	if s.speaking {
+	if s.speaking() {
 		s.endedAt = time.Now()
-		s.end()
+		s.ended.Set()
 	}
 }
 
