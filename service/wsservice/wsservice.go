@@ -11,8 +11,10 @@
 // rejected key, say) will be refused again. Either way the base gives up rather
 // than retry into a wall.
 //
-// A service supplies the provider-specific half through Handler and owns the
-// socket itself; the base only says when to open it, close it, and read from it.
+// A service supplies the provider-specific half through Handler: how to open
+// its connection, close it, and read from it. The connection it opens is held
+// by the base (see Base.SetWebsocket), so replacing it or letting go of it never
+// leaves an open connection behind.
 package wsservice
 
 import (
@@ -26,6 +28,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/retry"
+	"github.com/gojargo/jargo/service/wsutil"
 	"github.com/gojargo/jargo/tasks"
 )
 
@@ -55,9 +58,27 @@ var ErrNotConnected = errors.New("wsservice: no websocket connected")
 // reconnecting is worth attempting at all.
 type ReportError func(ctx context.Context, ef *frames.ErrorFrame, forceTreatAsPermanent bool)
 
-// Handler is the service-specific half of a WebSocket service. The service owns
-// the socket; these are the three things the base needs to drive it, plus the
-// liveness check that decides whether a redial actually worked.
+// Connection is the WebSocket connection API a service uses. A *wsutil.Conn
+// provides it. A service can hold anything else that does, such as a
+// connection that redials on its own.
+type Connection interface {
+	// Read reads the next message.
+	Read(ctx context.Context) (websocket.MessageType, []byte, error)
+	// Write sends a message.
+	Write(ctx context.Context, typ websocket.MessageType, p []byte) error
+	// Ping sends a ping and waits for its pong.
+	Ping(ctx context.Context) error
+	// Close closes the connection with the closing handshake.
+	Close(code websocket.StatusCode, reason string) error
+	// Closed reports whether the connection is no longer open.
+	Closed() bool
+}
+
+// Handler is the service-specific half of a WebSocket service: the three
+// things the base needs to drive its connection, plus the liveness check that
+// decides whether a redial actually worked. ConnectWebsocket hands the
+// connection it opens to the base with SetWebsocket, and DisconnectWebsocket
+// clears it once it has closed it.
 type Handler interface {
 	// ConnectWebsocket opens the connection. It is called for the redial of
 	// every reconnect attempt, so it must be safe to call repeatedly.
@@ -100,9 +121,9 @@ type Config struct {
 	QuickFailure retry.QuickFailureConfig
 }
 
-// Base runs the receive loop and the reconnection around it. Embed it in a
-// service that holds a WebSocket open, and hand it the Handler that owns the
-// socket.
+// Base holds a service's WebSocket connection and runs the receive loop and the
+// reconnection around it. Build it into a service that holds a WebSocket open,
+// and hand it the Handler that opens, closes and reads the connection.
 type Base struct {
 	handler          Handler
 	reconnectOnError bool
@@ -110,7 +131,10 @@ type Base struct {
 	minWait, maxWait time.Duration
 	tracker          *retry.QuickFailureTracker
 
-	mu                  sync.Mutex
+	mu sync.Mutex
+	// conn is the connection the service is using, nil when it has none. The
+	// lock is only held to read or swap it, never across a wait.
+	conn                Connection
 	disconnecting       bool
 	reconnectInProgress bool
 	lastConnect         time.Time
@@ -146,6 +170,41 @@ func New(handler Handler, cfg Config) *Base {
 		b.maxWait = b.minWait
 	}
 	return b
+}
+
+// Websocket is the connection the service is using, nil when it has none.
+func (b *Base) Websocket() Connection {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.conn
+}
+
+// SetWebsocket makes conn the connection the service is using; nil clears it.
+//
+// Replacing or clearing the connection aborts a *wsutil.Conn it held, without
+// the closing handshake, unless that connection is already closed, so the
+// service never loses track of an open connection. The abort does not wait for
+// the peer: a disconnect that gives up before its close completes, because its
+// context ended while it waited, still ends the connection when it clears it.
+// A graceful close is the service's to make before it clears the connection.
+// Any other Connection is left for its owner to close.
+func (b *Base) SetWebsocket(conn Connection) {
+	if c, ok := conn.(*wsutil.Conn); ok && c == nil {
+		conn = nil
+	}
+	b.mu.Lock()
+	previous := b.conn
+	b.conn = conn
+	b.mu.Unlock()
+	old, ok := previous.(*wsutil.Conn)
+	if !ok {
+		return
+	}
+	if replacement, _ := conn.(*wsutil.Conn); replacement == old || old.Closed() {
+		return
+	}
+	slog.Debug("dropping a websocket connection that is still open, aborting it")
+	_ = old.CloseNow()
 }
 
 // Connect readies the base for a fresh connection: reconnection is allowed
