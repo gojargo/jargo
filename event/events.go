@@ -12,19 +12,16 @@
 // An event is either synchronous or asynchronous, fixed when it is declared. A
 // synchronous event runs its handlers inline, in the order they were added, and
 // Call returns only once they have all finished; the object raising it is
-// therefore waiting on them. An asynchronous event queues its handlers and Call
-// returns straight away, leaving the object free to carry on. Cleanup waits for
-// the handlers still queued or running.
+// therefore waiting on them. An asynchronous event runs each handler as a task
+// of its own (see package tasks) and Call returns straight away, leaving the
+// object free to carry on. Cleanup waits for the handlers still running.
 //
-// The queue behind an asynchronous event is ordered, and one handler runs at a
-// time. That matters: a handler is very often accumulating something, and it
-// would otherwise see two firings of the same event in either order, or see
-// them at once and have to lock against itself. So a handler observes the
-// events of one object in the order that object raised them, and never runs
-// beside another handler of the same object.
-//
-// It is stricter in one place: a handler that blocks holds up the handlers
-// queued behind it. A blocking handler is worth avoiding for that reason.
+// Fired from a task of a session, the handlers' tasks run on that session's
+// loop. They start in the order they were created, so a handler sees the
+// firings of one object in the order that object raised them, and they take
+// turns with the rest of the session: a handler that blocks without going
+// through package tasks holds the whole session up. Fired from a goroutine that
+// is not a task, each handler runs on a goroutine of its own.
 //
 // A handler that panics is reported and does not bring down the object that
 // raised the event, nor stop the other handlers for it.
@@ -37,9 +34,8 @@ import (
 	"reflect"
 	"runtime/debug"
 	"sync"
-	"sync/atomic"
 
-	"github.com/gojargo/jargo/internal/goid"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // Handler is called when the event it is attached to fires. source is the
@@ -87,34 +83,17 @@ type Registry struct {
 	events map[string]*event
 	nextID HandlerID
 
-	// queue holds the asynchronous handler calls waiting to run, in the order
-	// they were raised, and dispatching reports whether a goroutine is working
-	// through them. The goroutine runs only while there is something queued.
-	queue       []call
-	dispatching bool
-	// inFlight counts the queued call being run, if any, so Cleanup can tell an
-	// empty queue from a finished one.
-	inFlight int
-	// idle is closed once the queue has drained, and exists only while
-	// something is waiting for that.
-	idle chan struct{}
-	// dispatcher is the number of the goroutine running the queued handlers,
-	// zero when none is, so a Cleanup called from a handler is recognized.
-	dispatcher atomic.Uint64
-}
-
-// call is one handler waiting to be run, with everything the firing carried.
-type call struct {
-	//nolint:containedctx // the context of the firing, carried to the handler
-	ctx    context.Context
-	name   string
-	fn     Handler
-	source any
-	args   []any
+	// eventTasks are the tasks running handlers of asynchronous events, with
+	// the name of the event each runs for. A task drops out when it finishes,
+	// and Cleanup waits for the ones still there.
+	eventTasks map[*tasks.Task]string
+	// manager creates the handlers' tasks on the loop of the task firing the
+	// event, kept while firings keep coming from that loop.
+	manager *tasks.Manager
 }
 
 // Register declares an event this object raises. sync fixes how its handlers
-// run: inline and awaited when true, each on its own goroutine when false.
+// run: inline and awaited when true, each as a task of its own when false.
 //
 // Call it once per event, at construction. Declaring the same name twice is
 // reported and leaves the first declaration in place.
@@ -212,9 +191,10 @@ func (r *Registry) Remove(name string, id HandlerID) {
 // declared interest in it.
 //
 // For a synchronous event Call runs the handlers inline and returns once they
-// have all finished. For an asynchronous one it queues them and returns straight
-// away; they run one at a time, in the order they were queued, and Cleanup waits
-// for them.
+// have all finished. For an asynchronous one it creates a task per handler and
+// returns straight away. The tasks are created on the loop of the task Call is
+// made from, so on a session they start in the order they were created; Cleanup
+// waits for them.
 //
 // Call never blocks on an asynchronous event, so a handler is free to raise
 // another event on the same object.
@@ -229,87 +209,76 @@ func (r *Registry) Call(ctx context.Context, name string, source any, args ...an
 	// slice would otherwise be rewritten while it is being walked.
 	handlers := append([]registered(nil), e.handlers...)
 	isSync := e.sync
+	r.mu.Unlock()
 
-	if isSync {
-		r.mu.Unlock()
-		for _, h := range handlers {
-			run(ctx, name, h.fn, source, args)
-		}
-		return
-	}
-
-	// Queued under the lock, which is what puts the handlers of two firings in
-	// the order the object raised them.
 	for _, h := range handlers {
-		r.queue = append(r.queue, call{ctx: ctx, name: name, fn: h.fn, source: source, args: args})
+		if isSync {
+			// Just run the handler.
+			run(ctx, name, h.fn, source, args)
+			continue
+		}
+		// A task per handler: an object can have several handlers for one
+		// event.
+		r.createEventTask(ctx, name, h.fn, source, args)
 	}
-	if !r.dispatching && len(r.queue) > 0 {
-		r.dispatching = true
-		go r.dispatch()
+}
+
+// createEventTask runs one handler of an asynchronous event as a task, tracked
+// until it finishes so Cleanup can wait for it.
+//
+// The task is detached from the firing's cancellation: the firing is often the
+// last thing a task does before it ends, and its handlers still run.
+func (r *Registry) createEventTask(ctx context.Context, name string, fn Handler, source any, args []any) {
+	loop := tasks.Current().Loop()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.manager == nil || r.manager.EventLoop() != loop {
+		r.manager = tasks.NewManager(loop)
 	}
+	if r.eventTasks == nil {
+		r.eventTasks = make(map[*tasks.Task]string)
+	}
+	task := r.manager.CreateTask(context.WithoutCancel(ctx), name, func(ctx context.Context) {
+		defer r.eventTaskFinished(tasks.Current())
+		run(ctx, name, fn, source, args)
+	})
+	r.eventTasks[task] = name
+}
+
+// eventTaskFinished drops a handler's task that has finished from the ones
+// Cleanup waits for.
+func (r *Registry) eventTaskFinished(task *tasks.Task) {
+	r.mu.Lock()
+	delete(r.eventTasks, task)
 	r.mu.Unlock()
 }
 
-// dispatch runs the queued handlers one at a time until the queue is empty, and
-// then returns. The next Call starts it again.
-func (r *Registry) dispatch() {
-	r.dispatcher.Store(goid.Current())
-	defer r.dispatcher.Store(0)
-	for {
-		r.mu.Lock()
-		if len(r.queue) == 0 {
-			r.dispatching = false
-			r.signalIdleLocked()
-			r.mu.Unlock()
+// Cleanup waits for the handlers of asynchronous events that are still running.
+// Call it when the object raising the events is done with, so a handler is not
+// left running past the thing it was observing.
+//
+// Called from one of those handlers, it waits for all the others but not for
+// the one it is called from, which could never finish while it waited.
+func (r *Registry) Cleanup(ctx context.Context) {
+	current := tasks.Current()
+	r.mu.Lock()
+	running := make([]*tasks.Task, 0, len(r.eventTasks))
+	names := make([]string, 0, len(r.eventTasks))
+	for task, name := range r.eventTasks {
+		if task != current {
+			running = append(running, task)
+			names = append(names, name)
+		}
+	}
+	r.mu.Unlock()
+	if len(running) == 0 {
+		return
+	}
+	slog.Debug("waiting on event handlers to finish", "events", names)
+	for _, task := range running {
+		if task.Wait(ctx) != nil {
 			return
 		}
-		next := r.queue[0]
-		r.queue = r.queue[1:]
-		r.inFlight++
-		r.mu.Unlock()
-
-		run(next.ctx, next.name, next.fn, next.source, next.args)
-
-		r.mu.Lock()
-		r.inFlight--
-		r.mu.Unlock()
-	}
-}
-
-// signalIdleLocked tells whoever is waiting that the queue has drained. The
-// caller holds r.mu.
-func (r *Registry) signalIdleLocked() {
-	if len(r.queue) == 0 && r.inFlight == 0 && r.idle != nil {
-		close(r.idle)
-		r.idle = nil
-	}
-}
-
-// Cleanup waits for the handlers of asynchronous events that are still queued or
-// running. Call it when the object raising the events is done with, so a handler
-// is not left running past the thing it was observing.
-//
-// Called from one of those handlers, it returns at once rather than wait for
-// itself: the handlers run one at a time on the goroutine calling it, so none of
-// them could finish while it waited.
-func (r *Registry) Cleanup(ctx context.Context) {
-	if id := r.dispatcher.Load(); id != 0 && id == goid.Current() {
-		return
-	}
-	r.mu.Lock()
-	if len(r.queue) == 0 && r.inFlight == 0 {
-		r.mu.Unlock()
-		return
-	}
-	if r.idle == nil {
-		r.idle = make(chan struct{})
-	}
-	idle := r.idle
-	r.mu.Unlock()
-
-	select {
-	case <-idle:
-	case <-ctx.Done():
 	}
 }
 

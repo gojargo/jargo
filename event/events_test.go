@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/gojargo/jargo/tasks"
 )
 
 // Upstream ships no test for the object this package ports, so these are ours.
@@ -252,8 +254,11 @@ func TestAHandlerMayChangeTheHandlersWhileTheEventFires(t *testing.T) {
 }
 
 // A handler is very often accumulating something, so it must see the firings of
-// one object in the order that object raised them.
+// one object in the order that object raised them. Fired from a session, the
+// handlers' tasks start in the order they were created.
 func TestAsynchronousFiringsReachAHandlerInOrder(t *testing.T) {
+	loop := tasks.New(tasks.Config{})
+	defer loop.Close()
 	s := &source{}
 	s.Register("on_thing", false)
 
@@ -266,9 +271,11 @@ func TestAsynchronousFiringsReachAHandlerInOrder(t *testing.T) {
 	})
 
 	const firings = 50
-	for i := range firings {
-		s.Call(t.Context(), "on_thing", s, i)
-	}
+	loop.Run(func() {
+		for i := range firings {
+			s.Call(t.Context(), "on_thing", s, i)
+		}
+	})
 	s.Cleanup(t.Context())
 
 	mu.Lock()
@@ -283,9 +290,11 @@ func TestAsynchronousFiringsReachAHandlerInOrder(t *testing.T) {
 	}
 }
 
-// The handlers of one object run one at a time, so a handler need not lock
-// against another handler of the same object.
+// The handlers fired from a session run as its tasks, one at a time, so a
+// handler need not lock against another handler of the same object.
 func TestAsynchronousHandlersDoNotRunAtOnce(t *testing.T) {
+	loop := tasks.New(tasks.Config{})
+	defer loop.Close()
 	s := &source{}
 	s.Register("on_thing", false)
 
@@ -306,9 +315,11 @@ func TestAsynchronousHandlersDoNotRunAtOnce(t *testing.T) {
 		})
 	}
 
-	for range 3 {
-		s.Call(t.Context(), "on_thing", s)
-	}
+	loop.Run(func() {
+		for range 3 {
+			s.Call(t.Context(), "on_thing", s)
+		}
+	})
 	s.Cleanup(t.Context())
 
 	mu.Lock()
@@ -346,6 +357,8 @@ func TestAHandlerMayRaiseAnotherEvent(t *testing.T) {
 // A typed handler is written against what the event carries, rather than
 // against a slice of any.
 func TestOnReadsTheValueTheEventCarries(t *testing.T) {
+	loop := tasks.New(tasks.Config{})
+	defer loop.Close()
 	s := &source{}
 	s.Register("on_thing", false)
 
@@ -357,8 +370,10 @@ func TestOnReadsTheValueTheEventCarries(t *testing.T) {
 		mu.Unlock()
 	})
 
-	s.Call(t.Context(), "on_thing", s, "first")
-	s.Call(t.Context(), "on_thing", s, "second")
+	loop.Run(func() {
+		s.Call(t.Context(), "on_thing", s, "first")
+		s.Call(t.Context(), "on_thing", s, "second")
+	})
 	s.Cleanup(t.Context())
 
 	mu.Lock()
@@ -414,10 +429,12 @@ func TestOnSignalRunsForAnEventCarryingNothing(t *testing.T) {
 }
 
 // TestCleanupFromAHandlerReturns checks that cleaning up from one of the
-// registry's own asynchronous handlers returns rather than waiting for itself,
-// so an object cleaned up from its own event handler does not hang, and that
-// the handlers queued behind it still run.
+// registry's own asynchronous handlers waits for the others but not for
+// itself, so an object cleaned up from its own event handler does not hang,
+// and that the handlers created after it still run.
 func TestCleanupFromAHandlerReturns(t *testing.T) {
+	loop := tasks.New(tasks.Config{})
+	defer loop.Close()
 	var s Registry
 	s.Register("on_thing", false)
 	returned := make(chan struct{})
@@ -433,8 +450,10 @@ func TestCleanupFromAHandlerReturns(t *testing.T) {
 		ran <- struct{}{}
 	})
 
-	s.Call(t.Context(), "on_thing", &s)
-	s.Call(t.Context(), "on_thing", &s)
+	loop.Run(func() {
+		s.Call(t.Context(), "on_thing", &s)
+		s.Call(t.Context(), "on_thing", &s)
+	})
 
 	select {
 	case <-returned:
@@ -447,4 +466,49 @@ func TestCleanupFromAHandlerReturns(t *testing.T) {
 		t.Fatal("the handler queued behind it never ran")
 	}
 	s.Cleanup(t.Context())
+}
+
+// A handler that removes itself while the event fires does not make the walk
+// skip the handler after it.
+func TestAHandlerRemovingItselfDoesNotSkipTheNext(t *testing.T) {
+	s := &source{}
+	s.Register("on_sync_event", true)
+
+	var calls []string
+	var once HandlerID
+	once = s.Add("on_sync_event", func(context.Context, any, ...any) {
+		calls = append(calls, "once")
+		s.Remove("on_sync_event", once)
+	})
+	s.Add("on_sync_event", func(context.Context, any, ...any) {
+		calls = append(calls, "every_time")
+	})
+
+	s.Call(t.Context(), "on_sync_event", s)
+	s.Call(t.Context(), "on_sync_event", s)
+
+	if want := []string{"once", "every_time", "every_time"}; !slices.Equal(calls, want) {
+		t.Errorf("calls = %v, want %v", calls, want)
+	}
+}
+
+// A handler added while the event fires runs from the next firing on, not from
+// the one that added it.
+func TestAHandlerAddedDuringAnEventRunsFromTheNext(t *testing.T) {
+	s := &source{}
+	s.Register("on_sync_event", true)
+
+	var calls []string
+	s.Add("on_sync_event", func(context.Context, any, ...any) {
+		calls = append(calls, "adder")
+		s.Add("on_sync_event", func(context.Context, any, ...any) {
+			calls = append(calls, "later")
+		})
+	})
+
+	s.Call(t.Context(), "on_sync_event", s)
+
+	if want := []string{"adder"}; !slices.Equal(calls, want) {
+		t.Errorf("calls = %v, want %v", calls, want)
+	}
 }
