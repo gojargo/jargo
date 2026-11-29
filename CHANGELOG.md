@@ -12,10 +12,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-This release becomes 1.1.0, and it retracts 1.0.0. That release was published
-before the way a session runs its work was settled: each session now runs on a
-loop of its own, which is what the breaking changes below come from. Build on
-1.1.0.
+## [1.1.0] - 2026-11-29
+
+This release retracts 1.0.0, which was published before the way a session runs
+its work was settled: each session now runs on a loop of its own, which is what
+the breaking changes below come from. Build on 1.1.0.
 
 ### Added
 
@@ -8940,7 +8941,8 @@ framework for Go, ported from [Pipecat](https://github.com/pipecat-ai/pipecat).
   tracing) and `twiliobot` bots, plus `examples/voice/<provider>` — one small
   bot per provider, each wiring its STT/LLM/TTS explicitly in Go.
 
-[Unreleased]: https://github.com/gojargo/jargo/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/gojargo/jargo/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/gojargo/jargo/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/gojargo/jargo/compare/v0.7.0...v1.0.0
 [0.7.0]: https://github.com/gojargo/jargo/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/gojargo/jargo/compare/v0.6.0...v0.6.1
