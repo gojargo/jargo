@@ -529,7 +529,7 @@ func (b *Base) interruptAudioContexts(ctx context.Context) {
 			continue
 		}
 		if interrupter != nil {
-			tasks.Await(func() { interrupter.OnAudioContextInterrupted(ctx, id) })
+			b.callProvider(func() { interrupter.OnAudioContextInterrupted(ctx, id) })
 		}
 		b.removeInterruptedAudioContext(id)
 	}
@@ -579,7 +579,7 @@ func (b *Base) onlyUninterruptibleAudioContextsOpen() bool {
 // ResetActiveAudioContext forgets which context is playing, for a provider
 // whose server has failed the context: nothing is reported as playing until the
 // drain goroutine starts the next one.
-func (b *Base) ResetActiveAudioContext() { b.onLoop(func() { b.setPlayingContextID("") }) }
+func (b *Base) ResetActiveAudioContext() { b.setPlayingContextID("") }
 
 // AudioContextIDs lists the open contexts, in the order they were created.
 func (b *Base) AudioContextIDs() []string { return b.openAudioContexts() }
@@ -637,11 +637,6 @@ func (b *Base) takesAudio(contextID string) bool {
 // RemoveActiveAudioContext closes the context playing, if any, once the audio
 // queued for it has been pushed, and forgets it is playing.
 func (b *Base) RemoveActiveAudioContext() {
-	b.onLoop(func() { b.removeActiveAudioContext() })
-}
-
-// removeActiveAudioContext is RemoveActiveAudioContext on the loop.
-func (b *Base) removeActiveAudioContext() {
 	id := b.playingContextID()
 	if id == "" {
 		return
@@ -734,11 +729,6 @@ func (b *Base) drainAudioContexts() {
 // CreateAudioContext opens a context and queues it for playback behind whatever
 // is already queued, so contexts are played in the order they were created.
 func (b *Base) CreateAudioContext(contextID string) {
-	b.onLoop(func() { b.createAudioContext(contextID) })
-}
-
-// createAudioContext is CreateAudioContext on the loop.
-func (b *Base) createAudioContext(contextID string) {
 	// The context is played out on the serialization queue, long after the frame
 	// that opened it was processed, so the span is parented explicitly to the
 	// turn being spoken rather than through a context that is already gone.
@@ -785,11 +775,6 @@ func (b *Base) createAudioContext(contextID string) {
 // for the turn still being spoken opens the context again, queued behind what
 // is already there, rather than being dropped.
 func (b *Base) AppendToAudioContext(contextID string, f frames.Frame) {
-	b.onLoop(func() { b.appendToAudioContext(contextID, f) })
-}
-
-// appendToAudioContext is AppendToAudioContext on the loop.
-func (b *Base) appendToAudioContext(contextID string, f frames.Frame) {
 	if contextID != "" && f != nil && !b.AudioContextAvailable(contextID) && contextID == b.turnContextID() {
 		slog.Debug("recreating audio context", "service", b.Name(), "context", contextID)
 		b.CreateAudioContext(contextID)
@@ -886,11 +871,6 @@ func (b *Base) flushAudioRemainder(contextID string, c *audioContext) {
 // reports tokens nothing downstream expects, and there is no way to tell from
 // the outside which of them did.
 func (b *Base) AddWordTimestamps(contextID string, words []align.WordTiming, opts WordTimingOptions) {
-	b.onLoop(func() { b.addWordTimestamps(contextID, words, opts) })
-}
-
-// addWordTimestamps is AddWordTimestamps on the loop.
-func (b *Base) addWordTimestamps(contextID string, words []align.WordTiming, opts WordTimingOptions) {
 	if opts.PreMergeTokens {
 		words = align.MergePunctTokens(words)
 	}
@@ -912,11 +892,6 @@ func (b *Base) addWordTimestamps(contextID string, words []align.WordTiming, opt
 // AppendWordToAudioContext adds one spoken token to an open context, so its text
 // frame is pushed in step with the audio around it.
 func (b *Base) AppendWordToAudioContext(contextID, word string, offset float64) {
-	b.onLoop(func() { b.appendWordToAudioContext(contextID, word, offset) })
-}
-
-// appendWordToAudioContext is AppendWordToAudioContext on the loop.
-func (b *Base) appendWordToAudioContext(contextID, word string, offset float64) {
 	if c := b.audioContextFor(contextID); c != nil {
 		c.push(ctxItem{word: word, offset: offset, isWord: true})
 	}
@@ -926,11 +901,6 @@ func (b *Base) appendWordToAudioContext(contextID, word string, offset float64) 
 // sentinel once it has pushed everything queued ahead of it, which is what keeps
 // the last of the audio from being cut off.
 func (b *Base) RemoveAudioContext(contextID string) {
-	b.onLoop(func() { b.removeAudioContext(contextID) })
-}
-
-// removeAudioContext is RemoveAudioContext on the loop.
-func (b *Base) removeAudioContext(contextID string) {
 	if c := b.audioContextFor(contextID); c != nil {
 		// The context's audio ends here, so a held-back partial sample must be
 		// queued before the end marker.
@@ -955,11 +925,6 @@ func (b *Base) AudioContextAvailable(contextID string) bool {
 // error or speak without the settings it was opened with. A provider holding
 // one connection across requests calls it before it dials a replacement.
 func (b *Base) ReplaceConnection() {
-	b.onLoop(func() { b.replaceConnection() })
-}
-
-// replaceConnection is ReplaceConnection on the loop.
-func (b *Base) replaceConnection() {
 	for _, id := range b.openAudioContexts() {
 		b.RemoveAudioContext(id)
 	}
@@ -976,11 +941,6 @@ func (b *Base) replaceConnection() {
 // provider, rather than reusing an ID the provider has closed. A turn spoken on
 // another context, or no turn at all, is left as it is.
 func (b *Base) RenewTurnContext(contextID string) {
-	b.onLoop(func() { b.renewTurnContext(contextID) })
-}
-
-// renewTurnContext is RenewTurnContext on the loop.
-func (b *Base) renewTurnContext(contextID string) {
 	b.audioCtxMu.Lock()
 	defer b.audioCtxMu.Unlock()
 	if contextID != "" && b.turnContext == contextID {
@@ -1002,11 +962,6 @@ func (b *Base) renewTurnContext(contextID string) {
 // It runs on the frame task, which is where the turn's context is owned and
 // where a settings update is handled.
 func (b *Base) RotateTurnContext(ctx context.Context) {
-	b.onLoop(func() { b.rotateTurnContext(ctx) })
-}
-
-// rotateTurnContext is RotateTurnContext on the loop.
-func (b *Base) rotateTurnContext(ctx context.Context) {
 	current := b.turnContextID()
 	if current == "" {
 		// Nothing is being spoken, so the next turn opens its own context with
@@ -1017,7 +972,7 @@ func (b *Base) rotateTurnContext(ctx context.Context) {
 	b.pushSequencerFrames(ctx, b.sequencer.Finalize(current), current)
 	if b.AudioContextAvailable(current) {
 		if f, ok := b.syn.(AudioFlusher); ok {
-			tasks.Await(func() { f.FlushAudio(ctx, current) })
+			b.callProvider(func() { f.FlushAudio(ctx, current) })
 		}
 	}
 	b.setTurnContextID(uuid.NewString())
@@ -1263,7 +1218,7 @@ func (b *Base) audioContextTaskHandler(ctx context.Context) {
 		b.deleteAudioContext(it.contextID)
 		b.deleteTTSContext(it.contextID)
 		if c, ok := b.syn.(AudioContextCompleter); ok {
-			tasks.Await(func() { c.OnAudioContextCompleted(ctx, it.contextID) })
+			b.callProvider(func() { c.OnAudioContextCompleted(ctx, it.contextID) })
 		}
 		b.setPlayingContextID("")
 		b.releaseFramesIfAudioContextsEnded()

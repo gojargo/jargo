@@ -10,13 +10,21 @@
 //
 // # The session's loop
 //
-// A service runs on its session's loop (see package tasks), and a provider's
-// code is the service's I/O: the base lets go of the loop for every call it
-// makes into the provider (opening, writing to, reading from and closing a
-// session, transcribing a segment), so a provider waiting on the network holds
-// no other part of the session up. What the provider hands back (a result, a
-// frame, an error) takes the loop to be pushed, whichever goroutine it comes
-// from.
+// A service runs on its session's loop (see package tasks). A streaming
+// provider whose waits all let go of the loop on their own (a session over a
+// wsutil connection, through a Connector that says so with IOAwaiter) is
+// called on the loop: opening, writing to, reading from and closing a session
+// run as the session's tasks do, and only the I/O inside them lets go of the
+// loop. Such a provider never holds a lock across one of those waits, since
+// another task could be waiting on the lock while holding the loop the waiter
+// needs back. A provider that starts work of its own in the background starts
+// it as a task of the service (see processor.Base.CreateTask).
+//
+// Any other provider (a vendor SDK, a gRPC stream, a blocking HTTP client, a
+// local model) is called off the loop with tasks.Await, as the blocking library
+// it is: a Stream's Send, Recv and Close, and a whole segment's transcription.
+// What a segment's transcription yields, and what it reports, take the loop as
+// they reach the service.
 package stt
 
 import (
@@ -142,6 +150,15 @@ type Stream interface {
 	Recv() ([]Result, error)
 	// Close tears the session down.
 	Close() error
+}
+
+// IOAwaiter is an optional interface a Connector implements to say whether
+// everything its sessions wait on lets go of the session's loop on its own, as a
+// wsutil connection does. One that reports true is called on the loop; any other
+// is called with tasks.Await, so a blocking client it uses holds no other part
+// of the session up.
+type IOAwaiter interface {
+	AwaitsIO() bool
 }
 
 // Connector opens a streaming STT session for audio at sampleRate: the rate
@@ -775,31 +792,7 @@ func (s *StreamService) Cleanup(ctx context.Context) error {
 //
 // A transcription going downstream is rewritten with the text transforms
 // first, so nothing after this service sees the text as heard.
-//
-// A provider pushing from a goroutine of its own takes the session's loop for
-// the push.
 func (s *StreamService) PushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
-	var err error
-	s.EventLoop().Run(func() { err = s.pushFrame(ctx, f, dir) })
-	return err
-}
-
-// PushError reports a failure as the processor's PushError does, taking the
-// session's loop for it: a provider reports failures from its own goroutines.
-func (s *StreamService) PushError(
-	ctx context.Context, msg string, err error, fatal bool, opts ...processor.ErrorOption,
-) {
-	s.EventLoop().Run(func() { s.Base.PushError(ctx, msg, err, fatal, opts...) })
-}
-
-// PushErrorFrame pushes an error frame as the processor's PushErrorFrame does,
-// taking the session's loop for it.
-func (s *StreamService) PushErrorFrame(ctx context.Context, ef *frames.ErrorFrame, forceTreatAsPermanent bool) {
-	s.EventLoop().Run(func() { s.Base.PushErrorFrame(ctx, ef, forceTreatAsPermanent) })
-}
-
-// pushFrame is PushFrame on the loop.
-func (s *StreamService) pushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if dir == processor.Downstream {
 		if err := s.transformTranscription(ctx, f); err != nil {
 			return err
@@ -827,6 +820,17 @@ func (s *StreamService) pushFrame(ctx context.Context, f frames.Frame, dir proce
 	default:
 		return s.Base.PushFrame(ctx, f, dir)
 	}
+}
+
+// callProvider runs fn, a call into the provider: on the loop for a provider
+// whose waits let go of it on their own (see IOAwaiter), and off it, through
+// tasks.Await, for one that blocks.
+func (s *StreamService) callProvider(fn func()) {
+	if a, ok := s.conn.(IOAwaiter); ok && a.AwaitsIO() {
+		fn()
+		return
+	}
+	tasks.Await(fn)
 }
 
 // ClassifyError asks the provider what one of its own failures means, so a
@@ -864,9 +868,8 @@ func (s *StreamService) ServiceMetadataFrame() frames.ServiceMetadata {
 // same: it is what retries, so a failed dial is recovered from the way a dropped
 // session is, with the same backoff and the same limit on attempts.
 //
-// The read loop is the service's receive task. Reading is the provider's I/O,
-// so the task lets go of the session's loop while it reads, and each result it
-// reads takes the loop to be pushed.
+// The read loop is the service's receive task. It runs on the session's loop,
+// and lets go of it while it waits on the provider (see callProvider).
 func (s *StreamService) connect(ctx context.Context) {
 	readCtx, cancel := context.WithCancel(ctx)
 	s.ws.Connect()
@@ -883,7 +886,7 @@ func (s *StreamService) connect(ctx context.Context) {
 	}
 	s.startKeepalive(readCtx)
 	task := s.CreateTask(readCtx, "receive", func(ctx context.Context) {
-		tasks.Await(func() { s.ws.ReceiveTaskHandler(ctx, s.reportConnectionError) })
+		s.ws.ReceiveTaskHandler(ctx, s.reportConnectionError)
 	})
 	s.mu.Lock()
 	s.receiveTask = task
@@ -914,7 +917,7 @@ func (s *StreamService) disconnect(ctx context.Context, stopping bool) {
 	}
 	if st, ok := stream.(Stopper); ok && stopping {
 		var err error
-		tasks.Await(func() { err = st.Stop() })
+		s.callProvider(func() { err = st.Stop() })
 		if err != nil {
 			slog.Debug("telling the transcription session the audio is over failed",
 				"service", s.Name(), "err", err)
@@ -959,7 +962,7 @@ func (s *StreamService) drainSession() {
 		window time.Duration
 		err    error
 	)
-	tasks.Await(func() { window, err = d.Drain() })
+	s.callProvider(func() { window, err = d.Drain() })
 	if err != nil {
 		slog.Debug("asking the transcription session to finish failed",
 			"service", s.Name(), "err", err)
@@ -991,7 +994,7 @@ func (s *StreamService) ConnectWebsocket(ctx context.Context) error {
 		stream Stream
 		err    error
 	)
-	tasks.Await(func() {
+	s.callProvider(func() {
 		s.set.hold(func() { stream, err = s.conn.Connect(sessionCtx, s.sendRate) })
 	})
 	if err != nil {
@@ -1027,7 +1030,7 @@ func (s *StreamService) DisconnectWebsocket(context.Context) error {
 	s.mu.Unlock()
 	if stream != nil {
 		var err error
-		tasks.Await(func() { err = stream.Close() })
+		s.callProvider(func() { err = stream.Close() })
 		if err != nil {
 			slog.Debug("closing the transcription session failed", "service", s.Name(), "err", err)
 		}
@@ -1048,9 +1051,6 @@ func (s *StreamService) DisconnectWebsocket(context.Context) error {
 // ReceiveMessages reads results until the session ends, pushing each one
 // downstream. It returns the failure that ended the session, leaving the read
 // loop to decide whether to open another.
-//
-// The receive task calls it off the session's loop, and each result takes the
-// loop to be pushed.
 func (s *StreamService) ReceiveMessages(ctx context.Context) error {
 	s.mu.Lock()
 	stream := s.stream
@@ -1059,11 +1059,15 @@ func (s *StreamService) ReceiveMessages(ctx context.Context) error {
 		return errNoSession
 	}
 	for {
-		results, err := stream.Recv()
+		var (
+			results []Result
+			err     error
+		)
+		s.callProvider(func() { results, err = stream.Recv() })
 		if err != nil {
 			if ender, ok := stream.(SessionEnder); ok && !s.ws.Disconnecting() {
 				for _, r := range ender.EndSession() {
-					s.EventLoop().Run(func() { s.emit(ctx, r) })
+					s.emit(ctx, r)
 				}
 			}
 			return err
@@ -1073,11 +1077,9 @@ func (s *StreamService) ReceiveMessages(ctx context.Context) error {
 			// completes, but what it brings in is not handed on.
 			continue
 		}
-		s.EventLoop().Run(func() {
-			for _, r := range results {
-				s.emit(ctx, r)
-			}
-		})
+		for _, r := range results {
+			s.emit(ctx, r)
+		}
 	}
 }
 
@@ -1322,7 +1324,7 @@ func (s *StreamService) send(audio []byte) {
 		return
 	}
 	var err error
-	tasks.Await(func() { err = stream.Send(audio) })
+	s.callProvider(func() { err = stream.Send(audio) })
 	if err != nil {
 		// The session is gone as far as the audio is concerned. Reopening it is
 		// the read loop's job, which the same failure ends; this only says so
@@ -1529,10 +1531,10 @@ func (s *StreamService) sendKeepalive() error {
 	if ks, ok := stream.(KeepaliveSender); ok {
 		// The provider swapped the silence for something of its own, so there
 		// is no audio to bill for.
-		tasks.Await(func() { err = ks.SendKeepalive(silence) })
+		s.callProvider(func() { err = ks.SendKeepalive(silence) })
 		return err
 	}
-	tasks.Await(func() { err = stream.Send(silence) })
+	s.callProvider(func() { err = stream.Send(silence) })
 	if err != nil {
 		return err
 	}

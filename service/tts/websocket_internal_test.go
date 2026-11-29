@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/wsservice"
+	"github.com/gojargo/jargo/tasks"
 )
 
 const wsSampleRate = 16000
@@ -105,13 +106,17 @@ func (s *wsSynth) DisconnectWebsocket(context.Context) error {
 	return nil
 }
 
-func (s *wsSynth) ReceiveMessages(ctx context.Context) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case err := <-s.receive:
-		return err
-	}
+// ReceiveMessages waits on the socket there is not, letting go of the loop
+// while it waits as a real read does.
+func (s *wsSynth) ReceiveMessages(ctx context.Context) (err error) {
+	tasks.Await(func() {
+		select {
+		case <-ctx.Done():
+			err = ctx.Err()
+		case err = <-s.receive:
+		}
+	})
+	return err
 }
 
 func (s *wsSynth) Connected() bool {
@@ -153,8 +158,10 @@ func (s *wsSynth) RunTTS(ctx context.Context, _, contextID string, _ func(frames
 	if !deliver {
 		return nil
 	}
-	// The audio arrives after the call has returned, on a context of its own.
+	// The audio arrives after the call has returned, on a context of its own,
+	// from the peer: what it does reaches the session through the loop.
 	connCtx := context.WithoutCancel(ctx)
+	loop := s.ws.tts.EventLoop()
 	go func() {
 		time.Sleep(20 * time.Millisecond)
 		audio := bytes.Repeat([]byte{byte(sentence), 0}, 160)
@@ -163,17 +170,19 @@ func (s *wsSynth) RunTTS(ctx context.Context, _, contextID string, _ func(frames
 		}
 		f := frames.NewTTSAudioRawFrame(audio, wsSampleRate, 1)
 		f.ContextID = contextID
-		s.host.AppendToAudioContext(contextID, f)
+		loop.Run(func() { s.host.AppendToAudioContext(contextID, f) })
 		if sentence != s.reconnectAfter {
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
-		if s.byDisconnecting {
-			s.Disconnect(connCtx)
-			s.Connect(connCtx)
-			return
-		}
-		s.ws.TryReconnect(connCtx)
+		loop.Run(func() {
+			if s.byDisconnecting {
+				s.Disconnect(connCtx)
+				s.Connect(connCtx)
+				return
+			}
+			s.ws.TryReconnect(connCtx)
+		})
 	}()
 	return nil
 }
@@ -504,12 +513,13 @@ func TestTTSStartedClearedOnNewTurn(t *testing.T) {
 type silentWSSynth struct{ *wsSynth }
 
 func (s silentWSSynth) RunTTS(_ context.Context, _, contextID string, _ func(frames.Frame) error) error {
-	go func() {
+	loop := s.ws.tts.EventLoop()
+	go loop.Run(func() {
 		stopped := frames.NewTTSStoppedFrame()
 		stopped.ContextID = contextID
 		s.host.AppendToAudioContext(contextID, stopped)
 		s.host.RemoveAudioContext(contextID)
-	}()
+	})
 	return nil
 }
 
@@ -603,10 +613,12 @@ func (s *streamingWSSynth) stream(ctx context.Context, requests chan string) {
 				return
 			case <-time.After(50 * time.Millisecond):
 			}
-			id := s.b.ActiveAudioContextID()
-			f := frames.NewTTSAudioRawFrame(make([]byte, 320), wsSampleRate, 1)
-			f.ContextID = id
-			s.b.AppendToAudioContext(id, f)
+			s.b.EventLoop().Run(func() {
+				id := s.b.ActiveAudioContextID()
+				f := frames.NewTTSAudioRawFrame(make([]byte, 320), wsSampleRate, 1)
+				f.ContextID = id
+				s.b.AppendToAudioContext(id, f)
+			})
 		}
 	}
 }

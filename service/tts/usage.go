@@ -43,7 +43,8 @@ func (b *Base) StartTTSUsageMetrics(ctx context.Context, text string) {
 	if b.isStreamingTokens() {
 		return
 	}
-	b.reportUsage(ctx, text)
+	// A provider run off the loop reports its usage from there.
+	b.onLoop(func() { b.reportUsage(ctx, text) })
 }
 
 // reportUsage records text's characters and, with usage metrics on, pushes

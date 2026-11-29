@@ -76,20 +76,16 @@ func (k *Keepalive) Running() bool {
 }
 
 // keepaliveTaskHandler sends a keepalive every interval while the websocket is
-// open, until ctx is done. Asking the provider and sending are its I/O, so they
-// run off the session's loop.
+// open, until ctx is done.
 func keepaliveTaskHandler(ctx context.Context, interval time.Duration, h KeepaliveHandler) {
 	for {
 		if tasks.Sleep(ctx, interval) != nil {
 			return
 		}
-		var err error
-		tasks.Await(func() {
-			if h.KeepaliveReady() {
-				err = h.SendKeepalive(ctx)
-			}
-		})
-		if err != nil && ctx.Err() == nil {
+		if !h.KeepaliveReady() {
+			continue
+		}
+		if err := h.SendKeepalive(ctx); err != nil && ctx.Err() == nil {
 			slog.Warn("tts keepalive error", "err", err)
 		}
 	}

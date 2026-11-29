@@ -236,9 +236,8 @@ func (w *Websocket) closeConnectionContexts() {
 // reconnecting has stopped being worth trying. ctx is the connection's, so the
 // task is not tied to the call that opened it.
 //
-// The reading is the provider's I/O, so the task lets go of the session's loop
-// while it reads. What the provider does with a message (appending its audio,
-// pushing a frame, reporting an error) takes the loop for as long as it runs.
+// The task runs on the session's loop, and lets go of it only while it waits on
+// the connection, which a wsutil connection does on its own.
 func (w *Websocket) StartReceiveTask(ctx context.Context) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -247,7 +246,7 @@ func (w *Websocket) StartReceiveTask(ctx context.Context) {
 	}
 	var task *tasks.Task
 	task = w.tts.CreateTask(context.WithoutCancel(ctx), "receive", func(ctx context.Context) {
-		tasks.Await(func() { w.ws.ReceiveTaskHandler(ctx, w.ReportError) })
+		w.ws.ReceiveTaskHandler(ctx, w.ReportError)
 		w.mu.Lock()
 		if w.receiveTask == task {
 			w.receiveTask = nil
@@ -318,17 +317,13 @@ func (w *Websocket) Disconnecting() bool { return w.ws.Disconnecting() }
 // ReportError reports a connection error: it raises the service's
 // on-connection-error event and pushes the error, as permanent when
 // forceTreatAsPermanent is set.
-//
-// It takes the session's loop for the report, since the receive task reports
-// while it reads.
 func (w *Websocket) ReportError(ctx context.Context, ef *frames.ErrorFrame, forceTreatAsPermanent bool) {
-	w.tts.onLoop(func() { w.tts.ReportConnectionError(ctx, ef, forceTreatAsPermanent) })
+	w.tts.ReportConnectionError(ctx, ef, forceTreatAsPermanent)
 }
 
 // disconnect runs the service's own disconnect, for the end of the pipeline.
-// It is the provider's I/O, so it runs off the loop.
 func (w *Websocket) disconnect(ctx context.Context) {
-	tasks.Await(func() { w.svc.Disconnect(ctx) })
+	w.svc.Disconnect(ctx)
 }
 
 // trackFrame follows the frames an interruptible service needs to tell whether
@@ -393,10 +388,8 @@ func (w *Websocket) beginInterruption() bool {
 // resetConnection disconnects and connects again, for an interruption that cut
 // off speech the provider is still generating.
 func (w *Websocket) resetConnection(ctx context.Context) {
-	tasks.Await(func() {
-		w.svc.Disconnect(ctx)
-		w.svc.Connect(ctx)
-	})
+	w.svc.Disconnect(ctx)
+	w.svc.Connect(ctx)
 }
 
 // wsHandler adapts the service to the wsservice base. A redial gives the service

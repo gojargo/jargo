@@ -23,9 +23,7 @@ func pushUsageMetrics(ctx context.Context, p *processor.Base, model string, audi
 		Processor: p.Name(), Model: model,
 		Value: frames.STTUsage{AudioSeconds: audio.Seconds()},
 	})
-	// A provider reports usage from its own goroutines too, so the push takes the
-	// session's loop.
-	p.EventLoop().Run(func() { _ = p.PushFrame(ctx, f, processor.Downstream) })
+	_ = p.PushFrame(ctx, f, processor.Downstream)
 }
 
 // pushUsageMetrics reports the audio this service was given.

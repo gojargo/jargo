@@ -12,15 +12,20 @@
 //
 // # The session's loop
 //
-// The service runs on its session's loop (see package tasks), and a provider's
-// code is the service's I/O: the base lets go of the loop for every call it
-// makes into the provider (RunTTS and the optional hooks), so a synthesis that
-// waits on the network holds no other part of the session up. Whatever a
-// provider calls back into the service (yielding audio, appending to a context,
-// pushing a frame or an error) takes the loop for as long as the call runs,
-// from RunTTS and from a receive loop of the provider's own alike. A provider
-// must therefore not hold a lock of its own while it calls into the service if
-// the service's call into the provider could be waiting on that lock.
+// The service runs on its session's loop (see package tasks). A provider whose
+// waits all let go of the loop on their own (a websocket service, whose
+// connection is a wsutil one, and any Synthesizer that says so through
+// IOAwaiter) is called on the loop: RunTTS, the optional hooks, the receive
+// task and the keepalive run as the session's tasks do, and only the I/O inside
+// them lets go of the loop. Such a provider never holds a lock across one of
+// those waits, since another task could be waiting on the lock while holding the
+// loop the waiter needs back. A provider that starts work of its own in the
+// background starts it as a task of the service (see processor.Base.CreateTask).
+//
+// Any other Synthesizer (one calling a blocking HTTP client, a vendor SDK or a
+// local model) is run off the loop with tasks.Await, as the blocking library it
+// is, and what it yields and the usage it reports take the loop as they reach
+// the service.
 package tts
 
 import (
@@ -352,10 +357,39 @@ type Base struct {
 	websocket *Websocket
 }
 
-// onLoop runs fn holding the session's loop: directly when the caller already
-// holds it, after waiting its turn when the caller is a provider's receive loop
-// or a call into the provider the base made with tasks.Await. A service not
-// running in a pipeline has no loop, and fn just runs.
+// IOAwaiter is an optional interface a Synthesizer implements to say whether
+// everything it waits on lets go of the session's loop on its own, as a wsutil
+// connection does. One that reports true is called on the loop, as a websocket
+// service (see Websocket) always is. Any other is called with tasks.Await, so a
+// blocking client it uses holds no other part of the session up.
+type IOAwaiter interface {
+	AwaitsIO() bool
+}
+
+// awaitsProviderIO reports whether the provider's waits let go of the loop on
+// their own, so it is called on the loop.
+func (b *Base) awaitsProviderIO() bool {
+	if b.websocket != nil {
+		return true
+	}
+	a, ok := b.syn.(IOAwaiter)
+	return ok && a.AwaitsIO()
+}
+
+// callProvider runs fn, a call into the provider: on the loop for a provider
+// whose waits let go of it on their own, and off it, through tasks.Await, for
+// one that blocks.
+func (b *Base) callProvider(fn func()) {
+	if b.awaitsProviderIO() {
+		fn()
+		return
+	}
+	tasks.Await(fn)
+}
+
+// onLoop runs fn holding the session's loop, for what a provider run through
+// tasks.Await hands back to the service. Called on the loop, fn just runs; a
+// service not running in a pipeline has no loop, and fn just runs.
 func (b *Base) onLoop(fn func()) {
 	b.EventLoop().Run(fn)
 }
@@ -415,7 +449,7 @@ func (b *Base) Synthesizer() Synthesizer { return b.syn }
 func (b *Base) Cleanup(ctx context.Context) error {
 	b.stopAudioContexts(ctx)
 	if c, ok := b.syn.(Closer); ok {
-		tasks.Await(func() { _ = c.Close() })
+		b.callProvider(func() { _ = c.Close() })
 	}
 	if b.websocket != nil {
 		b.websocket.disconnect(context.WithoutCancel(ctx))
@@ -642,7 +676,7 @@ func (b *Base) Setup(ctx context.Context, s processor.Setup) error {
 	if st, ok := b.syn.(Starter); ok {
 		// The connection outlives this call, so it is not tied to a context that
 		// ends with it.
-		tasks.Await(func() { st.Start(context.WithoutCancel(ctx)) })
+		b.callProvider(func() { st.Start(context.WithoutCancel(ctx)) })
 	}
 	return nil
 }
@@ -696,7 +730,7 @@ func (b *Base) processFrame(ctx context.Context, f frames.Frame, dir processor.D
 		b.setTurnContextID(b.createContextID())
 		if c, ok := b.syn.(TurnContextCreator); ok {
 			id := b.turnContextID()
-			tasks.Await(func() { c.OnTurnContextCreated(ctx, id) })
+			b.callProvider(func() { c.OnTurnContextCreated(ctx, id) })
 		}
 		// Through the serialization queue, so this frame is emitted only after any
 		// context already queued has drained rather than racing ahead of it.
@@ -933,7 +967,7 @@ func (b *Base) updateSettings(ctx context.Context, f *frames.TTSUpdateSettingsFr
 
 	if updater, ok := b.syn.(SettingsUpdater); ok {
 		var err error
-		tasks.Await(func() { err = updater.UpdateSettings(ctx, changed) })
+		b.callProvider(func() { err = updater.UpdateSettings(ctx, changed) })
 		if err != nil {
 			b.PushError(ctx, "tts: settings update", err, false)
 		}
@@ -1104,10 +1138,10 @@ func (b *Base) onTurnContextCompleted(ctx context.Context) {
 	// Anything the provider is still holding is flushed before the context is
 	// closed, so a provider that waits to be told generates what it has.
 	if f, ok := b.syn.(AudioFlusher); ok && b.AudioContextAvailable(id) {
-		tasks.Await(func() { f.FlushAudio(ctx, id) })
+		b.callProvider(func() { f.FlushAudio(ctx, id) })
 	}
 	if c, ok := b.syn.(TurnContextCompleter); ok {
-		tasks.Await(func() { c.OnTurnContextCompleted(ctx, id) })
+		b.callProvider(func() { c.OnTurnContextCompleted(ctx, id) })
 	}
 }
 
@@ -1176,7 +1210,7 @@ func (b *Base) handleSpeak(ctx context.Context, fr *frames.TTSSpeakFrame, _ proc
 	})
 	b.setTurnContextID(speakContextID)
 	if c, ok := b.syn.(TurnContextCreator); ok {
-		tasks.Await(func() { c.OnTurnContextCreated(ctx, speakContextID) })
+		b.callProvider(func() { c.OnTurnContextCreated(ctx, speakContextID) })
 	}
 	// A fixed utterance was never aggregated, so it stands as one sentence and
 	// the text is its own written form.
@@ -1311,30 +1345,7 @@ func (b *Base) wordPath() bool {
 // It is done here rather than where the stop frame is built because there is
 // more than one place that builds one, the base's own and a provider's, and
 // every one of them passes through here.
-//
-// A provider pushing from a receive loop of its own takes the session's loop
-// for the push.
 func (b *Base) PushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
-	var err error
-	b.onLoop(func() { err = b.pushFrame(ctx, f, dir) })
-	return err
-}
-
-// PushError reports a failure as the processor's PushError does, taking the
-// session's loop for it: a provider reports failures from its own receive loop
-// too.
-func (b *Base) PushError(ctx context.Context, msg string, err error, fatal bool, opts ...processor.ErrorOption) {
-	b.onLoop(func() { b.Base.PushError(ctx, msg, err, fatal, opts...) })
-}
-
-// PushErrorFrame pushes an error frame as the processor's PushErrorFrame does,
-// taking the session's loop for it.
-func (b *Base) PushErrorFrame(ctx context.Context, ef *frames.ErrorFrame, forceTreatAsPermanent bool) {
-	b.onLoop(func() { b.Base.PushErrorFrame(ctx, ef, forceTreatAsPermanent) })
-}
-
-// pushFrame is PushFrame on the loop.
-func (b *Base) pushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if b.websocket != nil {
 		b.websocket.trackPush(f)
 	}
@@ -1663,15 +1674,15 @@ func (b *Base) runTTS(
 	// Every frame the provider yields is routed to its context, so audio and
 	// anything else it reports stay in the order it produced them.
 	//
-	// The provider runs off the loop, as the I/O it is, and what it yields
-	// takes the loop to be appended.
+	// A provider run off the loop (see callProvider) hands back what it yields
+	// and the words it times from there, so they take the loop to be appended.
 	yielded := false
 	appendYielded := func(f frames.Frame) {
 		b.onLoop(func() {
 			if _, audio := f.(*frames.TTSAudioRawFrame); audio {
 				yielded = true
 			}
-			b.appendToAudioContext(contextID, f)
+			b.AppendToAudioContext(contextID, f)
 		})
 	}
 	var err error
@@ -1686,19 +1697,19 @@ func (b *Base) runTTS(
 		slog.WarnContext(ctx, "service is no longer usable, not speaking",
 			"service", b.Name(), "text", prepared)
 	} else if wt, ok := b.syn.(WordTimestamps); ok {
-		tasks.Await(func() {
+		b.callProvider(func() {
 			err = wt.RunTTSTimed(withUsageReporter(ctx, b), prepared, contextID,
 				func(f frames.Frame) error {
 					appendYielded(f)
 					return nil
 				},
 				func(words []align.WordTiming, opts WordTimingOptions) error {
-					b.AddWordTimestamps(contextID, words, opts)
+					b.onLoop(func() { b.AddWordTimestamps(contextID, words, opts) })
 					return nil
 				})
 		})
 	} else {
-		tasks.Await(func() {
+		b.callProvider(func() {
 			err = b.syn.RunTTS(withUsageReporter(ctx, b), prepared, contextID, func(f frames.Frame) error {
 				appendYielded(f)
 				return nil

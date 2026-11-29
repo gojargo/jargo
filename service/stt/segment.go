@@ -491,8 +491,8 @@ func (s *SegmentService) segmentTaskHandler(ctx context.Context) {
 // A transcription going downstream is rewritten with the text transforms
 // first, so nothing after this service sees the text as heard.
 //
-// A provider pushing from a goroutine of its own takes the session's loop for
-// the push.
+// A SegmentRunner runs off the session's loop (see the package documentation),
+// so a frame it pushes takes the loop for the push.
 func (s *SegmentService) PushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	var err error
 	s.EventLoop().Run(func() { err = s.pushFrame(ctx, f, dir) })
@@ -500,7 +500,7 @@ func (s *SegmentService) PushFrame(ctx context.Context, f frames.Frame, dir proc
 }
 
 // PushError reports a failure as the processor's PushError does, taking the
-// session's loop for it: a provider reports failures from its own goroutines.
+// session's loop for it: a SegmentRunner reports failures from off the loop.
 func (s *SegmentService) PushError(
 	ctx context.Context, msg string, err error, fatal bool, opts ...processor.ErrorOption,
 ) {

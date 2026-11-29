@@ -187,9 +187,7 @@ func (t *ttfbTracker) report(ctx context.Context, end time.Time) {
 		Processor: t.svc.Name(), Model: model,
 		Value: ttfb,
 	}
-	// Reported from the provider's goroutines too, so the push takes the
-	// session's loop.
-	t.svc.EventLoop().Run(func() { _ = t.svc.PushFrame(ctx, frames.NewMetricsFrame(data), processor.Downstream) })
+	_ = t.svc.PushFrame(ctx, frames.NewMetricsFrame(data), processor.Downstream)
 }
 
 // startDeadline replaces the running deadline with one for the utterance that
