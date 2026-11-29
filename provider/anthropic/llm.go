@@ -11,10 +11,12 @@ import (
 
 	sdk "github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/packages/ssestream"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/llm/adapter"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // LLMService is a streaming Anthropic LLM processor.
@@ -211,8 +213,8 @@ func (s *LLMService) Generate(ctx context.Context, convo *frames.LLMContext, emi
 	// call and a reported call would be the provider inventing one.
 	params.Tools = nil
 	s.StartTTFBMetrics()
-	stream := s.client.Messages.NewStreaming(ctx, params, s.requestOpts(rs)...)
-	for stream.Next() {
+	stream := s.newStream(ctx, params, rs)
+	for nextEvent(stream) {
 		event := stream.Current()
 		if carriesModelOutput(event) {
 			s.StopTTFBMetrics(ctx)
@@ -245,6 +247,25 @@ func (s *LLMService) Generate(ctx context.Context, convo *frames.LLMContext, emi
 		return s.reportUsage(ctx, acc.Usage)
 	}
 	return nil
+}
+
+// newStream sends a streamed request. The request is waited for off the
+// session's loop; the events are read with nextEvent.
+func (s *LLMService) newStream(
+	ctx context.Context, params sdk.MessageNewParams, rs requestSettings,
+) *ssestream.Stream[sdk.MessageStreamEventUnion] {
+	var stream *ssestream.Stream[sdk.MessageStreamEventUnion]
+	tasks.Await(func() { stream = s.client.Messages.NewStreaming(ctx, params, s.requestOpts(rs)...) })
+	return stream
+}
+
+// nextEvent waits for the stream's next event off the session's loop, so the
+// session runs on while the model is producing, and reports whether there is
+// one. The caller handles the event on the loop.
+func nextEvent(stream *ssestream.Stream[sdk.MessageStreamEventUnion]) bool {
+	var ok bool
+	tasks.Await(func() { ok = stream.Next() })
+	return ok
 }
 
 // pushThought pushes the thought frames a stream event carries, if any.
@@ -380,8 +401,8 @@ func (s *LLMService) GenerateWithTools(ctx context.Context, convo *frames.LLMCon
 
 	var acc sdk.Message
 	s.StartTTFBMetrics()
-	stream := s.client.Messages.NewStreaming(ctx, params, s.requestOpts(rs)...)
-	for stream.Next() {
+	stream := s.newStream(ctx, params, rs)
+	for nextEvent(stream) {
 		event := stream.Current()
 		s.timeEvent(ctx, event)
 		if err := acc.Accumulate(event); err != nil {
@@ -445,7 +466,9 @@ func (s *LLMService) RunInference(
 		}
 		params.OutputConfig.Format = sdk.JSONOutputFormatParam{Schema: m}
 	}
-	msg, err := s.client.Messages.New(ctx, params, s.requestOpts(rs)...)
+	// The request and its answer are waited for off the session's loop.
+	var msg *sdk.Message
+	tasks.Await(func() { msg, err = s.client.Messages.New(ctx, params, s.requestOpts(rs)...) })
 	if err != nil {
 		return "", llm.AsCompletionTimeout(ctx, err)
 	}
