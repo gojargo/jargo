@@ -1771,3 +1771,33 @@ func TestStartStrategyBaseEmitsNoStartedFrameWhenToldNotTo(t *testing.T) {
 		t.Fatalf("starts = %+v, want one without the user speaking frames", spy.started)
 	}
 }
+
+// A call reported finished twice, as an async tool's update and then its final
+// result, stays settled.
+func TestFunctionCallUserMuteARepeatedResultStaysUnmuted(t *testing.T) {
+	s := NewFunctionCallUserMute()
+
+	if !s.ShouldMute(frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "1", Name: "fn"}})) {
+		t.Fatal("a call in flight: want muted")
+	}
+	result := frames.NewFunctionCallResultFrame("1", "fn", nil, "ok")
+	if s.ShouldMute(result) {
+		t.Fatal("the call settled: want unmuted")
+	}
+	if s.ShouldMute(result) {
+		t.Error("the same result again: want still unmuted")
+	}
+}
+
+// A result or cancel for a call never seen starting, such as the built-in
+// cancel tool's, leaves the user unmuted.
+func TestFunctionCallUserMuteAnUnknownCallStaysUnmuted(t *testing.T) {
+	s := NewFunctionCallUserMute()
+
+	if s.ShouldMute(frames.NewFunctionCallCancelFrame("unknown", "fn")) {
+		t.Error("a cancel for an unknown call muted the user")
+	}
+	if s.ShouldMute(frames.NewFunctionCallResultFrame("unknown", "fn", nil, "ok")) {
+		t.Error("a result for an unknown call muted the user")
+	}
+}
