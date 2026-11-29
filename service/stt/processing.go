@@ -42,5 +42,6 @@ func (m *processingMeter) reportElapsed(ctx context.Context, elapsed time.Durati
 		Processor: m.svc.Name(), Model: model,
 		Value: elapsed,
 	}
-	_ = m.svc.PushFrame(ctx, frames.NewMetricsFrame(data), processor.Downstream)
+	// A provider times its own work, so the push takes the session's loop.
+	m.svc.EventLoop().Run(func() { _ = m.svc.PushFrame(ctx, frames.NewMetricsFrame(data), processor.Downstream) })
 }
