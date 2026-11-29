@@ -1750,3 +1750,93 @@ func TestTheBusDropsWorkForAnInactiveWorker(t *testing.T) {
 		t.Errorf("an inactive worker was handed %v, want nothing", got)
 	}
 }
+
+// TestTheBusHandsWorkToAnActiveWorker is the other side of it: an active worker
+// is handed its job request.
+func TestTheBusHandsWorkToAnActiveWorker(t *testing.T) {
+	env := newTestEnv(t)
+
+	w := newGatedWorker("gated", true)
+	env.bus.Subscribe(w)
+
+	m := &bus.JobRequestMessage{JobID: "j1"}
+	m.From = "other"
+	m.To = "gated"
+	env.bus.Send(env.ctx, m)
+
+	eventually(t, "the active worker is handed its job request", func() bool {
+		for _, got := range w.messages() {
+			if _, ok := got.(*bus.JobRequestMessage); ok {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// TestAPlainSubscriberIsNeverGated checks that observing the bus is a
+// subscription of its own: a subscriber that is not a worker sees work addressed
+// to an inactive worker all the same.
+func TestAPlainSubscriberIsNeverGated(t *testing.T) {
+	env := newTestEnv(t)
+	env.bus.Subscribe(newGatedWorker("gated", false))
+
+	m := &bus.JobRequestMessage{JobID: "j1"}
+	m.From = "other"
+	m.To = "gated"
+	env.bus.Send(env.ctx, m)
+
+	await[*bus.JobRequestMessage](t, env.recorder, 1)
+}
+
+// deactivationProbe records each time it is deactivated.
+type deactivationProbe struct {
+	*workers.Base
+	deactivated *[]string
+	mu          *sync.Mutex
+}
+
+func newDeactivationProbe(name string, mu *sync.Mutex, deactivated *[]string) *deactivationProbe {
+	w := &deactivationProbe{deactivated: deactivated, mu: mu}
+	w.Base = workers.New(workers.Config{Name: name}, w)
+	return w
+}
+
+func (w *deactivationProbe) OnDeactivated(ctx context.Context) {
+	w.mu.Lock()
+	*w.deactivated = append(*w.deactivated, w.Name())
+	w.mu.Unlock()
+	w.Base.OnDeactivated(ctx)
+}
+
+// TestHandingOverStillDeactivatesTheWorkerThatLeft covers a worker standing down
+// as it hands over. It is inactive by the time its own deactivation comes back
+// over the bus, so gating that message like other work would leave its
+// OnDeactivated unrun.
+func TestHandingOverStillDeactivatesTheWorkerThatLeft(t *testing.T) {
+	env := newTestEnv(t)
+
+	var mu sync.Mutex
+	var deactivated []string
+	leaving := newDeactivationProbe("leaving", &mu, &deactivated)
+	takingOver := newDeactivationProbe("taking-over", &mu, &deactivated)
+	for _, w := range []*deactivationProbe{leaving, takingOver} {
+		env.setup(w)
+		w.Start(env.ctx)
+	}
+
+	leaving.ActivateWorker(env.ctx, "taking-over", workers.ActivateOptions{DeactivateSelf: true})
+	await[*bus.ActivateWorkerMessage](t, env.recorder, 1)
+
+	eventually(t, "the worker that left is deactivated", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(deactivated) > 0
+	})
+	settle()
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(deactivated, []string{"leaving"}) {
+		t.Errorf("deactivated = %v, want the worker that left alone", deactivated)
+	}
+}

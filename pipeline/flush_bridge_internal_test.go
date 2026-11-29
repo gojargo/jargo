@@ -65,3 +65,63 @@ func TestTheWorkerAnsweringAProbeLetsGoOfItOnceSettled(t *testing.T) {
 		t.Errorf("the holder still tracks %d probes after the flush settled, want none", held)
 	}
 }
+
+// TestAWorkerWithNowhereToPutAProbeLeavesItAlone covers the workers a flush
+// probe passes by. Every worker on the bus sees it go past and most have no use
+// for it: one that tracked a probe it will never see again would go on
+// reporting progress on a flush it takes no part in.
+func TestAWorkerWithNowhereToPutAProbeLeavesItAlone(t *testing.T) {
+	noSignals := false
+	r := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
+
+	answer := true
+	origin := NewWorker(New(newPassthrough()), WorkerConfig{
+		Name: "origin", Bridged: []string{}, HandleFlushFrame: &answer, IdleTimeout: -1,
+	})
+	bystander := NewWorker(New(newPassthrough()), WorkerConfig{
+		Name: "bystander", HandleFlushFrame: &answer, IdleTimeout: -1,
+	})
+	holder := NewWorker(New(
+		bus.NewBridgeProcessor(bus.BridgeConfig{Bus: r.Bus(), WorkerName: "holder"}),
+		newPassthrough(),
+	), WorkerConfig{Name: "holder", IdleTimeout: -1})
+
+	// The probe crosses the bus, so every pipeline has to be up before it goes
+	// out.
+	all := []*Worker{origin, bystander, holder}
+	var wg sync.WaitGroup
+	for _, w := range all {
+		wg.Add(1)
+		var once sync.Once
+		event.On(&w.Registry, EventPipelineStarted, func(context.Context, *frames.StartFrame) {
+			once.Do(wg.Done)
+		})
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	r.AddWorkers(ctx, origin, bystander, holder)
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx, workers.RunOptions{}) }()
+	wg.Wait()
+
+	flushErr := origin.Flush(ctx)
+	// Read while the workers are up: cleanup drops whatever is left.
+	bystander.flushMu.Lock()
+	held := len(bystander.foreignProbes)
+	bystander.flushMu.Unlock()
+
+	for _, w := range all {
+		w.StopWhenDone()
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	if flushErr != nil {
+		t.Errorf("Flush = %v, want the flush settled", flushErr)
+	}
+	if held != 0 {
+		t.Errorf("the bystander tracks %d probes, want none", held)
+	}
+}
