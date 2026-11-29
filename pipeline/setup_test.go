@@ -81,10 +81,10 @@ func (w *errorWatcher) errors() []string {
 	return append([]string(nil), w.seen...)
 }
 
-// Ported from upstream. A processor that fails to set up reports it as an error
-// frame. Services connect during setup, so a failure there is as worth
-// reporting as one while handling a frame. Each failing processor reports its
-// own, so one failure never hides another.
+// A processor that fails to set up reports it as an error frame. Services
+// connect during setup, so a failure there is as worth reporting as one while
+// handling a frame. Each failing processor reports its own, so one failure
+// never hides another.
 func TestSetupFailuresAreReported(t *testing.T) {
 	first := newFailingSetup("First", errFirstSetup)
 	second := newFailingSetup("Second", errSecondSetup)
@@ -186,9 +186,9 @@ func (c *cleanupRecorder) wasCleaned() bool {
 	return c.cleaned
 }
 
-// Ported from upstream. Processors connect while they are set up, so one that
-// never connects would otherwise leave the run waiting on it with nothing to
-// time it out. Nothing else tells the application its pipeline never came up.
+// Processors connect while they are set up, so one that never connects would
+// otherwise leave the run waiting on it with nothing to time it out. Nothing
+// else tells the application its pipeline never came up.
 func TestSetupNeverFinishes(t *testing.T) {
 	blocker := newSetupBlocker()
 	defer close(blocker.release)
@@ -214,9 +214,9 @@ func TestSetupNeverFinishes(t *testing.T) {
 	}
 }
 
-// Ported from upstream. Setting up is abandoned part way, so processors are
-// cleaned up from states they never finished reaching, and a cleanup that fails
-// must not cost the others theirs.
+// Setting up is abandoned part way, so processors are cleaned up from states
+// they never finished reaching, and a cleanup that fails must not cost the
+// others theirs.
 func TestSetupTimeoutStillCleansTheRestUp(t *testing.T) {
 	blocker := newSetupBlocker()
 	defer close(blocker.release)
@@ -261,9 +261,9 @@ func (h *startHolder) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 	return h.PushFrame(ctx, f, dir)
 }
 
-// Ported from upstream. A processor that blocks while handling the StartFrame
-// leaves the pipeline half-started, and the worker would wait on it forever.
-// Nothing else tells the application its pipeline never came up.
+// A processor that blocks while handling the StartFrame leaves the pipeline
+// half-started, and the worker would wait on it forever. Nothing else tells the
+// application its pipeline never came up.
 func TestStartFrameNeverReachesSink(t *testing.T) {
 	holder := newStartHolder()
 	defer close(holder.release)
@@ -340,9 +340,9 @@ func (c *configSpy) snapshot() (processor.Setup, *frames.StartFrame) {
 	return c.setup, c.start
 }
 
-// Ported from upstream. A processor reads the pipeline's configuration from its
-// setup, so it knows it from the moment it is set up rather than when the
-// StartFrame reaches it. That is what lets it connect while it is being set up.
+// A processor reads the pipeline's configuration from its setup, so it knows it
+// from the moment it is set up rather than when the StartFrame reaches it. That
+// is what lets it connect while it is being set up.
 func TestSetupCarriesThePipelineConfiguration(t *testing.T) {
 	spy := newConfigSpy()
 	noInitial := false

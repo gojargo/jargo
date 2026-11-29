@@ -93,8 +93,6 @@ func nonZeroAfter(b []byte, off int) int {
 	return n
 }
 
-// Ported from upstream
-// (TestResamplingAcrossPauses::test_bot_reply_doesnt_start_with_the_end_of_the_previous_one).
 // No bot audio arrives between replies, so the second reply, silent, starts
 // clean rather than with the tail of the first, loud one.
 func TestBotReplyDoesNotStartWithTheEndOfThePreviousOne(t *testing.T) {
@@ -115,8 +113,7 @@ func TestBotReplyDoesNotStartWithTheEndOfThePreviousOne(t *testing.T) {
 	}
 }
 
-// Ported from upstream
-// (TestResamplingAcrossPauses::test_unmuted_user_audio_doesnt_start_with_audio_from_before_the_mute).
+// Unmuted user audio does not start with audio from before the mute.
 func TestUnmutedUserAudioDoesNotStartWithAudioFromBeforeTheMute(t *testing.T) {
 	got, w, done := recordAt24k(t)
 	sendUserAudio(w, 1000, 100)

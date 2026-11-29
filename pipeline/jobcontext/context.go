@@ -11,10 +11,8 @@ import (
 // report while it runs, and collecting what they returned. RunJob and RunGroup
 // do all three around a block of the caller's own code.
 //
-// Upstream expresses this as an async context manager entered with a job
-// request and exited on the responses. In Go that is a function taking the
-// block: what runs inside the block is what ran inside the `with`, and the
-// group is waited for, or called off, on the way out.
+// Each takes the caller's block as a function, and the group is waited for, or
+// called off, on the way out.
 
 // Request describes a job to ask a worker for.
 type Request struct {

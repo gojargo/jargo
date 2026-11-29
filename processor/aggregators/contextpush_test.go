@@ -17,8 +17,6 @@ import (
 // cannot be made at once. A push held for frames still queued, or for a user who
 // is speaking, is owed: the next result or append to find the way clear makes it
 // whatever it asks itself, and a response starting settles it.
-//
-// Ported from upstream's assistant-aggregator suite.
 
 // assistantHarness runs an assistant aggregator and records the context frames it
 // pushes upstream, which is how it asks for generation to run, and every frame
@@ -133,9 +131,8 @@ func appendFrame(text string, run bool) *frames.LLMMessagesAppendFrame {
 	return f
 }
 
-// TestRunSurvivesALaterResultThatDoesNotAskToRun is upstream's
-// test_run_survives_a_later_result_that_does_not_ask_to_run: a burst runs
-// inference once, even when its last result does not ask for it.
+// TestRunSurvivesALaterResultThatDoesNotAskToRun checks a burst runs inference
+// once, even when its last result does not ask for it.
 func TestRunSurvivesALaterResultThatDoesNotAskToRun(t *testing.T) {
 	convo := frames.NewLLMContext("")
 	h := newAssistantHarness(t, convo)
@@ -160,12 +157,10 @@ func TestRunSurvivesALaterResultThatDoesNotAskToRun(t *testing.T) {
 	}
 }
 
-// TestResultOwedThroughAnEmptyUserTurnIsPushedOnTheNextArrival is the tool
-// result form of upstream's
-// test_an_append_owed_through_an_empty_user_turn_is_pushed_on_the_next_arrival: a
-// result asking to run while the user speaks is owed, a user turn with nothing
-// in it brings no run, and the next result makes the push though it declines to
-// run itself.
+// TestResultOwedThroughAnEmptyUserTurnIsPushedOnTheNextArrival checks a result
+// asking to run while the user speaks is owed, a user turn with nothing in it
+// brings no run, and the next result makes the push though it declines to run
+// itself.
 func TestResultOwedThroughAnEmptyUserTurnIsPushedOnTheNextArrival(t *testing.T) {
 	convo := frames.NewLLMContext("")
 	h := newAssistantHarness(t, convo)
@@ -203,10 +198,9 @@ func TestResultOwedThroughAnEmptyUserTurnIsPushedOnTheNextArrival(t *testing.T) 
 	}
 }
 
-// TestAnAppendAskingToRunWaitsForTheBotToStopSpeaking is upstream's
-// test_an_append_asking_to_run_waits_for_the_bot_to_stop_speaking. Run
-// mid-sentence, the model would answer a conversation that lacks its answer in
-// progress.
+// TestAnAppendAskingToRunWaitsForTheBotToStopSpeaking checks the run waits for
+// the bot to stop speaking. Run mid-sentence, the model would answer a
+// conversation that lacks its answer in progress.
 func TestAnAppendAskingToRunWaitsForTheBotToStopSpeaking(t *testing.T) {
 	convo := frames.NewLLMContext("")
 	h := newAssistantHarness(t, convo)
@@ -227,10 +221,9 @@ func TestAnAppendAskingToRunWaitsForTheBotToStopSpeaking(t *testing.T) {
 	}
 }
 
-// TestAnAppendAskingToRunWhileTheUserSpeaksIsSettledByTheTurnsRun is upstream's
-// test_an_append_asking_to_run_while_the_user_speaks_is_settled_by_the_turns_run:
-// the run the user's turn brings sees the conversation as it stands, so nothing
-// is owed after it.
+// TestAnAppendAskingToRunWhileTheUserSpeaksIsSettledByTheTurnsRun checks the
+// run the user's turn brings sees the conversation as it stands, so nothing is
+// owed after it.
 func TestAnAppendAskingToRunWhileTheUserSpeaksIsSettledByTheTurnsRun(t *testing.T) {
 	convo := frames.NewLLMContext("")
 	h := newAssistantHarness(t, convo)
@@ -251,9 +244,9 @@ func TestAnAppendAskingToRunWhileTheUserSpeaksIsSettledByTheTurnsRun(t *testing.
 	}
 }
 
-// TestAnAppendOwedThroughAnEmptyUserTurnIsPushedOnTheNextArrival is upstream's
-// test of the same name: a user turn with nothing in it brings no run, so the
-// push is still owed and the next append makes it.
+// TestAnAppendOwedThroughAnEmptyUserTurnIsPushedOnTheNextArrival checks a user
+// turn with nothing in it brings no run, so the push is still owed and the next
+// append makes it.
 func TestAnAppendOwedThroughAnEmptyUserTurnIsPushedOnTheNextArrival(t *testing.T) {
 	convo := frames.NewLLMContext("")
 	h := newAssistantHarness(t, convo)
@@ -278,8 +271,7 @@ func TestAnAppendOwedThroughAnEmptyUserTurnIsPushedOnTheNextArrival(t *testing.T
 	}
 }
 
-// TestAppendsQueuedTogetherRunInferenceOnce is upstream's
-// test_appends_queued_together_run_inference_once: a burst of messages is one
+// TestAppendsQueuedTogetherRunInferenceOnce checks a burst of messages is one
 // run, whatever the last one asks.
 func TestAppendsQueuedTogetherRunInferenceOnce(t *testing.T) {
 	convo := frames.NewLLMContext("")

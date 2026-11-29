@@ -1085,8 +1085,7 @@ func (t *Worker) handleUnusableProcessor(ctx context.Context, p processor.Proces
 //
 // A run ends once, but the cancel path can be reached twice: the run loop waits
 // for the frame, and the handling of a run whose context ended waits behind it.
-// Upstream is spared this because the queue there is drained by a task of its
-// own that outlives the wait; here the run loop is the drain, so the two meet.
+// The run loop is also what drains the queue, so the two meet.
 func (t *Worker) callPipelineFinished(ctx context.Context, f frames.Frame) {
 	t.finishOnce.Do(func() { t.Call(ctx, EventPipelineFinished, t, f) })
 }

@@ -7,10 +7,6 @@ import (
 	"github.com/gojargo/jargo/processor/rtvi"
 )
 
-// The message types below have no tests upstream, so the ones here are ours.
-// What they pin is the behavior of upstream's implementation, which is what was
-// ported.
-
 // texts returns the text of every message of the given type, in order.
 func textsOf(msgs []rtvi.Message, msgType string) []string {
 	var out []string

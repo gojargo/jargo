@@ -120,8 +120,8 @@ func TestFunctionFilterGatesDirection(t *testing.T) {
 	wantText(t, out, "ok") // "block" was dropped, so "ok" arrives first
 }
 
-// Ported from upstream (test_service_switching). After a switch, the new active
-// service receives the frames and the previous one does not.
+// After a switch, the new active service receives the frames and the previous
+// one does not.
 func TestServiceSwitcherRouting(t *testing.T) {
 	a := newTagSvc("A:", "")
 	b := newTagSvc("B:", "")
@@ -661,9 +661,9 @@ func TestMetadataFromOutsideReachesEveryService(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_on_service_switched_event). A switch raises the
-// strategy's EventServiceSwitched, with the strategy and the service now
-// active, and every handler attached runs: a second does not replace the first.
+// A switch raises the strategy's EventServiceSwitched, with the strategy and
+// the service now active, and every handler attached runs: a second does not
+// replace the first.
 func TestServiceSwitchedEventReachesEveryHandler(t *testing.T) {
 	a, b := newTagSvc("A:", ""), newTagSvc("B:", "")
 	sw, err := pipeline.NewServiceSwitcher([]processor.Processor{a, b}, pipeline.NewManualStrategy)

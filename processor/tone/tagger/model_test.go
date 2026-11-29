@@ -14,8 +14,8 @@ import (
 	"github.com/gojargo/jargo/provider/elevenlabs"
 )
 
-// referenceLabels is a sentence's labels as the reference implementation, in
-// Python, writes them out.
+// referenceLabels is a sentence's labels as the reference implementation
+// writes them out.
 type referenceLabels struct {
 	Delivery    *string             `json:"delivery"`
 	Spans       [][]json.RawMessage `json:"spans"`

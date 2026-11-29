@@ -1,8 +1,7 @@
 package audiobuffer
 
-// Ported from upstream's audio-buffer suite. The tests live inside the package
-// because several of them set the last-write timestamps directly, which is how
-// upstream simulates a gap without sleeping through it.
+// The tests live inside the package because several of them set the last-write
+// timestamps directly, which simulates a gap without sleeping through it.
 
 import (
 	"bytes"
@@ -483,7 +482,7 @@ func TestAFlushRebasesTheTimestamps(t *testing.T) {
 	}
 }
 
-// hasAudio reports whether either track holds anything, upstream's has_audio.
+// hasAudio reports whether either track holds anything.
 func (p *Processor) hasAudio() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -863,9 +862,6 @@ func TestSynthesizedAudioLandsOnTheBotTrack(t *testing.T) {
 	}
 }
 
-// Per-turn audio has no tests upstream, so the ones below are ours. What they
-// pin is the behavior of upstream's implementation, which is what was ported.
-
 // turnCapture collects the turns handed over.
 type turnCapture struct {
 	mu   sync.Mutex
@@ -1041,9 +1037,8 @@ func TestTurnAudio(t *testing.T) {
 	})
 }
 
-// Starting and stopping a recording treat the turn buffers differently, the way
-// upstream's clear_turn_audio flag says: stop_recording passes False and
-// start_recording clears them.
+// Starting and stopping a recording treat the turn buffers differently:
+// stopping keeps them and starting clears them.
 func TestStartAndStopTreatTheTurnBuffersDifferently(t *testing.T) {
 	// turnConfig captures the per-turn handovers, which are what the turn
 	// buffers feed.

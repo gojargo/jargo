@@ -20,8 +20,8 @@ type filterRig struct {
 }
 
 // newFilterRig builds a filter over allow and links a recorder behind it. Every
-// frame the predicate is asked about is recorded too, because upstream consults
-// it even for frames that pass regardless.
+// frame the predicate is asked about is recorded too, because it is asked even
+// for frames that pass regardless.
 func newFilterRig(t *testing.T, dir *processor.Direction, allow func(frames.Frame) bool,
 	opts ...processor.FilterOption,
 ) *filterRig {
@@ -88,8 +88,8 @@ func (r *filterRig) send(t *testing.T, f frames.Frame, dir processor.Direction) 
 func allowAll(frames.Frame) bool { return true }
 func blockAll(frames.Frame) bool { return false }
 
-// TestFunctionFilterPassthrough is upstream's test_passthrough: a predicate that
-// accepts everything forwards everything.
+// TestFunctionFilterPassthrough checks a predicate that accepts everything
+// forwards everything.
 func TestFunctionFilterPassthrough(t *testing.T) {
 	down := processor.Downstream
 	r := newFilterRig(t, &down, allowAll)
@@ -99,8 +99,8 @@ func TestFunctionFilterPassthrough(t *testing.T) {
 	}
 }
 
-// TestFunctionFilterNoPassthrough is upstream's test_no_passthrough: a predicate
-// that rejects everything drops an ordinary frame.
+// TestFunctionFilterNoPassthrough checks a predicate that rejects everything
+// drops an ordinary frame.
 func TestFunctionFilterNoPassthrough(t *testing.T) {
 	down := processor.Downstream
 	r := newFilterRig(t, &down, blockAll)
@@ -110,8 +110,7 @@ func TestFunctionFilterNoPassthrough(t *testing.T) {
 	}
 }
 
-// TestFunctionFilterPassesTheOtherDirection is upstream's
-// test_downstream_direction_passes_upstream and its mirror: a filter gating one
+// TestFunctionFilterPassesTheOtherDirection checks a filter gating one
 // direction leaves the other alone, however the predicate answers.
 func TestFunctionFilterPassesTheOtherDirection(t *testing.T) {
 	down, up := processor.Downstream, processor.Upstream
@@ -127,9 +126,8 @@ func TestFunctionFilterPassesTheOtherDirection(t *testing.T) {
 	}
 }
 
-// TestFunctionFilterNoDirectionGatesBoth is upstream's
-// test_no_direction_filters_both_directions: with no direction named, the
-// predicate decides frames traveling either way.
+// TestFunctionFilterNoDirectionGatesBoth checks that with no direction named,
+// the predicate decides frames traveling either way.
 func TestFunctionFilterNoDirectionGatesBoth(t *testing.T) {
 	r := newFilterRig(t, nil, blockAll)
 

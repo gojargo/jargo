@@ -14,8 +14,6 @@ import (
 // system frame, so it overtakes the words still waiting in the aggregator's
 // queue; the user heard those words, so they belong to the interrupted turn,
 // which closes once they are in.
-//
-// Ported from upstream's assistant-aggregator suite.
 
 // announced is what the aggregator told the pipeline about the conversation, in
 // the order it reached the end: the interruption, and the frames each written
@@ -54,8 +52,8 @@ func word(text string) *frames.TTSTextFrame {
 	return frames.NewTTSTextFrame(text, frames.TextTypeWord)
 }
 
-// TestInterruption is upstream's test_interruption: the interrupted turn is
-// written with what was said, and announced just after the interruption.
+// TestInterruption checks the interrupted turn is written with what was said,
+// and announced just after the interruption.
 func TestInterruption(t *testing.T) {
 	convo := frames.NewLLMContext("")
 	h := newAssistantHarness(t, convo)
@@ -93,8 +91,8 @@ func TestInterruption(t *testing.T) {
 	}
 }
 
-// TestInterruptionKeepsOvertakenTextInTheInterruptedTurn is upstream's
-// test_interruption_keeps_overtaken_text_in_the_interrupted_turn.
+// TestInterruptionKeepsOvertakenTextInTheInterruptedTurn checks the words the
+// interruption overtook.
 //
 // The output transport releases each word downstream as it is played, and the
 // InterruptionFrame is a system frame, so it is dequeued ahead of words that
@@ -163,8 +161,7 @@ func TestInterruptionKeepsOvertakenTextInTheInterruptedTurn(t *testing.T) {
 	}
 }
 
-// TestInterruptionDropsThePushWaitingForTheBotToStop is upstream's
-// test_interruption_drops_the_push_waiting_for_the_bot_to_stop: the
+// TestInterruptionDropsThePushWaitingForTheBotToStop checks the
 // BotStoppedSpeakingFrame that follows an interruption runs no LLM.
 func TestInterruptionDropsThePushWaitingForTheBotToStop(t *testing.T) {
 	convo := frames.NewLLMContext("")
@@ -185,8 +182,7 @@ func TestInterruptionDropsThePushWaitingForTheBotToStop(t *testing.T) {
 	}
 }
 
-// TestInterruptionWithNoOpenTurnWritesNothing is upstream's
-// test_interruption_with_no_open_turn_writes_nothing: an interruption between
+// TestInterruptionWithNoOpenTurnWritesNothing checks an interruption between
 // turns leaves the conversation alone.
 func TestInterruptionWithNoOpenTurnWritesNothing(t *testing.T) {
 	convo := frames.NewLLMContext("")
@@ -219,8 +215,7 @@ func TestInterruptionWithNoOpenTurnWritesNothing(t *testing.T) {
 	}
 }
 
-// TestTTSSpeakInterruptionRecordsPartialText is upstream's
-// test_tts_speak_interruption_records_partial_text: interrupting an utterance
+// TestTTSSpeakInterruptionRecordsPartialText checks interrupting an utterance
 // the TTS service speaks with no response around it records the words spoken so
 // far.
 //

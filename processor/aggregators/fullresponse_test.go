@@ -181,8 +181,8 @@ func TestFullResponseForwardsEverything(t *testing.T) {
 	<-runDone
 }
 
-// TestFullResponseReportsAnEmptyResponse is upstream's own case: a response
-// that said nothing still completed, and is reported as such.
+// TestFullResponseReportsAnEmptyResponse checks a response that said nothing
+// still completed, and is reported as such.
 func TestFullResponseReportsAnEmptyResponse(t *testing.T) {
 	got := gatherCompletions(t, func(queue func(frames.Frame)) {
 		queue(frames.NewLLMFullResponseStartFrame())
@@ -200,8 +200,8 @@ func TestFullResponseReportsAnEmptyResponse(t *testing.T) {
 	}
 }
 
-// TestFullResponseReportsBothSidesOfAnInterruption is upstream's own case: the
-// response the interruption cut short, then the one that replaced it.
+// TestFullResponseReportsBothSidesOfAnInterruption covers the response the
+// interruption cut short, then the one that replaced it.
 func TestFullResponseReportsBothSidesOfAnInterruption(t *testing.T) {
 	agg := aggregators.NewFullResponse("FullResponse")
 

@@ -31,9 +31,9 @@ func replyFrameTypes(t *testing.T, in ...frames.Frame) []string {
 	return types
 }
 
-// Ported from upstream (TestLLMAssistantAggregator::test_simple). The reply's
-// text and the response around it become conversation at the assistant
-// aggregator and go no further: what is past it is the context and the turn.
+// The reply's text and the response around it become conversation at the
+// assistant aggregator and go no further: what is past it is the context and
+// the turn.
 func TestAssistantAggregatorConsumesTheReply(t *testing.T) {
 	got := replyFrameTypes(t,
 		frames.NewLLMFullResponseStartFrame(),
@@ -50,8 +50,7 @@ func TestAssistantAggregatorConsumesTheReply(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_tts_speak_fires_turn_started_and_stopped). Spoken
-// text and the push that records it stop at the aggregator too.
+// Spoken text and the push that records it stop at the aggregator too.
 func TestAssistantAggregatorConsumesSpokenTextAndThePush(t *testing.T) {
 	started := frames.NewTTSStartedFrame()
 	started.AppendToContext = true

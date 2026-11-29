@@ -2,7 +2,6 @@ package aggregators_test
 
 // Tests for the tool-change announcements WithToolChangeMessages enables: a
 // developer message describing what an LLMSetToolsFrame adds and removes.
-// Ported from upstream's tool-change tests.
 
 import (
 	"strings"

@@ -595,11 +595,10 @@ func (c *cancelSwallower) ProcessFrame(ctx context.Context, f frames.Frame, dir 
 	return c.PushFrame(ctx, f, dir)
 }
 
-// Ported from upstream (test_task_cancel_timeout).
 // TestCancelTimesOutOnASwallowedFrame checks a CancelFrame that never reaches
 // the sink still ends the run, and still reports the pipeline as finished.
-// Canceling is what a caller reaches for when something has already gone
-// wrong, so it must not be the thing that hangs.
+// Canceling is what a caller reaches for when something has already gone wrong,
+// so it must not be the thing that hangs.
 func TestCancelTimesOutOnASwallowedFrame(t *testing.T) {
 	startedCh := make(chan struct{})
 	var (
@@ -614,10 +613,10 @@ func TestCancelTimesOutOnASwallowedFrame(t *testing.T) {
 		finished = f
 		mu.Unlock()
 	})
-	// Canceled once the pipeline has started, as upstream's test does from
-	// on_pipeline_started. The StartFrame reaching the sink is reported a step
-	// before the pipeline counts as started, and a cancel landing in between
-	// stops a pipeline that never started, which reports no finish.
+	// Canceled once the pipeline has started. The StartFrame reaching the sink
+	// is reported a step before the pipeline counts as started, and a cancel
+	// landing in between stops a pipeline that never started, which reports no
+	// finish.
 	event.On(&task.Registry, pipeline.EventPipelineStarted, func(context.Context, *frames.StartFrame) {
 		close(startedCh)
 	})

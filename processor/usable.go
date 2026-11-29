@@ -104,8 +104,8 @@ func (b *Base) SetUsable(ctx context.Context, usable bool) {
 }
 
 // ErrorOption adjusts what PushError reports beyond the message. The options
-// stand for the arguments upstream passes by keyword, so an ordinary failure
-// stays a four-argument call.
+// are the optional arguments, so an ordinary failure stays a four-argument
+// call.
 type ErrorOption func(*errorOptions)
 
 // errorOptions collects what the options set.

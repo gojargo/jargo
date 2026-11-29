@@ -1,10 +1,10 @@
-// Package turns manages the user-turn lifecycle, ported from Pipecat's turns
-// subsystem. A UserTurnProcessor drives a UserTurnController (which runs
-// pluggable start and stop strategies) and a UserIdleController. Turn detection
-// is decoupled: voice activity comes from a vad.Processor upstream as
-// VADUser*SpeakingFrames, and the end-of-turn model lives inside a stop
-// strategy; the subsystem reasons over frames, not raw audio (except the
-// turn-analyzer stop strategy, which is fed InputAudioRawFrames).
+// Package turns manages the user-turn lifecycle. A UserTurnProcessor drives a
+// UserTurnController (which runs pluggable start and stop strategies) and a
+// UserIdleController. Turn detection is decoupled: voice activity comes from a
+// vad.Processor upstream as VADUser*SpeakingFrames, and the end-of-turn model
+// lives inside a stop strategy; the subsystem reasons over frames, not raw
+// audio (except the turn-analyzer stop strategy, which is fed
+// InputAudioRawFrames).
 package turns
 
 import (

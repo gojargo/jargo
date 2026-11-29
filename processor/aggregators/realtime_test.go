@@ -234,9 +234,8 @@ func TestRealtimeCommitsWhatIsLeftAtSessionEnd(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_realtime_strategy_mutations_with_defaults). With
-// the mode asked for outright, it applies to the default start chain too: a
-// transcript opens no turn, and so cannot interrupt the answer a realtime
+// With the mode asked for outright, it applies to the default start chain too:
+// a transcript opens no turn, and so cannot interrupt the answer a realtime
 // service is giving, though no service has announced itself.
 func TestExplicitRealtimeModeTranscriptOpensNoTurn(t *testing.T) {
 	convo := frames.NewLLMContext("system")
@@ -316,8 +315,7 @@ func isCapitalQuestion(msgs []frames.Message) bool {
 	return len(msgs) == 1 && msgs[0].Role == frames.RoleUser && msgs[0].Text == "What's the capital of France?"
 }
 
-// TestAnAppendedMessageGoesOnToTheService is upstream's
-// test_an_appended_message_goes_on_to_the_service: in realtime mode the user
+// TestAnAppendedMessageGoesOnToTheService checks that in realtime mode the user
 // half passes the append on for the service to take in, rather than adding it
 // to the conversation and running the model itself.
 func TestAnAppendedMessageGoesOnToTheService(t *testing.T) {
@@ -342,9 +340,8 @@ func TestAnAppendedMessageGoesOnToTheService(t *testing.T) {
 	}
 }
 
-// TestAnAppendedMessageIsAddedOnceAndTheAssistantAsksToRun is upstream's
-// test_an_appended_message_is_added_once_and_the_assistant_asks_to_run: the
-// assistant half adds the message, once, and asks for it to be answered.
+// TestAnAppendedMessageIsAddedOnceAndTheAssistantAsksToRun checks the assistant
+// half adds the message, once, and asks for it to be answered.
 func TestAnAppendedMessageIsAddedOnceAndTheAssistantAsksToRun(t *testing.T) {
 	convo, _, up := runRealtimeAppend(t, func(p *aggregators.Pair) []processor.Processor {
 		return []processor.Processor{p.User(), p.Assistant()}

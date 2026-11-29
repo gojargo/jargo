@@ -32,7 +32,7 @@ func TestNormalizedMatch(t *testing.T) {
 		{"book a flight", "Book a flight."},
 		{"book  a flight", "book a flight"},
 		{"its ready", "It's ready!"},
-		// Case is folded as upstream folds it, not lowered letter by letter.
+		// Case is folded, not lowered letter by letter.
 		{"in der strasse", "In der Straße."},
 		{"λογος", "ΛΟΓΟΣ"},
 	} {

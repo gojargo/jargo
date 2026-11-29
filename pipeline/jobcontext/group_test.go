@@ -9,9 +9,7 @@ import (
 	"github.com/gojargo/jargo/pipeline/jobcontext"
 )
 
-// Upstream's job-group suite drives everything through the worker that runs a
-// group, so there is nothing there to port onto the group itself. These are
-// ours, and cover the contract the worker will depend on.
+// These cover the contract the worker running a group depends on.
 
 func newGroup() *jobcontext.Group {
 	return jobcontext.NewGroup("job-1", []string{"w1", "w2"}, true)

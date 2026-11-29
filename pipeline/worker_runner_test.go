@@ -18,9 +18,6 @@ import (
 // A pipeline worker under a runner. The runner ends when its only root worker
 // does, a signal cancels the worker so the pipeline drains a CancelFrame rather
 // than dying where it stands, and a canceled parent context does the same.
-//
-// These cover the runner's signal and shutdown paths, which the ported upstream
-// suite does not reach.
 
 // runnerWorker builds a one-processor worker that reports when its pipeline has
 // come up and which frame ended it.

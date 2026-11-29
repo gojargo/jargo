@@ -245,10 +245,9 @@ func TestDedicatedLLMCleanupStopsTheSummaryAndWaitsForIt(t *testing.T) {
 	}
 }
 
-// TestDedicatedLLMTimeoutLeavesTheConversationAlone is upstream's
-// test_dedicated_llm_timeout: a model that takes too long is abandoned, the
-// conversation is left as it stands, and the state is cleared so the next turn
-// may try again.
+// TestDedicatedLLMTimeoutLeavesTheConversationAlone checks a model that takes
+// too long is abandoned, the conversation is left as it stands, and the state
+// is cleared so the next turn may try again.
 func TestDedicatedLLMTimeoutLeavesTheConversationAlone(t *testing.T) {
 	convo := summarizerFixture()
 	// Never answers on its own: only the timeout ends it.

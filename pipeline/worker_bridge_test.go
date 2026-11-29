@@ -16,8 +16,6 @@ import (
 
 // A bridged worker puts its pipeline on the bus: what comes out of either end
 // is copied across for the other workers, and what they send arrives back in.
-//
-// Ported from the upstream edge-to-bus suite.
 
 // generator answers every text frame with one of its own, so a test can tell a
 // frame the pipeline produced from the frame that went in.

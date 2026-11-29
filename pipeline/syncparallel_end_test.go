@@ -88,8 +88,7 @@ func outputTypes(fs []frames.Frame) []string {
 	return out
 }
 
-// Ported from upstream (test_end_frame_after_pipeline_output). An EndFrame
-// comes out after the output a branch pushes when it ends.
+// An EndFrame comes out after the output a branch pushes when it ends.
 func TestSyncParallelEndFrameAfterBranchOutput(t *testing.T) {
 	spp, err := pipeline.NewSyncParallel(pipeline.FrameOrderArrival, []processor.Processor{newHoldUntilEnd()})
 	if err != nil {
@@ -101,8 +100,8 @@ func TestSyncParallelEndFrameAfterBranchOutput(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_end_frame_after_every_pipeline_output). An EndFrame
-// comes out once, after the output of every branch, in either frame order.
+// An EndFrame comes out once, after the output of every branch, in either frame
+// order.
 func TestSyncParallelEndFrameAfterEveryBranchOutput(t *testing.T) {
 	for _, order := range []pipeline.FrameOrder{pipeline.FrameOrderArrival, pipeline.FrameOrderPipeline} {
 		spp, err := pipeline.NewSyncParallel(order,
@@ -119,8 +118,8 @@ func TestSyncParallelEndFrameAfterEveryBranchOutput(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_system_frame_pushed_once). A system frame comes out
-// once, though every branch passes it on, in either frame order.
+// A system frame comes out once, though every branch passes it on, in either
+// frame order.
 func TestSyncParallelSystemFramePushedOnce(t *testing.T) {
 	for _, order := range []pipeline.FrameOrder{pipeline.FrameOrderArrival, pipeline.FrameOrderPipeline} {
 		spp, err := pipeline.NewSyncParallel(order,
@@ -130,8 +129,7 @@ func TestSyncParallelSystemFramePushedOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Paced as upstream paces it: a system frame queued with data frames
-		// jumps ahead of them.
+		// Paced so a system frame queued with data frames jumps ahead of them.
 		got := outputTypes(runSyncParallelPaced(t, spp, []frames.Frame{
 			frames.NewInputAudioRawFrame(make([]byte, 320), 16000, 1),
 			frames.NewTextFrame("one"),

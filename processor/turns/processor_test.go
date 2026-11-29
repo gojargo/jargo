@@ -1,7 +1,7 @@
 package turns_test
 
 // Tests for the UserTurnProcessor: the turn decision made in a processor of its
-// own, so it can be shared. Ported from upstream's user turn processor tests.
+// own, so it can be shared.
 
 import (
 	"context"

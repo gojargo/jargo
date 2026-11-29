@@ -9,8 +9,6 @@ import (
 	"github.com/gojargo/jargo/processor"
 )
 
-// Upstream has no tests for this processor; these are jargo's own.
-
 // textEncoder serializes a text frame as its text and sends nothing else, which
 // is enough to tell a frame that was serialized from one that was skipped.
 type textEncoder struct{}

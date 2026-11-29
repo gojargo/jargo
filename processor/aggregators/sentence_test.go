@@ -139,8 +139,8 @@ func TestSentenceAggregatorForwardsWhatItDoesNotGather(t *testing.T) {
 	}
 }
 
-// TestSentenceAggregatorSplitsAStreamIntoSentences is upstream's own case: a
-// paragraph fed word by word comes out one sentence at a time.
+// TestSentenceAggregatorSplitsAStreamIntoSentences checks a paragraph fed word
+// by word comes out one sentence at a time.
 func TestSentenceAggregatorSplitsAStreamIntoSentences(t *testing.T) {
 	task, seen, runDone := runProcessor(t, aggregators.NewSentence("Sentence"))
 

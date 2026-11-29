@@ -590,7 +590,6 @@ func TestMutedEagerTranscriptDoesNotSpeculate(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_an_unwritten_transcript_goes_ahead_of_the_prediction).
 // A transcript committed earlier in the turn, while the user still speaks, is
 // not in the conversation yet, so the speculated turn carries it ahead of the
 // prediction, spaced; and the prediction is checked against what was committed

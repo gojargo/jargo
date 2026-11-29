@@ -192,8 +192,7 @@ func TestMessagesUpdateFrameRunLLM(t *testing.T) {
 	<-runDone
 }
 
-// keepUserMessages is the transform upstream's tests use: it drops everything
-// the user did not say.
+// keepUserMessages is a transform that drops everything the user did not say.
 func keepUserMessages(msgs []frames.Message) []frames.Message {
 	var kept []frames.Message
 	for _, m := range msgs {

@@ -551,9 +551,8 @@ func TestCompileWakePatterns(t *testing.T) {
 		{"flexible whitespace", []string{"hey jargo"}, "hey    jargo", true, 1},
 		{"word boundary", []string{"hey jargo"}, "theyjargo", false, 1},
 		{"regex metacharacters are literal", []string{"a.b"}, "axb", false, 1},
-		// Ported from upstream (test_phrase_with_punctuation_matches). The
-		// phrase is stripped of punctuation as the transcript is, so the two
-		// meet without it.
+		// The phrase is stripped of punctuation as the transcript is, so the
+		// two meet without it.
 		{"a punctuated phrase matches", []string{"a.b"}, "a.b", true, 1},
 		{"an apostrophe", []string{"let's talk"}, "Let's talk.", true, 1},
 		{"a hyphen", []string{"hey wall-e"}, "Hey Wall-E", true, 1},
@@ -967,10 +966,9 @@ func TestMuteStrategies(t *testing.T) {
 			},
 		},
 		{
-			// Ported from upstream's test_error_before_first_speech. A first
-			// turn that produces no audio never reports the bot falling silent,
-			// and no later turn can supply it either, since a muted user cannot
-			// prompt one.
+			// A first turn that produces no audio never reports the bot falling
+			// silent, and no later turn can supply it either, since a muted
+			// user cannot prompt one.
 			name:  "MuteUntilFirstBotComplete releases on a first turn that failed",
 			build: func() MuteStrategy { return NewMuteUntilFirstBotComplete() },
 			steps: []step{
@@ -980,9 +978,9 @@ func TestMuteStrategies(t *testing.T) {
 			},
 		},
 		{
-			// Ported from upstream's test_error_while_bot_speaking. Once the bot
-			// is speaking the transport ends the turn on its own when the audio
-			// dries up, so an error there is not what releases the mute.
+			// Once the bot is speaking the transport ends the turn on its own
+			// when the audio dries up, so an error there is not what releases
+			// the mute.
 			name:  "MuteUntilFirstBotComplete keeps the mute through an error mid-speech",
 			build: func() MuteStrategy { return NewMuteUntilFirstBotComplete() },
 			steps: []step{
@@ -1484,9 +1482,9 @@ func TestCleanupCancelsATimerWithoutRacingIt(t *testing.T) {
 
 		// Whether the callback ran is not fixed, and is not the point: a timer
 		// that fired before the teardown may well win the mutex and complete,
-		// exactly as a canceled task upstream runs to its next suspension
-		// point. What the mutex buys is that it cannot run *alongside* the
-		// teardown, which is what the race detector is here to check.
+		// as a canceled task runs on to its next suspension point. What the
+		// mutex buys is that it cannot run *alongside* the teardown, which is
+		// what the race detector is here to check.
 		//
 		// What is fixed is that canceling stops it happening again: once
 		// cleanup has returned, the callback either already ran or will take
@@ -1499,9 +1497,8 @@ func TestCleanupCancelsATimerWithoutRacingIt(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_wake_phrase_detected_event). The phrase reported
-// is the one configured, as written, though it matched without its
-// punctuation, and a phrase that is only punctuation is skipped.
+// The phrase reported is the one configured, as written, though it matched
+// without its punctuation, and a phrase that is only punctuation is skipped.
 func TestWakePhraseDetectedNamesThePhraseAsWritten(t *testing.T) {
 	var detected string
 	s := NewWakePhraseStart(WakePhraseStartConfig{
@@ -1529,8 +1526,7 @@ func cleanupStop(t *testing.T, sp *spy, s StopStrategy) {
 	})
 }
 
-// Ported from upstream (test_finalized_frame_releases_the_text_before_it). A
-// service's own endpointing can deliver the transcript before it is asked to
+// A service's own endpointing can deliver the transcript before it is asked to
 // finalize; the confirmation then has no text to carry and arrives as a
 // TranscriptionFinalizedFrame. It releases the turn like a finalized transcript
 // instead of waiting out the safety net.
@@ -1553,8 +1549,7 @@ func TestTurnAnalyzerFinalizedFrameReleasesTheTextBeforeIt(t *testing.T) {
 	eventually(t, func() bool { return sp.stops() == 1 }, time.Second, "turn never released")
 }
 
-// Ported from upstream (test_finalized_frame_without_text_releases_nothing). A
-// confirmation with no transcript before it has no turn to release.
+// A confirmation with no transcript before it has no turn to release.
 func TestTurnAnalyzerFinalizedFrameWithoutTextReleasesNothing(t *testing.T) {
 	s := NewTurnAnalyzerStop(TurnAnalyzerConfig{Analyzer: slowAnalyzer{}})
 	sp := attachStop(s)
@@ -1572,9 +1567,8 @@ func TestTurnAnalyzerFinalizedFrameWithoutTextReleasesNothing(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_finalized_frame_short_circuits_stt_wait). A
-// finalization confirmed after its text cancels the STT wait too. An STT's own
-// endpointing can deliver the transcript before the VAD stop asks it to
+// A finalization confirmed after its text cancels the STT wait too. An STT's
+// own endpointing can deliver the transcript before the VAD stop asks it to
 // finalize; the confirmation then arrives without text, as a
 // TranscriptionFinalizedFrame.
 func TestSpeechTimeoutFinalizedFrameShortCircuitsTheSTTWait(t *testing.T) {

@@ -10,9 +10,9 @@ import (
 	"github.com/gojargo/jargo/processor/aggregators"
 )
 
-// Ported from upstream's summarizer suite. Upstream keeps the system prompt as
-// the first message of the conversation, so these do too: the selection and the
-// rebuild both have a branch for it, and that branch is under test.
+// The system prompt is kept as the first message of the conversation: the
+// selection and the rebuild both have a branch for it, and that branch is under
+// test.
 
 // waitFor polls cond until it holds or timeout elapses.
 func waitFor(timeout time.Duration, cond func() bool) bool {
@@ -26,8 +26,7 @@ func waitFor(timeout time.Duration, cond func() bool) bool {
 	return cond()
 }
 
-// summarizerFixture is upstream's asyncSetUp: a conversation holding only the
-// system message.
+// summarizerFixture is a conversation holding only the system message.
 func summarizerFixture() *frames.LLMContext {
 	c := frames.NewLLMContext("")
 	c.SetMessages([]frames.Message{{Role: frames.RoleSystem, Text: "You are a helpful assistant."}})

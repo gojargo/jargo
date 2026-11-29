@@ -59,9 +59,8 @@ var ErrGroup = errors.New("job group stopped before it finished")
 // Every event a worker reports is queued until the caller takes it, however far
 // behind the caller falls, so none is lost. The caller takes them by ranging
 // over Events, a channel closed once the group has finished and every event
-// has been taken, or one at a time with NextEvent. Upstream marks the end by
-// queueing a sentinel; a closed channel is the same thing said in Go, and it
-// cannot be missed.
+// has been taken, or one at a time with NextEvent. A closed channel marks the
+// end, and it cannot be missed.
 //
 // It is safe for concurrent use.
 type Group struct {

@@ -299,7 +299,6 @@ func assistantTurnsFor(t *testing.T, in ...frames.Frame) ([]aggregators.Assistan
 	return log.assistantTurns(), convo
 }
 
-// Ported from upstream (test_turn_completion_markers_stripped_from_transcript).
 // The markers a gated model prefixes its replies with arrive as marker frames,
 // and do not reach a transcript.
 func TestTurnCompletionMarkersAreStrippedFromTheReport(t *testing.T) {
@@ -319,8 +318,8 @@ func TestTurnCompletionMarkersAreStrippedFromTheReport(t *testing.T) {
 	}
 }
 
-// Ported from upstream (the incomplete half of the same test). A marker that is
-// the whole reply is a context message of its own, and nothing was said.
+// A marker that is the whole reply is a context message of its own, and nothing
+// was said.
 func TestAMarkerOnItsOwnReportsNothingSaid(t *testing.T) {
 	short := frames.NewLLMMarkerFrame(frames.UserTurnIncompleteShortMarker)
 	short.AppendToContextImmediately = true
@@ -341,7 +340,6 @@ func TestAMarkerOnItsOwnReportsNothingSaid(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_marker_characters_kept_without_marker_frames).
 // Marker characters in plain text, with no marker frame, are content: the
 // report says what the context says.
 func TestMarkerCharactersKeptWithoutMarkerFrames(t *testing.T) {
@@ -574,8 +572,8 @@ func TestUserAnnouncesTheTurnToThePipeline(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_a_silent_reply_records_nothing). The service's
-// silent report discards the turn marker it pushed before reading the mark.
+// The service's silent report discards the turn marker it pushed before reading
+// the mark.
 func TestASilentReplyRecordsNothing(t *testing.T) {
 	complete := frames.NewLLMMarkerFrame(frames.UserTurnCompleteMarker)
 	complete.AppendToContextImmediately = false

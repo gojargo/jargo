@@ -1,8 +1,7 @@
 package aggregators_test
 
 // Tests for the turn strategies a service recommends through its metadata, and
-// for the proposals those strategies resolve. Ported from upstream's user
-// aggregator tests.
+// for the proposals those strategies resolve.
 
 import (
 	"context"

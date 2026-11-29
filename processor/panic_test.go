@@ -168,9 +168,9 @@ func (p *failing) ProcessFrame(ctx context.Context, f frames.Frame, dir processo
 	return p.PushFrame(ctx, f, dir)
 }
 
-// Ported from upstream (test_an_uncaught_exception_is_not_classified). An error
-// returned from ProcessFrame carries a 401, but where it came from cannot be
-// told, so it is reported unclassified and the processor stays usable.
+// An error returned from ProcessFrame carries a 401, but where it came from
+// cannot be told, so it is reported unclassified and the processor stays
+// usable.
 func TestAnErrorReturnedFromProcessFrameIsNotClassified(t *testing.T) {
 	p := &failing{err: errclass.NewHTTPStatusError(401, errors.New("unauthorized"))} //nolint:err113 // a one-off cause
 	p.Base = processor.New("Failing", p)

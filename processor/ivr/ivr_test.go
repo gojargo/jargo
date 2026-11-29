@@ -1,7 +1,7 @@
 package ivr_test
 
-// Ported from upstream's IVR navigation suite: each case runs the processor in
-// a pipeline and checks the frames reaching each end, and the events it raised.
+// Each case runs the processor in a pipeline and checks the frames reaching
+// each end, and the events it raised.
 
 import (
 	"context"
@@ -134,8 +134,8 @@ func expectFrames(t *testing.T, r *recorded, wantDown, wantUp []string) {
 	}
 }
 
-// test_switch_to_ivr_mode: the classifier prompt goes up at start, then the
-// navigation prompt and the IVR timing on the verdict.
+// The classifier prompt goes up at start, then the navigation prompt and the
+// IVR timing on the verdict.
 func TestSwitchToIVRMode(t *testing.T) {
 	r := run(t, newProcessor(), send(frames.NewLLMTextFrame("<mode>ivr</mode>")))
 	expectFrames(t, r, nil, []string{"LLMMessagesUpdateFrame", "LLMMessagesUpdateFrame", "VADParamsUpdateFrame"})
@@ -154,8 +154,7 @@ func TestSwitchToIVRMode(t *testing.T) {
 	}
 }
 
-// test_switch_to_conversation_mode: a person on the line is raised with the
-// conversation so far, empty at first.
+// A person on the line is raised with the conversation so far, empty at first.
 func TestSwitchToConversationMode(t *testing.T) {
 	p := newProcessor()
 	r := run(t, p, send(frames.NewLLMTextFrame("<mode>conversation</mode>")))
@@ -174,7 +173,7 @@ func TestSwitchToConversationMode(t *testing.T) {
 	}
 }
 
-// test_basic_dtmf_navigation: a key is pressed at once and recorded.
+// A key is pressed at once and recorded.
 func TestBasicDTMFNavigation(t *testing.T) {
 	r := run(t, newProcessor(), send(frames.NewLLMTextFrame("<dtmf>1</dtmf>")))
 	expectFrames(t, r, []string{"OutputDTMFUrgentFrame", "TextFrame"}, []string{"LLMMessagesUpdateFrame"})
@@ -190,7 +189,7 @@ func TestBasicDTMFNavigation(t *testing.T) {
 	}
 }
 
-// test_multiple_dtmf_navigation: each key pressed and recorded in turn.
+// Each key is pressed and recorded in turn.
 func TestMultipleDTMFNavigation(t *testing.T) {
 	r := run(t, newProcessor(), send(
 		frames.NewLLMTextFrame("<dtmf>1</dtmf>"), frames.NewLLMTextFrame("<dtmf>2</dtmf>"),
@@ -209,7 +208,7 @@ func TestInvalidDTMFIsRefused(t *testing.T) {
 	expectFrames(t, r, nil, []string{"LLMMessagesUpdateFrame"})
 }
 
-// test_ivr_wait: recorded, but raises nothing.
+// A wait is recorded, but raises nothing.
 func TestIVRWait(t *testing.T) {
 	r := run(t, newProcessor(), send(frames.NewLLMTextFrame("<ivr>wait</ivr>")))
 	expectFrames(t, r, []string{"TextFrame"}, []string{"LLMMessagesUpdateFrame"})
@@ -220,7 +219,7 @@ func TestIVRWait(t *testing.T) {
 	}
 }
 
-// test_ivr_stuck and test_ivr_completed: recorded and raised.
+// Stuck and completed are recorded and raised.
 func TestIVRStuckAndCompleted(t *testing.T) {
 	for _, status := range []ivr.Status{ivr.StatusStuck, ivr.StatusCompleted} {
 		p := newProcessor()
@@ -240,7 +239,7 @@ func TestUnknownIVRStatusIsRefused(t *testing.T) {
 	expectFrames(t, r, nil, []string{"LLMMessagesUpdateFrame"})
 }
 
-// test_normal_text_passthrough: text without tags is spoken as a sentence.
+// Text without tags is spoken as a sentence.
 func TestNormalTextPassthrough(t *testing.T) {
 	r := run(t, newProcessor(), send(
 		frames.NewLLMTextFrame("Hello, I'm trying to reach billing."), frames.NewLLMFullResponseEndFrame(),
@@ -248,8 +247,8 @@ func TestNormalTextPassthrough(t *testing.T) {
 	expectFrames(t, r, []string{"AggregatedTextFrame", "LLMFullResponseEndFrame"}, []string{"LLMMessagesUpdateFrame"})
 }
 
-// test_interruption_discards_partial_response: a tag left open by an
-// interrupted response is dropped, not spoken with the next one.
+// A tag left open by an interrupted response is dropped, not spoken with the
+// next one.
 func TestInterruptionDiscardsPartialResponse(t *testing.T) {
 	steps := []step{
 		{f: frames.NewLLMTextFrame("<dtmf>")},

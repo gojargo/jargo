@@ -21,11 +21,11 @@ import (
 	"github.com/gojargo/jargo/workers/llmworker"
 )
 
-// Ported from upstream's LLMWithBackend suite. The connector is exercised
-// directly with a faked session. The service is exercised with a scripted
-// backend under a real runner, so the whole path runs: the tool installed on the
-// frontend, delegate called, the message sent over the session, and the
-// backend's outputs appended to the frontend's conversation.
+// The connector is exercised directly with a faked session. The service is
+// exercised with a scripted backend under a real runner, so the whole path
+// runs: the tool installed on the frontend, delegate called, the message sent
+// over the session, and the backend's outputs appended to the frontend's
+// conversation.
 
 // textFrontend is a text frontend that forwards every frame, and converts
 // through an adapter of its own, which is where its built-in tools go.

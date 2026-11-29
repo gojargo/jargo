@@ -17,12 +17,10 @@ import (
 // The conversation-changing frames arriving from the assistant's side of the
 // pipeline. Both halves of the pair handle these and both consume them, so each
 // half needs its own coverage: the user half's is in context_update_test.go.
-//
-// Ported from upstream's assistant-aggregator suite.
 
-// TestAssistantMessagesUpdateReplacesConversation is upstream's
-// test_llm_messages_update on the assistant half: the conversation is replaced,
-// and with no request to run the model nothing is asked of it.
+// TestAssistantMessagesUpdateReplacesConversation checks a messages update on
+// the assistant half: the conversation is replaced, and with no request to run
+// the model nothing is asked of it.
 func TestAssistantMessagesUpdateReplacesConversation(t *testing.T) {
 	convo := frames.NewLLMContext("system")
 	convo.AddMessage(frames.Message{Role: frames.RoleUser, Text: "the old conversation"})
@@ -47,9 +45,8 @@ func TestAssistantMessagesUpdateReplacesConversation(t *testing.T) {
 	}
 }
 
-// TestAssistantMessagesUpdateRunsTheModel is upstream's
-// test_llm_messages_update_run: an update that asks for it runs the model on the
-// replaced conversation.
+// TestAssistantMessagesUpdateRunsTheModel checks an update that asks for it
+// runs the model on the replaced conversation.
 func TestAssistantMessagesUpdateRunsTheModel(t *testing.T) {
 	convo := frames.NewLLMContext("system")
 	task, generations, stop := assistantUpstream(t, convo)
@@ -119,8 +116,7 @@ func TestMarkerIsWrittenAsItsOwnMessage(t *testing.T) {
 // reads its own earlier verdicts back; a transcript does not, because a marker
 // is a signal to the machinery rather than something the bot said.
 //
-// This is upstream's test_turn_completion_markers_stripped_from_transcript,
-// driven through the marker frame rather than the marker's text.
+// It is driven through the marker frame rather than the marker's text.
 func TestHeldMarkerJoinsTheReplyButNotTheTranscript(t *testing.T) {
 	convo := frames.NewLLMContext("system")
 

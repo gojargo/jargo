@@ -357,8 +357,8 @@ func (s *Summarizer) unsummarizedCount() int {
 }
 
 // sameMessage reports whether a conversation message is the one a compression
-// wrote. Go has no object identity to compare here, so the message is matched by
-// what it holds.
+// wrote. A message has no identity to compare, so it is matched by what it
+// holds.
 func sameMessage(a, b frames.Message) bool {
 	return !a.IsLLMSpecific() && a.Role == b.Role && a.Text == b.Text
 }

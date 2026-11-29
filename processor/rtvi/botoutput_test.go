@@ -14,10 +14,6 @@ import (
 	"github.com/gojargo/jargo/processor/rtvi"
 )
 
-// The bot-output events have no tests upstream, so the ones below are ours.
-// What they pin is the behavior of upstream's implementation, which is what was
-// ported.
-
 // outputHarness runs frames through an observer and returns the messages it
 // sent, with a client of the given protocol generation connected first. An
 // empty version connects no client, which leaves the observer treating it as a
@@ -530,9 +526,6 @@ func TestBotOutputTransformCanBeAddedAndRemoved(t *testing.T) {
 // themselves reported. A client that has turned those off still wants the
 // output, and holding the segments for an event nobody asked for would keep
 // them for good.
-//
-// Upstream gates the whole handler on the speaking category, which loses the
-// output entirely in this configuration. That is not ported.
 func TestBotOutputSurvivesTheSpeakingCategoryBeingOff(t *testing.T) {
 	params := rtvi.DefaultObserverParams()
 	params.BotSpeakingEnabled = off()
@@ -548,8 +541,6 @@ func TestBotOutputSurvivesTheSpeakingCategoryBeingOff(t *testing.T) {
 	}
 }
 
-// Ported from upstream
-// (TestRTVIObserverSegments::test_progress_uses_the_text_a_progress_aware_transform_returns).
 // A part a rewrite empties is sent empty, so what a redaction removed never
 // reaches the client; and whether speech is done comes from the report, not
 // from the rewritten text.

@@ -19,8 +19,8 @@ import (
 // or canceled by driving a frame through the pipeline rather than stopping
 // where it stands.
 //
-// Ported from the upstream worker suite. The cases that drive frames through a
-// bridged pipeline wait for the bus edges.
+// The cases that drive frames through a bridged pipeline wait for the bus
+// edges.
 
 const runner = "test-runner"
 

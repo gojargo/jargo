@@ -119,7 +119,7 @@ const FrontendPairingInstruction = "THE BACKEND: You have a backend for anything
 	"have not answered yet, answer that first, then relay the message at the end of that " +
 	"same reply, in your own words. If you have already answered everything the user said, " +
 	"relay just the message; do not repeat or rephrase your earlier reply. Relay each " +
-	//nolint:misspell // the prompt as upstream words it
+	//nolint:misspell // the prompt's own wording
 	"message once. Only when the user has cancelled or changed what they asked for does a " +
 	"message go unsaid, and then say only what still helps. Messages marked " +
 	"\"Backend (working):\", \"Backend (note):\" and " +

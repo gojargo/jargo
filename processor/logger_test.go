@@ -11,8 +11,6 @@ import (
 	"github.com/gojargo/jargo/processor"
 )
 
-// Upstream has no tests for this processor; these are jargo's own.
-
 // captureLogs points the default logger at a buffer for the duration of a test.
 func captureLogs(t *testing.T) *bytes.Buffer {
 	t.Helper()

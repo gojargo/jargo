@@ -1,7 +1,6 @@
 package aggregators_test
 
-// Tests for the user turns that end with no transcript. Ported from upstream's
-// empty user turn tests.
+// Tests for the user turns that end with no transcript.
 
 import (
 	"context"

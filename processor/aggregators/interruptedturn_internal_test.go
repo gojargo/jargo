@@ -13,8 +13,6 @@ import (
 // Every way an interrupted turn can close, one handler call at a time. The
 // frame-driven tests leave it to scheduling which frame reaches the aggregator
 // first after an interruption; these pin each path.
-//
-// Ported from upstream's TestLLMAssistantAggregatorDeferredClose.
 
 type deferredClose struct {
 	convo *frames.LLMContext

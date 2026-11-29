@@ -54,7 +54,6 @@ func TestTTFATForwardedToClients(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_all_metric_types_accumulate_into_one_message).
 // Every kind of metric reaches the client in one message; a token-usage entry
 // is the usage itself, the counts the service did not report left out, and an
 // STT usage entry carries its value as an object.
@@ -108,8 +107,7 @@ func TestAllMetricTypesAccumulateIntoOneMessage(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_full_level_reports_a_falsy_result_as_returned). At
-// the full report level, a result is sent as the value it is, a falsy one
+// At the full report level, a result is sent as the value it is, a falsy one
 // included: only a result not reported is left out.
 func TestFullLevelReportsAFalsyResultAsReturned(t *testing.T) {
 	for result, want := range map[string]string{

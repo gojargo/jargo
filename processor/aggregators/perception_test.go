@@ -124,9 +124,8 @@ func TestAProvisionalReadingIsNotWritten(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_the_turns_final_readings_are_merged). Each final
-// reading of the turn is merged in, keeping the higher of each, so an early one
-// is not lost.
+// Each final reading of the turn is merged in, keeping the higher of each, so
+// an early one is not lost.
 func TestTheTurnsFinalReadingsAreMerged(t *testing.T) {
 	said, _ := userMessages(t, expressiveOn,
 		readTurn("where my order is?", frustrated, readTranscript("Can you tell me", neutralTone)))
@@ -137,7 +136,7 @@ func TestTheTurnsFinalReadingsAreMerged(t *testing.T) {
 	}
 }
 
-// Ported from upstream (test_the_turn_stops_with_its_final_readings_merged).
+// The turn stops with its final readings merged.
 func TestTheTurnStopsWithItsFinalReadingsMerged(t *testing.T) {
 	stopped := stoppedTurns(t, expressiveOn,
 		readTurn("where my order is?", frustrated, readTranscript("Can you tell me", neutralTone)))

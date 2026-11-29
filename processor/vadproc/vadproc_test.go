@@ -116,7 +116,7 @@ func TestVADPacesTheSpeakingReport(t *testing.T) {
 // TestVADAudioIdleForcesSpeechStop covers audio that stops arriving mid-speech,
 // a muted microphone being the usual case. The detector only ever hears silence
 // as speech ending, so without a timeout the user is left speaking for good and
-// the turn never closes. Ported from upstream's test of the same behavior.
+// the turn never closes.
 func TestVADAudioIdleForcesSpeechStop(t *testing.T) {
 	const idle = 150 * time.Millisecond
 	p := vadproc.New(vadproc.Config{
@@ -150,7 +150,7 @@ func TestVADAudioIdleForcesSpeechStop(t *testing.T) {
 }
 
 // TestVADAudioIdleStaysQuiet is the other half: with the user not speaking, the
-// idle timeout has nothing to end and must stay silent. Ported from upstream.
+// idle timeout has nothing to end and must stay silent.
 func TestVADAudioIdleStaysQuiet(t *testing.T) {
 	const idle = 100 * time.Millisecond
 	p := vadproc.New(vadproc.Config{
@@ -184,7 +184,6 @@ func TestVADAudioIdleStaysQuiet(t *testing.T) {
 
 // TestVADReportsParamsOnStart covers the parameters being reported when the
 // pipeline starts, so a processor downstream can size its own behavior to them.
-// Ported from upstream's test of the same behavior.
 func TestVADReportsParamsOnStart(t *testing.T) {
 	p := vadproc.New(vadproc.Config{VAD: newFakeVAD(vad.StateQuiet)})
 

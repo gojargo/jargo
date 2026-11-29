@@ -113,9 +113,8 @@ func TestUserInputIsKeptFromTheClientWhenDisabled(t *testing.T) {
 	}
 }
 
-// Ported from upstream (the speaker cases, which build every transcription
-// with user_id ""). A transcription's user id is sent even when it is empty:
-// only a chat message whose sender the transport does not know leaves it out.
+// A transcription's user id is sent even when it is empty: only a chat message
+// whose sender the transport does not know leaves it out.
 func TestATranscriptionCarriesAnEmptyUserID(t *testing.T) {
 	o := userInputObserver(DefaultObserverParams())
 	o.push(frames.NewTranscriptionFrame("Hello.", "", "now"))

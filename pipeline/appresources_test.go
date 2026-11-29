@@ -10,8 +10,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 )
 
-// Ported from upstream (test_getter_returns_constructor_value and
-// test_default_app_resources_is_none).
+// A worker hands out the resources it was configured with, and nil by default.
 func TestWorkerAppResources(t *testing.T) {
 	shared := map[string]string{"db": "orders"}
 	w := pipeline.NewWorker(pipeline.New(), pipeline.WorkerConfig{AppResources: shared})
@@ -36,7 +35,6 @@ func (r *resourceReader) ProcessFrame(ctx context.Context, f frames.Frame, dir p
 	return r.Base.ProcessFrame(ctx, f, dir)
 }
 
-// Ported from upstream (test_processor_can_reach_pipeline_task_and_app_resources).
 // A processor reaches the worker running it, and through it the resources.
 func TestProcessorCanReachAppResources(t *testing.T) {
 	shared := &struct{ name string }{"shared"}

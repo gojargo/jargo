@@ -88,10 +88,10 @@ func TestRecordsAndMergesTracks(t *testing.T) {
 	}
 }
 
-// Ported from upstream. Turn audio is reported once per turn, carrying that
-// turn's speech and its number. A turn can hold several runs of speech, and the
-// per-run events say nothing about which turn they belong to, so a consumer
-// working turn by turn had to reconcile them against the turn tracker itself.
+// Turn audio is reported once per turn, carrying that turn's speech and its
+// number. A turn can hold several runs of speech, and the per-run events say
+// nothing about which turn they belong to, so a consumer working turn by turn
+// had to reconcile them against the turn tracker itself.
 func TestTurnAudioIsReportedOncePerTurn(t *testing.T) {
 	const rate = 24000
 
