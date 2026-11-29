@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/pipeline/jobcontext"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // errNotOpen is reported by Next on a session that was never opened.
@@ -81,9 +82,15 @@ func OpenBackendSession(
 // attached: every job is handled on a goroutine of its own, and one sent right
 // behind the attachment could otherwise reach the backend first. The wait for
 // that is bounded by the session's timeout, and a refusal is reported by Next.
+//
+// Called from a task, it waits for the backend off its session's loop.
 func (s *BackendSession) Open(ctx context.Context) error {
-	group, err := s.requester.CreateGroupAndRequestJob(ctx, []string{s.backendName}, jobcontext.Request{
-		Name: AttachJobName,
+	var group *jobcontext.Group
+	var err error
+	tasks.Await(func() {
+		group, err = s.requester.CreateGroupAndRequestJob(ctx, []string{s.backendName}, jobcontext.Request{
+			Name: AttachJobName,
+		})
 	})
 	if err != nil {
 		return err
@@ -94,7 +101,9 @@ func (s *BackendSession) Open(ctx context.Context) error {
 		waitCtx, cancel = context.WithTimeout(ctx, s.timeout)
 		defer cancel()
 	}
-	first, ok := group.NextEvent(waitCtx)
+	var first jobcontext.GroupEvent
+	var ok bool
+	tasks.Await(func() { first, ok = group.NextEvent(waitCtx) })
 
 	s.mu.Lock()
 	s.group = group
@@ -140,11 +149,12 @@ func (s *BackendSession) Detached() bool {
 func (s *BackendSession) Close(ctx context.Context) {
 	group := s.attachment()
 	if group != nil && s.requester.HasGroup(group.JobID) {
-		s.requester.CancelGroup(context.WithoutCancel(ctx), group.JobID, detachReason)
+		tasks.Await(func() { s.requester.CancelGroup(context.WithoutCancel(ctx), group.JobID, detachReason) })
 	}
 }
 
-// Next returns the next thing the backend produced, waiting for it.
+// Next returns the next thing the backend produced, waiting for it, off its
+// session's loop when called from a task.
 //
 // It returns io.EOF once the stream has ended without a failure: the session
 // was closed (Detached then reports true) or the backend went away. It returns
@@ -188,12 +198,16 @@ func (s *BackendSession) nextEvent(ctx context.Context, group *jobcontext.Group)
 	if first != nil {
 		return *first, true
 	}
-	return group.NextEvent(ctx)
+	var e jobcontext.GroupEvent
+	var ok bool
+	tasks.Await(func() { e, ok = group.NextEvent(ctx) })
+	return e, ok
 }
 
 // ended says how the stream ended, once the group has finished.
 func (s *BackendSession) ended(ctx context.Context, group *jobcontext.Group) error {
-	err := group.Wait(ctx)
+	var err error
+	tasks.Await(func() { err = group.Wait(ctx) })
 	if err == nil {
 		return io.EOF
 	}
@@ -231,7 +245,9 @@ func (s *BackendSession) Send(ctx context.Context, request string) (string, erro
 
 // ask runs one short job on the backend and returns its response.
 func (s *BackendSession) ask(ctx context.Context, req jobcontext.Request) (map[string]any, error) {
-	job, err := jobcontext.RunJob(ctx, s.requester, s.backendName, req, nil)
+	var job *jobcontext.Job
+	var err error
+	tasks.Await(func() { job, err = jobcontext.RunJob(ctx, s.requester, s.backendName, req, nil) })
 	if err != nil {
 		var response map[string]any
 		if job != nil {

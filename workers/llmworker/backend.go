@@ -20,6 +20,7 @@ import (
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/workers"
 )
 
@@ -513,12 +514,6 @@ type BackendWorker struct {
 	// nothing new to react to. Cleared once a context frame that holds the
 	// request reaches the LLM.
 	requestAwaitingRun int
-
-	// serial holds the worker's own handlers waiting to run, one at a time, in
-	// the order they were asked for, and draining reports whether a goroutine is
-	// running them. See runSerially.
-	serial   []func()
-	draining bool
 }
 
 // NewBackend builds a backend worker. It reports an error when the LLM service
@@ -572,56 +567,13 @@ func (b *BackendWorker) watchPipeline() {
 	// aggregator, which every phase of a call reaches.
 	event.On(b.AssistantAggregator().Events(), processor.EventBeforeProcessFrame, b.onFunctionCallFrame)
 	event.On(b.AssistantAggregator().Events(), processor.EventAfterProcessFrame, b.onAfterAssistantAggregatorFrame)
-	// These three are handled one at a time, in order, with the idle checks.
 	event.On(b.AssistantAggregator().Events(), aggregators.EventAssistantTurnStopped,
-		func(ctx context.Context, m aggregators.AssistantTurnStopped) {
-			b.runSerially(func() { b.onAssistantTurnStopped(ctx, m) })
-		})
+		func(ctx context.Context, m aggregators.AssistantTurnStopped) { b.onAssistantTurnStopped(ctx, m) })
 	event.On(b.AssistantAggregator().Events(), aggregators.EventAssistantThought,
-		func(ctx context.Context, m aggregators.AssistantThought) {
-			b.runSerially(func() { b.onAssistantThought(ctx, m) })
-		})
+		func(ctx context.Context, m aggregators.AssistantThought) { b.onAssistantThought(ctx, m) })
 	event.On(&b.Registry, pipeline.EventPipelineError, func(ctx context.Context, ef *frames.ErrorFrame) {
-		b.runSerially(func() { b.onPipelineError(ctx, ef) })
+		b.onPipelineError(ctx, ef)
 	})
-}
-
-// runSerially runs fn after the worker's own handlers asked for before it, and
-// before those asked for after, one at a time.
-//
-// The worker reads whether the backend is working off counts its handlers keep,
-// and the handlers that end a turn, report a thought or an error, and check for
-// idle each assume no other is halfway through: a turn's end counts its run done
-// and then sends what it said, and an idle check taken between the two would
-// tell the frontend the backend is idle before it has heard the last of it.
-// These handlers are raised from different goroutines, so they are put through
-// here to run in turn.
-func (b *BackendWorker) runSerially(fn func()) {
-	b.mu.Lock()
-	b.serial = append(b.serial, fn)
-	start := !b.draining
-	b.draining = true
-	b.mu.Unlock()
-	if start {
-		go b.drainSerial()
-	}
-}
-
-// drainSerial runs the queued handlers, one at a time, until none are left.
-func (b *BackendWorker) drainSerial() {
-	for {
-		b.mu.Lock()
-		if len(b.serial) == 0 {
-			b.draining = false
-			b.mu.Unlock()
-			return
-		}
-		fn := b.serial[0]
-		b.serial[0] = nil
-		b.serial = b.serial[1:]
-		b.mu.Unlock()
-		fn()
-	}
 }
 
 func (b *BackendWorker) onBeforeLLMFrame(_ context.Context, f frames.Frame) {
@@ -751,7 +703,7 @@ func (b *BackendWorker) attachFrontend(ctx context.Context, m *bus.JobRequestMes
 
 	// The attach job ends only when the frontend cancels it, which is how the
 	// frontend detaches.
-	<-ctx.Done()
+	tasks.Await(func() { <-ctx.Done() })
 	b.mu.Lock()
 	if b.attached == attached {
 		b.attached = nil
@@ -906,47 +858,12 @@ func (b *BackendWorker) onAssistantTurnStopped(ctx context.Context, message aggr
 // announceIdleIfDone sends the idle update once the backend has nothing left to
 // do, once per lull.
 //
-// The check runs with the worker's other handlers (see runSerially), and reads
-// the backend once the pipeline has settled. Whether the backend is working is
-// read off frames on their way through the pipeline, and the handlers asking
-// for this check run beside the processors moving those frames rather than
-// between them: a check made at once could catch a result handled but its run
-// not yet asked for, or a run asked for but not yet picked up, and find the
-// backend idle with its next step already under way. Letting the pipeline
-// settle first leaves nothing half done in sight, which is the state every
-// check is meant to read.
-//
-// The check belongs to the frontend attached when it was asked for. Waiting for
-// the pipeline to settle can outlast that frontend detaching and another
-// attaching, and the lull it was asked for is not the new frontend's to hear
-// about: a backend a frontend attaches to while idle says nothing until it has
-// worked for it.
+// The handlers asking for it run as tasks of the backend's session, between
+// the processors moving frames rather than beside them, so what the check
+// reads of the pipeline is never half done.
 func (b *BackendWorker) announceIdleIfDone(ctx context.Context) {
-	ctx = context.WithoutCancel(ctx)
 	b.mu.Lock()
-	attached := b.attached
-	b.mu.Unlock()
-	if attached == nil {
-		return
-	}
-	b.runSerially(func() {
-		if err := b.Flush(ctx); err != nil {
-			// A pipeline that will not settle is either stopping or still busy
-			// with a run, whose end asks for another check.
-			slog.DebugContext(ctx, "the pipeline did not settle, skipping the idle check",
-				"worker", b.Name(), "err", err)
-			return
-		}
-		b.checkIdle(ctx, attached)
-	})
-}
-
-// checkIdle sends the idle update to the attached frontend if it is still the
-// one the check was asked for, the backend has nothing left to do and it has
-// not said so already for this lull.
-func (b *BackendWorker) checkIdle(ctx context.Context, attached *attachedFrontend) {
-	b.mu.Lock()
-	skip := b.attached != attached || b.idleAnnounced
+	skip := b.attached == nil || b.idleAnnounced
 	b.mu.Unlock()
 	if skip || b.Working() {
 		return
@@ -954,7 +871,7 @@ func (b *BackendWorker) checkIdle(ctx context.Context, attached *attachedFronten
 	b.mu.Lock()
 	b.idleAnnounced = true
 	b.mu.Unlock()
-	b.sendUpdate(ctx, map[string]any{payloadType: IdleUpdateType})
+	b.sendUpdate(context.WithoutCancel(ctx), map[string]any{payloadType: IdleUpdateType})
 }
 
 // onFunctionCallFrame relays a phase of one of the backend's own function calls

@@ -73,12 +73,17 @@ type runningJob struct {
 const stopWait = time.Second
 
 // stop calls the handler off and waits briefly for it to return.
+//
+// Called from a task, it waits off that task's loop, which the handler being
+// called off may need to finish.
 func (r *runningJob) stop() {
 	r.cancel()
-	select {
-	case <-r.done:
-	case <-time.After(stopWait):
-	}
+	tasks.Await(func() {
+		select {
+		case <-r.done:
+		case <-time.After(stopWait):
+		}
+	})
 }
 
 // HandleJob declares fn as this worker's handler for job requests named name.
@@ -642,16 +647,22 @@ func (w *Base) waitWorkersReady(ctx context.Context, workerNames []string, timeo
 		deadline = timer.C
 	}
 
-	for _, ch := range ready {
-		select {
-		case <-ch:
-		case <-deadline:
-			return fmt.Errorf("%w: workers not ready within timeout", jobcontext.ErrGroup)
-		case <-ctx.Done():
-			return ctx.Err()
+	// Waited for off the loop of the task asking, if it is one.
+	var err error
+	tasks.Await(func() {
+		for _, ch := range ready {
+			select {
+			case <-ch:
+			case <-deadline:
+				err = fmt.Errorf("%w: workers not ready within timeout", jobcontext.ErrGroup)
+				return
+			case <-ctx.Done():
+				err = ctx.Err()
+				return
+			}
 		}
-	}
-	return nil
+	})
+	return err
 }
 
 // reportGroupEvent hands an event to whoever is watching the group it belongs

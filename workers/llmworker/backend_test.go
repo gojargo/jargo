@@ -18,6 +18,7 @@ import (
 	"github.com/gojargo/jargo/pipeline/jobcontext"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/workers"
 	"github.com/gojargo/jargo/workers/llmworker"
 )
@@ -116,7 +117,7 @@ func (s *scriptedLLM) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 			return err
 		}
 		if s.settle > 0 {
-			time.Sleep(s.settle)
+			_ = tasks.Sleep(ctx, s.settle)
 		}
 	}
 	return s.PushFrame(ctx, frames.NewLLMFullResponseEndFrame(), processor.Downstream)
@@ -167,10 +168,14 @@ func bookTaxi() frames.Tool {
 // canceled before answering.
 func slowLookup(started chan<- struct{}, mayFinish <-chan struct{}) llm.FunctionCallHandler {
 	return func(ctx context.Context, p llm.FunctionCallParams) error {
-		started <- struct{}{}
-		select {
-		case <-mayFinish:
-		case <-ctx.Done():
+		tasks.Await(func() {
+			started <- struct{}{}
+			select {
+			case <-mayFinish:
+			case <-ctx.Done():
+			}
+		})
+		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return p.Result(ctx, `{"found":true}`, nil)

@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/registry"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/workers"
 	"github.com/gojargo/jargo/workers/llmworker"
 )
@@ -196,7 +197,7 @@ func gatedTool(h **harness, name string, gate <-chan struct{}, fn toolFunc) fram
 			if fn != nil {
 				fn(ctx, *h)
 			}
-			<-gate
+			tasks.Await(func() { <-gate })
 			return nil
 		}),
 	}
