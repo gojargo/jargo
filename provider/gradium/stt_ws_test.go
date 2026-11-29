@@ -406,6 +406,74 @@ func TestSTTRecvReportsAProtocolError(t *testing.T) {
 	}
 }
 
+// TestSTTRecvReadsOnAfterTheWindowCloses checks the wait for trailing words
+// leaves the connection as it found it. The wait gives up on its read when the
+// window closes, and the session reads on: what the server sends afterwards is
+// the next result.
+func TestSTTRecvReadsOnAfterTheWindowCloses(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
+		ctx := r.Context()
+		send := func(m map[string]any) bool {
+			b, err := json.Marshal(m)
+			return err == nil && conn.Write(ctx, websocket.MessageText, b) == nil
+		}
+		if _, _, err := conn.Read(ctx); err != nil { // the setup
+			return
+		}
+		if !send(map[string]any{msgType: "ready"}) ||
+			!send(map[string]any{msgType: msgText, "text": "hello"}) ||
+			!send(map[string]any{msgType: msgFlushed, "flush_id": 1}) {
+			return
+		}
+		for {
+			_, data, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			m := map[string]any{}
+			// The second flush is asked for once the first transcript is out.
+			if json.Unmarshal(data, &m) == nil && m[msgType] == msgFlush && m["flush_id"] == "2" {
+				if !send(map[string]any{msgType: msgText, "text": "again"}) {
+					return
+				}
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	s, err := sttConn("ws"+strings.TrimPrefix(srv.URL, "http")).Connect(context.Background(), 16000)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	finalize(t, s)
+
+	if _, err := s.Recv(); err != nil { // the interim
+		t.Fatalf("Recv: %v", err)
+	}
+	final, err := s.Recv()
+	if err != nil {
+		t.Fatalf("Recv: %v", err)
+	}
+	if final[0].Text != "hello" || !final[0].FromFinalize {
+		t.Fatalf("result = %+v, want the flushed transcript", final[0])
+	}
+
+	finalize(t, s)
+	next, err := s.Recv()
+	if err != nil {
+		t.Fatalf("Recv after the window: %v", err)
+	}
+	if next[0].Text != "again" || next[0].Final {
+		t.Errorf("result = %+v, want what the server sent after the window", next[0])
+	}
+}
+
 // TestSTTConnectReportsAnUnreachableEndpoint checks a dial that fails is
 // reported.
 func TestSTTConnectReportsAnUnreachableEndpoint(t *testing.T) {

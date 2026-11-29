@@ -9,26 +9,70 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/stt"
-	"github.com/gojargo/jargo/tasks"
 )
 
-// newTestStream builds a stream with no connection under it. The read task is
-// what talks to the connection, so feeding its queue drives the stream exactly
-// as the server would.
+// scriptedConn is a connection whose messages a test scripts. A read given up
+// on leaves the message it waited for to the next one, and once reading fails
+// every read reports the failure, as a wsutil connection does. Nothing can be
+// written on it, as on no connection at all.
+type scriptedConn struct {
+	reads  chan sttRead
+	failed error
+}
+
+func newScriptedConn() *scriptedConn { return &scriptedConn{reads: make(chan sttRead, 64)} }
+
+func (c *scriptedConn) Read(ctx context.Context) (websocket.MessageType, []byte, error) {
+	if c.failed != nil {
+		return 0, nil, c.failed
+	}
+	var r sttRead
+	select {
+	case r = <-c.reads:
+	default:
+		select {
+		case r = <-c.reads:
+		case <-ctx.Done():
+			return 0, nil, ctx.Err()
+		}
+	}
+	if r.err != nil {
+		c.failed = r.err
+		return 0, nil, r.err
+	}
+	data, err := json.Marshal(r.msg)
+	return websocket.MessageText, data, err
+}
+
+func (c *scriptedConn) Write(context.Context, websocket.MessageType, []byte) error {
+	return errSTTNotConnected
+}
+
+func (c *scriptedConn) Close(websocket.StatusCode, string) error { return nil }
+
+// newTestStream builds a stream on a scripted connection, so feeding it drives
+// the stream exactly as the server would.
 func newTestStream() *sttStream {
 	return &sttStream{
-		ctx:   context.Background(),
-		lang:  "en",
-		reads: tasks.NewQueue[sttRead](),
+		ctx:  context.Background(),
+		lang: "en",
+		conn: newScriptedConn(),
 	}
 }
 
-// feed queues messages as the read task would have delivered them.
+// script is the stream's scripted connection.
+func (s *sttStream) script() *scriptedConn {
+	c, _ := s.conn.(*scriptedConn) // every test stream is built on one
+	return c
+}
+
+// feed sends messages as the server would have.
 func (s *sttStream) feed(msgs ...sttMessage) {
 	for _, m := range msgs {
-		s.reads.Put(sttRead{msg: m})
+		s.script().reads <- sttRead{msg: m}
 	}
 }
 
@@ -176,10 +220,11 @@ func TestRecvIgnoresAFlushWithNothingToSettle(t *testing.T) {
 }
 
 // TestRecvEndsWhenTheReaderStops covers the connection going away: the stream
-// reports the end rather than blocking on a queue nobody will add to again.
+// reports the end rather than blocking on a connection nothing will arrive on
+// again.
 func TestRecvEndsWhenTheReaderStops(t *testing.T) {
 	s := newTestStream()
-	s.reads.Put(sttRead{err: io.EOF})
+	s.script().reads <- sttRead{err: io.EOF}
 
 	if _, err := s.Recv(); err == nil {
 		t.Error("the stream did not report the reader having stopped")
@@ -191,8 +236,8 @@ func TestRecvEndsWhenTheReaderStops(t *testing.T) {
 //nolint:gochecknoglobals // test sentinel
 var errDropped = errors.New("connection dropped")
 
-// drop queues the connection failing, as the reader would have delivered it.
-func (s *sttStream) drop() { s.reads.Put(sttRead{err: errDropped}) }
+// drop fails the connection after what was fed before it.
+func (s *sttStream) drop() { s.script().reads <- sttRead{err: errDropped} }
 
 // TestRecvADropReturnsTheTextSoFarWithoutEndingTheTurn covers the connection
 // dropping mid-utterance. The server's decoder state goes with the connection,
