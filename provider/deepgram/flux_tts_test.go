@@ -59,6 +59,24 @@ type fluxTTSServer struct {
 	messages      []map[string]any
 	dials         int
 	speechStarted bool
+	// closes is how each connection the client ended did, as the status of
+	// the close it sent, -1 for one dropped without a close.
+	closes []websocket.StatusCode
+}
+
+// closeStatuses waits up to a second for n connections to have ended, and
+// returns how each one did.
+func (f *fluxTTSServer) closeStatuses(n int) []websocket.StatusCode {
+	deadline := time.Now().Add(time.Second)
+	for {
+		f.mu.Lock()
+		got := append([]websocket.StatusCode(nil), f.closes...)
+		f.mu.Unlock()
+		if len(got) >= n || time.Now().After(deadline) {
+			return got
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // newFluxTTSServer starts a fake Flux endpoint and returns it with its URL.
@@ -89,6 +107,9 @@ func (f *fluxTTSServer) serve(w http.ResponseWriter, r *http.Request) {
 	for {
 		_, data, err := c.Read(ctx)
 		if err != nil {
+			f.mu.Lock()
+			f.closes = append(f.closes, websocket.CloseStatus(err))
+			f.mu.Unlock()
 			return
 		}
 		msg := map[string]any{}
@@ -385,6 +406,11 @@ func TestFluxTTSProtocolRoundtrip(t *testing.T) {
 	}
 	if n := server.dialCount(); n != 1 {
 		t.Errorf("dialed %d connections, want the one held for the call", n)
+	}
+	// Stopping the receive task leaves the connection open, so the end of the
+	// pipeline closes it with the closing handshake rather than dropping it.
+	if got := server.closeStatuses(1); !slices.Equal(got, []websocket.StatusCode{websocket.StatusNormalClosure}) {
+		t.Errorf("the connection ended with %v, want a normal close", got)
 	}
 }
 

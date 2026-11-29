@@ -40,6 +40,24 @@ type ttsEndpoint struct {
 	header   http.Header
 	messages []map[string]any
 	dials    int
+	// closes is how each connection the client ended did, as the status of
+	// the close it sent, -1 for one dropped without a close.
+	closes []websocket.StatusCode
+}
+
+// closeStatuses waits up to a second for n connections to have ended, and
+// returns how each one did.
+func (e *ttsEndpoint) closeStatuses(n int) []websocket.StatusCode {
+	deadline := time.Now().Add(time.Second)
+	for {
+		e.mu.Lock()
+		got := append([]websocket.StatusCode(nil), e.closes...)
+		e.mu.Unlock()
+		if len(got) >= n || time.Now().After(deadline) {
+			return got
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // newTTSEndpoint starts the fake endpoint and returns it with its URL.
@@ -73,6 +91,9 @@ func (e *ttsEndpoint) serve(w http.ResponseWriter, r *http.Request) {
 	for {
 		_, data, err := c.Read(ctx)
 		if err != nil {
+			e.mu.Lock()
+			e.closes = append(e.closes, websocket.CloseStatus(err))
+			e.mu.Unlock()
 			return
 		}
 		msg := map[string]any{}
@@ -316,6 +337,11 @@ func TestTTSSharesOneConnection(t *testing.T) {
 
 	if n := endpoint.dialCount(); n != 1 {
 		t.Errorf("dialed %d connections, want the one held for the call", n)
+	}
+	// Stopping the receive task leaves the connection open, so the end of the
+	// pipeline closes it with the closing handshake rather than dropping it.
+	if got := endpoint.closeStatuses(1); !slices.Equal(got, []websocket.StatusCode{websocket.StatusNormalClosure}) {
+		t.Errorf("the connection ended with %v, want a normal close", got)
 	}
 	var setups []any
 	for _, m := range endpoint.sent() {

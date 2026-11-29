@@ -108,6 +108,24 @@ type fakeHeyGen struct {
 	stray      []map[string]any
 	open       map[string]bool
 	accepting  map[string]bool
+	// closes is how each socket the client ended did, as the status of the
+	// close it sent, -1 for one dropped without a close.
+	closes []websocket.StatusCode
+}
+
+// closeStatuses waits up to a second for n sockets to have ended, and returns
+// how each one did.
+func (f *fakeHeyGen) closeStatuses(n int) []websocket.StatusCode {
+	deadline := time.Now().Add(time.Second)
+	for {
+		f.mu.Lock()
+		got := append([]websocket.StatusCode(nil), f.closes...)
+		f.mu.Unlock()
+		if len(got) >= n || time.Now().After(deadline) {
+			return got
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 func newFakeHeyGen(t *testing.T, configure func(*fakeHeyGen)) *fakeHeyGen {
@@ -169,6 +187,9 @@ func (f *fakeHeyGen) serve(w http.ResponseWriter, r *http.Request) {
 	for {
 		_, data, err := c.Read(ctx)
 		if err != nil {
+			f.mu.Lock()
+			f.closes = append(f.closes, websocket.CloseStatus(err))
+			f.mu.Unlock()
 			return
 		}
 		var msg map[string]any
@@ -363,6 +384,11 @@ func TestTTSStreamsAudioAndWords(t *testing.T) {
 	}
 	if words := wordTexts(down); !slices.Equal(words, []string{"Hello", "from", "HeyGen."}) {
 		t.Fatalf("words = %q", words)
+	}
+	// Stopping the receive task leaves the socket open, so the end of the
+	// pipeline closes it with the closing handshake rather than dropping it.
+	if got := f.closeStatuses(1); !slices.Equal(got, []websocket.StatusCode{websocket.StatusNormalClosure}) {
+		t.Fatalf("the socket ended with %v, want a normal close", got)
 	}
 }
 

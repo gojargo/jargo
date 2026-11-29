@@ -71,6 +71,16 @@ type captured struct {
 	query        url.Values
 	auth         string
 	messages     []map[string]any
+	// closes is how each connection the client ended did, as the status of
+	// the close it sent, -1 for one dropped without a close.
+	closes []websocket.StatusCode
+}
+
+// closeStatuses is how each connection the client ended did.
+func (c *captured) closeStatuses() []websocket.StatusCode {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]websocket.StatusCode(nil), c.closes...)
 }
 
 func (c *captured) connectionCount() int {
@@ -188,6 +198,9 @@ func fakeTTSServer(t *testing.T, opts ttsServerOptions) (endpoint string, got *c
 		for {
 			_, data, err := c.Read(ctx)
 			if err != nil {
+				got.mu.Lock()
+				got.closes = append(got.closes, websocket.CloseStatus(err))
+				got.mu.Unlock()
 				return
 			}
 			msg := map[string]any{}
@@ -982,6 +995,11 @@ func TestTTSConnectionIsClosedWhenThePipelineEnds(t *testing.T) {
 	}
 	if n := open(); n != 0 {
 		t.Errorf("%d connections still open after the pipeline ended", n)
+	}
+	// Stopping the receive task leaves the connection open, so it is closed
+	// with the closing handshake rather than dropped.
+	if got := got.closeStatuses(); !slices.Equal(got, []websocket.StatusCode{websocket.StatusNormalClosure}) {
+		t.Errorf("the connection ended with %v, want a normal close", got)
 	}
 }
 

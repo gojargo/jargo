@@ -34,6 +34,16 @@ type session struct {
 	requests []map[string]any
 	// dials counts the connections opened, and open the ones still open.
 	dials, open int
+	// closes is how each connection ended, as the status of the close the
+	// client sent, -1 for one dropped without a close.
+	closes []websocket.StatusCode
+}
+
+// closeStatuses is how each connection that ended did.
+func (s *session) closeStatuses() []websocket.StatusCode {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]websocket.StatusCode(nil), s.closes...)
 }
 
 // connections is how many connections were opened, and how many are open.
@@ -112,6 +122,9 @@ func ttsServer(t *testing.T, reply []map[string]any) (endpoint string, got *sess
 		for {
 			_, data, err := c.Read(ctx)
 			if err != nil {
+				got.mu.Lock()
+				got.closes = append(got.closes, websocket.CloseStatus(err))
+				got.mu.Unlock()
 				return
 			}
 			req := map[string]any{}
@@ -1086,6 +1099,11 @@ func TestOneConnectionForTheCall(t *testing.T) {
 	}
 	if open != 0 {
 		t.Error("the connection was left open after the pipeline ended")
+	}
+	// Stopping the receive task leaves the connection open, so it is closed
+	// with the closing handshake rather than dropped.
+	if got := seen.closeStatuses(); !slices.Equal(got, []websocket.StatusCode{websocket.StatusNormalClosure}) {
+		t.Errorf("the connection ended with %v, want a normal close", got)
 	}
 }
 

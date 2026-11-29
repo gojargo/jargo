@@ -50,6 +50,16 @@ type fakeInworld struct {
 	mu         sync.Mutex
 	handshakes int
 	messages   [][]map[string]any
+	// closes is how each connection the client ended did, as the status of
+	// the close it sent, -1 for one dropped without a close.
+	closes []websocket.StatusCode
+}
+
+// closeStatuses is how each connection the client ended did.
+func (f *fakeInworld) closeStatuses() []websocket.StatusCode {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]websocket.StatusCode(nil), f.closes...)
 }
 
 func newFakeInworld(t *testing.T, f *fakeInworld) *fakeInworld {
@@ -96,6 +106,9 @@ func (f *fakeInworld) serve(w http.ResponseWriter, r *http.Request) {
 	for {
 		_, data, err := c.Read(ctx)
 		if err != nil {
+			f.mu.Lock()
+			f.closes = append(f.closes, websocket.CloseStatus(err))
+			f.mu.Unlock()
 			return
 		}
 		var msg map[string]any
@@ -417,6 +430,37 @@ func TestRealtimeTTSDisconnectCancelsOpenContexts(t *testing.T) {
 	last := sent[len(sent)-1]
 	if !reflect.DeepEqual(last, map[string]any{"cancel_context": map[string]any{}, "contextId": "ctx-1"}) {
 		t.Errorf("last message = %v, want the context canceled", last)
+	}
+}
+
+// Ending the pipeline stops the receive task and then closes the connection on
+// the socket still open: the server sees a normal close, not a connection
+// dropped under it.
+func TestRealtimeTTSPipelineEndClosesTheConnectionGracefully(t *testing.T) {
+	f := newFakeInworld(t, &fakeInworld{silent: true})
+	b, _ := testRealtimeTTS(f, RealtimeTTSConfig{})
+
+	runTest(t, b, queue(frames.NewLLMFullResponseStartFrame()), queue(frames.NewLLMTextFrame("Hello there. ")),
+		wait(100*time.Millisecond))
+
+	handshakes := func() int {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.handshakes
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(f.closeStatuses()) < handshakes() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	got := f.closeStatuses()
+	if len(got) == 0 || len(got) != handshakes() {
+		t.Fatalf("connections ended %v of %d opened, want each one ended", got, handshakes())
+	}
+	for _, code := range got {
+		if code != websocket.StatusNormalClosure {
+			t.Errorf("the connections ended with %v, want each closed normally", got)
+			break
+		}
 	}
 }
 

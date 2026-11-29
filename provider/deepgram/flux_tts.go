@@ -528,7 +528,9 @@ func (s *fluxSynth) ReceiveMessages(ctx context.Context) error {
 		typ, data, err := conn.Read(ctx)
 		if err != nil {
 			s.mu.Lock()
-			if s.conn == conn {
+			// A read given up on, as the receive task is canceled, leaves the
+			// connection open for the disconnect to close.
+			if s.conn == conn && ctx.Err() == nil {
 				s.closed = true
 			}
 			s.mu.Unlock()
