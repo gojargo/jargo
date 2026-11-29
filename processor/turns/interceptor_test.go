@@ -127,3 +127,44 @@ func TestAStrategyBuiltOnTheEagerOneTakesItsReports(t *testing.T) {
 		}
 	})
 }
+
+// delayingEagerStop builds on the eager strategy and lets every turn end it is
+// handed through after a pause.
+type delayingEagerStop struct {
+	*turns.EagerStop
+	pause time.Duration
+}
+
+func (s *delayingEagerStop) InterceptStopped(
+	params turns.UserTurnStoppedParams, report func(turns.UserTurnStoppedParams),
+) {
+	s.After(s.pause, func() { report(params) })
+}
+
+// A strategy built on the eager one can hold a turn end back and let it
+// through later.
+func TestAStrategyBuiltOnTheEagerOneCanDelayTheTurnEnd(t *testing.T) {
+	stop := &delayingEagerStop{
+		EagerStop: turns.NewEagerStop(turns.EagerStopConfig{}),
+		pause:     150 * time.Millisecond,
+	}
+	h := newHarness(t, turns.UserTurnStrategies{
+		Start: []turns.StartStrategy{turns.NewExternalStart(turns.ExternalStartConfig{})},
+		Stop:  []turns.StopStrategy{stop},
+	}, turns.UserTurnStrategiesParams{}, 0)
+	ends := func() (n int) {
+		h.read(func() { n = len(h.stops) })
+		return n
+	}
+
+	h.send(frames.NewProposedUserStartedSpeakingFrame(),
+		frames.NewTranscriptionFrame("Hello!", "", "now"),
+		frames.NewProposedUserStoppedSpeakingFrame())
+	if n := ends(); n != 0 {
+		t.Fatalf("turn ends at once = %d, want none while the end is held", n)
+	}
+	time.Sleep(400 * time.Millisecond)
+	if n := ends(); n != 1 {
+		t.Fatalf("turn ends = %d, want the held one let through", n)
+	}
+}

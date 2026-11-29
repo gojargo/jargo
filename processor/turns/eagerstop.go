@@ -166,6 +166,12 @@ func (s *EagerStop) reset(inner func()) {
 // Setup hands the pipeline's configuration to the strategy underneath.
 func (s *EagerStop) Setup(st processor.Setup) error { return s.inner.Setup(st) }
 
+// After runs fn once d has passed, as [StopStrategyBase.After] does. It is what
+// a strategy built on this one holds a turn end back with.
+func (s *EagerStop) After(d time.Duration, fn func()) (cancel func()) {
+	return s.env.after(d, fn)
+}
+
 // Cleanup stops the speculation timer and tears the strategy down.
 func (s *EagerStop) Cleanup() {
 	s.takeSpeculation()
