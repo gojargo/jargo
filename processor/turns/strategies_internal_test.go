@@ -1646,3 +1646,19 @@ func TestTurnAnalyzerNotWaitingForATranscriptReleasesOnTheVerdict(t *testing.T) 
 
 	eventually(t, func() bool { return sp.stops() == 1 }, time.Second, "turn never released")
 }
+
+// A stop strategy built not to emit the user's stopped frame reports its
+// decisions that way.
+func TestStopStrategyBaseEmitsNoStoppedFrameWhenToldNotTo(t *testing.T) {
+	b := &plainStop{}
+	b.EnableUserSpeakingFrames = new(false)
+	spy := attachStop(b)
+
+	spy.mu.Lock()
+	b.ReportStopped()
+	spy.mu.Unlock()
+
+	if spy.stops() != 1 || spy.stopped[0].EnableUserSpeakingFrames {
+		t.Fatalf("stops = %+v, want one without the user speaking frames", spy.stopped)
+	}
+}
