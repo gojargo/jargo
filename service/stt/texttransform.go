@@ -87,6 +87,10 @@ func (t *textTransforms) transformTranscription(ctx context.Context, f frames.Fr
 	switch fr := f.(type) {
 	case *frames.TranscriptionFrame:
 		text, result, textType = &fr.Text, &fr.Result, TranscriptionFinal
+	case *frames.EagerTranscriptionFrame:
+		// A predicted end of turn is answered as if the turn had ended, so its
+		// text is rewritten as a final transcript's is.
+		text, result, textType = &fr.Text, &fr.Result, TranscriptionFinal
 	case *frames.InterimTranscriptionFrame:
 		text, result, textType = &fr.Text, &fr.Result, TranscriptionInterim
 	default:

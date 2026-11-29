@@ -126,6 +126,29 @@ func TestATranscriptATransformLeavesAloneKeepsItsResult(t *testing.T) {
 	}
 }
 
+// A predicted end of turn carries what the user said so far, so it is rewritten
+// the way a final transcript is: a reply generated from it never sees what the
+// transforms are there to keep out.
+func TestAnEagerTranscriptIsRewrittenLikeAFinalOne(t *testing.T) {
+	t.Parallel()
+	s := newConfirmingService(t)
+	s.SetTextTransformers(TextTransformer{TextType: TranscriptionFinal, Transform: maskCard})
+	pushed := pushedFrames(s)
+
+	eager := frames.NewEagerTranscriptionFrame("It's "+cardNumber, "user", "now")
+	eager.Result = "as heard"
+	pushDown(t, s, eager)
+
+	got := pushed()
+	if len(got) != 1 {
+		t.Fatalf("pushed %v, want the eager transcript", got)
+	}
+	fr, ok := got[0].(*frames.EagerTranscriptionFrame)
+	if !ok || fr.Text != "It's [card number]" || fr.Result != nil {
+		t.Fatalf("pushed %v, want the eager transcript masked and its result dropped", got[0])
+	}
+}
+
 func TestTextTransformsApplyToTheirTextTypeInOrder(t *testing.T) {
 	t.Parallel()
 	upper := func(_ context.Context, text string, _ frames.TextType) (string, error) {
