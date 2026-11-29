@@ -1,0 +1,76 @@
+package llm
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gojargo/jargo/event"
+	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/processor"
+)
+
+// The handler can finish while its deadline is being processed. Its task is gone
+// by the time the cancellation lands, but the deadline has settled the call and
+// rejected its result, so the pipeline is still told the call is over, inference
+// is asked for, and the application hears of it.
+func TestATimeoutSettlesACallWithNoTaskLeftToCancel(t *testing.T) {
+	svc := New("FakeLLM", generatorFunc(func(context.Context, *frames.LLMContext, Emit) error { return nil }))
+	svc.RegisterFunction("quick", func(context.Context, FunctionCallParams) error { return nil })
+
+	var (
+		mu     sync.Mutex
+		pushed []frames.Frame
+	)
+	event.On(svc.Events(), processor.EventBeforePushFrame, func(_ context.Context, f frames.Frame) {
+		if _, ok := f.(*frames.FunctionCallCancelFrame); !ok {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if sibling, ok := f.Base().BroadcastSiblingID(); ok {
+			for _, p := range pushed {
+				if p.ID() == sibling {
+					return
+				}
+			}
+		}
+		pushed = append(pushed, f)
+	})
+	canceled := make(chan []frames.ToolCall, 1)
+	svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.ToolCall) { canceled <- calls })
+
+	item, ok := svc.lookupFunction("quick")
+	if !ok {
+		t.Fatal("quick is not registered")
+	}
+	call := &functionCall{item: item, name: "quick", toolCallID: "call_1", convo: frames.NewLLMContext("")}
+
+	// No task is tracked for the call, exactly as when the handler beat the
+	// deadline to the finish.
+	svc.callsMu.Lock()
+	tracked := len(svc.calls)
+	svc.callsMu.Unlock()
+	if tracked != 0 {
+		t.Fatalf("%d calls tracked, want none", tracked)
+	}
+	svc.timeoutFunctionCall(t.Context(), call)
+
+	select {
+	case calls := <-canceled:
+		if len(calls) != 1 || calls[0].ID != "call_1" {
+			t.Errorf("canceled calls = %+v, want call_1", calls)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the application was never told the call was canceled")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(pushed) != 1 {
+		t.Fatalf("cancel frames = %d, want 1", len(pushed))
+	}
+	if cancel, _ := pushed[0].(*frames.FunctionCallCancelFrame); !cancel.RunLLM {
+		t.Error("the deadline did not ask for inference")
+	}
+}

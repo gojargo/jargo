@@ -1,0 +1,117 @@
+package llm_test
+
+import (
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gojargo/jargo/service/llm"
+)
+
+// What an application or a framework component appends follows the prompt
+// after a blank line.
+func TestAnAppendedInstructionFollowsThePrompt(t *testing.T) {
+	svc := llm.New("FakeLLM", plainGenerator{})
+	svc.SetSystemInstruction("APP")
+	svc.AppendSystemInstruction("GUIDE")
+	if got := svc.SystemInstruction(); got != "APP\n\nGUIDE" {
+		t.Errorf("SystemInstruction = %q, want %q", got, "APP\n\nGUIDE")
+	}
+}
+
+// With no prompt of its own, an appended instruction stands alone.
+func TestAnAppendedInstructionWithNoPromptStandsAlone(t *testing.T) {
+	svc := llm.New("FakeLLM", plainGenerator{})
+	svc.AppendSystemInstruction("GUIDE")
+	if got := svc.SystemInstruction(); got != "GUIDE" {
+		t.Errorf("SystemInstruction = %q, want %q", got, "GUIDE")
+	}
+}
+
+func TestAppendedInstructionsJoinInOrder(t *testing.T) {
+	svc := llm.New("FakeLLM", plainGenerator{})
+	svc.SetSystemInstruction("APP")
+	svc.AppendSystemInstruction("G1")
+	svc.AppendSystemInstruction("G2")
+	if got := svc.SystemInstruction(); got != "APP\n\nG1\n\nG2" {
+		t.Errorf("SystemInstruction = %q, want %q", got, "APP\n\nG1\n\nG2")
+	}
+}
+
+// A prompt set after something was appended goes first, and keeps what was
+// appended.
+func TestAPromptSetAfterAnAppendComposes(t *testing.T) {
+	svc := llm.New("FakeLLM", plainGenerator{})
+	svc.AppendSystemInstruction("GUIDE")
+	svc.SetSystemInstruction("APP")
+	if got := svc.SystemInstruction(); got != "APP\n\nGUIDE" {
+		t.Errorf("SystemInstruction = %q, want %q", got, "APP\n\nGUIDE")
+	}
+}
+
+// Every tool sync composes the instruction again, so an unchanged one is not
+// logged again.
+func TestTheComposedInstructionIsLoggedOnlyWhenItChanges(t *testing.T) {
+	logs := &lockedLog{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	svc := llm.New("FakeLLM", plainGenerator{})
+	svc.SetSystemInstruction("APP")
+	before := len(logs.lines("DEBUG", "composed system instruction"))
+
+	svc.AppendSystemInstruction("GUIDE")
+	syncTools(svc)
+	syncTools(svc)
+	svc.AppendSystemInstruction("MORE")
+
+	if got := len(logs.lines("DEBUG", "composed system instruction")) - before; got != 2 {
+		t.Errorf("the instruction was logged %d times, want once per change (2)", got)
+	}
+}
+
+// A cancellable tool composes its guidance after what was appended, without
+// repeating it.
+func TestTheCancelToolGuidanceFollowsWhatWasAppended(t *testing.T) {
+	svc := llm.New("FakeLLM", plainGenerator{})
+	svc.SetSystemInstruction("APP")
+	svc.AppendSystemInstruction("GUIDE")
+	svc.RegisterFunction("write_report", noop,
+		llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+	syncTools(svc)
+
+	got := svc.SystemInstruction()
+	if !strings.HasPrefix(got, "APP\n\nGUIDE\n\n") {
+		t.Errorf("SystemInstruction = %q, want the prompt and what was appended first", got)
+	}
+	if n := strings.Count(got, "GUIDE"); n != 1 {
+		t.Errorf("what was appended appears %d times, want once", n)
+	}
+	if got == "APP\n\nGUIDE" {
+		t.Error("the cancellable tool's guidance was not composed")
+	}
+}
+
+// Turning turn completion on composes its instructions after what was
+// appended, once.
+func TestTurnCompletionInstructionsFollowWhatWasAppended(t *testing.T) {
+	svc := llm.New("FakeLLM", plainGenerator{})
+	svc.SetSystemInstruction("APP")
+	svc.AppendSystemInstruction("GUIDE")
+	task, stop := runLLM(t, svc)
+	defer stop()
+
+	task.QueueFrame(turnCompletionUpdate())
+	if !waitFor(3*time.Second, func() bool { return svc.SystemInstruction() != "APP\n\nGUIDE" }) {
+		t.Fatal("the turn completion instructions were never composed")
+	}
+	got := svc.SystemInstruction()
+	if !strings.HasPrefix(got, "APP\n\nGUIDE\n\n") {
+		t.Errorf("SystemInstruction = %q, want the prompt and what was appended first", got)
+	}
+	if n := strings.Count(got, "GUIDE"); n != 1 {
+		t.Errorf("what was appended appears %d times, want once", n)
+	}
+}
