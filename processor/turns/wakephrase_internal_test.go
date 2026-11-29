@@ -209,3 +209,111 @@ func TestWakeChinesePhraseInsideSentence(t *testing.T) {
 		}
 	})
 }
+
+// isAwake reads the strategy's state under the spy's mutex, which its timeout
+// task takes before it acts.
+func (s *spy) isAwake(w *WakePhraseStart) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return w.awake
+}
+
+// An interim transcript is never matched against the wake phrases: only a final
+// one can wake the strategy.
+func TestWakeAnInterimTranscriptIsNotMatched(t *testing.T) {
+	s := newWake(10 * time.Second)
+	sp := attachStart(s)
+	defer s.Cleanup()
+
+	if got := sp.send(s, interim("hey jargo")); got != Stop {
+		t.Errorf("Process(interim) = %v, want Stop", got)
+	}
+	if sp.isAwake(s) || sp.starts() != 0 {
+		t.Error("an interim transcript woke the strategy")
+	}
+}
+
+// A phrase that is blank once its punctuation is stripped is ignored, rather
+// than matching every transcript.
+func TestWakeABlankPhraseStartsNoTurn(t *testing.T) {
+	for _, phrase := range []string{"", " \t", "!!!"} {
+		t.Run(phrase, func(t *testing.T) {
+			s := NewWakePhraseStart(WakePhraseStartConfig{Phrases: []string{phrase}, Timeout: 10 * time.Second})
+			sp := attachStart(s)
+			defer s.Cleanup()
+
+			if got := sp.send(s, transcript("hello world")); got != Stop {
+				t.Errorf("Process = %v, want Stop", got)
+			}
+			if sp.isAwake(s) || sp.starts() != 0 {
+				t.Error("a blank phrase woke the strategy")
+			}
+		})
+	}
+}
+
+// Asleep, the strategy holds the user starting to speak back from the
+// strategies after it, and starts no turn.
+func TestWakeTheUserSpeakingWhileAsleepIsHeldBack(t *testing.T) {
+	s := newWake(10 * time.Second)
+	sp := attachStart(s)
+	defer s.Cleanup()
+
+	if got := sp.send(s, frames.NewVADUserStartedSpeakingFrame(0, time.Now())); got != Stop {
+		t.Errorf("Process(vad) = %v, want Stop", got)
+	}
+	if sp.isAwake(s) || sp.starts() != 0 {
+		t.Error("the VAD woke the strategy")
+	}
+}
+
+// A turn starting keeps the strategy awake.
+func TestWakeATurnStartingKeepsTheStrategyAwake(t *testing.T) {
+	s := newWake(10 * time.Second)
+	sp := attachStart(s)
+	defer s.Cleanup()
+
+	sp.send(s, transcript("hey jargo"))
+	if !sp.isAwake(s) {
+		t.Fatal("the wake phrase did not wake the strategy")
+	}
+
+	sp.mu.Lock()
+	s.TurnStarted()
+	sp.mu.Unlock()
+
+	if !sp.isAwake(s) {
+		t.Error("a turn starting put the strategy to sleep")
+	}
+}
+
+// The user or the bot speaking starts the inactivity timeout over, and the
+// strategy goes back to sleep once a whole timeout passes without either.
+func TestWakeActivityStartsTheTimeoutOver(t *testing.T) {
+	const timeout = 400 * time.Millisecond
+	s := newWake(timeout)
+	sp := attachStart(s)
+	defer s.Cleanup()
+
+	sp.send(s, transcript("hey jargo"))
+	if !sp.isAwake(s) {
+		t.Fatal("the wake phrase did not wake the strategy")
+	}
+
+	time.Sleep(timeout / 2)
+	sp.send(s, frames.NewUserSpeakingFrame())
+	if !sp.isAwake(s) {
+		t.Fatal("asleep before the timeout passed")
+	}
+
+	// A whole timeout has now passed since the phrase: only the user speaking
+	// kept the strategy awake.
+	time.Sleep(timeout / 2)
+	sp.send(s, frames.NewBotSpeakingFrame())
+	if !sp.isAwake(s) {
+		t.Fatal("the user speaking did not start the timeout over")
+	}
+
+	eventually(t, func() bool { return !sp.isAwake(s) }, 3*timeout,
+		"the strategy never went back to sleep after the last activity")
+}
