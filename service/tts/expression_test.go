@@ -1202,6 +1202,18 @@ func TestAModelChangeToOneWithoutExpressionIsBroadcast(t *testing.T) {
 	}
 }
 
+func TestAChangeThatKeepsTheExpressionIsNotBroadcast(t *testing.T) {
+	syn := &modelSynth{settingsSynth{store: settings.TTS{Model: settings.Set("plain")}}}
+
+	_, up := runExpressive(t, false, []frames.Frame{
+		frames.NewTTSUpdateSettingsFrame(&settings.TTS{Model: settings.Set("basic")}),
+	}, tts.New("ModelTTS", syn))
+
+	if metadata := metadataFrames(up); len(metadata) != 1 {
+		t.Fatalf("metadata = %v, want only the one at start", metadata)
+	}
+}
+
 func TestNothingIsBroadcastWithoutExpressiveConversation(t *testing.T) {
 	capabilities := &expressive.ExpressionCapabilities{Emphasis: true}
 	down, up := runExpressive(t, true, nil, tts.New("SilentTTS", &declaringSynth{capabilities: capabilities}))

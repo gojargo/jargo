@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"log/slog"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -290,5 +292,51 @@ func TestContextAudioInterruptionDropsTheHeldAudio(t *testing.T) {
 	}
 	if !bytes.Equal(joined(reply), resampledWhole(t, clip, 16000)) {
 		t.Error("the reply after the interruption differs from its clip resampled in one go")
+	}
+}
+
+// TestContextAudioAtTheServiceRatePassesThroughUntouched checks audio already
+// at the service rate comes out exactly as the provider sent it.
+func TestContextAudioAtTheServiceRatePassesThroughUntouched(t *testing.T) {
+	clip := tone(resampleServiceRate, 4000)
+	var chunks []rateChunk
+	for _, c := range splitPCM(clip, 4) {
+		chunks = append(chunks, rateChunk{c, resampleServiceRate})
+	}
+
+	got := joined(audioOf(speakResampled(t, &chunkSynth{chunks: chunks})))
+
+	if !bytes.Equal(got, clip) {
+		t.Errorf("came out as %d bytes differing from the %d sent", len(got), len(clip))
+	}
+}
+
+// TestEachContextLogsItsResamplingOnce checks resampling is logged once per
+// context that needs it, and not at all for audio at the service rate.
+func TestEachContextLogsItsResamplingOnce(t *testing.T) {
+	var logs syncBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	speakResampled(t, &chunkSynth{chunks: []rateChunk{
+		{tone(16000, 2000), 16000},
+		{tone(16000, 2000), 16000},
+		{tone(resampleServiceRate, 2000), resampleServiceRate},
+	}}, frames.NewTTSSpeakFrame("Again."))
+
+	var resampling []string
+	for line := range strings.Lines(logs.String()) {
+		if strings.Contains(line, "resampling tts audio to the service rate") {
+			resampling = append(resampling, line)
+		}
+	}
+	if len(resampling) != 2 {
+		t.Fatalf("resampling logged %d times, want once per context:\n%s", len(resampling), strings.Join(resampling, ""))
+	}
+	for _, line := range resampling {
+		if !strings.Contains(line, "from=16000") {
+			t.Errorf("logged resampling audio at the service rate: %s", line)
+		}
 	}
 }

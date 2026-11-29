@@ -3,11 +3,6 @@ package tts
 // Text reaches the conversation only once audio shows it was spoken. A context
 // that produces no audio adds none of its text, and frames queued behind text
 // still waiting for its audio keep their place.
-//
-// Ported from upstream's tests for the same behavior. Its two tests of a skipped
-// code block sent to the service as an AggregatedTextFrame are not: this
-// service does not yet speak or skip an incoming AggregatedTextFrame by its
-// type, and queues it as it is.
 
 import (
 	"context"
@@ -18,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/frames"
+	ttstext "github.com/gojargo/jargo/text"
 )
 
 // noAudioStopTimeout is how long a context in these tests waits for more audio
@@ -152,5 +148,82 @@ func TestAnUnusableServiceAddsNoTextToTheContext(t *testing.T) {
 	}
 	if hasTTSText(down) {
 		t.Errorf("text reached the context: %q", contextText(down))
+	}
+}
+
+// skippedCodeType is the kind of unit the service below leaves out of speech.
+const skippedCodeType = frames.TextType("code")
+
+// codeReply is a streamed reply with a block the service leaves out between two
+// sentences.
+func codeReply() []frames.Frame {
+	return []frames.Frame{
+		frames.NewLLMFullResponseStartFrame(),
+		frames.NewLLMTextFrame("Here is the code."),
+		frames.NewAggregatedTextFrame("some code", skippedCodeType),
+		frames.NewLLMTextFrame(" Done."),
+		frames.NewLLMFullResponseEndFrame(),
+		sleepFor(4 * noAudioStopTimeout),
+	}
+}
+
+// newCodeReplyBase streams tokens to syn and leaves code out of speech.
+func newCodeReplyBase(syn Synthesizer) *Base {
+	b := newNoAudioBase(syn)
+	b.SetTextAggregator(ttstext.NewTokenAggregator())
+	b.SetSkipTextTypes(skippedCodeType)
+	return b
+}
+
+// contextEntries is the text reaching the conversation, spoken and skipped, in
+// order.
+func contextEntries(down []frames.Frame) []string {
+	var out []string
+	for _, f := range down {
+		switch fr := f.(type) {
+		case *frames.TTSTextFrame:
+			if fr.AppendToContext {
+				out = append(out, fr.Text)
+			}
+		case *frames.AggregatedTextFrame:
+			if fr.AppendToContext && !fr.WillBeSpoken {
+				out = append(out, fr.Text)
+			}
+		}
+	}
+	return out
+}
+
+func TestSkippedTextKeepsItsPlaceBehindTextAwaitingAudio(t *testing.T) {
+	syn := &lateAudioSynth{speaks: true}
+	down := runBase(t, newCodeReplyBase(syn), codeReply()...)
+	syn.wg.Wait()
+
+	var got []string
+	for _, e := range contextEntries(down) {
+		got = append(got, strings.TrimSpace(e))
+	}
+	if want := []string{"Here is the code.", "some code", "Done."}; !slices.Equal(got, want) {
+		t.Fatalf("context entries = %q, want %q", got, want)
+	}
+}
+
+func TestASilentStreamingContextKeepsOnlyItsSkippedText(t *testing.T) {
+	down := runBase(t, newCodeReplyBase(&lateAudioSynth{}), codeReply()...)
+
+	if hasTTSText(down) {
+		t.Errorf("spoken text reached the conversation from a silent context: %s", frameNames(down))
+	}
+	if got := contextEntries(down); !slices.Equal(got, []string{"some code"}) {
+		t.Fatalf("context entries = %q, want only the skipped text", got)
+	}
+	skipped := slices.IndexFunc(down, func(f frames.Frame) bool {
+		af, ok := f.(*frames.AggregatedTextFrame)
+		return ok && af.SkipTTS != nil && *af.SkipTTS
+	})
+	stopped := slices.IndexFunc(down, func(f frames.Frame) bool { _, ok := f.(*frames.TTSStoppedFrame); return ok })
+	if skipped < 0 || stopped < 0 || skipped > stopped {
+		t.Errorf("skipped text at %d, stop frame at %d: want the skipped text first: %s",
+			skipped, stopped, frameNames(down))
 	}
 }
