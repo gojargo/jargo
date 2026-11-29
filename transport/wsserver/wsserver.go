@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -289,11 +290,16 @@ func (t *Transport) Events() *event.Registry { return t.inputTransport().Events(
 // is set up and gives it back when it stops, and the connection closes once
 // neither side holds it.
 type Session struct {
-	conn      *websocket.Conn
-	writeMu   sync.Mutex
-	closeOnce sync.Once
-	doneOnce  sync.Once
-	done      chan struct{}
+	conn    *websocket.Conn
+	writeMu sync.Mutex
+	// closing is set by the first Close or abort, which does the closing. It
+	// is a flag rather than a sync.Once, so a later call returns at once
+	// instead of waiting on a lock the first holds for as long as the close
+	// takes: that wait would hold the session's loop, which the first needs
+	// back to finish.
+	closing  atomic.Bool
+	doneOnce sync.Once
+	done     chan struct{}
 
 	mu sync.Mutex
 	// pending are messages read off the socket before the transport was built,
@@ -446,38 +452,41 @@ func (s *Session) signalDone() {
 //
 // The close runs on a goroutine of its own and is waited for off the loop, so
 // the rest of the session runs meanwhile, the receive task reading the
-// client's answer included.
+// client's answer included. A call made while another is closing returns at
+// once.
 func (s *Session) Close() {
-	s.closeOnce.Do(func() {
-		s.signalDone()
-		closed := make(chan struct{})
-		go func() {
-			defer close(closed)
-			_ = s.conn.Close(websocket.StatusNormalClosure, "")
-			s.endRead()
-			_ = s.conn.CloseNow()
-		}()
-		tasks.Await(func() {
-			timer := time.NewTimer(s.closeTimeout)
-			defer timer.Stop()
-			select {
-			case <-closed:
-			case <-timer.C:
-				slog.Debug("wsserver: the client did not answer the close in time; proceeding with shutdown",
-					"timeout", s.closeTimeout)
-			}
-		})
+	if !s.closing.CompareAndSwap(false, true) {
+		return
+	}
+	s.signalDone()
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		_ = s.conn.Close(websocket.StatusNormalClosure, "")
+		s.endRead()
+		_ = s.conn.CloseNow()
+	}()
+	tasks.Await(func() {
+		timer := time.NewTimer(s.closeTimeout)
+		defer timer.Stop()
+		select {
+		case <-closed:
+		case <-timer.C:
+			slog.Debug("wsserver: the client did not answer the close in time; proceeding with shutdown",
+				"timeout", s.closeTimeout)
+		}
 	})
 }
 
 // abort tears the socket down without the close handshake and signals Done. It
 // is for a session that never started: there is no conversation to end politely.
 func (s *Session) abort() {
-	s.closeOnce.Do(func() {
-		s.endRead()
-		s.signalDone()
-		_ = s.conn.CloseNow()
-	})
+	if !s.closing.CompareAndSwap(false, true) {
+		return
+	}
+	s.endRead()
+	s.signalDone()
+	_ = s.conn.CloseNow()
 }
 
 func channels(n int) int {
@@ -503,8 +512,10 @@ type InputTransport struct {
 	// peer hanging up.
 	stopping bool
 
-	holdOnce    sync.Once
-	releaseOnce sync.Once
+	holdOnce sync.Once
+	// released is set by the first release of the input's hold. It is a flag
+	// rather than a sync.Once for the reason Session.closing is.
+	released atomic.Bool
 }
 
 // NewInputTransport builds the input of t, over its session and with its
@@ -612,7 +623,9 @@ func (in *InputTransport) StopReading(context.Context) error {
 	in.mu.Lock()
 	in.stopping = true
 	in.mu.Unlock()
-	in.releaseOnce.Do(in.sess.release)
+	if in.released.CompareAndSwap(false, true) {
+		in.sess.release()
+	}
 	return nil
 }
 
@@ -699,8 +712,10 @@ type OutputTransport struct {
 	// start the clock from there.
 	nextSend time.Time
 
-	holdOnce    sync.Once
-	releaseOnce sync.Once
+	holdOnce sync.Once
+	// released is set by the first release of the output's hold. It is a flag
+	// rather than a sync.Once for the reason Session.closing is.
+	released atomic.Bool
 }
 
 // chunkDuration is how long one chunk of 16-bit PCM takes to play.
@@ -862,6 +877,13 @@ func (out *OutputTransport) WriteFrame(ctx context.Context, f frames.Frame) (boo
 	return true, nil
 }
 
+// release gives back the output's hold on the connection, once.
+func (out *OutputTransport) release() {
+	if out.released.CompareAndSwap(false, true) {
+		out.sess.release()
+	}
+}
+
 // Setup takes the output's hold on the connection, so that it is not closed
 // under the output while there is still audio to send. See Session.
 func (out *OutputTransport) Setup(ctx context.Context, s processor.Setup) error {
@@ -875,7 +897,7 @@ func (out *OutputTransport) Setup(ctx context.Context, s processor.Setup) error 
 // rather than waiting for the pipeline to be torn down.
 func (out *OutputTransport) Cleanup(ctx context.Context) error {
 	err := out.BaseOutput.Cleanup(ctx)
-	out.releaseOnce.Do(out.sess.release)
+	out.release()
 	return err
 }
 
@@ -920,7 +942,7 @@ func (out *OutputTransport) ProcessFrame(ctx context.Context, f frames.Frame, di
 		// The base drained the outgoing audio before this ran, so everything the
 		// call had to say has been written. Give the hold back, which closes the
 		// connection once the input has given up its own.
-		out.releaseOnce.Do(out.sess.release)
+		out.release()
 	}
 	return nil
 }
