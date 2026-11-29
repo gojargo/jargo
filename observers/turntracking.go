@@ -7,6 +7,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // TurnTrackingConfig configures a TurnTracking observer.
@@ -163,16 +164,22 @@ func (o *TurnTracking) endTurn(at time.Duration, interrupted bool) {
 // scheduleEnd arms the turn-end timer for the current turn, to end it as of at,
 // the moment the bot fell silent. The turn-number guard makes a late fire a
 // no-op if a new turn has since started.
+//
+// The timer fires on a goroutine of its own, so the turn is ended through the
+// loop of the session the observer is told about, as one step among its tasks.
 func (o *TurnTracking) scheduleEnd(at time.Duration) {
 	o.cancelTimer()
 	turn := o.count
+	loop := tasks.Current().Loop()
 	o.timer = time.AfterFunc(*o.cfg.TurnEndTimeout, func() {
-		o.mu.Lock()
-		defer o.mu.Unlock()
-		if o.active && !o.botTalk && o.count == turn {
-			o.endTurn(at, false)
-			o.timer = nil
-		}
+		loop.Run(func() {
+			o.mu.Lock()
+			defer o.mu.Unlock()
+			if o.active && !o.botTalk && o.count == turn {
+				o.endTurn(at, false)
+				o.timer = nil
+			}
+		})
 	})
 }
 

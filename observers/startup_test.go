@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/observers"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // slowStart holds the StartFrame for a while before passing it on, standing in
@@ -31,7 +32,7 @@ func (p *slowStart) ProcessFrame(ctx context.Context, f frames.Frame, dir proces
 		return err
 	}
 	if _, ok := f.(*frames.StartFrame); ok {
-		time.Sleep(p.delay)
+		_ = tasks.Sleep(ctx, p.delay)
 	}
 	return p.PushFrame(ctx, f, dir)
 }
@@ -53,7 +54,7 @@ func (p *slowSetup) Setup(ctx context.Context, s processor.Setup) error {
 	if err := p.Base.Setup(ctx, s); err != nil {
 		return err
 	}
-	time.Sleep(p.delay)
+	_ = tasks.Sleep(ctx, p.delay)
 	return nil
 }
 
