@@ -115,15 +115,24 @@ func TestInterruptionKeepsOvertakenTextInTheInterruptedTurn(t *testing.T) {
 	// aggregator's queue when the interruption is taken past them. The frame
 	// the paused aggregator holds is one that is handled the moment it is
 	// released, ahead of the rest.
-	h.assistant.PauseProcessingSystemFrames()
-	for _, f := range []frames.Frame{
-		frames.NewBotSpeakingFrame(), word("at"), word("six"), frames.NewInterruptionFrame(),
-	} {
-		if err := h.assistant.QueueFrame(context.Background(), f, processor.Downstream); err != nil {
-			t.Fatal(err)
+	// Queued as one step of the session's loop, as a processor upstream of the
+	// aggregator would queue them.
+	var queueErr error
+	h.assistant.EventLoop().Run(func() {
+		h.assistant.PauseProcessingSystemFrames()
+		for _, f := range []frames.Frame{
+			frames.NewBotSpeakingFrame(), word("at"), word("six"), frames.NewInterruptionFrame(),
+		} {
+			if err := h.assistant.QueueFrame(context.Background(), f, processor.Downstream); err != nil {
+				queueErr = err
+				break
+			}
 		}
+		h.assistant.ResumeProcessingSystemFrames()
+	})
+	if queueErr != nil {
+		t.Fatal(queueErr)
 	}
-	h.assistant.ResumeProcessingSystemFrames()
 	settle()
 
 	h.task.QueueFrames([]frames.Frame{
