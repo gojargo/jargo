@@ -72,6 +72,10 @@ type Group struct {
 	WorkerNames []string
 	// CancelOnError reports whether one worker failing calls off the rest.
 	CancelOnError bool
+	// Cancellable reports whether a requester outside the worker may ask for
+	// the group to be called off. NewGroup sets it; the worker running the
+	// group takes it from the request before anyone else sees the group.
+	Cancellable bool
 
 	mu sync.Mutex
 	// responses is what each worker returned so far, by worker name. A group cut
@@ -110,6 +114,7 @@ func NewGroup(jobID string, workerNames []string, cancelOnError bool) *Group {
 		JobID:         jobID,
 		WorkerNames:   names,
 		CancelOnError: cancelOnError,
+		Cancellable:   true,
 		responses:     make(map[string]map[string]any),
 		done:          make(chan struct{}),
 		arrived:       make(chan struct{}, 1),

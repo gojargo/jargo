@@ -938,3 +938,76 @@ func TestCancelInterruptsRunningHandler(t *testing.T) {
 		t.Errorf("status = %q, want the job called off", responses[0].Status)
 	}
 }
+
+// Calling a group off on request from outside the worker, which the request's
+// Cancellable governs.
+
+// startGroup opens a group on w1, a worker that never answers, so it keeps
+// running until it is called off.
+func startGroup(t *testing.T, cancellable bool) (*testEnv, *stubWorker, string) {
+	t.Helper()
+	env := newTestEnv(t)
+	parent := newStubWorker("parent")
+	env.setup(parent)
+	env.setup(newStubWorker("w1"))
+
+	jobID, err := parent.RequestJobGroup(env.ctx, []string{"w1"}, jobcontext.Request{
+		Cancellable: &cancellable,
+	})
+	if err != nil {
+		t.Fatalf("request job group: %v", err)
+	}
+	return env, parent, jobID
+}
+
+func TestRequestCancelGroupCancelsACancellableGroup(t *testing.T) {
+	t.Parallel()
+	env, parent, jobID := startGroup(t, true)
+
+	if !parent.RequestCancelGroup(env.ctx, jobID, "user") {
+		t.Fatal("the request was refused, want the group called off")
+	}
+	if parent.HasGroup(jobID) {
+		t.Error("the group is still running")
+	}
+	cancels := await[*bus.JobCancelMessage](t, env.recorder, 1)
+	if len(cancels) != 1 || cancels[0].Reason != "user" {
+		t.Errorf("cancels = %+v, want one for the user", cancels)
+	}
+}
+
+func TestRequestCancelGroupRefusesANonCancellableGroup(t *testing.T) {
+	t.Parallel()
+	env, parent, jobID := startGroup(t, false)
+
+	if parent.RequestCancelGroup(env.ctx, jobID, "") {
+		t.Error("the request was granted, want it refused")
+	}
+	if !parent.HasGroup(jobID) {
+		t.Error("the group was called off")
+	}
+}
+
+func TestRequestCancelGroupRefusesAnUnknownGroup(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	parent := newStubWorker("parent")
+	env.setup(parent)
+
+	if parent.RequestCancelGroup(env.ctx, "nope", "") {
+		t.Error("the request was granted, want it refused")
+	}
+}
+
+// What the worker calls off on its own (shutdown, a timeout, a failing worker)
+// goes straight to CancelGroup, whatever the request said.
+func TestCancelGroupIgnoresCancellable(t *testing.T) {
+	t.Parallel()
+	env, parent, jobID := startGroup(t, false)
+
+	parent.CancelGroup(env.ctx, jobID, "timeout")
+
+	if parent.HasGroup(jobID) {
+		t.Error("the group is still running")
+	}
+}

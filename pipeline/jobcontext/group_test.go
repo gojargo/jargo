@@ -226,3 +226,18 @@ func TestNextEventWaitsAndHonorsTheContext(t *testing.T) {
 	}
 	g.Complete()
 }
+
+// A job may be called off from outside the worker unless the request says
+// otherwise, and a group starts out that way.
+func TestAJobIsCancellableUnlessTheRequestSaysOtherwise(t *testing.T) {
+	if !(jobcontext.Request{}).IsCancellable() {
+		t.Error("a request saying nothing is not cancellable")
+	}
+	off := false
+	if (jobcontext.Request{Cancellable: &off}).IsCancellable() {
+		t.Error("a request turning it off is cancellable")
+	}
+	if !newGroup().Cancellable {
+		t.Error("a new group is not cancellable")
+	}
+}

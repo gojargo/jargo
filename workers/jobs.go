@@ -207,6 +207,24 @@ func (w *Base) CancelGroup(ctx context.Context, jobID, reason string) {
 	group.Fail(reason)
 }
 
+// RequestCancelGroup calls a running job group off for a requester outside
+// this worker, such as a client UI or an operator, if the group allows it. It
+// reports whether the group was called off: false means no such group is
+// running, or it was asked for with Request.Cancellable false.
+//
+// What the worker calls off on its own (shutdown, a timeout, a worker failing
+// a group that cancels on error) goes to CancelGroup, which is never refused.
+func (w *Base) RequestCancelGroup(ctx context.Context, jobID, reason string) bool {
+	w.mu.Lock()
+	group, ok := w.groups[jobID]
+	w.mu.Unlock()
+	if !ok || !group.Cancellable {
+		return false
+	}
+	w.CancelGroup(ctx, jobID, reason)
+	return true
+}
+
 // RequestJobUpdate asks a worker how far along it is with a job.
 func (w *Base) RequestJobUpdate(ctx context.Context, jobID, workerName string) {
 	m := &bus.JobUpdateRequestMessage{JobID: jobID}
@@ -579,6 +597,7 @@ func (w *Base) handleJobStreamEnd(ctx context.Context, m *bus.JobStreamEndMessag
 // timeout when it has one.
 func (w *Base) createGroup(ctx context.Context, workerNames []string, req jobcontext.Request) *jobcontext.Group {
 	group := jobcontext.NewGroup(uuid.NewString(), workerNames, req.CancelsOnError())
+	group.Cancellable = req.IsCancellable()
 
 	w.mu.Lock()
 	w.groups[group.JobID] = group

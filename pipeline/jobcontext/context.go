@@ -29,11 +29,22 @@ type Request struct {
 	// CancelOnError calls the whole group off when one worker reports it
 	// failed; nil defaults to true.
 	CancelOnError *bool
+	// Cancellable says whether a requester outside the worker, such as a
+	// client UI or an operator, may ask for the job to be called off; nil
+	// defaults to true. What the worker calls off on its own (shutdown, a
+	// timeout, CancelOnError) is called off either way.
+	Cancellable *bool
 }
 
 // CancelsOnError reports whether one worker failing calls off the rest.
 func (r Request) CancelsOnError() bool {
 	return r.CancelOnError == nil || *r.CancelOnError
+}
+
+// IsCancellable reports whether a requester outside the worker may ask for the
+// job to be called off.
+func (r Request) IsCancellable() bool {
+	return r.Cancellable == nil || *r.Cancellable
 }
 
 // Requester is the part of a worker that runs jobs for a caller. It is named

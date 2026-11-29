@@ -66,6 +66,13 @@ loop of its own, which is what the breaking changes below come from. Build on
   nil, a worker keeps metrics and usage metrics on unless `WorkerConfig.Params`
   turns either on, as before; with both off there, it could not tell off from
   not set.
+- **A job group can refuse to be called off from outside.**
+  `jobcontext.Request.Cancellable` (nil is true) says whether a requester
+  outside the worker, such as a client UI, may call the job off, and
+  `workers.Base.RequestCancelGroup` is how that requester asks: it reports
+  whether the group was called off. `jobcontext.Group.Cancellable` carries the
+  setting. What the worker calls off on its own (shutdown, a timeout, a worker
+  failing a group) still goes through `CancelGroup`, which is never refused.
 
 ### Changed
 
