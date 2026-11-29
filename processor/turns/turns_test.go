@@ -684,3 +684,124 @@ func TestTheStopTimeoutDuringTheEndOfTurnModelDoesNotDeadlock(t *testing.T) {
 
 	finish(t, task, done)
 }
+
+// cancelIdleTimeout is the idle timeout of the tests that cancel a running
+// timer: long enough that the cancel lands well before it runs out.
+const cancelIdleTimeout = 200 * time.Millisecond
+
+// Speech or work arriving while the idle timer runs cancels it.
+func TestIdleTimerIsCanceled(t *testing.T) {
+	cases := map[string]frames.Frame{
+		"the user starts speaking": frames.NewUserStartedSpeakingFrame(),
+		"the bot starts speaking":  frames.NewBotStartedSpeakingFrame(),
+		"a function call starts": frames.NewFunctionCallsStartedFrame(
+			[]frames.ToolCall{{ID: "123", Name: "test"}}),
+		"idle detection is turned off": frames.NewUserIdleTimeoutUpdateFrame(0),
+	}
+	for name, f := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newIdleHarness(t, cancelIdleTimeout)
+
+			h.send(frames.NewBotStoppedSpeakingFrame())
+			time.Sleep(cancelIdleTimeout * 3 / 10)
+			h.send(f)
+
+			if h.waitFired(cancelIdleTimeout + 100*time.Millisecond) {
+				t.Error("the idle timer fired after it was canceled")
+			}
+		})
+	}
+}
+
+// Cleaning the controller up cancels a running idle timer.
+func TestIdleCleanupCancelsTheTimer(t *testing.T) {
+	h := newIdleHarness(t, cancelIdleTimeout)
+
+	h.send(frames.NewBotStoppedSpeakingFrame())
+	time.Sleep(cancelIdleTimeout * 3 / 10)
+	h.ctrl.Cleanup()
+
+	if h.waitFired(cancelIdleTimeout + 100*time.Millisecond) {
+		t.Error("the idle timer fired after cleanup")
+	}
+}
+
+// Nothing arms the idle timer before the bot has spoken.
+func TestIdleDoesNotFireBeforeTheBotSpeaks(t *testing.T) {
+	h := newIdleHarness(t, idleTimeout)
+
+	if h.waitFired(3 * idleTimeout) {
+		t.Error("idle fired before the bot spoke")
+	}
+}
+
+// The bot stopping because the user interrupted it does not arm the timer: the
+// user's turn is in progress.
+func TestIdleAnInterruptionDoesNotArmTheTimer(t *testing.T) {
+	h := newIdleHarness(t, idleTimeout)
+
+	h.send(frames.NewUserStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame())
+
+	if h.waitFired(3 * idleTimeout) {
+		t.Error("idle fired during the user's turn")
+	}
+}
+
+// Idle fires once per bot turn the user leaves unanswered.
+func TestIdleFiresAgainAfterTheNextBotTurn(t *testing.T) {
+	h := newIdleHarness(t, idleTimeout)
+
+	h.send(frames.NewBotStoppedSpeakingFrame())
+	if !h.waitFired(2 * time.Second) {
+		t.Fatal("idle did not fire after the first bot turn")
+	}
+
+	h.send(frames.NewBotStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame())
+	if !h.waitFired(2 * time.Second) {
+		t.Fatal("idle did not fire after the second bot turn")
+	}
+}
+
+// A function call that starts before the bot stops speaking keeps the timer
+// off until its result is in and spoken.
+func TestIdleAFunctionCallStartedFirstKeepsTheTimerOff(t *testing.T) {
+	h := newIdleHarness(t, idleTimeout)
+
+	h.send(frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "123", Name: "test"}}),
+		frames.NewBotStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame())
+	if h.waitFired(3 * idleTimeout) {
+		t.Fatal("idle fired while the function call was in progress")
+	}
+
+	h.send(frames.NewFunctionCallResultFrame("123", "test", nil, "ok"),
+		frames.NewBotStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame())
+	if !h.waitFired(2 * time.Second) {
+		t.Error("idle did not fire once the result was spoken")
+	}
+}
+
+// A zero timeout leaves idle detection off.
+func TestIdleIsOffByDefault(t *testing.T) {
+	h := newIdleHarness(t, 0)
+
+	h.send(frames.NewBotStoppedSpeakingFrame())
+
+	if h.waitFired(cancelIdleTimeout + 100*time.Millisecond) {
+		t.Error("idle fired with no timeout")
+	}
+}
+
+// A timeout update turns idle detection on for the next bot turn.
+func TestIdleUpdateTurnsDetectionOn(t *testing.T) {
+	h := newIdleHarness(t, 0)
+
+	h.send(frames.NewBotStoppedSpeakingFrame())
+	if h.waitFired(3 * idleTimeout) {
+		t.Fatal("idle fired while off")
+	}
+
+	h.send(frames.NewUserIdleTimeoutUpdateFrame(idleTimeout), frames.NewBotStoppedSpeakingFrame())
+	if !h.waitFired(2 * time.Second) {
+		t.Error("idle did not fire once turned on")
+	}
+}
