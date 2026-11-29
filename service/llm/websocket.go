@@ -21,16 +21,18 @@ var ErrWebsocketNotConnected = errors.New("llm: failed to establish the websocke
 var errInlineReceive = errors.New("llm: a websocket LLM service receives inline, not in a loop")
 
 // WebsocketHandler is the connection half of an LLM service that runs each
-// inference over a WebSocket held open for the call. The service owns the
-// socket; these are what Websocket needs to open it, close it, and know it is
-// still there.
+// inference over a WebSocket held open for the call: what Websocket needs to
+// open the connection, close it, and know it is still there. The connection
+// itself is held by Websocket (see Websocket.SetWebsocket).
 type WebsocketHandler interface {
-	// ConnectWebsocket opens the connection, doing nothing when one is open.
-	// It is called for every reconnect attempt.
+	// ConnectWebsocket opens the connection, doing nothing when one is open,
+	// and hands it over with SetWebsocket. It is called for every reconnect
+	// attempt.
 	ConnectWebsocket(ctx context.Context) error
-	// DisconnectWebsocket closes the connection and forgets what it held. It
-	// is called before every redial, so it must tolerate there being nothing
-	// to close.
+	// DisconnectWebsocket closes the connection, clears it with
+	// SetWebsocket(nil) even when the close fails, and forgets what it held.
+	// It is called before every redial, so it must tolerate there being
+	// nothing to close.
 	DisconnectWebsocket(ctx context.Context) error
 	// Connected reports whether there is a live connection.
 	Connected() bool
@@ -54,13 +56,22 @@ type Websocket struct {
 	ws      *wsservice.Base
 }
 
-// NewWebsocket builds the connection lifecycle for the service b, whose socket
-// handler owns.
+// NewWebsocket builds the connection lifecycle for the service b, whose
+// connection handler opens and closes.
 func NewWebsocket(b *Base, handler WebsocketHandler, cfg wsservice.Config) *Websocket {
 	w := &Websocket{llm: b, handler: handler}
 	w.ws = wsservice.New(wsHandler{w}, cfg)
 	return w
 }
+
+// Websocket is the connection the service is using, nil when it has none.
+func (w *Websocket) Websocket() wsservice.Connection { return w.ws.Websocket() }
+
+// SetWebsocket makes conn the connection the service is using; nil clears it.
+// A connection replaced or cleared while still open is aborted (see
+// wsservice.Base.SetWebsocket), so a service closes its connection gracefully
+// first, then clears it.
+func (w *Websocket) SetWebsocket(conn wsservice.Connection) { w.ws.SetWebsocket(conn) }
 
 // Connect readies the connection and opens it. A connection that cannot be
 // opened is reported, and the next inference tries again.

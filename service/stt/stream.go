@@ -153,6 +153,16 @@ type Stream interface {
 	Close() error
 }
 
+// WebsocketStream is an optional interface a Stream implements when its session
+// runs over a WebSocket connection. The service holds that connection in its
+// websocket base from the moment the session opens until it is closed, so a
+// session replaced while its connection is still open, or one whose close gave
+// up partway, never leaves the connection open behind it (see
+// wsservice.Base.SetWebsocket).
+type WebsocketStream interface {
+	Websocket() wsservice.Connection
+}
+
 // IOAwaiter is an optional interface a Connector, a Transcriber or a
 // SegmentRunner implements to say whether everything it waits on lets go of the
 // session's loop on its own, as a wsutil connection or an awaiting HTTP client
@@ -1030,6 +1040,13 @@ func (s *StreamService) ConnectWebsocket(ctx context.Context) error {
 	s.sessionCancel = cancel
 	s.sendFailed = false
 	s.mu.Unlock()
+	// The base holds the session's connection, and aborts the one it replaces
+	// if that is still open.
+	var conn wsservice.Connection
+	if ws, ok := stream.(WebsocketStream); ok {
+		conn = ws.Websocket()
+	}
+	s.ws.SetWebsocket(conn)
 	s.startTurnWatchdog(ctx)
 	return nil
 }
@@ -1062,6 +1079,9 @@ func (s *StreamService) DisconnectWebsocket(context.Context) error {
 			s.mu.Unlock()
 		}
 	}
+	// Cleared after the session's own close, which closes its connection
+	// gracefully; a connection that close left open is aborted here.
+	s.ws.SetWebsocket(nil)
 	if cancel != nil {
 		cancel()
 	}

@@ -20,15 +20,18 @@ import (
 const receiveTaskStopTimeout = processor.DefaultCancelTaskTimeout
 
 // WebsocketHandler is the connection half of a TTS service that speaks over a
-// WebSocket held open for the call. The service owns the socket; these are what
-// the base needs to open it, close it, read from it and know it is still there.
+// WebSocket held open for the call: what the base needs to open the connection,
+// close it, read from it and know it is still there. The connection itself is
+// held by the base (see Websocket.SetWebsocket).
 type WebsocketHandler interface {
-	// ConnectWebsocket opens the connection, doing nothing when one is open. It
-	// is called for the redial of every reconnect attempt, so it must be safe
-	// to call repeatedly.
+	// ConnectWebsocket opens the connection, doing nothing when one is open,
+	// and hands it to the base with SetWebsocket. It is called for the redial
+	// of every reconnect attempt, so it must be safe to call repeatedly.
 	ConnectWebsocket(ctx context.Context) error
-	// DisconnectWebsocket closes the connection. It is called before every
-	// redial, so it must tolerate there being nothing to close.
+	// DisconnectWebsocket closes the connection and clears it with
+	// SetWebsocket(nil), even when the close fails or is given up on. It is
+	// called before every redial, so it must tolerate there being nothing to
+	// close.
 	DisconnectWebsocket(ctx context.Context) error
 	// ReceiveMessages reads from the connection until it ends, handling each
 	// message. Returning nil means the peer closed the connection gracefully;
@@ -138,8 +141,8 @@ type Websocket struct {
 }
 
 // NewWebsocket builds the connection lifecycle for the TTS service b, whose
-// socket svc owns, configured by opts. It attaches itself to b, which from then
-// on disconnects svc when the pipeline ends.
+// connection svc opens and closes, configured by opts. It attaches itself to b,
+// which from then on disconnects svc when the pipeline ends.
 func NewWebsocket(b *Base, svc WebsocketService, opts wsservice.Options) *Websocket {
 	w := &Websocket{tts: b, svc: svc, opts: opts}
 	w.ws = wsservice.New(wsHandler{w}, opts.Config())
@@ -176,6 +179,21 @@ func NewWebsocketConnection(b *Base, svc WebsocketService, opts wsservice.Option
 
 // Options are the websocket options the service was configured with.
 func (w *Websocket) Options() wsservice.Options { return w.opts }
+
+// Websocket is the connection the service is using, nil when it has none,
+// which a nil Websocket never has.
+func (w *Websocket) Websocket() wsservice.Connection {
+	if w == nil {
+		return nil
+	}
+	return w.ws.Websocket()
+}
+
+// SetWebsocket makes conn the connection the service is using; nil clears it.
+// A connection replaced or cleared while still open is aborted (see
+// wsservice.Base.SetWebsocket), so a service closes its connection gracefully
+// first, then clears it.
+func (w *Websocket) SetWebsocket(conn wsservice.Connection) { w.ws.SetWebsocket(conn) }
 
 // Dial opens a connection with the service's timeouts applied: how long a
 // close waits for the peer, and how long a send may wait on one that has
