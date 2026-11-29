@@ -50,8 +50,10 @@ loop of its own, which is what the breaking changes below come from. Build on
   waits all let go of the loop on their own (one on a `service/wsutil`
   connection) reports it and is called on the loop; any other provider is
   called through `tasks.Await`. A `wsutil.Conn` dials, reads, writes, pings and
-  closes through `tasks.Await`, sends writes in the order they were called, and
-  `wsutil.Next` waits for what a reading goroutine hands over off the loop.
+  closes through `tasks.Await`, and sends writes in the order they were called.
+  A read given up on leaves the connection open, with the message it was
+  waiting for handed to the next read, and `Conn.Closed` reports a connection
+  that was closed or has failed.
 - **A stop strategy built on another can change when the turn ends.** One that
   implements `turns.StopReportInterceptor` is handed every turn end the
   strategy it embeds reports (`InterceptStopped`), with the function that hands
