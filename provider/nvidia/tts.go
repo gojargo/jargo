@@ -7,7 +7,6 @@ import (
 	"io"
 	"sort"
 	"strings"
-	"sync"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/ttsstream"
@@ -15,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/provider/nvidia/internal/rivapb"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/tasks"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
@@ -193,17 +193,24 @@ func (c TTSConfig) zeroShotData() *rivapb.ZeroShotData {
 	}
 }
 
+// ttsSynthesizer runs on the session's loop (see AwaitsIO), and lets go of it
+// at each call on the gRPC stream that waits: opening it, sending a request,
+// half-closing it and receiving the next response.
 type ttsSynthesizer struct {
 	cfg TTSConfig
 
-	// mu guards the lazily dialed connection, which is reused across syntheses
-	// so a sentence does not pay for a fresh TLS handshake.
-	mu   sync.Mutex
+	// conn is the lazily dialed connection, reused across syntheses so a
+	// sentence does not pay for a fresh TLS handshake. It is only touched on
+	// the loop.
 	conn *grpc.ClientConn
 }
 
 // SampleRate reports the requested PCM output rate.
 func (s *ttsSynthesizer) SampleRate() int { return s.cfg.SampleRate }
+
+// AwaitsIO reports that every wait of the synthesizer lets go of the session's
+// loop, so the base calls it on the loop (see tts.IOAwaiter).
+func (s *ttsSynthesizer) AwaitsIO() bool { return true }
 
 // Metadata reports the Riva model and voice synthesis is billed against.
 func (s *ttsSynthesizer) Metadata() tts.Metadata {
@@ -213,8 +220,6 @@ func (s *ttsSynthesizer) Metadata() tts.Metadata {
 // client returns the shared gRPC connection, dialing it on first use.
 // grpc.NewClient does no I/O, so the connection is established by the first RPC.
 func (s *ttsSynthesizer) client() (*grpc.ClientConn, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.conn != nil {
 		return s.conn, nil
 	}
@@ -230,16 +235,17 @@ func (s *ttsSynthesizer) client() (*grpc.ClientConn, error) {
 	return conn, nil
 }
 
-// Close releases the shared connection, implementing tts.Closer.
+// Close releases the shared connection, implementing tts.Closer. It lets go of
+// the loop while the connection shuts down.
 func (s *ttsSynthesizer) Close() error {
-	s.mu.Lock()
 	conn := s.conn
 	s.conn = nil
-	s.mu.Unlock()
 	if conn == nil {
 		return nil
 	}
-	return conn.Close()
+	var err error
+	tasks.Await(func() { err = conn.Close() })
+	return err
 }
 
 // outgoingContext attaches the credentials the hosted endpoint expects. A local
@@ -270,7 +276,7 @@ func (s *ttsSynthesizer) request(text string, zeroShot *rivapb.ZeroShotData) *ri
 	}
 }
 
-// Synthesize opens a synthesis stream, sends the sentence, and streams the
+// RunTTS opens a synthesis stream, sends the sentence, and streams the
 // generated audio downstream until the server closes the stream.
 func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
 	emit := ttsstream.PCMYielder(yield, s.SampleRate())
@@ -283,24 +289,35 @@ func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(
 		return err
 	}
 	zeroShot := s.cfg.zeroShotData()
+	// The call is canceled however the synthesis ends, which releases a
+	// stream left before the server ended it.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
-	stream, err := rivapb.NewRivaSpeechSynthesisClient(conn).SynthesizeOnline(s.outgoingContext(ctx))
+	var stream rivapb.RivaSpeechSynthesis_SynthesizeOnlineClient
+	tasks.Await(func() {
+		stream, err = rivapb.NewRivaSpeechSynthesisClient(conn).SynthesizeOnline(s.outgoingContext(ctx))
+	})
 	if err != nil {
 		return err
 	}
 	for _, chunk := range chunks {
-		if err := stream.Send(s.request(chunk, zeroShot)); err != nil {
+		req := s.request(chunk, zeroShot)
+		tasks.Await(func() { err = stream.Send(req) })
+		if err != nil {
 			return err
 		}
 	}
 	// Half-close so the server knows the sentence is complete and finishes.
-	if err := stream.CloseSend(); err != nil {
+	tasks.Await(func() { err = stream.CloseSend() })
+	if err != nil {
 		return err
 	}
 	tts.StartUsageMetrics(ctx, text)
 
 	for {
-		resp, err := stream.Recv()
+		var resp *rivapb.SynthesizeSpeechResponse
+		tasks.Await(func() { resp, err = stream.Recv() })
 		if errors.Is(err, io.EOF) {
 			return nil
 		}

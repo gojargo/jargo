@@ -3,13 +3,13 @@ package nvidia
 import (
 	"context"
 	"crypto/tls"
-	"sync"
 	"time"
 
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/provider/nvidia/internal/rivapb"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/tasks"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
@@ -104,14 +104,20 @@ func buildSegmentedSTT(cfg SegmentedSTTConfig, opts ...stt.Option) *stt.SegmentS
 	return stt.NewSegment("NvidiaSegmentedSTT", &segmentedTranscriber{cfg: cfg}, cfg.SampleRate, opts...)
 }
 
+// segmentedTranscriber runs on the session's loop (see AwaitsIO), and lets go
+// of it for the one call that waits: the recognition request.
 type segmentedTranscriber struct {
 	cfg SegmentedSTTConfig
 
-	// mu guards the lazily dialed connection, reused across utterances so a
-	// segment does not pay for a fresh TLS handshake.
-	mu   sync.Mutex
+	// conn is the lazily dialed connection, reused across utterances so a
+	// segment does not pay for a fresh TLS handshake. It is only touched on
+	// the loop.
 	conn *grpc.ClientConn
 }
+
+// AwaitsIO reports that every wait of the transcriber lets go of the session's
+// loop, so the service calls it on the loop (see stt.IOAwaiter).
+func (t *segmentedTranscriber) AwaitsIO() bool { return true }
 
 // Metadata reports the Riva batch latency to downstream processors.
 func (t *segmentedTranscriber) Metadata() stt.Metadata {
@@ -123,8 +129,6 @@ func (t *segmentedTranscriber) Metadata() stt.Metadata {
 
 // client returns the shared gRPC connection, dialing it on first use.
 func (t *segmentedTranscriber) client() (*grpc.ClientConn, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
 	if t.conn != nil {
 		return t.conn, nil
 	}
@@ -140,16 +144,17 @@ func (t *segmentedTranscriber) client() (*grpc.ClientConn, error) {
 	return conn, nil
 }
 
-// Close releases the shared connection.
+// Close releases the shared connection, letting go of the loop while it shuts
+// down.
 func (t *segmentedTranscriber) Close() error {
-	t.mu.Lock()
 	conn := t.conn
 	t.conn = nil
-	t.mu.Unlock()
 	if conn == nil {
 		return nil
 	}
-	return conn.Close()
+	var err error
+	tasks.Await(func() { err = conn.Close() })
+	return err
 }
 
 // recognitionConfig builds the configuration for one batch request.
@@ -183,10 +188,11 @@ func (t *segmentedTranscriber) Transcribe(ctx context.Context, audio []byte, sam
 		md.Set("authorization", "Bearer "+t.cfg.APIKey)
 	}
 
-	resp, err := rivapb.NewRivaSpeechRecognitionClient(conn).Recognize(
-		metadata.NewOutgoingContext(ctx, md),
-		&rivapb.RecognizeRequest{Config: t.recognitionConfig(sampleRate), Audio: audio},
-	)
+	req := &rivapb.RecognizeRequest{Config: t.recognitionConfig(sampleRate), Audio: audio}
+	var resp *rivapb.RecognizeResponse
+	tasks.Await(func() {
+		resp, err = rivapb.NewRivaSpeechRecognitionClient(conn).Recognize(metadata.NewOutgoingContext(ctx, md), req)
+	})
 	if err != nil {
 		return "", err
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/provider/nvidia/internal/rivapb"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/tasks"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
@@ -157,9 +158,16 @@ func nvidiaLanguage(l language.Language) string {
 // boolOrTrue returns *p, or true when p is nil.
 func boolOrTrue(p *bool) bool { return p == nil || *p }
 
+// sttConnector opens the sessions, which run on the session's loop (see
+// AwaitsIO) and let go of it at each call on the gRPC stream that waits:
+// opening it, sending a message, receiving the next response and closing it.
 type sttConnector struct {
 	cfg STTConfig
 }
+
+// AwaitsIO reports that every wait of the sessions lets go of the session's
+// loop, so the service calls them on the loop (see stt.IOAwaiter).
+func (c *sttConnector) AwaitsIO() bool { return true }
 
 // Metadata reports the Riva ASR time-to-final-segment latency to downstream
 // processors.
@@ -191,13 +199,18 @@ func (c *sttConnector) Connect(ctx context.Context, sampleRate int) (stt.Stream,
 	}
 	streamCtx := metadata.NewOutgoingContext(ctx, md)
 
-	rs, err := rivapb.NewRivaSpeechRecognitionClient(conn).StreamingRecognize(streamCtx)
+	config := c.cfg.streamingConfig(sampleRate)
+	var rs rivapb.RivaSpeechRecognition_StreamingRecognizeClient
+	tasks.Await(func() {
+		rs, err = rivapb.NewRivaSpeechRecognitionClient(conn).StreamingRecognize(streamCtx)
+		if err == nil {
+			err = rs.Send(config)
+		}
+		if err != nil {
+			_ = conn.Close()
+		}
+	})
 	if err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	if err := rs.Send(c.cfg.streamingConfig(sampleRate)); err != nil {
-		_ = conn.Close()
 		return nil, err
 	}
 	return &sttStream{conn: conn, rs: rs}, nil
@@ -238,25 +251,40 @@ func (c *STTConfig) streamingConfig(sampleRate int) *rivapb.StreamingRecognizeRe
 }
 
 type sttStream struct {
-	conn    *grpc.ClientConn
-	rs      rivapb.RivaSpeechRecognition_StreamingRecognizeClient
+	conn *grpc.ClientConn
+	rs   rivapb.RivaSpeechRecognition_StreamingRecognizeClient
+	// writeMu keeps a send and the half-close apart: each waits off the loop,
+	// so two tasks can be in them at once, and gRPC takes one at a time. It is
+	// taken only once the loop is let go, so a task waiting for it holds no
+	// other task up.
 	writeMu sync.Mutex
 }
 
-// Send writes a chunk of PCM audio as an audio_content message.
+// Send writes a chunk of PCM audio as an audio_content message, letting go of
+// the loop until the stream has taken it.
 func (s *sttStream) Send(audio []byte) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	return s.rs.Send(&rivapb.StreamingRecognizeRequest{
+	req := &rivapb.StreamingRecognizeRequest{
 		StreamingRequest: &rivapb.StreamingRecognizeRequest_AudioContent{AudioContent: audio},
+	}
+	var err error
+	tasks.Await(func() {
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
+		err = s.rs.Send(req)
 	})
+	return err
 }
 
 // Recv reads the next batch of results, skipping empty responses. A finalized
-// result carries Riva's is_final as the end-of-turn signal.
+// result carries Riva's is_final as the end-of-turn signal. It lets go of the
+// loop while it waits for a response, and reads the response on it.
 func (s *sttStream) Recv() ([]stt.Result, error) {
 	for {
-		resp, err := s.rs.Recv()
+		var (
+			resp *rivapb.StreamingRecognizeResponse
+			err  error
+		)
+		tasks.Await(func() { resp, err = s.rs.Recv() })
 		if err != nil {
 			return nil, err
 		}
@@ -287,10 +315,15 @@ func (s *sttStream) Recv() ([]stt.Result, error) {
 	}
 }
 
-// Close half-closes the send direction and tears down the gRPC connection.
+// Close half-closes the send direction and tears down the gRPC connection,
+// letting go of the loop while it does.
 func (s *sttStream) Close() error {
-	s.writeMu.Lock()
-	_ = s.rs.CloseSend()
-	s.writeMu.Unlock()
-	return s.conn.Close()
+	var err error
+	tasks.Await(func() {
+		s.writeMu.Lock()
+		_ = s.rs.CloseSend()
+		s.writeMu.Unlock()
+		err = s.conn.Close()
+	})
+	return err
 }
