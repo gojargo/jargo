@@ -84,6 +84,14 @@ type Running interface {
 	AppResources() any
 }
 
+// WorkerRunnerHost is implemented by a Running whose worker was added to a
+// runner, for a processor that has to reach the workers running beside its own.
+type WorkerRunnerHost interface {
+	// WorkerRunner is the runner the worker was added to, or nil when it has
+	// none. It is untyped because the runner's package is built on this one.
+	WorkerRunner() any
+}
+
 // TurnTracker reports where the conversation's turns end.
 type TurnTracker interface {
 	// OnTurnEnded adds a listener called when a turn ends, with the turn number,
@@ -791,6 +799,16 @@ func (b *Base) AudioOutSampleRate() int { return b.setupState().audioOutSampleRa
 // Running is the pipeline this processor is part of, or nil for a processor
 // driven outside one.
 func (b *Base) Running() Running { return b.setupState().running }
+
+// WorkerRunner is the runner the processor's pipeline worker was added to, or
+// nil when there is none. Assert it to the runner's type to look a worker up by
+// name.
+func (b *Base) WorkerRunner() any {
+	if host, ok := b.Running().(WorkerRunnerHost); ok {
+		return host.WorkerRunner()
+	}
+	return nil
+}
 
 // TaskManager is what creates and cancels this session's tasks. It is nil
 // before the processor has been set up, and for a processor set up without

@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/workers"
 )
 
@@ -223,5 +224,62 @@ func TestAPipelineWorkerReachesAPeerThroughItsRunner(t *testing.T) {
 	}
 	if got := w.Runner().Worker("helper"); got != helper {
 		t.Errorf("peer = %v, want the helper", got)
+	}
+}
+
+// runnerProbe looks a worker up by name on its runner when the pipeline starts.
+type runnerProbe struct {
+	*processor.Base
+	name string
+	mu   sync.Mutex
+	peer workers.Worker
+}
+
+func (p *runnerProbe) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	if err := p.Base.ProcessFrame(ctx, f, dir); err != nil {
+		return err
+	}
+	if _, ok := f.(*frames.StartFrame); ok {
+		if r, ok := p.WorkerRunner().(*workers.Runner); ok {
+			p.mu.Lock()
+			p.peer = r.Worker(p.name)
+			p.mu.Unlock()
+		}
+	}
+	return p.PushFrame(ctx, f, dir)
+}
+
+// A processor finds a worker running beside its own by name, without the
+// application handing it over.
+func TestAProcessorReachesAPeerWorker(t *testing.T) {
+	t.Parallel()
+	noSignals := false
+	r := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
+	probe := &runnerProbe{name: "helper"}
+	probe.Base = processor.New("Probe", probe)
+	ready := make(chan struct{})
+	var once sync.Once
+	w := pipeline.NewWorker(pipeline.New(probe), pipeline.WorkerConfig{Name: "main", IdleTimeout: -1})
+	event.On(w.Events(), pipeline.EventPipelineStarted,
+		func(context.Context, *frames.StartFrame) { once.Do(func() { close(ready) }) })
+	helper := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{Name: "helper", IdleTimeout: -1})
+
+	r.AddWorkers(t.Context(), w, helper)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := r.Run(t.Context(), workers.RunOptions{}); err != nil {
+			t.Errorf("run: %v", err)
+		}
+	}()
+	awaitClosed(t, ready, "the pipeline starting")
+	w.StopWhenDone()
+	r.End(t.Context(), "")
+	awaitClosed(t, done, "the run returning")
+
+	probe.mu.Lock()
+	defer probe.mu.Unlock()
+	if probe.peer != workers.Worker(helper) {
+		t.Errorf("peer = %v, want the helper", probe.peer)
 	}
 }

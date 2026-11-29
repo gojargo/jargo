@@ -76,7 +76,9 @@ loop of its own, which is what the breaking changes below come from. Build on
 - **A worker reaches the others on its runner by name.** `Runner.Worker`
   returns the worker of that name added to the runner, or nil (a worker on
   another runner has no value there), and `workers.Base.Runner` is the runner
-  that added a worker, nil before one has. A pipeline worker has it too.
+  that added a worker, nil before one has. A pipeline worker has it too. A
+  processor reaches the same runner through `Base.WorkerRunner`, which a
+  `Running` provides by implementing `processor.WorkerRunnerHost`.
 
 ### Changed
 

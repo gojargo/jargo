@@ -1906,3 +1906,11 @@ func findRTVI(p processor.Processor) *rtvi.Processor {
 	}
 	return nil
 }
+
+// WorkerRunner implements processor.WorkerRunnerHost.
+func (t *Worker) WorkerRunner() any {
+	if r := t.Runner(); r != nil {
+		return r
+	}
+	return nil
+}
