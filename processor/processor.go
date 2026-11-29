@@ -20,8 +20,8 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/frames"
-	"github.com/gojargo/jargo/internal/goid"
 	"github.com/gojargo/jargo/pipeline/capabilities"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/telemetry/metrics"
 	"github.com/gojargo/jargo/telemetry/tracing"
 	"go.opentelemetry.io/otel/trace"
@@ -121,6 +121,11 @@ type Setup struct {
 	// Running is the pipeline this processor is part of. Nil for a processor
 	// driven outside a pipeline task.
 	Running Running
+	// TaskManager creates and cancels the session's tasks: the two every
+	// processor runs to handle its frames, and whatever a processor starts
+	// with CreateTask. Nil gives the processor tasks that run in parallel and
+	// are not tracked.
+	TaskManager *tasks.Manager
 	// Tracing is the session's tracing state: the conversation span the trace
 	// hangs from and the turn being spoken. Processors parent their spans to it,
 	// so a span raised away from the frame path still lands under the turn it
@@ -267,7 +272,8 @@ type Base struct {
 	// control frames to the process queue. It is created when the StartFrame is
 	// queued, so nothing is drained before the processor has been started.
 	inputQueue *queue
-	inputWG    sync.WaitGroup
+	// inputTask is the task running inputLoop. baseMu guards it.
+	inputTask *tasks.Task
 	// startGate is opened by the StartFrame being queued once the processor is
 	// set up, and is what the input goroutine waits on before it drains
 	// anything.
@@ -292,11 +298,10 @@ type Base struct {
 	// pendingResume is a resume this processor was asked for by a frame it is
 	// still handling. It is applied once that frame has gone on.
 	pendingResume bool
-	// pauseWatcher cancels the goroutine waiting on the readiness condition a
-	// PauseProcessingAllFramesUntil is holding frames for, and pauseWG waits for
+	// pauseWatcher is the task waiting on the readiness condition a
+	// PauseProcessingAllFramesUntil is holding frames for, canceled when the
 	// it to have finished.
-	pauseWatcher context.CancelFunc
-	pauseWG      sync.WaitGroup
+	pauseWatcher *tasks.Task
 
 	// Metrics flags captured from the StartFrame. They are written once on the
 	// input goroutine before the process goroutine is created in start(), which
@@ -318,11 +323,9 @@ type Base struct {
 	procMu      sync.Mutex
 	procQueue   *queue
 	procRunning bool
-	procCancel  context.CancelFunc
-	procDone    chan struct{}
-	// procGoroutine identifies the goroutine running processLoop, so a request
+	// procTask is the task running processLoop, so a request
 	// to cancel it made from that very goroutine can be recognized.
-	procGoroutine atomic.Uint64
+	procTask *tasks.Task
 
 	curMu    sync.Mutex
 	curFrame frames.Frame
@@ -470,6 +473,7 @@ type setupState struct {
 	tracing               *tracing.Context
 	tracingEnabled        bool
 	running               Running
+	taskManager           *tasks.Manager
 }
 
 // setupState returns what setting up published, or an empty value before the
@@ -496,6 +500,7 @@ func (b *Base) Setup(ctx context.Context, s Setup) error {
 		tracing:               s.Tracing,
 		tracingEnabled:        s.TracingEnabled,
 		running:               s.Running,
+		taskManager:           s.TaskManager,
 	})
 	baseCtx, baseCancel := context.WithCancel(ctx)
 	b.baseMu.Lock()
@@ -504,8 +509,10 @@ func (b *Base) Setup(ctx context.Context, s Setup) error {
 	if !b.directMode {
 		// The goroutine exists from here, but drains nothing until the StartFrame
 		// opens the gate below.
-		b.inputWG.Add(1)
-		go b.inputLoop()
+		inputTask := b.CreateTask(baseCtx, "input", func(context.Context) { b.inputLoop() })
+		b.baseMu.Lock()
+		b.inputTask = inputTask
+		b.baseMu.Unlock()
 	}
 	return nil
 }
@@ -537,7 +544,7 @@ func (b *Base) Cleanup(ctx context.Context) error {
 // for it without a bound would hang teardown for good.
 func (b *Base) cancelInputTask() {
 	b.baseMu.RLock()
-	cancel := b.baseCancel
+	cancel, inputTask := b.baseCancel, b.inputTask
 	b.baseMu.RUnlock()
 	if cancel != nil {
 		cancel()
@@ -545,25 +552,17 @@ func (b *Base) cancelInputTask() {
 	if b.directMode {
 		return
 	}
-	done := make(chan struct{})
-	go func() {
-		b.inputWG.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(inputCancelTimeout):
-		slog.Warn("timed out canceling input goroutine", "processor", b.name)
-	}
+	_ = b.CancelTask(context.Background(), inputTask, inputCancelTimeout)
 }
 
 // QueueFrame implements Processor.
 func (b *Base) QueueFrame(ctx context.Context, f frames.Frame, dir Direction) error {
+	b.checkOnLoop()
 	if b.isCanceling() {
 		return nil
 	}
 	if b.directMode {
-		if isStartFrame(f) && !b.setupDone.Wait(ctx) {
+		if isStartFrame(f) && !b.setupDone.Wait(ctx, tasks.Current()) {
 			return ctx.Err()
 		}
 		return b.processFrame(ctx, item{frame: f, dir: dir})
@@ -618,22 +617,22 @@ func (b *Base) maybeOpenStartGate() {
 // processed immediately; data and control frames are forwarded to the process
 // queue for in-order processing.
 func (b *Base) inputLoop() {
-	defer b.inputWG.Done()
+	t := tasks.Current()
 	ctx := b.baseContext()
 	// Nothing is drained until the StartFrame arrives, so a processor never acts
 	// on a frame before it has been started. Processors are set up concurrently,
 	// so one that connects during setup can push frames at a processor that has
 	// not started yet; those frames wait here, and the StartFrame is taken off
 	// the queue ahead of them.
-	if !b.startGate.Wait(ctx) {
+	if !b.startGate.Wait(ctx, t) {
 		return
 	}
 	for {
-		it, ok := b.inputQueue.get(ctx)
+		it, ok := b.inputQueue.get(ctx, t)
 		if !ok {
 			return
 		}
-		if !b.waitWhilePaused(ctx, true) {
+		if !b.waitWhilePaused(ctx, t, true) {
 			return
 		}
 		if _, isSystem := it.frame.(frames.SystemFrame); isSystem {
@@ -656,12 +655,11 @@ func (b *Base) baseContext() context.Context {
 // which is canceled to interrupt the processor. Once ctx is canceled the loop
 // handles nothing more: the frames queued behind the one that was interrupted
 // are what the interruption drops.
-func (b *Base) processLoop(ctx context.Context, done chan struct{}) {
-	defer close(done)
-	b.procGoroutine.Store(goid.Current())
+func (b *Base) processLoop(ctx context.Context) {
+	t := tasks.Current()
 	for {
 		b.setCurFrame(nil)
-		it, ok := b.procQueue.get(ctx)
+		it, ok := b.procQueue.get(ctx, t)
 		if !ok {
 			return
 		}
@@ -669,7 +667,7 @@ func (b *Base) processLoop(ctx context.Context, done chan struct{}) {
 			b.giveBack(it)
 			return
 		}
-		if !b.waitWhilePaused(ctx, false) {
+		if !b.waitWhilePaused(ctx, t, false) {
 			b.giveBack(it)
 			return
 		}
@@ -794,6 +792,41 @@ func (b *Base) AudioOutSampleRate() int { return b.setupState().audioOutSampleRa
 // Running is the pipeline this processor is part of, or nil for a processor
 // driven outside one.
 func (b *Base) Running() Running { return b.setupState().running }
+
+// TaskManager is what creates and cancels this session's tasks. It is nil
+// before the processor has been set up, and for a processor set up without
+// one.
+func (b *Base) TaskManager() *tasks.Manager { return b.setupState().taskManager }
+
+// EventLoop is the loop that runs this session's tasks one at a time, or nil
+// when they run in parallel.
+func (b *Base) EventLoop() *tasks.Loop { return b.TaskManager().EventLoop() }
+
+// DefaultCancelTaskTimeout is how long CancelTask is usually given to wait for
+// a task to finish. It guards against a task that never returns from a call
+// that ignores its context, which would otherwise hold its canceler up for
+// good.
+const DefaultCancelTaskTimeout = time.Second
+
+// CreateTask starts fn as a task of this processor, named after it, and
+// returns the task. It is how a processor runs anything in the background, so
+// that the work is tracked, can be canceled, and takes turns with the rest of
+// the session when the session runs its tasks one at a time.
+//
+// fn runs under a context derived from ctx, which CancelTask ends. The
+// processor's own cleanup does not cancel it: a processor that creates a task
+// cancels it in its Cleanup.
+func (b *Base) CreateTask(ctx context.Context, name string, fn func(ctx context.Context)) *tasks.Task {
+	return b.TaskManager().CreateTask(ctx, b.name+"::"+name, fn)
+}
+
+// CancelTask cancels a task this processor created and waits for it to
+// finish, for at most timeout, or without a bound when timeout is zero. Pass
+// DefaultCancelTaskTimeout unless the task is known to need longer. See
+// [tasks.Manager.CancelTask] for what ctx is for and what the error means.
+func (b *Base) CancelTask(ctx context.Context, task *tasks.Task, timeout time.Duration) error {
+	return b.TaskManager().CancelTask(ctx, task, timeout)
+}
 
 // BeginTTFB reports whether a time-to-first-byte measurement should be started,
 // and records that one was. A service calls it where it would start the clock,
@@ -1056,12 +1089,8 @@ func (b *Base) createProcessTask() {
 // spawnProcessLoop starts the process goroutine on the queue as it stands. The
 // caller holds procMu and has checked that none is running.
 func (b *Base) spawnProcessLoop() {
-	ctx, cancel := context.WithCancel(b.baseContext())
-	done := make(chan struct{})
-	b.procCancel = cancel
-	b.procDone = done
 	b.procRunning = true
-	go b.processLoop(ctx, done)
+	b.procTask = b.CreateTask(b.baseContext(), "process", b.processLoop)
 }
 
 // CancelFrameInProgress stops processing f if it is the frame in progress,
@@ -1159,20 +1188,21 @@ func (b *Base) stopProcessTask() (wait func()) {
 		b.procMu.Unlock()
 		return func() {}
 	}
-	cancel := b.procCancel
-	done := b.procDone
+	task := b.procTask
 	b.procRunning = false
 	b.procMu.Unlock()
 
-	cancel()
-	return func() { <-done }
+	task.Cancel()
+	return func() { _ = b.CancelTask(context.Background(), task, 0) }
 }
 
 // onProcessGoroutine reports whether the caller is running on this processor's
 // process goroutine.
 func (b *Base) onProcessGoroutine() bool {
-	id := b.procGoroutine.Load()
-	return id != 0 && id == goid.Current()
+	b.procMu.Lock()
+	task := b.procTask
+	b.procMu.Unlock()
+	return task != nil && task == tasks.Current()
 }
 
 // reportPanic pushes upstream an error for a panic caught while this processor

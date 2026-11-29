@@ -3,67 +3,19 @@ package processor
 import (
 	"context"
 	"log/slog"
-	"sync"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // resetEvent is a manual-reset event. Waiters block until it is set; clearing it
 // makes later waiters block again. It is the primitive behind pausing a
 // processor, where a loop has to be held before its next frame and released
 // again later, possibly several times over a session.
-type resetEvent struct {
-	mu  sync.Mutex
-	ch  chan struct{}
-	set bool
-}
+type resetEvent = tasks.Event
 
-func newEvent() *resetEvent { return &resetEvent{ch: make(chan struct{})} }
-
-// IsSet reports whether the event is set.
-func (e *resetEvent) IsSet() bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.set
-}
-
-// Set releases every waiter, and lets a later wait pass straight through.
-func (e *resetEvent) Set() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if !e.set {
-		e.set = true
-		close(e.ch)
-	}
-}
-
-// Clear makes a later wait block again.
-func (e *resetEvent) Clear() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.set {
-		e.set = false
-		e.ch = make(chan struct{})
-	}
-}
-
-// Wait blocks until the event is set, or ctx is done. It reports whether the
-// event was set; false means ctx ended the wait.
-func (e *resetEvent) Wait(ctx context.Context) bool {
-	e.mu.Lock()
-	ch, set := e.ch, e.set
-	e.mu.Unlock()
-	if set {
-		return true
-	}
-	select {
-	case <-ch:
-		return true
-	case <-ctx.Done():
-		return false
-	}
-}
+func newEvent() *resetEvent { return &resetEvent{} }
 
 // PauseProcessingFrames holds the processor before it handles its next data or
 // control frame. Held frames stay queued, in order, and are handled once
@@ -120,7 +72,7 @@ func (b *Base) ResumeProcessingSystemFrames() {
 // waitWhilePaused holds a processor loop that has just taken a frame off its
 // queue, while the matching pause is in effect. It reports whether the frame may
 // now be handled; false means ctx ended the wait and the loop must stop.
-func (b *Base) waitWhilePaused(ctx context.Context, systemLoop bool) bool {
+func (b *Base) waitWhilePaused(ctx context.Context, t *tasks.Task, systemLoop bool) bool {
 	b.pauseMu.Lock()
 	blocked, ev := b.blockFrames, b.processEvent
 	if systemLoop {
@@ -131,7 +83,7 @@ func (b *Base) waitWhilePaused(ctx context.Context, systemLoop bool) bool {
 	if !blocked || ev == nil {
 		return true
 	}
-	if !ev.Wait(ctx) {
+	if !ev.Wait(ctx, t) {
 		return false
 	}
 	ev.Clear()
@@ -217,15 +169,12 @@ func (b *Base) PauseProcessingAllFramesUntil(ready func(ctx context.Context), ti
 	b.PauseProcessingSystemFrames()
 	b.PauseProcessingFrames()
 
-	ctx, cancel := context.WithCancel(b.baseContext())
-	b.pauseMu.Lock()
-	b.pauseWatcher = cancel
-	b.pauseMu.Unlock()
-
-	b.pauseWG.Go(func() {
-		defer cancel()
+	watcher := b.CreateTask(b.baseContext(), "pause_watcher", func(ctx context.Context) {
 		b.watchUntilReady(ctx, ready, timeout)
 	})
+	b.pauseMu.Lock()
+	b.pauseWatcher = watcher
+	b.pauseMu.Unlock()
 }
 
 // watchUntilReady waits for ready, the timeout or cancellation, then lifts the
@@ -237,15 +186,17 @@ func (b *Base) watchUntilReady(ctx context.Context, ready func(ctx context.Conte
 		ready(ctx)
 	}()
 
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case <-done:
-	case <-timer.C:
-		slog.Warn("still not ready, resuming frame processing anyway",
-			"processor", b.name, "timeout", timeout)
-	case <-ctx.Done():
-	}
+	tasks.Await(func() {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+			slog.Warn("still not ready, resuming frame processing anyway",
+				"processor", b.name, "timeout", timeout)
+		case <-ctx.Done():
+		}
+	})
 	b.resumeProcessingAllFrames()
 }
 
@@ -253,14 +204,13 @@ func (b *Base) watchUntilReady(ctx context.Context, ready func(ctx context.Conte
 // going to lift.
 func (b *Base) cancelPauseWatcher() {
 	b.pauseMu.Lock()
-	cancel := b.pauseWatcher
+	watcher := b.pauseWatcher
 	b.pauseWatcher = nil
 	b.pauseMu.Unlock()
-	if cancel == nil {
+	if watcher == nil {
 		return
 	}
-	cancel()
-	b.pauseWG.Wait()
+	_ = b.CancelTask(context.Background(), watcher, DefaultCancelTaskTimeout)
 	b.resumeProcessingAllFrames()
 }
 

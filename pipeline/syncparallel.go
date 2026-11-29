@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // errNoSyncBranches is returned by NewSyncParallel when no branch is supplied.
@@ -161,11 +161,11 @@ func (p *SyncParallelPipeline) ProcessFrame(ctx context.Context, f frames.Frame,
 	}
 
 	perBranch := make([][]frames.Frame, len(endpoints))
-	var wg sync.WaitGroup
+	waits := make([]func(context.Context), len(endpoints))
 	for i, e := range endpoints {
-		wg.Go(func() { perBranch[i] = p.waitForSync(ctx, e, main, f, dir) })
+		waits[i] = func(ctx context.Context) { perBranch[i] = p.waitForSync(ctx, e, main, f, dir) }
 	}
-	wg.Wait()
+	tasks.Gather(ctx, waits...)
 
 	if p.frameOrder == FrameOrderPipeline {
 		for _, branchFrames := range perBranch {
@@ -200,16 +200,16 @@ func (p *SyncParallelPipeline) pushOnce(ctx context.Context, f frames.Frame, dir
 // It goes into each branch pipeline rather than straight to its source, so the
 // branch and each of its processors hold it until they are set up.
 func (p *SyncParallelPipeline) startBranches(ctx context.Context, f frames.Frame) error {
-	var wg sync.WaitGroup
+	starts := make([]func(context.Context), len(p.branches))
 	for i, branch := range p.branches {
-		wg.Go(func() {
+		starts[i] = func(ctx context.Context) {
 			if err := branch.QueueFrame(ctx, f, processor.Downstream); err != nil {
 				return
 			}
-			p.sources[i].queue.get(ctx)
-		})
+			p.sources[i].queue.get(ctx, tasks.Current())
+		}
 	}
-	wg.Wait()
+	tasks.Gather(ctx, starts...)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -236,6 +236,7 @@ func (p *SyncParallelPipeline) waitForSync(
 	f frames.Frame,
 	dir processor.Direction,
 ) []frames.Frame {
+	t := tasks.Current()
 	var out []frames.Frame
 	collect := func(fr frames.Frame) {
 		if p.frameOrder == FrameOrderPipeline {
@@ -259,7 +260,7 @@ func (p *SyncParallelPipeline) waitForSync(
 		}
 	}
 	for {
-		next, ok := e.queue.get(ctx)
+		next, ok := e.queue.get(ctx, t)
 		if !ok {
 			return out
 		}

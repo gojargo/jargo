@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/pipeline/capabilities"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/rtvi"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/telemetry/tracing"
 	"github.com/gojargo/jargo/workers"
 	"go.opentelemetry.io/otel/attribute"
@@ -311,6 +312,10 @@ type Worker struct {
 	cfg      WorkerConfig
 	params   Params
 	clk      clock.Clock
+	// loop runs the session's tasks one at a time, or is nil when they run in
+	// parallel. taskManager creates and cancels those tasks.
+	loop        *tasks.Loop
+	taskManager *tasks.Manager
 
 	pushQueue *frameQueue
 
@@ -440,6 +445,7 @@ func NewWorker(pipe processor.Processor, cfg WorkerConfig) *Worker {
 		cfg:               cfg,
 		params:            cfg.Params,
 		clk:               cfg.Clock,
+		loop:              tasks.New(tasks.Config{}),
 		pushQueue:         newFrameQueue(),
 		heartbeats:        newFrameQueue(),
 		idleSig:           make(chan struct{}, 1),
@@ -453,6 +459,8 @@ func NewWorker(pipe processor.Processor, cfg WorkerConfig) *Worker {
 		reachedDownFilter: cfg.ReachedDownstreamFilter,
 		reachedUpFilter:   cfg.ReachedUpstreamFilter,
 	}
+	t.taskManager = tasks.NewManager(t.loop)
+	t.monitors.tm = t.taskManager
 	t.Base = workers.New(workers.Config{Name: cfg.Name, Active: cfg.Active}, t)
 	t.registerEvents()
 
@@ -600,7 +608,7 @@ func (t *Worker) QueueFrame(f frames.Frame, dir ...processor.Direction) {
 	if len(dir) > 0 && dir[0] == processor.Upstream {
 		// Straight into the sink, the far end of the pipeline, rather than the
 		// queue the run loop drains from the near end.
-		_ = t.sink.QueueFrame(t.runContext(), f, processor.Upstream)
+		t.loop.Run(func() { _ = t.sink.QueueFrame(t.runContext(), f, processor.Upstream) })
 		return
 	}
 	t.pushQueue.push(f)
@@ -1116,7 +1124,9 @@ func (t *Worker) cancelOnContextEnd(ctx context.Context) frames.Frame {
 	if cancelFrame.Reason == "" {
 		cancelFrame.Reason = "context canceled"
 	}
-	if err := t.pipeline.QueueFrame(ctx, cancelFrame, processor.Downstream); err != nil {
+	var err error
+	t.loop.Run(func() { err = t.pipeline.QueueFrame(ctx, cancelFrame, processor.Downstream) })
+	if err != nil {
 		// The pipeline will not carry the frame, so nothing else is going to
 		// report the run over. Say so here rather than leave the caller waiting
 		// on an event that cannot come.
@@ -1167,7 +1177,9 @@ func (t *Worker) startPipeline(
 	start := t.newStartFrame()
 	startCtx, stopStart := context.WithCancel(pipeCtx)
 	defer stopStart()
-	go func() { _ = t.pipeline.QueueFrame(startCtx, start, processor.Downstream) }()
+	t.taskManager.CreateTask(startCtx, t.Name()+"::start", func(ctx context.Context) {
+		_ = t.pipeline.QueueFrame(ctx, start, processor.Downstream)
+	})
 
 	giveUp := func() (bool, error) {
 		abandon()
@@ -1338,6 +1350,7 @@ func (t *Worker) Run(ctx context.Context) error {
 		Tracing:                      t.tracing,
 		TracingEnabled:               t.cfg.EnableTracing,
 		Running:                      t,
+		TaskManager:                  t.taskManager,
 	}
 	// The monitors are up before the StartFrame goes out: it reaches the end of
 	// the pipeline, which starts the heartbeats, from inside startPipeline.
@@ -1355,6 +1368,7 @@ func (t *Worker) Run(ctx context.Context) error {
 		// frame path, which never started.
 		t.monitors.stop()
 		_ = t.pipeline.Cleanup(context.Background())
+		t.loop.Close()
 		t.Registry.Cleanup(context.Background())
 		t.observerProxy.stop()
 		t.turnTrace.EndConversation()
@@ -1365,7 +1379,20 @@ func (t *Worker) Run(ctx context.Context) error {
 		return nil
 	}
 
-	endFrame, runErr := t.runLoop(monCtx)
+	// The run loop is a task like the processors' own, so the frames it pushes
+	// into the pipeline take turns with the frames already traveling.
+	var (
+		endFrame frames.Frame
+		runErr   error
+	)
+	pushTask := t.taskManager.CreateTask(monCtx, t.Name()+"::process_push_queue", func(ctx context.Context) {
+		endFrame, runErr = t.runLoop(ctx)
+	})
+	<-pushTask.Done()
+	if endFrame == nil && runErr == nil {
+		// The context ended before the loop ran at all.
+		runErr = monCtx.Err()
+	}
 
 	// The caller's context ended the run rather than a frame doing it, so the
 	// pipeline has not been told. Tell it now, on the still-living processors.
@@ -1385,6 +1412,7 @@ func (t *Worker) Run(ctx context.Context) error {
 	// goroutine shutdown.
 	if _, stopped := endFrame.(*frames.StopFrame); !stopped {
 		_ = t.pipeline.Cleanup(context.Background())
+		t.loop.Close()
 	}
 
 	// The event handlers are waited for before the observers stop, so the
@@ -1436,8 +1464,9 @@ func (t *Worker) runLoop(ctx context.Context) (frames.Frame, error) {
 		}
 	}
 
+	self := tasks.Current()
 	for {
-		f, ok := t.pushQueue.get(ctx)
+		f, ok := t.pushQueue.get(ctx, self)
 		if !ok {
 			return nil, ctx.Err()
 		}
@@ -1459,12 +1488,15 @@ func (t *Worker) runLoop(ctx context.Context) (frames.Frame, error) {
 // since a graceful shutdown is meant to flush what is in flight.
 func (t *Worker) waitPipelineEnd(ctx context.Context, f frames.Frame) error {
 	if _, isCancel := f.(*frames.CancelFrame); !isCancel {
-		select {
-		case <-t.endSig:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+		var err error
+		tasks.Await(func() {
+			select {
+			case <-t.endSig:
+			case <-ctx.Done():
+				err = ctx.Err()
+			}
+		})
+		return err
 	}
 
 	// The caller has just put this frame into the pipeline, so a run whose
@@ -1479,18 +1511,29 @@ func (t *Worker) waitPipelineEnd(ctx context.Context, f frames.Frame) error {
 	// exactly once either way: here, on arrival or on timeout.
 	defer t.callPipelineFinished(ctx, f)
 
-	timeout := time.NewTimer(t.cfg.CancelTimeout)
-	defer timeout.Stop()
-	select {
-	case <-t.endSig:
-	case <-timeout.C:
+	timedOut := false
+	tasks.Await(func() {
+		timeout := time.NewTimer(t.cfg.CancelTimeout)
+		defer timeout.Stop()
+		select {
+		case <-t.endSig:
+		case <-timeout.C:
+			timedOut = true
+		case <-ctx.Done():
+		}
+	})
+	if timedOut {
 		slog.Warn("timed out waiting for the cancel frame to reach the end of the pipeline",
 			"timeout", t.cfg.CancelTimeout)
 		t.Call(ctx, EventPipelineTimeout, t, f)
-	case <-ctx.Done():
+		return nil
+	}
+	select {
+	case <-t.endSig:
+		return nil
+	default:
 		return ctx.Err()
 	}
-	return nil
 }
 
 // initialMetricsFrame builds one MetricsFrame carrying a zeroed time to first
@@ -1669,23 +1712,21 @@ func isPipelineEnd(f frames.Frame) bool {
 // frameQueue is an unbounded, concurrency-safe FIFO of frames with a single
 // consumer, used for frames the user queues for the task to push.
 type frameQueue struct {
-	mu     sync.Mutex
-	items  []frames.Frame
-	notify chan struct{}
+	mu    sync.Mutex
+	items []frames.Frame
+	// ready is set while there may be something to take.
+	ready tasks.Event
 }
 
 func newFrameQueue() *frameQueue {
-	return &frameQueue{notify: make(chan struct{}, 1)}
+	return &frameQueue{}
 }
 
 func (q *frameQueue) push(f frames.Frame) {
 	q.mu.Lock()
 	q.items = append(q.items, f)
 	q.mu.Unlock()
-	select {
-	case q.notify <- struct{}{}:
-	default:
-	}
+	q.ready.Set()
 }
 
 // tryGet pops the next frame without blocking, reporting false when the queue is
@@ -1704,7 +1745,9 @@ func (q *frameQueue) tryGet() (frames.Frame, bool) {
 	return f, true
 }
 
-func (q *frameQueue) get(ctx context.Context) (frames.Frame, bool) {
+// get pops the next frame, waiting for one. It reports false when ctx ended
+// the wait. t is the task the consumer runs as, or nil for a plain goroutine.
+func (q *frameQueue) get(ctx context.Context, t *tasks.Task) (frames.Frame, bool) {
 	for {
 		q.mu.Lock()
 		if len(q.items) > 0 {
@@ -1716,11 +1759,12 @@ func (q *frameQueue) get(ctx context.Context) (frames.Frame, bool) {
 		}
 		q.mu.Unlock()
 
-		select {
-		case <-ctx.Done():
+		if !q.ready.Wait(ctx, t) {
 			return nil, false
-		case <-q.notify:
 		}
+		// Cleared before the queue is looked at again, so whatever is put
+		// meanwhile sets it again and is not missed.
+		q.ready.Clear()
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // item is a frame traveling through a processor's internal queues together
@@ -32,11 +33,12 @@ type queue struct {
 	start  []item // the StartFrame, ahead of everything
 	system []item // the other system frames
 	other  []item // data and control frames
-	notify chan struct{}
+	// ready is set while there may be something to take.
+	ready tasks.Event
 }
 
 func newQueue() *queue {
-	return &queue{notify: make(chan struct{}, 1)}
+	return &queue{}
 }
 
 // push appends an item, classifying it by tier so it is served in the right
@@ -53,21 +55,19 @@ func (q *queue) push(it item) {
 	}
 	q.mu.Unlock()
 
-	// Wake a waiting get. The buffer of one means a signal is never lost: if no
-	// one is waiting the pending wake is coalesced and drained on the next get.
-	select {
-	case q.notify <- struct{}{}:
-	default:
-	}
+	// Wake a waiting get. The event stays set until the get clears it, so a
+	// push made while no one waits is not lost.
+	q.ready.Set()
 }
 
 // get returns the next item, blocking until one is available or ctx is done. It
 // reports ok=false only when ctx is canceled. The tiers are served in order:
-// the StartFrame, then the other system frames, then the rest.
+// the StartFrame, then the other system frames, then the rest. t is the task
+// the consumer runs as, or nil when it is a plain goroutine.
 //
 // A canceled ctx wins over a waiting item. The consumer is canceled to stop it
 // at once, and an item handed out after that would be handled anyway.
-func (q *queue) get(ctx context.Context) (item, bool) {
+func (q *queue) get(ctx context.Context, t *tasks.Task) (item, bool) {
 	for {
 		if ctx.Err() != nil {
 			return item{}, false
@@ -97,11 +97,12 @@ func (q *queue) get(ctx context.Context) (item, bool) {
 		}
 		q.mu.Unlock()
 
-		select {
-		case <-ctx.Done():
+		if !q.ready.Wait(ctx, t) {
 			return item{}, false
-		case <-q.notify:
 		}
+		// Cleared before the queue is looked at again, so whatever is put
+		// meanwhile sets it again and is not missed.
+		q.ready.Clear()
 	}
 }
 
@@ -112,10 +113,7 @@ func (q *queue) requeue(it item) {
 	q.other = append([]item{it}, q.other...)
 	q.mu.Unlock()
 
-	select {
-	case q.notify <- struct{}{}:
-	default:
-	}
+	q.ready.Set()
 }
 
 // hasFrame reports whether a queued frame satisfies match. Only the data and

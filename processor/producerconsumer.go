@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // FrameTransformer rewrites a frame on its way from a producer to a consumer.
@@ -18,13 +19,14 @@ func IdentityTransformer(f frames.Frame) frames.Frame { return f }
 // consumer. Producers never block, so a slow consumer cannot stall the frame
 // path the producer sits on.
 type frameQueue struct {
-	mu     sync.Mutex
-	items  []frames.Frame
-	notify chan struct{}
+	mu    sync.Mutex
+	items []frames.Frame
+	// ready is set while there may be something to take.
+	ready tasks.Event
 }
 
 func newFrameQueue() *frameQueue {
-	return &frameQueue{notify: make(chan struct{}, 1)}
+	return &frameQueue{}
 }
 
 // put appends a frame. It never blocks.
@@ -32,15 +34,13 @@ func (q *frameQueue) put(f frames.Frame) {
 	q.mu.Lock()
 	q.items = append(q.items, f)
 	q.mu.Unlock()
-	select {
-	case q.notify <- struct{}{}:
-	default:
-	}
+	q.ready.Set()
 }
 
 // get returns the next frame, blocking until one arrives or ctx ends. It reports
-// false only when ctx ended.
-func (q *frameQueue) get(ctx context.Context) (frames.Frame, bool) {
+// false only when ctx ended. t is the task the consumer runs as, or nil for a
+// plain goroutine.
+func (q *frameQueue) get(ctx context.Context, t *tasks.Task) (frames.Frame, bool) {
 	for {
 		q.mu.Lock()
 		if len(q.items) > 0 {
@@ -54,11 +54,12 @@ func (q *frameQueue) get(ctx context.Context) (frames.Frame, bool) {
 		}
 		q.mu.Unlock()
 
-		select {
-		case <-q.notify:
-		case <-ctx.Done():
+		if !q.ready.Wait(ctx, t) {
 			return nil, false
 		}
+		// Cleared before the queue is looked at again, so whatever is put
+		// meanwhile sets it again and is not missed.
+		q.ready.Clear()
 	}
 }
 
@@ -158,9 +159,9 @@ type ConsumerProcessor struct {
 	transformer FrameTransformer
 	dir         Direction
 
-	mu     sync.Mutex
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	mu sync.Mutex
+	// task reads what the producer hands over, from start to stop.
+	task *tasks.Task
 }
 
 // ConsumerOption configures a ConsumerProcessor.
@@ -220,34 +221,32 @@ func (c *ConsumerProcessor) Cleanup(ctx context.Context) error {
 func (c *ConsumerProcessor) start() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.cancel != nil {
+	if c.task != nil {
 		return
 	}
 	queue := c.producer.AddConsumer()
-	ctx, cancel := context.WithCancel(context.Background())
-	c.cancel = cancel
-	c.wg.Add(1)
-	go c.consume(ctx, queue)
+	c.task = c.CreateTask(context.Background(), "consume", func(ctx context.Context) {
+		c.consume(ctx, queue)
+	})
 }
 
-// stop ends the reading goroutine and waits for it to finish.
+// stop cancels the reading task and waits for it to finish.
 func (c *ConsumerProcessor) stop() {
 	c.mu.Lock()
-	cancel := c.cancel
-	c.cancel = nil
+	task := c.task
+	c.task = nil
 	c.mu.Unlock()
-	if cancel == nil {
+	if task == nil {
 		return
 	}
-	cancel()
-	c.wg.Wait()
+	_ = c.CancelTask(context.Background(), task, DefaultCancelTaskTimeout)
 }
 
 // consume reads what the producer hands over and queues it into the pipeline.
 func (c *ConsumerProcessor) consume(ctx context.Context, queue *frameQueue) {
-	defer c.wg.Done()
+	t := tasks.Current()
 	for {
-		frame, ok := queue.get(ctx)
+		frame, ok := queue.get(ctx, t)
 		if !ok {
 			return
 		}

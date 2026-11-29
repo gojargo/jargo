@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // tagger replaces every downstream TextFrame with a new one whose text is
@@ -332,10 +333,7 @@ func (p *slowEnd) ProcessFrame(ctx context.Context, f frames.Frame, dir processo
 		p.holdingEnd = true
 		p.mu.Unlock()
 
-		select {
-		case <-time.After(p.delay):
-		case <-ctx.Done():
-		}
+		_ = tasks.Sleep(ctx, p.delay)
 
 		p.mu.Lock()
 		p.holdingEnd = false

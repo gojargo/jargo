@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 //nolint:gochecknoglobals // sentinel errors for the tests below
@@ -255,7 +256,7 @@ func (h *startHolder) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 		return err
 	}
 	if _, ok := f.(*frames.StartFrame); ok {
-		<-h.release
+		tasks.Await(func() { <-h.release })
 	}
 	return h.PushFrame(ctx, f, dir)
 }

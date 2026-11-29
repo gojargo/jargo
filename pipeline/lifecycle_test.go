@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // Tests for the worker frames a processor pushes upstream to ask the Task to end,
@@ -536,7 +537,7 @@ func (b *startBlocker) ProcessFrame(ctx context.Context, f frames.Frame, dir pro
 	}
 	if _, ok := f.(*frames.StartFrame); ok {
 		b.once.Do(func() { close(b.reached) })
-		<-b.release
+		tasks.Await(func() { <-b.release })
 	}
 	return b.PushFrame(ctx, f, dir)
 }

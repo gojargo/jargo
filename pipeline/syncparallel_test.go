@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // taggedFrame is a distinguishable data frame, so a test can tell which branch
@@ -45,10 +46,8 @@ func (e *emitTagged) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 		return e.PushFrame(ctx, f, dir)
 	}
 	if e.delay > 0 {
-		select {
-		case <-time.After(e.delay):
-		case <-ctx.Done():
-			return nil
+		if tasks.Sleep(ctx, e.delay) != nil {
+			return nil //nolint:nilerr // the run was canceled; there is nothing left to emit
 		}
 	}
 	return e.PushFrame(ctx, newTaggedFrame(e.tag), processor.Downstream)

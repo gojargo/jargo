@@ -12,7 +12,7 @@ func TestQueueSystemPriority(t *testing.T) {
 	q.push(item{frame: frames.NewTextFrame("data")})          // data frame
 	q.push(item{frame: frames.NewUserStartedSpeakingFrame()}) // system frame
 
-	first, ok := q.get(context.Background())
+	first, ok := q.get(context.Background(), nil)
 	if !ok {
 		t.Fatal("get returned ok=false")
 	}
@@ -20,7 +20,7 @@ func TestQueueSystemPriority(t *testing.T) {
 		t.Fatalf("expected the system frame first, got %s", first.frame.Name())
 	}
 
-	second, ok := q.get(context.Background())
+	second, ok := q.get(context.Background(), nil)
 	if !ok {
 		t.Fatal("get returned ok=false")
 	}
@@ -35,7 +35,7 @@ func TestQueueResetKeepsUninterruptible(t *testing.T) {
 	q.push(item{frame: frames.NewEndFrame()})        // uninterruptible
 	q.reset()
 
-	got, ok := q.get(context.Background())
+	got, ok := q.get(context.Background(), nil)
 	if !ok {
 		t.Fatal("get returned ok=false")
 	}
@@ -46,7 +46,7 @@ func TestQueueResetKeepsUninterruptible(t *testing.T) {
 	// The interruptible frame should be gone, leaving the queue empty.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, ok := q.get(ctx); ok {
+	if _, ok := q.get(ctx, nil); ok {
 		t.Fatal("expected the queue to be empty after reset")
 	}
 }
@@ -76,7 +76,7 @@ func TestQueueHasFrame(t *testing.T) {
 	}
 
 	// Taking the frame off the queue leaves nothing behind.
-	if _, ok := q.get(context.Background()); !ok {
+	if _, ok := q.get(context.Background(), nil); !ok {
 		t.Fatal("get returned ok=false")
 	}
 	if q.hasFrame(isText) {
@@ -96,7 +96,7 @@ func TestQueueResetKeepsWhatIsUninterruptibleNow(t *testing.T) {
 
 	q.reset()
 
-	got, ok := q.get(context.Background())
+	got, ok := q.get(context.Background(), nil)
 	if !ok || got.frame != plain {
 		t.Fatalf("reset kept %v, want the frame set uninterruptible", got.frame)
 	}
@@ -110,7 +110,7 @@ func TestQueueGetStopsOnceCanceled(t *testing.T) {
 	q.push(item{frame: frames.NewTextFrame("waiting")})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if it, ok := q.get(ctx); ok {
+	if it, ok := q.get(ctx, nil); ok {
 		t.Fatalf("get handed out %s after its context was canceled", it.frame.Name())
 	}
 }
@@ -121,7 +121,7 @@ func TestQueueRequeuePutsTheItemFirst(t *testing.T) {
 	q.requeue(item{frame: frames.NewTextFrame("first")})
 
 	for _, want := range []string{"first", "second"} {
-		got, ok := q.get(context.Background())
+		got, ok := q.get(context.Background(), nil)
 		if !ok {
 			t.Fatal("get returned ok=false")
 		}

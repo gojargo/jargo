@@ -8,6 +8,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // monitorStopTimeout bounds how long the task waits for its monitor goroutines
@@ -22,6 +23,9 @@ const monitorStopTimeout = 3 * time.Second
 // cleaned up, so no monitor is still pushing frames into a pipeline that is
 // shutting down.
 type monitors struct {
+	// tm creates the monitors' tasks, so they take turns with the rest of the
+	// session.
+	tm      *tasks.Manager
 	mu      sync.Mutex
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -47,7 +51,7 @@ func (m *monitors) start(ctx context.Context) context.Context {
 	return monCtx
 }
 
-// spawn runs fn on its own goroutine inside the scope, or does nothing once the
+// spawn runs fn as a task of its own inside the scope, or does nothing once the
 // scope has been closed or before it has been opened. It is called from the run
 // loop and from the sink's goroutine, so it counts the goroutine in under the
 // lock that stop takes.
@@ -61,9 +65,12 @@ func (m *monitors) spawn(fn func(context.Context)) {
 	m.wg.Add(1)
 	m.mu.Unlock()
 
+	// The task is counted out when it has finished rather than by fn itself: a
+	// task canceled before it has run at all never runs fn.
+	task := m.tm.CreateTask(ctx, "monitor", fn)
 	go func() {
-		defer m.wg.Done()
-		fn(ctx)
+		<-task.Done()
+		m.wg.Done()
 	}()
 }
 
@@ -88,9 +95,15 @@ func (m *monitors) stop() {
 		m.wg.Wait()
 		close(done)
 	}()
-	select {
-	case <-done:
-	case <-time.After(monitorStopTimeout):
+	timedOut := false
+	tasks.Await(func() {
+		select {
+		case <-done:
+		case <-time.After(monitorStopTimeout):
+			timedOut = true
+		}
+	})
+	if timedOut {
 		slog.Warn("timed out stopping the task's monitor goroutines")
 	}
 }
@@ -126,11 +139,7 @@ func (t *Worker) heartbeatPushLoop(ctx context.Context) {
 		if err := t.pipeline.QueueFrame(ctx, hb, processor.Downstream); err != nil {
 			return
 		}
-		timer := time.NewTimer(t.params.HeartbeatPeriod)
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			timer.Stop()
+		if err := tasks.Sleep(ctx, t.params.HeartbeatPeriod); err != nil {
 			return
 		}
 	}
@@ -167,18 +176,24 @@ func (o *idleObserver) OnPushFrame(data processor.FramePushed) {
 // idleMonitorLoop watches for the pipeline going quiet for longer than the idle
 // timeout.
 func (t *Worker) idleMonitorLoop(ctx context.Context) {
+	self := tasks.Current()
 	for {
-		timer := time.NewTimer(t.cfg.IdleTimeout)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-t.idleSig:
-			timer.Stop()
-		case <-timer.C:
-			if !t.idleTimeoutReached(ctx) {
-				return
+		quiet := false
+		self.Await(func() {
+			timer := time.NewTimer(t.cfg.IdleTimeout)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+			case <-t.idleSig:
+			case <-timer.C:
+				quiet = true
 			}
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		if quiet && !t.idleTimeoutReached(ctx) {
+			return
 		}
 	}
 }
@@ -219,9 +234,10 @@ func (t *Worker) idleTimeoutReached(ctx context.Context) bool {
 // rather than reporting once and going quiet: a pipeline that is still stuck a
 // minute later is still worth hearing about.
 func (t *Worker) heartbeatMonitorLoop(ctx context.Context) {
+	self := tasks.Current()
 	for {
 		waitCtx, cancel := context.WithTimeout(ctx, t.params.HeartbeatMonitorTimeout)
-		f, ok := t.heartbeats.get(waitCtx)
+		f, ok := t.heartbeats.get(waitCtx, self)
 		cancel()
 
 		if ok {
