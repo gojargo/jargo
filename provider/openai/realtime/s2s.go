@@ -24,6 +24,7 @@ import (
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/llm/adapter"
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // LLMService is the Realtime speech-to-speech processor.
@@ -35,10 +36,12 @@ type LLMService struct {
 
 	mu      sync.Mutex
 	conn    *wsutil.Conn
-	connCtx context.Context
+	connCtx context.Context //nolint:containedctx // the session's lifetime, which ends its writes
 	cancel  context.CancelFunc
 	writeMu sync.Mutex
-	wg      sync.WaitGroup
+	// receiveTask reads the server's events for as long as the session is
+	// open. Guarded by mu.
+	receiveTask *tasks.Task
 
 	// live is what the service holds of its configuration while the pipeline
 	// runs, which the session is configured from.
@@ -276,16 +279,16 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 		s.sendSessionUpdate(ctx)
 		return nil
 	case *frames.EndFrame, *frames.CancelFrame:
-		s.disconnect()
+		s.disconnect(ctx)
 		return nil
 	default:
 		return nil
 	}
 }
 
-// Cleanup tears down the session and stops the read loop.
+// Cleanup tears down the session and stops the receive task.
 func (s *LLMService) Cleanup(ctx context.Context) error {
-	s.disconnect()
+	s.disconnect(ctx)
 	s.closeResampler()
 	return s.Base.Cleanup(ctx)
 }
@@ -302,15 +305,23 @@ func (s *LLMService) Setup(ctx context.Context, setup processor.Setup) error {
 	return nil
 }
 
-// connect dials the Realtime WebSocket and starts the read loop. The session is
-// configured once the server reports it created.
+// connect dials the Realtime WebSocket and starts the receive task. The session
+// is configured once the server reports it created. The dial lets the other
+// tasks of the session run.
 func (s *LLMService) connect(ctx context.Context) error {
-	endpoint, header, err := s.connector.Endpoint(ctx)
-	if err != nil {
-		return err
-	}
-
-	conn, err := wsutil.Dial(ctx, endpoint, header, readLimit)
+	var (
+		endpoint string
+		header   http.Header
+		conn     *wsutil.Conn
+		err      error
+	)
+	tasks.Await(func() {
+		endpoint, header, err = s.connector.Endpoint(ctx)
+		if err != nil {
+			return
+		}
+		conn, err = wsutil.Dial(ctx, endpoint, header, readLimit)
+	})
 	if err != nil {
 		return err
 	}
@@ -320,10 +331,10 @@ func (s *LLMService) connect(ctx context.Context) error {
 	s.conn = conn
 	s.connCtx = connCtx
 	s.cancel = cancel
+	s.receiveTask = s.CreateTask(connCtx, "receive", func(ctx context.Context) {
+		s.receiveTaskHandler(ctx, conn)
+	})
 	s.mu.Unlock()
-
-	s.wg.Add(1)
-	go s.readLoop(conn, connCtx)
 	return nil
 }
 
@@ -663,10 +674,10 @@ func (s *LLMService) enabledModalities() []protocol.Modality {
 
 // ResetConversation starts the conversation over: the session is closed and
 // opened again, and seeded afresh from the conversation on the next response.
-// It must not be called from the read loop.
+// It must not be called from the receive task.
 func (s *LLMService) ResetConversation(ctx context.Context) error {
 	slog.DebugContext(ctx, "resetting the realtime conversation", "service", s.Name())
-	s.disconnect()
+	s.disconnect(ctx)
 	s.mu.Lock()
 	s.needsConversationSetup = true
 	convo := s.convo
@@ -700,12 +711,23 @@ func (s *LLMService) RetrieveConversationItem(ctx context.Context, itemID string
 		ev.EventID = "rci_" + itemID
 		s.sendEvent(ctx, ev)
 	}
-	select {
-	case r := <-ch:
-		return r.item, r.err
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	var (
+		r   retrieval
+		err error
+	)
+	// The wait lets the other tasks of the session run, the one reading the
+	// answer among them.
+	tasks.Await(func() {
+		select {
+		case r = <-ch:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	})
+	if err != nil {
+		return nil, err
 	}
+	return r.item, r.err
 }
 
 // resolveRetrieval hands a retrieved item, or the error retrieving it, to the
@@ -843,9 +865,14 @@ func (s *LLMService) send(v any) error {
 	if conn == nil {
 		return errNotConnected
 	}
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	return conn.Write(connCtx, websocket.MessageText, data)
+	// The write lock is taken with the loop let go, so a task waiting for it
+	// never holds the loop the writer needs back.
+	tasks.Await(func() {
+		s.writeMu.Lock()
+		defer s.writeMu.Unlock()
+		err = conn.Write(connCtx, websocket.MessageText, data)
+	})
+	return err
 }
 
 // sendEvent sends a client event. A send failing while the session is open is
@@ -866,12 +893,12 @@ func (s *LLMService) sendEvent(ctx context.Context, ev any) {
 }
 
 // disconnect cancels the session context, closes the socket, and waits for the
-// read loop to exit. It is safe to call more than once.
-func (s *LLMService) disconnect() {
+// receive task to exit. It is safe to call more than once.
+func (s *LLMService) disconnect(ctx context.Context) {
 	s.StopAllMetrics(context.Background())
 	s.mu.Lock()
-	conn, cancel := s.conn, s.cancel
-	s.conn, s.cancel, s.connCtx = nil, nil, nil
+	conn, cancel, receive := s.conn, s.cancel, s.receiveTask
+	s.conn, s.cancel, s.connCtx, s.receiveTask = nil, nil, nil, nil
 	s.audioResp = nil
 	// A new session knows none of the old call ids, and no response is running
 	// in it.
@@ -885,9 +912,11 @@ func (s *LLMService) disconnect() {
 		cancel()
 	}
 	if conn != nil {
-		_ = conn.Close(websocket.StatusNormalClosure, "")
+		tasks.Await(func() { _ = conn.Close(websocket.StatusNormalClosure, "") })
 	}
-	s.wg.Wait()
+	if receive != nil {
+		_ = s.CancelTask(ctx, receive, processor.DefaultCancelTaskTimeout)
+	}
 }
 
 // tokenUsage converts the wire accounting into the framework's usage shape.
@@ -920,26 +949,31 @@ func valueOr(p *int64) int64 {
 	return *p
 }
 
-// readLoop reads server events until the connection is closed or canceled.
-func (s *LLMService) readLoop(conn *wsutil.Conn, connCtx context.Context) {
-	defer s.wg.Done()
+// receiveTaskHandler reads server events until the connection is closed or
+// the task is canceled. Each read lets the other tasks of the session run;
+// each event is handled holding the loop.
+func (s *LLMService) receiveTaskHandler(ctx context.Context, conn *wsutil.Conn) {
 	for {
-		_, data, err := conn.Read(connCtx)
+		var (
+			data []byte
+			err  error
+		)
+		tasks.Await(func() { _, data, err = conn.Read(ctx) })
 		if err != nil {
-			if connCtx.Err() == nil {
+			if ctx.Err() == nil {
 				slog.Debug("openai realtime read ended", "err", err)
 			}
 			return
 		}
 		ev, err := protocol.ParseServerEvent(data)
 		if err != nil {
-			s.PushError(connCtx, "openai realtime: reading a server event", err, false)
+			s.PushError(ctx, "openai realtime: reading a server event", err, false)
 			return
 		}
 		if ev == nil {
 			continue
 		}
-		if stop := s.handleEvent(connCtx, ev); stop {
+		if stop := s.handleEvent(ctx, ev); stop {
 			return
 		}
 	}
