@@ -136,6 +136,26 @@ func TestParallelPassthroughDeduplicated(t *testing.T) {
 	}
 }
 
+// A parallel pipeline of a single branch passes what that branch passes.
+func TestParallelWithOneBranchPassesItsFramesOn(t *testing.T) {
+	pp, err := pipeline.NewParallel([]processor.Processor{newEcho()})
+	if err != nil {
+		t.Fatalf("NewParallel: %v", err)
+	}
+
+	got := runParallel(t, pp, []frames.Frame{frames.NewTextFrame("hello")})
+
+	n := 0
+	for _, f := range got {
+		if tf, ok := f.(*frames.TextFrame); ok && tf.Text == "hello" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("TextFrame reached downstream %d times, want 1", n)
+	}
+}
+
 func TestParallelNoBranches(t *testing.T) {
 	if _, err := pipeline.NewParallel(); err == nil {
 		t.Fatal("NewParallel() with no branches: want error, got nil")

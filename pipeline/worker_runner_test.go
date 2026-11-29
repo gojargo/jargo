@@ -177,3 +177,31 @@ func TestRunnerEndsWhenAParentWorkerEndsOnItsOwn(t *testing.T) {
 		t.Error("the child is still running after its parent finished")
 	}
 }
+
+// An idle timeout cancels the whole runner, not just the worker that went idle:
+// a peer that would otherwise run forever is canceled with it, and the runner
+// returns.
+func TestAnIdleTimeoutCancelsTheRunnersOtherWorkers(t *testing.T) {
+	t.Parallel()
+	noSignals := false
+	r := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
+	peer := workers.New(workers.Config{Name: "peer"}, nil)
+	idle := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+		Name:        "main",
+		IdleTimeout: 200 * time.Millisecond,
+	})
+
+	r.AddWorkers(t.Context(), peer)
+	done := runUnderRunner(t.Context(), t, r, idle)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the runner did not return: the peer outlived the idle timeout")
+	}
+
+	select {
+	case <-peer.Finished():
+	default:
+		t.Error("the peer was not canceled with the idle worker")
+	}
+}
