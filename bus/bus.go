@@ -19,6 +19,8 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"sync"
+
+	"github.com/gojargo/jargo/tasks"
 )
 
 // Subscriber receives messages from a bus.
@@ -217,9 +219,16 @@ func (b *Bus) Unsubscribe(s Subscriber) {
 // Send puts a message on the bus. A local-only message is delivered straight to
 // the subscribers here; everything else goes to the transport, which delivers
 // it back through OnMessageReceived.
+//
+// A bus with a Transport of its own publishes over the network, which a task
+// waits for off its session's loop.
 func (b *Bus) Send(ctx context.Context, m Message) {
 	if _, ok := m.(LocalMessage); ok {
 		b.OnMessageReceived(m)
+		return
+	}
+	if _, networked := b.self.(Transport); networked {
+		tasks.Await(func() { b.self.Publish(ctx, m) })
 		return
 	}
 	b.self.Publish(ctx, m)

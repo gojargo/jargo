@@ -111,6 +111,9 @@ func (p *BridgeProcessor) ProcessFrame(ctx context.Context, f frames.Frame, dir 
 }
 
 // OnBusMessage pushes a frame arriving from another worker into this pipeline.
+//
+// The bus delivers from a goroutine of its own, shared by no session, so the
+// frame enters this pipeline's session through its loop.
 func (p *BridgeProcessor) OnBusMessage(ctx context.Context, m Message) {
 	fm, ok := m.(*FrameMessage)
 	if !ok {
@@ -132,10 +135,12 @@ func (p *BridgeProcessor) OnBusMessage(ctx context.Context, m Message) {
 	// Past every filter, so this pipeline is the one taking the frame in. A flush
 	// probe crossing in is answered here, out of sight of the worker waiting on
 	// it, which is told so it does not read the quiet as the pipeline being stuck.
-	if probe, ok := fm.Frame.(*frames.PipelineFlushFrame); ok {
-		p.TrackFlushProbe(probe)
-	}
-	_ = p.PushFrame(ctx, fm.Frame, fm.Direction)
+	p.EventLoop().Run(func() {
+		if probe, ok := fm.Frame.(*frames.PipelineFlushFrame); ok {
+			p.TrackFlushProbe(probe)
+		}
+		_ = p.PushFrame(ctx, fm.Frame, fm.Direction)
+	})
 }
 
 // BridgedWorker is the part of a pipeline worker an EdgeProcessor reads. It is
