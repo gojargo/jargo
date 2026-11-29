@@ -12,6 +12,7 @@ import (
 
 	"github.com/gojargo/jargo/internal/sse"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // Config says how a streamed request is bounded and retried, and what the
@@ -35,7 +36,8 @@ type Config struct {
 	// to log it. Nil does nothing.
 	Retrying func(ctx context.Context)
 	// StatusError is the error a response with a status other than 200 ends the
-	// stream with. It must not close the body.
+	// stream with. It must not close the body. It is called off the session's
+	// loop, since it reads the body, so it must do nothing else.
 	StatusError func(resp *http.Response) error
 }
 
@@ -52,6 +54,11 @@ type Config struct {
 // A stream the bound cuts short ends with an error wrapping
 // llm.ErrCompletionTimeout. onData is given the attempt's context, which the
 // bound cancels.
+//
+// Called from a task, WithRetry lets go of the session's loop only while it
+// waits for the network: for the response to the request, and for each read of
+// its body. Begin, Retrying and onData run on the loop, so onData may push
+// frames.
 func WithRetry(req *http.Request, cfg Config, onData func(ctx context.Context, data string) error) error {
 	if cfg.RetryOnTimeout {
 		retried, err := attempt(req, cfg, cfg.RetryTimeout, onData)
@@ -107,13 +114,22 @@ func attempt(
 		cfg.Begin()
 	}
 	arm(firstEvent)
-	resp, err := cfg.Client.Do(sent.WithContext(ctx)) //nolint:gosec // G704: the URL is the calling service's own endpoint
+	// The request and every read of its response are waited for off the
+	// session's loop; the events are handled on it (see sse.Scan).
+	t := tasks.Current()
+	var resp *http.Response
+	t.Await(func() {
+		// G704: the URL is the calling service's own endpoint. The body is
+		// closed below, outside the closure the linter looks in.
+		resp, err = cfg.Client.Do(sent.WithContext(ctx)) //nolint:gosec,bodyclose // see above
+	})
 	if err != nil {
 		return timedOut.Load(), streamError(sent.Context(), cfg, &timedOut, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return false, cfg.StatusError(resp)
+		t.Await(func() { err = cfg.StatusError(resp) })
+		return false, err
 	}
 
 	// began records that the model has said something, which is the point past

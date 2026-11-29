@@ -630,23 +630,10 @@ func (r *responseStream) keepThoughtSignature(p genPart, callID string) error {
 // bounding how long the model may go quiet for and re-issuing a request that
 // never began answering once, when RetryOnTimeout asks for it.
 //
-// The stream is read off the session's loop, and each chunk is handled back on
-// it, so the frames it makes are pushed from the session's task.
+// The request and each read of the answer are waited for off the session's
+// loop, and each chunk is handled on it (see stream.WithRetry), so the frames
+// it makes are pushed from the session's task.
 func (s *LLMService) streamChunks(req *http.Request, rs *responseStream) error {
-	var err error
-	loop := s.EventLoop()
-	tasks.Await(func() {
-		err = s.readChunks(req, func(ctx context.Context, data string) error {
-			var cerr error
-			loop.Run(func() { cerr = s.handleChunk(ctx, rs, data) })
-			return cerr
-		})
-	})
-	return err
-}
-
-// readChunks issues req and hands each chunk's data to onData.
-func (s *LLMService) readChunks(req *http.Request, onData func(ctx context.Context, data string) error) error {
 	return stream.WithRetry(req, stream.Config{
 		Client:         s.http,
 		IdleTimeout:    s.cfg.streamIdleTimeout(),
@@ -662,7 +649,9 @@ func (s *LLMService) readChunks(req *http.Request, onData func(ctx context.Conte
 			return errclass.NewHTTPStatusError(resp.StatusCode,
 				fmt.Errorf("%w %d: %s", errStatus, resp.StatusCode, msg))
 		},
-	}, onData)
+	}, func(ctx context.Context, data string) error {
+		return s.handleChunk(ctx, rs, data)
+	})
 }
 
 // handleChunk reads one chunk of the streamed answer into rs.

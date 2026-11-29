@@ -22,6 +22,7 @@ import (
 	"github.com/gojargo/jargo/provider/google/internal/stream"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/llm/adapter"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // errStatus is returned when the API responds with a non-200 status.
@@ -161,16 +162,10 @@ func (s *LLMService) RunInference(
 	if err != nil {
 		return "", err
 	}
-	resp, err := s.http.Do(req)
-	if err != nil {
-		return "", llm.AsCompletionTimeout(ctx, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return "", statusError(resp)
-	}
+	// The request and its answer are waited for off the session's loop.
 	var result interaction
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	tasks.Await(func() { result, err = s.infer(ctx, req) })
+	if err != nil {
 		return "", err
 	}
 	if result.Status != statusCompleted && result.Status != statusRequiresAction {
@@ -186,6 +181,23 @@ func (s *LLMService) RunInference(
 		}
 	}
 	return text.String(), nil
+}
+
+// infer sends a one-shot request and reads its answer.
+func (s *LLMService) infer(ctx context.Context, req *http.Request) (interaction, error) {
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return interaction{}, llm.AsCompletionTimeout(ctx, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return interaction{}, statusError(resp)
+	}
+	var result interaction
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return interaction{}, err
+	}
+	return result, nil
 }
 
 // Generate streams a response to the conversation, emitting each text delta.
@@ -211,7 +223,9 @@ func (s *LLMService) GenerateWithTools(ctx context.Context, convo *frames.LLMCon
 }
 
 // processContext runs one streamed response, reporting its token usage once it
-// is over, whether it completed or not.
+// is over, whether it completed or not. The request and each read of the
+// response are waited for off the session's loop, and each event is handled on
+// it (see stream.WithRetry).
 func (s *LLMService) processContext(
 	ctx context.Context, convo *frames.LLMContext, text func(string) error, tool func(frames.ToolCall) error,
 ) (err error) {
@@ -435,7 +449,7 @@ func (s *LLMService) newRequest(ctx context.Context, request map[string]any) (*h
 }
 
 // statusError is the error a response with a status other than 200 is reported
-// with.
+// with. It reads the body, so it is called off the session's loop.
 func statusError(resp *http.Response) error {
 	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 	return errclass.NewHTTPStatusError(resp.StatusCode, fmt.Errorf("%w %d: %s", errStatus, resp.StatusCode, msg))

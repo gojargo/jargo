@@ -27,6 +27,7 @@ import (
 	"sync"
 
 	"github.com/gojargo/jargo/internal/validate"
+	"github.com/gojargo/jargo/tasks"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/jwt"
 )
@@ -151,8 +152,10 @@ func (a *authorizer) token(ctx context.Context) (string, error) {
 	a.mu.Unlock()
 
 	// The token source does its own locking and may block on a refresh, so it is
-	// called outside the mutex.
-	tok, err := source.Token()
+	// called outside the mutex, and waited for off the session's loop.
+	var tok *oauth2.Token
+	var err error
+	tasks.Await(func() { tok, err = source.Token() })
 	if err != nil {
 		return "", fmt.Errorf("vertex: access token: %w", err)
 	}
