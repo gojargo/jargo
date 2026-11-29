@@ -126,7 +126,8 @@ func TestSpeechTimeoutScenarios(t *testing.T) {
 		{"S E I T", []any{vadS(), vadE(), txI("How"), txT("How are you?"), stopsAfter(1)}},
 		{"S T1 E then S T2 E", []any{
 			vadS(), txT("Hello!"), vadE(), stopsAfter(1),
-			turnStarts{}, vadS(), txT("How are you?"), vadE(), stopsAfter(2),
+			turnStarts{},
+			vadS(), txT("How are you?"), vadE(), stopsAfter(2),
 		}},
 		{"S E T1 T2", []any{vadS(), vadE(), txT("Hello!"), txT("How are you?"), stopsAfter(1)}},
 		{"S I E T1 I T2", []any{
