@@ -652,10 +652,19 @@ type realtimeStream struct {
 	// ending. An utterance lives in one session, so this is what ends it when
 	// the session does first.
 	speechActive bool
+	// audioPosition is how many bytes of audio the session has sent, counted
+	// from its own start, as Sarvam counts its positions.
+	audioPosition int
+	// speechEndPosition is where in the session's audio, in seconds, the last
+	// utterance ended; nil while one is in flight. The final transcript
+	// reports it.
+	speechEndPosition *float64
 	// partial is the latest partial transcript with no final after it yet,
-	// pushed if the session closes before the final arrives.
-	partial *stt.Result
-	closed  bool
+	// pushed if the session closes before the final arrives, and partialRaw the
+	// event it came in.
+	partial    *stt.Result
+	partialRaw map[string]any
+	closed     bool
 }
 
 // realtimeMessage is the part of a server event the service reads.
@@ -702,10 +711,25 @@ func (s *realtimeStream) chunkSize() int {
 }
 
 func (s *realtimeStream) sendChunk(chunk []byte) error {
-	return s.writeJSON(struct {
+	err := s.writeJSON(struct {
 		Event string `json:"event"`
 		Audio string `json:"audio"`
 	}{rtSendAudio, base64.StdEncoding.EncodeToString(chunk)})
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.audioPosition += len(chunk)
+	s.mu.Unlock()
+	return nil
+}
+
+// duration is how long n bytes of the session's audio play for, in seconds.
+func (s *realtimeStream) duration(n int) float64 {
+	if s.sampleRate <= 0 {
+		return 0
+	}
+	return float64(n) / float64(s.sampleRate*2)
 }
 
 // flush sends the audio held short of a whole chunk. Late audio on a socket the
@@ -883,9 +907,9 @@ func (s *realtimeStream) handle(data []byte) ([]stt.Result, bool) {
 			return s.completeUtterance(), false
 		}
 	case rtEventPartial:
-		return s.partialTranscript(m), false
+		return s.partialTranscript(m, data), false
 	case rtEventFinal:
-		return s.finalTranscript(m), false
+		return s.finalTranscript(m, data), false
 	case rtEventSessionEnd:
 		if m.RequestID != "" {
 			s.requestID = m.RequestID
@@ -908,6 +932,7 @@ func (s *realtimeStream) speechStarted() []stt.Result {
 		return nil
 	}
 	s.speechActive = true
+	s.speechEndPosition = nil
 	return []stt.Result{{Speech: stt.SpeechStarted}}
 }
 
@@ -921,24 +946,29 @@ func (s *realtimeStream) completeUtterance() []stt.Result {
 		return nil
 	}
 	s.speechActive = false
+	end := s.duration(s.audioPosition)
+	s.speechEndPosition = &end
 	return []stt.Result{{Speech: stt.SpeechStopped}}
 }
 
-func (s *realtimeStream) partialTranscript(m realtimeMessage) []stt.Result {
+func (s *realtimeStream) partialTranscript(m realtimeMessage, data []byte) []stt.Result {
 	text := strings.TrimSpace(m.Text)
 	if text == "" {
 		return nil
 	}
-	r := stt.Result{Text: text, Language: s.frameLanguage(m.Language)}
+	raw := decodeEvent(data)
+	r := stt.Result{Text: text, Language: s.frameLanguage(m.Language), Raw: s.resultPayload(raw)}
 	s.mu.Lock()
 	s.partial = &r
+	s.partialRaw = raw
 	s.mu.Unlock()
 	return []stt.Result{r}
 }
 
-func (s *realtimeStream) finalTranscript(m realtimeMessage) []stt.Result {
+func (s *realtimeStream) finalTranscript(m realtimeMessage, data []byte) []stt.Result {
 	s.mu.Lock()
 	s.partial = nil
+	s.partialRaw = nil
 	s.mu.Unlock()
 	text := strings.TrimSpace(m.Text)
 	if text == "" {
@@ -948,7 +978,50 @@ func (s *realtimeStream) finalTranscript(m realtimeMessage) []stt.Result {
 		}
 		return nil
 	}
-	return []stt.Result{{Text: text, Final: true, EndOfTurn: true, Language: s.frameLanguage(m.Language)}}
+	return []stt.Result{{
+		Text: text, Final: true, EndOfTurn: true, Language: s.frameLanguage(m.Language),
+		Raw: s.finalPayload(decodeEvent(data)),
+	}}
+}
+
+// decodeEvent is a server event as the JSON object it is.
+func decodeEvent(data []byte) map[string]any {
+	var m map[string]any
+	_ = json.Unmarshal(data, &m)
+	return m
+}
+
+// resultPayload is the result a transcript carries: the event Sarvam sent, with
+// the session's request id when the event has none, and a confidence of 1 when
+// it has no numeric one (language_confidence scores the language detection,
+// never the recognition).
+func (s *realtimeStream) resultPayload(event map[string]any) map[string]any {
+	payload := maps.Clone(event)
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	if _, ok := payload["request_id"]; !ok && s.requestID != "" {
+		payload["request_id"] = s.requestID
+	}
+	if _, ok := payload["confidence"].(float64); !ok {
+		payload["confidence"] = 1.0
+	}
+	return payload
+}
+
+// finalPayload is the result a final transcript carries: resultPayload's, with
+// where in the session's audio the utterance ended (nil when that is unknown).
+func (s *realtimeStream) finalPayload(event map[string]any) map[string]any {
+	payload := s.resultPayload(event)
+	s.mu.Lock()
+	end := s.speechEndPosition
+	s.mu.Unlock()
+	var position any
+	if end != nil {
+		position = *end
+	}
+	payload["speech_end_audio_position_s"] = position
+	return payload
 }
 
 // EndSession ends an utterance whose session closed before its final
@@ -959,14 +1032,16 @@ func (s *realtimeStream) finalTranscript(m realtimeMessage) []stt.Result {
 func (s *realtimeStream) EndSession() []stt.Result {
 	res := s.completeUtterance()
 	s.mu.Lock()
-	partial := s.partial
-	s.partial = nil
+	partial, raw := s.partial, s.partialRaw
+	s.partial, s.partialRaw = nil, nil
 	s.mu.Unlock()
 	if partial == nil {
 		return res
 	}
 	slog.Debug("sarvam realtime stt: connection closed before the final transcript, using the partial")
-	return append(res, stt.Result{Text: partial.Text, Final: true, Language: partial.Language})
+	return append(res, stt.Result{
+		Text: partial.Text, Final: true, Language: partial.Language, Raw: s.finalPayload(raw),
+	})
 }
 
 // reportError reports an error event on the pipeline, as the server sent it.

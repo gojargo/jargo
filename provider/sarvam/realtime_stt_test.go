@@ -891,3 +891,151 @@ func TestRealtimeKeytermsReachTheConnection(t *testing.T) {
 		t.Errorf("keyterms = %v", got)
 	}
 }
+
+// rtHandle hands the stream each event as the server would send it, returning
+// the results they carried.
+func rtHandle(t *testing.T, s *realtimeStream, events ...map[string]any) []stt.Result {
+	t.Helper()
+	var out []stt.Result
+	for _, e := range events {
+		b, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, _ := s.handle(b)
+		out = append(out, res...)
+	}
+	return out
+}
+
+// rtSendSeconds sends that many seconds of audio on a 16 kHz session.
+func rtSendSeconds(t *testing.T, s *realtimeStream, seconds float64) {
+	t.Helper()
+	if err := s.Send(make([]byte, int(seconds*16000*2))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func rtRaw(t *testing.T, r stt.Result) map[string]any {
+	t.Helper()
+	raw, ok := r.Raw.(map[string]any)
+	if !ok {
+		t.Fatalf("result %q carries %T, want the event", r.Text, r.Raw)
+	}
+	return raw
+}
+
+// TestRealtimeInterimCarriesTheEvent checks an interim transcript carries the
+// partial event Sarvam sent.
+func TestRealtimeInterimCarriesTheEvent(t *testing.T) {
+	_, s := openRealtimeStream(t, &fakeRealtime{}, nil)
+	res := rtHandle(t, s,
+		map[string]any{"event": "transcript.partial", "utterance_idx": 7, "text": "हेलो", "language": "hi"},
+		map[string]any{"event": "transcript.partial", "text": ""},
+	)
+	if len(res) != 1 || res[0].Final || res[0].Text != "हेलो" || res[0].Language != "hi-IN" {
+		t.Fatalf("results = %+v, want one interim in hi-IN", res)
+	}
+	raw := rtRaw(t, res[0])
+	if raw["utterance_idx"] != 7.0 || raw["language"] != "hi" {
+		t.Errorf("result = %v, want the event's utterance_idx and language", raw)
+	}
+}
+
+// TestRealtimeFinalCarriesWhereTheSpeechEnded checks a final transcript, even
+// one arriving after the utterance's end, reports where in the audio sent the
+// speech ended, and that a partial after the end stays interim.
+func TestRealtimeFinalCarriesWhereTheSpeechEnded(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		seconds float64
+		partial bool
+	}{
+		{"delayed final", 1.25, false},
+		{"partial after the end", 2.0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, s := openRealtimeStream(t, &fakeRealtime{}, nil)
+			rtSendSeconds(t, s, tc.seconds)
+			events := []map[string]any{
+				{"event": "vad.speech_start", "utterance_idx": 3},
+				{"event": "vad.speech_end", "utterance_idx": 3},
+			}
+			if tc.partial {
+				events = append(events, map[string]any{"event": "transcript.partial", "utterance_idx": 3, "text": "हेल"})
+			}
+			events = append(events, map[string]any{"event": "transcript.final", "utterance_idx": 3, "text": "हेलो।"})
+			res := rtHandle(t, s, events...)
+
+			var got []string
+			for _, r := range res {
+				switch {
+				case r.Speech == stt.SpeechStarted:
+					got = append(got, "start")
+				case r.Speech == stt.SpeechStopped:
+					got = append(got, "stop")
+				case r.Final:
+					got = append(got, "final:"+r.Text)
+				default:
+					got = append(got, "interim:"+r.Text)
+				}
+			}
+			want := []string{"start", "stop", "final:हेलो।"}
+			if tc.partial {
+				want = []string{"start", "stop", "interim:हेल", "final:हेलो।"}
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("results = %v, want %v", got, want)
+			}
+			if pos := rtRaw(t, res[len(res)-1])["speech_end_audio_position_s"]; pos != tc.seconds {
+				t.Errorf("speech_end_audio_position_s = %v, want %v", pos, tc.seconds)
+			}
+		})
+	}
+}
+
+// TestRealtimeConfidenceDefaultsToOne checks a transcript without a numeric
+// confidence reports full confidence, and one with a score keeps it.
+func TestRealtimeConfidenceDefaultsToOne(t *testing.T) {
+	_, s := openRealtimeStream(t, &fakeRealtime{}, nil)
+	res := rtHandle(t, s,
+		map[string]any{"event": "transcript.partial", "text": "hi"},
+		map[string]any{"event": "transcript.final", "text": "hi", "confidence": 0.42},
+	)
+	if len(res) != 2 {
+		t.Fatalf("results = %+v, want two", res)
+	}
+	if got := rtRaw(t, res[0])["confidence"]; got != 1.0 {
+		t.Errorf("partial confidence = %v, want 1.0", got)
+	}
+	if got := rtRaw(t, res[1])["confidence"]; got != 0.42 {
+		t.Errorf("final confidence = %v, want 0.42", got)
+	}
+}
+
+// TestRealtimeReconnectRestartsTheAudioPosition checks a new session's
+// speech-end position counts from its own start.
+func TestRealtimeReconnectRestartsTheAudioPosition(t *testing.T) {
+	c, first := openRealtimeStream(t, &fakeRealtime{}, nil)
+	rtSendSeconds(t, first, 3.0)
+	_ = first.Close()
+
+	st, err := c.Connect(t.Context(), 16000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, ok := st.(*realtimeStream)
+	if !ok {
+		t.Fatalf("stream = %T", st)
+	}
+	t.Cleanup(func() { _ = second.Close() })
+	rtSendSeconds(t, second, 0.5)
+	res := rtHandle(t, second,
+		map[string]any{"event": "vad.speech_start"},
+		map[string]any{"event": "vad.speech_end"},
+		map[string]any{"event": "transcript.final", "text": "hello"},
+	)
+	if pos := rtRaw(t, res[len(res)-1])["speech_end_audio_position_s"]; pos != 0.5 {
+		t.Errorf("speech_end_audio_position_s = %v, want 0.5", pos)
+	}
+}
