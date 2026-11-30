@@ -118,7 +118,8 @@ func buildAgentLLM(cfg AgentConfig, opts ...llm.Option) *responses.HTTPLLMServic
 	if base == "" {
 		base = agentBaseURL
 	}
-	return responses.NewHTTPVariantLLM(responses.Config{
+	live := newAgentSettings(cfg)
+	svc := responses.NewHTTPVariantLLM(responses.Config{
 		APIKey:          cfg.APIKey,
 		BaseURL:         base,
 		Model:           model,
@@ -130,11 +131,15 @@ func buildAgentLLM(cfg AgentConfig, opts ...llm.Option) *responses.HTTPLLMServic
 		Extra:           cfg.Extra,
 	}, responses.HTTPVariant{
 		Name:            "PerplexityAgentHTTPLLM",
-		ThinkingDefault: cfg.applyThinkingDefault,
-		Request:         cfg.editRequest,
+		ThinkingDefault: live.applyThinkingDefault,
+		Request:         live.editRequest,
 		Events:          withoutServerToolCalls,
 		Usage:           cacheCreationTokens,
+		Settings:        live,
+		SettingsChanged: live.checkModelOrPreset,
 	}, opts...)
+	live.read = svc.ReadSettings
+	return svc
 }
 
 // applyThinkingDefault sends the "fast" preset when no preset or reasoning is
@@ -144,11 +149,11 @@ func buildAgentLLM(cfg AgentConfig, opts ...llm.Option) *responses.HTTPLLMServic
 // Extra, is left as it is, and so is every one when the reporter's
 // UseProviderThinkingDefault is set. The first request for each model logs the
 // preset sent, or that the model runs at Perplexity's default.
-func (c AgentConfig) applyThinkingDefault(body map[string]any, model string, report responses.ThinkingReporter) {
+func (s *AgentSettings) applyThinkingDefault(body map[string]any, model string, report responses.ThinkingReporter) {
 	if _, ok := body["reasoning"]; ok {
 		return
 	}
-	if _, ok := body["preset"]; ok || c.Preset != "" {
+	if _, ok := body["preset"]; ok || s.current().preset != "" {
 		return
 	}
 	if report.UseProviderThinkingDefault() {
@@ -163,22 +168,23 @@ func (c AgentConfig) applyThinkingDefault(body map[string]any, model string, rep
 // editRequest adds Perplexity's own fields to a request body: the web_search
 // tool, the preset and the step limit. A request without a model leaves it to
 // the preset.
-func (c AgentConfig) editRequest(body map[string]any) {
+func (s *AgentSettings) editRequest(body map[string]any) {
+	c := s.current()
 	if model, _ := body["model"].(string); model == "" {
 		// The preset chooses the model.
 		delete(body, "model")
 	}
-	if !c.NoWebSearch {
+	if c.webSearch {
 		tools, _ := body["tools"].([]any)
 		if !hasWebSearch(tools) {
 			body["tools"] = append(tools, map[string]any{"type": "web_search"})
 		}
 	}
-	if c.Preset != "" {
-		body["preset"] = c.Preset
+	if c.preset != "" {
+		body["preset"] = c.preset
 	}
-	if c.MaxSteps > 0 {
-		body["max_steps"] = c.MaxSteps
+	if c.hasMaxSteps {
+		body["max_steps"] = c.maxSteps
 	}
 }
 

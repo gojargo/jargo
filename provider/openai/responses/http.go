@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/provider/openai/internal/apierror"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/llm/adapter"
+	"github.com/gojargo/jargo/service/settings"
 )
 
 // HTTPLLMService streams a Responses turn over one request.
@@ -23,7 +24,10 @@ type HTTPLLMService struct {
 	cfg Config
 	// live is what an LLMUpdateSettingsFrame may change while the pipeline runs.
 	// It is seeded from cfg, and is what every request is built from.
-	live    *LLMSettings
+	live *LLMSettings
+	// store is what an update is merged into: live itself, or the variant's
+	// own settings, which embed it.
+	store   any
 	http    *http.Client
 	variant HTTPVariant
 	// adapter converts each conversation into a request. It is held rather than
@@ -52,7 +56,38 @@ type HTTPVariant struct {
 	// Usage adjusts the token usage of a response, given the usage object as
 	// sent, for a server that reports fields OpenAI does not.
 	Usage func(raw json.RawMessage, tokens *frames.LLMTokenUsage)
+	// Settings, when set, is the runtime settings of a server that has some of
+	// its own: a pointer to a struct embedding LLMSettings. The service seeds
+	// the embedded LLMSettings from the config and merges every update into the
+	// whole struct, so the hooks above can read the server's own fields; they
+	// read them through the service's ReadSettings. Nil keeps the shared
+	// LLMSettings alone.
+	Settings SettingsStore
+	// SettingsChanged, when set, is told of every settings change once it is
+	// applied, with what changed. An error it returns is reported as a
+	// non-fatal error.
+	SettingsChanged func(changed settings.Changed) error
 }
+
+// UpdateSettings tells the variant of a settings change, implementing
+// llm.SettingsUpdater.
+func (s *HTTPLLMService) UpdateSettings(_ context.Context, changed settings.Changed) error {
+	if s.variant.SettingsChanged == nil {
+		return nil
+	}
+	return s.variant.SettingsChanged(changed)
+}
+
+// SettingsStore is the runtime settings of a server with settings of its own,
+// given to HTTPVariant.Settings. It is satisfied by a pointer to LLMSettings or
+// to a struct embedding it, and by nothing else.
+type SettingsStore interface {
+	responsesSettings() *LLMSettings
+}
+
+// responsesSettings returns the shared settings, for a struct that embeds them
+// to satisfy SettingsStore.
+func (s *LLMSettings) responsesSettings() *LLMSettings { return s }
 
 // NewHTTPLLM builds a Responses LLM service that streams over a request per
 // turn. Prefer NewLLM: the WebSocket service holds one connection open and
@@ -75,7 +110,14 @@ func NewHTTPVariantLLM(cfg Config, v HTTPVariant, opts ...llm.Option) *HTTPLLMSe
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = defaultBaseURL
 	}
-	s := &HTTPLLMService{cfg: cfg, live: newLLMSettings(cfg), http: &http.Client{}, variant: v}
+	live := newLLMSettings(cfg)
+	var store any = live
+	if v.Settings != nil {
+		embedded := v.Settings.responsesSettings()
+		*embedded = *live
+		live, store = embedded, v.Settings
+	}
+	s := &HTTPLLMService{cfg: cfg, live: live, store: store, http: &http.Client{}, variant: v}
 	s.Base = llm.New(v.Name, s, opts...)
 	s.Base.SetModel(cfg.Model)
 	s.SetSystemInstruction(cfg.Instructions)

@@ -63,7 +63,7 @@ func requestConfig(b *llm.Base, cfg Config, live *LLMSettings) Config {
 
 // Settings returns the service's runtime-updatable settings, implementing
 // llm.SettingsHolder.
-func (s *HTTPLLMService) Settings() any { return s.live }
+func (s *HTTPLLMService) Settings() any { return s.store }
 
 // Settings returns the service's runtime-updatable settings, implementing
 // llm.SettingsHolder.
