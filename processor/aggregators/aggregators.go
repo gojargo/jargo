@@ -2940,18 +2940,23 @@ func (u *UserAggregator) onSpeculationCanceled(ctx context.Context) {
 // anything said before a wake phrase, or an utterance too short to open one.
 // Since a turn beginning no longer clears the aggregation, this is the only way
 // such speech is kept out of the conversation.
+//
+// The turn's reading of how the user spoke goes with it, since that speech is
+// no longer part of the turn.
 func (u *UserAggregator) onResetAggregation(context.Context, turns.StartStrategy) {
 	u.Reset()
+	u.mu.Lock()
+	u.turnPerception = nil
+	u.mu.Unlock()
 }
 
-// Reset drops the speech aggregated so far, with the turn's reading of how the
-// user spoke. The turn itself stays as it is: what the user says next is
+// Reset drops the speech aggregated so far, with the reading of how the user
+// spoke it. The turn itself stays as it is: what the user says next is
 // aggregated into it.
 func (u *UserAggregator) Reset() {
 	u.mu.Lock()
 	u.aggregation = nil
 	u.perception = nil
-	u.turnPerception = nil
 	u.mu.Unlock()
 }
 

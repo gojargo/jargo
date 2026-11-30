@@ -195,6 +195,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **`UserAggregator.Reset` keeps the turn's reading of how the user spoke.**
+  It drops the aggregated speech and its own reading; the turn's is dropped
+  only when a start strategy discards the speech.
 - **A tool call canceled before it is in progress stays counted as running.**
   The assistant aggregator settled it as canceled and forgot it, though
   nothing about the call was in the conversation yet.
