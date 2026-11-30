@@ -6,10 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"github.com/gojargo/jargo/internal/providertest"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/service/stt"
 )
 
 // TestRealtimeSTTConfigValidate pins the fields the provider requires and the
@@ -38,6 +41,9 @@ func TestRealtimeSTTConfigValidate(t *testing.T) {
 		{Name: "silence threshold too low", Cfg: RealtimeSTTConfig{APIKey: "k", SilenceThresholdSecs: &tooLow}, Valid: false},
 		{Name: "vad threshold in range", Cfg: RealtimeSTTConfig{APIKey: "k", VADThreshold: &conf}, Valid: true},
 		{Name: "vad threshold too high", Cfg: RealtimeSTTConfig{APIKey: "k", VADThreshold: &tooHigh}, Valid: false},
+		{Name: "manual commits", Cfg: RealtimeSTTConfig{APIKey: "k", CommitStrategy: CommitStrategyManual}, Valid: true},
+		{Name: "vad commits", Cfg: RealtimeSTTConfig{APIKey: "k", CommitStrategy: CommitStrategyVAD}, Valid: true},
+		{Name: "unknown commit strategy", Cfg: RealtimeSTTConfig{APIKey: "k", CommitStrategy: "auto"}, Valid: false},
 	})
 }
 
@@ -77,12 +83,13 @@ func TestRealtimeSTTEndpoint(t *testing.T) {
 		if q.Get("audio_format") != "pcm_16000" {
 			t.Errorf("audio_format = %q, want pcm_16000, the format naming the session's rate", q.Get("audio_format"))
 		}
-		if q.Get("commit_strategy") != "vad" {
-			t.Errorf("commit_strategy = %q, want vad so the service delimits utterances", q.Get("commit_strategy"))
+		if q.Get("commit_strategy") != "manual" {
+			t.Errorf("commit_strategy = %q, want manual so the pipeline's VAD commits", q.Get("commit_strategy"))
 		}
 		for _, key := range []string{
 			"language_code", "keyterms", "vad_silence_threshold_secs",
 			"vad_threshold", "min_speech_duration_ms", "min_silence_duration_ms",
+			"include_timestamps", "enable_logging", "include_language_detection",
 		} {
 			if q.Has(key) {
 				t.Errorf("%s = %q, want it omitted when unset", key, q.Get(key))
@@ -93,17 +100,26 @@ func TestRealtimeSTTEndpoint(t *testing.T) {
 	t.Run("optional settings", func(t *testing.T) {
 		silence, confidence := 0.8, 0.6
 		c := newRealtimeSTTConnector(RealtimeSTTConfig{
-			APIKey:               "k",
-			Host:                 defaultRealtimeSTTHost,
-			Model:                defaultRealtimeSTTModel,
-			Language:             language.French,
-			Keyterms:             []string{"jargo", "Pion"},
-			SilenceThresholdSecs: &silence,
-			VADThreshold:         &confidence,
-			MinSpeechMS:          120,
-			MinSilenceMS:         240,
+			APIKey:                   "k",
+			Host:                     defaultRealtimeSTTHost,
+			Model:                    defaultRealtimeSTTModel,
+			Language:                 language.French,
+			Keyterms:                 []string{"jargo", "Pion"},
+			CommitStrategy:           CommitStrategyVAD,
+			SilenceThresholdSecs:     &silence,
+			VADThreshold:             &confidence,
+			MinSpeechMS:              120,
+			MinSilenceMS:             240,
+			IncludeTimestamps:        true,
+			EnableLogging:            true,
+			IncludeLanguageDetection: true,
 		})
 		q := parseRealtimeQuery(t, c.endpoint(16000))
+		for _, key := range []string{"include_timestamps", "enable_logging", "include_language_detection"} {
+			if q.Get(key) != "true" {
+				t.Errorf("%s = %q, want true", key, q.Get(key))
+			}
+		}
 		if q.Get("language_code") == "" {
 			t.Error("language_code is absent, want the mapped language")
 		}
@@ -121,6 +137,23 @@ func TestRealtimeSTTEndpoint(t *testing.T) {
 				q.Get("min_speech_duration_ms"), q.Get("min_silence_duration_ms"))
 		}
 	})
+
+	// The detector tuning is ElevenLabs' only when it commits the segments.
+	t.Run("detector tuning left out of manual commits", func(t *testing.T) {
+		silence, confidence := 0.8, 0.6
+		c := newRealtimeSTTConnector(RealtimeSTTConfig{
+			APIKey: "k", Host: defaultRealtimeSTTHost, Model: defaultRealtimeSTTModel,
+			SilenceThresholdSecs: &silence, VADThreshold: &confidence, MinSpeechMS: 120, MinSilenceMS: 240,
+		})
+		q := parseRealtimeQuery(t, c.endpoint(16000))
+		for _, key := range []string{
+			"vad_silence_threshold_secs", "vad_threshold", "min_speech_duration_ms", "min_silence_duration_ms",
+		} {
+			if q.Has(key) {
+				t.Errorf("%s = %q, want it omitted under manual commits", key, q.Get(key))
+			}
+		}
+	})
 }
 
 // TestRealtimeWebsocketURLIncludesFilterBackgroundAudio checks background
@@ -130,11 +163,14 @@ func TestRealtimeWebsocketURLIncludesFilterBackgroundAudio(t *testing.T) {
 	filter := true
 	c := newRealtimeSTTConnector(RealtimeSTTConfig{
 		APIKey: "k", Host: defaultRealtimeSTTHost, Model: defaultRealtimeSTTModel,
-		FilterBackgroundAudio: &filter,
+		CommitStrategy: CommitStrategyManual, FilterBackgroundAudio: &filter,
 	})
 
 	q := parseRealtimeQuery(t, c.endpoint(16000))
 
+	if got := q.Get("commit_strategy"); got != "manual" {
+		t.Errorf("commit_strategy = %q, want manual", got)
+	}
 	if got := q["filter_background_audio"]; len(got) != 1 || got[0] != "true" {
 		t.Errorf("filter_background_audio = %v, want [true]", got)
 	}
@@ -151,6 +187,9 @@ func TestRealtimeWebsocketURLOmitsUnsetFilterBackgroundAudio(t *testing.T) {
 
 	if q.Has("filter_background_audio") {
 		t.Errorf("filter_background_audio = %q, want it omitted", q.Get("filter_background_audio"))
+	}
+	if q.Has("secondary_languages") {
+		t.Errorf("secondary_languages = %q, want it omitted", q["secondary_languages"])
 	}
 }
 
@@ -314,26 +353,206 @@ func TestRealtimeSTTRecv(t *testing.T) {
 		t.Errorf("sample_rate = %v, want 16000, the rate the session was opened for", chunk["sample_rate"])
 	}
 	if chunk["commit"] != false {
-		t.Errorf("commit = %v, want false: the service commits on its own silence detection", chunk["commit"])
+		t.Errorf("commit = %v, want false: audio is committed only when the user stops", chunk["commit"])
 	}
 }
 
-// TestRealtimeSTTServerError surfaces a session failure.
+// TestRealtimeSTTServerError checks every failure ElevenLabs reports is put on
+// the pipeline with its message, and the session carries on.
 func TestRealtimeSTTServerError(t *testing.T) {
-	endpoint, _, _ := realtimeSTTServer(t, []map[string]any{
-		{"message_type": rtEventError, "message": "unsupported format"},
+	stream, reports := realtimeSTTSession(t, RealtimeSTTConfig{}, []map[string]any{
+		{"message_type": "auth_error", "error": "invalid api key"},
+		{"message_type": "quota_exceeded"},
+		{"message_type": "something_new"},
+		{"message_type": rtEventPartial, "text": "still here"},
 	})
-	conn := newRealtimeSTTConnector(RealtimeSTTConfig{APIKey: "k", Host: endpoint, Model: defaultRealtimeSTTModel})
-	stream, err := conn.Connect(context.Background(), 16000)
+
+	res, err := stream.Recv()
+	if err != nil {
+		t.Fatalf("Recv: %v, want the session to carry on past the errors", err)
+	}
+	if len(res) != 1 || res[0].Text != "still here" {
+		t.Errorf("results = %+v, want the partial after the errors", res)
+	}
+	want := []string{"Error: invalid api key", "Error: Unknown error - quota_exceeded"}
+	if got := reports(); !slices.Equal(got, want) {
+		t.Errorf("reported %q, want %q", got, want)
+	}
+}
+
+// realtimeSTTSession opens a session against a fake endpoint replaying events,
+// with the errors it reports recorded.
+func realtimeSTTSession(
+	t *testing.T, cfg RealtimeSTTConfig, events []map[string]any,
+) (stream *realtimeSTTStream, reports func() []string) {
+	t.Helper()
+	endpoint, _, _ := realtimeSTTServer(t, events)
+	cfg.APIKey, cfg.Host, cfg.Model = "k", endpoint, defaultRealtimeSTTModel
+	s, err := newRealtimeSTTConnector(cfg).Connect(context.Background(), 16000)
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
-	defer func() { _ = stream.Close() }()
+	t.Cleanup(func() { _ = s.Close() })
+	stream, ok := s.(*realtimeSTTStream)
+	if !ok {
+		t.Fatalf("Connect returned a %T", s)
+	}
+	var reported []string
+	stream.report = func(_ context.Context, msg string) { reported = append(reported, msg) }
+	return stream, func() []string { return reported }
+}
 
-	if _, err := stream.Recv(); err == nil {
-		t.Fatal("Recv() = nil error, want the server error surfaced")
-	} else if !strings.Contains(err.Error(), "unsupported format") {
-		t.Errorf("error = %v, want it to carry the server message", err)
+// realtimeCommittedText is the text of the committed transcripts below.
+const realtimeCommittedText = "Hello. This is a test of the speech-to-text service."
+
+// realtimePlainCommitted is a commit's plain transcript.
+func realtimePlainCommitted() map[string]any {
+	return map[string]any{"message_type": rtEventCommitted, "text": realtimeCommittedText}
+}
+
+// realtimeTimedCommitted is a commit's timed transcript, which alone carries
+// the language.
+func realtimeTimedCommitted() map[string]any {
+	return map[string]any{
+		"message_type":  rtEventCommittedWithTimestamps,
+		"text":          realtimeCommittedText,
+		"language_code": "en",
+		"words":         []map[string]any{{"text": "Hello.", "start": 0.0, "end": 0.5, "type": "word"}},
+	}
+}
+
+// committedTranscripts reads the session until it ends and returns the
+// finalized transcripts it gave.
+func committedTranscripts(t *testing.T, cfg RealtimeSTTConfig, events []map[string]any) []stt.Result {
+	t.Helper()
+	stream, _ := realtimeSTTSession(t, cfg, append(events, map[string]any{"message_type": rtEventPartial, "text": "end"}))
+	var finals []stt.Result
+	for {
+		res, err := stream.Recv()
+		if err != nil {
+			t.Fatalf("Recv: %v", err)
+		}
+		if len(res) == 1 && !res[0].Final && res[0].Text == "end" {
+			return finals
+		}
+		finals = append(finals, res...)
+	}
+}
+
+// Language detection turns on the timed transcript, which alone carries the
+// language, so it is the one pushed and the plain one is not.
+func TestRealtimeLanguageDetectionEmitsASingleFinal(t *testing.T) {
+	got := committedTranscripts(t, RealtimeSTTConfig{IncludeLanguageDetection: true},
+		[]map[string]any{realtimeTimedCommitted(), realtimePlainCommitted()})
+
+	if len(got) != 1 || got[0].Text != realtimeCommittedText || got[0].Language != "en" {
+		t.Errorf("transcripts = %+v, want one in en", got)
+	}
+}
+
+func TestRealtimeTimestampsEmitASingleFinal(t *testing.T) {
+	got := committedTranscripts(t, RealtimeSTTConfig{IncludeTimestamps: true},
+		[]map[string]any{realtimePlainCommitted(), realtimeTimedCommitted()})
+
+	if len(got) != 1 || got[0].Text != realtimeCommittedText {
+		t.Errorf("transcripts = %+v, want one", got)
+	}
+	if raw, _ := got[0].Raw.(map[string]any); raw["words"] == nil {
+		t.Errorf("raw = %v, want the timed transcript with its words", got[0].Raw)
+	}
+}
+
+func TestRealtimeBothOptionsEmitASingleFinal(t *testing.T) {
+	got := committedTranscripts(t, RealtimeSTTConfig{IncludeTimestamps: true, IncludeLanguageDetection: true},
+		[]map[string]any{realtimePlainCommitted(), realtimeTimedCommitted()})
+
+	if len(got) != 1 || got[0].Language != "en" {
+		t.Errorf("transcripts = %+v, want one in en", got)
+	}
+}
+
+// Without either option ElevenLabs sends only the plain transcript, so it is
+// the one pushed, with no language.
+func TestRealtimePlainCommittedEmittedWithoutOptions(t *testing.T) {
+	got := committedTranscripts(t, RealtimeSTTConfig{}, []map[string]any{realtimePlainCommitted()})
+
+	if len(got) != 1 || got[0].Text != realtimeCommittedText || got[0].Language != "" {
+		t.Errorf("transcripts = %+v, want one with no language", got)
+	}
+}
+
+// A segment the pipeline's VAD committed is the end of the user's speech; one
+// ElevenLabs committed on its own detector is not.
+func TestRealtimeCommittedTranscriptIsFinalizedOnlyForManualCommits(t *testing.T) {
+	for strategy, finalized := range map[CommitStrategy]bool{CommitStrategyManual: true, CommitStrategyVAD: false} {
+		got := committedTranscripts(t, RealtimeSTTConfig{CommitStrategy: strategy},
+			[]map[string]any{realtimePlainCommitted()})
+
+		if len(got) != 1 || !got[0].Final || got[0].EndOfTurn != finalized {
+			t.Errorf("%s: transcripts = %+v, want one final with end of turn %v", strategy, got, finalized)
+		}
+	}
+}
+
+// A partial's text and a committed one's are trimmed, and one with nothing
+// left is skipped.
+func TestRealtimeTranscriptTextIsTrimmed(t *testing.T) {
+	stream, _ := realtimeSTTSession(t, RealtimeSTTConfig{}, []map[string]any{
+		{"message_type": rtEventPartial, "text": "  "},
+		{"message_type": rtEventPartial, "text": " hello ", "language_code": "en"},
+	})
+
+	res, err := stream.Recv()
+	if err != nil {
+		t.Fatalf("Recv: %v", err)
+	}
+	if len(res) != 1 || res[0].Text != "hello" || res[0].Final || res[0].Language != "en" {
+		t.Errorf("results = %+v, want the trimmed partial in en", res)
+	}
+}
+
+// When the VAD hears the user stop, a manual session is told to commit the
+// segment with an empty chunk; a session ElevenLabs commits is told nothing.
+func TestRealtimeFinalizeCommitsOnlyManualSessions(t *testing.T) {
+	for strategy, commits := range map[CommitStrategy]bool{CommitStrategyManual: true, CommitStrategyVAD: false} {
+		endpoint, sent, _ := realtimeSTTServer(t, nil)
+		s, err := newRealtimeSTTConnector(RealtimeSTTConfig{
+			APIKey: "k", Host: endpoint, Model: defaultRealtimeSTTModel, CommitStrategy: strategy,
+		}).Connect(context.Background(), 24000)
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		fin, ok := s.(stt.Finalizer)
+		if !ok {
+			t.Fatal("the session cannot be finalized")
+		}
+		if err := fin.Finalize(); err != nil {
+			t.Fatalf("Finalize: %v", err)
+		}
+		// A chunk behind it shows what, if anything, the finalize sent.
+		if err := s.Send([]byte{1, 2}); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+		first := <-sent
+		if commits {
+			want := map[string]any{
+				"message_type": "input_audio_chunk", "audio_base_64": "", "commit": true, "sample_rate": 24000.0,
+			}
+			if !maps.Equal(first, want) {
+				t.Errorf("%s: sent %v, want the commit %v", strategy, first, want)
+			}
+		} else if first["commit"] != false {
+			t.Errorf("%s: sent %v, want only the audio chunk", strategy, first)
+		}
+		_ = s.Close()
+	}
+}
+
+// An idle session is sent silence before ElevenLabs closes it.
+func TestRealtimeSTTKeepalive(t *testing.T) {
+	ka := newRealtimeSTTConnector(RealtimeSTTConfig{APIKey: "k"}).Keepalive()
+	if ka.Timeout != 10*time.Second || ka.Interval != 5*time.Second {
+		t.Errorf("keepalive = %+v, want silence after 10 s idle, checked every 5 s", ka)
 	}
 }
 

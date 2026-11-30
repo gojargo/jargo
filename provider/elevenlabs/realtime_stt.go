@@ -5,10 +5,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/coder/websocket"
@@ -31,6 +33,25 @@ const (
 	// realtimeSTTFallbackRate is the rate audio at a rate ElevenLabs does not
 	// take is resampled to.
 	realtimeSTTFallbackRate = 16000
+	// realtimeSTTKeepaliveTimeout is how long a session may go without audio
+	// before silence is sent to keep it open.
+	realtimeSTTKeepaliveTimeout = 10 * time.Second
+	// realtimeSTTKeepaliveInterval is how often the session is checked for
+	// having gone idle.
+	realtimeSTTKeepaliveInterval = 5 * time.Second
+)
+
+// CommitStrategy is how a realtime transcription session decides where a
+// transcript segment ends.
+type CommitStrategy string
+
+const (
+	// CommitStrategyManual commits a segment when the pipeline's VAD hears the
+	// user stop, which keeps the segments in step with the pipeline's turns.
+	CommitStrategyManual CommitStrategy = "manual"
+	// CommitStrategyVAD lets ElevenLabs commit a segment when its own detector
+	// hears a pause.
+	CommitStrategyVAD CommitStrategy = "vad"
 )
 
 // realtimeSTTRates are the rates ElevenLabs takes raw 16-bit PCM at, each
@@ -51,9 +72,33 @@ const (
 	rtEventPartial = "partial_transcript"
 	// rtEventCommitted is the finalized transcript for an utterance.
 	rtEventCommitted = "committed_transcript"
+	// rtEventCommittedWithTimestamps is the finalized transcript with its
+	// words timed and its language detected, sent when either is asked for.
+	rtEventCommittedWithTimestamps = "committed_transcript_with_timestamps"
 	// rtEventError reports a session-level failure.
 	rtEventError = "error"
 )
+
+// rtErrorEvents are the message types ElevenLabs reports a failure with. The
+// session stays open after any of them.
+//
+//nolint:gochecknoglobals // a fixed table
+var rtErrorEvents = []string{
+	rtEventError,
+	"auth_error",
+	"quota_exceeded",
+	"transcriber_error",
+	"input_error",
+	"invalid_request",
+	"commit_throttled",
+	"unaccepted_terms",
+	"rate_limited",
+	"queue_overflow",
+	"resource_exhausted",
+	"session_time_limit_exceeded",
+	"chunk_size_exceeded",
+	"insufficient_audio_activity",
+}
 
 // RealtimeSTTConfig configures the ElevenLabs streaming STT service.
 type RealtimeSTTConfig struct {
@@ -96,7 +141,23 @@ type RealtimeSTTConfig struct {
 	// The model, the language, the keyterms and the detector and filtering
 	// options above may also be changed while the pipeline runs, through an
 	// STTUpdateSettingsFrame (see RealtimeSTTSettings). A change reopens the
-	// session, which is configured when it opens.
+	// session, which is configured when it opens. The detector options are
+	// only read with CommitStrategyVAD.
+
+	// CommitStrategy is how a transcript segment ends; empty uses
+	// CommitStrategyManual, where the pipeline's VAD commits each segment and
+	// the transcript it gets back is finalized. A segment ElevenLabs commits
+	// itself does not end the turn.
+	CommitStrategy CommitStrategy `validate:"omitempty,oneof=manual vad"`
+	// IncludeTimestamps has the committed transcript carry the timing of each
+	// of its words.
+	IncludeTimestamps bool
+	// IncludeLanguageDetection has the committed transcript carry the
+	// language ElevenLabs detected, which labels it.
+	IncludeLanguageDetection bool
+	// EnableLogging lets ElevenLabs keep the session's audio and transcripts
+	// in its own logs.
+	EnableLogging bool
 
 	// TTFSP99 overrides the measured transcript latency the turn strategies
 	// size their wait by; nil uses stt.ElevenLabsRealtimeTTFSP99, and zero means no wait.
@@ -116,9 +177,11 @@ type RealtimeSTTService struct {
 
 // NewRealtimeSTT builds an ElevenLabs streaming STT service. Unlike NewSTT,
 // which transcribes one delimited utterance per request, this holds a
-// connection open and lets ElevenLabs commit each segment when its own detector
-// hears a pause. That commit delimits the transcript, not the turn: the pipeline
-// still decides where the turn ends.
+// connection open, streams the audio and reports partial transcripts as they
+// come. Each segment is committed when the pipeline's VAD hears the user stop,
+// or, with CommitStrategyVAD, when ElevenLabs' own detector hears a pause. That
+// commit delimits the transcript, not the turn: the pipeline still decides
+// where the turn ends.
 func NewRealtimeSTT(cfg RealtimeSTTConfig) *RealtimeSTTService {
 	s := &RealtimeSTTService{}
 	s.StreamService = buildRealtimeSTT(cfg, stt.WithSelf(s))
@@ -134,7 +197,10 @@ func buildRealtimeSTT(cfg RealtimeSTTConfig, opts ...stt.Option) *stt.StreamServ
 	if cfg.Model == "" {
 		cfg.Model = defaultRealtimeSTTModel
 	}
-	return stt.NewStream("ElevenLabsRealtimeSTT", newRealtimeSTTConnector(cfg), cfg.SampleRate, opts...)
+	c := newRealtimeSTTConnector(cfg)
+	svc := stt.NewStream("ElevenLabsRealtimeSTT", c, cfg.SampleRate, opts...)
+	c.svc = svc
+	return svc
 }
 
 // RealtimeSTTSettings is the part of the streaming transcription configuration
@@ -149,7 +215,8 @@ type RealtimeSTTSettings struct {
 	// the transcript.
 	NoVerbatim settings.Opt[bool] `settings:"no_verbatim"`
 	// VADSilenceThresholdSecs is how long the service waits through silence
-	// before committing an utterance (0.3 to 3.0).
+	// before committing an utterance (0.3 to 3.0). This and the three below
+	// are only read with CommitStrategyVAD.
 	VADSilenceThresholdSecs settings.Opt[float64] `settings:"vad_silence_threshold_secs"`
 	// VADThreshold is the detector's sensitivity (0.1 to 0.9, lower is more
 	// sensitive).
@@ -198,6 +265,9 @@ func newRealtimeSTTSettings(cfg RealtimeSTTConfig) *RealtimeSTTSettings {
 // newRealtimeSTTConnector builds the connector, with its settings taken from
 // cfg.
 func newRealtimeSTTConnector(cfg RealtimeSTTConfig) *realtimeSTTConnector {
+	if cfg.CommitStrategy == "" {
+		cfg.CommitStrategy = CommitStrategyManual
+	}
 	return &realtimeSTTConnector{cfg: cfg, live: newRealtimeSTTSettings(cfg)}
 }
 
@@ -205,6 +275,26 @@ type realtimeSTTConnector struct {
 	cfg RealtimeSTTConfig
 	// live is the settings store, which the service updates.
 	live *RealtimeSTTSettings
+	// svc is the service this connector drives, for reporting the errors
+	// ElevenLabs sends in a session. It is nil for a connector built outside
+	// NewRealtimeSTT.
+	svc *stt.StreamService
+}
+
+// reportError puts an error ElevenLabs sent in a session on the pipeline.
+func (c *realtimeSTTConnector) reportError(ctx context.Context, msg string) {
+	if c.svc == nil {
+		slog.Warn("elevenlabs realtime stt reported an error", "message", msg)
+		return
+	}
+	c.svc.PushError(ctx, msg, nil, false)
+}
+
+// Keepalive asks for an idle session to be kept open, implementing
+// stt.Keepaliver: ElevenLabs closes a session that carries no audio for a
+// while, so one idle for ten seconds is sent silence, checked for every five.
+func (c *realtimeSTTConnector) Keepalive() stt.KeepaliveOptions {
+	return stt.KeepaliveOptions{Timeout: realtimeSTTKeepaliveTimeout, Interval: realtimeSTTKeepaliveInterval}
 }
 
 // Settings is the configuration a caller may change while the pipeline runs,
@@ -224,9 +314,8 @@ func (c *realtimeSTTConnector) UpdateSettings(_ context.Context, changed setting
 }
 
 // Metadata reports the transcript latency and the model. It recommends no turn
-// strategies: ElevenLabs commits a segment when its own detector hears a pause,
-// which delimits the transcript rather than the conversational turn, so deciding
-// the turn stays with the pipeline.
+// strategies: a commit delimits the transcript rather than the conversational
+// turn, so deciding the turn stays with the pipeline.
 func (c *realtimeSTTConnector) Metadata() stt.Metadata {
 	return stt.Metadata{
 		TTFSP99: stt.TTFSP99Or(c.cfg.TTFSP99, stt.ElevenLabsRealtimeTTFSP99),
@@ -252,17 +341,28 @@ func (c *realtimeSTTConnector) endpoint(sampleRate int) string {
 	s := c.live
 	q.Set("model_id", s.Model.Or(c.cfg.Model))
 	q.Set("audio_format", realtimeSTTFormat(sampleRate))
-	// The service commits an utterance on its own detected silence rather than
-	// waiting for the client, which is what makes it a streaming service.
-	q.Set("commit_strategy", "vad")
+	q.Set("commit_strategy", string(c.cfg.CommitStrategy))
 	query.SetStrOpt(q, "language_code", s.Language.Or(""))
 	query.AddAll(q, "secondary_languages", s.SecondaryLanguages.Or(nil))
 	query.AddAll(q, "keyterms", s.Keyterms.Or(nil))
 	query.SetBoolOpt(q, "no_verbatim", s.NoVerbatim.Ptr())
-	query.SetFloatOpt(q, "vad_silence_threshold_secs", s.VADSilenceThresholdSecs.Ptr())
-	query.SetFloatOpt(q, "vad_threshold", s.VADThreshold.Ptr())
-	query.SetIntOpt(q, "min_speech_duration_ms", s.MinSpeechDurationMs.Ptr())
-	query.SetIntOpt(q, "min_silence_duration_ms", s.MinSilenceDurationMs.Ptr())
+	// Left out unless asked for, so ElevenLabs applies its own default.
+	if c.cfg.IncludeTimestamps {
+		q.Set("include_timestamps", "true")
+	}
+	if c.cfg.EnableLogging {
+		q.Set("enable_logging", "true")
+	}
+	if c.cfg.IncludeLanguageDetection {
+		q.Set("include_language_detection", "true")
+	}
+	// The detector is ElevenLabs' only when it commits the segments.
+	if c.cfg.CommitStrategy == CommitStrategyVAD {
+		query.SetFloatOpt(q, "vad_silence_threshold_secs", s.VADSilenceThresholdSecs.Ptr())
+		query.SetFloatOpt(q, "vad_threshold", s.VADThreshold.Ptr())
+		query.SetIntOpt(q, "min_speech_duration_ms", s.MinSpeechDurationMs.Ptr())
+		query.SetIntOpt(q, "min_silence_duration_ms", s.MinSilenceDurationMs.Ptr())
+	}
 	query.SetBoolOpt(q, "filter_background_audio", s.FilterBackgroundAudio.Ptr())
 	return c.cfg.Host + realtimeSTTPath + "?" + q.Encode()
 }
@@ -284,47 +384,64 @@ func (c *realtimeSTTConnector) Connect(ctx context.Context, sampleRate int) (stt
 	return &realtimeSTTStream{
 		conn:       conn,
 		ctx:        ctx,
-		lang:       c.live.Language.Or(""),
 		sampleRate: sampleRate,
+		manual:     c.cfg.CommitStrategy == CommitStrategyManual,
+		// Either option has ElevenLabs follow every commit with the timed
+		// transcript, which alone carries the language.
+		timed:  c.cfg.IncludeTimestamps || c.cfg.IncludeLanguageDetection,
+		report: c.reportError,
 	}, nil
 }
 
 type realtimeSTTStream struct {
 	conn *wsutil.Conn
 	ctx  context.Context
-	// lang is the configured language echoed on results, or "".
-	lang string
 	// sampleRate is the rate of the audio the session is sent, which every
 	// chunk restates.
 	sampleRate int
+	// manual is whether the pipeline's VAD commits the segments, which makes
+	// each committed transcript the end of the user's speech.
+	manual bool
+	// timed is whether each commit is answered with a timed transcript as well
+	// as the plain one, of which only the timed one is pushed.
+	timed bool
+	// report puts an error ElevenLabs sent on the pipeline.
+	report func(ctx context.Context, msg string)
 }
 
 // realtimeSTTMessage is the subset of a transcription message we read.
 type realtimeSTTMessage struct {
-	MessageType string `json:"message_type"`
-	Text        string `json:"text"`
-	Transcript  string `json:"transcript"`
-	Message     string `json:"message"`
+	MessageType  string `json:"message_type"`
+	Text         string `json:"text"`
+	LanguageCode string `json:"language_code"`
+	Error        any    `json:"error"`
 }
 
-// transcript reads whichever field carries the text on this message.
-func (m realtimeSTTMessage) transcript() string {
-	if m.Text != "" {
-		return m.Text
-	}
-	return m.Transcript
-}
-
-// Send writes a chunk of PCM as a base64 audio chunk, with the rate it is at.
-// The commit flag stays false: the service decides where an utterance ends.
+// Send writes a chunk of PCM as a base64 audio chunk, with the rate it is at,
+// uncommitted.
 func (s *realtimeSTTStream) Send(audio []byte) error {
 	if len(audio) == 0 {
 		return nil
 	}
+	return s.writeChunk(base64.StdEncoding.EncodeToString(audio), false)
+}
+
+// Finalize commits the segment when the VAD hears the user stop, implementing
+// stt.Finalizer: an empty chunk with the commit flag set. With
+// CommitStrategyVAD ElevenLabs commits on its own, and nothing is sent.
+func (s *realtimeSTTStream) Finalize() error {
+	if !s.manual {
+		return nil
+	}
+	return s.writeChunk("", true)
+}
+
+// writeChunk sends one input_audio_chunk message.
+func (s *realtimeSTTStream) writeChunk(audio string, commit bool) error {
 	payload, err := json.Marshal(map[string]any{
 		"message_type":  "input_audio_chunk",
-		"audio_base_64": base64.StdEncoding.EncodeToString(audio),
-		"commit":        false,
+		"audio_base_64": audio,
+		"commit":        commit,
 		"sample_rate":   s.sampleRate,
 	})
 	if err != nil {
@@ -333,8 +450,10 @@ func (s *realtimeSTTStream) Send(audio []byte) error {
 	return s.conn.Write(s.ctx, websocket.MessageText, payload)
 }
 
-// Recv reads the next transcript. A partial is the utterance so far; a committed
-// transcript finalizes it and ends the turn.
+// Recv reads the next transcript. A partial is the segment so far; a committed
+// transcript finalizes it, and is the end of the user's speech when the
+// pipeline's VAD committed it. Each carries the language ElevenLabs reported,
+// if any. An error ElevenLabs sends is reported and the session carries on.
 func (s *realtimeSTTStream) Recv() ([]stt.Result, error) {
 	for {
 		_, data, err := s.conn.Read(s.ctx)
@@ -342,24 +461,38 @@ func (s *realtimeSTTStream) Recv() ([]stt.Result, error) {
 			return nil, err
 		}
 		var m realtimeSTTMessage
-		if json.Unmarshal(data, &m) != nil {
+		if err := json.Unmarshal(data, &m); err != nil {
+			slog.Warn("elevenlabs realtime stt: received a message that is not JSON", "message", string(data))
 			continue
 		}
 		var raw map[string]any
 		_ = json.Unmarshal(data, &raw)
-		switch m.MessageType {
-		case rtEventPartial:
-			if text := m.transcript(); text != "" {
-				return []stt.Result{{Text: text, Final: false, Language: s.lang, Raw: raw}}, nil
+		text := strings.TrimSpace(m.Text)
+		switch {
+		case m.MessageType == rtEventStarted:
+			slog.Debug("elevenlabs realtime stt: session started", "message", string(data))
+		case m.MessageType == rtEventPartial:
+			if text != "" {
+				return []stt.Result{{Text: text, Language: m.LanguageCode, Raw: raw}}, nil
 			}
-		case rtEventCommitted:
-			if text := m.transcript(); text != "" {
-				return []stt.Result{{Text: text, Final: true, EndOfTurn: true, Language: s.lang, Raw: raw}}, nil
+		case m.MessageType == rtEventCommitted && s.timed:
+			// The timed transcript of the same commit is the one pushed.
+		case m.MessageType == rtEventCommitted, m.MessageType == rtEventCommittedWithTimestamps:
+			if text != "" {
+				return []stt.Result{{
+					Text: text, Final: true, EndOfTurn: s.manual, Language: m.LanguageCode, Raw: raw,
+				}}, nil
 			}
-		case rtEventError:
-			return nil, fmt.Errorf("%w: %s", errSTTStatus, m.Message)
-		case rtEventStarted:
-			continue
+		case slices.Contains(rtErrorEvents, m.MessageType):
+			msg := "Unknown error - " + m.MessageType
+			if m.Error != nil {
+				msg = fmt.Sprint(m.Error)
+			}
+			if s.report != nil {
+				s.report(s.ctx, "Error: "+msg)
+			}
+		default:
+			slog.Debug("elevenlabs realtime stt: unknown message type", "type", m.MessageType)
 		}
 	}
 }

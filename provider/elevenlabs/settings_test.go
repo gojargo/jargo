@@ -8,6 +8,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"testing"
 
@@ -149,17 +150,27 @@ func TestSTTLanguageIsNamedTheElevenLabsWay(t *testing.T) {
 func TestRealtimeWebsocketURLIncludesKeytermsAndSecondaryLanguages(t *testing.T) {
 	threshold := 0.7
 	c := newRealtimeSTTConnector(RealtimeSTTConfig{
-		APIKey: "k", Host: defaultRealtimeSTTHost, Model: defaultRealtimeSTTModel,
+		APIKey: "k", Host: "wss://example.test", Model: defaultRealtimeSTTModel,
+		CommitStrategy:     CommitStrategyVAD,
+		IncludeTimestamps:  true,
 		Language:           language.English,
 		Keyterms:           []string{"jargo", "Scribe V2"},
 		VADThreshold:       &threshold,
 		SecondaryLanguages: []string{"spa", "fra"},
 	})
 
-	q := parseRealtimeQuery(t, c.endpoint(16000))
+	u, err := url.Parse(c.endpoint(16000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Scheme != "wss" || u.Host != "example.test" || u.Path != "/v1/speech-to-text/realtime" {
+		t.Errorf("endpoint = %s, want the realtime path on the host", u)
+	}
+	q := u.Query()
 
 	for key, want := range map[string][]string{
 		"model_id": {"scribe_v2_realtime"}, "language_code": {"eng"}, "audio_format": {"pcm_16000"},
+		"commit_strategy": {"vad"}, "include_timestamps": {"true"},
 		"vad_threshold": {"0.7"}, "keyterms": {"jargo", "Scribe V2"}, "secondary_languages": {"spa", "fra"},
 	} {
 		if got := q[key]; !slices.Equal(got, want) {
@@ -179,7 +190,9 @@ func TestRealtimeWebsocketURLOmitsUnsetSecondaryLanguages(t *testing.T) {
 // A setting changed while the pipeline runs reaches the next session, which the
 // change asks for.
 func TestRealtimeSTTSettingsChangeReopensTheSession(t *testing.T) {
-	c := newRealtimeSTTConnector(RealtimeSTTConfig{APIKey: "k", Host: defaultRealtimeSTTHost})
+	c := newRealtimeSTTConnector(RealtimeSTTConfig{
+		APIKey: "k", Host: defaultRealtimeSTTHost, CommitStrategy: CommitStrategyVAD,
+	})
 	changed, err := settings.Apply(c.live, &RealtimeSTTSettings{
 		NoVerbatim:            settings.Set(true),
 		FilterBackgroundAudio: settings.Set(true),
