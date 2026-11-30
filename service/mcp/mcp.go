@@ -278,12 +278,9 @@ func (c *Client) Tools(ctx context.Context) ([]frames.Tool, error) {
 		if c.filter != nil && !c.filter[t.Name] {
 			continue
 		}
-		schema, err := json.Marshal(t.InputSchema)
+		schema, err := toolParameters(t.InputSchema, c.fixed[t.Name])
 		if err != nil {
 			continue
-		}
-		if fixed := c.fixed[t.Name]; len(fixed) > 0 {
-			schema = withoutFixedArguments(schema, fixed)
 		}
 		tools = append(tools, frames.Tool{
 			Name:        t.Name,
@@ -324,40 +321,38 @@ func (c *Client) warnUnknownFixedArguments(advertised map[string]bool) {
 	}
 }
 
-// withoutFixedArguments takes the parameters this session fills in for the model
-// out of the schema the tool is advertised with. A parameter the model cannot
-// choose has no business being described to it, and describing it invites the
-// model to supply a value that is then overwritten.
-//
-// A schema this cannot read is returned as it was: advertising a parameter that
-// is ignored is a smaller fault than advertising a tool with no schema at all.
-func withoutFixedArguments(schema json.RawMessage, fixed map[string]any) json.RawMessage {
-	var doc map[string]any
-	if err := json.Unmarshal(schema, &doc); err != nil {
-		return schema
-	}
-	if props, ok := doc["properties"].(map[string]any); ok {
-		for name := range fixed {
-			delete(props, name)
-		}
-	}
-	if required, ok := doc["required"].([]any); ok {
-		kept := make([]any, 0, len(required))
-		for _, r := range required {
-			if name, ok := r.(string); ok {
-				if _, isFixed := fixed[name]; isFixed {
-					continue
-				}
-			}
-			kept = append(kept, r)
-		}
-		doc["required"] = kept
-	}
-	out, err := json.Marshal(doc)
+// toolParameters is the parameters the model is given for a tool: the object
+// the server describes, as its properties and the ones it requires. A fixed
+// argument is injected on every call, so it is hidden from the model.
+func toolParameters(inputSchema any, fixed map[string]any) (json.RawMessage, error) {
+	raw, err := json.Marshal(inputSchema)
 	if err != nil {
-		return schema
+		return nil, err
 	}
-	return out
+	var doc struct {
+		Properties map[string]any `json:"properties"`
+		Required   []string       `json:"required"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, err
+	}
+	properties := map[string]any{}
+	for name, p := range doc.Properties {
+		if _, isFixed := fixed[name]; !isFixed {
+			properties[name] = p
+		}
+	}
+	required := []string{}
+	for _, name := range doc.Required {
+		if _, isFixed := fixed[name]; !isFixed {
+			required = append(required, name)
+		}
+	}
+	return json.Marshal(map[string]any{
+		"type":       "object",
+		"properties": properties,
+		"required":   required,
+	})
 }
 
 // Register lists the server's tools, adds them to convo, and registers a handler

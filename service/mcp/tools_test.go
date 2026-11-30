@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -74,9 +75,11 @@ func searchClient(t *testing.T, cfg Config) (*Client, *recordingServer) {
 		Name:        "other",
 		Description: "Something else",
 		InputSchema: map[string]any{
-			"type":       "object",
-			"properties": map[string]any{"x": map[string]any{"type": "string"}},
-			"required":   []any{"x"},
+			"type":                 "object",
+			"properties":           map[string]any{"x": map[string]any{"type": "string"}},
+			"required":             []any{"x"},
+			"additionalProperties": false,
+			"$defs":                map[string]any{"unused": map[string]any{"type": "string"}},
 		},
 	}, handler("other"))
 	go func() { _ = server.Run(ctx, serverT) }()
@@ -296,5 +299,20 @@ func TestFilterAppliesThroughEitherRegistration(t *testing.T) {
 	}
 	if got != "SEARCH-RESULT" {
 		t.Errorf("result = %q, want it filtered", got)
+	}
+}
+
+// A tool is advertised with the object the server describes, as its properties
+// and the ones it requires, and nothing else the server's schema carries.
+func TestToolsReadTheSchema(t *testing.T) {
+	c, _ := searchClient(t, Config{})
+	got := schemaOf(t, byName(t, c)["other"])
+	want := map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"x": map[string]any{"type": "string"}},
+		"required":   []any{"x"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("schema = %v, want %v", got, want)
 	}
 }
