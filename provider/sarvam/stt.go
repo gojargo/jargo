@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -28,11 +26,6 @@ import (
 
 // sttMsgEvents is the type of a message carrying a VAD signal.
 const sttMsgEvents = "events"
-
-// errSTTServer wraps an error reported by Sarvam over the STT socket.
-//
-//nolint:gochecknoglobals // sentinel error
-var errSTTServer = errors.New("sarvam: stt server error")
 
 const (
 	transcribeURL   = "wss://api.sarvam.ai/speech-to-text/ws"
@@ -578,7 +571,6 @@ type sttMessage struct {
 		Transcript   string `json:"transcript"`
 		LanguageCode string `json:"language_code"`
 		SignalType   string `json:"signal_type"`
-		Message      string `json:"message"`
 	} `json:"data"`
 }
 
@@ -613,7 +605,9 @@ func (s *stream) Recv() ([]stt.Result, error) {
 		}
 		switch m.Type {
 		case "error":
-			return nil, fmt.Errorf("%w: %s", errSTTServer, m.Data.Message)
+			// An error message leaves the session open, so reading carries on:
+			// what ends a session is the connection closing.
+			slog.Debug("sarvam stt received an error message", "message", string(data))
 		case sttMsgEvents:
 			if res := s.speechSignal(m.Data.SignalType); res != nil {
 				return res, nil

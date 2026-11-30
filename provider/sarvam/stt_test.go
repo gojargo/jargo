@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -360,20 +359,17 @@ func TestSTTStreamRecv(t *testing.T) {
 	}
 }
 
-// TestSTTStreamRecvServerError checks an error message is reported rather than
-// leaving the pipeline waiting for a transcript that will not come.
-func TestSTTStreamRecvServerError(t *testing.T) {
+// TestSTTStreamRecvServerErrorKeepsTheSession checks an error message leaves
+// the session open: it is passed over, and what follows it still arrives.
+func TestSTTStreamRecvServerErrorKeepsTheSession(t *testing.T) {
 	endpoint, _ := sttServer(t, []map[string]any{
-		{"type": "error", "data": map[string]any{"message": "unsupported sample rate"}},
+		{"type": "error", "data": map[string]any{"error": "unsupported sample rate", "code": "invalid_request"}},
+		{"type": "data", "data": map[string]any{"transcript": "hello there"}},
 	})
 	s := openSTT(t, connectorFor(STTConfig{APIKey: "k"}), endpoint)
 
-	_, err := s.Recv()
-	if !errors.Is(err, errSTTServer) {
-		t.Fatalf("Recv error = %v, want errSTTServer", err)
-	}
-	if !strings.Contains(err.Error(), "unsupported sample rate") {
-		t.Errorf("error = %v, want it to carry the server's message", err)
+	if r := recvOneSTT(t, s); r.Text != "hello there" {
+		t.Errorf("text = %q, want the transcript after the error", r.Text)
 	}
 }
 
