@@ -12,6 +12,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- **`livekit.Connection.RoundTripTime`** reports the latest round trip between
+  the bot and the LiveKit server, as ICE measures it on the connection the
+  remote audio arrives on (its connectivity and consent checks, every few
+  seconds). It reports none until a remote audio track is subscribed and a
+  round trip has been measured.
+
 ## [1.1.0] - 2026-11-29
 
 This release retracts 1.0.0, which was published before the way a session runs

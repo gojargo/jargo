@@ -159,8 +159,8 @@ func connectParticipant(
 		t.Fatal(err)
 	}
 	c.localTrack = local
-	bot.OnTrack(func(tr *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
-		c.subscribedAudio(tr, "participant")
+	bot.OnTrack(func(tr *webrtc.TrackRemote, r *webrtc.RTPReceiver) {
+		c.subscribedAudio(tr, r, "participant")
 	})
 
 	participant := newPeer(t)

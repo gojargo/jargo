@@ -60,7 +60,10 @@ type Connection struct {
 
 	mu          sync.Mutex
 	remoteAudio *webrtc.TrackRemote
-	remoteCh    chan *webrtc.TrackRemote
+	// receiver is the RTP receiver of the latest subscribed remote audio
+	// track; RoundTripTime reads the connection's round trip through it.
+	receiver *webrtc.RTPReceiver
+	remoteCh chan *webrtc.TrackRemote
 
 	closeOnce sync.Once
 	closed    chan struct{}
@@ -115,11 +118,17 @@ func Connect(cfg Config) (*Connection, error) {
 	}
 
 	cb := lksdk.NewRoomCallback()
-	cb.OnTrackSubscribed = func(track *webrtc.TrackRemote, _ *lksdk.RemoteTrackPublication, rp *lksdk.RemoteParticipant) {
+	cb.OnTrackSubscribed = func(
+		track *webrtc.TrackRemote, pub *lksdk.RemoteTrackPublication, rp *lksdk.RemoteParticipant,
+	) {
 		if track.Kind() != webrtc.RTPCodecTypeAudio {
 			return
 		}
-		c.subscribedAudio(track, rp.Identity())
+		var receiver *webrtc.RTPReceiver
+		if pub != nil {
+			receiver = pub.Receiver()
+		}
+		c.subscribedAudio(track, receiver, rp.Identity())
 	}
 	cb.OnTrackUnsubscribed = func(
 		track *webrtc.TrackRemote, _ *lksdk.RemoteTrackPublication, rp *lksdk.RemoteParticipant,
@@ -215,11 +224,14 @@ type remoteAudio struct {
 	participant string
 }
 
-// subscribedAudio records a remote audio track the room subscribed to and
-// hands it on.
-func (c *Connection) subscribedAudio(track *webrtc.TrackRemote, participant string) {
+// subscribedAudio records a remote audio track the room subscribed to, with
+// its receiver, and hands it on.
+func (c *Connection) subscribedAudio(track *webrtc.TrackRemote, receiver *webrtc.RTPReceiver, participant string) {
 	c.mu.Lock()
 	c.remoteAudio = track
+	if receiver != nil {
+		c.receiver = receiver
+	}
 	c.mu.Unlock()
 	select {
 	case c.remoteCh <- track:
@@ -303,6 +315,32 @@ func (c *Connection) RemoteAudioTrack(ctx context.Context) (*webrtc.TrackRemote,
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+// RoundTripTime is the latest round trip between the bot and the LiveKit
+// server, as ICE measures it with the connectivity and consent checks of the
+// connection the remote audio arrives on, every few seconds. ok is false until
+// a remote audio track is subscribed and a round trip has been measured.
+func (c *Connection) RoundTripTime() (rtt time.Duration, ok bool) {
+	c.mu.Lock()
+	r := c.receiver
+	c.mu.Unlock()
+	if r == nil {
+		return 0, false
+	}
+	dtls := r.Transport()
+	if dtls == nil {
+		return 0, false
+	}
+	ice := dtls.ICETransport()
+	if ice == nil {
+		return 0, false
+	}
+	s, ok := ice.GetSelectedCandidatePairStats()
+	if !ok || s.CurrentRoundTripTime <= 0 {
+		return 0, false
+	}
+	return time.Duration(s.CurrentRoundTripTime * float64(time.Second)), true
 }
 
 // WriteAudio sends one Opus packet on the published track. dur is the packet's
