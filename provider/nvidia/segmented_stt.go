@@ -49,7 +49,7 @@ type SegmentedSTTConfig struct {
 	// AutomaticPunctuation adds punctuation to results; nil defaults to true.
 	AutomaticPunctuation *bool
 	// VerbatimTranscripts disables inverse text normalization; nil defaults to
-	// true.
+	// false, so numbers and dates come back written the usual way.
 	VerbatimTranscripts *bool
 	// ProfanityFilter masks profanities in the transcript.
 	ProfanityFilter bool

@@ -71,8 +71,9 @@ type STTConfig struct {
 	// "pcm", signed 16-bit little-endian.
 	Encoding string `validate:"omitempty,oneof=pcm mulaw alaw"`
 	// Language hints the spoken language and enables inverse text
-	// normalization; the zero value lets the server decide. xAI takes the base
-	// two-letter code, so a regional language is sent as its base.
+	// normalization; the zero value uses English. xAI takes the base
+	// two-letter code, so a regional language is sent as its base. A settings
+	// update clearing the language lets the server decide.
 	Language language.Language
 	// SampleRate is the input audio sample rate; 0 uses the transport's rate.
 	// xAI accepts 8000, 16000, 22050, 24000, 44100 and 48000.
@@ -210,9 +211,11 @@ var localSTTFields = []string{"speaker_format"}
 func newSTTSettings(cfg STTConfig) *STTSettings {
 	s := &STTSettings{}
 	s.Model = settings.Set(cfg.Model)
-	if cfg.Language != "" {
-		s.Language = settings.Set(xaiSTTLanguage(cfg.Language))
+	lang := cfg.Language
+	if lang == "" {
+		lang = language.English
 	}
+	s.Language = settings.Set(xaiSTTLanguage(lang))
 	s.InterimResults = settings.Set(cfg.InterimResults == nil || *cfg.InterimResults)
 	s.Endpointing = optional(cfg.Endpointing)
 	s.Multichannel = optional(cfg.Multichannel)

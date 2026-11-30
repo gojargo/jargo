@@ -268,7 +268,7 @@ func newSegmentedSTTSettings(cfg SegmentedSTTConfig) *SegmentedSTTSettings {
 	s.Language = settings.Set(nvidiaLanguage(cfg.Language))
 	s.ProfanityFilter = settings.Set(cfg.ProfanityFilter)
 	s.AutomaticPunctuation = settings.Set(boolOrTrue(cfg.AutomaticPunctuation))
-	s.VerbatimTranscripts = settings.Set(boolOrTrue(cfg.VerbatimTranscripts))
+	s.VerbatimTranscripts = settings.Set(cfg.VerbatimTranscripts != nil && *cfg.VerbatimTranscripts)
 	s.BoostedLMWords = settings.Set(cfg.BoostedLMWords)
 	s.BoostedLMScore = settings.Set(floatOr(cfg.BoostedLMScore, defaultBoostedLMScore))
 	s.MaxAlternatives = settings.Set(cfg.MaxAlternatives)
@@ -288,7 +288,7 @@ func (s *SegmentedSTTSettings) recognition() recognition {
 		model:                s.Model.Or(""),
 		profanityFilter:      s.ProfanityFilter.Or(false),
 		automaticPunctuation: s.AutomaticPunctuation.Or(true),
-		verbatimTranscripts:  s.VerbatimTranscripts.Or(true),
+		verbatimTranscripts:  s.VerbatimTranscripts.Or(false),
 		boostedWords:         s.BoostedLMWords.Or(nil),
 		boostedScore:         s.BoostedLMScore.Or(defaultBoostedLMScore),
 		maxAlternatives:      s.MaxAlternatives.Or(1),

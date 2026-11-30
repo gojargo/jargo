@@ -142,7 +142,9 @@ func TestSegmentedTranscribe(t *testing.T) {
 	if cfg.GetModel() != "canary" {
 		t.Errorf("model = %q, want canary", cfg.GetModel())
 	}
-	if !cfg.GetEnableAutomaticPunctuation() || !cfg.GetVerbatimTranscripts() {
+	// Punctuation is on and verbatim transcripts off unless asked for, so
+	// numbers and dates come back normalized.
+	if !cfg.GetEnableAutomaticPunctuation() || cfg.GetVerbatimTranscripts() {
 		t.Errorf("punctuation/verbatim defaults not applied: %+v", cfg)
 	}
 

@@ -49,8 +49,9 @@ type STTConfig struct {
 	BaseURL string
 	// Model is the transcription model; empty uses the scribe default.
 	Model string
-	// Language of the audio; the zero value omits it (auto-detect). Mapped to
-	// ElevenLabs' ISO-639-3 code.
+	// Language of the audio; the zero value uses English. Mapped to
+	// ElevenLabs' ISO-639-3 code. A settings update clearing the language has
+	// ElevenLabs detect it.
 	Language language.Language
 	// TagAudioEvents includes audio events like (laughter) in the transcript;
 	// nil leaves it unset.
@@ -105,7 +106,11 @@ type STTSettings struct {
 func newSTTSettings(cfg STTConfig) *STTSettings {
 	s := &STTSettings{}
 	s.Model = settings.Set(cfg.Model)
-	if code := elevenlabsSTTLanguage(cfg.Language); code != "" {
+	lang := cfg.Language
+	if lang == "" {
+		lang = language.English
+	}
+	if code := elevenlabsSTTLanguage(lang); code != "" {
 		s.Language = settings.Set(code)
 	}
 	setOpt(&s.TagAudioEvents, cfg.TagAudioEvents)

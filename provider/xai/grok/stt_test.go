@@ -60,7 +60,10 @@ func TestSTTEndpoint(t *testing.T) {
 		if got := q.Get("interim_results"); got != "true" {
 			t.Errorf("interim_results = %q, want true by default", got)
 		}
-		for _, key := range []string{"language", "endpointing", "multichannel", "channels", "diarize"} {
+		if got := q.Get("language"); got != "en" {
+			t.Errorf("language = %q, want en by default", got)
+		}
+		for _, key := range []string{"endpointing", "multichannel", "channels", "diarize"} {
 			if q.Has(key) {
 				t.Errorf("%s = %q, want it omitted when unset", key, q.Get(key))
 			}

@@ -145,13 +145,16 @@ func TestTranscribeUploadsWAV(t *testing.T) {
 }
 
 // TestTranscribeOmitsUnsetFields checks the optional fields stay off the request
-// when the caller left them unset, so the API applies its own behavior. An unset
-// language in particular means auto-detect.
+// when the caller left them unset, so the API applies its own behavior. The
+// language is not one of them: unset, it is English.
 func TestTranscribeOmitsUnsetFields(t *testing.T) {
 	srv, got := newSTTServer(t, "")
 	transcribeWith(t, srv, STTConfig{APIKey: "k"}, []byte{0, 0})
 
-	for _, f := range []string{"language_code", "tag_audio_events", "keyterms"} {
+	if lang := got.field("language_code"); lang != "eng" {
+		t.Errorf("language_code = %q, want eng by default", lang)
+	}
+	for _, f := range []string{"tag_audio_events", "keyterms"} {
 		if _, present := got.fields[f]; present {
 			t.Errorf("%s was sent for an unset config: %v", f, got.fields[f])
 		}

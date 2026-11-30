@@ -125,8 +125,8 @@ func TestSTTDiarizedUtteranceFinalEmitsOneResultPerSpeakerRun(t *testing.T) {
 	}
 
 	want := []stt.Result{
-		{Text: "Hi there.", Final: true, Speaker: "0"},
-		{Text: "Hello.", Final: true, EndOfTurn: true, Speaker: "1"},
+		{Text: "Hi there.", Final: true, Language: "en", Speaker: "0"},
+		{Text: "Hello.", Final: true, EndOfTurn: true, Language: "en", Speaker: "1"},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("results = %+v, want %+v", got, want)
@@ -137,7 +137,7 @@ func TestSTTTranscriptIsNotSplitWithoutDiarization(t *testing.T) {
 	got := recvResults(t, []map[string]any{diarizedFinal()}, 1)
 	got[0].Raw = nil
 
-	want := []stt.Result{{Text: "Hi there. Hello.", Final: true, EndOfTurn: true}}
+	want := []stt.Result{{Text: "Hi there. Hello.", Final: true, EndOfTurn: true, Language: "en"}}
 	if !slices.Equal(got, want) {
 		t.Errorf("results = %+v, want %+v", got, want)
 	}
