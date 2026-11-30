@@ -972,6 +972,11 @@ func (b *Base) RotateTurnContext(ctx context.Context) {
 			b.callProvider(func() { f.FlushAudio(ctx, current) })
 		}
 	}
+	// An interruption handled while the flush waited has ended the turn, and
+	// the next turn opens its own context.
+	if b.turnContextID() == "" {
+		return
+	}
 	b.setTurnContextID(uuid.NewString())
 }
 
