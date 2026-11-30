@@ -36,6 +36,12 @@ const (
 	// the final tokens of the audio sent so far.
 	keepaliveMessage = `{"type": "keepalive"}`
 	finalizeMessage  = `{"type": "finalize"}`
+	// defaultAgentTextLeadMs is how far ahead of playback a word of the bot's
+	// is sent as agent text, unless configured otherwise.
+	defaultAgentTextLeadMs = 700
+	// agentTextInputMinVersion is the first real-time model version that
+	// accepts agent text input.
+	agentTextInputMinVersion = 6
 	// keepaliveTimeout is how long a session may go without audio before the
 	// keepalive is sent, and keepaliveInterval how often that is checked.
 	keepaliveTimeout  = time.Second
@@ -91,6 +97,31 @@ type Config struct {
 	// bills the up to 20 s a dropped stream waits for the reconnect. Nil leaves
 	// it off.
 	EnableReconnect *bool
+	// EnableAgentTextInput sends each completed bot reply to Soniox as agent
+	// text, so words the bot said (a product name, say) are recognized when
+	// the user says them. It only takes effect on models that support agent
+	// text input (stt-rt-v6 and later), and stays off for older ones. Agent
+	// text is billed as input text tokens. Nil leaves it on.
+	EnableAgentTextInput *bool
+	// EnableEchoCancellation sends the bot's speech to Soniox as agent text
+	// while it plays, which also lets Soniox cancel the bot's echo in the
+	// user's audio. It implies EnableAgentTextInput, and likewise only takes
+	// effect on models that support it. It needs a TTS service that reports
+	// word timestamps. Nil leaves it off.
+	EnableEchoCancellation *bool
+	// AgentTextLeadMs is how far ahead of playback each of the bot's words is
+	// sent, in milliseconds. Soniox places agent text where it sits among the
+	// audio frames and wants it a little before the caller hears it; 500 to
+	// 1000 is the documented range, and 0 sends each word as it starts
+	// playing. Only used with EnableEchoCancellation, for a TTS service that
+	// reports word timestamps. Nil uses 700.
+	AgentTextLeadMs *int `validate:"omitempty,min=0"`
+	// SpeakerFormat formats each diarized speaker run: {speaker} is Soniox's
+	// speaker label, {text} the transcript text, and {speaker_number} the
+	// speaker's order of first appearance in the session (1, 2, ...), e.g.
+	// "{speaker}: {text}". Empty leaves the text as it is. It is applied
+	// locally, so changing it does not reopen the session.
+	SpeakerFormat string
 
 	// TTFSP99 overrides the measured transcript latency the turn strategies
 	// size their wait by; nil uses stt.SonioxTTFSP99, and zero means no wait.

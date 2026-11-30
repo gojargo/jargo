@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/errclass"
@@ -21,18 +22,19 @@ import (
 // STTService is the Soniox speech-to-text service NewSTT builds.
 type STTService struct {
 	*stt.StreamService
+	conn *connector
 }
 
 // NewSTT builds a Soniox streaming STT service.
 func NewSTT(cfg Config) *STTService {
 	s := &STTService{}
-	s.StreamService = buildSTT(cfg, stt.WithSelf(s))
+	s.StreamService, s.conn = buildSTT(cfg, stt.WithSelf(s))
 	return s
 }
 
 // buildSTT builds the service NewSTT returns, registering the
 // service opts names as the processor the pipeline runs.
-func buildSTT(cfg Config, opts ...stt.Option) *stt.StreamService {
+func buildSTT(cfg Config, opts ...stt.Option) (*stt.StreamService, *connector) {
 	if cfg.URL == "" {
 		cfg.URL = defaultURL
 	}
@@ -42,7 +44,24 @@ func buildSTT(cfg Config, opts ...stt.Option) *stt.StreamService {
 	c := &connector{cfg: cfg, live: newSTTSettings(cfg)}
 	svc := stt.NewStream("SonioxSTT", c, cfg.SampleRate, opts...)
 	c.svc = svc
-	return svc
+	return svc, c
+}
+
+// Setup sets the service up and connects, then starts observing the bot's
+// speech when echo cancellation is on.
+func (s *STTService) Setup(ctx context.Context, st processor.Setup) error {
+	if err := s.StreamService.Setup(ctx, st); err != nil {
+		return err
+	}
+	s.conn.setUp(ctx)
+	return nil
+}
+
+// Cleanup stops observing the bot's speech and releases the service's
+// resources.
+func (s *STTService) Cleanup(ctx context.Context) error {
+	s.conn.stopAgentTextObserver(ctx)
+	return s.StreamService.Cleanup(ctx)
 }
 
 // sonioxSTTLanguages are the languages Soniox transcribes, each under the code
@@ -189,7 +208,29 @@ type Settings struct {
 	// stream, keeping the transcript and the audio sent around the drop.
 	// Soniox bills the up to 20 s a dropped stream waits for the reconnect.
 	EnableReconnect settings.Opt[bool] `settings:"enable_reconnect"`
+	// EnableAgentTextInput sends each completed bot reply to Soniox as agent
+	// text, on models that support it (stt-rt-v6 and later).
+	EnableAgentTextInput settings.Opt[bool] `settings:"enable_agent_text_input"`
+	// EnableEchoCancellation sends the bot's speech as agent text while it
+	// plays, which lets Soniox cancel the bot's echo. It implies
+	// EnableAgentTextInput.
+	EnableEchoCancellation settings.Opt[bool] `settings:"enable_echo_cancellation"`
+	// AgentTextLeadMs is how far ahead of playback each of the bot's words is
+	// sent, in milliseconds.
+	AgentTextLeadMs settings.Opt[int] `settings:"agent_text_lead_ms"`
+	// SpeakerFormat formats each diarized speaker run: {speaker} is the
+	// speaker label, {text} the transcript text, and {speaker_number} the
+	// speaker's order of first appearance in the session (1, 2, ...). No value
+	// leaves the text as it is. Applied locally, so changing it does not
+	// reopen the session.
+	SpeakerFormat settings.Opt[string] `settings:"speaker_format"`
 }
+
+// localSTTFields are the settings applied locally to transcripts. They are
+// not part of the handshake, so changing them needs no new session.
+//
+//nolint:gochecknoglobals // read-only list
+var localSTTFields = []string{"speaker_format"}
 
 // ApplyUpdate merges an update, implementing settings.Updater. Soniox reads the
 // language hints when a session opens, not the language, so a language the
@@ -262,6 +303,16 @@ func newSTTSettings(cfg Config) *Settings {
 		s.ClientReferenceID = settings.Set(cfg.ClientReferenceID)
 	}
 	s.EnableReconnect = settings.Set(cfg.EnableReconnect != nil && *cfg.EnableReconnect)
+	s.EnableAgentTextInput = settings.Set(cfg.EnableAgentTextInput == nil || *cfg.EnableAgentTextInput)
+	s.EnableEchoCancellation = settings.Set(cfg.EnableEchoCancellation != nil && *cfg.EnableEchoCancellation)
+	lead := defaultAgentTextLeadMs
+	if cfg.AgentTextLeadMs != nil {
+		lead = *cfg.AgentTextLeadMs
+	}
+	s.AgentTextLeadMs = settings.Set(lead)
+	if cfg.SpeakerFormat != "" {
+		s.SpeakerFormat = settings.Set(cfg.SpeakerFormat)
+	}
 	if cfg.Context != nil {
 		s.Context = settings.Set(*cfg.Context)
 	}
@@ -284,6 +335,12 @@ type connector struct {
 	// svc is the service this connector drives, for reporting an error Soniox
 	// sends in a session. It is nil for a connector built outside NewSTT.
 	svc *stt.StreamService
+
+	mu sync.Mutex
+	// current is the session open, which agent text is sent on, or nil
+	// between sessions.
+	current *stream
+	agentText
 }
 
 // Metadata reports the transcript latency the turn strategies size their
@@ -302,11 +359,15 @@ func (c *connector) Keepalive() stt.KeepaliveOptions {
 	return stt.KeepaliveOptions{Timeout: keepaliveTimeout, Interval: keepaliveInterval}
 }
 
-// UpdateSettings asks for the session to be reopened whenever anything changed.
-// Soniox is told all of this in the handshake that opens the session, so a
-// change reaches it only by opening another.
-func (c *connector) UpdateSettings(context.Context, settings.Changed) (bool, error) {
-	return true, nil
+// UpdateSettings asks for the session to be reopened whenever anything but the
+// locally applied speaker format changed. Soniox is told the rest in the
+// handshake that opens the session, so a change reaches it only by opening
+// another. Whether the bot's speech is observed follows the change.
+func (c *connector) UpdateSettings(ctx context.Context, changed settings.Changed) (bool, error) {
+	if len(changed) > 0 {
+		c.updateAgentTextObserver(ctx)
+	}
+	return len(changed.Except(localSTTFields...)) > 0, nil
 }
 
 // ServiceLanguage names a language the way Soniox does, by its base code.
@@ -336,7 +397,33 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 	if c.live.EnableReconnect.Or(false) {
 		session = newReconnectingConn(conn, c.connectTo, defaultReconnectOptions())
 	}
-	return &stream{conn: session, ctx: ctx, report: c.reportError}, nil
+	st := &stream{
+		conn: session, ctx: ctx, report: c.reportError,
+		diarize: c.live.EnableSpeakerDiarization.Or(false), closed: c.sessionClosed,
+	}
+	c.mu.Lock()
+	c.current = st
+	c.mu.Unlock()
+	c.sessionOpened()
+	return st, nil
+}
+
+// sessionClosed forgets a session that was closed, and the words timed against
+// its audio.
+func (c *connector) sessionClosed(st *stream) {
+	c.mu.Lock()
+	if c.current == st {
+		c.current = nil
+	}
+	c.mu.Unlock()
+	c.dropAgentTextWords()
+}
+
+// session is the session open, or nil.
+func (c *connector) session() *stream {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.current
 }
 
 // connectTo opens a connection to a Soniox URL, authenticated with the API key.
@@ -391,6 +478,10 @@ func (c *connector) config(sampleRate int) []byte {
 	putOpt(cfg, "endpoint_sensitivity", c.live.EndpointSensitivity)
 	putOpt(cfg, "endpoint_latency_adjustment_level", c.live.EndpointLatencyAdjustmentLevel)
 	putOpt(cfg, "client_reference_id", c.live.ClientReferenceID)
+	// Left out unless enabled: older models reject the field.
+	if c.agentTextInputEnabled() {
+		cfg["enable_agent_text_input"] = true
+	}
 	if c.live.EnableReconnect.Or(false) {
 		cfg["enable_reconnect"] = true
 	}
@@ -420,6 +511,11 @@ type stream struct {
 	// finished is set once Soniox has ended the session behind results, and
 	// ends the read that follows them.
 	finished bool
+	// diarize is whether the session labels speakers, which splits each
+	// transcript into one per speaker run.
+	diarize bool
+	// closed is told once the session is closed.
+	closed func(*stream)
 }
 
 // Send writes a chunk of PCM as a binary frame.
@@ -515,18 +611,53 @@ func (s *stream) handle(m *message) []stt.Result {
 // ends nothing more. The transcript is labeled with the language most of its
 // tokens were identified as. Every transcript Soniox gives ends at a marker, so
 // every one is final.
+//
+// With diarization on, each contiguous speaker run goes out as a transcript of
+// its own, labeled with Soniox's speaker. Only the last ends the utterance: a
+// finalized transcript ends the user's turn, which must not happen before every
+// run has arrived.
 func (s *stream) flush(results []stt.Result) []stt.Result {
 	if len(s.final) == 0 {
 		return results
 	}
 	tokens := s.final
 	s.final = nil
-	return append(results, stt.Result{
-		Text:      tokensText(tokens),
-		Final:     true,
-		EndOfTurn: true,
-		Language:  languageFromTokens(tokens),
-	})
+	text := tokensText(tokens)
+	lang := languageFromTokens(tokens)
+	var runs []stt.SpeakerRun
+	if s.diarize {
+		runs = stt.SpeakerRuns(text, speakerWords(tokens))
+		if len(runs) == 0 {
+			slog.Debug("soniox stt: could not split the result by speaker, emitting it unsplit")
+		}
+	}
+	if len(runs) == 0 {
+		return append(results, stt.Result{Text: text, Final: true, EndOfTurn: true, Language: lang})
+	}
+	for i, r := range runs {
+		results = append(results, stt.Result{
+			Text:      r.Text,
+			Final:     true,
+			EndOfTurn: i == len(runs)-1,
+			Language:  lang,
+			Speaker:   fmt.Sprint(r.Speaker),
+		})
+	}
+	return results
+}
+
+// speakerWords is each token with Soniox's speaker label for it, nil where it
+// has none.
+func speakerWords(tokens []token) []stt.SpeakerWord {
+	words := make([]stt.SpeakerWord, 0, len(tokens))
+	for _, t := range tokens {
+		var speaker any
+		if t.Speaker != nil && fmt.Sprint(t.Speaker) != "" {
+			speaker = t.Speaker
+		}
+		words = append(words, stt.SpeakerWord{Text: t.Text, Speaker: speaker})
+	}
+	return words
 }
 
 // tokensText is the text of tokens, joined as Soniox spaced them.
@@ -583,7 +714,11 @@ func (s *stream) Stop() error {
 // settings, is closed without the end-of-audio frame, which only ending the
 // pipeline sends.
 func (s *stream) Close() error {
-	return s.conn.Close(websocket.StatusNormalClosure, "")
+	err := s.conn.Close(websocket.StatusNormalClosure, "")
+	if s.closed != nil {
+		s.closed(s)
+	}
+	return err
 }
 
 // Websocket is the session's connection, implementing stt.WebsocketStream.
@@ -612,6 +747,9 @@ type token struct {
 	// Language is the language Soniox identified the token as, when language
 	// identification is on.
 	Language string `json:"language"`
+	// Speaker is Soniox's label for who said the token, when speaker
+	// diarization is on.
+	Speaker any `json:"speaker"`
 }
 
 // isEnd reports whether the token is one of the markers that end an utterance.

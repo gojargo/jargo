@@ -1,0 +1,93 @@
+package soniox
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"testing"
+
+	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/service/settings"
+)
+
+// transcriptRow is what a test reads off a transcription frame.
+type transcriptRow struct {
+	speaker   string
+	number    int
+	text      string
+	finalized bool
+}
+
+// finalTranscriptsFor runs the service, has Soniox send the tokens with an
+// endpoint behind them, and returns the transcripts that reached the end.
+func finalTranscriptsFor(t *testing.T, cfg Config, tokens []map[string]any) []transcriptRow {
+	t.Helper()
+	r := runSonioxSTT(t, cfg)
+	defer r.stop(t)
+	msg, _ := json.Marshal(map[string]any{"tokens": append(tokens, map[string]any{"text": endToken, "is_final": true})})
+	r.got.send <- string(msg)
+	r.got.send <- `{"tokens":[],"finished":true}`
+	waitFor(t, "the transcript never reached the end of the pipeline", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return slices.ContainsFunc(r.transcripts, func(f *frames.TranscriptionFrame) bool { return f.Finalized })
+	})
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rows := make([]transcriptRow, 0, len(r.transcripts))
+	for _, f := range r.transcripts {
+		row := transcriptRow{text: f.Text, finalized: f.Finalized}
+		if f.Speaker != nil {
+			row.speaker, row.number = f.Speaker.Label, f.Speaker.Number
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+func TestDiarizedTranscriptEmitsOneFramePerSpeakerRun(t *testing.T) {
+	on := true
+	rows := finalTranscriptsFor(t, Config{EnableSpeakerDiarization: &on, SpeakerFormat: "{speaker}: {text}"},
+		[]map[string]any{
+			{"text": "Hel", "is_final": true, "speaker": "1"},
+			{"text": "lo.", "is_final": true, "speaker": "1"},
+			{"text": " Hi", "is_final": true, "speaker": "2"},
+			{"text": " there.", "is_final": true, "speaker": "2"},
+		})
+
+	want := []transcriptRow{{"1", 1, "1: Hello.", false}, {"2", 2, "2: Hi there.", true}}
+	if !slices.Equal(rows, want) {
+		t.Errorf("transcripts = %+v, want %+v", rows, want)
+	}
+}
+
+func TestTranscriptIsNotSplitWithoutDiarization(t *testing.T) {
+	rows := finalTranscriptsFor(t, Config{}, []map[string]any{
+		{"text": "Hello.", "is_final": true, "speaker": "1"},
+		{"text": " Hi.", "is_final": true, "speaker": "2"},
+	})
+
+	if want := []transcriptRow{{text: "Hello. Hi.", finalized: true}}; !slices.Equal(rows, want) {
+		t.Errorf("transcripts = %+v, want %+v", rows, want)
+	}
+}
+
+func TestSpeakerFormatUpdateDoesNotReconnect(t *testing.T) {
+	cfg := sttConfig()
+	c := &connector{cfg: cfg, live: newSTTSettings(cfg)}
+
+	changed, err := settings.Apply(c.live, &Settings{SpeakerFormat: settings.Set("{speaker}: {text}")})
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if _, ok := changed["speaker_format"]; !ok {
+		t.Fatalf("changed = %v, want speaker_format", changed)
+	}
+	reopen, err := c.UpdateSettings(context.Background(), changed)
+	if err != nil {
+		t.Fatalf("update settings: %v", err)
+	}
+	if reopen {
+		t.Error("a speaker format change asked for a new session")
+	}
+}

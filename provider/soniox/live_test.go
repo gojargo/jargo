@@ -630,6 +630,8 @@ type sttRun struct {
 	mu     sync.Mutex
 	down   []any
 	errors []*frames.ErrorFrame
+	// transcripts are the transcription frames that reached the end.
+	transcripts []*frames.TranscriptionFrame
 }
 
 // runSonioxSTT starts the service and waits for its first session to open.
@@ -662,6 +664,7 @@ func runSonioxSTT(t *testing.T, cfg Config, params ...pipeline.Params) *sttRun {
 			}
 		case *frames.TranscriptionFrame:
 			r.down = append(r.down, f.Text)
+			r.transcripts = append(r.transcripts, f)
 		}
 	})
 	event.On(&r.task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
