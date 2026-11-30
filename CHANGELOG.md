@@ -186,6 +186,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **The audio buffer records every kind of output audio on the bot's track**,
+  `SpeechOutputAudioRawFrame` included.
 - **The RTVI WebSocket serializer (`rtviws`) hands raw-audio to the RTVI
   processor**, which decodes it under the protocol's field names
   (`base64Audio`, `sampleRate`, `numChannels`). It decoded `audio` and

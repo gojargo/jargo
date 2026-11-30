@@ -636,10 +636,9 @@ func classify(f frames.Frame) (audio []byte, rate, channels int, kind audioKind)
 	case frames.InputAudioFrame:
 		a := fr.AudioData()
 		return a.Audio, a.SampleRate, a.NumChannels, kindUser
-	case *frames.TTSAudioRawFrame:
-		return fr.Audio, fr.SampleRate, fr.NumChannels, kindBot
-	case *frames.OutputAudioRawFrame:
-		return fr.Audio, fr.SampleRate, fr.NumChannels, kindBot
+	case frames.OutputAudioFrame:
+		a := fr.AudioData()
+		return a.Audio, a.SampleRate, a.NumChannels, kindBot
 	default:
 		return nil, 0, 0, kindNone
 	}

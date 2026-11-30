@@ -845,20 +845,29 @@ func TestUserTrackSyncedToTheBotPositionAfterAGapFill(t *testing.T) {
 // Audio a synthesizer produced is the bot's audio: it is output audio, of a
 // kind that names the synthesis it came from, and it belongs on the bot's track
 // like any other.
+//
+// Speech audio from a continuous output stream is output audio too.
 func TestSynthesizedAudioLandsOnTheBotTrack(t *testing.T) {
-	got := &capture{}
-	p := newProc(t, Config{}, got, true)
-
 	audio := []byte{0xaa, 0xbb, 0xcc, 0xdd}
-	send(t, p, frames.NewTTSAudioRawFrame(audio, testRate, 1))
-	p.StopRecording()
+	for name, frame := range map[string]frames.Frame{
+		"tts":    frames.NewTTSAudioRawFrame(audio, testRate, 1),
+		"speech": frames.NewSpeechOutputAudioRawFrame(audio, testRate, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := &capture{}
+			p := newProc(t, Config{}, got, true)
 
-	gotUser, gotBot := got.tracks()
-	if !bytes.Equal(gotBot, audio) {
-		t.Fatalf("bot track = %x, want the synthesized audio %x", gotBot, audio)
-	}
-	if !bytes.Equal(gotUser, make([]byte, len(audio))) {
-		t.Fatalf("user track = %x, want silence of the same length", gotUser)
+			send(t, p, frame)
+			p.StopRecording()
+
+			gotUser, gotBot := got.tracks()
+			if !bytes.Equal(gotBot, audio) {
+				t.Fatalf("bot track = %x, want the synthesized audio %x", gotBot, audio)
+			}
+			if !bytes.Equal(gotUser, make([]byte, len(audio))) {
+				t.Fatalf("user track = %x, want silence of the same length", gotUser)
+			}
+		})
 	}
 }
 
