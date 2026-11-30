@@ -14,6 +14,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **The assistant aggregator fires `on_summary_applied`** when its summarizer
+  applies a summary, with the summarizer and the `SummaryApplied` as
+  arguments, so an application can listen on the aggregator it already holds.
 - **A user mute strategy can be set up and cleaned up** by implementing
   `turns.MuteStrategySetup` and `turns.MuteStrategyCleanup`; the user
   aggregator calls them with its own setup and cleanup.

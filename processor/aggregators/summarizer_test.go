@@ -416,6 +416,49 @@ func TestOnSummaryAppliedEvent(t *testing.T) {
 	}
 }
 
+// The assistant aggregator fires the summary-applied event of its own
+// summarizer, with the summarizer and what it applied.
+func TestTheAssistantAggregatorFiresOnSummaryApplied(t *testing.T) {
+	convo := summarizerFixture()
+	pair := aggregators.New(convo, aggregators.WithSummarization(frames.AutoSummarizationConfig{
+		MaxContextTokens: new(50),
+		SummaryConfig:    frames.SummaryConfig{MinMessagesAfterSummary: new(2)},
+	}))
+	assistant := pair.Assistant()
+	s := assistant.Summarizer()
+	defer s.Cleanup(t.Context())
+	got := recordRequests(s)
+
+	type fired struct {
+		source, summarizer any
+		event              aggregators.SummaryApplied
+	}
+	applied := make(chan fired, 1)
+	assistant.Events().Add(aggregators.EventSummaryApplied, func(_ context.Context, source any, args ...any) {
+		e, _ := args[1].(aggregators.SummaryApplied)
+		applied <- fired{source: source, summarizer: args[0], event: e}
+	})
+
+	addUserMessages(convo, 10, "Test message.")
+	s.ProcessFrame(t.Context(), frames.NewLLMFullResponseStartFrame())
+	if len(*got) == 0 {
+		t.Fatal("no summary was requested")
+	}
+	s.ProcessFrame(t.Context(), frames.NewLLMContextSummaryResultFrame((*got)[0].RequestID, "A summary.", 5))
+
+	select {
+	case f := <-applied:
+		if f.source != assistant || f.summarizer != s {
+			t.Errorf("fired by %v about %v, want the aggregator about its summarizer", f.source, f.summarizer)
+		}
+		if f.event.NewMessageCount != len(convo.Messages()) {
+			t.Errorf("NewMessageCount = %d, want %d", f.event.NewMessageCount, len(convo.Messages()))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the aggregator never fired the summary-applied event")
+	}
+}
+
 func TestOnSummaryAppliedNotFiredOnError(t *testing.T) {
 	convo := summarizerFixture()
 	cfg := frames.AutoSummarizationConfig{

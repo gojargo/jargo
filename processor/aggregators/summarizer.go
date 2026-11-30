@@ -26,6 +26,8 @@ const (
 	EventRequestSummarization = "on_request_summarization"
 	// EventSummaryApplied fires once a summary has been written into the
 	// conversation. Its argument is a SummaryApplied describing the compression.
+	// The assistant aggregator fires it too, for its own summarizer, with the
+	// summarizer and the SummaryApplied as arguments.
 	EventSummaryApplied = "on_summary_applied"
 )
 

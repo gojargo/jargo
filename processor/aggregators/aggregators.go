@@ -1382,6 +1382,7 @@ func newAssistant(
 	}
 	a.summarizer = NewSummarizer(ctx, cfg, sc != nil)
 	a.summarizer.Add(EventRequestSummarization, a.onRequestSummarization)
+	a.summarizer.Add(EventSummaryApplied, a.onSummaryApplied)
 	a.Base = processor.New("AssistantContextAggregator", a)
 	// Both run on their own goroutine: a handler may do anything, and a turn
 	// beginning or ending must not be held up by whatever is listening for it.
@@ -1389,6 +1390,7 @@ func newAssistant(
 	a.Events().Register(EventAssistantTurnStopped, false)
 	a.Events().Register(EventAssistantThought, false)
 	a.Events().Register(EventAssistantBackchannel, false)
+	a.Events().Register(EventSummaryApplied, false)
 	return a
 }
 
@@ -1407,6 +1409,13 @@ func (a *AssistantAggregator) onRequestSummarization(ctx context.Context, _ any,
 	if err := a.PushFrame(ctx, request, processor.Upstream); err != nil {
 		slog.Error("putting the summary request to the LLM failed", "error", err)
 	}
+}
+
+// onSummaryApplied fires the aggregator's EventSummaryApplied for the summary
+// its summarizer applied, with the summarizer and the SummaryApplied as
+// arguments.
+func (a *AssistantAggregator) onSummaryApplied(ctx context.Context, summarizer any, args ...any) {
+	a.Events().Call(ctx, EventSummaryApplied, a, append([]any{summarizer}, args...)...)
 }
 
 // HasFunctionCallsInProgress reports whether any tool call of the current turn
