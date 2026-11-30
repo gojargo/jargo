@@ -1,12 +1,14 @@
 package aggregators_test
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/processor/aggregators"
 )
 
 // group is the batch identifier the LLM service stamps on every call it starts
@@ -464,4 +466,32 @@ func TestAsyncToolResultAfterAContextRebuildIsDeferred(t *testing.T) {
 	if !ok || p.Kind != frames.AsyncToolFinal || p.ToolCallID != "c1" {
 		t.Fatalf("last message = %+v, want c1's deferred final result", msgs[len(msgs)-1])
 	}
+}
+
+// TestAssistantAggregatorCancelBeforeTheCallRunsLeavesItRunning checks a cancel
+// that reaches the aggregator before the call is in progress: there is nothing
+// in the conversation to settle yet, and the call stays counted as running.
+func TestAssistantAggregatorCancelBeforeTheCallRunsLeavesItRunning(t *testing.T) {
+	convo := frames.NewLLMContext("system")
+	pair := aggregators.New(convo)
+	assistant := pair.Assistant()
+	task := pipeline.NewWorker(pipeline.New(assistant), pipeline.WorkerConfig{})
+	runDone := make(chan error, 1)
+	go func() { runDone <- task.Run(context.Background()) }()
+
+	task.QueueFrame(frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "c1", Name: "get_weather"}}))
+	if !waitFor(3*time.Second, assistant.HasFunctionCallsInProgress) {
+		t.Fatal("the announced call was never counted as running")
+	}
+	task.QueueFrame(frames.NewFunctionCallCancelFrame("c1", "get_weather"))
+	time.Sleep(100 * time.Millisecond)
+
+	if !assistant.HasFunctionCallsInProgress() {
+		t.Error("the call stopped counting as running, want it running until it is in progress")
+	}
+	if msgs := convo.Messages(); len(msgs) != 0 {
+		t.Errorf("messages = %+v, want nothing settled", msgs)
+	}
+	task.Cancel(context.Background(), "test over")
+	<-runDone
 }

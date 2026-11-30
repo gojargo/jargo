@@ -192,6 +192,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A tool call canceled before it is in progress stays counted as running.**
+  The assistant aggregator settled it as canceled and forgot it, though
+  nothing about the call was in the conversation yet.
 - **`UserTurnProcessor` stops its turn and idle timers before forwarding a
   `CancelFrame`**, so none of them fires while the pipeline is being torn down.
 - **`FunctionFilter` decides downstream frames by default**, letting upstream

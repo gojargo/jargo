@@ -2194,17 +2194,16 @@ func (a *AssistantAggregator) handleFunctionCallCancel(
 	ctx context.Context, fr *frames.FunctionCallCancelFrame,
 ) error {
 	a.mu.Lock()
-	started, running := a.inProgress[fr.ToolCallID]
-	if !running {
+	// A call announced but not yet in progress has nothing in the conversation
+	// to settle, and stays counted as running.
+	started := a.inProgress[fr.ToolCallID]
+	if started == nil {
 		a.mu.Unlock()
 		return nil
 	}
 	delete(a.inProgress, fr.ToolCallID)
-	sync := started == nil || started.CancelOnInterruption
-	groupID := ""
-	if started != nil {
-		groupID = started.GroupID
-	}
+	sync := started.CancelOnInterruption
+	groupID := started.GroupID
 	speaking := a.userSpeaking
 	a.mu.Unlock()
 
