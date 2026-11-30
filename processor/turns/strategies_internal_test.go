@@ -1229,6 +1229,24 @@ func TestStopStrategyBaseEmits(t *testing.T) {
 	}
 }
 
+// TestStartStrategyBaseEmits covers the frame-emitting helpers a start strategy
+// uses to reach the pipeline.
+func TestStartStrategyBaseEmits(t *testing.T) {
+	b := &plainStart{}
+	spy := newSpy()
+	b.attach(b, spy.env())
+
+	b.Push(frames.NewUserSpeakingFrame(), processor.Upstream)
+	b.Broadcast(func() frames.Frame { return frames.NewBotSpeakingFrame() })
+
+	if len(spy.pushed) != 1 || spy.pushed[0] != processor.Upstream {
+		t.Errorf("pushed = %v, want one Upstream push", spy.pushed)
+	}
+	if len(spy.broadcast) != 1 {
+		t.Errorf("broadcast = %d frames, want 1", len(spy.broadcast))
+	}
+}
+
 // TestStrategyEnvAfterCancel checks a canceled timeout never runs its callback.
 func TestStrategyEnvAfterCancel(t *testing.T) {
 	spy := newSpy()
@@ -1423,6 +1441,10 @@ func TestTurnAnalyzerNoPublishedLatencyWaitsNothing(t *testing.T) {
 
 // plainStop is a stop strategy that does nothing but carry the base, for testing
 // what the base itself provides.
+type plainStart struct{ StartStrategyBase }
+
+func (p *plainStart) Process(frames.Frame) ProcessFrameResult { return Continue }
+
 type plainStop struct{ StopStrategyBase }
 
 func (p *plainStop) Process(frames.Frame) ProcessFrameResult { return Continue }

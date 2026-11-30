@@ -14,6 +14,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **A user turn start strategy can push and broadcast frames** through the user
+  aggregator, with `StartStrategyBase.Push` and `Broadcast`, as a stop
+  strategy can.
 - **Fish Audio synthesis options are runtime settings.** Latency,
   normalization, temperature, top_p, the prosody controls and the chunking
   controls can change while the pipeline runs; `Config.Settings` sets their

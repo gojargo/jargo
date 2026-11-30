@@ -161,6 +161,22 @@ func (b *StartStrategyBase) Setup(processor.Setup) error { return nil }
 // Cleanup is the default no-op.
 func (b *StartStrategyBase) Cleanup() {}
 
+// Push sends a frame through the user aggregator, in dir.
+func (b *StartStrategyBase) Push(f frames.Frame, dir processor.Direction) {
+	if b.env.push != nil {
+		b.env.push(f, dir)
+	}
+}
+
+// Broadcast builds one frame per direction and sends them both ways through the
+// user aggregator. It takes a constructor so the two directions never share an
+// instance.
+func (b *StartStrategyBase) Broadcast(build func() frames.Frame) {
+	if b.env.broadcast != nil {
+		b.env.broadcast(build)
+	}
+}
+
 // ResolvesProposedTurnStartFrames reports whether this strategy resolves
 // proposals into turn starts.
 //
