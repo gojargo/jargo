@@ -1,8 +1,6 @@
 package groq
 
 import (
-	"maps"
-
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/provider/openai/chat"
 	"github.com/gojargo/jargo/service/llm"
@@ -42,20 +40,14 @@ func NewLLM(cfg LLMConfig) *LLMService {
 // buildLLM builds the service NewLLM returns, registering the
 // service opts names as the processor the pipeline runs.
 func buildLLM(cfg LLMConfig, opts ...llm.Option) *chat.LLMService {
-	compat := cfg.LLMConfig
-	if cfg.ReasoningEffort != "" {
-		// The reasoning control is Groq's own, so it travels as an extra body
-		// field rather than as one of the modeled OpenAI parameters.
-		extra := maps.Clone(compat.Extra)
-		if extra == nil {
-			extra = map[string]any{}
-		}
-		extra["reasoning_effort"] = cfg.ReasoningEffort
-		compat.Extra = extra
-	}
+	// The reasoning control is Groq's own, so it is a setting of the service's
+	// own that each request is given, under the caller's Extra fields.
+	live := newLLMSettings(cfg)
 	return chat.NewCompatLLM(chat.Compat{
 		Name:         "GroqLLM",
 		BaseURL:      baseURL,
 		DefaultModel: defaultLLMModel,
-	}, compat, opts...)
+		Settings:     live,
+		Request:      live.editRequest,
+	}, cfg.LLMConfig, opts...)
 }

@@ -43,8 +43,12 @@ type TTSConfig struct {
 	Model string
 	// Voice is the voice name; empty uses a default voice.
 	Voice string
-	// Speed multiplies the speaking rate; nil omits it (server default 1.0).
+	// Speed multiplies the speaking rate; nil uses 1.0. It seeds the speed
+	// setting.
 	Speed *float64
+	// Settings overrides the starting settings, field by field: a field it
+	// does not give keeps its value. It wins over the fields above.
+	Settings *TTSSettings
 }
 
 // Validate reports whether the configuration is usable.
@@ -75,12 +79,22 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 	if cfg.Voice == "" {
 		cfg.Voice = defaultTTSVoice
 	}
-	return tts.New("GroqTTS", &ttsSynthesizer{cfg: cfg, http: awaitio.Client(nil)}, opts...)
+	return tts.New("GroqTTS", newTTSSynthesizer(cfg, awaitio.Client(nil)), opts...)
+}
+
+// newTTSSynthesizer builds a synthesizer sending through client, its settings
+// taken from cfg.
+func newTTSSynthesizer(cfg TTSConfig, client *http.Client) *ttsSynthesizer {
+	return &ttsSynthesizer{cfg: cfg, http: client, live: newTTSSettings(cfg)}
 }
 
 type ttsSynthesizer struct {
 	cfg  TTSConfig
 	http *http.Client
+	// live is what a caller may change while the pipeline runs, and what every
+	// request is built from. Updates and requests both run on the session's
+	// loop, so a request never sees an update half applied.
+	live *TTSSettings
 }
 
 // SampleRate reports Groq's fixed PCM output rate.
@@ -95,13 +109,17 @@ func (s *ttsSynthesizer) AwaitsIO() bool { return true }
 func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
 	emit := ttsstream.PCMYielder(yield, s.SampleRate())
 	payload := map[string]any{
-		"model":           s.cfg.Model,
-		"voice":           s.cfg.Voice,
 		"input":           text,
 		"response_format": "wav",
 	}
-	if s.cfg.Speed != nil {
-		payload["speed"] = *s.cfg.Speed
+	if model, ok := s.live.Model.Value(); ok {
+		payload["model"] = model
+	}
+	if voice, ok := s.live.Voice.Value(); ok {
+		payload["voice"] = voice
+	}
+	if speed, ok := s.live.Speed.Value(); ok {
+		payload["speed"] = speed
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
