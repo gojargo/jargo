@@ -2094,3 +2094,48 @@ func TestOutputEndFrameStillReachesDownstream(t *testing.T) {
 		t.Fatal("the EndFrame never got through an output whose peer stopped reading")
 	}
 }
+
+var errNoPeer = errors.New("no peer")
+
+// closedOutput cannot open its media path.
+type closedOutput struct{ *transport.BaseOutput }
+
+func (*closedOutput) StartWriting(context.Context) error { return errNoPeer }
+
+func (*closedOutput) WriteAudio(context.Context, frames.OutputAudioFrame) (bool, error) {
+	return true, nil
+}
+
+// An output whose media path cannot open is not ready: it says so with an error
+// and never reports itself ready.
+func TestBaseOutputThatCannotOpenIsNotReady(t *testing.T) {
+	params := transport.DefaultParams()
+	params.AudioOutSampleRate = 48000
+	o := &closedOutput{}
+	o.BaseOutput = transport.NewBaseOutput("ClosedOutput", params, o)
+
+	var ready, failed atomic.Bool
+	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{ReachedUpstreamFilter: pipeline.AnyFrame})
+	event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
+		switch fr := f.(type) {
+		case *frames.OutputTransportReadyFrame:
+			ready.Store(true)
+		case *frames.ErrorFrame:
+			if errors.Is(fr.Err, errNoPeer) {
+				failed.Store(true)
+			}
+		}
+	})
+	runDone := make(chan error, 1)
+	go func() { runDone <- task.Run(context.Background()) }()
+	time.Sleep(200 * time.Millisecond)
+	task.StopWhenDone()
+	<-runDone
+
+	if ready.Load() {
+		t.Error("the output reported itself ready with no media path")
+	}
+	if !failed.Load() {
+		t.Error("the failure to open the media path was not reported")
+	}
+}

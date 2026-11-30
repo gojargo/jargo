@@ -220,6 +220,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **An output transport that cannot open its media path, or register one of
+  its destinations, is not reported ready.** It reported
+  `OutputTransportReadyFrame` anyway after a failed `StartWriting`, and skipped
+  a destination that failed to register. Both failures are now reported as an
+  error of the frame, and the transport starts no sender.
 - **`UserAggregator.Reset` keeps the turn's reading of how the user spoke.**
   It drops the aggregated speech and its own reading; the turn's is dropped
   only when a start strategy discards the speech.

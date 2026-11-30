@@ -239,17 +239,7 @@ func (bo *BaseOutput) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 	}
 	switch fr := f.(type) {
 	case *frames.StartFrame:
-		// Forward the StartFrame before starting, so every processor is
-		// initialized before anything else is processed. Opening the outgoing
-		// media path can take a while, and nothing downstream should wait behind
-		// it. The audio shape the senders are sized to was settled in Setup.
-		if err := bo.PushFrame(ctx, f, dir); err != nil {
-			return err
-		}
-		bo.startStreaming(ctx)
-		// Report ready only once the senders exist, so nothing released by it
-		// can queue audio for a stream that cannot carry it yet.
-		return bo.PushFrame(ctx, frames.NewOutputTransportReadyFrame(), processor.Upstream)
+		return bo.handleStart(ctx, f, dir)
 	case *frames.EndFrame:
 		// A graceful end delivers what is still due first: the audio queued, and
 		// the frames held for their timestamp, each at its time, so the last
@@ -408,22 +398,37 @@ func (bo *BaseOutput) filterFor(destination string) audio.Filter {
 	return bo.params.AudioOutFilter
 }
 
-func (bo *BaseOutput) startStreaming(ctx context.Context) {
-	// Open the transport's own media path before anything can be queued for it.
-	// An output that cannot open one can never send, so the failure is fatal
-	// rather than something to stream into and drop.
-	if err := bo.self.StartWriting(ctx); err != nil {
-		bo.PushError(ctx, "transport: open the outgoing media path", err, true)
-		return
+// handleStart forwards the StartFrame before starting, so every processor is
+// initialized before anything else is processed. Opening the outgoing media path
+// can take a while, and nothing downstream should wait behind it. The audio
+// shape the senders are sized to was settled in Setup.
+func (bo *BaseOutput) handleStart(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	if err := bo.PushFrame(ctx, f, dir); err != nil {
+		return err
 	}
-	bo.setTransportReady(ctx)
+	if err := bo.startStreaming(ctx); err != nil {
+		return err
+	}
+	// Report ready only once the senders exist, so nothing released by it can
+	// queue audio for a stream that cannot carry it yet.
+	return bo.PushFrame(ctx, frames.NewOutputTransportReadyFrame(), processor.Upstream)
+}
+
+// startStreaming opens the transport's own media path, then makes the transport
+// ready. A failure leaves the transport not ready: no sender is started and no
+// OutputTransportReadyFrame is sent.
+func (bo *BaseOutput) startStreaming(ctx context.Context) error {
+	if err := bo.self.StartWriting(ctx); err != nil {
+		return fmt.Errorf("open the outgoing media path: %w", err)
+	}
+	return bo.setTransportReady(ctx)
 }
 
 // setTransportReady registers the outgoing streams and starts a sender for each.
 // It runs once the media path is open, so nothing is queued for a stream that
 // cannot carry it yet. Reporting the transport ready is separate, because that
 // has to wait for the StartFrame to have gone downstream first.
-func (bo *BaseOutput) setTransportReady(ctx context.Context) {
+func (bo *BaseOutput) setTransportReady(ctx context.Context) error {
 	// The default sender always exists: it serves every frame that names no
 	// destination of its own.
 	//
@@ -440,8 +445,7 @@ func (bo *BaseOutput) setTransportReady(ctx context.Context) {
 			continue
 		}
 		if err := bo.self.RegisterAudioDestination(ctx, d); err != nil {
-			bo.PushError(ctx, "register audio destination "+d, err, false)
-			continue
+			return fmt.Errorf("register audio destination %s: %w", d, err)
 		}
 		addDestination(d)
 	}
@@ -450,8 +454,7 @@ func (bo *BaseOutput) setTransportReady(ctx context.Context) {
 			continue
 		}
 		if err := bo.self.RegisterVideoDestination(ctx, d); err != nil {
-			bo.PushError(ctx, "register video destination "+d, err, false)
-			continue
+			return fmt.Errorf("register video destination %s: %w", d, err)
 		}
 		addDestination(d)
 	}
@@ -470,6 +473,7 @@ func (bo *BaseOutput) setTransportReady(ctx context.Context) {
 	for _, s := range senders {
 		s.start(ctx)
 	}
+	return nil
 }
 
 // sendTransportMessage hands a message frame to the concrete transport, which
