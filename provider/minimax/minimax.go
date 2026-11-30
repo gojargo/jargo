@@ -43,12 +43,21 @@ type Config struct {
 	// SampleRate is the PCM output rate; empty uses 24 kHz. Supported: 8000,
 	// 16000, 22050, 24000, 32000, 44100.
 	SampleRate int
-	// Speed scales the speaking rate (0.5 to 2.0); nil leaves it at 1.0.
+	// Speed scales the speaking rate (0.5 to 2.0); nil leaves it at 1.0. It
+	// seeds the speed setting.
 	Speed *float64
-	// Volume scales the loudness (>0 to 10); nil leaves it at the default.
+	// Volume scales the loudness (>0 to 10); nil leaves it at 1.0. It seeds the
+	// volume setting.
 	Volume *float64
-	// Pitch shifts the pitch (-12 to 12); nil leaves it at 0.
+	// Pitch shifts the pitch (-12 to 12); nil leaves it at 0. It seeds the
+	// pitch setting.
 	Pitch *int
+	// Settings overrides the starting settings, field by field: a field it
+	// does not give keeps its value, and one given no value (settings.Cleared)
+	// is left out of the request. It wins over the fields above. Nil keeps
+	// them, with no emotion, language boost, normalization or pronunciation
+	// dictionary.
+	Settings *TTSSettings
 }
 
 // Validate reports whether the configuration is usable.

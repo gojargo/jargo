@@ -18,6 +18,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/ttsstream"
+	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 )
 
@@ -48,7 +49,7 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 	if cfg.SampleRate == 0 {
 		cfg.SampleRate = defaultSampleRate
 	}
-	s := &synthesizer{cfg: cfg, http: awaitio.Client(nil)}
+	s := &synthesizer{cfg: cfg, http: awaitio.Client(nil), live: newTTSSettings(cfg)}
 	b := tts.New("MiniMaxTTS", s, opts...)
 	s.expressionSettings = b.ExpressionSettings
 	return b
@@ -57,6 +58,10 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 type synthesizer struct {
 	cfg  Config
 	http *http.Client
+	// live is what a caller may change while the pipeline runs, and what every
+	// request is built from. Updates and requests both run on the session's
+	// loop, so a request never sees an update half applied.
+	live *TTSSettings
 	// expressionSettings is what the service's expression adapter asks to send
 	// with the request being synthesized, in an expressive conversation.
 	expressionSettings func() map[string]any
@@ -73,7 +78,7 @@ func (s *synthesizer) AwaitsIO() bool { return true }
 // ExpressionAdapter implements tts.ExpressionAdapterProvider: speech-2.8 models
 // perform expression, and the others none.
 func (s *synthesizer) ExpressionAdapter() expressive.ExpressionAdapter {
-	if strings.HasPrefix(s.cfg.Model, "speech-2.8") {
+	if model, _ := s.live.Model.Value(); strings.HasPrefix(model, "speech-2.8") {
 		return ExpressionAdapter{}
 	}
 	return expressive.BaseExpressionAdapter{}
@@ -119,24 +124,23 @@ func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f f
 	})
 }
 
+// request is the synthesis request for text, built from the settings as they
+// stand. What a setting holds no value for is left out.
 func (s *synthesizer) request(text string) map[string]any {
-	voice := map[string]any{"voice_id": s.cfg.VoiceID}
-	if s.cfg.Speed != nil {
-		voice["speed"] = *s.cfg.Speed
-	}
-	if s.cfg.Volume != nil {
-		voice["vol"] = *s.cfg.Volume
-	}
-	if s.cfg.Pitch != nil {
-		voice["pitch"] = *s.cfg.Pitch
-	}
+	live := s.live
+	voice := map[string]any{}
+	putOpt(voice, "voice_id", live.Voice)
+	putOpt(voice, "speed", live.Speed)
+	putOpt(voice, "vol", live.Volume)
+	putOpt(voice, "pitch", live.Pitch)
+	putOpt(voice, "emotion", live.Emotion)
 	// In expressive conversation, the request's delivery chooses its emotion
 	// and its speed.
 	if s.expressionSettings != nil {
 		maps.Copy(voice, s.expressionSettings())
 	}
-	return map[string]any{
-		"model":         s.cfg.Model,
+	putOpt(voice, "latex_read", live.LatexRead)
+	payload := map[string]any{
 		"text":          text,
 		"stream":        true,
 		"voice_setting": voice,
@@ -145,6 +149,22 @@ func (s *synthesizer) request(text string) map[string]any {
 			"format":      "pcm",
 			"channel":     1,
 		},
+	}
+	putOpt(payload, "model", live.Model)
+	putOpt(payload, "language_boost", live.LanguageBoost)
+	if mode, ok := live.textNormalizationMode(); ok {
+		payload["text_normalization_mode"] = mode
+	}
+	if dict, ok := live.PronunciationDict.Value(); ok {
+		payload["pronunciation_dict"] = map[string]any{"tone": dict}
+	}
+	return payload
+}
+
+// putOpt sets key to the setting's value, when it holds one.
+func putOpt[T any](m map[string]any, key string, o settings.Opt[T]) {
+	if v, ok := o.Value(); ok {
+		m[key] = v
 	}
 }
 
