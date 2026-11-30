@@ -54,7 +54,7 @@ func (s *synthesizer) FormatPronunciation(word, ipa string) (string, bool) {
 
 // SupportsPronunciations implements tts.PronunciationSupporter: phoneme tags are
 // read only by eleven_flash_v2 and eleven_turbo_v2.
-func (s *synthesizer) SupportsPronunciations() bool { return supportsPhonemes(s.cfg.Model) }
+func (s *synthesizer) SupportsPronunciations() bool { return supportsPhonemes(s.model()) }
 
 // FormatPronunciation implements tts.PronunciationFormatter.
 func (s *realtimeSynthesizer) FormatPronunciation(word, ipa string) (string, bool) {

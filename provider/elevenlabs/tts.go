@@ -178,7 +178,7 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 	if cfg.SampleRate == 0 {
 		cfg.SampleRate = defaultSampleRate
 	}
-	s := &synthesizer{cfg: cfg, http: awaitio.Client(nil)}
+	s := &synthesizer{cfg: cfg, http: awaitio.Client(nil), live: newTTSSettings(cfg)}
 	b := tts.New("ElevenLabsTTS", s, opts...)
 	s.expressive = b.ExpressiveConversation
 	return b
@@ -187,6 +187,8 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 type synthesizer struct {
 	cfg  Config
 	http *http.Client
+	// live is the settings store, which the base updates.
+	live *TTSSettings
 	// expressive reports whether the pipeline has expressive conversation on,
 	// in which the audio tags sent mark when the sounds are performed.
 	expressive func() bool
@@ -229,7 +231,7 @@ func (s *synthesizer) OnTurnContextCompleted(context.Context, string) { s.resetT
 // ExpressionAdapter implements tts.ExpressionAdapterProvider: audio tags on
 // Eleven v3 and v4, and none on the other models.
 func (s *synthesizer) ExpressionAdapter() expressive.ExpressionAdapter {
-	if strings.HasPrefix(s.cfg.Model, "eleven_v3") || strings.HasPrefix(s.cfg.Model, "eleven_v4") {
+	if model := s.model(); strings.HasPrefix(model, "eleven_v3") || strings.HasPrefix(model, "eleven_v4") {
 		return AudioTagExpressionAdapter{}
 	}
 	return expressive.BaseExpressionAdapter{}
@@ -269,24 +271,25 @@ func (s *synthesizer) RunTTSTimed(
 // requestBody builds the synthesis payload for text, including the turn's
 // context when the model accepts it.
 func (s *synthesizer) requestBody(text string) ([]byte, error) {
+	live, model := s.current(), s.model()
 	payload := map[string]any{
 		keyText:    text,
-		"model_id": s.cfg.Model,
+		"model_id": model,
 	}
 	previous := s.previousText
-	if _, unsupported := contextUnsupportedModels[s.cfg.Model]; previous != "" && !unsupported {
+	if _, unsupported := contextUnsupportedModels[model]; previous != "" && !unsupported {
 		payload["previous_text"] = previous
 	}
-	if s.cfg.VoiceSettings != nil {
-		payload["voice_settings"] = s.cfg.VoiceSettings
+	if v := live.voiceSettings(); v != nil {
+		payload["voice_settings"] = v
 	}
 	if len(s.cfg.PronunciationDictionaryLocators) > 0 {
 		payload["pronunciation_dictionary_locators"] = s.cfg.PronunciationDictionaryLocators
 	}
-	if s.cfg.ApplyTextNormalization != "" {
-		payload["apply_text_normalization"] = s.cfg.ApplyTextNormalization
+	if normalization := live.ApplyTextNormalization.Or(""); normalization != "" {
+		payload["apply_text_normalization"] = normalization
 	}
-	if code := elevenlabsLanguageCode(s.cfg.Model, elevenlabsLanguage(s.cfg.Language)); code != "" {
+	if code := elevenlabsLanguageCode(model, live.Language.Or("")); code != "" {
 		payload["language_code"] = code
 	}
 	return json.Marshal(payload)
@@ -296,14 +299,14 @@ func (s *synthesizer) requestBody(text string) ([]byte, error) {
 func (s *synthesizer) newRequest(ctx context.Context, body []byte) (*http.Request, error) {
 	q := url.Values{}
 	q.Set("output_format", outputFormat(s.cfg.SampleRate))
-	if s.cfg.OptimizeStreamingLatency != nil {
-		q.Set("optimize_streaming_latency", strconv.Itoa(*s.cfg.OptimizeStreamingLatency))
+	if latency, ok := s.current().OptimizeStreamingLatency.Value(); ok {
+		q.Set("optimize_streaming_latency", strconv.Itoa(latency))
 	}
 	if s.cfg.EnableLogging != nil {
 		q.Set("enable_logging", strconv.FormatBool(*s.cfg.EnableLogging))
 	}
 	endpoint := fmt.Sprintf("%s/v1/text-to-speech/%s/stream/with-timestamps?%s",
-		s.cfg.BaseURL, s.cfg.VoiceID, q.Encode())
+		s.cfg.BaseURL, s.voice(), q.Encode())
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -537,7 +540,7 @@ func (u *utterance) finish(text string) error {
 // spaces between words, in which case the reported tokens already read as
 // continuous text and a consumer joining them must add no spacing of its own.
 func (s *synthesizer) spacelessLanguage() bool {
-	switch s.cfg.Language.BaseCode() {
+	switch language.Language(s.current().Language.Or("")).BaseCode() {
 	case "zh", "ja":
 		return true
 	default:
@@ -644,7 +647,7 @@ var elevenlabsTTSLanguages = map[language.Language]string{
 	language.Urdu:                "ur",
 	language.Uzbek:               "uz",
 	language.Vietnamese:          "vi",
-	language.YueChineseCantonese: "yue",
+	language.YueChineseCantonese: langYue,
 	language.Chinese:             "zh",
 }
 

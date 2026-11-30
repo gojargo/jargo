@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/stt"
 )
@@ -82,15 +83,12 @@ func newSTTServer(t *testing.T, transcript string) (*httptest.Server, *uploadedS
 func transcribeWith(t *testing.T, srv *httptest.Server, cfg STTConfig, pcm []byte) string {
 	t.Helper()
 	cfg.BaseURL = srv.URL
-	if cfg.Model == "" {
-		cfg.Model = defaultSTTModel
-	}
-	tr := &sttTranscriber{cfg: cfg, http: &http.Client{}}
-	text, err := tr.Transcribe(t.Context(), pcm, 16000)
+	tr := newSTTTranscriber(cfg, &http.Client{})
+	_, result, err := tr.transcribe(t.Context(), audio.PCMToWAV(pcm, 16000, 1))
 	if err != nil {
-		t.Fatalf("Transcribe: %v", err)
+		t.Fatalf("transcribe: %v", err)
 	}
-	return text
+	return result.Text
 }
 
 // TestSTTMetadata checks the service reports the model it transcribes with and
@@ -193,8 +191,8 @@ func TestTranscribeStatusError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	tr := &sttTranscriber{cfg: STTConfig{APIKey: "k", BaseURL: srv.URL}, http: &http.Client{}}
-	_, err := tr.Transcribe(t.Context(), []byte{0, 0}, 16000)
+	tr := newSTTTranscriber(STTConfig{APIKey: "k", BaseURL: srv.URL}, &http.Client{})
+	_, _, err := tr.transcribe(t.Context(), []byte{0, 0})
 	if !errors.Is(err, errSTTStatus) {
 		t.Fatalf("Transcribe error = %v, want errSTTStatus", err)
 	}
@@ -222,10 +220,12 @@ func TestElevenlabsSTTLanguage(t *testing.T) {
 		language.Korean:       "kor",
 		language.Chinese:      "zho",
 		// Filipino is its own code in both directions.
-		language.Language(langFil): langFil,
-		// Not transcribed, so nothing is sent and the model auto-detects.
-		language.Language("cy"): "",
-		language.Language(""):   "",
+		language.Language(langFil):   langFil,
+		language.Language("cy"):      "cym",
+		language.YueChineseCantonese: "yue",
+		language.SpanishMX:           "spa",
+		// No language, so nothing is sent and the model auto-detects.
+		language.Language(""): "",
 	}
 	for in, want := range cases {
 		if got := elevenlabsSTTLanguage(in); got != want {

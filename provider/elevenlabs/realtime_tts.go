@@ -250,7 +250,7 @@ func (s *realtimeSynthesizer) language() string { return s.live.Language.Or("") 
 func wordTimestampsIncludeInterFrameSpaces(lang string) bool {
 	base, _, _ := strings.Cut(lang, "-")
 	switch strings.ToLower(base) {
-	case "zh", "yue", "ja":
+	case "zh", langYue, "ja":
 		return true
 	default:
 		return false

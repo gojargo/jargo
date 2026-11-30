@@ -51,7 +51,7 @@ func TestNewRealtimeSTT(t *testing.T) {
 // commits delimit the transcript rather than the turn, so the turn decision is
 // left where it belongs, with the pipeline.
 func TestRealtimeSTTMetadata(t *testing.T) {
-	c := &realtimeSTTConnector{cfg: RealtimeSTTConfig{APIKey: "k", Model: defaultRealtimeSTTModel}}
+	c := newRealtimeSTTConnector(RealtimeSTTConfig{APIKey: "k", Model: defaultRealtimeSTTModel})
 	md := c.Metadata()
 	if md.UserTurnStrategies != nil {
 		t.Errorf("UserTurnStrategies = %v, want none recommended", md.UserTurnStrategies)
@@ -65,11 +65,11 @@ func TestRealtimeSTTMetadata(t *testing.T) {
 // entirely as query parameters.
 func TestRealtimeSTTEndpoint(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
-		c := &realtimeSTTConnector{cfg: RealtimeSTTConfig{
+		c := newRealtimeSTTConnector(RealtimeSTTConfig{
 			APIKey: "k",
 			Host:   defaultRealtimeSTTHost,
 			Model:  defaultRealtimeSTTModel,
-		}}
+		})
 		q := parseRealtimeQuery(t, c.endpoint(16000))
 		if q.Get("model_id") != defaultRealtimeSTTModel {
 			t.Errorf("model_id = %q, want %q", q.Get("model_id"), defaultRealtimeSTTModel)
@@ -92,7 +92,7 @@ func TestRealtimeSTTEndpoint(t *testing.T) {
 
 	t.Run("optional settings", func(t *testing.T) {
 		silence, confidence := 0.8, 0.6
-		c := &realtimeSTTConnector{cfg: RealtimeSTTConfig{
+		c := newRealtimeSTTConnector(RealtimeSTTConfig{
 			APIKey:               "k",
 			Host:                 defaultRealtimeSTTHost,
 			Model:                defaultRealtimeSTTModel,
@@ -102,7 +102,7 @@ func TestRealtimeSTTEndpoint(t *testing.T) {
 			VADThreshold:         &confidence,
 			MinSpeechMS:          120,
 			MinSilenceMS:         240,
-		}}
+		})
 		q := parseRealtimeQuery(t, c.endpoint(16000))
 		if q.Get("language_code") == "" {
 			t.Error("language_code is absent, want the mapped language")
@@ -128,10 +128,10 @@ func TestRealtimeSTTEndpoint(t *testing.T) {
 // tuning, it applies however the session commits.
 func TestRealtimeWebsocketURLIncludesFilterBackgroundAudio(t *testing.T) {
 	filter := true
-	c := &realtimeSTTConnector{cfg: RealtimeSTTConfig{
+	c := newRealtimeSTTConnector(RealtimeSTTConfig{
 		APIKey: "k", Host: defaultRealtimeSTTHost, Model: defaultRealtimeSTTModel,
 		FilterBackgroundAudio: &filter,
-	}}
+	})
 
 	q := parseRealtimeQuery(t, c.endpoint(16000))
 
@@ -143,9 +143,9 @@ func TestRealtimeWebsocketURLIncludesFilterBackgroundAudio(t *testing.T) {
 // TestRealtimeWebsocketURLOmitsUnsetFilterBackgroundAudio checks an unset
 // filter leaves the parameter off, so ElevenLabs applies its own default.
 func TestRealtimeWebsocketURLOmitsUnsetFilterBackgroundAudio(t *testing.T) {
-	c := &realtimeSTTConnector{cfg: RealtimeSTTConfig{
+	c := newRealtimeSTTConnector(RealtimeSTTConfig{
 		APIKey: "k", Host: defaultRealtimeSTTHost, Model: defaultRealtimeSTTModel,
-	}}
+	})
 
 	q := parseRealtimeQuery(t, c.endpoint(16000))
 
@@ -183,7 +183,7 @@ func TestRealtimeAudioAtARateElevenLabsDoesNotTakeIsSentAt16kHz(t *testing.T) {
 		t.Fatal("the pipeline did not shut down")
 	}
 
-	c := &realtimeSTTConnector{cfg: RealtimeSTTConfig{Host: defaultRealtimeSTTHost, Model: defaultRealtimeSTTModel}}
+	c := newRealtimeSTTConnector(RealtimeSTTConfig{Host: defaultRealtimeSTTHost, Model: defaultRealtimeSTTModel})
 	if got := parseRealtimeQuery(t, c.endpoint(c.SendSampleRate(32000))).Get("audio_format"); got != "pcm_16000" {
 		t.Errorf("audio_format = %q, want pcm_16000", got)
 	}
@@ -263,11 +263,11 @@ func TestRealtimeSTTRecv(t *testing.T) {
 		{"message_type": rtEventCommitted, "text": "Hello there."},
 	})
 
-	conn := &realtimeSTTConnector{cfg: RealtimeSTTConfig{
+	conn := newRealtimeSTTConnector(RealtimeSTTConfig{
 		APIKey: "test-key",
 		Host:   endpoint,
 		Model:  defaultRealtimeSTTModel,
-	}}
+	})
 	stream, err := conn.Connect(context.Background(), 16000)
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
@@ -317,7 +317,7 @@ func TestRealtimeSTTServerError(t *testing.T) {
 	endpoint, _, _ := realtimeSTTServer(t, []map[string]any{
 		{"message_type": rtEventError, "message": "unsupported format"},
 	})
-	conn := &realtimeSTTConnector{cfg: RealtimeSTTConfig{APIKey: "k", Host: endpoint, Model: defaultRealtimeSTTModel}}
+	conn := newRealtimeSTTConnector(RealtimeSTTConfig{APIKey: "k", Host: endpoint, Model: defaultRealtimeSTTModel})
 	stream, err := conn.Connect(context.Background(), 16000)
 	if err != nil {
 		t.Fatalf("Connect: %v", err)

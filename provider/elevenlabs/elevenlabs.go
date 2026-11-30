@@ -34,9 +34,13 @@ const (
 	defaultModel = "eleven_flash_v2_5"
 	// langFil is the Filipino base language code.
 	langFil = "fil"
+	// langYue is the Cantonese code.
+	langYue = "yue"
 )
 
-// Config configures the TTS service.
+// Config configures the TTS service. The voice, the model, the language, the
+// voice settings, the latency optimization and the text normalization may also
+// be changed while the pipeline runs (see TTSSettings).
 type Config struct {
 	// APIKey is the ElevenLabs API key. Required.
 	APIKey string `validate:"required"`

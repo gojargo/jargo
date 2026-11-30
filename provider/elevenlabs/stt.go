@@ -7,16 +7,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/errclass"
+	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 )
 
@@ -34,7 +39,9 @@ const (
 )
 
 // STTConfig configures the ElevenLabs batch STT service. It transcribes one
-// utterance per request; a turn detector upstream delimits each segment.
+// utterance per request; a turn detector upstream delimits each segment. The
+// model, the language and the transcription options may also be changed while
+// the pipeline runs (see STTSettings).
 type STTConfig struct {
 	// APIKey is the ElevenLabs API key, sent as the xi-api-key header. Required.
 	APIKey string `validate:"required"`
@@ -50,6 +57,18 @@ type STTConfig struct {
 	TagAudioEvents *bool
 	// Keyterms biases transcription towards the given terms; empty applies none.
 	Keyterms []string
+	// NoVerbatim drops filler words, false starts and non-speech sounds from
+	// the transcript (scribe_v2 only); nil leaves it unset.
+	NoVerbatim *bool
+	// Diarize annotates which speaker is talking: each contiguous speaker run of
+	// a segment is emitted as its own transcript, with ElevenLabs' speaker id
+	// (e.g. "speaker_0") as its speaker label. Nil leaves it unset.
+	Diarize *bool
+	// SpeakerFormat formats each diarized speaker run: {speaker} is the speaker
+	// label, {text} the transcript text, and {speaker_number} the speaker's
+	// order of first appearance in the session (1, 2, ...), e.g.
+	// "{speaker}: {text}". Empty leaves the text as it is.
+	SpeakerFormat string
 	// SampleRate is the input audio sample rate; 0 uses the transport's rate.
 	SampleRate int
 
@@ -60,6 +79,46 @@ type STTConfig struct {
 
 // Validate reports whether the configuration is usable.
 func (c STTConfig) Validate() error { return validate.Struct(c) }
+
+// STTSettings is the part of the batch transcription configuration that can
+// change while the pipeline runs. Every segment is its own request, so a change
+// applies from the next segment on.
+type STTSettings struct {
+	settings.STT
+
+	// TagAudioEvents includes audio events like (laughter) in the transcript.
+	TagAudioEvents settings.Opt[bool] `settings:"tag_audio_events"`
+	// Keyterms biases transcription towards the given terms.
+	Keyterms settings.Opt[[]string] `settings:"keyterms"`
+	// NoVerbatim drops filler words, false starts and non-speech sounds from
+	// the transcript (scribe_v2 only).
+	NoVerbatim settings.Opt[bool] `settings:"no_verbatim"`
+	// Diarize annotates which speaker is talking.
+	Diarize settings.Opt[bool] `settings:"diarize"`
+	// SpeakerFormat formats each diarized speaker run (see
+	// STTConfig.SpeakerFormat).
+	SpeakerFormat settings.Opt[string] `settings:"speaker_format"`
+}
+
+// newSTTSettings is the starting state, taken from what the service was built
+// with.
+func newSTTSettings(cfg STTConfig) *STTSettings {
+	s := &STTSettings{}
+	s.Model = settings.Set(cfg.Model)
+	if code := elevenlabsSTTLanguage(cfg.Language); code != "" {
+		s.Language = settings.Set(code)
+	}
+	setOpt(&s.TagAudioEvents, cfg.TagAudioEvents)
+	if len(cfg.Keyterms) > 0 {
+		s.Keyterms = settings.Set(cfg.Keyterms)
+	}
+	setOpt(&s.NoVerbatim, cfg.NoVerbatim)
+	setOpt(&s.Diarize, cfg.Diarize)
+	if cfg.SpeakerFormat != "" {
+		s.SpeakerFormat = settings.Set(cfg.SpeakerFormat)
+	}
+	return s
+}
 
 // STTService is the ElevenLabs speech-to-text service NewSTT builds.
 type STTService struct {
@@ -77,19 +136,38 @@ func NewSTT(cfg STTConfig) *STTService {
 // buildSTT builds the service NewSTT returns, registering the
 // service opts names as the processor the pipeline runs.
 func buildSTT(cfg STTConfig, opts ...stt.Option) *stt.SegmentService {
+	t := newSTTTranscriber(cfg, awaitio.Client(nil))
+	svc := stt.NewSegmentRunner("ElevenLabsSTT", t, cfg.SampleRate, opts...)
+	t.svc = svc
+	return svc
+}
+
+// newSTTTranscriber builds the transcriber, with its settings taken from cfg.
+func newSTTTranscriber(cfg STTConfig, client *http.Client) *sttTranscriber {
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = defaultSTTBaseURL
 	}
 	if cfg.Model == "" {
 		cfg.Model = defaultSTTModel
 	}
-	t := &sttTranscriber{cfg: cfg, http: awaitio.Client(nil)}
-	return stt.NewSegment("ElevenLabsSTT", t, cfg.SampleRate, opts...)
+	return &sttTranscriber{cfg: cfg, http: client, live: newSTTSettings(cfg)}
+}
+
+// segmentService is the part of the segmented service the transcriber builds
+// its frames with. stt.SegmentService implements it.
+type segmentService interface {
+	UserID() string
+	StartProcessingMetrics()
+	StopProcessingMetrics(ctx context.Context)
+	DiarizedRuns(transcript string, words []stt.SpeakerWord) []stt.DiarizedRun
 }
 
 type sttTranscriber struct {
 	cfg  STTConfig
 	http *http.Client
+	// live is the settings store, which the service updates.
+	live *STTSettings
+	svc  segmentService
 }
 
 // AwaitsIO reports that every request the transcriber makes goes through an
@@ -103,85 +181,281 @@ func (t *sttTranscriber) Metadata() stt.Metadata {
 	return stt.Metadata{TTFSP99: stt.TTFSP99Or(t.cfg.TTFSP99, stt.ElevenLabsTTFSP99), Model: t.cfg.Model}
 }
 
-// elevenlabsSTTLanguage maps a Language to ElevenLabs' ISO-639-3 STT language
-// code, returned only for languages it supports; otherwise "" (auto-detect). A
-// map keyed by the base code avoids the enum-exhaustiveness lint of a switch.
+// Settings is the configuration a caller may change while the pipeline runs,
+// implementing stt.SettingsHolder.
+func (t *sttTranscriber) Settings() any { return t.live }
+
+// ServiceLanguage names a language the way ElevenLabs does, implementing
+// stt.LanguageNamer.
+func (t *sttTranscriber) ServiceLanguage(l language.Language) string { return elevenlabsSTTLanguage(l) }
+
+// elevenlabsSTTLanguages are the languages ElevenLabs transcribes, each under
+// its ISO-639-3 code.
+//
+//nolint:gochecknoglobals // read-only lookup table
+var elevenlabsSTTLanguages = map[language.Language]string{
+	language.Afrikaans:           "afr",
+	language.Amharic:             "amh",
+	language.Arabic:              "ara",
+	language.Armenian:            "hye",
+	language.Assamese:            "asm",
+	language.Asturian:            "ast",
+	language.Azerbaijani:         "aze",
+	language.Belarusian:          "bel",
+	language.Bengali:             "ben",
+	language.Bosnian:             "bos",
+	language.Bulgarian:           "bul",
+	language.Burmese:             "mya",
+	language.YueChineseCantonese: langYue,
+	language.Catalan:             "cat",
+	language.Cebuano:             "ceb",
+	language.Chichewa:            "nya",
+	language.Croatian:            "hrv",
+	language.Czech:               "ces",
+	language.Danish:              "dan",
+	language.Dutch:               "nld",
+	language.English:             "eng",
+	language.Estonian:            "est",
+	language.Filipino:            "fil",
+	language.Finnish:             "fin",
+	language.French:              "fra",
+	language.Fulah:               "ful",
+	language.Galician:            "glg",
+	language.Ganda:               "lug",
+	language.Georgian:            "kat",
+	language.German:              "deu",
+	language.Greek:               "ell",
+	language.Gujarati:            "guj",
+	language.Hausa:               "hau",
+	language.Hebrew:              "heb",
+	language.Hindi:               "hin",
+	language.Hungarian:           "hun",
+	language.Icelandic:           "isl",
+	language.Igbo:                "ibo",
+	language.Indonesian:          "ind",
+	language.Irish:               "gle",
+	language.Italian:             "ita",
+	language.Japanese:            "jpn",
+	language.Javanese:            "jav",
+	language.Kabuverdianu:        "kea",
+	language.Kannada:             "kan",
+	language.Kazakh:              "kaz",
+	language.Khmer:               "khm",
+	language.Korean:              "kor",
+	language.Kurdish:             "kur",
+	language.Kyrgyz:              "kir",
+	language.Lao:                 "lao",
+	language.Latvian:             "lav",
+	language.Lingala:             "lin",
+	language.Lithuanian:          "lit",
+	language.Luo:                 "luo",
+	language.Luxembourgish:       "ltz",
+	language.Macedonian:          "mkd",
+	language.Malay:               "msa",
+	language.Malayalam:           "mal",
+	language.Maltese:             "mlt",
+	language.Chinese:             "zho",
+	language.Maori:               "mri",
+	language.Marathi:             "mar",
+	language.Mongolian:           "mon",
+	language.Nepali:              "nep",
+	language.NorthernSotho:       "nso",
+	language.Norwegian:           "nor",
+	language.Occitan:             "oci",
+	language.Odia:                "ori",
+	language.Pashto:              "pus",
+	language.Persian:             "fas",
+	language.Polish:              "pol",
+	language.Portuguese:          "por",
+	language.Punjabi:             "pan",
+	language.Romanian:            "ron",
+	language.Russian:             "rus",
+	language.Serbian:             "srp",
+	language.Shona:               "sna",
+	language.Sindhi:              "snd",
+	language.Slovak:              "slk",
+	language.Slovenian:           "slv",
+	language.Somali:              "som",
+	language.Spanish:             "spa",
+	language.Swahili:             "swa",
+	language.Swedish:             "swe",
+	language.Tamil:               "tam",
+	language.Tajik:               "tgk",
+	language.Telugu:              "tel",
+	language.Thai:                "tha",
+	language.Turkish:             "tur",
+	language.Ukrainian:           "ukr",
+	language.Umbundu:             "umb",
+	language.Urdu:                "urd",
+	language.Uzbek:               "uzb",
+	language.Vietnamese:          "vie",
+	language.Welsh:               "cym",
+	language.Wolof:               "wol",
+	language.Xhosa:               "xho",
+	language.Zulu:                "zul",
+}
+
+// elevenlabsSTTLanguage maps a language to ElevenLabs' ISO-639-3 transcription
+// code. A regional variant resolves through its base language, and a language
+// not verified with ElevenLabs is sent by its base code and logged. The zero
+// language is "" (auto-detect).
 func elevenlabsSTTLanguage(l language.Language) string {
-	codes := map[string]string{
-		"ar": "ara", "bg": "bul", "cs": "ces", "da": "dan", "de": "deu",
-		"el": "ell", "en": "eng", "es": "spa", "fi": "fin", langFil: langFil,
-		"fr": "fra", "he": "heb", "hi": "hin", "hr": "hrv", "hu": "hun",
-		"id": "ind", "it": "ita", "ja": "jpn", "ko": "kor", "ms": "msa",
-		"nl": "nld", "no": "nor", "pl": "pol", "pt": "por", "ro": "ron",
-		"ru": "rus", "sk": "slk", "sv": "swe", "ta": "tam", "th": "tha",
-		"tr": "tur", "uk": "ukr", "vi": "vie", "zh": "zho",
+	if l == "" {
+		return ""
 	}
-	return codes[l.BaseCode()]
+	return language.Resolve(l, elevenlabsSTTLanguages, true)
 }
 
 // writeFields writes the transcription form fields, omitting optional ones that
 // are unset.
 func (t *sttTranscriber) writeFields(w *multipart.Writer) error {
-	if err := w.WriteField("model_id", t.cfg.Model); err != nil {
-		return err
+	s := t.live
+	fields := [][2]string{{"model_id", s.Model.Or(t.cfg.Model)}}
+	if code := s.Language.Or(""); code != "" {
+		fields = append(fields, [2]string{"language_code", code})
 	}
-	if code := elevenlabsSTTLanguage(t.cfg.Language); code != "" {
-		if err := w.WriteField("language_code", code); err != nil {
-			return err
-		}
+	if v, ok := s.TagAudioEvents.Value(); ok {
+		fields = append(fields, [2]string{"tag_audio_events", strconv.FormatBool(v)})
 	}
-	if t.cfg.TagAudioEvents != nil {
-		if err := w.WriteField("tag_audio_events", strconv.FormatBool(*t.cfg.TagAudioEvents)); err != nil {
-			return err
-		}
+	for _, kt := range s.Keyterms.Or(nil) {
+		fields = append(fields, [2]string{"keyterms", kt})
 	}
-	for _, kt := range t.cfg.Keyterms {
-		if err := w.WriteField("keyterms", kt); err != nil {
+	if v, ok := s.NoVerbatim.Value(); ok {
+		fields = append(fields, [2]string{"no_verbatim", strconv.FormatBool(v)})
+	}
+	if v, ok := s.Diarize.Value(); ok {
+		fields = append(fields, [2]string{"diarize", strconv.FormatBool(v)})
+	}
+	for _, f := range fields {
+		if err := w.WriteField(f[0], f[1]); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// Transcribe uploads the segment as a WAV file and returns the transcript.
-func (t *sttTranscriber) Transcribe(ctx context.Context, pcm []byte, sampleRate int) (string, error) {
+// sttResult is the part of a transcription result the service reads.
+type sttResult struct {
+	Text         string    `json:"text"`
+	LanguageCode string    `json:"language_code"`
+	Words        []sttWord `json:"words"`
+}
+
+type sttWord struct {
+	Text      string `json:"text"`
+	Type      string `json:"type"`
+	SpeakerID string `json:"speaker_id"`
+}
+
+// transcribe uploads the segment as a WAV file and returns the result, raw and
+// decoded.
+func (t *sttTranscriber) transcribe(ctx context.Context, wav []byte) (map[string]any, sttResult, error) {
+	var result sttResult
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)
 	part, err := w.CreateFormFile("file", "audio.wav")
 	if err != nil {
-		return "", err
+		return nil, result, err
 	}
-	if _, err = part.Write(audio.PCMToWAV(pcm, sampleRate, 1)); err != nil {
-		return "", err
+	if _, err = part.Write(wav); err != nil {
+		return nil, result, err
 	}
 	if err = t.writeFields(w); err != nil {
-		return "", err
+		return nil, result, err
 	}
 	if err = w.Close(); err != nil {
-		return "", err
+		return nil, result, err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.cfg.BaseURL+"/v1/speech-to-text", &body)
 	if err != nil {
-		return "", err
+		return nil, result, err
 	}
 	req.Header.Set("xi-api-key", t.cfg.APIKey)
 	req.Header.Set("Content-Type", w.FormDataContentType())
 
 	resp, err := t.http.Do(req)
 	if err != nil {
-		return "", err
+		return nil, result, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return "", errclass.NewHTTPStatusError(resp.StatusCode, fmt.Errorf("%w %d: %s", errSTTStatus, resp.StatusCode, msg))
+		return nil, result, errclass.NewHTTPStatusError(resp.StatusCode,
+			fmt.Errorf("%w %d: %s", errSTTStatus, resp.StatusCode, msg))
 	}
-	var out struct {
-		Text string `json:"text"`
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, result, err
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return "", err
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, result, err
 	}
-	return out.Text, nil
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, result, err
+	}
+	return raw, result, nil
 }
+
+// RunSTT transcribes one segment, implementing stt.SegmentRunner. It yields a
+// TranscriptionFrame per transcript (one per speaker run when diarization is
+// on), labeled with the language ElevenLabs detected, nothing when nothing was
+// heard, and an ErrorFrame on failure.
+func (t *sttTranscriber) RunSTT(ctx context.Context, pcm []byte, sampleRate int) iter.Seq[frames.Frame] {
+	return func(yield func(frames.Frame) bool) {
+		t.svc.StartProcessingMetrics()
+		raw, result, err := t.transcribe(ctx, audio.PCMToWAV(pcm, sampleRate, 1))
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			ef := frames.NewErrorFrame(fmt.Sprintf("Unknown error occurred: %v", err))
+			ef.Err = err
+			yield(ef)
+			return
+		}
+		t.svc.StopProcessingMetrics(ctx)
+		text := strings.TrimSpace(result.Text)
+		if text == "" {
+			return
+		}
+		detected := result.LanguageCode
+		if detected == "" {
+			detected = "eng"
+		}
+		slog.Debug("elevenlabs transcription", "text", text)
+
+		var words []stt.SpeakerWord
+		if t.live.Diarize.Or(false) {
+			// Spacing and audio events carry no speaker of their own.
+			words = []stt.SpeakerWord{}
+			for _, w := range result.Words {
+				if w.Type != "word" {
+					continue
+				}
+				var speaker any
+				if w.SpeakerID != "" {
+					speaker = w.SpeakerID
+				}
+				words = append(words, stt.SpeakerWord{Text: w.Text, Speaker: speaker})
+			}
+		}
+		timestamp := frames.NowTimestamp()
+		for _, run := range t.svc.DiarizedRuns(text, words) {
+			f := frames.NewTranscriptionFrame(run.Text, t.svc.UserID(), timestamp)
+			f.Language = detected
+			f.Result = raw
+			f.Speaker = run.Speaker
+			if !yield(f) {
+				return
+			}
+		}
+	}
+}
+
+var (
+	_ stt.SegmentRunner  = (*sttTranscriber)(nil)
+	_ stt.SettingsHolder = (*sttTranscriber)(nil)
+	_ stt.LanguageNamer  = (*sttTranscriber)(nil)
+)
