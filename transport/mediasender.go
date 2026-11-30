@@ -60,6 +60,9 @@ type mediaSender struct {
 	// stream stays a SpeechOutputAudioRawFrame. The bot-speaking bookkeeping
 	// reads that type to tell which of the two it is pacing out.
 	newChunk func(pcm []byte, sampleRate, numChannels int) frames.Frame
+	// bufferChannels is the channel count of the audio buffered last, which a
+	// flushed partial chunk keeps.
+	bufferChannels int
 
 	// audioQueue holds the frames the audio task paces out, in order: the
 	// chunks of audio, and the frames that wait behind them. It is made anew
@@ -101,11 +104,13 @@ func newMediaSender(out *BaseOutput, destination string) *mediaSender {
 		sampleRate:  out.sampleRate,
 		channels:    out.channels,
 		chunkSize:   out.chunkSize,
-		mixer:       out.mixerFor(destination),
-		filter:      out.filterFor(destination),
-		volume:      out.params.AudioOutStartVolume(),
-		volumeGain:  1.0,
-		clockQueue:  newClockQueue(),
+		// Until audio arrives, a chunk has the channels the transport sends.
+		bufferChannels: out.channels,
+		mixer:          out.mixerFor(destination),
+		filter:         out.filterFor(destination),
+		volume:         out.params.AudioOutStartVolume(),
+		volumeGain:     1.0,
+		clockQueue:     newClockQueue(),
 	}
 }
 
@@ -232,6 +237,7 @@ func (s *mediaSender) handleAudioFrame(f frames.Frame) {
 
 	s.bufMu.Lock()
 	s.newChunk = chunkBuilder(f)
+	s.bufferChannels = channels
 	build := s.newChunk
 	s.bufferAudio(pcm, !frames.Interruptible(f))
 	var chunks []frames.Frame
@@ -325,7 +331,7 @@ func (s *mediaSender) enqueueFlushedAudioBuffer() {
 	// and pad only what is left over.
 	var flushed []frames.Frame
 	enqueue := func(audio []byte, uninterruptible bool) {
-		chunk := s.address(build(audio, s.sampleRate, s.channels))
+		chunk := s.address(build(audio, s.sampleRate, s.bufferChannels))
 		chunk.Base().SetInterruptible(!uninterruptible)
 		flushed = append(flushed, chunk)
 	}

@@ -362,6 +362,10 @@ func TestBaseInputForwardsFilterControlWithoutFilter(t *testing.T) {
 type fakeOutput struct {
 	*transport.BaseOutput
 	writes chan []byte
+
+	mu sync.Mutex
+	// channels is the channel count of each chunk written, in order.
+	channels []int
 }
 
 func newFakeOutput(p transport.Params) *fakeOutput {
@@ -374,6 +378,9 @@ func (o *fakeOutput) WriteAudio(ctx context.Context, f frames.OutputAudioFrame) 
 	pcm := f.AudioData().Audio
 	cp := make([]byte, len(pcm))
 	copy(cp, pcm)
+	o.mu.Lock()
+	o.channels = append(o.channels, f.AudioData().NumChannels)
+	o.mu.Unlock()
 	// Recording the write must not outlast the audio task it runs on: a test
 	// that stops reading leaves this channel full, and a send that ignored ctx
 	// would hold the shutdown open the way a real transport never may.
@@ -762,6 +769,40 @@ func TestBaseOutputFlushesTailOnTurnEnd(t *testing.T) {
 	}
 	if !bytes.Equal(tail[960:], make([]byte, 960)) {
 		t.Errorf("tail was not zero-padded with silence")
+	}
+
+	task.StopWhenDone()
+	<-runDone
+}
+
+// TestBaseOutputFlushedTailKeepsItsChannelCount sends mono audio through a
+// stereo transport: the padded tail flushed at the end of the turn is labeled
+// with the channels of the audio it holds, not with the transport's.
+func TestBaseOutputFlushedTailKeepsItsChannelCount(t *testing.T) {
+	params := transport.DefaultParams()
+	params.AudioOutSampleRate = 48000
+	params.AudioOutChannels = 2 // 3840-byte chunks
+
+	o := newFakeOutput(params)
+	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+	runDone := make(chan error, 1)
+	go func() { runDone <- task.Run(context.Background()) }()
+
+	// Mono audio, one and a half chunks long: one whole chunk and a leftover
+	// that the end of the turn pads.
+	const chunkSize = 3840
+	audio := bytes.Repeat([]byte{0x01, 0x02}, chunkSize*3/4)
+	task.QueueFrame(frames.NewTTSAudioRawFrame(audio, 48000, 1))
+	task.QueueFrame(frames.NewTTSStoppedFrame())
+
+	if got := [2]int{len(recvWrite(t, o)), len(recvWrite(t, o))}; got != [2]int{chunkSize, chunkSize} {
+		t.Errorf("write sizes = %v, want two of %d bytes", got, chunkSize)
+	}
+	o.mu.Lock()
+	channels := slices.Clone(o.channels)
+	o.mu.Unlock()
+	if !slices.Equal(channels, []int{1, 1}) {
+		t.Errorf("written channel counts = %v, want [1 1]", channels)
 	}
 
 	task.StopWhenDone()

@@ -12,6 +12,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Fixed
+
+- **The last chunk of a bot turn keeps the channel count of its audio.** The
+  partial chunk flushed when a turn ends was labeled with `AudioOutChannels`
+  instead of the channels of the audio it held, so mono audio sent through a
+  stereo transport played its tail at half length.
+
 ## [1.1.0] - 2026-11-29
 
 This release retracts 1.0.0, which was published before the way a session runs
