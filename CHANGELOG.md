@@ -29,6 +29,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   HTTP API (`POST /v2/speak`), one request per sentence. Use it where a
   websocket TTS service does not fit, such as the caller voice in evals,
   including for languages that only have Flux voices, like Hindi.
+- **Plivo text-to-speech** (`provider/plivo`), with Koyal, Plivo's TTS model.
+  `plivo.NewTTS` streams over the Realtime API on one WebSocket, with one
+  context per turn, word timestamps and phoneme-span pronunciations;
+  `plivo.NewHTTPTTS` sends one Batch API request per sentence. Plivo's
+  telephony serializer stays in `transport/wsserver/plivo`, so a program using
+  both imports one under another name. Examples `voice-plivo` and
+  `voice-plivo-http`.
+- **`wsutil.Conn.ResponseHeader`** gives the header of the response that
+  accepted the handshake, where a provider names the session it opened.
 
 ### Fixed
 

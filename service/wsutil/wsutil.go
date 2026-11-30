@@ -72,6 +72,9 @@ const (
 // connection's.
 type Conn struct {
 	*websocket.Conn
+	// responseHeader is the header of the response that accepted the handshake,
+	// nil for a connection that was not dialed.
+	responseHeader http.Header
 	// closeTimeout is how long Close waits for the peer's answer.
 	closeTimeout time.Duration
 	// sendTimeout is how long one Write may wait on a peer that has stopped
@@ -566,10 +569,17 @@ func dialWith(
 	if readLimit > 0 {
 		conn.SetReadLimit(readLimit)
 	}
-	c := &Conn{Conn: conn, closeTimeout: DefaultCloseTimeout, sendTimeout: DefaultSendTimeout}
+	c := &Conn{
+		Conn: conn, responseHeader: respHeader, closeTimeout: DefaultCloseTimeout, sendTimeout: DefaultSendTimeout,
+	}
 	c.startKeepalive(pingInterval, pingTimeout)
 	return c, nil
 }
+
+// ResponseHeader is the header of the response that accepted the handshake,
+// where a provider may name the session it opened. It is nil for a connection
+// that was not dialed.
+func (c *Conn) ResponseHeader() http.Header { return c.responseHeader }
 
 // redactDialError rewrites a dial error so it no longer carries the query of
 // the URL it dialed. The URL is spelled out by the HTTP client in the error

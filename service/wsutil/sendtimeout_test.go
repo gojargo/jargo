@@ -146,3 +146,27 @@ func TestRefusedHandshakeKeepsTheResponseHeader(t *testing.T) {
 		t.Errorf("X-Reason = %q, want the refusing response's header", got)
 	}
 }
+
+// TestDialKeepsTheHandshakeResponseHeader checks a dialed connection carries
+// the header of the response that accepted it, where a provider names the
+// session it opened.
+func TestDialKeepsTheHandshakeResponseHeader(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Api-Id", "session-1")
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		_ = c.CloseNow()
+	}))
+	t.Cleanup(srv.Close)
+
+	conn, err := Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil, 0)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer func() { _ = conn.CloseNow() }()
+	if got := conn.ResponseHeader().Get("api-id"); got != "session-1" {
+		t.Errorf("api-id = %q, want session-1", got)
+	}
+}

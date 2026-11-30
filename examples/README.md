@@ -85,6 +85,8 @@ VAD. They need the ONNX Runtime, like the getting-started voice agents.
 | [`voice-openai-responses-http`](voice/voice-openai-responses-http) | Deepgram speech-to- text, OpenAI's Responses API over HTTP and Cartesia text-to-speech. |
 | [`voice-openai-turn-detection`](voice/voice-openai-turn-detection) | OpenAI's realtime transcription with the server's VAD driving turns, an OpenAI LLM and OpenAI text-to-speech. |
 | [`voice-piper`](voice/voice-piper) | Deepgram speech-to-text, an OpenAI LLM and local Piper text-to-speech (libpiper, in process, no server). |
+| [`voice-plivo`](voice/voice-plivo) | Deepgram speech-to-text, an OpenAI LLM and Plivo text-to-speech with Koyal. |
+| [`voice-plivo-http`](voice/voice-plivo-http) | Deepgram speech-to-text, an OpenAI LLM and Plivo text-to-speech with Koyal (over HTTP). |
 | [`voice-pockettts`](voice/voice-pockettts) | Deepgram speech-to-text, an OpenAI LLM and Pocket TTS text-to-speech. |
 | [`voice-resemble`](voice/voice-resemble) | Deepgram speech-to-text, an OpenAI LLM and Resemble AI text-to-speech. |
 | [`voice-rime`](voice/voice-rime) | Rime speech-to-text, an OpenAI LLM and Rime text-to-speech (over WebSocket). |
