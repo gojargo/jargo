@@ -168,6 +168,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **An RTVI `send-text` asks the LLM to run on the message it appends**
+  (`LLMMessagesAppendFrame.RunLLM`) instead of following it with an
+  `LLMRunFrame`.
 - **The worker sends the RTVI `bot-ready`** in answer to `on_client_ready`,
   rather than the processor sending it as it handles `client-ready`. A
   pipeline that holds an RTVI processor but whose worker was given no RTVI

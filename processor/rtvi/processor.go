@@ -1253,16 +1253,12 @@ func (p *Processor) handleSendText(ctx context.Context, in Incoming, userID stri
 	}
 
 	appendMsg := frames.NewLLMMessagesAppendFrame([]frames.Message{{Role: frames.RoleUser, Text: d.Content}})
+	appendMsg.RunLLM = d.RunImmediately()
 	if err := p.PushFrame(ctx, appendMsg, processor.Downstream); err != nil {
 		return err
 	}
 	if err := p.PushFrame(ctx, NewSendTextFrame(in.ID, d.Content, userID), processor.Downstream); err != nil {
 		return err
-	}
-	if d.RunImmediately() {
-		if err := p.PushFrame(ctx, frames.NewLLMRunFrame(), processor.Downstream); err != nil {
-			return err
-		}
 	}
 	if toggle {
 		return p.PushFrame(ctx, frames.NewLLMConfigureOutputFrame(current), processor.Downstream)

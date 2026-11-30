@@ -142,3 +142,32 @@ func texts(convo *frames.LLMContext) []string {
 	}
 	return out
 }
+
+// The appended message carries whether the LLM runs on it, rather than a run
+// following it as a frame of its own.
+func TestSendTextAppendCarriesWhetherTheLLMRuns(t *testing.T) {
+	for _, run := range []bool{true, false} {
+		c := newClient(t)
+		c.send(t, rtvi.Message{
+			Label: rtvi.MessageLabel, Type: rtvi.TypeSendText, ID: "st",
+			Data: rtvi.SendTextData{Content: "hello", Options: &rtvi.SendTextOptions{RunImmediately: &run}},
+		})
+		got := await[*frames.LLMMessagesAppendFrame](t, c)
+		if got.RunLLM != run {
+			t.Errorf("run_immediately %v: append RunLLM = %v", run, got.RunLLM)
+		}
+		c.task.StopWhenDone()
+		c.waitForEnd(t)
+		for {
+			select {
+			case f := <-c.sink.frames:
+				if _, ok := f.(*frames.LLMRunFrame); ok {
+					t.Errorf("run_immediately %v: an LLMRunFrame followed the append", run)
+				}
+				continue
+			default:
+			}
+			break
+		}
+	}
+}
