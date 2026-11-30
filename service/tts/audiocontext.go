@@ -1299,6 +1299,7 @@ func (b *Base) handleAudioContext(ctx context.Context, t *tasks.Task, contextID 
 			held = nil
 			b.applyForceComplete(ctx, contextID, receivedAudio)
 			shouldPushStop = false
+			b.stampStopFrame(fr)
 		}
 		_ = b.PushFrame(ctx, it.frame, processor.Downstream)
 	}
@@ -1580,6 +1581,18 @@ func (b *Base) now() time.Duration {
 		return 0
 	}
 	return clk.Time()
+}
+
+// stampStopFrame stamps the end of a context's speech with the moment its last
+// word is spoken, so it lands behind that word rather than ahead of it. A frame
+// already stamped keeps its time.
+func (b *Base) stampStopFrame(f *frames.TTSStoppedFrame) {
+	if _, has := f.PTS(); has {
+		return
+	}
+	if last := b.lastWordPTS(); last > 0 {
+		f.SetPTS(int64(last))
+	}
 }
 
 // lastWordPTS is when the last word pushed was spoken, which keeps the timeline

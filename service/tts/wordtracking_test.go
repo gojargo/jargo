@@ -963,3 +963,29 @@ func TestFrameOrderingAsyncProviderPausing(t *testing.T) {
 
 	assertGroupOrdering(t, down, []string{"1", "2"})
 }
+
+// The end of the speech is stamped with the moment its last word is spoken, so
+// it lands behind that word.
+func TestTheStopFrameFollowsTheLastWord(t *testing.T) {
+	syn := &inlineWordSynth{
+		words: sameWords(word("hello", 0), word("world", 0.2)),
+		opts:  tts.WordTimingOptions{IncludesInterFrameSpaces: true},
+	}
+	down := runSpeech(t, []frames.Frame{speakOnly("hello world")}, tts.New("InlineTTS", syn))
+
+	ws := wordFrames(down)
+	if len(ws) == 0 {
+		t.Fatal("no words reached the pipeline")
+	}
+	lastWord, _ := ws[len(ws)-1].PTS()
+	for _, f := range down {
+		if stop, ok := f.(*frames.TTSStoppedFrame); ok {
+			pts, has := stop.PTS()
+			if !has || pts < lastWord {
+				t.Errorf("stop frame at %d (stamped: %v), want at or after the last word at %d", pts, has, lastWord)
+			}
+			return
+		}
+	}
+	t.Fatal("no stop frame reached the pipeline")
+}

@@ -242,6 +242,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A TTS `TTSStoppedFrame` is stamped with the moment its last word is
+  spoken**, so on the word-timestamp path it no longer overtakes the final
+  words.
 - **Silero VAD starts its model over only when the sample rate changes.**
   Setting the rate it already ran at dropped the model state and the audio
   buffered for the next frame.
