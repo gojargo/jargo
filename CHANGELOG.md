@@ -18,6 +18,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   partial chunk flushed when a turn ends was labeled with `AudioOutChannels`
   instead of the channels of the audio it held, so mono audio sent through a
   stereo transport played its tail at half length.
+- **`text.ExpandUnits` reads the degree sign.** `25°C`, `98.6°F` and `90°` now
+  read "25 degrees Celsius", "98.6 degrees Fahrenheit" and "90 degrees",
+  instead of leaving the sign for the TTS engine. A degree sign followed by
+  another letter or a digit (`40°N`, `40°30′`) is unchanged.
 
 ## [1.1.0] - 2026-11-29
 

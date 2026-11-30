@@ -945,6 +945,14 @@ var (
 	// sensitively: "5M" (million) and "5G" (the network) are not meters or
 	// grams. Liters are also written with a capital "L".
 	ambiguousUnitRE = regexp.MustCompile(`(\d+(?:\.\d+)?)(` + unitAlternation(true, "L") + `)\b`)
+
+	// degreeRE finds a number and a degree sign: "25°C", "72 °F", "a 90° turn".
+	// The degree sign is not a word, so a TTS engine may skip it or read the
+	// scale letter on its own ("twenty-five C"). What may follow the sign is
+	// checked by matchDegree.
+	degreeRE = regexp.MustCompile(`(\d+(?:\.\d+)?)\s*°`)
+	// degreeScales is what a scale letter after the degree sign reads as.
+	degreeScales = map[byte]string{'C': " Celsius", 'F': " Fahrenheit"}
 )
 
 // unitAlternation builds a regex alternation of the ambiguous or unambiguous
@@ -979,8 +987,79 @@ func ExpandUnits(text string) string {
 		}
 		return g[1] + " " + forms.plural
 	}
+	text = expandDegrees(text)
 	text = replaceAllSubmatch(unitRE, text, expand)
 	return replaceAllSubmatch(ambiguousUnitRE, text, expand)
+}
+
+// expandDegrees reads each degree sign after a number as "degrees", with the
+// scale that follows it: "25°C" → "25 degrees Celsius", "a 90° turn" → "a 90
+// degrees turn". A sign directly followed by another letter or a digit ("40°N",
+// "40°30′") is left alone.
+func expandDegrees(text string) string {
+	var b strings.Builder
+	last, pos := 0, 0
+	for pos < len(text) {
+		loc := degreeRE.FindStringSubmatchIndex(text[pos:])
+		if loc == nil {
+			break
+		}
+		start, signEnd := pos+loc[0], pos+loc[1]
+		end, scale, ok := matchDegree(text, signEnd)
+		if !ok {
+			pos = signEnd
+			continue
+		}
+		number := text[pos+loc[2] : pos+loc[3]]
+		degrees := "degrees"
+		if number == "1" {
+			degrees = "degree"
+		}
+		b.WriteString(text[last:start])
+		b.WriteString(number + " " + degrees + scale)
+		last, pos = end, end
+	}
+	if last == 0 {
+		return text
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+// matchDegree reads what follows the degree sign ending at i: optional spaces
+// and a scale letter that does not start a longer word, or else anything but a
+// letter or a digit. It returns where the match ends and the spoken scale, and
+// false when the sign is part of something else.
+func matchDegree(text string, i int) (end int, scale string, ok bool) {
+	j := i
+	for j < len(text) && isASCIISpace(text[j]) {
+		j++
+	}
+	if j < len(text) && degreeScales[text[j]] != "" && (j+1 == len(text) || !isASCIILetter(text[j+1])) {
+		return j + 1, degreeScales[text[j]], true
+	}
+	if i == len(text) {
+		return i, "", true
+	}
+	r, _ := utf8.DecodeRuneInString(text[i:])
+	if (r < utf8.RuneSelf && isASCIILetter(byte(r))) || unicode.IsDigit(r) {
+		return 0, "", false
+	}
+	return i, "", true
+}
+
+// isASCIILetter reports whether c is a letter from a to z in either case.
+func isASCIILetter(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
+}
+
+// isASCIISpace reports whether c is whitespace to the \s of package regexp.
+func isASCIISpace(c byte) bool {
+	switch c {
+	case ' ', '\t', '\n', '\f', '\r':
+		return true
+	}
+	return false
 }
 
 //

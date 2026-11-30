@@ -517,6 +517,26 @@ func TestExpandUnitsAllowsASpaceBeforeAnUnambiguousUnit(t *testing.T) {
 	})
 }
 
+// A degree sign after a number reads as "degrees", with its scale; one that
+// is part of a coordinate is left alone.
+func TestExpandUnitsDegrees(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"It is 25°C today": "It is 25 degrees Celsius today",
+		"at 98.6°F":        "at 98.6 degrees Fahrenheit",
+		"72 °F":            "72 degrees Fahrenheit",
+		"1°C warmer":       "1 degree Celsius warmer",
+		"a 90° turn":       "a 90 degrees turn",
+		"1.0°C":            "1.0 degrees Celsius",
+		"-1°C":             "-1 degree Celsius",
+		"-5°C":             "-5 degrees Celsius",
+		"72 ° F":           "72 degrees Fahrenheit",
+		// A degree sign directly followed by another word is left alone.
+		"40°N": "40°N",
+		// Degrees-minutes coordinates are left alone.
+		"40°30′N": "40°30′N",
+	})
+}
+
 func TestExpandNumbers(t *testing.T) {
 	expand := ExpandNumbers(2025)
 	cases := map[string]string{
