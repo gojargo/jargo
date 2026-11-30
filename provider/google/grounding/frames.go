@@ -1,6 +1,7 @@
 // Package grounding holds the frames the Google services add to the pipeline's
 // own: the search results and grounding a Gemini model reports when it answers
-// from a web search.
+// from a web search. Its RTVI processor (NewRTVIProcessor) tells a client about
+// them.
 package grounding
 
 import (

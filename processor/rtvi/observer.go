@@ -311,6 +311,42 @@ func NewObserverWithParams(sink *Processor, params ObserverParams) *Observer {
 	return o
 }
 
+// ObserverFactory builds the observer that sends through sink and reports what
+// params allows. A service that tells the client about frames of its own builds
+// an observer that embeds *Observer and handles them on top.
+type ObserverFactory func(sink *Processor, params ObserverParams) processor.Observer
+
+// SetObserverFactory sets how CreateObserver builds the observer that goes with
+// the processor; nil builds an *Observer.
+func (p *Processor) SetObserverFactory(f ObserverFactory) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.newObserver = f
+}
+
+// CreateObserver builds a new observer that sends through p and reports what
+// params allows. A pipeline worker adding RTVI builds the observer that goes
+// with the processor this way.
+func (p *Processor) CreateObserver(params ObserverParams) processor.Observer {
+	p.mu.Lock()
+	create := p.newObserver
+	p.mu.Unlock()
+	if create != nil {
+		return create(p, params)
+	}
+	return NewObserverWithParams(p, params)
+}
+
+// IsObserver reports whether o is an RTVI observer: an *Observer, or an
+// observer that embeds one.
+func IsObserver(o processor.Observer) bool {
+	_, ok := o.(interface{ rtviObserver() })
+	return ok
+}
+
+// rtviObserver marks an RTVI observer, for IsObserver.
+func (*Observer) rtviObserver() {}
+
 // registeredTransform is one rewrite with the id that removes it again.
 type registeredTransform struct {
 	id TransformID

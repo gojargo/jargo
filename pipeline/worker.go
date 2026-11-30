@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -227,7 +228,8 @@ type WorkerConfig struct {
 	// RTVIProcessor is the processor to add when RTVI is enabled and the
 	// pipeline does not already contain one; nil builds a default one.
 	RTVIProcessor *rtvi.Processor
-	// RTVIObserverParams configures the observer added alongside it.
+	// RTVIObserverParams configures the observer added alongside it, which the
+	// processor builds (see rtvi.Processor.CreateObserver).
 	RTVIObserverParams *rtvi.ObserverParams
 	// Capabilities is what the bot does, for fields the pipeline cannot show.
 	// Its known fields replace the ones derived from the pipeline's transports
@@ -1817,13 +1819,7 @@ func (t *Worker) Bridged() bool { return t.cfg.Bridged != nil }
 // one keeps it: adding a second would put it in the frame path twice.
 func (t *Worker) maybeAddRTVI(pipe processor.Processor, cfg *WorkerConfig) processor.Processor {
 	existing := findRTVI(pipe)
-	hasObserver := false
-	for _, o := range cfg.Observers {
-		if _, ok := o.(*rtvi.Observer); ok {
-			hasObserver = true
-			break
-		}
-	}
+	hasObserver := slices.ContainsFunc(cfg.Observers, rtvi.IsObserver)
 
 	switch {
 	case existing != nil && !hasObserver:
@@ -1848,10 +1844,11 @@ func (t *Worker) maybeAddRTVI(pipe processor.Processor, cfg *WorkerConfig) proce
 	if t.rtvi == nil {
 		t.rtvi = rtvi.NewProcessor()
 	}
-	observer := rtvi.NewObserver(t.rtvi)
+	params := rtvi.DefaultObserverParams()
 	if cfg.RTVIObserverParams != nil {
-		observer = rtvi.NewObserverWithParams(t.rtvi, *cfg.RTVIObserverParams)
+		params = *cfg.RTVIObserverParams
 	}
+	observer := t.rtvi.CreateObserver(params)
 	cfg.Observers = append(append([]processor.Observer(nil), cfg.Observers...), observer)
 
 	return New(t.rtvi, pipe)

@@ -58,6 +58,9 @@ type Processor struct {
 	// messageTask carries out client messages, one at a time and in order. It
 	// runs from the StartFrame until the EndFrame or CancelFrame.
 	messageTask *tasks.Task
+	// newObserver builds the observer CreateObserver returns, nil for an
+	// *Observer.
+	newObserver ObserverFactory
 }
 
 // queuedMessage is a client message waiting for the message task, with who
