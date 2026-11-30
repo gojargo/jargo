@@ -180,6 +180,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **A TTS service stops its audio on a `CancelFrame` without handling an
+  interruption**, so a provider is not told to cancel speech the pipeline is
+  tearing down anyway.
 - **STT usage counts what was submitted.** A streaming service counts the
   audio it is given even while no session is open, and a segmented service
   reports a segment's usage as the speech ends, before the segment is queued,

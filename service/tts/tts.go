@@ -761,7 +761,8 @@ func (b *Base) processControlFrame(ctx context.Context, f frames.Frame, dir proc
 		}
 		return b.PushFrame(ctx, f, dir)
 	case *frames.CancelFrame:
-		b.handleInterruption(ctx)
+		// The audio stops at once. Nothing is interrupted: the pipeline is
+		// going away, and the provider has nothing to be told about it.
 		b.stopAudioContexts(ctx)
 		if b.websocket != nil {
 			// The receive loop runs apart from the audio contexts, so stopping
