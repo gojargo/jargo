@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -224,14 +225,12 @@ func (bo *BaseOutput) Setup(ctx context.Context, s processor.Setup) error {
 	bo.chunkSize = bytesPer10ms * chunks
 
 	// The filter starts here and stops in Cleanup, the only two calls guaranteed
-	// to happen exactly once. A filter that fails to start is skipped, not
-	// fatal.
+	// to happen exactly once. A filter that fails to start fails the setup.
 	if f := bo.params.AudioOutFilter; f != nil {
 		if err := f.Start(ctx, bo.sampleRate); err != nil {
-			bo.PushError(ctx, "audio output filter failed to start", err, false)
-		} else {
-			bo.filterActive = true
+			return fmt.Errorf("start the audio output filter: %w", err)
 		}
+		bo.filterActive = true
 	}
 	return nil
 }

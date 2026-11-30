@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -239,13 +240,12 @@ func (bi *BaseInput) Setup(ctx context.Context, s processor.Setup) error {
 	// to happen exactly once. Started from the StartFrame instead, a session that
 	// is stopped and started again would start it twice without an intervening
 	// stop, which a filter holding a shared resource pays for by taking that
-	// resource twice. A filter that fails to start is skipped, not fatal.
+	// resource twice. A filter that fails to start fails the setup.
 	if bi.filter != nil {
 		if err := bi.filter.Start(ctx, bi.sampleRate); err != nil {
-			bi.PushError(ctx, "audio input filter failed to start", err, false)
-		} else {
-			bi.filterActive = true
+			return fmt.Errorf("start the audio input filter: %w", err)
 		}
+		bi.filterActive = true
 	}
 	return nil
 }

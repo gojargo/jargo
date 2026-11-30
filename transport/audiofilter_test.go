@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -11,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gojargo/jargo/clock"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport"
 )
 
@@ -237,5 +240,29 @@ func TestBaseOutputFilterControlFramesReachTheFilterInOrderWithTheAudio(t *testi
 			t.Fatalf("filter calls = %q, want %q", filter.recorded(), want)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+var errNoLicense = errors.New("no license")
+
+// brokenFilter refuses to start.
+type brokenFilter struct{ invertingFilter }
+
+func (*brokenFilter) Start(context.Context, int) error { return errNoLicense }
+
+// A filter that fails to start fails the transport's setup, on either side.
+func TestAFilterThatFailsToStartFailsTheSetup(t *testing.T) {
+	setup := processor.Setup{Clock: clock.NewSystem(), AudioInSampleRate: 16000, AudioOutSampleRate: 16000}
+
+	inParams := transport.DefaultParams()
+	inParams.AudioInFilter = &brokenFilter{}
+	if err := newFakeInput(inParams, 0).Setup(context.Background(), setup); err == nil {
+		t.Error("the input transport set up with a filter that failed to start")
+	}
+
+	outParams := transport.DefaultParams()
+	outParams.AudioOutFilter = &brokenFilter{}
+	if err := newFakeOutput(outParams).Setup(context.Background(), setup); err == nil {
+		t.Error("the output transport set up with a filter that failed to start")
 	}
 }
