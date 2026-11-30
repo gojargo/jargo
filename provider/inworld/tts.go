@@ -52,12 +52,22 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 	if cfg.Encoding == "" {
 		cfg.Encoding = defaultEncoding
 	}
-	return tts.New("InworldTTS", &synthesizer{cfg: cfg, http: awaitio.Client(nil)}, opts...)
+	return tts.New("InworldTTS", newSynthesizer(cfg, awaitio.Client(nil)), opts...)
+}
+
+// newSynthesizer builds a synthesizer sending through client, its settings
+// taken from cfg.
+func newSynthesizer(cfg Config, client *http.Client) *synthesizer {
+	return &synthesizer{cfg: cfg, http: client, live: newHTTPTTSSettings(cfg)}
 }
 
 type synthesizer struct {
 	cfg  Config
 	http *http.Client
+	// live is what a caller may change while the pipeline runs, and what every
+	// request is built from. Updates and requests both run on the session's
+	// loop, so a request never sees an update half applied.
+	live *TTSSettings
 }
 
 // SampleRate reports the requested PCM output rate.
@@ -71,7 +81,7 @@ func (s *synthesizer) AwaitsIO() bool { return true }
 // ExpressionAdapter implements tts.ExpressionAdapterProvider: audio markup on
 // TTS-2 models, and none on the older ones.
 func (s *synthesizer) ExpressionAdapter() expressive.ExpressionAdapter {
-	return tts2ExpressionAdapter(s.cfg.Model)
+	return tts2ExpressionAdapter(s.live.Model.Or(""))
 }
 
 // tts2ExpressionAdapter is the expression adapter for a model: audio markup on
@@ -93,24 +103,19 @@ func (s *synthesizer) requestBody(text string) ([]byte, error) {
 		"audioEncoding":   s.cfg.Encoding,
 		"sampleRateHertz": s.cfg.SampleRate,
 	}
-	if s.cfg.SpeakingRate != nil {
-		audioConfig["speakingRate"] = *s.cfg.SpeakingRate
-	}
+	live := s.live
+	putOpt(audioConfig, "speakingRate", live.SpeakingRate)
 	m := map[string]any{
 		fieldText:        text,
-		fieldVoiceID:     s.cfg.VoiceID,
-		fieldModelID:     s.cfg.Model,
+		fieldVoiceID:     live.Voice.Ptr(),
+		fieldModelID:     live.Model.Ptr(),
 		fieldAudioConfig: audioConfig,
 	}
-	if s.cfg.Temperature != nil {
-		m["temperature"] = *s.cfg.Temperature
-	}
-	if s.cfg.DeliveryMode != "" {
-		m["deliveryMode"] = s.cfg.DeliveryMode
-	}
-	if lang := inworldLanguage(s.cfg.Language); lang != "" {
-		m["language"] = lang
-	}
+	putOpt(m, "temperature", live.Temperature)
+	putOpt(m, "deliveryMode", live.DeliveryMode)
+	putOpt(m, "instruction", live.Instruction)
+	putOpt(m, "enhanceGeneration", live.EnhanceGeneration)
+	putOpt(m, "language", live.Language)
 	return json.Marshal(m)
 }
 

@@ -61,6 +61,12 @@ type Config struct {
 	// DeliveryMode trades stability against expressiveness ("STABLE", "BALANCED",
 	// "CREATIVE"; inworld-tts-2 only); empty omits it.
 	DeliveryMode string
+	// Settings overrides the starting settings, field by field: a field it
+	// does not give keeps its value, and one given no value (settings.Cleared)
+	// is left out of the request. It wins over the fields above. Its
+	// instruction and enhance_generation are honored by the HTTP API on
+	// inworld-tts-2.
+	Settings *TTSSettings
 }
 
 // Validate reports whether the configuration is usable.

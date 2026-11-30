@@ -25,7 +25,7 @@ func TestExpressionAdapterFollowsTheModel(t *testing.T) {
 		{"inworld-tts-2-flash", FlashExpressionAdapter{}},
 		{"inworld-tts-1.5-max", expressive.BaseExpressionAdapter{}},
 	} {
-		s := &synthesizer{cfg: Config{Model: tt.model}}
+		s := newSynthesizer(Config{Model: tt.model}, nil)
 		if got := s.ExpressionAdapter(); reflect.TypeOf(got) != reflect.TypeOf(tt.adapter) {
 			t.Errorf("%s: adapter %T, want %T", tt.model, got, tt.adapter)
 		}
