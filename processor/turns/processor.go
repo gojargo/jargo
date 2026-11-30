@@ -183,7 +183,7 @@ func (p *UserTurnProcessor) forward(
 		if p.turn.ResolvesProposedTurnStopFrames() {
 			return nil
 		}
-	case *frames.EndFrame, *frames.CancelFrame:
+	case *frames.EndFrame:
 		// The session is over, so the controllers' timers stop here rather than
 		// waiting for teardown: left running they report what ending looks like
 		// rather than anything real. What the controllers hold may be shared and
@@ -192,11 +192,21 @@ func (p *UserTurnProcessor) forward(
 		if err := p.PushFrame(ctx, f, dir); err != nil {
 			return err
 		}
-		p.turn.Stop()
-		p.idle.Stop()
+		p.stopControllers()
 		return nil
+	case *frames.CancelFrame:
+		// A cancel tears the pipeline down at once, so the timers stop before the
+		// frame goes on and none of them fires in between.
+		p.stopControllers()
+		return p.PushFrame(ctx, f, dir)
 	}
 	return p.PushFrame(ctx, f, dir)
+}
+
+// stopControllers stops the controllers' timers at the end of the session.
+func (p *UserTurnProcessor) stopControllers() {
+	p.turn.Stop()
+	p.idle.Stop()
 }
 
 // Push implements Emitter, so the idle controller's callback can reach the

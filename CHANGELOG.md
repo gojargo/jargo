@@ -192,6 +192,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **`UserTurnProcessor` stops its turn and idle timers before forwarding a
+  `CancelFrame`**, so none of them fires while the pipeline is being torn down.
 - **`FunctionFilter` decides downstream frames by default**, letting upstream
   frames pass; `WithFilterBothDirections` has it decide both ways, as it did
   before. `WithFilterDirectMode` makes it decide on the caller's goroutine,
