@@ -160,6 +160,12 @@ type STTSettings struct {
 	// Languages are the languages to recognize, the first being the primary
 	// one. An update giving a language replaces them with that language.
 	Languages settings.Opt[[]language.Language] `settings:"languages"`
+	// LanguageCodes are the languages to recognize as Google's own codes
+	// (e.g. "en-US"), read only when Languages holds none.
+	//
+	// Deprecated: Use Languages, which take precedence. An update giving it is
+	// warned about.
+	LanguageCodes settings.Opt[[]string] `settings:"language_codes"`
 	// UseSeparateRecognitionPerChannel processes each audio channel separately.
 	UseSeparateRecognitionPerChannel settings.Opt[bool] `settings:"use_separate_recognition_per_channel"`
 	// EnableAutomaticPunctuation adds punctuation to transcripts.
@@ -190,6 +196,9 @@ type STTSettings struct {
 // languages when a call opens, not the language, so a language the update
 // gives replaces the languages rather than being stored.
 func (s *STTSettings) ApplyUpdate(delta any) (settings.Changed, error) {
+	if _, given := settings.Get(delta, "language_codes"); given {
+		slog.Warn("the Google STT language_codes setting is deprecated, use languages instead")
+	}
 	value, move := settings.Get(delta, "language")
 	code, _ := value.(string)
 	move = move && code != ""
@@ -219,6 +228,7 @@ func newSTTSettings(cfg STTConfig) *STTSettings {
 		languages = []language.Language{language.EnglishUS}
 	}
 	s.Languages = settings.Set(slices.Clone(languages))
+	s.LanguageCodes = settings.Cleared[[]string]()
 	s.UseSeparateRecognitionPerChannel = settings.Set(cfg.UseSeparateRecognitionPerChannel)
 	s.EnableAutomaticPunctuation = settings.Set(cfg.EnableAutomaticPunctuation == nil || *cfg.EnableAutomaticPunctuation)
 	s.EnableSpokenPunctuation = settings.Set(cfg.EnableSpokenPunctuation)
@@ -348,11 +358,15 @@ func (c *sttConnector) UpdateSettings(context.Context, settings.Changed) (bool, 
 	return true, nil
 }
 
-// languageCodes resolves the languages to the codes Google names them by,
-// falling back to US English.
+// languageCodes resolves the languages to the codes Google names them by. With
+// no languages it takes the language codes as given, and with neither falls
+// back to US English.
 func (c *sttConnector) languageCodes() []string {
 	languages, _ := c.live.Languages.Value()
 	if len(languages) == 0 {
+		if codes, _ := c.live.LanguageCodes.Value(); len(codes) > 0 {
+			return slices.Clone(codes)
+		}
 		return []string{defaultSTTLanguageCode}
 	}
 	codes := make([]string, 0, len(languages))
