@@ -2,6 +2,9 @@ package processor_test
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gojargo/jargo/clock"
@@ -20,8 +23,7 @@ type filterRig struct {
 }
 
 // newFilterRig builds a filter over allow and links a recorder behind it. Every
-// frame the predicate is asked about is recorded too, because it is asked even
-// for frames that pass regardless.
+// frame the predicate is asked about is recorded too.
 func newFilterRig(t *testing.T, dir *processor.Direction, allow func(frames.Frame) bool,
 	opts ...processor.FilterOption,
 ) *filterRig {
@@ -183,17 +185,29 @@ func TestFunctionFilterCanGateSystemFrames(t *testing.T) {
 	}
 }
 
-// TestFunctionFilterConsultsThePredicateForEveryFrame checks the predicate is
-// asked about frames that pass regardless. A predicate watching the stream to
-// decide what comes next has to see all of it, not only the part it can stop.
-func TestFunctionFilterConsultsThePredicateForEveryFrame(t *testing.T) {
+// TestFunctionFilterIsNotCalledForUnfilteredFrames checks frames that pass
+// through unfiltered are never handed to the predicate.
+func TestFunctionFilterIsNotCalledForUnfilteredFrames(t *testing.T) {
 	down := processor.Downstream
-	r := newFilterRig(t, &down, allowAll)
+	hideComments := func(f frames.Frame) bool {
+		text, ok := f.(*frames.TextFrame)
+		return !ok || !strings.HasPrefix(text.Text, "#")
+	}
+	r := newFilterRig(t, &down, hideComments)
 
-	r.send(t, frames.NewStartFrame(), processor.Downstream)
-	r.send(t, frames.NewTextFrame("upward"), processor.Upstream)
+	if !r.send(t, frames.NewTextFrame("Hello!"), processor.Downstream) {
+		t.Error("an accepted frame did not come out")
+	}
+	if r.send(t, frames.NewTextFrame("# hidden"), processor.Downstream) {
+		t.Error("a rejected frame came out anyway")
+	}
+	r.send(t, frames.NewEndFrame(), processor.Downstream)
 
-	if len(*r.seen) != 2 {
-		t.Errorf("the predicate saw %d frames, want the lifecycle frame and the one traveling the other way", len(*r.seen))
+	var seen []string
+	for _, f := range *r.seen {
+		seen = append(seen, fmt.Sprintf("%T", f))
+	}
+	if want := []string{"*frames.TextFrame", "*frames.TextFrame"}; !slices.Equal(seen, want) {
+		t.Errorf("the predicate saw %v, want %v", seen, want)
 	}
 }

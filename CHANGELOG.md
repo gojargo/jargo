@@ -34,6 +34,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **`text.ExpandPercentages` reads the dash of a range and a leading minus
   sign.** "5-10%" read "5-ten percent" and "-5%" read "-five percent"; they now
   read "5 to ten percent" and "minus five percent".
+- **`processor.FunctionFilter` no longer calls its predicate on frames it
+  passes through unfiltered**: the lifecycle frames, system frames unless
+  `WithFilterSystemFrames` is set, and frames moving in the direction it does
+  not gate.
 
 ## [1.1.0] - 2026-11-29
 

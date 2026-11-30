@@ -72,16 +72,12 @@ func isSystemFrame(frame frames.Frame) bool {
 }
 
 // ProcessFrame drops a frame the predicate rejects and forwards everything else.
-// The predicate is consulted for every frame, including the ones that pass
-// regardless, because deciding is how a predicate watching the stream keeps up
-// with it.
+// Frames that pass through unfiltered never reach the predicate.
 func (f *FunctionFilter) ProcessFrame(ctx context.Context, frame frames.Frame, dir Direction) error {
 	if err := f.Base.ProcessFrame(ctx, frame, dir); err != nil {
 		return err
 	}
-	passthrough := f.passthrough(frame, dir)
-	allowed := f.allow(frame)
-	if !passthrough && !allowed {
+	if !f.passthrough(frame, dir) && !f.allow(frame) {
 		return nil
 	}
 	return f.PushFrame(ctx, frame, dir)
