@@ -71,7 +71,7 @@ func TestTranscriptsAreUnaffectedByTheDetectionSetting(t *testing.T) {
 // external strategies, so it defers to the boundaries the service reports rather
 // than running its own detection alongside them.
 func TestMetadataDefersTheTurnWhenGladiaDetects(t *testing.T) {
-	on := &connector{cfg: withDefaults(Config{APIKey: "k", EnableVAD: true})}
+	on := newConnector(withDefaults(Config{APIKey: "k", EnableVAD: true}), nil)
 	got, ok := on.Metadata().UserTurnStrategies.(turns.UserTurnStrategies)
 	if !ok {
 		t.Fatalf("recommended turns = %T, want the external strategies", on.Metadata().UserTurnStrategies)
@@ -86,7 +86,7 @@ func TestMetadataDefersTheTurnWhenGladiaDetects(t *testing.T) {
 
 	// A caller who wants Gladia's turn detection without the barge-in carries
 	// that through to the strategies, which own the interruption.
-	quiet := &connector{cfg: withDefaults(Config{APIKey: "k", EnableVAD: true, InterruptOnSpeech: new(bool)})}
+	quiet := newConnector(withDefaults(Config{APIKey: "k", EnableVAD: true, InterruptOnSpeech: new(bool)}), nil)
 	q, ok := quiet.Metadata().UserTurnStrategies.(turns.UserTurnStrategies)
 	if !ok {
 		t.Fatalf("recommended turns = %T, want the external strategies", quiet.Metadata().UserTurnStrategies)
@@ -95,7 +95,7 @@ func TestMetadataDefersTheTurnWhenGladiaDetects(t *testing.T) {
 		t.Error("the recommendation barges in with the barge-in turned off")
 	}
 
-	off := &connector{cfg: withDefaults(Config{APIKey: "k"})}
+	off := newConnector(withDefaults(Config{APIKey: "k"}), nil)
 	if off.Metadata().UserTurnStrategies != nil {
 		t.Error("external strategies were recommended with the pipeline detecting")
 	}

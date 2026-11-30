@@ -36,7 +36,7 @@ func NewSTT(cfg Config) *STTService {
 // service opts names as the processor the pipeline runs.
 func buildSTT(cfg Config, opts ...stt.Option) *stt.StreamService {
 	cfg = withDefaults(cfg)
-	c := &connector{cfg: cfg, http: awaitio.Client(nil)}
+	c := newConnector(cfg, awaitio.Client(nil))
 	svc := stt.NewStream("GladiaSTT", c, cfg.SampleRate, opts...)
 	// The connector is handed the service it drives, so it can report a failure
 	// Gladia attaches to a message without ending the session. There is no call
@@ -68,9 +68,18 @@ func withDefaults(cfg Config) Config {
 	return cfg
 }
 
+// newConnector builds a connector for cfg, with its defaults already applied,
+// sending its requests through client.
+func newConnector(cfg Config, client *http.Client) *connector {
+	return &connector{cfg: cfg, http: client, live: newSTTSettings(cfg)}
+}
+
 type connector struct {
 	cfg  Config
 	http *http.Client
+	// live is what a caller may change while the pipeline runs. A session is
+	// initialized from it.
+	live *STTSettings
 	// svc is the service this connector drives, for reporting a problem the
 	// session survives.
 	svc *stt.StreamService
@@ -91,8 +100,8 @@ func (c *connector) reportProblem(ctx context.Context, msg string) {
 // aggregator is asked to defer to those reports rather than running its own
 // detection alongside them. Without it the pipeline's defaults stand.
 func (c *connector) Metadata() stt.Metadata {
-	m := stt.Metadata{TTFSP99: stt.TTFSP99Or(c.cfg.TTFSP99, stt.GladiaTTFSP99), Model: c.cfg.Model}
-	if c.cfg.EnableVAD {
+	m := stt.Metadata{TTFSP99: stt.TTFSP99Or(c.cfg.TTFSP99, stt.GladiaTTFSP99), Model: c.live.Model.Or("")}
+	if c.live.EnableVAD.Or(false) {
 		m.UserTurnStrategies = turns.ExternalStrategies(turns.ExternalStrategiesConfig{
 			EnableInterruptions: c.cfg.InterruptOnSpeech,
 		})
@@ -117,44 +126,46 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 	return &stream{
 		conn:   conn,
 		ctx:    ctx,
-		vad:    c.cfg.EnableVAD,
+		vad:    c.live.EnableVAD.Or(false),
 		report: c.reportProblem,
 	}, nil
 }
 
-// settings builds the session-init body for the given sample rate.
-func (cfg *Config) settings(sampleRate int) map[string]any {
+// sessionBody builds the session-init body for the given sample rate, from the
+// settings as they stand.
+func (c *connector) sessionBody(sampleRate int) map[string]any {
+	cfg, live := &c.cfg, c.live
 	s := map[string]any{
 		"encoding":    cfg.Encoding,
 		"sample_rate": sampleRate,
 		"bit_depth":   cfg.BitDepth,
 		"channels":    cfg.Channels,
-		"model":       cfg.Model,
+		"model":       live.Model.Or(defaultModel),
 	}
-	if cfg.Endpointing != nil {
-		s["endpointing"] = *cfg.Endpointing
+	if v, ok := live.Endpointing.Value(); ok {
+		s["endpointing"] = v
 	}
-	if cfg.MaximumDurationWithoutEndpointing != nil {
-		s["maximum_duration_without_endpointing"] = *cfg.MaximumDurationWithoutEndpointing
+	if v, ok := live.MaximumDurationWithoutEndpointing.Value(); ok {
+		s["maximum_duration_without_endpointing"] = v
 	}
-	if cfg.LanguageConfig != nil {
-		s["language_config"] = cfg.LanguageConfig
+	if v := live.LanguageConfig.Or(nil); v != nil {
+		s["language_config"] = v
 	}
-	if cfg.PreProcessing != nil {
-		s["pre_processing"] = cfg.PreProcessing
+	if v := live.PreProcessing.Or(nil); v != nil {
+		s["pre_processing"] = v
 	}
-	if len(cfg.RealtimeProcessing) > 0 {
-		s["realtime_processing"] = cfg.RealtimeProcessing
+	if v := live.RealtimeProcessing.Or(nil); len(v) > 0 {
+		s["realtime_processing"] = v
 	}
-	if len(cfg.CustomMetadata) > 0 {
-		s["custom_metadata"] = cfg.CustomMetadata
+	if v := live.CustomMetadata.Or(nil); len(v) > 0 {
+		s["custom_metadata"] = v
 	}
-	mc := cfg.MessagesConfig
+	mc := live.MessagesConfig.Or(nil)
 	if mc == nil {
 		on := true
 		mc = &MessagesConfig{ReceivePartialTranscripts: &on, ReceiveFinalTranscripts: &on}
 	}
-	if cfg.EnableVAD && mc.ReceiveSpeechEvents == nil {
+	if live.EnableVAD.Or(false) && mc.ReceiveSpeechEvents == nil {
 		// The turn is driven by Gladia's own detection, so the messages that
 		// report it have to be asked for. A caller who set the field themselves
 		// is left alone, including one who deliberately turned it off.
@@ -169,7 +180,7 @@ func (cfg *Config) settings(sampleRate int) map[string]any {
 }
 
 func (c *connector) initSession(ctx context.Context, sampleRate int) (string, error) {
-	body, err := json.Marshal(c.cfg.settings(sampleRate))
+	body, err := json.Marshal(c.sessionBody(sampleRate))
 	if err != nil {
 		return "", err
 	}

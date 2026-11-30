@@ -109,7 +109,7 @@ func dialLive(t *testing.T, cfg Config) (stt.Stream, *liveSession) {
 	initURL, got := liveServer(t, http.StatusOK)
 	cfg.URL = initURL
 	cfg.APIKey = "test-key"
-	c := &connector{cfg: withDefaults(cfg), http: &http.Client{}}
+	c := newConnector(withDefaults(cfg), &http.Client{})
 
 	s, err := c.Connect(t.Context(), 16000)
 	if err != nil {
@@ -153,10 +153,7 @@ func TestConnectPinsTheRegion(t *testing.T) {
 // would fail later and less clearly.
 func TestConnectReportsARefusedSession(t *testing.T) {
 	initURL, _ := liveServer(t, http.StatusUnauthorized)
-	c := &connector{
-		cfg:  withDefaults(Config{URL: initURL, APIKey: "bad"}),
-		http: &http.Client{},
-	}
+	c := newConnector(withDefaults(Config{URL: initURL, APIKey: "bad"}), &http.Client{})
 	_, err := c.Connect(t.Context(), 16000)
 	// The status, not merely a failure: without the check the refusal body is
 	// read as a session and the dial fails afterwards for an unrelated reason,

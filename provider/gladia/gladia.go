@@ -117,6 +117,12 @@ type Config struct {
 	// ExtraSettings sets arbitrary additional session-init fields not modeled
 	// above; values override any field of the same name.
 	ExtraSettings map[string]any
+	// Settings overrides the starting settings, field by field: a field it
+	// does not give keeps its value, and one given no value (settings.Cleared)
+	// is left out of the session. It wins over the fields above that are also
+	// settings: the model and the session options from Endpointing to
+	// CustomMetadata.
+	Settings *STTSettings
 
 	// TTFSP99 overrides the measured transcript latency the turn strategies
 	// size their wait by; nil uses stt.GladiaTTFSP99, and zero means no wait.

@@ -14,7 +14,7 @@ func settingsOf(t *testing.T, cfg Config, sampleRate int) map[string]any {
 	// is what a session would really be opened with.
 	filled := withDefaults(cfg)
 
-	raw, err := json.Marshal(filled.settings(sampleRate))
+	raw, err := json.Marshal(newConnector(filled, nil).sessionBody(sampleRate))
 	if err != nil {
 		t.Fatalf("marshal settings: %v", err)
 	}
