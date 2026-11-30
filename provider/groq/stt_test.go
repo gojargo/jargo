@@ -145,6 +145,22 @@ func TestTranscribeSendsTheSegmentAndSettings(t *testing.T) {
 
 // TestTranscribeOmitsUnsetSettings checks the optional fields are left out
 // rather than sent empty, which the API would read as a request to use them.
+// The transcript comes with the response it was read from, which the
+// transcription frame carries.
+func TestTranscribeResultCarriesTheResponse(t *testing.T) {
+	url, _ := sttServer(t, http.StatusOK, `{"text":"hello there","x_groq":{"id":"req_1"}}`)
+	tr := transcriber(STTConfig{APIKey: "k"}, url)
+
+	res, err := tr.TranscribeResult(context.Background(), make([]byte, 320), 16000)
+	if err != nil {
+		t.Fatalf("TranscribeResult: %v", err)
+	}
+	raw, ok := res.Raw.(map[string]any)
+	if res.Text != "hello there" || !ok || raw["x_groq"] == nil {
+		t.Errorf("result = %+v, want the transcript with the whole response", res)
+	}
+}
+
 func TestTranscribeOmitsUnsetSettings(t *testing.T) {
 	url, seen := sttServer(t, http.StatusOK, `{"text":"ok"}`)
 	tr := transcriber(STTConfig{APIKey: "key-1", Language: language.English}, url)

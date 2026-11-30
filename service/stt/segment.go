@@ -31,6 +31,26 @@ type LanguageTranscriber interface {
 	TranscribeLanguage(ctx context.Context, audio []byte, sampleRate int) (text, lang string, err error)
 }
 
+// SegmentResult is a segment's transcript as a ResultTranscriber returns it.
+type SegmentResult struct {
+	// Text is the transcript, "" when the segment held no words.
+	Text string
+	// Language is the transcript's language as a BCP-47 tag, or "" for none.
+	Language string
+	// Raw is the provider's own result, which the transcript carries as its
+	// Result; nil when the provider gives none.
+	Raw any
+}
+
+// ResultTranscriber is an optional interface a Transcriber implements when its
+// provider answers with a result an application may want to read beyond the
+// text. The service transcribes through TranscribeResult instead of Transcribe
+// or TranscribeLanguage, and the transcript carries the language and the
+// result it returns.
+type ResultTranscriber interface {
+	TranscribeResult(ctx context.Context, audio []byte, sampleRate int) (SegmentResult, error)
+}
+
 // SegmentRater is an optional interface a Transcriber implements when its model
 // reads one sample rate. SegmentSampleRate is given the rate the service runs at
 // and returns the rate the segments are handed over at; each segment is
@@ -753,7 +773,7 @@ func (s *SegmentService) setHasMoreTranscripts(more bool) {
 func (s *SegmentService) transcriberRun(ctx context.Context, audio []byte, rate int) iter.Seq[frames.Frame] {
 	return func(yield func(frames.Frame) bool) {
 		s.StartProcessingMetrics()
-		text, lang, err := s.transcribeSegment(ctx, audio, rate)
+		res, err := s.transcribeSegment(ctx, audio, rate)
 		if err != nil {
 			if ctx.Err() == nil {
 				s.tracer.recordError(err)
@@ -762,23 +782,28 @@ func (s *SegmentService) transcriberRun(ctx context.Context, audio []byte, rate 
 			return
 		}
 		s.StopProcessingMetrics(ctx)
-		if text == "" {
+		if res.Text == "" {
 			return
 		}
-		tf := frames.NewTranscriptionFrame(text, s.UserID(), frames.NowTimestamp())
-		tf.Language = lang
+		tf := frames.NewTranscriptionFrame(res.Text, s.UserID(), frames.NowTimestamp())
+		tf.Language = res.Language
+		tf.Result = res.Raw
 		yield(tf)
 	}
 }
 
 // transcribeSegment hands one segment to the Transcriber, asking it for the
-// language of the transcript too when it can say.
-func (s *SegmentService) transcribeSegment(ctx context.Context, audio []byte, rate int) (text, lang string, err error) {
-	if lt, ok := s.tr.(LanguageTranscriber); ok {
-		return lt.TranscribeLanguage(ctx, audio, rate)
+// language of the transcript and its own result too when it can say.
+func (s *SegmentService) transcribeSegment(ctx context.Context, audio []byte, rate int) (SegmentResult, error) {
+	if rt, ok := s.tr.(ResultTranscriber); ok {
+		return rt.TranscribeResult(ctx, audio, rate)
 	}
-	text, err = s.tr.Transcribe(ctx, audio, rate)
-	return text, "", err
+	if lt, ok := s.tr.(LanguageTranscriber); ok {
+		text, lang, err := lt.TranscribeLanguage(ctx, audio, rate)
+		return SegmentResult{Text: text, Language: lang}, err
+	}
+	text, err := s.tr.Transcribe(ctx, audio, rate)
+	return SegmentResult{Text: text}, err
 }
 
 // silence is d of 16-bit mono silence at rate, as the samples a segment is

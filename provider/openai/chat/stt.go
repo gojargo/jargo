@@ -174,43 +174,50 @@ func writeFields(w *multipart.Writer, cfg *STTConfig) error {
 
 // Transcribe uploads the segment as a WAV file and returns the transcript.
 func (t *transcriber) Transcribe(ctx context.Context, pcm []byte, sampleRate int) (string, error) {
+	res, err := t.TranscribeResult(ctx, pcm, sampleRate)
+	return res.Text, err
+}
+
+// TranscribeResult uploads the segment as a WAV file and returns the
+// transcript with the response it came in, implementing stt.ResultTranscriber.
+func (t *transcriber) TranscribeResult(ctx context.Context, pcm []byte, sampleRate int) (stt.SegmentResult, error) {
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)
 	part, err := w.CreateFormFile("file", "audio.wav")
 	if err != nil {
-		return "", err
+		return stt.SegmentResult{}, err
 	}
 	if _, err = part.Write(audio.PCMToWAV(pcm, sampleRate, 1)); err != nil {
-		return "", err
+		return stt.SegmentResult{}, err
 	}
 	if err = writeFields(w, &t.cfg); err != nil {
-		return "", err
+		return stt.SegmentResult{}, err
 	}
 	if err = w.Close(); err != nil {
-		return "", err
+		return stt.SegmentResult{}, err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.shaper.Endpoint(t.cfg.BaseURL), &body)
 	if err != nil {
-		return "", err
+		return stt.SegmentResult{}, err
 	}
 	t.shaper.Authorize(req, t.cfg.APIKey)
 	req.Header.Set("Content-Type", w.FormDataContentType())
 
 	resp, err := t.http.Do(req)
 	if err != nil {
-		return "", err
+		return stt.SegmentResult{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return "", errclass.NewHTTPStatusError(resp.StatusCode, fmt.Errorf("%w %d: %s", errStatus, resp.StatusCode, msg))
+		return stt.SegmentResult{}, errclass.NewHTTPStatusError(
+			resp.StatusCode, fmt.Errorf("%w %d: %s", errStatus, resp.StatusCode, msg))
 	}
-	var out struct {
-		Text string `json:"text"`
+	var raw map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		return stt.SegmentResult{}, err
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return "", err
-	}
-	return out.Text, nil
+	text, _ := raw["text"].(string)
+	return stt.SegmentResult{Text: text, Raw: raw}, nil
 }

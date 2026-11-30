@@ -93,6 +93,21 @@ func transcribe(t *testing.T, srv *httptest.Server, cfg STTConfig, pcm []byte, r
 	return text
 }
 
+// TestTranscribeResultCarriesTheResponse checks the transcript comes with the
+// response it was read from, which the transcription frame carries.
+func TestTranscribeResultCarriesTheResponse(t *testing.T) {
+	srv, _ := newSTTServer(t, "hello there")
+	tr := &transcriber{cfg: STTConfig{BaseURL: srv.URL}, http: awaitio.Client(nil), shaper: defaultSTTShaper{}}
+
+	res, err := tr.TranscribeResult(t.Context(), make([]byte, 320), 16000)
+	if err != nil {
+		t.Fatalf("TranscribeResult: %v", err)
+	}
+	if raw, ok := res.Raw.(map[string]any); res.Text != "hello there" || !ok || raw["text"] != "hello there" {
+		t.Errorf("result = %+v, want the transcript with the response", res)
+	}
+}
+
 // TestSTTConfigValidate pins the credential the transcription API requires.
 func TestSTTConfigValidate(t *testing.T) {
 	if err := (STTConfig{}).Validate(); err == nil {

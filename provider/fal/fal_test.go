@@ -53,6 +53,25 @@ func TestTranscribe(t *testing.T) {
 	}
 }
 
+// The transcript comes with the response it was read from, which the
+// transcription frame carries.
+func TestTranscribeResultCarriesTheResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"text":" hello ","chunks":[{"text":"hello","timestamp":[0,0.5]}]}`))
+	}))
+	defer srv.Close()
+
+	tr := &transcriber{cfg: Config{APIKey: "k", Endpoint: srv.URL}, http: srv.Client()}
+	res, err := tr.TranscribeResult(context.Background(), []byte{0, 0}, 16000)
+	if err != nil {
+		t.Fatalf("TranscribeResult: %v", err)
+	}
+	raw, ok := res.Raw.(map[string]any)
+	if res.Text != "hello" || !ok || raw["chunks"] == nil {
+		t.Errorf("result = %+v, want the transcript with the whole response", res)
+	}
+}
+
 func TestTranscribeErrorStatus(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "nope", http.StatusUnauthorized)
