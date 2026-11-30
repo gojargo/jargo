@@ -180,6 +180,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **STT usage counts what was submitted.** A streaming service counts the
+  audio it is given even while no session is open, and a segmented service
+  reports a segment's usage as the speech ends, before the segment is queued,
+  so a segment dropped by a cancel is still counted.
 - **An MCP tool is advertised with the properties and required parameters its
   server describes, and nothing else** of the server's input schema
   (`additionalProperties`, `$defs` and the like are left out).

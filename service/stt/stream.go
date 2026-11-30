@@ -1416,7 +1416,8 @@ func (s *StreamService) send(audio []byte) {
 	// has no catching up to do.
 	s.lastAudio = time.Now()
 	s.lastChunk = pcmDuration(int64(len(audio)), s.sendRate)
-	if _, counts := stream.(AudioUsageReporter); stream != nil && !counts {
+	// Audio counts as submitted whether or not a session is there to take it.
+	if _, counts := stream.(AudioUsageReporter); !counts {
 		s.audioBytes += int64(len(audio))
 	}
 	s.mu.Unlock()

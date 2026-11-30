@@ -374,7 +374,7 @@ func (s *SegmentService) ProcessFrame(ctx context.Context, f frames.Frame, dir p
 		if err := s.PushFrame(ctx, f, dir); err != nil {
 			return err
 		}
-		s.endSegment()
+		s.endSegment(ctx)
 		return nil
 	case *frames.InterruptionFrame:
 		// The utterance being measured is not the one that matters any more.
@@ -419,21 +419,34 @@ func (s *SegmentService) bufferAudio(pcm []byte, userID string) {
 
 // endSegment closes the segment the VAD just ended and queues it, padded with
 // trailing silence, for the segment task to transcribe.
-func (s *SegmentService) endSegment() {
+func (s *SegmentService) endSegment(ctx context.Context) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	segment := s.speech.Stop()
 	// A service that can no longer work cannot transcribe this segment. The
 	// buffered audio is released above rather than growing for the rest of the
 	// session.
 	if !s.Usable() {
+		s.mu.Unlock()
 		return
 	}
 	segment = append(segment, silence(s.trailingSilence, s.sampleRate)...)
 	if len(segment) == 0 {
+		s.mu.Unlock()
 		return
 	}
 	rate := s.sampleRate
+	s.mu.Unlock()
+
+	// The padded segment is what the provider receives, so it is what usage is
+	// measured on. It is reported before the segment is queued, against the
+	// span the transcript it produces will open and close.
+	played := pcmDuration(int64(len(segment)), rate)
+	s.tracer.addUsage(frames.STTUsage{AudioSeconds: played.Seconds()})
+	metrics.RecordSTTAudio(ctx, s.TypeName(), s.modelName(), played.Seconds())
+	s.pushUsageMetrics(ctx, played)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.segmentRate > 0 && s.segmentRate != s.sampleRate {
 		// A model that reads one rate is handed the segment at that rate, the
 		// whole segment converted at once.
@@ -681,14 +694,6 @@ func (s *SegmentService) SetRunSTT(run RunSTTFunc) {
 
 // transcribe transcribes one segment and pushes what its run yields.
 func (s *SegmentService) transcribe(ctx context.Context, audio []byte, rate int) {
-	// The audio handed to the transcriber is what this segment is billed on, and
-	// it is reported before the transcription, against the segment's own span,
-	// which the transcript this call produces will open and close.
-	played := pcmDuration(int64(len(audio)), rate)
-	s.tracer.addUsage(frames.STTUsage{AudioSeconds: played.Seconds()})
-	metrics.RecordSTTAudio(ctx, s.TypeName(), s.modelName(), played.Seconds())
-	s.pushUsageMetrics(ctx, played)
-
 	s.pushSegmentFrames(ctx, s.RunSTT()(ctx, audio, rate))
 }
 
