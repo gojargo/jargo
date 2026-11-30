@@ -126,15 +126,22 @@ func TestCharAccumulatorResetDiscardsPartial(t *testing.T) {
 	}
 }
 
-// TestCharAccumulatorTreatsAnyWhitespaceAsABoundary checks tabs and newlines
-// close a word too, not just the space character.
-func TestCharAccumulatorTreatsAnyWhitespaceAsABoundary(t *testing.T) {
+// TestCharAccumulatorSplitsOnlyOnTheSpaceCharacter checks only a space closes
+// a word: a no-break space, a tab or a newline is part of it, as it was in the
+// text.
+func TestCharAccumulatorSplitsOnlyOnTheSpaceCharacter(t *testing.T) {
 	var acc align.CharAccumulator
-	got, err := acc.Add([]string{"a", "\n", "b", "\t"}, []float64{0.1, 0.2, 0.3, 0.4})
+	got, err := acc.Add(
+		[]string{"1", "0", "\u00a0", "0", "0", "0", ",", " ", "a", "\t", "b", " ", "c", "\n"},
+		[]float64{0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4},
+	)
 	if err != nil {
 		t.Fatalf("Add: %v", err)
 	}
-	assertWords(t, got, []align.WordTiming{{Word: "a", Offset: 0.1}, {Word: "b", Offset: 0.3}})
+	assertWords(t, got, []align.WordTiming{{Word: "10\u00a0000,", Offset: 0.1}, {Word: "a\tb", Offset: 0.9}})
+	if wt, ok := acc.Flush(); !ok || wt.Word != "c\n" {
+		t.Errorf("Flush() = %+v, want the word with its newline", wt)
+	}
 }
 
 // TestCharAccumulatorLengthMismatch checks a malformed batch is rejected rather

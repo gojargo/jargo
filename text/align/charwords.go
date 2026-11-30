@@ -16,9 +16,10 @@ var ErrCharTimingLength = errors.New("context: character timing length mismatch"
 // CharAccumulator assembles per-character timings into whole words. Some
 // synthesizers report a start offset for every character (spaces and
 // punctuation included) rather than per word, in batches that need not align
-// with word boundaries. It splits on spaces, gives each word the offset of its
-// first character, and carries a word split across two batches into the next
-// one.
+// with word boundaries. It splits on the space character, gives each word the
+// offset of its first character, and carries a word split across two batches
+// into the next one. Any other whitespace, a no-break space between the digits
+// of a number say, is part of the word, as it was in the text.
 //
 // The zero value is ready to use. It is not safe for concurrent use; a
 // synthesizer drives one per synthesis.
@@ -66,7 +67,7 @@ func (a *CharAccumulator) AddWithDurations(chars []string, starts, durations []f
 		if a.AudioTags && (ch == "[" || ch == "]") {
 			inTag = ch == "["
 		}
-		if strings.TrimSpace(ch) == "" && !inTag {
+		if ch == " " && !inTag {
 			if wt, ok := a.Flush(); ok {
 				if a.WordEnds {
 					wt.End = spaceEnd(starts, durations, i)

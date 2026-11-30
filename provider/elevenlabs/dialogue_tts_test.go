@@ -652,9 +652,9 @@ func TestDialogueAudioTagEndsAWordWithinAChunk(t *testing.T) {
 	s, host := dialogueWithWords(t, "ctx-1")
 	s.expressive = func() bool { return true }
 
-	deliverDialogue(t, s, ttdMessage("ctx-1", "Ten thousand, [short pause] two"))
+	deliverDialogue(t, s, ttdMessage("ctx-1", "10\u00a0000, [short pause] two"))
 
-	if got := host.wordTexts(); !slices.Equal(got, []string{"Ten", "thousand,", "[short pause]"}) {
+	if got := host.wordTexts(); !slices.Equal(got, []string{"10\u00a0000,", "[short pause]"}) {
 		t.Errorf("words = %q, want two still to come", got)
 	}
 }
