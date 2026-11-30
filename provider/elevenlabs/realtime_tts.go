@@ -7,21 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
-	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
-	"github.com/gojargo/jargo/service/wsutil"
 	"github.com/gojargo/jargo/text/align"
 )
 
@@ -167,10 +162,11 @@ func newRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) (*tts.Base, *real
 	// The multi-stream endpoint serves no Eleven v3 or v4 model: the connection
 	// is rejected with a 400 at the handshake, which surfaces as an opaque error
 	// that leaves the service unusable. Say so up front, with a pointer to the
-	// service that does serve them.
+	// services that do serve them.
 	if model := s.cfg.Model; strings.HasPrefix(model, "eleven_v3") || strings.HasPrefix(model, "eleven_v4") {
 		slog.Warn("elevenlabs: this is an Eleven v3/v4 model, which the text-to-speech WebSocket "+
-			"endpoint does not serve; use NewTTS for HTTP streaming", "model", model)
+			"endpoint does not serve; use NewDialogueTTS (real-time) or NewTTS for HTTP streaming",
+			"model", model)
 	}
 	var b *tts.Base
 	if s.cfg.WordTimestamps {
@@ -190,6 +186,10 @@ func newRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) (*tts.Base, *real
 // cfg.
 func newRealtimeSynthesizer(cfg RealtimeTTSConfig) *realtimeSynthesizer {
 	s := &realtimeSynthesizer{cfg: cfg.withDefaults()}
+	s.wsTTS = &wsTTS{
+		proto: s, name: "elevenlabs realtime tts", apiKey: s.cfg.APIKey,
+		sampleRate: s.cfg.SampleRate, wordTimestamps: s.cfg.WordTimestamps,
+	}
 	s.live = newRealtimeTTSSettings(s.cfg)
 	s.refreshConnectionSettings()
 	return s
@@ -204,43 +204,26 @@ type realtimeService interface {
 	WarnUnhandledUpdatedSettings(ctx context.Context, unhandled []string)
 }
 
-// realtimeSynthesizer streams over one connection held open for the call, with
-// one synthesis context per turn.
-//
-// The base's receive loop reads the connection and attributes each message to
-// the context id it carries. Sending a sentence is therefore just a write: it
-// does not wait for the audio of the sentence before it, so the server
-// generates the next while the current is still playing. The audio goes into
-// the base's audio context for that id, which is what pushes it downstream in
-// order.
+// realtimeSynthesizer speaks the text-to-speech multi-stream-input protocol over
+// one connection held open for the call, with one synthesis context per turn.
 type realtimeSynthesizer struct {
-	cfg  RealtimeTTSConfig
-	host tts.AudioContextHost
-	svc  realtimeService
-	ws   *tts.Websocket
+	*wsTTS
+	cfg RealtimeTTSConfig
 
 	// live is the settings store, which the base updates on the frame
 	// goroutine. It is read only there; what the connection needs of it is
-	// copied into conn* below under mu, since a redial reads those from the
+	// copied into the base under mu, since a redial reads those from the
 	// receive loop.
 	live *RealtimeTTSSettings
 
-	// mu guards everything below. It is never held across a call into the
-	// host or a write.
-	mu sync.Mutex
-	// connURL is the endpoint the next connection dials, and spaceless whether
-	// the language set is written without spaces between words.
-	connURL   string
-	spaceless bool
+	// The maps below are guarded by the base's mu.
+	//
 	// contextInitSent holds the contexts whose opening message has gone out on
 	// this connection, which are the only ones a keepalive may name.
 	contextInitSent map[string]bool
 	// alignmentStarted holds the contexts that have been given an alignment
 	// yet, which is what makes the next one utterance-leading or not.
 	alignmentStarted map[string]bool
-	// wordClocks holds each context's word timing state. The server
-	// interleaves the alignment of concurrent contexts on one connection.
-	wordClocks map[string]*wordClock
 }
 
 // timedRealtimeSynthesizer adds word-timestamp streaming on top of
@@ -248,25 +231,6 @@ type realtimeSynthesizer struct {
 type timedRealtimeSynthesizer struct {
 	*realtimeSynthesizer
 }
-
-// wordClock is the word timing state of one context's alignment stream.
-type wordClock struct {
-	// acc carries a word split across alignment messages until it ends.
-	acc align.CharAccumulator
-	// cumulative is how much of this context's audio earlier messages accounted
-	// for, in seconds. ElevenLabs times each message from the start of the audio
-	// it carries, so the offsets have to be rebased onto the context's timeline;
-	// without that every message after the first reports its words as starting
-	// near zero.
-	cumulative float64
-}
-
-// SetAudioContextHost records the host this provider appends its audio to,
-// implementing tts.ContextSynthesizer.
-func (s *realtimeSynthesizer) SetAudioContextHost(h tts.AudioContextHost) { s.host = h }
-
-// SampleRate reports the requested PCM output rate.
-func (s *realtimeSynthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // Metadata reports the ElevenLabs model and voice synthesis is billed against.
 func (s *realtimeSynthesizer) Metadata() tts.Metadata {
@@ -276,15 +240,8 @@ func (s *realtimeSynthesizer) Metadata() tts.Metadata {
 // model is the model the settings name.
 func (s *realtimeSynthesizer) model() string { return s.live.Model.Or(s.cfg.Model) }
 
-// refreshConnectionSettings copies what the connection needs from the settings
-// store. It runs on the frame goroutine, which is where the store is written.
-func (s *realtimeSynthesizer) refreshConnectionSettings() {
-	endpoint := s.endpoint()
-	spaceless := wordTimestampsIncludeInterFrameSpaces(s.live.Language.Or(""))
-	s.mu.Lock()
-	s.connURL, s.spaceless = endpoint, spaceless
-	s.mu.Unlock()
-}
+// language is the language the settings name.
+func (s *realtimeSynthesizer) language() string { return s.live.Language.Or("") }
 
 // wordTimestampsIncludeInterFrameSpaces reports whether the language is written
 // without spaces between words. Chinese (Cantonese included) and Japanese are,
@@ -325,94 +282,8 @@ func (s *realtimeSynthesizer) endpoint() string {
 	return s.cfg.Host + path + "?" + q.Encode()
 }
 
-// Start connects when the pipeline starts, implementing tts.Starter. The
-// handshake to the vendor is the slowest part of a call's first sentence, so
-// leaving it to the first sentence puts it in front of the bot's opening words.
-func (s *realtimeSynthesizer) Start(ctx context.Context) {
-	s.refreshConnectionSettings()
-	s.Connect(ctx)
-}
-
-// Connect opens the connection, then starts the receive loop and the keepalive,
-// implementing tts.WebsocketService.
-func (s *realtimeSynthesizer) Connect(ctx context.Context) {
-	s.ws.Connect()
-	_ = s.ConnectWebsocket(ctx)
-	if s.Connected() {
-		s.ws.StartReceiveTask(ctx)
-		s.ws.CreateKeepaliveTask(ctx, keepaliveInterval, s)
-	}
-}
-
-// Disconnect stops the receive loop and the keepalive and closes the
-// connection, implementing tts.WebsocketService.
-func (s *realtimeSynthesizer) Disconnect(ctx context.Context) {
-	s.ws.Disconnect()
-	s.ws.CancelReceiveTask()
-	s.ws.CancelKeepaliveTask()
-	_ = s.DisconnectWebsocket(ctx)
-}
-
-// ConnectWebsocket opens the connection unless one is open, implementing
-// tts.WebsocketHandler. A failure is reported here and leaves no connection
-// behind, which a redial reads as a failed attempt.
-func (s *realtimeSynthesizer) ConnectWebsocket(ctx context.Context) error {
-	if s.Connected() {
-		return nil
-	}
-	slog.Debug("connecting to elevenlabs realtime tts")
-	s.mu.Lock()
-	endpoint := s.connURL
-	s.mu.Unlock()
-	header := http.Header{}
-	header.Set("xi-api-key", s.cfg.APIKey)
-	conn, err := s.ws.Dial(ctx, endpoint, header, wsutil.DefaultReadLimit)
-	if err != nil {
-		ef := frames.NewErrorFrame(fmt.Sprintf("Unknown error occurred: %v", err))
-		ef.Err = err
-		s.ws.ReportError(ctx, ef, false)
-		return nil
-	}
-	s.ws.SetWebsocket(conn)
-	return nil
-}
-
-// DisconnectWebsocket closes the connection, implementing tts.WebsocketHandler.
-//
-// The protocol tears down in two steps: the service asks ElevenLabs to close,
-// then ElevenLabs closes. The close is sent after that request and waits for
-// the server's own close, up to the close timeout, so the closing handshake is
-// not raced. The server having closed first is the ordinary end of a session
-// and is not an error.
-func (s *realtimeSynthesizer) DisconnectWebsocket(ctx context.Context) error {
-	if s.svc != nil {
-		s.svc.StopAllMetrics(ctx)
-	}
-	defer s.ws.SetWebsocket(nil)
-	c := s.ws.Websocket()
-	if c != nil {
-		slog.Debug("disconnecting from elevenlabs realtime tts")
-		err := s.writeTo(ctx, c, map[string]any{keyCloseSocket: true})
-		switch {
-		case err == nil, closedConnection(err):
-			if err != nil {
-				slog.Debug("elevenlabs realtime tts websocket already closed during disconnect", "err", err)
-			}
-		case s.host != nil:
-			s.host.PushError(ctx, "Unknown error occurred", err, false)
-		}
-		_ = c.Close(websocket.StatusNormalClosure, "")
-		slog.Debug("disconnected from elevenlabs realtime tts")
-	}
-	s.clearConnectionState()
-	return nil
-}
-
-// closedConnection reports whether err is a send failing because the
-// connection was already closed.
-func closedConnection(err error) bool {
-	return websocket.CloseStatus(err) != -1 || errors.Is(err, net.ErrClosed)
-}
+// onConnected has nothing to set up on a new connection.
+func (s *realtimeSynthesizer) onConnected(context.Context) {}
 
 // clearConnectionState drops what the service knew of the contexts on a
 // connection that has closed.
@@ -420,31 +291,6 @@ func (s *realtimeSynthesizer) clearConnectionState() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	clear(s.contextInitSent)
-}
-
-// Connected reports whether a connection is open, implementing
-// tts.WebsocketHandler.
-func (s *realtimeSynthesizer) Connected() bool {
-	c := s.ws.Websocket()
-	return c != nil && !c.Closed()
-}
-
-// ReceiveMessages handles the connection's messages until it ends, implementing
-// tts.WebsocketHandler.
-func (s *realtimeSynthesizer) ReceiveMessages(ctx context.Context) error {
-	c := s.ws.Websocket()
-	if c == nil {
-		return errNotConnected
-	}
-	for {
-		_, data, err := c.Read(ctx)
-		if err != nil {
-			return err
-		}
-		if err := s.handleMessage(data); err != nil {
-			return err
-		}
-	}
 }
 
 // handleMessage handles one server message.
@@ -499,86 +345,9 @@ func (s *realtimeSynthesizer) handleMessage(data []byte) error {
 		s.alignmentStarted = map[string]bool{}
 	}
 	s.alignmentStarted[id] = true
-	spaceless := s.spaceless
 	s.mu.Unlock()
-	words := s.wordTimesFromAlignment(id, alignment.stripLeadingSpaces(!started))
-	if len(words) > 0 {
-		s.host.AddWordTimestamps(id, words, tts.WordTimingOptions{IncludesInterFrameSpaces: spaceless})
-	}
+	s.addWordTimestamps(id, s.wordTimesFromAlignment(id, alignment.stripLeadingSpaces(!started), false))
 	return nil
-}
-
-// finishContext closes a context out once the server has marked it final.
-func (s *realtimeSynthesizer) finishContext(id string) {
-	if s.cfg.WordTimestamps {
-		// The closing word ends on the utterance, not on a space.
-		s.mu.Lock()
-		var last align.WordTiming
-		var ok bool
-		if clock := s.wordClocks[id]; clock != nil {
-			last, ok = clock.acc.Flush()
-		}
-		spaceless := s.spaceless
-		s.mu.Unlock()
-		if ok {
-			s.host.AddWordTimestamps(id, []align.WordTiming{last}, tts.WordTimingOptions{IncludesInterFrameSpaces: spaceless})
-		}
-	}
-	// The stop frame rides the queue behind the audio, so it is pushed only once
-	// the last of that audio has been.
-	stopped := frames.NewTTSStoppedFrame()
-	stopped.ContextID = id
-	s.host.AppendToAudioContext(id, stopped)
-	s.host.RemoveAudioContext(id)
-}
-
-// wordTimesFromAlignment folds one alignment message into the words it
-// completes, on its context's own clock.
-func (s *realtimeSynthesizer) wordTimesFromAlignment(id string, a *charAlignment) []align.WordTiming {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.wordClocks == nil {
-		s.wordClocks = map[string]*wordClock{}
-	}
-	clock := s.wordClocks[id]
-	if clock == nil {
-		// Each word reports where it ends, so the context after this one is
-		// timed from there rather than from where its last word starts.
-		clock = &wordClock{acc: align.CharAccumulator{WordEnds: true}}
-		s.wordClocks[id] = clock
-	}
-	starts := make([]float64, len(a.CharStartTimesMs))
-	for i, ms := range a.CharStartTimesMs {
-		starts[i] = clock.cumulative + ms/1000
-	}
-	lengths := make([]float64, len(a.CharDurationsMs))
-	for i, ms := range a.CharDurationsMs {
-		lengths[i] = ms / 1000
-	}
-	words, err := clock.acc.AddWithDurations(a.Chars, starts, lengths)
-	if err != nil {
-		// The message cannot be timed, but its span still counts below.
-		slog.Error("elevenlabs realtime tts: character timings do not line up", "err", err)
-	}
-	// Alignment times restart at zero in every message, so the clock advances by
-	// each message's span. It has to advance for messages that complete no word
-	// too (trailing punctuation arrives on its own), or every later word is
-	// timestamped early by the shortfall.
-	starts, durations := a.CharStartTimesMs, a.CharDurationsMs
-	switch {
-	case len(starts) > 0 && len(durations) > 0:
-		clock.cumulative += (starts[len(starts)-1] + durations[len(durations)-1]) / 1000
-	case len(words) > 0:
-		clock.cumulative = words[len(words)-1].Offset
-	}
-	return words
-}
-
-// resetWordClock drops a context's word timing state.
-func (s *realtimeSynthesizer) resetWordClock(id string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.wordClocks, id)
 }
 
 // resetAlignmentState drops everything the service tracks for a context.
@@ -590,21 +359,14 @@ func (s *realtimeSynthesizer) resetAlignmentState(id string) {
 	delete(s.contextInitSent, id)
 }
 
-// KeepaliveReady reports whether the connection is open, implementing
-// tts.KeepaliveHandler.
-func (s *realtimeSynthesizer) KeepaliveReady() bool { return s.Connected() }
-
-// SendKeepalive sends empty text, implementing tts.KeepaliveHandler.
+// sendKeepalive sends empty text.
 //
 // It names the active context only once that context's opening message, which
 // carries the voice settings, has gone out. Otherwise the keepalive would be
 // the context's first message, with no voice settings, and ElevenLabs would
 // reject the opening message that follows. A keepalive naming no context keeps
 // the connection open just as well until then.
-func (s *realtimeSynthesizer) SendKeepalive(ctx context.Context) error {
-	if !s.Connected() {
-		return nil
-	}
+func (s *realtimeSynthesizer) sendKeepalive(ctx context.Context) error {
 	msg := map[string]any{keyText: ""}
 	if id := s.svc.ActiveAudioContextID(); id != "" {
 		s.mu.Lock()
@@ -617,71 +379,20 @@ func (s *realtimeSynthesizer) SendKeepalive(ctx context.Context) error {
 	return s.send(ctx, msg)
 }
 
-// send writes one JSON message on the open connection.
-func (s *realtimeSynthesizer) send(ctx context.Context, msg map[string]any) error {
-	c := s.ws.Websocket()
-	if c == nil {
-		return errNotConnected
-	}
-	return s.writeTo(ctx, c, msg)
-}
-
-// writeTo writes one JSON message on c.
-func (s *realtimeSynthesizer) writeTo(ctx context.Context, c wsservice.Connection, msg map[string]any) error {
-	payload, err := json.Marshal(msg)
-	if err != nil {
-		return err
-	}
-	return c.Write(ctx, websocket.MessageText, payload)
-}
-
-// RunTTS sends one sentence on the turn's context, opening that context on the
-// wire the first time it is used. It yields nothing: the call returns once the
-// text is sent, and the audio arrives on the receive loop, which appends it to
-// the context it belongs to.
-//
-// A connection that has closed is opened again first. A send that fails ends
-// the context's synthesis with a stop frame and is reported.
-func (s *realtimeSynthesizer) RunTTS(
-	ctx context.Context, text, contextID string, yield func(f frames.Frame) error,
-) error {
-	if !s.Connected() {
-		s.Connect(ctx)
-	}
-	if !s.Connected() {
-		slog.Warn("elevenlabs realtime tts: websocket unavailable after reconnect, skipping TTS")
-		return errWebsocketUnavailable
-	}
-	if err := s.sendText(ctx, text, contextID); err != nil {
-		if yield != nil {
-			stopped := frames.NewTTSStoppedFrame()
-			stopped.ContextID = contextID
-			_ = yield(stopped)
-		}
-		return fmt.Errorf("%w: %w", errRealtimeTTS, err)
-	}
-	return nil
-}
-
-// sendText sends text on the context, opening the context first if its opening
-// message has not gone out on this connection.
-func (s *realtimeSynthesizer) sendText(ctx context.Context, text, contextID string) error {
+// contextOpened reports whether the context's opening message has gone out on
+// this connection.
+func (s *realtimeSynthesizer) contextOpened(contextID string) bool {
 	s.mu.Lock()
-	opened := s.contextInitSent[contextID]
-	s.mu.Unlock()
-	if !opened {
-		s.resetWordClock(contextID)
-		if err := s.sendContextInit(ctx, contextID); err != nil {
-			return err
-		}
+	defer s.mu.Unlock()
+	return s.contextInitSent[contextID]
+}
+
+// sendText sends text on the context.
+func (s *realtimeSynthesizer) sendText(ctx context.Context, text, contextID string) error {
+	if contextID == "" {
+		return nil
 	}
-	if contextID != "" {
-		if err := s.send(ctx, map[string]any{keyText: text, keyContextID: contextID}); err != nil {
-			return err
-		}
-	}
-	tts.StartUsageMetrics(ctx, text)
-	return nil
+	return s.send(ctx, map[string]any{keyText: text, keyContextID: contextID})
 }
 
 // sendContextInit opens a context. The opening message carries the voice
@@ -717,27 +428,6 @@ func (s *realtimeSynthesizer) FlushAudio(ctx context.Context, contextID string) 
 		return
 	}
 	_ = s.send(ctx, map[string]any{keyContextID: contextID, keyFlush: true})
-}
-
-// OnTurnContextCompleted closes the server-side context once the turn's text has
-// all been sent, implementing tts.TurnContextCompleter. Closing is what makes the
-// final marker arrive immediately after the last audio byte rather than after the
-// server waits to see whether more text is coming.
-func (s *realtimeSynthesizer) OnTurnContextCompleted(ctx context.Context, contextID string) {
-	s.closeContext(ctx, contextID)
-}
-
-// OnAudioContextInterrupted stops the server generating into a context nobody is
-// listening to, implementing tts.AudioContextInterrupter.
-func (s *realtimeSynthesizer) OnAudioContextInterrupted(ctx context.Context, contextID string) {
-	s.closeContext(context.WithoutCancel(ctx), contextID)
-	s.resetAlignmentState(contextID)
-}
-
-// OnAudioContextCompleted releases the state kept for a context that has
-// finished playing, implementing tts.AudioContextCompleter.
-func (s *realtimeSynthesizer) OnAudioContextCompleted(_ context.Context, contextID string) {
-	s.resetAlignmentState(contextID)
 }
 
 // closeContext closes a server-side context to free it. ElevenLabs leaves

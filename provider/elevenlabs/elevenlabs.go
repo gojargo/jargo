@@ -9,7 +9,9 @@
 // connection setup before its first audio; it also reports word-level timing,
 // which lets the assistant context record what was actually spoken when a turn
 // is cut short. Prefer it for conversation, where the pause between one
-// synthesized sentence and the next is heard.
+// synthesized sentence and the next is heard. NewDialogueTTS speaks the
+// Text-to-Dialogue protocol the same way, for the Eleven v3 and v4 models,
+// which the text-to-speech WebSocket endpoint does not serve.
 //
 // The package also provides streaming speech-to-text (NewSTT, NewRealtimeSTT).
 package elevenlabs

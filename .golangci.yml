@@ -129,6 +129,9 @@ linters:
           disabled: false
     misspell:
       locale: US
+      # ElevenLabs names its endpoint Text-to-Dialogue.
+      ignore-rules:
+        - dialogue
   exclusions:
     generated: lax
     rules:

@@ -1,11 +1,6 @@
 package elevenlabs
 
 import (
-	"context"
-	"log/slog"
-	"slices"
-
-	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 )
@@ -101,54 +96,11 @@ func (s *RealtimeTTSSettings) voiceSettings() *VoiceSettings {
 // implementing tts.SettingsHolder.
 func (s *realtimeSynthesizer) Settings() any { return s.live }
 
-// ServiceLanguage names a language the way ElevenLabs does, implementing
-// tts.LanguageNamer. Without it a neutral name and the stored code would be in
-// different vocabularies, and the same language would read as a change.
-func (s *realtimeSynthesizer) ServiceLanguage(l language.Language) string {
-	return elevenlabsLanguage(l)
-}
+// urlFields are the settings carried in the connection URL.
+func (s *realtimeSynthesizer) urlFields() []string { return realtimeURLFields }
 
-// UpdateSettings acts on a change, implementing tts.SettingsUpdater.
-//
-// A setting carried in the connection URL only takes effect on a new
-// connection, so the service disconnects and connects again. A voice control
-// is sent when a context opens, so every open context is closed and the next
-// one opens with the new values. A reconnect applies every setting; otherwise
-// the fields neither path applies are reported as not taking effect.
-func (s *realtimeSynthesizer) UpdateSettings(ctx context.Context, changed settings.Changed) error {
-	if len(changed) == 0 {
-		return nil
-	}
-	s.refreshConnectionSettings()
-
-	urlChanged := changedAny(changed, realtimeURLFields)
-	voiceSettingsChanged := changedAny(changed, realtimeVoiceSettingsFields)
-
-	switch {
-	case urlChanged:
-		slog.Debug("elevenlabs realtime tts: a URL setting changed, reconnecting", "fields", changed.String())
-		s.Disconnect(ctx)
-		s.Connect(ctx)
-	case voiceSettingsChanged:
-		slog.Debug("elevenlabs realtime tts: voice settings changed, closing the open contexts to apply them",
-			"fields", changed.String())
-		for _, id := range s.svc.AudioContextIDs() {
-			s.closeContext(ctx, id)
-			s.resetAlignmentState(id)
-		}
-	}
-
-	if !urlChanged {
-		handled := append(append([]string(nil), realtimeURLFields...), realtimeVoiceSettingsFields...)
-		s.svc.WarnUnhandledUpdatedSettings(ctx, changed.Except(handled...))
-	}
-	return nil
-}
-
-// changedAny reports whether any of fields changed.
-func changedAny(changed settings.Changed, fields []string) bool {
-	return slices.ContainsFunc(fields, changed.Has)
-}
+// voiceSettingsFields are the settings carried in a context's opening message.
+func (s *realtimeSynthesizer) voiceSettingsFields() []string { return realtimeVoiceSettingsFields }
 
 // Compile-time checks that the synthesizer takes settings the way the base
 // applies them.

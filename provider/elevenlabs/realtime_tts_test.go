@@ -814,8 +814,8 @@ func realtimeWarnings(t *testing.T, model string) string {
 func TestRealtimeTTSWarnsOnV3V4Models(t *testing.T) {
 	for _, model := range []string{"eleven_v3", "eleven_v4_turbo"} {
 		logged := realtimeWarnings(t, model)
-		if !strings.Contains(logged, model) || !strings.Contains(logged, "NewTTS") {
-			t.Errorf("%s: logged %q, want a warning naming the model and NewTTS", model, logged)
+		if !strings.Contains(logged, model) || !strings.Contains(logged, "NewDialogueTTS") {
+			t.Errorf("%s: logged %q, want a warning naming the model and NewDialogueTTS", model, logged)
 		}
 	}
 }
