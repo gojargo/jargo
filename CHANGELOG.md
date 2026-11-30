@@ -41,6 +41,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Sarvam TTS reports a Sarvam error once and ends the turn it cut short at
   once**, instead of reporting it twice and holding up the next turn for the
   stop-frame timeout.
+- **`eval.ClassifierJudgeConfig.MaxTokens` reaches the call that explains a
+  whole conversation** when it is larger than the budget sized from the
+  number of verdicts, so an explainer that thinks before answering can be
+  given room to write its reasons.
 
 ## [1.1.0] - 2026-11-29
 

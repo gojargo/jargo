@@ -277,7 +277,11 @@ type ClassifierJudgeConfig struct {
 	// ("still working on it...") is judged that way.
 	AllowContinue *bool
 	// MaxTokens caps the explainer's answer for one reason; zero uses 200,
-	// enough for a short sentence.
+	// enough for a short sentence. The call that explains a whole conversation
+	// writes several reasons, so it gets room for each of them, and never less
+	// than this. Tokens the explainer spends thinking count against the cap:
+	// raise it for an explainer that thinks first, or its reasons come back
+	// empty.
 	MaxTokens int
 }
 
@@ -1023,7 +1027,7 @@ func (e *explainer) explainRun(
 		return cached
 	}
 	// Room for a reason per verdict; a budget sized for one cuts it short.
-	budget := max(300, 50*len(verdicts)+80)
+	budget := max(300, 50*len(verdicts)+80, e.maxTokens)
 	schema := runSchema(goal != nil, turns)
 	reasons := runReasons{turns: map[string]map[int]string{}}
 	for attempt := 1; attempt <= 2; attempt++ {

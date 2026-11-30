@@ -428,3 +428,52 @@ func TestARunIsExplainedFromTheWholeTranscript(t *testing.T) {
 		t.Fatalf("instruction = %q", c.instruction)
 	}
 }
+
+// explainRun returns the max tokens the explainer is asked with for a run with
+// three verdicts to explain.
+func explainRun(t *testing.T, opts ...func(*eval.ClassifierJudgeConfig)) int {
+	t.Helper()
+	explainer := &explainerLLM{replies: []string{
+		`{"goal": "never booked", "turns": {"polite": {"1": "curt", "2": "curt"}}}`,
+	}}
+	j, _ := runJudge(t, runAnswers(0.1, map[string]map[string]float64{
+		"No.": turnAnswer(0.1), "Still no.": turnAnswer(0.1),
+	}, ""), explainer, opts...)
+	j.AddUserMessage("Book a table at six.")
+	j.AddAssistantMessage("No.")
+	j.AddUserMessage("Please?")
+	j.AddAssistantMessage("Still no.")
+
+	verdicts := j.EvaluateRun(t.Context(), polite, "a table is booked")
+
+	if verdicts.Goal.Reason != "never booked" {
+		t.Errorf("goal reason = %q, want %q", verdicts.Goal.Reason, "never booked")
+	}
+	var reasons []string
+	for _, v := range verdicts.Turns["polite"] {
+		reasons = append(reasons, v.Reason)
+	}
+	if !slices.Equal(reasons, []string{"curt", "curt"}) {
+		t.Errorf("turn reasons = %v, want [curt curt]", reasons)
+	}
+	calls := explainer.recorded()
+	if len(calls) != 1 {
+		t.Fatalf("the explainer was asked %d times, want once", len(calls))
+	}
+	return calls[0].maxTokens
+}
+
+func TestMaxTokensRaisesTheCapOnARun(t *testing.T) {
+	if got := explainRun(t, func(cfg *eval.ClassifierJudgeConfig) { cfg.MaxTokens = 2000 }); got != 2000 {
+		t.Errorf("max tokens = %d, want 2000", got)
+	}
+}
+
+func TestARunKeepsRoomForItsReasonsUnderASmallMaxTokens(t *testing.T) {
+	if got := explainRun(t, func(cfg *eval.ClassifierJudgeConfig) { cfg.MaxTokens = 64 }); got != 300 {
+		t.Errorf("max tokens = %d, want 300", got)
+	}
+	if got := explainRun(t); got != 300 {
+		t.Errorf("max tokens = %d, want 300", got)
+	}
+}
