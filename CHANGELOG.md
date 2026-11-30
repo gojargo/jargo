@@ -25,6 +25,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   and resends the audio Soniox is missing, so no audio or transcript is lost.
   Off by default, since Soniox bills the up to 20 s a dropped stream waits for
   the reconnect.
+- **`deepgram.NewFluxHTTPTTS`** synthesizes Deepgram Flux voices over the batch
+  HTTP API (`POST /v2/speak`), one request per sentence. Use it where a
+  websocket TTS service does not fit, such as the caller voice in evals,
+  including for languages that only have Flux voices, like Hindi.
 
 ### Fixed
 
