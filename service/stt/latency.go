@@ -51,6 +51,11 @@ const (
 	NvidiaTTFSP99  = DefaultTTFSP99
 	WhisperTTFSP99 = DefaultTTFSP99
 
+	// SarvamRealtimeTTFSP99 is Sarvam's realtime endpoint, and SarvamHTTPTTFSP99
+	// its synchronous REST API, one request per speech segment.
+	SarvamRealtimeTTFSP99 = DefaultTTFSP99
+	SarvamHTTPTTFSP99     = DefaultTTFSP99
+
 	// Not yet measured.
 	RimeTTFSP99 = DefaultTTFSP99
 	// DeepgramSegmentedTTFSP99 is Deepgram's pre-recorded API, one request
