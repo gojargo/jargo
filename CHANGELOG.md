@@ -38,6 +38,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   passes through unfiltered**: the lifecycle frames, system frames unless
   `WithFilterSystemFrames` is set, and frames moving in the direction it does
   not gate.
+- **Sarvam TTS reports a Sarvam error once and ends the turn it cut short at
+  once**, instead of reporting it twice and holding up the next turn for the
+  stop-frame timeout.
 
 ## [1.1.0] - 2026-11-29
 

@@ -476,8 +476,8 @@ func TestFinalEventEndsTheContext(t *testing.T) {
 	}
 }
 
-// An error the server reports is pushed, and handed to the context playing,
-// with the request ID the server gives it.
+// An error the server reports is pushed once, with the request ID the server
+// gives it, and ends the context playing.
 func TestServerErrorIsReported(t *testing.T) {
 	tests := []struct {
 		name, msg, want string
@@ -505,14 +505,53 @@ func TestServerErrorIsReported(t *testing.T) {
 			if got := host.reported(); !slices.Equal(got, []string{tt.want}) {
 				t.Errorf("reported %v, want %q", got, tt.want)
 			}
-			got := host.framesFor("c1")
-			if len(got) != 1 {
-				t.Fatalf("frames = %v, want one error frame", got)
+			if got := host.framesFor("c1"); len(got) != 0 {
+				t.Errorf("frames = %v, want none appended to the context", got)
 			}
-			if ef, ok := got[0].(*frames.ErrorFrame); !ok || ef.Error != tt.want {
-				t.Errorf("frame = %v, want %q on the context", got[0], tt.want)
+			if host.AudioContextAvailable("c1") {
+				t.Error("the context is still open after the error")
 			}
 		})
+	}
+}
+
+// A Sarvam error is reported once, and the turn it cut short ends right away
+// instead of waiting out the stop-frame timeout.
+func TestAServerErrorIsReportedOnceAndEndsTheTurn(t *testing.T) {
+	server := newTTSFakeServer(t, onText(map[string]any{
+		"type": "error", "data": map[string]any{"message": "Unable to process text"},
+	}))
+	b := NewTTS(TTSConfig{APIKey: "k", URL: server.url})
+	r := runPipeline(t, b.Base)
+
+	startedAt := time.Now()
+	r.task.QueueFrame(frames.NewTTSSpeakFrame("Hello."))
+	r.waitFor(func(f frames.Frame) bool { _, ok := f.(*frames.TTSStoppedFrame); return ok })
+	stoppedAfter := time.Since(startedAt)
+	time.Sleep(500 * time.Millisecond)
+	r.cancel()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var sarvamErrors, stops int
+	for _, f := range r.up {
+		if ef, ok := f.(*frames.ErrorFrame); ok && strings.Contains(ef.Error, "TTS Error") {
+			sarvamErrors++
+		}
+	}
+	for _, f := range r.down {
+		if _, ok := f.(*frames.TTSStoppedFrame); ok {
+			stops++
+		}
+	}
+	if sarvamErrors != 1 {
+		t.Errorf("%d Sarvam errors reported, want one", sarvamErrors)
+	}
+	if stops != 1 {
+		t.Errorf("%d TTSStoppedFrames, want one", stops)
+	}
+	if stoppedAfter >= time.Second {
+		t.Errorf("the turn ended after %v, want it ended right away", stoppedAfter)
 	}
 }
 
@@ -838,15 +877,24 @@ type run struct {
 
 	mu   sync.Mutex
 	down []frames.Frame
+	up   []frames.Frame
 }
 
 func runPipeline(t *testing.T, b *tts.Base) *run {
 	t.Helper()
 	r := &run{t: t, done: make(chan error, 1)}
-	r.task = pipeline.NewWorker(pipeline.New(b), pipeline.WorkerConfig{ReachedDownstreamFilter: pipeline.AnyFrame})
+	r.task = pipeline.NewWorker(pipeline.New(b), pipeline.WorkerConfig{
+		ReachedDownstreamFilter: pipeline.AnyFrame,
+		ReachedUpstreamFilter:   pipeline.AnyFrame,
+	})
 	event.On(&r.task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
 		r.mu.Lock()
 		r.down = append(r.down, f)
+		r.mu.Unlock()
+	})
+	event.On(&r.task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
+		r.mu.Lock()
+		r.up = append(r.up, f)
 		r.mu.Unlock()
 	})
 	go func() { r.done <- r.task.Run(context.Background()) }()

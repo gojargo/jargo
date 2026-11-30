@@ -531,8 +531,8 @@ type ttsMessage struct {
 // a message belongs to, so it is taken to be the context playing.
 //
 // The final event says the context's synthesis is complete, which ends it at
-// once rather than after the stop-frame timeout. An error is reported, with the
-// request ID Sarvam gives it, and handed to the context playing.
+// once rather than after the stop-frame timeout. An error is reported once,
+// with the request ID Sarvam gives it, and ends the context playing.
 func (s *synthesizer) handleMessage(ctx context.Context, data []byte) error {
 	var m ttsMessage
 	if err := json.Unmarshal(data, &m); err != nil {
@@ -560,6 +560,7 @@ func (s *synthesizer) handleMessage(ctx context.Context, data []byte) error {
 			s.host.RemoveAudioContext(contextID)
 		}
 	case m.Type == "error":
+		s.svc.StopAllMetrics(ctx)
 		msg := "TTS Error: " + m.Data.Message
 		if m.Data.RequestID != "" {
 			msg += " (request ID: " + m.Data.RequestID + ")"
@@ -569,7 +570,11 @@ func (s *synthesizer) handleMessage(ctx context.Context, data []byte) error {
 			strings.Contains(lower, "timeout") {
 			slog.Warn("sarvam tts: connection timeout detected, the service may need a restart")
 		}
-		s.host.AppendToAudioContext(contextID, frames.NewErrorFrame(msg))
+		// No more audio is coming for the context playing, so it ends now
+		// rather than after the stop-frame timeout.
+		if contextID != "" && s.host.AudioContextAvailable(contextID) {
+			s.host.RemoveAudioContext(contextID)
+		}
 	}
 	return nil
 }
