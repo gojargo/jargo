@@ -417,7 +417,9 @@ func (s *sttStream) Recv() ([]stt.Result, error) {
 			if m.Text == "" {
 				continue
 			}
-			return []stt.Result{{Text: m.Text, Final: m.IsFinal, Language: m.Language}}, nil
+			var raw map[string]any
+			_ = json.Unmarshal(data, &raw)
+			return []stt.Result{{Text: m.Text, Final: m.IsFinal, Language: m.Language, Raw: raw}}, nil
 		case "error":
 			// An error the server reports in band leaves the session open: it is
 			// reported, and reading carries on.

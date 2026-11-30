@@ -133,6 +133,10 @@ func TestRecvSkipsWhatCarriesNoTranscript(t *testing.T) {
 	if res[0].FromFinalize {
 		t.Fatal("a transcript Deepgram sent on its own does not answer a finalize")
 	}
+	// The transcript carries the message Deepgram sent.
+	if raw, ok := res[0].Raw.(map[string]any); !ok || raw["type"] != msgResults || raw["is_final"] != true {
+		t.Fatalf("raw = %v, want the results message", res[0].Raw)
+	}
 }
 
 // Deepgram answers a finalize with nothing left to say when the transcript went

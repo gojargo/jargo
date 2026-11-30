@@ -385,6 +385,14 @@ type sttPhrase struct {
 	DisplayText       string `json:"DisplayText"`       //nolint:tagliatelle // Azure wire field
 }
 
+// rawBody is a message's body as the service sent it, which its transcript
+// carries.
+func rawBody(body []byte) map[string]any {
+	var m map[string]any
+	_ = json.Unmarshal(body, &m)
+	return m
+}
+
 // Recv reads the next transcript. Azure ends a turn after each utterance, so a
 // turn.end silently opens the next one and the loop continues.
 func (s *sttStream) Recv() ([]stt.Result, error) {
@@ -403,7 +411,7 @@ func (s *sttStream) Recv() ([]stt.Result, error) {
 			if json.Unmarshal(msg.body, &h) != nil || h.Text == "" {
 				continue
 			}
-			return []stt.Result{{Text: h.Text, Final: false, Language: s.lang}}, nil
+			return []stt.Result{{Text: h.Text, Final: false, Language: s.lang, Raw: rawBody(msg.body)}}, nil
 		case pathPhrase:
 			var p sttPhrase
 			if json.Unmarshal(msg.body, &p) != nil {
@@ -412,7 +420,9 @@ func (s *sttStream) Recv() ([]stt.Result, error) {
 			if p.RecognitionStatus != recognitionSuccess || p.DisplayText == "" {
 				continue
 			}
-			return []stt.Result{{Text: p.DisplayText, Final: true, EndOfTurn: true, Language: s.lang}}, nil
+			return []stt.Result{{
+				Text: p.DisplayText, Final: true, EndOfTurn: true, Language: s.lang, Raw: rawBody(msg.body),
+			}}, nil
 		case pathTurnEnd:
 			// Continuous recognition is a sequence of turns, each opened by the
 			// client. Without this the session goes quiet after one utterance.

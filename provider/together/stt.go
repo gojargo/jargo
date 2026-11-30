@@ -161,16 +161,25 @@ func (s *stream) Recv() ([]stt.Result, error) {
 		switch evt.Type {
 		case "conversation.item.input_audio_transcription.delta":
 			if text := strings.TrimSpace(evt.Transcript); text != "" {
-				return []stt.Result{{Text: text, Final: false, Language: s.lang}}, nil
+				return []stt.Result{{Text: text, Final: false, Language: s.lang, Raw: rawEvent(data)}}, nil
 			}
 		case "conversation.item.input_audio_transcription.completed":
 			if text := strings.TrimSpace(evt.Transcript); text != "" {
-				return []stt.Result{{Text: text, Final: true, EndOfTurn: true, Language: s.lang}}, nil
+				return []stt.Result{{
+					Text: text, Final: true, EndOfTurn: true, Language: s.lang, Raw: rawEvent(data),
+				}}, nil
 			}
 		case "conversation.item.input_audio_transcription.failed", "error":
 			return nil, fmt.Errorf("%w: %s", errSTT, evt.Error.Message)
 		}
 	}
+}
+
+// rawEvent is an event as the server sent it, which its transcript carries.
+func rawEvent(data []byte) map[string]any {
+	var m map[string]any
+	_ = json.Unmarshal(data, &m)
+	return m
 }
 
 // Close closes the session socket.

@@ -208,6 +208,8 @@ const (
 type transcriptUpdate struct {
 	kind updateKind
 	text string
+	// raw is the response it came in, which the interim transcript carries.
+	raw any
 }
 
 // transcriptFinal is the completed transcript of a stream.
@@ -215,6 +217,8 @@ type transcriptFinal struct {
 	text string
 	// language is the BCP-47 tag Rime resolved the language to.
 	language string
+	// raw is the response it came in, which the transcript carries.
+	raw any
 }
 
 // streamOptions configures one recognition stream.
@@ -677,7 +681,7 @@ func (s *transcriptState) accept(
 			return transcriptUpdate{}, false, errTextLimit()
 		}
 		s.text += delta.GetText()
-		return transcriptUpdate{kind: updateDelta, text: delta.GetText()}, true, nil
+		return transcriptUpdate{kind: updateDelta, text: delta.GetText(), raw: message}, true, nil
 	}
 	hypothesis := message.GetHypothesis()
 	done := message.GetDone()
@@ -688,9 +692,13 @@ func (s *transcriptState) accept(
 		if err := s.acceptHypothesis(hypothesis); err != nil {
 			return transcriptUpdate{}, false, err
 		}
-		return transcriptUpdate{kind: updatePartial, text: hypothesis.GetText()}, true, nil
+		return transcriptUpdate{kind: updatePartial, text: hypothesis.GetText(), raw: message}, true, nil
 	}
-	return transcriptUpdate{}, false, s.acceptDone(done, inputDone)
+	if err := s.acceptDone(done, inputDone); err != nil {
+		return transcriptUpdate{}, false, err
+	}
+	s.final.raw = message
+	return transcriptUpdate{}, false, nil
 }
 
 // acceptAccepted takes Rime's confirmation of the stream's configuration.

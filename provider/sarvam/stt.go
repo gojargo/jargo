@@ -624,11 +624,14 @@ func (s *stream) Recv() ([]stt.Result, error) {
 			if text == "" {
 				continue
 			}
+			var raw map[string]any
+			_ = json.Unmarshal(data, &raw)
 			return []stt.Result{{
 				Text:      text,
 				Final:     true,
 				EndOfTurn: true,
 				Language:  s.language(m.Data.LanguageCode),
+				Raw:       raw,
 			}}, nil
 		}
 	}

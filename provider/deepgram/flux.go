@@ -811,6 +811,7 @@ func (s *fluxStream) handleUnconfirmed(data []byte) (bool, error) {
 	case fluxMsgError:
 		return false, s.fatal(m)
 	case fluxMsgTurnInfo:
+		_ = json.Unmarshal(data, &m.raw)
 		s.trackTurn(m)
 		s.queueTurnEvent(m)
 		s.pending = append(s.pending, s.results(m)...)
@@ -995,6 +996,8 @@ type fluxMessage struct {
 	Description string     `json:"description"`
 	Languages   []string   `json:"languages"`
 	Words       []fluxWord `json:"words"`
+	// raw is a TurnInfo message as Flux sent it, which its transcripts carry.
+	raw map[string]any
 }
 
 // errCode is the code naming the failure, from whichever field carries it.
@@ -1074,6 +1077,7 @@ func (s *fluxStream) Recv() ([]stt.Result, error) {
 		case fluxMsgError:
 			return nil, s.fatal(m)
 		case fluxMsgTurnInfo:
+			_ = json.Unmarshal(data, &m.raw)
 			s.trackTurn(m)
 			s.queueTurnEvent(m)
 			if res := s.results(m); len(res) > 0 {
@@ -1135,7 +1139,11 @@ func withoutTurnProposals(res []stt.Result) []stt.Result {
 	out := res[:0]
 	for _, r := range res {
 		r.Speech = stt.SpeechUnknown
-		if r != (stt.Result{}) {
+		// The raw message is not something to report on its own, and a map
+		// cannot be compared.
+		bare := r
+		bare.Raw = nil
+		if bare != (stt.Result{}) {
 			out = append(out, r)
 		}
 	}
@@ -1278,7 +1286,7 @@ func fluxResults(m fluxMessage, model string, minConf *float64) []stt.Result {
 		if m.Transcript == "" {
 			return nil
 		}
-		return []stt.Result{{Text: m.Transcript, Final: false, Language: lang}}
+		return []stt.Result{{Text: m.Transcript, Final: false, Language: lang, Raw: m.raw}}
 	case fluxEventEagerEndOfTurn:
 		if m.Transcript == "" {
 			return nil
@@ -1286,7 +1294,7 @@ func fluxResults(m fluxMessage, model string, minConf *float64) []stt.Result {
 		// Flux predicts the turn has ended without committing to it. That is not
 		// an interim transcript: a reply may be generated from it, which nothing
 		// would do for a partial, and it is withdrawn on TurnResumed.
-		return []stt.Result{{Text: m.Transcript, EagerEndOfTurn: true, Language: lang}}
+		return []stt.Result{{Text: m.Transcript, EagerEndOfTurn: true, Language: lang, Raw: m.raw}}
 	case fluxEventEndOfTurn:
 		if !confidenceOK(m.Words, minConf) {
 			slog.Warn("transcription confidence is below the configured floor, dropping the text",
@@ -1300,7 +1308,7 @@ func fluxResults(m fluxMessage, model string, minConf *float64) []stt.Result {
 		return []stt.Result{{
 			Text: m.Transcript, Final: true, EndOfTurn: true,
 			FromFinalize: m.Trigger == fluxTriggerManual,
-			Language:     lang, Speech: stt.SpeechStopped,
+			Language:     lang, Speech: stt.SpeechStopped, Raw: m.raw,
 		}}
 	case fluxEventTurnResumed:
 		// The user was not finished after all, so any prediction Flux made about

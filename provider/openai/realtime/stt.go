@@ -319,13 +319,15 @@ func (s *sttStream) Recv() ([]stt.Result, error) {
 				continue
 			}
 			s.partial += m.Delta
-			return []stt.Result{{Text: s.partial, Final: false, Language: s.lang}}, nil
+			return []stt.Result{{Text: s.partial, Final: false, Language: s.lang, Raw: rawEvent(data)}}, nil
 		case sttEventCompleted:
 			s.partial = ""
 			if m.Transcript == "" {
 				continue
 			}
-			return []stt.Result{{Text: m.Transcript, Final: true, EndOfTurn: s.serverVAD, Language: s.lang}}, nil
+			return []stt.Result{{
+				Text: m.Transcript, Final: true, EndOfTurn: s.serverVAD, Language: s.lang, Raw: rawEvent(data),
+			}}, nil
 		case sttEventSpeechStarted:
 			return []stt.Result{{Speech: stt.SpeechStarted}}, nil
 		case sttEventSpeechStopped:
@@ -335,6 +337,13 @@ func (s *sttStream) Recv() ([]stt.Result, error) {
 			return nil, fmt.Errorf("%w: %s", errServer, m.Error.Message)
 		}
 	}
+}
+
+// rawEvent is an event as the server sent it, which its transcript carries.
+func rawEvent(data []byte) map[string]any {
+	var m map[string]any
+	_ = json.Unmarshal(data, &m)
+	return m
 }
 
 // Finalize commits the audio buffer when the local VAD reports the user

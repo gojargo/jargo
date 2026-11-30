@@ -644,6 +644,12 @@ func (s *turnsStream) Recv() ([]stt.Result, error) {
 		if json.Unmarshal(data, &m) != nil {
 			continue
 		}
+		// What a transcript carries: the event as the server sent it.
+		raw := func() map[string]any {
+			var r map[string]any
+			_ = json.Unmarshal(data, &r)
+			return r
+		}
 		switch m.Type {
 		case turnsUpdate:
 			call(s.cfg.OnTurnUpdate, m.Transcript)
@@ -651,7 +657,7 @@ func (s *turnsStream) Recv() ([]stt.Result, error) {
 				continue
 			}
 			s.turnText = m.Transcript
-			return []stt.Result{{Text: m.Transcript, Final: false}}, nil
+			return []stt.Result{{Text: m.Transcript, Final: false, Raw: raw()}}, nil
 		case turnsStart:
 			call(s.cfg.OnTurnStart, m.Transcript)
 			s.inTurn, s.turnText = true, m.Transcript
@@ -664,14 +670,16 @@ func (s *turnsStream) Recv() ([]stt.Result, error) {
 			}
 			return []stt.Result{{
 				Text: m.Transcript, Final: true, EndOfTurn: true, Speech: stt.SpeechStopped,
-				Language: detectedLanguage(m),
+				Language: detectedLanguage(m), Raw: raw(),
 			}}, nil
 		case turnsEagerEnd:
 			// A prediction the server may retract, so it opens no boundary
 			// here. It is answered when eager end of turn is on, which the
 			// service decides, and reported to an application that wants it.
 			call(s.cfg.OnTurnEagerEnd, m.Transcript)
-			return []stt.Result{{Text: m.Transcript, EagerEndOfTurn: true, Language: detectedLanguage(m)}}, nil
+			return []stt.Result{{
+				Text: m.Transcript, EagerEndOfTurn: true, Language: detectedLanguage(m), Raw: raw(),
+			}}, nil
 		case turnsResume:
 			// The eager end above, retracted.
 			if s.cfg.OnTurnResume != nil {

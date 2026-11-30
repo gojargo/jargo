@@ -101,13 +101,29 @@ func TestGoogleFinalResultEmitsFinalizedTranscriptionFrame(t *testing.T) {
 	}
 
 	got := drained(s)
+	// Each transcript carries the result Google sent.
+	for i, r := range got {
+		if res, ok := r.Raw.(*speechpb.StreamingRecognitionResult); !ok ||
+			res.GetAlternatives()[0].GetTranscript() != r.Text {
+			t.Errorf("result %d raw = %v, want the recognition result", i, r.Raw)
+		}
+	}
 	want := []stt.Result{
 		{Text: "hel", Language: "en-US"},
 		{Text: "hello", Final: true, EndOfTurn: true, Language: "en-US"},
 	}
-	if !slices.Equal(got, want) {
+	if got := withoutRaw(got); !slices.Equal(got, want) {
 		t.Errorf("results = %+v, want %+v", got, want)
 	}
+}
+
+// withoutRaw is rs with the provider's own result left out, for comparing.
+func withoutRaw(rs []stt.Result) []stt.Result {
+	out := slices.Clone(rs)
+	for i := range out {
+		out[i].Raw = nil
+	}
+	return out
 }
 
 // Everything Google delivers is handed on, including past the streaming limit:
@@ -517,7 +533,7 @@ func TestStreamingCallOpensWithTheRecognizerAndConfig(t *testing.T) {
 	call.respond <- response("bonjour", true)
 	results := recv(t, s)
 	want := []stt.Result{{Text: "bonjour", Final: true, EndOfTurn: true, Language: "fr-FR"}}
-	if !slices.Equal(results, want) {
+	if results := withoutRaw(results); !slices.Equal(results, want) {
 		t.Errorf("results = %+v, want %+v", results, want)
 	}
 }

@@ -271,6 +271,11 @@ func (s *stream) Recv() ([]stt.Result, error) {
 			continue
 		}
 		if r, ok := s.result(m); ok {
+			if m.Type == msgTranscript {
+				var raw map[string]any
+				_ = json.Unmarshal(data, &raw)
+				r.Raw = raw
+			}
 			return []stt.Result{r}, nil
 		}
 	}

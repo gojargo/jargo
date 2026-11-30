@@ -797,6 +797,7 @@ func (s *sttStream) responseResults(response *speechpb.StreamingRecognizeRespons
 			Final:     final,
 			EndOfTurn: final,
 			Language:  s.language,
+			Raw:       result,
 		})
 	}
 	return out

@@ -691,7 +691,7 @@ func (s *sttSession) transcribe(seg *segment) {
 			// the next interim replaces them.
 			previous := seg.previous
 			if text != "" && (previous == nil || previous.published.IsSet()) {
-				s.enqueue(sessionItem{result: stt.Result{Text: text, Language: interimLanguage}})
+				s.enqueue(sessionItem{result: stt.Result{Text: text, Language: interimLanguage, Raw: update.raw}})
 			}
 		})
 	if err != nil {
@@ -729,6 +729,7 @@ func (s *sttSession) pushFinal(seg *segment, final transcriptFinal) {
 		Language:     frameLanguage(final.language),
 		FromFinalize: fromFinalize,
 		KeepEmpty:    true,
+		Raw:          final.raw,
 	}})
 }
 

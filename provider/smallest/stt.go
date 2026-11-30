@@ -436,10 +436,17 @@ func (s *sttStream) Recv() ([]stt.Result, error) {
 		if text == "" {
 			continue
 		}
+		// Every transcript, each speaker run included, carries the message.
+		var raw map[string]any
+		_ = json.Unmarshal(data, &raw)
 		if !m.IsFinal {
-			return []stt.Result{{Text: text, Language: m.Language}}, nil
+			return []stt.Result{{Text: text, Language: m.Language, Raw: raw}}, nil
 		}
-		return s.finalResults(text, m), nil
+		res := s.finalResults(text, m)
+		for i := range res {
+			res[i].Raw = raw
+		}
+		return res, nil
 	}
 }
 

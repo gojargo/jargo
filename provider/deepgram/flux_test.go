@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -216,6 +217,11 @@ func TestFluxConnectAndRecv(t *testing.T) {
 	}
 	if len(res) != 1 || res[0].Text != "hel" || res[0].Final {
 		t.Fatalf("interim result = %+v", res)
+	}
+	// The interim transcript carries the message Flux sent.
+	wantRaw := map[string]any{"type": fluxMsgTurnInfo, "event": fluxEventUpdate, "transcript": "hel"}
+	if !reflect.DeepEqual(res[0].Raw, wantRaw) {
+		t.Fatalf("interim raw = %v, want %v", res[0].Raw, wantRaw)
 	}
 
 	res, err = stream.Recv()

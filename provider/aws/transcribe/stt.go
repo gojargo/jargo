@@ -308,6 +308,7 @@ func (s *stream) results(segments []types.Result) []stt.Result {
 		Final:     final,
 		EndOfTurn: final,
 		Language:  s.resultLanguage(r),
+		Raw:       r,
 	}}
 }
 

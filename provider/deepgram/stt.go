@@ -553,9 +553,11 @@ func (s *stream) Recv() ([]stt.Result, error) {
 		if text == "" && !confirms {
 			continue
 		}
+		var raw map[string]any
+		_ = json.Unmarshal(data, &raw)
 		return []stt.Result{{
 			Text: text, Final: m.IsFinal, FromFinalize: m.FromFinalize,
-			PushFinalized: text == "" && confirms,
+			PushFinalized: text == "" && confirms, Raw: raw,
 		}}, nil
 	}
 }
