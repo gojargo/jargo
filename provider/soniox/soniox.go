@@ -2,8 +2,10 @@
 // APIs.
 //
 // Speech-to-text (NewSTT) streams tokens, each marked final or provisional, and
-// signals end-of-turn with a special "<end>" token; the service surfaces
-// provisional text as interims and the finalized utterance with EndOfTurn set.
+// signals an endpoint with a special "<end>" token; the service surfaces
+// provisional text as interims and the utterance up to the endpoint as a
+// finalized transcript. The pipeline decides where the user's turn ends unless
+// Config.VADForceTurnEndpoint is off, in which case the endpoint does.
 //
 // Text-to-speech (NewTTS) holds one connection open for the call and speaks
 // each turn on a stream of its own on it, sending the turn's sentences to the
@@ -64,6 +66,26 @@ type Config struct {
 	LanguageHints []language.Language
 	// SampleRate is the input audio sample rate; 0 uses the transport's rate.
 	SampleRate int
+	// VADForceTurnEndpoint says who decides where a user turn ends; nil means
+	// true.
+	//
+	// When true, the pipeline's user turn strategies decide, and a VAD stop
+	// asks Soniox to finalize so the transcript arrives sooner. Soniox's
+	// endpoint detection still ends the transcript of speech the VAD missed,
+	// but never the turn.
+	//
+	// When false, Soniox's endpoint detection decides. The service proposes a
+	// turn start on the pipeline's VAD hearing the user start, when there is a
+	// VAD, or on the first token otherwise, and a turn stop on the endpoint,
+	// behind its transcript. It recommends the external user turn strategies,
+	// which resolve those proposals.
+	VADForceTurnEndpoint *bool
+	// ShouldInterrupt barges in when the user starts speaking; nil enables
+	// it. It only applies with VADForceTurnEndpoint off, and is passed along
+	// to the user turn strategies the service recommends, which own the
+	// interruption; strategies the application configures itself override the
+	// recommendation and this setting with it.
+	ShouldInterrupt *bool
 
 	// The remaining options may also be changed while the pipeline runs, through
 	// an STTUpdateSettingsFrame. A change reopens the session, since Soniox is
@@ -129,6 +151,12 @@ type Config struct {
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
+}
+
+// forceTurns reports whether the pipeline decides where a user turn ends (see
+// Config.VADForceTurnEndpoint).
+func (c *Config) forceTurns() bool {
+	return c.VADForceTurnEndpoint == nil || *c.VADForceTurnEndpoint
 }
 
 // Validate reports whether the configuration is usable.

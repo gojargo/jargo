@@ -12,8 +12,10 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/errclass"
+	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -55,6 +57,19 @@ func (s *STTService) Setup(ctx context.Context, st processor.Setup) error {
 	}
 	s.conn.setUp(ctx)
 	return nil
+}
+
+// ProcessFrame processes a frame as the service does, then, when Soniox
+// decides the turns, opens the user's turn on the pipeline's VAD hearing the
+// user start. That is the fastest signal there is: the first token arrives a
+// network round trip and the model's latency later, and opens the turn only
+// when there is no VAD.
+func (s *STTService) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	err := s.StreamService.ProcessFrame(ctx, f, dir)
+	if _, ok := f.(*frames.VADUserStartedSpeakingFrame); ok && !s.conn.cfg.forceTurns() {
+		s.ProposeSpeech(ctx, stt.SpeechStarted)
+	}
+	return err
 }
 
 // Cleanup stops observing the bot's speech and releases the service's
@@ -344,9 +359,16 @@ type connector struct {
 }
 
 // Metadata reports the transcript latency the turn strategies size their
-// wait by.
+// wait by. With Soniox deciding the turns it recommends the external user turn
+// strategies, which resolve the boundaries the service proposes; otherwise the
+// service proposes none, and the pipeline's own strategies are left in place.
 func (c *connector) Metadata() stt.Metadata {
-	return stt.Metadata{TTFSP99: stt.TTFSP99Or(c.cfg.TTFSP99, stt.SonioxTTFSP99)}
+	m := stt.Metadata{TTFSP99: stt.TTFSP99Or(c.cfg.TTFSP99, stt.SonioxTTFSP99)}
+	if !c.cfg.forceTurns() {
+		m.UserTurnStrategies = turns.ExternalStrategies(
+			turns.ExternalStrategiesConfig{EnableInterruptions: c.cfg.ShouldInterrupt})
+	}
+	return m
 }
 
 // Settings is the configuration a caller may change while the pipeline runs.
@@ -400,6 +422,7 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 	st := &stream{
 		conn: session, ctx: ctx, report: c.reportError,
 		diarize: c.live.EnableSpeakerDiarization.Or(false), closed: c.sessionClosed,
+		forceTurns: c.cfg.forceTurns(),
 	}
 	c.mu.Lock()
 	c.current = st
@@ -460,8 +483,9 @@ func (c *connector) config(sampleRate int) []byte {
 		"audio_format": audioFormat,
 		"sample_rate":  sampleRate,
 		"num_channels": 1,
-		// Always on. A VAD stop finalizes sooner, and the endpoint still ends
-		// the transcript of speech the VAD missed; it never ends the turn.
+		// On whoever decides the turns. With the pipeline deciding, a VAD
+		// stop finalizes sooner, and the endpoint still ends the transcript of
+		// speech the VAD missed; it never ends the turn.
 		"enable_endpoint_detection": true,
 	}
 	// Everything Soniox is told in the handshake and that may change while the
@@ -514,6 +538,11 @@ type stream struct {
 	// diarize is whether the session labels speakers, which splits each
 	// transcript into one per speaker run.
 	diarize bool
+	// forceTurns is whether the pipeline decides where turns end (see
+	// Config.VADForceTurnEndpoint). When it does not, turnOpen is whether the
+	// session has proposed a turn start it has not closed yet.
+	forceTurns bool
+	turnOpen   bool
 	// closed is told once the session is closed.
 	closed func(*stream)
 }
@@ -531,8 +560,13 @@ func (s *stream) SendKeepalive([]byte) error {
 
 // Finalize asks Soniox for the final tokens of the speech the VAD heard end,
 // implementing stt.Finalizer, so the transcript arrives sooner than the
-// endpoint would bring it. Soniox answers with the "<fin>" marker.
+// endpoint would bring it. Soniox answers with the "<fin>" marker. Only with
+// the pipeline deciding the turns: otherwise the endpoint ends the turn, and a
+// pause the VAD heard must not.
 func (s *stream) Finalize() error {
+	if !s.forceTurns {
+		return nil
+	}
 	return s.conn.Write(s.ctx, websocket.MessageText, []byte(finalizeMessage))
 }
 
@@ -543,6 +577,10 @@ func (s *stream) Finalize() error {
 // result, since the final tokens only go out formatted as a whole at the
 // marker. An error Soniox sends flushes the utterance and is reported, and the
 // session carries on; the finished message flushes it and ends the session.
+//
+// With Soniox deciding the turns, the first token of a turn proposes its start
+// ahead of its text, and each endpoint, error or finished message proposes its
+// end behind the transcript it flushes.
 func (s *stream) Recv() ([]stt.Result, error) {
 	if m := s.problem; m != nil {
 		s.problem = nil
@@ -563,7 +601,7 @@ func (s *stream) Recv() ([]stt.Result, error) {
 		}
 		results := s.handle(&m)
 		if m.isError() {
-			results = s.flush(results)
+			results = s.finalizeTurn(results)
 			if len(results) > 0 {
 				s.problem = &m
 			} else {
@@ -571,7 +609,7 @@ func (s *stream) Recv() ([]stt.Result, error) {
 			}
 		}
 		if m.Finished {
-			results = s.flush(results)
+			results = s.finalizeTurn(results)
 			if len(results) == 0 {
 				return nil, io.EOF
 			}
@@ -588,11 +626,15 @@ func (s *stream) handle(m *message) []stt.Result {
 	var results []stt.Result
 	var provisional []token
 	for _, t := range m.Tokens {
+		if !t.isEnd() && !s.forceTurns && !s.turnOpen {
+			s.turnOpen = true
+			results = append(results, stt.Result{Speech: stt.SpeechStarted})
+		}
 		switch {
 		case !t.IsFinal:
 			provisional = append(provisional, t)
 		case t.isEnd():
-			results = s.flush(results)
+			results = s.finalizeTurn(results)
 		default:
 			s.final = append(s.final, t)
 		}
@@ -605,6 +647,19 @@ func (s *stream) handle(m *message) []stt.Result {
 		results = append(results, stt.Result{Text: text, Final: false, Raw: raw})
 	}
 	return results
+}
+
+// finalizeTurn ends the utterance held, adding it to results, and with Soniox
+// deciding the turns proposes the end of the user's turn behind it. The stop
+// is proposed even with nothing held: the turn may have been opened by the
+// pipeline's VAD, or by tokens that never became final.
+func (s *stream) finalizeTurn(results []stt.Result) []stt.Result {
+	results = s.flush(results)
+	if s.forceTurns {
+		return results
+	}
+	s.turnOpen = false
+	return append(results, stt.Result{Speech: stt.SpeechStopped})
 }
 
 // flush ends the utterance held, adding it to results. With nothing held it

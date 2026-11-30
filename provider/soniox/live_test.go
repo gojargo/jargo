@@ -851,9 +851,11 @@ func recvSonioxResults(t *testing.T, s stt.Stream) ([]stt.Result, error) {
 // Endpoint detection is always on: it ends the transcript of speech the VAD
 // missed, so a configuration asking for it off is not followed.
 func TestConnectEnablesEndpointDetection(t *testing.T) {
-	_, got := dialSoniox(t, Config{})
-	if on := handshakeOf(t, got)["enable_endpoint_detection"]; on != true {
-		t.Errorf("enable_endpoint_detection = %v, want true", on)
+	for _, force := range []bool{true, false} {
+		_, got := dialSoniox(t, Config{VADForceTurnEndpoint: &force})
+		if on := handshakeOf(t, got)["enable_endpoint_detection"]; on != true {
+			t.Errorf("force %v: enable_endpoint_detection = %v, want true", force, on)
+		}
 	}
 }
 

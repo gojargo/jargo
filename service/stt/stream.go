@@ -1857,6 +1857,16 @@ func (s *StreamService) emitSpeech(ctx context.Context, r Result) {
 	}
 }
 
+// ProposeSpeech proposes a speech boundary the provider learned of outside its
+// results, as a result carrying only that boundary would: the pipeline's own
+// VAD hearing the user start, for a provider that opens its turns on it. Like
+// one from a result it goes out only on a change, so the provider's results
+// reporting the same boundary later propose nothing more. It runs on the
+// session's loop.
+func (s *StreamService) ProposeSpeech(ctx context.Context, state SpeechState) {
+	s.emitSpeech(ctx, Result{Speech: state})
+}
+
 // pcmDuration is how long n bytes of 16-bit mono PCM play for at sampleRate.
 func pcmDuration(n int64, sampleRate int) time.Duration {
 	if n <= 0 || sampleRate <= 0 {
