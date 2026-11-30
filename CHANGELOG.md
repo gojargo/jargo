@@ -14,6 +14,35 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **Fish Audio synthesis options are runtime settings.** Latency,
+  normalization, temperature, top_p, the prosody controls and the chunking
+  controls can change while the pipeline runs; `Config.Settings` sets their
+  starting values.
+- **MiniMax synthesis options are runtime settings**, including
+  `language_boost`, `latex_read`, `pronunciation_dict` and
+  `text_normalization_mode`; languages are named the way MiniMax names them.
+- **Speechmatics TTS retries while the service is unavailable**, up to
+  `max_retries`, with voice and `max_retries` as settings. The STT accepts the
+  deprecated `operating_point` and `speaker_active_format`, and the optional
+  `stt.SpeakerFormatter` lets a connector label speakers itself.
+- **OpenAI transcription labels the speakers of diarization models**, one
+  transcript per speaker run formatted by `speaker_format`. The STT, TTS and
+  Realtime STT options are runtime settings, and Realtime STT applies a change
+  with a session update.
+- **Amazon Transcribe speaker diarization** (`ShowSpeakerLabel`,
+  `SpeakerFormat`), and the Polly options as runtime settings with Polly's
+  language codes.
+- **Azure STT segmentation silence timeout and post-processing option**, with
+  profanity and language, as runtime settings.
+- **Gladia session options are runtime settings**, applied to the next session.
+- **Groq, DeepSeek and Together reasoning controls are runtime settings**; so
+  is the Groq TTS speed.
+- **OpenRouter provider routing preferences** (`ProviderPreferences`,
+  `NewLLMWithProvider`, the `provider` setting).
+- **Perplexity Agent preset, web search and step limit are runtime settings**;
+  `responses.HTTPVariant` gains `Settings` and `SettingsChanged`.
+- **Camb.ai, Rime HTTP, Inworld HTTP and Mistral TTS options are runtime
+  settings**; Inworld HTTP now sends `instruction` and `enhance_generation`.
 - **Soniox, ElevenLabs realtime, xAI and NVIDIA Riva STT put the provider's
   own result on their transcripts**: Soniox's tokens, the ElevenLabs and xAI
   message, or the Riva recognition result.
@@ -124,6 +153,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **The default OpenAI STT model is gpt-transcribe.**
 - **ElevenLabs batch STT and xAI STT default to English.** Clearing the
   language in a settings update restores auto-detection.
 - **NVIDIA segmented STT no longer requests verbatim transcripts by default.**
