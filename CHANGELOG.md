@@ -228,6 +228,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **Silero VAD starts its model over only when the sample rate changes.**
+  Setting the rate it already ran at dropped the model state and the audio
+  buffered for the next frame.
 - **An output transport that cannot open its media path, or register one of
   its destinations, is not reported ready.** It reported
   `OutputTransportReadyFrame` anyway after a failed `StartWriting`, and skipped

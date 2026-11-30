@@ -163,17 +163,20 @@ func NewSilero(opts ...Option) (*Silero, error) {
 }
 
 // SetSampleRate sets the input sample rate. Silero supports only 8 kHz and
-// 16 kHz.
+// 16 kHz. The model starts over only when the rate changes: its state belongs
+// to the rate it was fed.
 func (s *Silero) SetSampleRate(sampleRate int) error {
 	if sampleRate != 8000 && sampleRate != 16000 {
 		return fmt.Errorf("%w: got %d", errUnsupportedSampleRate, sampleRate)
 	}
-	if sampleRate == 16000 {
-		s.contextSize = 64
-	} else {
-		s.contextSize = 32
+	if sampleRate != s.sampleRate {
+		if sampleRate == 16000 {
+			s.contextSize = 64
+		} else {
+			s.contextSize = 32
+		}
+		s.resetModel()
 	}
-	s.Reset()
 	return s.Base.SetSampleRate(sampleRate)
 }
 

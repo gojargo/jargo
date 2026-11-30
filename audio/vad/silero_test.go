@@ -291,3 +291,35 @@ func TestSileroModelEdgeCases(t *testing.T) {
 		t.Errorf("NewSilero with closed model err = %v, want %v", err, errClosedModel)
 	}
 }
+
+// Setting the rate it already runs at leaves the model and the audio buffered
+// for the next frame alone; a new rate starts the model over.
+func TestSileroSetSampleRateResetsOnlyOnAChange(t *testing.T) {
+	if !onnxrt.Available() {
+		t.Skip("ONNX runtime not configured; set JARGO_ONNXRUNTIME_LIB")
+	}
+	s, err := NewSilero()
+	if err != nil {
+		t.Fatalf("NewSilero: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	if err := s.SetSampleRate(16000); err != nil {
+		t.Fatal(err)
+	}
+	s.buf = append(s.buf, 1, 2, 3, 4)
+	s.context[0] = 0.5
+
+	if err := s.SetSampleRate(16000); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.buf) != 4 || s.context[0] != 0.5 {
+		t.Errorf("buffered %d bytes, context[0] = %v: the same rate reset the analyzer", len(s.buf), s.context[0])
+	}
+
+	if err := s.SetSampleRate(8000); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.context) != 32 || s.context[0] != 0 {
+		t.Errorf("context = %d samples starting %v, want a fresh one of 32", len(s.context), s.context[0])
+	}
+}
