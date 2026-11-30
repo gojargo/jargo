@@ -14,6 +14,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **More WebRTC connection events.** `rtc.Connection` reports the peer
+  connection's new and connecting states (`OnNew`, `OnConnecting`) and each
+  track the client sends as it starts arriving (`OnTrackStarted`).
 - **`BaseOutput.SendAudio` and `SendImage`** queue a frame straight into an
   output transport, from any goroutine.
 - **The audio buffer exposes its recording**: `SampleRate`, `NumChannels`,

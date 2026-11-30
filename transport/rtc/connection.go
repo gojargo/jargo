@@ -199,6 +199,9 @@ type Connection struct {
 	pendingApp         [][]byte
 
 	onAppMessage   []func([]byte)
+	onNew          []func()
+	onConnecting   []func()
+	onTrackStarted []func(*webrtc.TrackRemote)
 	onConnected    []func()
 	onDisconnected []func()
 	onClosed       []func()
@@ -448,6 +451,12 @@ func (c *Connection) setupListeners(pc *webrtc.PeerConnection, gen int) {
 		if gen != c.gen {
 			return
 		}
+		started := append([]func(*webrtc.TrackRemote){}, c.onTrackStarted...)
+		c.events.run(func() {
+			for _, h := range started {
+				h(tr)
+			}
+		})
 		if tr.Kind() == webrtc.RTPCodecTypeVideo {
 			if _, ok := c.remoteVideo[receiver]; !ok {
 				c.remoteVideo[receiver] = tr
@@ -947,8 +956,11 @@ func (c *Connection) handleConnectionState(gen int, s webrtc.PeerConnectionState
 		go c.closePeer(gen)
 	case webrtc.PeerConnectionStateClosed:
 		c.markClosed()
+	case webrtc.PeerConnectionStateNew:
+		c.emit(c.handlers(&c.onNew))
+	case webrtc.PeerConnectionStateConnecting:
+		c.emit(c.handlers(&c.onConnecting))
 	default:
-		// New and Connecting raise no event.
 	}
 }
 
@@ -1142,6 +1154,28 @@ func (c *Connection) OnMessage(h func([]byte)) {
 	c.onAppMessage = append(c.onAppMessage, h)
 }
 
+// OnNew registers a handler for the peer connection entering its new state.
+func (c *Connection) OnNew(h func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.onNew = append(c.onNew, h)
+}
+
+// OnConnecting registers a handler for the peer connection starting to connect.
+func (c *Connection) OnConnecting(h func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.onConnecting = append(c.onConnecting, h)
+}
+
+// OnTrackStarted registers a handler for a track the client sends being
+// received.
+func (c *Connection) OnTrackStarted(h func(*webrtc.TrackRemote)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.onTrackStarted = append(c.onTrackStarted, h)
+}
+
 // OnConnected registers a handler for the peer connection being established,
 // raised once the pipeline has connected (see Connect).
 func (c *Connection) OnConnected(h func()) {
@@ -1192,6 +1226,13 @@ func (c *Connection) disconnectedHandlers() []func() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]func(){}, c.onDisconnected...)
+}
+
+// handlers returns a copy of the handlers hs holds.
+func (c *Connection) handlers(hs *[]func()) []func() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]func(){}, *hs...)
 }
 
 func (c *Connection) failedHandlers() []func() {
