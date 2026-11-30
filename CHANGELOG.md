@@ -14,6 +14,21 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **Streaming STT transcripts carry the provider's own result.**
+  `stt.Result.Raw` reaches the interim, final and eager transcription frames as
+  `Result`. Deepgram (listen and Flux), Cartesia (streaming and turns), Gladia,
+  Smallest, Together, OpenAI realtime STT, Sarvam, Azure, AWS Transcribe,
+  Google and Rime fill it. Sarvam realtime transcripts carry the realtime event
+  with its request ID, a default confidence of 1.0 and
+  `speech_end_audio_position_s`.
+- **AssemblyAI streaming STT has two turn detection modes.**
+  `Config.VADForceTurnEndpoint` (on by default) has the pipeline decide turns:
+  fast finals, a ForceEndpoint on each VAD stop, and finalization only of the
+  turn that answers it. Off, on a U3 Pro model, AssemblyAI's model decides:
+  speech-start and end-of-turn proposals, recommended external turn strategies
+  and `Config.ShouldInterrupt`. Adds `assemblyai.EventEndOfTurn`, 50 ms audio
+  chunks, and language labels from detection (at least 70% confidence, English
+  otherwise).
 - **Soniox STT sends the bot's speech as agent text.** `EnableAgentTextInput`
   (on by default, stt-rt-v6 and later) sends each reply once said;
   `EnableEchoCancellation` streams the bot's words `AgentTextLeadMs` ahead of
@@ -74,6 +89,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **AssemblyAI streaming STT lets the pipeline decide turn ends by default.**
+  It sends ForceEndpoint on each VAD stop and finalizes only the turn that
+  answers it, and its transcripts are labeled with a language. Set
+  `VADForceTurnEndpoint` to false for the server-driven ending.
 - **NVIDIA segmented STT pushes one transcript per result** the server
   returns, instead of joining them.
 - **ElevenLabs batch STT transcripts carry the language ElevenLabs detected.**
@@ -95,6 +114,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A Sarvam streaming STT `error` message no longer ends the session.** It is
+  logged and the session keeps reading.
 - **An interruption during a mid-turn settings change no longer leaves a turn
   context open.** A voice, model or language change splits the turn of a
   context-based TTS service (Cartesia, Soniox, Plivo) by flushing the old
