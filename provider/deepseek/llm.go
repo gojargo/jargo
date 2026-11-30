@@ -55,15 +55,10 @@ func buildLLM(cfg LLMConfig, opts ...llm.Option) *chat.LLMService {
 	compat.Seed = nil
 	compat.ServiceTier = ""
 
-	thinking := cfg.Thinking
-	if thinking == nil {
-		thinking = &ThinkingConfig{Type: "disabled"}
-	}
-	if thinking.Type != "" {
-		compat.MergeExtra(map[string]any{"thinking": *thinking})
-	}
-
+	live := newLLMSettings(cfg)
 	return chat.NewCompatLLM(chat.Compat{
+		Settings:              live,
+		Request:               live.editRequest,
 		Name:                  "DeepSeekLLM",
 		BaseURL:               baseURL,
 		DefaultModel:          defaultModel,
