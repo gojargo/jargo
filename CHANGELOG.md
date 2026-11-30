@@ -31,6 +31,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   "minus five dollars" and "minus five". The sign must touch the amount, so
   ranges ("$10-$20", "5-10"), phone numbers, dates, "COVID-19" and spaced
   dashes ("Latte - $4.50", "10 - 5") are unchanged.
+- **`text.ExpandPercentages` reads the dash of a range and a leading minus
+  sign.** "5-10%" read "5-ten percent" and "-5%" read "-five percent"; they now
+  read "5 to ten percent" and "minus five percent".
 
 ## [1.1.0] - 2026-11-29
 

@@ -838,8 +838,17 @@ var percentRE = regexp.MustCompile(`(\d{1,3}(?:,\d{3})*|\d+)(?:\.(\d+))?\s*%`)
 
 // ExpandPercentages expands percentage expressions into spoken form, e.g. "50%"
 // → "fifty percent". A thousands separator is part of the number, so "1,500%"
-// is "one thousand, five hundred percent".
+// is "one thousand, five hundred percent". The dash of a range reads "to"
+// ("5-10%" → "5 to ten percent") and a leading minus sign reads "minus".
 func ExpandPercentages(text string) string {
+	text = sayPercentRanges(text)
+	text = replaceSigns(text, func(text string, i int) bool {
+		// A hyphen joined to a preceding word or number is not a minus.
+		if r, _ := utf8.DecodeLastRuneInString(text[:i]); i > 0 && (isWordRune(r) || strings.ContainsRune(".,%/+", r)) {
+			return false
+		}
+		return percentAhead(text, i+signLen(text, i))
+	})
 	return replaceAllSubmatch(percentRE, text, func(g []string) string {
 		value := strings.ReplaceAll(g[1], ",", "")
 		if g[2] != "" {

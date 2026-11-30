@@ -479,6 +479,37 @@ func TestExpandPercentages(t *testing.T) {
 
 // A thousands separator is part of the number, not a prefix left in front of
 // it, and a long number without one is still read whole.
+// The dash of a range is read as "to", not left between a digit and a word.
+func TestExpandPercentagesRange(t *testing.T) {
+	assertTransform(t, "ExpandPercentages", ExpandPercentages, map[string]string{
+		"a 5-10% rise":  "a 5 to ten percent rise",
+		"a 5–10% rise":  "a 5 to ten percent rise",
+		"2.5 - 3% fees": "2.5 to three percent fees",
+		"5%-10%":        "five percent to ten percent",
+	})
+}
+
+// A dash that is not a range between two standalone numbers is left alone.
+func TestExpandPercentagesRangeLookalikesUnchanged(t *testing.T) {
+	assertTransform(t, "ExpandPercentages", ExpandPercentages, map[string]string{
+		"Q3-5%":     "Q3-five percent",
+		"+/-5%":     "+/-five percent",
+		"1-2-3%":    "1-2-three percent",
+		"2025-2026": "2025-2026",
+		"5-10 km":   "5-10 km",
+		"5% -2%":    "five percent minus two percent",
+	})
+}
+
+// A leading minus sign is spoken, not dropped in front of the words.
+func TestExpandPercentagesNegative(t *testing.T) {
+	assertTransform(t, "ExpandPercentages", ExpandPercentages, map[string]string{
+		"down -5% today": "down minus five percent today",
+		"(−2.5%)":        "(minus two point five percent)",
+		"-5%":            "minus five percent",
+	})
+}
+
 func TestExpandPercentagesReadsThousandsSeparators(t *testing.T) {
 	assertTransform(t, "ExpandPercentages", ExpandPercentages, map[string]string{
 		"1,500%":     "one thousand, five hundred percent",
