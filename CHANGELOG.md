@@ -14,6 +14,24 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **Gemini TTS service.** `speech.NewGeminiTTS` synthesizes with Gemini TTS
+  models on Cloud Text-to-Speech (credentials; model, prompt and multi-speaker
+  voices through `SpeakerConfigs`) or on the Gemini API (API key; Gemini 3.8
+  models take the prompt as the request's speech style and perform expression
+  tags in an expressive conversation). The two `speech` TTS services share one
+  streaming client.
+- **Gemini Live transcription.** `live.NewSTT` streams audio to Gemini Live
+  transcription models such as `gemini-3.5-transcribe-live`, with language
+  hints or automatic detection, adaptation phrases and a verbatim or smart
+  mode, all runtime settings. A VAD stop finalizes the utterance at once.
+- **Speech-to-Text `language_codes` setting.** The Google Speech-to-Text
+  settings take `language_codes` (deprecated in favor of `languages`, which
+  win).
+- **Search responses over RTVI.** `grounding.NewRTVIProcessor` reports each
+  `LLMSearchResponseFrame` to the client as a `bot-llm-search-response`
+  message. RTVI processors build their observer (`rtvi.Processor.CreateObserver`,
+  `SetObserverFactory`), and `rtvi.IsObserver` recognizes observers that embed
+  the RTVI one.
 - **Streaming STT transcripts carry the provider's own result.**
   `stt.Result.Raw` reaches the interim, final and eager transcription frames as
   `Result`. Deepgram (listen and Flux), Cartesia (streaming and turns), Gladia,
