@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/ttsstream"
+	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 )
 
@@ -36,12 +39,22 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 	if cfg.SampleRate == 0 {
 		cfg.SampleRate = defaultSampleRate
 	}
-	return tts.New("RimeTTS", &synthesizer{cfg: cfg, http: awaitio.Client(nil)}, opts...)
+	return tts.New("RimeTTS", newSynthesizer(cfg, awaitio.Client(nil)), opts...)
+}
+
+// newSynthesizer builds a synthesizer sending through client, its settings
+// taken from cfg.
+func newSynthesizer(cfg Config, client *http.Client) *synthesizer {
+	return &synthesizer{cfg: cfg, http: client, live: newTTSSettings(cfg)}
 }
 
 type synthesizer struct {
 	cfg  Config
 	http *http.Client
+	// live is what a caller may change while the pipeline runs, and what every
+	// request is built from. Updates and requests both run on the session's
+	// loop, so a request never sees an update half applied.
+	live *TTSSettings
 }
 
 // SampleRate reports the requested PCM output rate.
@@ -60,52 +73,82 @@ func (s *synthesizer) AwaitsIO() bool { return true }
 // speaker left unset is sent as null, which is Rime's own way of being asked to
 // pick the voice.
 func (s *synthesizer) requestBody(text string) ([]byte, error) {
+	live := s.live
+	model := live.Model.Or("")
 	m := map[string]any{
 		"text":         text,
-		"modelId":      s.cfg.Model,
+		"modelId":      model,
 		"samplingRate": s.cfg.SampleRate,
-		fieldSpeaker:   nil,
+		fieldSpeaker:   live.Voice.Ptr(),
 	}
-	if s.cfg.Speaker != "" {
-		m[fieldSpeaker] = s.cfg.Speaker
-	}
-	if s.cfg.Lang != "" {
-		m["lang"] = s.cfg.Lang
-	}
+	putOpt(m, "lang", live.Language)
 
 	// Speed is accepted by every model.
-	setFloat(m, "speedAlpha", s.cfg.SpeedAlpha)
-	if s.cfg.InlineSpeedAlpha != "" {
-		m["inlineSpeedAlpha"] = s.cfg.InlineSpeedAlpha
-	}
+	putOpt(m, "speedAlpha", live.SpeedAlpha)
+	putOpt(m, "inlineSpeedAlpha", live.InlineSpeedAlpha)
 
-	if s.cfg.Model == modelCoda {
-		setFloat(m, "repetition_penalty", s.cfg.RepetitionPenalty)
-		setFloat(m, "temperature", s.cfg.Temperature)
-		setFloat(m, "top_p", s.cfg.TopP)
-		setFloat(m, "timeScaleFactor", s.cfg.TimeScaleFactor)
+	if model == modelCoda {
+		putOpt(m, "repetition_penalty", live.RepetitionPenalty)
+		putOpt(m, "temperature", live.Temperature)
+		putOpt(m, "top_p", live.TopP)
+		putOpt(m, "timeScaleFactor", live.TimeScaleFactor)
 	} else {
-		setBool(m, "reduceLatency", s.cfg.ReduceLatency)
-		setBool(m, "pauseBetweenBrackets", s.cfg.PauseBetweenBrackets)
-		setBool(m, "phonemizeBetweenBrackets", s.cfg.PhonemizeBetweenBrackets)
-		setBool(m, "noTextNormalization", s.cfg.NoTextNormalization)
+		putOpt(m, "reduceLatency", live.ReduceLatency)
+		putOpt(m, "pauseBetweenBrackets", live.PauseBetweenBrackets)
+		putOpt(m, "phonemizeBetweenBrackets", live.PhonemizeBetweenBrackets)
+		putOpt(m, "noTextNormalization", live.NoTextNormalization)
 	}
 	return json.Marshal(m)
 }
 
-// setFloat sets key only when v is non-nil.
-func setFloat(m map[string]any, key string, v *float64) {
-	if v != nil {
-		m[key] = *v
+// putOpt sets key to the setting's value, when it holds one.
+func putOpt[T any](m map[string]any, key string, o settings.Opt[T]) {
+	if v, ok := o.Value(); ok {
+		m[key] = v
 	}
 }
 
-// setBool sets key only when v is non-nil.
-func setBool(m map[string]any, key string, v *bool) {
-	if v != nil {
-		m[key] = *v
+// newTTSSettings is the starting state of the HTTP service, taken from what it
+// was built with once its defaults are applied, and the configured settings
+// over it. What the caller left unset is stored as no value, which leaves it
+// out of the request.
+func newTTSSettings(cfg Config) *TTSSettings {
+	s := &TTSSettings{}
+	s.Model = settings.Set(cfg.Model)
+	s.Voice = optString(cfg.Speaker)
+	s.Language = optString(cfg.Lang)
+	s.Segment = settings.Cleared[string]()
+	s.SpeedAlpha = optPtr(cfg.SpeedAlpha)
+	s.ReduceLatency = optPtr(cfg.ReduceLatency)
+	s.PauseBetweenBrackets = optPtr(cfg.PauseBetweenBrackets)
+	s.PhonemizeBetweenBrackets = optPtr(cfg.PhonemizeBetweenBrackets)
+	s.NoTextNormalization = optPtr(cfg.NoTextNormalization)
+	s.SaveOovs = settings.Cleared[bool]()
+	s.InlineSpeedAlpha = optString(cfg.InlineSpeedAlpha)
+	s.RepetitionPenalty = optPtr(cfg.RepetitionPenalty)
+	s.Temperature = optPtr(cfg.Temperature)
+	s.TopP = optPtr(cfg.TopP)
+	s.TimeScaleFactor = optPtr(cfg.TimeScaleFactor)
+	if cfg.Settings != nil {
+		if _, err := settings.Apply(s, cfg.Settings); err != nil {
+			slog.Warn("rime: the configured settings could not be applied", "err", err)
+		}
 	}
+	return s
 }
+
+// Settings is the configuration a caller may change while the pipeline runs,
+// implementing tts.SettingsHolder.
+func (s *synthesizer) Settings() any { return s.live }
+
+// ServiceLanguage names a language the way Rime does, implementing
+// tts.LanguageNamer.
+func (s *synthesizer) ServiceLanguage(l language.Language) string { return rimeLanguage(l) }
+
+var (
+	_ tts.SettingsHolder = (*synthesizer)(nil)
+	_ tts.LanguageNamer  = (*synthesizer)(nil)
+)
 
 // Synthesize requests speech for text and streams the raw PCM downstream.
 func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {

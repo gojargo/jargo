@@ -84,7 +84,7 @@ func synth(client *http.Client, opts ...func(*Config)) *synthesizer {
 	for _, o := range opts {
 		o(&cfg)
 	}
-	return &synthesizer{cfg: cfg, http: client}
+	return newSynthesizer(cfg, client)
 }
 
 // run performs a synthesis and returns the PCM it emitted.

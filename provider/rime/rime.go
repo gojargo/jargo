@@ -73,6 +73,11 @@ type Config struct {
 	InlineSpeedAlpha string
 	// TimeScaleFactor scales playback speed (coda only); >1 slows down.
 	TimeScaleFactor *float64
+	// Settings overrides the starting settings, field by field: a field it
+	// does not give keeps its value, and one given no value (settings.Cleared)
+	// is left out of the request. It wins over the fields above, each of which
+	// seeds the setting of the same name.
+	Settings *TTSSettings
 }
 
 // Validate reports whether the configuration is usable.
