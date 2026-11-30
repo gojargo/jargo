@@ -33,6 +33,7 @@ const (
 	ElevenLabsTTFSP99         = 2010 * time.Millisecond
 	ElevenLabsRealtimeTTFSP99 = 410 * time.Millisecond
 	FalTTFSP99                = 2070 * time.Millisecond
+	GeminiTTFSP99             = 600 * time.Millisecond
 	GladiaTTFSP99             = 1490 * time.Millisecond
 	GoogleTTFSP99             = 1570 * time.Millisecond
 	GradiumTTFSP99            = 620 * time.Millisecond

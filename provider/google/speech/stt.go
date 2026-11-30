@@ -14,6 +14,7 @@ import (
 	"cloud.google.com/go/speech/apiv2/speechpb"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/provider/google/internal/gcloud"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/tasks"
@@ -364,7 +365,7 @@ func (c *sttConnector) languageCodes() []string {
 // languageToService names a language the way Speech-to-Text V2 does, falling
 // back to US English for one that names nothing.
 func languageToService(l language.Language) string {
-	if code := languageToGoogleSTTLanguage(l); code != "" {
+	if code := gcloud.STTLanguage(l); code != "" {
 		return code
 	}
 	return defaultSTTLanguageCode

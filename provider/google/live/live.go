@@ -10,6 +10,9 @@
 // The model's server VAD drives turn-taking: when it reports an interruption the
 // service emits an InterruptionFrame (barge-in) so the output transport drops
 // buffered bot audio.
+//
+// The package also holds a transcription service on the Live API's
+// transcription models (NewSTT), for a pipeline that keeps its own LLM and TTS.
 package live
 
 import (
