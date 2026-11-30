@@ -1556,11 +1556,6 @@ func (b *Base) pushSourceTTSFrames(
 		return nil
 	}
 
-	// Streaming tokens, the reply's usage is reported once, when it ends.
-	if streaming {
-		b.streamed.add(original)
-	}
-
 	// The unit's processing time, for a provider whose RunTTS synthesizes before
 	// it returns. A token is the wrong unit to report one against: that would be
 	// a metric per token, for work that spans a sentence.
@@ -1580,6 +1575,11 @@ func (b *Base) pushSourceTTSFrames(
 	if !worthSpeaking {
 		return nil
 	}
+	// Streaming tokens, the reply's usage is reported once, when it ends, on
+	// the text it was given to speak.
+	if streaming {
+		b.streamed.add(text)
+	}
 
 	// Reshaped for the provider before anything is announced. A transform that
 	// fails, or that leaves nothing but whitespace, abandons the unit here,
@@ -1590,7 +1590,7 @@ func (b *Base) pushSourceTTSFrames(
 	if !ok {
 		return nil
 	}
-	return b.speakSourceText(ctx, agg, src, contextID, spokenText{text: original, raw: writtenText(agg)},
+	return b.speakSourceText(ctx, agg, src, contextID, spokenText{text: text, raw: writtenText(agg)},
 		prepared, interruptible)
 }
 

@@ -1015,3 +1015,23 @@ func TestAggregatedTextIsAnnouncedAsTheFrameItArrivedAs(t *testing.T) {
 	}
 	t.Fatal("the text was never announced")
 }
+
+// Without word timings, the text reported spoken is the text the service spoke:
+// the newlines a sentence started with are not part of it.
+func TestSpokenTextLeavesOutLeadingNewlines(t *testing.T) {
+	down := runSpeech(t, []frames.Frame{
+		frames.NewLLMFullResponseStartFrame(),
+		frames.NewAggregatedTextFrame("\n\nHello there.", frames.TextTypeSentence),
+		frames.NewLLMFullResponseEndFrame(),
+	}, tts.New("PlainTTS", &inlineSynth{}))
+
+	for _, f := range down {
+		if tf, ok := f.(*frames.TTSTextFrame); ok {
+			if tf.Text != "Hello there." {
+				t.Errorf("spoken text = %q, want it without the leading newlines", tf.Text)
+			}
+			return
+		}
+	}
+	t.Fatal("no spoken text reached the pipeline")
+}

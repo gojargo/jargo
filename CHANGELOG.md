@@ -245,6 +245,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A TTS service reports and bills the text it spoke, trimmed.** Without word
+  timings, the `TTSTextFrame` no longer keeps the newlines a sentence started
+  with, and in token mode the usage no longer counts the whitespace dropped
+  before the first token.
 - **A TTS service announces an `AggregatedTextFrame` it receives as that
   frame**, keeping its id and what it carries, instead of announcing a copy.
 - **A TTS `TTSStoppedFrame` is stamped with the moment its last word is
