@@ -25,7 +25,7 @@ type FrameFilter struct {
 // given types. Build a matcher with FrameIs.
 func NewFrameFilter(name string, allowed ...func(frames.Frame) bool) *FrameFilter {
 	f := &FrameFilter{allowed: allowed}
-	f.Base = New(name, f, WithDirectMode())
+	f.Base = New(name, f)
 	return f
 }
 
@@ -81,7 +81,7 @@ type IdentityFilter struct {
 // NewIdentityFilter builds an IdentityFilter.
 func NewIdentityFilter(name string) *IdentityFilter {
 	f := &IdentityFilter{}
-	f.Base = New(name, f, WithDirectMode())
+	f.Base = New(name, f)
 	return f
 }
 
@@ -105,7 +105,7 @@ type NullFilter struct {
 // NewNullFilter builds a NullFilter.
 func NewNullFilter(name string) *NullFilter {
 	f := &NullFilter{}
-	f.Base = New(name, f, WithDirectMode())
+	f.Base = New(name, f)
 	return f
 }
 
@@ -142,7 +142,7 @@ func NewWakeNotifierFilter(
 	types ...func(frames.Frame) bool,
 ) *WakeNotifierFilter {
 	f := &WakeNotifierFilter{notifier: notifier, types: types, filter: filter}
-	f.Base = New(name, f, WithDirectMode())
+	f.Base = New(name, f)
 	return f
 }
 

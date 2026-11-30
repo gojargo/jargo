@@ -109,7 +109,7 @@ func NewProducerProcessor(
 	for _, opt := range opts {
 		opt(p)
 	}
-	p.Base = New(name, p, WithDirectMode())
+	p.Base = New(name, p)
 	return p
 }
 

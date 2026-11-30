@@ -2,6 +2,7 @@ package processor_test
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gojargo/jargo/clock"
@@ -40,16 +41,6 @@ func linkAndStart(t *testing.T, p processor.Processor) (up, down *capture) {
 	return up, down
 }
 
-// hasType reports whether any of the frames is of type T.
-func hasType[T frames.Frame](got []frames.Frame) bool {
-	for _, f := range got {
-		if _, ok := f.(T); ok {
-			return true
-		}
-	}
-	return false
-}
-
 // drain returns every frame a recorder holds.
 func drain(c *capture) []frames.Frame {
 	var got []frames.Frame
@@ -63,106 +54,47 @@ func drain(c *capture) []frames.Frame {
 	}
 }
 
-// An identity filter changes nothing: what goes in comes out.
 func TestIdentityFilterForwardsEverything(t *testing.T) {
-	f := processor.NewIdentityFilter("Identity")
-	_, down := linkAndStart(t, f)
-
-	ctx := context.Background()
-	_ = f.QueueFrame(ctx, frames.NewTextFrame("hello"), processor.Downstream)
-	_ = f.QueueFrame(ctx, frames.NewUserStartedSpeakingFrame(), processor.Downstream)
-
-	got := drain(down)
-	if len(got) != 2 {
-		t.Fatalf("got %d frames, want both through: %+v", len(got), got)
-	}
-	if _, ok := got[0].(*frames.TextFrame); !ok {
-		t.Fatalf("first = %T, want a TextFrame", got[0])
-	}
-	if _, ok := got[1].(*frames.UserStartedSpeakingFrame); !ok {
-		t.Fatalf("second = %T, want a UserStartedSpeakingFrame", got[1])
-	}
+	down, _ := runTest(t, []processor.Processor{processor.NewIdentityFilter("Identity")},
+		[]frames.Frame{frames.NewUserStartedSpeakingFrame(), frames.NewUserStoppedSpeakingFrame()}, runOptions{})
+	expectTypes(t, "down", down, &frames.UserStartedSpeakingFrame{}, &frames.UserStoppedSpeakingFrame{})
 }
 
-// A frame filter passes the type it was built for.
 func TestFrameFilterPassesTheTypeItWasBuiltFor(t *testing.T) {
 	f := processor.NewFrameFilter("Filter", processor.FrameIs[*frames.TextFrame]())
-	_, down := linkAndStart(t, f)
-
-	ctx := context.Background()
-	_ = f.QueueFrame(ctx, frames.NewTextFrame("hello"), processor.Downstream)
-
-	if got := drain(down); !hasType[*frames.TextFrame](got) {
-		t.Fatalf("frames = %+v, want the text through", got)
-	}
+	down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewTextFrame("Hello jargo!")}, runOptions{})
+	expectTypes(t, "down", down, &frames.TextFrame{})
 }
 
-// A frame type the filter was not built for is dropped.
 func TestFrameFilterDropsOtherTypes(t *testing.T) {
 	f := processor.NewFrameFilter("Filter", processor.FrameIs[*frames.TextFrame]())
-	_, down := linkAndStart(t, f)
-
-	ctx := context.Background()
-	_ = f.QueueFrame(ctx, frames.NewLLMFullResponseStartFrame(), processor.Downstream)
-
-	if got := drain(down); len(got) != 0 {
-		t.Fatalf("frames = %+v, want nothing through", got)
-	}
+	down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewLLMFullResponseStartFrame()}, runOptions{})
+	expectTypes(t, "down", down)
 }
 
-// The end of the run passes whatever the list says, or the processors behind
-// the filter would never shut down.
 func TestFrameFilterPassesTheEndFrame(t *testing.T) {
-	f := processor.NewFrameFilter("Filter", processor.FrameIs[*frames.TextFrame]())
-	_, down := linkAndStart(t, f)
-
-	ctx := context.Background()
-	_ = f.QueueFrame(ctx, frames.NewEndFrame(), processor.Downstream)
-
-	if got := drain(down); !hasType[*frames.EndFrame](got) {
-		t.Fatalf("frames = %+v, want the end frame through", got)
-	}
+	f := processor.NewFrameFilter("Filter", processor.FrameIs[*frames.EndFrame]())
+	down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewEndFrame()}, runOptions{noEndFrame: true})
+	expectTypes(t, "down", down, &frames.EndFrame{})
 }
 
-// A system frame passes a filter built for nothing at all.
 func TestFrameFilterPassesSystemFrames(t *testing.T) {
 	f := processor.NewFrameFilter("Filter")
-	_, down := linkAndStart(t, f)
-
-	ctx := context.Background()
-	_ = f.QueueFrame(ctx, frames.NewUserStartedSpeakingFrame(), processor.Downstream)
-
-	if got := drain(down); !hasType[*frames.UserStartedSpeakingFrame](got) {
-		t.Fatalf("frames = %+v, want the system frame through", got)
-	}
+	down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewUserStartedSpeakingFrame()}, runOptions{})
+	expectTypes(t, "down", down, &frames.UserStartedSpeakingFrame{})
 }
 
-// A null filter drops ordinary frames.
 func TestNullFilterDropsOrdinaryFrames(t *testing.T) {
-	f := processor.NewNullFilter("Null")
-	_, down := linkAndStart(t, f)
-
-	ctx := context.Background()
-	_ = f.QueueFrame(ctx, frames.NewTextFrame("hello"), processor.Downstream)
-
-	if got := drain(down); len(got) != 0 {
-		t.Fatalf("frames = %+v, want nothing through", got)
-	}
+	down, _ := runTest(t, []processor.Processor{processor.NewNullFilter("Null")},
+		[]frames.Frame{frames.NewTextFrame("hello")}, runOptions{})
+	expectTypes(t, "down", down)
 }
 
 // It still passes what the pipeline needs to keep working.
 func TestNullFilterPassesTheFramesThePipelineNeeds(t *testing.T) {
-	f := processor.NewNullFilter("Null")
-	_, down := linkAndStart(t, f)
-
-	ctx := context.Background()
-	_ = f.QueueFrame(ctx, frames.NewUserStartedSpeakingFrame(), processor.Downstream)
-	_ = f.QueueFrame(ctx, frames.NewEndFrame(), processor.Downstream)
-
-	got := drain(down)
-	if !hasType[*frames.UserStartedSpeakingFrame](got) || !hasType[*frames.EndFrame](got) {
-		t.Fatalf("frames = %+v, want the system and end frames through", got)
-	}
+	down, _ := runTest(t, []processor.Processor{processor.NewNullFilter("Null")},
+		[]frames.Frame{frames.NewUserStartedSpeakingFrame(), frames.NewEndFrame()}, runOptions{noEndFrame: true})
+	expectTypes(t, "down", down, &frames.UserStartedSpeakingFrame{}, &frames.EndFrame{})
 }
 
 // A wake notifier signals when a frame it watches satisfies its predicate, and
@@ -172,15 +104,10 @@ func TestWakeNotifierSignalsOnAMatch(t *testing.T) {
 	f := processor.NewWakeNotifierFilter("Wake", n,
 		func(frames.Frame) bool { return true },
 		processor.FrameIs[*frames.TextFrame]())
-	_, down := linkAndStart(t, f)
+	down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewTextFrame("hello")}, runOptions{})
 
-	ctx := context.Background()
-	_ = f.QueueFrame(ctx, frames.NewTextFrame("hello"), processor.Downstream)
-
-	if got := drain(down); !hasType[*frames.TextFrame](got) {
-		t.Fatalf("frames = %+v, want the frame forwarded", got)
-	}
-	if !n.Wait(ctx) {
+	expectTypes(t, "down", down, &frames.TextFrame{})
+	if !n.Wait(context.Background()) {
 		t.Fatal("the notifier was not signaled")
 	}
 }
@@ -192,15 +119,10 @@ func TestWakeNotifierStaysQuietWhenThePredicateSaysNo(t *testing.T) {
 	f := processor.NewWakeNotifierFilter("Wake", n,
 		func(frames.Frame) bool { return false },
 		processor.FrameIs[*frames.TextFrame]())
-	_, down := linkAndStart(t, f)
+	down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewTextFrame("hello")}, runOptions{})
 
-	ctx := context.Background()
-	_ = f.QueueFrame(ctx, frames.NewTextFrame("hello"), processor.Downstream)
-
-	if got := drain(down); !hasType[*frames.TextFrame](got) {
-		t.Fatalf("frames = %+v, want the frame forwarded", got)
-	}
-	quick, cancel := context.WithCancel(ctx)
+	expectTypes(t, "down", down, &frames.TextFrame{})
+	quick, cancel := context.WithCancel(context.Background())
 	cancel()
 	if n.Wait(quick) {
 		t.Fatal("the notifier was signaled for a frame the predicate rejected")
@@ -210,19 +132,14 @@ func TestWakeNotifierStaysQuietWhenThePredicateSaysNo(t *testing.T) {
 // A frame of a type the filter does not watch never reaches the predicate.
 func TestWakeNotifierIgnoresUnwatchedTypes(t *testing.T) {
 	n := notify.NewEventNotifier()
-	asked := false
+	var asked atomic.Bool
 	f := processor.NewWakeNotifierFilter("Wake", n,
-		func(frames.Frame) bool { asked = true; return true },
+		func(frames.Frame) bool { asked.Store(true); return true },
 		processor.FrameIs[*frames.TextFrame]())
-	_, down := linkAndStart(t, f)
+	down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewUserStartedSpeakingFrame()}, runOptions{})
 
-	ctx := context.Background()
-	_ = f.QueueFrame(ctx, frames.NewUserStartedSpeakingFrame(), processor.Downstream)
-
-	if asked {
+	if asked.Load() {
 		t.Fatal("the predicate was asked about a type the filter does not watch")
 	}
-	if got := drain(down); !hasType[*frames.UserStartedSpeakingFrame](got) {
-		t.Fatalf("frames = %+v, want the frame forwarded", got)
-	}
+	expectTypes(t, "down", down, &frames.UserStartedSpeakingFrame{})
 }

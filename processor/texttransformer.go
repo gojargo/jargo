@@ -23,7 +23,7 @@ type StatelessTextTransformer struct {
 // text of each text frame.
 func NewStatelessTextTransformer(name string, transform func(string) string) *StatelessTextTransformer {
 	p := &StatelessTextTransformer{transform: transform}
-	p.Base = New(name, p, WithDirectMode())
+	p.Base = New(name, p)
 	return p
 }
 

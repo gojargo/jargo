@@ -66,7 +66,7 @@ func NewGated(name string, cfg GatedConfig) *Gated {
 		open:    cfg.StartOpen,
 		dir:     cfg.Direction,
 	}
-	g.Base = processor.New(name, g, processor.WithDirectMode())
+	g.Base = processor.New(name, g)
 	return g
 }
 

@@ -6,9 +6,9 @@ import (
 	"github.com/gojargo/jargo/frames"
 )
 
-// FunctionFilter forwards frames, dropping those a predicate rejects. It runs in
-// direct mode, deciding on the caller's goroutine, and is the building block a
-// ServiceSwitcher uses to gate a branch on or off.
+// FunctionFilter forwards frames, dropping those a predicate rejects. It is the
+// building block a ServiceSwitcher uses to gate a branch on or off. By default
+// the predicate decides the frames traveling downstream only.
 //
 // Two kinds of frame are never dropped, whatever the predicate says. The
 // lifecycle frames (start, end and cancel) always pass, because a branch that is
@@ -19,6 +19,7 @@ type FunctionFilter struct {
 	*Base
 	// dir is the direction the predicate decides. A nil direction decides both.
 	dir                *Direction
+	directMode         bool
 	allow              func(frames.Frame) bool
 	filterSystemFrames bool
 }
@@ -33,19 +34,37 @@ func WithFilterSystemFrames() FilterOption {
 }
 
 // WithFilterDirection has the predicate decide only frames traveling in dir;
-// frames traveling the other way pass through untouched. Without it the
-// predicate decides both directions.
+// frames traveling the other way pass through untouched. The default is
+// Downstream.
 func WithFilterDirection(dir Direction) FilterOption {
 	return func(f *FunctionFilter) { f.dir = &dir }
 }
 
+// WithFilterBothDirections has the predicate decide the frames traveling either
+// way.
+func WithFilterBothDirections() FilterOption {
+	return func(f *FunctionFilter) { f.dir = nil }
+}
+
+// WithFilterDirectMode makes the filter decide on the caller's goroutine
+// instead of queueing frames, for a predicate quick enough not to need a task
+// of its own.
+func WithFilterDirectMode() FilterOption {
+	return func(f *FunctionFilter) { f.directMode = true }
+}
+
 // NewFunctionFilter builds a filter that forwards the frames allow accepts.
 func NewFunctionFilter(name string, allow func(frames.Frame) bool, opts ...FilterOption) *FunctionFilter {
-	f := &FunctionFilter{allow: allow}
+	downstream := Downstream
+	f := &FunctionFilter{allow: allow, dir: &downstream}
 	for _, opt := range opts {
 		opt(f)
 	}
-	f.Base = New(name, f, WithDirectMode())
+	var baseOpts []Option
+	if f.directMode {
+		baseOpts = append(baseOpts, WithDirectMode())
+	}
+	f.Base = New(name, f, baseOpts...)
 	return f
 }
 

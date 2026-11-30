@@ -142,10 +142,12 @@ func newServiceSwitcherAs(
 	for i, svc := range services {
 		branches[i] = []processor.Processor{
 			processor.NewFunctionFilter(fmt.Sprintf("Switch::In%d", i), s.gate(svc),
-				processor.WithFilterDirection(processor.Downstream), processor.WithFilterSystemFrames()),
+				processor.WithFilterDirection(processor.Downstream), processor.WithFilterSystemFrames(),
+				processor.WithFilterDirectMode()),
 			svc,
 			processor.NewFunctionFilter(fmt.Sprintf("Switch::Out%d", i), s.gate(svc),
-				processor.WithFilterDirection(processor.Upstream), processor.WithFilterSystemFrames()),
+				processor.WithFilterDirection(processor.Upstream), processor.WithFilterSystemFrames(),
+				processor.WithFilterDirectMode()),
 		}
 	}
 

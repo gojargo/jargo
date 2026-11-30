@@ -186,6 +186,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **`FunctionFilter` decides downstream frames by default**, letting upstream
+  frames pass; `WithFilterBothDirections` has it decide both ways, as it did
+  before. `WithFilterDirectMode` makes it decide on the caller's goroutine,
+  which the service switcher's filters use.
+- **Filters, `StatelessTextTransformer`, `ProducerProcessor` and the gated
+  aggregator queue their frames** like any processor, so a system frame
+  overtakes the data queued ahead of it instead of the frames being handled on
+  the caller's goroutine.
 - **The audio buffer records every kind of output audio on the bot's track**,
   `SpeechOutputAudioRawFrame` included.
 - **The RTVI WebSocket serializer (`rtviws`) hands raw-audio to the RTVI
