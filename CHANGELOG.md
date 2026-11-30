@@ -175,6 +175,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **An LLM service withdrawing a speculative reply reports what it had
+  measured**, its time to first byte among it, as an interruption does.
 - **The WebSocket server transport fires `on_client_connected` before it
   pushes the `ClientConnectedFrame`**, and starts watching the session timeout
   before either.

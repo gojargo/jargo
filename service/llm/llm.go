@@ -1640,10 +1640,8 @@ func (b *Base) isSpeculating() bool {
 //
 // The tokens are wasted either way; stopping keeps the service from paying for
 // the rest of them. Unlike an interruption this leaves the turn open: the bot
-// never spoke, and the user is still mid-turn.
-//
-// Nothing measured for the abandoned generation is reported, because the
-// measurements go out where a generation finishes and this one never does.
+// never spoke, and the user is still mid-turn. What the abandoned generation
+// had measured is reported, as an interruption reports it.
 func (b *Base) handleUserTurnResponseCancel(ctx context.Context) {
 	// Runs before the frame reaches the gate, which is what clears the
 	// speculation, so this still sees the one being withdrawn.
@@ -1653,6 +1651,7 @@ func (b *Base) handleUserTurnResponseCancel(ctx context.Context) {
 	slog.DebugContext(ctx, "eager end of turn withdrawn, stopping the speculative inference",
 		"service", b.Name())
 	b.StartInterruption()
+	b.StopAllMetrics(ctx)
 }
 
 // setSkipTTS records what the tokens of a response are stamped with from here
