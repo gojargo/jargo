@@ -58,7 +58,7 @@ func TestAzureLocale(t *testing.T) {
 // parameters rather than in a configuration message.
 func TestSTTEndpoint(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
-		c := &sttConnector{cfg: STTConfig{APIKey: "k", Region: "eastus"}}
+		c := newSTTConnector(STTConfig{APIKey: "k", Region: "eastus"})
 		raw := c.endpoint()
 		if !strings.HasPrefix(raw, "wss://eastus.stt.speech.microsoft.com"+sttPath+"?") {
 			t.Errorf("endpoint = %q, want the region host and recognition path", raw)
@@ -76,20 +76,20 @@ func TestSTTEndpoint(t *testing.T) {
 	})
 
 	t.Run("host overrides the region", func(t *testing.T) {
-		c := &sttConnector{cfg: STTConfig{APIKey: "k", Region: "eastus", Host: "wss://private.example/"}}
+		c := newSTTConnector(STTConfig{APIKey: "k", Region: "eastus", Host: "wss://private.example/"})
 		if raw := c.endpoint(); !strings.HasPrefix(raw, "wss://private.example"+sttPath+"?") {
 			t.Errorf("endpoint = %q, want the configured host with no double slash", raw)
 		}
 	})
 
 	t.Run("custom model replaces the language", func(t *testing.T) {
-		c := &sttConnector{cfg: STTConfig{
+		c := newSTTConnector(STTConfig{
 			APIKey:     "k",
 			Region:     "eastus",
 			Language:   language.French,
 			EndpointID: "dep-1",
 			Profanity:  "Raw",
-		}}
+		})
 		q := parseQuery(t, c.endpoint())
 		if got := q.Get("cid"); got != "dep-1" {
 			t.Errorf("cid = %q, want the deployment id", got)
@@ -301,7 +301,7 @@ func textFrame(path, requestID, body string) string {
 // configuration, and the WAV header describing the audio that follows.
 func TestSTTOpensSession(t *testing.T) {
 	session := newAzureSession(t)
-	conn := &sttConnector{cfg: STTConfig{APIKey: "test-key", Host: session.url}}
+	conn := newSTTConnector(STTConfig{APIKey: "test-key", Host: session.url})
 
 	stream, err := conn.Connect(context.Background(), 16000)
 	if err != nil {
@@ -344,7 +344,7 @@ func TestSTTOpensSession(t *testing.T) {
 // successful phrase a finalized one that ends the turn.
 func TestSTTRecvTranscripts(t *testing.T) {
 	session := newAzureSession(t)
-	conn := &sttConnector{cfg: STTConfig{APIKey: "k", Host: session.url, Language: language.French}}
+	conn := newSTTConnector(STTConfig{APIKey: "k", Host: session.url, Language: language.French})
 
 	stream, err := conn.Connect(context.Background(), 16000)
 	if err != nil {
@@ -378,7 +378,7 @@ func TestSTTRecvTranscripts(t *testing.T) {
 // produces no transcript rather than an empty one.
 func TestSTTSkipsUnsuccessfulPhrases(t *testing.T) {
 	session := newAzureSession(t)
-	conn := &sttConnector{cfg: STTConfig{APIKey: "k", Host: session.url}}
+	conn := newSTTConnector(STTConfig{APIKey: "k", Host: session.url})
 
 	stream, err := conn.Connect(context.Background(), 16000)
 	if err != nil {
@@ -404,7 +404,7 @@ func TestSTTSkipsUnsuccessfulPhrases(t *testing.T) {
 // Without this a session goes silent after the first phrase.
 func TestSTTOpensNextTurn(t *testing.T) {
 	session := newAzureSession(t)
-	conn := &sttConnector{cfg: STTConfig{APIKey: "k", Host: session.url}}
+	conn := newSTTConnector(STTConfig{APIKey: "k", Host: session.url})
 
 	stream, err := conn.Connect(context.Background(), 16000)
 	if err != nil {
@@ -450,7 +450,7 @@ func TestSTTOpensNextTurn(t *testing.T) {
 // and that closing signals end of stream with an empty audio message.
 func TestSTTSendAndClose(t *testing.T) {
 	session := newAzureSession(t)
-	conn := &sttConnector{cfg: STTConfig{APIKey: "k", Host: session.url}}
+	conn := newSTTConnector(STTConfig{APIKey: "k", Host: session.url})
 
 	stream, err := conn.Connect(context.Background(), 16000)
 	if err != nil {

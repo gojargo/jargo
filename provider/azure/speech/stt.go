@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -90,6 +91,18 @@ type STTConfig struct {
 	// the profanity list is over-eager and masks ordinary words, which breaks
 	// downstream matching.
 	Profanity string `validate:"omitempty,oneof=raw masked removed"`
+	// SegmentationSilenceTimeoutMS is how much silence Azure allows inside a
+	// phrase, in milliseconds, before it finalizes the recognition: 100 to
+	// 5000. Nil keeps Azure's default of 500.
+	SegmentationSilenceTimeoutMS *int `validate:"omitempty,min=100,max=5000"`
+	// PostProcessingOption is the post-processing Azure applies before
+	// returning results: "TrueText" or "PostRefinement". Empty keeps Azure's
+	// default.
+	PostProcessingOption string `validate:"omitempty,oneof=TrueText PostRefinement"`
+	// Settings overrides the starting settings, field by field: a field it
+	// does not give keeps its value, and one given no value (settings.Cleared)
+	// is left out of the session. It wins over the fields above.
+	Settings *STTSettings
 	// EndpointID selects a custom speech model by its deployment id; empty uses
 	// the base model. Azure ignores the language when a custom model is chosen.
 	EndpointID string
@@ -122,11 +135,19 @@ func NewSTT(cfg STTConfig) *STTService {
 // buildSTT builds the service NewSTT returns, registering the
 // service opts names as the processor the pipeline runs.
 func buildSTT(cfg STTConfig, opts ...stt.Option) *stt.StreamService {
-	return stt.NewStream("AzureSTT", &sttConnector{cfg: cfg}, cfg.SampleRate, opts...)
+	return stt.NewStream("AzureSTT", newSTTConnector(cfg), cfg.SampleRate, opts...)
+}
+
+// newSTTConnector builds a connector, its settings taken from cfg.
+func newSTTConnector(cfg STTConfig) *sttConnector {
+	return &sttConnector{cfg: cfg, live: newSTTSettings(cfg)}
 }
 
 type sttConnector struct {
 	cfg STTConfig
+	// live is what a caller may change while the pipeline runs. A session
+	// reads it when it opens.
+	live *STTSettings
 }
 
 // Metadata reports Azure's time-to-final-segment latency to downstream
@@ -158,13 +179,19 @@ func (c *sttConnector) endpoint() string {
 	if c.cfg.EndpointID != "" {
 		q.Set("cid", c.cfg.EndpointID)
 	} else {
-		q.Set("language", azureLocale(c.cfg.Language))
+		q.Set("language", c.live.locale())
 	}
 	// The simple format returns the display text alone, which is all the
 	// pipeline consumes.
 	q.Set("format", "simple")
-	if c.cfg.Profanity != "" {
-		q.Set("profanity", strings.ToLower(c.cfg.Profanity))
+	if profanity := c.live.Profanity.Or(""); profanity != "" {
+		q.Set("profanity", strings.ToLower(profanity))
+	}
+	if timeout, ok := c.live.SegmentationSilenceTimeoutMS.Value(); ok {
+		q.Set("segmentationSilenceTimeoutMs", strconv.Itoa(timeout))
+	}
+	if option := c.live.PostProcessingOption.Or(""); option != "" {
+		q.Set("postprocessing", option)
 	}
 	return strings.TrimSuffix(host, "/") + sttPath + "?" + q.Encode()
 }
@@ -187,7 +214,7 @@ func (c *sttConnector) Connect(ctx context.Context, sampleRate int) (stt.Stream,
 		conn:       conn,
 		ctx:        ctx,
 		sampleRate: sampleRate,
-		lang:       azureLocale(c.cfg.Language),
+		lang:       c.live.locale(),
 		requestID:  newRequestID(),
 	}
 	if err := s.openSession(); err != nil {
