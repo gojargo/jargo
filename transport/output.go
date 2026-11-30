@@ -154,13 +154,9 @@ func (bo *BaseOutput) writeDTMFAudio(ctx context.Context, f frames.DTMFOutput) e
 	for _, button := range f.Keys() {
 		pcm, err := dtmf.Tone(button, bo.sampleRate)
 		if err != nil {
-			// A key with no tone is skipped rather than failing the rest: the
-			// caller still means the keys around it.
-			slog.Warn("skipping a key with no DTMF tone", "transport", bo.Name(), "err", err)
-			continue
+			return err
 		}
 		audio := frames.NewOutputAudioRawFrame(pcm, bo.sampleRate, 1)
-		audio.SetTransportDestination(f.Base().TransportDestination())
 		if _, err := bo.self.WriteAudio(ctx, audio); err != nil {
 			return err
 		}

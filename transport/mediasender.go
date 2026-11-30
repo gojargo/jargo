@@ -535,9 +535,7 @@ func (s *mediaSender) botCurrentlySpeaking(ctx context.Context) {
 	s.botMu.Unlock()
 
 	if due {
-		_ = s.out.Broadcast(ctx, func() frames.Frame {
-			return s.address(frames.NewBotSpeakingFrame())
-		})
+		_ = s.out.Broadcast(ctx, func() frames.Frame { return frames.NewBotSpeakingFrame() })
 	}
 }
 

@@ -170,6 +170,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **`BotSpeakingFrame` and the tones an output transport writes for DTMF
+  carry no destination**, and a key with no tone fails the write rather than
+  being skipped.
 - **An output transport no longer pads and plays a trailing partial audio
   chunk when the pipeline ends.** The tail of a TTS turn is still flushed by
   its `TTSStoppedFrame`.
