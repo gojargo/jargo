@@ -167,6 +167,25 @@ func (bo *BaseOutput) writeDTMFAudio(ctx context.Context, f frames.DTMFOutput) e
 // WriteTransportFrame is the default no-op; a concrete transport overrides it.
 func (bo *BaseOutput) WriteTransportFrame(context.Context, frames.Frame) error { return nil }
 
+// SendAudio queues an audio frame into the output, as if it had come down the
+// pipeline. It may be called from any goroutine.
+func (bo *BaseOutput) SendAudio(ctx context.Context, f frames.OutputAudioFrame) error {
+	return bo.queueOnLoop(ctx, f)
+}
+
+// SendImage queues an image frame (an image or a sprite) into the output, as if
+// it had come down the pipeline. It may be called from any goroutine.
+func (bo *BaseOutput) SendImage(ctx context.Context, f frames.Frame) error {
+	return bo.queueOnLoop(ctx, f)
+}
+
+// queueOnLoop queues f downstream as one step of the session's loop.
+func (bo *BaseOutput) queueOnLoop(ctx context.Context, f frames.Frame) error {
+	var err error
+	bo.EventLoop().Run(func() { err = bo.QueueFrame(ctx, f, processor.Downstream) })
+	return err
+}
+
 // StartWriting is the default no-op; a concrete transport overrides it to open
 // its outgoing media path.
 func (bo *BaseOutput) StartWriting(context.Context) error { return nil }

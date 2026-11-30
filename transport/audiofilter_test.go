@@ -266,3 +266,25 @@ func TestAFilterThatFailsToStartFailsTheSetup(t *testing.T) {
 		t.Error("the output transport set up with a filter that failed to start")
 	}
 }
+
+// Audio sent to the output directly is written like audio from the pipeline.
+func TestBaseOutputSendAudioWritesIt(t *testing.T) {
+	params := transport.DefaultParams()
+	params.AudioOutSampleRate = filterTestRate
+	o := newFakeOutput(params)
+	_, stop := runOutput(t, o)
+	defer stop()
+
+	time.Sleep(100 * time.Millisecond)
+	if err := o.SendAudio(context.Background(), filterAudio(0x11)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case pcm := <-o.writes:
+		if !bytes.Equal(pcm[:4], []byte{0x11, 0x11, 0x11, 0x11}) {
+			t.Errorf("wrote %x, want the audio sent", pcm[:4])
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the audio sent was never written")
+	}
+}

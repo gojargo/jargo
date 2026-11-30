@@ -14,6 +14,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **`BaseOutput.SendAudio` and `SendImage`** queue a frame straight into an
+  output transport, from any goroutine.
 - **The audio buffer exposes its recording**: `SampleRate`, `NumChannels`,
   `HasAudio` and `MergeAudioBuffers`.
 - **RTVI ready events and helpers.** The RTVI processor fires
