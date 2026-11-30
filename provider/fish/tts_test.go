@@ -6,9 +6,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/service/settings"
 )
 
 // Tests for the synthesis request. Fish takes the text and the voice as JSON and
@@ -66,7 +68,7 @@ func synth(base string, opts ...func(*Config)) *synthesizer {
 	for _, o := range opts {
 		o(&cfg)
 	}
-	return &synthesizer{cfg: cfg, http: &http.Client{}}
+	return &synthesizer{cfg: cfg, http: &http.Client{}, live: newTTSSettings(cfg)}
 }
 
 // run performs a synthesis and returns the PCM it emitted.
@@ -135,19 +137,120 @@ func TestSpeedIsSentAsProsody(t *testing.T) {
 	}
 }
 
-// TestUnsetOptionsAreOmitted checks the optional fields are left out rather than
-// sent empty, which the API would read as a request to use them.
-func TestUnsetOptionsAreOmitted(t *testing.T) {
+// TestRequestOmitsUnsetSettings checks the optional settings are left out
+// rather than sent empty, so Fish applies its own defaults, while the defaulted
+// ones are sent.
+func TestRequestOmitsUnsetSettings(t *testing.T) {
 	base, seen := fishServer(t, http.StatusOK, nil)
 
 	if _, err := run(t, synth(base), "hello"); err != nil {
 		t.Fatalf("RunTTS: %v", err)
 	}
 	c := seen()
-	for _, key := range []string{"reference_id", "prosody"} {
+	for _, key := range []string{
+		"reference_id", "chunk_length", "min_chunk_length", "condition_on_previous_chunks",
+		"temperature", "top_p", "language",
+	} {
 		if v, ok := c.body[key]; ok {
 			t.Errorf("%s was sent as %v, want it omitted", key, v)
 		}
+	}
+	if !reflect.DeepEqual(c.body["prosody"], map[string]any{"speed": 1.0, "volume": 0.0}) {
+		t.Errorf("prosody = %v, want speed 1.0 and volume 0", c.body["prosody"])
+	}
+	if c.body["latency"] != "balanced" || c.body["normalize"] != true {
+		t.Errorf("latency = %v, normalize = %v, want balanced and true", c.body["latency"], c.body["normalize"])
+	}
+}
+
+// TestRequestCarriesSetSettings checks the optional settings reach the request
+// once given, the loudness normalization nested under prosody.
+func TestRequestCarriesSetSettings(t *testing.T) {
+	base, seen := fishServer(t, http.StatusOK, nil)
+	overrides := &TTSSettings{}
+	overrides.ChunkLength = settings.Set(150)
+	overrides.MinChunkLength = settings.Set(20)
+	overrides.ConditionOnPreviousChunks = settings.Set(false)
+	overrides.ProsodyNormalizeLoudness = settings.Set(false)
+
+	if _, err := run(t, synth(base, func(c *Config) { c.Settings = overrides }), "hello"); err != nil {
+		t.Fatalf("RunTTS: %v", err)
+	}
+	c := seen()
+	if c.body["chunk_length"] != 150.0 || c.body["min_chunk_length"] != 20.0 {
+		t.Errorf("chunk_length = %v, min_chunk_length = %v, want 150 and 20",
+			c.body["chunk_length"], c.body["min_chunk_length"])
+	}
+	if c.body["condition_on_previous_chunks"] != false {
+		t.Errorf("condition_on_previous_chunks = %v, want false", c.body["condition_on_previous_chunks"])
+	}
+	prosody, _ := c.body["prosody"].(map[string]any)
+	if prosody["normalize_loudness"] != false {
+		t.Errorf("prosody = %v, want normalize_loudness false", prosody)
+	}
+	if _, ok := c.body["normalize_loudness"]; ok {
+		t.Error("normalize_loudness was sent at the top level, want it under prosody only")
+	}
+}
+
+// TestConfiguredModelIsSentAsHeader checks a model given through the settings
+// selects the backend.
+func TestConfiguredModelIsSentAsHeader(t *testing.T) {
+	base, seen := fishServer(t, http.StatusOK, nil)
+	overrides := &TTSSettings{}
+	overrides.Model = settings.Set("drama-3")
+
+	if _, err := run(t, synth(base, func(c *Config) { c.Settings = overrides }), "hello"); err != nil {
+		t.Fatalf("RunTTS: %v", err)
+	}
+	if got := seen().header.Get("model"); got != "drama-3" {
+		t.Errorf("model header = %q, want drama-3", got)
+	}
+}
+
+// TestUpdatedSettingsApplyToTheNextRequest checks a change made while the
+// pipeline runs reaches the request that follows it.
+func TestUpdatedSettingsApplyToTheNextRequest(t *testing.T) {
+	base, seen := fishServer(t, http.StatusOK, nil)
+	s := synth(base)
+	delta := &TTSSettings{}
+	delta.Voice = settings.Set("voice-9")
+	delta.Latency = settings.Set("normal")
+	if _, err := settings.Apply(s.Settings(), delta); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+
+	if _, err := run(t, s, "hello"); err != nil {
+		t.Fatalf("RunTTS: %v", err)
+	}
+	c := seen()
+	if c.body["reference_id"] != "voice-9" || c.body["latency"] != "normal" {
+		t.Errorf("reference_id = %v, latency = %v, want the updated values", c.body["reference_id"], c.body["latency"])
+	}
+}
+
+func TestNestedProsodyMappingLeavesMissingKeysUnset(t *testing.T) {
+	delta := &TTSSettings{}
+	if err := settings.FromMap(delta, map[string]any{"prosody": map[string]any{"speed": 1.2}}); err != nil {
+		t.Fatalf("FromMap: %v", err)
+	}
+	if v, _ := delta.ProsodySpeed.Value(); v != 1.2 {
+		t.Errorf("prosody_speed = %v, want 1.2", delta.ProsodySpeed)
+	}
+	if delta.ProsodyVolume.IsGiven() || delta.ProsodyNormalizeLoudness.IsGiven() {
+		t.Errorf("volume %v, normalize_loudness %v, want both not given",
+			delta.ProsodyVolume, delta.ProsodyNormalizeLoudness)
+	}
+}
+
+func TestNestedProsodyMappingCarriesNormalizeLoudness(t *testing.T) {
+	delta := &TTSSettings{}
+	values := map[string]any{"prosody": map[string]any{"normalize_loudness": false}}
+	if err := settings.FromMap(delta, values); err != nil {
+		t.Fatalf("FromMap: %v", err)
+	}
+	if v, ok := delta.ProsodyNormalizeLoudness.Value(); !ok || v {
+		t.Errorf("prosody_normalize_loudness = %v, want false", delta.ProsodyNormalizeLoudness)
 	}
 }
 

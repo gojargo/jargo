@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/ttsstream"
+	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 )
 
@@ -38,12 +39,17 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 	if cfg.SampleRate == 0 {
 		cfg.SampleRate = defaultSampleRate
 	}
-	return tts.New("FishTTS", &synthesizer{cfg: cfg, http: awaitio.Client(nil)}, opts...)
+	syn := &synthesizer{cfg: cfg, http: awaitio.Client(nil), live: newTTSSettings(cfg)}
+	return tts.New("FishTTS", syn, opts...)
 }
 
 type synthesizer struct {
 	cfg  Config
 	http *http.Client
+	// live is what a caller may change while the pipeline runs, and what every
+	// request is built from. Updates and requests both run on the session's
+	// loop, so a request never sees an update half applied.
+	live *TTSSettings
 }
 
 // SampleRate reports the PCM output rate.
@@ -57,7 +63,7 @@ func (s *synthesizer) AwaitsIO() bool { return true }
 // ExpressionAdapter implements tts.ExpressionAdapterProvider: S2 tags on S2
 // models, and none on the others.
 func (s *synthesizer) ExpressionAdapter() expressive.ExpressionAdapter {
-	if strings.HasPrefix(s.cfg.Model, "s2") {
+	if model, _ := s.live.Model.Value(); strings.HasPrefix(model, "s2") {
 		return S2ExpressionAdapter{}
 	}
 	return expressive.BaseExpressionAdapter{}
@@ -66,18 +72,7 @@ func (s *synthesizer) ExpressionAdapter() expressive.ExpressionAdapter {
 // Synthesize requests speech for text and streams the raw PCM downstream.
 func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
 	emit := ttsstream.PCMYielder(yield, s.SampleRate())
-	payload := map[string]any{
-		"text":        text,
-		"format":      "pcm",
-		"sample_rate": s.cfg.SampleRate,
-	}
-	if s.cfg.ReferenceID != "" {
-		payload["reference_id"] = s.cfg.ReferenceID
-	}
-	if s.cfg.Speed != nil {
-		payload["prosody"] = map[string]any{"speed": *s.cfg.Speed}
-	}
-	body, err := json.Marshal(payload)
+	body, err := json.Marshal(s.request(text))
 	if err != nil {
 		return err
 	}
@@ -87,6 +82,41 @@ func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f f
 	}
 	req.Header.Set("Authorization", "Bearer "+s.cfg.APIKey)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("model", s.cfg.Model) // Fish selects the backend via this header
+	if model, ok := s.live.Model.Value(); ok {
+		req.Header.Set("model", model) // Fish selects the backend via this header
+	}
 	return ttsstream.Speech(s.http, req, text, emit)
+}
+
+// request is the synthesis request for text, built from the settings as they
+// stand. Fish applies its own defaults to whatever it leaves out.
+func (s *synthesizer) request(text string) map[string]any {
+	live := s.live
+	prosody := map[string]any{}
+	putOpt(prosody, "speed", live.ProsodySpeed)
+	putOpt(prosody, "volume", live.ProsodyVolume)
+	putOpt(prosody, "normalize_loudness", live.ProsodyNormalizeLoudness)
+	payload := map[string]any{
+		"text":        text,
+		"format":      "pcm",
+		"sample_rate": s.cfg.SampleRate,
+		"prosody":     prosody,
+	}
+	putOpt(payload, "reference_id", live.Voice)
+	putOpt(payload, "latency", live.Latency)
+	putOpt(payload, "normalize", live.Normalize)
+	putOpt(payload, "temperature", live.Temperature)
+	putOpt(payload, "top_p", live.TopP)
+	putOpt(payload, "chunk_length", live.ChunkLength)
+	putOpt(payload, "min_chunk_length", live.MinChunkLength)
+	putOpt(payload, "condition_on_previous_chunks", live.ConditionOnPreviousChunks)
+	putOpt(payload, "language", live.Language)
+	return payload
+}
+
+// putOpt sets key to the setting's value, when it holds one.
+func putOpt[T any](m map[string]any, key string, o settings.Opt[T]) {
+	if v, ok := o.Value(); ok {
+		m[key] = v
+	}
 }

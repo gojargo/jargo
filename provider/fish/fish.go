@@ -27,8 +27,15 @@ type Config struct {
 	// SampleRate is the PCM output rate; empty uses 24 kHz. Supported: 8000,
 	// 16000, 24000, 32000, 44100.
 	SampleRate int
-	// Speed scales the speaking rate; nil leaves it at the default.
+	// Speed scales the speaking rate; nil leaves it at the default. It seeds
+	// the prosody_speed setting.
 	Speed *float64
+	// Settings overrides the starting settings, field by field: a field it
+	// does not give keeps its value, and one given no value (settings.Cleared)
+	// is left out of the request. It wins over the fields above. Nil keeps
+	// them: latency "balanced", normalization on, prosody speed 1.0 and volume
+	// 0 dB, and Fish's own defaults for the rest.
+	Settings *TTSSettings
 }
 
 // Validate reports whether the configuration is usable.
