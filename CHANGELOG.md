@@ -14,6 +14,23 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **Soniox, ElevenLabs realtime, xAI and NVIDIA Riva STT put the provider's
+  own result on their transcripts**: Soniox's tokens, the ElevenLabs and xAI
+  message, or the Riva recognition result.
+- **Segmented STT providers can attach their raw result.** The optional
+  `stt.ResultTranscriber` interface (with `stt.SegmentResult`) does it; the
+  Fal, OpenAI-compatible and Groq transcripts carry the JSON response.
+- **ElevenLabs realtime STT commit strategies.** `CommitStrategy` (manual, the
+  default, commits on the VAD stop; `CommitStrategyVAD` leaves it to
+  ElevenLabs), plus `IncludeTimestamps`, `IncludeLanguageDetection` and
+  `EnableLogging`.
+- **NVIDIA Riva TTS `SynthesisMode`.** `SynthesisModeStitched` speaks a whole
+  reply on one SynthesizeOnline stream; in per-sentence mode each chunk is its
+  own call.
+- **Soniox STT turn detection.** `VADForceTurnEndpoint: false` lets Soniox's
+  endpoint decide the turns, with `ShouldInterrupt`.
+  `StreamService.ProposeSpeech` lets a provider propose a speech boundary
+  outside its results.
 - **Gemini TTS service.** `speech.NewGeminiTTS` synthesizes with Gemini TTS
   models on Cloud Text-to-Speech (credentials; model, prompt and multi-speaker
   voices through `SpeakerConfigs`) or on the Gemini API (API key; Gemini 3.8
@@ -107,6 +124,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **ElevenLabs batch STT and xAI STT default to English.** Clearing the
+  language in a settings update restores auto-detection.
+- **NVIDIA segmented STT no longer requests verbatim transcripts by default.**
+- **ElevenLabs realtime STT commits on the VAD stop by default**, trims its
+  transcripts and labels them with the language ElevenLabs reports. Its error
+  messages are reported without ending the session, and an idle session is
+  kept open.
 - **AssemblyAI streaming STT lets the pipeline decide turn ends by default.**
   It sends ForceEndpoint on each VAD stop and finalizes only the turn that
   answers it, and its transcripts are labeled with a language. Set
@@ -132,6 +156,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **NVIDIA Riva TTS no longer splits a long word inside a UTF-8 character**,
+  and skips text with nothing to pronounce.
+- **Character-timed word timestamps split only on the space character**, so
+  "10 000," with a no-break space stays one word (ElevenLabs, xAI).
 - **A Sarvam streaming STT `error` message no longer ends the session.** It is
   logged and the session keeps reading.
 - **An interruption during a mid-turn settings change no longer leaves a turn
