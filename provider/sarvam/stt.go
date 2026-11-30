@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,10 +19,15 @@ import (
 	"github.com/gojargo/jargo/internal/query"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
 )
+
+// sttMsgEvents is the type of a message carrying a VAD signal.
+const sttMsgEvents = "events"
 
 // errSTTServer wraps an error reported by Sarvam over the STT socket.
 //
@@ -71,7 +77,9 @@ var sttModelConfigs = map[string]sttModelConfig{
 
 // STTConfig configures the Sarvam WebSocket STT service. Optional fields modeled
 // as pointers or empty strings are omitted from the connection when unset, and
-// model-specific parameters are only sent for models that support them.
+// model-specific parameters are only sent for models that support them. The
+// model, the language and the VAD fields are the starting settings, which can
+// change while the pipeline runs (see STTSettings).
 type STTConfig struct {
 	// APIKey is the Sarvam API subscription key. Required.
 	APIKey string `validate:"required"`
@@ -115,6 +123,13 @@ type STTConfig struct {
 	// NumInitialIgnoredFrames is the number of leading frames skipped at start.
 	NumInitialIgnoredFrames *int
 
+	// Keyterms are recognition hints for saaras:v4, bound to the connection: at
+	// most 50 terms of 64 characters each, one phrase per item. Nil sends none.
+	Keyterms []string
+	// Keepalive holds an idle session open by sending silence; the zero value
+	// sends none.
+	Keepalive stt.KeepaliveOptions
+
 	// TTFSP99 overrides the measured transcript latency the turn strategies
 	// size their wait by; nil uses stt.SarvamTTFSP99, and zero means no wait.
 	TTFSP99 *time.Duration
@@ -131,8 +146,24 @@ type STTService struct {
 	*stt.StreamService
 }
 
+// Events the service raises when Sarvam's own VAD signals are on, each with
+// the service as its source.
+const (
+	// EventSpeechStarted fires when Sarvam reports the user started speaking.
+	EventSpeechStarted = "on_speech_started"
+	// EventSpeechStopped fires when Sarvam reports the user stopped speaking.
+	EventSpeechStopped = "on_speech_stopped"
+	// EventUtteranceEnd fires as each transcript arrives, ahead of it.
+	EventUtteranceEnd = "on_utterance_end"
+)
+
 // NewSTT builds a Sarvam streaming STT service. Sarvam finalizes per utterance,
 // so it works best behind a turn detector or with its own VAD signals.
+//
+// With VADSignals on, Sarvam detects the speech boundaries server-side and the
+// service proposes the turns from them, recommending external turn strategies
+// so the pipeline resolves those rather than running its own. Without it, the
+// pipeline's VAD ends each utterance by asking Sarvam to flush.
 func NewSTT(cfg STTConfig) *STTService {
 	s := &STTService{}
 	s.StreamService = buildSTT(cfg, stt.WithSelf(s))
@@ -142,6 +173,21 @@ func NewSTT(cfg STTConfig) *STTService {
 // buildSTT builds the service NewSTT returns, registering the
 // service opts names as the processor the pipeline runs.
 func buildSTT(cfg STTConfig, opts ...stt.Option) *stt.StreamService {
+	c := newConnector(cfg)
+	svc := stt.NewStream("SarvamSTT", c, cfg.SampleRate, opts...)
+	if v, _ := c.live.VADSignals.Value(); v {
+		for _, name := range []string{EventSpeechStarted, EventSpeechStopped, EventUtteranceEnd} {
+			svc.Events().Register(name, false)
+		}
+	}
+	// The connector fires the service's events.
+	c.svc = svc
+	return svc
+}
+
+// newConnector builds the connector with its defaults applied and its settings
+// seeded.
+func newConnector(cfg STTConfig) *connector {
 	if cfg.Model == "" {
 		cfg.Model = defaultSTTModel
 	}
@@ -152,40 +198,82 @@ func buildSTT(cfg STTConfig, opts ...stt.Option) *stt.StreamService {
 	if !ok {
 		mc = sttModelConfigs[defaultSTTModel]
 	}
-	return stt.NewStream("SarvamSTT", &connector{cfg: cfg, mc: mc}, cfg.SampleRate, opts...)
+	// The connections carry the keyterms as they were given.
+	cfg.Keyterms = slices.Clone(cfg.Keyterms)
+	return &connector{cfg: cfg, mc: mc, live: newSTTSettings(cfg)}
 }
 
-// sarvamSTTLanguageCode maps a Language to Sarvam's regional code, or "" when
-// unset or unsupported.
-func sarvamSTTLanguageCode(l language.Language) string {
-	switch l.BaseCode() {
-	case "as":
-		return "as-IN"
-	case "bn":
-		return "bn-IN"
-	case "en":
-		return "en-IN"
-	case "gu":
-		return "gu-IN"
-	case "hi":
-		return "hi-IN"
-	case "kn":
-		return "kn-IN"
-	case "ml":
-		return "ml-IN"
-	case "mr":
-		return "mr-IN"
-	case "or":
-		return odiaCode
-	case "pa":
-		return "pa-IN"
-	case "ta":
-		return "ta-IN"
-	case "te":
-		return "te-IN"
-	default:
-		return ""
+// STTSettings is what can change while the pipeline runs. Sarvam reads every
+// one of them when a connection opens, so a change to the language or to the
+// fine-grained VAD controls reopens the session. A change to the model or to
+// the VAD signals is stored but does not take effect on a running service.
+type STTSettings struct {
+	settings.STT
+
+	// VADSignals has Sarvam report speech boundaries.
+	VADSignals settings.Opt[bool] `settings:"vad_signals"`
+	// HighVADSensitivity raises Sarvam's VAD sensitivity.
+	HighVADSensitivity settings.Opt[bool] `settings:"high_vad_sensitivity"`
+	// PositiveSpeechThreshold is the probability above which a frame is speech.
+	PositiveSpeechThreshold settings.Opt[float64] `settings:"positive_speech_threshold"`
+	// NegativeSpeechThreshold is the probability below which a frame is silence.
+	NegativeSpeechThreshold settings.Opt[float64] `settings:"negative_speech_threshold"`
+	// MinSpeechFrames is the minimum consecutive speech frames to start a
+	// segment.
+	MinSpeechFrames settings.Opt[int] `settings:"min_speech_frames"`
+	// FirstTurnMinSpeechFrames is the minimum speech frames for the first turn.
+	FirstTurnMinSpeechFrames settings.Opt[int] `settings:"first_turn_min_speech_frames"`
+	// NegativeFramesCount is the silence frames within the window that end a
+	// segment.
+	NegativeFramesCount settings.Opt[int] `settings:"negative_frames_count"`
+	// NegativeFramesWindow is the sliding window size for counting negative
+	// frames.
+	NegativeFramesWindow settings.Opt[int] `settings:"negative_frames_window"`
+	// StartSpeechVolumeThreshold is the volume (dB) below which audio is too
+	// quiet to be speech.
+	StartSpeechVolumeThreshold settings.Opt[float64] `settings:"start_speech_volume_threshold"`
+	// InterruptMinSpeechFrames is the minimum speech frames to register a
+	// barge-in.
+	InterruptMinSpeechFrames settings.Opt[int] `settings:"interrupt_min_speech_frames"`
+	// PreSpeechPadFrames is the number of frames prepended before speech onset.
+	PreSpeechPadFrames settings.Opt[int] `settings:"pre_speech_pad_frames"`
+	// NumInitialIgnoredFrames is the number of leading frames skipped at start.
+	NumInitialIgnoredFrames settings.Opt[int] `settings:"num_initial_ignored_frames"`
+}
+
+// sttReconnectFields are the settings a change to which reopens the session:
+// Sarvam reads them when a connection opens.
+//
+//nolint:gochecknoglobals // a fixed list
+var sttReconnectFields = []string{
+	"language", "positive_speech_threshold", "negative_speech_threshold", "min_speech_frames",
+	"first_turn_min_speech_frames", "negative_frames_count", "negative_frames_window",
+	"start_speech_volume_threshold", "interrupt_min_speech_frames", "pre_speech_pad_frames",
+	"num_initial_ignored_frames",
+}
+
+// newSTTSettings is the starting state, taken from what the service was built
+// with.
+func newSTTSettings(cfg STTConfig) *STTSettings {
+	s := &STTSettings{}
+	s.Model = settings.Set(cfg.Model)
+	s.Language = settings.Cleared[string]()
+	if cfg.Language != "" {
+		s.Language = settings.Set(sttLanguage(cfg.Language))
 	}
+	s.VADSignals = optPtr(cfg.VADSignals)
+	s.HighVADSensitivity = optPtr(cfg.HighVADSensitivity)
+	s.PositiveSpeechThreshold = optPtr(cfg.PositiveSpeechThreshold)
+	s.NegativeSpeechThreshold = optPtr(cfg.NegativeSpeechThreshold)
+	s.MinSpeechFrames = optPtr(cfg.MinSpeechFrames)
+	s.FirstTurnMinSpeechFrames = optPtr(cfg.FirstTurnMinSpeechFrames)
+	s.NegativeFramesCount = optPtr(cfg.NegativeFramesCount)
+	s.NegativeFramesWindow = optPtr(cfg.NegativeFramesWindow)
+	s.StartSpeechVolumeThreshold = optPtr(cfg.StartSpeechVolumeThreshold)
+	s.InterruptMinSpeechFrames = optPtr(cfg.InterruptMinSpeechFrames)
+	s.PreSpeechPadFrames = optPtr(cfg.PreSpeechPadFrames)
+	s.NumInitialIgnoredFrames = optPtr(cfg.NumInitialIgnoredFrames)
+	return s
 }
 
 // sttLanguageBases are the base codes of the languages Sarvam transcribes.
@@ -270,9 +358,49 @@ func reportedLanguages(ls ...language.Language) map[string]language.Language {
 type connector struct {
 	cfg STTConfig
 	mc  sttModelConfig
+	// live is what may change while the pipeline runs. Every session is opened
+	// from it, on the session's loop, where updates are applied too.
+	live *STTSettings
+	// svc is the service this connector drives, for firing its events.
+	svc *stt.StreamService
+	// url overrides the endpoint, so a test can point the service at a fake.
+	url string
 
 	// labels labels each transcript with its language.
 	labels languageLabeler
+}
+
+// Settings is the configuration a caller may change while the pipeline runs.
+func (c *connector) Settings() any { return c.live }
+
+// ServiceLanguage names a language the way Sarvam does, implementing
+// stt.LanguageNamer.
+func (c *connector) ServiceLanguage(l language.Language) string { return sttLanguage(l) }
+
+// UpdateSettings reopens the session for a change Sarvam only reads when a
+// connection opens: the language and the fine-grained VAD controls. Any other
+// change is stored without taking effect on the running service, and said so.
+func (c *connector) UpdateSettings(ctx context.Context, changed settings.Changed) (bool, error) {
+	if rest := changed.Except(sttReconnectFields...); len(rest) > 0 && c.svc != nil {
+		c.svc.WarnUnhandledUpdatedSettings(ctx, rest)
+	}
+	return slices.ContainsFunc(sttReconnectFields, changed.Has), nil
+}
+
+// vadSignals reports whether Sarvam's own VAD signals are on.
+func (c *connector) vadSignals() bool {
+	v, _ := c.live.VADSignals.Value()
+	return v
+}
+
+// Keepalive holds an idle session open, when the configuration asks for it.
+func (c *connector) Keepalive() stt.KeepaliveOptions { return c.cfg.Keepalive }
+
+// raise fires one of the service's events.
+func (c *connector) raise(ctx context.Context, name string) {
+	if c.svc != nil && c.vadSignals() {
+		c.svc.Events().Call(ctx, name, c.svc)
+	}
 }
 
 // transcriptLanguage is the language a transcript is labeled with: the code
@@ -320,19 +448,31 @@ func (l *languageLabeler) label(code string) string {
 }
 
 // Metadata reports the model in use and the transcript latency the turn
-// strategies size their wait by.
+// strategies size their wait by. With Sarvam's VAD signals on, the service
+// proposes the turns, so it recommends external turn strategies; without them
+// the pipeline's own stand.
 func (c *connector) Metadata() stt.Metadata {
-	return stt.Metadata{TTFSP99: stt.TTFSP99Or(c.cfg.TTFSP99, stt.SarvamTTFSP99), Model: c.cfg.Model}
+	m := stt.Metadata{TTFSP99: stt.TTFSP99Or(c.cfg.TTFSP99, stt.SarvamTTFSP99), Model: c.live.Model.Or(c.cfg.Model)}
+	if c.vadSignals() {
+		m.UserTurnStrategies = turns.ExternalStrategies(turns.ExternalStrategiesConfig{})
+	}
+	return m
 }
 
 // endpoint returns the WebSocket URL for the configured model. Every supported
 // model transcribes on the one endpoint; translation is a mode it takes rather
 // than an endpoint of its own.
-func (c *connector) endpoint() string { return transcribeURL }
+func (c *connector) endpoint() string {
+	if c.url != "" {
+		return c.url
+	}
+	return transcribeURL
+}
 
-// languageString resolves the language code sent at connect time.
+// languageString resolves the language code sent at connect time: the one
+// configured, already in Sarvam's naming, or the model's default.
 func (c *connector) languageString() string {
-	if code := sarvamSTTLanguageCode(c.cfg.Language); code != "" {
+	if code, ok := c.live.Language.Value(); ok && code != "" {
 		return code
 	}
 	return c.mc.defaultLanguage
@@ -340,32 +480,34 @@ func (c *connector) languageString() string {
 
 // query builds the connect query string for the given sample rate.
 func (c *connector) query(sampleRate int) url.Values {
+	live := c.live
 	q := url.Values{}
-	q.Set("model", c.cfg.Model)
+	q.Set(keyModel, live.Model.Or(c.cfg.Model))
 	q.Set("sample_rate", strconv.Itoa(sampleRate))
 
 	// Honor flush requests when not relying on Sarvam's own VAD signals.
-	if c.cfg.VADSignals == nil || !*c.cfg.VADSignals {
+	if !c.vadSignals() {
 		q.Set("flush_signal", "true")
 	}
-	if c.cfg.VADSignals != nil {
-		q.Set("vad_signals", strconv.FormatBool(*c.cfg.VADSignals))
-	}
-	if c.cfg.HighVADSensitivity != nil {
-		q.Set("high_vad_sensitivity", strconv.FormatBool(*c.cfg.HighVADSensitivity))
-	}
+	query.SetBoolOpt(q, "vad_signals", live.VADSignals.Ptr())
+	query.SetBoolOpt(q, "high_vad_sensitivity", live.HighVADSensitivity.Ptr())
 
 	if c.mc.supportsVADParams {
-		query.SetFloatOpt(q, "positive_speech_threshold", c.cfg.PositiveSpeechThreshold)
-		query.SetFloatOpt(q, "negative_speech_threshold", c.cfg.NegativeSpeechThreshold)
-		query.SetIntOpt(q, "min_speech_frames", c.cfg.MinSpeechFrames)
-		query.SetIntOpt(q, "first_turn_min_speech_frames", c.cfg.FirstTurnMinSpeechFrames)
-		query.SetIntOpt(q, "negative_frames_count", c.cfg.NegativeFramesCount)
-		query.SetIntOpt(q, "negative_frames_window", c.cfg.NegativeFramesWindow)
-		query.SetFloatOpt(q, "start_speech_volume_threshold", c.cfg.StartSpeechVolumeThreshold)
-		query.SetIntOpt(q, "interrupt_min_speech_frames", c.cfg.InterruptMinSpeechFrames)
-		query.SetIntOpt(q, "pre_speech_pad_frames", c.cfg.PreSpeechPadFrames)
-		query.SetIntOpt(q, "num_initial_ignored_frames", c.cfg.NumInitialIgnoredFrames)
+		query.SetFloatOpt(q, "positive_speech_threshold", live.PositiveSpeechThreshold.Ptr())
+		query.SetFloatOpt(q, "negative_speech_threshold", live.NegativeSpeechThreshold.Ptr())
+		query.SetIntOpt(q, "min_speech_frames", live.MinSpeechFrames.Ptr())
+		query.SetIntOpt(q, "first_turn_min_speech_frames", live.FirstTurnMinSpeechFrames.Ptr())
+		query.SetIntOpt(q, "negative_frames_count", live.NegativeFramesCount.Ptr())
+		query.SetIntOpt(q, "negative_frames_window", live.NegativeFramesWindow.Ptr())
+		query.SetFloatOpt(q, "start_speech_volume_threshold", live.StartSpeechVolumeThreshold.Ptr())
+		query.SetIntOpt(q, "interrupt_min_speech_frames", live.InterruptMinSpeechFrames.Ptr())
+		query.SetIntOpt(q, "pre_speech_pad_frames", live.PreSpeechPadFrames.Ptr())
+		query.SetIntOpt(q, "num_initial_ignored_frames", live.NumInitialIgnoredFrames.Ptr())
+	}
+	if c.cfg.Keyterms != nil {
+		if terms, err := json.Marshal(c.cfg.Keyterms); err == nil {
+			q.Set("keyterms", string(terms))
+		}
 	}
 
 	if lang := c.languageString(); lang != "" {
@@ -404,6 +546,7 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 		encoding:   c.encoding(),
 		sampleRate: sampleRate,
 		language:   c.transcriptLanguage,
+		c:          c,
 	}, nil
 }
 
@@ -423,6 +566,9 @@ type stream struct {
 	// language resolves the language a transcript is labeled with from the
 	// code Sarvam reported on it.
 	language func(code string) string
+	// c is the connector that opened the session, nil for one opened outside
+	// Connect.
+	c *connector
 }
 
 // sttMessage is the subset of a Sarvam STT result message we read.
@@ -453,7 +599,8 @@ func (s *stream) Send(audio []byte) error {
 }
 
 // Recv reads the next message. A data message carries a finalized utterance,
-// surfaced as a final, end-of-turn result; VAD signal events are skipped.
+// surfaced as a final, end-of-turn result. A VAD signal event, which Sarvam
+// sends with its VAD signals on, proposes the speech boundary it reports.
 func (s *stream) Recv() ([]stt.Result, error) {
 	for {
 		_, data, err := s.conn.Read(s.ctx)
@@ -467,7 +614,12 @@ func (s *stream) Recv() ([]stt.Result, error) {
 		switch m.Type {
 		case "error":
 			return nil, fmt.Errorf("%w: %s", errSTTServer, m.Data.Message)
+		case sttMsgEvents:
+			if res := s.speechSignal(m.Data.SignalType); res != nil {
+				return res, nil
+			}
 		case msgData:
+			s.raise(EventUtteranceEnd)
 			text := strings.TrimSpace(m.Data.Transcript)
 			if text == "" {
 				continue
@@ -480,6 +632,40 @@ func (s *stream) Recv() ([]stt.Result, error) {
 			}}, nil
 		}
 	}
+}
+
+// speechSignal maps a VAD signal Sarvam sent to the speech boundary it
+// proposes, firing the matching event first.
+func (s *stream) speechSignal(signal string) []stt.Result {
+	switch signal {
+	case "START_SPEECH":
+		s.raise(EventSpeechStarted)
+		return []stt.Result{{Speech: stt.SpeechStarted}}
+	case "END_SPEECH":
+		s.raise(EventSpeechStopped)
+		return []stt.Result{{Speech: stt.SpeechStopped}}
+	}
+	return nil
+}
+
+func (s *stream) raise(name string) {
+	if s.c != nil {
+		s.c.raise(s.ctx, name)
+	}
+}
+
+// Finalize asks Sarvam to flush the utterance when the pipeline's VAD reports
+// the user stopped, implementing stt.Finalizer. With Sarvam's own VAD signals
+// on, Sarvam ends the utterance itself and nothing is sent.
+func (s *stream) Finalize() error {
+	if s.c == nil || s.c.vadSignals() {
+		return nil
+	}
+	b, err := json.Marshal(map[string]string{msgType: "flush"})
+	if err != nil {
+		return err
+	}
+	return s.conn.Write(s.ctx, websocket.MessageText, b)
 }
 
 // Close closes the socket.

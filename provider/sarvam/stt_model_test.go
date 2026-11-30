@@ -9,11 +9,11 @@ import (
 // TestSTTMetadataReportsTheModel checks the connector names the model it is
 // transcribing with, which is what labels the service's metrics and spans.
 func TestSTTMetadataReportsTheModel(t *testing.T) {
-	c := &connector{cfg: STTConfig{Model: "saaras:v2.5"}}
+	c := newConnector(STTConfig{Model: "saaras:v2.5"})
 	if got := c.Metadata().Model; got != "saaras:v2.5" {
 		t.Errorf("Model = %q, want the configured model", got)
 	}
-	def := &connector{cfg: STTConfig{Model: defaultSTTModel}}
+	def := newConnector(STTConfig{})
 	if got := def.Metadata().Model; got != defaultSTTModel {
 		t.Errorf("Model = %q, want the default %q", got, defaultSTTModel)
 	}

@@ -70,19 +70,7 @@ func sttServer(t *testing.T, reply []map[string]any) (endpoint string, got *sttS
 }
 
 // connectorFor builds a connector for model, with the defaults NewSTT applies.
-func connectorFor(cfg STTConfig) *connector {
-	if cfg.Model == "" {
-		cfg.Model = defaultSTTModel
-	}
-	if cfg.InputAudioCodec == "" {
-		cfg.InputAudioCodec = defaultInputCodec
-	}
-	mc, ok := sttModelConfigs[cfg.Model]
-	if !ok {
-		mc = sttModelConfigs[defaultSTTModel]
-	}
-	return &connector{cfg: cfg, mc: mc}
-}
+func connectorFor(cfg STTConfig) *connector { return newConnector(cfg) }
 
 // TestSTTConfigValidate pins the credential and the models the service accepts.
 func TestSTTConfigValidate(t *testing.T) {
@@ -221,41 +209,35 @@ func TestSTTModeOverride(t *testing.T) {
 	}
 }
 
-// TestSarvamSTTLanguageCode pins the regional codes. Sarvam names every language
-// by its Indian region, and Odia is "od-IN" rather than the "or" its ISO code
-// would suggest.
-func TestSarvamSTTLanguageCode(t *testing.T) {
+// TestSTTLanguage pins the regional codes. Sarvam names every language by its
+// Indian region, and Odia is "od-IN" rather than the "or" its ISO code would
+// suggest. A language it is not verified for is sent as it stands.
+func TestSTTLanguage(t *testing.T) {
 	cases := map[language.Language]string{
-		language.Language("as"): "as-IN",
-		language.Language("bn"): "bn-IN",
-		language.English:        "en-IN",
-		language.EnglishGB:      "en-IN",
-		language.Language("gu"): "gu-IN",
-		language.Language("hi"): "hi-IN",
-		language.Language("kn"): "kn-IN",
-		language.Language("ml"): "ml-IN",
-		language.Language("mr"): "mr-IN",
-		language.Language("or"): "od-IN",
-		language.Language("pa"): "pa-IN",
-		language.Language("ta"): "ta-IN",
-		language.Language("te"): "te-IN",
-		language.French:         "",
-		language.Language(""):   "",
+		language.Assamese: "as-IN", language.Bengali: "bn-IN", language.English: "en-IN",
+		language.EnglishIN: "en-IN", language.Gujarati: "gu-IN", language.Hindi: "hi-IN",
+		language.Kannada: "kn-IN", language.Malayalam: "ml-IN", language.Marathi: "mr-IN",
+		language.Odia: "od-IN", language.OdiaIN: "od-IN", language.Punjabi: "pa-IN",
+		language.Tamil: "ta-IN", language.Telugu: "te-IN", language.Nepali: "ne-IN",
+		language.Sanskrit: "sa-IN", language.Konkani: "kok-IN", language.Maithili: "mai-IN",
+		language.Sindhi: "sd-IN", language.Urdu: "ur-IN", "brx": "brx-IN", "doi-IN": "doi-IN",
+		"ks": "ks-IN", "mni": "mni-IN", "sat": "sat-IN",
+		language.EnglishGB: "en-GB", language.French: "fr",
 	}
 	for in, want := range cases {
-		if got := sarvamSTTLanguageCode(in); got != want {
-			t.Errorf("sarvamSTTLanguageCode(%q) = %q, want %q", in, got, want)
+		if got := sttLanguage(in); got != want {
+			t.Errorf("sttLanguage(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
 
-// TestSTTLanguageString checks a supported language wins over the model default
-// and an unsupported one falls back to it.
+// TestSTTLanguageString checks a configured language is sent in Sarvam's naming,
+// and no language sends the model's default, Sarvam's auto-detection.
 func TestSTTLanguageString(t *testing.T) {
 	if got := connectorFor(STTConfig{APIKey: "k", Language: language.Language("hi")}).languageString(); got != "hi-IN" {
 		t.Errorf("languageString() = %q, want hi-IN", got)
 	}
-	if got := connectorFor(STTConfig{APIKey: "k", Language: language.French}).languageString(); got != "unknown" {
+	if got := connectorFor(STTConfig{APIKey: "k"}).languageString(); got != "unknown" {
 		t.Errorf("languageString() = %q, want the model default", got)
 	}
 }
@@ -346,7 +328,8 @@ func TestSTTStreamSendsAudioAsJSON(t *testing.T) {
 
 // TestSTTStreamRecv checks a transcript is surfaced as a final, end-of-turn
 // result: this service returns whole utterances, so the transcript that arrives
-// is the turn. Everything else the session sends is skipped.
+// is the turn. A VAD signal proposes the boundary it reports, and a blank
+// transcript is skipped.
 func TestSTTStreamRecv(t *testing.T) {
 	endpoint, _ := sttServer(t, []map[string]any{
 		{"type": "events", "data": map[string]any{"signal_type": "START_SPEECH"}},
@@ -356,6 +339,10 @@ func TestSTTStreamRecv(t *testing.T) {
 	s := openSTT(t, connectorFor(STTConfig{APIKey: "k"}), endpoint)
 
 	res, err := s.Recv()
+	if err != nil || len(res) != 1 || res[0].Speech != stt.SpeechStarted {
+		t.Fatalf("results = %+v, %v, want the proposed start", res, err)
+	}
+	res, err = s.Recv()
 	if err != nil {
 		t.Fatalf("Recv: %v", err)
 	}
@@ -445,9 +432,10 @@ func TestAnUnrecognizedLanguageCodeLeavesTheLanguageUnset(t *testing.T) {
 func TestARecognizedLanguageCodeIsMapped(t *testing.T) {
 	c := connectorFor(STTConfig{APIKey: "k"})
 	cases := map[string]language.Language{
-		"hi-IN":  language.HindiIN,
-		"od-IN":  language.OdiaIN,
-		"doi-IN": language.Language("doi-IN"),
+		"hi-IN": language.HindiIN, "od-IN": language.OdiaIN, "ur-IN": language.UrduIN,
+		"mai-IN": language.MaithiliIN, "sd-IN": language.SindhiIN, "kok-IN": language.KonkaniIN,
+		"ne-IN": "ne-IN", "ks-IN": "ks-IN", "sa-IN": "sa-IN", "sat-IN": "sat-IN",
+		"mni-IN": "mni-IN", "brx-IN": "brx-IN", "doi-IN": "doi-IN",
 	}
 	for code, want := range cases {
 		if got := c.transcriptLanguage(code); got != string(want) {
