@@ -25,6 +25,7 @@ import (
 	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/internal/validate"
+	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 )
 
@@ -76,13 +77,35 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 	if cfg.Model == "" {
 		cfg.Model = ttsDefaultModel
 	}
-	return tts.New("MistralTTS", &ttsSynthesizer{cfg: cfg, http: awaitio.Client(nil)}, opts...)
+	return tts.New("MistralTTS", newTTSSynthesizer(cfg, awaitio.Client(nil)), opts...)
+}
+
+// newTTSSynthesizer builds a synthesizer sending through client, its settings
+// taken from cfg.
+func newTTSSynthesizer(cfg TTSConfig, client *http.Client) *ttsSynthesizer {
+	live := &settings.TTS{}
+	live.Model = settings.Set(cfg.Model)
+	live.Voice = settings.Cleared[string]()
+	if cfg.Voice != "" {
+		live.Voice = settings.Set(cfg.Voice)
+	}
+	live.Language = settings.Cleared[string]()
+	return &ttsSynthesizer{cfg: cfg, http: client, live: live}
 }
 
 type ttsSynthesizer struct {
 	cfg  TTSConfig
 	http *http.Client
+	// live is the model, voice and language a caller may change while the
+	// pipeline runs, and what every request is built from. Updates and
+	// requests both run on the session's loop, so a request never sees an
+	// update half applied.
+	live *settings.TTS
 }
+
+// Settings is the configuration a caller may change while the pipeline runs,
+// implementing tts.SettingsHolder.
+func (s *ttsSynthesizer) Settings() any { return s.live }
 
 // SampleRate reports Mistral's native 24 kHz PCM rate.
 func (s *ttsSynthesizer) SampleRate() int { return ttsSampleRate }
@@ -95,7 +118,7 @@ func (s *ttsSynthesizer) AwaitsIO() bool { return true }
 // ExpressionAdapter implements tts.ExpressionAdapterProvider: emotion tags on
 // Voxtral 3 models, and none on the others.
 func (s *ttsSynthesizer) ExpressionAdapter() expressive.ExpressionAdapter {
-	if strings.HasPrefix(s.cfg.Model, "voxtral-mini-tts-3") {
+	if strings.HasPrefix(s.live.Model.Or(""), "voxtral-mini-tts-3") {
 		return ExpressionAdapter{}
 	}
 	return expressive.BaseExpressionAdapter{}
@@ -106,13 +129,13 @@ func (s *ttsSynthesizer) ExpressionAdapter() expressive.ExpressionAdapter {
 func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
 	emit := ttsstream.PCMYielder(yield, s.SampleRate())
 	payload := map[string]any{
-		"model":           s.cfg.Model,
+		"model":           s.live.Model.Or(""),
 		"input":           text,
 		"response_format": "pcm",
 		"stream":          true,
 	}
-	if s.cfg.Voice != "" {
-		payload["voice_id"] = s.cfg.Voice
+	if voice := s.live.Voice.Or(""); voice != "" {
+		payload["voice_id"] = voice
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {

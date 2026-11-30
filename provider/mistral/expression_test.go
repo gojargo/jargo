@@ -16,7 +16,7 @@ func TestExpressionAdapterFollowsTheModel(t *testing.T) {
 		{"voxtral-mini-tts-3", ExpressionAdapter{}},
 		{"voxtral-mini-tts-2603", expressive.BaseExpressionAdapter{}},
 	} {
-		s := &ttsSynthesizer{cfg: TTSConfig{Model: tt.model}}
+		s := newTTSSynthesizer(TTSConfig{Model: tt.model}, nil)
 		if got := s.ExpressionAdapter(); reflect.TypeOf(got) != reflect.TypeOf(tt.adapter) {
 			t.Errorf("%s: adapter %T, want %T", tt.model, got, tt.adapter)
 		}
