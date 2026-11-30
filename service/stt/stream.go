@@ -759,6 +759,17 @@ func (s *StreamService) Setup(ctx context.Context, st processor.Setup) error {
 	return nil
 }
 
+// handleAudio sends the audio to the session, and on downstream unless the
+// service keeps it.
+func (s *StreamService) handleAudio(ctx context.Context, f frames.InputAudioFrame, dir processor.Direction) error {
+	data := f.AudioData()
+	s.sendAudio(data.Audio, data.SampleRate, audioUserID(f))
+	if !s.audioPassthrough {
+		return nil
+	}
+	return s.PushFrame(ctx, f, dir)
+}
+
 // ProcessFrame manages the connection lifecycle and streams audio.
 func (s *StreamService) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if err := s.Base.ProcessFrame(ctx, f, dir); err != nil {
@@ -768,12 +779,7 @@ func (s *StreamService) ProcessFrame(ctx context.Context, f frames.Frame, dir pr
 	case *frames.StartFrame:
 		return s.PushFrame(ctx, f, dir)
 	case frames.InputAudioFrame:
-		data := fr.AudioData()
-		s.sendAudio(data.Audio, data.SampleRate, audioUserID(fr))
-		if !s.audioPassthrough {
-			return nil
-		}
-		return s.PushFrame(ctx, f, dir)
+		return s.handleAudio(ctx, fr, dir)
 	case *frames.STTUpdateSettingsFrame:
 		if !fr.TargetsService(s) {
 			// Meant for another service; leave it untouched for that one.
