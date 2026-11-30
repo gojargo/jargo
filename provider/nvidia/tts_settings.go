@@ -9,8 +9,8 @@ import (
 )
 
 // TTSSettings is the part of the synthesis configuration that can change while
-// the pipeline runs. Every sentence opens a synthesis of its own, so a change
-// applies from the next one.
+// the pipeline runs. Every sentence, or every reply when stitched, opens a
+// synthesis of its own, so a change applies from the next one.
 type TTSSettings struct {
 	settings.TTS
 
@@ -21,6 +21,9 @@ type TTSSettings struct {
 	// name, such as Magpie's streaming controls or Chatterbox's
 	// "exaggeration_factor", keyed by option name.
 	CustomConfiguration settings.Opt[map[string]string] `settings:"custom_configuration"`
+	// SynthesisMode is how the text is sent (see TTSConfig.SynthesisMode). A
+	// change applies from the next reply.
+	SynthesisMode settings.Opt[SynthesisMode] `settings:"synthesis_mode"`
 }
 
 // newTTSSettings is the starting state, taken from what the service was built
@@ -38,6 +41,11 @@ func newTTSSettings(cfg TTSConfig) *TTSSettings {
 	if len(cfg.CustomConfiguration) > 0 {
 		s.CustomConfiguration = settings.Set(maps.Clone(cfg.CustomConfiguration))
 	}
+	mode := cfg.SynthesisMode
+	if mode == "" {
+		mode = SynthesisModePerSentence
+	}
+	s.SynthesisMode = settings.Set(mode)
 	return s
 }
 
@@ -59,6 +67,11 @@ func (s *ttsSynthesizer) Settings() any { return s.current() }
 func (s *ttsSynthesizer) ServiceLanguage(l language.Language) string { return nvidiaLanguage(l) }
 
 var (
-	_ tts.SettingsHolder = (*ttsSynthesizer)(nil)
-	_ tts.LanguageNamer  = (*ttsSynthesizer)(nil)
+	_ tts.SettingsHolder             = (*ttsSynthesizer)(nil)
+	_ tts.LanguageNamer              = (*ttsSynthesizer)(nil)
+	_ tts.ContextSynthesizer         = (*ttsSynthesizer)(nil)
+	_ tts.AudioFlusher               = (*ttsSynthesizer)(nil)
+	_ tts.AudioContextInterrupter    = (*ttsSynthesizer)(nil)
+	_ tts.ProcessingMetricsSupporter = (*ttsSynthesizer)(nil)
+	_ tts.Closer                     = (*ttsSynthesizer)(nil)
 )

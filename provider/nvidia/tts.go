@@ -7,6 +7,9 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/ttsstream"
@@ -102,7 +105,24 @@ type TTSConfig struct {
 	// ZeroShot supplies the voice-cloning prompt a zero-shot model needs; nil
 	// omits it, which is what every other model expects.
 	ZeroShot *ZeroShot `validate:"omitempty"`
+	// SynthesisMode is how the text is sent; empty uses
+	// SynthesisModePerSentence, which every model takes.
+	SynthesisMode SynthesisMode `validate:"omitempty,oneof=per_sentence stitched"`
 }
+
+// SynthesisMode is how text is sent to the synthesizer.
+type SynthesisMode string
+
+const (
+	// SynthesisModePerSentence opens a SynthesizeOnline call for each request
+	// a sentence is split into. Every model takes it.
+	SynthesisModePerSentence SynthesisMode = "per_sentence"
+	// SynthesisModeStitched sends every sentence of a reply on one
+	// SynthesizeOnline stream, which the models that stitch across sentences
+	// (Magpie multilingual and Magpie zero-shot 1.7.0 and later) speak as one
+	// utterance. Use it only with such a model.
+	SynthesisModeStitched SynthesisMode = "stitched"
+)
 
 // Validate reports whether the configuration is usable.
 func (c TTSConfig) Validate() error { return validate.Struct(c) }
@@ -112,9 +132,11 @@ type TTSService struct {
 	*tts.Base
 }
 
-// NewTTS builds an NVIDIA Riva streaming text-to-speech service. Each sentence
-// opens a SynthesizeOnline stream, sends the text (split when the model's
-// request-length limit requires it), and streams the generated audio downstream.
+// NewTTS builds an NVIDIA Riva streaming text-to-speech service. The text of a
+// sentence is split when the model's request-length limit requires it. With
+// SynthesisModePerSentence each piece is its own SynthesizeOnline call, whose
+// audio is streamed downstream; with SynthesisModeStitched every sentence of a
+// reply goes on one SynthesizeOnline stream, which ends with the reply.
 func NewTTS(cfg TTSConfig) *TTSService {
 	s := &TTSService{}
 	s.Base = buildTTS(cfg, tts.WithSelf(s))
@@ -125,7 +147,10 @@ func NewTTS(cfg TTSConfig) *TTSService {
 // service opts names as the processor the pipeline runs.
 func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 	cfg = cfg.withTTSDefaults()
-	return tts.New("NvidiaTTS", &ttsSynthesizer{cfg: cfg, live: newTTSSettings(cfg)}, opts...)
+	syn := &ttsSynthesizer{cfg: cfg, live: newTTSSettings(cfg)}
+	b := tts.New("NvidiaTTS", syn, opts...)
+	syn.tasks = b
+	return b
 }
 
 // withTTSDefaults fills unset fields with their defaults.
@@ -147,6 +172,9 @@ func (c TTSConfig) withTTSDefaults() TTSConfig {
 	}
 	if c.SampleRate == 0 {
 		c.SampleRate = defaultTTSSampleRate
+	}
+	if c.SynthesisMode == "" {
+		c.SynthesisMode = SynthesisModePerSentence
 	}
 	return c
 }
@@ -205,11 +233,43 @@ type ttsSynthesizer struct {
 	cfg TTSConfig
 	// live is the settings store, which the base updates.
 	live *TTSSettings
+	// host is the base the stitched stream appends its audio to, and tasks
+	// what starts the stream's tasks. Both are nil for a synthesizer built
+	// outside NewTTS, which can only synthesize per sentence.
+	host  tts.AudioContextHost
+	tasks taskRunner
 
 	// conn is the lazily dialed connection, reused across syntheses so a
 	// sentence does not pay for a fresh TLS handshake. It is only touched on
 	// the loop.
 	conn *grpc.ClientConn
+	// stream is the stitched stream of the reply being spoken, nil when none
+	// is open; streamContext is the context the last one was opened for. Both
+	// are only touched on the loop.
+	stream        *synthesisStream
+	streamContext string
+}
+
+// taskRunner starts and stops the tasks of the stitched stream: the service.
+type taskRunner interface {
+	CreateTask(ctx context.Context, name string, fn func(ctx context.Context)) *tasks.Task
+	CancelTask(ctx context.Context, task *tasks.Task, timeout time.Duration) error
+}
+
+// SetAudioContextHost records the base the stitched stream appends its audio
+// to, implementing tts.ContextSynthesizer.
+func (s *ttsSynthesizer) SetAudioContextHost(h tts.AudioContextHost) { s.host = h }
+
+// mode is the synthesis mode the settings ask for.
+func (s *ttsSynthesizer) mode() SynthesisMode {
+	return s.current().SynthesisMode.Or(SynthesisModePerSentence)
+}
+
+// SupportsProcessingMetrics reports that the processing time means something
+// per sentence only, implementing tts.ProcessingMetricsSupporter: a stitched
+// sentence is handed to the stream and its audio arrives later.
+func (s *ttsSynthesizer) SupportsProcessingMetrics() bool {
+	return s.mode() != SynthesisModeStitched
 }
 
 // SampleRate reports the requested PCM output rate.
@@ -242,9 +302,11 @@ func (s *ttsSynthesizer) client() (*grpc.ClientConn, error) {
 	return conn, nil
 }
 
-// Close releases the shared connection, implementing tts.Closer. It lets go of
-// the loop while the connection shuts down.
+// Close aborts the stitched stream and releases the shared connection,
+// implementing tts.Closer. It lets go of the loop while the connection shuts
+// down.
 func (s *ttsSynthesizer) Close() error {
+	s.abortStream()
 	conn := s.conn
 	s.conn = nil
 	if conn == nil {
@@ -268,9 +330,11 @@ func (s *ttsSynthesizer) outgoingContext(ctx context.Context) context.Context {
 	return metadata.NewOutgoingContext(ctx, md)
 }
 
-// request builds the synthesis request for one span of text.
-func (s *ttsSynthesizer) request(text string, zeroShot *rivapb.ZeroShotData) *rivapb.SynthesizeSpeechRequest {
+// request builds the synthesis request for one span of text, with the settings
+// as they stand.
+func (s *ttsSynthesizer) request(text string) *rivapb.SynthesizeSpeechRequest {
 	live := s.current()
+	zeroShot := s.cfg.zeroShotData(live.Quality.Or(0))
 	return &rivapb.SynthesizeSpeechRequest{
 		Text:         text,
 		LanguageCode: live.Language.Or(nvidiaLanguage(s.cfg.Language)),
@@ -284,11 +348,26 @@ func (s *ttsSynthesizer) request(text string, zeroShot *rivapb.ZeroShotData) *ri
 	}
 }
 
-// RunTTS opens a synthesis stream, sends the sentence, and streams the
-// generated audio downstream until the server closes the stream.
-func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	emit := ttsstream.PCMYielder(yield, s.SampleRate())
-	chunks := chunkText(text, maxTTSChunkLen)
+// RunTTS speaks one sentence. Text with nothing to pronounce is skipped. Per
+// sentence, each piece of the text is a SynthesizeOnline call of its own whose
+// audio is yielded as it arrives. Stitched, the reply's first sentence opens
+// the stream and every sentence is queued on it; the audio arrives on the
+// stream's own task.
+func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
+	text = strings.TrimSpace(text)
+	if !pronounceable(text) {
+		return nil
+	}
+	if s.mode() == SynthesisModeStitched {
+		return s.runStitched(ctx, text, contextID)
+	}
+	return s.runPerSentence(ctx, text, yield)
+}
+
+// runPerSentence opens one SynthesizeOnline call per piece of the text, and
+// yields the audio of each as it arrives.
+func (s *ttsSynthesizer) runPerSentence(ctx context.Context, text string, yield func(f frames.Frame) error) error {
+	chunks := pronounceableChunks(text)
 	if len(chunks) == 0 {
 		return nil
 	}
@@ -296,33 +375,46 @@ func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(
 	if err != nil {
 		return err
 	}
-	zeroShot := s.cfg.zeroShotData(s.current().Quality.Or(0))
+	tts.StartUsageMetrics(ctx, text)
+	emit := ttsstream.PCMYielder(yield, s.SampleRate())
+	for _, chunk := range chunks {
+		if err := s.synthesizeChunk(ctx, conn, chunk, emit); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// synthesizeChunk sends one piece of text on a SynthesizeOnline call of its
+// own and emits its audio until the server ends the call.
+func (s *ttsSynthesizer) synthesizeChunk(
+	ctx context.Context, conn *grpc.ClientConn, chunk string, emit func([]byte) error,
+) error {
 	// The call is canceled however the synthesis ends, which releases a
 	// stream left before the server ended it.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	var stream rivapb.RivaSpeechSynthesis_SynthesizeOnlineClient
+	var (
+		stream rivapb.RivaSpeechSynthesis_SynthesizeOnlineClient
+		err    error
+	)
 	tasks.Await(func() {
 		stream, err = rivapb.NewRivaSpeechSynthesisClient(conn).SynthesizeOnline(s.outgoingContext(ctx))
 	})
 	if err != nil {
 		return err
 	}
-	for _, chunk := range chunks {
-		req := s.request(chunk, zeroShot)
-		tasks.Await(func() { err = stream.Send(req) })
-		if err != nil {
-			return err
-		}
+	req := s.request(chunk)
+	tasks.Await(func() { err = stream.Send(req) })
+	if err != nil {
+		return err
 	}
-	// Half-close so the server knows the sentence is complete and finishes.
+	// Half-close so the server knows the text is complete and finishes.
 	tasks.Await(func() { err = stream.CloseSend() })
 	if err != nil {
 		return err
 	}
-	tts.StartUsageMetrics(ctx, text)
-
 	for {
 		var resp *rivapb.SynthesizeSpeechResponse
 		tasks.Await(func() { resp, err = stream.Recv() })
@@ -340,7 +432,25 @@ func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(
 	}
 }
 
-// chunkText splits text into spans of at most width bytes, breaking on
+// pronounceable reports whether text has a letter or a digit in it, without
+// which there is nothing for the model to say.
+func pronounceable(text string) bool {
+	return strings.ContainsFunc(text, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) })
+}
+
+// pronounceableChunks is the text split to the request-length limit, keeping
+// only the pieces with something to say.
+func pronounceableChunks(text string) []string {
+	var out []string
+	for _, chunk := range chunkText(text, maxTTSChunkLen) {
+		if pronounceable(chunk) {
+			out = append(out, chunk)
+		}
+	}
+	return out
+}
+
+// chunkText splits text into spans of at most width characters, breaking on
 // whitespace where it can and mid-word only when a single word is longer than
 // width. It mirrors the request-length limit the models impose.
 func chunkText(text string, width int) []string {
@@ -348,32 +458,37 @@ func chunkText(text string, width int) []string {
 	if text == "" {
 		return nil
 	}
-	if len(text) <= width {
+	if utf8.RuneCountInString(text) <= width {
 		return []string{text}
 	}
 
 	var chunks []string
 	var current strings.Builder
+	currentLen := 0
 	flush := func() {
 		if current.Len() > 0 {
 			chunks = append(chunks, current.String())
 			current.Reset()
+			currentLen = 0
 		}
 	}
 	for word := range strings.FieldsSeq(text) {
+		runes := []rune(word)
 		// A word longer than a whole chunk has to be split mid-word.
-		for len(word) > width {
+		for len(runes) > width {
 			flush()
-			chunks = append(chunks, word[:width])
-			word = word[width:]
+			chunks = append(chunks, string(runes[:width]))
+			runes = runes[width:]
 		}
-		if current.Len() > 0 && current.Len()+1+len(word) > width {
+		if currentLen > 0 && currentLen+1+len(runes) > width {
 			flush()
 		}
-		if current.Len() > 0 {
+		if currentLen > 0 {
 			current.WriteByte(' ')
+			currentLen++
 		}
-		current.WriteString(word)
+		current.WriteString(string(runes))
+		currentLen += len(runes)
 	}
 	flush()
 	return chunks

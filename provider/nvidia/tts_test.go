@@ -171,6 +171,16 @@ func TestChunkText(t *testing.T) {
 		}
 	})
 
+	t.Run("counts characters, not bytes", func(t *testing.T) {
+		got := chunkText("été été", 3)
+		if len(got) != 2 || got[0] != "été" || got[1] != "été" {
+			t.Errorf("chunkText = %q, want one word per chunk", got)
+		}
+		if got := chunkText("éééééé", 4); len(got) != 2 || got[0] != "éééé" || got[1] != "éé" {
+			t.Errorf("chunkText = %q, want the word split on a character", got)
+		}
+	})
+
 	t.Run("breaks a word longer than the limit", func(t *testing.T) {
 		got := chunkText("supercalifragilistic", 6)
 		for _, c := range got {
@@ -289,33 +299,33 @@ func TestTTSSynthesize(t *testing.T) {
 }
 
 // TestTTSSynthesizeChunksLongText checks a sentence past the request-length
-// limit is sent as several requests on the one stream, so the model can still
-// generate it as a single utterance.
+// limit is split, each piece synthesized on a call of its own.
 func TestTTSSynthesizeChunksLongText(t *testing.T) {
-	fake, addr := startFakeTTS(t)
+	rec, addr := startCallRecorder(t, false)
 	no := false
 	s := &ttsSynthesizer{cfg: TTSConfig{Server: addr, UseSSL: &no}.withTTSDefaults()}
 	t.Cleanup(func() { _ = s.Close() })
 
-	long := strings.TrimSpace(strings.Repeat("word ", 80)) // ~400 bytes
-	var chunks int
-	if err := runPCM(s, context.Background(), long, func([]byte) error {
-		chunks++
-		return nil
-	}); err != nil {
+	long := strings.TrimSpace(strings.Repeat("word ", 80)) // ~400 characters
+	if err := runPCM(s, context.Background(), long, func([]byte) error { return nil }); err != nil {
 		t.Fatalf("Synthesize: %v", err)
 	}
 
-	var sent []string
-	for range chunks {
-		req := <-fake.requests
-		sent = append(sent, req.GetText())
-		if len(req.GetText()) > maxTTSChunkLen {
-			t.Errorf("request text is %d bytes, want at most %d", len(req.GetText()), maxTTSChunkLen)
-		}
+	calls := rec.snapshot()
+	if len(calls) < 2 {
+		t.Fatalf("made %d calls, want the text split across several", len(calls))
 	}
-	if len(sent) < 2 {
-		t.Fatalf("sent %d requests, want the text split across several", len(sent))
+	var sent []string
+	for _, call := range calls {
+		if len(call.texts) != 1 || !call.halfClosed {
+			t.Errorf("call = %+v, want one piece of text, half-closed", call)
+		}
+		sent = append(sent, call.texts...)
+	}
+	for _, text := range sent {
+		if len(text) > maxTTSChunkLen {
+			t.Errorf("request text is %d characters, want at most %d", len(text), maxTTSChunkLen)
+		}
 	}
 	if strings.Join(sent, " ") != long {
 		t.Error("the requests do not rejoin to the original sentence")
