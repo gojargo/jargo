@@ -5,18 +5,44 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/url"
+	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/internal/query"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
 )
+
+const (
+	// maxAgentContext is the longest agent_context sent. AssemblyAI keeps a
+	// rolling budget of about this many characters of carryover context, so a
+	// longer value is clipped, keeping its end.
+	maxAgentContext = 1500
+	// updateConfiguration is the message that changes a live session.
+	updateConfiguration = "UpdateConfiguration"
+)
+
+// The settings names, as an update spells them.
+const (
+	fieldAgentContext  = "agent_context"
+	fieldLanguageCodes = "language_codes"
+	fieldSpeakerFormat = "speaker_format"
+)
+
+// unassignedSpeakers are the labels AssemblyAI gives a turn or a word whose
+// speaker is not assigned yet.
+//
+//nolint:gochecknoglobals // fixed table
+var unassignedSpeakers = []string{"PENDING", "UNKNOWN"}
 
 // STTService is the AssemblyAI speech-to-text service NewSTT builds.
 type STTService struct {
@@ -33,9 +59,20 @@ func NewSTT(cfg Config) *STTService {
 // buildSTT builds the service NewSTT returns, registering the
 // service opts names as the processor the pipeline runs.
 func buildSTT(cfg Config, opts ...stt.Option) *stt.StreamService {
+	c := newConnector(cfg)
+	c.cfg.warnLanguageSettings()
+	c.cfg.warnU3ProSettings()
+	svc := stt.NewStream("AssemblyAISTT", c, cfg.SampleRate, opts...)
+	// The connector reports through the service it drives.
+	c.svc = svc
+	return svc
+}
+
+// newConnector builds the connector with its defaults applied and its settings
+// seeded.
+func newConnector(cfg Config) *connector {
 	cfg = cfg.withDefaults()
-	cfg.warnLanguageSettings()
-	return stt.NewStream("AssemblyAISTT", &connector{cfg: cfg}, cfg.SampleRate, opts...)
+	return &connector{cfg: cfg, live: newSTTSettings(cfg)}
 }
 
 // withDefaults fills the unset fields that have a default.
@@ -52,47 +89,338 @@ func (cfg Config) withDefaults() Config {
 	return cfg
 }
 
+// STTSettings is what can change while the pipeline runs. AssemblyAI reads
+// almost all of it when a connection opens, so a change reopens the session.
+// The agent context and the declared languages are the exceptions: a change to
+// either is sent to the open session. The speaker format is applied here to
+// the transcripts, so changing it needs neither. The fields are described on
+// Config.
+type STTSettings struct {
+	settings.STT
+
+	FormattedFinals              settings.Opt[bool]                `settings:"formatted_finals"`
+	WordFinalizationMaxWaitTime  settings.Opt[int]                 `settings:"word_finalization_max_wait_time"`
+	EndOfTurnConfidenceThreshold settings.Opt[float64]             `settings:"end_of_turn_confidence_threshold"`
+	MinTurnSilence               settings.Opt[int]                 `settings:"min_turn_silence"`
+	MaxTurnSilence               settings.Opt[int]                 `settings:"max_turn_silence"`
+	KeytermsPrompt               settings.Opt[[]string]            `settings:"keyterms_prompt"`
+	Prompt                       settings.Opt[string]              `settings:"prompt"`
+	LanguageDetection            settings.Opt[bool]                `settings:"language_detection"`
+	LanguageCode                 settings.Opt[string]              `settings:"language_code"`
+	LanguageCodes                settings.Opt[[]language.Language] `settings:"language_codes"`
+	FormatTurns                  settings.Opt[bool]                `settings:"format_turns"`
+	SpeakerLabels                settings.Opt[bool]                `settings:"speaker_labels"`
+	MaxSpeakers                  settings.Opt[int]                 `settings:"max_speakers"`
+	SpeakerFormat                settings.Opt[string]              `settings:"speaker_format"`
+	FilterProfanity              settings.Opt[bool]                `settings:"filter_profanity"`
+	VADThreshold                 settings.Opt[float64]             `settings:"vad_threshold"`
+	Domain                       settings.Opt[string]              `settings:"domain"`
+	ContinuousPartials           settings.Opt[bool]                `settings:"continuous_partials"`
+	InterruptionDelay            settings.Opt[int]                 `settings:"interruption_delay"`
+	AgentContext                 settings.Opt[string]              `settings:"agent_context"`
+	PreviousContextNTurns        settings.Opt[int]                 `settings:"previous_context_n_turns"`
+	VoiceFocus                   settings.Opt[string]              `settings:"voice_focus"`
+	VoiceFocusThreshold          settings.Opt[float64]             `settings:"voice_focus_threshold"`
+	Mode                         settings.Opt[string]              `settings:"mode"`
+}
+
+// newSTTSettings is the starting state, taken from what the service was built
+// with.
+func newSTTSettings(cfg Config) *STTSettings {
+	s := &STTSettings{}
+	s.Model = settings.Set(cfg.Model)
+	s.Language = settings.Set(string(language.English))
+	s.FormattedFinals = settings.Set(boolOr(cfg.FormattedFinals, true))
+	s.WordFinalizationMaxWaitTime = optPtr(cfg.WordFinalizationMaxWaitTime)
+	s.EndOfTurnConfidenceThreshold = optPtr(cfg.EndOfTurnConfidenceThreshold)
+	s.MinTurnSilence = optPtr(cfg.MinTurnSilence)
+	s.MaxTurnSilence = optPtr(cfg.MaxTurnSilence)
+	s.KeytermsPrompt = settings.Cleared[[]string]()
+	if cfg.KeytermsPrompt != nil {
+		s.KeytermsPrompt = settings.Set(slices.Clone(cfg.KeytermsPrompt))
+	}
+	s.Prompt = optString(cfg.Prompt)
+	s.LanguageDetection = optPtr(cfg.LanguageDetection)
+	s.LanguageCode = optString(assemblyaiLanguage(cfg.Language))
+	s.LanguageCodes = settings.Cleared[[]language.Language]()
+	if len(cfg.LanguageCodes) > 0 {
+		s.LanguageCodes = settings.Set(slices.Clone(cfg.LanguageCodes))
+	}
+	s.FormatTurns = settings.Set(boolOr(cfg.FormatTurns, true))
+	s.SpeakerLabels = optPtr(cfg.SpeakerLabels)
+	s.MaxSpeakers = optPtr(cfg.MaxSpeakers)
+	s.SpeakerFormat = optString(cfg.SpeakerFormat)
+	s.FilterProfanity = optPtr(cfg.FilterProfanity)
+	s.VADThreshold = optPtr(cfg.VADThreshold)
+	s.Domain = optString(cfg.Domain)
+	s.ContinuousPartials = settings.Set(boolOr(cfg.ContinuousPartials, true))
+	s.InterruptionDelay = optPtr(cfg.InterruptionDelay)
+	s.AgentContext = optString(cfg.AgentContext)
+	s.PreviousContextNTurns = optPtr(cfg.PreviousContextNTurns)
+	s.VoiceFocus = optString(cfg.VoiceFocus)
+	s.VoiceFocusThreshold = optPtr(cfg.VoiceFocusThreshold)
+	s.Mode = optString(cfg.Mode)
+	return s
+}
+
+func boolOr(v *bool, def bool) bool {
+	if v == nil {
+		return def
+	}
+	return *v
+}
+
+func optString(v string) settings.Opt[string] {
+	if v == "" {
+		return settings.Cleared[string]()
+	}
+	return settings.Set(v)
+}
+
+func optPtr[T any](v *T) settings.Opt[T] {
+	if v == nil {
+		return settings.Cleared[T]()
+	}
+	return settings.Set(*v)
+}
+
 type connector struct {
 	cfg Config
+	// live is what may change while the pipeline runs. Sessions are opened
+	// from it, and updates applied to it, on the session's loop.
+	live *STTSettings
+	// svc is the service this connector drives, nil for one built outside
+	// NewSTT.
+	svc *stt.StreamService
+
+	// mu guards the session configuration updates go out on, and the warnings
+	// given once.
+	mu     sync.Mutex
+	stream *stream
+	// agentContextWarned and languageCodesWarned keep a warning about a model
+	// that takes neither from repeating on every assistant turn or update.
+	agentContextWarned  bool
+	languageCodesWarned bool
 }
 
-// Metadata reports the transcript latency the turn strategies size their
-// wait by.
+// Settings is the configuration a caller may change while the pipeline runs.
+func (c *connector) Settings() any { return c.live }
+
+// ServiceLanguage names a language the way AssemblyAI does, implementing
+// stt.LanguageNamer.
+func (c *connector) ServiceLanguage(l language.Language) string { return resolveLanguage(l) }
+
+// Metadata reports the model in use and the transcript latency the turn
+// strategies size their wait by.
 func (c *connector) Metadata() stt.Metadata {
-	return stt.Metadata{TTFSP99: stt.TTFSP99Or(c.cfg.TTFSP99, stt.AssemblyAITTFSP99)}
+	return stt.Metadata{
+		TTFSP99: stt.TTFSP99Or(c.cfg.TTFSP99, stt.AssemblyAITTFSP99),
+		Model:   c.live.Model.Or(c.cfg.Model),
+	}
 }
 
-// query builds the streaming query string for the given sample rate.
-func (cfg *Config) query(sampleRate int) url.Values {
+// model is the model in force.
+func (c *connector) model() string { return c.live.Model.Or(c.cfg.Model) }
+
+// PrepareSettings drops declared languages past the number AssemblyAI accepts
+// from an update, implementing stt.SettingsPreparer: the server closes a
+// session over them rather than ignoring them, and a list that reached the
+// store would fail every reconnect too. The steering in force is left as it is.
+func (c *connector) PrepareSettings(delta any) error {
+	d, ok := delta.(*STTSettings)
+	if !ok {
+		return nil
+	}
+	codes, ok := d.LanguageCodes.Value()
+	if !ok {
+		return nil
+	}
+	if n := len(prepareLanguageCodes(codes)); n > maxLanguageCodes {
+		slog.Warn("assemblyai: ignoring the language_codes update, too many languages",
+			"declared", n, "accepted", maxLanguageCodes)
+		d.LanguageCodes = settings.Opt[[]language.Language]{}
+	}
+	return nil
+}
+
+// UpdateSettings applies a change the way AssemblyAI takes it. A change to a
+// setting it reads when a connection opens reopens the session, whose URL
+// carries the agent context and the declared languages as they stand too.
+// Otherwise a new agent context or new declared languages are sent to the open
+// session in an UpdateConfiguration, and a new speaker format applies to the
+// next transcript.
+func (c *connector) UpdateSettings(_ context.Context, changed settings.Changed) (bool, error) {
+	if len(changed.Except(fieldAgentContext, fieldLanguageCodes, fieldSpeakerFormat)) > 0 {
+		return true, nil
+	}
+	if changed.Has(fieldAgentContext) {
+		if text, ok := c.live.AgentContext.Value(); ok {
+			c.updateAgentContext(text)
+		}
+	}
+	if changed.Has(fieldLanguageCodes) {
+		if codes, ok := c.live.LanguageCodes.Value(); ok {
+			c.updateLanguageCodes(codes)
+		}
+	}
+	return false, nil
+}
+
+// updateLanguageCodes re-steers the open session toward new declared
+// languages; an empty list clears the steering. Steering is prompt-based and so
+// reaches U3 Pro models only, which is why nothing is sent for any other.
+func (c *connector) updateLanguageCodes(codes []language.Language) {
+	if !isU3ProModel(c.model()) {
+		if c.warnOnce(&c.languageCodesWarned) {
+			slog.Warn("assemblyai: language_codes steering is only supported by U3 Pro models; "+
+				"ignoring the change", "model", c.model())
+		}
+		return
+	}
+	c.sendUpdateConfiguration(map[string]any{fieldLanguageCodes: prepareLanguageCodes(codes)})
+}
+
+// warnOnce reports whether the warning behind flag is still to be given, and
+// marks it given.
+func (c *connector) warnOnce(flag *bool) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	first := !*flag
+	*flag = true
+	return first
+}
+
+// UpdateAgentContext sends the assistant's latest spoken reply to AssemblyAI as
+// carryover context, which helps it transcribe the user's answer: short
+// answers, spelled-out entities, similar-sounding words. The service already
+// does this with every reply the assistant completes, so call it only for a
+// reply the pipeline does not see. It does nothing for a model that is not U3
+// Pro. Call it on the session's loop.
+func (s *STTService) UpdateAgentContext(text string) {
+	if c, ok := s.Connector().(*connector); ok {
+		c.updateAgentContext(text)
+	}
+}
+
+// updateAgentContext clips text to the carryover budget, stores it so a
+// reconnect seeds it again through the URL, and sends it to the open session.
+func (c *connector) updateAgentContext(text string) {
+	if !isU3ProModel(c.model()) {
+		if c.warnOnce(&c.agentContextWarned) {
+			slog.Warn("assemblyai: agent context is only supported by U3 Pro models; ignoring it",
+				"model", c.model())
+		}
+		return
+	}
+	if text == "" {
+		return
+	}
+	text = clipAgentContext(text)
+	c.live.AgentContext = settings.Set(text)
+	c.sendUpdateConfiguration(map[string]any{fieldAgentContext: text})
+}
+
+// ProcessAssistantTurn feeds the assistant's completed reply to AssemblyAI as
+// carryover context, implementing stt.AssistantTurnProcessor. It does nothing
+// for a model that is not U3 Pro, or with previous_context_n_turns at zero,
+// which turns the carryover off.
+func (c *connector) ProcessAssistantTurn(_ context.Context, text string) {
+	if !isU3ProModel(c.model()) {
+		return
+	}
+	if n, ok := c.live.PreviousContextNTurns.Value(); ok && n == 0 {
+		return
+	}
+	c.updateAgentContext(text)
+}
+
+// clipAgentContext keeps the end of an agent context past the budget: the part
+// nearest the user's next turn.
+func clipAgentContext(text string) string {
+	runes := []rune(text)
+	if len(runes) <= maxAgentContext {
+		return text
+	}
+	slog.Warn("assemblyai: agent context is too long, clipping it to its end",
+		"length", len(runes), "kept", maxAgentContext)
+	return string(runes[len(runes)-maxAgentContext:])
+}
+
+// sendUpdateConfiguration sends an UpdateConfiguration with the fields to the
+// open session, if there is one.
+func (c *connector) sendUpdateConfiguration(fields map[string]any) {
+	c.mu.Lock()
+	s := c.stream
+	c.mu.Unlock()
+	if s == nil {
+		return
+	}
+	msg := map[string]any{"type": updateConfiguration}
+	maps.Copy(msg, fields)
+	b, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	if err := s.conn.Write(s.ctx, websocket.MessageText, b); err != nil {
+		slog.Warn("assemblyai: sending UpdateConfiguration failed", "err", err)
+	}
+}
+
+// forget clears s as the open session once it has closed.
+func (c *connector) forget(s *stream) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stream == s {
+		c.stream = nil
+	}
+}
+
+// buildQuery builds the streaming query string from the settings as they
+// stand. The U3 Pro-only settings are sent to U3 Pro models alone.
+func buildQuery(cfg *Config, s *STTSettings, sampleRate int) url.Values {
 	q := url.Values{}
 	q.Set("sample_rate", strconv.Itoa(sampleRate))
 	q.Set("encoding", cfg.Encoding)
+	model := s.Model.Or(cfg.Model)
+	query.SetStrOpt(q, "speech_model", model)
 
-	query.SetStrOpt(q, "speech_model", cfg.Model)
-	if code := assemblyaiLanguage(cfg.Language); code != "" {
-		q.Set("language_code", code)
+	query.SetBoolOpt(q, "formatted_finals", s.FormattedFinals.Ptr())
+	query.SetIntOpt(q, "word_finalization_max_wait_time", s.WordFinalizationMaxWaitTime.Ptr())
+	query.SetFloatOpt(q, "end_of_turn_confidence_threshold", s.EndOfTurnConfidenceThreshold.Ptr())
+	query.SetIntOpt(q, "min_turn_silence", s.MinTurnSilence.Ptr())
+	query.SetIntOpt(q, "max_turn_silence", s.MaxTurnSilence.Ptr())
+	query.SetStrOpt(q, "prompt", s.Prompt.Or(""))
+	query.SetBoolOpt(q, "language_detection", s.LanguageDetection.Ptr())
+	query.SetStrOpt(q, "language_code", s.LanguageCode.Or(""))
+	query.SetBoolOpt(q, "format_turns", s.FormatTurns.Ptr())
+	query.SetBoolOpt(q, "speaker_labels", s.SpeakerLabels.Ptr())
+	query.SetIntOpt(q, "max_speakers", s.MaxSpeakers.Ptr())
+	query.SetBoolOpt(q, "filter_profanity", s.FilterProfanity.Ptr())
+	query.SetFloatOpt(q, "vad_threshold", s.VADThreshold.Ptr())
+	query.SetStrOpt(q, "domain", s.Domain.Or(""))
+
+	if isU3ProModel(model) {
+		query.SetBoolOpt(q, "continuous_partials", s.ContinuousPartials.Ptr())
+		query.SetIntOpt(q, "interruption_delay", s.InterruptionDelay.Ptr())
+		query.SetIntOpt(q, "previous_context_n_turns", s.PreviousContextNTurns.Ptr())
+		query.SetStrOpt(q, "voice_focus", s.VoiceFocus.Or(""))
+		query.SetFloatOpt(q, "voice_focus_threshold", s.VoiceFocusThreshold.Ptr())
+		query.SetStrOpt(q, "mode", s.Mode.Or(""))
+		if text, ok := s.AgentContext.Value(); ok {
+			q.Set(fieldAgentContext, clipAgentContext(text))
+		}
 	}
-	query.SetBoolOpt(q, "language_detection", cfg.LanguageDetection)
-	query.SetBoolTrue(q, "format_turns", cfg.FormatTurns)
-	query.SetBoolOpt(q, "formatted_finals", cfg.FormattedFinals)
-	query.SetIntOpt(q, "word_finalization_max_wait_time", cfg.WordFinalizationMaxWaitTime)
-	query.SetFloatOpt(q, "end_of_turn_confidence_threshold", cfg.EndOfTurnConfidenceThreshold)
-	query.SetIntOpt(q, "min_turn_silence", cfg.MinTurnSilence)
-	query.SetIntOpt(q, "max_turn_silence", cfg.MaxTurnSilence)
-	query.SetStrOpt(q, "prompt", cfg.Prompt)
-	query.SetBoolOpt(q, "speaker_labels", cfg.SpeakerLabels)
-	query.SetFloatOpt(q, "vad_threshold", cfg.VADThreshold)
-	query.SetStrOpt(q, "domain", cfg.Domain)
 
-	if len(cfg.KeytermsPrompt) > 0 {
-		if b, err := json.Marshal(cfg.KeytermsPrompt); err == nil {
+	// List-valued parameters travel as JSON-encoded query values.
+	if terms, ok := s.KeytermsPrompt.Value(); ok {
+		if b, err := json.Marshal(terms); err == nil {
 			q.Set("keyterms_prompt", string(b))
 		}
 	}
 	// Language steering is prompt-based, so it reaches U3 Pro models only.
-	if codes := prepareLanguageCodes(cfg.LanguageCodes); len(codes) > 0 && isU3ProModel(cfg.Model) {
-		if b, err := json.Marshal(codes); err == nil {
-			q.Set("language_codes", string(b))
+	if codes, ok := s.LanguageCodes.Value(); ok && isU3ProModel(model) {
+		if b, err := json.Marshal(prepareLanguageCodes(codes)); err == nil {
+			q.Set(fieldLanguageCodes, string(b))
 		}
 	}
 	for k, v := range cfg.ExtraQuery {
@@ -120,24 +448,36 @@ func (cfg *Config) warnLanguageSettings() {
 	}
 }
 
+// warnU3ProSettings reports the U3 Pro-only settings given for another model,
+// which are not sent, and a voice focus threshold with no voice focus to tune.
+func (cfg *Config) warnU3ProSettings() {
+	if !isU3ProModel(cfg.Model) {
+		for name, set := range map[string]bool{
+			"interruption_delay":       cfg.InterruptionDelay != nil,
+			"previous_context_n_turns": cfg.PreviousContextNTurns != nil,
+			"voice_focus":              cfg.VoiceFocus != "" || cfg.VoiceFocusThreshold != nil,
+			"mode":                     cfg.Mode != "",
+		} {
+			if set {
+				slog.Warn("assemblyai: this setting is only supported by U3 Pro models and is ignored",
+					"setting", name, "model", cfg.Model)
+			}
+		}
+	}
+	if cfg.VoiceFocusThreshold != nil && cfg.VoiceFocus == "" {
+		slog.Warn("assemblyai: voice_focus_threshold has no effect unless voice_focus is set")
+	}
+}
+
 // prepareLanguageCodes resolves declared languages to the codes sent on the
 // wire. Duplicates collapse, since regional variants of one language share a
-// base code, and the order is kept because the steering follows it. A language
-// the service does not declare support for is dropped, as it is for
-// LanguageCode.
+// base code, and the order is kept because the steering follows it.
 func prepareLanguageCodes(langs []language.Language) []string {
 	out := make([]string, 0, len(langs))
-	seen := make(map[string]struct{}, len(langs))
 	for _, l := range langs {
-		code := assemblyaiLanguage(l)
-		if code == "" {
-			continue
+		if code := resolveLanguage(l); !slices.Contains(out, code) {
+			out = append(out, code)
 		}
-		if _, dup := seen[code]; dup {
-			continue
-		}
-		seen[code] = struct{}{}
-		out = append(out, code)
 	}
 	return out
 }
@@ -178,29 +518,43 @@ func resolveLanguage(l language.Language) string {
 func (c *connector) WebsocketOptions() wsservice.Options { return c.cfg.Websocket }
 
 func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, error) {
-	q := c.cfg.query(sampleRate)
+	q := buildQuery(&c.cfg, c.live, sampleRate)
 
 	conn, err := c.cfg.Websocket.Dial(ctx, c.cfg.BaseURL+"?"+q.Encode(), authHeader(c.cfg.APIKey), readLimit)
 	if err != nil {
 		return nil, err
 	}
-	return &stream{conn: conn, ctx: ctx}, nil
+	s := &stream{conn: conn, ctx: ctx, c: c}
+	c.mu.Lock()
+	c.stream = s
+	c.mu.Unlock()
+	return s, nil
 }
 
 type stream struct {
 	conn *wsutil.Conn
 	ctx  context.Context
+	// c is the connector that opened the session.
+	c *connector
 	// terminating is set once Terminate has been sent, so the Termination
 	// answering it ends the read.
 	terminating atomic.Bool
 }
 
+// turnWord is one word of a turn, with its speaker label.
+type turnWord struct {
+	Text    string `json:"text"`
+	Speaker string `json:"speaker"`
+}
+
 // turnMessage is the subset of a v3 Turn message we read.
 type turnMessage struct {
-	Type            string `json:"type"`
-	Transcript      string `json:"transcript"`
-	EndOfTurn       bool   `json:"end_of_turn"`
-	TurnIsFormatted bool   `json:"turn_is_formatted"`
+	Type            string     `json:"type"`
+	Transcript      string     `json:"transcript"`
+	EndOfTurn       bool       `json:"end_of_turn"`
+	TurnIsFormatted bool       `json:"turn_is_formatted"`
+	Speaker         string     `json:"speaker_label"`
+	Words           []turnWord `json:"words"`
 }
 
 // Send writes a chunk of PCM audio as a binary frame.
@@ -208,11 +562,10 @@ func (s *stream) Send(audio []byte) error {
 	return s.conn.Write(s.ctx, websocket.MessageBinary, audio)
 }
 
-// Recv reads the next Turn message and maps it to a result. A turn is final only
-// once it is both ended and formatted; the unformatted end-of-turn and ongoing
-// turns are interim. A Termination is the acknowledgment of a Terminate: it
-// ends the read when the session is being terminated, and is passed over
-// otherwise.
+// Recv reads the next Turn message and maps it to results. A turn is final once
+// it has ended and, when turns are formatted, once it is formatted; anything
+// else is interim. A Termination is the acknowledgment of a Terminate: it ends
+// the read when the session is being terminated, and is passed over otherwise.
 func (s *stream) Recv() ([]stt.Result, error) {
 	for {
 		_, data, err := s.conn.Read(s.ctx)
@@ -229,9 +582,61 @@ func (s *stream) Recv() ([]stt.Result, error) {
 		if m.Type != "Turn" || m.Transcript == "" {
 			continue
 		}
-		final := m.EndOfTurn && m.TurnIsFormatted
-		return []stt.Result{{Text: m.Transcript, Final: final, EndOfTurn: final}}, nil
+		if !s.finalTurn(m) {
+			return []stt.Result{{Text: m.Transcript}}, nil
+		}
+		return turnRuns(m), nil
 	}
+}
+
+// finalTurn reports whether a turn is final.
+func (s *stream) finalTurn(m turnMessage) bool {
+	formatTurns := true
+	if s.c != nil {
+		formatTurns = s.c.live.FormatTurns.Or(true)
+	}
+	return m.EndOfTurn && (!formatTurns || m.TurnIsFormatted)
+}
+
+// turnRuns splits a final turn into results by speaker, only the last closing
+// the turn. A word whose speaker is not assigned yet takes the turn's label.
+// Without word speakers, or when the words cannot be matched to the
+// transcript, the whole turn goes to the turn's label.
+func turnRuns(m turnMessage) []stt.Result {
+	turnLabel := assignedSpeaker(m.Speaker)
+	var runs []stt.SpeakerRun
+	if slices.ContainsFunc(m.Words, func(w turnWord) bool { return w.Speaker != "" }) {
+		words := make([]stt.SpeakerWord, 0, len(m.Words))
+		for _, w := range m.Words {
+			label := assignedSpeaker(w.Speaker)
+			if label == "" {
+				label = turnLabel
+			}
+			var speaker any
+			if label != "" {
+				speaker = label
+			}
+			words = append(words, stt.SpeakerWord{Text: w.Text, Speaker: speaker})
+		}
+		runs = stt.SpeakerRuns(m.Transcript, words)
+	}
+	if len(runs) == 0 {
+		return []stt.Result{{Text: m.Transcript, Final: true, EndOfTurn: true, Speaker: turnLabel}}
+	}
+	res := make([]stt.Result, 0, len(runs))
+	for i, run := range runs {
+		label, _ := run.Speaker.(string)
+		res = append(res, stt.Result{Text: run.Text, Final: true, EndOfTurn: i == len(runs)-1, Speaker: label})
+	}
+	return res
+}
+
+// assignedSpeaker is a speaker label, or "" for one not assigned yet.
+func assignedSpeaker(label string) string {
+	if slices.Contains(unassignedSpeakers, label) {
+		return ""
+	}
+	return label
 }
 
 // Drain terminates the session, implementing stt.Drainer: it sends Terminate
@@ -251,6 +656,9 @@ func (s *stream) Drain() (time.Duration, error) {
 // Close closes the socket. The session is terminated by Drain as the service
 // ends it; a session closed to replace it after it dropped is just closed.
 func (s *stream) Close() error {
+	if s.c != nil {
+		s.c.forget(s)
+	}
 	return s.conn.Close(websocket.StatusNormalClosure, "")
 }
 
@@ -263,3 +671,12 @@ func (s *stream) Websocket() wsservice.Connection {
 // connection, which lets go of the session's loop, so the service calls them
 // on the loop. It implements stt.IOAwaiter.
 func (c *connector) AwaitsIO() bool { return true }
+
+// Compile-time checks that the connector takes settings the way the base
+// applies them.
+var (
+	_ stt.SettingsUpdater        = (*connector)(nil)
+	_ stt.SettingsPreparer       = (*connector)(nil)
+	_ stt.LanguageNamer          = (*connector)(nil)
+	_ stt.AssistantTurnProcessor = (*connector)(nil)
+)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,14 +14,15 @@ import (
 
 // Declared languages resolve to the codes AssemblyAI names them by, collapsing
 // the regional variants that share one, and keeping the order the steering
-// follows.
+// follows. A language the service is not verified for is forwarded by its base
+// code, for the server to accept or refuse.
 func TestPrepareLanguageCodes(t *testing.T) {
 	got := prepareLanguageCodes([]language.Language{
 		language.Language("es-MX"), language.Language("en-US"),
 		language.Language("es-ES"), language.Language("xx"),
 	})
-	want := []string{"es", "en"}
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+	want := []string{"es", "en", "xx"}
+	if !slices.Equal(got, want) {
 		t.Errorf("codes = %v, want %v", got, want)
 	}
 }

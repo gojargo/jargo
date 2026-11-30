@@ -89,7 +89,7 @@ func dialAAI(t *testing.T, cfg Config) (stt.Stream, *aaiSession) {
 	if cfg.Encoding == "" {
 		cfg.Encoding = defaultEncoding
 	}
-	c := &connector{cfg: cfg}
+	c := newConnector(cfg)
 
 	s, err := c.Connect(t.Context(), 16000)
 	if err != nil {

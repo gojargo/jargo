@@ -90,7 +90,9 @@ func authHeader(apiKey string) http.Header {
 }
 
 // Config configures the AssemblyAI STT service. Optional fields modeled as
-// pointers or slices are omitted from the request when unset.
+// pointers or slices are omitted from the request when unset. The model and the
+// transcription fields are the starting settings, which can change while the
+// pipeline runs (see STTSettings).
 type Config struct {
 	// APIKey is the AssemblyAI API key. Required.
 	APIKey string `validate:"required"`
@@ -125,7 +127,7 @@ type Config struct {
 	LanguageDetection *bool
 	// FormatTurns formats finalized turns (punctuation/casing); nil defaults to true.
 	FormatTurns *bool
-	// FormattedFinals formats partial finals; nil omits it.
+	// FormattedFinals formats partial finals; nil enables it.
 	FormattedFinals *bool
 	// WordFinalizationMaxWaitTime caps the wait in ms for word finalization;
 	// nil omits it.
@@ -139,18 +141,63 @@ type Config struct {
 	// MaxTurnSilence is the maximum silence in ms before forcing a turn end;
 	// nil omits it.
 	MaxTurnSilence *int
-	// KeytermsPrompt boosts recognition of the given terms; empty omits it.
+	// KeytermsPrompt boosts recognition of the given terms; nil omits it.
 	KeytermsPrompt []string
 	// Prompt steers transcription with free-text guidance; empty omits it. Only
 	// U3 Pro models accept it (optionally combined with KeytermsPrompt), so
 	// Validate rejects it for any other model.
 	Prompt string
-	// SpeakerLabels enables speaker diarization; nil omits it.
+	// SpeakerLabels enables speaker diarization; nil omits it. A final
+	// transcript then carries AssemblyAI's speaker label, split into one
+	// transcript per speaker run; interim ones, and turns whose speaker is not
+	// assigned yet, carry none.
 	SpeakerLabels *bool
+	// MaxSpeakers caps the number of speaker labels, from 1 to 10: past it,
+	// further speakers are merged into the closest label. Only used with
+	// SpeakerLabels; nil omits it.
+	MaxSpeakers *int
+	// SpeakerFormat formats each diarized transcript: {speaker} is the speaker
+	// label, {text} the transcript text and {speaker_number} the speaker's order
+	// of first appearance (1, 2, ...), e.g. "{speaker}: {text}". Empty leaves
+	// the text as it is. It is applied here, never sent.
+	SpeakerFormat string
+	// FilterProfanity replaces profanity with asterisks; nil omits it.
+	FilterProfanity *bool
 	// VADThreshold sets the VAD confidence threshold (0.0-1.0); nil omits it.
 	VADThreshold *float64
-	// Domain hints the transcription domain; empty omits it.
+	// Domain hints the transcription domain, "medical-v1" for Medical Mode;
+	// empty omits it.
 	Domain string
+
+	// The settings below apply to U3 Pro models only, and are not sent for any
+	// other.
+
+	// ContinuousPartials emits partial transcripts at a steady cadence during
+	// long turns rather than one early partial; nil enables it.
+	ContinuousPartials *bool
+	// InterruptionDelay overrides, in ms from 0 to 1000, how soon the first
+	// partial is emitted, on top of the server's 256 ms; nil leaves the server
+	// default.
+	InterruptionDelay *int `validate:"omitempty,min=0,max=1000"`
+	// AgentContext seeds the context carryover with the agent's most recent
+	// spoken reply, clipped to its last 1500 characters, to help transcribe
+	// the user's next turn. Set it for a known opening line: the service sends
+	// each of the assistant's replies as context on its own. Empty omits it.
+	AgentContext string
+	// PreviousContextNTurns is how many prior conversation entries are carried
+	// as context, from 0 to 100; zero turns the carryover off. Nil leaves the
+	// server default (3).
+	PreviousContextNTurns *int `validate:"omitempty,min=0,max=100"`
+	// VoiceFocus isolates the primary voice: "near-field" for close-talking
+	// microphones, "far-field" for distant capture. Empty omits it.
+	VoiceFocus string `validate:"omitempty,oneof=near-field far-field"`
+	// VoiceFocusThreshold is how aggressively background audio is suppressed,
+	// from 0 to 1; it only takes effect with VoiceFocus. Nil leaves the server
+	// default.
+	VoiceFocusThreshold *float64 `validate:"omitempty,min=0,max=1"`
+	// Mode trades accuracy against turn-finalization latency: "min_latency",
+	// "balanced" (the server default) or "max_accuracy". Empty omits it.
+	Mode string `validate:"omitempty,oneof=min_latency balanced max_accuracy"`
 	// ExtraQuery sets arbitrary additional query parameters not modeled above
 	// (e.g. U3 Pro-only options); values override any param of the same name.
 	ExtraQuery map[string]string
