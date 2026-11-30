@@ -1,7 +1,7 @@
 // Package rtviws is the wsserver.Serializer that carries the RTVI protocol over
 // a plain WebSocket, so an RTVI client can drive a jargo bot without WebRTC.
-// Inbound RTVI messages are handed to the pipeline's RTVI processor; a client's
-// microphone audio arrives as raw-audio messages and enters the pipeline as
+// Inbound RTVI messages are handed to the pipeline's RTVI processor, raw-audio
+// included: the processor decodes a client's microphone audio and pushes it as
 // InputAudioRawFrames (VAD, turn detection and STT then see it as a live mic).
 // Outbound RTVI server messages are encoded here as their raw JSON.
 //
@@ -22,10 +22,14 @@ import (
 
 // TypeRawAudio is the RTVI message type carrying a chunk of microphone PCM from
 // the client to the bot.
-const TypeRawAudio = "raw-audio"
+//
+// Deprecated: use rtvi.TypeRawAudio.
+const TypeRawAudio = rtvi.TypeRawAudio
 
-// RawAudioData is the payload of a raw-audio message: base64 16-bit mono PCM
-// with its sample rate.
+// RawAudioData is a raw-audio payload under field names the RTVI protocol does
+// not use.
+//
+// Deprecated: use rtvi.RawAudioData, which carries the protocol's field names.
 type RawAudioData struct {
 	Audio       string `json:"audio"`
 	SampleRate  int    `json:"sample_rate"`
@@ -36,9 +40,9 @@ type RawAudioData struct {
 func RawAudio(pcm []byte, sampleRate, numChannels int) rtvi.Message {
 	return rtvi.Message{
 		Label: rtvi.MessageLabel,
-		Type:  TypeRawAudio,
-		Data: RawAudioData{
-			Audio:       base64.StdEncoding.EncodeToString(pcm),
+		Type:  rtvi.TypeRawAudio,
+		Data: rtvi.RawAudioData{
+			Base64Audio: base64.StdEncoding.EncodeToString(pcm),
 			SampleRate:  sampleRate,
 			NumChannels: numChannels,
 		},
@@ -80,11 +84,9 @@ func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 	return wsserver.TextMessage(json.Marshal(msg))
 }
 
-// Deserialize turns an inbound RTVI message into a frame: raw-audio becomes an
-// InputAudioRawFrame (played into the pipeline as mic audio), and every other
-// RTVI message is wrapped in an InputTransportMessageFrame so the pipeline's RTVI
-// processor parses and routes it (the handshake, send-text, and so on). Payloads
-// that are not RTVI messages are ignored.
+// Deserialize wraps an inbound RTVI message in an InputTransportMessageFrame so
+// the pipeline's RTVI processor parses and routes it (the handshake, send-text,
+// raw-audio, and so on). Payloads that are not RTVI messages are ignored.
 func (*Serializer) Deserialize(data []byte) (frames.Frame, error) {
 	in, err := rtvi.ParseIncoming(data)
 	if err != nil || in.Label != rtvi.MessageLabel {
@@ -92,30 +94,9 @@ func (*Serializer) Deserialize(data []byte) (frames.Frame, error) {
 		// wsserver.Serializer contract, rather than reported as an error.
 		return nil, nil //nolint:nilnil,nilerr // dropping a non-RTVI message is intentional
 	}
-	if in.Type == TypeRawAudio {
-		return decodeRawAudio(in.Data)
-	}
 	// The transport may reuse its read buffer, and the frame outlives this call,
 	// so hand the RTVI processor its own copy.
 	msg := make([]byte, len(data))
 	copy(msg, data)
 	return frames.NewInputTransportMessageFrame(msg), nil
-}
-
-// decodeRawAudio turns a raw-audio payload into an InputAudioRawFrame, or drops
-// it (nil, nil) if the payload is malformed.
-func decodeRawAudio(data json.RawMessage) (frames.Frame, error) {
-	var d RawAudioData
-	if err := json.Unmarshal(data, &d); err != nil {
-		return nil, nil //nolint:nilnil,nilerr // a malformed audio chunk is dropped
-	}
-	pcm, err := base64.StdEncoding.DecodeString(d.Audio)
-	if err != nil || len(pcm) == 0 {
-		return nil, nil //nolint:nilnil,nilerr // undecodable or empty audio is dropped
-	}
-	channels := d.NumChannels
-	if channels == 0 {
-		channels = 1
-	}
-	return frames.NewInputAudioRawFrame(pcm, d.SampleRate, channels), nil
 }

@@ -186,6 +186,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **The RTVI WebSocket serializer (`rtviws`) hands raw-audio to the RTVI
+  processor**, which decodes it under the protocol's field names
+  (`base64Audio`, `sampleRate`, `numChannels`). It decoded `audio` and
+  `sample_rate` itself, so a client's microphone audio was dropped.
+  `rtviws.RawAudio` builds the protocol's payload; `rtviws.RawAudioData` and
+  `rtviws.TypeRawAudio` are deprecated in favour of their `rtvi` counterparts.
 - **NVIDIA Riva TTS no longer splits a long word inside a UTF-8 character**,
   and skips text with nothing to pronounce.
 - **Character-timed word timestamps split only on the space character**, so

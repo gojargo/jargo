@@ -2,6 +2,7 @@ package rtviws_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"testing"
 
@@ -53,7 +54,7 @@ func TestDeserializeCopiesInput(t *testing.T) {
 	}
 }
 
-func TestDeserializeRawAudio(t *testing.T) {
+func TestDeserializeHandsRawAudioToTheRTVIProcessor(t *testing.T) {
 	pcm := []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06}
 	raw, _ := json.Marshal(rtviws.RawAudio(pcm, 16000, 1))
 
@@ -61,12 +62,21 @@ func TestDeserializeRawAudio(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	af, ok := f.(*frames.InputAudioRawFrame)
+	msg, ok := f.(*frames.InputTransportMessageFrame)
 	if !ok {
-		t.Fatalf("expected *InputAudioRawFrame, got %T", f)
+		t.Fatalf("expected *InputTransportMessageFrame, got %T", f)
 	}
-	if !bytes.Equal(af.Audio, pcm) || af.SampleRate != 16000 || af.NumChannels != 1 {
-		t.Fatalf("unexpected audio frame: audio=%v rate=%d ch=%d", af.Audio, af.SampleRate, af.NumChannels)
+	in, err := rtvi.ParseIncoming(msg.Message)
+	if err != nil || in.Type != rtvi.TypeRawAudio {
+		t.Fatalf("wrapped message = %+v (err %v), want raw-audio", in, err)
+	}
+	d, err := rtvi.ParseRawAudioData(in.Data)
+	if err != nil {
+		t.Fatalf("raw-audio payload does not follow the protocol: %v", err)
+	}
+	got, _ := base64.StdEncoding.DecodeString(d.Base64Audio)
+	if !bytes.Equal(got, pcm) || d.SampleRate != 16000 || d.NumChannels != 1 {
+		t.Fatalf("payload = %+v, want the pcm at 16000 Hz mono", d)
 	}
 }
 
