@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gojargo/jargo/frames"
@@ -98,8 +99,18 @@ func response(results ...*rivapb.StreamingRecognitionResult) *rivapb.StreamingRe
 	return &rivapb.StreamingRecognizeResponse{Results: results}
 }
 
+// checkResults compares the results, each of which carries the recognition
+// result it came from (every speaker run of a result, the same one).
 func checkResults(t *testing.T, got, want []stt.Result) {
 	t.Helper()
+	got = slices.Clone(got)
+	for i := range got {
+		raw, ok := got[i].Raw.(*rivapb.StreamingRecognitionResult)
+		if !ok || !strings.Contains(raw.GetAlternatives()[0].GetTranscript(), got[i].Text) {
+			t.Errorf("result %d raw = %v, want the recognition result it came from", i, got[i].Raw)
+		}
+		got[i].Raw = nil
+	}
 	if !slices.Equal(got, want) {
 		t.Errorf("results = %+v, want %+v", got, want)
 	}

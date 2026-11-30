@@ -249,6 +249,9 @@ func TestSTTRecvTranscripts(t *testing.T) {
 		if got.Language != "en" {
 			t.Errorf("%s language = %q, want en", w.desc, got.Language)
 		}
+		if raw, ok := got.Raw.(map[string]any); !ok || raw["text"] != w.text {
+			t.Errorf("%s raw = %v, want the message it came in", w.desc, got.Raw)
+		}
 	}
 }
 

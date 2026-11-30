@@ -601,7 +601,8 @@ func (s *stream) handle(m *message) []stt.Result {
 		// The final tokens go out as interim too, so that the transcript is
 		// pushed formatted as a whole once the marker arrives.
 		text := tokensText(s.final) + tokensText(provisional)
-		results = append(results, stt.Result{Text: text, Final: false})
+		raw := append(tokensRaw(s.final), tokensRaw(provisional)...)
+		results = append(results, stt.Result{Text: text, Final: false, Raw: raw})
 	}
 	return results
 }
@@ -624,6 +625,9 @@ func (s *stream) flush(results []stt.Result) []stt.Result {
 	s.final = nil
 	text := tokensText(tokens)
 	lang := languageFromTokens(tokens)
+	// Every transcript of the utterance, each speaker run included, carries
+	// its tokens.
+	raw := tokensRaw(tokens)
 	var runs []stt.SpeakerRun
 	if s.diarize {
 		runs = stt.SpeakerRuns(text, speakerWords(tokens))
@@ -632,7 +636,7 @@ func (s *stream) flush(results []stt.Result) []stt.Result {
 		}
 	}
 	if len(runs) == 0 {
-		return append(results, stt.Result{Text: text, Final: true, EndOfTurn: true, Language: lang})
+		return append(results, stt.Result{Text: text, Final: true, EndOfTurn: true, Language: lang, Raw: raw})
 	}
 	for i, r := range runs {
 		results = append(results, stt.Result{
@@ -641,6 +645,7 @@ func (s *stream) flush(results []stt.Result) []stt.Result {
 			EndOfTurn: i == len(runs)-1,
 			Language:  lang,
 			Speaker:   fmt.Sprint(r.Speaker),
+			Raw:       raw,
 		})
 	}
 	return results
@@ -658,6 +663,15 @@ func speakerWords(tokens []token) []stt.SpeakerWord {
 		words = append(words, stt.SpeakerWord{Text: t.Text, Speaker: speaker})
 	}
 	return words
+}
+
+// tokensRaw is each token as Soniox sent it.
+func tokensRaw(tokens []token) []map[string]any {
+	raw := make([]map[string]any, 0, len(tokens))
+	for _, t := range tokens {
+		raw = append(raw, t.raw)
+	}
+	return raw
 }
 
 // tokensText is the text of tokens, joined as Soniox spaced them.
@@ -750,6 +764,17 @@ type token struct {
 	// Speaker is Soniox's label for who said the token, when speaker
 	// diarization is on.
 	Speaker any `json:"speaker"`
+	// raw is the token as Soniox sent it, which the transcripts carry.
+	raw map[string]any
+}
+
+// UnmarshalJSON reads the token's fields and keeps the token as sent.
+func (t *token) UnmarshalJSON(b []byte) error {
+	type fields token
+	if err := json.Unmarshal(b, (*fields)(t)); err != nil {
+		return err
+	}
+	return json.Unmarshal(b, &t.raw)
 }
 
 // isEnd reports whether the token is one of the markers that end an utterance.

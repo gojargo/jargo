@@ -836,6 +836,11 @@ func recvSonioxResults(t *testing.T, s stt.Stream) ([]stt.Result, error) {
 	}()
 	select {
 	case o := <-done:
+		// The tokens each result carries are checked on the frames; leaving
+		// them out keeps the results comparable.
+		for i := range o.results {
+			o.results[i].Raw = nil
+		}
 		return o.results, o.err
 	case <-time.After(3 * time.Second):
 		t.Fatal("Recv returned nothing")

@@ -403,6 +403,8 @@ func (s *sttStream) Recv() ([]stt.Result, error) {
 		if json.Unmarshal(data, &m) != nil {
 			continue
 		}
+		var raw map[string]any
+		_ = json.Unmarshal(data, &raw)
 		switch m.Type {
 		case sttEventCreated:
 			s.ready.Store(true)
@@ -415,14 +417,14 @@ func (s *sttStream) Recv() ([]stt.Result, error) {
 			// chunk final is reported as an interim to keep the text from
 			// reaching the context twice.
 			if m.IsFinal && m.SpeechFinal {
-				return s.final(&m), nil
+				return s.final(&m, raw), nil
 			}
-			return []stt.Result{{Text: m.Text, Language: s.lang}}, nil
+			return []stt.Result{{Text: m.Text, Language: s.lang, Raw: raw}}, nil
 		case sttEventDone:
 			if m.Text == "" {
 				continue
 			}
-			return s.final(&m), nil
+			return s.final(&m, raw), nil
 		case sttEventError:
 			return nil, fmt.Errorf("%w: %s", errSTTServer, m.Message)
 		}
@@ -431,9 +433,10 @@ func (s *sttStream) Recv() ([]stt.Result, error) {
 
 // final is a final transcript, as one result per speaker run when diarization
 // is on. Only the last ends the utterance: a finalized transcript ends the
-// user's turn, which must not happen before every run has arrived.
-func (s *sttStream) final(m *sttMessage) []stt.Result {
-	whole := []stt.Result{{Text: m.Text, Final: true, EndOfTurn: true, Language: s.lang}}
+// user's turn, which must not happen before every run has arrived. Every run
+// carries the message it came in, raw.
+func (s *sttStream) final(m *sttMessage, raw map[string]any) []stt.Result {
+	whole := []stt.Result{{Text: m.Text, Final: true, EndOfTurn: true, Language: s.lang, Raw: raw}}
 	if !s.diarize {
 		return whole
 	}
@@ -454,6 +457,7 @@ func (s *sttStream) final(m *sttMessage) []stt.Result {
 	for i, r := range runs {
 		results = append(results, stt.Result{
 			Text: r.Text, Final: true, EndOfTurn: i == len(runs)-1, Language: s.lang, Speaker: fmt.Sprint(r.Speaker),
+			Raw: raw,
 		})
 	}
 	return results

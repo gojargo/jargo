@@ -345,14 +345,16 @@ func (s *realtimeSTTStream) Recv() ([]stt.Result, error) {
 		if json.Unmarshal(data, &m) != nil {
 			continue
 		}
+		var raw map[string]any
+		_ = json.Unmarshal(data, &raw)
 		switch m.MessageType {
 		case rtEventPartial:
 			if text := m.transcript(); text != "" {
-				return []stt.Result{{Text: text, Final: false, Language: s.lang}}, nil
+				return []stt.Result{{Text: text, Final: false, Language: s.lang, Raw: raw}}, nil
 			}
 		case rtEventCommitted:
 			if text := m.transcript(); text != "" {
-				return []stt.Result{{Text: text, Final: true, EndOfTurn: true, Language: s.lang}}, nil
+				return []stt.Result{{Text: text, Final: true, EndOfTurn: true, Language: s.lang, Raw: raw}}, nil
 			}
 		case rtEventError:
 			return nil, fmt.Errorf("%w: %s", errSTTStatus, m.Message)

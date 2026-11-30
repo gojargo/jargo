@@ -335,14 +335,18 @@ func (s *sttStream) Recv() ([]stt.Result, error) {
 			// NVIDIA sends word information, and so speaker tags, only on
 			// final results.
 			if !r.GetIsFinal() {
-				out = append(out, stt.Result{Text: text, Language: lang})
+				out = append(out, stt.Result{Text: text, Language: lang, Raw: r})
 				continue
 			}
 			var words []stt.SpeakerWord
 			if s.diarize {
 				words = speakerWords(alts[0])
 			}
-			out = append(out, finalResults(text, lang, words)...)
+			// Every speaker run carries the result it was split from.
+			for _, res := range finalResults(text, lang, words) {
+				res.Raw = r
+				out = append(out, res)
+			}
 		}
 		if len(out) > 0 {
 			return out, nil

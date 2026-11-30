@@ -3,6 +3,7 @@ package soniox
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -43,6 +44,37 @@ func finalTranscriptsFor(t *testing.T, cfg Config, tokens []map[string]any) []tr
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+// The transcript carries the tokens it was built from, as Soniox sent them and
+// without the endpoint marker.
+func TestFinalTranscriptCarriesItsTokens(t *testing.T) {
+	r := runSonioxSTT(t, Config{})
+	defer r.stop(t)
+	r.got.send <- `{"tokens":[{"text":"Ik","is_final":true,"language":"nl"},` +
+		`{"text":" zoek","is_final":true,"language":"nl"},` +
+		`{"text":" computer","is_final":true,"language":"en"},{"text":"<end>","is_final":true}]}`
+	r.got.send <- `{"tokens":[],"finished":true}`
+	var final *frames.TranscriptionFrame
+	waitFor(t, "the transcript never reached the end of the pipeline", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		for _, f := range r.transcripts {
+			if f.Finalized {
+				final = f
+			}
+		}
+		return final != nil
+	})
+
+	want := []map[string]any{
+		{"text": "Ik", "is_final": true, "language": "nl"},
+		{"text": " zoek", "is_final": true, "language": "nl"},
+		{"text": " computer", "is_final": true, "language": "en"},
+	}
+	if final.Text != "Ik zoek computer" || !reflect.DeepEqual(final.Result, want) {
+		t.Errorf("transcript = %q carrying %v, want the tokens %v", final.Text, final.Result, want)
+	}
 }
 
 func TestDiarizedTranscriptEmitsOneFramePerSpeakerRun(t *testing.T) {

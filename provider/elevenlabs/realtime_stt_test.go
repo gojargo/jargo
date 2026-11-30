@@ -285,6 +285,9 @@ func TestRealtimeSTTRecv(t *testing.T) {
 	if len(res) != 1 || res[0].Text != "hello" || res[0].Final {
 		t.Fatalf("partial = %+v, want an unfinalized \"hello\"", res)
 	}
+	if raw, ok := res[0].Raw.(map[string]any); !ok || raw["message_type"] != rtEventPartial {
+		t.Errorf("raw = %v, want the partial transcript message", res[0].Raw)
+	}
 
 	res, err = stream.Recv()
 	if err != nil {
@@ -292,6 +295,9 @@ func TestRealtimeSTTRecv(t *testing.T) {
 	}
 	if len(res) != 1 || res[0].Text != "Hello there." || !res[0].Final || !res[0].EndOfTurn {
 		t.Fatalf("committed = %+v, want a finalized transcript ending the turn", res)
+	}
+	if raw, ok := res[0].Raw.(map[string]any); !ok || raw["text"] != "Hello there." {
+		t.Errorf("raw = %v, want the committed transcript message", res[0].Raw)
 	}
 
 	if err := stream.Send([]byte{1, 2, 3, 4}); err != nil {

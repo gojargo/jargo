@@ -116,6 +116,13 @@ func TestSTTDiarizedUtteranceFinalEmitsOneResultPerSpeakerRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Every run carries the message it came in.
+	for i := range got {
+		if raw, ok := got[i].Raw.(map[string]any); !ok || raw["text"] != "Hi there. Hello." {
+			t.Errorf("run %d raw = %v, want the utterance final", i, got[i].Raw)
+		}
+		got[i].Raw = nil
+	}
 
 	want := []stt.Result{
 		{Text: "Hi there.", Final: true, Speaker: "0"},
@@ -128,6 +135,7 @@ func TestSTTDiarizedUtteranceFinalEmitsOneResultPerSpeakerRun(t *testing.T) {
 
 func TestSTTTranscriptIsNotSplitWithoutDiarization(t *testing.T) {
 	got := recvResults(t, []map[string]any{diarizedFinal()}, 1)
+	got[0].Raw = nil
 
 	want := []stt.Result{{Text: "Hi there. Hello.", Final: true, EndOfTurn: true}}
 	if !slices.Equal(got, want) {
