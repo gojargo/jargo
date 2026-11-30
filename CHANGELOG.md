@@ -14,6 +14,26 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **Soniox STT sends the bot's speech as agent text.** `EnableAgentTextInput`
+  (on by default, stt-rt-v6 and later) sends each reply once said;
+  `EnableEchoCancellation` streams the bot's words `AgentTextLeadMs` ahead of
+  playback so Soniox cancels the bot's echo; `SpeakerFormat` formats diarized
+  runs, now pushed one transcript per speaker. Adds `observers.BotSpeech`,
+  which reports the text the bot speaks.
+- **ElevenLabs Text-to-Dialogue TTS.** `elevenlabs.NewDialogueTTS` speaks with
+  the eleven_v3 and eleven_v4 models over WebSocket, with audio tags as words,
+  per-context voice registration, stability and clone strength.
+- **ElevenLabs STT and HTTP TTS options are runtime settings** (`STTSettings`,
+  `RealtimeSTTSettings`, `TTSSettings`), with diarization, `no_verbatim`,
+  `speaker_format`, secondary languages and every ElevenLabs transcription
+  language.
+- **xAI STT options are runtime settings**, with keyterms, filler words, VAD
+  threshold, smart turn and diarized speaker runs. The HTTP TTS gains `Replace`
+  and runtime settings; the Grok LLM gains `reasoning_effort` and
+  `guidelines` settings.
+- **NVIDIA Riva STT gains runtime settings, word boosting and speaker
+  diarization**; the Riva TTS voice, language, quality and custom
+  configuration are runtime settings.
 - **Sarvam realtime speech-to-text.** `sarvam.NewRealtimeSTT` streams to
   Sarvam's realtime endpoint with server or manual endpointing, applies runtime
   settings with `config.update`, and stops retrying when a fatal error event
@@ -54,6 +74,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **NVIDIA segmented STT pushes one transcript per result** the server
+  returns, instead of joining them.
+- **ElevenLabs batch STT transcripts carry the language ElevenLabs detected.**
 - **Sarvam streaming STT settings change at runtime.** `sarvam.STTSettings`
   holds the model, language and VAD controls. VAD signals now propose turns and
   fire `on_speech_started`, `on_speech_stopped` and `on_utterance_end`; without
