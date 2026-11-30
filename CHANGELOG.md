@@ -170,6 +170,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **An output transport no longer pads and plays a trailing partial audio
+  chunk when the pipeline ends.** The tail of a TTS turn is still flushed by
+  its `TTSStoppedFrame`.
 - **An audio filter that fails to start fails its transport's setup**, which
   leaves the transport unusable, instead of being reported and skipped.
 - **An RTVI `send-text` asks the LLM to run on the message it appends**

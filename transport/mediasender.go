@@ -135,16 +135,9 @@ func (s *mediaSender) start(ctx context.Context) {
 // its pace and the timed frames each at its time, ahead of the end. The video
 // task goes last, since it may still be drawing what the others waited on.
 //
-// The sub-chunk tail of the audio is flushed first, padded out to a chunk, so
-// the last of the audio plays too.
-//
 // A bot still holding the floor is not reported as stopping: the session is
 // ending, not the bot's turn, and nothing downstream is left to act on it.
 func (s *mediaSender) stop(ctx context.Context, f *frames.EndFrame) {
-	if s.audioTask != nil {
-		s.enqueueFlushedAudioBuffer()
-	}
-
 	// Let the tasks process their queues until they reach the EndFrame.
 	s.clockQueue.put(endPTS, f)
 	if s.audioQueue != nil {
