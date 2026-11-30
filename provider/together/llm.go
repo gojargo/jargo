@@ -6,6 +6,7 @@ import (
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/provider/openai/chat"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/service/settings"
 )
 
 // LLMConfig configures a Together AI LLM service: everything the
@@ -45,25 +46,54 @@ func NewLLM(cfg LLMConfig) *LLMService {
 // buildLLM builds the service NewLLM returns, registering the
 // service opts names as the processor the pipeline runs.
 func buildLLM(cfg LLMConfig, opts ...llm.Option) *chat.LLMService {
-	compat := cfg.LLMConfig
-	// The reasoning controls are Together's own, so they travel as extra body
-	// fields. The caller's own Extra wins key by key, as it does over every
-	// other request parameter.
-	fields := map[string]any{}
-	if cfg.Reasoning != nil {
-		fields["reasoning"] = cfg.Reasoning
-	}
-	if cfg.ReasoningEffort != "" {
-		fields["reasoning_effort"] = cfg.ReasoningEffort
-	}
-	if len(fields) > 0 {
-		maps.Copy(fields, compat.Extra)
-		compat.Extra = fields
-	}
+	// The reasoning controls are Together's own, so they are settings of the
+	// service's own that each request is given. The caller's own Extra wins key
+	// by key, as it does over every other request parameter.
+	live := newLLMSettings(cfg)
 	return chat.NewCompatLLM(chat.Compat{
 		Name:            "TogetherLLM",
 		BaseURL:         baseURL,
 		DefaultModel:    defaultModel,
 		NoDeveloperRole: true,
-	}, compat, opts...)
+		Settings:        live,
+		Request:         live.editRequest,
+	}, cfg.LLMConfig, opts...)
+}
+
+// LLMSettings is the Together AI LLM configuration that can change while the
+// pipeline runs, through an LLMUpdateSettingsFrame: the OpenAI-compatible
+// settings, plus the reasoning controls. Every request is built from it.
+type LLMSettings struct {
+	chat.LLMSettings
+	// Reasoning is Together's reasoning toggle. See LLMConfig.Reasoning.
+	Reasoning settings.Opt[map[string]any] `settings:"reasoning"`
+	// ReasoningEffort is how much the model reasons before answering. See
+	// LLMConfig.ReasoningEffort.
+	ReasoningEffort settings.Opt[string] `settings:"reasoning_effort"`
+}
+
+// newLLMSettings is the starting state of Together's own settings, taken from
+// what the service was built with.
+func newLLMSettings(cfg LLMConfig) *LLMSettings {
+	s := &LLMSettings{
+		Reasoning:       settings.Cleared[map[string]any](),
+		ReasoningEffort: settings.Cleared[string](),
+	}
+	if cfg.Reasoning != nil {
+		s.Reasoning = settings.Set(maps.Clone(cfg.Reasoning))
+	}
+	if cfg.ReasoningEffort != "" {
+		s.ReasoningEffort = settings.Set(cfg.ReasoningEffort)
+	}
+	return s
+}
+
+// editRequest adds the reasoning controls to a request when they are set.
+func (s *LLMSettings) editRequest(body map[string]any) {
+	if reasoning, ok := s.Reasoning.Value(); ok {
+		body["reasoning"] = reasoning
+	}
+	if effort, ok := s.ReasoningEffort.Value(); ok {
+		body["reasoning_effort"] = effort
+	}
 }
