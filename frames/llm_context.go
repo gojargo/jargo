@@ -519,6 +519,13 @@ func (c *LLMContext) AddMessage(m Message) {
 	c.mu.Unlock()
 }
 
+// AddMessages appends messages as they stand, in order.
+func (c *LLMContext) AddMessages(messages []Message) {
+	c.mu.Lock()
+	c.messages = append(c.messages, messages...)
+	c.mu.Unlock()
+}
+
 // AddAssistantToolCall appends an assistant message requesting a single tool
 // call. One message per call, each followed straight away by that call's result
 // message, is what keeps every tool-use block adjacent to the tool-result block

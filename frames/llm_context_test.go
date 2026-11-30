@@ -244,3 +244,13 @@ func TestSetMessagesDoesNotAliasTheCaller(t *testing.T) {
 		t.Errorf("context result = %q, want it untouched by the caller's slice", got)
 	}
 }
+
+func TestAddMessagesAppendsInOrder(t *testing.T) {
+	c := frames.NewLLMContext("")
+	c.AddUserMessage("first")
+	c.AddMessages([]frames.Message{{Role: frames.RoleAssistant, Text: "second"}, {Role: frames.RoleUser, Text: "third"}})
+	got := c.Messages()
+	if len(got) != 3 || got[1].Text != "second" || got[2].Text != "third" {
+		t.Errorf("messages = %+v, want the two appended after the first, in order", got)
+	}
+}

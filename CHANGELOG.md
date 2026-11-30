@@ -14,6 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **`LLMContext.AddMessages`** appends several messages at once.
 - **`llm.FunctionCallParams.WorkerRunner`** is the runner hosting the worker a
   tool call runs in, so a handler can reach another worker by name.
 - **More WebRTC connection events.** `rtc.Connection` reports the peer
