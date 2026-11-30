@@ -1,6 +1,8 @@
 // Package speech provides Google Cloud's streaming speech services over gRPC:
-// Speech-to-Text V2 streaming recognition (NewSTT) and Text-to-Speech streaming
-// synthesis (NewTTS).
+// Speech-to-Text V2 streaming recognition (NewSTT), and Text-to-Speech
+// streaming synthesis with Chirp 3 HD and Journey voices (NewTTS) and with
+// Gemini TTS models (NewGeminiTTS). The Gemini service also runs on the Gemini
+// API, with an API key in place of Google Cloud credentials.
 //
 // They live apart from the gemini package, which holds the REST services that
 // need only an HTTP client, because they are built on Google's gRPC clients for

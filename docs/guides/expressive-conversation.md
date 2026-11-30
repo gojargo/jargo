@@ -295,9 +295,10 @@ speaks only the words.
 | Soniox | `tts-rt-v2` | its tags; emphasis |
 | Mistral | Voxtral 3 (`voxtral-mini-tts-3*`) | emotion and pace tags |
 | Azure | DragonHD and DragonHD Omni voices | style markers |
+| Gemini TTS (Gemini API) | Gemini 3.8 models | free-text style with each request; audio tags; emphasis in capitals |
 
-The Gemini 3.8 adapter (`gemini.TTSExpressionAdapter`) is there for a Gemini API TTS
-service, which jargo does not have yet.
+The Gemini 3.8 adapter (`gemini.TTSExpressionAdapter`) is the one `speech.NewGeminiTTS`
+uses for Gemini 3.8 models on the Gemini API.
 
 A provider whose expression depends on its settings chooses the adapter for
 them, and the service broadcasts its metadata again when a settings change

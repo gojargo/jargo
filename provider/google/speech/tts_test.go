@@ -21,7 +21,12 @@ func newTestSynthesizer(t *testing.T, cfg TTSConfig, server *fakeServer) *ttsSyn
 		cfg.SampleRate = defaultTTSSampleRate
 	}
 	cfg.Credentials = testCredentials()
-	s := &ttsSynthesizer{cfg: cfg, live: newTTSSettings(cfg), clientOptions: server.clientOptions(t)}
+	s := &ttsSynthesizer{
+		streamingTTS: newStreamingTTS(cfg.Credentials, cfg.Location, cfg.SampleRate),
+		cfg:          cfg,
+		live:         newTTSSettings(cfg),
+	}
+	s.clientOptions = server.clientOptions(t)
 	t.Cleanup(func() { _ = s.Close() })
 	return s
 }

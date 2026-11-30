@@ -126,7 +126,12 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 	if cfg.SampleRate == 0 {
 		cfg.SampleRate = defaultTTSSampleRate
 	}
-	return tts.New("GoogleTTS", &ttsSynthesizer{cfg: cfg, live: newTTSSettings(cfg)}, opts...)
+	syn := &ttsSynthesizer{
+		streamingTTS: newStreamingTTS(cfg.Credentials, cfg.Location, cfg.SampleRate),
+		cfg:          cfg,
+		live:         newTTSSettings(cfg),
+	}
+	return tts.New("GoogleTTS", syn, opts...)
 }
 
 // newTTSSettings is the starting state, taken from what the service was built
@@ -152,13 +157,17 @@ func newTTSSettings(cfg TTSConfig) *TTSSettings {
 // synthesizeStream is a streaming synthesis call.
 type synthesizeStream = texttospeechpb.TextToSpeech_StreamingSynthesizeClient
 
-// ttsSynthesizer runs on the session's loop (see AwaitsIO), and lets go of it
-// at each call that waits: building the client, which resolves the
-// credentials, and on the streaming call, opening it, sending a request,
-// half-closing it and receiving the next response.
-type ttsSynthesizer struct {
-	cfg  TTSConfig
-	live *TTSSettings
+// streamingTTS is what the streaming Text-to-Speech services share: the client,
+// and the streaming call each sentence is synthesized on.
+//
+// It runs on the session's loop (see AwaitsIO), and lets go of it at each call
+// that waits: building the client, which resolves the credentials, and on the
+// streaming call, opening it, sending a request, half-closing it and receiving
+// the next response.
+type streamingTTS struct {
+	credentials Credentials
+	location    string
+	sampleRate  int
 
 	// clientOptions replace the endpoint and authorization the client is built
 	// with. Tests point the client at a local server this way.
@@ -169,32 +178,21 @@ type ttsSynthesizer struct {
 	client *ttsapi.Client
 }
 
+// newStreamingTTS builds the shared half of a streaming service.
+func newStreamingTTS(credentials Credentials, location string, sampleRate int) streamingTTS {
+	return streamingTTS{credentials: credentials, location: location, sampleRate: sampleRate}
+}
+
 // SampleRate reports the requested PCM output rate.
-func (s *ttsSynthesizer) SampleRate() int { return s.cfg.SampleRate }
+func (s *streamingTTS) SampleRate() int { return s.sampleRate }
 
 // AwaitsIO reports that every wait of the synthesizer lets go of the session's
 // loop, so the base calls it on the loop (see tts.IOAwaiter).
-func (s *ttsSynthesizer) AwaitsIO() bool { return true }
-
-// Settings is the configuration a caller may change while the pipeline runs,
-// implementing tts.SettingsHolder.
-func (s *ttsSynthesizer) Settings() any { return s.live }
-
-// ServiceLanguage names a language the way Cloud Text-to-Speech does,
-// implementing tts.LanguageNamer.
-func (s *ttsSynthesizer) ServiceLanguage(l language.Language) string {
-	return gcloud.TTSLanguage(l)
-}
-
-// Metadata reports the voice synthesis is billed against.
-func (s *ttsSynthesizer) Metadata() tts.Metadata {
-	voice, _ := s.live.Voice.Value()
-	return tts.Metadata{VoiceID: voice}
-}
+func (s *streamingTTS) AwaitsIO() bool { return true }
 
 // Close releases the client, implementing tts.Closer. It lets go of the loop
 // while the client shuts down.
-func (s *ttsSynthesizer) Close() error {
+func (s *streamingTTS) Close() error {
 	client := s.client
 	s.client = nil
 	if client == nil {
@@ -207,7 +205,7 @@ func (s *ttsSynthesizer) Close() error {
 
 // textToSpeechClient returns the shared client, building it on first use with
 // the loop let go. A client another synthesis built meanwhile is the one kept.
-func (s *ttsSynthesizer) textToSpeechClient(ctx context.Context) (*ttsapi.Client, error) {
+func (s *streamingTTS) textToSpeechClient(ctx context.Context) (*ttsapi.Client, error) {
 	if s.client != nil {
 		return s.client, nil
 	}
@@ -230,57 +228,29 @@ func (s *ttsSynthesizer) textToSpeechClient(ctx context.Context) (*ttsapi.Client
 // newClient builds a client. The token source it is authorized with outlives
 // the call that built it, so it is not tied to that call's context. It reads
 // the key file, so it is called off the loop.
-func (s *ttsSynthesizer) newClient(ctx context.Context) (*ttsapi.Client, error) {
+func (s *streamingTTS) newClient(ctx context.Context) (*ttsapi.Client, error) {
 	ctx = context.WithoutCancel(ctx)
 	var opts []option.ClientOption
 	if s.clientOptions != nil {
 		opts = s.clientOptions()
 	} else {
-		resolved, err := s.cfg.Credentials.Resolve(ctx)
+		resolved, err := s.credentials.Resolve(ctx)
 		if err != nil {
 			return nil, err
 		}
 		opts = []option.ClientOption{option.WithTokenSource(resolved.TokenSource)}
-		if s.cfg.Location != "" {
-			opts = append(opts, option.WithEndpoint(s.cfg.Location+"-texttospeech.googleapis.com:443"))
+		if s.location != "" {
+			opts = append(opts, option.WithEndpoint(s.location+"-texttospeech.googleapis.com:443"))
 		}
 	}
 	return ttsapi.NewClient(ctx, opts...)
 }
 
-// streamingConfig builds the configuration a streaming call opens with: the
-// voice, or the cloned voice when a cloning key is configured, and raw PCM at
-// the configured rate.
-func (s *ttsSynthesizer) streamingConfig() *texttospeechpb.StreamingSynthesizeConfig {
-	languageCode, _ := s.live.Language.Value()
-	voice := &texttospeechpb.VoiceSelectionParams{LanguageCode: languageCode}
-	if s.cfg.VoiceCloningKey != "" {
-		voice.VoiceClone = &texttospeechpb.VoiceCloneParams{VoiceCloningKey: s.cfg.VoiceCloningKey}
-	} else {
-		voice.Name, _ = s.live.Voice.Value()
-	}
-	speakingRate, _ := s.live.SpeakingRate.Value()
-	return &texttospeechpb.StreamingSynthesizeConfig{
-		Voice: voice,
-		StreamingAudioConfig: &texttospeechpb.StreamingAudioConfig{
-			AudioEncoding:   texttospeechpb.AudioEncoding_PCM,
-			SampleRateHertz: int32(s.cfg.SampleRate), //nolint:gosec // G115: an audio sample rate
-			SpeakingRate:    speakingRate,
-		},
-	}
-}
-
-// RunTTS synthesizes text on a streaming call and passes its audio on as it
-// arrives.
-func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	return s.streamTTS(ctx, s.streamingConfig(), text, yield)
-}
-
 // streamTTS opens a streaming call, sends the configuration and then the text,
-// and passes the audio on in frames of tts.ChunkSize, the last one holding
-// whatever is left.
-func (s *ttsSynthesizer) streamTTS(
-	ctx context.Context, config *texttospeechpb.StreamingSynthesizeConfig, text string,
+// with the style instructions in prompt when it is not nil, and passes the
+// audio on in frames of tts.ChunkSize, the last one holding whatever is left.
+func (s *streamingTTS) streamTTS(
+	ctx context.Context, config *texttospeechpb.StreamingSynthesizeConfig, text string, prompt *string,
 	yield func(f frames.Frame) error,
 ) error {
 	client, err := s.textToSpeechClient(ctx)
@@ -296,7 +266,7 @@ func (s *ttsSynthesizer) streamTTS(
 	if err != nil {
 		return err
 	}
-	if err = s.sendRequests(call, config, text); err != nil {
+	if err = sendRequests(call, config, text, prompt); err != nil {
 		return err
 	}
 	tts.StartUsageMetrics(ctx, text)
@@ -332,10 +302,10 @@ func (s *ttsSynthesizer) streamTTS(
 // sendRequests writes the configuration and the text, then half-closes the
 // call so Google synthesizes it and ends the call. A call Google has already
 // ended takes nothing more, and why it ended is read from its responses.
-func (s *ttsSynthesizer) sendRequests(
-	call synthesizeStream, config *texttospeechpb.StreamingSynthesizeConfig, text string,
+func sendRequests(
+	call synthesizeStream, config *texttospeechpb.StreamingSynthesizeConfig, text string, prompt *string,
 ) error {
-	err := s.send(call, config, text)
+	err := send(call, config, text, prompt)
 	if errors.Is(err, io.EOF) {
 		return nil
 	}
@@ -344,14 +314,15 @@ func (s *ttsSynthesizer) sendRequests(
 
 // send writes the requests and half-closes the call, letting go of the loop
 // for each.
-func (s *ttsSynthesizer) send(
-	call synthesizeStream, config *texttospeechpb.StreamingSynthesizeConfig, text string,
+func send(
+	call synthesizeStream, config *texttospeechpb.StreamingSynthesizeConfig, text string, prompt *string,
 ) error {
 	requests := []*texttospeechpb.StreamingSynthesizeRequest{
 		{StreamingRequest: &texttospeechpb.StreamingSynthesizeRequest_StreamingConfig{StreamingConfig: config}},
 		{StreamingRequest: &texttospeechpb.StreamingSynthesizeRequest_Input{
 			Input: &texttospeechpb.StreamingSynthesisInput{
 				InputSource: &texttospeechpb.StreamingSynthesisInput_Text{Text: text},
+				Prompt:      prompt,
 			},
 		}},
 	}
@@ -364,4 +335,56 @@ func (s *ttsSynthesizer) send(
 	}
 	tasks.Await(func() { err = call.CloseSend() })
 	return err
+}
+
+// ttsSynthesizer is the synthesizer behind NewTTS.
+type ttsSynthesizer struct {
+	streamingTTS
+
+	cfg  TTSConfig
+	live *TTSSettings
+}
+
+// Settings is the configuration a caller may change while the pipeline runs,
+// implementing tts.SettingsHolder.
+func (s *ttsSynthesizer) Settings() any { return s.live }
+
+// ServiceLanguage names a language the way Cloud Text-to-Speech does,
+// implementing tts.LanguageNamer.
+func (s *ttsSynthesizer) ServiceLanguage(l language.Language) string {
+	return gcloud.TTSLanguage(l)
+}
+
+// Metadata reports the voice synthesis is billed against.
+func (s *ttsSynthesizer) Metadata() tts.Metadata {
+	voice, _ := s.live.Voice.Value()
+	return tts.Metadata{VoiceID: voice}
+}
+
+// streamingConfig builds the configuration a streaming call opens with: the
+// voice, or the cloned voice when a cloning key is configured, and raw PCM at
+// the configured rate.
+func (s *ttsSynthesizer) streamingConfig() *texttospeechpb.StreamingSynthesizeConfig {
+	languageCode, _ := s.live.Language.Value()
+	voice := &texttospeechpb.VoiceSelectionParams{LanguageCode: languageCode}
+	if s.cfg.VoiceCloningKey != "" {
+		voice.VoiceClone = &texttospeechpb.VoiceCloneParams{VoiceCloningKey: s.cfg.VoiceCloningKey}
+	} else {
+		voice.Name, _ = s.live.Voice.Value()
+	}
+	speakingRate, _ := s.live.SpeakingRate.Value()
+	return &texttospeechpb.StreamingSynthesizeConfig{
+		Voice: voice,
+		StreamingAudioConfig: &texttospeechpb.StreamingAudioConfig{
+			AudioEncoding:   texttospeechpb.AudioEncoding_PCM,
+			SampleRateHertz: int32(s.SampleRate()), //nolint:gosec // G115: an audio sample rate
+			SpeakingRate:    speakingRate,
+		},
+	}
+}
+
+// RunTTS synthesizes text on a streaming call and passes its audio on as it
+// arrives.
+func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
+	return s.streamTTS(ctx, s.streamingConfig(), text, nil, yield)
 }
