@@ -617,6 +617,13 @@ func (u *UserAggregator) Setup(ctx context.Context, s processor.Setup) error {
 		return err
 	}
 	u.idle.Setup(ctx, u)
+	for _, m := range u.muteStrategies {
+		if ms, ok := m.(turns.MuteStrategySetup); ok {
+			if err := ms.Setup(s); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
@@ -708,6 +715,11 @@ func (u *UserAggregator) Cleanup(ctx context.Context) error {
 	}
 	u.turn.Cleanup()
 	u.idle.Cleanup()
+	for _, m := range u.muteStrategies {
+		if mc, ok := m.(turns.MuteStrategyCleanup); ok {
+			mc.Cleanup()
+		}
+	}
 	return u.Base.Cleanup(ctx)
 }
 

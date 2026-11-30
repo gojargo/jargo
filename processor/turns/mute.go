@@ -4,6 +4,7 @@ import (
 	"log/slog"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/processor"
 )
 
 // MuteStrategy decides whether user input should be suppressed right now.
@@ -13,8 +14,24 @@ import (
 // turn detection, so the user can neither barge in nor pollute the context at
 // the wrong moment. Strategies are driven only from the processor (under its
 // mute mutex) and need no locking of their own.
+//
+// A strategy that holds resources also implements MuteStrategySetup and
+// MuteStrategyCleanup: the user aggregator sets it up with itself and cleans it
+// up at teardown.
 type MuteStrategy interface {
 	ShouldMute(f frames.Frame) bool
+}
+
+// MuteStrategySetup is implemented by a mute strategy that needs the pipeline's
+// configuration before any frame arrives.
+type MuteStrategySetup interface {
+	Setup(s processor.Setup) error
+}
+
+// MuteStrategyCleanup is implemented by a mute strategy that releases resources
+// at teardown.
+type MuteStrategyCleanup interface {
+	Cleanup()
 }
 
 // AlwaysUserMute mutes the user whenever the bot is speaking.

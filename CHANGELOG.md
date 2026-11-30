@@ -14,6 +14,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **A user mute strategy can be set up and cleaned up** by implementing
+  `turns.MuteStrategySetup` and `turns.MuteStrategyCleanup`; the user
+  aggregator calls them with its own setup and cleanup.
 - **A user turn start strategy can push and broadcast frames** through the user
   aggregator, with `StartStrategyBase.Push` and `Broadcast`, as a stop
   strategy can.
