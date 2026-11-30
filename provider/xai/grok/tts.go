@@ -2,6 +2,7 @@ package grok
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -94,6 +95,12 @@ type TTSConfig struct {
 	// TextNormalization expands numbers, dates and abbreviations before
 	// synthesis; nil leaves it unset.
 	TextNormalization *bool
+	// Replace maps phrases to spoken substitutions applied before synthesis,
+	// e.g. {"Acme Mobile": "Acme Mobull"}: respellings, or IPA between forward
+	// slashes, up to 200 entries. Text transforms built with the TTS base's
+	// replacing helpers are another way to guide pronunciation, applied before
+	// the text reaches any provider. The streaming service ignores it.
+	Replace map[string]string
 	// WordTimestamps requests per-character timings and drives the word-aligned
 	// text path: the TTS base emits a TTSTextFrame for each spoken word as its
 	// audio plays, mapped back to its original written form, so the assistant
@@ -244,7 +251,7 @@ func NewHTTPTTS(cfg TTSConfig) *HTTPTTSService {
 // service opts names as the processor the pipeline runs.
 func buildHTTPTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 	cfg = applyTTSDefaults(cfg, defaultTTSHTTPURL)
-	return tts.New("XAIHTTPTTS", &httpTTSSynthesizer{cfg: cfg, http: awaitio.Client(nil)}, opts...)
+	return tts.New("XAIHTTPTTS", newHTTPTTSSynthesizer(cfg, awaitio.Client(nil)), opts...)
 }
 
 // ttsService is the part of the TTS service the synthesizer asks about the
@@ -688,6 +695,14 @@ func (s *ttsSynthesizer) send(ctx context.Context, msg map[string]any) error {
 type httpTTSSynthesizer struct {
 	cfg  TTSConfig
 	http *http.Client
+	// live is the settings store, which the base updates.
+	live *HTTPTTSSettings
+}
+
+// newHTTPTTSSynthesizer builds the synthesizer, with its settings taken from
+// cfg once its defaults are applied.
+func newHTTPTTSSynthesizer(cfg TTSConfig, client *http.Client) *httpTTSSynthesizer {
+	return &httpTTSSynthesizer{cfg: cfg, http: client, live: newHTTPTTSSettings(cfg)}
 }
 
 // SampleRate reports the requested PCM output rate.
@@ -700,29 +715,33 @@ func (s *httpTTSSynthesizer) AwaitsIO() bool { return true }
 
 // Metadata reports the xAI voice synthesis is billed against.
 func (s *httpTTSSynthesizer) Metadata() tts.Metadata {
-	return tts.Metadata{VoiceID: s.cfg.Voice}
+	return tts.Metadata{VoiceID: s.live.Voice.Or(s.cfg.Voice)}
 }
 
 // Synthesize requests speech for text and streams the raw PCM downstream.
 func (s *httpTTSSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
 	emit := ttsstream.PCMYielder(yield, s.SampleRate())
+	live := s.live
 	payload := map[string]any{
 		"text":     text,
-		"voice_id": s.cfg.Voice,
-		"language": xaiLanguage(s.cfg.Language),
+		"voice_id": live.Voice.Or(s.cfg.Voice),
+		"language": cmp.Or(live.Language.Or(""), ttsLanguageAuto),
 		"output_format": map[string]any{
 			"codec":       ttsCodec,
 			"sample_rate": s.cfg.SampleRate,
 		},
 	}
-	if s.cfg.Speed != nil {
-		payload["speed"] = *s.cfg.Speed
+	if v, ok := live.Speed.Value(); ok {
+		payload["speed"] = v
 	}
-	if s.cfg.OptimizeStreamingLatency != nil {
-		payload["optimize_streaming_latency"] = *s.cfg.OptimizeStreamingLatency
+	if v, ok := live.OptimizeStreamingLatency.Value(); ok {
+		payload["optimize_streaming_latency"] = v
 	}
-	if s.cfg.TextNormalization != nil {
-		payload["text_normalization"] = *s.cfg.TextNormalization
+	if v, ok := live.TextNormalization.Value(); ok {
+		payload["text_normalization"] = v
+	}
+	if v, ok := live.Replace.Value(); ok && v != nil {
+		payload["replace"] = v
 	}
 
 	body, err := json.Marshal(payload)

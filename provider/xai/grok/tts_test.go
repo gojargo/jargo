@@ -74,7 +74,7 @@ func TestXAILanguage(t *testing.T) {
 func TestTTSSynthesizerDescription(t *testing.T) {
 	cfg := TTSConfig{APIKey: "k", Voice: "atlas", SampleRate: 16000}
 	ws := newTTSSynthesizer(cfg)
-	batch := &httpTTSSynthesizer{cfg: applyTTSDefaults(cfg, defaultTTSHTTPURL)}
+	batch := newHTTPTTSSynthesizer(applyTTSDefaults(cfg, defaultTTSHTTPURL), nil)
 
 	if got := ws.SampleRate(); got != 16000 {
 		t.Errorf("streaming SampleRate() = %d, want 16000", got)
@@ -170,15 +170,12 @@ func TestHTTPTTSSynthesize(t *testing.T) {
 	defer srv.Close()
 
 	speed := 1.1
-	s := &httpTTSSynthesizer{
-		cfg: applyTTSDefaults(TTSConfig{
-			APIKey:   "test-key",
-			URL:      srv.URL,
-			Language: language.English,
-			Speed:    &speed,
-		}, defaultTTSHTTPURL),
-		http: srv.Client(),
-	}
+	s := newHTTPTTSSynthesizer(applyTTSDefaults(TTSConfig{
+		APIKey:   "test-key",
+		URL:      srv.URL,
+		Language: language.English,
+		Speed:    &speed,
+	}, defaultTTSHTTPURL), srv.Client())
 
 	var pcm []byte
 	if err := runPCM(s, context.Background(), "hello", func(chunk []byte) error {
@@ -217,10 +214,7 @@ func TestHTTPTTSErrorStatus(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	s := &httpTTSSynthesizer{
-		cfg:  applyTTSDefaults(TTSConfig{APIKey: "k", URL: srv.URL}, defaultTTSHTTPURL),
-		http: srv.Client(),
-	}
+	s := newHTTPTTSSynthesizer(applyTTSDefaults(TTSConfig{APIKey: "k", URL: srv.URL}, defaultTTSHTTPURL), srv.Client())
 	err := runPCM(s, context.Background(), "hello", func([]byte) error { return nil })
 	if err == nil {
 		t.Fatal("Synthesize() = nil error, want the status reported")

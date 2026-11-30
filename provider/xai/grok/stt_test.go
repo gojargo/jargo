@@ -48,7 +48,7 @@ func TestNewSTT(t *testing.T) {
 // optional flags only when they are set.
 func TestSTTEndpoint(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
-		c := &sttConnector{cfg: STTConfig{APIKey: "k", URL: defaultSTTURL, Encoding: defaultSTTEncoding}}
+		c := newSTTConnector(STTConfig{APIKey: "k", URL: defaultSTTURL, Encoding: defaultSTTEncoding})
 		q := parseQuery(t, c.endpoint(16000))
 
 		if got := q.Get("sample_rate"); got != "16000" {
@@ -68,18 +68,18 @@ func TestSTTEndpoint(t *testing.T) {
 	})
 
 	t.Run("model is sent as a query parameter", func(t *testing.T) {
-		c := &sttConnector{cfg: STTConfig{APIKey: "k"}.withDefaults()}
+		c := newSTTConnector(STTConfig{APIKey: "k"}.withDefaults())
 		if got := parseQuery(t, c.endpoint(16000)).Get("model"); got != "grok-voice-transcribe-2.0" {
 			t.Errorf("model = %q, want the default grok-voice-transcribe-2.0", got)
 		}
-		c = &sttConnector{cfg: STTConfig{APIKey: "k", Model: "grok-voice-transcribe-1.0"}.withDefaults()}
+		c = newSTTConnector(STTConfig{APIKey: "k", Model: "grok-voice-transcribe-1.0"}.withDefaults())
 		if got := parseQuery(t, c.endpoint(16000)).Get("model"); got != "grok-voice-transcribe-1.0" {
 			t.Errorf("model = %q, want the configured grok-voice-transcribe-1.0", got)
 		}
 	})
 
 	t.Run("regional language sends its base code", func(t *testing.T) {
-		c := &sttConnector{cfg: STTConfig{APIKey: "k", URL: defaultSTTURL, Language: language.FrenchCA}}
+		c := newSTTConnector(STTConfig{APIKey: "k", URL: defaultSTTURL, Language: language.FrenchCA})
 		if got := parseQuery(t, c.endpoint(16000)).Get("language"); got != "fr" {
 			t.Errorf("language = %q, want the base code fr", got)
 		}
@@ -88,7 +88,7 @@ func TestSTTEndpoint(t *testing.T) {
 	t.Run("optional flags", func(t *testing.T) {
 		off, on := false, true
 		ms, ch := 400, 2
-		c := &sttConnector{cfg: STTConfig{
+		c := newSTTConnector(STTConfig{
 			APIKey:         "k",
 			URL:            defaultSTTURL,
 			InterimResults: &off,
@@ -96,7 +96,7 @@ func TestSTTEndpoint(t *testing.T) {
 			Multichannel:   &on,
 			Channels:       &ch,
 			Diarize:        &on,
-		}}
+		})
 		q := parseQuery(t, c.endpoint(16000))
 
 		want := map[string]string{
@@ -190,7 +190,7 @@ func transcriptEvents() []map[string]any {
 // TestSTTHandshake checks the credentials and client identity reach the server.
 func TestSTTHandshake(t *testing.T) {
 	session := newSTTSession(t, nil)
-	conn := &sttConnector{cfg: STTConfig{APIKey: "test-key", URL: session.url, Encoding: defaultSTTEncoding}}
+	conn := newSTTConnector(STTConfig{APIKey: "test-key", URL: session.url, Encoding: defaultSTTEncoding})
 
 	stream, err := conn.Connect(context.Background(), 16000)
 	if err != nil {
@@ -212,12 +212,12 @@ func TestSTTHandshake(t *testing.T) {
 // that ends the user's turn.
 func TestSTTRecvTranscripts(t *testing.T) {
 	session := newSTTSession(t, transcriptEvents())
-	conn := &sttConnector{cfg: STTConfig{
+	conn := newSTTConnector(STTConfig{
 		APIKey:   "k",
 		URL:      session.url,
 		Encoding: defaultSTTEncoding,
 		Language: language.English,
-	}}
+	})
 	stream, err := conn.Connect(context.Background(), 16000)
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
@@ -266,7 +266,7 @@ func partialEvent(text string, isFinal, speechFinal bool) map[string]any {
 func recvResults(t *testing.T, events []map[string]any, n int) []stt.Result {
 	t.Helper()
 	session := newSTTSession(t, append([]map[string]any{{"type": "transcript.created"}}, events...))
-	conn := &sttConnector{cfg: STTConfig{APIKey: "k", URL: session.url, Encoding: defaultSTTEncoding}}
+	conn := newSTTConnector(STTConfig{APIKey: "k", URL: session.url, Encoding: defaultSTTEncoding})
 	stream, err := conn.Connect(context.Background(), 16000)
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
@@ -347,7 +347,7 @@ func TestSTTRecvDone(t *testing.T) {
 		{"type": "transcript.done", "text": "", "duration": 5.6},
 		{"type": "transcript.done", "text": "goodbye"},
 	})
-	conn := &sttConnector{cfg: STTConfig{APIKey: "k", URL: session.url, Encoding: defaultSTTEncoding}}
+	conn := newSTTConnector(STTConfig{APIKey: "k", URL: session.url, Encoding: defaultSTTEncoding})
 	stream, err := conn.Connect(context.Background(), 16000)
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
@@ -368,7 +368,7 @@ func TestSTTRecvDone(t *testing.T) {
 // signals the end of the audio.
 func TestSTTSendGatedOnSessionReady(t *testing.T) {
 	session := newSTTSession(t, []map[string]any{{"type": "transcript.created"}})
-	conn := &sttConnector{cfg: STTConfig{APIKey: "k", URL: session.url, Encoding: defaultSTTEncoding}}
+	conn := newSTTConnector(STTConfig{APIKey: "k", URL: session.url, Encoding: defaultSTTEncoding})
 	stream, err := conn.Connect(context.Background(), 16000)
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
@@ -436,7 +436,7 @@ func TestSTTRecvError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	conn := &sttConnector{cfg: STTConfig{APIKey: "k", URL: wsURL(srv.URL), Encoding: defaultSTTEncoding}}
+	conn := newSTTConnector(STTConfig{APIKey: "k", URL: wsURL(srv.URL), Encoding: defaultSTTEncoding})
 	stream, err := conn.Connect(context.Background(), 16000)
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
