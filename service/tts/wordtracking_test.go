@@ -989,3 +989,29 @@ func TestTheStopFrameFollowsTheLastWord(t *testing.T) {
 	}
 	t.Fatal("no stop frame reached the pipeline")
 }
+
+// Text that arrives already aggregated is announced as the frame it arrived
+// as, so what it carries (its id among it) reaches the listeners.
+func TestAggregatedTextIsAnnouncedAsTheFrameItArrivedAs(t *testing.T) {
+	syn := &inlineWordSynth{
+		words: sameWords(word("hello", 0), word("world", 0.2)),
+		opts:  tts.WordTimingOptions{IncludesInterFrameSpaces: true},
+	}
+	in := frames.NewAggregatedTextFrame("hello world", frames.TextTypeSentence)
+	down := runSpeech(t, []frames.Frame{
+		frames.NewLLMFullResponseStartFrame(), in, frames.NewLLMFullResponseEndFrame(),
+	}, tts.New("InlineTTS", syn))
+
+	for _, f := range down {
+		if a, ok := f.(*frames.AggregatedTextFrame); ok {
+			if a != in {
+				t.Errorf("announced frame %s, want the one that arrived, %s", a.Name(), in.Name())
+			}
+			if !a.WillBeSpoken || a.ContextID == "" {
+				t.Errorf("announced frame = %+v, want it marked to be spoken, in its context", a)
+			}
+			return
+		}
+	}
+	t.Fatal("the text was never announced")
+}

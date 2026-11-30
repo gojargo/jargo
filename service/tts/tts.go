@@ -1268,7 +1268,7 @@ func (b *Base) handleText(ctx context.Context, tf *frames.TextFrame, _ frames.Fr
 // tags if it is text the model writes in, and spoken otherwise.
 func (b *Base) handleAggregatedText(ctx context.Context, f *frames.AggregatedTextFrame) error {
 	agg := ttstext.Aggregation{Text: f.Text, Type: f.TextType, RawText: f.RawText}
-	return b.pushTTSFrames(ctx, agg, "", frames.Interruptible(f), false)
+	return b.pushSourceTTSFrames(ctx, agg, f, "", frames.Interruptible(f), false)
 }
 
 // aggregate folds text into the aggregator and synthesizes every unit it
@@ -1478,6 +1478,18 @@ func (b *Base) aggregatedFrame(
 	return f
 }
 
+// sourceOrAggregatedFrame is the frame announcing a unit: src, the frame the
+// unit arrived as, when it has one, and a new frame otherwise.
+func (b *Base) sourceOrAggregatedFrame(
+	src *frames.AggregatedTextFrame, agg ttstext.Aggregation, contextID string,
+) *frames.AggregatedTextFrame {
+	if src == nil {
+		return b.aggregatedFrame(agg, contextID)
+	}
+	src.ContextID = contextID
+	return src
+}
+
 // prepareText applies the last shaping the provider needs before it is given
 // the text: a trailing space, for a provider that would otherwise read the
 // punctuation ending a sentence aloud. See TrailingSpaceRequirer.
@@ -1511,6 +1523,16 @@ func (b *Base) prepareText(text string) string {
 func (b *Base) pushTTSFrames(
 	ctx context.Context, agg ttstext.Aggregation, contextID string, interruptible, whole bool,
 ) error {
+	return b.pushSourceTTSFrames(ctx, agg, nil, contextID, interruptible, whole)
+}
+
+// pushSourceTTSFrames is pushTTSFrames for a unit that arrived as a frame of
+// its own, src, which is announced as it is rather than as a new frame. src is
+// nil for a unit this service aggregated.
+func (b *Base) pushSourceTTSFrames(
+	ctx context.Context, agg ttstext.Aggregation, src *frames.AggregatedTextFrame,
+	contextID string, interruptible, whole bool,
+) error {
 	original := agg.Text
 	streaming := b.isStreamingTokens()
 
@@ -1526,7 +1548,7 @@ func (b *Base) pushTTSFrames(
 	// lands in the order it was written rather than ahead of the audio it
 	// follows.
 	if b.skipsSynthesis(agg.Type) {
-		skipped := b.aggregatedFrame(agg, contextID)
+		skipped := b.sourceOrAggregatedFrame(src, agg, contextID)
 		// Marked so whatever is downstream knows the service left it out.
 		skip := true
 		skipped.SkipTTS = &skip
@@ -1568,7 +1590,8 @@ func (b *Base) pushTTSFrames(
 	if !ok {
 		return nil
 	}
-	return b.speakText(ctx, agg, contextID, spokenText{text: original, raw: writtenText(agg)}, prepared, interruptible)
+	return b.speakSourceText(ctx, agg, src, contextID, spokenText{text: original, raw: writtenText(agg)},
+		prepared, interruptible)
 }
 
 // reportsProcessingMetrics reports whether the provider's processing time means
@@ -1618,7 +1641,16 @@ func (b *Base) speakText(
 	ctx context.Context, agg ttstext.Aggregation, contextID string, said spokenText, prepared string,
 	interruptible bool,
 ) error {
-	aggregated := b.aggregatedFrame(agg, contextID)
+	return b.speakSourceText(ctx, agg, nil, contextID, said, prepared, interruptible)
+}
+
+// speakSourceText is speakText announcing src, the frame the unit arrived as,
+// when it has one.
+func (b *Base) speakSourceText(
+	ctx context.Context, agg ttstext.Aggregation, src *frames.AggregatedTextFrame, contextID string,
+	said spokenText, prepared string, interruptible bool,
+) error {
+	aggregated := b.sourceOrAggregatedFrame(src, agg, contextID)
 	aggregated.WillBeSpoken = true
 	// It is going to be spoken, so it does not go into the conversation here: the
 	// text that lands there is what was actually said, which an interruption can

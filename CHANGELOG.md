@@ -245,6 +245,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A TTS service announces an `AggregatedTextFrame` it receives as that
+  frame**, keeping its id and what it carries, instead of announcing a copy.
 - **A TTS `TTSStoppedFrame` is stamped with the moment its last word is
   spoken**, so on the word-timestamp path it no longer overtakes the final
   words.
