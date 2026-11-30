@@ -107,6 +107,8 @@ type SegmentService struct {
 	diarization
 	// textTransforms rewrites each transcript before it is pushed.
 	textTransforms
+	// audioPassthrough passes the audio on downstream once it is taken in.
+	audioPassthrough bool
 	// provider is the Transcriber or SegmentRunner the service was built
 	// with. The optional interfaces are asked of it.
 	provider any
@@ -208,6 +210,7 @@ func newSegment(
 		s.model = d.Metadata().Model
 	}
 	s.Base = service.New(name, selfOr(s, opts))
+	s.audioPassthrough = !buildOptions(opts).noPassthrough
 	s.set = &providerSettings{
 		provider: provider, name: s.Name, onModel: s.setModel, onChanged: s.SettingsUpdated,
 		call: s.callProvider,
@@ -353,6 +356,9 @@ func (s *SegmentService) ProcessFrame(ctx context.Context, f frames.Frame, dir p
 		return nil
 	case frames.InputAudioFrame:
 		s.bufferAudio(fr.AudioData().Audio, audioUserID(fr))
+		if !s.audioPassthrough {
+			return nil
+		}
 		return s.PushFrame(ctx, f, dir)
 	case *frames.VADUserStartedSpeakingFrame:
 		s.ttfb.speechStarted()

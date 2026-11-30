@@ -494,12 +494,14 @@ type StreamService struct {
 	diarization
 	// textTransforms rewrites each transcript before it is pushed.
 	textTransforms
-	conn    Connector
-	cfgRate int
-	model   string
-	ws      *wsservice.Base
-	ttfb    *ttfbTracker
-	tracer  *segmentTracer
+	// audioPassthrough passes the audio on downstream once it is taken in.
+	audioPassthrough bool
+	conn             Connector
+	cfgRate          int
+	model            string
+	ws               *wsservice.Base
+	ttfb             *ttfbTracker
+	tracer           *segmentTracer
 
 	// eagerEndOfTurn reports whether this service answers a predicted end of
 	// turn ahead of the committed one, and eagerPending whether a prediction is
@@ -659,6 +661,7 @@ func NewStream(name string, conn Connector, sampleRate int, opts ...Option) *Str
 	}
 	s.canReopen = true
 	s.Base = service.New(name, selfOr(s, opts))
+	s.audioPassthrough = !buildOptions(opts).noPassthrough
 	s.set = &providerSettings{
 		provider: conn, name: s.Name, onModel: s.setModel, onChanged: s.SettingsUpdated,
 		call: s.callProvider,
@@ -767,6 +770,9 @@ func (s *StreamService) ProcessFrame(ctx context.Context, f frames.Frame, dir pr
 	case frames.InputAudioFrame:
 		data := fr.AudioData()
 		s.sendAudio(data.Audio, data.SampleRate, audioUserID(fr))
+		if !s.audioPassthrough {
+			return nil
+		}
 		return s.PushFrame(ctx, f, dir)
 	case *frames.STTUpdateSettingsFrame:
 		if !fr.TargetsService(s) {
