@@ -8,7 +8,7 @@ import (
 // Arbitrary text cannot break the SSML document: Polly rejects a malformed one
 // outright, so an ampersand in a reply would otherwise fail the whole sentence.
 func TestSSMLEscapesReservedCharacters(t *testing.T) {
-	cfg := Config{Language: "en-US"}
+	cfg := newTTSSettings(Config{Language: "en-US"})
 
 	got := cfg.ssml(`Fish & chips for <5 "quid"`)
 	for _, want := range []string{"&amp;", "&lt;5"} {
@@ -28,7 +28,7 @@ func TestSSMLEscapesReservedCharacters(t *testing.T) {
 // The prosody controls still wrap the escaped text rather than being escaped
 // themselves.
 func TestSSMLKeepsProsodyAroundEscapedText(t *testing.T) {
-	cfg := Config{Language: "en-US", Rate: "slow", Volume: "loud"}
+	cfg := newTTSSettings(Config{Language: "en-US", Rate: "slow", Volume: "loud"})
 
 	got := cfg.ssml("a & b")
 	if !strings.Contains(got, "<prosody rate='slow' volume='loud'>a &amp; b</prosody>") {

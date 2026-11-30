@@ -59,7 +59,7 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 	if cfg.SampleRate == 0 {
 		cfg.SampleRate = defaultSampleRate
 	}
-	return tts.New("PollyTTS", &synthesizer{cfg: cfg}, opts...)
+	return tts.New("PollyTTS", &synthesizer{cfg: cfg, live: newTTSSettings(cfg)}, opts...)
 }
 
 // synthesizer runs on the session's loop (see AwaitsIO). The SDK waits in ways
@@ -69,6 +69,10 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 // awaited whole, and the audio is read with each read letting go.
 type synthesizer struct {
 	cfg Config
+	// live is what a caller may change while the pipeline runs, and what every
+	// request is built from. Updates and requests both run on the session's
+	// loop, so a request never sees an update half applied.
+	live *TTSSettings
 	// optFns adjust the client as it is built. Tests point it at a local
 	// server this way.
 	optFns []func(*polly.Options)
@@ -93,7 +97,7 @@ func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f f
 		return err
 	}
 	var out *polly.SynthesizeSpeechOutput
-	tasks.Await(func() { out, err = client.SynthesizeSpeech(ctx, s.cfg.request(text)) })
+	tasks.Await(func() { out, err = client.SynthesizeSpeech(ctx, s.live.request(text, s.cfg.SampleRate)) })
 	if err != nil {
 		return err
 	}
@@ -142,41 +146,42 @@ func (s *synthesizer) pollyClient(ctx context.Context) (*polly.Client, error) {
 	return s.client, nil
 }
 
-// request builds the SynthesizeSpeech input for text.
-func (c Config) request(text string) *polly.SynthesizeSpeechInput {
+// request builds the SynthesizeSpeech input for text at sampleRate, from the
+// settings as they stand.
+func (s *TTSSettings) request(text string, sampleRate int) *polly.SynthesizeSpeechInput {
 	in := &polly.SynthesizeSpeechInput{
-		Text:         aws.String(c.ssml(text)),
+		Text:         aws.String(s.ssml(text)),
 		TextType:     types.TextTypeSsml,
 		OutputFormat: types.OutputFormatPcm,
-		VoiceId:      types.VoiceId(c.Voice),
-		SampleRate:   aws.String(strconv.Itoa(c.SampleRate)),
+		VoiceId:      types.VoiceId(s.Voice.Or("")),
+		SampleRate:   aws.String(strconv.Itoa(sampleRate)),
 	}
-	if c.Engine != "" {
-		in.Engine = types.Engine(c.Engine)
+	if engine := s.Engine.Or(""); engine != "" {
+		in.Engine = types.Engine(engine)
 	}
-	if len(c.LexiconNames) > 0 {
-		in.LexiconNames = c.LexiconNames
+	if names := s.LexiconNames.Or(nil); len(names) > 0 {
+		in.LexiconNames = names
 	}
 	return in
 }
 
 // ssml wraps text in an SSML document carrying the language and, when set, the
 // prosody controls. Pitch applies only to the standard engine.
-func (c Config) ssml(text string) string {
+func (s *TTSSettings) ssml(text string) string {
 	var b strings.Builder
 	b.WriteString("<speak><lang xml:lang='")
-	b.WriteString(c.Language)
+	b.WriteString(s.Language.Or(""))
 	b.WriteString("'>")
 
 	var prosody []string
-	if c.Engine == "standard" && c.Pitch != "" {
-		prosody = append(prosody, "pitch='"+c.Pitch+"'")
+	if pitch := s.Pitch.Or(""); s.Engine.Or("") == "standard" && pitch != "" {
+		prosody = append(prosody, "pitch='"+pitch+"'")
 	}
-	if c.Rate != "" {
-		prosody = append(prosody, "rate='"+c.Rate+"'")
+	if rate := s.Rate.Or(""); rate != "" {
+		prosody = append(prosody, "rate='"+rate+"'")
 	}
-	if c.Volume != "" {
-		prosody = append(prosody, "volume='"+c.Volume+"'")
+	if volume := s.Volume.Or(""); volume != "" {
+		prosody = append(prosody, "volume='"+volume+"'")
 	}
 	if len(prosody) > 0 {
 		b.WriteString("<prosody ")

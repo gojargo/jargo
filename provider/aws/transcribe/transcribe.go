@@ -88,6 +88,16 @@ type Config struct {
 	VocabularyName string
 	// VocabularyFilterName selects a custom vocabulary filter; empty omits it.
 	VocabularyFilterName string
+	// ShowSpeakerLabel turns on speaker diarization: each contiguous speaker
+	// run of a final result is its own transcript, carrying Transcribe's
+	// speaker label ("0", "1", ...). Interim results are not labeled.
+	ShowSpeakerLabel bool
+	// SpeakerFormat labels each speaker run's text: {speaker} for the speaker
+	// label, {text} for the text, and {speaker_number} for the speaker's order
+	// of first appearance in the session, e.g. "{speaker}: {text}". Empty
+	// leaves the text as it is. It is applied locally, so changing it does not
+	// reopen the session.
+	SpeakerFormat string
 
 	// TTFSP99 overrides the measured transcript latency the turn strategies
 	// size their wait by; nil uses stt.AWSTranscribeTTFSP99, and zero means no wait.
@@ -105,8 +115,9 @@ func (c Config) Validate() error {
 }
 
 // STTSettings is the Transcribe configuration that can change while the pipeline
-// runs, through an STTUpdateSettingsFrame. Transcribe binds all of it to a
-// connection, so a change to any of it reopens the session. An update whose
+// runs, through an STTUpdateSettingsFrame. Transcribe binds all of it but the
+// speaker format to a connection, so a change to any other reopens the
+// session. An update whose
 // language identification settings conflict is refused whole, with a non-fatal
 // error, and the settings in force stay as they were.
 type STTSettings struct {
@@ -123,7 +134,18 @@ type STTSettings struct {
 	// PreferredLanguage is the most likely of LanguageOptions. See
 	// Config.PreferredLanguage.
 	PreferredLanguage settings.Opt[string] `settings:"preferred_language"`
+	// ShowSpeakerLabel turns on speaker diarization. See
+	// Config.ShowSpeakerLabel.
+	ShowSpeakerLabel settings.Opt[bool] `settings:"show_speaker_label"`
+	// SpeakerFormat labels each speaker run's text. See Config.SpeakerFormat.
+	SpeakerFormat settings.Opt[string] `settings:"speaker_format"`
 }
+
+// localFields are the settings applied locally, to the text of a transcript,
+// so a change to them needs no new session.
+//
+//nolint:gochecknoglobals // read-only lookup table
+var localFields = map[string]bool{"speaker_format": true}
 
 // newSTTSettings is the settings store a configuration starts the service with.
 func newSTTSettings(cfg Config) *STTSettings {
@@ -145,6 +167,11 @@ func newSTTSettings(cfg Config) *STTSettings {
 	s.PreferredLanguage = settings.Cleared[string]()
 	if cfg.PreferredLanguage != "" {
 		s.PreferredLanguage = settings.Set(cfg.PreferredLanguage)
+	}
+	s.ShowSpeakerLabel = settings.Set(cfg.ShowSpeakerLabel)
+	s.SpeakerFormat = settings.Cleared[string]()
+	if cfg.SpeakerFormat != "" {
+		s.SpeakerFormat = settings.Set(cfg.SpeakerFormat)
 	}
 	return s
 }

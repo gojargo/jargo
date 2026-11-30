@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -109,11 +110,17 @@ func (c *connector) PrepareSettings(delta any) error {
 	return nil
 }
 
-// UpdateSettings asks for the session to be reopened whenever anything changed.
-// Transcribe binds all of it to a connection, so a change reaches it only by
-// opening another.
-func (c *connector) UpdateSettings(context.Context, settings.Changed) (bool, error) {
-	return true, nil
+// UpdateSettings asks for the session to be reopened whenever anything but the
+// speaker format changed. Transcribe binds the rest to a connection, so a
+// change reaches it only by opening another; the speaker format is applied
+// locally.
+func (c *connector) UpdateSettings(_ context.Context, changed settings.Changed) (bool, error) {
+	for name := range changed {
+		if !localFields[name] {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // ClassifyError says what a Transcribe failure means: a refused settings update
@@ -154,7 +161,9 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 	if err != nil {
 		return nil, err
 	}
-	return newStream(ctx, out.GetStream(), lang, in.LanguageCode == ""), nil
+	s := newStream(ctx, out.GetStream(), lang, in.LanguageCode == "")
+	s.speakers = in.ShowSpeakerLabel
+	return s, nil
 }
 
 // newStream is a session on es, opened to transcribe lang, or to identify the
@@ -207,6 +216,7 @@ func (c *connector) request(sampleRate int) (*transcribestreaming.StartStreamTra
 	if c.cfg.VocabularyFilterName != "" {
 		in.VocabularyFilterName = aws.String(c.cfg.VocabularyFilterName)
 	}
+	in.ShowSpeakerLabel = c.live.ShowSpeakerLabel.Or(false)
 	return in, nil
 }
 
@@ -242,6 +252,9 @@ type stream struct {
 	// identify reports whether the session identifies the language, so each
 	// result carries the language Transcribe identified rather than lang.
 	identify bool
+	// speakers reports whether the session labels speakers, so a final result
+	// is split into its speaker runs.
+	speakers bool
 }
 
 // Send writes a chunk of PCM audio as an AudioEvent, letting go of the loop
@@ -303,13 +316,45 @@ func (s *stream) results(segments []types.Result) []stt.Result {
 		return nil
 	}
 	final := !r.IsPartial
-	return []stt.Result{{
-		Text:      text,
-		Final:     final,
-		EndOfTurn: final,
-		Language:  s.resultLanguage(r),
-		Raw:       r,
-	}}
+	lang := s.resultLanguage(r)
+	var runs []stt.SpeakerRun
+	if final && s.speakers {
+		runs = stt.SpeakerRuns(text, speakerWords(r.Alternatives[0]))
+		if len(runs) == 0 {
+			slog.Debug("transcribe: could not split the result by speaker, emitting it unsplit")
+		}
+	}
+	if len(runs) == 0 {
+		return []stt.Result{{Text: text, Final: final, EndOfTurn: final, Language: lang, Raw: r}}
+	}
+	// Only the last run ends the segment: the turn must not close before
+	// every run has arrived.
+	results := make([]stt.Result, 0, len(runs))
+	for i, run := range runs {
+		label, _ := run.Speaker.(string)
+		results = append(results, stt.Result{
+			Text: run.Text, Final: true, EndOfTurn: i == len(runs)-1, Language: lang, Raw: r, Speaker: label,
+		})
+	}
+	return results
+}
+
+// speakerWords are an alternative's spoken words with the speaker of each.
+// Punctuation carries no speaker; it stays in the transcript, in the run of the
+// word before it.
+func speakerWords(a types.Alternative) []stt.SpeakerWord {
+	var words []stt.SpeakerWord
+	for _, item := range a.Items {
+		if item.Type != types.ItemTypePronunciation {
+			continue
+		}
+		var speaker any
+		if item.Speaker != nil {
+			speaker = *item.Speaker
+		}
+		words = append(words, stt.SpeakerWord{Text: aws.ToString(item.Content), Speaker: speaker})
+	}
+	return words
 }
 
 // resultLanguage is the language of a result: the one Transcribe identified,

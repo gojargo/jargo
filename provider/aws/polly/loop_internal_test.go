@@ -44,11 +44,13 @@ func TestRunTTSLetsTheSessionRunWhileItWaits(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
+	cfg := Config{
+		Region: "us-east-1", AccessKeyID: "id", SecretAccessKey: "secret",
+		Voice: defaultVoice, Language: defaultLanguage, SampleRate: defaultSampleRate,
+	}
 	s := &synthesizer{
-		cfg: Config{
-			Region: "us-east-1", AccessKeyID: "id", SecretAccessKey: "secret",
-			Voice: defaultVoice, Language: defaultLanguage, SampleRate: defaultSampleRate,
-		},
+		cfg:    cfg,
+		live:   newTTSSettings(cfg),
 		optFns: []func(*polly.Options){func(o *polly.Options) { o.BaseEndpoint = aws.String(srv.URL) }},
 	}
 
