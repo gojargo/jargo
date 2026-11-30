@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/clock"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
@@ -1120,4 +1121,34 @@ func TestStartAndStopTreatTheTurnBuffersDifferently(t *testing.T) {
 				"starts with empty turn buffers", turns.user, turns.bot)
 		}
 	})
+}
+
+// The tracks can be read while recording: whether they hold audio, and merged
+// the way a delivery merges them.
+func TestTheTracksCanBeReadWhileRecording(t *testing.T) {
+	for _, ch := range []int{1, 2} {
+		got := &capture{}
+		p := newProc(t, Config{NumChannels: ch}, got, true)
+		if p.HasAudio() {
+			t.Fatalf("%d channels: HasAudio before any audio", ch)
+		}
+		if p.SampleRate() != testRate || p.NumChannels() != ch {
+			t.Errorf("rate, channels = %d, %d, want %d, %d", p.SampleRate(), p.NumChannels(), testRate, ch)
+		}
+
+		user := []byte{0x10, 0x00, 0x20, 0x00}
+		bot := []byte{0x01, 0x00, 0x02, 0x00}
+		userAudio(t, p, user)
+		botAudio(t, p, bot)
+		if !p.HasAudio() {
+			t.Fatalf("%d channels: HasAudio = false with audio buffered", ch)
+		}
+		want := audio.MixAudio(user, bot)
+		if ch == 2 {
+			want = audio.InterleaveStereo(user, bot)
+		}
+		if merged := p.MergeAudioBuffers(); !bytes.Equal(merged, want) {
+			t.Errorf("%d channels: merged = %x, want %x", ch, merged, want)
+		}
+	}
 }

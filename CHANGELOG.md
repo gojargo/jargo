@@ -14,6 +14,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **The audio buffer exposes its recording**: `SampleRate`, `NumChannels`,
+  `HasAudio` and `MergeAudioBuffers`.
 - **RTVI ready events and helpers.** The RTVI processor fires
   `on_bot_started` and `on_client_ready`, and gains `SetClientReady`,
   `SetBotReady` (with an optional description of the bot), `InterruptBot`,

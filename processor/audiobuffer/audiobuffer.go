@@ -217,6 +217,44 @@ func (p *Processor) Recording() bool {
 	return p.recording
 }
 
+// SampleRate is the rate the recording is kept at, in Hz.
+func (p *Processor) SampleRate() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.sampleRate
+}
+
+// NumChannels is how many channels the merged recording has: 1 mixes the two
+// tracks, 2 puts the user on the left and the bot on the right.
+func (p *Processor) NumChannels() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.channels
+}
+
+// HasAudio reports whether either track holds audio.
+func (p *Processor) HasAudio() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.userBuf) > 0 || len(p.botBuf) > 0
+}
+
+// MergeAudioBuffers merges the two tracks as they stand into one stream: mixed
+// for a mono recording, the user on the left and the bot on the right for a
+// stereo one. It returns nil for any other channel count.
+func (p *Processor) MergeAudioBuffers() []byte {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch p.channels {
+	case 1:
+		return audio.MixAudio(p.userBuf, p.botBuf)
+	case 2:
+		return audio.InterleaveStereo(p.userBuf, p.botBuf)
+	default:
+		return nil
+	}
+}
+
 func (p *Processor) onStart(_ *frames.StartFrame) {
 	p.mu.Lock()
 	p.bufSize = p.cfg.BufferSize
