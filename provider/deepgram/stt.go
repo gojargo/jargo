@@ -110,6 +110,10 @@ type Config struct {
 	Keyterm []string
 	// Redact removes the given categories of sensitive data.
 	Redact []string
+	// RedactUsage stores keyterm, keywords, replace, search and the extra query
+	// parameters as "[REDACTED]" in Deepgram's usage records. Transcription is
+	// unaffected.
+	RedactUsage *bool
 	// Replace applies find/replace rules to the transcript.
 	Replace []string
 	// Search flags occurrences of the given terms.
@@ -211,6 +215,11 @@ type BaseSTTSettings struct {
 	Punctuate settings.Opt[bool] `settings:"punctuate"`
 	// Redact removes the given categories of sensitive data.
 	Redact settings.Opt[[]string] `settings:"redact"`
+	// RedactUsage stores keyterm, keywords, replace, search and extra as
+	// "[REDACTED]" in Deepgram's usage records, plus custom_topic and
+	// custom_intent on pre-recorded requests. Transcription and the response
+	// are unaffected.
+	RedactUsage settings.Opt[bool] `settings:"redact_usage"`
 	// Replace applies find/replace rules to the transcript.
 	Replace settings.Opt[[]string] `settings:"replace"`
 	// Search flags occurrences of the given terms.
@@ -268,6 +277,7 @@ func newSettings(cfg Config) *Settings {
 	setOptBool(&s.Diarize, cfg.Diarize)
 	setOptBool(&s.DetectEntities, cfg.DetectEntities)
 	setOptBool(&s.Dictation, cfg.Dictation)
+	setOptBool(&s.RedactUsage, cfg.RedactUsage)
 	setOptInt(&s.Endpointing, cfg.Endpointing)
 	setOptInt(&s.UtteranceEndMs, cfg.UtteranceEndMs)
 	setOptSlice(&s.Keywords, cfg.Keywords)
@@ -342,6 +352,7 @@ func (cfg *Config) query(sampleRate int, live *Settings) url.Values {
 	addAll(q, "keywords", live.Keywords.Or(nil))
 	addAll(q, "keyterm", live.Keyterm.Or(nil))
 	addAll(q, "redact", live.Redact.Or(nil))
+	setOptQueryBool(q, "redact_usage", live.RedactUsage)
 	addAll(q, "replace", live.Replace.Or(nil))
 	addAll(q, "search", live.Search.Or(nil))
 	addAll(q, "language_hint", live.LanguageHint.Or(nil))

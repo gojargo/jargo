@@ -382,6 +382,18 @@ func TestSegmentedSettingsAreSentAsQueryParameters(t *testing.T) {
 	}
 }
 
+func TestSegmentedRedactUsageIsSent(t *testing.T) {
+	t.Parallel()
+	srv := newPrerecordedServer(t, http.StatusOK, nil)
+	s := &SegmentedSTTSettings{}
+	s.RedactUsage = settings.Set(true)
+	runSegmented(t, segmentedConfig(srv.URL, s))
+
+	if got := queryValuesOf(srv.request().query, "redact_usage"); !slices.Equal(got, []string{"true"}) {
+		t.Errorf("redact_usage = %v, want [true]", got)
+	}
+}
+
 func TestSegmentedSettingsSetToNoneAreLeftOut(t *testing.T) {
 	t.Parallel()
 	srv := newPrerecordedServer(t, http.StatusOK, nil)

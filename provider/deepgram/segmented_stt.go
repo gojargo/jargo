@@ -147,6 +147,7 @@ func defaultSegmentedSettings() *SegmentedSTTSettings {
 	s.ProfanityFilter = settings.Cleared[bool]()
 	s.Punctuate = settings.Set(true)
 	s.Redact = settings.Cleared[[]string]()
+	s.RedactUsage = settings.Cleared[bool]()
 	s.Replace = settings.Cleared[[]string]()
 	s.Search = settings.Cleared[[]string]()
 	s.SmartFormat = settings.Set(false)

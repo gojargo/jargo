@@ -12,6 +12,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- **Deepgram STT redacts its usage records on request.** `RedactUsage` on
+  `deepgram.Config` and on the settings of both Deepgram STT services stores
+  `keyterm`, `keywords`, `replace`, `search` and the extra parameters (plus
+  `custom_topic` and `custom_intent` on pre-recorded requests) as `[REDACTED]`
+  in Deepgram's usage records. Transcription is unaffected.
+
 ### Fixed
 
 - **The last chunk of a bot turn keeps the channel count of its audio.** The

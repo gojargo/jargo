@@ -167,3 +167,29 @@ func TestASpeakerFormatChangeKeepsTheSession(t *testing.T) {
 		t.Error("speaker_format was sent to Deepgram")
 	}
 }
+
+// RedactUsage reaches the session's query, from the configuration and from a
+// settings update, and is left out when unset.
+func TestRedactUsageIsSent(t *testing.T) {
+	t.Parallel()
+
+	cfg := baseConfig()
+	live := newSettings(cfg)
+	if q := cfg.query(16000, live); q.Has("redact_usage") {
+		t.Fatalf("redact_usage = %q, want it left out", q.Get("redact_usage"))
+	}
+
+	on := true
+	cfg.RedactUsage = &on
+	live = newSettings(cfg)
+	if got := cfg.query(16000, live).Get("redact_usage"); got != "true" {
+		t.Fatalf("redact_usage = %q, want the configured true", got)
+	}
+
+	if _, err := settings.Apply(live, &Settings{RedactUsage: settings.Set(false)}); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if got := cfg.query(16000, live).Get("redact_usage"); got != "false" {
+		t.Errorf("redact_usage = %q, want the updated false", got)
+	}
+}
