@@ -328,20 +328,23 @@ func (x *StreamingRecognitionConfig) GetInterimResults() bool {
 
 // RecognitionConfig tells the recognizer how to process the audio.
 type RecognitionConfig struct {
-	state                      protoimpl.MessageState `protogen:"open.v1"`
-	Encoding                   AudioEncoding          `protobuf:"varint,1,opt,name=encoding,proto3,enum=nvidia.riva.AudioEncoding" json:"encoding,omitempty"`
-	SampleRateHertz            int32                  `protobuf:"varint,2,opt,name=sample_rate_hertz,json=sampleRateHertz,proto3" json:"sample_rate_hertz,omitempty"`
-	LanguageCode               string                 `protobuf:"bytes,3,opt,name=language_code,json=languageCode,proto3" json:"language_code,omitempty"`
-	MaxAlternatives            int32                  `protobuf:"varint,4,opt,name=max_alternatives,json=maxAlternatives,proto3" json:"max_alternatives,omitempty"`
-	ProfanityFilter            bool                   `protobuf:"varint,5,opt,name=profanity_filter,json=profanityFilter,proto3" json:"profanity_filter,omitempty"`
-	AudioChannelCount          int32                  `protobuf:"varint,7,opt,name=audio_channel_count,json=audioChannelCount,proto3" json:"audio_channel_count,omitempty"`
-	EnableWordTimeOffsets      bool                   `protobuf:"varint,8,opt,name=enable_word_time_offsets,json=enableWordTimeOffsets,proto3" json:"enable_word_time_offsets,omitempty"`
-	EnableAutomaticPunctuation bool                   `protobuf:"varint,11,opt,name=enable_automatic_punctuation,json=enableAutomaticPunctuation,proto3" json:"enable_automatic_punctuation,omitempty"`
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Encoding        AudioEncoding          `protobuf:"varint,1,opt,name=encoding,proto3,enum=nvidia.riva.AudioEncoding" json:"encoding,omitempty"`
+	SampleRateHertz int32                  `protobuf:"varint,2,opt,name=sample_rate_hertz,json=sampleRateHertz,proto3" json:"sample_rate_hertz,omitempty"`
+	LanguageCode    string                 `protobuf:"bytes,3,opt,name=language_code,json=languageCode,proto3" json:"language_code,omitempty"`
+	MaxAlternatives int32                  `protobuf:"varint,4,opt,name=max_alternatives,json=maxAlternatives,proto3" json:"max_alternatives,omitempty"`
+	ProfanityFilter bool                   `protobuf:"varint,5,opt,name=profanity_filter,json=profanityFilter,proto3" json:"profanity_filter,omitempty"`
+	// speech_contexts boost the given phrases in the language model.
+	SpeechContexts             []*SpeechContext `protobuf:"bytes,6,rep,name=speech_contexts,json=speechContexts,proto3" json:"speech_contexts,omitempty"`
+	AudioChannelCount          int32            `protobuf:"varint,7,opt,name=audio_channel_count,json=audioChannelCount,proto3" json:"audio_channel_count,omitempty"`
+	EnableWordTimeOffsets      bool             `protobuf:"varint,8,opt,name=enable_word_time_offsets,json=enableWordTimeOffsets,proto3" json:"enable_word_time_offsets,omitempty"`
+	EnableAutomaticPunctuation bool             `protobuf:"varint,11,opt,name=enable_automatic_punctuation,json=enableAutomaticPunctuation,proto3" json:"enable_automatic_punctuation,omitempty"`
 	// model selects the served model by name; empty lets the server choose.
-	Model               string             `protobuf:"bytes,13,opt,name=model,proto3" json:"model,omitempty"`
-	VerbatimTranscripts bool               `protobuf:"varint,14,opt,name=verbatim_transcripts,json=verbatimTranscripts,proto3" json:"verbatim_transcripts,omitempty"`
-	CustomConfiguration map[string]string  `protobuf:"bytes,24,rep,name=custom_configuration,json=customConfiguration,proto3" json:"custom_configuration,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	EndpointingConfig   *EndpointingConfig `protobuf:"bytes,25,opt,name=endpointing_config,json=endpointingConfig,proto3,oneof" json:"endpointing_config,omitempty"`
+	Model               string                    `protobuf:"bytes,13,opt,name=model,proto3" json:"model,omitempty"`
+	VerbatimTranscripts bool                      `protobuf:"varint,14,opt,name=verbatim_transcripts,json=verbatimTranscripts,proto3" json:"verbatim_transcripts,omitempty"`
+	DiarizationConfig   *SpeakerDiarizationConfig `protobuf:"bytes,19,opt,name=diarization_config,json=diarizationConfig,proto3" json:"diarization_config,omitempty"`
+	CustomConfiguration map[string]string         `protobuf:"bytes,24,rep,name=custom_configuration,json=customConfiguration,proto3" json:"custom_configuration,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	EndpointingConfig   *EndpointingConfig        `protobuf:"bytes,25,opt,name=endpointing_config,json=endpointingConfig,proto3,oneof" json:"endpointing_config,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -411,6 +414,13 @@ func (x *RecognitionConfig) GetProfanityFilter() bool {
 	return false
 }
 
+func (x *RecognitionConfig) GetSpeechContexts() []*SpeechContext {
+	if x != nil {
+		return x.SpeechContexts
+	}
+	return nil
+}
+
 func (x *RecognitionConfig) GetAudioChannelCount() int32 {
 	if x != nil {
 		return x.AudioChannelCount
@@ -446,6 +456,13 @@ func (x *RecognitionConfig) GetVerbatimTranscripts() bool {
 	return false
 }
 
+func (x *RecognitionConfig) GetDiarizationConfig() *SpeakerDiarizationConfig {
+	if x != nil {
+		return x.DiarizationConfig
+	}
+	return nil
+}
+
 func (x *RecognitionConfig) GetCustomConfiguration() map[string]string {
 	if x != nil {
 		return x.CustomConfiguration
@@ -458,6 +475,113 @@ func (x *RecognitionConfig) GetEndpointingConfig() *EndpointingConfig {
 		return x.EndpointingConfig
 	}
 	return nil
+}
+
+// SpeakerDiarizationConfig turns on speaker diarization, which tags each word
+// with the speaker the server detected.
+type SpeakerDiarizationConfig struct {
+	state                    protoimpl.MessageState `protogen:"open.v1"`
+	EnableSpeakerDiarization bool                   `protobuf:"varint,1,opt,name=enable_speaker_diarization,json=enableSpeakerDiarization,proto3" json:"enable_speaker_diarization,omitempty"`
+	MaxSpeakerCount          int32                  `protobuf:"varint,2,opt,name=max_speaker_count,json=maxSpeakerCount,proto3" json:"max_speaker_count,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
+}
+
+func (x *SpeakerDiarizationConfig) Reset() {
+	*x = SpeakerDiarizationConfig{}
+	mi := &file_riva_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SpeakerDiarizationConfig) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SpeakerDiarizationConfig) ProtoMessage() {}
+
+func (x *SpeakerDiarizationConfig) ProtoReflect() protoreflect.Message {
+	mi := &file_riva_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SpeakerDiarizationConfig.ProtoReflect.Descriptor instead.
+func (*SpeakerDiarizationConfig) Descriptor() ([]byte, []int) {
+	return file_riva_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *SpeakerDiarizationConfig) GetEnableSpeakerDiarization() bool {
+	if x != nil {
+		return x.EnableSpeakerDiarization
+	}
+	return false
+}
+
+func (x *SpeakerDiarizationConfig) GetMaxSpeakerCount() int32 {
+	if x != nil {
+		return x.MaxSpeakerCount
+	}
+	return 0
+}
+
+// SpeechContext boosts phrases in the language model by boost.
+type SpeechContext struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Phrases       []string               `protobuf:"bytes,1,rep,name=phrases,proto3" json:"phrases,omitempty"`
+	Boost         float32                `protobuf:"fixed32,4,opt,name=boost,proto3" json:"boost,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SpeechContext) Reset() {
+	*x = SpeechContext{}
+	mi := &file_riva_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SpeechContext) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SpeechContext) ProtoMessage() {}
+
+func (x *SpeechContext) ProtoReflect() protoreflect.Message {
+	mi := &file_riva_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SpeechContext.ProtoReflect.Descriptor instead.
+func (*SpeechContext) Descriptor() ([]byte, []int) {
+	return file_riva_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *SpeechContext) GetPhrases() []string {
+	if x != nil {
+		return x.Phrases
+	}
+	return nil
+}
+
+func (x *SpeechContext) GetBoost() float32 {
+	if x != nil {
+		return x.Boost
+	}
+	return 0
 }
 
 // EndpointingConfig tunes the server-side start/end-of-utterance detector. Every
@@ -476,7 +600,7 @@ type EndpointingConfig struct {
 
 func (x *EndpointingConfig) Reset() {
 	*x = EndpointingConfig{}
-	mi := &file_riva_proto_msgTypes[6]
+	mi := &file_riva_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -488,7 +612,7 @@ func (x *EndpointingConfig) String() string {
 func (*EndpointingConfig) ProtoMessage() {}
 
 func (x *EndpointingConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_riva_proto_msgTypes[6]
+	mi := &file_riva_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -501,7 +625,7 @@ func (x *EndpointingConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndpointingConfig.ProtoReflect.Descriptor instead.
 func (*EndpointingConfig) Descriptor() ([]byte, []int) {
-	return file_riva_proto_rawDescGZIP(), []int{6}
+	return file_riva_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *EndpointingConfig) GetStartHistory() int32 {
@@ -556,7 +680,7 @@ type StreamingRecognizeResponse struct {
 
 func (x *StreamingRecognizeResponse) Reset() {
 	*x = StreamingRecognizeResponse{}
-	mi := &file_riva_proto_msgTypes[7]
+	mi := &file_riva_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -568,7 +692,7 @@ func (x *StreamingRecognizeResponse) String() string {
 func (*StreamingRecognizeResponse) ProtoMessage() {}
 
 func (x *StreamingRecognizeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_riva_proto_msgTypes[7]
+	mi := &file_riva_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -581,7 +705,7 @@ func (x *StreamingRecognizeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamingRecognizeResponse.ProtoReflect.Descriptor instead.
 func (*StreamingRecognizeResponse) Descriptor() ([]byte, []int) {
-	return file_riva_proto_rawDescGZIP(), []int{7}
+	return file_riva_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *StreamingRecognizeResponse) GetResults() []*StreamingRecognitionResult {
@@ -607,7 +731,7 @@ type StreamingRecognitionResult struct {
 
 func (x *StreamingRecognitionResult) Reset() {
 	*x = StreamingRecognitionResult{}
-	mi := &file_riva_proto_msgTypes[8]
+	mi := &file_riva_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -619,7 +743,7 @@ func (x *StreamingRecognitionResult) String() string {
 func (*StreamingRecognitionResult) ProtoMessage() {}
 
 func (x *StreamingRecognitionResult) ProtoReflect() protoreflect.Message {
-	mi := &file_riva_proto_msgTypes[8]
+	mi := &file_riva_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -632,7 +756,7 @@ func (x *StreamingRecognitionResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamingRecognitionResult.ProtoReflect.Descriptor instead.
 func (*StreamingRecognitionResult) Descriptor() ([]byte, []int) {
-	return file_riva_proto_rawDescGZIP(), []int{8}
+	return file_riva_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *StreamingRecognitionResult) GetAlternatives() []*SpeechRecognitionAlternative {
@@ -672,17 +796,20 @@ func (x *StreamingRecognitionResult) GetAudioProcessed() float32 {
 
 // SpeechRecognitionAlternative is a single transcript hypothesis.
 type SpeechRecognitionAlternative struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Transcript    string                 `protobuf:"bytes,1,opt,name=transcript,proto3" json:"transcript,omitempty"`
-	Confidence    float32                `protobuf:"fixed32,2,opt,name=confidence,proto3" json:"confidence,omitempty"`
-	LanguageCode  []string               `protobuf:"bytes,4,rep,name=language_code,json=languageCode,proto3" json:"language_code,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Transcript string                 `protobuf:"bytes,1,opt,name=transcript,proto3" json:"transcript,omitempty"`
+	Confidence float32                `protobuf:"fixed32,2,opt,name=confidence,proto3" json:"confidence,omitempty"`
+	// words carry word-level information when time offsets or diarization are
+	// enabled.
+	Words         []*WordInfo `protobuf:"bytes,3,rep,name=words,proto3" json:"words,omitempty"`
+	LanguageCode  []string    `protobuf:"bytes,4,rep,name=language_code,json=languageCode,proto3" json:"language_code,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SpeechRecognitionAlternative) Reset() {
 	*x = SpeechRecognitionAlternative{}
-	mi := &file_riva_proto_msgTypes[9]
+	mi := &file_riva_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -694,7 +821,7 @@ func (x *SpeechRecognitionAlternative) String() string {
 func (*SpeechRecognitionAlternative) ProtoMessage() {}
 
 func (x *SpeechRecognitionAlternative) ProtoReflect() protoreflect.Message {
-	mi := &file_riva_proto_msgTypes[9]
+	mi := &file_riva_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -707,7 +834,7 @@ func (x *SpeechRecognitionAlternative) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SpeechRecognitionAlternative.ProtoReflect.Descriptor instead.
 func (*SpeechRecognitionAlternative) Descriptor() ([]byte, []int) {
-	return file_riva_proto_rawDescGZIP(), []int{9}
+	return file_riva_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *SpeechRecognitionAlternative) GetTranscript() string {
@@ -724,11 +851,104 @@ func (x *SpeechRecognitionAlternative) GetConfidence() float32 {
 	return 0
 }
 
+func (x *SpeechRecognitionAlternative) GetWords() []*WordInfo {
+	if x != nil {
+		return x.Words
+	}
+	return nil
+}
+
 func (x *SpeechRecognitionAlternative) GetLanguageCode() []string {
 	if x != nil {
 		return x.LanguageCode
 	}
 	return nil
+}
+
+// WordInfo is one word of a transcript, with its timing in milliseconds and the
+// speaker diarization tagged it with, numbered from 1 (0 when untagged).
+type WordInfo struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	StartTime     int32                  `protobuf:"varint,1,opt,name=start_time,json=startTime,proto3" json:"start_time,omitempty"`
+	EndTime       int32                  `protobuf:"varint,2,opt,name=end_time,json=endTime,proto3" json:"end_time,omitempty"`
+	Word          string                 `protobuf:"bytes,3,opt,name=word,proto3" json:"word,omitempty"`
+	Confidence    float32                `protobuf:"fixed32,4,opt,name=confidence,proto3" json:"confidence,omitempty"`
+	SpeakerTag    int32                  `protobuf:"varint,5,opt,name=speaker_tag,json=speakerTag,proto3" json:"speaker_tag,omitempty"`
+	LanguageCode  string                 `protobuf:"bytes,6,opt,name=language_code,json=languageCode,proto3" json:"language_code,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WordInfo) Reset() {
+	*x = WordInfo{}
+	mi := &file_riva_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WordInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WordInfo) ProtoMessage() {}
+
+func (x *WordInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_riva_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WordInfo.ProtoReflect.Descriptor instead.
+func (*WordInfo) Descriptor() ([]byte, []int) {
+	return file_riva_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *WordInfo) GetStartTime() int32 {
+	if x != nil {
+		return x.StartTime
+	}
+	return 0
+}
+
+func (x *WordInfo) GetEndTime() int32 {
+	if x != nil {
+		return x.EndTime
+	}
+	return 0
+}
+
+func (x *WordInfo) GetWord() string {
+	if x != nil {
+		return x.Word
+	}
+	return ""
+}
+
+func (x *WordInfo) GetConfidence() float32 {
+	if x != nil {
+		return x.Confidence
+	}
+	return 0
+}
+
+func (x *WordInfo) GetSpeakerTag() int32 {
+	if x != nil {
+		return x.SpeakerTag
+	}
+	return 0
+}
+
+func (x *WordInfo) GetLanguageCode() string {
+	if x != nil {
+		return x.LanguageCode
+	}
+	return ""
 }
 
 var File_riva_proto protoreflect.FileDescriptor
@@ -753,24 +973,32 @@ const file_riva_proto_rawDesc = "" +
 	"\x11streaming_request\"\x81\x01\n" +
 	"\x1aStreamingRecognitionConfig\x12:\n" +
 	"\x06config\x18\x01 \x01(\v2\".nvidia.riva.asr.RecognitionConfigR\x06config\x12'\n" +
-	"\x0finterim_results\x18\x02 \x01(\bR\x0einterimResults\"\x8d\x06\n" +
+	"\x0finterim_results\x18\x02 \x01(\bR\x0einterimResults\"\xb0\a\n" +
 	"\x11RecognitionConfig\x126\n" +
 	"\bencoding\x18\x01 \x01(\x0e2\x1a.nvidia.riva.AudioEncodingR\bencoding\x12*\n" +
 	"\x11sample_rate_hertz\x18\x02 \x01(\x05R\x0fsampleRateHertz\x12#\n" +
 	"\rlanguage_code\x18\x03 \x01(\tR\flanguageCode\x12)\n" +
 	"\x10max_alternatives\x18\x04 \x01(\x05R\x0fmaxAlternatives\x12)\n" +
-	"\x10profanity_filter\x18\x05 \x01(\bR\x0fprofanityFilter\x12.\n" +
+	"\x10profanity_filter\x18\x05 \x01(\bR\x0fprofanityFilter\x12G\n" +
+	"\x0fspeech_contexts\x18\x06 \x03(\v2\x1e.nvidia.riva.asr.SpeechContextR\x0espeechContexts\x12.\n" +
 	"\x13audio_channel_count\x18\a \x01(\x05R\x11audioChannelCount\x127\n" +
 	"\x18enable_word_time_offsets\x18\b \x01(\bR\x15enableWordTimeOffsets\x12@\n" +
 	"\x1cenable_automatic_punctuation\x18\v \x01(\bR\x1aenableAutomaticPunctuation\x12\x14\n" +
 	"\x05model\x18\r \x01(\tR\x05model\x121\n" +
-	"\x14verbatim_transcripts\x18\x0e \x01(\bR\x13verbatimTranscripts\x12n\n" +
+	"\x14verbatim_transcripts\x18\x0e \x01(\bR\x13verbatimTranscripts\x12X\n" +
+	"\x12diarization_config\x18\x13 \x01(\v2).nvidia.riva.asr.SpeakerDiarizationConfigR\x11diarizationConfig\x12n\n" +
 	"\x14custom_configuration\x18\x18 \x03(\v2;.nvidia.riva.asr.RecognitionConfig.CustomConfigurationEntryR\x13customConfiguration\x12V\n" +
 	"\x12endpointing_config\x18\x19 \x01(\v2\".nvidia.riva.asr.EndpointingConfigH\x00R\x11endpointingConfig\x88\x01\x01\x1aF\n" +
 	"\x18CustomConfigurationEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\x15\n" +
-	"\x13_endpointing_config\"\x97\x03\n" +
+	"\x13_endpointing_config\"\x84\x01\n" +
+	"\x18SpeakerDiarizationConfig\x12<\n" +
+	"\x1aenable_speaker_diarization\x18\x01 \x01(\bR\x18enableSpeakerDiarization\x12*\n" +
+	"\x11max_speaker_count\x18\x02 \x01(\x05R\x0fmaxSpeakerCount\"?\n" +
+	"\rSpeechContext\x12\x18\n" +
+	"\aphrases\x18\x01 \x03(\tR\aphrases\x12\x14\n" +
+	"\x05boost\x18\x04 \x01(\x02R\x05boost\"\x97\x03\n" +
 	"\x11EndpointingConfig\x12(\n" +
 	"\rstart_history\x18\x01 \x01(\x05H\x00R\fstartHistory\x88\x01\x01\x12,\n" +
 	"\x0fstart_threshold\x18\x02 \x01(\x02H\x01R\x0estartThreshold\x88\x01\x01\x12&\n" +
@@ -792,15 +1020,27 @@ const file_riva_proto_rawDesc = "" +
 	"\tstability\x18\x03 \x01(\x02R\tstability\x12\x1f\n" +
 	"\vchannel_tag\x18\x05 \x01(\x05R\n" +
 	"channelTag\x12'\n" +
-	"\x0faudio_processed\x18\x06 \x01(\x02R\x0eaudioProcessed\"\x83\x01\n" +
+	"\x0faudio_processed\x18\x06 \x01(\x02R\x0eaudioProcessed\"\xb4\x01\n" +
 	"\x1cSpeechRecognitionAlternative\x12\x1e\n" +
 	"\n" +
 	"transcript\x18\x01 \x01(\tR\n" +
 	"transcript\x12\x1e\n" +
 	"\n" +
 	"confidence\x18\x02 \x01(\x02R\n" +
-	"confidence\x12#\n" +
-	"\rlanguage_code\x18\x04 \x03(\tR\flanguageCode2\xe2\x01\n" +
+	"confidence\x12/\n" +
+	"\x05words\x18\x03 \x03(\v2\x19.nvidia.riva.asr.WordInfoR\x05words\x12#\n" +
+	"\rlanguage_code\x18\x04 \x03(\tR\flanguageCode\"\xbe\x01\n" +
+	"\bWordInfo\x12\x1d\n" +
+	"\n" +
+	"start_time\x18\x01 \x01(\x05R\tstartTime\x12\x19\n" +
+	"\bend_time\x18\x02 \x01(\x05R\aendTime\x12\x12\n" +
+	"\x04word\x18\x03 \x01(\tR\x04word\x12\x1e\n" +
+	"\n" +
+	"confidence\x18\x04 \x01(\x02R\n" +
+	"confidence\x12\x1f\n" +
+	"\vspeaker_tag\x18\x05 \x01(\x05R\n" +
+	"speakerTag\x12#\n" +
+	"\rlanguage_code\x18\x06 \x01(\tR\flanguageCode2\xe2\x01\n" +
 	"\x15RivaSpeechRecognition\x12T\n" +
 	"\tRecognize\x12!.nvidia.riva.asr.RecognizeRequest\x1a\".nvidia.riva.asr.RecognizeResponse\"\x00\x12s\n" +
 	"\x12StreamingRecognize\x12*.nvidia.riva.asr.StreamingRecognizeRequest\x1a+.nvidia.riva.asr.StreamingRecognizeResponse\"\x00(\x010\x01BAZ?github.com/gojargo/jargo/provider/nvidia/internal/rivapb;rivapbb\x06proto3"
@@ -817,7 +1057,7 @@ func file_riva_proto_rawDescGZIP() []byte {
 	return file_riva_proto_rawDescData
 }
 
-var file_riva_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_riva_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_riva_proto_goTypes = []any{
 	(*RecognizeRequest)(nil),             // 0: nvidia.riva.asr.RecognizeRequest
 	(*RecognizeResponse)(nil),            // 1: nvidia.riva.asr.RecognizeResponse
@@ -825,33 +1065,39 @@ var file_riva_proto_goTypes = []any{
 	(*StreamingRecognizeRequest)(nil),    // 3: nvidia.riva.asr.StreamingRecognizeRequest
 	(*StreamingRecognitionConfig)(nil),   // 4: nvidia.riva.asr.StreamingRecognitionConfig
 	(*RecognitionConfig)(nil),            // 5: nvidia.riva.asr.RecognitionConfig
-	(*EndpointingConfig)(nil),            // 6: nvidia.riva.asr.EndpointingConfig
-	(*StreamingRecognizeResponse)(nil),   // 7: nvidia.riva.asr.StreamingRecognizeResponse
-	(*StreamingRecognitionResult)(nil),   // 8: nvidia.riva.asr.StreamingRecognitionResult
-	(*SpeechRecognitionAlternative)(nil), // 9: nvidia.riva.asr.SpeechRecognitionAlternative
-	nil,                                  // 10: nvidia.riva.asr.RecognitionConfig.CustomConfigurationEntry
-	(AudioEncoding)(0),                   // 11: nvidia.riva.AudioEncoding
+	(*SpeakerDiarizationConfig)(nil),     // 6: nvidia.riva.asr.SpeakerDiarizationConfig
+	(*SpeechContext)(nil),                // 7: nvidia.riva.asr.SpeechContext
+	(*EndpointingConfig)(nil),            // 8: nvidia.riva.asr.EndpointingConfig
+	(*StreamingRecognizeResponse)(nil),   // 9: nvidia.riva.asr.StreamingRecognizeResponse
+	(*StreamingRecognitionResult)(nil),   // 10: nvidia.riva.asr.StreamingRecognitionResult
+	(*SpeechRecognitionAlternative)(nil), // 11: nvidia.riva.asr.SpeechRecognitionAlternative
+	(*WordInfo)(nil),                     // 12: nvidia.riva.asr.WordInfo
+	nil,                                  // 13: nvidia.riva.asr.RecognitionConfig.CustomConfigurationEntry
+	(AudioEncoding)(0),                   // 14: nvidia.riva.AudioEncoding
 }
 var file_riva_proto_depIdxs = []int32{
 	5,  // 0: nvidia.riva.asr.RecognizeRequest.config:type_name -> nvidia.riva.asr.RecognitionConfig
 	2,  // 1: nvidia.riva.asr.RecognizeResponse.results:type_name -> nvidia.riva.asr.SpeechRecognitionResult
-	9,  // 2: nvidia.riva.asr.SpeechRecognitionResult.alternatives:type_name -> nvidia.riva.asr.SpeechRecognitionAlternative
+	11, // 2: nvidia.riva.asr.SpeechRecognitionResult.alternatives:type_name -> nvidia.riva.asr.SpeechRecognitionAlternative
 	4,  // 3: nvidia.riva.asr.StreamingRecognizeRequest.streaming_config:type_name -> nvidia.riva.asr.StreamingRecognitionConfig
 	5,  // 4: nvidia.riva.asr.StreamingRecognitionConfig.config:type_name -> nvidia.riva.asr.RecognitionConfig
-	11, // 5: nvidia.riva.asr.RecognitionConfig.encoding:type_name -> nvidia.riva.AudioEncoding
-	10, // 6: nvidia.riva.asr.RecognitionConfig.custom_configuration:type_name -> nvidia.riva.asr.RecognitionConfig.CustomConfigurationEntry
-	6,  // 7: nvidia.riva.asr.RecognitionConfig.endpointing_config:type_name -> nvidia.riva.asr.EndpointingConfig
-	8,  // 8: nvidia.riva.asr.StreamingRecognizeResponse.results:type_name -> nvidia.riva.asr.StreamingRecognitionResult
-	9,  // 9: nvidia.riva.asr.StreamingRecognitionResult.alternatives:type_name -> nvidia.riva.asr.SpeechRecognitionAlternative
-	0,  // 10: nvidia.riva.asr.RivaSpeechRecognition.Recognize:input_type -> nvidia.riva.asr.RecognizeRequest
-	3,  // 11: nvidia.riva.asr.RivaSpeechRecognition.StreamingRecognize:input_type -> nvidia.riva.asr.StreamingRecognizeRequest
-	1,  // 12: nvidia.riva.asr.RivaSpeechRecognition.Recognize:output_type -> nvidia.riva.asr.RecognizeResponse
-	7,  // 13: nvidia.riva.asr.RivaSpeechRecognition.StreamingRecognize:output_type -> nvidia.riva.asr.StreamingRecognizeResponse
-	12, // [12:14] is the sub-list for method output_type
-	10, // [10:12] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	14, // 5: nvidia.riva.asr.RecognitionConfig.encoding:type_name -> nvidia.riva.AudioEncoding
+	7,  // 6: nvidia.riva.asr.RecognitionConfig.speech_contexts:type_name -> nvidia.riva.asr.SpeechContext
+	6,  // 7: nvidia.riva.asr.RecognitionConfig.diarization_config:type_name -> nvidia.riva.asr.SpeakerDiarizationConfig
+	13, // 8: nvidia.riva.asr.RecognitionConfig.custom_configuration:type_name -> nvidia.riva.asr.RecognitionConfig.CustomConfigurationEntry
+	8,  // 9: nvidia.riva.asr.RecognitionConfig.endpointing_config:type_name -> nvidia.riva.asr.EndpointingConfig
+	10, // 10: nvidia.riva.asr.StreamingRecognizeResponse.results:type_name -> nvidia.riva.asr.StreamingRecognitionResult
+	11, // 11: nvidia.riva.asr.StreamingRecognitionResult.alternatives:type_name -> nvidia.riva.asr.SpeechRecognitionAlternative
+	12, // 12: nvidia.riva.asr.SpeechRecognitionAlternative.words:type_name -> nvidia.riva.asr.WordInfo
+	0,  // 13: nvidia.riva.asr.RivaSpeechRecognition.Recognize:input_type -> nvidia.riva.asr.RecognizeRequest
+	3,  // 14: nvidia.riva.asr.RivaSpeechRecognition.StreamingRecognize:input_type -> nvidia.riva.asr.StreamingRecognizeRequest
+	1,  // 15: nvidia.riva.asr.RivaSpeechRecognition.Recognize:output_type -> nvidia.riva.asr.RecognizeResponse
+	9,  // 16: nvidia.riva.asr.RivaSpeechRecognition.StreamingRecognize:output_type -> nvidia.riva.asr.StreamingRecognizeResponse
+	15, // [15:17] is the sub-list for method output_type
+	13, // [13:15] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_riva_proto_init() }
@@ -865,14 +1111,14 @@ func file_riva_proto_init() {
 		(*StreamingRecognizeRequest_AudioContent)(nil),
 	}
 	file_riva_proto_msgTypes[5].OneofWrappers = []any{}
-	file_riva_proto_msgTypes[6].OneofWrappers = []any{}
+	file_riva_proto_msgTypes[8].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_riva_proto_rawDesc), len(file_riva_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   11,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

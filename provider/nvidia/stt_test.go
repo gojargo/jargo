@@ -99,11 +99,11 @@ func TestConnectSendRecv(t *testing.T) {
 	defer srv.Stop()
 
 	no := false
-	conn := &sttConnector{cfg: STTConfig{
+	conn := newSTTConnector(STTConfig{
 		Server:   lis.Addr().String(),
 		UseSSL:   &no,
 		Language: language.French,
-	}.withDefaults()}
+	}.withDefaults())
 
 	stream, err := conn.Connect(context.Background(), 16000)
 	if err != nil {

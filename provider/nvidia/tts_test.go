@@ -113,12 +113,12 @@ func TestCustomDictionary(t *testing.T) {
 
 // TestZeroShotData checks the prompt defaults and encoding mapping.
 func TestZeroShotData(t *testing.T) {
-	if got := (TTSConfig{}).zeroShotData(); got != nil {
+	if got := (TTSConfig{}).zeroShotData(0); got != nil {
 		t.Errorf("zeroShotData() with no prompt = %v, want nil", got)
 	}
 
 	cfg := TTSConfig{ZeroShot: &ZeroShot{AudioPrompt: []byte{1, 2}, Transcript: "hi"}}
-	got := cfg.zeroShotData()
+	got := cfg.zeroShotData(0)
 	if got.GetQuality() != defaultZeroShotQuality {
 		t.Errorf("quality = %d, want the default %d", got.GetQuality(), defaultZeroShotQuality)
 	}
@@ -131,7 +131,7 @@ func TestZeroShotData(t *testing.T) {
 
 	cfg.ZeroShot.Encoding = "oggopus"
 	cfg.ZeroShot.Quality = 5
-	got = cfg.zeroShotData()
+	got = cfg.zeroShotData(0)
 	if got.GetEncoding() != rivapb.AudioEncoding_OGGOPUS {
 		t.Errorf("encoding = %v, want OGGOPUS", got.GetEncoding())
 	}

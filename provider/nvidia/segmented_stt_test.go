@@ -3,11 +3,14 @@ package nvidia
 import (
 	"context"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/provider/nvidia/internal/rivapb"
+	"github.com/gojargo/jargo/service/stt"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 )
@@ -76,26 +79,50 @@ func startFakeBatchASR(t *testing.T) (*fakeBatchASR, string) {
 	return fake, lis.Addr().String()
 }
 
+// segmentTranscripts runs one utterance through tr, as the service does, and
+// returns the text of the transcripts it yielded.
+func segmentTranscripts(t *testing.T, tr *segmentedTranscriber, audio []byte) []string {
+	t.Helper()
+	svc := stt.NewSegmentRunner("NvidiaSegmentedSTT", tr, 16000)
+	tr.svc = svc
+	var texts []string
+	for f := range svc.RunSTT()(context.Background(), audio, 16000) {
+		switch f := f.(type) {
+		case *frames.TranscriptionFrame:
+			texts = append(texts, f.Text)
+		case *frames.ErrorFrame:
+			t.Fatalf("the utterance failed: %v", f.Err)
+		}
+	}
+	return texts
+}
+
+// transcriptOf is the first transcript of a response, or "".
+func transcriptOf(resp *rivapb.RecognizeResponse) string {
+	for _, r := range resp.GetResults() {
+		if alts := r.GetAlternatives(); len(alts) > 0 {
+			return alts[0].GetTranscript()
+		}
+	}
+	return ""
+}
+
 // TestSegmentedTranscribe checks one utterance goes out as a single batch
-// request and its results are joined back into the transcript.
+// request, and each result the server splits it into is a transcript.
 func TestSegmentedTranscribe(t *testing.T) {
 	fake, addr := startFakeBatchASR(t)
 	no := false
-	tr := &segmentedTranscriber{cfg: SegmentedSTTConfig{
+	tr := newSegmentedTranscriber(SegmentedSTTConfig{
 		Server:   addr,
 		UseSSL:   &no,
 		APIKey:   "test-key",
 		Language: language.German,
 		Model:    "canary",
-	}.withSegmentedDefaults()}
+	}.withSegmentedDefaults())
 	t.Cleanup(func() { _ = tr.Close() })
 
-	text, err := tr.Transcribe(context.Background(), []byte{1, 2, 3, 4}, 16000)
-	if err != nil {
-		t.Fatalf("Transcribe: %v", err)
-	}
-	if text != "hello there" {
-		t.Errorf("transcript = %q, want the results joined", text)
+	if texts := segmentTranscripts(t, tr, []byte{1, 2, 3, 4}); !slices.Equal(texts, []string{"hello", "there"}) {
+		t.Errorf("transcripts = %q, want one per result", texts)
 	}
 
 	req := <-fake.requests
@@ -130,14 +157,14 @@ func TestSegmentedTranscribe(t *testing.T) {
 func TestSegmentedLocalNIMOmitsCredentials(t *testing.T) {
 	fake, addr := startFakeBatchASR(t)
 	no := false
-	tr := &segmentedTranscriber{cfg: SegmentedSTTConfig{
+	tr := newSegmentedTranscriber(SegmentedSTTConfig{
 		Server: addr,
 		UseSSL: &no,
-	}.withSegmentedDefaults()}
+	}.withSegmentedDefaults())
 	t.Cleanup(func() { _ = tr.Close() })
 
-	if _, err := tr.Transcribe(context.Background(), []byte{1}, 16000); err != nil {
-		t.Fatalf("Transcribe: %v", err)
+	if _, err := tr.recognize(context.Background(), []byte{1}, 16000); err != nil {
+		t.Fatalf("recognize: %v", err)
 	}
 	<-fake.requests
 
@@ -155,7 +182,7 @@ func TestSegmentedLocalNIMOmitsCredentials(t *testing.T) {
 func TestSegmentedCloseIsIdempotent(t *testing.T) {
 	_, addr := startFakeBatchASR(t)
 	no := false
-	tr := &segmentedTranscriber{cfg: SegmentedSTTConfig{Server: addr, UseSSL: &no}.withSegmentedDefaults()}
+	tr := newSegmentedTranscriber(SegmentedSTTConfig{Server: addr, UseSSL: &no}.withSegmentedDefaults())
 
 	if _, err := tr.client(); err != nil {
 		t.Fatalf("client: %v", err)

@@ -85,6 +85,28 @@ type STTConfig struct {
 	// Endpointing tunes the server-side utterance detector; nil uses the server
 	// defaults.
 	Endpointing *Endpointing
+	// BoostedLMWords are words boosted in the language model; empty boosts
+	// none.
+	BoostedLMWords []string
+	// BoostedLMScore is how much BoostedLMWords are boosted; nil uses 4.
+	BoostedLMScore *float64
+	// WordTimeOffsets includes word-level time offsets in the results.
+	WordTimeOffsets bool
+	// SpeakerDiarization tags each word with its speaker, pushing each
+	// contiguous speaker run of a final result as a transcript of its own
+	// (see STTSettings.SpeakerDiarization).
+	SpeakerDiarization bool
+	// MaxSpeakers caps the speakers diarization tells apart; 0 lets the server
+	// decide.
+	MaxSpeakers int
+	// SpeakerFormat formats each diarized speaker run (see
+	// STTSettings.SpeakerFormat); empty leaves the text as it is.
+	SpeakerFormat string
+
+	// The model, the language and the recognition options above, from
+	// InterimResults on but for AudioChannelCount, CustomConfiguration and
+	// Endpointing, may also be changed while the pipeline runs (see
+	// STTSettings).
 
 	// TTFSP99 overrides the measured transcript latency the turn strategies
 	// size their wait by; nil uses stt.NvidiaTTFSP99, and zero means no wait.
@@ -112,7 +134,13 @@ func NewSTT(cfg STTConfig) *STTService {
 // service opts names as the processor the pipeline runs.
 func buildSTT(cfg STTConfig, opts ...stt.Option) *stt.StreamService {
 	cfg = cfg.withDefaults()
-	return stt.NewStream("NvidiaSTT", &sttConnector{cfg: cfg}, cfg.SampleRate, opts...)
+	return stt.NewStream("NvidiaSTT", newSTTConnector(cfg), cfg.SampleRate, opts...)
+}
+
+// newSTTConnector builds the connector, with its settings taken from cfg once
+// its defaults are applied.
+func newSTTConnector(cfg STTConfig) *sttConnector {
+	return &sttConnector{cfg: cfg, live: newSTTSettings(cfg)}
 }
 
 // withDefaults fills unset fields with their defaults.
@@ -163,6 +191,8 @@ func boolOrTrue(p *bool) bool { return p == nil || *p }
 // opening it, sending a message, receiving the next response and closing it.
 type sttConnector struct {
 	cfg STTConfig
+	// live is the settings store, which the service updates.
+	live *STTSettings
 }
 
 // AwaitsIO reports that every wait of the sessions lets go of the session's
@@ -199,7 +229,7 @@ func (c *sttConnector) Connect(ctx context.Context, sampleRate int) (stt.Stream,
 	}
 	streamCtx := metadata.NewOutgoingContext(ctx, md)
 
-	config := c.cfg.streamingConfig(sampleRate)
+	config := c.cfg.streamingConfig(sampleRate, c.live)
 	var rs rivapb.RivaSpeechRecognition_StreamingRecognizeClient
 	tasks.Await(func() {
 		rs, err = rivapb.NewRivaSpeechRecognitionClient(conn).StreamingRecognize(streamCtx)
@@ -213,23 +243,21 @@ func (c *sttConnector) Connect(ctx context.Context, sampleRate int) (stt.Stream,
 	if err != nil {
 		return nil, err
 	}
-	return &sttStream{conn: conn, rs: rs}, nil
+	// The stream reads its configuration once, so whether it splits results
+	// by speaker is decided by the configuration it was opened with.
+	return &sttStream{conn: conn, rs: rs, diarize: c.live.SpeakerDiarization.Or(false)}, nil
 }
 
-// streamingConfig builds the opening StreamingRecognize request for sampleRate.
-func (c *STTConfig) streamingConfig(sampleRate int) *rivapb.StreamingRecognizeRequest {
+// streamingConfig builds the opening StreamingRecognize request for sampleRate,
+// with the recognition options live holds.
+func (c *STTConfig) streamingConfig(sampleRate int, live *STTSettings) *rivapb.StreamingRecognizeRequest {
 	rc := &rivapb.RecognitionConfig{
-		Encoding:                   rivapb.AudioEncoding_LINEAR_PCM,
-		SampleRateHertz:            int32(sampleRate),
-		LanguageCode:               nvidiaLanguage(c.Language),
-		MaxAlternatives:            int32(c.MaxAlternatives),
-		ProfanityFilter:            c.ProfanityFilter,
-		AudioChannelCount:          int32(c.AudioChannelCount),
-		EnableAutomaticPunctuation: boolOrTrue(c.AutomaticPunctuation),
-		Model:                      c.Model,
-		VerbatimTranscripts:        boolOrTrue(c.VerbatimTranscripts),
-		CustomConfiguration:        c.CustomConfiguration,
+		Encoding:            rivapb.AudioEncoding_LINEAR_PCM,
+		SampleRateHertz:     int32(sampleRate),
+		AudioChannelCount:   int32(c.AudioChannelCount),
+		CustomConfiguration: c.CustomConfiguration,
 	}
+	live.recognition().apply(rc)
 	if e := c.Endpointing; e != nil {
 		rc.EndpointingConfig = &rivapb.EndpointingConfig{
 			StartHistory:     e.StartHistory,
@@ -244,7 +272,7 @@ func (c *STTConfig) streamingConfig(sampleRate int) *rivapb.StreamingRecognizeRe
 		StreamingRequest: &rivapb.StreamingRecognizeRequest_StreamingConfig{
 			StreamingConfig: &rivapb.StreamingRecognitionConfig{
 				Config:         rc,
-				InterimResults: boolOrTrue(c.InterimResults),
+				InterimResults: live.InterimResults.Or(true),
 			},
 		},
 	}
@@ -253,6 +281,8 @@ func (c *STTConfig) streamingConfig(sampleRate int) *rivapb.StreamingRecognizeRe
 type sttStream struct {
 	conn *grpc.ClientConn
 	rs   rivapb.RivaSpeechRecognition_StreamingRecognizeClient
+	// diarize is whether the stream splits final results by speaker.
+	diarize bool
 	// writeMu keeps a send and the half-close apart: each waits off the loop,
 	// so two tasks can be in them at once, and gRPC takes one at a time. It is
 	// taken only once the loop is let go, so a task waiting for it holds no
@@ -302,12 +332,17 @@ func (s *sttStream) Recv() ([]stt.Result, error) {
 			if codes := alts[0].GetLanguageCode(); len(codes) > 0 {
 				lang = codes[0]
 			}
-			out = append(out, stt.Result{
-				Text:      text,
-				Final:     r.GetIsFinal(),
-				EndOfTurn: r.GetIsFinal(),
-				Language:  lang,
-			})
+			// NVIDIA sends word information, and so speaker tags, only on
+			// final results.
+			if !r.GetIsFinal() {
+				out = append(out, stt.Result{Text: text, Language: lang})
+				continue
+			}
+			var words []stt.SpeakerWord
+			if s.diarize {
+				words = speakerWords(alts[0])
+			}
+			out = append(out, finalResults(text, lang, words)...)
 		}
 		if len(out) > 0 {
 			return out, nil

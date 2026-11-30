@@ -177,7 +177,7 @@ func TestTTSLetsTheLoopRunWhileItWaits(t *testing.T) {
 func TestSTTLetsTheLoopRunWhileItWaits(t *testing.T) {
 	hold, addr := startHeldServer(t)
 	no := false
-	conn := &sttConnector{cfg: STTConfig{Server: addr, UseSSL: &no}.withDefaults()}
+	conn := newSTTConnector(STTConfig{Server: addr, UseSSL: &no}.withDefaults())
 
 	checkLetsTheLoopRun(t, hold, func(ctx context.Context, note func(string)) error {
 		stream, err := conn.Connect(ctx, 16000)
@@ -201,12 +201,12 @@ func TestSTTLetsTheLoopRunWhileItWaits(t *testing.T) {
 func TestSegmentedSTTLetsTheLoopRunWhileItWaits(t *testing.T) {
 	hold, addr := startHeldServer(t)
 	no := false
-	tr := &segmentedTranscriber{cfg: SegmentedSTTConfig{Server: addr, UseSSL: &no}.withSegmentedDefaults()}
+	tr := newSegmentedTranscriber(SegmentedSTTConfig{Server: addr, UseSSL: &no}.withSegmentedDefaults())
 	t.Cleanup(func() { _ = tr.Close() })
 
 	checkLetsTheLoopRun(t, hold, func(ctx context.Context, note func(string)) error {
-		text, err := tr.Transcribe(ctx, []byte{1, 2, 3, 4}, 16000)
-		note("transcript " + text)
+		resp, err := tr.recognize(ctx, []byte{1, 2, 3, 4}, 16000)
+		note("transcript " + transcriptOf(resp))
 		return err
 	}, "transcript hello")
 }

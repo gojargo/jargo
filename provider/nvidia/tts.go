@@ -63,7 +63,9 @@ type ZeroShot struct {
 // TTSConfig configures the NVIDIA Riva streaming text-to-speech service. The
 // same service talks to NVIDIA's hosted TTS endpoint and to a locally deployed
 // Riva/NIM model; the deployment is selected entirely through Server, UseSSL,
-// and the auth fields.
+// and the auth fields. The voice, the language, the zero-shot quality and the
+// custom configuration may also be changed while the pipeline runs (see
+// TTSSettings).
 type TTSConfig struct {
 	// Server is the Riva gRPC endpoint; empty uses NVIDIA's hosted endpoint. For
 	// a local NIM this is typically "localhost:50051".
@@ -123,7 +125,7 @@ func NewTTS(cfg TTSConfig) *TTSService {
 // service opts names as the processor the pipeline runs.
 func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 	cfg = cfg.withTTSDefaults()
-	return tts.New("NvidiaTTS", &ttsSynthesizer{cfg: cfg}, opts...)
+	return tts.New("NvidiaTTS", &ttsSynthesizer{cfg: cfg, live: newTTSSettings(cfg)}, opts...)
 }
 
 // withTTSDefaults fills unset fields with their defaults.
@@ -168,10 +170,11 @@ func (c TTSConfig) customDictionary() string {
 	return strings.Join(entries, ",")
 }
 
-// zeroShotData renders the voice-cloning prompt, or nil when there is none.
-// Validate constrains the encoding, so an unrecognized one falls back to PCM
-// rather than failing a synthesis that is already under way.
-func (c TTSConfig) zeroShotData() *rivapb.ZeroShotData {
+// zeroShotData renders the voice-cloning prompt, or nil when there is none, at
+// quality, or the prompt's own when quality is 0. Validate constrains the
+// encoding, so an unrecognized one falls back to PCM rather than failing a
+// synthesis that is already under way.
+func (c TTSConfig) zeroShotData(quality int) *rivapb.ZeroShotData {
 	z := c.ZeroShot
 	if z == nil {
 		return nil
@@ -180,7 +183,9 @@ func (c TTSConfig) zeroShotData() *rivapb.ZeroShotData {
 	if z.Encoding == "oggopus" {
 		encoding = rivapb.AudioEncoding_OGGOPUS
 	}
-	quality := z.Quality
+	if quality == 0 {
+		quality = z.Quality
+	}
 	if quality == 0 {
 		quality = defaultZeroShotQuality
 	}
@@ -198,6 +203,8 @@ func (c TTSConfig) zeroShotData() *rivapb.ZeroShotData {
 // half-closing it and receiving the next response.
 type ttsSynthesizer struct {
 	cfg TTSConfig
+	// live is the settings store, which the base updates.
+	live *TTSSettings
 
 	// conn is the lazily dialed connection, reused across syntheses so a
 	// sentence does not pay for a fresh TLS handshake. It is only touched on
@@ -263,16 +270,17 @@ func (s *ttsSynthesizer) outgoingContext(ctx context.Context) context.Context {
 
 // request builds the synthesis request for one span of text.
 func (s *ttsSynthesizer) request(text string, zeroShot *rivapb.ZeroShotData) *rivapb.SynthesizeSpeechRequest {
+	live := s.current()
 	return &rivapb.SynthesizeSpeechRequest{
 		Text:         text,
-		LanguageCode: nvidiaLanguage(s.cfg.Language),
+		LanguageCode: live.Language.Or(nvidiaLanguage(s.cfg.Language)),
 		// The pipeline carries linear PCM, so the output encoding is fixed.
 		Encoding:            rivapb.AudioEncoding_LINEAR_PCM,
 		SampleRateHz:        int32(s.cfg.SampleRate),
-		VoiceName:           s.cfg.Voice,
+		VoiceName:           live.Voice.Or(s.cfg.Voice),
 		ZeroShotData:        zeroShot,
 		CustomDictionary:    s.cfg.customDictionary(),
-		CustomConfiguration: s.cfg.CustomConfiguration,
+		CustomConfiguration: live.CustomConfiguration.Or(nil),
 	}
 }
 
@@ -288,7 +296,7 @@ func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(
 	if err != nil {
 		return err
 	}
-	zeroShot := s.cfg.zeroShotData()
+	zeroShot := s.cfg.zeroShotData(s.current().Quality.Or(0))
 	// The call is canceled however the synthesis ends, which releases a
 	// stream left before the server ended it.
 	ctx, cancel := context.WithCancel(ctx)

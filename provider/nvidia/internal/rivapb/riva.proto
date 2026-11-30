@@ -67,14 +67,30 @@ message RecognitionConfig {
   string language_code = 3;
   int32 max_alternatives = 4;
   bool profanity_filter = 5;
+  // speech_contexts boost the given phrases in the language model.
+  repeated SpeechContext speech_contexts = 6;
   int32 audio_channel_count = 7;
   bool enable_word_time_offsets = 8;
   bool enable_automatic_punctuation = 11;
   // model selects the served model by name; empty lets the server choose.
   string model = 13;
   bool verbatim_transcripts = 14;
+  SpeakerDiarizationConfig diarization_config = 19;
   map<string, string> custom_configuration = 24;
   optional EndpointingConfig endpointing_config = 25;
+}
+
+// SpeakerDiarizationConfig turns on speaker diarization, which tags each word
+// with the speaker the server detected.
+message SpeakerDiarizationConfig {
+  bool enable_speaker_diarization = 1;
+  int32 max_speaker_count = 2;
+}
+
+// SpeechContext boosts phrases in the language model by boost.
+message SpeechContext {
+  repeated string phrases = 1;
+  float boost = 4;
 }
 
 // EndpointingConfig tunes the server-side start/end-of-utterance detector. Every
@@ -108,5 +124,19 @@ message StreamingRecognitionResult {
 message SpeechRecognitionAlternative {
   string transcript = 1;
   float confidence = 2;
+  // words carry word-level information when time offsets or diarization are
+  // enabled.
+  repeated WordInfo words = 3;
   repeated string language_code = 4;
+}
+
+// WordInfo is one word of a transcript, with its timing in milliseconds and the
+// speaker diarization tagged it with, numbered from 1 (0 when untagged).
+message WordInfo {
+  int32 start_time = 1;
+  int32 end_time = 2;
+  string word = 3;
+  float confidence = 4;
+  int32 speaker_tag = 5;
+  string language_code = 6;
 }

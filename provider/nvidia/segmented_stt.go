@@ -3,8 +3,12 @@ package nvidia
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
+	"iter"
+	"strings"
 	"time"
 
+	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/provider/nvidia/internal/rivapb"
@@ -56,6 +60,27 @@ type SegmentedSTTConfig struct {
 	// CustomConfiguration passes request-level options to the model pipeline,
 	// keyed by option name.
 	CustomConfiguration map[string]string
+	// BoostedLMWords are words boosted in the language model; empty boosts
+	// none.
+	BoostedLMWords []string
+	// BoostedLMScore is how much BoostedLMWords are boosted; nil uses 4.
+	BoostedLMScore *float64
+	// WordTimeOffsets includes word-level time offsets in the results.
+	WordTimeOffsets bool
+	// SpeakerDiarization tags each word with its speaker, pushing each
+	// contiguous speaker run of a result as a transcript of its own (see
+	// STTSettings.SpeakerDiarization).
+	SpeakerDiarization bool
+	// MaxSpeakers caps the speakers diarization tells apart; 0 lets the server
+	// decide.
+	MaxSpeakers int
+	// SpeakerFormat formats each diarized speaker run (see
+	// STTSettings.SpeakerFormat); empty leaves the text as it is.
+	SpeakerFormat string
+
+	// The model, the language and the recognition options above but for
+	// AudioChannelCount and CustomConfiguration may also be changed while the
+	// pipeline runs (see SegmentedSTTSettings).
 
 	// TTFSP99 overrides the measured transcript latency the turn strategies
 	// size their wait by; nil uses stt.NvidiaTTFSP99, and zero means no wait.
@@ -100,14 +125,34 @@ func NewSegmentedSTT(cfg SegmentedSTTConfig) *SegmentedSTTService {
 // buildSegmentedSTT builds the service NewSegmentedSTT returns, registering the
 // service opts names as the processor the pipeline runs.
 func buildSegmentedSTT(cfg SegmentedSTTConfig, opts ...stt.Option) *stt.SegmentService {
-	cfg = cfg.withSegmentedDefaults()
-	return stt.NewSegment("NvidiaSegmentedSTT", &segmentedTranscriber{cfg: cfg}, cfg.SampleRate, opts...)
+	t := newSegmentedTranscriber(cfg.withSegmentedDefaults())
+	svc := stt.NewSegmentRunner("NvidiaSegmentedSTT", t, t.cfg.SampleRate, opts...)
+	t.svc = svc
+	return svc
+}
+
+// newSegmentedTranscriber builds the transcriber, with its settings taken from
+// cfg once its defaults are applied.
+func newSegmentedTranscriber(cfg SegmentedSTTConfig) *segmentedTranscriber {
+	return &segmentedTranscriber{cfg: cfg, live: newSegmentedSTTSettings(cfg)}
+}
+
+// segmentService is the part of the segmented service the transcriber builds
+// its frames with. stt.SegmentService implements it.
+type segmentService interface {
+	UserID() string
+	StartProcessingMetrics()
+	StopProcessingMetrics(ctx context.Context)
+	DiarizedRuns(transcript string, words []stt.SpeakerWord) []stt.DiarizedRun
 }
 
 // segmentedTranscriber runs on the session's loop (see AwaitsIO), and lets go
 // of it for the one call that waits: the recognition request.
 type segmentedTranscriber struct {
 	cfg SegmentedSTTConfig
+	// live is the settings store, which the service updates.
+	live *SegmentedSTTSettings
+	svc  segmentService
 
 	// conn is the lazily dialed connection, reused across utterances so a
 	// segment does not pay for a fresh TLS handshake. It is only touched on
@@ -159,25 +204,69 @@ func (t *segmentedTranscriber) Close() error {
 
 // recognitionConfig builds the configuration for one batch request.
 func (t *segmentedTranscriber) recognitionConfig(sampleRate int) *rivapb.RecognitionConfig {
-	return &rivapb.RecognitionConfig{
-		Encoding:                   rivapb.AudioEncoding_LINEAR_PCM,
-		SampleRateHertz:            int32(sampleRate), //nolint:gosec // a sample rate is small and positive
-		LanguageCode:               nvidiaLanguage(t.cfg.Language),
-		MaxAlternatives:            int32(t.cfg.MaxAlternatives),   //nolint:gosec // a small bounded count
-		AudioChannelCount:          int32(t.cfg.AudioChannelCount), //nolint:gosec // a small bounded count
-		ProfanityFilter:            t.cfg.ProfanityFilter,
-		EnableAutomaticPunctuation: boolOrTrue(t.cfg.AutomaticPunctuation),
-		Model:                      t.cfg.Model,
-		VerbatimTranscripts:        boolOrTrue(t.cfg.VerbatimTranscripts),
-		CustomConfiguration:        t.cfg.CustomConfiguration,
+	rc := &rivapb.RecognitionConfig{
+		Encoding:            rivapb.AudioEncoding_LINEAR_PCM,
+		SampleRateHertz:     int32(sampleRate),              //nolint:gosec // a sample rate is small and positive
+		AudioChannelCount:   int32(t.cfg.AudioChannelCount), //nolint:gosec // a small bounded count
+		CustomConfiguration: t.cfg.CustomConfiguration,
+	}
+	t.live.recognition().apply(rc)
+	return rc
+}
+
+// RunSTT transcribes one utterance, implementing stt.SegmentRunner. It yields
+// a TranscriptionFrame per result the server splits the audio into (one per
+// speaker run when diarization is on), labeled with the language the settings
+// name, and an ErrorFrame on failure.
+func (t *segmentedTranscriber) RunSTT(ctx context.Context, audio []byte, sampleRate int) iter.Seq[frames.Frame] {
+	return func(yield func(frames.Frame) bool) {
+		t.svc.StartProcessingMetrics()
+		resp, err := t.recognize(ctx, audio, sampleRate)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			ef := frames.NewErrorFrame(fmt.Sprintf("NvidiaSegmentedSTT error: %v", err))
+			ef.Err = err
+			yield(ef)
+			return
+		}
+		t.svc.StopProcessingMetrics(ctx)
+		lang := t.live.Language.Or("")
+		diarize := t.live.SpeakerDiarization.Or(false)
+		for _, r := range resp.GetResults() {
+			alts := r.GetAlternatives()
+			if len(alts) == 0 {
+				continue
+			}
+			text := strings.TrimSpace(alts[0].GetTranscript())
+			if text == "" {
+				continue
+			}
+			var words []stt.SpeakerWord
+			if diarize {
+				words = speakerWords(alts[0])
+			}
+			timestamp := frames.NowTimestamp()
+			for _, run := range t.svc.DiarizedRuns(text, words) {
+				f := frames.NewTranscriptionFrame(run.Text, t.svc.UserID(), timestamp)
+				f.Language = lang
+				f.Speaker = run.Speaker
+				if !yield(f) {
+					return
+				}
+			}
+		}
 	}
 }
 
-// Transcribe sends one complete utterance and returns its transcript.
-func (t *segmentedTranscriber) Transcribe(ctx context.Context, audio []byte, sampleRate int) (string, error) {
+// recognize sends one complete utterance and returns the server's response.
+func (t *segmentedTranscriber) recognize(
+	ctx context.Context, audio []byte, sampleRate int,
+) (*rivapb.RecognizeResponse, error) {
 	conn, err := t.client()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	md := metadata.MD{}
@@ -193,24 +282,5 @@ func (t *segmentedTranscriber) Transcribe(ctx context.Context, audio []byte, sam
 	tasks.Await(func() {
 		resp, err = rivapb.NewRivaSpeechRecognitionClient(conn).Recognize(metadata.NewOutgoingContext(ctx, md), req)
 	})
-	if err != nil {
-		return "", err
-	}
-
-	// A batch response splits long audio across results, so they are joined back
-	// into the utterance's transcript.
-	var text string
-	for _, r := range resp.GetResults() {
-		alts := r.GetAlternatives()
-		if len(alts) == 0 {
-			continue
-		}
-		if transcript := alts[0].GetTranscript(); transcript != "" {
-			if text != "" {
-				text += " "
-			}
-			text += transcript
-		}
-	}
-	return text, nil
+	return resp, err
 }
