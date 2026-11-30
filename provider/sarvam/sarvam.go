@@ -18,4 +18,6 @@ const (
 	keyTargetLanguageCode = "target_language_code"
 	// keySpeaker is Sarvam's name for the voice.
 	keySpeaker = "speaker"
+	// keyModel names the model a request is for.
+	keyModel = "model"
 )

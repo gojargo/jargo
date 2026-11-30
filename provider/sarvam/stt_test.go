@@ -433,10 +433,10 @@ func TestAnUnrecognizedLanguageCodeLeavesTheLanguageUnset(t *testing.T) {
 			t.Errorf("transcript = %q in %q, want %q with no language", got.Text, got.Language, want)
 		}
 	}
-	c.warnedMu.Lock()
-	defer c.warnedMu.Unlock()
-	if len(c.warned) != 1 || !c.warned["new-IN"] {
-		t.Errorf("warned about %v, want new-IN alone", c.warned)
+	c.labels.mu.Lock()
+	defer c.labels.mu.Unlock()
+	if len(c.labels.warned) != 1 || !c.labels.warned["new-IN"] {
+		t.Errorf("warned about %v, want new-IN alone", c.labels.warned)
 	}
 }
 

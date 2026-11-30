@@ -188,6 +188,35 @@ func sarvamSTTLanguageCode(l language.Language) string {
 	}
 }
 
+// sttLanguageBases are the base codes of the languages Sarvam transcribes.
+//
+//nolint:gochecknoglobals // read-only lookup table
+var sttLanguageBases = []string{
+	"as", "bn", "brx", "doi", "en", "gu", "hi", "kn", "kok", "ks", "mai", "ml",
+	"mni", "mr", "ne", "or", "pa", "sa", "sat", "sd", "ta", "te", "ur",
+}
+
+// sttLanguageCodes maps each language Sarvam transcribes, by its base and its
+// Indian variant, to Sarvam's regional code. Odia goes by Sarvam's own code.
+//
+//nolint:gochecknoglobals // read-only lookup table
+var sttLanguageCodes = func() map[language.Language]string {
+	m := make(map[language.Language]string, 2*len(sttLanguageBases))
+	for _, base := range sttLanguageBases {
+		code := base + "-IN"
+		if base == "or" {
+			code = odiaCode
+		}
+		m[language.Language(base)] = code
+		m[language.Language(base+"-IN")] = code
+	}
+	return m
+}()
+
+// sttLanguage names a language the way Sarvam's transcription endpoints do. A
+// language it is not verified for is sent as it stands.
+func sttLanguage(l language.Language) string { return language.Resolve(l, sttLanguageCodes, false) }
+
 const (
 	// autoDetectLanguage is Sarvam's placeholder for a language not configured
 	// or not yet detected.
@@ -242,36 +271,46 @@ type connector struct {
 	cfg STTConfig
 	mc  sttModelConfig
 
-	// warnedMu guards warned, the language codes already warned about as
-	// having no mapping, so a long call warns about each one once rather than
-	// on every turn.
-	warnedMu sync.Mutex
-	warned   map[string]bool
+	// labels labels each transcript with its language.
+	labels languageLabeler
 }
 
 // transcriptLanguage is the language a transcript is labeled with: the code
 // Sarvam reported on it, or failing that the one the session was opened with.
-// Sarvam's own "unknown" placeholder, and any code the table has no entry for,
-// leave the transcript without a language rather than guessing one.
 func (c *connector) transcriptLanguage(code string) string {
 	if code == "" {
 		code = c.languageString()
 	}
+	return c.labels.label(code)
+}
+
+// languageLabeler names the language of a transcript from the code Sarvam
+// reported or was configured with. Sarvam's own "unknown" placeholder, and any
+// code the table has no entry for, leave the transcript without a language
+// rather than guessing one.
+type languageLabeler struct {
+	// mu guards warned, the codes already warned about as having no mapping,
+	// so a long call warns about each one once rather than on every turn.
+	mu     sync.Mutex
+	warned map[string]bool
+}
+
+func (l *languageLabeler) label(code string) string {
 	if code == "" || code == autoDetectLanguage {
 		return ""
 	}
-	if l, ok := sarvamSTTLanguages[code]; ok {
-		return string(l)
+	if lang, ok := sarvamSTTLanguages[code]; ok {
+		return string(lang)
 	}
-	c.warnedMu.Lock()
-	first := !c.warned[code]
+	l.mu.Lock()
+	first := !l.warned[code]
 	if first {
-		if c.warned == nil {
-			c.warned = map[string]bool{}
+		if l.warned == nil {
+			l.warned = map[string]bool{}
 		}
-		c.warned[code] = true
+		l.warned[code] = true
 	}
-	c.warnedMu.Unlock()
+	l.mu.Unlock()
 	if first {
 		slog.Warn("sarvam stt: received a language code with no language mapping; "+
 			"leaving the transcript's language unset rather than guessing",
