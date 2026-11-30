@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 )
 
@@ -39,7 +40,7 @@ func TestSTTConnectAndRecv(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	conn := &connector{cfg: STTConfig{APIKey: "k", BaseURL: wsURL(srv.URL), Encoding: defaultSTTEncoding}}
+	conn := newConnector(STTConfig{APIKey: "k", BaseURL: wsURL(srv.URL), Encoding: defaultSTTEncoding})
 	stream, err := conn.Connect(context.Background(), 16000)
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
@@ -72,12 +73,12 @@ func TestSTTConnectAndRecv(t *testing.T) {
 // keyword, so the parameter is left off entirely.
 func TestSTTQueryCarriesEveryOption(t *testing.T) {
 	yes, no := true, false
-	c := &connector{cfg: STTConfig{
+	c := newConnector(STTConfig{
 		APIKey: "k", Model: "pulse", Language: "en", Encoding: defaultSTTEncoding,
 		Numerals: "auto", WordTimestamps: true, FullTranscript: true,
 		SentenceTimestamps: true, RedactPII: true, RedactPCI: true, Diarize: true,
 		Endpointing: &no, Format: &yes,
-	}}
+	})
 
 	q := c.query(16000)
 	want := map[string]string{
@@ -95,7 +96,7 @@ func TestSTTQueryCarriesEveryOption(t *testing.T) {
 		t.Errorf("keywords sent with none configured: %q", q.Get("keywords"))
 	}
 
-	c.cfg.Keywords = "NVIDIA:2"
+	c.live.Keywords = settings.Set("NVIDIA:2")
 	if got := c.query(16000).Get("keywords"); got != "NVIDIA:2" {
 		t.Errorf("keywords = %q, want the configured pairs", got)
 	}
@@ -104,7 +105,7 @@ func TestSTTQueryCarriesEveryOption(t *testing.T) {
 // Endpointing and formatting are on unless turned off, which is what the service
 // itself does with them.
 func TestSTTQueryDefaultsEndpointingAndFormat(t *testing.T) {
-	c := &connector{cfg: STTConfig{APIKey: "k", Encoding: defaultSTTEncoding, Numerals: "auto"}}
+	c := newConnector(STTConfig{APIKey: "k", Encoding: defaultSTTEncoding, Numerals: "auto"})
 
 	q := c.query(16000)
 	if q.Get("endpointing") != "true" || q.Get("format") != "true" {
@@ -137,7 +138,7 @@ func TestSTTFinalizeFlushesTheUtterance(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := &connector{cfg: STTConfig{APIKey: "k", BaseURL: wsURL(srv.URL), Encoding: defaultSTTEncoding}}
+	c := newConnector(STTConfig{APIKey: "k", BaseURL: wsURL(srv.URL), Encoding: defaultSTTEncoding})
 	stream, err := c.Connect(context.Background(), 16000)
 	if err != nil {
 		t.Fatalf("Connect: %v", err)

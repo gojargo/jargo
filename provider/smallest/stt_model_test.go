@@ -15,11 +15,11 @@ import (
 // TestSTTMetadataReportsTheModel checks the connector names the model it is
 // transcribing with, which is what labels the service's metrics and spans.
 func TestSTTMetadataReportsTheModel(t *testing.T) {
-	c := &connector{cfg: STTConfig{Model: "pulse-custom"}}
+	c := newConnector(STTConfig{Model: "pulse-custom"})
 	if got := c.Metadata().Model; got != "pulse-custom" {
 		t.Errorf("Model = %q, want the configured model", got)
 	}
-	def := &connector{cfg: STTConfig{Model: defaultSTTModel}}
+	def := newConnector(STTConfig{Model: defaultSTTModel})
 	if got := def.Metadata().Model; got != defaultSTTModel {
 		t.Errorf("Model = %q, want the default %q", got, defaultSTTModel)
 	}
