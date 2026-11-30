@@ -995,3 +995,45 @@ func TestAWithdrawalWithNothingOutstandingIsNotReported(t *testing.T) {
 		t.Errorf("withdrawals = %d, want none: nothing was predicted", withdrawn)
 	}
 }
+
+// TestTranscriptsCarryTheProviderResult covers the provider's own result
+// reaching the interim, final and eager transcripts made from it.
+func TestTranscriptsCarryTheProviderResult(t *testing.T) {
+	conn := &eagerConnector{
+		stream: &fakeStream{results: [][]stt.Result{
+			{{Text: "book", Raw: map[string]any{"n": 1}}},
+			{{Text: "book a flight", EagerEndOfTurn: true, Raw: map[string]any{"n": 2}}},
+			{{Text: "book a flight", Final: true, EndOfTurn: true, Raw: map[string]any{"n": 3}}},
+		}},
+		predicts: true,
+	}
+	svc := stt.NewStream("FakeSTT", conn, 16000)
+
+	var mu sync.Mutex
+	var got []string
+	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{ReachedDownstreamFilter: pipeline.AnyFrame})
+	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch fr := f.(type) {
+		case *frames.InterimTranscriptionFrame:
+			got = append(got, fmt.Sprint("interim ", fr.Result))
+		case *frames.EagerTranscriptionFrame:
+			got = append(got, fmt.Sprint("eager ", fr.Result))
+		case *frames.TranscriptionFrame:
+			got = append(got, fmt.Sprint("final ", fr.Result))
+		}
+	})
+	runDone := make(chan error, 1)
+	go func() { runDone <- task.Run(context.Background()) }()
+	time.Sleep(400 * time.Millisecond)
+	task.StopWhenDone()
+	<-runDone
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"interim map[n:1]", "eager map[n:2]", "final map[n:3]"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("transcripts = %q, want %q", got, want)
+	}
+}

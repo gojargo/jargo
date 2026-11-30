@@ -80,6 +80,9 @@ type Result struct {
 	EndOfTurn bool
 	// Language is the detected language as a BCP-47 tag, or "" when unknown.
 	Language string
+	// Raw is the provider's own result, which the transcript frames carry as
+	// their Result; nil when the provider gives none.
+	Raw any
 	// Speaker is the provider's diarization label for who said the text, or ""
 	// when diarization is off or the provider gave none. The service numbers
 	// each label in the order it first appeared and puts the speaker on the
@@ -1736,6 +1739,7 @@ func (s *StreamService) emitEagerEndOfTurn(ctx context.Context, r Result) {
 		text := s.ApplySpeakerFormat(r.Text, speaker)
 		f := frames.NewEagerTranscriptionFrame(text, s.transcriptUserID(), frames.NowTimestamp())
 		f.Language = r.Language
+		f.Result = r.Raw
 		f.Speaker = speaker
 		_ = s.PushFrame(ctx, f, processor.Downstream)
 	case r.EagerEndOfTurnWithdrawn:
@@ -1796,6 +1800,7 @@ func (s *StreamService) emitTranscript(ctx context.Context, r Result) {
 	if !r.Final {
 		f := frames.NewInterimTranscriptionFrame(text, s.transcriptUserID(), ts)
 		f.Language = r.Language
+		f.Result = r.Raw
 		f.Speaker = speaker
 		_ = s.PushFrame(ctx, f, processor.Downstream)
 		return
@@ -1803,6 +1808,7 @@ func (s *StreamService) emitTranscript(ctx context.Context, r Result) {
 	f := frames.NewTranscriptionFrame(text, s.transcriptUserID(), ts)
 	f.Finalized = r.EndOfTurn
 	f.Language = r.Language
+	f.Result = r.Raw
 	f.Speaker = speaker
 	// A final transcript is the billing event: the audio since the last one is
 	// reported ahead of it, so the span the transcript closes carries it.
