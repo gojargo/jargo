@@ -603,7 +603,8 @@ type currencyMatch struct {
 }
 
 // ExpandCurrency expands currency amounts into spoken form, e.g. "$42.50" →
-// "forty-two dollars and fifty cents".
+// "forty-two dollars and fifty cents". A minus sign touching the amount is
+// read, "-$5" → "minus five dollars"; a range ("$10-$20") keeps its hyphen.
 //
 // An amount may be followed by a scale word ("$2.5 billion") or its
 // abbreviation ("$2.5bn"), which multiplies the whole amount, so the fraction is
@@ -612,6 +613,7 @@ type currencyMatch struct {
 // left alone rather than read as cents. A currency code written right before
 // the symbol ("US$5") is kept apart from the spoken amount.
 func ExpandCurrency(text string) string {
+	text = sayMinus(text, isCurrencySymbol)
 	var b strings.Builder
 	last := 0
 	for i := 0; i < len(text); {
@@ -861,9 +863,12 @@ var numberRE = regexp.MustCompile(`\b(\d{1,3}(?:,\d{3})*|\d+)(?:\.(\d+))?\b`)
 // number is spelled as a quantity.
 //
 // Decimals are read as the whole part followed by their fractional digits, one
-// at a time, so every written digit is spoken ("1.0" → "one point zero").
+// at a time, so every written digit is spoken ("1.0" → "one point zero"). A
+// minus sign touching a number is read, "-5" → "minus five"; a hyphen between
+// numbers ("5-10", "COVID-19") is kept.
 func ExpandNumbers(digitCutoff int) Transform {
 	return func(text string) string {
+		text = sayMinus(text, startsNumber)
 		return replaceAllSubmatch(numberRE, text, func(g []string) string {
 			wholeStr := strings.ReplaceAll(g[1], ",", "")
 			frac := g[2]

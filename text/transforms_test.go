@@ -355,6 +355,29 @@ func TestExpandCurrency(t *testing.T) {
 }
 
 // A ".00" fraction does not add "and zero cents".
+// A leading minus sign is read as "minus", since TTS often skips a bare hyphen
+// or reads it as "dash". A Unicode minus is the same. A range and a spaced
+// dash keep their hyphen.
+func TestExpandCurrencyLeadingMinusIsReadAsMinus(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"-$5":                    "minus five dollars",
+		"Your balance is -$2.50": "Your balance is minus two dollars and fifty cents",
+		"−€3":                    "minus three euros",
+		"(-$5)":                  "(minus five dollars)",
+		"$10-$20":                "ten dollars-twenty dollars",
+		"Latte - $4.50":          "Latte - four dollars and fifty cents",
+		"$10 - $20":              "ten dollars - twenty dollars",
+	})
+	f, err := NewVoiceFormatter(DefaultFormatterOptions())
+	if err != nil {
+		t.Fatalf("NewVoiceFormatter: %v", err)
+	}
+	const want = "charged minus five dollars last month"
+	if got, _ := f.Transform(t.Context(), "charged -$5 last month", frames.AnyTextType); got != want {
+		t.Errorf("VoiceFormatter = %q, want %q", got, want)
+	}
+}
+
 func TestExpandCurrencyOmitsZeroCents(t *testing.T) {
 	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
 		"$5.00": "five dollars",
@@ -552,6 +575,30 @@ func TestExpandUnitsRateWrittenWithASlash(t *testing.T) {
 		"5m/sec":            "5 meters per second",
 		"2 L/min":           "2 liters per minute",
 		"100 MB/s":          "100 megabytes per second",
+	})
+}
+
+func TestExpandNumbersLeadingMinusIsReadAsMinus(t *testing.T) {
+	assertTransform(t, "ExpandNumbers", ExpandNumbers(2025), map[string]string{
+		"-5":                               "minus five",
+		"(-5)":                             "(minus five)",
+		"It is -5 outside and -2.5 inside": "It is minus five outside and minus two point five inside",
+		"−3":                               "minus three",
+		"-2026":                            "minus 2 0 2 6",
+	})
+}
+
+func TestExpandNumbersHyphenBetweenNumbersIsKept(t *testing.T) {
+	expand := ExpandNumbers(0)
+	for _, in := range []string{"5-10", "555-1234", "2024-01-05", "COVID-19", "10 - 5"} {
+		if got := expand(in); strings.Contains(got, "minus") {
+			t.Errorf("ExpandNumbers(%q) = %q, want no minus", in, got)
+		}
+	}
+	assertTransform(t, "ExpandNumbers", expand, map[string]string{
+		"5-10":     "five-ten",
+		"10 - 5":   "ten - five",
+		"COVID-19": "COVID-nineteen",
 	})
 }
 

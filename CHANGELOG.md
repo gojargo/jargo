@@ -26,6 +26,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   kilometers/h" and `9.8 m/s` was left alone. A unit followed by a time unit
   after a slash (`/h`, `/hr`, `/s`, `/sec`, `/min`, ...) now reads as a rate:
   "100 kilometers per hour", "100 megabytes per second".
+- **`text.ExpandCurrency` and `text.ExpandNumbers` read a leading minus
+  sign.** "-$5" read "-five dollars" and "-5" read "-five"; they now read
+  "minus five dollars" and "minus five". The sign must touch the amount, so
+  ranges ("$10-$20", "5-10"), phone numbers, dates, "COVID-19" and spaced
+  dashes ("Latte - $4.50", "10 - 5") are unchanged.
 
 ## [1.1.0] - 2026-11-29
 
