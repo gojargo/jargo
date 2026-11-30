@@ -50,13 +50,14 @@ func matchingBlocks(a, b []string) []match {
 		b2j[s] = append(b2j[s], j)
 	}
 
+	rows := &matchRows{prev: make([]int, len(b)+1), cur: make([]int, len(b)+1)}
 	type span struct{ alo, ahi, blo, bhi int }
 	queue := []span{{0, len(a), 0, len(b)}}
 	var matches []match
 	for len(queue) > 0 {
 		s := queue[len(queue)-1]
 		queue = queue[:len(queue)-1]
-		m := findLongestMatch(a, b, b2j, s.alo, s.ahi, s.blo, s.bhi)
+		m := findLongestMatch(a, b, b2j, rows, s.alo, s.ahi, s.blo, s.bhi)
 		if m.size > 0 {
 			matches = append(matches, m)
 			if s.alo < m.a && s.blo < m.b {
@@ -92,11 +93,13 @@ func matchingBlocks(a, b []string) []match {
 // findLongestMatch finds the longest matching block a[i:i+k] == b[j:j+k] within
 // the windows [alo,ahi) and [blo,bhi). Ties resolve to the earliest i, then the
 // earliest j.
-func findLongestMatch(a, b []string, b2j map[string][]int, alo, ahi, blo, bhi int) match {
+func findLongestMatch(a, b []string, b2j map[string][]int, rows *matchRows, alo, ahi, blo, bhi int) match {
 	besti, bestj, bestsize := alo, blo, 0
-	j2len := map[int]int{}
+	// prev[j+1] is the length of the match ending at a[i-1] and b[j], cur the
+	// same for a[i]; zero where none ends. Only the entries set are cleared.
+	prev, cur := rows.prev, rows.cur
+	prevSet, curSet := rows.prevSet[:0], rows.curSet[:0]
 	for i := alo; i < ahi; i++ {
-		newj2len := map[int]int{}
 		for _, j := range b2j[a[i]] {
 			if j < blo {
 				continue
@@ -104,14 +107,23 @@ func findLongestMatch(a, b []string, b2j map[string][]int, alo, ahi, blo, bhi in
 			if j >= bhi {
 				break
 			}
-			k := j2len[j-1] + 1
-			newj2len[j] = k
+			k := prev[j] + 1
+			cur[j+1] = k
+			curSet = append(curSet, j+1)
 			if k > bestsize {
 				besti, bestj, bestsize = i-k+1, j-k+1, k
 			}
 		}
-		j2len = newj2len
+		for _, x := range prevSet {
+			prev[x] = 0
+		}
+		prev, cur = cur, prev
+		prevSet, curSet = curSet, prevSet[:0]
 	}
+	for _, x := range prevSet {
+		prev[x] = 0
+	}
+	rows.prev, rows.cur, rows.prevSet, rows.curSet = prev, cur, prevSet, curSet
 	// Extend over matching elements on both ends (a no-op without junk, kept for
 	// fidelity with the reference algorithm).
 	for besti > alo && bestj > blo && a[besti-1] == b[bestj-1] {
@@ -121,6 +133,13 @@ func findLongestMatch(a, b []string, b2j map[string][]int, alo, ahi, blo, bhi in
 		bestsize++
 	}
 	return match{besti, bestj, bestsize}
+}
+
+// matchRows is the scratch space findLongestMatch keeps its match lengths in,
+// sized to b and reused across calls: all zero between calls.
+type matchRows struct {
+	prev, cur       []int
+	prevSet, curSet []int
 }
 
 // sortMatches sorts matches by (a, b) ascending. The set is small, so an

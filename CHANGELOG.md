@@ -32,6 +32,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A long reply no longer stalls the end of its turn.** Lining up the text a
+  TTS service was sent with the text the LLM wrote took seconds for a reply of
+  a few thousand words, long enough for the audio context to time out with no
+  audio; it now takes milliseconds, with the same result.
 - **A Soniox STT session whose configuration message cannot be sent is
   aborted** rather than closed with the closing handshake.
 - **The last chunk of a bot turn keeps the channel count of its audio.** The
