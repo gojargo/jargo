@@ -30,10 +30,16 @@ type TTSConfig struct {
 	Model string
 	// Voice is the voice name; empty uses a default voice.
 	Voice string
-	// Instructions guide the voice synthesis behavior; empty omits it.
+	// Instructions guide the voice synthesis behavior; empty omits it. It
+	// seeds the instructions setting.
 	Instructions string
-	// Speed controls the speaking rate (0.25 to 4.0); nil omits it.
+	// Speed controls the speaking rate (0.25 to 4.0); nil omits it. It seeds
+	// the speed setting.
 	Speed *float64
+	// Settings overrides the starting settings, field by field: a field it
+	// does not give keeps its value, and one given no value (settings.Cleared)
+	// is left out of the request. It wins over the fields above.
+	Settings *TTSSettings
 	// HTTPClient makes the requests; nil uses one with the standard library's
 	// defaults. Supply one to set a longer timeout, a proxy, or connection
 	// limits of your own. The service sends through a copy of it, so the
@@ -76,12 +82,22 @@ func NewCompatTTS(name, baseURL, defaultModel, defaultVoice string, cfg TTSConfi
 	if cfg.Voice == "" {
 		cfg.Voice = defaultVoice
 	}
-	return tts.New(name, &synthesizer{cfg: cfg, http: awaitio.Client(cfg.HTTPClient)}, opts...)
+	return tts.New(name, newSynthesizer(cfg, awaitio.Client(cfg.HTTPClient)), opts...)
+}
+
+// newSynthesizer builds a synthesizer sending through client, its settings
+// taken from cfg.
+func newSynthesizer(cfg TTSConfig, client *http.Client) *synthesizer {
+	return &synthesizer{cfg: cfg, http: client, live: newTTSSettings(cfg)}
 }
 
 type synthesizer struct {
 	cfg  TTSConfig
 	http *http.Client
+	// live is what a caller may change while the pipeline runs, and what every
+	// request is built from. Updates and requests both run on the session's
+	// loop, so a request never sees an update half applied.
+	live *TTSSettings
 }
 
 // SampleRate reports OpenAI's fixed PCM output rate.
@@ -96,16 +112,22 @@ func (s *synthesizer) AwaitsIO() bool { return true }
 func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
 	emit := ttsstream.PCMYielder(yield, s.SampleRate())
 	payload := map[string]any{
-		"model":           s.cfg.Model,
-		"voice":           s.cfg.Voice,
 		"input":           text,
 		"response_format": "pcm",
 	}
-	if s.cfg.Instructions != "" {
-		payload["instructions"] = s.cfg.Instructions
+	if model, ok := s.live.Model.Value(); ok {
+		payload["model"] = model
 	}
-	if s.cfg.Speed != nil {
-		payload["speed"] = *s.cfg.Speed
+	if voice, ok := s.live.Voice.Value(); ok {
+		payload["voice"] = voice
+	}
+	// An empty value is left out like an unset one, so the API applies its
+	// own default.
+	if instructions := s.live.Instructions.Or(""); instructions != "" {
+		payload["instructions"] = instructions
+	}
+	if speed := s.live.Speed.Or(0); speed != 0 {
+		payload["speed"] = speed
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {

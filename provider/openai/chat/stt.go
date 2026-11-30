@@ -6,20 +6,24 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"iter"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/errclass"
+	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/stt"
 )
 
-const defaultSTTModel = "gpt-4o-transcribe"
+const defaultSTTModel = "gpt-transcribe"
 
 // STTConfig configures an OpenAI (or OpenAI-compatible) transcription service.
 type STTConfig struct {
@@ -41,6 +45,12 @@ type STTConfig struct {
 	// as product names or acronyms; empty sends none. gpt-transcribe, the default
 	// model, is the one that takes them.
 	Keywords []string
+	// Settings overrides the starting settings, field by field: a field it
+	// does not give keeps its value, and one given no value (settings.Cleared)
+	// is left out of the request. It wins over the fields above. Its
+	// speaker_format labels the speaker runs of a diarization model such as
+	// "gpt-4o-transcribe-diarize".
+	Settings *STTSettings
 	// SampleRate is the input audio sample rate; 0 uses the transport's rate.
 	SampleRate int
 	// HTTPClient makes the requests; nil uses one with the standard library's
@@ -113,14 +123,30 @@ func NewShapedSTT(
 	if cfg.Model == "" {
 		cfg.Model = defaultModel
 	}
-	t := &transcriber{cfg: cfg, http: awaitio.Client(cfg.HTTPClient), shaper: shaper}
-	return stt.NewSegment(name, t, cfg.SampleRate, opts...)
+	t := newTranscriber(cfg, awaitio.Client(cfg.HTTPClient), shaper)
+	// The transcriber builds its frames with the service's help: the user they
+	// are attributed to, the processing metrics, the speaker runs.
+	t.svc = stt.NewSegmentRunner(name, t, cfg.SampleRate, opts...)
+	return t.svc
+}
+
+// newTranscriber builds a transcriber sending through client, its settings
+// taken from cfg.
+func newTranscriber(cfg STTConfig, client *http.Client, shaper STTRequestShaper) *transcriber {
+	return &transcriber{cfg: cfg, http: client, shaper: shaper, live: newSTTSettings(cfg)}
 }
 
 type transcriber struct {
 	cfg    STTConfig
 	http   *http.Client
 	shaper STTRequestShaper
+	// svc is the service the transcriber runs in; nil for one built outside
+	// NewShapedSTT.
+	svc *stt.SegmentService
+	// live is what a caller may change while the pipeline runs, and what every
+	// request is built from. Updates and requests both run on the session's
+	// loop, so a request never sees an update half applied.
+	live *STTSettings
 }
 
 // AwaitsIO reports that every request the transcriber makes goes through an
@@ -131,40 +157,53 @@ func (t *transcriber) AwaitsIO() bool { return true }
 // Metadata reports the model in use and the transcript latency the turn
 // strategies size their wait by.
 func (t *transcriber) Metadata() stt.Metadata {
-	return stt.Metadata{TTFSP99: stt.TTFSP99Or(t.cfg.TTFSP99, stt.OpenAITTFSP99), Model: t.cfg.Model}
+	return stt.Metadata{TTFSP99: stt.TTFSP99Or(t.cfg.TTFSP99, stt.OpenAITTFSP99), Model: t.live.Model.Or("")}
 }
 
-// writeFields writes the transcription form fields, omitting optional ones that
-// are unset.
-func writeFields(w *multipart.Writer, cfg *STTConfig) error {
+// isDiarizationModel reports whether model labels its speakers.
+func isDiarizationModel(model string) bool { return strings.Contains(model, "diarize") }
+
+// writeFields writes the transcription form fields from the settings as they
+// stand, omitting optional ones that are unset.
+func writeFields(w *multipart.Writer, s *STTSettings) error {
+	model := s.Model.Or("")
 	// Azure addresses the model by deployment in the URL and wants no model
 	// field, so it is omitted when empty.
-	if cfg.Model != "" {
-		if err := w.WriteField("model", cfg.Model); err != nil {
+	if model != "" {
+		if err := w.WriteField("model", model); err != nil {
 			return err
 		}
 	}
-	if err := w.WriteField("response_format", "json"); err != nil {
+	// Speakers come back only in "diarized_json", and diarization models
+	// require a chunking strategy for audio longer than 30 seconds.
+	format := "json"
+	if isDiarizationModel(model) {
+		format = "diarized_json"
+		if err := w.WriteField("chunking_strategy", "auto"); err != nil {
+			return err
+		}
+	}
+	if err := w.WriteField("response_format", format); err != nil {
 		return err
 	}
-	if cfg.Language != "" {
-		if err := w.WriteField("language", cfg.Language.BaseCode()); err != nil {
+	if lang := s.Language.Or(""); lang != "" {
+		if err := w.WriteField("language", language.Language(lang).BaseCode()); err != nil {
 			return err
 		}
 	}
-	if cfg.Prompt != "" {
-		if err := w.WriteField("prompt", cfg.Prompt); err != nil {
+	if prompt, ok := s.Prompt.Value(); ok {
+		if err := w.WriteField("prompt", prompt); err != nil {
 			return err
 		}
 	}
-	if cfg.Temperature != nil {
-		if err := w.WriteField("temperature", strconv.FormatFloat(*cfg.Temperature, 'g', -1, 64)); err != nil {
+	if temp, ok := s.Temperature.Value(); ok {
+		if err := w.WriteField("temperature", strconv.FormatFloat(temp, 'g', -1, 64)); err != nil {
 			return err
 		}
 	}
 	// A list is written as one bracketed field per entry, which is how the API
 	// reads an array out of a multipart form.
-	for _, k := range cfg.Keywords {
+	for _, k := range s.Keywords.Or(nil) {
 		if err := w.WriteField("keywords[]", k); err != nil {
 			return err
 		}
@@ -172,52 +211,123 @@ func writeFields(w *multipart.Writer, cfg *STTConfig) error {
 	return nil
 }
 
-// Transcribe uploads the segment as a WAV file and returns the transcript.
-func (t *transcriber) Transcribe(ctx context.Context, pcm []byte, sampleRate int) (string, error) {
-	res, err := t.TranscribeResult(ctx, pcm, sampleRate)
-	return res.Text, err
+// transcription is the part of a transcription response the service reads.
+type transcription struct {
+	Text string `json:"text"`
+	// Segments are a diarized response's speaker segments, in transcript
+	// order. Whisper's verbose segments carry no speaker.
+	Segments []struct {
+		Text    string `json:"text"`
+		Speaker any    `json:"speaker"`
+	} `json:"segments"`
 }
 
-// TranscribeResult uploads the segment as a WAV file and returns the
-// transcript with the response it came in, implementing stt.ResultTranscriber.
-func (t *transcriber) TranscribeResult(ctx context.Context, pcm []byte, sampleRate int) (stt.SegmentResult, error) {
+// speakerWords are a diarized response's segment texts with their speakers,
+// or nil when the response carries no speakers.
+func (r *transcription) speakerWords() []stt.SpeakerWord {
+	if len(r.Segments) == 0 || r.Segments[0].Speaker == nil {
+		return nil
+	}
+	words := make([]stt.SpeakerWord, 0, len(r.Segments))
+	for _, s := range r.Segments {
+		words = append(words, stt.SpeakerWord{Text: strings.TrimSpace(s.Text), Speaker: s.Speaker})
+	}
+	return words
+}
+
+// Transcribe uploads the segment as a WAV file and returns the transcript.
+func (t *transcriber) Transcribe(ctx context.Context, pcm []byte, sampleRate int) (string, error) {
+	_, out, err := t.transcribe(ctx, pcm, sampleRate)
+	if err != nil {
+		return "", err
+	}
+	return out.Text, nil
+}
+
+// RunSTT transcribes one segment with one request carrying it as a WAV file,
+// implementing stt.SegmentRunner. It yields a TranscriptionFrame per transcript,
+// one per speaker run when the model labels its speakers, nothing when nothing
+// was heard, and an ErrorFrame on failure.
+func (t *transcriber) RunSTT(ctx context.Context, pcm []byte, sampleRate int) iter.Seq[frames.Frame] {
+	return func(yield func(frames.Frame) bool) {
+		t.svc.StartProcessingMetrics()
+		raw, out, err := t.transcribe(ctx, pcm, sampleRate)
+		if err != nil {
+			if ctx.Err() == nil {
+				ef := frames.NewErrorFrame(fmt.Sprintf("Unknown error occurred: %v", err))
+				ef.Err = err
+				yield(ef)
+			}
+			return
+		}
+		t.svc.StopProcessingMetrics(ctx)
+		text := strings.TrimSpace(out.Text)
+		if text == "" {
+			slog.Warn("received an empty transcription", "service", t.svc.Name())
+			return
+		}
+		timestamp := frames.NowTimestamp()
+		for _, run := range t.svc.DiarizedRuns(text, out.speakerWords()) {
+			f := frames.NewTranscriptionFrame(run.Text, t.svc.UserID(), timestamp)
+			f.Result = raw
+			f.Speaker = run.Speaker
+			if !yield(f) {
+				return
+			}
+		}
+	}
+}
+
+// transcribe uploads the segment as a WAV file and returns the response, both
+// as the raw decoded JSON the transcripts carry and as the part the service
+// reads.
+func (t *transcriber) transcribe(
+	ctx context.Context, pcm []byte, sampleRate int,
+) (map[string]any, *transcription, error) {
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)
 	part, err := w.CreateFormFile("file", "audio.wav")
 	if err != nil {
-		return stt.SegmentResult{}, err
+		return nil, nil, err
 	}
 	if _, err = part.Write(audio.PCMToWAV(pcm, sampleRate, 1)); err != nil {
-		return stt.SegmentResult{}, err
+		return nil, nil, err
 	}
-	if err = writeFields(w, &t.cfg); err != nil {
-		return stt.SegmentResult{}, err
+	if err = writeFields(w, t.live); err != nil {
+		return nil, nil, err
 	}
 	if err = w.Close(); err != nil {
-		return stt.SegmentResult{}, err
+		return nil, nil, err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.shaper.Endpoint(t.cfg.BaseURL), &body)
 	if err != nil {
-		return stt.SegmentResult{}, err
+		return nil, nil, err
 	}
 	t.shaper.Authorize(req, t.cfg.APIKey)
 	req.Header.Set("Content-Type", w.FormDataContentType())
 
 	resp, err := t.http.Do(req)
 	if err != nil {
-		return stt.SegmentResult{}, err
+		return nil, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return stt.SegmentResult{}, errclass.NewHTTPStatusError(
-			resp.StatusCode, fmt.Errorf("%w %d: %s", errStatus, resp.StatusCode, msg))
+		return nil, nil, errclass.NewHTTPStatusError(resp.StatusCode,
+			fmt.Errorf("%w %d: %s", errStatus, resp.StatusCode, msg))
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, nil, err
 	}
 	var raw map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
-		return stt.SegmentResult{}, err
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, nil, fmt.Errorf("decoding the transcription: %w", err)
 	}
-	text, _ := raw["text"].(string)
-	return stt.SegmentResult{Text: text, Raw: raw}, nil
+	out := &transcription{}
+	if err := json.Unmarshal(data, out); err != nil {
+		return nil, nil, fmt.Errorf("decoding the transcription: %w", err)
+	}
+	return raw, out, nil
 }

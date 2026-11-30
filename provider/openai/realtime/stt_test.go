@@ -18,6 +18,7 @@ import (
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/provider/openai/realtime/protocol"
+	"github.com/gojargo/jargo/service/settings"
 )
 
 // TestSTTConfigValidate pins which fields the provider requires.
@@ -41,12 +42,12 @@ func TestNewSTT(t *testing.T) {
 // broadcasts the interruption itself.
 func TestSTTShouldInterruptRidesOnRecommendedStrategies(t *testing.T) {
 	for _, shouldInterrupt := range []bool{true, false} {
-		c := &sttConnector{cfg: STTConfig{
+		c := newSTTConnector(STTConfig{
 			APIKey:          "k",
 			Model:           "gpt-transcribe",
 			TurnDetection:   &protocol.TurnDetection{Type: protocol.TurnDetectionServerVAD},
 			ShouldInterrupt: new(shouldInterrupt),
-		}}
+		})
 		got, ok := c.Metadata().UserTurnStrategies.(turns.UserTurnStrategies)
 		if !ok {
 			t.Fatalf("UserTurnStrategies = %T, want external turn strategies", c.Metadata().UserTurnStrategies)
@@ -65,7 +66,7 @@ func TestSTTShouldInterruptRidesOnRecommendedStrategies(t *testing.T) {
 // leaves the session's own default standing, gets the recommendation: that
 // default detects turns, just as an explicit configuration does.
 func TestSTTServerDefaultsRecommendStrategies(t *testing.T) {
-	c := &sttConnector{cfg: STTConfig{APIKey: "k", TurnDetection: &protocol.TurnDetection{}}}
+	c := newSTTConnector(STTConfig{APIKey: "k", TurnDetection: &protocol.TurnDetection{}})
 	if _, ok := c.Metadata().UserTurnStrategies.(turns.UserTurnStrategies); !ok {
 		t.Fatalf("UserTurnStrategies = %T, want external turn strategies", c.Metadata().UserTurnStrategies)
 	}
@@ -76,7 +77,7 @@ func TestSTTServerDefaultsRecommendStrategies(t *testing.T) {
 // boundaries to propose.
 func TestSTTLocalVADModeRecommendsNoStrategies(t *testing.T) {
 	for _, td := range []*protocol.TurnDetection{nil, protocol.NoTurnDetection()} {
-		c := &sttConnector{cfg: STTConfig{APIKey: "k", Model: defaultSTTModel, TurnDetection: td}}
+		c := newSTTConnector(STTConfig{APIKey: "k", Model: defaultSTTModel, TurnDetection: td})
 		if got := c.Metadata().UserTurnStrategies; got != nil {
 			t.Errorf("TurnDetection %v: UserTurnStrategies = %v, want none", td, got)
 		}
@@ -123,7 +124,7 @@ func TestSTTSessionUpdate(t *testing.T) {
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				input := sessionInput(t, &sttConnector{cfg: STTConfig{APIKey: "k", TurnDetection: tc.td}})
+				input := sessionInput(t, newSTTConnector(STTConfig{APIKey: "k", TurnDetection: tc.td}))
 				got, present := input["turn_detection"]
 				if present != tc.present {
 					t.Fatalf("turn_detection present = %v, want %v", present, tc.present)
@@ -136,7 +137,7 @@ func TestSTTSessionUpdate(t *testing.T) {
 	})
 
 	t.Run("defaults", func(t *testing.T) {
-		c := &sttConnector{cfg: STTConfig{APIKey: "k", Model: defaultSTTModel}}
+		c := newSTTConnector(STTConfig{APIKey: "k", Model: defaultSTTModel})
 		msg := c.sessionUpdate()
 		if msg[keyType] != msgSessionUpdate {
 			t.Errorf("type = %v, want %q", msg[keyType], msgSessionUpdate)
@@ -174,14 +175,14 @@ func TestSTTSessionUpdate(t *testing.T) {
 	})
 
 	t.Run("optional settings", func(t *testing.T) {
-		c := &sttConnector{cfg: STTConfig{
+		c := newSTTConnector(STTConfig{
 			APIKey:         "k",
 			Model:          "gpt-4o-transcribe",
 			Language:       language.FrenchCA,
 			Prompt:         "product names",
 			Delay:          "minimal",
 			NoiseReduction: "far_field",
-		}}
+		})
 		session, _ := c.sessionUpdate()["session"].(map[string]any)
 		audio, _ := session[keyAudio].(map[string]any)
 		input, _ := audio["input"].(map[string]any)
@@ -272,12 +273,12 @@ func TestSTTRecv(t *testing.T) {
 		{"type": sttEventCompleted, "transcript": "Hello there."},
 	})
 
-	conn := &sttConnector{cfg: STTConfig{
+	conn := newSTTConnector(STTConfig{
 		APIKey:   "test-key",
 		BaseURL:  endpoint,
 		Model:    defaultSTTModel,
 		Language: language.English,
-	}}
+	})
 	stream, err := conn.Connect(context.Background(), sttSampleRate)
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
@@ -333,7 +334,7 @@ func TestSTTPartialResetsOnFinal(t *testing.T) {
 		{"type": sttEventDelta, "delta": "second"},
 	})
 
-	conn := &sttConnector{cfg: STTConfig{APIKey: "k", BaseURL: endpoint, Model: defaultSTTModel}}
+	conn := newSTTConnector(STTConfig{APIKey: "k", BaseURL: endpoint, Model: defaultSTTModel})
 	stream, err := conn.Connect(context.Background(), sttSampleRate)
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
@@ -359,7 +360,7 @@ func TestSTTServerError(t *testing.T) {
 	endpoint, _, _ := sttServer(t, []map[string]any{
 		{"type": sttEventError, "error": map[string]any{"message": "invalid model"}},
 	})
-	conn := &sttConnector{cfg: STTConfig{APIKey: "k", BaseURL: endpoint, Model: defaultSTTModel}}
+	conn := newSTTConnector(STTConfig{APIKey: "k", BaseURL: endpoint, Model: defaultSTTModel})
 	stream, err := conn.Connect(context.Background(), sttSampleRate)
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
@@ -377,7 +378,7 @@ func TestSTTServerError(t *testing.T) {
 // the session is configured for, whatever rate the pipeline runs at, so the
 // audio it appends is at that rate as it stands.
 func TestSTTIsSentAudioAt24kHz(t *testing.T) {
-	conn := &sttConnector{cfg: STTConfig{APIKey: "k", Model: defaultSTTModel}}
+	conn := newSTTConnector(STTConfig{APIKey: "k", Model: defaultSTTModel})
 	for _, rate := range []int{8000, 16000, 24000, 48000} {
 		if got := conn.SendSampleRate(rate); got != sttSampleRate {
 			t.Errorf("at %d Hz the service sends audio at %d Hz, want %d", rate, got, sttSampleRate)
@@ -426,7 +427,7 @@ func TestSTTFinalizeCommitsInLocalVADMode(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			endpoint, sent, _ := sttServer(t, nil)
-			conn := &sttConnector{cfg: STTConfig{APIKey: "k", BaseURL: endpoint, TurnDetection: tc.td}}
+			conn := newSTTConnector(STTConfig{APIKey: "k", BaseURL: endpoint, TurnDetection: tc.td})
 			stream, err := conn.Connect(context.Background(), sttSampleRate)
 			if err != nil {
 				t.Fatalf("Connect: %v", err)
@@ -469,7 +470,7 @@ func TestSTTEndOfTurnFollowsTheMode(t *testing.T) {
 			endpoint, _, _ := sttServer(t, []map[string]any{
 				{"type": sttEventCompleted, "transcript": "Hello."},
 			})
-			conn := &sttConnector{cfg: STTConfig{APIKey: "k", BaseURL: endpoint, TurnDetection: tc.td}}
+			conn := newSTTConnector(STTConfig{APIKey: "k", BaseURL: endpoint, TurnDetection: tc.td})
 			stream, err := conn.Connect(context.Background(), sttSampleRate)
 			if err != nil {
 				t.Fatalf("Connect: %v", err)
@@ -489,10 +490,94 @@ func TestSTTEndOfTurnFollowsTheMode(t *testing.T) {
 // TestNewSTTOmitsUnsupportedPrompt checks a prompt is dropped for the default
 // model, which rejects it, and kept for a model that takes one.
 func TestNewSTTOmitsUnsupportedPrompt(t *testing.T) {
-	if got := omitUnsupportedPrompt(STTConfig{Model: defaultSTTModel, Prompt: "names"}); got.Prompt != "" {
-		t.Errorf("prompt = %q for %s, want it omitted", got.Prompt, defaultSTTModel)
+	if got := newSTTSettings(STTConfig{Model: defaultSTTModel, Prompt: "names"}); got.Prompt.Or("") != "" {
+		t.Errorf("prompt = %v for %s, want it omitted", got.Prompt, defaultSTTModel)
 	}
-	if got := omitUnsupportedPrompt(STTConfig{Model: "gpt-transcribe", Prompt: "names"}); got.Prompt != "names" {
-		t.Errorf("prompt = %q for gpt-transcribe, want it kept", got.Prompt)
+	if got := newSTTSettings(STTConfig{Model: "gpt-transcribe", Prompt: "names"}); got.Prompt.Or("") != "names" {
+		t.Errorf("prompt = %v for gpt-transcribe, want it kept", got.Prompt)
+	}
+}
+
+// TestSTTUpdateOmitsUnsupportedPrompt checks a prompt given while the pipeline
+// runs is dropped for a model that rejects it, and reported as changed.
+func TestSTTUpdateOmitsUnsupportedPrompt(t *testing.T) {
+	c := newSTTConnector(STTConfig{APIKey: "k", Model: "gpt-transcribe", Prompt: "names"})
+	delta := &STTSettings{}
+	delta.Model = settings.Set(defaultSTTModel)
+	changed, err := settings.Apply(c.live, delta)
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if _, err := c.UpdateSettings(context.Background(), changed); err != nil {
+		t.Fatalf("UpdateSettings: %v", err)
+	}
+	if c.live.Prompt.Or("") != "" {
+		t.Errorf("prompt = %v, want it dropped for %s", c.live.Prompt, defaultSTTModel)
+	}
+	if changed["prompt"] != "names" {
+		t.Errorf("changed = %v, want the dropped prompt reported", changed)
+	}
+}
+
+// TestSTTUpdateSendsASessionUpdate checks a change made while the pipeline runs
+// reaches the open session as a session update, with no reconnect, and that the
+// language echoed on results follows it.
+func TestSTTUpdateSendsASessionUpdate(t *testing.T) {
+	endpoint, sent, _ := sttServer(t, []map[string]any{
+		{"type": sttEventCompleted, "transcript": "Hallo."},
+	})
+	conn := newSTTConnector(STTConfig{APIKey: "k", BaseURL: endpoint, Model: "gpt-transcribe"})
+	stream, err := conn.Connect(context.Background(), sttSampleRate)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer func() { _ = stream.Close() }()
+	<-sent // the session configuration the connection opened with
+
+	delta := &STTSettings{
+		NoiseReduction: settings.Set("near_field"),
+		Delay:          settings.Set("low"),
+		Prompt:         settings.Set("names"),
+	}
+	delta.Language = settings.Set("de")
+	changed, err := settings.Apply(conn.live, delta)
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	reopen, err := conn.UpdateSettings(context.Background(), changed)
+	if err != nil || reopen {
+		t.Fatalf("UpdateSettings = %v, %v, want no reopen", reopen, err)
+	}
+	update := <-sent
+	session, _ := update["session"].(map[string]any)
+	audio, _ := session[keyAudio].(map[string]any)
+	input, _ := audio["input"].(map[string]any)
+	transcription, _ := input["transcription"].(map[string]any)
+	if update[keyType] != msgSessionUpdate || transcription["language"] != "de" ||
+		transcription["prompt"] != "names" || transcription["delay"] != "low" {
+		t.Errorf("update = %v, want a session update with the new settings", update)
+	}
+	if nr, _ := input["noise_reduction"].(map[string]any); nr[keyType] != "near_field" {
+		t.Errorf("noise_reduction = %v, want near_field", input["noise_reduction"])
+	}
+
+	res, err := stream.Recv()
+	if err != nil || len(res) != 1 || res[0].Language != "de" {
+		t.Errorf("result = %+v, %v, want the updated language", res, err)
+	}
+}
+
+// TestSTTUpdateWithoutASessionSendsNothing checks a change made before a session
+// opens waits for the session to be configured with it.
+func TestSTTUpdateWithoutASessionSendsNothing(t *testing.T) {
+	c := newSTTConnector(STTConfig{APIKey: "k", Model: "gpt-transcribe"})
+	delta := &STTSettings{Delay: settings.Set("low")}
+	changed, _ := settings.Apply(c.live, delta)
+	if reopen, err := c.UpdateSettings(context.Background(), changed); err != nil || reopen {
+		t.Errorf("UpdateSettings = %v, %v, want nothing done", reopen, err)
+	}
+	transcription, _ := sessionInput(t, c)["transcription"].(map[string]any)
+	if transcription["delay"] != "low" {
+		t.Errorf("delay = %v, want the session opened with it", transcription["delay"])
 	}
 }

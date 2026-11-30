@@ -42,9 +42,9 @@ func TestSTTLetsTheLoopRunWhileItWaits(t *testing.T) {
 		_, _, _ = c.Read(ctx)
 	}))
 	t.Cleanup(srv.Close)
-	conn := &sttConnector{cfg: STTConfig{
+	conn := newSTTConnector(STTConfig{
 		APIKey: "k", BaseURL: "ws" + strings.TrimPrefix(srv.URL, "http"), Model: defaultSTTModel,
-	}}
+	})
 	if !conn.AwaitsIO() {
 		t.Fatal("the connector does not say its sessions run on the loop")
 	}

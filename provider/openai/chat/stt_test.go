@@ -85,7 +85,7 @@ func newSTTServer(t *testing.T, transcript string) (*httptest.Server, *uploaded)
 func transcribe(t *testing.T, srv *httptest.Server, cfg STTConfig, pcm []byte, rate int) string {
 	t.Helper()
 	cfg.BaseURL = srv.URL
-	tr := &transcriber{cfg: cfg, http: awaitio.Client(cfg.HTTPClient), shaper: defaultSTTShaper{}}
+	tr := newTranscriber(cfg, awaitio.Client(cfg.HTTPClient), defaultSTTShaper{})
 	text, err := tr.Transcribe(t.Context(), pcm, rate)
 	if err != nil {
 		t.Fatalf("Transcribe: %v", err)
@@ -93,18 +93,17 @@ func transcribe(t *testing.T, srv *httptest.Server, cfg STTConfig, pcm []byte, r
 	return text
 }
 
-// TestTranscribeResultCarriesTheResponse checks the transcript comes with the
-// response it was read from, which the transcription frame carries.
-func TestTranscribeResultCarriesTheResponse(t *testing.T) {
+// TestTranscriptCarriesTheResponse checks the transcript comes with the
+// response it was read from.
+func TestTranscriptCarriesTheResponse(t *testing.T) {
 	srv, _ := newSTTServer(t, "hello there")
-	tr := &transcriber{cfg: STTConfig{BaseURL: srv.URL}, http: awaitio.Client(nil), shaper: defaultSTTShaper{}}
+	got := transcripts(t, runnerFor(srv, STTConfig{}))
 
-	res, err := tr.TranscribeResult(t.Context(), make([]byte, 320), 16000)
-	if err != nil {
-		t.Fatalf("TranscribeResult: %v", err)
+	if len(got) != 1 {
+		t.Fatalf("transcripts = %v, want one", got)
 	}
-	if raw, ok := res.Raw.(map[string]any); res.Text != "hello there" || !ok || raw["text"] != "hello there" {
-		t.Errorf("result = %+v, want the transcript with the response", res)
+	if raw, ok := got[0].Result.(map[string]any); got[0].Text != "hello there" || !ok || raw["text"] != "hello there" {
+		t.Errorf("transcript = %q with %v, want it with the response", got[0].Text, got[0].Result)
 	}
 }
 
@@ -207,7 +206,7 @@ func TestTranscribeFields(t *testing.T) {
 	srv, got := newSTTServer(t, "")
 	transcribe(t, srv, STTConfig{APIKey: "k"}, []byte{0, 0}, 16000)
 
-	// gpt-4o-transcribe supports the plain json response format.
+	// The default model takes the plain json response format.
 	if got.fields["response_format"] != "json" {
 		t.Errorf("response_format = %q, want json", got.fields["response_format"])
 	}
@@ -271,11 +270,7 @@ func (sttShaper) Authorize(req *http.Request, apiKey string) {
 // authorization for transcription too.
 func TestNewShapedSTTUsesShaper(t *testing.T) {
 	srv, got := newSTTServer(t, "bonjour")
-	tr := &transcriber{
-		cfg:    STTConfig{APIKey: "azure-key", BaseURL: srv.URL},
-		http:   &http.Client{},
-		shaper: sttShaper{},
-	}
+	tr := newTranscriber(STTConfig{APIKey: "azure-key", BaseURL: srv.URL}, &http.Client{}, sttShaper{})
 	text, err := tr.Transcribe(t.Context(), []byte{0, 0}, 16000)
 	if err != nil {
 		t.Fatalf("Transcribe: %v", err)
@@ -306,11 +301,7 @@ func TestTranscribeStatusError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	tr := &transcriber{
-		cfg:    STTConfig{APIKey: "k", BaseURL: srv.URL},
-		http:   &http.Client{},
-		shaper: defaultSTTShaper{},
-	}
+	tr := newTranscriber(STTConfig{APIKey: "k", BaseURL: srv.URL}, &http.Client{}, defaultSTTShaper{})
 	_, err := tr.Transcribe(t.Context(), []byte{0, 0}, 16000)
 	if !errors.Is(err, errStatus) {
 		t.Fatalf("Transcribe error = %v, want errStatus", err)

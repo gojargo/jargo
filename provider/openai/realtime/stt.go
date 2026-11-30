@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"time"
 
@@ -69,6 +68,10 @@ type STTConfig struct {
 	// "xhigh". Empty leaves the field off. Only gpt-realtime-whisper, the default
 	// model, honors it.
 	Delay string `validate:"omitempty,oneof=minimal low medium high xhigh"`
+	// Settings overrides the starting settings, field by field: a field it
+	// does not give keeps its value, and one given no value (settings.Cleared)
+	// is left out of the session. It wins over the fields above.
+	Settings *STTSettings
 	// TurnDetection is the server-side VAD configuration. Nil, the default,
 	// turns it off and relies on a local VAD in the pipeline: when the VAD
 	// reports the user stopped, the service commits the audio buffer so the
@@ -129,18 +132,12 @@ func buildSTT(cfg STTConfig, opts ...stt.Option) *stt.StreamService {
 	if cfg.Model == "" {
 		cfg.Model = defaultSTTModel
 	}
-	cfg = omitUnsupportedPrompt(cfg)
-	return stt.NewStream("OpenAIRealtimeSTT", &sttConnector{cfg: cfg}, 0, opts...)
+	return stt.NewStream("OpenAIRealtimeSTT", newSTTConnector(cfg), 0, opts...)
 }
 
-// omitUnsupportedPrompt drops a prompt the configured model does not accept.
-func omitUnsupportedPrompt(cfg STTConfig) STTConfig {
-	if cfg.Model == defaultSTTModel && cfg.Prompt != "" {
-		slog.Warn("openai realtime stt: the model does not support a prompt; omitting it from the session",
-			"model", cfg.Model)
-		cfg.Prompt = ""
-	}
-	return cfg
+// newSTTConnector builds a connector, its settings taken from cfg.
+func newSTTConnector(cfg STTConfig) *sttConnector {
+	return &sttConnector{cfg: cfg, live: newSTTSettings(cfg)}
 }
 
 // serverVAD reports whether the server detects the turns: any turn detection
@@ -155,6 +152,12 @@ func (c STTConfig) serverVAD() bool {
 // keeps no state another task touches. So it runs on the loop (see AwaitsIO).
 type sttConnector struct {
 	cfg STTConfig
+	// live is what a caller may change while the pipeline runs. It is
+	// updated on the session's loop, where the sessions run too.
+	live *STTSettings
+	// stream is the session open now, which a settings change is sent to; nil
+	// when there is none.
+	stream *sttStream
 }
 
 // AwaitsIO reports that everything the sessions wait on is their wsutil
@@ -170,7 +173,7 @@ func (c *sttConnector) AwaitsIO() bool { return true }
 func (c *sttConnector) Metadata() stt.Metadata {
 	md := stt.Metadata{
 		TTFSP99: stt.TTFSP99Or(c.cfg.TTFSP99, stt.OpenAIRealtimeTTFSP99),
-		Model:   c.cfg.Model,
+		Model:   c.live.Model.Or(""),
 	}
 	if c.cfg.serverVAD() {
 		md.UserTurnStrategies = turns.ExternalStrategies(turns.ExternalStrategiesConfig{
@@ -211,23 +214,30 @@ func (c *sttConnector) Connect(ctx context.Context, _ int) (stt.Stream, error) {
 		_ = conn.Close(websocket.StatusInternalError, "session update failed")
 		return nil, err
 	}
-	return &sttStream{
-		conn: conn, ctx: ctx, lang: c.cfg.Language.BaseCode(), serverVAD: c.cfg.serverVAD(),
-	}, nil
+	s := &sttStream{conn: conn, ctx: ctx, live: c.live, serverVAD: c.cfg.serverVAD(), closed: c.forget}
+	c.stream = s
+	return s, nil
+}
+
+// forget clears s as the session open now, once it has closed.
+func (c *sttConnector) forget(s *sttStream) {
+	if c.stream == s {
+		c.stream = nil
+	}
 }
 
 // sessionUpdate configures the transcription session: the audio format, the
 // model, and the server-side turn detection that delimits each utterance.
 func (c *sttConnector) sessionUpdate() map[string]any {
-	transcription := map[string]any{"model": c.cfg.Model}
-	if lang := c.cfg.Language.BaseCode(); lang != "" {
+	transcription := map[string]any{"model": c.live.Model.Or("")}
+	if lang := c.live.languageCode(); lang != "" {
 		transcription["language"] = lang
 	}
-	if c.cfg.Prompt != "" {
-		transcription["prompt"] = c.cfg.Prompt
+	if prompt := c.live.Prompt.Or(""); prompt != "" {
+		transcription["prompt"] = prompt
 	}
-	if c.cfg.Delay != "" {
-		transcription["delay"] = c.cfg.Delay
+	if delay := c.live.Delay.Or(""); delay != "" {
+		transcription["delay"] = delay
 	}
 
 	input := map[string]any{
@@ -242,8 +252,8 @@ func (c *sttConnector) sessionUpdate() map[string]any {
 		input["turn_detection"] = td
 	}
 	// An empty configuration leaves the field off, keeping the session default.
-	if c.cfg.NoiseReduction != "" {
-		input["noise_reduction"] = map[string]any{keyType: c.cfg.NoiseReduction}
+	if nr := c.live.NoiseReduction.Or(""); nr != "" {
+		input["noise_reduction"] = map[string]any{keyType: nr}
 	}
 
 	return map[string]any{
@@ -258,8 +268,11 @@ func (c *sttConnector) sessionUpdate() map[string]any {
 type sttStream struct {
 	conn *wsutil.Conn
 	ctx  context.Context
-	// lang is the configured language echoed on results, or "".
-	lang string
+	// live is the service's settings, whose language is echoed on results. It
+	// is read on the session's loop, where it changes.
+	live *STTSettings
+	// closed is told once the session is closed.
+	closed func(s *sttStream)
 	// serverVAD reports whether the server delimits the utterances. When it
 	// does not, the service commits the audio buffer on the local VAD's stop.
 	serverVAD bool
@@ -319,14 +332,14 @@ func (s *sttStream) Recv() ([]stt.Result, error) {
 				continue
 			}
 			s.partial += m.Delta
-			return []stt.Result{{Text: s.partial, Final: false, Language: s.lang, Raw: rawEvent(data)}}, nil
+			return []stt.Result{{Text: s.partial, Final: false, Language: s.language(), Raw: rawEvent(data)}}, nil
 		case sttEventCompleted:
 			s.partial = ""
 			if m.Transcript == "" {
 				continue
 			}
 			return []stt.Result{{
-				Text: m.Transcript, Final: true, EndOfTurn: s.serverVAD, Language: s.lang, Raw: rawEvent(data),
+				Text: m.Transcript, Final: true, EndOfTurn: s.serverVAD, Language: s.language(), Raw: rawEvent(data),
 			}}, nil
 		case sttEventSpeechStarted:
 			return []stt.Result{{Speech: stt.SpeechStarted}}, nil
@@ -362,7 +375,24 @@ func (s *sttStream) Finalize() error {
 
 // Close tears the session down.
 func (s *sttStream) Close() error {
+	if s.closed != nil {
+		s.closed(s)
+	}
 	return s.conn.Close(websocket.StatusNormalClosure, "")
+}
+
+// language is the language echoed on results, as the API names it, or "".
+func (s *sttStream) language() string {
+	if s.live == nil {
+		return ""
+	}
+	return s.live.languageCode()
+}
+
+// languageCode is the language setting as the API names it, its ISO 639-1
+// base code, or "" for none.
+func (s *STTSettings) languageCode() string {
+	return language.Language(s.Language.Or("")).BaseCode()
 }
 
 // Websocket is the session's connection, implementing stt.WebsocketStream.

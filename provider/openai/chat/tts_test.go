@@ -21,7 +21,7 @@ import (
 func speak(t *testing.T, srv *httptest.Server, cfg TTSConfig, text string) ([]byte, int) {
 	t.Helper()
 	cfg.BaseURL = srv.URL
-	s := &synthesizer{cfg: cfg, http: awaitio.Client(cfg.HTTPClient)}
+	s := newSynthesizer(cfg, awaitio.Client(cfg.HTTPClient))
 
 	var pcm bytes.Buffer
 	rate := 0
@@ -200,7 +200,7 @@ func TestRunTTSStatusError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	s := &synthesizer{cfg: TTSConfig{APIKey: "k", BaseURL: srv.URL}, http: &http.Client{}}
+	s := newSynthesizer(TTSConfig{APIKey: "k", BaseURL: srv.URL}, &http.Client{})
 	err := s.RunTTS(t.Context(), "hi", "", func(frames.Frame) error {
 		t.Error("a frame was yielded for a failed request")
 		return nil
@@ -215,7 +215,7 @@ func TestRunTTSStatusError(t *testing.T) {
 func TestRunTTSYieldError(t *testing.T) {
 	srv, _, _ := newTTSServer(t, bytes.Repeat([]byte{1}, 4096))
 
-	s := &synthesizer{cfg: TTSConfig{APIKey: "k", BaseURL: srv.URL}, http: &http.Client{}}
+	s := newSynthesizer(TTSConfig{APIKey: "k", BaseURL: srv.URL}, &http.Client{})
 	err := s.RunTTS(t.Context(), "hi", "", func(frames.Frame) error { return errDownstream })
 	if !errors.Is(err, errDownstream) {
 		t.Fatalf("RunTTS error = %v, want the downstream error", err)
