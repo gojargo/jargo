@@ -14,6 +14,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **Sarvam realtime speech-to-text.** `sarvam.NewRealtimeSTT` streams to
+  Sarvam's realtime endpoint with server or manual endpointing, applies runtime
+  settings with `config.update`, and stops retrying when a fatal error event
+  says the key, model or a setting was refused.
+- **Sarvam speech-to-text over the REST API.** `sarvam.NewHTTPSTT` transcribes
+  each VAD segment with one request, splitting segments longer than 30 seconds.
+- **AssemblyAI speech-to-text over the Sync API.** `assemblyai.NewSyncSTT`
+  transcribes each segment with one request, pre-warms the connection and
+  carries recent conversation context itself.
+- **STT providers can act on assistant replies.** A provider implementing
+  `stt.AssistantTurnProcessor` is handed each completed reply; a segmented
+  provider implementing `stt.SpeechStarter` is told when the user starts
+  speaking.
 - **Deepgram STT redacts its usage records on request.** `RedactUsage` on
   `deepgram.Config` and on the settings of both Deepgram STT services stores
   `keyterm`, `keywords`, `replace`, `search` and the extra parameters (plus
@@ -38,6 +51,24 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `voice-plivo-http`.
 - **`wsutil.Conn.ResponseHeader`** gives the header of the response that
   accepted the handshake, where a provider names the session it opened.
+
+### Changed
+
+- **Sarvam streaming STT settings change at runtime.** `sarvam.STTSettings`
+  holds the model, language and VAD controls. VAD signals now propose turns and
+  fire `on_speech_started`, `on_speech_stopped` and `on_utterance_end`; without
+  them the VAD stop flushes. `Keyterms` and `Keepalive` are added. Languages
+  Sarvam is not verified for are now sent as they stand.
+- **AssemblyAI streaming STT settings change at runtime.**
+  `assemblyai.STTSettings` holds every setting and adds the U3 Pro voice focus,
+  mode, interruption delay, context carryover (`agent_context`,
+  `previous_context_n_turns`), continuous partials, `max_speakers`,
+  `filter_profanity` and `speaker_format`. Assistant replies are sent as
+  carryover context, and final turns carry speaker labels.
+- **Smallest STT settings change at runtime.** `smallest.STTSettings` adds
+  `eou_timeout_ms`, emotion and gender detection, ITN normalization,
+  `no_format_delay` and `speaker_format`; diarized finals are split by speaker,
+  and pulse-2 is English-only. The language now defaults to English.
 
 ### Fixed
 
