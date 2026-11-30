@@ -65,7 +65,7 @@ func synth(url string, opts ...func(*Config)) *synthesizer {
 	if cfg.SampleRate == 0 {
 		cfg.SampleRate = modelSampleRate(cfg.Model)
 	}
-	return &synthesizer{cfg: cfg, http: &http.Client{}}
+	return newSynthesizer(cfg, &http.Client{})
 }
 
 // run performs a synthesis and returns the PCM it emitted.

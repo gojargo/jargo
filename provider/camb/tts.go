@@ -40,12 +40,22 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 	if cfg.SampleRate == 0 {
 		cfg.SampleRate = modelSampleRate(cfg.Model)
 	}
-	return tts.New("CambTTS", &synthesizer{cfg: cfg, http: awaitio.Client(nil)}, opts...)
+	return tts.New("CambTTS", newSynthesizer(cfg, awaitio.Client(nil)), opts...)
+}
+
+// newSynthesizer builds a synthesizer sending through client, its settings
+// taken from cfg.
+func newSynthesizer(cfg Config, client *http.Client) *synthesizer {
+	return &synthesizer{cfg: cfg, http: client, live: newTTSSettings(cfg)}
 }
 
 type synthesizer struct {
 	cfg  Config
 	http *http.Client
+	// live is what a caller may change while the pipeline runs, and what every
+	// request is built from. Updates and requests both run on the session's
+	// loop, so a request never sees an update half applied.
+	live *TTSSettings
 }
 
 // SampleRate reports the requested PCM output rate.
@@ -68,18 +78,20 @@ func modelSampleRate(model string) int {
 
 // requestBody builds the Camb.ai request body for text.
 func (s *synthesizer) requestBody(text string) ([]byte, error) {
+	live := s.live
+	model := live.Model.Or("")
 	m := map[string]any{
 		"text":         text,
-		"voice_id":     s.cfg.VoiceID,
-		"language":     cambLanguage(s.cfg.Language),
-		"speech_model": s.cfg.Model,
+		"voice_id":     live.Voice.Or(defaultVoiceID),
+		"language":     live.language(),
+		"speech_model": model,
 		"output_configuration": map[string]any{
 			"format":      "pcm_s16le",
 			"sample_rate": s.cfg.SampleRate,
 		},
 	}
-	if s.cfg.Model == instructModel && s.cfg.UserInstructions != "" {
-		m["user_instructions"] = s.cfg.UserInstructions
+	if instructions := live.UserInstructions.Or(""); model == instructModel && instructions != "" {
+		m["user_instructions"] = instructions
 	}
 	return json.Marshal(m)
 }

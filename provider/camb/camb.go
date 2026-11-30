@@ -41,8 +41,13 @@ type Config struct {
 	// 48 kHz for mars-pro).
 	SampleRate int
 	// UserInstructions guide delivery for the mars-instruct model only; empty
-	// omits them and other models ignore them.
+	// omits them and other models ignore them. It seeds the user_instructions
+	// setting.
 	UserInstructions string
+	// Settings overrides the starting settings, field by field: a field it
+	// does not give keeps its value. It wins over the fields above; the output
+	// rate stays the one the configured model gives.
+	Settings *TTSSettings
 }
 
 // Validate reports whether the configuration is usable.
