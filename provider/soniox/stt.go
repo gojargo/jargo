@@ -16,7 +16,6 @@ import (
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
-	"github.com/gojargo/jargo/service/wsutil"
 )
 
 // STTService is the Soniox speech-to-text service NewSTT builds.
@@ -186,6 +185,10 @@ type Settings struct {
 	EndpointLatencyAdjustmentLevel settings.Opt[int] `settings:"endpoint_latency_adjustment_level"`
 	// ClientReferenceID labels the session in Soniox's own records.
 	ClientReferenceID settings.Opt[string] `settings:"client_reference_id"`
+	// EnableReconnect reconnects a dropped connection to the same Soniox
+	// stream, keeping the transcript and the audio sent around the drop.
+	// Soniox bills the up to 20 s a dropped stream waits for the reconnect.
+	EnableReconnect settings.Opt[bool] `settings:"enable_reconnect"`
 }
 
 // ApplyUpdate merges an update, implementing settings.Updater. Soniox reads the
@@ -258,6 +261,7 @@ func newSTTSettings(cfg Config) *Settings {
 	if cfg.ClientReferenceID != "" {
 		s.ClientReferenceID = settings.Set(cfg.ClientReferenceID)
 	}
+	s.EnableReconnect = settings.Set(cfg.EnableReconnect != nil && *cfg.EnableReconnect)
 	if cfg.Context != nil {
 		s.Context = settings.Set(*cfg.Context)
 	}
@@ -317,16 +321,31 @@ func (c *connector) WebsocketOptions() wsservice.Options { return c.cfg.Websocke
 // Connect dials the WebSocket, authenticated by the API key in its handshake
 // header, and sends the config message.
 func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, error) {
-	conn, err := c.cfg.Websocket.Dial(ctx, c.cfg.URL, authHeader(c.cfg.APIKey), readLimit)
+	conn, err := c.connectTo(ctx, c.cfg.URL)
 	if err != nil {
 		return nil, err
 	}
 
 	if err := conn.Write(ctx, websocket.MessageText, c.config(sampleRate)); err != nil {
-		_ = conn.Close(websocket.StatusInternalError, "config failed")
+		_ = conn.CloseNow()
 		return nil, err
 	}
-	return &stream{conn: conn, ctx: ctx, report: c.reportError}, nil
+	var session wsservice.Connection = conn
+	// Wrapped after the configuration, which Soniox leaves out of the client
+	// messages it counts.
+	if c.live.EnableReconnect.Or(false) {
+		session = newReconnectingConn(conn, c.connectTo, defaultReconnectOptions())
+	}
+	return &stream{conn: session, ctx: ctx, report: c.reportError}, nil
+}
+
+// connectTo opens a connection to a Soniox URL, authenticated with the API key.
+func (c *connector) connectTo(ctx context.Context, url string) (streamConn, error) {
+	conn, err := c.cfg.Websocket.Dial(ctx, url, authHeader(c.cfg.APIKey), readLimit)
+	if err != nil {
+		return nil, err
+	}
+	return conn, nil
 }
 
 // reportError puts an error Soniox sent in a session on the pipeline. Its code
@@ -372,6 +391,9 @@ func (c *connector) config(sampleRate int) []byte {
 	putOpt(cfg, "endpoint_sensitivity", c.live.EndpointSensitivity)
 	putOpt(cfg, "endpoint_latency_adjustment_level", c.live.EndpointLatencyAdjustmentLevel)
 	putOpt(cfg, "client_reference_id", c.live.ClientReferenceID)
+	if c.live.EnableReconnect.Or(false) {
+		cfg["enable_reconnect"] = true
+	}
 
 	b, _ := json.Marshal(cfg) //nolint:errchkjson // map of known-serializable values
 	return b
@@ -385,7 +407,7 @@ func putOpt[T any](cfg map[string]any, key string, o settings.Opt[T]) {
 }
 
 type stream struct {
-	conn *wsutil.Conn
+	conn wsservice.Connection
 	ctx  context.Context
 	// report puts an error Soniox sent on the pipeline.
 	report func(ctx context.Context, code json.RawMessage, message string)

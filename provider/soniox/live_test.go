@@ -314,7 +314,8 @@ func TestEndpointAndFinalizePushOneTranscription(t *testing.T) {
 func TestTeardownCompletesWhenTheEndOfAudioSendFails(t *testing.T) {
 	s, got := dialSoniox(t, Config{})
 	// The connection is gone under the stream, so the end-of-audio send fails.
-	_ = s.conn.CloseNow()
+	conn, _ := s.conn.(streamConn)
+	_ = conn.CloseNow()
 	waitEnded(t, got)
 
 	done := make(chan struct{})
@@ -845,5 +846,65 @@ func TestConnectEnablesEndpointDetection(t *testing.T) {
 	_, got := dialSoniox(t, Config{})
 	if on := handshakeOf(t, got)["enable_endpoint_detection"]; on != true {
 		t.Errorf("enable_endpoint_detection = %v, want true", on)
+	}
+}
+
+func TestConnectRequestsReconnectOnlyWhenEnabled(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		_, got := dialSoniox(t, Config{EnableReconnect: &enabled})
+
+		value, present := handshakeOf(t, got)["enable_reconnect"]
+		if present != enabled || (enabled && value != true) {
+			t.Errorf("enabled %v: handshake enable_reconnect = %v (present %v)", enabled, value, present)
+		}
+	}
+}
+
+func TestConnectWrapsTheConnectionOnlyWhenReconnectIsEnabled(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		s, _ := dialSoniox(t, Config{EnableReconnect: &enabled})
+
+		if _, wrapped := s.conn.(*reconnectingConn); wrapped != enabled {
+			t.Errorf("enabled %v: the session's connection is a %T", enabled, s.conn)
+		}
+		if s.conn.Closed() {
+			t.Errorf("enabled %v: the connection reads as closed", enabled)
+		}
+	}
+}
+
+func TestAudioAfterTheConfigIsSentThroughTheReconnectingConnection(t *testing.T) {
+	enabled := true
+	s, got := dialSoniox(t, Config{EnableReconnect: &enabled})
+	handshakeOf(t, got)
+
+	if err := s.Send([]byte("audio")); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	select {
+	case audio := <-got.audio:
+		if string(audio) != "audio" {
+			t.Errorf("the server saw %q, want the audio", audio)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no audio reached the server")
+	}
+	conn, _ := s.conn.(*reconnectingConn)
+	if n := conn.tracker.sentCount; n != 1 {
+		t.Errorf("%d messages counted, want the audio alone after the configuration", n)
+	}
+}
+
+func TestDisconnectingClosesTheReconnectingConnection(t *testing.T) {
+	enabled := true
+	s, got := dialSoniox(t, Config{EnableReconnect: &enabled})
+
+	// A close, with status 1000, ends the Soniox stream.
+	if err := s.Close(); err != nil {
+		t.Errorf("Close: %v", err)
+	}
+	waitEnded(t, got)
+	if !s.conn.Closed() {
+		t.Error("the connection reads as open after the session closed")
 	}
 }

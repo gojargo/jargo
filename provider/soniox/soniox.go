@@ -86,6 +86,11 @@ type Config struct {
 	// ClientReferenceID labels the session in Soniox's own records; empty omits
 	// it.
 	ClientReferenceID string
+	// EnableReconnect reconnects a dropped connection to the same Soniox
+	// stream, keeping the transcript and the audio sent around the drop. Soniox
+	// bills the up to 20 s a dropped stream waits for the reconnect. Nil leaves
+	// it off.
+	EnableReconnect *bool
 
 	// TTFSP99 overrides the measured transcript latency the turn strategies
 	// size their wait by; nil uses stt.SonioxTTFSP99, and zero means no wait.

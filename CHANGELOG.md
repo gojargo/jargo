@@ -19,9 +19,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `keyterm`, `keywords`, `replace`, `search` and the extra parameters (plus
   `custom_topic` and `custom_intent` on pre-recorded requests) as `[REDACTED]`
   in Deepgram's usage records. Transcription is unaffected.
+- **Soniox STT can resume a dropped stream.** `EnableReconnect` on
+  `soniox.Config` and its settings follows Soniox's stream reconnect: a
+  dropped connection, or one whose pong is late, reconnects to the same stream
+  and resends the audio Soniox is missing, so no audio or transcript is lost.
+  Off by default, since Soniox bills the up to 20 s a dropped stream waits for
+  the reconnect.
 
 ### Fixed
 
+- **A Soniox STT session whose configuration message cannot be sent is
+  aborted** rather than closed with the closing handshake.
 - **The last chunk of a bot turn keeps the channel count of its audio.** The
   partial chunk flushed when a turn ends was labeled with `AudioOutChannels`
   instead of the channels of the audio it held, so mono audio sent through a
