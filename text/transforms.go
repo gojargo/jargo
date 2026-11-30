@@ -1,6 +1,7 @@
 package text
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -900,7 +901,7 @@ func ExpandNumbers(digitCutoff int) Transform {
 // They are the same word for a unit that does not inflect, "hertz" say.
 type unitForms struct{ singular, plural string }
 
-//nolint:gochecknoglobals // compiled once, immutable
+//nolint:gochecknoglobals,goconst // compiled once, immutable; spoken forms read best spelled out
 var (
 	// unitMap maps a unit abbreviation to its singular and plural spoken forms.
 	unitMap = map[string]unitForms{
@@ -934,10 +935,27 @@ var (
 		"mhz": {"megahertz", "megahertz"},
 		"ghz": {"gigahertz", "gigahertz"},
 	}
+	// perUnitMap maps a time unit written after a slash to its spoken form,
+	// making the unit before the slash a rate: "km/h", "m/s", "MB/s".
+	perUnitMap = map[string]string{
+		"h":      "hour",
+		"hr":     "hour",
+		"hour":   "hour",
+		"s":      "second",
+		"sec":    "second",
+		"second": "second",
+		"min":    "minute",
+		"minute": "minute",
+	}
 	// Single-letter units that are also common English words: expand only when
 	// they immediately follow a digit with no space ("5m", not "1 m people").
 	ambiguousUnits = map[string]bool{"in": true, "m": true, "g": true, "l": true}
 
+	// A rate expands whole, so it is matched before single units. The slash
+	// marks any unit as one, so even an ambiguous unit may follow a space
+	// ("9.8 m/s").
+	rateRE = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(` + longestFirst(slices.Collect(maps.Keys(unitMap))) +
+		`)/(` + longestFirst(slices.Collect(maps.Keys(perUnitMap))) + `)\b`)
 	// Unambiguous units allow optional whitespace between the number and the
 	// unit, and match in any case.
 	unitRE = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(` + unitAlternation(false) + `)\b`)
@@ -956,8 +974,7 @@ var (
 )
 
 // unitAlternation builds a regex alternation of the ambiguous or unambiguous
-// unit abbreviations, plus any extra spellings of them, longest first so a
-// longer unit wins over a prefix of it ("mph" before "mi").
+// unit abbreviations, plus any extra spellings of them.
 func unitAlternation(ambiguous bool, extra ...string) string {
 	units := slices.Clone(extra)
 	for u := range unitMap {
@@ -965,13 +982,20 @@ func unitAlternation(ambiguous bool, extra ...string) string {
 			units = append(units, u)
 		}
 	}
-	sort.Slice(units, func(i, j int) bool {
-		if len(units[i]) != len(units[j]) {
-			return len(units[i]) > len(units[j])
+	return longestFirst(units)
+}
+
+// longestFirst builds a regex alternation of words, longest first so a longer
+// word wins over a prefix of it ("mph" before "mi").
+func longestFirst(words []string) string {
+	words = slices.Clone(words)
+	sort.Slice(words, func(i, j int) bool {
+		if len(words[i]) != len(words[j]) {
+			return len(words[i]) > len(words[j])
 		}
-		return units[i] < units[j]
+		return words[i] < words[j]
 	})
-	return strings.Join(units, "|")
+	return strings.Join(words, "|")
 }
 
 // ExpandUnits expands unit abbreviations after a number into their spoken form,
@@ -988,6 +1012,9 @@ func ExpandUnits(text string) string {
 		return g[1] + " " + forms.plural
 	}
 	text = expandDegrees(text)
+	text = replaceAllSubmatch(rateRE, text, func(g []string) string {
+		return expand(g) + " per " + perUnitMap[strings.ToLower(g[3])]
+	})
 	text = replaceAllSubmatch(unitRE, text, expand)
 	return replaceAllSubmatch(ambiguousUnitRE, text, expand)
 }

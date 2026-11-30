@@ -22,6 +22,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   read "25 degrees Celsius", "98.6 degrees Fahrenheit" and "90 degrees",
   instead of leaving the sign for the TTS engine. A degree sign followed by
   another letter or a digit (`40°N`, `40°30′`) is unchanged.
+- **`text.ExpandUnits` reads a rate whole.** `100 km/h` read "100
+  kilometers/h" and `9.8 m/s` was left alone. A unit followed by a time unit
+  after a slash (`/h`, `/hr`, `/s`, `/sec`, `/min`, ...) now reads as a rate:
+  "100 kilometers per hour", "100 megabytes per second".
 
 ## [1.1.0] - 2026-11-29
 
