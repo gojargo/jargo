@@ -2,8 +2,10 @@
 //
 // NewSTT is speech-to-text over AssemblyAI's Universal-Streaming (v3)
 // WebSocket. It streams audio and pushes InterimTranscriptionFrames and
-// finalized TranscriptionFrames downstream. A turn is finalized once AssemblyAI
-// reports a formatted end-of-turn, which marks the end of the user's speech.
+// TranscriptionFrames downstream. By default the pipeline's own turn detection
+// decides where a turn ends, and AssemblyAI is asked to finalize on each VAD
+// stop; with Config.VADForceTurnEndpoint off, AssemblyAI's model decides and the
+// service proposes the turn boundaries it reports.
 //
 // NewTTS is text-to-speech over AssemblyAI's Streaming TTS WebSocket, which
 // synthesizes text into streamed PCM audio with per-word timings.
@@ -46,6 +48,12 @@ const (
 //
 //nolint:gochecknoglobals // sentinel error
 var errTooManyLanguages = errors.New("assemblyai: too many declared languages")
+
+// errTurnDetectionNotSupported is returned when AssemblyAI's own turn detection
+// is asked of a model that is not U3 Pro, which does not report SpeechStarted.
+//
+//nolint:gochecknoglobals // sentinel error
+var errTurnDetectionNotSupported = errors.New("assemblyai: turn detection mode requires a U3 Pro model")
 
 // errPromptNotSupported is returned when a prompt is set for a model that is not
 // U3 Pro, which the server rejects.
@@ -103,6 +111,30 @@ type Config struct {
 	SampleRate int
 	// Encoding is the audio encoding; empty uses "pcm_s16le".
 	Encoding string
+	// VADForceTurnEndpoint says who decides where a user turn ends; nil means
+	// true.
+	//
+	// When true, the pipeline's turn detection (a VAD with a smart-turn
+	// analyzer, say) decides, and AssemblyAI is made to return its finals as
+	// soon as it can. On a U3 Pro model MinTurnSilence defaults to 100 ms and
+	// MaxTurnSilence is always set to match it, so the two do not both detect
+	// the turn; on any other model EndOfTurnConfidenceThreshold is 1.0 and
+	// MinTurnSilence 160 ms. Each VADUserStoppedSpeakingFrame sends a
+	// ForceEndpoint, whose formatted turn closes the utterance, and the service
+	// proposes no turn boundaries.
+	//
+	// When false, AssemblyAI's model decides, which only U3 Pro models support:
+	// the settings are left to the server's defaults, nothing is sent on a VAD
+	// stop, and the service proposes the turn's start on SpeechStarted and its
+	// end with the final transcript, recommending the external user turn
+	// strategies that act on those proposals.
+	VADForceTurnEndpoint *bool
+	// ShouldInterrupt barges in when AssemblyAI detects the user speaking; nil
+	// enables it. It only applies with VADForceTurnEndpoint off, and is passed
+	// along to the user turn strategies the service recommends, which own the
+	// interruption; strategies the application configures itself override the
+	// recommendation and this setting with it.
+	ShouldInterrupt *bool
 	// Model selects the speech model (sent as speech_model); empty uses
 	// "assemblyai-stt-3-7-realtime-agent". The Universal-3 Pro models
 	// ("universal-3-5-pro", "universal-3-6-pro" and
@@ -218,7 +250,12 @@ func (cfg Config) Validate() error {
 	if err := validate.Struct(cfg); err != nil {
 		return err
 	}
-	if model := cmp.Or(cfg.Model, defaultModel); cfg.Prompt != "" && !isU3ProModel(model) {
+	model := cmp.Or(cfg.Model, defaultModel)
+	if !cfg.forceTurns() && !isU3ProModel(model) {
+		return fmt.Errorf("%w for SpeechStarted support: set VADForceTurnEndpoint for %s, "+
+			"or use the %s model", errTurnDetectionNotSupported, model, defaultModel)
+	}
+	if cfg.Prompt != "" && !isU3ProModel(model) {
 		return fmt.Errorf("%w: the server rejects it for model %s; use KeytermsPrompt instead, "+
 			"or switch to a U3 Pro model to use Prompt (optionally combined with KeytermsPrompt). "+
 			"See https://www.assemblyai.com/docs/streaming/universal-3-pro", errPromptNotSupported, model)
@@ -228,4 +265,10 @@ func (cfg Config) Validate() error {
 		return fmt.Errorf("%w: %d declared, at most %d accepted", errTooManyLanguages, n, maxLanguageCodes)
 	}
 	return nil
+}
+
+// forceTurns reports whether the pipeline's turn detection decides where a turn
+// ends (see Config.VADForceTurnEndpoint).
+func (cfg *Config) forceTurns() bool {
+	return cfg.VADForceTurnEndpoint == nil || *cfg.VADForceTurnEndpoint
 }

@@ -1,12 +1,14 @@
 package assemblyai
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -133,19 +135,66 @@ func TestConnectCarriesTheU3ProSettings(t *testing.T) {
 	}
 }
 
-// TestSendWritesAudioAsBinary checks audio goes out as binary frames.
+// TestSendWritesAudioAsBinary checks audio goes out as binary frames of 50 ms,
+// a part chunk held until the rest of it arrives.
 func TestSendWritesAudioAsBinary(t *testing.T) {
 	s, got := dialAAI(t, Config{})
-	if err := s.Send([]byte{4, 5, 6}); err != nil {
+	// 50 ms at 16 kHz is 1600 bytes.
+	first, second := make([]byte, 1000), make([]byte, 1000)
+	for i := range first {
+		first[i], second[i] = 4, 5
+	}
+	if err := s.Send(first); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	select {
 	case audio := <-got.audio:
-		if string(audio) != string([]byte{4, 5, 6}) {
-			t.Errorf("the server saw %v, want the PCM that was sent", audio)
+		t.Fatalf("the server saw %d bytes before a whole chunk was held", len(audio))
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := s.Send(second); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	select {
+	case audio := <-got.audio:
+		if want := slices.Concat(first, second[:600]); !bytes.Equal(audio, want) {
+			t.Errorf("the server saw %d bytes, want the first 1600 sent", len(audio))
 		}
 	case <-time.After(3 * time.Second):
 		t.Error("no audio reached the server")
+	}
+}
+
+// TestDrainSendsTheHeldAudioFirst checks the audio held short of a chunk is
+// sent ahead of the Terminate, so the end of what the user said is
+// transcribed.
+func TestDrainSendsTheHeldAudioFirst(t *testing.T) {
+	s, got := dialAAI(t, Config{})
+	if err := s.Send([]byte{1, 2}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	drainer, ok := s.(stt.Drainer)
+	if !ok {
+		t.Fatal("the session cannot be drained")
+	}
+	if _, err := drainer.Drain(); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+	select {
+	case audio := <-got.audio:
+		if !bytes.Equal(audio, []byte{1, 2}) {
+			t.Errorf("the server saw %v, want the held audio", audio)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the held audio was never sent")
+	}
+	select {
+	case msg := <-got.text:
+		if !strings.Contains(msg, "Terminate") {
+			t.Errorf("the server saw %q, want a Terminate", msg)
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("nothing was sent after the audio")
 	}
 }
 
@@ -163,7 +212,9 @@ func TestRecvTreatsAnUnformattedTurnAsInterim(t *testing.T) {
 
 	got.send <- `{"type":"Turn","transcript":"Hello there.","end_of_turn":true,"turn_is_formatted":true}`
 	r = recvAAI(t, s)
-	if len(r) != 1 || !r[0].Final || !r[0].EndOfTurn || r[0].Text != "Hello there." {
+	// The pipeline decides the turns by default, so the turn is final and
+	// closes the utterance only as the answer to a ForceEndpoint.
+	if len(r) != 1 || !r[0].Final || !r[0].FromFinalize || r[0].Text != "Hello there." {
 		t.Errorf("the formatted turn = %+v, want it final", r)
 	}
 }

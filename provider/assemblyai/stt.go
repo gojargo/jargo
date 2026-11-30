@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/internal/query"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -29,6 +31,38 @@ const (
 	maxAgentContext = 1500
 	// updateConfiguration is the message that changes a live session.
 	updateConfiguration = "UpdateConfiguration"
+	// sttAudioChunk is how much audio goes out per message.
+	sttAudioChunk = 50 * time.Millisecond
+	// minLanguageConfidence is the confidence a detected language needs to
+	// label a transcript; below it the transcript is labeled English.
+	minLanguageConfidence = 0.7
+	// forcedMinTurnSilence is the turn silence, in ms, a U3 Pro model ends a
+	// turn on when the pipeline decides the turns, so its finals come as soon
+	// as they can.
+	forcedMinTurnSilence = 100
+	// forcedUniversalMinTurnSilence and forcedUniversalEndOfTurnConfidence do
+	// the same for the models that are not U3 Pro, which turn their semantic
+	// turn detection off.
+	forcedUniversalMinTurnSilence      = 160
+	forcedUniversalEndOfTurnConfidence = 1.0
+)
+
+// EventEndOfTurn fires when AssemblyAI ends a turn, after the turn's final
+// transcript has been pushed, with that transcript (speaker formatted when
+// diarization is on):
+//
+//	event.On(svc.Events(), assemblyai.EventEndOfTurn,
+//	    func(ctx context.Context, transcript string) { ... })
+//
+// With VADForceTurnEndpoint on (the default) it fires on every turn AssemblyAI
+// finalizes, so possibly several times per user turn.
+const EventEndOfTurn = "on_end_of_turn"
+
+// The message types read from the session.
+const (
+	msgTurn          = "Turn"
+	msgSpeechStarted = "SpeechStarted"
+	msgTermination   = "Termination"
 )
 
 // The settings names, as an update spells them.
@@ -62,7 +96,9 @@ func buildSTT(cfg Config, opts ...stt.Option) *stt.StreamService {
 	c := newConnector(cfg)
 	c.cfg.warnLanguageSettings()
 	c.cfg.warnU3ProSettings()
+	c.cfg.warnTurnSettings()
 	svc := stt.NewStream("AssemblyAISTT", c, cfg.SampleRate, opts...)
+	svc.Events().Register(EventEndOfTurn, false)
 	// The connector reports through the service it drives.
 	c.svc = svc
 	return svc
@@ -160,7 +196,43 @@ func newSTTSettings(cfg Config) *STTSettings {
 	s.VoiceFocus = optString(cfg.VoiceFocus)
 	s.VoiceFocusThreshold = optPtr(cfg.VoiceFocusThreshold)
 	s.Mode = optString(cfg.Mode)
+	if cfg.forceTurns() {
+		forceTurnSettings(s, isU3ProModel(cfg.Model))
+	}
 	return s
+}
+
+// forceTurnSettings makes AssemblyAI return its finals as soon as it can, for
+// the pipeline's turn detection to decide where the turn ends; the VAD stop is
+// the ceiling. A U3 Pro model ends a turn on its minimum silence, 100 ms unless
+// set, with the maximum always matching it so the two do not both detect the
+// turn. Any other model has its semantic turn detection turned off and a
+// minimum silence of 160 ms.
+func forceTurnSettings(s *STTSettings, u3Pro bool) {
+	if u3Pro {
+		silence := s.MinTurnSilence.Or(forcedMinTurnSilence)
+		s.MinTurnSilence = settings.Set(silence)
+		s.MaxTurnSilence = settings.Set(silence)
+		return
+	}
+	s.EndOfTurnConfidenceThreshold = settings.Set(forcedUniversalEndOfTurnConfidence)
+	s.MinTurnSilence = settings.Set(forcedUniversalMinTurnSilence)
+}
+
+// warnTurnSettings reports a maximum turn silence that the pipeline deciding
+// the turns overrides.
+func (cfg *Config) warnTurnSettings() {
+	if !cfg.forceTurns() || !isU3ProModel(cfg.Model) || cfg.MaxTurnSilence == nil {
+		return
+	}
+	silence := forcedMinTurnSilence
+	if cfg.MinTurnSilence != nil {
+		silence = *cfg.MinTurnSilence
+	}
+	slog.Warn("assemblyai: MaxTurnSilence is overridden to match MinTurnSilence while "+
+		"VADForceTurnEndpoint is on, so AssemblyAI and the pipeline do not both detect the turn; "+
+		"turn VADForceTurnEndpoint off to use it as it is",
+		"max_turn_silence", *cfg.MaxTurnSilence, "sent", silence)
 }
 
 func boolOr(v *bool, def bool) bool {
@@ -211,12 +283,20 @@ func (c *connector) Settings() any { return c.live }
 func (c *connector) ServiceLanguage(l language.Language) string { return resolveLanguage(l) }
 
 // Metadata reports the model in use and the transcript latency the turn
-// strategies size their wait by.
+// strategies size their wait by. With AssemblyAI deciding the turns it
+// recommends the external user turn strategies, which resolve the boundaries
+// the service proposes; otherwise the service proposes none, and the pipeline's
+// own strategies are left in place.
 func (c *connector) Metadata() stt.Metadata {
-	return stt.Metadata{
+	m := stt.Metadata{
 		TTFSP99: stt.TTFSP99Or(c.cfg.TTFSP99, stt.AssemblyAITTFSP99),
 		Model:   c.live.Model.Or(c.cfg.Model),
 	}
+	if !c.cfg.forceTurns() {
+		m.UserTurnStrategies = turns.ExternalStrategies(
+			turns.ExternalStrategiesConfig{EnableInterruptions: c.cfg.ShouldInterrupt})
+	}
+	return m
 }
 
 // model is the model in force.
@@ -524,7 +604,10 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 	if err != nil {
 		return nil, err
 	}
-	s := &stream{conn: conn, ctx: ctx, c: c}
+	s := &stream{
+		conn: conn, ctx: ctx, c: c, forceTurns: c.cfg.forceTurns(),
+		chunkSize: int(float64(sampleRate*2) * sttAudioChunk.Seconds()),
+	}
 	c.mu.Lock()
 	c.stream = s
 	c.mu.Unlock()
@@ -539,6 +622,20 @@ type stream struct {
 	// terminating is set once Terminate has been sent, so the Termination
 	// answering it ends the read.
 	terminating atomic.Bool
+	// forceTurns is whether the pipeline decides where turns end (see
+	// Config.VADForceTurnEndpoint).
+	forceTurns bool
+	// chunkSize is how many bytes of audio go out per message.
+	chunkSize int
+
+	// mu guards buf, which the audio path and the drain share.
+	mu sync.Mutex
+	// buf holds audio short of a whole chunk.
+	buf []byte
+
+	// Read loop only. endedTurns are the final results of the turns whose end
+	// is still to be announced with EventEndOfTurn, once they are pushed.
+	endedTurns [][]stt.Result
 }
 
 // turnWord is one word of a turn, with its speaker label.
@@ -549,24 +646,81 @@ type turnWord struct {
 
 // turnMessage is the subset of a v3 Turn message we read.
 type turnMessage struct {
-	Type            string     `json:"type"`
-	Transcript      string     `json:"transcript"`
-	EndOfTurn       bool       `json:"end_of_turn"`
-	TurnIsFormatted bool       `json:"turn_is_formatted"`
-	Speaker         string     `json:"speaker_label"`
-	Words           []turnWord `json:"words"`
+	Type               string     `json:"type"`
+	Transcript         string     `json:"transcript"`
+	EndOfTurn          bool       `json:"end_of_turn"`
+	TurnIsFormatted    bool       `json:"turn_is_formatted"`
+	Speaker            string     `json:"speaker_label"`
+	Words              []turnWord `json:"words"`
+	LanguageCode       string     `json:"language_code"`
+	LanguageConfidence float64    `json:"language_confidence"`
 }
 
-// Send writes a chunk of PCM audio as a binary frame.
+// Send buffers the audio and sends it in binary frames of a fixed length.
 func (s *stream) Send(audio []byte) error {
-	return s.conn.Write(s.ctx, websocket.MessageBinary, audio)
+	if len(audio) == 0 {
+		return nil
+	}
+	for {
+		s.mu.Lock()
+		s.buf = append(s.buf, audio...)
+		audio = nil
+		if s.chunkSize <= 0 || len(s.buf) < s.chunkSize {
+			s.mu.Unlock()
+			return nil
+		}
+		chunk := slices.Clone(s.buf[:s.chunkSize])
+		s.buf = s.buf[s.chunkSize:]
+		s.mu.Unlock()
+		if err := s.conn.Write(s.ctx, websocket.MessageBinary, chunk); err != nil {
+			return err
+		}
+	}
+}
+
+// flush sends the audio held short of a whole chunk.
+func (s *stream) flush() error {
+	s.mu.Lock()
+	chunk := s.buf
+	s.buf = nil
+	s.mu.Unlock()
+	if len(chunk) == 0 {
+		return nil
+	}
+	return s.conn.Write(s.ctx, websocket.MessageBinary, chunk)
+}
+
+// Finalize asks AssemblyAI to end the turn now, with a ForceEndpoint, when the
+// pipeline's VAD reports the user stopped, implementing stt.Finalizer. Only
+// with VADForceTurnEndpoint: otherwise AssemblyAI decides where a turn ends.
+// The request is recorded with the service first, so the formatted turn that
+// answers it closes the utterance.
+func (s *stream) Finalize() error {
+	if !s.forceTurns || s.conn.Closed() {
+		return nil
+	}
+	if s.c != nil && s.c.svc != nil {
+		s.c.svc.RequestFinalize()
+	}
+	return s.conn.Write(s.ctx, websocket.MessageText, []byte(`{"type":"ForceEndpoint"}`))
 }
 
 // Recv reads the next Turn message and maps it to results. A turn is final once
 // it has ended and, when turns are formatted, once it is formatted; anything
 // else is interim. A Termination is the acknowledgment of a Terminate: it ends
 // the read when the session is being terminated, and is passed over otherwise.
+//
+// With the pipeline deciding the turns, a final turn closes the utterance only
+// when it answers a ForceEndpoint, which its formatting confirms. With
+// AssemblyAI deciding them, SpeechStarted proposes the start of the user's turn
+// and the final turn proposes its end, behind the transcript.
+//
+// Every transcript carries the message it came in, and is labeled with the
+// language AssemblyAI detected when it is confident of it, English otherwise.
+// The end of a turn is announced with EventEndOfTurn once its transcript has
+// been pushed, at the start of the next read.
 func (s *stream) Recv() ([]stt.Result, error) {
+	s.announceEndedTurns()
 	for {
 		_, data, err := s.conn.Read(s.ctx)
 		if err != nil {
@@ -576,17 +730,85 @@ func (s *stream) Recv() ([]stt.Result, error) {
 		if err := json.Unmarshal(data, &m); err != nil {
 			continue
 		}
-		if m.Type == "Termination" && s.terminating.Load() {
-			return nil, io.EOF
-		}
-		if m.Type != "Turn" || m.Transcript == "" {
+		switch m.Type {
+		case msgTermination:
+			if s.terminating.Load() {
+				return nil, io.EOF
+			}
+			continue
+		case msgSpeechStarted:
+			// With the pipeline deciding the turns its own VAD reports the
+			// speech, so there is nothing to propose.
+			if s.forceTurns {
+				continue
+			}
+			return []stt.Result{{Speech: stt.SpeechStarted}}, nil
+		case msgTurn:
+		default:
 			continue
 		}
-		if !s.finalTurn(m) {
-			return []stt.Result{{Text: m.Transcript}}, nil
+		if m.Transcript == "" {
+			continue
 		}
-		return turnRuns(m), nil
+		var raw map[string]any
+		_ = json.Unmarshal(data, &raw)
+		lang := turnLanguage(m)
+		if !s.finalTurn(m) {
+			return []stt.Result{{Text: m.Transcript, Language: lang, Raw: raw}}, nil
+		}
+		res := turnRuns(m)
+		for i := range res {
+			res[i].Language, res[i].Raw = lang, raw
+		}
+		last := &res[len(res)-1]
+		if s.forceTurns {
+			// The pipeline decides where the turn ends: the turn closes the
+			// utterance only as the answer to a ForceEndpoint.
+			last.EndOfTurn = false
+			last.FromFinalize = m.TurnIsFormatted
+		} else {
+			last.Speech = stt.SpeechStopped
+		}
+		s.endedTurns = append(s.endedTurns, res)
+		return res, nil
 	}
+}
+
+// announceEndedTurns fires EventEndOfTurn for each turn pushed since the last
+// read, with its transcript as the pipeline received it.
+func (s *stream) announceEndedTurns() {
+	ended := s.endedTurns
+	s.endedTurns = nil
+	if s.c == nil || s.c.svc == nil {
+		return
+	}
+	svc := s.c.svc
+	for _, res := range ended {
+		texts := make([]string, 0, len(res))
+		for _, r := range res {
+			texts = append(texts, svc.ApplySpeakerFormat(r.Text, svc.Speaker(r.Speaker)))
+		}
+		svc.Events().Call(s.ctx, EventEndOfTurn, svc, strings.Join(texts, " "))
+	}
+}
+
+// turnLanguage is the language a turn's transcripts are labeled with: the one
+// AssemblyAI detected when it is confident enough of it, English otherwise.
+func turnLanguage(m turnMessage) string {
+	if m.LanguageCode == "" || m.LanguageConfidence == 0 {
+		return string(language.English)
+	}
+	if m.LanguageConfidence < minLanguageConfidence {
+		slog.Warn("assemblyai: low language detection confidence, falling back to English",
+			"language", m.LanguageCode, "confidence", m.LanguageConfidence)
+		return string(language.English)
+	}
+	l := language.Language(strings.ToLower(m.LanguageCode))
+	if !slices.Contains(language.All(), l) {
+		slog.Warn("assemblyai: unknown language code, defaulting to English", "language", m.LanguageCode)
+		return string(language.English)
+	}
+	return string(l)
 }
 
 // finalTurn reports whether a turn is final.
@@ -647,6 +869,9 @@ func assignedSpeaker(label string) string {
 // whether the pipeline stops or is canceled.
 func (s *stream) Drain() (time.Duration, error) {
 	s.terminating.Store(true)
+	if err := s.flush(); err != nil {
+		return 0, err
+	}
 	if err := s.conn.Write(s.ctx, websocket.MessageText, []byte(`{"type":"Terminate"}`)); err != nil {
 		return 0, err
 	}
@@ -679,4 +904,7 @@ var (
 	_ stt.SettingsPreparer       = (*connector)(nil)
 	_ stt.LanguageNamer          = (*connector)(nil)
 	_ stt.AssistantTurnProcessor = (*connector)(nil)
+	_ stt.Describer              = (*connector)(nil)
+	_ stt.Finalizer              = (*stream)(nil)
+	_ stt.Drainer                = (*stream)(nil)
 )

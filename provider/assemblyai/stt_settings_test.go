@@ -399,7 +399,7 @@ func recvTurn(t *testing.T, s stt.Stream, got *aaiSession, turn map[string]any) 
 // by the speaker of each word, a word not assigned yet taking the turn's label;
 // an interim turn carries none, and neither does a placeholder label.
 func TestTurnSpeakers(t *testing.T) {
-	s, got := dialAAI(t, Config{Model: u3RtPro, SpeakerLabels: new(true)})
+	s, got := dialAAI(t, Config{Model: u3RtPro, SpeakerLabels: new(true), VADForceTurnEndpoint: new(false)})
 	final := func(transcript, speaker string, words ...map[string]any) map[string]any {
 		return map[string]any{
 			"transcript": transcript, "end_of_turn": true, "turn_is_formatted": true,
@@ -425,8 +425,11 @@ func TestTurnSpeakers(t *testing.T) {
 	res = recvTurn(t, s, got, final("Hello there. Hi!", "A",
 		word("Hello", "A"), word("there.", "A"), word("Hi!", "B")))
 	want := []stt.Result{
-		{Text: "Hello there.", Final: true, Speaker: "A"},
-		{Text: "Hi!", Final: true, EndOfTurn: true, Speaker: "B"},
+		{Text: "Hello there.", Final: true, Speaker: "A", Language: "en"},
+		{Text: "Hi!", Final: true, EndOfTurn: true, Speaker: "B", Language: "en", Speech: stt.SpeechStopped},
+	}
+	for i := range res {
+		res[i].Raw = nil
 	}
 	if !reflect.DeepEqual(res, want) {
 		t.Errorf("split turn = %+v, want %+v", res, want)
