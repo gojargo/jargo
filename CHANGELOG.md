@@ -172,6 +172,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **The WebSocket server transport fires `on_client_connected` before it
+  pushes the `ClientConnectedFrame`**, and starts watching the session timeout
+  before either.
 - **`BotSpeakingFrame` and the tones an output transport writes for DTMF
   carry no destination**, and a key with no tone fails the write rather than
   being skipped.

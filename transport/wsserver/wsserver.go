@@ -587,23 +587,24 @@ func (in *InputTransport) StartReading(ctx context.Context) error {
 		return nil // reported as a fatal error frame; do not report it twice
 	}
 
-	// The socket was accepted before the pipeline was built, so the client is
-	// already there. It is reported once the serializer can speak the provider's
-	// wire format and before the first inbound message is read, so the
-	// conversation starts with the connection already accounted for.
-	in.PushClientConnected(ctx)
-	in.Events().Call(ctx, EventClientConnected, in, struct{}{})
-
 	// The read deliberately outlives the input. Canceling a read closes the
 	// connection underneath, which would cut off audio the output has still to
 	// send: on a call that ends politely, the goodbye. The read is ended by the
 	// session instead, when the connection is closed.
 	readCtx := context.WithoutCancel(ctx)
-	receiveTask := in.CreateTask(readCtx, "receive_messages", in.receiveMessages)
 	var monitorTask *tasks.Task
 	if in.sessionTimeout > 0 {
 		monitorTask = in.CreateTask(readCtx, "monitor_websocket", in.monitorWebsocket)
 	}
+
+	// The socket was accepted before the pipeline was built, so the client is
+	// already there. It is reported once the serializer can speak the provider's
+	// wire format and before the first inbound message is read, so the
+	// conversation starts with the connection already accounted for.
+	in.Events().Call(ctx, EventClientConnected, in, struct{}{})
+	in.PushClientConnected(ctx)
+
+	receiveTask := in.CreateTask(readCtx, "receive_messages", in.receiveMessages)
 	in.sess.setStopRead(func() {
 		_ = in.CancelTask(context.Background(), monitorTask, processor.DefaultCancelTaskTimeout)
 		_ = in.CancelTask(context.Background(), receiveTask, processor.DefaultCancelTaskTimeout)
