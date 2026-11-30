@@ -457,6 +457,26 @@ type Describer interface {
 	Metadata() Metadata
 }
 
+// SpeakerFormatter is an optional interface a Connector implements to label a
+// transcript with its speaker in a format of its own, in place of the
+// speaker_format setting. It is called on the session's loop, where settings
+// change, for every result with text; ok false leaves the text to
+// speaker_format.
+type SpeakerFormatter interface {
+	FormatSpeaker(r Result, speaker *frames.TranscriptionSpeaker) (text string, ok bool)
+}
+
+// formatSpeaker is a result's text labeled with its speaker: by the Connector
+// when it formats speakers itself, and by speaker_format otherwise.
+func (s *StreamService) formatSpeaker(r Result, speaker *frames.TranscriptionSpeaker) string {
+	if f, ok := s.conn.(SpeakerFormatter); ok {
+		if text, ok := f.FormatSpeaker(r, speaker); ok {
+			return text
+		}
+	}
+	return s.ApplySpeakerFormat(r.Text, speaker)
+}
+
 // StreamService is the shared processor for streaming STT providers. It manages
 // the session lifecycle, forwards input audio to the Stream, and turns results
 // into InterimTranscriptionFrames and TranscriptionFrames.
@@ -1736,7 +1756,7 @@ func (s *StreamService) emitEagerEndOfTurn(ctx context.Context, r Result) {
 		s.eagerPending = true
 		slog.DebugContext(ctx, "eager end of turn", "service", s.Name(), "text", r.Text)
 		speaker := s.Speaker(r.Speaker)
-		text := s.ApplySpeakerFormat(r.Text, speaker)
+		text := s.formatSpeaker(r, speaker)
 		f := frames.NewEagerTranscriptionFrame(text, s.transcriptUserID(), frames.NowTimestamp())
 		f.Language = r.Language
 		f.Result = r.Raw
@@ -1796,7 +1816,7 @@ func (s *StreamService) emitTranscript(ctx context.Context, r Result) {
 	}
 	ts := frames.NowTimestamp()
 	speaker := s.Speaker(r.Speaker)
-	text := s.ApplySpeakerFormat(r.Text, speaker)
+	text := s.formatSpeaker(r, speaker)
 	if !r.Final {
 		f := frames.NewInterimTranscriptionFrame(text, s.transcriptUserID(), ts)
 		f.Language = r.Language

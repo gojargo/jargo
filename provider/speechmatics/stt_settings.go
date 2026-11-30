@@ -2,6 +2,9 @@ package speechmatics
 
 import (
 	"cmp"
+	"errors"
+	"fmt"
+	"log/slog"
 
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/settings"
@@ -11,7 +14,13 @@ import (
 // so a change to them needs no new session.
 //
 //nolint:gochecknoglobals // read-only lookup table
-var localFields = map[string]bool{"speaker_format": true}
+var localFields = map[string]bool{"speaker_format": true, "speaker_active_format": true}
+
+// errModelConflict is returned when an update names the model twice, as the
+// model and as the deprecated operating point, and the two differ.
+//
+//nolint:gochecknoglobals // sentinel error
+var errModelConflict = errors.New("speechmatics: model and operating_point differ; pass only model")
 
 // Settings is the part of the Speechmatics STT configuration that can change
 // while the pipeline runs. See Config for what each field means. A change to
@@ -26,6 +35,17 @@ type Settings struct {
 	TurnDetectionMode settings.Opt[TurnDetectionMode] `settings:"turn_detection_mode"`
 	// SpeakerFormat labels diarized transcripts with their speaker.
 	SpeakerFormat settings.Opt[string] `settings:"speaker_format"`
+	// SpeakerActiveFormat formats every transcript, with {speaker_id} for the
+	// speaker label ("UU" when there is none), {text} for the transcript, {ts}
+	// for the segment's start in seconds and {lang} for the language. It takes
+	// precedence over SpeakerFormat, and is applied locally.
+	//
+	// Deprecated: use SpeakerFormat.
+	SpeakerActiveFormat settings.Opt[string] `settings:"speaker_active_format"`
+	// OperatingPoint names the transcription model.
+	//
+	// Deprecated: use the model setting, which it is resolved into.
+	OperatingPoint settings.Opt[string] `settings:"operating_point"`
 	// KnownSpeakers are the labels and identifiers of known speakers.
 	KnownSpeakers settings.Opt[[]SpeakerIdentifier] `settings:"known_speakers"`
 	// AdditionalVocab are words to bias the engine towards.
@@ -59,11 +79,34 @@ func (s *Settings) ApplyUpdate(delta any) (settings.Changed, error) {
 	if err != nil {
 		return changed, err
 	}
-	// An empty model asks for the default.
-	if changed.Has("model") && s.Model.Or("") == "" {
-		s.Model = settings.Set(defaultModel)
+	if changed.Has("model") || changed.Has("operating_point") {
+		var model, point string
+		if changed.Has("model") {
+			model = s.Model.Or("")
+		}
+		if changed.Has("operating_point") {
+			point = s.OperatingPoint.Or("")
+		}
+		resolved, err := resolveModel(model, point)
+		if err != nil {
+			return changed, err
+		}
+		s.Model = settings.Set(resolved)
 	}
 	return changed, nil
+}
+
+// resolveModel is the model a session opens with, from the model and the
+// deprecated operating point, either empty when not given: the one given, the
+// default when neither is, and an error when both are and they differ.
+func resolveModel(model, operatingPoint string) (string, error) {
+	if model != "" && operatingPoint != "" && model != operatingPoint {
+		return "", fmt.Errorf("%w: model %q, operating_point %q", errModelConflict, model, operatingPoint)
+	}
+	if model == "" && operatingPoint != "" {
+		slog.Warn("speechmatics stt: operating_point is deprecated; use model instead")
+	}
+	return cmp.Or(model, operatingPoint, defaultModel), nil
 }
 
 // newSTTSettings is the starting state, taken from what the service was built

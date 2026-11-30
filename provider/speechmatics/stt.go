@@ -1,6 +1,7 @@
 package speechmatics
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,12 +12,14 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/turns"
@@ -86,6 +89,7 @@ func buildSTT(cfg Config, opts ...stt.Option) *stt.StreamService {
 		cfg.URL = defaultURL
 	}
 	c := &connector{cfg: cfg, live: newSTTSettings(cfg)}
+	c.syncActiveFormat()
 	svc := stt.NewStream("SpeechmaticsSTT", c, cfg.SampleRate, opts...)
 	c.svc = svc
 	// Registered whatever the configuration: diarization can be turned on at
@@ -141,6 +145,11 @@ type connector struct {
 	// Speechmatics sends during a session and the speakers it identifies. It
 	// is nil for a connector built outside NewSTT.
 	svc *stt.StreamService
+	// activeFormat is the deprecated speaker_active_format a session's
+	// transcripts are formatted with as they are read, nil for none. It is
+	// set on the session's loop, where settings change, and read where the
+	// session's messages are.
+	activeFormat atomic.Pointer[string]
 
 	mu sync.Mutex
 	// stream is the session open now, nil when there is none.
@@ -250,6 +259,9 @@ func (c *connector) Settings() any { return c.live }
 // is told when a session opens changed. The speaker format is applied locally,
 // so a change to it alone takes effect at once.
 func (c *connector) UpdateSettings(_ context.Context, changed settings.Changed) (bool, error) {
+	if changed.Has("speaker_active_format") {
+		c.syncActiveFormat()
+	}
 	for name := range changed {
 		if !localFields[name] {
 			slog.Debug("speechmatics stt: settings update requires reconnect", "fields", changed.String())
@@ -258,6 +270,28 @@ func (c *connector) UpdateSettings(_ context.Context, changed settings.Changed) 
 	}
 	slog.Debug("speechmatics stt: local settings update, no reconnect", "fields", changed.String())
 	return false, nil
+}
+
+// syncActiveFormat publishes the speaker_active_format setting to the sessions'
+// readers, warning that it is deprecated when it holds one.
+func (c *connector) syncActiveFormat() {
+	format, ok := c.live.SpeakerActiveFormat.Value()
+	if !ok {
+		c.activeFormat.Store(nil)
+		return
+	}
+	slog.Warn("speechmatics stt: speaker_active_format is deprecated; use speaker_format instead")
+	c.activeFormat.Store(&format)
+}
+
+// FormatSpeaker leaves a transcript as the session formatted it while the
+// deprecated speaker_active_format holds a value, which takes precedence over
+// speaker_format, implementing stt.SpeakerFormatter.
+func (c *connector) FormatSpeaker(r stt.Result, _ *frames.TranscriptionSpeaker) (string, bool) {
+	if _, ok := c.live.SpeakerActiveFormat.Value(); ok {
+		return r.Text, true
+	}
+	return "", false
 }
 
 // WebsocketOptions hands the stream base the connection settings the
@@ -311,6 +345,8 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 		sampleRate:  sampleRate,
 		closesTurns: c.live.serviceClosesTurns(),
 		diarization: c.live.EnableDiarization.Or(false),
+		language:    c.live.Language.Or(""),
+		format:      &c.activeFormat,
 		report:      c.reportServerError,
 		speakers:    c.speakersResult,
 		closed:      c.forget,
@@ -505,6 +541,12 @@ type stream struct {
 	// diarization is whether this session tells speakers apart, which is when
 	// its speakers results are reported.
 	diarization bool
+	// language is the language the session transcribes, as the settings name
+	// it. A change to it opens a new session.
+	language string
+	// format is the deprecated speaker_active_format each transcript is
+	// formatted with as it is read; nil, or holding nil, for none.
+	format *atomic.Pointer[string]
 	// sessionID is the id Speechmatics gave the session when it started.
 	sessionID string
 	// report puts an error Speechmatics sent during the session on the
@@ -626,14 +668,16 @@ func (s *stream) next() ([]stt.Result, error) {
 func (s *stream) handle(m *message, data []byte) ([]stt.Result, error) {
 	switch m.Message {
 	case msgAddPartialSegment:
-		if t := m.Segment.Transcript; t != "" {
-			return []stt.Result{{Text: t, Speaker: m.Segment.Speaker}}, nil
+		if m.Segment.Transcript != "" {
+			return []stt.Result{{Text: s.segmentText(m), Speaker: m.Segment.Speaker}}, nil
 		}
 	case msgAddSegment:
-		if t := m.Segment.Transcript; t != "" {
+		if m.Segment.Transcript != "" {
 			// A final segment answers a finalize when one was asked for,
 			// which marks it as the transcript that closes the utterance.
-			return []stt.Result{{Text: t, Final: true, Speaker: m.Segment.Speaker, FromFinalize: true}}, nil
+			return []stt.Result{{
+				Text: s.segmentText(m), Final: true, Speaker: m.Segment.Speaker, FromFinalize: true,
+			}}, nil
 		}
 	case msgStartOfTurn, msgEndOfTurn:
 		return s.turnEvent(m.Message), nil
@@ -754,6 +798,34 @@ type message struct {
 		Transcript string `json:"transcript"`
 		Speaker    string `json:"speaker"`
 	} `json:"segment"`
+	// Metadata places a segment in the audio.
+	Metadata struct {
+		StartTime float64 `json:"start_time"`
+	} `json:"metadata"`
+}
+
+// segmentText is a segment's transcript, formatted with the deprecated
+// speaker_active_format when it holds one. The format takes {speaker_id} for
+// the speaker label ("UU" when there is none), {text} for the transcript, {ts}
+// for the segment's start in seconds and {lang} for the language.
+func (s *stream) segmentText(m *message) string {
+	text := m.Segment.Transcript
+	if s.format == nil {
+		return text
+	}
+	format := s.format.Load()
+	if format == nil {
+		return text
+	}
+	speaker := cmp.Or(m.Segment.Speaker, "UU")
+	return strings.NewReplacer(
+		"{{", "{",
+		"}}", "}",
+		"{speaker_id}", speaker,
+		"{text}", text,
+		"{ts}", strconv.FormatFloat(m.Metadata.StartTime, 'f', -1, 64),
+		"{lang}", s.language,
+	).Replace(*format)
 }
 
 // describeStatus reads a status message as its type, code and reason, any of
