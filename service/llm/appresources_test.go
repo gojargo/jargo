@@ -9,6 +9,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/workers"
 )
 
 // A tool handler is given what the application shares across the session, the
@@ -50,4 +51,42 @@ func TestFunctionCallParamsReceivesAppResources(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("the tool was never called")
 	}
+}
+
+// A tool handler is given the runner hosting its worker, through which it can
+// reach the other workers by name.
+func TestFunctionCallParamsReceivesTheWorkerRunner(t *testing.T) {
+	gen := &scriptedGen{turns: [][]frames.ToolCall{{
+		{ID: "call-1", Name: "lookup", Args: json.RawMessage(`{}`)},
+	}}}
+	svc := llm.New("FakeLLM", gen)
+	got := make(chan llm.FunctionCallParams, 1)
+	svc.RegisterFunction("lookup", func(ctx context.Context, p llm.FunctionCallParams) error {
+		got <- p
+		return p.Result(ctx, `{"ok": true}`, nil)
+	})
+
+	noSignals := false
+	runner := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
+	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{Name: "bot", IdleTimeout: -1})
+	runner.AddWorkers(t.Context(), task)
+	runner.Add(workers.EventRunnerReady, func(context.Context, any, ...any) {
+		convo := frames.NewLLMContext("sys")
+		convo.AddUserMessage("Where is my order?")
+		convo.SetTools([]frames.Tool{{Name: "lookup", Description: "Look the order up."}})
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+	})
+	runDone := make(chan error, 1)
+	go func() { runDone <- runner.Run(t.Context(), workers.RunOptions{}) }()
+
+	select {
+	case p := <-got:
+		if p.WorkerRunner != runner {
+			t.Errorf("WorkerRunner = %v, want the runner hosting the worker", p.WorkerRunner)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the tool was never called")
+	}
+	task.StopWhenDone()
+	<-runDone
 }

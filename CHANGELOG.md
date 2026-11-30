@@ -14,6 +14,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **`llm.FunctionCallParams.WorkerRunner`** is the runner hosting the worker a
+  tool call runs in, so a handler can reach another worker by name.
 - **More WebRTC connection events.** `rtc.Connection` reports the peer
   connection's new and connecting states (`OnNew`, `OnConnecting`) and each
   track the client sends as it starts arriving (`OnTrackStarted`).

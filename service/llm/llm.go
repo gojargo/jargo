@@ -170,6 +170,10 @@ type FunctionCallParams struct {
 	// AppResources is what the application shares across the session, as the
 	// worker's configuration gave it: the same value, passed by reference.
 	AppResources any
+	// WorkerRunner is the runner hosting PipelineWorker, or nil when it has
+	// none. Assert it to the runner's type to reach another worker on it by
+	// name. It is untyped because the runner's package is built on this one.
+	WorkerRunner any
 	// Result delivers what the call produced. A handler that returns without
 	// calling it reports nothing, and the call is left showing as in progress
 	// until it is canceled.
@@ -2007,6 +2011,7 @@ func (b *Base) runFunctionCall(ctx context.Context, call *functionCall) {
 	if running := b.Running(); running != nil {
 		params.PipelineWorker = running
 		params.AppResources = running.AppResources()
+		params.WorkerRunner = b.WorkerRunner()
 	}
 	if err := callHandler(ctx, item.handler, params); err != nil {
 		if ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
