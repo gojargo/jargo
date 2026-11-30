@@ -495,6 +495,39 @@ func TestSwitchingAsksTheNewServiceToDescribeItself(t *testing.T) {
 	}
 }
 
+// TestASwitchTheStrategyMakesOnItsOwnAsksForMetadata checks the request comes
+// with the switch itself, so a strategy switching other than in answer to a
+// frame or an error still has the new service describe itself.
+func TestASwitchTheStrategyMakesOnItsOwnAsksForMetadata(t *testing.T) {
+	a, b := newMetaSvc("A"), newMetaSvc("B")
+	sw, err := pipeline.NewServiceSwitcher([]processor.Processor{a, b}, pipeline.NewManualStrategy)
+	if err != nil {
+		t.Fatalf("NewServiceSwitcher: %v", err)
+	}
+
+	_, metadata, stop := collectMetadata(t, sw)
+	defer stop()
+
+	time.Sleep(200 * time.Millisecond)
+	strategy, ok := sw.Strategy().(interface {
+		SetActiveIfAvailable(frames.ServiceTarget) processor.Processor
+	})
+	if !ok {
+		t.Fatal("the manual strategy cannot be told which service to make active")
+	}
+	sw.EventLoop().Run(func() {
+		if strategy.SetActiveIfAvailable(frames.ServiceTarget(b)) == nil {
+			t.Error("the strategy did not switch to B")
+		}
+	})
+	time.Sleep(300 * time.Millisecond)
+
+	got := metadata()
+	if len(got) == 0 || got[len(got)-1] != b.Name() {
+		t.Errorf("metadata leaving the switcher = %v, want it ending with the newly active %q", got, b.Name())
+	}
+}
+
 // TestSwitchRequestForAnotherSwitcherTravelsOn checks a switcher leaves alone a
 // request naming a service it does not manage, so the switcher that does manage
 // it gets its turn. Swallowing the request would strand every switcher but the

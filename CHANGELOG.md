@@ -245,6 +245,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A service switcher strategy asks the service it switches to for its
+  metadata as it switches**, before `on_service_switched` fires, so a strategy
+  switching other than in answer to a frame or an error has the new service
+  describe itself too.
 - **A TTS service reports and bills the text it spoke, trimmed.** Without word
   timings, the `TTSTextFrame` no longer keeps the newlines a sentence started
   with, and in token mode the usage no longer counts the whitespace dropped

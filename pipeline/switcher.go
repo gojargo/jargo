@@ -228,21 +228,12 @@ func (s *ServiceSwitcher) Services() []processor.Processor { return s.strategy.S
 // ActiveService is the service currently in use.
 func (s *ServiceSwitcher) ActiveService() processor.Processor { return s.strategy.ActiveService() }
 
-// requestMetadata asks svc to broadcast its metadata again. It is queued
-// straight onto the service, past the filters, since the switch has only just
-// happened.
-func (s *ServiceSwitcher) requestMetadata(svc processor.Processor) {
-	req := frames.NewServiceSwitcherRequestMetadataFrame(frames.ServiceTarget(svc))
-	_ = svc.QueueFrame(context.Background(), req, processor.Downstream)
-}
-
 // ProcessFrame steers the switcher on the frames that ask it to, and hands every
 // settings update, and metadata from outside, to the member services the gating
 // would otherwise keep it from.
 func (s *ServiceSwitcher) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if _, isSwitcher := f.(frames.SwitcherFrame); isSwitcher {
 		if switched := s.strategy.HandleFrame(f, dir); switched != nil {
-			s.requestMetadata(switched)
 			// The request was ours to answer, so it stops here.
 			return nil
 		}
@@ -346,7 +337,6 @@ func (s *ServiceSwitcher) handleServiceError(ctx context.Context, ef *frames.Err
 	}
 
 	if switched := s.strategy.HandleError(ef); switched != nil {
-		s.requestMetadata(switched)
 		return true
 	}
 	// No switch was made. If the service can no longer work, the switcher has
@@ -557,6 +547,11 @@ func (b *BaseSwitcherStrategy) SetActiveIfAvailable(target frames.ServiceTarget)
 	b.active = found
 	b.mu.Unlock()
 
+	// The service just made active is asked to broadcast its metadata again.
+	// It is queued straight onto the service, past the filters, since the
+	// switch has only just happened.
+	req := frames.NewServiceSwitcherRequestMetadataFrame(frames.ServiceTarget(found))
+	_ = found.QueueFrame(context.Background(), req, processor.Downstream)
 	b.events.Call(context.Background(), EventServiceSwitched, b.self, found)
 	return found
 }
