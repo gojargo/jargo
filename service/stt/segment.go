@@ -341,6 +341,7 @@ func (s *SegmentService) ProcessFrame(ctx context.Context, f frames.Frame, dir p
 		s.speech.Start()
 		s.segmentCount++
 		s.mu.Unlock()
+		s.providerSpeechStarted()
 		return s.PushFrame(ctx, f, dir)
 	case *frames.VADUserStoppedSpeakingFrame:
 		s.ttfb.speechEnded(ctx, fr)
@@ -354,7 +355,28 @@ func (s *SegmentService) ProcessFrame(ctx context.Context, f frames.Frame, dir p
 		s.ttfb.interrupted()
 		return s.PushFrame(ctx, f, dir)
 	default:
+		s.callAssistantTurn(ctx, f)
 		return s.PushFrame(ctx, f, dir)
+	}
+}
+
+// providerSpeechStarted lets a provider get ready for the segment the VAD just
+// opened (see SpeechStarter).
+func (s *SegmentService) providerSpeechStarted() {
+	if ss, ok := s.provider.(SpeechStarter); ok {
+		s.callProvider(ss.SpeechStarted)
+	}
+}
+
+// callAssistantTurn hands a reply the assistant completed to a provider that
+// acts on it (see AssistantTurnProcessor), as the frame carrying it passes.
+func (s *SegmentService) callAssistantTurn(ctx context.Context, f frames.Frame) {
+	turn, ok := f.(*frames.LLMContextAssistantTurnFrame)
+	if !ok {
+		return
+	}
+	if p, ok := s.provider.(AssistantTurnProcessor); ok {
+		s.callProvider(func() { p.ProcessAssistantTurn(ctx, turn.Text) })
 	}
 }
 

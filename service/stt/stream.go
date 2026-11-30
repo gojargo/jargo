@@ -322,13 +322,24 @@ type Finalizer interface {
 
 // SpeechStarter is an optional interface a Stream implements when the start of
 // an utterance is something the session itself has to know about. SpeechStarted
-// is called once the VAD reports the user began speaking. It is where a session
+// is called once the VAD reports the user began speaking. A segmented
+// service's Transcriber or SegmentRunner may implement it too, to get ready for
+// the segment the VAD just opened. It is where a session
 // that builds a transcript across several results drops what it was holding: the
 // utterance before it is over whether or not the provider ever closed it, and
 // text left over from it would otherwise be read as the beginning of this one. A
 // Stream that keeps nothing between utterances does not implement it.
 type SpeechStarter interface {
 	SpeechStarted()
+}
+
+// AssistantTurnProcessor is an optional interface a provider implements to act
+// on each reply the assistant completes, a Connector or a Transcriber alike:
+// to feed it to a provider's context carryover, say. ProcessAssistantTurn is
+// called with the reply's text as an LLMContextAssistantTurnFrame passes the
+// service, on the session's loop.
+type AssistantTurnProcessor interface {
+	ProcessAssistantTurn(ctx context.Context, text string)
 }
 
 // SettingsHolder is an optional interface a provider implements when part of
@@ -786,7 +797,20 @@ func (s *StreamService) ProcessFrame(ctx context.Context, f frames.Frame, dir pr
 		s.EmitSTTUsageMetrics(ctx)
 		return s.PushFrame(ctx, f, dir)
 	default:
+		s.callAssistantTurn(ctx, s.conn, f)
 		return s.PushFrame(ctx, f, dir)
+	}
+}
+
+// callAssistantTurn hands a reply the assistant completed to a provider that
+// acts on it (see AssistantTurnProcessor), as the frame carrying it passes.
+func (s *StreamService) callAssistantTurn(ctx context.Context, provider any, f frames.Frame) {
+	turn, ok := f.(*frames.LLMContextAssistantTurnFrame)
+	if !ok {
+		return
+	}
+	if p, ok := provider.(AssistantTurnProcessor); ok {
+		s.callProvider(func() { p.ProcessAssistantTurn(ctx, turn.Text) })
 	}
 }
 

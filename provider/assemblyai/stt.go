@@ -145,14 +145,31 @@ func prepareLanguageCodes(langs []language.Language) []string {
 // assemblyaiLanguage maps a Language to AssemblyAI's language_code: it wants the
 // base code, returned only for languages it supports; otherwise "" (unset).
 func assemblyaiLanguage(l language.Language) string {
-	switch base := l.BaseCode(); base {
-	case "en", "es", "fr", "de", "it", "pt", "tr", "nl", "sv", "no", "da",
-		"fi", "hi", "vi", "ar", "he", "ja", "ur", "zh", "ru", "ko", "ca",
-		"gl", "ro", "et", "fa", "yue", "af", "mr", "zu", "xh", "nn":
-		return base
-	default:
+	if _, ok := assemblyaiLanguageCodes[language.Language(l.BaseCode())]; !ok {
 		return ""
 	}
+	return l.BaseCode()
+}
+
+// assemblyaiLanguageCodes are the languages AssemblyAI declares, each under its
+// base code.
+//
+//nolint:gochecknoglobals // read-only lookup table
+var assemblyaiLanguageCodes = func() map[language.Language]string {
+	m := map[language.Language]string{}
+	for _, code := range []string{
+		"af", "ar", "ca", "da", "de", "en", "es", "et", "fa", "fi", "fr", "gl", "he", "hi", "it", "ja",
+		"ko", "mr", "nl", "nn", "no", "pt", "ro", "ru", "sv", "tr", "ur", "vi", "xh", "yue", "zh", "zu",
+	} {
+		m[language.Language(code)] = code
+	}
+	return m
+}()
+
+// resolveLanguage names a language the way AssemblyAI declares it: by its base
+// code, a language it is not verified for included.
+func resolveLanguage(l language.Language) string {
+	return language.Resolve(l, assemblyaiLanguageCodes, true)
 }
 
 // Connect opens the streaming WebSocket for the given sample rate.

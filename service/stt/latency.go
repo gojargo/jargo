@@ -24,6 +24,7 @@ const (
 	DefaultTTFSP99 = time.Second
 
 	AssemblyAITTFSP99         = 420 * time.Millisecond
+	AssemblyAISyncTTFSP99     = 650 * time.Millisecond
 	AWSTranscribeTTFSP99      = 1900 * time.Millisecond
 	AzureTTFSP99              = 1800 * time.Millisecond
 	CartesiaTTFSP99           = 810 * time.Millisecond
