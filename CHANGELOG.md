@@ -14,6 +14,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **RTVI ready events and helpers.** The RTVI processor fires
+  `on_bot_started` and `on_client_ready`, and gains `SetClientReady`,
+  `SetBotReady` (with an optional description of the bot), `InterruptBot`,
+  `SendError`, `PushTransportMessage` and `HandleMessage`. A failing client
+  message is answered with an `error-response`, and a message that is not an
+  RTVI message is logged.
 - **The assistant aggregator fires `on_summary_applied`** when its summarizer
   applies a summary, with the summarizer and the `SummaryApplied` as
   arguments, so an application can listen on the aggregator it already holds.
@@ -162,6 +168,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **The worker sends the RTVI `bot-ready`** in answer to `on_client_ready`,
+  rather than the processor sending it as it handles `client-ready`. A
+  pipeline that holds an RTVI processor but whose worker was given no RTVI
+  observer no longer has its processor adopted, so no `bot-ready` is sent: let
+  the worker add RTVI, or give it the observer too. The guides no longer add
+  the processor by hand.
 - **The default OpenAI STT model is gpt-transcribe.**
 - **ElevenLabs batch STT and xAI STT default to English.** Clearing the
   language in a settings update restores auto-detection.

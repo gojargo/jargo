@@ -470,6 +470,7 @@ func NewWorker(pipe processor.Processor, cfg WorkerConfig) *Worker {
 	// Taken again: adding RTVI puts an observer among the caller's, and the
 	// copy above was made before that.
 	t.cfg = cfg
+	t.answerClientReady()
 
 	// A bridged pipeline is wrapped in the two edges before the worker's own
 	// source and sink go around it, so what the pipeline produces is teed onto
@@ -1826,7 +1827,6 @@ func (t *Worker) maybeAddRTVI(pipe processor.Processor, cfg *WorkerConfig) proce
 		// The two go together: the processor sends to the client and the
 		// observer is what feeds it.
 		slog.Error("the pipeline has an RTVI processor but no RTVI observer was given; add both")
-		t.rtvi = existing
 		return pipe
 	case existing == nil && hasObserver:
 		slog.Error("an RTVI observer was given but the pipeline has no RTVI processor; add both")
@@ -1852,6 +1852,19 @@ func (t *Worker) maybeAddRTVI(pipe processor.Processor, cfg *WorkerConfig) proce
 	cfg.Observers = append(append([]processor.Observer(nil), cfg.Observers...), observer)
 
 	return New(t.rtvi, pipe)
+}
+
+// answerClientReady has the RTVI processor answer the client being ready with
+// the bot being ready.
+func (t *Worker) answerClientReady() {
+	if t.rtvi == nil {
+		return
+	}
+	event.OnSignal(t.rtvi.Events(), rtvi.EventClientReady, func(ctx context.Context) {
+		if err := t.rtvi.SetBotReady(ctx, nil); err != nil {
+			slog.Warn("sending the bot-ready failed", "err", err)
+		}
+	})
 }
 
 // Capabilities is what the bot does in this session.

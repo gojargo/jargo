@@ -44,7 +44,7 @@ In code, that diagram is a slice:
 
 ```go
 procs := []processor.Processor{
-    rtvi.NewProcessor(), t.Input(), vadProc, stt, turnsProc,
+    t.Input(), vadProc, stt, turnsProc,
     agg.User(), llm, tts, t.Output(), agg.Assistant(),
 }
 task := pipeline.NewWorker(pipeline.New(procs...), pipeline.WorkerConfig{})
@@ -61,7 +61,8 @@ the design:
   turn is over, and that decision needs transcriptions and LLM/TTS activity, not
   just raw speech energy. It reaches the processors *behind* it by pushing frames
   upstream.
-- **The RTVI processor sits at the very top, ahead of the input transport.** What
+- **The RTVI processor sits at the very top, ahead of the input transport.** The
+  worker puts it there. What
   the client injects (a typed message, a keypress) is pushed downstream from
   there, so it travels the pipeline by the same path a real caller's speech
   takes. Its messages back to the client travel downstream too, and reach the

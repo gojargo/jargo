@@ -45,6 +45,8 @@ type Processor struct {
 	clientVersion [3]int
 	// clientReady is whether the client has sent its client-ready.
 	clientReady bool
+	// clientReadyID is the id of the client-ready the bot-ready answers.
+	clientReadyID string
 	// llmSkipTTS is the output configuration the LLM service is running under,
 	// so a turn that changes it for itself can put back what it found. It starts
 	// false, which is what an LLM service nothing has configured does.
@@ -74,9 +76,19 @@ type queuedMessage struct {
 func NewProcessor() *Processor {
 	p := &Processor{}
 	p.Base = processor.New("RTVI", p)
+	p.Events().Register(EventBotStarted, false)
+	p.Events().Register(EventClientReady, false)
 	p.Events().Register(EventClientMessage, false)
 	return p
 }
+
+// EventBotStarted fires when the processor starts, as the StartFrame reaches
+// it.
+const EventBotStarted = "on_bot_started"
+
+// EventClientReady fires when the client has sent its client-ready. A worker
+// answers it with the bot-ready (see SetBotReady).
+const EventClientReady = "on_client_ready"
 
 // EventClientMessage fires when the client sends a message of its own, one the
 // protocol has no message for. Its argument is the *ClientMessageFrame, which
@@ -99,17 +111,18 @@ func (p *Processor) Cleanup(ctx context.Context) error {
 	return err
 }
 
-// start starts the message task, unless it is already running.
+// start starts the message task, unless it is already running, and reports
+// that the bot started.
 func (p *Processor) start(ctx context.Context) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.messageTask != nil {
-		return
+	if p.messageTask == nil {
+		p.messageQueue = tasks.NewQueue[queuedMessage]()
+		// The task lives as long as the session, not as long as the frame that
+		// started it.
+		p.messageTask = p.CreateTask(context.WithoutCancel(ctx), "message", p.messageTaskHandler)
 	}
-	p.messageQueue = tasks.NewQueue[queuedMessage]()
-	// The task lives as long as the session, not as long as the frame that
-	// started it.
-	p.messageTask = p.CreateTask(context.WithoutCancel(ctx), "message", p.messageTaskHandler)
+	p.mu.Unlock()
+	p.Events().Call(ctx, EventBotStarted, p)
 }
 
 // cancelTasks cancels the message task and waits for it.
@@ -137,6 +150,7 @@ func (p *Processor) messageTaskHandler(ctx context.Context) {
 		}
 		if err := p.handleMessage(ctx, m.in, m.userID); err != nil {
 			slog.Warn("RTVI message failed", "type", m.in.Type, "err", err)
+			_ = p.send(ctx, ErrorResponse(m.in.ID, "Exception processing message: "+err.Error()))
 		}
 	}
 }
@@ -868,7 +882,7 @@ func metricsMessage(f *frames.MetricsFrame) Message {
 // to settle.
 func (p *Processor) handleIncoming(ctx context.Context, f *frames.InputTransportMessageFrame) error {
 	if !isRTVIMessage(f.Message) {
-		// Not an RTVI message (e.g. transport signaling); ignore.
+		slog.Warn("ignoring a message that is not an RTVI message", "message", f.Message)
 		return nil
 	}
 	in, err := parseClientMessage(f.Message)
@@ -1066,20 +1080,77 @@ func (p *Processor) handleClientReady(ctx context.Context, in Incoming) error {
 	version, complaint := p.negotiate(d.Version)
 	p.mu.Lock()
 	p.clientVersion = version
-	p.clientReady = true
 	p.mu.Unlock()
 
-	if err := p.PushFrame(ctx, frames.NewInputTransportStartAudioStreamingFrame(),
-		processor.Downstream); err != nil {
-		return err
-	}
 	if complaint != "" {
 		slog.Warn("RTVI client version", "err", complaint)
 		if err := p.send(ctx, ErrorResponse(in.ID, complaint)); err != nil {
 			return err
 		}
 	}
-	return p.send(ctx, botReady(in.ID, p.botReadyVersion(version), nil, p.capabilities()))
+	if err := p.PushFrame(ctx, frames.NewInputTransportStartAudioStreamingFrame(),
+		processor.Downstream); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.clientReadyID = in.ID
+	p.mu.Unlock()
+	return p.SetClientReady(ctx)
+}
+
+// SetClientReady marks the client ready and fires EventClientReady.
+func (p *Processor) SetClientReady(ctx context.Context) error {
+	slog.Debug("RTVI client is ready", "processor", p.Name())
+	p.mu.Lock()
+	p.clientReady = true
+	p.mu.Unlock()
+	p.Events().Call(ctx, EventClientReady, p)
+	return nil
+}
+
+// SetBotReady marks the bot ready and sends the bot-ready, answering the
+// client's client-ready. about describes the bot; nil describes it as this
+// library and its version. It may be called from any goroutine.
+func (p *Processor) SetBotReady(ctx context.Context, about *AboutClientData) error {
+	p.mu.Lock()
+	id, version := p.clientReadyID, p.clientVersion
+	p.mu.Unlock()
+	return p.sendOnLoop(ctx, botReady(id, p.botReadyVersion(version), about, p.capabilities()))
+}
+
+// InterruptBot interrupts the bot, as BroadcastInterruption does. It may be
+// called from any goroutine.
+func (p *Processor) InterruptBot(ctx context.Context) error {
+	var err error
+	p.EventLoop().Run(func() { err = p.BroadcastInterruption(ctx) })
+	return err
+}
+
+// SendError sends the client an error message. It may be called from any
+// goroutine.
+func (p *Processor) SendError(ctx context.Context, reason string) error {
+	return p.sendOnLoop(ctx, Error(reason, false))
+}
+
+// PushTransportMessage sends message to the client as it is. It may be called
+// from any goroutine.
+func (p *Processor) PushTransportMessage(ctx context.Context, message any) error {
+	var err error
+	p.EventLoop().Run(func() {
+		err = p.PushFrame(ctx, frames.NewOutputTransportMessageUrgentFrame(message), processor.Downstream)
+	})
+	return err
+}
+
+// HandleMessage hands a client message to the message task, as one received
+// from the client would be. userID is who sent it, empty when unknown.
+func (p *Processor) HandleMessage(in Incoming, userID string) {
+	p.mu.Lock()
+	queue := p.messageQueue
+	p.mu.Unlock()
+	if queue != nil {
+		queue.Put(queuedMessage{in: in, userID: userID})
+	}
 }
 
 // capabilities is what the bot does, as the pipeline it runs in reports it, or

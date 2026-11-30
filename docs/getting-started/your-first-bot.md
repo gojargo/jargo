@@ -91,7 +91,6 @@ Order matters. This is the reference wiring:
 
 ```go
 task := pipeline.NewWorker(pipeline.New(
-    rtvi.NewProcessor(), // client events over the data channel
     t.Input(),          // audio in
     vadProc,            // is the user speaking?
     stt,                // audio → text

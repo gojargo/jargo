@@ -82,7 +82,6 @@ turnsProc := turns.NewUserTurnProcessor(turns.Config{
 })
 
 pipe := pipeline.New(
-    rtvi.NewProcessor(),
     t.Input(),
     vadProc,
     stt,

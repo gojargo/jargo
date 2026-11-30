@@ -15,22 +15,31 @@ jargo server works with clients you did not write.
 
 ## Adding it
 
-One processor, placed **at the top of the pipeline**, ahead of the input
-transport. What the client sends travels down the pipeline from there, by the
-same path a real caller's input takes, and the messages it sends back reach the
-output transport at the far end:
+A pipeline worker adds it for you: an RTVI processor **at the top of the
+pipeline**, ahead of the input transport, and the observer that feeds it. What
+the client sends travels down the pipeline from there, by the same path a real
+caller's input takes, and the messages it sends back reach the output transport
+at the far end:
 
 ```go
-pipeline.New(
-    rtvi.NewProcessor(),   // <- here
+task := pipeline.NewWorker(pipeline.New(
     t.Input(), vadProc, stt, turnsProc,
     agg.User(), llm, tts,
     t.Output(), agg.Assistant(),
-)
+), pipeline.WorkerConfig{})
+task.RTVI() // the processor the worker added
 ```
 
 That is the whole integration. The processor watches frames going past and
-translates the interesting ones into client messages.
+translates the interesting ones into client messages. To use a processor of
+your own, set `WorkerConfig.RTVIProcessor`; to run without RTVI, set
+`WorkerConfig.EnableRTVI` to false. A pipeline that already holds an RTVI
+processor also needs its observer among `WorkerConfig.Observers` (see
+`rtvi.Processor.CreateObserver`).
+
+When the client sends `client-ready`, the processor fires `on_client_ready`
+(`rtvi.EventClientReady`) and the worker answers with `bot-ready`
+(`rtvi.Processor.SetBotReady`).
 
 ## What it does
 

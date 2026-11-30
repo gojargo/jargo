@@ -167,8 +167,8 @@ func TestWebRTCEchoLoopback(t *testing.T) {
 	}
 }
 
-// TestRTVIHandshakeOverDataChannel runs a pipeline with an RTVI processor and a
-// real WebRTC data channel: the client sends client-ready and must receive
+// TestRTVIHandshakeOverDataChannel runs a pipeline with RTVI and a real WebRTC
+// data channel: the client sends client-ready and must receive
 // bot-ready back over the channel.
 func TestRTVIHandshakeOverDataChannel(t *testing.T) {
 	server, err := rtc.NewConnection(rtc.WithICEServers())
@@ -242,7 +242,8 @@ func TestRTVIHandshakeOverDataChannel(t *testing.T) {
 	params.AudioOutSampleRate = opus.SampleRate
 	tr := rtc.NewTransport(server, params)
 	task := pipeline.NewWorker(
-		pipeline.New(tr.Input(), rtvi.NewProcessor(), newEcho(), tr.Output()),
+		// The worker adds the RTVI processor and its observer.
+		pipeline.New(tr.Input(), newEcho(), tr.Output()),
 		pipeline.WorkerConfig{
 			Params: pipeline.Params{
 				AudioInSampleRate:  opus.SampleRate,
