@@ -199,10 +199,9 @@ func toUsage(u sdk.Usage) frames.LLMTokenUsage {
 }
 
 // Generate streams a response for the conversation, emitting each text delta.
-// When usage metrics are enabled it accumulates the stream so it can report the
-// turn's token usage once the response completes.
+// It accumulates the stream so it can report the turn's token usage once the
+// response completes.
 func (s *LLMService) Generate(ctx context.Context, convo *frames.LLMContext, emit llm.Emit) error {
-	report := s.UsageMetricsEnabled()
 	var acc sdk.Message
 	rs := s.requestSettings()
 	params, err := s.newParamsFrom(rs, convo, adapter.Options{SystemInstruction: s.SystemInstruction()})
@@ -219,10 +218,8 @@ func (s *LLMService) Generate(ctx context.Context, convo *frames.LLMContext, emi
 		if carriesModelOutput(event) {
 			s.StopTTFBMetrics(ctx)
 		}
-		if report {
-			if err := acc.Accumulate(event); err != nil {
-				return err
-			}
+		if err := acc.Accumulate(event); err != nil {
+			return err
 		}
 		if err := s.pushThought(ctx, event); err != nil {
 			return err
@@ -243,10 +240,7 @@ func (s *LLMService) Generate(ctx context.Context, convo *frames.LLMContext, emi
 	if err := stream.Err(); err != nil {
 		return llm.AsCompletionTimeout(ctx, err)
 	}
-	if report {
-		return s.reportUsage(ctx, acc.Usage)
-	}
-	return nil
+	return s.reportUsage(ctx, acc.Usage)
 }
 
 // newStream sends a streamed request. The request is waited for off the
@@ -432,10 +426,7 @@ func (s *LLMService) GenerateWithTools(ctx context.Context, convo *frames.LLMCon
 			}
 		}
 	}
-	if s.UsageMetricsEnabled() {
-		return s.reportUsage(ctx, acc.Usage)
-	}
-	return nil
+	return s.reportUsage(ctx, acc.Usage)
 }
 
 // RunInference answers the conversation once, off to the side of the pipeline:

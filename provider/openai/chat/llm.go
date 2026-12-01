@@ -583,7 +583,7 @@ func (s *LLMService) consume(ctx context.Context, body io.Reader, sink llm.Sink)
 	if err := endFilter(ctx, filter, scanErr, sink); err != nil && scanErr == nil {
 		scanErr = err
 	}
-	if usage != nil && s.UsageMetricsEnabled() {
+	if usage != nil {
 		if err := s.PushTokenUsage(ctx, s.convertUsage(*usage)); err != nil {
 			return err
 		}

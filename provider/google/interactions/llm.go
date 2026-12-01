@@ -231,9 +231,6 @@ func (s *LLMService) processContext(
 ) (err error) {
 	response := newResponseState(convo)
 	defer func() {
-		if !s.UsageMetricsEnabled() {
-			return
-		}
 		if perr := s.PushTokenUsage(ctx, response.usage.tokenUsage()); err == nil {
 			err = perr
 		}

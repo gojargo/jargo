@@ -740,9 +740,9 @@ func (s *LLMService) disconnect() {
 	}
 }
 
-// reportUsage forwards the turn's token accounting, when usage metrics are on.
+// reportUsage forwards the turn's token accounting.
 func (s *LLMService) reportUsage(ctx context.Context, state *streamState) {
-	if state.usage == nil || !s.UsageMetricsEnabled() {
+	if state.usage == nil {
 		return
 	}
 	_ = s.PushTokenUsage(ctx, state.usage.tokenUsage())

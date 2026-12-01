@@ -869,12 +869,16 @@ func (b *Base) tracedModelName() string {
 	return b.model
 }
 
-// PushTokenUsage emits a MetricsFrame carrying token usage downstream. A service
-// calls it after a generation, gated on UsageMetricsEnabled, so the conversion
-// from the provider's usage shape happens only when metrics are collected.
+// PushTokenUsage reports a generation's token usage. A service calls it after
+// every generation that reported usage. The usage goes on the span covering the
+// generation either way; the MetricsFrame carrying it downstream is pushed only
+// with usage metrics enabled.
 func (b *Base) PushTokenUsage(ctx context.Context, u frames.LLMTokenUsage) error {
 	tracing.SetTokenUsage(ctx, u)
 	metrics.RecordTokens(ctx, b.TypeName(), b.modelName(), u.PromptTokens, u.CompletionTokens)
+	if !b.UsageMetricsEnabled() {
+		return nil
+	}
 	f := frames.NewMetricsFrame(frames.LLMUsageMetricsData{
 		Processor: b.Name(), Model: b.modelName(),
 		Value: u,

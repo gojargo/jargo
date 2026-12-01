@@ -700,10 +700,7 @@ func (b *Base) traceRealtimeFrame(f frames.Frame, dir processor.Direction) {
 // pushed as a MetricsFrame only when they are, and on a traced realtime
 // service it is recorded on the reply's llm_response span either way.
 func (b *Base) StartLLMUsageMetrics(ctx context.Context, u frames.LLMTokenUsage) error {
-	var err error
-	if b.UsageMetricsEnabled() {
-		err = b.PushTokenUsage(ctx, u)
-	}
+	err := b.PushTokenUsage(ctx, u)
 	if err == nil && b.realtime != nil && b.TracingEnabled() {
 		b.realtime.handleUsage(u)
 	}

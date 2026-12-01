@@ -183,6 +183,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **An LLM's token usage goes on its tracing span whether or not usage metrics
+  are enabled.** `llm.Base.PushTokenUsage` takes every report and pushes the
+  `MetricsFrame` only with usage metrics on, so providers report usage
+  unconditionally.
 - **The STT tracing span records `vad_enabled` false** unless a service says
   otherwise, as no STT service does.
 - **A TTS service stops its audio on a `CancelFrame` without handling an

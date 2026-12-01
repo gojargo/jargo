@@ -520,9 +520,6 @@ type responseStream struct {
 // completed or not: the tokens were spent regardless. It returns err, or the
 // error reporting failed with when there was none.
 func (r *responseStream) reportUsage(err error) error {
-	if !r.s.UsageMetricsEnabled() {
-		return err
-	}
 	if perr := r.s.PushTokenUsage(r.ctx, r.usage.tokenUsage()); err == nil {
 		return perr
 	}

@@ -270,9 +270,9 @@ func (s *HTTPLLMService) consume(ctx context.Context, r io.Reader, state *stream
 	})
 }
 
-// reportUsage forwards the turn's token accounting, when usage metrics are on.
+// reportUsage forwards the turn's token accounting.
 func (s *HTTPLLMService) reportUsage(ctx context.Context, state *streamState) {
-	if state.usage == nil || !s.UsageMetricsEnabled() {
+	if state.usage == nil {
 		return
 	}
 	tokens := state.usage.tokenUsage()
