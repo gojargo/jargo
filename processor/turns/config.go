@@ -12,8 +12,8 @@ import "time"
 // several aggregators.
 type Config struct {
 	// Strategies are the start/stop strategy chains; empty chains use the
-	// defaults, which are VAD and transcription to start and a speech timeout to
-	// stop. For end-of-turn from a model, build Stop with NewTurnAnalyzerStop.
+	// defaults, which are VAD and transcription to start and the Smart Turn v3
+	// model to stop (see DefaultStopStrategies).
 	Strategies UserTurnStrategies
 	// StrategiesParams is how the strategies combine with the ones a service
 	// recommends, and how they decide. The zero value is the defaults: the
