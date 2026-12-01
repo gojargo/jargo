@@ -223,9 +223,6 @@ func newSegment(
 			Service:  s.TypeName(),
 			Model:    s.modelName(),
 			Settings: s.set.traceSettings(),
-			// A segmented service transcribes the speech the VAD cut out, so
-			// voice activity detection is what drives it.
-			VADEnabled: true,
 		}
 	})
 	s.ttfb.onReport = s.tracer.recordTTFB

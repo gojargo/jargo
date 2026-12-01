@@ -397,7 +397,7 @@ func TestStreamServiceSpansOneSegment(t *testing.T) {
 		"gen_ai.operation.name": "stt",
 		"transcript":            "hello",
 		"is_final":              "true",
-		"vad_enabled":           "true",
+		"vad_enabled":           "false",
 	}
 	for k, v := range want {
 		if attrs[k] != v {

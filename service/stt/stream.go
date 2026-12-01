@@ -680,9 +680,6 @@ func NewStream(name string, conn Connector, sampleRate int, opts ...Option) *Str
 			Service:  s.TypeName(),
 			Model:    s.modelName(),
 			Settings: s.traceSettings(),
-			// A streaming service is sent audio continuously and is told where
-			// the speech is by the voice activity detector upstream of it.
-			VADEnabled: true,
 		}
 	})
 	s.ttfb.onReport = s.tracer.recordTTFB

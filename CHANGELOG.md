@@ -183,6 +183,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **The STT tracing span records `vad_enabled` false** unless a service says
+  otherwise, as no STT service does.
 - **A TTS service stops its audio on a `CancelFrame` without handling an
   interruption**, so a provider is not told to cancel speech the pipeline is
   tearing down anyway.
