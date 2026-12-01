@@ -143,3 +143,55 @@ func TestWakeNotifierIgnoresUnwatchedTypes(t *testing.T) {
 	}
 	expectTypes(t, "down", down, &frames.UserStartedSpeakingFrame{})
 }
+
+// A frame broadcast as an instance goes both ways as two copies, paired.
+func TestBroadcastFrameInstance(t *testing.T) {
+	src := frames.NewTextFrame("hello")
+	b := newBroadcaster(src)
+	down, up := runTest(t, []processor.Processor{b}, []frames.Frame{frames.NewUserStartedSpeakingFrame()}, runOptions{})
+
+	var d, u *frames.TextFrame
+	for _, f := range down {
+		if tf, ok := f.(*frames.TextFrame); ok {
+			d = tf
+		}
+	}
+	for _, f := range up {
+		if tf, ok := f.(*frames.TextFrame); ok {
+			u = tf
+		}
+	}
+	if d == nil || u == nil || d.Text != "hello" || u.Text != "hello" {
+		t.Fatalf("down %v, up %v: want the text both ways", d, u)
+	}
+	if d == src || u == src || d.ID() == u.ID() {
+		t.Error("the halves are not two copies of their own")
+	}
+	if id, _ := d.BroadcastSiblingID(); id != u.ID() {
+		t.Error("the halves are not paired")
+	}
+}
+
+// broadcaster broadcasts its frame when the user starts speaking.
+type broadcaster struct {
+	*processor.Base
+	f frames.Frame
+}
+
+func newBroadcaster(f frames.Frame) *broadcaster {
+	b := &broadcaster{f: f}
+	b.Base = processor.New("Broadcaster", b)
+	return b
+}
+
+func (b *broadcaster) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	if err := b.Base.ProcessFrame(ctx, f, dir); err != nil {
+		return err
+	}
+	if _, ok := f.(*frames.UserStartedSpeakingFrame); ok {
+		if err := b.BroadcastFrameInstance(ctx, b.f); err != nil {
+			return err
+		}
+	}
+	return b.PushFrame(ctx, f, dir)
+}

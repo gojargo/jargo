@@ -994,6 +994,14 @@ func (b *Base) Broadcast(ctx context.Context, build func() frames.Frame) error {
 	return b.self.PushFrame(ctx, up, Upstream)
 }
 
+// BroadcastFrameInstance sends a copy of f both ways, as Broadcast does: each
+// half is a shallow copy of f with an id of its own (see frames.Copy). Prefer
+// Broadcast where the frame is built here; this is for a processor sending on a
+// frame it did not create.
+func (b *Base) BroadcastFrameInstance(ctx context.Context, f frames.Frame) error {
+	return b.Broadcast(ctx, func() frames.Frame { return frames.Copy(f) })
+}
+
 // BroadcastInterruption interrupts the pipeline from this processor: it drops
 // the work this processor had queued and sends an InterruptionFrame both ways,
 // so every processor on either side hears that the turn was cut off.

@@ -44,6 +44,7 @@ package frames
 
 import (
 	"fmt"
+	"reflect"
 	"strconv"
 	"sync/atomic"
 )
@@ -122,6 +123,25 @@ const (
 // name is formatted on demand.
 func NewBaseFrame(typeName string) BaseFrame {
 	return BaseFrame{id: nextID(), typeName: typeName}
+}
+
+// Copy returns a shallow copy of f under an id of its own: every field is
+// copied as it stands, values a field holds are shared, and the copy is a new
+// frame as far as identity goes. It is for a processor that has to send on a
+// frame it did not create, twice (see processor.Base.BroadcastFrameInstance).
+func Copy(f Frame) Frame {
+	v := reflect.ValueOf(f)
+	if v.Kind() != reflect.Pointer || v.IsNil() {
+		return f
+	}
+	cp := reflect.New(v.Elem().Type())
+	cp.Elem().Set(v.Elem())
+	out, ok := reflect.TypeAssert[Frame](cp)
+	if !ok {
+		return f
+	}
+	out.Base().id = nextID()
+	return out
 }
 
 // Base implements Frame, returning the BaseFrame itself so a caller holding the

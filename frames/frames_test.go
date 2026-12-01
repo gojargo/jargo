@@ -232,3 +232,18 @@ func TestATypeDeclaresItsDefaultWithTheMixin(t *testing.T) {
 		t.Error("a frame type without the mixin should be interruptible by default")
 	}
 }
+
+func TestCopyIsANewFrameWithTheSameFields(t *testing.T) {
+	src := frames.NewTextFrame("hello")
+	src.SetPTS(42)
+	cp, ok := frames.Copy(src).(*frames.TextFrame)
+	if !ok {
+		t.Fatalf("copy is a %T, want a *TextFrame", frames.Copy(src))
+	}
+	if cp == src || cp.ID() == src.ID() {
+		t.Error("the copy shares the original's identity")
+	}
+	if pts, _ := cp.PTS(); cp.Text != "hello" || pts != 42 {
+		t.Errorf("copy = %q at %d, want the original's text and time", cp.Text, pts)
+	}
+}

@@ -14,6 +14,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **`processor.Base.BroadcastFrameInstance`** sends a frame the processor did
+  not create both ways, as two copies with ids of their own (`frames.Copy`).
 - **`tracing.Config.Exporter`** sends the spans to an exporter the application
   supplies instead of OTLP HTTP, and the traces are labeled with
   `service.instance.id` and `deployment.environment` (`InstanceID`,
