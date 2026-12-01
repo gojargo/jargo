@@ -14,6 +14,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **A pipeline worker warns about dangling tasks**: tasks still running on it
+  when it finishes. `WorkerConfig.CheckDanglingTasks` set to false turns the
+  check off.
 - **`stt.WithAudioPassthrough(false)`** keeps an STT service from passing the
   audio it transcribes on downstream.
 - **`LLMContext.AddMessages`** appends several messages at once.

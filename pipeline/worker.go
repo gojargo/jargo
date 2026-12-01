@@ -225,6 +225,9 @@ type WorkerConfig struct {
 	// it must be given in Observers. Set it false for a pipeline with no client
 	// on the other end.
 	EnableRTVI *bool
+	// CheckDanglingTasks warns, when the worker finishes, about the tasks still
+	// running on it; nil enables it.
+	CheckDanglingTasks *bool
 	// RTVIProcessor is the processor to add when RTVI is enabled and the
 	// pipeline does not already contain one; nil builds a default one.
 	RTVIProcessor *rtvi.Processor
@@ -1462,12 +1465,29 @@ func (t *Worker) Run(ctx context.Context) error {
 	// the spans raised beneath it have ended.
 	t.turnTrace.EndConversation()
 
+	t.printDanglingTasks()
 	t.cancelChildren(pipeCtx)
 
 	t.mu.Lock()
 	t.finished = true
 	t.mu.Unlock()
 	return runErr
+}
+
+// printDanglingTasks warns about the tasks still running on the worker's task
+// manager once its pipeline has stopped: work something started and never
+// ended.
+func (t *Worker) printDanglingTasks() {
+	if t.cfg.CheckDanglingTasks != nil && !*t.cfg.CheckDanglingTasks {
+		return
+	}
+	var names []string
+	for _, task := range t.taskManager.CurrentTasks() {
+		names = append(names, task.Name())
+	}
+	if len(names) > 0 {
+		slog.Warn("dangling tasks detected", "worker", t.Name(), "tasks", names)
+	}
 }
 
 // cancelChildren cancels the children once this worker's pipeline is over.
