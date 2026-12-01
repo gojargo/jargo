@@ -361,3 +361,27 @@ func TestTurnTraceKeepsEveryTurnContext(t *testing.T) {
 	}
 	o.EndConversation()
 }
+
+// TestTurnTraceOpensTheConversationOnlyOnTheFirstTurn checks a turn past the
+// first, seen with no conversation open, is a span of its own rather than the
+// start of one.
+func TestTurnTraceOpensTheConversationOnlyOnTheFirstTurn(t *testing.T) {
+	rec := recordSpans(t)
+	tc := tracing.NewContext()
+	o := observers.NewTurnTrace(observers.TurnTraceConfig{Tracing: tc})
+
+	o.TurnStarted(2)
+	if tc.ConversationContext().IsValid() {
+		t.Error("a second turn opened a conversation")
+	}
+	o.TurnEnded(2, time.Second, false)
+	if got := spanNames(rec); len(got) != 1 || got[0] != "turn" {
+		t.Errorf("ended spans = %v, want the turn alone", got)
+	}
+
+	o.TurnStarted(1)
+	if !tc.ConversationContext().IsValid() {
+		t.Error("the first turn did not open the conversation")
+	}
+	o.EndConversation()
+}

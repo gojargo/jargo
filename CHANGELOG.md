@@ -183,6 +183,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **Turn tracing opens the conversation span only on the first turn.** A later
+  turn seen with no conversation open is traced as a span of its own.
 - **An LLM's token usage goes on its tracing span whether or not usage metrics
   are enabled.** `llm.Base.PushTokenUsage` takes every report and pushes the
   `MetricsFrame` only with usage metrics on, so providers report usage

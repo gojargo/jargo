@@ -131,10 +131,14 @@ func (o *TurnTrace) EndConversation() {
 func (o *TurnTrace) TurnStarted(turn int) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.conversation == nil {
+	if turn == 1 && o.conversation == nil {
 		o.startConversation(o.cfg.ConversationID)
 	}
-	ctx := trace.ContextWithSpanContext(context.Background(), o.conversation.SpanContext())
+	// A turn with no conversation open is a span of its own.
+	ctx := context.Background()
+	if o.conversation != nil {
+		ctx = trace.ContextWithSpanContext(ctx, o.conversation.SpanContext())
+	}
 	_, span := tracing.Tracer().Start(ctx, "turn")
 	span.SetAttributes(
 		attribute.Int("turn.number", turn),
