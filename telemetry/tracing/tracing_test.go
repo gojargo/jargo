@@ -162,3 +162,46 @@ func TestGenerateConversationID(t *testing.T) {
 		t.Fatalf("generated ids = %q, %q, want two distinct non-empty ids", a, b)
 	}
 }
+
+// TestInitExportsToTheGivenExporter checks the spans go to an exporter the
+// application supplies, labeled with the service, its instance and its
+// deployment.
+func TestInitExportsToTheGivenExporter(t *testing.T) {
+	prev := otel.GetTracerProvider()
+	defer otel.SetTracerProvider(prev)
+
+	exp := tracetest.NewInMemoryExporter()
+	shutdown, err := tracing.Init(context.Background(), tracing.Config{
+		ServiceName: "bot", Exporter: exp, Environment: "production",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = shutdown(context.Background()) }()
+	_, span := tracing.Tracer().Start(context.Background(), "turn")
+	span.End()
+	tp, ok := otel.GetTracerProvider().(*sdktrace.TracerProvider)
+	if !ok {
+		t.Fatal("Init installed no SDK tracer provider")
+	}
+	if err := tp.ForceFlush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	spans := exp.GetSpans()
+	if len(spans) != 1 {
+		t.Fatalf("exported %d spans, want the one", len(spans))
+	}
+	got := map[string]string{}
+	for _, kv := range spans[0].Resource.Attributes() {
+		got[string(kv.Key)] = kv.Value.AsString()
+	}
+	want := map[string]string{
+		"service.name": "bot", "service.instance.id": "unknown", "deployment.environment": "production",
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("resource %s = %q, want %q", k, got[k], v)
+		}
+	}
+}

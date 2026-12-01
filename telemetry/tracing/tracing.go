@@ -39,12 +39,21 @@ func Tracer() trace.Tracer {
 	return otel.Tracer(instrumentationName)
 }
 
-// Config configures OTLP export.
+// Config configures trace export.
 type Config struct {
 	// ServiceName labels the traces; defaults to "jargo".
 	ServiceName string
 	// ServiceVersion is an optional version label.
 	ServiceVersion string
+	// InstanceID labels the traces with the instance that produced them
+	// (service.instance.id); defaults to "unknown".
+	InstanceID string
+	// Environment labels the traces with the deployment they come from
+	// (deployment.environment); defaults to "development".
+	Environment string
+	// Exporter is where the spans go. Nil exports them over OTLP HTTP, as the
+	// fields below configure.
+	Exporter sdktrace.SpanExporter
 	// Endpoint overrides the OTLP HTTP endpoint (host:port). Empty honors the
 	// standard OTEL_EXPORTER_OTLP_ENDPOINT environment variable.
 	Endpoint string
@@ -60,23 +69,27 @@ type Config struct {
 // returned function on exit. The service processors begin emitting spans as soon
 // as the provider is installed.
 func Init(ctx context.Context, cfg Config) (func(context.Context) error, error) {
-	var opts []otlptracehttp.Option
-	if cfg.Endpoint != "" {
-		opts = append(opts, otlptracehttp.WithEndpoint(cfg.Endpoint))
-	}
-	if cfg.Insecure {
-		opts = append(opts, otlptracehttp.WithInsecure())
-	}
-	exp, err := otlptracehttp.New(ctx, opts...)
-	if err != nil {
-		return nil, err
+	exp := cfg.Exporter
+	if exp == nil {
+		var opts []otlptracehttp.Option
+		if cfg.Endpoint != "" {
+			opts = append(opts, otlptracehttp.WithEndpoint(cfg.Endpoint))
+		}
+		if cfg.Insecure {
+			opts = append(opts, otlptracehttp.WithInsecure())
+		}
+		otlp, err := otlptracehttp.New(ctx, opts...)
+		if err != nil {
+			return nil, err
+		}
+		exp = otlp
 	}
 
-	name := cfg.ServiceName
-	if name == "" {
-		name = "jargo"
+	attrs := []attribute.KeyValue{
+		attribute.String("service.name", or(cfg.ServiceName, "jargo")),
+		attribute.String("service.instance.id", or(cfg.InstanceID, "unknown")),
+		attribute.String("deployment.environment", or(cfg.Environment, "development")),
 	}
-	attrs := []attribute.KeyValue{attribute.String("service.name", name)}
 	if cfg.ServiceVersion != "" {
 		attrs = append(attrs, attribute.String("service.version", cfg.ServiceVersion))
 	}
@@ -93,6 +106,14 @@ func Init(ctx context.Context, cfg Config) (func(context.Context) error, error) 
 	)
 	otel.SetTracerProvider(tp)
 	return tp.Shutdown, nil
+}
+
+// or returns v, or def when v is empty.
+func or(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
 }
 
 // SetTokenUsage records LLM token usage on the span in ctx, under the

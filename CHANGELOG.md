@@ -14,6 +14,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **`tracing.Config.Exporter`** sends the spans to an exporter the application
+  supplies instead of OTLP HTTP, and the traces are labeled with
+  `service.instance.id` and `deployment.environment` (`InstanceID`,
+  `Environment`, defaulting to "unknown" and "development").
 - **A pipeline worker warns about dangling tasks**: tasks still running on it
   when it finishes. `WorkerConfig.CheckDanglingTasks` set to false turns the
   check off.
