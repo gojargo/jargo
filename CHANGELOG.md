@@ -37,6 +37,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   aliases `UserTurnResponseCancelFrame`. A frame built with `NewEndTaskFrame` and
   the like is the worker frame under the old name, and its constructor logs a
   deprecation warning once per call site.
+- **The former name of the text type, deprecated**: `frames.AggregationType`
+  aliases `TextType`, and `AggregatedTextFrame` (with the frames built on it,
+  such as `TTSTextFrame`) and `AggregatedTextProgressFrame` read and set
+  `TextType` through `AggregatedBy` and `SetAggregatedBy`, which log a
+  deprecation warning once per call site.
 - **`processor.Base.BroadcastFrameInstance`** sends a frame the processor did
   not create both ways, as two copies with ids of their own (`frames.Copy`).
 - **`tracing.Config.Exporter`** sends the spans to an exporter the application

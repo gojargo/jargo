@@ -466,6 +466,11 @@ const (
 	AnyTextType TextType = "*"
 )
 
+// AggregationType is the former name of TextType.
+//
+// Deprecated: Use TextType instead.
+type AggregationType = TextType
+
 // AggregatedTextFrame is a run of TextFrames aggregated into one unit for
 // synthesis, carrying what kind of text they make.
 type AggregatedTextFrame struct {
@@ -492,6 +497,24 @@ func NewAggregatedTextFrame(text string, by TextType) *AggregatedTextFrame {
 	}
 	f.BaseDataFrame = NewBaseDataFrame("AggregatedTextFrame")
 	return f
+}
+
+// AggregatedBy returns TextType, under the field's former name.
+//
+// Deprecated: Read the TextType field instead.
+func (f *AggregatedTextFrame) AggregatedBy() TextType {
+	warnDeprecated("frames: `AggregatedTextFrame.AggregatedBy` is deprecated and will be removed. " +
+		"Use `TextType` instead.")
+	return f.TextType
+}
+
+// SetAggregatedBy sets TextType, under the field's former name.
+//
+// Deprecated: Set the TextType field instead.
+func (f *AggregatedTextFrame) SetAggregatedBy(textType TextType) {
+	warnDeprecated("frames: `AggregatedTextFrame.AggregatedBy` is deprecated and will be removed. " +
+		"Use `TextType` instead.")
+	f.TextType = textType
 }
 
 // String implements fmt.Stringer.
@@ -536,6 +559,24 @@ func NewAggregatedTextProgressFrame(segmentID uint64, contextID, text string,
 		AccumulatedText: accumulated,
 		RemainingText:   remaining,
 	}
+}
+
+// AggregatedBy returns TextType, under the field's former name.
+//
+// Deprecated: Read the TextType field instead.
+func (f *AggregatedTextProgressFrame) AggregatedBy() TextType {
+	warnDeprecated("frames: `AggregatedTextProgressFrame.AggregatedBy` is deprecated and will be removed. " +
+		"Use `TextType` instead.")
+	return f.TextType
+}
+
+// SetAggregatedBy sets TextType, under the field's former name.
+//
+// Deprecated: Set the TextType field instead.
+func (f *AggregatedTextProgressFrame) SetAggregatedBy(textType TextType) {
+	warnDeprecated("frames: `AggregatedTextProgressFrame.AggregatedBy` is deprecated and will be removed. " +
+		"Use `TextType` instead.")
+	f.TextType = textType
 }
 
 // String implements fmt.Stringer.
