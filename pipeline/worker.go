@@ -226,8 +226,13 @@ type WorkerConfig struct {
 	// on the other end.
 	EnableRTVI *bool
 	// CheckDanglingTasks warns, when the worker finishes, about the tasks still
-	// running on it; nil enables it.
+	// running on its task manager; nil enables it.
 	CheckDanglingTasks *bool
+	// TaskManager creates and cancels the session's tasks, and its loop runs
+	// them; nil builds one on a loop of the worker's own. A manager given here
+	// is the caller's: the worker does not close its loop, and workers sharing
+	// one take turns on that loop.
+	TaskManager *tasks.Manager
 	// RTVIProcessor is the processor to add when RTVI is enabled and the
 	// pipeline does not already contain one; nil builds a default one.
 	RTVIProcessor *rtvi.Processor
@@ -318,9 +323,11 @@ type Worker struct {
 	params   Params
 	clk      clock.Clock
 	// loop runs the session's tasks one at a time, or is nil when they run in
-	// parallel. taskManager creates and cancels those tasks.
+	// parallel. taskManager creates and cancels those tasks. ownsLoop is
+	// whether the worker built the loop, and so closes it.
 	loop        *tasks.Loop
 	taskManager *tasks.Manager
+	ownsLoop    bool
 
 	pushQueue *frameQueue
 
@@ -450,7 +457,6 @@ func NewWorker(pipe processor.Processor, cfg WorkerConfig) *Worker {
 		cfg:               cfg,
 		params:            cfg.Params,
 		clk:               cfg.Clock,
-		loop:              tasks.New(tasks.Config{}),
 		pushQueue:         newFrameQueue(),
 		heartbeats:        newFrameQueue(),
 		idleSig:           make(chan struct{}, 1),
@@ -464,9 +470,19 @@ func NewWorker(pipe processor.Processor, cfg WorkerConfig) *Worker {
 		reachedDownFilter: cfg.ReachedDownstreamFilter,
 		reachedUpFilter:   cfg.ReachedUpstreamFilter,
 	}
-	t.taskManager = tasks.NewManager(t.loop)
+	t.taskManager = cfg.TaskManager
+	if t.taskManager == nil {
+		t.taskManager = tasks.NewManager(tasks.New(tasks.Config{}))
+		t.ownsLoop = true
+	}
+	t.loop = t.taskManager.EventLoop()
 	t.monitors.tm = t.taskManager
-	t.Base = workers.New(workers.Config{Name: cfg.Name, Active: cfg.Active, TaskManager: t.taskManager}, t)
+	t.Base = workers.New(workers.Config{
+		Name:               cfg.Name,
+		Active:             cfg.Active,
+		TaskManager:        t.taskManager,
+		CheckDanglingTasks: cfg.CheckDanglingTasks,
+	}, t)
 	t.registerEvents()
 
 	pipe = t.maybeAddRTVI(pipe, &cfg)
@@ -1324,8 +1340,10 @@ func (t *Worker) HasFinished() bool {
 // completes its journey through the pipeline, or ctx is canceled. It then
 // cleans up the pipeline. Run blocks until the pipeline has finished.
 //
-// The task manager in params is not used: a pipeline is a session, and runs
-// its tasks on a loop of its own.
+// The task manager in params is not used. A pipeline is a session, and a
+// session runs its tasks on a loop of its own rather than on the one the
+// runner shares among its workers: WorkerConfig.TaskManager, or one the worker
+// builds. The worker owns it, and so reports its dangling tasks itself.
 func (t *Worker) Run(ctx context.Context, _ workers.Params) error {
 	t.mu.Lock()
 	if t.finished {
@@ -1438,7 +1456,7 @@ func (t *Worker) Run(ctx context.Context, _ workers.Params) error {
 	// goroutine shutdown.
 	if _, stopped := endFrame.(*frames.StopFrame); !stopped {
 		_ = t.pipeline.Cleanup(context.Background())
-		t.loop.Close()
+		t.closeLoop()
 	}
 
 	// The event handlers are waited for before the observers stop, so the
@@ -1511,7 +1529,7 @@ func (t *Worker) setupObservers(ctx, pipeCtx context.Context) (bool, error) {
 func (t *Worker) endUnstarted(pipeCtx context.Context) {
 	t.monitors.stop()
 	_ = t.pipeline.Cleanup(context.Background())
-	t.loop.Close()
+	t.closeLoop()
 	// Cleaning the worker up stops it, so whoever waits on it is released and
 	// the jobs it held are answered, though its pipeline never ran.
 	t.Cleanup(context.Background())
@@ -1521,6 +1539,14 @@ func (t *Worker) endUnstarted(pipeCtx context.Context) {
 	t.mu.Lock()
 	t.finished = true
 	t.mu.Unlock()
+}
+
+// closeLoop closes the session's loop once its pipeline is torn down, when the
+// worker built it.
+func (t *Worker) closeLoop() {
+	if t.ownsLoop {
+		t.loop.Close()
+	}
 }
 
 // printDanglingTasks warns about the tasks still running on the worker's task

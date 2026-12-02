@@ -26,6 +26,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `workers.Config.CheckDanglingTasks` (true by default) turns that report off.
   A worker running on the runner's task manager leaves the report to the
   runner.
+- **`pipeline.WorkerConfig.TaskManager`** runs a pipeline worker's session on
+  the task manager given, and on its loop, rather than on one the worker
+  builds. The worker does not close a loop it was given, and reports the
+  tasks left on that manager as it does for its own.
 - **Observers can be set up.** An observer implementing
   `processor.SetupObserver` (`Setup(ctx, tm *tasks.Manager) error`) is set up
   with the worker's task manager before anything is reported to it. The
