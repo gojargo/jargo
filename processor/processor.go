@@ -786,8 +786,8 @@ func (b *Base) HasQueuedFrame(match func(frames.Frame) bool) bool {
 	return b.procQueue.hasFrame(match)
 }
 
-// MetricsEnabled reports whether performance-metrics collection was enabled by
-// the StartFrame. It is valid once the processor has received its StartFrame.
+// MetricsEnabled reports whether performance-metrics collection is enabled for
+// the pipeline. It is false before the processor has been set up.
 func (b *Base) MetricsEnabled() bool { return b.setupState().enableMetrics }
 
 // AudioInSampleRate is the pipeline's input audio sample rate in Hz, which a
@@ -870,8 +870,8 @@ func (b *Base) BeginTTFB() bool {
 // to be measured. It is false before the processor has been set up.
 func (b *Base) ReportOnlyInitialTTFB() bool { return b.setupState().reportOnlyInitialTTFB }
 
-// UsageMetricsEnabled reports whether usage-metrics collection was enabled by
-// the StartFrame. It is valid once the processor has received its StartFrame.
+// UsageMetricsEnabled reports whether usage-metrics collection is enabled for
+// the pipeline. It is false before the processor has been set up.
 func (b *Base) UsageMetricsEnabled() bool { return b.setupState().enableUsageMetrics }
 
 // Self is the processor this base belongs to: the concrete value passed to New,

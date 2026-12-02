@@ -529,3 +529,22 @@ func TestObserversSeeAFrameProcessedByTheBase(t *testing.T) {
 		t.Errorf("log = %q, want %q", got, want)
 	}
 }
+
+// TestMetricsFlagsComeFromSetup checks that the metrics flags are known from
+// setup on, before any StartFrame, and read false on a processor not set up.
+func TestMetricsFlagsComeFromSetup(t *testing.T) {
+	e := newEcho()
+	if e.MetricsEnabled() || e.UsageMetricsEnabled() {
+		t.Fatal("a processor not set up reports metrics enabled")
+	}
+
+	ctx := context.Background()
+	s := processor.Setup{Clock: clock.NewSystem(), EnableMetrics: true, EnableUsageMetrics: true}
+	if err := e.Setup(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	defer e.Cleanup(ctx)
+	if !e.MetricsEnabled() || !e.UsageMetricsEnabled() {
+		t.Fatal("the flags given to Setup are not reported before the StartFrame")
+	}
+}
