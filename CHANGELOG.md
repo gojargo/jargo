@@ -14,6 +14,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **`livekit.Connection.Room`** gives the LiveKit room the connection joined,
+  for what the transport does not cover itself, such as the connection's
+  statistics.
 - **`tts.WithStopFrameTimeout`** sets how long an audio context waits, idle,
   for more audio before it is taken as finished (three seconds by default).
 - **Every processor measures through a `processor.FrameProcessorMetrics`.**

@@ -305,6 +305,11 @@ func (c *Connection) RemoteAudioTrack(ctx context.Context) (*webrtc.TrackRemote,
 	}
 }
 
+// Room is the LiveKit room the connection joined, for what the transport does
+// not cover itself: the room's participants, or the statistics of its
+// connection.
+func (c *Connection) Room() *lksdk.Room { return c.room }
+
 // WriteAudio sends one Opus packet on the published track. dur is the packet's
 // playback duration, used to advance RTP timestamps.
 func (c *Connection) WriteAudio(packet []byte, dur time.Duration) error {
