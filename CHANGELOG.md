@@ -465,6 +465,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **Closing a websocket that is already closed no longer reports an error.**
+  `wsutil.Conn.Close` succeeds on a connection the peer closed or that
+  dropped, so a service disconnecting after the connection went away pushes no
+  spurious connectivity error.
 - **Cartesia Turns no longer reports a send error for audio that arrives after
   its connection closed.** The audio is dropped while the connection is down,
   so a rejected session reports only the server's own error.

@@ -207,6 +207,23 @@ func TestCloseReturnsAsSoonAsThePeerAnswers(t *testing.T) {
 	}
 }
 
+// Closing a connection that is already closed succeeds, as closing one twice
+// does: there is nothing left to fail.
+func TestCloseOfAClosedConnectionSucceeds(t *testing.T) {
+	srv := echoServer(t, nil)
+
+	conn, err := wsutil.Dial(t.Context(), wsURL(srv), nil, 0)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	if err := conn.CloseNow(); err != nil {
+		t.Fatalf("CloseNow: %v", err)
+	}
+	if err := conn.Close(websocket.StatusNormalClosure, ""); err != nil {
+		t.Errorf("Close after CloseNow: %v, want nil", err)
+	}
+}
+
 // SetCloseTimeout ignores a negative value, so a caller cannot turn the bound
 // into nonsense by mistake.
 func TestSetCloseTimeoutIgnoresANegativeValue(t *testing.T) {

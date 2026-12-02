@@ -414,7 +414,8 @@ func (c *Conn) SetSendTimeout(d time.Duration) {
 // taken by a Read is dropped, as every message the peer sends during the
 // closing handshake is.
 //
-// It lets go of the session's loop while it waits for the peer.
+// It lets go of the session's loop while it waits for the peer. Closing a
+// connection that is already closed succeeds.
 func (c *Conn) Close(code websocket.StatusCode, reason string) (err error) {
 	c.endKeepalive()
 	c.endReads()
@@ -428,6 +429,11 @@ func (c *Conn) Close(code websocket.StatusCode, reason string) (err error) {
 				"timeout", c.closeTimeout)
 		}
 	})
+	// A connection already gone, closed by the peer or dropped, is closed:
+	// there is nothing left to fail.
+	if errors.Is(err, net.ErrClosed) {
+		return nil
+	}
 	return err
 }
 
