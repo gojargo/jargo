@@ -191,3 +191,44 @@ func TestMultipleRemoteRunners(t *testing.T) {
 		t.Errorf("Get(billing).Runner = %q, want runner_c", got.Runner)
 	}
 }
+
+func TestWorkersAreListedInTheOrderTheyRegistered(t *testing.T) {
+	r := newRegistry()
+	for _, name := range []string{"zeta", "alpha", "mid", "beta", "omega"} {
+		r.Register(t.Context(), registry.WorkerReadyData{WorkerName: name, Runner: "runner_a"})
+	}
+	// Runners are grouped in the order they were first heard from, so runner_c
+	// comes first even though runner_b's second worker registers after it.
+	r.Register(t.Context(), registry.WorkerReadyData{WorkerName: "c1", Runner: "runner_c"})
+	r.Register(t.Context(), registry.WorkerReadyData{WorkerName: "b1", Runner: "runner_b"})
+	r.Register(t.Context(), registry.WorkerReadyData{WorkerName: "c2", Runner: "runner_c"})
+	r.Register(t.Context(), registry.WorkerReadyData{WorkerName: "b2", Runner: "runner_b"})
+
+	// Asked several times, since a listing that follows map order would differ
+	// between calls.
+	for range 5 {
+		if got, want := r.LocalWorkers(), []string{"zeta", "alpha", "mid", "beta", "omega"}; !slices.Equal(got, want) {
+			t.Fatalf("LocalWorkers = %v, want %v", got, want)
+		}
+		if got, want := r.RemoteWorkers(), []string{"c1", "c2", "b1", "b2"}; !slices.Equal(got, want) {
+			t.Fatalf("RemoteWorkers = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestANameOnTwoRemoteRunnersResolvesToTheFirstHeardFrom(t *testing.T) {
+	for range 5 {
+		r := newRegistry()
+		for _, runner := range []string{"runner_d", "runner_b", "runner_e", "runner_c"} {
+			r.Register(t.Context(), registry.WorkerReadyData{WorkerName: "filler_" + runner, Runner: runner})
+		}
+		r.Register(t.Context(), registry.WorkerReadyData{WorkerName: "support", Runner: "runner_c"})
+		r.Register(t.Context(), registry.WorkerReadyData{WorkerName: "support", Runner: "runner_b"})
+
+		// runner_b was heard from before runner_c, so its worker is the one found,
+		// even though runner_c's registered first.
+		if got, _ := r.Get("support"); got.Runner != "runner_b" {
+			t.Fatalf("Get(support).Runner = %q, want runner_b", got.Runner)
+		}
+	}
+}

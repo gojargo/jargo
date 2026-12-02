@@ -587,6 +587,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **The registry lists workers in the order they registered.**
+  `registry.WorkerRegistry.LocalWorkers` and `RemoteWorkers` followed map
+  order, which changed from call to call; remote workers are now grouped by
+  runner in the order the runners were first heard from. A name registered
+  under two remote runners resolves to the one heard from first instead of
+  either at random.
+
 - **A canceled tool call still settles what it asked for.** When the LLM
   service canceled a worker's tool call (an interruption, the call's timeout),
   the flush that orders what the call held behind its result gave up at once
