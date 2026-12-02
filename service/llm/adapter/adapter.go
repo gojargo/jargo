@@ -71,6 +71,12 @@ type Options struct {
 	// conversation advertises none (see Base.RealtimeSessionTools). Other
 	// adapters ignore it.
 	ServiceTools frames.ToolsSchema
+	// ServiceProviderTools are the tools the service was configured with when
+	// they are already in the provider's own form rather than the universal one,
+	// for a realtime adapter whose provider takes such a list: when set, they
+	// stand in for ServiceTools and are passed through as they are (see
+	// Base.ProviderTools). Other adapters ignore it.
+	ServiceProviderTools []any
 }
 
 // LLMAdapter converts a universal conversation into one provider's invocation
@@ -178,6 +184,9 @@ type Base struct {
 	// given for a call and the conversation's own prompt has been reported, so it
 	// is reported once rather than on every generation of the session.
 	warnedSystemInstruction atomic.Bool
+	// warnedProviderTools records that tools in a provider's own form left the
+	// built-in tools out, so it is reported once.
+	warnedProviderTools atomic.Bool
 
 	// mu guards the built-in tools below, which the service adds and withdraws
 	// as its registrations change while generations are converting.
@@ -269,6 +278,23 @@ func (b *Base) RealtimeSessionTools(contextTools, serviceTools frames.ToolsSchem
 		own = serviceTools
 	}
 	return b.WithBuiltins(own)
+}
+
+// ProviderTools passes tools already in a provider's own form through as they
+// are. The tools the service implements itself cannot be merged into such a
+// list, so when there are any they are left out, which is reported once: the
+// tools have to be given in the universal form for them to ride along.
+func (b *Base) ProviderTools(tools []any) []any {
+	b.mu.RLock()
+	builtins := len(b.builtinOrder)
+	b.mu.RUnlock()
+	if builtins > 0 && tools != nil && b.warnedProviderTools.CompareAndSwap(false, true) {
+		slog.Warn("built-in tools (asynchronous tool cancellation, for one) could not be injected because " +
+			"the supplied tools are not a frames.ToolsSchema; give them as a ToolsSchema to enable " +
+			"built-in tool support, with its Custom tools as the escape hatch for provider-specific " +
+			"tools that do not fit the standard schema")
+	}
+	return tools
 }
 
 // CustomToolsFor reads the custom tools written for one format back as the tool
