@@ -60,7 +60,9 @@ func TestTheBaseDoesNotRegisterHandlersFromASetToolsFrame(t *testing.T) {
 	task, stop := runLLM(t, svc)
 	defer stop()
 
-	task.QueueFrame(frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: []frames.Tool{sampleTool("from_set_tools", sampleHandler)}}))
+	task.QueueFrame(frames.NewLLMSetToolsFrame(frames.ToolsSchema{
+		Standard: []frames.Tool{sampleTool("from_set_tools", sampleHandler)},
+	}))
 	convo := frames.NewLLMContext("")
 	convo.SetTools([]frames.Tool{sampleTool("from_context", sampleHandler)})
 	task.QueueFrame(frames.NewLLMContextFrame(convo))

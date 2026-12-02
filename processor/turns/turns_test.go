@@ -570,9 +570,10 @@ func TestIdleWaitForUserArmsTheTimer(t *testing.T) {
 // WaitForUser does nothing while the bot is speaking or a function call is
 // pending: each arms the timer itself when it is done.
 func TestIdleWaitForUserDoesNotArmWhileBusy(t *testing.T) {
+	calls := []frames.FunctionCallFromLLM{{ToolCallID: "1"}}
 	cases := map[string]frames.Frame{
 		"the bot is speaking":            frames.NewBotStartedSpeakingFrame(),
-		"a function call is in progress": frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "1"}}),
+		"a function call is in progress": frames.NewFunctionCallsStartedFrame(calls),
 	}
 	for name, f := range cases {
 		t.Run(name, func(t *testing.T) {

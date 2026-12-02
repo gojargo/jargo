@@ -335,6 +335,27 @@ func TestNonImageMediaTypes(t *testing.T) {
 	}
 }
 
+// TestFileBase64Input checks an inline file becomes a content item of its own
+// media type.
+func TestFileBase64Input(t *testing.T) {
+	data := base64.StdEncoding.EncodeToString([]byte("%PDF"))
+	pdf := "data:application/pdf;base64," + data
+	input := inputOf(t, frames.CreateFileMessage("", frames.FileSourceBytes, "application/pdf", pdf, "a.pdf", ""))
+	assertJSON(t, input[0]["content"], []any{
+		map[string]any{"type": "document", "mime_type": "application/pdf", "data": data},
+	})
+}
+
+// TestFilesAPIURIPassesThrough checks a file by URL is sent as a URI rather
+// than inlined.
+func TestFilesAPIURIPassesThrough(t *testing.T) {
+	url := "https://generativelanguage.googleapis.com/v1beta/files/abc"
+	input := inputOf(t, frames.CreateFileURLMessage("", "application/pdf", url, "", ""))
+	assertJSON(t, input[0]["content"], []any{
+		map[string]any{"type": "document", "mime_type": "application/pdf", "uri": url},
+	})
+}
+
 // TestTools checks standard tools become flat function tools.
 func TestTools(t *testing.T) {
 	convo := contextOf(user("Hi"))

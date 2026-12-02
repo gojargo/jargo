@@ -1545,12 +1545,11 @@ func (a *AssistantAggregator) route(ctx context.Context, f frames.Frame, dir pro
 		// idle watchdog and the mute strategies run inside the user aggregator, and
 		// an RTVI processor sits between the LLM and the output.
 		return a.handleFunctionCallFrame(ctx, f)
-	case *frames.UserImageRawFrame, *frames.AssistantImageRawFrame:
-		// Consumed: this is where an image from the user, or one the output
-		// transport has shown for the assistant, becomes conversation.
-		return a.handleImageFrame(ctx, f)
-	case *frames.UserFileRawFrame:
-		return a.handleUserFileFrame(ctx, fr)
+	case *frames.UserImageRawFrame, *frames.AssistantImageRawFrame, *frames.UserFileRawFrame:
+		// Consumed: this is where an image or a file from the user, or an image
+		// the output transport has shown for the assistant, becomes
+		// conversation.
+		return a.handleImageOrFileFrame(ctx, f)
 	case *frames.UserStartedSpeakingFrame, *frames.UserStoppedSpeakingFrame,
 		*frames.BotStartedSpeakingFrame, *frames.BotStoppedSpeakingFrame:
 		return a.handleSpeakingState(ctx, f, dir)
@@ -2538,14 +2537,16 @@ func (a *AssistantAggregator) addAggregationToContext() string {
 	return said
 }
 
-// handleImageFrame writes an image into the conversation: the user's, or one
-// the assistant generated.
-func (a *AssistantAggregator) handleImageFrame(ctx context.Context, f frames.Frame) error {
+// handleImageOrFileFrame writes an image into the conversation, the user's or
+// one the assistant generated, or a file from the user.
+func (a *AssistantAggregator) handleImageOrFileFrame(ctx context.Context, f frames.Frame) error {
 	switch fr := f.(type) {
 	case *frames.UserImageRawFrame:
 		return a.handleUserImageFrame(ctx, fr)
 	case *frames.AssistantImageRawFrame:
 		return a.handleAssistantImageFrame(ctx, fr)
+	case *frames.UserFileRawFrame:
+		return a.handleUserFileFrame(ctx, fr)
 	}
 	return nil
 }

@@ -1326,7 +1326,9 @@ func (s *LLMService) runToolCalls(ctx context.Context, tc *toolCall) {
 		s.mu.Lock()
 		s.toolNames[id] = fc.Name
 		s.mu.Unlock()
-		calls = append(calls, frames.FunctionCallFromLLM{FunctionName: fc.Name, ToolCallID: id, Arguments: args, Context: convo})
+		calls = append(calls, frames.FunctionCallFromLLM{
+			FunctionName: fc.Name, ToolCallID: id, Arguments: args, Context: convo,
+		})
 	}
 	if err := s.RunFunctionCalls(ctx, calls); err != nil {
 		slog.ErrorContext(ctx, "running a tool call failed", "service", s.Name(), "err", err)

@@ -137,7 +137,9 @@ func TestRunSurvivesALaterResultThatDoesNotAskToRun(t *testing.T) {
 	convo := frames.NewLLMContext("")
 	h := newAssistantHarness(t, convo)
 
-	h.task.QueueFrame(frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "1", FunctionName: "lookup"}}))
+	h.task.QueueFrame(frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
+		{ToolCallID: "1", FunctionName: "lookup"},
+	}))
 	h.task.QueueFrame(inProgressAsync("1", "lookup"))
 	if !waitFor(3*time.Second, func() bool { return len(asyncKinds(convo.Messages())) == 1 }) {
 		t.Fatalf("conversation = %+v, want the call started", convo.Messages())

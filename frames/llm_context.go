@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 
@@ -553,6 +554,11 @@ func (c *LLMContext) AddImageFrameMessage(
 	return nil
 }
 
+// isFileOrImage reports whether a part is an attachment a provider may reject.
+func isFileOrImage(p ContentPart) bool {
+	return p.Type == ContentPartFileBase64 || p.Type == ContentPartFileURL || p.Type == ContentPartImageURL
+}
+
 // AddFileFrameMessage appends a message holding a file, after the text that
 // goes with it when there is any. An empty role is the user. See
 // CreateFileMessage for what file holds.
@@ -574,8 +580,8 @@ func (c *LLMContext) RemoveInvalidFileMessage() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	since := 0
-	for i := len(c.messages) - 1; i >= 0; i-- {
-		if m := c.messages[i]; m.LLM == "" && m.Role == RoleAssistant {
+	for i, m := range slices.Backward(c.messages) {
+		if m.LLM == "" && m.Role == RoleAssistant {
 			since = i + 1
 			break
 		}
@@ -585,13 +591,10 @@ func (c *LLMContext) RemoveInvalidFileMessage() bool {
 		if m.LLM != "" {
 			continue
 		}
-		for _, part := range m.Content {
-			switch part.Type {
-			case ContentPartFileBase64, ContentPartFileURL, ContentPartImageURL:
-				slog.Warn("removing a message holding a file or an image from the context, after an invalid response")
-				c.messages = append(c.messages[:i], c.messages[i+1:]...)
-				return true
-			}
+		if slices.ContainsFunc(m.Content, isFileOrImage) {
+			slog.Warn("removing a message holding a file or an image from the context, after an invalid response")
+			c.messages = slices.Delete(c.messages, i, i+1)
+			return true
 		}
 	}
 	return false

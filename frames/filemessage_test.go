@@ -9,7 +9,8 @@ import (
 const pdf = "data:application/pdf;base64,abc123"
 
 func TestCreateFileMessageBytesProducesAFileItem(t *testing.T) {
-	m := frames.CreateFileMessage("", frames.FileSourceBytes, "application/pdf", "data:application/pdf;base64,JVBERi0xLjQ=", "", "")
+	m := frames.CreateFileMessage("", frames.FileSourceBytes, "application/pdf",
+		"data:application/pdf;base64,JVBERi0xLjQ=", "", "")
 	if m.Role != frames.RoleUser || len(m.Content) != 1 {
 		t.Fatalf("message = %+v, want one user part", m)
 	}

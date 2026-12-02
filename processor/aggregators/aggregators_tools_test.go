@@ -33,7 +33,9 @@ func drainAssistant(t *testing.T, convo *frames.LLMContext, fs ...frames.Frame) 
 
 func TestAssistantAggregatorWritesToolTurn(t *testing.T) {
 	convo := frames.NewLLMContext("system")
-	calls := []frames.FunctionCallFromLLM{{ToolCallID: "c1", FunctionName: "get_weather", Arguments: json.RawMessage(`{"location":"Paris"}`)}}
+	calls := []frames.FunctionCallFromLLM{
+		{ToolCallID: "c1", FunctionName: "get_weather", Arguments: json.RawMessage(`{"location":"Paris"}`)},
+	}
 	drainAssistant(t, convo,
 		frames.NewLLMFullResponseStartFrame(),
 		frames.NewFunctionCallsStartedFrame(calls),
@@ -479,7 +481,9 @@ func TestAssistantAggregatorCancelBeforeTheCallRunsLeavesItRunning(t *testing.T)
 	runDone := make(chan error, 1)
 	go func() { runDone <- task.Run(context.Background()) }()
 
-	task.QueueFrame(frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "c1", FunctionName: "get_weather"}}))
+	task.QueueFrame(frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
+		{ToolCallID: "c1", FunctionName: "get_weather"},
+	}))
 	if !waitFor(3*time.Second, assistant.HasFunctionCallsInProgress) {
 		t.Fatal("the announced call was never counted as running")
 	}

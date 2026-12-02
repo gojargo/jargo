@@ -1793,7 +1793,8 @@ func TestStartStrategyBaseEmitsNoStartedFrameWhenToldNotTo(t *testing.T) {
 func TestFunctionCallUserMuteARepeatedResultStaysUnmuted(t *testing.T) {
 	s := NewFunctionCallUserMute()
 
-	if !s.ShouldMute(frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "1", FunctionName: "fn"}})) {
+	started := frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "1", FunctionName: "fn"}})
+	if !s.ShouldMute(started) {
 		t.Fatal("a call in flight: want muted")
 	}
 	result := frames.NewFunctionCallResultFrame("1", "fn", nil, "ok")

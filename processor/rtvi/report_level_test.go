@@ -288,7 +288,9 @@ func TestObserverReportsTheWholeCallLifecycle(t *testing.T) {
 // TestObserverDisabledFunctionIsSilentThroughout checks a disabled function
 // reports nothing at any stage, not even that something happened.
 func TestObserverDisabledFunctionIsSilentThroughout(t *testing.T) {
-	started := frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "call-1", FunctionName: "get_weather"}})
+	started := frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
+		{ToolCallID: "call-1", FunctionName: "get_weather"},
+	})
 	result := frames.NewFunctionCallResultFrame("call-1", "get_weather", nil, "sunny")
 	cancel := frames.NewFunctionCallCancelFrame("call-1", "get_weather")
 

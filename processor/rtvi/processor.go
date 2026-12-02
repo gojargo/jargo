@@ -1283,37 +1283,14 @@ func (p *Processor) handleSendFile(ctx context.Context, in Incoming) error {
 		slog.Warn("invalid RTVI send-file", "err", err)
 		return p.send(ctx, ErrorResponse(in.ID, "Invalid message: "+err.Error()))
 	}
-	file := d.File
-	slog.DebugContext(ctx, "handling a file from RTVI", "format", file.Format, "type", file.Source.Type)
-
-	runLLM := d.RunImmediately()
-	var fileFrame frames.Frame
-	if src := file.Source; src.Bytes != nil {
-		source := *src.Bytes
-		// Bytes are raw base64, but a client may send a whole data URL.
-		if !strings.HasPrefix(source, "data:") {
-			source = "data:" + file.Format + ";base64," + source
-		}
-		if strings.HasPrefix(file.Format, "image/") {
-			_, encoded, _ := strings.Cut(source, "base64,")
-			image, err := base64.StdEncoding.DecodeString(encoded)
-			if err != nil {
-				slog.Warn("invalid RTVI send-file", "err", err)
-				return p.send(ctx, ErrorResponse(in.ID, "Invalid message: "+err.Error()))
-			}
-			f := frames.NewUserImageRawFrame("", image, derefInt(src.Width), derefInt(src.Height), file.Format)
-			f.Text = d.Content
-			f.AppendToContext = true
-			f.RunLLM = &runLLM
-			fileFrame = f
-		} else {
-			fileFrame = p.userFileFrame(d, source, frames.FileSourceBytes, runLLM)
-		}
-	} else {
-		fileFrame = p.userFileFrame(d, *src.URL, frames.FileSourceURL, runLLM)
+	slog.DebugContext(ctx, "handling a file from RTVI", "format", d.File.Format, "type", d.File.Source.Type)
+	fileFrame, err := sentFileFrame(d)
+	if err != nil {
+		slog.Warn("invalid RTVI send-file", "err", err)
+		return p.send(ctx, ErrorResponse(in.ID, "Invalid message: "+err.Error()))
 	}
 
-	if runLLM {
+	if d.RunImmediately() {
 		if err := p.interruptAndSettle(ctx); err != nil {
 			return err
 		}
@@ -1338,9 +1315,36 @@ func (p *Processor) handleSendFile(ctx context.Context, in Incoming) error {
 	return nil
 }
 
+// sentFileFrame is the frame carrying a sent file: an image sent as bytes
+// travels decoded, as an image, and anything else as a file.
+func sentFileFrame(d SendFileData) (frames.Frame, error) {
+	src, runLLM := d.File.Source, d.RunImmediately()
+	if src.Bytes == nil {
+		return userFileFrame(d, *src.URL, frames.FileSourceURL, runLLM), nil
+	}
+	source := *src.Bytes
+	// Bytes are raw base64, but a client may send a whole data URL.
+	if !strings.HasPrefix(source, "data:") {
+		source = "data:" + d.File.Format + ";base64," + source
+	}
+	if !strings.HasPrefix(d.File.Format, "image/") {
+		return userFileFrame(d, source, frames.FileSourceBytes, runLLM), nil
+	}
+	_, encoded, _ := strings.Cut(source, "base64,")
+	image, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, err
+	}
+	f := frames.NewUserImageRawFrame("", image, derefInt(src.Width), derefInt(src.Height), d.File.Format)
+	f.Text = d.Content
+	f.AppendToContext = true
+	f.RunLLM = &runLLM
+	return f, nil
+}
+
 // userFileFrame is the frame carrying a sent file that is not an image sent as
 // bytes.
-func (p *Processor) userFileFrame(d SendFileData, source string, typ frames.FileSourceType, runLLM bool) *frames.UserFileRawFrame {
+func userFileFrame(d SendFileData, source string, typ frames.FileSourceType, runLLM bool) *frames.UserFileRawFrame {
 	name := ""
 	if d.File.Name != nil {
 		name = *d.File.Name

@@ -375,6 +375,13 @@ func contentItemsOf(m frames.Message) []map[string]any {
 			} else {
 				items = append(items, map[string]any{keyType: "image", keyURI: p.ImageURL})
 			}
+		case frames.ContentPartFileBase64:
+			items = append(items, dataURLItem(p.File.FileData, p.File.MIMEType))
+		case frames.ContentPartFileURL:
+			// Passed by URL: no file resolver fetches it into the request.
+			items = append(items, map[string]any{
+				keyType: mediaType(p.File.MIMEType), keyMIMEType: p.File.MIMEType, keyURI: p.File.URL,
+			})
 		}
 	}
 	return items

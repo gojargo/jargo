@@ -44,7 +44,8 @@ func TestPromptClearAndFillerSurvivesToolHandoff(t *testing.T) {
 		c.Settings.ToolFillers = settings.Set(map[string]Filler{"lookup": {Type: "text", Text: new("Checking")}})
 	}})
 	h.queue(
-		update(instruction("")), frames.NewLLMSetToolsFrame(frames.ToolsSchema{}), frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: []frames.Tool{tool}}),
+		update(instruction("")), frames.NewLLMSetToolsFrame(frames.ToolsSchema{}),
+		frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: []frames.Tool{tool}}),
 	)
 	until(t, "the updates", func() bool { return len(h.peer.sent(kindSessionUpdate)) == 4 })
 	if got := h.peer.setting("instructions"); got != "" {

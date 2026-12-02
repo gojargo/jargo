@@ -612,11 +612,11 @@ func (*InputTextRawFrame) isSystemFrame() {}
 
 // NewInputTextRawFrame builds an InputTextRawFrame.
 func NewInputTextRawFrame(text string) *InputTextRawFrame {
-	return &InputTextRawFrame{TextFrame: TextFrame{
+	return &InputTextRawFrame{
 		BaseDataFrame:   NewBaseDataFrame("InputTextRawFrame"),
 		Text:            text,
 		AppendToContext: true,
-	}}
+	}
 }
 
 // String implements fmt.Stringer.

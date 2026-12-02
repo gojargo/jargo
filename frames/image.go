@@ -49,7 +49,10 @@ type InputFileRawFrame struct {
 func NewInputFileRawFrame(file string, typ FileSourceType, filename, format string) *InputFileRawFrame {
 	return &InputFileRawFrame{
 		BaseSystemFrame: NewBaseSystemFrame("InputFileRawFrame"),
-		FileRawData:     FileRawData{File: file, Type: typ, Filename: filename, Format: format},
+		File:            file,
+		Type:            typ,
+		Filename:        filename,
+		Format:          format,
 	}
 }
 
@@ -79,11 +82,12 @@ type UserFileRawFrame struct {
 // NewUserFileRawFrame builds a UserFileRawFrame.
 func NewUserFileRawFrame(userID, file string, typ FileSourceType, filename, format string) *UserFileRawFrame {
 	return &UserFileRawFrame{
-		InputFileRawFrame: InputFileRawFrame{
-			BaseSystemFrame: NewBaseSystemFrame("UserFileRawFrame"),
-			FileRawData:     FileRawData{File: file, Type: typ, Filename: filename, Format: format},
-		},
-		UserID: userID,
+		BaseSystemFrame: NewBaseSystemFrame("UserFileRawFrame"),
+		File:            file,
+		Type:            typ,
+		Filename:        filename,
+		Format:          format,
+		UserID:          userID,
 	}
 }
 
