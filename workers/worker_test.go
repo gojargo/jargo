@@ -3,6 +3,7 @@ package workers_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -1231,21 +1232,30 @@ func TestSequentialIsPerJobName(t *testing.T) {
 	})
 }
 
-// A worker built without a name is named after its own type, which suits one
+// namedAfterItsType is built only by the naming test, so the count of its
+// instances is the test's own.
+type namedAfterItsType struct{ *workers.Base }
+
+// A worker built without a name is named after its own type and its number
+// among the unnamed workers of that type, counted from 0, which suits one
 // taking no part in worker-to-worker messaging.
 func TestWorkerWithoutANameIsNamedAfterItsType(t *testing.T) {
 	t.Parallel()
 
-	first := &stubWorker{}
-	first.Base = workers.New(workers.Config{}, first)
-	second := &stubWorker{}
-	second.Base = workers.New(workers.Config{}, second)
-
-	if !strings.HasPrefix(first.Name(), "stubWorker#") {
-		t.Errorf("name = %q, want it named after the worker's type", first.Name())
+	for i := range 2 {
+		w := &namedAfterItsType{}
+		w.Base = workers.New(workers.Config{}, w)
+		if want := fmt.Sprintf("namedAfterItsType#%d", i); w.Name() != want {
+			t.Errorf("name = %q, want %q", w.Name(), want)
+		}
 	}
-	if first.Name() == second.Name() {
-		t.Errorf("two unnamed workers share the name %q, want them told apart", first.Name())
+
+	typed := workers.New(workers.Config{TypeName: "TestWorkerNamesTyped"}, nil)
+	if typed.Name() != "TestWorkerNamesTyped#0" {
+		t.Errorf("name = %q, want TestWorkerNamesTyped#0", typed.Name())
+	}
+	if base := workers.New(workers.Config{}, nil); !strings.HasPrefix(base.Name(), "BaseWorker#") {
+		t.Errorf("name = %q, want a bare base named BaseWorker#<n>", base.Name())
 	}
 }
 

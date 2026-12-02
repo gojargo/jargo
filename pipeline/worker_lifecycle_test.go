@@ -2,6 +2,7 @@ package pipeline_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -475,3 +476,19 @@ func eventuallyTrue(t *testing.T, what string, cond func() bool) {
 }
 
 var _ processor.Processor = (*echo)(nil)
+
+// An unnamed pipeline worker is named after its kind, and a worker built on one
+// names itself after its own.
+func TestUnnamedPipelineWorkerIsNamedAfterItsKind(t *testing.T) {
+	t.Parallel()
+	w := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{IdleTimeout: -1})
+	if !strings.HasPrefix(w.Name(), "PipelineWorker#") {
+		t.Errorf("name = %q, want PipelineWorker#<n>", w.Name())
+	}
+	typed := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+		IdleTimeout: -1, TypeName: "TestPipelineWorkerKind",
+	})
+	if typed.Name() != "TestPipelineWorkerKind#0" {
+		t.Errorf("name = %q, want TestPipelineWorkerKind#0", typed.Name())
+	}
+}

@@ -1,6 +1,7 @@
 package llmworker
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -536,6 +537,8 @@ func NewBackend(cfg BackendConfig) (*BackendWorker, error) {
 		transformOutput:    cfg.TransformOutput,
 		requestAwaitingRun: -1,
 	}
+	wc := cfg.WorkerConfig
+	wc.TypeName = cmp.Or(wc.TypeName, "BackendLLMWorker")
 	b.ContextWorker = NewContext(ContextConfig{
 		Name:              cfg.Name,
 		LLM:               cfg.LLM,
@@ -544,7 +547,7 @@ func NewBackend(cfg BackendConfig) (*BackendWorker, error) {
 		Context:           cfg.Context,
 		AggregatorOptions: append([]aggregators.Option{external}, cfg.AggregatorOptions...),
 		Params:            cfg.Params,
-		WorkerConfig:      cfg.WorkerConfig,
+		WorkerConfig:      wc,
 	})
 	// The base reaches the hooks through the worker it is bound to, so this one
 	// binds itself for its OnJobCancelled to be called.

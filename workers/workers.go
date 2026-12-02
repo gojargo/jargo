@@ -34,15 +34,14 @@ package workers
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"reflect"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gojargo/jargo/bus"
 	"github.com/gojargo/jargo/event"
+	"github.com/gojargo/jargo/internal/instance"
 	"github.com/gojargo/jargo/pipeline/jobcontext"
 	"github.com/gojargo/jargo/registry"
 	"github.com/gojargo/jargo/tasks"
@@ -206,8 +205,12 @@ func BaseActivationArgsFrom(args map[string]any) BaseActivationArgs {
 type Config struct {
 	// Name is what other workers address this one by, and must be unique among
 	// them. Empty names it after its type, which suits a worker taking no part
-	// in worker-to-worker messaging.
+	// in worker-to-worker messaging: "<TypeName>#<n>", n counting the unnamed
+	// workers of that type from 0.
 	Name string
+	// TypeName is the kind of worker an unnamed one is named after. Empty takes
+	// the Go type of the worker New is given, or BaseWorker without one.
+	TypeName string
 	// Active reports whether the worker starts active; nil defaults to true.
 	Active *bool
 	// TaskManager creates the tasks the worker runs its job handlers and group
@@ -230,11 +233,6 @@ type ActivateOptions struct {
 	// the two are never briefly active together.
 	DeactivateSelf bool
 }
-
-// nameCounter numbers the workers that were not given a name.
-//
-//nolint:gochecknoglobals // one counter for the process, as the processors have
-var nameCounter atomic.Uint64
 
 // Base is the worker every worker is built on. See the package documentation
 // for how to build one.
@@ -320,7 +318,11 @@ func New(cfg Config, self Worker) *Base {
 	}
 	w.pendingActivation = w.active
 	if w.name == "" {
-		w.name = fmt.Sprintf("%s#%d", typeNameOf(self), nameCounter.Add(1))
+		typeName := cfg.TypeName
+		if typeName == "" {
+			typeName = typeNameOf(self)
+		}
+		w.name = instance.Name(typeName, instance.Count(typeName))
 	}
 	if self == nil {
 		w.self = w
@@ -361,14 +363,14 @@ func (w *Base) Bind(self Worker) {
 // typeNameOf names a worker after its own type, for one built without a name.
 func typeNameOf(self Worker) string {
 	if self == nil {
-		return "Worker"
+		return "BaseWorker"
 	}
 	t := reflect.TypeOf(self)
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 	if t.Name() == "" {
-		return "Worker"
+		return "BaseWorker"
 	}
 	return t.Name()
 }

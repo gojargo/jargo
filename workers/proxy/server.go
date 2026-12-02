@@ -72,7 +72,7 @@ func NewServer(cfg ServerConfig) *Server {
 	}
 	s := &Server{cfg: cfg, link: &link{serializer: serializer}}
 	s.link.set(cfg.Conn)
-	s.Base = workers.New(workers.Config{Name: cfg.Name}, s)
+	s.Base = workers.New(workers.Config{Name: cfg.Name, TypeName: "WebSocketProxyServer"}, s)
 	s.Events().Register(EventClientConnected, false)
 	s.Events().Register(EventClientDisconnected, false)
 	return s

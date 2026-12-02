@@ -289,6 +289,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   rather than on untracked goroutines. `workers.Base.TaskManager` gives the
   task manager a worker creates its tasks with. A pipeline worker keeps the
   task manager of its own session.
+- **An unnamed worker is named after its kind and its number among the
+  unnamed workers of that kind, counted from 0** (`PipelineWorker#0`,
+  `LLMWorker#0`), as processors are, rather than after its Go type with one
+  number shared by every worker. `workers.Config.TypeName` and
+  `pipeline.WorkerConfig.TypeName` set the kind; a worker built on
+  `workers.Base` with none is named after its Go type, and a bare base is
+  `BaseWorker`.
 - **`workers.Runner.Run` forgets a shutdown asked before it, and a runner
   can run again.** An `End` or `Cancel` made before `Run`, or the one that
   ended a previous run, used to make `Run` start every worker and tear them

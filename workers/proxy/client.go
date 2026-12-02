@@ -81,7 +81,7 @@ func NewClient(cfg ClientConfig) *Client {
 	}
 
 	c := &Client{cfg: cfg, link: &link{serializer: serializer}}
-	c.Base = workers.New(workers.Config{Name: cfg.Name, Active: active}, c)
+	c.Base = workers.New(workers.Config{Name: cfg.Name, TypeName: "WebSocketProxyClient", Active: active}, c)
 	c.Events().Register(EventConnected, false)
 	c.Events().Register(EventDisconnected, false)
 	return c

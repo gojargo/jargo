@@ -1,6 +1,7 @@
 package llmworker
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -116,6 +117,7 @@ func New(cfg Config) *Worker {
 
 	wc := cfg.WorkerConfig
 	wc.Name = cfg.Name
+	wc.TypeName = cmp.Or(wc.TypeName, "LLMWorker")
 	wc.Active = cfg.Active
 	if wc.Active == nil {
 		inactive := false

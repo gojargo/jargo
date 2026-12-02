@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -109,6 +110,9 @@ type WorkerConfig struct {
 	// Name is what other workers address this one by. Empty names it after its
 	// type, which suits a worker taking no part in worker-to-worker messaging.
 	Name string
+	// TypeName is the kind of worker an unnamed one is named after; empty is
+	// PipelineWorker. A worker built on this one gives its own.
+	TypeName string
 	// Active reports whether the worker starts active; nil defaults to true.
 	Active *bool
 	// Params is what the pipeline is told when it starts.
@@ -479,6 +483,7 @@ func NewWorker(pipe processor.Processor, cfg WorkerConfig) *Worker {
 	t.monitors.tm = t.taskManager
 	t.Base = workers.New(workers.Config{
 		Name:               cfg.Name,
+		TypeName:           cmp.Or(cfg.TypeName, "PipelineWorker"),
 		Active:             cfg.Active,
 		TaskManager:        t.taskManager,
 		CheckDanglingTasks: cfg.CheckDanglingTasks,
