@@ -253,20 +253,82 @@ func TestBecomingUsableAgainClearsTheSilentCount(t *testing.T) {
 // TestAnInterruptedContextIsNotCounted covers a context cut off before it could
 // produce anything. It is abandoned rather than completed, so it says nothing
 // about whether the provider speaks.
+//
+// The provider never answers, so the context would complete in silence once its
+// stop frame timeout runs out. The interruption is sent as soon as the context
+// is open, a second before that, and the test then waits past the timeout.
 func TestAnInterruptedContextIsNotCounted(t *testing.T) {
-	h := newSilenceHarness(t, 1, newSilentSynth())
+	syn := &unansweredSynth{called: make(chan struct{}, 1)}
+	base := tts.New("UnansweredTTS", syn, tts.WithStopFrameTimeout(unansweredTimeout))
+	base.SetZeroAudioContextLimit(1)
 
-	h.task.QueueFrame(frames.NewTTSSpeakFrame("interrupted"))
-	time.Sleep(silenceDelivery / 2)
-	h.task.QueueFrame(frames.NewInterruptionFrame())
-	time.Sleep(silenceDelivery * 5)
+	var mu sync.Mutex
+	var errs []*frames.ErrorFrame
+	interrupted := make(chan struct{})
+	var once sync.Once
+	task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
+		ReachedUpstreamFilter:   pipeline.AnyFrame,
+		ReachedDownstreamFilter: pipeline.AnyFrame,
+	})
+	event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
+		if ef, ok := f.(*frames.ErrorFrame); ok {
+			mu.Lock()
+			errs = append(errs, ef)
+			mu.Unlock()
+		}
+	})
+	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+		if _, ok := f.(*frames.InterruptionFrame); ok {
+			once.Do(func() { close(interrupted) })
+		}
+	})
+	runDone := make(chan error, 1)
+	go func() { runDone <- task.Run(context.Background()) }()
+	defer func() {
+		task.Cancel(context.Background(), "")
+		<-runDone
+	}()
 
-	if !h.base.Usable() {
+	task.QueueFrame(frames.NewTTSSpeakFrame("interrupted"))
+	select {
+	case <-syn.called:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the context was never opened")
+	}
+	task.QueueFrame(frames.NewInterruptionFrame())
+	select {
+	case <-interrupted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the interruption never went through")
+	}
+	// Past the timeout, when a context still counted would complete in silence.
+	time.Sleep(unansweredTimeout * 3 / 2)
+
+	if !base.Usable() {
 		t.Error("an interrupted context was counted against the service")
 	}
-	if errs := h.errors(); len(errs) != 0 {
+	mu.Lock()
+	defer mu.Unlock()
+	if len(errs) != 0 {
 		t.Errorf("errors = %v, want none", errs)
 	}
+}
+
+// unansweredTimeout is the stop frame timeout of the context left unanswered.
+const unansweredTimeout = time.Second
+
+// unansweredSynth stands in for a provider that accepts a request and never
+// answers it.
+type unansweredSynth struct{ called chan struct{} }
+
+func (*unansweredSynth) SampleRate() int { return 24000 }
+
+func (s *unansweredSynth) RunTTS(context.Context, string, string, func(frames.Frame) error) error {
+	select {
+	case s.called <- struct{}{}:
+	default:
+	}
+	return nil
 }
 
 // TestASilentContextLiftsThePauseItTook covers a context known to have played
