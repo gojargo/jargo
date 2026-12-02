@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -9,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/bus"
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/workers"
 )
 
@@ -26,10 +29,13 @@ func TestTheWorkerAnsweringAProbeLetsGoOfItOnceSettled(t *testing.T) {
 	origin := NewWorker(New(newPassthrough()), WorkerConfig{
 		Name: "origin", Bridged: []string{}, IdleTimeout: -1,
 	})
-	holder := NewWorker(New(
-		bus.NewBridgeProcessor(bus.BridgeConfig{Bus: r.Bus(), WorkerName: "holder"}),
-		newPassthrough(),
-	), WorkerConfig{Name: "holder", IdleTimeout: -1})
+	bridge := bus.NewBridgeProcessor(bus.BridgeConfig{Bus: r.Bus(), WorkerName: "holder"})
+	// The bridge only pushes on locally a probe arriving from the bus, which it
+	// has just tracked, so what it pushes is what the holder tracked.
+	tracked := &trackedProbes{bridge: bridge}
+	holder := NewWorker(New(bridge, newPassthrough()), WorkerConfig{
+		Name: "holder", IdleTimeout: -1, Observers: []processor.Observer{tracked},
+	})
 
 	var wg sync.WaitGroup
 	for _, w := range []*Worker{origin, holder} {
@@ -61,9 +67,38 @@ func TestTheWorkerAnsweringAProbeLetsGoOfItOnceSettled(t *testing.T) {
 	if flushErr != nil {
 		t.Errorf("Flush = %v, want the flush settled by the holder", flushErr)
 	}
+	if ids := tracked.flushIDs(); len(ids) != 1 {
+		t.Errorf("the holder tracked probes under flush ids %v, want every leg under one", ids)
+	}
 	if held != 0 {
 		t.Errorf("the holder still tracks %d probes after the flush settled, want none", held)
 	}
+}
+
+// trackedProbes records the flush id of every probe a bridge pushes on.
+type trackedProbes struct {
+	bridge processor.Processor
+	mu     sync.Mutex
+	ids    map[uint64]struct{}
+}
+
+func (o *trackedProbes) OnPushFrame(data processor.FramePushed) {
+	probe, ok := data.Frame.(*frames.PipelineFlushFrame)
+	if !ok || data.Source != o.bridge {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.ids == nil {
+		o.ids = map[uint64]struct{}{}
+	}
+	o.ids[probe.FlushID] = struct{}{}
+}
+
+func (o *trackedProbes) flushIDs() []uint64 {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Collect(maps.Keys(o.ids))
 }
 
 // TestAWorkerWithNowhereToPutAProbeLeavesItAlone covers the workers a flush
