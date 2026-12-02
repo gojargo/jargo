@@ -83,3 +83,21 @@ func TestAnAdvertisedToolRegistersWithTheOptionsItCarries(t *testing.T) {
 		t.Error("AutoRegistered = false, want the handler marked as the toolset's")
 	}
 }
+
+// The catch-all was registered by hand, so no toolset prunes it, while the
+// handler a toolset stopped advertising goes.
+func TestTheCatchAllIsNotPruned(t *testing.T) {
+	svc := newRegistryService()
+	svc.RegisterFunction(catchAllFunction, answerNothing)
+
+	syncAdvertised(svc, carryingTool("end_call"))
+	syncAdvertised(svc, carryingTool("get_current_weather"))
+
+	tools := svc.registeredTools()
+	if _, ok := tools[catchAllFunction]; !ok {
+		t.Error("the catch-all was pruned along with the toolset's handlers")
+	}
+	if _, ok := tools["end_call"]; ok {
+		t.Error("end_call is no longer advertised, so its handler should have been pruned")
+	}
+}
