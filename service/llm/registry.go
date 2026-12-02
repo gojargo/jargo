@@ -133,7 +133,7 @@ func (b *Base) registerToolHandler(ctx context.Context, t frames.Tool) {
 		return
 	}
 
-	b.RegisterFunction(t.Name, h, toolCallOptions(t)...)
+	b.RegisterFunction(t.Name, h, ToolCallOptions(t)...)
 	b.handlersMu.Lock()
 	if item, ok := b.handlers[t.Name]; ok {
 		// Marked as the toolset's, so a later sync that stops advertising the tool
@@ -193,11 +193,16 @@ func funcData(h FunctionCallHandler) unsafe.Pointer {
 	return (*[2]unsafe.Pointer)(unsafe.Pointer(&v))[1]
 }
 
-// toolCallOptions turns the call options a tool carries into registration
-// options. A tool that sets neither registers with the service's own defaults,
-// which is what an advertised tool that says nothing about how it runs should
-// get.
-func toolCallOptions(t frames.Tool) []RegisterOption {
+// ToolCallOptions turns the call options a tool carries into registration
+// options: whether a call is canceled on interruption, its timeout, whether the
+// model may cancel it, and the resource to release at teardown. A tool that sets
+// none registers with the service's own defaults, which is what a tool that says
+// nothing about how it runs should get.
+//
+// It is what registering a tool's handler from the tool takes, whether the
+// service does it for an advertised tool or something else registers the
+// handler for it.
+func ToolCallOptions(t frames.Tool) []RegisterOption {
 	var opts []RegisterOption
 	if t.CancelOnInterruption != nil {
 		opts = append(opts, WithCancelOnInterruption(*t.CancelOnInterruption))
@@ -212,7 +217,7 @@ func toolCallOptions(t frames.Tool) []RegisterOption {
 		if c, ok := t.Cleanup.(ToolCleanup); ok {
 			opts = append(opts, WithToolCleanup(c))
 		} else {
-			slog.Error("advertised tool names a resource of the wrong type",
+			slog.Error("tool names a resource of the wrong type",
 				"function", t.Name, "cleanup", t.Cleanup)
 		}
 	}

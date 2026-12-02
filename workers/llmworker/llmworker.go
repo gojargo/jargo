@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
@@ -261,14 +260,7 @@ func (w *Worker) registerTools() {
 			}
 			continue
 		}
-		opts := []llm.RegisterOption{}
-		if t.CancelOnInterruption != nil {
-			opts = append(opts, llm.WithCancelOnInterruption(*t.CancelOnInterruption))
-		}
-		if t.TimeoutSecs != nil {
-			opts = append(opts, llm.WithTimeout(secondsToDuration(*t.TimeoutSecs)))
-		}
-		w.llm.RegisterFunction(t.Name, w.track(handler), opts...)
+		w.llm.RegisterFunction(t.Name, w.track(handler), llm.ToolCallOptions(t)...)
 	}
 }
 
@@ -362,12 +354,6 @@ func (w *Worker) flushDeferred(ctx context.Context) {
 	for _, d := range w.ProcessDeferredFrames(ctx, held) {
 		w.Worker.QueueFrame(d.frame, d.dir)
 	}
-}
-
-// secondsToDuration is a tool's timeout as a duration. A tool carries it in
-// seconds, which is the unit the model's own configuration uses.
-func secondsToDuration(secs float64) time.Duration {
-	return time.Duration(secs * float64(time.Second))
 }
 
 // messageFrom reads a conversation message out of the shape it travels in on

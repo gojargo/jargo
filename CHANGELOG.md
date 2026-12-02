@@ -14,6 +14,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **`llm.ToolCallOptions`** turns the call options a `frames.Tool` carries
+  (`CancelOnInterruption`, `TimeoutSecs`, `CancellableByLLM`, `Cleanup`) into
+  registration options, for code registering a tool's handler itself.
+
 - **`llmworker.BackendConfig.Bridged` and `DeferToolFrames`** reach the
   context worker a backend is built on, so a backend can be bridged, or let
   what its tool handlers queue through at once, as any context worker can.
@@ -551,6 +555,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `TextFrame` that `frames.AsTextFrame` returns instead.
 
 ### Fixed
+
+- **An LLM worker registers its tools with all their call options.** It took
+  only `CancelOnInterruption` and `TimeoutSecs` from a tool, so a tool's
+  `CancellableByLLM` was ignored and the resource named by its `Cleanup` (an
+  MCP session, say) was never released at teardown.
 
 - **A backend's tool call result crosses the bus as data.** The `result` of
   an `llmworker.BackendToolCall` payload was always the result's text, and
