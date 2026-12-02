@@ -81,7 +81,11 @@ func (f *reasoningFilter) Delta(ctx context.Context, d *chat.StreamDelta) error 
 		if !f.hasReasoningField {
 			f.s.StopTTFBMetrics(ctx)
 			f.hasReasoningField = true
-			if err := f.push(ctx, frames.NewLLMThoughtStartFrame()); err != nil {
+			start, err := frames.NewLLMThoughtStartFrame(false, "")
+			if err != nil {
+				return err
+			}
+			if err := f.push(ctx, start); err != nil {
 				return err
 			}
 		}
@@ -144,7 +148,11 @@ func (f *reasoningFilter) pushThought(ctx context.Context, c text.TaggedChunk) e
 	switch c.Kind {
 	case text.TaggedThoughtStart:
 		f.s.StopTTFBMetrics(ctx)
-		return f.push(ctx, frames.NewLLMThoughtStartFrame())
+		start, err := frames.NewLLMThoughtStartFrame(false, "")
+		if err != nil {
+			return err
+		}
+		return f.push(ctx, start)
 	case text.TaggedThoughtText:
 		return f.push(ctx, frames.NewLLMThoughtTextFrame(c.Text))
 	case text.TaggedThoughtEnd:

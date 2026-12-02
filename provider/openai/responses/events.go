@@ -364,7 +364,11 @@ func (s *streamState) reasoningDelta(delta string) error {
 	}
 	if !s.thoughtOpen {
 		s.thoughtOpen = true
-		if err := s.push(frames.NewLLMThoughtStartFrame()); err != nil {
+		start, err := frames.NewLLMThoughtStartFrame(false, "")
+		if err != nil {
+			return err
+		}
+		if err := s.push(start); err != nil {
 			return err
 		}
 	}

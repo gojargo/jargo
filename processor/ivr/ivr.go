@@ -193,7 +193,12 @@ func (p *Processor) handleDTMF(value string) {
 		slog.Warn("ivr: invalid DTMF value, must be 0-9, * or #", "value", value)
 		return
 	}
-	_ = p.PushFrame(ctx, frames.NewOutputDTMFUrgentFrame(key), processor.Downstream)
+	press, err := frames.NewOutputDTMFUrgentFrame(key)
+	if err != nil {
+		slog.Warn("ivr: invalid DTMF value", "value", value, "err", err)
+		return
+	}
+	_ = p.PushFrame(ctx, press, processor.Downstream)
 	_ = p.PushFrame(ctx, recorded("<dtmf>"+value+"</dtmf>"), processor.Downstream)
 }
 

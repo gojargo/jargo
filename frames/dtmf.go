@@ -1,6 +1,7 @@
 package frames
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -70,21 +71,38 @@ type OutputDTMFFrame struct {
 	Buttons []KeypadEntry
 }
 
-// NewOutputDTMFFrame builds an OutputDTMFFrame for one key.
-func NewOutputDTMFFrame(button KeypadEntry) *OutputDTMFFrame {
-	return &OutputDTMFFrame{
-		BaseControlFrame: NewBaseControlFrame("OutputDTMFFrame"),
-		Buttons:          []KeypadEntry{button},
-	}
+// NewOutputDTMFFrame builds an OutputDTMFFrame for one key. It returns an
+// error wrapping ErrNoDTMFButtons when button is empty.
+func NewOutputDTMFFrame(button KeypadEntry) (*OutputDTMFFrame, error) {
+	return newOutputDTMFFrame(button, nil)
 }
 
 // NewOutputDTMFSequenceFrame builds an OutputDTMFFrame for a run of keys, as a
-// caller entering an account number sends them.
-func NewOutputDTMFSequenceFrame(buttons []KeypadEntry) *OutputDTMFFrame {
-	return &OutputDTMFFrame{
-		BaseControlFrame: NewBaseControlFrame("OutputDTMFFrame"),
-		Buttons:          buttons,
+// caller entering an account number sends them. It returns an error wrapping
+// ErrNoDTMFButtons when buttons is empty.
+func NewOutputDTMFSequenceFrame(buttons []KeypadEntry) (*OutputDTMFFrame, error) {
+	return newOutputDTMFFrame("", buttons)
+}
+
+// NewOutputDTMFFrameFromString builds an OutputDTMFFrame for the keys of a dial
+// string such as "123#". It returns an error wrapping ErrInvalidKeypadEntry for
+// a character that is not a key, and one wrapping ErrNoDTMFButtons for an empty
+// string.
+func NewOutputDTMFFrameFromString(buttons string) (*OutputDTMFFrame, error) {
+	keys, err := parseKeypadString(buttons)
+	if err != nil {
+		return nil, err
 	}
+	return newOutputDTMFFrame("", keys)
+}
+
+func newOutputDTMFFrame(button KeypadEntry, buttons []KeypadEntry) (*OutputDTMFFrame, error) {
+	const name = "OutputDTMFFrame"
+	keys, err := dtmfButtons(name, button, buttons)
+	if err != nil {
+		return nil, err
+	}
+	return &OutputDTMFFrame{BaseControlFrame: NewBaseControlFrame(name), Buttons: keys}, nil
 }
 
 // String implements fmt.Stringer.
@@ -101,12 +119,72 @@ type OutputDTMFUrgentFrame struct {
 	Buttons []KeypadEntry
 }
 
-// NewOutputDTMFUrgentFrame builds an OutputDTMFUrgentFrame for one key.
-func NewOutputDTMFUrgentFrame(button KeypadEntry) *OutputDTMFUrgentFrame {
-	return &OutputDTMFUrgentFrame{
-		BaseSystemFrame: NewBaseSystemFrame("OutputDTMFUrgentFrame"),
-		Buttons:         []KeypadEntry{button},
+// NewOutputDTMFUrgentFrame builds an OutputDTMFUrgentFrame for one key. It
+// returns an error wrapping ErrNoDTMFButtons when button is empty.
+func NewOutputDTMFUrgentFrame(button KeypadEntry) (*OutputDTMFUrgentFrame, error) {
+	return newOutputDTMFUrgentFrame(button, nil)
+}
+
+// NewOutputDTMFUrgentSequenceFrame builds an OutputDTMFUrgentFrame for a run of
+// keys. It returns an error wrapping ErrNoDTMFButtons when buttons is empty.
+func NewOutputDTMFUrgentSequenceFrame(buttons []KeypadEntry) (*OutputDTMFUrgentFrame, error) {
+	return newOutputDTMFUrgentFrame("", buttons)
+}
+
+// NewOutputDTMFUrgentFrameFromString builds an OutputDTMFUrgentFrame for the
+// keys of a dial string such as "123#". It returns an error wrapping
+// ErrInvalidKeypadEntry for a character that is not a key, and one wrapping
+// ErrNoDTMFButtons for an empty string.
+func NewOutputDTMFUrgentFrameFromString(buttons string) (*OutputDTMFUrgentFrame, error) {
+	keys, err := parseKeypadString(buttons)
+	if err != nil {
+		return nil, err
 	}
+	return newOutputDTMFUrgentFrame("", keys)
+}
+
+func newOutputDTMFUrgentFrame(button KeypadEntry, buttons []KeypadEntry) (*OutputDTMFUrgentFrame, error) {
+	const name = "OutputDTMFUrgentFrame"
+	keys, err := dtmfButtons(name, button, buttons)
+	if err != nil {
+		return nil, err
+	}
+	return &OutputDTMFUrgentFrame{BaseSystemFrame: NewBaseSystemFrame(name), Buttons: keys}, nil
+}
+
+// ErrNoDTMFButtons is wrapped by the error an output DTMF frame constructor
+// returns when it is given no key.
+var ErrNoDTMFButtons = errors.New("requires buttons or button to be set")
+
+// ErrInvalidKeypadEntry is wrapped by the error returned for a dial string
+// character that is not a keypad key.
+var ErrInvalidKeypadEntry = errors.New("is not a valid KeypadEntry")
+
+// dtmfButtons settles the keys of an output DTMF frame: a single button stands
+// for a run of one, and a run wins when both are given. No key at all is an
+// error, since the transport would have nothing to send.
+func dtmfButtons(typeName string, button KeypadEntry, buttons []KeypadEntry) ([]KeypadEntry, error) {
+	if buttons == nil && button != "" {
+		buttons = []KeypadEntry{button}
+	}
+	if len(buttons) == 0 {
+		return nil, fmt.Errorf("%s %w", typeName, ErrNoDTMFButtons)
+	}
+	return buttons, nil
+}
+
+// parseKeypadString reads a dial string as the keys it names, one per
+// character.
+func parseKeypadString(s string) ([]KeypadEntry, error) {
+	keys := make([]KeypadEntry, 0, len(s))
+	for _, c := range s {
+		e := KeypadEntry(string(c))
+		if !e.Valid() {
+			return nil, fmt.Errorf("%q %w", string(c), ErrInvalidKeypadEntry)
+		}
+		keys = append(keys, e)
+	}
+	return keys, nil
 }
 
 // String implements fmt.Stringer.

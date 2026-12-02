@@ -1,6 +1,7 @@
 package frames
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -310,9 +311,21 @@ type LLMThoughtStartFrame struct {
 	LLM string
 }
 
-// NewLLMThoughtStartFrame builds an LLMThoughtStartFrame.
-func NewLLMThoughtStartFrame() *LLMThoughtStartFrame {
-	return &LLMThoughtStartFrame{BaseControlFrame: NewBaseControlFrame("LLMThoughtStartFrame")}
+// ErrThoughtLLMUnset is returned by NewLLMThoughtStartFrame for a thought
+// appended to the context without the provider it is written for.
+var ErrThoughtLLMUnset = errors.New("when AppendToContext is true, LLM must be set")
+
+// NewLLMThoughtStartFrame builds an LLMThoughtStartFrame. It returns
+// ErrThoughtLLMUnset when appendToContext is set and llm is empty.
+func NewLLMThoughtStartFrame(appendToContext bool, llm string) (*LLMThoughtStartFrame, error) {
+	if appendToContext && llm == "" {
+		return nil, ErrThoughtLLMUnset
+	}
+	return &LLMThoughtStartFrame{
+		BaseControlFrame: NewBaseControlFrame("LLMThoughtStartFrame"),
+		AppendToContext:  appendToContext,
+		LLM:              llm,
+	}, nil
 }
 
 // String implements fmt.Stringer.

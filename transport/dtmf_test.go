@@ -55,7 +55,11 @@ func TestOutputDTMFIsSoundedAsAudio(t *testing.T) {
 	task, stop := startFakeOutput(t, o)
 	defer stop()
 
-	task.QueueFrame(frames.NewOutputDTMFFrame(frames.KeypadSeven))
+	press, err := frames.NewOutputDTMFFrame(frames.KeypadSeven)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.QueueFrame(press)
 
 	want, err := dtmf.Tone(frames.KeypadSeven, params.AudioOutSampleRate)
 	if err != nil {
@@ -78,7 +82,11 @@ func TestOutputDTMFSequenceKeepsItsOrder(t *testing.T) {
 	defer stop()
 
 	keys := []frames.KeypadEntry{frames.KeypadOne, frames.KeypadTwo, frames.KeypadPound}
-	task.QueueFrame(frames.NewOutputDTMFSequenceFrame(keys))
+	press, err := frames.NewOutputDTMFSequenceFrame(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.QueueFrame(press)
 
 	one, err := dtmf.Tone(frames.KeypadOne, params.AudioOutSampleRate)
 	if err != nil {
@@ -140,7 +148,11 @@ func TestNativeDTMFBypassesTheAudioPath(t *testing.T) {
 	task, stop := startFakeOutput2(t, o)
 	defer stop()
 
-	task.QueueFrame(frames.NewOutputDTMFFrame(frames.KeypadFour))
+	press, err := frames.NewOutputDTMFFrame(frames.KeypadFour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.QueueFrame(press)
 
 	select {
 	case keys := <-o.keys:
@@ -168,7 +180,11 @@ func TestUrgentDTMFGoesOutAtOnce(t *testing.T) {
 	task, stop := startFakeOutput2(t, o)
 	defer stop()
 
-	task.QueueFrame(frames.NewOutputDTMFUrgentFrame(frames.KeypadStar))
+	press, err := frames.NewOutputDTMFUrgentFrame(frames.KeypadStar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.QueueFrame(press)
 
 	select {
 	case keys := <-o.keys:
@@ -238,7 +254,11 @@ func TestUrgentDTMFIsNotWrittenOverQueuedAudio(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	before := o.writes.Load()
-	task.QueueFrame(frames.NewOutputDTMFUrgentFrame(frames.KeypadOne))
+	press, err := frames.NewOutputDTMFUrgentFrame(frames.KeypadOne)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.QueueFrame(press)
 
 	// Wait for the tone to be written and for the queued audio to go on.
 	time.Sleep(600 * time.Millisecond)

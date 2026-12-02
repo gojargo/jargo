@@ -577,7 +577,11 @@ func (r *responseStream) part(p genPart) error {
 
 // pushThought pushes a thought part as a whole thought.
 func (r *responseStream) pushThought(p genPart) error {
-	if err := r.s.PushFrame(r.ctx, frames.NewLLMThoughtStartFrame(), processor.Downstream); err != nil {
+	start, err := frames.NewLLMThoughtStartFrame(false, "")
+	if err != nil {
+		return err
+	}
+	if err := r.s.PushFrame(r.ctx, start, processor.Downstream); err != nil {
 		return err
 	}
 	if err := r.s.PushFrame(r.ctx, frames.NewLLMThoughtTextFrame(p.text()), processor.Downstream); err != nil {

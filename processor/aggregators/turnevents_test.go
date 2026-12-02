@@ -378,9 +378,10 @@ func TestAssistantRecordsAThought(t *testing.T) {
 	runDone := make(chan error, 1)
 	go func() { runDone <- task.Run(context.Background()) }()
 
-	start := frames.NewLLMThoughtStartFrame()
-	start.AppendToContext = true
-	start.LLM = "anthropic"
+	start, err := frames.NewLLMThoughtStartFrame(true, "anthropic")
+	if err != nil {
+		t.Fatal(err)
+	}
 	task.QueueFrame(start)
 	task.QueueFrame(frames.NewLLMThoughtTextFrame("Let me work"))
 	task.QueueFrame(frames.NewLLMThoughtTextFrame(" this out."))
@@ -418,9 +419,10 @@ func TestAThoughtRoundTripsToAnthropic(t *testing.T) {
 	go func() { runDone <- task.Run(context.Background()) }()
 
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
-	start := frames.NewLLMThoughtStartFrame()
-	start.AppendToContext = true
-	start.LLM = "anthropic"
+	start, err := frames.NewLLMThoughtStartFrame(true, "anthropic")
+	if err != nil {
+		t.Fatal(err)
+	}
 	task.QueueFrame(start)
 	task.QueueFrame(frames.NewLLMThoughtTextFrame("The menu has tea."))
 	end := frames.NewLLMThoughtEndFrame()
@@ -464,7 +466,11 @@ func TestAThoughtIsNotSpoken(t *testing.T) {
 	go func() { runDone <- task.Run(context.Background()) }()
 
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
-	task.QueueFrame(frames.NewLLMThoughtStartFrame())
+	start, err := frames.NewLLMThoughtStartFrame(false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.QueueFrame(start)
 	task.QueueFrame(frames.NewLLMThoughtTextFrame("thinking hard"))
 	task.QueueFrame(frames.NewLLMThoughtEndFrame())
 	task.QueueFrame(frames.NewLLMTextFrame("Hello there."))

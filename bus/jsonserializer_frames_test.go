@@ -226,6 +226,22 @@ func TestVADFrameCrosses(t *testing.T) {
 	}
 }
 
+// DTMF keys cross as the keys they were, in order.
+func TestDTMFButtonsKeepTheirType(t *testing.T) {
+	f, err := frames.NewOutputDTMFFrameFromString("12#")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := crossedFrame[*frames.OutputDTMFFrame](t, f)
+	want := []frames.KeypadEntry{frames.KeypadOne, frames.KeypadTwo, frames.KeypadPound}
+	if !reflect.DeepEqual(got.Buttons, want) {
+		t.Errorf("buttons = %q, want %q", got.Buttons, want)
+	}
+	if s := frames.KeypadString(got.Buttons); s != "12#" {
+		t.Errorf("dial string = %q, want 12#", s)
+	}
+}
+
 // A provider-native message written as its adapter's own type crosses as the
 // object it is, and its adapter still reads it.
 func TestSpecificMessageCrosses(t *testing.T) {

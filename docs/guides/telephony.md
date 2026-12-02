@@ -205,7 +205,16 @@ Keypresses arrive as `InputDTMFFrame` (a system frame, so they are never dropped
 by a barge-in). `aggregators.DTMFAggregator` aggregates digits into complete entries, so an
 account number typed at speed arrives as one value rather than eight frames.
 
-Play tones outbound with `OutputDTMFFrame`.
+Play tones outbound with `OutputDTMFFrame`, which waits behind the audio already
+queued, or `OutputDTMFUrgentFrame`, which goes out at once. Either can be built
+from a dial string, and refuses a character that is not a key:
+
+```go
+press, err := frames.NewOutputDTMFFrameFromString("1234#")
+if err != nil {
+	return err
+}
+```
 
 For menu navigation, `processor/ivr` provides a navigator that takes the LLM's
 place in the pipeline. It first asks the LLM whether an automated system or a

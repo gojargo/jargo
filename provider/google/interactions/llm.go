@@ -662,8 +662,12 @@ func (s *LLMService) handleDelta(
 
 // pushThought pushes a thought summary as a whole thought.
 func (s *LLMService) pushThought(ctx context.Context, text string) error {
+	start, err := frames.NewLLMThoughtStartFrame(false, "")
+	if err != nil {
+		return err
+	}
 	for _, f := range []frames.Frame{
-		frames.NewLLMThoughtStartFrame(),
+		start,
 		frames.NewLLMThoughtTextFrame(text),
 		frames.NewLLMThoughtEndFrame(),
 	} {

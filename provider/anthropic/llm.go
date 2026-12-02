@@ -277,9 +277,10 @@ func (s *LLMService) pushThought(ctx context.Context, event sdk.MessageStreamEve
 		if ev.ContentBlock.Type != "thinking" {
 			return nil
 		}
-		start := frames.NewLLMThoughtStartFrame()
-		start.AppendToContext = true
-		start.LLM = s.adapter.IDForLLMSpecificMessages()
+		start, err := frames.NewLLMThoughtStartFrame(true, s.adapter.IDForLLMSpecificMessages())
+		if err != nil {
+			return err
+		}
 		f = start
 	case sdk.ContentBlockDeltaEvent:
 		switch d := ev.Delta.AsAny().(type) {

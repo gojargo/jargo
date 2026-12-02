@@ -1842,9 +1842,11 @@ func (s *LLMService) handleModelTurn(ctx context.Context, parts []part, groundin
 		s.startResponse(ctx, false)
 		if p.Thought {
 			// Thoughts arrive whole rather than in chunks, so each is bracketed.
-			_ = s.PushFrame(ctx, frames.NewLLMThoughtStartFrame(), processor.Downstream)
-			_ = s.PushFrame(ctx, frames.NewLLMThoughtTextFrame(p.Text), processor.Downstream)
-			_ = s.PushFrame(ctx, frames.NewLLMThoughtEndFrame(), processor.Downstream)
+			if start, err := frames.NewLLMThoughtStartFrame(false, ""); err == nil {
+				_ = s.PushFrame(ctx, start, processor.Downstream)
+				_ = s.PushFrame(ctx, frames.NewLLMThoughtTextFrame(p.Text), processor.Downstream)
+				_ = s.PushFrame(ctx, frames.NewLLMThoughtEndFrame(), processor.Downstream)
+			}
 		} else {
 			s.mu.Lock()
 			s.botText += p.Text

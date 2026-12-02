@@ -12,6 +12,8 @@ package frames_test
 
 import (
 	"encoding/json"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -425,7 +427,7 @@ func catalog() []catalogEntry {
 		},
 		{
 			label: "LLMThoughtStartFrame", cat: control, wantString: "append_to_context: false",
-			build: func() frames.Frame { return frames.NewLLMThoughtStartFrame() },
+			build: func() frames.Frame { return built(frames.NewLLMThoughtStartFrame(false, "")) },
 		},
 		{
 			label: "LLMThoughtEndFrame", cat: control, wantString: "signature:",
@@ -507,11 +509,11 @@ func catalog() []catalogEntry {
 		},
 		{
 			label: "OutputDTMFFrame", cat: control, wantString: "buttons: 7",
-			build: func() frames.Frame { return frames.NewOutputDTMFFrame(frames.KeypadSeven) },
+			build: func() frames.Frame { return built(frames.NewOutputDTMFFrame(frames.KeypadSeven)) },
 		},
 		{
 			label: "OutputDTMFUrgentFrame", cat: system, wantString: "buttons: 9",
-			build: func() frames.Frame { return frames.NewOutputDTMFUrgentFrame(frames.KeypadNine) },
+			build: func() frames.Frame { return built(frames.NewOutputDTMFUrgentFrame(frames.KeypadNine)) },
 		},
 		{
 			label: "MixerUpdateSettingsFrame", cat: control, wantString: "settings: 1",
@@ -591,6 +593,9 @@ func TestCatalogInvariants(t *testing.T) {
 	for _, entry := range catalog() {
 		t.Run(entry.label, func(t *testing.T) {
 			f := entry.build()
+			if f == nil {
+				t.Fatal("the constructor refused to build the frame")
+			}
 
 			if f.ID() == 0 {
 				t.Error("ID() = 0; every frame must get a nonzero id")
@@ -839,14 +844,102 @@ func TestDTMFConstructorFields(t *testing.T) {
 	if got := frames.NewInputDTMFFrame(frames.KeypadStar).Button; got != frames.KeypadStar {
 		t.Errorf("Button = %q, want *", got)
 	}
-	if got := frames.NewOutputDTMFFrame(frames.KeypadPound).Buttons; len(got) != 1 || got[0] != frames.KeypadPound {
-		t.Errorf("Buttons = %q, want #", got)
+	one, err := frames.NewOutputDTMFFrame(frames.KeypadPound)
+	if err != nil || len(one.Buttons) != 1 || one.Buttons[0] != frames.KeypadPound {
+		t.Errorf("NewOutputDTMFFrame(#) = %v, %v, want #", one, err)
 	}
 	seq := []frames.KeypadEntry{frames.KeypadOne, frames.KeypadTwo, frames.KeypadPound}
-	if got := frames.NewOutputDTMFSequenceFrame(seq).Keys(); frames.KeypadString(got) != "12#" {
-		t.Errorf("Keys() = %q, want 12#", frames.KeypadString(got))
+	run, err := frames.NewOutputDTMFSequenceFrame(seq)
+	if err != nil || frames.KeypadString(run.Keys()) != "12#" {
+		t.Errorf("NewOutputDTMFSequenceFrame(12#) = %v, %v, want 12#", run, err)
 	}
-	if got := frames.NewOutputDTMFUrgentFrame(frames.KeypadStar).Keys(); frames.KeypadString(got) != "*" {
-		t.Errorf("urgent Keys() = %q, want *", frames.KeypadString(got))
+	urgent, err := frames.NewOutputDTMFUrgentFrame(frames.KeypadStar)
+	if err != nil || frames.KeypadString(urgent.Keys()) != "*" {
+		t.Errorf("NewOutputDTMFUrgentFrame(*) = %v, %v, want *", urgent, err)
 	}
+	urgentRun, err := frames.NewOutputDTMFUrgentSequenceFrame(seq)
+	if err != nil || frames.KeypadString(urgentRun.Keys()) != "12#" {
+		t.Errorf("NewOutputDTMFUrgentSequenceFrame(12#) = %v, %v, want 12#", urgentRun, err)
+	}
+}
+
+// TestOutputDTMFFramesRequireAKey checks an output DTMF frame cannot be built
+// without a key, since the transport would have nothing to send.
+func TestOutputDTMFFramesRequireAKey(t *testing.T) {
+	builds := map[string]func() error{
+		"OutputDTMFFrame button": func() error { _, err := frames.NewOutputDTMFFrame(""); return err },
+		"OutputDTMFFrame buttons": func() error {
+			_, err := frames.NewOutputDTMFSequenceFrame(nil)
+			return err
+		},
+		"OutputDTMFFrame string": func() error { _, err := frames.NewOutputDTMFFrameFromString(""); return err },
+		"OutputDTMFUrgentFrame button": func() error {
+			_, err := frames.NewOutputDTMFUrgentFrame("")
+			return err
+		},
+		"OutputDTMFUrgentFrame buttons": func() error {
+			_, err := frames.NewOutputDTMFUrgentSequenceFrame([]frames.KeypadEntry{})
+			return err
+		},
+		"OutputDTMFUrgentFrame string": func() error {
+			_, err := frames.NewOutputDTMFUrgentFrameFromString("")
+			return err
+		},
+	}
+	for name, build := range builds {
+		err := build()
+		if !errors.Is(err, frames.ErrNoDTMFButtons) {
+			t.Errorf("%s: err = %v, want ErrNoDTMFButtons", name, err)
+			continue
+		}
+		typeName, _, _ := strings.Cut(name, " ")
+		if want := typeName + " requires buttons or button to be set"; err.Error() != want {
+			t.Errorf("%s: err = %q, want %q", name, err, want)
+		}
+	}
+}
+
+// TestOutputDTMFFramesFromString checks a dial string builds the keys it names,
+// in order, and a character that is not a key is refused.
+func TestOutputDTMFFramesFromString(t *testing.T) {
+	want := []frames.KeypadEntry{frames.KeypadOne, frames.KeypadTwo, frames.KeypadPound}
+	f, err := frames.NewOutputDTMFFrameFromString("12#")
+	if err != nil || !slices.Equal(f.Buttons, want) || frames.KeypadString(f.Buttons) != "12#" {
+		t.Errorf("NewOutputDTMFFrameFromString(12#) = %v, %v, want 12#", f, err)
+	}
+	u, err := frames.NewOutputDTMFUrgentFrameFromString("*0")
+	if err != nil || frames.KeypadString(u.Buttons) != "*0" {
+		t.Errorf("NewOutputDTMFUrgentFrameFromString(*0) = %v, %v, want *0", u, err)
+	}
+
+	if _, err := frames.NewOutputDTMFFrameFromString("12A"); !errors.Is(err, frames.ErrInvalidKeypadEntry) {
+		t.Errorf("NewOutputDTMFFrameFromString(12A) err = %v, want ErrInvalidKeypadEntry", err)
+	}
+	if _, err := frames.NewOutputDTMFUrgentFrameFromString("x"); !errors.Is(err, frames.ErrInvalidKeypadEntry) {
+		t.Errorf("NewOutputDTMFUrgentFrameFromString(x) err = %v, want ErrInvalidKeypadEntry", err)
+	}
+}
+
+// TestLLMThoughtStartFrameAppendedNeedsAnLLM checks a thought written to the
+// context must name the provider it is written for.
+func TestLLMThoughtStartFrameAppendedNeedsAnLLM(t *testing.T) {
+	if _, err := frames.NewLLMThoughtStartFrame(true, ""); !errors.Is(err, frames.ErrThoughtLLMUnset) {
+		t.Errorf("append without llm: err = %v, want ErrThoughtLLMUnset", err)
+	}
+	f, err := frames.NewLLMThoughtStartFrame(true, "anthropic")
+	if err != nil || !f.AppendToContext || f.LLM != "anthropic" {
+		t.Errorf("append with llm = %v, %v, want it built", f, err)
+	}
+	if _, err := frames.NewLLMThoughtStartFrame(false, ""); err != nil {
+		t.Errorf("no append: err = %v, want none", err)
+	}
+}
+
+// built returns the frame a validating constructor made, or no frame when it
+// refused, which the catalog reports.
+func built[F frames.Frame](f F, err error) frames.Frame {
+	if err != nil {
+		return nil
+	}
+	return f
 }

@@ -99,8 +99,12 @@ func (s *scriptedLLM) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 				return err
 			}
 		case "thought":
+			start, err := frames.NewLLMThoughtStartFrame(false, "")
+			if err != nil {
+				return err
+			}
 			for _, tf := range []frames.Frame{
-				frames.NewLLMThoughtStartFrame(), frames.NewLLMThoughtTextFrame(st.text), frames.NewLLMThoughtEndFrame(),
+				start, frames.NewLLMThoughtTextFrame(st.text), frames.NewLLMThoughtEndFrame(),
 			} {
 				if err := s.PushFrame(ctx, tf, processor.Downstream); err != nil {
 					return err

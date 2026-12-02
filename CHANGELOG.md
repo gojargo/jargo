@@ -297,6 +297,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   choice without tools now applies to a conversation that sets one. A
   conversation frame without a choice no longer resets Rime's tool selection
   to automatic.
+- **Breaking: the output DTMF frame constructors validate their keys.**
+  `NewOutputDTMFFrame`, `NewOutputDTMFSequenceFrame` and
+  `NewOutputDTMFUrgentFrame` return an error wrapping
+  `frames.ErrNoDTMFButtons` when given no key. `NewOutputDTMFUrgentSequenceFrame`
+  builds an urgent frame for a run of keys, and `NewOutputDTMFFrameFromString`
+  and `NewOutputDTMFUrgentFrameFromString` build either from a dial string such
+  as `"123#"`, refusing a character that is not a key with
+  `frames.ErrInvalidKeypadEntry`.
+- **Breaking: `frames.NewLLMThoughtStartFrame(appendToContext, llm)`** takes
+  the two fields and returns `frames.ErrThoughtLLMUnset` for a thought appended
+  to the context without the provider it is written for.
 - **Breaking: `frames.NewSTTMetadataFrame` takes the service name**, as the
   other metadata constructors do: `NewSTTMetadataFrame(service, ttfsP99)`.
 - **The default OpenAI STT model is gpt-transcribe.**

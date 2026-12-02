@@ -87,7 +87,11 @@ func TestOutputPressesKeysNatively(t *testing.T) {
 	if !out.SupportsNativeDTMF() {
 		t.Fatal("the output does not press keys natively")
 	}
-	if err := out.WriteDTMFNative(t.Context(), frames.NewOutputDTMFFrame("A")); err != nil {
+	press, err := frames.NewOutputDTMFFrame("A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := out.WriteDTMFNative(t.Context(), press); err != nil {
 		t.Errorf("an invalid key = %v, want it refused quietly", err)
 	}
 }
