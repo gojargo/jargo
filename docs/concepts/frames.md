@@ -144,11 +144,11 @@ suggests.
 
 | Frame | Category | Purpose |
 |---|---|---|
-| `StartFrame` | system | First frame down the pipeline. Carries sample rates and metrics flags; every processor initializes on it. |
+| `StartFrame` | system | First frame down the pipeline; every processor initializes on it. Its sample rate and metrics fields are deprecated: processors read `processor.Setup`. |
 | `EndFrame` | control | Graceful shutdown once queued frames have flushed. |
 | `StopFrame` | control | Stop, but leave processors running and reusable. |
 | `CancelFrame` | system | Stop now, without flushing. |
-| `ErrorFrame` / `FatalErrorFrame` | system | Pushed upstream. A fatal one cancels the task. |
+| `ErrorFrame` | system | Pushed upstream. `ErrorFrame.Fatal` and `FatalErrorFrame` are deprecated; a fatal one still cancels the task. |
 | `PipelineFlushFrame` | control | A probe that reports when the pipeline has drained. |
 
 Note the asymmetry: `EndFrame` is **control** so it queues behind pending work and

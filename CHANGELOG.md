@@ -330,6 +330,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `no_format_delay` and `speaker_format`; diarized finals are split by speaker,
   and pulse-2 is English-only. The language now defaults to English.
 
+### Deprecated
+
+- **`frames.ErrorFrame.Fatal`, `frames.FatalErrorFrame` and
+  `frames.NewFatalErrorFrame`.** Push the error with
+  `processor.ForceTreatAsPermanent` when it leaves its processor unable to do
+  its job, or follow it with an `EndWorkerFrame`. `NewFatalErrorFrame` logs a
+  warning.
+- **The `frames.StartFrame` configuration fields** (`AudioInSampleRate`,
+  `AudioOutSampleRate`, `EnableMetrics`, `EnableUsageMetrics`,
+  `ReportOnlyInitialTTFB`). Read them from `processor.Setup`.
+
 ### Removed
 
 - **Breaking:** **`frames.WithText`** is removed. Set the text through the

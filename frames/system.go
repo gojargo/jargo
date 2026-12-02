@@ -2,6 +2,7 @@ package frames
 
 import (
 	"fmt"
+	"log/slog"
 
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/internal/security"
@@ -21,7 +22,7 @@ const (
 type StartFrame struct {
 	BaseSystemFrame
 
-	// The fields below carry the pipeline's configuration, which a processor now
+	// The fields below carry the pipeline's configuration, which a processor
 	// reads from its [processor.Setup] instead: it knows its configuration from
 	// the moment it is set up, rather than when this frame reaches it, which is
 	// what lets it connect while it is being set up. The worker still fills them
@@ -29,14 +30,24 @@ type StartFrame struct {
 	// field's default.
 
 	// AudioInSampleRate is the input audio sample rate in Hz.
+	//
+	// Deprecated: read processor.Setup.AudioInSampleRate.
 	AudioInSampleRate int
 	// AudioOutSampleRate is the output audio sample rate in Hz.
+	//
+	// Deprecated: read processor.Setup.AudioOutSampleRate.
 	AudioOutSampleRate int
 	// EnableMetrics enables performance metrics collection.
+	//
+	// Deprecated: read processor.Setup.EnableMetrics.
 	EnableMetrics bool
 	// EnableUsageMetrics enables usage metrics collection.
+	//
+	// Deprecated: read processor.Setup.EnableUsageMetrics.
 	EnableUsageMetrics bool
 	// ReportOnlyInitialTTFB reports only the initial time-to-first-byte.
+	//
+	// Deprecated: read processor.Setup.ReportOnlyInitialTTFB.
 	ReportOnlyInitialTTFB bool
 }
 
@@ -81,8 +92,8 @@ type ErrorSource interface {
 	Usable() bool
 }
 
-// ErrorFrame notifies upstream that an error occurred downstream. A fatal error
-// is unrecoverable and the bot should exit. It is a system frame.
+// ErrorFrame notifies upstream that an error occurred downstream. It is a system
+// frame.
 type ErrorFrame struct {
 	BaseSystemFrame
 	// Error describes the error that occurred. NewErrorFrame and
@@ -91,6 +102,13 @@ type ErrorFrame struct {
 	// message.
 	Error string
 	// Fatal reports whether the error is unrecoverable and requires shutdown.
+	//
+	// Deprecated: when the error leaves its processor unable to do its job,
+	// push it with processor.ForceTreatAsPermanent. That marks the processor
+	// unusable, and the pipeline worker applies its ProcessorUnusablePolicy,
+	// whose cancel policy does what Fatal did. For an error that is not about
+	// a processor's state, push the ErrorFrame without Fatal and follow it
+	// with an EndWorkerFrame to end the pipeline.
 	Fatal bool
 	// Source is the processor that raised the error, if known.
 	Source ErrorSource
@@ -134,16 +152,22 @@ func (f *ErrorFrame) String() string {
 }
 
 // FatalErrorFrame notifies upstream that an unrecoverable error occurred and the
-// bot should exit immediately. It is an ErrorFrame whose Fatal is always set, so
-// a processor can report an unrecoverable failure by type rather than by
-// remembering to set the flag.
+// bot should exit immediately. It is an ErrorFrame whose Fatal is always set.
+//
+// Deprecated: use ErrorFrame. See ErrorFrame.Fatal for how to report an error
+// that used to be fatal.
 type FatalErrorFrame struct {
 	ErrorFrame
 }
 
 // NewFatalErrorFrame builds a FatalErrorFrame describing message, with the
 // credentials it quotes masked.
+//
+// Deprecated: use NewErrorFrame. See ErrorFrame.Fatal for how to report an
+// error that used to be fatal.
 func NewFatalErrorFrame(message string) *FatalErrorFrame {
+	slog.Warn("FatalErrorFrame is deprecated and will be removed. Use ErrorFrame instead; " +
+		"see ErrorFrame.Fatal for how to report an error that used to be fatal.")
 	return &FatalErrorFrame{
 		BaseSystemFrame: NewBaseSystemFrame("FatalErrorFrame"),
 		Error:           security.RedactSecrets(message),

@@ -195,9 +195,9 @@ When the error leaves the processor unable to do its job, pass
 `processor.ForceTreatAsPermanent()`: the processor is marked unusable and the
 worker applies its `ProcessorUnusablePolicy`. For an error that is not about a
 processor's state, push an `EndWorkerFrame` after it to end the pipeline. The
-`processor.Fatal()` option, which sets `ErrorFrame.Fatal`, is deprecated and
-logs a warning; a fatal error reaching the pipeline source still cancels the
-task.
+`processor.Fatal()` option, which sets `ErrorFrame.Fatal`, and `FatalErrorFrame`
+are deprecated and log a warning; a fatal error reaching the pipeline source
+still cancels the task.
 
 ## Signalling in both directions
 

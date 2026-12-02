@@ -165,6 +165,12 @@ linters:
       - linters:
           - dupl
         path: frames/(filter|mixer)\.go
+      # The deprecated fatal error and StartFrame configuration still work until
+      # they are removed, so the worker fills them in and honours them, and the
+      # code reporting errors carries the flag on.
+      - linters:
+          - staticcheck
+        text: 'SA1019: \(?github\.com/gojargo/jargo/frames\.((ErrorFrame|StartFrame)\)\.|(New)?FatalErrorFrame is deprecated)'
 formatters:
   enable:
     - gci              # Gci control golang package import order and make it always deterministic.
