@@ -421,6 +421,7 @@ var (
 	_ DataFrame = (*TranscriptionFinalizedFrame)(nil)
 	_ DataFrame = (*InterimTranscriptionFrame)(nil)
 	_ DataFrame = (*EagerTranscriptionFrame)(nil)
+
 	_ SystemFrame = (*InputTextRawFrame)(nil)
 )
 
