@@ -253,6 +253,44 @@ func TestRunnerAddsAWorkerOnAnAddMessage(t *testing.T) {
 	runner.AddWorkers(ctx, newStubWorker("worker_b"))
 }
 
+// A runner is told to stop by the run it is in: an End or Cancel before Run is
+// forgotten, and so is the one that ended a previous run.
+func TestRunnerRunForgetsAShutdownAskedBeforeIt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	runner, _ := newTestRunner(t)
+	runner.AddWorkers(ctx, newStubWorker("worker_a"))
+
+	runner.Cancel(ctx, "before the run")
+
+	var readies sync.WaitGroup
+	readies.Add(1)
+	runner.Add(workers.EventRunnerReady, func(context.Context, any, ...any) { readies.Done() })
+	keepUp := false
+	runUntilEnded := func() {
+		t.Helper()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if err := runner.Run(ctx, workers.RunOptions{AutoEnd: &keepUp}); err != nil {
+				t.Errorf("run: %v", err)
+			}
+		}()
+		readies.Wait()
+		select {
+		case <-done:
+			t.Fatal("the run returned on a shutdown asked before it")
+		case <-time.After(100 * time.Millisecond):
+		}
+		runner.End(ctx, "")
+		awaitRun(t, done)
+	}
+
+	runUntilEnded()
+	readies.Add(1)
+	runUntilEnded()
+}
+
 // A long-lived host adds a worker per session, often from a request handler
 // whose context ends as soon as the handler returns. The worker belongs to the
 // runner, not to that request.

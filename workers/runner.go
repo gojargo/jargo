@@ -236,8 +236,15 @@ func (r *Runner) Worker(name string) Worker {
 func (r *Runner) Run(ctx context.Context, opts RunOptions) error {
 	slog.Debug("runner started", "runner", r.name)
 
+	// An End or Cancel from before this run, or the one that ended the last,
+	// is forgotten: the runner can be run again.
 	r.mu.Lock()
 	r.autoEnd = opts.AutoEnd == nil || *opts.AutoEnd
+	if r.shutdown {
+		r.shutdown = false
+		r.shuttingDown = make(chan struct{})
+	}
+	shuttingDown := r.shuttingDown
 	r.mu.Unlock()
 
 	stopSignals, err := r.setupSession(ctx)
@@ -249,7 +256,7 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) error {
 	r.Call(ctx, EventRunnerReady, r)
 
 	select {
-	case <-r.shuttingDown:
+	case <-shuttingDown:
 	case <-ctx.Done():
 	}
 

@@ -264,6 +264,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **`workers.Runner.Run` forgets a shutdown asked before it, and a runner
+  can run again.** An `End` or `Cancel` made before `Run`, or the one that
+  ended a previous run, used to make `Run` start every worker and tear them
+  straight down. `Run` now clears that signal as it starts, so it runs until
+  its workers finish or it is ended again.
 - **`jobcontext.Group.Events` and `jobcontext.Job.Events` take a context.**
   The channel closes when that context ends, as well as when the job finishes,
   so a block ranging over it stops reading once its caller is canceled.
