@@ -468,6 +468,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **An observer registered twice is told everything once.** An observer
+  listed twice in `WorkerConfig.Observers`, or both listed and passed to
+  `Worker.AddObserver`, got every report twice, and removing it left the
+  second copy reporting to it after its cleanup. A repeat is now ignored.
 - **A flush asked for before the pipeline starts no longer waits for ever when
   it never does.** `Worker.Flush` waited for the start with no time limit, so
   after a setup or start timeout it blocked until its context ended. The probe

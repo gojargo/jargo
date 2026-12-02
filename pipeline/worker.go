@@ -561,7 +561,8 @@ func (t *Worker) buildObservers() {
 
 // AddObserver registers an observer while the pipeline runs, for something built
 // after the task that wants to watch the frames going by. It watches from here
-// on; what already happened is not replayed.
+// on; what already happened is not replayed. Adding an observer that is
+// already registered, here or through WorkerConfig.Observers, does nothing.
 func (t *Worker) AddObserver(o processor.Observer) {
 	if o == nil {
 		return

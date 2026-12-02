@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"runtime"
 	"runtime/debug"
 	"sync"
@@ -92,13 +93,38 @@ func newObserverWorker(o processor.Observer) *observerWorker {
 	}
 }
 
-// newObserverProxy builds a proxy over the given observers.
+// newObserverProxy builds a proxy over the given observers. An observer listed
+// more than once is managed once.
 func newObserverProxy(observers []processor.Observer) *observerProxy {
 	p := &observerProxy{framesPushed: map[weak.Pointer[frames.BaseFrame]]struct{}{}}
 	for _, o := range observers {
-		p.observers = append(p.observers, newObserverWorker(o))
+		if p.find(o) == nil {
+			p.observers = append(p.observers, newObserverWorker(o))
+		}
 	}
 	return p
+}
+
+// find is the worker delivering to o, or nil when o is not managed. The caller
+// holds p.mu, or owns p outright.
+func (p *observerProxy) find(o processor.Observer) *observerWorker {
+	for _, w := range p.observers {
+		if sameObserver(w.observer, o) {
+			return w
+		}
+	}
+	return nil
+}
+
+// sameObserver reports whether a and b are the same observer. An observer of a
+// type that cannot be compared is only ever itself, and comparing it would
+// panic, so it is never the same as another.
+func sameObserver(a, b processor.Observer) bool {
+	ta := reflect.TypeOf(a)
+	if ta != reflect.TypeOf(b) || !ta.Comparable() {
+		return false
+	}
+	return a == b
 }
 
 // start creates a task per observer through tm. Reports made before this are
@@ -178,11 +204,11 @@ func cleanupObserver(o processor.Observer) {
 }
 
 // add registers another observer while the pipeline runs, starting its task if
-// the others are already running.
+// the others are already running. Adding one already registered does nothing.
 func (p *observerProxy) add(o processor.Observer) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.stopped {
+	if p.stopped || p.find(o) != nil {
 		return
 	}
 	w := newObserverWorker(o)
@@ -204,7 +230,7 @@ func (p *observerProxy) remove(o processor.Observer) {
 	var found *observerWorker
 	kept := p.observers[:0:0]
 	for _, w := range p.observers {
-		if found == nil && w.observer == o {
+		if found == nil && sameObserver(w.observer, o) {
 			found = w
 			continue
 		}

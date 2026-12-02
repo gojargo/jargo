@@ -120,3 +120,62 @@ func TestAnObserverCanBeRemovedFromItsOwnCallback(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 }
+
+// pushOnce pushes one new frame through the proxy.
+func pushOnce(p *observerProxy) {
+	p.OnPushFrame(processor.FramePushed{Frame: frames.NewTextFrame("hello"), Direction: processor.Downstream})
+}
+
+// TestAnObserverAddedTwiceIsManagedOnce checks adding an observer that is
+// already there changes nothing: it gets one task, and each report once.
+func TestAnObserverAddedTwiceIsManagedOnce(t *testing.T) {
+	p := newObserverProxy(nil)
+	p.start(nil)
+	o := &countingObserver{pushes: make(chan struct{}, 16)}
+	p.add(o)
+	p.add(o)
+
+	if n := len(p.observers); n != 1 {
+		t.Errorf("managing %d observers, want 1", n)
+	}
+	pushOnce(p)
+	p.stop()
+	if n := len(o.pushes); n != 1 {
+		t.Errorf("the observer was told about one push %d times, want once", n)
+	}
+}
+
+// TestAnObserverListedTwiceIsManagedOnce checks an observer the proxy is built
+// with twice is managed once, and the caller's list is left as it was.
+func TestAnObserverListedTwiceIsManagedOnce(t *testing.T) {
+	o := &countingObserver{pushes: make(chan struct{}, 16)}
+	listed := []processor.Observer{o, o}
+	p := newObserverProxy(listed)
+	p.start(nil)
+	t.Cleanup(p.stop)
+	p.add(&countingObserver{pushes: make(chan struct{}, 16)})
+
+	if n := len(p.observers); n != 2 {
+		t.Errorf("managing %d observers, want 2", n)
+	}
+	if len(listed) != 2 || listed[0] != o || listed[1] != o {
+		t.Error("the list the proxy was built with was changed")
+	}
+}
+
+// TestAnObserverAddedAgainAfterRemovalIsToldAgain checks removing an observer
+// forgets it, so adding it back takes effect.
+func TestAnObserverAddedAgainAfterRemovalIsToldAgain(t *testing.T) {
+	p := newObserverProxy(nil)
+	p.start(nil)
+	o := &countingObserver{pushes: make(chan struct{}, 16)}
+	p.add(o)
+	p.remove(o)
+	p.add(o)
+
+	pushOnce(p)
+	p.stop()
+	if n := len(o.pushes); n != 1 {
+		t.Errorf("the observer added back was told about one push %d times, want once", n)
+	}
+}
