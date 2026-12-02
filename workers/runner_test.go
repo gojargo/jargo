@@ -328,6 +328,30 @@ func TestRunnerContextCanceledStillTellsTheWorkers(t *testing.T) {
 	}
 }
 
+// The worker handed to Run is added like any other, and run.
+func TestRunnerRunAddsTheWorkerItIsGiven(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	runner, _ := newTestRunner(t)
+	worker := newStubWorker("worker_a")
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := runner.Run(ctx, workers.RunOptions{Worker: worker}); err != nil {
+			t.Errorf("run: %v", err)
+		}
+	}()
+
+	eventually(t, "the worker starts", func() bool { return worker.StartedAt() != 0 })
+	if got := runner.Worker("worker_a"); got != worker {
+		t.Errorf("worker = %v, want the one given to Run", got)
+	}
+	// The runner ends with its only root worker, as it would had it been added.
+	worker.Stop(ctx)
+	awaitRun(t, done)
+}
+
 // A long-lived host adds a worker per session, often from a request handler
 // whose context ends as soon as the handler returns. The worker belongs to the
 // runner, not to that request.

@@ -58,6 +58,10 @@ type RunOptions struct {
 	// to true. Set it false for a host that adds and removes workers across
 	// many sessions, which should outlive any of them.
 	AutoEnd *bool
+	// Worker is added to the runner before it sets up, as AddWorkers would.
+	//
+	// Deprecated: add the worker with Runner.AddWorkers before calling Run.
+	Worker Worker
 }
 
 // workerEntry is one worker registered on the runner, and the goroutine
@@ -238,6 +242,11 @@ func (r *Runner) Worker(name string) Worker {
 // are sent a cancel message over the bus and waited for. They run on a lifetime
 // of the runner's own, so they hear that message rather than being cut off.
 func (r *Runner) Run(ctx context.Context, opts RunOptions) error {
+	if opts.Worker != nil {
+		slog.Warn("workers: `RunOptions.Worker` is deprecated and will be removed. " +
+			"Add the worker with `Runner.AddWorkers` before `Run` instead.")
+	}
+
 	slog.Debug("runner started", "runner", r.name)
 
 	// An End or Cancel from before this run, or the one that ended the last,
@@ -255,6 +264,10 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) error {
 	// the cancel messages it sends have to be carried and handled.
 	runCtx, endRun := context.WithCancel(context.WithoutCancel(ctx))
 	defer endRun()
+
+	if opts.Worker != nil {
+		r.AddWorkers(ctx, opts.Worker)
+	}
 
 	stopSignals, err := r.setupSession(runCtx)
 	if err != nil {
