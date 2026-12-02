@@ -236,7 +236,8 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 			case <-ctx.Done():
 				return
 			}
-			worker.QueueFrames([]frames.Frame{frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: append(tools(), newsTool())})})
+			schema := frames.ToolsSchema{Standard: append(tools(), newsTool())}
+			worker.QueueFrames([]frames.Frame{frames.NewLLMSetToolsFrame(schema)})
 		}()
 	})
 
