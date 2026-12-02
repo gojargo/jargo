@@ -491,6 +491,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **Canceling the context given to `workers.Runner.Run` still tells the
+  workers.** The bus ran on that context, so it stopped delivering as soon as
+  it was canceled, and the cancel messages the runner then sent never reached
+  the workers: they were cut off by the context instead, without the reason or
+  their own cancel handling. The bus and the workers now run on the runner's
+  own lifetime, which ends once the teardown is done.
 - **A worker being added as a `workers.Runner` starts running is started
   once it is attached.** `AddWorkers` recorded the worker before attaching it
   to the bus and registry, so a `Run` setting up meanwhile on another

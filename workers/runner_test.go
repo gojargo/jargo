@@ -291,6 +291,43 @@ func TestRunnerRunForgetsAShutdownAskedBeforeIt(t *testing.T) {
 	runUntilEnded()
 }
 
+// cancelSeen is a worker that reports the cancel message it is handed.
+type cancelSeen struct {
+	*stubWorker
+	reasons chan string
+}
+
+func (w *cancelSeen) HandleWorkerCancel(ctx context.Context, m *bus.CancelWorkerMessage) {
+	w.reasons <- m.Reason
+	w.stubWorker.HandleWorkerCancel(ctx, m)
+}
+
+// Canceling the context Run was given is a way of stopping the runner, not of
+// pulling the bus from under it: the workers are still told, and why.
+func TestRunnerContextCanceledStillTellsTheWorkers(t *testing.T) {
+	t.Parallel()
+	noSignals := false
+	// Not started before Run, so the bus runs on what Run gives it.
+	runner := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
+
+	w := &cancelSeen{stubWorker: &stubWorker{}, reasons: make(chan string, 1)}
+	w.Base = workers.New(workers.Config{Name: "worker_a"}, w)
+	runner.AddWorkers(t.Context(), w)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	runner.Add(workers.EventRunnerReady, func(context.Context, any, ...any) { cancel() })
+	awaitRun(t, runInBackground(t, ctx, runner))
+
+	select {
+	case reason := <-w.reasons:
+		if reason != "runner exiting" {
+			t.Errorf("cancel reason = %q, want %q", reason, "runner exiting")
+		}
+	default:
+		t.Error("the worker never heard it was canceled")
+	}
+}
+
 // A long-lived host adds a worker per session, often from a request handler
 // whose context ends as soon as the handler returns. The worker belongs to the
 // runner, not to that request.

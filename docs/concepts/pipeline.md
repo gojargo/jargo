@@ -236,7 +236,9 @@ other through, and the goroutines they run on. It ends once every root worker
 has finished, so a bot with one pipeline ends when that pipeline does, and it
 cancels its workers on `SIGINT` (add `HandleTerminate` for `SIGTERM`), which
 drains a `CancelFrame` through each pipeline rather than dropping it where it
-stands.
+stands. Canceling the context given to `Run` stops it the same way: the
+workers are sent a cancel message and waited for. A worker added while the
+runner runs lives as long as the runner, whatever context added it.
 
 A worker reaches another one on the same runner by name:
 `worker.Runner().Worker("helper")` returns it, or nil when no worker of that

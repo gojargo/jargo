@@ -233,6 +233,10 @@ func (r *Runner) Worker(name string) Worker {
 }
 
 // Run starts the workers added to the runner and blocks until it stops.
+//
+// Canceling ctx stops the runner the way Cancel does: the workers still going
+// are sent a cancel message over the bus and waited for. They run on a lifetime
+// of the runner's own, so they hear that message rather than being cut off.
 func (r *Runner) Run(ctx context.Context, opts RunOptions) error {
 	slog.Debug("runner started", "runner", r.name)
 
@@ -247,7 +251,12 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) error {
 	shuttingDown := r.shuttingDown
 	r.mu.Unlock()
 
-	stopSignals, err := r.setupSession(ctx)
+	// The bus and the workers outlive ctx until the teardown below is done:
+	// the cancel messages it sends have to be carried and handled.
+	runCtx, endRun := context.WithCancel(context.WithoutCancel(ctx))
+	defer endRun()
+
+	stopSignals, err := r.setupSession(runCtx)
 	if err != nil {
 		return err
 	}
@@ -260,13 +269,8 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) error {
 	case <-ctx.Done():
 	}
 
-	// From here the runner is tearing down, on a context of its own: the
-	// workers still have to be told to stop and waited for, and the context
-	// that ended may be the reason we are here.
-	stopCtx := context.WithoutCancel(ctx)
-
-	r.stopRemainingWorkers(stopCtx)
-	r.Registry.Cleanup(stopCtx) // the event registry, not the worker one
+	r.stopRemainingWorkers(runCtx)
+	r.Registry.Cleanup(runCtx) // the event registry, not the worker one
 	r.msgBus.Stop()
 
 	r.mu.Lock()
