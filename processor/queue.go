@@ -9,10 +9,11 @@ import (
 )
 
 // item is a frame traveling through a processor's internal queues together
-// with the direction it is flowing.
+// with the direction it is flowing and the callbacks it was queued with.
 type item struct {
-	frame frames.Frame
-	dir   Direction
+	frame     frames.Frame
+	dir       Direction
+	callbacks []FrameCallback
 }
 
 // queue is an unbounded, concurrency-safe frame queue with a single consumer.

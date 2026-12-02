@@ -53,7 +53,7 @@ type backendSession interface {
 // the backend produced: somewhere to queue a message and to push a report, and
 // a way to tell the whole pipeline when the backend's work starts and ends.
 type frontendFrames interface {
-	QueueFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error
+	QueueFrame(ctx context.Context, f frames.Frame, dir processor.Direction, callbacks ...processor.FrameCallback) error
 	PushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error
 	workBroadcaster
 }

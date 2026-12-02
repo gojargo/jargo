@@ -14,6 +14,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **`processor.FrameCallback`**: `QueueFrame(ctx, f, dir, callbacks...)` takes
+  callbacks the processor calls once `ProcessFrame` has handled the frame. A
+  callback's error is reported like one from `ProcessFrame`, and a frame whose
+  processing is canceled does not have its callbacks called. This changes the
+  `processor.Processor` interface (**Breaking** for code that overrides
+  `QueueFrame` or declares an interface with its old signature).
 - **`processor.Base.BroadcastFrameInstance`** sends a frame the processor did
   not create both ways, as two copies with ids of their own (`frames.Copy`).
 - **`tracing.Config.Exporter`** sends the spans to an exporter the application

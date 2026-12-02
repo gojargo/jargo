@@ -155,7 +155,9 @@ func newCollector() *collector {
 	return c
 }
 
-func (c *collector) QueueFrame(_ context.Context, f frames.Frame, _ processor.Direction) error {
+func (c *collector) QueueFrame(
+	_ context.Context, f frames.Frame, _ processor.Direction, _ ...processor.FrameCallback,
+) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.frames = append(c.frames, f)

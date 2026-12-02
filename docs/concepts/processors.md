@@ -93,6 +93,12 @@ starts a fresh one.
   letting go of the loop (a plain network call, `time.Sleep`, a channel) holds
   up the input task, and the whole session with it.
 
+- **A frame can carry callbacks.** `QueueFrame(ctx, f, dir, callbacks...)`
+  calls each `processor.FrameCallback` on whichever task processes the frame,
+  right after `ProcessFrame` returns without error. A callback's error is
+  reported like one from `ProcessFrame`, and a frame whose processing is
+  canceled does not have its callbacks called.
+
 ### Direct mode
 
 Routing processors (a `Pipeline` and its source and sink) do no real work and

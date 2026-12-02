@@ -193,8 +193,10 @@ type Processor interface {
 	// SetupFinished lets the processor start, once its own Setup has returned.
 	SetupFinished()
 
-	// QueueFrame hands a frame to this processor for processing.
-	QueueFrame(ctx context.Context, f frames.Frame, dir Direction) error
+	// QueueFrame hands a frame to this processor for processing. Each callback
+	// is called, in order, once ProcessFrame has handled the frame without
+	// error.
+	QueueFrame(ctx context.Context, f frames.Frame, dir Direction, callbacks ...FrameCallback) error
 	// ProcessFrame processes a frame. The base implementation handles system
 	// lifecycle frames; concrete processors override it and call the base
 	// first.
@@ -564,8 +566,14 @@ func (b *Base) cancelInputTask() {
 	_ = b.CancelTask(context.Background(), inputTask, inputCancelTimeout)
 }
 
-// QueueFrame implements Processor.
-func (b *Base) QueueFrame(ctx context.Context, f frames.Frame, dir Direction) error {
+// FrameCallback is called by the processor a frame was queued to, once it has
+// processed the frame. An error it returns is reported like one returned by
+// ProcessFrame.
+type FrameCallback func(ctx context.Context, p Processor, f frames.Frame, dir Direction) error
+
+// QueueFrame implements Processor. A frame whose processing is canceled (by an
+// interruption or CancelFrameInProgress) does not have its callbacks called.
+func (b *Base) QueueFrame(ctx context.Context, f frames.Frame, dir Direction, callbacks ...FrameCallback) error {
 	b.checkOnLoop()
 	if b.isCanceling() {
 		return nil
@@ -574,9 +582,9 @@ func (b *Base) QueueFrame(ctx context.Context, f frames.Frame, dir Direction) er
 		if isStartFrame(f) && !b.setupDone.Wait(ctx, tasks.Current()) {
 			return ctx.Err()
 		}
-		return b.processFrame(ctx, item{frame: f, dir: dir})
+		return b.processFrame(ctx, item{frame: f, dir: dir, callbacks: callbacks})
 	}
-	b.inputQueue.push(item{frame: f, dir: dir})
+	b.inputQueue.push(item{frame: f, dir: dir, callbacks: callbacks})
 
 	// Nothing drains the queue until the StartFrame arrives and this processor
 	// is set up, so a processor never acts on a frame before it has been
@@ -729,7 +737,7 @@ func (b *Base) processFrame(ctx context.Context, it item) error {
 		}
 	}()
 	b.events.Call(ctx, EventBeforeProcessFrame, b.self, it.frame)
-	if err := b.self.ProcessFrame(ctx, it.frame, it.dir); err != nil {
+	if err := b.processAndCallBack(ctx, it); err != nil {
 		// A frame cut short by an interruption or a cancel is not a failure,
 		// so it is not reported as one.
 		if cerr := ctx.Err(); cerr != nil && errors.Is(err, cerr) {
@@ -744,6 +752,23 @@ func (b *Base) processFrame(ctx context.Context, it item) error {
 		return nil
 	}
 	b.events.Call(ctx, EventAfterProcessFrame, b.self, it.frame)
+	return nil
+}
+
+// processAndCallBack hands the frame to the concrete processor, then calls the
+// callbacks it was queued with.
+func (b *Base) processAndCallBack(ctx context.Context, it item) error {
+	if err := b.self.ProcessFrame(ctx, it.frame, it.dir); err != nil {
+		return err
+	}
+	for _, cb := range it.callbacks {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := cb(ctx, b.self, it.frame, it.dir); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

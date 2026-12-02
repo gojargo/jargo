@@ -467,7 +467,9 @@ type recordingFrontend struct {
 	broadcast []frames.Frame
 }
 
-func (r *recordingFrontend) QueueFrame(_ context.Context, f frames.Frame, _ processor.Direction) error {
+func (r *recordingFrontend) QueueFrame(
+	_ context.Context, f frames.Frame, _ processor.Direction, _ ...processor.FrameCallback,
+) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.queued = append(r.queued, f)
