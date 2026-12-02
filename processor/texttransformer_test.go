@@ -36,6 +36,10 @@ func TestTextTransformerKeepsFrameTypeAndFields(t *testing.T) {
 			gotHeard = fr
 		}
 	}
+	if gotToken != token || gotHeard != heard {
+		t.Errorf("pushed %p and %p, want the frames received (%p and %p) rewritten in place",
+			gotToken, gotHeard, token, heard)
+	}
 	if gotToken == nil || gotToken.Text != "HELLO" || !gotToken.IncludesInterFrameSpaces {
 		t.Errorf("LLM token = %+v, want it rewritten and still an LLM token with its spacing", gotToken)
 	}

@@ -189,6 +189,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **`StatelessTextTransformer` rewrites the text of the frame it receives**
+  and pushes that same frame, instead of pushing a copy with the new text.
+  Whatever else holds the frame (an observer, another branch of a parallel
+  pipeline) sees the rewritten text.
 - **Observers hear of a frame being processed from `Base.ProcessFrame`.**
   `OnProcessFrame` is reported after the processor's `EventBeforeProcessFrame`,
   as the processor hands the frame to the base, so a processor that does not
@@ -263,6 +267,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `eou_timeout_ms`, emotion and gender detection, ITN normalization,
   `no_format_delay` and `speaker_format`; diarized finals are split by speaker,
   and pulse-2 is English-only. The language now defaults to English.
+
+### Removed
+
+- **Breaking:** **`frames.WithText`** is removed. Set the text through the
+  `TextFrame` that `frames.AsTextFrame` returns instead.
 
 ### Fixed
 

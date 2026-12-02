@@ -34,14 +34,11 @@ func (p *StatelessTextTransformer) ProcessFrame(
 	if err := p.Base.ProcessFrame(ctx, frame, dir); err != nil {
 		return err
 	}
-	// The frame passed on keeps its kind, its other fields and its direction:
-	// an LLM token is still one, still bound for whatever speaks it. It is a
-	// copy, so an observer still reading the frame that arrived reads what
-	// arrived.
+	// The frame is rewritten in place, so it keeps its kind, its other fields
+	// and its direction: an LLM token is still one, still bound for whatever
+	// speaks it.
 	if tf, ok := frames.AsTextFrame(frame); ok {
-		if rewritten, ok := frames.WithText(frame, p.transform(tf.Text)); ok {
-			frame = rewritten
-		}
+		tf.Text = p.transform(tf.Text)
 	}
 	return p.PushFrame(ctx, frame, dir)
 }

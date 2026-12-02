@@ -25,26 +25,3 @@ func TestAsTextFrameMatchesEveryTextKind(t *testing.T) {
 		t.Error("AsTextFrame matched an EndFrame")
 	}
 }
-
-// TestWithTextCopiesTheFrame checks the copy keeps the frame's kind, id and
-// fields with the new text, and leaves the original as it was.
-func TestWithTextCopiesTheFrame(t *testing.T) {
-	skip := true
-	orig := frames.NewLLMTextFrame("hello")
-	orig.SkipTTS = &skip
-
-	got, ok := frames.WithText(orig, "HELLO")
-	if !ok {
-		t.Fatal("WithText refused an LLM token")
-	}
-	cp, isToken := got.(*frames.LLMTextFrame)
-	if !isToken {
-		t.Fatalf("copy is %T, want an LLM token", got)
-	}
-	if cp.Text != "HELLO" || cp.SkipTTS == nil || !*cp.SkipTTS || cp.ID() != orig.ID() {
-		t.Errorf("copy = %+v, want the new text with the original's id and fields", cp)
-	}
-	if orig.Text != "hello" {
-		t.Errorf("original text = %q, want it untouched", orig.Text)
-	}
-}
