@@ -1409,7 +1409,9 @@ func (t *Worker) Run(ctx context.Context) error {
 		t.monitors.stop()
 		_ = t.pipeline.Cleanup(context.Background())
 		t.loop.Close()
-		t.Registry.Cleanup(context.Background())
+		// Cleaning the worker up stops it, so whoever waits on it is released
+		// and the jobs it held are answered, though its pipeline never ran.
+		t.Cleanup(context.Background())
 		t.observerProxy.stop()
 		t.turnTrace.EndConversation()
 		t.cancelChildren(pipeCtx)
@@ -1458,8 +1460,9 @@ func (t *Worker) Run(ctx context.Context) error {
 	// The event handlers are waited for before the observers stop, so the
 	// handlers for what the pipeline raised on its way down have run by the
 	// time the run returns. A caller reading what a handler collected finds it
-	// there rather than racing it.
-	t.Registry.Cleanup(context.Background())
+	// there rather than racing it. Cleaning the worker up then stops it, which
+	// a StopFrame does too: the processors stay up, but the worker is done.
+	t.Cleanup(context.Background())
 
 	// The observers stop once the pipeline has, so the reports raised as it shut
 	// down are delivered rather than lost.

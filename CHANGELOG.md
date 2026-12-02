@@ -468,6 +468,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A pipeline worker whose pipeline never starts now stops.** After a setup
+  timeout, a start timeout, or a cancel before the start, `Worker.Run`
+  returned without stopping the worker: `Finished` stayed open, the job
+  requests it held were never answered as canceled, and a parent ending its
+  children waited on it until its own context ended. Every run now ends by
+  cleaning the worker up, which stops it.
 - **Closing a websocket that is already closed no longer reports an error.**
   `wsutil.Conn.Close` succeeds on a connection the peer closed or that
   dropped, so a service disconnecting after the connection went away pushes no

@@ -210,6 +210,7 @@ func TestSetupNeverFinishes(t *testing.T) {
 	if !task.HasFinished() {
 		t.Error("the run returned without the worker reporting it had finished")
 	}
+	mustBeStopped(t, task)
 	if got := timeouts.Load(); got != 1 {
 		t.Errorf("the setup timeout was reported %d times, want once", got)
 	}
@@ -285,6 +286,7 @@ func TestStartFrameNeverReachesSink(t *testing.T) {
 	if !task.HasFinished() {
 		t.Error("the run returned without the worker reporting it had finished")
 	}
+	mustBeStopped(t, task)
 	select {
 	case f := <-timedOut:
 		if _, ok := f.(*frames.StartFrame); !ok {
@@ -420,5 +422,18 @@ func TestTheStartFrameCarriesTheTracingConfiguration(t *testing.T) {
 		} else if start.TracingContext != nil {
 			t.Errorf("an untraced StartFrame carries tracing %v", start.TracingContext)
 		}
+	}
+}
+
+// mustBeStopped fails unless the worker has stopped as a worker: whoever waits
+// on it is released, and the jobs it held are answered. A pipeline that never
+// started still stops the worker running it, or a parent ending its children
+// would wait on this one for ever.
+func mustBeStopped(t *testing.T, w *pipeline.Worker) {
+	t.Helper()
+	select {
+	case <-w.Finished():
+	default:
+		t.Error("the run returned with the worker still waited on as running")
 	}
 }
