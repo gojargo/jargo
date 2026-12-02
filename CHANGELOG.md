@@ -262,6 +262,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   and pushes that same frame, instead of pushing a copy with the new text.
   Whatever else holds the frame (an observer, another branch of a parallel
   pipeline) sees the rewritten text.
+- **Frames render in logs as they do across the framework.** A presentation
+  timestamp prints as `H:MM:SS.ffffff`, and as `None` when unset or zero; an
+  unset field prints `None`, a flag `True` or `False`, and a field of any type
+  with its strings quoted inside lists and maps. A frame whose `String` printed
+  fields beyond its name now prints its name alone, unless its fields are part
+  of its rendering: the text frames, audio and image frames, transcriptions,
+  transport messages, DTMF, thought, error, cancel and end frames.
+  `InputTransportMessageFrame` prints its payload rather than its size,
+  `InputDTMFFrame` the key as `tone`, and the thought frames their timestamp.
 - **Observers hear of a frame being processed from `Base.ProcessFrame`.**
   `OnProcessFrame` is reported after the processor's `EventBeforeProcessFrame`,
   as the processor hands the frame to the base, so a processor that does not

@@ -1,7 +1,6 @@
 package frames
 
 import (
-	"fmt"
 	"time"
 )
 
@@ -252,14 +251,6 @@ func NewMetricsFrame(data ...MetricsData) *MetricsFrame {
 		BaseSystemFrame: NewBaseSystemFrame("MetricsFrame"),
 		Data:            data,
 	}
-}
-
-// String implements fmt.Stringer.
-func (f *MetricsFrame) String() string {
-	if len(f.Data) == 1 {
-		return fmt.Sprintf("%s(processor: %s, %T)", f.Name(), f.Data[0].MetricsProcessor(), f.Data[0])
-	}
-	return fmt.Sprintf("%s(%d measurements)", f.Name(), len(f.Data))
 }
 
 // Compile-time interface checks.

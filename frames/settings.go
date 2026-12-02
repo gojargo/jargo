@@ -1,7 +1,5 @@
 package frames
 
-import "fmt"
-
 // ServiceTarget identifies one service in the pipeline, so a settings update
 // meant for a single service is applied by that one and forwarded untouched by
 // the rest. It is declared here, rather than imported from the processor
@@ -64,20 +62,6 @@ type SettingsUpdate interface {
 // embeds this one, so each of them satisfies the interface through it.
 func (f *ServiceUpdateSettingsFrame) ServiceUpdate() *ServiceUpdateSettingsFrame { return f }
 
-// describe renders the fields shared by every settings update.
-func (f *ServiceUpdateSettingsFrame) describe(name string) string {
-	target := "all"
-	if f.Service != nil {
-		target = f.Service.Name()
-	}
-	switch {
-	case f.Delta != nil:
-		return fmt.Sprintf("%s(service: %s, delta: %v)", name, target, f.Delta)
-	default:
-		return fmt.Sprintf("%s(service: %s, settings: %v)", name, target, f.Settings)
-	}
-}
-
 // LLMUpdateSettingsFrame changes a language model service's settings.
 type LLMUpdateSettingsFrame struct {
 	ServiceUpdateSettingsFrame
@@ -91,9 +75,6 @@ func NewLLMUpdateSettingsFrame(delta any) *LLMUpdateSettingsFrame {
 		Delta:            delta,
 	}}
 }
-
-// String implements fmt.Stringer.
-func (f *LLMUpdateSettingsFrame) String() string { return f.describe(f.Name()) }
 
 // Copy implements SettingsUpdate.
 func (f *LLMUpdateSettingsFrame) Copy() SettingsUpdate {
@@ -116,9 +97,6 @@ func NewTTSUpdateSettingsFrame(delta any) *TTSUpdateSettingsFrame {
 	}}
 }
 
-// String implements fmt.Stringer.
-func (f *TTSUpdateSettingsFrame) String() string { return f.describe(f.Name()) }
-
 // Copy implements SettingsUpdate.
 func (f *TTSUpdateSettingsFrame) Copy() SettingsUpdate {
 	c := *f
@@ -139,9 +117,6 @@ func NewSTTUpdateSettingsFrame(delta any) *STTUpdateSettingsFrame {
 		Delta:            delta,
 	}}
 }
-
-// String implements fmt.Stringer.
-func (f *STTUpdateSettingsFrame) String() string { return f.describe(f.Name()) }
 
 // Copy implements SettingsUpdate.
 func (f *STTUpdateSettingsFrame) Copy() SettingsUpdate {

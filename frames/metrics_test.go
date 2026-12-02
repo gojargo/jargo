@@ -1,7 +1,6 @@
 package frames_test
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -54,16 +53,6 @@ func TestMetricsFrameCarriesSeveralKinds(t *testing.T) {
 	}
 	if usage.Value.PromptTokens != 12 || usage.Value.CompletionTokens != 3 {
 		t.Errorf("token usage = %+v, want 12 in / 3 out", usage.Value)
-	}
-}
-
-func TestMetricsFrameStringNamesASingleProcessor(t *testing.T) {
-	f := frames.NewMetricsFrame(frames.ProcessingMetricsData{
-		Processor: "AnthropicLLM#1",
-		Value:     time.Second,
-	})
-	if got := f.String(); !strings.Contains(got, "AnthropicLLM#1") {
-		t.Errorf("String() = %q, want the processor named", got)
 	}
 }
 

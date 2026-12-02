@@ -1,7 +1,5 @@
 package frames
 
-import "fmt"
-
 // FilterControlFrame is the base for the frames that drive an input transport's
 // audio filter at runtime. Assert this interface to test whether a frame is a
 // filter control; embed FilterControlBase to define one. It is a control frame,
@@ -34,11 +32,6 @@ func NewFilterUpdateSettingsFrame(settings map[string]any) *FilterUpdateSettings
 	}
 }
 
-// String implements fmt.Stringer.
-func (f *FilterUpdateSettingsFrame) String() string {
-	return fmt.Sprintf("%s(settings: %d)", f.Name(), len(f.Settings))
-}
-
 // FilterEnableFrame turns the filter on or off at runtime, passing incoming
 // audio through untouched without tearing the filter down.
 type FilterEnableFrame struct {
@@ -53,11 +46,6 @@ func NewFilterEnableFrame(enable bool) *FilterEnableFrame {
 		FilterControlBase: FilterControlBase{NewBaseControlFrame("FilterEnableFrame")},
 		Enable:            enable,
 	}
-}
-
-// String implements fmt.Stringer.
-func (f *FilterEnableFrame) String() string {
-	return fmt.Sprintf("%s(enable: %t)", f.Name(), f.Enable)
 }
 
 // Compile-time interface checks.

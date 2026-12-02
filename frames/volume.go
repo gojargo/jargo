@@ -1,7 +1,5 @@
 package frames
 
-import "fmt"
-
 // VolumeFrame sets the volume of the output transport's audio.
 //
 // The volume holds until the next VolumeFrame, and starts at the transport's
@@ -19,11 +17,6 @@ type VolumeFrame struct {
 // NewVolumeFrame builds a VolumeFrame.
 func NewVolumeFrame(volume float64) *VolumeFrame {
 	return &VolumeFrame{BaseControlFrame: NewBaseControlFrame("VolumeFrame"), Volume: volume}
-}
-
-// String implements fmt.Stringer.
-func (f *VolumeFrame) String() string {
-	return fmt.Sprintf("%s(volume: %g)", f.Name(), f.Volume)
 }
 
 // VolumeGainFrame sets a gain on the output transport's volume.
@@ -44,9 +37,4 @@ type VolumeGainFrame struct {
 // NewVolumeGainFrame builds a VolumeGainFrame.
 func NewVolumeGainFrame(gain float64) *VolumeGainFrame {
 	return &VolumeGainFrame{BaseControlFrame: NewBaseControlFrame("VolumeGainFrame"), Gain: gain}
-}
-
-// String implements fmt.Stringer.
-func (f *VolumeGainFrame) String() string {
-	return fmt.Sprintf("%s(gain: %g)", f.Name(), f.Gain)
 }

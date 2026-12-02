@@ -69,7 +69,7 @@ func (f *OutputImageRawFrame) OutputImage() *OutputImageRawFrame { return f }
 // String implements fmt.Stringer.
 func (f *OutputImageRawFrame) String() string {
 	return fmt.Sprintf("%s(pts: %s, destination: %s, size: %s, format: %s)",
-		f.Name(), formatPTS(f), f.TransportDestination(), f.size(), f.Format)
+		f.Name(), formatPTS(f), orNone(f.TransportDestination()), f.size(), orNone(f.Format))
 }
 
 // URLImageRawFrame is an output image with the URL it can be downloaded from,
@@ -92,7 +92,7 @@ func NewURLImageRawFrame(url string, image []byte, width, height int, format str
 // String implements fmt.Stringer.
 func (f *URLImageRawFrame) String() string {
 	return fmt.Sprintf("%s(pts: %s, url: %s, size: %s, format: %s)",
-		f.Name(), formatPTS(f), f.URL, f.size(), f.Format)
+		f.Name(), formatPTS(f), orNone(f.URL), f.size(), orNone(f.Format))
 }
 
 // AssistantImageRawFrame is an image the assistant generated. It is shown like
@@ -154,7 +154,7 @@ func NewInputImageRawFrame(image []byte, width, height int, format string) *Inpu
 // String implements fmt.Stringer.
 func (f *InputImageRawFrame) String() string {
 	return fmt.Sprintf("%s(pts: %s, source: %s, size: %s, format: %s)",
-		f.Name(), formatPTS(f), f.TransportSource(), f.size(), f.Format)
+		f.Name(), formatPTS(f), orNone(f.TransportSource()), f.size(), orNone(f.Format))
 }
 
 // ImageResultCallback reports a tool call's result the way the call's own
@@ -201,8 +201,8 @@ func NewUserImageRequestFrame(userID string) *UserImageRequestFrame {
 
 // String implements fmt.Stringer.
 func (f *UserImageRequestFrame) String() string {
-	return fmt.Sprintf("%s(user: %s, text: %s, append_to_context: %t, %s)",
-		f.Name(), f.UserID, f.Text, f.AppendToContext, f.VideoSource)
+	return fmt.Sprintf("%s(user: %s, text: %s, append_to_context: %s, %s)",
+		f.Name(), f.UserID, orNone(f.Text), boolString(f.AppendToContext), orNone(f.VideoSource))
 }
 
 // UserImageRawFrame is an input image attributed to the user it came from,
@@ -233,8 +233,9 @@ func NewUserImageRawFrame(userID string, image []byte, width, height int, format
 
 // String implements fmt.Stringer.
 func (f *UserImageRawFrame) String() string {
-	return fmt.Sprintf("%s(pts: %s, user: %s, source: %s, size: %s, format: %s, text: %s, append_to_context: %t)",
-		f.Name(), formatPTS(f), f.UserID, f.TransportSource(), f.size(), f.Format, f.Text, f.AppendToContext)
+	return fmt.Sprintf("%s(pts: %s, user: %s, source: %s, size: %s, format: %s, text: %s, append_to_context: %s)",
+		f.Name(), formatPTS(f), f.UserID, orNone(f.TransportSource()), f.size(), orNone(f.Format),
+		orNone(f.Text), boolString(f.AppendToContext))
 }
 
 // Compile-time interface checks.

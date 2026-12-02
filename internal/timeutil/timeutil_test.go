@@ -33,3 +33,56 @@ func TestSecondsToNanosecondsEveryMillisecondIsExact(t *testing.T) {
 		}
 	}
 }
+
+func TestNanosecondsToStringZero(t *testing.T) {
+	if got := timeutil.NanosecondsToString(0); got != "0:00:00.000000" {
+		t.Errorf("0 ns = %q", got)
+	}
+}
+
+// Values float seconds cannot represent exactly keep every microsecond.
+func TestNanosecondsToStringKeepsExactMicroseconds(t *testing.T) {
+	for ns, want := range map[int64]string{
+		2_300_000_000:     "0:00:02.300000",
+		1_000_001_000:     "0:00:01.000001",
+		3_600_000_001_000: "1:00:00.000001",
+	} {
+		if got := timeutil.NanosecondsToString(ns); got != want {
+			t.Errorf("%d ns = %q, want %q", ns, got, want)
+		}
+	}
+}
+
+func TestNanosecondsToStringTruncatesTheSubMicrosecondPart(t *testing.T) {
+	for ns, want := range map[int64]string{1_234_567_891: "0:00:01.234567", 999: "0:00:00.000000"} {
+		if got := timeutil.NanosecondsToString(ns); got != want {
+			t.Errorf("%d ns = %q, want %q", ns, got, want)
+		}
+	}
+}
+
+func TestNanosecondsToStringHoursMinutesSeconds(t *testing.T) {
+	ns := int64((2*3600)+(5*60)+7)*1_000_000_000 + 89_000
+	if got := timeutil.NanosecondsToString(ns); got != "2:05:07.000089" {
+		t.Errorf("%d ns = %q", ns, got)
+	}
+}
+
+func TestNanosecondsToStringLongDurations(t *testing.T) {
+	if got := timeutil.NanosecondsToString(100 * 3600 * 1_000_000_000); got != "100:00:00.000000" {
+		t.Errorf("100 h = %q", got)
+	}
+}
+
+// A negative count is floored, the remainder kept positive.
+func TestNanosecondsToStringNegative(t *testing.T) {
+	if got := timeutil.NanosecondsToString(-1_500_000_000); got != "-1:59:58.500000" {
+		t.Errorf("-1.5 s = %q", got)
+	}
+}
+
+func TestSecondsToNanosecondsRoundTripsThroughNanosecondsToString(t *testing.T) {
+	if got := timeutil.NanosecondsToString(timeutil.SecondsToNanoseconds(1.001)); got != "0:00:01.001000" {
+		t.Errorf("1.001 s = %q", got)
+	}
+}

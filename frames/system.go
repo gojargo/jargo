@@ -86,7 +86,7 @@ func NewCancelFrame() *CancelFrame {
 
 // String implements fmt.Stringer.
 func (f *CancelFrame) String() string {
-	return fmt.Sprintf("%s(reason: %s)", f.Name(), f.Reason)
+	return fmt.Sprintf("%s(reason: %s)", f.Name(), orNone(f.Reason))
 }
 
 // ErrorSource identifies the component that raised an error, in practice the
@@ -158,7 +158,7 @@ func (f *ErrorFrame) String() string {
 	if f.Category != errclass.Unset && f.Category != errclass.Unknown {
 		category = fmt.Sprintf(", category: %s", f.Category)
 	}
-	return fmt.Sprintf("%s(error: %s, fatal: %t%s)", f.Name(), f.Error, f.Fatal, category)
+	return fmt.Sprintf("%s(error: %s, fatal: %s%s)", f.Name(), f.Error, boolString(f.Fatal), category)
 }
 
 // FatalErrorFrame notifies upstream that an unrecoverable error occurred and the
@@ -364,11 +364,6 @@ func NewSTTMuteFrame(mute bool) *STTMuteFrame {
 		BaseSystemFrame: NewBaseSystemFrame("STTMuteFrame"),
 		Mute:            mute,
 	}
-}
-
-// String implements fmt.Stringer.
-func (f *STTMuteFrame) String() string {
-	return fmt.Sprintf("%s(mute: %t)", f.Name(), f.Mute)
 }
 
 // ClientConnectedFrame reports that a client has connected to the transport. The

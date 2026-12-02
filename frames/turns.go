@@ -1,7 +1,6 @@
 package frames
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/gojargo/jargo/audio/turn"
@@ -40,11 +39,6 @@ func (f *VADUserStartedSpeakingFrame) SpeechStart() time.Time {
 	return f.Timestamp.Add(-time.Duration(f.StartSecs * float64(time.Second)))
 }
 
-// String implements fmt.Stringer.
-func (f *VADUserStartedSpeakingFrame) String() string {
-	return fmt.Sprintf("%s(start_secs: %.3f)", f.Name(), f.StartSecs)
-}
-
 // VADUserStoppedSpeakingFrame reports that the VAD heard the user stop speaking.
 // It is a system frame.
 type VADUserStoppedSpeakingFrame struct {
@@ -66,11 +60,6 @@ func NewVADUserStoppedSpeakingFrame(stopSecs float64, timestamp time.Time) *VADU
 		StopSecs:        stopSecs,
 		Timestamp:       timestamp,
 	}
-}
-
-// String implements fmt.Stringer.
-func (f *VADUserStoppedSpeakingFrame) String() string {
-	return fmt.Sprintf("%s(stop_secs: %.3f)", f.Name(), f.StopSecs)
 }
 
 // UserSpeakingFrame is emitted periodically while the user is speaking, a
@@ -139,11 +128,6 @@ func NewUserTurnIdleFrame(quietSecs float64) *UserTurnIdleFrame {
 	}
 }
 
-// String implements fmt.Stringer.
-func (f *UserTurnIdleFrame) String() string {
-	return fmt.Sprintf("%s(quiet_secs: %.3f)", f.Name(), f.QuietSecs)
-}
-
 // UserWaitingFrame reports that the user has waited quietly on background work
 // for the waiting timeout. It is a system frame.
 //
@@ -165,11 +149,6 @@ func NewUserWaitingFrame(quietSecs float64) *UserWaitingFrame {
 	}
 }
 
-// String implements fmt.Stringer.
-func (f *UserWaitingFrame) String() string {
-	return fmt.Sprintf("%s(quiet_secs: %.3f)", f.Name(), f.QuietSecs)
-}
-
 // UserIdleTimeoutUpdateFrame updates the user-idle timeout at runtime: how long
 // the conversation stays quiet, with no background work in progress, before the
 // user counts as idle. A value <= 0 disables idle detection. It is a system
@@ -186,11 +165,6 @@ func NewUserIdleTimeoutUpdateFrame(timeout time.Duration) *UserIdleTimeoutUpdate
 		BaseSystemFrame: NewBaseSystemFrame("UserIdleTimeoutUpdateFrame"),
 		Timeout:         timeout,
 	}
-}
-
-// String implements fmt.Stringer.
-func (f *UserIdleTimeoutUpdateFrame) String() string {
-	return fmt.Sprintf("%s(timeout: %s)", f.Name(), f.Timeout)
 }
 
 // UserWaitingTimeoutUpdateFrame updates the user-waiting timeout at runtime. A
@@ -210,11 +184,6 @@ func NewUserWaitingTimeoutUpdateFrame(timeout time.Duration) *UserWaitingTimeout
 		BaseSystemFrame: NewBaseSystemFrame("UserWaitingTimeoutUpdateFrame"),
 		Timeout:         timeout,
 	}
-}
-
-// String implements fmt.Stringer.
-func (f *UserWaitingTimeoutUpdateFrame) String() string {
-	return fmt.Sprintf("%s(timeout: %s)", f.Name(), f.Timeout)
 }
 
 // UserTurnInferenceCompletedFrame signals that an external judge (an LLM
@@ -260,12 +229,6 @@ func NewUserTurnCompletionFrame(kind, marker string, contextFrameID uint64) *Use
 		Marker:          marker,
 		ContextFrameID:  contextFrameID,
 	}
-}
-
-// String implements fmt.Stringer.
-func (f *UserTurnCompletionFrame) String() string {
-	return fmt.Sprintf("%s(kind: %q, marker: %q, context_frame_id: %d)",
-		f.Name(), f.Kind, f.Marker, f.ContextFrameID)
 }
 
 // SpeechControlParamsFrame reports the parameters governing speech detection and

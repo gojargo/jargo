@@ -3,7 +3,6 @@ package frames
 import (
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -626,15 +625,6 @@ func NewLLMContextFrame(ctx *LLMContext) *LLMContextFrame {
 	}
 }
 
-// String implements fmt.Stringer.
-func (f *LLMContextFrame) String() string {
-	n := 0
-	if f.Context != nil {
-		n = len(f.Context.Messages())
-	}
-	return fmt.Sprintf("%s(messages: %d)", f.Name(), n)
-}
-
 // LLMRunFrame instructs the LLM service to process the current context and
 // generate a response. Queue it to make the bot speak first at the start of a
 // session, or to re-run after editing the context. It carries no data. The
@@ -670,11 +660,6 @@ func NewLLMSetToolsFrame(tools []Tool) *LLMSetToolsFrame {
 	}
 }
 
-// String implements fmt.Stringer.
-func (f *LLMSetToolsFrame) String() string {
-	return fmt.Sprintf("%s(tools: %d)", f.Name(), len(f.Tools))
-}
-
 // LLMSetToolChoiceFrame changes whether the model may or must call a tool, or
 // names the tool it must call. Like LLMSetToolsFrame it is applied to the shared
 // context and forwarded downstream so realtime services learn of the change. It
@@ -692,11 +677,6 @@ func NewLLMSetToolChoiceFrame(choice ToolChoice) *LLMSetToolChoiceFrame {
 		BaseDataFrame: NewBaseDataFrame("LLMSetToolChoiceFrame"),
 		ToolChoice:    choice,
 	}
-}
-
-// String implements fmt.Stringer.
-func (f *LLMSetToolChoiceFrame) String() string {
-	return fmt.Sprintf("%s(choice: %s)", f.Name(), f.ToolChoice)
 }
 
 // LLMMessagesUpdateFrame replaces the conversation messages in the shared
@@ -718,11 +698,6 @@ func NewLLMMessagesUpdateFrame(messages []Message) *LLMMessagesUpdateFrame {
 		BaseDataFrame: NewBaseDataFrame("LLMMessagesUpdateFrame"),
 		Messages:      messages,
 	}
-}
-
-// String implements fmt.Stringer.
-func (f *LLMMessagesUpdateFrame) String() string {
-	return fmt.Sprintf("%s(messages: %d)", f.Name(), len(f.Messages))
 }
 
 // LLMMessagesTransformFrame rewrites the conversation messages in the shared
@@ -747,11 +722,6 @@ func NewLLMMessagesTransformFrame(transform func([]Message) []Message) *LLMMessa
 		BaseDataFrame: NewBaseDataFrame("LLMMessagesTransformFrame"),
 		Transform:     transform,
 	}
-}
-
-// String implements fmt.Stringer.
-func (f *LLMMessagesTransformFrame) String() string {
-	return fmt.Sprintf("%s(run_llm: %t)", f.Name(), f.RunLLM)
 }
 
 // Compile-time interface checks.
@@ -781,11 +751,6 @@ func NewLLMEnablePromptCachingFrame(enable bool) *LLMEnablePromptCachingFrame {
 	}
 }
 
-// String implements fmt.Stringer.
-func (f *LLMEnablePromptCachingFrame) String() string {
-	return fmt.Sprintf("%s(enable: %t)", f.Name(), f.Enable)
-}
-
 // LLMContextAssistantTurnFrame carries the aggregated text of a completed
 // assistant turn.
 //
@@ -809,11 +774,6 @@ func NewLLMContextAssistantTurnFrame(text, timestamp string) *LLMContextAssistan
 		Text:          text,
 		Timestamp:     timestamp,
 	}
-}
-
-// String implements fmt.Stringer.
-func (f *LLMContextAssistantTurnFrame) String() string {
-	return fmt.Sprintf("%s(text: [%s], timestamp: %s)", f.Name(), f.Text, f.Timestamp)
 }
 
 // LLMContextUserTurnFrame carries the aggregated text of a user turn, as written
@@ -855,12 +815,6 @@ func NewLLMContextUserTurnFrame(text, timestamp string) *LLMContextUserTurnFrame
 	}
 }
 
-// String implements fmt.Stringer.
-func (f *LLMContextUserTurnFrame) String() string {
-	return fmt.Sprintf("%s(text: [%s], timestamp: %s, speculation: %t)",
-		f.Name(), f.Text, f.Timestamp, f.Speculation)
-}
-
 // LLMContextAssistantTimestampFrame carries when an assistant message was
 // written, for a consumer keeping its own record of the conversation alongside
 // the context. It is a data frame.
@@ -876,9 +830,4 @@ func NewLLMContextAssistantTimestampFrame(timestamp string) *LLMContextAssistant
 		BaseDataFrame: NewBaseDataFrame("LLMContextAssistantTimestampFrame"),
 		Timestamp:     timestamp,
 	}
-}
-
-// String implements fmt.Stringer.
-func (f *LLMContextAssistantTimestampFrame) String() string {
-	return fmt.Sprintf("%s(timestamp: %s)", f.Name(), f.Timestamp)
 }

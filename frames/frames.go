@@ -47,19 +47,9 @@ package frames
 import (
 	"fmt"
 	"reflect"
-	"strconv"
 
 	"github.com/gojargo/jargo/internal/instance"
 )
-
-// formatPTS renders a frame's presentation timestamp for String output,
-// returning the nanosecond value or "none" when the timestamp is unset.
-func formatPTS(f Frame) string {
-	if pts, ok := f.Base().PTS(); ok {
-		return strconv.FormatInt(pts, 10)
-	}
-	return "none"
-}
 
 // Frame is implemented by every frame that flows through a pipeline. Concrete
 // frames embed BaseFrame (directly or via BaseSystemFrame, BaseDataFrame or

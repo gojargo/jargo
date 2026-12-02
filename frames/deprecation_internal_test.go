@@ -92,8 +92,10 @@ func TestTaskFrameAliasesAreTheWorkerFrames(t *testing.T) {
 		if !strings.HasPrefix(f.Name(), want) {
 			t.Errorf("Name() = %q, want the %q prefix", f.Name(), want)
 		}
-		if _, ok := f.(TaskFrame); !ok {
-			t.Errorf("%s is not a TaskFrame", f.Name())
+		_, isTask := f.(TaskFrame)
+		_, isTaskSystem := f.(TaskSystemFrame)
+		if !isTask && !isTaskSystem {
+			t.Errorf("%s is neither a TaskFrame nor a TaskSystemFrame", f.Name())
 		}
 	}
 	if Interruptible(NewEndTaskFrame()) || Interruptible(NewStopTaskFrame()) {

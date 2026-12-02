@@ -3,7 +3,6 @@ package frames
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 )
 
 // FunctionCallsStartedFrame announces that the model requested one or more tool
@@ -24,11 +23,6 @@ func NewFunctionCallsStartedFrame(calls []ToolCall) *FunctionCallsStartedFrame {
 		BaseSystemFrame: NewBaseSystemFrame("FunctionCallsStartedFrame"),
 		Calls:           calls,
 	}
-}
-
-// String implements fmt.Stringer.
-func (f *FunctionCallsStartedFrame) String() string {
-	return fmt.Sprintf("%s(calls: %d)", f.Name(), len(f.Calls))
 }
 
 // FunctionCallInProgressFrame reports that a specific tool call has started
@@ -69,11 +63,6 @@ func NewFunctionCallInProgressFrame(
 		CancelOnInterruption: cancelOnInterruption,
 		GroupID:              groupID,
 	}
-}
-
-// String implements fmt.Stringer.
-func (f *FunctionCallInProgressFrame) String() string {
-	return fmt.Sprintf("%s(%s)", f.Name(), f.ToolName)
 }
 
 // FunctionCallResultProperties tunes how a tool result is applied. A handler
@@ -145,11 +134,6 @@ func NewFunctionCallResultFrame(toolCallID, name string, args json.RawMessage, r
 	}
 }
 
-// String implements fmt.Stringer.
-func (f *FunctionCallResultFrame) String() string {
-	return fmt.Sprintf("%s(%s)", f.Name(), f.ToolName)
-}
-
 // FunctionCallCancelFrame reports that a tool call was canceled, which happens
 // when a barge-in interrupts a call registered to be canceled on interruption.
 // The assistant context aggregator marks the call's placeholder result canceled
@@ -176,11 +160,6 @@ func NewFunctionCallCancelFrame(toolCallID, name string) *FunctionCallCancelFram
 		ToolCallID:      toolCallID,
 		ToolName:        name,
 	}
-}
-
-// String implements fmt.Stringer.
-func (f *FunctionCallCancelFrame) String() string {
-	return fmt.Sprintf("%s(%s)", f.Name(), f.ToolName)
 }
 
 // ExternalFunctionCall is a function call made outside this pipeline, as
@@ -217,11 +196,6 @@ func NewExternalFunctionCallsStartedFrame(calls []ExternalFunctionCall) *Externa
 	}
 }
 
-// String implements fmt.Stringer.
-func (f *ExternalFunctionCallsStartedFrame) String() string {
-	return fmt.Sprintf("%s(calls: %d)", f.Name(), len(f.Calls))
-}
-
 // ExternalFunctionCallInProgressFrame reports an external function call is
 // running: FunctionCallInProgressFrame's counterpart.
 //
@@ -249,11 +223,6 @@ func NewExternalFunctionCallInProgressFrame(
 		ToolName:        name,
 		Args:            args,
 	}
-}
-
-// String implements fmt.Stringer.
-func (f *ExternalFunctionCallInProgressFrame) String() string {
-	return fmt.Sprintf("%s(%s)", f.Name(), f.ToolName)
 }
 
 // ExternalFunctionCallResultFrame reports an external function call produced a
@@ -291,11 +260,6 @@ func NewExternalFunctionCallResultFrame(
 	}
 }
 
-// String implements fmt.Stringer.
-func (f *ExternalFunctionCallResultFrame) String() string {
-	return fmt.Sprintf("%s(%s)", f.Name(), f.ToolName)
-}
-
 // ExternalFunctionCallCancelFrame reports an external function call was
 // canceled: FunctionCallCancelFrame's counterpart.
 //
@@ -316,11 +280,6 @@ func NewExternalFunctionCallCancelFrame(toolCallID, name string) *ExternalFuncti
 		ToolCallID:      toolCallID,
 		ToolName:        name,
 	}
-}
-
-// String implements fmt.Stringer.
-func (f *ExternalFunctionCallCancelFrame) String() string {
-	return fmt.Sprintf("%s(%s)", f.Name(), f.ToolName)
 }
 
 // BackgroundWorkStartedFrame reports that background work has started: work the
@@ -346,11 +305,6 @@ func NewBackgroundWorkStartedFrame(workID string) *BackgroundWorkStartedFrame {
 	}
 }
 
-// String implements fmt.Stringer.
-func (f *BackgroundWorkStartedFrame) String() string {
-	return fmt.Sprintf("%s(work_id: %s)", f.Name(), f.WorkID)
-}
-
 // BackgroundWorkFinishedFrame reports that background work is over, whether by
 // result, error or cancellation. It is a system frame.
 type BackgroundWorkFinishedFrame struct {
@@ -365,11 +319,6 @@ func NewBackgroundWorkFinishedFrame(workID string) *BackgroundWorkFinishedFrame 
 		BaseSystemFrame: NewBaseSystemFrame("BackgroundWorkFinishedFrame"),
 		WorkID:          workID,
 	}
-}
-
-// String implements fmt.Stringer.
-func (f *BackgroundWorkFinishedFrame) String() string {
-	return fmt.Sprintf("%s(work_id: %s)", f.Name(), f.WorkID)
 }
 
 // Compile-time interface checks.

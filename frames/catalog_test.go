@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -55,8 +56,9 @@ type catalogEntry struct {
 	label string
 	cat   category
 	build func() frames.Frame
-	// wantString, when set, must appear in the frame's String output. It is used
-	// for the frames whose String renders their payload.
+	// wantString is what the frame's String renders after its name: empty for
+	// a frame that renders its name alone, the fields in parentheses for one
+	// that renders its payload.
 	wantString string
 	// uninterruptible marks frames that must survive a barge-in.
 	uninterruptible bool
@@ -80,19 +82,19 @@ func catalog() []catalogEntry {
 			build: func() frames.Frame { return frames.NewStartFrame() },
 		},
 		{
-			label: "CancelFrame", cat: system, wantString: "reason:",
+			label: "CancelFrame", cat: system, wantString: "(reason: None)",
 			build: func() frames.Frame { return frames.NewCancelFrame() },
 		},
 		{
-			label: "ErrorFrame", cat: system, wantString: "boom",
+			label: "ErrorFrame", cat: system, wantString: "(error: boom, fatal: False)",
 			build: func() frames.Frame { return frames.NewErrorFrame("boom") },
 		},
 		{
-			label: "FatalErrorFrame", cat: system, wantString: "fatal: true",
+			label: "FatalErrorFrame", cat: system, wantString: "(error: boom, fatal: True)",
 			build: func() frames.Frame { return frames.NewFatalErrorFrame("boom") },
 		},
 		{
-			label: "CancelWorkerFrame", cat: system, wantString: "reason:",
+			label: "CancelWorkerFrame", cat: system, wantString: "(reason: None)",
 			build: func() frames.Frame { return frames.NewCancelWorkerFrame() },
 		},
 		{
@@ -128,7 +130,7 @@ func catalog() []catalogEntry {
 			build: func() frames.Frame { return frames.NewProposedUserStoppedSpeakingFrame() },
 		},
 		{
-			label: "STTMuteFrame", cat: system, wantString: "mute: true",
+			label: "STTMuteFrame", cat: system,
 			build: func() frames.Frame { return frames.NewSTTMuteFrame(true) },
 		},
 		{
@@ -140,51 +142,59 @@ func catalog() []catalogEntry {
 			build: func() frames.Frame { return frames.NewBotConnectedFrame() },
 		},
 		{
-			label: "InputTextRawFrame", cat: system, wantString: "typed",
+			label: "InputTextRawFrame", cat: system, wantString: "(pts: None, source: None, text: [typed])",
 			build: func() frames.Frame { return frames.NewInputTextRawFrame("typed") },
 		},
 		{
-			label: "UserAudioRawFrame", cat: system, wantString: "user: user-1",
+			label: "UserAudioRawFrame", cat: system,
+			wantString: "(pts: None, user: user-1, source: None, size: 4, frames: 2, sample_rate: 16000, channels: 1)",
 			build: func() frames.Frame {
 				return frames.NewUserAudioRawFrame("user-1", []byte{0, 0, 0, 0}, 16000, 1)
 			},
 		},
 		{
-			label: "InputImageRawFrame", cat: system, wantString: "size: (2, 1), format: RGB",
+			label: "InputImageRawFrame", cat: system,
+			wantString: "(pts: None, source: None, size: (2, 1), format: RGB)",
 			build: func() frames.Frame {
 				return frames.NewInputImageRawFrame(make([]byte, 6), 2, 1, "RGB")
 			},
 		},
 		{
-			label: "UserImageRawFrame", cat: system, wantString: "user: user-1",
+			label: "UserImageRawFrame", cat: system,
+			wantString: "(pts: None, user: user-1, source: None, size: (2, 1), " +
+				"format: RGB, text: None, append_to_context: False)",
 			build: func() frames.Frame {
 				return frames.NewUserImageRawFrame("user-1", make([]byte, 6), 2, 1, "RGB")
 			},
 		},
 		{
-			label: "UserImageRequestFrame", cat: system, wantString: "user: user-1",
-			build: func() frames.Frame { return frames.NewUserImageRequestFrame("user-1") },
+			label: "UserImageRequestFrame", cat: system,
+			wantString: "(user: user-1, text: None, append_to_context: False, None)",
+			build:      func() frames.Frame { return frames.NewUserImageRequestFrame("user-1") },
 		},
 		{
-			label: "OutputImageRawFrame", cat: data, wantString: "size: (2, 1), format: RGB",
+			label: "OutputImageRawFrame", cat: data,
+			wantString: "(pts: None, destination: None, size: (2, 1), format: RGB)",
 			build: func() frames.Frame {
 				return frames.NewOutputImageRawFrame(make([]byte, 6), 2, 1, "RGB")
 			},
 		},
 		{
-			label: "URLImageRawFrame", cat: data, wantString: "url: https://example.com/a.png",
+			label: "URLImageRawFrame", cat: data,
+			wantString: "(pts: None, url: https://example.com/a.png, size: (2, 1), format: RGB)",
 			build: func() frames.Frame {
 				return frames.NewURLImageRawFrame("https://example.com/a.png", nil, 2, 1, "RGB")
 			},
 		},
 		{
-			label: "AssistantImageRawFrame", cat: data, wantString: "size: (2, 1)",
+			label: "AssistantImageRawFrame", cat: data,
+			wantString: "(pts: None, destination: None, size: (2, 1), format: RGB)",
 			build: func() frames.Frame {
 				return frames.NewAssistantImageRawFrame(make([]byte, 6), 2, 1, "RGB")
 			},
 		},
 		{
-			label: "SpriteFrame", cat: data, wantString: "size: 2",
+			label: "SpriteFrame", cat: data, wantString: "(pts: None, size: 2)",
 			build: func() frames.Frame {
 				return frames.NewSpriteFrame([]*frames.OutputImageRawFrame{
 					frames.NewOutputImageRawFrame(nil, 1, 1, "RGB"),
@@ -217,39 +227,39 @@ func catalog() []catalogEntry {
 			build: func() frames.Frame { return frames.NewUserMuteStoppedFrame() },
 		},
 		{
-			label: "VADUserStartedSpeakingFrame", cat: system, wantString: "start_secs: 1.500",
+			label: "VADUserStartedSpeakingFrame", cat: system,
 			build: func() frames.Frame { return frames.NewVADUserStartedSpeakingFrame(1.5, time.Now()) },
 		},
 		{
-			label: "VADUserStoppedSpeakingFrame", cat: system, wantString: "stop_secs: 2.250",
+			label: "VADUserStoppedSpeakingFrame", cat: system,
 			build: func() frames.Frame { return frames.NewVADUserStoppedSpeakingFrame(2.25, time.Now()) },
 		},
 		{
-			label: "STTMetadataFrame", cat: system, wantString: "ttfs_p99: 300ms",
+			label: "STTMetadataFrame", cat: system,
 			build: func() frames.Frame { return frames.NewSTTMetadataFrame("stt", 300*time.Millisecond) },
 		},
 		{
-			label: "UserIdleTimeoutUpdateFrame", cat: system, wantString: "timeout: 5s",
+			label: "UserIdleTimeoutUpdateFrame", cat: system,
 			build: func() frames.Frame { return frames.NewUserIdleTimeoutUpdateFrame(5 * time.Second) },
 		},
 		{
-			label: "UserWaitingTimeoutUpdateFrame", cat: system, wantString: "timeout: 5s",
+			label: "UserWaitingTimeoutUpdateFrame", cat: system,
 			build: func() frames.Frame { return frames.NewUserWaitingTimeoutUpdateFrame(5 * time.Second) },
 		},
 		{
-			label: "UserTurnIdleFrame", cat: system, wantString: "quiet_secs: 1.500",
+			label: "UserTurnIdleFrame", cat: system,
 			build: func() frames.Frame { return frames.NewUserTurnIdleFrame(1.5) },
 		},
 		{
-			label: "UserWaitingFrame", cat: system, wantString: "quiet_secs: 2.250",
+			label: "UserWaitingFrame", cat: system,
 			build: func() frames.Frame { return frames.NewUserWaitingFrame(2.25) },
 		},
 		{
-			label: "BackgroundWorkStartedFrame", cat: system, wantString: "work_id: call_1",
+			label: "BackgroundWorkStartedFrame", cat: system,
 			build: func() frames.Frame { return frames.NewBackgroundWorkStartedFrame("call_1") },
 		},
 		{
-			label: "BackgroundWorkFinishedFrame", cat: system, wantString: "work_id: call_1",
+			label: "BackgroundWorkFinishedFrame", cat: system,
 			build: func() frames.Frame { return frames.NewBackgroundWorkFinishedFrame("call_1") },
 		},
 		{
@@ -259,54 +269,57 @@ func catalog() []catalogEntry {
 			},
 		},
 		{
-			label: "ServiceMetadataFrame", cat: system, wantString: "service: stt-1",
+			label: "ServiceMetadataFrame", cat: system,
 			build: func() frames.Frame { return frames.NewServiceMetadataFrame("stt-1") },
 		},
 		{
-			label: "LLMServiceMetadataFrame", cat: system, wantString: "service: llm-1",
+			label: "LLMServiceMetadataFrame", cat: system,
 			build: func() frames.Frame { return frames.NewLLMServiceMetadataFrame("llm-1") },
 		},
 		{
-			label: "TTSMetadataFrame", cat: system, wantString: "service: tts-1",
+			label: "TTSMetadataFrame", cat: system,
 			build: func() frames.Frame { return frames.NewTTSMetadataFrame("tts-1") },
 		},
 		{
-			label: "ExpressionMetadataFrame", cat: system, wantString: "service: tagger-1",
+			label: "ExpressionMetadataFrame", cat: system,
 			build: func() frames.Frame { return frames.NewExpressionMetadataFrame("tagger-1") },
 		},
 		{
-			label: "PerceptionMetadataFrame", cat: system, wantString: "service: tone-1",
+			label: "PerceptionMetadataFrame", cat: system,
 			build: func() frames.Frame {
 				return frames.NewPerceptionMetadataFrame("tone-1", expressive.PerceptionCapabilities{})
 			},
 		},
 		{
-			label: "PerceptionFrame", cat: system, wantString: "perception: ([speech_rate value=4.1])",
+			label: "PerceptionFrame", cat: system,
 			build: func() frames.Frame {
 				rate := 4.1
 				return frames.NewPerceptionFrame([]expressive.PerceptionSignal{{Name: "speech_rate", Value: &rate}})
 			},
 		},
 		{
-			label: "InputAudioRawFrame", cat: system, wantString: "sample_rate: 16000",
-			build: func() frames.Frame { return frames.NewInputAudioRawFrame(make([]byte, 4), 16000, 1) },
+			label: "InputAudioRawFrame", cat: system,
+			wantString: "(pts: None, source: None, size: 4, frames: 2, sample_rate: 16000, channels: 1)",
+			build:      func() frames.Frame { return frames.NewInputAudioRawFrame(make([]byte, 4), 16000, 1) },
 		},
 		{
-			label: "InputDTMFFrame", cat: system, wantString: "button: 7",
+			label: "InputDTMFFrame", cat: system, wantString: "(tone: 7)",
 			build: func() frames.Frame { return frames.NewInputDTMFFrame(frames.KeypadSeven) },
 		},
 		{
-			label: "InputTransportMessageFrame", cat: system, wantString: "size: 3",
-			build: func() frames.Frame { return frames.NewInputTransportMessageFrame([]byte("abc")) },
+			label: "InputTransportMessageFrame", cat: system, wantString: "(message: {'a': 1, 'b': [True, None, 'x']})",
+			build: func() frames.Frame {
+				return frames.NewInputTransportMessageFrame([]byte(`{"a": 1, "b": [true, null, "x"]}`))
+			},
 		},
 		{
-			label: "OutputTransportMessageUrgentFrame", cat: system, wantString: "message:",
+			label: "OutputTransportMessageUrgentFrame", cat: system, wantString: "(message: {'a': 1})",
 			build: func() frames.Frame {
 				return frames.NewOutputTransportMessageUrgentFrame(map[string]any{"a": 1})
 			},
 		},
 		{
-			label: "MetricsFrame", cat: system, wantString: "processor: tts-1",
+			label: "MetricsFrame", cat: system,
 			build: func() frames.Frame {
 				return frames.NewMetricsFrame(frames.TTSUsageMetricsData{
 					Processor: "tts-1",
@@ -317,48 +330,53 @@ func catalog() []catalogEntry {
 
 		// Data frames: carried in order, dropped on interruption.
 		{
-			label: "TextFrame", cat: data, wantString: "hello",
+			label: "TextFrame", cat: data, wantString: "(pts: None, text: [hello])",
 			build: func() frames.Frame { return frames.NewTextFrame("hello") },
 		},
 		{
-			label: "LLMTextFrame", cat: data, wantString: "hello",
+			label: "LLMTextFrame", cat: data, wantString: "(pts: None, text: [hello])",
 			build: func() frames.Frame { return frames.NewLLMTextFrame("hello") },
 		},
 		{
-			label: "VisionTextFrame", cat: data, wantString: "a cat",
+			label: "VisionTextFrame", cat: data, wantString: "(pts: None, text: [a cat])",
 			build: func() frames.Frame { return frames.NewVisionTextFrame("a cat") },
 		},
 		{
-			label: "TTSTextFrame", cat: data, wantString: "hello",
+			label: "TTSTextFrame", cat: data, wantString: "(pts: None, text: [hello])",
 			build: func() frames.Frame { return frames.NewTTSTextFrame("hello", frames.TextTypeSentence) },
 		},
 		{
-			label: "TTSSpeakFrame", cat: data, wantString: "hello",
+			label: "TTSSpeakFrame", cat: data,
 			build: func() frames.Frame { return frames.NewTTSSpeakFrame("hello") },
 		},
 		{
-			label: "TranscriptionFrame", cat: data, wantString: "hello",
-			build: func() frames.Frame { return frames.NewTranscriptionFrame("hello", "user-1", "ts") },
+			label: "TranscriptionFrame", cat: data,
+			wantString: "(user: user-1, speaker: None, text: [hello], language: None, timestamp: ts)",
+			build:      func() frames.Frame { return frames.NewTranscriptionFrame("hello", "user-1", "ts") },
 		},
 		{
-			label: "TranscriptionFinalizedFrame", cat: data, wantString: "user: user-1",
+			label: "TranscriptionFinalizedFrame", cat: data, wantString: "(user: user-1, timestamp: ts)",
 			build: func() frames.Frame { return frames.NewTranscriptionFinalizedFrame("user-1", "ts") },
 		},
 		{
-			label: "TranslationFrame", cat: data, wantString: "bonjour",
-			build: func() frames.Frame { return frames.NewTranslationFrame("bonjour", "user-1", "ts") },
+			label: "TranslationFrame", cat: data,
+			wantString: "(user: user-1, text: [bonjour], language: None, timestamp: ts)",
+			build:      func() frames.Frame { return frames.NewTranslationFrame("bonjour", "user-1", "ts") },
 		},
 		{
-			label: "InterimTranscriptionFrame", cat: data, wantString: "hello",
-			build: func() frames.Frame { return frames.NewInterimTranscriptionFrame("hello", "user-1", "ts") },
+			label: "InterimTranscriptionFrame", cat: data,
+			wantString: "(user: user-1, speaker: None, text: [hello], language: None, timestamp: ts)",
+			build:      func() frames.Frame { return frames.NewInterimTranscriptionFrame("hello", "user-1", "ts") },
 		},
 		{
-			label: "OutputAudioRawFrame", cat: data, wantString: "sample_rate: 24000",
-			build: func() frames.Frame { return frames.NewOutputAudioRawFrame(make([]byte, 4), 24000, 1) },
+			label: "OutputAudioRawFrame", cat: data,
+			wantString: "(pts: None, destination: None, size: 4, frames: 2, sample_rate: 24000, channels: 1)",
+			build:      func() frames.Frame { return frames.NewOutputAudioRawFrame(make([]byte, 4), 24000, 1) },
 		},
 		{
-			label: "TTSAudioRawFrame", cat: data, wantString: "sample_rate: 24000",
-			build: func() frames.Frame { return frames.NewTTSAudioRawFrame(make([]byte, 4), 24000, 1) },
+			label: "TTSAudioRawFrame", cat: data,
+			wantString: "(pts: None, destination: None, size: 4, frames: 2, sample_rate: 24000, channels: 1)",
+			build:      func() frames.Frame { return frames.NewTTSAudioRawFrame(make([]byte, 4), 24000, 1) },
 		},
 		{
 			label: "LLMContextFrame", cat: uncategorized,
@@ -377,47 +395,47 @@ func catalog() []catalogEntry {
 			build: func() frames.Frame { return frames.NewLLMRunFrame() },
 		},
 		{
-			label: "OutputTransportMessageFrame", cat: data, wantString: "message:",
+			label: "OutputTransportMessageFrame", cat: data, wantString: "(message: {'a': 1})",
 			build: func() frames.Frame { return frames.NewOutputTransportMessageFrame(map[string]any{"a": 1}) },
 		},
 		{
-			label: "LLMSetToolsFrame", cat: data, wantString: "tools: 1",
+			label: "LLMSetToolsFrame", cat: data,
 			build: func() frames.Frame {
 				return frames.NewLLMSetToolsFrame([]frames.Tool{{Name: "get_weather"}})
 			},
 		},
 		{
-			label: "LLMSetToolChoiceFrame", cat: data, wantString: "choice: required",
+			label: "LLMSetToolChoiceFrame", cat: data,
 			build: func() frames.Frame {
 				return frames.NewLLMSetToolChoiceFrame(frames.ToolChoiceRequired)
 			},
 		},
 		{
-			label: "LLMMessagesUpdateFrame", cat: data, wantString: "messages: 1",
+			label: "LLMMessagesUpdateFrame", cat: data,
 			build: func() frames.Frame {
 				return frames.NewLLMMessagesUpdateFrame([]frames.Message{{Role: frames.RoleUser, Text: "hi"}})
 			},
 		},
 		{
-			label: "LLMMessagesTransformFrame", cat: data, wantString: "run_llm: false",
+			label: "LLMMessagesTransformFrame", cat: data,
 			build: func() frames.Frame {
 				return frames.NewLLMMessagesTransformFrame(func(m []frames.Message) []frames.Message { return m })
 			},
 		},
 		{
-			label: "LLMEnablePromptCachingFrame", cat: data, wantString: "enable: true",
+			label: "LLMEnablePromptCachingFrame", cat: data,
 			build: func() frames.Frame { return frames.NewLLMEnablePromptCachingFrame(true) },
 		},
 		{
-			label: "LLMContextAssistantTurnFrame", cat: data, wantString: "said it",
+			label: "LLMContextAssistantTurnFrame", cat: data,
 			build: func() frames.Frame { return frames.NewLLMContextAssistantTurnFrame("said it", "ts") },
 		},
 		{
-			label: "LLMContextUserTurnFrame", cat: data, wantString: "heard it",
+			label: "LLMContextUserTurnFrame", cat: data,
 			build: func() frames.Frame { return frames.NewLLMContextUserTurnFrame("heard it", "ts") },
 		},
 		{
-			label: "UserBackchannelFrame", cat: data, wantString: "mhm",
+			label: "UserBackchannelFrame", cat: data, wantString: "(user: u, text: [mhm], timestamp: ts)",
 			build: func() frames.Frame { return frames.NewUserBackchannelFrame("mhm", "u", "ts") },
 		},
 		{
@@ -425,25 +443,25 @@ func catalog() []catalogEntry {
 			build: func() frames.Frame { return frames.NewBotBackchannelFrame("Mm-hmm.") },
 		},
 		{
-			label: "LLMContextAssistantTimestampFrame", cat: data, wantString: "timestamp: ts",
+			label: "LLMContextAssistantTimestampFrame", cat: data,
 			build: func() frames.Frame { return frames.NewLLMContextAssistantTimestampFrame("ts") },
 		},
 		{
-			label: "LLMThoughtTextFrame", cat: data, wantString: "thinking",
+			label: "LLMThoughtTextFrame", cat: data, wantString: "(pts: None, thought text: thinking)",
 			build: func() frames.Frame { return frames.NewLLMThoughtTextFrame("thinking") },
 		},
 		{
-			label: "LLMThoughtStartFrame", cat: control, wantString: "append_to_context: false",
+			label: "LLMThoughtStartFrame", cat: control, wantString: "(pts: None, append_to_context: False, llm: None)",
 			build: func() frames.Frame { return built(frames.NewLLMThoughtStartFrame(false, "")) },
 		},
 		{
-			label: "LLMThoughtEndFrame", cat: control, wantString: "signature:",
+			label: "LLMThoughtEndFrame", cat: control, wantString: "(pts: None, signature: None)",
 			build: func() frames.Frame { return frames.NewLLMThoughtEndFrame() },
 		},
 
 		// Control frames: in order like data frames, but carrying instructions.
 		{
-			label: "EndFrame", cat: control, uninterruptible: true,
+			label: "EndFrame", cat: control, uninterruptible: true, wantString: "(reason: None)",
 			build: func() frames.Frame { return frames.NewEndFrame() },
 		},
 		{
@@ -459,17 +477,17 @@ func catalog() []catalogEntry {
 			build: func() frames.Frame { return frames.NewStopFrame() },
 		},
 		{
-			label: "HeartbeatFrame", cat: control, wantString: "timestamp: 1.5s",
+			label: "HeartbeatFrame", cat: control,
 			build: func() frames.Frame { return frames.NewHeartbeatFrame(1500 * time.Millisecond) },
 		},
 		{
-			label: "ManuallySwitchServiceFrame", cat: control, wantString: "service: svc",
+			label: "ManuallySwitchServiceFrame", cat: control,
 			build: func() frames.Frame {
 				return frames.NewManuallySwitchServiceFrame(namedProcessor("svc"))
 			},
 		},
 		{
-			label: "ServiceSwitcherRequestMetadataFrame", cat: control, wantString: "service: svc",
+			label: "ServiceSwitcherRequestMetadataFrame", cat: control,
 			build: func() frames.Frame {
 				return frames.NewServiceSwitcherRequestMetadataFrame(namedProcessor("svc"))
 			},
@@ -479,12 +497,13 @@ func catalog() []catalogEntry {
 			build: func() frames.Frame { return frames.NewStopWorkerFrame() },
 		},
 		{
-			label: "EndWorkerFrame", cat: control, uninterruptible: true, wantString: "reason:",
+			label: "EndWorkerFrame", cat: control, uninterruptible: true, wantString: "(reason: None)",
 			build: func() frames.Frame { return frames.NewEndWorkerFrame() },
 		},
 		{
 			label: "PipelineFlushFrame", cat: control, uninterruptible: true,
-			build: func() frames.Frame { return frames.NewPipelineFlushFrame() },
+			wantString: "(flush_id: {id}, origin: None, returning: False)",
+			build:      func() frames.Frame { return frames.NewPipelineFlushFrame() },
 		},
 		{
 			label: "LLMFullResponseStartFrame", cat: control,
@@ -515,7 +534,7 @@ func catalog() []catalogEntry {
 			build: func() frames.Frame { return frames.NewUserTurnInferenceCompletedFrame() },
 		},
 		{
-			label: "UserTurnCompletionFrame", cat: system, wantString: `kind: "short"`,
+			label: "UserTurnCompletionFrame", cat: system,
 			build: func() frames.Frame { return frames.NewUserTurnCompletionFrame("short", "◐", 7) },
 		},
 		{
@@ -523,45 +542,42 @@ func catalog() []catalogEntry {
 			build: func() frames.Frame { return frames.NewUserTurnResponseCancelFrame() },
 		},
 		{
-			label: "OutputDTMFFrame", cat: data, wantString: "buttons: 7",
+			label: "OutputDTMFFrame", cat: data, wantString: "(buttons: 7)",
 			build: func() frames.Frame { return built(frames.NewOutputDTMFFrame(frames.KeypadSeven)) },
 		},
 		{
-			label: "OutputDTMFUrgentFrame", cat: system, wantString: "buttons: 9",
+			label: "OutputDTMFUrgentFrame", cat: system, wantString: "(buttons: 9)",
 			build: func() frames.Frame { return built(frames.NewOutputDTMFUrgentFrame(frames.KeypadNine)) },
 		},
 		{
-			label: "MixerUpdateSettingsFrame", cat: control, wantString: "settings: 1",
+			label: "MixerUpdateSettingsFrame", cat: control,
 			build: func() frames.Frame {
 				return frames.NewMixerUpdateSettingsFrame(map[string]any{"volume": 0.5})
 			},
 		},
 		{
-			label: "MixerEnableFrame", cat: control, wantString: "enable: true",
+			label: "MixerEnableFrame", cat: control,
 			build: func() frames.Frame { return frames.NewMixerEnableFrame(true) },
 		},
 		{
-			label: "VolumeFrame", cat: control, uninterruptible: true, wantString: "volume: 0.5",
+			label: "VolumeFrame", cat: control, uninterruptible: true,
 			build: func() frames.Frame { return frames.NewVolumeFrame(0.5) },
 		},
 		{
-			label: "VolumeGainFrame", cat: control, uninterruptible: true, wantString: "gain: 0.5",
+			label: "VolumeGainFrame", cat: control, uninterruptible: true,
 			build: func() frames.Frame { return frames.NewVolumeGainFrame(0.5) },
 		},
 		{
 			label: "LLMUpdateSettingsFrame", cat: control, uninterruptible: true,
-			wantString: "service: all",
-			build:      func() frames.Frame { return frames.NewLLMUpdateSettingsFrame(nil) },
+			build: func() frames.Frame { return frames.NewLLMUpdateSettingsFrame(nil) },
 		},
 		{
 			label: "TTSUpdateSettingsFrame", cat: control, uninterruptible: true,
-			wantString: "service: all",
-			build:      func() frames.Frame { return frames.NewTTSUpdateSettingsFrame(nil) },
+			build: func() frames.Frame { return frames.NewTTSUpdateSettingsFrame(nil) },
 		},
 		{
 			label: "STTUpdateSettingsFrame", cat: control, uninterruptible: true,
-			wantString: "service: all",
-			build:      func() frames.Frame { return frames.NewSTTUpdateSettingsFrame(nil) },
+			build: func() frames.Frame { return frames.NewSTTUpdateSettingsFrame(nil) },
 		},
 		{
 			label: "LLMMessagesAppendFrame", cat: data,
@@ -574,21 +590,21 @@ func catalog() []catalogEntry {
 		// it, and the two that announce a change of state are system frames so
 		// they overtake the queued frames of the turn they change.
 		{
-			label: "FunctionCallsStartedFrame", cat: system, wantString: "calls: 1",
+			label: "FunctionCallsStartedFrame", cat: system,
 			build: func() frames.Frame {
 				return frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "a", Name: "get_weather"}})
 			},
 		},
 		{
-			label: "FunctionCallInProgressFrame", cat: control, uninterruptible: true, wantString: "get_weather",
+			label: "FunctionCallInProgressFrame", cat: control, uninterruptible: true,
 			build: func() frames.Frame { return frames.NewFunctionCallInProgressFrame("a", "get_weather", nil, true, "g1") },
 		},
 		{
-			label: "FunctionCallResultFrame", cat: data, uninterruptible: true, wantString: "get_weather",
+			label: "FunctionCallResultFrame", cat: data, uninterruptible: true,
 			build: func() frames.Frame { return frames.NewFunctionCallResultFrame("a", "get_weather", nil, "sunny") },
 		},
 		{
-			label: "FunctionCallCancelFrame", cat: system, wantString: "get_weather",
+			label: "FunctionCallCancelFrame", cat: system,
 			build: func() frames.Frame { return frames.NewFunctionCallCancelFrame("a", "get_weather") },
 		},
 		{
@@ -623,10 +639,9 @@ func TestCatalogInvariants(t *testing.T) {
 			if got := f.String(); !strings.HasPrefix(got, f.Name()) {
 				t.Errorf("String() = %q, want it to start with Name() %q", got, f.Name())
 			}
-			if entry.wantString != "" {
-				if got := f.String(); !strings.Contains(got, entry.wantString) {
-					t.Errorf("String() = %q, want it to contain %q", got, entry.wantString)
-				}
+			want := strings.ReplaceAll(entry.wantString, "{id}", strconv.FormatUint(f.ID(), 10))
+			if got := strings.TrimPrefix(f.String(), f.Name()); got != want {
+				t.Errorf("String() = %s%s, want %s%s", f.Name(), got, f.Name(), want)
 			}
 			assertCategory(t, f, entry.cat)
 
@@ -806,8 +821,9 @@ func TestTTSTextFrameOriginal(t *testing.T) {
 	if got := f.Original(); got != "100" {
 		t.Errorf("Original() = %q, want the raw text once set", got)
 	}
-	if got := f.String(); !strings.Contains(got, "raw: [100]") {
-		t.Errorf("String() = %q, want it to render RawText", got)
+	// It renders as the text frame it is, the raw text left out.
+	if got, want := f.String(), f.Name()+"(pts: None, text: [one hundred])"; got != want {
+		t.Errorf("String() = %q, want %q", got, want)
 	}
 }
 
@@ -821,34 +837,37 @@ func TestTTSSpeakFrameDefaults(t *testing.T) {
 	}
 }
 
-// TestMetricsFrameString covers both renderings: one measurement names its
-// processor, several are counted.
+// TestMetricsFrameString checks a metrics frame renders its name alone,
+// however many measurements it carries.
 func TestMetricsFrameString(t *testing.T) {
 	base := frames.BaseMetricsData{Processor: "llm-1"}
-	f := frames.NewMetricsFrame(frames.TTFBMetricsData{BaseMetricsData: base, Value: time.Second})
-	if got := f.String(); !strings.Contains(got, "processor: llm-1") {
-		t.Errorf("String() = %q, want the processor named", got)
-	}
-
-	f = frames.NewMetricsFrame(
-		frames.TTFBMetricsData{BaseMetricsData: base, Value: time.Second},
-		frames.ProcessingMetricsData{BaseMetricsData: base, Value: time.Second},
-	)
-	if got := f.String(); !strings.Contains(got, "2 measurements") {
-		t.Errorf("String() = %q, want the measurement count", got)
+	for _, f := range []*frames.MetricsFrame{
+		frames.NewMetricsFrame(frames.TTFBMetricsData{BaseMetricsData: base, Value: time.Second}),
+		frames.NewMetricsFrame(
+			frames.TTFBMetricsData{BaseMetricsData: base, Value: time.Second},
+			frames.ProcessingMetricsData{BaseMetricsData: base, Value: time.Second},
+		),
+	} {
+		if got := f.String(); got != f.Name() {
+			t.Errorf("String() = %q, want %q", got, f.Name())
+		}
 	}
 }
 
-// TestFramePTSRendering checks the presentation timestamp shows as "none" until
-// it is set, so an unset PTS is never confused with zero.
+// TestFramePTSRendering checks the presentation timestamp renders as
+// H:MM:SS.ffffff once set, and as None while it is unset or zero.
 func TestFramePTSRendering(t *testing.T) {
 	f := frames.NewInputAudioRawFrame(nil, 16000, 1)
-	if got := f.String(); !strings.Contains(got, "pts: none") {
-		t.Errorf("String() = %q, want an unset pts to render as none", got)
+	if got := f.String(); !strings.Contains(got, "(pts: None,") {
+		t.Errorf("String() = %q, want an unset pts to render as None", got)
 	}
-	f.SetPTS(1234)
-	if got := f.String(); !strings.Contains(got, "pts: 1234") {
-		t.Errorf("String() = %q, want the pts value", got)
+	f.SetPTS(0)
+	if got := f.String(); !strings.Contains(got, "(pts: None,") {
+		t.Errorf("String() = %q, want a zero pts to render as None", got)
+	}
+	f.SetPTS(3_725_000_042_000)
+	if got := f.String(); !strings.Contains(got, "(pts: 1:02:05.000042,") {
+		t.Errorf("String() = %q, want the pts as 1:02:05.000042", got)
 	}
 }
 

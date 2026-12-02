@@ -134,11 +134,6 @@ func (f *TTSTextFrame) Original() string {
 	return f.Text
 }
 
-// String implements fmt.Stringer.
-func (f *TTSTextFrame) String() string {
-	return fmt.Sprintf("%s(pts: %s, text: [%s], raw: [%s])", f.Name(), formatPTS(f), f.Text, f.RawText)
-}
-
 // TTSSpeakFrame carries fixed text for the TTS service to speak directly,
 // bypassing the LLM and the TTS sentence aggregator. It is the way to make the
 // bot say a set phrase (a greeting, an acknowledgement). It is a data frame.
@@ -191,11 +186,6 @@ func NewBotBackchannelFrame(text string) *BotBackchannelFrame {
 	}
 }
 
-// String implements fmt.Stringer.
-func (f *TTSSpeakFrame) String() string {
-	return fmt.Sprintf("%s(text: [%s])", f.Name(), f.Text)
-}
-
 // TranscriptionFrame carries a finalized speech transcription for a user.
 type TranscriptionFrame struct {
 	TextFrame
@@ -237,7 +227,7 @@ func NewTranscriptionFrame(text, userID, timestamp string) *TranscriptionFrame {
 // String implements fmt.Stringer.
 func (f *TranscriptionFrame) String() string {
 	return fmt.Sprintf("%s(user: %s, speaker: %s, text: [%s], language: %s, timestamp: %s)",
-		f.Name(), f.UserID, f.Speaker, f.Text, f.Language, f.Timestamp)
+		f.Name(), f.UserID, speakerString(f.Speaker), f.Text, orNone(f.Language), f.Timestamp)
 }
 
 // TranscriptionFinalizedFrame confirms that the transcription of an utterance is
@@ -347,7 +337,7 @@ func NewEagerTranscriptionFrame(text, userID, timestamp string) *EagerTranscript
 // String implements fmt.Stringer.
 func (f *EagerTranscriptionFrame) String() string {
 	return fmt.Sprintf("%s(user: %s, speaker: %s, text: [%s], language: %s, timestamp: %s)",
-		f.Name(), f.UserID, f.Speaker, f.Text, f.Language, f.Timestamp)
+		f.Name(), f.UserID, speakerString(f.Speaker), f.Text, orNone(f.Language), f.Timestamp)
 }
 
 // UserBackchannelFrame is a short acknowledgment the user said while the bot
@@ -415,7 +405,7 @@ func NewInterimTranscriptionFrame(text, userID, timestamp string) *InterimTransc
 // String implements fmt.Stringer.
 func (f *InterimTranscriptionFrame) String() string {
 	return fmt.Sprintf("%s(user: %s, speaker: %s, text: [%s], language: %s, timestamp: %s)",
-		f.Name(), f.UserID, f.Speaker, f.Text, f.Language, f.Timestamp)
+		f.Name(), f.UserID, speakerString(f.Speaker), f.Text, orNone(f.Language), f.Timestamp)
 }
 
 // Compile-time interface checks.
@@ -517,11 +507,6 @@ func (f *AggregatedTextFrame) SetAggregatedBy(textType TextType) {
 	f.TextType = textType
 }
 
-// String implements fmt.Stringer.
-func (f *AggregatedTextFrame) String() string {
-	return fmt.Sprintf("%s(pts: %s, text: [%s], text_type: %s)", f.Name(), formatPTS(f), f.Text, f.TextType)
-}
-
 // AggregatedTextProgressFrame accompanies each TTSTextFrame during
 // word-timestamp playback, carrying the spoken-so-far and remaining text of the
 // AggregatedTextFrame being spoken. It lets a consumer highlight words as they
@@ -579,12 +564,6 @@ func (f *AggregatedTextProgressFrame) SetAggregatedBy(textType TextType) {
 	f.TextType = textType
 }
 
-// String implements fmt.Stringer.
-func (f *AggregatedTextProgressFrame) String() string {
-	return fmt.Sprintf("%s(pts: %s, spoken: [%s], remaining: [%s])",
-		f.Name(), formatPTS(f), f.AccumulatedText, f.RemainingText)
-}
-
 // TranslationFrame carries a translated transcription for a user, distinct from
 // the transcription it was translated from: a provider that transcribes and
 // translates reports both, and only the transcription is the user's own words.
@@ -612,7 +591,7 @@ func NewTranslationFrame(text, userID, timestamp string) *TranslationFrame {
 // String implements fmt.Stringer.
 func (f *TranslationFrame) String() string {
 	return fmt.Sprintf("%s(user: %s, text: [%s], language: %s, timestamp: %s)",
-		f.Name(), f.UserID, f.Text, f.Language, f.Timestamp)
+		f.Name(), f.UserID, f.Text, orNone(f.Language), f.Timestamp)
 }
 
 // InputTextRawFrame is text arriving from a transport as input, usually because
@@ -636,5 +615,5 @@ func NewInputTextRawFrame(text string) *InputTextRawFrame {
 // String implements fmt.Stringer.
 func (f *InputTextRawFrame) String() string {
 	return fmt.Sprintf("%s(pts: %s, source: %s, text: [%s])",
-		f.Name(), formatPTS(f), f.TransportSource(), f.Text)
+		f.Name(), formatPTS(f), orNone(f.TransportSource()), f.Text)
 }

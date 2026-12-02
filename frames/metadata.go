@@ -1,7 +1,6 @@
 package frames
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/gojargo/jargo/expressive"
@@ -65,12 +64,6 @@ func (f *ServiceMetadataFrame) Copy() ServiceMetadata {
 	return &c
 }
 
-// String implements fmt.Stringer.
-func (f *ServiceMetadataFrame) String() string {
-	return fmt.Sprintf("%s(service: %s, recommends turns: %t)",
-		f.Name(), f.ServiceName, f.UserTurnStrategies != nil)
-}
-
 // LLMServiceMetadataFrame is the metadata an LLM service broadcasts. It reports
 // whether the service is a realtime (speech-to-speech) LLM.
 type LLMServiceMetadataFrame struct {
@@ -124,11 +117,6 @@ func (f *STTMetadataFrame) Copy() ServiceMetadata {
 	return &c
 }
 
-// String implements fmt.Stringer.
-func (f *STTMetadataFrame) String() string {
-	return fmt.Sprintf("%s(ttfs_p99: %s)", f.Name(), f.TTFSP99Latency)
-}
-
 // TTSMetadataFrame is the metadata a TTS service broadcasts at pipeline start.
 type TTSMetadataFrame struct {
 	ServiceMetadataFrame
@@ -150,11 +138,6 @@ func (f *TTSMetadataFrame) Copy() ServiceMetadata {
 	c := *f
 	c.BaseSystemFrame = NewBaseSystemFrame("TTSMetadataFrame")
 	return &c
-}
-
-// String implements fmt.Stringer.
-func (f *TTSMetadataFrame) String() string {
-	return fmt.Sprintf("%s(service: %s, expression: %t)", f.Name(), f.ServiceName, f.Expression != nil)
 }
 
 // PerceptionMetadataFrame is the metadata a processor that perceives how the
@@ -184,11 +167,6 @@ func (f *PerceptionMetadataFrame) Copy() ServiceMetadata {
 	return &c
 }
 
-// String implements fmt.Stringer.
-func (f *PerceptionMetadataFrame) String() string {
-	return fmt.Sprintf("%s(service: %s, signals: %d)", f.Name(), f.ServiceName, len(f.Perception.Signals))
-}
-
 // PerceptionFrame is a reading of how the user spoke, broadcast as soon as a
 // perception producer has one.
 //
@@ -208,11 +186,6 @@ func NewPerceptionFrame(perception []expressive.PerceptionSignal) *PerceptionFra
 		BaseSystemFrame: NewBaseSystemFrame("PerceptionFrame"),
 		Perception:      perception,
 	}
-}
-
-// String implements fmt.Stringer.
-func (f *PerceptionFrame) String() string {
-	return fmt.Sprintf("%s(perception: %s)", f.Name(), expressive.FormatPerception(f.Perception))
 }
 
 // ExpressionMetadataFrame is the metadata a processor that tags the LLM's

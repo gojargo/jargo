@@ -1,7 +1,5 @@
 package frames
 
-import "fmt"
-
 // SwitcherFrame is implemented by the frames that steer a service switcher.
 // A switcher hands one to its strategy, which decides what to do with it; a
 // frame the strategy does not act on travels on, so a switcher further down the
@@ -41,11 +39,6 @@ func NewManuallySwitchServiceFrame(svc ServiceTarget) *ManuallySwitchServiceFram
 	}
 }
 
-// String implements fmt.Stringer.
-func (f *ManuallySwitchServiceFrame) String() string {
-	return fmt.Sprintf("%s(service: %s)", f.Name(), targetName(f.Service))
-}
-
 // ServiceSwitcherRequestMetadataFrame asks a service to broadcast its metadata
 // again. A switcher sends one to the service it has just made active, so what
 // the rest of the pipeline knows describes the service now in use rather than
@@ -62,19 +55,6 @@ func NewServiceSwitcherRequestMetadataFrame(svc ServiceTarget) *ServiceSwitcherR
 		BaseControlFrame: NewBaseControlFrame("ServiceSwitcherRequestMetadataFrame"),
 		Service:          svc,
 	}
-}
-
-// String implements fmt.Stringer.
-func (f *ServiceSwitcherRequestMetadataFrame) String() string {
-	return fmt.Sprintf("%s(service: %s)", f.Name(), targetName(f.Service))
-}
-
-// targetName renders a service target, or "none" when there is not one.
-func targetName(t ServiceTarget) string {
-	if t == nil {
-		return "none"
-	}
-	return t.Name()
 }
 
 // Compile-time interface checks.

@@ -1,7 +1,5 @@
 package frames
 
-import "fmt"
-
 // MixerControlFrame is the base for the frames that drive an output transport's
 // audio mixer at runtime. Assert this interface to test whether a frame is a
 // mixer control; embed MixerControlBase to define one. It is a control frame, so
@@ -33,11 +31,6 @@ func NewMixerUpdateSettingsFrame(settings map[string]any) *MixerUpdateSettingsFr
 	}
 }
 
-// String implements fmt.Stringer.
-func (f *MixerUpdateSettingsFrame) String() string {
-	return fmt.Sprintf("%s(settings: %d)", f.Name(), len(f.Settings))
-}
-
 // MixerEnableFrame turns the mixer on or off at runtime, muting or restoring the
 // auxiliary audio without changing its settings.
 type MixerEnableFrame struct {
@@ -52,11 +45,6 @@ func NewMixerEnableFrame(enable bool) *MixerEnableFrame {
 		MixerControlBase: MixerControlBase{NewBaseControlFrame("MixerEnableFrame")},
 		Enable:           enable,
 	}
-}
-
-// String implements fmt.Stringer.
-func (f *MixerEnableFrame) String() string {
-	return fmt.Sprintf("%s(enable: %t)", f.Name(), f.Enable)
 }
 
 // Compile-time interface checks.

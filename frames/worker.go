@@ -72,7 +72,7 @@ func NewEndWorkerFrame() *EndWorkerFrame {
 
 // String implements fmt.Stringer.
 func (f *EndWorkerFrame) String() string {
-	return fmt.Sprintf("%s(reason: %s)", f.Name(), f.Reason)
+	return fmt.Sprintf("%s(reason: %s)", f.Name(), orNone(f.Reason))
 }
 
 // StopWorkerFrame requests that the Task stop once queued frames are flushed,
@@ -106,7 +106,7 @@ func NewCancelWorkerFrame() *CancelWorkerFrame {
 
 // String implements fmt.Stringer.
 func (f *CancelWorkerFrame) String() string {
-	return fmt.Sprintf("%s(reason: %s)", f.Name(), f.Reason)
+	return fmt.Sprintf("%s(reason: %s)", f.Name(), orNone(f.Reason))
 }
 
 // InterruptionWorkerFrame asks the Task to interrupt the pipeline. On reaching

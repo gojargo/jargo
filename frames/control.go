@@ -25,7 +25,7 @@ func NewEndFrame() *EndFrame {
 
 // String implements fmt.Stringer.
 func (f *EndFrame) String() string {
-	return fmt.Sprintf("%s(reason: %s)", f.Name(), f.Reason)
+	return fmt.Sprintf("%s(reason: %s)", f.Name(), orNone(f.Reason))
 }
 
 // StopFrame indicates the pipeline should stop but that its processors are to be
@@ -139,7 +139,8 @@ func (f *PipelineFlushFrame) ResetDone() {
 
 // String implements fmt.Stringer.
 func (f *PipelineFlushFrame) String() string {
-	return fmt.Sprintf("%s(flush_id: %d, origin: %s, returning: %t)", f.Name(), f.FlushID, f.Origin, f.Returning)
+	return fmt.Sprintf("%s(flush_id: %d, origin: %s, returning: %s)",
+		f.Name(), f.FlushID, orNone(f.Origin), boolString(f.Returning))
 }
 
 // ProposedUserStoppedSpeakingFrame proposes that the user's turn has ended. Like
@@ -300,11 +301,6 @@ func NewHeartbeatFrame(ts time.Duration) *HeartbeatFrame {
 	}
 }
 
-// String implements fmt.Stringer.
-func (f *HeartbeatFrame) String() string {
-	return fmt.Sprintf("%s(timestamp: %s)", f.Name(), f.Timestamp)
-}
-
 // Compile-time interface checks.
 var (
 	_ ControlFrame    = (*HeartbeatFrame)(nil)
@@ -358,7 +354,8 @@ func NewLLMThoughtStartFrame(appendToContext bool, llm string) (*LLMThoughtStart
 
 // String implements fmt.Stringer.
 func (f *LLMThoughtStartFrame) String() string {
-	return fmt.Sprintf("%s(append_to_context: %t, llm: %s)", f.Name(), f.AppendToContext, f.LLM)
+	return fmt.Sprintf("%s(pts: %s, append_to_context: %s, llm: %s)",
+		f.Name(), formatPTS(f), boolString(f.AppendToContext), orNone(f.LLM))
 }
 
 // LLMThoughtTextFrame carries the text of a thought, or a chunk of one.
@@ -388,7 +385,7 @@ func NewLLMThoughtTextFrame(text string) *LLMThoughtTextFrame {
 
 // String implements fmt.Stringer.
 func (f *LLMThoughtTextFrame) String() string {
-	return fmt.Sprintf("%s(thought text: %s)", f.Name(), f.Text)
+	return fmt.Sprintf("%s(pts: %s, thought text: %s)", f.Name(), formatPTS(f), f.Text)
 }
 
 // LLMThoughtEndFrame marks the end of a thought. It is a control frame.
@@ -406,5 +403,5 @@ func NewLLMThoughtEndFrame() *LLMThoughtEndFrame {
 
 // String implements fmt.Stringer.
 func (f *LLMThoughtEndFrame) String() string {
-	return fmt.Sprintf("%s(signature: %v)", f.Name(), f.Signature)
+	return fmt.Sprintf("%s(pts: %s, signature: %s)", f.Name(), formatPTS(f), valueString(f.Signature))
 }

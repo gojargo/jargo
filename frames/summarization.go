@@ -2,7 +2,6 @@ package frames
 
 import (
 	"errors"
-	"fmt"
 	"time"
 )
 
@@ -253,11 +252,6 @@ func NewLLMContextSummaryRequestFrame(requestID string, convo *LLMContext) *LLMC
 	}
 }
 
-// String implements fmt.Stringer.
-func (f *LLMContextSummaryRequestFrame) String() string {
-	return fmt.Sprintf("%s(request_id: %s, keep: %d)", f.Name(), f.RequestID, f.MinMessagesToKeep)
-}
-
 // LLMContextSummaryResultFrame carries a generated summary back to the
 // summarizer that asked for it.
 //
@@ -300,15 +294,6 @@ func NewLLMContextSummaryErrorFrame(requestID, message string) *LLMContextSummar
 		LastSummarizedIndex: -1,
 		Error:               message,
 	}
-}
-
-// String implements fmt.Stringer.
-func (f *LLMContextSummaryResultFrame) String() string {
-	if f.Error != "" {
-		return fmt.Sprintf("%s(request_id: %s, error: %s)", f.Name(), f.RequestID, f.Error)
-	}
-	return fmt.Sprintf("%s(request_id: %s, chars: %d, last: %d)",
-		f.Name(), f.RequestID, len(f.Summary), f.LastSummarizedIndex)
 }
 
 // Compile-time interface checks.

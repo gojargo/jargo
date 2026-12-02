@@ -24,7 +24,7 @@ func NewInputTransportMessageFrame(message []byte) *InputTransportMessageFrame {
 
 // String implements fmt.Stringer.
 func (f *InputTransportMessageFrame) String() string {
-	return fmt.Sprintf("%s(size: %d)", f.Name(), len(f.Message))
+	return fmt.Sprintf("%s(message: %s)", f.Name(), jsonString(f.Message))
 }
 
 // OutputTransportReadyFrame reports that the output transport has opened its
@@ -81,7 +81,7 @@ func NewOutputTransportMessageFrame(message any) *OutputTransportMessageFrame {
 
 // String implements fmt.Stringer.
 func (f *OutputTransportMessageFrame) String() string {
-	return fmt.Sprintf("%s(message: %v)", f.Name(), f.Message)
+	return fmt.Sprintf("%s(message: %s)", f.Name(), valueString(f.Message))
 }
 
 // OutputTransportMessageUrgentFrame carries an application message that must be
@@ -104,7 +104,7 @@ func NewOutputTransportMessageUrgentFrame(message any) *OutputTransportMessageUr
 
 // String implements fmt.Stringer.
 func (f *OutputTransportMessageUrgentFrame) String() string {
-	return fmt.Sprintf("%s(message: %v)", f.Name(), f.Message)
+	return fmt.Sprintf("%s(message: %s)", f.Name(), valueString(f.Message))
 }
 
 // OutputTransportMessage is implemented by every frame carrying an application

@@ -58,7 +58,7 @@ func NewInputDTMFFrame(button KeypadEntry) *InputDTMFFrame {
 
 // String implements fmt.Stringer.
 func (f *InputDTMFFrame) String() string {
-	return fmt.Sprintf("%s(button: %s)", f.Name(), f.Button)
+	return fmt.Sprintf("%s(tone: %s)", f.Name(), f.Button)
 }
 
 // OutputDTMFFrame requests the transport play the DTMF tones for Buttons, to
