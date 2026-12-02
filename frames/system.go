@@ -49,6 +49,16 @@ type StartFrame struct {
 	//
 	// Deprecated: read processor.Setup.ReportOnlyInitialTTFB.
 	ReportOnlyInitialTTFB bool
+	// EnableTracing reports whether the pipeline is traced.
+	//
+	// Deprecated: Read TracingEnabled from the processor.Setup instead.
+	EnableTracing bool
+	// TracingContext is the session's tracing state, a *tracing.Context from
+	// package telemetry/tracing, or nil when the pipeline is not traced. It is
+	// held as any because that package depends on this one.
+	//
+	// Deprecated: Read Tracing from the processor.Setup instead.
+	TracingContext any
 }
 
 // NewStartFrame builds a StartFrame with the default sample rates (16 kHz in,

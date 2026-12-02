@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/telemetry/tracing"
 )
 
 //nolint:gochecknoglobals // sentinel errors for the tests below
@@ -388,5 +389,36 @@ func TestSetupCarriesThePipelineConfiguration(t *testing.T) {
 	}
 	if !start.EnableMetrics || !start.EnableUsageMetrics || !start.ReportOnlyInitialTTFB {
 		t.Errorf("the StartFrame carries %+v, want all three set", start)
+	}
+}
+
+// The StartFrame carries the tracing configuration too, the same the setup
+// does, so a processor that reads it off the frame gets the session's tracing.
+//
+//nolint:staticcheck // the deprecated StartFrame fields under test
+func TestTheStartFrameCarriesTheTracingConfiguration(t *testing.T) {
+	for _, traced := range []bool{false, true} {
+		spy := newConfigSpy()
+		task := pipeline.NewWorker(pipeline.New(spy), pipeline.WorkerConfig{EnableTracing: traced})
+
+		done := runTask(t, task)
+		task.QueueFrame(frames.NewEndFrame())
+		waitDoneWithin(t, done, 5*time.Second)
+
+		setup, start := spy.snapshot()
+		if start == nil {
+			t.Fatal("the processor never saw a StartFrame")
+		}
+		if start.EnableTracing != traced || setup.TracingEnabled != traced {
+			t.Errorf("traced %t: the StartFrame says %t and the setup %t",
+				traced, start.EnableTracing, setup.TracingEnabled)
+		}
+		if traced {
+			if ctx, ok := start.TracingContext.(*tracing.Context); !ok || ctx != task.Tracing() || ctx != setup.Tracing {
+				t.Errorf("the StartFrame carries tracing %v, want the session's %v", start.TracingContext, task.Tracing())
+			}
+		} else if start.TracingContext != nil {
+			t.Errorf("an untraced StartFrame carries tracing %v", start.TracingContext)
+		}
 	}
 }

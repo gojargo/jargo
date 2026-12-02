@@ -37,6 +37,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   aliases `UserTurnResponseCancelFrame`. A frame built with `NewEndTaskFrame` and
   the like is the worker frame under the old name, and its constructor logs a
   deprecation warning once per call site.
+- **`StartFrame.EnableTracing` and `StartFrame.TracingContext`, deprecated**:
+  the pipeline worker fills them with whether the session is traced and its
+  tracing context, as it does the other configuration fields, for a processor
+  that still reads them off the frame rather than its `processor.Setup`.
 - **`frames.UninterruptibleFrame`, deprecated**: the former marker for a frame
   type uninterruptible by default. Embedded in a frame type, it works as
   `UninterruptibleMixin` does, and logs a deprecation warning naming the type

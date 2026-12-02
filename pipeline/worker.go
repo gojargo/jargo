@@ -1310,6 +1310,10 @@ func (t *Worker) newStartFrame() *frames.StartFrame {
 	start.EnableMetrics = t.params.EnableMetrics
 	start.EnableUsageMetrics = t.params.EnableUsageMetrics
 	start.ReportOnlyInitialTTFB = t.params.ReportOnlyInitialTTFB
+	start.EnableTracing = t.cfg.EnableTracing //nolint:staticcheck // kept filled until the field is removed
+	if t.tracing != nil {
+		start.TracingContext = t.tracing //nolint:staticcheck // kept filled until the field is removed
+	}
 	if len(t.params.StartMetadata) > 0 {
 		maps.Copy(start.Metadata(), t.params.StartMetadata)
 	}
