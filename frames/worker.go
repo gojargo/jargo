@@ -122,6 +122,75 @@ func NewInterruptionWorkerFrame() *InterruptionWorkerFrame {
 	return &InterruptionWorkerFrame{BaseWorkerSystemFrame: NewBaseWorkerSystemFrame("InterruptionWorkerFrame")}
 }
 
+// The pipeline worker was once called the task, and its frames task frames.
+// The old names remain as aliases of the worker frames: a frame built under one
+// is a worker frame named after the old type, handled wherever the worker frame
+// is.
+
+// TaskFrame is the former name of WorkerFrame.
+//
+// Deprecated: Use WorkerFrame instead.
+type TaskFrame = WorkerFrame
+
+// TaskSystemFrame is the former name of WorkerSystemFrame.
+//
+// Deprecated: Use WorkerSystemFrame instead.
+type TaskSystemFrame = WorkerSystemFrame
+
+// EndTaskFrame is the former name of EndWorkerFrame.
+//
+// Deprecated: Use EndWorkerFrame instead.
+type EndTaskFrame = EndWorkerFrame
+
+// NewEndTaskFrame builds an EndWorkerFrame under its former name.
+//
+// Deprecated: Use NewEndWorkerFrame instead.
+func NewEndTaskFrame() *EndTaskFrame {
+	warnDeprecated("frames: `EndTaskFrame` is deprecated and will be removed. Use `EndWorkerFrame` instead.")
+	return &EndTaskFrame{BaseWorkerFrame: NewBaseWorkerFrame("EndTaskFrame")}
+}
+
+// StopTaskFrame is the former name of StopWorkerFrame.
+//
+// Deprecated: Use StopWorkerFrame instead.
+type StopTaskFrame = StopWorkerFrame
+
+// NewStopTaskFrame builds a StopWorkerFrame under its former name.
+//
+// Deprecated: Use NewStopWorkerFrame instead.
+func NewStopTaskFrame() *StopTaskFrame {
+	warnDeprecated("frames: `StopTaskFrame` is deprecated and will be removed. Use `StopWorkerFrame` instead.")
+	return &StopTaskFrame{BaseWorkerFrame: NewBaseWorkerFrame("StopTaskFrame")}
+}
+
+// CancelTaskFrame is the former name of CancelWorkerFrame.
+//
+// Deprecated: Use CancelWorkerFrame instead.
+type CancelTaskFrame = CancelWorkerFrame
+
+// NewCancelTaskFrame builds a CancelWorkerFrame under its former name.
+//
+// Deprecated: Use NewCancelWorkerFrame instead.
+func NewCancelTaskFrame() *CancelTaskFrame {
+	warnDeprecated("frames: `CancelTaskFrame` is deprecated and will be removed. Use `CancelWorkerFrame` instead.")
+	return &CancelTaskFrame{BaseWorkerSystemFrame: NewBaseWorkerSystemFrame("CancelTaskFrame")}
+}
+
+// InterruptionTaskFrame is the former name of InterruptionWorkerFrame.
+//
+// Deprecated: Use InterruptionWorkerFrame instead.
+type InterruptionTaskFrame = InterruptionWorkerFrame
+
+// NewInterruptionTaskFrame builds an InterruptionWorkerFrame under its former
+// name.
+//
+// Deprecated: Use NewInterruptionWorkerFrame instead.
+func NewInterruptionTaskFrame() *InterruptionTaskFrame {
+	warnDeprecated("frames: `InterruptionTaskFrame` is deprecated and will be removed. " +
+		"Use `InterruptionWorkerFrame` instead.")
+	return &InterruptionTaskFrame{BaseWorkerSystemFrame: NewBaseWorkerSystemFrame("InterruptionTaskFrame")}
+}
+
 // Compile-time interface checks.
 var (
 	_ WorkerFrame       = (*BaseWorkerFrame)(nil)

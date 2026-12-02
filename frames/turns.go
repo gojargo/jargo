@@ -330,6 +330,23 @@ func NewUserTurnResponseCancelFrame() *UserTurnResponseCancelFrame {
 	}
 }
 
+// EagerEndOfTurnCancelFrame is the former name of UserTurnResponseCancelFrame.
+// A frame built under it is a UserTurnResponseCancelFrame named after the old
+// type, handled wherever that frame is.
+//
+// Deprecated: Use UserTurnResponseCancelFrame instead.
+type EagerEndOfTurnCancelFrame = UserTurnResponseCancelFrame
+
+// NewEagerEndOfTurnCancelFrame builds a UserTurnResponseCancelFrame under its
+// former name.
+//
+// Deprecated: Use NewUserTurnResponseCancelFrame instead.
+func NewEagerEndOfTurnCancelFrame() *EagerEndOfTurnCancelFrame {
+	warnDeprecated("frames: `EagerEndOfTurnCancelFrame` is deprecated and will be removed. " +
+		"Use `UserTurnResponseCancelFrame` instead.")
+	return &EagerEndOfTurnCancelFrame{BaseSystemFrame: NewBaseSystemFrame("EagerEndOfTurnCancelFrame")}
+}
+
 // LLMMarkerFrame carries a turn-completion marker the LLM emitted (for example
 // "●"), pushed by the LLM service's turn-completion extension. It is
 // informational, since the TTS downstream ignores it, and lets observers see

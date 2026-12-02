@@ -31,6 +31,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   match them.
 - **`frames.DTMFFrame`** is implemented by every keypad frame, input and
   output, so one assertion matches any of them.
+- **The former task frame names, deprecated**: `frames.TaskFrame`,
+  `TaskSystemFrame`, `EndTaskFrame`, `StopTaskFrame`, `CancelTaskFrame` and
+  `InterruptionTaskFrame` alias the worker frames, and `EagerEndOfTurnCancelFrame`
+  aliases `UserTurnResponseCancelFrame`. A frame built with `NewEndTaskFrame` and
+  the like is the worker frame under the old name, and its constructor logs a
+  deprecation warning once per call site.
 - **`processor.Base.BroadcastFrameInstance`** sends a frame the processor did
   not create both ways, as two copies with ids of their own (`frames.Copy`).
 - **`tracing.Config.Exporter`** sends the spans to an exporter the application
