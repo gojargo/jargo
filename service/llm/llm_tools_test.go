@@ -82,7 +82,7 @@ func TestBaseRunsToolLoop(t *testing.T) {
 		case *frames.FunctionCallsStartedFrame:
 			got = append(got, "calls-started")
 		case *frames.FunctionCallInProgressFrame:
-			got = append(got, "in-progress:"+fr.ToolName)
+			got = append(got, "in-progress:"+fr.FunctionName)
 		case *frames.FunctionCallResultFrame:
 			got = append(got, "result:"+fr.Result)
 		case *frames.LLMTextFrame:

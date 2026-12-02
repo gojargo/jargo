@@ -1871,7 +1871,7 @@ func (s *StreamService) emitSpeech(ctx context.Context, r Result) {
 		if already {
 			return
 		}
-		_ = s.Broadcast(ctx, func() frames.Frame { return frames.NewProposedUserStartedSpeakingFrame() })
+		_ = s.BroadcastFrame(ctx, func() frames.Frame { return frames.NewProposedUserStartedSpeakingFrame() })
 	case SpeechStopped:
 		s.mu.Lock()
 		speaking := s.speaking
@@ -1880,7 +1880,7 @@ func (s *StreamService) emitSpeech(ctx context.Context, r Result) {
 		if !speaking {
 			return
 		}
-		_ = s.Broadcast(ctx, func() frames.Frame { return frames.NewProposedUserStoppedSpeakingFrame() })
+		_ = s.BroadcastFrame(ctx, func() frames.Frame { return frames.NewProposedUserStoppedSpeakingFrame() })
 	case SpeechUnknown:
 		// The provider leaves speech detection to the pipeline.
 	}

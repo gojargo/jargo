@@ -185,7 +185,7 @@ func (s *LLMService) CanGenerateMetrics() bool { return true }
 func (s *LLMService) ServiceMetadataFrame() frames.ServiceMetadata {
 	s.WarnIfRealtimeServiceEmitsNoTurnFrames(false)
 	f := frames.NewLLMServiceMetadataFrame(s.Name())
-	f.Realtime = true
+	f.IsRealtimeService = true
 	return f
 }
 
@@ -1263,10 +1263,10 @@ func (s *LLMService) reportUserTranscriptionEnded(ctx context.Context) {
 	if wrap {
 		slog.DebugContext(ctx, "wrapping the assistant response trigger's transcript in the user's turn",
 			"service", s.Name())
-		_ = s.Broadcast(ctx, func() frames.Frame { return frames.NewUserStartedSpeakingFrame() })
+		_ = s.BroadcastFrame(ctx, func() frames.Frame { return frames.NewUserStartedSpeakingFrame() })
 	}
 	_ = s.PushFrame(ctx, frames.NewTranscriptionFrame(text, "", frames.NowTimestamp()), processor.Upstream)
 	if wrap {
-		_ = s.Broadcast(ctx, func() frames.Frame { return frames.NewUserStoppedSpeakingFrame() })
+		_ = s.BroadcastFrame(ctx, func() frames.Frame { return frames.NewUserStoppedSpeakingFrame() })
 	}
 }

@@ -86,13 +86,13 @@ func (o *ConversationObserver) OnPushFrame(data processor.FramePushed) {
 	case *frames.LLMContextAssistantTurnFrame:
 		o.conversation.AddAssistantMessage(fr.Text)
 	case *frames.FunctionCallInProgressFrame:
-		o.conversation.AddToolCall(fr.ToolName, decodedArguments(fr.Args))
+		o.conversation.AddToolCall(fr.FunctionName, decodedArguments(fr.Arguments))
 	case *frames.ExternalFunctionCallInProgressFrame:
-		o.conversation.AddToolCall(fr.ToolName, decodedArguments(fr.Args))
+		o.conversation.AddToolCall(fr.FunctionName, decodedArguments(fr.Arguments))
 	case *frames.FunctionCallCancelFrame:
-		o.conversation.CancelToolCall(fr.ToolName)
+		o.conversation.CancelToolCall(fr.FunctionName)
 	case *frames.ExternalFunctionCallCancelFrame:
-		o.conversation.CancelToolCall(fr.ToolName)
+		o.conversation.CancelToolCall(fr.FunctionName)
 	}
 }
 

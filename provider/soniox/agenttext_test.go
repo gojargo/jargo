@@ -37,7 +37,7 @@ func (c *pipelineClock) set(at time.Duration) {
 // observingWorker stands for the pipeline worker, recording the observers
 // registered with it.
 type observingWorker struct {
-	processor.Running
+	processor.PipelineWorker
 
 	mu      sync.Mutex
 	added   []processor.Observer
@@ -92,7 +92,7 @@ func newAgentTextRig(t *testing.T, cfg Config) *agentTextRig {
 	var err error
 	loop.Run(func() {
 		err = r.svc.Setup(t.Context(), processor.Setup{
-			Clock: r.clock, TaskManager: tasks.NewManager(loop), Running: r.worker,
+			Clock: r.clock, TaskManager: tasks.NewManager(loop), PipelineWorker: r.worker,
 		})
 	})
 	if err != nil {

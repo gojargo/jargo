@@ -329,7 +329,7 @@ func inProgressHandled(backend *llmworker.BackendWorker, name string) <-chan str
 	var once sync.Once
 	event.On(backend.AssistantAggregator().Events(), processor.EventAfterProcessFrame,
 		func(_ context.Context, f frames.Frame) {
-			if fr, ok := f.(*frames.FunctionCallInProgressFrame); ok && fr.ToolName == name {
+			if fr, ok := f.(*frames.FunctionCallInProgressFrame); ok && fr.FunctionName == name {
 				once.Do(func() { close(done) })
 			}
 		})

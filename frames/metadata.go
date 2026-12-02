@@ -68,9 +68,9 @@ func (f *ServiceMetadataFrame) Copy() ServiceMetadata {
 // whether the service is a realtime (speech-to-speech) LLM.
 type LLMServiceMetadataFrame struct {
 	ServiceMetadataFrame
-	// Realtime reports whether the broadcasting LLM is a realtime
+	// IsRealtimeService reports whether the broadcasting LLM is a realtime
 	// (speech-to-speech) service.
-	Realtime bool
+	IsRealtimeService bool
 }
 
 // NewLLMServiceMetadataFrame builds an LLMServiceMetadataFrame for the named service.

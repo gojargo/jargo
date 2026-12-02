@@ -60,7 +60,7 @@ type frontendFrames interface {
 
 // workBroadcaster is what announcing the backend's work needs of the frontend.
 type workBroadcaster interface {
-	Broadcast(ctx context.Context, build func() frames.Frame) error
+	BroadcastFrame(ctx context.Context, build func() frames.Frame) error
 }
 
 // ErrStrategyNeedsContext is reported when a speech-to-speech frontend is given
@@ -428,7 +428,7 @@ func (c *BackendConnector) startWork(ctx context.Context, frontend workBroadcast
 	c.backendWorking = true
 	c.mu.Unlock()
 	name := c.bound.BackendName
-	if err := frontend.Broadcast(ctx, func() frames.Frame {
+	if err := frontend.BroadcastFrame(ctx, func() frames.Frame {
 		return frames.NewBackgroundWorkStartedFrame(name)
 	}); err != nil {
 		slog.DebugContext(ctx, "could not announce the backend's work", "err", err)
@@ -446,7 +446,7 @@ func (c *BackendConnector) finishWork(ctx context.Context, frontend workBroadcas
 	c.backendWorking = false
 	c.mu.Unlock()
 	name := c.bound.BackendName
-	if err := frontend.Broadcast(ctx, func() frames.Frame {
+	if err := frontend.BroadcastFrame(ctx, func() frames.Frame {
 		return frames.NewBackgroundWorkFinishedFrame(name)
 	}); err != nil {
 		slog.DebugContext(ctx, "could not announce the end of the backend's work", "err", err)

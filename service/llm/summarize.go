@@ -135,7 +135,7 @@ func (b *Base) generateSummaryTask(taskCtx context.Context, request *frames.LLMC
 		result = frames.NewLLMContextSummaryErrorFrame(request.RequestID, err.Error())
 	}
 
-	if err := b.Broadcast(taskCtx, func() frames.Frame {
+	if err := b.BroadcastFrame(taskCtx, func() frames.Frame {
 		f := *result
 		return &f
 	}); err != nil {

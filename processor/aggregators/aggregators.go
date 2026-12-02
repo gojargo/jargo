@@ -521,7 +521,7 @@ func newUser(
 	// one thing the pipeline was built with.
 	onIdle := func(ctx context.Context, c *turns.UserIdleController) error {
 		quiet := c.QuietSecs()
-		_ = u.Broadcast(ctx, func() frames.Frame { return frames.NewUserTurnIdleFrame(quiet) })
+		_ = u.BroadcastFrame(ctx, func() frames.Frame { return frames.NewUserTurnIdleFrame(quiet) })
 		u.Events().Call(ctx, EventUserTurnIdle, u)
 		if cfg.OnIdle == nil {
 			return nil
@@ -530,7 +530,7 @@ func newUser(
 	}
 	onWaiting := func(ctx context.Context, c *turns.UserIdleController) error {
 		quiet := c.QuietSecs()
-		_ = u.Broadcast(ctx, func() frames.Frame { return frames.NewUserWaitingFrame(quiet) })
+		_ = u.BroadcastFrame(ctx, func() frames.Frame { return frames.NewUserWaitingFrame(quiet) })
 		u.Events().Call(ctx, EventUserWaiting, u)
 		if cfg.OnWaiting == nil {
 			return nil
@@ -856,7 +856,7 @@ func (u *UserAggregator) handleServiceMetadata(md frames.ServiceMetadata) {
 // and the mutation has to be re-applied on top of it. Updating the strategies is
 // idempotent, so re-applying costs nothing.
 func (u *UserAggregator) handleLLMServiceMetadata(fr *frames.LLMServiceMetadataFrame) {
-	if !fr.Realtime {
+	if !fr.IsRealtimeService {
 		return
 	}
 
@@ -1231,7 +1231,7 @@ func (u *UserAggregator) commitTurn(ctx context.Context, runLLM bool, feed func(
 		return "", nil
 	}
 	u.context.AddUserMessage(withPerception(said, perception))
-	if err := u.Broadcast(ctx, func() frames.Frame {
+	if err := u.BroadcastFrame(ctx, func() frames.Frame {
 		turn := frames.NewLLMContextUserTurnFrame(said, startedAt)
 		turn.Perception = perception
 		return turn
@@ -1966,7 +1966,7 @@ func (a *AssistantAggregator) handleFunctionCallFrame(ctx context.Context, f fra
 func (a *AssistantAggregator) handleFunctionCallsStarted(fr *frames.FunctionCallsStartedFrame) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for _, c := range fr.Calls {
+	for _, c := range fr.FunctionCalls {
 		a.inProgress[c.ToolCallID] = nil
 	}
 }
@@ -1977,11 +1977,11 @@ func (a *AssistantAggregator) handleFunctionCallsStarted(fr *frames.FunctionCall
 // model does not wait on. The pair is written together, so no inference can ever
 // read a tool-use block with nothing answering it.
 func (a *AssistantAggregator) handleFunctionCallInProgress(fr *frames.FunctionCallInProgressFrame) {
-	a.context.AddAssistantToolCall(frames.ToolCall{ID: fr.ToolCallID, Name: fr.ToolName, Args: fr.Args})
+	a.context.AddAssistantToolCall(frames.ToolCall{ID: fr.ToolCallID, Name: fr.FunctionName, Args: fr.Arguments})
 	if fr.CancelOnInterruption {
 		a.context.AddToolResult(frames.ToolResult{
 			ID:      fr.ToolCallID,
-			Name:    fr.ToolName,
+			Name:    fr.FunctionName,
 			Content: frames.ToolResultInProgress,
 		})
 	} else {
@@ -2004,7 +2004,7 @@ func (a *AssistantAggregator) handleFunctionCallResult(
 	a.mu.Unlock()
 	if !running {
 		slog.WarnContext(ctx, "tool result for a call that is not running",
-			"processor", a.Name(), "tool", fr.ToolName, "tool_call_id", fr.ToolCallID)
+			"processor", a.Name(), "tool", fr.FunctionName, "tool_call_id", fr.ToolCallID)
 		return nil
 	}
 
@@ -2012,7 +2012,7 @@ func (a *AssistantAggregator) handleFunctionCallResult(
 		// The call was announced but has not begun: there is no tool-use block in
 		// the conversation yet, so there is nothing for this result to answer.
 		slog.WarnContext(ctx, "tool result for a call that is not in progress",
-			"processor", a.Name(), "tool", fr.ToolName, "tool_call_id", fr.ToolCallID)
+			"processor", a.Name(), "tool", fr.FunctionName, "tool_call_id", fr.ToolCallID)
 		return nil
 	}
 
@@ -2182,7 +2182,7 @@ func (a *AssistantAggregator) recordIntermediateResult(
 ) {
 	if fr.Result == "" {
 		slog.WarnContext(ctx, "intermediate tool result with no result",
-			"processor", a.Name(), "tool", fr.ToolName, "tool_call_id", fr.ToolCallID)
+			"processor", a.Name(), "tool", fr.FunctionName, "tool_call_id", fr.ToolCallID)
 		return
 	}
 	a.context.AddMessage(frames.NewAsyncToolIntermediateMessage(fr.ToolCallID, fr.Result))
@@ -2482,7 +2482,7 @@ func (a *AssistantAggregator) commit(ctx context.Context, interrupted bool) erro
 	if said == "" {
 		return nil
 	}
-	return a.Broadcast(ctx, func() frames.Frame {
+	return a.BroadcastFrame(ctx, func() frames.Frame {
 		return frames.NewLLMContextAssistantTurnFrame(said, startedAt)
 	})
 }
@@ -2770,10 +2770,10 @@ func (u *UserAggregator) suppressed(ctx context.Context, f frames.Frame) bool {
 		u.muted = muted
 		if muted {
 			u.Events().Call(ctx, EventUserMuteStarted, u)
-			_ = u.Broadcast(ctx, func() frames.Frame { return frames.NewUserMuteStartedFrame() })
+			_ = u.BroadcastFrame(ctx, func() frames.Frame { return frames.NewUserMuteStartedFrame() })
 		} else {
 			u.Events().Call(ctx, EventUserMuteStopped, u)
-			_ = u.Broadcast(ctx, func() frames.Frame { return frames.NewUserMuteStoppedFrame() })
+			_ = u.BroadcastFrame(ctx, func() frames.Frame { return frames.NewUserMuteStoppedFrame() })
 		}
 	}
 	return drop
@@ -2801,7 +2801,7 @@ func isUserInput(f frames.Frame) bool {
 // aggregation and the strategies on its way out, while the upstream copy goes
 // straight to the neighbor.
 //
-// The two copies are marked as broadcast siblings, as Broadcast marks them, so
+// The two copies are marked as broadcast siblings, as BroadcastFrame marks them, so
 // observers report the moment once. The downstream one has not been sent
 // anywhere yet: it still has to be handled here, and whether it travels on at
 // all is for that handling to decide. A muted user's copy is dropped there,
@@ -2819,7 +2819,7 @@ func (u *UserAggregator) Push(ctx context.Context, f frames.Frame, dir processor
 	return u.PushFrame(ctx, f, dir)
 }
 
-// Broadcast, which turns.Emitter also requires, is promoted from processor.Base.
+// BroadcastFrame, which turns.Emitter also requires, is promoted from processor.Base.
 
 // onTurnStarted broadcasts the turn-start decision and barges in, and feeds the
 // idle controller a synthetic user-started frame so it tracks the turn.
@@ -2844,7 +2844,7 @@ func (u *UserAggregator) onTurnStarted(
 	u.mu.Unlock()
 
 	if params.EnableUserSpeakingFrames {
-		_ = u.Broadcast(ctx, func() frames.Frame { return frames.NewUserStartedSpeakingFrame() })
+		_ = u.BroadcastFrame(ctx, func() frames.Frame { return frames.NewUserStartedSpeakingFrame() })
 	}
 	u.idle.Process(frames.NewUserStartedSpeakingFrame())
 	if params.EnableInterruptions {
@@ -2910,7 +2910,7 @@ func (u *UserAggregator) runSpeculativeInference(ctx context.Context, s turns.Us
 	// prediction. What an earlier inference in the turn wrote is already there.
 	said := text.Concatenate(append(slices.Clone(u.aggregation), text.Part{Text: s.Text}))
 	u.mu.Unlock()
-	_ = u.Broadcast(ctx, func() frames.Frame {
+	_ = u.BroadcastFrame(ctx, func() frames.Frame {
 		turn := frames.NewLLMContextUserTurnFrame(said, startedAt)
 		turn.Perception = perception
 		turn.Speculation = true
@@ -2948,7 +2948,7 @@ func (u *UserAggregator) onTurnResumed(ctx context.Context, params turns.UserTur
 		u.mu.Unlock()
 		return
 	}
-	_ = u.Broadcast(ctx, func() frames.Frame { return frames.NewUserTurnResponseCancelFrame() })
+	_ = u.BroadcastFrame(ctx, func() frames.Frame { return frames.NewUserTurnResponseCancelFrame() })
 }
 
 // onSpeculationCanceled withdraws a speculative reply.
@@ -2957,7 +2957,7 @@ func (u *UserAggregator) onTurnResumed(ctx context.Context, params turns.UserTur
 // ahead of the turn end that may follow it. Queued, it would arrive after, and
 // the gate would have released the reply this withdraws.
 func (u *UserAggregator) onSpeculationCanceled(ctx context.Context) {
-	_ = u.Broadcast(ctx, func() frames.Frame { return frames.NewUserTurnResponseCancelFrame() })
+	_ = u.BroadcastFrame(ctx, func() frames.Frame { return frames.NewUserTurnResponseCancelFrame() })
 }
 
 // onResetAggregation drops the speech aggregated so far, at a start strategy's
@@ -3016,7 +3016,7 @@ func (u *UserAggregator) onTurnStopped(
 	ctx context.Context, strategy turns.StopStrategy, params turns.UserTurnStoppedParams,
 ) {
 	if params.EnableUserSpeakingFrames {
-		_ = u.Broadcast(ctx, func() frames.Frame { return frames.NewUserStoppedSpeakingFrame() })
+		_ = u.BroadcastFrame(ctx, func() frames.Frame { return frames.NewUserStoppedSpeakingFrame() })
 	}
 	u.idle.Process(frames.NewUserStoppedSpeakingFrame())
 
@@ -3166,7 +3166,7 @@ var _ turns.Emitter = (*UserAggregator)(nil)
 // one. The broadcast reaches both halves; this one needs the flag only for the
 // handoff, since the user half owns the strategies.
 func (a *AssistantAggregator) noteRealtimeService(fr *frames.LLMServiceMetadataFrame) {
-	if !fr.Realtime {
+	if !fr.IsRealtimeService {
 		return
 	}
 	a.mu.Lock()

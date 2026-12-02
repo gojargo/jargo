@@ -30,7 +30,7 @@ type resourceReader struct {
 
 func (r *resourceReader) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if _, ok := f.(*frames.StartFrame); ok {
-		r.seen <- r.Running().AppResources()
+		r.seen <- r.PipelineWorker().AppResources()
 	}
 	return r.Base.ProcessFrame(ctx, f, dir)
 }

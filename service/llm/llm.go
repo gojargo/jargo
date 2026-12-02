@@ -166,7 +166,7 @@ type FunctionCallParams struct {
 	Context *frames.LLMContext
 	// PipelineWorker is the worker running the pipeline the call was made in,
 	// or nil when the service is not running in one.
-	PipelineWorker processor.Running
+	PipelineWorker processor.PipelineWorker
 	// AppResources is what the application shares across the session, as the
 	// worker's configuration gave it: the same value, passed by reference.
 	AppResources any
@@ -981,7 +981,7 @@ func (b *Base) reportsTTFAT() bool {
 		if !ok {
 			return
 		}
-		if m, ok := d.ServiceMetadataFrame().(*frames.LLMServiceMetadataFrame); ok && m.Realtime {
+		if m, ok := d.ServiceMetadataFrame().(*frames.LLMServiceMetadataFrame); ok && m.IsRealtimeService {
 			b.reportsTTFATVal = false
 		}
 	})
@@ -1852,7 +1852,7 @@ func (b *Base) announceFunctionCalls(ctx context.Context, calls []frames.Functio
 		// call runs as an ordinary one.
 		slog.DebugContext(ctx, "a speculative inference wants a tool call, withdrawing it",
 			"service", b.Name())
-		return noop, b.Broadcast(ctx, func() frames.Frame { return frames.NewUserTurnResponseCancelFrame() })
+		return noop, b.BroadcastFrame(ctx, func() frames.Frame { return frames.NewUserTurnResponseCancelFrame() })
 	}
 
 	// The extensions' built-in tools that are their own mechanism, such as a
@@ -1863,7 +1863,7 @@ func (b *Base) announceFunctionCalls(ctx context.Context, calls []frames.Functio
 		started := b.onStarted
 		b.eventsMu.RUnlock()
 		b.notify(ctx, "on_function_calls_started", started, visible)
-		if err := b.Broadcast(ctx, func() frames.Frame {
+		if err := b.BroadcastFrame(ctx, func() frames.Frame {
 			return frames.NewFunctionCallsStartedFrame(visible)
 		}); err != nil {
 			return noop, err
@@ -1993,7 +1993,7 @@ func (b *Base) runFunctionCall(ctx context.Context, call *functionCall) {
 	slog.DebugContext(ctx, "calling function", "service", b.Name(),
 		"function", call.name, "tool_call_id", call.toolCallID)
 
-	if err := b.Broadcast(ctx, func() frames.Frame {
+	if err := b.BroadcastFrame(ctx, func() frames.Frame {
 		return frames.NewFunctionCallInProgressFrame(
 			call.toolCallID, call.name, call.args, item.cancelOnInterruption, call.groupID,
 		)
@@ -2003,7 +2003,7 @@ func (b *Base) runFunctionCall(ctx context.Context, call *functionCall) {
 	// An async call is background work: the pipeline is told when it starts and
 	// when it settles.
 	if !item.cancelOnInterruption {
-		_ = b.Broadcast(ctx, func() frames.Frame {
+		_ = b.BroadcastFrame(ctx, func() frames.Frame {
 			return frames.NewBackgroundWorkStartedFrame(call.toolCallID)
 		})
 	}
@@ -2023,7 +2023,7 @@ func (b *Base) runFunctionCall(ctx context.Context, call *functionCall) {
 		Context:      call.convo,
 		Result:       report,
 	}
-	if running := b.Running(); running != nil {
+	if running := b.PipelineWorker(); running != nil {
 		params.PipelineWorker = running
 		params.AppResources = running.AppResources()
 		params.WorkerRunner = b.WorkerRunner()
@@ -2176,13 +2176,13 @@ func (b *Base) timeoutFunctionCall(ctx context.Context, call *functionCall) {
 func (b *Base) broadcastFunctionCallCanceled(
 	ctx context.Context, call *functionCall, runLLM bool,
 ) {
-	_ = b.Broadcast(ctx, func() frames.Frame {
+	_ = b.BroadcastFrame(ctx, func() frames.Frame {
 		f := frames.NewFunctionCallCancelFrame(call.toolCallID, call.name)
 		f.RunLLM = runLLM
 		return f
 	})
 	if !call.item.cancelOnInterruption {
-		_ = b.Broadcast(ctx, func() frames.Frame {
+		_ = b.BroadcastFrame(ctx, func() frames.Frame {
 			return frames.NewBackgroundWorkFinishedFrame(call.toolCallID)
 		})
 	}
@@ -2237,7 +2237,7 @@ func (b *Base) settleCall(
 		// and then hangs would otherwise have bought itself unbounded time.
 		b.stopCallTimeout(ctx, call)
 	}
-	if err := b.Broadcast(ctx, func() frames.Frame {
+	if err := b.BroadcastFrame(ctx, func() frames.Frame {
 		f := frames.NewFunctionCallResultFrame(call.toolCallID, call.name, call.args, result)
 		f.Properties = props
 		f.Error = failure
@@ -2246,7 +2246,7 @@ func (b *Base) settleCall(
 		return err
 	}
 	if props.Final() && !item.cancelOnInterruption {
-		return b.Broadcast(ctx, func() frames.Frame {
+		return b.BroadcastFrame(ctx, func() frames.Frame {
 			return frames.NewBackgroundWorkFinishedFrame(call.toolCallID)
 		})
 	}

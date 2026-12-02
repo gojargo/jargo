@@ -495,9 +495,9 @@ func (t *realtimeTracer) handleToolFrame(f frames.Frame) {
 		_, span := tracing.Tracer().Start(t.turnContext(), "llm_tool_call")
 		span.SetAttributes(
 			attribute.String("gen_ai.operation.name", "execute_tool"),
-			attribute.String("gen_ai.tool.name", fr.ToolName),
+			attribute.String("gen_ai.tool.name", fr.FunctionName),
 			attribute.String("gen_ai.tool.call.id", fr.ToolCallID),
-			attribute.String("gen_ai.tool.call.arguments", toolArgumentsAttr(fr.Args)),
+			attribute.String("gen_ai.tool.call.arguments", toolArgumentsAttr(fr.Arguments)),
 		)
 		t.toolSpans[fr.ToolCallID] = span
 	case *frames.FunctionCallResultFrame:

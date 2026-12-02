@@ -305,15 +305,15 @@ func (o *Observer) functionCallMessagesFor(f frames.Frame) ([]Message, bool) {
 		// The model asked for these calls; none has begun executing yet. Each is
 		// reported on its own, at its own level.
 		var msgs []Message
-		for _, call := range fr.Calls {
+		for _, call := range fr.FunctionCalls {
 			if level := o.reportLevelFor(call.FunctionName); level != ReportDisabled {
 				msgs = append(msgs, LLMFunctionCallStart(call.FunctionName, level))
 			}
 		}
 		return msgs, true
 	case *frames.FunctionCallInProgressFrame:
-		return o.callMessage(fr.ToolName, func(level FunctionCallReportLevel) Message {
-			return LLMFunctionCall(fr.ToolName, fr.ToolCallID, fr.Args, level)
+		return o.callMessage(fr.FunctionName, func(level FunctionCallReportLevel) Message {
+			return LLMFunctionCall(fr.FunctionName, fr.ToolCallID, fr.Arguments, level)
 		})
 	case *frames.FunctionCallResultFrame:
 		// An intermediate result leaves the call running, so only the final one
@@ -321,12 +321,12 @@ func (o *Observer) functionCallMessagesFor(f frames.Frame) ([]Message, bool) {
 		if !fr.Properties.Final() {
 			return nil, true
 		}
-		return o.callMessage(fr.ToolName, func(level FunctionCallReportLevel) Message {
-			return LLMFunctionCallStopped(fr.ToolName, fr.ToolCallID, fr.Result, false, level)
+		return o.callMessage(fr.FunctionName, func(level FunctionCallReportLevel) Message {
+			return LLMFunctionCallStopped(fr.FunctionName, fr.ToolCallID, fr.Result, false, level)
 		})
 	case *frames.FunctionCallCancelFrame:
-		return o.callMessage(fr.ToolName, func(level FunctionCallReportLevel) Message {
-			return LLMFunctionCallStopped(fr.ToolName, fr.ToolCallID, "", true, level)
+		return o.callMessage(fr.FunctionName, func(level FunctionCallReportLevel) Message {
+			return LLMFunctionCallStopped(fr.FunctionName, fr.ToolCallID, "", true, level)
 		})
 	default:
 		return o.externalFunctionCallMessagesFor(f)
@@ -340,26 +340,26 @@ func (o *Observer) externalFunctionCallMessagesFor(f frames.Frame) ([]Message, b
 	switch fr := f.(type) {
 	case *frames.ExternalFunctionCallsStartedFrame:
 		var msgs []Message
-		for _, call := range fr.Calls {
-			if level := o.reportLevelFor(call.ToolName); level != ReportDisabled {
-				msgs = append(msgs, LLMFunctionCallStart(call.ToolName, level))
+		for _, call := range fr.FunctionCalls {
+			if level := o.reportLevelFor(call.FunctionName); level != ReportDisabled {
+				msgs = append(msgs, LLMFunctionCallStart(call.FunctionName, level))
 			}
 		}
 		return msgs, true
 	case *frames.ExternalFunctionCallInProgressFrame:
-		return o.callMessage(fr.ToolName, func(level FunctionCallReportLevel) Message {
-			return LLMFunctionCall(fr.ToolName, fr.ToolCallID, fr.Args, level)
+		return o.callMessage(fr.FunctionName, func(level FunctionCallReportLevel) Message {
+			return LLMFunctionCall(fr.FunctionName, fr.ToolCallID, fr.Arguments, level)
 		})
 	case *frames.ExternalFunctionCallResultFrame:
 		if !fr.IsFinal {
 			return nil, true
 		}
-		return o.callMessage(fr.ToolName, func(level FunctionCallReportLevel) Message {
-			return LLMFunctionCallStopped(fr.ToolName, fr.ToolCallID, fr.Result, false, level)
+		return o.callMessage(fr.FunctionName, func(level FunctionCallReportLevel) Message {
+			return LLMFunctionCallStopped(fr.FunctionName, fr.ToolCallID, fr.Result, false, level)
 		})
 	case *frames.ExternalFunctionCallCancelFrame:
-		return o.callMessage(fr.ToolName, func(level FunctionCallReportLevel) Message {
-			return LLMFunctionCallStopped(fr.ToolName, fr.ToolCallID, "", true, level)
+		return o.callMessage(fr.FunctionName, func(level FunctionCallReportLevel) Message {
+			return LLMFunctionCallStopped(fr.FunctionName, fr.ToolCallID, "", true, level)
 		})
 	default:
 		return nil, false
@@ -1158,7 +1158,7 @@ func (p *Processor) HandleMessage(in Incoming, userID string) {
 // capabilities is what the bot does, as the pipeline it runs in reports it, or
 // nil outside one.
 func (p *Processor) capabilities() *capabilities.BotCapabilities {
-	running := p.Running()
+	running := p.PipelineWorker()
 	if running == nil {
 		return nil
 	}

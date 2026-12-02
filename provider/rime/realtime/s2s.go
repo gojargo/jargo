@@ -241,7 +241,7 @@ func (s *LLMService) CanGenerateMetrics() bool { return true }
 // Prism proposes.
 func (s *LLMService) ServiceMetadataFrame() frames.ServiceMetadata {
 	f := frames.NewLLMServiceMetadataFrame(s.Name())
-	f.Realtime = true
+	f.IsRealtimeService = true
 	f.UserTurnStrategies = turns.ExternalStrategies(turns.ExternalStrategiesConfig{})
 	return f
 }
@@ -1430,10 +1430,10 @@ func (s *LLMService) handleEvent(sess *session, event *Event) error {
 	s.Events().Call(s.lifeCtx, EventRimeEvent, s, event)
 	switch payload := event.Payload.(type) {
 	case SpeechStarted:
-		return s.Broadcast(s.lifeCtx, func() frames.Frame { return frames.NewProposedUserStartedSpeakingFrame() })
+		return s.BroadcastFrame(s.lifeCtx, func() frames.Frame { return frames.NewProposedUserStartedSpeakingFrame() })
 	case SpeechStopped:
 		s.StartTTFBMetrics()
-		return s.Broadcast(s.lifeCtx, func() frames.Frame { return frames.NewProposedUserStoppedSpeakingFrame() })
+		return s.BroadcastFrame(s.lifeCtx, func() frames.Frame { return frames.NewProposedUserStoppedSpeakingFrame() })
 	case TranscriptDelta:
 		return s.handleTranscript(payload.ItemID, payload.Delta, payload.Transcript, false)
 	case TranscriptFinal:
@@ -1497,7 +1497,7 @@ func (s *LLMService) handleTranscript(itemID, text string, full *string, final b
 	}
 	s.mu.Unlock()
 	timestamp := frames.NowTimestamp()
-	return s.Broadcast(s.lifeCtx, func() frames.Frame {
+	return s.BroadcastFrame(s.lifeCtx, func() frames.Frame {
 		if final {
 			return frames.NewTranscriptionFrame(text, "", timestamp)
 		}

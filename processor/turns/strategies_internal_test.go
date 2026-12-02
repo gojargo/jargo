@@ -1204,7 +1204,7 @@ func TestStopStrategyBaseEmits(t *testing.T) {
 	b.attach(b, spy.env())
 
 	b.Push(frames.NewUserSpeakingFrame(), processor.Upstream)
-	b.Broadcast(func() frames.Frame { return frames.NewBotSpeakingFrame() })
+	b.BroadcastFrame(func() frames.Frame { return frames.NewBotSpeakingFrame() })
 	b.ReportStopped()
 
 	// The decision is attributed to the strategy that made it, which is what
@@ -1237,7 +1237,7 @@ func TestStartStrategyBaseEmits(t *testing.T) {
 	b.attach(b, spy.env())
 
 	b.Push(frames.NewUserSpeakingFrame(), processor.Upstream)
-	b.Broadcast(func() frames.Frame { return frames.NewBotSpeakingFrame() })
+	b.BroadcastFrame(func() frames.Frame { return frames.NewBotSpeakingFrame() })
 
 	if len(spy.pushed) != 1 || spy.pushed[0] != processor.Upstream {
 		t.Errorf("pushed = %v, want one Upstream push", spy.pushed)
@@ -1306,7 +1306,7 @@ func (e *fakeEmitter) Push(_ context.Context, _ frames.Frame, dir processor.Dire
 	return e.err
 }
 
-func (e *fakeEmitter) Broadcast(_ context.Context, _ func() frames.Frame) error {
+func (e *fakeEmitter) BroadcastFrame(_ context.Context, _ func() frames.Frame) error {
 	e.broadcast++
 	return e.err
 }
@@ -1319,7 +1319,7 @@ func TestUserIdleControllerEmit(t *testing.T) {
 		if err := c.Push(t.Context(), frames.NewUserSpeakingFrame(), processor.Downstream); err != nil {
 			t.Errorf("Push before Setup: %v", err)
 		}
-		if err := c.Broadcast(t.Context(), func() frames.Frame { return frames.NewUserSpeakingFrame() }); err != nil {
+		if err := c.BroadcastFrame(t.Context(), func() frames.Frame { return frames.NewUserSpeakingFrame() }); err != nil {
 			t.Errorf("Broadcast before Setup: %v", err)
 		}
 	})
@@ -1332,7 +1332,7 @@ func TestUserIdleControllerEmit(t *testing.T) {
 		if err := c.Push(t.Context(), frames.NewUserSpeakingFrame(), processor.Upstream); err != nil {
 			t.Errorf("Push: %v", err)
 		}
-		if err := c.Broadcast(t.Context(), func() frames.Frame { return frames.NewUserSpeakingFrame() }); err != nil {
+		if err := c.BroadcastFrame(t.Context(), func() frames.Frame { return frames.NewUserSpeakingFrame() }); err != nil {
 			t.Errorf("Broadcast: %v", err)
 		}
 		if len(emit.pushed) != 1 || emit.pushed[0] != processor.Upstream {
@@ -1353,7 +1353,7 @@ func TestUserIdleControllerEmit(t *testing.T) {
 			t.Errorf("Push error = %v, want errEmit", err)
 		}
 		build := func() frames.Frame { return frames.NewUserSpeakingFrame() }
-		if err := c.Broadcast(t.Context(), build); !errors.Is(err, errEmit) {
+		if err := c.BroadcastFrame(t.Context(), build); !errors.Is(err, errEmit) {
 			t.Errorf("Broadcast error = %v, want errEmit", err)
 		}
 	})

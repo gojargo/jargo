@@ -921,7 +921,7 @@ func (s *LLMService) handleFunctionCallResult(ctx context.Context, f *frames.Fun
 	}
 	if !final && !s.AcceptsIntermediateFunctionCallResults() {
 		slog.WarnContext(ctx, "the model takes one result per function call, dropping an intermediate result",
-			"service", s.Name(), "model", s.model(), "function", f.ToolName)
+			"service", s.Name(), "model", s.model(), "function", f.FunctionName)
 		return
 	}
 	spoken := true
@@ -2154,6 +2154,6 @@ func (s *LLMService) ServiceMetadataFrame() frames.ServiceMetadata {
 	// The API reports an interruption but no turn starting or ending.
 	s.WarnIfRealtimeServiceEmitsNoTurnFrames(false)
 	f := frames.NewLLMServiceMetadataFrame(s.Name())
-	f.Realtime = true
+	f.IsRealtimeService = true
 	return f
 }

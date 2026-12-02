@@ -168,10 +168,10 @@ func (b *StartStrategyBase) Push(f frames.Frame, dir processor.Direction) {
 	}
 }
 
-// Broadcast builds one frame per direction and sends them both ways through the
-// user aggregator. It takes a constructor so the two directions never share an
+// BroadcastFrame builds one frame per direction and sends them both ways
+// through the user aggregator. It takes a constructor so the two directions never share an
 // instance.
-func (b *StartStrategyBase) Broadcast(build func() frames.Frame) {
+func (b *StartStrategyBase) BroadcastFrame(build func() frames.Frame) {
 	if b.env.broadcast != nil {
 		b.env.broadcast(build)
 	}
@@ -396,9 +396,9 @@ func (b *StopStrategyBase) Push(f frames.Frame, dir processor.Direction) {
 	}
 }
 
-// Broadcast builds one frame per direction and sends them both ways. It takes a
-// constructor so the two directions never share an instance.
-func (b *StopStrategyBase) Broadcast(build func() frames.Frame) {
+// BroadcastFrame builds one frame per direction and sends them both ways. It
+// takes a constructor so the two directions never share an instance.
+func (b *StopStrategyBase) BroadcastFrame(build func() frames.Frame) {
 	if b.env.broadcast != nil {
 		b.env.broadcast(build)
 	}

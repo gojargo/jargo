@@ -251,7 +251,7 @@ func (g *realtimeGen) Generate(ctx context.Context, _ *frames.LLMContext, emit l
 
 func (g *realtimeGen) ServiceMetadataFrame() frames.ServiceMetadata {
 	f := frames.NewLLMServiceMetadataFrame(g.Name())
-	f.Realtime = true
+	f.IsRealtimeService = true
 	return f
 }
 

@@ -30,9 +30,9 @@ type Frontend interface {
 	// ServiceMetadataFrame describes the service, saying whether it is
 	// speech-to-speech.
 	ServiceMetadataFrame() frames.ServiceMetadata
-	// Broadcast sends a frame both downstream and upstream, which is how the
+	// BroadcastFrame sends a frame both downstream and upstream, which is how the
 	// backend's background work is announced to the pipeline.
-	Broadcast(ctx context.Context, build func() frames.Frame) error
+	BroadcastFrame(ctx context.Context, build func() frames.Frame) error
 }
 
 // ErrNoBuiltinTools is reported when the frontend cannot carry a tool of its
@@ -191,7 +191,7 @@ func New(cfg Config) (*LLMWithBackend, error) {
 // isRealtime reports whether a service announces itself as speech-to-speech.
 func isRealtime(frontend Frontend) bool {
 	md, ok := frontend.ServiceMetadataFrame().(*frames.LLMServiceMetadataFrame)
-	return ok && md.Realtime
+	return ok && md.IsRealtimeService
 }
 
 // Frontend is the frontend LLM service.
@@ -216,7 +216,7 @@ func (l *LLMWithBackend) Tool() frames.Tool { return l.connector.Tool() }
 // Setup adds a local backend worker as a child of the pipeline worker, sets the
 // frontend up, and opens the session with the backend.
 func (l *LLMWithBackend) Setup(ctx context.Context, s processor.Setup) error {
-	host, ok := s.Running.(workerHost)
+	host, ok := s.PipelineWorker.(workerHost)
 	if !ok {
 		return l.Pipeline.Setup(ctx, s)
 	}

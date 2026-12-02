@@ -1,31 +1,31 @@
 package frames
 
-// SwitcherFrame is implemented by the frames that steer a service switcher.
+// ServiceSwitcherFrame is implemented by the frames that steer a service switcher.
 // A switcher hands one to its strategy, which decides what to do with it; a
 // frame the strategy does not act on travels on, so a switcher further down the
 // pipeline gets its turn.
-type SwitcherFrame interface {
+type ServiceSwitcherFrame interface {
 	Frame
-	isSwitcherFrame()
+	isServiceSwitcherFrame()
 }
 
-// BaseSwitcherFrame is embedded by every switcher frame.
-type BaseSwitcherFrame struct {
+// BaseServiceSwitcherFrame is embedded by every switcher frame.
+type BaseServiceSwitcherFrame struct {
 	BaseControlFrame
 }
 
-func (*BaseSwitcherFrame) isSwitcherFrame() {}
+func (*BaseServiceSwitcherFrame) isServiceSwitcherFrame() {}
 
-// NewBaseSwitcherFrame builds a BaseSwitcherFrame labeled typeName.
-func NewBaseSwitcherFrame(typeName string) BaseSwitcherFrame {
-	return BaseSwitcherFrame{NewBaseControlFrame(typeName)}
+// NewBaseServiceSwitcherFrame builds a BaseServiceSwitcherFrame labeled typeName.
+func NewBaseServiceSwitcherFrame(typeName string) BaseServiceSwitcherFrame {
+	return BaseServiceSwitcherFrame{NewBaseControlFrame(typeName)}
 }
 
 // ManuallySwitchServiceFrame asks a service switcher to make Service the active
 // one. A switcher that does not manage Service leaves the frame alone, so the
 // request reaches the switcher that does. It is a control frame.
 type ManuallySwitchServiceFrame struct {
-	BaseSwitcherFrame
+	BaseServiceSwitcherFrame
 	// Service is the service to activate.
 	Service ServiceTarget
 }
@@ -34,8 +34,8 @@ type ManuallySwitchServiceFrame struct {
 // svc.
 func NewManuallySwitchServiceFrame(svc ServiceTarget) *ManuallySwitchServiceFrame {
 	return &ManuallySwitchServiceFrame{
-		BaseSwitcherFrame: NewBaseSwitcherFrame("ManuallySwitchServiceFrame"),
-		Service:           svc,
+		BaseServiceSwitcherFrame: NewBaseServiceSwitcherFrame("ManuallySwitchServiceFrame"),
+		Service:                  svc,
 	}
 }
 
@@ -59,7 +59,7 @@ func NewServiceSwitcherRequestMetadataFrame(svc ServiceTarget) *ServiceSwitcherR
 
 // Compile-time interface checks.
 var (
-	_ ControlFrame  = (*ManuallySwitchServiceFrame)(nil)
-	_ SwitcherFrame = (*ManuallySwitchServiceFrame)(nil)
-	_ ControlFrame  = (*ServiceSwitcherRequestMetadataFrame)(nil)
+	_ ControlFrame         = (*ManuallySwitchServiceFrame)(nil)
+	_ ServiceSwitcherFrame = (*ManuallySwitchServiceFrame)(nil)
+	_ ControlFrame         = (*ServiceSwitcherRequestMetadataFrame)(nil)
 )

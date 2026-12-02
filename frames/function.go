@@ -26,15 +26,15 @@ type FunctionCallFromLLM struct {
 // ahead of the queued frames of the turn it belongs to.
 type FunctionCallsStartedFrame struct {
 	BaseSystemFrame
-	// Calls are the function calls the model requested this turn.
-	Calls []FunctionCallFromLLM
+	// FunctionCalls are the function calls the model requested this turn.
+	FunctionCalls []FunctionCallFromLLM
 }
 
 // NewFunctionCallsStartedFrame builds a FunctionCallsStartedFrame.
 func NewFunctionCallsStartedFrame(calls []FunctionCallFromLLM) *FunctionCallsStartedFrame {
 	return &FunctionCallsStartedFrame{
 		BaseSystemFrame: NewBaseSystemFrame("FunctionCallsStartedFrame"),
-		Calls:           calls,
+		FunctionCalls:   calls,
 	}
 }
 
@@ -48,10 +48,10 @@ type FunctionCallInProgressFrame struct {
 	UninterruptibleMixin
 	// ToolCallID is the id of the call that is executing.
 	ToolCallID string
-	// ToolName is the tool's name.
-	ToolName string
-	// Args is the raw JSON arguments the model produced for the call.
-	Args json.RawMessage
+	// FunctionName is the tool's name.
+	FunctionName string
+	// Arguments is the raw JSON arguments the model produced for the call.
+	Arguments json.RawMessage
 	// CancelOnInterruption reports whether the call is canceled when the turn is
 	// interrupted. A call registered with it false is asynchronous: the
 	// conversation is not held while it runs, and a result that arrives after the
@@ -71,8 +71,8 @@ func NewFunctionCallInProgressFrame(
 	return &FunctionCallInProgressFrame{
 		BaseControlFrame:     NewBaseControlFrame("FunctionCallInProgressFrame"),
 		ToolCallID:           toolCallID,
-		ToolName:             name,
-		Args:                 args,
+		FunctionName:         name,
+		Arguments:            args,
 		CancelOnInterruption: cancelOnInterruption,
 		GroupID:              groupID,
 	}
@@ -118,10 +118,10 @@ type FunctionCallResultFrame struct {
 	UninterruptibleMixin
 	// ToolCallID pairs the result to its call.
 	ToolCallID string
-	// ToolName is the tool's name.
-	ToolName string
-	// Args is the raw JSON arguments the call was made with.
-	Args json.RawMessage
+	// FunctionName is the tool's name.
+	FunctionName string
+	// Arguments is the raw JSON arguments the call was made with.
+	Arguments json.RawMessage
 	// Result is the tool-result content.
 	Result string
 	// Error is what went wrong, on a call whose handler failed, and "" on one
@@ -141,8 +141,8 @@ func NewFunctionCallResultFrame(toolCallID, name string, args json.RawMessage, r
 	return &FunctionCallResultFrame{
 		BaseDataFrame: NewBaseDataFrame("FunctionCallResultFrame"),
 		ToolCallID:    toolCallID,
-		ToolName:      name,
-		Args:          args,
+		FunctionName:  name,
+		Arguments:     args,
 		Result:        result,
 	}
 }
@@ -156,8 +156,8 @@ type FunctionCallCancelFrame struct {
 	BaseSystemFrame
 	// ToolCallID identifies the canceled call.
 	ToolCallID string
-	// ToolName is the tool's name.
-	ToolName string
+	// FunctionName is the tool's name.
+	FunctionName string
 	// RunLLM asks for inference once the cancellation is settled in the
 	// conversation. Only a call canceled by its own deadline sets it: an
 	// interruption must not trigger inference, and a cancellation the model
@@ -171,7 +171,7 @@ func NewFunctionCallCancelFrame(toolCallID, name string) *FunctionCallCancelFram
 	return &FunctionCallCancelFrame{
 		BaseSystemFrame: NewBaseSystemFrame("FunctionCallCancelFrame"),
 		ToolCallID:      toolCallID,
-		ToolName:        name,
+		FunctionName:    name,
 	}
 }
 
@@ -179,8 +179,8 @@ func NewFunctionCallCancelFrame(toolCallID, name string) *FunctionCallCancelFram
 // announced to it: what an ExternalFunctionCallsStartedFrame carries, one per
 // call.
 type ExternalFunctionCall struct {
-	// ToolName is the name of the function called.
-	ToolName string
+	// FunctionName is the name of the function called.
+	FunctionName string
 	// ToolCallID identifies the call.
 	ToolCallID string
 }
@@ -196,8 +196,8 @@ type ExternalFunctionCall struct {
 // an ExternalFunctionCallResultFrame and an ExternalFunctionCallCancelFrame.
 type ExternalFunctionCallsStartedFrame struct {
 	BaseSystemFrame
-	// Calls are the calls made.
-	Calls []ExternalFunctionCall
+	// FunctionCalls are the calls made.
+	FunctionCalls []ExternalFunctionCall
 }
 
 // NewExternalFunctionCallsStartedFrame builds an
@@ -205,7 +205,7 @@ type ExternalFunctionCallsStartedFrame struct {
 func NewExternalFunctionCallsStartedFrame(calls []ExternalFunctionCall) *ExternalFunctionCallsStartedFrame {
 	return &ExternalFunctionCallsStartedFrame{
 		BaseSystemFrame: NewBaseSystemFrame("ExternalFunctionCallsStartedFrame"),
-		Calls:           calls,
+		FunctionCalls:   calls,
 	}
 }
 
@@ -219,10 +219,10 @@ type ExternalFunctionCallInProgressFrame struct {
 	BaseSystemFrame
 	// ToolCallID identifies the call.
 	ToolCallID string
-	// ToolName is the name of the function called.
-	ToolName string
-	// Args is the raw JSON arguments passed to the function.
-	Args json.RawMessage
+	// FunctionName is the name of the function called.
+	FunctionName string
+	// Arguments is the raw JSON arguments passed to the function.
+	Arguments json.RawMessage
 }
 
 // NewExternalFunctionCallInProgressFrame builds an
@@ -233,8 +233,8 @@ func NewExternalFunctionCallInProgressFrame(
 	return &ExternalFunctionCallInProgressFrame{
 		BaseSystemFrame: NewBaseSystemFrame("ExternalFunctionCallInProgressFrame"),
 		ToolCallID:      toolCallID,
-		ToolName:        name,
-		Args:            args,
+		FunctionName:    name,
+		Arguments:       args,
 	}
 }
 
@@ -247,10 +247,10 @@ type ExternalFunctionCallResultFrame struct {
 	BaseSystemFrame
 	// ToolCallID identifies the call.
 	ToolCallID string
-	// ToolName is the name of the function called.
-	ToolName string
-	// Args is the raw JSON arguments passed to the function.
-	Args json.RawMessage
+	// FunctionName is the name of the function called.
+	FunctionName string
+	// Arguments is the raw JSON arguments passed to the function.
+	Arguments json.RawMessage
 	// Result is the result.
 	Result string
 	// IsFinal reports whether this result completes the call, rather than being
@@ -266,8 +266,8 @@ func NewExternalFunctionCallResultFrame(
 	return &ExternalFunctionCallResultFrame{
 		BaseSystemFrame: NewBaseSystemFrame("ExternalFunctionCallResultFrame"),
 		ToolCallID:      toolCallID,
-		ToolName:        name,
-		Args:            args,
+		FunctionName:    name,
+		Arguments:       args,
 		Result:          result,
 		IsFinal:         true,
 	}
@@ -282,8 +282,8 @@ type ExternalFunctionCallCancelFrame struct {
 	BaseSystemFrame
 	// ToolCallID identifies the call.
 	ToolCallID string
-	// ToolName is the name of the function called.
-	ToolName string
+	// FunctionName is the name of the function called.
+	FunctionName string
 }
 
 // NewExternalFunctionCallCancelFrame builds an ExternalFunctionCallCancelFrame.
@@ -291,7 +291,7 @@ func NewExternalFunctionCallCancelFrame(toolCallID, name string) *ExternalFuncti
 	return &ExternalFunctionCallCancelFrame{
 		BaseSystemFrame: NewBaseSystemFrame("ExternalFunctionCallCancelFrame"),
 		ToolCallID:      toolCallID,
-		ToolName:        name,
+		FunctionName:    name,
 	}
 }
 

@@ -535,7 +535,7 @@ func (s *mediaSender) botCurrentlySpeaking(ctx context.Context) {
 	s.botMu.Unlock()
 
 	if due {
-		_ = s.out.Broadcast(ctx, func() frames.Frame { return frames.NewBotSpeakingFrame() })
+		_ = s.out.BroadcastFrame(ctx, func() frames.Frame { return frames.NewBotSpeakingFrame() })
 	}
 }
 
@@ -550,7 +550,7 @@ func (s *mediaSender) botStartedSpeaking(ctx context.Context) {
 	s.botSpeaking = true
 	s.botMu.Unlock()
 
-	_ = s.out.Broadcast(ctx, func() frames.Frame {
+	_ = s.out.BroadcastFrame(ctx, func() frames.Frame {
 		return s.address(frames.NewBotStartedSpeakingFrame())
 	})
 }
@@ -575,7 +575,7 @@ func (s *mediaSender) botStoppedSpeaking(ctx context.Context) {
 	s.bufMu.Unlock()
 	s.resetResampler()
 
-	_ = s.out.Broadcast(ctx, func() frames.Frame {
+	_ = s.out.BroadcastFrame(ctx, func() frames.Frame {
 		return s.address(frames.NewBotStoppedSpeakingFrame())
 	})
 }

@@ -120,11 +120,11 @@ turn-start strategy fires *and* interruptions are enabled:
 
 ```go
 if params.EnableInterruptions {
-    _ = p.Broadcast(ctx, func() frames.Frame { return frames.NewInterruptionFrame() })
+    _ = p.BroadcastFrame(ctx, func() frames.Frame { return frames.NewInterruptionFrame() })
 }
 ```
 
-Note `Broadcast` takes a **builder**, not a frame. It calls it twice, once per
+Note `BroadcastFrame` takes a **builder**, not a frame. It calls it twice, once per
 direction, and cross-links the two frames with `BroadcastSiblingID`. Never push
 one frame both ways: the directions are handled by separate tasks.
 

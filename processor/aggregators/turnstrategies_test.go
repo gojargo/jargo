@@ -349,7 +349,7 @@ func (p *turnDetectingSTT) ProcessFrame(
 	if err := p.PushFrame(ctx, tx, processor.Downstream); err != nil {
 		return err
 	}
-	return p.Broadcast(ctx, func() frames.Frame {
+	return p.BroadcastFrame(ctx, func() frames.Frame {
 		return frames.NewProposedUserStoppedSpeakingFrame()
 	})
 }

@@ -68,9 +68,9 @@ func (w *watch) see(f frames.Frame) {
 	w.muted = w.mute.ShouldMute(f)
 	switch fr := f.(type) {
 	case *frames.FunctionCallsStartedFrame:
-		w.announced = append(w.announced, names(fr.Calls))
+		w.announced = append(w.announced, names(fr.FunctionCalls))
 	case *frames.FunctionCallInProgressFrame:
-		w.started = append(w.started, fr.ToolName)
+		w.started = append(w.started, fr.FunctionName)
 	case *frames.LLMFullResponseEndFrame:
 		w.ends++
 	}

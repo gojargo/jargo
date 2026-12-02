@@ -118,7 +118,7 @@ type WorkerConfig struct {
 	// AppResources is whatever the application wants to share across a session,
 	// a database handle or an HTTP client say. It is passed by reference and
 	// never read by the framework. A processor reaches it through its setup's
-	// Running, and a tool handler through FunctionCallParams.AppResources.
+	// PipelineWorker, and a tool handler through FunctionCallParams.AppResources.
 	AppResources any
 	// CancelTimeout bounds the wait for a CancelFrame to travel the pipeline;
 	// zero defaults to 20 seconds. Canceling is what a caller reaches for when
@@ -588,7 +588,7 @@ func (t *Worker) TurnTracking() *observers.TurnTracking { return t.turnTracking 
 
 // TurnTracker follows the conversation's turns, for a processor that has to know
 // where a turn ended. It is nil when the worker is not tracking turns. It
-// implements processor.Running.
+// implements processor.PipelineWorker.
 func (t *Worker) TurnTracker() processor.TurnTracker {
 	if t.turnTracking == nil {
 		return nil
@@ -909,7 +909,7 @@ func (t *Worker) flushReports(flushID uint64) int {
 	return t.flushProgress[flushID]
 }
 
-// AppResources implements processor.Running: what the application shares
+// AppResources implements processor.PipelineWorker: what the application shares
 // across the session, as WorkerConfig.AppResources gave it.
 func (t *Worker) AppResources() any { return t.cfg.AppResources }
 
@@ -1389,7 +1389,7 @@ func (t *Worker) Run(ctx context.Context) error {
 		ReportOnlyInitialTTFB:        t.params.ReportOnlyInitialTTFB,
 		Tracing:                      t.tracing,
 		TracingEnabled:               t.cfg.EnableTracing,
-		Running:                      t,
+		PipelineWorker:               t,
 		TaskManager:                  t.taskManager,
 	}
 	// The monitors are up before the StartFrame goes out: it reaches the end of

@@ -277,11 +277,11 @@ func TestFunctionCallResultReachesTheConversation(t *testing.T) {
 	})
 
 	got := await[*frames.FunctionCallResultFrame](t, c)
-	if got.ToolCallID != "call-1" || got.ToolName != "get_location" {
-		t.Fatalf("result = call %q tool %q, want call-1 / get_location", got.ToolCallID, got.ToolName)
+	if got.ToolCallID != "call-1" || got.FunctionName != "get_location" {
+		t.Fatalf("result = call %q tool %q, want call-1 / get_location", got.ToolCallID, got.FunctionName)
 	}
-	if string(got.Args) != `{"precision":"city"}` {
-		t.Errorf("args = %s, want the arguments the call was made with", got.Args)
+	if string(got.Arguments) != `{"precision":"city"}` {
+		t.Errorf("args = %s, want the arguments the call was made with", got.Arguments)
 	}
 	if got.Result != `{"city":"Lyon"}` {
 		t.Errorf("result = %q, want the object's JSON text", got.Result)

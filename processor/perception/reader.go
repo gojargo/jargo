@@ -507,7 +507,7 @@ func (r *Reader) read(ctx context.Context, i int, state map[string]any, inputs .
 		// Stopped: a mute or cleaning up.
 		return result{}
 	case err == nil:
-		if berr := r.Broadcast(ctx, func() frames.Frame {
+		if berr := r.BroadcastFrame(ctx, func() frames.Frame {
 			return frames.NewPerceptionFrame(slices.Clone(signals))
 		}); berr != nil {
 			slog.DebugContext(ctx, "perception: broadcasting a reading failed", "reader", r.Name(), "error", berr)

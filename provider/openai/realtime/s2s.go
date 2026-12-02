@@ -1031,11 +1031,11 @@ func (s *LLMService) handleTurnEvent(ctx context.Context, ev *protocol.ServerEve
 		s.responseCreateOwed = false
 		s.mu.Unlock()
 		s.truncateAudioResponse(ctx)
-		_ = s.Broadcast(ctx, func() frames.Frame { return frames.NewProposedUserStartedSpeakingFrame() })
+		_ = s.BroadcastFrame(ctx, func() frames.Frame { return frames.NewProposedUserStartedSpeakingFrame() })
 	case "input_audio_buffer.speech_stopped":
 		s.StartTTFBMetrics()
 		s.StartProcessingMetrics()
-		_ = s.Broadcast(ctx, func() frames.Frame { return frames.NewProposedUserStoppedSpeakingFrame() })
+		_ = s.BroadcastFrame(ctx, func() frames.Frame { return frames.NewProposedUserStoppedSpeakingFrame() })
 	default:
 		return false
 	}
@@ -1375,7 +1375,7 @@ func (s *LLMService) LLMAdapter() llm.BuiltinToolHolder { return &s.adapter }
 // what the user said arrives late.
 func (s *LLMService) ServiceMetadataFrame() frames.ServiceMetadata {
 	f := frames.NewLLMServiceMetadataFrame(s.Name())
-	f.Realtime = true
+	f.IsRealtimeService = true
 	// With its turn detection on, the session detects the turns and proposes
 	// each boundary; the strategies resolve a proposal into the turn frames and
 	// the interruption. With it off, the server reports no turns, so there is

@@ -232,7 +232,7 @@ func (s *ServiceSwitcher) ActiveService() processor.Processor { return s.strateg
 // settings update, and metadata from outside, to the member services the gating
 // would otherwise keep it from.
 func (s *ServiceSwitcher) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
-	if _, isSwitcher := f.(frames.SwitcherFrame); isSwitcher {
+	if _, isSwitcher := f.(frames.ServiceSwitcherFrame); isSwitcher {
 		if switched := s.strategy.HandleFrame(f, dir); switched != nil {
 			// The request was ours to answer, so it stops here.
 			return nil

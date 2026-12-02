@@ -110,7 +110,7 @@ func (b *Base) BroadcastServiceMetadata(ctx context.Context) {
 	if d.ServiceMetadataFrame() == nil {
 		return
 	}
-	_ = b.Broadcast(ctx, func() frames.Frame { return d.ServiceMetadataFrame() })
+	_ = b.BroadcastFrame(ctx, func() frames.Frame { return d.ServiceMetadataFrame() })
 }
 
 // ProcessFrame handles what every service handles. A concrete service overrides

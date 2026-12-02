@@ -291,8 +291,8 @@ func (o *LLMLog) OnPushFrame(data processor.FramePushed) {
 			o.log.DebugContext(ctx, "llm function call",
 				"service", name(data.Source),
 				"tool_call_id", f.ToolCallID,
-				"function", f.ToolName,
-				"arguments", string(f.Args),
+				"function", f.FunctionName,
+				"arguments", string(f.Arguments),
 				"at", at,
 			)
 		}
@@ -312,7 +312,7 @@ func (o *LLMLog) OnPushFrame(data processor.FramePushed) {
 		o.log.DebugContext(ctx, "llm function call result",
 			"service", name(data.Source),
 			"tool_call_id", f.ToolCallID,
-			"function", f.ToolName,
+			"function", f.FunctionName,
 			"result", f.Result,
 			"at", at,
 		)

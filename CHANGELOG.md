@@ -237,9 +237,23 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **Breaking:** **Concept names follow the frame and processor model.**
+  `processor.Running` is `processor.PipelineWorker`, `Setup.Running` is
+  `Setup.PipelineWorker` and `Base.Running()` is `Base.PipelineWorker()`.
+  `Base.Broadcast` is `Base.BroadcastFrame`, like its siblings
+  `BroadcastFrameInstance` and `BroadcastInterruption`; the turn strategies'
+  and the user idle controller's `Broadcast` are `BroadcastFrame` too.
+  `frames.SwitcherFrame` is `frames.ServiceSwitcherFrame` (with
+  `BaseServiceSwitcherFrame` and `NewBaseServiceSwitcherFrame`).
+  `LLMServiceMetadataFrame.Realtime` is `IsRealtimeService`. The function call
+  frames name their fields `FunctionName` and `Arguments` (was `ToolName` and
+  `Args`), and `FunctionCallsStartedFrame` and
+  `ExternalFunctionCallsStartedFrame` carry `FunctionCalls` (was `Calls`);
+  `ExternalFunctionCall.ToolName` is `FunctionName`.
+
 - **Breaking:** **Function calls travel as `frames.FunctionCallFromLLM`.** A
   call the model returned carries its `FunctionName`, `ToolCallID`, `Arguments`
-  and the `Context` it was made in. `FunctionCallsStartedFrame.Calls`,
+  and the `Context` it was made in. `FunctionCallsStartedFrame.FunctionCalls`,
   `OnFunctionCallsStarted`, `OnFunctionCallsCanceled`, `CancelFunctionCalls`
   and `llm.FunctionCallFilter` use it in place of `frames.ToolCall`, and
   `RunFunctionCalls(ctx, calls)` no longer takes the conversation separately,

@@ -9,7 +9,7 @@
 // Two of the read sites are shown here:
 //
 //   - Tool handlers read it from llm.FunctionCallParams.AppResources.
-//   - Custom processors read it from Running().AppResources().
+//   - Custom processors read it from PipelineWorker().AppResources().
 //
 // Two small loggers stand in for the shared thing: a toolCallLogger written
 // from the tool handlers, and a transcriptionLogger written from a custom
@@ -197,7 +197,7 @@ func tools() []frames.Tool {
 // shared application resources.
 //
 // It is the second read site: any custom processor reaches the same resources
-// every tool handler sees through Running().AppResources(). Running is nil
+// every tool handler sees through PipelineWorker().AppResources(). It is nil
 // until the worker sets the processor up, so the read is guarded.
 type transcriptionLoggingProcessor struct {
 	*processor.Base
@@ -218,7 +218,7 @@ func (p *transcriptionLoggingProcessor) ProcessFrame(
 		return err
 	}
 	if t, ok := f.(*frames.TranscriptionFrame); ok {
-		if running := p.Running(); running != nil {
+		if running := p.PipelineWorker(); running != nil {
 			if resources, ok := running.AppResources().(*appResources); ok {
 				resources.transcriptionLogger.logTranscription(t.Text)
 			}

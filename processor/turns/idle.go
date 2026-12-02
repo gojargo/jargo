@@ -10,7 +10,7 @@ import (
 )
 
 // IdleCallback runs when the conversation has stayed quiet past one of the
-// configured timeouts. It receives the controller so it can Push or Broadcast
+// configured timeouts. It receives the controller so it can Push or BroadcastFrame
 // frames (a reminder, or an EndFrame to hang up). It runs off the frame path. It
 // fires once per arming; escalation/retry, if wanted, is the caller's
 // responsibility.
@@ -152,16 +152,16 @@ func (c *UserIdleController) Push(ctx context.Context, f frames.Frame, dir proce
 	return emit.Push(ctx, f, dir)
 }
 
-// Broadcast sends a frame both downstream and upstream (for use from the
+// BroadcastFrame sends a frame both downstream and upstream (for use from the
 // callback), building a separate instance for each direction.
-func (c *UserIdleController) Broadcast(ctx context.Context, build func() frames.Frame) error {
+func (c *UserIdleController) BroadcastFrame(ctx context.Context, build func() frames.Frame) error {
 	c.mu.Lock()
 	emit := c.emit
 	c.mu.Unlock()
 	if emit == nil {
 		return nil
 	}
-	return emit.Broadcast(ctx, build)
+	return emit.BroadcastFrame(ctx, build)
 }
 
 // Process updates the controller's state from one frame and arms or cancels the
@@ -255,7 +255,7 @@ func (c *UserIdleController) processWork(f frames.Frame) {
 	switch fr := f.(type) {
 	case *frames.FunctionCallsStartedFrame:
 		c.waitingForUser = false
-		for _, call := range fr.Calls {
+		for _, call := range fr.FunctionCalls {
 			c.functionCalls[call.ToolCallID] = struct{}{}
 		}
 		c.cancelTimer()

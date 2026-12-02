@@ -102,7 +102,7 @@ func (s *TurnAnalyzerStop) Process(f frames.Frame) ProcessFrameResult {
 		// Publish the end-of-turn parameters the pipeline is running under, so a
 		// processor downstream can size its own behavior to them and clients and
 		// observers can mirror them.
-		s.Broadcast(func() frames.Frame {
+		s.BroadcastFrame(func() frames.Frame {
 			params := s.analyzer.Params()
 			return frames.NewSpeechControlParamsFrame(nil, &params)
 		})

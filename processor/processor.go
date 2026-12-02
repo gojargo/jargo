@@ -53,12 +53,12 @@ func (d Direction) String() string {
 // frame.
 const inputCancelTimeout = 3 * time.Second
 
-// Running is the pipeline a processor belongs to, for the few things a
+// PipelineWorker is the pipeline a processor belongs to, for the few things a
 // processor needs from it that the frame path cannot express on its own. It is
 // an interface rather than the concrete task because the task is built on top of
 // processors, so naming that type here would be circular. jargo implements it;
 // it may gain methods in a minor release, so implement it only as a test double.
-type Running interface {
+type PipelineWorker interface {
 	// Flush blocks until every frame queued ahead of the call has traveled the
 	// whole pipeline, so the pipeline has settled. Never call it from the
 	// goroutine that processes frames: the probe has to pass through this
@@ -85,7 +85,7 @@ type Running interface {
 	AppResources() any
 }
 
-// WorkerRunnerHost is implemented by a Running whose worker was added to a
+// WorkerRunnerHost is implemented by a PipelineWorker whose worker was added to a
 // runner, for a processor that has to reach the workers running beside its own.
 type WorkerRunnerHost interface {
 	// WorkerRunner is the runner the worker was added to, or nil when it has
@@ -126,9 +126,9 @@ type Setup struct {
 	ReportOnlyInitialTTFB bool
 	// Observers watch every frame handed between processors.
 	Observers []Observer
-	// Running is the pipeline this processor is part of. Nil for a processor
+	// PipelineWorker is the pipeline this processor is part of. Nil for a processor
 	// driven outside a pipeline task.
-	Running Running
+	PipelineWorker PipelineWorker
 	// TaskManager creates and cancels the session's tasks: the two every
 	// processor runs to handle its frames, and whatever a processor starts
 	// with CreateTask. Nil gives the processor tasks that run in parallel and
@@ -489,7 +489,7 @@ type setupState struct {
 	reportOnlyInitialTTFB bool
 	tracing               *tracing.Context
 	tracingEnabled        bool
-	running               Running
+	running               PipelineWorker
 	taskManager           *tasks.Manager
 }
 
@@ -516,7 +516,7 @@ func (b *Base) Setup(ctx context.Context, s Setup) error {
 		reportOnlyInitialTTFB: s.ReportOnlyInitialTTFB,
 		tracing:               s.Tracing,
 		tracingEnabled:        s.TracingEnabled,
-		running:               s.Running,
+		running:               s.PipelineWorker,
 		taskManager:           s.TaskManager,
 	})
 	baseCtx, baseCancel := context.WithCancel(ctx)
@@ -832,15 +832,15 @@ func (b *Base) AudioInSampleRate() int { return b.setupState().audioInSampleRate
 // AudioInSampleRate.
 func (b *Base) AudioOutSampleRate() int { return b.setupState().audioOutSampleRate }
 
-// Running is the pipeline this processor is part of, or nil for a processor
+// PipelineWorker is the pipeline this processor is part of, or nil for a processor
 // driven outside one.
-func (b *Base) Running() Running { return b.setupState().running }
+func (b *Base) PipelineWorker() PipelineWorker { return b.setupState().running }
 
 // WorkerRunner is the runner the processor's pipeline worker was added to, or
 // nil when there is none. Assert it to the runner's type to look a worker up by
 // name.
 func (b *Base) WorkerRunner() any {
-	if host, ok := b.Running().(WorkerRunnerHost); ok {
+	if host, ok := b.PipelineWorker().(WorkerRunnerHost); ok {
 		return host.WorkerRunner()
 	}
 	return nil
@@ -1017,14 +1017,14 @@ func (b *Base) FlushPipeline(ctx context.Context) error {
 	return running.Flush(ctx)
 }
 
-// Broadcast sends a frame both downstream and upstream, so an event that the
+// BroadcastFrame sends a frame both downstream and upstream, so an event that the
 // whole pipeline has to see reaches processors on either side of this one.
 //
 // build is called once per direction: the two halves are distinct frames paired
 // by BroadcastSiblingID. The directions are processed on separate goroutines, so
 // a single shared frame would be mutated concurrently, and a consumer that sees
 // both halves can recognize the pair rather than reporting the event twice.
-func (b *Base) Broadcast(ctx context.Context, build func() frames.Frame) error {
+func (b *Base) BroadcastFrame(ctx context.Context, build func() frames.Frame) error {
 	down, up := build(), build()
 	down.Base().SetBroadcastSiblingID(up.ID())
 	up.Base().SetBroadcastSiblingID(down.ID())
@@ -1037,10 +1037,10 @@ func (b *Base) Broadcast(ctx context.Context, build func() frames.Frame) error {
 
 // BroadcastFrameInstance sends a copy of f both ways, as Broadcast does: each
 // half is a shallow copy of f with an id of its own (see frames.Copy). Prefer
-// Broadcast where the frame is built here; this is for a processor sending on a
+// BroadcastFrame where the frame is built here; this is for a processor sending on a
 // frame it did not create.
 func (b *Base) BroadcastFrameInstance(ctx context.Context, f frames.Frame) error {
-	return b.Broadcast(ctx, func() frames.Frame { return frames.Copy(f) })
+	return b.BroadcastFrame(ctx, func() frames.Frame { return frames.Copy(f) })
 }
 
 // BroadcastInterruption interrupts the pipeline from this processor: it drops
@@ -1059,7 +1059,7 @@ func (b *Base) BroadcastInterruption(ctx context.Context) error {
 	slog.DebugContext(ctx, "broadcasting interruption", "processor", b.name)
 	b.resetProcessTask()
 	b.stopAllMetrics(ctx)
-	return b.Broadcast(ctx, func() frames.Frame { return frames.NewInterruptionFrame() })
+	return b.BroadcastFrame(ctx, func() frames.Frame { return frames.NewInterruptionFrame() })
 }
 
 // MetricsStopper is an optional interface a processor implements when it times

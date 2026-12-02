@@ -710,13 +710,13 @@ func TestConstructorFields(t *testing.T) {
 	t.Run("function calls", func(t *testing.T) {
 		calls := []frames.FunctionCallFromLLM{{ToolCallID: "a", FunctionName: "one"}, {ToolCallID: "b", FunctionName: "two"}}
 		started := frames.NewFunctionCallsStartedFrame(calls)
-		if len(started.Calls) != 2 {
+		if len(started.FunctionCalls) != 2 {
 			t.Errorf("started = %+v, want both calls", started)
 		}
 
 		args := json.RawMessage(`{"x":1}`)
 		prog := frames.NewFunctionCallInProgressFrame("a", "one", args, true, "g1")
-		if prog.ToolCallID != "a" || prog.ToolName != "one" || string(prog.Args) != `{"x":1}` {
+		if prog.ToolCallID != "a" || prog.FunctionName != "one" || string(prog.Arguments) != `{"x":1}` {
 			t.Errorf("in-progress = %+v", prog)
 		}
 		if !prog.CancelOnInterruption || prog.GroupID != "g1" {
@@ -724,7 +724,7 @@ func TestConstructorFields(t *testing.T) {
 		}
 
 		res := frames.NewFunctionCallResultFrame("a", "one", args, "done")
-		if res.ToolCallID != "a" || res.Result != "done" || string(res.Args) != `{"x":1}` {
+		if res.ToolCallID != "a" || res.Result != "done" || string(res.Arguments) != `{"x":1}` {
 			t.Errorf("result = %+v", res)
 		}
 		// Whether generation re-runs is left to the aggregator unless something
@@ -741,7 +741,7 @@ func TestConstructorFields(t *testing.T) {
 		}
 
 		cancel := frames.NewFunctionCallCancelFrame("a", "one")
-		if cancel.ToolCallID != "a" || cancel.ToolName != "one" {
+		if cancel.ToolCallID != "a" || cancel.FunctionName != "one" {
 			t.Errorf("cancel = %+v", cancel)
 		}
 	})

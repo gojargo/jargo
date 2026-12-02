@@ -188,7 +188,7 @@ func TestBaseSetupState(t *testing.T) {
 	ctx := context.Background()
 	clk := clock.NewSystem()
 	fl := &flusher{}
-	linkChain(t, ctx, processor.Setup{Clock: clk, Running: fl}, e, c)
+	linkChain(t, ctx, processor.Setup{Clock: clk, PipelineWorker: fl}, e, c)
 
 	if e.Clock() != clk {
 		t.Error("Clock() is not the clock Setup was given")
@@ -249,10 +249,10 @@ func TestBaseBroadcast(t *testing.T) {
 	}
 	mustReceive[*frames.StartFrame](t, down.got, "StartFrame")
 
-	if err := mid.Broadcast(ctx, func() frames.Frame {
+	if err := mid.BroadcastFrame(ctx, func() frames.Frame {
 		return frames.NewTextFrame("both ways")
 	}); err != nil {
-		t.Fatalf("Broadcast: %v", err)
+		t.Fatalf("BroadcastFrame: %v", err)
 	}
 
 	gotDown := mustReceive[*frames.TextFrame](t, down.got, "TextFrame")

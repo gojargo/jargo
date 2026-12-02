@@ -136,7 +136,7 @@ func NewFunctionCallUserMute() *FunctionCallUserMute {
 func (s *FunctionCallUserMute) ShouldMute(f frames.Frame) bool {
 	switch fr := f.(type) {
 	case *frames.FunctionCallsStartedFrame:
-		for _, c := range fr.Calls {
+		for _, c := range fr.FunctionCalls {
 			s.active[c.ToolCallID] = struct{}{}
 		}
 	case *frames.FunctionCallResultFrame:

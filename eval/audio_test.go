@@ -62,7 +62,7 @@ func (s *fakeAudioSTT) ProcessFrame(ctx context.Context, f frames.Frame, dir pro
 		// there, which is not where the turn began.
 		md := frames.NewSTTMetadataFrame(s.Name(), 0)
 		md.UserTurnStrategies = turns.ExternalStrategies(turns.ExternalStrategiesConfig{})
-		if err := s.Broadcast(ctx, func() frames.Frame { return md }); err != nil {
+		if err := s.BroadcastFrame(ctx, func() frames.Frame { return md }); err != nil {
 			return err
 		}
 	}

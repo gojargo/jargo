@@ -280,7 +280,7 @@ func (c BackendToolCall) ToFrame() frames.Frame {
 		// FunctionCallsStartedFrame does; a backend reports its calls one at a
 		// time, so here it carries one.
 		return frames.NewExternalFunctionCallsStartedFrame([]frames.ExternalFunctionCall{
-			{ToolName: c.FunctionName, ToolCallID: c.ToolCallID},
+			{FunctionName: c.FunctionName, ToolCallID: c.ToolCallID},
 		})
 	case BackendToolCallInProgress:
 		return frames.NewExternalFunctionCallInProgressFrame(c.ToolCallID, c.FunctionName, c.Arguments)
@@ -884,24 +884,24 @@ func (b *BackendWorker) onFunctionCallFrame(ctx context.Context, f frames.Frame)
 	var calls []BackendToolCall
 	switch fr := f.(type) {
 	case *frames.FunctionCallsStartedFrame:
-		for _, call := range fr.Calls {
+		for _, call := range fr.FunctionCalls {
 			calls = append(calls, BackendToolCall{
 				Phase: BackendToolCallStarted, FunctionName: call.FunctionName, ToolCallID: call.ToolCallID, IsFinal: true,
 			})
 		}
 	case *frames.FunctionCallInProgressFrame:
 		calls = append(calls, BackendToolCall{
-			Phase: BackendToolCallInProgress, FunctionName: fr.ToolName, ToolCallID: fr.ToolCallID,
-			Arguments: fr.Args, IsFinal: true,
+			Phase: BackendToolCallInProgress, FunctionName: fr.FunctionName, ToolCallID: fr.ToolCallID,
+			Arguments: fr.Arguments, IsFinal: true,
 		})
 	case *frames.FunctionCallResultFrame:
 		calls = append(calls, BackendToolCall{
-			Phase: BackendToolCallResult, FunctionName: fr.ToolName, ToolCallID: fr.ToolCallID,
-			Arguments: fr.Args, Result: fr.Result, IsFinal: fr.Properties.Final(),
+			Phase: BackendToolCallResult, FunctionName: fr.FunctionName, ToolCallID: fr.ToolCallID,
+			Arguments: fr.Arguments, Result: fr.Result, IsFinal: fr.Properties.Final(),
 		})
 	case *frames.FunctionCallCancelFrame:
 		calls = append(calls, BackendToolCall{
-			Phase: BackendToolCallCanceled, FunctionName: fr.ToolName, ToolCallID: fr.ToolCallID, IsFinal: true,
+			Phase: BackendToolCallCanceled, FunctionName: fr.FunctionName, ToolCallID: fr.ToolCallID, IsFinal: true,
 		})
 	}
 	for _, call := range calls {

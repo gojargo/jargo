@@ -187,8 +187,8 @@ func (o *FunctionCalls) eventsFor(f frames.Frame) []FunctionCallEvent {
 	switch f := f.(type) {
 	case *frames.FunctionCallsStartedFrame:
 		at := o.now()
-		events := make([]FunctionCallEvent, 0, len(f.Calls))
-		for _, call := range f.Calls {
+		events := make([]FunctionCallEvent, 0, len(f.FunctionCalls))
+		for _, call := range f.FunctionCalls {
 			o.startedAt[call.ToolCallID] = at
 			e := FunctionCallEvent{
 				Kind:         FunctionCallStarted,
@@ -211,7 +211,7 @@ func (o *FunctionCalls) eventsFor(f frames.Frame) []FunctionCallEvent {
 		blocking := f.CancelOnInterruption
 		e := FunctionCallEvent{
 			Kind:         FunctionCallInProgress,
-			FunctionName: f.ToolName,
+			FunctionName: f.FunctionName,
 			ToolCallID:   f.ToolCallID,
 			Timestamp:    at,
 			GroupID:      f.GroupID,
@@ -220,7 +220,7 @@ func (o *FunctionCalls) eventsFor(f frames.Frame) []FunctionCallEvent {
 		}
 		delete(o.startedAt, f.ToolCallID)
 		if o.includeArguments() {
-			e.Arguments = f.Args
+			e.Arguments = f.Arguments
 		}
 		return []FunctionCallEvent{e}
 
@@ -234,7 +234,7 @@ func (o *FunctionCalls) eventsFor(f frames.Frame) []FunctionCallEvent {
 		if f.Error != "" {
 			kind = FunctionCallFailed
 		}
-		e := o.settles(kind, f.ToolName, f.ToolCallID)
+		e := o.settles(kind, f.FunctionName, f.ToolCallID)
 		e.Error = f.Error
 		if o.includeResults() && f.Error == "" {
 			e.Result = f.Result
@@ -248,7 +248,7 @@ func (o *FunctionCalls) eventsFor(f frames.Frame) []FunctionCallEvent {
 		if f.RunLLM {
 			kind = FunctionCallTimedOut
 		}
-		return []FunctionCallEvent{o.settles(kind, f.ToolName, f.ToolCallID)}
+		return []FunctionCallEvent{o.settles(kind, f.FunctionName, f.ToolCallID)}
 
 	default:
 		return nil

@@ -83,7 +83,7 @@ func NewUserTurnProcessor(cfg Config) *UserTurnProcessor {
 	p.turn = NewUserTurnControllerWithParams(cfg.Strategies, cfg.StrategiesParams, cfg.StopTimeout)
 	onIdle := func(ctx context.Context, c *UserIdleController) error {
 		quiet := c.QuietSecs()
-		_ = p.Broadcast(ctx, func() frames.Frame { return frames.NewUserTurnIdleFrame(quiet) })
+		_ = p.BroadcastFrame(ctx, func() frames.Frame { return frames.NewUserTurnIdleFrame(quiet) })
 		p.Events().Call(ctx, EventUserTurnIdle, p)
 		if cfg.OnIdle == nil {
 			return nil
@@ -92,7 +92,7 @@ func NewUserTurnProcessor(cfg Config) *UserTurnProcessor {
 	}
 	onWaiting := func(ctx context.Context, c *UserIdleController) error {
 		quiet := c.QuietSecs()
-		_ = p.Broadcast(ctx, func() frames.Frame { return frames.NewUserWaitingFrame(quiet) })
+		_ = p.BroadcastFrame(ctx, func() frames.Frame { return frames.NewUserWaitingFrame(quiet) })
 		p.Events().Call(ctx, EventUserWaiting, p)
 		if cfg.OnWaiting == nil {
 			return nil
@@ -114,7 +114,7 @@ func NewUserTurnProcessor(cfg Config) *UserTurnProcessor {
 			_ = p.PushFrame(ctx, f, dir)
 		},
 		Broadcast: func(ctx context.Context, build func() frames.Frame) {
-			_ = p.Broadcast(ctx, build)
+			_ = p.BroadcastFrame(ctx, build)
 		},
 	})
 	return p
@@ -215,7 +215,7 @@ func (p *UserTurnProcessor) Push(ctx context.Context, f frames.Frame, dir proces
 	return p.PushFrame(ctx, f, dir)
 }
 
-// Broadcast, which Emitter also requires, is promoted from processor.Base.
+// BroadcastFrame, which Emitter also requires, is promoted from processor.Base.
 
 // onTurnStarted announces the turn the strategies opened.
 func (p *UserTurnProcessor) onTurnStarted(
@@ -223,7 +223,7 @@ func (p *UserTurnProcessor) onTurnStarted(
 ) {
 	slog.Debug("user started speaking", "processor", p.Name(), "strategy", strategyName(strategy))
 	if params.EnableUserSpeakingFrames {
-		_ = p.Broadcast(ctx, func() frames.Frame { return frames.NewUserStartedSpeakingFrame() })
+		_ = p.BroadcastFrame(ctx, func() frames.Frame { return frames.NewUserStartedSpeakingFrame() })
 	}
 	// The idle watchdog tracks the turn whether or not the frame was emitted.
 	p.idle.Process(frames.NewUserStartedSpeakingFrame())
@@ -239,7 +239,7 @@ func (p *UserTurnProcessor) onTurnStopped(
 ) {
 	slog.Debug("user stopped speaking", "processor", p.Name(), "strategy", strategyName(strategy))
 	if params.EnableUserSpeakingFrames {
-		_ = p.Broadcast(ctx, func() frames.Frame { return frames.NewUserStoppedSpeakingFrame() })
+		_ = p.BroadcastFrame(ctx, func() frames.Frame { return frames.NewUserStoppedSpeakingFrame() })
 	}
 	p.idle.Process(frames.NewUserStoppedSpeakingFrame())
 	p.Events().Call(ctx, EventUserTurnStopped, p, strategy)
@@ -261,7 +261,7 @@ func (p *UserTurnProcessor) onInferenceTriggered(
 // already released.
 func (p *UserTurnProcessor) onSpeculationCanceled(ctx context.Context) {
 	slog.Debug("withdrawing the speculative reply", "processor", p.Name())
-	_ = p.Broadcast(ctx, func() frames.Frame { return frames.NewUserTurnResponseCancelFrame() })
+	_ = p.BroadcastFrame(ctx, func() frames.Frame { return frames.NewUserTurnResponseCancelFrame() })
 }
 
 // onTurnResumed reports the user speaking again in an open turn.

@@ -65,7 +65,7 @@ func New(cfg Config) *Processor {
 			// Taken once, outside the builder, so the frame sent each way
 			// reports the same moment.
 			ts := time.Now()
-			_ = p.Broadcast(ctx, func() frames.Frame {
+			_ = p.BroadcastFrame(ctx, func() frames.Frame {
 				return frames.NewVADUserStartedSpeakingFrame(startSecs, ts)
 			})
 		},
@@ -75,18 +75,18 @@ func New(cfg Config) *Processor {
 			// Taken once, outside the builder, so the frame sent each way
 			// reports the same moment.
 			ts := time.Now()
-			_ = p.Broadcast(ctx, func() frames.Frame {
+			_ = p.BroadcastFrame(ctx, func() frames.Frame {
 				return frames.NewVADUserStoppedSpeakingFrame(stopSecs, ts)
 			})
 		},
 		OnSpeechActivity: func(ctx context.Context) {
-			_ = p.Broadcast(ctx, func() frames.Frame { return frames.NewUserSpeakingFrame() })
+			_ = p.BroadcastFrame(ctx, func() frames.Frame { return frames.NewUserSpeakingFrame() })
 		},
 		OnPushFrame: func(ctx context.Context, f frames.Frame, dir processor.Direction) {
 			_ = p.PushFrame(ctx, f, dir)
 		},
 		OnBroadcastFrame: func(ctx context.Context, build func() frames.Frame) {
-			_ = p.Broadcast(ctx, build)
+			_ = p.BroadcastFrame(ctx, build)
 		},
 	}, controller.Config{
 		AudioIdleTimeout:     cfg.AudioIdleTimeout,

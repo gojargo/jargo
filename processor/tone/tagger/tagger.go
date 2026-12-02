@@ -274,7 +274,7 @@ func (t *Tagger) ProcessFrame(ctx context.Context, f frames.Frame, dir processor
 
 	switch f.(type) {
 	case *frames.StartFrame:
-		return t.Broadcast(ctx, func() frames.Frame { return frames.NewExpressionMetadataFrame(t.Name()) })
+		return t.BroadcastFrame(ctx, func() frames.Frame { return frames.NewExpressionMetadataFrame(t.Name()) })
 	case *frames.LLMFullResponseStartFrame:
 		t.startReply()
 	}

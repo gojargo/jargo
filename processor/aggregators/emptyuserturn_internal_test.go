@@ -19,7 +19,7 @@ func TestEmptyTurnRecoveryIsOffInExplicitRealtimeMode(t *testing.T) {
 func TestEmptyTurnRecoveryIsOffWhenARealtimeServiceAnnouncesItself(t *testing.T) {
 	pair := New(frames.NewLLMContext(""))
 	f := frames.NewLLMServiceMetadataFrame("FakeRealtimeLLM")
-	f.Realtime = true
+	f.IsRealtimeService = true
 	pair.User().handleLLMServiceMetadata(f)
 	if pair.User().emptyUserTurn != nil {
 		t.Fatal("empty user turn recovery is on after a realtime service announced itself")

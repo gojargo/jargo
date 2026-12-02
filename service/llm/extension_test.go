@@ -586,7 +586,7 @@ func TestAnExtensionToolsCallStartIsAnnouncedOnlyIfTheToolAsks(t *testing.T) {
 	var started []string
 	for _, f := range down {
 		if fr, ok := f.(*frames.FunctionCallsStartedFrame); ok {
-			for _, c := range fr.Calls {
+			for _, c := range fr.FunctionCalls {
 				started = append(started, c.FunctionName)
 			}
 		}

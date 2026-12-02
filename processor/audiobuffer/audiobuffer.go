@@ -407,7 +407,7 @@ func (p *Processor) attachTurnTracker() {
 	if p.turnTrackerAttached {
 		return
 	}
-	running := p.Running()
+	running := p.PipelineWorker()
 	var tracker processor.TurnTracker
 	if running != nil {
 		tracker = running.TurnTracker()

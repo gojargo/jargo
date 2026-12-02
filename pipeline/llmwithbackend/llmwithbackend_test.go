@@ -70,7 +70,7 @@ func (f *textFrontend) BackendRoleObjection(role llm.BackendRole) string {
 
 func (f *textFrontend) ServiceMetadataFrame() frames.ServiceMetadata {
 	md := frames.NewLLMServiceMetadataFrame(f.Name())
-	md.Realtime = f.realtime
+	md.IsRealtimeService = f.realtime
 	return md
 }
 
@@ -483,8 +483,9 @@ func (r *recordingFrontend) PushFrame(_ context.Context, f frames.Frame, _ proce
 	return nil
 }
 
-// Broadcast records one instance of the frame, standing for both directions.
-func (r *recordingFrontend) Broadcast(_ context.Context, build func() frames.Frame) error {
+// BroadcastFrame records one instance of the frame, standing for both
+// directions.
+func (r *recordingFrontend) BroadcastFrame(_ context.Context, build func() frames.Frame) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.broadcast = append(r.broadcast, build())
@@ -566,7 +567,7 @@ func TestTheBackendsCallsAreReportedAndNothingElseHappensToThem(t *testing.T) {
 		t.Fatalf("pushed %v, want one report", frontend.pushed)
 	}
 	pushed, ok := frontend.pushed[0].(*frames.ExternalFunctionCallInProgressFrame)
-	if !ok || pushed.ToolName != "get_weather" || pushed.ToolCallID != "toolu_1" {
+	if !ok || pushed.FunctionName != "get_weather" || pushed.ToolCallID != "toolu_1" {
 		t.Errorf("pushed %v", frontend.pushed[0])
 	}
 	// The call is also recorded in the conversation, silently, so the frontend
@@ -906,7 +907,7 @@ func TestADelegateCallIsAnnouncedWhenItStarts(t *testing.T) {
 	var started []string
 	for _, f := range down {
 		if fr, ok := f.(*frames.FunctionCallsStartedFrame); ok {
-			for _, c := range fr.Calls {
+			for _, c := range fr.FunctionCalls {
 				started = append(started, c.FunctionName)
 			}
 		}
@@ -973,9 +974,9 @@ func TestALocalBackendIsHeardThroughTheFrontendsConversation(t *testing.T) {
 		case *frames.ExternalFunctionCallsStartedFrame:
 			started = append(started, fr)
 		case *frames.ExternalFunctionCallInProgressFrame:
-			reported = append(reported, "in progress "+fr.ToolName)
+			reported = append(reported, "in progress "+fr.FunctionName)
 		case *frames.ExternalFunctionCallResultFrame:
-			reported = append(reported, "result "+fr.ToolName)
+			reported = append(reported, "result "+fr.FunctionName)
 		}
 	}
 
@@ -1002,7 +1003,8 @@ func TestALocalBackendIsHeardThroughTheFrontendsConversation(t *testing.T) {
 		t.Errorf("appended %+v, want %+v in either order, then %+v", appended, silent, spoken)
 	}
 	// The backend's own call reached the frontend's pipeline as a report only.
-	if len(started) != 1 || len(started[0].Calls) != 1 || started[0].Calls[0].ToolName != "get_weather" {
+	if len(started) != 1 || len(started[0].FunctionCalls) != 1 ||
+		started[0].FunctionCalls[0].FunctionName != "get_weather" {
 		t.Errorf("started %+v", started)
 	}
 	if !slices.Equal(reported, []string{"in progress get_weather", "result get_weather"}) {

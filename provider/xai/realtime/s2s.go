@@ -1176,7 +1176,7 @@ func (s *LLMService) speechStarted(ctx context.Context) {
 	s.responseCreateOwed = false
 	s.mu.Unlock()
 	s.truncateAudioResponse(ctx)
-	_ = s.Broadcast(ctx, func() frames.Frame { return frames.NewProposedUserStartedSpeakingFrame() })
+	_ = s.BroadcastFrame(ctx, func() frames.Frame { return frames.NewProposedUserStartedSpeakingFrame() })
 }
 
 // speechStopped takes the session's report that the user has stopped speaking,
@@ -1185,7 +1185,7 @@ func (s *LLMService) speechStopped(ctx context.Context) {
 	if !s.cfg.serverVAD() {
 		return
 	}
-	_ = s.Broadcast(ctx, func() frames.Frame { return frames.NewProposedUserStoppedSpeakingFrame() })
+	_ = s.BroadcastFrame(ctx, func() frames.Frame { return frames.NewProposedUserStoppedSpeakingFrame() })
 }
 
 // configureSession sends the session configuration once the server has opened
@@ -1254,7 +1254,7 @@ func (s *LLMService) CanGenerateMetrics() bool { return true }
 // turn is ever opened or closed.
 func (s *LLMService) ServiceMetadataFrame() frames.ServiceMetadata {
 	f := frames.NewLLMServiceMetadataFrame(s.Name())
-	f.Realtime = true
+	f.IsRealtimeService = true
 	if s.cfg.serverVAD() {
 		f.UserTurnStrategies = turns.ExternalStrategies(turns.ExternalStrategiesConfig{})
 	}

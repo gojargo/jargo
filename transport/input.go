@@ -197,7 +197,7 @@ func (bi *BaseInput) PushTransportMessage(ctx context.Context, raw []byte) {
 // sent the message. The frame carries participantID as its ParticipantID, so
 // whatever handles the message can tell whose it was.
 func (bi *BaseInput) PushParticipantMessage(ctx context.Context, raw []byte, participantID string) {
-	_ = bi.Broadcast(ctx, func() frames.Frame {
+	_ = bi.BroadcastFrame(ctx, func() frames.Frame {
 		f := frames.NewInputTransportMessageFrame(raw)
 		f.ParticipantID = participantID
 		return f

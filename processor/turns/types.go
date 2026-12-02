@@ -96,9 +96,9 @@ func DefaultStoppedParams() UserTurnStoppedParams {
 type Emitter interface {
 	// Push sends a frame to the neighbor in dir.
 	Push(ctx context.Context, f frames.Frame, dir processor.Direction) error
-	// Broadcast builds one frame per direction and sends them both ways. It takes
+	// BroadcastFrame builds one frame per direction and sends them both ways. It takes
 	// a constructor rather than a frame because the two directions must not share
 	// one instance: each is processed on its own goroutine, and a frame is owned
 	// by a single goroutine at a time.
-	Broadcast(ctx context.Context, build func() frames.Frame) error
+	BroadcastFrame(ctx context.Context, build func() frames.Frame) error
 }

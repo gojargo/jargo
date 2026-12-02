@@ -251,7 +251,7 @@ func (o *UserBotLatency) timeToolCall(data processor.FramePushed) bool {
 	switch f := data.Frame.(type) {
 	case *frames.FunctionCallInProgressFrame:
 		o.callStarts[f.ToolCallID] = FunctionCallMetrics{
-			FunctionName: f.ToolName,
+			FunctionName: f.FunctionName,
 			StartTime:    o.now(),
 		}
 	case *frames.FunctionCallResultFrame:

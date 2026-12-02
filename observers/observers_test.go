@@ -40,7 +40,7 @@ func TestBroadcastSiblingCountedOnce(t *testing.T) {
 	push(o, frames.NewBotStartedSpeakingFrame(), processor.Downstream)
 	started, ended = 0, 0
 
-	// The user barges in. UserTurnProcessor.Broadcast builds one frame per
+	// The user barges in. UserTurnProcessor.BroadcastFrame builds one frame per
 	// direction and pairs them, so both halves reach the observer.
 	down := frames.NewUserStartedSpeakingFrame()
 	up := frames.NewUserStartedSpeakingFrame()

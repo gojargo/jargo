@@ -141,7 +141,7 @@ func (c *connector) updateAgentTextObserver(ctx context.Context) {
 	if observing {
 		return
 	}
-	host, ok := c.svc.Running().(observerHost)
+	host, ok := c.svc.PipelineWorker().(observerHost)
 	if !ok {
 		slog.Warn("soniox stt: echo cancellation needs a pipeline worker to observe the bot's speech")
 		return
@@ -166,7 +166,7 @@ func (c *connector) stopAgentTextObserver(ctx context.Context) {
 	c.sender = nil
 	c.mu.Unlock()
 	if o != nil && c.svc != nil {
-		if host, ok := c.svc.Running().(observerHost); ok {
+		if host, ok := c.svc.PipelineWorker().(observerHost); ok {
 			host.RemoveObserver(o)
 		}
 	}

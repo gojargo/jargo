@@ -51,7 +51,7 @@ func externalCall(phase string) frames.Frame {
 	switch phase {
 	case "started":
 		return frames.NewExternalFunctionCallsStartedFrame(
-			[]frames.ExternalFunctionCall{{ToolName: "get_weather", ToolCallID: "toolu_1"}})
+			[]frames.ExternalFunctionCall{{FunctionName: "get_weather", ToolCallID: "toolu_1"}})
 	case "in_progress":
 		return frames.NewExternalFunctionCallInProgressFrame("toolu_1", "get_weather", args)
 	default:
@@ -90,8 +90,8 @@ func TestExternalCallsAnnouncedTogetherAreEachReportedStarted(t *testing.T) {
 	o := callObserver(map[string]FunctionCallReportLevel{"*": ReportFull})
 
 	sent := reportCalls(o, frames.NewExternalFunctionCallsStartedFrame([]frames.ExternalFunctionCall{
-		{ToolName: "get_weather", ToolCallID: "toolu_1"},
-		{ToolName: "get_time", ToolCallID: "toolu_2"},
+		{FunctionName: "get_weather", ToolCallID: "toolu_1"},
+		{FunctionName: "get_time", ToolCallID: "toolu_2"},
 	}))
 
 	want := []string{TypeLLMFunctionCallStart, TypeLLMFunctionCallStart}
