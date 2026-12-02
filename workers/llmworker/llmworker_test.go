@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -971,5 +972,74 @@ func TestFramesAToolQueuesTogetherAreHeld(t *testing.T) {
 	if !waitFor(3*time.Second, func() bool { return len(h.sink.appended()) == 2 }) {
 		t.Errorf("the pipeline saw %v after the call, want both held frames released",
 			h.sink.appended())
+	}
+}
+
+// runCanceled runs one of the worker's tools the way the model would, with the
+// call canceled while the handler is still running, as an interruption or the
+// call's timeout does.
+func (h *harness) runCanceled(t *testing.T, name string, gate chan struct{}) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(h.ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = h.llm.handler(t, name)(ctx, llm.FunctionCallParams{
+			FunctionName: name,
+			ToolCallID:   "call-1",
+			Arguments:    json.RawMessage(`{}`),
+			Result: func(context.Context, string, *frames.FunctionCallResultProperties) error {
+				return nil
+			},
+		})
+	}()
+	waitFor(3*time.Second, h.worker.ToolCallActive)
+	cancel()
+	close(gate)
+	<-done
+}
+
+// TestACanceledCallStillReleasesWhatItHeldInOrder checks a call canceled while
+// it runs still waits for the pipeline to settle before releasing what it held,
+// rather than giving up on the flush because the call's context is done.
+func TestACanceledCallStillReleasesWhatItHeldInOrder(t *testing.T) {
+	logs := captureWarnings(t)
+	gate := make(chan struct{})
+	var h *harness
+	h = newHarness(t, &h, nil, func(hp **harness) []frames.Tool {
+		return []frames.Tool{gatedTool(hp, "queueing", gate, func(ctx context.Context, h *harness) {
+			h.worker.QueueFrame(ctx, appendFrame("held"))
+		})}
+	})
+
+	h.runCanceled(t, "queueing", gate)
+
+	if !waitFor(3*time.Second, func() bool { return len(h.sink.appended()) == 1 }) {
+		t.Errorf("the pipeline saw %v, want the held frame released", h.sink.appended())
+	}
+	if strings.Contains(logs.String(), "did not settle") {
+		t.Errorf("the flush gave up on the canceled call's context:\n%s", logs)
+	}
+}
+
+// TestACanceledCallStillEndsTheSessionItAskedToEnd checks an ending a call asked
+// for still drains the pipeline and reaches the bus when the call is canceled.
+func TestACanceledCallStillEndsTheSessionItAskedToEnd(t *testing.T) {
+	logs := captureWarnings(t)
+	gate := make(chan struct{})
+	var h *harness
+	h = newHarness(t, &h, nil, func(hp **harness) []frames.Tool {
+		return []frames.Tool{gatedTool(hp, "closing", gate, func(ctx context.Context, h *harness) {
+			h.worker.End(ctx, "the tool asked")
+		})}
+	})
+
+	h.runCanceled(t, "closing", gate)
+
+	if !waitFor(3*time.Second, func() bool { return h.bus.seen(&bus.EndMessage{}) }) {
+		t.Error("the session never ended once the canceled call finished")
+	}
+	if strings.Contains(logs.String(), "without draining") {
+		t.Errorf("the ending gave up draining on the canceled call's context:\n%s", logs)
 	}
 }

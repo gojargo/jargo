@@ -337,7 +337,13 @@ func (w *Worker) track(handler llm.FunctionCallHandler) llm.FunctionCallHandler 
 
 // finishCall records that a call of this worker's ended, and once the last one
 // has, releases what was held for them.
+//
+// The call's context is canceled when the call is (an interruption, its
+// timeout), and what follows still has to happen in full: the flush waits for
+// the result to be processed before releasing what was held, and an ending or
+// a handover the call asked for drains the pipeline and reaches the bus.
 func (w *Worker) finishCall(ctx context.Context) {
+	ctx = context.WithoutCancel(ctx)
 	w.mu.Lock()
 	w.inflight--
 	last := w.inflight <= 0

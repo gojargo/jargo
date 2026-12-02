@@ -581,7 +581,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
-- **Frames a tool handler queues several at a time are held.**
+- **A canceled tool call still settles what it asked for.** When the LLM
+  service canceled a worker's tool call (an interruption, the call's timeout),
+  the flush that orders what the call held behind its result gave up at once
+  on the canceled context, and an ending or handover the call asked for
+  skipped draining the pipeline. They now run in full.
+
+- **Breaking:** **Frames a tool handler queues several at a time are held.**
   `llmworker.Worker.QueueFrames` takes the handler's context and queues each
   frame through the worker's `QueueFrame`; the promoted pipeline worker
   method it replaces queued them straight into the pipeline, possibly ahead of
