@@ -189,15 +189,15 @@ func (o *FunctionCalls) eventsFor(f frames.Frame) []FunctionCallEvent {
 		at := o.now()
 		events := make([]FunctionCallEvent, 0, len(f.Calls))
 		for _, call := range f.Calls {
-			o.startedAt[call.ID] = at
+			o.startedAt[call.ToolCallID] = at
 			e := FunctionCallEvent{
 				Kind:         FunctionCallStarted,
-				FunctionName: call.Name,
-				ToolCallID:   call.ID,
+				FunctionName: call.FunctionName,
+				ToolCallID:   call.ToolCallID,
 				Timestamp:    at,
 			}
 			if o.includeArguments() {
-				e.Arguments = call.Args
+				e.Arguments = call.Arguments
 			}
 			events = append(events, e)
 		}

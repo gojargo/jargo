@@ -134,9 +134,9 @@ func TestATimeoutCancelsTheHandlerBeforeItsSideEffect(t *testing.T) {
 func TestATimeoutNotifiesTheApplication(t *testing.T) {
 	svc := llm.New("FakeToolLLM", &advertisedToolGen{}, llm.WithFunctionCallTimeout(callDeadline))
 	var canceled ids
-	svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.ToolCall) {
+	svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.FunctionCallFromLLM) {
 		for _, c := range calls {
-			canceled.add(c.ID)
+			canceled.add(c.ToolCallID)
 		}
 	})
 	var sideEffects, rolledBack ids

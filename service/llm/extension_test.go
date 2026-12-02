@@ -572,11 +572,11 @@ func TestAnExtensionToolsCallStartIsAnnouncedOnlyIfTheToolAsks(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var notified []string
-	svc.OnFunctionCallsStarted(func(_ context.Context, calls []frames.ToolCall) {
+	svc.OnFunctionCallsStarted(func(_ context.Context, calls []frames.FunctionCallFromLLM) {
 		mu.Lock()
 		defer mu.Unlock()
 		for _, c := range calls {
-			notified = append(notified, c.Name)
+			notified = append(notified, c.FunctionName)
 		}
 	})
 
@@ -587,7 +587,7 @@ func TestAnExtensionToolsCallStartIsAnnouncedOnlyIfTheToolAsks(t *testing.T) {
 	for _, f := range down {
 		if fr, ok := f.(*frames.FunctionCallsStartedFrame); ok {
 			for _, c := range fr.Calls {
-				started = append(started, c.Name)
+				started = append(started, c.FunctionName)
 			}
 		}
 	}

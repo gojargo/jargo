@@ -1013,9 +1013,9 @@ func TestFunctionCallUserMute(t *testing.T) {
 		t.Error("no calls in flight: want unmuted")
 	}
 
-	started := frames.NewFunctionCallsStartedFrame([]frames.ToolCall{
-		{ID: "a", Name: "lookup"},
-		{ID: "b", Name: "book"},
+	started := frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
+		{ToolCallID: "a", FunctionName: "lookup"},
+		{ToolCallID: "b", FunctionName: "book"},
 	})
 	if !s.ShouldMute(started) {
 		t.Error("calls in flight: want muted")
@@ -1793,7 +1793,7 @@ func TestStartStrategyBaseEmitsNoStartedFrameWhenToldNotTo(t *testing.T) {
 func TestFunctionCallUserMuteARepeatedResultStaysUnmuted(t *testing.T) {
 	s := NewFunctionCallUserMute()
 
-	if !s.ShouldMute(frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "1", Name: "fn"}})) {
+	if !s.ShouldMute(frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "1", FunctionName: "fn"}})) {
 		t.Fatal("a call in flight: want muted")
 	}
 	result := frames.NewFunctionCallResultFrame("1", "fn", nil, "ok")

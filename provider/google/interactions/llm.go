@@ -204,13 +204,15 @@ func (s *LLMService) infer(ctx context.Context, req *http.Request) (interaction,
 // The conversation advertises no tools, but the service's own may still be
 // offered, and the calls the model makes to them are run.
 func (s *LLMService) Generate(ctx context.Context, convo *frames.LLMContext, emit llm.Emit) error {
-	var calls []frames.ToolCall
+	var calls []frames.FunctionCallFromLLM
 	err := s.processContext(ctx, convo, emit, func(call frames.ToolCall) error {
-		calls = append(calls, call)
+		calls = append(calls, frames.FunctionCallFromLLM{
+			FunctionName: call.Name, ToolCallID: call.ID, Arguments: call.Args, Context: convo,
+		})
 		return nil
 	})
 	if err == nil && len(calls) > 0 {
-		return s.RunFunctionCalls(ctx, convo, calls)
+		return s.RunFunctionCalls(ctx, calls)
 	}
 	return err
 }

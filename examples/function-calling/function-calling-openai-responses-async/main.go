@@ -202,7 +202,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 		slog.Error("LLM connection error", "err", msg)
 	})
 
-	model.OnFunctionCallsStarted(func(ctx context.Context, _ []frames.ToolCall) {
+	model.OnFunctionCallsStarted(func(ctx context.Context, _ []frames.FunctionCallFromLLM) {
 		// Avoid appending this filler message to the LLM context: it would alter
 		// the conversation history and keep the service's previous-response
 		// continuation from matching, forcing a full context resend.
@@ -211,9 +211,9 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 		_ = tts.QueueFrame(ctx, speak, processor.Downstream)
 	})
 
-	model.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.ToolCall) {
+	model.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.FunctionCallFromLLM) {
 		for _, call := range calls {
-			slog.Info("Function call canceled", "function", call.Name, "tool_call_id", call.ID)
+			slog.Info("Function call canceled", "function", call.FunctionName, "tool_call_id", call.ToolCallID)
 		}
 	})
 

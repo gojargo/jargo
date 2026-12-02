@@ -73,7 +73,7 @@ func awaitCount(t *testing.T, count func() int, n int, what string) {
 // text around it.
 func toolTurn(id, name, result string) []frames.Frame {
 	return []frames.Frame{
-		frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: id, Name: name}}),
+		frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: id, FunctionName: name}}),
 		inProgress(id, name, nil),
 		frames.NewFunctionCallResultFrame(id, name, nil, result),
 	}
@@ -121,9 +121,9 @@ func TestSeveralResultsShareOneDeferredRun(t *testing.T) {
 	task, count, stop := assistantUpstream(t, frames.NewLLMContext("system"))
 
 	task.QueueFrame(frames.NewBotStartedSpeakingFrame())
-	task.QueueFrame(frames.NewFunctionCallsStartedFrame([]frames.ToolCall{
-		{ID: "c1", Name: "get_weather"},
-		{ID: "c2", Name: "get_traffic"},
+	task.QueueFrame(frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
+		{ToolCallID: "c1", FunctionName: "get_weather"},
+		{ToolCallID: "c2", FunctionName: "get_traffic"},
 	}))
 	for _, f := range []frames.Frame{
 		inProgress("c1", "get_weather", nil),

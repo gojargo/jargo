@@ -198,13 +198,13 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 		return err
 	}
 
-	model.OnFunctionCallsStarted(func(ctx context.Context, _ []frames.ToolCall) {
+	model.OnFunctionCallsStarted(func(ctx context.Context, _ []frames.FunctionCallFromLLM) {
 		_ = tts.QueueFrame(ctx, frames.NewTTSSpeakFrame("Let me check on that."), processor.Downstream)
 	})
 
-	model.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.ToolCall) {
+	model.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.FunctionCallFromLLM) {
 		for _, call := range calls {
-			slog.Info("Function call canceled", "function", call.Name, "tool_call_id", call.ID)
+			slog.Info("Function call canceled", "function", call.FunctionName, "tool_call_id", call.ToolCallID)
 		}
 	})
 

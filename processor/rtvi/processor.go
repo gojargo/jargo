@@ -306,8 +306,8 @@ func (o *Observer) functionCallMessagesFor(f frames.Frame) ([]Message, bool) {
 		// reported on its own, at its own level.
 		var msgs []Message
 		for _, call := range fr.Calls {
-			if level := o.reportLevelFor(call.Name); level != ReportDisabled {
-				msgs = append(msgs, LLMFunctionCallStart(call.Name, level))
+			if level := o.reportLevelFor(call.FunctionName); level != ReportDisabled {
+				msgs = append(msgs, LLMFunctionCallStart(call.FunctionName, level))
 			}
 		}
 		return msgs, true

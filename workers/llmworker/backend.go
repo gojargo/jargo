@@ -403,7 +403,7 @@ type BackendLLM interface {
 	// at its provider's default.
 	SetUseProviderThinkingDefault(on bool)
 	// CancelFunctionCalls cancels every function call in flight.
-	CancelFunctionCalls(ctx context.Context, reason string) []frames.ToolCall
+	CancelFunctionCalls(ctx context.Context, reason string) []frames.FunctionCallFromLLM
 	llm.BackendRoleObjector
 }
 
@@ -886,7 +886,7 @@ func (b *BackendWorker) onFunctionCallFrame(ctx context.Context, f frames.Frame)
 	case *frames.FunctionCallsStartedFrame:
 		for _, call := range fr.Calls {
 			calls = append(calls, BackendToolCall{
-				Phase: BackendToolCallStarted, FunctionName: call.Name, ToolCallID: call.ID, IsFinal: true,
+				Phase: BackendToolCallStarted, FunctionName: call.FunctionName, ToolCallID: call.ToolCallID, IsFinal: true,
 			})
 		}
 	case *frames.FunctionCallInProgressFrame:

@@ -1341,8 +1341,8 @@ func (s *LLMService) runToolCall(ctx context.Context, ev *protocol.ServerEvent) 
 	if len(args) == 0 {
 		args = json.RawMessage("{}")
 	}
-	call := frames.ToolCall{ID: ev.CallID, Name: name, Args: args}
-	if err := s.RunFunctionCalls(ctx, convo, []frames.ToolCall{call}); err != nil {
+	call := frames.FunctionCallFromLLM{FunctionName: name, ToolCallID: ev.CallID, Arguments: args, Context: convo}
+	if err := s.RunFunctionCalls(ctx, []frames.FunctionCallFromLLM{call}); err != nil {
 		slog.ErrorContext(ctx, "running a tool call failed", "service", s.Name(),
 			"function", name, "err", err)
 	}

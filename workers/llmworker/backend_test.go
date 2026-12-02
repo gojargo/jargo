@@ -117,7 +117,7 @@ func (s *scriptedLLM) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 		}
 	}
 	if len(calls) > 0 {
-		if err := s.RunFunctionCalls(ctx, convo, calls); err != nil {
+		if err := s.RunFunctionCalls(ctx, callsFromLLM(convo, calls)); err != nil {
 			return err
 		}
 		if s.settle > 0 {
@@ -1201,4 +1201,13 @@ func TestAChainedRequestReportsAtEachStepAndIdlesAtTheEnd(t *testing.T) {
 	if idles != 1 || !isIdle(events[len(events)-1]) {
 		t.Errorf("events = %+v, want one idle, at the end", events)
 	}
+}
+
+// callsFromLLM pairs scripted tool calls with the conversation they were made in.
+func callsFromLLM(convo *frames.LLMContext, calls []frames.ToolCall) []frames.FunctionCallFromLLM {
+	out := make([]frames.FunctionCallFromLLM, len(calls))
+	for i, c := range calls {
+		out[i] = frames.FunctionCallFromLLM{FunctionName: c.Name, ToolCallID: c.ID, Arguments: c.Args, Context: convo}
+	}
+	return out
 }

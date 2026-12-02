@@ -311,14 +311,14 @@ func WithContinuousGeneration() Option {
 }
 
 // FunctionCallsHandler is notified about the tool calls of one response.
-type FunctionCallsHandler func(ctx context.Context, calls []frames.ToolCall)
+type FunctionCallsHandler func(ctx context.Context, calls []frames.FunctionCallFromLLM)
 
 // CompletionTimeoutHandler is notified when a generation timed out waiting for
 // the provider.
 type CompletionTimeoutHandler func(ctx context.Context)
 
 // FunctionCallFilter narrows the calls one response requested to the ones that
-// should actually run. It is given the conversation the calls were made in and
+// should actually run. Each call carries the conversation it was made in. It
 // returns the calls to keep, in the order they should run.
 //
 // It exists for a provider that reports the calls it finds across the whole
@@ -327,7 +327,7 @@ type CompletionTimeoutHandler func(ctx context.Context)
 // first one's result, and running it twice would repeat whatever the tool did.
 // A dropped call raises no event, no frame and no handler: for everything
 // downstream, the response did not request it.
-type FunctionCallFilter func(convo *frames.LLMContext, calls []frames.ToolCall) []frames.ToolCall
+type FunctionCallFilter func(calls []frames.FunctionCallFromLLM) []frames.FunctionCallFromLLM
 
 // WithFunctionCallFilter decides, per response, which of the calls the model
 // requested are run. The default runs all of them.
@@ -363,6 +363,11 @@ type functionCall struct {
 	// timeoutTask bounds how long the call may take. It is nil when no bound
 	// applies.
 	timeoutTask *tasks.Task
+}
+
+// fromLLM is the call as the model returned it.
+func (c *functionCall) fromLLM() frames.FunctionCallFromLLM {
+	return frames.FunctionCallFromLLM{FunctionName: c.name, ToolCallID: c.toolCallID, Arguments: c.args, Context: c.convo}
 }
 
 // SettingsHolder is an optional interface a Generator implements when part of
@@ -642,7 +647,7 @@ func (b *Base) reportGenerationFailure(ctx context.Context, err error) {
 
 // notify runs one of the two callbacks about tool calls as a task of its own,
 // tracked so Cleanup waits for it.
-func (b *Base) notify(ctx context.Context, name string, h FunctionCallsHandler, calls []frames.ToolCall) {
+func (b *Base) notify(ctx context.Context, name string, h FunctionCallsHandler, calls []frames.FunctionCallFromLLM) {
 	if h == nil || len(calls) == 0 {
 		return
 	}
@@ -1793,7 +1798,7 @@ func (b *Base) runWithTools(ctx context.Context, convo *frames.LLMContext, tg To
 	// model made them, so they still run; a provider reports only the calls it
 	// knows to be complete.
 	if ctx.Err() == nil && (genErr == nil || len(calls) > 0) {
-		launchCalls, err := b.announceFunctionCalls(ctx, convo, calls)
+		launchCalls, err := b.announceFunctionCalls(ctx, functionCallsFromLLM(convo, calls))
 		if err != nil {
 			return err
 		}
@@ -1813,12 +1818,10 @@ func (b *Base) runWithTools(ctx context.Context, convo *frames.LLMContext, tg To
 // continuously calls it directly, since its calls arrive on its own protocol
 // rather than out of a generation the base drove.
 //
-// convo is the conversation the calls belong to, which is what the results are
+// Each call carries the conversation it belongs to, which is what its result is
 // written back into.
-func (b *Base) RunFunctionCalls(
-	ctx context.Context, convo *frames.LLMContext, calls []frames.ToolCall,
-) error {
-	launch, err := b.announceFunctionCalls(ctx, convo, calls)
+func (b *Base) RunFunctionCalls(ctx context.Context, calls []frames.FunctionCallFromLLM) error {
+	launch, err := b.announceFunctionCalls(ctx, calls)
 	if err != nil {
 		return err
 	}
@@ -1830,12 +1833,10 @@ func (b *Base) RunFunctionCalls(
 // and tracks them, so an interruption from here on cancels them. It returns
 // what sets them going, which the base calls once the response that asked for
 // them has ended.
-func (b *Base) announceFunctionCalls(
-	ctx context.Context, convo *frames.LLMContext, calls []frames.ToolCall,
-) (func(), error) {
+func (b *Base) announceFunctionCalls(ctx context.Context, calls []frames.FunctionCallFromLLM) (func(), error) {
 	noop := func() {}
-	if b.callFilter != nil {
-		calls = b.callFilter(convo, calls)
+	if b.callFilter != nil && len(calls) > 0 {
+		calls = b.callFilter(calls)
 	}
 	if len(calls) == 0 {
 		return noop, nil
@@ -1868,14 +1869,24 @@ func (b *Base) announceFunctionCalls(
 			return noop, err
 		}
 	}
-	return b.runFunctionCalls(ctx, convo, calls), nil
+	return b.runFunctionCalls(ctx, calls), nil
+}
+
+// functionCallsFromLLM pairs the calls a generation produced with the
+// conversation they were made in.
+func functionCallsFromLLM(convo *frames.LLMContext, calls []frames.ToolCall) []frames.FunctionCallFromLLM {
+	out := make([]frames.FunctionCallFromLLM, len(calls))
+	for i, c := range calls {
+		out[i] = frames.FunctionCallFromLLM{FunctionName: c.Name, ToolCallID: c.ID, Arguments: c.Args, Context: convo}
+	}
+	return out
 }
 
 // userVisibleCalls drops the calls of the extensions' internal tools, leaving
 // the ones announced. It returns the calls untouched when there is nothing to
 // drop, which is every response but the rare one that calls such a tool.
-func (b *Base) userVisibleCalls(calls []frames.ToolCall) []frames.ToolCall {
-	internal := func(c frames.ToolCall) bool { return b.isInternalExtensionTool(c.Name) }
+func (b *Base) userVisibleCalls(calls []frames.FunctionCallFromLLM) []frames.FunctionCallFromLLM {
+	internal := func(c frames.FunctionCallFromLLM) bool { return b.isInternalExtensionTool(c.FunctionName) }
 	if !slices.ContainsFunc(calls, internal) {
 		return calls
 	}
@@ -1895,26 +1906,26 @@ func (b *Base) userVisibleCalls(calls []frames.ToolCall) []frames.ToolCall {
 // The calls share a group id, which is how the aggregator recognizes them as one
 // batch and answers the batch with a single inference once the last of them has
 // reported, rather than once per call.
-func (b *Base) runFunctionCalls(ctx context.Context, convo *frames.LLMContext, calls []frames.ToolCall) func() {
+func (b *Base) runFunctionCalls(ctx context.Context, calls []frames.FunctionCallFromLLM) func() {
 	groupID := ""
 	if b.groupCalls {
 		groupID = uuid.NewString()
 	}
 	tracked := make([]*functionCall, 0, len(calls))
 	for _, c := range calls {
-		item, claimed := b.lookupFunction(c.Name)
+		item, claimed := b.lookupFunction(c.FunctionName)
 		if !claimed {
 			// Nothing claims it, so say which of the two ways that happened before
 			// the missing-function handler answers the model.
-			b.logMissingFunction(ctx, c.Name, convo)
-			item = missingFunctionItem(c.Name)
+			b.logMissingFunction(ctx, c.FunctionName, c.Context)
+			item = missingFunctionItem(c.FunctionName)
 		}
 		call := &functionCall{
 			item:       item,
-			name:       c.Name,
-			toolCallID: c.ID,
-			args:       c.Args,
-			convo:      convo,
+			name:       c.FunctionName,
+			toolCallID: c.ToolCallID,
+			args:       c.Arguments,
+			convo:      c.Context,
 			groupID:    groupID,
 		}
 		if b.runInParallel {
@@ -2156,7 +2167,7 @@ func (b *Base) timeoutFunctionCall(ctx context.Context, call *functionCall) {
 	h := b.onCanceled
 	b.eventsMu.RUnlock()
 	b.notify(ctx, "on_function_calls_canceled", h,
-		[]frames.ToolCall{{ID: call.toolCallID, Name: call.name, Args: call.args}})
+		[]frames.FunctionCallFromLLM{call.fromLLM()})
 }
 
 // broadcastFunctionCallCanceled settles a canceled call downstream, asking for
@@ -2273,7 +2284,7 @@ func (b *Base) handleInterruptions(ctx context.Context) {
 // An interruption cancels only the calls registered to be canceled by one; this
 // is how a caller lets go of the asynchronous ones too, when whoever asked for
 // the work has gone.
-func (b *Base) CancelFunctionCalls(ctx context.Context, reason string) []frames.ToolCall {
+func (b *Base) CancelFunctionCalls(ctx context.Context, reason string) []frames.FunctionCallFromLLM {
 	return b.cancelFunctionCallTasks(ctx, func(*functionCall) bool { return true }, reason, false)
 }
 
@@ -2333,7 +2344,7 @@ func (b *Base) AcceptsIntermediateFunctionCallResults() bool { return true }
 // result of the tool that asked.
 func (b *Base) cancelFunctionCallTasks(
 	ctx context.Context, match func(*functionCall) bool, reason string, runLLM bool,
-) []frames.ToolCall {
+) []frames.FunctionCallFromLLM {
 	b.callsMu.Lock()
 	var canceled []*functionCall
 	for id, call := range b.calls {
@@ -2352,7 +2363,7 @@ func (b *Base) cancelFunctionCallTasks(
 		return strings.Compare(x.toolCallID, y.toolCallID)
 	})
 
-	items := make([]frames.ToolCall, 0, len(canceled))
+	items := make([]frames.FunctionCallFromLLM, 0, len(canceled))
 	for _, call := range canceled {
 		slog.DebugContext(ctx, "canceling function call", "service", b.Name(),
 			"function", call.name, "tool_call_id", call.toolCallID, "reason", reason)
@@ -2364,7 +2375,7 @@ func (b *Base) cancelFunctionCallTasks(
 			_ = b.CancelTask(ctx, task, processor.DefaultCancelTaskTimeout)
 		}
 		b.broadcastFunctionCallCanceled(ctx, call, runLLM)
-		items = append(items, frames.ToolCall{ID: call.toolCallID, Name: call.name, Args: call.args})
+		items = append(items, call.fromLLM())
 	}
 
 	b.eventsMu.RLock()

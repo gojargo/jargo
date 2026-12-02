@@ -771,8 +771,8 @@ func runSession(t *testing.T, clientVersion string, params rtvi.ObserverParams) 
 	s.push(frames.NewLLMTextFrame("It's sunny."))
 	s.push(frames.NewLLMMarkerResponseFrame("✓ It's sunny.", "✓", "", nil))
 	s.push(frames.NewLLMFullResponseEndFrame())
-	s.push(frames.NewFunctionCallsStartedFrame([]frames.ToolCall{
-		{ID: "call_1", Name: "get_weather", Args: json.RawMessage(`{"city":"Lisbon"}`)},
+	s.push(frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
+		{ToolCallID: "call_1", FunctionName: "get_weather", Arguments: json.RawMessage(`{"city":"Lisbon"}`)},
 	}))
 	s.push(frames.NewFunctionCallInProgressFrame("call_1", "get_weather", json.RawMessage(`{}`), true, "g1"))
 	s.push(frames.NewFunctionCallResultFrame("call_1", "get_weather", json.RawMessage(`{}`), `{"temperature":21}`))

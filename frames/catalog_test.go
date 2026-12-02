@@ -597,7 +597,7 @@ func catalog() []catalogEntry {
 		{
 			label: "FunctionCallsStartedFrame", cat: system,
 			build: func() frames.Frame {
-				return frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "a", Name: "get_weather"}})
+				return frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "a", FunctionName: "get_weather"}})
 			},
 		},
 		{
@@ -691,7 +691,7 @@ func TestCatalogIDsAreUnique(t *testing.T) {
 
 func TestConstructorFields(t *testing.T) {
 	t.Run("function calls", func(t *testing.T) {
-		calls := []frames.ToolCall{{ID: "a", Name: "one"}, {ID: "b", Name: "two"}}
+		calls := []frames.FunctionCallFromLLM{{ToolCallID: "a", FunctionName: "one"}, {ToolCallID: "b", FunctionName: "two"}}
 		started := frames.NewFunctionCallsStartedFrame(calls)
 		if len(started.Calls) != 2 {
 			t.Errorf("started = %+v, want both calls", started)

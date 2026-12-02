@@ -75,7 +75,7 @@ func TestUserImageForAToolCallLandsAfterItsResult(t *testing.T) {
 	convo := frames.NewLLMContext("")
 	task, count, stop := assistantUpstream(t, convo)
 
-	task.QueueFrame(frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "c1", Name: "get_image"}}))
+	task.QueueFrame(frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "c1", FunctionName: "get_image"}}))
 	task.QueueFrame(inProgress("c1", "get_image", nil))
 
 	var mu sync.Mutex

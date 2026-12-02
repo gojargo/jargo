@@ -38,8 +38,8 @@ func TestATimeoutSettlesACallWithNoTaskLeftToCancel(t *testing.T) {
 		}
 		pushed = append(pushed, f)
 	})
-	canceled := make(chan []frames.ToolCall, 1)
-	svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.ToolCall) { canceled <- calls })
+	canceled := make(chan []frames.FunctionCallFromLLM, 1)
+	svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.FunctionCallFromLLM) { canceled <- calls })
 
 	item, ok := svc.lookupFunction("quick")
 	if !ok {
@@ -59,7 +59,7 @@ func TestATimeoutSettlesACallWithNoTaskLeftToCancel(t *testing.T) {
 
 	select {
 	case calls := <-canceled:
-		if len(calls) != 1 || calls[0].ID != "call_1" {
+		if len(calls) != 1 || calls[0].ToolCallID != "call_1" {
 			t.Errorf("canceled calls = %+v, want call_1", calls)
 		}
 	case <-time.After(2 * time.Second):

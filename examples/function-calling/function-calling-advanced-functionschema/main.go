@@ -106,7 +106,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 	model := chat.NewLLM(chat.LLMConfig{APIKey: os.Getenv("OPENAI_API_KEY")})
 	model.SetSystemInstruction(systemInstruction)
 
-	model.OnFunctionCallsStarted(func(ctx context.Context, _ []frames.ToolCall) {
+	model.OnFunctionCallsStarted(func(ctx context.Context, _ []frames.FunctionCallFromLLM) {
 		_ = tts.QueueFrame(ctx, frames.NewTTSSpeakFrame("Let me check on that."), processor.Downstream)
 	})
 

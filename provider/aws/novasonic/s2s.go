@@ -1039,8 +1039,10 @@ func (s *LLMService) handleToolUse(ctx context.Context, raw json.RawMessage) err
 	if !s.HasFunction(use.ToolName) {
 		return &unhandledFunctionError{name: use.ToolName}
 	}
-	call := frames.ToolCall{ID: use.ToolUseID, Name: use.ToolName, Args: json.RawMessage(use.Content)}
-	if err := s.RunFunctionCalls(ctx, convo, []frames.ToolCall{call}); err != nil {
+	call := frames.FunctionCallFromLLM{
+		FunctionName: use.ToolName, ToolCallID: use.ToolUseID, Arguments: json.RawMessage(use.Content), Context: convo,
+	}
+	if err := s.RunFunctionCalls(ctx, []frames.FunctionCallFromLLM{call}); err != nil {
 		slog.ErrorContext(ctx, "running a tool call failed", "service", s.Name(),
 			"function", use.ToolName, "err", err)
 	}

@@ -1966,7 +1966,7 @@ func (a *AssistantAggregator) handleFunctionCallsStarted(fr *frames.FunctionCall
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, c := range fr.Calls {
-		a.inProgress[c.ID] = nil
+		a.inProgress[c.ToolCallID] = nil
 	}
 }
 

@@ -29,8 +29,8 @@ func TestInterruptionCancelsACallDispatchedJustBefore(t *testing.T) {
 		tasks.Await(func() { <-ctx.Done() })
 		return nil
 	})
-	canceled := make(chan []frames.ToolCall, 1)
-	svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.ToolCall) { canceled <- calls })
+	canceled := make(chan []frames.FunctionCallFromLLM, 1)
+	svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.FunctionCallFromLLM) { canceled <- calls })
 
 	ctx := context.Background()
 	if err := svc.Setup(ctx, processor.Setup{}); err != nil {
@@ -39,8 +39,8 @@ func TestInterruptionCancelsACallDispatchedJustBefore(t *testing.T) {
 	defer func() { _ = svc.Cleanup(ctx) }()
 
 	convo := frames.NewLLMContext("")
-	if err := svc.RunFunctionCalls(ctx, convo, []frames.ToolCall{
-		{ID: "call_1", Name: "get_weather", Args: json.RawMessage(`{}`)},
+	if err := svc.RunFunctionCalls(ctx, []frames.FunctionCallFromLLM{
+		{FunctionName: "get_weather", ToolCallID: "call_1", Arguments: json.RawMessage(`{}`), Context: convo},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestInterruptionCancelsACallDispatchedJustBefore(t *testing.T) {
 
 	select {
 	case calls := <-canceled:
-		if len(calls) != 1 || calls[0].ID != "call_1" {
+		if len(calls) != 1 || calls[0].ToolCallID != "call_1" {
 			t.Fatalf("canceled calls = %+v, want call_1", calls)
 		}
 	case <-time.After(time.Second):
@@ -91,9 +91,10 @@ func TestFunctionUnregisteredBetweenQueueAndExecute(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := svc.RunFunctionCalls(ctx, frames.NewLLMContext(""), []frames.ToolCall{
-		{ID: "call_1", Name: "swap", Args: json.RawMessage(`{}`)},
-		{ID: "call_2", Name: "doomed_tool", Args: json.RawMessage(`{}`)},
+	convo := frames.NewLLMContext("")
+	if err := svc.RunFunctionCalls(ctx, []frames.FunctionCallFromLLM{
+		{FunctionName: "swap", ToolCallID: "call_1", Arguments: json.RawMessage(`{}`), Context: convo},
+		{FunctionName: "doomed_tool", ToolCallID: "call_2", Arguments: json.RawMessage(`{}`), Context: convo},
 	}); err != nil {
 		t.Fatal(err)
 	}

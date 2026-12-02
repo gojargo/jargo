@@ -256,7 +256,7 @@ func (c *UserIdleController) processWork(f frames.Frame) {
 	case *frames.FunctionCallsStartedFrame:
 		c.waitingForUser = false
 		for _, call := range fr.Calls {
-			c.functionCalls[call.ID] = struct{}{}
+			c.functionCalls[call.ToolCallID] = struct{}{}
 		}
 		c.cancelTimer()
 	case *frames.FunctionCallResultFrame:

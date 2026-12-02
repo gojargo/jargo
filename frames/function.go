@@ -5,6 +5,19 @@ import (
 	"encoding/json"
 )
 
+// FunctionCallFromLLM is one function call the model returned, to be run.
+type FunctionCallFromLLM struct {
+	// FunctionName is the name of the function to call.
+	FunctionName string
+	// ToolCallID identifies the call.
+	ToolCallID string
+	// Arguments is the raw JSON arguments the model produced.
+	Arguments json.RawMessage
+	// Context is the conversation the call was made in, which its result is
+	// written back into.
+	Context *LLMContext
+}
+
 // FunctionCallsStartedFrame announces that the model requested one or more tool
 // calls in the current assistant turn. The assistant context aggregator records
 // the calls as awaiting results; it writes nothing to the context, because each
@@ -13,12 +26,12 @@ import (
 // ahead of the queued frames of the turn it belongs to.
 type FunctionCallsStartedFrame struct {
 	BaseSystemFrame
-	// Calls are the tool calls the model requested this turn.
-	Calls []ToolCall
+	// Calls are the function calls the model requested this turn.
+	Calls []FunctionCallFromLLM
 }
 
 // NewFunctionCallsStartedFrame builds a FunctionCallsStartedFrame.
-func NewFunctionCallsStartedFrame(calls []ToolCall) *FunctionCallsStartedFrame {
+func NewFunctionCallsStartedFrame(calls []FunctionCallFromLLM) *FunctionCallsStartedFrame {
 	return &FunctionCallsStartedFrame{
 		BaseSystemFrame: NewBaseSystemFrame("FunctionCallsStartedFrame"),
 		Calls:           calls,

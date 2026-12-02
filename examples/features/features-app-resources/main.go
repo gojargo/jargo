@@ -260,7 +260,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 		slog.Error("LLM connection error", "err", msg)
 	})
 
-	model.OnFunctionCallsStarted(func(ctx context.Context, _ []frames.ToolCall) {
+	model.OnFunctionCallsStarted(func(ctx context.Context, _ []frames.FunctionCallFromLLM) {
 		speak := frames.NewTTSSpeakFrame("Let me check on that.")
 		speak.AppendToContext = false
 		_ = tts.QueueFrame(ctx, speak, processor.Downstream)

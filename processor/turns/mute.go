@@ -137,7 +137,7 @@ func (s *FunctionCallUserMute) ShouldMute(f frames.Frame) bool {
 	switch fr := f.(type) {
 	case *frames.FunctionCallsStartedFrame:
 		for _, c := range fr.Calls {
-			s.active[c.ID] = struct{}{}
+			s.active[c.ToolCallID] = struct{}{}
 		}
 	case *frames.FunctionCallResultFrame:
 		delete(s.active, fr.ToolCallID)

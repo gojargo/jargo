@@ -536,7 +536,7 @@ func TestIdleUpdateDoesNotArmOutsideTheWaitingWindow(t *testing.T) {
 		"a tool call is in flight": {
 			frames.NewBotStartedSpeakingFrame(),
 			frames.NewBotStoppedSpeakingFrame(),
-			frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "1", Name: "f"}}),
+			frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "1", FunctionName: "f"}}),
 		},
 	}
 	for name, prelude := range cases {
@@ -572,7 +572,7 @@ func TestIdleWaitForUserArmsTheTimer(t *testing.T) {
 func TestIdleWaitForUserDoesNotArmWhileBusy(t *testing.T) {
 	cases := map[string]frames.Frame{
 		"the bot is speaking":            frames.NewBotStartedSpeakingFrame(),
-		"a function call is in progress": frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "1"}}),
+		"a function call is in progress": frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "1"}}),
 	}
 	for name, f := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -595,7 +595,7 @@ func TestIdleIntermediateResultKeepsFunctionCallInProgress(t *testing.T) {
 	h := newIdleHarness(t, idleTimeout)
 
 	// Async tool starts; bot acknowledges it and stops speaking.
-	h.send(frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "123", Name: "test"}}),
+	h.send(frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "123", FunctionName: "test"}}),
 		frames.NewBotStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame())
 
 	// Tool reports progress while still running; bot speaks the update.
@@ -695,7 +695,7 @@ func TestIdleTimerIsCanceled(t *testing.T) {
 		"the user starts speaking": frames.NewUserStartedSpeakingFrame(),
 		"the bot starts speaking":  frames.NewBotStartedSpeakingFrame(),
 		"a function call starts": frames.NewFunctionCallsStartedFrame(
-			[]frames.ToolCall{{ID: "123", Name: "test"}}),
+			[]frames.FunctionCallFromLLM{{ToolCallID: "123", FunctionName: "test"}}),
 		"idle detection is turned off": frames.NewUserIdleTimeoutUpdateFrame(0),
 	}
 	for name, f := range cases {
@@ -767,7 +767,7 @@ func TestIdleFiresAgainAfterTheNextBotTurn(t *testing.T) {
 func TestIdleAFunctionCallStartedFirstKeepsTheTimerOff(t *testing.T) {
 	h := newIdleHarness(t, idleTimeout)
 
-	h.send(frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "123", Name: "test"}}),
+	h.send(frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "123", FunctionName: "test"}}),
 		frames.NewBotStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame())
 	if h.waitFired(3 * idleTimeout) {
 		t.Fatal("idle fired while the function call was in progress")

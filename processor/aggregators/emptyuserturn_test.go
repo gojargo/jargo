@@ -270,7 +270,7 @@ func TestEmptyTurnFunctionCallInProgressNotRecovered(t *testing.T) {
 		script{frames.NewLLMRunFrame()},
 		botIdle(),
 		script{
-			frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "1", Name: "get_weather"}}),
+			frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "1", FunctionName: "get_weather"}}),
 			50 * time.Millisecond,
 		},
 		emptyTurn(),

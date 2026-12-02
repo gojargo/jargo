@@ -83,10 +83,10 @@ type earlyDelegationFrame struct {
 	turn *frames.LLMContextFrame
 	// functionCalls are the calls made in place of the inference (the delegate
 	// call).
-	functionCalls []frames.ToolCall
+	functionCalls []frames.FunctionCallFromLLM
 }
 
-func newEarlyDelegationFrame(turn *frames.LLMContextFrame, calls []frames.ToolCall) *earlyDelegationFrame {
+func newEarlyDelegationFrame(turn *frames.LLMContextFrame, calls []frames.FunctionCallFromLLM) *earlyDelegationFrame {
 	return &earlyDelegationFrame{
 		BaseSystemFrame: frames.NewBaseSystemFrame("EarlyDelegationFrame"),
 		turn:            turn,
@@ -268,7 +268,7 @@ func (r *predictiveDelegationRace) delegateEarly(
 	slog.DebugContext(ctx, "predictive delegation: delegating early, canceling the frontend's inference")
 	r.state = raceClassifierWon
 	r.mu.Unlock()
-	if err := frontend.RunFunctionCalls(ctx, turn.Context, f.functionCalls); err != nil {
+	if err := frontend.RunFunctionCalls(ctx, f.functionCalls); err != nil {
 		return err
 	}
 	_, err := frontend.CancelFrameInProgress(turn)
@@ -553,12 +553,13 @@ func (p *PredictiveDelegation) classify(ctx context.Context, f *frames.LLMContex
 	if probability < delegationPredictionThreshold {
 		return
 	}
-	call := frames.ToolCall{
-		ID:   "early_delegation_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16],
-		Name: DelegateToolName,
-		Args: json.RawMessage(`{}`),
+	call := frames.FunctionCallFromLLM{
+		FunctionName: DelegateToolName,
+		ToolCallID:   "early_delegation_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16],
+		Arguments:    json.RawMessage(`{}`),
+		Context:      f.Context,
 	}
-	if err := p.PushFrame(ctx, newEarlyDelegationFrame(f, []frames.ToolCall{call}),
+	if err := p.PushFrame(ctx, newEarlyDelegationFrame(f, []frames.FunctionCallFromLLM{call}),
 		processor.Downstream); err != nil {
 		slog.DebugContext(ctx, "predictive delegation: could not ask for an early delegation", "err", err)
 	}

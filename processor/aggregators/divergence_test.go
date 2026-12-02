@@ -209,7 +209,7 @@ func TestAssistantConsumesTheRunRequest(t *testing.T) {
 // result to answer, and writing one anyway would leave the turn unbalanced.
 func TestToolResultBeforeItsCallStartsIsIgnored(t *testing.T) {
 	convo := frames.NewLLMContext("system")
-	calls := []frames.ToolCall{{ID: "c1", Name: "get_weather", Args: json.RawMessage(`{}`)}}
+	calls := []frames.FunctionCallFromLLM{{ToolCallID: "c1", FunctionName: "get_weather", Arguments: json.RawMessage(`{}`)}}
 	drainAssistant(t, convo,
 		frames.NewLLMFullResponseStartFrame(),
 		frames.NewFunctionCallsStartedFrame(calls),

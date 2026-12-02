@@ -1311,7 +1311,7 @@ func (s *LLMService) runToolCalls(ctx context.Context, tc *toolCall) {
 		return
 	}
 
-	calls := make([]frames.ToolCall, 0, len(tc.FunctionCalls))
+	calls := make([]frames.FunctionCallFromLLM, 0, len(tc.FunctionCalls))
 	for _, fc := range tc.FunctionCalls {
 		id := fc.ID
 		if id == "" {
@@ -1326,9 +1326,9 @@ func (s *LLMService) runToolCalls(ctx context.Context, tc *toolCall) {
 		s.mu.Lock()
 		s.toolNames[id] = fc.Name
 		s.mu.Unlock()
-		calls = append(calls, frames.ToolCall{ID: id, Name: fc.Name, Args: args})
+		calls = append(calls, frames.FunctionCallFromLLM{FunctionName: fc.Name, ToolCallID: id, Arguments: args, Context: convo})
 	}
-	if err := s.RunFunctionCalls(ctx, convo, calls); err != nil {
+	if err := s.RunFunctionCalls(ctx, calls); err != nil {
 		slog.ErrorContext(ctx, "running a tool call failed", "service", s.Name(), "err", err)
 	}
 }

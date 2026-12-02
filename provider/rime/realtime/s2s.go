@@ -1737,8 +1737,10 @@ func (s *LLMService) handleToolCall(payload ToolCall) error {
 	value.calls[callID] = true
 	convo := s.convo
 	s.mu.Unlock()
-	call := frames.ToolCall{ID: callID, Name: payload.Name, Args: []byte(payload.raw)}
-	return s.RunFunctionCalls(s.lifeCtx, convo, []frames.ToolCall{call})
+	call := frames.FunctionCallFromLLM{
+		FunctionName: payload.Name, ToolCallID: callID, Arguments: []byte(payload.raw), Context: convo,
+	}
+	return s.RunFunctionCalls(s.lifeCtx, []frames.FunctionCallFromLLM{call})
 }
 
 func (s *LLMService) handleResponseEnded(payload ResponseEnded) error {

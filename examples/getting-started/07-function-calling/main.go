@@ -110,7 +110,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 		"spoken aloud, so avoid emojis, bullet points, or other formatting that can't be spoken. Respond " +
 		"to what the user said in a creative, helpful, and brief way.")
 
-	model.OnFunctionCallsStarted(func(ctx context.Context, _ []frames.ToolCall) {
+	model.OnFunctionCallsStarted(func(ctx context.Context, _ []frames.FunctionCallFromLLM) {
 		_ = tts.QueueFrame(ctx, frames.NewTTSSpeakFrame("Let me check on that."), processor.Downstream)
 	})
 

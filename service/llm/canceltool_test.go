@@ -489,7 +489,7 @@ func TestCancelFunctionCallsStopsEveryCallInFlight(t *testing.T) {
 
 	ids := make([]string, 0, len(canceled))
 	for _, c := range canceled {
-		ids = append(ids, c.ID)
+		ids = append(ids, c.ToolCallID)
 	}
 	if want := []string{"call-1", "call-2"}; !slices.Equal(ids, want) {
 		t.Errorf("canceled %v, want %v", ids, want)

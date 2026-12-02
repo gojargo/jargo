@@ -83,9 +83,9 @@ func workStarted(id string) frames.Frame  { return frames.NewBackgroundWorkStart
 func workFinished(id string) frames.Frame { return frames.NewBackgroundWorkFinishedFrame(id) }
 
 func callsStarted(ids ...string) frames.Frame {
-	calls := make([]frames.ToolCall, 0, len(ids))
+	calls := make([]frames.FunctionCallFromLLM, 0, len(ids))
 	for _, id := range ids {
-		calls = append(calls, frames.ToolCall{ID: id, Name: "test"})
+		calls = append(calls, frames.FunctionCallFromLLM{ToolCallID: id, FunctionName: "test"})
 	}
 	return frames.NewFunctionCallsStartedFrame(calls)
 }

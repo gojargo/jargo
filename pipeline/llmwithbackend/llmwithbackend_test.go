@@ -96,8 +96,8 @@ func (f *textFrontend) ProcessFrame(ctx context.Context, fr frames.Frame, dir pr
 	if err := f.PushFrame(ctx, frames.NewLLMFullResponseStartFrame(), processor.Downstream); err != nil {
 		return err
 	}
-	if err := f.RunFunctionCalls(ctx, cf.Context, []frames.ToolCall{
-		{ID: "call_1", Name: DelegateToolName, Args: json.RawMessage(args)},
+	if err := f.RunFunctionCalls(ctx, []frames.FunctionCallFromLLM{
+		{FunctionName: DelegateToolName, ToolCallID: "call_1", Arguments: json.RawMessage(args), Context: cf.Context},
 	}); err != nil {
 		return err
 	}
@@ -733,7 +733,7 @@ func (s *scriptedLLM) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 	if err := end(); err != nil {
 		return err
 	}
-	return s.RunFunctionCalls(ctx, fr.Context, run.calls)
+	return s.RunFunctionCalls(ctx, callsFromLLM(fr.Context, run.calls))
 }
 
 func weatherBackend(t *testing.T, runs ...scriptedRun) *llmworker.BackendWorker {
@@ -893,11 +893,11 @@ func TestADelegateCallIsAnnouncedWhenItStarts(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var announced []string
-	frontend.OnFunctionCallsStarted(func(_ context.Context, calls []frames.ToolCall) {
+	frontend.OnFunctionCallsStarted(func(_ context.Context, calls []frames.FunctionCallFromLLM) {
 		mu.Lock()
 		defer mu.Unlock()
 		for _, c := range calls {
-			announced = append(announced, c.Name)
+			announced = append(announced, c.FunctionName)
 		}
 	})
 
@@ -907,7 +907,7 @@ func TestADelegateCallIsAnnouncedWhenItStarts(t *testing.T) {
 	for _, f := range down {
 		if fr, ok := f.(*frames.FunctionCallsStartedFrame); ok {
 			for _, c := range fr.Calls {
-				started = append(started, c.Name)
+				started = append(started, c.FunctionName)
 			}
 		}
 	}
@@ -1028,4 +1028,13 @@ func TestALocalBackendIsAddedBeforeTheFrontendStarts(t *testing.T) {
 	if !addedFirst {
 		t.Error("the frontend started before the backend was added")
 	}
+}
+
+// callsFromLLM pairs scripted tool calls with the conversation they were made in.
+func callsFromLLM(convo *frames.LLMContext, calls []frames.ToolCall) []frames.FunctionCallFromLLM {
+	out := make([]frames.FunctionCallFromLLM, len(calls))
+	for i, c := range calls {
+		out[i] = frames.FunctionCallFromLLM{FunctionName: c.Name, ToolCallID: c.ID, Arguments: c.Args, Context: convo}
+	}
+	return out
 }

@@ -249,9 +249,9 @@ func TestObserverVADUserSpeaking(t *testing.T) {
 // reported: the model asking for it, it beginning, and it finishing, whether it
 // finished with a result or was canceled.
 func TestObserverReportsTheWholeCallLifecycle(t *testing.T) {
-	started := frames.NewFunctionCallsStartedFrame([]frames.ToolCall{
-		{ID: "call-1", Name: "get_weather"},
-		{ID: "call-2", Name: "get_restaurants"},
+	started := frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
+		{ToolCallID: "call-1", FunctionName: "get_weather"},
+		{ToolCallID: "call-2", FunctionName: "get_restaurants"},
 	})
 	result := frames.NewFunctionCallResultFrame("call-1", "get_weather", nil, "sunny")
 	cancel := frames.NewFunctionCallCancelFrame("call-2", "get_restaurants")
@@ -288,7 +288,7 @@ func TestObserverReportsTheWholeCallLifecycle(t *testing.T) {
 // TestObserverDisabledFunctionIsSilentThroughout checks a disabled function
 // reports nothing at any stage, not even that something happened.
 func TestObserverDisabledFunctionIsSilentThroughout(t *testing.T) {
-	started := frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "call-1", Name: "get_weather"}})
+	started := frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "call-1", FunctionName: "get_weather"}})
 	result := frames.NewFunctionCallResultFrame("call-1", "get_weather", nil, "sunny")
 	cancel := frames.NewFunctionCallCancelFrame("call-1", "get_weather")
 
@@ -305,8 +305,8 @@ func TestObserverDisabledFunctionIsSilentThroughout(t *testing.T) {
 //nolint:misspell // the protocol spells "cancelled" this way
 func TestObserverArgumentsLevelReportsArgumentsAndNoResult(t *testing.T) {
 	args := json.RawMessage(`{"query":"pricing"}`)
-	started := frames.NewFunctionCallsStartedFrame([]frames.ToolCall{
-		{ID: "call_1", Name: "search", Args: args},
+	started := frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
+		{ToolCallID: "call_1", FunctionName: "search", Arguments: args},
 	})
 	progress := frames.NewFunctionCallInProgressFrame("call_1", "search", args, true, "g1")
 	result := frames.NewFunctionCallResultFrame("call_1", "search", args, `{"passages":["Pro costs $20 a month."]}`)

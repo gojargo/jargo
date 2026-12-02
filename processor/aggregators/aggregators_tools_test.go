@@ -33,7 +33,7 @@ func drainAssistant(t *testing.T, convo *frames.LLMContext, fs ...frames.Frame) 
 
 func TestAssistantAggregatorWritesToolTurn(t *testing.T) {
 	convo := frames.NewLLMContext("system")
-	calls := []frames.ToolCall{{ID: "c1", Name: "get_weather", Args: json.RawMessage(`{"location":"Paris"}`)}}
+	calls := []frames.FunctionCallFromLLM{{ToolCallID: "c1", FunctionName: "get_weather", Arguments: json.RawMessage(`{"location":"Paris"}`)}}
 	drainAssistant(t, convo,
 		frames.NewLLMFullResponseStartFrame(),
 		frames.NewFunctionCallsStartedFrame(calls),
@@ -64,7 +64,7 @@ func TestAssistantAggregatorWritesToolTurn(t *testing.T) {
 // inference in that window sends the model a valid conversation.
 func TestAssistantAggregatorAnswersCallBeforeItReports(t *testing.T) {
 	convo := frames.NewLLMContext("system")
-	calls := []frames.ToolCall{{ID: "c1", Name: "get_weather"}}
+	calls := []frames.FunctionCallFromLLM{{ToolCallID: "c1", FunctionName: "get_weather"}}
 	drainAssistant(t, convo,
 		frames.NewLLMFullResponseStartFrame(),
 		frames.NewFunctionCallsStartedFrame(calls),
@@ -96,7 +96,7 @@ func TestAssistantAggregatorAnswersCallBeforeItReports(t *testing.T) {
 // the placeholder in place is what keeps them together.
 func TestAssistantAggregatorResultStaysWithItsCall(t *testing.T) {
 	convo := frames.NewLLMContext("system")
-	calls := []frames.ToolCall{{ID: "c1", Name: "get_weather"}}
+	calls := []frames.FunctionCallFromLLM{{ToolCallID: "c1", FunctionName: "get_weather"}}
 
 	runAssistant(t, convo, func(task *pipeline.Worker) {
 		task.QueueFrame(frames.NewLLMFullResponseStartFrame())
@@ -133,7 +133,7 @@ func TestAssistantAggregatorResultStaysWithItsCall(t *testing.T) {
 // rather than into whichever came first.
 func TestAssistantAggregatorParallelToolResults(t *testing.T) {
 	convo := frames.NewLLMContext("system")
-	calls := []frames.ToolCall{{ID: "c1", Name: "a"}, {ID: "c2", Name: "b"}}
+	calls := []frames.FunctionCallFromLLM{{ToolCallID: "c1", FunctionName: "a"}, {ToolCallID: "c2", FunctionName: "b"}}
 	drainAssistant(t, convo,
 		frames.NewLLMFullResponseStartFrame(),
 		frames.NewFunctionCallsStartedFrame(calls),
@@ -169,7 +169,7 @@ func TestAssistantAggregatorParallelToolResults(t *testing.T) {
 // answering it, and the cancellation marks that message where it sits.
 func TestAssistantAggregatorInterruptionLeavesThePairBalanced(t *testing.T) {
 	convo := frames.NewLLMContext("system")
-	calls := []frames.ToolCall{{ID: "c1", Name: "get_weather"}}
+	calls := []frames.FunctionCallFromLLM{{ToolCallID: "c1", FunctionName: "get_weather"}}
 
 	runAssistant(t, convo, func(task *pipeline.Worker) {
 		task.QueueFrame(frames.NewLLMFullResponseStartFrame())
@@ -205,7 +205,7 @@ func TestAssistantAggregatorInterruptionLeavesThePairBalanced(t *testing.T) {
 // appended where the conversation has got to rather than replacing anything.
 func TestAssistantAggregatorAsyncToolReportsThroughDeveloperMessages(t *testing.T) {
 	convo := frames.NewLLMContext("system")
-	calls := []frames.ToolCall{{ID: "c1", Name: "watch_flight"}}
+	calls := []frames.FunctionCallFromLLM{{ToolCallID: "c1", FunctionName: "watch_flight"}}
 	notFinal := false
 	update := frames.NewFunctionCallResultFrame("c1", "watch_flight", nil, "boarding")
 	update.Properties = &frames.FunctionCallResultProperties{IsFinal: &notFinal}
@@ -286,7 +286,7 @@ func asyncKinds(msgs []frames.Message) []frames.AsyncToolKind {
 func TestAsyncToolResultSettlesInPlaceWhenNothingFollows(t *testing.T) {
 	convo := frames.NewLLMContext("system")
 	drainAssistant(t, convo,
-		frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "c1", Name: "book_table"}}),
+		frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "c1", FunctionName: "book_table"}}),
 		inProgressAsync("c1", "book_table"),
 		noRun(frames.NewFunctionCallResultFrame("c1", "book_table", nil, "booked")),
 	)
@@ -307,8 +307,8 @@ func TestAsyncToolResultSettlesInPlaceWhenNothingFollows(t *testing.T) {
 func TestParallelAsyncToolResultsSettleInPlace(t *testing.T) {
 	convo := frames.NewLLMContext("system")
 	drainAssistant(t, convo,
-		frames.NewFunctionCallsStartedFrame([]frames.ToolCall{
-			{ID: "c1", Name: "lookup"}, {ID: "c2", Name: "lookup"},
+		frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
+			{ToolCallID: "c1", FunctionName: "lookup"}, {ToolCallID: "c2", FunctionName: "lookup"},
 		}),
 		inProgressAsync("c1", "lookup"),
 		inProgressAsync("c2", "lookup"),
@@ -333,7 +333,7 @@ func TestParallelAsyncToolResultsSettleInPlace(t *testing.T) {
 func TestAsyncToolResultDuringAModelResponseSettlesInPlace(t *testing.T) {
 	convo := frames.NewLLMContext("system")
 	drainAssistant(t, convo,
-		frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "c1", Name: "lookup"}}),
+		frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "c1", FunctionName: "lookup"}}),
 		inProgressAsync("c1", "lookup"),
 		frames.NewLLMFullResponseStartFrame(),
 		noRun(frames.NewFunctionCallResultFrame("c1", "lookup", nil, "42")),
@@ -358,7 +358,7 @@ func TestAsyncToolResultAfterSpokenFillerSettlesInPlace(t *testing.T) {
 	started := frames.NewTTSStartedFrame()
 	started.AppendToContext = true
 	drainAssistant(t, convo,
-		frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "c1", Name: "lookup"}}),
+		frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "c1", FunctionName: "lookup"}}),
 		inProgressAsync("c1", "lookup"),
 		started,
 		frames.NewTTSTextFrame("Let me check on that.", frames.TextTypeSentence),
@@ -387,7 +387,7 @@ func TestAsyncToolResultAfterSpokenFillerSettlesInPlace(t *testing.T) {
 func TestAsyncToolResultAfterAModelResponseSettlesInPlace(t *testing.T) {
 	convo := frames.NewLLMContext("system")
 	drainAssistant(t, convo,
-		frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "c1", Name: "lookup"}}),
+		frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "c1", FunctionName: "lookup"}}),
 		inProgressAsync("c1", "lookup"),
 		frames.NewLLMFullResponseStartFrame(),
 		frames.NewLLMTextFrame("Still looking."),
@@ -411,7 +411,7 @@ func TestAsyncToolResultAfterAModelResponseSettlesInPlace(t *testing.T) {
 func TestAsyncToolResultAfterAUserMessageIsDeferred(t *testing.T) {
 	convo := frames.NewLLMContext("system")
 	drainAssistant(t, convo,
-		frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "c1", Name: "lookup"}}),
+		frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "c1", FunctionName: "lookup"}}),
 		inProgressAsync("c1", "lookup"),
 		frames.NewLLMMessagesAppendFrame([]frames.Message{
 			{Role: frames.RoleUser, Text: "Any news?"},
@@ -432,7 +432,7 @@ func TestAsyncToolResultAfterAUserMessageIsDeferred(t *testing.T) {
 func TestAsyncToolResultAfterADeveloperMessageIsDeferred(t *testing.T) {
 	convo := frames.NewLLMContext("system")
 	drainAssistant(t, convo,
-		frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "c1", Name: "lookup"}}),
+		frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "c1", FunctionName: "lookup"}}),
 		inProgressAsync("c1", "lookup"),
 		frames.NewLLMMessagesAppendFrame([]frames.Message{
 			{Role: frames.RoleDeveloper, Text: "Now help with billing."},
@@ -453,7 +453,7 @@ func TestAsyncToolResultAfterADeveloperMessageIsDeferred(t *testing.T) {
 func TestAsyncToolResultAfterAContextRebuildIsDeferred(t *testing.T) {
 	convo := frames.NewLLMContext("system")
 	drainAssistant(t, convo,
-		frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "c1", Name: "lookup"}}),
+		frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "c1", FunctionName: "lookup"}}),
 		inProgressAsync("c1", "lookup"),
 		frames.NewLLMMessagesUpdateFrame([]frames.Message{
 			{Role: frames.RoleDeveloper, Text: "Fresh start."},
@@ -479,7 +479,7 @@ func TestAssistantAggregatorCancelBeforeTheCallRunsLeavesItRunning(t *testing.T)
 	runDone := make(chan error, 1)
 	go func() { runDone <- task.Run(context.Background()) }()
 
-	task.QueueFrame(frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "c1", Name: "get_weather"}}))
+	task.QueueFrame(frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "c1", FunctionName: "get_weather"}}))
 	if !waitFor(3*time.Second, assistant.HasFunctionCallsInProgress) {
 		t.Fatal("the announced call was never counted as running")
 	}

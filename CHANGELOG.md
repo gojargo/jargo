@@ -225,6 +225,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **Breaking:** **Function calls travel as `frames.FunctionCallFromLLM`.** A
+  call the model returned carries its `FunctionName`, `ToolCallID`, `Arguments`
+  and the `Context` it was made in. `FunctionCallsStartedFrame.Calls`,
+  `OnFunctionCallsStarted`, `OnFunctionCallsCanceled`, `CancelFunctionCalls`
+  and `llm.FunctionCallFilter` use it in place of `frames.ToolCall`, and
+  `RunFunctionCalls(ctx, calls)` no longer takes the conversation separately,
+  since each call carries its own. A filter reads the conversation from the
+  calls it is given.
+
 - **Breaking:** **`InputTextRawFrame` is a `TextFrame`.** It embeds
   `TextFrame`, so it carries `SkipTTS`, `IncludesInterFrameSpaces` and
   `AppendToContext` (true by default) and `frames.AsTextFrame` matches it. It

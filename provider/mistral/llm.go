@@ -70,20 +70,22 @@ func mistralRequest(body map[string]any) {
 // A call whose result is already in the conversation has therefore been made
 // already, and is dropped. That covers a call still running as well as one that
 // has reported, because the result message is written when the call starts.
-func dropAnsweredCalls(convo *frames.LLMContext, calls []frames.ToolCall) []frames.ToolCall {
+func dropAnsweredCalls(calls []frames.FunctionCallFromLLM) []frames.FunctionCallFromLLM {
 	answered := make(map[string]struct{})
-	for _, m := range convo.Messages() {
-		for _, r := range m.ToolResults {
-			answered[r.ID] = struct{}{}
+	if convo := calls[0].Context; convo != nil {
+		for _, m := range convo.Messages() {
+			for _, r := range m.ToolResults {
+				answered[r.ID] = struct{}{}
+			}
 		}
 	}
-	kept := make([]frames.ToolCall, 0, len(calls))
+	kept := make([]frames.FunctionCallFromLLM, 0, len(calls))
 	for _, c := range calls {
 		// An id is what pairs a call to its result, so a call without one cannot
 		// be matched to anything and is left to run.
-		if _, done := answered[c.ID]; done && c.ID != "" {
+		if _, done := answered[c.ToolCallID]; done && c.ToolCallID != "" {
 			slog.Debug("dropping a function call the conversation has already answered",
-				"function", c.Name, "tool_call_id", c.ID)
+				"function", c.FunctionName, "tool_call_id", c.ToolCallID)
 			continue
 		}
 		kept = append(kept, c)

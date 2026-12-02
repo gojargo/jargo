@@ -891,15 +891,15 @@ func TestUnregisterFunction(t *testing.T) {
 func TestFunctionCallEvents(t *testing.T) {
 	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
 
-	started := make(chan []frames.ToolCall, 1)
-	canceled := make(chan []frames.ToolCall, 1)
-	svc.OnFunctionCallsStarted(func(_ context.Context, calls []frames.ToolCall) {
+	started := make(chan []frames.FunctionCallFromLLM, 1)
+	canceled := make(chan []frames.FunctionCallFromLLM, 1)
+	svc.OnFunctionCallsStarted(func(_ context.Context, calls []frames.FunctionCallFromLLM) {
 		select {
 		case started <- calls:
 		default:
 		}
 	})
-	svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.ToolCall) {
+	svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.FunctionCallFromLLM) {
 		select {
 		case canceled <- calls:
 		default:
@@ -921,8 +921,10 @@ func TestFunctionCallEvents(t *testing.T) {
 
 	select {
 	case calls := <-started:
-		if len(calls) != 1 || calls[0].Name != "get_weather" {
+		if len(calls) != 1 || calls[0].FunctionName != "get_weather" {
 			t.Errorf("started = %+v, want the one call", calls)
+		} else if calls[0].Context == nil {
+			t.Error("the started call does not carry the conversation it was made in")
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("the started callback never ran")
@@ -933,7 +935,7 @@ func TestFunctionCallEvents(t *testing.T) {
 
 	select {
 	case calls := <-canceled:
-		if len(calls) != 1 || calls[0].Name != "get_weather" {
+		if len(calls) != 1 || calls[0].FunctionName != "get_weather" {
 			t.Errorf("canceled = %+v, want the one call", calls)
 		}
 	case <-time.After(3 * time.Second):

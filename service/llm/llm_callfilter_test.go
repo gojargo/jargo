@@ -76,10 +76,10 @@ func (w *watch) see(f frames.Frame) {
 	}
 }
 
-func names(calls []frames.ToolCall) []string {
+func names(calls []frames.FunctionCallFromLLM) []string {
 	out := make([]string, 0, len(calls))
 	for _, c := range calls {
-		out = append(out, c.Name)
+		out = append(out, c.FunctionName)
 	}
 	return out
 }
@@ -91,7 +91,7 @@ func runTurn(t *testing.T, svc *llm.Base, tools ...string) *watch {
 	t.Helper()
 
 	w := &watch{mute: turns.NewFunctionCallUserMute()}
-	svc.OnFunctionCallsStarted(func(_ context.Context, calls []frames.ToolCall) {
+	svc.OnFunctionCallsStarted(func(_ context.Context, calls []frames.FunctionCallFromLLM) {
 		w.mu.Lock()
 		w.notified = append(w.notified, names(calls))
 		w.mu.Unlock()
@@ -136,10 +136,10 @@ func TestFunctionCallFilterKeepsOnlyWhatItReturns(t *testing.T) {
 	gen := &filterGen{calls: []frames.ToolCall{call("c1", "keep"), call("c2", "drop")}}
 
 	var sawConvo bool
-	filter := func(convo *frames.LLMContext, calls []frames.ToolCall) []frames.ToolCall {
-		sawConvo = convo != nil
-		return slices.DeleteFunc(slices.Clone(calls), func(c frames.ToolCall) bool {
-			return c.Name == "drop"
+	filter := func(calls []frames.FunctionCallFromLLM) []frames.FunctionCallFromLLM {
+		sawConvo = calls[0].Context != nil
+		return slices.DeleteFunc(slices.Clone(calls), func(c frames.FunctionCallFromLLM) bool {
+			return c.FunctionName == "drop"
 		})
 	}
 	svc := llm.New("FakeToolLLM", gen, llm.WithFunctionCallFilter(filter))
@@ -158,7 +158,7 @@ func TestFunctionCallFilterKeepsOnlyWhatItReturns(t *testing.T) {
 	w := runTurn(t, svc, "keep", "drop")
 
 	if !sawConvo {
-		t.Error("the filter was not given the conversation the calls were made in")
+		t.Error("the calls the filter was given do not carry the conversation they were made in")
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -184,7 +184,7 @@ func TestFunctionCallFilterKeepsOnlyWhatItReturns(t *testing.T) {
 func TestFunctionCallFilterDroppingEverythingAnnouncesNothing(t *testing.T) {
 	gen := &filterGen{calls: []frames.ToolCall{call("c1", "drop"), call("c2", "drop")}}
 	svc := llm.New("FakeToolLLM", gen, llm.WithFunctionCallFilter(
-		func(*frames.LLMContext, []frames.ToolCall) []frames.ToolCall { return nil },
+		func([]frames.FunctionCallFromLLM) []frames.FunctionCallFromLLM { return nil },
 	))
 
 	var mu sync.Mutex

@@ -78,9 +78,9 @@ func testArgs() json.RawMessage { return json.RawMessage(`{"city":"SF"}`) }
 
 // startedCalls is the frame announcing the calls one model response asked for.
 func startedCalls(calls ...[2]string) *frames.FunctionCallsStartedFrame {
-	tools := make([]frames.ToolCall, 0, len(calls))
+	tools := make([]frames.FunctionCallFromLLM, 0, len(calls))
 	for _, c := range calls {
-		tools = append(tools, frames.ToolCall{ID: c[1], Name: c[0], Args: testArgs()})
+		tools = append(tools, frames.FunctionCallFromLLM{ToolCallID: c[1], FunctionName: c[0], Arguments: testArgs()})
 	}
 	return frames.NewFunctionCallsStartedFrame(tools)
 }

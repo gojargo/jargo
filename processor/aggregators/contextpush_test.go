@@ -137,7 +137,7 @@ func TestRunSurvivesALaterResultThatDoesNotAskToRun(t *testing.T) {
 	convo := frames.NewLLMContext("")
 	h := newAssistantHarness(t, convo)
 
-	h.task.QueueFrame(frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "1", Name: "lookup"}}))
+	h.task.QueueFrame(frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "1", FunctionName: "lookup"}}))
 	h.task.QueueFrame(inProgressAsync("1", "lookup"))
 	if !waitFor(3*time.Second, func() bool { return len(asyncKinds(convo.Messages())) == 1 }) {
 		t.Fatalf("conversation = %+v, want the call started", convo.Messages())
@@ -165,8 +165,8 @@ func TestResultOwedThroughAnEmptyUserTurnIsPushedOnTheNextArrival(t *testing.T) 
 	convo := frames.NewLLMContext("")
 	h := newAssistantHarness(t, convo)
 
-	h.task.QueueFrame(frames.NewFunctionCallsStartedFrame([]frames.ToolCall{
-		{ID: "1", Name: "check_stock"}, {ID: "2", Name: "check_price"},
+	h.task.QueueFrame(frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
+		{ToolCallID: "1", FunctionName: "check_stock"}, {ToolCallID: "2", FunctionName: "check_price"},
 	}))
 	// No group, so each result asks to run on its own.
 	h.task.QueueFrame(frames.NewFunctionCallInProgressFrame("1", "check_stock", nil, true, ""))
@@ -309,7 +309,7 @@ func TestOnlyASynchronousCallHoldsTheModel(t *testing.T) {
 			frames.NewFunctionCallInProgressFrame("1", "lookup", nil, true, "g1"),
 		}, true},
 		{"announced", []frames.Frame{
-			frames.NewFunctionCallsStartedFrame([]frames.ToolCall{{ID: "1", Name: "lookup"}}),
+			frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "1", FunctionName: "lookup"}}),
 		}, true},
 	}
 	for _, tc := range cases {

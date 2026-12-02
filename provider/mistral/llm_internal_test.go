@@ -17,8 +17,8 @@ func answeredConvo() *frames.LLMContext {
 	return convo
 }
 
-func toolCall(id, name string) frames.ToolCall {
-	return frames.ToolCall{ID: id, Name: name, Args: json.RawMessage(`{}`)}
+func toolCall(convo *frames.LLMContext, id, name string) frames.FunctionCallFromLLM {
+	return frames.FunctionCallFromLLM{ToolCallID: id, FunctionName: name, Arguments: json.RawMessage(`{}`), Context: convo}
 }
 
 // TestDropAnsweredCalls checks the completion that answers a tool result does
@@ -27,26 +27,26 @@ func toolCall(id, name string) frames.ToolCall {
 func TestDropAnsweredCalls(t *testing.T) {
 	convo := answeredConvo()
 
-	kept := dropAnsweredCalls(convo, []frames.ToolCall{
-		toolCall("call_a", "get_weather"),
-		toolCall("call_b", "get_time"),
+	kept := dropAnsweredCalls([]frames.FunctionCallFromLLM{
+		toolCall(convo, "call_a", "get_weather"),
+		toolCall(convo, "call_b", "get_time"),
 	})
-	if len(kept) != 1 || kept[0].ID != "call_b" {
+	if len(kept) != 1 || kept[0].ToolCallID != "call_b" {
 		t.Errorf("kept = %+v, want only the call the conversation has no result for", kept)
 	}
 
-	if kept := dropAnsweredCalls(convo, []frames.ToolCall{toolCall("call_a", "get_weather")}); len(kept) != 0 {
+	if kept := dropAnsweredCalls([]frames.FunctionCallFromLLM{toolCall(convo, "call_a", "get_weather")}); len(kept) != 0 {
 		t.Errorf("kept = %+v, want nothing: every call was answered already", kept)
 	}
 
-	fresh := []frames.ToolCall{toolCall("call_c", "get_time")}
-	if kept := dropAnsweredCalls(frames.NewLLMContext(""), fresh); len(kept) != 1 {
+	fresh := []frames.FunctionCallFromLLM{toolCall(frames.NewLLMContext(""), "call_c", "get_time")}
+	if kept := dropAnsweredCalls(fresh); len(kept) != 1 {
 		t.Errorf("kept = %+v, want the call: an empty conversation has answered nothing", kept)
 	}
 
 	// An id is what pairs a call to its result. Without one there is nothing to
 	// match, so the call runs rather than being swallowed by the first result.
-	if kept := dropAnsweredCalls(convo, []frames.ToolCall{toolCall("", "get_time")}); len(kept) != 1 {
+	if kept := dropAnsweredCalls([]frames.FunctionCallFromLLM{toolCall(convo, "", "get_time")}); len(kept) != 1 {
 		t.Errorf("kept = %+v, want a call with no id to run", kept)
 	}
 }
