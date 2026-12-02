@@ -189,6 +189,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **Observers hear of a frame being processed from `Base.ProcessFrame`.**
+  `OnProcessFrame` is reported after the processor's
+  `EventBeforeProcessFrame`, as the processor hands the frame to the base, so a processor that does not call the base for a frame is not seen
+  processing it.
 - **Turn tracing opens the conversation span only on the first turn.** A later
   turn seen with no conversation open is traced as a span of its own.
 - **An LLM's token usage goes on its tracing span whether or not usage metrics

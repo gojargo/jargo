@@ -108,7 +108,9 @@ func ObservesEveryPush(o Observer) bool {
 }
 
 // ProcessObserver is an optional interface an Observer implements to also see a
-// frame as it reaches a processor, before that processor has handled it.
+// frame being processed by a processor. It is reported when the processor hands
+// the frame to Base.ProcessFrame, so a processor that does not call the base
+// for a frame is not seen processing it.
 type ProcessObserver interface {
 	Observer
 	// OnProcessFrame reports one frame reaching a processor.

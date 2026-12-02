@@ -726,7 +726,6 @@ func (b *Base) processFrame(ctx context.Context, it item) error {
 			b.reportPanic(ctx, "Error processing frame", v)
 		}
 	}()
-	b.notifyProcess(it.frame, it.dir)
 	b.events.Call(ctx, EventBeforeProcessFrame, b.self, it.frame)
 	if err := b.self.ProcessFrame(ctx, it.frame, it.dir); err != nil {
 		// A frame cut short by an interruption or a cancel is not a failure,
@@ -746,11 +745,13 @@ func (b *Base) processFrame(ctx context.Context, it item) error {
 	return nil
 }
 
-// ProcessFrame implements Processor. It handles the system frames that drive a
-// processor's lifecycle: StartFrame, InterruptionFrame and CancelFrame. A
-// concrete processor overrides this, calls the base first, then forwards the
-// frame with PushFrame.
+// ProcessFrame implements Processor. It reports the frame to the observers and
+// handles the system frames that drive a processor's lifecycle: StartFrame,
+// InterruptionFrame and CancelFrame. A concrete processor overrides this, calls
+// the base first, then forwards the frame with PushFrame. The observers do not
+// see a processor that skips the base handle the frame.
 func (b *Base) ProcessFrame(ctx context.Context, f frames.Frame, dir Direction) error {
+	b.notifyProcess(f, dir)
 	switch fr := f.(type) {
 	case *frames.StartFrame:
 		b.ttfbMu.Lock()

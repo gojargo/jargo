@@ -3,11 +3,13 @@ package processor_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/gojargo/jargo/clock"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline/capabilities"
 	"github.com/gojargo/jargo/processor"
@@ -455,4 +457,75 @@ func TestBaseHasQueuedFrame(t *testing.T) {
 	}
 
 	close(h.release)
+}
+
+// orderLog records, in order, the events seen around one processor.
+type orderLog struct {
+	mu  sync.Mutex
+	log []string
+}
+
+func (l *orderLog) add(s string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.log = append(l.log, s)
+}
+
+func (l *orderLog) entries() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.log...)
+}
+
+// processLogger is an observer that logs each text frame it sees processed.
+type processLogger struct{ log *orderLog }
+
+func (processLogger) OnPushFrame(processor.FramePushed) {}
+
+func (o processLogger) OnProcessFrame(data processor.FrameProcessed) {
+	if tf, ok := data.Frame.(*frames.TextFrame); ok {
+		o.log.add("processed " + tf.Text + " by " + data.Processor.Name())
+	}
+}
+
+// skipper handles a text frame without calling the base, and everything else
+// through it.
+type skipper struct{ *processor.Base }
+
+func (s *skipper) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	if _, ok := f.(*frames.TextFrame); !ok {
+		if err := s.Base.ProcessFrame(ctx, f, dir); err != nil {
+			return err
+		}
+	}
+	return s.PushFrame(ctx, f, dir)
+}
+
+// TestObserversSeeAFrameProcessedByTheBase checks an observer hears of a frame
+// being processed from the base handling it: after the processor's
+// before-process event, and not at all from a processor that skips the base.
+func TestObserversSeeAFrameProcessedByTheBase(t *testing.T) {
+	log := &orderLog{}
+	mid := newEcho()
+	skip := &skipper{}
+	skip.Base = processor.New("Skipper", skip)
+	down := newCapture()
+	event.On(mid.Events(), processor.EventBeforeProcessFrame, func(_ context.Context, f frames.Frame) {
+		if tf, ok := f.(*frames.TextFrame); ok {
+			log.add("before " + tf.Text)
+		}
+	})
+
+	ctx := context.Background()
+	linkChain(t, ctx, processor.Setup{Clock: clock.NewSystem(), Observers: []processor.Observer{processLogger{log}}},
+		mid, skip, down)
+	queue(t, ctx, mid, frames.NewStartFrame())
+	mustReceive[*frames.StartFrame](t, down.got, "StartFrame")
+	queue(t, ctx, mid, frames.NewTextFrame("hello"))
+	mustReceive[*frames.TextFrame](t, down.got, "TextFrame")
+
+	want := []string{"before hello", "processed hello by " + mid.Name(), "processed hello by " + down.Name()}
+	if got := log.entries(); !slices.Equal(got, want) {
+		t.Errorf("log = %q, want %q", got, want)
+	}
 }
