@@ -283,6 +283,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **Breaking:** `llmworker.BackendWorker.SendOutput` returns an error: the
+  one `TransformOutput` fails with when the call applies it. It was logged and
+  dropped, so a tool sending the output carried on as if it had been sent; the
+  tool can now fail with it.
 - **Breaking:** `llmworker.BackendConfig.AggregatorOptions` is split into
   `UserAggregatorOptions` and `AssistantAggregatorOptions`. A backend's user
   aggregator takes external turn strategies only when `UserAggregatorOptions`

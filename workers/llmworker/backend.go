@@ -878,17 +878,18 @@ func (b *BackendWorker) stopWork(ctx context.Context, reason string) {
 // send outputs of its own, such as from a tool the model calls to talk to the
 // user. With no frontend attached there is nowhere for it to go, and it is
 // dropped with a warning.
-func (b *BackendWorker) SendOutput(ctx context.Context, output BackendOutput, applyTransform bool) {
+//
+// It reports the error TransformOutput fails with, when applied, so a tool
+// sending the output fails with it rather than carrying on as if it were sent.
+func (b *BackendWorker) SendOutput(ctx context.Context, output BackendOutput, applyTransform bool) error {
 	b.mu.Lock()
 	attached := b.attached != nil
 	b.mu.Unlock()
 	if !attached {
 		slog.WarnContext(ctx, "no frontend to send output to", "worker", b.Name())
-		return
+		return nil
 	}
-	if err := b.emit(ctx, output, applyTransform); err != nil {
-		slog.ErrorContext(ctx, "transform_output failed", "worker", b.Name(), "err", err)
-	}
+	return b.emit(ctx, output, applyTransform)
 }
 
 func (b *BackendWorker) onAssistantTurnStopped(ctx context.Context, message aggregators.AssistantTurnStopped) {

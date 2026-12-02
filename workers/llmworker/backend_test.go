@@ -828,8 +828,12 @@ func TestAnAttachedFrontendHearsThoughtsAndTheAppsOwnOutputs(t *testing.T) {
 		if err := json.Unmarshal(p.Arguments, &args); err != nil {
 			return err
 		}
-		backend.SendOutput(ctx, llmworker.NewBackendOutput(args.Text), false)
-		backend.SendOutput(ctx, llmworker.NewBackendOutput("shaped"), true)
+		if err := backend.SendOutput(ctx, llmworker.NewBackendOutput(args.Text), false); err != nil {
+			return err
+		}
+		if err := backend.SendOutput(ctx, llmworker.NewBackendOutput("shaped"), true); err != nil {
+			return err
+		}
 		return p.Result(ctx, "told", nil)
 	})
 	shout := func(_ context.Context, o llmworker.BackendOutput) (*llmworker.BackendOutput, error) {
@@ -857,6 +861,49 @@ func TestAnAttachedFrontendHearsThoughtsAndTheAppsOwnOutputs(t *testing.T) {
 		llmworker.NewBackendOutput("SHAPED"),
 		llmworker.NewBackendOutput("DONE."),
 	}
+	if got := outputsOf(events); !slices.Equal(got, want) {
+		t.Errorf("outputs = %+v, want %+v", got, want)
+	}
+}
+
+var errRefused = errors.New("refused")
+
+// TestATransformFailureReachesTheAppSendingTheOutput checks SendOutput hands
+// the error TransformOutput fails with to its caller when it applies the
+// transform, and sends the output as given when it does not.
+func TestATransformFailureReachesTheAppSendingTheOutput(t *testing.T) {
+	model := newScriptedLLM(0,
+		[]step{call("report", "call_1", `{}`)},
+		[]step{text("Noted.")},
+	)
+	var backend *llmworker.BackendWorker
+	var asIs, transformed error
+	report := tool("report", func(ctx context.Context, p llm.FunctionCallParams) error {
+		asIs = backend.SendOutput(ctx, llmworker.NewBackendOutput("as is"), false)
+		transformed = backend.SendOutput(ctx, llmworker.NewBackendOutput("shaped"), true)
+		return p.Result(ctx, "told", nil)
+	})
+	refuse := func(context.Context, llmworker.BackendOutput) (*llmworker.BackendOutput, error) {
+		return nil, errRefused
+	}
+	s := attachedBackend(t, model, []frames.Tool{report}, refuse)
+	backend = s.backend
+	var events []llmworker.BackendEvent
+
+	s.drive(t, func(ctx context.Context) {
+		session := s.open(ctx, t)
+		defer session.Close(ctx)
+		send(ctx, t, session, "Do it")
+		events = untilIdle(ctx, t, session)
+	})
+
+	if asIs != nil {
+		t.Errorf("sending an output as given failed: %v", asIs)
+	}
+	if !errors.Is(transformed, errRefused) {
+		t.Errorf("sending an output through the transform gave %v, want the transform's error", transformed)
+	}
+	want := []llmworker.BackendOutput{llmworker.NewBackendOutput("as is")}
 	if got := outputsOf(events); !slices.Equal(got, want) {
 		t.Errorf("outputs = %+v, want %+v", got, want)
 	}
