@@ -2,6 +2,8 @@ package processor_test
 
 import (
 	"context"
+	"reflect"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -144,54 +146,91 @@ func TestWakeNotifierIgnoresUnwatchedTypes(t *testing.T) {
 	expectTypes(t, "down", down, &frames.UserStartedSpeakingFrame{})
 }
 
-// A frame broadcast as an instance goes both ways as two copies, paired.
-func TestBroadcastFrameInstance(t *testing.T) {
-	src := frames.NewTextFrame("hello")
-	b := newBroadcaster(src)
-	down, up := runTest(t, []processor.Processor{b}, []frames.Frame{frames.NewUserStartedSpeakingFrame()}, runOptions{})
+// broadcastTestFrame carries a field of each kind a copy has to deal with: plain
+// values, and a slice the copies share with the original.
+type broadcastTestFrame struct {
+	frames.BaseDataFrame
+	Text  string
+	Value int
+	Items []string
+}
 
-	var d, u *frames.TextFrame
-	for _, f := range down {
-		if tf, ok := f.(*frames.TextFrame); ok {
-			d = tf
-		}
-	}
-	for _, f := range up {
-		if tf, ok := f.(*frames.TextFrame); ok {
-			u = tf
-		}
-	}
-	if d == nil || u == nil || d.Text != "hello" || u.Text != "hello" {
-		t.Fatalf("down %v, up %v: want the text both ways", d, u)
-	}
-	if d == src || u == src || d.ID() == u.ID() {
-		t.Error("the halves are not two copies of their own")
-	}
-	if id, _ := d.BroadcastSiblingID(); id != u.ID() {
-		t.Error("the halves are not paired")
+func newBroadcastTestFrame(text string, value int, items []string) *broadcastTestFrame {
+	return &broadcastTestFrame{
+		BaseDataFrame: frames.NewBaseDataFrame("BroadcastTestFrame"),
+		Text:          text, Value: value, Items: items,
 	}
 }
 
-// broadcaster broadcasts its frame when the user starts speaking.
-type broadcaster struct {
+// instanceBroadcaster gives each broadcastTestFrame a timestamp and metadata,
+// then broadcasts it as an instance in place of pushing it.
+type instanceBroadcaster struct {
 	*processor.Base
-	f frames.Frame
+	original *broadcastTestFrame
 }
 
-func newBroadcaster(f frames.Frame) *broadcaster {
-	b := &broadcaster{f: f}
-	b.Base = processor.New("Broadcaster", b)
+func newInstanceBroadcaster() *instanceBroadcaster {
+	b := &instanceBroadcaster{}
+	b.Base = processor.New("InstanceBroadcaster", b)
 	return b
 }
 
-func (b *broadcaster) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+func (b *instanceBroadcaster) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if err := b.Base.ProcessFrame(ctx, f, dir); err != nil {
 		return err
 	}
-	if _, ok := f.(*frames.UserStartedSpeakingFrame); ok {
-		if err := b.BroadcastFrameInstance(ctx, b.f); err != nil {
-			return err
-		}
+	if tf, ok := f.(*broadcastTestFrame); ok {
+		tf.SetPTS(12345)
+		tf.Metadata()["key"] = "value"
+		tf.Metadata()["nested"] = map[string]any{"a": 1}
+		b.original = tf
+		return b.BroadcastFrameInstance(ctx, tf)
 	}
 	return b.PushFrame(ctx, f, dir)
+}
+
+// A frame broadcast as an instance goes both ways as two shallow copies: each
+// with an id and name of its own, every other field copied, and what a field
+// refers to shared with the original.
+func TestBroadcastFrameInstance(t *testing.T) {
+	b := newInstanceBroadcaster()
+	down, up := runTest(t, []processor.Processor{b},
+		[]frames.Frame{newBroadcastTestFrame("test", 99, []string{"x", "y", "z"})}, runOptions{})
+	expectTypes(t, "down", down, &broadcastTestFrame{})
+	expectTypes(t, "up", up, &broadcastTestFrame{})
+	if t.Failed() {
+		return
+	}
+	orig := b.original
+	d, _ := down[0].(*broadcastTestFrame)
+	u, _ := up[0].(*broadcastTestFrame)
+
+	if d.ID() == orig.ID() || u.ID() == orig.ID() || d.ID() == u.ID() {
+		t.Error("the copies do not have ids of their own")
+	}
+	if d.Name() == orig.Name() || u.Name() == orig.Name() {
+		t.Error("the copies do not have names of their own")
+	}
+	if id, _ := d.BroadcastSiblingID(); id != u.ID() {
+		t.Error("the copies are not paired")
+	}
+
+	wantMetadata := map[string]any{"key": "value", "nested": map[string]any{"a": 1}}
+	for _, c := range []*broadcastTestFrame{d, u} {
+		if c.Text != "test" || c.Value != 99 || !slices.Equal(c.Items, []string{"x", "y", "z"}) {
+			t.Errorf("%s: fields = %q %d %v, want test 99 [x y z]", c.Name(), c.Text, c.Value, c.Items)
+		}
+		if pts, ok := c.PTS(); !ok || pts != 12345 {
+			t.Errorf("%s: pts = %d (set %t), want 12345", c.Name(), pts, ok)
+		}
+		if !reflect.DeepEqual(c.Metadata(), wantMetadata) {
+			t.Errorf("%s: metadata = %v, want %v", c.Name(), c.Metadata(), wantMetadata)
+		}
+		if len(c.Items) == 0 || &c.Items[0] != &orig.Items[0] {
+			t.Errorf("%s: items are not shared with the original", c.Name())
+		}
+		if reflect.ValueOf(c.Metadata()).Pointer() != reflect.ValueOf(orig.Metadata()).Pointer() {
+			t.Errorf("%s: metadata is not shared with the original", c.Name())
+		}
+	}
 }
