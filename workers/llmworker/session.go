@@ -88,7 +88,7 @@ func (s *BackendSession) Open(ctx context.Context) error {
 	var group *jobcontext.Group
 	var err error
 	tasks.Await(func() {
-		group, err = s.requester.CreateGroupAndRequestJob(ctx, []string{s.backendName}, jobcontext.Request{
+		group, err = s.requester.CreateJobGroupAndRequestJob(ctx, []string{s.backendName}, jobcontext.Request{
 			Name: AttachJobName,
 		})
 	})
@@ -149,7 +149,7 @@ func (s *BackendSession) Detached() bool {
 func (s *BackendSession) Close(ctx context.Context) {
 	group := s.attachment()
 	if group != nil && s.requester.HasGroup(group.JobID) {
-		tasks.Await(func() { s.requester.CancelGroup(context.WithoutCancel(ctx), group.JobID, detachReason) })
+		tasks.Await(func() { s.requester.CancelJobGroup(context.WithoutCancel(ctx), group.JobID, detachReason) })
 	}
 }
 

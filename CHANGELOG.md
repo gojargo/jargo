@@ -289,6 +289,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   rather than on untracked goroutines. `workers.Base.TaskManager` gives the
   task manager a worker creates its tasks with. A pipeline worker keeps the
   task manager of its own session.
+- **Breaking:** **The worker's job group methods name the job group.**
+  `workers.Base.CancelGroup` is now `CancelJobGroup`, `RequestCancelGroup` is
+  `RequestCancelJobGroup` and `CreateGroupAndRequestJob` is
+  `CreateJobGroupAndRequestJob`, matching `RequestJobGroup` and `JobGroup`.
+  `jobcontext.Requester` declares the new names.
 - **Breaking:** **`Worker.Attach` takes the runner.** It is now
   `Attach(ctx, reg, bus, runner)`, and the worker's `Runner` is the one it was
   attached with, so a host attaching a worker itself can give it one. A

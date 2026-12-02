@@ -49,11 +49,11 @@ func (r Request) IsCancellable() bool {
 // here rather than imported because the workers are built on this package; a
 // worker satisfies it.
 type Requester interface {
-	// CreateGroupAndRequestJob waits for the named workers to be ready, opens a
+	// CreateJobGroupAndRequestJob waits for the named workers to be ready, opens a
 	// group for them and sends each the request.
-	CreateGroupAndRequestJob(ctx context.Context, workerNames []string, req Request) (*Group, error)
-	// CancelGroup calls a running group off, for the given reason.
-	CancelGroup(ctx context.Context, jobID, reason string)
+	CreateJobGroupAndRequestJob(ctx context.Context, workerNames []string, req Request) (*Group, error)
+	// CancelJobGroup calls a running group off, for the given reason.
+	CancelJobGroup(ctx context.Context, jobID, reason string)
 	// HasGroup reports whether a group of that id is still running.
 	HasGroup(jobID string) bool
 }
@@ -76,7 +76,7 @@ const blockFailedReason = "context exited with error"
 func RunGroup(
 	ctx context.Context, r Requester, workerNames []string, req Request, block func(g *Group) error,
 ) (*Group, error) {
-	group, err := r.CreateGroupAndRequestJob(ctx, workerNames, req)
+	group, err := r.CreateJobGroupAndRequestJob(ctx, workerNames, req)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +99,7 @@ func RunJob(ctx context.Context, r Requester, workerName string, req Request, bl
 	cancelOnError := true
 	req.CancelOnError = &cancelOnError
 
-	group, err := r.CreateGroupAndRequestJob(ctx, []string{workerName}, req)
+	group, err := r.CreateJobGroupAndRequestJob(ctx, []string{workerName}, req)
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +136,7 @@ func cancelGroup(ctx context.Context, r Requester, group *Group) {
 	if !r.HasGroup(group.JobID) {
 		return
 	}
-	r.CancelGroup(context.WithoutCancel(ctx), group.JobID, blockFailedReason)
+	r.CancelJobGroup(context.WithoutCancel(ctx), group.JobID, blockFailedReason)
 }
 
 // Job is one worker's job: what it reports while it works, and what it

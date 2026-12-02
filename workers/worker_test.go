@@ -595,7 +595,7 @@ func TestJobCompletedFiresWhenAllRespond(t *testing.T) {
 	}
 }
 
-func TestCancelGroupSendsCancelToEachWorker(t *testing.T) {
+func TestCancelJobGroupSendsCancelToEachWorker(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
 
@@ -610,7 +610,7 @@ func TestCancelGroupSendsCancelToEachWorker(t *testing.T) {
 	await[*bus.JobRequestMessage](t, env.recorder, 2)
 	env.recorder.clear()
 
-	parent.CancelGroup(env.ctx, jobID, "no longer needed")
+	parent.CancelJobGroup(env.ctx, jobID, "no longer needed")
 
 	cancels := await[*bus.JobCancelMessage](t, env.recorder, 2)
 	if len(cancels) != 2 {
