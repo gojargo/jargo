@@ -56,7 +56,10 @@ func newPair(t *testing.T, forward ...bus.Message) *pair {
 			ForwardMessages: forward,
 		})
 		s.Attach(serverSide.ctx, serverSide.registry, serverSide.bus.Bus, nil)
-		s.Start(serverSide.ctx)
+		if err := s.Start(serverSide.ctx); err != nil {
+			t.Error(err)
+			return
+		}
 		once.Do(func() { ready <- s })
 		<-r.Context().Done()
 	}))
@@ -71,8 +74,12 @@ func newPair(t *testing.T, forward ...bus.Message) *pair {
 		ForwardMessages: forward,
 	})
 	c.Attach(clientSide.ctx, clientSide.registry, clientSide.bus.Bus, nil)
-	c.Start(clientSide.ctx)
-	c.OnActivated(clientSide.ctx, nil)
+	if err := c.Start(clientSide.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.OnActivated(clientSide.ctx, nil); err != nil {
+		t.Fatal(err)
+	}
 
 	var s *proxy.Server
 	select {

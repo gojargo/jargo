@@ -164,8 +164,10 @@ func (w *Worker) ToolCallActive() bool {
 
 // OnActivated advertises the tools and puts the activation's messages into the
 // conversation.
-func (w *Worker) OnActivated(ctx context.Context, args map[string]any) {
-	w.Worker.OnActivated(ctx, args)
+func (w *Worker) OnActivated(ctx context.Context, args map[string]any) error {
+	if err := w.Worker.OnActivated(ctx, args); err != nil {
+		return err
+	}
 
 	if tools := w.toolBuilder().BuildTools(); len(tools) > 0 {
 		w.QueueFrame(ctx, frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: tools}))
@@ -173,11 +175,12 @@ func (w *Worker) OnActivated(ctx context.Context, args map[string]any) {
 
 	activation := ActivationArgsFrom(args)
 	if len(activation.Messages) == 0 {
-		return
+		return nil
 	}
 	f := frames.NewLLMMessagesAppendFrame(activation.Messages)
 	f.RunLLM = activation.runLLM()
 	w.QueueFrame(ctx, f)
+	return nil
 }
 
 // QueueFrame queues a frame, holding it when one of this worker's own tool

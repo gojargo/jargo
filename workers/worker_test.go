@@ -56,7 +56,9 @@ func TestStartFiresActivatedWhenBuiltActive(t *testing.T) {
 		once.Do(func() { close(activated) })
 	})
 
-	worker.Start(env.ctx)
+	if err := worker.Start(env.ctx); err != nil {
+		t.Fatal(err)
+	}
 
 	select {
 	case <-activated:
@@ -76,7 +78,9 @@ func TestActivationArgsSetAndCleared(t *testing.T) {
 	worker := &stubWorker{}
 	worker.Base = workers.New(workers.Config{Name: "test", Active: &inactive}, worker)
 	env.setup(worker)
-	worker.Start(env.ctx)
+	if err := worker.Start(env.ctx); err != nil {
+		t.Fatal(err)
+	}
 
 	args := map[string]any{"messages": []string{"hello"}}
 	activate := &bus.ActivateWorkerMessage{Args: args}
@@ -1550,7 +1554,9 @@ func TestWorkerReadyHandlerRunsForTheWatchedWorker(t *testing.T) {
 		mu.Unlock()
 	})
 	env.setup(watcher)
-	watcher.Start(env.ctx)
+	if err := watcher.Start(env.ctx); err != nil {
+		t.Fatal(err)
+	}
 
 	env.register("watched")
 
@@ -1716,7 +1722,9 @@ func TestTheGateOpensAndClosesWithTheWorker(t *testing.T) {
 	w := newGatedWorker("gated", false)
 	// Started, because an activation only takes effect once the worker is
 	// running: one arriving before that is held and applied when it starts.
-	w.Start(ctx)
+	if err := w.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if w.AcceptsBusMessage(work()) {
 		t.Fatal("an inactive worker took work before it was woken")
 	}
@@ -1826,7 +1834,9 @@ func TestHandingOverStillDeactivatesTheWorkerThatLeft(t *testing.T) {
 	takingOver := newDeactivationProbe("taking-over", &mu, &deactivated)
 	for _, w := range []*deactivationProbe{leaving, takingOver} {
 		env.setup(w)
-		w.Start(env.ctx)
+		if err := w.Start(env.ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	leaving.ActivateWorker(env.ctx, "taking-over", workers.ActivateOptions{DeactivateSelf: true})
@@ -1842,5 +1852,77 @@ func TestHandingOverStillDeactivatesTheWorkerThatLeft(t *testing.T) {
 	defer mu.Unlock()
 	if !slices.Equal(deactivated, []string{"leaving"}) {
 		t.Errorf("deactivated = %v, want the worker that left alone", deactivated)
+	}
+}
+
+var errCouldNotComeUp = errors.New("could not come up")
+
+// failingActivation is a worker whose activation fails, as a worker that has to
+// reach something to come up does when it cannot.
+type failingActivation struct {
+	*workers.Base
+	err error
+}
+
+func newFailingActivation(name string, active bool) *failingActivation {
+	w := &failingActivation{err: errCouldNotComeUp}
+	w.Base = workers.New(workers.Config{Name: name, Active: &active}, w)
+	return w
+}
+
+func (w *failingActivation) OnActivated(context.Context, map[string]any) error { return w.err }
+
+// TestAFailedActivationIsNotReported checks an activation whose OnActivated
+// fails fires neither the activated event nor the bus message event, so nobody
+// listening is told of an activation that did not go through.
+func TestAFailedActivationIsNotReported(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	w := newFailingActivation("failing", false)
+	fired := make(chan string, 2)
+	w.Add(workers.EventActivated, func(context.Context, any, ...any) { fired <- workers.EventActivated })
+	w.Add(workers.EventBusMessage, func(context.Context, any, ...any) { fired <- workers.EventBusMessage })
+	if err := w.Start(ctx); err != nil {
+		t.Fatalf("Start = %v for an inactive worker, want nil", err)
+	}
+
+	m := &bus.ActivateWorkerMessage{}
+	m.To = "failing"
+	w.OnBusMessage(ctx, m)
+
+	select {
+	case name := <-fired:
+		t.Errorf("%s fired for an activation that failed", name)
+	case <-time.After(300 * time.Millisecond):
+	}
+	// Marked active before OnActivated ran, and left so.
+	if !w.Active() {
+		t.Error("the worker is not marked active")
+	}
+}
+
+// TestAWorkerBuiltActiveThatCannotActivateFailsItsRun checks a worker built
+// active whose activation fails returns the error from Run, rather than running
+// on as if it had come up.
+func TestAWorkerBuiltActiveThatCannotActivateFailsItsRun(t *testing.T) {
+	t.Parallel()
+	w := newFailingActivation("failing", true)
+	activated := make(chan struct{}, 1)
+	w.Add(workers.EventActivated, func(context.Context, any, ...any) { activated <- struct{}{} })
+
+	done := make(chan error, 1)
+	go func() { done <- w.Run(t.Context(), workers.Params{}) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, w.err) {
+			t.Errorf("Run = %v, want the activation's error", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run kept going after the activation failed")
+	}
+	select {
+	case <-activated:
+		t.Error("the activated event fired for an activation that failed")
+	case <-time.After(300 * time.Millisecond):
 	}
 }

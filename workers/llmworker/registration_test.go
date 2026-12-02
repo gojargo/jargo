@@ -181,7 +181,9 @@ func TestAWorkersOwnToolsSyncWithoutARedundancyWarning(t *testing.T) {
 		Handler:    llm.FunctionCallHandler(func(context.Context, llm.FunctionCallParams) error { return nil }),
 	}}, nil)
 
-	w.OnActivated(t.Context(), nil)
+	if err := w.OnActivated(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
 	if !waitFor(3*time.Second, sk.sawTools) {
 		t.Fatal("the worker never advertised its tools")
 	}
@@ -261,7 +263,9 @@ func TestAnOverriddenToolsetIsAdvertisedAndRegisteredByTheService(t *testing.T) 
 		w.mu.Lock()
 		before := w.builds
 		w.mu.Unlock()
-		w.OnActivated(t.Context(), nil)
+		if err := w.OnActivated(t.Context(), nil); err != nil {
+			t.Fatal(err)
+		}
 		var schema frames.ToolsSchema
 		if !waitFor(3*time.Second, func() bool {
 			schema = sk.toolset()

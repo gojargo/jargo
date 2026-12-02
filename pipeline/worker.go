@@ -736,7 +736,10 @@ func (t *Worker) registerEvents() {
 	t.Register(EventSetupTimeout, false)
 
 	event.On(&t.Registry, EventPipelineStarted, func(ctx context.Context, _ *frames.StartFrame) {
-		t.Self().Start(ctx)
+		if err := t.Self().Start(ctx); err != nil {
+			slog.Error("error in event handler", "worker", t.Name(),
+				"event", EventPipelineStarted, "error", err)
+		}
 	})
 	event.On(&t.Registry, EventPipelineFinished, func(ctx context.Context, _ frames.Frame) {
 		t.Self().Stop(ctx)

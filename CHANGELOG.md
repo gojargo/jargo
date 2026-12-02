@@ -594,6 +594,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **Breaking:** **A client proxy that cannot connect fails its activation.**
+  `workers.Worker.OnActivated` and `Start` return an error. An `OnActivated`
+  that fails leaves the activated event (and, for an activation that came over
+  the bus, the bus message event) unfired and is logged; a worker built active
+  whose activation fails returns the error from `Start`, and so from `Run`,
+  which the runner reports. `proxy.Client.OnActivated` returns the error of a
+  connection it cannot open, where it logged it and went on as though it were
+  connected. An override returns its base's error first, as
+  `proxy.Server.Start` and `llmworker.Worker.OnActivated` do.
+
 - **The registry lists workers in the order they registered.**
   `registry.WorkerRegistry.LocalWorkers` and `RemoteWorkers` followed map
   order, which changed from call to call; remote workers are now grouped by

@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 
@@ -89,15 +90,17 @@ func NewClient(cfg ClientConfig) *Client {
 	return c
 }
 
-// OnActivated opens the connection and starts reading from it.
-func (c *Client) OnActivated(ctx context.Context, args map[string]any) {
-	c.Base.OnActivated(ctx, args)
+// OnActivated opens the connection and starts reading from it. A connection
+// that cannot be opened fails the activation.
+func (c *Client) OnActivated(ctx context.Context, args map[string]any) error {
+	if err := c.Base.OnActivated(ctx, args); err != nil {
+		return err
+	}
 
 	slog.Debug("proxy: connecting", "worker", c.Name(), "url", c.cfg.URL)
 	conn, err := dial(ctx, c.cfg.URL, c.cfg.Headers)
 	if err != nil {
-		slog.Error("proxy: could not connect", "worker", c.Name(), "url", c.cfg.URL, "err", err)
-		return
+		return fmt.Errorf("proxy %s: connect to %s: %w", c.Name(), c.cfg.URL, err)
 	}
 	c.link.set(conn)
 	slog.Debug("proxy: connected", "worker", c.Name(), "url", c.cfg.URL)
@@ -109,6 +112,7 @@ func (c *Client) OnActivated(ctx context.Context, args map[string]any) {
 	c.mu.Unlock()
 	c.recvWG.Add(1)
 	go c.receiveLoop(recvCtx)
+	return nil
 }
 
 // Stop closes the connection and waits for the read to finish.

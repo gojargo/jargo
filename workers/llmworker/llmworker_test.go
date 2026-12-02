@@ -297,7 +297,9 @@ func newBoundHarness(
 
 	// The worker starts inactive and its pipeline only carries anything once it
 	// is going. A probe through the pipeline is what shows it is.
-	w.OnActivated(ctx, nil)
+	if err := w.OnActivated(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
 	h.waitForPipeline(t)
 	return h
 }
@@ -638,9 +640,11 @@ func TestActivationAdvertisesTheToolsAndTheMessages(t *testing.T) {
 		return []frames.Tool{{Name: "advertised", Parameters: json.RawMessage(`{}`)}}
 	})
 
-	h.worker.OnActivated(h.ctx, llmworker.ActivationArgs{
+	if err := h.worker.OnActivated(h.ctx, llmworker.ActivationArgs{
 		Messages: []frames.Message{{Role: frames.RoleUser, Text: "bonjour"}},
-	}.ToMap())
+	}.ToMap()); err != nil {
+		t.Fatal(err)
+	}
 
 	if !waitFor(3*time.Second, func() bool {
 		return slices.Contains(h.sink.appended(), "bonjour")
@@ -659,10 +663,12 @@ func TestActivationCanAppendWithoutAnswering(t *testing.T) {
 	h = newHarness(t, &h, nil, nil)
 
 	no := false
-	h.worker.OnActivated(h.ctx, llmworker.ActivationArgs{
+	if err := h.worker.OnActivated(h.ctx, llmworker.ActivationArgs{
 		Messages: []frames.Message{{Role: frames.RoleUser, Text: "quietly"}},
 		RunLLM:   &no,
-	}.ToMap())
+	}.ToMap()); err != nil {
+		t.Fatal(err)
+	}
 
 	if !waitFor(3*time.Second, func() bool { return h.sink.lastAppendRan() != nil }) {
 		t.Fatal("the activation's message never arrived")

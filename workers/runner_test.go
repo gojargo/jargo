@@ -528,9 +528,12 @@ type startingWorker struct {
 	started chan struct{}
 }
 
-func (w *startingWorker) Start(ctx context.Context) {
-	w.Base.Start(ctx)
+func (w *startingWorker) Start(ctx context.Context) error {
+	if err := w.Base.Start(ctx); err != nil {
+		return err
+	}
 	close(w.started)
+	return nil
 }
 
 func TestRunnerRunsAWorkersOwnStart(t *testing.T) {

@@ -82,8 +82,10 @@ func NewServer(cfg ServerConfig) *Server {
 
 // Start begins reading from the client and watches the local worker, so the
 // client can be told when it is ready.
-func (s *Server) Start(ctx context.Context) {
-	s.Base.Start(ctx)
+func (s *Server) Start(ctx context.Context) error {
+	if err := s.Base.Start(ctx); err != nil {
+		return err
+	}
 
 	slog.Debug("proxy: ready to carry messages for the client", "worker", s.Name())
 	s.Events().Call(ctx, EventClientConnected, s, s.link.get())
@@ -96,6 +98,7 @@ func (s *Server) Start(ctx context.Context) {
 	go s.receiveLoop(recvCtx)
 
 	s.WatchWorkers(ctx, s.cfg.LocalWorker)
+	return nil
 }
 
 // Stop closes the connection and waits for the read to finish.

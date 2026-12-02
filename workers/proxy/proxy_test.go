@@ -189,8 +189,12 @@ func startClient(t *testing.T, e *env, url string, forward ...bus.Message) *prox
 		ForwardMessages: forward,
 	})
 	c.Attach(e.ctx, e.registry, e.bus.Bus, nil)
-	c.Start(e.ctx)
-	c.OnActivated(e.ctx, nil)
+	if err := c.Start(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.OnActivated(e.ctx, nil); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { c.Stop(context.WithoutCancel(e.ctx)) })
 	return c
 }
@@ -210,7 +214,9 @@ func startServer(t *testing.T, e *env, url string, forward ...bus.Message) *prox
 		ForwardMessages: forward,
 	})
 	s.Attach(e.ctx, e.registry, e.bus.Bus, nil)
-	s.Start(e.ctx)
+	if err := s.Start(e.ctx); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { s.Stop(context.WithoutCancel(e.ctx)) })
 	return s
 }
@@ -655,8 +661,12 @@ func TestClientEventsCarryTheConnection(t *testing.T) {
 	event.On(c.Events(), proxy.EventDisconnected, func(_ context.Context, conn *wsutil.Conn) { disconnected <- conn })
 
 	c.Attach(e.ctx, e.registry, e.bus.Bus, nil)
-	c.Start(e.ctx)
-	c.OnActivated(e.ctx, nil)
+	if err := c.Start(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.OnActivated(e.ctx, nil); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { c.Stop(context.WithoutCancel(e.ctx)) })
 
 	opened := awaitConn(t, connected, "EventConnected")
@@ -690,7 +700,9 @@ func TestServerEventsCarryTheConnection(t *testing.T) {
 	event.On(s.Events(), proxy.EventClientDisconnected, func(_ context.Context, c *wsutil.Conn) { disconnected <- c })
 
 	s.Attach(e.ctx, e.registry, e.bus.Bus, nil)
-	s.Start(e.ctx)
+	if err := s.Start(e.ctx); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { s.Stop(context.WithoutCancel(e.ctx)) })
 
 	if got := awaitConn(t, connected, "EventClientConnected"); got != conn {
@@ -699,5 +711,73 @@ func TestServerEventsCarryTheConnection(t *testing.T) {
 	close(hangUp)
 	if got := awaitConn(t, disconnected, "EventClientDisconnected"); got != conn {
 		t.Errorf("EventClientDisconnected carried %p, want the accepted connection %p", got, conn)
+	}
+}
+
+// unreachableURL is a WebSocket URL nothing is listening on any more.
+func unreachableURL(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.NotFoundHandler())
+	url := "ws" + strings.TrimPrefix(srv.URL, "http")
+	srv.Close()
+	return url
+}
+
+// TestClientThatCannotConnectFailsItsActivation checks a client that cannot
+// reach the server fails its activation: the activated event does not fire, so
+// nothing goes on as though the proxy were carrying messages.
+func TestClientThatCannotConnectFailsItsActivation(t *testing.T) {
+	e := newEnv(t)
+	c := proxy.NewClient(proxy.ClientConfig{
+		Name:         "proxy",
+		URL:          unreachableURL(t),
+		RemoteWorker: "worker",
+		LocalWorker:  "voice",
+	})
+	activated := make(chan struct{}, 1)
+	c.Add(workers.EventActivated, func(context.Context, any, ...any) { activated <- struct{}{} })
+	c.Attach(e.ctx, e.registry, e.bus.Bus, nil)
+	if err := c.Start(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Stop(context.WithoutCancel(e.ctx)) })
+
+	if err := c.OnActivated(e.ctx, nil); err == nil {
+		t.Error("OnActivated = nil for a server that cannot be reached, want the error")
+	}
+
+	m := &bus.ActivateWorkerMessage{}
+	m.To = "proxy"
+	c.OnBusMessage(e.ctx, m)
+	select {
+	case <-activated:
+		t.Error("the activated event fired though the proxy never connected")
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+// TestClientBuiltActiveThatCannotConnectFailsItsRun checks a client built
+// active that cannot reach the server returns the error from Run.
+func TestClientBuiltActiveThatCannotConnectFailsItsRun(t *testing.T) {
+	e := newEnv(t)
+	active := true
+	c := proxy.NewClient(proxy.ClientConfig{
+		Name:         "proxy",
+		URL:          unreachableURL(t),
+		RemoteWorker: "worker",
+		LocalWorker:  "voice",
+		Active:       &active,
+	})
+	c.Attach(e.ctx, e.registry, e.bus.Bus, nil)
+
+	done := make(chan error, 1)
+	go func() { done <- c.Run(e.ctx, workers.Params{}) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("Run = nil for a server that cannot be reached, want the error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run kept going though the proxy never connected")
 	}
 }

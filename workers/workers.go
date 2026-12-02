@@ -103,8 +103,9 @@ type Worker interface {
 	Run(ctx context.Context, params Params) error
 	// Start marks the worker started and registers it as ready. A worker with
 	// work of its own to begin once it is ready overrides it and calls the
-	// base's version first.
-	Start(ctx context.Context)
+	// base's version first, returning its error. An error means the worker
+	// could not start: Run returns it without stopping the worker.
+	Start(ctx context.Context) error
 	// Stop cleans up and marks the worker finished.
 	Stop(ctx context.Context)
 	// Wait blocks until the worker finishes, or ctx ends.
@@ -112,8 +113,10 @@ type Worker interface {
 	// Cleanup releases the worker and stops it.
 	Cleanup(ctx context.Context)
 
-	// OnActivated is called when this worker is activated.
-	OnActivated(ctx context.Context, args map[string]any)
+	// OnActivated is called when this worker is activated. An error means the
+	// activation failed: the activated event does not fire, and the error is
+	// logged, or returned from Start when the worker was built active.
+	OnActivated(ctx context.Context, args map[string]any) error
 	// OnDeactivated is called when this worker is deactivated.
 	OnDeactivated(ctx context.Context)
 	// OnWorkerReady is called when another worker becomes ready.
@@ -515,7 +518,9 @@ func (w *Base) Run(ctx context.Context, params Params) error {
 	}
 	w.mu.Unlock()
 
-	w.self.Start(ctx)
+	if err := w.self.Start(ctx); err != nil {
+		return err
+	}
 	select {
 	case <-w.finished:
 	case <-ctx.Done():
@@ -553,15 +558,19 @@ func (w *Base) TaskManager() *tasks.Manager {
 }
 
 // Start marks the worker started, registers it as ready, activates it if it was
-// built active, and watches the workers it declared ready handlers for.
-func (w *Base) Start(ctx context.Context) {
+// built active, and watches the workers it declared ready handlers for. It
+// returns the error of an activation that failed, and goes no further.
+func (w *Base) Start(ctx context.Context) error {
 	w.mu.Lock()
 	w.startedAt = float64(time.Now().UnixNano()) / float64(time.Second)
 	w.mu.Unlock()
 
 	w.registerReady(ctx)
-	w.maybeActivate(ctx)
+	if err := w.maybeActivate(ctx); err != nil {
+		return err
+	}
 	w.watchDeclaredWorkers(ctx)
+	return nil
 }
 
 // Stop calls off everything the worker had running and marks it finished.
@@ -746,7 +755,7 @@ func (w *Base) WatchWorkers(ctx context.Context, workerNames ...string) {
 
 // OnActivated is called when this worker is activated. The default does
 // nothing.
-func (w *Base) OnActivated(context.Context, map[string]any) {}
+func (w *Base) OnActivated(context.Context, map[string]any) error { return nil }
 
 // OnDeactivated is called when this worker is deactivated. The default does
 // nothing.
@@ -779,7 +788,14 @@ func (w *Base) OnBusMessage(ctx context.Context, m bus.Message) {
 		return
 	}
 
-	if !w.handleLifecycleMessage(ctx, m) {
+	handled, err := w.handleLifecycleMessage(ctx, m)
+	if err != nil {
+		// The message failed, so it is not reported as handled.
+		slog.Error("worker failed to handle a bus message",
+			"worker", w.name, "message", reflect.TypeOf(m).String(), "error", err)
+		return
+	}
+	if !handled {
 		w.handleJobMessage(ctx, m)
 	}
 
@@ -787,15 +803,16 @@ func (w *Base) OnBusMessage(ctx context.Context, m bus.Message) {
 }
 
 // handleLifecycleMessage handles the messages about a worker's own life, and
-// reports whether the message was one of them.
-func (w *Base) handleLifecycleMessage(ctx context.Context, m bus.Message) bool {
+// reports whether the message was one of them, and the error of an activation
+// that failed.
+func (w *Base) handleLifecycleMessage(ctx context.Context, m bus.Message) (bool, error) {
 	switch msg := m.(type) {
 	case *bus.WorkerErrorMessage:
 		w.handleWorkerError(ctx, msg.Source(), msg.Error)
 	case *bus.WorkerLocalErrorMessage:
 		w.handleWorkerError(ctx, msg.Source(), msg.Error)
 	case *bus.ActivateWorkerMessage:
-		w.handleWorkerActivate(ctx, msg)
+		return true, w.handleWorkerActivate(ctx, msg)
 	case *bus.DeactivateWorkerMessage:
 		w.handleWorkerDeactivate(ctx)
 	case *bus.EndWorkerMessage:
@@ -803,9 +820,9 @@ func (w *Base) handleLifecycleMessage(ctx context.Context, m bus.Message) bool {
 	case *bus.CancelWorkerMessage:
 		w.self.HandleWorkerCancel(ctx, msg)
 	default:
-		return false
+		return false, nil
 	}
-	return true
+	return true, nil
 }
 
 // handleJobMessage handles the messages about a job, and reports whether the
@@ -867,11 +884,15 @@ func (w *Base) registerReady(ctx context.Context) {
 
 // maybeActivate activates the worker when an activation is pending and it has
 // started.
-func (w *Base) maybeActivate(ctx context.Context) {
+//
+// An OnActivated that fails leaves the worker marked active but does not fire
+// the activated event: whoever listens for it is told only of an activation
+// that went through.
+func (w *Base) maybeActivate(ctx context.Context) error {
 	w.mu.Lock()
 	if w.startedAt == 0 || !w.pendingActivation {
 		w.mu.Unlock()
-		return
+		return nil
 	}
 	w.active = true
 	w.pendingActivation = false
@@ -879,8 +900,11 @@ func (w *Base) maybeActivate(ctx context.Context) {
 	w.mu.Unlock()
 
 	slog.Debug("worker activated", "worker", w.name)
-	w.self.OnActivated(ctx, args)
+	if err := w.self.OnActivated(ctx, args); err != nil {
+		return err
+	}
 	w.Call(ctx, EventActivated, w.self, args)
+	return nil
 }
 
 // watchDeclaredWorkers watches every worker this one declared a ready handler
@@ -934,12 +958,12 @@ func (w *Base) hasChild(name string) bool {
 
 // handleWorkerActivate holds the activation arguments and activates, or waits
 // to, when the worker has not started yet.
-func (w *Base) handleWorkerActivate(ctx context.Context, m *bus.ActivateWorkerMessage) {
+func (w *Base) handleWorkerActivate(ctx context.Context, m *bus.ActivateWorkerMessage) error {
 	w.mu.Lock()
 	w.activationArgs = m.Args
 	w.pendingActivation = true
 	w.mu.Unlock()
-	w.maybeActivate(ctx)
+	return w.maybeActivate(ctx)
 }
 
 // handleWorkerDeactivate deactivates this worker.

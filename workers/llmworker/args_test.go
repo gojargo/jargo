@@ -29,7 +29,9 @@ func TestActivationMessagesReachTheConversationAsGiven(t *testing.T) {
 	h = newHarness(t, &h, nil, nil)
 	want := append(richMessages(), frames.NewLLMSpecificMessage("openai", map[string]any{"role": "user"}))
 
-	h.worker.OnActivated(h.ctx, llmworker.ActivationArgs{Messages: want}.ToMap())
+	if err := h.worker.OnActivated(h.ctx, llmworker.ActivationArgs{Messages: want}.ToMap()); err != nil {
+		t.Fatal(err)
+	}
 
 	if !waitFor(3*time.Second, func() bool { return len(h.sink.lastAppended()) == len(want) }) {
 		t.Fatalf("appended %+v, want the activation's messages", h.sink.lastAppended())
