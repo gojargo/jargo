@@ -559,6 +559,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Deprecated
 
+- **`llmworker.FinishCall`**, passed to `llmworker.Worker.End` or
+  `ActivateWorker` to settle the tool call asking for them: its `Messages`
+  are appended and answered past the hold, then its `Result` is called with
+  no result and without the model answering. Passing one logs a warning.
+  Call `params.Result` before `End` or `ActivateWorker` instead.
+
 - **`workers.RunOptions.Worker`.** `Run` adds the worker it is given before
   setting up, and logs a warning. Add the worker with `Runner.AddWorkers`
   before calling `Run` instead.

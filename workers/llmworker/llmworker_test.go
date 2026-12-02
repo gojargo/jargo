@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1041,5 +1042,88 @@ func TestACanceledCallStillEndsTheSessionItAskedToEnd(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), "without draining") {
 		t.Errorf("the ending gave up draining on the canceled call's context:\n%s", logs)
+	}
+}
+
+// TestEndCanStillSettleTheCallAskingForIt checks the deprecated way of ending
+// from a tool: the messages given are appended and answered while the call
+// still runs, past the hold, and the call is settled with no result and
+// without the model answering it.
+func TestEndCanStillSettleTheCallAskingForIt(t *testing.T) {
+	logs := captureWarnings(t)
+	gate := make(chan struct{})
+	var settled atomic.Pointer[frames.FunctionCallResultProperties]
+	var h *harness
+	h = newHarness(t, &h, nil, func(hp **harness) []frames.Tool {
+		return []frames.Tool{gatedTool(hp, "closing", gate, func(ctx context.Context, h *harness) {
+			h.worker.End(ctx, "the tool asked", llmworker.FinishCall{
+				Messages: []frames.Message{{Role: frames.RoleDeveloper, Text: "say goodbye"}},
+				Result: func(_ context.Context, result string, props *frames.FunctionCallResultProperties) error {
+					if result == "" {
+						settled.Store(props)
+					}
+					return nil
+				},
+			})
+		})}
+	})
+
+	done := make(chan struct{})
+	go func() { defer close(done); _ = h.run(t, "closing") }()
+	waitFor(3*time.Second, h.worker.ToolCallActive)
+
+	if !waitFor(3*time.Second, func() bool { return slices.Contains(h.sink.appended(), "say goodbye") }) {
+		t.Errorf("the pipeline saw %v while the call ran, want the messages appended at once",
+			h.sink.appended())
+	}
+	if ran := h.sink.lastAppendRan(); ran == nil || !*ran {
+		t.Error("the messages were appended without the model answering them")
+	}
+	if !waitFor(3*time.Second, func() bool { return settled.Load() != nil }) {
+		t.Fatal("the call was never settled")
+	}
+	if props := settled.Load(); props.RunLLM == nil || *props.RunLLM {
+		t.Error("the call was settled with the model answering it")
+	}
+	if h.bus.seen(&bus.EndMessage{}) {
+		t.Error("the session ended while the call that asked for it was still running")
+	}
+	if !strings.Contains(logs.String(), "deprecated") {
+		t.Error("the deprecated call was not warned about")
+	}
+
+	close(gate)
+	<-done
+	if !waitFor(3*time.Second, func() bool { return h.bus.seen(&bus.EndMessage{}) }) {
+		t.Error("the session never ended once the call finished")
+	}
+}
+
+// TestActivateWorkerCanStillSettleTheCallAskingForIt checks the same deprecated
+// settling on a handover.
+func TestActivateWorkerCanStillSettleTheCallAskingForIt(t *testing.T) {
+	gate := make(chan struct{})
+	var settled atomic.Bool
+	var h *harness
+	h = newHarness(t, &h, nil, func(hp **harness) []frames.Tool {
+		return []frames.Tool{gatedTool(hp, "handing", gate, func(ctx context.Context, h *harness) {
+			h.worker.ActivateWorker(ctx, "next", workers.ActivateOptions{}, llmworker.FinishCall{
+				Result: func(context.Context, string, *frames.FunctionCallResultProperties) error {
+					settled.Store(true)
+					return nil
+				},
+			})
+		})}
+	})
+
+	done := make(chan struct{})
+	go func() { defer close(done); _ = h.run(t, "handing") }()
+	if !waitFor(3*time.Second, settled.Load) {
+		t.Error("the call was never settled")
+	}
+	close(gate)
+	<-done
+	if !waitFor(3*time.Second, func() bool { return h.bus.seen(&bus.ActivateWorkerMessage{}) }) {
+		t.Error("the handover never happened once the call finished")
 	}
 }

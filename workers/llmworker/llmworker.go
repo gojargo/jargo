@@ -227,17 +227,72 @@ func (w *Worker) QueueFrames(ctx context.Context, fs []frames.Frame, dir ...proc
 // worker underneath it would leave the rest of that call to nobody. Deliver the
 // call's result first, so what the model says about it is spoken before the
 // session goes.
-func (w *Worker) End(ctx context.Context, reason string) {
+//
+// finish is deprecated: see FinishCall. Only the first one is read.
+func (w *Worker) End(ctx context.Context, reason string, finish ...FinishCall) {
 	w.mu.Lock()
 	w.closing = true
 	w.mu.Unlock()
+	if len(finish) > 0 {
+		slog.WarnContext(ctx, "llmworker: passing a FinishCall to End is deprecated and will be "+
+			"removed in 2.0.0; call params.Result before End instead", "worker", w.Name())
+		w.finishFunctionCall(ctx, finish[0])
+	}
 	w.afterToolCalls(ctx, func(ctx context.Context) { w.Worker.End(ctx, reason) })
 }
 
 // ActivateWorker hands over to another worker once the tool call asking for it
 // is done, for the reason End waits.
-func (w *Worker) ActivateWorker(ctx context.Context, name string, opts workers.ActivateOptions) {
+//
+// finish is deprecated: see FinishCall. Only the first one is read.
+func (w *Worker) ActivateWorker(
+	ctx context.Context, name string, opts workers.ActivateOptions, finish ...FinishCall,
+) {
+	if len(finish) > 0 {
+		slog.WarnContext(ctx, "llmworker: passing a FinishCall to ActivateWorker is deprecated and "+
+			"will be removed in 2.0.0; call params.Result before ActivateWorker instead", "worker", w.Name())
+		w.finishFunctionCall(ctx, finish[0])
+	}
 	w.afterToolCalls(ctx, func(ctx context.Context) { w.Worker.ActivateWorker(ctx, name, opts) })
+}
+
+// FinishCall settles the tool call asking End or ActivateWorker for something,
+// before it is done.
+//
+// Deprecated: deliver the call's result with params.Result before calling End
+// or ActivateWorker. FinishCall will be removed in 2.0.0.
+type FinishCall struct {
+	// Messages are appended to the conversation and answered at once, and the
+	// output they produce is delivered before the call is settled.
+	Messages []frames.Message
+	// Result is the call's params.Result. It is called with no result, and
+	// without the model answering it.
+	Result llm.FunctionCallResultCallback
+}
+
+// finishFunctionCall settles a call the way FinishCall asks. Ending and handing
+// over both drain the pipeline afterwards, so a settled call needs no further
+// wait here.
+func (w *Worker) finishFunctionCall(ctx context.Context, finish FinishCall) {
+	if len(finish.Messages) > 0 {
+		// Past the hold: this runs inside the call, where QueueFrame would hold
+		// the append and the flush below would return before the output was
+		// delivered.
+		f := frames.NewLLMMessagesAppendFrame(finish.Messages)
+		f.RunLLM = true
+		w.Worker.QueueFrame(f)
+		if err := w.Flush(ctx); err != nil {
+			slog.WarnContext(ctx, "llmworker: settling the function call before its output was delivered",
+				"worker", w.Name(), "err", err)
+		}
+	}
+	if finish.Result == nil {
+		return
+	}
+	runLLM := false
+	if err := finish.Result(ctx, "", &frames.FunctionCallResultProperties{RunLLM: &runLLM}); err != nil {
+		slog.WarnContext(ctx, "llmworker: settling the function call failed", "worker", w.Name(), "err", err)
+	}
 }
 
 // ProcessDeferredToolFrames is called with the frames held during a run of tool
