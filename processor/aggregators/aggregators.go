@@ -1549,6 +1549,8 @@ func (a *AssistantAggregator) route(ctx context.Context, f frames.Frame, dir pro
 		// Consumed: this is where an image from the user, or one the output
 		// transport has shown for the assistant, becomes conversation.
 		return a.handleImageFrame(ctx, f)
+	case *frames.UserFileRawFrame:
+		return a.handleUserFileFrame(ctx, fr)
 	case *frames.UserStartedSpeakingFrame, *frames.UserStoppedSpeakingFrame,
 		*frames.BotStartedSpeakingFrame, *frames.BotStoppedSpeakingFrame:
 		return a.handleSpeakingState(ctx, f, dir)
@@ -2544,6 +2546,28 @@ func (a *AssistantAggregator) handleImageFrame(ctx context.Context, f frames.Fra
 		return a.handleUserImageFrame(ctx, fr)
 	case *frames.AssistantImageRawFrame:
 		return a.handleAssistantImageFrame(ctx, fr)
+	}
+	return nil
+}
+
+// handleUserFileFrame writes a file from the user into the conversation, and
+// runs the model unless the frame says not to.
+//
+// What the bot has said so far goes in first, so the file lands after it. That
+// matters beyond the order of events: RemoveInvalidFileMessage only considers
+// messages after the last assistant message, so a file written ahead of a reply
+// committed later could never be removed if the provider rejected it. The turn
+// stays open, and its frames go out at its real end.
+func (a *AssistantAggregator) handleUserFileFrame(ctx context.Context, fr *frames.UserFileRawFrame) error {
+	if !fr.AppendToContext {
+		return nil
+	}
+	a.addAggregationToContext()
+	slog.DebugContext(ctx, "appending a user file to the conversation",
+		"processor", a.Name(), "format", fr.Format)
+	a.context.AddFileFrameMessage(fr.Type, fr.Format, fr.File, fr.Text, fr.Filename, frames.RoleUser)
+	if fr.RunLLM == nil || *fr.RunLLM {
+		return a.pushContextFrame(ctx, processor.Upstream)
 	}
 	return nil
 }

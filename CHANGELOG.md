@@ -14,6 +14,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **File frames and RTVI `send-file`.** `frames.InputFileRawFrame` and
+  `frames.UserFileRawFrame` carry a file (a base64 data URL or a URL); the
+  assistant aggregator writes a `UserFileRawFrame` asked for the context into
+  the conversation as a `file_base64` or `file_url` content part
+  (`frames.ContentPartFileBase64`, `frames.ContentPartFileURL`,
+  `ContentPart.File`) and runs the model unless `RunLLM` is false.
+  `frames.CreateFileMessage`, `frames.CreateFileURLMessage`,
+  `LLMContext.AddFileFrameMessage` and `LLMContext.RemoveInvalidFileMessage`
+  build and clean up such messages. The RTVI processor handles `send-file`,
+  pushing an image sent as bytes as a `UserImageRawFrame` and anything else as
+  a `UserFileRawFrame`. The provider adapters do not convert file parts yet.
+
 - **`processor.WithLoggedColor`** names the color a `FrameLogger` writes its
   lines in, under the `processor.LogColorKey` attribute, so several loggers in
   one pipeline stand out. The runner's log handler paints such a line when it

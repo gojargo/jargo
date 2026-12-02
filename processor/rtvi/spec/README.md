@@ -45,7 +45,6 @@ The document's `x-rtvi-behaviors` lists the rules the server follows across mess
 
 The documents describe the whole protocol. The server does not yet implement these messages, so it neither sends nor handles them, and answers a client that sends one with an `error-response`:
 
-- `send-file`, which the server does not take from the client.
 - `ui-event`, `ui-snapshot`, `ui-cancel-job-group`, `ui-command` and `ui-job-group`, which need a UI worker the server does not have.
 - `system-log`, and its setting `system_logs_enabled`, since the server does not forward its log to the client.
 - `llm-function-call`, deprecated in favor of `llm-function-call-in-progress`, which the server sends.

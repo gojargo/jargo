@@ -916,6 +916,8 @@ func (p *Processor) handleMessage(ctx context.Context, in Incoming, userID strin
 		return p.handleClientReady(ctx, in)
 	case TypeSendText:
 		return p.handleSendText(ctx, in, userID)
+	case TypeSendFile:
+		return p.handleSendFile(ctx, in)
 	case TypeDTMF:
 		return p.handleDTMF(ctx, in)
 	case TypeDisconnectBot:
@@ -1264,6 +1266,101 @@ func (p *Processor) handleSendText(ctx context.Context, in Incoming, userID stri
 		return p.PushFrame(ctx, frames.NewLLMConfigureOutputFrame(current), processor.Downstream)
 	}
 	return nil
+}
+
+// handleSendFile puts a file the client sent into the conversation. It only
+// validates and frames it: a URL is passed on unresolved, and whether the
+// provider fetches it itself or is given its content is decided when the
+// conversation is sent. An image sent as bytes travels as an image, anything
+// else as a file.
+//
+// Like a send-text, a file the client wants answered interrupts the bot, and
+// one it wants answered in text only is bracketed by the output configuration
+// it wants and the one in effect before it.
+func (p *Processor) handleSendFile(ctx context.Context, in Incoming) error {
+	d, err := ParseSendFileData(in.Data)
+	if err != nil {
+		slog.Warn("invalid RTVI send-file", "err", err)
+		return p.send(ctx, ErrorResponse(in.ID, "Invalid message: "+err.Error()))
+	}
+	file := d.File
+	slog.DebugContext(ctx, "handling a file from RTVI", "format", file.Format, "type", file.Source.Type)
+
+	runLLM := d.RunImmediately()
+	var fileFrame frames.Frame
+	if src := file.Source; src.Bytes != nil {
+		source := *src.Bytes
+		// Bytes are raw base64, but a client may send a whole data URL.
+		if !strings.HasPrefix(source, "data:") {
+			source = "data:" + file.Format + ";base64," + source
+		}
+		if strings.HasPrefix(file.Format, "image/") {
+			_, encoded, _ := strings.Cut(source, "base64,")
+			image, err := base64.StdEncoding.DecodeString(encoded)
+			if err != nil {
+				slog.Warn("invalid RTVI send-file", "err", err)
+				return p.send(ctx, ErrorResponse(in.ID, "Invalid message: "+err.Error()))
+			}
+			f := frames.NewUserImageRawFrame("", image, derefInt(src.Width), derefInt(src.Height), file.Format)
+			f.Text = d.Content
+			f.AppendToContext = true
+			f.RunLLM = &runLLM
+			fileFrame = f
+		} else {
+			fileFrame = p.userFileFrame(d, source, frames.FileSourceBytes, runLLM)
+		}
+	} else {
+		fileFrame = p.userFileFrame(d, *src.URL, frames.FileSourceURL, runLLM)
+	}
+
+	if runLLM {
+		if err := p.interruptAndSettle(ctx); err != nil {
+			return err
+		}
+	}
+
+	p.mu.Lock()
+	current := p.llmSkipTTS
+	p.mu.Unlock()
+	skip := !d.AudioResponse()
+	toggle := current != skip
+	if toggle {
+		if err := p.PushFrame(ctx, frames.NewLLMConfigureOutputFrame(skip), processor.Downstream); err != nil {
+			return err
+		}
+	}
+	if err := p.PushFrame(ctx, fileFrame, processor.Downstream); err != nil {
+		return err
+	}
+	if toggle {
+		return p.PushFrame(ctx, frames.NewLLMConfigureOutputFrame(current), processor.Downstream)
+	}
+	return nil
+}
+
+// userFileFrame is the frame carrying a sent file that is not an image sent as
+// bytes.
+func (p *Processor) userFileFrame(d SendFileData, source string, typ frames.FileSourceType, runLLM bool) *frames.UserFileRawFrame {
+	name := ""
+	if d.File.Name != nil {
+		name = *d.File.Name
+	}
+	f := frames.NewUserFileRawFrame("", source, typ, name, d.File.Format)
+	f.Text = d.Content
+	f.AppendToContext = true
+	f.RunLLM = &runLLM
+	if d.Options != nil {
+		f.CustomOptions = d.Options.CustomOptions
+	}
+	return f
+}
+
+// derefInt is the value n points at, or 0.
+func derefInt(n *int) int {
+	if n == nil {
+		return 0
+	}
+	return *n
 }
 
 // handleDTMF injects the keys the client pressed, one frame each. A

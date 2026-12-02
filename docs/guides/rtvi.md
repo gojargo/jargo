@@ -164,8 +164,13 @@ The server is tested against each document it serves: every message it sends
 must match its schema, and it must accept every client message the document
 describes. A few messages the documents describe are not implemented yet. The
 server never sends `ui-command`, `ui-job-group`, `system-log` or the deprecated
-`llm-function-call`, and answers a client sending `send-file`, `ui-event`,
-`ui-snapshot` or `ui-cancel-job-group` with an `error-response`.
+`llm-function-call`, and answers a client sending `ui-event`, `ui-snapshot` or
+`ui-cancel-job-group` with an `error-response`.
+
+A `send-file` puts the file into the conversation: an image sent as bytes
+arrives as a `frames.UserImageRawFrame`, anything else as a
+`frames.UserFileRawFrame`, which the assistant aggregator writes into the
+context. A URL is passed on unresolved.
 
 ### Messages of your own
 

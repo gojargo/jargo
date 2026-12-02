@@ -41,6 +41,7 @@ const (
 const (
 	TypeClientReady        = "client-ready"
 	TypeSendText           = "send-text"
+	TypeSendFile           = "send-file"
 	TypeDisconnectBot      = "disconnect-bot"
 	TypeClientMessage      = "client-message"
 	TypeFunctionCallResult = "llm-function-call-result"
@@ -199,9 +200,102 @@ func ParseSendTextData(raw json.RawMessage) (SendTextData, error) {
 	return d, err
 }
 
+// SendFileOptions controls how the pipeline handles a send-file message.
+// RunImmediately and AudioResponse default to true when absent.
+type SendFileOptions struct {
+	// RunImmediately says whether the bot responds to the file right away,
+	// interrupting itself if it is speaking. When false, the file waits in the
+	// conversation for the bot's next response.
+	RunImmediately *bool `json:"run_immediately,omitempty"`
+	// AudioResponse says whether the bot speaks its response.
+	AudioResponse *bool `json:"audio_response,omitempty"`
+	// CustomOptions are options for the LLM provider, such as OpenAI's
+	// "detail" or Bedrock's "citations".
+	CustomOptions map[string]any `json:"custom_options,omitempty"`
+}
+
+// FileSource is where a sent file's content is: its base64 bytes, or a URL.
+// Exactly one of Bytes and URL is set.
+type FileSource struct {
+	// Type is "bytes" or "url".
+	Type string `json:"type,omitempty"`
+	// Bytes is the file's content, base64-encoded.
+	Bytes *string `json:"bytes,omitempty"`
+	// Width and Height are an image's dimensions in pixels, when known.
+	Width  *int `json:"width,omitempty"`
+	Height *int `json:"height,omitempty"`
+	// URL is where the file is.
+	URL *string `json:"url,omitempty"`
+}
+
+// File is the file a send-file message carries.
+type File struct {
+	// Format is the file's MIME type, such as "application/pdf".
+	Format string `json:"format"`
+	// Name is the file's name, or nil.
+	Name *string `json:"name,omitempty"`
+	// Source is where the file's content is.
+	Source FileSource `json:"source"`
+}
+
+// SendFileData is the payload of a send-file message: a file for the LLM, with
+// the text that goes with it.
+type SendFileData struct {
+	Content string           `json:"content"`
+	File    File             `json:"file"`
+	Options *SendFileOptions `json:"options,omitempty"`
+}
+
+// RunImmediately reports whether the bot responds to the file right away.
+func (d SendFileData) RunImmediately() bool {
+	return d.Options == nil || d.Options.RunImmediately == nil || *d.Options.RunImmediately
+}
+
+// AudioResponse reports whether the bot speaks its response to the file.
+func (d SendFileData) AudioResponse() bool {
+	return d.Options == nil || d.Options.AudioResponse == nil || *d.Options.AudioResponse
+}
+
+// ParseSendFileData decodes the data payload of a send-file message. The
+// content, the file, its format and its source are required, and the source
+// holds bytes or a URL.
+func ParseSendFileData(raw json.RawMessage) (SendFileData, error) {
+	var present struct {
+		Content *string `json:"content"`
+		File    *struct {
+			Format *string          `json:"format"`
+			Source *json.RawMessage `json:"source"`
+		} `json:"file"`
+	}
+	if err := json.Unmarshal(raw, &present); err != nil {
+		return SendFileData{}, err
+	}
+	switch {
+	case present.Content == nil:
+		return SendFileData{}, errNoContent
+	case present.File == nil:
+		return SendFileData{}, errNoFile
+	case present.File.Format == nil:
+		return SendFileData{}, errNoFileFormat
+	case present.File.Source == nil || isJSONAbsent(*present.File.Source):
+		return SendFileData{}, errNoFileSource
+	}
+	var d SendFileData
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return SendFileData{}, err
+	}
+	if d.File.Source.Bytes == nil && d.File.Source.URL == nil {
+		return SendFileData{}, errNoFileSource
+	}
+	return d, nil
+}
+
 // The ways a client message's data fails validation.
 var (
 	errNoContent               = errors.New("content: field required")
+	errNoFile                  = errors.New("file: field required")
+	errNoFileFormat            = errors.New("file.format: field required")
+	errNoFileSource            = errors.New("file.source: bytes or url required")
 	errNoButtons               = errors.New("buttons: at least one key required")
 	errBadButton               = errors.New("buttons: a key is one of 0-9, * and #")
 	errArgumentsNotObject      = errors.New("arguments: must be an object")

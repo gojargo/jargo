@@ -51,7 +51,6 @@ var (
 		"ui-job-group":      "the server has no UI worker to report job groups",
 	}
 	unimplementedClientMessages = map[string]string{
-		"send-file":           "the server does not take files from the client",
 		"ui-event":            "the server has no UI worker to take the client's UI events",
 		"ui-snapshot":         "the server has no UI worker to take the client's UI snapshots",
 		"ui-cancel-job-group": "the server has no UI worker whose job groups a client cancels",

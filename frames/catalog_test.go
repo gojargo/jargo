@@ -173,6 +173,19 @@ func catalog() []catalogEntry {
 			},
 		},
 		{
+			label: "InputFileRawFrame", cat: system, wantString: "(pts: None, type: bytes)",
+			build: func() frames.Frame {
+				return frames.NewInputFileRawFrame("data:application/pdf;base64,abc", frames.FileSourceBytes, "", "application/pdf")
+			},
+		},
+		{
+			label: "UserFileRawFrame", cat: system,
+			wantString: "(pts: None, user: user-1, format: application/pdf, type: url, text: , append_to_context: False)",
+			build: func() frames.Frame {
+				return frames.NewUserFileRawFrame("user-1", "https://example.com/a.pdf", frames.FileSourceURL, "", "application/pdf")
+			},
+		},
+		{
 			label: "UserImageRequestFrame", cat: system,
 			wantString: "(user: user-1, text: None, append_to_context: False, None)",
 			build:      func() frames.Frame { return frames.NewUserImageRequestFrame("user-1") },

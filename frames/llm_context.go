@@ -154,7 +154,26 @@ const (
 	// ContentPartImageURL is a part holding an image, by URL: a data URL for an
 	// image the message carries, or a URL the provider fetches.
 	ContentPartImageURL ContentPartType = "image_url"
+	// ContentPartFileBase64 is a part holding a file inline, as a base64 data
+	// URL.
+	ContentPartFileBase64 ContentPartType = "file_base64"
+	// ContentPartFileURL is a part holding a file by URL, which is resolved when
+	// the conversation is sent: the provider fetches it itself when it can.
+	ContentPartFileURL ContentPartType = "file_url"
 )
+
+// ContentFile is the file a ContentPartFileBase64 or ContentPartFileURL part
+// holds.
+type ContentFile struct {
+	// FileData is the file as a base64 data URL, for a ContentPartFileBase64.
+	FileData string
+	// URL is where the file is, for a ContentPartFileURL.
+	URL string
+	// Filename is the file's name, or "".
+	Filename string
+	// MIMEType is the file's MIME type, such as "application/pdf".
+	MIMEType string
+}
 
 // ContentPart is one part of a message whose content is a list of parts rather
 // than plain text, such as an image with the text that goes with it.
@@ -169,6 +188,8 @@ type ContentPart struct {
 	// ContentPartImageURL, such as "low" or "high", or "" for the provider's
 	// default.
 	Detail string
+	// File is the file, for a ContentPartFileBase64 or a ContentPartFileURL.
+	File ContentFile
 }
 
 // Message is a single conversation turn. A plain turn carries Text; an assistant
@@ -245,6 +266,48 @@ func CreateImageURLMessage(role Role, url, text string) Message {
 		content = append(content, ContentPart{Type: ContentPartText, Text: text})
 	}
 	content = append(content, ContentPart{Type: ContentPartImageURL, ImageURL: url})
+	return Message{Role: role, Content: content}
+}
+
+// CreateFileMessage builds a message holding a file, after the text that goes
+// with it when there is any. An empty role is the user.
+//
+// file is a base64 data URL for a FileSourceBytes file, or a URL for a
+// FileSourceURL one, which is kept unresolved: when the conversation is sent,
+// the provider either fetches it itself or is given its content.
+func CreateFileMessage(role Role, typ FileSourceType, format, file, name, text string) Message {
+	if typ == FileSourceURL {
+		return CreateFileURLMessage(role, format, file, name, text)
+	}
+	if role == "" {
+		role = RoleUser
+	}
+	content := make([]ContentPart, 0, 2)
+	if text != "" {
+		content = append(content, ContentPart{Type: ContentPartText, Text: text})
+	}
+	content = append(content, ContentPart{
+		Type: ContentPartFileBase64,
+		File: ContentFile{FileData: file, Filename: name, MIMEType: format},
+	})
+	return Message{Role: role, Content: content}
+}
+
+// CreateFileURLMessage builds a message holding an image or a file by URL,
+// after the text that goes with it when there is any. An empty role is the
+// user.
+func CreateFileURLMessage(role Role, format, url, filename, text string) Message {
+	if role == "" {
+		role = RoleUser
+	}
+	content := make([]ContentPart, 0, 2)
+	if text != "" {
+		content = append(content, ContentPart{Type: ContentPartText, Text: text})
+	}
+	content = append(content, ContentPart{
+		Type: ContentPartFileURL,
+		File: ContentFile{URL: url, Filename: filename, MIMEType: format},
+	})
 	return Message{Role: role, Content: content}
 }
 
@@ -488,6 +551,50 @@ func (c *LLMContext) AddImageFrameMessage(
 	}
 	c.AddMessage(m)
 	return nil
+}
+
+// AddFileFrameMessage appends a message holding a file, after the text that
+// goes with it when there is any. An empty role is the user. See
+// CreateFileMessage for what file holds.
+func (c *LLMContext) AddFileFrameMessage(typ FileSourceType, format, file, text, name string, role Role) {
+	c.AddMessage(CreateFileMessage(role, typ, format, file, name, text))
+}
+
+// RemoveInvalidFileMessage removes the oldest message holding a file or an
+// image added since the model's last reply, and reports whether it found one.
+//
+// An LLM service calls it once a provider has rejected a request over the file
+// content it carried, so the conversation does not keep failing on the same
+// file. Providers do not say which file they rejected, so this is a heuristic:
+// only messages after the last assistant message are candidates, since that
+// reply proves everything before it was accepted, and if the oldest candidate
+// was not the culprit the next failure removes the next one. Audio does not
+// count: it is ordinary conversation, not an attachment.
+func (c *LLMContext) RemoveInvalidFileMessage() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	since := 0
+	for i := len(c.messages) - 1; i >= 0; i-- {
+		if m := c.messages[i]; m.LLM == "" && m.Role == RoleAssistant {
+			since = i + 1
+			break
+		}
+	}
+	for i := since; i < len(c.messages); i++ {
+		m := c.messages[i]
+		if m.LLM != "" {
+			continue
+		}
+		for _, part := range m.Content {
+			switch part.Type {
+			case ContentPartFileBase64, ContentPartFileURL, ContentPartImageURL:
+				slog.Warn("removing a message holding a file or an image from the context, after an invalid response")
+				c.messages = append(c.messages[:i], c.messages[i+1:]...)
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ReplaceLastAssistantText replaces the text of the most recent message when it

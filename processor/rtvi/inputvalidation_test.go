@@ -26,6 +26,10 @@ type handled struct {
 	audio  []*frames.InputAudioRawFrame
 	// ended reports that the processor ended the worker.
 	ended bool
+	// files are the files and images the client sent, as framed.
+	files []frames.Frame
+	// interrupted reports that the processor interrupted the bot.
+	interrupted bool
 }
 
 // errorResponses counts the error-responses.
@@ -68,6 +72,10 @@ func clientSends(t *testing.T, raw ...string) handled {
 			h.audio = append(h.audio, fr)
 		case *frames.EndWorkerFrame:
 			h.ended = true
+		case *frames.UserFileRawFrame, *frames.UserImageRawFrame:
+			h.files = append(h.files, f)
+		case *frames.InterruptionFrame:
+			h.interrupted = true
 		}
 	})
 	done := make(chan error, 1)
