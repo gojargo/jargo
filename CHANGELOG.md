@@ -262,6 +262,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **An error from a processor in direct mode is reported once.** The processor
+  reports it and the push that delivered the frame goes through, so the
+  processor that pushed it no longer reports it a second time as its own.
 - **A service switcher strategy asks the service it switches to for its
   metadata as it switches**, before `on_service_switched` fires, so a strategy
   switching other than in answer to a frame or an error has the new service

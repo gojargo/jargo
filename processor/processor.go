@@ -710,10 +710,12 @@ func (b *Base) giveBack(it item) {
 // processFrame dispatches a frame to the concrete processor and turns a
 // processing error into an ErrorFrame pushed upstream.
 //
-// A panic while handling the frame is reported the same way and goes no
-// further: one faulty frame must not take down the goroutine that handles every
-// frame after it, let alone the process. Once reported it is handled, so it is
-// not returned to the caller as well.
+// Once reported, an error is handled: it is not returned, so a processor that
+// pushed the frame at this one in direct mode does not report it a second time
+// as its own. Only the cancellation of ctx is returned, since that stops the
+// pusher too. A panic while handling the frame is reported the same way and
+// goes no further: one faulty frame must not take down the goroutine that
+// handles every frame after it, let alone the process.
 func (b *Base) processFrame(ctx context.Context, it item) error {
 	// A resume this frame carried takes effect once the frame itself has gone on,
 	// so what it released cannot overtake it. Deferred so a processor is released
@@ -729,15 +731,16 @@ func (b *Base) processFrame(ctx context.Context, it item) error {
 	if err := b.self.ProcessFrame(ctx, it.frame, it.dir); err != nil {
 		// A frame cut short by an interruption or a cancel is not a failure,
 		// so it is not reported as one.
+		if cerr := ctx.Err(); cerr != nil && errors.Is(err, cerr) {
+			return err
+		}
 		// Its cause cannot be attributed: the error may come from a processor
 		// further on, an observer or a callback as much as from this one, so it
 		// is reported unclassified rather than costing this processor its
 		// usability.
-		if cerr := ctx.Err(); cerr == nil || !errors.Is(err, cerr) {
-			b.PushError(ctx, fmt.Sprintf("Error processing frame: %v", err), err, false,
-				WithErrorCategory(errclass.Unknown))
-		}
-		return err
+		b.PushError(ctx, fmt.Sprintf("Error processing frame: %v", err), err, false,
+			WithErrorCategory(errclass.Unknown))
+		return nil
 	}
 	b.events.Call(ctx, EventAfterProcessFrame, b.self, it.frame)
 	return nil

@@ -185,3 +185,44 @@ func TestAnErrorReturnedFromProcessFrameIsNotClassified(t *testing.T) {
 		t.Error("the processor was written off for an error whose cause cannot be told")
 	}
 }
+
+// TestErrorInDirectModeIsReportedOnce checks an error returned by a processor in
+// direct mode is reported by that processor alone: the processor that pushed
+// the frame at it sees the push go through, and reports nothing of its own.
+func TestErrorInDirectModeIsReportedOnce(t *testing.T) {
+	p := &failing{err: errors.New("boom")} //nolint:err113 // a one-off cause
+	p.Base = processor.New("Failing", p, processor.WithDirectMode())
+	e := newEcho()
+	up, down := newCapture(), newCapture()
+	up.Link(e)
+	e.Link(p)
+	p.Link(down)
+	ctx := context.Background()
+	for _, each := range []processor.Processor{up, e, p, down} {
+		if err := each.Setup(ctx, processor.Setup{Clock: clock.NewSystem()}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = each.Cleanup(context.Background()) })
+	}
+	queue(t, ctx, e, frames.NewStartFrame())
+	mustReceive[*frames.StartFrame](t, down.got, "StartFrame")
+
+	queue(t, ctx, e, frames.NewTextFrame("hello"))
+	queue(t, ctx, e, frames.NewLLMFullResponseEndFrame())
+	// A second report would come from the echo while it handles the text frame,
+	// so it is in by the time the frame after it is through. The one from the
+	// failing processor travels through the echo's queue, so it is waited for.
+	mustReceive[*frames.LLMFullResponseEndFrame](t, down.got, "LLMFullResponseEndFrame")
+	var got []*frames.ErrorFrame
+	for len(got) == 0 || got[len(got)-1].Source != p {
+		got = append(got, waitForErrors(t, up, 1)...)
+	}
+	for _, f := range drain(up) {
+		if ef, ok := f.(frames.ErrorReport); ok {
+			got = append(got, ef.ErrorInfo())
+		}
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %d error frames, want the failure reported once", len(got))
+	}
+}
