@@ -319,6 +319,8 @@ type Base struct {
 	// input goroutine before the process goroutine is created in start(), which
 	// establishes the happens-before for reads from ProcessFrame.
 
+	// metrics measures what the processor does. See FrameProcessorMetrics.
+	metrics *FrameProcessorMetrics
 	// ttfbMu guards armTTFB, which unlike the flags above is written on every
 	// measurement rather than once at the start.
 	ttfbMu sync.Mutex
@@ -394,6 +396,10 @@ func New(typeName string, self Processor, opts ...Option) *Base {
 	if b.name == "" {
 		b.name = instance.Name(typeName, instance.Count(typeName))
 	}
+	if b.metrics == nil {
+		b.metrics = NewFrameProcessorMetrics()
+	}
+	b.metrics.SetProcessorName(b.name)
 	if self != nil {
 		b.self = self
 	} else {

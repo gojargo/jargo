@@ -14,6 +14,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **Every processor measures through a `processor.FrameProcessorMetrics`.**
+  The processor base owns one (`WithMetrics` supplies another) and exposes
+  its measurements: `StartTTFBMetrics`, `CancelTTFBMetrics`,
+  `StopTTFBMetrics`, `ProcessTTFAMetrics`, `StopTTFATMetrics`,
+  `Start/StopProcessingMetrics`, `StartLLMUsageMetrics`,
+  `StartSTTUsageMetrics`, `StartTTSUsageMetrics`,
+  `Start/StopTextAggregationMetrics`, `SetCoreMetricsData` and
+  `StopAllMetrics`. Each measures only when the processor can generate
+  metrics and the pipeline enabled them, and pushes what it measured, so a
+  custom processor that reports `CanGenerateMetrics` has the same clocks a
+  service has.
+
 - **File frames and RTVI `send-file`.** `frames.InputFileRawFrame` and
   `frames.UserFileRawFrame` carry a file (a base64 data URL or a URL); the
   assistant aggregator writes a `UserFileRawFrame` asked for the context into
