@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/registry"
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/workers"
 	"github.com/gojargo/jargo/workers/proxy"
 )
@@ -780,4 +781,81 @@ func TestClientBuiltActiveThatCannotConnectFailsItsRun(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run kept going though the proxy never connected")
 	}
+}
+
+// receiveLoops are the tasks on tm that read a proxy's socket.
+func receiveLoops(tm *tasks.Manager, worker string) int {
+	n := 0
+	for _, task := range tm.CurrentTasks() {
+		if task.Name() == worker+"::receive_loop" {
+			n++
+		}
+	}
+	return n
+}
+
+// awaitReceiveLoops waits for the number of receive loops on tm to be want.
+func awaitReceiveLoops(t *testing.T, tm *tasks.Manager, worker string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for receiveLoops(tm, worker) != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s has %d receive loops on the task manager, want %d", worker, receiveLoops(tm, worker), want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestClientReadsOnItsTaskManager checks the client reads its socket as a task
+// on the task manager it runs on, which tracks it, and that stopping ends it.
+func TestClientReadsOnItsTaskManager(t *testing.T) {
+	e := newEnv(t)
+	tm := tasks.NewManager(nil)
+	active := true
+	c := proxy.NewClient(proxy.ClientConfig{
+		Name:         "proxy",
+		URL:          newPeer().serve(t),
+		RemoteWorker: "worker",
+		LocalWorker:  "voice",
+		Active:       &active,
+	})
+	c.Attach(e.ctx, e.registry, e.bus.Bus, nil)
+
+	done := make(chan error, 1)
+	go func() { done <- c.Run(e.ctx, workers.Params{TaskManager: tm}) }()
+	awaitReceiveLoops(t, tm, "proxy", 1)
+
+	c.Stop(e.ctx)
+	if err := <-done; err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	awaitReceiveLoops(t, tm, "proxy", 0)
+}
+
+// TestServerReadsOnItsTaskManager checks the server reads its socket as a task
+// on the task manager it runs on, and that stopping ends it.
+func TestServerReadsOnItsTaskManager(t *testing.T) {
+	e := newEnv(t)
+	tm := tasks.NewManager(nil)
+	conn, err := wsutil.Dial(e.ctx, newPeer().serve(t), nil, 1<<20)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	s := proxy.NewServer(proxy.ServerConfig{
+		Name:         "gateway",
+		Conn:         conn,
+		LocalWorker:  "worker",
+		RemoteWorker: "voice",
+	})
+	s.Attach(e.ctx, e.registry, e.bus.Bus, nil)
+
+	done := make(chan error, 1)
+	go func() { done <- s.Run(e.ctx, workers.Params{TaskManager: tm}) }()
+	awaitReceiveLoops(t, tm, "gateway", 1)
+
+	s.Stop(e.ctx)
+	if err := <-done; err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	awaitReceiveLoops(t, tm, "gateway", 0)
 }

@@ -224,3 +224,27 @@ func TestAJobHandlersTaskNamesTheWorkerAndTheJob(t *testing.T) {
 	})
 	w.Stop(env.ctx)
 }
+
+// A task a worker creates is named after it and runs on its task manager, so it
+// is tracked with the rest of the worker's work, and CancelTask ends it.
+func TestWorkerCreatesItsTasksOnItsTaskManager(t *testing.T) {
+	t.Parallel()
+	tm := tasks.NewManager(nil)
+	w := &stubWorker{}
+	w.Base = workers.New(workers.Config{Name: "worker_a", TaskManager: tm}, w)
+
+	task := w.CreateTask(t.Context(), "background", func(ctx context.Context) { <-ctx.Done() })
+	if got := task.Name(); got != "worker_a::background" {
+		t.Errorf("task name = %q, want worker_a::background", got)
+	}
+	if !slices.Contains(tm.CurrentTasks(), task) {
+		t.Error("the task is not on the worker's task manager")
+	}
+
+	if err := w.CancelTask(t.Context(), task, workers.DefaultCancelTaskTimeout); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(tm.CurrentTasks(), task) {
+		t.Error("the task is still running after CancelTask")
+	}
+}

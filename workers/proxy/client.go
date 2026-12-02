@@ -8,6 +8,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/bus"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/workers"
 )
 
@@ -66,9 +67,8 @@ type Client struct {
 	cfg  ClientConfig
 	link *link
 
-	mu       sync.Mutex
-	stopRecv context.CancelFunc
-	recvWG   sync.WaitGroup
+	mu          sync.Mutex
+	receiveTask *tasks.Task
 }
 
 // NewClient builds a client proxy.
@@ -106,26 +106,29 @@ func (c *Client) OnActivated(ctx context.Context, args map[string]any) error {
 	slog.Debug("proxy: connected", "worker", c.Name(), "url", c.cfg.URL)
 	c.Events().Call(ctx, EventConnected, c, conn)
 
-	recvCtx, cancel := context.WithCancel(ctx)
+	task := c.CreateTask(ctx, "receive_loop", c.receiveLoop)
 	c.mu.Lock()
-	c.stopRecv = cancel
+	c.receiveTask = task
 	c.mu.Unlock()
-	c.recvWG.Add(1)
-	go c.receiveLoop(recvCtx)
+
+	// Lets the receive loop start before the activation carries on, when the
+	// worker's tasks take turns.
+	tasks.Current().Yield()
 	return nil
 }
 
-// Stop closes the connection and waits for the read to finish.
+// Stop ends the read and closes the connection.
 func (c *Client) Stop(ctx context.Context) {
 	c.mu.Lock()
-	cancel := c.stopRecv
-	c.stopRecv = nil
+	task := c.receiveTask
+	c.receiveTask = nil
 	c.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if task != nil {
+		if err := c.CancelTask(ctx, task, workers.DefaultCancelTaskTimeout); err != nil {
+			slog.Debug("proxy: stopped waiting for the receive loop", "worker", c.Name(), "err", err)
+		}
 	}
 	c.link.close()
-	c.recvWG.Wait()
 	c.Base.Stop(ctx)
 }
 
@@ -153,9 +156,12 @@ func (c *Client) OnBusMessage(ctx context.Context, m bus.Message) {
 
 // receiveLoop reads what the far side sends and puts it on this bus.
 func (c *Client) receiveLoop(ctx context.Context) {
-	defer c.recvWG.Done()
 	for {
-		m, ok, gone := c.link.receive(ctx)
+		var (
+			m        bus.Message
+			ok, gone bool
+		)
+		tasks.Await(func() { m, ok, gone = c.link.receive(ctx) })
 		if gone {
 			if ctx.Err() == nil {
 				slog.Warn("proxy: the connection closed", "worker", c.Name())

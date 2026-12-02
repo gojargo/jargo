@@ -557,6 +557,33 @@ func (w *Base) TaskManager() *tasks.Manager {
 	return w.tm
 }
 
+// DefaultCancelTaskTimeout is how long CancelTask is usually given to wait for
+// a task to finish. It guards against a task that never returns from a call
+// that ignores its context, which would otherwise hold its canceler up for
+// good.
+const DefaultCancelTaskTimeout = time.Second
+
+// CreateTask starts fn as a task of this worker, named after it, on the
+// worker's task manager, and returns the task. It is how a worker runs anything
+// in the background, so that the work is tracked (and reported if it is left
+// running), can be canceled, and takes turns with the rest of the session when
+// the task manager runs its tasks one at a time.
+//
+// fn runs under a context derived from ctx, which CancelTask ends. Stopping the
+// worker does not cancel it: a worker that creates a task cancels it in its
+// Stop.
+func (w *Base) CreateTask(ctx context.Context, name string, fn func(ctx context.Context)) *tasks.Task {
+	return w.TaskManager().CreateTask(ctx, w.name+"::"+name, fn)
+}
+
+// CancelTask cancels a task this worker created and waits for it to finish,
+// for at most timeout, or without a bound when timeout is zero. Pass
+// DefaultCancelTaskTimeout unless the task is known to need longer. See
+// [tasks.Manager.CancelTask] for what ctx is for and what the error means.
+func (w *Base) CancelTask(ctx context.Context, task *tasks.Task, timeout time.Duration) error {
+	return w.TaskManager().CancelTask(ctx, task, timeout)
+}
+
 // Start marks the worker started, registers it as ready, activates it if it was
 // built active, and watches the workers it declared ready handlers for. It
 // returns the error of an activation that failed, and goes no further.

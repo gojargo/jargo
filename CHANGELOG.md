@@ -14,6 +14,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **`workers.Base.CreateTask` and `CancelTask`** start a task of the worker,
+  named `<worker>::<name>`, on the worker's task manager, and cancel it,
+  waiting for at most a timeout (`workers.DefaultCancelTaskTimeout`, one
+  second, unless the task needs longer).
+
 - **`llmworker.Worker.BuildTools`** returns the toolset the worker advertises,
   and is asked again on every activation. A type embedding the worker and
   binding itself defines its own to advertise more tools or different ones; a
@@ -294,6 +299,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   accepted the handshake, where a provider names the session it opened.
 
 ### Changed
+
+- **The proxies read their socket as a task of the worker.** `proxy.Client`
+  and `proxy.Server` run their receive loop as `<worker>::receive_loop` on the
+  worker's task manager, so the runner tracks it, where it was a plain
+  goroutine. Stopping a proxy waits at most
+  `workers.DefaultCancelTaskTimeout` for the loop to end.
 
 - **The proxy connection events carry the connection.**
   `proxy.EventConnected` and `EventDisconnected` (client) and

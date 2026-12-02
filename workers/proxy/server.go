@@ -9,6 +9,7 @@ import (
 	"github.com/gojargo/jargo/bus"
 	"github.com/gojargo/jargo/registry"
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/workers"
 )
 
@@ -61,9 +62,8 @@ type Server struct {
 	cfg  ServerConfig
 	link *link
 
-	mu       sync.Mutex
-	stopRecv context.CancelFunc
-	recvWG   sync.WaitGroup
+	mu          sync.Mutex
+	receiveTask *tasks.Task
 }
 
 // NewServer builds a server proxy over an accepted connection.
@@ -90,28 +90,31 @@ func (s *Server) Start(ctx context.Context) error {
 	slog.Debug("proxy: ready to carry messages for the client", "worker", s.Name())
 	s.Events().Call(ctx, EventClientConnected, s, s.link.get())
 
-	recvCtx, cancel := context.WithCancel(ctx)
+	task := s.CreateTask(ctx, "receive_loop", s.receiveLoop)
 	s.mu.Lock()
-	s.stopRecv = cancel
+	s.receiveTask = task
 	s.mu.Unlock()
-	s.recvWG.Add(1)
-	go s.receiveLoop(recvCtx)
+
+	// Lets the receive loop start before the worker carries on, when its tasks
+	// take turns.
+	tasks.Current().Yield()
 
 	s.WatchWorkers(ctx, s.cfg.LocalWorker)
 	return nil
 }
 
-// Stop closes the connection and waits for the read to finish.
+// Stop ends the read and closes the connection.
 func (s *Server) Stop(ctx context.Context) {
 	s.mu.Lock()
-	cancel := s.stopRecv
-	s.stopRecv = nil
+	task := s.receiveTask
+	s.receiveTask = nil
 	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if task != nil {
+		if err := s.CancelTask(ctx, task, workers.DefaultCancelTaskTimeout); err != nil {
+			slog.Debug("proxy: stopped waiting for the receive loop", "worker", s.Name(), "err", err)
+		}
 	}
 	s.link.close()
-	s.recvWG.Wait()
 	s.Base.Stop(ctx)
 }
 
@@ -159,9 +162,12 @@ func (s *Server) OnBusMessage(ctx context.Context, m bus.Message) {
 
 // receiveLoop reads what the client sends and puts it on this bus.
 func (s *Server) receiveLoop(ctx context.Context) {
-	defer s.recvWG.Done()
 	for {
-		m, ok, gone := s.link.receive(ctx)
+		var (
+			m        bus.Message
+			ok, gone bool
+		)
+		tasks.Await(func() { m, ok, gone = s.link.receive(ctx) })
 		if gone {
 			if ctx.Err() == nil {
 				slog.Warn("proxy: the client disconnected", "worker", s.Name())
