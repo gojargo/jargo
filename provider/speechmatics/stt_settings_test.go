@@ -71,6 +71,9 @@ func TestUpdateDeprecatedSpeakerActiveFormatDoesNotReconnect(t *testing.T) {
 // TestDeprecatedSpeakerActiveFormatStillFormats checks the deprecated format
 // keeps its own placeholders and wins over speaker_format, the speaker still
 // reaching the frame.
+//
+// The audio is sent once the update has taken effect: audio is a system frame,
+// so it overtakes a settings update still waiting behind the StartFrame.
 func TestDeprecatedSpeakerActiveFormatStillFormats(t *testing.T) {
 	update := &Settings{SpeakerActiveFormat: settings.Set("@{speaker_id} ({lang}, {ts}): {text}")}
 	r := runTranscripts(t,
@@ -80,8 +83,13 @@ func TestDeprecatedSpeakerActiveFormatStillFormats(t *testing.T) {
 			segment(msgAddSegment, "hi", "S1"),
 		},
 		frames.NewSTTUpdateSettingsFrame(update),
-		frames.NewUserAudioRawFrame("session-user", make([]byte, 320), 16000, 1),
 	)
+	c, ok := r.svc.Connector().(*connector)
+	if !ok {
+		t.Fatalf("connector = %T, want *connector", r.svc.Connector())
+	}
+	waitFor(t, "the update", func() bool { return c.activeFormat.Load() != nil })
+	r.task.QueueFrame(frames.NewUserAudioRawFrame("session-user", make([]byte, 320), 16000, 1))
 	waitFor(t, "a transcript", func() bool { return len(r.got()) == 1 })
 
 	final, ok := r.got()[0].(*frames.TranscriptionFrame)

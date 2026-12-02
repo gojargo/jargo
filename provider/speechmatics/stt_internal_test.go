@@ -294,6 +294,10 @@ func TestSendMessage(t *testing.T) {
 type transcriptRun struct {
 	mu     sync.Mutex
 	frames []frames.Frame
+	// svc and task are the service and the worker running it, for a test to
+	// queue more frames once the first have taken effect.
+	svc  *STTService
+	task *pipeline.Worker
 }
 
 func (r *transcriptRun) got() []frames.Frame {
@@ -307,11 +311,11 @@ func runTranscripts(t *testing.T, cfg Config, reply []map[string]any, before ...
 	endpoint, _ := sttServer(t, "", reply)
 	cfg.APIKey, cfg.URL, cfg.SampleRate = "test-key", endpoint, 16000
 	svc := NewSTT(cfg)
-	r := &transcriptRun{}
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		IdleTimeout:             -1,
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})
+	r := &transcriptRun{svc: svc, task: task}
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
 		switch f.(type) {
 		case *frames.TranscriptionFrame, *frames.InterimTranscriptionFrame,
