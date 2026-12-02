@@ -13,7 +13,7 @@
 #     -v "$PWD/benchmarks/scenarios:/scenarios:ro" jargo-bench-pipecat \
 #     run -count 6 /scenarios/quick.json
 
-FROM python:3.12-slim@sha256:b18b261e1b4974b4f321451ad5251ded85abb22c2b8b262da527dda1d031ab30
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
