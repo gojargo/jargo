@@ -24,6 +24,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   processing is canceled does not have its callbacks called. This changes the
   `processor.Processor` interface (**Breaking** for code that overrides
   `QueueFrame` or declares an interface with its old signature).
+- **`frames.DTMFFrame`** is implemented by every keypad frame, input and
+  output, so one assertion matches any of them.
 - **`processor.Base.BroadcastFrameInstance`** sends a frame the processor did
   not create both ways, as two copies with ids of their own (`frames.Copy`).
 - **`tracing.Config.Exporter`** sends the spans to an exporter the application
@@ -297,6 +299,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   choice without tools now applies to a conversation that sets one. A
   conversation frame without a choice no longer resets Rime's tool selection
   to automatic.
+- **Breaking: `frames.LLMContextFrame` belongs to no category.** It embeds
+  `BaseFrame` alone, so it is no longer a `DataFrame`; it is still queued and
+  dropped by an interruption like one.
+- **Breaking: `frames.OutputDTMFFrame` is a data frame**, no longer a control
+  frame. It is still queued behind the audio and dropped by an interruption.
 - **Breaking: the output DTMF frame constructors validate their keys.**
   `NewOutputDTMFFrame`, `NewOutputDTMFSequenceFrame` and
   `NewOutputDTMFUrgentFrame` return an error wrapping

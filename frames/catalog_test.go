@@ -24,7 +24,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 )
 
-// category is the frame class a type belongs to. Every frame belongs to exactly
+// category is the frame class a type belongs to. A frame belongs to at most
 // one, which is what decides whether an interruption may drop it.
 type category int
 
@@ -32,6 +32,7 @@ const (
 	system category = iota
 	data
 	control
+	uncategorized
 )
 
 func (c category) String() string {
@@ -42,6 +43,8 @@ func (c category) String() string {
 		return "data"
 	case control:
 		return "control"
+	case uncategorized:
+		return "uncategorized"
 	}
 	return "unknown"
 }
@@ -354,7 +357,7 @@ func catalog() []catalogEntry {
 			build: func() frames.Frame { return frames.NewTTSAudioRawFrame(make([]byte, 4), 24000, 1) },
 		},
 		{
-			label: "LLMContextFrame", cat: data,
+			label: "LLMContextFrame", cat: uncategorized,
 			build: func() frames.Frame { return frames.NewLLMContextFrame(frames.NewLLMContext("be brief")) },
 		},
 		{
@@ -508,7 +511,7 @@ func catalog() []catalogEntry {
 			build: func() frames.Frame { return frames.NewUserTurnResponseCancelFrame() },
 		},
 		{
-			label: "OutputDTMFFrame", cat: control, wantString: "buttons: 7",
+			label: "OutputDTMFFrame", cat: data, wantString: "buttons: 7",
 			build: func() frames.Frame { return built(frames.NewOutputDTMFFrame(frames.KeypadSeven)) },
 		},
 		{
@@ -622,7 +625,7 @@ func TestCatalogInvariants(t *testing.T) {
 	}
 }
 
-// assertCategory checks a frame is in want and in neither of the other two.
+// assertCategory checks a frame is in want and in no other category.
 func assertCategory(t *testing.T, f frames.Frame, want category) {
 	t.Helper()
 	_, isSystem := f.(frames.SystemFrame)
@@ -834,6 +837,21 @@ func TestFramePTSRendering(t *testing.T) {
 	f.SetPTS(1234)
 	if got := f.String(); !strings.Contains(got, "pts: 1234") {
 		t.Errorf("String() = %q, want the pts value", got)
+	}
+}
+
+// TestDTMFFrameMarksEveryKeypadFrame checks input and output keypad frames
+// share the DTMFFrame marker, and other frames do not.
+func TestDTMFFrameMarksEveryKeypadFrame(t *testing.T) {
+	out, _ := frames.NewOutputDTMFFrame(frames.KeypadOne)
+	urgent, _ := frames.NewOutputDTMFUrgentFrame(frames.KeypadOne)
+	for _, f := range []frames.Frame{frames.NewInputDTMFFrame(frames.KeypadOne), out, urgent} {
+		if _, ok := f.(frames.DTMFFrame); !ok {
+			t.Errorf("%s is not a DTMFFrame", f.Name())
+		}
+	}
+	if _, ok := frames.Frame(frames.NewTextFrame("1")).(frames.DTMFFrame); ok {
+		t.Error("a TextFrame is a DTMFFrame")
 	}
 }
 

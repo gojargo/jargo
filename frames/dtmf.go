@@ -62,11 +62,11 @@ func (f *InputDTMFFrame) String() string {
 }
 
 // OutputDTMFFrame requests the transport play the DTMF tones for Buttons, to
-// navigate an IVR menu for example. It is a control frame, delivered in order
+// navigate an IVR menu for example. It is a data frame, delivered in order
 // behind the audio already queued, so the keys land where the caller meant them
 // rather than over whatever is still being said.
 type OutputDTMFFrame struct {
-	BaseControlFrame
+	BaseDataFrame
 	// Buttons are the keys to emit, in order.
 	Buttons []KeypadEntry
 }
@@ -102,7 +102,7 @@ func newOutputDTMFFrame(button KeypadEntry, buttons []KeypadEntry) (*OutputDTMFF
 	if err != nil {
 		return nil, err
 	}
-	return &OutputDTMFFrame{BaseControlFrame: NewBaseControlFrame(name), Buttons: keys}, nil
+	return &OutputDTMFFrame{BaseDataFrame: NewBaseDataFrame(name), Buttons: keys}, nil
 }
 
 // String implements fmt.Stringer.
@@ -202,6 +202,19 @@ func KeypadString(buttons []KeypadEntry) string {
 	return b.String()
 }
 
+// DTMFFrame is implemented by every DTMF keypad frame, input and output alike
+// (InputDTMFFrame, OutputDTMFFrame, OutputDTMFUrgentFrame and the frames
+// embedding them), so one assertion tells a keypress frame from any other. It
+// carries nothing: each frame keeps its keys in its own fields.
+type DTMFFrame interface {
+	Frame
+	isDTMFFrame()
+}
+
+func (*InputDTMFFrame) isDTMFFrame()        {}
+func (*OutputDTMFFrame) isDTMFFrame()       {}
+func (*OutputDTMFUrgentFrame) isDTMFFrame() {}
+
 // DTMFOutput is implemented by both output DTMF frames, so a transport can take
 // either without caring which queue it arrived on.
 type DTMFOutput interface {
@@ -218,9 +231,12 @@ func (f *OutputDTMFUrgentFrame) Keys() []KeypadEntry { return f.Buttons }
 
 // Compile-time interface checks.
 var (
-	_ SystemFrame  = (*InputDTMFFrame)(nil)
-	_ ControlFrame = (*OutputDTMFFrame)(nil)
-	_ SystemFrame  = (*OutputDTMFUrgentFrame)(nil)
-	_ DTMFOutput   = (*OutputDTMFFrame)(nil)
-	_ DTMFOutput   = (*OutputDTMFUrgentFrame)(nil)
+	_ SystemFrame = (*InputDTMFFrame)(nil)
+	_ DataFrame   = (*OutputDTMFFrame)(nil)
+	_ SystemFrame = (*OutputDTMFUrgentFrame)(nil)
+	_ DTMFOutput  = (*OutputDTMFFrame)(nil)
+	_ DTMFOutput  = (*OutputDTMFUrgentFrame)(nil)
+	_ DTMFFrame   = (*InputDTMFFrame)(nil)
+	_ DTMFFrame   = (*OutputDTMFFrame)(nil)
+	_ DTMFFrame   = (*OutputDTMFUrgentFrame)(nil)
 )

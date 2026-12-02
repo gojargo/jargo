@@ -604,9 +604,11 @@ func (c *LLMContext) MessagesFor(llm string) []Message {
 }
 
 // LLMContextFrame carries the conversation context to the LLM service to
-// trigger a response. It is a data frame.
+// trigger a response. It belongs to no category: it is neither a system, a
+// data nor a control frame, and is queued and dropped by an interruption like
+// a data frame.
 type LLMContextFrame struct {
-	BaseDataFrame
+	BaseFrame
 	// Context is the conversation to generate a response from.
 	Context *LLMContext
 	// Speculation reports that this inference is speculative, run from a
@@ -619,8 +621,8 @@ type LLMContextFrame struct {
 // NewLLMContextFrame builds an LLMContextFrame.
 func NewLLMContextFrame(ctx *LLMContext) *LLMContextFrame {
 	return &LLMContextFrame{
-		BaseDataFrame: NewBaseDataFrame("LLMContextFrame"),
-		Context:       ctx,
+		BaseFrame: NewBaseFrame("LLMContextFrame"),
+		Context:   ctx,
 	}
 }
 
@@ -754,7 +756,7 @@ func (f *LLMMessagesTransformFrame) String() string {
 
 // Compile-time interface checks.
 var (
-	_ DataFrame = (*LLMContextFrame)(nil)
+	_ Frame     = (*LLMContextFrame)(nil)
 	_ DataFrame = (*LLMRunFrame)(nil)
 	_ DataFrame = (*LLMSetToolsFrame)(nil)
 	_ DataFrame = (*LLMSetToolChoiceFrame)(nil)

@@ -3,20 +3,22 @@
 //
 // # Categories
 //
-// Every frame belongs to exactly one category, which decides how the pipeline
+// A frame belongs to at most one category, which decides how the pipeline
 // schedules it and whether an interruption may drop it:
 //
 //   - [SystemFrame] is delivered ahead of queued work and is never dropped by an
 //     interruption. Lifecycle and out-of-band signals: [StartFrame],
 //     [CancelFrame], [InterruptionFrame], [MetricsFrame].
 //   - [DataFrame] is processed in order and is canceled by an interruption. The
-//     payload frames: [TextFrame], [OutputAudioRawFrame], [LLMContextFrame].
+//     payload frames: [TextFrame], [OutputAudioRawFrame], [OutputDTMFFrame].
 //   - [ControlFrame] is processed in order like a data frame and is likewise
 //     canceled, but carries instructions rather than payload: [EndFrame],
 //     [TTSStartedFrame], [FunctionCallResultFrame].
 //
 // A frame joins a category by embedding [BaseSystemFrame], [BaseDataFrame] or
-// [BaseControlFrame]; assert the matching interface to test the category.
+// [BaseControlFrame]; assert the matching interface to test the category. A
+// frame that embeds [BaseFrame] alone, as [LLMContextFrame] does, belongs to
+// none and is scheduled like any frame that is not a system frame.
 //
 // # Interruptibility
 //

@@ -40,7 +40,7 @@ flowchart TB
     Q -->|ControlFrame| C["Processed in order.<br/><b>Dropped on interruption.</b>"]
 
     S --> S1["StartFrame, CancelFrame<br/>InterruptionFrame, MetricsFrame<br/>UserStartedSpeakingFrame"]
-    D --> D1["TextFrame, OutputAudioRawFrame<br/>LLMContextFrame<br/>TranscriptionFrame"]
+    D --> D1["TextFrame, OutputAudioRawFrame<br/>OutputDTMFFrame<br/>TranscriptionFrame"]
     C --> C1["EndFrame, TTSStartedFrame<br/>FunctionCallResultFrame<br/>LLMFullResponseStartFrame"]
 
     style S fill:#fde68a,stroke:#d97706,stroke-width:2px
@@ -218,7 +218,7 @@ is data precisely so that it *can* be thrown away.
 
 | Frame | Category | Purpose |
 |---|---|---|
-| `LLMContextFrame` | data | Hands the conversation to the LLM service. |
+| `LLMContextFrame` | none | Hands the conversation to the LLM service. Embeds `BaseFrame` alone, so it is in no category, and is queued and interruptible like a data frame. |
 | `LLMRunFrame` | data | Run the current context now. |
 | `LLMFullResponseStartFrame` / `LLMFullResponseEndFrame` | control | Bracket a streamed response. |
 | `LLMMessagesAppendFrame` | control | Append messages. |
@@ -260,7 +260,7 @@ frames of the turn they are changing.
 | `OutputTransportMessageFrame` | data | An app message to send. |
 | `OutputTransportMessageUrgentFrame` | system | Same, but ahead of queued audio. |
 | `InputDTMFFrame` | system | A telephony keypress arrived. |
-| `OutputDTMFFrame` | control | Play a DTMF tone. |
+| `OutputDTMFFrame` | data | Play DTMF tones, in order behind the audio queued. |
 | `MixerUpdateSettingsFrame` / `MixerEnableFrame` | control | Drive an output transport's audio mixer. |
 | `AudioBufferStartRecordingFrame` / `AudioBufferStopRecordingFrame` | control | Start and stop recording. |
 
