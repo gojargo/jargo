@@ -120,3 +120,37 @@ func TestEagerEndOfTurnCancelFrameWarns(t *testing.T) {
 		t.Fatalf("%T is not a UserTurnResponseCancelFrame", f)
 	}
 }
+
+// markedFrame is a frame type declared uninterruptible through the deprecated
+// marker.
+type markedFrame struct {
+	BaseDataFrame
+	UninterruptibleFrame
+}
+
+func TestTheUninterruptibleMarkerStillWorksAndWarns(t *testing.T) {
+	logs := captureDeprecations(t)
+	f := &markedFrame{BaseDataFrame: NewBaseDataFrame("Marked")}
+	if Interruptible(f) {
+		t.Fatal("a frame of a marked type is interruptible")
+	}
+	if !strings.Contains(logs.String(), "`UninterruptibleFrame` is deprecated") {
+		t.Fatalf("no deprecation warning:\n%s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "frames.markedFrame") {
+		t.Fatalf("the warning does not name the type:\n%s", logs.String())
+	}
+
+	// The type is what needs migrating, so it is named once, however many of
+	// its frames are decided.
+	Interruptible(&markedFrame{BaseDataFrame: NewBaseDataFrame("Marked")})
+	if n := strings.Count(logs.String(), "`UninterruptibleFrame` is deprecated"); n != 1 {
+		t.Fatalf("warnings = %d, want 1:\n%s", n, logs.String())
+	}
+
+	// A frame decides for itself, as with any uninterruptible type.
+	f.SetInterruptible(true)
+	if !Interruptible(f) {
+		t.Fatal("SetInterruptible(true) did not make the frame interruptible")
+	}
+}

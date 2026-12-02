@@ -7,15 +7,14 @@ import (
 	"sync"
 )
 
-// deprecationSite is a deprecation warning and the line it was raised for.
+// deprecationSite is a deprecation warning and where it was raised.
 type deprecationSite struct {
 	message string
-	file    string
-	line    int
+	site    string
 }
 
 // warnedSites records the deprecation warnings already given, by message and
-// call site, for the life of the process.
+// site, for the life of the process.
 //
 //nolint:gochecknoglobals // process-wide record, so each site warns once
 var warnedSites sync.Map
@@ -28,12 +27,18 @@ var warnedSites sync.Map
 // warning once per process would hide every site after the first. One warning
 // per call site names each place that still needs migrating, once.
 func warnDeprecated(message string) {
-	site := deprecationSite{message: message}
+	site := ""
 	if _, file, line, ok := runtime.Caller(2); ok {
-		site.file, site.line = file, line
+		site = file + ":" + strconv.Itoa(line)
 	}
-	if _, warned := warnedSites.LoadOrStore(site, struct{}{}); warned {
+	warnDeprecatedAt(message, "caller", site)
+}
+
+// warnDeprecatedAt warns that something deprecated was used at site, unless it
+// already did for that message and site. key names what site is in the log.
+func warnDeprecatedAt(message, key, site string) {
+	if _, warned := warnedSites.LoadOrStore(deprecationSite{message: message, site: site}, struct{}{}); warned {
 		return
 	}
-	slog.Warn(message, "caller", site.file+":"+strconv.Itoa(site.line))
+	slog.Warn(message, key, site)
 }

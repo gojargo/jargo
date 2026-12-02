@@ -37,6 +37,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   aliases `UserTurnResponseCancelFrame`. A frame built with `NewEndTaskFrame` and
   the like is the worker frame under the old name, and its constructor logs a
   deprecation warning once per call site.
+- **`frames.UninterruptibleFrame`, deprecated**: the former marker for a frame
+  type uninterruptible by default. Embedded in a frame type, it works as
+  `UninterruptibleMixin` does, and logs a deprecation warning naming the type
+  the first time it decides one of its frames.
 - **The former name of the text type, deprecated**: `frames.AggregationType`
   aliases `TextType`, and `AggregatedTextFrame` (with the frames built on it,
   such as `TTSTextFrame`) and `AggregatedTextProgressFrame` read and set

@@ -301,6 +301,9 @@ func Interruptible(f Frame) bool {
 	case interruptibleDefault:
 	}
 	_, uninterruptible := f.(Uninterruptible)
+	if _, marked := f.(uninterruptibleFrameMarker); marked {
+		warnUninterruptibleFrame(f)
+	}
 	return !uninterruptible
 }
 
@@ -383,6 +386,31 @@ type Uninterruptible interface {
 type UninterruptibleMixin struct{}
 
 func (UninterruptibleMixin) isUninterruptible() {}
+
+// UninterruptibleFrame is the former marker for a frame type uninterruptible by
+// default. Embedded alongside a category base, it still makes the type's frames
+// uninterruptible unless SetInterruptible says otherwise, and the first time it
+// decides a frame of a type, it logs a deprecation warning naming the type.
+//
+// Deprecated: Embed UninterruptibleMixin instead.
+type UninterruptibleFrame struct{}
+
+func (UninterruptibleFrame) isUninterruptible()      {}
+func (UninterruptibleFrame) isUninterruptibleFrame() {}
+
+// uninterruptibleFrameMarker is implemented by the frame types that embed the
+// deprecated UninterruptibleFrame.
+type uninterruptibleFrameMarker interface {
+	isUninterruptibleFrame()
+}
+
+// warnUninterruptibleFrame warns, once per frame type, that the type is
+// declared uninterruptible through the deprecated marker. The type is what
+// needs changing, wherever its frames are built.
+func warnUninterruptibleFrame(f Frame) {
+	warnDeprecatedAt("frames: `UninterruptibleFrame` is deprecated and will be removed. "+
+		"Embed `UninterruptibleMixin` instead.", "frame_type", reflect.TypeOf(f).String())
+}
 
 // Compile-time guarantees that the base structs satisfy their interfaces.
 var (
