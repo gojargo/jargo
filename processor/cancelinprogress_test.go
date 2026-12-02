@@ -45,7 +45,10 @@ func (p *cancelInProgressProcessor) ProcessFrame(ctx context.Context, f frames.F
 	}
 	switch fr := f.(type) {
 	case *cancelInProgressFrame:
-		canceled := p.CancelFrameInProgress(fr.target)
+		canceled, err := p.CancelFrameInProgress(fr.target)
+		if err != nil {
+			return err
+		}
 		p.mu.Lock()
 		p.canceled = append(p.canceled, canceled)
 		p.mu.Unlock()
@@ -166,5 +169,51 @@ func TestAnInterruptionAfterCancelFrameInProgressStillInterrupts(t *testing.T) {
 	}
 	if got := texts(down); !slices.Equal(got, []string{"cancel", "interruption"}) {
 		t.Errorf("down = %v, want [cancel interruption]", got)
+	}
+}
+
+// selfCancelingProcessor tries to cancel every text frame from that frame's own
+// processing, records what it was told, and passes the frame on.
+type selfCancelingProcessor struct {
+	*processor.Base
+	mu   sync.Mutex
+	errs []error
+}
+
+func newSelfCancelingProcessor() *selfCancelingProcessor {
+	p := &selfCancelingProcessor{}
+	p.Base = processor.New("SelfCanceling", p)
+	return p
+}
+
+func (p *selfCancelingProcessor) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	if err := p.Base.ProcessFrame(ctx, f, dir); err != nil {
+		return err
+	}
+	if _, ok := f.(*frames.TextFrame); ok {
+		if _, err := p.CancelFrameInProgress(f); err != nil {
+			p.mu.Lock()
+			p.errs = append(p.errs, err)
+			p.mu.Unlock()
+		}
+	}
+	return p.PushFrame(ctx, f, dir)
+}
+
+// A frame cannot cancel itself: the attempt is an error, and the frame goes on
+// being processed.
+func TestCancelFrameInProgressRefusesAFrameCancelingItself(t *testing.T) {
+	p := newSelfCancelingProcessor()
+	down, _ := runTest(t, []processor.Processor{p},
+		[]frames.Frame{frames.NewTextFrame("first"), frames.NewTextFrame("second")}, runOptions{})
+
+	p.mu.Lock()
+	errs := len(p.errs)
+	p.mu.Unlock()
+	if errs != 2 {
+		t.Errorf("got %d errors, want one for each frame", errs)
+	}
+	if got := texts(down); !slices.Equal(got, []string{"first", "second"}) {
+		t.Errorf("down = %v, want [first second]", got)
 	}
 }

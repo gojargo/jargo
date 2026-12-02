@@ -271,8 +271,8 @@ func (r *predictiveDelegationRace) delegateEarly(
 	if err := frontend.RunFunctionCalls(ctx, turn.Context, f.functionCalls); err != nil {
 		return err
 	}
-	frontend.CancelFrameInProgress(turn)
-	return nil
+	_, err := frontend.CancelFrameInProgress(turn)
+	return err
 }
 
 var _ llm.OutputGate = (*predictiveDelegationRace)(nil)

@@ -189,6 +189,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **Breaking:** **`processor.Base.CancelFrameInProgress` returns an error** as
+  well as whether it canceled the frame: `(bool, error)`. Called from the
+  processing of the frame it would cancel, it returns an error instead of
+  logging a warning and reporting false, so a caller can tell a frame trying
+  to cancel itself from a frame that was not in progress.
 - **`StatelessTextTransformer` rewrites the text of the frame it receives**
   and pushes that same frame, instead of pushing a copy with the new text.
   Whatever else holds the frame (an observer, another branch of a parallel

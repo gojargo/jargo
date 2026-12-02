@@ -1150,27 +1150,31 @@ func (b *Base) spawnProcessLoop() {
 // Call it while processing a system frame, as interruptions are, so it runs on
 // the input goroutine and never overlaps an interruption. It reports whether f
 // was in progress and its processing was canceled.
-func (b *Base) CancelFrameInProgress(f frames.Frame) bool {
+//
+// Called from the processing of f itself, it returns an error and f carries on:
+// a frame cannot cancel itself, because canceling the process goroutine there
+// would cancel the very call asking for it.
+func (b *Base) CancelFrameInProgress(f frames.Frame) (bool, error) {
 	if b.directMode || f == nil {
-		return false
-	}
-	if b.onProcessGoroutine() {
-		slog.Warn("ignoring attempt to cancel the process goroutine from itself", "processor", b.name)
-		return false
+		return false, nil
 	}
 	// Decided under the lock the process goroutine takes a frame under, so f
 	// cannot stop being current between the check and the cancel.
 	b.curMu.Lock()
 	if b.curFrame != f {
 		b.curMu.Unlock()
-		return false
+		return false, nil
 	}
 	b.procMu.Lock()
 	running := b.procRunning
 	b.procMu.Unlock()
 	if !running {
 		b.curMu.Unlock()
-		return false
+		return false, nil
+	}
+	if b.onProcessGoroutine() {
+		b.curMu.Unlock()
+		return false, fmt.Errorf("%s: %s %w", b.name, f, errCancelFromOwnProcessing)
 	}
 	wait := b.stopProcessTask()
 	b.curMu.Unlock()
@@ -1180,8 +1184,13 @@ func (b *Base) CancelFrameInProgress(f frames.Frame) bool {
 	if !b.procRunning {
 		b.spawnProcessLoop()
 	}
-	return true
+	return true, nil
 }
+
+// errCancelFromOwnProcessing is what CancelFrameInProgress reports when a frame
+// tries to cancel itself.
+var errCancelFromOwnProcessing = errors.New(
+	"can't be canceled from its own processing; cancel it while processing a system frame")
 
 // resetProcessTask clears the in-order queue and starts the pause gate afresh,
 // without touching the goroutine itself.
