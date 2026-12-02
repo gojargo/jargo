@@ -81,6 +81,28 @@ func TestProducerPassesThroughAndConsumes(t *testing.T) {
 	}
 }
 
+// A consumer of one's own reads the queue AddConsumer returns.
+func TestProducerFeedsAConsumerOfYourOwn(t *testing.T) {
+	prod := processor.NewProducerProcessor("Producer", isText)
+	queue := prod.AddConsumer()
+
+	collectDownstream(t, []processor.Processor{prod}, func(task *pipeline.Worker) {
+		task.QueueFrame(frames.NewTextFrame("Hello!"))
+		time.Sleep(100 * time.Millisecond)
+	})
+
+	f, ok := queue.GetNowait()
+	if !ok {
+		t.Fatal("the queue AddConsumer returned holds nothing")
+	}
+	if tf, isText := f.(*frames.TextFrame); !isText || tf.Text != "Hello!" {
+		t.Errorf("got %v, want the text the producer picked", f)
+	}
+	if queue.Len() != 0 {
+		t.Errorf("%d more frames waiting, want none", queue.Len())
+	}
+}
+
 // Without passthrough the picked frame reaches the consumer only, so the text
 // arrives once.
 func TestProducerWithoutPassthroughConsumesOnly(t *testing.T) {

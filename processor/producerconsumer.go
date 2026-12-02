@@ -15,54 +15,6 @@ type FrameTransformer func(frames.Frame) frames.Frame
 // consumer built without a transformer uses.
 func IdentityTransformer(f frames.Frame) frames.Frame { return f }
 
-// frameQueue is an unbounded first-in-first-out queue of frames with a single
-// consumer. Producers never block, so a slow consumer cannot stall the frame
-// path the producer sits on.
-type frameQueue struct {
-	mu    sync.Mutex
-	items []frames.Frame
-	// ready is set while there may be something to take.
-	ready tasks.Event
-}
-
-func newFrameQueue() *frameQueue {
-	return &frameQueue{}
-}
-
-// put appends a frame. It never blocks.
-func (q *frameQueue) put(f frames.Frame) {
-	q.mu.Lock()
-	q.items = append(q.items, f)
-	q.mu.Unlock()
-	q.ready.Set()
-}
-
-// get returns the next frame, blocking until one arrives or ctx ends. It reports
-// false only when ctx ended. t is the task the consumer runs as, or nil for a
-// plain goroutine.
-func (q *frameQueue) get(ctx context.Context, t *tasks.Task) (frames.Frame, bool) {
-	for {
-		q.mu.Lock()
-		if len(q.items) > 0 {
-			f := q.items[0]
-			// Cleared as it is taken, so the backing array does not keep the
-			// frame alive after it has been handed out.
-			q.items[0] = nil
-			q.items = q.items[1:]
-			q.mu.Unlock()
-			return f, true
-		}
-		q.mu.Unlock()
-
-		if !q.ready.Wait(ctx, t) {
-			return nil, false
-		}
-		// Cleared before the queue is looked at again, so whatever is put
-		// meanwhile sets it again and is not missed.
-		q.ready.Clear()
-	}
-}
-
 // ProducerProcessor picks frames out of the stream passing through it and hands
 // copies to any number of consumers elsewhere in the pipeline.
 //
@@ -77,7 +29,7 @@ type ProducerProcessor struct {
 	passthrough bool
 
 	mu        sync.Mutex
-	consumers []*frameQueue
+	consumers []*tasks.Queue[frames.Frame]
 }
 
 // ProducerOption configures a ProducerProcessor.
@@ -114,9 +66,10 @@ func NewProducerProcessor(
 }
 
 // AddConsumer registers a consumer and returns the queue its frames arrive on.
-// A ConsumerProcessor calls it for you when the pipeline starts.
-func (p *ProducerProcessor) AddConsumer() *frameQueue {
-	q := newFrameQueue()
+// A ConsumerProcessor calls it for you when the pipeline starts; a consumer of
+// your own reads the queue from a task.
+func (p *ProducerProcessor) AddConsumer() *tasks.Queue[frames.Frame] {
+	q := tasks.NewQueue[frames.Frame]()
 	p.mu.Lock()
 	p.consumers = append(p.consumers, q)
 	p.mu.Unlock()
@@ -142,12 +95,12 @@ func (p *ProducerProcessor) ProcessFrame(
 // produce hands the frame to every consumer, rewritten for each of them.
 func (p *ProducerProcessor) produce(frame frames.Frame) {
 	p.mu.Lock()
-	consumers := make([]*frameQueue, len(p.consumers))
+	consumers := make([]*tasks.Queue[frames.Frame], len(p.consumers))
 	copy(consumers, p.consumers)
 	p.mu.Unlock()
 
 	for _, q := range consumers {
-		q.put(p.transformer(frame))
+		q.Put(p.transformer(frame))
 	}
 }
 
@@ -243,10 +196,10 @@ func (c *ConsumerProcessor) stop() {
 }
 
 // consume reads what the producer hands over and queues it into the pipeline.
-func (c *ConsumerProcessor) consume(ctx context.Context, queue *frameQueue) {
+func (c *ConsumerProcessor) consume(ctx context.Context, queue *tasks.Queue[frames.Frame]) {
 	t := tasks.Current()
 	for {
-		frame, ok := queue.get(ctx, t)
+		frame, ok := queue.Get(ctx, t)
 		if !ok {
 			return
 		}

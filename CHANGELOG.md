@@ -189,6 +189,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **`processor.ProducerProcessor.AddConsumer` returns a `*tasks.Queue[frames.Frame]`**
+  instead of an unexported type, so a consumer other than
+  `ConsumerProcessor` can read what the producer hands over.
 - **Breaking:** **`processor.Base.PushError` no longer takes a `fatal`
   argument**: `PushError(ctx, msg, err, opts...)`. The flag is now the
   `processor.Fatal()` option, deprecated: it logs a warning and still cancels
