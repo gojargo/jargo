@@ -466,12 +466,12 @@ func (p *fakePlivo) closeCount() int {
 }
 
 // newTestTTS builds the service on the fake, with the test voice.
-func newTestTTS(p *fakePlivo, cfg TTSConfig) (*tts.Base, *synthesizer) {
+func newTestTTS(p *fakePlivo, cfg TTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer) {
 	cfg.AuthID, cfg.AuthToken = "MA_TEST", "secret"
 	if cfg.Voice == "" {
 		cfg.Voice = "test-voice"
 	}
-	b, s := newTTS(cfg)
+	b, s := newTTS(cfg, opts...)
 	s.dial = p.dial
 	return b, s
 }
@@ -1068,9 +1068,14 @@ func TestPhonemeSpanIsOneTimedWord(t *testing.T) {
 
 // The text that takes a context past 20,000 characters is dropped, with a
 // warning, and no error.
+//
+// Aligning 20,000 characters of spoken text with what was sent keeps the
+// context idle for a while before its audio arrives, longer than the default
+// stop frame timeout on a slow machine (the race detector with coverage), so
+// the test gives the context a minute.
 func TestWarningIsNotAnError(t *testing.T) {
 	p := newFakePlivo(t)
-	svc, _ := newTestTTS(p, TTSConfig{})
+	svc, _ := newTestTTS(p, TTSConfig{}, tts.WithStopFrameTimeout(time.Minute))
 	text := strings.Repeat("word ", maxText/5)
 
 	res := run(t, pipeline.Params{}, svc, llmResponse(true, text, "more "))

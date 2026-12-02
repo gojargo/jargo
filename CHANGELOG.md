@@ -14,6 +14,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **`tts.WithStopFrameTimeout`** sets how long an audio context waits, idle,
+  for more audio before it is taken as finished (three seconds by default).
 - **Every processor measures through a `processor.FrameProcessorMetrics`.**
   The processor base owns one (`WithMetrics` supplies another) and exposes
   its measurements: `StartTTFBMetrics`, `CancelTTFBMetrics`,
@@ -463,6 +465,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **Cartesia Turns no longer reports a send error for audio that arrives after
+  its connection closed.** The audio is dropped while the connection is down,
+  so a rejected session reports only the server's own error.
 - **A frame that is a kind of another is handled wherever its parent is.**
   `frames.AnyLLMTextFrame`, `AnyAggregatedTextFrame`, `AnyTTSSpeakFrame`,
   `AnyLLMFullResponseStartFrame` and `AnyLLMFullResponseEndFrame` are matched

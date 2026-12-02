@@ -410,6 +410,9 @@ func New(name string, syn Synthesizer, opts ...Option) *Base {
 		opt(&o)
 	}
 	b := &Base{syn: syn, zeroAudioLimit: defaultZeroAudioContextLimit, stopFrameTimeout: defaultStopFrameTimeout}
+	if o.stopFrameTimeout > 0 {
+		b.stopFrameTimeout = o.stopFrameTimeout
+	}
 	// Sentences are found in the language the service speaks, as the settings
 	// name it before the provider names it its own way, and English when they
 	// name none.
