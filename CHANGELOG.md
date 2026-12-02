@@ -225,6 +225,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **Breaking:** **`InputTextRawFrame` is a `TextFrame`.** It embeds
+  `TextFrame`, so it carries `SkipTTS`, `IncludesInterFrameSpaces` and
+  `AppendToContext` (true by default) and `frames.AsTextFrame` matches it. It
+  stays a system frame.
+
 - **Breaking:** **`LLMSetToolsFrame` carries a whole `ToolsSchema`.**
   `NewLLMSetToolsFrame` takes a `frames.ToolsSchema`, so tools written in one
   provider's own format can be set mid-conversation through its `Custom`

@@ -421,6 +421,7 @@ var (
 	_ DataFrame = (*TranscriptionFinalizedFrame)(nil)
 	_ DataFrame = (*InterimTranscriptionFrame)(nil)
 	_ DataFrame = (*EagerTranscriptionFrame)(nil)
+	_ SystemFrame = (*InputTextRawFrame)(nil)
 )
 
 // TextType is the kind of text a frame holds: a sentence, a word, or a custom
@@ -598,18 +599,23 @@ func (f *TranslationFrame) String() string {
 // the user typed it or an application injected it, and meant for the LLM the
 // same way spoken input is. It is the text counterpart of InputAudioRawFrame,
 // and a system frame so it reaches the pipeline ahead of the queued conversation.
+//
+// It is a TextFrame too, so whatever handles text handles it, and it is in the
+// system category through its own marker rather than a second base, so that it
+// has one set of base fields.
 type InputTextRawFrame struct {
-	BaseSystemFrame
-	// Text is the text that arrived.
-	Text string
+	TextFrame
 }
+
+func (*InputTextRawFrame) isSystemFrame() {}
 
 // NewInputTextRawFrame builds an InputTextRawFrame.
 func NewInputTextRawFrame(text string) *InputTextRawFrame {
-	return &InputTextRawFrame{
-		BaseSystemFrame: NewBaseSystemFrame("InputTextRawFrame"),
+	return &InputTextRawFrame{TextFrame: TextFrame{
+		BaseDataFrame:   NewBaseDataFrame("InputTextRawFrame"),
 		Text:            text,
-	}
+		AppendToContext: true,
+	}}
 }
 
 // String implements fmt.Stringer.

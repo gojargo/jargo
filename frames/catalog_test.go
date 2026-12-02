@@ -34,6 +34,9 @@ const (
 	data
 	control
 	uncategorized
+	// systemData is a system frame that is also a data frame, through a data
+	// frame it is a kind of: InputTextRawFrame is a TextFrame.
+	systemData
 )
 
 func (c category) String() string {
@@ -46,6 +49,8 @@ func (c category) String() string {
 		return "control"
 	case uncategorized:
 		return "uncategorized"
+	case systemData:
+		return "system and data"
 	}
 	return "unknown"
 }
@@ -142,7 +147,7 @@ func catalog() []catalogEntry {
 			build: func() frames.Frame { return frames.NewBotConnectedFrame() },
 		},
 		{
-			label: "InputTextRawFrame", cat: system, wantString: "(pts: None, source: None, text: [typed])",
+			label: "InputTextRawFrame", cat: systemData, wantString: "(pts: None, source: None, text: [typed])",
 			build: func() frames.Frame { return frames.NewInputTextRawFrame("typed") },
 		},
 		{
@@ -660,9 +665,13 @@ func assertCategory(t *testing.T, f frames.Frame, want category) {
 	_, isControl := f.(frames.ControlFrame)
 
 	got := map[category]bool{system: isSystem, data: isData, control: isControl}
+	wanted := map[category]bool{want: true}
+	if want == systemData {
+		wanted = map[category]bool{system: true, data: true}
+	}
 	for _, c := range []category{system, data, control} {
-		if got[c] != (c == want) {
-			t.Errorf("%s category = %v, want %v (frame should be %s)", c, got[c], c == want, want)
+		if got[c] != wanted[c] {
+			t.Errorf("%s category = %v, want %v (frame should be %s)", c, got[c], wanted[c], want)
 		}
 	}
 }

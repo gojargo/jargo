@@ -16,6 +16,7 @@ func TestAsTextFrameMatchesEveryTextKind(t *testing.T) {
 		frames.NewTTSTextFrame("a", frames.TextTypeWord),
 		frames.NewTranscriptionFrame("a", "u", "now"),
 		frames.NewInterimTranscriptionFrame("a", "u", "now"),
+		frames.NewInputTextRawFrame("a"),
 	} {
 		if tf, ok := frames.AsTextFrame(f); !ok || tf.Text != "a" {
 			t.Errorf("%T: AsTextFrame = %v, %v, want its text", f, tf, ok)
@@ -39,6 +40,7 @@ func TestTextFramesAppendToContextByDefault(t *testing.T) {
 		frames.NewInterimTranscriptionFrame("a", "u", "now"),
 		frames.NewEagerTranscriptionFrame("a", "u", "now"),
 		frames.NewTranslationFrame("a", "u", "now"),
+		frames.NewInputTextRawFrame("a"),
 	} {
 		if tf, _ := frames.AsTextFrame(f); !tf.AppendToContext {
 			t.Errorf("%T: AppendToContext = false, want true by default", f)
