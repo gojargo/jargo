@@ -209,6 +209,18 @@ func (w *Worker) QueueFrame(ctx context.Context, f frames.Frame, dir ...processo
 	}
 }
 
+// QueueFrames queues several frames in order, each through QueueFrame, so the
+// ones a tool handler queues are held like any other.
+//
+// The embedded worker's StopWhenDone takes no context and cannot be told it is
+// running inside a call: a handler that wants the pipeline to stop once its call
+// is done queues an EndFrame here instead.
+func (w *Worker) QueueFrames(ctx context.Context, fs []frames.Frame, dir ...processor.Direction) {
+	for _, f := range fs {
+		w.QueueFrame(ctx, f, dir...)
+	}
+}
+
 // End brings the session to a close once the tool call asking for it is done.
 //
 // A tool that ends the session is still running when it asks, and ending the

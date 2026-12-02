@@ -581,6 +581,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **Frames a tool handler queues several at a time are held.**
+  `llmworker.Worker.QueueFrames` takes the handler's context and queues each
+  frame through the worker's `QueueFrame`; the promoted pipeline worker
+  method it replaces queued them straight into the pipeline, possibly ahead of
+  the function call result.
+
 - **An LLM worker's tools no longer draw a redundant-registration warning.**
   The worker registers its tools itself and advertised them carrying their
   handlers, so the first inference warned, once per tool, that a registration

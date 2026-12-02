@@ -945,3 +945,31 @@ func TestATypeBuiltOnTheWorkerProcessesWhatItsToolsHeld(t *testing.T) {
 		t.Errorf("released %v, want [second first] as the override returned them", got)
 	}
 }
+
+// TestFramesAToolQueuesTogetherAreHeld checks frames a tool queues several at a
+// time are held like the ones it queues one by one.
+func TestFramesAToolQueuesTogetherAreHeld(t *testing.T) {
+	gate := make(chan struct{})
+	var h *harness
+	h = newHarness(t, &h, nil, func(hp **harness) []frames.Tool {
+		return []frames.Tool{gatedTool(hp, "queueing", gate, func(ctx context.Context, h *harness) {
+			h.worker.QueueFrames(ctx, []frames.Frame{appendFrame("first"), appendFrame("second")})
+		})}
+	})
+
+	done := make(chan struct{})
+	go func() { defer close(done); _ = h.run(t, "queueing") }()
+	waitFor(3*time.Second, h.worker.ToolCallActive)
+
+	time.Sleep(300 * time.Millisecond)
+	if got := h.sink.appended(); len(got) != 0 {
+		t.Errorf("the pipeline saw %v while the call ran, want nothing", got)
+	}
+
+	close(gate)
+	<-done
+	if !waitFor(3*time.Second, func() bool { return len(h.sink.appended()) == 2 }) {
+		t.Errorf("the pipeline saw %v after the call, want both held frames released",
+			h.sink.appended())
+	}
+}
