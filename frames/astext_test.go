@@ -25,3 +25,30 @@ func TestAsTextFrameMatchesEveryTextKind(t *testing.T) {
 		t.Error("AsTextFrame matched an EndFrame")
 	}
 }
+
+// TestTextFramesAppendToContextByDefault checks every kind of text frame starts
+// out appended to the LLM context, an eager transcription included.
+func TestTextFramesAppendToContextByDefault(t *testing.T) {
+	for _, f := range []frames.Frame{
+		frames.NewTextFrame("a"),
+		frames.NewLLMTextFrame("a"),
+		frames.NewAggregatedTextFrame("a", frames.TextTypeSentence),
+		frames.NewTTSTextFrame("a", frames.TextTypeWord),
+		frames.NewTranscriptionFrame("a", "u", "now"),
+		frames.NewInterimTranscriptionFrame("a", "u", "now"),
+		frames.NewEagerTranscriptionFrame("a", "u", "now"),
+		frames.NewTranslationFrame("a", "u", "now"),
+	} {
+		if tf, _ := frames.AsTextFrame(f); !tf.AppendToContext {
+			t.Errorf("%T: AppendToContext = false, want true by default", f)
+		}
+	}
+}
+
+// TestTTSTextFrameTextTypeByPosition checks a TTSTextFrame keeps the text type
+// it was built with.
+func TestTTSTextFrameTextTypeByPosition(t *testing.T) {
+	if got := frames.NewTTSTextFrame("Hello.", frames.TextTypeWord).TextType; got != frames.TextTypeWord {
+		t.Errorf("TextType = %q, want %q", got, frames.TextTypeWord)
+	}
+}

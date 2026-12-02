@@ -319,10 +319,11 @@ type EagerTranscriptionFrame struct {
 // NewEagerTranscriptionFrame builds an EagerTranscriptionFrame.
 func NewEagerTranscriptionFrame(text, userID, timestamp string) *EagerTranscriptionFrame {
 	return &EagerTranscriptionFrame{
-		BaseDataFrame: NewBaseDataFrame("EagerTranscriptionFrame"),
-		Text:          text,
-		UserID:        userID,
-		Timestamp:     timestamp,
+		BaseDataFrame:   NewBaseDataFrame("EagerTranscriptionFrame"),
+		Text:            text,
+		AppendToContext: true,
+		UserID:          userID,
+		Timestamp:       timestamp,
 	}
 }
 

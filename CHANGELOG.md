@@ -390,6 +390,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `sample_rate` itself, so a client's microphone audio was dropped.
   `rtviws.RawAudio` builds the protocol's payload; `rtviws.RawAudioData` and
   `rtviws.TypeRawAudio` are deprecated in favour of their `rtvi` counterparts.
+- **`frames.NewEagerTranscriptionFrame` sets `AppendToContext`**, like every
+  other text frame constructor.
 - **NVIDIA Riva TTS no longer splits a long word inside a UTF-8 character**,
   and skips text with nothing to pronounce.
 - **Character-timed word timestamps split only on the space character**, so
