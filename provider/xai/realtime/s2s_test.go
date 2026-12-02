@@ -127,8 +127,23 @@ func runCollecting(t *testing.T, cfg realtime.Config, upstream bool) (
 	*pipeline.Worker, chan error, func() []frames.Frame,
 ) {
 	t.Helper()
-	svc := realtime.New(cfg)
+	return runServiceWith(t, realtime.New(cfg), upstream)
+}
 
+// runServiceCollecting starts a built service in a pipeline, collecting what
+// reaches either end of it.
+func runServiceCollecting(t *testing.T, svc *realtime.LLMService) (
+	*pipeline.Worker, chan error, func() []frames.Frame,
+) {
+	t.Helper()
+	return runServiceWith(t, svc, true)
+}
+
+// runServiceWith is runCollecting, for a built service.
+func runServiceWith(t *testing.T, svc *realtime.LLMService, upstream bool) (
+	*pipeline.Worker, chan error, func() []frames.Frame,
+) {
+	t.Helper()
 	var mu sync.Mutex
 	var got []frames.Frame
 	wcfg := pipeline.WorkerConfig{
@@ -376,19 +391,27 @@ func TestTextDeltaAliasesStreamTheReply(t *testing.T) {
 	}
 }
 
+// TestSetToolsFrameReachesTheSession checks a mid-conversation tool change
 // produces a session.update, since the running model never re-reads the context.
 func TestSetToolsFrameReachesTheSession(t *testing.T) {
-	srv := newFakeRealtime(t, []string{`{"type":"conversation.created"}`})
+	srv := newFakeRealtime(t, ready())
+	convo := frames.NewLLMContext("system")
 	task, done, _ := run(t, realtime.Config{APIKey: "k", BaseURL: srv.wsURL()})
+	task.QueueFrame(frames.NewLLMContextFrame(convo))
 
-	// Wait for the initial configuration so the later update is distinguishable.
-	srv.awaitMessage(t, "session.update")
+	// Wait for the conversation to be set up, so the later update is
+	// distinguishable.
+	srv.awaitMessage(t, "response.create")
 
-	task.QueueFrame(frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: []frames.Tool{{
+	// The user aggregator records the new tools in the conversation, and the
+	// frame tells the service to send them.
+	tools := frames.ToolsSchema{Standard: []frames.Tool{{
 		Name:        "get_weather",
 		Description: "look up the weather",
 		Parameters:  json.RawMessage(`{"type":"object"}`),
-	}}}))
+	}}}
+	convo.SetTools(tools.Standard)
+	task.QueueFrame(frames.NewLLMSetToolsFrame(tools))
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -403,9 +426,10 @@ func TestSetToolsFrameReachesTheSession(t *testing.T) {
 }
 
 // TestContextFrameSeedsSessionTools checks the toolset on the shared context
-// reaches the session without the caller pushing a tools frame by hand.
+// reaches the session when the conversation is set up, without the caller
+// pushing a tools frame by hand.
 func TestContextFrameSeedsSessionTools(t *testing.T) {
-	srv := newFakeRealtime(t, []string{`{"type":"conversation.created"}`})
+	srv := newFakeRealtime(t, ready())
 	convo := frames.NewLLMContext("system")
 	convo.SetTools([]frames.Tool{{Name: "book_table"}})
 

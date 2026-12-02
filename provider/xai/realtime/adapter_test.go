@@ -141,7 +141,7 @@ func TestHistoryIsPackedIntoOneUserMessage(t *testing.T) {
 		t.Fatalf("items = %+v, want one", p.Messages)
 	}
 	item := p.Messages[0]
-	if item.Type != itemMessage || item.Role != roleUser || item.ID == "" ||
+	if item.Type != ItemMessage || item.Role != roleUser || item.ID == "" ||
 		len(item.Content) != 1 || item.Content[0].Type != contentInputText {
 		t.Fatalf("item = %+v, want one user input_text message", item)
 	}
@@ -170,7 +170,7 @@ func TestASingleUserMessageGoesInAsItStands(t *testing.T) {
 	convo.AddUserMessage("Hello")
 	p := invocationParams(t, convo, "")
 	item := p.Messages[0]
-	if item.Type != itemMessage || item.Role != roleUser || item.ID == "" ||
+	if item.Type != ItemMessage || item.Role != roleUser || item.ID == "" ||
 		len(item.Content) != 1 || item.Content[0].Type != contentInputText || item.Content[0].Text != "Hello" {
 		t.Errorf("item = %+v, want the user's text", item)
 	}
@@ -199,7 +199,7 @@ func TestAnAssistantToolCallGoesInAsAFunctionCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if item.Type != itemFunctionCall || item.CallID != "call_1" || item.Name != "get_weather" ||
+	if item.Type != ItemFunctionCall || item.CallID != "call_1" || item.Name != "get_weather" ||
 		item.Arguments != `{"location":"Paris"}` {
 		t.Errorf("item = %+v, want the first call", item)
 	}
@@ -266,7 +266,8 @@ func TestTheSessionToolsAreSettledLikeARealtimeSessions(t *testing.T) {
 		}
 		var out []string
 		for _, tool := range p.Tools {
-			name, _ := tool["name"].(string)
+			spec, _ := tool.(map[string]any)
+			name, _ := spec["name"].(string)
 			out = append(out, name)
 		}
 		return out

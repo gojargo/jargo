@@ -170,11 +170,11 @@ func (s *LLMService) pushContextUpstream(ctx context.Context) {
 }
 
 func (s *LLMService) responseCreated(ctx context.Context) {
-	s.handleResponseEvent(ctx, serverEvent{Type: "response.created"})
+	s.handleEvent(ctx, &ServerEvent{Type: "response.created"})
 }
 
 func (s *LLMService) responseDone(ctx context.Context) {
-	s.handleResponseEvent(ctx, serverEvent{Type: "response.done"})
+	s.handleEvent(ctx, &ServerEvent{Type: "response.done"})
 }
 
 func TestAnIntermediateResultGoesInBesideTheCall(t *testing.T) {

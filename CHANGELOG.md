@@ -258,6 +258,33 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `Config.Instructions` is empty. `realtime.Adapter` (with `Params` and
   `ConversationItem`) does the conversion, and `LLMService.ResetConversation`
   opens a new session that is set up again on its next response.
+- **xAI Realtime settings, events and session types.** `realtime.Settings`
+  (the LLM settings plus `SessionProperties`) is updated at runtime with an
+  `LLMUpdateSettingsFrame`: new session properties replace the old ones whole,
+  their instructions and the system instruction are kept in step (the
+  top-level value wins), and either change reaches the running session as a
+  `session.update`, with the audio formats filled in at setup kept. Dict
+  updates route the session property names into the properties. The service
+  raises `on_conversation_item_created`, `on_conversation_item_updated`,
+  `on_conversation_item_deleted`, `on_conversation_item_truncated`,
+  `on_idle_timeout`, `on_dtmf_received` and `on_mcp_event`; a SIP DTMF digit is
+  pushed upstream as an `InputDTMFFrame`, an idle-timeout check-in is timed
+  like any response, and a failed MCP call is reported as an error. The wire
+  types are exported (`SessionProperties`, `AudioFormat` with PCM, PCMU and
+  PCMA, `TurnDetection`, `AudioConfiguration`, the `WebSearchTool`,
+  `XSearchTool`, `FileSearchTool`, `FunctionTool` and `McpTool` tools, the
+  client events and `ServerEvent` with `ParseServerEvent`).
+  `LLMService.SetAudioInputPaused` and `Config.StartAudioPaused` hold user
+  audio back, and `SendClientEvent` sends any client event.
+- **`llm.Stopper` and `llm.Canceler`** let a generator close what it runs for
+  the whole pipeline (a provider session) when the pipeline ends or is
+  canceled, before the `EndFrame` or `CancelFrame` goes on.
+- **`llm.Base.LogLLMConversationSetup`** logs, at debug level, the
+  conversation a realtime service seeds its session with.
+- **`adapter.Options.ServiceProviderTools` and `adapter.Base.ProviderTools`**
+  pass a service's tools through as they are when they are configured in the
+  provider's own form, reporting once that the built-in tools could not join
+  them.
 
 ### Changed
 
@@ -472,6 +499,25 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   sends `response.create` directly, function tools are sent with their
   description and full parameter schema, and a failed response is reported
   with the server's status details.
+- **Breaking:** **xAI Realtime is configured with session properties.**
+  `realtime.Config` keeps `APIKey`, `BaseURL`, `Model` and `Instructions`, and
+  takes `SessionProperties` (voice, audio formats, transcription, turn
+  detection, tools, reasoning, resumption, pronunciations) and
+  `StartAudioPaused`; `Voice`, `SampleRate`, `ServerVAD`, `VAD`,
+  `Transcription`, `WebSearch`, `XSearch`, `XSearchHandles`, `FileSearch`,
+  `Reasoning`, `Resumption` and `Replace` are gone, with the `FileSearch`,
+  `Transcription` and `VADParams` types. Manual turn detection is
+  `TurnDetection: realtime.NoTurnDetection()`, which leaves the field out of
+  the session update. Audio formats left unset are PCM at the pipeline's input
+  and output rates, each its own. Tools configured in the session properties
+  are the session's while the conversation advertises none, their handlers are
+  registered, and xAI's own tools go in `ProviderTools`. The session is opened
+  at setup rather than on the `StartFrame`, and closed before the `EndFrame` or
+  `CancelFrame` goes on. Input audio travels on after it is sent.
+  `DeleteConversationItem`, `ForceMessage` and `ResetConversation` no longer
+  return an error: a send that fails while the session is open is pushed as an
+  `ErrorFrame`. An `LLMSetToolsFrame` sends the whole session again, and a
+  context frame no longer sends a tools-only update of its own.
 
 ### Deprecated
 
@@ -613,6 +659,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   whole conversation** when it is larger than the budget sized from the
   number of verdicts, so an explainer that thinks before answering can be
   given room to write its reasons.
+- **xAI Realtime reports what it used to drop.** The connection ending
+  abnormally is logged as an error (a normal close, or the service's own,
+  stays quiet), a server event of an undocumented type is logged and skipped,
+  a connect failure reads `Error connecting to Grok: …`, transcription frames
+  carry their timestamp and the server event, the model's audio is played at
+  the configured output rate (8 kHz for G.711), a `file_search` tool asks for
+  10 results by default, and function call arguments that are not JSON are
+  logged and the call is not run.
 
 ## [1.1.0] - 2026-11-29
 

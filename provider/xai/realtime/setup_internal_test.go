@@ -6,11 +6,12 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/service/settings"
 )
 
 // audioDelta is a chunk of the assistant audio item item-audio.
-func audioDelta() serverEvent {
-	return serverEvent{
+func audioDelta() *ServerEvent {
+	return &ServerEvent{
 		Type: "response.output_audio.delta", ItemID: "item-audio",
 		Delta: base64.StdEncoding.EncodeToString(make([]byte, 4800)),
 	}
@@ -32,8 +33,8 @@ func TestTheEchoOfASeededItemIsNotTheModels(t *testing.T) {
 	s.addedManually["seeded"] = true
 	s.mu.Unlock()
 
-	item := &ConversationItem{ID: "seeded", Type: itemMessage, Role: roleAssistant}
-	onLoop(s, func() { s.handleItemAdded(t.Context(), item) })
+	item := &ConversationItem{ID: "seeded", Type: ItemMessage, Role: roleAssistant}
+	onLoop(s, func() { s.handleEvent(t.Context(), &ServerEvent{Type: "conversation.item.added", Item: item}) })
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -51,7 +52,7 @@ func TestTheAudioItemLastsUntilTheBotStopsSpeaking(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
 
-	onLoop(s, func() { s.handleResponseEvent(t.Context(), audioDelta()) })
+	onLoop(s, func() { s.handleEvent(t.Context(), audioDelta()) })
 	onLoop(s, func() { s.responseDone(t.Context()) })
 	if !s.playingItem() {
 		t.Fatal("the audio item was dropped when the response ended")
@@ -78,7 +79,7 @@ func TestUserAudioFlowsWithoutConversationSetup(t *testing.T) {
 	s.needsConversationSetup = true
 	s.mu.Unlock()
 
-	onLoop(s, func() { s.sendAudio(t.Context(), []byte{0x11, 0x22}) })
+	onLoop(s, func() { s.sendUserAudio(t.Context(), []byte{0x11, 0x22}) })
 	settle()
 
 	appended := srv.ofType("input_audio_buffer.append")
@@ -91,9 +92,8 @@ func TestUserAudioFlowsWithoutConversationSetup(t *testing.T) {
 // opens a response of its own.
 func TestAManualTurnAsksForAResponseDirectly(t *testing.T) {
 	srv := newRecordingSession(t)
-	off := false
 	s := startedService(t, srv)
-	s.cfg.ServerVAD = &off
+	s.live.SessionProperties = settings.Set(SessionProperties{TurnDetection: NoTurnDetection()})
 	s.mu.Lock()
 	s.needsConversationSetup = true
 	s.convo.AddUserMessage("Hello")
@@ -124,11 +124,7 @@ func TestResetConversationSetsTheConversationUpAgain(t *testing.T) {
 	s.responseActive = true
 	s.mu.Unlock()
 
-	var err error
-	onLoop(s, func() { err = s.ResetConversation(t.Context()) })
-	if err != nil {
-		t.Fatalf("ResetConversation: %v", err)
-	}
+	onLoop(s, func() { s.ResetConversation(t.Context()) })
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

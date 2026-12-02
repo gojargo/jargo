@@ -110,9 +110,9 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 	slog.Info("Starting bot")
 
 	s2s := realtime.New(realtime.Config{
-		APIKey:       os.Getenv("XAI_API_KEY"),
-		Voice:        "rex",
-		Instructions: systemInstruction,
+		APIKey:            os.Getenv("XAI_API_KEY"),
+		Instructions:      systemInstruction,
+		SessionProperties: &realtime.SessionProperties{Voice: "rex"},
 	})
 
 	convo := frames.NewLLMContext("")

@@ -13,21 +13,10 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/provider/openai/chat"
 	"github.com/gojargo/jargo/service/llm/adapter"
-	"github.com/google/uuid"
 )
 
-// The item and content types the adapter writes.
-const (
-	itemMessage      = "message"
-	itemFunctionCall = "function_call"
-	contentInputText = "input_text"
-	toolTypeFunction = "function"
-	roleUser         = "user"
-	roleAssistant    = "assistant"
-	// The modalities a response is made of.
-	modalityText  = "text"
-	modalityAudio = "audio"
-)
+// contentInputText is the content type of text a client sends.
+const contentInputText = "input_text"
 
 // The text wrapped around a conversation packed into one message, telling the
 // model what it is reading and what to do once it has.
@@ -42,38 +31,6 @@ const (
         are ready to continue the conversation.`
 )
 
-// ConversationItem is an item of the session's conversation: a message, a
-// function call, or a function call's output. It is what the session is seeded
-// with and what the server reports adding.
-type ConversationItem struct {
-	// ID identifies the item. The adapter gives every item it builds a fresh
-	// one, so the service can recognize the server's echo of it.
-	ID     string `json:"id,omitempty"`
-	Type   string `json:"type"`
-	Status string `json:"status,omitempty"`
-	// Role is the speaker of a message item.
-	Role    string        `json:"role,omitempty"`
-	Content []ItemContent `json:"content,omitempty"`
-	// CallID, Name and Arguments describe a function call item. The arguments
-	// are the JSON text the model wrote.
-	CallID    string `json:"call_id,omitempty"` //nolint:tagliatelle // xAI wire field
-	Name      string `json:"name,omitempty"`
-	Arguments string `json:"arguments,omitempty"`
-	// Output is a function call output item's result.
-	Output string `json:"output,omitempty"`
-}
-
-// ItemContent is one part of a message item's content.
-type ItemContent struct {
-	Type string `json:"type"`
-	Text string `json:"text,omitempty"`
-}
-
-// newConversationItem builds an item of the given type under a fresh id.
-func newConversationItem(itemType string) ConversationItem {
-	return ConversationItem{ID: strings.ReplaceAll(uuid.NewString(), "-", ""), Type: itemType}
-}
-
 // Params is what a session takes from the conversation: its system
 // instruction, the items to seed it with, and its tools.
 type Params struct {
@@ -81,8 +38,10 @@ type Params struct {
 	SystemInstruction string
 	// Messages are the items to seed the session with.
 	Messages []ConversationItem
-	// Tools are the tools the session carries, in the API's form.
-	Tools []map[string]any
+	// Tools are the tools the session carries, in the API's form: rendered
+	// from the universal form, or passed through as the service was configured
+	// with them.
+	Tools []any
 }
 
 // Adapter converts a universal conversation into Voice Agent session
@@ -102,8 +61,9 @@ func (*Adapter) IDForLLMSpecificMessages() string { return "grok-realtime" }
 //
 // The system instruction given in opts wins over the conversation's own prompt,
 // the API having one place for it. The tools are the conversation's own when it
-// advertises any, else the ones in opts.ServiceTools; the built-in tools ride
-// along with whichever set is in use, and are the set when there is neither.
+// advertises any, else the service's (opts.ServiceProviderTools as they stand
+// when set, opts.ServiceTools otherwise); the built-in tools ride along with
+// whichever set is in the universal form, and are the set when there is neither.
 func (a *Adapter) LLMInvocationParams(convo *frames.LLMContext, opts adapter.Options) (Params, error) {
 	items, fromContext, err := a.fromMessages(convo.System(), convo.MessagesFor(a.IDForLLMSpecificMessages()))
 	if err != nil {
@@ -112,8 +72,42 @@ func (a *Adapter) LLMInvocationParams(convo *frames.LLMContext, opts adapter.Opt
 	return Params{
 		SystemInstruction: a.ResolveSystemInstruction(fromContext, opts.SystemInstruction, true),
 		Messages:          items,
-		Tools:             a.ToProviderToolsFormat(a.RealtimeSessionTools(convo.ToolsSchema(), opts.ServiceTools)),
+		Tools:             a.realtimeSessionTools(convo.ToolsSchema(), opts),
 	}, nil
+}
+
+// realtimeSessionTools settles the tools a session carries, in the API's form:
+// the conversation's own when it advertises any, else the service's.
+func (a *Adapter) realtimeSessionTools(contextTools frames.ToolsSchema, opts adapter.Options) []any {
+	if contextTools.Empty() && opts.ServiceProviderTools != nil {
+		return a.ProviderTools(opts.ServiceProviderTools)
+	}
+	return toolList(a.ToProviderToolsFormat(a.RealtimeSessionTools(contextTools, opts.ServiceTools)))
+}
+
+// FromStandardTools renders the tools a service was configured with in the API's
+// form, for a session update made before any conversation has arrived: tools in
+// the API's own form pass through as they are, and tools in the universal form
+// are rendered with the built-in tools added. It is nil when there are no tools
+// at all, so the update leaves the field out.
+func (a *Adapter) FromStandardTools(tools frames.ToolsSchema, providerTools []any) []any {
+	if providerTools != nil {
+		return a.ProviderTools(providerTools)
+	}
+	withBuiltins := a.WithBuiltins(tools)
+	if withBuiltins.Empty() {
+		return nil
+	}
+	return toolList(a.ToProviderToolsFormat(withBuiltins))
+}
+
+// toolList widens rendered tools to the list a session carries.
+func toolList(tools []map[string]any) []any {
+	out := make([]any, 0, len(tools))
+	for _, t := range tools {
+		out = append(out, t)
+	}
+	return out
 }
 
 // fromMessages converts the conversation's prompt and messages into the items a
@@ -158,8 +152,8 @@ func (a *Adapter) fromMessages(system string, all []frames.Message) ([]Conversat
 	if err := enc.Encode(history); err != nil {
 		return nil, "", err
 	}
-	item := newConversationItem(itemMessage)
-	item.Role = roleUser
+	item := NewConversationItem(ItemMessage)
+	item.Role = string(frames.RoleUser)
 	item.Content = []ItemContent{{
 		Type: contentInputText,
 		Text: strings.Join([]string{packedIntro, strings.TrimSuffix(buf.String(), "\n"), packedTrailer}, "\n\n"),
@@ -186,13 +180,13 @@ func fromMessage(m frames.Message) (ConversationItem, error) {
 			}
 			text = strings.TrimSpace(strings.Join(parts, " "))
 		}
-		item := newConversationItem(itemMessage)
-		item.Role = roleUser
+		item := NewConversationItem(ItemMessage)
+		item.Role = string(frames.RoleUser)
 		item.Content = []ItemContent{{Type: contentInputText, Text: text}}
 		return item, nil
 	case m.Role == frames.RoleAssistant && len(m.ToolCalls) > 0:
 		call := m.ToolCalls[0]
-		item := newConversationItem(itemFunctionCall)
+		item := NewConversationItem(ItemFunctionCall)
 		item.CallID, item.Name, item.Arguments = call.ID, call.Name, string(call.Args)
 		return item, nil
 	default:
@@ -238,7 +232,7 @@ func functionFormat(t frames.Tool) map[string]any {
 		params.Required = []string{}
 	}
 	return map[string]any{
-		keyType:       toolTypeFunction,
+		keyType:       ToolTypeFunction,
 		"name":        t.Name,
 		"description": t.Description,
 		"parameters": map[string]any{
@@ -251,7 +245,8 @@ func functionFormat(t frames.Tool) map[string]any {
 
 // MessagesForLogging implements adapter.LLMAdapter. It renders the
 // conversation's messages in the universal form, as the session receives them
-// before they are packed.
+// before they are packed, with the data of every image replaced by a short
+// placeholder.
 func (a *Adapter) MessagesForLogging(convo *frames.LLMContext) []map[string]any {
 	msgs, err := chat.ToMessages(convo.MessagesFor(a.IDForLLMSpecificMessages()), false)
 	if err != nil {
@@ -268,5 +263,5 @@ func (a *Adapter) MessagesForLogging(convo *frames.LLMContext) []map[string]any 
 			out = append(out, got)
 		}
 	}
-	return out
+	return chat.ElideImageData(out)
 }

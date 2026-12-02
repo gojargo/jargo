@@ -19,6 +19,12 @@ func ready(extra ...string) []string {
 	}, extra...)
 }
 
+// manualTurns are session properties with the server's turn detection off, so
+// the pipeline detects the turns.
+func manualTurns() *realtime.SessionProperties {
+	return &realtime.SessionProperties{TurnDetection: realtime.NoTurnDetection()}
+}
+
 // playing scripts a session that has started speaking, so there is an assistant
 // audio item an interruption can cut back.
 func playing() []string {
@@ -56,9 +62,8 @@ func TestServerVADInterruptionCancelsTheResponse(t *testing.T) {
 // detecting turns, an interruption also drops what has been appended: nothing
 // else owns that buffer.
 func TestManualTurnInterruptionClearsAndCancels(t *testing.T) {
-	serverVAD := false
 	srv := newFakeRealtime(t, ready())
-	task, done, _ := run(t, realtime.Config{APIKey: "k", BaseURL: srv.wsURL(), ServerVAD: &serverVAD})
+	task, done, _ := run(t, realtime.Config{APIKey: "k", BaseURL: srv.wsURL(), SessionProperties: manualTurns()})
 	srv.awaitMessage(t, "session.update")
 
 	task.QueueFrame(frames.NewInterruptionFrame())
@@ -141,9 +146,8 @@ func TestUserAudioWaitsForTheSessionToBeReady(t *testing.T) {
 // the model to answer. Nothing else would: the session is not listening for the
 // boundary itself.
 func TestManualTurnCommitsAndAsksForAResponse(t *testing.T) {
-	serverVAD := false
 	srv := newFakeRealtime(t, ready())
-	task, done, _ := run(t, realtime.Config{APIKey: "k", BaseURL: srv.wsURL(), ServerVAD: &serverVAD})
+	task, done, _ := run(t, realtime.Config{APIKey: "k", BaseURL: srv.wsURL(), SessionProperties: manualTurns()})
 	srv.awaitMessage(t, "session.update")
 
 	task.QueueFrame(frames.NewUserStoppedSpeakingFrame())
@@ -182,9 +186,7 @@ func TestForceMessageSpeaksVerbatim(t *testing.T) {
 	task, done := runService(t, svc)
 	srv.awaitMessage(t, "session.update")
 
-	if err := svc.ForceMessage(t.Context(), "This call is being recorded."); err != nil {
-		t.Fatalf("ForceMessage: %v", err)
-	}
+	svc.ForceMessage(t.Context(), "This call is being recorded.")
 	created := srv.awaitMessage(t, "conversation.item.create")
 
 	item, _ := created["item"].(map[string]any)
@@ -215,9 +217,7 @@ func TestDeleteConversationItem(t *testing.T) {
 	task, done := runService(t, svc)
 	srv.awaitMessage(t, "session.update")
 
-	if err := svc.DeleteConversationItem(t.Context(), "item-1"); err != nil {
-		t.Fatalf("DeleteConversationItem: %v", err)
-	}
+	svc.DeleteConversationItem(t.Context(), "item-1")
 	deleted := srv.awaitMessage(t, "conversation.item.delete")
 	if deleted["item_id"] != "item-1" {
 		t.Errorf("item_id = %v, want item-1", deleted["item_id"])
