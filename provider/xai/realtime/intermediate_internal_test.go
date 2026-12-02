@@ -119,6 +119,7 @@ func startedService(t *testing.T, srv *recordingSession) *LLMService {
 	s.mu.Lock()
 	s.convo = frames.NewLLMContext("")
 	s.sessionReady = true
+	s.needsConversationSetup = false
 	s.openCalls["call_1"] = true
 	s.mu.Unlock()
 	return s
@@ -385,7 +386,7 @@ func TestNothingIsAppendedBeforeTheConversationIsSetUp(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
 	s.mu.Lock()
-	s.convo = nil
+	s.needsConversationSetup = true
 	s.mu.Unlock()
 
 	onLoop(s, func() { s.handleMessagesAppend(t.Context(), appendFrame(true)) })

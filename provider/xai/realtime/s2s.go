@@ -18,12 +18,15 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/service/llm/adapter"
 	"github.com/gojargo/jargo/service/wsutil"
 	"github.com/gojargo/jargo/tasks"
 )
 
 // LLMService is the xAI Realtime speech-to-speech processor.
 type LLMService struct {
+	// adapter converts the conversation into what a session takes from it.
+	adapter Adapter
 	*llm.Base
 	cfg Config
 
@@ -50,9 +53,20 @@ type LLMService struct {
 	// pendingResponse records that a response was asked for before the session
 	// was ready, to be asked for again once it is.
 	pendingResponse bool
+	// needsConversationSetup says the session has not been seeded with the
+	// conversation yet; the first response does it. Guarded by mu.
+	needsConversationSetup bool
+	// addedManually are the items this service put into the conversation,
+	// whose echo from the server is not the model's doing. Guarded by mu.
+	addedManually map[string]bool
+	// assistantResponse is the assistant item being produced, which an
+	// interruption closes. Nil between responses. Guarded by mu.
+	assistantResponse *ConversationItem
 	// audioResp is the assistant audio item currently being played, which an
 	// interruption truncates on the server so the conversation the model keeps
-	// holds what the caller actually heard. Nil when nothing is playing.
+	// holds what the caller actually heard. Nil when nothing is playing: it is
+	// cleared once the bot has stopped speaking, not when the response ends,
+	// since playback outlasts the response. Guarded by mu.
 	audioResp *audioResponse
 
 	// tools is the function-calling configuration currently advertised to the
@@ -110,10 +124,12 @@ func New(cfg Config) *LLMService {
 		cfg.Voice = defaultVoice
 	}
 	s := &LLMService{
-		cfg:          cfg,
-		pendingCalls: map[string]bool{},
-		sentResults:  map[string]bool{},
-		openCalls:    map[string]bool{},
+		cfg:                    cfg,
+		needsConversationSetup: true,
+		addedManually:          map[string]bool{},
+		pendingCalls:           map[string]bool{},
+		sentResults:            map[string]bool{},
+		openCalls:              map[string]bool{},
 	}
 	// A model service, so it keeps the tool registry and the machinery that runs
 	// what the model calls. It generates continuously rather than being run by a
@@ -138,6 +154,8 @@ func (s *LLMService) Generate(context.Context, *frames.LLMContext, llm.Emit) err
 // first, so the work done here is the session's side of it and nothing is pushed
 // a second time. The exception is the conversation, which the base holds back
 // from a service that generates continuously.
+//
+//nolint:cyclop // one case per frame the session answers
 func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if in, ok := f.(frames.InputAudioFrame); ok && dir == processor.Downstream {
 		audio := in.AudioData()
@@ -149,6 +167,11 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 		s.sendAudio(ctx, audio.Audio)
 		return nil
 	}
+	if _, ok := f.(*frames.InterruptionFrame); ok {
+		// Before the interruption travels on, so what closes the response in
+		// progress reaches the processors after this one ahead of it.
+		s.handleInterruption(ctx)
+	}
 	if err := s.Base.ProcessFrame(ctx, f, dir); err != nil {
 		return err
 	}
@@ -158,8 +181,12 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 			s.PushError(ctx, "xai realtime connect failed", err)
 		}
 		return nil
-	case *frames.InterruptionFrame:
-		s.handleInterruption(ctx)
+	case *frames.BotStoppedSpeakingFrame:
+		// The audio has played out, so there is no longer an item an
+		// interruption would cut back.
+		s.mu.Lock()
+		s.audioResp = nil
+		s.mu.Unlock()
 		return nil
 	case *frames.UserStoppedSpeakingFrame:
 		// Under manual turn detection the pipeline decides where the turn ends,
@@ -297,8 +324,34 @@ func (s *LLMService) turnDetection() any {
 	return td
 }
 
-// sessionUpdate is the session configuration message. The model is not part of
-// it: xAI selects the model on the handshake.
+// sendSessionUpdate configures the session.
+//
+// With a conversation, the adapter settles the instruction: the one the service
+// is configured with wins over the conversation's prompt, which stands in when
+// there is none.
+func (s *LLMService) sendSessionUpdate(ctx context.Context) {
+	msg := s.sessionUpdate()
+	s.mu.Lock()
+	convo := s.convo
+	s.mu.Unlock()
+	if convo != nil {
+		params, err := s.adapter.LLMInvocationParams(convo, adapter.Options{SystemInstruction: s.cfg.Instructions})
+		if err != nil {
+			s.PushError(ctx, "xai realtime: converting the conversation", err)
+			return
+		}
+		if params.SystemInstruction != "" {
+			msg.Session["instructions"] = params.SystemInstruction
+		}
+	}
+	if err := s.send(msg); err != nil {
+		s.PushError(ctx, "xai realtime session update failed", err)
+	}
+}
+
+// sessionUpdate is the session configuration message, from the service's own
+// configuration. The model is not part of it: xAI selects the model on the
+// handshake.
 func (s *LLMService) sessionUpdate() sessionUpdateMsg {
 	session := map[string]any{
 		"voice": s.cfg.Voice,
@@ -324,8 +377,9 @@ func (s *LLMService) sessionUpdate() sessionUpdateMsg {
 }
 
 // toolSpecs renders the tool list: xAI's built-in search tools from the config,
-// then the function tools the pipeline advertises. It is nil when there are
-// none, so a session without tools is configured without the field.
+// then the function tools the pipeline advertises, in the adapter's format. It
+// is nil when there are none, so a session without tools is configured without
+// the field.
 func (s *LLMService) toolSpecs(tools []frames.Tool) []map[string]any {
 	specs := make([]map[string]any, 0, len(tools)+3)
 	if s.cfg.WebSearch {
@@ -345,16 +399,7 @@ func (s *LLMService) toolSpecs(tools []frames.Tool) []map[string]any {
 		}
 		specs = append(specs, spec)
 	}
-	for _, t := range tools {
-		spec := map[string]any{keyType: "function", "name": t.Name}
-		if t.Description != "" {
-			spec["description"] = t.Description
-		}
-		if len(t.Parameters) > 0 {
-			spec["parameters"] = t.Parameters
-		}
-		specs = append(specs, spec)
-	}
+	specs = append(specs, s.adapter.ToProviderToolsFormat(frames.ToolsSchema{Standard: tools})...)
 	if len(specs) == 0 {
 		return nil
 	}
@@ -396,15 +441,23 @@ func (s *LLMService) handleContext(ctx context.Context, convo *frames.LLMContext
 
 	s.syncTools(convo.Tools())
 
-	// The results already in the first conversation were produced before this
-	// session existed, so they are recorded as known rather than sent: the model
-	// never asked for them and has nothing to do with them. Results this service
-	// pushed are already sent; this catches any written into the conversation
-	// some other way.
-	s.processCompletedCalls(ctx, convo, !first)
+	if first {
+		// The results already in the first conversation were produced before
+		// this session existed, so they are recorded as known rather than sent:
+		// the model never asked for them and has nothing to do with them.
+		s.processCompletedCalls(ctx, convo, false)
+		// The model answers at the first opportunity, which is what lets the
+		// bot speak first.
+		s.createResponse(ctx)
+		return
+	}
+
+	// Results this service pushed are already sent; this catches any written
+	// into the conversation some other way.
+	s.processCompletedCalls(ctx, convo, true)
 
 	s.mu.Lock()
-	respond := !first && dir == processor.Upstream && s.resultsAwaitingResponse
+	respond := dir == processor.Upstream && s.resultsAwaitingResponse
 	s.mu.Unlock()
 	if respond {
 		s.createResponse(ctx)
@@ -417,14 +470,14 @@ func (s *LLMService) handleContext(ctx context.Context, convo *frames.LLMContext
 // Whether the model answers them is the aggregator's call: an append that asks
 // to run comes back to this service as the conversation the assistant
 // aggregator pushes upstream, which creates the response (see handleContext).
-// Before the session is ready and has a conversation, nothing is sent: the
-// first conversation carries what the aggregator recorded.
+// Before the session's conversation is set up, nothing is sent: the setup sends
+// the conversation, which the aggregator records the messages in.
 //
 // The messages are taken from this frame, not read from the conversation. The
 // user aggregator's realtimeHandleMessagesAppend explains why.
 func (s *LLMService) handleMessagesAppend(ctx context.Context, f *frames.LLMMessagesAppendFrame) {
 	s.mu.Lock()
-	ready := s.sessionReady && s.convo != nil
+	ready := s.sessionReady && !s.needsConversationSetup
 	s.mu.Unlock()
 	if !ready {
 		return
@@ -592,51 +645,99 @@ func (s *LLMService) handleFunctionCallCancel(ctx context.Context, f *frames.Fun
 	s.recordResult(f.ToolCallID)
 }
 
-// createResponse asks the model to speak. The session generates from audio on
-// its own, so this is for the turns nothing spoken prompted: the reply to a tool
-// result.
+// createResponse asks the model to respond.
 //
-// A request made before the server has acknowledged the session is held until it
-// has, because the session it would run against is not settled yet.
+// Before the session is ready, the response waits for it. The session refuses a
+// second response while one is running, so one asked for then is held until
+// that one is done rather than lost to the error. The first response seeds the
+// session with the conversation, and configures it again now that the
+// conversation's instruction is known.
 func (s *LLMService) createResponse(ctx context.Context) {
 	s.mu.Lock()
-	ready := s.sessionReady
-	if !ready {
+	if !s.sessionReady {
 		s.pendingResponse = true
-	}
-	// The session refuses a second response while one is running, so one asked
-	// for then is held until that one is done rather than lost to the error.
-	active := ready && s.responseActive
-	if active {
-		s.responseCreateOwed = true
-	}
-	s.mu.Unlock()
-	if !ready {
+		s.mu.Unlock()
 		return
 	}
-	if active {
+	if s.responseActive {
+		s.responseCreateOwed = true
+		s.mu.Unlock()
 		slog.DebugContext(ctx, "a response is already running, holding the next one until it is done",
 			"service", s.Name())
 		return
 	}
-	if err := s.send(map[string]any{keyType: "response.create"}); err != nil {
+	convo, setup := s.convo, s.needsConversationSetup
+	s.mu.Unlock()
+	if convo == nil {
+		return
+	}
+
+	if setup {
+		params, err := s.adapter.LLMInvocationParams(convo, adapter.Options{})
+		if err != nil {
+			s.PushError(ctx, "xai realtime: converting the conversation", err)
+			return
+		}
+		slog.DebugContext(ctx, "setting the realtime conversation up", "service", s.Name(),
+			"items", len(params.Messages))
+		for _, item := range params.Messages {
+			s.mu.Lock()
+			s.addedManually[item.ID] = true
+			s.mu.Unlock()
+			if err := s.send(map[string]any{keyType: msgItemCreate, keyItem: item}); err != nil {
+				slog.ErrorContext(ctx, "seeding the conversation failed", "service", s.Name(), "err", err)
+			}
+		}
+		s.sendSessionUpdate(ctx)
+		s.mu.Lock()
+		s.needsConversationSetup = false
+		s.mu.Unlock()
+	}
+
+	// Active from the moment the request is sent, not from response.created: a
+	// second request in between would be refused.
+	s.mu.Lock()
+	s.responseActive = true
+	s.mu.Unlock()
+	slog.DebugContext(ctx, "creating a response", "service", s.Name())
+	_ = s.PushFrame(ctx, frames.NewLLMFullResponseStartFrame(), processor.Downstream)
+	s.StartProcessingMetrics()
+	s.StartTTFBMetrics()
+	if err := s.send(map[string]any{
+		keyType:    "response.create",
+		"response": map[string]any{"modalities": []string{modalityText, modalityAudio}},
+	}); err != nil {
 		slog.ErrorContext(ctx, "asking for a response failed", "service", s.Name(), "err", err)
 	}
 }
 
+// ResetConversation starts the conversation over: the session is closed and
+// opened again, and seeded afresh from the conversation on the next response.
+// It must not be called from the receive task.
+func (s *LLMService) ResetConversation(ctx context.Context) error {
+	slog.DebugContext(ctx, "resetting the realtime conversation", "service", s.Name())
+	s.disconnect(ctx)
+	s.mu.Lock()
+	s.needsConversationSetup = true
+	convo := s.convo
+	s.mu.Unlock()
+	if convo != nil {
+		s.processCompletedCalls(ctx, convo, false)
+	}
+	return s.connect(ctx)
+}
+
 // handleInterruption stops the model on the wire when the pipeline reports an
-// interruption.
+// interruption, and closes the response in progress.
 //
 // The response is always canceled, so the model stops speaking promptly. The
 // input buffer is only cleared under manual turn detection, which owns what goes
 // into it: with server VAD on the buffer holds the speech that interrupted, and
-// clearing it would throw the user's words away.
+// clearing it would throw the user's words away. The session's record of the
+// response being played is cut back to what the caller heard, the response's
+// timing ends, and a response owed behind it is dropped (the user's turn makes
+// one of its own).
 func (s *LLMService) handleInterruption(ctx context.Context) {
-	// Whatever the interrupted response was going to say is moot, and so is a
-	// response owed behind it: the user's turn makes one of its own.
-	s.mu.Lock()
-	s.responseCreateOwed = false
-	s.mu.Unlock()
 	if !s.cfg.serverVAD() {
 		if err := s.send(map[string]any{keyType: "input_audio_buffer.clear"}); err != nil {
 			slog.DebugContext(ctx, "clearing the input buffer failed", "service", s.Name(), "err", err)
@@ -646,11 +747,20 @@ func (s *LLMService) handleInterruption(ctx context.Context) {
 		slog.DebugContext(ctx, "canceling the response failed", "service", s.Name(), "err", err)
 	}
 	s.truncateAudioResponse(ctx)
+	s.StopAllMetrics(ctx)
+	s.mu.Lock()
+	s.responseCreateOwed = false
+	responding := s.assistantResponse != nil
+	s.mu.Unlock()
+	if responding {
+		_ = s.PushFrame(ctx, frames.NewLLMFullResponseEndFrame(), processor.Downstream)
+		_ = s.PushFrame(ctx, frames.NewTTSStoppedFrame(), processor.Downstream)
+	}
 }
 
-// handleUserStoppedSpeaking closes a turn the pipeline detected itself. With
-// server VAD on the session commits and answers on its own, so this does
-// nothing.
+// handleUserStoppedSpeaking closes a turn the pipeline detected itself: the
+// input buffer is committed and a response asked for. With server VAD on the
+// session commits and answers on its own, so this does nothing.
 func (s *LLMService) handleUserStoppedSpeaking(ctx context.Context) {
 	if s.cfg.serverVAD() {
 		return
@@ -659,23 +769,40 @@ func (s *LLMService) handleUserStoppedSpeaking(ctx context.Context) {
 		slog.ErrorContext(ctx, "committing the input buffer failed", "service", s.Name(), "err", err)
 		return
 	}
-	s.createResponse(ctx)
+	if err := s.send(map[string]any{keyType: "response.create"}); err != nil {
+		slog.ErrorContext(ctx, "asking for a response failed", "service", s.Name(), "err", err)
+	}
 }
 
-// trackAudio records the assistant audio item being played, so an interruption
-// can say how much of it the caller heard. The first chunk opens the item and
-// starts its clock; the rest only add to its size.
-func (s *LLMService) trackAudio(ev serverEvent, n int) {
+// handleAudioDelta plays a chunk of the model's audio. The first output of a
+// response ends its time to first byte. The first chunk of an audio response
+// opens the spoken answer and starts the clock an interruption reads to say how
+// much of it the caller heard; the rest only add to its size.
+func (s *LLMService) handleAudioDelta(ctx context.Context, ev serverEvent) {
+	s.StopTTFBMetrics(ctx)
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.audioResp == nil {
+	started := s.audioResp == nil
+	if started {
 		s.audioResp = &audioResponse{
 			itemID:       ev.ItemID,
 			contentIndex: ev.ContentIndex,
 			started:      time.Now(),
 		}
 	}
-	s.audioResp.total += n
+	s.mu.Unlock()
+	if started {
+		_ = s.PushFrame(ctx, frames.NewTTSStartedFrame(), processor.Downstream)
+	}
+	pcm, err := base64.StdEncoding.DecodeString(ev.Delta)
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	if s.audioResp != nil {
+		s.audioResp.total += len(pcm)
+	}
+	s.mu.Unlock()
+	_ = s.PushFrame(ctx, frames.NewTTSAudioRawFrame(pcm, s.cfg.sampleRate(), 1), processor.Downstream)
 }
 
 // truncateAudioResponse cuts the item being played back to what the caller
@@ -735,13 +862,14 @@ func (s *LLMService) DeleteConversationItem(ctx context.Context, itemID string) 
 	return s.send(map[string]any{keyType: "conversation.item.delete", "item_id": itemID})
 }
 
-// handleToolEvent takes the events that make up a tool call, reporting whether
-// it took this one. They are handled apart from the rest because they are one
-// exchange rather than several unrelated events.
+// handleToolEvent takes the events that make up a tool call, and the items
+// added to the conversation, reporting whether it took this one. They are
+// handled apart from the rest because they are one exchange rather than several
+// unrelated events.
 func (s *LLMService) handleToolEvent(ctx context.Context, ev serverEvent) bool {
 	switch ev.Type {
-	case "conversation.item.added":
-		s.trackToolCall(ev.Item)
+	case "conversation.item.added", "response.output_item.added":
+		s.handleItemAdded(ctx, ev.Item)
 		return true
 	case "response.function_call_arguments.done":
 		s.runToolCall(ctx, ev)
@@ -751,17 +879,40 @@ func (s *LLMService) handleToolEvent(ctx context.Context, ev serverEvent) bool {
 	}
 }
 
+// handleItemAdded takes an item added to the session's conversation, which xAI
+// reports both as a response output and as a conversation item: a tool call the
+// model announced is tracked, the echo of an item this service put in is
+// recognized as such, and an assistant item opens the response it belongs to.
+func (s *LLMService) handleItemAdded(ctx context.Context, item *ConversationItem) {
+	if item == nil {
+		return
+	}
+	s.trackToolCall(item)
+	s.mu.Lock()
+	manual := s.addedManually[item.ID]
+	delete(s.addedManually, item.ID)
+	assistant := !manual && item.Role == roleAssistant
+	if assistant {
+		s.assistantResponse = item
+	}
+	s.mu.Unlock()
+	if assistant {
+		_ = s.PushFrame(ctx, frames.NewLLMFullResponseStartFrame(), processor.Downstream)
+	}
+}
+
 // trackToolCall records a tool call the model has announced. The call is
 // announced before its arguments finish arriving, so it has to be known to be
-// expected when they do.
-func (s *LLMService) trackToolCall(item *conversationItem) {
-	if item == nil || item.Type != "function_call" || item.CallID == "" {
+// expected when they do. xAI can announce the same call more than once, so a
+// repeat is skipped.
+func (s *LLMService) trackToolCall(item *ConversationItem) {
+	if item.Type != itemFunctionCall || item.CallID == "" {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.pendingCalls[item.CallID] {
-		slog.Warn("the realtime session announced a tool call it had already announced",
+		slog.Debug("the realtime session announced a tool call already tracked, skipping",
 			"service", s.Name(), "tool_call_id", item.CallID)
 		return
 	}
@@ -911,14 +1062,14 @@ func (s *LLMService) send(v any) error {
 // disconnect cancels the session context, closes the socket, and waits for the
 // receive task to exit. It is safe to call more than once.
 func (s *LLMService) disconnect(ctx context.Context) {
+	s.StopAllMetrics(context.Background())
 	s.mu.Lock()
 	conn, cancel, receive := s.conn, s.cancel, s.receiveTask
 	s.conn, s.cancel, s.connCtx, s.receiveTask = nil, nil, nil, nil
 	s.established = false
 	s.sessionReady = false
 	s.loggedAudioDrop = false
-	s.pendingResponse = false
-	s.audioResp = nil
+	s.sentResults = map[string]bool{}
 	// A new session knows none of the old call ids, and no response is running
 	// in it.
 	s.openCalls = map[string]bool{}
@@ -954,7 +1105,7 @@ type serverEvent struct {
 	Arguments string `json:"arguments"`
 	// Item is the conversation item an item event is about. A tool call is
 	// announced as one of these before its arguments are finished.
-	Item *conversationItem `json:"item"`
+	Item *ConversationItem `json:"item"`
 	// ItemID and ContentIndex name the piece of the conversation an event is
 	// about, which an interruption needs to truncate the audio being played.
 	ItemID       string `json:"item_id"` //nolint:tagliatelle // xAI wire field
@@ -965,18 +1116,13 @@ type serverEvent struct {
 	} `json:"error"`
 }
 
-// conversationItem is the subset of a conversation item we read: enough to
-// recognize a tool call.
-type conversationItem struct {
-	Type   string `json:"type"`
-	Name   string `json:"name"`
-	CallID string `json:"call_id"` //nolint:tagliatelle // xAI wire field
-}
-
 // responseObject is the completed-response payload on a response.done event.
 type responseObject struct {
 	Status string `json:"status"`
-	Usage  *usage `json:"usage"`
+	// StatusDetails says why a response did not complete, in whatever shape
+	// the server reports it.
+	StatusDetails json.RawMessage `json:"status_details"` //nolint:tagliatelle // xAI wire field
+	Usage         *usage          `json:"usage"`
 }
 
 // usage is the per-response token accounting. xAI reports totals only, with no
@@ -1071,13 +1217,29 @@ func (s *LLMService) handleResponseEvent(ctx context.Context, ev serverEvent) bo
 		s.responseActive = true
 		s.resultsAwaitingResponse = false
 		s.mu.Unlock()
-		_ = s.PushFrame(ctx, frames.NewBotStartedSpeakingFrame(), processor.Downstream)
 	case "response.output_audio.delta":
-		if pcm, err := base64.StdEncoding.DecodeString(ev.Delta); err == nil && len(pcm) > 0 {
-			s.trackAudio(ev, len(pcm))
-			_ = s.PushFrame(ctx, frames.NewTTSAudioRawFrame(pcm, s.cfg.sampleRate(), 1), processor.Downstream)
+		s.handleAudioDelta(ctx, ev)
+	case "response.output_audio.done":
+		s.mu.Lock()
+		spoken := s.audioResp != nil
+		s.mu.Unlock()
+		if spoken {
+			_ = s.PushFrame(ctx, frames.NewTTSStoppedFrame(), processor.Downstream)
 		}
-	case "response.output_audio_transcript.delta", "response.output_text.delta", "response.text.delta":
+	case "response.output_audio_transcript.delta":
+		// The transcript of the spoken answer: kept out of the conversation as
+		// LLM text, which RTVI reports, and recorded by the assistant aggregator
+		// as the words spoken.
+		if ev.Delta != "" {
+			llmText := frames.NewLLMTextFrame(ev.Delta)
+			llmText.AppendToContext = false
+			_ = s.PushFrame(ctx, llmText, processor.Downstream)
+			ttsText := frames.NewTTSTextFrame(ev.Delta, frames.TextTypeSentence)
+			ttsText.IncludesInterFrameSpaces = true
+			_ = s.PushFrame(ctx, ttsText, processor.Downstream)
+		}
+	case "response.output_text.delta", "response.text.delta":
+		// The answer itself, in the text modality.
 		if ev.Delta != "" {
 			_ = s.PushFrame(ctx, frames.NewLLMTextFrame(ev.Delta), processor.Downstream)
 		}
@@ -1185,6 +1347,9 @@ func (s *LLMService) speechStopped(ctx context.Context) {
 	if !s.cfg.serverVAD() {
 		return
 	}
+	// The response the session is about to make is timed from here.
+	s.StartTTFBMetrics()
+	s.StartProcessingMetrics()
 	_ = s.BroadcastFrame(ctx, func() frames.Frame { return frames.NewProposedUserStoppedSpeakingFrame() })
 }
 
@@ -1195,32 +1360,35 @@ func (s *LLMService) configureSession(ctx context.Context) {
 	s.mu.Lock()
 	s.established = true
 	s.mu.Unlock()
-	if err := s.send(s.sessionUpdate()); err != nil {
-		s.PushError(ctx, "xai realtime session update failed", err)
-	}
+	s.sendSessionUpdate(ctx)
 }
 
-// finishResponse closes out a completed response: it reports the token
-// accounting, ends the bot's turn, and surfaces a response the model failed to
-// produce.
+// finishResponse closes out a completed response: a response owed behind it is
+// created, its token accounting and timing are reported, the response is closed
+// with its end, and one the model failed to produce is reported as an error.
 func (s *LLMService) finishResponse(ctx context.Context, ev serverEvent) {
-	s.reportUsage(ctx, ev)
-	// The response is over, so there is no longer an item an interruption would
-	// cut back.
 	s.mu.Lock()
-	s.audioResp = nil
 	s.responseActive = false
 	// A response asked for while this one was running is owed now, unless this
 	// one took in what it was for.
 	owed := s.responseCreateOwed && s.resultsAwaitingResponse
 	s.responseCreateOwed = false
 	s.mu.Unlock()
-	_ = s.PushFrame(ctx, frames.NewBotStoppedSpeakingFrame(), processor.Downstream)
 	if owed {
 		s.createResponse(ctx)
 	}
+	s.reportUsage(ctx, ev)
+	s.StopProcessingMetrics(ctx)
+	_ = s.PushFrame(ctx, frames.NewLLMFullResponseEndFrame(), processor.Downstream)
+	s.mu.Lock()
+	s.assistantResponse = nil
+	s.mu.Unlock()
 	if ev.Response != nil && ev.Response.Status == "failed" {
-		s.PushError(ctx, "xai realtime response failed", errServer)
+		message := "Response failed"
+		if d := ev.Response.StatusDetails; len(d) > 0 && string(d) != "null" {
+			message = string(d)
+		}
+		s.PushError(ctx, message, fmt.Errorf("%w: %s", errServer, message))
 	}
 }
 

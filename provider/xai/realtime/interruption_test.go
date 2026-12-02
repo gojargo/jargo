@@ -233,13 +233,13 @@ func TestDeleteConversationItem(t *testing.T) {
 func TestBenignErrorsLeaveTheSessionRunning(t *testing.T) {
 	srv := newFakeRealtime(t, ready(
 		`{"type":"error","error":{"message":"Cancellation failed: no active response found"}}`,
-		`{"type":"response.created"}`,
+		`{"type":"response.output_text.delta","delta":"still here"}`,
 	))
 	task, done, collected := run(t, realtime.Config{APIKey: "k", BaseURL: srv.wsURL()})
 
 	// The session carried on: an event after the error still reached the
 	// pipeline, which it would not have had the read loop stopped.
-	waitFor(t, func() bool { return hasFrame[*frames.BotStartedSpeakingFrame](collected()) })
+	waitFor(t, func() bool { return hasFrame[*frames.LLMTextFrame](collected()) })
 	if hasFrame[*frames.ErrorFrame](collected()) {
 		t.Error("a cancel race was reported as an error")
 	}

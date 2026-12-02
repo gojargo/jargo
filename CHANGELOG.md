@@ -249,6 +249,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **`wsutil.Conn.ResponseHeader`** gives the header of the response that
   accepted the handshake, where a provider names the session it opened.
 
+- **xAI Realtime speaks first.** The first `LLMContextFrame` reaching
+  `provider/xai/realtime` has the model respond once the session is ready, so
+  the bot can open the conversation. That first response sets the session's
+  conversation up: the context's messages go in as conversation items (one
+  user message as it stands, a longer history packed into one user message),
+  and the session is configured again with the context's system prompt when
+  `Config.Instructions` is empty. `realtime.Adapter` (with `Params` and
+  `ConversationItem`) does the conversion, and `LLMService.ResetConversation`
+  opens a new session that is set up again on its next response.
+
 ### Changed
 
 - **Breaking:** **Concept names follow the frame and processor model.**
@@ -446,6 +456,22 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `eou_timeout_ms`, emotion and gender detection, ITN normalization,
   `no_format_delay` and `speaker_format`; diarized finals are split by speaker,
   and pulse-2 is English-only. The language now defaults to English.
+
+- **Breaking:** **xAI Realtime brackets its responses like the other
+  speech-to-speech services.** A response is opened with an
+  `LLMFullResponseStartFrame` when it is asked for and when the model's
+  assistant item is added, its speech with a `TTSStartedFrame` at its first
+  audio and a `TTSStoppedFrame` when the audio is done, and it is closed with
+  an `LLMFullResponseEndFrame` at `response.done`; an interruption closes the
+  response in progress. The transcript of the spoken answer arrives as an
+  `LLMTextFrame` kept out of the context and a `TTSTextFrame`, and text-mode
+  deltas as a plain `LLMTextFrame`. The service no longer pushes
+  `BotStartedSpeakingFrame` and `BotStoppedSpeakingFrame`: the output
+  transport reports those from the audio it plays. Its time to first byte and
+  processing time are measured from the end of the user's turn. A manual turn
+  sends `response.create` directly, function tools are sent with their
+  description and full parameter schema, and a failed response is reported
+  with the server's status details.
 
 ### Deprecated
 

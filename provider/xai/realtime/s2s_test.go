@@ -243,29 +243,29 @@ func TestStreamsEvents(t *testing.T) {
 	// Exercise the input path once the session has been acknowledged: audio sent
 	// before that is dropped, since the rate it would be read at is not settled.
 	srv.awaitMessage(t, "session.update")
-	waitFor(t, func() bool { return hasFrame[*frames.BotStartedSpeakingFrame](collected()) })
+	waitFor(t, func() bool { return hasFrame[*frames.TTSStartedFrame](collected()) })
 	task.QueueFrame(frames.NewInputAudioRawFrame([]byte{7, 7}, 24000, 1))
 
 	// Wait for the frame the scripted turn ends with rather than for a count of
 	// frames: the events do not map one to one onto what reaches the pipeline,
 	// so a count is reached while the end of the response is still in flight.
-	// response.done is the last event the server sends, and the bot-stopped
-	// frame is what it produces. The user starting to speak stops the bot too,
-	// earlier in the script, so the completed transcript that comes after it is
-	// waited for as well.
+	// response.done is the last event the server sends, and the end of the
+	// response is what it produces.
 	waitFor(t, func() bool {
 		fs := collected()
-		return hasFrame[*frames.BotStoppedSpeakingFrame](fs) && hasFrame[*frames.TranscriptionFrame](fs)
+		return hasFrame[*frames.LLMFullResponseEndFrame](fs) && hasFrame[*frames.TranscriptionFrame](fs)
 	})
 
 	var (
-		gotAudio                   []byte
-		botText, userTranscript    string
-		interimTranscript          string
-		proposedStart, botStart    bool
-		proposedStop, botStop      bool
-		announcedTurn, interrupted bool
-		audioRate                  int
+		gotAudio                    []byte
+		botText, spokenText         string
+		userTranscript              string
+		interimTranscript           string
+		appendsToContext            bool
+		proposedStart, proposedStop bool
+		botSpeaking                 bool
+		announcedTurn, interrupted  bool
+		audioRate                   int
 	)
 	for _, f := range collected() {
 		switch fr := f.(type) {
@@ -274,6 +274,9 @@ func TestStreamsEvents(t *testing.T) {
 			audioRate = fr.SampleRate
 		case *frames.LLMTextFrame:
 			botText = fr.Text
+			appendsToContext = fr.AppendToContext
+		case *frames.TTSTextFrame:
+			spokenText = fr.Text
 		case *frames.InterimTranscriptionFrame:
 			interimTranscript = fr.Text
 		case *frames.TranscriptionFrame:
@@ -286,10 +289,8 @@ func TestStreamsEvents(t *testing.T) {
 			proposedStop = true
 		case *frames.UserStartedSpeakingFrame, *frames.UserStoppedSpeakingFrame:
 			announcedTurn = true
-		case *frames.BotStartedSpeakingFrame:
-			botStart = true
-		case *frames.BotStoppedSpeakingFrame:
-			botStop = true
+		case *frames.BotStartedSpeakingFrame, *frames.BotStoppedSpeakingFrame:
+			botSpeaking = true
 		}
 	}
 
@@ -299,8 +300,14 @@ func TestStreamsEvents(t *testing.T) {
 	if audioRate != 24000 {
 		t.Errorf("bot audio sample rate = %d, want 24000", audioRate)
 	}
-	if botText != "hello" {
-		t.Errorf("bot transcript = %q, want %q", botText, "hello")
+	// The transcript of the spoken answer is LLM text kept out of the
+	// conversation, and the words spoken.
+	if botText != "hello" || appendsToContext {
+		t.Errorf("bot transcript = %q (append to context %v), want %q kept out of the context",
+			botText, appendsToContext, "hello")
+	}
+	if spokenText != "hello" {
+		t.Errorf("spoken text = %q, want %q", spokenText, "hello")
 	}
 	if userTranscript != "hi there" {
 		t.Errorf("user transcript = %q, want %q", userTranscript, "hi there")
@@ -322,8 +329,9 @@ func TestStreamsEvents(t *testing.T) {
 	if interrupted {
 		t.Error("the service broadcast an interruption itself, rather than proposing a turn")
 	}
-	if !botStart || !botStop {
-		t.Error("response lifecycle did not produce bot started/stopped speaking")
+	// The output transport says when the bot speaks, from the audio it plays.
+	if botSpeaking {
+		t.Error("the service reported the bot speaking, which is the output transport's to say")
 	}
 
 	// The session was configured once the conversation opened.

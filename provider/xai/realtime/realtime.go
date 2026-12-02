@@ -15,6 +15,12 @@
 // proposals into turn frames and the barge-in that drops buffered bot audio.
 // Tools are advertised to the session, including xAI's built-in web, X and file
 // search, and a call the model makes is run and answered back into the session.
+//
+// The first conversation the service is given seeds the session, through the
+// Adapter, and has the model respond, so the bot can speak first. Each response
+// reaches the pipeline bracketed like any LLM's, between an
+// LLMFullResponseStartFrame and an LLMFullResponseEndFrame, with its speech
+// between a TTSStartedFrame and a TTSStoppedFrame.
 package realtime
 
 import (

@@ -184,6 +184,11 @@ func toolSession(t *testing.T, srv *toolSessionServer, tools []frames.Tool) (*pi
 	if len(tools) > 0 {
 		srv.awaitToolAdvertised(t, tools[0].Name)
 	}
+	// The first conversation sets the session's conversation up and has the
+	// model speak first. That response finishes before the test goes on, so the
+	// session is not left running one.
+	srv.awaitSent(t, "response.create", 1)
+	srv.speak(t, map[string]any{"type": "response.done"})
 	return task, convo
 }
 
@@ -248,7 +253,8 @@ func TestToolResultReachesTheSessionAndPromptsAReply(t *testing.T) {
 		t.Errorf("output = %v, want what the handler returned", item["output"])
 	}
 
-	srv.awaitSent(t, "response.create", 1)
+	// The first response was the bot speaking first; this one answers the result.
+	srv.awaitSent(t, "response.create", 2)
 }
 
 // A result already reported is not reported again. The conversation is handed to
