@@ -240,7 +240,7 @@ func newHarness(t *testing.T, holder **harness, defer_ *bool, build func(**harne
 		t.Fatal(err)
 	}
 	t.Cleanup(msgBus.Stop)
-	w.Attach(ctx, registry.New("test-runner"), msgBus.Bus)
+	w.Attach(ctx, registry.New("test-runner"), msgBus.Bus, nil)
 
 	runDone := make(chan error, 1)
 	go func() { runDone <- w.Run(ctx, workers.Params{}) }()

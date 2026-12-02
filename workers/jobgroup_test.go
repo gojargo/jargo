@@ -543,7 +543,7 @@ func TestUrgentResponseHasSystemPriority(t *testing.T) {
 	reg := newRegistry()
 
 	parent := newStubWorker("parent")
-	parent.Attach(ctx, reg, msgBus.Bus)
+	parent.Attach(ctx, reg, msgBus.Bus, nil)
 	reg.Register(ctx, readyData("parent"))
 
 	var mu sync.Mutex

@@ -187,7 +187,7 @@ func startClient(t *testing.T, e *env, url string, forward ...bus.Message) *prox
 		LocalWorker:     "voice",
 		ForwardMessages: forward,
 	})
-	c.Attach(e.ctx, e.registry, e.bus.Bus)
+	c.Attach(e.ctx, e.registry, e.bus.Bus, nil)
 	c.Start(e.ctx)
 	c.OnActivated(e.ctx, nil)
 	t.Cleanup(func() { c.Stop(context.WithoutCancel(e.ctx)) })
@@ -208,7 +208,7 @@ func startServer(t *testing.T, e *env, url string, forward ...bus.Message) *prox
 		RemoteWorker:    "voice",
 		ForwardMessages: forward,
 	})
-	s.Attach(e.ctx, e.registry, e.bus.Bus)
+	s.Attach(e.ctx, e.registry, e.bus.Bus, nil)
 	s.Start(e.ctx)
 	t.Cleanup(func() { s.Stop(context.WithoutCancel(e.ctx)) })
 	return s

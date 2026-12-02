@@ -55,7 +55,7 @@ func newPair(t *testing.T, forward ...bus.Message) *pair {
 			RemoteWorker:    "voice",
 			ForwardMessages: forward,
 		})
-		s.Attach(serverSide.ctx, serverSide.registry, serverSide.bus.Bus)
+		s.Attach(serverSide.ctx, serverSide.registry, serverSide.bus.Bus, nil)
 		s.Start(serverSide.ctx)
 		once.Do(func() { ready <- s })
 		<-r.Context().Done()
@@ -70,7 +70,7 @@ func newPair(t *testing.T, forward ...bus.Message) *pair {
 		LocalWorker:     "voice",
 		ForwardMessages: forward,
 	})
-	c.Attach(clientSide.ctx, clientSide.registry, clientSide.bus.Bus)
+	c.Attach(clientSide.ctx, clientSide.registry, clientSide.bus.Bus, nil)
 	c.Start(clientSide.ctx)
 	c.OnActivated(clientSide.ctx, nil)
 

@@ -102,7 +102,7 @@ func TestActivatingAPeerWithoutStandingDownSkipsTheDrain(t *testing.T) {
 func TestEndSkipsTheDrainWhenNothingIsRunning(t *testing.T) {
 	w, flushed := newDrainingWorker("never-started")
 	msgBus := bus.NewAsyncQueueBus()
-	w.Attach(t.Context(), registry.New(runner), msgBus.Bus)
+	w.Attach(t.Context(), registry.New(runner), msgBus.Bus, nil)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()

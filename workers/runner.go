@@ -215,8 +215,7 @@ func (r *Runner) AddWorkers(ctx context.Context, added ...Worker) {
 		// Attached, and so subscribed, before anything else happens: a worker
 		// added later has to be listening before the ones already there send
 		// their first messages.
-		worker.base().setRunner(r)
-		worker.Attach(ctx, r.reg, r.msgBus)
+		worker.Attach(ctx, r.reg, r.msgBus, r)
 		r.reg.Watch(ctx, worker.Name(), r.name, r.onLocalWorkerReady)
 
 		// Recorded only once attached, so a run setting up meanwhile cannot

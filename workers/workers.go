@@ -97,8 +97,8 @@ type Worker interface {
 	// Bridged reports whether the worker is bridged onto the bus, which is
 	// announced when it becomes ready.
 	Bridged() bool
-	// Attach connects the worker to the registry and bus its runner provides.
-	Attach(ctx context.Context, reg *registry.WorkerRegistry, b *bus.Bus)
+	// Attach connects the worker to the registry, bus and runner hosting it.
+	Attach(ctx context.Context, reg *registry.WorkerRegistry, b *bus.Bus, runner *Runner)
 	// Run runs the worker until it finishes.
 	Run(ctx context.Context, params Params) error
 	// Start marks the worker started and registers it as ready. A worker with
@@ -411,21 +411,12 @@ func (w *Base) WorkerRegistry() *registry.WorkerRegistry {
 	return w.reg
 }
 
-// Runner is the runner hosting the worker, and is nil until a runner adds it.
-// It is how a worker reaches another one on the same runner by name, with
-// Runner.Worker.
+// Runner is the runner hosting the worker, and is nil until Attach. It is how
+// a worker reaches another one on the same runner by name, with Runner.Worker.
 func (w *Base) Runner() *Runner {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.runner
-}
-
-// setRunner records the runner adding the worker, which it does just before
-// attaching it.
-func (w *Base) setRunner(r *Runner) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.runner = r
 }
 
 // alwaysDelivered are the messages an inactive worker still receives: the ones
@@ -497,13 +488,15 @@ func (w *Base) StartedAt() float64 {
 	return w.startedAt
 }
 
-// Attach connects the worker to the registry and bus its runner provides, and
-// subscribes it. It is called before the worker runs, so a worker added later
-// is listening before any of them sends its first message.
-func (w *Base) Attach(_ context.Context, reg *registry.WorkerRegistry, b *bus.Bus) {
+// Attach connects the worker to the registry, bus and runner hosting it, and
+// subscribes it to the bus. A runner calls it as it adds the worker, before the
+// worker runs, so a worker added later is listening before any of them sends
+// its first message.
+func (w *Base) Attach(_ context.Context, reg *registry.WorkerRegistry, b *bus.Bus, runner *Runner) {
 	w.mu.Lock()
 	w.reg = reg
 	w.msgBus = b
+	w.runner = runner
 	w.mu.Unlock()
 	if b != nil {
 		b.Subscribe(w.self)

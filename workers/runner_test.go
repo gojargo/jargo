@@ -401,10 +401,12 @@ type slowAttachWorker struct {
 	release   chan struct{}
 }
 
-func (w *slowAttachWorker) Attach(ctx context.Context, reg *registry.WorkerRegistry, b *bus.Bus) {
+func (w *slowAttachWorker) Attach(
+	ctx context.Context, reg *registry.WorkerRegistry, b *bus.Bus, runner *workers.Runner,
+) {
 	close(w.attaching)
 	<-w.release
-	w.stubWorker.Attach(ctx, reg, b)
+	w.stubWorker.Attach(ctx, reg, b, runner)
 }
 
 // A run that sets up while a worker is still being attached leaves it to the
@@ -499,10 +501,23 @@ func TestAnAddedWorkerReachesItsRunner(t *testing.T) {
 	}
 }
 
-func TestAWorkerHasNoRunnerBeforeOneAddsIt(t *testing.T) {
+func TestAWorkerHasNoRunnerBeforeItIsAttached(t *testing.T) {
 	t.Parallel()
 	if got := newStubWorker("helper").Runner(); got != nil {
 		t.Errorf("runner = %v, want none", got)
+	}
+}
+
+// A host attaching a worker itself, rather than through AddWorkers, gives it
+// its runner the same way.
+func TestAttachGivesAWorkerItsRunner(t *testing.T) {
+	t.Parallel()
+	runner, _ := newTestRunner(t)
+	helper := newStubWorker("helper")
+	helper.Attach(t.Context(), registry.New(runnerName), runner.Bus(), runner)
+
+	if got := helper.Runner(); got != runner {
+		t.Errorf("runner = %v, want the one it was attached with", got)
 	}
 }
 
