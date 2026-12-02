@@ -486,6 +486,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A worker being added as a `workers.Runner` starts running is started
+  once it is attached.** `AddWorkers` recorded the worker before attaching it
+  to the bus and registry, so a `Run` setting up meanwhile on another
+  goroutine could start it with no bus, and it never registered as ready. The
+  worker is now recorded once attached, and started either by the run's setup
+  or by the add, never both.
 - **A worker added to a running `workers.Runner` lives as long as the
   runner.** `AddWorkers` started it on the caller's context, so a host that
   added a session worker from an HTTP handler saw it stop as soon as the

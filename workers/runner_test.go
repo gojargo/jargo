@@ -294,6 +294,60 @@ func TestRunnerWorkerAddedWhileRunningOutlivesTheAddingContext(t *testing.T) {
 	}
 }
 
+// slowAttachWorker holds its attach until released, to catch a runner setting up
+// while the worker is still being added.
+type slowAttachWorker struct {
+	*stubWorker
+	attaching chan struct{}
+	release   chan struct{}
+}
+
+func (w *slowAttachWorker) Attach(ctx context.Context, reg *registry.WorkerRegistry, b *bus.Bus) {
+	close(w.attaching)
+	<-w.release
+	w.stubWorker.Attach(ctx, reg, b)
+}
+
+// A run that sets up while a worker is still being attached leaves it to the
+// add, which starts it once it is attached: never before, and never twice.
+func TestRunnerWorkerBeingAddedAsTheRunSetsUpStartsOnceAttached(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	runner, _ := newTestRunner(t)
+
+	w := &slowAttachWorker{attaching: make(chan struct{}), release: make(chan struct{})}
+	w.stubWorker = &stubWorker{}
+	w.Base = workers.New(workers.Config{Name: "late"}, w)
+	added := make(chan struct{})
+	go func() {
+		defer close(added)
+		runner.AddWorkers(ctx, w)
+	}()
+	<-w.attaching
+
+	ready := make(chan struct{})
+	runner.Add(workers.EventRunnerReady, func(context.Context, any, ...any) { close(ready) })
+	done := runInBackground(t, ctx, runner)
+	<-ready
+
+	if got := runner.Worker("late"); got != nil {
+		t.Error("the worker was on the runner before it was attached")
+	}
+	if w.StartedAt() != 0 {
+		t.Error("the worker started before it was attached")
+	}
+
+	close(w.release)
+	<-added
+	eventually(t, "the worker starts", func() bool { return w.StartedAt() != 0 })
+	if w.Bus() == nil {
+		t.Error("the worker started without its bus")
+	}
+
+	runner.End(ctx, "")
+	awaitRun(t, done)
+}
+
 func TestRunnerEndsWhenItsLastRootWorkerFinishes(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

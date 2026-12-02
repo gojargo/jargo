@@ -187,10 +187,6 @@ func (r *Runner) AddWorkers(ctx context.Context, added ...Worker) {
 				"runner", r.name, "worker", worker.Name())
 			continue
 		}
-		entry := &workerEntry{worker: worker}
-		r.entries[worker.Name()] = entry
-		r.order = append(r.order, worker.Name())
-		startNow, runCtx := r.started, r.runCtx
 		r.mu.Unlock()
 
 		// Attached, and so subscribed, before anything else happens: a worker
@@ -199,6 +195,20 @@ func (r *Runner) AddWorkers(ctx context.Context, added ...Worker) {
 		worker.base().setRunner(r)
 		worker.Attach(ctx, r.reg, r.msgBus)
 		r.reg.Watch(ctx, worker.Name(), r.name, r.onLocalWorkerReady)
+
+		// Recorded only once attached, so a run setting up meanwhile cannot
+		// start a worker that has no bus yet; whether it then starts here is
+		// read in the same step, so it is started once, here or by the setup.
+		entry := &workerEntry{worker: worker}
+		r.mu.Lock()
+		// Another add of the same name may have got here first; this one
+		// replaces it where it stands.
+		if _, ok := r.entries[worker.Name()]; !ok {
+			r.order = append(r.order, worker.Name())
+		}
+		r.entries[worker.Name()] = entry
+		startNow, runCtx := r.started, r.runCtx
+		r.mu.Unlock()
 		slog.Debug("worker added to the runner", "runner", r.name, "worker", worker.Name())
 
 		if startNow {
