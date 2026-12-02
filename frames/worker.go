@@ -10,16 +10,56 @@ import "fmt"
 // queued ahead of them are processed first; the Task's sink returns them
 // upstream. Pushing upstream directly is also supported.
 //
-// The two graceful requests are control frames, so they are ordered behind the
-// work already queued, and uninterruptible, so a barge-in cannot drop the
-// request. The two immediate requests are system frames, so they reach the Task
-// even while the pipeline is busy.
+// The two graceful requests are WorkerFrames, control frames, so they are
+// ordered behind the work already queued, and uninterruptible, so a barge-in
+// cannot drop the request. The two immediate requests are WorkerSystemFrames,
+// system frames, so they reach the Task even while the pipeline is busy.
+
+// WorkerFrame is implemented by the control frames the pipeline worker handles:
+// EndWorkerFrame and StopWorkerFrame. The system ones are WorkerSystemFrames.
+// Embed BaseWorkerFrame to define one.
+type WorkerFrame interface {
+	ControlFrame
+	isWorkerFrame()
+}
+
+// BaseWorkerFrame is embedded by worker control frames. Construct with
+// NewBaseWorkerFrame.
+type BaseWorkerFrame struct{ BaseControlFrame }
+
+func (*BaseWorkerFrame) isWorkerFrame() {}
+
+// NewBaseWorkerFrame initializes a BaseWorkerFrame for the named concrete type.
+func NewBaseWorkerFrame(typeName string) BaseWorkerFrame {
+	return BaseWorkerFrame{NewBaseControlFrame(typeName)}
+}
+
+// WorkerSystemFrame is implemented by the system frames the pipeline worker
+// handles: CancelWorkerFrame and InterruptionWorkerFrame. Being system frames,
+// they are processed at once whichever way they are pushed. Embed
+// BaseWorkerSystemFrame to define one.
+type WorkerSystemFrame interface {
+	SystemFrame
+	isWorkerSystemFrame()
+}
+
+// BaseWorkerSystemFrame is embedded by worker system frames. Construct with
+// NewBaseWorkerSystemFrame.
+type BaseWorkerSystemFrame struct{ BaseSystemFrame }
+
+func (*BaseWorkerSystemFrame) isWorkerSystemFrame() {}
+
+// NewBaseWorkerSystemFrame initializes a BaseWorkerSystemFrame for the named
+// concrete type.
+func NewBaseWorkerSystemFrame(typeName string) BaseWorkerSystemFrame {
+	return BaseWorkerSystemFrame{NewBaseSystemFrame(typeName)}
+}
 
 // EndWorkerFrame requests a graceful shutdown of the pipeline worker (the Task).
 // On reaching the Task it queues an EndFrame downstream, so frames already
 // queued are flushed and the bot finishes speaking before the pipeline ends.
 type EndWorkerFrame struct {
-	BaseControlFrame
+	BaseWorkerFrame
 	UninterruptibleMixin
 	// Reason describes why the run is ending; "" when unset.
 	Reason string
@@ -27,7 +67,7 @@ type EndWorkerFrame struct {
 
 // NewEndWorkerFrame builds an EndWorkerFrame.
 func NewEndWorkerFrame() *EndWorkerFrame {
-	return &EndWorkerFrame{BaseControlFrame: NewBaseControlFrame("EndWorkerFrame")}
+	return &EndWorkerFrame{BaseWorkerFrame: NewBaseWorkerFrame("EndWorkerFrame")}
 }
 
 // String implements fmt.Stringer.
@@ -40,29 +80,28 @@ func (f *EndWorkerFrame) String() string {
 // Task it queues a StopFrame. It is the counterpart of EndWorkerFrame for a run
 // that should stop without shutting processors down.
 type StopWorkerFrame struct {
-	BaseControlFrame
+	BaseWorkerFrame
 	UninterruptibleMixin
 }
 
 // NewStopWorkerFrame builds a StopWorkerFrame.
 func NewStopWorkerFrame() *StopWorkerFrame {
-	return &StopWorkerFrame{BaseControlFrame: NewBaseControlFrame("StopWorkerFrame")}
+	return &StopWorkerFrame{BaseWorkerFrame: NewBaseWorkerFrame("StopWorkerFrame")}
 }
 
 // CancelWorkerFrame requests immediate cancellation of the Task. On reaching it
 // the Task queues a CancelFrame downstream, so the pipeline stops at once without
-// flushing queued frames. It is the deliberate counterpart to a fatal ErrorFrame:
-// use it to stop a run that is not failing (the caller hung up, a supervisor
-// asked to stop).
+// flushing queued frames. Use it to stop a run that is not failing (the caller
+// hung up, a supervisor asked to stop).
 type CancelWorkerFrame struct {
-	BaseSystemFrame
+	BaseWorkerSystemFrame
 	// Reason describes why the run is being canceled; "" when unset.
 	Reason string
 }
 
 // NewCancelWorkerFrame builds a CancelWorkerFrame.
 func NewCancelWorkerFrame() *CancelWorkerFrame {
-	return &CancelWorkerFrame{BaseSystemFrame: NewBaseSystemFrame("CancelWorkerFrame")}
+	return &CancelWorkerFrame{BaseWorkerSystemFrame: NewBaseWorkerSystemFrame("CancelWorkerFrame")}
 }
 
 // String implements fmt.Stringer.
@@ -75,38 +114,22 @@ func (f *CancelWorkerFrame) String() string {
 // broadcast an InterruptionFrame itself should do so; this frame is for one that
 // only has a path to the Task.
 type InterruptionWorkerFrame struct {
-	BaseSystemFrame
+	BaseWorkerSystemFrame
 }
 
 // NewInterruptionWorkerFrame builds an InterruptionWorkerFrame.
 func NewInterruptionWorkerFrame() *InterruptionWorkerFrame {
-	return &InterruptionWorkerFrame{BaseSystemFrame: NewBaseSystemFrame("InterruptionWorkerFrame")}
+	return &InterruptionWorkerFrame{BaseWorkerSystemFrame: NewBaseWorkerSystemFrame("InterruptionWorkerFrame")}
 }
-
-// WorkerFrame is implemented by the frames that ask the pipeline worker to change
-// the run's lifecycle: EndWorkerFrame, StopWorkerFrame, CancelWorkerFrame and
-// InterruptionWorkerFrame. A processor holding back the conversation's frames
-// still lets these through, since they end or control the run.
-type WorkerFrame interface {
-	Frame
-	isWorkerFrame()
-}
-
-func (*EndWorkerFrame) isWorkerFrame()          {}
-func (*StopWorkerFrame) isWorkerFrame()         {}
-func (*CancelWorkerFrame) isWorkerFrame()       {}
-func (*InterruptionWorkerFrame) isWorkerFrame() {}
 
 // Compile-time interface checks.
 var (
-	_ WorkerFrame     = (*EndWorkerFrame)(nil)
-	_ WorkerFrame     = (*StopWorkerFrame)(nil)
-	_ WorkerFrame     = (*CancelWorkerFrame)(nil)
-	_ WorkerFrame     = (*InterruptionWorkerFrame)(nil)
-	_ ControlFrame    = (*EndWorkerFrame)(nil)
-	_ Uninterruptible = (*EndWorkerFrame)(nil)
-	_ ControlFrame    = (*StopWorkerFrame)(nil)
-	_ Uninterruptible = (*StopWorkerFrame)(nil)
-	_ SystemFrame     = (*CancelWorkerFrame)(nil)
-	_ SystemFrame     = (*InterruptionWorkerFrame)(nil)
+	_ WorkerFrame       = (*BaseWorkerFrame)(nil)
+	_ WorkerSystemFrame = (*BaseWorkerSystemFrame)(nil)
+	_ WorkerFrame       = (*EndWorkerFrame)(nil)
+	_ WorkerFrame       = (*StopWorkerFrame)(nil)
+	_ WorkerSystemFrame = (*CancelWorkerFrame)(nil)
+	_ WorkerSystemFrame = (*InterruptionWorkerFrame)(nil)
+	_ Uninterruptible   = (*EndWorkerFrame)(nil)
+	_ Uninterruptible   = (*StopWorkerFrame)(nil)
 )

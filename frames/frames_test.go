@@ -253,3 +253,24 @@ func TestCopyIsANewFrameWithTheSameFields(t *testing.T) {
 		t.Errorf("copy = %q at %d, want the original's text and time", cp.Text, pts)
 	}
 }
+
+// TestWorkerFramesSplitByCategory checks the graceful worker requests are
+// WorkerFrames and the immediate ones WorkerSystemFrames, never both.
+func TestWorkerFramesSplitByCategory(t *testing.T) {
+	for _, f := range []frames.Frame{frames.NewEndWorkerFrame(), frames.NewStopWorkerFrame()} {
+		if _, ok := f.(frames.WorkerFrame); !ok {
+			t.Errorf("%s is not a WorkerFrame", f.Name())
+		}
+		if _, ok := f.(frames.WorkerSystemFrame); ok {
+			t.Errorf("%s is a WorkerSystemFrame", f.Name())
+		}
+	}
+	for _, f := range []frames.Frame{frames.NewCancelWorkerFrame(), frames.NewInterruptionWorkerFrame()} {
+		if _, ok := f.(frames.WorkerSystemFrame); !ok {
+			t.Errorf("%s is not a WorkerSystemFrame", f.Name())
+		}
+		if _, ok := f.(frames.WorkerFrame); ok {
+			t.Errorf("%s is a WorkerFrame", f.Name())
+		}
+	}
+}

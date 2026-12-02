@@ -299,6 +299,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   choice without tools now applies to a conversation that sets one. A
   conversation frame without a choice no longer resets Rime's tool selection
   to automatic.
+- **Breaking: `frames.WorkerFrame` covers only the control worker frames**
+  (`EndWorkerFrame`, `StopWorkerFrame`) and embeds `ControlFrame`. The new
+  `frames.WorkerSystemFrame` covers `CancelWorkerFrame` and
+  `InterruptionWorkerFrame`. `BaseWorkerFrame` and `BaseWorkerSystemFrame`
+  define new ones.
 - **Breaking: `frames.LLMContextFrame` belongs to no category.** It embeds
   `BaseFrame` alone, so it is no longer a `DataFrame`; it is still queued and
   dropped by an interruption like one.

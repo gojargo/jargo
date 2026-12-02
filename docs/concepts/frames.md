@@ -169,7 +169,9 @@ above.
 | `InterruptionWorkerFrame` | system | `InterruptionFrame` |
 
 Each mirrors the category of the frame it becomes, so the "flush first" versus
-"stop now" distinction holds on the way to the edge as well.
+"stop now" distinction holds on the way to the edge as well. The control ones
+are `frames.WorkerFrame`s and the system ones `frames.WorkerSystemFrame`s;
+assert those interfaces to match either family.
 
 ### Audio
 
