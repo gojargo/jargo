@@ -295,6 +295,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **Breaking:** `llmworker.Worker.ProcessDeferredFrames` is
+  `ProcessDeferredToolFrames`, over the exported `llmworker.DeferredFrame`
+  (a frame and its direction), and can be overridden: the worker calls it
+  through the worker it is bound to, so a type embedding it and binding itself
+  can inspect, change, reorder or drop what its tools held. It was called on
+  the embedded worker only, over an unexported type.
+
 - **Breaking:** `llmworker.BackendWorker.SendOutput` returns an error: the
   one `TransformOutput` fails with when the call applies it. It was logged and
   dropped, so a tool sending the output carried on as if it had been sent; the

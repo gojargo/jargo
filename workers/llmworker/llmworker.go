@@ -88,7 +88,7 @@ type Worker struct {
 	inflight int
 	// deferred are the frames held for those calls, in the order they were
 	// queued.
-	deferred []deferredFrame
+	deferred []DeferredFrame
 	// handover is what a tool asked for that must wait for its own call to
 	// finish: ending the session, or activating another worker.
 	handover func(ctx context.Context)
@@ -97,10 +97,11 @@ type Worker struct {
 	closing bool
 }
 
-// deferredFrame is one frame held for the tool call that queued it.
-type deferredFrame struct {
-	frame frames.Frame
-	dir   processor.Direction
+// DeferredFrame is one frame held for the tool call that queued it, and the
+// direction it was queued in.
+type DeferredFrame struct {
+	Frame     frames.Frame
+	Direction processor.Direction
 }
 
 // New builds an LLM worker.
@@ -205,7 +206,7 @@ func (w *Worker) QueueFrame(ctx context.Context, f frames.Frame, dir ...processo
 	w.mu.Lock()
 	hold := w.deferToolFrames && !w.closing && ctx.Value(inToolCallKey{}) == w
 	if hold {
-		w.deferred = append(w.deferred, deferredFrame{frame: f, dir: direction})
+		w.deferred = append(w.deferred, DeferredFrame{Frame: f, Direction: direction})
 	}
 	w.mu.Unlock()
 
@@ -233,12 +234,20 @@ func (w *Worker) ActivateWorker(ctx context.Context, name string, opts workers.A
 	w.afterToolCalls(ctx, func(ctx context.Context) { w.Worker.ActivateWorker(ctx, name, opts) })
 }
 
-// ProcessDeferredFrames is called with the frames held during a run of tool
-// calls, just before they are queued, and returns the ones to queue. The
-// default returns them as they are; override it to inspect, reorder or drop
-// them.
-func (w *Worker) ProcessDeferredFrames(_ context.Context, held []deferredFrame) []deferredFrame {
+// ProcessDeferredToolFrames is called with the frames held during a run of tool
+// calls, once the last of them has finished and just before the frames are
+// queued, and returns the ones to queue. The default returns them as they are.
+//
+// A type embedding Worker defines its own to inspect, change, reorder or drop
+// them, and binds itself (Bind) for the worker to call it.
+func (w *Worker) ProcessDeferredToolFrames(_ context.Context, held []DeferredFrame) []DeferredFrame {
 	return held
+}
+
+// deferredToolFrameProcessor is a worker that processes the frames held for its
+// tool calls.
+type deferredToolFrameProcessor interface {
+	ProcessDeferredToolFrames(ctx context.Context, held []DeferredFrame) []DeferredFrame
 }
 
 // registerTools registers each tool on the service, wrapped so the worker knows
@@ -386,8 +395,12 @@ func (w *Worker) flushDeferred(ctx context.Context) {
 			"what a tool queued, so it may land ahead of the call's result",
 			"worker", w.Name(), "err", err)
 	}
-	for _, d := range w.ProcessDeferredFrames(ctx, held) {
-		w.Worker.QueueFrame(d.frame, d.dir)
+	hook, ok := w.Self().(deferredToolFrameProcessor)
+	if !ok {
+		hook = w
+	}
+	for _, d := range hook.ProcessDeferredToolFrames(ctx, held) {
+		w.Worker.QueueFrame(d.Frame, d.Direction)
 	}
 }
 

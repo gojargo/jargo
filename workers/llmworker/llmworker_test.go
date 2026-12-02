@@ -217,6 +217,16 @@ func gatedTool(h **harness, name string, gate <-chan struct{}, fn toolFunc) fram
 // harness pointer, so a handler can reach the worker that runs it.
 func newHarness(t *testing.T, holder **harness, defer_ *bool, build func(**harness) []frames.Tool) *harness {
 	t.Helper()
+	return newBoundHarness(t, holder, defer_, build, nil)
+}
+
+// newBoundHarness is newHarness calling bind with the worker before it runs,
+// for a type built on the worker to bind itself.
+func newBoundHarness(
+	t *testing.T, holder **harness, defer_ *bool, build func(**harness) []frames.Tool,
+	bind func(*llmworker.Worker),
+) *harness {
+	t.Helper()
 	ctx := t.Context()
 	model := newRecordingLLM()
 	sk := newSink()
@@ -251,6 +261,9 @@ func newHarness(t *testing.T, holder **harness, defer_ *bool, build func(**harne
 	}
 	t.Cleanup(msgBus.Stop)
 	w.Attach(ctx, registry.New("test-runner"), msgBus.Bus, nil)
+	if bind != nil {
+		bind(w)
+	}
 
 	runDone := make(chan error, 1)
 	go func() { runDone <- w.Run(ctx, workers.Params{}) }()
@@ -868,5 +881,57 @@ func TestAFrameKeepsItsFlagsThroughTheWorker(t *testing.T) {
 	}
 	if ran := h.sink.lastAppendRan(); ran == nil || *ran {
 		t.Error("the frame asked the model to answer, want it not to")
+	}
+}
+
+// filteringWorker is a worker that drops the held frames saying "drop" and
+// releases the rest in reverse.
+type filteringWorker struct {
+	*llmworker.Worker
+}
+
+func (w *filteringWorker) ProcessDeferredToolFrames(
+	_ context.Context, held []llmworker.DeferredFrame,
+) []llmworker.DeferredFrame {
+	var kept []llmworker.DeferredFrame
+	for _, d := range slices.Backward(held) {
+		if f, ok := d.Frame.(*frames.LLMMessagesAppendFrame); ok && f.Messages[0].Text == "drop" {
+			continue
+		}
+		kept = append(kept, d)
+	}
+	return kept
+}
+
+// TestATypeBuiltOnTheWorkerProcessesWhatItsToolsHeld checks the held frames go
+// through the ProcessDeferredToolFrames of the type the worker is bound to,
+// which can drop and reorder them before they are released.
+func TestATypeBuiltOnTheWorkerProcessesWhatItsToolsHeld(t *testing.T) {
+	gate := make(chan struct{})
+	outer := &filteringWorker{}
+	var h *harness
+	h = newBoundHarness(t, &h, nil, func(hp **harness) []frames.Tool {
+		return []frames.Tool{gatedTool(hp, "blocking", gate, func(ctx context.Context, h *harness) {
+			h.worker.QueueFrame(ctx, appendFrame("first"))
+			h.worker.QueueFrame(ctx, appendFrame("drop"))
+			h.worker.QueueFrame(ctx, appendFrame("second"))
+		})}
+	}, func(w *llmworker.Worker) {
+		outer.Worker = w
+		w.Bind(outer)
+	})
+
+	done := make(chan struct{})
+	go func() { defer close(done); _ = h.run(t, "blocking") }()
+	waitFor(3*time.Second, h.worker.ToolCallActive)
+	close(gate)
+	<-done
+
+	if !waitFor(3*time.Second, func() bool { return len(h.sink.appended()) == 2 }) {
+		t.Fatalf("the pipeline saw %v, want the two frames kept", h.sink.appended())
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := h.sink.appended(); !slices.Equal(got, []string{"second", "first"}) {
+		t.Errorf("released %v, want [second first] as the override returned them", got)
 	}
 }
