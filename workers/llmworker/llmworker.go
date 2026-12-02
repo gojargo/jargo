@@ -172,7 +172,7 @@ func (w *Worker) OnActivated(ctx context.Context, args map[string]any) {
 	w.Worker.OnActivated(ctx, args)
 
 	if len(w.tools) > 0 {
-		w.QueueFrame(ctx, frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: w.tools}))
+		w.QueueFrame(ctx, frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: w.advertisedTools()}))
 	}
 
 	activation := ActivationArgsFrom(args)
@@ -262,6 +262,23 @@ func (w *Worker) registerTools() {
 		}
 		w.llm.RegisterFunction(t.Name, w.track(handler), llm.ToolCallOptions(t)...)
 	}
+}
+
+// advertisedTools are the worker's tools as the model is told about them.
+//
+// A tool the worker registered goes out without its handler. The registration
+// is what answers it, and a tool advertised carrying a handler is one the
+// service registers itself: finding the worker's registration already there,
+// it would report it to the user as one to remove.
+func (w *Worker) advertisedTools() []frames.Tool {
+	tools := make([]frames.Tool, len(w.tools))
+	for i, t := range w.tools {
+		if _, registered := t.Handler.(llm.FunctionCallHandler); registered {
+			t.Handler = nil
+		}
+		tools[i] = t
+	}
+	return tools
 }
 
 // track wraps a handler so the worker knows a call of its own is running, and

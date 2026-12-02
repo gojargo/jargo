@@ -94,6 +94,8 @@ type sink struct {
 	got []string
 	// tools records that the model was told which tools it may call.
 	tools bool
+	// schema is the last toolset the model was told about.
+	schema frames.ToolsSchema
 	// ran is whether the last append asked the model to answer.
 	ran *bool
 }
@@ -120,6 +122,7 @@ func (s *sink) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.D
 	case *frames.LLMSetToolsFrame:
 		s.mu.Lock()
 		s.tools = true
+		s.schema = fr.Tools
 		s.mu.Unlock()
 	}
 	return s.PushFrame(ctx, f, dir)
@@ -130,6 +133,13 @@ func (s *sink) sawTools() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.tools
+}
+
+// toolset is the last toolset the model was told about.
+func (s *sink) toolset() frames.ToolsSchema {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.schema
 }
 
 // lastAppendRan is whether the last append asked the model to answer.

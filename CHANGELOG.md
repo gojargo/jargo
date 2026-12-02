@@ -556,6 +556,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **An LLM worker's tools no longer draw a redundant-registration warning.**
+  The worker registers its tools itself and advertised them carrying their
+  handlers, so the first inference warned, once per tool, that a registration
+  the user never made was unnecessary. A tool the worker registered is now
+  advertised without its handler, and the service leaves the registration
+  alone.
+
 - **An LLM worker registers its tools with all their call options.** It took
   only `CancelOnInterruption` and `TimeoutSecs` from a tool, so a tool's
   `CancellableByLLM` was ignored and the resource named by its `Cleanup` (an
