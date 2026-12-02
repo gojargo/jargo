@@ -1,0 +1,85 @@
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/gojargo/jargo/frames"
+)
+
+// The call options a handler registered from an advertised tool ends up with,
+// read off the registry as the extensions see it.
+
+func newRegistryService() *Base {
+	return New("FakeLLM", generatorFunc(func(context.Context, *frames.LLMContext, Emit) error { return nil }))
+}
+
+func answerNothing(ctx context.Context, p FunctionCallParams) error { return p.Result(ctx, "{}", nil) }
+
+// carryingTool advertises a tool named name that carries a handler of its own.
+func carryingTool(name string) frames.Tool {
+	return frames.Tool{
+		Name: name, Description: "A tool.", Parameters: json.RawMessage(`{"type":"object"}`),
+		Handler: FunctionCallHandler(answerNothing),
+	}
+}
+
+func syncAdvertised(svc *Base, tools ...frames.Tool) {
+	svc.SyncToolHandlers(context.Background(), frames.ToolsSchema{Standard: tools})
+}
+
+// registered reads the entry for name, failing the test when there is none.
+func registered(t *testing.T, svc *Base, name string) FunctionCallRegistryItem {
+	t.Helper()
+	item, ok := svc.registeredTools()[name]
+	if !ok {
+		t.Fatalf("%q is not registered", name)
+	}
+	return item
+}
+
+// A tool that says nothing about how it runs registers with the defaults any
+// registration gets, and is marked as the toolset's.
+func TestAnAdvertisedToolRegistersWithTheDefaults(t *testing.T) {
+	svc := newRegistryService()
+
+	syncAdvertised(svc, carryingTool("get_current_weather"), carryingTool("get_restaurant_recommendation"))
+
+	if !svc.HasFunction("get_current_weather") || !svc.HasFunction("get_restaurant_recommendation") {
+		t.Fatal("both advertised tools should have had their handlers registered")
+	}
+	item := registered(t, svc, "get_current_weather")
+	if !item.CancelOnInterruption {
+		t.Error("CancelOnInterruption = false, want the default true")
+	}
+	if item.Timeout != 0 {
+		t.Errorf("Timeout = %v, want none of its own", item.Timeout)
+	}
+	if !item.AutoRegistered {
+		t.Error("AutoRegistered = false, want the handler marked as the toolset's so it can be pruned")
+	}
+}
+
+// The call options a tool carries are the ones its handler registers with.
+func TestAnAdvertisedToolRegistersWithTheOptionsItCarries(t *testing.T) {
+	svc := newRegistryService()
+	keep, timeout := false, 60.0
+	endCall := carryingTool("end_call")
+	endCall.CancelOnInterruption = &keep
+	endCall.TimeoutSecs = &timeout
+
+	syncAdvertised(svc, endCall)
+
+	item := registered(t, svc, "end_call")
+	if item.CancelOnInterruption {
+		t.Error("CancelOnInterruption = true, want the false the tool carries")
+	}
+	if item.Timeout != 60*time.Second {
+		t.Errorf("Timeout = %v, want the 60s the tool carries", item.Timeout)
+	}
+	if !item.AutoRegistered {
+		t.Error("AutoRegistered = false, want the handler marked as the toolset's")
+	}
+}
