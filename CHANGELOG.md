@@ -266,6 +266,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A processor waits for its running event handlers before it stops.**
+  `Base.Cleanup` waits for them first, then stops its tasks, so a handler that
+  pushes or queues a frame as it finishes still reaches a processor that
+  handles it.
 - **Only the initial TTFB is the first of a processor's lifetime.** With
   `ReportOnlyInitialTTFB`, a processor started again no longer measures another
   time-to-first-byte. `processor.Base.ReportOnlyInitialTTFB` reads the setting.

@@ -351,3 +351,41 @@ func TestErrorFrameStringIncludesAKnownCategory(t *testing.T) {
 		t.Errorf("got %q, want the category named", got)
 	}
 }
+
+// An event handler still running when the processor is cleaned up is waited
+// for before the processor stops, so a frame it queues as it finishes is still
+// handled.
+func TestCleanupWaitsForEventHandlersBeforeStopping(t *testing.T) {
+	e := newEcho()
+	_, down := linkAndStart(t, e)
+	ctx := context.Background()
+	entered, release := make(chan struct{}), make(chan struct{})
+	handled := make(chan bool, 1)
+	event.On(e.Events(), processor.EventUsableChanged, func(ctx context.Context, _ bool) {
+		close(entered)
+		<-release
+		_ = e.QueueFrame(ctx, frames.NewTextFrame("late"), processor.Downstream)
+		select {
+		case f := <-down.got:
+			_, ok := f.(*frames.TextFrame)
+			handled <- ok
+		case <-time.After(2 * time.Second):
+			handled <- false
+		}
+	})
+
+	e.SetUsable(ctx, false)
+	<-entered
+	cleaned := make(chan error, 1)
+	go func() { cleaned <- e.Cleanup(ctx) }()
+	// Give the cleanup time to stop the processor if it does not wait.
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+
+	if !<-handled {
+		t.Error("the frame the handler queued was not handled")
+	}
+	if err := <-cleaned; err != nil {
+		t.Fatal(err)
+	}
+}

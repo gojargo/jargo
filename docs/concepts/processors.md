@@ -160,7 +160,7 @@ sequenceDiagram
     Note over P: flushes in order
     P->>N: EndFrame
     T->>P: Cleanup(ctx)
-    Note over P: both tasks stop
+    Note over P: running event handlers finish,<br/>then both tasks stop
 ```
 
 `Setup` must be called before frames are queued, and `PushFrame` **drops frames

@@ -524,20 +524,22 @@ func (b *Base) Setup(ctx context.Context, s Setup) error {
 	return nil
 }
 
-// Cleanup implements Processor. It stops the input and process goroutines and
-// waits for the event handlers still running, so a caller reading what a handler
-// collected does not race it.
+// Cleanup implements Processor. It waits for the event handlers still running,
+// then stops the input and process goroutines.
 //
-// The input goroutine is stopped first. Its context is the parent of the process
-// goroutine's, so canceling it reaches both at once. The process goroutine is
-// then canceled and waited for like any other task of the processor.
+// The handlers are waited for first, so one that pushes or queues a frame as it
+// finishes still reaches a processor that handles it, and a caller reading what
+// a handler collected does not race it. Then the hold a processor may be left
+// with is lifted, since it could not otherwise handle the frames that shut it
+// down. The input goroutine is stopped next: its context is the parent of the
+// process goroutine's, so canceling it reaches both at once. The process
+// goroutine is then canceled and waited for like any other task of the
+// processor.
 func (b *Base) Cleanup(ctx context.Context) error {
-	// A processor left holding frames could not handle the ones that shut it
-	// down, so the hold is lifted before anything else.
+	b.events.Cleanup(ctx)
 	b.cancelPauseWatcher()
 	b.cancelInputTask()
 	b.cancelProcessTask()
-	b.events.Cleanup(ctx)
 	return nil
 }
 
