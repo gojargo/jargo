@@ -211,6 +211,11 @@ type Config struct {
 	// turns with the pipeline. Nil uses the one the worker is run with (see
 	// Params).
 	TaskManager *tasks.Manager
+	// CheckDanglingTasks warns, when the worker finishes, about the tasks still
+	// running on its task manager; nil defaults to true. Only a worker built
+	// with a task manager reports: one running on the runner's leaves the
+	// report to the runner.
+	CheckDanglingTasks *bool
 }
 
 // ActivateOptions are the choices activating another worker offers.
@@ -240,7 +245,12 @@ type Base struct {
 	// own version rather than the base's.
 	self Worker
 	name string
-	mu   sync.Mutex
+	// checkDanglingTasks and ownsTaskManager decide whether the worker reports
+	// the tasks left on its task manager: only the owner of a task manager
+	// does, and a worker owns the one it was built with.
+	checkDanglingTasks bool
+	ownsTaskManager    bool
+	mu                 sync.Mutex
 	// tm creates the worker's tasks. See Config.TaskManager.
 	tm *tasks.Manager
 	// msgBus is the bus the worker is attached to, nil until it is.
@@ -290,17 +300,19 @@ type Base struct {
 // base reaches that worker's own hooks; see the package documentation.
 func New(cfg Config, self Worker) *Base {
 	w := &Base{
-		self:          self,
-		name:          cfg.Name,
-		tm:            cfg.TaskManager,
-		active:        cfg.Active == nil || *cfg.Active,
-		finished:      make(chan struct{}),
-		activeJobs:    make(map[string]*bus.JobRequestMessage),
-		jobHandlers:   make(map[string]*runningJob),
-		groups:        make(map[string]*jobcontext.Group),
-		handlers:      make(map[string]jobHandler),
-		sequential:    make(map[string]chan struct{}),
-		readyHandlers: make(map[string]ReadyHandler),
+		self:               self,
+		name:               cfg.Name,
+		tm:                 cfg.TaskManager,
+		checkDanglingTasks: cfg.CheckDanglingTasks == nil || *cfg.CheckDanglingTasks,
+		ownsTaskManager:    cfg.TaskManager != nil,
+		active:             cfg.Active == nil || *cfg.Active,
+		finished:           make(chan struct{}),
+		activeJobs:         make(map[string]*bus.JobRequestMessage),
+		jobHandlers:        make(map[string]*runningJob),
+		groups:             make(map[string]*jobcontext.Group),
+		handlers:           make(map[string]jobHandler),
+		sequential:         make(map[string]chan struct{}),
+		readyHandlers:      make(map[string]ReadyHandler),
 	}
 	w.pendingActivation = w.active
 	if w.name == "" {
@@ -507,7 +519,23 @@ func (w *Base) Run(ctx context.Context, params Params) error {
 	// to answer the jobs it was holding rather than leaving its requesters
 	// waiting on a worker that has gone.
 	w.self.Stop(context.WithoutCancel(ctx))
+	w.printDanglingTasks()
 	return nil
+}
+
+// printDanglingTasks warns about the tasks left on the task manager the worker
+// owns: work something started and never ended.
+func (w *Base) printDanglingTasks() {
+	if !w.checkDanglingTasks || !w.ownsTaskManager {
+		return
+	}
+	var names []string
+	for _, task := range w.TaskManager().CurrentTasks() {
+		names = append(names, task.Name())
+	}
+	if len(names) > 0 {
+		slog.Warn("dangling tasks detected", "worker", w.name, "tasks", names)
+	}
 }
 
 // TaskManager is the task manager the worker creates its tasks with: the one

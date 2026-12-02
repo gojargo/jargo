@@ -152,3 +152,45 @@ func TestWorkerKeepsTheTaskManagerItIsBuiltWith(t *testing.T) {
 	w.Stop(t.Context())
 	<-done
 }
+
+// A worker reports the tasks left on the task manager it was built with when it
+// finishes, unless it was told not to look. One running on the task manager it
+// was run with leaves that to the runner.
+func TestWorkerReportsDanglingTasks(t *testing.T) {
+	cases := []struct {
+		name  string
+		owns  bool
+		check bool
+		want  bool
+	}{
+		{name: "owned", owns: true, check: true, want: true},
+		{name: "owned, not checked", owns: true, check: false, want: false},
+		{name: "shared", owns: false, check: true, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureLogs(t)
+			tm := tasks.NewManager(nil)
+			cfg := workers.Config{Name: "worker_a", CheckDanglingTasks: &tc.check}
+			params := workers.Params{TaskManager: tm}
+			if tc.owns {
+				cfg.TaskManager, params.TaskManager = tm, nil
+			}
+			w := &stubWorker{}
+			w.Base = workers.New(cfg, w)
+			newTestEnv(t).setup(w)
+
+			forget(tm, t.Context(), "forgotten")
+
+			done := make(chan error, 1)
+			go func() { done <- w.Run(t.Context(), params) }()
+			eventually(t, "the worker starts", func() bool { return w.StartedAt() != 0 })
+			w.Stop(t.Context())
+			<-done
+
+			if got := reported(logs, "forgotten"); got != tc.want {
+				t.Errorf("dangling task reported: %v, want %v\n%s", got, tc.want, logs.String())
+			}
+		})
+	}
+}
