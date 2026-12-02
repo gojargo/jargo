@@ -13,8 +13,10 @@ import (
 // EventConnected fires once the client has opened its connection to the server.
 // EventDisconnected fires when that connection ends.
 //
-// Neither carries an argument: the proxy raising it is the source, and the
-// socket behind it belongs to the proxy.
+// Both carry the connection (a *wsutil.Conn), so a handler can read what the
+// socket knows about the far side; the proxy raising the event is the source.
+// The connection still belongs to the proxy: a handler must not close it, and
+// by the time EventDisconnected fires it is closed.
 const (
 	EventConnected    = "on_connected"
 	EventDisconnected = "on_disconnected"
@@ -99,7 +101,7 @@ func (c *Client) OnActivated(ctx context.Context, args map[string]any) {
 	}
 	c.link.set(conn)
 	slog.Debug("proxy: connected", "worker", c.Name(), "url", c.cfg.URL)
-	c.Events().Call(ctx, EventConnected, c)
+	c.Events().Call(ctx, EventConnected, c, conn)
 
 	recvCtx, cancel := context.WithCancel(ctx)
 	c.mu.Lock()
@@ -187,6 +189,6 @@ func (c *Client) accepts(m bus.Message) bool {
 func (c *Client) reportDisconnected(ctx context.Context) {
 	if conn := c.link.take(); conn != nil {
 		_ = conn.Close(websocket.StatusNormalClosure, "")
-		c.Events().Call(ctx, EventDisconnected, c)
+		c.Events().Call(ctx, EventDisconnected, c, conn)
 	}
 }

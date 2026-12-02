@@ -295,6 +295,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **The proxy connection events carry the connection.**
+  `proxy.EventConnected` and `EventDisconnected` (client) and
+  `EventClientConnected` and `EventClientDisconnected` (server) hand their
+  handlers the `*wsutil.Conn` behind them, so a handler can read what the
+  socket knows about the far side. A handler that ignored the arguments is
+  unaffected.
+
 - **Breaking:** `llmworker.ActivationArgs.Messages` is a `[]frames.Message`,
   appended to the conversation as given. Messages were taken as
   chat-completions maps and converted to text-only messages, so an image or

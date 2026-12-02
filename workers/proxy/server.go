@@ -16,8 +16,10 @@ import (
 // for the client that connected. EventClientDisconnected fires when that client
 // goes.
 //
-// Neither carries an argument: the proxy raising it is the source, and the
-// socket behind it belongs to the proxy.
+// Both carry the client's connection (a *wsutil.Conn), so a handler can read
+// what the socket knows about the client; the proxy raising the event is the
+// source. The connection still belongs to the proxy: a handler must not close
+// it, and by the time EventClientDisconnected fires it is closed.
 const (
 	EventClientConnected    = "on_client_connected"
 	EventClientDisconnected = "on_client_disconnected"
@@ -84,7 +86,7 @@ func (s *Server) Start(ctx context.Context) {
 	s.Base.Start(ctx)
 
 	slog.Debug("proxy: ready to carry messages for the client", "worker", s.Name())
-	s.Events().Call(ctx, EventClientConnected, s)
+	s.Events().Call(ctx, EventClientConnected, s, s.link.get())
 
 	recvCtx, cancel := context.WithCancel(ctx)
 	s.mu.Lock()
@@ -180,6 +182,6 @@ func (s *Server) receiveLoop(ctx context.Context) {
 func (s *Server) reportDisconnected(ctx context.Context) {
 	if conn := s.link.take(); conn != nil {
 		_ = conn.Close(websocket.StatusNormalClosure, "")
-		s.Events().Call(ctx, EventClientDisconnected, s)
+		s.Events().Call(ctx, EventClientDisconnected, s, conn)
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/bus"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/registry"
 	"github.com/gojargo/jargo/service/wsutil"
@@ -598,5 +599,105 @@ func TestServerRunsUnderARunner(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the runner never returned")
+	}
+}
+
+//
+// The connection events.
+//
+
+// hangUpEndpoint accepts one connection and closes it once hangUp is closed,
+// which is the far side going away.
+func hangUpEndpoint(t *testing.T, hangUp <-chan struct{}) (url string) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		select {
+		case <-hangUp:
+		case <-r.Context().Done():
+		}
+		_ = c.Close(websocket.StatusNormalClosure, "")
+	}))
+	t.Cleanup(srv.Close)
+	return "ws" + strings.TrimPrefix(srv.URL, "http")
+}
+
+// awaitConn waits for an event handler to hand over a connection.
+func awaitConn(t *testing.T, ch <-chan *wsutil.Conn, what string) *wsutil.Conn {
+	t.Helper()
+	select {
+	case conn := <-ch:
+		return conn
+	case <-time.After(3 * time.Second):
+		t.Fatalf("%s never fired", what)
+		return nil
+	}
+}
+
+// TestClientEventsCarryTheConnection checks the client's connection events hand
+// their handlers the socket, so a handler can read what it knows about the far
+// side.
+func TestClientEventsCarryTheConnection(t *testing.T) {
+	e := newEnv(t)
+	hangUp := make(chan struct{})
+	c := proxy.NewClient(proxy.ClientConfig{
+		Name:         "proxy",
+		URL:          hangUpEndpoint(t, hangUp),
+		RemoteWorker: "worker",
+		LocalWorker:  "voice",
+	})
+	connected := make(chan *wsutil.Conn, 1)
+	disconnected := make(chan *wsutil.Conn, 1)
+	event.On(c.Events(), proxy.EventConnected, func(_ context.Context, conn *wsutil.Conn) { connected <- conn })
+	event.On(c.Events(), proxy.EventDisconnected, func(_ context.Context, conn *wsutil.Conn) { disconnected <- conn })
+
+	c.Attach(e.ctx, e.registry, e.bus.Bus, nil)
+	c.Start(e.ctx)
+	c.OnActivated(e.ctx, nil)
+	t.Cleanup(func() { c.Stop(context.WithoutCancel(e.ctx)) })
+
+	opened := awaitConn(t, connected, "EventConnected")
+	if opened == nil {
+		t.Fatal("EventConnected carried no connection")
+	}
+	close(hangUp)
+	if closed := awaitConn(t, disconnected, "EventDisconnected"); closed != opened {
+		t.Errorf("EventDisconnected carried %p, want the connection EventConnected carried (%p)", closed, opened)
+	}
+}
+
+// TestServerEventsCarryTheConnection checks the server's client events hand
+// their handlers the client's socket.
+func TestServerEventsCarryTheConnection(t *testing.T) {
+	e := newEnv(t)
+	hangUp := make(chan struct{})
+	conn, err := wsutil.Dial(e.ctx, hangUpEndpoint(t, hangUp), nil, 1<<20)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	s := proxy.NewServer(proxy.ServerConfig{
+		Name:         "gateway",
+		Conn:         conn,
+		LocalWorker:  "worker",
+		RemoteWorker: "voice",
+	})
+	connected := make(chan *wsutil.Conn, 1)
+	disconnected := make(chan *wsutil.Conn, 1)
+	event.On(s.Events(), proxy.EventClientConnected, func(_ context.Context, c *wsutil.Conn) { connected <- c })
+	event.On(s.Events(), proxy.EventClientDisconnected, func(_ context.Context, c *wsutil.Conn) { disconnected <- c })
+
+	s.Attach(e.ctx, e.registry, e.bus.Bus, nil)
+	s.Start(e.ctx)
+	t.Cleanup(func() { s.Stop(context.WithoutCancel(e.ctx)) })
+
+	if got := awaitConn(t, connected, "EventClientConnected"); got != conn {
+		t.Errorf("EventClientConnected carried %p, want the accepted connection %p", got, conn)
+	}
+	close(hangUp)
+	if got := awaitConn(t, disconnected, "EventClientDisconnected"); got != conn {
+		t.Errorf("EventClientDisconnected carried %p, want the accepted connection %p", got, conn)
 	}
 }
