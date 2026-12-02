@@ -14,6 +14,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **`llmworker.BackendConfig.Bridged` and `DeferToolFrames`** reach the
+  context worker a backend is built on, so a backend can be bridged, or let
+  what its tool handlers queue through at once, as any context worker can.
 - **The runner has a task manager.** `workers.Runner` runs each worker it
   starts as a task named `task_<worker>` on its task manager
   (`Runner.TaskManager`), built by the runner unless

@@ -1138,6 +1138,26 @@ func TestThePipelineWorkerSettingsReachTheBackend(t *testing.T) {
 	}
 }
 
+// TestTheContextWorkerSettingsReachTheBackend checks a backend can be bridged
+// and can let a tool handler's frames through at once, as any context worker.
+func TestTheContextWorkerSettingsReachTheBackend(t *testing.T) {
+	deferFrames := false
+	backend, err := llmworker.NewBackend(llmworker.BackendConfig{
+		LLM:             newScriptedLLM(0),
+		Bridged:         []string{"voice"},
+		DeferToolFrames: &deferFrames,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := configOf(backend.Worker).FieldByName("Bridged"); got.Len() != 1 || got.Index(0).String() != "voice" {
+		t.Errorf("bridged = %v, want [voice]", got)
+	}
+	if reflect.ValueOf(backend.Worker).Elem().FieldByName("deferToolFrames").Bool() {
+		t.Error("the backend still defers tool frames")
+	}
+}
+
 // objectingLLM is a model that declines the backend role.
 type objectingLLM struct{ *scriptedLLM }
 

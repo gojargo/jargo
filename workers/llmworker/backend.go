@@ -480,6 +480,12 @@ type BackendConfig struct {
 	// requests, that the user hears what it marks with SpokenMark and nothing
 	// else, and how to take requests that arrive while it works.
 	PairingInstruction string
+	// Bridged names the bridges this worker's pipeline exchanges frames over.
+	// Non-nil wraps the pipeline in bus edges.
+	Bridged []string
+	// DeferToolFrames says whether what a tool handler queues is held until the
+	// calls in flight finish; nil holds it.
+	DeferToolFrames *bool
 	// AggregatorOptions configure the aggregator pair the worker builds. The
 	// user aggregator takes external turn strategies unless these choose
 	// others: the backend has no audio, so the default strategies, and any model
@@ -591,6 +597,8 @@ func NewBackend(cfg BackendConfig) (*BackendWorker, error) {
 		LLM:               cfg.LLM,
 		Tools:             cfg.Tools,
 		Active:            &active,
+		Bridged:           cfg.Bridged,
+		DeferToolFrames:   cfg.DeferToolFrames,
 		Context:           cfg.Context,
 		AggregatorOptions: append([]aggregators.Option{external}, cfg.AggregatorOptions...),
 		Params:            cfg.Params,
