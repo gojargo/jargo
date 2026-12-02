@@ -162,9 +162,9 @@ func (p *Processor) ProcessFrame(ctx context.Context, f frames.Frame, dir proces
 		// The text of the interrupted response is dropped, a tag left open too.
 		p.agg.HandleInterruption()
 		return p.PushFrame(ctx, f, dir)
-	case *frames.LLMTextFrame:
+	case frames.AnyLLMTextFrame:
 		p.ctx = ctx
-		results := p.agg.Aggregate(fr.Text)
+		results := p.agg.Aggregate(fr.LLMText().Text)
 		p.ctx = nil
 		for _, r := range results {
 			if err := p.PushFrame(ctx, frames.NewAggregatedTextFrame(r.Text, r.Type), dir); err != nil {
@@ -172,7 +172,7 @@ func (p *Processor) ProcessFrame(ctx context.Context, f frames.Frame, dir proces
 			}
 		}
 		return nil
-	case *frames.LLMFullResponseEndFrame, *frames.EndFrame:
+	case frames.AnyLLMFullResponseEndFrame, *frames.EndFrame:
 		if rest, ok := p.agg.Flush(); ok {
 			if err := p.PushFrame(ctx, frames.NewAggregatedTextFrame(rest.Text, rest.Type), dir); err != nil {
 				return err

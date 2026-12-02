@@ -338,12 +338,12 @@ func (b *Base) pushPastExtensions(ctx context.Context, f frames.Frame, dir proce
 		// A copy per frame: the frames travel on their own from here, and one
 		// must not be able to change what another says.
 		switch fr := f.(type) {
-		case *frames.LLMTextFrame:
-			fr.SkipTTS = &skip
-		case *frames.LLMFullResponseStartFrame:
-			fr.SkipTTS = &skip
-		case *frames.LLMFullResponseEndFrame:
-			fr.SkipTTS = &skip
+		case frames.AnyLLMTextFrame:
+			fr.LLMText().SkipTTS = &skip
+		case frames.AnyLLMFullResponseStartFrame:
+			fr.LLMFullResponseStart().SkipTTS = &skip
+		case frames.AnyLLMFullResponseEndFrame:
+			fr.LLMFullResponseEnd().SkipTTS = &skip
 		}
 	}
 

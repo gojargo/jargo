@@ -315,7 +315,7 @@ func (bo *BaseOutput) handleFrame(ctx context.Context, f frames.Frame) error {
 		return nil
 	}
 	switch fr := f.(type) {
-	case *frames.TTSAudioRawFrame, *frames.SpeechOutputAudioRawFrame, *frames.OutputAudioRawFrame:
+	case frames.OutputAudioFrame:
 		s.handleAudioFrame(f)
 	case frames.OutputImageFrame, *frames.SpriteFrame:
 		s.handleImageFrame(f)
@@ -518,16 +518,11 @@ func (bo *BaseOutput) sendTransportMessage(ctx context.Context, f frames.OutputT
 }
 
 // outputAudio extracts the PCM, sample rate and channel count from a bot audio
-// frame (a TTSAudioRawFrame, a SpeechOutputAudioRawFrame, or a plain
-// OutputAudioRawFrame).
+// frame.
 func outputAudio(f frames.Frame) (pcm []byte, sampleRate, channels int) {
-	switch fr := f.(type) {
-	case *frames.TTSAudioRawFrame:
-		return fr.Audio, fr.SampleRate, fr.NumChannels
-	case *frames.SpeechOutputAudioRawFrame:
-		return fr.Audio, fr.SampleRate, fr.NumChannels
-	case *frames.OutputAudioRawFrame:
-		return fr.Audio, fr.SampleRate, fr.NumChannels
+	if fr, ok := f.(frames.OutputAudioFrame); ok {
+		a := fr.AudioData()
+		return a.Audio, a.SampleRate, a.NumChannels
 	}
 	return nil, 0, 0
 }
@@ -535,13 +530,8 @@ func outputAudio(f frames.Frame) (pcm []byte, sampleRate, channels int) {
 // setOutputAudio replaces the PCM a bot audio frame carries, leaving everything
 // else about the frame alone.
 func setOutputAudio(f frames.Frame, pcm []byte) {
-	switch fr := f.(type) {
-	case *frames.TTSAudioRawFrame:
-		fr.Audio = pcm
-	case *frames.SpeechOutputAudioRawFrame:
-		fr.Audio = pcm
-	case *frames.OutputAudioRawFrame:
-		fr.Audio = pcm
+	if fr, ok := f.(frames.OutputAudioFrame); ok {
+		fr.AudioData().Audio = pcm
 	}
 }
 

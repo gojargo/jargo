@@ -1067,8 +1067,8 @@ func frameContextID(f frames.Frame) string {
 		return fr.ContextID
 	case *frames.TTSTextFrame:
 		return fr.ContextID
-	case *frames.AggregatedTextFrame:
-		return fr.ContextID
+	case frames.AnyAggregatedTextFrame:
+		return fr.AggregatedText().ContextID
 	case *frames.AggregatedTextProgressFrame:
 		return fr.ContextID
 	}
@@ -1095,9 +1095,9 @@ func stampContextID(f frames.Frame, contextID string) {
 		if fr.ContextID == "" {
 			fr.ContextID = contextID
 		}
-	case *frames.AggregatedTextFrame:
-		if fr.ContextID == "" {
-			fr.ContextID = contextID
+	case frames.AnyAggregatedTextFrame:
+		if fr.AggregatedText().ContextID == "" {
+			fr.AggregatedText().ContextID = contextID
 		}
 	}
 }
@@ -1269,10 +1269,10 @@ func (b *Base) handleAudioContext(ctx context.Context, t *tasks.Task, contextID 
 			b.pushWord(ctx, c, contextID, it)
 			continue
 		}
-		if ef, ok := it.frame.(*frames.ErrorFrame); ok {
+		if ef, ok := it.frame.(frames.ErrorReport); ok {
 			// A provider reports a failure in the same ordered stream as its
 			// audio, and it is pushed as the error it is when its turn comes.
-			b.PushErrorFrame(ctx, ef, false)
+			b.PushErrorFrame(ctx, ef.ErrorInfo(), false)
 			continue
 		}
 		if shouldHoldFrame(it.frame, receivedAudio, held) {
@@ -1412,11 +1412,11 @@ func (b *Base) pushResamplerTail(ctx context.Context, contextID string, rs *cont
 // behind its start.
 func (b *Base) stampLLMResponseFrame(f frames.Frame) {
 	switch fr := f.(type) {
-	case *frames.LLMFullResponseStartFrame:
+	case frames.AnyLLMFullResponseStartFrame:
 		b.audioCtxMu.Lock()
 		b.replyStartPTS = b.wordLastPTS
 		b.audioCtxMu.Unlock()
-	case *frames.LLMFullResponseEndFrame:
+	case frames.AnyLLMFullResponseEndFrame:
 		if !b.wordPath() {
 			return
 		}
@@ -1424,7 +1424,7 @@ func (b *Base) stampLLMResponseFrame(f frames.Frame) {
 		last, start := b.wordLastPTS, b.replyStartPTS
 		b.audioCtxMu.Unlock()
 		if last != start {
-			fr.SetPTS(int64(last))
+			fr.LLMFullResponseEnd().SetPTS(int64(last))
 		}
 	}
 }

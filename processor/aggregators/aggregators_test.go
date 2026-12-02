@@ -341,6 +341,34 @@ func TestAssistantAggregatorCollectsResponse(t *testing.T) {
 	}
 }
 
+// TestAssistantAggregatorCollectsVisionResponse checks the text of a vision
+// response lands in the conversation as the assistant's, like an LLM's.
+func TestAssistantAggregatorCollectsVisionResponse(t *testing.T) {
+	convo := frames.NewLLMContext("system")
+	pair := aggregators.New(convo)
+
+	task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
+	runDone := make(chan error, 1)
+	go func() { runDone <- task.Run(context.Background()) }()
+
+	task.QueueFrame(frames.NewVisionFullResponseStartFrame())
+	task.QueueFrame(frames.NewVisionTextFrame("A cat "))
+	task.QueueFrame(frames.NewVisionTextFrame("on a sofa."))
+	task.QueueFrame(frames.NewVisionFullResponseEndFrame())
+	task.StopWhenDone()
+
+	select {
+	case <-runDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("task did not finish")
+	}
+
+	msgs := convo.Messages()
+	if len(msgs) != 1 || msgs[0].Role != frames.RoleAssistant || msgs[0].Text != "A cat on a sofa." {
+		t.Fatalf("context messages = %+v, want one assistant 'A cat on a sofa.'", msgs)
+	}
+}
+
 // The speech that opens a turn is the turn's first words, and must survive the
 // opening. A start strategy that holds out for a few words only decides once
 // they have been transcribed, so by the time the turn opens they are already

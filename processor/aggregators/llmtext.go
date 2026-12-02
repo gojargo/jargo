@@ -105,10 +105,10 @@ func (p *LLMText) ProcessFrame(ctx context.Context, f frames.Frame, dir processo
 			p.aggregator.HandleInterruption()
 		}
 		return p.PushFrame(ctx, f, dir)
-	case *frames.LLMTextFrame:
-		return p.handleText(ctx, fr)
-	case *frames.LLMFullResponseEndFrame:
-		if err := p.flush(ctx, fr.SkipTTS); err != nil {
+	case frames.AnyLLMTextFrame:
+		return p.handleText(ctx, fr.LLMText())
+	case frames.AnyLLMFullResponseEndFrame:
+		if err := p.flush(ctx, fr.LLMFullResponseEnd().SkipTTS); err != nil {
 			return err
 		}
 		return p.PushFrame(ctx, f, dir)

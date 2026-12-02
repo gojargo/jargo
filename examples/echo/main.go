@@ -122,7 +122,8 @@ func (e *echoProcessor) ProcessFrame(ctx context.Context, f frames.Frame, dir pr
 	if err := e.Base.ProcessFrame(ctx, f, dir); err != nil {
 		return err
 	}
-	if in, ok := f.(*frames.InputAudioRawFrame); ok {
+	if fr, ok := f.(frames.InputAudioFrame); ok {
+		in := fr.AudioData()
 		out := frames.NewOutputAudioRawFrame(in.Audio, in.SampleRate, in.NumChannels)
 		return e.PushFrame(ctx, out, processor.Downstream)
 	}

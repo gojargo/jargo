@@ -176,7 +176,7 @@ func (r *predictiveDelegationRace) AllowPush(f frames.Frame) bool {
 	allow := true
 	if r.state == raceClassifierWon {
 		_, isSystem := f.(frames.SystemFrame)
-		_, isEnd := f.(*frames.LLMFullResponseEndFrame)
+		_, isEnd := f.(frames.AnyLLMFullResponseEndFrame)
 		allow = isSystem || isEnd
 	}
 	frontend := r.frontend
@@ -221,7 +221,7 @@ func (r *predictiveDelegationRace) noteFrontendInferencePush(f frames.Frame) *ea
 		return nil
 	}
 	switch f.(type) {
-	case *frames.LLMFullResponseStartFrame:
+	case frames.AnyLLMFullResponseStartFrame:
 		held := r.heldEarlyDelegation
 		r.heldEarlyDelegation = nil
 		return held

@@ -172,10 +172,10 @@ func (s *CachingTTSService) Synthesize(ctx context.Context, text string) ([]byte
 		case *frames.TTSAudioRawFrame:
 			pcm = append(pcm, fr.Audio...)
 			rate = fr.SampleRate
-		case *frames.ErrorFrame:
+		case frames.ErrorReport:
 			// A service reports a failed synthesis as an error frame.
 			if reported == nil {
-				reported = fmt.Errorf("%w: %s", errSynthesis, fr.Error)
+				reported = fmt.Errorf("%w: %s", errSynthesis, fr.ErrorInfo().Error)
 			}
 		}
 		return nil
@@ -247,8 +247,8 @@ func (c *cachingSynthesizer) RunTTS(
 		case *frames.TTSAudioRawFrame:
 			captured = append(captured, fr.Audio...)
 			capturedRate = fr.SampleRate
-		case *frames.ErrorFrame:
-			slog.WarnContext(ctx, "eval: TTS error during synthesis", "text", text, "error", fr.Error)
+		case frames.ErrorReport:
+			slog.WarnContext(ctx, "eval: TTS error during synthesis", "text", text, "error", fr.ErrorInfo().Error)
 		}
 		return yield(f)
 	})

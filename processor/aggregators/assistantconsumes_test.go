@@ -65,3 +65,35 @@ func TestAssistantAggregatorConsumesSpokenTextAndThePush(t *testing.T) {
 		}
 	}
 }
+
+// A vision response is an LLM response: its brackets and text become
+// conversation and are consumed like any other reply's.
+func TestAssistantAggregatorConsumesAVisionReply(t *testing.T) {
+	got := replyFrameTypes(t,
+		frames.NewVisionFullResponseStartFrame(),
+		frames.NewVisionTextFrame("A cat on a sofa."),
+		frames.NewVisionFullResponseEndFrame(),
+	)
+	want := []string{
+		"*frames.LLMContextFrame",
+		"*frames.LLMContextAssistantTimestampFrame",
+		"*frames.LLMContextAssistantTurnFrame",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("reached the end %v, want %v", got, want)
+	}
+}
+
+// Every kind of text reaching the assistant aggregator stops there, the user's
+// transcriptions included, which are no part of the assistant's turn.
+func TestAssistantAggregatorConsumesEveryTextKind(t *testing.T) {
+	got := replyFrameTypes(t,
+		frames.NewTranscriptionFrame("hi", "u", "now"),
+		frames.NewTranslationFrame("salut", "u", "now"),
+	)
+	for _, ty := range got {
+		if ty == "*frames.TranscriptionFrame" || ty == "*frames.TranslationFrame" {
+			t.Errorf("reached the end %v, want the text consumed", got)
+		}
+	}
+}

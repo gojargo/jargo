@@ -106,6 +106,26 @@ func TestSynthesizesCompletedSentence(t *testing.T) {
 	}
 }
 
+// TestSynthesizesVisionResponse checks a vision response is spoken like any
+// LLM response: its brackets open and close the turn, and its text is said.
+func TestSynthesizesVisionResponse(t *testing.T) {
+	syn := &fakeSynth{rate: 24000, chunk: []byte{1, 2, 3, 4}, spoken: make(chan string, 1)}
+	seq := runTTS(t, syn, func(task *pipeline.Worker) {
+		task.QueueFrame(frames.NewVisionFullResponseStartFrame())
+		task.QueueFrame(frames.NewVisionTextFrame("A cat "))
+		task.QueueFrame(frames.NewVisionTextFrame("on a sofa."))
+		task.QueueFrame(frames.NewVisionFullResponseEndFrame())
+	})
+
+	if got := <-syn.spoken; got != "A cat on a sofa." {
+		t.Fatalf("synthesized text = %q, want %q", got, "A cat on a sofa.")
+	}
+	want := []string{"started", "audio", "stopped"}
+	if !equal(seq, want) {
+		t.Fatalf("frame sequence = %v, want %v", seq, want)
+	}
+}
+
 // describingSynth reports a model and voice, so the base can label the span.
 type describingSynth struct {
 	*fakeSynth

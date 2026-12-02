@@ -360,7 +360,7 @@ func (w *Websocket) trackFrame(f frames.Frame) {
 		// The turn ended normally, so there is nothing left to reconnect for.
 		w.botSpeaking = false
 		w.ttsStarted = false
-	case *frames.LLMFullResponseStartFrame:
+	case frames.AnyLLMFullResponseStartFrame:
 		// A safety net for a previous turn that never produced audio, which
 		// BotStoppedSpeakingFrame then never came to clear.
 		w.ttsStarted = false

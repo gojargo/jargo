@@ -143,7 +143,7 @@ func (g *speculationGate) process(f frames.Frame, dir processor.Direction) []gat
 	}
 
 	var emitted []gatedFrame
-	if _, starts := f.(*frames.LLMFullResponseStartFrame); starts {
+	if _, starts := f.(frames.AnyLLMFullResponseStartFrame); starts {
 		emitted = append(emitted, g.begin()...)
 	}
 
@@ -158,7 +158,7 @@ func (g *speculationGate) process(f frames.Frame, dir processor.Direction) []gat
 			// Not part of the reply being dropped, and nothing is being held
 			// back, so emitting it keeps it in order.
 			emitted = append(emitted, gatedFrame{f, dir})
-		} else if _, ends := f.(*frames.LLMFullResponseEndFrame); ends {
+		} else if _, ends := f.(frames.AnyLLMFullResponseEndFrame); ends {
 			g.state = speculationOpen
 		}
 	case speculationOpen:
@@ -241,7 +241,7 @@ func (g *speculationGate) dropHeld(reason string, keepDropping bool) []gatedFram
 	// A reply that already ended has no tail left to drop.
 	complete := false
 	for _, held := range g.buffer {
-		if _, ends := held.frame.(*frames.LLMFullResponseEndFrame); ends {
+		if _, ends := held.frame.(frames.AnyLLMFullResponseEndFrame); ends {
 			complete = true
 			break
 		}

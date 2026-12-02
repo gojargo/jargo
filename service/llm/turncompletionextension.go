@@ -166,12 +166,12 @@ func (e *TurnCompletionExtension) FilterPushFrame(
 		if err := e.reportTurnCompletion(ctx, completionKindComplete, ""); err != nil {
 			return nil, err
 		}
-	case *frames.LLMFullResponseStartFrame:
+	case frames.AnyLLMFullResponseStartFrame:
 		e.mu.Lock()
 		e.raw.Reset()
 		e.foundMarker, e.foundKind = "", ""
 		e.mu.Unlock()
-	case *frames.LLMFullResponseEndFrame:
+	case frames.AnyLLMFullResponseEndFrame:
 		// A response that ends without a marker or a tool call carries no
 		// judgment.
 		if err := e.reportTurnCompletion(ctx, completionKindNone, ""); err != nil {
@@ -183,7 +183,7 @@ func (e *TurnCompletionExtension) FilterPushFrame(
 		}
 		out = append(out, e.resetTurn()...)
 		return append(out, f), nil
-	case *frames.LLMTextFrame:
+	case frames.AnyLLMTextFrame:
 		return e.filterText(ctx, fr)
 	}
 	return []frames.Frame{f}, nil
@@ -198,10 +198,11 @@ func (e *TurnCompletionExtension) FilterPushFrame(
 //   - after the complete marker, the text after it is pushed, and all later
 //     text flows through as it comes.
 func (e *TurnCompletionExtension) filterText(
-	ctx context.Context, f *frames.LLMTextFrame,
+	ctx context.Context, f frames.AnyLLMTextFrame,
 ) ([]frames.Frame, error) {
+	text := f.LLMText().Text
 	e.mu.Lock()
-	e.raw.WriteString(f.Text)
+	e.raw.WriteString(text)
 
 	// The prompt tells the model to emit only the marker; if it disobeys and
 	// streams more text, it stays suppressed.
@@ -216,7 +217,7 @@ func (e *TurnCompletionExtension) filterText(
 		return []frames.Frame{f}, nil
 	}
 
-	e.buffer += f.Text
+	e.buffer += text
 	buffer := e.buffer
 	completeMarker, shortMarker, longMarker := e.config.Markers()
 

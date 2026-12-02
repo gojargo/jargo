@@ -296,7 +296,7 @@ func (s *LLMService) enqueue(op operation) {
 // first, so the work done here is the session's side of it.
 func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	switch f.(type) {
-	case *frames.InputImageRawFrame:
+	case frames.InputImageFrame:
 		if err := s.Base.Base.ProcessFrame(ctx, f, dir); err != nil {
 			return err
 		}

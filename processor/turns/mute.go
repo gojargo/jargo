@@ -98,8 +98,8 @@ func (s *MuteUntilFirstBotComplete) ShouldMute(f frames.Frame) bool {
 		s.botStarted = true
 	case *frames.BotStoppedSpeakingFrame:
 		s.firstHandled = true
-	case *frames.ErrorFrame:
-		s.handleError(fr)
+	case frames.ErrorReport:
+		s.handleError(fr.ErrorInfo())
 	}
 	return !s.firstHandled
 }

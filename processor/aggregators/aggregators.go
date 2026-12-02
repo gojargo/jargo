@@ -1496,7 +1496,7 @@ func (a *AssistantAggregator) route(ctx context.Context, f frames.Frame, dir pro
 	switch fr := f.(type) {
 	case *frames.LLMServiceMetadataFrame:
 		a.noteRealtimeService(fr)
-	case *frames.LLMFullResponseStartFrame:
+	case frames.AnyLLMFullResponseStartFrame:
 		// A new response is the run an owed push was waiting for: it reads the
 		// conversation as it stands, so nothing is owed after it.
 		a.mu.Lock()
@@ -1515,13 +1515,10 @@ func (a *AssistantAggregator) route(ctx context.Context, f frames.Frame, dir pro
 		if fr.AppendToContext {
 			a.openTurn(ctx)
 		}
-	case *frames.TextFrame, *frames.LLMTextFrame, *frames.TTSTextFrame, *frames.AggregatedTextFrame:
-		a.reportBackchannel(ctx, f)
-		a.routeText(f)
 	case *frames.LLMThoughtStartFrame, *frames.LLMThoughtTextFrame, *frames.LLMThoughtEndFrame:
 		a.routeThought(ctx, f)
 		return nil
-	case *frames.LLMAssistantPushAggregationFrame, *frames.LLMFullResponseEndFrame,
+	case *frames.LLMAssistantPushAggregationFrame, frames.AnyLLMFullResponseEndFrame,
 		*frames.EndFrame, *frames.CancelFrame, *frames.InterruptionFrame,
 		*assistantTurnInterruptedFrame:
 		a.writeUserMessageBeforeClosing(ctx, f)
@@ -1557,6 +1554,8 @@ func (a *AssistantAggregator) route(ctx context.Context, f frames.Frame, dir pro
 		if a.userHalfResolves(f) {
 			return nil
 		}
+	default:
+		a.routeText(ctx, f)
 	}
 	return a.pass(ctx, f, dir)
 }
@@ -1580,12 +1579,12 @@ func (a *AssistantAggregator) pass(ctx context.Context, f frames.Frame, dir proc
 // nothing beyond it is told them a second time.
 func consumedHere(f frames.Frame) bool {
 	switch f.(type) {
-	case *frames.LLMFullResponseStartFrame, *frames.LLMFullResponseEndFrame,
-		*frames.LLMAssistantPushAggregationFrame, *assistantTurnInterruptedFrame,
-		*frames.TextFrame, *frames.LLMTextFrame, *frames.TTSTextFrame, *frames.AggregatedTextFrame:
+	case frames.AnyLLMFullResponseStartFrame, frames.AnyLLMFullResponseEndFrame,
+		*frames.LLMAssistantPushAggregationFrame, *assistantTurnInterruptedFrame:
 		return true
 	}
-	return false
+	_, text := frames.AsTextFrame(f)
+	return text
 }
 
 // routeThought folds one piece of a reasoning model's thinking into the thought
@@ -1668,34 +1667,41 @@ func (a *AssistantAggregator) releaseWork(ctx context.Context) {
 // reportBackchannel reports a backchannel the assistant starts saying. It is
 // reported once, by the segment the TTS service will speak, which the output
 // transport releases as its audio starts.
-func (a *AssistantAggregator) reportBackchannel(ctx context.Context, f frames.Frame) {
-	if agg, ok := f.(*frames.AggregatedTextFrame); ok &&
-		agg.TextType == frames.TextTypeBackchannel && agg.WillBeSpoken {
+func (a *AssistantAggregator) reportBackchannel(ctx context.Context, agg *frames.AggregatedTextFrame) {
+	if agg.TextType == frames.TextTypeBackchannel && agg.WillBeSpoken {
 		a.Events().Call(ctx, EventAssistantBackchannel, a,
 			AssistantBackchannel{Content: agg.Text, Timestamp: frames.NowTimestamp()})
 	}
 }
 
 // routeText folds one piece of the turn's text into the aggregation, taking each
-// kind of text frame for what it contributes to the conversation.
-func (a *AssistantAggregator) routeText(f frames.Frame) {
+// kind of text frame for what it contributes to the conversation. A frame that
+// is not text is left alone.
+func (a *AssistantAggregator) routeText(ctx context.Context, f frames.Frame) {
 	switch fr := f.(type) {
-	case *frames.LLMTextFrame:
-		// When a word-timestamp TTS drives the turn it excludes its text from the
-		// context (AppendToContext == false); the spoken words arrive as
-		// TTSTextFrames instead. Otherwise (the default) accumulate as before.
-		a.handleText(&fr.TextFrame, fr.Text)
+	case *frames.TranscriptionFrame, *frames.TranslationFrame,
+		*frames.InterimTranscriptionFrame, *frames.EagerTranscriptionFrame:
+		// Text the user said, not the bot: no part of the assistant's turn.
+		return
 	case *frames.TTSTextFrame:
 		a.handleText(&fr.TextFrame, fr.Original())
-	case *frames.AggregatedTextFrame:
+		return
+	case frames.AnyAggregatedTextFrame:
+		agg := fr.AggregatedText()
+		a.reportBackchannel(ctx, agg)
 		// A unit that is not spoken at all, a code block held back from the
 		// synthesizer, reaches the conversation as itself once the speech ahead of
 		// it has been said.
-		a.handleText(&fr.TextFrame, rawOrText(fr))
-	case *frames.TextFrame:
-		// Plain text put into the pipeline by something other than the model. It
-		// is part of the turn like anything else the bot says.
-		a.handleText(fr, fr.Text)
+		a.handleText(&agg.TextFrame, rawOrText(agg))
+		return
+	}
+	// Model text, or plain text put into the pipeline by something other than
+	// the model: part of the turn like anything else the bot says. When a
+	// word-timestamp TTS drives the turn it excludes the model's text from the
+	// context (AppendToContext == false); the spoken words arrive as
+	// TTSTextFrames instead.
+	if tf, ok := frames.AsTextFrame(f); ok {
+		a.handleText(tf, tf.Text)
 	}
 }
 
@@ -3194,7 +3200,7 @@ func (a *AssistantAggregator) armUserMessageHandoff() {
 // wait armed when the answer started has elapsed. Writing it first is what keeps
 // the conversation in the order it happened.
 func (a *AssistantAggregator) writeUserMessageBeforeClosing(ctx context.Context, f frames.Frame) {
-	if _, ok := f.(*frames.LLMFullResponseEndFrame); !ok {
+	if _, ok := f.(frames.AnyLLMFullResponseEndFrame); !ok {
 		return
 	}
 	if !a.realtimeMode() || a.pairedUser == nil {

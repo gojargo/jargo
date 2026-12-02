@@ -69,7 +69,7 @@ func (d *deferredClose) turnOpen() bool {
 }
 
 func (d *deferredClose) say(text string) {
-	d.a.routeText(frames.NewTTSTextFrame(text, frames.TextTypeWord))
+	d.a.routeText(context.Background(), frames.NewTTSTextFrame(text, frames.TextTypeWord))
 }
 
 func (d *deferredClose) interrupt(t *testing.T) {

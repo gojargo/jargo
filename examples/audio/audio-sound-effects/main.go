@@ -113,7 +113,7 @@ func (p *outboundSoundEffect) ProcessFrame(ctx context.Context, f frames.Frame, 
 	if err := p.Base.ProcessFrame(ctx, f, dir); err != nil {
 		return err
 	}
-	if _, ok := f.(*frames.LLMFullResponseEndFrame); ok {
+	if _, ok := f.(frames.AnyLLMFullResponseEndFrame); ok {
 		if err := p.PushFrame(ctx, p.ding.frame(), processor.Downstream); err != nil {
 			return err
 		}

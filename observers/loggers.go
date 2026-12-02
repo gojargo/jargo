@@ -278,12 +278,12 @@ func (o *LLMLog) OnPushFrame(data processor.FramePushed) {
 	ctx := context.Background()
 	at := seconds(data.Timestamp)
 	switch f := data.Frame.(type) {
-	case *frames.LLMFullResponseStartFrame:
+	case frames.AnyLLMFullResponseStartFrame:
 		o.log.DebugContext(ctx, "llm response started", "service", name(data.Source), "at", at)
-	case *frames.LLMFullResponseEndFrame:
+	case frames.AnyLLMFullResponseEndFrame:
 		o.log.DebugContext(ctx, "llm response ended", "service", name(data.Source), "at", at)
-	case *frames.LLMTextFrame:
-		o.log.DebugContext(ctx, "llm generating", "service", name(data.Source), "text", f.Text, "at", at)
+	case frames.AnyLLMTextFrame:
+		o.log.DebugContext(ctx, "llm generating", "service", name(data.Source), "text", f.LLMText().Text, "at", at)
 	case *frames.FunctionCallInProgressFrame:
 		// Only the upstream half is reported: the call goes out both ways, and
 		// logging both would report every call twice.

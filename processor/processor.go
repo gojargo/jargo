@@ -944,7 +944,7 @@ func (b *Base) internalPushFrame(ctx context.Context, f frames.Frame, dir Direct
 			// Reporting an error pushes a frame through here too, so a fault that
 			// hits every push would report itself forever. The error that failed to
 			// travel is logged and dropped instead.
-			if _, isError := f.(*frames.ErrorFrame); isError {
+			if _, isError := f.(frames.ErrorReport); isError {
 				slog.ErrorContext(ctx, "uncaught panic pushing an error frame; dropping it",
 					"processor", b.name, "panic", v, "stack", string(debug.Stack()))
 				return

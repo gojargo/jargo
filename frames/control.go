@@ -177,6 +177,20 @@ func NewLLMFullResponseStartFrame() *LLMFullResponseStartFrame {
 	return &LLMFullResponseStartFrame{BaseControlFrame: NewBaseControlFrame("LLMFullResponseStartFrame")}
 }
 
+// AnyLLMFullResponseStartFrame is implemented by LLMFullResponseStartFrame and
+// every frame that embeds it, such as VisionFullResponseStartFrame. Match on it
+// rather than on *LLMFullResponseStartFrame, which a frame embedding it does
+// not satisfy, so a response is seen to start whichever service produced it.
+type AnyLLMFullResponseStartFrame interface {
+	Frame
+	// LLMFullResponseStart returns the LLMFullResponseStartFrame the frame is
+	// or embeds.
+	LLMFullResponseStart() *LLMFullResponseStartFrame
+}
+
+// LLMFullResponseStart implements [AnyLLMFullResponseStartFrame].
+func (f *LLMFullResponseStartFrame) LLMFullResponseStart() *LLMFullResponseStartFrame { return f }
+
 // LLMFullResponseEndFrame marks the end of an LLM response. It is a control
 // frame.
 type LLMFullResponseEndFrame struct {
@@ -190,6 +204,20 @@ type LLMFullResponseEndFrame struct {
 func NewLLMFullResponseEndFrame() *LLMFullResponseEndFrame {
 	return &LLMFullResponseEndFrame{BaseControlFrame: NewBaseControlFrame("LLMFullResponseEndFrame")}
 }
+
+// AnyLLMFullResponseEndFrame is implemented by LLMFullResponseEndFrame and every
+// frame that embeds it, such as VisionFullResponseEndFrame. Match on it rather
+// than on *LLMFullResponseEndFrame, which a frame embedding it does not
+// satisfy, so a response is seen to end whichever service produced it.
+type AnyLLMFullResponseEndFrame interface {
+	Frame
+	// LLMFullResponseEnd returns the LLMFullResponseEndFrame the frame is or
+	// embeds.
+	LLMFullResponseEnd() *LLMFullResponseEndFrame
+}
+
+// LLMFullResponseEnd implements [AnyLLMFullResponseEndFrame].
+func (f *LLMFullResponseEndFrame) LLMFullResponseEnd() *LLMFullResponseEndFrame { return f }
 
 // VisionFullResponseStartFrame marks the beginning of a vision model response,
 // followed by one or more VisionTextFrames and a final

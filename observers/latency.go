@@ -281,7 +281,7 @@ func (o *UserBotLatency) markTimelineMoment(data processor.FramePushed) bool {
 			o.forget(momentTranscript)
 			o.mark(moment{kind: momentTranscript, source: sourceName(data)}, false)
 		}
-	case *frames.LLMFullResponseStartFrame:
+	case frames.AnyLLMFullResponseStartFrame:
 		o.llmRequest = o.mark(moment{kind: momentLLMRequest, source: sourceName(data)}, false)
 	case *frames.LLMMarkerFrame:
 		// A stand-alone marker holds the turn open; one that prefixes a response
@@ -294,7 +294,7 @@ func (o *UserBotLatency) markTimelineMoment(data processor.FramePushed) bool {
 			kind = momentMarkerIncomplete
 		}
 		o.mark(moment{kind: kind}, kind == momentMarkerComplete)
-	case *frames.LLMTextFrame:
+	case frames.AnyLLMTextFrame:
 		o.mark(moment{kind: momentFirstText, source: sourceName(data)}, true)
 	case *frames.TTSAudioRawFrame:
 		o.mark(moment{kind: momentFirstAudio, source: sourceName(data)}, true)

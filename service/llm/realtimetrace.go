@@ -552,11 +552,11 @@ func (t *realtimeTracer) handleFrame(f frames.Frame, dir processor.Direction) {
 	}
 
 	switch fr := f.(type) {
-	case *frames.LLMFullResponseStartFrame:
+	case frames.AnyLLMFullResponseStartFrame:
 		if t.reply == nil {
 			t.openReply()
 		}
-	case *frames.LLMFullResponseEndFrame:
+	case frames.AnyLLMFullResponseEndFrame:
 		t.endReply(time.Now(), false)
 	case *frames.InterruptionFrame:
 		if t.reply != nil {
@@ -617,8 +617,8 @@ func (t *realtimeTracer) handleSpeechFrame(f frames.Frame) {
 // open is held for the next one.
 func (t *realtimeTracer) handleOutputFrame(f frames.Frame) {
 	switch fr := f.(type) {
-	case *frames.LLMTextFrame:
-		piece := textPiece{text: fr.Text, includesSpaces: fr.IncludesInterFrameSpaces}
+	case frames.AnyLLMTextFrame:
+		piece := textPiece{text: fr.LLMText().Text, includesSpaces: fr.LLMText().IncludesInterFrameSpaces}
 		if t.reply != nil {
 			t.reply.llmText = append(t.reply.llmText, piece)
 		} else {

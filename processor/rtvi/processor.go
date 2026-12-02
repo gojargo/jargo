@@ -193,7 +193,8 @@ func (p *Processor) ProcessFrame(ctx context.Context, f frames.Frame, dir proces
 	// failing over from the service that raised it say, never gets here. It is
 	// not a category a client turns off: it is what explains a conversation
 	// that stopped working.
-	if fr, ok := f.(*frames.ErrorFrame); ok {
+	if er, ok := f.(frames.ErrorReport); ok {
+		fr := er.ErrorInfo()
 		if err := p.send(ctx, Error(fr.Error, fr.Fatal)); err != nil {
 			return err
 		}
@@ -520,9 +521,9 @@ func (o *Observer) botMessageFor(f frames.Frame) (Message, bool) {
 		// drops whatever the bot was mid-saying.
 		o.interrupted()
 		return o.gated(event(TypeBotInterrupted), botSpeakingOf)
-	case *frames.LLMFullResponseStartFrame:
+	case frames.AnyLLMFullResponseStartFrame:
 		return o.gated(event(TypeBotLLMStarted), botLLMOf)
-	case *frames.LLMFullResponseEndFrame:
+	case frames.AnyLLMFullResponseEndFrame:
 		return o.gated(event(TypeBotLLMStopped), botLLMOf)
 	case *frames.TTSStartedFrame:
 		return o.gated(event(TypeBotTTSStarted), botTTSOf)
@@ -559,19 +560,19 @@ func lastUserText(convo *frames.LLMContext) (string, bool) {
 // than anywhere else in the pipeline because nothing else sees the model's raw
 // output on its way past.
 func (o *Observer) llmTextMessages(f frames.Frame) ([]Message, bool) {
-	fr, ok := f.(*frames.LLMTextFrame)
+	fr, ok := f.(frames.AnyLLMTextFrame)
 	if !ok {
 		return nil, false
 	}
 	var msgs []Message
 	if o.rawTextEnabled(llmRawTextOf) {
-		msgs = append(msgs, LLMRawText(fr.Text))
+		msgs = append(msgs, LLMRawText(fr.LLMText().Text))
 	}
 	if !o.enabled(botLLMOf) {
 		return msgs, true
 	}
-	msgs = append(msgs, BotLLMText(fr.Text)) //nolint:staticcheck // still sent
-	if sentence, done := o.gatherTranscription(fr.Text); done {
+	msgs = append(msgs, BotLLMText(fr.LLMText().Text)) //nolint:staticcheck // still sent
+	if sentence, done := o.gatherTranscription(fr.LLMText().Text); done {
 		msgs = append(msgs, BotTranscription(sentence)) //nolint:staticcheck // still sent
 	}
 	return msgs, true
@@ -670,8 +671,8 @@ func (o *Observer) outputMessages(f frames.Frame) ([]Message, bool) {
 		return o.reportSegment(segment{
 			frame: &fr.AggregatedTextFrame, spoken: true, segmentID: fr.SegmentID, delivery: fr.Delivery,
 		}), true
-	case *frames.AggregatedTextFrame:
-		return o.reportSegment(segment{frame: fr}), true
+	case frames.AnyAggregatedTextFrame:
+		return o.reportSegment(segment{frame: fr.AggregatedText()}), true
 	case *frames.AggregatedTextProgressFrame:
 		return o.progressMessages(fr), true
 	default:

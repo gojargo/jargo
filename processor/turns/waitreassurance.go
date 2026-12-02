@@ -180,9 +180,9 @@ func (e *WaitReassuranceLLMExtension) FilterPushFrame(
 	ctx context.Context, f frames.Frame, dir processor.Direction,
 ) ([]frames.Frame, error) {
 	switch fr := f.(type) {
-	case *frames.LLMFullResponseStartFrame:
+	case frames.AnyLLMFullResponseStartFrame:
 		e.resetReading()
-	case *frames.LLMTextFrame:
+	case frames.AnyLLMTextFrame:
 		if dir == processor.Downstream {
 			return e.readOpening(ctx, fr)
 		}
@@ -196,7 +196,9 @@ func (e *WaitReassuranceLLMExtension) FilterPushFrame(
 // A silent reply is reported as soon as the mark is read, and the rest of it is
 // dropped unread. The turn-completion extension sits "closer" to the service,
 // so a reply of a turn marker followed by the mark is read as silent too.
-func (e *WaitReassuranceLLMExtension) readOpening(ctx context.Context, f *frames.LLMTextFrame) ([]frames.Frame, error) {
+func (e *WaitReassuranceLLMExtension) readOpening(
+	ctx context.Context, f frames.AnyLLMTextFrame,
+) ([]frames.Frame, error) {
 	e.mu.Lock()
 	if e.replySilent {
 		e.mu.Unlock()
@@ -207,7 +209,7 @@ func (e *WaitReassuranceLLMExtension) readOpening(ctx context.Context, f *frames
 		return []frames.Frame{f}, nil
 	}
 	held := e.replyOpening
-	e.replyOpening += f.Text
+	e.replyOpening += f.LLMText().Text
 	opening := e.replyOpening
 	text := strings.TrimLeftFunc(opening, unicode.IsSpace)
 	switch {

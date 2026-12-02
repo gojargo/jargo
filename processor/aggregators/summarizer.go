@@ -118,7 +118,7 @@ func NewSummarizer(convo *frames.LLMContext, cfg frames.AutoSummarizationConfig,
 // for every frame, after the frame has been forwarded.
 func (s *Summarizer) ProcessFrame(ctx context.Context, f frames.Frame) {
 	switch fr := f.(type) {
-	case *frames.LLMFullResponseStartFrame:
+	case frames.AnyLLMFullResponseStartFrame:
 		s.handleResponseStart(ctx)
 	case *frames.LLMSummarizeContextFrame:
 		s.handleManualRequest(ctx, fr)

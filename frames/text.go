@@ -73,6 +73,19 @@ func NewLLMTextFrame(text string) *LLMTextFrame {
 	}
 }
 
+// AnyLLMTextFrame is implemented by LLMTextFrame and every frame that embeds
+// it, such as VisionTextFrame. Match on it rather than on *LLMTextFrame, which a
+// frame embedding it does not satisfy, so LLM text is handled whichever kind of
+// service produced it.
+type AnyLLMTextFrame interface {
+	Frame
+	// LLMText returns the LLMTextFrame the frame is or embeds.
+	LLMText() *LLMTextFrame
+}
+
+// LLMText implements [AnyLLMTextFrame].
+func (f *LLMTextFrame) LLMText() *LLMTextFrame { return f }
+
 // VisionTextFrame is an LLMTextFrame produced by a vision service, describing
 // an image. It comes between a VisionFullResponseStartFrame and a
 // VisionFullResponseEndFrame.
@@ -164,6 +177,19 @@ func NewTTSSpeakFrame(text string) *TTSSpeakFrame {
 		TextType:        TextTypeSentence,
 	}
 }
+
+// AnyTTSSpeakFrame is implemented by TTSSpeakFrame and every frame that embeds
+// it, such as BotBackchannelFrame. Match on it rather than on *TTSSpeakFrame,
+// which a frame embedding it does not satisfy, so every phrase meant to be
+// spoken reaches the TTS service.
+type AnyTTSSpeakFrame interface {
+	Frame
+	// TTSSpeak returns the TTSSpeakFrame the frame is or embeds.
+	TTSSpeak() *TTSSpeakFrame
+}
+
+// TTSSpeak implements [AnyTTSSpeakFrame].
+func (f *TTSSpeakFrame) TTSSpeak() *TTSSpeakFrame { return f }
 
 // BotBackchannelFrame is a short acknowledgment for the bot to say while the
 // user talks, such as "Mm-hmm.".
@@ -490,6 +516,18 @@ func NewAggregatedTextFrame(text string, by TextType) *AggregatedTextFrame {
 	f.BaseDataFrame = NewBaseDataFrame("AggregatedTextFrame")
 	return f
 }
+
+// AnyAggregatedTextFrame is implemented by AggregatedTextFrame and every frame
+// that embeds it, such as TTSTextFrame. Match on it rather than on
+// *AggregatedTextFrame, which a frame embedding it does not satisfy.
+type AnyAggregatedTextFrame interface {
+	Frame
+	// AggregatedText returns the AggregatedTextFrame the frame is or embeds.
+	AggregatedText() *AggregatedTextFrame
+}
+
+// AggregatedText implements [AnyAggregatedTextFrame].
+func (f *AggregatedTextFrame) AggregatedText() *AggregatedTextFrame { return f }
 
 // AggregatedBy returns TextType, under the field's former name.
 //

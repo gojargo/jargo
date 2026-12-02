@@ -735,12 +735,12 @@ func (s *SegmentService) pushSegmentFrame(
 			return fr
 		}
 		_ = s.PushFrame(ctx, fr, processor.Downstream)
-	case *frames.ErrorFrame:
-		if fr.Err != nil {
+	case frames.ErrorReport:
+		if e := fr.ErrorInfo().Err; e != nil {
 			// The segment produced no words, and its span says why.
-			s.tracer.recordError(fr.Err)
+			s.tracer.recordError(e)
 		}
-		s.PushErrorFrame(ctx, fr, false)
+		s.PushErrorFrame(ctx, fr.ErrorInfo(), false)
 	default:
 		_ = s.PushFrame(ctx, f, processor.Downstream)
 	}

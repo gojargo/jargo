@@ -446,7 +446,7 @@ func (r *personaTurnRelay) ProcessFrame(ctx context.Context, f frames.Frame, dir
 		return err
 	}
 	r.stream.Touch()
-	if _, ok := f.(*frames.LLMFullResponseEndFrame); ok && r.answering() {
+	if _, ok := f.(frames.AnyLLMFullResponseEndFrame); ok && r.answering() {
 		r.awaitBotTurnClosed(ctx)
 	}
 	send := r.take(f)
@@ -456,7 +456,7 @@ func (r *personaTurnRelay) ProcessFrame(ctx context.Context, f frames.Frame, dir
 			return err
 		}
 	}
-	if _, ok := f.(*frames.LLMFullResponseEndFrame); ok {
+	if _, ok := f.(frames.AnyLLMFullResponseEndFrame); ok {
 		r.mu.Lock()
 		r.endReplyLocked()
 		r.mu.Unlock()
@@ -471,7 +471,7 @@ func (r *personaTurnRelay) take(f frames.Frame) string {
 	defer r.mu.Unlock()
 	var send string
 	switch fr := f.(type) {
-	case *frames.LLMFullResponseStartFrame:
+	case frames.AnyLLMFullResponseStartFrame:
 		r.text, r.spoken = nil, nil
 		r.replying = true
 	case *frames.InterruptionFrame:
@@ -479,14 +479,14 @@ func (r *personaTurnRelay) take(f frames.Frame) string {
 		// reply is sent only once it is complete.
 		r.text = nil
 		r.endReplyLocked()
-	case *frames.LLMTextFrame:
-		if fr.SkipTTS != nil && *fr.SkipTTS {
-			r.text = append(r.text, fr.Text)
+	case frames.AnyLLMTextFrame:
+		if fr.LLMText().SkipTTS != nil && *fr.LLMText().SkipTTS {
+			r.text = append(r.text, fr.LLMText().Text)
 		}
-	case *frames.LLMFullResponseEndFrame:
+	case frames.AnyLLMFullResponseEndFrame:
 		text := pytext.Strip(strings.Join(r.text, ""))
 		r.text = nil
-		if fr.SkipTTS != nil && *fr.SkipTTS && text != "" {
+		if fr.LLMFullResponseEnd().SkipTTS != nil && *fr.LLMFullResponseEnd().SkipTTS && text != "" {
 			r.trace.Log(fmt.Sprintf("send: %q (persona, text)", text))
 			send = text
 			r.spoken = append(r.spoken, text)

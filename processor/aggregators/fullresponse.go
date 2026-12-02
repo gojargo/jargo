@@ -57,14 +57,14 @@ func (a *FullResponse) ProcessFrame(ctx context.Context, f frames.Frame, dir pro
 	switch fr := f.(type) {
 	case *frames.InterruptionFrame:
 		a.report(ctx, false)
-	case *frames.LLMFullResponseStartFrame:
+	case frames.AnyLLMFullResponseStartFrame:
 		a.started = true
-	case *frames.LLMFullResponseEndFrame:
+	case frames.AnyLLMFullResponseEndFrame:
 		a.report(ctx, true)
-	case *frames.LLMTextFrame:
+	case frames.AnyLLMTextFrame:
 		// Text outside a response belongs to nothing, so it is not gathered.
 		if a.started {
-			a.aggregation += fr.Text
+			a.aggregation += fr.LLMText().Text
 		}
 	}
 

@@ -451,6 +451,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A frame that is a kind of another is handled wherever its parent is.**
+  `frames.AnyLLMTextFrame`, `AnyAggregatedTextFrame`, `AnyTTSSpeakFrame`,
+  `AnyLLMFullResponseStartFrame` and `AnyLLMFullResponseEndFrame` are matched
+  by the parent frame and every frame embedding it, and each gives the parent
+  back (`LLMText()`, `AggregatedText()` and so on). The aggregators, the TTS
+  and LLM service bases, RTVI, the observers, the turn strategies and the
+  evals match on them, and on `ErrorReport`, `OutputAudioFrame`,
+  `InputAudioFrame` and `InputImageFrame`, so a vision response is spoken and
+  recorded like an LLM response, a fatal error is handled as an error, and a
+  user's image reaches a service that refuses images. The assistant aggregator
+  takes every kind of text frame, and consumes the user's transcriptions
+  rather than passing them on.
+
 - **A processor waits for its running event handlers before it stops.**
   `Base.Cleanup` waits for them first, then stops its tasks, so a handler that
   pushes or queues a frame as it finishes still reaches a processor that

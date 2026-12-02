@@ -709,23 +709,22 @@ func (b *Base) processFrame(ctx context.Context, f frames.Frame, dir processor.D
 		return b.handleSkipped(ctx, f, dir)
 	}
 	switch fr := f.(type) {
-	case *frames.LLMTextFrame:
-		return b.handleText(ctx, &fr.TextFrame, f, dir)
-	case *frames.AggregatedTextFrame:
+	case frames.AnyAggregatedTextFrame:
 		// Already a unit, aggregated upstream (by an LLMText processor, say), so
 		// it is spoken as it stands rather than aggregated again.
 		return b.handleAggregatedText(ctx, fr)
-	case *frames.TextFrame:
-		return b.handleText(ctx, fr, f, dir)
-	case *frames.TTSSpeakFrame:
-		return b.handleSpeak(ctx, fr, dir)
+	case *frames.InterimTranscriptionFrame, *frames.TranscriptionFrame, *frames.EagerTranscriptionFrame:
+		// What the user said is text too, but it is not the bot's to speak.
+		return b.processControlFrame(ctx, f, dir)
 	case *frames.BotBackchannelFrame:
 		// Spoken like any TTSSpeakFrame. The frame's own interruptibility is
 		// carried over first: a backchannel is uninterruptible unless made
 		// otherwise, which the speak frame inside it does not know by its type.
 		fr.TTSSpeakFrame.SetInterruptible(frames.Interruptible(fr))
 		return b.handleSpeak(ctx, &fr.TTSSpeakFrame, dir)
-	case *frames.LLMFullResponseStartFrame:
+	case frames.AnyTTSSpeakFrame:
+		return b.handleSpeak(ctx, fr.TTSSpeak(), dir)
+	case frames.AnyLLMFullResponseStartFrame:
 		b.setLLMResponding(true)
 		// A new turn gets one context id, shared by all of its sentences.
 		b.setTurnContextID(b.createContextID())
@@ -736,11 +735,13 @@ func (b *Base) processFrame(ctx context.Context, f frames.Frame, dir processor.D
 		// Through the serialization queue, so this frame is emitted only after any
 		// context already queued has drained rather than racing ahead of it.
 		return b.queueSerial(ctx, f, dir)
-	case *frames.LLMFullResponseEndFrame, *frames.EndFrame:
+	case frames.AnyLLMFullResponseEndFrame, *frames.EndFrame:
 		return b.handleTurnEnd(ctx, f, dir)
-	default:
-		return b.processControlFrame(ctx, f, dir)
 	}
+	if tf, ok := frames.AsTextFrame(f); ok {
+		return b.handleText(ctx, tf, f, dir)
+	}
+	return b.processControlFrame(ctx, f, dir)
 }
 
 // processControlFrame handles the frames that steer the service rather than
@@ -797,11 +798,11 @@ func (b *Base) handleSettingsUpdate(
 // other text, such as an IVR tag, is pushed on as it is.
 func (b *Base) handleSkipped(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	switch fr := f.(type) {
-	case *frames.LLMFullResponseStartFrame:
+	case frames.AnyLLMFullResponseStartFrame:
 		return b.queueSerial(ctx, f, dir)
-	case *frames.LLMTextFrame:
-		return b.handleSkippedLLMText(ctx, fr, dir)
-	case *frames.LLMFullResponseEndFrame:
+	case frames.AnyLLMTextFrame:
+		return b.handleSkippedLLMText(ctx, fr.LLMText(), dir)
+	case frames.AnyLLMFullResponseEndFrame:
 		return b.handleSkippedResponseEnd(ctx, f, dir)
 	default:
 		return b.PushFrame(ctx, f, dir)
@@ -850,26 +851,14 @@ func (b *Base) queueSkippedLLMText(ctx context.Context, agg ttstext.Aggregation,
 func skipsTTS(f frames.Frame) bool {
 	var skip *bool
 	switch fr := f.(type) {
-	case *frames.LLMTextFrame:
-		skip = fr.SkipTTS
-	case *frames.TextFrame:
-		skip = fr.SkipTTS
-	case *frames.AggregatedTextFrame:
-		skip = fr.SkipTTS
-	case *frames.TTSTextFrame:
-		skip = fr.SkipTTS
-	case *frames.TranscriptionFrame:
-		skip = fr.SkipTTS
-	case *frames.InterimTranscriptionFrame:
-		skip = fr.SkipTTS
-	case *frames.EagerTranscriptionFrame:
-		skip = fr.SkipTTS
-	case *frames.TranslationFrame:
-		skip = fr.SkipTTS
-	case *frames.LLMFullResponseStartFrame:
-		skip = fr.SkipTTS
-	case *frames.LLMFullResponseEndFrame:
-		skip = fr.SkipTTS
+	case frames.AnyLLMFullResponseStartFrame:
+		skip = fr.LLMFullResponseStart().SkipTTS
+	case frames.AnyLLMFullResponseEndFrame:
+		skip = fr.LLMFullResponseEnd().SkipTTS
+	default:
+		if tf, ok := frames.AsTextFrame(f); ok {
+			skip = tf.SkipTTS
+		}
 	}
 	return skip != nil && *skip
 }
@@ -1266,9 +1255,10 @@ func (b *Base) handleText(ctx context.Context, tf *frames.TextFrame, _ frames.Fr
 // handleAggregatedText speaks a unit that arrived already aggregated, in the
 // turn's context: it is skipped if its kind is not spoken, read for expression
 // tags if it is text the model writes in, and spoken otherwise.
-func (b *Base) handleAggregatedText(ctx context.Context, f *frames.AggregatedTextFrame) error {
-	agg := ttstext.Aggregation{Text: f.Text, Type: f.TextType, RawText: f.RawText}
-	return b.pushSourceTTSFrames(ctx, agg, f, "", frames.Interruptible(f), false)
+func (b *Base) handleAggregatedText(ctx context.Context, f frames.AnyAggregatedTextFrame) error {
+	a := f.AggregatedText()
+	agg := ttstext.Aggregation{Text: a.Text, Type: a.TextType, RawText: a.RawText}
+	return b.pushSourceTTSFrames(ctx, agg, a, "", frames.Interruptible(f), false)
 }
 
 // aggregate folds text into the aggregator and synthesizes every unit it
@@ -1367,8 +1357,8 @@ func (b *Base) PushFrame(ctx context.Context, f frames.Frame, dir processor.Dire
 		}
 	}
 	b.stampDestination(f)
-	if af, ok := f.(*frames.AggregatedTextFrame); ok {
-		b.stampSegmentAnnouncement(af)
+	if af, ok := f.(frames.AnyAggregatedTextFrame); ok {
+		b.stampSegmentAnnouncement(af.AggregatedText())
 	}
 	if b.exprFormatter != nil {
 		sounds, keep := b.reportExpression(f)

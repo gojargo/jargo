@@ -650,7 +650,7 @@ func (o *Observer) audioLevelsEnabled() bool {
 // and the copy the transport pushes is the one timed to what the caller hears.
 func awaitsPlayback(f frames.Frame) bool {
 	switch f.(type) {
-	case *frames.TTSTextFrame, *frames.AggregatedTextFrame, *frames.AggregatedTextProgressFrame:
+	case *frames.TTSTextFrame, frames.AnyAggregatedTextFrame, *frames.AggregatedTextProgressFrame:
 		return true
 	default:
 		return false
