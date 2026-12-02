@@ -475,6 +475,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Deprecated
 
+- **`workers.RunOptions.Worker`.** `Run` adds the worker it is given before
+  setting up, and logs a warning. Add the worker with `Runner.AddWorkers`
+  before calling `Run` instead.
 - **`frames.ErrorFrame.Fatal`, `frames.FatalErrorFrame` and
   `frames.NewFatalErrorFrame`.** Push the error with
   `processor.ForceTreatAsPermanent` when it leaves its processor unable to do
