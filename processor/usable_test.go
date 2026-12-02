@@ -330,6 +330,13 @@ func TestAnErrorFrameKeepsTheCategoryItWasGiven(t *testing.T) {
 	}
 }
 
+// Unset invites whoever reports the error to work the cause out.
+func TestErrorFrameCategoryStartsUnset(t *testing.T) {
+	if got := frames.NewErrorFrame("boom").Category; got != errclass.Unset {
+		t.Errorf("category = %q, want unset", got)
+	}
+}
+
 func TestErrorFrameStringOmitsAnUnsetCategory(t *testing.T) {
 	if got := frames.NewErrorFrame("boom").String(); strings.Contains(got, "category") {
 		t.Errorf("got %q, want no category", got)
