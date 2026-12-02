@@ -120,8 +120,8 @@ type Setup struct {
 	EnableMetrics bool
 	// EnableUsageMetrics turns on usage metrics collection.
 	EnableUsageMetrics bool
-	// ReportOnlyInitialTTFB asks for the first time-to-first-byte of the run and
-	// nothing after it.
+	// ReportOnlyInitialTTFB asks each processor for its first time-to-first-byte
+	// and nothing after it.
 	ReportOnlyInitialTTFB bool
 	// Observers watch every frame handed between processors.
 	Observers []Observer
@@ -319,7 +319,7 @@ type Base struct {
 	ttfbMu sync.Mutex
 	// armTTFB says whether another time-to-first-byte may be measured. It stays
 	// true throughout unless only the initial one was asked for, in which case
-	// arming the first measurement is what clears it.
+	// arming the first measurement clears it for the processor's lifetime.
 	armTTFB bool
 
 	cancelMu  sync.Mutex
@@ -754,9 +754,6 @@ func (b *Base) ProcessFrame(ctx context.Context, f frames.Frame, dir Direction) 
 	b.notifyProcess(f, dir)
 	switch fr := f.(type) {
 	case *frames.StartFrame:
-		b.ttfbMu.Lock()
-		b.armTTFB = true
-		b.ttfbMu.Unlock()
 		b.start()
 	case *frames.InterruptionFrame:
 		b.startInterruption()
@@ -853,18 +850,23 @@ func (b *Base) CancelTask(ctx context.Context, task *tasks.Task, timeout time.Du
 // and records that one was. A service calls it where it would start the clock,
 // and measures nothing when it reports false.
 //
-// It answers true every time unless the StartFrame asked for only the initial
-// TTFB, in which case the first measurement is the only one armed: a caller who
-// wants the figure the call opened with gets it once rather than on every turn.
+// It answers true every time unless only the initial TTFB was asked for (see
+// ReportOnlyInitialTTFB), in which case the first measurement of the
+// processor's lifetime is the only one armed: a caller who wants the figure the
+// call opened with gets it once rather than on every turn.
 func (b *Base) BeginTTFB() bool {
 	b.ttfbMu.Lock()
 	defer b.ttfbMu.Unlock()
 	if !b.armTTFB {
 		return false
 	}
-	b.armTTFB = !b.setupState().reportOnlyInitialTTFB
+	b.armTTFB = !b.ReportOnlyInitialTTFB()
 	return true
 }
+
+// ReportOnlyInitialTTFB reports whether only the first time-to-first-byte is
+// to be measured. It is false before the processor has been set up.
+func (b *Base) ReportOnlyInitialTTFB() bool { return b.setupState().reportOnlyInitialTTFB }
 
 // UsageMetricsEnabled reports whether usage-metrics collection was enabled by
 // the StartFrame. It is valid once the processor has received its StartFrame.

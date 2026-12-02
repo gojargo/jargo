@@ -73,14 +73,27 @@ func TestBeginTTFBArmsBeforeTheStartFrame(t *testing.T) {
 	}
 }
 
-// Starting again re-arms: a restriction spent on the run before must not carry
-// into this one.
-func TestBeginTTFBReArmsOnAStart(t *testing.T) {
+// The initial measurement is the first of the processor's lifetime: starting
+// it again does not arm another.
+func TestBeginTTFBArmsOnlyTheFirstOfTheLifetime(t *testing.T) {
 	b := startedBase(t, true)
 	b.BeginTTFB()
 
 	startBase(t, b)
-	if !b.BeginTTFB() {
-		t.Fatal("the first measurement of the new run was declined")
+	if b.BeginTTFB() {
+		t.Fatal("a second start armed another measurement after the initial one")
+	}
+}
+
+// The setting is read back from the setup, and is off until there is one.
+func TestReportOnlyInitialTTFB(t *testing.T) {
+	if newEcho().ReportOnlyInitialTTFB() {
+		t.Error("set before the processor was set up")
+	}
+	if !startedBase(t, true).ReportOnlyInitialTTFB() {
+		t.Error("not set by a setup asking for it")
+	}
+	if startedBase(t, false).ReportOnlyInitialTTFB() {
+		t.Error("set by a setup not asking for it")
 	}
 }

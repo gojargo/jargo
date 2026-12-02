@@ -190,9 +190,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Changed
 
 - **Observers hear of a frame being processed from `Base.ProcessFrame`.**
-  `OnProcessFrame` is reported after the processor's
-  `EventBeforeProcessFrame`, as the processor hands the frame to the base, so a processor that does not call the base for a frame is not seen
-  processing it.
+  `OnProcessFrame` is reported after the processor's `EventBeforeProcessFrame`,
+  as the processor hands the frame to the base, so a processor that does not
+  call the base for a frame is not seen processing it.
 - **Turn tracing opens the conversation span only on the first turn.** A later
   turn seen with no conversation open is traced as a span of its own.
 - **An LLM's token usage goes on its tracing span whether or not usage metrics
@@ -266,6 +266,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **Only the initial TTFB is the first of a processor's lifetime.** With
+  `ReportOnlyInitialTTFB`, a processor started again no longer measures another
+  time-to-first-byte. `processor.Base.ReportOnlyInitialTTFB` reads the setting.
 - **An error from a processor in direct mode is reported once.** The processor
   reports it and the push that delivered the frame goes through, so the
   processor that pushed it no longer reports it a second time as its own.
