@@ -300,6 +300,33 @@ func TestStartFrameNeverReachesSink(t *testing.T) {
 	}
 }
 
+// A flush asked for before the pipeline starts waits behind the StartFrame, and
+// gives up once nothing has happened for FlushNoProgressTimeout when the
+// pipeline never starts, rather than waiting for a start that is not coming.
+func TestFlushBeforeAStartThatNeverComesGivesUp(t *testing.T) {
+	holder := newStartHolder()
+	defer close(holder.release)
+
+	task := pipeline.NewWorker(pipeline.New(holder), pipeline.WorkerConfig{
+		StartTimeout:  100 * time.Millisecond,
+		CancelTimeout: 100 * time.Millisecond,
+	})
+
+	flushed := make(chan error, 1)
+	go func() { flushed <- task.Flush(t.Context()) }()
+
+	waitDoneWithin(t, runTask(t, task), 5*time.Second)
+
+	select {
+	case err := <-flushed:
+		if !errors.Is(err, pipeline.ErrFlushNoProgress) {
+			t.Errorf("Flush() = %v, want ErrFlushNoProgress", err)
+		}
+	case <-time.After(pipeline.FlushNoProgressTimeout + 5*time.Second):
+		t.Fatal("the flush still waits on a pipeline that never started")
+	}
+}
+
 // configSpy records the configuration it was set up with, and the StartFrame it
 // was handed.
 type configSpy struct {

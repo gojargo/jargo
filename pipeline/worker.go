@@ -828,21 +828,6 @@ func (t *Worker) Flush(ctx context.Context) error {
 // Origin are set here, because the flush waits on Done and other workers report
 // progress to Origin. A nil probe is a new one.
 func (t *Worker) FlushWithProbe(ctx context.Context, probe *frames.PipelineFlushFrame) error {
-	// Nothing goes into the pipeline before it is running, and a probe handed to
-	// a processor that has yet to see its StartFrame would be dropped, leaving
-	// the caller waiting for nothing.
-	started := true
-	tasks.Await(func() {
-		select {
-		case <-t.startSig:
-		case <-ctx.Done():
-			started = false
-		}
-	})
-	if !started {
-		return ctx.Err()
-	}
-
 	if probe == nil {
 		probe = frames.NewPipelineFlushFrame()
 	}
@@ -860,6 +845,9 @@ func (t *Worker) FlushWithProbe(ctx context.Context, probe *frames.PipelineFlush
 
 	slog.DebugContext(ctx, "pushing the flush probe downstream", "worker", t.Name(), "probe", probe)
 	done := probe.Done
+	// Queued, so a flush asked for before the pipeline has started waits
+	// behind the StartFrame, and one whose pipeline never starts goes quiet
+	// and gives up below.
 	t.QueueFrame(probe)
 
 	for {
@@ -1112,7 +1100,7 @@ func (t *Worker) cancelWithReason(reason string) {
 	// pushed. Only asked for: a processor's Setup may be what is canceling, and
 	// waiting for the setup from inside it would never return.
 	t.cancelOnce.Do(func() { close(t.cancelSig) })
-	// Release whatever waits for the pipeline to start, such as a flush.
+	// Release whatever waits for the pipeline to start, such as a drain.
 	t.startOnce.Do(func() { close(t.startSig) })
 
 	cancel := frames.NewCancelFrame()

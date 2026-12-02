@@ -468,6 +468,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A flush asked for before the pipeline starts no longer waits for ever when
+  it never does.** `Worker.Flush` waited for the start with no time limit, so
+  after a setup or start timeout it blocked until its context ended. The probe
+  now goes straight onto the worker's queue, behind the StartFrame, and a
+  pipeline that never starts goes quiet, so the flush gives up with
+  `ErrFlushNoProgress`.
 - **A pipeline worker whose pipeline never starts now stops.** After a setup
   timeout, a start timeout, or a cancel before the start, `Worker.Run`
   returned without stopping the worker: `Finished` stayed open, the job
