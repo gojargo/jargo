@@ -617,8 +617,13 @@ func (m turnsMessage) serverError() error {
 	return fmt.Errorf("%w [%s]: %s", errSTTProtocol, code, message)
 }
 
-// Send writes a chunk of PCM as a binary frame.
+// Send writes a chunk of PCM as a binary frame. Audio that arrives once the
+// connection is no longer open is dropped, not reported: the session is ending,
+// and the read loop says why and opens the next one.
 func (s *turnsStream) Send(audio []byte) error {
+	if s.conn.Closed() {
+		return nil
+	}
 	return s.conn.Write(s.ctx, websocket.MessageBinary, audio)
 }
 
