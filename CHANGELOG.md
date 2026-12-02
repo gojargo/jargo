@@ -297,6 +297,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   choice without tools now applies to a conversation that sets one. A
   conversation frame without a choice no longer resets Rime's tool selection
   to automatic.
+- **Breaking: `frames.NewSTTMetadataFrame` takes the service name**, as the
+  other metadata constructors do: `NewSTTMetadataFrame(service, ttfsP99)`.
 - **The default OpenAI STT model is gpt-transcribe.**
 - **ElevenLabs batch STT and xAI STT default to English.** Clearing the
   language in a settings update restores auto-detection.

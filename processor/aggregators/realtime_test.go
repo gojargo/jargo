@@ -145,7 +145,7 @@ func TestRealtimeHandoffTakesAZeroLatencyAsNoWait(t *testing.T) {
 		speechTimeoutTurns(), aggregators.WithRealtimeServiceMode(true))
 	defer func() { task.StopWhenDone(); <-runDone }()
 
-	task.QueueFrame(frames.NewSTTMetadataFrame(0))
+	task.QueueFrame(frames.NewSTTMetadataFrame("stt", 0))
 	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
 	flushPipeline(t, task)
 	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))

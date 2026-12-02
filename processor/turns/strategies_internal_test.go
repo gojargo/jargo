@@ -1392,7 +1392,7 @@ func TestTurnAnalyzerSTTTimeoutAnchoredToSpeechEnd(t *testing.T) {
 	s := NewTurnAnalyzerStop(TurnAnalyzerConfig{Analyzer: slowAnalyzer{took: inference}})
 	spy := attachStop(s)
 
-	spy.sendStop(s, frames.NewSTTMetadataFrame(sttP99))
+	spy.sendStop(s, frames.NewSTTMetadataFrame("stt", sttP99))
 	spy.sendStop(s, frames.NewVADUserStartedSpeakingFrame(stopSecs, time.Now()))
 
 	// A transcript that is not final: only the safety net can release the turn.
@@ -1426,7 +1426,7 @@ func TestTurnAnalyzerNoPublishedLatencyWaitsNothing(t *testing.T) {
 	s := NewTurnAnalyzerStop(TurnAnalyzerConfig{Analyzer: slowAnalyzer{}})
 	spy := attachStop(s)
 
-	spy.sendStop(s, frames.NewSTTMetadataFrame(0))
+	spy.sendStop(s, frames.NewSTTMetadataFrame("stt", 0))
 	spy.sendStop(s, frames.NewVADUserStartedSpeakingFrame(stopSecs, time.Now()))
 	spy.sendStop(s, transcript("hello"))
 
@@ -1558,7 +1558,7 @@ func TestTurnAnalyzerFinalizedFrameReleasesTheTextBeforeIt(t *testing.T) {
 	cleanupStop(t, sp, s)
 
 	// The safety net is far out, so an immediate release is unambiguous.
-	sp.sendStop(s, frames.NewSTTMetadataFrame(5*time.Second))
+	sp.sendStop(s, frames.NewSTTMetadataFrame("stt", 5*time.Second))
 	sp.sendStop(s, frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
 	sp.sendStop(s, transcript("hello"))
 	sp.sendStop(s, frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
@@ -1577,7 +1577,7 @@ func TestTurnAnalyzerFinalizedFrameWithoutTextReleasesNothing(t *testing.T) {
 	sp := attachStop(s)
 	cleanupStop(t, sp, s)
 
-	sp.sendStop(s, frames.NewSTTMetadataFrame(5*time.Second))
+	sp.sendStop(s, frames.NewSTTMetadataFrame("stt", 5*time.Second))
 	sp.sendStop(s, frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
 	sp.sendStop(s, frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
 
@@ -1599,7 +1599,7 @@ func TestSpeechTimeoutFinalizedFrameShortCircuitsTheSTTWait(t *testing.T) {
 	sp := attachStop(s)
 	cleanupStop(t, sp, s)
 
-	sp.sendStop(s, frames.NewSTTMetadataFrame(4*speechTimeout))
+	sp.sendStop(s, frames.NewSTTMetadataFrame("stt", 4*speechTimeout))
 
 	// The transcript is not finalized, so the STT wait is armed.
 	sp.sendStop(s, frames.NewVADUserStartedSpeakingFrame(0, time.Now()))
@@ -1629,7 +1629,7 @@ func TestTurnAnalyzerFinalizedTranscriptDuringInferenceReleasesAtOnce(t *testing
 	cleanupStop(t, sp, s)
 
 	// The safety net is far out, so an immediate release is unambiguous.
-	sp.sendStop(s, frames.NewSTTMetadataFrame(5*time.Second))
+	sp.sendStop(s, frames.NewSTTMetadataFrame("stt", 5*time.Second))
 	sp.sendStop(s, frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
 
 	judged := make(chan struct{})
@@ -1656,7 +1656,7 @@ func TestTurnAnalyzerNotWaitingForATranscriptReleasesOnTheVerdict(t *testing.T) 
 	sp := attachStop(s)
 	cleanupStop(t, sp, s)
 
-	sp.sendStop(s, frames.NewSTTMetadataFrame(5*time.Second))
+	sp.sendStop(s, frames.NewSTTMetadataFrame("stt", 5*time.Second))
 	sp.sendStop(s, frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
 	sp.sendStop(s, frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
 

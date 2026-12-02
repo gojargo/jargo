@@ -635,7 +635,7 @@ func TestTheClassifiersMetricsArePushedWhenMetricsAreOn(t *testing.T) {
 
 func TestATextReadingGoesOnAsSoonAsItsRead(t *testing.T) {
 	down, _ := run(t, reader(t, newFakeClassifier(), allQuestions(), nil), pipeline.Params{},
-		frames.NewSTTMetadataFrame(ms(300)),
+		frames.NewSTTMetadataFrame("stt", ms(300)),
 		vadStarted(),
 		finalizedTranscription("I already gave you my order number."),
 		ms(200),
@@ -1111,7 +1111,7 @@ func TestOnlyTheLastTranscriptionOfTheUsersSpeechIsFinalized(t *testing.T) {
 
 func TestATranscriptionSentWithinTheSTTsLatencyGoesWithTheRest(t *testing.T) {
 	down, _ := run(t, audioReader(t, newFakeAudioClassifier(), nil), pipeline.Params{},
-		frames.NewSTTMetadataFrame(ms(300)),
+		frames.NewSTTMetadataFrame("stt", ms(300)),
 		vadStarted(), audioFrame(1, 2),
 		transcription("This is ridiculous."),
 		vadStopped(),
@@ -1143,7 +1143,7 @@ func TestNoTranscriptionIsFinalizedWhenTheUserSpeaksAgainBeforeTheReading(t *tes
 
 func TestAnAudioReaderAddsItsWaitToTheSTTLatencyItPassesOn(t *testing.T) {
 	down, _ := run(t, audioReader(t, newFakeAudioClassifier(), secs(0.5)), pipeline.Params{},
-		frames.NewSTTMetadataFrame(ms(300)))
+		frames.NewSTTMetadataFrame("stt", ms(300)))
 
 	if got := sttLatencies(down); !slices.Equal(got, []time.Duration{ms(800)}) {
 		t.Errorf("latencies = %v, want [800ms]", got)
@@ -1154,7 +1154,7 @@ func TestAnUnusableAudioReaderPassesTheSTTLatencyOnAsItIs(t *testing.T) {
 	c := newFakeAudioClassifier()
 	c.setupErr = errNoKey
 
-	down, _ := run(t, audioReader(t, c, nil), pipeline.Params{}, frames.NewSTTMetadataFrame(ms(300)))
+	down, _ := run(t, audioReader(t, c, nil), pipeline.Params{}, frames.NewSTTMetadataFrame("stt", ms(300)))
 
 	if got := sttLatencies(down); !slices.Equal(got, []time.Duration{ms(300)}) {
 		t.Errorf("latencies = %v, want [300ms]", got)
@@ -1410,7 +1410,7 @@ func TestAReaderThatHearsAddsItsLongestWaitToTheSTTLatency(t *testing.T) {
 				source(t, newFakeAudioClassifier(), secs(0.7), "energy"),
 			}})
 
-			down, _ := run(t, r, pipeline.Params{}, frames.NewSTTMetadataFrame(ms(300)))
+			down, _ := run(t, r, pipeline.Params{}, frames.NewSTTMetadataFrame("stt", ms(300)))
 
 			if got := sttLatencies(down); !slices.Equal(got, []time.Duration{tc.want}) {
 				t.Errorf("latencies = %v, want [%v]", got, tc.want)

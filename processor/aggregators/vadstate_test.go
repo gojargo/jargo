@@ -184,7 +184,7 @@ func finalized(text string) frames.Frame {
 }
 
 func sttMetadata() frames.Frame {
-	f := frames.NewSTTMetadataFrame(vadStateTTFSP99)
+	f := frames.NewSTTMetadataFrame("stt", vadStateTTFSP99)
 	f.ServiceName = "Transport"
 	return f
 }

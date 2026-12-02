@@ -330,7 +330,7 @@ func TestTurnAnalyzerTranscriptWithNoVADStopStillStops(t *testing.T) {
 	}
 	rec, task, done := runTurns(t, cfg)
 
-	task.QueueFrame(frames.NewSTTMetadataFrame(120 * time.Millisecond))
+	task.QueueFrame(frames.NewSTTMetadataFrame("stt", 120*time.Millisecond))
 	// The analyzer judges the speech complete, but no turn is open yet to close.
 	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0.02, time.Now()))
 	rec.expectNone(t, 50*time.Millisecond)
@@ -362,7 +362,7 @@ func TestTurnAnalyzerInterimReopensFinalizedTranscript(t *testing.T) {
 	}
 	rec, task, done := runTurns(t, cfg)
 
-	task.QueueFrame(frames.NewSTTMetadataFrame(500 * time.Millisecond))
+	task.QueueFrame(frames.NewSTTMetadataFrame("stt", 500*time.Millisecond))
 	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
 	rec.expect(t, "started")
 	rec.expect(t, "interruption")

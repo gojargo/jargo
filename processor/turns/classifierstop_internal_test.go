@@ -152,7 +152,7 @@ func newClassifierHarness(
 		s.Cleanup()
 		h.spy.mu.Unlock()
 	})
-	md := frames.NewSTTMetadataFrame(sttLatency)
+	md := frames.NewSTTMetadataFrame("stt", sttLatency)
 	h.send(md)
 	h.spy.mu.Lock()
 	s.TurnStarted()

@@ -60,8 +60,7 @@ func (s *fakeAudioSTT) ProcessFrame(ctx context.Context, f frames.Frame, dir pro
 		// its own detection alongside it. Without this the aggregator would open
 		// the turn on the transcript at the end of the utterance and barge in
 		// there, which is not where the turn began.
-		md := frames.NewSTTMetadataFrame(0)
-		md.ServiceName = s.Name()
+		md := frames.NewSTTMetadataFrame(s.Name(), 0)
 		md.UserTurnStrategies = turns.ExternalStrategies(turns.ExternalStrategiesConfig{})
 		if err := s.Broadcast(ctx, func() frames.Frame { return md }); err != nil {
 			return err

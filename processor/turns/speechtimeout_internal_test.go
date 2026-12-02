@@ -63,7 +63,7 @@ func runSpeechTimeout(t *testing.T, sttTimeout time.Duration, steps ...any) {
 	s := NewSpeechTimeoutStop(SpeechTimeoutConfig{UserSpeechTimeout: aggregationTimeout})
 	sp := attachStop(s)
 	cleanupStop(t, sp, s)
-	sp.sendStop(s, frames.NewSTTMetadataFrame(sttTimeout))
+	sp.sendStop(s, frames.NewSTTMetadataFrame("stt", sttTimeout))
 
 	want := 0
 	for i, step := range steps {
@@ -194,7 +194,7 @@ func speechTimeoutWarnings(t *testing.T, sttTimeout time.Duration, steps ...fram
 	s := NewSpeechTimeoutStop(SpeechTimeoutConfig{UserSpeechTimeout: aggregationTimeout})
 	sp := attachStop(s)
 	cleanupStop(t, sp, s)
-	sp.sendStop(s, frames.NewSTTMetadataFrame(sttTimeout))
+	sp.sendStop(s, frames.NewSTTMetadataFrame("stt", sttTimeout))
 	for _, f := range steps {
 		sp.sendStop(s, f)
 	}
@@ -236,7 +236,7 @@ func TestSpeechTimeoutWarnsOnlyOnce(t *testing.T) {
 func TestSpeechTimeoutWarnsAgainOnNewSTTMetadata(t *testing.T) {
 	w := speechTimeoutWarnings(t, time.Second,
 		vadS(), vadStoppedAfter(0.5),
-		frames.NewSTTMetadataFrame(time.Second), vadS(), vadStoppedAfter(0.5))
+		frames.NewSTTMetadataFrame("stt", time.Second), vadS(), vadStoppedAfter(0.5))
 	if len(w) != 2 {
 		t.Fatalf("warnings = %q, want two", w)
 	}

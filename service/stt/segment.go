@@ -609,8 +609,7 @@ func (s *SegmentService) pushFrame(ctx context.Context, f frames.Frame, dir proc
 // transcriber to the rest of the pipeline, enriched from the Transcriber when it
 // implements Describer.
 func (s *SegmentService) ServiceMetadataFrame() frames.ServiceMetadata {
-	mf := frames.NewSTTMetadataFrame(0)
-	mf.ServiceName = s.Name()
+	mf := frames.NewSTTMetadataFrame(s.Name(), 0)
 	var m Metadata
 	if d, ok := s.provider.(Describer); ok {
 		m = d.Metadata()

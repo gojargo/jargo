@@ -94,8 +94,7 @@ func TestServiceRecommendedTurnStrategiesAreApplied(t *testing.T) {
 	task, seen, runDone := runPair(t, pair.User())
 	defer func() { task.StopWhenDone(); <-runDone }()
 
-	md := frames.NewSTTMetadataFrame(0)
-	md.ServiceName = "some-stt"
+	md := frames.NewSTTMetadataFrame("some-stt", 0)
 	md.UserTurnStrategies = turns.ExternalStrategies(turns.ExternalStrategiesConfig{})
 	task.QueueFrame(md)
 
@@ -148,8 +147,7 @@ func TestConfiguredTurnStrategiesOverrideTheServiceRecommendation(t *testing.T) 
 	task, seen, runDone := runPair(t, pair.User())
 	defer func() { task.StopWhenDone(); <-runDone }()
 
-	md := frames.NewSTTMetadataFrame(0)
-	md.ServiceName = "some-stt"
+	md := frames.NewSTTMetadataFrame("some-stt", 0)
 	md.UserTurnStrategies = turns.ExternalStrategies(turns.ExternalStrategiesConfig{})
 	task.QueueFrame(md)
 

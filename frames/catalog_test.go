@@ -221,7 +221,7 @@ func catalog() []catalogEntry {
 		},
 		{
 			label: "STTMetadataFrame", cat: system, wantString: "ttfs_p99: 300ms",
-			build: func() frames.Frame { return frames.NewSTTMetadataFrame(300 * time.Millisecond) },
+			build: func() frames.Frame { return frames.NewSTTMetadataFrame("stt", 300*time.Millisecond) },
 		},
 		{
 			label: "UserIdleTimeoutUpdateFrame", cat: system, wantString: "timeout: 5s",
@@ -739,8 +739,7 @@ func TestServiceMetadataInterface(t *testing.T) {
 	// that defines them. Any value stands in for them here.
 	recommended := "external strategies"
 
-	stt := frames.NewSTTMetadataFrame(250 * time.Millisecond)
-	stt.ServiceName = "deepgram"
+	stt := frames.NewSTTMetadataFrame("deepgram", 250*time.Millisecond)
 	stt.UserTurnStrategies = recommended
 
 	llm := frames.NewLLMServiceMetadataFrame("openai-realtime")

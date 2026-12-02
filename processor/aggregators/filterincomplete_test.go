@@ -525,8 +525,7 @@ func runEagerFilteringTurns(t *testing.T, model *scriptedMarkerLLM, texts ...str
 	if _, err := turn.NewSmartTurnV3(); err != nil {
 		t.Skipf("the default stop strategies need the ONNX runtime: %v", err)
 	}
-	recommendation := frames.NewSTTMetadataFrame(0)
-	recommendation.ServiceName = "eager-stt"
+	recommendation := frames.NewSTTMetadataFrame("eager-stt", 0)
 	recommendation.UserTurnStrategies = turns.EagerStrategies(turns.EagerStrategiesConfig{})
 	send := []any{recommendation, pause(50 * time.Millisecond)}
 	for _, text := range texts {

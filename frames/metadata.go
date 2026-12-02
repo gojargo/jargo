@@ -106,12 +106,13 @@ type STTMetadataFrame struct {
 	TTFSP99Latency time.Duration
 }
 
-// NewSTTMetadataFrame builds an STTMetadataFrame reporting the p99
-// time-to-final-speech latency. Set ServiceName and UserTurns on the returned
-// frame to describe the service further.
-func NewSTTMetadataFrame(ttfsP99 time.Duration) *STTMetadataFrame {
+// NewSTTMetadataFrame builds an STTMetadataFrame for the named service,
+// reporting its p99 time-to-final-speech latency. Set UserTurnStrategies on the
+// returned frame to recommend turn strategies.
+func NewSTTMetadataFrame(service string, ttfsP99 time.Duration) *STTMetadataFrame {
 	return &STTMetadataFrame{
 		BaseSystemFrame: NewBaseSystemFrame("STTMetadataFrame"),
+		ServiceName:     service,
 		TTFSP99Latency:  ttfsP99,
 	}
 }
