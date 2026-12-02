@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/bus"
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/registry"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/google/uuid"
 )
 
@@ -49,6 +50,13 @@ type RunnerConfig struct {
 	HandleTerminate bool
 	// ForceGC collects garbage once every worker has finished.
 	ForceGC bool
+	// CheckDanglingTasks warns, once every worker has finished, about the
+	// tasks still running on the runner's task manager; nil defaults to true.
+	CheckDanglingTasks *bool
+	// TaskManager creates the tasks the runner runs its workers as; nil builds
+	// one. The runner is not a session: its workers run side by side, so the
+	// manager should have no loop (see tasks.NewManager).
+	TaskManager *tasks.Manager
 }
 
 // RunOptions are the choices running offers.
@@ -64,13 +72,12 @@ type RunOptions struct {
 	Worker Worker
 }
 
-// workerEntry is one worker registered on the runner, and the goroutine
-// running it.
+// workerEntry is one worker registered on the runner, and the task running it.
 type workerEntry struct {
 	worker Worker
 	// done is closed when the worker's run returns, and is nil until it has
 	// been started.
-	done chan struct{}
+	done <-chan struct{}
 }
 
 // running reports whether the worker is still going.
@@ -94,7 +101,7 @@ func (e *workerEntry) finished() bool {
 }
 
 // Runner runs workers to completion. It owns the bus they talk over, the
-// registry they find each other through, and the goroutines they run on.
+// registry they find each other through, and the task manager they run on.
 //
 // Add the workers with AddWorkers and then call Run:
 //
@@ -111,7 +118,11 @@ type Runner struct {
 	name    string
 	msgBus  *bus.Bus
 	reg     *registry.WorkerRegistry
+	tm      *tasks.Manager
 	forceGC bool
+	// checkDanglingTasks is whether the run reports the tasks left on tm once
+	// every worker has finished.
+	checkDanglingTasks bool
 
 	handleInterrupt bool
 	handleTerminate bool
@@ -141,21 +152,26 @@ type Runner struct {
 // NewRunner builds a runner.
 func NewRunner(cfg RunnerConfig) *Runner {
 	r := &Runner{
-		name:            cfg.Name,
-		msgBus:          cfg.Bus,
-		forceGC:         cfg.ForceGC,
-		handleInterrupt: cfg.HandleInterrupt == nil || *cfg.HandleInterrupt,
-		handleTerminate: cfg.HandleTerminate,
-		entries:         make(map[string]*workerEntry),
-		knownRunners:    make(map[string]struct{}),
-		shuttingDown:    make(chan struct{}),
-		autoEnd:         true,
+		name:               cfg.Name,
+		msgBus:             cfg.Bus,
+		tm:                 cfg.TaskManager,
+		forceGC:            cfg.ForceGC,
+		checkDanglingTasks: cfg.CheckDanglingTasks == nil || *cfg.CheckDanglingTasks,
+		handleInterrupt:    cfg.HandleInterrupt == nil || *cfg.HandleInterrupt,
+		handleTerminate:    cfg.HandleTerminate,
+		entries:            make(map[string]*workerEntry),
+		knownRunners:       make(map[string]struct{}),
+		shuttingDown:       make(chan struct{}),
+		autoEnd:            true,
 	}
 	if r.name == "" {
 		r.name = "runner-" + uuid.NewString()[:8]
 	}
 	if r.msgBus == nil {
 		r.msgBus = bus.NewAsyncQueueBus().Bus
+	}
+	if r.tm == nil {
+		r.tm = tasks.NewManager(nil)
 	}
 	r.reg = registry.New(r.name)
 
@@ -173,6 +189,9 @@ func (r *Runner) Bus() *bus.Bus { return r.msgBus }
 
 // WorkerRegistry is the registry this runner owns and shares with its workers.
 func (r *Runner) WorkerRegistry() *registry.WorkerRegistry { return r.reg }
+
+// TaskManager is the task manager the runner runs its workers on.
+func (r *Runner) TaskManager() *tasks.Manager { return r.tm }
 
 // AddWorkers registers workers on the runner, attaching each to the bus and
 // registry and starting it.
@@ -294,6 +313,10 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) error {
 	if r.forceGC {
 		runtime.GC()
 	}
+
+	// Reported once everything has been torn down, so only what was truly left
+	// behind is named.
+	r.printDanglingTasks()
 
 	slog.Debug("runner finished", "runner", r.name)
 	return nil
@@ -451,24 +474,25 @@ func (r *Runner) setupSignals(ctx context.Context) func() {
 	}
 }
 
-// startWorker runs one worker on a goroutine of its own.
+// startWorker runs one worker as a task of the runner's.
+//
+// The entry is marked started before the task can run, so a worker that
+// finishes at once still sees itself started when it checks whether it was the
+// last.
 func (r *Runner) startWorker(ctx context.Context, entry *workerEntry) {
 	slog.Debug("runner starting a worker", "runner", r.name, "worker", entry.worker.Name())
 
-	done := make(chan struct{})
 	r.mu.Lock()
-	entry.done = done
-	r.mu.Unlock()
-
-	go func() {
-		defer close(done)
+	defer r.mu.Unlock()
+	task := r.tm.CreateTask(ctx, "task_"+entry.worker.Name(), func(context.Context) {
+		defer r.maybeAutoEnd(entry)
 		if err := entry.worker.Run(ctx); err != nil {
 			slog.Error("worker stopped with an error",
 				"runner", r.name, "worker", entry.worker.Name(), "error", err)
 			r.Call(ctx, EventRunnerError, r, entry.worker.Name(), err)
 		}
-		r.maybeAutoEnd(entry)
-	}()
+	})
+	entry.done = task.Done()
 }
 
 // maybeAutoEnd ends the runner once the last root worker has finished, when it
@@ -519,6 +543,21 @@ func (r *Runner) stopRemainingWorkers(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		}
+	}
+}
+
+// printDanglingTasks warns about the tasks left on the runner's task manager:
+// work something started on it and never ended.
+func (r *Runner) printDanglingTasks() {
+	if !r.checkDanglingTasks {
+		return
+	}
+	var names []string
+	for _, task := range r.tm.CurrentTasks() {
+		names = append(names, task.Name())
+	}
+	if len(names) > 0 {
+		slog.Warn("dangling tasks detected", "runner", r.name, "tasks", names)
 	}
 }
 

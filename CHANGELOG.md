@@ -14,6 +14,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **The runner has a task manager.** `workers.Runner` runs each worker it
+  starts as a task named `task_<worker>` on its task manager
+  (`Runner.TaskManager`), built by the runner unless
+  `RunnerConfig.TaskManager` supplies one. Once every worker has finished and
+  the bus has stopped, the runner warns about the tasks still running on it;
+  `RunnerConfig.CheckDanglingTasks` (true by default) turns that report off.
 - **Observers can be set up.** An observer implementing
   `processor.SetupObserver` (`Setup(ctx, tm *tasks.Manager) error`) is set up
   with the worker's task manager before anything is reported to it. The

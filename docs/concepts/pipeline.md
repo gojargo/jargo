@@ -232,7 +232,10 @@ err := runner.Run(ctx, workers.RunOptions{})
 ```
 
 The runner owns the bus its workers talk over, the registry they find each
-other through, and the goroutines they run on. It ends once every root worker
+other through, and the task manager they run on (`RunnerConfig.TaskManager`
+supplies one). Once every worker has finished, it warns about the tasks still
+running on that task manager (`RunnerConfig.CheckDanglingTasks` turns the
+report off). It ends once every root worker
 has finished, so a bot with one pipeline ends when that pipeline does, and it
 cancels its workers on `SIGINT` (add `HandleTerminate` for `SIGTERM`), which
 drains a `CancelFrame` through each pipeline rather than dropping it where it

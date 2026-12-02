@@ -1,0 +1,117 @@
+package workers_test
+
+import (
+	"bytes"
+	"context"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/workers"
+)
+
+// The task managers workers run on, and the report of the tasks left on them.
+
+// syncBuffer is a buffer safe to write from the logger and read from the test.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// captureLogs sends the default logger to a buffer until the test ends. The
+// logger is global, so a test using it must not run in parallel.
+func captureLogs(t *testing.T) *syncBuffer {
+	t.Helper()
+	logs := &syncBuffer{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return logs
+}
+
+// forget starts a task on tm that runs until release ends, which nothing the
+// test runs does.
+func forget(tm *tasks.Manager, release context.Context, name string) {
+	tm.CreateTask(release, name, func(ctx context.Context) {
+		_ = tasks.Sleep(ctx, time.Hour)
+	})
+}
+
+// reported reports whether the logs name task as a dangling one.
+func reported(logs *syncBuffer, task string) bool {
+	out := logs.String()
+	return strings.Contains(out, "dangling tasks detected") && strings.Contains(out, task)
+}
+
+func TestRunnerRunsItsWorkersOnItsTaskManager(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	runner, _ := newTestRunner(t)
+	worker := newStubWorker("worker_a")
+	runner.AddWorkers(ctx, worker)
+
+	done := runInBackground(t, ctx, runner)
+	eventually(t, "the worker starts", func() bool { return worker.StartedAt() != 0 })
+
+	var names []string
+	for _, task := range runner.TaskManager().CurrentTasks() {
+		names = append(names, task.Name())
+	}
+	if !slices.Contains(names, "task_worker_a") {
+		t.Errorf("the runner's tasks are %v, want the worker's among them", names)
+	}
+
+	runner.End(ctx, "")
+	awaitRun(t, done)
+}
+
+// A task left on the runner's task manager is reported once every worker has
+// finished, unless the runner was told not to look.
+func TestRunnerReportsDanglingTasks(t *testing.T) {
+	for _, check := range []bool{true, false} {
+		logs := captureLogs(t)
+		noSignals := false
+		runner := workers.NewRunner(workers.RunnerConfig{
+			HandleInterrupt:    &noSignals,
+			CheckDanglingTasks: &check,
+		})
+		release, cancel := context.WithCancel(context.Background())
+		forget(runner.TaskManager(), release, "forgotten")
+
+		runner.Add(workers.EventRunnerReady, func(ctx context.Context, _ any, _ ...any) {
+			runner.End(ctx, "")
+		})
+		awaitRun(t, runInBackground(t, t.Context(), runner))
+		cancel()
+
+		if got := reported(logs, "forgotten"); got != check {
+			t.Errorf("check %v: dangling task reported: %v\n%s", check, got, logs.String())
+		}
+	}
+}
+
+// The runner runs on the task manager it is given.
+func TestRunnerUsesTheTaskManagerItIsGiven(t *testing.T) {
+	t.Parallel()
+	tm := tasks.NewManager(nil)
+	runner := workers.NewRunner(workers.RunnerConfig{TaskManager: tm})
+	if runner.TaskManager() != tm {
+		t.Error("the runner built a task manager of its own")
+	}
+}
