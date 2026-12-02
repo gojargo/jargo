@@ -14,6 +14,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **`llmworker.Worker.BuildTools`** returns the toolset the worker advertises,
+  and is asked again on every activation. A type embedding the worker and
+  binding itself defines its own to advertise more tools or different ones; a
+  tool it adds carrying a handler is registered by the LLM service as it is
+  advertised (with all its call options), dropped once it no longer is, and
+  what its handler queues is not held. `Config.Tools` are the worker's own
+  tools, registered and held as before.
+
 - **`llm.ToolCallOptions`** turns the call options a `frames.Tool` carries
   (`CancelOnInterruption`, `TimeoutSecs`, `CancellableByLLM`, `Cleanup`) into
   registration options, for code registering a tool's handler itself.
@@ -550,6 +558,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `ReportOnlyInitialTTFB`). Read them from `processor.Setup`.
 
 ### Removed
+
+- **Breaking:** **`llmworker.Worker.Tools`** is removed. `BuildTools` gives
+  what the worker advertises.
 
 - **Breaking:** **`frames.WithText`** is removed. Set the text through the
   `TextFrame` that `frames.AsTextFrame` returns instead.

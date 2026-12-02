@@ -32,9 +32,10 @@ type Config struct {
 	// Pipeline is the pipeline to run. Nil runs the model on its own, which is
 	// what a worker doing nothing but answering needs.
 	Pipeline processor.Processor
-	// Tools are the tools the model may call. Each is registered on the service
-	// with the call options it carries, wrapped so that what its handler queues
-	// is held until the call finishes.
+	// Tools are the worker's own tools. Each one carrying a handler is registered
+	// on the service with the call options it carries, wrapped so that what its
+	// handler queues is held until the call finishes. They are what BuildTools
+	// advertises unless a type embedding the worker builds the toolset itself.
 	Tools []frames.Tool
 	// Active reports whether the worker starts active. Nil leaves it inactive,
 	// because a worker with a model behind it is almost always started by
@@ -162,17 +163,13 @@ func (w *Worker) ToolCallActive() bool {
 	return w.inflight > 0
 }
 
-// Tools are the tools the worker registered, which is what it advertises when
-// it activates.
-func (w *Worker) Tools() []frames.Tool { return w.tools }
-
 // OnActivated advertises the tools and puts the activation's messages into the
 // conversation.
 func (w *Worker) OnActivated(ctx context.Context, args map[string]any) {
 	w.Worker.OnActivated(ctx, args)
 
-	if len(w.tools) > 0 {
-		w.QueueFrame(ctx, frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: w.advertisedTools()}))
+	if tools := w.toolBuilder().BuildTools(); len(tools) > 0 {
+		w.QueueFrame(ctx, frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: tools}))
 	}
 
 	activation := ActivationArgsFrom(args)
@@ -264,13 +261,34 @@ func (w *Worker) registerTools() {
 	}
 }
 
-// advertisedTools are the worker's tools as the model is told about them.
+// toolBuilder is a worker that builds the toolset it advertises.
+type toolBuilder interface {
+	BuildTools() []frames.Tool
+}
+
+// toolBuilder is the worker this one is bound to, so that a type embedding it
+// and building its own toolset is the one asked.
+func (w *Worker) toolBuilder() toolBuilder {
+	if b, ok := w.Self().(toolBuilder); ok {
+		return b
+	}
+	return w
+}
+
+// BuildTools returns the tools the model is told about, each time the worker
+// activates. The default is the worker's own tools, Config.Tools.
 //
-// A tool the worker registered goes out without its handler. The registration
-// is what answers it, and a tool advertised carrying a handler is one the
-// service registers itself: finding the worker's registration already there,
-// it would report it to the user as one to remove.
-func (w *Worker) advertisedTools() []frames.Tool {
+// A type embedding Worker defines its own to advertise more tools or different
+// ones, and binds itself (Bind) for the worker to call it. A tool it adds
+// carrying a handler is registered by the service as it is advertised, with the
+// call options it carries, and dropped once it no longer is; the worker does not
+// run that handler, so nothing it queues is held.
+//
+// The worker's own tools go out without their handlers. The worker registered
+// them, and a tool advertised carrying a handler is one the service registers
+// itself: finding the worker's registration already there, it would report it
+// to the user as one to remove.
+func (w *Worker) BuildTools() []frames.Tool {
 	tools := make([]frames.Tool, len(w.tools))
 	for i, t := range w.tools {
 		if _, registered := t.Handler.(llm.FunctionCallHandler); registered {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -123,18 +124,21 @@ func (b *syncBuffer) String() string {
 }
 
 // runOnService stands up a running worker whose tools are registered on svc,
-// with a sink at the end of its pipeline that records what reaches it.
-func runOnService(t *testing.T, svc *llm.Base, tools []frames.Tool) (*llmworker.Worker, *sink) {
+// with a sink at the end of its pipeline that records what reaches it. The
+// worker starts inactive, so a test activates it itself. bind, when given, is
+// called before the worker runs, for a type built on it to bind itself.
+func runOnService(
+	t *testing.T, svc *llm.Base, tools []frames.Tool, bind func(*llmworker.Worker),
+) (*llmworker.Worker, *sink) {
 	t.Helper()
 	ctx := t.Context()
 	sk := newSink()
-	off, on := false, true
+	off := false
 	w := llmworker.New(llmworker.Config{
 		Name:     "llm-worker",
 		LLM:      svc,
 		Pipeline: pipeline.New(sk),
 		Tools:    tools,
-		Active:   &on,
 		WorkerConfig: pipeline.WorkerConfig{
 			EnableRTVI:         &off,
 			EnableTurnTracking: &off,
@@ -147,6 +151,9 @@ func runOnService(t *testing.T, svc *llm.Base, tools []frames.Tool) (*llmworker.
 	}
 	t.Cleanup(msgBus.Stop)
 	w.Attach(ctx, registry.New("test-runner"), msgBus.Bus, nil)
+	if bind != nil {
+		bind(w)
+	}
 
 	runDone := make(chan error, 1)
 	go func() { runDone <- w.Run(ctx, workers.Params{}) }()
@@ -172,7 +179,7 @@ func TestAWorkersOwnToolsSyncWithoutARedundancyWarning(t *testing.T) {
 		Name:       "lookup_order",
 		Parameters: json.RawMessage(`{"type":"object"}`),
 		Handler:    llm.FunctionCallHandler(func(context.Context, llm.FunctionCallParams) error { return nil }),
-	}})
+	}}, nil)
 
 	w.OnActivated(t.Context(), nil)
 	if !waitFor(3*time.Second, sk.sawTools) {
@@ -195,5 +202,93 @@ func TestAWorkersOwnToolsSyncWithoutARedundancyWarning(t *testing.T) {
 	}
 	if item, ok := spy.seen["lookup_order"]; !ok || item.AutoRegistered {
 		t.Errorf("registry entry = %+v (present %v), want the worker's own registration", item, ok)
+	}
+}
+
+// extraToolsWorker is a worker that advertises a tool of its own building next
+// to the ones it was configured with, a new one on each activation.
+type extraToolsWorker struct {
+	*llmworker.Worker
+
+	mu     sync.Mutex
+	builds int
+}
+
+func (w *extraToolsWorker) BuildTools() []frames.Tool {
+	w.mu.Lock()
+	w.builds++
+	name := fmt.Sprintf("extra_%d", w.builds)
+	w.mu.Unlock()
+	return append(w.Worker.BuildTools(), frames.Tool{
+		Name:       name,
+		Parameters: json.RawMessage(`{"type":"object"}`),
+		Handler:    llm.FunctionCallHandler(func(context.Context, llm.FunctionCallParams) error { return nil }),
+	})
+}
+
+// toolNames are the names of the tools in a toolset.
+func toolNames(schema frames.ToolsSchema) []string {
+	names := make([]string, 0, len(schema.Standard))
+	for _, t := range schema.Standard {
+		names = append(names, t.Name)
+	}
+	return names
+}
+
+// TestAnOverriddenToolsetIsAdvertisedAndRegisteredByTheService checks what a
+// type building its own toolset gets: the toolset is built again on every
+// activation, the worker's own tools stay the worker's registrations, and a
+// tool the override adds is registered by the service, which drops it again
+// once it is no longer advertised.
+func TestAnOverriddenToolsetIsAdvertisedAndRegisteredByTheService(t *testing.T) {
+	svc := llm.New("FakeLLM", silentGen{})
+	w := &extraToolsWorker{}
+	_, sk := runOnService(t, svc, []frames.Tool{{
+		Name:       "own",
+		Parameters: json.RawMessage(`{"type":"object"}`),
+		Handler:    llm.FunctionCallHandler(func(context.Context, llm.FunctionCallParams) error { return nil }),
+	}}, func(base *llmworker.Worker) {
+		w.Worker = base
+		w.Bind(w)
+	})
+	spy := &registrySpy{}
+	if err := svc.AddExtension(spy); err != nil {
+		t.Fatal(err)
+	}
+
+	advertisedAfterActivating := func() frames.ToolsSchema {
+		t.Helper()
+		w.mu.Lock()
+		before := w.builds
+		w.mu.Unlock()
+		w.OnActivated(t.Context(), nil)
+		var schema frames.ToolsSchema
+		if !waitFor(3*time.Second, func() bool {
+			schema = sk.toolset()
+			return len(schema.Standard) == 2 && schema.Standard[1].Name == fmt.Sprintf("extra_%d", before+1)
+		}) {
+			t.Fatalf("advertised %v, want the toolset built for this activation", toolNames(schema))
+		}
+		svc.SyncToolHandlers(t.Context(), schema)
+		return schema
+	}
+
+	advertisedAfterActivating()
+	if own := spy.seen["own"]; own.AutoRegistered {
+		t.Error("the worker's own tool was taken over by the service")
+	}
+	if extra, ok := spy.seen["extra_1"]; !ok || !extra.AutoRegistered {
+		t.Errorf("extra_1 = %+v (present %v), want it registered by the service", extra, ok)
+	}
+
+	advertisedAfterActivating()
+	if _, ok := spy.seen["extra_1"]; ok {
+		t.Error("extra_1 is still registered once it is no longer advertised")
+	}
+	if _, ok := spy.seen["extra_2"]; !ok {
+		t.Error("extra_2 was not registered")
+	}
+	if _, ok := spy.seen["own"]; !ok {
+		t.Error("the worker's own tool was dropped")
 	}
 }

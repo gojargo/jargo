@@ -508,7 +508,7 @@ func TestAToolWithoutAHandlerIsAdvertisedOnly(t *testing.T) {
 	if h.llm.registered("elsewhere") {
 		t.Error("a tool with no handler was registered on the model")
 	}
-	if tools := h.worker.Tools(); len(tools) != 1 || tools[0].Name != "elsewhere" {
+	if tools := h.worker.BuildTools(); len(tools) != 1 || tools[0].Name != "elsewhere" {
 		t.Errorf("tools = %+v, want the tool still advertised", tools)
 	}
 }
