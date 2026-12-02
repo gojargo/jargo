@@ -299,6 +299,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   attached with, so a host attaching a worker itself can give it one. A
   worker attached with no runner has none. `workers.Runner.AddWorkers` passes
   itself.
+- **A job handler's task is named `<worker>::job_<job name>`**, with
+  `job_default` for a job with no name, so a dangling task report says whose
+  work was left running. It was `job::<job name>`.
 - **An unnamed worker is named after its kind and its number among the
   unnamed workers of that kind, counted from 0** (`PipelineWorker#0`,
   `LLMWorker#0`), as processors are, rather than after its Go type with one

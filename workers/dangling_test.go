@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gojargo/jargo/bus"
 	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/workers"
 )
@@ -193,4 +194,33 @@ func TestWorkerReportsDanglingTasks(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A job handler's task is named after the worker and the job, so a dangling
+// task report says whose work was left running; a job with no name is the
+// default one.
+func TestAJobHandlersTaskNamesTheWorkerAndTheJob(t *testing.T) {
+	t.Parallel()
+	tm := tasks.NewManager(nil)
+	w := &slowWorker{started: make(chan struct{})}
+	w.Base = workers.New(workers.Config{Name: "slow", TaskManager: tm}, w)
+	env := newTestEnv(t)
+	env.setup(w)
+
+	for _, m := range []*bus.JobRequestMessage{
+		{JobID: "j1"}, {JobID: "j2", JobName: "lookup"},
+	} {
+		m.From, m.To = "parent", "slow"
+		w.OnBusMessage(env.ctx, m)
+	}
+
+	want := []string{"slow::job_default", "slow::job_lookup"}
+	eventually(t, "both handlers run as named tasks", func() bool {
+		var names []string
+		for _, task := range tm.CurrentTasks() {
+			names = append(names, task.Name())
+		}
+		return slices.Contains(names, want[0]) && slices.Contains(names, want[1])
+	})
+	w.Stop(env.ctx)
 }

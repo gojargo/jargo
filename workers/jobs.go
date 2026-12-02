@@ -1,6 +1,7 @@
 package workers
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -443,7 +444,10 @@ func (w *Base) handleJobRequest(ctx context.Context, m *bus.JobRequestMessage) {
 
 	// Created detached from the job's context, so a job called off before its
 	// task runs still marks itself done.
-	w.TaskManager().CreateTask(context.WithoutCancel(jobCtx), "job::"+m.JobName, func(context.Context) {
+	// Named after the worker and the job, so a dangling task report says whose
+	// work was left running.
+	taskName := w.name + "::job_" + cmp.Or(m.JobName, "default")
+	w.TaskManager().CreateTask(context.WithoutCancel(jobCtx), taskName, func(context.Context) {
 		w.runJobHandler(jobCtx, running, m, fn, wait, release)
 	})
 
