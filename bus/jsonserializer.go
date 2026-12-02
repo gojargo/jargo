@@ -667,7 +667,7 @@ func hasExportedField(t reflect.Type) bool {
 // frameState lays a frame's base state out as plain fields, leaving out what
 // it does not carry.
 func frameState(st frames.BaseState) map[string]any {
-	m := map[string]any{"ID": st.ID, "TypeName": st.TypeName}
+	m := map[string]any{"ID": st.ID, "TypeName": st.TypeName, "Count": st.Count}
 	if st.PTS != nil {
 		m["PTS"] = *st.PTS
 	}
@@ -697,6 +697,9 @@ func frameStateFrom(m map[string]any) frames.BaseState {
 		st.ID = id
 	}
 	st.TypeName, _ = m["TypeName"].(string)
+	if n, ok := asUint64(m["Count"]); ok {
+		st.Count = n
+	}
 	if pts, ok := asUint64(m["PTS"]); ok {
 		st.PTS = new(int64(pts)) //nolint:gosec // carried from an int64
 	} else if pts, ok := m["PTS"].(int); ok {

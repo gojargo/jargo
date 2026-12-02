@@ -210,6 +210,8 @@ type BaseState struct {
 	ID uint64
 	// TypeName is the type part of the frame's name.
 	TypeName string
+	// Count is the number part of the frame's name.
+	Count uint64
 	// PTS is the presentation timestamp, nil when none is set.
 	PTS *int64
 	// BroadcastSiblingID is the id of the frame broadcast alongside it, nil
@@ -231,6 +233,7 @@ func (f *BaseFrame) State() BaseState {
 	s := BaseState{
 		ID:                   f.id,
 		TypeName:             f.typeName,
+		Count:                f.count,
 		TransportSource:      f.transportSource,
 		TransportDestination: f.transportDest,
 	}
@@ -257,6 +260,7 @@ func (f *BaseFrame) State() BaseState {
 // the counterpart of State, for a frame rebuilt from what was carried.
 func (f *BaseFrame) SetState(s BaseState) {
 	f.id = s.ID
+	f.count = s.Count
 	if s.TypeName != "" {
 		f.typeName = s.TypeName
 	}

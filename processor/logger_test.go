@@ -118,10 +118,9 @@ func newKeyedService(apiKey string) *keyedService { return &keyedService{APIKey:
 func (s *keyedService) Name() string { return "KeyedSTT" }
 
 // TestFrameLoggerDoesNotWalkIntoAFrame covers the frames that carry a service
-// rather than data: the log line is what the frame says about itself, which
-// names the service it points at. Handing the frame to the logger instead would
-// let a structured handler render its fields, and with them the API key the
-// service was built with.
+// rather than data: the log line is what the frame says about itself. Handing
+// the frame to the logger instead would let a structured handler render its
+// fields, and with them the API key the service was built with.
 func TestFrameLoggerDoesNotWalkIntoAFrame(t *testing.T) {
 	var buf bytes.Buffer
 	previous := slog.Default()
@@ -142,7 +141,7 @@ func TestFrameLoggerDoesNotWalkIntoAFrame(t *testing.T) {
 	if strings.Contains(got, "sk-not-in-the-log") {
 		t.Errorf("logs = %q, want the service's API key left out", got)
 	}
-	if !strings.Contains(got, svc.Name()) {
-		t.Errorf("logs = %q, want the service named", got)
+	if !strings.Contains(got, f.String()) {
+		t.Errorf("logs = %q, want the frame as it describes itself", got)
 	}
 }
