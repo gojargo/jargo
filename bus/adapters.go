@@ -51,8 +51,12 @@ func (contextAdapter) Serialize(obj any, serialize SerializeFunc) (map[string]an
 		}
 		out["tools"] = tools
 	}
-	if choice := c.ToolChoice(); choice != "" {
-		out["tool_choice"] = string(choice)
+	if choice := c.ToolChoice(); !choice.IsZero() {
+		encoded, err := serialize(choice)
+		if err != nil {
+			return nil, err
+		}
+		out["tool_choice"] = encoded
 	}
 	return out, nil
 }
@@ -89,8 +93,12 @@ func (contextAdapter) Deserialize(data map[string]any, deserialize DeserializeFu
 		}
 		c.SetToolsSchema(*built)
 	}
-	if choice, ok := data["tool_choice"].(string); ok {
-		c.SetToolChoice(frames.ToolChoice(choice))
+	if raw, present := data["tool_choice"]; present {
+		choice, err := decodeInto[frames.ToolChoice](raw, deserialize)
+		if err != nil {
+			return nil, fmt.Errorf("bus: the conversation's tool choice: %w", err)
+		}
+		c.SetToolChoice(choice)
 	}
 	return c, nil
 }

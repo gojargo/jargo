@@ -472,7 +472,12 @@ func (s *LLMService) handleContext(convo *frames.LLMContext, dir processor.Direc
 		return err
 	}
 	tools, choice := convo.ToolsSchema(), convo.ToolChoice()
-	op := operation{tools: &tools, toolChoice: &choice}
+	op := operation{tools: &tools}
+	// A conversation that gave no choice leaves the session's selection as it
+	// stands rather than resetting it.
+	if !choice.IsZero() {
+		op.toolChoice = &choice
+	}
 	s.mu.Lock()
 	if initial {
 		// The opening conversation becomes the history, followed by the earlier
@@ -728,13 +733,14 @@ func (s *LLMService) operate(op operation, written func()) error {
 	return nil
 }
 
-// selectTools takes the tool selection: automatic or disabled, empty meaning
-// automatic.
+// selectTools takes the tool selection: automatic or disabled, the zero choice
+// meaning automatic. Prism cannot require a tool or be told which one to call,
+// so a required or named choice is refused.
 func (s *LLMService) selectTools(choice frames.ToolChoice) error {
-	if choice != frames.ToolChoiceAuto && choice != frames.ToolChoiceNone && choice != "" {
+	if choice != frames.ToolChoiceAuto && choice != frames.ToolChoiceNone && !choice.IsZero() {
 		return settingsError("Prism supports automatic or disabled tool selection")
 	}
-	if choice == "" {
+	if choice.IsZero() {
 		choice = frames.ToolChoiceAuto
 	}
 	s.mu.Lock()

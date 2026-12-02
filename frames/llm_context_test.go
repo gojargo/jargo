@@ -99,15 +99,20 @@ func TestReplaceLastAssistantText(t *testing.T) {
 }
 
 // TestContextToolChoice checks the default and the setter, which back the
-// LLMSetToolChoiceFrame the aggregator applies.
+// LLMSetToolChoiceFrame the aggregator applies. A conversation states no choice
+// until given one, so the provider's own default applies.
 func TestContextToolChoice(t *testing.T) {
 	c := frames.NewLLMContext("system")
-	if got := c.ToolChoice(); got != frames.ToolChoiceAuto {
-		t.Errorf("ToolChoice() = %q, want auto by default", got)
+	if got := c.ToolChoice(); !got.IsZero() {
+		t.Errorf("ToolChoice() = %v, want none given by default", got)
 	}
 	c.SetToolChoice(frames.ToolChoiceNone)
 	if got := c.ToolChoice(); got != frames.ToolChoiceNone {
-		t.Errorf("ToolChoice() = %q, want none", got)
+		t.Errorf("ToolChoice() = %v, want none", got)
+	}
+	c.SetToolChoice(frames.ToolChoiceFunction("get_weather"))
+	if got := c.ToolChoice(); got != frames.ToolChoiceFunction("get_weather") {
+		t.Errorf("ToolChoice() = %v, want the named function", got)
 	}
 }
 

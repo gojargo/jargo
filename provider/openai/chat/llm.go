@@ -296,21 +296,21 @@ func NewCompatLLM(c Compat, cfg LLMConfig, opts ...llm.Option) *LLMService {
 }
 
 type chatRequest struct {
-	Model               string          `json:"model"`
-	Messages            []Message       `json:"messages"`
-	Stream              bool            `json:"stream"`
-	StreamOptions       *streamOptions  `json:"stream_options,omitempty"`
-	MaxTokens           int             `json:"max_tokens,omitempty"`
-	MaxCompletionTokens *int            `json:"max_completion_tokens,omitempty"`
-	Temperature         *float64        `json:"temperature,omitempty"`
-	TopP                *float64        `json:"top_p,omitempty"`
-	FrequencyPenalty    *float64        `json:"frequency_penalty,omitempty"`
-	PresencePenalty     *float64        `json:"presence_penalty,omitempty"`
-	Seed                *int            `json:"seed,omitempty"`
-	ServiceTier         string          `json:"service_tier,omitempty"`
-	Tools               []Tool          `json:"tools,omitempty"`
-	ToolChoice          string          `json:"tool_choice,omitempty"`
-	ResponseFormat      *ResponseFormat `json:"response_format,omitempty"`
+	Model               string            `json:"model"`
+	Messages            []Message         `json:"messages"`
+	Stream              bool              `json:"stream"`
+	StreamOptions       *streamOptions    `json:"stream_options,omitempty"`
+	MaxTokens           int               `json:"max_tokens,omitempty"`
+	MaxCompletionTokens *int              `json:"max_completion_tokens,omitempty"`
+	Temperature         *float64          `json:"temperature,omitempty"`
+	TopP                *float64          `json:"top_p,omitempty"`
+	FrequencyPenalty    *float64          `json:"frequency_penalty,omitempty"`
+	PresencePenalty     *float64          `json:"presence_penalty,omitempty"`
+	Seed                *int              `json:"seed,omitempty"`
+	ServiceTier         string            `json:"service_tier,omitempty"`
+	Tools               []Tool            `json:"tools,omitempty"`
+	ToolChoice          frames.ToolChoice `json:"tool_choice,omitzero"`
+	ResponseFormat      *ResponseFormat   `json:"response_format,omitempty"`
 	// extra are the settings' request fields the request does not model,
 	// merged over the modeled ones when it is encoded.
 	extra map[string]any
@@ -455,7 +455,7 @@ func (s *LLMService) Generate(ctx context.Context, convo *frames.LLMContext, emi
 	// A text-only generation advertises no tools, so the model has nothing to
 	// call and a reported call would be the provider inventing one.
 	reqBody.Tools = nil
-	reqBody.ToolChoice = ""
+	reqBody.ToolChoice = frames.ToolChoice{}
 	return s.generate(ctx, reqBody, textSink{emit})
 }
 

@@ -116,15 +116,16 @@ func TestSetToolsFrameAppliesAndForwards(t *testing.T) {
 // how to use them is read from the shared conversation like any other setting.
 func TestSetToolChoiceFrameIsAppliedAndConsumed(t *testing.T) {
 	convo := frames.NewLLMContext("system")
-	if got := convo.ToolChoice(); got != frames.ToolChoiceAuto {
-		t.Errorf("ToolChoice() = %q, want auto by default", got)
+	if got := convo.ToolChoice(); !got.IsZero() {
+		t.Errorf("ToolChoice() = %v, want none given by default", got)
 	}
 
 	task, seen, runDone := runAggregator(t, convo)
-	task.QueueFrame(frames.NewLLMSetToolChoiceFrame(frames.ToolChoiceRequired))
+	named := frames.ToolChoiceFunction("get_weather")
+	task.QueueFrame(frames.NewLLMSetToolChoiceFrame(named))
 
-	if !waitFor(2*time.Second, func() bool { return convo.ToolChoice() == frames.ToolChoiceRequired }) {
-		t.Errorf("ToolChoice() = %q, want required", convo.ToolChoice())
+	if !waitFor(2*time.Second, func() bool { return convo.ToolChoice() == named }) {
+		t.Errorf("ToolChoice() = %v, want the named function", convo.ToolChoice())
 	}
 	if sawFrame(seen, func(f frames.Frame) bool {
 		_, ok := f.(*frames.LLMSetToolChoiceFrame)

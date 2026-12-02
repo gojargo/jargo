@@ -192,9 +192,12 @@ type Function struct {
 // messages to send, the tools to advertise, and whether the model may or must
 // call one. Everything else on the request is the service's own configuration.
 type Params struct {
-	Messages   []Message
-	Tools      []Tool
-	ToolChoice string
+	Messages []Message
+	Tools    []Tool
+	// ToolChoice is the conversation's choice as it stands: chat completions
+	// takes every shape a conversation's choice can hold. The zero value sends
+	// none.
+	ToolChoice frames.ToolChoice
 }
 
 // MergeExtra encodes v and merges extra over the fields it produced, so a
@@ -255,11 +258,10 @@ func (a *Adapter) LLMInvocationParams(
 	}
 	out = append(out, converted...)
 
-	params := Params{Messages: out}
+	params := Params{Messages: out, ToolChoice: convo.ToolChoice()}
 	if tools := a.WithBuiltins(convo.ToolsSchema()); len(tools.Standard) > 0 ||
 		len(tools.Custom) > 0 {
 		params.Tools = a.ToProviderToolsFormat(tools)
-		params.ToolChoice = string(convo.ToolChoice())
 	}
 	return params, nil
 }

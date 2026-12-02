@@ -242,6 +242,23 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   observer no longer has its processor adopted, so no `bot-ready` is sent: let
   the worker add RTVI, or give it the observer too. The guides no longer add
   the processor by hand.
+- **A tool choice can name the tool the model must call.** **Breaking:**
+  `frames.ToolChoice` is a struct rather than a string, holding either a mode
+  (`ToolChoiceAuto`, `ToolChoiceNone`, `ToolChoiceRequired`, now variables) or
+  an object in the chat-completions `tool_choice` shape:
+  `frames.ToolChoiceFunction(name)` names a function and
+  `frames.ToolChoiceObject` takes any other object. `LLMSetToolChoiceFrame`
+  and `LLMContext.SetToolChoice` carry either, the bus carries the object form,
+  OpenAI-compatible services send it as it stands, and Rime's speech-to-speech
+  service refuses it as it refuses `required`.
+- **A conversation states no tool choice until given one.** **Breaking:**
+  `LLMContext.ToolChoice` returns the zero `ToolChoice` rather than
+  `ToolChoiceAuto` when none was set, and OpenAI-compatible services then send
+  no `tool_choice`, leaving the provider's default. A choice that was set is
+  sent whether or not tools are advertised, so Sarvam's refusal of a tool
+  choice without tools now applies to a conversation that sets one. A
+  conversation frame without a choice no longer resets Rime's tool selection
+  to automatic.
 - **The default OpenAI STT model is gpt-transcribe.**
 - **ElevenLabs batch STT and xAI STT default to English.** Clearing the
   language in a settings update restores auto-detection.

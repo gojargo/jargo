@@ -204,7 +204,7 @@ func (s *LLMSettings) checkRequest(p chat.Params) error {
 
 // checkToolParameters refuses a tool_choice sent without tools to choose from.
 func checkToolParameters(p chat.Params) error {
-	if p.ToolChoice != "" && len(p.Tools) == 0 {
+	if !p.ToolChoice.IsZero() && len(p.Tools) == 0 {
 		return errToolChoiceWithoutTools
 	}
 	return nil

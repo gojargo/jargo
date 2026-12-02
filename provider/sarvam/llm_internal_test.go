@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/provider/openai/chat"
 )
 
@@ -28,13 +29,12 @@ func TestTheDefaultBaseURLIsResolvedPerModel(t *testing.T) {
 }
 
 // TestAToolChoiceRequiresNonEmptyTools checks a tool_choice with no tools to
-// choose from is refused before it is sent. The OpenAI adapter only sends a
-// tool_choice alongside tools, so this guards what another adapter could build.
+// choose from is refused before it is sent.
 func TestAToolChoiceRequiresNonEmptyTools(t *testing.T) {
 	s := &LLMSettings{}
 	err := s.checkRequest(chat.Params{
 		Messages:   []chat.Message{{Role: chat.RoleUser, Content: "Hello"}},
-		ToolChoice: "required",
+		ToolChoice: frames.ToolChoiceRequired,
 	})
 	if err == nil || !strings.Contains(err.Error(), "requires non-empty `tools`") {
 		t.Errorf("check = %v, want the tool_choice refused", err)

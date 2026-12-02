@@ -29,7 +29,17 @@ n := convo.EstimatedTokens()
 convo.SetSystem("You are terse.") // swap the prompt mid-conversation
 convo.SetTools(tools)             // change advertised tools
 convo.SetToolChoice(frames.ToolChoiceAuto)
+convo.SetToolChoice(frames.ToolChoiceFunction("get_weather")) // must call this one
 ```
+
+A conversation states no tool choice until given one, and then none is sent:
+the provider's own default applies. A choice is a mode (`ToolChoiceAuto`,
+`ToolChoiceNone`, `ToolChoiceRequired`) or an object in the chat-completions
+`tool_choice` shape: `ToolChoiceFunction` names a function, and
+`ToolChoiceObject` takes any other object, such as an `allowed_tools` choice.
+Chat-completions services (OpenAI and the OpenAI-compatible ones) send it as it
+stands, with or without tools. Rime's speech-to-speech service accepts `auto`
+and `none` only and refuses the rest. The other services do not read it.
 
 A `Message` is a role plus text, and optionally tool calls or tool results:
 
@@ -133,7 +143,7 @@ a predictable point in the conversation rather than mid-turn.
 | `LLMMessagesAppendFrame` | Append messages. |
 | `LLMMessagesUpdateFrame` | Replace all messages. |
 | `LLMSetToolsFrame` | Change the advertised tools. |
-| `LLMSetToolChoiceFrame` | Change whether the model may or must call a tool (`ToolChoiceAuto`, `ToolChoiceNone`, `ToolChoiceRequired`). |
+| `LLMSetToolChoiceFrame` | Change whether the model may or must call a tool (`ToolChoiceAuto`, `ToolChoiceNone`, `ToolChoiceRequired`), or name the one it must call (`ToolChoiceFunction`). |
 | `LLMRunFrame` | Run the current context now, without new user input. |
 
 `LLMRunFrame` is how you make the bot speak first:

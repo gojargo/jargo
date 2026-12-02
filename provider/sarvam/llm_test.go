@@ -384,6 +384,14 @@ func TestSarvamsFieldsAreMergedWithTheCallersExtra(t *testing.T) {
 	}
 }
 
+// TestAToolChoiceWithoutToolsIsRefused checks a conversation that states a
+// tool choice but advertises no tools is refused before anything is sent.
+func TestAToolChoiceWithoutToolsIsRefused(t *testing.T) {
+	convo := hello()
+	convo.SetToolChoice(frames.ToolChoiceRequired)
+	refusedTurn(t, withModel("sarvam-105b"), convo, "requires non-empty `tools`")
+}
+
 // TestAToolChoiceWithToolsIsAllowed checks a tool_choice sent with tools goes
 // through as asked.
 func TestAToolChoiceWithToolsIsAllowed(t *testing.T) {

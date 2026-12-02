@@ -475,3 +475,27 @@ func TestUnexpectedConnectionCloseRequiresExplicitRecovery(t *testing.T) {
 		t.Errorf("%d session updates, want 1", n)
 	}
 }
+
+// TestToolSelectionIsAutomaticOrDisabled checks Prism takes automatic or
+// disabled tool selection, the zero choice meaning automatic, and refuses a
+// required or named one it has no way to honor.
+func TestToolSelectionIsAutomaticOrDisabled(t *testing.T) {
+	s := &LLMService{toolChoice: frames.ToolChoiceNone}
+	if err := s.selectTools(frames.ToolChoice{}); err != nil || s.toolChoice != frames.ToolChoiceAuto {
+		t.Errorf("zero choice: err = %v, selection = %v, want automatic", err, s.toolChoice)
+	}
+	if err := s.selectTools(frames.ToolChoiceNone); err != nil || s.toolChoice != frames.ToolChoiceNone {
+		t.Errorf("none: err = %v, selection = %v, want disabled", err, s.toolChoice)
+	}
+	for _, refused := range []frames.ToolChoice{
+		frames.ToolChoiceRequired, frames.ToolChoiceFunction("lookup"),
+	} {
+		err := s.selectTools(refused)
+		if err == nil || !strings.Contains(err.Error(), "automatic or disabled") {
+			t.Errorf("%v: err = %v, want it refused", refused, err)
+		}
+		if s.toolChoice != frames.ToolChoiceNone {
+			t.Errorf("%v: selection = %v, want the previous one kept", refused, s.toolChoice)
+		}
+	}
+}

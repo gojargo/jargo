@@ -262,46 +262,53 @@ func TestALaterCompletionDoesNotInheritEarlierUsage(t *testing.T) {
 	}
 }
 
-// TestToolChoiceIsSentWithTheTools checks the conversation's tool choice reaches
-// the endpoint, and that a request advertising no tools carries none.
-func TestToolChoiceIsSentWithTheTools(t *testing.T) {
+// TestToolChoiceIsSentAsTheConversationGivesIt checks the conversation's tool
+// choice reaches the endpoint in whichever shape it was given, and that a
+// conversation which gave none sends none, leaving the endpoint's default.
+func TestToolChoiceIsSentAsTheConversationGivesIt(t *testing.T) {
 	tools := []frames.Tool{{Name: "get_weather", Description: "weather"}}
-
-	t.Run("defaults to letting the model decide", func(t *testing.T) {
+	send := func(t *testing.T, convo *frames.LLMContext) map[string]any {
+		t.Helper()
 		srv := newLLMServer(t, sseStream(contentChunk("ok")))
 		svc := NewLLM(LLMConfig{APIKey: "k", BaseURL: srv.URL})
-		convo := frames.NewLLMContext("")
-		convo.SetTools(tools)
 		if err := svc.GenerateWithTools(t.Context(), convo, &fakeSink{}); err != nil {
 			t.Fatalf("GenerateWithTools: %v", err)
 		}
-		if srv.body["tool_choice"] != string(frames.ToolChoiceAuto) {
-			t.Errorf("tool_choice = %v, want %q", srv.body["tool_choice"], frames.ToolChoiceAuto)
+		return srv.body
+	}
+
+	t.Run("absent unless given", func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		convo.SetTools(tools)
+		if body := send(t, convo); body["tool_choice"] != nil {
+			t.Errorf("tool_choice = %v, want none sent", body["tool_choice"])
 		}
 	})
 
-	t.Run("carries what the conversation asked for", func(t *testing.T) {
-		srv := newLLMServer(t, sseStream(contentChunk("ok")))
-		svc := NewLLM(LLMConfig{APIKey: "k", BaseURL: srv.URL})
+	t.Run("a mode", func(t *testing.T) {
 		convo := frames.NewLLMContext("")
 		convo.SetTools(tools)
 		convo.SetToolChoice(frames.ToolChoiceRequired)
-		if err := svc.GenerateWithTools(t.Context(), convo, &fakeSink{}); err != nil {
-			t.Fatalf("GenerateWithTools: %v", err)
-		}
-		if srv.body["tool_choice"] != string(frames.ToolChoiceRequired) {
-			t.Errorf("tool_choice = %v, want %q", srv.body["tool_choice"], frames.ToolChoiceRequired)
+		if got := send(t, convo)["tool_choice"]; got != "required" {
+			t.Errorf("tool_choice = %v, want required", got)
 		}
 	})
 
-	t.Run("absent when no tool is advertised", func(t *testing.T) {
-		srv := newLLMServer(t, sseStream(contentChunk("ok")))
-		svc := NewLLM(LLMConfig{APIKey: "k", BaseURL: srv.URL})
-		if err := svc.GenerateWithTools(t.Context(), frames.NewLLMContext(""), &fakeSink{}); err != nil {
-			t.Fatalf("GenerateWithTools: %v", err)
+	t.Run("a named function", func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		convo.SetTools(tools)
+		convo.SetToolChoice(frames.ToolChoiceFunction("get_weather"))
+		got, _ := json.Marshal(send(t, convo)["tool_choice"])
+		if want := `{"function":{"name":"get_weather"},"type":"function"}`; string(got) != want {
+			t.Errorf("tool_choice = %s, want %s", got, want)
 		}
-		if _, ok := srv.body["tool_choice"]; ok {
-			t.Errorf("body carries a tool choice with no tools to choose from: %v", srv.body)
+	})
+
+	t.Run("given without tools", func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		convo.SetToolChoice(frames.ToolChoiceNone)
+		if got := send(t, convo)["tool_choice"]; got != "none" {
+			t.Errorf("tool_choice = %v, want none, as the conversation gave it", got)
 		}
 	})
 }

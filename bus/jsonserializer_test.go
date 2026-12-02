@@ -3,6 +3,7 @@ package bus_test
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/gojargo/jargo/bus"
@@ -123,7 +124,67 @@ func TestConversationCrossesWhole(t *testing.T) {
 		t.Errorf("messages = %+v, want the two that were sent", msgs)
 	}
 	if got.ToolChoice() != frames.ToolChoiceRequired {
-		t.Errorf("tool choice = %q, want required", got.ToolChoice())
+		t.Errorf("tool choice = %v, want required", got.ToolChoice())
+	}
+}
+
+// TestToolChoiceCrosses checks every shape of tool choice survives the trip,
+// and that a conversation which gave none comes back giving none rather than a
+// default.
+func TestToolChoiceCrosses(t *testing.T) {
+	allowed, err := frames.ToolChoiceObject(map[string]any{
+		"type": "allowed_tools",
+		"allowed_tools": map[string]any{
+			"mode":  "auto",
+			"tools": []any{map[string]any{"type": "function", "function": map[string]any{"name": "now"}}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, choice := range map[string]frames.ToolChoice{
+		"not given": {},
+		"mode":      frames.ToolChoiceAuto,
+		"function":  frames.ToolChoiceFunction("get_weather"),
+		"object":    allowed,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := frames.NewLLMContext("")
+			c.AddUserMessage("hi")
+			c.SetToolChoice(choice)
+			if got := contextRoundTrip(t, c).ToolChoice(); got != choice {
+				t.Errorf("tool choice = %v, want %v", got, choice)
+			}
+		})
+	}
+}
+
+// TestSetToolChoiceFrameCrossesWithANamedTool checks the frame carries a named
+// tool, not only a mode, and that it crosses as the object it is rather than as
+// text holding one.
+func TestSetToolChoiceFrameCrossesWithANamedTool(t *testing.T) {
+	want := frames.ToolChoiceFunction("get_weather")
+	msg := &bus.FrameMessage{
+		Frame:     frames.NewLLMSetToolChoiceFrame(want),
+		Direction: processor.Downstream,
+	}
+	raw, err := bus.NewJSONSerializer(nil).Serialize(msg)
+	if err != nil {
+		t.Fatalf("Serialize: %v", err)
+	}
+	if !strings.Contains(string(raw), `"ToolChoice":{"function":{"name":"get_weather"},"type":"function"}`) {
+		t.Errorf("wire form = %s, want the choice as an object", raw)
+	}
+	back, ok := roundTrip(t, msg).(*bus.FrameMessage)
+	if !ok {
+		t.Fatalf("a frame message came back as something else")
+	}
+	f, ok := back.Frame.(*frames.LLMSetToolChoiceFrame)
+	if !ok {
+		t.Fatalf("the frame came back as %T, want an LLMSetToolChoiceFrame", back.Frame)
+	}
+	if f.ToolChoice != want {
+		t.Errorf("tool choice = %v, want %v", f.ToolChoice, want)
 	}
 }
 

@@ -305,25 +305,30 @@ func TestToProviderToolsFormat(t *testing.T) {
 	}
 }
 
-// TestToolsAdvertisedOnParams checks the toolset and the choice travel together:
-// a conversation with no tools states no choice either, which would otherwise
-// pin a model to a toolset it was not given.
+// TestToolsAdvertisedOnParams checks the toolset and the choice reach the
+// params as the conversation holds them: chat completions takes every shape of
+// choice, so it passes through unchanged, with or without tools.
 func TestToolsAdvertisedOnParams(t *testing.T) {
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("hello")
 
-	if p := paramsOf(t, convo, adapter.Options{}); p.Tools != nil || p.ToolChoice != "" {
-		t.Errorf("tools = %+v, choice = %q, want neither sent", p.Tools, p.ToolChoice)
+	if p := paramsOf(t, convo, adapter.Options{}); p.Tools != nil || !p.ToolChoice.IsZero() {
+		t.Errorf("tools = %+v, choice = %v, want neither sent", p.Tools, p.ToolChoice)
+	}
+
+	convo.SetToolChoice(frames.ToolChoiceNone)
+	if p := paramsOf(t, convo, adapter.Options{}); p.ToolChoice != frames.ToolChoiceNone {
+		t.Errorf("choice = %v, want none passed through without tools", p.ToolChoice)
 	}
 
 	convo.SetTools([]frames.Tool{{Name: "now"}})
-	convo.SetToolChoice(frames.ToolChoiceRequired)
+	convo.SetToolChoice(frames.ToolChoiceFunction("now"))
 	p := paramsOf(t, convo, adapter.Options{})
 	if len(p.Tools) != 1 || p.Tools[0].Function.Name != "now" {
 		t.Errorf("tools = %+v, want the advertised one", p.Tools)
 	}
-	if p.ToolChoice != string(frames.ToolChoiceRequired) {
-		t.Errorf("choice = %q, want %q", p.ToolChoice, frames.ToolChoiceRequired)
+	if p.ToolChoice != frames.ToolChoiceFunction("now") {
+		t.Errorf("choice = %v, want the named function", p.ToolChoice)
 	}
 }
 

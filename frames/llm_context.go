@@ -424,20 +424,19 @@ func (c *LLMContext) SetToolsSchema(schema ToolsSchema) {
 	c.mu.Unlock()
 }
 
-// ToolChoice returns whether the model may or must call a tool. It is
-// ToolChoiceAuto unless set.
+// ToolChoice returns whether the model may or must call a tool, or which one.
+// It is the zero ToolChoice unless set, which leaves the provider's default in
+// place.
 func (c *LLMContext) ToolChoice() ToolChoice {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.toolChoice == "" {
-		return ToolChoiceAuto
-	}
 	return c.toolChoice
 }
 
-// SetToolChoice sets whether the model may or must call a tool. The same caveat
-// as SetTools applies: on a running pipeline push an [LLMSetToolChoiceFrame] so
-// realtime services learn of the change.
+// SetToolChoice sets whether the model may or must call a tool, or which one;
+// the zero ToolChoice clears it. The same caveat as SetTools applies: on a
+// running pipeline push an [LLMSetToolChoiceFrame] so realtime services learn of
+// the change.
 func (c *LLMContext) SetToolChoice(choice ToolChoice) {
 	c.mu.Lock()
 	c.toolChoice = choice
@@ -674,24 +673,14 @@ func (f *LLMSetToolsFrame) String() string {
 	return fmt.Sprintf("%s(tools: %d)", f.Name(), len(f.Tools))
 }
 
-// ToolChoice tells the model whether it may or must call a tool.
-type ToolChoice string
-
-const (
-	// ToolChoiceAuto lets the model decide whether to call a tool.
-	ToolChoiceAuto ToolChoice = "auto"
-	// ToolChoiceNone forbids tool calls.
-	ToolChoiceNone ToolChoice = "none"
-	// ToolChoiceRequired requires the model to call a tool.
-	ToolChoiceRequired ToolChoice = "required"
-)
-
-// LLMSetToolChoiceFrame changes whether the model may or must call a tool. Like
-// LLMSetToolsFrame it is applied to the shared context and forwarded downstream
-// so realtime services learn of the change. It is a data frame.
+// LLMSetToolChoiceFrame changes whether the model may or must call a tool, or
+// names the tool it must call. Like LLMSetToolsFrame it is applied to the shared
+// context and forwarded downstream so realtime services learn of the change. It
+// is a data frame.
 type LLMSetToolChoiceFrame struct {
 	BaseDataFrame
-	// ToolChoice is the new setting.
+	// ToolChoice is the new setting: a mode such as ToolChoiceRequired, or a
+	// named tool such as ToolChoiceFunction("get_weather").
 	ToolChoice ToolChoice
 }
 
