@@ -316,7 +316,7 @@ func TestJobGroupIteratesUpdates(t *testing.T) {
 	group, err := parent.JobGroup(env.ctx, []string{"worker"}, jobcontext.Request{
 		Payload: map[string]any{"work": true},
 	}, func(g *jobcontext.Group) error {
-		for e := range g.Events() {
+		for e := range g.Events(t.Context()) {
 			events = append(events, e)
 		}
 		return nil
@@ -358,7 +358,7 @@ func TestJobGroupIteratesStreamEvents(t *testing.T) {
 
 	var events []jobcontext.GroupEvent
 	if _, err := parent.JobGroup(env.ctx, []string{"worker"}, jobcontext.Request{}, func(g *jobcontext.Group) error {
-		for e := range g.Events() {
+		for e := range g.Events(t.Context()) {
 			events = append(events, e)
 		}
 		return nil
@@ -414,7 +414,7 @@ func TestJobGroupSlowReaderSeesEveryStreamedEvent(t *testing.T) {
 
 	var types []string
 	if _, err := parent.JobGroup(env.ctx, []string{"worker"}, jobcontext.Request{}, func(g *jobcontext.Group) error {
-		for e := range g.Events() {
+		for e := range g.Events(t.Context()) {
 			types = append(types, e.Type)
 			time.Sleep(time.Millisecond)
 		}
@@ -438,7 +438,7 @@ func TestJobGroupIteratesMixedEvents(t *testing.T) {
 
 	var events []jobcontext.GroupEvent
 	group, err := parent.JobGroup(env.ctx, []string{"w1", "w2"}, jobcontext.Request{}, func(g *jobcontext.Group) error {
-		for e := range g.Events() {
+		for e := range g.Events(t.Context()) {
 			events = append(events, e)
 		}
 		return nil
@@ -647,7 +647,7 @@ func TestJobIteratesEvents(t *testing.T) {
 
 	var events []jobcontext.Event
 	job, err := parent.Job(env.ctx, "worker", jobcontext.Request{}, func(j *jobcontext.Job) error {
-		for e := range j.Events() {
+		for e := range j.Events(t.Context()) {
 			events = append(events, e)
 		}
 		return nil
@@ -679,7 +679,7 @@ func TestJobStreamsData(t *testing.T) {
 
 	var events []jobcontext.Event
 	job, err := parent.Job(env.ctx, "worker", jobcontext.Request{}, func(j *jobcontext.Job) error {
-		for e := range j.Events() {
+		for e := range j.Events(t.Context()) {
 			events = append(events, e)
 		}
 		return nil
@@ -717,7 +717,7 @@ func TestJobSlowReaderSeesEveryStreamedEvent(t *testing.T) {
 
 	n := 0
 	if _, err := parent.Job(env.ctx, "worker", jobcontext.Request{}, func(j *jobcontext.Job) error {
-		for range j.Events() {
+		for range j.Events(t.Context()) {
 			n++
 			time.Sleep(time.Millisecond)
 		}
@@ -829,6 +829,74 @@ func TestJobCancelsOnContextCancellation(t *testing.T) {
 
 	_, err := parent.Job(env.ctx, "worker", jobcontext.Request{}, func(*jobcontext.Job) error {
 		return context.Canceled
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want the cancellation", err)
+	}
+
+	cancels := await[*bus.JobCancelMessage](t, env.recorder, 1)
+	if len(cancels) != 1 {
+		t.Fatalf("got %d cancels, want 1", len(cancels))
+	}
+	if cancels[0].Reason != "context exited with error" {
+		t.Errorf("reason = %q", cancels[0].Reason)
+	}
+	if got := len(parent.JobGroups()); got != 0 {
+		t.Errorf("%d groups left running, want none", got)
+	}
+}
+
+// A caller canceled while its block reads the group's events, as a tool call
+// interrupted while it waits on its workers, stops reading and calls the group
+// off: the block need not notice the cancellation itself.
+func TestJobGroupCancelsWhenCanceledWhileReadingEvents(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+
+	parent := newStubWorker("parent")
+	env.setup(parent)
+	env.setup(newStubWorker("worker"))
+
+	ctx, cancel := context.WithCancel(env.ctx)
+	defer cancel()
+	_, err := parent.JobGroup(ctx, []string{"worker"}, jobcontext.Request{}, func(g *jobcontext.Group) error {
+		time.AfterFunc(50*time.Millisecond, cancel)
+		for range g.Events(ctx) {
+		}
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want the cancellation", err)
+	}
+
+	cancels := await[*bus.JobCancelMessage](t, env.recorder, 1)
+	if len(cancels) != 1 {
+		t.Fatalf("got %d cancels, want 1", len(cancels))
+	}
+	if cancels[0].Reason != "context exited with error" {
+		t.Errorf("reason = %q", cancels[0].Reason)
+	}
+	if got := len(parent.JobGroups()); got != 0 {
+		t.Errorf("%d groups left running, want none", got)
+	}
+}
+
+// The same through a single job.
+func TestJobCancelsWhenCanceledWhileReadingEvents(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+
+	parent := newStubWorker("parent")
+	env.setup(parent)
+	env.setup(newStubWorker("worker"))
+
+	ctx, cancel := context.WithCancel(env.ctx)
+	defer cancel()
+	_, err := parent.Job(ctx, "worker", jobcontext.Request{}, func(j *jobcontext.Job) error {
+		time.AfterFunc(50*time.Millisecond, cancel)
+		for range j.Events(ctx) {
+		}
+		return nil
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want the cancellation", err)

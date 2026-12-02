@@ -264,6 +264,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **`jobcontext.Group.Events` and `jobcontext.Job.Events` take a context.**
+  The channel closes when that context ends, as well as when the job finishes,
+  so a block ranging over it stops reading once its caller is canceled.
+  `Job.NextEvent(ctx)` reads one event at a time, like `Group.NextEvent`.
 - **`processor.SetupObserver` is now the observer setup hook; the interface
   that hears of a processor being set up is `processor.SetupTimingObserver`.**
   An observer implementing `OnProcessorSetup` keeps receiving those reports
@@ -482,6 +486,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A job whose caller is canceled while it reads the job's events is called
+  off.** `RunJob` and `RunGroup` (and `Worker.Job` and `Worker.JobGroup`)
+  only called the job off when the block returned an error, and the events
+  channel ignored the caller's context, so an interrupted tool call ranging
+  over the events waited for ever and left the job running. A context that
+  ends while the block runs now calls the job off and is returned as the error.
 - **An observer registered twice is told everything once.** An observer
   listed twice in `WorkerConfig.Observers`, or both listed and passed to
   `Worker.AddObserver`, got every report twice, and removing it left the

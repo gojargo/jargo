@@ -163,19 +163,24 @@ func (g *Group) Done() <-chan struct{} { return g.done }
 
 // Events carries what the workers report while the group runs, every event in
 // the order it was reported. It is closed once the group has finished and every
-// event has been delivered, so ranging over it ends there. Range over it to the
-// end: the goroutine feeding it waits on a caller that stops reading early.
-func (g *Group) Events() <-chan GroupEvent {
+// event has been delivered, so ranging over it ends there, or once ctx ends, so
+// a caller canceled while it reads stops reading. The channel is made on the
+// first call, and that call's ctx is the one that closes it.
+func (g *Group) Events(ctx context.Context) <-chan GroupEvent {
 	g.eventsOnce.Do(func() {
 		g.events = make(chan GroupEvent)
 		go func() {
 			defer close(g.events)
 			for {
-				e, ok := g.NextEvent(context.Background())
+				e, ok := g.NextEvent(ctx)
 				if !ok {
 					return
 				}
-				g.events <- e
+				select {
+				case g.events <- e:
+				case <-ctx.Done():
+					return
+				}
 			}
 		}()
 	})

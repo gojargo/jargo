@@ -68,9 +68,11 @@ const blockFailedReason = "context exited with error"
 // The group is returned whether or not the job succeeded, so a caller can read
 // what did arrive from a group that was cut short. block may range over
 // Group.Events to see what the workers report while they work; the channel
-// closes when the group finishes. A block that returns an error calls the group
-// off and that error is returned; otherwise the error is the group's own,
-// ErrGroup when it was cut short.
+// closes when the group finishes, or when ctx ends. A block that returns an
+// error calls the group off and that error is returned, and so does ctx ending
+// while block runs, which returns ctx's error: a caller canceled mid-job, such
+// as an interrupted tool call, leaves no job running behind it. Otherwise the
+// error is the group's own, ErrGroup when it was cut short.
 func RunGroup(
 	ctx context.Context, r Requester, workerNames []string, req Request, block func(g *Group) error,
 ) (*Group, error) {
@@ -79,11 +81,9 @@ func RunGroup(
 		return nil, err
 	}
 
-	if block != nil {
-		if err := block(group); err != nil {
-			cancelGroup(ctx, r, group)
-			return group, err
-		}
+	if err := runBlock(ctx, func() error { return block(group) }, block != nil); err != nil {
+		cancelGroup(ctx, r, group)
+		return group, err
 	}
 
 	return group, group.Wait(ctx)
@@ -105,17 +105,27 @@ func RunJob(ctx context.Context, r Requester, workerName string, req Request, bl
 	}
 	job := newJob(workerName, group)
 
-	if block != nil {
-		if err := block(job); err != nil {
-			cancelGroup(ctx, r, group)
-			return job, err
-		}
+	if err := runBlock(ctx, func() error { return block(job) }, block != nil); err != nil {
+		cancelGroup(ctx, r, group)
+		return job, err
 	}
 
 	if err := group.Wait(ctx); err != nil {
 		return job, fmt.Errorf("%w: %s", ErrJob, err.Error())
 	}
 	return job, nil
+}
+
+// runBlock runs the caller's block, when there is one, and reports what makes
+// the group be called off: the block's error, or ctx having ended while it ran.
+func runBlock(ctx context.Context, block func() error, hasBlock bool) error {
+	if !hasBlock {
+		return nil
+	}
+	if err := block(); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 // cancelGroup calls a group off after the block around it failed. The
@@ -158,21 +168,37 @@ func (j *Job) Response() map[string]any {
 
 // Events carries what the worker reports while the job runs, every event in
 // the order it was reported. It is closed once the job has finished and every
-// event has been delivered, so ranging over it ends there. Range over it to
-// the end: the goroutine feeding it waits on a caller that stops reading early.
-func (j *Job) Events() <-chan Event {
+// event has been delivered, so ranging over it ends there, or once ctx ends, so
+// a caller canceled while it reads stops reading. The channel is made on the
+// first call, and that call's ctx is the one that closes it.
+func (j *Job) Events(ctx context.Context) <-chan Event {
 	j.eventsOnce.Do(func() {
 		j.events = make(chan Event)
 		go func() {
 			defer close(j.events)
 			for {
-				e, ok := j.group.NextEvent(context.Background())
+				e, ok := j.NextEvent(ctx)
 				if !ok {
 					return
 				}
-				j.events <- Event{Type: e.Type, Data: e.Data}
+				select {
+				case j.events <- e:
+				case <-ctx.Done():
+					return
+				}
 			}
 		}()
 	})
 	return j.events
+}
+
+// NextEvent returns the next event the worker reported, waiting for one. It
+// reports false once the job has finished and every event has been taken, or
+// when ctx ends first.
+func (j *Job) NextEvent(ctx context.Context) (Event, bool) {
+	e, ok := j.group.NextEvent(ctx)
+	if !ok {
+		return Event{}, false
+	}
+	return Event{Type: e.Type, Data: e.Data}, true
 }
