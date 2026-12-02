@@ -92,14 +92,14 @@ func TestSetToolsFrameAppliesAndForwards(t *testing.T) {
 		Description: "look up the weather",
 		Parameters:  json.RawMessage(`{"type":"object"}`),
 	}}
-	task.QueueFrame(frames.NewLLMSetToolsFrame(tools))
+	task.QueueFrame(frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: tools}))
 
 	got := awaitFrame(t, seen, func(f frames.Frame) bool {
 		_, ok := f.(*frames.LLMSetToolsFrame)
 		return ok
 	}, "LLMSetToolsFrame")
 
-	if fr, ok := got.(*frames.LLMSetToolsFrame); !ok || len(fr.Tools) != 1 {
+	if fr, ok := got.(*frames.LLMSetToolsFrame); !ok || len(fr.Tools.Standard) != 1 {
 		t.Errorf("forwarded frame = %v, want it to carry the new toolset", got)
 	}
 	if ctxTools := convo.Tools(); len(ctxTools) != 1 || ctxTools[0].Name != "get_weather" {

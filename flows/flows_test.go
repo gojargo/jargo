@@ -88,7 +88,7 @@ func advertisedTools(fs []frames.Frame) []frames.Tool {
 	var tools []frames.Tool
 	for _, f := range fs {
 		if set, ok := f.(*frames.LLMSetToolsFrame); ok {
-			tools = set.Tools
+			tools = set.Tools.Standard
 		}
 	}
 	return tools

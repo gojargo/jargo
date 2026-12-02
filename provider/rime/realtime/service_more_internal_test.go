@@ -393,7 +393,7 @@ func TestSettingsToolsFillersTruncationAndMetadataUpdate(t *testing.T) {
 	if got := h.peer.setting("truncation"); got != "auto" {
 		t.Errorf("truncation = %v", got)
 	}
-	h.queue(frames.NewLLMSetToolsFrame([]frames.Tool{}))
+	h.queue(frames.NewLLMSetToolsFrame(frames.ToolsSchema{}))
 	until(t, "the tools removed", func() bool { return len(h.peer.toolNames()) == 0 })
 	if len(h.convo.Tools()) != 0 {
 		t.Error("the conversation keeps the tools")
@@ -564,7 +564,7 @@ func TestRuntimeInstructionKeepsTheComposedGuidance(t *testing.T) {
 
 func TestToolsUpdateSendsCancelToolsAndTheirGuidance(t *testing.T) {
 	h := converse(t, harnessOptions{config: func(c *Config) { c.Settings.SystemInstruction = settings.Set("Support") }})
-	h.queue(frames.NewLLMSetToolsFrame([]frames.Tool{asyncLookup("stoppable_lookup", true)}))
+	h.queue(frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: []frames.Tool{asyncLookup("stoppable_lookup", true)}}))
 	until(t, "the tool advertised", func() bool { return slices.Contains(h.peer.toolNames(), "stoppable_lookup") })
 	want := []string{"stoppable_lookup", llm.CancelToolName("stoppable_lookup")}
 	if names := h.peer.toolNames(); !slices.Equal(names, want) {
@@ -574,7 +574,7 @@ func TestToolsUpdateSendsCancelToolsAndTheirGuidance(t *testing.T) {
 	if !strings.Contains(text, "ASYNC TOOL CANCELLATION:") || !strings.Contains(text, frames.AsyncToolInstructions) {
 		t.Errorf("instructions = %q, want the async guidance", text)
 	}
-	h.queue(frames.NewLLMSetToolsFrame([]frames.Tool{}))
+	h.queue(frames.NewLLMSetToolsFrame(frames.ToolsSchema{}))
 	until(t, "the tools removed", func() bool { return len(h.peer.toolNames()) == 0 })
 	if got := h.peer.setting("instructions"); got != "Support" {
 		t.Errorf("instructions = %q", got)
@@ -587,7 +587,7 @@ func TestToolsUpdateSendsCancelToolsAndTheirGuidance(t *testing.T) {
 func TestRefusedToolsUpdateRestoresToolsAndInstruction(t *testing.T) {
 	h := converse(t, harnessOptions{config: func(c *Config) { c.Settings.SystemInstruction = settings.Set("Support") }})
 	h.peer.setRefusal(kindSessionUpdate, "invalid_request")
-	h.queue(frames.NewLLMSetToolsFrame([]frames.Tool{asyncLookup("stoppable_lookup", true)}))
+	h.queue(frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: []frames.Tool{asyncLookup("stoppable_lookup", true)}}))
 	until(t, "an error", h.failed)
 	if h.svc.HasFunction("stoppable_lookup") || h.svc.HasFunction(llm.CancelToolName("stoppable_lookup")) {
 		t.Error("the refused tools' handlers are registered")
@@ -1021,7 +1021,7 @@ func TestRemovedToolUsesStandardMissingHandler(t *testing.T) {
 	}
 	h := converse(t, harnessOptions{config: func(c *Config) { c.Settings.Tools = toolset(lookup("lookup", handler)) }})
 	ref := h.peer.start(nil, nil)
-	h.queue(frames.NewLLMSetToolsFrame([]frames.Tool{}))
+	h.queue(frames.NewLLMSetToolsFrame(frames.ToolsSchema{}))
 	until(t, "the handler removed", func() bool { return !h.svc.HasFunction("lookup") })
 	h.peer.emit("response.function_call_arguments.done", object{
 		"response_id": ref, "item_id": "missing-call", "output_index": 0,

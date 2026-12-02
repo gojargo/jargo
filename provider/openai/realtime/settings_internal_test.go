@@ -454,13 +454,13 @@ func TestBuiltInToolsAreSentWhenTheServiceHasNone(t *testing.T) {
 func TestSetToolsFrameRegistersAndPrunesCarriedHandlers(t *testing.T) {
 	s, _ := offlineService(t, Config{})
 	ctx := context.Background()
-	if err := s.ProcessFrame(ctx, frames.NewLLMSetToolsFrame(sampleTools().Standard), processor.Downstream); err != nil {
+	if err := s.ProcessFrame(ctx, frames.NewLLMSetToolsFrame(sampleTools()), processor.Downstream); err != nil {
 		t.Fatalf("set tools: %v", err)
 	}
 	if !s.HasFunction("sample") {
 		t.Fatal("the advertised tool's handler was not registered")
 	}
-	if err := s.ProcessFrame(ctx, frames.NewLLMSetToolsFrame(nil), processor.Downstream); err != nil {
+	if err := s.ProcessFrame(ctx, frames.NewLLMSetToolsFrame(frames.ToolsSchema{}), processor.Downstream); err != nil {
 		t.Fatalf("clear tools: %v", err)
 	}
 	if s.HasFunction("sample") {

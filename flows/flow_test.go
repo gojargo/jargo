@@ -1093,7 +1093,7 @@ func TestConfiguredMetadataStaysOutOfTheLLMContext(t *testing.T) {
 				t.Errorf("metadata reached the conversation: %s", text)
 			}
 		case *frames.LLMSetToolsFrame:
-			for _, tool := range frame.Tools {
+			for _, tool := range frame.Tools.Standard {
 				if text := tool.Name + tool.Description + string(tool.Parameters); strings.Contains(text, "secret-") {
 					t.Errorf("metadata reached the schema of %s: %s", tool.Name, text)
 				}

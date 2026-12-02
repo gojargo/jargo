@@ -29,7 +29,7 @@ func TestTheConversationAndToolSetsStopHere(t *testing.T) {
 	if err := s.ProcessFrame(ctx, frames.NewLLMContextFrame(frames.NewLLMContext("")), processor.Downstream); err != nil {
 		t.Fatalf("context: %v", err)
 	}
-	if err := s.ProcessFrame(ctx, frames.NewLLMSetToolsFrame(nil), processor.Downstream); err != nil {
+	if err := s.ProcessFrame(ctx, frames.NewLLMSetToolsFrame(frames.ToolsSchema{}), processor.Downstream); err != nil {
 		t.Fatalf("set tools: %v", err)
 	}
 	for _, n := range sink.names() {

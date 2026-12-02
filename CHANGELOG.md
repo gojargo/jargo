@@ -225,6 +225,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **Breaking:** **`LLMSetToolsFrame` carries a whole `ToolsSchema`.**
+  `NewLLMSetToolsFrame` takes a `frames.ToolsSchema`, so tools written in one
+  provider's own format can be set mid-conversation through its `Custom`
+  tools. The context aggregators apply the whole schema, where they used to
+  replace it with the standard tools alone and drop any custom tools the
+  conversation held. Wrap a plain list as `frames.ToolsSchema{Standard: tools}`.
+
 - **Breaking:** **Frames and processors are numbered per type.** A default
   name is `"<type>#<n>"`, `n` counting the frames or processors of that type
   from 0 (`TextFrame#0`, `OpenAILLM#0`), instead of carrying the process-wide

@@ -401,7 +401,7 @@ func catalog() []catalogEntry {
 		{
 			label: "LLMSetToolsFrame", cat: data,
 			build: func() frames.Frame {
-				return frames.NewLLMSetToolsFrame([]frames.Tool{{Name: "get_weather"}})
+				return frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: []frames.Tool{{Name: "get_weather"}}})
 			},
 		},
 		{

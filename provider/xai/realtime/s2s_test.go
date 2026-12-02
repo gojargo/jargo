@@ -376,11 +376,11 @@ func TestSetToolsFrameReachesTheSession(t *testing.T) {
 	// Wait for the initial configuration so the later update is distinguishable.
 	srv.awaitMessage(t, "session.update")
 
-	task.QueueFrame(frames.NewLLMSetToolsFrame([]frames.Tool{{
+	task.QueueFrame(frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: []frames.Tool{{
 		Name:        "get_weather",
 		Description: "look up the weather",
 		Parameters:  json.RawMessage(`{"type":"object"}`),
-	}}))
+	}}}))
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {

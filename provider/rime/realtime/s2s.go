@@ -332,7 +332,7 @@ func (s *LLMService) handleFrame(f frames.Frame, dir processor.Direction) error 
 		choice := fr.ToolChoice
 		s.enqueue(operation{toolChoice: &choice})
 	case *frames.LLMSetToolsFrame:
-		s.enqueue(operation{delta: toolsDelta(frames.ToolsSchema{Standard: fr.Tools})})
+		s.enqueue(operation{delta: toolsDelta(fr.Tools)})
 	case *frames.LLMConfigureOutputFrame:
 		s.mu.Lock()
 		s.skipTTS = fr.SkipTTS

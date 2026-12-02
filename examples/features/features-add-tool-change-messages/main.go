@@ -171,11 +171,11 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 			case removeAtTurn - 1:
 				slog.Info("=== Phase 1: weather tool REMOVED. Keep asking about the weather " +
 					"to exercise hallucination scenarios. ===")
-				worker.QueueFrame(frames.NewLLMSetToolsFrame(nil))
+				worker.QueueFrame(frames.NewLLMSetToolsFrame(frames.ToolsSchema{}))
 			case readdAtTurn - 1:
 				slog.Info("=== Phase 2: weather tool RE-ADDED. Ask for the weather again. " +
 					"Does the LLM call it, or keep refusing? (THIS IS THE TEST.) ===")
-				worker.QueueFrame(frames.NewLLMSetToolsFrame(tools()))
+				worker.QueueFrame(frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: tools()}))
 			}
 		})
 

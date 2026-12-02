@@ -171,7 +171,7 @@ func (w *Worker) OnActivated(ctx context.Context, args map[string]any) {
 	w.Worker.OnActivated(ctx, args)
 
 	if len(w.tools) > 0 {
-		w.QueueFrame(ctx, frames.NewLLMSetToolsFrame(w.tools))
+		w.QueueFrame(ctx, frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: w.tools}))
 	}
 
 	activation := ActivationArgsFrom(args)

@@ -274,7 +274,7 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 		// new tools carry are registered here for the same reason: the base does
 		// that when a conversation arrives, and this service does not get one per
 		// turn.
-		s.SyncToolHandlers(ctx, frames.ToolsSchema{Standard: fr.Tools})
+		s.SyncToolHandlers(ctx, fr.Tools)
 		s.sendSessionUpdate(ctx)
 		return nil
 	case *frames.EndFrame, *frames.CancelFrame:

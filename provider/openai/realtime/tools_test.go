@@ -128,7 +128,7 @@ func TestSetToolsFrameReachesTheSession(t *testing.T) {
 		Parameters:  json.RawMessage(`{"type":"object"}`),
 	}}
 	convo.SetTools(weather)
-	task.QueueFrame(frames.NewLLMSetToolsFrame(weather))
+	task.QueueFrame(frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: weather}))
 
 	srv.awaitSessionWithTools(t, "get_weather")
 

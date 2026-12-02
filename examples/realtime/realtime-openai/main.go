@@ -222,7 +222,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 				return
 			}
 			slog.Info("Adding tools")
-			worker.QueueFrames([]frames.Frame{frames.NewLLMSetToolsFrame(append(tools(), newsTool()))})
+			worker.QueueFrames([]frames.Frame{frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: append(tools(), newsTool())})})
 			// Other session properties can be changed at runtime with an
 			// LLMUpdateSettingsFrame carrying a realtime.Settings delta. Tools in
 			// the conversation take precedence over those in the session

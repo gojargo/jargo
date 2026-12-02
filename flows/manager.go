@@ -572,7 +572,7 @@ func (fm *FlowManager) updateContext(
 	// A node's context and tools must land even if the user interrupts while
 	// they are queued, or the LLM runs with the previous node's.
 	contextFrame.Base().SetInterruptible(false)
-	toolsFrame := frames.NewLLMSetToolsFrame(tools)
+	toolsFrame := frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: tools})
 	toolsFrame.SetInterruptible(false)
 	out = append(out, contextFrame, toolsFrame)
 

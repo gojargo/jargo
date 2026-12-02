@@ -648,12 +648,14 @@ func NewLLMRunFrame() *LLMRunFrame {
 // surrounding conversation instead of racing an in-flight generation.
 type LLMSetToolsFrame struct {
 	BaseDataFrame
-	// Tools is the new toolset; nil or empty clears the tools.
-	Tools []Tool
+	// Tools is the new toolset. Tools written in one provider's own format
+	// travel in its Custom tools, keyed by format. An empty schema clears the
+	// tools.
+	Tools ToolsSchema
 }
 
 // NewLLMSetToolsFrame builds an LLMSetToolsFrame advertising tools.
-func NewLLMSetToolsFrame(tools []Tool) *LLMSetToolsFrame {
+func NewLLMSetToolsFrame(tools ToolsSchema) *LLMSetToolsFrame {
 	return &LLMSetToolsFrame{
 		BaseDataFrame: NewBaseDataFrame("LLMSetToolsFrame"),
 		Tools:         tools,

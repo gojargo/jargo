@@ -183,8 +183,8 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 		// The handlers the new tools carry are registered here for the same
 		// reason: the base does that when a conversation arrives, and this
 		// service does not get one per turn.
-		s.syncTools(fr.Tools)
-		s.SyncToolHandlers(ctx, frames.ToolsSchema{Standard: fr.Tools})
+		s.syncTools(fr.Tools.Standard)
+		s.SyncToolHandlers(ctx, fr.Tools)
 		return nil
 	case *frames.EndFrame, *frames.CancelFrame:
 		s.disconnect(ctx)

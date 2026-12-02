@@ -36,6 +36,11 @@ func developerMessages(convo *frames.LLMContext) []string {
 // for it to have been handled.
 func sendSetTools(t *testing.T, convo *frames.LLMContext, tools []frames.Tool, ps ...processor.Processor) {
 	t.Helper()
+	sendSetToolsSchema(t, convo, frames.ToolsSchema{Standard: tools}, ps...)
+}
+
+func sendSetToolsSchema(t *testing.T, _ *frames.LLMContext, tools frames.ToolsSchema, ps ...processor.Processor) {
+	t.Helper()
 	task, seen, runDone := runPair(t, ps...)
 	defer func() { task.StopWhenDone(); <-runDone }()
 	task.QueueFrame(frames.NewLLMSetToolsFrame(tools))
@@ -197,5 +202,40 @@ func TestToolChangeMessagesAnnouncedByTheAssistantHalfWhenItHandlesItFirst(t *te
 	}
 	if !strings.Contains(msgs[0], "`b`") {
 		t.Errorf("message does not name the added tool: %q", msgs[0])
+	}
+}
+
+func TestToolChangeMessagesIgnoreCustomToolChanges(t *testing.T) {
+	convo := frames.NewLLMContext("system")
+	convo.SetToolsSchema(frames.ToolsSchema{
+		Standard: toolset("a"),
+		Custom:   map[frames.AdapterType][]any{frames.AdapterTypeOpenAI: {map[string]any{"type": "web_search"}}},
+	})
+	pair := aggregators.New(convo, aggregators.WithToolChangeMessages())
+	sendSetToolsSchema(t, convo, frames.ToolsSchema{
+		Standard: toolset("a"),
+		Custom:   map[frames.AdapterType][]any{frames.AdapterTypeOpenAI: {map[string]any{"type": "file_search"}}},
+	}, pair.User())
+
+	if msgs := developerMessages(convo); len(msgs) != 0 {
+		t.Errorf("developer messages = %q, want none when only custom tools change", msgs)
+	}
+}
+
+func TestSetToolsFrameCarriesCustomTools(t *testing.T) {
+	convo := frames.NewLLMContext("system")
+	pair := aggregators.New(convo)
+	search := map[string]any{"type": "web_search"}
+	sendSetToolsSchema(t, convo, frames.ToolsSchema{
+		Standard: toolset("a"),
+		Custom:   map[frames.AdapterType][]any{frames.AdapterTypeOpenAI: {search}},
+	}, pair.User())
+
+	got := convo.ToolsSchema()
+	if len(got.Standard) != 1 || got.Standard[0].Name != "a" {
+		t.Errorf("standard tools = %+v, want [a]", got.Standard)
+	}
+	if custom := got.CustomFor(frames.AdapterTypeOpenAI); len(custom) != 1 {
+		t.Errorf("custom tools = %+v, want the web search tool", custom)
 	}
 }

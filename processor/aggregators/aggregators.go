@@ -1039,8 +1039,8 @@ func (u *UserAggregator) handleContextUpdate(
 		runLLM = fr.RunLLM
 
 	case *frames.LLMSetToolsFrame:
-		maybeAddToolChangeMessages(u.toolChangeMessages, u.context, fr.Tools)
-		u.context.SetTools(fr.Tools)
+		maybeAddToolChangeMessages(u.toolChangeMessages, u.context, fr.Tools.Standard)
+		u.context.SetToolsSchema(fr.Tools)
 		// The one frame that travels on, for a speech-to-speech service that
 		// cannot pick the change up on a next run because it never stops running.
 		if err := u.PushFrame(ctx, f, dir); err != nil {
@@ -1836,8 +1836,8 @@ func (a *AssistantAggregator) handleContextUpdate(ctx context.Context, f frames.
 		// running service learns of the change, which is what brings it this far;
 		// the two halves share the conversation, so applying it again settles
 		// nothing new and it stops here.
-		maybeAddToolChangeMessages(a.toolChangeMessages, a.context, fr.Tools)
-		a.context.SetTools(fr.Tools)
+		maybeAddToolChangeMessages(a.toolChangeMessages, a.context, fr.Tools.Standard)
+		a.context.SetToolsSchema(fr.Tools)
 		return true, nil
 	case *frames.LLMSetToolChoiceFrame:
 		a.context.SetToolChoice(fr.ToolChoice)
