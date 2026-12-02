@@ -16,7 +16,7 @@ which is deliberately tiny:
 type Frame interface {
     fmt.Stringer
     ID() uint64          // process-unique
-    Name() string        // "TextFrame#42"
+    Name() string        // "TextFrame#0": the type and its count
     Base() *BaseFrame    // optional per-frame state
     isFrame()
 }

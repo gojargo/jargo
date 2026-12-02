@@ -66,7 +66,7 @@ func NewGated(name string, cfg GatedConfig) *Gated {
 		open:    cfg.StartOpen,
 		dir:     cfg.Direction,
 	}
-	g.Base = processor.New(name, g)
+	g.Base = processor.New("GatedAggregator", g, processor.WithName(name))
 	return g
 }
 

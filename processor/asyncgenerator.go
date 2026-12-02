@@ -38,7 +38,7 @@ type AsyncGeneratorProcessor struct {
 // it with encoder.
 func NewAsyncGeneratorProcessor(name string, encoder FrameEncoder) *AsyncGeneratorProcessor {
 	p := &AsyncGeneratorProcessor{encoder: encoder, notify: make(chan struct{}, 1)}
-	p.Base = New(name, p)
+	p.Base = New("AsyncGeneratorProcessor", p, WithName(name))
 	return p
 }
 

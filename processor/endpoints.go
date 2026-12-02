@@ -21,7 +21,7 @@ type source struct {
 // upstream; downstream frames are forwarded along the chain.
 func NewSource(name string, upstream HandlerFunc) Processor {
 	s := &source{upstream: upstream}
-	s.Base = New(name, s, WithDirectMode())
+	s.Base = New("PipelineSource", s, WithDirectMode(), WithName(name))
 	return s
 }
 
@@ -62,7 +62,7 @@ type sink struct {
 // downstream; upstream frames are forwarded back along the chain.
 func NewSink(name string, downstream HandlerFunc) Processor {
 	s := &sink{downstream: downstream}
-	s.Base = New(name, s, WithDirectMode())
+	s.Base = New("PipelineSink", s, WithDirectMode(), WithName(name))
 	return s
 }
 

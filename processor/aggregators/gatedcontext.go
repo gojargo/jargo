@@ -41,7 +41,7 @@ type GatedContextConfig struct {
 // NewGatedContext builds a gate over cfg.
 func NewGatedContext(name string, cfg GatedContextConfig) *GatedContext {
 	g := &GatedContext{notifier: cfg.Notifier, startOpen: cfg.StartOpen}
-	g.Base = processor.New(name, g)
+	g.Base = processor.New("GatedLLMContextAggregator", g, processor.WithName(name))
 	return g
 }
 

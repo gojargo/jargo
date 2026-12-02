@@ -61,7 +61,7 @@ func NewProducerProcessor(
 	for _, opt := range opts {
 		opt(p)
 	}
-	p.Base = New(name, p)
+	p.Base = New("ProducerProcessor", p, WithName(name))
 	return p
 }
 
@@ -144,7 +144,7 @@ func NewConsumerProcessor(
 	for _, opt := range opts {
 		opt(c)
 	}
-	c.Base = New(name, c)
+	c.Base = New("ConsumerProcessor", c, WithName(name))
 	return c
 }
 

@@ -46,7 +46,7 @@ func NewIdleFrameProcessor(
 		timeout:  timeout,
 		types:    types,
 	}
-	p.Base = New(name, p)
+	p.Base = New("IdleFrameProcessor", p, WithName(name))
 	return p
 }
 

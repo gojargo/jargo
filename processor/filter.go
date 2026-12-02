@@ -64,7 +64,7 @@ func NewFunctionFilter(name string, allow func(frames.Frame) bool, opts ...Filte
 	if f.directMode {
 		baseOpts = append(baseOpts, WithDirectMode())
 	}
-	f.Base = New(name, f, baseOpts...)
+	f.Base = New("FunctionFilter", f, append(baseOpts, WithName(name))...)
 	return f
 }
 

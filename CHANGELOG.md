@@ -199,6 +199,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **Breaking:** **Frames and processors are numbered per type.** A default
+  name is `"<type>#<n>"`, `n` counting the frames or processors of that type
+  from 0 (`TextFrame#0`, `OpenAILLM#0`), instead of carrying the process-wide
+  id. A name a processor is given is kept as it stands: `NewFrameLogger`,
+  the filters, `NewSource`, `NewSink`, the producer and consumer, the idle
+  processor, the text transformer and the text aggregators use the name they
+  are passed as is, and name the processor after its type when it is empty.
+  `processor.WithName` gives any processor built with `processor.New` a name
+  of its own. A frame copy gets a name of its own as well as an id. Frames and
+  processors now draw their ids from one source. A classifier left unnamed is
+  numbered the same way, from 0. The service switcher's
+  filters, the tone tagger and the perception reader take default names
+  (`FunctionFilter#<n>`, `ToneTagger#<n>`, `PerceptionReader#<n>`).
 - **`processor.ProducerProcessor.AddConsumer` returns a `*tasks.Queue[frames.Frame]`**
   instead of an unexported type, so a consumer other than
   `ConsumerProcessor` can read what the producer hands over.

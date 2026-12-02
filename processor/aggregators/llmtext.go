@@ -43,26 +43,29 @@ type LLMText struct {
 	skipTTS *bool
 }
 
-// NewLLMText builds a processor grouping the model's output into sentences.
+// NewLLMText builds a processor grouping the model's output into sentences. An
+// empty name names it "LLMTextProcessor#<n>".
 func NewLLMText(name string) *LLMText {
 	return NewLLMTextWith(name, text.NewSimpleAggregator(frames.TextTypeSentence, ""))
 }
 
 // NewLLMTextWith builds a processor grouping the model's output with aggregator.
 func NewLLMTextWith(name string, aggregator text.Aggregator) *LLMText {
-	return NewLLMTextFor(name, nil, aggregator)
+	return NewLLMTextFor("LLMTextProcessor", nil, aggregator, processor.WithName(name))
 }
 
 // NewLLMTextFor builds the processor for self, a processor that embeds the
 // returned LLMText and handles frames of its own before passing them on to its
-// ProcessFrame. A nil self builds a processor of its own, as NewLLMTextWith
-// does.
-func NewLLMTextFor(name string, self processor.Processor, aggregator text.Aggregator) *LLMText {
+// ProcessFrame. typeName is self's type name, as processor.New takes it. A nil
+// self builds a processor of its own, as NewLLMTextWith does.
+func NewLLMTextFor(
+	typeName string, self processor.Processor, aggregator text.Aggregator, opts ...processor.Option,
+) *LLMText {
 	p := &LLMText{aggregator: aggregator}
 	if self == nil {
 		self = p
 	}
-	p.Base = processor.New(name, self)
+	p.Base = processor.New(typeName, self, opts...)
 	return p
 }
 

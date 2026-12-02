@@ -48,6 +48,11 @@ func (p *Logger) ProcessFrame(ctx context.Context, f frames.Frame, dir processor
 }
 ```
 
+The first argument is the processor's type name. The processor is named after
+it and its number among the processors of that type (`Logger#0`, `Logger#1`),
+unless `processor.WithName("transcripts")` gives it a name of its own, kept as
+it stands. The name is what logs, metrics and pause frames know it by.
+
 Drop it in anywhere:
 
 ```go

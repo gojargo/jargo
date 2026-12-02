@@ -26,12 +26,12 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"sync/atomic"
 	"time"
 
 	"github.com/gojargo/jargo/audio/resample"
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/instance"
 )
 
 // EventMetrics is raised after every call with its metrics, a
@@ -269,11 +269,6 @@ type Classifier interface {
 	) (map[string]ScoreResult, error)
 }
 
-// nameCounter numbers classifiers that were not given a name.
-//
-//nolint:gochecknoglobals // process-wide instance counter
-var nameCounter atomic.Uint64
-
 // Base holds what every classifier shares: its name, its events, and the typed
 // ways of asking, built on the Asker it is given. A classifier embeds it.
 //
@@ -296,10 +291,11 @@ type Base struct {
 func (*Base) classifierBase() {}
 
 // NewBase builds the base of a classifier of the named type, answering through
-// asker. name names this instance; empty uses "<typeName>#<n>".
+// asker. name names this instance; empty uses "<typeName>#<n>", n counting the
+// classifiers of that type from 0.
 func NewBase(typeName, name string, asker Asker) *Base {
 	if name == "" {
-		name = fmt.Sprintf("%s#%d", typeName, nameCounter.Add(1))
+		name = instance.Name(typeName, instance.Count(typeName))
 	}
 	b := &Base{name: name, asker: asker}
 	b.registry.Register(EventMetrics, false)

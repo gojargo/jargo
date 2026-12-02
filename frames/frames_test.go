@@ -67,12 +67,18 @@ func TestIDsAreUniqueAndIncreasing(t *testing.T) {
 	}
 }
 
+// TestNameFormat checks a frame is named after its type and its number among
+// the frames of that type, counted from 0 for each type on its own.
 func TestNameFormat(t *testing.T) {
-	const typeName = "TestNameFormatFrame"
-	bf := frames.NewBaseDataFrame(typeName)
-	want := fmt.Sprintf("%s#%d", typeName, bf.ID())
-	if got := bf.Name(); got != want {
-		t.Errorf("Name() = %q, want %q", got, want)
+	const typeName, other = "TestNameFormatFrame", "TestNameFormatOtherFrame"
+	for i := range 2 {
+		bf := frames.NewBaseDataFrame(typeName)
+		if want := fmt.Sprintf("%s#%d", typeName, i); bf.Name() != want {
+			t.Errorf("Name() = %q, want %q", bf.Name(), want)
+		}
+	}
+	if bf := frames.NewBaseDataFrame(other); bf.Name() != other+"#0" {
+		t.Errorf("Name() = %q, want %q", bf.Name(), other+"#0")
 	}
 }
 
@@ -240,7 +246,7 @@ func TestCopyIsANewFrameWithTheSameFields(t *testing.T) {
 	if !ok {
 		t.Fatalf("copy is a %T, want a *TextFrame", frames.Copy(src))
 	}
-	if cp == src || cp.ID() == src.ID() {
+	if cp == src || cp.ID() == src.ID() || cp.Name() == src.Name() {
 		t.Error("the copy shares the original's identity")
 	}
 	if pts, _ := cp.PTS(); cp.Text != "hello" || pts != 42 {

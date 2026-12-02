@@ -27,7 +27,7 @@ type Sentence struct {
 // way the rest of the framework does, in English.
 func NewSentence(name string) *Sentence {
 	s := &Sentence{}
-	s.Base = processor.New(name, s)
+	s.Base = processor.New("SentenceAggregator", s, processor.WithName(name))
 	return s
 }
 

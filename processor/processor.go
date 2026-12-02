@@ -20,6 +20,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/instance"
 	"github.com/gojargo/jargo/pipeline/capabilities"
 	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/telemetry/metrics"
@@ -156,7 +157,8 @@ type Processor interface {
 
 	// ID is a process-unique identifier for this processor.
 	ID() uint64
-	// Name is a human-readable label, "<name>#<id>".
+	// Name is a human-readable label: "<TypeName>#<n>", or the name the
+	// processor was given.
 	Name() string
 
 	// Next is the downstream processor, or nil.
@@ -217,11 +219,6 @@ type Processor interface {
 	Events() *event.Registry
 }
 
-//nolint:gochecknoglobals // process-wide id source
-var idCounter atomic.Uint64
-
-func nextID() uint64 { return idCounter.Add(1) }
-
 // Option configures a Base at construction.
 type Option func(*Base)
 
@@ -230,6 +227,12 @@ type Option func(*Base)
 // pipeline and its source and sink) that only forward frames.
 func WithDirectMode() Option {
 	return func(b *Base) { b.directMode = true }
+}
+
+// WithName names the processor name, as it stands, in place of the default
+// "<typeName>#<n>". An empty name keeps the default.
+func WithName(name string) Option {
+	return func(b *Base) { b.name = name }
 }
 
 // Base implements Processor. Embed it in a concrete processor and pass the
@@ -351,12 +354,14 @@ type Base struct {
 // processorBase seals Processor: a type is a processor by embedding Base.
 func (b *Base) processorBase() *Base { return b }
 
-// New builds a Base named name. self is the embedding processor, used to
-// dispatch to its ProcessFrame; pass nil for a plain pass-through that does not
-// override ProcessFrame.
-func New(name string, self Processor, opts ...Option) *Base {
+// New builds the Base of a processor of the type named typeName (its
+// TypeName). The processor is named "<typeName>#<n>", n counting the
+// processors of that type from 0, unless WithName gives it a name of its own.
+// self is the embedding processor, used to dispatch to its ProcessFrame; pass
+// nil for a plain pass-through that does not override ProcessFrame.
+func New(typeName string, self Processor, opts ...Option) *Base {
 	b := &Base{
-		id:         nextID(),
+		id:         instance.ID(),
 		inputQueue: newQueue(),
 		startGate:  newEvent(),
 		setupDone:  newEvent(),
@@ -382,10 +387,12 @@ func New(name string, self Processor, opts ...Option) *Base {
 	b.events.Register(EventAfterProcessFrame, true)
 	b.events.Register(EventBeforePushFrame, true)
 	b.events.Register(EventAfterPushFrame, true)
-	b.typeName = name
-	b.name = fmt.Sprintf("%s#%d", name, b.id)
+	b.typeName = typeName
 	for _, opt := range opts {
 		opt(b)
+	}
+	if b.name == "" {
+		b.name = instance.Name(typeName, instance.Count(typeName))
 	}
 	if self != nil {
 		b.self = self
@@ -401,8 +408,9 @@ func (b *Base) ID() uint64 { return b.id }
 // Name implements Processor.
 func (b *Base) Name() string { return b.name }
 
-// TypeName is the name the processor was built with, without the instance
-// number Name appends ("OpenAILLM", where Name is "OpenAILLM#3"). It names the
+// TypeName is the type name the processor was built with, without the
+// instance number the default name appends ("OpenAILLM", where Name is
+// "OpenAILLM#3"). It names the
 // kind of processor rather than this one, which is what identifies the provider
 // behind a service on its spans and what a metric is grouped by.
 func (b *Base) TypeName() string { return b.typeName }

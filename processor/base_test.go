@@ -3,6 +3,7 @@ package processor_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -104,10 +105,36 @@ func TestDirectionString(t *testing.T) {
 	}
 }
 
+// TestProcessorNames checks a processor is named after its type and its number
+// among the processors of that type, counted from 0 for each type on its own,
+// and that a name it is given is kept as it stands without counting it.
+func TestProcessorNames(t *testing.T) {
+	const typeName, other = "TestProcessorNamesA", "TestProcessorNamesB"
+	for i := range 2 {
+		if got, want := processor.New(typeName, nil).Name(), fmt.Sprintf("%s#%d", typeName, i); got != want {
+			t.Errorf("Name() = %q, want %q", got, want)
+		}
+	}
+	if got := processor.New(other, nil).Name(); got != other+"#0" {
+		t.Errorf("Name() = %q, want %q", got, other+"#0")
+	}
+
+	named := processor.New(typeName, nil, processor.WithName("my-processor"))
+	if named.Name() != "my-processor" || named.TypeName() != typeName {
+		t.Errorf("named %q of type %q, want my-processor of type %s", named.Name(), named.TypeName(), typeName)
+	}
+	if got, want := processor.New(typeName, nil).Name(), typeName+"#2"; got != want {
+		t.Errorf("Name() = %q after a named one, want %q", got, want)
+	}
+	if got := processor.NewFrameLogger("MyLogger").Name(); got != "MyLogger" {
+		t.Errorf("a logger built as MyLogger is named %q", got)
+	}
+}
+
 // TestBaseIdentityAndLinks checks the identity a processor carries and the
-// neighbors it is linked to. Name appends an instance number, so two processors
-// of the same kind are told apart on a span or in a log while TypeName still
-// names the kind.
+// neighbors it is linked to. The default name carries an instance number, so
+// two processors of the same kind are told apart on a span or in a log while
+// TypeName still names the kind.
 func TestBaseIdentityAndLinks(t *testing.T) {
 	first, second := newEcho(), newEcho()
 

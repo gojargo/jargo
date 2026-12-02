@@ -68,7 +68,7 @@ func NewFrameLogger(name string, opts ...LoggerOption) *FrameLogger {
 	for _, opt := range opts {
 		opt(l)
 	}
-	l.Base = New(name, l)
+	l.Base = New("FrameLogger", l, WithName(name))
 	return l
 }
 

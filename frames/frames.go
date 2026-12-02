@@ -46,16 +46,9 @@ import (
 	"fmt"
 	"reflect"
 	"strconv"
-	"sync/atomic"
+
+	"github.com/gojargo/jargo/internal/instance"
 )
-
-// idCounter mints a process-unique, monotonically increasing frame id. A single
-// lock-free atomic; ids start at 1, so the zero value means "no id assigned".
-//
-//nolint:gochecknoglobals // process-wide id source
-var idCounter atomic.Uint64
-
-func nextID() uint64 { return idCounter.Add(1) }
 
 // formatPTS renders a frame's presentation timestamp for String output,
 // returning the nanosecond value or "none" when the timestamp is unset.
@@ -85,7 +78,8 @@ type Frame interface {
 
 	// ID is a process-unique identifier for this frame instance.
 	ID() uint64
-	// Name is a human-readable label, "<TypeName>#<n>".
+	// Name is a human-readable label, "<TypeName>#<n>", n counting the frames
+	// of that type from 0.
 	Name() string
 
 	// Base exposes the embedded BaseFrame and the optional state it carries.
@@ -98,6 +92,7 @@ type Frame interface {
 // it with NewBaseFrame so the id and name are initialized.
 type BaseFrame struct {
 	id                 uint64
+	count              uint64
 	typeName           string
 	pts                int64
 	hasPTS             bool
@@ -119,16 +114,17 @@ const (
 )
 
 // NewBaseFrame initializes a BaseFrame for a concrete frame whose type is named
-// typeName (e.g. "TextFrame"). It assigns a unique id; the "<typeName>#<id>"
-// name is formatted on demand.
+// typeName (e.g. "TextFrame"). It assigns a unique id and the frame's number
+// among those of its type; the "<typeName>#<n>" name is formatted on demand.
 func NewBaseFrame(typeName string) BaseFrame {
-	return BaseFrame{id: nextID(), typeName: typeName}
+	return BaseFrame{id: instance.ID(), count: instance.Count(typeName), typeName: typeName}
 }
 
-// Copy returns a shallow copy of f under an id of its own: every field is
-// copied as it stands, values a field holds are shared, and the copy is a new
-// frame as far as identity goes. It is for a processor that has to send on a
-// frame it did not create, twice (see processor.Base.BroadcastFrameInstance).
+// Copy returns a shallow copy of f under an id and a name of its own: every
+// field is copied as it stands, values a field holds are shared, and the copy
+// is a new frame as far as identity goes. It is for a processor that has to
+// send on a frame it did not create, twice (see
+// processor.Base.BroadcastFrameInstance).
 func Copy(f Frame) Frame {
 	v := reflect.ValueOf(f)
 	if v.Kind() != reflect.Pointer || v.IsNil() {
@@ -140,7 +136,8 @@ func Copy(f Frame) Frame {
 	if !ok {
 		return f
 	}
-	out.Base().id = nextID()
+	out.Base().id = instance.ID()
+	out.Base().count = instance.Count(out.Base().typeName)
 	return out
 }
 
@@ -151,8 +148,8 @@ func (f *BaseFrame) Base() *BaseFrame { return f }
 // ID implements Frame.
 func (f *BaseFrame) ID() uint64 { return f.id }
 
-// Name implements Frame. The label "<typeName>#<id>" is formatted on demand.
-func (f *BaseFrame) Name() string { return f.typeName + "#" + strconv.FormatUint(f.id, 10) }
+// Name implements Frame. The label "<typeName>#<n>" is formatted on demand.
+func (f *BaseFrame) Name() string { return instance.Name(f.typeName, f.count) }
 
 // String implements fmt.Stringer and returns Name.
 func (f *BaseFrame) String() string { return f.Name() }

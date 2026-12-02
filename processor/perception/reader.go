@@ -39,7 +39,7 @@ var errNoAnswer = errors.New("perception: the classifier gave no answer for")
 
 // Config configures a Reader.
 type Config struct {
-	// Name is the processor's name. Empty is "PerceptionReader".
+	// Name is the processor's name. Empty is "PerceptionReader#<n>".
 	Name string
 	// Sources is the classifiers to ask, each with its questions and its
 	// timeout. At least one; a classifier goes in one source, and a signal's
@@ -121,16 +121,13 @@ type Reader struct {
 // New builds a Reader. It fails with ErrInvalidConfig when there are no
 // sources, or when two report the same signal or ask the same classifier.
 func New(cfg Config) (*Reader, error) {
-	if cfg.Name == "" {
-		cfg.Name = "PerceptionReader"
-	}
 	r := &Reader{
 		sources:   slices.Clone(cfg.Sources),
 		replace:   cfg.ReplacePerception,
 		clipTasks: map[int]*read{},
 		readTasks: map[*tasks.Task]struct{}{},
 	}
-	r.Base = processor.New(cfg.Name, r)
+	r.Base = processor.New("PerceptionReader", r, processor.WithName(cfg.Name))
 	if len(r.sources) == 0 {
 		return nil, fmt.Errorf("%w: %s needs at least one source", ErrInvalidConfig, r.Name())
 	}

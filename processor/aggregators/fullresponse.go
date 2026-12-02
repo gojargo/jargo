@@ -43,7 +43,7 @@ type FullResponse struct {
 // NewFullResponse builds a full-response aggregator.
 func NewFullResponse(name string) *FullResponse {
 	a := &FullResponse{}
-	a.Base = processor.New(name, a)
+	a.Base = processor.New("LLMFullResponseAggregator", a, processor.WithName(name))
 	a.Events().Register(EventCompletion, false)
 	return a
 }

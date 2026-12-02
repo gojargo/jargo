@@ -44,7 +44,7 @@ var ErrVocabulary = errors.New("tagger: vocabulary")
 // Config configures a Tagger. The zero value downloads the default release's
 // 17m model and tags with one thread.
 type Config struct {
-	// Name is the processor's name. Empty is "ToneTagger".
+	// Name is the processor's name. Empty is "ToneTagger#<n>".
 	Name string
 	// Size is the model's size: Size17M, or Size32M, which agrees with its
 	// teacher a little more often and takes nearly three times as long a
@@ -158,9 +158,6 @@ func New(cfg Config) (*Tagger, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Name == "" {
-		cfg.Name = "ToneTagger"
-	}
 	if cfg.Size == "" {
 		cfg.Size = Size17M
 	}
@@ -171,8 +168,9 @@ func New(cfg Config) (*Tagger, error) {
 		cfg.Threads = 1
 	}
 	t := &Tagger{cfg: cfg, vocabulary: vocabulary}
-	t.LLMText = aggregators.NewLLMTextFor(cfg.Name, t,
-		text.NewSkipTagsAggregator(frames.TextTypeSentence, "", formatter.ExpressionTags()))
+	t.LLMText = aggregators.NewLLMTextFor("ToneTagger", t,
+		text.NewSkipTagsAggregator(frames.TextTypeSentence, "", formatter.ExpressionTags()),
+		processor.WithName(cfg.Name))
 	t.AddTextTransformer(tts.TextTransformer{TextType: frames.TextTypeSentence, Transform: t.tag})
 	return t, nil
 }
