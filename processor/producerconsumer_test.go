@@ -97,6 +97,27 @@ func TestProducerWithoutPassthroughConsumesOnly(t *testing.T) {
 	}
 }
 
+// A consumer in another branch of a parallel pipeline hears what the producer
+// picked, which is what the two are for: one branch watching another. Without
+// passthrough the text leaves the parallel pipeline once, from the consumer.
+func TestProducerFeedsAConsumerInAnotherParallelBranch(t *testing.T) {
+	prod := processor.NewProducerProcessor("Producer", isText, processor.WithoutPassthrough())
+	cons := processor.NewConsumerProcessor("Consumer", prod)
+	par, err := pipeline.NewParallel([]processor.Processor{prod}, []processor.Processor{cons})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := collectDownstream(t, []processor.Processor{par}, func(task *pipeline.Worker) {
+		task.QueueFrame(frames.NewTextFrame("Hello!"))
+		time.Sleep(100 * time.Millisecond)
+	})
+
+	if n := countType[*frames.TextFrame](got); n != 1 {
+		t.Fatalf("got %d text frames, want only the consumed one", n)
+	}
+}
+
 // Every registered consumer gets the frame, each with its own copy.
 func TestProducerFeedsEveryConsumer(t *testing.T) {
 	prod := processor.NewProducerProcessor("Producer", isText, processor.WithoutPassthrough())
