@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/workers"
 )
 
 // TestTextTransformerKeepsFrameTypeAndFields checks every kind of text frame is
@@ -82,7 +83,7 @@ func TestTextTransformerKeepsDirection(t *testing.T) {
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewTextFrame("hello"))
 	time.Sleep(100 * time.Millisecond)
 	task.StopWhenDone()

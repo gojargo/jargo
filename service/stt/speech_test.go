@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 // runSpeechResults feeds the given results through a stream service and returns
@@ -40,7 +41,7 @@ func runSpeechResults(t *testing.T, results [][]stt.Result) []string {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// The results are delivered as fast as the service reads them; give it the
 	// moment it needs before the pipeline is stopped.
@@ -194,7 +195,7 @@ func TestSpeechBoundaryCanCarryText(t *testing.T) {
 				}
 			})
 			runDone := make(chan error, 1)
-			go func() { runDone <- task.Run(context.Background()) }()
+			go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 			time.Sleep(300 * time.Millisecond)
 			task.StopWhenDone()
 			<-runDone

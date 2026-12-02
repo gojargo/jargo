@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/notify"
+	"github.com/gojargo/jargo/workers"
 )
 
 // collectGated runs procs as a pipeline over feed and returns every frame that
@@ -34,7 +35,7 @@ func collectGated(
 	})
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	// feed ends the run itself: a gate left closed holds the frame that ends it,
 	// so those runs have to be canceled instead.
 	feed(task)

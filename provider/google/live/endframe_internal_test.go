@@ -8,6 +8,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/workers"
 )
 
 // These tests cover holding the EndFrame while the model answers.
@@ -22,7 +23,7 @@ func runningService(t *testing.T, srv *recordingSession) (*LLMService, *pipeline
 	event.On(&w.Registry, pipeline.EventPipelineStarted, func(context.Context, *frames.StartFrame) { close(started) })
 	done := make(chan struct{})
 	go func() {
-		_ = w.Run(context.Background())
+		_ = w.Run(context.Background(), workers.Params{})
 		close(done)
 	}()
 	t.Cleanup(func() {

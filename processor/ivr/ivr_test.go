@@ -18,6 +18,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/ivr"
+	"github.com/gojargo/jargo/workers"
 )
 
 // step is a frame to queue, or a pause when f is nil.
@@ -105,7 +106,7 @@ func run(t *testing.T, p *ivr.Processor, steps []step) *recorded {
 		r.add(&r.up, f)
 	})
 	done := make(chan error, 1)
-	go func() { done <- w.Run(context.Background()) }()
+	go func() { done <- w.Run(context.Background(), workers.Params{}) }()
 	for _, s := range steps {
 		if s.f == nil {
 			time.Sleep(s.pause)
@@ -282,7 +283,7 @@ func TestNavigatorHandsTheConversationOver(t *testing.T) {
 	})
 	w := pipeline.NewWorker(nav.Pipeline, pipeline.WorkerConfig{})
 	done := make(chan error, 1)
-	go func() { done <- w.Run(context.Background()) }()
+	go func() { done <- w.Run(context.Background(), workers.Params{}) }()
 
 	convo := frames.NewLLMContext("")
 	convo.SetMessages([]frames.Message{

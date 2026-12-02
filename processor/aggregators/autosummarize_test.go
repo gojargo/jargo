@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/aggregators"
+	"github.com/gojargo/jargo/workers"
 )
 
 // Summarization wired through the aggregator pair. The summarizer itself is
@@ -41,7 +42,7 @@ func summarizingPair(
 	})
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	requests := func() []*frames.LLMContextSummaryRequestFrame {
 		mu.Lock()
@@ -143,7 +144,7 @@ func TestWithoutTheOptionSummarizationOnlyHappensOnDemand(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	defer func() {
 		task.StopWhenDone()
 		select {

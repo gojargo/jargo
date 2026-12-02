@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/workers"
 )
 
 // The rate Transcribe is sent the user's audio at. It takes 8 or 16 kHz only,
@@ -87,7 +88,7 @@ func transcribeSends(t *testing.T, rate int, clip []byte) (sent []byte, opened [
 	svc := stt.NewStream("TranscribeSTT", conn, rate)
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewInputAudioRawFrame(clip, rate, 1))
 	select {
 	case sent = <-conn.sent:

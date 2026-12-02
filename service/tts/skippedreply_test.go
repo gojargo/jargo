@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/service/tts"
 	ttstext "github.com/gojargo/jargo/text"
+	"github.com/gojargo/jargo/workers"
 )
 
 // skipTTSResponse is an LLM response the LLM marked to skip TTS, as it streams
@@ -54,7 +55,7 @@ func runFrames(t *testing.T, feed []frames.Frame, procs ...processor.Processor) 
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrames(feed)
 	task.StopWhenDone()
 	select {

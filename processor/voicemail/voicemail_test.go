@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/voicemail"
+	"github.com/gojargo/jargo/workers"
 )
 
 const (
@@ -182,7 +183,7 @@ func run(t *testing.T, procs []processor.Processor, script ...any) ([]frames.Fra
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- w.Run(context.Background()) }()
+	go func() { done <- w.Run(context.Background(), workers.Params{}) }()
 	time.Sleep(50 * time.Millisecond)
 	ended := false
 	for _, step := range script {

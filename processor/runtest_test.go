@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/workers"
 )
 
 // runOptions tunes runTest.
@@ -54,7 +55,7 @@ func runTest(
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrames(send)
 	if !opts.noEndFrame {
 		task.StopWhenDone()

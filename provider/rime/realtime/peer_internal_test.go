@@ -23,6 +23,7 @@ import (
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
+	"github.com/gojargo/jargo/workers"
 )
 
 // waitTimeout bounds every wait of the tests.
@@ -741,7 +742,7 @@ func converse(t *testing.T, o harnessOptions) *harness {
 	event.On(&h.worker.Registry, pipeline.EventPipelineStarted, func(context.Context, *frames.StartFrame) {
 		close(started)
 	})
-	go func() { h.done <- h.worker.Run(context.Background()) }()
+	go func() { h.done <- h.worker.Run(context.Background(), workers.Params{}) }()
 	t.Cleanup(h.close)
 	waitFor(t, "the pipeline to start", started)
 	until(t, "the service metadata", func() bool {

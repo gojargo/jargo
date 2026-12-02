@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
+	"github.com/gojargo/jargo/workers"
 )
 
 // runProcessor runs one processor and collects the text frames that reach the
@@ -28,7 +29,7 @@ func runProcessor(t *testing.T, p processor.Processor) (*pipeline.Worker, chan f
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	return task, seen, runDone
 }
 

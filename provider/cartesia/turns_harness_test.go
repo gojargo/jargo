@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 const frameDuration = 20 * time.Millisecond
@@ -59,7 +60,7 @@ func run(t *testing.T, svc *stt.StreamService, d time.Duration, inject ...inject
 	})
 	start := time.Now()
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	for i := range int(d / frameDuration) {
 		for _, in := range inject {
 			if in.after == i {

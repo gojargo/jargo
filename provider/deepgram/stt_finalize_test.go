@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/workers"
 )
 
 // dgResults is a live transcription result as Deepgram sends it.
@@ -84,7 +85,7 @@ func runTranscription(t *testing.T, endpoint string) *transcriptionRun {
 			run.got <- f
 		}
 	})
-	go func() { run.done <- run.task.Run(context.Background()) }()
+	go func() { run.done <- run.task.Run(context.Background(), workers.Params{}) }()
 	// Audio sent before the session is open is held for it, and a finalize asked
 	// of no session is not sent at all.
 	deadline := time.Now().Add(3 * time.Second)

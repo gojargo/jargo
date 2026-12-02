@@ -237,7 +237,7 @@ task := pipeline.NewWorker(pipe, pipeline.WorkerConfig{
 		attribute.String("langfuse.user.id", userID),
 	},
 })
-task.Run(ctx)
+task.Run(ctx, workers.Params{})
 ```
 
 The session is one trace, shaped like the conversation it recorded:

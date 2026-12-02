@@ -9,6 +9,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/audiobuffer"
+	"github.com/gojargo/jargo/workers"
 )
 
 func TestRecordsAndMergesTracks(t *testing.T) {
@@ -46,7 +47,7 @@ func TestRecordsAndMergesTracks(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(proc), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// 400 samples of user audio and 400 of bot audio at the output rate.
 	user := make([]byte, 800)
@@ -121,7 +122,7 @@ func TestTurnAudioIsReportedOncePerTurn(t *testing.T) {
 	// defaults to 2.5 seconds.
 	task := pipeline.NewWorker(pipeline.New(proc), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	audio := make([]byte, 800)
 	for i := range audio {

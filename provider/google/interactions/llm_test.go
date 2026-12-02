@@ -20,6 +20,7 @@ import (
 	"github.com/gojargo/jargo/internal/providertest"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/workers"
 )
 
 //nolint:gochecknoglobals // test fixtures
@@ -211,7 +212,7 @@ func runContext(
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- worker.Run(context.Background()) }()
+	go func() { done <- worker.Run(context.Background(), workers.Params{}) }()
 	worker.QueueFrame(frames.NewLLMContextFrame(convo))
 	select {
 	case <-ended:

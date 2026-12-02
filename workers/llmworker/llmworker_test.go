@@ -243,7 +243,7 @@ func newHarness(t *testing.T, holder **harness, defer_ *bool, build func(**harne
 	w.Attach(ctx, registry.New("test-runner"), msgBus.Bus)
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- w.Run(ctx) }()
+	go func() { runDone <- w.Run(ctx, workers.Params{}) }()
 	t.Cleanup(func() {
 		// There is no runner here to turn an end request into a stop, so the
 		// worker is stopped directly.

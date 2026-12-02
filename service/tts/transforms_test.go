@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/tts"
 	ttstext "github.com/gojargo/jargo/text"
+	"github.com/gojargo/jargo/workers"
 )
 
 // errTransform is what a failing transform reports.
@@ -66,7 +67,7 @@ func newTransformHarness(t *testing.T, agg ttstext.Aggregator) *transformHarness
 func (h *transformHarness) runTurn(t *testing.T, texts ...string) {
 	t.Helper()
 	runDone := make(chan error, 1)
-	go func() { runDone <- h.task.Run(context.Background()) }()
+	go func() { runDone <- h.task.Run(context.Background(), workers.Params{}) }()
 
 	h.task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 	for _, text := range texts {

@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/workers"
 )
 
 // gatedLookup is a tool whose result waits until the returned function is
@@ -392,7 +393,7 @@ func runService(t *testing.T, svc *LLMService, wait time.Duration, fs ...frames.
 	up := newCapture(processor.Upstream)
 	w := pipeline.NewWorker(pipeline.New(up, svc), pipeline.WorkerConfig{})
 	done := make(chan error, 1)
-	go func() { done <- w.Run(context.Background()) }()
+	go func() { done <- w.Run(context.Background(), workers.Params{}) }()
 	w.QueueFrames(fs)
 	time.Sleep(wait)
 	w.QueueFrame(frames.NewEndFrame())

@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/workers"
 )
 
 // handOffSynth stands for a provider holding a connection of its own: RunTTS
@@ -58,7 +59,7 @@ func processingMetrics(t *testing.T, syn tts.Synthesizer, text string) int {
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrames([]frames.Frame{
 		frames.NewLLMFullResponseStartFrame(), frames.NewLLMTextFrame(text), frames.NewLLMFullResponseEndFrame(),
 	})

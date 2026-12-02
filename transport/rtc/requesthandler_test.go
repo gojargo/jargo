@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/rtc"
+	"github.com/gojargo/jargo/workers"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 )
@@ -137,7 +138,7 @@ func runEcho(t *testing.T, conn *rtc.Connection) {
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { _ = task.Run(ctx); close(done) }()
+	go func() { _ = task.Run(ctx, workers.Params{}); close(done) }()
 	t.Cleanup(func() {
 		cancel()
 		select {

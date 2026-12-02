@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/tts"
 	ttstext "github.com/gojargo/jargo/text"
+	"github.com/gojargo/jargo/workers"
 )
 
 // clearingSpy records which of the aggregator's two clearing hooks it was
@@ -59,7 +60,7 @@ func TestInterruptionTellsTheTextAggregatorItWasInterrupted(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 	task.QueueFrame(frames.NewLLMTextFrame("half a "))

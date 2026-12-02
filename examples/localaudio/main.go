@@ -21,6 +21,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/localaudio"
+	"github.com/gojargo/jargo/workers"
 )
 
 const sampleRate = 24000
@@ -48,7 +49,7 @@ func main() {
 	defer stop()
 
 	slog.Info("local echo started; speak into the mic (Ctrl-C to stop)")
-	if err := task.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+	if err := task.Run(ctx, workers.Params{}); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("pipeline ended", "err", err)
 	}
 	slog.Info("local echo stopped")

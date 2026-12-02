@@ -53,7 +53,7 @@ func runWorker(t *testing.T, w *pipeline.Worker) chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if err := w.Run(context.Background()); err != nil {
+		if err := w.Run(context.Background(), workers.Params{}); err != nil {
 			t.Errorf("run: %v", err)
 		}
 	}()

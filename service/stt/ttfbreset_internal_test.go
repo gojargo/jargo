@@ -9,6 +9,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/workers"
 )
 
 // ttfbCounter counts the time-to-first-byte measurements reaching the end of the
@@ -67,7 +68,7 @@ func runMeasured(
 		w.observe(ctx, f)
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	return task, func() {
 		task.StopWhenDone()
 		select {

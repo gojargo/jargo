@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/workers"
 )
 
 // warningRecorder is a log handler keeping the message of every record at
@@ -128,7 +129,7 @@ func runTurn(t *testing.T, convo *frames.LLMContext, handle http.HandlerFunc) (*
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- worker.Run(context.Background()) }()
+	go func() { runDone <- worker.Run(context.Background(), workers.Params{}) }()
 	t.Cleanup(func() {
 		worker.StopWhenDone()
 		<-runDone

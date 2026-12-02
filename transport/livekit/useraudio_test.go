@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
+	"github.com/gojargo/jargo/workers"
 )
 
 // constPCM is constant-valued 16-bit mono PCM at 48 kHz, ms long.
@@ -196,7 +197,7 @@ func pushParticipants(t *testing.T, opts options, audio []participantAudio) []fr
 	started := make(chan struct{})
 	event.On(&w.Registry, pipeline.EventPipelineStarted, func(context.Context, *frames.StartFrame) { close(started) })
 	done := make(chan error, 1)
-	go func() { done <- w.Run(context.Background()) }()
+	go func() { done <- w.Run(context.Background(), workers.Params{}) }()
 	select {
 	case <-started:
 	case <-time.After(3 * time.Second):

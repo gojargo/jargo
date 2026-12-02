@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/workers"
 )
 
 // runThrough runs feed through p, pausing after each frame so system frames do
@@ -27,7 +28,7 @@ func runThrough(t *testing.T, p processor.Processor, feed ...frames.Frame) []fra
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	for _, f := range feed {
 		task.QueueFrame(f)
 		time.Sleep(20 * time.Millisecond)

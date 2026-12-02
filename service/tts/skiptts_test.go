@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/workers"
 )
 
 const skipSampleRate = 16000
@@ -57,7 +58,7 @@ func runResponse(t *testing.T, skipStamp *bool) (spoken []string, reached []fram
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(t.Context()) }()
+	go func() { done <- task.Run(t.Context(), workers.Params{}) }()
 
 	start := frames.NewLLMFullResponseStartFrame()
 	start.SkipTTS = skipStamp
@@ -151,7 +152,7 @@ func runAggregated(
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(t.Context()) }()
+	go func() { done <- task.Run(t.Context(), workers.Params{}) }()
 
 	queued := []frames.Frame{frames.NewLLMFullResponseStartFrame()}
 	for _, u := range units {

@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/workers"
 )
 
 func TestExpressionAdapterFollowsTheModel(t *testing.T) {
@@ -55,7 +56,7 @@ func recordedRequests(t *testing.T, cfg Config, reply string) []map[string]any {
 		Params: pipeline.Params{EnableExpressiveConversation: true},
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrames([]frames.Frame{
 		frames.NewLLMFullResponseStartFrame(),
 		frames.NewLLMTextFrame(reply),

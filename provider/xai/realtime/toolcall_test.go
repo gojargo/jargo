@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/provider/xai/realtime"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/workers"
 )
 
 // A realtime model asks for a tool by announcing the call and then writing its
@@ -173,7 +174,7 @@ func toolSession(t *testing.T, srv *toolSessionServer, tools []frames.Tool) (*pi
 		pipeline.WorkerConfig{},
 	)
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	t.Cleanup(func() { task.StopWhenDone(); <-done })
 
 	task.QueueFrame(frames.NewLLMContextFrame(convo))

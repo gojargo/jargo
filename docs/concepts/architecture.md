@@ -48,7 +48,7 @@ procs := []processor.Processor{
     agg.User(), llm, tts, t.Output(), agg.Assistant(),
 }
 task := pipeline.NewWorker(pipeline.New(procs...), pipeline.WorkerConfig{})
-task.Run(ctx)
+task.Run(ctx, workers.Params{})
 ```
 
 Two things about that order are worth noticing now, because they explain most of

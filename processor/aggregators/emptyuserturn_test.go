@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/workers"
 )
 
 const (
@@ -130,7 +131,7 @@ func runScript(t *testing.T, s script, ps ...processor.Processor) {
 	t.Helper()
 	task := pipeline.NewWorker(pipeline.New(ps...), pipeline.WorkerConfig{IdleTimeout: -1})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	time.Sleep(50 * time.Millisecond)
 	for _, step := range s {
 		switch v := step.(type) {

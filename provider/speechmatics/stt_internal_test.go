@@ -20,6 +20,7 @@ import (
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 // The default drives turn events and endpointing, so it is pinned.
@@ -329,7 +330,7 @@ func runTranscripts(t *testing.T, cfg Config, reply []map[string]any, before ...
 		task.QueueFrame(f)
 	}
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	t.Cleanup(func() {
 		task.StopWhenDone()
 		select {
@@ -413,7 +414,7 @@ func TestSpeakersResultIsReported(t *testing.T) {
 	event.On(svc.Events(), EventSpeakersResult, func(_ context.Context, msg map[string]any) { got <- msg })
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{IdleTimeout: -1})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	defer func() {
 		task.StopWhenDone()
 		<-done

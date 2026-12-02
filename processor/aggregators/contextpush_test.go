@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/aggregators"
+	"github.com/gojargo/jargo/workers"
 )
 
 // Tests for the run a tool result or an appended message asks for when the push
@@ -57,7 +58,7 @@ func newAssistantHarness(t *testing.T, convo *frames.LLMContext) *assistantHarne
 	})
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- h.task.Run(context.Background()) }()
+	go func() { runDone <- h.task.Run(context.Background(), workers.Params{}) }()
 	t.Cleanup(func() {
 		h.task.StopWhenDone()
 		select {

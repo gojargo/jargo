@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 // realtimeMetadata is what a realtime LLM service broadcasts about itself.
@@ -87,7 +88,7 @@ func runRealtimePair(t *testing.T, opts ...aggregators.Option) (
 	task := pipeline.NewWorker(
 		pipeline.New(pair.User(), pair.Assistant()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	return task, convo, runDone
 }
 
@@ -249,7 +250,7 @@ func TestExplicitRealtimeModeTranscriptOpensNoTurn(t *testing.T) {
 	})
 	task := pipeline.NewWorker(pipeline.New(pair.User(), pair.Assistant()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	defer func() {
 		task.Cancel(context.Background(), "")
 		<-runDone
@@ -288,7 +289,7 @@ func runRealtimeAppend(
 		mu.Unlock()
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(f)
 	flushPipeline(t, task)

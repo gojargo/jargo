@@ -10,6 +10,7 @@ import (
 	jevent "github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/workers"
 )
 
 // turnErrors runs one turn through a WebSocket service answered with events,
@@ -42,7 +43,7 @@ func turnErrors(t *testing.T, events_ ...string) []*frames.ErrorFrame {
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	convo := frames.NewLLMContext("be brief")
 	convo.AddUserMessage("hello")
 	task.QueueFrame(frames.NewLLMContextFrame(convo))

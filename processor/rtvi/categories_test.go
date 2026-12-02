@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/rtvi"
+	"github.com/gojargo/jargo/workers"
 )
 
 func off() *bool { v := false; return &v }
@@ -274,7 +275,7 @@ func collectFrom(t *testing.T, ignore bool) []rtvi.Message {
 	})
 
 	done := make(chan error, 1)
-	go func() { done <- task.Run(t.Context()) }()
+	go func() { done <- task.Run(t.Context(), workers.Params{}) }()
 
 	// Let the observer's own goroutine catch up before the run is ended, since
 	// whatever is still queued for it when the pipeline stops is dropped.

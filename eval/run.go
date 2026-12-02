@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
+	"github.com/gojargo/jargo/workers"
 )
 
 // Bot builds the bot's pipeline task around the harness-provided transport
@@ -137,7 +138,7 @@ func Handler(buildBot Bot) http.Handler {
 			<-tr.Done() // the client disconnected or the socket closed
 			cancel()
 		}()
-		_ = buildBot(tr.Input(), tr.Output()).Run(ctx)
+		_ = buildBot(tr.Input(), tr.Output()).Run(ctx, workers.Params{})
 	})
 }
 

@@ -486,7 +486,7 @@ func (r *Runner) startWorker(ctx context.Context, entry *workerEntry) {
 	defer r.mu.Unlock()
 	task := r.tm.CreateTask(ctx, "task_"+entry.worker.Name(), func(context.Context) {
 		defer r.maybeAutoEnd(entry)
-		if err := entry.worker.Run(ctx); err != nil {
+		if err := entry.worker.Run(ctx, Params{TaskManager: r.tm}); err != nil {
 			slog.Error("worker stopped with an error",
 				"runner", r.name, "worker", entry.worker.Name(), "error", err)
 			r.Call(ctx, EventRunnerError, r, entry.worker.Name(), err)

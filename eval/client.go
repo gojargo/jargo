@@ -37,6 +37,7 @@ import (
 	"github.com/gojargo/jargo/service/wsutil"
 	"github.com/gojargo/jargo/transport/wsclient"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
+	"github.com/gojargo/jargo/workers"
 )
 
 // The harness's connection to the bot under test.
@@ -805,7 +806,7 @@ func (c *Client) Start(ctx context.Context) error {
 
 	c.runDone = make(chan error, 1)
 	go func() {
-		err := c.worker.Run(context.WithoutCancel(ctx))
+		err := c.worker.Run(context.WithoutCancel(ctx), workers.Params{})
 		if err != nil && !c.stopping.Load() {
 			// The worker fails to run when its processors cannot be set up,
 			// and the transport connects to the bot as it is set up: a refused

@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/workers"
 )
 
 // pauseHarness runs a TTS base with pausing configured, and reports what reaches
@@ -83,7 +84,7 @@ func newPauseHarnessWith(t *testing.T, opts tts.PauseOptions, syn tts.Synthesize
 		}
 	})
 
-	go func() { h.runDone <- h.task.Run(context.Background()) }()
+	go func() { h.runDone <- h.task.Run(context.Background(), workers.Params{}) }()
 	t.Cleanup(func() {
 		h.task.Cancel(t.Context(), "")
 		select {

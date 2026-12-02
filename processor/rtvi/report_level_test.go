@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/rtvi"
+	"github.com/gojargo/jargo/workers"
 )
 
 // observerHarness runs frames through an observer built with params and returns
@@ -57,7 +58,7 @@ func observerHarness(t *testing.T, params rtvi.ObserverParams, queue ...frames.F
 	}
 
 	done := make(chan error, 1)
-	go func() { done <- task.Run(t.Context()) }()
+	go func() { done <- task.Run(t.Context(), workers.Params{}) }()
 	for _, f := range queue {
 		task.QueueFrame(f)
 		// Queued one at a time rather than all at once, because the events that

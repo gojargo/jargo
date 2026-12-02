@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/rtc"
+	"github.com/gojargo/jargo/workers"
 )
 
 // eventPair connects a test client through a request handler and runs a
@@ -57,7 +58,7 @@ func runWorker(t *testing.T, w *pipeline.Worker) (context.CancelFunc, <-chan str
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { _ = w.Run(ctx); close(done) }()
+	go func() { _ = w.Run(ctx, workers.Params{}); close(done) }()
 	t.Cleanup(func() {
 		cancel()
 		<-done

@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/rtvi"
+	"github.com/gojargo/jargo/workers"
 )
 
 // openEndedLLM answers with text but never ends the response, leaving the
@@ -87,7 +88,7 @@ func TestSendTextRunImmediatelyCommitsBeforeAppending(t *testing.T) {
 		pipeline.WorkerConfig{},
 	)
 	done := make(chan error, 1)
-	go func() { done <- task.Run(t.Context()) }()
+	go func() { done <- task.Run(t.Context(), workers.Params{}) }()
 
 	// The first turn gets the bot talking.
 	task.QueueFrame(sendTextFrame(t, "tell me about Paris"))

@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/workers"
 )
 
 // startProbe passes every frame on and says when the StartFrame went past it.
@@ -84,7 +85,7 @@ func TestCleanupStopsTheTranscriptionTask(t *testing.T) {
 	task := pipeline.NewWorker(pipeline.New(svc, probe, newBlockedSetup(probe.started)),
 		pipeline.WorkerConfig{SetupTimeout: 200 * time.Millisecond})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 
 	select {
 	case <-probe.started:

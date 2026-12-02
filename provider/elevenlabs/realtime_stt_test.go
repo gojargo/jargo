@@ -23,6 +23,7 @@ import (
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 // TestRealtimeSTTConfigValidate pins the fields the provider requires and the
@@ -207,7 +208,7 @@ func TestRealtimeAudioAtARateElevenLabsDoesNotTakeIsSentAt16kHz(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewInputAudioRawFrame(pcm, 32000, 1))
 	var chunk map[string]any
 	select {

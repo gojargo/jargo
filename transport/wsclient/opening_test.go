@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/transport/wsclient"
 	"github.com/gojargo/jargo/transport/wsserver"
+	"github.com/gojargo/jargo/workers"
 )
 
 // The opening messages go out first on the connection, ahead of the
@@ -26,7 +27,7 @@ func TestOpeningMessagesGoOutBeforeClientReady(t *testing.T) {
 	noRTVI := false
 	worker := pipeline.NewWorker(pipeline.New(tr.Input(), tr.Output()), pipeline.WorkerConfig{EnableRTVI: &noRTVI})
 	done := make(chan error, 1)
-	go func() { done <- worker.Run(t.Context()) }()
+	go func() { done <- worker.Run(t.Context(), workers.Params{}) }()
 	deadline := time.Now().Add(5 * time.Second)
 	for !server.sawClientReady() && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
@@ -63,7 +64,7 @@ func TestCloseErrorCarriesHowTheServerClosed(t *testing.T) {
 	noRTVI := false
 	worker := pipeline.NewWorker(pipeline.New(tr.Input(), tr.Output()), pipeline.WorkerConfig{EnableRTVI: &noRTVI})
 	done := make(chan error, 1)
-	go func() { done <- worker.Run(t.Context()) }()
+	go func() { done <- worker.Run(t.Context(), workers.Params{}) }()
 
 	select {
 	case err := <-closed:

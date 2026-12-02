@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/workers"
 )
 
 // waitTimeout bounds every wait in these tests.
@@ -232,7 +233,7 @@ func (r *sttRun) start(t *testing.T, downstream ...processor.Processor) {
 		defer r.mu.Unlock()
 		r.up = append(r.up, f)
 	})
-	go func() { r.done <- r.task.Run(context.Background()) }()
+	go func() { r.done <- r.task.Run(context.Background(), workers.Params{}) }()
 	t.Cleanup(func() {
 		r.task.Cancel(context.Background(), "test over")
 		select {

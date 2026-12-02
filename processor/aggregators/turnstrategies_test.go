@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/workers"
 )
 
 // runPair starts a task around the given processors and collects the frames that
@@ -31,7 +32,7 @@ func runPair(t *testing.T, ps ...processor.Processor) (*pipeline.Worker, chan fr
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	return task, seen, runDone
 }
 

@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/workers"
 )
 
 const outSampleRate = 16000
@@ -47,7 +48,7 @@ func speakAndCollect(t *testing.T, svc *tts.Base) []frames.Frame {
 	})
 
 	done := make(chan struct{})
-	go func() { _ = task.Run(context.Background()); close(done) }()
+	go func() { _ = task.Run(context.Background(), workers.Params{}); close(done) }()
 
 	task.QueueFrame(frames.NewTTSSpeakFrame("hello there"))
 	select {

@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/provider/openai/realtime"
+	"github.com/gojargo/jargo/workers"
 )
 
 func TestConfigValidate(t *testing.T) {
@@ -98,7 +99,7 @@ func TestRealtimeStreamsEvents(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- task.Run(ctx) }()
+	go func() { done <- task.Run(ctx, workers.Params{}) }()
 
 	// Exercise the input path; the fake server discards it.
 	task.QueueFrame(frames.NewInputAudioRawFrame([]byte{0, 0}, 24000, 1))

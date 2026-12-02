@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/workers"
 )
 
 // pronouncingSynth records the text it is asked to speak; pronunciations are
@@ -43,7 +44,7 @@ func speak(t *testing.T, supported bool, texts ...string) []string {
 
 	task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{IdleTimeout: -1})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	for _, text := range texts {
 		task.QueueFrame(frames.NewTTSSpeakFrame(text))
 		time.Sleep(200 * time.Millisecond)

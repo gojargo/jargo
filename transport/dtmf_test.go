@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
+	"github.com/gojargo/jargo/workers"
 )
 
 // startFakeOutput runs o in a task and returns the task plus a stop.
@@ -18,7 +19,7 @@ func startFakeOutput(t *testing.T, o *fakeOutput) (*pipeline.Worker, func()) {
 	t.Helper()
 	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	return task, func() {
 		task.StopWhenDone()
 		select {
@@ -238,7 +239,7 @@ func TestUrgentDTMFIsNotWrittenOverQueuedAudio(t *testing.T) {
 	o.BaseOutput = transport.NewBaseOutput("PacedOutput", params, o)
 	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	defer func() {
 		task.Cancel(context.Background(), "")
 		<-runDone
@@ -275,7 +276,7 @@ func startFakeOutput2(t *testing.T, o *nativeDTMFOutput) (*pipeline.Worker, func
 	t.Helper()
 	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	return task, func() {
 		task.StopWhenDone()
 		select {

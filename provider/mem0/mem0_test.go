@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/provider/mem0"
+	"github.com/gojargo/jargo/workers"
 )
 
 // wire decodes the mem0 request bodies the test inspects.
@@ -63,7 +64,7 @@ func TestMemoryRetrievesAndStores(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(m), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewLLMContextFrame(convo))
 
 	select {
@@ -124,7 +125,7 @@ func TestMemoryNoResultsClearsRecall(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(m), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewLLMContextFrame(convo))
 
 	// Storage runs after injection, so once it fires the recall decision is made.
@@ -197,7 +198,7 @@ func TestMemorySearchesOncePerUserMessage(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(m), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	for range 3 {
 		task.QueueFrame(frames.NewLLMContextFrame(convo))
@@ -230,7 +231,7 @@ func TestMemoryPrewarmsTheSearchPath(t *testing.T) {
 	m := mem0.NewMemory(mem0.Config{Host: srv.URL, UserID: "u1", Prewarm: true})
 	task := pipeline.NewWorker(pipeline.New(m), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// StartFrame alone must warm the path, before any user message exists.
 	if !waitFor(3*time.Second, func() bool { return len(queries()) > 0 }) {
@@ -248,7 +249,7 @@ func TestMemoryPrewarmIsOptIn(t *testing.T) {
 	m := mem0.NewMemory(mem0.Config{Host: srv.URL, UserID: "u1"})
 	task := pipeline.NewWorker(pipeline.New(m), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	time.Sleep(200 * time.Millisecond)
 	if got := queries(); len(got) != 0 {
@@ -276,7 +277,7 @@ func TestMemorySearchTimeoutReleasesTheTurn(t *testing.T) {
 	downstream := newFrameSink()
 	task := pipeline.NewWorker(pipeline.New(m, downstream), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	start := time.Now()
 	task.QueueFrame(frames.NewLLMContextFrame(convo))
@@ -356,7 +357,7 @@ func authHeaders(t *testing.T, cfg mem0.Config) http.Header {
 
 	task := pipeline.NewWorker(pipeline.New(m), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewLLMContextFrame(convo))
 
 	var headers http.Header

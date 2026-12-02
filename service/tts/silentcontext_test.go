@@ -17,6 +17,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/workers"
 )
 
 // silenceDelivery is how long the fake provider takes to answer a request. It is
@@ -102,7 +103,7 @@ func newSilenceHarness(t *testing.T, limit int, syn *silentSynth) *silenceHarnes
 		}
 	})
 
-	go func() { h.runDone <- h.task.Run(context.Background()) }()
+	go func() { h.runDone <- h.task.Run(context.Background(), workers.Params{}) }()
 	t.Cleanup(func() {
 		h.task.Cancel(context.Background(), "")
 		select {
@@ -283,7 +284,7 @@ func TestAnInterruptedContextIsNotCounted(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	defer func() {
 		task.Cancel(context.Background(), "")
 		<-runDone
@@ -345,7 +346,7 @@ func TestASilentContextLiftsThePauseItTook(t *testing.T) {
 	var seen []string
 	task := pipeline.NewWorker(pipeline.New(base, newMarker(&mu, &seen)), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	defer func() {
 		task.Cancel(context.Background(), "")
 		<-runDone

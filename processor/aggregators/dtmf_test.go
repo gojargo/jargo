@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/aggregators"
+	"github.com/gojargo/jargo/workers"
 )
 
 func TestAggregatorFlushesOnTerminator(t *testing.T) {
@@ -28,7 +29,7 @@ func TestAggregatorFlushesOnTerminator(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	for _, b := range []frames.KeypadEntry{frames.KeypadFour, frames.KeypadTwo, frames.KeypadPound} {
 		task.QueueFrame(frames.NewInputDTMFFrame(b))
@@ -78,7 +79,7 @@ func runKeys(t *testing.T, cfg aggregators.DTMFAggregatorConfig, end bool, steps
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	for _, s := range steps {
 		switch v := s.(type) {
 		case frames.KeypadEntry:

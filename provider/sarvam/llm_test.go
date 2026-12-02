@@ -22,6 +22,7 @@ import (
 	"github.com/gojargo/jargo/provider/sarvam"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/workers"
 )
 
 // sarvamRequest is one request the stand-in endpoint received.
@@ -189,7 +190,7 @@ func runTurn(t *testing.T, svc *chat.LLMService, convo *frames.LLMContext) []*fr
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- worker.Run(context.Background()) }()
+	go func() { runDone <- worker.Run(context.Background(), workers.Params{}) }()
 	t.Cleanup(func() {
 		worker.StopWhenDone()
 		<-runDone

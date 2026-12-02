@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/workers"
 )
 
 // plainSvc forwards everything, standing for a service that never fails.
@@ -267,7 +268,7 @@ func runSwitcher(
 	})
 
 	done := make(chan error, 1)
-	go func() { done <- worker.Run(context.Background()) }()
+	go func() { done <- worker.Run(context.Background(), workers.Params{}) }()
 	for _, f := range feed {
 		worker.QueueFrame(f)
 	}
@@ -333,7 +334,7 @@ func TestAnErrorFromAServiceInReserveGoesNoFurther(t *testing.T) {
 	})
 
 	done := make(chan error, 1)
-	go func() { done <- worker.Run(context.Background()) }()
+	go func() { done <- worker.Run(context.Background(), workers.Params{}) }()
 	// Reported from beside the frame path, the way a reconnect loop reports:
 	// from a task of the session, not from a frame being processed.
 	time.Sleep(100 * time.Millisecond)
@@ -544,7 +545,7 @@ func TestPassthroughErrorDoesNotTriggerFailover(t *testing.T) {
 		errs <- ef
 	})
 	done := make(chan error, 1)
-	go func() { done <- worker.Run(context.Background()) }()
+	go func() { done <- worker.Run(context.Background(), workers.Params{}) }()
 	worker.QueueFrame(frames.NewTextFrame("test"))
 	if err := worker.Flush(t.Context()); err != nil {
 		t.Fatalf("Flush: %v", err)

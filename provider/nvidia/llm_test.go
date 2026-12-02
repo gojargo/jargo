@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/provider/nvidia"
 	"github.com/gojargo/jargo/provider/openai/chat"
+	"github.com/gojargo/jargo/workers"
 )
 
 // ttfbMarker stands in for the metrics frame carrying the TTFB in what
@@ -72,7 +73,7 @@ func nvidiaFrames(t *testing.T, cfg chat.LLMConfig, body string) ([]frames.Frame
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- worker.Run(context.Background()) }()
+	go func() { runDone <- worker.Run(context.Background(), workers.Params{}) }()
 	t.Cleanup(func() {
 		worker.StopWhenDone()
 		<-runDone

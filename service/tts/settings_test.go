@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/workers"
 )
 
 // settingsSynth holds settings the way a provider does, names languages its own
@@ -71,7 +72,7 @@ func runTTSService(t *testing.T, svc *tts.Base) (*pipeline.Worker, func()) {
 	t.Helper()
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	return task, func() {
 		task.StopWhenDone()
 		select {

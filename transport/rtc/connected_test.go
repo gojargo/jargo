@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/rtc"
+	"github.com/gojargo/jargo/workers"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -116,7 +117,7 @@ func TestClientConnectedIsReportedWhenThePeerConnects(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	taskDone := make(chan struct{})
-	go func() { _ = task.Run(ctx); close(taskDone) }()
+	go func() { _ = task.Run(ctx, workers.Params{}); close(taskDone) }()
 
 	deadline := time.Now().Add(15 * time.Second)
 	for count[*frames.ClientConnectedFrame](rec) == 0 {

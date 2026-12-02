@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/rtc"
+	"github.com/gojargo/jargo/workers"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 )
@@ -125,7 +126,7 @@ func TestWebRTCEchoLoopback(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	taskDone := make(chan struct{})
-	go func() { _ = task.Run(ctx); close(taskDone) }()
+	go func() { _ = task.Run(ctx, workers.Params{}); close(taskDone) }()
 
 	// Client streams Opus audio until the test ends.
 	enc, err := opus.NewEncoder(opus.EncoderConfig{Channels: 1})
@@ -254,7 +255,7 @@ func TestRTVIHandshakeOverDataChannel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	taskDone := make(chan struct{})
-	go func() { _ = task.Run(ctx); close(taskDone) }()
+	go func() { _ = task.Run(ctx, workers.Params{}); close(taskDone) }()
 
 	select {
 	case in := <-botReady:

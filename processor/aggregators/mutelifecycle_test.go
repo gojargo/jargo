@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/workers"
 )
 
 // lifecycleMute is a mute strategy that never mutes and counts its setups and
@@ -40,7 +41,7 @@ func TestTheUserAggregatorSetsUpAndCleansUpItsMuteStrategies(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(pair.User(), pair.Assistant()), pipeline.WorkerConfig{})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	task.StopWhenDone()
 	if err := <-done; err != nil {
 		t.Fatal(err)

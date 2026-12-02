@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/aggregators"
+	"github.com/gojargo/jargo/workers"
 )
 
 // Tests for when a tool result runs the model again. A result arriving while the
@@ -38,7 +39,7 @@ func assistantUpstream(t *testing.T, convo *frames.LLMContext) (*pipeline.Worker
 	})
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	count := func() int {
 		mu.Lock()
@@ -189,7 +190,7 @@ func TestSpeakingFramesTravelOn(t *testing.T) {
 	})
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	for _, f := range []frames.Frame{
 		frames.NewBotStartedSpeakingFrame(),

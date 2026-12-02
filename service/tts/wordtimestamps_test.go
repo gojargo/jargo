@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
+	"github.com/gojargo/jargo/workers"
 )
 
 // timedWord is one spoken token the fake provider reports, with its start offset
@@ -109,7 +110,7 @@ func runConversation(t *testing.T, convo *frames.LLMContext, syn tts.Synthesizer
 
 	task := pipeline.NewWorker(pipeline.New(base, pair.Assistant()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 	task.QueueFrame(frames.NewLLMTextFrame("Your balance is $42.50"))
@@ -211,7 +212,7 @@ func TestNoTimestampsRecordsFullLLMText(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(base, pair.Assistant()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 	task.QueueFrame(frames.NewLLMTextFrame("Hello there."))
@@ -264,7 +265,7 @@ func TestWordTimestampsCarryPresentationTimestamps(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 	task.QueueFrame(frames.NewLLMTextFrame("Your balance is $42.50"))
@@ -338,7 +339,7 @@ func TestNoTimestampsRecordsTurnWhenAudioArrivesLater(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(base, pair.Assistant()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 	task.QueueFrame(frames.NewLLMTextFrame("Hello there."))
@@ -388,7 +389,7 @@ func TestSpeakFrameHonoursAppendToContext(t *testing.T) {
 
 			task := pipeline.NewWorker(pipeline.New(base, pair.Assistant()), pipeline.WorkerConfig{})
 			runDone := make(chan error, 1)
-			go func() { runDone <- task.Run(context.Background()) }()
+			go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 			speak := frames.NewTTSSpeakFrame("One moment please.")
 			speak.AppendToContext = false
@@ -432,7 +433,7 @@ func TestSpeakFrameEntersTheContextOnce(t *testing.T) {
 
 			task := pipeline.NewWorker(pipeline.New(base, pair.Assistant()), pipeline.WorkerConfig{})
 			runDone := make(chan error, 1)
-			go func() { runDone <- task.Run(context.Background()) }()
+			go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 			speak := frames.NewTTSSpeakFrame("One moment please.")
 			speak.AppendToContext = true
@@ -492,7 +493,7 @@ func TestSpeakFrameClosesTheAssistantTurnItOpened(t *testing.T) {
 				}
 			})
 			runDone := make(chan error, 1)
-			go func() { runDone <- task.Run(context.Background()) }()
+			go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 			speak := frames.NewTTSSpeakFrame("One moment.")
 			speak.AppendToContext = tc.appendToContext
@@ -559,7 +560,7 @@ func TestResponseEndFollowsTheWordsItEnds(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	end := frames.NewLLMFullResponseEndFrame()
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
@@ -611,7 +612,7 @@ func runResponseEnds(t *testing.T, send []frames.Frame) []*frames.LLMFullRespons
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	for _, f := range send {
 		task.QueueFrame(f)
 	}
@@ -694,7 +695,7 @@ func TestPushAggregationTimedAfterTheLastWord(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	speak := frames.NewTTSSpeakFrame("hello world")
 	speak.AppendToContext = true
@@ -743,7 +744,7 @@ func TestPushAggregationUntimedWithoutWordTimestamps(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	speak := frames.NewTTSSpeakFrame("hello world")
 	speak.AppendToContext = true
@@ -785,7 +786,7 @@ func TestStartedFrameCarriesAppendToContext(t *testing.T) {
 				}
 			})
 			runDone := make(chan error, 1)
-			go func() { runDone <- task.Run(context.Background()) }()
+			go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 			speak := frames.NewTTSSpeakFrame("hello world")
 			speak.AppendToContext = appendToContext
@@ -841,7 +842,7 @@ func TestWordsCarryingTheirOwnSpacingAssembleWithNone(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	speak := frames.NewTTSSpeakFrame("こんにちは、私はあなたのお手伝いをするAIアシスタントです。")
 	speak.AppendToContext = false
@@ -937,7 +938,7 @@ func testSpeakFrameAfterAResponse(t *testing.T, synth tts.Synthesizer) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 	task.QueueFrame(frames.NewLLMTextFrame("Hi."))

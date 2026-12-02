@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/rtvi"
+	"github.com/gojargo/jargo/workers"
 )
 
 func TestMetricsFrameBecomesMetricsMessage(t *testing.T) {
@@ -31,7 +32,7 @@ func TestMetricsFrameBecomesMetricsMessage(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	llm := frames.BaseMetricsData{Processor: "AnthropicLLM#1", Model: "claude-haiku"}
 	tts := frames.BaseMetricsData{Processor: "CartesiaTTS#2", Model: "sonic"}

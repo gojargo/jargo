@@ -47,6 +47,7 @@ import (
 	"github.com/gojargo/jargo/telemetry/tracing"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/rtc"
+	"github.com/gojargo/jargo/workers"
 	"github.com/pion/webrtc/v4"
 	"github.com/spf13/viper"
 )
@@ -237,7 +238,7 @@ func runBot(conn *rtc.Connection, v *viper.Viper) {
 	task.QueueFrame(frames.NewTextFrame("Hello! How can I help you today?"))
 
 	slog.Info("voicebot pipeline started")
-	if err := task.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+	if err := task.Run(ctx, workers.Params{}); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("voicebot pipeline ended", "err", err)
 	}
 	slog.Info("voicebot pipeline stopped")

@@ -67,7 +67,7 @@ task := pipeline.NewWorker(pipeline.New(procs...), pipeline.WorkerConfig{
 	    EnableUsageMetrics: true,
 	},
 })
-err := task.Run(ctx)
+err := task.Run(ctx, workers.Params{})
 ```
 
 A task runs its session on a loop of its own: the work of its processors, its
@@ -254,7 +254,7 @@ and cancel on connection close, which is what the examples do:
 ```go
 ctx, cancel := context.WithCancel(context.Background())
 go func() { <-conn.Done(); cancel() }()
-task.Run(ctx)
+task.Run(ctx, workers.Params{})
 ```
 
 ---

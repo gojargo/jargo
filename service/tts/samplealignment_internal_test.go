@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/workers"
 )
 
 const alignSampleRate = 16000
@@ -90,7 +91,7 @@ func speakAligned(t *testing.T, syn *chunkSynth, after ...frames.Frame) (*Base, 
 	})
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewTTSSpeakFrame("Hello."))
 	for _, f := range after {
 		if sleep, ok := f.(*sleepFrame); ok {

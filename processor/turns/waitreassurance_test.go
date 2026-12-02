@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/workers"
 )
 
 const (
@@ -76,7 +77,7 @@ func runService(t *testing.T, p processor.Processor, send ...any) (down, up []fr
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	for _, s := range send {
 		switch v := s.(type) {
 		case time.Duration:

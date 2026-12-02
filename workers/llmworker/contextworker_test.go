@@ -8,6 +8,7 @@ import (
 	"github.com/gojargo/jargo/bus"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/registry"
+	"github.com/gojargo/jargo/workers"
 	"github.com/gojargo/jargo/workers/llmworker"
 )
 
@@ -38,7 +39,7 @@ func runContextWorker(t *testing.T, cfg llmworker.ContextConfig) *llmworker.Cont
 	w.Attach(ctx, registry.New("test-runner"), msgBus.Bus)
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- w.Run(ctx) }()
+	go func() { runDone <- w.Run(ctx, workers.Params{}) }()
 	t.Cleanup(func() {
 		w.StopWhenDone()
 		select {

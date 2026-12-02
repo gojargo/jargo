@@ -21,6 +21,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 // Tests for the live session. Soniox is dialed and then handed a configuration
@@ -674,7 +675,7 @@ func runSonioxSTT(t *testing.T, cfg Config, params ...pipeline.Params) *sttRun {
 			r.mu.Unlock()
 		}
 	})
-	go func() { r.done <- r.task.Run(context.Background()) }()
+	go func() { r.done <- r.task.Run(context.Background(), workers.Params{}) }()
 	r.first = handshakeOf(t, got)
 	// The handshake goes out before the service holds the session, and audio
 	// it has no session for is dropped.

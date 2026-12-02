@@ -18,6 +18,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/workers"
 )
 
 func calmHappy() *expressive.ExpressionCapabilities {
@@ -74,7 +75,7 @@ func runWith(
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):

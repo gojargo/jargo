@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/workers"
 )
 
 // TTFBReported drives one generation through svc and reports whether the
@@ -59,7 +60,7 @@ func TTFBReported(t *testing.T, svc processor.Processor) bool {
 	})
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- worker.Run(context.Background()) }()
+	go func() { runDone <- worker.Run(context.Background(), workers.Params{}) }()
 	t.Cleanup(func() {
 		worker.StopWhenDone()
 		<-runDone

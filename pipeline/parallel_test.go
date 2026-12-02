@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/workers"
 )
 
 // tagger replaces every downstream TextFrame with a new one whose text is
@@ -56,7 +57,7 @@ func runParallel(t *testing.T, pp *pipeline.ParallelPipeline, in []frames.Frame)
 	})
 
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrames(in)
 	task.StopWhenDone()
@@ -175,7 +176,7 @@ func TestParallelLifecycleEndToEnd(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(pp), pipeline.WorkerConfig{})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewTextFrame("x"))
 	task.StopWhenDone()
 
@@ -299,7 +300,7 @@ func TestParallelBranchGeneratedLifecycleFrameEscapes(t *testing.T) {
 	})
 
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewTextFrame("bye"))
 
 	select {
@@ -431,7 +432,7 @@ func TestParallelHoldsSystemFramesWhileSynchronizing(t *testing.T) {
 	})
 
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	task.StopWhenDone()
 
 	select {

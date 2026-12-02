@@ -20,6 +20,7 @@ import (
 	"github.com/gojargo/jargo/service/tts"
 	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
+	"github.com/gojargo/jargo/workers"
 )
 
 // tokenStreamingSynth is a provider streaming tokens over its own connection:
@@ -114,7 +115,7 @@ func runTokenMode(t *testing.T, synth *tokenStreamingSynth, send ...frames.Frame
 		mu.Unlock()
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	for _, f := range send {
 		task.QueueFrame(f)
 	}
@@ -328,7 +329,7 @@ func TestSegmentAnnouncementPrecedesItsProgress(t *testing.T) {
 		mu.Unlock()
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrames([]frames.Frame{frames.NewTTSSpeakFrame("Comment ca va"), frames.NewTTSSpeakFrame("Bom jour")})
 	time.Sleep(400 * time.Millisecond)
 	task.StopWhenDone()

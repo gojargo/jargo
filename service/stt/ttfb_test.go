@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 // ttfbWatcher collects the time-to-first-byte a service reports.
@@ -79,7 +80,7 @@ func TestStreamServiceMeasuresFromTheEndOfSpeech(t *testing.T) {
 	task := newMeasuredTask(svc, w)
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(silence.Seconds(), time.Now()))
 	select {
@@ -108,7 +109,7 @@ func TestStreamServiceReportsNothingWithoutATranscript(t *testing.T) {
 	task := newMeasuredTask(svc, w)
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
 	select {
@@ -173,7 +174,7 @@ func TestStreamServiceReportsNoProcessingTime(t *testing.T) {
 		func(_ context.Context, f frames.Frame) { w.observe(f) })
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
 	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
@@ -251,7 +252,7 @@ func TestStreamServiceReportsOnlyTheInitialTTFBWhenAsked(t *testing.T) {
 		func(_ context.Context, f frames.Frame) { w.observe(f) })
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	for range 2 {
 		task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
@@ -291,7 +292,7 @@ func TestStreamServiceMeasuresToTheLastTranscriptWhenNoneCloses(t *testing.T) {
 	task := newMeasuredTask(svc, w)
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(silence.Seconds(), time.Now()))
 	select {
@@ -355,7 +356,7 @@ func TestStreamServiceReportsOnAnEmptyFinalizeAnswer(t *testing.T) {
 	task := newMeasuredTask(svc, w)
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
 	select {
@@ -377,7 +378,7 @@ func TestStreamServiceSkipsAVADThatDidNotSayHowLongItWaited(t *testing.T) {
 	task := newMeasuredTask(svc, w)
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0, time.Now()))
 	select {
@@ -416,7 +417,7 @@ func TestStreamServiceRefusesATranscriptThatPredatesTheSpeech(t *testing.T) {
 	task := newMeasuredTask(svc, w)
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// Wait for the stale transcript, then report speech ending after it.
 	waitForTranscript(t, task)

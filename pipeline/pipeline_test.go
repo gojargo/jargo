@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/workers"
 )
 
 // echo forwards every frame it receives downstream.
@@ -48,7 +49,7 @@ func TestTaskEchoEndToEnd(t *testing.T) {
 	})
 
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewTextFrame("hello"))
 	task.StopWhenDone()
@@ -77,7 +78,7 @@ func TestTaskCancelStops(t *testing.T) {
 	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{})
 
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewTextFrame("hi"))
 	task.Cancel(t.Context(), "")

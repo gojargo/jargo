@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/rtc"
+	"github.com/gojargo/jargo/workers"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 )
@@ -221,7 +222,7 @@ func TestWebRTCConvertsToThePipelineRates(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	taskDone := make(chan struct{})
-	go func() { _ = task.Run(ctx); close(taskDone) }()
+	go func() { _ = task.Run(ctx, workers.Params{}); close(taskDone) }()
 
 	stop := make(chan struct{})
 	sent := sendTone(t, clientTrack, stop)

@@ -24,6 +24,7 @@ import (
 	"github.com/gojargo/jargo/service/tts"
 	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
+	"github.com/gojargo/jargo/workers"
 )
 
 const written = "<<cheerful>> It's [[laugh]] ^^back up^^ now. [[pause 400]] Bye!"
@@ -206,7 +207,7 @@ func runExpressive(
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	for _, f := range feed {
 		if p, ok := f.(*pause); ok {
 			time.Sleep(p.d)

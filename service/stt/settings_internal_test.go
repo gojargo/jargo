@@ -9,6 +9,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/workers"
 )
 
 // settingsStream stays open until the session is canceled, recording the audio
@@ -99,7 +100,7 @@ func runSettingsService(t *testing.T, svc *StreamService) (*pipeline.Worker, fun
 	t.Helper()
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	return task, func() {
 		task.StopWhenDone()
 		select {

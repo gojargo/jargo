@@ -270,6 +270,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **Breaking:** **Workers are run with `workers.Params`.** `Worker.Run` is
+  now `Run(ctx, params workers.Params)`, and so are `workers.Base.Run` and
+  `pipeline.Worker.Run`: a worker run on its own passes `workers.Params{}`.
+  The runner passes its task manager in `Params.TaskManager`, and a worker
+  built with no task manager of its own (`workers.Config.TaskManager`) runs
+  its job handlers and group timeouts on it, so the runner tracks them,
+  rather than on untracked goroutines. `workers.Base.TaskManager` gives the
+  task manager a worker creates its tasks with. A pipeline worker keeps the
+  task manager of its own session.
 - **`workers.Runner.Run` forgets a shutdown asked before it, and a runner
   can run again.** An `End` or `Cancel` made before `Run`, or the one that
   ended a previous run, used to make `Run` start every worker and tear them

@@ -21,6 +21,7 @@ import (
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/workers"
 )
 
 // auraAudioChunk is the audio the fake Aura endpoint answers a Flush with.
@@ -197,7 +198,7 @@ func runAuraPipeline(t *testing.T, svc *tts.Base, params pipeline.Params, steps 
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	for _, s := range steps {
 		switch v := s.(type) {
 		case time.Duration:

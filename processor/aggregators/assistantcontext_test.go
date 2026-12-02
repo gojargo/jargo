@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/aggregators"
+	"github.com/gojargo/jargo/workers"
 )
 
 // The conversation-changing frames arriving from the assistant's side of the
@@ -135,7 +136,7 @@ func TestHeldMarkerJoinsTheReplyButNotTheTranscript(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(assistant), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	defer func() {
 		task.StopWhenDone()
 		select {

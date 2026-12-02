@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/transport"
+	"github.com/gojargo/jargo/workers"
 )
 
 // syncBuffer is a log destination shared by the goroutines of a pipeline.
@@ -65,7 +66,7 @@ func TestBaseOutputATurnWithoutAudioWritesNothing(t *testing.T) {
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, record)
 	event.On(&task.Registry, pipeline.EventFrameReachedUpstream, record)
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewTTSAudioRawFrame(dcPCM(6400), 16000, 1))
 	task.QueueFrame(frames.NewTTSStoppedFrame())

@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/vadproc"
+	"github.com/gojargo/jargo/workers"
 )
 
 // fakeVAD returns scripted states, one per AnalyzeAudio call.
@@ -63,7 +64,7 @@ func runVAD(t *testing.T, states []vad.State, nframes int, period *time.Duration
 	})
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	for range nframes {
 		task.QueueFrame(frames.NewInputAudioRawFrame(make([]byte, 640), 16000, 1)) // 320 samples = 20 ms
 	}
@@ -134,7 +135,7 @@ func TestVADAudioIdleForcesSpeechStop(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// One frame of speech, and then the audio stops altogether.
 	task.QueueFrame(frames.NewInputAudioRawFrame(make([]byte, 640), 16000, 1))
@@ -168,7 +169,7 @@ func TestVADAudioIdleStaysQuiet(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewInputAudioRawFrame(make([]byte, 640), 16000, 1))
 
@@ -197,7 +198,7 @@ func TestVADReportsParamsOnStart(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	select {
 	case sc := <-got:
@@ -232,7 +233,7 @@ func TestVADParamsUpdateTakesEffect(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	<-got // the report made on start
 

@@ -9,6 +9,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/telemetry/tracing"
+	"github.com/gojargo/jargo/workers"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -69,7 +70,7 @@ func TestTaskTracesOneConversation(t *testing.T) {
 
 	task.QueueFrame(frames.NewTextFrame("hello"))
 	task.StopWhenDone()
-	if err := task.Run(context.Background()); err != nil {
+	if err := task.Run(context.Background(), workers.Params{}); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -133,7 +134,7 @@ func TestTaskWithoutTracing(t *testing.T) {
 
 	task.QueueFrame(frames.NewTextFrame("hello"))
 	task.StopWhenDone()
-	if err := task.Run(context.Background()); err != nil {
+	if err := task.Run(context.Background(), workers.Params{}); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 

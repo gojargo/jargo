@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/wsclient"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
+	"github.com/gojargo/jargo/workers"
 )
 
 const transportRate = 16000
@@ -233,7 +234,7 @@ func TestEvalClientTransportConnect(t *testing.T) {
 	noRTVI := false
 	worker := pipeline.NewWorker(pipeline.New(tr.Input(), tr.Output()), pipeline.WorkerConfig{EnableRTVI: &noRTVI})
 	done := make(chan error, 1)
-	go func() { done <- worker.Run(t.Context()) }()
+	go func() { done <- worker.Run(t.Context(), workers.Params{}) }()
 	deadline := time.Now().Add(5 * time.Second)
 	for len(bot.messages(rtvi.TypeClientReady)) == 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)

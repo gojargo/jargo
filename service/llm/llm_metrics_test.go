@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/workers"
 )
 
 // metricsGen emits a short response and reports token usage when usage metrics
@@ -61,7 +62,7 @@ func TestBasePushesTokenUsageWhenEnabled(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	convo := frames.NewLLMContext("be brief")
 	convo.AddUserMessage("hi")
@@ -109,7 +110,7 @@ func TestBaseSkipsTokenUsageWhenDisabled(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	convo := frames.NewLLMContext("be brief")
 	convo.AddUserMessage("hi")

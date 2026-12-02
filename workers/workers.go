@@ -101,7 +101,7 @@ type Worker interface {
 	// Attach connects the worker to the registry and bus its runner provides.
 	Attach(ctx context.Context, reg *registry.WorkerRegistry, b *bus.Bus)
 	// Run runs the worker until it finishes.
-	Run(ctx context.Context) error
+	Run(ctx context.Context, params Params) error
 	// Stop cleans up and marks the worker finished.
 	Stop(ctx context.Context)
 	// Wait blocks until the worker finishes, or ctx ends.
@@ -154,6 +154,14 @@ type Worker interface {
 	base() *Base
 }
 
+// Params is what a worker is run with.
+type Params struct {
+	// TaskManager creates the tasks of a worker given none of its own, which a
+	// runner sets to its own so that the workers it hosts share it. Nil runs
+	// such a worker's tasks as plain goroutines.
+	TaskManager *tasks.Manager
+}
+
 // ActivationArgs is what a worker is handed when it is activated. A worker with
 // arguments of its own defines a type for them, embeds BaseActivationArgs and
 // puts its own fields in the map alongside.
@@ -200,7 +208,8 @@ type Config struct {
 	Active *bool
 	// TaskManager creates the tasks the worker runs its job handlers and group
 	// timeouts as. A pipeline worker passes its session's, so that work takes
-	// turns with the pipeline. Nil runs them as plain goroutines.
+	// turns with the pipeline. Nil uses the one the worker is run with (see
+	// Params).
 	TaskManager *tasks.Manager
 }
 
@@ -231,10 +240,9 @@ type Base struct {
 	// own version rather than the base's.
 	self Worker
 	name string
+	mu   sync.Mutex
 	// tm creates the worker's tasks. See Config.TaskManager.
 	tm *tasks.Manager
-
-	mu sync.Mutex
 	// msgBus is the bus the worker is attached to, nil until it is.
 	msgBus *bus.Bus
 	// reg is the shared registry, nil until the worker is attached.
@@ -481,8 +489,15 @@ func (w *Base) Attach(_ context.Context, reg *registry.WorkerRegistry, b *bus.Bu
 // Run runs the worker until it finishes.
 //
 // This is the plain bus-only worker: it starts, then waits to be stopped. A
-// worker with a runtime of its own overrides it.
-func (w *Base) Run(ctx context.Context) error {
+// worker with a runtime of its own overrides it. A worker built with no task
+// manager takes the one in params.
+func (w *Base) Run(ctx context.Context, params Params) error {
+	w.mu.Lock()
+	if w.tm == nil {
+		w.tm = params.TaskManager
+	}
+	w.mu.Unlock()
+
 	w.Start(ctx)
 	select {
 	case <-w.finished:
@@ -493,6 +508,15 @@ func (w *Base) Run(ctx context.Context) error {
 	// waiting on a worker that has gone.
 	w.self.Stop(context.WithoutCancel(ctx))
 	return nil
+}
+
+// TaskManager is the task manager the worker creates its tasks with: the one
+// it was built with, or else the one it was run with. It is nil before a worker
+// built with none has run.
+func (w *Base) TaskManager() *tasks.Manager {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.tm
 }
 
 // Start marks the worker started, registers it as ready, activates it if it was

@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/workers"
 )
 
 // hookSynth answers on its own receive loop, one chunk at a time and slowly, so
@@ -99,7 +100,7 @@ func TestInterruptionReportsOpenContextsToProvider(t *testing.T) {
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewTTSSpeakFrame("One."))
 	task.QueueFrame(frames.NewTTSSpeakFrame("Two."))

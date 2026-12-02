@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/llm/adapter"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/workers"
 )
 
 // advertisingGen exposes the adapter the service adds its built-in tools to, so
@@ -292,7 +293,7 @@ func cancelResult(
 	convo := toolConvo(target)
 	task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(convo))
 	for range running {
@@ -466,7 +467,7 @@ func TestCancelFunctionCallsStopsEveryCallInFlight(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	defer func() {
 		task.Cancel(context.Background(), "")
 		<-runDone
@@ -522,7 +523,7 @@ func TestBuiltInToolsAreSentAloneWhenThereAreNoOthers(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	defer func() {
 		task.Cancel(context.Background(), "")
 		<-runDone

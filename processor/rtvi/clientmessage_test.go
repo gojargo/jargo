@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/rtvi"
+	"github.com/gojargo/jargo/workers"
 )
 
 // sink records every frame that reaches the end of the pipeline, which is where
@@ -78,7 +79,7 @@ func newClientWith(t *testing.T, cfg pipeline.WorkerConfig) *client {
 	})
 
 	c := &client{task: task, proc: proc, sink: sk, out: out, done: make(chan error, 1)}
-	go func() { c.done <- task.Run(context.Background()) }()
+	go func() { c.done <- task.Run(context.Background(), workers.Params{}) }()
 	t.Cleanup(func() {
 		if c.ended {
 			return

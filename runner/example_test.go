@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/provider/cartesia"
 	"github.com/gojargo/jargo/runner"
 	"github.com/gojargo/jargo/transport"
+	"github.com/gojargo/jargo/workers"
 )
 
 // A bot is one function, called for every session. It builds the session's
@@ -34,7 +35,7 @@ func Example() {
 		event.On(t.Events(), transport.EventClientConnected, func(context.Context, any) {
 			worker.QueueFrames([]frames.Frame{frames.NewTTSSpeakFrame("Hello there!"), frames.NewEndFrame()})
 		})
-		return worker.Run(ctx)
+		return worker.Run(ctx, workers.Params{})
 	}
 
 	runner.Main(bot)

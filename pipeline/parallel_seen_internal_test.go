@@ -8,6 +8,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/workers"
 )
 
 // TestParallelPipelineForgetsTheFramesItPushed checks the frames a parallel
@@ -24,7 +25,7 @@ func TestParallelPipelineForgetsTheFramesItPushed(t *testing.T) {
 	}
 	w := NewWorker(New(pp), WorkerConfig{})
 	done := make(chan error, 1)
-	go func() { done <- w.Run(context.Background()) }()
+	go func() { done <- w.Run(context.Background(), workers.Params{}) }()
 	for range 500 {
 		w.QueueFrame(frames.NewTextFrame("hello"))
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/workers"
 )
 
 // A call that runs past its deadline is canceled, not abandoned. The deadlines
@@ -53,7 +54,7 @@ func startCalls(t *testing.T, svc *llm.Base) *callRun {
 	t.Helper()
 	r := &callRun{watch: watchCallFrames(svc), done: make(chan error, 1)}
 	r.task = pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
-	go func() { r.done <- r.task.Run(context.Background()) }()
+	go func() { r.done <- r.task.Run(context.Background(), workers.Params{}) }()
 	return r
 }
 

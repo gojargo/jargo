@@ -60,6 +60,7 @@ import (
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/twilio"
+	"github.com/gojargo/jargo/workers"
 	"github.com/spf13/viper"
 )
 
@@ -302,7 +303,7 @@ func runBot(t *wsserver.Transport, v *viper.Viper) {
 
 	task.QueueFrame(frames.NewTextFrame(greeting))
 	slog.Info("outbound voice pipeline started")
-	if err := task.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+	if err := task.Run(ctx, workers.Params{}); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("pipeline ended", "err", err)
 	}
 	slog.Info("outbound voice pipeline stopped")

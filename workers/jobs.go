@@ -443,7 +443,7 @@ func (w *Base) handleJobRequest(ctx context.Context, m *bus.JobRequestMessage) {
 
 	// Created detached from the job's context, so a job called off before its
 	// task runs still marks itself done.
-	w.tm.CreateTask(context.WithoutCancel(jobCtx), "job::"+m.JobName, func(context.Context) {
+	w.TaskManager().CreateTask(context.WithoutCancel(jobCtx), "job::"+m.JobName, func(context.Context) {
 		w.runJobHandler(jobCtx, running, m, fn, wait, release)
 	})
 
@@ -617,7 +617,7 @@ func (w *Base) startGroupTimeout(ctx context.Context, group *jobcontext.Group, t
 	stop := make(chan struct{})
 	group.SetTimeout(func() { close(stop) })
 
-	w.tm.CreateTask(timeoutCtx, "group_timeout", func(ctx context.Context) {
+	w.TaskManager().CreateTask(timeoutCtx, "group_timeout", func(ctx context.Context) {
 		expired := false
 		tasks.Await(func() {
 			timer := time.NewTimer(timeout)

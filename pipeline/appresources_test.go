@@ -8,6 +8,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/workers"
 )
 
 // A worker hands out the resources it was configured with, and nil by default.
@@ -42,7 +43,7 @@ func TestProcessorCanReachAppResources(t *testing.T) {
 	r.Base = processor.New("Reader", r)
 	w := pipeline.NewWorker(pipeline.New(r), pipeline.WorkerConfig{AppResources: shared})
 	runDone := make(chan error, 1)
-	go func() { runDone <- w.Run(context.Background()) }()
+	go func() { runDone <- w.Run(context.Background(), workers.Params{}) }()
 	defer func() {
 		w.Cancel(context.Background(), "")
 		<-runDone

@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 // slowTranscriber takes delay over each segment and names the transcript after
@@ -67,7 +68,7 @@ func runSegments(t *testing.T, svc *stt.SegmentService, fs []frames.Frame) []str
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	for _, f := range fs {
 		task.QueueFrame(f)
 	}
@@ -167,7 +168,7 @@ func TestASegmentIsTranscribedWithoutTheTurnEnding(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	defer func() {
 		task.StopWhenDone()
 		<-runDone
@@ -202,7 +203,7 @@ func finalizedOf(t *testing.T, svc *stt.SegmentService, feed func(*pipeline.Work
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	feed(task)
 	task.StopWhenDone()
 	select {

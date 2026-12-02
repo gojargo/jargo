@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/workers"
 )
 
 // streamingToolGen streams a preamble, keeps generating for a while, then asks
@@ -124,7 +125,7 @@ func runToolCalls(t *testing.T, gen *streamingToolGen, steps ...toolCallStep) to
 		mu.Unlock()
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	for _, s := range steps {
 		if s.frame != nil {

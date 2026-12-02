@@ -25,6 +25,7 @@ import (
 	"github.com/gojargo/jargo/provider/google/gemini"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/workers"
 )
 
 // captureWarnings records the warnings logged until the test ends.
@@ -120,7 +121,7 @@ func runGemini(t *testing.T, svc *tts.Base, params pipeline.Params, send ...fram
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrames(send)
 	time.Sleep(300 * time.Millisecond)
 	task.StopWhenDone()

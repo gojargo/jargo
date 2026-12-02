@@ -17,6 +17,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 const (
@@ -364,7 +365,7 @@ func TestAssistantTurnFrameReachesTheSession(t *testing.T) {
 	svc := NewSTT(Config{APIKey: "k", BaseURL: endpoint, Model: u3RtPro, SampleRate: 16000})
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{IdleTimeout: -1})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	waitConnected(t, svc.StreamService)
 	task.QueueFrame(frames.NewLLMContextAssistantTurnFrame("How can I help?", ""))
 	updates := sentUpdates(got)
@@ -476,7 +477,7 @@ func TestSpeakerFormatLabelsTheText(t *testing.T) {
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	waitConnected(t, svc.StreamService)
 	got.send <- `{"type":"Turn","transcript":"Hi there.","end_of_turn":true,"turn_is_formatted":true,"speaker_label":"A"}`
 	time.Sleep(200 * time.Millisecond)

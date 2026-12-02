@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/workers"
 )
 
 // erroring reports an error every time it sees a text frame, and forwards
@@ -247,7 +248,7 @@ func runPastErrors(t *testing.T, worker *pipeline.Worker, feed []frames.Frame, e
 	})
 
 	done := make(chan error, 1)
-	go func() { done <- worker.Run(context.Background()) }()
+	go func() { done <- worker.Run(context.Background(), workers.Params{}) }()
 
 	var end frames.Frame
 	if n := len(feed); n > 0 {

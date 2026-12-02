@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/workers"
 )
 
 // taggedFrame is a distinguishable data frame, so a test can tell which branch
@@ -70,7 +71,7 @@ func runSyncParallel(t *testing.T, spp *pipeline.SyncParallelPipeline, in []fram
 	})
 
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrames(in)
 	task.StopWhenDone()

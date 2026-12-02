@@ -17,6 +17,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/workers"
 )
 
 // runProcessor starts a task around the given processors and collects what
@@ -34,7 +35,7 @@ func runProcessor(t *testing.T, ps ...processor.Processor) (*pipeline.Worker, ch
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	return task, seen, runDone
 }
 

@@ -22,6 +22,7 @@ import (
 	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/workers"
 )
 
 // Tests for the synthesis connection. Gradium takes, per request, a setup
@@ -201,7 +202,7 @@ func runTTSPipeline(t *testing.T, svc *tts.Base, steps ...any) (down, up []frame
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	for _, s := range steps {
 		switch v := s.(type) {
 		case time.Duration:

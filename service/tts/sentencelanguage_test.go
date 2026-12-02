@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/workers"
 )
 
 // Sentence language selection from the TTS settings, in streaming text.
@@ -63,7 +64,7 @@ func playLanguage(t *testing.T, svc *tts.Base, fs ...frames.Frame) {
 	t.Helper()
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{IdleTimeout: -1})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	for _, f := range fs {
 		task.QueueFrame(f)
 		time.Sleep(50 * time.Millisecond)

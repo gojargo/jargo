@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/workers"
 )
 
 // lingerer starts a task on the StartFrame that runs until release is
@@ -69,7 +70,7 @@ func TestDanglingTasksAreReported(t *testing.T) {
 		release, cancel := context.WithCancel(context.Background())
 		w := pipeline.NewWorker(pipeline.New(newLingerer(release)), pipeline.WorkerConfig{CheckDanglingTasks: &check})
 		done := make(chan error, 1)
-		go func() { done <- w.Run(context.Background()) }()
+		go func() { done <- w.Run(context.Background(), workers.Params{}) }()
 		w.StopWhenDone()
 		<-done
 		cancel()

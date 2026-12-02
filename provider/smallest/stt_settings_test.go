@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 // TestSTTPulse2IsEnglishOnly checks pulse-2 takes English in any regional
@@ -161,7 +162,7 @@ func TestSTTDiarizedFinalIsSplitBySpeaker(t *testing.T) {
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewUserAudioRawFrame("session-user", make([]byte, 640), 16000, 1))
 	time.Sleep(300 * time.Millisecond)
 	task.StopWhenDone()

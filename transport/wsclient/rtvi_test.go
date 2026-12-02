@@ -23,6 +23,7 @@ import (
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/transport/wsclient"
 	"github.com/gojargo/jargo/transport/wsclient/rtviclient"
+	"github.com/gojargo/jargo/workers"
 )
 
 func rtviMessage(t *testing.T, msgType string, data map[string]any) []byte {
@@ -145,7 +146,7 @@ func runTransport(t *testing.T, tr *wsclient.RTVITransport, done func(down *reco
 	noRTVI := false
 	worker := pipeline.NewWorker(pipeline.New(up, tr.Input(), down), pipeline.WorkerConfig{EnableRTVI: &noRTVI})
 	finished := make(chan error, 1)
-	go func() { finished <- worker.Run(t.Context()) }()
+	go func() { finished <- worker.Run(t.Context(), workers.Params{}) }()
 
 	// Let connect, the handshake and the replies flow.
 	deadline := time.Now().Add(5 * time.Second)

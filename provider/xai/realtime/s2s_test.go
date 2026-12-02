@@ -17,6 +17,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/provider/xai/realtime"
+	"github.com/gojargo/jargo/workers"
 )
 
 // fakeRealtime is a WebSocket server standing in for xAI's Realtime API. It
@@ -108,7 +109,7 @@ func runService(t *testing.T, svc *realtime.LLMService) (*pipeline.Worker, chan 
 		Params: pipeline.Params{AudioInSampleRate: 24000, AudioOutSampleRate: 24000},
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	return task, done
 }
 
@@ -152,7 +153,7 @@ func runCollecting(t *testing.T, cfg realtime.Config, upstream bool) (
 		event.On(&task.Registry, pipeline.EventFrameReachedUpstream, record)
 	}
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 
 	return task, done, func() []frames.Frame {
 		mu.Lock()

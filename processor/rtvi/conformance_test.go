@@ -24,6 +24,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/processor/rtvi/spec"
+	"github.com/gojargo/jargo/workers"
 )
 
 // Tests that the server speaks RTVI as its specification says.
@@ -558,7 +559,7 @@ func newSpecSession(t *testing.T, params *rtvi.ObserverParams) *specSession {
 		s.pushed = append(s.pushed, f)
 		s.mu.Unlock()
 	})
-	go func() { s.done <- task.Run(context.Background()) }()
+	go func() { s.done <- task.Run(context.Background(), workers.Params{}) }()
 	return s
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/workers"
 )
 
 // errBoom is the non-fatal error a tagSvc raises to trigger failover.
@@ -84,7 +85,7 @@ func runCollector(t *testing.T, proc processor.Processor) (*pipeline.Worker, <-c
 		}
 	})
 	done := make(chan struct{})
-	go func() { _ = task.Run(context.Background()); close(done) }()
+	go func() { _ = task.Run(context.Background(), workers.Params{}); close(done) }()
 	return task, out, func() {
 		task.Cancel(t.Context(), "")
 		<-done
@@ -439,7 +440,7 @@ func collectMetadata(t *testing.T, sw *pipeline.ServiceSwitcher) (*pipeline.Work
 		}
 	})
 	done := make(chan struct{})
-	go func() { _ = task.Run(context.Background()); close(done) }()
+	go func() { _ = task.Run(context.Background(), workers.Params{}); close(done) }()
 
 	return task, func() []string {
 			mu.Lock()
@@ -662,7 +663,7 @@ func TestMetadataFromOutsideReachesEveryService(t *testing.T) {
 			event.On(&task.Registry, pipeline.EventFrameReachedDownstream, count(&down))
 			event.On(&task.Registry, pipeline.EventFrameReachedUpstream, count(&up))
 			done := make(chan struct{})
-			go func() { _ = task.Run(context.Background()); close(done) }()
+			go func() { _ = task.Run(context.Background(), workers.Params{}); close(done) }()
 			defer func() { task.Cancel(t.Context(), ""); <-done }()
 
 			if dir == processor.Downstream {

@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 // A service passes the audio it transcribes on downstream, unless built not
@@ -27,7 +28,7 @@ func TestAudioPassthrough(t *testing.T) {
 			}
 		})
 		runDone := make(chan error, 1)
-		go func() { runDone <- task.Run(context.Background()) }()
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 		task.QueueFrame(frames.NewInputAudioRawFrame(make([]byte, 320), 16000, 1))
 		time.Sleep(100 * time.Millisecond)
 		task.StopWhenDone()

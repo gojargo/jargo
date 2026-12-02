@@ -9,6 +9,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/workers"
 )
 
 // runBase drives base with send, honoring sleepFrames between them, and returns
@@ -26,7 +27,7 @@ func runBase(t *testing.T, base *Base, send ...frames.Frame) []frames.Frame {
 		mu.Unlock()
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	for _, f := range send {
 		if sleep, ok := f.(*sleepFrame); ok {
 			if sleep.release != nil {

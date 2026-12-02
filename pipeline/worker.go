@@ -1323,7 +1323,10 @@ func (t *Worker) HasFinished() bool {
 // Run sets up the pipeline and drives it until an EndFrame or CancelFrame
 // completes its journey through the pipeline, or ctx is canceled. It then
 // cleans up the pipeline. Run blocks until the pipeline has finished.
-func (t *Worker) Run(ctx context.Context) error {
+//
+// The task manager in params is not used: a pipeline is a session, and runs
+// its tasks on a loop of its own.
+func (t *Worker) Run(ctx context.Context, _ workers.Params) error {
 	t.mu.Lock()
 	if t.finished {
 		t.mu.Unlock()

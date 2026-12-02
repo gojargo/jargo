@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 // countingStream counts the audio chunks it is sent and never produces a result.
@@ -63,7 +64,7 @@ func streamAudio(t *testing.T, usable bool) int64 {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	for range 2 {
 		task.QueueFrame(frames.NewInputAudioRawFrame(make([]byte, 320), 16000, 1))
@@ -114,7 +115,7 @@ func TestSegmentIsDroppedOnceTheServiceIsUnusable(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0, time.Time{}))
 	task.QueueFrame(frames.NewInputAudioRawFrame([]byte{1, 2, 3, 4}, 16000, 1))
@@ -160,7 +161,7 @@ func TestABufferedSegmentIsReleasedRatherThanKept(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	dropped := []byte{9, 9, 9, 9}
 	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0, time.Time{}))

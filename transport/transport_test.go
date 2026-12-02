@@ -17,6 +17,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
+	"github.com/gojargo/jargo/workers"
 )
 
 // fakeInput is an input transport whose StartReading emits a fixed number of
@@ -71,7 +72,7 @@ func TestBaseInputPushesAudioDownstream(t *testing.T) {
 	})
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	select {
 	case <-done:
@@ -107,7 +108,7 @@ func TestBaseInputRoutesUpstreamAudioThroughFilter(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewInputAudioRawFrame([]byte{1, 2, 3, 4}, 48000, 1))
 
@@ -145,7 +146,7 @@ func TestBaseInputRoutesUpstreamUserAudioThroughFilter(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewUserAudioRawFrame("user-1", []byte{1, 2, 3, 4}, 48000, 1))
 
@@ -175,7 +176,7 @@ func TestBaseInputStartAudioStreamingFrame(t *testing.T) {
 	in := newFakeInput(params, 0)
 	task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewInputTransportStartAudioStreamingFrame())
 
@@ -205,7 +206,7 @@ func TestBaseInputStopFramePausesAudio(t *testing.T) {
 	in := newFakeInput(params, 0)
 	task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	ctx := context.Background()
 	audio := func() *frames.InputAudioRawFrame {
@@ -253,7 +254,7 @@ func TestBaseInputRoutesFilterSettings(t *testing.T) {
 	in := newFakeInput(params, 0)
 	task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewFilterUpdateSettingsFrame(map[string]any{"level": 3}))
 
@@ -294,7 +295,7 @@ func TestBaseInputRoutesFilterEnable(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewFilterEnableFrame(false))
 
@@ -336,7 +337,7 @@ func TestBaseInputForwardsFilterControlWithoutFilter(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewFilterEnableFrame(true))
 	task.QueueFrame(frames.NewFilterUpdateSettingsFrame(map[string]any{"level": 1}))
@@ -467,7 +468,7 @@ func TestBaseInputAppliesFilter(t *testing.T) {
 	})
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	select {
 	case <-done:
@@ -500,7 +501,7 @@ func TestBaseOutputChunksAudio(t *testing.T) {
 	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// Two chunks worth of audio in a single frame.
 	task.QueueFrame(frames.NewOutputAudioRawFrame(make([]byte, 3840), 48000, 1))
@@ -548,7 +549,7 @@ func TestBaseOutputChunksCarryTheFlagOfTheirAudio(t *testing.T) {
 	o := newFlagOutput(params)
 	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	frame := func(n int, interruptible bool) frames.Frame {
 		f := frames.NewTTSAudioRawFrame(make([]byte, n), 48000, 1)
@@ -614,7 +615,7 @@ func TestBaseOutputEndFrameDrainsAudio(t *testing.T) {
 	o := newPacedOutput(params)
 	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	const chunks = 15
 	task.QueueFrame(frames.NewOutputAudioRawFrame(make([]byte, 1920*chunks), 48000, 1))
@@ -656,7 +657,7 @@ func TestBaseOutputEndFrameDeliversPendingTimedFrames(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// The word is queued once the clock runs, timed a little ahead of now.
 	deadline := time.Now().Add(3 * time.Second)
@@ -704,7 +705,7 @@ func TestBaseOutputCancelDoesNotReportBotStopped(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewTTSAudioRawFrame(make([]byte, 16000*2), 16000, 1))
 	deadline := time.Now().Add(3 * time.Second)
@@ -744,7 +745,7 @@ func TestBaseOutputFlushesTailOnTurnEnd(t *testing.T) {
 	o := newFakeOutput(params)
 	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// One full chunk plus a half-chunk tail, marked with 0x01 so the padding is
 	// distinguishable from the audio.
@@ -786,7 +787,7 @@ func TestBaseOutputFlushedTailKeepsItsChannelCount(t *testing.T) {
 	o := newFakeOutput(params)
 	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// Mono audio, one and a half chunks long: one whole chunk and a leftover
 	// that the end of the turn pads.
@@ -837,7 +838,7 @@ func TestBaseOutputShortTurnSignalsBotSpeaking(t *testing.T) {
 		mu.Unlock()
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// Audio shorter than a single chunk is never queued for playback on its own;
 	// it only ever sits in the buffer until the turn ends.
@@ -909,7 +910,7 @@ func TestBaseOutputSendsClosingSilence(t *testing.T) {
 	o := newFakeOutput(params)
 	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{0x01}, 1920), 48000, 1))
 	task.StopWhenDone()
@@ -1009,7 +1010,7 @@ func TestBaseOutputKeepsUninterruptibleFramesThroughBargeIn(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// Five chunks: the first is taken up by the loop and blocks in the write,
 	// leaving four queued behind it.
@@ -1091,7 +1092,7 @@ func TestBaseOutputOrdersSyncFramesWithAudio(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// Drain the transport's writes so the audio loop keeps pacing.
 	drained := make(chan struct{})
@@ -1183,7 +1184,7 @@ func TestBaseOutputReportsReady(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	select {
 	case <-ready:
@@ -1262,7 +1263,7 @@ func TestBaseOutputRoutesByDestination(t *testing.T) {
 	o := newMultiDestOutput(params)
 	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	select {
 	case got := <-o.registered:
@@ -1328,7 +1329,7 @@ func TestBaseOutputMixerFillsGaps(t *testing.T) {
 	o := newFakeOutput(params)
 	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// Nothing is queued at any point: every write below is the mixer's own audio.
 	for i := range 3 {
@@ -1421,7 +1422,7 @@ func TestBaseOutputMixerBargeInStillDropsQueuedBotAudio(t *testing.T) {
 	o := newMixerBargeInOutput(params)
 	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// The loop blocks in its first gap-filling write, so nothing queued behind
 	// it can be consumed before the barge-in lands.
@@ -1486,7 +1487,7 @@ func TestBaseOutputShutdownIsNotHeldByAWriteInFlight(t *testing.T) {
 	o := newFakeOutput(params)
 	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// Nobody reads the writes, so the mixer's gap-filling audio fills the
 	// recording buffer and the loop ends up blocked mid-write.
@@ -1509,7 +1510,7 @@ func TestBaseOutputInterruptionDiscardsTail(t *testing.T) {
 	o := newFakeOutput(params)
 	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	audio := bytes.Repeat([]byte{0x01}, 1920+960)
 	task.QueueFrame(frames.NewOutputAudioRawFrame(audio, 48000, 1))
@@ -1584,7 +1585,7 @@ func TestBaseOutputForwardsWordFramesInOrder(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewOutputAudioRawFrame(make([]byte, 1920), 48000, 1))
 	// The word carries the moment it is spoken, which is what holds it back
@@ -1642,7 +1643,7 @@ func TestBaseOutputInterruptionDropsUnplayedWordFrames(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// A long run of audio with a word frame queued behind it: the word's audio is
 	// nowhere near played when the interruption arrives.
@@ -1692,7 +1693,7 @@ func (e *ender) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.
 func TestEndWorkerFrameEndsTask(t *testing.T) {
 	task := pipeline.NewWorker(pipeline.New(newEnder()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	select {
 	case err := <-runDone:
@@ -1751,7 +1752,7 @@ func TestBaseOutputDoesNotEscalateSendFailures(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewOutputTransportMessageUrgentFrame("hello"))
 	time.Sleep(200 * time.Millisecond)
@@ -1843,7 +1844,7 @@ func TestBaseOutputDoesNotForwardAudioTheTransportDeclined(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{0x01}, 1920), 48000, 1))
 	time.Sleep(300 * time.Millisecond)
@@ -1884,7 +1885,7 @@ func TestBaseInputFilteredAudioKeepsItsFrame(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	f := frames.NewInputAudioRawFrame([]byte{1, 2, 3, 4}, 48000, 1)
 	f.SetTransportSource("mic-1")
@@ -1924,7 +1925,7 @@ func TestBaseInputFiltersWithPassthroughOff(t *testing.T) {
 	in := newFakeInput(params, 0)
 	task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewInputAudioRawFrame([]byte{1, 2, 3, 4}, 48000, 1))
 
@@ -1955,7 +1956,7 @@ func TestBaseInputDoesNotWriteIntoAPushedFrame(t *testing.T) {
 	in := newFakeInput(params, 0)
 	task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	audio := []byte{1, 2, 3, 4}
 	f := frames.NewInputAudioRawFrame(audio, 48000, 1)
@@ -2024,7 +2025,7 @@ func TestOutputWritesOffAPeerThatStoppedReading(t *testing.T) {
 	o := newWedgedOutput(params, 0)
 	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(oneSecondOfAudio())
 	time.Sleep(time.Second)
@@ -2051,7 +2052,7 @@ func TestOutputDoesNotCutShortASlowWrite(t *testing.T) {
 	o := newWedgedOutput(params, 10*time.Millisecond)
 	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(oneSecondOfAudio())
 	time.Sleep(time.Second)
@@ -2082,7 +2083,7 @@ func TestOutputEndFrameStillReachesDownstream(t *testing.T) {
 	o := newWedgedOutput(params, 0)
 	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(oneSecondOfAudio())
 	time.Sleep(100 * time.Millisecond)
@@ -2127,7 +2128,7 @@ func TestBaseOutputThatCannotOpenIsNotReady(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	time.Sleep(200 * time.Millisecond)
 	task.StopWhenDone()
 	<-runDone

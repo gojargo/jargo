@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/workers"
 )
 
 // runAssistant drives frames through an assistant aggregator over a real
@@ -20,7 +21,7 @@ func runAssistant(t *testing.T, convo *frames.LLMContext, queue func(task *pipel
 	pair := aggregators.New(convo)
 	task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	queue(task)
 	task.StopWhenDone()
@@ -152,7 +153,7 @@ func TestUserAggregatorDropsInputWhileMuted(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// The bot takes the floor, so the user is muted from here.
 	task.QueueFrame(frames.NewBotStartedSpeakingFrame())
@@ -209,7 +210,7 @@ func TestAssistantAggregatorCommitsSpeechThatHasNoResponseAroundIt(t *testing.T)
 
 	task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	started := frames.NewTTSStartedFrame()
 	started.AppendToContext = true

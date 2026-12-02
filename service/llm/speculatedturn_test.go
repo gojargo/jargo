@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/workers"
 )
 
 // TestTheSpeculatedTurnPassesTheLLMBeforeItsResponse checks the turn an eager
@@ -46,7 +47,7 @@ func TestTheSpeculatedTurnPassesTheLLMBeforeItsResponse(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	for _, f := range []frames.Frame{
 		frames.NewProposedUserStartedSpeakingFrame(),

@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/workers"
 )
 
 // The timeouts the waiting tests run with, and how long they let a timer run to
@@ -355,7 +356,7 @@ func silenceFrames(t *testing.T, ps []processor.Processor, fs ...frames.Frame) (
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	for _, f := range fs {
 		task.QueueFrame(f)
 	}

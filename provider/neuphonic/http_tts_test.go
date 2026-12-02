@@ -21,6 +21,7 @@ import (
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/workers"
 )
 
 // The audio the fake SSE endpoint streams, one chunk per event.
@@ -326,7 +327,7 @@ func TestHTTPTTSErrorReachesThePipelineAsAnError(t *testing.T) {
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewTTSSpeakFrame("Hello."))
 	time.Sleep(200 * time.Millisecond)
 	task.StopWhenDone()

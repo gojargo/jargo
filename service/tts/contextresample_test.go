@@ -17,6 +17,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/workers"
 )
 
 // resampleServiceRate is the rate the service runs at in these tests.
@@ -117,7 +118,7 @@ func speakResampled(t *testing.T, syn tts.Synthesizer, after ...frames.Frame) []
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewTTSSpeakFrame("Hello."))
 	for _, f := range after {
 		if d, ok := f.(*sleepFrame); ok {

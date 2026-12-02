@@ -17,6 +17,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 // errBoom is a model that fails to load.
@@ -304,7 +305,7 @@ func runSegment(t *testing.T, svc *stt.SegmentService, pcm []byte, rate int) []*
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0, time.Time{}))
 	task.QueueFrame(frames.NewInputAudioRawFrame(pcm, rate, 1))
 	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0, time.Time{}))

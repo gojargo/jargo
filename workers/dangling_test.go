@@ -115,3 +115,40 @@ func TestRunnerUsesTheTaskManagerItIsGiven(t *testing.T) {
 		t.Error("the runner built a task manager of its own")
 	}
 }
+
+// A worker built with no task manager runs on the one the runner hands it, so
+// the runner tracks the tasks it starts.
+func TestWorkerRunsOnTheRunnersTaskManager(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	runner, _ := newTestRunner(t)
+	worker := newStubWorker("worker_a")
+	runner.AddWorkers(ctx, worker)
+
+	done := runInBackground(t, ctx, runner)
+	eventually(t, "the worker starts", func() bool { return worker.StartedAt() != 0 })
+	if worker.TaskManager() != runner.TaskManager() {
+		t.Error("the worker is not running on the runner's task manager")
+	}
+
+	runner.End(ctx, "")
+	awaitRun(t, done)
+}
+
+// A worker built with a task manager keeps it, whatever it is run with.
+func TestWorkerKeepsTheTaskManagerItIsBuiltWith(t *testing.T) {
+	t.Parallel()
+	own, other := tasks.NewManager(nil), tasks.NewManager(nil)
+	w := &stubWorker{}
+	w.Base = workers.New(workers.Config{Name: "worker_a", TaskManager: own}, w)
+	newTestEnv(t).setup(w)
+
+	done := make(chan error, 1)
+	go func() { done <- w.Run(t.Context(), workers.Params{TaskManager: other}) }()
+	eventually(t, "the worker starts", func() bool { return w.StartedAt() != 0 })
+	if w.TaskManager() != own {
+		t.Error("the worker swapped its own task manager for the one it was run with")
+	}
+	w.Stop(t.Context())
+	<-done
+}
