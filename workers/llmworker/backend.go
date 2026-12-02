@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"regexp"
 	"strings"
@@ -215,7 +216,8 @@ type BackendToolCall struct {
 	ToolCallID string
 	// Arguments is the raw JSON arguments passed to the function, once known.
 	Arguments json.RawMessage
-	// Result is the result, for the result phase.
+	// Result is the result, for the result phase, as the function call frames
+	// carry it: the text the tool returned, JSON when it returned data.
 	Result string
 	// IsFinal reports, for the result phase, whether the result completes the
 	// call rather than being one of a stream of intermediate results.
@@ -225,8 +227,10 @@ type BackendToolCall struct {
 func (BackendToolCall) isBackendEvent() {}
 
 // ToPayload renders the call phase as a job update payload. The arguments
-// travel as the JSON object they are, so a payload crossing a bus carries them
-// as data rather than as encoded text.
+// travel as the JSON object they are, and a result that is JSON data as that
+// data, so a payload crossing a bus carries them as data rather than as encoded
+// text. A result that is not JSON, or is a JSON string, travels as the text it
+// is, and no result as null.
 func (c BackendToolCall) ToPayload() map[string]any {
 	var arguments any
 	if len(c.Arguments) > 0 {
@@ -240,8 +244,49 @@ func (c BackendToolCall) ToPayload() map[string]any {
 		"function_name": c.FunctionName,
 		"tool_call_id":  c.ToolCallID,
 		"arguments":     arguments,
-		"result":        c.Result,
+		"result":        resultPayload(c.Result),
 		"is_final":      c.IsFinal,
+	}
+}
+
+// resultPayload is how a call's result travels in a payload: the data it holds
+// when it is JSON other than a string, the text itself otherwise, and nil when
+// there is none.
+func resultPayload(result string) any {
+	if result == "" {
+		return nil
+	}
+	dec := json.NewDecoder(strings.NewReader(result))
+	// Numbers keep their exact digits for the way back.
+	dec.UseNumber()
+	var data any
+	if err := dec.Decode(&data); err != nil {
+		return result
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return result
+	}
+	if _, isString := data.(string); isString {
+		// A JSON string decoded would lose its quotes on the way back.
+		return result
+	}
+	return data
+}
+
+// resultFromPayload reads a call's result from a payload: text as it is, and
+// data, as a producer that sends what the tool returned carries it, as JSON.
+func resultFromPayload(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	default:
+		raw, err := json.Marshal(x)
+		if err != nil {
+			return fmt.Sprint(x)
+		}
+		return string(raw)
 	}
 }
 
@@ -255,7 +300,7 @@ func BackendToolCallFromPayload(payload map[string]any) BackendToolCall {
 		Phase:        phase,
 		FunctionName: payloadString(payload, "function_name"),
 		ToolCallID:   payloadString(payload, "tool_call_id"),
-		Result:       payloadString(payload, "result"),
+		Result:       resultFromPayload(payload["result"]),
 		IsFinal:      true,
 	}
 	switch args := payload["arguments"].(type) {

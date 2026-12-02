@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -408,10 +409,53 @@ func TestAToolCallPhaseSurvivesThePayloadRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		t.Fatal(err)
 	}
+	if result, ok := payload["result"].(map[string]any); !ok || result["t"] != 62.0 {
+		t.Errorf("the result travels as %#v, want the object", payload["result"])
+	}
 	got := llmworker.BackendToolCallFromPayload(payload)
 	if got.Phase != c.Phase || got.FunctionName != c.FunctionName || got.ToolCallID != c.ToolCallID ||
 		string(got.Arguments) != string(c.Arguments) || got.Result != c.Result || got.IsFinal != c.IsFinal {
 		t.Errorf("round trip gave %+v, want %+v", got, c)
+	}
+}
+
+// TestAToolCallResultTravelsAsWhatTheToolReturned checks a result crosses a bus
+// as the data it is, text as text and no result as null, and that a result a
+// producer sends as data is read back as JSON.
+func TestAToolCallResultTravelsAsWhatTheToolReturned(t *testing.T) {
+	for _, tc := range []struct {
+		result string
+		wire   any
+	}{
+		{`{"t":62}`, map[string]any{"t": 62.0}},
+		{`[1,"a"]`, []any{1.0, "a"}},
+		{`62`, 62.0},
+		{`told`, "told"},
+		{`"told"`, `"told"`},
+		{`{"t":62} trailing`, `{"t":62} trailing`},
+		{``, nil},
+	} {
+		c := llmworker.BackendToolCall{Phase: llmworker.BackendToolCallResult, Result: tc.result, IsFinal: true}
+		raw, err := json.Marshal(c.ToPayload())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(payload["result"], tc.wire) {
+			t.Errorf("result %q travels as %#v, want %#v", tc.result, payload["result"], tc.wire)
+		}
+		if got := llmworker.BackendToolCallFromPayload(payload).Result; got != tc.result {
+			t.Errorf("result %q comes back as %q", tc.result, got)
+		}
+	}
+	foreign := llmworker.BackendToolCallFromPayload(map[string]any{
+		"phase": "result", "result": map[string]any{"t": 62},
+	})
+	if foreign.Result != `{"t":62}` {
+		t.Errorf("a result sent as data reads %q", foreign.Result)
 	}
 }
 

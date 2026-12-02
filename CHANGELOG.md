@@ -539,6 +539,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A backend's tool call result crosses the bus as data.** The `result` of
+  an `llmworker.BackendToolCall` payload was always the result's text, and
+  `BackendToolCallFromPayload` read one a producer sent as an object with
+  `fmt.Sprint`, giving Go syntax such as `map[t:62]`. `ToPayload` now sends a
+  result that is JSON (other than a string) as that data, other text as it is,
+  and no result as null; a result received as data is read back as JSON.
 - **A backend's transcript keeps the turns written as content parts.**
   `llmworker.RenderTranscriptRequest` read only a message's `Text`, so a user
   or assistant message whose text was in `Content` parts (one built with
