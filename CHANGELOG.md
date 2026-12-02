@@ -14,6 +14,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **Observers can be set up.** An observer implementing
+  `processor.SetupObserver` (`Setup(ctx, tm *tasks.Manager) error`) is set up
+  with the worker's task manager before anything is reported to it. The
+  observers a worker starts with are set up one after the other before any
+  processor, within `WorkerConfig.SetupTimeout`: one that blocks raises
+  `EventSetupTimeout` and the pipeline never starts, and one that fails ends
+  `Run` with its error. An observer added with `Worker.AddObserver` while the
+  pipeline runs is set up on its own delivery task before its first report,
+  and removing it cancels that setup; if it fails, the error is logged and the
+  observer still gets its reports.
 - **`livekit.Connection.Room`** gives the LiveKit room the connection joined,
   for what the transport does not cover itself, such as the connection's
   statistics.
@@ -254,6 +264,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **`processor.SetupObserver` is now the observer setup hook; the interface
+  that hears of a processor being set up is `processor.SetupTimingObserver`.**
+  An observer implementing `OnProcessorSetup` keeps receiving those reports
+  without change; only code naming the interface needs the new name.
 - **Breaking:** **Concept names follow the frame and processor model.**
   `processor.Running` is `processor.PipelineWorker`, `Setup.Running` is
   `Setup.PipelineWorker` and `Base.Running()` is `Base.PipelineWorker()`.

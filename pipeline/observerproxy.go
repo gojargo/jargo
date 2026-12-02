@@ -45,6 +45,9 @@ type observerProxy struct {
 	tm      *tasks.Manager
 	started bool
 	stopped bool
+	// initial are the observers registered when the proxy started, which
+	// setupObservers sets up. One added later is set up on its own task.
+	initial []*observerWorker
 	// framesPushed holds the frames pushed so far, weakly: an entry goes away
 	// with its frame, so this tracks the frames in flight, not every frame ever
 	// pushed. A frame is known by its identity rather than its id, since a frame
@@ -62,6 +65,8 @@ type observerWorker struct {
 	queue     *tasks.Queue[any]
 	// task delivers the reports. It is nil until the proxy starts.
 	task *tasks.Task
+	// tm is the task manager the observer is set up with.
+	tm *tasks.Manager
 	// self is the task delivering to the observer, as that task sees itself,
 	// so an observer removing itself from one of its own callbacks is
 	// recognized.
@@ -80,6 +85,10 @@ type pipelineStarted struct{}
 // processors up. It carries the instant rather than leaving the observer to read
 // a clock, since it is delivered off the frame path and so a moment later.
 type setupStarted struct{ at time.Time }
+
+// setupSignal is queued first to an observer added after the proxy started, so
+// it is set up on its own task before it gets any report.
+type setupSignal struct{}
 
 // finishReports is queued behind everything else when the pipeline stops: the
 // task delivers what is ahead of it and then ends.
@@ -137,14 +146,43 @@ func (p *observerProxy) start(tm *tasks.Manager) {
 	}
 	p.started = true
 	p.tm = tm
+	p.initial = append([]*observerWorker(nil), p.observers...)
 	for _, w := range p.observers {
 		p.createProxyTask(w)
 	}
 }
 
+// setupObservers sets up, one after the other, the observers registered when
+// the proxy started. The worker calls it before any processor is set up, so
+// nothing has been reported to them yet. It stops at the first that fails, or
+// once ctx ends.
+func (p *observerProxy) setupObservers(ctx context.Context) error {
+	p.mu.Lock()
+	initial := p.initial
+	p.initial = nil
+	p.mu.Unlock()
+	for _, w := range initial {
+		if w.removed.Load() {
+			continue
+		}
+		so, ok := w.observer.(processor.SetupObserver)
+		if !ok {
+			continue
+		}
+		if err := so.Setup(ctx, w.tm); err != nil {
+			return fmt.Errorf("setting up observer %T: %w", w.observer, err)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // createProxyTask starts the task delivering to one observer. The caller holds
 // p.mu.
 func (p *observerProxy) createProxyTask(w *observerWorker) {
+	w.tm = p.tm
 	w.task = p.tm.CreateTask(context.Background(), "observer_proxy::proxy_task_handler", w.run)
 }
 
@@ -216,6 +254,9 @@ func (p *observerProxy) add(o processor.Observer) {
 	if !p.started {
 		return
 	}
+	// Set up on its own task, ahead of any report, so a slow setup holds up
+	// neither the pipeline nor the other observers.
+	w.queue.Put(setupSignal{})
 	p.createProxyTask(w)
 }
 
@@ -301,7 +342,7 @@ func (p *observerProxy) pushedFrames() int {
 	return len(p.framesPushed)
 }
 
-// OnProcessorSetup implements processor.SetupObserver.
+// OnProcessorSetup implements processor.SetupTimingObserver.
 func (p *observerProxy) OnProcessorSetup(data processor.SetupTiming) { p.send(data) }
 
 // OnProcessFrame implements processor.ProcessObserver.
@@ -335,7 +376,7 @@ func (w *observerWorker) run(ctx context.Context) {
 		if _, done := data.(finishReports); done {
 			return
 		}
-		w.deliver(data)
+		w.deliver(ctx, data)
 		// Stop once the observer has removed itself (see remove).
 		if w.removed.Load() {
 			return
@@ -350,10 +391,10 @@ func (w *observerWorker) onWorkerTask() bool {
 	return self != nil && self == tasks.Current()
 }
 
-// deliver passes one report to the observer. An observer that panics is logged
-// and given the next report all the same: an observer left behind would get
-// nothing more while its queue kept growing.
-func (w *observerWorker) deliver(data any) {
+// deliver passes one report to the observer. An observer that panics, or fails
+// to set up, is logged and given the next report all the same: an observer left
+// behind would get nothing more while its queue kept growing.
+func (w *observerWorker) deliver(ctx context.Context, data any) {
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("uncaught panic in observer",
@@ -361,6 +402,13 @@ func (w *observerWorker) deliver(data any) {
 		}
 	}()
 	switch d := data.(type) {
+	case setupSignal:
+		if so, ok := w.observer.(processor.SetupObserver); ok {
+			if err := so.Setup(ctx, w.tm); err != nil && ctx.Err() == nil {
+				slog.Error("setting up an observer failed",
+					"observer", fmt.Sprintf("%T", w.observer), "err", err)
+			}
+		}
 	case processor.FramePushed:
 		w.observer.OnPushFrame(d)
 	case processor.FrameProcessed:
@@ -368,7 +416,7 @@ func (w *observerWorker) deliver(data any) {
 			po.OnProcessFrame(d)
 		}
 	case processor.SetupTiming:
-		if so, ok := w.observer.(processor.SetupObserver); ok {
+		if so, ok := w.observer.(processor.SetupTimingObserver); ok {
 			so.OnProcessorSetup(d)
 		}
 	case setupStarted:

@@ -1364,6 +1364,14 @@ func (t *Worker) Run(ctx context.Context) error {
 	// the clock runs from here rather than from the StartFrame, which would
 	// leave those frames timestamped zero.
 	t.clk.Start()
+
+	// The observers are set up before any processor, so they are ready for the
+	// first report, and within the setup timeout: one that blocks keeps the
+	// pipeline from starting, and the run gives up on it.
+	if ok, err := t.setupObservers(runCtx, pipeCtx); !ok {
+		t.endUnstarted(pipeCtx)
+		return err
+	}
 	t.observerProxy.setupStarted(time.Now())
 
 	setup := processor.Setup{
@@ -1390,23 +1398,7 @@ func (t *Worker) Run(ctx context.Context) error {
 		return err
 	}
 	if !started {
-		// The pipeline never started, so nothing was pushed past the StartFrame
-		// and there is nothing to drain: release whatever came up and give up.
-		// The processors that had started are stopped by their cleanup. The
-		// teardown is the same as the one at the end of a run, minus the
-		// frame path, which never started.
-		t.monitors.stop()
-		_ = t.pipeline.Cleanup(context.Background())
-		t.loop.Close()
-		// Cleaning the worker up stops it, so whoever waits on it is released
-		// and the jobs it held are answered, though its pipeline never ran.
-		t.Cleanup(context.Background())
-		t.observerProxy.stop()
-		t.turnTrace.EndConversation()
-		t.cancelChildren(pipeCtx)
-		t.mu.Lock()
-		t.finished = true
-		t.mu.Unlock()
+		t.endUnstarted(pipeCtx)
 		return nil
 	}
 
@@ -1468,6 +1460,64 @@ func (t *Worker) Run(ctx context.Context) error {
 	t.finished = true
 	t.mu.Unlock()
 	return runErr
+}
+
+// setupObservers sets up the observers the worker starts with, bounded by the
+// setup timeout, and reports whether they all were. A timeout raises
+// EventSetupTimeout. An observer that fails is reported as the error.
+func (t *Worker) setupObservers(ctx, pipeCtx context.Context) (bool, error) {
+	setupCtx, abandon := context.WithCancel(pipeCtx)
+	defer abandon()
+	done := make(chan error, 1)
+	t.taskManager.CreateTask(pipeCtx, t.Name()+"::setup_observers", func(context.Context) {
+		done <- t.observerProxy.setupObservers(setupCtx)
+	})
+
+	// An observer told to stop is given a moment to wind down before it is
+	// cleaned up, so the cleanup does not run against its setup.
+	giveUp := func() (bool, error) {
+		abandon()
+		select {
+		case <-done:
+		case <-time.After(setupWindDownTimeout):
+		}
+		return false, nil
+	}
+
+	timeout := time.NewTimer(t.cfg.SetupTimeout)
+	defer timeout.Stop()
+	select {
+	case err := <-done:
+		return err == nil, err
+	case <-timeout.C:
+		slog.Error("timed out setting the pipeline up, stopping it "+
+			"(an observer blocked while setting up?)", "timeout", t.cfg.SetupTimeout)
+		t.Call(pipeCtx, EventSetupTimeout, t)
+		return giveUp()
+	case <-ctx.Done():
+		slog.Debug("pipeline worker's context ended while setting up, stopping it", "worker", t.Name())
+		return giveUp()
+	}
+}
+
+// endUnstarted tears down a run whose pipeline never started. Nothing was
+// pushed past the StartFrame, so there is nothing to drain: whatever came up is
+// released, and the processors that had started are stopped by their cleanup.
+// The teardown is the same as the one at the end of a run, minus the frame
+// path, which never started.
+func (t *Worker) endUnstarted(pipeCtx context.Context) {
+	t.monitors.stop()
+	_ = t.pipeline.Cleanup(context.Background())
+	t.loop.Close()
+	// Cleaning the worker up stops it, so whoever waits on it is released and
+	// the jobs it held are answered, though its pipeline never ran.
+	t.Cleanup(context.Background())
+	t.observerProxy.stop()
+	t.turnTrace.EndConversation()
+	t.cancelChildren(pipeCtx)
+	t.mu.Lock()
+	t.finished = true
+	t.mu.Unlock()
 }
 
 // printDanglingTasks warns about the tasks still running on the worker's task

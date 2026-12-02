@@ -153,7 +153,7 @@ func (o *StartupTiming) OnPipelineSetupStarted(at time.Time) {
 	o.setupStartedAt = at
 }
 
-// OnProcessorSetup implements processor.SetupObserver. It records what a
+// OnProcessorSetup implements processor.SetupTimingObserver. It records what a
 // processor's setup cost, which is the part of getting ready it spends
 // connecting.
 func (o *StartupTiming) OnProcessorSetup(data processor.SetupTiming) {
