@@ -133,7 +133,6 @@ func TestLateErrorOfAnInterruptedContextIsSkipped(t *testing.T) {
 	svc, _ := newTestTTS(p, TTSConfig{})
 	p.setBeforeDone(timestampsEvent("Important.", 0))
 	firstChunkPlayed := after(svc, true, is[*frames.TTSAudioRawFrame])
-	interrupted := after(svc, false, is[*frames.InterruptionFrame])
 
 	p.beforeSend = func(msg map[string]any) error {
 		switch {
@@ -142,8 +141,9 @@ func TestLateErrorOfAnInterruptedContextIsSkipped(t *testing.T) {
 			p.end(field(msg, "context_id"))
 		case msg["finish"] == true:
 			// The rest of the speech comes once the next interruption is
-			// handled.
-			p.setAnswerAfter("Important.", interrupted.ch)
+			// handled: the signal is made now, so the interruption already
+			// handled does not count.
+			p.setAnswerAfter("Important.", after(svc, false, is[*frames.InterruptionFrame]).ch)
 		}
 		return nil
 	}
