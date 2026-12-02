@@ -17,8 +17,16 @@ import (
 type FrameLogger struct {
 	*Base
 	prefix  string
+	color   string
 	ignored func(frames.Frame) bool
 }
+
+// LogColorKey is the attribute under which a log record names the color its
+// line is to be written in, for a handler that writes to a terminal. The
+// runner's handler knows black, red, green, yellow, blue, magenta, cyan and
+// white, and their "light-" forms ("light-blue"), and drops the attribute when
+// it does not write to a terminal.
+const LogColorKey = "color"
 
 // LoggerOption configures a FrameLogger.
 type LoggerOption func(*FrameLogger)
@@ -27,6 +35,13 @@ type LoggerOption func(*FrameLogger)
 // told apart. The default is "Frame".
 func WithLoggedPrefix(prefix string) LoggerOption {
 	return func(l *FrameLogger) { l.prefix = prefix }
+}
+
+// WithLoggedColor names the color each line is written in (see LogColorKey),
+// so several loggers in one pipeline stand out. By default no color is asked
+// for.
+func WithLoggedColor(color string) LoggerOption {
+	return func(l *FrameLogger) { l.color = color }
 }
 
 // WithIgnoredFrames replaces the frames left unlogged. A nil matcher logs every
@@ -71,7 +86,12 @@ func (l *FrameLogger) ProcessFrame(ctx context.Context, f frames.Frame, dir Dire
 		// would let a structured handler walk its fields, and a frame that
 		// names a service (a switch, a settings update) carries the service
 		// itself, whose configuration holds an API key.
-		slog.DebugContext(ctx, arrow+" "+l.prefix+": "+f.String(), "direction", dir)
+		msg := arrow + " " + l.prefix + ": " + f.String()
+		if l.color != "" {
+			slog.DebugContext(ctx, msg, "direction", dir, LogColorKey, l.color)
+		} else {
+			slog.DebugContext(ctx, msg, "direction", dir)
+		}
 	}
 	return l.PushFrame(ctx, f, dir)
 }

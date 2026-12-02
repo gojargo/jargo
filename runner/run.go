@@ -1463,7 +1463,7 @@ func Run(ctx context.Context, fs *flag.FlagSet, arguments []string, bot Bot) err
 	if args.Verbose > 0 {
 		level = slog.LevelDebug - 4
 	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
+	slog.SetDefault(slog.New(newLogHandler(os.Stderr, &slog.HandlerOptions{Level: level}, isTerminal(os.Stderr))))
 
 	printDevRunnerBanner(os.Stdout)
 	printStartupMessage(os.Stdout, args)

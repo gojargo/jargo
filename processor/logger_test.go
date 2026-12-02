@@ -82,6 +82,32 @@ func TestFrameLoggerCanLogEverything(t *testing.T) {
 	}
 }
 
+// A logger given a color names it on every line, for the handler to paint
+// the line with; one given none asks for no color.
+func TestFrameLoggerNamesItsColor(t *testing.T) {
+	logs := captureLogs(t)
+	colored := processor.NewFrameLogger("Colored", processor.WithLoggedColor("light-blue"))
+	_, down := linkAndStart(t, colored)
+	if err := colored.QueueFrame(context.Background(), frames.NewTextFrame("hello"), processor.Downstream); err != nil {
+		t.Fatal(err)
+	}
+	mustReceive[*frames.TextFrame](t, down.got, "TextFrame")
+	if got := logs.String(); !strings.Contains(got, processor.LogColorKey+"=light-blue") {
+		t.Errorf("logs = %q, want the color named", got)
+	}
+
+	logs.Reset()
+	plain := processor.NewFrameLogger("Plain")
+	_, down = linkAndStart(t, plain)
+	if err := plain.QueueFrame(context.Background(), frames.NewTextFrame("hello"), processor.Downstream); err != nil {
+		t.Fatal(err)
+	}
+	mustReceive[*frames.TextFrame](t, down.got, "TextFrame")
+	if got := logs.String(); strings.Contains(got, processor.LogColorKey+"=") {
+		t.Errorf("logs = %q, want no color asked for", got)
+	}
+}
+
 // keyedService stands in for a service holding the credentials it was built
 // with. The key is an exported field, which is what a structured handler walks
 // into when it is handed the frame itself.

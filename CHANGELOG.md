@@ -14,6 +14,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **`processor.WithLoggedColor`** names the color a `FrameLogger` writes its
+  lines in, under the `processor.LogColorKey` attribute, so several loggers in
+  one pipeline stand out. The runner's log handler paints such a line when it
+  writes to a terminal and drops the attribute otherwise.
 - **`processor.FrameCallback`**: `QueueFrame(ctx, f, dir, callbacks...)` takes
   callbacks the processor calls once `ProcessFrame` has handled the frame. A
   callback's error is reported like one from `ProcessFrame`, and a frame whose
