@@ -539,6 +539,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A backend's transcript keeps the turns written as content parts.**
+  `llmworker.RenderTranscriptRequest` read only a message's `Text`, so a user
+  or assistant message whose text was in `Content` parts (one built with
+  `frames.CreateImageURLMessage`, say) left no line and the backend never saw
+  those words. Each message's text is now `Message.StandardText`, which joins
+  its text parts; it is no longer trimmed, and only a message with no text at
+  all is skipped.
 - **A worker overriding `Start` has it called when a runner runs it.**
   `workers.Base.Run` called the base's own `Start`, so a `proxy.Server` added
   to a runner registered as ready but never raised `on_client_connected`,

@@ -438,7 +438,7 @@ func TestAPayloadCoercesTheFlagsItCarries(t *testing.T) {
 func TestRenderTranscriptRequestFlattensWhatATranscriptCanHold(t *testing.T) {
 	got := llmworker.RenderTranscriptRequest([]frames.Message{
 		{Role: frames.RoleSystem, Text: "You are helpful."},
-		{Role: frames.RoleUser, Text: "what is this"},
+		{Role: frames.RoleUser, Content: []frames.ContentPart{{Type: frames.ContentPartText, Text: "what is this"}}},
 		{Role: frames.RoleAssistant, Text: "Let me look.", ToolCalls: []frames.ToolCall{
 			{ID: "call_1", Name: "look", Args: json.RawMessage(`{}`)},
 		}},

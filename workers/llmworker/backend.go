@@ -344,8 +344,10 @@ func splitSpoken(text string) (note, spoken string) {
 // apart: the backend's context holds only what the backend itself said as
 // assistant messages, so it never mistakes the frontend's speech for its own.
 //
-// Only user and assistant text crosses: tool results, other content and
-// messages in a service's own format are skipped, and say so at debug level.
+// Only user and assistant text crosses, the text parts of a message whose
+// content is a list of parts included: tool calls, tool results, images, other
+// non-text content and messages in a service's own format are skipped, and say
+// so at debug level.
 // Carrying more is a question of how to render it.
 //
 // instruction is what the backend should do with the transcript, placed after
@@ -382,7 +384,7 @@ func transcriptLine(m frames.Message) (string, bool) {
 		slog.Debug("skipping delegated message in a service's own format", "llm", m.LLM)
 		return "", false
 	}
-	text := strings.TrimSpace(m.Text)
+	text := m.StandardText()
 	if (m.Role != frames.RoleUser && m.Role != frames.RoleAssistant) || text == "" {
 		slog.Debug("skipping delegated message with no transcript form", "role", m.Role)
 		return "", false
