@@ -519,6 +519,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A worker overriding `Start` has it called when a runner runs it.**
+  `workers.Base.Run` called the base's own `Start`, so a `proxy.Server` added
+  to a runner registered as ready but never raised `on_client_connected`,
+  never read from its client and never told the client its local worker was
+  ready. `Start` is now part of `workers.Worker`, `Run` reaches it through the
+  worker the base belongs to, and so does a pipeline worker starting and
+  stopping with its pipeline. `workers.Base.Self` gives that worker, for a
+  worker others build on.
 - **Canceling the context given to `workers.Runner.Run` still tells the
   workers.** The bus ran on that context, so it stopped delivering as soon as
   it was canceled, and the cancel messages the runner then sent never reached

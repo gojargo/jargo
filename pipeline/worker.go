@@ -731,10 +731,10 @@ func (t *Worker) registerEvents() {
 	t.Register(EventSetupTimeout, false)
 
 	event.On(&t.Registry, EventPipelineStarted, func(ctx context.Context, _ *frames.StartFrame) {
-		t.Start(ctx)
+		t.Self().Start(ctx)
 	})
 	event.On(&t.Registry, EventPipelineFinished, func(ctx context.Context, _ frames.Frame) {
-		t.Stop(ctx)
+		t.Self().Stop(ctx)
 	})
 }
 

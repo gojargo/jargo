@@ -549,3 +549,54 @@ func newStub(name string) *stub {
 	w.Base = workers.New(workers.Config{Name: name}, w)
 	return w
 }
+
+// TestServerRunsUnderARunner checks a server proxy added to a runner starts the
+// way it does on its own: it reports the client connected and carries what the
+// client sends onto the runner's bus.
+func TestServerRunsUnderARunner(t *testing.T) {
+	ctx := t.Context()
+	noSignals := false
+	runner := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
+	rec := &recorder{name: "recorder"}
+	runner.Bus().Subscribe(rec)
+
+	p := newPeer()
+	conn, err := wsutil.Dial(ctx, p.serve(t), nil, 1<<20)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	s := proxy.NewServer(proxy.ServerConfig{
+		Name:         "gateway",
+		Conn:         conn,
+		LocalWorker:  "worker",
+		RemoteWorker: "voice",
+	})
+	connected := make(chan struct{})
+	s.Events().Add(proxy.EventClientConnected, func(context.Context, any, ...any) { close(connected) })
+	runner.AddWorkers(ctx, s)
+
+	done := make(chan error, 1)
+	go func() { done <- runner.Run(ctx, workers.RunOptions{}) }()
+
+	select {
+	case <-connected:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the server never reported the client connected")
+	}
+	data, err := bus.NewJSONSerializer(nil).Serialize(dataMessage("voice", "worker"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.send <- data
+	rec.awaitFrom(t, "voice")
+
+	runner.End(ctx, "")
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("run: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the runner never returned")
+	}
+}

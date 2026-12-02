@@ -505,3 +505,33 @@ func TestAWorkerHasNoRunnerBeforeOneAddsIt(t *testing.T) {
 		t.Errorf("runner = %v, want none", got)
 	}
 }
+
+// startingWorker records that its own Start ran, which is where a worker begins
+// the work it does once it is ready.
+type startingWorker struct {
+	*workers.Base
+	started chan struct{}
+}
+
+func (w *startingWorker) Start(ctx context.Context) {
+	w.Base.Start(ctx)
+	close(w.started)
+}
+
+func TestRunnerRunsAWorkersOwnStart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	runner, _ := newTestRunner(t)
+	w := &startingWorker{started: make(chan struct{})}
+	w.Base = workers.New(workers.Config{Name: "starting"}, w)
+	runner.AddWorkers(ctx, w)
+
+	done := runInBackground(t, ctx, runner)
+	select {
+	case <-w.started:
+	case <-time.After(3 * time.Second):
+		t.Error("the runner started the worker without its own Start")
+	}
+	runner.End(ctx, "")
+	awaitRun(t, done)
+}

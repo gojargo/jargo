@@ -102,6 +102,10 @@ type Worker interface {
 	Attach(ctx context.Context, reg *registry.WorkerRegistry, b *bus.Bus)
 	// Run runs the worker until it finishes.
 	Run(ctx context.Context, params Params) error
+	// Start marks the worker started and registers it as ready. A worker with
+	// work of its own to begin once it is ready overrides it and calls the
+	// base's version first.
+	Start(ctx context.Context)
 	// Stop cleans up and marks the worker finished.
 	Stop(ctx context.Context)
 	// Wait blocks until the worker finishes, or ctx ends.
@@ -372,6 +376,12 @@ func typeNameOf(self Worker) string {
 // base implements Worker.
 func (w *Base) base() *Base { return w }
 
+// Self is the worker this base belongs to, the one New or Bind was given.
+//
+// Call a hook through it, rather than on the embedded base, from a worker that
+// others build on, so the call reaches whatever the outer type made of it.
+func (w *Base) Self() Worker { return w.self }
+
 // Name is what other workers address this one by, and identifies it on the bus.
 func (w *Base) Name() string { return w.name }
 
@@ -510,7 +520,7 @@ func (w *Base) Run(ctx context.Context, params Params) error {
 	}
 	w.mu.Unlock()
 
-	w.Start(ctx)
+	w.self.Start(ctx)
 	select {
 	case <-w.finished:
 	case <-ctx.Done():
