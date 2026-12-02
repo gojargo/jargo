@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/pipeline/jobcontext"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/workers"
@@ -1155,6 +1156,36 @@ func TestTheContextWorkerSettingsReachTheBackend(t *testing.T) {
 	}
 	if reflect.ValueOf(backend.Worker).Elem().FieldByName("deferToolFrames").Bool() {
 		t.Error("the backend still defers tool frames")
+	}
+}
+
+// TestABackendTakesExternalTurnStrategiesUnlessGivenUserOptions checks the
+// backend's user aggregator is given external turn strategies only when the app
+// configures nothing for it: options it does give are used as they are.
+func TestABackendTakesExternalTurnStrategiesUnlessGivenUserOptions(t *testing.T) {
+	external := func(backend *llmworker.BackendWorker) bool {
+		provided := reflect.ValueOf(backend.UserAggregator()).Elem().FieldByName("provided")
+		return !provided.IsNil() && !provided.Elem().FieldByName("external").IsNil()
+	}
+	backend, err := llmworker.NewBackend(llmworker.BackendConfig{
+		LLM:                        newScriptedLLM(0),
+		AssistantAggregatorOptions: []aggregators.Option{aggregators.WithToolChangeMessages()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !external(backend) {
+		t.Error("a backend given no user options does not take external turn strategies")
+	}
+	backend, err = llmworker.NewBackend(llmworker.BackendConfig{
+		LLM:                   newScriptedLLM(0),
+		UserAggregatorOptions: []aggregators.Option{aggregators.WithMuteStrategies()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if external(backend) {
+		t.Error("a backend given user options still takes external turn strategies")
 	}
 }
 

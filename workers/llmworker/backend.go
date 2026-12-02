@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -486,11 +487,14 @@ type BackendConfig struct {
 	// DeferToolFrames says whether what a tool handler queues is held until the
 	// calls in flight finish; nil holds it.
 	DeferToolFrames *bool
-	// AggregatorOptions configure the aggregator pair the worker builds. The
-	// user aggregator takes external turn strategies unless these choose
-	// others: the backend has no audio, so the default strategies, and any model
-	// they load, have nothing to do here.
-	AggregatorOptions []aggregators.Option
+	// UserAggregatorOptions configure the user aggregator. Nil gives it
+	// external turn strategies: the backend has no audio, so the default
+	// strategies, and any model they load, have nothing to do here. Options
+	// given are used as they are, with the aggregator's own defaults for what
+	// they leave out, turn strategies included.
+	UserAggregatorOptions []aggregators.Option
+	// AssistantAggregatorOptions configure the assistant aggregator.
+	AssistantAggregatorOptions []aggregators.Option
 	// Params are the pipeline's parameters, used as given; nil takes
 	// WorkerConfig.Params with metrics and usage metrics on. See Config.Params.
 	Params *pipeline.Params
@@ -581,9 +585,12 @@ func NewBackend(cfg BackendConfig) (*BackendWorker, error) {
 	}
 	cfg.LLM.SetUseProviderThinkingDefault(true)
 
-	external := aggregators.WithTurns(turns.Config{
-		Strategies: turns.ExternalStrategies(turns.ExternalStrategiesConfig{}),
-	})
+	userOptions := cfg.UserAggregatorOptions
+	if userOptions == nil {
+		userOptions = []aggregators.Option{aggregators.WithTurns(turns.Config{
+			Strategies: turns.ExternalStrategies(turns.ExternalStrategiesConfig{}),
+		})}
+	}
 	active := true
 	b := &BackendWorker{
 		llm:                cfg.LLM,
@@ -600,7 +607,7 @@ func NewBackend(cfg BackendConfig) (*BackendWorker, error) {
 		Bridged:           cfg.Bridged,
 		DeferToolFrames:   cfg.DeferToolFrames,
 		Context:           cfg.Context,
-		AggregatorOptions: append([]aggregators.Option{external}, cfg.AggregatorOptions...),
+		AggregatorOptions: slices.Concat(userOptions, cfg.AssistantAggregatorOptions),
 		Params:            cfg.Params,
 		WorkerConfig:      wc,
 	})

@@ -283,6 +283,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **Breaking:** `llmworker.BackendConfig.AggregatorOptions` is split into
+  `UserAggregatorOptions` and `AssistantAggregatorOptions`. A backend's user
+  aggregator takes external turn strategies only when `UserAggregatorOptions`
+  is nil; options given there are used as they are, so ones that choose no
+  turn strategies leave the aggregator's defaults, where before the external
+  strategies stayed underneath them.
 - **Breaking:** **Workers are run with `workers.Params`.** `Worker.Run` is
   now `Run(ctx, params workers.Params)`, and so are `workers.Base.Run` and
   `pipeline.Worker.Run`: a worker run on its own passes `workers.Params{}`.
