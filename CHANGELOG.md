@@ -295,6 +295,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **Breaking:** `llmworker.ActivationArgs.Messages` is a `[]frames.Message`,
+  appended to the conversation as given. Messages were taken as
+  chat-completions maps and converted to text-only messages, so an image or
+  audio part was dropped and a message written for one provider could not be
+  handed over at all. Over a network bus the messages cross as the
+  serializer writes them and are read back into `frames.Message`.
+
 - **Breaking:** `llmworker.Worker.ProcessDeferredFrames` is
   `ProcessDeferredToolFrames`, over the exported `llmworker.DeferredFrame`
   (a frame and its direction), and can be overridden: the worker calls it

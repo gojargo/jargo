@@ -93,8 +93,8 @@ func toJSON(v any) (string, error) {
 
 // developerMessages is the activation messages for a worker: one developer
 // message carrying content.
-func developerMessages(content string) []map[string]any {
-	return []map[string]any{{"role": "developer", "content": content}}
+func developerMessages(content string) []frames.Message {
+	return []frames.Message{{Role: frames.RoleDeveloper, Text: content}}
 }
 
 // =============================================================================

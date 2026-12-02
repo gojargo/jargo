@@ -98,6 +98,8 @@ type sink struct {
 	schema frames.ToolsSchema
 	// ran is whether the last append asked the model to answer.
 	ran *bool
+	// last are the messages of the last append.
+	last []frames.Message
 }
 
 func newSink() *sink {
@@ -116,6 +118,7 @@ func (s *sink) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.D
 			ran := fr.RunLLM
 			s.mu.Lock()
 			s.got = append(s.got, fr.Messages[0].Text)
+			s.last = fr.Messages
 			s.ran = &ran
 			s.mu.Unlock()
 		}
@@ -140,6 +143,13 @@ func (s *sink) toolset() frames.ToolsSchema {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.schema
+}
+
+// lastAppended are the messages of the last append.
+func (s *sink) lastAppended() []frames.Message {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.last
 }
 
 // lastAppendRan is whether the last append asked the model to answer.
@@ -627,7 +637,7 @@ func TestActivationAdvertisesTheToolsAndTheMessages(t *testing.T) {
 	})
 
 	h.worker.OnActivated(h.ctx, llmworker.ActivationArgs{
-		Messages: []map[string]any{{"role": "user", "content": "bonjour"}},
+		Messages: []frames.Message{{Role: frames.RoleUser, Text: "bonjour"}},
 	}.ToMap())
 
 	if !waitFor(3*time.Second, func() bool {
@@ -648,7 +658,7 @@ func TestActivationCanAppendWithoutAnswering(t *testing.T) {
 
 	no := false
 	h.worker.OnActivated(h.ctx, llmworker.ActivationArgs{
-		Messages: []map[string]any{{"role": "user", "content": "quietly"}},
+		Messages: []frames.Message{{Role: frames.RoleUser, Text: "quietly"}},
 		RunLLM:   &no,
 	}.ToMap())
 
@@ -665,12 +675,12 @@ func TestActivationCanAppendWithoutAnswering(t *testing.T) {
 func TestActivationArgsRoundTrip(t *testing.T) {
 	no := false
 	args := llmworker.ActivationArgs{
-		Messages: []map[string]any{{"role": "user", "content": "hello"}},
+		Messages: []frames.Message{{Role: frames.RoleUser, Text: "hello"}},
 		RunLLM:   &no,
 	}
 
 	got := llmworker.ActivationArgsFrom(args.ToMap())
-	if len(got.Messages) != 1 || got.Messages[0]["content"] != "hello" {
+	if len(got.Messages) != 1 || got.Messages[0].Text != "hello" {
 		t.Errorf("messages = %+v, want the one that was set", got.Messages)
 	}
 	if got.RunLLM == nil || *got.RunLLM {
@@ -714,7 +724,7 @@ func TestActivationOverTheBusReachesTheWorker(t *testing.T) {
 	// An activation that arrives before the worker has started is held until it
 	// has, so there is no need to wait for it first.
 	caller.ActivateWorker(ctx, "llm-worker", workers.ActivateOptions{Args: llmworker.ActivationArgs{
-		Messages: []map[string]any{{"role": "user", "content": "bonjour"}},
+		Messages: []frames.Message{{Role: frames.RoleUser, Text: "bonjour"}},
 	}})
 
 	if !waitFor(3*time.Second, func() bool { return slices.Contains(sk.appended(), "bonjour") }) {
