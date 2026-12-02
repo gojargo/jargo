@@ -120,7 +120,11 @@ type Runner struct {
 	// knownRunners are the other runners this one has heard from.
 	knownRunners map[string]struct{}
 	started      bool
-	autoEnd      bool
+	// runCtx is what the workers run on while the runner is running, so a
+	// worker added from a request handler lives as long as the runner rather
+	// than the request.
+	runCtx  context.Context
+	autoEnd bool
 	// cancelReason is why the runner was canceled, carried on the messages the
 	// exit path sends out.
 	cancelReason string
@@ -170,8 +174,10 @@ func (r *Runner) WorkerRegistry() *registry.WorkerRegistry { return r.reg }
 // registry and starting it.
 //
 // A worker added before Run is started when the runner sets itself up; one
-// added while it is running starts there and then. A name already registered
-// is reported and skipped.
+// added while it is running starts there and then. Either way it runs on the
+// runner's own lifetime: ctx only covers the adding, so a worker added from a
+// request handler outlives the request. A name already registered is reported
+// and skipped.
 func (r *Runner) AddWorkers(ctx context.Context, added ...Worker) {
 	for _, worker := range added {
 		r.mu.Lock()
@@ -184,7 +190,7 @@ func (r *Runner) AddWorkers(ctx context.Context, added ...Worker) {
 		entry := &workerEntry{worker: worker}
 		r.entries[worker.Name()] = entry
 		r.order = append(r.order, worker.Name())
-		startNow := r.started
+		startNow, runCtx := r.started, r.runCtx
 		r.mu.Unlock()
 
 		// Attached, and so subscribed, before anything else happens: a worker
@@ -196,7 +202,7 @@ func (r *Runner) AddWorkers(ctx context.Context, added ...Worker) {
 		slog.Debug("worker added to the runner", "runner", r.name, "worker", worker.Name())
 
 		if startNow {
-			r.startWorker(ctx, entry)
+			r.startWorker(runCtx, entry)
 		}
 	}
 }
@@ -248,6 +254,7 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) error {
 
 	r.mu.Lock()
 	r.started = false
+	r.runCtx = nil
 	r.mu.Unlock()
 
 	if r.forceGC {
@@ -368,6 +375,7 @@ func (r *Runner) setupSession(ctx context.Context) (func(), error) {
 	r.mu.Lock()
 	entries := r.entriesLocked()
 	r.started = true
+	r.runCtx = ctx
 	r.mu.Unlock()
 
 	for _, entry := range entries {

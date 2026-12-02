@@ -486,6 +486,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A worker added to a running `workers.Runner` lives as long as the
+  runner.** `AddWorkers` started it on the caller's context, so a host that
+  added a session worker from an HTTP handler saw it stop as soon as the
+  handler returned. It now runs on the context `Run` was given; the caller's
+  context only covers the adding.
 - **`workers.Runner.Cancel` always hands its reason to the workers.** The
   reason was stored only after the shutdown was signaled, so the run could
   tell the workers it was canceling `runner exiting` instead of the caller's

@@ -253,6 +253,47 @@ func TestRunnerAddsAWorkerOnAnAddMessage(t *testing.T) {
 	runner.AddWorkers(ctx, newStubWorker("worker_b"))
 }
 
+// A long-lived host adds a worker per session, often from a request handler
+// whose context ends as soon as the handler returns. The worker belongs to the
+// runner, not to that request.
+func TestRunnerWorkerAddedWhileRunningOutlivesTheAddingContext(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	runner, _ := newTestRunner(t)
+
+	ready := make(chan struct{})
+	runner.Add(workers.EventRunnerReady, func(context.Context, any, ...any) { close(ready) })
+	keepUp := false
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := runner.Run(ctx, workers.RunOptions{AutoEnd: &keepUp}); err != nil {
+			t.Errorf("run: %v", err)
+		}
+	}()
+	<-ready
+
+	requestCtx, endRequest := context.WithCancel(ctx)
+	session := newStubWorker("session")
+	runner.AddWorkers(requestCtx, session)
+	eventually(t, "the worker starts", func() bool { return session.StartedAt() != 0 })
+	endRequest()
+
+	select {
+	case <-session.Finished():
+		t.Fatal("the worker stopped when the context that added it ended")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	runner.End(ctx, "")
+	awaitRun(t, done)
+	select {
+	case <-session.Finished():
+	default:
+		t.Error("the worker was still running after the runner returned")
+	}
+}
+
 func TestRunnerEndsWhenItsLastRootWorkerFinishes(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
