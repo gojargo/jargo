@@ -287,7 +287,7 @@ func (c *realtimeSTTConnector) reportError(ctx context.Context, msg string) {
 		slog.Warn("elevenlabs realtime stt reported an error", "message", msg)
 		return
 	}
-	c.svc.PushError(ctx, msg, nil, false)
+	c.svc.PushError(ctx, msg, nil)
 }
 
 // Keepalive asks for an idle session to be kept open, implementing

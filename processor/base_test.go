@@ -296,7 +296,7 @@ func TestBasePushError(t *testing.T) {
 	mustReceive[*frames.StartFrame](t, down.got, "StartFrame")
 
 	cause := context.DeadlineExceeded
-	mid.PushError(ctx, "the provider gave up", cause, true)
+	mid.PushError(ctx, "the provider gave up", cause)
 
 	ef := mustReceive[*frames.ErrorFrame](t, up.got, "ErrorFrame")
 	if ef.Error != "the provider gave up" {
@@ -304,9 +304,6 @@ func TestBasePushError(t *testing.T) {
 	}
 	if !errors.Is(ef.Err, cause) {
 		t.Errorf("Err = %v, want %v", ef.Err, cause)
-	}
-	if !ef.Fatal {
-		t.Error("Fatal is false on an error pushed as fatal")
 	}
 	if ef.Source != processor.Processor(mid) {
 		t.Error("Source is not the processor that raised the error")

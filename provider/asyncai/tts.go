@@ -287,7 +287,7 @@ func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
 		err = closeErr
 	}
 	if err != nil && s.host != nil {
-		s.host.PushError(ctx, "Unknown error occurred", err, false)
+		s.host.PushError(ctx, "Unknown error occurred", err)
 	}
 	slog.Debug("disconnected from asyncai tts")
 	return nil

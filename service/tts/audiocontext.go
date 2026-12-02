@@ -64,7 +64,7 @@ type AudioContextHost interface {
 	// loop, where no RunTTS call is waiting to return it: an error message the
 	// server sends about a context, say. It is the service's own PushError, so
 	// the error is categorized and reaches a service switcher like any other.
-	PushError(ctx context.Context, msg string, err error, fatal bool, opts ...processor.ErrorOption)
+	PushError(ctx context.Context, msg string, err error, opts ...processor.ErrorOption)
 	// ResetActiveAudioContext forgets which context is playing. See
 	// Base.ResetActiveAudioContext.
 	ResetActiveAudioContext()

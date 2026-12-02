@@ -210,7 +210,7 @@ func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
 	}
 	slog.Debug("disconnecting from resemble ai tts")
 	if err := c.Close(websocket.StatusNormalClosure, ""); err != nil && s.host != nil {
-		s.host.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err, false)
+		s.host.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err)
 	}
 	return nil
 }
@@ -313,7 +313,7 @@ func (s *synthesizer) contextFor(requestID *int64) string {
 func (s *synthesizer) handleMessage(ctx context.Context, data []byte) (bool, error) {
 	m, empty, ok := decodeMessage(data)
 	if !ok {
-		s.host.PushError(ctx, "Received invalid JSON: "+string(data), nil, false)
+		s.host.PushError(ctx, "Received invalid JSON: "+string(data), nil)
 		return false, nil
 	}
 	if empty {
@@ -453,7 +453,7 @@ func (s *synthesizer) handleError(ctx context.Context, contextID string, m *wsMe
 	if m.Message != nil {
 		message = *m.Message
 	}
-	s.host.PushError(ctx, fmt.Sprintf("Error: %s (status %d): %s", errorName, m.StatusCode, message), nil, false)
+	s.host.PushError(ctx, fmt.Sprintf("Error: %s (status %d): %s", errorName, m.StatusCode, message), nil)
 
 	s.stateMu.Lock()
 	delete(s.audioBuffers, contextID)
@@ -464,7 +464,7 @@ func (s *synthesizer) handleError(ctx context.Context, contextID string, m *wsMe
 	stopped.ContextID = contextID
 	_ = s.host.PushFrame(ctx, stopped, processor.Downstream)
 	s.svc.StopAllMetrics(ctx)
-	s.host.PushError(ctx, fmt.Sprintf("%s error: %s - %s", s.svc.Name(), errorName, message), nil, false)
+	s.host.PushError(ctx, fmt.Sprintf("%s error: %s - %s", s.svc.Name(), errorName, message), nil)
 
 	if m.StatusCode == http.StatusUnauthorized || m.StatusCode == http.StatusForbidden {
 		_ = s.DisconnectWebsocket(ctx)

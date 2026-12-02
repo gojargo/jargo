@@ -236,7 +236,7 @@ func (t *Tagger) Setup(ctx context.Context, s processor.Setup) error {
 		return downloadRelease(ctx, t.cfg.Size, t.cfg.Revision, t.cfg.Threads, t.cfg.CacheDir)
 	})
 	if err != nil {
-		t.PushError(ctx, fmt.Sprintf("%s: couldn't load its model: %v", t.Name(), err), err, false,
+		t.PushError(ctx, fmt.Sprintf("%s: couldn't load its model: %v", t.Name(), err), err,
 			processor.ForceTreatAsPermanent())
 		return nil
 	}
@@ -343,7 +343,7 @@ func (t *Tagger) tag(ctx context.Context, sentence string, _ frames.TextType) (s
 	labels, tagged, err := t.label(earlier, plain)
 	if err != nil {
 		// A transform that fails drops the sentence, so it is spoken untagged.
-		t.PushError(ctx, fmt.Sprintf("%s: couldn't tag a sentence, spoken untagged: %v", t.Name(), err), err, false)
+		t.PushError(ctx, fmt.Sprintf("%s: couldn't tag a sentence, spoken untagged: %v", t.Name(), err), err)
 		return plain, nil
 	}
 	slog.DebugContext(ctx, fmt.Sprintf("%s: tagged in %.1f ms: %s",

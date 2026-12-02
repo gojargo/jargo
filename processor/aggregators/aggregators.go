@@ -2604,7 +2604,7 @@ func (a *AssistantAggregator) handleAssistantImageFrame(
 			fr.Format, fr.Width, fr.Height, fr.Image, "", frames.RoleAssistant)
 	}
 	if err != nil {
-		a.PushError(ctx, "add an assistant image to the conversation", err, false)
+		a.PushError(ctx, "add an assistant image to the conversation", err)
 	}
 	return nil
 }
@@ -2619,7 +2619,7 @@ func (a *AssistantAggregator) maybeAppendImageToContext(ctx context.Context, fr 
 		"processor", a.Name(), "width", fr.Width, "height", fr.Height)
 	if err := a.context.AddImageFrameMessage(
 		fr.Format, fr.Width, fr.Height, fr.Image, fr.Text, frames.RoleUser); err != nil {
-		a.PushError(ctx, "add a user image to the conversation", err, false)
+		a.PushError(ctx, "add a user image to the conversation", err)
 		return false
 	}
 	return true

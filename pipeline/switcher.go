@@ -370,7 +370,7 @@ func (s *ServiceSwitcher) reportServiceFailure(
 ) {
 	s.PushError(ctx,
 		fmt.Sprintf("%s can no longer do its job: %s", failed.Name(), ef.Error),
-		ef.Err, false,
+		ef.Err,
 		// A permanent category would cost the switcher its own usability,
 		// writing it off along with the one service that failed.
 		processor.WithErrorCategory(errclass.Unknown))

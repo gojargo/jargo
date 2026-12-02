@@ -310,7 +310,7 @@ func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
 	}
 	slog.Debug("disconnecting from smallest tts")
 	if err := c.Close(websocket.StatusNormalClosure, ""); err != nil && s.host != nil {
-		s.host.PushError(ctx, fmt.Sprintf("Smallest TTS error closing websocket: %v", err), err, false)
+		s.host.PushError(ctx, fmt.Sprintf("Smallest TTS error closing websocket: %v", err), err)
 	}
 	return nil
 }
@@ -393,7 +393,7 @@ func (s *synthesizer) handleMessage(ctx context.Context, data []byte) error {
 				detail = string(m.Error)
 			}
 		}
-		s.host.PushError(ctx, "Smallest TTS error: "+detail, nil, false)
+		s.host.PushError(ctx, "Smallest TTS error: "+detail, nil)
 	default:
 		slog.Warn("smallest tts: unknown message status", "msg", string(data))
 	}

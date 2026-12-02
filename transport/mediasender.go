@@ -717,7 +717,7 @@ func (s *mediaSender) filterAudio(ctx context.Context, f frames.Frame) {
 	}
 	filtered, err := s.filter.Filter(ctx, pcm)
 	if err != nil {
-		s.out.PushError(ctx, "audio output filter failed", err, false)
+		s.out.PushError(ctx, "audio output filter failed", err)
 		return
 	}
 	setOutputAudio(f, filtered)
@@ -792,7 +792,7 @@ func (s *mediaSender) writeAudio(ctx context.Context, af frames.OutputAudioFrame
 	if errors.Is(writeCtx.Err(), context.DeadlineExceeded) && !canceled(ctx) {
 		s.out.PushError(ctx, fmt.Sprintf(
 			"timed out after %s writing audio to the transport, the peer has stopped reading",
-			timeout), writeCtx.Err(), false, processor.ForceTreatAsPermanent())
+			timeout), writeCtx.Err(), processor.ForceTreatAsPermanent())
 		return false
 	}
 	if err != nil && !canceled(ctx) {

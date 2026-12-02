@@ -443,7 +443,7 @@ func (s *realtimeSynthesizer) closeContext(ctx context.Context, contextID string
 	}
 	err := s.writeTo(ctx, c, map[string]any{keyContextID: contextID, keyCloseContext: true})
 	if err != nil && s.host != nil {
-		s.host.PushError(ctx, "Unknown error occurred", err, false)
+		s.host.PushError(ctx, "Unknown error occurred", err)
 	}
 }
 

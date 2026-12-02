@@ -959,7 +959,7 @@ func (s *StreamService) connect(ctx context.Context) {
 		if errors.Is(err, ErrPermanent) {
 			opts = append(opts, processor.ForceTreatAsPermanent())
 		}
-		s.PushError(readCtx, "stt: unable to connect", err, false, opts...)
+		s.PushError(readCtx, "stt: unable to connect", err, opts...)
 	}
 	s.startKeepalive(readCtx)
 	task := s.CreateTask(readCtx, "receive", func(ctx context.Context) {
@@ -1335,7 +1335,7 @@ func (s *StreamService) EmitSTTUsageMetrics(ctx context.Context) {
 func (s *StreamService) updateSettings(ctx context.Context, f *frames.STTUpdateSettingsFrame) {
 	reopen, err := s.set.apply(ctx, f)
 	if err != nil {
-		s.PushError(ctx, "stt: settings update", err, false)
+		s.PushError(ctx, "stt: settings update", err)
 		return
 	}
 	if reopen {
@@ -1434,7 +1434,7 @@ func (s *StreamService) send(audio []byte) {
 		s.mu.Unlock()
 		// A provider that reports a failed send has it pushed as an error too.
 		if r, ok := stream.(SendErrorReporter); ok {
-			s.PushError(context.Background(), r.SendErrorMessage(err), err, false)
+			s.PushError(context.Background(), r.SendErrorMessage(err), err)
 		}
 	}
 }

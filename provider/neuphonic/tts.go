@@ -219,7 +219,7 @@ func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
 	}
 	slog.Debug("disconnecting from neuphonic tts")
 	if err := c.Close(websocket.StatusNormalClosure, ""); err != nil && s.host != nil {
-		s.host.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err, false)
+		s.host.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err)
 	}
 	return nil
 }

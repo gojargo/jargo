@@ -349,7 +349,7 @@ func (s *synthesizer) closeSocket(ctx context.Context) {
 			if closedConnection(err) || errors.Is(err, context.DeadlineExceeded) {
 				slog.Debug("bland close handshake did not complete", "service", s.svc.Name(), "err", err)
 			} else if s.host != nil {
-				s.host.PushError(ctx, fmt.Sprintf("%s error: %v", s.svc.Name(), err), err, false)
+				s.host.PushError(ctx, fmt.Sprintf("%s error: %v", s.svc.Name(), err), err)
 			}
 		}
 	}
@@ -458,7 +458,7 @@ func (s *synthesizer) handleMessage(ctx context.Context, typ websocket.MessageTy
 			if !ok {
 				message = msg
 			}
-			s.host.PushError(ctx, fmt.Sprintf("%s error %v: %v", s.svc.Name(), code, message), nil, false)
+			s.host.PushError(ctx, fmt.Sprintf("%s error %v: %v", s.svc.Name(), code, message), nil)
 		}
 		s.closeTurn(contextID)
 	case msgDone:

@@ -658,7 +658,7 @@ func voiceThatConnects(t *testing.T, providerURL string, failure error) *Caching
 				}
 				err = dialErr
 			}
-			voice.PushError(ctx, fmt.Sprintf("%s connection failed: %v", voice.Name(), err), err, false)
+			voice.PushError(ctx, fmt.Sprintf("%s connection failed: %v", voice.Name(), err), err)
 		})
 	})
 	return voice
@@ -717,7 +717,7 @@ func TestBotUnavailableBeforeReady(t *testing.T) {
 					in := tr.input
 					in.Events().Add(processor.EventAfterProcessFrame, func(ctx context.Context, _ any, args ...any) {
 						if _, ok := args[0].(*frames.StartFrame); ok {
-							once.Do(func() { in.PushError(ctx, fmt.Sprintf("%s: %v", in.Name(), c.err), c.err, false) })
+							once.Do(func() { in.PushError(ctx, fmt.Sprintf("%s: %v", in.Name(), c.err), c.err) })
 						}
 					})
 				}

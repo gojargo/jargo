@@ -103,15 +103,27 @@ func (b *Base) SetUsable(ctx context.Context, usable bool) {
 	b.events.Call(ctx, EventUsableChanged, b.self, usable)
 }
 
-// ErrorOption adjusts what PushError reports beyond the message. The options
-// are the optional arguments, so an ordinary failure stays a four-argument
-// call.
+// ErrorOption adjusts what PushError reports beyond the message and its
+// cause.
 type ErrorOption func(*errorOptions)
 
 // errorOptions collects what the options set.
 type errorOptions struct {
+	fatal                 bool
 	category              errclass.Category
 	forceTreatAsPermanent bool
+}
+
+// Fatal reports the error as fatal to the pipeline, which cancels it whatever
+// the pipeline worker's ProcessorUnusablePolicy.
+//
+// Deprecated: when the error leaves the processor unable to do its job, use
+// ForceTreatAsPermanent: the processor is marked unusable and the pipeline
+// worker acts on it according to its ProcessorUnusablePolicy, whose cancel
+// policy does what Fatal did. Otherwise drop Fatal and push an EndWorkerFrame
+// after the error to end the pipeline.
+func Fatal() ErrorOption {
+	return func(o *errorOptions) { o.fatal = true }
 }
 
 // WithErrorCategory reports why the error occurred, when the caller knows.
@@ -132,14 +144,25 @@ func ForceTreatAsPermanent() ErrorOption {
 	return func(o *errorOptions) { o.forceTreatAsPermanent = true }
 }
 
-// PushError builds an ErrorFrame for msg and pushes it upstream.
-func (b *Base) PushError(ctx context.Context, msg string, err error, fatal bool, opts ...ErrorOption) {
+// PushError builds an ErrorFrame for msg and pushes it upstream to tell the
+// processors before this one about an error. err is the cause, nil when there
+// is none.
+func (b *Base) PushError(ctx context.Context, msg string, err error, opts ...ErrorOption) {
 	var o errorOptions
 	for _, opt := range opts {
 		opt(&o)
 	}
+	if o.fatal {
+		slog.WarnContext(ctx, "processor.Fatal is deprecated and will be removed. Use "+
+			"processor.ForceTreatAsPermanent or an EndWorkerFrame instead. If the error "+
+			"leaves its processor unable to do its job, ForceTreatAsPermanent marks the "+
+			"processor unusable, and the pipeline worker acts on it according to its "+
+			"ProcessorUnusablePolicy (UnusableCancel does what Fatal did). Otherwise, "+
+			"drop Fatal and push an EndWorkerFrame after the error to end the pipeline.",
+			"processor", b.name)
+	}
 	ef := frames.NewErrorFrame(msg)
-	ef.Fatal = fatal
+	ef.Fatal = o.fatal
 	ef.Err = err
 	ef.Source = b.self
 	ef.Category = o.category

@@ -574,7 +574,7 @@ func (s *LLMService) handleEvent(
 		if ev.Error != nil && ev.Error.Message != "" {
 			message = ev.Error.Message
 		}
-		s.PushError(ctx, "LLM response error: "+message, nil, false)
+		s.PushError(ctx, "LLM response error: "+message, nil)
 	}
 	return nil
 }
@@ -696,7 +696,7 @@ func (s *LLMService) reportEmptyResponse(ctx context.Context, response *response
 	}
 	slog.WarnContext(ctx, "response completed with no text or function call",
 		"service", s.Name(), "steps", steps)
-	s.PushError(ctx, "LLM response completed with no text or function call", nil, false)
+	s.PushError(ctx, "LLM response completed with no text or function call", nil)
 }
 
 // bookmarkPendingSignature ties a signature received in a thought step to the

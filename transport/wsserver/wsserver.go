@@ -573,18 +573,19 @@ func (in *InputTransport) Setup(ctx context.Context, s processor.Setup) error {
 // configuration before the first frame it must decode.
 //
 // A serializer that cannot configure itself leaves the session unable to speak
-// the provider's wire format at all, so the failure is fatal: it ends the
-// pipeline and closes the socket rather than holding a call open that can
-// neither hear nor answer.
+// the provider's wire format at all, so the input reports itself unusable and
+// the socket is closed rather than holding open a call that can neither hear
+// nor answer. The pipeline worker's ProcessorUnusablePolicy decides whether the
+// pipeline ends with it.
 func (in *InputTransport) StartReading(ctx context.Context) error {
 	in.mu.Lock()
 	setup := in.setup
 	in.mu.Unlock()
 
 	if err := in.ser.Setup(setup); err != nil {
-		in.PushError(ctx, "wsserver: serializer setup failed", err, true)
+		in.PushError(ctx, "wsserver: serializer setup failed", err, processor.ForceTreatAsPermanent())
 		in.sess.abort()
-		return nil // reported as a fatal error frame; do not report it twice
+		return nil // reported as an error frame; do not report it twice
 	}
 
 	// The read deliberately outlives the input. Canceling a read closes the

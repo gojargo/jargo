@@ -448,7 +448,7 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 func (s *synthesizer) writeConfig(ctx context.Context, conn wsservice.Connection, config []byte) error {
 	if err := conn.Write(ctx, websocket.MessageText, config); err != nil {
 		if s.host != nil {
-			s.host.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err, false)
+			s.host.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err)
 		}
 		return err
 	}
@@ -483,7 +483,7 @@ func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
 	}
 	slog.Debug("disconnecting from sarvam tts")
 	if err := c.Close(websocket.StatusNormalClosure, ""); err != nil && s.host != nil {
-		s.host.PushError(ctx, fmt.Sprintf("Error closing websocket: %v", err), err, false)
+		s.host.PushError(ctx, fmt.Sprintf("Error closing websocket: %v", err), err)
 	}
 	return nil
 }
@@ -565,7 +565,7 @@ func (s *synthesizer) handleMessage(ctx context.Context, data []byte) error {
 		if m.Data.RequestID != "" {
 			msg += " (request ID: " + m.Data.RequestID + ")"
 		}
-		s.host.PushError(ctx, msg, nil, false)
+		s.host.PushError(ctx, msg, nil)
 		if lower := strings.ToLower(m.Data.Message); strings.Contains(lower, "too long") ||
 			strings.Contains(lower, "timeout") {
 			slog.Warn("sarvam tts: connection timeout detected, the service may need a restart")
@@ -629,7 +629,7 @@ func (s *synthesizer) FlushAudio(ctx context.Context, _ string) {
 		return
 	}
 	if err := s.send(ctx, map[string]any{msgType: "flush"}); err != nil && s.host != nil {
-		s.host.PushError(ctx, fmt.Sprintf("Error sending flush to Sarvam: %v", err), err, false)
+		s.host.PushError(ctx, fmt.Sprintf("Error sending flush to Sarvam: %v", err), err)
 	}
 }
 

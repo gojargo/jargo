@@ -1,8 +1,11 @@
 package pipeline_test
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -56,7 +59,7 @@ func (p *permanentlyFailing) ProcessFrame(ctx context.Context, f frames.Frame, d
 		return err
 	}
 	if _, ok := f.(*frames.TextFrame); ok {
-		p.PushError(ctx, "service failed for good", nil, false,
+		p.PushError(ctx, "service failed for good", nil,
 			processor.WithErrorCategory(errclass.Server), processor.ForceTreatAsPermanent())
 	}
 	return p.PushFrame(ctx, f, dir)
@@ -282,4 +285,90 @@ func countText(feed []frames.Frame) int {
 		}
 	}
 	return n
+}
+
+// fatalErroring reports an error through the deprecated Fatal option every time
+// it sees a text frame.
+type fatalErroring struct {
+	*processor.Base
+}
+
+func newFatalErroring() *fatalErroring {
+	p := &fatalErroring{}
+	p.Base = processor.New("FatalErroring", p)
+	return p
+}
+
+func (p *fatalErroring) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	if err := p.Base.ProcessFrame(ctx, f, dir); err != nil {
+		return err
+	}
+	if _, ok := f.(*frames.TextFrame); ok {
+		p.PushError(ctx, "service failed", nil, processor.Fatal()) //nolint:staticcheck // what is under test
+	}
+	return p.PushFrame(ctx, f, dir)
+}
+
+// deprecationWarnings returns the deprecation warnings logged while fn runs.
+func deprecationWarnings(t *testing.T, fn func()) []string {
+	t.Helper()
+	var (
+		mu  sync.Mutex
+		buf bytes.Buffer
+	)
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&lockedWriter{mu: &mu, w: &buf},
+		&slog.HandlerOptions{Level: slog.LevelWarn})))
+	defer slog.SetDefault(previous)
+	fn()
+	mu.Lock()
+	defer mu.Unlock()
+	var got []string
+	for line := range strings.Lines(buf.String()) {
+		if strings.Contains(line, "deprecated") {
+			got = append(got, line)
+		}
+	}
+	return got
+}
+
+// TestPushErrorWarnsWhenFatalAndStillCancels checks the deprecated Fatal option
+// is reported once, naming both replacements, and keeps canceling whatever
+// the policy until it goes away.
+func TestPushErrorWarnsWhenFatalAndStillCancels(t *testing.T) {
+	var (
+		unusable []*frames.ErrorFrame
+		finished []frames.Frame
+	)
+	warned := deprecationWarnings(t, func() {
+		unusable, finished = unusableRun(t, newFatalErroring(), pipeline.UnusableContinue,
+			[]frames.Frame{frames.NewTextFrame("hello")})
+	})
+
+	if len(warned) != 1 {
+		t.Fatalf("logged %d deprecation warnings, want 1: %q", len(warned), warned)
+	}
+	for _, want := range []string{"processor.Fatal", "ForceTreatAsPermanent", "EndWorkerFrame"} {
+		if !strings.Contains(warned[0], want) {
+			t.Errorf("the warning does not name %s: %s", want, warned[0])
+		}
+	}
+	if len(unusable) != 0 {
+		t.Errorf("reported %d unusable errors, want none", len(unusable))
+	}
+	if !hasFrame[*frames.CancelFrame](finished) {
+		t.Errorf("finished with %v, want a CancelFrame", finished)
+	}
+}
+
+// TestPushErrorStaysQuietWhenPermanent checks the replacement for the Fatal
+// option reports no deprecation.
+func TestPushErrorStaysQuietWhenPermanent(t *testing.T) {
+	warned := deprecationWarnings(t, func() {
+		unusableRun(t, newPermanentlyFailing(), pipeline.UnusableCancel,
+			[]frames.Frame{frames.NewTextFrame("hello")})
+	})
+	if len(warned) != 0 {
+		t.Errorf("logged deprecation warnings: %q", warned)
+	}
 }

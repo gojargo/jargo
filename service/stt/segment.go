@@ -299,7 +299,7 @@ func (s *SegmentService) handleSettings(
 // stand, and the request is nothing this service has to act on.
 func (s *SegmentService) updateSettings(ctx context.Context, f *frames.STTUpdateSettingsFrame) {
 	if _, err := s.set.apply(ctx, f); err != nil {
-		s.PushError(ctx, "stt: settings update", err, false)
+		s.PushError(ctx, "stt: settings update", err)
 	}
 }
 
@@ -565,9 +565,9 @@ func (s *SegmentService) PushFrame(ctx context.Context, f frames.Frame, dir proc
 // session's loop for it: a SegmentRunner run off the loop reports failures
 // from there.
 func (s *SegmentService) PushError(
-	ctx context.Context, msg string, err error, fatal bool, opts ...processor.ErrorOption,
+	ctx context.Context, msg string, err error, opts ...processor.ErrorOption,
 ) {
-	s.EventLoop().Run(func() { s.Base.PushError(ctx, msg, err, fatal, opts...) })
+	s.EventLoop().Run(func() { s.Base.PushError(ctx, msg, err, opts...) })
 }
 
 // PushErrorFrame pushes an error frame as the processor's PushErrorFrame does,
@@ -785,7 +785,7 @@ func (s *SegmentService) transcriberRun(ctx context.Context, audio []byte, rate 
 		if err != nil {
 			if ctx.Err() == nil {
 				s.tracer.recordError(err)
-				s.PushError(ctx, "stt transcription failed", err, false)
+				s.PushError(ctx, "stt transcription failed", err)
 			}
 			return
 		}

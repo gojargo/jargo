@@ -221,7 +221,7 @@ func (c *connector) reportServerError(ctx context.Context, err *serverError) {
 	if err.permanent() {
 		opts = append(opts, processor.ForceTreatAsPermanent())
 	}
-	c.svc.PushError(ctx, err.Error(), err, false, opts...)
+	c.svc.PushError(ctx, err.Error(), err, opts...)
 }
 
 // speakersResult reports the speakers Speechmatics identified, through

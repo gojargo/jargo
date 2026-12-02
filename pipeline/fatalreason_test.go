@@ -20,7 +20,7 @@ func (p *fatalOnText) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 		return err
 	}
 	if _, ok := f.(*frames.TextFrame); ok {
-		p.PushError(ctx, "Boo!", nil, true)
+		p.PushError(ctx, "Boo!", nil, processor.Fatal()) //nolint:staticcheck // the deprecated flag still cancels
 	}
 	return p.PushFrame(ctx, f, dir)
 }

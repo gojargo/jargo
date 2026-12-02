@@ -253,7 +253,7 @@ func (h *fakeHost) PushFrame(_ context.Context, f frames.Frame, _ processor.Dire
 	return nil
 }
 
-func (h *fakeHost) PushError(_ context.Context, msg string, _ error, _ bool, _ ...processor.ErrorOption) {
+func (h *fakeHost) PushError(_ context.Context, msg string, _ error, _ ...processor.ErrorOption) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.errors = append(h.errors, msg)

@@ -421,7 +421,7 @@ func (bi *BaseInput) applyFilter(ctx context.Context, f frames.InputAudioFrame) 
 	}
 	filtered, err := bi.filter.Filter(ctx, audio.Audio)
 	if err != nil {
-		bi.PushError(ctx, "audio input filter failed", err, false)
+		bi.PushError(ctx, "audio input filter failed", err)
 		return len(audio.Audio) > 0
 	}
 	audio.Audio = filtered

@@ -189,6 +189,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **Breaking:** **`processor.Base.PushError` no longer takes a `fatal`
+  argument**: `PushError(ctx, msg, err, opts...)`. The flag is now the
+  `processor.Fatal()` option, deprecated: it logs a warning and still cancels
+  the pipeline. Use `processor.ForceTreatAsPermanent()` when the error leaves
+  the processor unable to do its job, or push an `EndWorkerFrame` after the
+  error to end the pipeline.
+- **A WebSocket server serializer that fails to set up, a Gemini Live session
+  that cannot be reopened, and a Gemini Live service that lost its session too
+  many times** mark their processor unusable instead of canceling the pipeline
+  (or, for the last, instead of reporting a plain error). The pipeline worker
+  acts on it according to its `ProcessorUnusablePolicy`. A failed xAI realtime
+  connection is reported as a plain error.
 - **Breaking:** **`processor.Base.CancelFrameInProgress` returns an error** as
   well as whether it canceled the frame: `(bool, error)`. Called from the
   processing of the frame it would cancel, it returns an error instead of

@@ -78,7 +78,7 @@ func (w *Websocket) SetWebsocket(conn wsservice.Connection) { w.ws.SetWebsocket(
 func (w *Websocket) Connect(ctx context.Context) {
 	w.ws.Connect()
 	if err := w.handler.ConnectWebsocket(ctx); err != nil {
-		w.llm.PushError(ctx, "error connecting to websocket", err, false)
+		w.llm.PushError(ctx, "error connecting to websocket", err)
 	}
 }
 
@@ -87,7 +87,7 @@ func (w *Websocket) Connect(ctx context.Context) {
 func (w *Websocket) Disconnect(ctx context.Context) {
 	w.ws.Disconnect()
 	if err := w.handler.DisconnectWebsocket(ctx); err != nil {
-		w.llm.PushError(ctx, "error disconnecting from websocket", err, false)
+		w.llm.PushError(ctx, "error disconnecting from websocket", err)
 	}
 }
 

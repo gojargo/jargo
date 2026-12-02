@@ -625,7 +625,7 @@ func (c *fluxConnector) reportFailure(ctx context.Context, err error) {
 	if c.svc == nil {
 		return
 	}
-	c.svc.PushError(ctx, err.Error(), err, false)
+	c.svc.PushError(ctx, err.Error(), err)
 }
 
 // reportProblem puts a problem the session survived on the pipeline, so an
@@ -634,7 +634,7 @@ func (c *fluxConnector) reportProblem(ctx context.Context, msg string) {
 	if c.svc == nil {
 		return
 	}
-	c.svc.PushError(ctx, msg, nil, false)
+	c.svc.PushError(ctx, msg, nil)
 }
 
 // fluxWatchdogCancelTimeout bounds the wait for the watchdog task to end when

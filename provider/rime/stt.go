@@ -431,7 +431,7 @@ func (c *sttConnector) reportError(ctx context.Context, err error) {
 	if re := asRimeError(err); re != nil {
 		category = errorCategory(re)
 	}
-	c.svc.PushError(ctx, msg, err, false, processor.WithErrorCategory(category))
+	c.svc.PushError(ctx, msg, err, processor.WithErrorCategory(category))
 }
 
 // frameLanguage is the language a transcript is labeled with: tag when it

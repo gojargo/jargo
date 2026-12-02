@@ -182,10 +182,16 @@ two processors that push to each other from deadlocking.
 For errors, use the helper, which builds the frame, logs, and pushes upstream:
 
 ```go
-b.PushError(ctx, "transcription failed", err, false)  // true = fatal, cancels the task
+b.PushError(ctx, "transcription failed", err)
 ```
 
-A `FatalErrorFrame` reaching the pipeline source cancels the task.
+When the error leaves the processor unable to do its job, pass
+`processor.ForceTreatAsPermanent()`: the processor is marked unusable and the
+worker applies its `ProcessorUnusablePolicy`. For an error that is not about a
+processor's state, push an `EndWorkerFrame` after it to end the pipeline. The
+`processor.Fatal()` option, which sets `ErrorFrame.Fatal`, is deprecated and
+logs a warning; a fatal error reaching the pipeline source still cancels the
+task.
 
 ## Signalling in both directions
 

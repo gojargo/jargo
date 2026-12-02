@@ -425,7 +425,7 @@ func (s *ttsSynthesizer) DisconnectWebsocket(ctx context.Context) error {
 	}
 	slog.Debug("disconnecting from xai tts")
 	if err := c.Close(websocket.StatusNormalClosure, ""); err != nil && s.host != nil {
-		s.host.PushError(ctx, fmt.Sprintf("Error disconnecting from xAI TTS: %v", err), err, false)
+		s.host.PushError(ctx, fmt.Sprintf("Error disconnecting from xAI TTS: %v", err), err)
 	}
 	return nil
 }
@@ -543,7 +543,7 @@ func (s *ttsSynthesizer) handleError(ctx context.Context, m ttsMessage, data []b
 		s.closeAudioContext(contextID)
 	}
 	if s.host != nil {
-		s.host.PushError(ctx, "xAI TTS error: "+detail, nil, false)
+		s.host.PushError(ctx, "xAI TTS error: "+detail, nil)
 	}
 }
 
@@ -638,7 +638,7 @@ func (s *ttsSynthesizer) FlushAudio(ctx context.Context, _ string) {
 		return
 	}
 	if err := s.send(ctx, map[string]any{keyType: ttsClientDone}); err != nil && s.host != nil {
-		s.host.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err, false)
+		s.host.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err)
 	}
 }
 

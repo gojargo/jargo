@@ -739,7 +739,7 @@ func (s *LLMService) RunInference(
 	if rejected, ok := errors.AsType[*requestRejectedError](err); ok {
 		// Reported rather than returned, as a streamed turn's failure is, so a
 		// switcher can fall back to another service.
-		s.PushError(ctx, rejected.Error(), rejected.err, false)
+		s.PushError(ctx, rejected.Error(), rejected.err)
 		return "", nil
 	}
 	if err != nil {

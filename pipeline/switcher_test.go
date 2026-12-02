@@ -48,7 +48,7 @@ func (s *tagSvc) ProcessFrame(ctx context.Context, f frames.Frame, dir processor
 		return s.PushFrame(ctx, f, dir)
 	}
 	if s.failOn != "" && tf.Text == s.failOn {
-		s.PushError(ctx, "tag svc failed", errBoom, false, s.errorOptions()...)
+		s.PushError(ctx, "tag svc failed", errBoom, s.errorOptions()...)
 		return nil
 	}
 	return s.PushFrame(ctx, frames.NewTextFrame(s.tag+tf.Text), dir)

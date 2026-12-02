@@ -300,7 +300,7 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 		if err := s.Base.Base.ProcessFrame(ctx, f, dir); err != nil {
 			return err
 		}
-		s.PushError(ctx, "Prism does not support images or video", nil, false)
+		s.PushError(ctx, "Prism does not support images or video", nil)
 		return nil
 	case *frames.EndFrame:
 		// Before the frame travels on, so what the drain produces precedes it.
@@ -1443,7 +1443,7 @@ func (s *LLMService) handleEvent(sess *session, event *Event) error {
 		delete(s.transcripts, payload.ItemID)
 		s.mu.Unlock()
 		failure := &FaultError{Fault: payload.Error}
-		s.PushError(s.lifeCtx, failure.Error(), failure, false)
+		s.PushError(s.lifeCtx, failure.Error(), failure)
 	case ResponseStarted:
 		return s.handleResponseStarted(sess, payload)
 	case ResponseAbandoned:
@@ -1795,7 +1795,7 @@ func (s *LLMService) handleFault(fault Fault) {
 			"service", s.Name(), "err", failure)
 		return
 	}
-	s.PushError(s.lifeCtx, failure.Error(), failure, false)
+	s.PushError(s.lifeCtx, failure.Error(), failure)
 }
 
 // supersedeRunningLocked closes the round of the calls named when one of them
@@ -2146,7 +2146,7 @@ func (s *LLMService) operationError(err error) {
 		s.fail(err)
 		return
 	}
-	s.PushError(s.lifeCtx, err.Error(), err, false)
+	s.PushError(s.lifeCtx, err.Error(), err)
 }
 
 // recoverable reports whether the conversation survives a failed operation: a
@@ -2182,7 +2182,7 @@ func (s *LLMService) fail(err error) {
 	s.failure = err
 	s.mu.Unlock()
 	_ = s.BroadcastInterruption(s.lifeCtx)
-	s.PushError(s.lifeCtx, err.Error(), err, false, processor.ForceTreatAsPermanent())
+	s.PushError(s.lifeCtx, err.Error(), err, processor.ForceTreatAsPermanent())
 }
 
 // queuesDrained reports whether the operations and the audio queued have all

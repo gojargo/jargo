@@ -507,7 +507,7 @@ func (s *realtimeSynthesizer) OnTurnContextCompleted(context.Context, string) {
 // tts.AudioContextInterrupter.
 func (s *realtimeSynthesizer) OnAudioContextInterrupted(ctx context.Context, _ string) {
 	if err := s.speech.stopSpeaking(context.WithoutCancel(ctx)); err != nil {
-		s.base.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err, false)
+		s.base.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err)
 	}
 	s.resetState()
 	s.audioQueue.drain()
@@ -572,7 +572,7 @@ func (s *realtimeSynthesizer) RunTTS(
 	s.mu.Unlock()
 	if synthErr != nil {
 		// Reported with the reason the synthesis gave, not as a failed call.
-		s.base.PushError(ctx, synthErr.Error(), synthErr, false)
+		s.base.PushError(ctx, synthErr.Error(), synthErr)
 	}
 	return nil
 }

@@ -436,7 +436,7 @@ func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
 	}
 	slog.Debug("disconnecting from heygen tts")
 	if err := conn.Close(websocket.StatusNormalClosure, ""); err != nil && !closedConnection(err) {
-		s.svc.PushError(ctx, fmt.Sprintf("Error disconnecting from HeyGen: %v", err), err, false)
+		s.svc.PushError(ctx, fmt.Sprintf("Error disconnecting from HeyGen: %v", err), err)
 	}
 	return nil
 }
@@ -645,7 +645,7 @@ func (s *synthesizer) handleMessage(ctx context.Context, data []byte) error {
 		if category, ok := errorCategories[code]; ok {
 			opts = append(opts, processor.WithErrorCategory(category))
 		}
-		s.svc.PushError(ctx, "HeyGen TTS error: "+errorDetail(data), nil, false, opts...)
+		s.svc.PushError(ctx, "HeyGen TTS error: "+errorDetail(data), nil, opts...)
 		return nil
 	}
 

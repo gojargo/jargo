@@ -626,7 +626,7 @@ func (b *Base) OnCompletionTimeout(h CompletionTimeoutHandler) {
 // and anything watching for a timeout is told first.
 func (b *Base) reportGenerationFailure(ctx context.Context, err error) {
 	if !errors.Is(err, ErrCompletionTimeout) {
-		b.PushError(ctx, err.Error(), err, false)
+		b.PushError(ctx, err.Error(), err)
 		return
 	}
 	b.eventsMu.RLock()
@@ -637,7 +637,7 @@ func (b *Base) reportGenerationFailure(ctx context.Context, err error) {
 			h(context.WithoutCancel(ctx))
 		})
 	}
-	b.PushError(ctx, "LLM completion timeout", err, false)
+	b.PushError(ctx, "LLM completion timeout", err)
 }
 
 // notify runs one of the two callbacks about tool calls as a task of its own,
@@ -1299,7 +1299,7 @@ func (b *Base) updateSettings(ctx context.Context, f *frames.LLMUpdateSettingsFr
 	}
 	if updater, ok := b.gen.(SettingsUpdater); ok {
 		if err := updater.UpdateSettings(ctx, changed); err != nil {
-			b.PushError(ctx, "llm: settings update", err, false)
+			b.PushError(ctx, "llm: settings update", err)
 		}
 	}
 	return nil
@@ -1569,7 +1569,7 @@ func (b *Base) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.D
 			return nil
 		}
 		if err := b.updateSettings(ctx, fr); err != nil {
-			b.PushError(ctx, "llm: settings update", err, false)
+			b.PushError(ctx, "llm: settings update", err)
 		}
 		return nil
 	default:
@@ -2026,7 +2026,7 @@ func (b *Base) runFunctionCall(ctx context.Context, call *functionCall) {
 		}
 		// The failure came from the application's own handler, so it says nothing
 		// about whether this service can go on doing its job.
-		b.PushError(ctx, fmt.Sprintf("error executing function call [%s]: %v", call.name, err), err, false,
+		b.PushError(ctx, fmt.Sprintf("error executing function call [%s]: %v", call.name, err), err,
 			processor.WithErrorCategory(errclass.Application))
 		// A handler that failed will never report, so the call is settled on its
 		// behalf: the conversation is left waiting on a result that can never

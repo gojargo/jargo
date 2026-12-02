@@ -33,7 +33,7 @@ func (s *failingService) ProcessFrame(ctx context.Context, f frames.Frame, dir p
 	}
 	if tf, ok := f.(*frames.TextFrame); ok && dir == processor.Downstream && s.fail && tf.Text == "FAIL" {
 		//nolint:err113 // a one-off cause
-		s.PushError(ctx, "primary failed", errors.New("boom"), false, processor.ForceTreatAsPermanent())
+		s.PushError(ctx, "primary failed", errors.New("boom"), processor.ForceTreatAsPermanent())
 		return nil
 	}
 	return s.PushFrame(ctx, f, dir)

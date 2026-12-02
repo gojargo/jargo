@@ -155,7 +155,7 @@ func (s *ttsSynthesizer) receiveStream(
 		}
 		if err != nil {
 			if s.stream == st {
-				s.host.PushError(ctx, fmt.Sprintf("NvidiaTTS synthesis error: %v", err), err, false)
+				s.host.PushError(ctx, fmt.Sprintf("NvidiaTTS synthesis error: %v", err), err)
 			}
 			return
 		}

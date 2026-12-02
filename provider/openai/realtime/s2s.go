@@ -299,7 +299,7 @@ func (s *LLMService) Setup(ctx context.Context, setup processor.Setup) error {
 		return err
 	}
 	if err := s.connect(ctx); err != nil {
-		s.PushError(ctx, "openai realtime: error connecting", err, false)
+		s.PushError(ctx, "openai realtime: error connecting", err)
 	}
 	return nil
 }
@@ -356,7 +356,7 @@ func (s *LLMService) sendSessionUpdate(ctx context.Context) {
 			ServiceTools:      sp.Tools,
 		})
 		if err != nil {
-			s.PushError(ctx, "openai realtime: converting the conversation", err, false)
+			s.PushError(ctx, "openai realtime: converting the conversation", err)
 			return
 		}
 		if params.SystemInstruction != "" {
@@ -630,7 +630,7 @@ func (s *LLMService) createResponse(ctx context.Context) {
 	if setup {
 		params, err := s.adapter.LLMInvocationParams(convo, adapter.Options{})
 		if err != nil {
-			s.PushError(ctx, "openai realtime: converting the conversation", err, false)
+			s.PushError(ctx, "openai realtime: converting the conversation", err)
 			return
 		}
 		slog.DebugContext(ctx, "setting the realtime conversation up", "service", s.Name(),
@@ -882,7 +882,7 @@ func (s *LLMService) sendEvent(ctx context.Context, ev any) {
 	open := s.conn != nil
 	s.mu.Unlock()
 	if open {
-		s.PushError(ctx, "openai realtime: error sending client event", err, false)
+		s.PushError(ctx, "openai realtime: error sending client event", err)
 	}
 }
 
@@ -961,7 +961,7 @@ func (s *LLMService) receiveTaskHandler(ctx context.Context, conn *wsutil.Conn) 
 		}
 		ev, err := protocol.ParseServerEvent(data)
 		if err != nil {
-			s.PushError(ctx, "openai realtime: reading a server event", err, false)
+			s.PushError(ctx, "openai realtime: reading a server event", err)
 			return
 		}
 		if ev == nil {
@@ -1151,7 +1151,7 @@ func (s *LLMService) handleResponseDone(ctx context.Context, ev *protocol.Server
 				message = m
 			}
 		}
-		s.PushError(ctx, message, fmt.Errorf("%w: %s", errServer, message), false)
+		s.PushError(ctx, message, fmt.Errorf("%w: %s", errServer, message))
 		return
 	}
 	for i := range ev.Response.Output {
@@ -1240,7 +1240,7 @@ func (s *LLMService) handleServerError(ctx context.Context, ev *protocol.ServerE
 		return false
 	}
 	s.PushError(ctx, "openai realtime error: "+ev.Error.Message,
-		fmt.Errorf("%w: %s", errServer, ev.Error.Message), false)
+		fmt.Errorf("%w: %s", errServer, ev.Error.Message))
 	return true
 }
 

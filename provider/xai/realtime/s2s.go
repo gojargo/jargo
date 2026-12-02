@@ -155,7 +155,7 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 	switch fr := f.(type) {
 	case *frames.StartFrame:
 		if err := s.connect(ctx); err != nil {
-			s.PushError(ctx, "xai realtime connect failed", err, true)
+			s.PushError(ctx, "xai realtime connect failed", err)
 		}
 		return nil
 	case *frames.InterruptionFrame:
@@ -1126,7 +1126,7 @@ func (s *LLMService) handleServerError(ctx context.Context, ev serverEvent) bool
 		return false
 	}
 	s.PushError(ctx, "xai realtime error: "+ev.Error.Message,
-		fmt.Errorf("%w: %s", errServer, ev.Error.Message), false)
+		fmt.Errorf("%w: %s", errServer, ev.Error.Message))
 	return true
 }
 
@@ -1196,7 +1196,7 @@ func (s *LLMService) configureSession(ctx context.Context) {
 	s.established = true
 	s.mu.Unlock()
 	if err := s.send(s.sessionUpdate()); err != nil {
-		s.PushError(ctx, "xai realtime session update failed", err, false)
+		s.PushError(ctx, "xai realtime session update failed", err)
 	}
 }
 
@@ -1220,7 +1220,7 @@ func (s *LLMService) finishResponse(ctx context.Context, ev serverEvent) {
 		s.createResponse(ctx)
 	}
 	if ev.Response != nil && ev.Response.Status == "failed" {
-		s.PushError(ctx, "xai realtime response failed", errServer, false)
+		s.PushError(ctx, "xai realtime response failed", errServer)
 	}
 }
 

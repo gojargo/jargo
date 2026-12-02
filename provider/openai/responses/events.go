@@ -268,7 +268,7 @@ func reportEmptyResponse(ctx context.Context, b *llm.Base, s *streamState, incre
 		args = append(args, "incremental", *incremental)
 	}
 	slog.WarnContext(ctx, "response completed with no text or function call", args...)
-	b.PushError(ctx, fmt.Sprintf("LLM response %s completed with no text or function call", s.responseID), nil, false)
+	b.PushError(ctx, fmt.Sprintf("LLM response %s completed with no text or function call", s.responseID), nil)
 }
 
 // outputItemKinds names a response's output items by type, a message with its

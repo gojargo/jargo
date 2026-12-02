@@ -286,7 +286,7 @@ func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
 		return nil
 	}
 	if err := conn.Close(websocket.StatusNormalClosure, ""); err != nil {
-		s.host.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err, false)
+		s.host.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err)
 	}
 	return nil
 }
@@ -404,7 +404,7 @@ func (s *synthesizer) dispatch(ctx context.Context, m *wsMessage) {
 		stopped.ContextID = m.ContextID
 		_ = host.PushFrame(ctx, stopped, processor.Downstream)
 		s.base.StopAllMetrics(ctx)
-		host.PushError(ctx, "Error: "+string(m.raw), nil, false)
+		host.PushError(ctx, "Error: "+string(m.raw), nil)
 		host.ResetActiveAudioContext()
 	case msgFlushDone:
 		// A boundary marker within a context, which Cartesia emits per submission
@@ -413,7 +413,7 @@ func (s *synthesizer) dispatch(ctx context.Context, m *wsMessage) {
 	default:
 		// Reported rather than only logged: a message type the service does not
 		// know is a change on the server's side the application should hear of.
-		host.PushError(ctx, "Error, unknown message type: "+string(m.raw), nil, false)
+		host.PushError(ctx, "Error, unknown message type: "+string(m.raw), nil)
 	}
 }
 

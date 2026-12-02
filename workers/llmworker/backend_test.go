@@ -107,7 +107,7 @@ func (s *scriptedLLM) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 				}
 			}
 		case "error":
-			s.PushError(ctx, st.text, nil, false)
+			s.PushError(ctx, st.text, nil)
 		default:
 			calls = append(calls, frames.ToolCall{ID: st.id, Name: st.name, Args: json.RawMessage(st.args)})
 		}

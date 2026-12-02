@@ -636,7 +636,7 @@ func (b *Base) transformText(
 			// it is reported as such and the service stays usable. The unit is
 			// dropped rather than spoken as it stands: a transform may be there to
 			// remove something, and saying it anyway would defeat it.
-			b.PushError(ctx, fmt.Sprintf("transforming text for synthesis [%s]", text), err, false,
+			b.PushError(ctx, fmt.Sprintf("transforming text for synthesis [%s]", text), err,
 				processor.WithErrorCategory(errclass.Application))
 			return "", false
 		}
@@ -900,7 +900,7 @@ func (b *Base) updateSettings(ctx context.Context, f *frames.TTSUpdateSettingsFr
 
 	resolved, ok, err := settings.Resolve(&f.ServiceUpdateSettingsFrame, store)
 	if err != nil {
-		b.PushError(ctx, "tts: settings update", err, false)
+		b.PushError(ctx, "tts: settings update", err)
 		return
 	}
 	if !ok {
@@ -910,7 +910,7 @@ func (b *Base) updateSettings(ctx context.Context, f *frames.TTSUpdateSettingsFr
 	// works on a copy, so the caller's update reads afterwards as it was sent.
 	delta, err := settings.Copy(resolved)
 	if err != nil {
-		b.PushError(ctx, "tts: settings update", err, false)
+		b.PushError(ctx, "tts: settings update", err)
 		return
 	}
 
@@ -941,7 +941,7 @@ func (b *Base) updateSettings(ctx context.Context, f *frames.TTSUpdateSettingsFr
 
 	changed, err := settings.Apply(store, delta)
 	if err != nil {
-		b.PushError(ctx, "tts: settings update", err, false)
+		b.PushError(ctx, "tts: settings update", err)
 		return
 	}
 	if hasLanguage {
@@ -971,7 +971,7 @@ func (b *Base) updateSettings(ctx context.Context, f *frames.TTSUpdateSettingsFr
 		var err error
 		b.callProvider(func() { err = updater.UpdateSettings(ctx, changed) })
 		if err != nil {
-			b.PushError(ctx, "tts: settings update", err, false)
+			b.PushError(ctx, "tts: settings update", err)
 		}
 	}
 }
@@ -1761,7 +1761,7 @@ func (b *Base) runTTS(
 	}
 	if err != nil && ctx.Err() == nil {
 		c.span.RecordError(err)
-		b.PushError(ctx, "tts synthesis failed", err, false)
+		b.PushError(ctx, "tts synthesis failed", err)
 	}
 	// Whether the provider answered here decides who closes the context: one that
 	// yielded its audio is finished, one that did not is still delivering. A

@@ -57,7 +57,7 @@ func (r *reporting) ProcessFrame(ctx context.Context, f frames.Frame, dir proces
 	if r.permanent {
 		opts = append(opts, processor.ForceTreatAsPermanent())
 	}
-	r.PushError(ctx, "service failed", r.err, false, opts...)
+	r.PushError(ctx, "service failed", r.err, opts...)
 	return nil
 }
 

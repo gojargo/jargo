@@ -362,7 +362,7 @@ func (c *turnsConnector) sendLanguageHints() {
 		return
 	}
 	if err := s.sendConfig(c.languageHints()); err != nil && c.svc != nil {
-		c.svc.PushError(s.ctx, "Failed to send language hints: "+err.Error(), err, false)
+		c.svc.PushError(s.ctx, "Failed to send language hints: "+err.Error(), err)
 	}
 }
 
@@ -459,7 +459,7 @@ func (c *turnsConnector) report(ctx context.Context, err error) {
 	if c.svc == nil {
 		return
 	}
-	c.svc.PushError(ctx, err.Error(), err, false)
+	c.svc.PushError(ctx, err.Error(), err)
 }
 
 type turnsStream struct {

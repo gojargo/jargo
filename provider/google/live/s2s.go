@@ -355,7 +355,7 @@ func (s *LLMService) Setup(ctx context.Context, setup processor.Setup) error {
 	s.lockConn()
 	defer s.connMu.Unlock()
 	if err := s.connect(ctx); err != nil {
-		s.PushError(ctx, "gemini live: initialization error", err, false)
+		s.PushError(ctx, "gemini live: initialization error", err)
 	}
 	return nil
 }
@@ -683,7 +683,7 @@ func (s *LLMService) handleContext(ctx context.Context, convo *frames.LLMContext
 	// instruction composed since then differs from it too.
 	params, err := s.sessionParams(convo)
 	if err != nil {
-		s.PushError(ctx, "gemini live: converting the conversation", err, false)
+		s.PushError(ctx, "gemini live: converting the conversation", err)
 		return
 	}
 	s.mu.Lock()
@@ -786,7 +786,7 @@ func (s *LLMService) createInitialResponse(ctx context.Context, forReconnect boo
 
 	params, err := s.adapter.LLMInvocationParams(convo, adapter.Options{})
 	if err != nil {
-		s.PushError(ctx, "gemini live: converting the conversation", err, false)
+		s.PushError(ctx, "gemini live: converting the conversation", err)
 		return
 	}
 	if len(params.Contents) == 0 {
@@ -900,7 +900,7 @@ func (s *LLMService) reportUnsupportedAsyncTools(ctx context.Context, convo *fra
 			"Gemini Live model; cancel it on interruption (the default), or use a non-realtime LLM service "+
 			"if the tool needs the conversation to carry on while it runs", "service", s.Name(), "model", s.model())
 		s.PushError(ctx, "cancel-on-interruption off is not properly supported by the current Gemini Live model",
-			nil, false)
+			nil)
 		return
 	}
 }
@@ -1021,7 +1021,7 @@ func (s *LLMService) reconnect(ctx context.Context) {
 	slog.InfoContext(ctx, "reopening the live session", "service", s.Name())
 	s.disconnect(ctx)
 	if err := s.connect(ctx); err != nil {
-		s.PushError(ctx, "gemini live reconnect failed", err, true)
+		s.PushError(ctx, "gemini live reconnect failed", err, processor.ForceTreatAsPermanent())
 	}
 }
 
@@ -1086,7 +1086,7 @@ func (s *LLMService) handleConnectionError(ctx context.Context, lost *wsutil.Con
 		"failure", failures, "max", maxConsecutiveFailures, "err", err)
 	if failures >= maxConsecutiveFailures {
 		s.PushError(ctx, fmt.Sprintf("max consecutive failures (%d) reached, treating as fatal error",
-			maxConsecutiveFailures), err, false)
+			maxConsecutiveFailures), err, processor.ForceTreatAsPermanent())
 		return
 	}
 	slog.InfoContext(ctx, "reconnecting", "service", s.Name(),
@@ -1114,7 +1114,7 @@ func (s *LLMService) handleSendError(ctx context.Context, err error) {
 	if s.stopped.Load() || !s.ready.Load() {
 		return
 	}
-	s.PushError(ctx, "gemini live: send error", err, false)
+	s.PushError(ctx, "gemini live: send error", err)
 }
 
 // processCompletedCalls finds the tool results the model has not been given yet

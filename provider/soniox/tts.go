@@ -362,7 +362,7 @@ func (s *ttsSynthesizer) DisconnectWebsocket(ctx context.Context) error {
 	}
 	slog.Debug("disconnecting from soniox tts")
 	if err := c.Close(websocket.StatusNormalClosure, ""); err != nil && s.host != nil {
-		s.host.PushError(ctx, fmt.Sprintf("Error closing Soniox websocket: %v", err), err, false)
+		s.host.PushError(ctx, fmt.Sprintf("Error closing Soniox websocket: %v", err), err)
 	}
 	return nil
 }
@@ -684,7 +684,7 @@ func (s *ttsSynthesizer) handleError(ctx context.Context, m *ttsMessage) {
 		if category := classifyErrorCode(m.ErrorCode); category != errclass.Unset {
 			opts = append(opts, processor.WithErrorCategory(category))
 		}
-		s.host.PushError(ctx, msg, nil, false, opts...)
+		s.host.PushError(ctx, msg, nil, opts...)
 	}
 	if streamID != "" && s.host.AudioContextAvailable(streamID) {
 		s.finishContext(streamID)

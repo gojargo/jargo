@@ -185,7 +185,7 @@ func (r *Reader) Setup(ctx context.Context, s processor.Setup) error {
 			if !errors.Is(err, classifier.ErrClassifier) {
 				return err
 			}
-			r.PushError(ctx, fmt.Sprintf("%s: %v", r.Name(), err), err, false, processor.ForceTreatAsPermanent())
+			r.PushError(ctx, fmt.Sprintf("%s: %v", r.Name(), err), err, processor.ForceTreatAsPermanent())
 			break
 		}
 	}
@@ -517,7 +517,7 @@ func (r *Reader) read(ctx context.Context, i int, state map[string]any, inputs .
 		}
 		return result{signals: signals, ok: true}
 	case errors.Is(err, classifier.ErrClassifier):
-		r.PushError(ctx, fmt.Sprintf("%s: %v", r.Name(), err), err, false)
+		r.PushError(ctx, fmt.Sprintf("%s: %v", r.Name(), err), err)
 	default:
 		slog.ErrorContext(ctx, "perception: a classifier failed", "reader", r.Name(),
 			"classifier", source.Classifier().Name(), "error", err)

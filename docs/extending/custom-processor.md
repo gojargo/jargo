@@ -219,12 +219,14 @@ cancel it in `Cleanup` with `CancelTask`.
 ## Reporting errors
 
 ```go
-p.PushError(ctx, "failed to reach the order service", err, false)
+p.PushError(ctx, "failed to reach the order service", err)
 ```
 
-That builds an `ErrorFrame`, logs it, and pushes it upstream. Pass `true` for
-fatal, which cancels the task. Returning an error from `ProcessFrame` does the
-non-fatal version automatically.
+That builds an `ErrorFrame`, logs it, and pushes it upstream. Pass
+`processor.ForceTreatAsPermanent()` when the failure leaves the processor
+unable to do any more work: the pipeline worker then applies its
+`ProcessorUnusablePolicy`. Returning an error from `ProcessFrame` reports it
+the same way, without that option.
 
 ## Ending the session
 

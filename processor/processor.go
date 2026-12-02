@@ -739,7 +739,7 @@ func (b *Base) processFrame(ctx context.Context, it item) error {
 		// further on, an observer or a callback as much as from this one, so it
 		// is reported unclassified rather than costing this processor its
 		// usability.
-		b.PushError(ctx, fmt.Sprintf("Error processing frame: %v", err), err, false,
+		b.PushError(ctx, fmt.Sprintf("Error processing frame: %v", err), err,
 			WithErrorCategory(errclass.Unknown))
 		return nil
 	}
@@ -1266,7 +1266,7 @@ func (b *Base) reportPanic(ctx context.Context, msg string, v any) {
 	err := panicError(v)
 	slog.ErrorContext(ctx, "uncaught panic", "processor", b.name, "panic", v,
 		"stack", string(debug.Stack()))
-	b.PushError(ctx, fmt.Sprintf("%s: %v", msg, err), err, false, WithErrorCategory(errclass.Unknown))
+	b.PushError(ctx, fmt.Sprintf("%s: %v", msg, err), err, WithErrorCategory(errclass.Unknown))
 }
 
 // ErrPanic is what a panic that was not raised with an error is reported as,

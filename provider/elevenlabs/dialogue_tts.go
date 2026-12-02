@@ -524,7 +524,7 @@ func (s *dialogueSynthesizer) closeContext(ctx context.Context, contextID string
 	}
 	err := s.writeTo(ctx, conn, map[string]any{keyContextID: contextID, keyCloseContext: true})
 	if err != nil && s.host != nil {
-		s.host.PushError(ctx, "Unknown error occurred", err, false)
+		s.host.PushError(ctx, "Unknown error occurred", err)
 	}
 }
 
@@ -610,7 +610,7 @@ func (s *dialogueSynthesizer) reportError(msg *dialogueMessage, data []byte) {
 		detail = string(data)
 	}
 	if s.host != nil {
-		s.host.PushError(context.Background(), "ElevenLabs Text-to-Dialogue error: "+detail, nil, false)
+		s.host.PushError(context.Background(), "ElevenLabs Text-to-Dialogue error: "+detail, nil)
 	}
 }
 

@@ -452,7 +452,7 @@ func (s *synthesizer) handleEvent(ctx context.Context, data []byte) error {
 		s.host.RemoveAudioContext(e.ContextID)
 	case "error":
 		s.svc.StopAllMetrics(ctx)
-		s.svc.PushError(ctx, fmt.Sprintf("Plivo error %s: %s (API ID %s)", e.Code, e.Message, e.APIID), nil, false)
+		s.svc.PushError(ctx, fmt.Sprintf("Plivo error %s: %s (API ID %s)", e.Code, e.Message, e.APIID), nil)
 	}
 	return nil
 }
@@ -524,7 +524,7 @@ func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, _ func
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		s.svc.PushError(ctx, "Plivo connection unavailable: message not sent", err, false)
+		s.svc.PushError(ctx, "Plivo connection unavailable: message not sent", err)
 		return nil
 	}
 	tts.StartUsageMetrics(ctx, text)

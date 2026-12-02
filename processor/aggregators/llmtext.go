@@ -192,7 +192,7 @@ func (p *LLMText) transformText(ctx context.Context, original string, textType f
 			// The failure came from the application's transform. Passing the text
 			// on untransformed is not safe, as a transform may exist to remove
 			// something, so the aggregation is dropped.
-			p.PushError(ctx, fmt.Sprintf("Error transforming LLM text [%s]: %v", transformed, err), err, false,
+			p.PushError(ctx, fmt.Sprintf("Error transforming LLM text [%s]: %v", transformed, err), err,
 				processor.WithErrorCategory(errclass.Application))
 			return "", false
 		}

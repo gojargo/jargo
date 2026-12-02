@@ -413,16 +413,17 @@ func TestSetupRunsBeforeReading(t *testing.T) {
 }
 
 // TestSetupErrorEndsTheCall checks a serializer that cannot configure itself
-// ends the session instead of stalling it.
+// closes the socket and leaves the input unusable, so a worker that cancels on
+// an unusable processor ends the call instead of stalling it.
 //
-// The failure is fatal rather than logged and shrugged off: a session that
-// cannot speak the provider's wire format can neither hear nor answer, so the
-// pipeline ends and the socket closes. A pipeline canceled while it is still
-// starting is only cleaned up, so nothing is asserted about how far its
-// StartFrame got.
+// A session that cannot speak the provider's wire format can neither hear nor
+// answer. A pipeline canceled while it is still starting is only cleaned up, so
+// nothing is asserted about how far its StartFrame got.
 func TestSetupErrorEndsTheCall(t *testing.T) {
 	ser := &testSerializer{setupErr: errSerialize}
-	c := dial(t, ser, params())
+	c := dialTuned(t, ser, params(), func(tp *pipeline.WorkerConfig) {
+		tp.ProcessorUnusablePolicy = pipeline.UnusableCancel
+	})
 
 	// The budget is deliberately tight. Tearing the session down with the normal
 	// close handshake would block the frame-processing goroutine for up to five
@@ -438,6 +439,9 @@ func TestSetupErrorEndsTheCall(t *testing.T) {
 
 	if called, _, _ := ser.snapshot(); !called {
 		t.Error("Setup was never called")
+	}
+	if c.tr.Input().Usable() {
+		t.Error("the input is still usable after its serializer failed to set up")
 	}
 
 	// Done must close, or an app waiting on it to tear the call down would leak

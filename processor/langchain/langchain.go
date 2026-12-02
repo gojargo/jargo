@@ -66,7 +66,7 @@ func (p *Processor) invoke(ctx context.Context, input string) error {
 		return p.PushFrame(ctx, frames.NewLLMTextFrame(token), processor.Downstream)
 	}
 	if err := p.chain(ctx, input, emit); err != nil && ctx.Err() == nil {
-		p.PushError(ctx, "langchain invocation failed", err, false)
+		p.PushError(ctx, "langchain invocation failed", err)
 	}
 	return p.PushFrame(ctx, frames.NewLLMFullResponseEndFrame(), processor.Downstream)
 }

@@ -92,7 +92,7 @@ func (c *connector) reportProblem(ctx context.Context, msg string) {
 	if c.svc == nil {
 		return
 	}
-	c.svc.PushError(ctx, msg, nil, false)
+	c.svc.PushError(ctx, msg, nil)
 }
 
 // Metadata describes the service downstream. With Gladia's own detection driving

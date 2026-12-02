@@ -628,7 +628,7 @@ func (c *realtimeConnector) pushError(ctx context.Context, msg string, err error
 	if category != errclass.Unset {
 		opts = append(opts, processor.WithErrorCategory(category))
 	}
-	c.svc.PushError(ctx, msg, err, false, opts...)
+	c.svc.PushError(ctx, msg, err, opts...)
 }
 
 // realtimeStream is one realtime session.

@@ -337,7 +337,7 @@ func TestAnErrorFromAServiceInReserveGoesNoFurther(t *testing.T) {
 	// from a task of the session, not from a frame being processed.
 	time.Sleep(100 * time.Millisecond)
 	reserve.EventLoop().Run(func() {
-		reserve.PushError(context.Background(), "service connection lost", errBoom, false)
+		reserve.PushError(context.Background(), "service connection lost", errBoom)
 	})
 	time.Sleep(100 * time.Millisecond)
 	worker.StopWhenDone()

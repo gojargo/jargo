@@ -470,7 +470,7 @@ func (s *fluxSynth) DisconnectWebsocket(ctx context.Context) error {
 	}
 	slog.Debug("disconnecting from deepgram flux tts")
 	if err := conn.Close(websocket.StatusNormalClosure, ""); err != nil {
-		s.host.PushError(ctx, fmt.Sprintf("%s error: %v", s.base.Name(), err), err, false)
+		s.host.PushError(ctx, fmt.Sprintf("%s error: %v", s.base.Name(), err), err)
 	}
 	return nil
 }
@@ -571,7 +571,7 @@ func (s *fluxSynth) handleMessage(ctx context.Context, m *fluxTTSMessage, raw []
 		// the application decides what a rejected settings update means for
 		// the conversation.
 		s.host.PushError(ctx, fmt.Sprintf("%s configuration rejected %v (%v=%v): %s",
-			name, m.Code, m.Field, m.Value, m.describe("Unknown failure")), nil, false)
+			name, m.Code, m.Field, m.Value, m.describe("Unknown failure")), nil)
 	case fluxTTSMsgWarning:
 		if fmt.Sprint(m.Code) == fluxTTSWarningNoActiveSpeech {
 			// Routine: a context outlives the turn that filled it, so an
@@ -585,7 +585,7 @@ func (s *fluxSynth) handleMessage(ctx context.Context, m *fluxTTSMessage, raw []
 	case fluxMsgError:
 		msg := fmt.Sprintf("%s error %v: %s", name, m.Code, m.describe("Unknown error"))
 		slog.Error(msg)
-		s.host.PushError(ctx, msg, nil, false)
+		s.host.PushError(ctx, msg, nil)
 	default:
 		slog.Debug("deepgram flux tts sent an unknown message type", "message", string(raw))
 	}

@@ -317,7 +317,7 @@ func (t *sttTranscriber) UpdateSettings(ctx context.Context, changed settings.Ch
 		tr, err := t.loadModel(ctx)
 		if err != nil {
 			slog.Error("error loading Moonshine model", "service", t.svc.Name(), "err", err)
-			t.svc.PushError(ctx, "Moonshine model load error: "+err.Error(), err, false)
+			t.svc.PushError(ctx, "Moonshine model load error: "+err.Error(), err)
 		} else {
 			t.mu.Lock()
 			old := t.current

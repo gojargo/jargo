@@ -249,7 +249,7 @@ func (h *fakeHost) ReplaceConnection() {}
 
 func (h *fakeHost) PushFrame(context.Context, frames.Frame, processor.Direction) error { return nil }
 
-func (h *fakeHost) PushError(_ context.Context, msg string, _ error, _ bool, _ ...processor.ErrorOption) {
+func (h *fakeHost) PushError(_ context.Context, msg string, _ error, _ ...processor.ErrorOption) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.errors = append(h.errors, msg)

@@ -532,7 +532,7 @@ func (s *v1Synthesizer) DisconnectWebsocket(ctx context.Context) error {
 	}
 	slog.Debug("disconnecting from rime websocket v1")
 	if err := c.Close(websocket.StatusNormalClosure, ""); err != nil {
-		s.host.PushError(ctx, fmt.Sprintf("Error disconnecting: %v", err), err, false)
+		s.host.PushError(ctx, fmt.Sprintf("Error disconnecting: %v", err), err)
 	}
 	return nil
 }
@@ -647,7 +647,7 @@ func (s *v1Synthesizer) handleResponse(ctx context.Context, resp *rimepb.WebSock
 		if category, ok := v1ErrorCategories[e.GetKind()]; ok {
 			opts = append(opts, processor.WithErrorCategory(category))
 		}
-		s.host.PushError(ctx, v1ErrorMessage(e), nil, false, opts...)
+		s.host.PushError(ctx, v1ErrorMessage(e), nil, opts...)
 		return
 	}
 	s.mu.Lock()
@@ -683,7 +683,7 @@ func (s *v1Synthesizer) handleResponse(ctx context.Context, resp *rimepb.WebSock
 		if !ok || category.IsPermanent() {
 			category = errclass.Unknown
 		}
-		s.host.PushError(ctx, v1ErrorMessage(payload.Error), nil, false, processor.WithErrorCategory(category))
+		s.host.PushError(ctx, v1ErrorMessage(payload.Error), nil, processor.WithErrorCategory(category))
 		// While the turn is still sending text, its later sentences reuse this
 		// audio context; closing it now would have the base reopen an empty one
 		// for them. OnTurnContextCompleted closes it instead.

@@ -158,7 +158,7 @@ func (c *sttConnector) reportServerError(ctx context.Context, msg string) {
 		slog.Warn("cartesia stt reported an error", "message", msg)
 		return
 	}
-	c.svc.PushError(ctx, msg, nil, false)
+	c.svc.PushError(ctx, msg, nil)
 }
 
 // newSTTConnector builds the connector with its settings seeded, which is the

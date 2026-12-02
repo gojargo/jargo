@@ -251,7 +251,7 @@ func (s *ttsSynthesizer) DisconnectWebsocket(ctx context.Context) error {
 		return nil
 	}
 	if err := conn.Close(websocket.StatusNormalClosure, ""); err != nil {
-		s.host.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err, false)
+		s.host.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err)
 	}
 	return nil
 }
@@ -386,7 +386,7 @@ func (s *ttsSynthesizer) handleMessage(ctx context.Context, data []byte) error {
 		if reason == "" {
 			reason = string(data)
 		}
-		s.host.PushError(ctx, "Error: "+reason, nil, false)
+		s.host.PushError(ctx, "Error: "+reason, nil)
 	}
 	return nil
 }

@@ -364,7 +364,7 @@ func (s *realtimeSynthesizer) DisconnectWebsocket(ctx context.Context) error {
 			}
 		}
 		if err := conn.Close(websocket.StatusNormalClosure, ""); err != nil && !closedConnection(err) {
-			s.host.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err, false)
+			s.host.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err)
 		}
 		slog.Debug("disconnected from inworld websocket tts")
 	}
@@ -416,7 +416,7 @@ func (s *realtimeSynthesizer) FlushAudio(ctx context.Context, contextID string) 
 	}
 	slog.Debug("inworld tts: flushing audio", "context", flushID)
 	if err := s.send(ctx, map[string]any{"flush_context": map[string]any{}, fieldContextID: flushID}); err != nil {
-		s.host.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err, false)
+		s.host.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err)
 	}
 }
 
@@ -479,7 +479,7 @@ func (s *realtimeSynthesizer) closeContext(ctx context.Context, contextID string
 		err = s.send(ctx, map[string]any{"close_context": map[string]any{}, fieldContextID: contextID})
 	}
 	if err != nil {
-		s.host.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err, false)
+		s.host.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err)
 	}
 }
 
@@ -589,7 +589,7 @@ func (s *realtimeSynthesizer) handleMessage(ctx context.Context, data []byte) {
 	}
 
 	if len(msg.Error) > 0 && string(msg.Error) != "null" {
-		s.host.PushError(ctx, errorText(msg.Error), nil, false)
+		s.host.PushError(ctx, errorText(msg.Error), nil)
 		return
 	}
 
@@ -634,7 +634,7 @@ func (s *realtimeSynthesizer) handleStatus(ctx context.Context, ctxID string, co
 		// A keepalive sent without an open context.
 		slog.Debug("inworld tts: contextless message rejected (benign)", "error", message)
 	default:
-		s.host.PushError(ctx, "Inworld API error: "+message, nil, false)
+		s.host.PushError(ctx, "Inworld API error: "+message, nil)
 	}
 }
 
@@ -798,7 +798,7 @@ func (s *realtimeSynthesizer) RunTTS(
 		if s.ws.ReceiveTaskRunning() {
 			// The receive loop reconnects. A connection opened here would race
 			// it, leaving this turn's audio on a connection nothing reads.
-			s.host.PushError(ctx, s.svc.Name()+": websocket reconnecting, skipping TTS", nil, false)
+			s.host.PushError(ctx, s.svc.Name()+": websocket reconnecting, skipping TTS", nil)
 			return nil
 		}
 		s.Connect(ctx)

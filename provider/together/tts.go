@@ -301,7 +301,7 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 	conn, err := s.ws.Dial(ctx, endpoint, header, wsutil.DefaultReadLimit)
 	if err != nil {
 		if s.host != nil {
-			s.host.PushError(ctx, fmt.Sprintf("Error connecting to Together AI TTS: %v", err), err, false)
+			s.host.PushError(ctx, fmt.Sprintf("Error connecting to Together AI TTS: %v", err), err)
 		}
 		return nil
 	}
@@ -327,7 +327,7 @@ func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
 		return nil
 	}
 	if err := c.Close(websocket.StatusNormalClosure, ""); err != nil && s.host != nil {
-		s.host.PushError(ctx, fmt.Sprintf("Error disconnecting: %v", err), err, false)
+		s.host.PushError(ctx, fmt.Sprintf("Error disconnecting: %v", err), err)
 	}
 	return nil
 }
@@ -424,7 +424,7 @@ func (s *synthesizer) handleAudioDelta(ctx context.Context, evt ttsEvent) {
 	}
 	pcm, err := base64.StdEncoding.DecodeString(evt.Delta)
 	if err != nil {
-		s.host.PushError(ctx, fmt.Sprintf("Error processing audio delta: %v", err), err, false)
+		s.host.PushError(ctx, fmt.Sprintf("Error processing audio delta: %v", err), err)
 		return
 	}
 	contextID := s.svc.ActiveAudioContextID()
@@ -454,7 +454,7 @@ func (s *synthesizer) handleAudioDone(ctx context.Context, evt ttsEvent) {
 func (s *synthesizer) handleTTSFailed(ctx context.Context, evt ttsEvent) {
 	contextID := s.svc.ActiveAudioContextID()
 	if s.host != nil {
-		s.host.PushError(ctx, "TTS error: "+errorDetail(evt.Error), nil, false)
+		s.host.PushError(ctx, "TTS error: "+errorDetail(evt.Error), nil)
 		stopped := frames.NewTTSStoppedFrame()
 		stopped.ContextID = contextID
 		_ = s.host.PushFrame(ctx, stopped, processor.Downstream)
@@ -472,7 +472,7 @@ func (s *synthesizer) handleError(ctx context.Context, evt ttsEvent) error {
 	}
 	msg := fmt.Sprintf("Together AI TTS error [%s]: %s", e.Code, e.Message)
 	if s.host != nil {
-		s.host.PushError(ctx, msg, nil, false)
+		s.host.PushError(ctx, msg, nil)
 	}
 	return fmt.Errorf("%w: [%s] %s", errTTS, e.Code, e.Message)
 }
@@ -543,7 +543,7 @@ func (s *synthesizer) wsSend(ctx context.Context, msg map[string]any) {
 	if s.ws.Disconnecting() || gone || s.host == nil {
 		return
 	}
-	s.host.PushError(ctx, fmt.Sprintf("Error sending message: %v", err), err, false)
+	s.host.PushError(ctx, fmt.Sprintf("Error sending message: %v", err), err)
 }
 
 // send writes one JSON message on the open connection.

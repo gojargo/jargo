@@ -545,7 +545,7 @@ func (c *sttConnector) pushError(ctx context.Context, err error) {
 		slog.Error(msg)
 		return
 	}
-	c.svc.PushError(ctx, msg, err, false)
+	c.svc.PushError(ctx, msg, err)
 }
 
 // recognizeStream is the response side of a streaming recognition call.

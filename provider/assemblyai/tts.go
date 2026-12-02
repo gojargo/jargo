@@ -423,7 +423,7 @@ func (s *synthesizer) disconnectWebsocket(ctx context.Context) {
 	}
 	slog.Debug("disconnecting from assemblyai tts")
 	if err := conn.Close(websocket.StatusNormalClosure, ""); err != nil {
-		s.svc.PushError(ctx, fmt.Sprintf("Error disconnecting: %v", err), err, false)
+		s.svc.PushError(ctx, fmt.Sprintf("Error disconnecting: %v", err), err)
 	}
 }
 
@@ -834,7 +834,7 @@ func (s *synthesizer) handleError(ctx context.Context, m *ttsServerMessage) {
 	default:
 		category = errclass.Unknown
 	}
-	s.svc.PushError(ctx, text, nil, false, processor.WithErrorCategory(category))
+	s.svc.PushError(ctx, text, nil, processor.WithErrorCategory(category))
 }
 
 // RunTTS sends text to AssemblyAI for synthesis. It yields nothing: the audio

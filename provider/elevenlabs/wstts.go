@@ -202,7 +202,7 @@ func (b *wsTTS) DisconnectWebsocket(ctx context.Context) error {
 				slog.Debug(b.name+" websocket already closed during disconnect", "err", err)
 			}
 		case b.host != nil:
-			b.host.PushError(ctx, "Unknown error occurred", err, false)
+			b.host.PushError(ctx, "Unknown error occurred", err)
 		}
 		_ = c.Close(websocket.StatusNormalClosure, "")
 		slog.Debug("disconnected from " + b.name)

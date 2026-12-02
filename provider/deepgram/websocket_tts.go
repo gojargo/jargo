@@ -374,7 +374,7 @@ func (s *wsSynth) DisconnectWebsocket(ctx context.Context) error {
 	}
 	if err != nil {
 		slog.Error("deepgram websocket tts: disconnecting failed", "service", s.base.Name(), "err", err)
-		s.host.PushError(ctx, fmt.Sprintf("%s error: %v", s.base.Name(), err), err, false)
+		s.host.PushError(ctx, fmt.Sprintf("%s error: %v", s.base.Name(), err), err)
 	}
 	return nil
 }

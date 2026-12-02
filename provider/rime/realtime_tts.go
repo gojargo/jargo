@@ -412,7 +412,7 @@ func (s *realtimeSynthesizer) DisconnectWebsocket(ctx context.Context) error {
 		err = c.Close(websocket.StatusNormalClosure, "")
 	}
 	if err != nil {
-		s.host.PushError(ctx, fmt.Sprintf("Error disconnecting: %v", err), err, false)
+		s.host.PushError(ctx, fmt.Sprintf("Error disconnecting: %v", err), err)
 	}
 	return nil
 }
@@ -594,7 +594,7 @@ func (s *realtimeSynthesizer) handleMessage(ctx context.Context, msg *realtimeMe
 	case realtimeMsgError:
 		_ = s.host.PushFrame(ctx, frames.NewTTSStoppedFrame(), processor.Downstream)
 		s.base.StopAllMetrics(ctx)
-		s.host.PushError(ctx, "Error: "+msg.Message, nil, false)
+		s.host.PushError(ctx, "Error: "+msg.Message, nil)
 		s.host.ResetActiveAudioContext()
 	}
 }

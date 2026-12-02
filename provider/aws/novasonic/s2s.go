@@ -267,7 +267,7 @@ func (s *LLMService) startConnecting(ctx context.Context) {
 	s.mu.Unlock()
 
 	if err := s.connect(ctx); err != nil {
-		s.PushError(ctx, fmt.Sprintf("Initialization error: %v", err), err, false)
+		s.PushError(ctx, fmt.Sprintf("Initialization error: %v", err), err)
 		s.disconnect(ctx)
 		return
 	}
@@ -318,7 +318,7 @@ func (s *LLMService) finishConnectingIfContextAvailable(ctx context.Context) {
 		ServiceTools:      s.tools,
 	})
 	if err != nil {
-		s.PushError(ctx, "nova sonic: converting the conversation", err, false)
+		s.PushError(ctx, "nova sonic: converting the conversation", err)
 		return
 	}
 
@@ -836,7 +836,7 @@ func (s *LLMService) receive(ctx context.Context, stream sessionStream, done cha
 		slog.DebugContext(ctx, "session continuation: the old session's receive loop ended", "err", err)
 		return
 	}
-	s.PushError(ctx, fmt.Sprintf("Error processing responses: %v", err), err, false)
+	s.PushError(ctx, fmt.Sprintf("Error processing responses: %v", err), err)
 	if wants {
 		// Off this task: the reset disconnects, which waits for this task.
 		s.runInBackground(ctx, "reset_conversation", s.ResetConversation)

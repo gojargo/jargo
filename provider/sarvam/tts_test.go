@@ -261,7 +261,7 @@ func (h *fakeTTSHost) ReplaceConnection() {}
 
 func (h *fakeTTSHost) PushFrame(context.Context, frames.Frame, processor.Direction) error { return nil }
 
-func (h *fakeTTSHost) PushError(_ context.Context, msg string, _ error, _ bool, _ ...processor.ErrorOption) {
+func (h *fakeTTSHost) PushError(_ context.Context, msg string, _ error, _ ...processor.ErrorOption) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.errors = append(h.errors, msg)

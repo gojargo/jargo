@@ -76,10 +76,10 @@ func (b *Base) recordContextAudioOutcome(ctx context.Context, contextID string, 
 
 	if limit > 0 && run >= limit {
 		b.PushError(ctx, fmt.Sprintf("%d consecutive TTS contexts completed with no audio", run),
-			nil, false, processor.ForceTreatAsPermanent())
+			nil, processor.ForceTreatAsPermanent())
 		return
 	}
 	// A single silent context says nothing about whether the service will speak
 	// again, so it is reported without costing the service its usability.
-	b.PushError(ctx, fmt.Sprintf("TTS context %s completed with no audio", contextID), nil, false)
+	b.PushError(ctx, fmt.Sprintf("TTS context %s completed with no audio", contextID), nil)
 }

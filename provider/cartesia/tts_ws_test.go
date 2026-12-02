@@ -223,11 +223,11 @@ func (h *ttsHost) AudioContextAvailable(string) bool {
 
 func (h *ttsHost) ReplaceConnection() {}
 
-func (h *ttsHost) PushError(_ context.Context, msg string, err error, fatal bool, _ ...processor.ErrorOption) {
+func (h *ttsHost) PushError(_ context.Context, msg string, err error, _ ...processor.ErrorOption) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	ef := frames.NewErrorFrame(msg)
-	ef.Err, ef.Fatal = err, fatal
+	ef.Err = err
 	h.errors = append(h.errors, ef)
 }
 
@@ -603,9 +603,9 @@ func TestRunTTSServerError(t *testing.T) {
 	if len(pushed) != 1 {
 		t.Fatalf("pushed %d errors, want 1", len(pushed))
 	}
-	if !strings.Contains(pushed[0].Error, "voice not found") || pushed[0].Fatal || pushed[0].Err != nil {
-		t.Errorf("pushed %q (fatal %v, err %v), want the server's message alone, not fatal",
-			pushed[0].Error, pushed[0].Fatal, pushed[0].Err)
+	if !strings.Contains(pushed[0].Error, "voice not found") || pushed[0].Err != nil {
+		t.Errorf("pushed %q (err %v), want the server's message alone",
+			pushed[0].Error, pushed[0].Err)
 	}
 	host.mu.Lock()
 	defer host.mu.Unlock()
@@ -618,7 +618,7 @@ func TestRunTTSServerError(t *testing.T) {
 }
 
 // TestUnknownMessageTypeIsReported checks a message of a type the service does
-// not know is reported as a non-fatal error rather than only logged: a change
+// not know is reported as an error rather than only logged: a change
 // on the server's side the application should hear of.
 func TestUnknownMessageTypeIsReported(t *testing.T) {
 	endpoint, _ := ttsServer(t, []map[string]any{{"type": "mystery"}})
@@ -636,8 +636,8 @@ func TestUnknownMessageTypeIsReported(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	pushed := host.pushedErrors()
-	if len(pushed) != 1 || !strings.Contains(pushed[0].Error, "unknown message type") || pushed[0].Fatal {
-		t.Fatalf("pushed %v, want one non-fatal error naming an unknown message type", pushed)
+	if len(pushed) != 1 || !strings.Contains(pushed[0].Error, "unknown message type") {
+		t.Fatalf("pushed %v, want one error naming an unknown message type", pushed)
 	}
 }
 

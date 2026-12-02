@@ -128,10 +128,10 @@ func (b *Base) generateSummaryTask(taskCtx context.Context, request *frames.LLMC
 		result = frames.NewLLMContextSummaryResultFrame(request.RequestID, summary, lastIndex)
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		b.PushError(taskCtx,
-			fmt.Sprintf("context summarization timed out after %s", timeout), err, false)
+			fmt.Sprintf("context summarization timed out after %s", timeout), err)
 		result = frames.NewLLMContextSummaryResultFrame(request.RequestID, "", -1)
 	default:
-		b.PushError(taskCtx, "context summarization failed", err, false)
+		b.PushError(taskCtx, "context summarization failed", err)
 		result = frames.NewLLMContextSummaryErrorFrame(request.RequestID, err.Error())
 	}
 

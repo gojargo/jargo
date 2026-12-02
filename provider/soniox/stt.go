@@ -474,7 +474,7 @@ func (c *connector) reportError(ctx context.Context, code json.RawMessage, messa
 	if category := classifyErrorCode(code); category != errclass.Unset {
 		opts = append(opts, processor.WithErrorCategory(category))
 	}
-	c.svc.PushError(ctx, msg, nil, false, opts...)
+	c.svc.PushError(ctx, msg, nil, opts...)
 }
 
 func (c *connector) config(sampleRate int) []byte {
