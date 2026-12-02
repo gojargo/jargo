@@ -486,6 +486,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **`workers.Runner.Cancel` always hands its reason to the workers.** The
+  reason was stored only after the shutdown was signaled, so the run could
+  tell the workers it was canceling `runner exiting` instead of the caller's
+  reason (an interrupt signal and a `bus.CancelMessage` included).
 - **A job whose caller is canceled while it reads the job's events is called
   off.** `RunJob` and `RunGroup` (and `Worker.Job` and `Worker.JobGroup`)
   only called the job off when the block returned an error, and the events

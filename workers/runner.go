@@ -124,9 +124,10 @@ type Runner struct {
 	// cancelReason is why the runner was canceled, carried on the messages the
 	// exit path sends out.
 	cancelReason string
-	// shuttingDown is closed when the runner is asked to stop, whichever way.
+	// shuttingDown is closed when the runner is asked to stop, whichever way,
+	// and shutdown records that it has been.
 	shuttingDown chan struct{}
-	shutdownOnce sync.Once
+	shutdown     bool
 }
 
 // NewRunner builds a runner.
@@ -271,7 +272,7 @@ func (r *Runner) StopWhenDone() {
 // End asks every worker that has not finished to stop gracefully. Calling it
 // again does nothing.
 func (r *Runner) End(ctx context.Context, reason string) {
-	if !r.beginShutdown() {
+	if !r.beginShutdown(nil) {
 		return
 	}
 	slog.Debug("runner ending gracefully", "runner", r.name, "reason", reason)
@@ -291,13 +292,12 @@ func (r *Runner) End(ctx context.Context, reason string) {
 // is told once rather than twice on an ordinary shutdown, and the caller's reason
 // travels with them.
 func (r *Runner) Cancel(_ context.Context, reason string) {
-	if !r.beginShutdown() {
+	// The reason is recorded with the signal, not after it: the run may be
+	// telling the workers why by the time this call returns.
+	if !r.beginShutdown(func() { r.cancelReason = reason }) {
 		return
 	}
 	slog.Debug("runner canceling", "runner", r.name, "reason", reason)
-	r.mu.Lock()
-	r.cancelReason = reason
-	r.mu.Unlock()
 }
 
 // finishRunningWorkers asks each root worker that has not finished to wind down,
@@ -449,7 +449,7 @@ func (r *Runner) maybeAutoEnd(finished *workerEntry) {
 	}
 	r.mu.Unlock()
 
-	r.shutdownOnce.Do(func() { close(r.shuttingDown) })
+	r.beginShutdown(nil)
 }
 
 // stopRemainingWorkers tells the root workers still going that the runner is
@@ -549,20 +549,21 @@ func (r *Runner) handleWorkerRegistry(ctx context.Context, m *bus.WorkerRegistry
 	}
 }
 
-// beginShutdown reports whether this call is the one that starts the shutdown,
-// which is what makes ending and canceling do nothing the second time.
-func (r *Runner) beginShutdown() bool {
-	select {
-	case <-r.shuttingDown:
+// beginShutdown signals the shutdown and reports whether this call is the one
+// that started it, which is what makes ending and canceling do nothing the second
+// time. record, when given, runs with the lock held just before the signal.
+func (r *Runner) beginShutdown(record func()) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.shutdown {
 		return false
-	default:
 	}
-	first := false
-	r.shutdownOnce.Do(func() {
-		first = true
-		close(r.shuttingDown)
-	})
-	return first
+	if record != nil {
+		record()
+	}
+	r.shutdown = true
+	close(r.shuttingDown)
+	return true
 }
 
 // allEntries are the registered workers, in the order they were added.

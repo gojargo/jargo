@@ -162,16 +162,19 @@ func TestRunnerCancelReachesRootWorkersOnly(t *testing.T) {
 	root.AddWorkers(ctx, child)
 	runner.AddWorkers(ctx, child)
 
-	done := runInBackground(t, ctx, runner)
-	runner.Cancel(ctx, "")
-	<-done
+	runner.Add(workers.EventRunnerReady, func(ctx context.Context, _ any, _ ...any) {
+		runner.Cancel(ctx, "stop now")
+	})
+	awaitRun(t, runInBackground(t, ctx, runner))
 
 	// Only what the runner itself addressed, as above.
 	msgs := await[*bus.CancelWorkerMessage](t, rec, 1)
 	targets := map[string]bool{}
+	reasons := map[string]bool{}
 	for _, m := range msgs {
 		if m.Source() == runner.Name() {
 			targets[m.Target()] = true
+			reasons[m.Reason] = true
 		}
 	}
 	if !targets["root"] {
@@ -179,6 +182,11 @@ func TestRunnerCancelReachesRootWorkersOnly(t *testing.T) {
 	}
 	if targets["child"] {
 		t.Errorf("the cancel reached a child worker, targets were %v", targets)
+	}
+	// The caller's reason, never the one the runner falls back on when it has
+	// none.
+	if len(reasons) != 1 || !reasons["stop now"] {
+		t.Errorf("the cancel carried reasons %v, want only %q", reasons, "stop now")
 	}
 }
 
