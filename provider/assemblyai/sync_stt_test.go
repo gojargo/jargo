@@ -305,6 +305,15 @@ func TestSyncErrorDetails(t *testing.T) {
 // errors that reached the start of the pipeline.
 func runSyncPipeline(t *testing.T, svc *SyncSTTService, before ...frames.Frame) []*frames.ErrorFrame {
 	t.Helper()
+	return runSyncPipelineThen(t, svc, nil, before...)
+}
+
+// runSyncPipelineThen is runSyncPipeline calling speaking, when not nil, once
+// the user has started speaking and before the rest of the utterance is sent.
+func runSyncPipelineThen(
+	t *testing.T, svc *SyncSTTService, speaking func(), before ...frames.Frame,
+) []*frames.ErrorFrame {
+	t.Helper()
 	var mu sync.Mutex
 	var errs []*frames.ErrorFrame
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
@@ -327,6 +336,9 @@ func runSyncPipeline(t *testing.T, svc *SyncSTTService, before ...frames.Frame) 
 		time.Sleep(100 * time.Millisecond)
 	}
 	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0, time.Now()))
+	if speaking != nil {
+		speaking()
+	}
 	task.QueueFrame(frames.NewInputAudioRawFrame(make([]byte, 32000), 16000, 1))
 	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0, time.Now()))
 	task.StopWhenDone()
@@ -455,6 +467,9 @@ func TestSyncWarm(t *testing.T) {
 // TestSyncSpeechStartWarms checks the user starting to speak pre-warms the
 // connection, unless pre-warming is off, and a new run starts on an empty
 // context.
+//
+// With pre-warming on, the run goes on once the warm has reached the server:
+// ending it first would have the cleanup cancel a warm still in flight.
 func TestSyncSpeechStartWarms(t *testing.T) {
 	for _, prewarm := range []bool{true, false} {
 		f := &syncServer{}
@@ -462,7 +477,22 @@ func TestSyncSpeechStartWarms(t *testing.T) {
 			APIKey: "k", BaseURL: f.start(t), SampleRate: 16000, EnablePrewarming: &prewarm,
 		})
 		svc.t.appendContextTurn("Booking a flight to Lisbon.")
-		runSyncPipeline(t, svc)
+		var warmed func()
+		if prewarm {
+			warmed = func() {
+				deadline := time.Now().Add(5 * time.Second)
+				for time.Now().Before(deadline) {
+					f.mu.Lock()
+					n := len(f.warms)
+					f.mu.Unlock()
+					if n > 0 {
+						return
+					}
+					time.Sleep(time.Millisecond)
+				}
+			}
+		}
+		runSyncPipelineThen(t, svc, warmed)
 		f.mu.Lock()
 		warms := len(f.warms)
 		f.mu.Unlock()
