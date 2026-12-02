@@ -73,6 +73,23 @@ func NewLLMTextFrame(text string) *LLMTextFrame {
 	}
 }
 
+// VisionTextFrame is an LLMTextFrame produced by a vision service, describing
+// an image. It comes between a VisionFullResponseStartFrame and a
+// VisionFullResponseEndFrame.
+type VisionTextFrame struct {
+	LLMTextFrame
+}
+
+// NewVisionTextFrame builds a VisionTextFrame.
+func NewVisionTextFrame(text string) *VisionTextFrame {
+	return &VisionTextFrame{LLMTextFrame{TextFrame{
+		BaseDataFrame:            NewBaseDataFrame("VisionTextFrame"),
+		Text:                     text,
+		AppendToContext:          true,
+		IncludesInterFrameSpaces: true,
+	}}}
+}
+
 // TTSTextFrame is a chunk of text a TTS service is speaking, aligned to audio
 // playback. Text is the token as it was sent to the synthesizer; RawText, when
 // set, is that same span in its original written form (for example "$42.50" for
@@ -405,6 +422,7 @@ func (f *InterimTranscriptionFrame) String() string {
 var (
 	_ DataFrame = (*TextFrame)(nil)
 	_ DataFrame = (*LLMTextFrame)(nil)
+	_ DataFrame = (*VisionTextFrame)(nil)
 	_ DataFrame = (*TTSTextFrame)(nil)
 	_ DataFrame = (*TTSSpeakFrame)(nil)
 	_ DataFrame = (*BotBackchannelFrame)(nil)

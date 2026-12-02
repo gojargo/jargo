@@ -325,6 +325,10 @@ func catalog() []catalogEntry {
 			build: func() frames.Frame { return frames.NewLLMTextFrame("hello") },
 		},
 		{
+			label: "VisionTextFrame", cat: data, wantString: "a cat",
+			build: func() frames.Frame { return frames.NewVisionTextFrame("a cat") },
+		},
+		{
 			label: "TTSTextFrame", cat: data, wantString: "hello",
 			build: func() frames.Frame { return frames.NewTTSTextFrame("hello", frames.TextTypeSentence) },
 		},
@@ -489,6 +493,14 @@ func catalog() []catalogEntry {
 		{
 			label: "LLMFullResponseEndFrame", cat: control,
 			build: func() frames.Frame { return frames.NewLLMFullResponseEndFrame() },
+		},
+		{
+			label: "VisionFullResponseStartFrame", cat: control,
+			build: func() frames.Frame { return frames.NewVisionFullResponseStartFrame() },
+		},
+		{
+			label: "VisionFullResponseEndFrame", cat: control,
+			build: func() frames.Frame { return frames.NewVisionFullResponseEndFrame() },
 		},
 		{
 			label: "TTSStartedFrame", cat: control,

@@ -24,6 +24,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   processing is canceled does not have its callbacks called. This changes the
   `processor.Processor` interface (**Breaking** for code that overrides
   `QueueFrame` or declares an interface with its old signature).
+- **`frames.VisionTextFrame`, `frames.VisionFullResponseStartFrame` and
+  `frames.VisionFullResponseEndFrame`** carry a vision service's response. They
+  embed `LLMTextFrame` and the LLM response frames, but nothing in jargo
+  produces them yet, and consumers that match the LLM frames by type do not
+  match them.
 - **`frames.DTMFFrame`** is implemented by every keypad frame, input and
   output, so one assertion matches any of them.
 - **`processor.Base.BroadcastFrameInstance`** sends a frame the processor did

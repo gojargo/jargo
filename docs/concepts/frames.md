@@ -210,6 +210,7 @@ is data precisely so that it *can* be thrown away.
 |---|---|---|
 | `TextFrame` | data | Generic text chunk. |
 | `LLMTextFrame` | data | Text streamed out of an LLM. |
+| `VisionTextFrame` | data | An `LLMTextFrame` from a vision service. |
 | `TTSTextFrame` | data | Text a TTS service is speaking, aligned to audio. |
 | `TTSSpeakFrame` | data | Fixed text to speak directly, bypassing the LLM. |
 | `TranscriptionFrame` | data | Finalized user transcription. |
@@ -223,6 +224,7 @@ is data precisely so that it *can* be thrown away.
 | `LLMContextFrame` | none | Hands the conversation to the LLM service. Embeds `BaseFrame` alone, so it is in no category, and is queued and interruptible like a data frame. |
 | `LLMRunFrame` | data | Run the current context now. |
 | `LLMFullResponseStartFrame` / `LLMFullResponseEndFrame` | control | Bracket a streamed response. |
+| `VisionFullResponseStartFrame` / `VisionFullResponseEndFrame` | control | Bracket a vision response. They embed the LLM response frames, but a type switch on those does not match them. |
 | `LLMMessagesAppendFrame` | control | Append messages. |
 | `LLMMessagesUpdateFrame` | data | Replace all messages. |
 | `LLMSetToolsFrame` / `LLMSetToolChoiceFrame` | data | Change the advertised tools at runtime. |

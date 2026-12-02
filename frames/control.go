@@ -190,6 +190,32 @@ func NewLLMFullResponseEndFrame() *LLMFullResponseEndFrame {
 	return &LLMFullResponseEndFrame{BaseControlFrame: NewBaseControlFrame("LLMFullResponseEndFrame")}
 }
 
+// VisionFullResponseStartFrame marks the beginning of a vision model response,
+// followed by one or more VisionTextFrames and a final
+// VisionFullResponseEndFrame.
+type VisionFullResponseStartFrame struct {
+	LLMFullResponseStartFrame
+}
+
+// NewVisionFullResponseStartFrame builds a VisionFullResponseStartFrame.
+func NewVisionFullResponseStartFrame() *VisionFullResponseStartFrame {
+	return &VisionFullResponseStartFrame{LLMFullResponseStartFrame{
+		BaseControlFrame: NewBaseControlFrame("VisionFullResponseStartFrame"),
+	}}
+}
+
+// VisionFullResponseEndFrame marks the end of a vision model response.
+type VisionFullResponseEndFrame struct {
+	LLMFullResponseEndFrame
+}
+
+// NewVisionFullResponseEndFrame builds a VisionFullResponseEndFrame.
+func NewVisionFullResponseEndFrame() *VisionFullResponseEndFrame {
+	return &VisionFullResponseEndFrame{LLMFullResponseEndFrame{
+		BaseControlFrame: NewBaseControlFrame("VisionFullResponseEndFrame"),
+	}}
+}
+
 // LLMAssistantPushAggregationFrame makes the assistant aggregator commit what it
 // has gathered to the conversation as an assistant message, without waiting for
 // an LLMFullResponseEndFrame. It closes out an utterance the service spoke on
@@ -292,6 +318,8 @@ var (
 	_ ControlFrame    = (*ProposedUserStoppedSpeakingFrame)(nil)
 	_ ControlFrame    = (*LLMFullResponseStartFrame)(nil)
 	_ ControlFrame    = (*LLMFullResponseEndFrame)(nil)
+	_ ControlFrame    = (*VisionFullResponseStartFrame)(nil)
+	_ ControlFrame    = (*VisionFullResponseEndFrame)(nil)
 	_ ControlFrame    = (*LLMAssistantPushAggregationFrame)(nil)
 	_ ControlFrame    = (*TTSStartedFrame)(nil)
 	_ ControlFrame    = (*TTSStoppedFrame)(nil)

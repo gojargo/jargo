@@ -32,6 +32,7 @@ func TestTextFramesAppendToContextByDefault(t *testing.T) {
 	for _, f := range []frames.Frame{
 		frames.NewTextFrame("a"),
 		frames.NewLLMTextFrame("a"),
+		frames.NewVisionTextFrame("a"),
 		frames.NewAggregatedTextFrame("a", frames.TextTypeSentence),
 		frames.NewTTSTextFrame("a", frames.TextTypeWord),
 		frames.NewTranscriptionFrame("a", "u", "now"),
@@ -50,5 +51,13 @@ func TestTextFramesAppendToContextByDefault(t *testing.T) {
 func TestTTSTextFrameTextTypeByPosition(t *testing.T) {
 	if got := frames.NewTTSTextFrame("Hello.", frames.TextTypeWord).TextType; got != frames.TextTypeWord {
 		t.Errorf("TextType = %q, want %q", got, frames.TextTypeWord)
+	}
+}
+
+// TestVisionTextFrameIsAnLLMToken checks a vision service's text carries its
+// own inter-frame spacing, as an LLM's does.
+func TestVisionTextFrameIsAnLLMToken(t *testing.T) {
+	if f := frames.NewVisionTextFrame("a cat"); !f.IncludesInterFrameSpaces || f.Text != "a cat" {
+		t.Errorf("VisionTextFrame = %+v, want its text with inter-frame spaces included", f)
 	}
 }
