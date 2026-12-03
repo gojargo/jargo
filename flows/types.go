@@ -165,9 +165,9 @@ func (f NodeFunction) parameters() (json.RawMessage, error) {
 		required = []string{}
 	}
 	return json.Marshal(map[string]any{
-		"type":       "object",
-		"properties": props,
-		"required":   required,
+		locType:      typeObject,
+		kwProperties: props,
+		kwRequired:   required,
 	})
 }
 

@@ -721,6 +721,10 @@ const (
 	locCases          = "transition_to.cases"
 	locType           = "type"
 	locHandler        = "handler"
+	locRole           = "role"
+	locContent        = "content"
+	locField          = "field"
+	locDefault        = "default"
 )
 
 // at is the location of part under loc.

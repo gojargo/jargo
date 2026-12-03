@@ -245,13 +245,13 @@ func (d *configDecoder) node(loc string, value any) *FlowConfigNode {
 }
 
 func (d *configDecoder) message(loc string, value any) FlowConfigMessage {
-	obj := d.model(loc, value, "role", "content")
+	obj := d.model(loc, value, locRole, locContent)
 	if obj == nil {
 		return FlowConfigMessage{}
 	}
 	return FlowConfigMessage{
-		Role:    d.requiredString(loc, obj, "role"),
-		Content: d.requiredString(loc, obj, "content"),
+		Role:    d.requiredString(loc, obj, locRole),
+		Content: d.requiredString(loc, obj, locContent),
 	}
 }
 
@@ -314,12 +314,12 @@ func (d *configDecoder) transition(loc string, obj *object) FlowConfigTransition
 func (d *configDecoder) branch(loc string, obj *object) *FlowConfigBranch {
 	branch := &FlowConfigBranch{}
 	for _, key := range obj.keys {
-		if name, ok := key.(string); !ok || !slices.Contains([]string{"field", "cases", "default"}, name) {
+		if name, ok := key.(string); !ok || !slices.Contains([]string{locField, "cases", locDefault}, name) {
 			d.fail(at(loc, key), msgExtra)
 		}
 	}
-	branch.Field = d.requiredString(loc, obj, "field")
-	branch.Default, _ = d.optionalString(loc, obj, "default")
+	branch.Field = d.requiredString(loc, obj, locField)
+	branch.Default, _ = d.optionalString(loc, obj, locDefault)
 
 	value, has := obj.get("cases")
 	if !has {

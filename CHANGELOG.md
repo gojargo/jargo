@@ -10,6 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **`flows.FlowConfigJSONSchema`** returns the JSON Schema of a flow config
+  document. `flow_config.schema.json` is now written from it by
+  `go generate ./flows`, and a test fails when the shipped file drifts from
+  the models.
+
 ### Changed
 
 - **Breaking:** `flows.Config` takes the pipeline worker as `Worker`, which is

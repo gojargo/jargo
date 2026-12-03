@@ -86,23 +86,23 @@ func universalMessages(m frames.Message) []any {
 		out := make([]any, 0, len(m.ToolResults))
 		for _, r := range m.ToolResults {
 			out = append(out, ordered.Object{
-				{Key: "role", Value: "tool"},
-				{Key: "content", Value: r.Content},
+				{Key: locRole, Value: "tool"},
+				{Key: locContent, Value: r.Content},
 				{Key: "tool_call_id", Value: r.ID},
 			})
 		}
 		return out
 	}
-	msg := ordered.Object{{Key: "role", Value: string(m.Role)}}
+	msg := ordered.Object{{Key: locRole, Value: string(m.Role)}}
 	switch {
 	case m.Content != nil:
 		parts := make([]any, 0, len(m.Content))
 		for _, p := range m.Content {
 			parts = append(parts, contentPart(p))
 		}
-		msg.Set("content", parts)
+		msg.Set(locContent, parts)
 	case m.Text != "" || len(m.ToolCalls) == 0:
-		msg.Set("content", m.Text)
+		msg.Set(locContent, m.Text)
 	}
 	if len(m.ToolCalls) > 0 {
 		calls := make([]any, 0, len(m.ToolCalls))
