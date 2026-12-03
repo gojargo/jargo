@@ -118,7 +118,7 @@ test: ## Run the tests with the race detector, as CI does
 
 .PHONY: cover
 cover: ## Run the tests and write the coverage profile CI uploads
-	$(GO) test -race -coverpkg=./... -coverprofile=$(COVERPROFILE).raw ./...
+	$(GO) test -coverpkg=./... -coverprofile=$(COVERPROFILE).raw ./...
 	@$(COVER_MERGE) $(COVERPROFILE).raw > $(COVERPROFILE)
 	@rm -f $(COVERPROFILE).raw
 	@$(GO) tool cover -func=$(COVERPROFILE) | tail -1

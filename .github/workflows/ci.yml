@@ -8,6 +8,14 @@ on:
 permissions:
   contents: read
 
+# Go caching: every job keeps a cache of its own (modules plus build cache),
+# keyed by job, go.sum and commit, and restores the closest earlier one by
+# prefix. setup-go's built-in cache is off because it shares one key across
+# jobs: whichever job finished first (often one that compiles almost nothing)
+# saved its small cache under that key, the key was then taken, and the jobs
+# that compile the whole tree started cold on every run. Caches are saved on
+# pushes to main only; a pull request restores main's.
+
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -16,6 +24,16 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ github.job }}-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ github.job }}-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-
+            go-${{ github.job }}-${{ runner.os }}-
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           # Pinned so a new golangci-lint release can't break CI by adding
@@ -27,8 +45,56 @@ jobs:
         with:
           version: v2.14.0
           working-directory: benchmarks
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push'
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ github.job }}-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
 
+  # The tests, under the race detector. Coverage is measured by the job below
+  # rather than here: instrumenting every package for every test binary slows
+  # both the build and the run, and the race detector already multiplies the
+  # run time.
   test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ github.job }}-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ github.job }}-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-
+            go-${{ github.job }}-${{ runner.os }}-
+      # The VAD and turn analyzers load the ONNX Runtime at run time, and their
+      # tests skip without it. The models themselves are in the tree, so this
+      # download is all that stands between the analyzers and being tested. It
+      # is not required, though: every other test runs either way, so a failed
+      # download (#152) must not keep the rest of the suite from running.
+      - run: make deps-onnx
+        continue-on-error: true
+      - run: |
+          if [ -f "$PWD/.native/lib/libonnxruntime.so" ]; then
+            echo "JARGO_ONNXRUNTIME_LIB=$PWD/.native/lib/libonnxruntime.so" >> "$GITHUB_ENV"
+          fi
+      - run: make test
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always() && github.event_name == 'push'
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ github.job }}-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+
+  coverage:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -40,11 +106,17 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      # The VAD and turn analyzers load the ONNX Runtime at run time, and their
-      # tests skip without it. The models themselves are in the tree, so this
-      # download is all that stands between the analyzers and being tested. It
-      # is not required, though: every other test runs either way, so a failed
-      # download (#152) must not keep the rest of the suite from running.
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ github.job }}-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ github.job }}-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-
+            go-${{ github.job }}-${{ runner.os }}-
+      # The analyzers' tests count towards coverage too; see the test job.
       - run: make deps-onnx
         continue-on-error: true
       - run: |
@@ -67,6 +139,13 @@ jobs:
           files: coverage.out
           use_oidc: true
           fail_ci_if_error: false
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always() && github.event_name == 'push'
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ github.job }}-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
 
   build:
     runs-on: ubuntu-latest
@@ -75,9 +154,26 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ github.job }}-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ github.job }}-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-
+            go-${{ github.job }}-${{ runner.os }}-
       # The tree has no cgo, so this guards the cgo-free promise: a stray C
       # dependency would break CGO_ENABLED=0 and is caught here.
       - run: make build-matrix
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push'
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ github.job }}-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
 
   # The benchmark suite is a module of its own, so neither the build nor the
   # tests above compile it. Vetting and building it here keeps it in step with
@@ -89,7 +185,24 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ github.job }}-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ github.job }}-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-
+            go-${{ github.job }}-${{ runner.os }}-
       - run: make bench-check
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push'
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ github.job }}-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
 
   # The *.pb.go clients are checked in, so nothing else would notice a .proto
   # edit that was never regenerated. Regenerate with the pinned buf and plugin
@@ -101,4 +214,21 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ github.job }}-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-${{ github.job }}-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-
+            go-${{ github.job }}-${{ runner.os }}-
       - run: make generate-check
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push'
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ github.job }}-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
