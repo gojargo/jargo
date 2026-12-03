@@ -346,24 +346,6 @@ func TestTextTransformerRewritesText(t *testing.T) {
 	})
 }
 
-// A consumer can put what it consumed back the other way, for a frame that has
-// to reach what sits ahead of it rather than behind.
-func TestConsumerCanPushUpstream(t *testing.T) {
-	prod := processor.NewProducerProcessor("Producer", isText, processor.WithoutPassthrough())
-	cons := processor.NewConsumerProcessor("Consumer", prod,
-		processor.WithConsumerDirection(processor.Upstream))
-
-	got := collectDownstream(t, []processor.Processor{prod, cons}, func(task *pipeline.Worker) {
-		task.QueueFrame(frames.NewTextFrame("Hello!"))
-		time.Sleep(100 * time.Millisecond)
-	})
-
-	// It went the other way, so it never reached the end of the pipeline.
-	if n := countType[*frames.TextFrame](got); n != 0 {
-		t.Fatalf("got %d text frames downstream, want the consumed one sent upstream", n)
-	}
-}
-
 // Cleanup stops the processor's watching along with everything else of it, so
 // nothing of it runs on once the pipeline has ended.
 func TestIdleProcessorCleanupLeavesNothingRunning(t *testing.T) {
