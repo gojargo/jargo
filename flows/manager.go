@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -144,6 +145,12 @@ type FlowManager struct {
 
 	warnedResetWithSummary bool
 	warnedRoleMessages     bool
+
+	// The deprecated handler shapes warn once each, from whichever handler
+	// runs first; a handler run without a manager does not warn.
+	warnedLegacyActionHandler atomic.Bool
+	warnedZeroArgHandler      atomic.Bool
+	warnedLegacyHandler       atomic.Bool
 }
 
 // pendingTransition is a transition an edge function asked for, held until the

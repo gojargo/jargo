@@ -15,8 +15,9 @@ import (
 )
 
 // Handlers is the code behind a flow config, by the name the config refers to
-// it with: a FunctionSchema for a tool, an ActionHandler for an action handler.
-// Only the names the config references are looked up.
+// it with: a FunctionSchema for a tool, an ActionHandler for an action handler
+// (or a deprecated LegacyActionHandler). Only the names the config references
+// are looked up.
 type Handlers map[string]any
 
 // The kinds of thing a config looks up in the handlers.
@@ -64,7 +65,8 @@ type Flow struct {
 // NewFlow joins a config to the handlers it refers to.
 //
 // handlers is the code behind the config: the FunctionSchemas that implement its
-// tools and the ActionHandlers that implement its actions. Several may be
+// tools and the ActionHandlers that implement its actions (a deprecated
+// LegacyActionHandler is taken too). Several may be
 // given, which lets tools and action handlers live apart; a name that resolves
 // to different handlers in more than one of them is an error rather than a
 // silent choice, while the same handler reached through two of them is one.
@@ -219,12 +221,7 @@ func (f *Flow) buildFunction(ref *FlowConfigFunction, where, node string) (Funct
 func (f *Flow) buildAction(action *FlowConfigAction, where, node string) ActionConfig {
 	config := ActionConfig{Type: action.Type}
 	if action.hasHandler() {
-		switch h := f.lookup(action.Handler, kindActionHandler, where, node).(type) {
-		case ActionHandler:
-			config.Handler = h
-		case func(context.Context, ActionConfig, *FlowManager) error:
-			config.Handler = h
-		}
+		config.Handler = asActionHandler(f.lookup(action.Handler, kindActionHandler, where, node))
 	}
 	for key, value := range action.Extras {
 		text, isText := value.(string)
@@ -289,12 +286,12 @@ func (f *Flow) lookup(name, kind, where, node string) any {
 	}
 
 	want := "an ActionHandler"
-	ok := false
+	var ok bool
 	switch target.(type) {
 	case FunctionSchema, *FunctionSchema:
 		ok = isTool
-	case ActionHandler, func(context.Context, ActionConfig, *FlowManager) error:
-		ok = !isTool
+	default:
+		ok = !isTool && actionData(target) != nil
 	}
 	if isTool {
 		want = "a FunctionSchema"
@@ -322,22 +319,39 @@ func sameHandler(a, b any) bool {
 		}
 		x.Handler, y.Handler = nil, nil
 		return reflect.DeepEqual(x, y)
-	case ActionHandler:
-		return funcData(x) == actionData(b)
-	case func(context.Context, ActionConfig, *FlowManager) error:
-		return funcData(ActionHandler(x)) == actionData(b)
 	}
-	return false
+	data := actionData(a)
+	return data != nil && data == actionData(b)
 }
 
-// actionData is funcData of an action handler in the handlers, or nil when v
-// is not one.
+// asActionHandler is an action handler in the handlers as an ActionHandler, a
+// deprecated LegacyActionHandler converted, or nil when v is not one.
+func asActionHandler(v any) ActionHandler {
+	switch h := v.(type) {
+	case ActionHandler:
+		return h
+	case func(context.Context, ActionConfig, *FlowManager) error:
+		return h
+	case LegacyActionHandler:
+		return h.ActionHandler()
+	case func(context.Context, ActionConfig) error:
+		return LegacyActionHandler(h).ActionHandler()
+	}
+	return nil
+}
+
+// actionData is funcData of an action handler in the handlers, of any of the
+// shapes asActionHandler takes, or nil when v is not one.
 func actionData(v any) unsafe.Pointer {
 	switch h := v.(type) {
 	case ActionHandler:
 		return funcData(h)
 	case func(context.Context, ActionConfig, *FlowManager) error:
 		return funcData(ActionHandler(h))
+	case LegacyActionHandler:
+		return funcData(h)
+	case func(context.Context, ActionConfig) error:
+		return funcData(LegacyActionHandler(h))
 	}
 	return nil
 }
@@ -360,6 +374,10 @@ func isNilHandler(value any) bool {
 	case ActionHandler:
 		return v == nil
 	case func(context.Context, ActionConfig, *FlowManager) error:
+		return v == nil
+	case LegacyActionHandler:
+		return v == nil
+	case func(context.Context, ActionConfig) error:
 		return v == nil
 	default:
 		return false

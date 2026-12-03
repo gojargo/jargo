@@ -1639,3 +1639,90 @@ func TestRoleMessagesListFormatStillWorks(t *testing.T) {
 		t.Errorf("messages = %q, want %q", got, want)
 	}
 }
+
+func TestActionHandlerSignatures(t *testing.T) {
+	fm, _ := newManager(t)
+	warnings := captureWarnings(t)
+
+	// A legacy handler is given only the action, and warns once.
+	var legacy []any
+	legacyHandler := LegacyActionHandler(func(_ context.Context, action ActionConfig) error {
+		legacy = append(legacy, action.Params["data"])
+		return nil
+	})
+	if err := fm.RegisterAction("legacy", legacyHandler.ActionHandler()); err != nil {
+		t.Fatalf("RegisterAction(legacy): %v", err)
+	}
+	for range 2 {
+		if err := fm.actions.executeActions(context.Background(),
+			[]ActionConfig{{Type: "legacy", Params: map[string]any{"data": "legacy"}}}); err != nil {
+			t.Fatalf("executeActions(legacy): %v", err)
+		}
+	}
+	if !slices.Equal(legacy, []any{"legacy", "legacy"}) {
+		t.Errorf("legacy handler saw %v, want the action's data twice", legacy)
+	}
+	if strings.Count(warnings.String(), "LegacyActionHandler") != 1 {
+		t.Errorf("logged %q, want one deprecation warning", warnings)
+	}
+
+	// A modern handler is given the manager too.
+	var got *FlowManager
+	if err := fm.RegisterAction("modern", func(_ context.Context, action ActionConfig, m *FlowManager) error {
+		if action.Params["data"] != "modern" {
+			t.Errorf("modern handler saw %v, want the action's data", action.Params["data"])
+		}
+		got = m
+		return nil
+	}); err != nil {
+		t.Fatalf("RegisterAction(modern): %v", err)
+	}
+	if err := fm.actions.executeActions(context.Background(),
+		[]ActionConfig{{Type: "modern", Params: map[string]any{"data": "modern"}}}); err != nil {
+		t.Fatalf("executeActions(modern): %v", err)
+	}
+	if got != fm {
+		t.Error("modern handler was not given the manager")
+	}
+}
+
+func TestBuiltinActionsEmitNoDeprecationWarning(t *testing.T) {
+	fm, _ := newManager(t)
+	warnings := captureWarnings(t)
+	if err := fm.actions.executeActions(context.Background(), []ActionConfig{
+		{Type: "tts_say", Text: "Hello"},
+		{Type: "function", Handler: func(context.Context, ActionConfig, *FlowManager) error { return nil }},
+		{Type: "end_conversation"},
+	}); err != nil {
+		t.Fatalf("executeActions: %v", err)
+	}
+	if strings.Contains(warnings.String(), "deprecated") {
+		t.Errorf("logged %q, want no deprecation warning", warnings)
+	}
+}
+
+func TestFunctionHandlerSignatures(t *testing.T) {
+	fm, _ := newManager(t)
+	warnings := captureWarnings(t)
+	args := json.RawMessage(`{"test": "value"}`)
+
+	zero := ZeroArgFunctionHandler(func(context.Context) (string, *NodeConfig, error) {
+		return "zero", nil, nil
+	}).Handler()
+	legacy := LegacyFunctionHandler(func(_ context.Context, got json.RawMessage) (string, *NodeConfig, error) {
+		return string(got), nil, nil
+	}).Handler()
+
+	for range 2 {
+		if result, _, _ := zero(context.Background(), args, fm); result != "zero" {
+			t.Errorf("zero-argument handler = %q, want its result", result)
+		}
+		if result, _, _ := legacy(context.Background(), args, fm); result != string(args) {
+			t.Errorf("args-only handler = %q, want the arguments it was given", result)
+		}
+	}
+	if strings.Count(warnings.String(), "ZeroArgFunctionHandler") != 1 ||
+		strings.Count(warnings.String(), "LegacyFunctionHandler") != 1 {
+		t.Errorf("logged %q, want one deprecation warning for each", warnings)
+	}
+}

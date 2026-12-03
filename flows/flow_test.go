@@ -1191,3 +1191,21 @@ func TestContractViolationReachesTheLLMAsAnError(t *testing.T) {
 	}
 	assertEqual(t, fm.CurrentNode(), "a")
 }
+
+// A deprecated handler given only the action resolves like any other.
+func TestFlowLegacyActionHandlerResolvesByName(t *testing.T) {
+	config := singleNode(t, dict{"name": "choose_pizza"}, dict{"post_actions": []any{
+		dict{"type": "notify", "handler": "legacy", "channel": "#x"},
+	}})
+	var seen []any
+	legacy := func(_ context.Context, action ActionConfig) error {
+		seen = append(seen, action.Params["channel"])
+		return nil
+	}
+	box := newToolbox()
+	post := flowNode(t, makeFlow(t, config, box.handlers, Handlers{"legacy": legacy}), "a").PostActions
+	if err := post[0].Handler(context.Background(), post[0], nil); err != nil {
+		t.Fatal(err)
+	}
+	assertEqual(t, seen, []any{"#x"})
+}

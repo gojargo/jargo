@@ -3,6 +3,7 @@ package flows
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 
 	"github.com/gojargo/jargo/frames"
 )
@@ -46,6 +47,71 @@ var TransitionInYAML = &NodeConfig{Name: "transition-in-yaml"}
 // ActionHandler runs one action. It is given the action that named it and the
 // manager driving the flow, so an action can read the flow's state or move it.
 type ActionHandler func(ctx context.Context, action ActionConfig, fm *FlowManager) error
+
+// LegacyActionHandler runs one action given only the action.
+//
+// Deprecated: Use an ActionHandler, which is given the manager as well. A
+// Flow's handlers accept one as they are; elsewhere, convert it with its
+// ActionHandler method.
+type LegacyActionHandler func(ctx context.Context, action ActionConfig) error
+
+// ActionHandler returns h as an ActionHandler. A manager logs that h is
+// deprecated the first time it runs one.
+func (h LegacyActionHandler) ActionHandler() ActionHandler {
+	return func(ctx context.Context, action ActionConfig, fm *FlowManager) error {
+		if fm != nil && fm.warnedLegacyActionHandler.CompareAndSwap(false, true) {
+			slog.WarnContext(ctx, "flows: a LegacyActionHandler, func(ctx, action), "+
+				"is deprecated and will be removed. Use an ActionHandler, func(ctx, action, fm), instead.")
+		}
+		return h(ctx, action)
+	}
+}
+
+// ZeroArgFunctionHandler runs when the model calls a function, given neither
+// the arguments nor the manager. It returns what a Handler returns.
+//
+// Deprecated: Use a Handler. Convert one with its Handler method.
+type ZeroArgFunctionHandler func(ctx context.Context) (string, *NodeConfig, error)
+
+// Handler returns h as a Handler. A manager logs that h is deprecated the
+// first time it runs one.
+func (h ZeroArgFunctionHandler) Handler() Handler {
+	return func(ctx context.Context, _ json.RawMessage, fm *FlowManager) (string, *NodeConfig, error) {
+		if fm != nil && fm.warnedZeroArgHandler.CompareAndSwap(false, true) {
+			slog.WarnContext(ctx, "flows: a ZeroArgFunctionHandler, func(ctx), "+
+				"is deprecated and will be removed. Use a Handler, func(ctx, args, fm), instead.")
+		}
+		return h(ctx)
+	}
+}
+
+// LegacyFunctionHandler runs when the model calls a function, given the
+// arguments but not the manager. It returns what a Handler returns.
+//
+// Deprecated: Use a Handler. Convert one with its Handler method.
+type LegacyFunctionHandler func(ctx context.Context, args json.RawMessage) (string, *NodeConfig, error)
+
+// Handler returns h as a Handler. A manager logs that h is deprecated the
+// first time it runs one.
+func (h LegacyFunctionHandler) Handler() Handler {
+	return func(ctx context.Context, args json.RawMessage, fm *FlowManager) (string, *NodeConfig, error) {
+		if fm != nil && fm.warnedLegacyHandler.CompareAndSwap(false, true) {
+			slog.WarnContext(ctx, "flows: a LegacyFunctionHandler, func(ctx, args), "+
+				"is deprecated and will be removed. Use a Handler, func(ctx, args, fm), instead.")
+		}
+		return h(ctx, args)
+	}
+}
+
+// FlowResult is a convention for a function's result: a status, and an error
+// when it failed. Marshal it to JSON for the result string.
+//
+// Deprecated: No replacement. Nothing requires or reads it; a result is any
+// text, JSON or otherwise.
+type FlowResult struct {
+	Status string `json:"status,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
 
 // ActionConfig configures one action to run on entering or leaving a node.
 //

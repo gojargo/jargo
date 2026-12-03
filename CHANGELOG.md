@@ -177,6 +177,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `RoleMessage`, which sets the system instruction and takes precedence when
   both are set (a warning says so). A manager warns the first time a node
   uses it.
+- `flows.LegacyActionHandler`, `flows.ZeroArgFunctionHandler`,
+  `flows.LegacyFunctionHandler` and `flows.FlowResult`, new and deprecated at
+  once: an action handler given only the action, and function handlers given
+  no arguments or only the arguments, which their `ActionHandler` and
+  `Handler` methods convert. A `Flow`'s handlers take a legacy action handler
+  as it is. A manager warns the first time it runs each shape. `FlowResult`
+  is a status and error result convention with no replacement.
 
 ### Removed
 
