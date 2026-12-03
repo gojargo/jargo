@@ -8,6 +8,7 @@ import (
 )
 
 func TestValidate(t *testing.T) {
+	t.Parallel()
 	full := Config{URL: "ws://x", APIKey: "k", APISecret: "s", RoomName: "r", Identity: "i"}
 	if err := full.Validate(); err != nil {
 		t.Fatalf("valid config rejected: %v", err)
@@ -29,6 +30,7 @@ func TestValidate(t *testing.T) {
 // TestValidateWithToken covers joining with an access token minted elsewhere:
 // the token names the room and the participant, so only the URL is needed.
 func TestValidateWithToken(t *testing.T) {
+	t.Parallel()
 	if err := (Config{URL: "ws://x", Token: "t"}).Validate(); err != nil {
 		t.Fatalf("config with a token rejected: %v", err)
 	}
@@ -38,6 +40,7 @@ func TestValidateWithToken(t *testing.T) {
 }
 
 func TestConnectValidatesConfig(t *testing.T) {
+	t.Parallel()
 	if _, err := Connect(Config{}); err == nil {
 		t.Fatal("Connect with empty config should fail validation")
 	}
@@ -46,6 +49,7 @@ func TestConnectValidatesConfig(t *testing.T) {
 // A key a SIP caller presses reaches the handler with what LiveKit reported
 // about it, and the keys pressed before anything registered are not lost.
 func TestDeliverDTMF(t *testing.T) {
+	t.Parallel()
 	c := &Connection{}
 
 	// Pressed before the input transport has registered its handler.
@@ -66,6 +70,7 @@ func TestDeliverDTMF(t *testing.T) {
 
 // The keys a SIP leg carries map to their RFC 4733 event codes.
 func TestDTMFCodes(t *testing.T) {
+	t.Parallel()
 	want := map[frames.KeypadEntry]uint32{"0": 0, "5": 5, "9": 9, "*": 10, "#": 11}
 	for key, code := range want {
 		if got, ok := dtmfCodes[key]; !ok || got != code {
@@ -83,6 +88,7 @@ func TestDTMFCodes(t *testing.T) {
 // tones in the audio, and refuses a key a SIP leg cannot carry without
 // touching the room.
 func TestOutputPressesKeysNatively(t *testing.T) {
+	t.Parallel()
 	out := newOutput(&Connection{}, transport.Params{})
 	if !out.SupportsNativeDTMF() {
 		t.Fatal("the output does not press keys natively")

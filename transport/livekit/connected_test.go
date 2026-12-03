@@ -19,6 +19,7 @@ import (
 // dropped. The room is joined before the pipeline runs, so someone arriving in
 // that window would otherwise never be reported.
 func TestOnParticipantConnectedDeliversWhoArrivedFirst(t *testing.T) {
+	t.Parallel()
 	c := &Connection{}
 
 	c.deliverParticipant("first")
@@ -91,6 +92,7 @@ func (r *connectedRecorder) waitFor(t *testing.T, what string, pred func(bot, cl
 // measurement of how long the call took to become answerable has nothing to
 // measure.
 func TestConnectionsAreReportedIntoThePipeline(t *testing.T) {
+	t.Parallel()
 	conn := &Connection{}
 	tr := NewTransport(conn, transport.DefaultParams())
 	rec := newConnectedRecorder()
@@ -132,6 +134,7 @@ func TestConnectionsAreReportedIntoThePipeline(t *testing.T) {
 // apart: the bot getting into the room, and someone else turning up. An
 // observer can only report them because the transport does.
 func TestTheRoomConnectionsAreTimedByAnObserver(t *testing.T) {
+	t.Parallel()
 	reports := make(chan observers.TransportTimingReport, 4)
 	o := observers.NewStartupTiming(observers.StartupTimingConfig{
 		OnTransportTimingReport: func(r observers.TransportTimingReport) { reports <- r },
@@ -177,6 +180,7 @@ func TestTheRoomConnectionsAreTimedByAnObserver(t *testing.T) {
 // in the room when the bot joins is reported as connected, and one who joins
 // later is reported after them.
 func TestParticipantsAlreadyInTheRoomAreConnected(t *testing.T) {
+	t.Parallel()
 	c := &Connection{}
 	c.reportPresent([]string{"alice", "bob"})
 
@@ -198,6 +202,7 @@ func TestParticipantsAlreadyInTheRoomAreConnected(t *testing.T) {
 // TestActiveSpeakerReportsTheLoudest checks the loudest of the room's active
 // speakers, listed first, is the one reported.
 func TestActiveSpeakerReportsTheLoudest(t *testing.T) {
+	t.Parallel()
 	c := &Connection{}
 	var got []string
 	c.OnActiveSpeakerChanged(func(identity string) { got = append(got, identity) })
@@ -211,6 +216,7 @@ func TestActiveSpeakerReportsTheLoudest(t *testing.T) {
 // TestActiveSpeakerReportsOnlyAChange checks a speaker is reported only when
 // they take over from another, and a room falling quiet keeps the current one.
 func TestActiveSpeakerReportsOnlyAChange(t *testing.T) {
+	t.Parallel()
 	c := &Connection{}
 	var got []string
 	c.OnActiveSpeakerChanged(func(identity string) { got = append(got, identity) })
@@ -226,6 +232,7 @@ func TestActiveSpeakerReportsOnlyAChange(t *testing.T) {
 // TestActiveSpeakerHeldUntilAHandler checks a change before a handler is set
 // is reported to it once it is, the latest only.
 func TestActiveSpeakerHeldUntilAHandler(t *testing.T) {
+	t.Parallel()
 	c := &Connection{}
 	c.activeSpeakersChanged([]string{"alice"})
 	c.activeSpeakersChanged([]string{"bob"})

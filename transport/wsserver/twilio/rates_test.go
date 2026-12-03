@@ -82,6 +82,7 @@ func sentBytes(t *testing.T, s wsserver.Serializer, f frames.Frame) int {
 
 // No conversion at the wire rate.
 func TestRatesAudioAtTheWireRateIsEncodedAsIs(t *testing.T) {
+	t.Parallel()
 	s := readySerializer(t, 16000)
 	f := frames.NewOutputAudioRawFrame(repeated([]byte{0x00, 0x10}, 160), 8000, 1)
 	if got := sentBytes(t, s, f); got != rateChunks*160 {
@@ -91,6 +92,7 @@ func TestRatesAudioAtTheWireRateIsEncodedAsIs(t *testing.T) {
 
 // Audio at another rate is converted once.
 func TestRatesAudioAtAnotherRateIsConvertedToTheWireRate(t *testing.T) {
+	t.Parallel()
 	s := readySerializer(t, 16000)
 	f := frames.NewOutputAudioRawFrame(repeated([]byte{0x00, 0x10}, 480), 24000, 1)
 	got := sentBytes(t, s, f)
@@ -101,6 +103,7 @@ func TestRatesAudioAtAnotherRateIsConvertedToTheWireRate(t *testing.T) {
 
 // And back to the pipeline rate on the way in.
 func TestRatesIncomingAudioIsConvertedToThePipelineRate(t *testing.T) {
+	t.Parallel()
 	s := readySerializer(t, 16000)
 	payload := base64.StdEncoding.EncodeToString(repeated([]byte{0x7f}, 160))
 	msg := []byte(`{"event":"media","media":{"payload":"` + payload + `"}}`)
@@ -134,6 +137,7 @@ func TestRatesIncomingAudioIsConvertedToThePipelineRate(t *testing.T) {
 // What follows an interruption starts clean, with none of the cut-off reply's
 // tail in it.
 func TestRatesAnInterruptionDiscardsTheCutOffAudio(t *testing.T) {
+	t.Parallel()
 	s := readySerializer(t, 16000)
 	loud := frames.NewOutputAudioRawFrame(repeated([]byte{0x00, 0x40}, 480), 24000, 1)
 	sentBytes(t, s, loud)

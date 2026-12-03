@@ -15,6 +15,7 @@ import (
 // global one by default, a regional edge when both halves are named, and an API
 // root given outright for a Twilio-compatible or self-hosted backend.
 func TestCallResourceURL(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		cfg  Config
@@ -59,6 +60,7 @@ func TestCallResourceURL(t *testing.T) {
 // refused: the two are woven into one host name, so a lone region would address
 // a host that does not exist and the hang-up would quietly fail.
 func TestValidateRefusesHalfAHost(t *testing.T) {
+	t.Parallel()
 	creds := Config{AccountSID: "ACxxxx", AuthToken: "token"}
 	for _, half := range []Config{{Region: "au1"}, {Edge: "sydney"}} {
 		cfg := creds
@@ -74,6 +76,7 @@ func TestValidateRefusesHalfAHost(t *testing.T) {
 // apply once the host is given outright: the base URL is used as it stands, so
 // there is no host being built out of halves.
 func TestValidateAllowsHalfAHostUnderABaseURL(t *testing.T) {
+	t.Parallel()
 	cfg := Config{
 		AccountSID: "ACxxxx",
 		AuthToken:  "token",
@@ -88,6 +91,7 @@ func TestValidateAllowsHalfAHostUnderABaseURL(t *testing.T) {
 // TestValidateSkipsTheHostWhenNotHangingUp checks the host is only settled when
 // it is going to be used.
 func TestValidateSkipsTheHostWhenNotHangingUp(t *testing.T) {
+	t.Parallel()
 	off := false
 	if err := (Config{Region: "au1", AutoHangUp: &off}).Validate(); err != nil {
 		t.Errorf("Validate: %v", err)
@@ -112,6 +116,7 @@ func (r recordHost) RoundTrip(req *http.Request) (*http.Response, error) {
 // call carried on a regional edge is ended there, not at the global host, which
 // would answer for a call it does not have.
 func TestAutoHangUpAddressesTheConfiguredEdge(t *testing.T) {
+	t.Parallel()
 	urls := make(chan string, 1)
 	s := New(Config{
 		AccountSID: "ACxxxx",

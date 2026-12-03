@@ -157,6 +157,7 @@ func (s *session) receive(t *testing.T) (websocket.MessageType, frames.Frame) {
 // has to reach the pipeline as mic audio, which is what VAD, turn detection and
 // the transcriber all run on.
 func TestTheClientIsHeard(t *testing.T) {
+	t.Parallel()
 	s := connect(t)
 
 	// 10 ms of audio at 16 kHz mono 16-bit is 320 bytes.
@@ -181,6 +182,7 @@ func TestTheClientIsHeard(t *testing.T) {
 // TestTheBotIsHeard is the outbound half, and the one rtviws could never do:
 // the bot's synthesized speech has to reach the client, framed as binary.
 func TestTheBotIsHeard(t *testing.T) {
+	t.Parallel()
 	s := connect(t)
 
 	s.task.QueueFrame(frames.NewTTSAudioRawFrame(make([]byte, 320), sessionRate, 1))
@@ -202,6 +204,7 @@ func TestTheBotIsHeard(t *testing.T) {
 // message a client sends has to arrive as a transport message, which is what
 // the pipeline's RTVI processor parses and routes.
 func TestAClientMessageReachesThePipeline(t *testing.T) {
+	t.Parallel()
 	s := connect(t)
 
 	s.send(t, frames.NewOutputTransportMessageUrgentFrame(
@@ -223,6 +226,7 @@ func TestAClientMessageReachesThePipeline(t *testing.T) {
 // A malformed message from the client is skipped: the frames after it still
 // reach the pipeline.
 func TestReceivingContinuesAfterAMalformedMessage(t *testing.T) {
+	t.Parallel()
 	s := connect(t)
 
 	if err := s.client.Write(t.Context(), websocket.MessageBinary, []byte{0x80}); err != nil {

@@ -261,6 +261,7 @@ func sine(phase *float64) []byte {
 // audio as the pipeline's, and send 24 kHz audio as though it were 48 kHz, which
 // the participant hears an octave up.
 func TestLiveKitConvertsToThePipelineRates(t *testing.T) {
+	t.Parallel()
 	ear := newListener(opus.SampleRate) // one second of echoed tone
 	conn, sendTrack := connectParticipant(t, func(tr *webrtc.TrackRemote) { ear.listen(t, tr) })
 

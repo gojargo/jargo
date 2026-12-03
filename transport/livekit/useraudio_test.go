@@ -57,6 +57,7 @@ func mixerHeardFrom(maxWaitMs int, participants ...string) *participantAudioMixe
 // Participants' audio is mixed into one stream that keeps their pace.
 
 func TestMixerPassesASingleParticipantThroughInChunks(t *testing.T) {
+	t.Parallel()
 	chunks := mixerHeardFrom(mixMaxWaitMs).add("alice", constPCM(100, 30))
 	if len(chunks) != 3 {
 		t.Fatalf("chunks = %d, want 3", len(chunks))
@@ -69,6 +70,7 @@ func TestMixerPassesASingleParticipantThroughInChunks(t *testing.T) {
 }
 
 func TestMixerHoldsPartialChunksUntilComplete(t *testing.T) {
+	t.Parallel()
 	m := mixerHeardFrom(mixMaxWaitMs)
 	if got := m.add("alice", constPCM(100, 5)); len(got) != 0 {
 		t.Fatalf("chunks from 5 ms = %d, want none", len(got))
@@ -79,6 +81,7 @@ func TestMixerHoldsPartialChunksUntilComplete(t *testing.T) {
 }
 
 func TestMixerSumsParticipantsAndKeepsRealTime(t *testing.T) {
+	t.Parallel()
 	m := mixerHeardFrom(mixMaxWaitMs, "alice", "bob")
 	var chunks [][]byte
 	for range 100 { // one second of 10 ms frames from each participant
@@ -96,6 +99,7 @@ func TestMixerSumsParticipantsAndKeepsRealTime(t *testing.T) {
 }
 
 func TestMixerWaitsForEveryParticipantBeforeMixing(t *testing.T) {
+	t.Parallel()
 	m := mixerHeardFrom(mixMaxWaitMs, "alice", "bob")
 	if got := m.add("alice", constPCM(1000, 30)); len(got) != 0 {
 		t.Fatalf("chunks before bob sent = %d, want none", len(got))
@@ -112,6 +116,7 @@ func TestMixerWaitsForEveryParticipantBeforeMixing(t *testing.T) {
 }
 
 func TestMixerLeavesOutAParticipantWhoStopsSending(t *testing.T) {
+	t.Parallel()
 	m := mixerHeardFrom(50, "alice", "bob")
 
 	// Bob is quiet: alice's audio waits for him until 50 ms is buffered, then
@@ -143,6 +148,7 @@ func TestMixerLeavesOutAParticipantWhoStopsSending(t *testing.T) {
 }
 
 func TestMixerClipsMixedSamples(t *testing.T) {
+	t.Parallel()
 	m := mixerHeardFrom(mixMaxWaitMs, "alice", "bob")
 	m.add("alice", constPCM(30000, 10))
 	chunks := m.add("bob", constPCM(30000, 10))
@@ -241,6 +247,7 @@ func twoParticipants() []participantAudio {
 // With user tracks on, each participant's audio enters the pipeline as their
 // own UserAudioRawFrames.
 func TestUserTracksPushEachParticipantsAudio(t *testing.T) {
+	t.Parallel()
 	got := pushParticipants(t, options{audioInUserTracks: true}, twoParticipants())
 	if len(got) == 0 {
 		t.Fatal("no audio reached the pipeline")
@@ -260,6 +267,7 @@ func TestUserTracksPushEachParticipantsAudio(t *testing.T) {
 
 // With user tracks off, the participants' audio is one real-time stream.
 func TestMixedAudioIsOneRealTimeStream(t *testing.T) {
+	t.Parallel()
 	got := pushParticipants(t, options{audioInUserTracks: false}, twoParticipants())
 	var all []byte
 	for _, f := range got {
@@ -321,6 +329,7 @@ func magnitude(pcm []byte, hz float64) float64 {
 // a stream resampler keeps filter state between calls, so one shared between
 // them would build each output frame partly from the other's samples.
 func TestEachParticipantKeepsOnlyTheirOwnAudio(t *testing.T) {
+	t.Parallel()
 	tones := map[string]float64{"alice": 440, "bob": 1000}
 	var audio []participantAudio
 	for i := range 100 { // two participants talking at once, 1 s each
@@ -350,6 +359,7 @@ func TestEachParticipantKeepsOnlyTheirOwnAudio(t *testing.T) {
 
 // A participant whose audio track is gone has their resampler released.
 func TestAParticipantWhoseAudioTrackIsGoneIsReleased(t *testing.T) {
+	t.Parallel()
 	in := newInput(&Connection{}, transport.DefaultParams(), options{audioInUserTracks: true})
 	in.resamplers = map[string]*resample.Resampler{}
 	if _, err := in.resamplerFor("alice"); err != nil {
@@ -366,6 +376,7 @@ func TestAParticipantWhoseAudioTrackIsGoneIsReleased(t *testing.T) {
 // With audio input off, a subscribed track is not read: nothing would take the
 // audio decoded from it.
 func TestDisabledAudioInputDoesNotReadTheTrack(t *testing.T) {
+	t.Parallel()
 	params := transport.DefaultParams()
 	params.AudioInEnabled = false
 	conn := &Connection{closed: make(chan struct{})}
