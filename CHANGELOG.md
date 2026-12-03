@@ -643,8 +643,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `WakePhraseStartConfig.OnWakePhraseDetected` and `OnWakePhraseTimeout`. Each
   handler runs as a task of its own, so it may push a frame or wait without
   holding up turn handling, where the callbacks ran with the turn lock held.
-  Every start strategy now has an event registry (`StartStrategyBase.Events`),
-  and its `Cleanup` waits for the handlers still running.
+  Every start strategy now has an event registry (`StartStrategyBase.Events`).
+  Cleaning a strategy up does not wait for its handlers still running.
 
 ### Deprecated
 
@@ -679,6 +679,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `TextFrame` that `frames.AsTextFrame` returns instead.
 
 ### Fixed
+
+- **Cleaning up or replacing the turn strategies no longer deadlocks on a
+  classifier's metrics.** `turns.ClassifierStop` cleans its classifier up, which
+  waits for the classifier's event handlers still running, and its own metrics
+  handler takes the turn controller's lock to push the `MetricsFrame`. The
+  controller held that lock across the wait, so `UserTurnController.Cleanup` or
+  `UpdateStrategies` right after a classification hung. A wait for tasks in a
+  strategy's `Cleanup` now lets go of the lock while it waits, so a handler can
+  push frames or call the controller meanwhile.
 
 - **A file the provider refuses no longer breaks every later turn.** When a
   generation fails because the conversation could not be converted

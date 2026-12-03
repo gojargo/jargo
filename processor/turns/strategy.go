@@ -24,6 +24,9 @@ type strategyEnv struct {
 	// a strategy the controller never attached.
 	later      func(name string, d time.Duration, fn func()) (stop func())
 	createTask func(name string, fn func(ctx context.Context))
+	// unlocked runs fn with mu let go of, when the controller holds it for the
+	// caller. Nil for a strategy the controller never attached.
+	unlocked func(fn func())
 
 	// Each decision callback carries the strategy that made it, so whatever the
 	// controller reports the decision to can say which strategy decided. A turn
@@ -100,6 +103,18 @@ func (e strategyEnv) run(ctx context.Context, name string, fn func(ctx context.C
 	e.createTask(name, func(context.Context) { fn(ctx) })
 }
 
+// awaitTasks runs fn, which waits for tasks of the session that may take mu
+// themselves. The controller cleans the strategies up with mu held, so a wait
+// there lets go of it meanwhile, as any wait lets the session's other tasks
+// run.
+func (e strategyEnv) awaitTasks(fn func()) {
+	if e.unlocked == nil {
+		fn()
+		return
+	}
+	e.unlocked(fn)
+}
+
 // boolOr returns *p, or configured when p is nil. A nil override is what "leave
 // the strategy's own setting alone" is written as.
 func boolOr(p *bool, configured bool) bool {
@@ -164,9 +179,9 @@ func (b *StartStrategyBase) Setup(processor.Setup) error { return nil }
 // declare events of their own, such as WakePhraseStart.
 func (b *StartStrategyBase) Events() *event.Registry { return &b.events }
 
-// Cleanup waits for the handlers of the strategy's events that are still
-// running. A strategy that overrides it calls it too.
-func (b *StartStrategyBase) Cleanup() { b.events.Cleanup(context.Background()) }
+// Cleanup is the default no-op. It does not wait for the handlers of the
+// strategy's events: one still running is left to finish on its own.
+func (b *StartStrategyBase) Cleanup() {}
 
 // Push sends a frame through the user aggregator, in dir.
 func (b *StartStrategyBase) Push(f frames.Frame, dir processor.Direction) {

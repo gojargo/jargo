@@ -111,6 +111,9 @@ type UserTurnController struct {
 	// was actually handed over, since the zero Setup is a legitimate value.
 	setup     processor.Setup
 	setupDone bool
+	// cleaning counts the cleanups of the strategies under way, which hold mu
+	// while a strategy's Cleanup runs.
+	cleaning int
 
 	userSpeaking bool
 	userTurn     bool
@@ -299,10 +302,14 @@ func warnIfNoStopStrategyListensToTheUser(stop []StopStrategy) {
 //
 // No strategy's Cleanup takes this mutex again, and one holding a lock of its
 // own takes that lock underneath this one, so the order here is the order
-// everywhere else.
+// everywhere else. A strategy waiting there for tasks that take the mutex, such
+// as event handlers, lets go of it while it waits (see unlocked): the flags it
+// wrote before are written, and those tasks would otherwise never finish.
 func (c *UserTurnController) cleanupStrategies() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.cleaning++
+	defer func() { c.cleaning-- }()
 	for _, s := range c.strategies.Start {
 		s.Cleanup()
 	}
@@ -463,6 +470,7 @@ func (c *UserTurnController) startEnv() strategyEnv {
 		mu:         &c.mu,
 		later:      c.callLater,
 		createTask: c.createTask,
+		unlocked:   c.unlocked,
 		started:    c.onUserTurnStarted,
 		resetAggregation: func(s StartStrategy) {
 			if c.hooks.ResetAggregation != nil {
@@ -480,6 +488,7 @@ func (c *UserTurnController) stopEnv() strategyEnv {
 		mu:                  &c.mu,
 		later:               c.callLater,
 		createTask:          c.createTask,
+		unlocked:            c.unlocked,
 		inferenceTriggered:  c.onUserTurnInferenceTriggered,
 		speculationCanceled: c.onUserTurnSpeculationCanceled,
 		stopped:             c.onUserTurnStopped,
@@ -814,6 +823,19 @@ func (c *UserTurnController) stopTimeoutTaskHandler(ctx context.Context) {
 // held, which is what guards the setup it reads.
 func (c *UserTurnController) callLater(name string, d time.Duration, fn func()) (stop func()) {
 	return callLater(c.ctx, c.setup.TaskManager, name, d, fn)
+}
+
+// unlocked runs fn with the mutex let go of when a cleanup of the strategies
+// holds it, and takes it back after. Anything else calling holds no mutex for
+// it to let go of.
+func (c *UserTurnController) unlocked(fn func()) {
+	if c.cleaning == 0 {
+		fn()
+		return
+	}
+	c.mu.Unlock()
+	defer c.mu.Lock()
+	fn()
 }
 
 // createTask starts fn as a task of the session. It runs with the mutex held,

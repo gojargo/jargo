@@ -405,9 +405,8 @@ func (s *WakePhraseStart) TurnStarted() {
 	}
 }
 
-// Cleanup waits for the event handlers still running, then stops the task that
-// watches the inactivity timeout. It does not wait for that task: the caller
-// holds the mutex the task takes before it acts.
+// Cleanup stops the task that watches the inactivity timeout. It does not wait
+// for it: the caller holds the mutex the task takes before it acts.
 func (s *WakePhraseStart) Cleanup() {
 	s.StartStrategyBase.Cleanup()
 	s.taskMu.Lock()

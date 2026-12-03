@@ -384,3 +384,86 @@ func TestWakeAHandlerThatPushesAndWaitsDoesNotHoldUpTurns(t *testing.T) {
 		t.Errorf("turns started = %d while the handler waited, want 2", n)
 	}
 }
+
+// cleanupHookStart runs onCleanup when the strategies are cleaned up, which
+// the controller does with its lock held.
+type cleanupHookStart struct {
+	StartStrategyBase
+	onCleanup func()
+}
+
+func (s *cleanupHookStart) Process(frames.Frame) ProcessFrameResult { return Continue }
+
+func (s *cleanupHookStart) Cleanup() { s.onCleanup() }
+
+// runWithin runs fn on loop, failing the test if it has not returned within a
+// second, so a deadlock fails instead of hanging.
+func runWithin(t *testing.T, loop *tasks.Loop, what string, fn func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		loop.Run(fn)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatalf("%s never returned", what)
+	}
+}
+
+// A wake phrase handler still running when the strategies are cleaned up or
+// replaced may call into the controller: cleaning the strategy up does not
+// wait for it.
+func TestWakeAHandlerStillRunningMayCallTheControllerWhileItIsCleanedUp(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cleanup func(c *UserTurnController)
+	}{
+		{"Cleanup", func(c *UserTurnController) { c.Cleanup() }},
+		{"UpdateStrategies", func(c *UserTurnController) {
+			if err := c.UpdateStrategies(UserTurnStrategies{}); err != nil {
+				t.Error(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loop := tasks.New(tasks.Config{})
+			defer loop.Close()
+
+			var release tasks.Event
+			hook := &cleanupHookStart{onCleanup: release.Set}
+			wake := newWake(time.Minute)
+			c := NewUserTurnController(UserTurnStrategies{
+				Start: []StartStrategy{hook, wake},
+				Stop:  []StopStrategy{&endOnDemandStop{}},
+			}, 0)
+			running := make(chan struct{}, 1)
+			handled := make(chan struct{})
+			event.On(wake.Events(), EventWakePhraseDetected, func(ctx context.Context, _ string) {
+				running <- struct{}{}
+				// Released once the cleanup holds the controller's lock.
+				_ = release.Wait(ctx, tasks.Current())
+				_ = c.Strategies()
+				close(handled)
+			})
+			if err := c.Setup(t.Context(), processor.Setup{TaskManager: tasks.NewManager(loop)}); err != nil {
+				t.Fatal(err)
+			}
+
+			runWithin(t, loop, "hearing the wake phrase", func() { c.Process(transcript("hey jargo")) })
+			select {
+			case <-running:
+			case <-time.After(time.Second):
+				t.Fatal("the handler never ran")
+			}
+			runWithin(t, loop, tc.name, func() { tc.cleanup(c) })
+			select {
+			case <-handled:
+			case <-time.After(time.Second):
+				t.Fatal("the handler never got to call the controller")
+			}
+			runWithin(t, loop, "cleaning up", c.Cleanup)
+		})
+	}
+}

@@ -195,7 +195,8 @@ func (s *ClassifierStop) Setup(processor.Setup) error {
 }
 
 // Cleanup cancels what is pending and cleans the classifier up. The controller
-// calls it with its lock held.
+// calls it with its lock held. The wait for the classifier's event handlers
+// lets go of that lock, which they take to push their metrics.
 func (s *ClassifierStop) Cleanup() {
 	s.cancelPending()
 	s.cancelSTTTimer()
@@ -206,9 +207,11 @@ func (s *ClassifierStop) Cleanup() {
 	if s.cancelCtx != nil {
 		s.cancelCtx()
 	}
-	if err := s.classifier.Cleanup(context.Background()); err != nil {
-		slog.Warn("turns: cleaning up the classifier failed", "err", err)
-	}
+	s.env.awaitTasks(func() {
+		if err := s.classifier.Cleanup(context.Background()); err != nil {
+			slog.Warn("turns: cleaning up the classifier failed", "err", err)
+		}
+	})
 }
 
 // TurnStarted starts a fresh turn with no text.
