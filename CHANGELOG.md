@@ -96,6 +96,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `{"status": "acknowledged"}` and the model responds, as it already did for
   a function that transitions. An empty result used to leave the model silent
   until the user spoke again.
+- **Flows** `NewFlow` accepts the same handler found in more than one of the
+  `Handlers` maps (the same `*NodeFunction`, copies of one `NodeFunction`, or
+  the same `ActionHandler`); only a name that resolves to different handlers
+  is ambiguous. Passing a subset of an application's handlers next to the full
+  set used to fail.
 
 ### Removed
 

@@ -247,9 +247,8 @@ func TestFlowHandlersFromSeveralNamespaces(t *testing.T) {
 		"get_delivery_estimate": box.handlers["get_delivery_estimate"],
 	}
 	actions := Handlers{"check_kitchen_status": box.handlers["check_kitchen_status"]}
-	rest := Handlers{"select_pizza_order": box.handlers["select_pizza_order"]}
 
-	flow := makeFlow(t, flowConfig(t), shared, actions, rest)
+	flow := makeFlow(t, flowConfig(t), shared, actions, box.handlers)
 	handler := flowNode(t, flow, "initial").PreActions[0].Handler
 	if handler == nil {
 		t.Fatal("the pre-action should carry the handler the config names")
@@ -259,6 +258,13 @@ func TestFlowHandlersFromSeveralNamespaces(t *testing.T) {
 	}
 	assertEqual(t, len(box.kitchenChecks), 1)
 	assertEqual(t, flowNode(t, flow, "pizza").Functions[0].Name, "select_pizza_order")
+}
+
+func TestFlowSameHandlerInTwoNamespacesIsNotAmbiguous(t *testing.T) {
+	box := newToolbox()
+	flow := makeFlow(t, singleNode(t, dict{"name": "choose_pizza"}),
+		Handlers{"choose_pizza": box.handlers["choose_pizza"]}, box.handlers)
+	assertEqual(t, flowNode(t, flow, "a").Functions[0].Name, "choose_pizza")
 }
 
 func TestFlowFunctionCarriesTheConfiguredName(t *testing.T) {

@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"reflect"
+	"slices"
 	"strings"
+	"unsafe"
 
 	"github.com/gojargo/jargo/frames"
 )
@@ -62,8 +65,9 @@ type Flow struct {
 //
 // handlers is the code behind the config: the NodeFunctions that implement its
 // tools and the ActionHandlers that implement its actions. Several may be
-// given, which lets tools and action handlers live apart; a name found in more
-// than one of them is an error rather than a silent choice. The config's name
+// given, which lets tools and action handlers live apart; a name that resolves
+// to different handlers in more than one of them is an error rather than a
+// silent choice, while the same handler reached through two of them is one. The config's name
 // for a tool is the tool's identity: it is what the LLM sees whatever the
 // NodeFunction's own Name says, so several entries may share one NodeFunction.
 //
@@ -246,12 +250,23 @@ func (f *Flow) lookup(name, kind, where, node string) any {
 	var (
 		target any
 		found  []string
+		seen   []any
 	)
 	for index, namespace := range f.handlers {
-		if candidate, has := namespace[name]; has && !isNilHandler(candidate) {
-			target = candidate
-			found = append(found, fmt.Sprintf("handlers[%d]", index))
+		candidate, has := namespace[name]
+		if !has || isNilHandler(candidate) {
+			continue
 		}
+		// The same handler reachable through two namespaces is one tool, not a
+		// conflict.
+		if slices.ContainsFunc(seen, func(other any) bool { return sameHandler(candidate, other) }) {
+			continue
+		}
+		seen = append(seen, candidate)
+		if target == nil {
+			target = candidate
+		}
+		found = append(found, fmt.Sprintf("handlers[%d]", index))
 	}
 	switch {
 	case len(found) > 1:
@@ -285,6 +300,48 @@ func (f *Flow) lookup(name, kind, where, node string) any {
 		return nil
 	}
 	return target
+}
+
+// sameHandler reports whether a and b are the same handler: the same
+// *NodeFunction, copies of one NodeFunction, or the same ActionHandler.
+func sameHandler(a, b any) bool {
+	switch x := a.(type) {
+	case *NodeFunction:
+		y, ok := b.(*NodeFunction)
+		return ok && x == y
+	case NodeFunction:
+		y, ok := b.(NodeFunction)
+		if !ok || funcData(x.Handler) != funcData(y.Handler) {
+			return false
+		}
+		x.Handler, y.Handler = nil, nil
+		return reflect.DeepEqual(x, y)
+	case ActionHandler:
+		return funcData(x) == actionData(b)
+	case func(context.Context, ActionConfig, *FlowManager) error:
+		return funcData(ActionHandler(x)) == actionData(b)
+	}
+	return false
+}
+
+// actionData is funcData of an action handler in the handlers, or nil when v
+// is not one.
+func actionData(v any) unsafe.Pointer {
+	switch h := v.(type) {
+	case ActionHandler:
+		return funcData(h)
+	case func(context.Context, ActionConfig, *FlowManager) error:
+		return funcData(ActionHandler(h))
+	}
+	return nil
+}
+
+// funcData returns the data word of an interface holding fn: the closure a
+// func value points to, which tells two func values apart the way identity
+// does.
+func funcData(fn any) unsafe.Pointer {
+	//nolint:gosec // reads the data word of an interface value, which the runtime lays out as a pair of words
+	return (*[2]unsafe.Pointer)(unsafe.Pointer(&fn))[1]
 }
 
 // isNilHandler reports whether a value in the handlers is there in name only.
