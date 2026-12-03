@@ -124,7 +124,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 			}
 			slog.Info("Updating AWS Bedrock LLM settings: temperature=0.1")
 			worker.QueueFrame(frames.NewLLMUpdateSettingsFrame(&bedrock.LLMSettings{
-				LLM: settings.LLM{Temperature: settings.Set(0.1)},
+				Temperature: settings.Set(0.1),
 			}))
 		}()
 	})
