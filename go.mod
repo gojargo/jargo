@@ -20,6 +20,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/bedrockruntime v1.64.1
 	github.com/aws/aws-sdk-go-v2/service/polly v1.69.1
 	github.com/aws/aws-sdk-go-v2/service/transcribestreaming v1.44.15
+	github.com/aws/smithy-go v1.28.10
 	github.com/coder/websocket v1.8.15
 	github.com/ebitengine/purego v0.11.3
 	github.com/go-playground/validator/v10 v10.30.6
@@ -82,7 +83,6 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/sso v1.39.6 // indirect
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.6 // indirect
 	github.com/aws/aws-sdk-go-v2/service/sts v1.53.1 // indirect
-	github.com/aws/smithy-go v1.28.10 // indirect
 	github.com/bahlo/generic-list-go v0.2.0 // indirect
 	github.com/benbjohnson/clock v1.3.5 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect

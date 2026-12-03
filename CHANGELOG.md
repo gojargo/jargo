@@ -337,7 +337,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **The Anthropic adapter passes audio parts through.** Anthropic takes no
   audio: an `input_audio` part is sent as it stands, so the request is refused
   with Anthropic's error rather than the audio becoming an `(empty)` text
-  block. Bedrock, built on this adapter, does the same.
+  block.
 - **The Google adapters send audio parts.** Gemini (and Gemini Live, built on
   it) sends an `input_audio` part as inline `audio/wav` data; Gemini
   Interactions sends it as an `audio` content item.
@@ -349,6 +349,41 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   format says; a part that is not a readable WAV counts nothing.
 
 ### Changed
+
+- **Breaking:** **Amazon Bedrock runs on the Converse API**
+  (`provider/aws/bedrock`). The service streams through ConverseStream and
+  answers a one-shot inference through Converse, so it runs every model
+  Bedrock serves through Converse (Amazon Nova, Claude, Llama, Mistral and the
+  rest), where it ran Claude alone through the Anthropic Messages API. It has an
+  adapter of its own (`bedrock.Adapter`) and settings of its own
+  (`bedrock.LLMSettings`). What changes for a caller:
+  - `bedrock.LLMService` no longer embeds `*anthropic.LLMService`, and a
+    settings update for it carries a `*bedrock.LLMSettings`.
+  - `Config.Model` is optional and defaults to `us.amazon.nova-lite-v1:0`. The
+    region defaults to `us-east-1` when neither the config nor the AWS chain
+    names one.
+  - `Config.MaxTokens` unset leaves the model's default rather than 1024.
+  - `Config.EnablePromptCaching` is a `bool`, off by default. On, it puts
+    cache points after the system prompt and the tools.
+    `frames.LLMEnablePromptCachingFrame` turns it on and off.
+  - `Config.TopK` and `Config.RequestTimeout` are removed. A model-specific
+    field goes in the new `Config.AdditionalModelRequestFields`, and the
+    client's HTTP timeouts in `Config.ClientOptions`.
+  - New: `StopSequences`, `Latency` (`"standard"` or `"optimized"`), `Effort`
+    (sent as `outputConfig.effort`), `RetryOnTimeout` and `RetryTimeout`.
+  - A message written for Bedrock is an `"aws"` message in Converse's JSON
+    shape, and a thought is asked back as an `"aws"` message, sent as a
+    `reasoningContent` block.
+  - An `input_audio` part is left out of the request, since ConverseStream
+    refuses audio for every model.
+  - Files are sent as image, video or document blocks; an `s3://` file URL is
+    passed through, and any other file URL fails the conversion.
+  - A conversation holding tool calls but advertising no tools is sent a
+    placeholder `no_operation` tool, whose calls are ignored.
+  - The `<thinking>` text Amazon Nova (v1) models write ahead of a tool call is
+    pushed as a thought, not spoken.
+  - A response cut short by an interruption reports its usage with the
+    completion counted from an estimate.
 
 - **The OpenAI adapters log the universal conversation, large values
   shortened.** The chat-completions, Responses and Realtime adapters render

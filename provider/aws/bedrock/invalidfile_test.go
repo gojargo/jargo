@@ -2,55 +2,29 @@ package bedrock
 
 import (
 	"bytes"
-	"context"
 	"net/http"
-	"net/http/httptest"
 	"testing"
-	"time"
 
-	"github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
-	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
-	"github.com/gojargo/jargo/pipeline"
-	"github.com/gojargo/jargo/workers"
 )
 
-// contextWithFileMessage is a user message followed by a PDF not yet sent.
-func contextWithFileMessage() *frames.LLMContext {
+// contextWithFileMessage is a user message followed by a file not yet sent.
+func contextWithFileMessage(mimeType string) *frames.LLMContext {
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("hello")
-	convo.AddFileFrameMessage(frames.FileSourceBytes, "application/pdf",
-		"data:application/pdf;base64,ZmFrZSBwZGY=", "", "", "")
+	convo.AddFileFrameMessage(frames.FileSourceBytes, mimeType,
+		"data:"+mimeType+";base64,ZmFrZSBwZGY=", "", "", "")
 	return convo
 }
 
-// runTurn runs convo through a Bedrock service in a pipeline, against a stub
-// answering with handle, and returns the service once the response has ended.
-func runTurn(t *testing.T, convo *frames.LLMContext, handle http.HandlerFunc) *LLMService {
+// runFileTurn runs convo through a Bedrock service answering with handle, and
+// returns the service once the response has ended.
+func runFileTurn(t *testing.T, convo *frames.LLMContext, handle http.HandlerFunc) *LLMService {
 	t.Helper()
-	srv := httptest.NewServer(handle)
-	t.Cleanup(srv.Close)
-	svc := newLLM(Config{Model: "us.anthropic.claude-sonnet-4-5-v1:0"}, staticAWS(),
-		option.WithBaseURL(srv.URL), option.WithMaxRetries(0))
-
-	done := make(chan struct{})
-	worker := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{ReachedDownstreamFilter: pipeline.AnyFrame})
-	event.On(&worker.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		if _, ok := f.(*frames.LLMFullResponseEndFrame); ok {
-			close(done)
-		}
-	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- worker.Run(context.Background(), workers.Params{}) }()
-	worker.QueueFrame(frames.NewLLMContextFrame(convo))
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the response never ended")
-	}
-	worker.StopWhenDone()
-	<-runDone
+	srv, _ := stub(t, handle)
+	svc := newStubbed(srv, Config{Model: "us.anthropic.claude-sonnet-4-5-v1:0"})
+	runTurn(t, svc, convo)
 	return svc
 }
 
@@ -72,32 +46,27 @@ func wantHelloOnly(t *testing.T, convo *frames.LLMContext) {
 	}
 }
 
-// TestRemovesFileMessageOnConversionError checks a conversation that could not
-// be converted loses its pending file: it never reached Bedrock to be refused,
-// so it would otherwise stay in the conversation for good.
+// TestRemovesFileMessageOnConversionError checks a file the conversion refused
+// (an unsupported MIME type, say) leaves the conversation: it never reached
+// Bedrock to be refused, so it would otherwise stay there for good.
 func TestRemovesFileMessageOnConversionError(t *testing.T) {
-	convo := contextWithFileMessage()
-	// Written for this provider but holding something it cannot read.
-	convo.AddMessage(frames.NewLLMSpecificMessage("anthropic", "a bare string"))
+	convo := contextWithFileMessage("application/zip")
 
-	runTurn(t, convo, func(w http.ResponseWriter, _ *http.Request) {
+	runFileTurn(t, convo, func(w http.ResponseWriter, _ *http.Request) {
 		t.Error("a conversation that could not be converted was sent")
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 
-	msgs := convo.Messages()
-	if len(msgs) != 2 || msgs[0].Text != "hello" || msgs[1].LLM != "anthropic" {
-		t.Errorf("messages = %+v, want the file removed and the rest kept", msgs)
-	}
+	wantHelloOnly(t, convo)
 }
 
 // TestRemovesFileMessageOnClientError checks a ValidationException (a document
 // name Bedrock refuses, say) removes the pending file, so the conversation is
 // not stuck resending it, and leaves the service usable.
 func TestRemovesFileMessageOnClientError(t *testing.T) {
-	convo := contextWithFileMessage()
+	convo := contextWithFileMessage("application/pdf")
 
-	svc := runTurn(t, convo, refuse(http.StatusBadRequest, "ValidationException"))
+	svc := runFileTurn(t, convo, refuse(http.StatusBadRequest, "ValidationException"))
 
 	wantHelloOnly(t, convo)
 	if !svc.Usable() {
@@ -110,9 +79,9 @@ func TestRemovesFileMessageOnClientError(t *testing.T) {
 // removes the file too, though the event stream names its code
 // validationException.
 func TestRemovesFileMessageOnMidStreamValidationError(t *testing.T) {
-	convo := contextWithFileMessage()
+	convo := contextWithFileMessage("application/pdf")
 
-	runTurn(t, convo, func(w http.ResponseWriter, _ *http.Request) {
+	runFileTurn(t, convo, func(w http.ResponseWriter, _ *http.Request) {
 		var msg eventstream.Message
 		msg.Headers.Set(":message-type", eventstream.StringValue("exception"))
 		msg.Headers.Set(":exception-type", eventstream.StringValue("validationException"))
@@ -133,9 +102,9 @@ func TestRemovesFileMessageOnMidStreamValidationError(t *testing.T) {
 // TestLeavesContextAloneOnServerError checks a server failure, which says
 // nothing about the request, keeps the file for the next attempt.
 func TestLeavesContextAloneOnServerError(t *testing.T) {
-	convo := contextWithFileMessage()
+	convo := contextWithFileMessage("application/pdf")
 
-	runTurn(t, convo, refuse(http.StatusInternalServerError, "InternalServerException"))
+	runFileTurn(t, convo, refuse(http.StatusInternalServerError, "InternalServerException"))
 
 	if len(convo.Messages()) != 2 {
 		t.Errorf("messages = %+v, want the file kept", convo.Messages())
@@ -145,9 +114,9 @@ func TestLeavesContextAloneOnServerError(t *testing.T) {
 // TestLeavesContextAloneOnThrottlingError checks throttling, a 4xx like a
 // ValidationException but saying nothing about the request, keeps the file.
 func TestLeavesContextAloneOnThrottlingError(t *testing.T) {
-	convo := contextWithFileMessage()
+	convo := contextWithFileMessage("application/pdf")
 
-	runTurn(t, convo, refuse(http.StatusTooManyRequests, "ThrottlingException"))
+	runFileTurn(t, convo, refuse(http.StatusTooManyRequests, "ThrottlingException"))
 
 	if len(convo.Messages()) != 2 {
 		t.Errorf("messages = %+v, want the file kept", convo.Messages())

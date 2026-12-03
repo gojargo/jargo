@@ -43,6 +43,7 @@ const (
 	keyToolUse          = "toolUse"
 	keyToolResult       = "toolResult"
 	keyToolUseID        = "toolUseId"
+	keyJSON             = "json"
 	keyReasoningContent = "reasoningContent"
 	keyReasoningText    = "reasoningText"
 )
@@ -503,7 +504,7 @@ func toolResultContent(result string) map[string]any {
 	if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
 		var v any
 		if err := json.Unmarshal([]byte(result), &v); err == nil {
-			return map[string]any{"json": v}
+			return map[string]any{keyJSON: v}
 		}
 	}
 	return map[string]any{keyText: result}
@@ -616,7 +617,7 @@ func (*Adapter) ToProviderToolsFormat(schema frames.ToolsSchema) []map[string]an
 				keyName:       t.Name,
 				"description": t.Description,
 				"inputSchema": map[string]any{
-					"json": map[string]any{
+					keyJSON: map[string]any{
 						keyType:      "object",
 						"properties": params.Properties,
 						"required":   params.Required,
