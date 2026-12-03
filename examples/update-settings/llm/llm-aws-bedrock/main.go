@@ -23,7 +23,6 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/aggregators"
-	"github.com/gojargo/jargo/provider/anthropic"
 	"github.com/gojargo/jargo/provider/aws/bedrock"
 	"github.com/gojargo/jargo/provider/cartesia"
 	"github.com/gojargo/jargo/provider/deepgram"
@@ -124,8 +123,8 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 				return
 			}
 			slog.Info("Updating AWS Bedrock LLM settings: temperature=0.1")
-			worker.QueueFrame(frames.NewLLMUpdateSettingsFrame(&anthropic.LLMSettings{
-				Temperature: settings.Set(0.1),
+			worker.QueueFrame(frames.NewLLMUpdateSettingsFrame(&bedrock.LLMSettings{
+				LLM: settings.LLM{Temperature: settings.Set(0.1)},
 			}))
 		}()
 	})
