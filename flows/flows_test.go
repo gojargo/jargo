@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1520,5 +1521,121 @@ func TestFailureNamesTheNode(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "checkout") {
 		t.Errorf("err = %q, want it to name the node that failed", err)
+	}
+}
+
+func TestRoleMessagesDeprecatedWarning(t *testing.T) {
+	fm, enq := newManager(t)
+	if err := fm.Initialize(context.Background(), nil); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	node := &NodeConfig{
+		RoleMessages: []frames.Message{{Role: frames.RoleDeveloper, Text: "You are a helpful assistant."}},
+		TaskMessages: []frames.Message{{Role: frames.RoleDeveloper, Text: "Do the task."}},
+	}
+
+	warnings := captureWarnings(t)
+	if err := fm.SetNodeFromConfig(context.Background(), node); err != nil {
+		t.Fatalf("SetNodeFromConfig: %v", err)
+	}
+	if !strings.Contains(warnings.String(), "RoleMessages is deprecated") ||
+		!strings.Contains(warnings.String(), "Use RoleMessage") {
+		t.Errorf("logged %q, want the deprecation warning", warnings)
+	}
+
+	// The node still works: the legacy messages go into the conversation, not
+	// the system instruction.
+	var appends []*frames.LLMMessagesAppendFrame
+	for _, f := range enq.frames() {
+		switch fr := f.(type) {
+		case *frames.LLMUpdateSettingsFrame:
+			t.Error("RoleMessages must not set the system instruction")
+		case *frames.LLMMessagesAppendFrame:
+			appends = append(appends, fr)
+		}
+	}
+	if len(appends) != 1 || appends[0].Messages[0].Text != "You are a helpful assistant." {
+		t.Fatalf("appends = %+v, want one led by the role message", appends)
+	}
+
+	// The warning is given once.
+	warnings.Reset()
+	if err := fm.SetNodeFromConfig(context.Background(), node); err != nil {
+		t.Fatalf("SetNodeFromConfig: %v", err)
+	}
+	if strings.Contains(warnings.String(), "deprecated") {
+		t.Errorf("second node logged %q, want the warning given once", warnings)
+	}
+}
+
+func TestRoleMessageAndRoleMessagesBothSpecified(t *testing.T) {
+	fm, enq := newManager(t)
+	if err := fm.Initialize(context.Background(), nil); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	warnings := captureWarnings(t)
+	if err := fm.SetNodeFromConfig(context.Background(), &NodeConfig{
+		RoleMessage:  "I am the preferred role.",
+		RoleMessages: []frames.Message{{Role: frames.RoleDeveloper, Text: "I am the deprecated role."}},
+		TaskMessages: []frames.Message{{Role: frames.RoleDeveloper, Text: "Do the task."}},
+	}); err != nil {
+		t.Fatalf("SetNodeFromConfig: %v", err)
+	}
+	if !strings.Contains(warnings.String(),
+		"Both 'role_message' and 'role_messages' specified; using 'role_message'") {
+		t.Errorf("logged %q, want the warning that both are given", warnings)
+	}
+
+	var personas []string
+	for _, f := range enq.frames() {
+		if s, ok := f.(*frames.LLMUpdateSettingsFrame); ok {
+			delta, _ := s.Delta.(*settings.LLM)
+			got, _ := delta.SystemInstruction.Value()
+			personas = append(personas, got)
+		}
+	}
+	if len(personas) != 1 || personas[0] != "I am the preferred role." {
+		t.Errorf("personas = %q, want the role message", personas)
+	}
+}
+
+func TestRoleMessagesListFormatStillWorks(t *testing.T) {
+	fm, enq := newManager(t)
+	if err := fm.Initialize(context.Background(), nil); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	warnings := captureWarnings(t)
+	if err := fm.SetNodeFromConfig(context.Background(), &NodeConfig{
+		RoleMessages: []frames.Message{
+			{Role: frames.RoleDeveloper, Text: "You are a helpful assistant."},
+			{Role: frames.RoleDeveloper, Text: "Be concise."},
+		},
+		TaskMessages: []frames.Message{{Role: frames.RoleDeveloper, Text: "Do the task."}},
+	}); err != nil {
+		t.Fatalf("SetNodeFromConfig: %v", err)
+	}
+	if strings.Count(warnings.String(), "deprecated") != 1 {
+		t.Errorf("logged %q, want one deprecation warning", warnings)
+	}
+
+	var appends []*frames.LLMMessagesAppendFrame
+	for _, f := range enq.frames() {
+		switch fr := f.(type) {
+		case *frames.LLMUpdateSettingsFrame:
+			t.Error("RoleMessages must not set the system instruction")
+		case *frames.LLMMessagesAppendFrame:
+			appends = append(appends, fr)
+		}
+	}
+	if len(appends) != 1 {
+		t.Fatalf("appends = %d, want 1", len(appends))
+	}
+	var got []string
+	for _, m := range appends[0].Messages {
+		got = append(got, m.Text)
+	}
+	want := []string{"You are a helpful assistant.", "Be concise.", "Do the task."}
+	if !slices.Equal(got, want) {
+		t.Errorf("messages = %q, want %q", got, want)
 	}
 }

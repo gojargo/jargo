@@ -172,6 +172,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   instead, pushing a `frames.LLMSummarizeContextFrame` in a pre-action to
   summarize during a node transition. A flow manager logs a deprecation
   warning the first time a node uses the strategy.
+- `flows.NodeConfig.RoleMessages`, new and deprecated at once: a persona given
+  as messages, which lead the node's messages in the conversation. Use
+  `RoleMessage`, which sets the system instruction and takes precedence when
+  both are set (a warning says so). A manager warns the first time a node
+  uses it.
 
 ### Removed
 

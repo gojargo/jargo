@@ -143,6 +143,7 @@ type FlowManager struct {
 	state   map[string]any
 
 	warnedResetWithSummary bool
+	warnedRoleMessages     bool
 }
 
 // pendingTransition is a transition an edge function asked for, held until the
@@ -409,7 +410,7 @@ func (fm *FlowManager) enterNode(ctx context.Context, id string, node *NodeConfi
 		return err
 	}
 
-	if err := fm.updateContext(ctx, node, tools); err != nil {
+	if err := fm.updateContext(ctx, node, fm.roleMessages(ctx, node), tools); err != nil {
 		return err
 	}
 
@@ -616,10 +617,29 @@ func (fm *FlowManager) nodeTools(
 	return tools, names, metadata, nil
 }
 
+// roleMessages returns the node's deprecated RoleMessages when they are its
+// persona, which they are unless RoleMessage is set too.
+func (fm *FlowManager) roleMessages(ctx context.Context, node *NodeConfig) []frames.Message {
+	if len(node.RoleMessages) == 0 {
+		return nil
+	}
+	if node.RoleMessage != "" {
+		slog.WarnContext(ctx, "flows: Both 'role_message' and 'role_messages' specified; using 'role_message'")
+		return nil
+	}
+	if !fm.warnedRoleMessages {
+		fm.warnedRoleMessages = true
+		slog.WarnContext(ctx, "flows: NodeConfig.RoleMessages is deprecated and will be removed. "+
+			"Use RoleMessage (a single string) instead.")
+	}
+	return node.RoleMessages
+}
+
 // updateContext queues the frames that make the node current: the persona, the
-// node's objective and its toolset, in that order.
+// node's objective and its toolset, in that order. roleMessages are the
+// deprecated persona as messages, which lead the node's messages.
 func (fm *FlowManager) updateContext(
-	ctx context.Context, node *NodeConfig, tools []frames.Tool,
+	ctx context.Context, node *NodeConfig, roleMessages []frames.Message, tools []frames.Tool,
 ) error {
 	out := make([]frames.Frame, 0, 3)
 
@@ -638,7 +658,8 @@ func (fm *FlowManager) updateContext(
 		strategy = node.ContextStrategy
 	}
 
-	messages := make([]frames.Message, 0, len(node.TaskMessages)+1)
+	messages := make([]frames.Message, 0, len(roleMessages)+len(node.TaskMessages)+1)
+	messages = append(messages, roleMessages...)
 
 	if strategy.Strategy == ContextStrategyResetWithSummary && !fm.warnedResetWithSummary {
 		fm.warnedResetWithSummary = true

@@ -194,6 +194,13 @@ type NodeConfig struct {
 	// transitions until another node sets its own. Leave it empty to keep the
 	// current persona.
 	RoleMessage string
+	// RoleMessages are the assistant's persona as messages, put at the head of
+	// the node's messages in the conversation. RoleMessage takes their place
+	// when both are set.
+	//
+	// Deprecated: Use RoleMessage, which sets the persona as the LLM service's
+	// system instruction.
+	RoleMessages []frames.Message
 	// TaskMessages state the assistant's objective at this node. They are added to
 	// the conversation on entry, as the node's context strategy says.
 	//
