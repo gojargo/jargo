@@ -206,7 +206,7 @@ func buildReservationWorker(
 			}
 		} else {
 			// Control was handed back to us; restart the reservation flow.
-			if err := flowManager.SetNode(ctx, rf.partySizeNode()); err != nil {
+			if err := flowManager.SetNodeFromConfig(ctx, rf.partySizeNode()); err != nil {
 				slog.Error("set node", "err", err)
 			}
 		}

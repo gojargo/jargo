@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   service it answers nothing; an active service that cannot answer off the
   pipeline is reported as an error wrapping `errors.ErrUnsupported`, in place
   of the former `false` flag.
+- **Breaking:** `flows.FlowManager.SetNode` is renamed `SetNodeFromConfig`.
 - **Breaking:** the LiveKit transport owns its connection to the room.
   `livekit.NewTransport(cfg, params, opts...)` takes the room's `Config` and
   returns `(*Transport, error)`; `livekit.Connect` and `Connection.Close` are

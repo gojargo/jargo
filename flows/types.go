@@ -239,7 +239,7 @@ type NodeEntered struct {
 	// node.
 	PreviousNode string
 	// Function is the function whose call caused the move, or "" when the node
-	// was set directly (Initialize, SetNode).
+	// was set directly (Initialize, SetNodeFromConfig).
 	Function string
 	// Metadata is the entered node's Metadata, or nil.
 	Metadata map[string]any

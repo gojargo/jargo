@@ -270,8 +270,8 @@ func (fm *FlowManager) RegisterAction(actionType string, h ActionHandler) error 
 //
 // Passing a node starts the conversation there. Passing nil initializes the
 // manager without entering a node, for a flow whose opening node is decided
-// later and set with SetNode. Initializing twice is reported and otherwise
-// ignored.
+// later and set with SetNodeFromConfig. Initializing twice is reported and
+// otherwise ignored.
 func (fm *FlowManager) Initialize(ctx context.Context, node *NodeConfig) error {
 	fm.mu.Lock()
 	if fm.initialized {
@@ -296,13 +296,14 @@ func (fm *FlowManager) Initialize(ctx context.Context, node *NodeConfig) error {
 	return nil
 }
 
-// SetNode transitions the flow to node. Enter the flow with Initialize first.
+// SetNodeFromConfig transitions the flow to node. Enter the flow with
+// Initialize first.
 //
 // It is the manual transition, for a caller that is not part of the graph: a
 // processor moving the conversation on something the model was never asked
 // about. A node function transitions by returning the next node instead, which
 // keeps the move on the tool loop that made it.
-func (fm *FlowManager) SetNode(ctx context.Context, node *NodeConfig) error {
+func (fm *FlowManager) SetNodeFromConfig(ctx context.Context, node *NodeConfig) error {
 	if node == nil {
 		return errf(ErrFlowTransition, "node is nil")
 	}

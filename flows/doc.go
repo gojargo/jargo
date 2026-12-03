@@ -5,7 +5,8 @@
 // objective, the tools it may call, and what runs on the way in and out. A tool
 // whose handler returns the next node is an edge that moves the conversation on;
 // one that returns no next node only gathers data. A caller outside the graph
-// moves it with SetNode, for a transition the conversation never asked for.
+// moves it with SetNodeFromConfig, for a transition the conversation never
+// asked for.
 //
 // A FlowManager sits beside the pipeline rather than in it. It steers the
 // conversation by queueing frames as nodes are entered: the persona as the LLM

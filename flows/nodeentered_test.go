@@ -114,10 +114,10 @@ func mustInitialize(t *testing.T, fm *FlowManager, n *NodeConfig) {
 	}
 }
 
-func mustSetNode(t *testing.T, fm *FlowManager, n *NodeConfig) {
+func mustSetNodeFromConfig(t *testing.T, fm *FlowManager, n *NodeConfig) {
 	t.Helper()
-	if err := fm.SetNode(context.Background(), n); err != nil {
-		t.Fatalf("SetNode: %v", err)
+	if err := fm.SetNodeFromConfig(context.Background(), n); err != nil {
+		t.Fatalf("SetNodeFromConfig: %v", err)
 	}
 }
 
@@ -233,7 +233,7 @@ func TestParentOfASubflowNode(t *testing.T) {
 	mustInitialize(t, fm, taskNode("start"))
 	ask := taskNode("verify.ask")
 	ask.Parent = "verify"
-	mustSetNode(t, fm, ask)
+	mustSetNodeFromConfig(t, fm, ask)
 
 	if (*entered)[0].Parent != "" {
 		t.Errorf("the first node's parent = %q, want none", (*entered)[0].Parent)
@@ -401,7 +401,7 @@ func TestFunctionMetadataComesFromTheNodeBeingLeft(t *testing.T) {
 func TestSetNodeIsReported(t *testing.T) {
 	fm, _, entered := managerWithEntered(t)
 	mustInitialize(t, fm, withMetadata(taskNode("start"), map[string]any{"step": 1}))
-	mustSetNode(t, fm, taskNode("other"))
+	mustSetNodeFromConfig(t, fm, taskNode("other"))
 
 	if want := map[string]any{"step": 1}; !reflect.DeepEqual((*entered)[0].Metadata, want) {
 		t.Errorf("the first node's metadata = %v, want %v", (*entered)[0].Metadata, want)
@@ -414,7 +414,7 @@ func TestSetNodeIsReported(t *testing.T) {
 func TestReenteringANodeFiresAgain(t *testing.T) {
 	fm, _, entered := managerWithEntered(t)
 	mustInitialize(t, fm, taskNode("start"))
-	mustSetNode(t, fm, taskNode("start"))
+	mustSetNodeFromConfig(t, fm, taskNode("start"))
 
 	want := []NodeEntered{{Node: "start"}, {Node: "start", PreviousNode: "start"}}
 	if !reflect.DeepEqual(*entered, want) {
