@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -65,23 +66,25 @@ func TestClientReadyAcceptsThisProtocolGeneration(t *testing.T) {
 	declared := map[string][3]int{"2.0.0": {2, 0, 0}, "2.4.1": {2, 4, 1}}
 	for _, version := range []string{"2.0.0", "2.4.1"} {
 		t.Run(version, func(t *testing.T) {
-			c := newClient(t)
-			if c.proc.ClientReady() {
-				t.Error("ClientReady() = true before any client-ready")
-			}
-			ready, complaint := clientReady(t, c, version)
-			if complaint != "" {
-				t.Errorf("a %s client was told %q, want nothing", version, complaint)
-			}
-			if got := botReadyVersion(t, ready); got != rtvi.ProtocolVersion {
-				t.Errorf("bot-ready version = %q, want %q", got, rtvi.ProtocolVersion)
-			}
-			if !c.proc.ClientReady() {
-				t.Error("ClientReady() = false after a client-ready")
-			}
-			if got := c.proc.ClientVersion(); got != declared[version] {
-				t.Errorf("ClientVersion() = %v, want %v", got, declared[version])
-			}
+			synctest.Test(t, func(t *testing.T) {
+				c := newClient(t)
+				if c.proc.ClientReady() {
+					t.Error("ClientReady() = true before any client-ready")
+				}
+				ready, complaint := clientReady(t, c, version)
+				if complaint != "" {
+					t.Errorf("a %s client was told %q, want nothing", version, complaint)
+				}
+				if got := botReadyVersion(t, ready); got != rtvi.ProtocolVersion {
+					t.Errorf("bot-ready version = %q, want %q", got, rtvi.ProtocolVersion)
+				}
+				if !c.proc.ClientReady() {
+					t.Error("ClientReady() = false after a client-ready")
+				}
+				if got := c.proc.ClientVersion(); got != declared[version] {
+					t.Errorf("ClientVersion() = %v, want %v", got, declared[version])
+				}
+			})
 		})
 	}
 }
@@ -92,14 +95,16 @@ func TestClientReadyAcceptsThisProtocolGeneration(t *testing.T) {
 func TestClientReadyAnswersALegacyClientWithItsOwnVersion(t *testing.T) {
 	for _, version := range []string{"1.0.0", "1.2.0", "1.4.0"} {
 		t.Run(version, func(t *testing.T) {
-			c := newClient(t)
-			ready, complaint := clientReady(t, c, version)
-			if complaint != "" {
-				t.Errorf("a %s client was told %q, want nothing", version, complaint)
-			}
-			if got := botReadyVersion(t, ready); got != version {
-				t.Errorf("bot-ready version = %q, want the client's own %q", got, version)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				c := newClient(t)
+				ready, complaint := clientReady(t, c, version)
+				if complaint != "" {
+					t.Errorf("a %s client was told %q, want nothing", version, complaint)
+				}
+				if got := botReadyVersion(t, ready); got != version {
+					t.Errorf("bot-ready version = %q, want the client's own %q", got, version)
+				}
+			})
 		})
 	}
 }
@@ -110,18 +115,20 @@ func TestClientReadyAnswersALegacyClientWithItsOwnVersion(t *testing.T) {
 func TestClientReadyReportsAnIncompatibleVersion(t *testing.T) {
 	for _, version := range []string{"0.3.0", "0.9.9", "3.0.0"} {
 		t.Run(version, func(t *testing.T) {
-			c := newClient(t)
-			ready, complaint := clientReady(t, c, version)
-			if !strings.Contains(complaint, version) || !strings.Contains(complaint, "not compatible") {
-				t.Errorf("a %s client was told %q, want an incompatibility naming its version",
-					version, complaint)
-			}
-			if !strings.Contains(complaint, "Compatibility issues may occur") {
-				t.Errorf("complaint = %q, want the compatibility warning", complaint)
-			}
-			if ready.ID != "req-1" {
-				t.Errorf("bot-ready id = %q, want the session to go ahead anyway", ready.ID)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				c := newClient(t)
+				ready, complaint := clientReady(t, c, version)
+				if !strings.Contains(complaint, version) || !strings.Contains(complaint, "not compatible") {
+					t.Errorf("a %s client was told %q, want an incompatibility naming its version",
+						version, complaint)
+				}
+				if !strings.Contains(complaint, "Compatibility issues may occur") {
+					t.Errorf("complaint = %q, want the compatibility warning", complaint)
+				}
+				if ready.ID != "req-1" {
+					t.Errorf("bot-ready id = %q, want the session to go ahead anyway", ready.ID)
+				}
+			})
 		})
 	}
 }
@@ -132,13 +139,15 @@ func TestClientReadyReportsAnIncompatibleVersion(t *testing.T) {
 func TestClientReadyReportsAnUnreadableVersion(t *testing.T) {
 	for _, version := range []string{"not-a-version", "123", "1.2.3.0", "junk", "1.2"} {
 		t.Run(version, func(t *testing.T) {
-			c := newClient(t)
-			_, complaint := clientReady(t, c, version)
-			if !strings.Contains(complaint, "Invalid client version format") ||
-				!strings.Contains(complaint, version) {
-				t.Errorf("a %q client was told %q, want an invalid-format complaint naming it",
-					version, complaint)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				c := newClient(t)
+				_, complaint := clientReady(t, c, version)
+				if !strings.Contains(complaint, "Invalid client version format") ||
+					!strings.Contains(complaint, version) {
+					t.Errorf("a %q client was told %q, want an invalid-format complaint naming it",
+						version, complaint)
+				}
+			})
 		})
 	}
 }
@@ -146,87 +155,97 @@ func TestClientReadyReportsAnUnreadableVersion(t *testing.T) {
 // TestClientReadyReportsAMissingVersion checks a client that declares no version
 // is told so, and is still answered.
 func TestClientReadyReportsAMissingVersion(t *testing.T) {
-	c := newClient(t)
-	ready, complaint := clientReady(t, c, "")
-	if !strings.Contains(complaint, "unknown") {
-		t.Errorf("complaint = %q, want it to say the version is unknown", complaint)
-	}
-	if got := botReadyVersion(t, ready); got != rtvi.ProtocolVersion {
-		t.Errorf("bot-ready version = %q, want %q", got, rtvi.ProtocolVersion)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c := newClient(t)
+		ready, complaint := clientReady(t, c, "")
+		if !strings.Contains(complaint, "unknown") {
+			t.Errorf("complaint = %q, want it to say the version is unknown", complaint)
+		}
+		if got := botReadyVersion(t, ready); got != rtvi.ProtocolVersion {
+			t.Errorf("bot-ready version = %q, want %q", got, rtvi.ProtocolVersion)
+		}
+	})
 }
 
 // TestClientReadyStartsAudioWhateverTheVersion checks the handshake's other half
 // happens regardless: a version complaint is advice, not a refusal, so the
 // client is heard.
 func TestClientReadyStartsAudioWhateverTheVersion(t *testing.T) {
-	c := newClient(t)
-	c.send(t, rtvi.Message{
-		Label: rtvi.MessageLabel, Type: rtvi.TypeClientReady, ID: "req-1",
-		Data: rtvi.ClientReadyData{Version: "0.3.0"},
+	synctest.Test(t, func(t *testing.T) {
+		c := newClient(t)
+		c.send(t, rtvi.Message{
+			Label: rtvi.MessageLabel, Type: rtvi.TypeClientReady, ID: "req-1",
+			Data: rtvi.ClientReadyData{Version: "0.3.0"},
+		})
+		await[*frames.InputTransportStartAudioStreamingFrame](t, c)
 	})
-	await[*frames.InputTransportStartAudioStreamingFrame](t, c)
 }
 
 // TestBotReadyDescribesTheBot checks the client is told what it is talking to,
 // which is how it reports the server side of a session.
 func TestBotReadyDescribesTheBot(t *testing.T) {
-	c := newClient(t)
-	ready, _ := clientReady(t, c, rtvi.ProtocolVersion)
-	d, ok := ready.Data.(rtvi.BotReadyData)
-	if !ok || d.About == nil {
-		t.Fatalf("bot-ready data = %+v, want a description of the bot", ready.Data)
-	}
-	if d.About.Library != rtvi.LibraryName {
-		t.Errorf("about.library = %q, want %q", d.About.Library, rtvi.LibraryName)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c := newClient(t)
+		ready, _ := clientReady(t, c, rtvi.ProtocolVersion)
+		d, ok := ready.Data.(rtvi.BotReadyData)
+		if !ok || d.About == nil {
+			t.Fatalf("bot-ready data = %+v, want a description of the bot", ready.Data)
+		}
+		if d.About.Library != rtvi.LibraryName {
+			t.Errorf("about.library = %q, want %q", d.About.Library, rtvi.LibraryName)
+		}
+	})
 }
 
 // TestClientReadyDataRoundTrips checks the wire shape of a client-ready is the
 // one the client SDKs send.
 func TestClientReadyDataRoundTrips(t *testing.T) {
-	raw := []byte(`{"version":"2.1.0","about":{"library":"rtvi-web","library_version":"1.2.3"}}`)
-	got, err := rtvi.ParseClientReadyData(raw)
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	if got.Version != "2.1.0" || got.About.Library != "rtvi-web" || got.About.LibraryVersion != "1.2.3" {
-		t.Errorf("client-ready = %+v, want the version and library the client declared", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		raw := []byte(`{"version":"2.1.0","about":{"library":"rtvi-web","library_version":"1.2.3"}}`)
+		got, err := rtvi.ParseClientReadyData(raw)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if got.Version != "2.1.0" || got.About.Library != "rtvi-web" || got.About.LibraryVersion != "1.2.3" {
+			t.Errorf("client-ready = %+v, want the version and library the client declared", got)
+		}
+	})
 }
 
 // TestBotReadyCarriesTheWorkersCapabilities checks the bot-ready says what the
 // bot does, as its worker reports it, and leaves out what is unknown.
 func TestBotReadyCarriesTheWorkersCapabilities(t *testing.T) {
-	caps := capabilities.BotCapabilities{AudioIn: new(true), AudioOut: new(true), VideoIn: new(false)}
-	c := newClientWith(t, pipeline.WorkerConfig{Capabilities: caps})
+	synctest.Test(t, func(t *testing.T) {
+		caps := capabilities.BotCapabilities{AudioIn: new(true), AudioOut: new(true), VideoIn: new(false)}
+		c := newClientWith(t, pipeline.WorkerConfig{Capabilities: caps})
 
-	m, _ := clientReady(t, c, rtvi.ProtocolVersion)
-	d, ok := m.Data.(rtvi.BotReadyData)
-	if !ok || d.Capabilities == nil {
-		t.Fatalf("bot-ready data = %+v, want capabilities", m.Data)
-	}
-	// With no transport in the pipeline, only the metrics are derived.
-	want := caps
-	want.Metrics = new(false)
-	if !reflect.DeepEqual(*d.Capabilities, want) {
-		t.Errorf("capabilities = %+v, want %+v", *d.Capabilities, want)
-	}
+		m, _ := clientReady(t, c, rtvi.ProtocolVersion)
+		d, ok := m.Data.(rtvi.BotReadyData)
+		if !ok || d.Capabilities == nil {
+			t.Fatalf("bot-ready data = %+v, want capabilities", m.Data)
+		}
+		// With no transport in the pipeline, only the metrics are derived.
+		want := caps
+		want.Metrics = new(false)
+		if !reflect.DeepEqual(*d.Capabilities, want) {
+			t.Errorf("capabilities = %+v, want %+v", *d.Capabilities, want)
+		}
 
-	encoded, err := json.Marshal(m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var wire struct {
-		Data struct {
-			Capabilities map[string]bool `json:"capabilities"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(encoded, &wire); err != nil {
-		t.Fatal(err)
-	}
-	wantWire := map[string]bool{"audio_in": true, "audio_out": true, "video_in": false, "metrics": false}
-	if !reflect.DeepEqual(wire.Data.Capabilities, wantWire) {
-		t.Errorf("wire capabilities = %v, want %v with the unknown left out", wire.Data.Capabilities, wantWire)
-	}
+		encoded, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire struct {
+			Data struct {
+				Capabilities map[string]bool `json:"capabilities"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(encoded, &wire); err != nil {
+			t.Fatal(err)
+		}
+		wantWire := map[string]bool{"audio_in": true, "audio_out": true, "video_in": false, "metrics": false}
+		if !reflect.DeepEqual(wire.Data.Capabilities, wantWire) {
+			t.Errorf("wire capabilities = %v, want %v with the unknown left out", wire.Data.Capabilities, wantWire)
+		}
+	})
 }

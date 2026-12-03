@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -70,33 +71,35 @@ func audioResponseFrame(t *testing.T, content string, audio bool) frames.Frame {
 // after it is spoken again, because the setting applies to the one turn that
 // asked for it.
 func TestSendTextAudioResponse(t *testing.T) {
-	synth := &recordingSynth{}
-	agg := aggregators.New(frames.NewLLMContext("system"))
-	proc := rtvi.NewProcessor()
+	synctest.Test(t, func(t *testing.T) {
+		synth := &recordingSynth{}
+		agg := aggregators.New(frames.NewLLMContext("system"))
+		proc := rtvi.NewProcessor()
 
-	task := pipeline.NewWorker(pipeline.New(
-		proc, agg.User(), llm.New("TestLLM", replyGen{}), tts.New("TestTTS", synth), agg.Assistant(),
-	), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(
+			proc, agg.User(), llm.New("TestLLM", replyGen{}), tts.New("TestTTS", synth), agg.Assistant(),
+		), pipeline.WorkerConfig{})
 
-	done := make(chan error, 1)
-	go func() { done <- task.Run(t.Context(), workers.Params{}) }()
+		done := make(chan error, 1)
+		go func() { done <- task.Run(t.Context(), workers.Params{}) }()
 
-	task.QueueFrame(audioResponseFrame(t, "stay quiet", false))
-	time.Sleep(750 * time.Millisecond)
-	if spoken := synth.texts(); len(spoken) != 0 {
-		t.Errorf("the turn declined a spoken reply but reached synthesis: %q", spoken)
-	}
+		task.QueueFrame(audioResponseFrame(t, "stay quiet", false))
+		time.Sleep(750 * time.Millisecond)
+		if spoken := synth.texts(); len(spoken) != 0 {
+			t.Errorf("the turn declined a spoken reply but reached synthesis: %q", spoken)
+		}
 
-	task.QueueFrame(audioResponseFrame(t, "speak up", true))
-	time.Sleep(750 * time.Millisecond)
-	if spoken := synth.texts(); len(spoken) == 0 {
-		t.Error("the turn asked to be spoken but never reached synthesis")
-	}
+		task.QueueFrame(audioResponseFrame(t, "speak up", true))
+		time.Sleep(750 * time.Millisecond)
+		if spoken := synth.texts(); len(spoken) == 0 {
+			t.Error("the turn asked to be spoken but never reached synthesis")
+		}
 
-	task.StopWhenDone()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the pipeline did not finish")
-	}
+		task.StopWhenDone()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the pipeline did not finish")
+		}
+	})
 }

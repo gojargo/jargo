@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -113,13 +114,15 @@ func TestDTMFInvalidDataIsAnsweredWithAnErrorAndPushesNothing(t *testing.T) {
 		"two characters a key": `{"buttons":["12"]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := clientSends(t, clientMessage(rtvi.TypeDTMF, data))
-			if h.errorResponses() != 1 {
-				t.Errorf("error responses = %d, want 1", h.errorResponses())
-			}
-			if len(h.keys) != 0 {
-				t.Errorf("pushed %v, want no key", h.keys)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				h := clientSends(t, clientMessage(rtvi.TypeDTMF, data))
+				if h.errorResponses() != 1 {
+					t.Errorf("error responses = %d, want 1", h.errorResponses())
+				}
+				if len(h.keys) != 0 {
+					t.Errorf("pushed %v, want no key", h.keys)
+				}
+			})
 		})
 	}
 }
@@ -127,78 +130,90 @@ func TestDTMFInvalidDataIsAnsweredWithAnErrorAndPushesNothing(t *testing.T) {
 // TestDTMFValidKeysArePushedInOrder checks a valid batch reaches the pipeline
 // key by key.
 func TestDTMFValidKeysArePushedInOrder(t *testing.T) {
-	h := clientSends(t, clientMessage(rtvi.TypeDTMF, `{"buttons":["1","*","#"]}`))
-	if h.errorResponses() != 0 {
-		t.Errorf("error responses = %d, want none", h.errorResponses())
-	}
-	if !reflect.DeepEqual(h.keys, []frames.KeypadEntry{"1", "*", "#"}) {
-		t.Errorf("pushed %v, want 1, *, #", h.keys)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := clientSends(t, clientMessage(rtvi.TypeDTMF, `{"buttons":["1","*","#"]}`))
+		if h.errorResponses() != 0 {
+			t.Errorf("error responses = %d, want none", h.errorResponses())
+		}
+		if !reflect.DeepEqual(h.keys, []frames.KeypadEntry{"1", "*", "#"}) {
+			t.Errorf("pushed %v, want 1, *, #", h.keys)
+		}
+	})
 }
 
 // A send-text with no content is answered with an error, rather than dropped
 // in silence, which would leave a client waiting on its acknowledgement.
 func TestSendTextWithoutContentIsAnsweredWithAnError(t *testing.T) {
-	h := clientSends(t, clientMessage(rtvi.TypeSendText, `{}`))
-	if h.errorResponses() != 1 {
-		t.Errorf("error responses = %d, want 1", h.errorResponses())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := clientSends(t, clientMessage(rtvi.TypeSendText, `{}`))
+		if h.errorResponses() != 1 {
+			t.Errorf("error responses = %d, want 1", h.errorResponses())
+		}
+	})
 }
 
 // TestRawAudioPushesInputAudioDownstream checks a raw-audio message reaches the
 // pipeline as the user's audio, and draws no answer.
 func TestRawAudioPushesInputAudioDownstream(t *testing.T) {
-	h := clientSends(t, clientMessage(rtvi.TypeRawAudio, `{"base64Audio":"AAAA","sampleRate":16000,"numChannels":1}`))
-	if h.errorResponses() != 0 {
-		t.Errorf("error responses = %d, want none", h.errorResponses())
-	}
-	if len(h.audio) != 1 || h.audio[0].SampleRate != 16000 {
-		t.Fatalf("pushed %v, want one frame of 16000 Hz audio", h.audio)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := clientSends(t, clientMessage(rtvi.TypeRawAudio, `{"base64Audio":"AAAA","sampleRate":16000,"numChannels":1}`))
+		if h.errorResponses() != 0 {
+			t.Errorf("error responses = %d, want none", h.errorResponses())
+		}
+		if len(h.audio) != 1 || h.audio[0].SampleRate != 16000 {
+			t.Fatalf("pushed %v, want one frame of 16000 Hz audio", h.audio)
+		}
+	})
 }
 
 // TestRawAudioBatchPushesOneFramePerChunkInOrder checks a batch arrives as one
 // frame per chunk, in the order the client captured them.
 func TestRawAudioBatchPushesOneFramePerChunkInOrder(t *testing.T) {
-	first := base64.StdEncoding.EncodeToString([]byte{1, 0})
-	second := base64.StdEncoding.EncodeToString([]byte{2, 0})
-	h := clientSends(t, clientMessage(rtvi.TypeRawAudioBatch,
-		`{"base64AudioBatch":["`+first+`","`+second+`"],"sampleRate":16000,"numChannels":1}`))
-	if h.errorResponses() != 0 {
-		t.Errorf("error responses = %d, want none", h.errorResponses())
-	}
-	var got [][]byte
-	for _, f := range h.audio {
-		got = append(got, f.Audio)
-	}
-	if want := [][]byte{{1, 0}, {2, 0}}; !reflect.DeepEqual(got, want) {
-		t.Errorf("pushed %v, want %v", got, want)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		first := base64.StdEncoding.EncodeToString([]byte{1, 0})
+		second := base64.StdEncoding.EncodeToString([]byte{2, 0})
+		h := clientSends(t, clientMessage(rtvi.TypeRawAudioBatch,
+			`{"base64AudioBatch":["`+first+`","`+second+`"],"sampleRate":16000,"numChannels":1}`))
+		if h.errorResponses() != 0 {
+			t.Errorf("error responses = %d, want none", h.errorResponses())
+		}
+		var got [][]byte
+		for _, f := range h.audio {
+			got = append(got, f.Audio)
+		}
+		if want := [][]byte{{1, 0}, {2, 0}}; !reflect.DeepEqual(got, want) {
+			t.Errorf("pushed %v, want %v", got, want)
+		}
+	})
 }
 
 // TestRawAudioWithoutSampleRateGetsAnErrorResponse checks malformed audio is
 // answered, so the client knows its audio was not received, and pushes
 // nothing.
 func TestRawAudioWithoutSampleRateGetsAnErrorResponse(t *testing.T) {
-	h := clientSends(t, clientMessage(rtvi.TypeRawAudio, `{"base64Audio":"AAAA","numChannels":1}`))
-	if h.errorResponses() != 1 {
-		t.Errorf("error responses = %d, want 1", h.errorResponses())
-	}
-	if len(h.audio) != 0 {
-		t.Errorf("pushed %d audio frames, want none", len(h.audio))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := clientSends(t, clientMessage(rtvi.TypeRawAudio, `{"base64Audio":"AAAA","numChannels":1}`))
+		if h.errorResponses() != 1 {
+			t.Errorf("error responses = %d, want 1", h.errorResponses())
+		}
+		if len(h.audio) != 0 {
+			t.Errorf("pushed %d audio frames, want none", len(h.audio))
+		}
+	})
 }
 
 // TestRawAudioBatchWithABadChunkPushesNothing checks a batch is decoded whole
 // before any of it is pushed: a chunk that is not base64 costs the whole batch,
 // and the client is told.
 func TestRawAudioBatchWithABadChunkPushesNothing(t *testing.T) {
-	h := clientSends(t, clientMessage(rtvi.TypeRawAudioBatch,
-		`{"base64AudioBatch":["AAAA","not base64!"],"sampleRate":16000,"numChannels":1}`))
-	if h.errorResponses() != 1 {
-		t.Errorf("error responses = %d, want 1", h.errorResponses())
-	}
-	if len(h.audio) != 0 {
-		t.Errorf("pushed %d audio frames, want none", len(h.audio))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := clientSends(t, clientMessage(rtvi.TypeRawAudioBatch,
+			`{"base64AudioBatch":["AAAA","not base64!"],"sampleRate":16000,"numChannels":1}`))
+		if h.errorResponses() != 1 {
+			t.Errorf("error responses = %d, want 1", h.errorResponses())
+		}
+		if len(h.audio) != 0 {
+			t.Errorf("pushed %d audio frames, want none", len(h.audio))
+		}
+	})
 }

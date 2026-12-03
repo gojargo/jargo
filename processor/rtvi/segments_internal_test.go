@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"testing/synctest"
 
 	"github.com/gojargo/jargo/frames"
 )
@@ -76,104 +77,118 @@ func progress(seg *frames.AggregatedTextFrame, accumulated, remaining string) *f
 }
 
 func TestASkippedSegmentKeepsItsProgressAndWordsFromTheClient(t *testing.T) {
-	o := newSegmentObserver()
-	status := statusSegment("One moment, please.", "status")
-	o.push(status)
-	o.push(word("One", status))
-	o.push(progress(status, "One", " moment, please."))
+	synctest.Test(t, func(t *testing.T) {
+		o := newSegmentObserver()
+		status := statusSegment("One moment, please.", "status")
+		o.push(status)
+		o.push(word("One", status))
+		o.push(progress(status, "One", " moment, please."))
 
-	if len(o.sent) != 0 {
-		t.Fatalf("sent %+v, want nothing of a skipped segment", o.sent)
-	}
+		if len(o.sent) != 0 {
+			t.Fatalf("sent %+v, want nothing of a skipped segment", o.sent)
+		}
+	})
 }
 
 func TestASegmentAfterASkippedOneIsSent(t *testing.T) {
-	o := newSegmentObserver()
-	status := statusSegment("One moment, please.", "status")
-	sentence := statusSegment("That sounds fun.", frames.TextTypeSentence)
-	o.push(status)
-	o.push(word("One", status))
-	o.push(sentence)
-	o.push(word("That", sentence))
+	synctest.Test(t, func(t *testing.T) {
+		o := newSegmentObserver()
+		status := statusSegment("One moment, please.", "status")
+		sentence := statusSegment("That sounds fun.", frames.TextTypeSentence)
+		o.push(status)
+		o.push(word("One", status))
+		o.push(sentence)
+		o.push(word("That", sentence))
 
-	if got, want := o.texts(), []string{"That sounds fun.", "That"}; !slices.Equal(got, want) {
-		t.Fatalf("sent %q, want %q", got, want)
-	}
+		if got, want := o.texts(), []string{"That sounds fun.", "That"}; !slices.Equal(got, want) {
+			t.Fatalf("sent %q, want %q", got, want)
+		}
+	})
 }
 
 func TestWordsFollowTheirSegmentWhenTheSegmentsComeFirst(t *testing.T) {
-	// A turn's segments can all arrive before the first one is spoken.
-	o := newSegmentObserver()
-	status := statusSegment("One moment, please.", "status")
-	sentence := statusSegment("That sounds fun.", frames.TextTypeSentence)
-	o.push(status)
-	o.push(sentence)
-	o.push(word("One", status))
-	o.push(word("That", sentence))
+	synctest.Test(t, func(t *testing.T) {
+		// A turn's segments can all arrive before the first one is spoken.
+		o := newSegmentObserver()
+		status := statusSegment("One moment, please.", "status")
+		sentence := statusSegment("That sounds fun.", frames.TextTypeSentence)
+		o.push(status)
+		o.push(sentence)
+		o.push(word("One", status))
+		o.push(word("That", sentence))
 
-	if got, want := o.texts(), []string{"That sounds fun.", "That"}; !slices.Equal(got, want) {
-		t.Fatalf("sent %q, want %q", got, want)
-	}
+		if got, want := o.texts(), []string{"That sounds fun.", "That"}; !slices.Equal(got, want) {
+			t.Fatalf("sent %q, want %q", got, want)
+		}
+	})
 }
 
 func TestASkippedSegmentIsForgottenOnceSpoken(t *testing.T) {
-	o := newSegmentObserver()
-	status := statusSegment("One moment, please.", "status")
-	o.push(status)
-	o.push(progress(status, "One moment, please.", ""))
+	synctest.Test(t, func(t *testing.T) {
+		o := newSegmentObserver()
+		status := statusSegment("One moment, please.", "status")
+		o.push(status)
+		o.push(progress(status, "One moment, please.", ""))
 
-	if got := o.skippedIDs(); len(got) != 0 {
-		t.Fatalf("still remembering %v after the segment was spoken", got)
-	}
+		if got := o.skippedIDs(); len(got) != 0 {
+			t.Fatalf("still remembering %v after the segment was spoken", got)
+		}
+	})
 }
 
 func TestASkippedSegmentCutOffIsForgottenWhenTheBotStops(t *testing.T) {
-	o := newSegmentObserver()
-	status := statusSegment("One moment, please.", "status")
-	o.push(status)
-	o.push(frames.NewInterruptionFrame())
-	// A word the output transport pushed before it handled the interruption.
-	o.push(word("One", status))
-	o.push(frames.NewBotStoppedSpeakingFrame())
+	synctest.Test(t, func(t *testing.T) {
+		o := newSegmentObserver()
+		status := statusSegment("One moment, please.", "status")
+		o.push(status)
+		o.push(frames.NewInterruptionFrame())
+		// A word the output transport pushed before it handled the interruption.
+		o.push(word("One", status))
+		o.push(frames.NewBotStoppedSpeakingFrame())
 
-	if slices.Contains(o.texts(), "One") {
-		t.Fatal("a word of the skipped segment was sent")
-	}
-	if got := o.skippedIDs(); len(got) != 0 {
-		t.Fatalf("still remembering %v after the bot stopped", got)
-	}
+		if slices.Contains(o.texts(), "One") {
+			t.Fatal("a word of the skipped segment was sent")
+		}
+		if got := o.skippedIDs(); len(got) != 0 {
+			t.Fatalf("still remembering %v after the bot stopped", got)
+		}
+	})
 }
 
 func TestASkippedSegmentCutOffInAPauseIsForgottenWhenTheBotSpeaks(t *testing.T) {
-	o := newSegmentObserver()
-	status := statusSegment("One moment, please.", "status")
-	o.push(status)
-	o.push(frames.NewBotStoppedSpeakingFrame())
-	if got := o.skippedIDs(); !slices.Equal(got, []uint64{status.ID()}) {
-		t.Fatalf("remembering %v, want the skipped segment %d", got, status.ID())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		o := newSegmentObserver()
+		status := statusSegment("One moment, please.", "status")
+		o.push(status)
+		o.push(frames.NewBotStoppedSpeakingFrame())
+		if got := o.skippedIDs(); !slices.Equal(got, []uint64{status.ID()}) {
+			t.Fatalf("remembering %v, want the skipped segment %d", got, status.ID())
+		}
 
-	o.push(frames.NewInterruptionFrame())
-	o.push(frames.NewBotStartedSpeakingFrame())
-	if got := o.skippedIDs(); len(got) != 0 {
-		t.Fatalf("still remembering %v after the bot spoke again", got)
-	}
+		o.push(frames.NewInterruptionFrame())
+		o.push(frames.NewBotStartedSpeakingFrame())
+		if got := o.skippedIDs(); len(got) != 0 {
+			t.Fatalf("still remembering %v after the bot spoke again", got)
+		}
+	})
 }
 
 func TestASkippedSegmentSpokenInOnePieceIsForgotten(t *testing.T) {
-	o := newSegmentObserver()
-	status := statusSegment("One moment, please.", "status")
-	spoken := frames.NewTTSTextFrame(status.Text, "status")
-	spoken.SegmentID = status.ID()
-	o.push(status)
-	o.push(spoken)
+	synctest.Test(t, func(t *testing.T) {
+		o := newSegmentObserver()
+		status := statusSegment("One moment, please.", "status")
+		spoken := frames.NewTTSTextFrame(status.Text, "status")
+		spoken.SegmentID = status.ID()
+		o.push(status)
+		o.push(spoken)
 
-	if len(o.sent) != 0 {
-		t.Fatalf("sent %+v, want nothing of a skipped segment", o.sent)
-	}
-	if got := o.skippedIDs(); len(got) != 0 {
-		t.Fatalf("still remembering %v after the segment was spoken", got)
-	}
+		if len(o.sent) != 0 {
+			t.Fatalf("sent %+v, want nothing of a skipped segment", o.sent)
+		}
+		if got := o.skippedIDs(); len(got) != 0 {
+			t.Fatalf("still remembering %v after the segment was spoken", got)
+		}
+	})
 }
 
 // connectClient stands in for a processor a client negotiated version with.
@@ -205,91 +220,101 @@ func (o *segmentObserver) outputs() []BotOutputData {
 }
 
 func TestABackchannelIsSentAsOutputAndTTSText(t *testing.T) {
-	o := newSegmentObserver()
-	backchannel := statusSegment("Mm-hmm, go on.", frames.TextTypeBackchannel)
-	o.push(backchannel)
-	o.push(word("Mm-hmm,", backchannel))
-	o.push(progress(backchannel, "Mm-hmm,", " go on."))
-
-	if got, want := o.types(), []string{TypeBotOutput, TypeBotTTSText, TypeBotOutput}; !slices.Equal(got, want) {
-		t.Fatalf("sent %v, want %v", got, want)
-	}
-	outs := o.outputs()
-	if outs[0].OutputType != frames.TextTypeBackchannel || outs[0].SpokenStatus != SpokenNew ||
-		outs[1].OutputType != frames.TextTypeBackchannel || outs[1].SpokenStatus != SpokenInProgress {
-		t.Errorf("outputs %+v, want the backchannel new then in progress", outs)
-	}
-	if d, ok := o.sent[1].Data.(TextData); !ok || d.Text != "Mm-hmm," {
-		t.Errorf("tts text %+v, want the word spoken", o.sent[1].Data)
-	}
-}
-
-func TestABackchannelSpokenInOnePieceIsSentAsOutputAndTTSText(t *testing.T) {
-	o := newSegmentObserver()
-	backchannel := statusSegment("Mm-hmm.", frames.TextTypeBackchannel)
-	spoken := frames.NewTTSTextFrame(backchannel.Text, frames.TextTypeBackchannel)
-	spoken.SegmentID = backchannel.ID()
-	spoken.WillBeSpoken = true
-	o.push(backchannel)
-	o.push(spoken)
-
-	if got, want := o.types(), []string{TypeBotOutput, TypeBotOutput, TypeBotTTSText}; !slices.Equal(got, want) {
-		t.Fatalf("sent %v, want %v", got, want)
-	}
-	outs := o.outputs()
-	if outs[0].SpokenStatus != SpokenNew || outs[1].SpokenStatus != SpokenCompleted {
-		t.Errorf("outputs %+v, want the backchannel new then completed", outs)
-	}
-}
-
-func TestABackchannelIsKeptFromOlderClients(t *testing.T) {
-	for _, version := range [][3]int{{2, 1, 0}, {1, 4, 0}} {
+	synctest.Test(t, func(t *testing.T) {
 		o := newSegmentObserver()
-		o.connectClient(version)
 		backchannel := statusSegment("Mm-hmm, go on.", frames.TextTypeBackchannel)
 		o.push(backchannel)
 		o.push(word("Mm-hmm,", backchannel))
 		o.push(progress(backchannel, "Mm-hmm,", " go on."))
-		o.push(progress(backchannel, "Mm-hmm, go on.", ""))
 
-		if len(o.sent) != 0 {
-			t.Errorf("%v: sent %+v, want nothing of a backchannel", version, o.sent)
+		if got, want := o.types(), []string{TypeBotOutput, TypeBotTTSText, TypeBotOutput}; !slices.Equal(got, want) {
+			t.Fatalf("sent %v, want %v", got, want)
 		}
-		if got := o.skippedIDs(); len(got) != 0 {
-			t.Errorf("%v: still remembering %v after the backchannel was spoken", version, got)
+		outs := o.outputs()
+		if outs[0].OutputType != frames.TextTypeBackchannel || outs[0].SpokenStatus != SpokenNew ||
+			outs[1].OutputType != frames.TextTypeBackchannel || outs[1].SpokenStatus != SpokenInProgress {
+			t.Errorf("outputs %+v, want the backchannel new then in progress", outs)
 		}
-	}
+		if d, ok := o.sent[1].Data.(TextData); !ok || d.Text != "Mm-hmm," {
+			t.Errorf("tts text %+v, want the word spoken", o.sent[1].Data)
+		}
+	})
+}
+
+func TestABackchannelSpokenInOnePieceIsSentAsOutputAndTTSText(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newSegmentObserver()
+		backchannel := statusSegment("Mm-hmm.", frames.TextTypeBackchannel)
+		spoken := frames.NewTTSTextFrame(backchannel.Text, frames.TextTypeBackchannel)
+		spoken.SegmentID = backchannel.ID()
+		spoken.WillBeSpoken = true
+		o.push(backchannel)
+		o.push(spoken)
+
+		if got, want := o.types(), []string{TypeBotOutput, TypeBotOutput, TypeBotTTSText}; !slices.Equal(got, want) {
+			t.Fatalf("sent %v, want %v", got, want)
+		}
+		outs := o.outputs()
+		if outs[0].SpokenStatus != SpokenNew || outs[1].SpokenStatus != SpokenCompleted {
+			t.Errorf("outputs %+v, want the backchannel new then completed", outs)
+		}
+	})
+}
+
+func TestABackchannelIsKeptFromOlderClients(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, version := range [][3]int{{2, 1, 0}, {1, 4, 0}} {
+			o := newSegmentObserver()
+			o.connectClient(version)
+			backchannel := statusSegment("Mm-hmm, go on.", frames.TextTypeBackchannel)
+			o.push(backchannel)
+			o.push(word("Mm-hmm,", backchannel))
+			o.push(progress(backchannel, "Mm-hmm,", " go on."))
+			o.push(progress(backchannel, "Mm-hmm, go on.", ""))
+
+			if len(o.sent) != 0 {
+				t.Errorf("%v: sent %+v, want nothing of a backchannel", version, o.sent)
+			}
+			if got := o.skippedIDs(); len(got) != 0 {
+				t.Errorf("%v: still remembering %v after the backchannel was spoken", version, got)
+			}
+		}
+	})
 }
 
 func TestABackchannelSpokenInOnePieceIsKeptFromOlderClients(t *testing.T) {
-	o := newSegmentObserver()
-	o.connectClient([3]int{2, 1, 0})
-	backchannel := statusSegment("Mm-hmm.", frames.TextTypeBackchannel)
-	spoken := frames.NewTTSTextFrame(backchannel.Text, frames.TextTypeBackchannel)
-	spoken.SegmentID = backchannel.ID()
-	spoken.WillBeSpoken = true
-	o.push(backchannel)
-	o.push(spoken)
+	synctest.Test(t, func(t *testing.T) {
+		o := newSegmentObserver()
+		o.connectClient([3]int{2, 1, 0})
+		backchannel := statusSegment("Mm-hmm.", frames.TextTypeBackchannel)
+		spoken := frames.NewTTSTextFrame(backchannel.Text, frames.TextTypeBackchannel)
+		spoken.SegmentID = backchannel.ID()
+		spoken.WillBeSpoken = true
+		o.push(backchannel)
+		o.push(spoken)
 
-	if len(o.sent) != 0 {
-		t.Fatalf("sent %+v, want nothing of a backchannel", o.sent)
-	}
-	if got := o.skippedIDs(); len(got) != 0 {
-		t.Fatalf("still remembering %v after the backchannel was spoken", got)
-	}
+		if len(o.sent) != 0 {
+			t.Fatalf("sent %+v, want nothing of a backchannel", o.sent)
+		}
+		if got := o.skippedIDs(); len(got) != 0 {
+			t.Fatalf("still remembering %v after the backchannel was spoken", got)
+		}
+	})
 }
 
 func TestASegmentAfterABackchannelIsSentToOlderClients(t *testing.T) {
-	o := newSegmentObserver()
-	o.connectClient([3]int{2, 1, 0})
-	backchannel := statusSegment("Mm-hmm.", frames.TextTypeBackchannel)
-	sentence := statusSegment("That sounds fun.", frames.TextTypeSentence)
-	o.push(backchannel)
-	o.push(word("Mm-hmm.", backchannel))
-	o.push(sentence)
-	o.push(word("That", sentence))
+	synctest.Test(t, func(t *testing.T) {
+		o := newSegmentObserver()
+		o.connectClient([3]int{2, 1, 0})
+		backchannel := statusSegment("Mm-hmm.", frames.TextTypeBackchannel)
+		sentence := statusSegment("That sounds fun.", frames.TextTypeSentence)
+		o.push(backchannel)
+		o.push(word("Mm-hmm.", backchannel))
+		o.push(sentence)
+		o.push(word("That", sentence))
 
-	if got, want := o.texts(), []string{"That sounds fun.", "That"}; !slices.Equal(got, want) {
-		t.Fatalf("sent %q, want %q", got, want)
-	}
+		if got, want := o.texts(), []string{"That sounds fun.", "That"}; !slices.Equal(got, want) {
+			t.Fatalf("sent %q, want %q", got, want)
+		}
+	})
 }

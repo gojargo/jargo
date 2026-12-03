@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -103,45 +104,53 @@ func frameNames(fs []frames.Frame) []string {
 }
 
 func TestTheTextIsAcknowledgedOnceItIsAppended(t *testing.T) {
-	got := sendTextPushes(t, sendTextMessage(t, true), 2)
+	synctest.Test(t, func(t *testing.T) {
+		got := sendTextPushes(t, sendTextMessage(t, true), 2)
 
-	want := []string{"*frames.LLMMessagesAppendFrame", "*rtvi.SendTextFrame"}
-	if names := frameNames(got); !slices.Equal(names, want) {
-		t.Fatalf("pushed %v, want %v", names, want)
-	}
-	if f, ok := got[1].(*rtvi.SendTextFrame); !ok || f.MsgID != "msg-1" || f.Text != "Hello." {
-		t.Errorf("acknowledged %+v, want msg-1 carrying the text", f)
-	}
+		want := []string{"*frames.LLMMessagesAppendFrame", "*rtvi.SendTextFrame"}
+		if names := frameNames(got); !slices.Equal(names, want) {
+			t.Fatalf("pushed %v, want %v", names, want)
+		}
+		if f, ok := got[1].(*rtvi.SendTextFrame); !ok || f.MsgID != "msg-1" || f.Text != "Hello." {
+			t.Errorf("acknowledged %+v, want msg-1 carrying the text", f)
+		}
+	})
 }
 
 func TestTheTextIsAcknowledgedWithTheSenderTheTransportNames(t *testing.T) {
-	msg := sendTextMessage(t, true)
-	msg.ParticipantID = "user"
-	got := sendTextPushes(t, msg, 2)
+	synctest.Test(t, func(t *testing.T) {
+		msg := sendTextMessage(t, true)
+		msg.ParticipantID = "user"
+		got := sendTextPushes(t, msg, 2)
 
-	f, ok := got[len(got)-1].(*rtvi.SendTextFrame)
-	if !ok || f.MsgID != "msg-1" || f.UserID != "user" {
-		t.Errorf("acknowledged %v, want msg-1 from user", got[len(got)-1])
-	}
+		f, ok := got[len(got)-1].(*rtvi.SendTextFrame)
+		if !ok || f.MsgID != "msg-1" || f.UserID != "user" {
+			t.Errorf("acknowledged %v, want msg-1 from user", got[len(got)-1])
+		}
+	})
 }
 
 func TestTheTextIsAcknowledgedWithoutASenderTheTransportDoesNotName(t *testing.T) {
-	got := sendTextPushes(t, sendTextMessage(t, true), 2)
+	synctest.Test(t, func(t *testing.T) {
+		got := sendTextPushes(t, sendTextMessage(t, true), 2)
 
-	f, ok := got[len(got)-1].(*rtvi.SendTextFrame)
-	if !ok || f.MsgID != "msg-1" || f.UserID != "" {
-		t.Errorf("acknowledged %v, want msg-1 from nobody named", got[len(got)-1])
-	}
+		f, ok := got[len(got)-1].(*rtvi.SendTextFrame)
+		if !ok || f.MsgID != "msg-1" || f.UserID != "" {
+			t.Errorf("acknowledged %v, want msg-1 from nobody named", got[len(got)-1])
+		}
+	})
 }
 
 func TestTheTextIsAcknowledgedBeforeTheTTSSettingIsRestored(t *testing.T) {
-	got := sendTextPushes(t, sendTextMessage(t, false), 4)
+	synctest.Test(t, func(t *testing.T) {
+		got := sendTextPushes(t, sendTextMessage(t, false), 4)
 
-	want := []string{
-		"*frames.LLMConfigureOutputFrame", "*frames.LLMMessagesAppendFrame",
-		"*rtvi.SendTextFrame", "*frames.LLMConfigureOutputFrame",
-	}
-	if names := frameNames(got); !slices.Equal(names, want) {
-		t.Fatalf("pushed %v, want %v", names, want)
-	}
+		want := []string{
+			"*frames.LLMConfigureOutputFrame", "*frames.LLMMessagesAppendFrame",
+			"*rtvi.SendTextFrame", "*frames.LLMConfigureOutputFrame",
+		}
+		if names := frameNames(got); !slices.Equal(names, want) {
+			t.Fatalf("pushed %v, want %v", names, want)
+		}
+	})
 }

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -145,26 +146,28 @@ func TestObserverFunctionCallReportLevel(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			msgs := observerHarness(t, tc.params, weatherCall())
-			if !tc.wantMsg {
-				if len(msgs) != 0 {
-					t.Fatalf("expected no message, got %+v", msgs)
+			synctest.Test(t, func(t *testing.T) {
+				msgs := observerHarness(t, tc.params, weatherCall())
+				if !tc.wantMsg {
+					if len(msgs) != 0 {
+						t.Fatalf("expected no message, got %+v", msgs)
+					}
+					return
 				}
-				return
-			}
-			if len(msgs) != 1 || msgs[0].Type != rtvi.TypeLLMFunctionCall {
-				t.Fatalf("expected one llm-function-call-in-progress, got %+v", msgs)
-			}
-			d := callData(t, msgs, 0)
-			if d.ToolCallID != "call-1" {
-				t.Fatalf("the tool call id is always reported, got %q", d.ToolCallID)
-			}
-			if d.FunctionName != tc.wantName {
-				t.Fatalf("function name: got %q, want %q", d.FunctionName, tc.wantName)
-			}
-			if string(d.Arguments) != tc.wantArgs {
-				t.Fatalf("arguments: got %q, want %q", d.Arguments, tc.wantArgs)
-			}
+				if len(msgs) != 1 || msgs[0].Type != rtvi.TypeLLMFunctionCall {
+					t.Fatalf("expected one llm-function-call-in-progress, got %+v", msgs)
+				}
+				d := callData(t, msgs, 0)
+				if d.ToolCallID != "call-1" {
+					t.Fatalf("the tool call id is always reported, got %q", d.ToolCallID)
+				}
+				if d.FunctionName != tc.wantName {
+					t.Fatalf("function name: got %q, want %q", d.FunctionName, tc.wantName)
+				}
+				if string(d.Arguments) != tc.wantArgs {
+					t.Fatalf("arguments: got %q, want %q", d.Arguments, tc.wantArgs)
+				}
+			})
 		})
 	}
 }
@@ -172,133 +175,145 @@ func TestObserverFunctionCallReportLevel(t *testing.T) {
 // TestObserverReportLevelPerFunction checks a function's own entry wins over the
 // "*" default, so one tool can be exposed without exposing the rest.
 func TestObserverReportLevelPerFunction(t *testing.T) {
-	params := rtvi.ObserverParams{
-		FunctionCallReportLevel: map[string]rtvi.FunctionCallReportLevel{
-			"*":           rtvi.ReportNone,
-			"get_weather": rtvi.ReportFull,
-		},
-	}
-	secret := frames.NewFunctionCallInProgressFrame("call-2", "charge_card", nil, true, "g1")
-	msgs := observerHarness(t, params, weatherCall(), secret)
+	synctest.Test(t, func(t *testing.T) {
+		params := rtvi.ObserverParams{
+			FunctionCallReportLevel: map[string]rtvi.FunctionCallReportLevel{
+				"*":           rtvi.ReportNone,
+				"get_weather": rtvi.ReportFull,
+			},
+		}
+		secret := frames.NewFunctionCallInProgressFrame("call-2", "charge_card", nil, true, "g1")
+		msgs := observerHarness(t, params, weatherCall(), secret)
 
-	if len(msgs) != 2 {
-		t.Fatalf("expected two messages, got %+v", msgs)
-	}
-	if d := callData(t, msgs, 0); d.FunctionName != "get_weather" {
-		t.Fatalf("the listed function should be reported in full, got %+v", d)
-	}
-	if d := callData(t, msgs, 1); d.FunctionName != "" {
-		t.Fatalf("an unlisted function should fall back to the default, got %+v", d)
-	}
+		if len(msgs) != 2 {
+			t.Fatalf("expected two messages, got %+v", msgs)
+		}
+		if d := callData(t, msgs, 0); d.FunctionName != "get_weather" {
+			t.Fatalf("the listed function should be reported in full, got %+v", d)
+		}
+		if d := callData(t, msgs, 1); d.FunctionName != "" {
+			t.Fatalf("an unlisted function should fall back to the default, got %+v", d)
+		}
+	})
 }
 
 // TestObserverConfigureRaisesLevelAtRuntime checks a ConfigureObserverFrame
 // elevates a running observer: bots default to the secure level, and only a
 // trusted, server-side source raises it.
 func TestObserverConfigureRaisesLevelAtRuntime(t *testing.T) {
-	configure := rtvi.NewConfigureObserverFrame(
-		map[string]rtvi.FunctionCallReportLevel{"*": rtvi.ReportFull}, nil, nil)
-	msgs := observerHarness(t, rtvi.DefaultObserverParams(), weatherCall(), configure, weatherCall())
+	synctest.Test(t, func(t *testing.T) {
+		configure := rtvi.NewConfigureObserverFrame(
+			map[string]rtvi.FunctionCallReportLevel{"*": rtvi.ReportFull}, nil, nil)
+		msgs := observerHarness(t, rtvi.DefaultObserverParams(), weatherCall(), configure, weatherCall())
 
-	if len(msgs) != 2 {
-		t.Fatalf("expected two messages, got %+v", msgs)
-	}
-	if d := callData(t, msgs, 0); d.FunctionName != "" {
-		t.Fatalf("the call before the config frame should be withheld, got %+v", d)
-	}
-	d := callData(t, msgs, 1)
-	if d.FunctionName != "get_weather" || string(d.Arguments) != `{"city":"Paris"}` {
-		t.Fatalf("the call after the config frame should be reported in full, got %+v", d)
-	}
+		if len(msgs) != 2 {
+			t.Fatalf("expected two messages, got %+v", msgs)
+		}
+		if d := callData(t, msgs, 0); d.FunctionName != "" {
+			t.Fatalf("the call before the config frame should be withheld, got %+v", d)
+		}
+		d := callData(t, msgs, 1)
+		if d.FunctionName != "get_weather" || string(d.Arguments) != `{"city":"Paris"}` {
+			t.Fatalf("the call after the config frame should be reported in full, got %+v", d)
+		}
+	})
 }
 
 // TestObserverConfigureNilLeavesLevelUnchanged checks an unset field leaves the
 // observer's current configuration alone.
 func TestObserverConfigureNilLeavesLevelUnchanged(t *testing.T) {
-	msgs := observerHarness(t, levels(rtvi.ReportName), rtvi.NewConfigureObserverFrame(nil, nil, nil), weatherCall())
+	synctest.Test(t, func(t *testing.T) {
+		msgs := observerHarness(t, levels(rtvi.ReportName), rtvi.NewConfigureObserverFrame(nil, nil, nil), weatherCall())
 
-	if len(msgs) != 1 {
-		t.Fatalf("expected one message, got %+v", msgs)
-	}
-	if d := callData(t, msgs, 0); d.FunctionName != "get_weather" {
-		t.Fatalf("the level should be unchanged, got %+v", d)
-	}
+		if len(msgs) != 1 {
+			t.Fatalf("expected one message, got %+v", msgs)
+		}
+		if d := callData(t, msgs, 0); d.FunctionName != "get_weather" {
+			t.Fatalf("the level should be unchanged, got %+v", d)
+		}
+	})
 }
 
 // TestObserverVADUserSpeaking checks the raw VAD speaking signal is withheld by
 // default and reported once asked for, at runtime.
 func TestObserverVADUserSpeaking(t *testing.T) {
-	speaking := []frames.Frame{
-		frames.NewVADUserStartedSpeakingFrame(0, time.Now()),
-		frames.NewVADUserStoppedSpeakingFrame(0, time.Time{}),
-	}
+	synctest.Test(t, func(t *testing.T) {
+		speaking := []frames.Frame{
+			frames.NewVADUserStartedSpeakingFrame(0, time.Now()),
+			frames.NewVADUserStoppedSpeakingFrame(0, time.Time{}),
+		}
 
-	if msgs := observerHarness(t, rtvi.DefaultObserverParams(), speaking...); len(msgs) != 0 {
-		t.Fatalf("the raw VAD signal is off by default, got %+v", msgs)
-	}
+		if msgs := observerHarness(t, rtvi.DefaultObserverParams(), speaking...); len(msgs) != 0 {
+			t.Fatalf("the raw VAD signal is off by default, got %+v", msgs)
+		}
 
-	on := true
-	queue := append([]frames.Frame{rtvi.NewConfigureObserverFrame(nil, &on, nil)}, speaking...)
-	msgs := observerHarness(t, rtvi.DefaultObserverParams(), queue...)
-	if len(msgs) != 2 ||
-		msgs[0].Type != rtvi.TypeVADUserStarted || msgs[1].Type != rtvi.TypeVADUserStopped {
-		t.Fatalf("expected both raw VAD messages, got %+v", msgs)
-	}
+		on := true
+		queue := append([]frames.Frame{rtvi.NewConfigureObserverFrame(nil, &on, nil)}, speaking...)
+		msgs := observerHarness(t, rtvi.DefaultObserverParams(), queue...)
+		if len(msgs) != 2 ||
+			msgs[0].Type != rtvi.TypeVADUserStarted || msgs[1].Type != rtvi.TypeVADUserStopped {
+			t.Fatalf("expected both raw VAD messages, got %+v", msgs)
+		}
+	})
 }
 
 // TestObserverReportsTheWholeCallLifecycle checks each stage of a tool call is
 // reported: the model asking for it, it beginning, and it finishing, whether it
 // finished with a result or was canceled.
 func TestObserverReportsTheWholeCallLifecycle(t *testing.T) {
-	started := frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
-		{ToolCallID: "call-1", FunctionName: "get_weather"},
-		{ToolCallID: "call-2", FunctionName: "get_restaurants"},
+	synctest.Test(t, func(t *testing.T) {
+		started := frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
+			{ToolCallID: "call-1", FunctionName: "get_weather"},
+			{ToolCallID: "call-2", FunctionName: "get_restaurants"},
+		})
+		result := frames.NewFunctionCallResultFrame("call-1", "get_weather", nil, "sunny")
+		cancel := frames.NewFunctionCallCancelFrame("call-2", "get_restaurants")
+
+		msgs := observerHarness(t, levels(rtvi.ReportFull), started, weatherCall(), result, cancel)
+
+		var types []string
+		for _, m := range msgs {
+			types = append(types, m.Type)
+		}
+		want := []string{
+			// One started message per call in the batch.
+			rtvi.TypeLLMFunctionCallStart, rtvi.TypeLLMFunctionCallStart,
+			rtvi.TypeLLMFunctionCall,
+			rtvi.TypeLLMFunctionCallStop, rtvi.TypeLLMFunctionCallStop,
+		}
+		if !slices.Equal(types, want) {
+			t.Fatalf("got %v, want %v", types, want)
+		}
+
+		if d, ok := msgs[0].Data.(rtvi.LLMFunctionCallStartData); !ok || d.FunctionName != "get_weather" {
+			t.Fatalf("unexpected started data: %+v", msgs[0].Data)
+		}
+		done, ok := msgs[3].Data.(rtvi.LLMFunctionCallStoppedData)
+		if !ok || done.Canceled || done.Result != "sunny" {
+			t.Fatalf("a completed call should report its result: %+v", msgs[3].Data)
+		}
+		canceled, ok := msgs[4].Data.(rtvi.LLMFunctionCallStoppedData)
+		if !ok || !canceled.Canceled || canceled.Result != nil {
+			t.Fatalf("a canceled call should report no result: %+v", msgs[4].Data)
+		}
 	})
-	result := frames.NewFunctionCallResultFrame("call-1", "get_weather", nil, "sunny")
-	cancel := frames.NewFunctionCallCancelFrame("call-2", "get_restaurants")
-
-	msgs := observerHarness(t, levels(rtvi.ReportFull), started, weatherCall(), result, cancel)
-
-	var types []string
-	for _, m := range msgs {
-		types = append(types, m.Type)
-	}
-	want := []string{
-		// One started message per call in the batch.
-		rtvi.TypeLLMFunctionCallStart, rtvi.TypeLLMFunctionCallStart,
-		rtvi.TypeLLMFunctionCall,
-		rtvi.TypeLLMFunctionCallStop, rtvi.TypeLLMFunctionCallStop,
-	}
-	if !slices.Equal(types, want) {
-		t.Fatalf("got %v, want %v", types, want)
-	}
-
-	if d, ok := msgs[0].Data.(rtvi.LLMFunctionCallStartData); !ok || d.FunctionName != "get_weather" {
-		t.Fatalf("unexpected started data: %+v", msgs[0].Data)
-	}
-	done, ok := msgs[3].Data.(rtvi.LLMFunctionCallStoppedData)
-	if !ok || done.Canceled || done.Result != "sunny" {
-		t.Fatalf("a completed call should report its result: %+v", msgs[3].Data)
-	}
-	canceled, ok := msgs[4].Data.(rtvi.LLMFunctionCallStoppedData)
-	if !ok || !canceled.Canceled || canceled.Result != nil {
-		t.Fatalf("a canceled call should report no result: %+v", msgs[4].Data)
-	}
 }
 
 // TestObserverDisabledFunctionIsSilentThroughout checks a disabled function
 // reports nothing at any stage, not even that something happened.
 func TestObserverDisabledFunctionIsSilentThroughout(t *testing.T) {
-	started := frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
-		{ToolCallID: "call-1", FunctionName: "get_weather"},
-	})
-	result := frames.NewFunctionCallResultFrame("call-1", "get_weather", nil, "sunny")
-	cancel := frames.NewFunctionCallCancelFrame("call-1", "get_weather")
+	synctest.Test(t, func(t *testing.T) {
+		started := frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
+			{ToolCallID: "call-1", FunctionName: "get_weather"},
+		})
+		result := frames.NewFunctionCallResultFrame("call-1", "get_weather", nil, "sunny")
+		cancel := frames.NewFunctionCallCancelFrame("call-1", "get_weather")
 
-	msgs := observerHarness(t, levels(rtvi.ReportDisabled), started, weatherCall(), result, cancel)
-	if len(msgs) != 0 {
-		t.Fatalf("expected no messages, got %+v", msgs)
-	}
+		msgs := observerHarness(t, levels(rtvi.ReportDisabled), started, weatherCall(), result, cancel)
+		if len(msgs) != 0 {
+			t.Fatalf("expected no messages, got %+v", msgs)
+		}
+	})
 }
 
 // TestObserverArgumentsLevelReportsArgumentsAndNoResult checks the arguments
@@ -307,37 +322,39 @@ func TestObserverDisabledFunctionIsSilentThroughout(t *testing.T) {
 //
 //nolint:misspell // the protocol spells "cancelled" this way
 func TestObserverArgumentsLevelReportsArgumentsAndNoResult(t *testing.T) {
-	args := json.RawMessage(`{"query":"pricing"}`)
-	started := frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
-		{ToolCallID: "call_1", FunctionName: "search", Arguments: args},
-	})
-	progress := frames.NewFunctionCallInProgressFrame("call_1", "search", args, true, "g1")
-	result := frames.NewFunctionCallResultFrame("call_1", "search", args, `{"passages":["Pro costs $20 a month."]}`)
-	cancel := frames.NewFunctionCallCancelFrame("call_2", "search")
+	synctest.Test(t, func(t *testing.T) {
+		args := json.RawMessage(`{"query":"pricing"}`)
+		started := frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
+			{ToolCallID: "call_1", FunctionName: "search", Arguments: args},
+		})
+		progress := frames.NewFunctionCallInProgressFrame("call_1", "search", args, true, "g1")
+		result := frames.NewFunctionCallResultFrame("call_1", "search", args, `{"passages":["Pro costs $20 a month."]}`)
+		cancel := frames.NewFunctionCallCancelFrame("call_2", "search")
 
-	msgs := observerHarness(t, levels(rtvi.ReportArguments), started, progress, result, cancel)
+		msgs := observerHarness(t, levels(rtvi.ReportArguments), started, progress, result, cancel)
 
-	got := make([]string, 0, len(msgs))
-	for _, m := range msgs {
-		data, err := json.Marshal(m.Data)
-		if err != nil {
-			t.Fatal(err)
+		got := make([]string, 0, len(msgs))
+		for _, m := range msgs {
+			data, err := json.Marshal(m.Data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, m.Type+" "+string(data))
 		}
-		got = append(got, m.Type+" "+string(data))
-	}
-	want := []string{
-		rtvi.TypeLLMFunctionCallStart + ` {"function_name":"search"}`,
-		rtvi.TypeLLMFunctionCall + ` {"tool_call_id":"call_1","function_name":"search","arguments":{"query":"pricing"}}`,
-		rtvi.TypeLLMFunctionCallStop + ` {"tool_call_id":"call_1","cancelled":false,"function_name":"search"}`,
-		rtvi.TypeLLMFunctionCallStop + ` {"tool_call_id":"call_2","cancelled":true,"function_name":"search"}`,
-	}
-	// System frames can overtake the others, so the order of the messages is
-	// not fixed.
-	slices.Sort(got)
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Fatalf("got %v\nwant %v", got, want)
-	}
+		want := []string{
+			rtvi.TypeLLMFunctionCallStart + ` {"function_name":"search"}`,
+			rtvi.TypeLLMFunctionCall + ` {"tool_call_id":"call_1","function_name":"search","arguments":{"query":"pricing"}}`,
+			rtvi.TypeLLMFunctionCallStop + ` {"tool_call_id":"call_1","cancelled":false,"function_name":"search"}`,
+			rtvi.TypeLLMFunctionCallStop + ` {"tool_call_id":"call_2","cancelled":true,"function_name":"search"}`,
+		}
+		// System frames can overtake the others, so the order of the messages is
+		// not fixed.
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v\nwant %v", got, want)
+		}
+	})
 }
 
 // TestObserverIntermediateResultLeavesTheCallRunning checks only a final result
@@ -347,32 +364,34 @@ func TestObserverArgumentsLevelReportsArgumentsAndNoResult(t *testing.T) {
 //
 //nolint:misspell // the protocol spells "cancelled" this way
 func TestObserverIntermediateResultLeavesTheCallRunning(t *testing.T) {
-	notFinal := false
-	intermediate := frames.NewFunctionCallResultFrame("call_1", "get_weather", json.RawMessage(`{}`), "62")
-	intermediate.Properties = &frames.FunctionCallResultProperties{IsFinal: &notFinal}
-	final := frames.NewFunctionCallResultFrame("call_1", "get_weather", json.RawMessage(`{}`), "64")
-	cancel := frames.NewFunctionCallCancelFrame("call_2", "get_weather")
+	synctest.Test(t, func(t *testing.T) {
+		notFinal := false
+		intermediate := frames.NewFunctionCallResultFrame("call_1", "get_weather", json.RawMessage(`{}`), "62")
+		intermediate.Properties = &frames.FunctionCallResultProperties{IsFinal: &notFinal}
+		final := frames.NewFunctionCallResultFrame("call_1", "get_weather", json.RawMessage(`{}`), "64")
+		cancel := frames.NewFunctionCallCancelFrame("call_2", "get_weather")
 
-	msgs := observerHarness(t, levels(rtvi.ReportFull), intermediate, final, cancel)
+		msgs := observerHarness(t, levels(rtvi.ReportFull), intermediate, final, cancel)
 
-	got := make([]string, 0, len(msgs))
-	for _, m := range msgs {
-		data, err := json.Marshal(m.Data)
-		if err != nil {
-			t.Fatal(err)
+		got := make([]string, 0, len(msgs))
+		for _, m := range msgs {
+			data, err := json.Marshal(m.Data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, m.Type+" "+string(data))
 		}
-		got = append(got, m.Type+" "+string(data))
-	}
-	want := []string{
-		rtvi.TypeLLMFunctionCallStop +
-			` {"tool_call_id":"call_1","cancelled":false,"function_name":"get_weather","result":64}`,
-		rtvi.TypeLLMFunctionCallStop + ` {"tool_call_id":"call_2","cancelled":true,"function_name":"get_weather"}`,
-	}
-	// System frames can overtake the others, so the order of the messages is
-	// not fixed.
-	slices.Sort(got)
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Fatalf("got %v\nwant %v", got, want)
-	}
+		want := []string{
+			rtvi.TypeLLMFunctionCallStop +
+				` {"tool_call_id":"call_1","cancelled":false,"function_name":"get_weather","result":64}`,
+			rtvi.TypeLLMFunctionCallStop + ` {"tool_call_id":"call_2","cancelled":true,"function_name":"get_weather"}`,
+		}
+		// System frames can overtake the others, so the order of the messages is
+		// not fixed.
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v\nwant %v", got, want)
+		}
+	})
 }

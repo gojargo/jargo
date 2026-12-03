@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -87,65 +88,73 @@ func (h *pushHarness) types() []string {
 var plainSource = processor.New("Plain", nil)
 
 func TestObserverSkipsAudioUnlessAudioLevelsAreReported(t *testing.T) {
-	h := newPushHarness(t, rtvi.DefaultObserverParams())
-	h.push(frames.NewInputAudioRawFrame(make([]byte, 320), 16000, 1), true, nil)
-	h.push(frames.NewTTSAudioRawFrame(make([]byte, 320), 16000, 1), true, nil)
-	if got := h.types(); len(got) != 0 {
-		t.Fatalf("audio was reported with audio levels off: %v", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newPushHarness(t, rtvi.DefaultObserverParams())
+		h.push(frames.NewInputAudioRawFrame(make([]byte, 320), 16000, 1), true, nil)
+		h.push(frames.NewTTSAudioRawFrame(make([]byte, 320), 16000, 1), true, nil)
+		if got := h.types(); len(got) != 0 {
+			t.Fatalf("audio was reported with audio levels off: %v", got)
+		}
 
-	params := rtvi.DefaultObserverParams()
-	params.UserAudioLevelEnabled = true
-	h = newPushHarness(t, params)
-	h.push(frames.NewInputAudioRawFrame(make([]byte, 320), 16000, 1), true, nil)
-	if got := h.types(); len(got) != 1 || got[0] != rtvi.TypeUserAudioLevel {
-		t.Fatalf("got %v, want one user audio level", got)
-	}
+		params := rtvi.DefaultObserverParams()
+		params.UserAudioLevelEnabled = true
+		h = newPushHarness(t, params)
+		h.push(frames.NewInputAudioRawFrame(make([]byte, 320), 16000, 1), true, nil)
+		if got := h.types(); len(got) != 1 || got[0] != rtvi.TypeUserAudioLevel {
+			t.Fatalf("got %v, want one user audio level", got)
+		}
+	})
 }
 
 func TestObserverHandlesAFrameOnItsFirstPushOnly(t *testing.T) {
-	h := newPushHarness(t, rtvi.DefaultObserverParams())
-	f := frames.NewUserStartedSpeakingFrame()
-	h.push(f, true, nil)
-	h.push(f, false, nil)
-	if got := h.types(); len(got) != 1 || got[0] != rtvi.TypeUserStartedSpeaking {
-		t.Fatalf("got %v, want one user-started-speaking", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newPushHarness(t, rtvi.DefaultObserverParams())
+		f := frames.NewUserStartedSpeakingFrame()
+		h.push(f, true, nil)
+		h.push(f, false, nil)
+		if got := h.types(); len(got) != 1 || got[0] != rtvi.TypeUserStartedSpeaking {
+			t.Fatalf("got %v, want one user-started-speaking", got)
+		}
+	})
 }
 
 func TestObserverNeverHandlesAFrameDisabledOnItsFirstPush(t *testing.T) {
-	h := newPushHarness(t, rtvi.DefaultObserverParams())
-	f := frames.NewVADUserStartedSpeakingFrame(0, time.Now())
-	h.push(f, true, nil)
-	on := true
-	h.push(rtvi.NewConfigureObserverFrame(nil, &on, nil), true, nil)
-	h.push(f, false, nil)
-	if got := h.types(); len(got) != 0 {
-		t.Fatalf("the frame was handled on a later push: %v", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newPushHarness(t, rtvi.DefaultObserverParams())
+		f := frames.NewVADUserStartedSpeakingFrame(0, time.Now())
+		h.push(f, true, nil)
+		on := true
+		h.push(rtvi.NewConfigureObserverFrame(nil, &on, nil), true, nil)
+		h.push(f, false, nil)
+		if got := h.types(); len(got) != 0 {
+			t.Fatalf("the frame was handled on a later push: %v", got)
+		}
+	})
 }
 
 func TestObserverHandlesAggregatedTextOnceItHasGoneThroughTheTransport(t *testing.T) {
-	h := newPushHarness(t, rtvi.DefaultObserverParams())
-	f := frames.NewAggregatedTextFrame("hello", frames.TextTypeSentence)
+	synctest.Test(t, func(t *testing.T) {
+		h := newPushHarness(t, rtvi.DefaultObserverParams())
+		f := frames.NewAggregatedTextFrame("hello", frames.TextTypeSentence)
 
-	h.push(f, true, nil)
-	h.push(frames.NewBotStartedSpeakingFrame(), true, nil)
-	for _, typ := range h.types() {
-		if typ == rtvi.TypeBotOutput {
-			t.Fatal("the text was reported before it had gone through the transport")
+		h.push(f, true, nil)
+		h.push(frames.NewBotStartedSpeakingFrame(), true, nil)
+		for _, typ := range h.types() {
+			if typ == rtvi.TypeBotOutput {
+				t.Fatal("the text was reported before it had gone through the transport")
+			}
 		}
-	}
 
-	h.push(f, false, h.source)
-	got := h.types()
-	n := 0
-	for _, typ := range got {
-		if typ == rtvi.TypeBotOutput {
-			n++
+		h.push(f, false, h.source)
+		got := h.types()
+		n := 0
+		for _, typ := range got {
+			if typ == rtvi.TypeBotOutput {
+				n++
+			}
 		}
-	}
-	if n != 1 {
-		t.Fatalf("got %v, want the text reported once it had gone through the transport", got)
-	}
+		if n != 1 {
+			t.Fatalf("got %v, want the text reported once it had gone through the transport", got)
+		}
+	})
 }
