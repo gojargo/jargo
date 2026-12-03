@@ -214,17 +214,19 @@ const forceEndpoint = `{"type":"ForceEndpoint"}`
 // TestVADStopForcesTheEndpoint's.
 func TestVADStopSendsForceEndpointAfterTheBufferedAudio(t *testing.T) {
 	t.Parallel()
-	s, got := dialAAI(t, Config{})
-	if err := s.Send(pcm(130, 1)); err != nil { // two full 50 ms chunks and a 30 ms tail
-		t.Fatalf("Send: %v", err)
-	}
-	if err := finalizer(t, s).Finalize(); err != nil {
-		t.Fatalf("Finalize: %v", err)
-	}
+	for name, cfg := range map[string]Config{"default": {}, "explicit manual": manualConfig()} {
+		s, got := dialAAI(t, cfg)
+		if err := s.Send(pcm(130, 1)); err != nil { // two full 50 ms chunks and a 30 ms tail
+			t.Fatalf("%s: Send: %v", name, err)
+		}
+		if err := finalizer(t, s).Finalize(); err != nil {
+			t.Fatalf("%s: Finalize: %v", name, err)
+		}
 
-	want := []any{pcm(50, 1), pcm(50, 1), pcm(30, 1), forceEndpoint}
-	if sent := nextSent(t, got, len(want)); !reflect.DeepEqual(sent, want) {
-		t.Errorf("sent %v, want %v", describe(sent), describe(want))
+		want := []any{pcm(50, 1), pcm(50, 1), pcm(30, 1), forceEndpoint}
+		if sent := nextSent(t, got, len(want)); !reflect.DeepEqual(sent, want) {
+			t.Errorf("%s: sent %v, want %v", name, describe(sent), describe(want))
+		}
 	}
 }
 

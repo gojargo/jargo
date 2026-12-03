@@ -32,7 +32,8 @@ func queryFor(cfg Config) queryView { cfg.APIKey = "k"; return queryView{cfg.que
 //
 //nolint:unparam // the tests name the rate they read back
 func (cfg *Config) query(sampleRate int) url.Values {
-	return buildQuery(cfg, newSTTSettings(cfg.withDefaults()), sampleRate)
+	c := newConnector(*cfg)
+	return buildQuery(&c.cfg, c.live, c.manualMode, sampleRate)
 }
 
 // queryView reads a connection's query.

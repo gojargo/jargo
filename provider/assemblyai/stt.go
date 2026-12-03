@@ -31,6 +31,8 @@ const (
 	maxAgentContext = 1500
 	// updateConfiguration is the message that changes a live session.
 	updateConfiguration = "UpdateConfiguration"
+	// modeManual is the mode that leaves every turn end to the ForceEndpoint.
+	modeManual = "manual"
 	// sttAudioChunk is how much audio goes out per message.
 	sttAudioChunk = 50 * time.Millisecond
 	// minAudioChunk is the shortest audio chunk AssemblyAI accepts: a shorter
@@ -99,7 +101,6 @@ func buildSTT(cfg Config, opts ...stt.Option) *stt.StreamService {
 	c := newConnector(cfg)
 	c.cfg.warnLanguageSettings()
 	c.cfg.warnU3ProSettings()
-	c.cfg.warnTurnSettings()
 	svc := stt.NewStream("AssemblyAISTT", c, cfg.SampleRate, opts...)
 	svc.Events().Register(EventEndOfTurn, false)
 	// The connector reports through the service it drives.
@@ -111,7 +112,26 @@ func buildSTT(cfg Config, opts ...stt.Option) *stt.StreamService {
 // seeded.
 func newConnector(cfg Config) *connector {
 	cfg = cfg.withDefaults()
-	return &connector{cfg: cfg, live: newSTTSettings(cfg)}
+	live := newSTTSettings(cfg)
+	// Manual mode leaves the turn silences to the server: MaxTurnSilence is its
+	// only turn end, a fallback for when no ForceEndpoint arrives.
+	manual := usesManualMode(live, cfg.forceTurns())
+	if cfg.forceTurns() && !manual {
+		forceTurnSettings(live, isU3ProModel(cfg.Model))
+	}
+	return &connector{cfg: cfg, live: live, manualMode: manual}
+}
+
+// usesManualMode reports whether a session with these settings runs in mode
+// "manual". An explicit "manual" always does. With the mode unset, the
+// pipeline deciding the turns uses manual mode on a model that supports it,
+// except with speaker labels, where the server keeps its own turn detection.
+func usesManualMode(s *STTSettings, forceTurns bool) bool {
+	mode := s.Mode.Or("")
+	if mode == modeManual {
+		return true
+	}
+	return forceTurns && mode == "" && isManualModeModel(s.Model.Or("")) && !s.SpeakerLabels.Or(false)
 }
 
 // withDefaults fills the unset fields that have a default.
@@ -199,9 +219,6 @@ func newSTTSettings(cfg Config) *STTSettings {
 	s.VoiceFocus = optString(cfg.VoiceFocus)
 	s.VoiceFocusThreshold = optPtr(cfg.VoiceFocusThreshold)
 	s.Mode = optString(cfg.Mode)
-	if cfg.forceTurns() {
-		forceTurnSettings(s, isU3ProModel(cfg.Model))
-	}
 	return s
 }
 
@@ -209,33 +226,24 @@ func newSTTSettings(cfg Config) *STTSettings {
 // the pipeline's turn detection to decide where the turn ends; the VAD stop is
 // the ceiling. A U3 Pro model ends a turn on its minimum silence, 100 ms unless
 // set, with the maximum always matching it so the two do not both detect the
-// turn. Any other model has its semantic turn detection turned off and a
-// minimum silence of 160 ms.
+// turn; a maximum that was set is overridden, with a warning. Any other model
+// has its semantic turn detection turned off and a minimum silence of 160 ms.
+// It is not used in manual mode, which leaves the settings as given.
 func forceTurnSettings(s *STTSettings, u3Pro bool) {
 	if u3Pro {
 		silence := s.MinTurnSilence.Or(forcedMinTurnSilence)
+		if maxSilence, ok := s.MaxTurnSilence.Value(); ok {
+			slog.Warn("assemblyai: MaxTurnSilence is overridden to match MinTurnSilence while "+
+				"VADForceTurnEndpoint is on, so AssemblyAI and the pipeline do not both detect the turn; "+
+				"turn VADForceTurnEndpoint off to use it as it is",
+				"max_turn_silence", maxSilence, "sent", silence)
+		}
 		s.MinTurnSilence = settings.Set(silence)
 		s.MaxTurnSilence = settings.Set(silence)
 		return
 	}
 	s.EndOfTurnConfidenceThreshold = settings.Set(forcedUniversalEndOfTurnConfidence)
 	s.MinTurnSilence = settings.Set(forcedUniversalMinTurnSilence)
-}
-
-// warnTurnSettings reports a maximum turn silence that the pipeline deciding
-// the turns overrides.
-func (cfg *Config) warnTurnSettings() {
-	if !cfg.forceTurns() || !isU3ProModel(cfg.Model) || cfg.MaxTurnSilence == nil {
-		return
-	}
-	silence := forcedMinTurnSilence
-	if cfg.MinTurnSilence != nil {
-		silence = *cfg.MinTurnSilence
-	}
-	slog.Warn("assemblyai: MaxTurnSilence is overridden to match MinTurnSilence while "+
-		"VADForceTurnEndpoint is on, so AssemblyAI and the pipeline do not both detect the turn; "+
-		"turn VADForceTurnEndpoint off to use it as it is",
-		"max_turn_silence", *cfg.MaxTurnSilence, "sent", silence)
 }
 
 func boolOr(v *bool, def bool) bool {
@@ -267,6 +275,10 @@ type connector struct {
 	// svc is the service this connector drives, nil for one built outside
 	// NewSTT.
 	svc *stt.StreamService
+	// manualMode is whether sessions are opened in mode "manual". It is
+	// decided when the service is built: an update can leave it, not enter it.
+	// Read and changed on the session's loop, as live is.
+	manualMode bool
 
 	// mu guards the session configuration updates go out on, and the warnings
 	// given once.
@@ -314,6 +326,7 @@ func (c *connector) PrepareSettings(delta any) error {
 	if !ok {
 		return nil
 	}
+	c.prepareModeSettings(d)
 	codes, ok := d.LanguageCodes.Value()
 	if !ok {
 		return nil
@@ -326,6 +339,32 @@ func (c *connector) PrepareSettings(delta any) error {
 	return nil
 }
 
+// prepareModeSettings drops what an update cannot do to manual mode. Outside
+// manual mode, the turn silences set for the pipeline deciding the turns would
+// end turns on every short pause, so a session cannot enter it. An explicit
+// "manual" stays, so what it cannot run with is dropped.
+func (c *connector) prepareModeSettings(d *STTSettings) {
+	mode, modeGiven := d.Mode.Value()
+	if modeGiven && mode == modeManual && !c.manualMode {
+		slog.Warn("assemblyai: ignoring the mode update, switching into \"manual\" is only " +
+			"supported when the service is built")
+		d.Mode = settings.Opt[string]{}
+		modeGiven = false
+	}
+	if c.live.Mode.Or("") != modeManual || (modeGiven && mode != modeManual) {
+		return
+	}
+	if d.SpeakerLabels.Or(false) {
+		slog.Warn("assemblyai: ignoring the speaker_labels update, mode \"manual\" doesn't support it yet")
+		d.SpeakerLabels = settings.Opt[bool]{}
+	}
+	if model, ok := d.Model.Value(); ok && !isManualModeModel(model) {
+		slog.Warn("assemblyai: ignoring the model update, mode \"manual\" isn't supported with it",
+			"model", model)
+		d.Model = settings.Opt[string]{}
+	}
+}
+
 // UpdateSettings applies a change the way AssemblyAI takes it. A change to a
 // setting it reads when a connection opens reopens the session, whose URL
 // carries the agent context and the declared languages as they stand too.
@@ -333,6 +372,12 @@ func (c *connector) PrepareSettings(delta any) error {
 // session in an UpdateConfiguration, and a new speaker format applies to the
 // next transcript.
 func (c *connector) UpdateSettings(_ context.Context, changed settings.Changed) (bool, error) {
+	if c.manualMode && !usesManualMode(c.live, c.cfg.forceTurns()) {
+		// A preset, a model without manual mode, or speaker labels left it.
+		// Each is a connection setting, so the reopen below applies this.
+		c.manualMode = false
+		forceTurnSettings(c.live, isU3ProModel(c.model()))
+	}
 	if len(changed.Except(fieldAgentContext, fieldLanguageCodes, fieldSpeakerFormat)) > 0 {
 		return true, nil
 	}
@@ -460,7 +505,7 @@ func (c *connector) forget(s *stream) {
 
 // buildQuery builds the streaming query string from the settings as they
 // stand. The U3 Pro-only settings are sent to U3 Pro models alone.
-func buildQuery(cfg *Config, s *STTSettings, sampleRate int) url.Values {
+func buildQuery(cfg *Config, s *STTSettings, manual bool, sampleRate int) url.Values {
 	q := url.Values{}
 	q.Set("sample_rate", strconv.Itoa(sampleRate))
 	q.Set("encoding", cfg.Encoding)
@@ -488,7 +533,11 @@ func buildQuery(cfg *Config, s *STTSettings, sampleRate int) url.Values {
 		query.SetIntOpt(q, "previous_context_n_turns", s.PreviousContextNTurns.Ptr())
 		query.SetStrOpt(q, "voice_focus", s.VoiceFocus.Or(""))
 		query.SetFloatOpt(q, "voice_focus_threshold", s.VoiceFocusThreshold.Ptr())
-		query.SetStrOpt(q, "mode", s.Mode.Or(""))
+		mode := s.Mode.Or("")
+		if manual {
+			mode = modeManual
+		}
+		query.SetStrOpt(q, "mode", mode)
 		if text, ok := s.AgentContext.Value(); ok {
 			q.Set(fieldAgentContext, clipAgentContext(text))
 		}
@@ -601,7 +650,7 @@ func resolveLanguage(l language.Language) string {
 func (c *connector) WebsocketOptions() wsservice.Options { return c.cfg.Websocket }
 
 func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, error) {
-	q := buildQuery(&c.cfg, c.live, sampleRate)
+	q := buildQuery(&c.cfg, c.live, c.manualMode, sampleRate)
 
 	conn, err := c.cfg.Websocket.Dial(ctx, c.cfg.BaseURL+"?"+q.Encode(), authHeader(c.cfg.APIKey), readLimit)
 	if err != nil {
@@ -804,31 +853,44 @@ func (s *stream) Recv() ([]stt.Result, error) {
 		default:
 			continue
 		}
-		if m.Transcript == "" {
-			continue
+		if res := s.turnResults(m, data); res != nil {
+			return res, nil
 		}
-		var raw map[string]any
-		_ = json.Unmarshal(data, &raw)
-		lang := turnLanguage(m)
-		if !s.finalTurn(m) {
-			return []stt.Result{{Text: m.Transcript, Language: lang, Raw: raw}}, nil
-		}
-		res := turnRuns(m)
-		for i := range res {
-			res[i].Language, res[i].Raw = lang, raw
-		}
-		last := &res[len(res)-1]
-		if s.forceTurns {
-			// The pipeline decides where the turn ends: the turn closes the
-			// utterance only as the answer to a ForceEndpoint.
-			last.EndOfTurn = false
-			last.FromFinalize = m.TurnIsFormatted
-		} else {
-			last.Speech = stt.SpeechStopped
-		}
-		s.endedTurns = append(s.endedTurns, res)
-		return res, nil
 	}
+}
+
+// turnResults maps a Turn message to results, nil for one that carries none.
+func (s *stream) turnResults(m turnMessage, data []byte) []stt.Result {
+	if m.Transcript == "" {
+		// A ForceEndpoint gets a final even when nothing was said since the
+		// last one. It still confirms the finalize, so the user turn does not
+		// wait out the STT timeout for a transcript that is not coming.
+		if s.forceTurns && s.finalTurn(m) {
+			return []stt.Result{{Final: true, FromFinalize: true, PushFinalized: true}}
+		}
+		return nil
+	}
+	var raw map[string]any
+	_ = json.Unmarshal(data, &raw)
+	lang := turnLanguage(m)
+	if !s.finalTurn(m) {
+		return []stt.Result{{Text: m.Transcript, Language: lang, Raw: raw}}
+	}
+	res := turnRuns(m)
+	for i := range res {
+		res[i].Language, res[i].Raw = lang, raw
+	}
+	last := &res[len(res)-1]
+	if s.forceTurns {
+		// The pipeline decides where the turn ends: the turn closes the
+		// utterance only as the answer to a ForceEndpoint.
+		last.EndOfTurn = false
+		last.FromFinalize = m.TurnIsFormatted
+	} else {
+		last.Speech = stt.SpeechStopped
+	}
+	s.endedTurns = append(s.endedTurns, res)
+	return res
 }
 
 // announceEndedTurns fires EventEndOfTurn for each turn pushed since the last

@@ -43,10 +43,10 @@ func TestTurnDetectionModeNeedsAU3ProModel(t *testing.T) {
 }
 
 // TestForcedTurnSettings checks the turn silences sent while the pipeline
-// decides the turns: on a U3 Pro model the maximum always matches the minimum,
-// 100 ms unless set; any other model has its semantic turn detection off and a
-// minimum of 160 ms; and AssemblyAI's own turn detection leaves both to the
-// server.
+// decides the turns on a model without manual mode: on a U3 Pro model the
+// maximum always matches the minimum, 100 ms unless set; any other model has its
+// semantic turn detection off and a minimum of 160 ms; and AssemblyAI's own turn
+// detection leaves both to the server.
 func TestForcedTurnSettings(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -54,13 +54,13 @@ func TestForcedTurnSettings(t *testing.T) {
 		cfg  Config
 		want map[string]string
 	}{
-		{"default", Config{}, map[string]string{
+		{"default", Config{Model: u3RtPro}, map[string]string{
 			"min_turn_silence": "100", "max_turn_silence": "100",
 		}},
-		{"min set", Config{MinTurnSilence: new(300)}, map[string]string{
+		{"min set", Config{Model: u3RtPro, MinTurnSilence: new(300)}, map[string]string{
 			"min_turn_silence": "300", "max_turn_silence": "300",
 		}},
-		{"max overridden", Config{MaxTurnSilence: new(900)}, map[string]string{
+		{"max overridden", Config{Model: u3RtPro, MaxTurnSilence: new(900)}, map[string]string{
 			"min_turn_silence": "100", "max_turn_silence": "100",
 		}},
 		{"universal streaming", Config{Model: universalStreaming}, map[string]string{

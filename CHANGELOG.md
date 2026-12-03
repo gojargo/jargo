@@ -10,6 +10,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **AssemblyAI transcription runs in AssemblyAI's manual mode by default.**
+  With the pipeline deciding the turns (`VADForceTurnEndpoint`, the default)
+  and the default `assemblyai-stt-3-7-realtime-agent` model, the session opens
+  with `mode=manual`: AssemblyAI ends no turns on its own, each VAD stop's
+  ForceEndpoint ends the turn, and the turn silences are left to the server
+  (no more 100 ms defaults), so a short pause no longer splits a turn. Set a
+  `Mode` preset to keep AssemblyAI's turn detection running under the
+  ForceEndpoint as before. `Mode: "manual"` can also be set explicitly; it
+  requires that model and `VADForceTurnEndpoint`, and does not support
+  `SpeakerLabels` yet.
+
+### Fixed
+
+- **AssemblyAI** sends the audio held short of a whole chunk ahead of each
+  ForceEndpoint, so the final covers the end of the turn; a tail under 20 ms
+  (the shortest chunk AssemblyAI accepts) starts the next chunk instead. The
+  last tail is padded to 20 ms as the session terminates. A ForceEndpoint with
+  nothing to end now confirms the finalize, so the user turn no longer waits
+  out the transcription timeout.
+- **Cartesia, Sarvam and AssemblyAI transcription** no longer report a send
+  error for audio that reaches a connection the server has just closed: it is
+  dropped, as audio for a closed connection always was. Sarvam's realtime
+  transcription no longer buffers audio once its connection is closed.
+
 ### Removed
 
 - **The cgo binding of the ONNX Runtime.** A build with cgo on used to bind

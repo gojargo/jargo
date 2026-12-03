@@ -61,6 +61,28 @@ var errTurnDetectionNotSupported = errors.New("assemblyai: turn detection mode r
 //nolint:gochecknoglobals // sentinel error
 var errPromptNotSupported = errors.New("assemblyai: prompt is only supported by U3 Pro models")
 
+// errManualMode is returned for a manual mode the session could not run in.
+//
+//nolint:gochecknoglobals // sentinel error
+var errManualMode = errors.New("assemblyai: mode \"manual\"")
+
+// manualModeModelPrefixes name the speech models that accept mode "manual",
+// where the client ends every turn with ForceEndpoint. The server rejects
+// manual mode for any other model with error 3006.
+//
+//nolint:gochecknoglobals // fixed table
+var manualModeModelPrefixes = []string{"assemblyai-stt-3-7-realtime-agent"}
+
+// isManualModeModel reports whether model accepts mode "manual".
+func isManualModeModel(model string) bool {
+	for _, p := range manualModeModelPrefixes {
+		if strings.HasPrefix(model, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // u3ProModelPrefixes name the Universal-3 Pro streaming variants: the u3-rt-pro
 // family, the universal-3-5-pro and universal-3-6-pro releases (with any
 // suffixed release of each), and assemblyai-stt-3-7-realtime-agent. They all
@@ -115,8 +137,12 @@ type Config struct {
 	// true.
 	//
 	// When true, the pipeline's turn detection (a VAD with a smart-turn
-	// analyzer, say) decides, and AssemblyAI is made to return its finals as
-	// soon as it can. On a U3 Pro model MinTurnSilence defaults to 100 ms and
+	// analyzer, say) decides, and each VADUserStoppedSpeakingFrame sends a
+	// ForceEndpoint. On assemblyai-stt-3-7-realtime-agent with Mode unset, the
+	// session runs in mode "manual" (see Mode): AssemblyAI ends no turns on its
+	// own, each ForceEndpoint ends the turn, and the turn silences are left to
+	// the server. Otherwise AssemblyAI is made to return its finals as soon as
+	// it can, with the ForceEndpoint as the ceiling. On a U3 Pro model MinTurnSilence defaults to 100 ms and
 	// MaxTurnSilence is always set to match it, so the two do not both detect
 	// the turn; on any other model EndOfTurnConfidenceThreshold is 1.0 and
 	// MinTurnSilence 160 ms. Each VADUserStoppedSpeakingFrame sends a
@@ -228,8 +254,29 @@ type Config struct {
 	// default.
 	VoiceFocusThreshold *float64 `validate:"omitempty,min=0,max=1"`
 	// Mode trades accuracy against turn-finalization latency: "min_latency",
-	// "balanced" (the server default) or "max_accuracy". Empty omits it.
-	Mode string `validate:"omitempty,oneof=min_latency balanced max_accuracy"`
+	// "balanced" (the server default) or "max_accuracy". Empty omits it, unless
+	// the pipeline deciding the turns picks "manual" as below.
+	//
+	// "manual" turns AssemblyAI's turn detection off so the pipeline decides
+	// where each turn ends: at every VAD stop the service sends its buffered
+	// audio and a ForceEndpoint, and AssemblyAI answers with exactly one final
+	// for the turn, empty when nothing was said since the last one. Pauses
+	// shorter than the VAD's stop time do not end the turn, so entities such as
+	// phone numbers stay in one final. Without a ForceEndpoint, the server ends
+	// a turn only after MaxTurnSilence of silence (10000 ms by default in this
+	// mode) or 60 seconds of speech; MinTurnSilence ends no turns, so leave it
+	// unset. See
+	// https://www.assemblyai.com/docs/streaming/turn-detection#manual-mode.
+	//
+	// With VADForceTurnEndpoint on and Mode empty, the service uses "manual" on
+	// its own with the assemblyai-stt-3-7-realtime-agent model, unless
+	// SpeakerLabels is on. Set a preset to keep AssemblyAI's turn detection
+	// running under the VAD's ForceEndpoint. Setting "manual" explicitly
+	// requires VADForceTurnEndpoint and that model, and does not support
+	// SpeakerLabels yet. Manual mode is decided when the service is built: an
+	// update can leave it (a preset, a model without it, or speaker labels), but
+	// not enter it.
+	Mode string `validate:"omitempty,oneof=min_latency balanced max_accuracy manual"`
 	// ExtraQuery sets arbitrary additional query parameters not modeled above
 	// (e.g. U3 Pro-only options); values override any param of the same name.
 	ExtraQuery map[string]string
@@ -254,6 +301,23 @@ func (cfg Config) Validate() error {
 	if !cfg.forceTurns() && !isU3ProModel(model) {
 		return fmt.Errorf("%w for SpeechStarted support: set VADForceTurnEndpoint for %s, "+
 			"or use the %s model", errTurnDetectionNotSupported, model, defaultModel)
+	}
+	if cfg.Mode == modeManual {
+		if !isManualModeModel(model) {
+			return fmt.Errorf("%w is only supported with the %s model, not %q",
+				errManualMode, strings.Join(manualModeModelPrefixes, ", "), model)
+		}
+		if !cfg.forceTurns() {
+			// Nothing would send ForceEndpoint, so turns would only end after
+			// MaxTurnSilence.
+			return fmt.Errorf("%w requires VADForceTurnEndpoint: the pipeline's VAD ends each turn "+
+				"with a ForceEndpoint", errManualMode)
+		}
+		if cfg.SpeakerLabels != nil && *cfg.SpeakerLabels {
+			// The server applies its speaker-label turn defaults instead of
+			// manual mode.
+			return fmt.Errorf("%w can't be combined with SpeakerLabels yet", errManualMode)
+		}
 	}
 	if cfg.Prompt != "" && !isU3ProModel(model) {
 		return fmt.Errorf("%w: the server rejects it for model %s; use KeytermsPrompt instead, "+
