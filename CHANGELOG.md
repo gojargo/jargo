@@ -35,6 +35,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   error for audio that reaches a connection the server has just closed: it is
   dropped, as audio for a closed connection always was. Sarvam's realtime
   transcription no longer buffers audio once its connection is closed.
+- **Streaming transcription** keeps sending audio after one send fails. The
+  service used to stop feeding a session after its first failed send until the
+  session was replaced; only that chunk is lost now, and a provider that
+  reports its failed sends reports each of them.
 
 ### Removed
 

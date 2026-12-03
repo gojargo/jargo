@@ -520,14 +520,6 @@ type StreamService struct {
 	// the rate of the audio it converts. Only the frame path uses them.
 	sendResampler *resample.Resampler
 	resampleFrom  int
-	// sendFailed records that the session refused the audio it was last given,
-	// which takes it out of use until the read loop replaces it. Writing on
-	// indefinitely is how a call goes quiet with nothing in the log to say
-	// whether the provider heard nothing or the audio never reached it, and
-	// repeating the send would repeat the warning for every 20ms of speech.
-	// What the session no longer takes is still audio the call submitted, so it
-	// still counts towards usage.
-	sendFailed bool
 	// sessionCancel ends the current session, replaced on every reconnect.
 	sessionCancel context.CancelFunc
 	// readCancel ends the read loop, and with it the whole connection. It
@@ -1092,7 +1084,6 @@ func (s *StreamService) ConnectWebsocket(ctx context.Context) error {
 	s.mu.Lock()
 	s.stream = stream
 	s.sessionCancel = cancel
-	s.sendFailed = false
 	s.mu.Unlock()
 	// The base holds the session's connection, and aborts the one it replaces
 	// if that is still open.
@@ -1406,7 +1397,6 @@ func (s *StreamService) send(audio []byte) {
 		return
 	}
 	stream := s.stream
-	failed := s.sendFailed
 	// Stamped whether or not there is a session to send on: audio arriving is
 	// what says the call is not idle, and a session that opens a moment later
 	// has no catching up to do.
@@ -1417,20 +1407,16 @@ func (s *StreamService) send(audio []byte) {
 		s.audioBytes += int64(len(audio))
 	}
 	s.mu.Unlock()
-	if stream == nil || failed {
+	if stream == nil {
 		return
 	}
 	var err error
 	s.callProvider(func() { err = stream.Send(audio) })
 	if err != nil {
-		// The session is gone as far as the audio is concerned. Reopening it is
-		// the read loop's job, which the same failure ends; this only says so
-		// once, and stops feeding a session that is not listening.
+		// Only this audio is given up on. The next chunk is sent again, and
+		// reopening a session that is gone is the read loop's job.
 		slog.Warn("sending audio to the transcription session failed",
 			"service", s.Name(), "err", err)
-		s.mu.Lock()
-		s.sendFailed = true
-		s.mu.Unlock()
 		// A provider that reports a failed send has it pushed as an error too.
 		if r, ok := stream.(SendErrorReporter); ok {
 			s.PushError(context.Background(), r.SendErrorMessage(err), err)
