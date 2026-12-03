@@ -1008,6 +1008,12 @@ func (s *stream) Drain() (time.Duration, error) {
 	return terminationTimeout, nil
 }
 
+// DrainTimedOut reports a Termination that did not arrive within
+// terminationTimeout, implementing stt.DrainTimeoutReporter.
+func (s *stream) DrainTimedOut() {
+	slog.Warn("assemblyai: timed out waiting for termination message from server")
+}
+
 // Close closes the socket. The session is terminated by Drain as the service
 // ends it; a session closed to replace it after it dropped is just closed.
 func (s *stream) Close() error {
@@ -1037,4 +1043,5 @@ var (
 	_ stt.Describer              = (*connector)(nil)
 	_ stt.Finalizer              = (*stream)(nil)
 	_ stt.Drainer                = (*stream)(nil)
+	_ stt.DrainTimeoutReporter   = (*stream)(nil)
 )

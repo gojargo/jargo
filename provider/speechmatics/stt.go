@@ -752,6 +752,12 @@ func (s *stream) Drain() (time.Duration, error) {
 	return endOfStreamTimeout, nil
 }
 
+// DrainTimedOut reports an EndOfTranscript that did not arrive within
+// endOfStreamTimeout, implementing stt.DrainTimeoutReporter.
+func (s *stream) DrainTimedOut() {
+	slog.Warn("speechmatics stt: timeout while closing the Speechmatics client connection")
+}
+
 // Close closes the socket. A session the service did not drain first, one
 // closed to replace it after it dropped or failed, is still sent EndOfStream
 // first, as every session is ended, but there is no read left to wait on its

@@ -39,6 +39,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   service used to stop feeding a session after its first failed send until the
   session was replaced; only that chunk is lost now, and a provider that
   reports its failed sends reports each of them.
+- **AssemblyAI and Speechmatics transcription** log a warning when the server
+  does not acknowledge the end of the session in time (the Termination or the
+  EndOfTranscript); it was logged at debug level. A provider reports this
+  through the new optional `stt.DrainTimeoutReporter`.
 
 ### Removed
 

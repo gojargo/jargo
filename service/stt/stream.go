@@ -300,6 +300,14 @@ type Drainer interface {
 	Drain() (window time.Duration, err error)
 }
 
+// DrainTimeoutReporter is an optional interface a Drainer implements to report,
+// in its own words and at the level the provider gives it, a drain whose window
+// passed before the session finished. DrainTimedOut is called once the service
+// stops waiting. Without it the timeout is logged at debug level.
+type DrainTimeoutReporter interface {
+	DrainTimedOut()
+}
+
 // Stopper is an optional interface a Stream implements when the provider is to
 // be told the audio is over when the pipeline ends gracefully, and only then.
 // Stop is called on an EndFrame, before the session is torn down; a CancelFrame,
@@ -1039,16 +1047,25 @@ func (s *StreamService) drainSession() {
 	if window <= 0 {
 		return
 	}
+	timedOut := false
 	tasks.Await(func() {
 		timer := time.NewTimer(window)
 		defer timer.Stop()
 		select {
 		case <-task.Done():
 		case <-timer.C:
-			slog.Debug("the transcription session did not finish within its drain window",
-				"service", s.Name(), "window", window)
+			timedOut = true
 		}
 	})
+	if !timedOut {
+		return
+	}
+	if r, ok := stream.(DrainTimeoutReporter); ok {
+		s.callProvider(r.DrainTimedOut)
+		return
+	}
+	slog.Debug("the transcription session did not finish within its drain window",
+		"service", s.Name(), "window", window)
 }
 
 // ConnectWebsocket opens a transcription session. The read loop calls it for
