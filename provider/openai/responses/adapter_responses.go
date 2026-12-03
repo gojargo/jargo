@@ -7,10 +7,9 @@ package responses
 import (
 	"encoding/json"
 	"log/slog"
-	"slices"
-	"strings"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/provider/openai/chat"
 	"github.com/gojargo/jargo/service/llm/adapter"
 )
 
@@ -66,17 +65,28 @@ type InputItem struct {
 const (
 	ContentInputText  = "input_text"
 	ContentInputImage = "input_image"
+	ContentInputAudio = "input_audio"
 )
 
-// ContentPart is one part of a message's content: text, or an image given by a
-// data URL or a URL the API fetches.
+// ContentPart is one part of a message's content: text, an image given by a
+// data URL or a URL the API fetches, or audio.
 type ContentPart struct {
 	Type     string `json:"type"`
 	Text     string `json:"text,omitempty"`
 	ImageURL string `json:"image_url,omitempty"`
 	// Detail is how closely the model looks at an image: "auto" lets it
 	// decide.
-	Detail string `json:"detail,omitempty"`
+	Detail     string      `json:"detail,omitempty"`
+	InputAudio *InputAudio `json:"input_audio,omitempty"`
+}
+
+// InputAudio is the audio an input_audio part holds. The API does not take
+// audio input yet; the part is sent in the shape it announced for it.
+type InputAudio struct {
+	// Data is the audio file, base64-encoded.
+	Data string `json:"data"`
+	// Format is the audio file's format, such as "wav".
+	Format string `json:"format"`
 }
 
 // contentParts converts a universal message's list of parts.
@@ -90,6 +100,11 @@ func contentParts(parts []frames.ContentPart) []ContentPart {
 				detail = "auto"
 			}
 			out = append(out, ContentPart{Type: ContentInputImage, ImageURL: p.ImageURL, Detail: detail})
+		case frames.ContentPartInputAudio:
+			out = append(out, ContentPart{
+				Type:       ContentInputAudio,
+				InputAudio: &InputAudio{Data: p.InputAudio.Data, Format: p.InputAudio.Format},
+			})
 		default:
 			out = append(out, ContentPart{Type: ContentInputText, Text: p.Text})
 		}
@@ -319,38 +334,16 @@ func (*Adapter) ToProviderToolsFormat(schema frames.ToolsSchema) []Tool {
 	return append(out, custom...)
 }
 
-// MessagesForLogging implements adapter.LLMAdapter. A reasoning item's
-// encrypted content is opaque noise in a log, so it is elided.
+// MessagesForLogging implements adapter.LLMAdapter. It renders the
+// conversation in the universal form (see chat.UniversalMessagesForLogging),
+// with a reasoning item's encrypted content elided: it is opaque noise in a
+// log.
 func (a *Adapter) MessagesForLogging(convo *frames.LLMContext) []map[string]any {
-	params, err := a.LLMInvocationParams(convo, adapter.Options{})
-	if err != nil {
-		return nil
+	msgs := chat.UniversalMessagesForLogging(convo, a.IDForLLMSpecificMessages())
+	for _, m := range msgs {
+		if s, _ := m["encrypted_content"].(string); s != "" {
+			m["encrypted_content"] = "..."
+		}
 	}
-	out := make([]map[string]any, 0, len(params.Input))
-	for _, item := range params.Input {
-		if item.Type == ItemReasoning && item.EncryptedContent != "" {
-			item.EncryptedContent = "..."
-		}
-		// An image's data URL is bulk the log has no use for: the placeholder
-		// shows an image was sent.
-		if len(item.ContentParts) > 0 {
-			parts := slices.Clone(item.ContentParts)
-			for j := range parts {
-				if strings.HasPrefix(parts[j].ImageURL, "data:image/") {
-					parts[j].ImageURL = "data:image/..."
-				}
-			}
-			item.ContentParts = parts
-		}
-		raw, err := json.Marshal(item)
-		if err != nil {
-			continue
-		}
-		var got map[string]any
-		if err := json.Unmarshal(raw, &got); err != nil {
-			continue
-		}
-		out = append(out, got)
-	}
-	return out
+	return msgs
 }

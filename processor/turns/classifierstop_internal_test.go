@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/classifier"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 const settle = 100 * time.Millisecond
@@ -445,6 +446,25 @@ func TestClassifierStopContextAddsTheAssistantsLastMessage(t *testing.T) {
 	}
 }
 
+// TestClassifierStopContextJoinsTheTextPartsOfTheAssistantsLastMessage checks
+// an assistant message carrying its content as parts is read by its text.
+func TestClassifierStopContextJoinsTheTextPartsOfTheAssistantsLastMessage(t *testing.T) {
+	convo := frames.NewLLMContext("Be brief.")
+	convo.AddMessage(frames.Message{Role: frames.RoleAssistant, Content: []frames.ContentPart{
+		{Type: frames.ContentPartText, Text: "Where would"},
+		{Type: frames.ContentPartImageURL, ImageURL: "https://example.com/map.png"},
+		{Type: frames.ContentPartText, Text: "you go?"},
+	}})
+	convo.AddUserMessage("hmm")
+	h := newClassifierHarness(t, ClassifierStopConfig{Context: convo, LongTimeout: 5 * time.Second}, 0, 0, "long")
+	h.say("that's interesting")
+
+	want := []map[string]string{{"assistant": "Where would you go?", "user": "that's interesting"}}
+	if got := h.asked(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("asked = %v, want %v", got, want)
+	}
+}
+
 func TestClassifierStopEachClassificationPushesItsMetrics(t *testing.T) {
 	h := newClassifierHarness(t, ClassifierStopConfig{}, 0, 0, "complete")
 	h.say("book a table.")
@@ -675,5 +695,62 @@ func TestClassifierStopAFinalizationAfterTheWordsDoesNotWaitForTheSTTLatency(t *
 
 	if h.spy.stops() != 1 {
 		t.Fatalf("stops = %d, want 1", h.spy.stops())
+	}
+}
+
+// The classifier's event handlers take the controller's lock to push their
+// metrics, so cleaning the strategies up, which holds that lock, lets go of it
+// while it waits for the handlers still running.
+func TestClassifierStopCleanupWaitsForTheClassifierHandlersWithoutTheLock(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cleanup func(c *UserTurnController)
+	}{
+		{"Cleanup", func(c *UserTurnController) { c.Cleanup() }},
+		{"UpdateStrategies", func(c *UserTurnController) {
+			if err := c.UpdateStrategies(UserTurnStrategies{}); err != nil {
+				t.Error(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loop := tasks.New(tasks.Config{})
+			defer loop.Close()
+
+			cls := newFakeClassifier(0)
+			cs, err := NewClassifierStop(ClassifierStopConfig{Classifier: cls})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := NewUserTurnController(UserTurnStrategies{Stop: []StopStrategy{cs}}, 0)
+			pushed := make(chan frames.Frame, 1)
+			c.SetHooks(ControllerHooks{
+				Push: func(_ context.Context, f frames.Frame, _ processor.Direction) { pushed <- f },
+			})
+			if err := c.Setup(t.Context(), processor.Setup{TaskManager: tasks.NewManager(loop)}); err != nil {
+				t.Fatal(err)
+			}
+
+			// The metrics handler has not run yet when the cleanup starts.
+			runWithin(t, loop, tc.name, func() {
+				cls.Events().Call(t.Context(), classifier.EventMetrics, cls, []frames.MetricsData{})
+				tc.cleanup(c)
+			})
+			select {
+			case f := <-pushed:
+				if _, ok := f.(*frames.MetricsFrame); !ok {
+					t.Errorf("pushed %T, want the classification's MetricsFrame", f)
+				}
+			default:
+				t.Error("the cleanup returned before the metrics handler ran")
+			}
+			cls.mu.Lock()
+			cleanedUp := cls.cleanedUp
+			cls.mu.Unlock()
+			if !cleanedUp {
+				t.Error("the classifier was not cleaned up")
+			}
+			runWithin(t, loop, "cleaning up", c.Cleanup)
+		})
 	}
 }

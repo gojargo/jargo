@@ -1,5 +1,5 @@
 // The LLM adapter in this file converts a universal conversation into the request
-// Anthropic takes, and with it Bedrock, which serves the same models.
+// Anthropic takes.
 
 package anthropic
 
@@ -207,6 +207,14 @@ func contentBlocks(m frames.Message) []sdk.ContentBlockParamUnion {
 				continue
 			}
 			blocks = append(blocks, block)
+		case frames.ContentPartInputAudio:
+			// Anthropic takes no audio. The part is sent as it stands, so the
+			// request is refused with Anthropic's own error rather than the audio
+			// being silently lost.
+			blocks = append(blocks, param.Override[sdk.ContentBlockParamUnion](map[string]any{
+				"type":        string(frames.ContentPartInputAudio),
+				"input_audio": map[string]any{"data": p.InputAudio.Data, "format": p.InputAudio.Format},
+			}))
 		default:
 			blocks = append(blocks, sdk.NewTextBlock(text(p.Text)))
 		}
@@ -510,24 +518,42 @@ func (a *Adapter) MessagesForLogging(convo *frames.LLMContext) []map[string]any 
 		if err := json.Unmarshal(raw, &got); err != nil {
 			continue
 		}
-		elideImageData(got)
+		elideForLogging(got)
 		out = append(out, got)
 	}
 	return out
 }
 
-// elideImageData replaces the data of every image a logged message carries
-// with a short placeholder, so a log shows that an image was sent without
-// carrying its bytes.
-func elideImageData(msg map[string]any) {
+// elided stands in for a value left out of a logged message.
+const elided = "..."
+
+// elideForLogging replaces the bulky and opaque values a logged message
+// carries with a short placeholder: the data of an image or of an inline
+// document, and a thinking block's signature. The log still shows what was
+// sent.
+func elideForLogging(msg map[string]any) {
 	blocks, _ := msg["content"].([]any)
 	for _, b := range blocks {
 		block, _ := b.(map[string]any)
-		if block["type"] != "image" {
+		if block == nil {
 			continue
 		}
-		if source, ok := block["source"].(map[string]any); ok {
-			source["data"] = "..."
+		if block["type"] == "image" {
+			if source, ok := block["source"].(map[string]any); ok {
+				source["data"] = elided
+			}
+		}
+		if block["type"] == "thinking" {
+			if sig, _ := block["signature"].(string); sig != "" {
+				block["signature"] = elided
+			}
+		}
+		if block["type"] == "document" {
+			if source, ok := block["source"].(map[string]any); ok {
+				if _, ok := source["data"]; ok {
+					source["data"] = elided
+				}
+			}
 		}
 	}
 }

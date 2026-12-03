@@ -3,6 +3,7 @@ package aggregators_test
 import (
 	"context"
 	"encoding/json"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -499,4 +500,84 @@ func TestAssistantAggregatorCancelBeforeTheCallRunsLeavesItRunning(t *testing.T)
 	}
 	task.Cancel(context.Background(), "test over")
 	<-runDone
+}
+
+// A call that times out while a sibling from the same response is still running
+// settles without running inference. The sibling's result then runs it once,
+// with both settled, and leaves no call in progress.
+func TestFunctionCallCancelRunLLMWaitsForGroup(t *testing.T) {
+	h := newAssistantHarness(t, frames.NewLLMContext(""))
+	args := json.RawMessage(`{"location":"Los Angeles"}`)
+
+	h.task.QueueFrames([]frames.Frame{
+		frames.NewFunctionCallInProgressFrame("1", "get_weather", args, false, "group-1"),
+		frames.NewFunctionCallInProgressFrame("2", "get_restaurant", args, true, "group-1"),
+	})
+	settle()
+	cancel := frames.NewFunctionCallCancelFrame("1", "get_weather")
+	cancel.RunLLM = true
+	h.task.QueueFrame(cancel)
+	settle()
+	if got := h.generations(); got != 0 {
+		t.Fatalf("generation ran %d times while a sibling was running, want 0", got)
+	}
+	h.task.QueueFrame(frames.NewFunctionCallResultFrame("2", "get_restaurant", args, `{"name":"Pasta Place"}`))
+	settle()
+
+	if got := h.generations(); got != 1 {
+		t.Errorf("generation ran %d times, want once for the group", got)
+	}
+	h.mu.Lock()
+	down := downstreamTypes(h.down)
+	h.mu.Unlock()
+	if len(down) != 0 {
+		t.Errorf("reached the end %v, want nothing", down)
+	}
+	if h.assistant.HasFunctionCallsInProgress() {
+		t.Error("calls still in progress, want none once the group settled")
+	}
+}
+
+// A result's OnContextUpdated runs once the result is in the conversation.
+func TestFunctionCallOnContextUpdated(t *testing.T) {
+	convo := frames.NewLLMContext("")
+	h := newAssistantHarness(t, convo)
+	args := json.RawMessage(`{"location":"Los Angeles"}`)
+
+	var updated atomic.Bool
+	h.task.QueueFrame(frames.NewFunctionCallInProgressFrame("1", "get_weather", args, true, ""))
+	settle()
+	result := frames.NewFunctionCallResultFrame("1", "get_weather", args, `{"conditions":"Sunny"}`)
+	result.Properties = &frames.FunctionCallResultProperties{
+		OnContextUpdated: func(context.Context) error {
+			// The callback runs once the result is in, so the conversation
+			// already says so when it does.
+			if got := toolResults(convo.Messages()); len(got) == 1 && got[0].Content == `{"conditions":"Sunny"}` {
+				updated.Store(true)
+			}
+			return nil
+		},
+	}
+	h.task.QueueFrame(result)
+	settle()
+
+	msgs := convo.Messages()
+	if len(msgs) == 0 {
+		t.Fatal("the conversation is empty")
+	}
+	last := msgs[len(msgs)-1]
+	var content map[string]string
+	if len(last.ToolResults) != 1 || json.Unmarshal([]byte(last.ToolResults[0].Content), &content) != nil ||
+		content["conditions"] != "Sunny" {
+		t.Errorf("last message = %+v, want the call's result", last)
+	}
+	if !updated.Load() {
+		t.Error("OnContextUpdated did not run after the result was in the conversation")
+	}
+	h.mu.Lock()
+	down := downstreamTypes(h.down)
+	h.mu.Unlock()
+	if len(down) != 0 {
+		t.Errorf("reached the end %v, want nothing", down)
+	}
 }

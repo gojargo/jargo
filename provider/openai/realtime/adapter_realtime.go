@@ -203,23 +203,8 @@ func functionFormat(t frames.Tool) map[string]any {
 }
 
 // MessagesForLogging implements adapter.LLMAdapter. It renders the
-// conversation's messages in the universal form, as the session receives them
-// before they are packed.
+// conversation in the universal form, as the session receives it before it is
+// packed (see chat.UniversalMessagesForLogging).
 func (a *Adapter) MessagesForLogging(convo *frames.LLMContext) []map[string]any {
-	msgs, err := chat.ToMessages(convo.MessagesFor(a.IDForLLMSpecificMessages()), false)
-	if err != nil {
-		return nil
-	}
-	out := make([]map[string]any, 0, len(msgs))
-	for _, m := range msgs {
-		raw, err := json.Marshal(m)
-		if err != nil {
-			continue
-		}
-		var got map[string]any
-		if json.Unmarshal(raw, &got) == nil {
-			out = append(out, got)
-		}
-	}
-	return out
+	return chat.UniversalMessagesForLogging(convo, a.IDForLLMSpecificMessages())
 }

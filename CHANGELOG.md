@@ -314,8 +314,89 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   application's own local: embedded alongside its band base, it keeps the
   message on the local bus, so a network bus and a proxy never forward it. Only
   the bus's own messages could be local before.
+- **Audio messages in the conversation.** `frames.CreateAudioMessage` builds a
+  message holding audio frames joined into one WAV file, as an `input_audio`
+  content part (`frames.ContentPartInputAudio`, carrying a
+  `frames.ContentInputAudio` of base64 data and its format) after a text part,
+  "Audio follows" unless given; `LLMContext.AddAudioFramesMessage` appends one
+  from the user. The audio is encoded off the session's loop.
+  `RemoveInvalidFileMessage` leaves an audio message alone.
+- **Messages with large values shortened, for a log or a trace.**
+  `LLMContext.Messages` and `MessagesFor` take an optional
+  `frames.MessagesOptions`; with `TruncateLargeValues` set they return a copy
+  in which an image's data URL becomes `data:image/...`, the data of an audio
+  part or an inline file becomes `...`, and every string over 100 characters
+  in a provider's own message is cut to its first 100 followed by
+  `...(N chars)`. The native message keeps its type, so its adapter can still
+  read it.
+- **The OpenAI adapters send audio parts.** The chat-completions adapter (and
+  every OpenAI-compatible provider built on it, and the Realtime adapter's
+  packed history) sends an `input_audio` part as `chat.ContentPart.InputAudio`,
+  the shape the API takes. The Responses adapter sends it as it stands
+  (`responses.ContentPart.InputAudio`), for when the API takes audio.
+- **The Anthropic adapter passes audio parts through.** Anthropic takes no
+  audio: an `input_audio` part is sent as it stands, so the request is refused
+  with Anthropic's error rather than the audio becoming an `(empty)` text
+  block.
+- **The Google adapters send audio parts.** Gemini (and Gemini Live, built on
+  it) sends an `input_audio` part as inline `audio/wav` data; Gemini
+  Interactions sends it as an `audio` content item.
+- **An eval context keeps its audio parts.** The eval serializer reads an
+  `input_audio` part of an `eval-context` message; it was dropped.
+- **The conversation token estimate counts audio.**
+  `align.EstimateContextTokens` counts 32 tokens a second of an `input_audio`
+  part, its duration read from the byte rate in its WAV header whatever its
+  format says; a part that is not a readable WAV counts nothing.
 
 ### Changed
+
+- **Breaking:** **Amazon Bedrock runs on the Converse API**
+  (`provider/aws/bedrock`). The service streams through ConverseStream and
+  answers a one-shot inference through Converse, so it runs every model
+  Bedrock serves through Converse (Amazon Nova, Claude, Llama, Mistral and the
+  rest), where it ran Claude alone through the Anthropic Messages API. It has an
+  adapter of its own (`bedrock.Adapter`) and settings of its own
+  (`bedrock.LLMSettings`). What changes for a caller:
+  - `bedrock.LLMService` no longer embeds `*anthropic.LLMService`, and a
+    settings update for it carries a `*bedrock.LLMSettings`.
+  - `Config.Model` is optional and defaults to `us.amazon.nova-lite-v1:0`. The
+    region defaults to `us-east-1` when neither the config nor the AWS chain
+    names one.
+  - `Config.MaxTokens` unset leaves the model's default rather than 1024.
+  - `Config.EnablePromptCaching` is a `bool`, off by default. On, it puts
+    cache points after the system prompt and the tools.
+    `frames.LLMEnablePromptCachingFrame` turns it on and off.
+  - `Config.TopK` and `Config.RequestTimeout` are removed. A model-specific
+    field goes in the new `Config.AdditionalModelRequestFields`, and the
+    client's HTTP timeouts in `Config.ClientOptions`.
+  - New: `StopSequences`, `Latency` (`"standard"` or `"optimized"`), `Effort`
+    (sent as `outputConfig.effort`), `RetryOnTimeout` and `RetryTimeout`.
+  - A message written for Bedrock is an `"aws"` message in Converse's JSON
+    shape, and a thought is asked back as an `"aws"` message, sent as a
+    `reasoningContent` block.
+  - An `input_audio` part is left out of the request, since ConverseStream
+    refuses audio for every model.
+  - Files are sent as image, video or document blocks; an `s3://` file URL is
+    passed through, and any other file URL fails the conversion.
+  - A conversation holding tool calls but advertising no tools is sent a
+    placeholder `no_operation` tool, whose calls are ignored.
+  - The `<thinking>` text Amazon Nova (v1) models write ahead of a tool call is
+    pushed as a thought, not spoken.
+  - A response cut short by an interruption reports its usage with the
+    completion counted from an estimate.
+
+- **The OpenAI adapters log the universal conversation, large values
+  shortened.** The chat-completions, Responses and Realtime adapters render
+  what they log and trace (the LLM span's `input`) with
+  `chat.UniversalMessagesForLogging`: the system prompt and the conversation's
+  messages, read with `frames.MessagesOptions.TruncateLargeValues`, in the
+  chat-completions shape. Audio data and inline file data no longer reach the
+  log in full, and nor do long strings in a provider's own message. Responses
+  logs the universal messages rather than its input items, with a reasoning
+  item's encrypted content still elided; Realtime now includes the system
+  prompt.
+- **Anthropic logs elide thinking signatures and document data**, as well as
+  image data.
 
 - **The proxies read their socket as a task of the worker.** `proxy.Client`
   and `proxy.Server` run their receive loop as `<worker>::receive_loop` on the
@@ -591,6 +672,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `eou_timeout_ms`, emotion and gender detection, ITN normalization,
   `no_format_delay` and `speaker_format`; diarized finals are split by speaker,
   and pulse-2 is English-only. The language now defaults to English.
+- **Breaking:** `turns.WakePhraseStart` reports a wake phrase and its timeout
+  as events, `turns.EventWakePhraseDetected` (carrying the phrase) and
+  `turns.EventWakePhraseTimeout`, on `Events()`, in place of
+  `WakePhraseStartConfig.OnWakePhraseDetected` and `OnWakePhraseTimeout`. Each
+  handler runs as a task of its own, so it may push a frame or wait without
+  holding up turn handling, where the callbacks ran with the turn lock held.
+  Every start strategy now has an event registry (`StartStrategyBase.Events`).
+  Cleaning a strategy up does not wait for its handlers still running.
 
 ### Deprecated
 
@@ -614,6 +703,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Removed
 
+- **Breaking:** **`anthropic.Config.OmitInterleavedThinkingBeta`** is removed.
+  It existed for the Bedrock service, which no longer runs on the Anthropic
+  one; every Anthropic request carries the interleaved-thinking beta.
+
+- **Breaking:** **`chat.ElideImageData`** is removed. The data of an image is
+  elided as the conversation is read for logging
+  (`frames.MessagesOptions.TruncateLargeValues`).
+
 - **Breaking:** **`llmworker.Worker.Tools`** is removed. `BuildTools` gives
   what the worker advertises.
 
@@ -621,6 +718,30 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `TextFrame` that `frames.AsTextFrame` returns instead.
 
 ### Fixed
+
+- **Cleaning up or replacing the turn strategies no longer deadlocks on a
+  classifier's metrics.** `turns.ClassifierStop` cleans its classifier up, which
+  waits for the classifier's event handlers still running, and its own metrics
+  handler takes the turn controller's lock to push the `MetricsFrame`. The
+  controller held that lock across the wait, so `UserTurnController.Cleanup` or
+  `UpdateStrategies` right after a classification hung. A wait for tasks in a
+  strategy's `Cleanup` now lets go of the lock while it waits, so a handler can
+  push frames or call the controller meanwhile.
+
+- **A file the provider refuses no longer breaks every later turn.** When a
+  generation fails because the conversation could not be converted
+  (`adapter.ConversionError`), or because the provider refused the request for
+  what it carried, the LLM base removes the oldest file or image message sent
+  since the model last answered (`LLMContext.RemoveInvalidFileMessage`). A
+  refusal that removed one is reported as `errclass.Application` (or under the
+  category the service gives it, such as a content filter's), so it no longer
+  costs the service its usability. A service opts in by implementing
+  `llm.PayloadErrorClassifier`, which says which of its failures are payload
+  refusals. The services that do, and what they count as one: OpenAI
+  chat-completions and every OpenAI-compatible service built on it (a 400, 413
+  or 422); Anthropic (a 400, 413 or 422); Amazon Bedrock (a
+  `ValidationException`, whether refused up front or mid-stream); Gemini and
+  Vertex AI (a 4xx naming `INVALID_ARGUMENT`); Gemini Interactions (a 400).
 
 - **`bus.Bus.Unsubscribe` and `Stop` no longer hang** (bus, experimental). The
   dispatch goroutines are tasks, canceled as `tasks.Manager.CancelTask` cancels
@@ -882,6 +1003,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   whole conversation** when it is larger than the budget sized from the
   number of verdicts, so an explainer that thinks before answering can be
   given room to write its reasons.
+- **The summary transcript keeps the text of a message carrying content
+  parts.** `align.FormatMessagesForSummary` joins the message's text parts with
+  spaces; it wrote only `Message.Text`, so a question asked with an image (or a
+  file, or any message appended in parts form) was dropped from the summary.
+- **The conversation token estimate counts content parts.**
+  `align.EstimateContextTokens` measures the text of each text part and counts
+  500 tokens per image; a message carrying its content as parts cost only its
+  structural overhead, so automatic summarization fired late, or never, on a
+  conversation holding images.
+- **The turn classifier reads an assistant message carrying content parts.**
+  `turns.ClassifierStop` joins the text parts of the conversation's last
+  assistant message; it read `Message.Text` only, so the classifier was asked
+  about the user's words without the bot's last line.
 
 ## [1.1.0] - 2026-11-29
 

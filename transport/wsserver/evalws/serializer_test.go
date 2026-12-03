@@ -111,14 +111,16 @@ func TestEvalContextShortCircuitsToMessagesUpdate(t *testing.T) {
 	}
 }
 
-// The context's messages read as LLM messages: content as text or as parts, an
-// assistant's tool calls, and a tool's result. One without a role is not a
-// message, and the whole context is dropped.
+// The context's messages read as LLM messages: content as text or as parts
+// (images and audio among them), an assistant's tool calls, and a tool's
+// result. One without a role is not a message, and the whole context is
+// dropped.
 func TestEvalContextReadsUniversalMessages(t *testing.T) {
 	msg := clientMessage("5", evalws.ContextMessageType, map[string]any{"messages": []any{
 		map[string]any{"role": "user", "content": []any{
 			map[string]any{"type": "text", "text": "What is this?"},
 			map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,AA=="}},
+			map[string]any{"type": "input_audio", "input_audio": map[string]any{"data": "UklGRg==", "format": "wav"}},
 		}},
 		map[string]any{"role": "assistant", "content": "", "tool_calls": []any{map[string]any{
 			"id": "call_1", "type": "function",
@@ -134,6 +136,7 @@ func TestEvalContextReadsUniversalMessages(t *testing.T) {
 		{Role: frames.RoleUser, Content: []frames.ContentPart{
 			{Type: frames.ContentPartText, Text: "What is this?"},
 			{Type: frames.ContentPartImageURL, ImageURL: "data:image/png;base64,AA=="},
+			{Type: frames.ContentPartInputAudio, InputAudio: frames.ContentInputAudio{Data: "UklGRg==", Format: "wav"}},
 		}},
 		{Role: frames.RoleAssistant, ToolCalls: []frames.ToolCall{
 			{ID: "call_1", Name: "lookup", Args: json.RawMessage(`{"q":"x"}`)},

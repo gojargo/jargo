@@ -3,12 +3,14 @@ package aggregators_test
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/provider/anthropic"
@@ -279,6 +281,40 @@ func TestUserReportsTheTurnItCollected(t *testing.T) {
 	}
 	if got[0].Content != "hello there" {
 		t.Errorf("turn content = %q, want %q", got[0].Content, "hello there")
+	}
+}
+
+// userTurnStopTimeout is how long a turn the user stopped speaking in stays open
+// before the stop timeout closes it.
+const userTurnStopTimeout = 200 * time.Millisecond
+
+// A turn the stop strategies never close is closed by the stop timeout, and the
+// aggregator reports the start, the stop and the timeout.
+func TestUserTurnStopTimeoutNoTranscription(t *testing.T) {
+	pair := aggregators.New(frames.NewLLMContext(""),
+		aggregators.WithTurns(turns.Config{StopTimeout: userTurnStopTimeout}))
+	var started, stopped, timedOut atomic.Bool
+	event.On(pair.User().Events(), aggregators.EventUserTurnStarted,
+		func(context.Context, turns.StartStrategy) { started.Store(true) })
+	event.On(pair.User().Events(), aggregators.EventUserTurnStopped,
+		func(context.Context, aggregators.UserTurnStopped) { stopped.Store(true) })
+	pair.User().Events().Add(aggregators.EventUserTurnStopTimeout,
+		func(context.Context, any, ...any) { timedOut.Store(true) })
+
+	sendAndCollect(t, []processor.Processor{pair.User()},
+		vadStart(),
+		vadStop(),
+		pause(userTurnStopTimeout+100*time.Millisecond),
+	)
+
+	if !started.Load() {
+		t.Error("on_user_turn_started did not fire")
+	}
+	if !stopped.Load() {
+		t.Error("on_user_turn_stopped did not fire")
+	}
+	if !timedOut.Load() {
+		t.Error("on_user_turn_stop_timeout did not fire")
 	}
 }
 

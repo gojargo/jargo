@@ -322,17 +322,23 @@ func TestImageURLInput(t *testing.T) {
 	assertJSON(t, input[0]["content"], []any{map[string]any{"type": "image", "uri": url}})
 }
 
-// TestNonImageMediaTypes checks a data URL of another kind of media gets its own
-// content type.
+// TestNonImageMediaTypes checks audio and documents get their own content
+// types.
 func TestNonImageMediaTypes(t *testing.T) {
-	for _, tc := range []struct{ mime, want string }{
-		{"audio/wav", "audio"}, {"video/mp4", "video"}, {"application/pdf", "document"},
-	} {
-		item := dataURLItem("data:"+tc.mime+";base64,AAAA", "")
-		if item["type"] != tc.want || item["mime_type"] != tc.mime {
-			t.Errorf("%s: item = %v, want type %s", tc.mime, item, tc.want)
-		}
+	audio := base64.StdEncoding.EncodeToString([]byte("RIFF"))
+	pdf := "data:application/pdf;base64," + base64.StdEncoding.EncodeToString([]byte("%PDF"))
+	input := inputOf(t, frames.Message{Role: frames.RoleUser, Content: []frames.ContentPart{
+		{Type: frames.ContentPartInputAudio, InputAudio: frames.ContentInputAudio{Data: audio, Format: "wav"}},
+		{Type: frames.ContentPartFileBase64, File: frames.ContentFile{
+			FileData: pdf, Filename: "a.pdf", MIMEType: "application/pdf",
+		}},
+	}})
+	items := contentItems(input[0])
+	var got [][2]any
+	for _, item := range items {
+		got = append(got, [2]any{item["type"], item["mime_type"]})
 	}
+	assertJSON(t, got, [][2]any{{"audio", "audio/wav"}, {"document", "application/pdf"}})
 }
 
 // TestFileBase64Input checks an inline file becomes a content item of its own

@@ -1,6 +1,8 @@
 package align
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -19,6 +21,15 @@ const (
 	// tokenOverheadPerMessage is the structural cost of a message beyond its
 	// content: the role, the delimiters the provider wraps it in.
 	tokenOverheadPerMessage = 10
+	// imageTokenEstimate is what an image is taken to cost, whatever its size: a
+	// rough figure, but one in the range providers charge for an image.
+	imageTokenEstimate = 500
+	// audioTokensPerSecond is what a second of audio is taken to cost: Gemini's
+	// rate. OpenAI's is 10 a second, so this errs high.
+	audioTokensPerSecond = 32
+	// wavHeaderBase64Chars is how much of an audio part's base64 is decoded to
+	// read its WAV header.
+	wavHeaderBase64Chars = 1024
 )
 
 // MessagesToSummarize is what GetMessagesToSummarize selected: the messages to
@@ -40,8 +51,8 @@ func EstimateTokens(text string) int {
 }
 
 // EstimateContextTokens estimates the size of a conversation: every message's
-// content, the tool calls it requested and the results it carries, plus the
-// structural overhead each one costs.
+// content (its text, images and audio), the tool calls it requested and the
+// results it carries, plus the structural overhead each one costs.
 //
 // A message written in one provider's own format is skipped: only that
 // provider's adapter can read it, so nothing here can measure it.
@@ -58,7 +69,7 @@ func estimateMessagesTokens(messages []frames.Message) int {
 			continue
 		}
 		total += tokenOverheadPerMessage
-		total += EstimateTokens(m.Text)
+		total += estimateContentTokens(m)
 		for _, tc := range m.ToolCalls {
 			total += EstimateTokens(tc.Name + string(tc.Args))
 		}
@@ -74,6 +85,57 @@ func estimateMessagesTokens(messages []frames.Message) int {
 		}
 	}
 	return total
+}
+
+// estimateContentTokens estimates a message's content: its text, or for one
+// carrying content parts, the text of each, a fixed cost per image, and audio
+// by its duration.
+func estimateContentTokens(m frames.Message) int {
+	if len(m.Content) == 0 {
+		return EstimateTokens(m.Text)
+	}
+	total := 0
+	for _, p := range m.Content {
+		switch p.Type {
+		case frames.ContentPartText:
+			total += EstimateTokens(p.Text)
+		case frames.ContentPartImageURL:
+			total += imageTokenEstimate
+		case frames.ContentPartInputAudio:
+			total += estimateAudioTokens(p.InputAudio)
+		default:
+			// A file part has no estimate.
+		}
+	}
+	return total
+}
+
+// estimateAudioTokens estimates an audio part from its duration: the size of
+// the decoded payload over the byte rate in its WAV header. Only the header is
+// decoded, since the whole conversation is estimated after every reply. A part
+// that is not a readable WAV, whatever its format says, counts as 0.
+func estimateAudioTokens(audio frames.ContentInputAudio) int {
+	data := audio.Data
+	header, err := base64.StdEncoding.DecodeString(data[:min(len(data), wavHeaderBase64Chars)])
+	if err != nil || len(header) < 12 || string(header[:4]) != "RIFF" || string(header[8:12]) != "WAVE" {
+		return 0
+	}
+	for offset := 12; offset+20 <= len(header); {
+		chunkID := string(header[offset : offset+4])
+		chunkSize := int(binary.LittleEndian.Uint32(header[offset+4:]))
+		if chunkID == "fmt " {
+			// The average bytes per second, 8 bytes into the chunk's data.
+			byteRate := int(binary.LittleEndian.Uint32(header[offset+16:]))
+			if byteRate == 0 {
+				return 0
+			}
+			// The decoded payload's size, computed without decoding it.
+			numBytes := len(data)*3/4 - strings.Count(data[max(len(data)-2, 0):], "=")
+			return numBytes * audioTokensPerSecond / byteRate
+		}
+		offset += 8 + chunkSize + (chunkSize & 1)
+	}
+	return 0
 }
 
 // isToolResultPending reports whether a tool result is a placeholder standing in
@@ -222,8 +284,8 @@ func FormatMessagesForSummary(messages []frames.Message) string {
 			continue
 		}
 
-		if m.Text != "" {
-			parts = append(parts, strings.ToUpper(string(m.Role))+": "+m.Text)
+		if text := transcriptText(m); text != "" {
+			parts = append(parts, strings.ToUpper(string(m.Role))+": "+text)
 		}
 
 		for _, tc := range m.ToolCalls {
@@ -244,4 +306,20 @@ func FormatMessagesForSummary(messages []frames.Message) string {
 	}
 
 	return strings.Join(parts, "\n\n")
+}
+
+// transcriptText is a message's text as the summary transcript shows it: for
+// a message carrying content parts, its text parts joined by spaces, so the
+// question asked alongside an image is summarized with the rest.
+func transcriptText(m frames.Message) string {
+	if len(m.Content) == 0 {
+		return m.Text
+	}
+	var texts []string
+	for _, p := range m.Content {
+		if p.Type == frames.ContentPartText {
+			texts = append(texts, p.Text)
+		}
+	}
+	return strings.Join(texts, " ")
 }

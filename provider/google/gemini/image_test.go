@@ -7,6 +7,9 @@ import (
 	"github.com/gojargo/jargo/service/llm/adapter"
 )
 
+// wavHeader is a WAV file holding no samples.
+const wavHeader = "UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA="
+
 const tinyPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
 
 func TestComplexMessageContentPreserved(t *testing.T) {
@@ -18,6 +21,10 @@ func TestComplexMessageContentPreserved(t *testing.T) {
 			{Type: frames.ContentPartText, Text: "1. First, I'll examine the visual elements"},
 			{Type: frames.ContentPartText, Text: "2. Then I'll provide my conclusions"},
 		}},
+		{Role: frames.RoleUser, Content: []frames.ContentPart{
+			{Type: frames.ContentPartText, Text: "Can you transcribe this audio?"},
+			{Type: frames.ContentPartInputAudio, InputAudio: frames.ContentInputAudio{Data: wavHeader, Format: "wav"}},
+		}},
 	})
 	params, err := (&Adapter{}).LLMInvocationParams(c, adapter.Options{})
 	if err != nil {
@@ -26,10 +33,8 @@ func TestComplexMessageContentPreserved(t *testing.T) {
 	if params.SystemInstruction != "You are a helpful assistant that can analyze images and audio." {
 		t.Errorf("system instruction %q", params.SystemInstruction)
 	}
-	// A conversation ending on the model has the system prompt follow it as the
-	// user, so only the first two contents are the messages.
-	if len(params.Contents) < 2 {
-		t.Fatalf("contents %v, want the two messages", params.Contents)
+	if len(params.Contents) < 3 {
+		t.Fatalf("contents %v, want the three messages", params.Contents)
 	}
 
 	user := params.Contents[0]
@@ -48,6 +53,19 @@ func TestComplexMessageContentPreserved(t *testing.T) {
 	model := params.Contents[1]
 	if parts := contentParts(model); model[adapterKeyRole] != roleModel || len(parts) != 3 {
 		t.Errorf("model content %v, want three text parts", model)
+	}
+
+	audio := params.Contents[2]
+	parts = contentParts(audio)
+	if audio[adapterKeyRole] != roleUser || len(parts) != 2 {
+		t.Fatalf("audio content %v, want text and audio", audio)
+	}
+	if parts[0][adapterKeyText] != "Can you transcribe this audio?" {
+		t.Errorf("first part %v, want the text", parts[0])
+	}
+	blob, _ = parts[1][keyInlineData].(map[string]any)
+	if blob[keyMIMEType] != "audio/wav" || blob[keyData] != wavHeader {
+		t.Errorf("second part %v, want the inline audio", parts[1])
 	}
 }
 

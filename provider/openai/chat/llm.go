@@ -836,3 +836,19 @@ func (s *LLMService) ModelSupportsResponseSchema(model string) bool {
 // refusal is content the provider refused, not the permanent invalid request
 // its status says.
 func (s *LLMService) ClassifyError(err error) errclass.Category { return apierror.Classify(err) }
+
+// IsPayloadError implements llm.PayloadErrorClassifier: a bad request, an
+// unprocessable one and one too large are refusals of what the request carried.
+// The rest of the 4xx range (authentication, permissions, a missing model, rate
+// limiting) says nothing about the request's content.
+func (s *LLMService) IsPayloadError(err error) bool {
+	e, ok := errors.AsType[*apierror.Error](err)
+	if !ok {
+		return false
+	}
+	switch e.Status {
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		return true
+	}
+	return false
+}

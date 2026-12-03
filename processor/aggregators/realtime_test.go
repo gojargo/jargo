@@ -358,3 +358,39 @@ func TestAnAppendedMessageIsAddedOnceAndTheAssistantAsksToRun(t *testing.T) {
 		t.Error("the assistant half did not ask for the append to be answered")
 	}
 }
+
+// The session ends right behind an interruption, before the assistant closes
+// the turn the interruption cut short. The end then closes both halves in
+// pipeline order: the user's pending message first, then the assistant's,
+// reported as interrupted.
+func TestRealtimeSessionEndRightAfterAnInterruptionWritesUserThenAssistant(t *testing.T) {
+	convo := frames.NewLLMContext("")
+	pair := aggregators.New(convo, aggregators.WithRealtimeServiceMode(true))
+	log := watchAssistant(pair.Assistant())
+	task := pipeline.NewWorker(pipeline.New(pair.User(), pair.Assistant()), pipeline.WorkerConfig{})
+	runDone := make(chan error, 1)
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+	task.QueueFrames([]frames.Frame{
+		frames.NewTranscriptionFrame("Hi!", "", "now"),
+		frames.NewLLMFullResponseStartFrame(),
+		frames.NewLLMTextFrame("Hello "),
+	})
+	time.Sleep(200 * time.Millisecond)
+	task.QueueFrame(frames.NewInterruptionFrame())
+	task.StopWhenDone()
+	<-runDone
+	settle()
+
+	var got []string
+	for _, m := range convo.Messages() {
+		got = append(got, string(m.Role)+": "+m.Text)
+	}
+	if want := []string{"user: Hi!", "assistant: Hello"}; !slices.Equal(got, want) {
+		t.Errorf("conversation = %q, want %q", got, want)
+	}
+	turnsStopped := log.assistantTurns()
+	if len(turnsStopped) != 1 || !turnsStopped[0].Interrupted {
+		t.Errorf("assistant turns = %+v, want one, interrupted", turnsStopped)
+	}
+}

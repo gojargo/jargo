@@ -1,7 +1,6 @@
 package aggregators_test
 
 import (
-	"fmt"
 	"slices"
 	"testing"
 
@@ -20,15 +19,7 @@ func replyFrameTypes(t *testing.T, in ...frames.Frame) []string {
 	got := drainAfterGrace(seen)
 	task.StopWhenDone()
 	<-runDone
-	var types []string
-	for _, f := range got {
-		switch f.(type) {
-		case *frames.StartFrame, *frames.EndFrame, *frames.OutputTransportMessageUrgentFrame:
-			continue
-		}
-		types = append(types, fmt.Sprintf("%T", f))
-	}
-	return types
+	return downstreamTypes(got)
 }
 
 // The reply's text and the response around it become conversation at the

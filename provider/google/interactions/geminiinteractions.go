@@ -375,6 +375,8 @@ func contentItemsOf(m frames.Message) []map[string]any {
 			} else {
 				items = append(items, map[string]any{keyType: "image", keyURI: p.ImageURL})
 			}
+		case frames.ContentPartInputAudio:
+			items = append(items, map[string]any{keyType: "audio", keyMIMEType: "audio/wav", keyData: p.InputAudio.Data})
 		case frames.ContentPartFileBase64:
 			items = append(items, dataURLItem(p.File.FileData, p.File.MIMEType))
 		case frames.ContentPartFileURL:

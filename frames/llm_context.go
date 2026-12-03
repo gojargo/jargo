@@ -3,13 +3,19 @@ package frames
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/internal/imageenc"
+	"github.com/gojargo/jargo/internal/wavenc"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // Role identifies who authored a conversation message.
@@ -161,7 +167,18 @@ const (
 	// ContentPartFileURL is a part holding a file by URL, which is resolved when
 	// the conversation is sent: the provider fetches it itself when it can.
 	ContentPartFileURL ContentPartType = "file_url"
+	// ContentPartInputAudio is a part holding audio inline, for a model that
+	// listens to it.
+	ContentPartInputAudio ContentPartType = "input_audio"
 )
+
+// ContentInputAudio is the audio a ContentPartInputAudio part holds.
+type ContentInputAudio struct {
+	// Data is the audio file, base64-encoded.
+	Data string
+	// Format is the audio file's format, such as "wav".
+	Format string
+}
 
 // ContentFile is the file a ContentPartFileBase64 or ContentPartFileURL part
 // holds.
@@ -191,6 +208,8 @@ type ContentPart struct {
 	Detail string
 	// File is the file, for a ContentPartFileBase64 or a ContentPartFileURL.
 	File ContentFile
+	// InputAudio is the audio, for a ContentPartInputAudio.
+	InputAudio ContentInputAudio
 }
 
 // Message is a single conversation turn. A plain turn carries Text; an assistant
@@ -325,6 +344,46 @@ func CreateImageMessage(role Role, format string, width, height int, image []byt
 	}
 	url := "data:" + contentType + ";base64," + base64.StdEncoding.EncodeToString(data)
 	return CreateImageURLMessage(role, url, text), nil
+}
+
+// defaultAudioMessageText is the text an audio message opens with when none is
+// given.
+const defaultAudioMessageText = "Audio follows"
+
+// errNoAudioFrames is returned for an audio message built from no audio.
+var errNoAudioFrames = errors.New("frames: an audio message needs at least one audio frame")
+
+// CreateAudioMessage builds a message holding audio, as a text part followed by
+// the frames' audio joined into one WAV file. An empty role is the user, and an
+// empty text is "Audio follows".
+//
+// The frames are taken to share the first one's sample rate and channel count.
+// Encoding runs off the session's loop, so a long recording does not hold the
+// session up.
+func CreateAudioMessage(role Role, audioFrames []AudioFrame, text string) (Message, error) {
+	if len(audioFrames) == 0 {
+		return Message{}, errNoAudioFrames
+	}
+	if role == "" {
+		role = RoleUser
+	}
+	if text == "" {
+		text = defaultAudioMessageText
+	}
+	var encoded string
+	tasks.Await(func() {
+		first := audioFrames[0].AudioData()
+		var pcm []byte
+		for _, f := range audioFrames {
+			pcm = append(pcm, f.AudioData().Audio...)
+		}
+		wav := wavenc.Encode(pcm, first.SampleRate, first.NumChannels)
+		encoded = base64.StdEncoding.EncodeToString(wav)
+	})
+	return Message{Role: role, Content: []ContentPart{
+		{Type: ContentPartText, Text: text},
+		{Type: ContentPartInputAudio, InputAudio: ContentInputAudio{Data: encoded, Format: "wav"}},
+	}}, nil
 }
 
 // clone returns a message that shares nothing with this one. Copying the struct
@@ -554,6 +613,17 @@ func (c *LLMContext) AddImageFrameMessage(
 	return nil
 }
 
+// AddAudioFramesMessage appends a user message holding audio, built as
+// CreateAudioMessage builds it.
+func (c *LLMContext) AddAudioFramesMessage(audioFrames []AudioFrame, text string) error {
+	m, err := CreateAudioMessage(RoleUser, audioFrames, text)
+	if err != nil {
+		return err
+	}
+	c.AddMessage(m)
+	return nil
+}
+
 // isFileOrImage reports whether a part is an attachment a provider may reject.
 func isFileOrImage(p ContentPart) bool {
 	return p.Type == ContentPartFileBase64 || p.Type == ContentPartFileURL || p.Type == ContentPartImageURL
@@ -676,11 +746,149 @@ func (c *LLMContext) UpdateToolResult(toolCallID, content string) bool {
 // Messages returns a copy of the conversation messages, deep enough that a
 // later update cannot reach it. A tool result is rewritten in place once its
 // call reports, so a caller reading a shallow copy would be reading an array
-// being written under it.
-func (c *LLMContext) Messages() []Message {
+// being written under it. See [MessagesOptions] for what opts change.
+func (c *LLMContext) Messages(opts ...MessagesOptions) []Message {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	return cloneMessages(c.messages)
+	msgs := cloneMessages(c.messages)
+	c.mu.Unlock()
+	return applyMessagesOptions(msgs, opts)
+}
+
+// MessagesOptions changes how Messages and MessagesFor return the messages.
+type MessagesOptions struct {
+	// TruncateLargeValues returns the messages with large values shortened, for
+	// a log or a trace. In a message in the universal format, binary data is
+	// replaced with a short placeholder: an image's data URL becomes
+	// "data:image/...", and the data of an audio part or an inline file
+	// becomes "...". In a message written in a provider's own format, whose
+	// structure only that provider knows, every string longer than 100
+	// characters is cut to its first 100, followed by "...(N chars)".
+	TruncateLargeValues bool
+}
+
+// applyMessagesOptions applies opts to msgs, which the caller owns.
+func applyMessagesOptions(msgs []Message, opts []MessagesOptions) []Message {
+	for _, o := range opts {
+		if o.TruncateLargeValues {
+			return truncateLargeValuesFromMessages(msgs)
+		}
+	}
+	return msgs
+}
+
+// maxLoggedStringLength is how long a string in a provider's own message can be
+// before TruncateLargeValues cuts it.
+const maxLoggedStringLength = 100
+
+// truncateLargeValuesFromMessages shortens the large values of msgs in place, a
+// copy the caller owns. A provider's own message is replaced rather than edited,
+// since what its Native points at is shared with the conversation.
+func truncateLargeValuesFromMessages(msgs []Message) []Message {
+	for i := range msgs {
+		m := &msgs[i]
+		if m.IsLLMSpecific() {
+			m.Native = truncateLongStrings(m.Native, maxLoggedStringLength)
+			continue
+		}
+		for j := range m.Content {
+			p := &m.Content[j]
+			switch p.Type {
+			case ContentPartImageURL:
+				if strings.HasPrefix(p.ImageURL, "data:image/") {
+					p.ImageURL = "data:image/..."
+				}
+			case ContentPartInputAudio:
+				p.InputAudio.Data = "..."
+			case ContentPartFileBase64:
+				p.File.FileData = "..."
+			case ContentPartText, ContentPartFileURL:
+				// Neither carries binary data.
+			}
+		}
+	}
+	return msgs
+}
+
+// truncateLongStrings returns a copy of v in which every string longer than
+// maxLength characters is cut to its first maxLength, followed by
+// "...(N chars)". The copy keeps v's type, so the adapter that owns a native
+// message can still read it.
+func truncateLongStrings(v any, maxLength int) any {
+	if v == nil {
+		return nil
+	}
+	return truncateValue(reflect.ValueOf(v), maxLength).Interface()
+}
+
+func truncateValue(v reflect.Value, maxLength int) reflect.Value {
+	switch v.Kind() {
+	case reflect.String:
+		s := v.String()
+		n := utf8.RuneCountInString(s)
+		if n <= maxLength {
+			return v
+		}
+		out := reflect.New(v.Type()).Elem()
+		out.SetString(fmt.Sprintf("%s...(%d chars)", string([]rune(s)[:maxLength]), n))
+		return out
+	case reflect.Map, reflect.Slice, reflect.Array:
+		return truncateCollection(v, maxLength)
+	case reflect.Pointer, reflect.Interface:
+		if v.IsNil() {
+			return v
+		}
+		if v.Kind() == reflect.Pointer {
+			out := reflect.New(v.Type().Elem())
+			out.Elem().Set(truncateValue(v.Elem(), maxLength))
+			return out
+		}
+		out := reflect.New(v.Type()).Elem()
+		out.Set(truncateValue(v.Elem(), maxLength))
+		return out
+	case reflect.Struct:
+		// Unexported fields cannot be rewritten, so they are copied as they are.
+		out := reflect.New(v.Type()).Elem()
+		out.Set(v)
+		for i := range v.NumField() {
+			if f := out.Field(i); f.CanSet() {
+				f.Set(truncateValue(v.Field(i), maxLength))
+			}
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// truncateCollection is truncateValue for a map, a slice or an array.
+func truncateCollection(v reflect.Value, maxLength int) reflect.Value {
+	switch v.Kind() {
+	case reflect.Map:
+		if v.IsNil() {
+			return v
+		}
+		out := reflect.MakeMapWithSize(v.Type(), v.Len())
+		for it := v.MapRange(); it.Next(); {
+			out.SetMapIndex(it.Key(), truncateValue(it.Value(), maxLength))
+		}
+		return out
+	case reflect.Slice:
+		// Bytes are binary data rather than text, and are left as they are.
+		if v.IsNil() || v.Type().Elem().Kind() == reflect.Uint8 {
+			return v
+		}
+		out := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+		for i := range v.Len() {
+			out.Index(i).Set(truncateValue(v.Index(i), maxLength))
+		}
+		return out
+	default:
+		out := reflect.New(v.Type()).Elem()
+		for i := range v.Len() {
+			out.Index(i).Set(truncateValue(v.Index(i), maxLength))
+		}
+		return out
+	}
 }
 
 // MessagesFor returns the messages to send to the named provider: every
@@ -690,8 +898,8 @@ func (c *LLMContext) Messages() []Message {
 //
 // Leaving a message out is reported: a message written for a provider that
 // never sees it is almost always a mistake, and it would otherwise go missing
-// in silence.
-func (c *LLMContext) MessagesFor(llm string) []Message {
+// in silence. See [MessagesOptions] for what opts change.
+func (c *LLMContext) MessagesFor(llm string, opts ...MessagesOptions) []Message {
 	c.mu.Lock()
 	msgs := cloneMessages(c.messages)
 	c.mu.Unlock()
@@ -709,7 +917,7 @@ func (c *LLMContext) MessagesFor(llm string) []Message {
 		slog.Error("leaving out conversation messages written for another provider",
 			"llm", llm, "messages", dropped)
 	}
-	return out
+	return applyMessagesOptions(out, opts)
 }
 
 // LLMContextFrame carries the conversation context to the LLM service to

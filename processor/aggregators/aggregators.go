@@ -8,13 +8,13 @@
 //
 //	pipeline.New(input, stt, agg.User(), llm, tts, output, agg.Assistant())
 //
-// By default the user turn ends when the STT service finalizes a transcription.
-// With WithTurnTaking, the turn instead ends when a turntaking.Detector reports
-// end-of-turn (a UserStoppedSpeakingFrame), gated on having a finalized
-// transcript, so a Smart Turn model, not STT endpointing, decides when the bot
-// responds. Add the turntaking.Detector right after the input transport:
-//
-//	pipeline.New(input, detector, stt, agg.User(), llm, tts, output, agg.Assistant())
+// The user aggregator decides when the user's turn starts and ends with the
+// start and stop strategies of a turns.UserTurnController. By default a turn
+// starts on voice activity (or a transcription the VAD missed) and ends when the
+// Smart Turn model rates it complete and its transcript is in hand, so the
+// model, not STT endpointing, decides when the bot responds. WithTurns replaces
+// the strategies, and WithVAD runs the voice activity detection inside the
+// aggregator when no vadproc.Processor provides it upstream.
 package aggregators
 
 import (

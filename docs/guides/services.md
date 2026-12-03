@@ -41,7 +41,7 @@ Pick any per category.
 | Category | Providers |
 |---|---|
 | **STT** | Deepgram, AssemblyAI, Gladia, Speechmatics, Soniox, Whisper (OpenAI/Groq/local), Azure, xAI, ElevenLabs, Cartesia, NVIDIA, Sarvam, Smallest, Gemini Live |
-| **LLM** | Anthropic (direct + Bedrock), OpenAI (chat + Responses), Gemini (direct + Vertex), Groq, Together, Fireworks, DeepSeek, Cerebras, Perplexity, OpenRouter, xAI, Ollama, NVIDIA, Mistral, Nebius, SambaNova, Qwen, Azure OpenAI |
+| **LLM** | Anthropic, AWS Bedrock (every Converse model), OpenAI (chat + Responses), Gemini (direct + Vertex), Groq, Together, Fireworks, DeepSeek, Cerebras, Perplexity, OpenRouter, xAI, Ollama, NVIDIA, Mistral, Nebius, SambaNova, Qwen, Azure OpenAI |
 | **TTS** | ElevenLabs, Cartesia, Gemini TTS, Rime, Kokoro, Piper, Pocket TTS, Deepgram, OpenAI, Azure, Fish, MiniMax, xAI, NVIDIA, Soniox, AssemblyAI, HeyGen, Plivo, Zoom AI |
 | **Speech-to-speech** | OpenAI Realtime (direct + Azure), Gemini Live (direct + Vertex), AWS Nova Sonic, xAI Realtime, Rime Prism |
 | **Memory** | mem0 |
@@ -93,9 +93,10 @@ A provider whose result carries more than text (one transcript per speaker of a
 diarized result, say) implements `SegmentRunner` instead, yielding the frames
 itself, and is built with `stt.NewSegmentRunner`.
 
-Segment STT emits no interim transcriptions. It still works with
-`WithTurnTaking()`, which gates on a *finalized* transcript, but start strategies
-that key on partial transcripts never fire, so turn starts fall back to VAD alone.
+Segment STT emits no interim transcriptions. It still works with the user
+aggregator's turn strategies, which wait for a *finalized* transcript before the
+LLM runs, but start strategies that key on partial transcripts never fire, so
+turn starts fall back to VAD alone.
 `chat.NewSTT` and `deepgram.NewSegmentedSTT` (Deepgram's pre-recorded API, one
 request per segment) are segment-based; `deepgram.NewSTT` streams.
 

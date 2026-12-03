@@ -39,27 +39,32 @@ set JARGO_ONNXRUNTIME_LIB=C:\path\to\onnxruntime.dll
 If `JARGO_ONNXRUNTIME_LIB` is unset, jargo looks for the library by its
 conventional name on the loader's default search path
 (`libonnxruntime.so`/`.dylib`/`onnxruntime.dll`). When the runtime cannot be
-loaded, the voice bot still runs. It falls back to STT endpointing for
-turn-taking and loses barge-in.
+loaded, the default turn strategies cannot be built, and a pipeline using them
+fails to start with the reason.
 
 ## How it fits the pipeline
 
-Turn-taking is a small subsystem split across two processors:
+Turn-taking is a small subsystem, and most of it runs inside the user
+aggregator:
 
-- A `vadproc.Processor` just after the input transport runs the VAD on incoming
-  audio (resampled to 16 kHz mono) and emits `VADUserStartedSpeakingFrame` /
-  `VADUserStoppedSpeakingFrame` plus a periodic `UserSpeakingFrame`.
-- A `turns.UserTurnProcessor` after the STT consumes those VAD frames and the
-  transcripts, runs pluggable **start** and **stop** strategies, and emits the
-  turn decisions: `UserStartedSpeakingFrame` + `InterruptionFrame` to open a turn
-  (the interruption flushes in-progress bot audio for barge-in), and
-  `UserStoppedSpeakingFrame` to close it. It also owns a `UserIdleController`
-  (re-engage a silent user) and optional mute strategies.
+- **Voice activity detection** runs on the incoming audio (resampled to 16 kHz
+  mono) and produces `VADUserStartedSpeakingFrame` / `VADUserStoppedSpeakingFrame`
+  plus a periodic `UserSpeakingFrame`. Either a `vadproc.Processor` just after
+  the input transport runs it, where everything downstream can see the
+  detection, or the aggregator runs it itself with `aggregators.WithVAD`.
+- **The user aggregator** runs a user turn controller over those VAD frames and
+  the transcripts. Its pluggable **start** and **stop** strategies decide the
+  turn: `UserStartedSpeakingFrame` + `InterruptionFrame` open it (the
+  interruption flushes in-progress bot audio for barge-in), and when it closes
+  the aggregator pushes `UserStoppedSpeakingFrame`, writes the user message and
+  runs the LLM. It also owns a `UserIdleController` (re-engage a silent user) and
+  optional mute strategies.
 
 The default strategies are VAD-or-transcription to start and Smart Turn v3 to
-stop, so a pause Smart Turn rates incomplete does not end the turn. Leaving the
-chains empty builds that default, which loads the model: a pipeline that cannot
-find the ONNX runtime fails to start with the reason (see
+stop, so a pause Smart Turn rates incomplete does not end the turn, and a turn
+Smart Turn rates complete still waits for its transcript before the LLM runs.
+Leaving the chains empty builds that default, which loads the model: a pipeline
+that cannot find the ONNX runtime fails to start with the reason (see
 [`make deps-onnx`](../../Makefile)). For turn-taking without a model, build the
 stop chain explicitly with `turns.NewSpeechTimeoutStop`, which ends the turn on
 silence timers alone.
@@ -69,7 +74,7 @@ vd, _ := vad.NewSilero()
 tr, _ := turn.NewSmartTurnV3()
 
 vadProc := vadproc.New(vadproc.Config{VAD: vd})
-turnsProc := turns.NewUserTurnProcessor(turns.Config{
+agg := aggregators.New(convo, aggregators.WithTurns(turns.Config{
     Strategies: turns.UserTurnStrategies{
         Start: turns.DefaultStartStrategies(), // VAD + transcription
         Stop:  []turns.StopStrategy{turns.NewTurnAnalyzerStop(turns.TurnAnalyzerConfig{Analyzer: tr})},
@@ -79,14 +84,13 @@ turnsProc := turns.NewUserTurnProcessor(turns.Config{
     OnIdle: func(ctx context.Context, c *turns.UserIdleController) error {
         return c.Push(ctx, frames.NewTTSSpeakFrame("Are you still there?"), processor.Downstream)
     },
-})
+}))
 
 pipe := pipeline.New(
     t.Input(),
     vadProc,
     stt,
-    turnsProc,
-    agg.User(), // built with aggregators.WithTurnTaking()
+    agg.User(),
     llm,
     tts,
     t.Output(),
@@ -94,12 +98,16 @@ pipe := pipeline.New(
 )
 ```
 
-With `aggregators.WithTurnTaking()`, the LLM runs when the turn is reported
-complete *and* a finalized transcript is in hand, so Smart Turn, not STT
-endpointing, decides when the bot responds. See
+Smart Turn, not STT endpointing, decides when the bot responds. See
 [`examples/voicebot`](../../examples/voicebot) for the full wiring, and
 [Interruptions](../concepts/interruptions.md) for what barge-in does to the
 pipeline.
+
+When the turn decisions have to be made once and shared (several aggregators
+following one user, say), a `turns.UserTurnProcessor` runs the same controller
+as a processor of its own after the STT, and each aggregator is built with
+`turns.ExternalStrategies` so it follows the turn frames the processor emits
+instead of deciding again.
 
 ### Shared VAD across concurrent streams
 
@@ -223,7 +231,10 @@ default, and the turn ends once both have decided.
 `turns.NewWakePhraseStart` starts turns on its own once it hears the wake
 phrase, so use it as the only start strategy. To combine it with another start
 condition, such as `turns.NewMinWordsStart`, put both in a `StrategyModeAll`
-list.
+list. It raises `turns.EventWakePhraseDetected` on its `Events()` registry, with
+the phrase, and `turns.EventWakePhraseTimeout` when it goes back to sleep. Each
+handler runs as a task of its own, so it can push a frame (a chime, say) or wait
+without holding up the turn.
 
 ### Idle and waiting
 

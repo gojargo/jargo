@@ -147,13 +147,22 @@ type WakePhraseStartConfig struct {
 	// SingleActivation requires the phrase again for every turn: the strategy
 	// returns to sleep once the keepalive window closes.
 	SingleActivation bool
-	// OnWakePhraseDetected is called with the phrase that matched. It runs with
-	// the turn lock held, so it must not block or push frames.
-	OnWakePhraseDetected func(phrase string)
-	// OnWakePhraseTimeout is called when the inactivity timeout expires and the
-	// strategy goes back to sleep. Same rules as OnWakePhraseDetected.
-	OnWakePhraseTimeout func()
 }
+
+// The events a WakePhraseStart raises on its Events registry. Each handler runs
+// as a task of its own, so it may push frames or wait without holding up turn
+// handling.
+const (
+	// EventWakePhraseDetected fires when a wake phrase is matched, carrying the
+	// phrase as it was configured.
+	//
+	//	event.On(start.Events(), turns.EventWakePhraseDetected,
+	//	    func(ctx context.Context, phrase string) { … })
+	EventWakePhraseDetected = "on_wake_phrase_detected"
+	// EventWakePhraseTimeout fires when the inactivity timeout expires and the
+	// strategy goes back to sleep. It carries no argument.
+	EventWakePhraseTimeout = "on_wake_phrase_timeout"
+)
 
 // WakePhraseStart requires a spoken wake phrase before interaction.
 //
@@ -177,14 +186,14 @@ type WakePhraseStartConfig struct {
 // until it hears the wake phrase it keeps the strategies after it from seeing
 // frames, and once awake it starts turns itself, so the strategies after it no
 // longer decide. That is deprecated, along with ProcessFrameResult.
+//
+// It raises EventWakePhraseDetected and EventWakePhraseTimeout.
 type WakePhraseStart struct {
 	StartStrategyBase
 	phrases  []string
 	patterns []*regexp.Regexp
 	timeout  time.Duration
 	single   bool
-	detected func(phrase string)
-	timedOut func()
 
 	awake bool
 	accum string
@@ -207,9 +216,9 @@ func NewWakePhraseStart(cfg WakePhraseStartConfig) *WakePhraseStart {
 		patterns: patterns,
 		timeout:  timeout,
 		single:   cfg.SingleActivation,
-		detected: cfg.OnWakePhraseDetected,
-		timedOut: cfg.OnWakePhraseTimeout,
 	}
+	s.events.Register(EventWakePhraseDetected, false)
+	s.events.Register(EventWakePhraseTimeout, false)
 	return s
 }
 
@@ -318,9 +327,7 @@ func (s *WakePhraseStart) transitionToAwake(phrase string) {
 	s.awake = true
 	s.accum = ""
 	s.refresh()
-	if s.detected != nil {
-		s.detected(phrase)
-	}
+	s.callEventHandler(EventWakePhraseDetected, phrase)
 }
 
 // transitionToIdle closes it again.
@@ -328,9 +335,19 @@ func (s *WakePhraseStart) transitionToIdle() {
 	slog.Debug("turns: wake phrase timeout, going back to sleep")
 	s.awake = false
 	s.accum = ""
-	if s.timedOut != nil {
-		s.timedOut()
+	s.callEventHandler(EventWakePhraseTimeout)
+}
+
+// callEventHandler fires name from a task of the session, so its handlers are
+// given the session's context.
+func (s *WakePhraseStart) callEventHandler(name string, args ...any) {
+	if s.env.createTask == nil {
+		s.events.Call(context.Background(), name, s, args...)
+		return
 	}
+	s.env.createTask("WakePhraseStart::"+name, func(ctx context.Context) {
+		s.events.Call(ctx, name, s, args...)
+	})
 }
 
 // refresh starts the inactivity timeout over.
@@ -391,6 +408,7 @@ func (s *WakePhraseStart) TurnStarted() {
 // Cleanup stops the task that watches the inactivity timeout. It does not wait
 // for it: the caller holds the mutex the task takes before it acts.
 func (s *WakePhraseStart) Cleanup() {
+	s.StartStrategyBase.Cleanup()
 	s.taskMu.Lock()
 	defer s.taskMu.Unlock()
 	if s.timeoutTask != nil {

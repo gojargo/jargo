@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -347,6 +348,24 @@ func TestMessagesForLogging(t *testing.T) {
 	}
 	if got[1]["role"] != RoleUser || got[1]["content"] != "hello" {
 		t.Errorf("logged message 1 = %v, want the user message", got[1])
+	}
+}
+
+// TestMessagesForLoggingTruncatesLongNativeStrings checks a message written in
+// this format has its long strings cut in the log, and is left whole in the
+// conversation.
+func TestMessagesForLoggingTruncatesLongNativeStrings(t *testing.T) {
+	long := strings.Repeat("a", 500)
+	convo := frames.NewLLMContext("")
+	convo.AddMessage(adapter.CreateLLMSpecificMessage(&Adapter{}, Message{Role: RoleAssistant, Content: long}))
+
+	got := (&Adapter{}).MessagesForLogging(convo)
+	want := map[string]any{"role": RoleAssistant, "content": strings.Repeat("a", 100) + "...(500 chars)"}
+	if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+		t.Errorf("logged %v, want [%v]", got, want)
+	}
+	if native, _ := convo.Messages()[0].Native.(Message); native.Content != long {
+		t.Error("logging changed the conversation")
 	}
 }
 
