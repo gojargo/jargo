@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
+	"maps"
 	"reflect"
 	"regexp"
 	"strings"
@@ -226,6 +228,49 @@ func (s *State) Delete(key string) {
 	s.fm.stateMu.Lock()
 	delete(s.fm.state, key)
 	s.fm.stateMu.Unlock()
+}
+
+// Pop removes key and returns the value it held, and whether there was one.
+func (s *State) Pop(key string) (any, bool) {
+	s.fm.stateMu.Lock()
+	defer s.fm.stateMu.Unlock()
+	v, ok := s.fm.state[key]
+	delete(s.fm.state, key)
+	return v, ok
+}
+
+// Update stores every value of values under its key.
+func (s *State) Update(values map[string]any) {
+	s.fm.stateMu.Lock()
+	maps.Copy(s.fm.state, values)
+	s.fm.stateMu.Unlock()
+}
+
+// Clear removes every key.
+func (s *State) Clear() {
+	s.fm.stateMu.Lock()
+	clear(s.fm.state)
+	s.fm.stateMu.Unlock()
+}
+
+// Len returns the number of keys stored.
+func (s *State) Len() int {
+	s.fm.stateMu.Lock()
+	defer s.fm.stateMu.Unlock()
+	return len(s.fm.state)
+}
+
+// Snapshot returns a copy of the state, which later changes do not touch.
+func (s *State) Snapshot() map[string]any {
+	s.fm.stateMu.Lock()
+	defer s.fm.stateMu.Unlock()
+	return maps.Clone(s.fm.state)
+}
+
+// All iterates over a snapshot of the state, so the loop body may read and
+// write the state as it goes.
+func (s *State) All() iter.Seq2[string, any] {
+	return maps.All(s.Snapshot())
 }
 
 // Worker returns the pipeline worker the flow queues its frames on, so a

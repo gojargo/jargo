@@ -16,6 +16,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   document. `flow_config.schema.json` is now written from it by
   `go generate ./flows`, and a test fails when the shipped file drifts from
   the models.
+- **`flows.State`** gains `All`, `Len`, `Snapshot`, `Pop`, `Update` and
+  `Clear`, so a handler can list what the flow has gathered, take a value out
+  as it reads it, or store several at once.
 
 ### Changed
 
