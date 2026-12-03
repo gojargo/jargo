@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -34,6 +36,9 @@ type aaiSession struct {
 	audio  chan []byte
 	text   chan string
 	send   chan string
+	// sent is every message the client sent, in order: a []byte for audio and
+	// a string for text.
+	sent chan any
 }
 
 // aaiServer stands up a fake AssemblyAI streaming endpoint.
@@ -43,6 +48,7 @@ func aaiServer(t *testing.T) (endpoint string, got *aaiSession) {
 		audio: make(chan []byte, 8),
 		text:  make(chan string, 8),
 		send:  make(chan string, 8),
+		sent:  make(chan any, 64),
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got.query = r.URL.Query()
@@ -63,6 +69,14 @@ func aaiServer(t *testing.T) (endpoint string, got *aaiSession) {
 			typ, data, err := c.Read(r.Context())
 			if err != nil {
 				return
+			}
+			var msg any = string(data)
+			if typ == websocket.MessageBinary {
+				msg = data
+			}
+			select {
+			case got.sent <- msg:
+			default:
 			}
 			if typ == websocket.MessageBinary {
 				select {
@@ -169,13 +183,13 @@ func TestSendWritesAudioAsBinary(t *testing.T) {
 	}
 }
 
-// TestDrainSendsTheHeldAudioFirst checks the audio held short of a chunk is
-// sent ahead of the Terminate, so the end of what the user said is
-// transcribed.
-func TestDrainSendsTheHeldAudioFirst(t *testing.T) {
+// TestDrainPadsATailUnder20ms checks the audio still held goes out ahead of the
+// Terminate. No audio follows the last tail, so one shorter than the shortest
+// chunk AssemblyAI accepts is padded with silence up to it.
+func TestDrainPadsATailUnder20ms(t *testing.T) {
 	t.Parallel()
 	s, got := dialAAI(t, Config{})
-	if err := s.Send([]byte{1, 2}); err != nil {
+	if err := s.Send(pcm(10, 1)); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	drainer, ok := s.(stt.Drainer)
@@ -185,22 +199,115 @@ func TestDrainSendsTheHeldAudioFirst(t *testing.T) {
 	if _, err := drainer.Drain(); err != nil {
 		t.Fatalf("Drain: %v", err)
 	}
-	select {
-	case audio := <-got.audio:
-		if !bytes.Equal(audio, []byte{1, 2}) {
-			t.Errorf("the server saw %v, want the held audio", audio)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the held audio was never sent")
+
+	want := []any{append(pcm(10, 1), make([]byte, 320)...), `{"type":"Terminate"}`}
+	if sent := nextSent(t, got, len(want)); !reflect.DeepEqual(sent, want) {
+		t.Errorf("sent %v, want %v", describe(sent), describe(want))
 	}
-	select {
-	case msg := <-got.text:
-		if !strings.Contains(msg, "Terminate") {
-			t.Errorf("the server saw %q, want a Terminate", msg)
-		}
-	case <-time.After(3 * time.Second):
-		t.Error("nothing was sent after the audio")
+}
+
+const forceEndpoint = `{"type":"ForceEndpoint"}`
+
+// TestVADStopSendsForceEndpointAfterTheBufferedAudio checks the tail of the
+// turn reaches AssemblyAI before the ForceEndpoint, so the final covers all of
+// it. That the final answering it closes the utterance is
+// TestVADStopForcesTheEndpoint's.
+func TestVADStopSendsForceEndpointAfterTheBufferedAudio(t *testing.T) {
+	t.Parallel()
+	s, got := dialAAI(t, Config{})
+	if err := s.Send(pcm(130, 1)); err != nil { // two full 50 ms chunks and a 30 ms tail
+		t.Fatalf("Send: %v", err)
 	}
+	if err := finalizer(t, s).Finalize(); err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+
+	want := []any{pcm(50, 1), pcm(50, 1), pcm(30, 1), forceEndpoint}
+	if sent := nextSent(t, got, len(want)); !reflect.DeepEqual(sent, want) {
+		t.Errorf("sent %v, want %v", describe(sent), describe(want))
+	}
+}
+
+func TestVADStopSendsForceEndpointWhenNoAudioIsLeft(t *testing.T) {
+	t.Parallel()
+	s, got := dialAAI(t, Config{})
+	if err := s.Send(pcm(100, 1)); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if err := finalizer(t, s).Finalize(); err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+
+	want := []any{pcm(50, 1), pcm(50, 1), forceEndpoint}
+	if sent := nextSent(t, got, len(want)); !reflect.DeepEqual(sent, want) {
+		t.Errorf("sent %v, want %v", describe(sent), describe(want))
+	}
+}
+
+// TestVADStopHoldsATailUnder20msForTheNextChunk checks a tail AssemblyAI would
+// refuse (error 3007, under 20 ms) goes out at the start of the next chunk:
+// padding it would insert audio and shift every later word timestamp.
+func TestVADStopHoldsATailUnder20msForTheNextChunk(t *testing.T) {
+	t.Parallel()
+	s, got := dialAAI(t, Config{})
+	if err := s.Send(pcm(10, 1)); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if err := finalizer(t, s).Finalize(); err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+	if err := s.Send(pcm(40, 2)); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+
+	// One full chunk: the held 10 ms, then the next 40 ms, with nothing inserted.
+	want := []any{forceEndpoint, append(pcm(10, 1), pcm(40, 2)...)}
+	if sent := nextSent(t, got, len(want)); !reflect.DeepEqual(sent, want) {
+		t.Errorf("sent %v, want %v", describe(sent), describe(want))
+	}
+}
+
+// pcm is ms of 16-bit mono audio at 16 kHz, every sample sample.
+func pcm(ms int, sample byte) []byte {
+	return bytes.Repeat([]byte{sample, 0}, 16*ms)
+}
+
+// nextSent waits for the next n messages the client sends.
+func nextSent(t *testing.T, got *aaiSession, n int) []any {
+	t.Helper()
+	sent := make([]any, 0, n)
+	for len(sent) < n {
+		select {
+		case msg := <-got.sent:
+			sent = append(sent, msg)
+		case <-time.After(3 * time.Second):
+			t.Fatalf("the client sent %v, want %d messages", describe(sent), n)
+		}
+	}
+	return sent
+}
+
+// describe shows audio messages by their length in ms.
+func describe(msgs []any) []string {
+	out := make([]string, len(msgs))
+	for i, m := range msgs {
+		if b, ok := m.([]byte); ok {
+			out[i] = fmt.Sprintf("audio %dms (%d bytes)", len(b)/32, len(b))
+			continue
+		}
+		out[i] = fmt.Sprint(m)
+	}
+	return out
+}
+
+// finalizer is s as an stt.Finalizer.
+func finalizer(t *testing.T, s stt.Stream) stt.Finalizer {
+	t.Helper()
+	f, ok := s.(stt.Finalizer)
+	if !ok {
+		t.Fatal("the session cannot be finalized")
+	}
+	return f
 }
 
 // TestRecvTreatsAnUnformattedTurnAsInterim checks the rule that decides when a

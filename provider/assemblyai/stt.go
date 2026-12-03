@@ -33,6 +33,9 @@ const (
 	updateConfiguration = "UpdateConfiguration"
 	// sttAudioChunk is how much audio goes out per message.
 	sttAudioChunk = 50 * time.Millisecond
+	// minAudioChunk is the shortest audio chunk AssemblyAI accepts: a shorter
+	// one is refused with error 3007.
+	minAudioChunk = 20 * time.Millisecond
 	// minLanguageConfidence is the confidence a detected language needs to
 	// label a transcript; below it the transcript is labeled English.
 	minLanguageConfidence = 0.7
@@ -606,7 +609,9 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 	}
 	s := &stream{
 		conn: conn, ctx: ctx, c: c, forceTurns: c.cfg.forceTurns(),
-		chunkSize: int(float64(sampleRate*2) * sttAudioChunk.Seconds()),
+		chunkSize:    int(float64(sampleRate*2) * sttAudioChunk.Seconds()),
+		minChunkSize: int(float64(sampleRate*2) * minAudioChunk.Seconds()),
+		silence:      silenceByte(c.cfg.Encoding),
 	}
 	c.mu.Lock()
 	c.stream = s
@@ -625,8 +630,12 @@ type stream struct {
 	// forceTurns is whether the pipeline decides where turns end (see
 	// Config.VADForceTurnEndpoint).
 	forceTurns bool
-	// chunkSize is how many bytes of audio go out per message.
-	chunkSize int
+	// chunkSize is how many bytes of audio go out per message, and
+	// minChunkSize the fewest AssemblyAI accepts in one.
+	chunkSize    int
+	minChunkSize int
+	// silence is a byte of silence in the session's encoding.
+	silence byte
 
 	// mu guards buf, which the audio path and the drain share.
 	mu sync.Mutex
@@ -677,36 +686,77 @@ func (s *stream) Send(audio []byte) error {
 		chunk := slices.Clone(s.buf[:s.chunkSize])
 		s.buf = s.buf[s.chunkSize:]
 		s.mu.Unlock()
-		if sent, err := s.conn.WriteIfOpen(s.ctx, websocket.MessageBinary, chunk); err != nil || !sent {
-			return err
+		sent, err := s.conn.WriteIfOpen(s.ctx, websocket.MessageBinary, chunk)
+		if err != nil {
+			// The audio is given up on, not the session: the next audio is
+			// sent again, and the read loop reports a session that is gone.
+			slog.Warn("assemblyai: send failed", "err", err)
+			return nil
+		}
+		if !sent {
+			return nil
 		}
 	}
 }
 
-// flush sends the audio held short of a whole chunk.
-func (s *stream) flush() error {
+// sendTail sends the audio held since the last whole chunk. A tail shorter than
+// the shortest chunk AssemblyAI accepts stays held and starts the next chunk:
+// padding it would insert audio and shift the timestamp of every later word.
+func (s *stream) sendTail() error {
 	s.mu.Lock()
-	chunk := s.buf
-	s.buf = nil
-	s.mu.Unlock()
-	if len(chunk) == 0 {
+	if len(s.buf) == 0 || len(s.buf) < s.minChunkSize {
+		s.mu.Unlock()
 		return nil
 	}
-	_, err := s.conn.WriteIfOpen(s.ctx, websocket.MessageBinary, chunk)
+	tail := s.buf
+	s.buf = nil
+	s.mu.Unlock()
+	_, err := s.conn.WriteIfOpen(s.ctx, websocket.MessageBinary, tail)
 	return err
+}
+
+// sendLastTail sends the audio still held as the session ends. No audio
+// follows it, so a tail shorter than the shortest chunk AssemblyAI accepts is
+// padded with silence up to it.
+func (s *stream) sendLastTail() error {
+	s.mu.Lock()
+	tail := s.buf
+	s.buf = nil
+	s.mu.Unlock()
+	if len(tail) == 0 {
+		return nil
+	}
+	for len(tail) < s.minChunkSize {
+		tail = append(tail, s.silence)
+	}
+	_, err := s.conn.WriteIfOpen(s.ctx, websocket.MessageBinary, tail)
+	return err
+}
+
+// silenceByte is a byte of silence in encoding: mu-law codes silence as 0xff.
+func silenceByte(encoding string) byte {
+	if encoding == "pcm_mulaw" {
+		return 0xff
+	}
+	return 0
 }
 
 // Finalize asks AssemblyAI to end the turn now, with a ForceEndpoint, when the
 // pipeline's VAD reports the user stopped, implementing stt.Finalizer. Only
 // with VADForceTurnEndpoint: otherwise AssemblyAI decides where a turn ends.
 // The request is recorded with the service first, so the formatted turn that
-// answers it closes the utterance.
+// answers it closes the utterance. The audio held since the last whole chunk
+// goes out ahead of the ForceEndpoint, as the final covers only the audio sent
+// before it.
 func (s *stream) Finalize() error {
 	if !s.forceTurns || s.conn.Closed() {
 		return nil
 	}
 	if s.c != nil && s.c.svc != nil {
 		s.c.svc.RequestFinalize()
+	}
+	if err := s.sendTail(); err != nil {
+		return err
 	}
 	_, err := s.conn.WriteIfOpen(s.ctx, websocket.MessageText, []byte(`{"type":"ForceEndpoint"}`))
 	return err
@@ -868,8 +918,8 @@ func assignedSpeaker(label string) string {
 	return label
 }
 
-// Drain terminates the session, implementing stt.Drainer: it sends Terminate
-// while the socket is still open, and asks the service to wait up to
+// Drain terminates the session, implementing stt.Drainer: while the socket is
+// still open it sends the audio still held and Terminate, and asks the service to wait up to
 // terminationTimeout for the Termination that acknowledges it. The turns that
 // arrive meanwhile are still read, and the Termination ends the read, which
 // ends the wait early. The service drains every session it ends deliberately,
@@ -879,12 +929,19 @@ func (s *stream) Drain() (time.Duration, error) {
 	if s.conn.Closed() {
 		return 0, nil
 	}
-	if err := s.flush(); err != nil {
-		return 0, err
+	err := s.sendLastTail()
+	sent := false
+	if err == nil {
+		sent, err = s.conn.WriteIfOpen(s.ctx, websocket.MessageText, []byte(`{"type":"Terminate"}`))
 	}
-	sent, err := s.conn.WriteIfOpen(s.ctx, websocket.MessageText, []byte(`{"type":"Terminate"}`))
-	if err != nil || !sent {
-		return 0, err
+	if err != nil {
+		if s.c != nil && s.c.svc != nil {
+			s.c.svc.PushError(s.ctx, "Error terminating session: "+err.Error(), err)
+		}
+		return 0, nil
+	}
+	if !sent {
+		return 0, nil
 	}
 	return terminationTimeout, nil
 }
