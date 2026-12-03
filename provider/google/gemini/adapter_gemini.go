@@ -521,8 +521,8 @@ func ensureLastMessageIsUser(contents []map[string]any) []map[string]any {
 }
 
 // messageParts converts a message's list of parts. An image carried as a data
-// URL becomes inline data; an image given by any other URL becomes file data
-// Gemini fetches from it.
+// URL becomes inline data, and so does audio, as WAV; an image given by any
+// other URL becomes file data Gemini fetches from it.
 func messageParts(content []frames.ContentPart) []map[string]any {
 	parts := make([]map[string]any, 0, len(content))
 	for _, p := range content {
@@ -537,6 +537,11 @@ func messageParts(content []frames.ContentPart) []map[string]any {
 			})
 		case p.Type == frames.ContentPartImageURL:
 			parts = append(parts, map[string]any{keyFileData: map[string]any{keyFileURI: p.ImageURL}})
+		case p.Type == frames.ContentPartInputAudio:
+			// The data is already the base64 the request carries.
+			parts = append(parts, map[string]any{
+				keyInlineData: map[string]any{keyMIMEType: "audio/wav", keyData: p.InputAudio.Data},
+			})
 		default:
 			parts = append(parts, map[string]any{adapterKeyText: p.Text})
 		}

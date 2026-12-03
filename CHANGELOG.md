@@ -330,6 +330,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   audio: an `input_audio` part is sent as it stands, so the request is refused
   with Anthropic's error rather than the audio becoming an `(empty)` text
   block. Bedrock, built on this adapter, does the same.
+- **The Google adapters send audio parts.** Gemini (and Gemini Live, built on
+  it) sends an `input_audio` part as inline `audio/wav` data; Gemini
+  Interactions sends it as an `audio` content item.
 
 ### Changed
 
