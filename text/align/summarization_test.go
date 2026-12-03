@@ -540,6 +540,20 @@ func TestEstimateContextTokensCountsEachToolResultAsAMessage(t *testing.T) {
 	}
 }
 
+// TestEstimateContextTokensCountsContentParts checks a message carrying content
+// parts is measured by them: the text of each, and a fixed cost per image.
+func TestEstimateContextTokensCountsContentParts(t *testing.T) {
+	c := contextOf(frames.Message{Role: frames.RoleUser, Content: []frames.ContentPart{
+		{Type: frames.ContentPartText, Text: "12345678"},
+		{Type: frames.ContentPartImageURL, ImageURL: "data:image/jpeg;base64,AAAA"},
+		{Type: frames.ContentPartText, Text: "1234"},
+		{Type: frames.ContentPartImageURL, ImageURL: "https://example.com/a.png"},
+	}})
+	if got, want := EstimateContextTokens(c), 10+2+500+1+500; got != want {
+		t.Errorf("EstimateContextTokens = %d, want %d", got, want)
+	}
+}
+
 // TestEstimateTokensCountsCharacters checks text is measured in characters,
 // rather than in the bytes its encoding takes.
 func TestEstimateTokensCountsCharacters(t *testing.T) {

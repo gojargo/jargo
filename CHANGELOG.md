@@ -886,6 +886,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   parts.** `align.FormatMessagesForSummary` joins the message's text parts with
   spaces; it wrote only `Message.Text`, so a question asked with an image (or a
   file, or any message appended in parts form) was dropped from the summary.
+- **The conversation token estimate counts content parts.**
+  `align.EstimateContextTokens` measures the text of each text part and counts
+  500 tokens per image; a message carrying its content as parts cost only its
+  structural overhead, so automatic summarization fired late, or never, on a
+  conversation holding images.
 
 ## [1.1.0] - 2026-11-29
 

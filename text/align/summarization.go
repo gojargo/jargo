@@ -19,6 +19,9 @@ const (
 	// tokenOverheadPerMessage is the structural cost of a message beyond its
 	// content: the role, the delimiters the provider wraps it in.
 	tokenOverheadPerMessage = 10
+	// imageTokenEstimate is what an image is taken to cost, whatever its size: a
+	// rough figure, but one in the range providers charge for an image.
+	imageTokenEstimate = 500
 )
 
 // MessagesToSummarize is what GetMessagesToSummarize selected: the messages to
@@ -40,8 +43,8 @@ func EstimateTokens(text string) int {
 }
 
 // EstimateContextTokens estimates the size of a conversation: every message's
-// content, the tool calls it requested and the results it carries, plus the
-// structural overhead each one costs.
+// content (its text and images), the tool calls it requested and the results it
+// carries, plus the structural overhead each one costs.
 //
 // A message written in one provider's own format is skipped: only that
 // provider's adapter can read it, so nothing here can measure it.
@@ -58,7 +61,7 @@ func estimateMessagesTokens(messages []frames.Message) int {
 			continue
 		}
 		total += tokenOverheadPerMessage
-		total += EstimateTokens(m.Text)
+		total += estimateContentTokens(m)
 		for _, tc := range m.ToolCalls {
 			total += EstimateTokens(tc.Name + string(tc.Args))
 		}
@@ -71,6 +74,26 @@ func estimateMessagesTokens(messages []frames.Message) int {
 		}
 		for _, r := range m.ToolResults {
 			total += EstimateTokens(r.Content) + tokenOverheadPerMessage
+		}
+	}
+	return total
+}
+
+// estimateContentTokens estimates a message's content: its text, or for one
+// carrying content parts, the text of each and a fixed cost per image.
+func estimateContentTokens(m frames.Message) int {
+	if len(m.Content) == 0 {
+		return EstimateTokens(m.Text)
+	}
+	total := 0
+	for _, p := range m.Content {
+		switch p.Type {
+		case frames.ContentPartText:
+			total += EstimateTokens(p.Text)
+		case frames.ContentPartImageURL:
+			total += imageTokenEstimate
+		default:
+			// A file part has no estimate.
 		}
 	}
 	return total
