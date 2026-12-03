@@ -56,6 +56,53 @@ func TestFunctionCallParamsReceivesAppResources(t *testing.T) {
 	})
 }
 
+// lookupCaptured receives the params lookup is called with.
+//
+//nolint:gochecknoglobals // a direct function is named after a declared function
+var lookupCaptured = make(chan llm.FunctionCallParams, 1)
+
+func lookup(ctx context.Context, params llm.FunctionCallParams) error {
+	lookupCaptured <- params
+	return params.Result(ctx, `{"ok": true}`, nil)
+}
+
+// A direct function is given the same params a registered handler is.
+func TestDirectFunctionParamsReceivesAppResources(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		type resources struct{ user string }
+		shared := &resources{user: "John"}
+
+		wrapper, err := llm.NewDirectFunctionWrapper(lookup, "Look the order up.")
+		if err != nil {
+			t.Fatalf("NewDirectFunctionWrapper: %v", err)
+		}
+		gen := &scriptedGen{turns: [][]frames.ToolCall{{
+			{ID: "call-1", Name: wrapper.Name, Args: json.RawMessage(`{}`)},
+		}}}
+		svc := llm.New("FakeLLM", gen)
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{AppResources: shared})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		defer func() {
+			task.Cancel(context.Background(), "")
+			<-runDone
+		}()
+		convo := frames.NewLLMContext("sys")
+		convo.AddUserMessage("Where is my order?")
+		convo.SetTools([]frames.Tool{wrapper.Tool()})
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+
+		select {
+		case p := <-lookupCaptured:
+			if p.AppResources != shared {
+				t.Errorf("AppResources = %v, want the value the worker was configured with", p.AppResources)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the direct function was never called")
+		}
+	})
+}
+
 // A tool handler is given the runner hosting its worker, through which it can
 // reach the other workers by name.
 func TestFunctionCallParamsReceivesTheWorkerRunner(t *testing.T) {

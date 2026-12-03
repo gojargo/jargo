@@ -16,6 +16,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   document. `flow_config.schema.json` is now written from it by
   `go generate ./flows`, and a test fails when the shipped file drifts from
   the models.
+- **Direct functions:** `llm.NewDirectFunctionWrapper` wraps a function
+  `func(ctx, params llm.FunctionCallParams, args Args) error` as a tool that
+  describes itself. The tool is named after the function, its parameters are
+  the fields of `Args` (named by their json tags, required unless tagged
+  `omitempty` or `omitzero`, described by a `description` tag), and its
+  `Tool` carries the function as its handler. `llm.BaseDirectFunctionWrapper`
+  is the shared part, for wrappers whose functions take something other than
+  the call's params.
 - **`flows.State`** gains `All`, `Len`, `Snapshot`, `Pop`, `Update` and
   `Clear`, so a handler can list what the flow has gathered, take a value out
   as it reads it, or store several at once.
