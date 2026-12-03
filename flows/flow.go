@@ -548,8 +548,9 @@ func retarget(function FlowConfigFunction, resolve func(string) string) FlowConf
 	switch {
 	case target.Branch != nil:
 		branch := &FlowConfigBranch{
-			Field: target.Branch.Field,
-			Cases: make(map[string]string, len(target.Branch.Cases)),
+			Field:     target.Branch.Field,
+			Cases:     make(map[string]string, len(target.Branch.Cases)),
+			caseOrder: target.Branch.caseOrder,
 		}
 		for key, value := range target.Branch.Cases {
 			branch.Cases[key] = resolve(value)

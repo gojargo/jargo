@@ -161,15 +161,19 @@ type FlowConfigBranch struct {
 	// Default is the node to transition to when the value matches no case.
 	// When empty, an unmatched value stays on the current node.
 	Default string `json:"default,omitempty"`
+
+	// caseOrder is the keys of Cases in the order the document wrote them.
+	caseOrder []string
 }
 
-// Targets returns every node name this branch can transition to.
+// caseKeys is the keys of Cases in the order the document wrote them, then any
+// added in code by key.
+func (b *FlowConfigBranch) caseKeys() []string { return orderedKeys(b.Cases, b.caseOrder) }
+
+// Targets returns every node name this branch can transition to, in the order
+// its cases were written.
 func (b *FlowConfigBranch) Targets() []string {
-	keys := make([]string, 0, len(b.Cases))
-	for key := range b.Cases {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
+	keys := b.caseKeys()
 	targets := make([]string, 0, len(keys)+1)
 	for _, key := range keys {
 		targets = append(targets, b.Cases[key])
@@ -200,7 +204,7 @@ func (t FlowConfigTransition) IsZero() bool { return t.Node == "" && t.Branch ==
 func (t FlowConfigTransition) MarshalJSON() ([]byte, error) {
 	switch {
 	case t.Branch != nil:
-		return json.Marshal(t.Branch)
+		return t.Branch.MarshalJSON()
 	case t.Node != "":
 		return json.Marshal(t.Node)
 	default:

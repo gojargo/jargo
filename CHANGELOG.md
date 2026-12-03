@@ -140,6 +140,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `---`), and files they `!include` that do, are refused with
   `yamlutil.ErrMultipleDocuments`; only the first document used to be read
   and the rest ignored.
+- **Flow configs** keep a branch's cases in the order the document wrote
+  them: `FlowConfigBranch.Targets` lists them in that order, a branch with
+  several unknown targets reports the first written, and a config written back
+  as JSON keeps the order. They used to come out sorted by key.
 
 ### Deprecated
 

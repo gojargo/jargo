@@ -332,6 +332,9 @@ func (d *configDecoder) branch(loc string, obj *object) *FlowConfigBranch {
 			d.fail(at(loc, "cases", caseKey(key)), msgNotString)
 			continue
 		}
+		if _, seen := branch.Cases[caseKey(key)]; !seen {
+			branch.caseOrder = append(branch.caseOrder, caseKey(key))
+		}
 		branch.Cases[caseKey(key)] = target
 	}
 	return branch

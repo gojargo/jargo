@@ -135,6 +135,28 @@ func (s *FlowConfigSubflow) MarshalJSON() ([]byte, error) {
 	return b.Bytes(), nil
 }
 
+// MarshalJSON writes the branch as a document, its cases in the order they
+// were written in.
+func (b *FlowConfigBranch) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	buf.WriteString(`{"field":`)
+	if err := writeJSON(&buf, b.Field); err != nil {
+		return nil, err
+	}
+	buf.WriteString(`,"cases":`)
+	if err := writeOrdered(&buf, b.Cases, b.caseKeys()); err != nil {
+		return nil, err
+	}
+	if b.Default != "" {
+		buf.WriteString(`,"default":`)
+		if err := writeJSON(&buf, b.Default); err != nil {
+			return nil, err
+		}
+	}
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
 // writeJSON appends value as JSON.
 func writeJSON(b *bytes.Buffer, value any) error {
 	raw, err := json.Marshal(value)
