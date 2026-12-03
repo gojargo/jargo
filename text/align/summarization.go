@@ -222,8 +222,8 @@ func FormatMessagesForSummary(messages []frames.Message) string {
 			continue
 		}
 
-		if m.Text != "" {
-			parts = append(parts, strings.ToUpper(string(m.Role))+": "+m.Text)
+		if text := transcriptText(m); text != "" {
+			parts = append(parts, strings.ToUpper(string(m.Role))+": "+text)
 		}
 
 		for _, tc := range m.ToolCalls {
@@ -244,4 +244,20 @@ func FormatMessagesForSummary(messages []frames.Message) string {
 	}
 
 	return strings.Join(parts, "\n\n")
+}
+
+// transcriptText is a message's text as the summary transcript shows it: for
+// a message carrying content parts, its text parts joined by spaces, so the
+// question asked alongside an image is summarized with the rest.
+func transcriptText(m frames.Message) string {
+	if len(m.Content) == 0 {
+		return m.Text
+	}
+	var texts []string
+	for _, p := range m.Content {
+		if p.Type == frames.ContentPartText {
+			texts = append(texts, p.Text)
+		}
+	}
+	return strings.Join(texts, " ")
 }

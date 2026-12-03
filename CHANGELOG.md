@@ -882,6 +882,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   whole conversation** when it is larger than the budget sized from the
   number of verdicts, so an explainer that thinks before answering can be
   given room to write its reasons.
+- **The summary transcript keeps the text of a message carrying content
+  parts.** `align.FormatMessagesForSummary` joins the message's text parts with
+  spaces; it wrote only `Message.Text`, so a question asked with an image (or a
+  file, or any message appended in parts form) was dropped from the summary.
 
 ## [1.1.0] - 2026-11-29
 

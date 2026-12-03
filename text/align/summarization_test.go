@@ -196,6 +196,32 @@ func TestFormatMessagesForSummary(t *testing.T) {
 	}
 }
 
+func TestFormatMessagesWithListContent(t *testing.T) {
+	got := FormatMessagesForSummary([]frames.Message{{
+		Role: frames.RoleUser,
+		Content: []frames.ContentPart{
+			{Type: frames.ContentPartText, Text: "First part"},
+			{Type: frames.ContentPartText, Text: "Second part"},
+		},
+	}})
+
+	if !strings.Contains(got, "USER: First part Second part") {
+		t.Errorf("FormatMessagesForSummary = %q, want it to hold %q", got, "USER: First part Second part")
+	}
+}
+
+// TestFormatMessagesWithImageContent checks the question asked with an image
+// reaches the transcript, and the image itself does not.
+func TestFormatMessagesWithImageContent(t *testing.T) {
+	got := FormatMessagesForSummary([]frames.Message{
+		frames.CreateImageURLMessage(frames.RoleUser, "data:image/jpeg;base64,AAAA", "What is in front of the user?"),
+	})
+
+	if want := "USER: What is in front of the user?"; got != want {
+		t.Errorf("FormatMessagesForSummary = %q, want %q", got, want)
+	}
+}
+
 // A tool call whose result has not arrived stops the summary before the call, so
 // the request is never separated from the result that answers it.
 func TestFunctionCallInProgressNotSummarized(t *testing.T) {
