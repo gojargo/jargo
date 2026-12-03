@@ -321,6 +321,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   "Audio follows" unless given; `LLMContext.AddAudioFramesMessage` appends one
   from the user. The audio is encoded off the session's loop.
   `RemoveInvalidFileMessage` leaves an audio message alone.
+- **Messages with large values shortened, for a log or a trace.**
+  `LLMContext.Messages` and `MessagesFor` take an optional
+  `frames.MessagesOptions`; with `TruncateLargeValues` set they return a copy
+  in which an image's data URL becomes `data:image/...`, the data of an audio
+  part or an inline file becomes `...`, and every string over 100 characters
+  in a provider's own message is cut to its first 100 followed by
+  `...(N chars)`. The native message keeps its type, so its adapter can still
+  read it.
 - **The OpenAI adapters send audio parts.** The chat-completions adapter (and
   every OpenAI-compatible provider built on it, and the Realtime adapter's
   packed history) sends an `input_audio` part as `chat.ContentPart.InputAudio`,
