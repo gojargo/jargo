@@ -333,6 +333,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **The Google adapters send audio parts.** Gemini (and Gemini Live, built on
   it) sends an `input_audio` part as inline `audio/wav` data; Gemini
   Interactions sends it as an `audio` content item.
+- **An eval context keeps its audio parts.** The eval serializer reads an
+  `input_audio` part of an `eval-context` message; it was dropped.
 
 ### Changed
 

@@ -395,7 +395,7 @@ func contextMessages(raw []any) ([]frames.Message, error) {
 	return messages, nil
 }
 
-// contentParts reads a list of content parts: text, and images by URL.
+// contentParts reads a list of content parts: text, images by URL, and audio.
 func contentParts(list []any) []frames.ContentPart {
 	parts := make([]frames.ContentPart, 0, len(list))
 	for _, p := range list {
@@ -409,6 +409,13 @@ func contentParts(list []any) []frames.ContentPart {
 			url, _ := image["url"].(string)
 			detail, _ := image["detail"].(string)
 			parts = append(parts, frames.ContentPart{Type: frames.ContentPartImageURL, ImageURL: url, Detail: detail})
+		case string(frames.ContentPartInputAudio):
+			audio, _ := part["input_audio"].(map[string]any)
+			data, _ := audio["data"].(string)
+			format, _ := audio["format"].(string)
+			parts = append(parts, frames.ContentPart{
+				Type: frames.ContentPartInputAudio, InputAudio: frames.ContentInputAudio{Data: data, Format: format},
+			})
 		}
 	}
 	return parts
