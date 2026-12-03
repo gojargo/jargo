@@ -5,6 +5,7 @@ package aggregators_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -384,5 +385,48 @@ func TestTurnClosesOnTheStopSignalWhenTheTranscriptPrecedesIt(t *testing.T) {
 
 	if n := awaitMatching(seen, is[*frames.LLMContextFrame], 1); n != 1 {
 		t.Fatal("the turn never closed on the stop signal, so only the aggregation timer was left to close it")
+	}
+}
+
+// A service that proposes the stop before its transcript can see the user
+// resume. A start proposed while the stop waits on the transcript keeps the
+// turn open, so both halves land in one user message and the bot is
+// interrupted once.
+//
+// The stop's hold is set far longer than the test runs, so the turn can only
+// close on the stop proposed after the final transcript.
+func TestAStartProposedWhileTheStopAwaitsItsTranscriptExtendsTheTurn(t *testing.T) {
+	convo := frames.NewLLMContext("")
+	pair := aggregators.New(convo, aggregators.WithTurns(turns.Config{
+		Strategies: turns.UserTurnStrategies{
+			Start: []turns.StartStrategy{turns.NewExternalStart(turns.ExternalStartConfig{})},
+			Stop:  []turns.StopStrategy{turns.NewExternalStop(turns.ExternalStopConfig{Timeout: time.Minute})},
+		},
+	}))
+
+	got := sendAndCollect(t, []processor.Processor{pair.User()},
+		frames.NewProposedUserStartedSpeakingFrame(),
+		flush{},
+		frames.NewInterimTranscriptionFrame("I'd like to book a", "", "now"),
+		frames.NewProposedUserStoppedSpeakingFrame(),
+		frames.NewTranscriptionFrame("I'd like to book a", "", "now"),
+		frames.NewProposedUserStartedSpeakingFrame(),
+		frames.NewInterimTranscriptionFrame("table for", "", "now"),
+		frames.NewTranscriptionFrame("table for two", "", "now"),
+		frames.NewProposedUserStoppedSpeakingFrame(),
+	)
+
+	if n := countOf[*frames.UserStartedSpeakingFrame](got); n != 1 {
+		t.Errorf("UserStartedSpeakingFrames = %d, want 1", n)
+	}
+	if n := countOf[*frames.InterruptionFrame](got); n != 1 {
+		t.Errorf("InterruptionFrames = %d, want 1", n)
+	}
+	if n := countOf[*frames.UserStoppedSpeakingFrame](got); n != 1 {
+		t.Errorf("UserStoppedSpeakingFrames = %d, want 1", n)
+	}
+	want := []string{"I'd like to book a table for two"}
+	if got := userTexts(convo); !slices.Equal(got, want) {
+		t.Errorf("user messages = %q, want %q", got, want)
 	}
 }
