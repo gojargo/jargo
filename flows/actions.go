@@ -87,11 +87,12 @@ type actionManager struct {
 	enq   Enqueuer
 	fm    *FlowManager
 	mu    sync.Mutex
-	cond  *sync.Cond
 	names map[string]ActionHandler
 	// ongoing counts the actions that have been started and not yet finished.
 	// Waiting for it to reach zero is how one action waits for the last.
 	ongoing int
+	// finished is closed while no action is ongoing.
+	finished chan struct{}
 	// deferred are the post-actions of a node that waits for the user, held back
 	// until the assistant's first turn at that node is over.
 	deferred []ActionConfig
@@ -105,7 +106,8 @@ func newActionManager(enq Enqueuer, watch Watcher, fm *FlowManager) *actionManag
 		fm:    fm,
 		names: make(map[string]ActionHandler, 3),
 	}
-	am.cond = sync.NewCond(&am.mu)
+	am.finished = make(chan struct{})
+	close(am.finished)
 
 	// register only fails on a nil handler, and these three are method values
 	// on am, so none of them can be.
@@ -221,7 +223,9 @@ func (am *actionManager) executeActions(ctx context.Context, actions []ActionCon
 		before := am.ongoing
 		am.mu.Unlock()
 
-		am.waitForOngoing(previous, a.Type)
+		if err := am.waitForOngoing(ctx, previous, a.Type); err != nil {
+			return err
+		}
 
 		if err := h(ctx, a, am.fm); err != nil {
 			// Undo the start this action counted, so a failure does not leave the
@@ -248,8 +252,7 @@ func (am *actionManager) executeActions(ctx context.Context, actions []ActionCon
 
 	// The last action may still be in flight, and what comes next is usually the
 	// node's own context update, which takes effect earlier in the pipeline.
-	am.waitForOngoing(previous, "")
-	return nil
+	return am.waitForOngoing(ctx, previous, "")
 }
 
 // waitForOngoing waits for the actions already started to finish, when going
@@ -260,7 +263,9 @@ func (am *actionManager) executeActions(ctx context.Context, actions []ActionCon
 // whose frames are handled at the same point or later need no wait between
 // them: the pipeline already orders them. A wait is needed when what comes next
 // takes effect earlier, which is where the ordering would otherwise invert.
-func (am *actionManager) waitForOngoing(previous, upcoming string) {
+//
+// It returns ctx's error when ctx ends the wait.
+func (am *actionManager) waitForOngoing(ctx context.Context, previous, upcoming string) error {
 	wait := false
 	switch previous {
 	case actionTTSSay:
@@ -283,17 +288,22 @@ func (am *actionManager) waitForOngoing(previous, upcoming string) {
 		// does is its own business and there is no frame of ours to wait for.
 	}
 	if !wait {
-		return
+		return nil
 	}
 
+	am.mu.Lock()
+	finished := am.finished
+	am.mu.Unlock()
 	// Waited for off the loop: what finishes the actions runs on the session.
+	var err error
 	tasks.Await(func() {
-		am.mu.Lock()
-		for am.ongoing > 0 {
-			am.cond.Wait()
+		select {
+		case <-finished:
+		case <-ctx.Done():
+			err = ctx.Err()
 		}
-		am.mu.Unlock()
 	})
+	return err
 }
 
 // scheduleDeferredPostActions holds a node's post-actions back until the
@@ -330,6 +340,9 @@ func (am *actionManager) runDeferredPostActions() {
 func (am *actionManager) startAction() {
 	am.mu.Lock()
 	am.ongoing++
+	if am.ongoing == 1 {
+		am.finished = make(chan struct{})
+	}
 	am.mu.Unlock()
 }
 
@@ -339,9 +352,9 @@ func (am *actionManager) finishAction() {
 	am.mu.Lock()
 	if am.ongoing > 0 {
 		am.ongoing--
-	}
-	if am.ongoing == 0 {
-		am.cond.Broadcast()
+		if am.ongoing == 0 {
+			close(am.finished)
+		}
 	}
 	am.mu.Unlock()
 }

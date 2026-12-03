@@ -80,6 +80,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Flows** end a `function` action whose handler panics, as they already did
   for one that returns an error, so the actions after it no longer wait
   forever.
+- **Flows** stop waiting for an action to finish when the context of the
+  call that is entering the node ends, so a pipeline that stops while an
+  action is in flight no longer leaves `Initialize`, `SetNode` or a
+  transition blocked.
 
 ### Removed
 
