@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/bus"
+	"github.com/gojargo/jargo/processor"
 )
 
 // These wait for the expected count rather than sleeping for a fixed spell,
@@ -464,6 +465,40 @@ func TestLocalMessageSkipsTheTransport(t *testing.T) {
 	}
 }
 
+// appLocalMessage is a local message defined outside package bus.
+type appLocalMessage struct {
+	bus.BaseDataMessage
+	bus.LocalMixin
+	handle *sync.Mutex
+}
+
+// A message type of the application's own embedding LocalMixin stays on the
+// local bus, keeping the in-memory object it carries.
+func TestApplicationLocalMessageSkipsTheTransport(t *testing.T) {
+	published := 0
+	tb := &transportBus{onPublish: func() { published++ }}
+	tb.Bus = bus.New(tb)
+
+	sub := newCollector()
+	tb.Subscribe(sub)
+	start(t, tb)
+	defer tb.Stop()
+
+	local := &appLocalMessage{handle: &sync.Mutex{}}
+	local.From = "worker"
+	tb.Send(t.Context(), local)
+
+	if !sub.awaitCount(1) {
+		t.Fatal("the local message never reached the subscriber")
+	}
+	if published != 0 {
+		t.Errorf("the local message went to the transport %d times, want 0", published)
+	}
+	if got, ok := sub.received()[0].(*appLocalMessage); !ok || got.handle != local.handle {
+		t.Errorf("the subscriber received %v, want the message sent", sub.received()[0])
+	}
+}
+
 // starter is a bus that can be started.
 type starter interface {
 	Start(ctx context.Context) error
@@ -572,4 +607,91 @@ func TestATransportThatFailsToOpenFailsTheStart(t *testing.T) {
 	if got := b.recorded(); !slices.Equal(got, []string{"start"}) {
 		t.Errorf("transport events = %v, want only the failed start", got)
 	}
+}
+
+// onMessage is a subscriber that runs a function for every message.
+type onMessage struct {
+	name string
+	fn   func(ctx context.Context, m bus.Message)
+}
+
+func (s *onMessage) Name() string { return s.name }
+
+func (s *onMessage) OnBusMessage(ctx context.Context, m bus.Message) { s.fn(ctx, m) }
+
+// returnsWithin fails the test if fn has not returned after d. A call that hangs
+// is left behind rather than hanging the suite.
+func returnsWithin(t *testing.T, d time.Duration, what string, fn func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn()
+	}()
+	select {
+	case <-done:
+	case <-time.After(d):
+		t.Fatalf("%s did not return within %v", what, d)
+	}
+}
+
+// A subscriber may leave the bus, or stop it, from its own handler: the task
+// delivering to it is not waited for, since it cannot wait for itself, and the
+// call returns at once rather than after the cancel timeout.
+func TestUnsubscribeOrStopFromAHandlerReturns(t *testing.T) {
+	cases := []struct {
+		name string
+		msg  bus.Message
+		call func(b *bus.Bus, s bus.Subscriber)
+	}{
+		{"unsubscribe on a data message", data("runner"), func(b *bus.Bus, s bus.Subscriber) { b.Unsubscribe(s) }},
+		{"unsubscribe on a system message", cancel("runner"), func(b *bus.Bus, s bus.Subscriber) { b.Unsubscribe(s) }},
+		{"stop on a data message", data("runner"), func(b *bus.Bus, _ bus.Subscriber) { b.Stop() }},
+		{"stop on a system message", cancel("runner"), func(b *bus.Bus, _ bus.Subscriber) { b.Stop() }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := bus.NewAsyncQueueBus()
+			took := make(chan time.Duration, 1)
+			sub := &onMessage{name: "leaver"}
+			sub.fn = func(context.Context, bus.Message) {
+				began := time.Now()
+				tc.call(b.Bus, sub)
+				took <- time.Since(began)
+			}
+			b.Subscribe(sub)
+			start(t, b)
+			defer b.Stop()
+
+			b.Send(t.Context(), tc.msg)
+
+			select {
+			case d := <-took:
+				if d >= processor.DefaultCancelTaskTimeout {
+					t.Errorf("the call took %v: it waited for the task it runs on", d)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("the call from the handler never returned")
+			}
+		})
+	}
+}
+
+// A handler that ignores its context holds Stop up for the cancel timeout at
+// most, and is then left behind.
+func TestAHandlerIgnoringItsContextCannotHangStop(t *testing.T) {
+	b := bus.NewAsyncQueueBus()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	b.Subscribe(&onMessage{name: "stuck", fn: func(context.Context, bus.Message) {
+		close(entered)
+		<-release
+	}})
+	start(t, b)
+
+	b.Send(t.Context(), data("runner"))
+	<-entered
+
+	returnsWithin(t, processor.DefaultCancelTaskTimeout+2*time.Second, "Stop", b.Stop)
 }

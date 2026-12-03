@@ -14,6 +14,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **A worker bus over PGMQ** (bus, experimental), the PostgreSQL message queue
+  extension, for workers running in different processes: `pgmq.NewBus` in
+  `github.com/gojargo/jargo/bus/network/pgmq`. Every bus gets a queue of its
+  own, joined when it starts and dropped when it stops; a message is sent to
+  every queue on the channel, its own included, and what arrives is read with a
+  long-poll and archived, delivered or not. A local-only message never reaches
+  the database. The database side is a `pgmq.Backend`:
+  `pgmq.DirectBackend` (selected by `Config.Client`, with `pgmq.SQLClient` over
+  a pgx pool) calls the PGMQ functions and finds its peers by queue name, for
+  peers that trust each other; `pgmq.IsolatedBackend` calls the `bus_join`,
+  `bus_publish`, `bus_subscribe`, `bus_archive` and `bus_leave` SECURITY
+  DEFINER wrappers a deployment defines, keeping peers apart.
+
 - **`workers.Base.CreateTask` and `CancelTask`** start a task of the worker,
   named `<worker>::<name>`, on the worker's task manager, and cancel it,
   waiting for at most a timeout (`workers.DefaultCancelTaskTimeout`, one
@@ -297,6 +310,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `voice-plivo-http`.
 - **`wsutil.Conn.ResponseHeader`** gives the header of the response that
   accepted the handshake, where a provider names the session it opened.
+- **`bus.LocalMixin`** (bus, experimental) makes a message type of the
+  application's own local: embedded alongside its band base, it keeps the
+  message on the local bus, so a network bus and a proxy never forward it. Only
+  the bus's own messages could be local before.
 
 ### Changed
 
@@ -604,6 +621,35 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `TextFrame` that `frames.AsTextFrame` returns instead.
 
 ### Fixed
+
+- **`bus.Bus.Unsubscribe` and `Stop` no longer hang** (bus, experimental). The
+  dispatch goroutines are tasks, canceled as `tasks.Manager.CancelTask` cancels
+  one: the wait lets go of the caller's session loop, gives up after
+  `processor.DefaultCancelTaskTimeout` with a warning, and skips the task the
+  call runs on. A bridge cleaned up while a frame from the bus waited for its
+  session loop deadlocked, as did a subscriber unsubscribing, or stopping the
+  bus, from its own handler, and a handler ignoring its context held `Stop` up
+  for as long as it ran.
+
+- **A toolset crossing a network bus on its own goes through the toolset
+  adapter** (bus, experimental). `bus.NewJSONSerializer` registers it by
+  default, as it did the conversation's, so an `LLMSetToolsFrame` or a
+  `frames.ToolsSchema` in a payload crosses in the same `standard_tools` and
+  `custom_tools` form a conversation's toolset does. It crossed as its Go
+  fields, walking each tool's `Cleanup` resource by reflection, and arrived
+  with that resource as a map the LLM service reported and ignored. An adapter
+  registered against a pointer now also serves a field holding its type by
+  value.
+
+- **A float stays a float across a network bus** (bus, experimental).
+  `bus.JSONSerializer` writes a float with a fractional part or an exponent
+  (`2.0`, `1e+16`), as other JSON peers on a bus do, where it wrote a whole one
+  as `2`, which arrived as an int: `Payload{"price": 2.0}` reached a worker
+  over Redis or a proxy as `int(2)`, and the same in activation args, frame
+  metadata and any other slot typed as `any`. An int in a provider's own
+  message or tool (`frames.Message.Native`, `ToolsSchema.Custom`) no longer
+  arrives as a float64, and the numbers in raw JSON such as a tool call's
+  arguments cross as the text they were written as.
 
 - **Breaking:** **A client proxy that cannot connect fails its activation.**
   `workers.Worker.OnActivated` and `Start` return an error. An `OnActivated`

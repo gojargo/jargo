@@ -338,3 +338,31 @@ func TestBridgedWorkerAnnouncesItselfBridged(t *testing.T) {
 		t.Error("a bridged worker does not report itself bridged")
 	}
 }
+
+// TestBusInboundDrainsAfterWorkerQueuedFrames checks a frame from the bus is
+// ordered behind the frames the worker queued before it arrived, so it cannot
+// slip between a sequence the worker queues itself: a conversation reaching
+// the model before the toolset queued ahead of it, say.
+func TestBusInboundDrainsAfterWorkerQueuedFrames(t *testing.T) {
+	t.Parallel()
+	w, msgBus, _ := newBridgedWorker(t, pipeline.New(newEcho()), []string{})
+	mu, got := collectReached(w)
+
+	done := runBridged(t, w)
+	w.QueueFrame(frames.NewTextFrame("apply"))
+	sendFromOther(t, msgBus, "from_bus", "")
+
+	eventuallyTrue(t, "both frames arrive", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(*got) == 2
+	})
+	mu.Lock()
+	if (*got)[0] != "apply" || (*got)[1] != "from_bus" {
+		t.Errorf("observed %v, want the queued frame ahead of the one from the bus", *got)
+	}
+	mu.Unlock()
+
+	w.StopWhenDone()
+	awaitClosed(t, done, "the run returning")
+}

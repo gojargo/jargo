@@ -248,6 +248,23 @@ A worker reaches another one on the same runner by name:
 name was added to this runner (one on another runner is reached over the bus
 instead).
 
+By default the bus stays in the process. Workers in different processes share a
+network bus instead, given to each runner as `RunnerConfig.Bus`:
+
+- `bus/network/redis` carries the messages over Redis pub/sub.
+- `bus/network/pgmq` carries them over PGMQ, the PostgreSQL message queue
+  extension: every bus gets a queue of its own and a message is sent to every
+  queue on the channel. `pgmq.DirectBackend` (the default, through
+  `Config.Client`) calls the PGMQ functions itself and suits peers that trust
+  each other; `pgmq.IsolatedBackend` goes through SECURITY DEFINER wrappers
+  that keep peers apart.
+
+```go
+pool, err := pgxpool.New(ctx, "postgres://...")
+b, err := pgmq.NewBus(pgmq.Config{Client: pgmq.NewSQLClient(pool), Channel: "my_app"})
+runner := workers.NewRunner(workers.RunnerConfig{Bus: b.Bus})
+```
+
 For a server that runs one worker per connection, call `worker.Run` directly
 and cancel on connection close, which is what the examples do:
 

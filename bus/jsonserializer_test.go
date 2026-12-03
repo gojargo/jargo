@@ -103,6 +103,104 @@ func TestToolsSchemaWithoutCustomToolsStaysEmpty(t *testing.T) {
 	}
 }
 
+// setToolsRoundTrip sends a toolset across on an LLMSetToolsFrame, which holds
+// it by value, and returns the wire form and the toolset that arrived.
+func setToolsRoundTrip(t *testing.T, tools frames.ToolsSchema) (string, frames.ToolsSchema) {
+	t.Helper()
+	msg := &bus.FrameMessage{Frame: frames.NewLLMSetToolsFrame(tools), Direction: processor.Downstream}
+	msg.From = "worker-a"
+
+	s := bus.NewJSONSerializer(nil)
+	raw, err := s.Serialize(msg)
+	if err != nil {
+		t.Fatalf("Serialize: %v", err)
+	}
+	back, err := s.Deserialize(raw)
+	if err != nil {
+		t.Fatalf("Deserialize: %v", err)
+	}
+	fm, ok := back.(*bus.FrameMessage)
+	if !ok {
+		t.Fatalf("a frame message came back as %T", back)
+	}
+	f, ok := fm.Frame.(*frames.LLMSetToolsFrame)
+	if !ok {
+		t.Fatalf("the frame came back as %T, want an LLMSetToolsFrame", fm.Frame)
+	}
+	return string(raw), f.Tools
+}
+
+// TestBareToolsSchemaPreservesCustomTools checks a toolset crossing on its own,
+// not inside a conversation, goes through the toolset adapter: it keeps its
+// custom tools, and a standard tool carries only what describes it, never the
+// handler or the resource it works through.
+func TestBareToolsSchemaPreservesCustomTools(t *testing.T) {
+	tool := standardTool()
+	tool.Handler = func() {}
+	tool.Cleanup = &struct{ Conn chan int }{Conn: make(chan int)}
+	tool.TimeoutSecs = new(5.0)
+
+	wire, got := setToolsRoundTrip(t, frames.ToolsSchema{
+		Standard: []frames.Tool{tool},
+		Custom: map[frames.AdapterType][]any{
+			frames.AdapterTypeGemini: {map[string]any{"google_search": map[string]any{}}},
+		},
+	})
+
+	if !strings.Contains(wire, `"standard_tools"`) {
+		t.Errorf("the toolset crossed as %s, want the adapter's standard_tools form", wire)
+	}
+	for _, field := range []string{"Cleanup", "TimeoutSecs", "Handler"} {
+		if strings.Contains(wire, field) {
+			t.Errorf("the toolset crossed carrying %s: %s", field, wire)
+		}
+	}
+	if len(got.Standard) != 1 || got.Standard[0].Name != "get_weather" {
+		t.Fatalf("standard tools = %+v, want the one that was sent", got.Standard)
+	}
+	if got.Standard[0].Cleanup != nil || got.Standard[0].TimeoutSecs != nil {
+		t.Errorf("the tool arrived as %+v, want it advertise-only", got.Standard[0])
+	}
+	custom := got.CustomFor(frames.AdapterTypeGemini)
+	if len(custom) != 1 {
+		t.Fatalf("custom tools = %+v, want the one that was sent", got.Custom)
+	}
+	if entry, ok := custom[0].(map[string]any); !ok || entry["google_search"] == nil {
+		t.Errorf("the custom tool came back as %+v, want it to carry google_search", custom[0])
+	}
+}
+
+// TestBareToolsSchemaWithoutCustomToolsStaysEmpty checks a toolset crossing on
+// its own with no custom tools arrives with none.
+func TestBareToolsSchemaWithoutCustomToolsStaysEmpty(t *testing.T) {
+	_, got := setToolsRoundTrip(t, frames.ToolsSchema{Standard: []frames.Tool{standardTool()}})
+
+	if got.Custom != nil {
+		t.Errorf("custom tools = %+v, want none", got.Custom)
+	}
+}
+
+// TestToolsSchemaInAPayloadCrossesAsAToolset checks a toolset sitting in a slot
+// typed as any arrives as a toolset rather than as the map of its fields.
+func TestToolsSchemaInAPayloadCrossesAsAToolset(t *testing.T) {
+	msg := &bus.ActivateWorkerMessage{Args: map[string]any{
+		"tools": frames.ToolsSchema{Standard: []frames.Tool{standardTool()}},
+	}}
+	msg.From = "worker-a"
+
+	back, ok := roundTrip(t, msg).(*bus.ActivateWorkerMessage)
+	if !ok {
+		t.Fatal("an activation came back as something else")
+	}
+	got, ok := back.Args["tools"].(*frames.ToolsSchema)
+	if !ok {
+		t.Fatalf("the toolset came back as %T, want a *frames.ToolsSchema", back.Args["tools"])
+	}
+	if len(got.Standard) != 1 || got.Standard[0].Name != "get_weather" {
+		t.Errorf("standard tools = %+v, want the one that was sent", got.Standard)
+	}
+}
+
 // TestConversationCrossesWhole checks the rest of a conversation survives with
 // the toolset: what was said, the system prompt held apart from it, and whether
 // the model must call a tool.

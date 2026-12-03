@@ -5,8 +5,12 @@ package bus_test
 // included, and a number keeps its kind.
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"maps"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -274,6 +278,158 @@ func TestPayloadIntStaysInt(t *testing.T) {
 	}
 	if back.Payload["ratio"] != 0.5 {
 		t.Errorf("ratio = %v, want 0.5", back.Payload["ratio"])
+	}
+}
+
+// numberKinds is the mixed set of numbers the number tests send: whole floats
+// beside ints, at the top of a map, in a list and in a nested map.
+func numberKinds() map[string]any {
+	return map[string]any{
+		"price": 2.0,
+		"count": 3,
+		"small": float32(4),
+		"list":  []any{1.0, 2, 2.5},
+		"inner": map[string]any{"ratio": 0.0, "n": 0},
+	}
+}
+
+// checkNumberKinds fails unless got carries numberKinds with each number of
+// the kind it was sent as.
+func checkNumberKinds(t *testing.T, got any) {
+	t.Helper()
+	m, ok := got.(map[string]any)
+	if !ok {
+		t.Fatalf("the numbers came back as %T, want a map", got)
+	}
+	wantFloat := func(name string, v any, want float64) {
+		t.Helper()
+		if f, ok := v.(float64); !ok || f != want {
+			t.Errorf("%s = %v (%T), want the float %v", name, v, v, want)
+		}
+	}
+	wantInt := func(name string, v any, want int) {
+		t.Helper()
+		if n, ok := v.(int); !ok || n != want {
+			t.Errorf("%s = %v (%T), want the int %d", name, v, v, want)
+		}
+	}
+	wantFloat("price", m["price"], 2)
+	wantInt("count", m["count"], 3)
+	wantFloat("small", m["small"], 4)
+	list, ok := m["list"].([]any)
+	if !ok || len(list) != 3 {
+		t.Fatalf("list = %v (%T), want three numbers", m["list"], m["list"])
+	}
+	wantFloat("list[0]", list[0], 1)
+	wantInt("list[1]", list[1], 2)
+	wantFloat("list[2]", list[2], 2.5)
+	inner, ok := m["inner"].(map[string]any)
+	if !ok {
+		t.Fatalf("inner = %v (%T), want a map", m["inner"], m["inner"])
+	}
+	wantFloat("inner.ratio", inner["ratio"], 0)
+	wantInt("inner.n", inner["n"], 0)
+}
+
+// A whole float in a job's payload arrives as a float and an int as an int: a
+// worker reading payload["price"].(float64) must get the same answer on a
+// network bus as on the local one.
+func TestPayloadWholeFloatStaysFloat(t *testing.T) {
+	m := &bus.JobRequestMessage{JobID: "t-1", Payload: numberKinds()}
+	m.From = "a"
+	back, ok := roundTrip(t, m).(*bus.JobRequestMessage)
+	if !ok {
+		t.Fatal("the message came back as something else")
+	}
+	checkNumberKinds(t, back.Payload)
+}
+
+// A number held in a slot typed as any keeps its kind too, here a frame's
+// metadata.
+func TestFrameMetadataNumbersKeepTheirKind(t *testing.T) {
+	f := frames.NewTextFrame("hello")
+	maps.Copy(f.Metadata(), numberKinds())
+	got := crossedFrame[*frames.TextFrame](t, f)
+	checkNumberKinds(t, got.Metadata())
+}
+
+// A provider's own message and a provider's own tools are carried as any
+// inside a conversation, which is rebuilt into its Go types on arrival: their
+// numbers keep their kind through that rebuild as well.
+func TestConversationNumbersKeepTheirKind(t *testing.T) {
+	c := frames.NewLLMContext("")
+	c.AddMessage(frames.NewLLMSpecificMessage("example", numberKinds()))
+	c.SetToolsSchema(frames.ToolsSchema{
+		Custom: map[frames.AdapterType][]any{frames.AdapterTypeGemini: {numberKinds()}},
+	})
+
+	got := contextRoundTrip(t, c)
+
+	msgs := got.Messages()
+	if len(msgs) != 1 {
+		t.Fatalf("messages = %+v, want the one that was sent", msgs)
+	}
+	checkNumberKinds(t, msgs[0].Native)
+	custom := got.ToolsSchema().CustomFor(frames.AdapterTypeGemini)
+	if len(custom) != 1 {
+		t.Fatalf("custom tools = %+v, want the one that was sent", custom)
+	}
+	checkNumberKinds(t, custom[0])
+}
+
+// A tool call's arguments cross as the JSON they are, and a whole float in
+// them still reads as a float when the tool decodes them.
+func TestToolArgumentNumbersKeepTheirKind(t *testing.T) {
+	f := frames.NewFunctionCallInProgressFrame(
+		"call-1", "order", json.RawMessage(`{"qty":2,"price":2.0,"list":[1.0,3]}`), false, "")
+	got := crossedFrame[*frames.FunctionCallInProgressFrame](t, f)
+
+	var args map[string]any
+	dec := json.NewDecoder(bytes.NewReader(got.Arguments))
+	dec.UseNumber()
+	if err := dec.Decode(&args); err != nil {
+		t.Fatalf("arguments %s do not decode: %v", got.Arguments, err)
+	}
+	want := map[string]any{
+		"qty": json.Number("2"), "price": json.Number("2.0"),
+		"list": []any{json.Number("1.0"), json.Number("3")},
+	}
+	if !reflect.DeepEqual(args, want) {
+		t.Errorf("arguments = %s, want qty an int and price and list[0] floats", got.Arguments)
+	}
+}
+
+// The wire form writes a float the way a JSON peer reads it back as a float,
+// and reads a peer's 2.0 as a float and its 2 as an int.
+func TestWireNumbersMatchJSONPeers(t *testing.T) {
+	s := bus.NewJSONSerializer(nil)
+	m := &bus.JobRequestMessage{JobID: "j", Payload: map[string]any{
+		"whole": 2.0, "int": 2, "big": 1e16, "tiny": 0.00001, "neg": -3.0, "f32": float32(0.1),
+	}}
+	raw, err := s.Serialize(m)
+	if err != nil {
+		t.Fatalf("Serialize: %v", err)
+	}
+	for _, want := range []string{
+		`"whole":2.0`, `"int":2,`, `"big":1e+16`, `"tiny":1e-05`, `"neg":-3.0`, `"f32":0.1`,
+	} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("wire form %s does not contain %s", raw, want)
+		}
+	}
+
+	back, err := s.Deserialize([]byte(`{"__type__":"JobRequestMessage","__data__":{"JobID":"j",` +
+		`"Payload":{"a":2.0,"b":2,"c":1e3,"d":-0.5,"e":18446744073709551615}}}`))
+	if err != nil {
+		t.Fatalf("Deserialize: %v", err)
+	}
+	got, ok := back.(*bus.JobRequestMessage)
+	if !ok {
+		t.Fatalf("the message came back as %T", back)
+	}
+	want := map[string]any{"a": 2.0, "b": 2, "c": 1000.0, "d": -0.5, "e": uint64(18446744073709551615)}
+	if !reflect.DeepEqual(got.Payload, want) {
+		t.Errorf("payload = %#v, want %#v", got.Payload, want)
 	}
 }
 
