@@ -4,8 +4,8 @@
 
 Only the latest release receives security fixes; there are no long-term-support
 branches, and a fix ships as the next release rather than being backported to an
-earlier one. Within a major version an upgrade to the latest release breaks no
-code written against the public API, so staying current is the supported path.
+earlier one. Staying current is the supported path; the changelog marks every
+change an upgrade may require of your code as **Breaking:**.
 
 | Version          | Supported          |
 | ---------------- | ------------------ |

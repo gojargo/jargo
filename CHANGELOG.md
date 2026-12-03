@@ -2,15 +2,20 @@
 
 All notable changes to jargo are documented in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-> **Versioning.** From `1.0.0` the public API is stable within a major version:
-> a change that would break it waits for the next major release. A package
-> marked *Experimental* in its doc comment may still change in a minor release,
-> and its entry here says so when it does.
+> **Versioning.** The public API can still change in any release. Every change
+> that breaks code written against it is marked **Breaking:**, with what to use
+> instead.
 
 ## [Unreleased]
+
+## [1.2.0] - 2026-12-03
+
+This release carries breaking changes, each marked **Breaking:** below: the
+public API is no longer held stable between releases. The largest are the
+Bedrock LLM service, now built on the Converse API, the wake phrase events, the
+worker and bus APIs, and several frames whose fields changed shape.
 
 ### Added
 
@@ -9950,7 +9955,8 @@ framework for Go, ported from [Pipecat](https://github.com/pipecat-ai/pipecat).
   tracing) and `twiliobot` bots, plus `examples/voice/<provider>` — one small
   bot per provider, each wiring its STT/LLM/TTS explicitly in Go.
 
-[Unreleased]: https://github.com/gojargo/jargo/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/gojargo/jargo/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/gojargo/jargo/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/gojargo/jargo/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/gojargo/jargo/compare/v0.7.0...v1.0.0
 [0.7.0]: https://github.com/gojargo/jargo/compare/v0.6.1...v0.7.0

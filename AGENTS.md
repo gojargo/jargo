@@ -34,8 +34,8 @@ build, test and lint command; `make help` lists them.
 - **Lint clean.** `golangci-lint run` and `golangci-lint fmt` must pass; a
   `nolint` carries its reason.
 - **Commits** follow Conventional Commits. Notable changes go in
-  [`CHANGELOG.md`](CHANGELOG.md). The public API is stable within a major
-  version, except packages marked *Experimental* in their doc comment.
+  [`CHANGELOG.md`](CHANGELOG.md), and a change that breaks the public API is
+  marked **Breaking:** there.
 
 Report vulnerabilities privately, as described in [`SECURITY.md`](SECURITY.md).
 
