@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/workers"
 )
 
 // replyGen answers every turn with one fixed reply.
@@ -78,7 +79,7 @@ func TestSendTextAudioResponse(t *testing.T) {
 	), pipeline.WorkerConfig{})
 
 	done := make(chan error, 1)
-	go func() { done <- task.Run(t.Context()) }()
+	go func() { done <- task.Run(t.Context(), workers.Params{}) }()
 
 	task.QueueFrame(audioResponseFrame(t, "stay quiet", false))
 	time.Sleep(750 * time.Millisecond)

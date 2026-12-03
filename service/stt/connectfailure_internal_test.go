@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/wsservice"
+	"github.com/gojargo/jargo/workers"
 )
 
 // errUnavailable is a transient refusal, the kind a provider recycling its
@@ -96,7 +97,7 @@ func runFailing(t *testing.T, s *StreamService, d time.Duration) []*frames.Error
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	for range int(d / (20 * time.Millisecond)) {
 		task.QueueFrame(frames.NewInputAudioRawFrame(make([]byte, 640), 16000, 1))
 		time.Sleep(20 * time.Millisecond)

@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/llm/adapter"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/workers"
 )
 
 // advertisingGen exposes the adapter the service adds its built-in tools to, so
@@ -141,6 +142,61 @@ func TestWithdrawnWhenTheCancellableToolGoes(t *testing.T) {
 	}
 	if svc.HasFunction(llm.CancelToolName("write_report")) {
 		t.Error("the cancel tool outlived the tool it cancels")
+	}
+}
+
+// cancellableTool advertises an asynchronous tool carrying its own handler,
+// which the model may cancel when cancellable is set.
+func cancellableTool(name string, cancellable bool) frames.Tool {
+	async := false
+	tool := frames.Tool{
+		Name: name, Description: "A long-running task.", Parameters: json.RawMessage(`{"type":"object"}`),
+		Handler: llm.FunctionCallHandler(noop), CancelOnInterruption: &async,
+	}
+	if cancellable {
+		tool.CancellableByLLM = &cancellable
+	}
+	return tool
+}
+
+func advertiseTools(svc *llm.Base, tools ...frames.Tool) {
+	svc.SyncToolHandlers(context.Background(), frames.ToolsSchema{Standard: tools})
+}
+
+func TestWithdrawnWhenTheCancellableToolIsPruned(t *testing.T) {
+	gen := &advertisingGen{}
+	svc := llm.New("FakeLLM", gen)
+	advertiseTools(svc, cancellableTool("cancellable_task", true))
+	if !svc.HasFunction(llm.CancelToolName("cancellable_task")) {
+		t.Fatal("advertising the cancellable tool should have brought in its cancel tool")
+	}
+
+	// The only cancellable tool leaves the advertised set.
+	advertiseTools(svc)
+
+	if svc.HasFunction("cancellable_task") {
+		t.Error("the tool is no longer advertised, so its handler should have been pruned")
+	}
+	if svc.HasFunction(llm.CancelToolName("cancellable_task")) {
+		t.Error("the cancel tool outlived the tool it cancels")
+	}
+	if got := advertised(gen); len(got) != 0 {
+		t.Errorf("advertised %v, want nothing left", got)
+	}
+}
+
+func TestKeptWhileACancellableToolRemains(t *testing.T) {
+	svc := llm.New("FakeLLM", &advertisingGen{})
+	advertiseTools(svc, cancellableTool("cancellable_task", true), cancellableTool("async_task", false))
+
+	// The asynchronous tool that never opted in goes; the cancellable one stays.
+	advertiseTools(svc, cancellableTool("cancellable_task", true))
+
+	if svc.HasFunction("async_task") {
+		t.Error("async_task is no longer advertised, so its handler should have been pruned")
+	}
+	if !svc.HasFunction(llm.CancelToolName("cancellable_task")) {
+		t.Error("the cancel tool went although the tool it cancels is still advertised")
 	}
 }
 
@@ -292,7 +348,7 @@ func cancelResult(
 	convo := toolConvo(target)
 	task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(convo))
 	for range running {
@@ -466,7 +522,7 @@ func TestCancelFunctionCallsStopsEveryCallInFlight(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	defer func() {
 		task.Cancel(context.Background(), "")
 		<-runDone
@@ -522,7 +578,7 @@ func TestBuiltInToolsAreSentAloneWhenThereAreNoOthers(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	defer func() {
 		task.Cancel(context.Background(), "")
 		<-runDone

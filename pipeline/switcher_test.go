@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/workers"
 )
 
 // errBoom is the non-fatal error a tagSvc raises to trigger failover.
@@ -84,7 +85,7 @@ func runCollector(t *testing.T, proc processor.Processor) (*pipeline.Worker, <-c
 		}
 	})
 	done := make(chan struct{})
-	go func() { _ = task.Run(context.Background()); close(done) }()
+	go func() { _ = task.Run(context.Background(), workers.Params{}); close(done) }()
 	return task, out, func() {
 		task.Cancel(t.Context(), "")
 		<-done
@@ -439,7 +440,7 @@ func collectMetadata(t *testing.T, sw *pipeline.ServiceSwitcher) (*pipeline.Work
 		}
 	})
 	done := make(chan struct{})
-	go func() { _ = task.Run(context.Background()); close(done) }()
+	go func() { _ = task.Run(context.Background(), workers.Params{}); close(done) }()
 
 	return task, func() []string {
 			mu.Lock()
@@ -662,7 +663,7 @@ func TestMetadataFromOutsideReachesEveryService(t *testing.T) {
 			event.On(&task.Registry, pipeline.EventFrameReachedDownstream, count(&down))
 			event.On(&task.Registry, pipeline.EventFrameReachedUpstream, count(&up))
 			done := make(chan struct{})
-			go func() { _ = task.Run(context.Background()); close(done) }()
+			go func() { _ = task.Run(context.Background(), workers.Params{}); close(done) }()
 			defer func() { task.Cancel(t.Context(), ""); <-done }()
 
 			if dir == processor.Downstream {
@@ -738,5 +739,103 @@ func TestServiceSwitchedEventReachesEveryHandler(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("the event never reached the raw handler")
+	}
+}
+
+// dummySystemFrame is a system frame with no meaning of its own, to see where
+// system frames go.
+type dummySystemFrame struct {
+	frames.BaseSystemFrame
+	text string
+}
+
+func newDummySystemFrame(text string) *dummySystemFrame {
+	return &dummySystemFrame{BaseSystemFrame: frames.NewBaseSystemFrame("DummySystemFrame"), text: text}
+}
+
+// recordingSvc passes every frame on and records the ones that reached it
+// going downstream.
+type recordingSvc struct {
+	*processor.Base
+	mu        sync.Mutex
+	processed []frames.Frame
+}
+
+func newRecordingSvc(name string) *recordingSvc {
+	s := &recordingSvc{}
+	s.Base = processor.New(name, s)
+	return s
+}
+
+func (s *recordingSvc) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	if err := s.Base.ProcessFrame(ctx, f, dir); err != nil {
+		return err
+	}
+	if dir == processor.Downstream {
+		s.mu.Lock()
+		s.processed = append(s.processed, f)
+		s.mu.Unlock()
+	}
+	return s.PushFrame(ctx, f, dir)
+}
+
+// count is how many of the frames that reached the service match is.
+func (s *recordingSvc) count(is func(frames.Frame) bool) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, f := range s.processed {
+		if is(f) {
+			n++
+		}
+	}
+	return n
+}
+
+func isText(f frames.Frame) bool {
+	_, ok := f.(*frames.TextFrame)
+	return ok
+}
+
+func isDummySystem(f frames.Frame) bool {
+	_, ok := f.(*dummySystemFrame)
+	return ok
+}
+
+// The service active from the start gets the frames, system frames included,
+// and the others get none of them: an inactive service hearing system frames
+// would act on interruptions meant for the active one.
+func TestDefaultActiveService(t *testing.T) {
+	services := []*recordingSvc{newRecordingSvc("service1"), newRecordingSvc("service2"), newRecordingSvc("service3")}
+	sw, err := pipeline.NewServiceSwitcher(
+		[]processor.Processor{services[0], services[1], services[2]}, pipeline.NewManualStrategy)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := runSwitcher(t, sw, []frames.Frame{
+		frames.NewTextFrame("Hello 1"),
+		newDummySystemFrame("System Message 1"),
+		frames.NewTextFrame("Hello 2"),
+		newDummySystemFrame("System Message 2"),
+		frames.NewTextFrame("Hello 3"),
+	})
+
+	if len(got) != 0 {
+		t.Errorf("reported %d errors, want none", len(got))
+	}
+	if n := services[0].count(isText); n != 3 {
+		t.Errorf("the active service processed %d text frames, want 3", n)
+	}
+	if n := services[0].count(isDummySystem); n != 2 {
+		t.Errorf("the active service processed %d system frames, want 2", n)
+	}
+	for _, s := range services[1:] {
+		if n := s.count(isText); n != 0 {
+			t.Errorf("%s processed %d text frames, want none", s.Name(), n)
+		}
+		if n := s.count(isDummySystem); n != 0 {
+			t.Errorf("%s processed %d system frames, want none", s.Name(), n)
+		}
 	}
 }

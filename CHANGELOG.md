@@ -14,6 +14,52 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **`workers.Base.CreateTask` and `CancelTask`** start a task of the worker,
+  named `<worker>::<name>`, on the worker's task manager, and cancel it,
+  waiting for at most a timeout (`workers.DefaultCancelTaskTimeout`, one
+  second, unless the task needs longer).
+
+- **`llmworker.Worker.BuildTools`** returns the toolset the worker advertises,
+  and is asked again on every activation. A type embedding the worker and
+  binding itself defines its own to advertise more tools or different ones; a
+  tool it adds carrying a handler is registered by the LLM service as it is
+  advertised (with all its call options), dropped once it no longer is, and
+  what its handler queues is not held. `Config.Tools` are the worker's own
+  tools, registered and held as before.
+
+- **`llm.ToolCallOptions`** turns the call options a `frames.Tool` carries
+  (`CancelOnInterruption`, `TimeoutSecs`, `CancellableByLLM`, `Cleanup`) into
+  registration options, for code registering a tool's handler itself.
+
+- **`llmworker.BackendConfig.Bridged` and `DeferToolFrames`** reach the
+  context worker a backend is built on, so a backend can be bridged, or let
+  what its tool handlers queue through at once, as any context worker can.
+- **The runner has a task manager.** `workers.Runner` runs each worker it
+  starts as a task named `task_<worker>` on its task manager
+  (`Runner.TaskManager`), built by the runner unless
+  `RunnerConfig.TaskManager` supplies one. Once every worker has finished and
+  the bus has stopped, the runner warns about the tasks still running on it;
+  `RunnerConfig.CheckDanglingTasks` (true by default) turns that report off.
+- **A bus-only worker reports its dangling tasks.** `workers.Base.Run` warns,
+  once the worker has stopped, about the tasks still running on the task
+  manager the worker was built with (`workers.Config.TaskManager`).
+  `workers.Config.CheckDanglingTasks` (true by default) turns that report off.
+  A worker running on the runner's task manager leaves the report to the
+  runner.
+- **`pipeline.WorkerConfig.TaskManager`** runs a pipeline worker's session on
+  the task manager given, and on its loop, rather than on one the worker
+  builds. The worker does not close a loop it was given, and reports the
+  tasks left on that manager as it does for its own.
+- **Observers can be set up.** An observer implementing
+  `processor.SetupObserver` (`Setup(ctx, tm *tasks.Manager) error`) is set up
+  with the worker's task manager before anything is reported to it. The
+  observers a worker starts with are set up one after the other before any
+  processor, within `WorkerConfig.SetupTimeout`: one that blocks raises
+  `EventSetupTimeout` and the pipeline never starts, and one that fails ends
+  `Run` with its error. An observer added with `Worker.AddObserver` while the
+  pipeline runs is set up on its own delivery task before its first report,
+  and removing it cancels that setup; if it fails, the error is logged and the
+  observer still gets its reports.
 - **`livekit.Connection.Room`** gives the LiveKit room the connection joined,
   for what the transport does not cover itself, such as the connection's
   statistics.
@@ -254,6 +300,85 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **The proxies read their socket as a task of the worker.** `proxy.Client`
+  and `proxy.Server` run their receive loop as `<worker>::receive_loop` on the
+  worker's task manager, so the runner tracks it, where it was a plain
+  goroutine. Stopping a proxy waits at most
+  `workers.DefaultCancelTaskTimeout` for the loop to end.
+
+- **The proxy connection events carry the connection.**
+  `proxy.EventConnected` and `EventDisconnected` (client) and
+  `EventClientConnected` and `EventClientDisconnected` (server) hand their
+  handlers the `*wsutil.Conn` behind them, so a handler can read what the
+  socket knows about the far side. A handler that ignored the arguments is
+  unaffected.
+
+- **Breaking:** `llmworker.ActivationArgs.Messages` is a `[]frames.Message`,
+  appended to the conversation as given. Messages were taken as
+  chat-completions maps and converted to text-only messages, so an image or
+  audio part was dropped and a message written for one provider could not be
+  handed over at all. Over a network bus the messages cross as the
+  serializer writes them and are read back into `frames.Message`.
+
+- **Breaking:** `llmworker.Worker.ProcessDeferredFrames` is
+  `ProcessDeferredToolFrames`, over the exported `llmworker.DeferredFrame`
+  (a frame and its direction), and can be overridden: the worker calls it
+  through the worker it is bound to, so a type embedding it and binding itself
+  can inspect, change, reorder or drop what its tools held. It was called on
+  the embedded worker only, over an unexported type.
+
+- **Breaking:** `llmworker.BackendWorker.SendOutput` returns an error: the
+  one `TransformOutput` fails with when the call applies it. It was logged and
+  dropped, so a tool sending the output carried on as if it had been sent; the
+  tool can now fail with it.
+- **Breaking:** `llmworker.BackendConfig.AggregatorOptions` is split into
+  `UserAggregatorOptions` and `AssistantAggregatorOptions`. A backend's user
+  aggregator takes external turn strategies only when `UserAggregatorOptions`
+  is nil; options given there are used as they are, so ones that choose no
+  turn strategies leave the aggregator's defaults, where before the external
+  strategies stayed underneath them.
+- **Breaking:** **Workers are run with `workers.Params`.** `Worker.Run` is
+  now `Run(ctx, params workers.Params)`, and so are `workers.Base.Run` and
+  `pipeline.Worker.Run`: a worker run on its own passes `workers.Params{}`.
+  The runner passes its task manager in `Params.TaskManager`, and a worker
+  built with no task manager of its own (`workers.Config.TaskManager`) runs
+  its job handlers and group timeouts on it, so the runner tracks them,
+  rather than on untracked goroutines. `workers.Base.TaskManager` gives the
+  task manager a worker creates its tasks with. A pipeline worker keeps the
+  task manager of its own session.
+- **Breaking:** **The worker's job group methods name the job group.**
+  `workers.Base.CancelGroup` is now `CancelJobGroup`, `RequestCancelGroup` is
+  `RequestCancelJobGroup` and `CreateGroupAndRequestJob` is
+  `CreateJobGroupAndRequestJob`, matching `RequestJobGroup` and `JobGroup`.
+  `jobcontext.Requester` declares the new names.
+- **Breaking:** **`Worker.Attach` takes the runner.** It is now
+  `Attach(ctx, reg, bus, runner)`, and the worker's `Runner` is the one it was
+  attached with, so a host attaching a worker itself can give it one. A
+  worker attached with no runner has none. `workers.Runner.AddWorkers` passes
+  itself.
+- **A job handler's task is named `<worker>::job_<job name>`**, with
+  `job_default` for a job with no name, so a dangling task report says whose
+  work was left running. It was `job::<job name>`.
+- **An unnamed worker is named after its kind and its number among the
+  unnamed workers of that kind, counted from 0** (`PipelineWorker#0`,
+  `LLMWorker#0`), as processors are, rather than after its Go type with one
+  number shared by every worker. `workers.Config.TypeName` and
+  `pipeline.WorkerConfig.TypeName` set the kind; a worker built on
+  `workers.Base` with none is named after its Go type, and a bare base is
+  `BaseWorker`.
+- **`workers.Runner.Run` forgets a shutdown asked before it, and a runner
+  can run again.** An `End` or `Cancel` made before `Run`, or the one that
+  ended a previous run, used to make `Run` start every worker and tear them
+  straight down. `Run` now clears that signal as it starts, so it runs until
+  its workers finish or it is ended again.
+- **`jobcontext.Group.Events` and `jobcontext.Job.Events` take a context.**
+  The channel closes when that context ends, as well as when the job finishes,
+  so a block ranging over it stops reading once its caller is canceled.
+  `Job.NextEvent(ctx)` reads one event at a time, like `Group.NextEvent`.
+- **`processor.SetupObserver` is now the observer setup hook; the interface
+  that hears of a processor being set up is `processor.SetupTimingObserver`.**
+  An observer implementing `OnProcessorSetup` keeps receiving those reports
+  without change; only code naming the interface needs the new name.
 - **Breaking:** **Concept names follow the frame and processor model.**
   `processor.Running` is `processor.PipelineWorker`, `Setup.Running` is
   `Setup.PipelineWorker` and `Base.Running()` is `Base.PipelineWorker()`.
@@ -452,6 +577,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Deprecated
 
+- **`llmworker.FinishCall`**, passed to `llmworker.Worker.End` or
+  `ActivateWorker` to settle the tool call asking for them: its `Messages`
+  are appended and answered past the hold, then its `Result` is called with
+  no result and without the model answering. Passing one logs a warning.
+  Call `params.Result` before `End` or `ActivateWorker` instead.
+
+- **`workers.RunOptions.Worker`.** `Run` adds the worker it is given before
+  setting up, and logs a warning. Add the worker with `Runner.AddWorkers`
+  before calling `Run` instead.
 - **`frames.ErrorFrame.Fatal`, `frames.FatalErrorFrame` and
   `frames.NewFatalErrorFrame`.** Push the error with
   `processor.ForceTreatAsPermanent` when it leaves its processor unable to do
@@ -463,11 +597,119 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Removed
 
+- **Breaking:** **`llmworker.Worker.Tools`** is removed. `BuildTools` gives
+  what the worker advertises.
+
 - **Breaking:** **`frames.WithText`** is removed. Set the text through the
   `TextFrame` that `frames.AsTextFrame` returns instead.
 
 ### Fixed
 
+- **Breaking:** **A client proxy that cannot connect fails its activation.**
+  `workers.Worker.OnActivated` and `Start` return an error. An `OnActivated`
+  that fails leaves the activated event (and, for an activation that came over
+  the bus, the bus message event) unfired and is logged; a worker built active
+  whose activation fails returns the error from `Start`, and so from `Run`,
+  which the runner reports. `proxy.Client.OnActivated` returns the error of a
+  connection it cannot open, where it logged it and went on as though it were
+  connected. An override returns its base's error first, as
+  `proxy.Server.Start` and `llmworker.Worker.OnActivated` do.
+
+- **The registry lists workers in the order they registered.**
+  `registry.WorkerRegistry.LocalWorkers` and `RemoteWorkers` followed map
+  order, which changed from call to call; remote workers are now grouped by
+  runner in the order the runners were first heard from. A name registered
+  under two remote runners resolves to the one heard from first instead of
+  either at random.
+
+- **A canceled tool call still settles what it asked for.** When the LLM
+  service canceled a worker's tool call (an interruption, the call's timeout),
+  the flush that orders what the call held behind its result gave up at once
+  on the canceled context, and an ending or handover the call asked for
+  skipped draining the pipeline. They now run in full.
+
+- **Breaking:** **Frames a tool handler queues several at a time are held.**
+  `llmworker.Worker.QueueFrames` takes the handler's context and queues each
+  frame through the worker's `QueueFrame`; the promoted pipeline worker
+  method it replaces queued them straight into the pipeline, possibly ahead of
+  the function call result.
+
+- **An LLM worker's tools no longer draw a redundant-registration warning.**
+  The worker registers its tools itself and advertised them carrying their
+  handlers, so the first inference warned, once per tool, that a registration
+  the user never made was unnecessary. A tool the worker registered is now
+  advertised without its handler, and the service leaves the registration
+  alone.
+
+- **An LLM worker registers its tools with all their call options.** It took
+  only `CancelOnInterruption` and `TimeoutSecs` from a tool, so a tool's
+  `CancellableByLLM` was ignored and the resource named by its `Cleanup` (an
+  MCP session, say) was never released at teardown.
+
+- **A backend's tool call result crosses the bus as data.** The `result` of
+  an `llmworker.BackendToolCall` payload was always the result's text, and
+  `BackendToolCallFromPayload` read one a producer sent as an object with
+  `fmt.Sprint`, giving Go syntax such as `map[t:62]`. `ToPayload` now sends a
+  result that is JSON (other than a string) as that data, other text as it is,
+  and no result as null; a result received as data is read back as JSON.
+- **A backend's transcript keeps the turns written as content parts.**
+  `llmworker.RenderTranscriptRequest` read only a message's `Text`, so a user
+  or assistant message whose text was in `Content` parts (one built with
+  `frames.CreateImageURLMessage`, say) left no line and the backend never saw
+  those words. Each message's text is now `Message.StandardText`, which joins
+  its text parts; it is no longer trimmed, and only a message with no text at
+  all is skipped.
+- **A worker overriding `Start` has it called when a runner runs it.**
+  `workers.Base.Run` called the base's own `Start`, so a `proxy.Server` added
+  to a runner registered as ready but never raised `on_client_connected`,
+  never read from its client and never told the client its local worker was
+  ready. `Start` is now part of `workers.Worker`, `Run` reaches it through the
+  worker the base belongs to, and so does a pipeline worker starting and
+  stopping with its pipeline. `workers.Base.Self` gives that worker, for a
+  worker others build on.
+- **Canceling the context given to `workers.Runner.Run` still tells the
+  workers.** The bus ran on that context, so it stopped delivering as soon as
+  it was canceled, and the cancel messages the runner then sent never reached
+  the workers: they were cut off by the context instead, without the reason or
+  their own cancel handling. The bus and the workers now run on the runner's
+  own lifetime, which ends once the teardown is done.
+- **A worker being added as a `workers.Runner` starts running is started
+  once it is attached.** `AddWorkers` recorded the worker before attaching it
+  to the bus and registry, so a `Run` setting up meanwhile on another
+  goroutine could start it with no bus, and it never registered as ready. The
+  worker is now recorded once attached, and started either by the run's setup
+  or by the add, never both.
+- **A worker added to a running `workers.Runner` lives as long as the
+  runner.** `AddWorkers` started it on the caller's context, so a host that
+  added a session worker from an HTTP handler saw it stop as soon as the
+  handler returned. It now runs on the context `Run` was given; the caller's
+  context only covers the adding.
+- **`workers.Runner.Cancel` always hands its reason to the workers.** The
+  reason was stored only after the shutdown was signaled, so the run could
+  tell the workers it was canceling `runner exiting` instead of the caller's
+  reason (an interrupt signal and a `bus.CancelMessage` included).
+- **A job whose caller is canceled while it reads the job's events is called
+  off.** `RunJob` and `RunGroup` (and `Worker.Job` and `Worker.JobGroup`)
+  only called the job off when the block returned an error, and the events
+  channel ignored the caller's context, so an interrupted tool call ranging
+  over the events waited for ever and left the job running. A context that
+  ends while the block runs now calls the job off and is returned as the error.
+- **An observer registered twice is told everything once.** An observer
+  listed twice in `WorkerConfig.Observers`, or both listed and passed to
+  `Worker.AddObserver`, got every report twice, and removing it left the
+  second copy reporting to it after its cleanup. A repeat is now ignored.
+- **A flush asked for before the pipeline starts no longer waits for ever when
+  it never does.** `Worker.Flush` waited for the start with no time limit, so
+  after a setup or start timeout it blocked until its context ended. The probe
+  now goes straight onto the worker's queue, behind the StartFrame, and a
+  pipeline that never starts goes quiet, so the flush gives up with
+  `ErrFlushNoProgress`.
+- **A pipeline worker whose pipeline never starts now stops.** After a setup
+  timeout, a start timeout, or a cancel before the start, `Worker.Run`
+  returned without stopping the worker: `Finished` stayed open, the job
+  requests it held were never answered as canceled, and a parent ending its
+  children waited on it until its own context ended. Every run now ends by
+  cleaning the worker up, which stops it.
 - **Closing a websocket that is already closed no longer reports an error.**
   `wsutil.Conn.Close` succeeds on a connection the peer closed or that
   dropped, so a service disconnecting after the connection went away pushes no

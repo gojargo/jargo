@@ -6,7 +6,9 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -94,8 +96,12 @@ type sink struct {
 	got []string
 	// tools records that the model was told which tools it may call.
 	tools bool
+	// schema is the last toolset the model was told about.
+	schema frames.ToolsSchema
 	// ran is whether the last append asked the model to answer.
 	ran *bool
+	// last are the messages of the last append.
+	last []frames.Message
 }
 
 func newSink() *sink {
@@ -114,12 +120,14 @@ func (s *sink) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.D
 			ran := fr.RunLLM
 			s.mu.Lock()
 			s.got = append(s.got, fr.Messages[0].Text)
+			s.last = fr.Messages
 			s.ran = &ran
 			s.mu.Unlock()
 		}
 	case *frames.LLMSetToolsFrame:
 		s.mu.Lock()
 		s.tools = true
+		s.schema = fr.Tools
 		s.mu.Unlock()
 	}
 	return s.PushFrame(ctx, f, dir)
@@ -130,6 +138,20 @@ func (s *sink) sawTools() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.tools
+}
+
+// toolset is the last toolset the model was told about.
+func (s *sink) toolset() frames.ToolsSchema {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.schema
+}
+
+// lastAppended are the messages of the last append.
+func (s *sink) lastAppended() []frames.Message {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.last
 }
 
 // lastAppendRan is whether the last append asked the model to answer.
@@ -207,6 +229,16 @@ func gatedTool(h **harness, name string, gate <-chan struct{}, fn toolFunc) fram
 // harness pointer, so a handler can reach the worker that runs it.
 func newHarness(t *testing.T, holder **harness, defer_ *bool, build func(**harness) []frames.Tool) *harness {
 	t.Helper()
+	return newBoundHarness(t, holder, defer_, build, nil)
+}
+
+// newBoundHarness is newHarness calling bind with the worker before it runs,
+// for a type built on the worker to bind itself.
+func newBoundHarness(
+	t *testing.T, holder **harness, defer_ *bool, build func(**harness) []frames.Tool,
+	bind func(*llmworker.Worker),
+) *harness {
+	t.Helper()
 	ctx := t.Context()
 	model := newRecordingLLM()
 	sk := newSink()
@@ -240,10 +272,13 @@ func newHarness(t *testing.T, holder **harness, defer_ *bool, build func(**harne
 		t.Fatal(err)
 	}
 	t.Cleanup(msgBus.Stop)
-	w.Attach(ctx, registry.New("test-runner"), msgBus.Bus)
+	w.Attach(ctx, registry.New("test-runner"), msgBus.Bus, nil)
+	if bind != nil {
+		bind(w)
+	}
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- w.Run(ctx) }()
+	go func() { runDone <- w.Run(ctx, workers.Params{}) }()
 	t.Cleanup(func() {
 		// There is no runner here to turn an end request into a stop, so the
 		// worker is stopped directly.
@@ -262,7 +297,9 @@ func newHarness(t *testing.T, holder **harness, defer_ *bool, build func(**harne
 
 	// The worker starts inactive and its pipeline only carries anything once it
 	// is going. A probe through the pipeline is what shows it is.
-	w.OnActivated(ctx, nil)
+	if err := w.OnActivated(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
 	h.waitForPipeline(t)
 	return h
 }
@@ -498,7 +535,7 @@ func TestAToolWithoutAHandlerIsAdvertisedOnly(t *testing.T) {
 	if h.llm.registered("elsewhere") {
 		t.Error("a tool with no handler was registered on the model")
 	}
-	if tools := h.worker.Tools(); len(tools) != 1 || tools[0].Name != "elsewhere" {
+	if tools := h.worker.BuildTools(); len(tools) != 1 || tools[0].Name != "elsewhere" {
 		t.Errorf("tools = %+v, want the tool still advertised", tools)
 	}
 }
@@ -603,9 +640,11 @@ func TestActivationAdvertisesTheToolsAndTheMessages(t *testing.T) {
 		return []frames.Tool{{Name: "advertised", Parameters: json.RawMessage(`{}`)}}
 	})
 
-	h.worker.OnActivated(h.ctx, llmworker.ActivationArgs{
-		Messages: []map[string]any{{"role": "user", "content": "bonjour"}},
-	}.ToMap())
+	if err := h.worker.OnActivated(h.ctx, llmworker.ActivationArgs{
+		Messages: []frames.Message{{Role: frames.RoleUser, Text: "bonjour"}},
+	}.ToMap()); err != nil {
+		t.Fatal(err)
+	}
 
 	if !waitFor(3*time.Second, func() bool {
 		return slices.Contains(h.sink.appended(), "bonjour")
@@ -624,10 +663,12 @@ func TestActivationCanAppendWithoutAnswering(t *testing.T) {
 	h = newHarness(t, &h, nil, nil)
 
 	no := false
-	h.worker.OnActivated(h.ctx, llmworker.ActivationArgs{
-		Messages: []map[string]any{{"role": "user", "content": "quietly"}},
+	if err := h.worker.OnActivated(h.ctx, llmworker.ActivationArgs{
+		Messages: []frames.Message{{Role: frames.RoleUser, Text: "quietly"}},
 		RunLLM:   &no,
-	}.ToMap())
+	}.ToMap()); err != nil {
+		t.Fatal(err)
+	}
 
 	if !waitFor(3*time.Second, func() bool { return h.sink.lastAppendRan() != nil }) {
 		t.Fatal("the activation's message never arrived")
@@ -642,12 +683,12 @@ func TestActivationCanAppendWithoutAnswering(t *testing.T) {
 func TestActivationArgsRoundTrip(t *testing.T) {
 	no := false
 	args := llmworker.ActivationArgs{
-		Messages: []map[string]any{{"role": "user", "content": "hello"}},
+		Messages: []frames.Message{{Role: frames.RoleUser, Text: "hello"}},
 		RunLLM:   &no,
 	}
 
 	got := llmworker.ActivationArgsFrom(args.ToMap())
-	if len(got.Messages) != 1 || got.Messages[0]["content"] != "hello" {
+	if len(got.Messages) != 1 || got.Messages[0].Text != "hello" {
 		t.Errorf("messages = %+v, want the one that was set", got.Messages)
 	}
 	if got.RunLLM == nil || *got.RunLLM {
@@ -691,7 +732,7 @@ func TestActivationOverTheBusReachesTheWorker(t *testing.T) {
 	// An activation that arrives before the worker has started is held until it
 	// has, so there is no need to wait for it first.
 	caller.ActivateWorker(ctx, "llm-worker", workers.ActivateOptions{Args: llmworker.ActivationArgs{
-		Messages: []map[string]any{{"role": "user", "content": "bonjour"}},
+		Messages: []frames.Message{{Role: frames.RoleUser, Text: "bonjour"}},
 	}})
 
 	if !waitFor(3*time.Second, func() bool { return slices.Contains(sk.appended(), "bonjour") }) {
@@ -858,5 +899,237 @@ func TestAFrameKeepsItsFlagsThroughTheWorker(t *testing.T) {
 	}
 	if ran := h.sink.lastAppendRan(); ran == nil || *ran {
 		t.Error("the frame asked the model to answer, want it not to")
+	}
+}
+
+// filteringWorker is a worker that drops the held frames saying "drop" and
+// releases the rest in reverse.
+type filteringWorker struct {
+	*llmworker.Worker
+}
+
+func (w *filteringWorker) ProcessDeferredToolFrames(
+	_ context.Context, held []llmworker.DeferredFrame,
+) []llmworker.DeferredFrame {
+	var kept []llmworker.DeferredFrame
+	for _, d := range slices.Backward(held) {
+		if f, ok := d.Frame.(*frames.LLMMessagesAppendFrame); ok && f.Messages[0].Text == "drop" {
+			continue
+		}
+		kept = append(kept, d)
+	}
+	return kept
+}
+
+// TestATypeBuiltOnTheWorkerProcessesWhatItsToolsHeld checks the held frames go
+// through the ProcessDeferredToolFrames of the type the worker is bound to,
+// which can drop and reorder them before they are released.
+func TestATypeBuiltOnTheWorkerProcessesWhatItsToolsHeld(t *testing.T) {
+	gate := make(chan struct{})
+	outer := &filteringWorker{}
+	var h *harness
+	h = newBoundHarness(t, &h, nil, func(hp **harness) []frames.Tool {
+		return []frames.Tool{gatedTool(hp, "blocking", gate, func(ctx context.Context, h *harness) {
+			h.worker.QueueFrame(ctx, appendFrame("first"))
+			h.worker.QueueFrame(ctx, appendFrame("drop"))
+			h.worker.QueueFrame(ctx, appendFrame("second"))
+		})}
+	}, func(w *llmworker.Worker) {
+		outer.Worker = w
+		w.Bind(outer)
+	})
+
+	done := make(chan struct{})
+	go func() { defer close(done); _ = h.run(t, "blocking") }()
+	waitFor(3*time.Second, h.worker.ToolCallActive)
+	close(gate)
+	<-done
+
+	if !waitFor(3*time.Second, func() bool { return len(h.sink.appended()) == 2 }) {
+		t.Fatalf("the pipeline saw %v, want the two frames kept", h.sink.appended())
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := h.sink.appended(); !slices.Equal(got, []string{"second", "first"}) {
+		t.Errorf("released %v, want [second first] as the override returned them", got)
+	}
+}
+
+// TestFramesAToolQueuesTogetherAreHeld checks frames a tool queues several at a
+// time are held like the ones it queues one by one.
+func TestFramesAToolQueuesTogetherAreHeld(t *testing.T) {
+	gate := make(chan struct{})
+	var h *harness
+	h = newHarness(t, &h, nil, func(hp **harness) []frames.Tool {
+		return []frames.Tool{gatedTool(hp, "queueing", gate, func(ctx context.Context, h *harness) {
+			h.worker.QueueFrames(ctx, []frames.Frame{appendFrame("first"), appendFrame("second")})
+		})}
+	})
+
+	done := make(chan struct{})
+	go func() { defer close(done); _ = h.run(t, "queueing") }()
+	waitFor(3*time.Second, h.worker.ToolCallActive)
+
+	time.Sleep(300 * time.Millisecond)
+	if got := h.sink.appended(); len(got) != 0 {
+		t.Errorf("the pipeline saw %v while the call ran, want nothing", got)
+	}
+
+	close(gate)
+	<-done
+	if !waitFor(3*time.Second, func() bool { return len(h.sink.appended()) == 2 }) {
+		t.Errorf("the pipeline saw %v after the call, want both held frames released",
+			h.sink.appended())
+	}
+}
+
+// runCanceled runs one of the worker's tools the way the model would, with the
+// call canceled while the handler is still running, as an interruption or the
+// call's timeout does.
+func (h *harness) runCanceled(t *testing.T, name string, gate chan struct{}) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(h.ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = h.llm.handler(t, name)(ctx, llm.FunctionCallParams{
+			FunctionName: name,
+			ToolCallID:   "call-1",
+			Arguments:    json.RawMessage(`{}`),
+			Result: func(context.Context, string, *frames.FunctionCallResultProperties) error {
+				return nil
+			},
+		})
+	}()
+	waitFor(3*time.Second, h.worker.ToolCallActive)
+	cancel()
+	close(gate)
+	<-done
+}
+
+// TestACanceledCallStillReleasesWhatItHeldInOrder checks a call canceled while
+// it runs still waits for the pipeline to settle before releasing what it held,
+// rather than giving up on the flush because the call's context is done.
+func TestACanceledCallStillReleasesWhatItHeldInOrder(t *testing.T) {
+	logs := captureWarnings(t)
+	gate := make(chan struct{})
+	var h *harness
+	h = newHarness(t, &h, nil, func(hp **harness) []frames.Tool {
+		return []frames.Tool{gatedTool(hp, "queueing", gate, func(ctx context.Context, h *harness) {
+			h.worker.QueueFrame(ctx, appendFrame("held"))
+		})}
+	})
+
+	h.runCanceled(t, "queueing", gate)
+
+	if !waitFor(3*time.Second, func() bool { return len(h.sink.appended()) == 1 }) {
+		t.Errorf("the pipeline saw %v, want the held frame released", h.sink.appended())
+	}
+	if strings.Contains(logs.String(), "did not settle") {
+		t.Errorf("the flush gave up on the canceled call's context:\n%s", logs)
+	}
+}
+
+// TestACanceledCallStillEndsTheSessionItAskedToEnd checks an ending a call asked
+// for still drains the pipeline and reaches the bus when the call is canceled.
+func TestACanceledCallStillEndsTheSessionItAskedToEnd(t *testing.T) {
+	logs := captureWarnings(t)
+	gate := make(chan struct{})
+	var h *harness
+	h = newHarness(t, &h, nil, func(hp **harness) []frames.Tool {
+		return []frames.Tool{gatedTool(hp, "closing", gate, func(ctx context.Context, h *harness) {
+			h.worker.End(ctx, "the tool asked")
+		})}
+	})
+
+	h.runCanceled(t, "closing", gate)
+
+	if !waitFor(3*time.Second, func() bool { return h.bus.seen(&bus.EndMessage{}) }) {
+		t.Error("the session never ended once the canceled call finished")
+	}
+	if strings.Contains(logs.String(), "without draining") {
+		t.Errorf("the ending gave up draining on the canceled call's context:\n%s", logs)
+	}
+}
+
+// TestEndCanStillSettleTheCallAskingForIt checks the deprecated way of ending
+// from a tool: the messages given are appended and answered while the call
+// still runs, past the hold, and the call is settled with no result and
+// without the model answering it.
+func TestEndCanStillSettleTheCallAskingForIt(t *testing.T) {
+	logs := captureWarnings(t)
+	gate := make(chan struct{})
+	var settled atomic.Pointer[frames.FunctionCallResultProperties]
+	var h *harness
+	h = newHarness(t, &h, nil, func(hp **harness) []frames.Tool {
+		return []frames.Tool{gatedTool(hp, "closing", gate, func(ctx context.Context, h *harness) {
+			h.worker.End(ctx, "the tool asked", llmworker.FinishCall{
+				Messages: []frames.Message{{Role: frames.RoleDeveloper, Text: "say goodbye"}},
+				Result: func(_ context.Context, result string, props *frames.FunctionCallResultProperties) error {
+					if result == "" {
+						settled.Store(props)
+					}
+					return nil
+				},
+			})
+		})}
+	})
+
+	done := make(chan struct{})
+	go func() { defer close(done); _ = h.run(t, "closing") }()
+	waitFor(3*time.Second, h.worker.ToolCallActive)
+
+	if !waitFor(3*time.Second, func() bool { return slices.Contains(h.sink.appended(), "say goodbye") }) {
+		t.Errorf("the pipeline saw %v while the call ran, want the messages appended at once",
+			h.sink.appended())
+	}
+	if ran := h.sink.lastAppendRan(); ran == nil || !*ran {
+		t.Error("the messages were appended without the model answering them")
+	}
+	if !waitFor(3*time.Second, func() bool { return settled.Load() != nil }) {
+		t.Fatal("the call was never settled")
+	}
+	if props := settled.Load(); props.RunLLM == nil || *props.RunLLM {
+		t.Error("the call was settled with the model answering it")
+	}
+	if h.bus.seen(&bus.EndMessage{}) {
+		t.Error("the session ended while the call that asked for it was still running")
+	}
+	if !strings.Contains(logs.String(), "deprecated") {
+		t.Error("the deprecated call was not warned about")
+	}
+
+	close(gate)
+	<-done
+	if !waitFor(3*time.Second, func() bool { return h.bus.seen(&bus.EndMessage{}) }) {
+		t.Error("the session never ended once the call finished")
+	}
+}
+
+// TestActivateWorkerCanStillSettleTheCallAskingForIt checks the same deprecated
+// settling on a handover.
+func TestActivateWorkerCanStillSettleTheCallAskingForIt(t *testing.T) {
+	gate := make(chan struct{})
+	var settled atomic.Bool
+	var h *harness
+	h = newHarness(t, &h, nil, func(hp **harness) []frames.Tool {
+		return []frames.Tool{gatedTool(hp, "handing", gate, func(ctx context.Context, h *harness) {
+			h.worker.ActivateWorker(ctx, "next", workers.ActivateOptions{}, llmworker.FinishCall{
+				Result: func(context.Context, string, *frames.FunctionCallResultProperties) error {
+					settled.Store(true)
+					return nil
+				},
+			})
+		})}
+	})
+
+	done := make(chan struct{})
+	go func() { defer close(done); _ = h.run(t, "handing") }()
+	if !waitFor(3*time.Second, settled.Load) {
+		t.Error("the call was never settled")
+	}
+	close(gate)
+	<-done
+	if !waitFor(3*time.Second, func() bool { return h.bus.seen(&bus.ActivateWorkerMessage{}) }) {
+		t.Error("the handover never happened once the call finished")
 	}
 }

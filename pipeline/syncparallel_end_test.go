@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/workers"
 )
 
 // holdUntilEnd holds text until the EndFrame, then pushes it ahead of the
@@ -59,7 +60,7 @@ func runSyncParallelPaced(t *testing.T, spp *pipeline.SyncParallelPipeline, in [
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	for _, f := range in {
 		task.QueueFrame(f)
 		time.Sleep(100 * time.Millisecond)

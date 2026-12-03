@@ -23,6 +23,7 @@ import (
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/workers"
 )
 
 // turns are the utterances the connection tests speak, one TTSSpeakFrame each.
@@ -494,7 +495,7 @@ func runTest(t *testing.T, svc *tts.Base, steps ...step) (down, up []frames.Fram
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	for _, s := range steps {
 		if s.frame != nil {
 			task.QueueFrame(s.frame)

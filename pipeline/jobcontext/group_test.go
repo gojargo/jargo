@@ -108,7 +108,7 @@ func TestGroupEventsCloseOnCompletion(t *testing.T) {
 	g.Complete()
 
 	var got []jobcontext.GroupEvent
-	for e := range g.Events() {
+	for e := range g.Events(t.Context()) {
 		got = append(got, e)
 	}
 
@@ -124,7 +124,7 @@ func TestGroupEventsCloseOnFailure(t *testing.T) {
 	g := newGroup()
 	g.Fail("gave up")
 
-	for range g.Events() {
+	for range g.Events(t.Context()) {
 		t.Error("an event arrived for a group that reported none")
 	}
 }
@@ -136,7 +136,7 @@ func TestGroupReportAfterFinishIsIgnored(t *testing.T) {
 	g.Complete()
 	g.Report(jobcontext.GroupEvent{Type: jobcontext.EventUpdate, WorkerName: "w1"})
 
-	for range g.Events() {
+	for range g.Events(t.Context()) {
 		t.Error("an event reported after the group finished was delivered")
 	}
 }

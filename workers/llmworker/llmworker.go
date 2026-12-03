@@ -1,12 +1,10 @@
 package llmworker
 
 import (
+	"cmp"
 	"context"
-	"encoding/json"
 	"log/slog"
-	"strings"
 	"sync"
-	"time"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
@@ -32,9 +30,10 @@ type Config struct {
 	// Pipeline is the pipeline to run. Nil runs the model on its own, which is
 	// what a worker doing nothing but answering needs.
 	Pipeline processor.Processor
-	// Tools are the tools the model may call. Each is registered on the service
-	// with the call options it carries, wrapped so that what its handler queues
-	// is held until the call finishes.
+	// Tools are the worker's own tools. Each one carrying a handler is registered
+	// on the service with the call options it carries, wrapped so that what its
+	// handler queues is held until the call finishes. They are what BuildTools
+	// advertises unless a type embedding the worker builds the toolset itself.
 	Tools []frames.Tool
 	// Active reports whether the worker starts active. Nil leaves it inactive,
 	// because a worker with a model behind it is almost always started by
@@ -87,7 +86,7 @@ type Worker struct {
 	inflight int
 	// deferred are the frames held for those calls, in the order they were
 	// queued.
-	deferred []deferredFrame
+	deferred []DeferredFrame
 	// handover is what a tool asked for that must wait for its own call to
 	// finish: ending the session, or activating another worker.
 	handover func(ctx context.Context)
@@ -96,10 +95,11 @@ type Worker struct {
 	closing bool
 }
 
-// deferredFrame is one frame held for the tool call that queued it.
-type deferredFrame struct {
-	frame frames.Frame
-	dir   processor.Direction
+// DeferredFrame is one frame held for the tool call that queued it, and the
+// direction it was queued in.
+type DeferredFrame struct {
+	Frame     frames.Frame
+	Direction processor.Direction
 }
 
 // New builds an LLM worker.
@@ -116,6 +116,7 @@ func New(cfg Config) *Worker {
 
 	wc := cfg.WorkerConfig
 	wc.Name = cfg.Name
+	wc.TypeName = cmp.Or(wc.TypeName, "LLMWorker")
 	wc.Active = cfg.Active
 	if wc.Active == nil {
 		inactive := false
@@ -161,30 +162,25 @@ func (w *Worker) ToolCallActive() bool {
 	return w.inflight > 0
 }
 
-// Tools are the tools the worker registered, which is what it advertises when
-// it activates.
-func (w *Worker) Tools() []frames.Tool { return w.tools }
-
 // OnActivated advertises the tools and puts the activation's messages into the
 // conversation.
-func (w *Worker) OnActivated(ctx context.Context, args map[string]any) {
-	w.Worker.OnActivated(ctx, args)
+func (w *Worker) OnActivated(ctx context.Context, args map[string]any) error {
+	if err := w.Worker.OnActivated(ctx, args); err != nil {
+		return err
+	}
 
-	if len(w.tools) > 0 {
-		w.QueueFrame(ctx, frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: w.tools}))
+	if tools := w.toolBuilder().BuildTools(); len(tools) > 0 {
+		w.QueueFrame(ctx, frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: tools}))
 	}
 
 	activation := ActivationArgsFrom(args)
 	if len(activation.Messages) == 0 {
-		return
+		return nil
 	}
-	messages := make([]frames.Message, 0, len(activation.Messages))
-	for _, raw := range activation.Messages {
-		messages = append(messages, messageFrom(raw))
-	}
-	f := frames.NewLLMMessagesAppendFrame(messages)
+	f := frames.NewLLMMessagesAppendFrame(activation.Messages)
 	f.RunLLM = activation.runLLM()
 	w.QueueFrame(ctx, f)
+	return nil
 }
 
 // QueueFrame queues a frame, holding it when one of this worker's own tool
@@ -207,12 +203,24 @@ func (w *Worker) QueueFrame(ctx context.Context, f frames.Frame, dir ...processo
 	w.mu.Lock()
 	hold := w.deferToolFrames && !w.closing && ctx.Value(inToolCallKey{}) == w
 	if hold {
-		w.deferred = append(w.deferred, deferredFrame{frame: f, dir: direction})
+		w.deferred = append(w.deferred, DeferredFrame{Frame: f, Direction: direction})
 	}
 	w.mu.Unlock()
 
 	if !hold {
 		w.Worker.QueueFrame(f, direction)
+	}
+}
+
+// QueueFrames queues several frames in order, each through QueueFrame, so the
+// ones a tool handler queues are held like any other.
+//
+// The embedded worker's StopWhenDone takes no context and cannot be told it is
+// running inside a call: a handler that wants the pipeline to stop once its call
+// is done queues an EndFrame here instead.
+func (w *Worker) QueueFrames(ctx context.Context, fs []frames.Frame, dir ...processor.Direction) {
+	for _, f := range fs {
+		w.QueueFrame(ctx, f, dir...)
 	}
 }
 
@@ -222,25 +230,88 @@ func (w *Worker) QueueFrame(ctx context.Context, f frames.Frame, dir ...processo
 // worker underneath it would leave the rest of that call to nobody. Deliver the
 // call's result first, so what the model says about it is spoken before the
 // session goes.
-func (w *Worker) End(ctx context.Context, reason string) {
+//
+// finish is deprecated: see FinishCall. Only the first one is read.
+func (w *Worker) End(ctx context.Context, reason string, finish ...FinishCall) {
 	w.mu.Lock()
 	w.closing = true
 	w.mu.Unlock()
+	if len(finish) > 0 {
+		slog.WarnContext(ctx, "llmworker: passing a FinishCall to End is deprecated and will be "+
+			"removed in 2.0.0; call params.Result before End instead", "worker", w.Name())
+		w.finishFunctionCall(ctx, finish[0])
+	}
 	w.afterToolCalls(ctx, func(ctx context.Context) { w.Worker.End(ctx, reason) })
 }
 
 // ActivateWorker hands over to another worker once the tool call asking for it
 // is done, for the reason End waits.
-func (w *Worker) ActivateWorker(ctx context.Context, name string, opts workers.ActivateOptions) {
+//
+// finish is deprecated: see FinishCall. Only the first one is read.
+func (w *Worker) ActivateWorker(
+	ctx context.Context, name string, opts workers.ActivateOptions, finish ...FinishCall,
+) {
+	if len(finish) > 0 {
+		slog.WarnContext(ctx, "llmworker: passing a FinishCall to ActivateWorker is deprecated and "+
+			"will be removed in 2.0.0; call params.Result before ActivateWorker instead", "worker", w.Name())
+		w.finishFunctionCall(ctx, finish[0])
+	}
 	w.afterToolCalls(ctx, func(ctx context.Context) { w.Worker.ActivateWorker(ctx, name, opts) })
 }
 
-// ProcessDeferredFrames is called with the frames held during a run of tool
-// calls, just before they are queued, and returns the ones to queue. The
-// default returns them as they are; override it to inspect, reorder or drop
-// them.
-func (w *Worker) ProcessDeferredFrames(_ context.Context, held []deferredFrame) []deferredFrame {
+// FinishCall settles the tool call asking End or ActivateWorker for something,
+// before it is done.
+//
+// Deprecated: deliver the call's result with params.Result before calling End
+// or ActivateWorker. FinishCall will be removed in 2.0.0.
+type FinishCall struct {
+	// Messages are appended to the conversation and answered at once, and the
+	// output they produce is delivered before the call is settled.
+	Messages []frames.Message
+	// Result is the call's params.Result. It is called with no result, and
+	// without the model answering it.
+	Result llm.FunctionCallResultCallback
+}
+
+// finishFunctionCall settles a call the way FinishCall asks. Ending and handing
+// over both drain the pipeline afterwards, so a settled call needs no further
+// wait here.
+func (w *Worker) finishFunctionCall(ctx context.Context, finish FinishCall) {
+	if len(finish.Messages) > 0 {
+		// Past the hold: this runs inside the call, where QueueFrame would hold
+		// the append and the flush below would return before the output was
+		// delivered.
+		f := frames.NewLLMMessagesAppendFrame(finish.Messages)
+		f.RunLLM = true
+		w.Worker.QueueFrame(f)
+		if err := w.Flush(ctx); err != nil {
+			slog.WarnContext(ctx, "llmworker: settling the function call before its output was delivered",
+				"worker", w.Name(), "err", err)
+		}
+	}
+	if finish.Result == nil {
+		return
+	}
+	runLLM := false
+	if err := finish.Result(ctx, "", &frames.FunctionCallResultProperties{RunLLM: &runLLM}); err != nil {
+		slog.WarnContext(ctx, "llmworker: settling the function call failed", "worker", w.Name(), "err", err)
+	}
+}
+
+// ProcessDeferredToolFrames is called with the frames held during a run of tool
+// calls, once the last of them has finished and just before the frames are
+// queued, and returns the ones to queue. The default returns them as they are.
+//
+// A type embedding Worker defines its own to inspect, change, reorder or drop
+// them, and binds itself (Bind) for the worker to call it.
+func (w *Worker) ProcessDeferredToolFrames(_ context.Context, held []DeferredFrame) []DeferredFrame {
 	return held
+}
+
+// deferredToolFrameProcessor is a worker that processes the frames held for its
+// tool calls.
+type deferredToolFrameProcessor interface {
+	ProcessDeferredToolFrames(ctx context.Context, held []DeferredFrame) []DeferredFrame
 }
 
 // registerTools registers each tool on the service, wrapped so the worker knows
@@ -259,15 +330,46 @@ func (w *Worker) registerTools() {
 			}
 			continue
 		}
-		opts := []llm.RegisterOption{}
-		if t.CancelOnInterruption != nil {
-			opts = append(opts, llm.WithCancelOnInterruption(*t.CancelOnInterruption))
-		}
-		if t.TimeoutSecs != nil {
-			opts = append(opts, llm.WithTimeout(secondsToDuration(*t.TimeoutSecs)))
-		}
-		w.llm.RegisterFunction(t.Name, w.track(handler), opts...)
+		w.llm.RegisterFunction(t.Name, w.track(handler), llm.ToolCallOptions(t)...)
 	}
+}
+
+// toolBuilder is a worker that builds the toolset it advertises.
+type toolBuilder interface {
+	BuildTools() []frames.Tool
+}
+
+// toolBuilder is the worker this one is bound to, so that a type embedding it
+// and building its own toolset is the one asked.
+func (w *Worker) toolBuilder() toolBuilder {
+	if b, ok := w.Self().(toolBuilder); ok {
+		return b
+	}
+	return w
+}
+
+// BuildTools returns the tools the model is told about, each time the worker
+// activates. The default is the worker's own tools, Config.Tools.
+//
+// A type embedding Worker defines its own to advertise more tools or different
+// ones, and binds itself (Bind) for the worker to call it. A tool it adds
+// carrying a handler is registered by the service as it is advertised, with the
+// call options it carries, and dropped once it no longer is; the worker does not
+// run that handler, so nothing it queues is held.
+//
+// The worker's own tools go out without their handlers. The worker registered
+// them, and a tool advertised carrying a handler is one the service registers
+// itself: finding the worker's registration already there, it would report it
+// to the user as one to remove.
+func (w *Worker) BuildTools() []frames.Tool {
+	tools := make([]frames.Tool, len(w.tools))
+	for i, t := range w.tools {
+		if _, registered := t.Handler.(llm.FunctionCallHandler); registered {
+			t.Handler = nil
+		}
+		tools[i] = t
+	}
+	return tools
 }
 
 // track wraps a handler so the worker knows a call of its own is running, and
@@ -293,7 +395,13 @@ func (w *Worker) track(handler llm.FunctionCallHandler) llm.FunctionCallHandler 
 
 // finishCall records that a call of this worker's ended, and once the last one
 // has, releases what was held for them.
+//
+// The call's context is canceled when the call is (an interruption, its
+// timeout), and what follows still has to happen in full: the flush waits for
+// the result to be processed before releasing what was held, and an ending or
+// a handover the call asked for drains the pipeline and reaches the bus.
 func (w *Worker) finishCall(ctx context.Context) {
+	ctx = context.WithoutCancel(ctx)
 	w.mu.Lock()
 	w.inflight--
 	last := w.inflight <= 0
@@ -357,60 +465,11 @@ func (w *Worker) flushDeferred(ctx context.Context) {
 			"what a tool queued, so it may land ahead of the call's result",
 			"worker", w.Name(), "err", err)
 	}
-	for _, d := range w.ProcessDeferredFrames(ctx, held) {
-		w.Worker.QueueFrame(d.frame, d.dir)
+	hook, ok := w.Self().(deferredToolFrameProcessor)
+	if !ok {
+		hook = w
 	}
-}
-
-// secondsToDuration is a tool's timeout as a duration. A tool carries it in
-// seconds, which is the unit the model's own configuration uses.
-func secondsToDuration(secs float64) time.Duration {
-	return time.Duration(secs * float64(time.Second))
-}
-
-// messageFrom reads a conversation message out of the shape it travels in on
-// the bus, which is the chat-completions one: a role, content as a string or as
-// a list of parts, the tool calls an assistant message made, and the call a
-// tool message answers. Text parts are joined into the message's text; a part
-// of another kind (an image, audio) has no place in a universal message and is
-// dropped with a warning.
-func messageFrom(raw map[string]any) frames.Message {
-	m := frames.Message{}
-	if role, ok := raw["role"].(string); ok {
-		m.Role = frames.Role(role)
+	for _, d := range hook.ProcessDeferredToolFrames(ctx, held) {
+		w.Worker.QueueFrame(d.Frame, d.Direction)
 	}
-	switch content := raw["content"].(type) {
-	case string:
-		m.Text = content
-	case []any:
-		var texts []string
-		for _, item := range content {
-			part, _ := item.(map[string]any)
-			if text, ok := part["text"].(string); ok && (part["type"] == "text" || part["type"] == nil) {
-				texts = append(texts, text)
-				continue
-			}
-			slog.Warn("llmworker: dropping a message part that is not text", "type", part["type"])
-		}
-		m.Text = strings.Join(texts, " ")
-	}
-	if calls, ok := raw["tool_calls"].([]any); ok {
-		for _, item := range calls {
-			call, _ := item.(map[string]any)
-			fn, _ := call["function"].(map[string]any)
-			id, _ := call["id"].(string)
-			name, _ := fn["name"].(string)
-			args, _ := fn["arguments"].(string)
-			m.ToolCalls = append(m.ToolCalls, frames.ToolCall{ID: id, Name: name, Args: json.RawMessage(args)})
-		}
-	}
-	// A tool message answers a call; the conversation carries that as a user
-	// turn holding the result.
-	if id, ok := raw["tool_call_id"].(string); ok && raw["role"] == "tool" {
-		name, _ := raw["name"].(string)
-		m.Role = frames.RoleUser
-		m.ToolResults = []frames.ToolResult{{ID: id, Name: name, Content: m.Text}}
-		m.Text = ""
-	}
-	return m
 }

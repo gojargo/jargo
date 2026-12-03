@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/workers"
 )
 
 // reportedConversations collects what an observer reports when its pipeline is
@@ -114,7 +115,7 @@ func TestConversationObserverTheAggregatorsTurnsReachTheConversationThroughAPipe
 	event.On(worker.Events(), pipeline.EventPipelineStarted,
 		func(context.Context, *frames.StartFrame) { signal(started) })
 	runDone := make(chan error, 1)
-	go func() { runDone <- worker.Run(context.Background()) }()
+	go func() { runDone <- worker.Run(context.Background(), workers.Params{}) }()
 	waitFor(t, started, "the pipeline to start")
 
 	// The proposed start is a system frame and the transcription a data frame,

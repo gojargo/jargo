@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/rtvi"
+	"github.com/gojargo/jargo/workers"
 )
 
 // outputHarness runs frames through an observer and returns the messages it
@@ -40,7 +41,7 @@ func outputHarness(
 	})
 
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 
 	if version != "" {
 		raw, err := json.Marshal(rtvi.Message{

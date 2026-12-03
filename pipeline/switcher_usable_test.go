@@ -2,6 +2,7 @@ package pipeline_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/workers"
 )
 
 // plainSvc forwards everything, standing for a service that never fails.
@@ -266,7 +268,7 @@ func runSwitcher(
 	})
 
 	done := make(chan error, 1)
-	go func() { done <- worker.Run(context.Background()) }()
+	go func() { done <- worker.Run(context.Background(), workers.Params{}) }()
 	for _, f := range feed {
 		worker.QueueFrame(f)
 	}
@@ -332,7 +334,7 @@ func TestAnErrorFromAServiceInReserveGoesNoFurther(t *testing.T) {
 	})
 
 	done := make(chan error, 1)
-	go func() { done <- worker.Run(context.Background()) }()
+	go func() { done <- worker.Run(context.Background(), workers.Params{}) }()
 	// Reported from beside the frame path, the way a reconnect loop reports:
 	// from a task of the session, not from a frame being processed.
 	time.Sleep(100 * time.Millisecond)
@@ -505,4 +507,117 @@ func (s *recordingStrategy) HandleError(ef *frames.ErrorFrame) processor.Process
 	*s.seen = append(*s.seen, ef)
 	s.mu.Unlock()
 	return nil
+}
+
+// errorInjector stands for a service behind the switcher (a TTS behind an LLM
+// switcher): it reports an error upstream for every text frame it passes on.
+type errorInjector struct{ *processor.Base }
+
+func newErrorInjector() *errorInjector {
+	e := &errorInjector{}
+	e.Base = processor.New("ErrorInjector", e)
+	return e
+}
+
+func (e *errorInjector) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	if err := e.Base.ProcessFrame(ctx, f, dir); err != nil {
+		return err
+	}
+	if _, ok := f.(*frames.TextFrame); ok && dir == processor.Downstream {
+		e.PushError(ctx, "downstream service error", nil)
+	}
+	return e.PushFrame(ctx, f, dir)
+}
+
+// An error traveling upstream through a failover switcher from a processor
+// after it is not one of its services', so it travels on and the switcher stays
+// where it is.
+func TestPassthroughErrorDoesNotTriggerFailover(t *testing.T) {
+	first, second := newRecordingSvc("service1"), newRecordingSvc("service2")
+	sw, err := pipeline.NewServiceSwitcher(
+		[]processor.Processor{first, second}, pipeline.NewFailoverStrategy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := pipeline.NewWorker(pipeline.New(sw, newErrorInjector()), pipeline.WorkerConfig{})
+	errs := make(chan *frames.ErrorFrame, 4)
+	event.On(&worker.Registry, pipeline.EventPipelineError, func(_ context.Context, ef *frames.ErrorFrame) {
+		errs <- ef
+	})
+	done := make(chan error, 1)
+	go func() { done <- worker.Run(context.Background(), workers.Params{}) }()
+	worker.QueueFrame(frames.NewTextFrame("test"))
+	if err := worker.Flush(t.Context()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	worker.StopWhenDone()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the worker never finished")
+	}
+
+	if len(errs) != 1 {
+		t.Errorf("reported %d errors, want the one from after the switcher", len(errs))
+	}
+	if sw.ActiveService() != processor.Processor(first) {
+		t.Errorf("active is %v, want the first service still", sw.ActiveService())
+	}
+}
+
+// failsToConnect is a service whose connection attempt fails while it is set
+// up.
+type failsToConnect struct{ *recordingSvc }
+
+var errCouldNotConnect = errors.New("could not connect")
+
+func newFailsToConnect(name string) *failsToConnect {
+	s := &failsToConnect{recordingSvc: &recordingSvc{}}
+	s.Base = processor.New(name, s)
+	return s
+}
+
+func (s *failsToConnect) Setup(ctx context.Context, setup processor.Setup) error {
+	if err := s.Base.Setup(ctx, setup); err != nil {
+		return err
+	}
+	time.Sleep(10 * time.Millisecond)
+	return errCouldNotConnect
+}
+
+// A service that fails to set up is one the switcher moves off. Services
+// connect while the pipeline sets up, so one can fail before a frame has been
+// pushed; setting up is not tried again, so the service is finished, and the
+// switcher settles on the backup before the pipeline starts.
+func TestFailoverMovesOffAServiceThatCannotBeSetUp(t *testing.T) {
+	failing := newFailsToConnect("failing_service")
+	backup := newRecordingSvc("backup_service")
+	sw, err := pipeline.NewServiceSwitcher(
+		[]processor.Processor{failing, backup}, pipeline.NewFailoverStrategy)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := runSwitcher(t, sw, []frames.Frame{frames.NewTextFrame("test")})
+
+	// The switcher recovered on its own, so the error goes no further.
+	if len(got) != 0 {
+		t.Errorf("reported %d errors, want none", len(got))
+	}
+	if failing.Usable() {
+		t.Error("the service that failed to set up is still usable")
+	}
+	if sw.ActiveService() != processor.Processor(backup) {
+		t.Errorf("active is %v, want the backup", sw.ActiveService())
+	}
+	if !sw.Usable() {
+		t.Error("the switcher should still be usable")
+	}
+	// The work reached the backup, never the service that failed.
+	if backup.count(isText) == 0 {
+		t.Error("the backup never got the text frame")
+	}
+	if n := failing.count(isText); n != 0 {
+		t.Errorf("the failed service got %d text frames, want none", n)
+	}
 }

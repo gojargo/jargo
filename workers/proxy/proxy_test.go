@@ -11,9 +11,11 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/bus"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/registry"
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/workers"
 	"github.com/gojargo/jargo/workers/proxy"
 )
@@ -187,9 +189,13 @@ func startClient(t *testing.T, e *env, url string, forward ...bus.Message) *prox
 		LocalWorker:     "voice",
 		ForwardMessages: forward,
 	})
-	c.Attach(e.ctx, e.registry, e.bus.Bus)
-	c.Start(e.ctx)
-	c.OnActivated(e.ctx, nil)
+	c.Attach(e.ctx, e.registry, e.bus.Bus, nil)
+	if err := c.Start(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.OnActivated(e.ctx, nil); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { c.Stop(context.WithoutCancel(e.ctx)) })
 	return c
 }
@@ -208,8 +214,10 @@ func startServer(t *testing.T, e *env, url string, forward ...bus.Message) *prox
 		RemoteWorker:    "voice",
 		ForwardMessages: forward,
 	})
-	s.Attach(e.ctx, e.registry, e.bus.Bus)
-	s.Start(e.ctx)
+	s.Attach(e.ctx, e.registry, e.bus.Bus, nil)
+	if err := s.Start(e.ctx); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { s.Stop(context.WithoutCancel(e.ctx)) })
 	return s
 }
@@ -548,4 +556,306 @@ func newStub(name string) *stub {
 	w := &stub{}
 	w.Base = workers.New(workers.Config{Name: name}, w)
 	return w
+}
+
+// TestServerRunsUnderARunner checks a server proxy added to a runner starts the
+// way it does on its own: it reports the client connected and carries what the
+// client sends onto the runner's bus.
+func TestServerRunsUnderARunner(t *testing.T) {
+	ctx := t.Context()
+	noSignals := false
+	runner := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
+	rec := &recorder{name: "recorder"}
+	runner.Bus().Subscribe(rec)
+
+	p := newPeer()
+	conn, err := wsutil.Dial(ctx, p.serve(t), nil, 1<<20)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	s := proxy.NewServer(proxy.ServerConfig{
+		Name:         "gateway",
+		Conn:         conn,
+		LocalWorker:  "worker",
+		RemoteWorker: "voice",
+	})
+	connected := make(chan struct{})
+	s.Events().Add(proxy.EventClientConnected, func(context.Context, any, ...any) { close(connected) })
+	runner.AddWorkers(ctx, s)
+
+	done := make(chan error, 1)
+	go func() { done <- runner.Run(ctx, workers.RunOptions{}) }()
+
+	select {
+	case <-connected:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the server never reported the client connected")
+	}
+	data, err := bus.NewJSONSerializer(nil).Serialize(dataMessage("voice", "worker"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.send <- data
+	rec.awaitFrom(t, "voice")
+
+	runner.End(ctx, "")
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("run: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the runner never returned")
+	}
+}
+
+//
+// The connection events.
+//
+
+// hangUpEndpoint accepts one connection and closes it once hangUp is closed,
+// which is the far side going away.
+func hangUpEndpoint(t *testing.T, hangUp <-chan struct{}) (url string) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		select {
+		case <-hangUp:
+		case <-r.Context().Done():
+		}
+		_ = c.Close(websocket.StatusNormalClosure, "")
+	}))
+	t.Cleanup(srv.Close)
+	return "ws" + strings.TrimPrefix(srv.URL, "http")
+}
+
+// awaitConn waits for an event handler to hand over a connection.
+func awaitConn(t *testing.T, ch <-chan *wsutil.Conn, what string) *wsutil.Conn {
+	t.Helper()
+	select {
+	case conn := <-ch:
+		return conn
+	case <-time.After(3 * time.Second):
+		t.Fatalf("%s never fired", what)
+		return nil
+	}
+}
+
+// TestClientEventsCarryTheConnection checks the client's connection events hand
+// their handlers the socket, so a handler can read what it knows about the far
+// side.
+func TestClientEventsCarryTheConnection(t *testing.T) {
+	e := newEnv(t)
+	hangUp := make(chan struct{})
+	c := proxy.NewClient(proxy.ClientConfig{
+		Name:         "proxy",
+		URL:          hangUpEndpoint(t, hangUp),
+		RemoteWorker: "worker",
+		LocalWorker:  "voice",
+	})
+	connected := make(chan *wsutil.Conn, 1)
+	disconnected := make(chan *wsutil.Conn, 1)
+	event.On(c.Events(), proxy.EventConnected, func(_ context.Context, conn *wsutil.Conn) { connected <- conn })
+	event.On(c.Events(), proxy.EventDisconnected, func(_ context.Context, conn *wsutil.Conn) { disconnected <- conn })
+
+	c.Attach(e.ctx, e.registry, e.bus.Bus, nil)
+	if err := c.Start(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.OnActivated(e.ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Stop(context.WithoutCancel(e.ctx)) })
+
+	opened := awaitConn(t, connected, "EventConnected")
+	if opened == nil {
+		t.Fatal("EventConnected carried no connection")
+	}
+	close(hangUp)
+	if closed := awaitConn(t, disconnected, "EventDisconnected"); closed != opened {
+		t.Errorf("EventDisconnected carried %p, want the connection EventConnected carried (%p)", closed, opened)
+	}
+}
+
+// TestServerEventsCarryTheConnection checks the server's client events hand
+// their handlers the client's socket.
+func TestServerEventsCarryTheConnection(t *testing.T) {
+	e := newEnv(t)
+	hangUp := make(chan struct{})
+	conn, err := wsutil.Dial(e.ctx, hangUpEndpoint(t, hangUp), nil, 1<<20)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	s := proxy.NewServer(proxy.ServerConfig{
+		Name:         "gateway",
+		Conn:         conn,
+		LocalWorker:  "worker",
+		RemoteWorker: "voice",
+	})
+	connected := make(chan *wsutil.Conn, 1)
+	disconnected := make(chan *wsutil.Conn, 1)
+	event.On(s.Events(), proxy.EventClientConnected, func(_ context.Context, c *wsutil.Conn) { connected <- c })
+	event.On(s.Events(), proxy.EventClientDisconnected, func(_ context.Context, c *wsutil.Conn) { disconnected <- c })
+
+	s.Attach(e.ctx, e.registry, e.bus.Bus, nil)
+	if err := s.Start(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Stop(context.WithoutCancel(e.ctx)) })
+
+	if got := awaitConn(t, connected, "EventClientConnected"); got != conn {
+		t.Errorf("EventClientConnected carried %p, want the accepted connection %p", got, conn)
+	}
+	close(hangUp)
+	if got := awaitConn(t, disconnected, "EventClientDisconnected"); got != conn {
+		t.Errorf("EventClientDisconnected carried %p, want the accepted connection %p", got, conn)
+	}
+}
+
+// unreachableURL is a WebSocket URL nothing is listening on any more.
+func unreachableURL(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.NotFoundHandler())
+	url := "ws" + strings.TrimPrefix(srv.URL, "http")
+	srv.Close()
+	return url
+}
+
+// TestClientThatCannotConnectFailsItsActivation checks a client that cannot
+// reach the server fails its activation: the activated event does not fire, so
+// nothing goes on as though the proxy were carrying messages.
+func TestClientThatCannotConnectFailsItsActivation(t *testing.T) {
+	e := newEnv(t)
+	c := proxy.NewClient(proxy.ClientConfig{
+		Name:         "proxy",
+		URL:          unreachableURL(t),
+		RemoteWorker: "worker",
+		LocalWorker:  "voice",
+	})
+	activated := make(chan struct{}, 1)
+	c.Add(workers.EventActivated, func(context.Context, any, ...any) { activated <- struct{}{} })
+	c.Attach(e.ctx, e.registry, e.bus.Bus, nil)
+	if err := c.Start(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Stop(context.WithoutCancel(e.ctx)) })
+
+	if err := c.OnActivated(e.ctx, nil); err == nil {
+		t.Error("OnActivated = nil for a server that cannot be reached, want the error")
+	}
+
+	m := &bus.ActivateWorkerMessage{}
+	m.To = "proxy"
+	c.OnBusMessage(e.ctx, m)
+	select {
+	case <-activated:
+		t.Error("the activated event fired though the proxy never connected")
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+// TestClientBuiltActiveThatCannotConnectFailsItsRun checks a client built
+// active that cannot reach the server returns the error from Run.
+func TestClientBuiltActiveThatCannotConnectFailsItsRun(t *testing.T) {
+	e := newEnv(t)
+	active := true
+	c := proxy.NewClient(proxy.ClientConfig{
+		Name:         "proxy",
+		URL:          unreachableURL(t),
+		RemoteWorker: "worker",
+		LocalWorker:  "voice",
+		Active:       &active,
+	})
+	c.Attach(e.ctx, e.registry, e.bus.Bus, nil)
+
+	done := make(chan error, 1)
+	go func() { done <- c.Run(e.ctx, workers.Params{}) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("Run = nil for a server that cannot be reached, want the error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run kept going though the proxy never connected")
+	}
+}
+
+// receiveLoops are the tasks on tm that read a proxy's socket.
+func receiveLoops(tm *tasks.Manager, worker string) int {
+	n := 0
+	for _, task := range tm.CurrentTasks() {
+		if task.Name() == worker+"::receive_loop" {
+			n++
+		}
+	}
+	return n
+}
+
+// awaitReceiveLoops waits for the number of receive loops on tm to be want.
+func awaitReceiveLoops(t *testing.T, tm *tasks.Manager, worker string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for receiveLoops(tm, worker) != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s has %d receive loops on the task manager, want %d", worker, receiveLoops(tm, worker), want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestClientReadsOnItsTaskManager checks the client reads its socket as a task
+// on the task manager it runs on, which tracks it, and that stopping ends it.
+func TestClientReadsOnItsTaskManager(t *testing.T) {
+	e := newEnv(t)
+	tm := tasks.NewManager(nil)
+	active := true
+	c := proxy.NewClient(proxy.ClientConfig{
+		Name:         "proxy",
+		URL:          newPeer().serve(t),
+		RemoteWorker: "worker",
+		LocalWorker:  "voice",
+		Active:       &active,
+	})
+	c.Attach(e.ctx, e.registry, e.bus.Bus, nil)
+
+	done := make(chan error, 1)
+	go func() { done <- c.Run(e.ctx, workers.Params{TaskManager: tm}) }()
+	awaitReceiveLoops(t, tm, "proxy", 1)
+
+	c.Stop(e.ctx)
+	if err := <-done; err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	awaitReceiveLoops(t, tm, "proxy", 0)
+}
+
+// TestServerReadsOnItsTaskManager checks the server reads its socket as a task
+// on the task manager it runs on, and that stopping ends it.
+func TestServerReadsOnItsTaskManager(t *testing.T) {
+	e := newEnv(t)
+	tm := tasks.NewManager(nil)
+	conn, err := wsutil.Dial(e.ctx, newPeer().serve(t), nil, 1<<20)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	s := proxy.NewServer(proxy.ServerConfig{
+		Name:         "gateway",
+		Conn:         conn,
+		LocalWorker:  "worker",
+		RemoteWorker: "voice",
+	})
+	s.Attach(e.ctx, e.registry, e.bus.Bus, nil)
+
+	done := make(chan error, 1)
+	go func() { done <- s.Run(e.ctx, workers.Params{TaskManager: tm}) }()
+	awaitReceiveLoops(t, tm, "gateway", 1)
+
+	s.Stop(e.ctx)
+	if err := <-done; err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	awaitReceiveLoops(t, tm, "gateway", 0)
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/text/align"
+	"github.com/gojargo/jargo/workers"
 )
 
 func TestValidate(t *testing.T) {
@@ -599,7 +600,7 @@ func runPipeline(t *testing.T, b *tts.Base) *run {
 		r.down = append(r.down, f)
 		r.mu.Unlock()
 	})
-	go func() { r.done <- r.task.Run(context.Background()) }()
+	go func() { r.done <- r.task.Run(context.Background(), workers.Params{}) }()
 	r.waitFor(func(f frames.Frame) bool { _, ok := f.(*frames.StartFrame); return ok })
 	return r
 }

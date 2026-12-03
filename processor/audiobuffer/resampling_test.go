@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/audiobuffer"
+	"github.com/gojargo/jargo/workers"
 )
 
 // tracks are the user and bot tracks a recording delivered.
@@ -34,7 +35,7 @@ func recordAt24k(t *testing.T) (*tracks, *pipeline.Worker, chan error) {
 	})
 	w := pipeline.NewWorker(pipeline.New(p), pipeline.WorkerConfig{})
 	done := make(chan error, 1)
-	go func() { done <- w.Run(context.Background()) }()
+	go func() { done <- w.Run(context.Background(), workers.Params{}) }()
 	time.Sleep(100 * time.Millisecond)
 	p.StartRecording()
 	return got, w, done

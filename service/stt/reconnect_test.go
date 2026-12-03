@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 // scriptedStream replays canned results, then ends the session the way the test
@@ -156,7 +157,7 @@ func runService(t *testing.T, svc *stt.StreamService, c *collector) (stop func()
 	event.On(&task.Registry, pipeline.EventFrameReachedUpstream,
 		func(_ context.Context, f frames.Frame) { c.upstream(f) })
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	return func() {
 		task.StopWhenDone()
 		select {

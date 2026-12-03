@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/workers"
 )
 
 // lingerer starts a task on the StartFrame that runs until release is
@@ -69,7 +70,7 @@ func TestDanglingTasksAreReported(t *testing.T) {
 		release, cancel := context.WithCancel(context.Background())
 		w := pipeline.NewWorker(pipeline.New(newLingerer(release)), pipeline.WorkerConfig{CheckDanglingTasks: &check})
 		done := make(chan error, 1)
-		go func() { done <- w.Run(context.Background()) }()
+		go func() { done <- w.Run(context.Background(), workers.Params{}) }()
 		w.StopWhenDone()
 		<-done
 		cancel()
@@ -80,5 +81,66 @@ func TestDanglingTasksAreReported(t *testing.T) {
 		if reported != check {
 			t.Errorf("check %v: dangling task reported: %v\n%s", check, reported, logs.String())
 		}
+	}
+}
+
+// taskManagerProbe records the task manager it was set up with.
+type taskManagerProbe struct {
+	*processor.Base
+	mu sync.Mutex
+	tm *tasks.Manager
+}
+
+func newTaskManagerProbe() *taskManagerProbe {
+	p := &taskManagerProbe{}
+	p.Base = processor.New("TaskManagerProbe", p)
+	return p
+}
+
+func (p *taskManagerProbe) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	if err := p.Base.ProcessFrame(ctx, f, dir); err != nil {
+		return err
+	}
+	if _, ok := f.(*frames.StartFrame); ok {
+		p.mu.Lock()
+		p.tm = p.TaskManager()
+		p.mu.Unlock()
+	}
+	return p.PushFrame(ctx, f, dir)
+}
+
+// A worker given a task manager runs its session on it, whatever it is run
+// with, and reports the tasks left on it.
+func TestWorkerRunsOnTheTaskManagerItIsGiven(t *testing.T) {
+	var logs syncBuffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+
+	loop := tasks.New(tasks.Config{})
+	defer loop.Close()
+	tm := tasks.NewManager(loop)
+	release, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	probe := newTaskManagerProbe()
+	w := pipeline.NewWorker(pipeline.New(probe, newLingerer(release)), pipeline.WorkerConfig{TaskManager: tm})
+	if w.TaskManager() != tm {
+		t.Error("the worker built a task manager of its own")
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- w.Run(context.Background(), workers.Params{TaskManager: tasks.NewManager(nil)}) }()
+	w.StopWhenDone()
+	<-done
+
+	probe.mu.Lock()
+	got := probe.tm
+	probe.mu.Unlock()
+	if got != tm {
+		t.Error("the processors were not set up with the task manager the worker was given")
+	}
+	if !strings.Contains(logs.String(), "dangling tasks detected") {
+		t.Errorf("the task left on the given task manager was not reported\n%s", logs.String())
 	}
 }

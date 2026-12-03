@@ -30,6 +30,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport/wsserver"
+	"github.com/gojargo/jargo/workers"
 )
 
 // errSerialize is the failure the test serializer reports on demand.
@@ -274,7 +275,7 @@ func dialWith(
 		}
 		c.task = pipeline.NewWorker(pipeline.New(procs...), tp)
 		close(ready)
-		c.done <- c.task.Run(ctx)
+		c.done <- c.task.Run(ctx, workers.Params{})
 	}))
 	t.Cleanup(srv.Close)
 
@@ -1549,7 +1550,7 @@ func TestBargeInDuringABlockedWriteKeepsTheCall(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(tr.Input(), tr.Output()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	defer func() {
 		task.Cancel(context.Background(), "")
 		<-runDone

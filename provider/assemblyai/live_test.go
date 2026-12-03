@@ -20,6 +20,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 // Tests for the live session. AssemblyAI is configured entirely in the dial: the
@@ -279,7 +280,7 @@ func TestStopTerminatesTheSessionBeforeClosing(t *testing.T) {
 	svc := NewSTT(Config{APIKey: "test-key", BaseURL: endpoint, SampleRate: 16000})
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{IdleTimeout: -1})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	waitConnected(t, svc.StreamService)
 
 	started := time.Now()
@@ -309,7 +310,7 @@ func TestCancelTerminatesTheSession(t *testing.T) {
 	svc := NewSTT(Config{APIKey: "test-key", BaseURL: endpoint, SampleRate: 16000})
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{IdleTimeout: -1})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	waitConnected(t, svc.StreamService)
 
 	task.Cancel(context.Background(), "test")

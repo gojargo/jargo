@@ -20,6 +20,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 const rtFrameDuration = 20 * time.Millisecond
@@ -288,7 +289,7 @@ func rtRun(t *testing.T, svc *stt.StreamService, rate int, d time.Duration, inje
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	chunk := make([]byte, rate*2*int(rtFrameDuration/time.Millisecond)/1000)
 	for i := range int(d / rtFrameDuration) {
 		for _, in := range inject {

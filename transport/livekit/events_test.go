@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/transport"
+	"github.com/gojargo/jargo/workers"
 )
 
 // TestOnParticipantDisconnectedDeliversWhoLeftFirst checks a departure before
@@ -58,7 +59,7 @@ func TestClientEventsFollowParticipants(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- w.Run(ctx) }()
+	go func() { done <- w.Run(ctx, workers.Params{}) }()
 
 	conn.deliverParticipant("caller")
 	conn.deliverParticipantLeft("caller")
@@ -120,7 +121,7 @@ func TestFirstParticipantAndDataEvents(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- w.Run(ctx) }()
+	go func() { done <- w.Run(ctx, workers.Params{}) }()
 
 	recv := func(ch chan string, what string) string {
 		t.Helper()
@@ -182,7 +183,7 @@ func runInput(t *testing.T, tr *Transport) *frameLog {
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- w.Run(ctx) }()
+	go func() { done <- w.Run(ctx, workers.Params{}) }()
 	t.Cleanup(func() {
 		cancel()
 		select {

@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/llm/adapter"
+	"github.com/gojargo/jargo/workers"
 )
 
 // mustRequest builds a request and fails the test if the conversion did.
@@ -340,7 +341,7 @@ func TestFailedResponseReportsItsUsage(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewLLMContextFrame(userConvo("hi")))
 	select {
 	case <-ended:

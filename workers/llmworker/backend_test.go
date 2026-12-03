@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/pipeline/jobcontext"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/workers"
@@ -408,10 +410,53 @@ func TestAToolCallPhaseSurvivesThePayloadRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		t.Fatal(err)
 	}
+	if result, ok := payload["result"].(map[string]any); !ok || result["t"] != 62.0 {
+		t.Errorf("the result travels as %#v, want the object", payload["result"])
+	}
 	got := llmworker.BackendToolCallFromPayload(payload)
 	if got.Phase != c.Phase || got.FunctionName != c.FunctionName || got.ToolCallID != c.ToolCallID ||
 		string(got.Arguments) != string(c.Arguments) || got.Result != c.Result || got.IsFinal != c.IsFinal {
 		t.Errorf("round trip gave %+v, want %+v", got, c)
+	}
+}
+
+// TestAToolCallResultTravelsAsWhatTheToolReturned checks a result crosses a bus
+// as the data it is, text as text and no result as null, and that a result a
+// producer sends as data is read back as JSON.
+func TestAToolCallResultTravelsAsWhatTheToolReturned(t *testing.T) {
+	for _, tc := range []struct {
+		result string
+		wire   any
+	}{
+		{`{"t":62}`, map[string]any{"t": 62.0}},
+		{`[1,"a"]`, []any{1.0, "a"}},
+		{`62`, 62.0},
+		{`told`, "told"},
+		{`"told"`, `"told"`},
+		{`{"t":62} trailing`, `{"t":62} trailing`},
+		{``, nil},
+	} {
+		c := llmworker.BackendToolCall{Phase: llmworker.BackendToolCallResult, Result: tc.result, IsFinal: true}
+		raw, err := json.Marshal(c.ToPayload())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(payload["result"], tc.wire) {
+			t.Errorf("result %q travels as %#v, want %#v", tc.result, payload["result"], tc.wire)
+		}
+		if got := llmworker.BackendToolCallFromPayload(payload).Result; got != tc.result {
+			t.Errorf("result %q comes back as %q", tc.result, got)
+		}
+	}
+	foreign := llmworker.BackendToolCallFromPayload(map[string]any{
+		"phase": "result", "result": map[string]any{"t": 62},
+	})
+	if foreign.Result != `{"t":62}` {
+		t.Errorf("a result sent as data reads %q", foreign.Result)
 	}
 }
 
@@ -438,7 +483,7 @@ func TestAPayloadCoercesTheFlagsItCarries(t *testing.T) {
 func TestRenderTranscriptRequestFlattensWhatATranscriptCanHold(t *testing.T) {
 	got := llmworker.RenderTranscriptRequest([]frames.Message{
 		{Role: frames.RoleSystem, Text: "You are helpful."},
-		{Role: frames.RoleUser, Text: "what is this"},
+		{Role: frames.RoleUser, Content: []frames.ContentPart{{Type: frames.ContentPartText, Text: "what is this"}}},
 		{Role: frames.RoleAssistant, Text: "Let me look.", ToolCalls: []frames.ToolCall{
 			{ID: "call_1", Name: "look", Args: json.RawMessage(`{}`)},
 		}},
@@ -783,8 +828,12 @@ func TestAnAttachedFrontendHearsThoughtsAndTheAppsOwnOutputs(t *testing.T) {
 		if err := json.Unmarshal(p.Arguments, &args); err != nil {
 			return err
 		}
-		backend.SendOutput(ctx, llmworker.NewBackendOutput(args.Text), false)
-		backend.SendOutput(ctx, llmworker.NewBackendOutput("shaped"), true)
+		if err := backend.SendOutput(ctx, llmworker.NewBackendOutput(args.Text), false); err != nil {
+			return err
+		}
+		if err := backend.SendOutput(ctx, llmworker.NewBackendOutput("shaped"), true); err != nil {
+			return err
+		}
 		return p.Result(ctx, "told", nil)
 	})
 	shout := func(_ context.Context, o llmworker.BackendOutput) (*llmworker.BackendOutput, error) {
@@ -812,6 +861,49 @@ func TestAnAttachedFrontendHearsThoughtsAndTheAppsOwnOutputs(t *testing.T) {
 		llmworker.NewBackendOutput("SHAPED"),
 		llmworker.NewBackendOutput("DONE."),
 	}
+	if got := outputsOf(events); !slices.Equal(got, want) {
+		t.Errorf("outputs = %+v, want %+v", got, want)
+	}
+}
+
+var errRefused = errors.New("refused")
+
+// TestATransformFailureReachesTheAppSendingTheOutput checks SendOutput hands
+// the error TransformOutput fails with to its caller when it applies the
+// transform, and sends the output as given when it does not.
+func TestATransformFailureReachesTheAppSendingTheOutput(t *testing.T) {
+	model := newScriptedLLM(0,
+		[]step{call("report", "call_1", `{}`)},
+		[]step{text("Noted.")},
+	)
+	var backend *llmworker.BackendWorker
+	var asIs, transformed error
+	report := tool("report", func(ctx context.Context, p llm.FunctionCallParams) error {
+		asIs = backend.SendOutput(ctx, llmworker.NewBackendOutput("as is"), false)
+		transformed = backend.SendOutput(ctx, llmworker.NewBackendOutput("shaped"), true)
+		return p.Result(ctx, "told", nil)
+	})
+	refuse := func(context.Context, llmworker.BackendOutput) (*llmworker.BackendOutput, error) {
+		return nil, errRefused
+	}
+	s := attachedBackend(t, model, []frames.Tool{report}, refuse)
+	backend = s.backend
+	var events []llmworker.BackendEvent
+
+	s.drive(t, func(ctx context.Context) {
+		session := s.open(ctx, t)
+		defer session.Close(ctx)
+		send(ctx, t, session, "Do it")
+		events = untilIdle(ctx, t, session)
+	})
+
+	if asIs != nil {
+		t.Errorf("sending an output as given failed: %v", asIs)
+	}
+	if !errors.Is(transformed, errRefused) {
+		t.Errorf("sending an output through the transform gave %v, want the transform's error", transformed)
+	}
+	want := []llmworker.BackendOutput{llmworker.NewBackendOutput("as is")}
 	if got := outputsOf(events); !slices.Equal(got, want) {
 		t.Errorf("outputs = %+v, want %+v", got, want)
 	}
@@ -1091,6 +1183,56 @@ func TestThePipelineWorkerSettingsReachTheBackend(t *testing.T) {
 	}
 	if d := idleTimeoutOf(backend.Worker); d != 30*time.Second {
 		t.Errorf("idle timeout = %s, want the 30s asked for", d)
+	}
+}
+
+// TestTheContextWorkerSettingsReachTheBackend checks a backend can be bridged
+// and can let a tool handler's frames through at once, as any context worker.
+func TestTheContextWorkerSettingsReachTheBackend(t *testing.T) {
+	deferFrames := false
+	backend, err := llmworker.NewBackend(llmworker.BackendConfig{
+		LLM:             newScriptedLLM(0),
+		Bridged:         []string{"voice"},
+		DeferToolFrames: &deferFrames,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := configOf(backend.Worker).FieldByName("Bridged"); got.Len() != 1 || got.Index(0).String() != "voice" {
+		t.Errorf("bridged = %v, want [voice]", got)
+	}
+	if reflect.ValueOf(backend.Worker).Elem().FieldByName("deferToolFrames").Bool() {
+		t.Error("the backend still defers tool frames")
+	}
+}
+
+// TestABackendTakesExternalTurnStrategiesUnlessGivenUserOptions checks the
+// backend's user aggregator is given external turn strategies only when the app
+// configures nothing for it: options it does give are used as they are.
+func TestABackendTakesExternalTurnStrategiesUnlessGivenUserOptions(t *testing.T) {
+	external := func(backend *llmworker.BackendWorker) bool {
+		provided := reflect.ValueOf(backend.UserAggregator()).Elem().FieldByName("provided")
+		return !provided.IsNil() && !provided.Elem().FieldByName("external").IsNil()
+	}
+	backend, err := llmworker.NewBackend(llmworker.BackendConfig{
+		LLM:                        newScriptedLLM(0),
+		AssistantAggregatorOptions: []aggregators.Option{aggregators.WithToolChangeMessages()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !external(backend) {
+		t.Error("a backend given no user options does not take external turn strategies")
+	}
+	backend, err = llmworker.NewBackend(llmworker.BackendConfig{
+		LLM:                   newScriptedLLM(0),
+		UserAggregatorOptions: []aggregators.Option{aggregators.WithMuteStrategies()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if external(backend) {
+		t.Error("a backend given user options still takes external turn strategies")
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
+	"github.com/gojargo/jargo/workers"
 )
 
 // A barge-in keeps the send loop running and only drains what it had queued of
@@ -122,7 +123,7 @@ func runLogged(t *testing.T, out processor.Processor) (*pipeline.Worker, *frameL
 		log.add(f)
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	return task, log, func() {
 		task.Cancel(context.Background(), "")
 		select {

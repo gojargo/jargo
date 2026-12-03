@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/provider/nvidia/internal/rivapb"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/workers"
 	"google.golang.org/grpc"
 )
 
@@ -123,7 +124,7 @@ func runTTSPipeline(t *testing.T, svc *tts.Base) *ttsRun {
 		r.down = append(r.down, f)
 		r.mu.Unlock()
 	})
-	go func() { r.done <- r.task.Run(context.Background()) }()
+	go func() { r.done <- r.task.Run(context.Background(), workers.Params{}) }()
 	r.waitFor("the pipeline never started", func(f frames.Frame) bool { _, ok := f.(*frames.StartFrame); return ok })
 	t.Cleanup(r.stop)
 	return r

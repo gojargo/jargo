@@ -67,7 +67,7 @@ task := pipeline.NewWorker(pipeline.New(procs...), pipeline.WorkerConfig{
 	    EnableUsageMetrics: true,
 	},
 })
-err := task.Run(ctx)
+err := task.Run(ctx, workers.Params{})
 ```
 
 A task runs its session on a loop of its own: the work of its processors, its
@@ -232,11 +232,16 @@ err := runner.Run(ctx, workers.RunOptions{})
 ```
 
 The runner owns the bus its workers talk over, the registry they find each
-other through, and the goroutines they run on. It ends once every root worker
+other through, and the task manager they run on (`RunnerConfig.TaskManager`
+supplies one). Once every worker has finished, it warns about the tasks still
+running on that task manager (`RunnerConfig.CheckDanglingTasks` turns the
+report off). It ends once every root worker
 has finished, so a bot with one pipeline ends when that pipeline does, and it
 cancels its workers on `SIGINT` (add `HandleTerminate` for `SIGTERM`), which
 drains a `CancelFrame` through each pipeline rather than dropping it where it
-stands.
+stands. Canceling the context given to `Run` stops it the same way: the
+workers are sent a cancel message and waited for. A worker added while the
+runner runs lives as long as the runner, whatever context added it.
 
 A worker reaches another one on the same runner by name:
 `worker.Runner().Worker("helper")` returns it, or nil when no worker of that
@@ -249,7 +254,7 @@ and cancel on connection close, which is what the examples do:
 ```go
 ctx, cancel := context.WithCancel(context.Background())
 go func() { <-conn.Done(); cancel() }()
-task.Run(ctx)
+task.Run(ctx, workers.Params{})
 ```
 
 ---

@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/protobuf"
+	"github.com/gojargo/jargo/workers"
 )
 
 const sessionRate = 16000
@@ -94,7 +95,7 @@ func connect(t *testing.T) *session {
 				},
 			})
 		close(ready)
-		s.done <- s.task.Run(ctx)
+		s.done <- s.task.Run(ctx, workers.Params{})
 	}))
 	t.Cleanup(srv.Close)
 

@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/rtvi"
+	"github.com/gojargo/jargo/workers"
 )
 
 // The processor reports that the bot started as the pipeline starts.
@@ -22,7 +23,7 @@ func TestTheProcessorFiresOnBotStarted(t *testing.T) {
 		Observers: []processor.Observer{rtvi.NewObserver(proc)},
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	task.StopWhenDone()
 	if err := <-done; err != nil {
 		t.Fatal(err)

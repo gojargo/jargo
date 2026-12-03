@@ -50,7 +50,7 @@ func newTestEnv(t *testing.T) *testEnv {
 // setup attaches a worker to the bus and registry and registers it as ready,
 // which is what a runner would do for it.
 func (e *testEnv) setup(w workers.Worker) {
-	w.Attach(e.ctx, e.registry, e.bus.Bus)
+	w.Attach(e.ctx, e.registry, e.bus.Bus, nil)
 	e.registry.Register(e.ctx, registry.WorkerReadyData{WorkerName: w.Name(), Runner: runnerName})
 }
 

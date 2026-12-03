@@ -28,6 +28,7 @@ import (
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
 	"github.com/gojargo/jargo/text/align"
+	"github.com/gojargo/jargo/workers"
 )
 
 // Tests for the connection held open for the call. Sarvam pins the model on the
@@ -897,7 +898,7 @@ func runPipeline(t *testing.T, b *tts.Base) *run {
 		r.up = append(r.up, f)
 		r.mu.Unlock()
 	})
-	go func() { r.done <- r.task.Run(context.Background()) }()
+	go func() { r.done <- r.task.Run(context.Background(), workers.Params{}) }()
 	r.waitFor(func(f frames.Frame) bool { _, ok := f.(*frames.StartFrame); return ok })
 	return r
 }

@@ -388,9 +388,10 @@ func (c *BackendConnector) Deliver(ctx context.Context, frontend frontendFrames,
 			c.appendMessage(ctx, frontend, message, e.PrefersSpoken)
 		}
 	case llmworker.BackendToolCall:
+		payload := e.ToPayload()
 		c.trace(ctx, frontend, map[string]any{
 			traceEvent: "tool_call", "phase": string(e.Phase), "name": e.FunctionName,
-			"arguments": e.ToPayload()["arguments"], "result": e.Result,
+			"arguments": payload["arguments"], "result": payload["result"],
 		})
 		if err := frontend.PushFrame(ctx, e.ToFrame(), processor.Downstream); err != nil {
 			slog.DebugContext(ctx, "could not report a backend call", "err", err)

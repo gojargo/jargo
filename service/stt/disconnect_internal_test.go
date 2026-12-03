@@ -11,6 +11,7 @@ import (
 
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/workers"
 )
 
 // How a session is torn down: whether the provider is told the audio is over,
@@ -102,7 +103,7 @@ func runClosing(t *testing.T, st *closingStream) (*pipeline.Worker, <-chan struc
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	done := make(chan struct{})
 	go func() {
-		_ = task.Run(context.Background())
+		_ = task.Run(context.Background(), workers.Params{})
 		close(done)
 	}()
 	waitFor(t, "the session to be read", st.isReading)
@@ -219,7 +220,7 @@ func TestASettingsReopenDrainsTheSessionItReplaces(t *testing.T) {
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	done := make(chan struct{})
 	go func() {
-		_ = task.Run(context.Background())
+		_ = task.Run(context.Background(), workers.Params{})
 		close(done)
 	}()
 	waitFor(t, "the session to be read", func() bool {
@@ -267,7 +268,7 @@ func TestADrainThatRunsOutLeavesNothingToRaceTheReopen(t *testing.T) {
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	done := make(chan struct{})
 	go func() {
-		_ = task.Run(context.Background())
+		_ = task.Run(context.Background(), workers.Params{})
 		close(done)
 	}()
 	defer func() {

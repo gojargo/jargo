@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/workers"
 )
 
 // ownToolsGen is a service configured with tools of its own, as the realtime
@@ -142,7 +143,7 @@ func startService(t *testing.T, svc *llm.Base) func() {
 	})
 	task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	select {
 	case <-started:
 	case <-time.After(3 * time.Second):

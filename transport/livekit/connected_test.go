@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport"
+	"github.com/gojargo/jargo/workers"
 )
 
 // TestOnParticipantConnectedDeliversWhoArrivedFirst checks a participant who
@@ -98,7 +99,7 @@ func TestConnectionsAreReportedIntoThePipeline(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- w.Run(ctx) }()
+	go func() { done <- w.Run(ctx, workers.Params{}) }()
 
 	// The bot joined the room when the connection was made, so the pipeline
 	// starting is where that becomes reportable.
@@ -146,7 +147,7 @@ func TestTheRoomConnectionsAreTimedByAnObserver(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- w.Run(ctx) }()
+	go func() { done <- w.Run(ctx, workers.Params{}) }()
 
 	rec.waitFor(t, "the bot's own connection", func(bot, _ int) bool { return bot == 1 })
 	conn.deliverParticipant("caller")

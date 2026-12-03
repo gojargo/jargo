@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // FramePushed is one frame moving from one processor to the next.
@@ -117,13 +118,31 @@ type ProcessObserver interface {
 	OnProcessFrame(data FrameProcessed)
 }
 
-// SetupObserver is an optional interface an Observer implements to also hear
-// that a processor has been set up.
+// SetupObserver is an optional interface an Observer implements to be set up
+// before the pipeline reports anything to it, with the task manager of the
+// worker it watches: to start the tasks it needs there, or connect somewhere.
+//
+// The observers a worker starts with are set up one after the other before any
+// processor is, within the worker's setup timeout: one that blocks keeps the
+// pipeline from starting, and ctx is canceled once that timeout passes. An
+// observer added while the pipeline runs is set up on its own delivery task
+// before it gets any report, so a slow setup holds up neither the pipeline nor
+// the other observers. Removing it cancels ctx. If that setup fails, the error
+// is logged and the observer gets its reports all the same.
+type SetupObserver interface {
+	Observer
+	// Setup prepares the observer, with the task manager of the worker it
+	// watches.
+	Setup(ctx context.Context, tm *tasks.Manager) error
+}
+
+// SetupTimingObserver is an optional interface an Observer implements to
+// also hear that a processor has been set up.
 //
 // A processor connects and does its other slow start-up work there, so this is
 // where that cost can be measured. Processors are set up concurrently, so these
 // arrive in the order they finish rather than in pipeline order.
-type SetupObserver interface {
+type SetupTimingObserver interface {
 	Observer
 	// OnProcessorSetup reports one processor having been set up.
 	OnProcessorSetup(data SetupTiming)
@@ -133,7 +152,7 @@ type SetupObserver interface {
 // listening for it. A pipeline calls it as each of its processors is set up.
 func NotifyProcessorSetup(observers []Observer, data SetupTiming) {
 	for _, o := range observers {
-		if so, ok := o.(SetupObserver); ok {
+		if so, ok := o.(SetupTimingObserver); ok {
 			so.OnProcessorSetup(data)
 		}
 	}

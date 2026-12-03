@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/workers"
 )
 
 // slowStart holds the StartFrame for a while before passing it on, standing in
@@ -129,7 +130,7 @@ func runPipeline(t *testing.T, o processor.Observer, procs []processor.Processor
 		IdleTimeout: -1,
 	})
 	done := make(chan error, 1)
-	go func() { done <- w.Run(context.Background()) }()
+	go func() { done <- w.Run(context.Background(), workers.Params{}) }()
 	for _, f := range send {
 		w.QueueFrame(f)
 	}

@@ -25,6 +25,7 @@ import (
 	"github.com/gojargo/jargo/provider/rime/internal/rimepb"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/workers"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
@@ -238,7 +239,7 @@ func runTTSTest(t *testing.T, svc *tts.Base, steps ...step) (down, up []frames.F
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	for _, s := range steps {
 		if s.frame != nil {
 			task.QueueFrame(s.frame)

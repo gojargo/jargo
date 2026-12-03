@@ -125,7 +125,7 @@ Two placements are easy to get wrong:
 ctx, cancel := context.WithCancel(context.Background())
 go func() { <-conn.Done(); cancel() }()
 
-if err := task.Run(ctx); err != nil {
+if err := task.Run(ctx, workers.Params{}); err != nil {
     slog.Error("task", "err", err)
 }
 ```

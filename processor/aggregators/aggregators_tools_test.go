@@ -9,6 +9,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/aggregators"
+	"github.com/gojargo/jargo/workers"
 )
 
 // group is the batch identifier the LLM service stamps on every call it starts
@@ -479,7 +480,7 @@ func TestAssistantAggregatorCancelBeforeTheCallRunsLeavesItRunning(t *testing.T)
 	assistant := pair.Assistant()
 	task := pipeline.NewWorker(pipeline.New(assistant), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
 		{ToolCallID: "c1", FunctionName: "get_weather"},

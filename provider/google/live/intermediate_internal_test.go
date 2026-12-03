@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/workers"
 )
 
 // Gemini takes a tool's intermediate results on the tool-response channel
@@ -127,7 +128,7 @@ func runningLive(t *testing.T, s *LLMService) *pipeline.Worker {
 	started := make(chan struct{})
 	event.On(&w.Registry, pipeline.EventPipelineStarted, func(context.Context, *frames.StartFrame) { close(started) })
 	done := make(chan error, 1)
-	go func() { done <- w.Run(context.Background()) }()
+	go func() { done <- w.Run(context.Background(), workers.Params{}) }()
 	t.Cleanup(func() {
 		w.Cancel(context.Background(), "")
 		<-done

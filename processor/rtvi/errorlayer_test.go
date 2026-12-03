@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/rtvi"
+	"github.com/gojargo/jargo/workers"
 )
 
 // failingService fails for good on the text "FAIL", when told to.
@@ -67,7 +68,7 @@ func TestAnErrorTheFailoverAbsorbedIsNotSentToTheClient(t *testing.T) {
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewTextFrame("FAIL"))
 	time.Sleep(400 * time.Millisecond)
 	task.StopWhenDone()

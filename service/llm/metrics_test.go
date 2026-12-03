@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/workers"
 )
 
 // timingGen mirrors how a real service reports timing: it records time to first
@@ -72,7 +73,7 @@ func TestEmitsTimingMetricsWhenEnabled(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	convo := frames.NewLLMContext("sys")
 	convo.AddUserMessage("hi")
@@ -118,7 +119,7 @@ func TestNoMetricsFrameWhenDisabled(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	convo := frames.NewLLMContext("sys")
 	convo.AddUserMessage("hi")
@@ -186,7 +187,7 @@ func timingMetrics(t *testing.T, svc *llm.Base) []frames.MetricsData {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	defer func() {
 		task.StopWhenDone()
 		<-runDone
@@ -301,7 +302,7 @@ func runSpeculation(t *testing.T, speculation bool, after ...frames.Frame) []fra
 		mu.Unlock()
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	convo := frames.NewLLMContext("sys")
 	convo.AddUserMessage("book me a flight")

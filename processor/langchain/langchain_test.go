@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/langchain"
+	"github.com/gojargo/jargo/workers"
 )
 
 // errChain is the failure the fake chains report.
@@ -70,7 +71,7 @@ func runChain(t *testing.T, chain langchain.Chain, in ...frames.Frame) *recorder
 	event.On(&task.Registry, pipeline.EventFrameReachedUpstream,
 		func(_ context.Context, f frames.Frame) { rec.up(f) })
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrames(in)
 	// Let what the frames set off settle before ending the run: an error the
@@ -265,7 +266,7 @@ func TestOtherFramesPassThrough(t *testing.T) {
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewTTSSpeakFrame("hello"))
 	select {

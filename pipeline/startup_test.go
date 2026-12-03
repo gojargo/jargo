@@ -503,6 +503,7 @@ func TestCancelBeforeASetupThatNeverFinishes(t *testing.T) {
 	if !w.HasFinished() {
 		t.Error("HasFinished() = false, want true")
 	}
+	mustBeStopped(t, w)
 	if got := timedOut(); len(got) != 0 {
 		t.Errorf("the pipeline timed out on %v, want no timeout", got)
 	}

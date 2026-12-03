@@ -17,6 +17,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport"
+	"github.com/gojargo/jargo/workers"
 )
 
 // The output filter runs on the audio the pipeline sends, before it is
@@ -106,7 +107,7 @@ func runOutput(t *testing.T, o *fakeOutput) (*pipeline.Worker, func()) {
 	t.Helper()
 	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	return task, func() {
 		task.Cancel(context.Background(), "")
 		select {

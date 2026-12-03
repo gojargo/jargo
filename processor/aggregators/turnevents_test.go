@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/provider/anthropic"
 	"github.com/gojargo/jargo/service/llm/adapter"
+	"github.com/gojargo/jargo/workers"
 )
 
 // Tests for what an aggregator reports about the turns it assembles: the events
@@ -84,7 +85,7 @@ func TestAssistantReportsTheTurnItWrote(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 	task.QueueFrame(frames.NewLLMTextFrame("Hello there."))
@@ -120,7 +121,7 @@ func TestAssistantReportsAnInterruptedTurn(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 	task.QueueFrame(frames.NewLLMTextFrame("Let me check"))
@@ -163,7 +164,7 @@ func TestAssistantAnnouncesTheTurnToThePipeline(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 	task.QueueFrame(frames.NewLLMTextFrame("Hello there."))
@@ -203,7 +204,7 @@ func TestAssistantStampsTheMessageItWrote(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 	task.QueueFrame(frames.NewLLMTextFrame("Hello there."))
@@ -253,7 +254,7 @@ func TestUserReportsTheTurnItCollected(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(pair.User()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	tf := frames.NewTranscriptionFrame("hello there", "u", "ts")
 	tf.Finalized = true
@@ -291,7 +292,7 @@ func assistantTurnsFor(t *testing.T, in ...frames.Frame) ([]aggregators.Assistan
 
 	task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrames(in)
 	task.StopWhenDone()
 	<-runDone
@@ -376,7 +377,7 @@ func TestAssistantRecordsAThought(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	start, err := frames.NewLLMThoughtStartFrame(true, "anthropic")
 	if err != nil {
@@ -416,7 +417,7 @@ func TestAThoughtRoundTripsToAnthropic(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 	start, err := frames.NewLLMThoughtStartFrame(true, "anthropic")
@@ -463,7 +464,7 @@ func TestAThoughtIsNotSpoken(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 	start, err := frames.NewLLMThoughtStartFrame(false, "")
@@ -513,7 +514,7 @@ func TestUserAnnouncesTheTurnToThePipeline(t *testing.T) {
 		mu.Unlock()
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
 	tf := frames.NewTranscriptionFrame("hello there", "u", "ts")

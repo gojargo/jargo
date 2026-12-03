@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/workers"
 	"golang.org/x/oauth2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -687,7 +688,7 @@ func runGoogleSTT(t *testing.T, cfg STTConfig) *sttRun {
 			r.mu.Unlock()
 		}
 	})
-	go func() { r.done <- r.task.Run(context.Background()) }()
+	go func() { r.done <- r.task.Run(context.Background(), workers.Params{}) }()
 	waitFor(t, "the service never held its session", svc.Connected)
 	return r
 }

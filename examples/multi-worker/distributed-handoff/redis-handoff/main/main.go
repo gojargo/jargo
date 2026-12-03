@@ -125,9 +125,9 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments, o
 		}
 		worker.ActivateWorker(ctx, "greeter", workers.ActivateOptions{
 			Args: llmworker.ActivationArgs{
-				Messages: []map[string]any{{
-					"role": "developer",
-					"content": "Welcome the user to Acme Corp, mention the available " +
+				Messages: []frames.Message{{
+					Role: frames.RoleDeveloper,
+					Text: "Welcome the user to Acme Corp, mention the available " +
 						"products and ask how you can help.",
 				}},
 			},

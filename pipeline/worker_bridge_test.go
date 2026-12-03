@@ -83,7 +83,7 @@ func newBridgedWorker(t *testing.T, pipe processor.Processor, bridged []string) 
 	msgBus := bus.NewAsyncQueueBus()
 	rec := &busRecorder{}
 	msgBus.Subscribe(rec)
-	w.Attach(t.Context(), registry.New(runner), msgBus.Bus)
+	w.Attach(t.Context(), registry.New(runner), msgBus.Bus, nil)
 	if err := msgBus.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}

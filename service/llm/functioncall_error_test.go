@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/workers"
 )
 
 // The failures a tool handler returns in these tests.
@@ -85,7 +86,7 @@ func runFailingCall(t *testing.T, handler llm.FunctionCallHandler) (*callWatch, 
 		watch.mu.Unlock()
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(convo))
 	watch.wait(t)
@@ -204,7 +205,7 @@ func TestARaisingHandlerDoesNotAlsoTimeOut(t *testing.T) {
 	pair := aggregators.New(convo)
 	task := pipeline.NewWorker(pipeline.New(svc, probe, pair.Assistant()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(convo))
 	watch.wait(t)
@@ -262,7 +263,7 @@ func TestAnAsyncCallCanceledByItsDeadlineIsSettledInTheConversation(t *testing.T
 	pair := aggregators.New(convo)
 	task := pipeline.NewWorker(pipeline.New(svc, probe, pair.Assistant()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(convo))
 	watch.wait(t)
@@ -368,7 +369,7 @@ func runCanceledCall(t *testing.T, opts []llm.Option, interrupt bool) *callWatch
 		watch.mu.Unlock()
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewLLMContextFrame(convo))
 	select {
 	case <-running:

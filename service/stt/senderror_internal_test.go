@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/workers"
 )
 
 // errSendRefused is a session refusing audio.
@@ -58,7 +59,7 @@ func sendErrors(t *testing.T, st Stream) []string {
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	time.Sleep(100 * time.Millisecond)
 	for range 3 {
 		task.QueueFrame(frames.NewInputAudioRawFrame(make([]byte, 320), 16000, 1))

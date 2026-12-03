@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/workers"
 )
 
 // reconnectingSynth streams on its own connection and loses it after the first
@@ -77,7 +78,7 @@ func TestReplacingTheConnectionMovesTheTurnToANewContext(t *testing.T) {
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	t.Cleanup(func() {
 		task.Cancel(context.Background(), "")
 		<-done

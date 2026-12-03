@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/workers"
 )
 
 // A voice set while the pipeline runs is the one the next sentence is spoken
@@ -31,7 +32,7 @@ func TestPocketTTSVoiceUpdate(t *testing.T) {
 	svc := NewPocketTTS(PocketTTSConfig{BaseURL: srv.URL, Voice: "alba", SampleRate: 24000})
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewTTSSpeakFrame("First voice."))
 	time.Sleep(200 * time.Millisecond)

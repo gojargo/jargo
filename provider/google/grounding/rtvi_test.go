@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/provider/google/grounding"
+	"github.com/gojargo/jargo/workers"
 )
 
 func TestTheProcessorBuildsAGoogleObserver(t *testing.T) {
@@ -63,7 +64,7 @@ func TestASearchResponseIsReportedToTheClient(t *testing.T) {
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(grounding.NewLLMSearchResponseFrame("The answer.", "suggestions",
 		[]grounding.LLMSearchOrigin{{
 			SiteURI: "https://example.com", SiteTitle: "Example",

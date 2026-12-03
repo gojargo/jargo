@@ -28,6 +28,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 // segmentWAV stands in for a WAV segment where the request body is checked.
@@ -211,7 +212,7 @@ func runAndReport(t *testing.T, svc *stt.SegmentService) ([]*frames.Transcriptio
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- worker.Run(context.Background()) }()
+	go func() { done <- worker.Run(context.Background(), workers.Params{}) }()
 	worker.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0, time.Time{}))
 	worker.QueueFrame(frames.NewInputAudioRawFrame(make([]byte, 3200), 16000, 1))
 	worker.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0, time.Time{}))

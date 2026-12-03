@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/workers"
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -68,7 +69,7 @@ func runTTSBase(t *testing.T, svc *tts.Base, rate int, feed func(task *pipeline.
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	feed(task)
 
@@ -164,7 +165,7 @@ func TestSynthesisReportsCharacterUsage(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 	task.QueueFrame(frames.NewLLMTextFrame(text))
 	task.QueueFrame(frames.NewLLMFullResponseEndFrame())
@@ -294,7 +295,7 @@ func TestStartStartsSynthesizer(t *testing.T) {
 	}
 	task := pipeline.NewWorker(pipeline.New(tts.New("StartingTTS", syn)), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// StartFrame alone: no text has been queued and nothing has been synthesized.
 	select {

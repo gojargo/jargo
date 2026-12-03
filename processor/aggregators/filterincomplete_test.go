@@ -17,6 +17,7 @@ import (
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/workers"
 )
 
 // speechTimeout is how long the speech-timeout stop strategy these tests run
@@ -56,7 +57,7 @@ func sendAndCollectWith(t *testing.T, params pipeline.Params, ps []processor.Pro
 		mu.Unlock()
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	flushPipeline(t, task)
 	for _, s := range send {
 		switch v := s.(type) {

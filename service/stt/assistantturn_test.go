@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 // turnConnector records each completed bot reply it is handed.
@@ -53,7 +54,7 @@ func TestTheAssistantTurnReachesTheProvider(t *testing.T) {
 				}
 			})
 			runDone := make(chan error, 1)
-			go func() { runDone <- task.Run(context.Background()) }()
+			go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 			defer func() {
 				task.StopWhenDone()
 				<-runDone

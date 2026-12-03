@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/workers"
 )
 
 const wsSampleRate = 16000
@@ -344,7 +345,7 @@ func runWS(t *testing.T, b *Base) *wsRun {
 		default:
 		}
 	})
-	go func() { r.done <- r.task.Run(context.Background()) }()
+	go func() { r.done <- r.task.Run(context.Background(), workers.Params{}) }()
 	r.waitFor(func(f frames.Frame) bool { _, ok := f.(*frames.StartFrame); return ok })
 	return r
 }

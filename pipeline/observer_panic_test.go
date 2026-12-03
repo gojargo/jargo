@@ -9,6 +9,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/workers"
 )
 
 // panicPassthrough forwards every frame.
@@ -55,7 +56,7 @@ func TestAnObserverThatPanicsKeepsReceivingFrames(t *testing.T) {
 		Name: "test", IdleTimeout: -1, EnableRTVI: &off, Observers: []processor.Observer{o},
 	})
 	done := make(chan struct{})
-	go func() { defer close(done); _ = w.Run(context.Background()) }()
+	go func() { defer close(done); _ = w.Run(context.Background(), workers.Params{}) }()
 	w.QueueFrame(frames.NewTextFrame("one"))
 	w.QueueFrame(frames.NewTextFrame("two"))
 	time.Sleep(200 * time.Millisecond)

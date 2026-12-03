@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/bus"
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/registry"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/google/uuid"
 )
 
@@ -49,6 +50,13 @@ type RunnerConfig struct {
 	HandleTerminate bool
 	// ForceGC collects garbage once every worker has finished.
 	ForceGC bool
+	// CheckDanglingTasks warns, once every worker has finished, about the
+	// tasks still running on the runner's task manager; nil defaults to true.
+	CheckDanglingTasks *bool
+	// TaskManager creates the tasks the runner runs its workers as; nil builds
+	// one. The runner is not a session: its workers run side by side, so the
+	// manager should have no loop (see tasks.NewManager).
+	TaskManager *tasks.Manager
 }
 
 // RunOptions are the choices running offers.
@@ -58,15 +66,18 @@ type RunOptions struct {
 	// to true. Set it false for a host that adds and removes workers across
 	// many sessions, which should outlive any of them.
 	AutoEnd *bool
+	// Worker is added to the runner before it sets up, as AddWorkers would.
+	//
+	// Deprecated: add the worker with Runner.AddWorkers before calling Run.
+	Worker Worker
 }
 
-// workerEntry is one worker registered on the runner, and the goroutine
-// running it.
+// workerEntry is one worker registered on the runner, and the task running it.
 type workerEntry struct {
 	worker Worker
 	// done is closed when the worker's run returns, and is nil until it has
 	// been started.
-	done chan struct{}
+	done <-chan struct{}
 }
 
 // running reports whether the worker is still going.
@@ -90,7 +101,7 @@ func (e *workerEntry) finished() bool {
 }
 
 // Runner runs workers to completion. It owns the bus they talk over, the
-// registry they find each other through, and the goroutines they run on.
+// registry they find each other through, and the task manager they run on.
 //
 // Add the workers with AddWorkers and then call Run:
 //
@@ -107,7 +118,11 @@ type Runner struct {
 	name    string
 	msgBus  *bus.Bus
 	reg     *registry.WorkerRegistry
+	tm      *tasks.Manager
 	forceGC bool
+	// checkDanglingTasks is whether the run reports the tasks left on tm once
+	// every worker has finished.
+	checkDanglingTasks bool
 
 	handleInterrupt bool
 	handleTerminate bool
@@ -120,33 +135,43 @@ type Runner struct {
 	// knownRunners are the other runners this one has heard from.
 	knownRunners map[string]struct{}
 	started      bool
-	autoEnd      bool
+	// runCtx is what the workers run on while the runner is running, so a
+	// worker added from a request handler lives as long as the runner rather
+	// than the request.
+	runCtx  context.Context
+	autoEnd bool
 	// cancelReason is why the runner was canceled, carried on the messages the
 	// exit path sends out.
 	cancelReason string
-	// shuttingDown is closed when the runner is asked to stop, whichever way.
+	// shuttingDown is closed when the runner is asked to stop, whichever way,
+	// and shutdown records that it has been.
 	shuttingDown chan struct{}
-	shutdownOnce sync.Once
+	shutdown     bool
 }
 
 // NewRunner builds a runner.
 func NewRunner(cfg RunnerConfig) *Runner {
 	r := &Runner{
-		name:            cfg.Name,
-		msgBus:          cfg.Bus,
-		forceGC:         cfg.ForceGC,
-		handleInterrupt: cfg.HandleInterrupt == nil || *cfg.HandleInterrupt,
-		handleTerminate: cfg.HandleTerminate,
-		entries:         make(map[string]*workerEntry),
-		knownRunners:    make(map[string]struct{}),
-		shuttingDown:    make(chan struct{}),
-		autoEnd:         true,
+		name:               cfg.Name,
+		msgBus:             cfg.Bus,
+		tm:                 cfg.TaskManager,
+		forceGC:            cfg.ForceGC,
+		checkDanglingTasks: cfg.CheckDanglingTasks == nil || *cfg.CheckDanglingTasks,
+		handleInterrupt:    cfg.HandleInterrupt == nil || *cfg.HandleInterrupt,
+		handleTerminate:    cfg.HandleTerminate,
+		entries:            make(map[string]*workerEntry),
+		knownRunners:       make(map[string]struct{}),
+		shuttingDown:       make(chan struct{}),
+		autoEnd:            true,
 	}
 	if r.name == "" {
 		r.name = "runner-" + uuid.NewString()[:8]
 	}
 	if r.msgBus == nil {
 		r.msgBus = bus.NewAsyncQueueBus().Bus
+	}
+	if r.tm == nil {
+		r.tm = tasks.NewManager(nil)
 	}
 	r.reg = registry.New(r.name)
 
@@ -165,12 +190,17 @@ func (r *Runner) Bus() *bus.Bus { return r.msgBus }
 // WorkerRegistry is the registry this runner owns and shares with its workers.
 func (r *Runner) WorkerRegistry() *registry.WorkerRegistry { return r.reg }
 
+// TaskManager is the task manager the runner runs its workers on.
+func (r *Runner) TaskManager() *tasks.Manager { return r.tm }
+
 // AddWorkers registers workers on the runner, attaching each to the bus and
 // registry and starting it.
 //
 // A worker added before Run is started when the runner sets itself up; one
-// added while it is running starts there and then. A name already registered
-// is reported and skipped.
+// added while it is running starts there and then. Either way it runs on the
+// runner's own lifetime: ctx only covers the adding, so a worker added from a
+// request handler outlives the request. A name already registered is reported
+// and skipped.
 func (r *Runner) AddWorkers(ctx context.Context, added ...Worker) {
 	for _, worker := range added {
 		r.mu.Lock()
@@ -180,22 +210,31 @@ func (r *Runner) AddWorkers(ctx context.Context, added ...Worker) {
 				"runner", r.name, "worker", worker.Name())
 			continue
 		}
-		entry := &workerEntry{worker: worker}
-		r.entries[worker.Name()] = entry
-		r.order = append(r.order, worker.Name())
-		startNow := r.started
 		r.mu.Unlock()
 
 		// Attached, and so subscribed, before anything else happens: a worker
 		// added later has to be listening before the ones already there send
 		// their first messages.
-		worker.base().setRunner(r)
-		worker.Attach(ctx, r.reg, r.msgBus)
+		worker.Attach(ctx, r.reg, r.msgBus, r)
 		r.reg.Watch(ctx, worker.Name(), r.name, r.onLocalWorkerReady)
+
+		// Recorded only once attached, so a run setting up meanwhile cannot
+		// start a worker that has no bus yet; whether it then starts here is
+		// read in the same step, so it is started once, here or by the setup.
+		entry := &workerEntry{worker: worker}
+		r.mu.Lock()
+		// Another add of the same name may have got here first; this one
+		// replaces it where it stands.
+		if _, ok := r.entries[worker.Name()]; !ok {
+			r.order = append(r.order, worker.Name())
+		}
+		r.entries[worker.Name()] = entry
+		startNow, runCtx := r.started, r.runCtx
+		r.mu.Unlock()
 		slog.Debug("worker added to the runner", "runner", r.name, "worker", worker.Name())
 
 		if startNow {
-			r.startWorker(ctx, entry)
+			r.startWorker(runCtx, entry)
 		}
 	}
 }
@@ -216,14 +255,39 @@ func (r *Runner) Worker(name string) Worker {
 }
 
 // Run starts the workers added to the runner and blocks until it stops.
+//
+// Canceling ctx stops the runner the way Cancel does: the workers still going
+// are sent a cancel message over the bus and waited for. They run on a lifetime
+// of the runner's own, so they hear that message rather than being cut off.
 func (r *Runner) Run(ctx context.Context, opts RunOptions) error {
+	if opts.Worker != nil {
+		slog.Warn("workers: `RunOptions.Worker` is deprecated and will be removed. " +
+			"Add the worker with `Runner.AddWorkers` before `Run` instead.")
+	}
+
 	slog.Debug("runner started", "runner", r.name)
 
+	// An End or Cancel from before this run, or the one that ended the last,
+	// is forgotten: the runner can be run again.
 	r.mu.Lock()
 	r.autoEnd = opts.AutoEnd == nil || *opts.AutoEnd
+	if r.shutdown {
+		r.shutdown = false
+		r.shuttingDown = make(chan struct{})
+	}
+	shuttingDown := r.shuttingDown
 	r.mu.Unlock()
 
-	stopSignals, err := r.setupSession(ctx)
+	// The bus and the workers outlive ctx until the teardown below is done:
+	// the cancel messages it sends have to be carried and handled.
+	runCtx, endRun := context.WithCancel(context.WithoutCancel(ctx))
+	defer endRun()
+
+	if opts.Worker != nil {
+		r.AddWorkers(ctx, opts.Worker)
+	}
+
+	stopSignals, err := r.setupSession(runCtx)
 	if err != nil {
 		return err
 	}
@@ -232,26 +296,26 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) error {
 	r.Call(ctx, EventRunnerReady, r)
 
 	select {
-	case <-r.shuttingDown:
+	case <-shuttingDown:
 	case <-ctx.Done():
 	}
 
-	// From here the runner is tearing down, on a context of its own: the
-	// workers still have to be told to stop and waited for, and the context
-	// that ended may be the reason we are here.
-	stopCtx := context.WithoutCancel(ctx)
-
-	r.stopRemainingWorkers(stopCtx)
-	r.Registry.Cleanup(stopCtx) // the event registry, not the worker one
+	r.stopRemainingWorkers(runCtx)
+	r.Registry.Cleanup(runCtx) // the event registry, not the worker one
 	r.msgBus.Stop()
 
 	r.mu.Lock()
 	r.started = false
+	r.runCtx = nil
 	r.mu.Unlock()
 
 	if r.forceGC {
 		runtime.GC()
 	}
+
+	// Reported once everything has been torn down, so only what was truly left
+	// behind is named.
+	r.printDanglingTasks()
 
 	slog.Debug("runner finished", "runner", r.name)
 	return nil
@@ -271,7 +335,7 @@ func (r *Runner) StopWhenDone() {
 // End asks every worker that has not finished to stop gracefully. Calling it
 // again does nothing.
 func (r *Runner) End(ctx context.Context, reason string) {
-	if !r.beginShutdown() {
+	if !r.beginShutdown(nil) {
 		return
 	}
 	slog.Debug("runner ending gracefully", "runner", r.name, "reason", reason)
@@ -291,13 +355,12 @@ func (r *Runner) End(ctx context.Context, reason string) {
 // is told once rather than twice on an ordinary shutdown, and the caller's reason
 // travels with them.
 func (r *Runner) Cancel(_ context.Context, reason string) {
-	if !r.beginShutdown() {
+	// The reason is recorded with the signal, not after it: the run may be
+	// telling the workers why by the time this call returns.
+	if !r.beginShutdown(func() { r.cancelReason = reason }) {
 		return
 	}
 	slog.Debug("runner canceling", "runner", r.name, "reason", reason)
-	r.mu.Lock()
-	r.cancelReason = reason
-	r.mu.Unlock()
 }
 
 // finishRunningWorkers asks each root worker that has not finished to wind down,
@@ -368,6 +431,7 @@ func (r *Runner) setupSession(ctx context.Context) (func(), error) {
 	r.mu.Lock()
 	entries := r.entriesLocked()
 	r.started = true
+	r.runCtx = ctx
 	r.mu.Unlock()
 
 	for _, entry := range entries {
@@ -409,24 +473,25 @@ func (r *Runner) setupSignals(ctx context.Context) func() {
 	}
 }
 
-// startWorker runs one worker on a goroutine of its own.
+// startWorker runs one worker as a task of the runner's.
+//
+// The entry is marked started before the task can run, so a worker that
+// finishes at once still sees itself started when it checks whether it was the
+// last.
 func (r *Runner) startWorker(ctx context.Context, entry *workerEntry) {
 	slog.Debug("runner starting a worker", "runner", r.name, "worker", entry.worker.Name())
 
-	done := make(chan struct{})
 	r.mu.Lock()
-	entry.done = done
-	r.mu.Unlock()
-
-	go func() {
-		defer close(done)
-		if err := entry.worker.Run(ctx); err != nil {
+	defer r.mu.Unlock()
+	task := r.tm.CreateTask(ctx, "task_"+entry.worker.Name(), func(context.Context) {
+		defer r.maybeAutoEnd(entry)
+		if err := entry.worker.Run(ctx, Params{TaskManager: r.tm}); err != nil {
 			slog.Error("worker stopped with an error",
 				"runner", r.name, "worker", entry.worker.Name(), "error", err)
 			r.Call(ctx, EventRunnerError, r, entry.worker.Name(), err)
 		}
-		r.maybeAutoEnd(entry)
-	}()
+	})
+	entry.done = task.Done()
 }
 
 // maybeAutoEnd ends the runner once the last root worker has finished, when it
@@ -449,7 +514,7 @@ func (r *Runner) maybeAutoEnd(finished *workerEntry) {
 	}
 	r.mu.Unlock()
 
-	r.shutdownOnce.Do(func() { close(r.shuttingDown) })
+	r.beginShutdown(nil)
 }
 
 // stopRemainingWorkers tells the root workers still going that the runner is
@@ -477,6 +542,21 @@ func (r *Runner) stopRemainingWorkers(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		}
+	}
+}
+
+// printDanglingTasks warns about the tasks left on the runner's task manager:
+// work something started on it and never ended.
+func (r *Runner) printDanglingTasks() {
+	if !r.checkDanglingTasks {
+		return
+	}
+	var names []string
+	for _, task := range r.tm.CurrentTasks() {
+		names = append(names, task.Name())
+	}
+	if len(names) > 0 {
+		slog.Warn("dangling tasks detected", "runner", r.name, "tasks", names)
 	}
 }
 
@@ -549,20 +629,21 @@ func (r *Runner) handleWorkerRegistry(ctx context.Context, m *bus.WorkerRegistry
 	}
 }
 
-// beginShutdown reports whether this call is the one that starts the shutdown,
-// which is what makes ending and canceling do nothing the second time.
-func (r *Runner) beginShutdown() bool {
-	select {
-	case <-r.shuttingDown:
+// beginShutdown signals the shutdown and reports whether this call is the one
+// that started it, which is what makes ending and canceling do nothing the second
+// time. record, when given, runs with the lock held just before the signal.
+func (r *Runner) beginShutdown(record func()) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.shutdown {
 		return false
-	default:
 	}
-	first := false
-	r.shutdownOnce.Do(func() {
-		first = true
-		close(r.shuttingDown)
-	})
-	return first
+	if record != nil {
+		record()
+	}
+	r.shutdown = true
+	close(r.shuttingDown)
+	return true
 }
 
 // allEntries are the registered workers, in the order they were added.

@@ -1,12 +1,15 @@
 package llmworker
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -214,7 +217,8 @@ type BackendToolCall struct {
 	ToolCallID string
 	// Arguments is the raw JSON arguments passed to the function, once known.
 	Arguments json.RawMessage
-	// Result is the result, for the result phase.
+	// Result is the result, for the result phase, as the function call frames
+	// carry it: the text the tool returned, JSON when it returned data.
 	Result string
 	// IsFinal reports, for the result phase, whether the result completes the
 	// call rather than being one of a stream of intermediate results.
@@ -224,8 +228,10 @@ type BackendToolCall struct {
 func (BackendToolCall) isBackendEvent() {}
 
 // ToPayload renders the call phase as a job update payload. The arguments
-// travel as the JSON object they are, so a payload crossing a bus carries them
-// as data rather than as encoded text.
+// travel as the JSON object they are, and a result that is JSON data as that
+// data, so a payload crossing a bus carries them as data rather than as encoded
+// text. A result that is not JSON, or is a JSON string, travels as the text it
+// is, and no result as null.
 func (c BackendToolCall) ToPayload() map[string]any {
 	var arguments any
 	if len(c.Arguments) > 0 {
@@ -239,8 +245,49 @@ func (c BackendToolCall) ToPayload() map[string]any {
 		"function_name": c.FunctionName,
 		"tool_call_id":  c.ToolCallID,
 		"arguments":     arguments,
-		"result":        c.Result,
+		"result":        resultPayload(c.Result),
 		"is_final":      c.IsFinal,
+	}
+}
+
+// resultPayload is how a call's result travels in a payload: the data it holds
+// when it is JSON other than a string, the text itself otherwise, and nil when
+// there is none.
+func resultPayload(result string) any {
+	if result == "" {
+		return nil
+	}
+	dec := json.NewDecoder(strings.NewReader(result))
+	// Numbers keep their exact digits for the way back.
+	dec.UseNumber()
+	var data any
+	if err := dec.Decode(&data); err != nil {
+		return result
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return result
+	}
+	if _, isString := data.(string); isString {
+		// A JSON string decoded would lose its quotes on the way back.
+		return result
+	}
+	return data
+}
+
+// resultFromPayload reads a call's result from a payload: text as it is, and
+// data, as a producer that sends what the tool returned carries it, as JSON.
+func resultFromPayload(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	default:
+		raw, err := json.Marshal(x)
+		if err != nil {
+			return fmt.Sprint(x)
+		}
+		return string(raw)
 	}
 }
 
@@ -254,7 +301,7 @@ func BackendToolCallFromPayload(payload map[string]any) BackendToolCall {
 		Phase:        phase,
 		FunctionName: payloadString(payload, "function_name"),
 		ToolCallID:   payloadString(payload, "tool_call_id"),
-		Result:       payloadString(payload, "result"),
+		Result:       resultFromPayload(payload["result"]),
 		IsFinal:      true,
 	}
 	switch args := payload["arguments"].(type) {
@@ -343,8 +390,10 @@ func splitSpoken(text string) (note, spoken string) {
 // apart: the backend's context holds only what the backend itself said as
 // assistant messages, so it never mistakes the frontend's speech for its own.
 //
-// Only user and assistant text crosses: tool results, other content and
-// messages in a service's own format are skipped, and say so at debug level.
+// Only user and assistant text crosses, the text parts of a message whose
+// content is a list of parts included: tool calls, tool results, images, other
+// non-text content and messages in a service's own format are skipped, and say
+// so at debug level.
 // Carrying more is a question of how to render it.
 //
 // instruction is what the backend should do with the transcript, placed after
@@ -381,7 +430,7 @@ func transcriptLine(m frames.Message) (string, bool) {
 		slog.Debug("skipping delegated message in a service's own format", "llm", m.LLM)
 		return "", false
 	}
-	text := strings.TrimSpace(m.Text)
+	text := m.StandardText()
 	if (m.Role != frames.RoleUser && m.Role != frames.RoleAssistant) || text == "" {
 		slog.Debug("skipping delegated message with no transcript form", "role", m.Role)
 		return "", false
@@ -432,11 +481,20 @@ type BackendConfig struct {
 	// requests, that the user hears what it marks with SpokenMark and nothing
 	// else, and how to take requests that arrive while it works.
 	PairingInstruction string
-	// AggregatorOptions configure the aggregator pair the worker builds. The
-	// user aggregator takes external turn strategies unless these choose
-	// others: the backend has no audio, so the default strategies, and any model
-	// they load, have nothing to do here.
-	AggregatorOptions []aggregators.Option
+	// Bridged names the bridges this worker's pipeline exchanges frames over.
+	// Non-nil wraps the pipeline in bus edges.
+	Bridged []string
+	// DeferToolFrames says whether what a tool handler queues is held until the
+	// calls in flight finish; nil holds it.
+	DeferToolFrames *bool
+	// UserAggregatorOptions configure the user aggregator. Nil gives it
+	// external turn strategies: the backend has no audio, so the default
+	// strategies, and any model they load, have nothing to do here. Options
+	// given are used as they are, with the aggregator's own defaults for what
+	// they leave out, turn strategies included.
+	UserAggregatorOptions []aggregators.Option
+	// AssistantAggregatorOptions configure the assistant aggregator.
+	AssistantAggregatorOptions []aggregators.Option
 	// Params are the pipeline's parameters, used as given; nil takes
 	// WorkerConfig.Params with metrics and usage metrics on. See Config.Params.
 	Params *pipeline.Params
@@ -527,24 +585,31 @@ func NewBackend(cfg BackendConfig) (*BackendWorker, error) {
 	}
 	cfg.LLM.SetUseProviderThinkingDefault(true)
 
-	external := aggregators.WithTurns(turns.Config{
-		Strategies: turns.ExternalStrategies(turns.ExternalStrategiesConfig{}),
-	})
+	userOptions := cfg.UserAggregatorOptions
+	if userOptions == nil {
+		userOptions = []aggregators.Option{aggregators.WithTurns(turns.Config{
+			Strategies: turns.ExternalStrategies(turns.ExternalStrategiesConfig{}),
+		})}
+	}
 	active := true
 	b := &BackendWorker{
 		llm:                cfg.LLM,
 		transformOutput:    cfg.TransformOutput,
 		requestAwaitingRun: -1,
 	}
+	wc := cfg.WorkerConfig
+	wc.TypeName = cmp.Or(wc.TypeName, "BackendLLMWorker")
 	b.ContextWorker = NewContext(ContextConfig{
 		Name:              cfg.Name,
 		LLM:               cfg.LLM,
 		Tools:             cfg.Tools,
 		Active:            &active,
+		Bridged:           cfg.Bridged,
+		DeferToolFrames:   cfg.DeferToolFrames,
 		Context:           cfg.Context,
-		AggregatorOptions: append([]aggregators.Option{external}, cfg.AggregatorOptions...),
+		AggregatorOptions: slices.Concat(userOptions, cfg.AssistantAggregatorOptions),
 		Params:            cfg.Params,
-		WorkerConfig:      cfg.WorkerConfig,
+		WorkerConfig:      wc,
 	})
 	// The base reaches the hooks through the worker it is bound to, so this one
 	// binds itself for its OnJobCancelled to be called.
@@ -813,17 +878,18 @@ func (b *BackendWorker) stopWork(ctx context.Context, reason string) {
 // send outputs of its own, such as from a tool the model calls to talk to the
 // user. With no frontend attached there is nowhere for it to go, and it is
 // dropped with a warning.
-func (b *BackendWorker) SendOutput(ctx context.Context, output BackendOutput, applyTransform bool) {
+//
+// It reports the error TransformOutput fails with, when applied, so a tool
+// sending the output fails with it rather than carrying on as if it were sent.
+func (b *BackendWorker) SendOutput(ctx context.Context, output BackendOutput, applyTransform bool) error {
 	b.mu.Lock()
 	attached := b.attached != nil
 	b.mu.Unlock()
 	if !attached {
 		slog.WarnContext(ctx, "no frontend to send output to", "worker", b.Name())
-		return
+		return nil
 	}
-	if err := b.emit(ctx, output, applyTransform); err != nil {
-		slog.ErrorContext(ctx, "transform_output failed", "worker", b.Name(), "err", err)
-	}
+	return b.emit(ctx, output, applyTransform)
 }
 
 func (b *BackendWorker) onAssistantTurnStopped(ctx context.Context, message aggregators.AssistantTurnStopped) {

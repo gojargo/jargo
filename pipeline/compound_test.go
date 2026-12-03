@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/workers"
 )
 
 // metered is a stand-in for a service: a processor that reports metrics.
@@ -241,7 +242,7 @@ func runToEnd(t *testing.T, task *pipeline.Worker) {
 	t.Helper()
 
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	task.StopWhenDone()
 
 	select {

@@ -21,6 +21,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/workers"
 )
 
 const (
@@ -144,7 +145,7 @@ func TestEndFrameWaitsForAudioStillInFlight(t *testing.T) {
 	})
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	speak := frames.NewTTSSpeakFrame("Goodbye, take care.")
 	speak.AppendToContext = false
@@ -300,7 +301,7 @@ func runOrdering(t *testing.T, synth tts.Synthesizer) []frames.Frame {
 	})
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	for _, label := range []string{"1", "2"} {
 		speak := frames.NewTTSSpeakFrame("test " + label)
@@ -355,7 +356,7 @@ func runTurns(t *testing.T, synth tts.Synthesizer, send []frames.Frame) []frames
 	})
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	for _, f := range send {
 		task.QueueFrame(f)
 	}
@@ -469,7 +470,7 @@ func TestBoundaryFramesCarryTheirContext(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	speak := frames.NewTTSSpeakFrame("Hello there.")
 	speak.AppendToContext = false

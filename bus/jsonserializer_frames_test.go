@@ -17,6 +17,7 @@ import (
 	"github.com/gojargo/jargo/provider/openai/chat"
 	"github.com/gojargo/jargo/service/llm/adapter"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/workers"
 )
 
 // frameMessage wraps a frame the way a bridge sends it.
@@ -97,7 +98,7 @@ func TestBridgedFramesThroughAParallelPipeline(t *testing.T) {
 	}
 	w := pipeline.NewWorker(pipeline.New(par, sink), pipeline.WorkerConfig{})
 	done := make(chan error, 1)
-	go func() { done <- w.Run(context.Background()) }()
+	go func() { done <- w.Run(context.Background(), workers.Params{}) }()
 	for _, f := range arrived {
 		w.QueueFrame(f)
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/rtc"
+	"github.com/gojargo/jargo/workers"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -99,7 +100,7 @@ func runEcho(conn *rtc.Connection) {
 	}()
 
 	slog.Info("echo pipeline started")
-	if err := task.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+	if err := task.Run(ctx, workers.Params{}); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("echo pipeline ended", "err", err)
 	}
 	_ = conn.Close()

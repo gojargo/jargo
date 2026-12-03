@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/rtc"
+	"github.com/gojargo/jargo/workers"
 	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
@@ -332,7 +333,7 @@ func TestVideoBothWaysOverTheTransport(t *testing.T) {
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { _ = worker.Run(ctx); close(done) }()
+	go func() { _ = worker.Run(ctx, workers.Params{}); close(done) }()
 	defer func() {
 		cancel()
 		<-done

@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/perception"
+	"github.com/gojargo/jargo/workers"
 )
 
 // sampleRate is the sample rate of the pipeline's input audio in these tests.
@@ -357,7 +358,7 @@ func run(t *testing.T, p processor.Processor, params pipeline.Params, send ...an
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	for _, s := range send {
 		switch v := s.(type) {
 		case time.Duration:

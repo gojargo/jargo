@@ -1,6 +1,7 @@
 package workers
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -154,7 +155,7 @@ func (w *Base) HasGroup(jobID string) bool {
 // id. Watch for the answer with OnJobResponse or OnJobCompleted, or use Job to
 // wait for it.
 func (w *Base) RequestJob(ctx context.Context, workerName string, req jobcontext.Request) (string, error) {
-	group, err := w.CreateGroupAndRequestJob(ctx, []string{workerName}, cancellingOnError(req))
+	group, err := w.CreateJobGroupAndRequestJob(ctx, []string{workerName}, cancellingOnError(req))
 	if err != nil {
 		return "", err
 	}
@@ -164,7 +165,7 @@ func (w *Base) RequestJob(ctx context.Context, workerName string, req jobcontext
 // RequestJobGroup asks several workers for a job together and does not wait for
 // it. It returns the id they all share.
 func (w *Base) RequestJobGroup(ctx context.Context, workerNames []string, req jobcontext.Request) (string, error) {
-	group, err := w.CreateGroupAndRequestJob(ctx, workerNames, req)
+	group, err := w.CreateJobGroupAndRequestJob(ctx, workerNames, req)
 	if err != nil {
 		return "", err
 	}
@@ -187,8 +188,8 @@ func (w *Base) JobGroup(
 	return jobcontext.RunGroup(ctx, w, workerNames, req, block)
 }
 
-// CancelGroup calls a running job group off, telling each of its workers.
-func (w *Base) CancelGroup(ctx context.Context, jobID, reason string) {
+// CancelJobGroup calls a running job group off, telling each of its workers.
+func (w *Base) CancelJobGroup(ctx context.Context, jobID, reason string) {
 	w.mu.Lock()
 	group, ok := w.groups[jobID]
 	delete(w.groups, jobID)
@@ -207,21 +208,21 @@ func (w *Base) CancelGroup(ctx context.Context, jobID, reason string) {
 	group.Fail(reason)
 }
 
-// RequestCancelGroup calls a running job group off for a requester outside
+// RequestCancelJobGroup calls a running job group off for a requester outside
 // this worker, such as a client UI or an operator, if the group allows it. It
 // reports whether the group was called off: false means no such group is
 // running, or it was asked for with Request.Cancellable false.
 //
 // What the worker calls off on its own (shutdown, a timeout, a worker failing
-// a group that cancels on error) goes to CancelGroup, which is never refused.
-func (w *Base) RequestCancelGroup(ctx context.Context, jobID, reason string) bool {
+// a group that cancels on error) goes to CancelJobGroup, which is never refused.
+func (w *Base) RequestCancelJobGroup(ctx context.Context, jobID, reason string) bool {
 	w.mu.Lock()
 	group, ok := w.groups[jobID]
 	w.mu.Unlock()
 	if !ok || !group.Cancellable {
 		return false
 	}
-	w.CancelGroup(ctx, jobID, reason)
+	w.CancelJobGroup(ctx, jobID, reason)
 	return true
 }
 
@@ -233,13 +234,13 @@ func (w *Base) RequestJobUpdate(ctx context.Context, jobID, workerName string) {
 	w.SendBusMessage(ctx, m)
 }
 
-// CreateGroupAndRequestJob waits for the named workers to be ready, opens a
+// CreateJobGroupAndRequestJob waits for the named workers to be ready, opens a
 // group for them and sends each the request. It does not wait for the group;
 // use Group.Wait, or JobGroup, for that.
 //
 // It reports ErrGroup when the workers are not all ready within the request's
 // timeout.
-func (w *Base) CreateGroupAndRequestJob(
+func (w *Base) CreateJobGroupAndRequestJob(
 	ctx context.Context, workerNames []string, req jobcontext.Request,
 ) (*jobcontext.Group, error) {
 	if err := w.waitWorkersReady(ctx, workerNames, req.Timeout); err != nil {
@@ -443,7 +444,10 @@ func (w *Base) handleJobRequest(ctx context.Context, m *bus.JobRequestMessage) {
 
 	// Created detached from the job's context, so a job called off before its
 	// task runs still marks itself done.
-	w.tm.CreateTask(context.WithoutCancel(jobCtx), "job::"+m.JobName, func(context.Context) {
+	// Named after the worker and the job, so a dangling task report says whose
+	// work was left running.
+	taskName := w.name + "::job_" + cmp.Or(m.JobName, "default")
+	w.TaskManager().CreateTask(context.WithoutCancel(jobCtx), taskName, func(context.Context) {
 		w.runJobHandler(jobCtx, running, m, fn, wait, release)
 	})
 
@@ -502,7 +506,7 @@ func (w *Base) handleJobResponse(ctx context.Context, m bus.JobResponse) {
 			group.SetResponse(m.Source(), orEmpty(result.Response))
 			w.self.OnJobError(ctx, m)
 			w.Call(ctx, EventJobError, w.self, m)
-			w.CancelGroup(ctx, result.JobID, "worker '"+m.Source()+"' errored")
+			w.CancelJobGroup(ctx, result.JobID, "worker '"+m.Source()+"' errored")
 			return
 		}
 	}
@@ -617,7 +621,7 @@ func (w *Base) startGroupTimeout(ctx context.Context, group *jobcontext.Group, t
 	stop := make(chan struct{})
 	group.SetTimeout(func() { close(stop) })
 
-	w.tm.CreateTask(timeoutCtx, "group_timeout", func(ctx context.Context) {
+	w.TaskManager().CreateTask(timeoutCtx, "group_timeout", func(ctx context.Context) {
 		expired := false
 		tasks.Await(func() {
 			timer := time.NewTimer(timeout)
@@ -629,7 +633,7 @@ func (w *Base) startGroupTimeout(ctx context.Context, group *jobcontext.Group, t
 			}
 		})
 		if expired {
-			w.CancelGroup(ctx, group.JobID, "timeout")
+			w.CancelJobGroup(ctx, group.JobID, "timeout")
 		}
 	})
 }

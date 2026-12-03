@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/tts"
 	ttstext "github.com/gojargo/jargo/text"
+	"github.com/gojargo/jargo/workers"
 )
 
 // spacedSynth records the text it was handed and declares whether the provider
@@ -92,7 +93,7 @@ func speakThrough(t *testing.T, syn tts.Synthesizer, agg ttstext.Aggregator, tex
 	})
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 	task.QueueFrame(frames.NewLLMTextFrame(text))
@@ -144,7 +145,7 @@ func TestTrailingSpaceIsNotDoubled(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewTTSSpeakFrame("Hi there! "))
 	select {
 	case <-stopped:

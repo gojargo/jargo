@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/workers"
 )
 
 // How an LLM service runs its LLM extensions, with the service running in a
@@ -155,7 +156,7 @@ func runExtended(t *testing.T, p processor.Processor, send ...any) (down, up []f
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	for _, s := range send {
 		switch v := s.(type) {
 		case time.Duration:
@@ -679,7 +680,7 @@ func TestRunningFunctionCallsAndCancelFunctionCall(t *testing.T) {
 	})
 	task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
 	select {
 	case <-running:

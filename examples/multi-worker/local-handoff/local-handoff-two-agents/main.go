@@ -133,7 +133,7 @@ func (w *acmeLLMWorker) transferToAgent(ctx context.Context, params llm.Function
 		"conversation and help them. Reason for the transfer: %s", w.Name(), args.Reason)
 	w.ActivateWorker(ctx, args.Agent, workers.ActivateOptions{
 		Args: llmworker.ActivationArgs{
-			Messages: []map[string]any{{"role": "developer", "content": message}},
+			Messages: []frames.Message{{Role: frames.RoleDeveloper, Text: message}},
 		},
 		DeactivateSelf: true,
 	})
@@ -241,9 +241,9 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 		slog.Info("Client connected")
 		worker.ActivateWorker(ctx, "greeter", workers.ActivateOptions{
 			Args: llmworker.ActivationArgs{
-				Messages: []map[string]any{{
-					"role": "developer",
-					"content": "Welcome the user to Acme Corp, mention the available products " +
+				Messages: []frames.Message{{
+					Role: frames.RoleDeveloper,
+					Text: "Welcome the user to Acme Corp, mention the available products " +
 						"and ask how you can help.",
 				}},
 			},

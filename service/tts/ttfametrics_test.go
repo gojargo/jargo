@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/workers"
 )
 
 const toneRate = 16000
@@ -107,7 +108,7 @@ func runRecorded(t *testing.T, svc processor.Processor, metrics, usage bool) (*p
 		r.mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- w.Run(context.Background()) }()
+	go func() { done <- w.Run(context.Background(), workers.Params{}) }()
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {

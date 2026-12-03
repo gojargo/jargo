@@ -127,6 +127,7 @@ import (
 	"github.com/gojargo/jargo/provider/openai/chat"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/rtc"
+	"github.com/gojargo/jargo/workers"
 )
 
 stt := chat.NewSTT(chat.STTConfig{APIKey: key, SampleRate: opus.SampleRate})
@@ -139,7 +140,7 @@ agg := aggregators.New(frames.NewLLMContext("You are a helpful voice assistant."
 worker := pipeline.NewWorker(pipeline.New(
 	t.Input(), stt, agg.User(), llm, tts, t.Output(), agg.Assistant(),
 ), pipeline.WorkerConfig{})
-worker.Run(ctx)
+worker.Run(ctx, workers.Params{})
 ```
 
 [`examples/getting-started/06-voice-agent`](examples/getting-started/06-voice-agent)

@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/service/tts"
 	ttstext "github.com/gojargo/jargo/text"
+	"github.com/gojargo/jargo/workers"
 )
 
 // codeType is the aggregation type the pattern below cuts its units under.
@@ -59,7 +60,7 @@ func runSkipping(t *testing.T, configure func(*tts.Base), text string) (spoken [
 	})
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 	task.QueueFrame(frames.NewLLMTextFrame(text))
 	task.QueueFrame(frames.NewLLMFullResponseEndFrame())
@@ -164,7 +165,7 @@ func TestSkippedAggregationTypeLandsInOrder(t *testing.T) {
 	})
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 	task.QueueFrame(frames.NewLLMTextFrame("Hello there. <code>print here</code>"))
 	task.QueueFrame(frames.NewLLMFullResponseEndFrame())

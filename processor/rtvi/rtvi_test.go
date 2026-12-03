@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/rtvi"
+	"github.com/gojargo/jargo/workers"
 )
 
 func TestBotReadyJSON(t *testing.T) {
@@ -74,7 +75,7 @@ func TestProcessorHandshakeAndTranscript(t *testing.T) {
 	})
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// client-ready -> bot-ready
 	clientReady, _ := json.Marshal(rtvi.Message{
@@ -134,7 +135,7 @@ func TestProcessorLifecycleAndFunctionCalls(t *testing.T) {
 	})
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 	if got := waitMessage(t, out); got.Type != rtvi.TypeBotLLMStarted {
@@ -224,7 +225,7 @@ func TestProcessorSendTextInjectsUserTurn(t *testing.T) {
 	})
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	sendText, _ := json.Marshal(rtvi.Message{
 		Label: rtvi.MessageLabel, Type: rtvi.TypeSendText, ID: "req-1",
@@ -288,7 +289,7 @@ func TestTranscriptIsReportedThoughTheAggregatorConsumesIt(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	tf := frames.NewTranscriptionFrame("hello there", "user-1", "ts")
 	tf.Finalized = true

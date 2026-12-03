@@ -22,6 +22,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
+	"github.com/gojargo/jargo/workers"
 )
 
 // fakeFlux is a Flux server whose failures a test scripts.
@@ -181,7 +182,7 @@ func runFluxPipeline(t *testing.T, cfg FluxConfig, d time.Duration) (*stt.Stream
 	})
 	start := time.Now()
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	for range int(d / (20 * time.Millisecond)) {
 		task.QueueFrame(frames.NewInputAudioRawFrame(make([]byte, 640), 16000, 1))
 		time.Sleep(20 * time.Millisecond)

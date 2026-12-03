@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/workers"
 )
 
 // filterGen requests a fixed list of tool calls on its first inference and
@@ -107,7 +108,7 @@ func runTurn(t *testing.T, svc *llm.Base, tools ...string) *watch {
 
 	task := pipeline.NewWorker(pipeline.New(svc, newProbe(w.see)), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewLLMContextFrame(convo))
 
 	deadline := time.Now().Add(3 * time.Second)

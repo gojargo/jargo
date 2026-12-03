@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/workers"
 )
 
 // completionStop decides the user is done when a
@@ -68,7 +69,7 @@ func TestUserAggregatorTriggersLLMOnFinal(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// An interim transcription opens the turn but does not trigger the LLM.
 	task.QueueFrame(frames.NewInterimTranscriptionFrame("hel", "u", "ts"))
@@ -121,7 +122,7 @@ func TestUserAggregatorTurnTakingGatesOnEndOfTurn(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// A finalized transcript without an end-of-turn must NOT trigger the LLM.
 	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
@@ -186,7 +187,7 @@ func TestUserAggregatorKeepsTheTranscriptThatEndsTheTurn(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
 	flushPipeline(t, task)
@@ -246,7 +247,7 @@ func TestUserAggregatorDoesNotAnswerATranscriptOutsideATurn(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// One turn, answered once.
 	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
@@ -293,7 +294,7 @@ func TestAssistantAggregatorCommitsPartialOnInterruption(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 	task.QueueFrame(frames.NewLLMTextFrame("Hello "))
@@ -321,7 +322,7 @@ func TestAssistantAggregatorCollectsResponse(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 	task.QueueFrame(frames.NewLLMTextFrame("Hello "))
@@ -349,7 +350,7 @@ func TestAssistantAggregatorCollectsVisionResponse(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewVisionFullResponseStartFrame())
 	task.QueueFrame(frames.NewVisionTextFrame("A cat "))
@@ -403,7 +404,7 @@ func TestUserAggregatorKeepsTheSpeechThatOpensTheTurn(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// The bot is talking, so it takes several words to barge in.
 	task.QueueFrame(frames.NewBotStartedSpeakingFrame())
@@ -477,7 +478,7 @@ func TestUserAggregatorRunsInferenceBeforeDeferredFinalization(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
 	flushPipeline(t, task)
@@ -524,7 +525,7 @@ func TestUserAggregatorCommitsWhatIsHeldWhenTheSessionEnds(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(pair.User()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// The user speaks, and the turn is never finalized before the end.
 	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))

@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/rtvi"
+	"github.com/gojargo/jargo/workers"
 )
 
 // Tests for which pushes the observer handles. Each drives the observer
@@ -44,7 +45,7 @@ func newPushHarness(t *testing.T, params rtvi.ObserverParams) *pushHarness {
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(t.Context()) }()
+	go func() { done <- task.Run(t.Context(), workers.Params{}) }()
 	t.Cleanup(func() {
 		task.StopWhenDone()
 		<-done

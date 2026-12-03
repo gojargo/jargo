@@ -9,6 +9,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/workers"
 )
 
 // passthrough forwards every frame, standing for an ordinary pipeline.
@@ -52,7 +53,7 @@ func startedWorker(t *testing.T) (w *Worker, finished func() []frames.Frame, sto
 
 	runCtx, cancelRun := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { _ = w.Run(runCtx); close(done) }()
+	go func() { _ = w.Run(runCtx, workers.Params{}); close(done) }()
 
 	select {
 	case <-ready:

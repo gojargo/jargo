@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/workers"
 )
 
 // settingsGenerator holds settings the way a provider does and records what it
@@ -50,7 +51,7 @@ func runLLM(t *testing.T, svc *llm.Base) (*pipeline.Worker, func()) {
 	t.Helper()
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	return task, func() {
 		task.StopWhenDone()
 		select {
@@ -132,7 +133,7 @@ func TestLLMSettingsUpdateRelabelsTheModel(t *testing.T) {
 		return len(reported)
 	}
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	defer func() {
 		task.StopWhenDone()
 		<-done

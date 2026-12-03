@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 // fakeInk2 is a fake turn-detection endpoint. It leaves its first connections
@@ -111,7 +112,7 @@ func runTurns(t *testing.T, endpoint string, wait, d time.Duration) (*stt.Stream
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	for range int(d / (20 * time.Millisecond)) {
 		task.QueueFrame(frames.NewInputAudioRawFrame(make([]byte, 640), 16000, 1))
 		time.Sleep(20 * time.Millisecond)

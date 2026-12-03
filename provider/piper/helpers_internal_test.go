@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/workers"
 )
 
 // speakFrame is a TTSSpeakFrame for text, appended to the context or not.
@@ -42,7 +43,7 @@ func runTest(t *testing.T, svc *tts.Base, send ...frames.Frame) (down, up []fram
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	for _, f := range send {
 		task.QueueFrame(f)
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/workers"
 )
 
 // fatalOnText fails for good on any text.
@@ -40,7 +41,7 @@ func TestAFatalErrorCancelsWithItsReason(t *testing.T) {
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- w.Run(context.Background()) }()
+	go func() { done <- w.Run(context.Background(), workers.Params{}) }()
 	w.QueueFrame(frames.NewTextFrame("hello"))
 	select {
 	case <-done:

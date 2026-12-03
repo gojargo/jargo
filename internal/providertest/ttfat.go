@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/workers"
 )
 
 // StagedStream serves a streamed body in two stages: first, then rest after
@@ -71,7 +72,7 @@ func TTFATReported(t *testing.T, svc processor.Processor) (frames.TTFATMetricsDa
 	})
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- worker.Run(context.Background()) }()
+	go func() { runDone <- worker.Run(context.Background(), workers.Params{}) }()
 	t.Cleanup(func() {
 		worker.StopWhenDone()
 		<-runDone

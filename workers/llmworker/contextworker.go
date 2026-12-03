@@ -1,6 +1,8 @@
 package llmworker
 
 import (
+	"cmp"
+
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/aggregators"
@@ -55,6 +57,8 @@ func NewContext(cfg ContextConfig) *ContextWorker {
 	pair := aggregators.New(convo, cfg.AggregatorOptions...)
 
 	c := &ContextWorker{convo: convo, aggregators: pair}
+	wc := cfg.WorkerConfig
+	wc.TypeName = cmp.Or(wc.TypeName, "LLMContextWorker")
 	c.Worker = New(Config{
 		Name:            cfg.Name,
 		LLM:             cfg.LLM,
@@ -64,7 +68,7 @@ func NewContext(cfg ContextConfig) *ContextWorker {
 		Bridged:         cfg.Bridged,
 		DeferToolFrames: cfg.DeferToolFrames,
 		Params:          cfg.Params,
-		WorkerConfig:    cfg.WorkerConfig,
+		WorkerConfig:    wc,
 	})
 	return c
 }

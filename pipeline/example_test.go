@@ -7,6 +7,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/workers"
 )
 
 // printer prints the text of every TextFrame and passes every frame on.
@@ -40,7 +41,7 @@ func Example() {
 		frames.NewTextFrame("world"),
 		frames.NewEndFrame(),
 	})
-	if err := worker.Run(context.Background()); err != nil {
+	if err := worker.Run(context.Background(), workers.Params{}); err != nil {
 		fmt.Println("error:", err)
 	}
 	// Output:

@@ -25,6 +25,7 @@ import (
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/text/align"
+	"github.com/gojargo/jargo/workers"
 )
 
 // session is what the fake synthesis endpoint saw: the headers it was dialed
@@ -872,7 +873,7 @@ func TestSpellTagReachesTheServiceWhole(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 	task.QueueFrame(frames.NewLLMTextFrame("Write to <spell>foo.bar@example.com</spell> now. Then wait."))
 	task.QueueFrame(frames.NewLLMFullResponseEndFrame())
@@ -1057,7 +1058,7 @@ func TestOneConnectionForTheCall(t *testing.T) {
 	endpoint, seen := ttsServer(t, []map[string]any{chunk([]byte{1, 2}), {"type": "done"}})
 	task := pipeline.NewWorker(pipeline.New(NewTTS(ttsConfig(endpoint))), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	for _, text := range []string{"The first turn.", "The second turn."} {
 		task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 		task.QueueFrame(frames.NewLLMTextFrame(text))

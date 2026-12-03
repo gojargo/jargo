@@ -119,7 +119,7 @@ type endingRequester struct {
 	attach *jobcontext.Group
 }
 
-func (r *endingRequester) CreateGroupAndRequestJob(
+func (r *endingRequester) CreateJobGroupAndRequestJob(
 	_ context.Context, names []string, req jobcontext.Request,
 ) (*jobcontext.Group, error) {
 	g := jobcontext.NewGroup(req.Name, names, false)
@@ -138,7 +138,7 @@ func (r *endingRequester) CreateGroupAndRequestJob(
 	return g, nil
 }
 
-func (r *endingRequester) CancelGroup(context.Context, string, string) {}
+func (r *endingRequester) CancelJobGroup(context.Context, string, string) {}
 
 func (r *endingRequester) HasGroup(string) bool { return false }
 

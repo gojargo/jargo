@@ -2,19 +2,23 @@ package proxy
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/bus"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/workers"
 )
 
 // EventConnected fires once the client has opened its connection to the server.
 // EventDisconnected fires when that connection ends.
 //
-// Neither carries an argument: the proxy raising it is the source, and the
-// socket behind it belongs to the proxy.
+// Both carry the connection (a *wsutil.Conn), so a handler can read what the
+// socket knows about the far side; the proxy raising the event is the source.
+// The connection still belongs to the proxy: a handler must not close it, and
+// by the time EventDisconnected fires it is closed.
 const (
 	EventConnected    = "on_connected"
 	EventDisconnected = "on_disconnected"
@@ -63,9 +67,8 @@ type Client struct {
 	cfg  ClientConfig
 	link *link
 
-	mu       sync.Mutex
-	stopRecv context.CancelFunc
-	recvWG   sync.WaitGroup
+	mu          sync.Mutex
+	receiveTask *tasks.Task
 }
 
 // NewClient builds a client proxy.
@@ -81,45 +84,51 @@ func NewClient(cfg ClientConfig) *Client {
 	}
 
 	c := &Client{cfg: cfg, link: &link{serializer: serializer}}
-	c.Base = workers.New(workers.Config{Name: cfg.Name, Active: active}, c)
+	c.Base = workers.New(workers.Config{Name: cfg.Name, TypeName: "WebSocketProxyClient", Active: active}, c)
 	c.Events().Register(EventConnected, false)
 	c.Events().Register(EventDisconnected, false)
 	return c
 }
 
-// OnActivated opens the connection and starts reading from it.
-func (c *Client) OnActivated(ctx context.Context, args map[string]any) {
-	c.Base.OnActivated(ctx, args)
+// OnActivated opens the connection and starts reading from it. A connection
+// that cannot be opened fails the activation.
+func (c *Client) OnActivated(ctx context.Context, args map[string]any) error {
+	if err := c.Base.OnActivated(ctx, args); err != nil {
+		return err
+	}
 
 	slog.Debug("proxy: connecting", "worker", c.Name(), "url", c.cfg.URL)
 	conn, err := dial(ctx, c.cfg.URL, c.cfg.Headers)
 	if err != nil {
-		slog.Error("proxy: could not connect", "worker", c.Name(), "url", c.cfg.URL, "err", err)
-		return
+		return fmt.Errorf("proxy %s: connect to %s: %w", c.Name(), c.cfg.URL, err)
 	}
 	c.link.set(conn)
 	slog.Debug("proxy: connected", "worker", c.Name(), "url", c.cfg.URL)
-	c.Events().Call(ctx, EventConnected, c)
+	c.Events().Call(ctx, EventConnected, c, conn)
 
-	recvCtx, cancel := context.WithCancel(ctx)
+	task := c.CreateTask(ctx, "receive_loop", c.receiveLoop)
 	c.mu.Lock()
-	c.stopRecv = cancel
+	c.receiveTask = task
 	c.mu.Unlock()
-	c.recvWG.Add(1)
-	go c.receiveLoop(recvCtx)
+
+	// Lets the receive loop start before the activation carries on, when the
+	// worker's tasks take turns.
+	tasks.Current().Yield()
+	return nil
 }
 
-// Stop closes the connection and waits for the read to finish.
+// Stop ends the read and closes the connection.
 func (c *Client) Stop(ctx context.Context) {
 	c.mu.Lock()
-	cancel := c.stopRecv
-	c.stopRecv = nil
+	task := c.receiveTask
+	c.receiveTask = nil
 	c.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if task != nil {
+		if err := c.CancelTask(ctx, task, workers.DefaultCancelTaskTimeout); err != nil {
+			slog.Debug("proxy: stopped waiting for the receive loop", "worker", c.Name(), "err", err)
+		}
 	}
 	c.link.close()
-	c.recvWG.Wait()
 	c.Base.Stop(ctx)
 }
 
@@ -147,9 +156,12 @@ func (c *Client) OnBusMessage(ctx context.Context, m bus.Message) {
 
 // receiveLoop reads what the far side sends and puts it on this bus.
 func (c *Client) receiveLoop(ctx context.Context) {
-	defer c.recvWG.Done()
 	for {
-		m, ok, gone := c.link.receive(ctx)
+		var (
+			m        bus.Message
+			ok, gone bool
+		)
+		tasks.Await(func() { m, ok, gone = c.link.receive(ctx) })
 		if gone {
 			if ctx.Err() == nil {
 				slog.Warn("proxy: the connection closed", "worker", c.Name())
@@ -187,6 +199,6 @@ func (c *Client) accepts(m bus.Message) bool {
 func (c *Client) reportDisconnected(ctx context.Context) {
 	if conn := c.link.take(); conn != nil {
 		_ = conn.Close(websocket.StatusNormalClosure, "")
-		c.Events().Call(ctx, EventDisconnected, c)
+		c.Events().Call(ctx, EventDisconnected, c, conn)
 	}
 }

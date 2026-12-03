@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/workers"
 )
 
 // uploaded is the transcription request as the endpoint received it: the form
@@ -138,7 +139,7 @@ func TestSTTSegmentTranscribesBufferedSpeech(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	pcm := bytes.Repeat([]byte{0x01, 0x02}, 160)
 	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0, time.Time{}))

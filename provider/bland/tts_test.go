@@ -22,6 +22,7 @@ import (
 	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/workers"
 )
 
 const otherVoiceID = "c18a1cd5-91ef-4b06-841a-e58b8b487e8c"
@@ -296,7 +297,7 @@ func runTest(t *testing.T, svc *tts.Base, ss ...step) (down, up []frames.Frame) 
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	for _, s := range ss {
 		if s.frame != nil {
 			task.QueueFrame(s.frame)

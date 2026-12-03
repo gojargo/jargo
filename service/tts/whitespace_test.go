@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/tts"
 	ttstext "github.com/gojargo/jargo/text"
+	"github.com/gojargo/jargo/workers"
 )
 
 // speakUnits feeds each of texts as its own model token in one turn and returns
@@ -39,7 +40,7 @@ func speakUnits(t *testing.T, agg ttstext.Aggregator, feedAsSpeak bool, texts ..
 	})
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	if feedAsSpeak {
 		for _, text := range texts {

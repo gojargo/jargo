@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service"
+	"github.com/gojargo/jargo/workers"
 )
 
 // describer is a minimal service: it says nothing and does nothing but describe
@@ -65,7 +66,7 @@ func TestASwitchedServiceDescribesItself(t *testing.T) {
 		}
 	})
 	done := make(chan struct{})
-	go func() { _ = task.Run(context.Background()); close(done) }()
+	go func() { _ = task.Run(context.Background(), workers.Params{}); close(done) }()
 	defer func() {
 		task.Cancel(t.Context(), "")
 		<-done

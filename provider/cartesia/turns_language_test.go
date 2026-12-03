@@ -21,6 +21,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 // sevenLanguages is one more distinct base code than Cartesia accepts as hints.
@@ -153,7 +154,7 @@ func runHints(t *testing.T, cfg TurnsSTTConfig) *hintsRun {
 	})
 	r.task = pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{IdleTimeout: -1})
 	done := make(chan error, 1)
-	go func() { done <- r.task.Run(context.Background()) }()
+	go func() { done <- r.task.Run(context.Background(), workers.Params{}) }()
 	t.Cleanup(func() {
 		r.task.StopWhenDone()
 		select {

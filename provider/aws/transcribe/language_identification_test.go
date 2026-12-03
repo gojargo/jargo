@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 // languageRequest is the request c opens a session with at 16 kHz.
@@ -151,7 +152,7 @@ func runSettings(t *testing.T, cfg Config) *settingsRun {
 	})
 	r.task = pipeline.NewWorker(pipeline.New(r.svc), pipeline.WorkerConfig{})
 	done := make(chan error, 1)
-	go func() { done <- r.task.Run(context.Background()) }()
+	go func() { done <- r.task.Run(context.Background(), workers.Params{}) }()
 	t.Cleanup(func() {
 		r.task.StopWhenDone()
 		select {

@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/workers"
 )
 
 // Tests for the voice-activity detection a user aggregator can run itself,
@@ -72,7 +73,7 @@ func TestAggregatorDetectsSpeechItself(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	for range 3 {
 		task.QueueFrame(audioChunk())
@@ -118,7 +119,7 @@ func TestDetectedSpeechIsBroadcastAsSiblings(t *testing.T) {
 		mu.Unlock()
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	for range 3 {
 		task.QueueFrame(audioChunk())
@@ -183,7 +184,7 @@ func TestDetectedSpeechDrivesTheTurn(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(pair.User()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	for range 3 {
 		task.QueueFrame(audioChunk())
@@ -222,7 +223,7 @@ func TestMutedAudioNeverReachesTheDetector(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewBotStartedSpeakingFrame())
 	for range 3 {
@@ -285,7 +286,7 @@ func TestUserAudioIsDetectedAndMuted(t *testing.T) {
 			}
 		})
 		runDone := make(chan error, 1)
-		go func() { runDone <- task.Run(context.Background()) }()
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 		defer func() { task.StopWhenDone(); <-runDone }()
 
 		if muted {

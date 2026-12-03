@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/workers"
 )
 
 // turnsQuery opens a session on a connector built from cfg and returns the
@@ -122,7 +123,7 @@ func TestTurnsReportsAnEagerEndOfTurnOnlyWhenEnabled(t *testing.T) {
 			}
 		})
 		done := make(chan error, 1)
-		go func() { done <- task.Run(context.Background()) }()
+		go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 		time.Sleep(400 * time.Millisecond)
 		task.StopWhenDone()
 		<-done

@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/text/align"
+	"github.com/gojargo/jargo/workers"
 )
 
 // runBaseBothWays is runBase, also returning what reached the start of the
@@ -41,7 +42,7 @@ func runBaseBothWays(t *testing.T, base *Base, send ...frames.Frame) (down, up [
 		mu.Unlock()
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	for _, f := range send {
 		if sleep, ok := f.(*sleepFrame); ok {
 			time.Sleep(sleep.d)

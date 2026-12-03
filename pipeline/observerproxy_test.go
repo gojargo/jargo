@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/workers"
 )
 
 // A frame is pushed again by every processor that passes it along.
@@ -62,7 +63,7 @@ func runThroughThree(t *testing.T, observers ...processor.Observer) []string {
 		Observers:   observers,
 	})
 	done := make(chan error, 1)
-	go func() { done <- w.Run(context.Background()) }()
+	go func() { done <- w.Run(context.Background(), workers.Params{}) }()
 	w.QueueFrame(frames.NewTextFrame("hello"))
 	time.Sleep(100 * time.Millisecond)
 	w.StopWhenDone()

@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 // TestTurnDetectionModeNeedsAU3ProModel checks AssemblyAI's own turn detection
@@ -207,7 +208,7 @@ func runAAI(t *testing.T, cfg Config) *aaiRun {
 		r.ended = append(r.ended, transcript)
 		r.mu.Unlock()
 	})
-	go func() { r.done <- r.task.Run(context.Background()) }()
+	go func() { r.done <- r.task.Run(context.Background(), workers.Params{}) }()
 	waitConnected(t, r.svc.StreamService)
 	return r
 }

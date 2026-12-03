@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/workers"
 )
 
 // speechTimeoutStop is a speech timeout standing in for the default turn
@@ -98,7 +99,7 @@ func closingTurns(t *testing.T, steps func(t *testing.T) []step) []closedTurn {
 	event.On(worker.Events(), pipeline.EventPipelineStarted,
 		func(context.Context, *frames.StartFrame) { once.Do(func() { close(started) }) })
 	done := make(chan error, 1)
-	go func() { done <- worker.Run(context.WithoutCancel(t.Context())) }()
+	go func() { done <- worker.Run(context.WithoutCancel(t.Context()), workers.Params{}) }()
 	select {
 	case <-started:
 	case <-time.After(10 * time.Second):

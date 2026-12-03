@@ -210,6 +210,7 @@ func TestSetupNeverFinishes(t *testing.T) {
 	if !task.HasFinished() {
 		t.Error("the run returned without the worker reporting it had finished")
 	}
+	mustBeStopped(t, task)
 	if got := timeouts.Load(); got != 1 {
 		t.Errorf("the setup timeout was reported %d times, want once", got)
 	}
@@ -285,6 +286,7 @@ func TestStartFrameNeverReachesSink(t *testing.T) {
 	if !task.HasFinished() {
 		t.Error("the run returned without the worker reporting it had finished")
 	}
+	mustBeStopped(t, task)
 	select {
 	case f := <-timedOut:
 		if _, ok := f.(*frames.StartFrame); !ok {
@@ -295,6 +297,33 @@ func TestStartFrameNeverReachesSink(t *testing.T) {
 	}
 	if len(timedOut) != 0 {
 		t.Errorf("the timeout was reported %d times, want once", len(timedOut)+1)
+	}
+}
+
+// A flush asked for before the pipeline starts waits behind the StartFrame, and
+// gives up once nothing has happened for FlushNoProgressTimeout when the
+// pipeline never starts, rather than waiting for a start that is not coming.
+func TestFlushBeforeAStartThatNeverComesGivesUp(t *testing.T) {
+	holder := newStartHolder()
+	defer close(holder.release)
+
+	task := pipeline.NewWorker(pipeline.New(holder), pipeline.WorkerConfig{
+		StartTimeout:  100 * time.Millisecond,
+		CancelTimeout: 100 * time.Millisecond,
+	})
+
+	flushed := make(chan error, 1)
+	go func() { flushed <- task.Flush(t.Context()) }()
+
+	waitDoneWithin(t, runTask(t, task), 5*time.Second)
+
+	select {
+	case err := <-flushed:
+		if !errors.Is(err, pipeline.ErrFlushNoProgress) {
+			t.Errorf("Flush() = %v, want ErrFlushNoProgress", err)
+		}
+	case <-time.After(pipeline.FlushNoProgressTimeout + 5*time.Second):
+		t.Fatal("the flush still waits on a pipeline that never started")
 	}
 }
 
@@ -420,5 +449,18 @@ func TestTheStartFrameCarriesTheTracingConfiguration(t *testing.T) {
 		} else if start.TracingContext != nil {
 			t.Errorf("an untraced StartFrame carries tracing %v", start.TracingContext)
 		}
+	}
+}
+
+// mustBeStopped fails unless the worker has stopped as a worker: whoever waits
+// on it is released, and the jobs it held are answered. A pipeline that never
+// started still stops the worker running it, or a parent ending its children
+// would wait on this one for ever.
+func mustBeStopped(t *testing.T, w *pipeline.Worker) {
+	t.Helper()
+	select {
+	case <-w.Finished():
+	default:
+		t.Error("the run returned with the worker still waited on as running")
 	}
 }

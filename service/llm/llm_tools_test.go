@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/llm/adapter"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/workers"
 )
 
 // fakeToolGen requests one tool call on its first turn, then answers with text.
@@ -99,7 +100,7 @@ func TestBaseRunsToolLoop(t *testing.T) {
 	})
 	task := pipeline.NewWorker(pipeline.New(svc, probe, pair.Assistant()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(convo))
 
@@ -200,7 +201,7 @@ func TestToolHandlerDoesNotBlockFrames(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(convo))
 	task.QueueFrame(frames.NewTTSSpeakFrame("Je regarde la météo."))
@@ -314,7 +315,7 @@ func TestToolContinuationSeesToolResult(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(convo))
 
@@ -438,7 +439,7 @@ func TestInterruptionCancelsTheCall(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
 	select {
@@ -503,7 +504,7 @@ func TestAsyncToolSurvivesInterruption(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
 	select {
@@ -548,7 +549,7 @@ func TestMissingFunctionAnswersTheCall(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	// The tool is advertised but no handler was ever registered for it.
 	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
@@ -640,7 +641,7 @@ func TestFunctionCallTimeout(t *testing.T) {
 	pair := aggregators.New(convo)
 	task := pipeline.NewWorker(pipeline.New(svc, probe, pair.Assistant()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(convo))
 
@@ -711,7 +712,7 @@ func TestFunctionCallTimeoutPerFunction(t *testing.T) {
 	})
 	task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
 
@@ -781,7 +782,7 @@ func TestAnIntermediateResultKeepsTheDeadlineArmed(t *testing.T) {
 	})
 	task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	defer func() {
 		close(release)
 		task.StopWhenDone()
@@ -845,7 +846,7 @@ func TestCatchAllFunction(t *testing.T) {
 	})
 	task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
 
@@ -915,7 +916,7 @@ func TestFunctionCallEvents(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
 
@@ -1002,7 +1003,7 @@ func TestSequentialFunctionCalls(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("tool")))
 	for range 2 {
@@ -1042,7 +1043,7 @@ func TestUngroupedFunctionCalls(t *testing.T) {
 	})
 	task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("tool")))
 	for range 2 {
@@ -1080,7 +1081,7 @@ func TestGroupedFunctionCallsShareAGroup(t *testing.T) {
 	})
 	task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("tool")))
 	var seen []string
@@ -1151,7 +1152,7 @@ func runToolTurn(t *testing.T, svc *llm.Base, tool string) {
 	pair := aggregators.New(convo)
 	task := pipeline.NewWorker(pipeline.New(svc, pair.Assistant()), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(convo))
 	if !waitForContext(convo, func(msgs []frames.Message) bool { return len(msgs) >= 3 }) {
@@ -1188,7 +1189,7 @@ func TestToolCarriedHandlerIsRegistered(t *testing.T) {
 	})
 	task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(convo))
 	select {
@@ -1222,7 +1223,7 @@ func TestToolCarriedHandlerIsDroppedWhenWithdrawn(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(convo))
 	if !waitFor(3*time.Second, func() bool { return svc.HasFunction("get_weather") }) {
@@ -1269,7 +1270,7 @@ func TestRegisteredHandlerWinsOverToolCarried(t *testing.T) {
 	})
 	task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(convo))
 	select {
@@ -1329,7 +1330,7 @@ func TestUnregisteringAStillAdvertisedHandlerSticks(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(convo))
 	if !waitFor(3*time.Second, func() bool { return svc.HasFunction("get_weather") }) {
@@ -1361,7 +1362,7 @@ func TestRegisteringAgainOverridesTheRemoval(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(convo))
 	if !waitFor(3*time.Second, func() bool { return svc.HasFunction("get_weather") }) {
@@ -1395,7 +1396,7 @@ func TestWithdrawingTheToolLetsItRegisterAgain(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(convo))
 	if !waitFor(3*time.Second, func() bool { return svc.HasFunction("get_weather") }) {
@@ -1462,7 +1463,7 @@ func TestAFastToolReportsAfterTheResponseThatAskedForIt(t *testing.T) {
 		})
 		task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
 		runDone := make(chan error, 1)
-		go func() { runDone <- task.Run(context.Background()) }()
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 		task.QueueFrame(frames.NewLLMContextFrame(toolConvo("book_taxi")))
 		select {
@@ -1526,7 +1527,7 @@ func TestCompletedCallRunsAfterAFailedResponse(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	convo := frames.NewLLMContext("")
 	convo.SetTools([]frames.Tool{{Name: "get_weather", Parameters: json.RawMessage(`{"type":"object"}`)}})
@@ -1579,7 +1580,7 @@ func TestCancelAsyncToolCallAbandonsTheCall(t *testing.T) {
 	})
 	task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
 	select {

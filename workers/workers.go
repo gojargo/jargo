@@ -34,15 +34,14 @@ package workers
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"reflect"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gojargo/jargo/bus"
 	"github.com/gojargo/jargo/event"
+	"github.com/gojargo/jargo/internal/instance"
 	"github.com/gojargo/jargo/pipeline/jobcontext"
 	"github.com/gojargo/jargo/registry"
 	"github.com/gojargo/jargo/tasks"
@@ -98,10 +97,15 @@ type Worker interface {
 	// Bridged reports whether the worker is bridged onto the bus, which is
 	// announced when it becomes ready.
 	Bridged() bool
-	// Attach connects the worker to the registry and bus its runner provides.
-	Attach(ctx context.Context, reg *registry.WorkerRegistry, b *bus.Bus)
+	// Attach connects the worker to the registry, bus and runner hosting it.
+	Attach(ctx context.Context, reg *registry.WorkerRegistry, b *bus.Bus, runner *Runner)
 	// Run runs the worker until it finishes.
-	Run(ctx context.Context) error
+	Run(ctx context.Context, params Params) error
+	// Start marks the worker started and registers it as ready. A worker with
+	// work of its own to begin once it is ready overrides it and calls the
+	// base's version first, returning its error. An error means the worker
+	// could not start: Run returns it without stopping the worker.
+	Start(ctx context.Context) error
 	// Stop cleans up and marks the worker finished.
 	Stop(ctx context.Context)
 	// Wait blocks until the worker finishes, or ctx ends.
@@ -109,8 +113,10 @@ type Worker interface {
 	// Cleanup releases the worker and stops it.
 	Cleanup(ctx context.Context)
 
-	// OnActivated is called when this worker is activated.
-	OnActivated(ctx context.Context, args map[string]any)
+	// OnActivated is called when this worker is activated. An error means the
+	// activation failed: the activated event does not fire, and the error is
+	// logged, or returned from Start when the worker was built active.
+	OnActivated(ctx context.Context, args map[string]any) error
 	// OnDeactivated is called when this worker is deactivated.
 	OnDeactivated(ctx context.Context)
 	// OnWorkerReady is called when another worker becomes ready.
@@ -154,6 +160,14 @@ type Worker interface {
 	base() *Base
 }
 
+// Params is what a worker is run with.
+type Params struct {
+	// TaskManager creates the tasks of a worker given none of its own, which a
+	// runner sets to its own so that the workers it hosts share it. Nil runs
+	// such a worker's tasks as plain goroutines.
+	TaskManager *tasks.Manager
+}
+
 // ActivationArgs is what a worker is handed when it is activated. A worker with
 // arguments of its own defines a type for them, embeds BaseActivationArgs and
 // puts its own fields in the map alongside.
@@ -194,14 +208,24 @@ func BaseActivationArgsFrom(args map[string]any) BaseActivationArgs {
 type Config struct {
 	// Name is what other workers address this one by, and must be unique among
 	// them. Empty names it after its type, which suits a worker taking no part
-	// in worker-to-worker messaging.
+	// in worker-to-worker messaging: "<TypeName>#<n>", n counting the unnamed
+	// workers of that type from 0.
 	Name string
+	// TypeName is the kind of worker an unnamed one is named after. Empty takes
+	// the Go type of the worker New is given, or BaseWorker without one.
+	TypeName string
 	// Active reports whether the worker starts active; nil defaults to true.
 	Active *bool
 	// TaskManager creates the tasks the worker runs its job handlers and group
 	// timeouts as. A pipeline worker passes its session's, so that work takes
-	// turns with the pipeline. Nil runs them as plain goroutines.
+	// turns with the pipeline. Nil uses the one the worker is run with (see
+	// Params).
 	TaskManager *tasks.Manager
+	// CheckDanglingTasks warns, when the worker finishes, about the tasks still
+	// running on its task manager; nil defaults to true. Only a worker built
+	// with a task manager reports: one running on the runner's leaves the
+	// report to the runner.
+	CheckDanglingTasks *bool
 }
 
 // ActivateOptions are the choices activating another worker offers.
@@ -212,11 +236,6 @@ type ActivateOptions struct {
 	// the two are never briefly active together.
 	DeactivateSelf bool
 }
-
-// nameCounter numbers the workers that were not given a name.
-//
-//nolint:gochecknoglobals // one counter for the process, as the processors have
-var nameCounter atomic.Uint64
 
 // Base is the worker every worker is built on. See the package documentation
 // for how to build one.
@@ -231,10 +250,14 @@ type Base struct {
 	// own version rather than the base's.
 	self Worker
 	name string
+	// checkDanglingTasks and ownsTaskManager decide whether the worker reports
+	// the tasks left on its task manager: only the owner of a task manager
+	// does, and a worker owns the one it was built with.
+	checkDanglingTasks bool
+	ownsTaskManager    bool
+	mu                 sync.Mutex
 	// tm creates the worker's tasks. See Config.TaskManager.
 	tm *tasks.Manager
-
-	mu sync.Mutex
 	// msgBus is the bus the worker is attached to, nil until it is.
 	msgBus *bus.Bus
 	// reg is the shared registry, nil until the worker is attached.
@@ -282,21 +305,27 @@ type Base struct {
 // base reaches that worker's own hooks; see the package documentation.
 func New(cfg Config, self Worker) *Base {
 	w := &Base{
-		self:          self,
-		name:          cfg.Name,
-		tm:            cfg.TaskManager,
-		active:        cfg.Active == nil || *cfg.Active,
-		finished:      make(chan struct{}),
-		activeJobs:    make(map[string]*bus.JobRequestMessage),
-		jobHandlers:   make(map[string]*runningJob),
-		groups:        make(map[string]*jobcontext.Group),
-		handlers:      make(map[string]jobHandler),
-		sequential:    make(map[string]chan struct{}),
-		readyHandlers: make(map[string]ReadyHandler),
+		self:               self,
+		name:               cfg.Name,
+		tm:                 cfg.TaskManager,
+		checkDanglingTasks: cfg.CheckDanglingTasks == nil || *cfg.CheckDanglingTasks,
+		ownsTaskManager:    cfg.TaskManager != nil,
+		active:             cfg.Active == nil || *cfg.Active,
+		finished:           make(chan struct{}),
+		activeJobs:         make(map[string]*bus.JobRequestMessage),
+		jobHandlers:        make(map[string]*runningJob),
+		groups:             make(map[string]*jobcontext.Group),
+		handlers:           make(map[string]jobHandler),
+		sequential:         make(map[string]chan struct{}),
+		readyHandlers:      make(map[string]ReadyHandler),
 	}
 	w.pendingActivation = w.active
 	if w.name == "" {
-		w.name = fmt.Sprintf("%s#%d", typeNameOf(self), nameCounter.Add(1))
+		typeName := cfg.TypeName
+		if typeName == "" {
+			typeName = typeNameOf(self)
+		}
+		w.name = instance.Name(typeName, instance.Count(typeName))
 	}
 	if self == nil {
 		w.self = w
@@ -337,20 +366,26 @@ func (w *Base) Bind(self Worker) {
 // typeNameOf names a worker after its own type, for one built without a name.
 func typeNameOf(self Worker) string {
 	if self == nil {
-		return "Worker"
+		return "BaseWorker"
 	}
 	t := reflect.TypeOf(self)
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 	if t.Name() == "" {
-		return "Worker"
+		return "BaseWorker"
 	}
 	return t.Name()
 }
 
 // base implements Worker.
 func (w *Base) base() *Base { return w }
+
+// Self is the worker this base belongs to, the one New or Bind was given.
+//
+// Call a hook through it, rather than on the embedded base, from a worker that
+// others build on, so the call reaches whatever the outer type made of it.
+func (w *Base) Self() Worker { return w.self }
 
 // Name is what other workers address this one by, and identifies it on the bus.
 func (w *Base) Name() string { return w.name }
@@ -379,21 +414,12 @@ func (w *Base) WorkerRegistry() *registry.WorkerRegistry {
 	return w.reg
 }
 
-// Runner is the runner hosting the worker, and is nil until a runner adds it.
-// It is how a worker reaches another one on the same runner by name, with
-// Runner.Worker.
+// Runner is the runner hosting the worker, and is nil until Attach. It is how
+// a worker reaches another one on the same runner by name, with Runner.Worker.
 func (w *Base) Runner() *Runner {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.runner
-}
-
-// setRunner records the runner adding the worker, which it does just before
-// attaching it.
-func (w *Base) setRunner(r *Runner) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.runner = r
 }
 
 // alwaysDelivered are the messages an inactive worker still receives: the ones
@@ -465,13 +491,15 @@ func (w *Base) StartedAt() float64 {
 	return w.startedAt
 }
 
-// Attach connects the worker to the registry and bus its runner provides, and
-// subscribes it. It is called before the worker runs, so a worker added later
-// is listening before any of them sends its first message.
-func (w *Base) Attach(_ context.Context, reg *registry.WorkerRegistry, b *bus.Bus) {
+// Attach connects the worker to the registry, bus and runner hosting it, and
+// subscribes it to the bus. A runner calls it as it adds the worker, before the
+// worker runs, so a worker added later is listening before any of them sends
+// its first message.
+func (w *Base) Attach(_ context.Context, reg *registry.WorkerRegistry, b *bus.Bus, runner *Runner) {
 	w.mu.Lock()
 	w.reg = reg
 	w.msgBus = b
+	w.runner = runner
 	w.mu.Unlock()
 	if b != nil {
 		b.Subscribe(w.self)
@@ -481,9 +509,18 @@ func (w *Base) Attach(_ context.Context, reg *registry.WorkerRegistry, b *bus.Bu
 // Run runs the worker until it finishes.
 //
 // This is the plain bus-only worker: it starts, then waits to be stopped. A
-// worker with a runtime of its own overrides it.
-func (w *Base) Run(ctx context.Context) error {
-	w.Start(ctx)
+// worker with a runtime of its own overrides it. A worker built with no task
+// manager takes the one in params.
+func (w *Base) Run(ctx context.Context, params Params) error {
+	w.mu.Lock()
+	if w.tm == nil {
+		w.tm = params.TaskManager
+	}
+	w.mu.Unlock()
+
+	if err := w.self.Start(ctx); err != nil {
+		return err
+	}
 	select {
 	case <-w.finished:
 	case <-ctx.Done():
@@ -492,19 +529,75 @@ func (w *Base) Run(ctx context.Context) error {
 	// to answer the jobs it was holding rather than leaving its requesters
 	// waiting on a worker that has gone.
 	w.self.Stop(context.WithoutCancel(ctx))
+	w.printDanglingTasks()
 	return nil
 }
 
+// printDanglingTasks warns about the tasks left on the task manager the worker
+// owns: work something started and never ended.
+func (w *Base) printDanglingTasks() {
+	if !w.checkDanglingTasks || !w.ownsTaskManager {
+		return
+	}
+	var names []string
+	for _, task := range w.TaskManager().CurrentTasks() {
+		names = append(names, task.Name())
+	}
+	if len(names) > 0 {
+		slog.Warn("dangling tasks detected", "worker", w.name, "tasks", names)
+	}
+}
+
+// TaskManager is the task manager the worker creates its tasks with: the one
+// it was built with, or else the one it was run with. It is nil before a worker
+// built with none has run.
+func (w *Base) TaskManager() *tasks.Manager {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.tm
+}
+
+// DefaultCancelTaskTimeout is how long CancelTask is usually given to wait for
+// a task to finish. It guards against a task that never returns from a call
+// that ignores its context, which would otherwise hold its canceler up for
+// good.
+const DefaultCancelTaskTimeout = time.Second
+
+// CreateTask starts fn as a task of this worker, named after it, on the
+// worker's task manager, and returns the task. It is how a worker runs anything
+// in the background, so that the work is tracked (and reported if it is left
+// running), can be canceled, and takes turns with the rest of the session when
+// the task manager runs its tasks one at a time.
+//
+// fn runs under a context derived from ctx, which CancelTask ends. Stopping the
+// worker does not cancel it: a worker that creates a task cancels it in its
+// Stop.
+func (w *Base) CreateTask(ctx context.Context, name string, fn func(ctx context.Context)) *tasks.Task {
+	return w.TaskManager().CreateTask(ctx, w.name+"::"+name, fn)
+}
+
+// CancelTask cancels a task this worker created and waits for it to finish,
+// for at most timeout, or without a bound when timeout is zero. Pass
+// DefaultCancelTaskTimeout unless the task is known to need longer. See
+// [tasks.Manager.CancelTask] for what ctx is for and what the error means.
+func (w *Base) CancelTask(ctx context.Context, task *tasks.Task, timeout time.Duration) error {
+	return w.TaskManager().CancelTask(ctx, task, timeout)
+}
+
 // Start marks the worker started, registers it as ready, activates it if it was
-// built active, and watches the workers it declared ready handlers for.
-func (w *Base) Start(ctx context.Context) {
+// built active, and watches the workers it declared ready handlers for. It
+// returns the error of an activation that failed, and goes no further.
+func (w *Base) Start(ctx context.Context) error {
 	w.mu.Lock()
 	w.startedAt = float64(time.Now().UnixNano()) / float64(time.Second)
 	w.mu.Unlock()
 
 	w.registerReady(ctx)
-	w.maybeActivate(ctx)
+	if err := w.maybeActivate(ctx); err != nil {
+		return err
+	}
 	w.watchDeclaredWorkers(ctx)
+	return nil
 }
 
 // Stop calls off everything the worker had running and marks it finished.
@@ -514,7 +607,7 @@ func (w *Base) Start(ctx context.Context) {
 // that has stopped.
 func (w *Base) Stop(ctx context.Context) {
 	for _, jobID := range w.groupIDs() {
-		w.CancelGroup(ctx, jobID, "worker '"+w.name+"' stopped")
+		w.CancelJobGroup(ctx, jobID, "worker '"+w.name+"' stopped")
 	}
 	for _, jobID := range w.activeJobIDs() {
 		if err := w.SendJobResponse(ctx, jobID, nil, JobResponseOptions{
@@ -689,7 +782,7 @@ func (w *Base) WatchWorkers(ctx context.Context, workerNames ...string) {
 
 // OnActivated is called when this worker is activated. The default does
 // nothing.
-func (w *Base) OnActivated(context.Context, map[string]any) {}
+func (w *Base) OnActivated(context.Context, map[string]any) error { return nil }
 
 // OnDeactivated is called when this worker is deactivated. The default does
 // nothing.
@@ -722,7 +815,14 @@ func (w *Base) OnBusMessage(ctx context.Context, m bus.Message) {
 		return
 	}
 
-	if !w.handleLifecycleMessage(ctx, m) {
+	handled, err := w.handleLifecycleMessage(ctx, m)
+	if err != nil {
+		// The message failed, so it is not reported as handled.
+		slog.Error("worker failed to handle a bus message",
+			"worker", w.name, "message", reflect.TypeOf(m).String(), "error", err)
+		return
+	}
+	if !handled {
 		w.handleJobMessage(ctx, m)
 	}
 
@@ -730,15 +830,16 @@ func (w *Base) OnBusMessage(ctx context.Context, m bus.Message) {
 }
 
 // handleLifecycleMessage handles the messages about a worker's own life, and
-// reports whether the message was one of them.
-func (w *Base) handleLifecycleMessage(ctx context.Context, m bus.Message) bool {
+// reports whether the message was one of them, and the error of an activation
+// that failed.
+func (w *Base) handleLifecycleMessage(ctx context.Context, m bus.Message) (bool, error) {
 	switch msg := m.(type) {
 	case *bus.WorkerErrorMessage:
 		w.handleWorkerError(ctx, msg.Source(), msg.Error)
 	case *bus.WorkerLocalErrorMessage:
 		w.handleWorkerError(ctx, msg.Source(), msg.Error)
 	case *bus.ActivateWorkerMessage:
-		w.handleWorkerActivate(ctx, msg)
+		return true, w.handleWorkerActivate(ctx, msg)
 	case *bus.DeactivateWorkerMessage:
 		w.handleWorkerDeactivate(ctx)
 	case *bus.EndWorkerMessage:
@@ -746,9 +847,9 @@ func (w *Base) handleLifecycleMessage(ctx context.Context, m bus.Message) bool {
 	case *bus.CancelWorkerMessage:
 		w.self.HandleWorkerCancel(ctx, msg)
 	default:
-		return false
+		return false, nil
 	}
-	return true
+	return true, nil
 }
 
 // handleJobMessage handles the messages about a job, and reports whether the
@@ -810,11 +911,15 @@ func (w *Base) registerReady(ctx context.Context) {
 
 // maybeActivate activates the worker when an activation is pending and it has
 // started.
-func (w *Base) maybeActivate(ctx context.Context) {
+//
+// An OnActivated that fails leaves the worker marked active but does not fire
+// the activated event: whoever listens for it is told only of an activation
+// that went through.
+func (w *Base) maybeActivate(ctx context.Context) error {
 	w.mu.Lock()
 	if w.startedAt == 0 || !w.pendingActivation {
 		w.mu.Unlock()
-		return
+		return nil
 	}
 	w.active = true
 	w.pendingActivation = false
@@ -822,8 +927,11 @@ func (w *Base) maybeActivate(ctx context.Context) {
 	w.mu.Unlock()
 
 	slog.Debug("worker activated", "worker", w.name)
-	w.self.OnActivated(ctx, args)
+	if err := w.self.OnActivated(ctx, args); err != nil {
+		return err
+	}
 	w.Call(ctx, EventActivated, w.self, args)
+	return nil
 }
 
 // watchDeclaredWorkers watches every worker this one declared a ready handler
@@ -877,12 +985,12 @@ func (w *Base) hasChild(name string) bool {
 
 // handleWorkerActivate holds the activation arguments and activates, or waits
 // to, when the worker has not started yet.
-func (w *Base) handleWorkerActivate(ctx context.Context, m *bus.ActivateWorkerMessage) {
+func (w *Base) handleWorkerActivate(ctx context.Context, m *bus.ActivateWorkerMessage) error {
 	w.mu.Lock()
 	w.activationArgs = m.Args
 	w.pendingActivation = true
 	w.mu.Unlock()
-	w.maybeActivate(ctx)
+	return w.maybeActivate(ctx)
 }
 
 // handleWorkerDeactivate deactivates this worker.

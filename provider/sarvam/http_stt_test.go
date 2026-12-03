@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/workers"
 )
 
 // restRequest is one request the fake REST endpoint received.
@@ -371,7 +372,7 @@ func TestHTTPSTTPipelineEmitsAFinalizedTranscription(t *testing.T) {
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0, time.Now()))
 	task.QueueFrame(frames.NewInputAudioRawFrame(make([]byte, 32000), 16000, 1))
 	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0, time.Now()))

@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport"
+	"github.com/gojargo/jargo/workers"
 )
 
 func TestVideoInSourcesDefaultToNone(t *testing.T) {
@@ -207,7 +208,7 @@ func TestInvalidParamsFailTheStart(t *testing.T) {
 	worker := workerOf(t, pipeline.WorkerConfig{}, newFakeInput(p, 0))
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := worker.Run(ctx); err == nil {
+	if err := worker.Run(ctx, workers.Params{}); err == nil {
 		t.Error("a transport with invalid params started")
 	}
 }
@@ -270,7 +271,7 @@ func runVideoOutput(t *testing.T, o *videoOutput) (*pipeline.Worker, chan frames
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	return task, down, func() {
 		task.StopWhenDone()
 		<-runDone
@@ -425,7 +426,7 @@ func TestBaseInputPushesVideoOnlyWhenEnabled(t *testing.T) {
 			}
 		})
 		runDone := make(chan error, 1)
-		go func() { runDone <- task.Run(context.Background()) }()
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 		<-started
 
 		in.PushVideoFrame(context.Background(), frames.NewUserImageRawFrame("u", make([]byte, 3), 1, 1, "RGB"))

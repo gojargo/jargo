@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 // Tests for the live session: Gladia is dialed in two stages, a REST call that
@@ -360,7 +361,7 @@ func runToTheEnd(t *testing.T, end func(*pipeline.Worker)) int {
 
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{IdleTimeout: -1})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	deadline := time.Now().Add(3 * time.Second)
 	for !svc.Connected() {
 		if time.Now().After(deadline) {

@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/provider/openai/realtime"
+	"github.com/gojargo/jargo/workers"
 )
 
 // A realtime model generates continuously, so it never re-reads the shared LLM
@@ -106,7 +107,7 @@ func runService(t *testing.T, url string) (*pipeline.Worker, chan error) {
 	})
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	return task, done
 }
 

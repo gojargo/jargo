@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/workers"
 )
 
 // Tests for the frames that mutate the shared LLM context. Each must do two
@@ -42,7 +43,7 @@ func runAggregator(t *testing.T, convo *frames.LLMContext) (*pipeline.Worker, ch
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	return task, seen, runDone
 }
 
@@ -309,7 +310,7 @@ func TestAssistantMessagesTransformFrame(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	transform := frames.NewLLMMessagesTransformFrame(keepUserMessages)
 	transform.RunLLM = true

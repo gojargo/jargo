@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/workers"
 )
 
 // errConnection is what a provider reports when the exchange itself failed.
@@ -79,7 +80,7 @@ func TestACompletionTimeoutIsReportedAndAnnounced(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	convo := frames.NewLLMContext("be brief")
 	convo.AddUserMessage("hello")
@@ -146,7 +147,7 @@ func TestAnOrdinaryFailureIsNotAnnouncedAsATimeout(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	convo := frames.NewLLMContext("be brief")
 	convo.AddUserMessage("hello")

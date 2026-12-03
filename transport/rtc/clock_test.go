@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/rtc"
+	"github.com/gojargo/jargo/workers"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -129,7 +130,7 @@ func TestOutputTimelineSurvivesAStall(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	taskDone := make(chan struct{})
-	go func() { _ = task.Run(ctx); close(taskDone) }()
+	go func() { _ = task.Run(ctx, workers.Params{}); close(taskDone) }()
 
 	select {
 	case <-src.done:

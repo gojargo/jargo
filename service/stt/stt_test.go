@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -106,7 +107,7 @@ func TestStreamServiceEmitsInterimAndFinal(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	select {
 	case <-done:
@@ -150,7 +151,7 @@ func TestTranscriptsCarryTheSpeakerTheProviderLabeled(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	deadline := time.After(3 * time.Second)
 	for {
 		mu.Lock()
@@ -209,7 +210,7 @@ func TestSegmentServiceTranscribesBufferedSpeech(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	pcm := []byte{1, 2, 3, 4}
 	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0, time.Time{}))
@@ -247,7 +248,7 @@ func TestSegmentStartsWithTheLastSecondBeforeSpeech(t *testing.T) {
 	svc.SetTrailingSilence(0)
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	earlier := bytes.Repeat([]byte{1}, rate*2*2)
 	lastSecond := bytes.Repeat([]byte{2}, rate*2)
@@ -308,7 +309,7 @@ func TestStreamServiceReportsAudioUsage(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	select {
 	case <-done:
@@ -365,7 +366,7 @@ func TestStreamServiceSpansOneSegment(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	speechStart := time.Now()
 	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, speechStart.Add(200*time.Millisecond)))
@@ -441,7 +442,7 @@ func TestStreamServiceFinalizesOnVADStop(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
 	select {
@@ -484,7 +485,7 @@ func TestStreamServiceTellsTheSessionSpeechStarted(t *testing.T) {
 
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
 	select {
@@ -572,7 +573,7 @@ func TestStreamServiceMarksTheAnswerToAFinalizeFinal(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
 	select {
@@ -686,7 +687,7 @@ func TestStreamServiceClosesTheSpanOnAFinalizationWithoutText(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
 	// 32000 bytes of 16-bit mono at 16 kHz is one second of audio.
@@ -765,7 +766,7 @@ func TestSegmentServiceSpansOneSegment(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	speechStart := time.Now()
 	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, speechStart.Add(200*time.Millisecond)))
@@ -822,7 +823,7 @@ func segmentAudio(t *testing.T, svc *stt.SegmentService, tr *fakeTranscriber, pc
 	t.Helper()
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	defer func() {
 		task.StopWhenDone()
 		<-runDone
@@ -909,7 +910,7 @@ func eagerFrameNames(t *testing.T, predicts bool, results [][]stt.Result) (eager
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	time.Sleep(400 * time.Millisecond)
 	task.StopWhenDone()
@@ -1025,7 +1026,7 @@ func TestTranscriptsCarryTheProviderResult(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	time.Sleep(400 * time.Millisecond)
 	task.StopWhenDone()
 	<-runDone

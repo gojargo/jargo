@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/provider/openai/realtime/protocol"
+	"github.com/gojargo/jargo/workers"
 )
 
 // A speech-to-speech service takes a tool's intermediate results, its final
@@ -104,7 +105,7 @@ func startedService(t *testing.T, srv *recordingSession) *LLMService {
 	started := make(chan struct{})
 	event.On(&w.Registry, pipeline.EventPipelineStarted, func(context.Context, *frames.StartFrame) { close(started) })
 	done := make(chan error, 1)
-	go func() { done <- w.Run(context.Background()) }()
+	go func() { done <- w.Run(context.Background(), workers.Params{}) }()
 	t.Cleanup(func() {
 		w.Cancel(context.Background(), "")
 		<-done

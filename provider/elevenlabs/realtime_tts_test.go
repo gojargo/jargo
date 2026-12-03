@@ -30,6 +30,7 @@ import (
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
+	"github.com/gojargo/jargo/workers"
 )
 
 // TestRealtimeTTSConfigValidate pins which fields the service requires.
@@ -1364,7 +1365,7 @@ func runRealtime(t *testing.T, b *tts.Base) *realtimeRun {
 		r.down = append(r.down, f)
 		r.mu.Unlock()
 	})
-	go func() { r.done <- r.task.Run(context.Background()) }()
+	go func() { r.done <- r.task.Run(context.Background(), workers.Params{}) }()
 	r.waitFor(func(f frames.Frame) bool { _, ok := f.(*frames.StartFrame); return ok })
 	return r
 }

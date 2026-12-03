@@ -9,6 +9,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/aggregators"
+	"github.com/gojargo/jargo/workers"
 )
 
 // Tests for what does and does not become part of the user's turn, and for the
@@ -156,7 +157,7 @@ func TestAssistantRunsTheModelOnRequest(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMMessagesAppendFrame(
 		[]frames.Message{{Role: frames.RoleDeveloper, Text: "Go on."}}))
@@ -191,7 +192,7 @@ func TestAssistantConsumesTheRunRequest(t *testing.T) {
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMRunFrame())
 

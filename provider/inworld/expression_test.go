@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/workers"
 )
 
 func TestExpressionAdapterFollowsTheModel(t *testing.T) {
@@ -49,7 +50,7 @@ func TestEachRequestWritesItsInstructions(t *testing.T) {
 	task := pipeline.NewWorker(pipeline.New(NewTTS(Config{APIKey: "key", URL: srv.URL, Model: "inworld-tts-2"})),
 		pipeline.WorkerConfig{Params: pipeline.Params{EnableExpressiveConversation: true}})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrames([]frames.Frame{
 		frames.NewLLMFullResponseStartFrame(),
 		frames.NewLLMTextFrame("<<sympathetic>> I'm sorry. [[sigh]] Your code is <<slow: A B 7>>."),

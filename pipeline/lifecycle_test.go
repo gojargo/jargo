@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/workers"
 )
 
 // Tests for the worker frames a processor pushes upstream to ask the Task to end,
@@ -48,7 +49,7 @@ func (u *upstreamOnce) ProcessFrame(ctx context.Context, f frames.Frame, dir pro
 func runTask(t *testing.T, task *pipeline.Worker) chan error {
 	t.Helper()
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	return done
 }
 
@@ -793,7 +794,7 @@ func TestCancelingTheContextShutsThePipelineDown(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- task.Run(ctx) }()
+	go func() { done <- task.Run(ctx, workers.Params{}) }()
 
 	started(t, startedCh)
 	cancel()

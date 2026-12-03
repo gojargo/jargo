@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/workers"
 )
 
 const cardNumber = "4111 1111 1111 1111"
@@ -280,7 +281,7 @@ func TestObserversSeeOnlyTheTransformedTranscript(t *testing.T) {
 		}
 	})
 	done := make(chan error, 1)
-	go func() { done <- worker.Run(context.Background()) }()
+	go func() { done <- worker.Run(context.Background(), workers.Params{}) }()
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):

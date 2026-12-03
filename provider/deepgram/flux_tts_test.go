@@ -25,6 +25,7 @@ import (
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsutil"
 	ttstext "github.com/gojargo/jargo/text"
+	"github.com/gojargo/jargo/workers"
 )
 
 // The two chunks of audio the fake Flux endpoint answers a turn with, one each
@@ -244,7 +245,7 @@ func runFluxTTSPipeline(t *testing.T, svc *tts.Base, steps ...any) (down, up []f
 		mu.Unlock()
 	})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	for _, s := range steps {
 		switch v := s.(type) {
 		case time.Duration:

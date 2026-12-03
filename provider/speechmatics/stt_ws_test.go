@@ -21,6 +21,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/stt"
+	"github.com/gojargo/jargo/workers"
 )
 
 // Tests for the transcription session. Speechmatics acknowledges the start
@@ -632,7 +633,7 @@ func runService(t *testing.T, endpoint string) *serviceRun {
 		r.errors = append(r.errors, ef)
 	})
 	r.task = pipeline.NewWorker(pipeline.New(r.svc), pipeline.WorkerConfig{IdleTimeout: -1})
-	go func() { r.done <- r.task.Run(context.Background()) }()
+	go func() { r.done <- r.task.Run(context.Background(), workers.Params{}) }()
 	t.Cleanup(func() {
 		r.task.StopWhenDone()
 		select {
@@ -897,7 +898,7 @@ func TestStopSendsEndOfStreamAndWaitsForEndOfTranscript(t *testing.T) {
 	svc := NewSTT(Config{APIKey: "test-key", URL: endpoint, SampleRate: 16000})
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{IdleTimeout: -1})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	waitFor(t, "the session to open", svc.Connected)
 
 	task.QueueFrame(frames.NewInputAudioRawFrame(make([]byte, 640), 16000, 1))
@@ -939,7 +940,7 @@ func TestCancelSendsEndOfStream(t *testing.T) {
 	svc := NewSTT(Config{APIKey: "test-key", URL: endpoint, SampleRate: 16000})
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{IdleTimeout: -1})
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	waitFor(t, "the session to open", svc.Connected)
 
 	task.Cancel(context.Background(), "test")

@@ -17,6 +17,7 @@ import (
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/provider/google/live"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/workers"
 )
 
 // The Live API asks for tools in one message carrying every call of a turn, and
@@ -246,7 +247,7 @@ func toolSessionOn(
 		pipeline.WorkerConfig{},
 	)
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	t.Cleanup(func() { task.StopWhenDone(); <-done })
 
 	task.QueueFrame(frames.NewLLMContextFrame(convo))

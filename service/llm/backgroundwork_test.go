@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/workers"
 )
 
 // An async call is work the conversation waits on; a synchronous one holds it.
@@ -84,7 +85,7 @@ func runCall(t *testing.T, svc *llm.Base) (*callFrames, func()) {
 	watch := watchCallFrames(svc)
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
 	return watch, func() {
 		task.StopWhenDone()

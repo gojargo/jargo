@@ -2,12 +2,15 @@ package llmworker_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/gojargo/jargo/bus"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/registry"
+	"github.com/gojargo/jargo/workers"
 	"github.com/gojargo/jargo/workers/llmworker"
 )
 
@@ -35,10 +38,10 @@ func runContextWorker(t *testing.T, cfg llmworker.ContextConfig) *llmworker.Cont
 		t.Fatal(err)
 	}
 	t.Cleanup(msgBus.Stop)
-	w.Attach(ctx, registry.New("test-runner"), msgBus.Bus)
+	w.Attach(ctx, registry.New("test-runner"), msgBus.Bus, nil)
 
 	runDone := make(chan error, 1)
-	go func() { runDone <- w.Run(ctx) }()
+	go func() { runDone <- w.Run(ctx, workers.Params{}) }()
 	t.Cleanup(func() {
 		w.StopWhenDone()
 		select {
@@ -111,5 +114,21 @@ func TestContextWorkerIsStillAnLLMWorker(t *testing.T) {
 	}
 	if w.Worker == nil {
 		t.Error("the context worker is not built on an LLM worker")
+	}
+}
+
+// An unnamed LLM worker is named after its kind.
+func TestUnnamedLLMWorkersAreNamedAfterTheirKind(t *testing.T) {
+	t.Parallel()
+	off := false
+	wc := pipeline.WorkerConfig{EnableRTVI: &off, EnableTurnTracking: &off, IdleTimeout: -1}
+
+	w := llmworker.New(llmworker.Config{LLM: newRecordingLLM(), WorkerConfig: wc})
+	if !strings.HasPrefix(w.Name(), "LLMWorker#") {
+		t.Errorf("LLM worker named %q, want LLMWorker#<n>", w.Name())
+	}
+	c := llmworker.NewContext(llmworker.ContextConfig{LLM: newRecordingLLM(), WorkerConfig: wc})
+	if !strings.HasPrefix(c.Name(), "LLMContextWorker#") {
+		t.Errorf("context worker named %q, want LLMContextWorker#<n>", c.Name())
 	}
 }

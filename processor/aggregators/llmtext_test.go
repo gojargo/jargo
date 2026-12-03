@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/transport"
+	"github.com/gojargo/jargo/workers"
 )
 
 // collectAggregated drains the aggregated-text frames after a short grace
@@ -238,7 +239,7 @@ func runLLMText(
 		}
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 	for _, s := range texts {
@@ -450,7 +451,7 @@ func TestLLMTextSpeechToSpeechReplyEndsWithItsLastSentence(t *testing.T) {
 		Observers: []processor.Observer{rtvi.NewObserver(proc)},
 	})
 	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background()) }()
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 	started := frames.NewTTSStartedFrame()
 	started.ContextID = "reply"

@@ -9,6 +9,7 @@ import (
 	"github.com/gojargo/jargo/bus"
 	"github.com/gojargo/jargo/registry"
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/workers"
 )
 
@@ -16,8 +17,10 @@ import (
 // for the client that connected. EventClientDisconnected fires when that client
 // goes.
 //
-// Neither carries an argument: the proxy raising it is the source, and the
-// socket behind it belongs to the proxy.
+// Both carry the client's connection (a *wsutil.Conn), so a handler can read
+// what the socket knows about the client; the proxy raising the event is the
+// source. The connection still belongs to the proxy: a handler must not close
+// it, and by the time EventClientDisconnected fires it is closed.
 const (
 	EventClientConnected    = "on_client_connected"
 	EventClientDisconnected = "on_client_disconnected"
@@ -59,9 +62,8 @@ type Server struct {
 	cfg  ServerConfig
 	link *link
 
-	mu       sync.Mutex
-	stopRecv context.CancelFunc
-	recvWG   sync.WaitGroup
+	mu          sync.Mutex
+	receiveTask *tasks.Task
 }
 
 // NewServer builds a server proxy over an accepted connection.
@@ -72,7 +74,7 @@ func NewServer(cfg ServerConfig) *Server {
 	}
 	s := &Server{cfg: cfg, link: &link{serializer: serializer}}
 	s.link.set(cfg.Conn)
-	s.Base = workers.New(workers.Config{Name: cfg.Name}, s)
+	s.Base = workers.New(workers.Config{Name: cfg.Name, TypeName: "WebSocketProxyServer"}, s)
 	s.Events().Register(EventClientConnected, false)
 	s.Events().Register(EventClientDisconnected, false)
 	return s
@@ -80,33 +82,39 @@ func NewServer(cfg ServerConfig) *Server {
 
 // Start begins reading from the client and watches the local worker, so the
 // client can be told when it is ready.
-func (s *Server) Start(ctx context.Context) {
-	s.Base.Start(ctx)
+func (s *Server) Start(ctx context.Context) error {
+	if err := s.Base.Start(ctx); err != nil {
+		return err
+	}
 
 	slog.Debug("proxy: ready to carry messages for the client", "worker", s.Name())
-	s.Events().Call(ctx, EventClientConnected, s)
+	s.Events().Call(ctx, EventClientConnected, s, s.link.get())
 
-	recvCtx, cancel := context.WithCancel(ctx)
+	task := s.CreateTask(ctx, "receive_loop", s.receiveLoop)
 	s.mu.Lock()
-	s.stopRecv = cancel
+	s.receiveTask = task
 	s.mu.Unlock()
-	s.recvWG.Add(1)
-	go s.receiveLoop(recvCtx)
+
+	// Lets the receive loop start before the worker carries on, when its tasks
+	// take turns.
+	tasks.Current().Yield()
 
 	s.WatchWorkers(ctx, s.cfg.LocalWorker)
+	return nil
 }
 
-// Stop closes the connection and waits for the read to finish.
+// Stop ends the read and closes the connection.
 func (s *Server) Stop(ctx context.Context) {
 	s.mu.Lock()
-	cancel := s.stopRecv
-	s.stopRecv = nil
+	task := s.receiveTask
+	s.receiveTask = nil
 	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if task != nil {
+		if err := s.CancelTask(ctx, task, workers.DefaultCancelTaskTimeout); err != nil {
+			slog.Debug("proxy: stopped waiting for the receive loop", "worker", s.Name(), "err", err)
+		}
 	}
 	s.link.close()
-	s.recvWG.Wait()
 	s.Base.Stop(ctx)
 }
 
@@ -154,9 +162,12 @@ func (s *Server) OnBusMessage(ctx context.Context, m bus.Message) {
 
 // receiveLoop reads what the client sends and puts it on this bus.
 func (s *Server) receiveLoop(ctx context.Context) {
-	defer s.recvWG.Done()
 	for {
-		m, ok, gone := s.link.receive(ctx)
+		var (
+			m        bus.Message
+			ok, gone bool
+		)
+		tasks.Await(func() { m, ok, gone = s.link.receive(ctx) })
 		if gone {
 			if ctx.Err() == nil {
 				slog.Warn("proxy: the client disconnected", "worker", s.Name())
@@ -180,6 +191,6 @@ func (s *Server) receiveLoop(ctx context.Context) {
 func (s *Server) reportDisconnected(ctx context.Context) {
 	if conn := s.link.take(); conn != nil {
 		_ = conn.Close(websocket.StatusNormalClosure, "")
-		s.Events().Call(ctx, EventClientDisconnected, s)
+		s.Events().Call(ctx, EventClientDisconnected, s, conn)
 	}
 }

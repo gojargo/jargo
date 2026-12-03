@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/provider/openai/realtime"
+	"github.com/gojargo/jargo/workers"
 )
 
 // scriptedRealtime is a WebSocket server that replays the given server events
@@ -128,7 +129,7 @@ func runRealtimeCollecting(t *testing.T, url string, upstream bool) (
 		event.On(&task.Registry, pipeline.EventFrameReachedUpstream, record)
 	}
 	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background()) }()
+	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	return task, done, func() []frames.Frame {
 		mu.Lock()
 		defer mu.Unlock()

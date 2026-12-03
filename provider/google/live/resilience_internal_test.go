@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/workers"
 )
 
 // droppingSession is a Live server that acknowledges each session's setup,
@@ -234,7 +235,7 @@ func runReply(t *testing.T, srv *replyDroppingSession) *replyRun {
 		r.mu.Unlock()
 	})
 	go func() {
-		_ = r.w.Run(context.Background())
+		_ = r.w.Run(context.Background(), workers.Params{})
 		close(r.done)
 	}()
 	t.Cleanup(func() {

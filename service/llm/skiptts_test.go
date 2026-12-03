@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/workers"
 )
 
 // stampGen answers every turn with one fixed reply.
@@ -49,7 +50,7 @@ func runStamped(t *testing.T, configure *bool) []*bool {
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream,
 		func(_ context.Context, f frames.Frame) { record(f) })
 	done := make(chan error, 1)
-	go func() { done <- task.Run(t.Context()) }()
+	go func() { done <- task.Run(t.Context(), workers.Params{}) }()
 
 	if configure != nil {
 		task.QueueFrame(frames.NewLLMConfigureOutputFrame(*configure))
