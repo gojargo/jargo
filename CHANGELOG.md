@@ -672,6 +672,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **A file the provider refuses no longer breaks every later turn.** When a
+  generation fails because the conversation could not be converted
+  (`adapter.ConversionError`), or because the provider refused the request for
+  what it carried, the LLM base removes the oldest file or image message sent
+  since the model last answered (`LLMContext.RemoveInvalidFileMessage`). A
+  refusal that removed one is reported as `errclass.Application` (or under the
+  category the service gives it, such as a content filter's), so it no longer
+  costs the service its usability. A service opts in by implementing
+  `llm.PayloadErrorClassifier`, which says which of its failures are payload
+  refusals.
+
 - **`bus.Bus.Unsubscribe` and `Stop` no longer hang** (bus, experimental). The
   dispatch goroutines are tasks, canceled as `tasks.Manager.CancelTask` cancels
   one: the wait lets go of the caller's session loop, gives up after

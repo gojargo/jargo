@@ -33,6 +33,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service"
+	"github.com/gojargo/jargo/service/llm/adapter"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/telemetry/metrics"
@@ -625,13 +626,32 @@ func (b *Base) OnCompletionTimeout(h CompletionTimeoutHandler) {
 	b.eventsMu.Unlock()
 }
 
+// PayloadErrorClassifier is implemented by a service whose provider takes files
+// and images in the conversation. A file the provider refuses (an unsupported
+// type, corrupt bytes, an image whose bytes do not match its declared type)
+// stays in the conversation and fails every later request the same way, so on
+// such a refusal the base removes the likeliest culprit (see
+// frames.LLMContext.RemoveInvalidFileMessage). A conversation that could not be
+// converted at all (an adapter.ConversionError) is the same evidence, and gets
+// the same cleanup.
+//
+// A service that does not implement it leaves the conversation alone whatever
+// the failure.
+type PayloadErrorClassifier interface {
+	// IsPayloadError reports whether err is the provider refusing the request
+	// for what it carries, as opposed to a failure that says nothing about the
+	// request (authentication, permissions, rate limiting, a server fault),
+	// where removing a file would discard it for no benefit.
+	IsPayloadError(err error) bool
+}
+
 // reportGenerationFailure pushes the error a generation failed with, carrying
 // its own message, which is the provider's account of what went wrong: it is
 // what an RTVI client and the logs get to read. A timeout is reported as one,
 // and anything watching for a timeout is told first.
-func (b *Base) reportGenerationFailure(ctx context.Context, err error) {
+func (b *Base) reportGenerationFailure(ctx context.Context, convo *frames.LLMContext, err error) {
 	if !errors.Is(err, ErrCompletionTimeout) {
-		b.PushError(ctx, err.Error(), err)
+		b.reportFailure(ctx, convo, err)
 		return
 	}
 	b.eventsMu.RLock()
@@ -643,6 +663,39 @@ func (b *Base) reportGenerationFailure(ctx context.Context, err error) {
 		})
 	}
 	b.PushError(ctx, "LLM completion timeout", err)
+}
+
+// reportFailure pushes a failure other than a timeout, first dropping from the
+// conversation the file the provider most likely refused, for a service that
+// takes files.
+func (b *Base) reportFailure(ctx context.Context, convo *frames.LLMContext, err error) {
+	classifier, ok := b.Self().(PayloadErrorClassifier)
+	if !ok {
+		b.PushError(ctx, err.Error(), err)
+		return
+	}
+	if _, conversion := errors.AsType[*adapter.ConversionError](err); conversion {
+		b.PushError(ctx, err.Error(), err)
+		convo.RemoveInvalidFileMessage()
+		return
+	}
+	if !classifier.IsPayloadError(err) || !convo.RemoveInvalidFileMessage() {
+		b.PushError(ctx, err.Error(), err)
+		return
+	}
+	// The fault lay in content the application supplied, and the conversation
+	// is now repaired, so the refusal must not cost the service its usability
+	// the way a permanently invalid request would. A category the service
+	// assigns the refusal itself (a content filter's, say) still stands, since
+	// no response is coming for the request either way.
+	category := errclass.Unset
+	if c, ok := b.Self().(processor.ErrorClassifier); ok {
+		category = c.ClassifyError(err)
+	}
+	if category == errclass.Unset {
+		category = errclass.Application
+	}
+	b.PushError(ctx, err.Error(), err, processor.WithErrorCategory(category))
 }
 
 // notify runs one of the two callbacks about tool calls as a task of its own,
@@ -1732,7 +1785,7 @@ func (b *Base) runText(ctx context.Context, convo *frames.LLMContext) error {
 	}
 	if err := b.gen.Generate(ctx, convo, emit); err != nil && ctx.Err() == nil {
 		span.RecordError(err)
-		b.reportGenerationFailure(ctx, err)
+		b.reportGenerationFailure(ctx, convo, err)
 	}
 	traceOutput(span, out.String())
 	b.emitTiming(ctx, span, time.Since(start))
@@ -1792,7 +1845,7 @@ func (b *Base) runWithTools(ctx context.Context, convo *frames.LLMContext, tg To
 	launch := func() {}
 	genErr := tg.GenerateWithTools(ctx, convo, s)
 	if genErr != nil && ctx.Err() == nil {
-		b.reportGenerationFailure(ctx, genErr)
+		b.reportGenerationFailure(ctx, convo, genErr)
 	}
 	// A response that failed may have finished some calls before it did. The
 	// model made them, so they still run; a provider reports only the calls it
