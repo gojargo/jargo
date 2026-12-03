@@ -64,8 +64,8 @@ func (summaryAdapter) generateSummary(
 }
 
 // renderMessages writes the conversation out for the summarizer to read: the
-// list of messages in the conversation's universal format, as Python writes a
-// list of dicts.
+// list of messages in the conversation's universal format, written by
+// pytext.Repr.
 func renderMessages(msgs []frames.Message) string {
 	out := make([]any, 0, len(msgs))
 	for _, m := range msgs {
@@ -159,8 +159,8 @@ func contentPart(p frames.ContentPart) ordered.Object {
 	return part
 }
 
-// llmSpecific writes a message in one provider's own format as Python writes
-// the object that holds one.
+// llmSpecific writes a message in one provider's own format as the object that
+// holds one: LLMSpecificMessage(llm='openai', message={...}).
 type llmSpecific struct {
 	llm     string
 	message any

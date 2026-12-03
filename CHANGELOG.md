@@ -128,6 +128,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   again. Without aggregators the node resets without a summary instead of
   appending. A node's own `ContextStrategy` is validated when the node is
   entered, so a reset-with-summary without a `SummaryPrompt` is refused.
+- **Flows** fill a `{{ key }}` placeholder with the value written the way the
+  rest of the flow writes values into prompts: `True`, `None`, `2.0`,
+  `[1, 2]`, `{'a': 1}`, where Go's formatting gave `true`, `<nil>`, `2`,
+  `[1 2]` and `map[a:1]`. Strings and integers are unchanged.
 
 ### Deprecated
 

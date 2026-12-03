@@ -14,6 +14,7 @@ import (
 
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/pytext"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/rtvi"
@@ -512,7 +513,8 @@ func (fm *FlowManager) renderNode(id string, node *NodeConfig) (*NodeConfig, err
 }
 
 // stateValue reads the value at a dotted path in the flow's state, written out
-// as text. Each part but the last must name a map with string keys.
+// as text by pytext.Str: a string as itself, True, None, 2.0, [1, 2] and
+// {'a': 1}. Each part but the last must name a map with string keys.
 func (fm *FlowManager) stateValue(path string) (string, bool) {
 	fm.stateMu.Lock()
 	defer fm.stateMu.Unlock()
@@ -528,7 +530,7 @@ func (fm *FlowManager) stateValue(path string) (string, bool) {
 		}
 		current = item.Interface()
 	}
-	return fmt.Sprint(current), true
+	return pytext.Str(current), true
 }
 
 // nodeTools builds the toolset a node advertises: the global functions followed
