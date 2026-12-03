@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -148,113 +149,123 @@ func onStarted(w *pipeline.Worker, t0 time.Time) func() []time.Duration {
 // once it gets the StartFrame, so a caller's first audio would wait on the
 // slowest connection.
 func TestStartFrameNotHeldByUnrelatedSetup(t *testing.T) {
-	const sttSetup, llmSetup = 200 * time.Millisecond, time.Second
-	t0 := time.Now()
-	input := newStartRecorder(t0, 0)
-	stt := newStartRecorder(t0, sttSetup)
-	llm := newStartRecorder(t0, llmSetup)
-	w := pipeline.NewWorker(pipeline.New(input, stt, llm), pipeline.WorkerConfig{})
-	startedAt := onStarted(w, t0)
+	synctest.Test(t, func(t *testing.T) {
+		const sttSetup, llmSetup = 200 * time.Millisecond, time.Second
+		t0 := time.Now()
+		input := newStartRecorder(t0, 0)
+		stt := newStartRecorder(t0, sttSetup)
+		llm := newStartRecorder(t0, llmSetup)
+		w := pipeline.NewWorker(pipeline.New(input, stt, llm), pipeline.WorkerConfig{})
+		startedAt := onStarted(w, t0)
 
-	runStartupToEnd(t, w)
+		runStartupToEnd(t, w)
 
-	// The input transport has nothing to connect, so it starts right away.
-	if at := mustStart(t, input, "input"); at >= sttSetup {
-		t.Errorf("input started at %s, want before %s", at, sttSetup)
-	}
-	// Speech-to-text starts once its own connection is up, not the LLM's.
-	if at := mustStart(t, stt, "stt"); at < sttSetup || at >= llmSetup {
-		t.Errorf("stt started at %s, want between %s and %s", at, sttSetup, llmSetup)
-	}
-	// The pipeline still only counts as started once everything is set up.
-	if at := mustStart(t, llm, "llm"); at < llmSetup {
-		t.Errorf("llm started at %s, want after %s", at, llmSetup)
-	}
-	if got := startedAt(); len(got) != 1 || got[0] < llmSetup {
-		t.Errorf("pipeline started at %v, want once, after %s", got, llmSetup)
-	}
+		// The input transport has nothing to connect, so it starts right away.
+		if at := mustStart(t, input, "input"); at >= sttSetup {
+			t.Errorf("input started at %s, want before %s", at, sttSetup)
+		}
+		// Speech-to-text starts once its own connection is up, not the LLM's.
+		if at := mustStart(t, stt, "stt"); at < sttSetup || at >= llmSetup {
+			t.Errorf("stt started at %s, want between %s and %s", at, sttSetup, llmSetup)
+		}
+		// The pipeline still only counts as started once everything is set up.
+		if at := mustStart(t, llm, "llm"); at < llmSetup {
+			t.Errorf("llm started at %s, want after %s", at, llmSetup)
+		}
+		if got := startedAt(); len(got) != 1 || got[0] < llmSetup {
+			t.Errorf("pipeline started at %v, want once, after %s", got, llmSetup)
+		}
+	})
 }
 
 // A parallel pipeline does not hold the StartFrame for its branches.
 func TestStartFrameNotHeldBySlowParallelBranch(t *testing.T) {
-	t0 := time.Now()
-	first := newStartRecorder(t0, 0)
-	fast := newStartRecorder(t0, 100*time.Millisecond)
-	slow := newStartRecorder(t0, time.Second)
-	par, err := pipeline.NewParallel([]processor.Processor{fast}, []processor.Processor{slow})
-	if err != nil {
-		t.Fatal(err)
-	}
-	w := pipeline.NewWorker(pipeline.New(first, par), pipeline.WorkerConfig{})
+	synctest.Test(t, func(t *testing.T) {
+		t0 := time.Now()
+		first := newStartRecorder(t0, 0)
+		fast := newStartRecorder(t0, 100*time.Millisecond)
+		slow := newStartRecorder(t0, time.Second)
+		par, err := pipeline.NewParallel([]processor.Processor{fast}, []processor.Processor{slow})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := pipeline.NewWorker(pipeline.New(first, par), pipeline.WorkerConfig{})
 
-	runStartupToEnd(t, w)
+		runStartupToEnd(t, w)
 
-	if at := mustStart(t, first, "first"); at >= 100*time.Millisecond {
-		t.Errorf("first started at %s, want before 100ms", at)
-	}
-	if at := mustStart(t, slow, "slow"); at < time.Second {
-		t.Errorf("slow started at %s, want after 1s", at)
-	}
+		if at := mustStart(t, first, "first"); at >= 100*time.Millisecond {
+			t.Errorf("first started at %s, want before 100ms", at)
+		}
+		if at := mustStart(t, slow, "slow"); at < time.Second {
+			t.Errorf("slow started at %s, want after 1s", at)
+		}
+	})
 }
 
 // A nested pipeline does not hold the StartFrame for its processors.
 func TestStartFrameNotHeldBySlowNestedProcessor(t *testing.T) {
-	t0 := time.Now()
-	first := newStartRecorder(t0, 0)
-	innerFast := newStartRecorder(t0, 100*time.Millisecond)
-	innerSlow := newStartRecorder(t0, time.Second)
-	w := pipeline.NewWorker(pipeline.New(first, pipeline.New(innerFast, innerSlow)), pipeline.WorkerConfig{})
+	synctest.Test(t, func(t *testing.T) {
+		t0 := time.Now()
+		first := newStartRecorder(t0, 0)
+		innerFast := newStartRecorder(t0, 100*time.Millisecond)
+		innerSlow := newStartRecorder(t0, time.Second)
+		w := pipeline.NewWorker(pipeline.New(first, pipeline.New(innerFast, innerSlow)), pipeline.WorkerConfig{})
 
-	runStartupToEnd(t, w)
+		runStartupToEnd(t, w)
 
-	if at := mustStart(t, first, "first"); at >= 100*time.Millisecond {
-		t.Errorf("first started at %s, want before 100ms", at)
-	}
-	if at := mustStart(t, innerFast, "inner fast"); at < 100*time.Millisecond || at >= time.Second {
-		t.Errorf("inner fast started at %s, want between 100ms and 1s", at)
-	}
-	if at := mustStart(t, innerSlow, "inner slow"); at < time.Second {
-		t.Errorf("inner slow started at %s, want after 1s", at)
-	}
+		if at := mustStart(t, first, "first"); at >= 100*time.Millisecond {
+			t.Errorf("first started at %s, want before 100ms", at)
+		}
+		if at := mustStart(t, innerFast, "inner fast"); at < 100*time.Millisecond || at >= time.Second {
+			t.Errorf("inner fast started at %s, want between 100ms and 1s", at)
+		}
+		if at := mustStart(t, innerSlow, "inner slow"); at < time.Second {
+			t.Errorf("inner slow started at %s, want after 1s", at)
+		}
+	})
 }
 
 // A processor that fails to set up still lets the StartFrame through, so the
 // rest of the pipeline starts.
 func TestFailedSetupStillStarts(t *testing.T) {
-	t0 := time.Now()
-	failing := newStartRecorder(t0, 100*time.Millisecond)
-	failing.failSetup = true
-	after := newStartRecorder(t0, 0)
-	w := pipeline.NewWorker(pipeline.New(newStartRecorder(t0, 0), failing, after), pipeline.WorkerConfig{})
-	startedAt := onStarted(w, t0)
+	synctest.Test(t, func(t *testing.T) {
+		t0 := time.Now()
+		failing := newStartRecorder(t0, 100*time.Millisecond)
+		failing.failSetup = true
+		after := newStartRecorder(t0, 0)
+		w := pipeline.NewWorker(pipeline.New(newStartRecorder(t0, 0), failing, after), pipeline.WorkerConfig{})
+		startedAt := onStarted(w, t0)
 
-	runStartupToEnd(t, w)
+		runStartupToEnd(t, w)
 
-	if got := startedAt(); len(got) != 1 {
-		t.Errorf("pipeline started %d times, want once", len(got))
-	}
-	mustStart(t, after, "the processor after the failed one")
+		if got := startedAt(); len(got) != 1 {
+			t.Errorf("pipeline started %d times, want once", len(got))
+		}
+		mustStart(t, after, "the processor after the failed one")
+	})
 }
 
 // Setting up has its own timeout, so a setup that takes longer than the start
 // timeout does not make the StartFrame time out.
 func TestStartTimeoutCountsFromSetupDone(t *testing.T) {
-	t0 := time.Now()
-	llm := newStartRecorder(t0, 500*time.Millisecond)
-	w := pipeline.NewWorker(pipeline.New(newStartRecorder(t0, 0), llm), pipeline.WorkerConfig{
-		StartTimeout: 200 * time.Millisecond,
-		SetupTimeout: 5 * time.Second,
+	synctest.Test(t, func(t *testing.T) {
+		t0 := time.Now()
+		llm := newStartRecorder(t0, 500*time.Millisecond)
+		w := pipeline.NewWorker(pipeline.New(newStartRecorder(t0, 0), llm), pipeline.WorkerConfig{
+			StartTimeout: 200 * time.Millisecond,
+			SetupTimeout: 5 * time.Second,
+		})
+		timedOut := onTimeout(w)
+
+		runStartupToEnd(t, w)
+
+		if got := timedOut(); len(got) != 0 {
+			t.Errorf("the pipeline timed out on %v, want no timeout", got)
+		}
+		if at := mustStart(t, llm, "llm"); at < 500*time.Millisecond {
+			t.Errorf("llm started at %s, want after 500ms", at)
+		}
 	})
-	timedOut := onTimeout(w)
-
-	runStartupToEnd(t, w)
-
-	if got := timedOut(); len(got) != 0 {
-		t.Errorf("the pipeline timed out on %v, want no timeout", got)
-	}
-	if at := mustStart(t, llm, "llm"); at < 500*time.Millisecond {
-		t.Errorf("llm started at %s, want after 500ms", at)
-	}
 }
 
 // onTimeout records the frames EventPipelineTimeout reports.
@@ -276,186 +287,198 @@ func onTimeout(w *pipeline.Worker) func() []frames.Frame {
 // Canceling does not wait for a processor that is still connecting, as when the
 // caller hangs up first.
 func TestCancelWhileSettingUp(t *testing.T) {
-	t0 := time.Now()
-	first := newStartRecorder(t0, 0)
-	slow := newStartRecorder(t0, 30*time.Second)
-	w := pipeline.NewWorker(pipeline.New(first, slow), pipeline.WorkerConfig{CancelTimeout: time.Second})
+	synctest.Test(t, func(t *testing.T) {
+		t0 := time.Now()
+		first := newStartRecorder(t0, 0)
+		slow := newStartRecorder(t0, 30*time.Second)
+		w := pipeline.NewWorker(pipeline.New(first, slow), pipeline.WorkerConfig{CancelTimeout: time.Second})
 
-	done := runTask(t, w)
-	time.Sleep(200 * time.Millisecond)
-	w.Cancel(t.Context(), "")
-	waitDoneWithin(t, done, 5*time.Second)
+		done := runTask(t, w)
+		time.Sleep(200 * time.Millisecond)
+		w.Cancel(t.Context(), "")
+		waitDoneWithin(t, done, 5*time.Second)
 
-	if !w.HasFinished() {
-		t.Error("HasFinished() = false, want true")
-	}
-	if took := time.Since(t0); took >= time.Second {
-		t.Errorf("the run took %s, want under 1s", took)
-	}
-	// The canceled setup is abandoned, so that processor never starts. The
-	// pipeline never started either, so it is cleaned up, not canceled.
-	mustStart(t, first, "first")
-	if _, ok := slow.startedAt(); ok {
-		t.Error("the processor still setting up got the StartFrame")
-	}
-	if first.canceled() {
-		t.Error("the pipeline that never started got a CancelFrame")
-	}
-	if !first.cleaned() || !slow.cleaned() {
-		t.Errorf("cleaned up: first %t, slow %t, want both", first.cleaned(), slow.cleaned())
-	}
+		if !w.HasFinished() {
+			t.Error("HasFinished() = false, want true")
+		}
+		if took := time.Since(t0); took >= time.Second {
+			t.Errorf("the run took %s, want under 1s", took)
+		}
+		// The canceled setup is abandoned, so that processor never starts. The
+		// pipeline never started either, so it is cleaned up, not canceled.
+		mustStart(t, first, "first")
+		if _, ok := slow.startedAt(); ok {
+			t.Error("the processor still setting up got the StartFrame")
+		}
+		if first.canceled() {
+			t.Error("the pipeline that never started got a CancelFrame")
+		}
+		if !first.cleaned() || !slow.cleaned() {
+			t.Errorf("cleaned up: first %t, slow %t, want both", first.cleaned(), slow.cleaned())
+		}
+	})
 }
 
 // A cancel can land at any point while the worker starts, even before its
 // processors begin setting up, and the worker still finishes.
 func TestCancelAtAnyPointOfStartingFinishes(t *testing.T) {
-	for wait := range 25 {
-		w := pipeline.NewWorker(pipeline.New(newStartRecorder(time.Now(), 0)), pipeline.WorkerConfig{})
-		done := runTask(t, w)
-		time.Sleep(time.Duration(wait) * 50 * time.Microsecond)
-		w.Cancel(t.Context(), "")
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
-			t.Fatalf("the worker hung when canceled after %s", time.Duration(wait)*50*time.Microsecond)
+	synctest.Test(t, func(t *testing.T) {
+		for wait := range 25 {
+			w := pipeline.NewWorker(pipeline.New(newStartRecorder(time.Now(), 0)), pipeline.WorkerConfig{})
+			done := runTask(t, w)
+			time.Sleep(time.Duration(wait) * 50 * time.Microsecond)
+			w.Cancel(t.Context(), "")
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatalf("the worker hung when canceled after %s", time.Duration(wait)*50*time.Microsecond)
+			}
 		}
-	}
+	})
 }
 
 // A setup that times out is abandoned: its processor and the ones after it
 // never get the StartFrame, and the worker only cleans up.
 func TestSetupTimeoutNeverStartsThePipeline(t *testing.T) {
-	t0 := time.Now()
-	first := newStartRecorder(t0, 0)
-	blocked := newStartRecorder(t0, 30*time.Second)
-	after := newStartRecorder(t0, 0)
-	w := pipeline.NewWorker(pipeline.New(first, blocked, after), pipeline.WorkerConfig{
-		SetupTimeout:  200 * time.Millisecond,
-		CancelTimeout: 3 * time.Second,
-	})
+	synctest.Test(t, func(t *testing.T) {
+		t0 := time.Now()
+		first := newStartRecorder(t0, 0)
+		blocked := newStartRecorder(t0, 30*time.Second)
+		after := newStartRecorder(t0, 0)
+		w := pipeline.NewWorker(pipeline.New(first, blocked, after), pipeline.WorkerConfig{
+			SetupTimeout:  200 * time.Millisecond,
+			CancelTimeout: 3 * time.Second,
+		})
 
-	var mu sync.Mutex
-	var seen []string
-	record := func(name string) {
+		var mu sync.Mutex
+		var seen []string
+		record := func(name string) {
+			mu.Lock()
+			seen = append(seen, name)
+			mu.Unlock()
+		}
+		event.OnSignal(&w.Registry, pipeline.EventSetupTimeout, func(context.Context) { record("setup_timeout") })
+		event.On(&w.Registry, pipeline.EventPipelineStarted, func(context.Context, *frames.StartFrame) {
+			record("pipeline_started")
+		})
+		event.On(&w.Registry, pipeline.EventPipelineTimeout, func(context.Context, frames.Frame) {
+			record("pipeline_timeout")
+		})
+
+		waitDoneWithin(t, runTask(t, w), 5*time.Second)
+
 		mu.Lock()
-		seen = append(seen, name)
+		got := append([]string(nil), seen...)
 		mu.Unlock()
-	}
-	event.OnSignal(&w.Registry, pipeline.EventSetupTimeout, func(context.Context) { record("setup_timeout") })
-	event.On(&w.Registry, pipeline.EventPipelineStarted, func(context.Context, *frames.StartFrame) {
-		record("pipeline_started")
+		if len(got) != 1 || got[0] != "setup_timeout" {
+			t.Errorf("events = %v, want only the setup timeout", got)
+		}
+		mustStart(t, first, "first")
+		if _, ok := blocked.startedAt(); ok {
+			t.Error("the processor whose setup timed out got the StartFrame")
+		}
+		if _, ok := after.startedAt(); ok {
+			t.Error("the processor after the one whose setup timed out got the StartFrame")
+		}
+		if first.canceled() {
+			t.Error("the pipeline that never started got a CancelFrame")
+		}
+		if !first.cleaned() || !blocked.cleaned() || !after.cleaned() {
+			t.Errorf("cleaned up: first %t, blocked %t, after %t, want all",
+				first.cleaned(), blocked.cleaned(), after.cleaned())
+		}
+		// Nothing waits for a CancelFrame to drain.
+		if took := time.Since(t0); took >= 3*time.Second {
+			t.Errorf("the run took %s, want under 3s", took)
+		}
 	})
-	event.On(&w.Registry, pipeline.EventPipelineTimeout, func(context.Context, frames.Frame) {
-		record("pipeline_timeout")
-	})
-
-	waitDoneWithin(t, runTask(t, w), 5*time.Second)
-
-	mu.Lock()
-	got := append([]string(nil), seen...)
-	mu.Unlock()
-	if len(got) != 1 || got[0] != "setup_timeout" {
-		t.Errorf("events = %v, want only the setup timeout", got)
-	}
-	mustStart(t, first, "first")
-	if _, ok := blocked.startedAt(); ok {
-		t.Error("the processor whose setup timed out got the StartFrame")
-	}
-	if _, ok := after.startedAt(); ok {
-		t.Error("the processor after the one whose setup timed out got the StartFrame")
-	}
-	if first.canceled() {
-		t.Error("the pipeline that never started got a CancelFrame")
-	}
-	if !first.cleaned() || !blocked.cleaned() || !after.cleaned() {
-		t.Errorf("cleaned up: first %t, blocked %t, after %t, want all",
-			first.cleaned(), blocked.cleaned(), after.cleaned())
-	}
-	// Nothing waits for a CancelFrame to drain.
-	if took := time.Since(t0); took >= 3*time.Second {
-		t.Errorf("the run took %s, want under 3s", took)
-	}
 }
 
 // A processor that times out before calling Base.Setup has nothing to start
 // with, and does not hold up the teardown.
 func TestSetupTimeoutBeforeBaseSetup(t *testing.T) {
-	t0 := time.Now()
-	blocked := newStartRecorder(t0, 0)
-	blocked.preSetup = 30 * time.Second
-	w := pipeline.NewWorker(pipeline.New(newStartRecorder(t0, 0), blocked, newStartRecorder(t0, 0)),
-		pipeline.WorkerConfig{SetupTimeout: 200 * time.Millisecond, CancelTimeout: 3 * time.Second})
-	timedOut := onTimeout(w)
+	synctest.Test(t, func(t *testing.T) {
+		t0 := time.Now()
+		blocked := newStartRecorder(t0, 0)
+		blocked.preSetup = 30 * time.Second
+		w := pipeline.NewWorker(pipeline.New(newStartRecorder(t0, 0), blocked, newStartRecorder(t0, 0)),
+			pipeline.WorkerConfig{SetupTimeout: 200 * time.Millisecond, CancelTimeout: 3 * time.Second})
+		timedOut := onTimeout(w)
 
-	waitDoneWithin(t, runTask(t, w), 5*time.Second)
+		waitDoneWithin(t, runTask(t, w), 5*time.Second)
 
-	if got := timedOut(); len(got) != 0 {
-		t.Errorf("the pipeline timed out on %v, want no timeout", got)
-	}
-	if _, ok := blocked.startedAt(); ok {
-		t.Error("the processor that never called Base.Setup got the StartFrame")
-	}
-	if took := time.Since(t0); took >= 3*time.Second {
-		t.Errorf("the run took %s, want under 3s", took)
-	}
+		if got := timedOut(); len(got) != 0 {
+			t.Errorf("the pipeline timed out on %v, want no timeout", got)
+		}
+		if _, ok := blocked.startedAt(); ok {
+			t.Error("the processor that never called Base.Setup got the StartFrame")
+		}
+		if took := time.Since(t0); took >= 3*time.Second {
+			t.Errorf("the run took %s, want under 3s", took)
+		}
+	})
 }
 
 // Setting up is not idle time: the idle timeout only counts once the pipeline
 // has started.
 func TestIdleTimeoutCountsFromStart(t *testing.T) {
-	t0 := time.Now()
-	llm := newStartRecorder(t0, 500*time.Millisecond)
-	w := pipeline.NewWorker(pipeline.New(newStartRecorder(t0, 0), llm), pipeline.WorkerConfig{
-		IdleTimeout: 200 * time.Millisecond,
-	})
-	var mu sync.Mutex
-	var idleAt []time.Duration
-	event.OnSignal(&w.Registry, pipeline.EventIdleTimeout, func(context.Context) {
+	synctest.Test(t, func(t *testing.T) {
+		t0 := time.Now()
+		llm := newStartRecorder(t0, 500*time.Millisecond)
+		w := pipeline.NewWorker(pipeline.New(newStartRecorder(t0, 0), llm), pipeline.WorkerConfig{
+			IdleTimeout: 200 * time.Millisecond,
+		})
+		var mu sync.Mutex
+		var idleAt []time.Duration
+		event.OnSignal(&w.Registry, pipeline.EventIdleTimeout, func(context.Context) {
+			mu.Lock()
+			idleAt = append(idleAt, time.Since(t0))
+			mu.Unlock()
+		})
+
+		waitDoneWithin(t, runTask(t, w), 5*time.Second)
+
+		at := mustStart(t, llm, "llm")
 		mu.Lock()
-		idleAt = append(idleAt, time.Since(t0))
-		mu.Unlock()
+		defer mu.Unlock()
+		if len(idleAt) != 1 || idleAt[0] < at {
+			t.Errorf("idle timeout at %v, want once, after the llm started at %s", idleAt, at)
+		}
 	})
-
-	waitDoneWithin(t, runTask(t, w), 5*time.Second)
-
-	at := mustStart(t, llm, "llm")
-	mu.Lock()
-	defer mu.Unlock()
-	if len(idleAt) != 1 || idleAt[0] < at {
-		t.Errorf("idle timeout at %v, want once, after the llm started at %s", idleAt, at)
-	}
 }
 
 // A sync parallel pipeline passes the StartFrame on only once it is through
 // all its branches, so the pipeline counts as started only once a slow branch
 // is set up.
 func TestSyncParallelStartsAfterItsBranches(t *testing.T) {
-	t0 := time.Now()
-	first := newStartRecorder(t0, 0)
-	slow := newStartRecorder(t0, 500*time.Millisecond)
-	after := newStartRecorder(t0, 0)
-	sync, err := pipeline.NewSyncParallel(pipeline.FrameOrderArrival, []processor.Processor{slow})
-	if err != nil {
-		t.Fatal(err)
-	}
-	w := pipeline.NewWorker(pipeline.New(first, sync, after), pipeline.WorkerConfig{})
-	startedAt := onStarted(w, t0)
+	synctest.Test(t, func(t *testing.T) {
+		t0 := time.Now()
+		first := newStartRecorder(t0, 0)
+		slow := newStartRecorder(t0, 500*time.Millisecond)
+		after := newStartRecorder(t0, 0)
+		sync, err := pipeline.NewSyncParallel(pipeline.FrameOrderArrival, []processor.Processor{slow})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := pipeline.NewWorker(pipeline.New(first, sync, after), pipeline.WorkerConfig{})
+		startedAt := onStarted(w, t0)
 
-	runStartupToEnd(t, w)
+		runStartupToEnd(t, w)
 
-	if at := mustStart(t, first, "first"); at >= 500*time.Millisecond {
-		t.Errorf("first started at %s, want before 500ms", at)
-	}
-	slowAt := mustStart(t, slow, "slow")
-	if slowAt < 500*time.Millisecond {
-		t.Errorf("slow started at %s, want after 500ms", slowAt)
-	}
-	if at := mustStart(t, after, "after"); at < slowAt {
-		t.Errorf("after started at %s, before the slow branch at %s", at, slowAt)
-	}
-	if got := startedAt(); len(got) != 1 || got[0] < slowAt {
-		t.Errorf("pipeline started at %v, want once, after %s", got, slowAt)
-	}
+		if at := mustStart(t, first, "first"); at >= 500*time.Millisecond {
+			t.Errorf("first started at %s, want before 500ms", at)
+		}
+		slowAt := mustStart(t, slow, "slow")
+		if slowAt < 500*time.Millisecond {
+			t.Errorf("slow started at %s, want after 500ms", slowAt)
+		}
+		if at := mustStart(t, after, "after"); at < slowAt {
+			t.Errorf("after started at %s, before the slow branch at %s", at, slowAt)
+		}
+		if got := startedAt(); len(got) != 1 || got[0] < slowAt {
+			t.Errorf("pipeline started at %v, want once, after %s", got, slowAt)
+		}
+	})
 }
 
 // slowSyncParallel takes a while before its own setup.
@@ -474,39 +497,43 @@ func (p *slowSyncParallel) Setup(ctx context.Context, s processor.Setup) error {
 // setting up; their processors still hold it until they are set up, so they
 // start.
 func TestSyncParallelSetUpLateStartsItsBranches(t *testing.T) {
-	t0 := time.Now()
-	inner := newStartRecorder(t0, 0)
-	after := newStartRecorder(t0, 0)
-	sp, err := pipeline.NewSyncParallel(pipeline.FrameOrderArrival, []processor.Processor{inner})
-	if err != nil {
-		t.Fatal(err)
-	}
-	w := pipeline.NewWorker(pipeline.New(newStartRecorder(t0, 0), &slowSyncParallel{sp}, after),
-		pipeline.WorkerConfig{})
+	synctest.Test(t, func(t *testing.T) {
+		t0 := time.Now()
+		inner := newStartRecorder(t0, 0)
+		after := newStartRecorder(t0, 0)
+		sp, err := pipeline.NewSyncParallel(pipeline.FrameOrderArrival, []processor.Processor{inner})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := pipeline.NewWorker(pipeline.New(newStartRecorder(t0, 0), &slowSyncParallel{sp}, after),
+			pipeline.WorkerConfig{})
 
-	runStartupToEnd(t, w)
+		runStartupToEnd(t, w)
 
-	mustStart(t, inner, "the branch's processor")
-	mustStart(t, after, "the processor after the sync parallel pipeline")
+		mustStart(t, inner, "the branch's processor")
+		mustStart(t, after, "the processor after the sync parallel pipeline")
+	})
 }
 
 // A cancel that arrives before the processors are set up still stops a
 // processor that never finishes setting up.
 func TestCancelBeforeASetupThatNeverFinishes(t *testing.T) {
-	blocked := newStartRecorder(time.Now(), time.Hour)
-	w := pipeline.NewWorker(pipeline.New(blocked), pipeline.WorkerConfig{SetupTimeout: 100 * time.Millisecond})
-	timedOut := onTimeout(w)
+	synctest.Test(t, func(t *testing.T) {
+		blocked := newStartRecorder(time.Now(), time.Hour)
+		w := pipeline.NewWorker(pipeline.New(blocked), pipeline.WorkerConfig{SetupTimeout: 100 * time.Millisecond})
+		timedOut := onTimeout(w)
 
-	w.Cancel(t.Context(), "")
-	waitDoneWithin(t, runTask(t, w), 2*time.Second)
+		w.Cancel(t.Context(), "")
+		waitDoneWithin(t, runTask(t, w), 2*time.Second)
 
-	if !w.HasFinished() {
-		t.Error("HasFinished() = false, want true")
-	}
-	mustBeStopped(t, w)
-	if got := timedOut(); len(got) != 0 {
-		t.Errorf("the pipeline timed out on %v, want no timeout", got)
-	}
+		if !w.HasFinished() {
+			t.Error("HasFinished() = false, want true")
+		}
+		mustBeStopped(t, w)
+		if got := timedOut(); len(got) != 0 {
+			t.Errorf("the pipeline timed out on %v, want no timeout", got)
+		}
+	})
 }
 
 // setupCanceler cancels its worker from its own Setup, as a processor that
@@ -527,18 +554,20 @@ func (c *setupCanceler) Setup(ctx context.Context, s processor.Setup) error {
 // A processor can cancel the worker from its own Setup, as when it cannot
 // connect.
 func TestCancelFromSetup(t *testing.T) {
-	canceler := &setupCanceler{}
-	canceler.Base = processor.New("SetupCanceler", canceler)
-	w := pipeline.NewWorker(pipeline.New(newStartRecorder(time.Now(), 0), canceler), pipeline.WorkerConfig{})
-	canceler.worker = w
-	timedOut := onTimeout(w)
+	synctest.Test(t, func(t *testing.T) {
+		canceler := &setupCanceler{}
+		canceler.Base = processor.New("SetupCanceler", canceler)
+		w := pipeline.NewWorker(pipeline.New(newStartRecorder(time.Now(), 0), canceler), pipeline.WorkerConfig{})
+		canceler.worker = w
+		timedOut := onTimeout(w)
 
-	waitDoneWithin(t, runTask(t, w), 2*time.Second)
+		waitDoneWithin(t, runTask(t, w), 2*time.Second)
 
-	if !w.HasFinished() {
-		t.Error("HasFinished() = false, want true")
-	}
-	if got := timedOut(); len(got) != 0 {
-		t.Errorf("the pipeline timed out on %v, want no timeout", got)
-	}
+		if !w.HasFinished() {
+			t.Error("HasFinished() = false, want true")
+		}
+		if got := timedOut(); len(got) != 0 {
+			t.Errorf("the pipeline timed out on %v, want no timeout", got)
+		}
+	})
 }

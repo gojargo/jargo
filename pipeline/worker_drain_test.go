@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/bus"
@@ -61,58 +62,66 @@ func runUntil(t *testing.T, w *pipeline.Worker, action func(ctx context.Context)
 }
 
 func TestEndDrainsARunningPipeline(t *testing.T) {
-	w, flushed := newDrainingWorker("draining")
+	synctest.Test(t, func(t *testing.T) {
+		w, flushed := newDrainingWorker("draining")
 
-	runUntil(t, w, func(ctx context.Context) { w.End(ctx, "done") })
+		runUntil(t, w, func(ctx context.Context) { w.End(ctx, "done") })
 
-	if n := flushed.Load(); n != 1 {
-		t.Errorf("flushes = %d, want the pipeline drained once", n)
-	}
+		if n := flushed.Load(); n != 1 {
+			t.Errorf("flushes = %d, want the pipeline drained once", n)
+		}
+	})
 }
 
 func TestHandingOverDrainsARunningPipeline(t *testing.T) {
-	w, flushed := newDrainingWorker("draining")
+	synctest.Test(t, func(t *testing.T) {
+		w, flushed := newDrainingWorker("draining")
 
-	runUntil(t, w, func(ctx context.Context) {
-		w.ActivateWorker(ctx, "peer", workers.ActivateOptions{DeactivateSelf: true})
+		runUntil(t, w, func(ctx context.Context) {
+			w.ActivateWorker(ctx, "peer", workers.ActivateOptions{DeactivateSelf: true})
+		})
+
+		if n := flushed.Load(); n != 1 {
+			t.Errorf("flushes = %d, want the pipeline drained once", n)
+		}
 	})
-
-	if n := flushed.Load(); n != 1 {
-		t.Errorf("flushes = %d, want the pipeline drained once", n)
-	}
 }
 
 // Activating a peer without standing down hands nothing over, so there is
 // nothing in flight to wait for. The first activation of a session would
 // otherwise wait on the very worker it is about to wake.
 func TestActivatingAPeerWithoutStandingDownSkipsTheDrain(t *testing.T) {
-	w, flushed := newDrainingWorker("draining")
+	synctest.Test(t, func(t *testing.T) {
+		w, flushed := newDrainingWorker("draining")
 
-	runUntil(t, w, func(ctx context.Context) {
-		w.ActivateWorker(ctx, "peer", workers.ActivateOptions{})
+		runUntil(t, w, func(ctx context.Context) {
+			w.ActivateWorker(ctx, "peer", workers.ActivateOptions{})
+		})
+
+		if n := flushed.Load(); n != 0 {
+			t.Errorf("flushes = %d, want none", n)
+		}
 	})
-
-	if n := flushed.Load(); n != 0 {
-		t.Errorf("flushes = %d, want none", n)
-	}
 }
 
 // A pipeline that is not running has nothing to bounce the probe back, so
 // waiting on one would only time out.
 func TestEndSkipsTheDrainWhenNothingIsRunning(t *testing.T) {
-	w, flushed := newDrainingWorker("never-started")
-	msgBus := bus.NewAsyncQueueBus()
-	w.Attach(t.Context(), registry.New(runner), msgBus.Bus, nil)
+	synctest.Test(t, func(t *testing.T) {
+		w, flushed := newDrainingWorker("never-started")
+		msgBus := bus.NewAsyncQueueBus()
+		w.Attach(t.Context(), registry.New(runner), msgBus.Bus, nil)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
-	start := time.Now()
-	w.End(ctx, "done")
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		start := time.Now()
+		w.End(ctx, "done")
 
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Errorf("End took %v, want it not to wait on a pipeline that is not running", elapsed)
-	}
-	if n := flushed.Load(); n != 0 {
-		t.Errorf("flushes = %d, want none", n)
-	}
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Errorf("End took %v, want it not to wait on a pipeline that is not running", elapsed)
+		}
+		if n := flushed.Load(); n != 0 {
+			t.Errorf("flushes = %d, want none", n)
+		}
+	})
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -30,32 +31,34 @@ func (p *fatalOnText) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 // reaching the start of the pipeline queues says why: "fatal error: " and the
 // error.
 func TestAFatalErrorCancelsWithItsReason(t *testing.T) {
-	p := &fatalOnText{}
-	p.Base = processor.New("ErrorProcessor", p)
-	w := pipeline.NewWorker(pipeline.New(p), pipeline.WorkerConfig{IdleTimeout: -1})
-	var mu sync.Mutex
-	var finished frames.Frame
-	event.On(&w.Registry, pipeline.EventPipelineFinished, func(_ context.Context, f frames.Frame) {
-		mu.Lock()
-		finished = f
-		mu.Unlock()
-	})
-	done := make(chan error, 1)
-	go func() { done <- w.Run(context.Background(), workers.Params{}) }()
-	w.QueueFrame(frames.NewTextFrame("hello"))
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the pipeline did not finish")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		p := &fatalOnText{}
+		p.Base = processor.New("ErrorProcessor", p)
+		w := pipeline.NewWorker(pipeline.New(p), pipeline.WorkerConfig{IdleTimeout: -1})
+		var mu sync.Mutex
+		var finished frames.Frame
+		event.On(&w.Registry, pipeline.EventPipelineFinished, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			finished = f
+			mu.Unlock()
+		})
+		done := make(chan error, 1)
+		go func() { done <- w.Run(context.Background(), workers.Params{}) }()
+		w.QueueFrame(frames.NewTextFrame("hello"))
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the pipeline did not finish")
+		}
 
-	mu.Lock()
-	defer mu.Unlock()
-	cf, ok := finished.(*frames.CancelFrame)
-	if !ok {
-		t.Fatalf("finished with %v, want a CancelFrame", finished)
-	}
-	if cf.Reason != "fatal error: Boo!" {
-		t.Errorf("reason = %q, want %q", cf.Reason, "fatal error: Boo!")
-	}
+		mu.Lock()
+		defer mu.Unlock()
+		cf, ok := finished.(*frames.CancelFrame)
+		if !ok {
+			t.Fatalf("finished with %v, want a CancelFrame", finished)
+		}
+		if cf.Reason != "fatal error: Boo!" {
+			t.Errorf("reason = %q, want %q", cf.Reason, "fatal error: Boo!")
+		}
+	})
 }

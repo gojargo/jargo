@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -62,35 +63,37 @@ func (c *connectingService) frames() []frames.Frame {
 // processor still setting up is told to stop, never gets the StartFrame, and is
 // only cleaned up: no CancelFrame is pushed into a pipeline that never started.
 func TestCancelTakesEffectWhileProcessorsAreSettingUp(t *testing.T) {
-	svc := newConnectingService()
-	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
-		SetupTimeout:  time.Minute,
-		CancelTimeout: 100 * time.Millisecond,
-	})
-	var finished []frames.Frame
-	var mu sync.Mutex
-	event.On(&task.Registry, pipeline.EventPipelineFinished, func(_ context.Context, f frames.Frame) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := newConnectingService()
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
+			SetupTimeout:  time.Minute,
+			CancelTimeout: 100 * time.Millisecond,
+		})
+		var finished []frames.Frame
+		var mu sync.Mutex
+		event.On(&task.Registry, pipeline.EventPipelineFinished, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			finished = append(finished, f)
+			mu.Unlock()
+		})
+
+		done := runTask(t, task)
+		started(t, svc.setupStarted)
+		task.Cancel(context.Background(), "the caller hung up")
+		waitDoneWithin(t, done, 3*time.Second)
+
+		select {
+		case <-svc.stopped:
+		default:
+			t.Error("the processor still setting up was not told to stop")
+		}
+		if got := svc.frames(); len(got) != 0 {
+			t.Errorf("the processor was handed %v, want nothing: the pipeline never started", got)
+		}
 		mu.Lock()
-		finished = append(finished, f)
-		mu.Unlock()
+		defer mu.Unlock()
+		if len(finished) != 0 {
+			t.Errorf("the pipeline finished on %v, want it only cleaned up", finished)
+		}
 	})
-
-	done := runTask(t, task)
-	started(t, svc.setupStarted)
-	task.Cancel(context.Background(), "the caller hung up")
-	waitDoneWithin(t, done, 3*time.Second)
-
-	select {
-	case <-svc.stopped:
-	default:
-		t.Error("the processor still setting up was not told to stop")
-	}
-	if got := svc.frames(); len(got) != 0 {
-		t.Errorf("the processor was handed %v, want nothing: the pipeline never started", got)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(finished) != 0 {
-		t.Errorf("the pipeline finished on %v, want it only cleaned up", finished)
-	}
 }

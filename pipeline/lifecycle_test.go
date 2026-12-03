@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -155,40 +156,42 @@ func TestWorkerFramesEndTheRun(t *testing.T) {
 // TestCancelWorkerFrameCarriesReason checks a deliberate cancellation keeps its
 // reason, so stopping a healthy run is not reported as an error.
 func TestCancelWorkerFrameCarriesReason(t *testing.T) {
-	var mu sync.Mutex
-	var reason string
-	var sawError bool
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var reason string
+		var sawError bool
 
-	cancel := frames.NewCancelWorkerFrame()
-	cancel.Reason = "caller hung up"
+		cancel := frames.NewCancelWorkerFrame()
+		cancel.Reason = "caller hung up"
 
-	pipe := pipeline.New(newUpstreamOnce(cancel))
-	task := pipeline.NewWorker(pipe, pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+		pipe := pipeline.New(newUpstreamOnce(cancel))
+		task := pipeline.NewWorker(pipe, pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			defer mu.Unlock()
+			if cf, ok := f.(*frames.CancelFrame); ok {
+				reason = cf.Reason
+			}
+			if _, ok := f.(*frames.ErrorFrame); ok {
+				sawError = true
+			}
+		})
+
+		done := runTask(t, task)
+		task.QueueFrame(frames.NewTextFrame("go"))
+		waitDone(t, done)
+
 		mu.Lock()
 		defer mu.Unlock()
-		if cf, ok := f.(*frames.CancelFrame); ok {
-			reason = cf.Reason
+		if reason != "caller hung up" {
+			t.Errorf("CancelFrame.Reason = %q, want the reason carried from the worker frame", reason)
 		}
-		if _, ok := f.(*frames.ErrorFrame); ok {
-			sawError = true
+		if sawError {
+			t.Error("a deliberate cancellation should not surface as an ErrorFrame")
 		}
 	})
-
-	done := runTask(t, task)
-	task.QueueFrame(frames.NewTextFrame("go"))
-	waitDone(t, done)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if reason != "caller hung up" {
-		t.Errorf("CancelFrame.Reason = %q, want the reason carried from the worker frame", reason)
-	}
-	if sawError {
-		t.Error("a deliberate cancellation should not surface as an ErrorFrame")
-	}
 }
 
 // pacedEcho forwards frames after a short pause, so a test can be sure work is
@@ -221,87 +224,91 @@ func (p *pacedEcho) ProcessFrame(ctx context.Context, f frames.Frame, dir proces
 // come out the far end, the second is inside the pipeline, so the probe injected
 // behind it has to wait for it.
 func TestFlushProbeRoundTrip(t *testing.T) {
-	var mu sync.Mutex
-	var seen []string
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var seen []string
 
-	up := make(chan struct{})
-	first := make(chan struct{})
-	var startOnce, firstOnce sync.Once
-	pipe := pipeline.New(newPacedEcho())
-	task := pipeline.NewWorker(pipe, pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		if _, ok := f.(*frames.StartFrame); ok {
-			startOnce.Do(func() { close(up) })
-		}
-		if tf, ok := f.(*frames.TextFrame); ok {
-			mu.Lock()
-			seen = append(seen, tf.Text)
-			mu.Unlock()
-			if tf.Text == "first" {
-				firstOnce.Do(func() { close(first) })
+		up := make(chan struct{})
+		first := make(chan struct{})
+		var startOnce, firstOnce sync.Once
+		pipe := pipeline.New(newPacedEcho())
+		task := pipeline.NewWorker(pipe, pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if _, ok := f.(*frames.StartFrame); ok {
+				startOnce.Do(func() { close(up) })
 			}
+			if tf, ok := f.(*frames.TextFrame); ok {
+				mu.Lock()
+				seen = append(seen, tf.Text)
+				mu.Unlock()
+				if tf.Text == "first" {
+					firstOnce.Do(func() { close(first) })
+				}
+			}
+		})
+
+		done := runTask(t, task)
+		started(t, up)
+
+		task.QueueFrame(frames.NewTextFrame("first"))
+		task.QueueFrame(frames.NewTextFrame("second"))
+		started(t, first)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := task.Flush(ctx); err != nil {
+			t.Fatalf("Flush() = %v, want the probe to complete its round trip", err)
 		}
+		// The frames are through the pipeline, but reporting them is an event and
+		// so runs off the frame path; wait for what has been reported to be handled
+		// before reading what the handler collected.
+		task.Events().Cleanup(ctx)
+
+		mu.Lock()
+		got := append([]string(nil), seen...)
+		mu.Unlock()
+		if len(got) != 2 || got[0] != "first" || got[1] != "second" {
+			t.Errorf("frames processed at flush = %v, want the in-flight frames done", got)
+		}
+
+		task.StopWhenDone()
+		waitDone(t, done)
 	})
-
-	done := runTask(t, task)
-	started(t, up)
-
-	task.QueueFrame(frames.NewTextFrame("first"))
-	task.QueueFrame(frames.NewTextFrame("second"))
-	started(t, first)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if err := task.Flush(ctx); err != nil {
-		t.Fatalf("Flush() = %v, want the probe to complete its round trip", err)
-	}
-	// The frames are through the pipeline, but reporting them is an event and
-	// so runs off the frame path; wait for what has been reported to be handled
-	// before reading what the handler collected.
-	task.Events().Cleanup(ctx)
-
-	mu.Lock()
-	got := append([]string(nil), seen...)
-	mu.Unlock()
-	if len(got) != 2 || got[0] != "first" || got[1] != "second" {
-		t.Errorf("frames processed at flush = %v, want the in-flight frames done", got)
-	}
-
-	task.StopWhenDone()
-	waitDone(t, done)
 }
 
 // TestFlushProbeMakesTheTripTwice checks the probe passes a processor in the
 // middle of the pipeline three times: down to the sink, back up to the source,
 // and down again. Only the second arrival at the sink settles it.
 func TestFlushProbeMakesTheTripTwice(t *testing.T) {
-	up := make(chan struct{})
-	var once sync.Once
-	spy := newFlushSpy()
-	task := pipeline.NewWorker(pipeline.New(spy), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		if _, ok := f.(*frames.StartFrame); ok {
-			once.Do(func() { close(up) })
+	synctest.Test(t, func(t *testing.T) {
+		up := make(chan struct{})
+		var once sync.Once
+		spy := newFlushSpy()
+		task := pipeline.NewWorker(pipeline.New(spy), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if _, ok := f.(*frames.StartFrame); ok {
+				once.Do(func() { close(up) })
+			}
+		})
+		done := runTask(t, task)
+		started(t, up)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := task.Flush(ctx); err != nil {
+			t.Fatalf("Flush: %v", err)
 		}
+		if got := spy.probes(); got != 3 {
+			t.Errorf("probe passes = %d, want 3 (down, up, down)", got)
+		}
+
+		task.StopWhenDone()
+		waitDone(t, done)
 	})
-	done := runTask(t, task)
-	started(t, up)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := task.Flush(ctx); err != nil {
-		t.Fatalf("Flush: %v", err)
-	}
-	if got := spy.probes(); got != 3 {
-		t.Errorf("probe passes = %d, want 3 (down, up, down)", got)
-	}
-
-	task.StopWhenDone()
-	waitDone(t, done)
 }
 
 // TestFlushWaitsForWorkStartedAtTheTurnaround checks the probe waits for work
@@ -312,36 +319,38 @@ func TestFlushProbeMakesTheTripTwice(t *testing.T) {
 // that settled at the source would return while the response was still in
 // flight.
 func TestFlushWaitsForWorkStartedAtTheTurnaround(t *testing.T) {
-	up := make(chan struct{})
-	var once sync.Once
+	synctest.Test(t, func(t *testing.T) {
+		up := make(chan struct{})
+		var once sync.Once
 
-	// Recorded by a processor at the end of the pipeline rather than by an
-	// event, so what the flush is asserted against is what has actually been
-	// through rather than what has been reported.
-	rec := newTextRecorder()
-	task := pipeline.NewWorker(pipeline.New(newTurnaround(), rec), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		if _, ok := f.(*frames.StartFrame); ok {
-			once.Do(func() { close(up) })
+		// Recorded by a processor at the end of the pipeline rather than by an
+		// event, so what the flush is asserted against is what has actually been
+		// through rather than what has been reported.
+		rec := newTextRecorder()
+		task := pipeline.NewWorker(pipeline.New(newTurnaround(), rec), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if _, ok := f.(*frames.StartFrame); ok {
+				once.Do(func() { close(up) })
+			}
+		})
+		done := runTask(t, task)
+		started(t, up)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := task.Flush(ctx); err != nil {
+			t.Fatalf("Flush: %v", err)
 		}
+
+		if arrived := slices.Contains(rec.texts(), "late"); !arrived {
+			t.Error("the flush settled while work started at the turnaround was still on its way down")
+		}
+
+		task.StopWhenDone()
+		waitDone(t, done)
 	})
-	done := runTask(t, task)
-	started(t, up)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := task.Flush(ctx); err != nil {
-		t.Fatalf("Flush: %v", err)
-	}
-
-	if arrived := slices.Contains(rec.texts(), "late"); !arrived {
-		t.Error("the flush settled while work started at the turnaround was still on its way down")
-	}
-
-	task.StopWhenDone()
-	waitDone(t, done)
 }
 
 // textRecorder records the text frames that reach it, in order.
@@ -441,37 +450,39 @@ func (p *flushSpy) probes() int {
 // QueueFrame before the call is covered by the flush. Injected straight into the
 // pipeline it would jump the queue and report a drain that had not happened.
 func TestFlushWaitsForFramesAlreadyQueued(t *testing.T) {
-	up := make(chan struct{})
-	var once sync.Once
+	synctest.Test(t, func(t *testing.T) {
+		up := make(chan struct{})
+		var once sync.Once
 
-	rec := newTextRecorder()
-	task := pipeline.NewWorker(
-		pipeline.New(newHoldText(150*time.Millisecond), rec), pipeline.WorkerConfig{
-			ReachedDownstreamFilter: pipeline.AnyFrame,
+		rec := newTextRecorder()
+		task := pipeline.NewWorker(
+			pipeline.New(newHoldText(150*time.Millisecond), rec), pipeline.WorkerConfig{
+				ReachedDownstreamFilter: pipeline.AnyFrame,
+			})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if _, ok := f.(*frames.StartFrame); ok {
+				once.Do(func() { close(up) })
+			}
 		})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		if _, ok := f.(*frames.StartFrame); ok {
-			once.Do(func() { close(up) })
+		done := runTask(t, task)
+		started(t, up)
+
+		task.QueueFrame(frames.NewTextFrame("one"))
+		task.QueueFrame(frames.NewTextFrame("two"))
+
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := task.Flush(ctx); err != nil {
+			t.Fatalf("Flush: %v", err)
 		}
+
+		if got := rec.texts(); len(got) != 2 {
+			t.Errorf("frames through by the time the flush settled = %v, want both", got)
+		}
+
+		task.StopWhenDone()
+		waitDone(t, done)
 	})
-	done := runTask(t, task)
-	started(t, up)
-
-	task.QueueFrame(frames.NewTextFrame("one"))
-	task.QueueFrame(frames.NewTextFrame("two"))
-
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := task.Flush(ctx); err != nil {
-		t.Fatalf("Flush: %v", err)
-	}
-
-	if got := rec.texts(); len(got) != 2 {
-		t.Errorf("frames through by the time the flush settled = %v, want both", got)
-	}
-
-	task.StopWhenDone()
-	waitDone(t, done)
 }
 
 // holdText delays each text frame, so a flush has something slow to wait for.
@@ -499,19 +510,21 @@ func (p *holdText) ProcessFrame(ctx context.Context, f frames.Frame, dir process
 // TestFlushHonorsContext checks Flush gives up when its context is canceled
 // rather than blocking forever on a pipeline that never drains.
 func TestFlushHonorsContext(t *testing.T) {
-	pipe := pipeline.New(newEcho())
-	task := pipeline.NewWorker(pipe, pipeline.WorkerConfig{})
+	synctest.Test(t, func(t *testing.T) {
+		pipe := pipeline.New(newEcho())
+		task := pipeline.NewWorker(pipe, pipeline.WorkerConfig{})
 
-	done := runTask(t, task)
+		done := runTask(t, task)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := task.Flush(ctx); err == nil {
-		t.Error("Flush() = nil, want the canceled context's error")
-	}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := task.Flush(ctx); err == nil {
+			t.Error("Flush() = nil, want the canceled context's error")
+		}
 
-	task.StopWhenDone()
-	waitDone(t, done)
+		task.StopWhenDone()
+		waitDone(t, done)
+	})
 }
 
 // startBlocker holds the StartFrame so it never reaches the sink, standing in
@@ -544,35 +557,37 @@ func (b *startBlocker) ProcessFrame(ctx context.Context, f frames.Frame, dir pro
 // still coming up ends the run. The pipeline never started, so it is only
 // cleaned up: no CancelFrame is pushed, so nothing waits for one to time out.
 func TestCancelBeforeStartReachesSink(t *testing.T) {
-	blocker := newStartBlocker()
-	task := pipeline.NewWorker(pipeline.New(blocker), pipeline.WorkerConfig{
-		CancelTimeout: 100 * time.Millisecond,
+	synctest.Test(t, func(t *testing.T) {
+		blocker := newStartBlocker()
+		task := pipeline.NewWorker(pipeline.New(blocker), pipeline.WorkerConfig{
+			CancelTimeout: 100 * time.Millisecond,
+		})
+
+		timedOut := make(chan frames.Frame, 4)
+		event.On(&task.Registry, pipeline.EventPipelineTimeout, func(_ context.Context, f frames.Frame) {
+			timedOut <- f
+		})
+
+		done := runTask(t, task)
+
+		<-blocker.reached
+		task.Cancel(t.Context(), "")
+
+		// The blocker is still wedged inside ProcessFrame, which no context
+		// cancellation can reach, so teardown has to wait out its bound before the
+		// run can return.
+		waitDoneWithin(t, done, 10*time.Second)
+		if !task.HasFinished() {
+			t.Error("HasFinished() = false, want true")
+		}
+
+		select {
+		case f := <-timedOut:
+			t.Errorf("the worker reported a timeout for %T, want none", f)
+		default:
+		}
+		close(blocker.release)
 	})
-
-	timedOut := make(chan frames.Frame, 4)
-	event.On(&task.Registry, pipeline.EventPipelineTimeout, func(_ context.Context, f frames.Frame) {
-		timedOut <- f
-	})
-
-	done := runTask(t, task)
-
-	<-blocker.reached
-	task.Cancel(t.Context(), "")
-
-	// The blocker is still wedged inside ProcessFrame, which no context
-	// cancellation can reach, so teardown has to wait out its bound before the
-	// run can return.
-	waitDoneWithin(t, done, 10*time.Second)
-	if !task.HasFinished() {
-		t.Error("HasFinished() = false, want true")
-	}
-
-	select {
-	case f := <-timedOut:
-		t.Errorf("the worker reported a timeout for %T, want none", f)
-	default:
-	}
-	close(blocker.release)
 }
 
 // cancelSwallower drops the CancelFrame, so it never reaches the sink.
@@ -601,66 +616,70 @@ func (c *cancelSwallower) ProcessFrame(ctx context.Context, f frames.Frame, dir 
 // Canceling is what a caller reaches for when something has already gone wrong,
 // so it must not be the thing that hangs.
 func TestCancelTimesOutOnASwallowedFrame(t *testing.T) {
-	startedCh := make(chan struct{})
-	var (
-		mu       sync.Mutex
-		finished frames.Frame
-	)
-	task := pipeline.NewWorker(pipeline.New(newCancelSwallower()), pipeline.WorkerConfig{
-		CancelTimeout: 100 * time.Millisecond,
-	})
-	event.On(&task.Registry, pipeline.EventPipelineFinished, func(_ context.Context, f frames.Frame) {
+	synctest.Test(t, func(t *testing.T) {
+		startedCh := make(chan struct{})
+		var (
+			mu       sync.Mutex
+			finished frames.Frame
+		)
+		task := pipeline.NewWorker(pipeline.New(newCancelSwallower()), pipeline.WorkerConfig{
+			CancelTimeout: 100 * time.Millisecond,
+		})
+		event.On(&task.Registry, pipeline.EventPipelineFinished, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			finished = f
+			mu.Unlock()
+		})
+		// Canceled once the pipeline has started. The StartFrame reaching the sink
+		// is reported a step before the pipeline counts as started, and a cancel
+		// landing in between stops a pipeline that never started, which reports no
+		// finish.
+		event.On(&task.Registry, pipeline.EventPipelineStarted, func(context.Context, *frames.StartFrame) {
+			close(startedCh)
+		})
+
+		done := runTask(t, task)
+		started(t, startedCh)
+		task.Cancel(t.Context(), "")
+
+		waitDone(t, done)
+
 		mu.Lock()
-		finished = f
-		mu.Unlock()
+		defer mu.Unlock()
+		if _, ok := finished.(*frames.CancelFrame); !ok {
+			t.Errorf("OnPipelineFinished frame = %v, want a CancelFrame", finished)
+		}
 	})
-	// Canceled once the pipeline has started. The StartFrame reaching the sink
-	// is reported a step before the pipeline counts as started, and a cancel
-	// landing in between stops a pipeline that never started, which reports no
-	// finish.
-	event.On(&task.Registry, pipeline.EventPipelineStarted, func(context.Context, *frames.StartFrame) {
-		close(startedCh)
-	})
-
-	done := runTask(t, task)
-	started(t, startedCh)
-	task.Cancel(t.Context(), "")
-
-	waitDone(t, done)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if _, ok := finished.(*frames.CancelFrame); !ok {
-		t.Errorf("OnPipelineFinished frame = %v, want a CancelFrame", finished)
-	}
 }
 
 // TestPipelineFinishedReportsTheEndFrame checks the finished handler reports a
 // graceful shutdown too, and reports it once.
 func TestPipelineFinishedReportsTheEndFrame(t *testing.T) {
-	var (
-		mu    sync.Mutex
-		calls []frames.Frame
-	)
-	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{})
-	event.On(&task.Registry, pipeline.EventPipelineFinished, func(_ context.Context, f frames.Frame) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			mu    sync.Mutex
+			calls []frames.Frame
+		)
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{})
+		event.On(&task.Registry, pipeline.EventPipelineFinished, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			calls = append(calls, f)
+			mu.Unlock()
+		})
+
+		done := runTask(t, task)
+		task.StopWhenDone()
+		waitDone(t, done)
+
 		mu.Lock()
-		calls = append(calls, f)
-		mu.Unlock()
+		defer mu.Unlock()
+		if len(calls) != 1 {
+			t.Fatalf("OnPipelineFinished called %d times, want 1: %v", len(calls), calls)
+		}
+		if _, ok := calls[0].(*frames.EndFrame); !ok {
+			t.Errorf("OnPipelineFinished frame = %v, want an EndFrame", calls[0])
+		}
 	})
-
-	done := runTask(t, task)
-	task.StopWhenDone()
-	waitDone(t, done)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(calls) != 1 {
-		t.Fatalf("OnPipelineFinished called %d times, want 1: %v", len(calls), calls)
-	}
-	if _, ok := calls[0].(*frames.EndFrame); !ok {
-		t.Errorf("OnPipelineFinished frame = %v, want an EndFrame", calls[0])
-	}
 }
 
 // cleanupCounter records whether the pipeline tore it down.
@@ -780,41 +799,43 @@ func (r *frameRecorder) wasCleaned() bool {
 // close what it had open, rather than being stopped where it stands and left to
 // its own timeouts.
 func TestCancelingTheContextShutsThePipelineDown(t *testing.T) {
-	rec := newFrameRecorder()
-	startedCh := make(chan struct{})
-	var once sync.Once
-	task := pipeline.NewWorker(pipeline.New(rec), pipeline.WorkerConfig{
-		CancelTimeout: time.Second,
-	})
-	// Canceled once the pipeline has started: the StartFrame reaching the sink
-	// is reported a step before the pipeline counts as started, and a cancel
-	// landing in between stops a pipeline that never started.
-	event.On(&task.Registry, pipeline.EventPipelineStarted,
-		func(context.Context, *frames.StartFrame) { once.Do(func() { close(startedCh) }) })
+	synctest.Test(t, func(t *testing.T) {
+		rec := newFrameRecorder()
+		startedCh := make(chan struct{})
+		var once sync.Once
+		task := pipeline.NewWorker(pipeline.New(rec), pipeline.WorkerConfig{
+			CancelTimeout: time.Second,
+		})
+		// Canceled once the pipeline has started: the StartFrame reaching the sink
+		// is reported a step before the pipeline counts as started, and a cancel
+		// landing in between stops a pipeline that never started.
+		event.On(&task.Registry, pipeline.EventPipelineStarted,
+			func(context.Context, *frames.StartFrame) { once.Do(func() { close(startedCh) }) })
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- task.Run(ctx, workers.Params{}) }()
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- task.Run(ctx, workers.Params{}) }()
 
-	started(t, startedCh)
-	cancel()
+		started(t, startedCh)
+		cancel()
 
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("Run() = %v, want the context's error reported to the caller", err)
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("Run() = %v, want the context's error reported to the caller", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the run did not finish after its context was canceled")
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the run did not finish after its context was canceled")
-	}
 
-	if !rec.sawCancel() {
-		t.Error("the processor never saw a CancelFrame, so it was stopped rather than told")
-	}
-	if !rec.wasCleaned() {
-		t.Error("the processor was not cleaned up")
-	}
-	if !task.HasFinished() {
-		t.Error("HasFinished() = false, want true")
-	}
+		if !rec.sawCancel() {
+			t.Error("the processor never saw a CancelFrame, so it was stopped rather than told")
+		}
+		if !rec.wasCleaned() {
+			t.Error("the processor was not cleaned up")
+		}
+		if !task.HasFinished() {
+			t.Error("HasFinished() = false, want true")
+		}
+	})
 }

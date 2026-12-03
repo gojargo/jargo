@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -102,115 +103,127 @@ func tags(fs []frames.Frame) []string {
 }
 
 func TestSyncParallelNoBranches(t *testing.T) {
-	if _, err := pipeline.NewSyncParallel(pipeline.FrameOrderArrival); err == nil {
-		t.Fatal("NewSyncParallel() with no branches: want error, got nil")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if _, err := pipeline.NewSyncParallel(pipeline.FrameOrderArrival); err == nil {
+			t.Fatal("NewSyncParallel() with no branches: want error, got nil")
+		}
+	})
 }
 
 func TestSyncParallelDedupMultipleFrames(t *testing.T) {
-	// The same frame comes out of both branches unchanged, so it must escape once.
-	spp, err := pipeline.NewSyncParallel(pipeline.FrameOrderArrival,
-		[]processor.Processor{newEcho()},
-		[]processor.Processor{newEcho()},
-	)
-	if err != nil {
-		t.Fatalf("NewSyncParallel: %v", err)
-	}
-
-	got := runSyncParallel(t, spp, []frames.Frame{
-		frames.NewTextFrame("one"), frames.NewTextFrame("two"),
-	})
-
-	var texts []string
-	for _, f := range got {
-		if tf, ok := f.(*frames.TextFrame); ok {
-			texts = append(texts, tf.Text)
+	synctest.Test(t, func(t *testing.T) {
+		// The same frame comes out of both branches unchanged, so it must escape once.
+		spp, err := pipeline.NewSyncParallel(pipeline.FrameOrderArrival,
+			[]processor.Processor{newEcho()},
+			[]processor.Processor{newEcho()},
+		)
+		if err != nil {
+			t.Fatalf("NewSyncParallel: %v", err)
 		}
-	}
-	if len(texts) != 2 || texts[0] != "one" || texts[1] != "two" {
-		t.Errorf("downstream texts = %v, want [one two]", texts)
-	}
+
+		got := runSyncParallel(t, spp, []frames.Frame{
+			frames.NewTextFrame("one"), frames.NewTextFrame("two"),
+		})
+
+		var texts []string
+		for _, f := range got {
+			if tf, ok := f.(*frames.TextFrame); ok {
+				texts = append(texts, tf.Text)
+			}
+		}
+		if len(texts) != 2 || texts[0] != "one" || texts[1] != "two" {
+			t.Errorf("downstream texts = %v, want [one two]", texts)
+		}
+	})
 }
 
 func TestSyncParallelArrivalOrder(t *testing.T) {
-	// In arrival order a slow first branch's output lands after a fast second
-	// branch's, in each batch.
-	spp, err := pipeline.NewSyncParallel(pipeline.FrameOrderArrival,
-		[]processor.Processor{newEmitTagged("slow", 50*time.Millisecond)},
-		[]processor.Processor{newEmitTagged("fast", 0)},
-	)
-	if err != nil {
-		t.Fatalf("NewSyncParallel: %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		// In arrival order a slow first branch's output lands after a fast second
+		// branch's, in each batch.
+		spp, err := pipeline.NewSyncParallel(pipeline.FrameOrderArrival,
+			[]processor.Processor{newEmitTagged("slow", 50*time.Millisecond)},
+			[]processor.Processor{newEmitTagged("fast", 0)},
+		)
+		if err != nil {
+			t.Fatalf("NewSyncParallel: %v", err)
+		}
 
-	got := tags(runSyncParallel(t, spp, []frames.Frame{
-		frames.NewTextFrame("one"), frames.NewTextFrame("two"),
-	}))
+		got := tags(runSyncParallel(t, spp, []frames.Frame{
+			frames.NewTextFrame("one"), frames.NewTextFrame("two"),
+		}))
 
-	want := []string{"fast", "slow", "fast", "slow"}
-	if !equalStrings(got, want) {
-		t.Errorf("tags = %v, want %v", got, want)
-	}
+		want := []string{"fast", "slow", "fast", "slow"}
+		if !equalStrings(got, want) {
+			t.Errorf("tags = %v, want %v", got, want)
+		}
+	})
 }
 
 func TestSyncParallelPipelineOrder(t *testing.T) {
-	// In branch order each batch follows the order the branches were declared in,
-	// however fast each one is.
-	spp, err := pipeline.NewSyncParallel(pipeline.FrameOrderPipeline,
-		[]processor.Processor{newEmitTagged("slow", 50*time.Millisecond)},
-		[]processor.Processor{newEmitTagged("fast", 0)},
-	)
-	if err != nil {
-		t.Fatalf("NewSyncParallel: %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		// In branch order each batch follows the order the branches were declared in,
+		// however fast each one is.
+		spp, err := pipeline.NewSyncParallel(pipeline.FrameOrderPipeline,
+			[]processor.Processor{newEmitTagged("slow", 50*time.Millisecond)},
+			[]processor.Processor{newEmitTagged("fast", 0)},
+		)
+		if err != nil {
+			t.Fatalf("NewSyncParallel: %v", err)
+		}
 
-	got := tags(runSyncParallel(t, spp, []frames.Frame{
-		frames.NewTextFrame("one"), frames.NewTextFrame("two"),
-	}))
+		got := tags(runSyncParallel(t, spp, []frames.Frame{
+			frames.NewTextFrame("one"), frames.NewTextFrame("two"),
+		}))
 
-	want := []string{"slow", "fast", "slow", "fast"}
-	if !equalStrings(got, want) {
-		t.Errorf("tags = %v, want %v", got, want)
-	}
+		want := []string{"slow", "fast", "slow", "fast"}
+		if !equalStrings(got, want) {
+			t.Errorf("tags = %v, want %v", got, want)
+		}
+	})
 }
 
 func TestSyncParallelDefaultOrderIsArrival(t *testing.T) {
-	var order pipeline.FrameOrder
-	if order != pipeline.FrameOrderArrival {
-		t.Errorf("zero FrameOrder = %v, want FrameOrderArrival", order)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		var order pipeline.FrameOrder
+		if order != pipeline.FrameOrderArrival {
+			t.Errorf("zero FrameOrder = %v, want FrameOrderArrival", order)
+		}
+	})
 }
 
 func TestSyncParallelReleasesOutputBeforeEnd(t *testing.T) {
-	// A branch that produces output as the EndFrame passes still gets that output
-	// out, and the EndFrame itself still reaches the end of the pipeline.
-	spp, err := pipeline.NewSyncParallel(pipeline.FrameOrderArrival,
-		[]processor.Processor{newEmitOnEnd("before-end")},
-		[]processor.Processor{newEcho()},
-	)
-	if err != nil {
-		t.Fatalf("NewSyncParallel: %v", err)
-	}
-
-	got := runSyncParallel(t, spp, []frames.Frame{frames.NewTextFrame("hi")})
-
-	var sawTagged, sawEnd bool
-	for _, f := range got {
-		switch fr := f.(type) {
-		case *taggedFrame:
-			if fr.tag == "before-end" {
-				sawTagged = true
-			}
-		case *frames.EndFrame:
-			sawEnd = true
+	synctest.Test(t, func(t *testing.T) {
+		// A branch that produces output as the EndFrame passes still gets that output
+		// out, and the EndFrame itself still reaches the end of the pipeline.
+		spp, err := pipeline.NewSyncParallel(pipeline.FrameOrderArrival,
+			[]processor.Processor{newEmitOnEnd("before-end")},
+			[]processor.Processor{newEcho()},
+		)
+		if err != nil {
+			t.Fatalf("NewSyncParallel: %v", err)
 		}
-	}
-	if !sawTagged {
-		t.Error("output produced as the EndFrame passed never left the pipeline")
-	}
-	if !sawEnd {
-		t.Error("EndFrame never reached the end of the pipeline")
-	}
+
+		got := runSyncParallel(t, spp, []frames.Frame{frames.NewTextFrame("hi")})
+
+		var sawTagged, sawEnd bool
+		for _, f := range got {
+			switch fr := f.(type) {
+			case *taggedFrame:
+				if fr.tag == "before-end" {
+					sawTagged = true
+				}
+			case *frames.EndFrame:
+				sawEnd = true
+			}
+		}
+		if !sawTagged {
+			t.Error("output produced as the EndFrame passed never left the pipeline")
+		}
+		if !sawEnd {
+			t.Error("EndFrame never reached the end of the pipeline")
+		}
+	})
 }
 
 // emitOnEnd pushes a taggedFrame just before it forwards the EndFrame.

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -91,56 +92,62 @@ func outputTypes(fs []frames.Frame) []string {
 
 // An EndFrame comes out after the output a branch pushes when it ends.
 func TestSyncParallelEndFrameAfterBranchOutput(t *testing.T) {
-	spp, err := pipeline.NewSyncParallel(pipeline.FrameOrderArrival, []processor.Processor{newHoldUntilEnd()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := outputTypes(runSyncParallel(t, spp, []frames.Frame{frames.NewTextFrame("Hello")}))
-	if want := []string{"*frames.TextFrame", "*frames.EndFrame"}; !slices.Equal(got, want) {
-		t.Errorf("output %v, want %v", got, want)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		spp, err := pipeline.NewSyncParallel(pipeline.FrameOrderArrival, []processor.Processor{newHoldUntilEnd()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := outputTypes(runSyncParallel(t, spp, []frames.Frame{frames.NewTextFrame("Hello")}))
+		if want := []string{"*frames.TextFrame", "*frames.EndFrame"}; !slices.Equal(got, want) {
+			t.Errorf("output %v, want %v", got, want)
+		}
+	})
 }
 
 // An EndFrame comes out once, after the output of every branch, in either frame
 // order.
 func TestSyncParallelEndFrameAfterEveryBranchOutput(t *testing.T) {
-	for _, order := range []pipeline.FrameOrder{pipeline.FrameOrderArrival, pipeline.FrameOrderPipeline} {
-		spp, err := pipeline.NewSyncParallel(order,
-			[]processor.Processor{processor.NewIdentityFilter("Identity")},
-			[]processor.Processor{newHoldUntilEnd()},
-		)
-		if err != nil {
-			t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		for _, order := range []pipeline.FrameOrder{pipeline.FrameOrderArrival, pipeline.FrameOrderPipeline} {
+			spp, err := pipeline.NewSyncParallel(order,
+				[]processor.Processor{processor.NewIdentityFilter("Identity")},
+				[]processor.Processor{newHoldUntilEnd()},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := outputTypes(runSyncParallel(t, spp, []frames.Frame{frames.NewTextFrame("Hello")}))
+			if want := []string{"*frames.TextFrame", "*frames.TextFrame", "*frames.EndFrame"}; !slices.Equal(got, want) {
+				t.Errorf("order %d: output %v, want %v", order, got, want)
+			}
 		}
-		got := outputTypes(runSyncParallel(t, spp, []frames.Frame{frames.NewTextFrame("Hello")}))
-		if want := []string{"*frames.TextFrame", "*frames.TextFrame", "*frames.EndFrame"}; !slices.Equal(got, want) {
-			t.Errorf("order %d: output %v, want %v", order, got, want)
-		}
-	}
+	})
 }
 
 // A system frame comes out once, though every branch passes it on, in either
 // frame order.
 func TestSyncParallelSystemFramePushedOnce(t *testing.T) {
-	for _, order := range []pipeline.FrameOrder{pipeline.FrameOrderArrival, pipeline.FrameOrderPipeline} {
-		spp, err := pipeline.NewSyncParallel(order,
-			[]processor.Processor{processor.NewIdentityFilter("Identity")},
-			[]processor.Processor{processor.NewIdentityFilter("Identity")},
-		)
-		if err != nil {
-			t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		for _, order := range []pipeline.FrameOrder{pipeline.FrameOrderArrival, pipeline.FrameOrderPipeline} {
+			spp, err := pipeline.NewSyncParallel(order,
+				[]processor.Processor{processor.NewIdentityFilter("Identity")},
+				[]processor.Processor{processor.NewIdentityFilter("Identity")},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Paced so a system frame queued with data frames jumps ahead of them.
+			got := outputTypes(runSyncParallelPaced(t, spp, []frames.Frame{
+				frames.NewInputAudioRawFrame(make([]byte, 320), 16000, 1),
+				frames.NewTextFrame("one"),
+				frames.NewInputAudioRawFrame(make([]byte, 320), 16000, 1),
+			}))
+			want := []string{
+				"*frames.InputAudioRawFrame", "*frames.TextFrame", "*frames.InputAudioRawFrame", "*frames.EndFrame",
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("order %d: output %v, want %v", order, got, want)
+			}
 		}
-		// Paced so a system frame queued with data frames jumps ahead of them.
-		got := outputTypes(runSyncParallelPaced(t, spp, []frames.Frame{
-			frames.NewInputAudioRawFrame(make([]byte, 320), 16000, 1),
-			frames.NewTextFrame("one"),
-			frames.NewInputAudioRawFrame(make([]byte, 320), 16000, 1),
-		}))
-		want := []string{
-			"*frames.InputAudioRawFrame", "*frames.TextFrame", "*frames.InputAudioRawFrame", "*frames.EndFrame",
-		}
-		if !slices.Equal(got, want) {
-			t.Errorf("order %d: output %v, want %v", order, got, want)
-		}
-	}
+	})
 }

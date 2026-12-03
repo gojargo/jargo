@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -74,31 +75,35 @@ func runThroughThree(t *testing.T, observers ...processor.Observer) []string {
 }
 
 func TestAnObserverThatHandlesAFrameOnceIsToldOnce(t *testing.T) {
-	o := &pushRecorder{everyPush: false}
-	runThroughThree(t, o)
-	got := o.recorded()
-	if len(got) != 1 || !got[0].firstPush {
-		t.Fatalf("got %+v, want the first push alone", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		o := &pushRecorder{everyPush: false}
+		runThroughThree(t, o)
+		got := o.recorded()
+		if len(got) != 1 || !got[0].firstPush {
+			t.Fatalf("got %+v, want the first push alone", got)
+		}
+	})
 }
 
 func TestAnObserverGetsEveryHopByDefault(t *testing.T) {
-	o := &pushRecorder{everyPush: true}
-	names := runThroughThree(t, o)
-	got := o.recorded()
-	sources := make([]string, 0, len(got))
-	for _, p := range got {
-		sources = append(sources, p.source)
-	}
-	for _, n := range names {
-		if !slices.ContainsFunc(sources, func(s string) bool { return strings.HasPrefix(s, n+"#") }) {
-			t.Errorf("no push from %q in %v", n, sources)
+	synctest.Test(t, func(t *testing.T) {
+		o := &pushRecorder{everyPush: true}
+		names := runThroughThree(t, o)
+		got := o.recorded()
+		sources := make([]string, 0, len(got))
+		for _, p := range got {
+			sources = append(sources, p.source)
 		}
-	}
-	// Only the first push is marked as such.
-	for i, p := range got {
-		if p.firstPush != (i == 0) {
-			t.Fatalf("push %d first=%v, want only the first marked: %+v", i, p.firstPush, got)
+		for _, n := range names {
+			if !slices.ContainsFunc(sources, func(s string) bool { return strings.HasPrefix(s, n+"#") }) {
+				t.Errorf("no push from %q in %v", n, sources)
+			}
 		}
-	}
+		// Only the first push is marked as such.
+		for i, p := range got {
+			if p.firstPush != (i == 0) {
+				t.Fatalf("push %d first=%v, want only the first marked: %+v", i, p.firstPush, got)
+			}
+		}
+	})
 }

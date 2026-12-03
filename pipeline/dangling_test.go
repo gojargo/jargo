@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -62,26 +63,28 @@ func (s *syncBuffer) String() string {
 // A task still running when the worker finishes is reported, unless the worker
 // was told not to look.
 func TestDanglingTasksAreReported(t *testing.T) {
-	for _, check := range []bool{true, false} {
-		var logs syncBuffer
-		previous := slog.Default()
-		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	synctest.Test(t, func(t *testing.T) {
+		for _, check := range []bool{true, false} {
+			var logs syncBuffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 
-		release, cancel := context.WithCancel(context.Background())
-		w := pipeline.NewWorker(pipeline.New(newLingerer(release)), pipeline.WorkerConfig{CheckDanglingTasks: &check})
-		done := make(chan error, 1)
-		go func() { done <- w.Run(context.Background(), workers.Params{}) }()
-		w.StopWhenDone()
-		<-done
-		cancel()
-		slog.SetDefault(previous)
+			release, cancel := context.WithCancel(context.Background())
+			w := pipeline.NewWorker(pipeline.New(newLingerer(release)), pipeline.WorkerConfig{CheckDanglingTasks: &check})
+			done := make(chan error, 1)
+			go func() { done <- w.Run(context.Background(), workers.Params{}) }()
+			w.StopWhenDone()
+			<-done
+			cancel()
+			slog.SetDefault(previous)
 
-		reported := strings.Contains(logs.String(), "dangling tasks detected") &&
-			strings.Contains(logs.String(), "forgotten")
-		if reported != check {
-			t.Errorf("check %v: dangling task reported: %v\n%s", check, reported, logs.String())
+			reported := strings.Contains(logs.String(), "dangling tasks detected") &&
+				strings.Contains(logs.String(), "forgotten")
+			if reported != check {
+				t.Errorf("check %v: dangling task reported: %v\n%s", check, reported, logs.String())
+			}
 		}
-	}
+	})
 }
 
 // taskManagerProbe records the task manager it was set up with.
@@ -112,35 +115,37 @@ func (p *taskManagerProbe) ProcessFrame(ctx context.Context, f frames.Frame, dir
 // A worker given a task manager runs its session on it, whatever it is run
 // with, and reports the tasks left on it.
 func TestWorkerRunsOnTheTaskManagerItIsGiven(t *testing.T) {
-	var logs syncBuffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	defer slog.SetDefault(previous)
+	synctest.Test(t, func(t *testing.T) {
+		var logs syncBuffer
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+		defer slog.SetDefault(previous)
 
-	loop := tasks.New(tasks.Config{})
-	defer loop.Close()
-	tm := tasks.NewManager(loop)
-	release, cancel := context.WithCancel(context.Background())
-	defer cancel()
+		loop := tasks.New(tasks.Config{})
+		defer loop.Close()
+		tm := tasks.NewManager(loop)
+		release, cancel := context.WithCancel(context.Background())
+		defer cancel()
 
-	probe := newTaskManagerProbe()
-	w := pipeline.NewWorker(pipeline.New(probe, newLingerer(release)), pipeline.WorkerConfig{TaskManager: tm})
-	if w.TaskManager() != tm {
-		t.Error("the worker built a task manager of its own")
-	}
+		probe := newTaskManagerProbe()
+		w := pipeline.NewWorker(pipeline.New(probe, newLingerer(release)), pipeline.WorkerConfig{TaskManager: tm})
+		if w.TaskManager() != tm {
+			t.Error("the worker built a task manager of its own")
+		}
 
-	done := make(chan error, 1)
-	go func() { done <- w.Run(context.Background(), workers.Params{TaskManager: tasks.NewManager(nil)}) }()
-	w.StopWhenDone()
-	<-done
+		done := make(chan error, 1)
+		go func() { done <- w.Run(context.Background(), workers.Params{TaskManager: tasks.NewManager(nil)}) }()
+		w.StopWhenDone()
+		<-done
 
-	probe.mu.Lock()
-	got := probe.tm
-	probe.mu.Unlock()
-	if got != tm {
-		t.Error("the processors were not set up with the task manager the worker was given")
-	}
-	if !strings.Contains(logs.String(), "dangling tasks detected") {
-		t.Errorf("the task left on the given task manager was not reported\n%s", logs.String())
-	}
+		probe.mu.Lock()
+		got := probe.tm
+		probe.mu.Unlock()
+		if got != tm {
+			t.Error("the processors were not set up with the task manager the worker was given")
+		}
+		if !strings.Contains(logs.String(), "dangling tasks detected") {
+			t.Errorf("the task left on the given task manager was not reported\n%s", logs.String())
+		}
+	})
 }
