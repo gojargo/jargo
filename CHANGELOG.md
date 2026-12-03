@@ -618,6 +618,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   bus, from its own handler, and a handler ignoring its context held `Stop` up
   for as long as it ran.
 
+- **A toolset crossing a network bus on its own goes through the toolset
+  adapter** (bus, experimental). `bus.NewJSONSerializer` registers it by
+  default, as it did the conversation's, so an `LLMSetToolsFrame` or a
+  `frames.ToolsSchema` in a payload crosses in the same `standard_tools` and
+  `custom_tools` form a conversation's toolset does. It crossed as its Go
+  fields, walking each tool's `Cleanup` resource by reflection, and arrived
+  with that resource as a map the LLM service reported and ignored. An adapter
+  registered against a pointer now also serves a field holding its type by
+  value.
+
 - **A float stays a float across a network bus** (bus, experimental).
   `bus.JSONSerializer` writes a float with a fractional part or an exponent
   (`2.0`, `1e+16`), as other JSON peers on a bus do, where it wrote a whole one

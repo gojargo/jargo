@@ -59,6 +59,7 @@ func NewJSONSerializer(types *TypeRegistry) *JSONSerializer {
 	}
 	s := &JSONSerializer{types: types, adapters: map[reflect.Type]TypeAdapter{}}
 	s.RegisterAdapter(&frameContextSample{}, contextAdapter{})
+	s.RegisterAdapter(&frames.ToolsSchema{}, toolsAdapter{})
 	return s
 }
 
@@ -75,8 +76,13 @@ func (s *JSONSerializer) RegisterAdapter(sample any, a TypeAdapter) {
 	s.adapters[t] = a
 }
 
-// adapterFor returns the adapter registered for a value's type, if any.
+// adapterFor returns the adapter registered for a type, if any. A type held by
+// value has the adapter registered against its pointer, since a toolset sits in
+// a frame's field as a value as often as it is passed around by pointer.
 func (s *JSONSerializer) adapterFor(t reflect.Type) (TypeAdapter, bool) {
+	if t.Kind() != reflect.Pointer {
+		t = reflect.PointerTo(t)
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	a, ok := s.adapters[t]
@@ -171,7 +177,14 @@ func (s *JSONSerializer) serializeValue(v any) (any, error) {
 		if !known {
 			return nil, fmt.Errorf("%w: %s", ErrUnnamedType, rv.Type())
 		}
-		data, err := adapter.Serialize(v, s.serializeValue)
+		obj := v
+		if rv.Kind() != reflect.Pointer {
+			// An adapter is handed what it was registered against: a pointer.
+			ptr := reflect.New(rv.Type())
+			ptr.Elem().Set(rv)
+			obj = ptr.Interface()
+		}
+		data, err := adapter.Serialize(obj, s.serializeValue)
 		if err != nil {
 			return nil, err
 		}
@@ -519,6 +532,12 @@ func (s *JSONSerializer) assign(fv reflect.Value, raw any) error {
 
 	if val.Type().AssignableTo(fv.Type()) {
 		fv.Set(val)
+		return nil
+	}
+	// A named value is rebuilt as a pointer to it, and a field may hold it by
+	// value.
+	if val.Kind() == reflect.Pointer && !val.IsNil() && val.Elem().Type().AssignableTo(fv.Type()) {
+		fv.Set(val.Elem())
 		return nil
 	}
 	if val.Type().ConvertibleTo(fv.Type()) && fv.Kind() != reflect.Interface {
