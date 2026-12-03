@@ -445,6 +445,25 @@ func TestClassifierStopContextAddsTheAssistantsLastMessage(t *testing.T) {
 	}
 }
 
+// TestClassifierStopContextJoinsTheTextPartsOfTheAssistantsLastMessage checks
+// an assistant message carrying its content as parts is read by its text.
+func TestClassifierStopContextJoinsTheTextPartsOfTheAssistantsLastMessage(t *testing.T) {
+	convo := frames.NewLLMContext("Be brief.")
+	convo.AddMessage(frames.Message{Role: frames.RoleAssistant, Content: []frames.ContentPart{
+		{Type: frames.ContentPartText, Text: "Where would"},
+		{Type: frames.ContentPartImageURL, ImageURL: "https://example.com/map.png"},
+		{Type: frames.ContentPartText, Text: "you go?"},
+	}})
+	convo.AddUserMessage("hmm")
+	h := newClassifierHarness(t, ClassifierStopConfig{Context: convo, LongTimeout: 5 * time.Second}, 0, 0, "long")
+	h.say("that's interesting")
+
+	want := []map[string]string{{"assistant": "Where would you go?", "user": "that's interesting"}}
+	if got := h.asked(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("asked = %v, want %v", got, want)
+	}
+}
+
 func TestClassifierStopEachClassificationPushesItsMetrics(t *testing.T) {
 	h := newClassifierHarness(t, ClassifierStopConfig{}, 0, 0, "complete")
 	h.say("book a table.")

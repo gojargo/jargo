@@ -431,7 +431,8 @@ func (s *ClassifierStop) lastAssistantMessage() (string, bool) {
 		if m.Role != frames.RoleAssistant {
 			continue
 		}
-		return m.Text, m.Text != ""
+		text := m.StandardText()
+		return text, text != ""
 	}
 	return "", false
 }

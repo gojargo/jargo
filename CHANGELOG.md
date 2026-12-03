@@ -891,6 +891,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   500 tokens per image; a message carrying its content as parts cost only its
   structural overhead, so automatic summarization fired late, or never, on a
   conversation holding images.
+- **The turn classifier reads an assistant message carrying content parts.**
+  `turns.ClassifierStop` joins the text parts of the conversation's last
+  assistant message; it read `Message.Text` only, so the classifier was asked
+  about the user's words without the bot's last line.
 
 ## [1.1.0] - 2026-11-29
 
