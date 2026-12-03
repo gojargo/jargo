@@ -146,12 +146,9 @@ cover-html: require-coverprofile ## Open the coverage profile in a browser
 
 ##@ Build
 
-.PHONY: build-matrix
-build-matrix: ## Compile with cgo off and on
-	@echo "==> cgo-free (the default build)"
+.PHONY: build
+build: ## Compile everything with cgo off, as the container images build
 	CGO_ENABLED=0 $(GO) build ./...
-	@echo "==> cgo enabled"
-	CGO_ENABLED=1 $(GO) build ./...
 
 ##@ Benchmarks
 

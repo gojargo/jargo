@@ -12,6 +12,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Removed
 
+- **The cgo binding of the ONNX Runtime.** A build with cgo on used to bind
+  the runtime through Microsoft's Go binding, and only a build with cgo off
+  used the purego binding the release images ship. Every build now uses the
+  purego binding, so the tests, a developer's machine and the images run the
+  same code; the `github.com/microsoft/onnxruntime/go` dependency is gone. The
+  runtime is still located through `JARGO_ONNXRUNTIME_LIB` as before.
+- **`make build-matrix`**, which compiled the tree with cgo off and then on, is
+  now `make build`, with cgo off only: nothing in the tree depends on cgo.
 - **Release binaries.** A GitHub Release now carries the release notes only:
   the two example programs (`jargo-echo`, `jargo-voicebot`) are no longer built
   and attached, nor are the signed checksums that covered them. jargo is a

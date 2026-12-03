@@ -31,7 +31,6 @@ require (
 	github.com/joho/godotenv v1.5.1
 	github.com/livekit/protocol v1.55.0
 	github.com/livekit/server-sdk-go/v2 v2.20.1
-	github.com/microsoft/onnxruntime/go v0.0.0-20261006082247-e0227cb9d34a
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/petermattis/goid v0.0.0-20260918085751-abfca077860b
 	github.com/pion/interceptor v0.1.51

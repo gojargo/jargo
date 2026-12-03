@@ -3,14 +3,9 @@
 // and initialized here once for the whole process, and every model session is
 // created through New.
 //
-// The binding has two interchangeable backends, selected at build time:
-//
-//   - cgo build (the default): the C++ ONNX Runtime via its own Go binding,
-//     github.com/microsoft/onnxruntime/go.
-//   - CGO_ENABLED=0 build: the same runtime via ebitengine/purego, calling the
-//     ONNX Runtime C API with no cgo. See backend_purego.go.
-//
-// Either way the runtime is loaded at run time from its shared library
+// The binding calls the ONNX Runtime C API through ebitengine/purego, with no
+// cgo (see backend_purego.go), so every build runs the same code whether cgo is
+// on or off. The runtime is loaded at run time from its shared library
 // (libonnxruntime.so / .dylib / onnxruntime.dll). Point jargo at it with the
 // JARGO_ONNXRUNTIME_LIB environment variable:
 //
@@ -59,15 +54,15 @@ type Options struct {
 	IntraOpThreads int
 }
 
-// backendSession is one loaded model. It is implemented by the build-tagged
-// backend (backend_cgo.go or backend_purego.go). run allocates and returns its
+// backendSession is one loaded model. It is implemented by the binding in
+// backend_purego.go. run allocates and returns its
 // outputs as copies that are safe to keep after run returns.
 type backendSession interface {
 	run(inputs []Tensor) ([]Tensor, error)
 	close() error
 }
 
-// The build-tagged backend also provides these package functions:
+// The binding also provides these package functions:
 //
 //	func backendInit(libPath string) error
 //	func newBackendSession(model []byte, inputNames, outputNames []string, opts Options) (backendSession, error)
@@ -183,6 +178,5 @@ func Available() bool {
 	return Init() == nil
 }
 
-// Backend reports which binding was compiled in: "cgo (onnxruntime)" for the
-// default build, or "purego" for a CGO_ENABLED=0 build.
+// Backend names the binding, for bug reports: "purego".
 func Backend() string { return backendName }

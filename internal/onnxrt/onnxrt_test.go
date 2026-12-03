@@ -3,7 +3,7 @@ package onnxrt
 // These tests deliberately stop at the native boundary.
 //
 // Most of this package is FFI: purego symbol lookup into libonnxruntime, unsafe
-// pointer arithmetic, and a cgo alternative behind a build tag. Exercising that
+// pointer arithmetic. Exercising that
 // needs the shared library present, which CI does not guarantee. A test that
 // skips when it is missing buys nothing, and one that fakes the library tests
 // the fake. So what is covered here is the logic that is genuinely independent
@@ -238,12 +238,10 @@ func TestTensorConstructors(t *testing.T) {
 	}
 }
 
-// TestBackendName checks the build reports which binding was compiled in, which
-// is what a bug report needs to be actionable.
+// TestBackendName checks the build names its binding, which is what a bug report
+// needs to be actionable.
 func TestBackendName(t *testing.T) {
-	switch got := Backend(); got {
-	case "cgo (onnxruntime)", "purego":
-	default:
-		t.Errorf("Backend() = %q, want one of the two known bindings", got)
+	if got := Backend(); got != "purego" {
+		t.Errorf("Backend() = %q, want purego", got)
 	}
 }

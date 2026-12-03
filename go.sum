@@ -204,8 +204,6 @@ github.com/livekit/server-sdk-go/v2 v2.20.1 h1:JqpwZ5wWEHvmamwxQ9Geau34+LfR/oiQD
 github.com/livekit/server-sdk-go/v2 v2.20.1/go.mod h1:HJ2nuXhPBthnZwqeMDDvWRbJ0qAWFX4Q4rDYaLIlSkY=
 github.com/magefile/mage v1.17.2 h1:fyXVu1eadI8Ap1HCCNgEhJ5McIWiYhLR8uol64ZZc40=
 github.com/magefile/mage v1.17.2/go.mod h1:Yj51kqllmsgFpvvSzgrZPK9WtluG3kUhFaBUVLo4feA=
-github.com/microsoft/onnxruntime/go v0.0.0-20261006082247-e0227cb9d34a h1:fBjk1Oa5EYhpS0UZDx0smBqsADK/ilUcGu2oSPs5izQ=
-github.com/microsoft/onnxruntime/go v0.0.0-20261006082247-e0227cb9d34a/go.mod h1:y6lrwg9wJfp1/eahM089k+5YM7nekCeWhl8UGvefyzo=
 github.com/moby/docker-image-spec v1.3.1 h1:jMKff3w6PgbfSa69GfNg+zN/XLhfXJGnEx3Nl2EsFP0=
 github.com/moby/docker-image-spec v1.3.1/go.mod h1:eKmb5VW8vQEh/BAr2yvVNvuiJuY6UIocYsFu/DxxRpo=
 github.com/moby/moby/api v1.54.2 h1:wiat9QAhnDQjA7wk1kh/TqHz2I1uUA7M7t9SAl/JNXg=

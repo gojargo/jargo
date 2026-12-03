@@ -165,8 +165,9 @@ jobs:
             go-${{ github.job }}-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-
             go-${{ github.job }}-${{ runner.os }}-
       # The tree has no cgo, so this guards the cgo-free promise: a stray C
-      # dependency would break CGO_ENABLED=0 and is caught here.
-      - run: make build-matrix
+      # dependency would break CGO_ENABLED=0 and is caught here. A build with
+      # cgo on adds nothing: lint and the race tests compile the tree that way.
+      - run: make build
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name == 'push'
         with:

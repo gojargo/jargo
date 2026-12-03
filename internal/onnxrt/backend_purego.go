@@ -1,8 +1,6 @@
-//go:build !cgo
-
-// The pure-Go backend: selected by a CGO_ENABLED=0 build. It binds the ONNX
-// Runtime C API directly with ebitengine/purego (no cgo, no C toolchain) and
-// dlopen's the same shared library at run time.
+// The binding: it calls the ONNX Runtime C API directly with
+// ebitengine/purego and dlopen's the shared library at run time, so a build
+// needs no C toolchain, with cgo on or off.
 //
 // The ONNX Runtime C API is not a flat symbol table: you Dlsym exactly one
 // symbol, OrtGetApiBase, walk it to *OrtApi (a struct of function pointers),
