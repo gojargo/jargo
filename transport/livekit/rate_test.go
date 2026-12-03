@@ -268,7 +268,7 @@ func TestLiveKitConvertsToThePipelineRates(t *testing.T) {
 	params := transport.DefaultParams()
 	params.AudioInSampleRate = inRate
 	params.AudioOutSampleRate = outRate
-	tr := NewTransport(conn, params)
+	tr := newTransport(conn, params)
 	rec := newRateRecorder()
 	task := pipeline.NewWorker(pipeline.New(tr.Input(), rec, tr.Output()), pipeline.WorkerConfig{
 		Params: pipeline.Params{AudioInSampleRate: inRate, AudioOutSampleRate: outRate},

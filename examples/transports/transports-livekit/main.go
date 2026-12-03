@@ -41,11 +41,10 @@ func run(ctx context.Context) error {
 		return err
 	}
 	slog.Info("joining LiveKit room", "room", roomName)
-	conn, err := livekit.Connect(livekit.Config{URL: url, Token: token})
+	t, err := livekit.NewTransport(livekit.Config{URL: url, Token: token}, transport.DefaultParams())
 	if err != nil {
 		return err
 	}
-	t := livekit.NewTransport(conn, transport.DefaultParams())
 
 	stt := deepgram.NewSTT(deepgram.Config{APIKey: os.Getenv("DEEPGRAM_API_KEY")})
 

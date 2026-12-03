@@ -12,6 +12,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** the LiveKit transport owns its connection to the room.
+  `livekit.NewTransport(cfg, params, opts...)` takes the room's `Config` and
+  returns `(*Transport, error)`; `livekit.Connect` and `Connection.Close` are
+  gone. The transport joins the room as the pipeline sets up its input and
+  output, trying three times with a backoff, and leaves it once both have
+  stopped (on an end, a cancel or at cleanup), raising `on_before_disconnect`
+  and `on_disconnected` then. `Config.AudioOutChannels` is gone: the published
+  track follows the transport's `AudioOutChannels`. `Transport.Room` gives the
+  joined room. A room that failed to join partway, or that the bot is leaving
+  itself, no longer reports a disconnect.
 - **Breaking:** `transport.OutputDriver` gains `StopWriting` and
   `CancelWriting`, which the base output calls on an end or a cancel once its
   senders have stopped, and before it pushes the frame on. A transport ends its

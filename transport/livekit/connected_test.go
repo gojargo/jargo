@@ -94,7 +94,7 @@ func (r *connectedRecorder) waitFor(t *testing.T, what string, pred func(bot, cl
 func TestConnectionsAreReportedIntoThePipeline(t *testing.T) {
 	t.Parallel()
 	conn := &Connection{}
-	tr := NewTransport(conn, transport.DefaultParams())
+	tr := newTransport(conn, transport.DefaultParams())
 	rec := newConnectedRecorder()
 
 	w := pipeline.NewWorker(pipeline.New(tr.Input(), rec), pipeline.WorkerConfig{IdleTimeout: -1})
@@ -141,7 +141,7 @@ func TestTheRoomConnectionsAreTimedByAnObserver(t *testing.T) {
 	})
 
 	conn := &Connection{}
-	tr := NewTransport(conn, transport.DefaultParams())
+	tr := newTransport(conn, transport.DefaultParams())
 	rec := newConnectedRecorder()
 	w := pipeline.NewWorker(pipeline.New(tr.Input(), rec), pipeline.WorkerConfig{
 		IdleTimeout: -1,

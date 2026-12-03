@@ -30,7 +30,7 @@ func TestChannels(t *testing.T) {
 // metrics and traces.
 func TestNewTransportProcessors(t *testing.T) {
 	t.Parallel()
-	tr := NewTransport(&Connection{}, transport.Params{})
+	tr := newTransport(&Connection{}, transport.Params{})
 
 	in := tr.Input()
 	if in == nil {

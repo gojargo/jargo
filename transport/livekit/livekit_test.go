@@ -39,10 +39,10 @@ func TestValidateWithToken(t *testing.T) {
 	}
 }
 
-func TestConnectValidatesConfig(t *testing.T) {
+func TestNewTransportValidatesConfig(t *testing.T) {
 	t.Parallel()
-	if _, err := Connect(Config{}); err == nil {
-		t.Fatal("Connect with empty config should fail validation")
+	if _, err := NewTransport(Config{}, transport.Params{}); err == nil {
+		t.Fatal("NewTransport with empty config should fail validation")
 	}
 }
 
