@@ -3,6 +3,8 @@ package aggregators_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/workers"
@@ -137,6 +140,58 @@ func TestSetToolChoiceFrameIsAppliedAndConsumed(t *testing.T) {
 
 	task.StopWhenDone()
 	<-runDone
+}
+
+// downstreamTypes are the types of the frames that reached the end, leaving out
+// lifecycle frames, the flushes a test waits on and the messages the worker
+// sends its client.
+func downstreamTypes(fs []frames.Frame) []string {
+	var types []string
+	for _, f := range fs {
+		switch f.(type) {
+		case *frames.StartFrame, *frames.EndFrame, *frames.PipelineFlushFrame,
+			*frames.OutputTransportMessageUrgentFrame:
+			continue
+		}
+		types = append(types, fmt.Sprintf("%T", f))
+	}
+	return types
+}
+
+// appendToUser sends an append of a user message through a user aggregator in
+// a cascade pipeline, and returns the conversation and the types of what
+// reached the end.
+func appendToUser(t *testing.T, runLLM bool) (*frames.LLMContext, []string) {
+	t.Helper()
+	convo := frames.NewLLMContext("")
+	fr := frames.NewLLMMessagesAppendFrame([]frames.Message{{Role: frames.RoleUser, Text: "Hi there!"}})
+	fr.RunLLM = runLLM
+	got := sendAndCollect(t, []processor.Processor{aggregators.New(convo).User()}, fr)
+	return convo, downstreamTypes(got)
+}
+
+// An append adds the message and, not asked to run the model, pushes no
+// context.
+func TestMessagesAppendFrameAddsToTheConversation(t *testing.T) {
+	convo, got := appendToUser(t, false)
+	if want := []string{"*frames.SpeechControlParamsFrame"}; !slices.Equal(got, want) {
+		t.Errorf("reached the end %v, want %v", got, want)
+	}
+	if msgs := convo.Messages(); len(msgs) != 1 || msgs[0].Text != "Hi there!" {
+		t.Errorf("messages = %+v, want the appended one", msgs)
+	}
+}
+
+// An append asking to run the model pushes the context with the message in it.
+func TestMessagesAppendFrameRunLLM(t *testing.T) {
+	convo, got := appendToUser(t, true)
+	want := []string{"*frames.SpeechControlParamsFrame", "*frames.LLMContextFrame"}
+	if !slices.Equal(got, want) {
+		t.Errorf("reached the end %v, want %v", got, want)
+	}
+	if msgs := convo.Messages(); len(msgs) != 1 || msgs[0].Text != "Hi there!" {
+		t.Errorf("messages = %+v, want the appended one", msgs)
+	}
 }
 
 // TestMessagesUpdateFrameReplacesConversation checks the update frame replaces
