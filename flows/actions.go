@@ -28,8 +28,12 @@ const (
 // of the pipeline. Queueing it rather than running the handler on the spot is
 // what makes the handler happen at the right moment: after the speech queued
 // ahead of it has been said, rather than while it is still being synthesized.
+//
+// It is uninterruptible: the action runs, and ends, when the frame reaches the
+// end of the pipeline, so an interruption must not drop it.
 type FunctionActionFrame struct {
 	frames.BaseControlFrame
+	frames.UninterruptibleMixin
 	// Action is the action that named the handler.
 	Action ActionConfig
 	// Function is the handler to run.
@@ -48,8 +52,12 @@ func NewFunctionActionFrame(action ActionConfig, fn ActionHandler) *FunctionActi
 // ActionFinishedFrame marks an action as complete. An action that queues frames
 // queues one of these behind them, so the action counts as finished when its
 // frames have been processed rather than when it returned.
+//
+// It is uninterruptible: the action it marks ends when the frame reaches the
+// end of the pipeline, so an interruption must not drop it.
 type ActionFinishedFrame struct {
 	frames.BaseControlFrame
+	frames.UninterruptibleMixin
 }
 
 // NewActionFinishedFrame builds an ActionFinishedFrame.

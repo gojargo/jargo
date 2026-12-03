@@ -72,6 +72,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   does not acknowledge the end of the session in time (the Termination or the
   EndOfTranscript); it was logged at debug level. A provider reports this
   through the new optional `stt.DrainTimeoutReporter`.
+- **Flows** no longer hang when the user interrupts an action.
+  `FunctionActionFrame` and `ActionFinishedFrame` are uninterruptible, so a
+  `tts_say` cut short still ends and a `function` action queued behind it
+  still runs; before, the interruption dropped them and entering the node
+  never returned.
 
 ### Removed
 
