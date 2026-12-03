@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -74,11 +75,13 @@ func TestConnectURL(t *testing.T) {
 // The connection's flags go out first, in eval-connect, the same flags as the
 // URL's.
 func TestConnectionFlagsMatchTheURL(t *testing.T) {
-	c := clientFor(t, &ScriptScenario{Name: "t"}, "ws://localhost:7860", SessionParams{})
-	tr := c.newTransport()
-	if got := tr.Flags(); got != (evalws.ConnectionFlags{SkipTTS: true}) {
-		t.Fatalf("flags = %+v, want skip_tts only", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c := clientFor(t, &ScriptScenario{Name: "t"}, "ws://localhost:7860", SessionParams{})
+		tr := c.newTransport()
+		if got := tr.Flags(); got != (evalws.ConnectionFlags{SkipTTS: true}) {
+			t.Fatalf("flags = %+v, want skip_tts only", got)
+		}
+	})
 }
 
 // sentMessages captures what a client sends.
@@ -100,46 +103,52 @@ func capture(c *Client) *sentMessages {
 
 // A dtmf turn sends one RTVI dtmf message with all its keys.
 func TestDTMFSender(t *testing.T) {
-	for keys, want := range map[string][]string{"12#": {"1", "2", "#"}, "1": {"1"}} {
-		c := clientFor(t, &ScriptScenario{Name: "t"}, "ws://localhost:0", SessionParams{})
-		sent := capture(c)
-		c.SendDTMF(keys)
-		if len(sent.sent) != 1 || sent.sent[0].Type != rtvi.TypeDTMF {
-			t.Fatalf("%q: sent %+v, want one dtmf message", keys, sent.sent)
+	synctest.Test(t, func(t *testing.T) {
+		for keys, want := range map[string][]string{"12#": {"1", "2", "#"}, "1": {"1"}} {
+			c := clientFor(t, &ScriptScenario{Name: "t"}, "ws://localhost:0", SessionParams{})
+			sent := capture(c)
+			c.SendDTMF(keys)
+			if len(sent.sent) != 1 || sent.sent[0].Type != rtvi.TypeDTMF {
+				t.Fatalf("%q: sent %+v, want one dtmf message", keys, sent.sent)
+			}
+			if got, _ := sent.sent[0].Data.(rtvi.DTMFData); !reflect.DeepEqual(got.Buttons, want) {
+				t.Fatalf("%q: buttons = %v, want %v", keys, got, want)
+			}
 		}
-		if got, _ := sent.sent[0].Data.(rtvi.DTMFData); !reflect.DeepEqual(got.Buttons, want) {
-			t.Fatalf("%q: buttons = %v, want %v", keys, got, want)
-		}
-	}
+	})
 }
 
 // The client's messages are numbered in order, and a text turn asks for a
 // spoken answer only in audio mode.
 func TestMessagesAreNumberedAndTextTurnsSayHowToAnswer(t *testing.T) {
-	c := clientFor(t, &ScriptScenario{Name: "t"}, "ws://localhost:0", SessionParams{})
-	sent := capture(c)
-	c.SendText("hello")
-	c.SendDTMF("1")
-	if len(sent.sent) != 2 || sent.sent[0].ID != "1" || sent.sent[1].ID != "2" {
-		t.Fatalf("sent %+v, want ids 1 and 2", sent.sent)
-	}
-	data, _ := json.Marshal(sent.sent[0].Data)
-	if want := `{"content":"hello","options":{"run_immediately":true,"audio_response":false}}`; string(data) != want {
-		t.Fatalf("send-text data = %s, want %s", data, want)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c := clientFor(t, &ScriptScenario{Name: "t"}, "ws://localhost:0", SessionParams{})
+		sent := capture(c)
+		c.SendText("hello")
+		c.SendDTMF("1")
+		if len(sent.sent) != 2 || sent.sent[0].ID != "1" || sent.sent[1].ID != "2" {
+			t.Fatalf("sent %+v, want ids 1 and 2", sent.sent)
+		}
+		data, _ := json.Marshal(sent.sent[0].Data)
+		if want := `{"content":"hello","options":{"run_immediately":true,"audio_response":false}}`; string(data) != want {
+			t.Fatalf("send-text data = %s, want %s", data, want)
+		}
+	})
 }
 
 // Stopping the client ends the bot's session.
 func TestStopEndsTheBotsSession(t *testing.T) {
-	c := clientFor(t, &ScriptScenario{Name: "t"}, "ws://localhost:0", SessionParams{})
-	sent := capture(c)
-	c.Stop(t.Context())
-	if len(sent.sent) != 1 || sent.sent[0].Type != rtvi.TypeClientMessage {
-		t.Fatalf("sent %+v, want one eval-cancel", sent.sent)
-	}
-	if d, _ := sent.sent[0].Data.(map[string]any); d["t"] != evalws.CancelMessageType {
-		t.Fatalf("sent %+v, want eval-cancel", d)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c := clientFor(t, &ScriptScenario{Name: "t"}, "ws://localhost:0", SessionParams{})
+		sent := capture(c)
+		c.Stop(t.Context())
+		if len(sent.sent) != 1 || sent.sent[0].Type != rtvi.TypeClientMessage {
+			t.Fatalf("sent %+v, want one eval-cancel", sent.sent)
+		}
+		if d, _ := sent.sent[0].Data.(map[string]any); d["t"] != evalws.CancelMessageType {
+			t.Fatalf("sent %+v, want eval-cancel", d)
+		}
+	})
 }
 
 // collector records what the processor before it pushes.

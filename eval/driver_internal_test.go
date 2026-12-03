@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/processor/rtvi"
@@ -242,51 +243,57 @@ func sightAt(s *EventStream, eventType string, when time.Time) {
 // The send_after delay is measured from when its event was seen, not from when
 // the turn asked: an event seen longer ago than the delay has already fired it.
 func TestWaitSendAfterAnchorsOnAnEarlierSighting(t *testing.T) {
-	var progress []ScriptTurnProgress
-	stream := newStream(false)
-	d := testDriver(stream, nil, &progress)
-	sightAt(stream, EventLLMStarted, time.Now().Add(-time.Second))
+	synctest.Test(t, func(t *testing.T) {
+		var progress []ScriptTurnProgress
+		stream := newStream(false)
+		d := testDriver(stream, nil, &progress)
+		sightAt(stream, EventLLMStarted, time.Now().Add(-time.Second))
 
-	start := time.Now()
-	if err := d.waitSendAfter(t.Context(), SendAfter{Event: EventLLMStarted, DelayMS: 200}); err != nil {
-		t.Fatal(err)
-	}
-	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
-		t.Fatalf("the delay had already elapsed, should not have waited: took %s", elapsed)
-	}
+		start := time.Now()
+		if err := d.waitSendAfter(t.Context(), SendAfter{Event: EventLLMStarted, DelayMS: 200}); err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
+			t.Fatalf("the delay had already elapsed, should not have waited: took %s", elapsed)
+		}
+	})
 }
 
 // The send_after wait polls until its event arrives, and only then waits out
 // its delay.
 func TestWaitSendAfterWaitsForAnUnseenEvent(t *testing.T) {
-	var progress []ScriptTurnProgress
-	stream := newStream(false)
-	d := testDriver(stream, nil, &progress)
-	const arrivesAfter = 200 * time.Millisecond
-	go func() {
-		time.Sleep(arrivesAfter)
-		sightAt(stream, EventLLMStarted, time.Now())
-	}()
+	synctest.Test(t, func(t *testing.T) {
+		var progress []ScriptTurnProgress
+		stream := newStream(false)
+		d := testDriver(stream, nil, &progress)
+		const arrivesAfter = 200 * time.Millisecond
+		go func() {
+			time.Sleep(arrivesAfter)
+			sightAt(stream, EventLLMStarted, time.Now())
+		}()
 
-	start := time.Now()
-	if err := d.waitSendAfter(t.Context(), SendAfter{Event: EventLLMStarted, DelayMS: 100}); err != nil {
-		t.Fatal(err)
-	}
-	if elapsed := time.Since(start); elapsed < arrivesAfter+100*time.Millisecond {
-		t.Fatalf("should have waited for the event and then its delay: took %s", elapsed)
-	}
+		start := time.Now()
+		if err := d.waitSendAfter(t.Context(), SendAfter{Event: EventLLMStarted, DelayMS: 100}); err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(start); elapsed < arrivesAfter+100*time.Millisecond {
+			t.Fatalf("should have waited for the event and then its delay: took %s", elapsed)
+		}
+	})
 }
 
 // A send_after with no event waits out its delay from now, the previous turn's
 // send.
 func TestWaitSendAfterPureDelay(t *testing.T) {
-	var progress []ScriptTurnProgress
-	d := testDriver(newStream(false), nil, &progress)
-	start := time.Now()
-	if err := d.waitSendAfter(t.Context(), SendAfter{DelayMS: 150}); err != nil {
-		t.Fatal(err)
-	}
-	if elapsed := time.Since(start); elapsed < 150*time.Millisecond {
-		t.Fatalf("should have waited out the delay: took %s", elapsed)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		var progress []ScriptTurnProgress
+		d := testDriver(newStream(false), nil, &progress)
+		start := time.Now()
+		if err := d.waitSendAfter(t.Context(), SendAfter{DelayMS: 150}); err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(start); elapsed < 150*time.Millisecond {
+			t.Fatalf("should have waited out the delay: took %s", elapsed)
+		}
+	})
 }

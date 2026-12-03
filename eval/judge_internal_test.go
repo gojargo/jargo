@@ -3,6 +3,7 @@ package eval
 import (
 	"slices"
 	"testing"
+	"testing/synctest"
 )
 
 // TestParseReason covers the reason read out of each shape of explainer
@@ -21,9 +22,11 @@ func TestParseReason(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			if got := parseReason(tc.out); got != tc.want {
-				t.Fatalf("reason = %q, want %q", got, tc.want)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				if got := parseReason(tc.out); got != tc.want {
+					t.Fatalf("reason = %q, want %q", got, tc.want)
+				}
+			})
 		})
 	}
 }
@@ -32,19 +35,21 @@ func TestParseReason(t *testing.T) {
 // segment is left out of the conversation the judge keeps, and a tool call
 // stays in it.
 func TestATurnInWhichNothingWasSaidIsNotATurn(t *testing.T) {
-	j := &ClassifierJudge{}
-	j.AddUserMessage("Hi.")
-	j.AddToolCall("lookup({})")
-	j.AddAssistantMessage("  ")
-	j.AddUserMessage("Hello?")
-	j.AddUserMessage("")
+	synctest.Test(t, func(t *testing.T) {
+		j := &ClassifierJudge{}
+		j.AddUserMessage("Hi.")
+		j.AddToolCall("lookup({})")
+		j.AddAssistantMessage("  ")
+		j.AddUserMessage("Hello?")
+		j.AddUserMessage("")
 
-	_, all := j.spoken()
-	roles := make([]string, 0, len(all))
-	for _, e := range all {
-		roles = append(roles, e.role)
-	}
-	if want := []string{roleUser, roleTool, roleUser}; !slices.Equal(roles, want) {
-		t.Fatalf("roles = %v, want %v", roles, want)
-	}
+		_, all := j.spoken()
+		roles := make([]string, 0, len(all))
+		for _, e := range all {
+			roles = append(roles, e.role)
+		}
+		if want := []string{roleUser, roleTool, roleUser}; !slices.Equal(roles, want) {
+			t.Fatalf("roles = %v, want %v", roles, want)
+		}
+	})
 }

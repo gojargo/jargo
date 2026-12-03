@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/classifier"
@@ -207,157 +208,173 @@ func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 // Evaluate
 
 func TestTheLatestReplyIsJudgedAfterTheSpokenConversation(t *testing.T) {
-	c := newFakeClassifier(choice("yes", 0.95))
-	j := newJudge(t, c, nil)
-	j.AddUserMessage("What's the weather?")
-	j.AddToolCall("lookup()")
-	j.AddAssistantMessage("Let me check.")
-	j.AddAssistantMessage("It's 72 and sunny.")
+	synctest.Test(t, func(t *testing.T) {
+		c := newFakeClassifier(choice("yes", 0.95))
+		j := newJudge(t, c, nil)
+		j.AddUserMessage("What's the weather?")
+		j.AddToolCall("lookup()")
+		j.AddAssistantMessage("Let me check.")
+		j.AddAssistantMessage("It's 72 and sunny.")
 
-	v := j.Evaluate(t.Context(), "describes the weather", nil)
+		v := j.Evaluate(t.Context(), "describes the weather", nil)
 
-	if !v.Passed() || v.Confidence == nil || *v.Confidence != 0.95 || !strings.Contains(v.Reason, "P(yes)=0.95") {
-		t.Fatalf("verdict = %+v", v)
-	}
-	q := c.questions()[0]
-	if q.state["latest_bot_reply"] != "Let me check. It's 72 and sunny." {
-		t.Fatalf("latest reply = %v", q.state["latest_bot_reply"])
-	}
-	convo, _ := json.Marshal(q.state["conversation"])
-	if string(convo) != `[{"speaker":"user","text":"What's the weather?"}]` {
-		t.Fatalf("conversation = %s", convo)
-	}
-	if got := optionNames(t, q.questions[0].Question); !slices.Equal(got, replyOptions) {
-		t.Fatalf("options = %v, want %v", got, replyOptions)
-	}
-	cq, _ := q.questions[0].Question.(classifier.ChoiceQuestion)
-	if s, _ := cq.Instructions.(string); !strings.Contains(s, "describes the weather") {
-		t.Fatalf("instructions = %v", cq.Instructions)
-	}
+		if !v.Passed() || v.Confidence == nil || *v.Confidence != 0.95 || !strings.Contains(v.Reason, "P(yes)=0.95") {
+			t.Fatalf("verdict = %+v", v)
+		}
+		q := c.questions()[0]
+		if q.state["latest_bot_reply"] != "Let me check. It's 72 and sunny." {
+			t.Fatalf("latest reply = %v", q.state["latest_bot_reply"])
+		}
+		convo, _ := json.Marshal(q.state["conversation"])
+		if string(convo) != `[{"speaker":"user","text":"What's the weather?"}]` {
+			t.Fatalf("conversation = %s", convo)
+		}
+		if got := optionNames(t, q.questions[0].Question); !slices.Equal(got, replyOptions) {
+			t.Fatalf("options = %v, want %v", got, replyOptions)
+		}
+		cq, _ := q.questions[0].Question.(classifier.ChoiceQuestion)
+		if s, _ := cq.Instructions.(string); !strings.Contains(s, "describes the weather") {
+			t.Fatalf("instructions = %v", cq.Instructions)
+		}
+	})
 }
 
 func TestWithoutContinueAReplyIsJudgedYesOrNo(t *testing.T) {
-	c := newFakeClassifier(choice("no", 0.95))
-	j := newJudge(t, c, nil, noContinue)
-	j.AddUserMessage("What is the capital of Germany?")
-	j.AddAssistantMessage("No rush, take your time.")
-	if v := j.Evaluate(t.Context(), "says the capital of Germany is Berlin", nil); v.Verdict != eval.VerdictNo {
-		t.Fatalf("verdict = %+v", v)
-	}
-	if got := optionNames(t, c.questions()[0].questions[0].Question); !slices.Equal(got, []string{"yes", "no"}) {
-		t.Fatalf("options = %v, want yes and no", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c := newFakeClassifier(choice("no", 0.95))
+		j := newJudge(t, c, nil, noContinue)
+		j.AddUserMessage("What is the capital of Germany?")
+		j.AddAssistantMessage("No rush, take your time.")
+		if v := j.Evaluate(t.Context(), "says the capital of Germany is Berlin", nil); v.Verdict != eval.VerdictNo {
+			t.Fatalf("verdict = %+v", v)
+		}
+		if got := optionNames(t, c.questions()[0].questions[0].Question); !slices.Equal(got, []string{"yes", "no"}) {
+			t.Fatalf("options = %v, want yes and no", got)
+		}
+	})
 }
 
 func TestOneReplyCanBeJudgedYesOrNoWhileTheJudgeAllowsContinue(t *testing.T) {
-	c := newFakeClassifier(choice("yes", 0.95), choice("continue", 0.95))
-	j := newJudge(t, c, nil)
-	j.AddUserMessage("Run the tests.")
-	j.AddAssistantMessage("Still on it, the tests are running now.")
-	off := false
-	if v := j.Evaluate(t.Context(), "says it is still working", &off); v.Verdict != eval.VerdictYes {
-		t.Fatalf("verdict = %+v", v)
-	}
-	if got := optionNames(t, c.questions()[0].questions[0].Question); !slices.Equal(got, []string{"yes", "no"}) {
-		t.Fatalf("options = %v, want yes and no", got)
-	}
-	// The same reply asked the same question with continue allowed is a new
-	// question.
-	if v := j.Evaluate(t.Context(), "says it is still working", nil); v.Verdict != eval.VerdictContinue {
-		t.Fatalf("verdict = %+v", v)
-	}
-	if n := len(c.questions()); n != 2 {
-		t.Fatalf("asked %d times, want twice", n)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c := newFakeClassifier(choice("yes", 0.95), choice("continue", 0.95))
+		j := newJudge(t, c, nil)
+		j.AddUserMessage("Run the tests.")
+		j.AddAssistantMessage("Still on it, the tests are running now.")
+		off := false
+		if v := j.Evaluate(t.Context(), "says it is still working", &off); v.Verdict != eval.VerdictYes {
+			t.Fatalf("verdict = %+v", v)
+		}
+		if got := optionNames(t, c.questions()[0].questions[0].Question); !slices.Equal(got, []string{"yes", "no"}) {
+			t.Fatalf("options = %v, want yes and no", got)
+		}
+		// The same reply asked the same question with continue allowed is a new
+		// question.
+		if v := j.Evaluate(t.Context(), "says it is still working", nil); v.Verdict != eval.VerdictContinue {
+			t.Fatalf("verdict = %+v", v)
+		}
+		if n := len(c.questions()); n != 2 {
+			t.Fatalf("asked %d times, want twice", n)
+		}
+	})
 }
 
 func TestAVerdictIsCachedByCriterionAndConversation(t *testing.T) {
-	c := newFakeClassifier(choice("yes", 0.95), choice("yes", 0.95))
-	j := newJudge(t, c, nil)
-	j.AddAssistantMessage("It rains.")
-	j.Evaluate(t.Context(), "mentions weather", nil)
-	j.Evaluate(t.Context(), "mentions weather", nil)
-	if n := len(c.questions()); n != 1 {
-		t.Fatalf("asked %d times, want once", n)
-	}
-	j.AddUserMessage("   ")
-	j.AddAssistantMessage("")
-	j.Evaluate(t.Context(), "mentions weather", nil)
-	if n := len(c.questions()); n != 1 {
-		t.Fatalf("a blank message changed the conversation: asked %d times", n)
-	}
-	j.AddAssistantMessage("More rain.")
-	j.Evaluate(t.Context(), "mentions weather", nil)
-	if n := len(c.questions()); n != 2 {
-		t.Fatalf("a grown conversation was not asked again: asked %d times", n)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c := newFakeClassifier(choice("yes", 0.95), choice("yes", 0.95))
+		j := newJudge(t, c, nil)
+		j.AddAssistantMessage("It rains.")
+		j.Evaluate(t.Context(), "mentions weather", nil)
+		j.Evaluate(t.Context(), "mentions weather", nil)
+		if n := len(c.questions()); n != 1 {
+			t.Fatalf("asked %d times, want once", n)
+		}
+		j.AddUserMessage("   ")
+		j.AddAssistantMessage("")
+		j.Evaluate(t.Context(), "mentions weather", nil)
+		if n := len(c.questions()); n != 1 {
+			t.Fatalf("a blank message changed the conversation: asked %d times", n)
+		}
+		j.AddAssistantMessage("More rain.")
+		j.Evaluate(t.Context(), "mentions weather", nil)
+		if n := len(c.questions()); n != 2 {
+			t.Fatalf("a grown conversation was not asked again: asked %d times", n)
+		}
+	})
 }
 
 func TestAFailedQuestionIsNotCached(t *testing.T) {
-	c := newFakeClassifier(boom(), boom(), choice("yes", 0.95))
-	j := newJudge(t, c, nil)
-	j.AddAssistantMessage("It rains.")
-	if v := j.Evaluate(t.Context(), "mentions weather", nil); v.Verdict != eval.VerdictNone {
-		t.Fatalf("verdict = %+v, want none", v)
-	}
-	if v := j.Evaluate(t.Context(), "mentions weather", nil); !v.Passed() {
-		t.Fatalf("verdict = %+v, want yes", v)
-	}
-	if n := len(c.questions()); n != 3 {
-		t.Fatalf("asked %d times, want 3", n)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c := newFakeClassifier(boom(), boom(), choice("yes", 0.95))
+		j := newJudge(t, c, nil)
+		j.AddAssistantMessage("It rains.")
+		if v := j.Evaluate(t.Context(), "mentions weather", nil); v.Verdict != eval.VerdictNone {
+			t.Fatalf("verdict = %+v, want none", v)
+		}
+		if v := j.Evaluate(t.Context(), "mentions weather", nil); !v.Passed() {
+			t.Fatalf("verdict = %+v, want yes", v)
+		}
+		if n := len(c.questions()); n != 3 {
+			t.Fatalf("asked %d times, want 3", n)
+		}
 
-	c = newFakeClassifier(boom(), boom(), yes(0.9))
-	j = newJudge(t, c, nil)
-	if v := j.EvaluateCall(t.Context(), "book", map[string]any{}, "books"); v.Verdict != eval.VerdictNone {
-		t.Fatalf("verdict = %+v, want none", v)
-	}
-	if v := j.EvaluateCall(t.Context(), "book", map[string]any{}, "books"); !v.Passed() {
-		t.Fatalf("verdict = %+v, want yes", v)
-	}
-	if n := len(c.questions()); n != 3 {
-		t.Fatalf("asked %d times, want 3", n)
-	}
+		c = newFakeClassifier(boom(), boom(), yes(0.9))
+		j = newJudge(t, c, nil)
+		if v := j.EvaluateCall(t.Context(), "book", map[string]any{}, "books"); v.Verdict != eval.VerdictNone {
+			t.Fatalf("verdict = %+v, want none", v)
+		}
+		if v := j.EvaluateCall(t.Context(), "book", map[string]any{}, "books"); !v.Passed() {
+			t.Fatalf("verdict = %+v, want yes", v)
+		}
+		if n := len(c.questions()); n != 3 {
+			t.Fatalf("asked %d times, want 3", n)
+		}
+	})
 }
 
 func TestAFailedQuestionIsAskedAgainThenGivesNoVerdict(t *testing.T) {
-	c := newFakeClassifier(boom(), choice("yes", 0.95))
-	j := newJudge(t, c, nil)
-	j.AddAssistantMessage("It rains.")
-	if v := j.Evaluate(t.Context(), "mentions weather", nil); !v.Passed() || len(c.questions()) != 2 {
-		t.Fatalf("verdict = %+v after %d questions", v, len(c.questions()))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c := newFakeClassifier(boom(), choice("yes", 0.95))
+		j := newJudge(t, c, nil)
+		j.AddAssistantMessage("It rains.")
+		if v := j.Evaluate(t.Context(), "mentions weather", nil); !v.Passed() || len(c.questions()) != 2 {
+			t.Fatalf("verdict = %+v after %d questions", v, len(c.questions()))
+		}
 
-	c = newFakeClassifier(boom(), boom())
-	j = newJudge(t, c, nil)
-	j.AddAssistantMessage("anything")
-	v := j.Evaluate(t.Context(), "anything", nil)
-	if v.Verdict != eval.VerdictNone || v.Reason != "judge call failed: classifier: boom" || len(c.questions()) != 2 {
-		t.Fatalf("verdict = %+v after %d questions", v, len(c.questions()))
-	}
+		c = newFakeClassifier(boom(), boom())
+		j = newJudge(t, c, nil)
+		j.AddAssistantMessage("anything")
+		v := j.Evaluate(t.Context(), "anything", nil)
+		if v.Verdict != eval.VerdictNone || v.Reason != "judge call failed: classifier: boom" || len(c.questions()) != 2 {
+			t.Fatalf("verdict = %+v after %d questions", v, len(c.questions()))
+		}
+	})
 }
 
 func TestAFailedQuestionsReasonMasksCredentials(t *testing.T) {
-	leak := func() error {
-		//nolint:err113 // a provider's refusal quoting the key it was sent
-		return fmt.Errorf("%w: 401: invalid key sk-proj-abcdefghijklmnopqrstuvwxyz123456", classifier.ErrClassifier)
-	}
-	j := newJudge(t, newFakeClassifier(leak(), leak()), nil)
-	j.AddAssistantMessage("anything")
-	v := j.Evaluate(t.Context(), "anything", nil)
-	if strings.Contains(v.Reason, "abcdefghijklmnopqrstuvwxyz") || !strings.Contains(v.Reason, "[REDACTED]") {
-		t.Fatalf("reason = %q, want the key masked", v.Reason)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		leak := func() error {
+			//nolint:err113 // a provider's refusal quoting the key it was sent
+			return fmt.Errorf("%w: 401: invalid key sk-proj-abcdefghijklmnopqrstuvwxyz123456", classifier.ErrClassifier)
+		}
+		j := newJudge(t, newFakeClassifier(leak(), leak()), nil)
+		j.AddAssistantMessage("anything")
+		v := j.Evaluate(t.Context(), "anything", nil)
+		if strings.Contains(v.Reason, "abcdefghijklmnopqrstuvwxyz") || !strings.Contains(v.Reason, "[REDACTED]") {
+			t.Fatalf("reason = %q, want the key masked", v.Reason)
+		}
+	})
 }
 
 func TestAnAnswerOfTheWrongTypeFailsTheQuestion(t *testing.T) {
-	c := newFakeClassifier(yesAs("verdict", 0.9), yesAs("verdict", 0.9))
-	j := newJudge(t, c, nil)
-	j.AddAssistantMessage("anything")
-	v := j.Evaluate(t.Context(), "anything", nil)
-	if v.Verdict != eval.VerdictNone || !strings.HasPrefix(v.Reason, "judge call failed: ") {
-		t.Fatalf("verdict = %+v", v)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c := newFakeClassifier(yesAs("verdict", 0.9), yesAs("verdict", 0.9))
+		j := newJudge(t, c, nil)
+		j.AddAssistantMessage("anything")
+		v := j.Evaluate(t.Context(), "anything", nil)
+		if v.Verdict != eval.VerdictNone || !strings.HasPrefix(v.Reason, "judge call failed: ") {
+			t.Fatalf("verdict = %+v", v)
+		}
+	})
 }
 
 func yesAs(name string, p float64) map[string]classifier.Result {
@@ -367,120 +384,136 @@ func yesAs(name string, p float64) map[string]classifier.Result {
 // The explainer
 
 func TestANoTakesTheExplainersReasonAndKeepsItsProbabilities(t *testing.T) {
-	explainer := &explainerLLM{replies: []string{`{"reason": "it never mentions rain"}`}}
-	j := newJudge(t, newFakeClassifier(choice("no", 0.95)), explainer)
-	j.AddAssistantMessage("Hello.")
-	v := j.Evaluate(t.Context(), "mentions weather", nil)
-	if v.Verdict != eval.VerdictNo || v.Reason != "it never mentions rain" || v.Probabilities["no"] != 0.95 {
-		t.Fatalf("verdict = %+v", v)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		explainer := &explainerLLM{replies: []string{`{"reason": "it never mentions rain"}`}}
+		j := newJudge(t, newFakeClassifier(choice("no", 0.95)), explainer)
+		j.AddAssistantMessage("Hello.")
+		v := j.Evaluate(t.Context(), "mentions weather", nil)
+		if v.Verdict != eval.VerdictNo || v.Reason != "it never mentions rain" || v.Probabilities["no"] != 0.95 {
+			t.Fatalf("verdict = %+v", v)
+		}
+	})
 }
 
 // The explainer is told the verdict that counts and asked only what supports
 // it, so a reason always explains the classifier's verdict.
 func TestTheExplainerIsToldTheVerdict(t *testing.T) {
-	for verdict, outcome := range map[string]string{"yes": "satisfies", "no": "does not satisfy"} {
-		explainer := &explainerLLM{replies: []string{`{"reason": "it says it rains"}`}}
-		j := newJudge(t, newFakeClassifier(choice(verdict, 0.6)), explainer)
-		j.AddAssistantMessage("It rains.")
-		j.Evaluate(t.Context(), "mentions weather", nil)
-		calls := explainer.recorded()
-		if len(calls) != 1 || !strings.Contains(calls[0].ask, "reply "+outcome+" this criterion") {
-			t.Fatalf("%s: asked %+v, want the verdict in the ask", verdict, calls)
+	synctest.Test(t, func(t *testing.T) {
+		for verdict, outcome := range map[string]string{"yes": "satisfies", "no": "does not satisfy"} {
+			explainer := &explainerLLM{replies: []string{`{"reason": "it says it rains"}`}}
+			j := newJudge(t, newFakeClassifier(choice(verdict, 0.6)), explainer)
+			j.AddAssistantMessage("It rains.")
+			j.Evaluate(t.Context(), "mentions weather", nil)
+			calls := explainer.recorded()
+			if len(calls) != 1 || !strings.Contains(calls[0].ask, "reply "+outcome+" this criterion") {
+				t.Fatalf("%s: asked %+v, want the verdict in the ask", verdict, calls)
+			}
 		}
-	}
+	})
 }
 
 func TestTheReasonIsAskedForInASchemaAndAskedAgainWhenTheCallFails(t *testing.T) {
-	explainer := &explainerLLM{failures: 1, replies: []string{`{"reason": "it never mentions rain"}`}}
-	j := newJudge(t, newFakeClassifier(choice("no", 0.95)), explainer)
-	j.AddAssistantMessage("Hello.")
-	v := j.Evaluate(t.Context(), "mentions weather", nil)
-	if v.Reason != "it never mentions rain" {
-		t.Fatalf("verdict = %+v", v)
-	}
-	calls := explainer.recorded()
-	if len(calls) != 2 {
-		t.Fatalf("the explainer was asked %d times, want twice", len(calls))
-	}
-	var schema map[string]any
-	if err := json.Unmarshal([]byte(calls[0].schema), &schema); err != nil {
-		t.Fatalf("schema %q: %v", calls[0].schema, err)
-	}
-	want := map[string]any{
-		"type":                 "object",
-		"properties":           map[string]any{"reason": map[string]any{"type": "string"}},
-		"required":             []any{"reason"},
-		"additionalProperties": false,
-	}
-	if !reflect.DeepEqual(schema, want) {
-		t.Fatalf("schema = %v, want %v", schema, want)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		explainer := &explainerLLM{failures: 1, replies: []string{`{"reason": "it never mentions rain"}`}}
+		j := newJudge(t, newFakeClassifier(choice("no", 0.95)), explainer)
+		j.AddAssistantMessage("Hello.")
+		v := j.Evaluate(t.Context(), "mentions weather", nil)
+		if v.Reason != "it never mentions rain" {
+			t.Fatalf("verdict = %+v", v)
+		}
+		calls := explainer.recorded()
+		if len(calls) != 2 {
+			t.Fatalf("the explainer was asked %d times, want twice", len(calls))
+		}
+		var schema map[string]any
+		if err := json.Unmarshal([]byte(calls[0].schema), &schema); err != nil {
+			t.Fatalf("schema %q: %v", calls[0].schema, err)
+		}
+		want := map[string]any{
+			"type":                 "object",
+			"properties":           map[string]any{"reason": map[string]any{"type": "string"}},
+			"required":             []any{"reason"},
+			"additionalProperties": false,
+		}
+		if !reflect.DeepEqual(schema, want) {
+			t.Fatalf("schema = %v, want %v", schema, want)
+		}
+	})
 }
 
 func TestAFailedExplainerLeavesTheProbabilities(t *testing.T) {
-	j := newJudge(t, newFakeClassifier(choice("no", 0.95)), &explainerLLM{})
-	j.AddAssistantMessage("Hello.")
-	v := j.Evaluate(t.Context(), "mentions weather", nil)
-	if v.Verdict != eval.VerdictNo || !strings.HasPrefix(v.Reason, "P(yes)=") {
-		t.Fatalf("verdict = %+v", v)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		j := newJudge(t, newFakeClassifier(choice("no", 0.95)), &explainerLLM{})
+		j.AddAssistantMessage("Hello.")
+		v := j.Evaluate(t.Context(), "mentions weather", nil)
+		if v.Verdict != eval.VerdictNo || !strings.HasPrefix(v.Reason, "P(yes)=") {
+			t.Fatalf("verdict = %+v", v)
+		}
+	})
 }
 
 func TestASureYesAndAContinueAreNotExplained(t *testing.T) {
-	explainer := &explainerLLM{}
-	j := newJudge(t, newFakeClassifier(choice("continue", 0.95), choice("yes", 0.95)), explainer)
-	j.AddAssistantMessage("Let me check.")
-	if v := j.Evaluate(t.Context(), "gives the weather", nil); v.Verdict != eval.VerdictContinue {
-		t.Fatalf("verdict = %+v", v)
-	}
-	j.AddAssistantMessage("It's sunny.")
-	if v := j.Evaluate(t.Context(), "gives the weather", nil); !v.Passed() {
-		t.Fatalf("verdict = %+v", v)
-	}
-	if n := len(explainer.recorded()); n != 0 {
-		t.Fatalf("the explainer was asked %d times, want never", n)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		explainer := &explainerLLM{}
+		j := newJudge(t, newFakeClassifier(choice("continue", 0.95), choice("yes", 0.95)), explainer)
+		j.AddAssistantMessage("Let me check.")
+		if v := j.Evaluate(t.Context(), "gives the weather", nil); v.Verdict != eval.VerdictContinue {
+			t.Fatalf("verdict = %+v", v)
+		}
+		j.AddAssistantMessage("It's sunny.")
+		if v := j.Evaluate(t.Context(), "gives the weather", nil); !v.Passed() {
+			t.Fatalf("verdict = %+v", v)
+		}
+		if n := len(explainer.recorded()); n != 0 {
+			t.Fatalf("the explainer was asked %d times, want never", n)
+		}
+	})
 }
 
 func TestAnUnsureYesIsExplained(t *testing.T) {
-	explainer := &explainerLLM{replies: []string{`{"reason": "close enough"}`}}
-	j := newJudge(t, newFakeClassifier(choice("yes", 0.6)), explainer)
-	j.AddAssistantMessage("Sunny-ish.")
-	v := j.Evaluate(t.Context(), "gives the weather", nil)
-	if !v.Passed() || v.Reason != "close enough" || len(explainer.recorded()) != 1 {
-		t.Fatalf("verdict = %+v, explainer asked %d times", v, len(explainer.recorded()))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		explainer := &explainerLLM{replies: []string{`{"reason": "close enough"}`}}
+		j := newJudge(t, newFakeClassifier(choice("yes", 0.6)), explainer)
+		j.AddAssistantMessage("Sunny-ish.")
+		v := j.Evaluate(t.Context(), "gives the weather", nil)
+		if !v.Passed() || v.Reason != "close enough" || len(explainer.recorded()) != 1 {
+			t.Fatalf("verdict = %+v, explainer asked %d times", v, len(explainer.recorded()))
+		}
+	})
 }
 
 // EvaluateCall
 
 func TestACallIsJudgedByNameAndArguments(t *testing.T) {
-	c := newFakeClassifier(yes(0.2))
-	j := newJudge(t, c, nil)
-	j.AddUserMessage("Book six o'clock.")
-	v := j.EvaluateCall(t.Context(), "book", map[string]any{"time": "7pm"}, "books six o'clock")
-	if v.Verdict != eval.VerdictNo || v.Confidence == nil || !near(*v.Confidence, 0.8) {
-		t.Fatalf("verdict = %+v", v)
-	}
-	got, _ := json.Marshal(c.questions()[0].state["call"])
-	if string(got) != `{"arguments":{"time":"7pm"},"name":"book"}` {
-		t.Fatalf("call = %s", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c := newFakeClassifier(yes(0.2))
+		j := newJudge(t, c, nil)
+		j.AddUserMessage("Book six o'clock.")
+		v := j.EvaluateCall(t.Context(), "book", map[string]any{"time": "7pm"}, "books six o'clock")
+		if v.Verdict != eval.VerdictNo || v.Confidence == nil || !near(*v.Confidence, 0.8) {
+			t.Fatalf("verdict = %+v", v)
+		}
+		got, _ := json.Marshal(c.questions()[0].state["call"])
+		if string(got) != `{"arguments":{"time":"7pm"},"name":"book"}` {
+			t.Fatalf("call = %s", got)
+		}
+	})
 }
 
 func TestTheSameCriterionOnAnotherCallIsAnotherQuestion(t *testing.T) {
-	c := newFakeClassifier(yes(0.9), yes(0.1))
-	j := newJudge(t, c, nil)
-	first := j.EvaluateCall(t.Context(), "submit", map[string]any{"n": 1}, "n is one")
-	again := j.EvaluateCall(t.Context(), "submit", map[string]any{"n": 1}, "n is one")
-	other := j.EvaluateCall(t.Context(), "submit", map[string]any{"n": 2}, "n is one")
-	if !first.Passed() || !again.Passed() || other.Passed() {
-		t.Fatalf("verdicts = %v, %v, %v; want yes, yes, no", first.Verdict, again.Verdict, other.Verdict)
-	}
-	if n := len(c.questions()); n != 2 {
-		t.Fatalf("asked %d times, want twice", n)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c := newFakeClassifier(yes(0.9), yes(0.1))
+		j := newJudge(t, c, nil)
+		first := j.EvaluateCall(t.Context(), "submit", map[string]any{"n": 1}, "n is one")
+		again := j.EvaluateCall(t.Context(), "submit", map[string]any{"n": 1}, "n is one")
+		other := j.EvaluateCall(t.Context(), "submit", map[string]any{"n": 2}, "n is one")
+		if !first.Passed() || !again.Passed() || other.Passed() {
+			t.Fatalf("verdicts = %v, %v, %v; want yes, yes, no", first.Verdict, again.Verdict, other.Verdict)
+		}
+		if n := len(c.questions()); n != 2 {
+			t.Fatalf("asked %d times, want twice", n)
+		}
+	})
 }
 
 // Over an LLM classifier
@@ -500,110 +533,128 @@ func llmJudge(t *testing.T, llmReplies []string, explain bool) (*eval.Classifier
 }
 
 func TestAReplyIsClassifiedInOneCall(t *testing.T) {
-	j, service := llmJudge(t, []string{`{"verdict": {"choice": "yes", "probabilities": {"yes": 0.95}}}`}, false)
-	j.AddAssistantMessage("It's 72 and sunny.")
-	if v := j.Evaluate(t.Context(), "describes the weather", nil); !v.Passed() {
-		t.Fatalf("verdict = %+v", v)
-	}
-	calls := service.recorded()
-	if len(calls) != 1 {
-		t.Fatalf("made %d calls, want one", len(calls))
-	}
-	for _, want := range append([]string{"describes the weather", "It's 72 and sunny."},
-		"- yes:", "- no:", "- continue:") {
-		if !strings.Contains(calls[0].ask, want) {
-			t.Errorf("ask lacks %q", want)
+	synctest.Test(t, func(t *testing.T) {
+		j, service := llmJudge(t, []string{`{"verdict": {"choice": "yes", "probabilities": {"yes": 0.95}}}`}, false)
+		j.AddAssistantMessage("It's 72 and sunny.")
+		if v := j.Evaluate(t.Context(), "describes the weather", nil); !v.Passed() {
+			t.Fatalf("verdict = %+v", v)
 		}
-	}
+		calls := service.recorded()
+		if len(calls) != 1 {
+			t.Fatalf("made %d calls, want one", len(calls))
+		}
+		for _, want := range append([]string{"describes the weather", "It's 72 and sunny."},
+			"- yes:", "- no:", "- continue:") {
+			if !strings.Contains(calls[0].ask, want) {
+				t.Errorf("ask lacks %q", want)
+			}
+		}
+	})
 }
 
 func TestANoIsExplainedByTheExplainersLLM(t *testing.T) {
-	j, service := llmJudge(t, []string{
-		`{"verdict": {"choice": "no", "probabilities": {"no": 0.9}}}`,
-		`{"reason": "it never mentions the weather"}`,
-	}, true)
-	j.AddAssistantMessage("Hello there.")
-	v := j.Evaluate(t.Context(), "describes the weather", nil)
-	if v.Verdict != eval.VerdictNo || v.Reason != "it never mentions the weather" ||
-		len(service.recorded()) != 2 {
-		t.Fatalf("verdict = %+v after %d calls", v, len(service.recorded()))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		j, service := llmJudge(t, []string{
+			`{"verdict": {"choice": "no", "probabilities": {"no": 0.9}}}`,
+			`{"reason": "it never mentions the weather"}`,
+		}, true)
+		j.AddAssistantMessage("Hello there.")
+		v := j.Evaluate(t.Context(), "describes the weather", nil)
+		if v.Verdict != eval.VerdictNo || v.Reason != "it never mentions the weather" ||
+			len(service.recorded()) != 2 {
+			t.Fatalf("verdict = %+v after %d calls", v, len(service.recorded()))
+		}
+	})
 }
 
 func TestWithoutAnExplainerTheProbabilitiesAreTheReason(t *testing.T) {
-	j, service := llmJudge(t, []string{`{"verdict": {"choice": "no", "probabilities": {"no": 0.9}}}`}, false)
-	j.AddAssistantMessage("Hello there.")
-	v := j.Evaluate(t.Context(), "describes the weather", nil)
-	if v.Verdict != eval.VerdictNo || v.Reason != "P(yes)=0.00, P(no)=0.90, P(continue)=0.00" ||
-		len(service.recorded()) != 1 {
-		t.Fatalf("verdict = %+v after %d calls", v, len(service.recorded()))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		j, service := llmJudge(t, []string{`{"verdict": {"choice": "no", "probabilities": {"no": 0.9}}}`}, false)
+		j.AddAssistantMessage("Hello there.")
+		v := j.Evaluate(t.Context(), "describes the weather", nil)
+		if v.Verdict != eval.VerdictNo || v.Reason != "P(yes)=0.00, P(no)=0.90, P(continue)=0.00" ||
+			len(service.recorded()) != 1 {
+			t.Fatalf("verdict = %+v after %d calls", v, len(service.recorded()))
+		}
+	})
 }
 
 func TestAJudgeNeedsAClassifier(t *testing.T) {
-	if _, err := eval.NewClassifierJudge(eval.ClassifierJudgeConfig{}); err == nil {
-		t.Fatal("a judge with no classifier was built")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if _, err := eval.NewClassifierJudge(eval.ClassifierJudgeConfig{}); err == nil {
+			t.Fatal("a judge with no classifier was built")
+		}
+	})
 }
 
 // What the explainer is asked
 
 func TestAReplyIsExplainedOverTheConversation(t *testing.T) {
-	explainer := &explainerLLM{replies: []string{`{"reason": "it never mentions rain"}`}}
-	j := newJudge(t, newFakeClassifier(choice("no", 0.95)), explainer)
-	j.AddUserMessage("What's the weather?")
-	j.AddAssistantMessage("Hello there.")
-	j.Evaluate(t.Context(), "describes the weather", nil)
-	c := explainer.recorded()[0]
-	if !strings.Contains(c.ask, "most recent reply does not satisfy this criterion") ||
-		!strings.Contains(c.ask, "Criterion: describes the weather") ||
-		!strings.HasPrefix(c.instruction, "You explain the verdicts a judge gave") {
-		t.Fatalf("asked %+v", c)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		explainer := &explainerLLM{replies: []string{`{"reason": "it never mentions rain"}`}}
+		j := newJudge(t, newFakeClassifier(choice("no", 0.95)), explainer)
+		j.AddUserMessage("What's the weather?")
+		j.AddAssistantMessage("Hello there.")
+		j.Evaluate(t.Context(), "describes the weather", nil)
+		c := explainer.recorded()[0]
+		if !strings.Contains(c.ask, "most recent reply does not satisfy this criterion") ||
+			!strings.Contains(c.ask, "Criterion: describes the weather") ||
+			!strings.HasPrefix(c.instruction, "You explain the verdicts a judge gave") {
+			t.Fatalf("asked %+v", c)
+		}
+	})
 }
 
 func TestACallIsExplainedByNameAndArguments(t *testing.T) {
-	explainer := &explainerLLM{replies: []string{`{"reason": "wrong speaker"}`}}
-	j := newJudge(t, newFakeClassifier(yes(0.1)), explainer)
-	v := j.EvaluateCall(t.Context(), "submit", map[string]any{"speaker": "Ann"}, "submitted for Bob")
-	if v.Reason != "wrong speaker" {
-		t.Fatalf("verdict = %+v", v)
-	}
-	c := explainer.recorded()[0]
-	if !strings.Contains(c.ask, "called the function `submit` with arguments `{\"speaker\":\"Ann\"}`") ||
-		!strings.Contains(c.ask, "this call does not satisfy this criterion") ||
-		!strings.HasPrefix(c.instruction, "You explain the verdicts a judge gave") {
-		t.Fatalf("asked %+v", c)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		explainer := &explainerLLM{replies: []string{`{"reason": "wrong speaker"}`}}
+		j := newJudge(t, newFakeClassifier(yes(0.1)), explainer)
+		v := j.EvaluateCall(t.Context(), "submit", map[string]any{"speaker": "Ann"}, "submitted for Bob")
+		if v.Reason != "wrong speaker" {
+			t.Fatalf("verdict = %+v", v)
+		}
+		c := explainer.recorded()[0]
+		if !strings.Contains(c.ask, "called the function `submit` with arguments `{\"speaker\":\"Ann\"}`") ||
+			!strings.Contains(c.ask, "this call does not satisfy this criterion") ||
+			!strings.HasPrefix(c.instruction, "You explain the verdicts a judge gave") {
+			t.Fatalf("asked %+v", c)
+		}
+	})
 }
 
 func TestMaxTokensCapsTheExplainer(t *testing.T) {
-	explainer := &explainerLLM{replies: []string{`{"reason": "no rain"}`}}
-	j := newJudge(t, newFakeClassifier(choice("no", 0.95)), explainer,
-		func(cfg *eval.ClassifierJudgeConfig) { cfg.MaxTokens = 64 })
-	j.AddAssistantMessage("Hello.")
-	j.Evaluate(t.Context(), "describes the weather", nil)
-	if got := explainer.recorded()[0].maxTokens; got != 64 {
-		t.Fatalf("max tokens = %d, want 64", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		explainer := &explainerLLM{replies: []string{`{"reason": "no rain"}`}}
+		j := newJudge(t, newFakeClassifier(choice("no", 0.95)), explainer,
+			func(cfg *eval.ClassifierJudgeConfig) { cfg.MaxTokens = 64 })
+		j.AddAssistantMessage("Hello.")
+		j.Evaluate(t.Context(), "describes the weather", nil)
+		if got := explainer.recorded()[0].maxTokens; got != 64 {
+			t.Fatalf("max tokens = %d, want 64", got)
+		}
+	})
 }
 
 func TestTheExplainerDefaultsToAVerdictSizedBound(t *testing.T) {
-	explainer := &explainerLLM{replies: []string{`{"reason": "no rain"}`}}
-	j := newJudge(t, newFakeClassifier(choice("no", 0.95)), explainer)
-	j.AddAssistantMessage("Hello.")
-	j.Evaluate(t.Context(), "describes the weather", nil)
-	if got := explainer.recorded()[0].maxTokens; got != 200 {
-		t.Fatalf("max tokens = %d, want 200", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		explainer := &explainerLLM{replies: []string{`{"reason": "no rain"}`}}
+		j := newJudge(t, newFakeClassifier(choice("no", 0.95)), explainer)
+		j.AddAssistantMessage("Hello.")
+		j.Evaluate(t.Context(), "describes the weather", nil)
+		if got := explainer.recorded()[0].maxTokens; got != 200 {
+			t.Fatalf("max tokens = %d, want 200", got)
+		}
+	})
 }
 
 func TestPassedOnlyForYes(t *testing.T) {
-	for verdict, want := range map[string]bool{"yes": true, "no": false, "continue": false, "none": false} {
-		if (eval.JudgeVerdict{Verdict: verdict}).Passed() != want {
-			t.Errorf("Passed() for %q = %v, want %v", verdict, !want, want)
+	synctest.Test(t, func(t *testing.T) {
+		for verdict, want := range map[string]bool{"yes": true, "no": false, "continue": false, "none": false} {
+			if (eval.JudgeVerdict{Verdict: verdict}).Passed() != want {
+				t.Errorf("Passed() for %q = %v, want %v", verdict, !want, want)
+			}
 		}
-	}
+	})
 }
 
 // The harness
@@ -749,18 +800,20 @@ func (j *closingJudge) wasClosed() bool {
 }
 
 func TestARunThatNeverReachesTheBotClosesItsJudge(t *testing.T) {
-	scenario, err := loadScript(writeScenario(t,
-		"name: x\nturns:\n  - user: hi\n    expect:\n      - event: llm_started\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	judge := &closingJudge{}
-	res, err := eval.RunURL(t.Context(), scenario, "ws://127.0.0.1:1",
-		eval.Options{Judge: judge, ConnectTimeout: 300 * time.Millisecond})
-	if err != nil || len(res.Failures) != 1 || res.Failures[0].EventName != eval.RunEventConnect {
-		t.Fatalf("run = %+v, %v; want a failure to connect", res, err)
-	}
-	if !judge.wasClosed() {
-		t.Fatal("the judge was left open")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		scenario, err := loadScript(writeScenario(t,
+			"name: x\nturns:\n  - user: hi\n    expect:\n      - event: llm_started\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		judge := &closingJudge{}
+		res, err := eval.RunURL(t.Context(), scenario, "ws://127.0.0.1:1",
+			eval.Options{Judge: judge, ConnectTimeout: 300 * time.Millisecond})
+		if err != nil || len(res.Failures) != 1 || res.Failures[0].EventName != eval.RunEventConnect {
+			t.Fatalf("run = %+v, %v; want a failure to connect", res, err)
+		}
+		if !judge.wasClosed() {
+			t.Fatal("the judge was left open")
+		}
+	})
 }
