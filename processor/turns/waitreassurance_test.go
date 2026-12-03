@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -175,169 +176,189 @@ func withTurnCompletion() frames.Frame {
 // What the LLM is told, and how the wait is configured.
 
 func TestTheInstructionExplainsThePromptAndTheMark(t *testing.T) {
-	instruction := reassuringService(t, turns.WaitReassuranceConfig{}).SystemInstruction()
-	if !strings.Contains(instruction, mark) {
-		t.Errorf("instruction %q does not carry the mark", instruction)
-	}
-	if strings.Contains(instruction, "{mark}") {
-		t.Errorf("instruction %q still holds the {mark} field", instruction)
-	}
-	// The instruction names the message by its opening.
-	opening, _, _ := strings.Cut(turns.WaitReassurancePrompt, ",")
-	if !strings.Contains(instruction, `"`+opening) {
-		t.Errorf("instruction %q does not name the prompt by its opening %q", instruction, opening)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		instruction := reassuringService(t, turns.WaitReassuranceConfig{}).SystemInstruction()
+		if !strings.Contains(instruction, mark) {
+			t.Errorf("instruction %q does not carry the mark", instruction)
+		}
+		if strings.Contains(instruction, "{mark}") {
+			t.Errorf("instruction %q still holds the {mark} field", instruction)
+		}
+		// The instruction names the message by its opening.
+		opening, _, _ := strings.Cut(turns.WaitReassurancePrompt, ",")
+		if !strings.Contains(instruction, `"`+opening) {
+			t.Errorf("instruction %q does not name the prompt by its opening %q", instruction, opening)
+		}
+	})
 }
 
 func TestTheWaitingTimeoutIsSetUpstreamAtStart(t *testing.T) {
-	_, up := runService(t, reassuringService(t, turns.WaitReassuranceConfig{}))
-	var updates []*frames.UserWaitingTimeoutUpdateFrame
-	for _, f := range up {
-		if u, ok := f.(*frames.UserWaitingTimeoutUpdateFrame); ok {
-			updates = append(updates, u)
+	synctest.Test(t, func(t *testing.T) {
+		_, up := runService(t, reassuringService(t, turns.WaitReassuranceConfig{}))
+		var updates []*frames.UserWaitingTimeoutUpdateFrame
+		for _, f := range up {
+			if u, ok := f.(*frames.UserWaitingTimeoutUpdateFrame); ok {
+				updates = append(updates, u)
+			}
 		}
-	}
-	if len(updates) != 1 || updates[0].Timeout != reassuranceInterval {
-		t.Fatalf("upstream waiting timeout updates = %v, want one of %v", updates, reassuranceInterval)
-	}
+		if len(updates) != 1 || updates[0].Timeout != reassuranceInterval {
+			t.Fatalf("upstream waiting timeout updates = %v, want one of %v", updates, reassuranceInterval)
+		}
+	})
 }
 
 // When the model is asked.
 
 func TestTheModelIsAskedWhenTheUserHasWaited(t *testing.T) {
-	down, _ := runService(t, reassuringService(t, turns.WaitReassuranceConfig{}), frames.NewUserWaitingFrame(12.4))
-	var appends []*frames.LLMMessagesAppendFrame
-	for _, f := range down {
-		if a, ok := f.(*frames.LLMMessagesAppendFrame); ok {
-			appends = append(appends, a)
+	synctest.Test(t, func(t *testing.T) {
+		down, _ := runService(t, reassuringService(t, turns.WaitReassuranceConfig{}), frames.NewUserWaitingFrame(12.4))
+		var appends []*frames.LLMMessagesAppendFrame
+		for _, f := range down {
+			if a, ok := f.(*frames.LLMMessagesAppendFrame); ok {
+				appends = append(appends, a)
+			}
 		}
-	}
-	if len(appends) != 1 {
-		t.Fatalf("appends = %d, want one", len(appends))
-	}
-	got := appends[0]
-	if !got.RunLLM {
-		t.Error("RunLLM = false, want the model run")
-	}
-	if got.Messages[0].Role != frames.RoleDeveloper {
-		t.Errorf("role = %q, want developer", got.Messages[0].Role)
-	}
-	want := strings.ReplaceAll(turns.WaitReassurancePrompt, "{quiet_secs}", "12")
-	if got.Messages[0].Text != want {
-		t.Errorf("prompt = %q, want %q", got.Messages[0].Text, want)
-	}
+		if len(appends) != 1 {
+			t.Fatalf("appends = %d, want one", len(appends))
+		}
+		got := appends[0]
+		if !got.RunLLM {
+			t.Error("RunLLM = false, want the model run")
+		}
+		if got.Messages[0].Role != frames.RoleDeveloper {
+			t.Errorf("role = %q, want developer", got.Messages[0].Role)
+		}
+		want := strings.ReplaceAll(turns.WaitReassurancePrompt, "{quiet_secs}", "12")
+		if got.Messages[0].Text != want {
+			t.Errorf("prompt = %q, want %q", got.Messages[0].Text, want)
+		}
+	})
 }
 
 func TestTheInstructionPromptAndMarkAreTheApps(t *testing.T) {
-	svc := reassuringService(t, turns.WaitReassuranceConfig{
-		Instruction: "Say {mark} to pass.",
-		Prompt:      "Quiet for {quiet_secs}s; say {mark} to pass.",
-		SilentMark:  "PASS",
+	synctest.Test(t, func(t *testing.T) {
+		svc := reassuringService(t, turns.WaitReassuranceConfig{
+			Instruction: "Say {mark} to pass.",
+			Prompt:      "Quiet for {quiet_secs}s; say {mark} to pass.",
+			SilentMark:  "PASS",
+		})
+		if got := svc.SystemInstruction(); got != "Say PASS to pass." {
+			t.Errorf("SystemInstruction() = %q, want the app's instruction with its mark", got)
+		}
+
+		down, _ := runService(t, svc, sends(frames.NewUserWaitingFrame(3), response("PASS"))...)
+
+		if got := prompts(down); !slices.Equal(got, []string{"Quiet for 3s; say PASS to pass."}) {
+			t.Errorf("prompts = %q, want the app's prompt", got)
+		}
+		if got := texts(down); len(got) != 0 {
+			t.Errorf("texts = %q, want none", got)
+		}
+		if rs := reports(down); len(rs) != 1 || rs[0].Marker != "PASS" {
+			t.Errorf("reports = %v, want one for PASS", rs)
+		}
 	})
-	if got := svc.SystemInstruction(); got != "Say PASS to pass." {
-		t.Errorf("SystemInstruction() = %q, want the app's instruction with its mark", got)
-	}
-
-	down, _ := runService(t, svc, sends(frames.NewUserWaitingFrame(3), response("PASS"))...)
-
-	if got := prompts(down); !slices.Equal(got, []string{"Quiet for 3s; say PASS to pass."}) {
-		t.Errorf("prompts = %q, want the app's prompt", got)
-	}
-	if got := texts(down); len(got) != 0 {
-		t.Errorf("texts = %q, want none", got)
-	}
-	if rs := reports(down); len(rs) != 1 || rs[0].Marker != "PASS" {
-		t.Errorf("reports = %v, want one for PASS", rs)
-	}
 }
 
 // Reading the reply for the mark.
 
 func TestAReplyOpeningWithTheMarkIsDroppedWholeAndReportedBothWays(t *testing.T) {
-	down, up := runService(t, reassuringService(t, turns.WaitReassuranceConfig{}),
-		response(" ", mark, " and more")...)
+	synctest.Test(t, func(t *testing.T) {
+		down, up := runService(t, reassuringService(t, turns.WaitReassuranceConfig{}),
+			response(" ", mark, " and more")...)
 
-	if got := texts(down); len(got) != 0 {
-		t.Errorf("texts = %q, want none", got)
-	}
-	rs := reports(down)
-	if len(rs) != 1 {
-		t.Fatalf("downstream reports = %d, want one", len(rs))
-	}
-	report := rs[0]
-	if report.Marker != mark || report.Kind != frames.LLMMarkerKindSilent || report.Raw != " "+mark ||
-		!slices.Equal(report.Markers, []string{mark}) {
-		t.Errorf("report = %+v, want the silent mark, raw %q", report, " "+mark)
-	}
-	// The user aggregator, upstream, starts its timer over on the same report.
-	ups := reports(up)
-	if len(ups) != 1 || ups[0].Kind != frames.LLMMarkerKindSilent {
-		t.Fatalf("upstream reports = %v, want one silent", ups)
-	}
-	if sibling, ok := ups[0].BroadcastSiblingID(); !ok || sibling != report.ID() {
-		t.Errorf("upstream report's sibling = %d (%v), want the downstream report %d", sibling, ok, report.ID())
-	}
+		if got := texts(down); len(got) != 0 {
+			t.Errorf("texts = %q, want none", got)
+		}
+		rs := reports(down)
+		if len(rs) != 1 {
+			t.Fatalf("downstream reports = %d, want one", len(rs))
+		}
+		report := rs[0]
+		if report.Marker != mark || report.Kind != frames.LLMMarkerKindSilent || report.Raw != " "+mark ||
+			!slices.Equal(report.Markers, []string{mark}) {
+			t.Errorf("report = %+v, want the silent mark, raw %q", report, " "+mark)
+		}
+		// The user aggregator, upstream, starts its timer over on the same report.
+		ups := reports(up)
+		if len(ups) != 1 || ups[0].Kind != frames.LLMMarkerKindSilent {
+			t.Fatalf("upstream reports = %v, want one silent", ups)
+		}
+		if sibling, ok := ups[0].BroadcastSiblingID(); !ok || sibling != report.ID() {
+			t.Errorf("upstream report's sibling = %d (%v), want the downstream report %d", sibling, ok, report.ID())
+		}
+	})
 }
 
 func TestAnyOtherReplyGoesOutAsWritten(t *testing.T) {
-	down, _ := runService(t, reassuringService(t, turns.WaitReassuranceConfig{}), response("Still ", "on it.")...)
+	synctest.Test(t, func(t *testing.T) {
+		down, _ := runService(t, reassuringService(t, turns.WaitReassuranceConfig{}), response("Still ", "on it.")...)
 
-	if got := texts(down); !slices.Equal(got, []string{"Still ", "on it."}) {
-		t.Errorf("texts = %q, want the reply as written", got)
-	}
-	if rs := reports(down); len(rs) != 0 {
-		t.Errorf("reports = %v, want none", rs)
-	}
+		if got := texts(down); !slices.Equal(got, []string{"Still ", "on it."}) {
+			t.Errorf("texts = %q, want the reply as written", got)
+		}
+		if rs := reports(down); len(rs) != 0 {
+			t.Errorf("reports = %v, want none", rs)
+		}
+	})
 }
 
 func TestHeldWhitespaceGoesOutWithTheTextThatDecidedIt(t *testing.T) {
-	down, _ := runService(t, reassuringService(t, turns.WaitReassuranceConfig{}),
-		response(" ", "\n", "Nearly there.")...)
+	synctest.Test(t, func(t *testing.T) {
+		down, _ := runService(t, reassuringService(t, turns.WaitReassuranceConfig{}),
+			response(" ", "\n", "Nearly there.")...)
 
-	if got := texts(down); !slices.Equal(got, []string{" \nNearly there."}) {
-		t.Errorf("texts = %q, want the held whitespace with the text", got)
-	}
+		if got := texts(down); !slices.Equal(got, []string{" \nNearly there."}) {
+			t.Errorf("texts = %q, want the held whitespace with the text", got)
+		}
+	})
 }
 
 func TestASilentReplyDoesNotShadowTheNext(t *testing.T) {
-	down, _ := runService(t, reassuringService(t, turns.WaitReassuranceConfig{}),
-		sends(response(mark), response("Hello."))...)
+	synctest.Test(t, func(t *testing.T) {
+		down, _ := runService(t, reassuringService(t, turns.WaitReassuranceConfig{}),
+			sends(response(mark), response("Hello."))...)
 
-	if got := texts(down); !slices.Equal(got, []string{"Hello."}) {
-		t.Errorf("texts = %q, want the next reply", got)
-	}
-	if rs := reports(down); len(rs) != 1 {
-		t.Errorf("reports = %d, want one", len(rs))
-	}
+		if got := texts(down); !slices.Equal(got, []string{"Hello."}) {
+			t.Errorf("texts = %q, want the next reply", got)
+		}
+		if rs := reports(down); len(rs) != 1 {
+			t.Errorf("reports = %d, want one", len(rs))
+		}
+	})
 }
 
 func TestAnInterruptionForgetsAHeldOpening(t *testing.T) {
-	down, _ := runService(t, reassuringService(t, turns.WaitReassuranceConfig{}), sends(
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewLLMTextFrame(" "),
-		frames.NewInterruptionFrame(),
-		response("Hello."),
-	)...)
+	synctest.Test(t, func(t *testing.T) {
+		down, _ := runService(t, reassuringService(t, turns.WaitReassuranceConfig{}), sends(
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewLLMTextFrame(" "),
+			frames.NewInterruptionFrame(),
+			response("Hello."),
+		)...)
 
-	if got := texts(down); !slices.Equal(got, []string{"Hello."}) {
-		t.Errorf("texts = %q, want only the next reply", got)
-	}
+		if got := texts(down); !slices.Equal(got, []string{"Hello."}) {
+			t.Errorf("texts = %q, want only the next reply", got)
+		}
+	})
 }
 
 // With turn completion on, its marker is stripped first, so the mark after it
 // still reads.
 func TestATurnMarkerBeforeTheMarkIsReadAsSilentToo(t *testing.T) {
-	down, _ := runService(t, reassuringService(t, turns.WaitReassuranceConfig{}), sends(
-		withTurnCompletion(),
-		response(frames.UserTurnCompleteMarker+" "+mark),
-	)...)
+	synctest.Test(t, func(t *testing.T) {
+		down, _ := runService(t, reassuringService(t, turns.WaitReassuranceConfig{}), sends(
+			withTurnCompletion(),
+			response(frames.UserTurnCompleteMarker+" "+mark),
+		)...)
 
-	if got := texts(down); len(got) != 0 {
-		t.Errorf("texts = %q, want none", got)
-	}
-	if got := kinds(reports(down)); !slices.Equal(got, []string{frames.LLMMarkerKindSilent, "complete"}) {
-		t.Errorf("report kinds = %q, want silent then complete", got)
-	}
+		if got := texts(down); len(got) != 0 {
+			t.Errorf("texts = %q, want none", got)
+		}
+		if got := kinds(reports(down)); !slices.Equal(got, []string{frames.LLMMarkerKindSilent, "complete"}) {
+			t.Errorf("report kinds = %q, want silent then complete", got)
+		}
+	})
 }
 
 // interruptedWhileTurnCompletionHolds is a reply without a turn marker,
@@ -357,46 +378,52 @@ func interruptedWhileTurnCompletionHolds(text string) []any {
 // Turn completion sits closer to the service, so the text it pushes passes this
 // extension.
 func TestAMarkTurnCompletionLetsGoOfOnAnInterruptionIsReadAsSilent(t *testing.T) {
-	down, up := runService(t, reassuringService(t, turns.WaitReassuranceConfig{}),
-		interruptedWhileTurnCompletionHolds(mark)...)
+	synctest.Test(t, func(t *testing.T) {
+		down, up := runService(t, reassuringService(t, turns.WaitReassuranceConfig{}),
+			interruptedWhileTurnCompletionHolds(mark)...)
 
-	if got := texts(down); len(got) != 0 {
-		t.Errorf("texts = %q, want none", got)
-	}
-	if got := kinds(reports(down)); !slices.Equal(got, []string{frames.LLMMarkerKindSilent}) {
-		t.Errorf("downstream report kinds = %q, want silent", got)
-	}
-	if got := kinds(reports(up)); !slices.Equal(got, []string{frames.LLMMarkerKindSilent}) {
-		t.Errorf("upstream report kinds = %q, want silent", got)
-	}
+		if got := texts(down); len(got) != 0 {
+			t.Errorf("texts = %q, want none", got)
+		}
+		if got := kinds(reports(down)); !slices.Equal(got, []string{frames.LLMMarkerKindSilent}) {
+			t.Errorf("downstream report kinds = %q, want silent", got)
+		}
+		if got := kinds(reports(up)); !slices.Equal(got, []string{frames.LLMMarkerKindSilent}) {
+			t.Errorf("upstream report kinds = %q, want silent", got)
+		}
+	})
 }
 
 func TestOtherTextTurnCompletionLetsGoOfOnAnInterruptionGoesOutAsWritten(t *testing.T) {
-	down, up := runService(t, reassuringService(t, turns.WaitReassuranceConfig{}),
-		interruptedWhileTurnCompletionHolds("Hello there")...)
+	synctest.Test(t, func(t *testing.T) {
+		down, up := runService(t, reassuringService(t, turns.WaitReassuranceConfig{}),
+			interruptedWhileTurnCompletionHolds("Hello there")...)
 
-	if got := texts(down); !slices.Equal(got, []string{"Hello there"}) {
-		t.Errorf("texts = %q, want the text as written", got)
-	}
-	if rs := reports(down); len(rs) != 0 {
-		t.Errorf("downstream reports = %v, want none", rs)
-	}
-	if rs := reports(up); len(rs) != 0 {
-		t.Errorf("upstream reports = %v, want none", rs)
-	}
+		if got := texts(down); !slices.Equal(got, []string{"Hello there"}) {
+			t.Errorf("texts = %q, want the text as written", got)
+		}
+		if rs := reports(down); len(rs) != 0 {
+			t.Errorf("downstream reports = %v, want none", rs)
+		}
+		if rs := reports(up); len(rs) != 0 {
+			t.Errorf("upstream reports = %v, want none", rs)
+		}
+	})
 }
 
 func TestABareMarkUnderTurnCompletionIsReadAsSilentWhenTheReplyEnds(t *testing.T) {
-	down, _ := runService(t, reassuringService(t, turns.WaitReassuranceConfig{}),
-		sends(withTurnCompletion(), response(mark))...)
+	synctest.Test(t, func(t *testing.T) {
+		down, _ := runService(t, reassuringService(t, turns.WaitReassuranceConfig{}),
+			sends(withTurnCompletion(), response(mark))...)
 
-	if got := texts(down); len(got) != 0 {
-		t.Errorf("texts = %q, want none", got)
-	}
-	// Turn completion reports first: its "no marker" report and the held text
-	// come out together at the end of the reply, and the mark is read from the
-	// text.
-	if got := kinds(reports(down)); !slices.Equal(got, []string{"", frames.LLMMarkerKindSilent}) {
-		t.Errorf("report kinds = %q, want none then silent", got)
-	}
+		if got := texts(down); len(got) != 0 {
+			t.Errorf("texts = %q, want none", got)
+		}
+		// Turn completion reports first: its "no marker" report and the held text
+		// come out together at the end of the reply, and the mark is read from the
+		// text.
+		if got := kinds(reports(down)); !slices.Equal(got, []string{"", frames.LLMMarkerKindSilent}) {
+			t.Errorf("report kinds = %q, want none then silent", got)
+		}
+	})
 }

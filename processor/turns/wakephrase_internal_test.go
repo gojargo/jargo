@@ -3,6 +3,7 @@ package turns
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -76,139 +77,159 @@ func newAllWakeHarness(t *testing.T, wakeFirst bool, timeout time.Duration) (*wa
 }
 
 func TestWakeAllSpeechWithoutTheWakePhraseStartsNoTurn(t *testing.T) {
-	h, _ := newAllWakeHarness(t, false, 10*time.Second)
+	synctest.Test(t, func(t *testing.T) {
+		h, _ := newAllWakeHarness(t, false, 10*time.Second)
 
-	h.say("what is the weather")
+		h.say("what is the weather")
 
-	if n := h.count(); n != 0 {
-		t.Fatalf("starts = %d, want 0", n)
-	}
+		if n := h.count(); n != 0 {
+			t.Fatalf("starts = %d, want 0", n)
+		}
+	})
 }
 
 func TestWakeAllTheWakePhraseStartsATurnInEitherOrder(t *testing.T) {
-	for _, wakeFirst := range []bool{false, true} {
-		h, _ := newAllWakeHarness(t, wakeFirst, 10*time.Second)
+	synctest.Test(t, func(t *testing.T) {
+		for _, wakeFirst := range []bool{false, true} {
+			h, _ := newAllWakeHarness(t, wakeFirst, 10*time.Second)
 
-		h.say("hey jargo what is the weather")
+			h.say("hey jargo what is the weather")
 
-		if n := h.count(); n != 1 {
-			t.Fatalf("wake first = %v: starts = %d, want 1", wakeFirst, n)
+			if n := h.count(); n != 1 {
+				t.Fatalf("wake first = %v: starts = %d, want 1", wakeFirst, n)
+			}
 		}
-	}
+	})
 }
 
 func TestWakeAllSpeechStartsATurnWhileAwake(t *testing.T) {
-	h, _ := newAllWakeHarness(t, false, 10*time.Second)
-	h.say("hey jargo")
-	h.end()
+	synctest.Test(t, func(t *testing.T) {
+		h, _ := newAllWakeHarness(t, false, 10*time.Second)
+		h.say("hey jargo")
+		h.end()
 
-	h.say("what is the weather")
+		h.say("what is the weather")
 
-	if n := h.count(); n != 2 {
-		t.Fatalf("starts = %d, want 2", n)
-	}
+		if n := h.count(); n != 2 {
+			t.Fatalf("starts = %d, want 2", n)
+		}
+	})
 }
 
 func TestWakeAllSpeechStartsNoTurnOnceTheWakePhraseTimesOut(t *testing.T) {
-	h, wake := newAllWakeHarness(t, false, 50*time.Millisecond)
-	h.say("hey jargo")
-	h.end()
-	time.Sleep(150 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		h, wake := newAllWakeHarness(t, false, 50*time.Millisecond)
+		h.say("hey jargo")
+		h.end()
+		time.Sleep(150 * time.Millisecond)
 
-	h.say("what is the weather")
+		h.say("what is the weather")
 
-	awake := true
-	h.c.Locked(func() { awake = wake.awake })
-	if awake {
-		t.Fatal("the strategy is still awake after its timeout")
-	}
-	if n := h.count(); n != 1 {
-		t.Fatalf("starts = %d, want 1", n)
-	}
+		awake := true
+		h.c.Locked(func() { awake = wake.awake })
+		if awake {
+			t.Fatal("the strategy is still awake after its timeout")
+		}
+		if n := h.count(); n != 1 {
+			t.Fatalf("starts = %d, want 1", n)
+		}
+	})
 }
 
 // On its own, the wake phrase strategy starts turns, even on speech the VAD
 // missed.
 
 func TestWakeAloneSpeechWithoutTheWakePhraseStartsNoTurn(t *testing.T) {
-	h := newWakeHarness(t, StrategyModeDefault, newWake(10*time.Second))
+	synctest.Test(t, func(t *testing.T) {
+		h := newWakeHarness(t, StrategyModeDefault, newWake(10*time.Second))
 
-	h.transcribe("what is the weather")
+		h.transcribe("what is the weather")
 
-	if n := h.count(); n != 0 {
-		t.Fatalf("starts = %d, want 0", n)
-	}
+		if n := h.count(); n != 0 {
+			t.Fatalf("starts = %d, want 0", n)
+		}
+	})
 }
 
 func TestWakeAloneTheWakePhraseStartsATurnWithoutVAD(t *testing.T) {
-	h := newWakeHarness(t, StrategyModeDefault, newWake(10*time.Second))
+	synctest.Test(t, func(t *testing.T) {
+		h := newWakeHarness(t, StrategyModeDefault, newWake(10*time.Second))
 
-	h.transcribe("hey jargo what is the weather")
+		h.transcribe("hey jargo what is the weather")
 
-	if n := h.count(); n != 1 {
-		t.Fatalf("starts = %d, want 1", n)
-	}
+		if n := h.count(); n != 1 {
+			t.Fatalf("starts = %d, want 1", n)
+		}
+	})
 }
 
 func TestWakeAloneATranscriptionStartsATurnWhileAwakeWithoutVAD(t *testing.T) {
-	h := newWakeHarness(t, StrategyModeDefault, newWake(10*time.Second))
-	h.transcribe("hey jargo")
-	h.end()
+	synctest.Test(t, func(t *testing.T) {
+		h := newWakeHarness(t, StrategyModeDefault, newWake(10*time.Second))
+		h.transcribe("hey jargo")
+		h.end()
 
-	h.transcribe("what is the weather")
+		h.transcribe("what is the weather")
 
-	if n := h.count(); n != 2 {
-		t.Fatalf("starts = %d, want 2", n)
-	}
+		if n := h.count(); n != 2 {
+			t.Fatalf("starts = %d, want 2", n)
+		}
+	})
 }
 
 // In a StrategyModeAll list, the wake phrase combines with other start
 // conditions.
 func TestWakeOnlyEnoughWordsInterruptTheBotOnceAwake(t *testing.T) {
-	h := newWakeHarness(t, StrategyModeAll, newWake(10*time.Second),
-		NewMinWordsStart(MinWordsStartConfig{MinWords: 3}))
-	h.transcribe("hey jargo")
-	h.end()
-	h.c.Process(frames.NewBotStartedSpeakingFrame())
+	synctest.Test(t, func(t *testing.T) {
+		h := newWakeHarness(t, StrategyModeAll, newWake(10*time.Second),
+			NewMinWordsStart(MinWordsStartConfig{MinWords: 3}))
+		h.transcribe("hey jargo")
+		h.end()
+		h.c.Process(frames.NewBotStartedSpeakingFrame())
 
-	h.transcribe("uh huh")
-	if n := h.count(); n != 1 {
-		t.Fatalf("starts = %d after a short reply, want 1", n)
-	}
+		h.transcribe("uh huh")
+		if n := h.count(); n != 1 {
+			t.Fatalf("starts = %d after a short reply, want 1", n)
+		}
 
-	h.transcribe("wait a second please")
-	if n := h.count(); n != 2 {
-		t.Fatalf("starts = %d, want 2", n)
-	}
+		h.transcribe("wait a second please")
+		if n := h.count(); n != 2 {
+			t.Fatalf("starts = %d, want 2", n)
+		}
+	})
 }
 
 // A wake phrase in a script written without spaces is found with the request
 // that follows it, and inside a sentence, where no word boundary sets it off.
 
 func TestWakeChinesePhraseFollowedByRequest(t *testing.T) {
-	s := NewWakePhraseStart(WakePhraseStartConfig{Phrases: []string{"小助手"}})
-	h := newWakeHarness(t, StrategyModeDefault, s)
+	synctest.Test(t, func(t *testing.T) {
+		s := NewWakePhraseStart(WakePhraseStartConfig{Phrases: []string{"小助手"}})
+		h := newWakeHarness(t, StrategyModeDefault, s)
 
-	if got := s.Process(transcript("小助手，今天天气怎么样？")); got != Stop {
-		t.Errorf("Process = %v, want Stop", got)
-	}
-	h.c.Locked(func() {
-		if !s.awake {
-			t.Error("not awake after the wake phrase")
+		if got := s.Process(transcript("小助手，今天天气怎么样？")); got != Stop {
+			t.Errorf("Process = %v, want Stop", got)
 		}
+		h.c.Locked(func() {
+			if !s.awake {
+				t.Error("not awake after the wake phrase")
+			}
+		})
 	})
 }
 
 func TestWakeChinesePhraseInsideSentence(t *testing.T) {
-	s := NewWakePhraseStart(WakePhraseStartConfig{Phrases: []string{"小助手"}})
-	h := newWakeHarness(t, StrategyModeDefault, s)
+	synctest.Test(t, func(t *testing.T) {
+		s := NewWakePhraseStart(WakePhraseStartConfig{Phrases: []string{"小助手"}})
+		h := newWakeHarness(t, StrategyModeDefault, s)
 
-	h.transcribe("你好小助手帮我订一张机票")
+		h.transcribe("你好小助手帮我订一张机票")
 
-	h.c.Locked(func() {
-		if !s.awake {
-			t.Error("not awake after the wake phrase")
-		}
+		h.c.Locked(func() {
+			if !s.awake {
+				t.Error("not awake after the wake phrase")
+			}
+		})
 	})
 }
 
@@ -223,16 +244,18 @@ func (s *spy) isAwake(w *WakePhraseStart) bool {
 // An interim transcript is never matched against the wake phrases: only a final
 // one can wake the strategy.
 func TestWakeAnInterimTranscriptIsNotMatched(t *testing.T) {
-	s := newWake(10 * time.Second)
-	sp := attachStart(s)
-	defer s.Cleanup()
+	synctest.Test(t, func(t *testing.T) {
+		s := newWake(10 * time.Second)
+		sp := attachStart(s)
+		defer s.Cleanup()
 
-	if got := sp.send(s, interim("hey jargo")); got != Stop {
-		t.Errorf("Process(interim) = %v, want Stop", got)
-	}
-	if sp.isAwake(s) || sp.starts() != 0 {
-		t.Error("an interim transcript woke the strategy")
-	}
+		if got := sp.send(s, interim("hey jargo")); got != Stop {
+			t.Errorf("Process(interim) = %v, want Stop", got)
+		}
+		if sp.isAwake(s) || sp.starts() != 0 {
+			t.Error("an interim transcript woke the strategy")
+		}
+	})
 }
 
 // A phrase that is blank once its punctuation is stripped is ignored, rather
@@ -240,16 +263,18 @@ func TestWakeAnInterimTranscriptIsNotMatched(t *testing.T) {
 func TestWakeABlankPhraseStartsNoTurn(t *testing.T) {
 	for _, phrase := range []string{"", " \t", "!!!"} {
 		t.Run(phrase, func(t *testing.T) {
-			s := NewWakePhraseStart(WakePhraseStartConfig{Phrases: []string{phrase}, Timeout: 10 * time.Second})
-			sp := attachStart(s)
-			defer s.Cleanup()
+			synctest.Test(t, func(t *testing.T) {
+				s := NewWakePhraseStart(WakePhraseStartConfig{Phrases: []string{phrase}, Timeout: 10 * time.Second})
+				sp := attachStart(s)
+				defer s.Cleanup()
 
-			if got := sp.send(s, transcript("hello world")); got != Stop {
-				t.Errorf("Process = %v, want Stop", got)
-			}
-			if sp.isAwake(s) || sp.starts() != 0 {
-				t.Error("a blank phrase woke the strategy")
-			}
+				if got := sp.send(s, transcript("hello world")); got != Stop {
+					t.Errorf("Process = %v, want Stop", got)
+				}
+				if sp.isAwake(s) || sp.starts() != 0 {
+					t.Error("a blank phrase woke the strategy")
+				}
+			})
 		})
 	}
 }
@@ -257,132 +282,140 @@ func TestWakeABlankPhraseStartsNoTurn(t *testing.T) {
 // Asleep, the strategy holds the user starting to speak back from the
 // strategies after it, and starts no turn.
 func TestWakeTheUserSpeakingWhileAsleepIsHeldBack(t *testing.T) {
-	s := newWake(10 * time.Second)
-	sp := attachStart(s)
-	defer s.Cleanup()
+	synctest.Test(t, func(t *testing.T) {
+		s := newWake(10 * time.Second)
+		sp := attachStart(s)
+		defer s.Cleanup()
 
-	if got := sp.send(s, frames.NewVADUserStartedSpeakingFrame(0, time.Now())); got != Stop {
-		t.Errorf("Process(vad) = %v, want Stop", got)
-	}
-	if sp.isAwake(s) || sp.starts() != 0 {
-		t.Error("the VAD woke the strategy")
-	}
+		if got := sp.send(s, frames.NewVADUserStartedSpeakingFrame(0, time.Now())); got != Stop {
+			t.Errorf("Process(vad) = %v, want Stop", got)
+		}
+		if sp.isAwake(s) || sp.starts() != 0 {
+			t.Error("the VAD woke the strategy")
+		}
+	})
 }
 
 // A turn starting keeps the strategy awake.
 func TestWakeATurnStartingKeepsTheStrategyAwake(t *testing.T) {
-	s := newWake(10 * time.Second)
-	sp := attachStart(s)
-	defer s.Cleanup()
+	synctest.Test(t, func(t *testing.T) {
+		s := newWake(10 * time.Second)
+		sp := attachStart(s)
+		defer s.Cleanup()
 
-	sp.send(s, transcript("hey jargo"))
-	if !sp.isAwake(s) {
-		t.Fatal("the wake phrase did not wake the strategy")
-	}
+		sp.send(s, transcript("hey jargo"))
+		if !sp.isAwake(s) {
+			t.Fatal("the wake phrase did not wake the strategy")
+		}
 
-	sp.mu.Lock()
-	s.TurnStarted()
-	sp.mu.Unlock()
+		sp.mu.Lock()
+		s.TurnStarted()
+		sp.mu.Unlock()
 
-	if !sp.isAwake(s) {
-		t.Error("a turn starting put the strategy to sleep")
-	}
+		if !sp.isAwake(s) {
+			t.Error("a turn starting put the strategy to sleep")
+		}
+	})
 }
 
 // The user or the bot speaking starts the inactivity timeout over, and the
 // strategy goes back to sleep once a whole timeout passes without either.
 func TestWakeActivityStartsTheTimeoutOver(t *testing.T) {
-	const timeout = 400 * time.Millisecond
-	s := newWake(timeout)
-	sp := attachStart(s)
-	defer s.Cleanup()
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = 400 * time.Millisecond
+		s := newWake(timeout)
+		sp := attachStart(s)
+		defer s.Cleanup()
 
-	sp.send(s, transcript("hey jargo"))
-	if !sp.isAwake(s) {
-		t.Fatal("the wake phrase did not wake the strategy")
-	}
+		sp.send(s, transcript("hey jargo"))
+		if !sp.isAwake(s) {
+			t.Fatal("the wake phrase did not wake the strategy")
+		}
 
-	time.Sleep(timeout / 2)
-	sp.send(s, frames.NewUserSpeakingFrame())
-	if !sp.isAwake(s) {
-		t.Fatal("asleep before the timeout passed")
-	}
+		time.Sleep(timeout / 2)
+		sp.send(s, frames.NewUserSpeakingFrame())
+		if !sp.isAwake(s) {
+			t.Fatal("asleep before the timeout passed")
+		}
 
-	// A whole timeout has now passed since the phrase: only the user speaking
-	// kept the strategy awake.
-	time.Sleep(timeout / 2)
-	sp.send(s, frames.NewBotSpeakingFrame())
-	if !sp.isAwake(s) {
-		t.Fatal("the user speaking did not start the timeout over")
-	}
+		// A whole timeout has now passed since the phrase: only the user speaking
+		// kept the strategy awake.
+		time.Sleep(timeout / 2)
+		sp.send(s, frames.NewBotSpeakingFrame())
+		if !sp.isAwake(s) {
+			t.Fatal("the user speaking did not start the timeout over")
+		}
 
-	eventually(t, func() bool { return !sp.isAwake(s) }, 3*timeout,
-		"the strategy never went back to sleep after the last activity")
+		eventually(t, func() bool { return !sp.isAwake(s) }, 3*timeout,
+			"the strategy never went back to sleep after the last activity")
+	})
 }
 
 // A wake phrase handler runs as a task of its own: one that pushes a frame and
 // then waits leaves the turns to go on being decided meanwhile.
 func TestWakeAHandlerThatPushesAndWaitsDoesNotHoldUpTurns(t *testing.T) {
-	loop := tasks.New(tasks.Config{})
-	defer loop.Close()
+	synctest.Test(t, func(t *testing.T) {
+		loop := tasks.New(tasks.Config{})
+		defer loop.Close()
 
-	wake := newWake(time.Minute)
-	var release tasks.Event
-	pushed := make(chan frames.Frame, 1)
-	event.On(wake.Events(), EventWakePhraseDetected, func(ctx context.Context, _ string) {
-		wake.Push(frames.NewTTSSpeakFrame("yes?"), processor.Downstream)
-		release.Wait(ctx, tasks.Current())
-	})
+		wake := newWake(time.Minute)
+		var release tasks.Event
+		pushed := make(chan frames.Frame, 1)
+		event.On(wake.Events(), EventWakePhraseDetected, func(ctx context.Context, _ string) {
+			wake.Push(frames.NewTTSSpeakFrame("yes?"), processor.Downstream)
+			release.Wait(ctx, tasks.Current())
+		})
 
-	stop := &endOnDemandStop{}
-	c := NewUserTurnController(UserTurnStrategies{Start: []StartStrategy{wake}, Stop: []StopStrategy{stop}}, 0)
-	starts := 0
-	c.SetHooks(ControllerHooks{
-		Started: func(context.Context, StartStrategy, UserTurnStartedParams) { starts++ },
-		Push:    func(_ context.Context, f frames.Frame, _ processor.Direction) { pushed <- f },
-	})
-	if err := c.Setup(t.Context(), processor.Setup{TaskManager: tasks.NewManager(loop)}); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		// Cleanup waits for the handler, so it is released first.
-		release.Set()
-		c.Cleanup()
-	}()
-
-	step := func(what string, fn func()) {
-		t.Helper()
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			loop.Run(fn)
+		stop := &endOnDemandStop{}
+		c := NewUserTurnController(UserTurnStrategies{Start: []StartStrategy{wake}, Stop: []StopStrategy{stop}}, 0)
+		starts := 0
+		c.SetHooks(ControllerHooks{
+			Started: func(context.Context, StartStrategy, UserTurnStartedParams) { starts++ },
+			Push:    func(_ context.Context, f frames.Frame, _ processor.Direction) { pushed <- f },
+		})
+		if err := c.Setup(t.Context(), processor.Setup{TaskManager: tasks.NewManager(loop)}); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			// Cleanup waits for the handler, so it is released first.
+			release.Set()
+			c.Cleanup()
 		}()
+
+		step := func(what string, fn func()) {
+			t.Helper()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				loop.Run(fn)
+			}()
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Fatalf("%s: held up by the wake phrase handler", what)
+			}
+		}
+
+		step("hearing the wake phrase", func() { c.Process(transcript("hey jargo")) })
 		select {
-		case <-done:
+		case f := <-pushed:
+			if _, ok := f.(*frames.TTSSpeakFrame); !ok {
+				t.Errorf("pushed %T, want the handler's TTSSpeakFrame", f)
+			}
 		case <-time.After(time.Second):
-			t.Fatalf("%s: held up by the wake phrase handler", what)
+			t.Fatal("the handler never pushed its frame")
 		}
-	}
 
-	step("hearing the wake phrase", func() { c.Process(transcript("hey jargo")) })
-	select {
-	case f := <-pushed:
-		if _, ok := f.(*frames.TTSSpeakFrame); !ok {
-			t.Errorf("pushed %T, want the handler's TTSSpeakFrame", f)
+		step("ending the turn", func() { c.Locked(stop.ReportStopped) })
+		step("starting another turn", func() {
+			c.Process(frames.NewVADUserStartedSpeakingFrame(0, time.Now()))
+		})
+		n := 0
+		step("counting the turns", func() { c.Locked(func() { n = starts }) })
+		if n != 2 {
+			t.Errorf("turns started = %d while the handler waited, want 2", n)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("the handler never pushed its frame")
-	}
-
-	step("ending the turn", func() { c.Locked(stop.ReportStopped) })
-	step("starting another turn", func() {
-		c.Process(frames.NewVADUserStartedSpeakingFrame(0, time.Now()))
 	})
-	n := 0
-	step("counting the turns", func() { c.Locked(func() { n = starts }) })
-	if n != 2 {
-		t.Errorf("turns started = %d while the handler waited, want 2", n)
-	}
 }
 
 // cleanupHookStart runs onCleanup when the strategies are cleaned up, which

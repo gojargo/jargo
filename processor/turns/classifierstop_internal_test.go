@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/classifier"
@@ -181,165 +182,189 @@ func (h *classifierHarness) asked() []map[string]string { return h.classifier.as
 func user(text string) map[string]string { return map[string]string{"user": text} }
 
 func TestClassifierStopCompleteReportsThatTheUserIsDone(t *testing.T) {
-	h := newClassifierHarness(t, ClassifierStopConfig{}, 0, 0, "complete")
-	h.say("I'd like to", "book a table.")
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierHarness(t, ClassifierStopConfig{}, 0, 0, "complete")
+		h.say("I'd like to", "book a table.")
 
-	if got := h.asked(); !reflect.DeepEqual(got, []map[string]string{user("I'd like to book a table.")}) {
-		t.Fatalf("asked = %v", got)
-	}
-	if h.spy.stops() != 1 {
-		t.Fatalf("stops = %d, want 1", h.spy.stops())
-	}
+		if got := h.asked(); !reflect.DeepEqual(got, []map[string]string{user("I'd like to book a table.")}) {
+			t.Fatalf("asked = %v", got)
+		}
+		if h.spy.stops() != 1 {
+			t.Fatalf("stops = %d, want 1", h.spy.stops())
+		}
+	})
 }
 
 func TestClassifierStopNothingIsAskedWhileTheUserSpeaks(t *testing.T) {
-	h := newClassifierHarness(t, ClassifierStopConfig{}, 0, 0, "complete")
-	h.send(vadStarted(), said("I'd like to", false))
-	time.Sleep(settle)
-	if got := h.asked(); len(got) != 0 {
-		t.Fatalf("asked = %v while the user speaks", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierHarness(t, ClassifierStopConfig{}, 0, 0, "complete")
+		h.send(vadStarted(), said("I'd like to", false))
+		time.Sleep(settle)
+		if got := h.asked(); len(got) != 0 {
+			t.Fatalf("asked = %v while the user speaks", got)
+		}
 
-	h.send(vadStopped())
-	time.Sleep(settle)
-	if got := h.asked(); len(got) != 1 {
-		t.Fatalf("asked %d times, want 1", len(got))
-	}
+		h.send(vadStopped())
+		time.Sleep(settle)
+		if got := h.asked(); len(got) != 1 {
+			t.Fatalf("asked %d times, want 1", len(got))
+		}
+	})
 }
 
 func TestClassifierStopATranscriptionAfterThePauseIsClassified(t *testing.T) {
-	h := newClassifierHarness(t, ClassifierStopConfig{}, 0, 0, "complete")
-	h.say()
-	if got := h.asked(); len(got) != 0 {
-		t.Fatalf("asked = %v about nothing", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierHarness(t, ClassifierStopConfig{}, 0, 0, "complete")
+		h.say()
+		if got := h.asked(); len(got) != 0 {
+			t.Fatalf("asked = %v about nothing", got)
+		}
 
-	h.send(said("book a table.", false))
-	time.Sleep(settle)
-	if got := h.asked(); !reflect.DeepEqual(got, []map[string]string{user("book a table.")}) {
-		t.Fatalf("asked = %v", got)
-	}
-	if h.spy.stops() != 1 {
-		t.Fatalf("stops = %d, want 1", h.spy.stops())
-	}
+		h.send(said("book a table.", false))
+		time.Sleep(settle)
+		if got := h.asked(); !reflect.DeepEqual(got, []map[string]string{user("book a table.")}) {
+			t.Fatalf("asked = %v", got)
+		}
+		if h.spy.stops() != 1 {
+			t.Fatalf("stops = %d, want 1", h.spy.stops())
+		}
+	})
 }
 
 func TestClassifierStopAPauseWaitsForTheSTTLatency(t *testing.T) {
-	h := newClassifierHarness(t, ClassifierStopConfig{}, 300*time.Millisecond, 0, "complete")
-	h.say("book a table.")
-	if got := h.asked(); len(got) != 0 {
-		t.Fatalf("asked = %v before the STT latency passed", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierHarness(t, ClassifierStopConfig{}, 300*time.Millisecond, 0, "complete")
+		h.say("book a table.")
+		if got := h.asked(); len(got) != 0 {
+			t.Fatalf("asked = %v before the STT latency passed", got)
+		}
 
-	time.Sleep(300 * time.Millisecond)
-	if h.spy.stops() != 1 {
-		t.Fatalf("stops = %d, want 1", h.spy.stops())
-	}
+		time.Sleep(300 * time.Millisecond)
+		if h.spy.stops() != 1 {
+			t.Fatalf("stops = %d, want 1", h.spy.stops())
+		}
+	})
 }
 
 func TestClassifierStopTheSTTLatencyCountsFromWhenTheUserStopped(t *testing.T) {
-	h := newClassifierHarness(t, ClassifierStopConfig{}, 300*time.Millisecond, 0, "complete")
-	h.send(vadStarted(), said("book a table.", false), frames.NewVADUserStoppedSpeakingFrame(0.3, time.Now()))
-	time.Sleep(settle)
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierHarness(t, ClassifierStopConfig{}, 300*time.Millisecond, 0, "complete")
+		h.send(vadStarted(), said("book a table.", false), frames.NewVADUserStoppedSpeakingFrame(0.3, time.Now()))
+		time.Sleep(settle)
 
-	if h.spy.stops() != 1 {
-		t.Fatalf("stops = %d, want 1", h.spy.stops())
-	}
+		if h.spy.stops() != 1 {
+			t.Fatalf("stops = %d, want 1", h.spy.stops())
+		}
+	})
 }
 
 func TestClassifierStopAFinalizedTranscriptionDoesNotWaitForTheSTTLatency(t *testing.T) {
-	h := newClassifierHarness(t, ClassifierStopConfig{}, time.Second, 0, "complete")
-	h.say()
-	h.send(said("book a table.", true))
-	time.Sleep(settle)
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierHarness(t, ClassifierStopConfig{}, time.Second, 0, "complete")
+		h.say()
+		h.send(said("book a table.", true))
+		time.Sleep(settle)
 
-	if h.spy.stops() != 1 {
-		t.Fatalf("stops = %d, want 1", h.spy.stops())
-	}
+		if h.spy.stops() != 1 {
+			t.Fatalf("stops = %d, want 1", h.spy.stops())
+		}
+	})
 }
 
 // The new words' transcription usually lands after the next pause.
 func TestClassifierStopSpeakingAgainWaitsForTheNewWords(t *testing.T) {
-	h := newClassifierHarness(t, ClassifierStopConfig{ShortTimeout: 5 * time.Second}, time.Second, 0,
-		"short", "complete")
-	h.say()
-	h.send(said("I'd like to", true))
-	time.Sleep(settle)
-	h.say()
-	if got := h.asked(); len(got) != 1 {
-		t.Fatalf("asked %d times, want 1 until the new words are in", len(got))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierHarness(t, ClassifierStopConfig{ShortTimeout: 5 * time.Second}, time.Second, 0,
+			"short", "complete")
+		h.say()
+		h.send(said("I'd like to", true))
+		time.Sleep(settle)
+		h.say()
+		if got := h.asked(); len(got) != 1 {
+			t.Fatalf("asked %d times, want 1 until the new words are in", len(got))
+		}
 
-	h.send(said("book a table.", true))
-	time.Sleep(settle)
-	if got := h.asked(); len(got) != 2 || !reflect.DeepEqual(got[1], user("I'd like to book a table.")) {
-		t.Fatalf("asked = %v, want the whole turn second", got)
-	}
-	if h.spy.stops() != 1 {
-		t.Fatalf("stops = %d, want 1", h.spy.stops())
-	}
+		h.send(said("book a table.", true))
+		time.Sleep(settle)
+		if got := h.asked(); len(got) != 2 || !reflect.DeepEqual(got[1], user("I'd like to book a table.")) {
+			t.Fatalf("asked = %v, want the whole turn second", got)
+		}
+		if h.spy.stops() != 1 {
+			t.Fatalf("stops = %d, want 1", h.spy.stops())
+		}
+	})
 }
 
 // A transcription service can finalize the user's words before the VAD
 // reports the stop.
 func TestClassifierStopATranscriptionFinalizedBeforeTheStopDoesNotWait(t *testing.T) {
-	h := newClassifierHarness(t, ClassifierStopConfig{}, time.Second, 0, "complete")
-	h.send(vadStarted(), said("book a table.", true), vadStopped())
-	time.Sleep(settle)
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierHarness(t, ClassifierStopConfig{}, time.Second, 0, "complete")
+		h.send(vadStarted(), said("book a table.", true), vadStopped())
+		time.Sleep(settle)
 
-	if h.spy.stops() != 1 {
-		t.Fatalf("stops = %d, want 1", h.spy.stops())
-	}
+		if h.spy.stops() != 1 {
+			t.Fatalf("stops = %d, want 1", h.spy.stops())
+		}
+	})
 }
 
 // An interim transcription means more words are on their way.
 func TestClassifierStopAnInterimTranscriptionHoldsThePause(t *testing.T) {
-	h := newClassifierHarness(t, ClassifierStopConfig{ShortTimeout: 5 * time.Second}, time.Second, 0,
-		"short", "complete")
-	h.say()
-	h.send(said("book a", true), frames.NewInterimTranscriptionFrame("table", "", ""), said("table", false))
-	time.Sleep(settle)
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierHarness(t, ClassifierStopConfig{ShortTimeout: 5 * time.Second}, time.Second, 0,
+			"short", "complete")
+		h.say()
+		h.send(said("book a", true), frames.NewInterimTranscriptionFrame("table", "", ""), said("table", false))
+		time.Sleep(settle)
 
-	if got := h.asked(); !reflect.DeepEqual(got, []map[string]string{user("book a")}) {
-		t.Fatalf("asked = %v", got)
-	}
+		if got := h.asked(); !reflect.DeepEqual(got, []map[string]string{user("book a")}) {
+			t.Fatalf("asked = %v", got)
+		}
+	})
 }
 
 // A service proposes the stop after pushing the transcription.
 func TestClassifierStopAProposedStopDoesNotWaitForTheSTTLatency(t *testing.T) {
-	h := newClassifierHarness(t, ClassifierStopConfig{}, time.Second, 0, "complete")
-	h.send(frames.NewProposedUserStartedSpeakingFrame(), said("book a table.", false),
-		frames.NewProposedUserStoppedSpeakingFrame())
-	time.Sleep(settle)
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierHarness(t, ClassifierStopConfig{}, time.Second, 0, "complete")
+		h.send(frames.NewProposedUserStartedSpeakingFrame(), said("book a table.", false),
+			frames.NewProposedUserStoppedSpeakingFrame())
+		time.Sleep(settle)
 
-	if h.spy.stops() != 1 {
-		t.Fatalf("stops = %d, want 1", h.spy.stops())
-	}
+		if h.spy.stops() != 1 {
+			t.Fatalf("stops = %d, want 1", h.spy.stops())
+		}
+	})
 }
 
 func TestClassifierStopTheSameWordsAreAskedAboutOnce(t *testing.T) {
-	h := newClassifierHarness(t, ClassifierStopConfig{}, 0, 0, "complete")
-	h.say("book a table.")
-	h.send(vadStopped())
-	time.Sleep(settle)
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierHarness(t, ClassifierStopConfig{}, 0, 0, "complete")
+		h.say("book a table.")
+		h.send(vadStopped())
+		time.Sleep(settle)
 
-	if got := h.asked(); len(got) != 1 {
-		t.Fatalf("asked %d times, want 1", len(got))
-	}
+		if got := h.asked(); len(got) != 1 {
+			t.Fatalf("asked %d times, want 1", len(got))
+		}
+	})
 }
 
 // The controller clears the stop decisions on any speech, such as a cough.
 func TestClassifierStopSpeechWithoutNewWordsAsksAgain(t *testing.T) {
-	h := newClassifierHarness(t, ClassifierStopConfig{}, 0, 0, "complete", "complete")
-	h.say("book a table.")
-	h.say()
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierHarness(t, ClassifierStopConfig{}, 0, 0, "complete", "complete")
+		h.say("book a table.")
+		h.say()
 
-	if got := h.asked(); len(got) != 2 {
-		t.Fatalf("asked %d times, want 2", len(got))
-	}
-	if h.spy.stops() != 2 {
-		t.Fatalf("stops = %d, want 2", h.spy.stops())
-	}
+		if got := h.asked(); len(got) != 2 {
+			t.Fatalf("asked %d times, want 2", len(got))
+		}
+		if h.spy.stops() != 2 {
+			t.Fatalf("stops = %d, want 2", h.spy.stops())
+		}
+	})
 }
 
 func (h *classifierHarness) scheduled() bool {
@@ -349,165 +374,187 @@ func (h *classifierHarness) scheduled() bool {
 }
 
 func TestClassifierStopShortWaitsBeforeReporting(t *testing.T) {
-	h := newClassifierHarness(t, ClassifierStopConfig{ShortTimeout: 300 * time.Millisecond}, 0, 0, "short")
-	h.say("I'd like to")
-	if h.spy.stops() != 0 || !h.scheduled() {
-		t.Fatalf("stops = %d, scheduled = %v, want 0 and a decision scheduled", h.spy.stops(), h.scheduled())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierHarness(t, ClassifierStopConfig{ShortTimeout: 300 * time.Millisecond}, 0, 0, "short")
+		h.say("I'd like to")
+		if h.spy.stops() != 0 || !h.scheduled() {
+			t.Fatalf("stops = %d, scheduled = %v, want 0 and a decision scheduled", h.spy.stops(), h.scheduled())
+		}
 
-	time.Sleep(300 * time.Millisecond)
-	if h.spy.stops() != 1 || h.scheduled() {
-		t.Fatalf("stops = %d, scheduled = %v, want 1 and none", h.spy.stops(), h.scheduled())
-	}
+		time.Sleep(300 * time.Millisecond)
+		if h.spy.stops() != 1 || h.scheduled() {
+			t.Fatalf("stops = %d, scheduled = %v, want 1 and none", h.spy.stops(), h.scheduled())
+		}
+	})
 }
 
 func TestClassifierStopLongWaitsBeforeReporting(t *testing.T) {
-	h := newClassifierHarness(t, ClassifierStopConfig{LongTimeout: 300 * time.Millisecond}, 0, 0, "long")
-	h.say("let me think")
-	if h.spy.stops() != 0 {
-		t.Fatalf("stops = %d, want 0", h.spy.stops())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierHarness(t, ClassifierStopConfig{LongTimeout: 300 * time.Millisecond}, 0, 0, "long")
+		h.say("let me think")
+		if h.spy.stops() != 0 {
+			t.Fatalf("stops = %d, want 0", h.spy.stops())
+		}
 
-	time.Sleep(300 * time.Millisecond)
-	if h.spy.stops() != 1 {
-		t.Fatalf("stops = %d, want 1", h.spy.stops())
-	}
+		time.Sleep(300 * time.Millisecond)
+		if h.spy.stops() != 1 {
+			t.Fatalf("stops = %d, want 1", h.spy.stops())
+		}
+	})
 }
 
 func TestClassifierStopSpeakingAgainEndsTheWaitAndClassifiesTheWholeTurn(t *testing.T) {
-	h := newClassifierHarness(t, ClassifierStopConfig{ShortTimeout: 300 * time.Millisecond}, 0, 0,
-		"short", "complete")
-	h.say("I'd like to")
-	h.say("book a table.")
-	time.Sleep(300 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierHarness(t, ClassifierStopConfig{ShortTimeout: 300 * time.Millisecond}, 0, 0,
+			"short", "complete")
+		h.say("I'd like to")
+		h.say("book a table.")
+		time.Sleep(300 * time.Millisecond)
 
-	if got := h.asked(); len(got) != 2 || !reflect.DeepEqual(got[1], user("I'd like to book a table.")) {
-		t.Fatalf("asked = %v, want the whole turn second", got)
-	}
-	if h.spy.stops() != 1 {
-		t.Fatalf("stops = %d, want 1", h.spy.stops())
-	}
+		if got := h.asked(); len(got) != 2 || !reflect.DeepEqual(got[1], user("I'd like to book a table.")) {
+			t.Fatalf("asked = %v, want the whole turn second", got)
+		}
+		if h.spy.stops() != 1 {
+			t.Fatalf("stops = %d, want 1", h.spy.stops())
+		}
+	})
 }
 
 func TestClassifierStopSpeakingAgainDropsAVerdictOnItsWay(t *testing.T) {
-	h := newClassifierHarness(t, ClassifierStopConfig{ShortTimeout: 5 * time.Second}, 0,
-		200*time.Millisecond, "complete", "short")
-	h.send(said("I'd like to", false), vadStarted())
-	time.Sleep(300 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierHarness(t, ClassifierStopConfig{ShortTimeout: 5 * time.Second}, 0,
+			200*time.Millisecond, "complete", "short")
+		h.send(said("I'd like to", false), vadStarted())
+		time.Sleep(300 * time.Millisecond)
 
-	if h.spy.stops() != 0 {
-		t.Fatalf("stops = %d, want the verdict dropped", h.spy.stops())
-	}
+		if h.spy.stops() != 0 {
+			t.Fatalf("stops = %d, want the verdict dropped", h.spy.stops())
+		}
+	})
 }
 
 func TestClassifierStopAClassifierErrorLeavesTheTurnToTheOthers(t *testing.T) {
-	h := newClassifierHarness(t, ClassifierStopConfig{}, 0, 0,
-		fmt.Errorf("%w: down", classifier.ErrClassifier))
-	h.say("hello")
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierHarness(t, ClassifierStopConfig{}, 0, 0,
+			fmt.Errorf("%w: down", classifier.ErrClassifier))
+		h.say("hello")
 
-	if h.spy.stops() != 1 {
-		t.Fatalf("stops = %d, want 1", h.spy.stops())
-	}
+		if h.spy.stops() != 1 {
+			t.Fatalf("stops = %d, want 1", h.spy.stops())
+		}
+	})
 }
 
 func TestClassifierStopASlowClassifierLeavesTheTurnToTheOthers(t *testing.T) {
-	h := newClassifierHarness(t, ClassifierStopConfig{ClassificationTimeout: 100 * time.Millisecond}, 0,
-		500*time.Millisecond, "short")
-	h.say("hello")
-	time.Sleep(100 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierHarness(t, ClassifierStopConfig{ClassificationTimeout: 100 * time.Millisecond}, 0,
+			500*time.Millisecond, "short")
+		h.say("hello")
+		time.Sleep(100 * time.Millisecond)
 
-	if h.spy.stops() != 1 {
-		t.Fatalf("stops = %d, want 1", h.spy.stops())
-	}
+		if h.spy.stops() != 1 {
+			t.Fatalf("stops = %d, want 1", h.spy.stops())
+		}
+	})
 }
 
 func TestClassifierStopNothingIsAskedOutsideATurn(t *testing.T) {
-	h := newClassifierHarness(t, ClassifierStopConfig{}, 0, 0, "complete")
-	h.spy.mu.Lock()
-	h.s.TurnStopped()
-	h.spy.mu.Unlock()
-	h.say("hello")
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierHarness(t, ClassifierStopConfig{}, 0, 0, "complete")
+		h.spy.mu.Lock()
+		h.s.TurnStopped()
+		h.spy.mu.Unlock()
+		h.say("hello")
 
-	if got := h.asked(); len(got) != 0 {
-		t.Fatalf("asked = %v outside a turn", got)
-	}
+		if got := h.asked(); len(got) != 0 {
+			t.Fatalf("asked = %v outside a turn", got)
+		}
+	})
 }
 
 func TestClassifierStopContextAddsTheAssistantsLastMessage(t *testing.T) {
-	convo := frames.NewLLMContext("Be brief.")
-	convo.AddMessage(frames.Message{Role: frames.RoleAssistant, Text: "Where would you go?"})
-	convo.AddUserMessage("hmm")
-	h := newClassifierHarness(t, ClassifierStopConfig{Context: convo, LongTimeout: 5 * time.Second}, 0, 0, "long")
-	h.say("that's interesting")
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("Be brief.")
+		convo.AddMessage(frames.Message{Role: frames.RoleAssistant, Text: "Where would you go?"})
+		convo.AddUserMessage("hmm")
+		h := newClassifierHarness(t, ClassifierStopConfig{Context: convo, LongTimeout: 5 * time.Second}, 0, 0, "long")
+		h.say("that's interesting")
 
-	want := []map[string]string{{"assistant": "Where would you go?", "user": "that's interesting"}}
-	if got := h.asked(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("asked = %v, want %v", got, want)
-	}
+		want := []map[string]string{{"assistant": "Where would you go?", "user": "that's interesting"}}
+		if got := h.asked(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("asked = %v, want %v", got, want)
+		}
+	})
 }
 
 // TestClassifierStopContextJoinsTheTextPartsOfTheAssistantsLastMessage checks
 // an assistant message carrying its content as parts is read by its text.
 func TestClassifierStopContextJoinsTheTextPartsOfTheAssistantsLastMessage(t *testing.T) {
-	convo := frames.NewLLMContext("Be brief.")
-	convo.AddMessage(frames.Message{Role: frames.RoleAssistant, Content: []frames.ContentPart{
-		{Type: frames.ContentPartText, Text: "Where would"},
-		{Type: frames.ContentPartImageURL, ImageURL: "https://example.com/map.png"},
-		{Type: frames.ContentPartText, Text: "you go?"},
-	}})
-	convo.AddUserMessage("hmm")
-	h := newClassifierHarness(t, ClassifierStopConfig{Context: convo, LongTimeout: 5 * time.Second}, 0, 0, "long")
-	h.say("that's interesting")
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("Be brief.")
+		convo.AddMessage(frames.Message{Role: frames.RoleAssistant, Content: []frames.ContentPart{
+			{Type: frames.ContentPartText, Text: "Where would"},
+			{Type: frames.ContentPartImageURL, ImageURL: "https://example.com/map.png"},
+			{Type: frames.ContentPartText, Text: "you go?"},
+		}})
+		convo.AddUserMessage("hmm")
+		h := newClassifierHarness(t, ClassifierStopConfig{Context: convo, LongTimeout: 5 * time.Second}, 0, 0, "long")
+		h.say("that's interesting")
 
-	want := []map[string]string{{"assistant": "Where would you go?", "user": "that's interesting"}}
-	if got := h.asked(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("asked = %v, want %v", got, want)
-	}
+		want := []map[string]string{{"assistant": "Where would you go?", "user": "that's interesting"}}
+		if got := h.asked(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("asked = %v, want %v", got, want)
+		}
+	})
 }
 
 func TestClassifierStopEachClassificationPushesItsMetrics(t *testing.T) {
-	h := newClassifierHarness(t, ClassifierStopConfig{}, 0, 0, "complete")
-	h.say("book a table.")
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierHarness(t, ClassifierStopConfig{}, 0, 0, "complete")
+		h.say("book a table.")
 
-	var metrics []*frames.MetricsFrame
-	eventually(t, func() bool {
-		h.spy.mu.Lock()
-		defer h.spy.mu.Unlock()
-		metrics = nil
-		for _, f := range h.spy.pushedFrame {
-			if m, ok := f.(*frames.MetricsFrame); ok {
-				metrics = append(metrics, m)
+		var metrics []*frames.MetricsFrame
+		eventually(t, func() bool {
+			h.spy.mu.Lock()
+			defer h.spy.mu.Unlock()
+			metrics = nil
+			for _, f := range h.spy.pushedFrame {
+				if m, ok := f.(*frames.MetricsFrame); ok {
+					metrics = append(metrics, m)
+				}
 			}
+			return len(metrics) == 1
+		}, time.Second, "the classification pushed no metrics")
+		data := metrics[0].Data
+		if len(data) != 1 {
+			t.Fatalf("metrics = %v, want the processing time only", data)
 		}
-		return len(metrics) == 1
-	}, time.Second, "the classification pushed no metrics")
-	data := metrics[0].Data
-	if len(data) != 1 {
-		t.Fatalf("metrics = %v, want the processing time only", data)
-	}
-	processing, ok := data[0].(frames.ProcessingMetricsData)
-	if !ok || processing.Processor != h.classifier.Name() {
-		t.Fatalf("metrics = %v, want the classifier's processing time", data[0])
-	}
+		processing, ok := data[0].(frames.ProcessingMetricsData)
+		if !ok || processing.Processor != h.classifier.Name() {
+			t.Fatalf("metrics = %v, want the classifier's processing time", data[0])
+		}
+	})
 }
 
 func TestClassifierStopTheClassifierIsSetUpAndCleanedUp(t *testing.T) {
-	h := newClassifierHarness(t, ClassifierStopConfig{}, 0, 0, "complete")
-	h.classifier.mu.Lock()
-	setUp := h.classifier.setUp
-	h.classifier.mu.Unlock()
-	if !setUp {
-		t.Fatal("the classifier was not set up")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierHarness(t, ClassifierStopConfig{}, 0, 0, "complete")
+		h.classifier.mu.Lock()
+		setUp := h.classifier.setUp
+		h.classifier.mu.Unlock()
+		if !setUp {
+			t.Fatal("the classifier was not set up")
+		}
 
-	h.spy.mu.Lock()
-	h.s.Cleanup()
-	h.spy.mu.Unlock()
-	h.classifier.mu.Lock()
-	defer h.classifier.mu.Unlock()
-	if !h.classifier.cleanedUp {
-		t.Fatal("the classifier was not cleaned up")
-	}
+		h.spy.mu.Lock()
+		h.s.Cleanup()
+		h.spy.mu.Unlock()
+		h.classifier.mu.Lock()
+		defer h.classifier.mu.Unlock()
+		if !h.classifier.cleanedUp {
+			t.Fatal("the classifier was not cleaned up")
+		}
+	})
 }
 
 // ClassifierStop in the turn controller.
@@ -565,137 +612,157 @@ func (h *classifierControllerHarness) stopped() []StopStrategy {
 }
 
 func TestTheClassifierAloneEndsACompleteTurn(t *testing.T) {
-	h := newClassifierController(t, false, ClassifierStopConfig{}, "complete")
-	h.say("I think I would like to see Kyoto.")
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierController(t, false, ClassifierStopConfig{}, "complete")
+		h.say("I think I would like to see Kyoto.")
 
-	if n := len(h.stopped()); n != 1 {
-		t.Fatalf("stops = %d, want 1", n)
-	}
+		if n := len(h.stopped()); n != 1 {
+			t.Fatalf("stops = %d, want 1", n)
+		}
+	})
 }
 
 func TestTheClassifierAloneHoldsAnUnfinishedTurn(t *testing.T) {
-	h := newClassifierController(t, false, ClassifierStopConfig{ShortTimeout: 500 * time.Millisecond}, "short")
-	h.say("I'd like to")
-	time.Sleep(300 * time.Millisecond)
-	if n := len(h.stopped()); n != 0 {
-		t.Fatalf("stops = %d, want the turn held", n)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierController(t, false, ClassifierStopConfig{ShortTimeout: 500 * time.Millisecond}, "short")
+		h.say("I'd like to")
+		time.Sleep(300 * time.Millisecond)
+		if n := len(h.stopped()); n != 0 {
+			t.Fatalf("stops = %d, want the turn held", n)
+		}
 
-	time.Sleep(300 * time.Millisecond)
-	if n := len(h.stopped()); n != 1 {
-		t.Fatalf("stops = %d, want 1", n)
-	}
+		time.Sleep(300 * time.Millisecond)
+		if n := len(h.stopped()); n != 1 {
+			t.Fatalf("stops = %d, want 1", n)
+		}
+	})
 }
 
 func TestTheTurnEndsOnceTheVADStrategyAndTheClassifierDecide(t *testing.T) {
-	h := newClassifierController(t, true, ClassifierStopConfig{}, "complete")
-	h.say("book a table.")
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierController(t, true, ClassifierStopConfig{}, "complete")
+		h.say("book a table.")
 
-	stops := h.stopped()
-	if len(stops) != 1 {
-		t.Fatalf("stops = %d, want 1", len(stops))
-	}
-	if _, ok := stops[0].(*ClassifierStop); !ok {
-		t.Fatalf("stopped by %T, want the classifier strategy", stops[0])
-	}
+		stops := h.stopped()
+		if len(stops) != 1 {
+			t.Fatalf("stops = %d, want 1", len(stops))
+		}
+		if _, ok := stops[0].(*ClassifierStop); !ok {
+			t.Fatalf("stopped by %T, want the classifier strategy", stops[0])
+		}
+	})
 }
 
 func TestShortKeepsTheTurnOpenPastTheVADStrategyAndTheStopTimeout(t *testing.T) {
-	h := newClassifierController(t, true, ClassifierStopConfig{ShortTimeout: 500 * time.Millisecond}, "short")
-	h.say("I'd like to")
-	time.Sleep(300 * time.Millisecond)
-	if n := len(h.stopped()); n != 0 {
-		t.Fatalf("stops = %d, want the turn held", n)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierController(t, true, ClassifierStopConfig{ShortTimeout: 500 * time.Millisecond}, "short")
+		h.say("I'd like to")
+		time.Sleep(300 * time.Millisecond)
+		if n := len(h.stopped()); n != 0 {
+			t.Fatalf("stops = %d, want the turn held", n)
+		}
 
-	time.Sleep(300 * time.Millisecond)
-	stops := h.stopped()
-	if len(stops) != 1 {
-		t.Fatalf("stops = %d, want 1", len(stops))
-	}
-	if _, ok := stops[0].(*ClassifierStop); !ok {
-		t.Fatalf("stopped by %T, want the classifier strategy", stops[0])
-	}
+		time.Sleep(300 * time.Millisecond)
+		stops := h.stopped()
+		if len(stops) != 1 {
+			t.Fatalf("stops = %d, want 1", len(stops))
+		}
+		if _, ok := stops[0].(*ClassifierStop); !ok {
+			t.Fatalf("stopped by %T, want the classifier strategy", stops[0])
+		}
+	})
 }
 
 // ClassifierUserTurnStrategies.
 
 func TestClassifierStrategiesAddTheClassifierAfterTheDefaultStopStrategies(t *testing.T) {
-	strategies, err := ClassifierUserTurnStrategies(nil, ClassifierStopConfig{Classifier: newFakeClassifier(0)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(strategies.Stop) != 2 {
-		t.Fatalf("stop = %d strategies, want 2", len(strategies.Stop))
-	}
-	if _, ok := strategies.Stop[0].(*TurnAnalyzerStop); !ok {
-		t.Errorf("first = %T, want the default turn analyzer", strategies.Stop[0])
-	}
-	if _, ok := strategies.Stop[1].(*ClassifierStop); !ok {
-		t.Errorf("second = %T, want the classifier strategy", strategies.Stop[1])
-	}
+	synctest.Test(t, func(t *testing.T) {
+		strategies, err := ClassifierUserTurnStrategies(nil, ClassifierStopConfig{Classifier: newFakeClassifier(0)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(strategies.Stop) != 2 {
+			t.Fatalf("stop = %d strategies, want 2", len(strategies.Stop))
+		}
+		if _, ok := strategies.Stop[0].(*TurnAnalyzerStop); !ok {
+			t.Errorf("first = %T, want the default turn analyzer", strategies.Stop[0])
+		}
+		if _, ok := strategies.Stop[1].(*ClassifierStop); !ok {
+			t.Errorf("second = %T, want the classifier strategy", strategies.Stop[1])
+		}
+	})
 }
 
 func TestClassifierStrategiesAddTheClassifierToTheStopStrategiesGiven(t *testing.T) {
-	c := newFakeClassifier(0)
-	vad := newVADStopStrategy()
-	strategies, err := ClassifierUserTurnStrategies([]StopStrategy{vad}, ClassifierStopConfig{Classifier: c})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strategies.Stop[0] != StopStrategy(vad) {
-		t.Errorf("first = %T, want the one given", strategies.Stop[0])
-	}
-	cs, ok := strategies.Stop[1].(*ClassifierStop)
-	if !ok || cs.Classifier() != classifier.Classifier(c) {
-		t.Errorf("second = %T, want the classifier strategy with the classifier given", strategies.Stop[1])
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c := newFakeClassifier(0)
+		vad := newVADStopStrategy()
+		strategies, err := ClassifierUserTurnStrategies([]StopStrategy{vad}, ClassifierStopConfig{Classifier: c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strategies.Stop[0] != StopStrategy(vad) {
+			t.Errorf("first = %T, want the one given", strategies.Stop[0])
+		}
+		cs, ok := strategies.Stop[1].(*ClassifierStop)
+		if !ok || cs.Classifier() != classifier.Classifier(c) {
+			t.Errorf("second = %T, want the classifier strategy with the classifier given", strategies.Stop[1])
+		}
+	})
 }
 
 func TestClassifierStrategiesExtendingAServiceAddsOnlyTheClassifierAndGivenStrategies(t *testing.T) {
-	strategies, err := ClassifierUserTurnStrategies(nil, ClassifierStopConfig{Classifier: newFakeClassifier(0)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(strategies.stopExtension) != 1 {
-		t.Fatalf("extension = %d strategies, want 1", len(strategies.stopExtension))
-	}
-	if _, ok := strategies.stopExtension[0].(*ClassifierStop); !ok {
-		t.Fatalf("extension = %T, want the classifier strategy", strategies.stopExtension[0])
-	}
+	synctest.Test(t, func(t *testing.T) {
+		strategies, err := ClassifierUserTurnStrategies(nil, ClassifierStopConfig{Classifier: newFakeClassifier(0)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(strategies.stopExtension) != 1 {
+			t.Fatalf("extension = %d strategies, want 1", len(strategies.stopExtension))
+		}
+		if _, ok := strategies.stopExtension[0].(*ClassifierStop); !ok {
+			t.Fatalf("extension = %T, want the classifier strategy", strategies.stopExtension[0])
+		}
+	})
 }
 
 func TestClassifierStrategiesNeedAClassifier(t *testing.T) {
-	_, err := ClassifierUserTurnStrategies([]StopStrategy{newVADStopStrategy()}, ClassifierStopConfig{})
-	if err == nil {
-		t.Fatal("built strategies without a classifier")
-	}
-	if errors.Is(err, classifier.ErrClassifier) {
-		t.Fatal("a configuration error is not a classifier failure")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		_, err := ClassifierUserTurnStrategies([]StopStrategy{newVADStopStrategy()}, ClassifierStopConfig{})
+		if err == nil {
+			t.Fatal("built strategies without a classifier")
+		}
+		if errors.Is(err, classifier.ErrClassifier) {
+			t.Fatal("a configuration error is not a classifier failure")
+		}
+	})
 }
 
 func TestTheTurnCompletionQuestionHasTheThreeVerdicts(t *testing.T) {
-	got := turnCompletionQuestion.OptionNames()
-	if !reflect.DeepEqual(got, []string{"complete", "short", "long"}) {
-		t.Fatalf("options = %v", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		got := turnCompletionQuestion.OptionNames()
+		if !reflect.DeepEqual(got, []string{"complete", "short", "long"}) {
+			t.Fatalf("options = %v", got)
+		}
+	})
 }
 
 // An STT can deliver the words first and confirm they were the last after.
 func TestClassifierStopAFinalizationAfterTheWordsDoesNotWaitForTheSTTLatency(t *testing.T) {
-	h := newClassifierHarness(t, ClassifierStopConfig{}, time.Second, 0, "complete")
-	h.say("book a table.")
-	if h.spy.stops() != 0 {
-		t.Fatalf("stops = %d before the finalization, want 0", h.spy.stops())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newClassifierHarness(t, ClassifierStopConfig{}, time.Second, 0, "complete")
+		h.say("book a table.")
+		if h.spy.stops() != 0 {
+			t.Fatalf("stops = %d before the finalization, want 0", h.spy.stops())
+		}
 
-	h.send(frames.NewTranscriptionFinalizedFrame("", ""))
-	time.Sleep(settle)
+		h.send(frames.NewTranscriptionFinalizedFrame("", ""))
+		time.Sleep(settle)
 
-	if h.spy.stops() != 1 {
-		t.Fatalf("stops = %d, want 1", h.spy.stops())
-	}
+		if h.spy.stops() != 1 {
+			t.Fatalf("stops = %d, want 1", h.spy.stops())
+		}
+	})
 }
 
 // The classifier's event handlers take the controller's lock to push their
