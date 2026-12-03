@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/clock"
@@ -78,11 +79,15 @@ func terminalSurvives(t *testing.T, terminal frames.Frame) {
 // An EndFrame queued while an interruption is on its way is not discarded by
 // it: losing it would leave the pipeline waiting for an end that never comes.
 func TestEndFrameSurvivesAnInterruption(t *testing.T) {
-	terminalSurvives(t, frames.NewEndFrame())
+	synctest.Test(t, func(t *testing.T) {
+		terminalSurvives(t, frames.NewEndFrame())
+	})
 }
 
 // A StopFrame queued while an interruption is on its way is not discarded by
 // it either.
 func TestStopFrameSurvivesAnInterruption(t *testing.T) {
-	terminalSurvives(t, frames.NewStopFrame())
+	synctest.Test(t, func(t *testing.T) {
+		terminalSurvives(t, frames.NewStopFrame())
+	})
 }

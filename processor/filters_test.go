@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/gojargo/jargo/clock"
 	"github.com/gojargo/jargo/frames"
@@ -57,93 +58,113 @@ func drain(c *capture) []frames.Frame {
 }
 
 func TestIdentityFilterForwardsEverything(t *testing.T) {
-	down, _ := runTest(t, []processor.Processor{processor.NewIdentityFilter("Identity")},
-		[]frames.Frame{frames.NewUserStartedSpeakingFrame(), frames.NewUserStoppedSpeakingFrame()}, runOptions{})
-	expectTypes(t, "down", down, &frames.UserStartedSpeakingFrame{}, &frames.UserStoppedSpeakingFrame{})
+	synctest.Test(t, func(t *testing.T) {
+		down, _ := runTest(t, []processor.Processor{processor.NewIdentityFilter("Identity")},
+			[]frames.Frame{frames.NewUserStartedSpeakingFrame(), frames.NewUserStoppedSpeakingFrame()}, runOptions{})
+		expectTypes(t, "down", down, &frames.UserStartedSpeakingFrame{}, &frames.UserStoppedSpeakingFrame{})
+	})
 }
 
 func TestFrameFilterPassesTheTypeItWasBuiltFor(t *testing.T) {
-	f := processor.NewFrameFilter("Filter", processor.FrameIs[*frames.TextFrame]())
-	down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewTextFrame("Hello jargo!")}, runOptions{})
-	expectTypes(t, "down", down, &frames.TextFrame{})
+	synctest.Test(t, func(t *testing.T) {
+		f := processor.NewFrameFilter("Filter", processor.FrameIs[*frames.TextFrame]())
+		down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewTextFrame("Hello jargo!")}, runOptions{})
+		expectTypes(t, "down", down, &frames.TextFrame{})
+	})
 }
 
 func TestFrameFilterDropsOtherTypes(t *testing.T) {
-	f := processor.NewFrameFilter("Filter", processor.FrameIs[*frames.TextFrame]())
-	down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewLLMFullResponseStartFrame()}, runOptions{})
-	expectTypes(t, "down", down)
+	synctest.Test(t, func(t *testing.T) {
+		f := processor.NewFrameFilter("Filter", processor.FrameIs[*frames.TextFrame]())
+		down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewLLMFullResponseStartFrame()}, runOptions{})
+		expectTypes(t, "down", down)
+	})
 }
 
 func TestFrameFilterPassesTheEndFrame(t *testing.T) {
-	f := processor.NewFrameFilter("Filter", processor.FrameIs[*frames.EndFrame]())
-	down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewEndFrame()}, runOptions{noEndFrame: true})
-	expectTypes(t, "down", down, &frames.EndFrame{})
+	synctest.Test(t, func(t *testing.T) {
+		f := processor.NewFrameFilter("Filter", processor.FrameIs[*frames.EndFrame]())
+		down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewEndFrame()}, runOptions{noEndFrame: true})
+		expectTypes(t, "down", down, &frames.EndFrame{})
+	})
 }
 
 func TestFrameFilterPassesSystemFrames(t *testing.T) {
-	f := processor.NewFrameFilter("Filter")
-	down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewUserStartedSpeakingFrame()}, runOptions{})
-	expectTypes(t, "down", down, &frames.UserStartedSpeakingFrame{})
+	synctest.Test(t, func(t *testing.T) {
+		f := processor.NewFrameFilter("Filter")
+		down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewUserStartedSpeakingFrame()}, runOptions{})
+		expectTypes(t, "down", down, &frames.UserStartedSpeakingFrame{})
+	})
 }
 
 func TestNullFilterDropsOrdinaryFrames(t *testing.T) {
-	down, _ := runTest(t, []processor.Processor{processor.NewNullFilter("Null")},
-		[]frames.Frame{frames.NewTextFrame("hello")}, runOptions{})
-	expectTypes(t, "down", down)
+	synctest.Test(t, func(t *testing.T) {
+		down, _ := runTest(t, []processor.Processor{processor.NewNullFilter("Null")},
+			[]frames.Frame{frames.NewTextFrame("hello")}, runOptions{})
+		expectTypes(t, "down", down)
+	})
 }
 
 // It still passes what the pipeline needs to keep working.
 func TestNullFilterPassesTheFramesThePipelineNeeds(t *testing.T) {
-	down, _ := runTest(t, []processor.Processor{processor.NewNullFilter("Null")},
-		[]frames.Frame{frames.NewUserStartedSpeakingFrame(), frames.NewEndFrame()}, runOptions{noEndFrame: true})
-	expectTypes(t, "down", down, &frames.UserStartedSpeakingFrame{}, &frames.EndFrame{})
+	synctest.Test(t, func(t *testing.T) {
+		down, _ := runTest(t, []processor.Processor{processor.NewNullFilter("Null")},
+			[]frames.Frame{frames.NewUserStartedSpeakingFrame(), frames.NewEndFrame()}, runOptions{noEndFrame: true})
+		expectTypes(t, "down", down, &frames.UserStartedSpeakingFrame{}, &frames.EndFrame{})
+	})
 }
 
 // A wake notifier signals when a frame it watches satisfies its predicate, and
 // forwards the frame either way.
 func TestWakeNotifierSignalsOnAMatch(t *testing.T) {
-	n := notify.NewEventNotifier()
-	f := processor.NewWakeNotifierFilter("Wake", n,
-		func(frames.Frame) bool { return true },
-		processor.FrameIs[*frames.TextFrame]())
-	down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewTextFrame("hello")}, runOptions{})
+	synctest.Test(t, func(t *testing.T) {
+		n := notify.NewEventNotifier()
+		f := processor.NewWakeNotifierFilter("Wake", n,
+			func(frames.Frame) bool { return true },
+			processor.FrameIs[*frames.TextFrame]())
+		down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewTextFrame("hello")}, runOptions{})
 
-	expectTypes(t, "down", down, &frames.TextFrame{})
-	if !n.Wait(context.Background()) {
-		t.Fatal("the notifier was not signaled")
-	}
+		expectTypes(t, "down", down, &frames.TextFrame{})
+		if !n.Wait(context.Background()) {
+			t.Fatal("the notifier was not signaled")
+		}
+	})
 }
 
 // A predicate that says no leaves the notifier alone, and the frame still goes
 // on: what the filter decides is whether to signal, not whether to forward.
 func TestWakeNotifierStaysQuietWhenThePredicateSaysNo(t *testing.T) {
-	n := notify.NewEventNotifier()
-	f := processor.NewWakeNotifierFilter("Wake", n,
-		func(frames.Frame) bool { return false },
-		processor.FrameIs[*frames.TextFrame]())
-	down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewTextFrame("hello")}, runOptions{})
+	synctest.Test(t, func(t *testing.T) {
+		n := notify.NewEventNotifier()
+		f := processor.NewWakeNotifierFilter("Wake", n,
+			func(frames.Frame) bool { return false },
+			processor.FrameIs[*frames.TextFrame]())
+		down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewTextFrame("hello")}, runOptions{})
 
-	expectTypes(t, "down", down, &frames.TextFrame{})
-	quick, cancel := context.WithCancel(context.Background())
-	cancel()
-	if n.Wait(quick) {
-		t.Fatal("the notifier was signaled for a frame the predicate rejected")
-	}
+		expectTypes(t, "down", down, &frames.TextFrame{})
+		quick, cancel := context.WithCancel(context.Background())
+		cancel()
+		if n.Wait(quick) {
+			t.Fatal("the notifier was signaled for a frame the predicate rejected")
+		}
+	})
 }
 
 // A frame of a type the filter does not watch never reaches the predicate.
 func TestWakeNotifierIgnoresUnwatchedTypes(t *testing.T) {
-	n := notify.NewEventNotifier()
-	var asked atomic.Bool
-	f := processor.NewWakeNotifierFilter("Wake", n,
-		func(frames.Frame) bool { asked.Store(true); return true },
-		processor.FrameIs[*frames.TextFrame]())
-	down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewUserStartedSpeakingFrame()}, runOptions{})
+	synctest.Test(t, func(t *testing.T) {
+		n := notify.NewEventNotifier()
+		var asked atomic.Bool
+		f := processor.NewWakeNotifierFilter("Wake", n,
+			func(frames.Frame) bool { asked.Store(true); return true },
+			processor.FrameIs[*frames.TextFrame]())
+		down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewUserStartedSpeakingFrame()}, runOptions{})
 
-	if asked.Load() {
-		t.Fatal("the predicate was asked about a type the filter does not watch")
-	}
-	expectTypes(t, "down", down, &frames.UserStartedSpeakingFrame{})
+		if asked.Load() {
+			t.Fatal("the predicate was asked about a type the filter does not watch")
+		}
+		expectTypes(t, "down", down, &frames.UserStartedSpeakingFrame{})
+	})
 }
 
 // broadcastTestFrame carries a field of each kind a copy has to deal with: plain
@@ -193,44 +214,46 @@ func (b *instanceBroadcaster) ProcessFrame(ctx context.Context, f frames.Frame, 
 // with an id and name of its own, every other field copied, and what a field
 // refers to shared with the original.
 func TestBroadcastFrameInstance(t *testing.T) {
-	b := newInstanceBroadcaster()
-	down, up := runTest(t, []processor.Processor{b},
-		[]frames.Frame{newBroadcastTestFrame("test", 99, []string{"x", "y", "z"})}, runOptions{})
-	expectTypes(t, "down", down, &broadcastTestFrame{})
-	expectTypes(t, "up", up, &broadcastTestFrame{})
-	if t.Failed() {
-		return
-	}
-	orig := b.original
-	d, _ := down[0].(*broadcastTestFrame)
-	u, _ := up[0].(*broadcastTestFrame)
+	synctest.Test(t, func(t *testing.T) {
+		b := newInstanceBroadcaster()
+		down, up := runTest(t, []processor.Processor{b},
+			[]frames.Frame{newBroadcastTestFrame("test", 99, []string{"x", "y", "z"})}, runOptions{})
+		expectTypes(t, "down", down, &broadcastTestFrame{})
+		expectTypes(t, "up", up, &broadcastTestFrame{})
+		if t.Failed() {
+			return
+		}
+		orig := b.original
+		d, _ := down[0].(*broadcastTestFrame)
+		u, _ := up[0].(*broadcastTestFrame)
 
-	if d.ID() == orig.ID() || u.ID() == orig.ID() || d.ID() == u.ID() {
-		t.Error("the copies do not have ids of their own")
-	}
-	if d.Name() == orig.Name() || u.Name() == orig.Name() {
-		t.Error("the copies do not have names of their own")
-	}
-	if id, _ := d.BroadcastSiblingID(); id != u.ID() {
-		t.Error("the copies are not paired")
-	}
+		if d.ID() == orig.ID() || u.ID() == orig.ID() || d.ID() == u.ID() {
+			t.Error("the copies do not have ids of their own")
+		}
+		if d.Name() == orig.Name() || u.Name() == orig.Name() {
+			t.Error("the copies do not have names of their own")
+		}
+		if id, _ := d.BroadcastSiblingID(); id != u.ID() {
+			t.Error("the copies are not paired")
+		}
 
-	wantMetadata := map[string]any{"key": "value", "nested": map[string]any{"a": 1}}
-	for _, c := range []*broadcastTestFrame{d, u} {
-		if c.Text != "test" || c.Value != 99 || !slices.Equal(c.Items, []string{"x", "y", "z"}) {
-			t.Errorf("%s: fields = %q %d %v, want test 99 [x y z]", c.Name(), c.Text, c.Value, c.Items)
+		wantMetadata := map[string]any{"key": "value", "nested": map[string]any{"a": 1}}
+		for _, c := range []*broadcastTestFrame{d, u} {
+			if c.Text != "test" || c.Value != 99 || !slices.Equal(c.Items, []string{"x", "y", "z"}) {
+				t.Errorf("%s: fields = %q %d %v, want test 99 [x y z]", c.Name(), c.Text, c.Value, c.Items)
+			}
+			if pts, ok := c.PTS(); !ok || pts != 12345 {
+				t.Errorf("%s: pts = %d (set %t), want 12345", c.Name(), pts, ok)
+			}
+			if !reflect.DeepEqual(c.Metadata(), wantMetadata) {
+				t.Errorf("%s: metadata = %v, want %v", c.Name(), c.Metadata(), wantMetadata)
+			}
+			if len(c.Items) == 0 || &c.Items[0] != &orig.Items[0] {
+				t.Errorf("%s: items are not shared with the original", c.Name())
+			}
+			if reflect.ValueOf(c.Metadata()).Pointer() != reflect.ValueOf(orig.Metadata()).Pointer() {
+				t.Errorf("%s: metadata is not shared with the original", c.Name())
+			}
 		}
-		if pts, ok := c.PTS(); !ok || pts != 12345 {
-			t.Errorf("%s: pts = %d (set %t), want 12345", c.Name(), pts, ok)
-		}
-		if !reflect.DeepEqual(c.Metadata(), wantMetadata) {
-			t.Errorf("%s: metadata = %v, want %v", c.Name(), c.Metadata(), wantMetadata)
-		}
-		if len(c.Items) == 0 || &c.Items[0] != &orig.Items[0] {
-			t.Errorf("%s: items are not shared with the original", c.Name())
-		}
-		if reflect.ValueOf(c.Metadata()).Pointer() != reflect.ValueOf(orig.Metadata()).Pointer() {
-			t.Errorf("%s: metadata is not shared with the original", c.Name())
-		}
-	}
+	})
 }

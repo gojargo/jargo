@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/clock"
@@ -97,38 +98,42 @@ func linkChain(t *testing.T, ctx context.Context, s processor.Setup, ps ...proce
 }
 
 func TestDirectionString(t *testing.T) {
-	if got := processor.Downstream.String(); got != "downstream" {
-		t.Errorf("Downstream.String() = %q, want downstream", got)
-	}
-	if got := processor.Upstream.String(); got != "upstream" {
-		t.Errorf("Upstream.String() = %q, want upstream", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if got := processor.Downstream.String(); got != "downstream" {
+			t.Errorf("Downstream.String() = %q, want downstream", got)
+		}
+		if got := processor.Upstream.String(); got != "upstream" {
+			t.Errorf("Upstream.String() = %q, want upstream", got)
+		}
+	})
 }
 
 // TestProcessorNames checks a processor is named after its type and its number
 // among the processors of that type, counted from 0 for each type on its own,
 // and that a name it is given is kept as it stands without counting it.
 func TestProcessorNames(t *testing.T) {
-	const typeName, other = "TestProcessorNamesA", "TestProcessorNamesB"
-	for i := range 2 {
-		if got, want := processor.New(typeName, nil).Name(), fmt.Sprintf("%s#%d", typeName, i); got != want {
-			t.Errorf("Name() = %q, want %q", got, want)
+	synctest.Test(t, func(t *testing.T) {
+		const typeName, other = "TestProcessorNamesA", "TestProcessorNamesB"
+		for i := range 2 {
+			if got, want := processor.New(typeName, nil).Name(), fmt.Sprintf("%s#%d", typeName, i); got != want {
+				t.Errorf("Name() = %q, want %q", got, want)
+			}
 		}
-	}
-	if got := processor.New(other, nil).Name(); got != other+"#0" {
-		t.Errorf("Name() = %q, want %q", got, other+"#0")
-	}
+		if got := processor.New(other, nil).Name(); got != other+"#0" {
+			t.Errorf("Name() = %q, want %q", got, other+"#0")
+		}
 
-	named := processor.New(typeName, nil, processor.WithName("my-processor"))
-	if named.Name() != "my-processor" || named.TypeName() != typeName {
-		t.Errorf("named %q of type %q, want my-processor of type %s", named.Name(), named.TypeName(), typeName)
-	}
-	if got, want := processor.New(typeName, nil).Name(), typeName+"#2"; got != want {
-		t.Errorf("Name() = %q after a named one, want %q", got, want)
-	}
-	if got := processor.NewFrameLogger("MyLogger").Name(); got != "MyLogger" {
-		t.Errorf("a logger built as MyLogger is named %q", got)
-	}
+		named := processor.New(typeName, nil, processor.WithName("my-processor"))
+		if named.Name() != "my-processor" || named.TypeName() != typeName {
+			t.Errorf("named %q of type %q, want my-processor of type %s", named.Name(), named.TypeName(), typeName)
+		}
+		if got, want := processor.New(typeName, nil).Name(), typeName+"#2"; got != want {
+			t.Errorf("Name() = %q after a named one, want %q", got, want)
+		}
+		if got := processor.NewFrameLogger("MyLogger").Name(); got != "MyLogger" {
+			t.Errorf("a logger built as MyLogger is named %q", got)
+		}
+	})
 }
 
 // TestBaseIdentityAndLinks checks the identity a processor carries and the
@@ -136,205 +141,215 @@ func TestProcessorNames(t *testing.T) {
 // two processors of the same kind are told apart on a span or in a log while
 // TypeName still names the kind.
 func TestBaseIdentityAndLinks(t *testing.T) {
-	first, second := newEcho(), newEcho()
+	synctest.Test(t, func(t *testing.T) {
+		first, second := newEcho(), newEcho()
 
-	if first.ID() == second.ID() {
-		t.Errorf("two processors share the id %d", first.ID())
-	}
-	if first.TypeName() != "Echo" {
-		t.Errorf("TypeName() = %q, want Echo", first.TypeName())
-	}
-	if first.Name() == second.Name() {
-		t.Errorf("two processors share the name %q", first.Name())
-	}
+		if first.ID() == second.ID() {
+			t.Errorf("two processors share the id %d", first.ID())
+		}
+		if first.TypeName() != "Echo" {
+			t.Errorf("TypeName() = %q, want Echo", first.TypeName())
+		}
+		if first.Name() == second.Name() {
+			t.Errorf("two processors share the name %q", first.Name())
+		}
 
-	if first.Next() != nil || first.Prev() != nil {
-		t.Error("an unlinked processor reports a neighbor")
-	}
+		if first.Next() != nil || first.Prev() != nil {
+			t.Error("an unlinked processor reports a neighbor")
+		}
 
-	first.Link(second)
-	if first.Next() != processor.Processor(second) {
-		t.Error("Next() is not the processor that was linked")
-	}
-	if second.Prev() != processor.Processor(first) {
-		t.Error("Link did not set the previous processor on the far side")
-	}
+		first.Link(second)
+		if first.Next() != processor.Processor(second) {
+			t.Error("Next() is not the processor that was linked")
+		}
+		if second.Prev() != processor.Processor(first) {
+			t.Error("Link did not set the previous processor on the far side")
+		}
 
-	// A plain processor contains nothing and measures nothing; the compound
-	// processors override these.
-	if first.Processors() != nil || first.EntryProcessors() != nil {
-		t.Error("a plain processor reports contained processors")
-	}
-	if first.ProcessorsWithMetrics() != nil {
-		t.Error("a plain processor reports processors with metrics")
-	}
-	if first.CanGenerateMetrics() {
-		t.Error("a plain processor claims it generates metrics")
-	}
+		// A plain processor contains nothing and measures nothing; the compound
+		// processors override these.
+		if first.Processors() != nil || first.EntryProcessors() != nil {
+			t.Error("a plain processor reports contained processors")
+		}
+		if first.ProcessorsWithMetrics() != nil {
+			t.Error("a plain processor reports processors with metrics")
+		}
+		if first.CanGenerateMetrics() {
+			t.Error("a plain processor claims it generates metrics")
+		}
 
-	// Self is the concrete value passed to New, so a push goes through whatever
-	// the outer type does on its way out.
-	if first.Self() != processor.Processor(first) {
-		t.Error("Self() is not the processor the base belongs to")
-	}
+		// Self is the concrete value passed to New, so a push goes through whatever
+		// the outer type does on its way out.
+		if first.Self() != processor.Processor(first) {
+			t.Error("Self() is not the processor the base belongs to")
+		}
+	})
 }
 
 // TestBaseSetupState checks the shared components Setup hands down and the flags
 // the StartFrame carries, which a service reads before it measures anything.
 func TestBaseSetupState(t *testing.T) {
-	e := newEcho()
-	c := newCapture()
+	synctest.Test(t, func(t *testing.T) {
+		e := newEcho()
+		c := newCapture()
 
-	ctx := context.Background()
-	clk := clock.NewSystem()
-	fl := &flusher{}
-	linkChain(t, ctx, processor.Setup{Clock: clk, PipelineWorker: fl}, e, c)
+		ctx := context.Background()
+		clk := clock.NewSystem()
+		fl := &flusher{}
+		linkChain(t, ctx, processor.Setup{Clock: clk, PipelineWorker: fl}, e, c)
 
-	if e.Clock() != clk {
-		t.Error("Clock() is not the clock Setup was given")
-	}
+		if e.Clock() != clk {
+			t.Error("Clock() is not the clock Setup was given")
+		}
 
-	// An untraced pipeline has no tracing state, and a span opened on one is a
-	// no-op that records nothing.
-	if e.TracingEnabled() {
-		t.Error("an untraced pipeline reports tracing enabled")
-	}
-	if e.Tracing() != nil {
-		t.Error("an untraced pipeline carries tracing state")
-	}
-	spanCtx, span := e.StartSpan(ctx, "work")
-	if spanCtx != ctx {
-		t.Error("StartSpan on an untraced pipeline returned a different context")
-	}
-	if span.SpanContext().IsValid() {
-		t.Error("StartSpan on an untraced pipeline returned a recording span")
-	}
-	span.End()
+		// An untraced pipeline has no tracing state, and a span opened on one is a
+		// no-op that records nothing.
+		if e.TracingEnabled() {
+			t.Error("an untraced pipeline reports tracing enabled")
+		}
+		if e.Tracing() != nil {
+			t.Error("an untraced pipeline carries tracing state")
+		}
+		spanCtx, span := e.StartSpan(ctx, "work")
+		if spanCtx != ctx {
+			t.Error("StartSpan on an untraced pipeline returned a different context")
+		}
+		if span.SpanContext().IsValid() {
+			t.Error("StartSpan on an untraced pipeline returned a recording span")
+		}
+		span.End()
 
-	if err := e.QueueFrame(ctx, frames.NewStartFrame(), processor.Downstream); err != nil {
-		t.Fatal(err)
-	}
-	mustReceive[*frames.StartFrame](t, c.got, "StartFrame")
+		if err := e.QueueFrame(ctx, frames.NewStartFrame(), processor.Downstream); err != nil {
+			t.Fatal(err)
+		}
+		mustReceive[*frames.StartFrame](t, c.got, "StartFrame")
 
-	// The flush is the task's to do, and a processor outside a task has nothing
-	// to drain.
-	if err := e.FlushPipeline(ctx); err != nil {
-		t.Fatalf("FlushPipeline: %v", err)
-	}
-	if fl.count() != 1 {
-		t.Fatalf("the task was asked to flush %d times, want 1", fl.count())
-	}
+		// The flush is the task's to do, and a processor outside a task has nothing
+		// to drain.
+		if err := e.FlushPipeline(ctx); err != nil {
+			t.Fatalf("FlushPipeline: %v", err)
+		}
+		if fl.count() != 1 {
+			t.Fatalf("the task was asked to flush %d times, want 1", fl.count())
+		}
 
-	lone := newEcho()
-	if err := lone.Setup(ctx, processor.Setup{Clock: clk}); err != nil {
-		t.Fatal(err)
-	}
-	defer lone.Cleanup(ctx)
-	if err := lone.FlushPipeline(ctx); err != nil {
-		t.Fatalf("flushing a processor outside a task: %v", err)
-	}
+		lone := newEcho()
+		if err := lone.Setup(ctx, processor.Setup{Clock: clk}); err != nil {
+			t.Fatal(err)
+		}
+		defer lone.Cleanup(ctx)
+		if err := lone.FlushPipeline(ctx); err != nil {
+			t.Fatalf("flushing a processor outside a task: %v", err)
+		}
+	})
 }
 
 // TestBaseBroadcast checks that a broadcast reaches processors on either side of
 // the one making it, as two distinct frames that name each other, so a consumer
 // seeing both halves recognizes the pair rather than reporting the event twice.
 func TestBaseBroadcast(t *testing.T) {
-	up, mid, down := newCapture(), newEcho(), newCapture()
+	synctest.Test(t, func(t *testing.T) {
+		up, mid, down := newCapture(), newEcho(), newCapture()
 
-	ctx := context.Background()
-	linkChain(t, ctx, processor.Setup{Clock: clock.NewSystem()}, up, mid, down)
+		ctx := context.Background()
+		linkChain(t, ctx, processor.Setup{Clock: clock.NewSystem()}, up, mid, down)
 
-	if err := mid.QueueFrame(ctx, frames.NewStartFrame(), processor.Downstream); err != nil {
-		t.Fatal(err)
-	}
-	mustReceive[*frames.StartFrame](t, down.got, "StartFrame")
+		if err := mid.QueueFrame(ctx, frames.NewStartFrame(), processor.Downstream); err != nil {
+			t.Fatal(err)
+		}
+		mustReceive[*frames.StartFrame](t, down.got, "StartFrame")
 
-	if err := mid.BroadcastFrame(ctx, func() frames.Frame {
-		return frames.NewTextFrame("both ways")
-	}); err != nil {
-		t.Fatalf("BroadcastFrame: %v", err)
-	}
+		if err := mid.BroadcastFrame(ctx, func() frames.Frame {
+			return frames.NewTextFrame("both ways")
+		}); err != nil {
+			t.Fatalf("BroadcastFrame: %v", err)
+		}
 
-	gotDown := mustReceive[*frames.TextFrame](t, down.got, "TextFrame")
-	gotUp := mustReceive[*frames.TextFrame](t, up.got, "TextFrame")
+		gotDown := mustReceive[*frames.TextFrame](t, down.got, "TextFrame")
+		gotUp := mustReceive[*frames.TextFrame](t, up.got, "TextFrame")
 
-	if gotDown.ID() == gotUp.ID() {
-		t.Fatal("both directions were sent the same frame")
-	}
-	sibling, ok := gotDown.BroadcastSiblingID()
-	if !ok || sibling != gotUp.ID() {
-		t.Errorf("the downstream half names sibling %d, want %d", sibling, gotUp.ID())
-	}
-	sibling, ok = gotUp.BroadcastSiblingID()
-	if !ok || sibling != gotDown.ID() {
-		t.Errorf("the upstream half names sibling %d, want %d", sibling, gotDown.ID())
-	}
+		if gotDown.ID() == gotUp.ID() {
+			t.Fatal("both directions were sent the same frame")
+		}
+		sibling, ok := gotDown.BroadcastSiblingID()
+		if !ok || sibling != gotUp.ID() {
+			t.Errorf("the downstream half names sibling %d, want %d", sibling, gotUp.ID())
+		}
+		sibling, ok = gotUp.BroadcastSiblingID()
+		if !ok || sibling != gotDown.ID() {
+			t.Errorf("the upstream half names sibling %d, want %d", sibling, gotDown.ID())
+		}
+	})
 }
 
 // TestBasePushTokenUsage checks the usage report a realtime service makes
 // outside the LLM base: it goes downstream as a MetricsFrame so an in-band
 // consumer sees it.
 func TestBasePushTokenUsage(t *testing.T) {
-	mid, down := newEcho(), newCapture()
+	synctest.Test(t, func(t *testing.T) {
+		mid, down := newEcho(), newCapture()
 
-	ctx := context.Background()
-	linkChain(t, ctx, processor.Setup{Clock: clock.NewSystem()}, mid, down)
+		ctx := context.Background()
+		linkChain(t, ctx, processor.Setup{Clock: clock.NewSystem()}, mid, down)
 
-	if err := mid.QueueFrame(ctx, frames.NewStartFrame(), processor.Downstream); err != nil {
-		t.Fatal(err)
-	}
-	mustReceive[*frames.StartFrame](t, down.got, "StartFrame")
+		if err := mid.QueueFrame(ctx, frames.NewStartFrame(), processor.Downstream); err != nil {
+			t.Fatal(err)
+		}
+		mustReceive[*frames.StartFrame](t, down.got, "StartFrame")
 
-	usage := frames.LLMTokenUsage{PromptTokens: 12, CompletionTokens: 34, TotalTokens: 46}
-	if err := mid.PushTokenUsage(ctx, "some-model", usage); err != nil {
-		t.Fatalf("PushTokenUsage: %v", err)
-	}
+		usage := frames.LLMTokenUsage{PromptTokens: 12, CompletionTokens: 34, TotalTokens: 46}
+		if err := mid.PushTokenUsage(ctx, "some-model", usage); err != nil {
+			t.Fatalf("PushTokenUsage: %v", err)
+		}
 
-	mf := mustReceive[*frames.MetricsFrame](t, down.got, "MetricsFrame")
-	if len(mf.Data) != 1 {
-		t.Fatalf("the frame carries %d measurements, want 1", len(mf.Data))
-	}
-	data, ok := mf.Data[0].(frames.LLMUsageMetricsData)
-	if !ok {
-		t.Fatalf("the frame carries %T, want LLMUsageMetricsData", mf.Data[0])
-	}
-	if data.Model != "some-model" {
-		t.Errorf("Model = %q, want some-model", data.Model)
-	}
-	if data.Processor != mid.Name() {
-		t.Errorf("Processor = %q, want %q", data.Processor, mid.Name())
-	}
-	if data.Value != usage {
-		t.Errorf("Value = %+v, want %+v", data.Value, usage)
-	}
+		mf := mustReceive[*frames.MetricsFrame](t, down.got, "MetricsFrame")
+		if len(mf.Data) != 1 {
+			t.Fatalf("the frame carries %d measurements, want 1", len(mf.Data))
+		}
+		data, ok := mf.Data[0].(frames.LLMUsageMetricsData)
+		if !ok {
+			t.Fatalf("the frame carries %T, want LLMUsageMetricsData", mf.Data[0])
+		}
+		if data.Model != "some-model" {
+			t.Errorf("Model = %q, want some-model", data.Model)
+		}
+		if data.Processor != mid.Name() {
+			t.Errorf("Processor = %q, want %q", data.Processor, mid.Name())
+		}
+		if data.Value != usage {
+			t.Errorf("Value = %+v, want %+v", data.Value, usage)
+		}
+	})
 }
 
 // TestBasePushError checks that an error goes upstream, toward the task that
 // decides what to do about it, naming the processor it came from.
 func TestBasePushError(t *testing.T) {
-	up, mid, down := newCapture(), newEcho(), newCapture()
+	synctest.Test(t, func(t *testing.T) {
+		up, mid, down := newCapture(), newEcho(), newCapture()
 
-	ctx := context.Background()
-	linkChain(t, ctx, processor.Setup{Clock: clock.NewSystem()}, up, mid, down)
+		ctx := context.Background()
+		linkChain(t, ctx, processor.Setup{Clock: clock.NewSystem()}, up, mid, down)
 
-	if err := mid.QueueFrame(ctx, frames.NewStartFrame(), processor.Downstream); err != nil {
-		t.Fatal(err)
-	}
-	mustReceive[*frames.StartFrame](t, down.got, "StartFrame")
+		if err := mid.QueueFrame(ctx, frames.NewStartFrame(), processor.Downstream); err != nil {
+			t.Fatal(err)
+		}
+		mustReceive[*frames.StartFrame](t, down.got, "StartFrame")
 
-	cause := context.DeadlineExceeded
-	mid.PushError(ctx, "the provider gave up", cause)
+		cause := context.DeadlineExceeded
+		mid.PushError(ctx, "the provider gave up", cause)
 
-	ef := mustReceive[*frames.ErrorFrame](t, up.got, "ErrorFrame")
-	if ef.Error != "the provider gave up" {
-		t.Errorf("Error = %q, want the provider gave up", ef.Error)
-	}
-	if !errors.Is(ef.Err, cause) {
-		t.Errorf("Err = %v, want %v", ef.Err, cause)
-	}
-	if ef.Source != processor.Processor(mid) {
-		t.Error("Source is not the processor that raised the error")
-	}
+		ef := mustReceive[*frames.ErrorFrame](t, up.got, "ErrorFrame")
+		if ef.Error != "the provider gave up" {
+			t.Errorf("Error = %q, want the provider gave up", ef.Error)
+		}
+		if !errors.Is(ef.Err, cause) {
+			t.Errorf("Err = %v, want %v", ef.Err, cause)
+		}
+		if ef.Source != processor.Processor(mid) {
+			t.Error("Source is not the processor that raised the error")
+		}
+	})
 }
 
 // recorder is an observer that records every report it is given. It implements
@@ -436,51 +451,53 @@ func TestBaseNotifiesObservers(t *testing.T) {
 // is already on its way, which is what lets it hold off on an action until the
 // last of it arrives rather than repeating it once per frame.
 func TestBaseHasQueuedFrame(t *testing.T) {
-	h := newHolder()
+	synctest.Test(t, func(t *testing.T) {
+		h := newHolder()
 
-	ctx := context.Background()
-	if err := h.Setup(ctx, processor.Setup{Clock: clock.NewSystem()}); err != nil {
-		t.Fatal(err)
-	}
-	defer h.Cleanup(ctx)
-
-	isText := func(f frames.Frame) bool {
-		_, ok := f.(*frames.TextFrame)
-		return ok
-	}
-
-	if err := h.QueueFrame(ctx, frames.NewStartFrame(), processor.Downstream); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.QueueFrame(ctx, frames.NewTextFrame("first"), processor.Downstream); err != nil {
-		t.Fatal(err)
-	}
-
-	select {
-	case <-h.entered:
-	case <-time.After(time.Second):
-		t.Fatal("the processor never began the first frame")
-	}
-
-	// Nothing is waiting behind the frame being handled now.
-	if h.HasQueuedFrame(isText) {
-		t.Fatal("a frame is reported queued while only the held one exists")
-	}
-
-	if err := h.QueueFrame(ctx, frames.NewTextFrame("second"), processor.Downstream); err != nil {
-		t.Fatal(err)
-	}
-
-	// The frame reaches the in-order queue on the processor's own goroutine.
-	deadline := time.Now().Add(time.Second)
-	for !h.HasQueuedFrame(isText) {
-		if time.Now().After(deadline) {
-			t.Fatal("the queued frame was never reported")
+		ctx := context.Background()
+		if err := h.Setup(ctx, processor.Setup{Clock: clock.NewSystem()}); err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(time.Millisecond)
-	}
+		defer h.Cleanup(ctx)
 
-	close(h.release)
+		isText := func(f frames.Frame) bool {
+			_, ok := f.(*frames.TextFrame)
+			return ok
+		}
+
+		if err := h.QueueFrame(ctx, frames.NewStartFrame(), processor.Downstream); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.QueueFrame(ctx, frames.NewTextFrame("first"), processor.Downstream); err != nil {
+			t.Fatal(err)
+		}
+
+		select {
+		case <-h.entered:
+		case <-time.After(time.Second):
+			t.Fatal("the processor never began the first frame")
+		}
+
+		// Nothing is waiting behind the frame being handled now.
+		if h.HasQueuedFrame(isText) {
+			t.Fatal("a frame is reported queued while only the held one exists")
+		}
+
+		if err := h.QueueFrame(ctx, frames.NewTextFrame("second"), processor.Downstream); err != nil {
+			t.Fatal(err)
+		}
+
+		// The frame reaches the in-order queue on the processor's own goroutine.
+		deadline := time.Now().Add(time.Second)
+		for !h.HasQueuedFrame(isText) {
+			if time.Now().After(deadline) {
+				t.Fatal("the queued frame was never reported")
+			}
+			time.Sleep(time.Millisecond)
+		}
+
+		close(h.release)
+	})
 }
 
 // orderLog records, in order, the events seen around one processor.
@@ -529,46 +546,50 @@ func (s *skipper) ProcessFrame(ctx context.Context, f frames.Frame, dir processo
 // being processed from the base handling it: after the processor's
 // before-process event, and not at all from a processor that skips the base.
 func TestObserversSeeAFrameProcessedByTheBase(t *testing.T) {
-	log := &orderLog{}
-	mid := newEcho()
-	skip := &skipper{}
-	skip.Base = processor.New("Skipper", skip)
-	down := newCapture()
-	event.On(mid.Events(), processor.EventBeforeProcessFrame, func(_ context.Context, f frames.Frame) {
-		if tf, ok := f.(*frames.TextFrame); ok {
-			log.add("before " + tf.Text)
+	synctest.Test(t, func(t *testing.T) {
+		log := &orderLog{}
+		mid := newEcho()
+		skip := &skipper{}
+		skip.Base = processor.New("Skipper", skip)
+		down := newCapture()
+		event.On(mid.Events(), processor.EventBeforeProcessFrame, func(_ context.Context, f frames.Frame) {
+			if tf, ok := f.(*frames.TextFrame); ok {
+				log.add("before " + tf.Text)
+			}
+		})
+
+		ctx := context.Background()
+		linkChain(t, ctx, processor.Setup{Clock: clock.NewSystem(), Observers: []processor.Observer{processLogger{log}}},
+			mid, skip, down)
+		queue(t, ctx, mid, frames.NewStartFrame())
+		mustReceive[*frames.StartFrame](t, down.got, "StartFrame")
+		queue(t, ctx, mid, frames.NewTextFrame("hello"))
+		mustReceive[*frames.TextFrame](t, down.got, "TextFrame")
+
+		want := []string{"before hello", "processed hello by " + mid.Name(), "processed hello by " + down.Name()}
+		if got := log.entries(); !slices.Equal(got, want) {
+			t.Errorf("log = %q, want %q", got, want)
 		}
 	})
-
-	ctx := context.Background()
-	linkChain(t, ctx, processor.Setup{Clock: clock.NewSystem(), Observers: []processor.Observer{processLogger{log}}},
-		mid, skip, down)
-	queue(t, ctx, mid, frames.NewStartFrame())
-	mustReceive[*frames.StartFrame](t, down.got, "StartFrame")
-	queue(t, ctx, mid, frames.NewTextFrame("hello"))
-	mustReceive[*frames.TextFrame](t, down.got, "TextFrame")
-
-	want := []string{"before hello", "processed hello by " + mid.Name(), "processed hello by " + down.Name()}
-	if got := log.entries(); !slices.Equal(got, want) {
-		t.Errorf("log = %q, want %q", got, want)
-	}
 }
 
 // TestMetricsFlagsComeFromSetup checks that the metrics flags are known from
 // setup on, before any StartFrame, and read false on a processor not set up.
 func TestMetricsFlagsComeFromSetup(t *testing.T) {
-	e := newEcho()
-	if e.MetricsEnabled() || e.UsageMetricsEnabled() {
-		t.Fatal("a processor not set up reports metrics enabled")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		e := newEcho()
+		if e.MetricsEnabled() || e.UsageMetricsEnabled() {
+			t.Fatal("a processor not set up reports metrics enabled")
+		}
 
-	ctx := context.Background()
-	s := processor.Setup{Clock: clock.NewSystem(), EnableMetrics: true, EnableUsageMetrics: true}
-	if err := e.Setup(ctx, s); err != nil {
-		t.Fatal(err)
-	}
-	defer e.Cleanup(ctx)
-	if !e.MetricsEnabled() || !e.UsageMetricsEnabled() {
-		t.Fatal("the flags given to Setup are not reported before the StartFrame")
-	}
+		ctx := context.Background()
+		s := processor.Setup{Clock: clock.NewSystem(), EnableMetrics: true, EnableUsageMetrics: true}
+		if err := e.Setup(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+		defer e.Cleanup(ctx)
+		if !e.MetricsEnabled() || !e.UsageMetricsEnabled() {
+			t.Fatal("the flags given to Setup are not reported before the StartFrame")
+		}
+	})
 }

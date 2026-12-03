@@ -3,6 +3,7 @@ package processor_test
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -23,78 +24,84 @@ func (textEncoder) Serialize(f frames.Frame) ([]byte, error) {
 // The point of the processor: the pipeline is unaffected and a reader outside it
 // still sees everything that went by.
 func TestAsyncGeneratorPassesFramesOnAndSerializesThem(t *testing.T) {
-	p := processor.NewAsyncGeneratorProcessor("Gen", textEncoder{})
-	_, down := linkAndStart(t, p)
+	synctest.Test(t, func(t *testing.T) {
+		p := processor.NewAsyncGeneratorProcessor("Gen", textEncoder{})
+		_, down := linkAndStart(t, p)
 
-	ctx := context.Background()
-	for _, text := range []string{"one", "two"} {
-		if err := p.QueueFrame(ctx, frames.NewTextFrame(text), processor.Downstream); err != nil {
-			t.Fatal(err)
+		ctx := context.Background()
+		for _, text := range []string{"one", "two"} {
+			if err := p.QueueFrame(ctx, frames.NewTextFrame(text), processor.Downstream); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}
 
-	got := collect(t, p, 2)
-	if len(got) != 2 || string(got[0]) != "one" || string(got[1]) != "two" {
-		t.Errorf("serialized = %q, want one then two", got)
-	}
+		got := collect(t, p, 2)
+		if len(got) != 2 || string(got[0]) != "one" || string(got[1]) != "two" {
+			t.Errorf("serialized = %q, want one then two", got)
+		}
 
-	// The frames themselves carried on down the pipeline unchanged.
-	mustReceive[*frames.TextFrame](t, down.got, "TextFrame")
-	mustReceive[*frames.TextFrame](t, down.got, "TextFrame")
+		// The frames themselves carried on down the pipeline unchanged.
+		mustReceive[*frames.TextFrame](t, down.got, "TextFrame")
+		mustReceive[*frames.TextFrame](t, down.got, "TextFrame")
+	})
 }
 
 // A frame the encoder does not send contributes nothing, rather than an empty
 // message a reader would have to filter out itself.
 func TestAsyncGeneratorSkipsWhatTheEncoderDoesNotSend(t *testing.T) {
-	p := processor.NewAsyncGeneratorProcessor("Gen", textEncoder{})
-	linkAndStart(t, p)
+	synctest.Test(t, func(t *testing.T) {
+		p := processor.NewAsyncGeneratorProcessor("Gen", textEncoder{})
+		linkAndStart(t, p)
 
-	ctx := context.Background()
-	if err := p.QueueFrame(ctx, frames.NewBotSpeakingFrame(), processor.Downstream); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.QueueFrame(ctx, frames.NewTextFrame("only this"), processor.Downstream); err != nil {
-		t.Fatal(err)
-	}
+		ctx := context.Background()
+		if err := p.QueueFrame(ctx, frames.NewBotSpeakingFrame(), processor.Downstream); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.QueueFrame(ctx, frames.NewTextFrame("only this"), processor.Downstream); err != nil {
+			t.Fatal(err)
+		}
 
-	got := collect(t, p, 1)
-	if len(got) != 1 || string(got[0]) != "only this" {
-		t.Errorf("serialized = %q, want only the text frame", got)
-	}
+		got := collect(t, p, 1)
+		if len(got) != 1 || string(got[0]) != "only this" {
+			t.Errorf("serialized = %q, want only the text frame", got)
+		}
+	})
 }
 
 // The stream ends with the pipeline, so a reader ranging over it stops rather
 // than waiting for frames that are never coming.
 func TestAsyncGeneratorEndsWithThePipeline(t *testing.T) {
-	p := processor.NewAsyncGeneratorProcessor("Gen", textEncoder{})
-	linkAndStart(t, p)
+	synctest.Test(t, func(t *testing.T) {
+		p := processor.NewAsyncGeneratorProcessor("Gen", textEncoder{})
+		linkAndStart(t, p)
 
-	ctx := context.Background()
-	if err := p.QueueFrame(ctx, frames.NewTextFrame("last"), processor.Downstream); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.QueueFrame(ctx, frames.NewEndFrame(), processor.Downstream); err != nil {
-		t.Fatal(err)
-	}
-
-	done := make(chan [][]byte, 1)
-	go func() {
-		var got [][]byte
-		for data := range p.Frames(ctx) {
-			got = append(got, data)
+		ctx := context.Background()
+		if err := p.QueueFrame(ctx, frames.NewTextFrame("last"), processor.Downstream); err != nil {
+			t.Fatal(err)
 		}
-		done <- got
-	}()
-
-	select {
-	case got := <-done:
-		// Everything queued ahead of the end is still delivered.
-		if len(got) != 1 || string(got[0]) != "last" {
-			t.Errorf("serialized = %q, want the frame queued before the end", got)
+		if err := p.QueueFrame(ctx, frames.NewEndFrame(), processor.Downstream); err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the stream did not end with the pipeline")
-	}
+
+		done := make(chan [][]byte, 1)
+		go func() {
+			var got [][]byte
+			for data := range p.Frames(ctx) {
+				got = append(got, data)
+			}
+			done <- got
+		}()
+
+		select {
+		case got := <-done:
+			// Everything queued ahead of the end is still delivered.
+			if len(got) != 1 || string(got[0]) != "last" {
+				t.Errorf("serialized = %q, want the frame queued before the end", got)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the stream did not end with the pipeline")
+		}
+	})
 }
 
 // collect reads n serialized frames, failing if they do not arrive.
