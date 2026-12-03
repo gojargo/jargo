@@ -430,3 +430,33 @@ func TestAStartProposedWhileTheStopAwaitsItsTranscriptExtendsTheTurn(t *testing.
 		t.Errorf("user messages = %q, want %q", got, want)
 	}
 }
+
+// Muting gates the proposal, so no turn is decided from it.
+func TestProposedFramesGoUnresolvedWhileTheUserIsMuted(t *testing.T) {
+	pair := aggregators.New(frames.NewLLMContext(""),
+		aggregators.WithTurns(turns.Config{
+			Strategies: turns.ExternalStrategies(turns.ExternalStrategiesConfig{}),
+		}),
+		aggregators.WithMuteStrategies(turns.NewFirstSpeechUserMute()),
+	)
+
+	got := sendAndCollect(t, []processor.Processor{pair.User()},
+		// The bot is speaking, so the user is muted.
+		frames.NewBotStartedSpeakingFrame(),
+		pause(100*time.Millisecond),
+		frames.NewProposedUserStartedSpeakingFrame(),
+		frames.NewTranscriptionFrame("Hello!", "", "now"),
+		frames.NewProposedUserStoppedSpeakingFrame(),
+		pause(time.Second),
+	)
+
+	for name, n := range map[string]int{
+		"UserStartedSpeakingFrame": countOf[*frames.UserStartedSpeakingFrame](got),
+		"UserStoppedSpeakingFrame": countOf[*frames.UserStoppedSpeakingFrame](got),
+		"InterruptionFrame":        countOf[*frames.InterruptionFrame](got),
+	} {
+		if n != 0 {
+			t.Errorf("%ss = %d, want none while the user is muted", name, n)
+		}
+	}
+}
