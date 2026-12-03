@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -60,56 +61,60 @@ func delegateFrom(frontend *llm.Base, convo *frames.LLMContext) llm.FunctionCall
 }
 
 func TestADelegationStartsTheBackendsWorkOncePerLull(t *testing.T) {
-	c := bound(t, nil, false, &fakeSession{})
-	frontend := newTextFrontend()
-	work := recordWork(frontend.Base)
-	convo := conversation(user("do it"))
+	synctest.Test(t, func(t *testing.T) {
+		c := bound(t, nil, false, &fakeSession{})
+		frontend := newTextFrontend()
+		work := recordWork(frontend.Base)
+		convo := conversation(user("do it"))
 
-	if err := c.Delegate(t.Context(), delegateFrom(frontend.Base, convo)); err != nil {
-		t.Fatal(err)
-	}
-	convo.AddMessage(user("and this"))
-	if err := c.Delegate(t.Context(), delegateFrom(frontend.Base, convo)); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := work.frames(), []string{"started:backend"}; !slices.Equal(got, want) {
-		t.Fatalf("work frames = %v, want %v", got, want)
-	}
+		if err := c.Delegate(t.Context(), delegateFrom(frontend.Base, convo)); err != nil {
+			t.Fatal(err)
+		}
+		convo.AddMessage(user("and this"))
+		if err := c.Delegate(t.Context(), delegateFrom(frontend.Base, convo)); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := work.frames(), []string{"started:backend"}; !slices.Equal(got, want) {
+			t.Fatalf("work frames = %v, want %v", got, want)
+		}
 
-	c.Deliver(t.Context(), frontend.Base, llmworker.BackendIdle{})
-	c.Deliver(t.Context(), frontend.Base, llmworker.BackendIdle{})
-	if got, want := work.frames(), []string{"started:backend", "finished:backend"}; !slices.Equal(got, want) {
-		t.Fatalf("work frames = %v, want %v", got, want)
-	}
+		c.Deliver(t.Context(), frontend.Base, llmworker.BackendIdle{})
+		c.Deliver(t.Context(), frontend.Base, llmworker.BackendIdle{})
+		if got, want := work.frames(), []string{"started:backend", "finished:backend"}; !slices.Equal(got, want) {
+			t.Fatalf("work frames = %v, want %v", got, want)
+		}
 
-	convo.AddMessage(user("once more"))
-	if err := c.Delegate(t.Context(), delegateFrom(frontend.Base, convo)); err != nil {
-		t.Fatal(err)
-	}
-	if got := work.frames(); got[len(got)-1] != "started:backend" {
-		t.Errorf("work frames = %v, want the work started again", got)
-	}
+		convo.AddMessage(user("once more"))
+		if err := c.Delegate(t.Context(), delegateFrom(frontend.Base, convo)); err != nil {
+			t.Fatal(err)
+		}
+		if got := work.frames(); got[len(got)-1] != "started:backend" {
+			t.Errorf("work frames = %v, want the work started again", got)
+		}
+	})
 }
 
 func TestABackendErrorFinishesItsWork(t *testing.T) {
-	c := bound(t, nil, false, &fakeSession{})
-	frontend := newTextFrontend()
-	work := recordWork(frontend.Base)
+	synctest.Test(t, func(t *testing.T) {
+		c := bound(t, nil, false, &fakeSession{})
+		frontend := newTextFrontend()
+		work := recordWork(frontend.Base)
 
-	if err := c.Delegate(t.Context(), delegateFrom(frontend.Base, conversation(user("do it")))); err != nil {
-		t.Fatal(err)
-	}
-	// The error is also spoken, which queues into the frontend: a recording one
-	// stands in for it there.
-	delivered := &recordingFrontend{}
-	c.Deliver(t.Context(), delivered, llmworker.BackendError{Error: "provider down"})
+		if err := c.Delegate(t.Context(), delegateFrom(frontend.Base, conversation(user("do it")))); err != nil {
+			t.Fatal(err)
+		}
+		// The error is also spoken, which queues into the frontend: a recording one
+		// stands in for it there.
+		delivered := &recordingFrontend{}
+		c.Deliver(t.Context(), delivered, llmworker.BackendError{Error: "provider down"})
 
-	if got, want := work.frames(), []string{"started:backend"}; !slices.Equal(got, want) {
-		t.Errorf("work frames from the delegation = %v, want %v", got, want)
-	}
-	if got, want := delivered.workFrames(), []string{"finished:backend"}; !slices.Equal(got, want) {
-		t.Errorf("work frames from the error = %v, want %v", got, want)
-	}
+		if got, want := work.frames(), []string{"started:backend"}; !slices.Equal(got, want) {
+			t.Errorf("work frames from the delegation = %v, want %v", got, want)
+		}
+		if got, want := delivered.workFrames(), []string{"finished:backend"}; !slices.Equal(got, want) {
+			t.Errorf("work frames from the error = %v, want %v", got, want)
+		}
+	})
 }
 
 // endingRequester stands in for the worker the frontend runs in: the attach job
@@ -150,86 +155,92 @@ func (r *endingRequester) end() {
 }
 
 func TestASessionEndingMidWorkFinishesIt(t *testing.T) {
-	c := bound(t, NewBackendConnector(ConnectorConfig{Timeout: 3 * time.Second}), false, nil)
-	frontend := newTextFrontend()
-	work := recordWork(frontend.Base)
-	requester := &endingRequester{}
+	synctest.Test(t, func(t *testing.T) {
+		c := bound(t, NewBackendConnector(ConnectorConfig{Timeout: 3 * time.Second}), false, nil)
+		frontend := newTextFrontend()
+		work := recordWork(frontend.Base)
+		requester := &endingRequester{}
 
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		c.RunSession(t.Context(), requester, frontend.Base)
-	}()
-	if err := c.Delegate(t.Context(), delegateFrom(frontend.Base, conversation(user("do it")))); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := work.frames(), []string{"started:backend"}; !slices.Equal(got, want) {
-		t.Fatalf("work frames = %v, want %v", got, want)
-	}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			c.RunSession(t.Context(), requester, frontend.Base)
+		}()
+		if err := c.Delegate(t.Context(), delegateFrom(frontend.Base, conversation(user("do it")))); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := work.frames(), []string{"started:backend"}; !slices.Equal(got, want) {
+			t.Fatalf("work frames = %v, want %v", got, want)
+		}
 
-	requester.end()
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the session did not end")
-	}
+		requester.end()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the session did not end")
+		}
 
-	if got, want := work.frames(), []string{"started:backend", "finished:backend"}; !slices.Equal(got, want) {
-		t.Errorf("work frames = %v, want %v", got, want)
-	}
+		if got, want := work.frames(), []string{"started:backend", "finished:backend"}; !slices.Equal(got, want) {
+			t.Errorf("work frames = %v, want %v", got, want)
+		}
+	})
 }
 
 // A session closed from this side, with the frontend going away, announces
 // nothing: there is no pipeline left to hear it.
 func TestASessionCanceledWithTheFrontendAnnouncesNothing(t *testing.T) {
-	c := bound(t, NewBackendConnector(ConnectorConfig{Timeout: 3 * time.Second}), false, nil)
-	frontend := newTextFrontend()
-	work := recordWork(frontend.Base)
-	requester := &endingRequester{}
+	synctest.Test(t, func(t *testing.T) {
+		c := bound(t, NewBackendConnector(ConnectorConfig{Timeout: 3 * time.Second}), false, nil)
+		frontend := newTextFrontend()
+		work := recordWork(frontend.Base)
+		requester := &endingRequester{}
 
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		c.RunSession(ctx, requester, frontend.Base)
-	}()
-	if err := c.Delegate(t.Context(), delegateFrom(frontend.Base, conversation(user("do it")))); err != nil {
-		t.Fatal(err)
-	}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			c.RunSession(ctx, requester, frontend.Base)
+		}()
+		if err := c.Delegate(t.Context(), delegateFrom(frontend.Base, conversation(user("do it")))); err != nil {
+			t.Fatal(err)
+		}
 
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the session did not end")
-	}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the session did not end")
+		}
 
-	if got, want := work.frames(), []string{"started:backend"}; !slices.Equal(got, want) {
-		t.Errorf("work frames = %v, want %v", got, want)
-	}
+		if got, want := work.frames(), []string{"started:backend"}; !slices.Equal(got, want) {
+			t.Errorf("work frames = %v, want %v", got, want)
+		}
+	})
 }
 
 // The whole path: the delegation starts the backend's work and the backend
 // going idle finishes it, both broadcast through the frontend's pipeline.
 func TestTheBackendsWorkReachesThePipeline(t *testing.T) {
-	backend := weatherBackend(t, scriptedRun{text: ">> It's 62 and raining."})
-	service, err := New(Config{Frontend: newDelegatingFrontend(""), Backend: backend})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	down := runService(t, service, conversation(user("weather in seattle?")))
-
-	var work []string
-	for _, f := range down {
-		switch fr := f.(type) {
-		case *frames.BackgroundWorkStartedFrame:
-			work = append(work, "started:"+fr.WorkID)
-		case *frames.BackgroundWorkFinishedFrame:
-			work = append(work, "finished:"+fr.WorkID)
+	synctest.Test(t, func(t *testing.T) {
+		backend := weatherBackend(t, scriptedRun{text: ">> It's 62 and raining."})
+		service, err := New(Config{Frontend: newDelegatingFrontend(""), Backend: backend})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if !slices.Contains(work, "started:backend") || !slices.Contains(work, "finished:backend") {
-		t.Errorf("work frames = %v, want the backend's work started and finished", work)
-	}
+
+		down := runService(t, service, conversation(user("weather in seattle?")))
+
+		var work []string
+		for _, f := range down {
+			switch fr := f.(type) {
+			case *frames.BackgroundWorkStartedFrame:
+				work = append(work, "started:"+fr.WorkID)
+			case *frames.BackgroundWorkFinishedFrame:
+				work = append(work, "finished:"+fr.WorkID)
+			}
+		}
+		if !slices.Contains(work, "started:backend") || !slices.Contains(work, "finished:backend") {
+			t.Errorf("work frames = %v, want the backend's work started and finished", work)
+		}
+	})
 }
