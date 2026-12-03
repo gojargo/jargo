@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -43,61 +44,67 @@ func registered(t *testing.T, svc *Base, name string) FunctionCallRegistryItem {
 // A tool that says nothing about how it runs registers with the defaults any
 // registration gets, and is marked as the toolset's.
 func TestAnAdvertisedToolRegistersWithTheDefaults(t *testing.T) {
-	svc := newRegistryService()
+	synctest.Test(t, func(t *testing.T) {
+		svc := newRegistryService()
 
-	syncAdvertised(svc, carryingTool("get_current_weather"), carryingTool("get_restaurant_recommendation"))
+		syncAdvertised(svc, carryingTool("get_current_weather"), carryingTool("get_restaurant_recommendation"))
 
-	if !svc.HasFunction("get_current_weather") || !svc.HasFunction("get_restaurant_recommendation") {
-		t.Fatal("both advertised tools should have had their handlers registered")
-	}
-	item := registered(t, svc, "get_current_weather")
-	if !item.CancelOnInterruption {
-		t.Error("CancelOnInterruption = false, want the default true")
-	}
-	if item.Timeout != 0 {
-		t.Errorf("Timeout = %v, want none of its own", item.Timeout)
-	}
-	if !item.AutoRegistered {
-		t.Error("AutoRegistered = false, want the handler marked as the toolset's so it can be pruned")
-	}
+		if !svc.HasFunction("get_current_weather") || !svc.HasFunction("get_restaurant_recommendation") {
+			t.Fatal("both advertised tools should have had their handlers registered")
+		}
+		item := registered(t, svc, "get_current_weather")
+		if !item.CancelOnInterruption {
+			t.Error("CancelOnInterruption = false, want the default true")
+		}
+		if item.Timeout != 0 {
+			t.Errorf("Timeout = %v, want none of its own", item.Timeout)
+		}
+		if !item.AutoRegistered {
+			t.Error("AutoRegistered = false, want the handler marked as the toolset's so it can be pruned")
+		}
+	})
 }
 
 // The call options a tool carries are the ones its handler registers with.
 func TestAnAdvertisedToolRegistersWithTheOptionsItCarries(t *testing.T) {
-	svc := newRegistryService()
-	keep, timeout := false, 60.0
-	endCall := carryingTool("end_call")
-	endCall.CancelOnInterruption = &keep
-	endCall.TimeoutSecs = &timeout
+	synctest.Test(t, func(t *testing.T) {
+		svc := newRegistryService()
+		keep, timeout := false, 60.0
+		endCall := carryingTool("end_call")
+		endCall.CancelOnInterruption = &keep
+		endCall.TimeoutSecs = &timeout
 
-	syncAdvertised(svc, endCall)
+		syncAdvertised(svc, endCall)
 
-	item := registered(t, svc, "end_call")
-	if item.CancelOnInterruption {
-		t.Error("CancelOnInterruption = true, want the false the tool carries")
-	}
-	if item.Timeout != 60*time.Second {
-		t.Errorf("Timeout = %v, want the 60s the tool carries", item.Timeout)
-	}
-	if !item.AutoRegistered {
-		t.Error("AutoRegistered = false, want the handler marked as the toolset's")
-	}
+		item := registered(t, svc, "end_call")
+		if item.CancelOnInterruption {
+			t.Error("CancelOnInterruption = true, want the false the tool carries")
+		}
+		if item.Timeout != 60*time.Second {
+			t.Errorf("Timeout = %v, want the 60s the tool carries", item.Timeout)
+		}
+		if !item.AutoRegistered {
+			t.Error("AutoRegistered = false, want the handler marked as the toolset's")
+		}
+	})
 }
 
 // The catch-all was registered by hand, so no toolset prunes it, while the
 // handler a toolset stopped advertising goes.
 func TestTheCatchAllIsNotPruned(t *testing.T) {
-	svc := newRegistryService()
-	svc.RegisterFunction(catchAllFunction, answerNothing)
+	synctest.Test(t, func(t *testing.T) {
+		svc := newRegistryService()
+		svc.RegisterFunction(catchAllFunction, answerNothing)
 
-	syncAdvertised(svc, carryingTool("end_call"))
-	syncAdvertised(svc, carryingTool("get_current_weather"))
+		syncAdvertised(svc, carryingTool("end_call"))
+		syncAdvertised(svc, carryingTool("get_current_weather"))
 
-	tools := svc.registeredTools()
-	if _, ok := tools[catchAllFunction]; !ok {
-		t.Error("the catch-all was pruned along with the toolset's handlers")
-	}
-	if _, ok := tools["end_call"]; ok {
-		t.Error("end_call is no longer advertised, so its handler should have been pruned")
-	}
+		tools := svc.registeredTools()
+		if _, ok := tools[catchAllFunction]; !ok {
+			t.Error("the catch-all was pruned along with the toolset's handlers")
+		}
+		if _, ok := tools["end_call"]; ok {
+			t.Error("end_call is no longer advertised, so its handler should have been pruned")
+		}
+	})
 }

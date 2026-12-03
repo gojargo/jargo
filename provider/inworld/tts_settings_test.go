@@ -26,6 +26,7 @@ func body(t *testing.T, s *synthesizer) map[string]any {
 // settings, including the steering and enhancement the HTTP API alone takes,
 // and that a change made while the pipeline runs reaches the next request.
 func TestHTTPRequestFollowsTheSettings(t *testing.T) {
+	t.Parallel()
 	cfg := Config{
 		VoiceID: defaultVoiceID, Model: defaultModel, SampleRate: defaultSampleRate,
 		Encoding: defaultEncoding, Language: language.Spanish,

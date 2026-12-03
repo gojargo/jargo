@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/errclass"
@@ -110,112 +111,130 @@ func hasFrame[T frames.Frame](got []frames.Frame) bool {
 }
 
 func TestContinueKeepsThePipelineRunning(t *testing.T) {
-	unusable, finished := unusableRun(t, newErroring("Erroring", errclass.Authentication),
-		pipeline.UnusableContinue,
-		[]frames.Frame{frames.NewTextFrame("hello"), frames.NewEndFrame()})
+	synctest.Test(t, func(t *testing.T) {
+		unusable, finished := unusableRun(t, newErroring("Erroring", errclass.Authentication),
+			pipeline.UnusableContinue,
+			[]frames.Frame{frames.NewTextFrame("hello"), frames.NewEndFrame()})
 
-	if len(unusable) != 1 {
-		t.Fatalf("reported %d unusable errors, want 1", len(unusable))
-	}
-	if unusable[0].Category != errclass.Authentication {
-		t.Errorf("category: got %q, want %q", unusable[0].Category, errclass.Authentication)
-	}
-	// The pipeline ran until the EndFrame that was queued, not because of the error.
-	if !hasFrame[*frames.EndFrame](finished) {
-		t.Errorf("finished with %v, want an EndFrame", finished)
-	}
+		if len(unusable) != 1 {
+			t.Fatalf("reported %d unusable errors, want 1", len(unusable))
+		}
+		if unusable[0].Category != errclass.Authentication {
+			t.Errorf("category: got %q, want %q", unusable[0].Category, errclass.Authentication)
+		}
+		// The pipeline ran until the EndFrame that was queued, not because of the error.
+		if !hasFrame[*frames.EndFrame](finished) {
+			t.Errorf("finished with %v, want an EndFrame", finished)
+		}
+	})
 }
 
 func TestEndStopsThePipeline(t *testing.T) {
-	unusable, finished := unusableRun(t, newErroring("Erroring", errclass.Authentication),
-		pipeline.UnusableEnd, []frames.Frame{frames.NewTextFrame("hello")})
+	synctest.Test(t, func(t *testing.T) {
+		unusable, finished := unusableRun(t, newErroring("Erroring", errclass.Authentication),
+			pipeline.UnusableEnd, []frames.Frame{frames.NewTextFrame("hello")})
 
-	if len(unusable) != 1 {
-		t.Fatalf("reported %d unusable errors, want 1", len(unusable))
-	}
-	if !hasFrame[*frames.EndFrame](finished) {
-		t.Errorf("finished with %v, want an EndFrame", finished)
-	}
+		if len(unusable) != 1 {
+			t.Fatalf("reported %d unusable errors, want 1", len(unusable))
+		}
+		if !hasFrame[*frames.EndFrame](finished) {
+			t.Errorf("finished with %v, want an EndFrame", finished)
+		}
+	})
 }
 
 func TestCancelStopsThePipeline(t *testing.T) {
-	unusable, finished := unusableRun(t, newErroring("Erroring", errclass.Authentication),
-		pipeline.UnusableCancel, []frames.Frame{frames.NewTextFrame("hello")})
+	synctest.Test(t, func(t *testing.T) {
+		unusable, finished := unusableRun(t, newErroring("Erroring", errclass.Authentication),
+			pipeline.UnusableCancel, []frames.Frame{frames.NewTextFrame("hello")})
 
-	if len(unusable) != 1 {
-		t.Fatalf("reported %d unusable errors, want 1", len(unusable))
-	}
-	if !hasFrame[*frames.CancelFrame](finished) {
-		t.Errorf("finished with %v, want a CancelFrame", finished)
-	}
+		if len(unusable) != 1 {
+			t.Fatalf("reported %d unusable errors, want 1", len(unusable))
+		}
+		if !hasFrame[*frames.CancelFrame](finished) {
+			t.Errorf("finished with %v, want a CancelFrame", finished)
+		}
+	})
 }
 
 func TestDefaultPolicyIsContinue(t *testing.T) {
-	var cfg pipeline.WorkerConfig
-	if cfg.ProcessorUnusablePolicy != pipeline.UnusableContinue {
-		t.Errorf("default policy is %q, want %q", cfg.ProcessorUnusablePolicy, pipeline.UnusableContinue)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		var cfg pipeline.WorkerConfig
+		if cfg.ProcessorUnusablePolicy != pipeline.UnusableContinue {
+			t.Errorf("default policy is %q, want %q", cfg.ProcessorUnusablePolicy, pipeline.UnusableContinue)
+		}
+	})
 }
 
 func TestTransientErrorsLeaveThePipelineRunning(t *testing.T) {
-	unusable, finished := unusableRun(t, newErroring("Erroring", errclass.Server),
-		pipeline.UnusableEnd,
-		[]frames.Frame{frames.NewTextFrame("hello"), frames.NewEndFrame()})
+	synctest.Test(t, func(t *testing.T) {
+		unusable, finished := unusableRun(t, newErroring("Erroring", errclass.Server),
+			pipeline.UnusableEnd,
+			[]frames.Frame{frames.NewTextFrame("hello"), frames.NewEndFrame()})
 
-	if len(unusable) != 0 {
-		t.Errorf("reported %d unusable errors, want none", len(unusable))
-	}
-	if !hasFrame[*frames.EndFrame](finished) {
-		t.Errorf("finished with %v, want an EndFrame", finished)
-	}
+		if len(unusable) != 0 {
+			t.Errorf("reported %d unusable errors, want none", len(unusable))
+		}
+		if !hasFrame[*frames.EndFrame](finished) {
+			t.Errorf("finished with %v, want an EndFrame", finished)
+		}
+	})
 }
 
 func TestUnclassifiedErrorsLeaveThePipelineRunning(t *testing.T) {
-	unusable, _ := unusableRun(t, newErroring("Erroring", errclass.Unknown),
-		pipeline.UnusableEnd,
-		[]frames.Frame{frames.NewTextFrame("hello"), frames.NewEndFrame()})
+	synctest.Test(t, func(t *testing.T) {
+		unusable, _ := unusableRun(t, newErroring("Erroring", errclass.Unknown),
+			pipeline.UnusableEnd,
+			[]frames.Frame{frames.NewTextFrame("hello"), frames.NewEndFrame()})
 
-	if len(unusable) != 0 {
-		t.Errorf("reported %d unusable errors, want none", len(unusable))
-	}
+		if len(unusable) != 0 {
+			t.Errorf("reported %d unusable errors, want none", len(unusable))
+		}
+	})
 }
 
 func TestPermanentErrorsAreActedOnWhateverTheCategory(t *testing.T) {
-	unusable, finished := unusableRun(t, newPermanentlyFailing(),
-		pipeline.UnusableCancel, []frames.Frame{frames.NewTextFrame("hello")})
+	synctest.Test(t, func(t *testing.T) {
+		unusable, finished := unusableRun(t, newPermanentlyFailing(),
+			pipeline.UnusableCancel, []frames.Frame{frames.NewTextFrame("hello")})
 
-	if len(unusable) != 1 {
-		t.Fatalf("reported %d unusable errors, want 1", len(unusable))
-	}
-	if !hasFrame[*frames.CancelFrame](finished) {
-		t.Errorf("finished with %v, want a CancelFrame", finished)
-	}
+		if len(unusable) != 1 {
+			t.Fatalf("reported %d unusable errors, want 1", len(unusable))
+		}
+		if !hasFrame[*frames.CancelFrame](finished) {
+			t.Errorf("finished with %v, want a CancelFrame", finished)
+		}
+	})
 }
 
 func TestAProcessorIsActedOnOnce(t *testing.T) {
-	p := newErroring("Erroring", errclass.Authentication)
-	worker := runActedOn(t, []frames.Frame{
-		frames.NewTextFrame("one"), frames.NewTextFrame("two"),
-		frames.NewTextFrame("three"), frames.NewEndFrame(),
-	}, p)
+	synctest.Test(t, func(t *testing.T) {
+		p := newErroring("Erroring", errclass.Authentication)
+		worker := runActedOn(t, []frames.Frame{
+			frames.NewTextFrame("one"), frames.NewTextFrame("two"),
+			frames.NewTextFrame("three"), frames.NewEndFrame(),
+		}, p)
 
-	// Every error is reported, but the policy is applied to the first.
-	if got, want := worker.UnusableProcessors(), []uint64{p.ID()}; !slices.Equal(got, want) {
-		t.Errorf("acted on %v, want %v", got, want)
-	}
+		// Every error is reported, but the policy is applied to the first.
+		if got, want := worker.UnusableProcessors(), []uint64{p.ID()}; !slices.Equal(got, want) {
+			t.Errorf("acted on %v, want %v", got, want)
+		}
+	})
 }
 
 func TestEachProcessorIsActedOnSeparately(t *testing.T) {
-	first := newErroring("First", errclass.Authentication)
-	second := newErroring("Second", errclass.Authentication)
-	worker := runActedOn(t, []frames.Frame{frames.NewTextFrame("hello"), frames.NewEndFrame()}, first, second)
+	synctest.Test(t, func(t *testing.T) {
+		first := newErroring("First", errclass.Authentication)
+		second := newErroring("Second", errclass.Authentication)
+		worker := runActedOn(t, []frames.Frame{frames.NewTextFrame("hello"), frames.NewEndFrame()}, first, second)
 
-	// The text frame reaches both processors, so both report an error.
-	want := []uint64{first.ID(), second.ID()}
-	slices.Sort(want)
-	if got := worker.UnusableProcessors(); !slices.Equal(got, want) {
-		t.Errorf("acted on %v, want %v", got, want)
-	}
+		// The text frame reaches both processors, so both report an error.
+		want := []uint64{first.ID(), second.ID()}
+		slices.Sort(want)
+		if got := worker.UnusableProcessors(); !slices.Equal(got, want) {
+			t.Errorf("acted on %v, want %v", got, want)
+		}
+	})
 }
 
 // runActedOn runs the processors under the continue policy over feed, in which
@@ -337,39 +356,43 @@ func deprecationWarnings(t *testing.T, fn func()) []string {
 // is reported once, naming both replacements, and keeps canceling whatever
 // the policy until it goes away.
 func TestPushErrorWarnsWhenFatalAndStillCancels(t *testing.T) {
-	var (
-		unusable []*frames.ErrorFrame
-		finished []frames.Frame
-	)
-	warned := deprecationWarnings(t, func() {
-		unusable, finished = unusableRun(t, newFatalErroring(), pipeline.UnusableContinue,
-			[]frames.Frame{frames.NewTextFrame("hello")})
-	})
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			unusable []*frames.ErrorFrame
+			finished []frames.Frame
+		)
+		warned := deprecationWarnings(t, func() {
+			unusable, finished = unusableRun(t, newFatalErroring(), pipeline.UnusableContinue,
+				[]frames.Frame{frames.NewTextFrame("hello")})
+		})
 
-	if len(warned) != 1 {
-		t.Fatalf("logged %d deprecation warnings, want 1: %q", len(warned), warned)
-	}
-	for _, want := range []string{"processor.Fatal", "ForceTreatAsPermanent", "EndWorkerFrame"} {
-		if !strings.Contains(warned[0], want) {
-			t.Errorf("the warning does not name %s: %s", want, warned[0])
+		if len(warned) != 1 {
+			t.Fatalf("logged %d deprecation warnings, want 1: %q", len(warned), warned)
 		}
-	}
-	if len(unusable) != 0 {
-		t.Errorf("reported %d unusable errors, want none", len(unusable))
-	}
-	if !hasFrame[*frames.CancelFrame](finished) {
-		t.Errorf("finished with %v, want a CancelFrame", finished)
-	}
+		for _, want := range []string{"processor.Fatal", "ForceTreatAsPermanent", "EndWorkerFrame"} {
+			if !strings.Contains(warned[0], want) {
+				t.Errorf("the warning does not name %s: %s", want, warned[0])
+			}
+		}
+		if len(unusable) != 0 {
+			t.Errorf("reported %d unusable errors, want none", len(unusable))
+		}
+		if !hasFrame[*frames.CancelFrame](finished) {
+			t.Errorf("finished with %v, want a CancelFrame", finished)
+		}
+	})
 }
 
 // TestPushErrorStaysQuietWhenPermanent checks the replacement for the Fatal
 // option reports no deprecation.
 func TestPushErrorStaysQuietWhenPermanent(t *testing.T) {
-	warned := deprecationWarnings(t, func() {
-		unusableRun(t, newPermanentlyFailing(), pipeline.UnusableCancel,
-			[]frames.Frame{frames.NewTextFrame("hello")})
+	synctest.Test(t, func(t *testing.T) {
+		warned := deprecationWarnings(t, func() {
+			unusableRun(t, newPermanentlyFailing(), pipeline.UnusableCancel,
+				[]frames.Frame{frames.NewTextFrame("hello")})
+		})
+		if len(warned) != 0 {
+			t.Errorf("logged deprecation warnings: %q", warned)
+		}
 	})
-	if len(warned) != 0 {
-		t.Errorf("logged deprecation warnings: %q", warned)
-	}
 }

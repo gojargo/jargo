@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/errclass"
@@ -115,97 +116,109 @@ func failTurn(t *testing.T, svc processor.Processor, convo *frames.LLMContext) *
 // be converted loses the file it most likely failed on, so the next turn is
 // not stuck on it.
 func TestConversionErrorRemovesThePendingFile(t *testing.T) {
-	err := &adapter.ConversionError{Cause: errBadFile}
-	svc := newFileTakingLLM(err, errclass.Unset)
-	convo := conversationWithFile()
+	synctest.Test(t, func(t *testing.T) {
+		err := &adapter.ConversionError{Cause: errBadFile}
+		svc := newFileTakingLLM(err, errclass.Unset)
+		convo := conversationWithFile()
 
-	failTurn(t, svc, convo)
+		failTurn(t, svc, convo)
 
-	if msgs := convo.Messages(); len(msgs) != 1 || msgs[0].Text != "hello" {
-		t.Errorf("messages = %+v, want only the user message left", msgs)
-	}
+		if msgs := convo.Messages(); len(msgs) != 1 || msgs[0].Text != "hello" {
+			t.Errorf("messages = %+v, want only the user message left", msgs)
+		}
+	})
 }
 
 // TestPayloadErrorRemovesThePendingFile checks a refused payload loses the file
 // it most likely carried, and is reported as the application's fault, leaving
 // the service usable now the conversation is repaired.
 func TestPayloadErrorRemovesThePendingFile(t *testing.T) {
-	svc := newFileTakingLLM(errRefused, errclass.Unset)
-	convo := conversationWithFile()
+	synctest.Test(t, func(t *testing.T) {
+		svc := newFileTakingLLM(errRefused, errclass.Unset)
+		convo := conversationWithFile()
 
-	ef := failTurn(t, svc, convo)
+		ef := failTurn(t, svc, convo)
 
-	if msgs := convo.Messages(); len(msgs) != 1 || msgs[0].Text != "hello" {
-		t.Errorf("messages = %+v, want only the user message left", msgs)
-	}
-	if ef.Category != errclass.Application {
-		t.Errorf("category = %q, want %q", ef.Category, errclass.Application)
-	}
-	if !svc.Usable() {
-		t.Error("the service was written off although the conversation was repaired")
-	}
+		if msgs := convo.Messages(); len(msgs) != 1 || msgs[0].Text != "hello" {
+			t.Errorf("messages = %+v, want only the user message left", msgs)
+		}
+		if ef.Category != errclass.Application {
+			t.Errorf("category = %q, want %q", ef.Category, errclass.Application)
+		}
+		if !svc.Usable() {
+			t.Error("the service was written off although the conversation was repaired")
+		}
+	})
 }
 
 // TestPayloadErrorKeepsTheServiceCategory checks a category the service gives
 // the refusal itself stands when a file is removed.
 func TestPayloadErrorKeepsTheServiceCategory(t *testing.T) {
-	svc := newFileTakingLLM(errRefused, errclass.ContentFiltered)
-	convo := conversationWithFile()
+	synctest.Test(t, func(t *testing.T) {
+		svc := newFileTakingLLM(errRefused, errclass.ContentFiltered)
+		convo := conversationWithFile()
 
-	ef := failTurn(t, svc, convo)
+		ef := failTurn(t, svc, convo)
 
-	if len(convo.Messages()) != 1 {
-		t.Errorf("messages = %+v, want the file removed", convo.Messages())
-	}
-	if ef.Category != errclass.ContentFiltered {
-		t.Errorf("category = %q, want %q", ef.Category, errclass.ContentFiltered)
-	}
+		if len(convo.Messages()) != 1 {
+			t.Errorf("messages = %+v, want the file removed", convo.Messages())
+		}
+		if ef.Category != errclass.ContentFiltered {
+			t.Errorf("category = %q, want %q", ef.Category, errclass.ContentFiltered)
+		}
+	})
 }
 
 // TestPayloadErrorWithoutAFileMarksTheServiceUnusable checks that with nothing
 // to repair, an invalid request keeps its permanent verdict.
 func TestPayloadErrorWithoutAFileMarksTheServiceUnusable(t *testing.T) {
-	svc := newFileTakingLLM(errRefused, errclass.Unset)
-	convo := frames.NewLLMContext("")
-	convo.AddUserMessage("hello")
+	synctest.Test(t, func(t *testing.T) {
+		svc := newFileTakingLLM(errRefused, errclass.Unset)
+		convo := frames.NewLLMContext("")
+		convo.AddUserMessage("hello")
 
-	ef := failTurn(t, svc, convo)
+		ef := failTurn(t, svc, convo)
 
-	if len(convo.Messages()) != 1 {
-		t.Errorf("messages = %+v, want the conversation untouched", convo.Messages())
-	}
-	if ef.Category != errclass.InvalidRequest {
-		t.Errorf("category = %q, want %q", ef.Category, errclass.InvalidRequest)
-	}
-	if svc.Usable() {
-		t.Error("the service is still usable after a permanent refusal")
-	}
+		if len(convo.Messages()) != 1 {
+			t.Errorf("messages = %+v, want the conversation untouched", convo.Messages())
+		}
+		if ef.Category != errclass.InvalidRequest {
+			t.Errorf("category = %q, want %q", ef.Category, errclass.InvalidRequest)
+		}
+		if svc.Usable() {
+			t.Error("the service is still usable after a permanent refusal")
+		}
+	})
 }
 
 // TestUnrelatedErrorLeavesThePendingFile checks a failure that says nothing
 // about the request keeps the file for the next attempt.
 func TestUnrelatedErrorLeavesThePendingFile(t *testing.T) {
-	svc := newFileTakingLLM(errRateLimited, errclass.Unset)
-	convo := conversationWithFile()
-
-	failTurn(t, svc, convo)
-
-	if len(convo.Messages()) != 2 {
-		t.Errorf("messages = %+v, want the file kept", convo.Messages())
-	}
-}
-
-// TestServiceTakingNoFilesLeavesTheConversation checks a service that does not
-// classify payload errors never edits the conversation, whatever the failure.
-func TestServiceTakingNoFilesLeavesTheConversation(t *testing.T) {
-	for _, err := range []error{errRefused, &adapter.ConversionError{Cause: errBadFile}} {
-		svc := llm.New("PlainLLM", failingGen{err})
+	synctest.Test(t, func(t *testing.T) {
+		svc := newFileTakingLLM(errRateLimited, errclass.Unset)
 		convo := conversationWithFile()
 
 		failTurn(t, svc, convo)
 
 		if len(convo.Messages()) != 2 {
-			t.Errorf("%v: messages = %+v, want the conversation untouched", err, convo.Messages())
+			t.Errorf("messages = %+v, want the file kept", convo.Messages())
 		}
-	}
+	})
+}
+
+// TestServiceTakingNoFilesLeavesTheConversation checks a service that does not
+// classify payload errors never edits the conversation, whatever the failure.
+func TestServiceTakingNoFilesLeavesTheConversation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, err := range []error{errRefused, &adapter.ConversionError{Cause: errBadFile}} {
+			svc := llm.New("PlainLLM", failingGen{err})
+			convo := conversationWithFile()
+
+			failTurn(t, svc, convo)
+
+			if len(convo.Messages()) != 2 {
+				t.Errorf("%v: messages = %+v, want the conversation untouched", err, convo.Messages())
+			}
+		}
+	})
 }

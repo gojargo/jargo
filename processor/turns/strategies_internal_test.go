@@ -12,6 +12,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/audio/turn"
@@ -133,26 +134,28 @@ func eventually(t *testing.T, cond func() bool, within time.Duration, msg string
 }
 
 func TestVADStart(t *testing.T) {
-	s := NewVADStart()
-	spy := attachStart(s)
+	synctest.Test(t, func(t *testing.T) {
+		s := NewVADStart()
+		spy := attachStart(s)
 
-	if got := spy.send(s, transcript("hello")); got != Continue {
-		t.Errorf("Process(transcript) = %v, want Continue", got)
-	}
-	if spy.starts() != 0 {
-		t.Error("a transcript must not open a VAD-gated turn")
-	}
+		if got := spy.send(s, transcript("hello")); got != Continue {
+			t.Errorf("Process(transcript) = %v, want Continue", got)
+		}
+		if spy.starts() != 0 {
+			t.Error("a transcript must not open a VAD-gated turn")
+		}
 
-	if got := spy.send(s, frames.NewVADUserStartedSpeakingFrame(0, time.Now())); got != Continue {
-		t.Errorf("Process(vad start) = %v, want Continue", got)
-	}
-	if spy.starts() != 1 {
-		t.Fatalf("starts = %d, want 1", spy.starts())
-	}
-	got := spy.started[0]
-	if !got.EnableInterruptions || !got.EnableUserSpeakingFrames {
-		t.Errorf("params = %+v, want both enabled", got)
-	}
+		if got := spy.send(s, frames.NewVADUserStartedSpeakingFrame(0, time.Now())); got != Continue {
+			t.Errorf("Process(vad start) = %v, want Continue", got)
+		}
+		if spy.starts() != 1 {
+			t.Fatalf("starts = %d, want 1", spy.starts())
+		}
+		got := spy.started[0]
+		if !got.EnableInterruptions || !got.EnableUserSpeakingFrames {
+			t.Errorf("params = %+v, want both enabled", got)
+		}
+	})
 }
 
 func TestTranscriptionStart(t *testing.T) {
@@ -170,18 +173,20 @@ func TestTranscriptionStart(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := NewTranscriptionStart(TranscriptionStartConfig{UseInterim: tt.useInterim})
-			spy := attachStart(s)
+			synctest.Test(t, func(t *testing.T) {
+				s := NewTranscriptionStart(TranscriptionStartConfig{UseInterim: tt.useInterim})
+				spy := attachStart(s)
 
-			got := spy.send(s, tt.frame)
-			if started := spy.starts() == 1; started != tt.wantStart {
-				t.Errorf("started = %v, want %v", started, tt.wantStart)
-			}
-			// Every strategy sees every frame, so a start no longer stops the
-			// chain.
-			if got != Continue {
-				t.Errorf("Process = %v, want Continue", got)
-			}
+				got := spy.send(s, tt.frame)
+				if started := spy.starts() == 1; started != tt.wantStart {
+					t.Errorf("started = %v, want %v", started, tt.wantStart)
+				}
+				// Every strategy sees every frame, so a start no longer stops the
+				// chain.
+				if got != Continue {
+					t.Errorf("Process = %v, want Continue", got)
+				}
+			})
 		})
 	}
 }
@@ -203,30 +208,32 @@ func TestMinWordsStartThreshold(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := NewMinWordsStart(MinWordsStartConfig{MinWords: 3})
-			spy := attachStart(s)
+			synctest.Test(t, func(t *testing.T) {
+				s := NewMinWordsStart(MinWordsStartConfig{MinWords: 3})
+				spy := attachStart(s)
 
-			if tt.botSpeaking {
-				spy.send(s, frames.NewBotStartedSpeakingFrame())
-			}
-			got := spy.send(s, transcript(tt.text))
+				if tt.botSpeaking {
+					spy.send(s, frames.NewBotStartedSpeakingFrame())
+				}
+				got := spy.send(s, transcript(tt.text))
 
-			if started := spy.starts() == 1; started != tt.wantStart {
-				t.Errorf("started = %v, want %v", started, tt.wantStart)
-			}
-			if tt.wantStart {
-				if got != Continue {
-					t.Errorf("Process = %v, want Continue", got)
+				if started := spy.starts() == 1; started != tt.wantStart {
+					t.Errorf("started = %v, want %v", started, tt.wantStart)
 				}
-			} else {
-				if got != Continue {
-					t.Errorf("Process = %v, want Continue", got)
+				if tt.wantStart {
+					if got != Continue {
+						t.Errorf("Process = %v, want Continue", got)
+					}
+				} else {
+					if got != Continue {
+						t.Errorf("Process = %v, want Continue", got)
+					}
+					// Speech below the bar is dropped so it can't pollute the context.
+					if spy.resets != 1 {
+						t.Errorf("resetAggregation calls = %d, want 1", spy.resets)
+					}
 				}
-				// Speech below the bar is dropped so it can't pollute the context.
-				if spy.resets != 1 {
-					t.Errorf("resetAggregation calls = %d, want 1", spy.resets)
-				}
-			}
+			})
 		})
 	}
 }
@@ -234,245 +241,267 @@ func TestMinWordsStartThreshold(t *testing.T) {
 // TestMinWordsStartBotStopsSpeaking checks the threshold drops back to one word
 // once the bot falls silent.
 func TestMinWordsStartBotStopsSpeaking(t *testing.T) {
-	s := NewMinWordsStart(MinWordsStartConfig{MinWords: 5})
-	spy := attachStart(s)
+	synctest.Test(t, func(t *testing.T) {
+		s := NewMinWordsStart(MinWordsStartConfig{MinWords: 5})
+		spy := attachStart(s)
 
-	spy.send(s, frames.NewBotStartedSpeakingFrame())
-	spy.send(s, transcript("no"))
-	if spy.starts() != 0 {
-		t.Fatal("one word must not interrupt a speaking bot with MinWords=5")
-	}
+		spy.send(s, frames.NewBotStartedSpeakingFrame())
+		spy.send(s, transcript("no"))
+		if spy.starts() != 0 {
+			t.Fatal("one word must not interrupt a speaking bot with MinWords=5")
+		}
 
-	spy.send(s, frames.NewBotStoppedSpeakingFrame())
-	spy.send(s, transcript("no"))
-	if spy.starts() != 1 {
-		t.Errorf("starts = %d, want 1 once the bot is silent", spy.starts())
-	}
+		spy.send(s, frames.NewBotStoppedSpeakingFrame())
+		spy.send(s, transcript("no"))
+		if spy.starts() != 1 {
+			t.Errorf("starts = %d, want 1 once the bot is silent", spy.starts())
+		}
+	})
 }
 
 // TestMinWordsStartTurnStartedClearsBotSpeaking checks the threshold drops to one
 // word as soon as a turn opens, rather than waiting for the bot-stopped frame the
 // interruption will produce.
 func TestMinWordsStartTurnStartedClearsBotSpeaking(t *testing.T) {
-	s := NewMinWordsStart(MinWordsStartConfig{MinWords: 3})
-	spy := attachStart(s)
+	synctest.Test(t, func(t *testing.T) {
+		s := NewMinWordsStart(MinWordsStartConfig{MinWords: 3})
+		spy := attachStart(s)
 
-	spy.send(s, frames.NewBotStartedSpeakingFrame())
-	spy.send(s, transcript("three words now"))
-	if spy.starts() != 1 {
-		t.Fatalf("starts = %d, want 1 once three words interrupt the bot", spy.starts())
-	}
-	s.TurnStarted()
+		spy.send(s, frames.NewBotStartedSpeakingFrame())
+		spy.send(s, transcript("three words now"))
+		if spy.starts() != 1 {
+			t.Fatalf("starts = %d, want 1 once three words interrupt the bot", spy.starts())
+		}
+		s.TurnStarted()
 
-	// No BotStoppedSpeakingFrame yet. The flag must already be clear.
-	spy.send(s, transcript("yes"))
-	if spy.starts() != 2 {
-		t.Errorf("starts = %d, want 2: one word should suffice after a turn opened", spy.starts())
-	}
+		// No BotStoppedSpeakingFrame yet. The flag must already be clear.
+		spy.send(s, transcript("yes"))
+		if spy.starts() != 2 {
+			t.Errorf("starts = %d, want 2: one word should suffice after a turn opened", spy.starts())
+		}
+	})
 }
 
 // Each Chinese or Japanese character is a word, those languages having no spaces
 // between words.
 func TestMinWordsStartBotSpeakingCJKCountsEachCharacter(t *testing.T) {
-	s := NewMinWordsStart(MinWordsStartConfig{MinWords: 3})
-	spy := attachStart(s)
+	synctest.Test(t, func(t *testing.T) {
+		s := NewMinWordsStart(MinWordsStartConfig{MinWords: 3})
+		spy := attachStart(s)
 
-	spy.send(s, frames.NewBotStartedSpeakingFrame())
-	spy.send(s, transcript("你好"))
-	if spy.starts() != 0 {
-		t.Fatal("two characters interrupted the bot with MinWords=3")
-	}
+		spy.send(s, frames.NewBotStartedSpeakingFrame())
+		spy.send(s, transcript("你好"))
+		if spy.starts() != 0 {
+			t.Fatal("two characters interrupted the bot with MinWords=3")
+		}
 
-	spy.send(s, transcript("等一下，这辆车的价格是多少？"))
-	if spy.starts() != 1 {
-		t.Fatalf("starts = %d, want 1", spy.starts())
-	}
+		spy.send(s, transcript("等一下，这辆车的价格是多少？"))
+		if spy.starts() != 1 {
+			t.Fatalf("starts = %d, want 1", spy.starts())
+		}
 
-	s.TurnStarted()
-	spy.send(s, frames.NewBotStartedSpeakingFrame())
-	spy.send(s, transcript("こんにちは"))
-	if spy.starts() != 2 {
-		t.Errorf("starts = %d, want 2", spy.starts())
-	}
+		s.TurnStarted()
+		spy.send(s, frames.NewBotStartedSpeakingFrame())
+		spy.send(s, transcript("こんにちは"))
+		if spy.starts() != 2 {
+			t.Errorf("starts = %d, want 2", spy.starts())
+		}
+	})
 }
 
 func TestMinWordsStartInterim(t *testing.T) {
 	t.Run("counted by default", func(t *testing.T) {
-		s := NewMinWordsStart(MinWordsStartConfig{MinWords: 2})
-		spy := attachStart(s)
-		if got := spy.send(s, interim("hello")); got != Continue {
-			t.Errorf("Process(interim) = %v, want Continue", got)
-		}
-		if spy.starts() != 1 {
-			t.Error("interim transcript should open the turn by default")
-		}
+		synctest.Test(t, func(t *testing.T) {
+			s := NewMinWordsStart(MinWordsStartConfig{MinWords: 2})
+			spy := attachStart(s)
+			if got := spy.send(s, interim("hello")); got != Continue {
+				t.Errorf("Process(interim) = %v, want Continue", got)
+			}
+			if spy.starts() != 1 {
+				t.Error("interim transcript should open the turn by default")
+			}
+		})
 	})
 
 	t.Run("ignored when disabled", func(t *testing.T) {
-		s := NewMinWordsStart(MinWordsStartConfig{MinWords: 2, UseInterim: new(false)})
-		spy := attachStart(s)
-		if got := spy.send(s, interim("hello")); got != Continue {
-			t.Errorf("Process(interim) = %v, want Continue", got)
-		}
-		if spy.starts() != 0 || spy.resets != 0 {
-			t.Error("a disabled interim must be ignored entirely, not reset")
-		}
+		synctest.Test(t, func(t *testing.T) {
+			s := NewMinWordsStart(MinWordsStartConfig{MinWords: 2, UseInterim: new(false)})
+			spy := attachStart(s)
+			if got := spy.send(s, interim("hello")); got != Continue {
+				t.Errorf("Process(interim) = %v, want Continue", got)
+			}
+			if spy.starts() != 0 || spy.resets != 0 {
+				t.Error("a disabled interim must be ignored entirely, not reset")
+			}
+		})
 	})
 }
 
 // TestWakePhraseStartGates is the core wake-phrase contract: asleep it blocks the
 // rest of the start chain, the phrase wakes it, and it stays awake afterwards.
 func TestWakePhraseStartGates(t *testing.T) {
-	s := NewWakePhraseStart(WakePhraseStartConfig{Phrases: []string{"hey jargo"}, Timeout: time.Minute})
-	spy := attachStart(s)
-	defer s.Cleanup()
+	synctest.Test(t, func(t *testing.T) {
+		s := NewWakePhraseStart(WakePhraseStartConfig{Phrases: []string{"hey jargo"}, Timeout: time.Minute})
+		spy := attachStart(s)
+		defer s.Cleanup()
 
-	if got := spy.send(s, transcript("what is the weather")); got != Stop {
-		t.Errorf("asleep: Process = %v, want Stop (blocks the chain)", got)
-	}
-	if spy.starts() != 0 {
-		t.Fatal("non-wake speech must not open a turn")
-	}
-	if spy.resets != 1 {
-		t.Errorf("pre-wake speech should be dropped: resets = %d, want 1", spy.resets)
-	}
+		if got := spy.send(s, transcript("what is the weather")); got != Stop {
+			t.Errorf("asleep: Process = %v, want Stop (blocks the chain)", got)
+		}
+		if spy.starts() != 0 {
+			t.Fatal("non-wake speech must not open a turn")
+		}
+		if spy.resets != 1 {
+			t.Errorf("pre-wake speech should be dropped: resets = %d, want 1", spy.resets)
+		}
 
-	if got := spy.send(s, transcript("ok Hey   Jargo please")); got != Stop {
-		t.Errorf("waking: Process = %v, want Stop", got)
-	}
-	if spy.starts() != 1 {
-		t.Fatalf("the wake phrase should open a turn: starts = %d", spy.starts())
-	}
+		if got := spy.send(s, transcript("ok Hey   Jargo please")); got != Stop {
+			t.Errorf("waking: Process = %v, want Stop", got)
+		}
+		if spy.starts() != 1 {
+			t.Fatalf("the wake phrase should open a turn: starts = %d", spy.starts())
+		}
 
-	// Awake, the strategy lets the rest of the chain see the frames, and starts
-	// turns itself: a final transcript is the user speaking.
-	if got := spy.send(s, transcript("and the traffic")); got != Continue {
-		t.Errorf("awake: Process = %v, want Continue", got)
-	}
-	if got := spy.send(s, frames.NewUserSpeakingFrame()); got != Continue {
-		t.Errorf("awake: Process(user speaking) = %v, want Continue", got)
-	}
-	if spy.starts() != 2 {
-		t.Errorf("awake, a transcript should report the user started: starts = %d", spy.starts())
-	}
+		// Awake, the strategy lets the rest of the chain see the frames, and starts
+		// turns itself: a final transcript is the user speaking.
+		if got := spy.send(s, transcript("and the traffic")); got != Continue {
+			t.Errorf("awake: Process = %v, want Continue", got)
+		}
+		if got := spy.send(s, frames.NewUserSpeakingFrame()); got != Continue {
+			t.Errorf("awake: Process(user speaking) = %v, want Continue", got)
+		}
+		if spy.starts() != 2 {
+			t.Errorf("awake, a transcript should report the user started: starts = %d", spy.starts())
+		}
+	})
 }
 
 // TestWakePhraseStartMatchesAcrossTranscripts checks the accumulator: a phrase
 // split over two transcripts still matches.
 func TestWakePhraseStartMatchesAcrossTranscripts(t *testing.T) {
-	s := NewWakePhraseStart(WakePhraseStartConfig{Phrases: []string{"hey jargo"}, Timeout: time.Minute})
-	spy := attachStart(s)
-	defer s.Cleanup()
+	synctest.Test(t, func(t *testing.T) {
+		s := NewWakePhraseStart(WakePhraseStartConfig{Phrases: []string{"hey jargo"}, Timeout: time.Minute})
+		spy := attachStart(s)
+		defer s.Cleanup()
 
-	spy.send(s, transcript("hey"))
-	if spy.starts() != 0 {
-		t.Fatal("half a phrase must not wake the session")
-	}
-	spy.send(s, transcript("jargo are you there"))
-	if spy.starts() != 1 {
-		t.Errorf("phrase split across transcripts should match: starts = %d", spy.starts())
-	}
+		spy.send(s, transcript("hey"))
+		if spy.starts() != 0 {
+			t.Fatal("half a phrase must not wake the session")
+		}
+		spy.send(s, transcript("jargo are you there"))
+		if spy.starts() != 1 {
+			t.Errorf("phrase split across transcripts should match: starts = %d", spy.starts())
+		}
+	})
 }
 
 // TestWakePhraseStartAccumCap checks the accumulator stays bounded and that a
 // phrase still matches once older speech has been trimmed away.
 func TestWakePhraseStartAccumCap(t *testing.T) {
-	s := NewWakePhraseStart(WakePhraseStartConfig{Phrases: []string{"hey jargo"}, Timeout: time.Minute})
-	spy := attachStart(s)
-	defer s.Cleanup()
+	synctest.Test(t, func(t *testing.T) {
+		s := NewWakePhraseStart(WakePhraseStartConfig{Phrases: []string{"hey jargo"}, Timeout: time.Minute})
+		spy := attachStart(s)
+		defer s.Cleanup()
 
-	for range 20 {
-		spy.send(s, transcript("filler words that will overflow the accumulator"))
-	}
-	if len(s.accum) > wakeAccumLimit {
-		t.Errorf("accum grew to %d bytes, want <= %d", len(s.accum), wakeAccumLimit)
-	}
-	if spy.starts() != 0 {
-		t.Fatal("filler must not wake the session")
-	}
-	spy.send(s, transcript("hey jargo"))
-	if spy.starts() != 1 {
-		t.Error("wake phrase should still match after the accumulator was trimmed")
-	}
+		for range 20 {
+			spy.send(s, transcript("filler words that will overflow the accumulator"))
+		}
+		if len(s.accum) > wakeAccumLimit {
+			t.Errorf("accum grew to %d bytes, want <= %d", len(s.accum), wakeAccumLimit)
+		}
+		if spy.starts() != 0 {
+			t.Fatal("filler must not wake the session")
+		}
+		spy.send(s, transcript("hey jargo"))
+		if spy.starts() != 1 {
+			t.Error("wake phrase should still match after the accumulator was trimmed")
+		}
+	})
 }
 
 func TestWakePhraseStartSingleActivation(t *testing.T) {
-	s := NewWakePhraseStart(WakePhraseStartConfig{
-		Phrases:          []string{"hey jargo"},
-		Timeout:          500 * time.Millisecond,
-		SingleActivation: true,
+	synctest.Test(t, func(t *testing.T) {
+		s := NewWakePhraseStart(WakePhraseStartConfig{
+			Phrases:          []string{"hey jargo"},
+			Timeout:          500 * time.Millisecond,
+			SingleActivation: true,
+		})
+		spy := attachStart(s)
+		defer s.Cleanup()
+
+		spy.send(s, transcript("hey jargo"))
+		if spy.starts() != 1 {
+			t.Fatal("wake phrase should open the first turn")
+		}
+
+		// The controller calls TurnStarted once the turn opens. Single activation
+		// stays awake through it: the keepalive window opened when the phrase was
+		// detected is what puts the strategy back to sleep, and cutting it short
+		// here would block the very turn the phrase just opened.
+		spy.mu.Lock()
+		s.TurnStarted()
+		spy.mu.Unlock()
+
+		if got := spy.send(s, frames.NewVADUserStartedSpeakingFrame(0.2, time.Now())); got != Continue {
+			t.Errorf("after the turn opened: Process(vad) = %v, want Continue (still awake)", got)
+		}
+		if got := spy.send(s, transcript("what is the weather")); got != Continue {
+			t.Errorf("after the turn opened: Process(transcript) = %v, want Continue (still awake)", got)
+		}
 	})
-	spy := attachStart(s)
-	defer s.Cleanup()
-
-	spy.send(s, transcript("hey jargo"))
-	if spy.starts() != 1 {
-		t.Fatal("wake phrase should open the first turn")
-	}
-
-	// The controller calls TurnStarted once the turn opens. Single activation
-	// stays awake through it: the keepalive window opened when the phrase was
-	// detected is what puts the strategy back to sleep, and cutting it short
-	// here would block the very turn the phrase just opened.
-	spy.mu.Lock()
-	s.TurnStarted()
-	spy.mu.Unlock()
-
-	if got := spy.send(s, frames.NewVADUserStartedSpeakingFrame(0.2, time.Now())); got != Continue {
-		t.Errorf("after the turn opened: Process(vad) = %v, want Continue (still awake)", got)
-	}
-	if got := spy.send(s, transcript("what is the weather")); got != Continue {
-		t.Errorf("after the turn opened: Process(transcript) = %v, want Continue (still awake)", got)
-	}
 }
 
 // TestWakePhraseStartSingleActivationKeepaliveSleeps checks the other half of
 // single activation: the keepalive window is not extended by activity, so the
 // strategy sleeps again and the phrase is required for the next turn.
 func TestWakePhraseStartSingleActivationKeepaliveSleeps(t *testing.T) {
-	s := NewWakePhraseStart(WakePhraseStartConfig{
-		Phrases:          []string{"hey jargo"},
-		Timeout:          20 * time.Millisecond,
-		SingleActivation: true,
+	synctest.Test(t, func(t *testing.T) {
+		s := NewWakePhraseStart(WakePhraseStartConfig{
+			Phrases:          []string{"hey jargo"},
+			Timeout:          20 * time.Millisecond,
+			SingleActivation: true,
+		})
+		spy := attachStart(s)
+		defer s.Cleanup()
+
+		spy.send(s, transcript("hey jargo"))
+		eventually(t, func() bool {
+			spy.mu.Lock()
+			defer spy.mu.Unlock()
+			return !s.awake
+		}, time.Second, "the keepalive window never closed")
+
+		if got := spy.send(s, transcript("what is the weather")); got != Stop {
+			t.Errorf("asleep again: Process = %v, want Stop", got)
+		}
+		if spy.starts() != 1 {
+			t.Errorf("the phrase must be required again: starts = %d", spy.starts())
+		}
+
+		if got := spy.send(s, transcript("hey jargo")); got != Stop {
+			t.Errorf("waking again: Process = %v, want Stop", got)
+		}
+		if spy.starts() != 2 {
+			t.Errorf("the phrase should wake it again: starts = %d", spy.starts())
+		}
 	})
-	spy := attachStart(s)
-	defer s.Cleanup()
-
-	spy.send(s, transcript("hey jargo"))
-	eventually(t, func() bool {
-		spy.mu.Lock()
-		defer spy.mu.Unlock()
-		return !s.awake
-	}, time.Second, "the keepalive window never closed")
-
-	if got := spy.send(s, transcript("what is the weather")); got != Stop {
-		t.Errorf("asleep again: Process = %v, want Stop", got)
-	}
-	if spy.starts() != 1 {
-		t.Errorf("the phrase must be required again: starts = %d", spy.starts())
-	}
-
-	if got := spy.send(s, transcript("hey jargo")); got != Stop {
-		t.Errorf("waking again: Process = %v, want Stop", got)
-	}
-	if spy.starts() != 2 {
-		t.Errorf("the phrase should wake it again: starts = %d", spy.starts())
-	}
 }
 
 // TestWakePhraseStartStripsPunctuation checks transcription output like
 // "Hey, Jargo!" still matches the phrase "hey jargo".
 func TestWakePhraseStartStripsPunctuation(t *testing.T) {
-	s := NewWakePhraseStart(WakePhraseStartConfig{Phrases: []string{"hey jargo"}, Timeout: time.Minute})
-	spy := attachStart(s)
-	defer s.Cleanup()
+	synctest.Test(t, func(t *testing.T) {
+		s := NewWakePhraseStart(WakePhraseStartConfig{Phrases: []string{"hey jargo"}, Timeout: time.Minute})
+		spy := attachStart(s)
+		defer s.Cleanup()
 
-	if got := spy.send(s, transcript("Hey, Jargo!")); got != Stop {
-		t.Errorf("Process = %v, want Stop", got)
-	}
-	if spy.starts() != 1 {
-		t.Errorf("a punctuated wake phrase should wake the strategy: starts = %d", spy.starts())
-	}
+		if got := spy.send(s, transcript("Hey, Jargo!")); got != Stop {
+			t.Errorf("Process = %v, want Stop", got)
+		}
+		if spy.starts() != 1 {
+			t.Errorf("a punctuated wake phrase should wake the strategy: starts = %d", spy.starts())
+		}
+	})
 }
 
 // TestWakePhraseTimeoutEvent checks going back to sleep is reported.
@@ -500,32 +529,36 @@ func TestWakePhraseTimeoutEvent(t *testing.T) {
 // TestWakePhraseStartTimeout checks the inactivity timer puts the session back
 // to sleep.
 func TestWakePhraseStartTimeout(t *testing.T) {
-	s := NewWakePhraseStart(WakePhraseStartConfig{Phrases: []string{"hey jargo"}, Timeout: 20 * time.Millisecond})
-	spy := attachStart(s)
-	defer s.Cleanup()
+	synctest.Test(t, func(t *testing.T) {
+		s := NewWakePhraseStart(WakePhraseStartConfig{Phrases: []string{"hey jargo"}, Timeout: 20 * time.Millisecond})
+		spy := attachStart(s)
+		defer s.Cleanup()
 
-	spy.send(s, transcript("hey jargo"))
-	if spy.starts() != 1 {
-		t.Fatal("wake phrase should wake the session")
-	}
+		spy.send(s, transcript("hey jargo"))
+		if spy.starts() != 1 {
+			t.Fatal("wake phrase should wake the session")
+		}
 
-	eventually(t, func() bool {
-		spy.mu.Lock()
-		defer spy.mu.Unlock()
-		return !s.awake
-	}, 2*time.Second, "session should fall asleep after the inactivity timeout")
+		eventually(t, func() bool {
+			spy.mu.Lock()
+			defer spy.mu.Unlock()
+			return !s.awake
+		}, 2*time.Second, "session should fall asleep after the inactivity timeout")
 
-	if got := spy.send(s, transcript("still there")); got != Stop {
-		t.Errorf("after timeout: Process = %v, want Stop", got)
-	}
+		if got := spy.send(s, transcript("still there")); got != Stop {
+			t.Errorf("after timeout: Process = %v, want Stop", got)
+		}
+	})
 }
 
 // TestWakePhraseStartDefaultTimeout pins the documented 10s default.
 func TestWakePhraseStartDefaultTimeout(t *testing.T) {
-	s := NewWakePhraseStart(WakePhraseStartConfig{Phrases: []string{"hey"}})
-	if s.timeout != wakePhraseDefaultTimeout {
-		t.Errorf("timeout = %v, want %v", s.timeout, wakePhraseDefaultTimeout)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := NewWakePhraseStart(WakePhraseStartConfig{Phrases: []string{"hey"}})
+		if s.timeout != wakePhraseDefaultTimeout {
+			t.Errorf("timeout = %v, want %v", s.timeout, wakePhraseDefaultTimeout)
+		}
+	})
 }
 
 func TestCompileWakePatterns(t *testing.T) {
@@ -558,14 +591,16 @@ func TestCompileWakePatterns(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			kept, pats := compileWakePatterns(tt.phrases)
-			if len(pats) != tt.wantPats || len(kept) != tt.wantPats {
-				t.Fatalf("compiled %d patterns, want %d", len(pats), tt.wantPats)
-			}
-			s := &WakePhraseStart{phrases: kept, patterns: pats}
-			if got := s.checkWakePhrase(tt.text); got != tt.want {
-				t.Errorf("checkWakePhrase(%q) = %v, want %v", tt.text, got, tt.want)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				kept, pats := compileWakePatterns(tt.phrases)
+				if len(pats) != tt.wantPats || len(kept) != tt.wantPats {
+					t.Fatalf("compiled %d patterns, want %d", len(pats), tt.wantPats)
+				}
+				s := &WakePhraseStart{phrases: kept, patterns: pats}
+				if got := s.checkWakePhrase(tt.text); got != tt.want {
+					t.Errorf("checkWakePhrase(%q) = %v, want %v", tt.text, got, tt.want)
+				}
+			})
 		})
 	}
 }
@@ -573,233 +608,255 @@ func TestCompileWakePatterns(t *testing.T) {
 // TestCompileWakePatternsDoesNotMutateInput guards the caller's slice: the
 // compiler quotes words in place while building each pattern.
 func TestCompileWakePatternsDoesNotMutateInput(t *testing.T) {
-	phrases := []string{"a.b c"}
-	compileWakePatterns(phrases)
-	_ = phrases
-	if phrases[0] != "a.b c" {
-		t.Errorf("caller's phrase was mutated to %q", phrases[0])
-	}
+	synctest.Test(t, func(t *testing.T) {
+		phrases := []string{"a.b c"}
+		compileWakePatterns(phrases)
+		_ = phrases
+		if phrases[0] != "a.b c" {
+			t.Errorf("caller's phrase was mutated to %q", phrases[0])
+		}
+	})
 }
 
 // TestExternalStart covers the adopt case: another processor already decided the
 // turn and announced it, so no interruption or speaking frames are re-emitted.
 func TestExternalStart(t *testing.T) {
-	s := NewExternalStart(ExternalStartConfig{})
-	spy := attachStart(s)
+	synctest.Test(t, func(t *testing.T) {
+		s := NewExternalStart(ExternalStartConfig{})
+		spy := attachStart(s)
 
-	if got := spy.send(s, frames.NewVADUserStartedSpeakingFrame(0, time.Now())); got != Continue {
-		t.Errorf("Process(vad) = %v, want Continue", got)
-	}
-	if spy.starts() != 0 {
-		t.Error("ExternalStart must ignore VAD")
-	}
+		if got := spy.send(s, frames.NewVADUserStartedSpeakingFrame(0, time.Now())); got != Continue {
+			t.Errorf("Process(vad) = %v, want Continue", got)
+		}
+		if spy.starts() != 0 {
+			t.Error("ExternalStart must ignore VAD")
+		}
 
-	if got := spy.send(s, frames.NewUserStartedSpeakingFrame()); got != Continue {
-		t.Errorf("Process(user started) = %v, want Continue", got)
-	}
-	if spy.starts() != 1 {
-		t.Fatalf("starts = %d, want 1", spy.starts())
-	}
-	if p := spy.started[0]; p.EnableInterruptions || p.EnableUserSpeakingFrames {
-		t.Errorf("params = %+v, want both disabled (the external processor emits them)", p)
-	}
+		if got := spy.send(s, frames.NewUserStartedSpeakingFrame()); got != Continue {
+			t.Errorf("Process(user started) = %v, want Continue", got)
+		}
+		if spy.starts() != 1 {
+			t.Fatalf("starts = %d, want 1", spy.starts())
+		}
+		if p := spy.started[0]; p.EnableInterruptions || p.EnableUserSpeakingFrames {
+			t.Errorf("params = %+v, want both disabled (the external processor emits them)", p)
+		}
+	})
 }
 
 // TestExternalStartResolvesAProposal covers the decide case: the service asked
 // for a decision rather than announcing one, so this strategy makes it and
 // emits the turn frame and the interruption itself.
 func TestExternalStartResolvesAProposal(t *testing.T) {
-	s := NewExternalStart(ExternalStartConfig{})
-	spy := attachStart(s)
+	synctest.Test(t, func(t *testing.T) {
+		s := NewExternalStart(ExternalStartConfig{})
+		spy := attachStart(s)
 
-	if got := spy.send(s, frames.NewProposedUserStartedSpeakingFrame()); got != Continue {
-		t.Errorf("Process(proposal) = %v, want Continue", got)
-	}
-	if spy.starts() != 1 {
-		t.Fatalf("a proposal did not start the turn: starts = %d", spy.starts())
-	}
-	if p := spy.started[0]; !p.EnableInterruptions || !p.EnableUserSpeakingFrames {
-		t.Errorf("params = %+v, want both enabled (this strategy decided)", p)
-	}
-	if !s.ResolvesProposedTurnStartFrames() {
-		t.Error("a strategy that acts on a proposal must report that it resolves them")
-	}
+		if got := spy.send(s, frames.NewProposedUserStartedSpeakingFrame()); got != Continue {
+			t.Errorf("Process(proposal) = %v, want Continue", got)
+		}
+		if spy.starts() != 1 {
+			t.Fatalf("a proposal did not start the turn: starts = %d", spy.starts())
+		}
+		if p := spy.started[0]; !p.EnableInterruptions || !p.EnableUserSpeakingFrames {
+			t.Errorf("params = %+v, want both enabled (this strategy decided)", p)
+		}
+		if !s.ResolvesProposedTurnStartFrames() {
+			t.Error("a strategy that acts on a proposal must report that it resolves them")
+		}
+	})
 }
 
 // TestExternalStartConfiguredFlagsApplyToProposalsOnly checks the construction
 // setting shapes the decide path, while the adopt path always suppresses.
 func TestExternalStartConfiguredFlagsApplyToProposalsOnly(t *testing.T) {
-	off := false
-	s := NewExternalStart(ExternalStartConfig{EnableInterruptions: &off})
-	spy := attachStart(s)
+	synctest.Test(t, func(t *testing.T) {
+		off := false
+		s := NewExternalStart(ExternalStartConfig{EnableInterruptions: &off})
+		spy := attachStart(s)
 
-	spy.send(s, frames.NewProposedUserStartedSpeakingFrame())
-	if p := spy.started[0]; p.EnableInterruptions || !p.EnableUserSpeakingFrames {
-		t.Errorf("resolving gave %+v, want interruptions off and speaking frames on", p)
-	}
+		spy.send(s, frames.NewProposedUserStartedSpeakingFrame())
+		if p := spy.started[0]; p.EnableInterruptions || !p.EnableUserSpeakingFrames {
+			t.Errorf("resolving gave %+v, want interruptions off and speaking frames on", p)
+		}
 
-	spy.send(s, frames.NewUserStartedSpeakingFrame())
-	if p := spy.started[1]; p.EnableInterruptions || p.EnableUserSpeakingFrames {
-		t.Errorf("adopting gave %+v, want both suppressed", p)
-	}
+		spy.send(s, frames.NewUserStartedSpeakingFrame())
+		if p := spy.started[1]; p.EnableInterruptions || p.EnableUserSpeakingFrames {
+			t.Errorf("adopting gave %+v, want both suppressed", p)
+		}
+	})
 }
 
 // TestExternalStop covers the adopt case over a whole turn: a stop with nothing
 // transcribed yet holds the turn open, and the stop after the transcript ends it
 // without re-emitting the frames the emitter already sent.
 func TestExternalStop(t *testing.T) {
-	s := NewExternalStop(ExternalStopConfig{Timeout: 20 * time.Millisecond})
-	spy := attachStop(s)
-	defer s.Cleanup()
+	synctest.Test(t, func(t *testing.T) {
+		s := NewExternalStop(ExternalStopConfig{Timeout: 20 * time.Millisecond})
+		spy := attachStop(s)
+		defer s.Cleanup()
 
-	spy.sendStop(s, frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
-	spy.sendStop(s, frames.NewUserStartedSpeakingFrame())
-	spy.sendStop(s, frames.NewUserStoppedSpeakingFrame())
-	if spy.stops() != 0 {
-		t.Fatal("a stop with nothing transcribed must not end the turn")
-	}
+		spy.sendStop(s, frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
+		spy.sendStop(s, frames.NewUserStartedSpeakingFrame())
+		spy.sendStop(s, frames.NewUserStoppedSpeakingFrame())
+		if spy.stops() != 0 {
+			t.Fatal("a stop with nothing transcribed must not end the turn")
+		}
 
-	spy.sendStop(s, frames.NewUserStartedSpeakingFrame())
-	spy.sendStop(s, transcript("book me a table"))
-	if spy.stops() != 0 {
-		t.Fatal("a transcript on its own is not the end of a turn")
-	}
+		spy.sendStop(s, frames.NewUserStartedSpeakingFrame())
+		spy.sendStop(s, transcript("book me a table"))
+		if spy.stops() != 0 {
+			t.Fatal("a transcript on its own is not the end of a turn")
+		}
 
-	spy.sendStop(s, frames.NewUserStoppedSpeakingFrame())
-	if spy.stops() != 1 {
-		t.Fatalf("the stop should end the turn at once: stops = %d", spy.stops())
-	}
+		spy.sendStop(s, frames.NewUserStoppedSpeakingFrame())
+		if spy.stops() != 1 {
+			t.Fatalf("the stop should end the turn at once: stops = %d", spy.stops())
+		}
 
-	spy.mu.Lock()
-	defer spy.mu.Unlock()
-	// The strategy only reports the user done: the controller runs the
-	// turn's inference.
-	if spy.inferences != 0 {
-		t.Errorf("inference triggers = %d, want 0", spy.inferences)
-	}
-	if p := spy.stopped[0]; p.EnableUserSpeakingFrames {
-		t.Error("adopting a turn stop must not re-emit user speaking frames")
-	}
+		spy.mu.Lock()
+		defer spy.mu.Unlock()
+		// The strategy only reports the user done: the controller runs the
+		// turn's inference.
+		if spy.inferences != 0 {
+			t.Errorf("inference triggers = %d, want 0", spy.inferences)
+		}
+		if p := spy.stopped[0]; p.EnableUserSpeakingFrames {
+			t.Error("adopting a turn stop must not re-emit user speaking frames")
+		}
+	})
 }
 
 // TestExternalStopResolvesAProposal covers the decide case: the service proposed
 // the end of the turn rather than announcing it, so this strategy decides and
 // emits the turn frame itself.
 func TestExternalStopResolvesAProposal(t *testing.T) {
-	s := NewExternalStop(ExternalStopConfig{Timeout: 20 * time.Millisecond})
-	spy := attachStop(s)
-	defer s.Cleanup()
+	synctest.Test(t, func(t *testing.T) {
+		s := NewExternalStop(ExternalStopConfig{Timeout: 20 * time.Millisecond})
+		spy := attachStop(s)
+		defer s.Cleanup()
 
-	spy.sendStop(s, frames.NewProposedUserStartedSpeakingFrame())
-	spy.sendStop(s, transcript("book me a table"))
-	spy.sendStop(s, frames.NewProposedUserStoppedSpeakingFrame())
+		spy.sendStop(s, frames.NewProposedUserStartedSpeakingFrame())
+		spy.sendStop(s, transcript("book me a table"))
+		spy.sendStop(s, frames.NewProposedUserStoppedSpeakingFrame())
 
-	if spy.stops() != 1 {
-		t.Fatalf("a proposed stop should end the turn: stops = %d", spy.stops())
-	}
-	spy.mu.Lock()
-	defer spy.mu.Unlock()
-	if p := spy.stopped[0]; !p.EnableUserSpeakingFrames {
-		t.Errorf("params = %+v, want speaking frames enabled (this strategy decided)", p)
-	}
-	if !s.ResolvesProposedTurnStopFrames() {
-		t.Error("a strategy that acts on a proposal must report that it resolves them")
-	}
+		if spy.stops() != 1 {
+			t.Fatalf("a proposed stop should end the turn: stops = %d", spy.stops())
+		}
+		spy.mu.Lock()
+		defer spy.mu.Unlock()
+		if p := spy.stopped[0]; !p.EnableUserSpeakingFrames {
+			t.Errorf("params = %+v, want speaking frames enabled (this strategy decided)", p)
+		}
+		if !s.ResolvesProposedTurnStopFrames() {
+			t.Error("a strategy that acts on a proposal must report that it resolves them")
+		}
+	})
 }
 
 // TestExternalStopLateTranscriptStillEndsTheTurn checks the retry: the stop
 // signal lands before any transcript does, so finalization has to come from the
 // strategy's own timer once the transcript arrives.
 func TestExternalStopLateTranscriptStillEndsTheTurn(t *testing.T) {
-	s := NewExternalStop(ExternalStopConfig{Timeout: 20 * time.Millisecond})
-	spy := attachStop(s)
-	defer s.Cleanup()
+	synctest.Test(t, func(t *testing.T) {
+		s := NewExternalStop(ExternalStopConfig{Timeout: 20 * time.Millisecond})
+		spy := attachStop(s)
+		defer s.Cleanup()
 
-	// The controller opens the turn on every stop strategy before any signal
-	// arrives; the retry only runs while a turn is open.
-	spy.mu.Lock()
-	s.TurnStarted()
-	spy.mu.Unlock()
+		// The controller opens the turn on every stop strategy before any signal
+		// arrives; the retry only runs while a turn is open.
+		spy.mu.Lock()
+		s.TurnStarted()
+		spy.mu.Unlock()
 
-	spy.sendStop(s, frames.NewUserStartedSpeakingFrame())
-	spy.sendStop(s, frames.NewUserStoppedSpeakingFrame())
-	if spy.stops() != 0 {
-		t.Fatal("ended the turn with nothing transcribed")
-	}
+		spy.sendStop(s, frames.NewUserStartedSpeakingFrame())
+		spy.sendStop(s, frames.NewUserStoppedSpeakingFrame())
+		if spy.stops() != 0 {
+			t.Fatal("ended the turn with nothing transcribed")
+		}
 
-	// Well past the retry period, so the transcript cannot be caught by the
-	// timer the stop signal left running.
-	time.Sleep(120 * time.Millisecond)
-	spy.sendStop(s, transcript("book me a table"))
+		// Well past the retry period, so the transcript cannot be caught by the
+		// timer the stop signal left running.
+		time.Sleep(120 * time.Millisecond)
+		spy.sendStop(s, transcript("book me a table"))
 
-	eventually(t, func() bool { return spy.stops() >= 1 }, 2*time.Second,
-		"a transcript arriving after the stop never ended the turn")
+		eventually(t, func() bool { return spy.stops() >= 1 }, 2*time.Second,
+			"a transcript arriving after the stop never ended the turn")
 
-	spy.mu.Lock()
-	defer spy.mu.Unlock()
-	if p := spy.stopped[0]; p.EnableUserSpeakingFrames {
-		t.Errorf("params = %+v, want the emission setting the adopt path carried", p)
-	}
+		spy.mu.Lock()
+		defer spy.mu.Unlock()
+		if p := spy.stopped[0]; p.EnableUserSpeakingFrames {
+			t.Errorf("params = %+v, want the emission setting the adopt path carried", p)
+		}
+	})
 }
 
 // TestExternalStopWaitsForTranscript checks the default: no text yet means no
 // turn end, and a pending interim keeps the turn open.
 func TestExternalStopWaitsForTranscript(t *testing.T) {
 	t.Run("no transcript", func(t *testing.T) {
-		s := NewExternalStop(ExternalStopConfig{Timeout: 10 * time.Millisecond})
-		spy := attachStop(s)
-		defer s.Cleanup()
+		synctest.Test(t, func(t *testing.T) {
+			s := NewExternalStop(ExternalStopConfig{Timeout: 10 * time.Millisecond})
+			spy := attachStop(s)
+			defer s.Cleanup()
 
-		spy.sendStop(s, frames.NewUserStoppedSpeakingFrame())
-		time.Sleep(100 * time.Millisecond)
-		if spy.stops() != 0 {
-			t.Error("must not end the turn without a transcript")
-		}
+			spy.sendStop(s, frames.NewUserStoppedSpeakingFrame())
+			time.Sleep(100 * time.Millisecond)
+			if spy.stops() != 0 {
+				t.Error("must not end the turn without a transcript")
+			}
+		})
 	})
 
 	t.Run("interim still pending", func(t *testing.T) {
-		s := NewExternalStop(ExternalStopConfig{Timeout: 10 * time.Millisecond})
-		spy := attachStop(s)
-		defer s.Cleanup()
+		synctest.Test(t, func(t *testing.T) {
+			s := NewExternalStop(ExternalStopConfig{Timeout: 10 * time.Millisecond})
+			spy := attachStop(s)
+			defer s.Cleanup()
 
-		spy.sendStop(s, transcript("hello"))
-		spy.sendStop(s, interim("and also"))
-		spy.sendStop(s, frames.NewUserStoppedSpeakingFrame())
-		time.Sleep(100 * time.Millisecond)
-		if spy.stops() != 0 {
-			t.Error("a pending interim means more speech is coming; the turn must stay open")
-		}
+			spy.sendStop(s, transcript("hello"))
+			spy.sendStop(s, interim("and also"))
+			spy.sendStop(s, frames.NewUserStoppedSpeakingFrame())
+			time.Sleep(100 * time.Millisecond)
+			if spy.stops() != 0 {
+				t.Error("a pending interim means more speech is coming; the turn must stay open")
+			}
 
-		// The final transcript clears the interim and lets the next stop through.
-		spy.sendStop(s, transcript("and also this"))
-		spy.sendStop(s, frames.NewUserStoppedSpeakingFrame())
-		eventually(t, func() bool { return spy.stops() == 1 }, 2*time.Second, "stop after the final transcript")
+			// The final transcript clears the interim and lets the next stop through.
+			spy.sendStop(s, transcript("and also this"))
+			spy.sendStop(s, frames.NewUserStoppedSpeakingFrame())
+			eventually(t, func() bool { return spy.stops() == 1 }, 2*time.Second, "stop after the final transcript")
+		})
 	})
 
 	t.Run("empty transcript does not count", func(t *testing.T) {
-		s := NewExternalStop(ExternalStopConfig{Timeout: 10 * time.Millisecond})
-		spy := attachStop(s)
-		defer s.Cleanup()
+		synctest.Test(t, func(t *testing.T) {
+			s := NewExternalStop(ExternalStopConfig{Timeout: 10 * time.Millisecond})
+			spy := attachStop(s)
+			defer s.Cleanup()
 
-		spy.sendStop(s, transcript(""))
-		spy.sendStop(s, frames.NewUserStoppedSpeakingFrame())
-		time.Sleep(100 * time.Millisecond)
-		if spy.stops() != 0 {
-			t.Error("an empty transcript is not text")
-		}
+			spy.sendStop(s, transcript(""))
+			spy.sendStop(s, frames.NewUserStoppedSpeakingFrame())
+			time.Sleep(100 * time.Millisecond)
+			if spy.stops() != 0 {
+				t.Error("an empty transcript is not text")
+			}
+		})
 	})
 
 	t.Run("disabled", func(t *testing.T) {
-		s := NewExternalStop(ExternalStopConfig{
-			Timeout:           10 * time.Millisecond,
-			WaitForTranscript: new(false),
-		})
-		spy := attachStop(s)
-		defer s.Cleanup()
+		synctest.Test(t, func(t *testing.T) {
+			s := NewExternalStop(ExternalStopConfig{
+				Timeout:           10 * time.Millisecond,
+				WaitForTranscript: new(false),
+			})
+			spy := attachStop(s)
+			defer s.Cleanup()
 
-		spy.sendStop(s, frames.NewUserStoppedSpeakingFrame())
-		eventually(t, func() bool { return spy.stops() == 1 }, 2*time.Second,
-			"with WaitForTranscript off the stop should fire regardless")
+			spy.sendStop(s, frames.NewUserStoppedSpeakingFrame())
+			eventually(t, func() bool { return spy.stops() == 1 }, 2*time.Second,
+				"with WaitForTranscript off the stop should fire regardless")
+		})
 	})
 }
 
@@ -807,58 +864,62 @@ func TestExternalStopWaitsForTranscript(t *testing.T) {
 // speaking again: a stop that could not go through must not land later, over
 // speech that has since resumed.
 func TestExternalStopUserResumed(t *testing.T) {
-	s := NewExternalStop(ExternalStopConfig{Timeout: 20 * time.Millisecond})
-	spy := attachStop(s)
-	defer s.Cleanup()
+	synctest.Test(t, func(t *testing.T) {
+		s := NewExternalStop(ExternalStopConfig{Timeout: 20 * time.Millisecond})
+		spy := attachStop(s)
+		defer s.Cleanup()
 
-	spy.mu.Lock()
-	s.TurnStarted()
-	spy.mu.Unlock()
+		spy.mu.Lock()
+		s.TurnStarted()
+		spy.mu.Unlock()
 
-	spy.sendStop(s, frames.NewUserStartedSpeakingFrame())
-	spy.sendStop(s, frames.NewUserStoppedSpeakingFrame()) // nothing transcribed yet
-	spy.sendStop(s, frames.NewUserStartedSpeakingFrame()) // and the user carries on
-	spy.sendStop(s, transcript("hold on"))
+		spy.sendStop(s, frames.NewUserStartedSpeakingFrame())
+		spy.sendStop(s, frames.NewUserStoppedSpeakingFrame()) // nothing transcribed yet
+		spy.sendStop(s, frames.NewUserStartedSpeakingFrame()) // and the user carries on
+		spy.sendStop(s, transcript("hold on"))
 
-	time.Sleep(150 * time.Millisecond)
-	if spy.stops() != 0 {
-		t.Error("the turn must not end while the user is speaking again")
-	}
+		time.Sleep(150 * time.Millisecond)
+		if spy.stops() != 0 {
+			t.Error("the turn must not end while the user is speaking again")
+		}
+	})
 }
 
 // TestExternalStopTimerQuietBetweenTurns checks the retry does not fire when no
 // turn is open. With the transcript wait off it would otherwise finalize on
 // every tick, forever.
 func TestExternalStopTimerQuietBetweenTurns(t *testing.T) {
-	s := NewExternalStop(ExternalStopConfig{
-		Timeout:           20 * time.Millisecond,
-		WaitForTranscript: new(false),
+	synctest.Test(t, func(t *testing.T) {
+		s := NewExternalStop(ExternalStopConfig{
+			Timeout:           20 * time.Millisecond,
+			WaitForTranscript: new(false),
+		})
+		spy := attachStop(s)
+		defer s.Cleanup()
+
+		// No turn has been opened: several ticks should pass in silence.
+		time.Sleep(150 * time.Millisecond)
+		if spy.stops() != 0 {
+			t.Fatalf("the retry fired with no turn open: stops = %d", spy.stops())
+		}
+
+		spy.mu.Lock()
+		s.TurnStarted()
+		spy.mu.Unlock()
+		spy.sendStop(s, frames.NewProposedUserStoppedSpeakingFrame())
+		if spy.stops() != 1 {
+			t.Fatalf("once a turn is open the stop should end it: stops = %d", spy.stops())
+		}
+
+		// And it falls silent again after the turn ends.
+		spy.mu.Lock()
+		s.TurnStopped()
+		spy.mu.Unlock()
+		time.Sleep(150 * time.Millisecond)
+		if spy.stops() != 1 {
+			t.Errorf("the retry fired after the turn ended: stops = %d", spy.stops())
+		}
 	})
-	spy := attachStop(s)
-	defer s.Cleanup()
-
-	// No turn has been opened: several ticks should pass in silence.
-	time.Sleep(150 * time.Millisecond)
-	if spy.stops() != 0 {
-		t.Fatalf("the retry fired with no turn open: stops = %d", spy.stops())
-	}
-
-	spy.mu.Lock()
-	s.TurnStarted()
-	spy.mu.Unlock()
-	spy.sendStop(s, frames.NewProposedUserStoppedSpeakingFrame())
-	if spy.stops() != 1 {
-		t.Fatalf("once a turn is open the stop should end it: stops = %d", spy.stops())
-	}
-
-	// And it falls silent again after the turn ends.
-	spy.mu.Lock()
-	s.TurnStopped()
-	spy.mu.Unlock()
-	time.Sleep(150 * time.Millisecond)
-	if spy.stops() != 1 {
-		t.Errorf("the retry fired after the turn ended: stops = %d", spy.stops())
-	}
 }
 
 // TestExternalStopResetsPerTurn checks TurnStarted/TurnStopped clear the
@@ -892,13 +953,15 @@ func TestExternalStopResetsPerTurn(t *testing.T) {
 
 // TestExternalStopDefaultTimeout pins the documented 500ms default.
 func TestExternalStopDefaultTimeout(t *testing.T) {
-	s := NewExternalStop(ExternalStopConfig{})
-	if s.timeout != 500*time.Millisecond {
-		t.Errorf("timeout = %v, want 500ms", s.timeout)
-	}
-	if !s.waitForTx {
-		t.Error("WaitForTranscript should default to true")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := NewExternalStop(ExternalStopConfig{})
+		if s.timeout != 500*time.Millisecond {
+			t.Errorf("timeout = %v, want 500ms", s.timeout)
+		}
+		if !s.waitForTx {
+			t.Error("WaitForTranscript should default to true")
+		}
+	})
 }
 
 // TestMuteStrategies drives each strategy over a frame sequence and checks the
@@ -996,126 +1059,140 @@ func TestMuteStrategies(t *testing.T) {
 // TestFunctionCallUserMute checks the strategy stays muted until every in-flight
 // call has settled, whether by result or cancellation.
 func TestFunctionCallUserMute(t *testing.T) {
-	s := NewFunctionCallUserMute()
+	synctest.Test(t, func(t *testing.T) {
+		s := NewFunctionCallUserMute()
 
-	if s.ShouldMute(frames.NewUserSpeakingFrame()) {
-		t.Error("no calls in flight: want unmuted")
-	}
+		if s.ShouldMute(frames.NewUserSpeakingFrame()) {
+			t.Error("no calls in flight: want unmuted")
+		}
 
-	started := frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
-		{ToolCallID: "a", FunctionName: "lookup"},
-		{ToolCallID: "b", FunctionName: "book"},
+		started := frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
+			{ToolCallID: "a", FunctionName: "lookup"},
+			{ToolCallID: "b", FunctionName: "book"},
+		})
+		if !s.ShouldMute(started) {
+			t.Error("calls in flight: want muted")
+		}
+
+		if !s.ShouldMute(frames.NewFunctionCallResultFrame("a", "lookup", nil, "ok")) {
+			t.Error("one call still in flight: want muted")
+		}
+		if s.ShouldMute(frames.NewFunctionCallCancelFrame("b", "book")) {
+			t.Error("all calls settled: want unmuted")
+		}
+
+		// An unknown ID must not unmute anything or corrupt the set.
+		s.ShouldMute(started)
+		if s.ShouldMute(frames.NewFunctionCallResultFrame("zzz", "other", nil, "ok")) != true {
+			t.Error("an unrelated result must leave the in-flight calls muted")
+		}
 	})
-	if !s.ShouldMute(started) {
-		t.Error("calls in flight: want muted")
-	}
-
-	if !s.ShouldMute(frames.NewFunctionCallResultFrame("a", "lookup", nil, "ok")) {
-		t.Error("one call still in flight: want muted")
-	}
-	if s.ShouldMute(frames.NewFunctionCallCancelFrame("b", "book")) {
-		t.Error("all calls settled: want unmuted")
-	}
-
-	// An unknown ID must not unmute anything or corrupt the set.
-	s.ShouldMute(started)
-	if s.ShouldMute(frames.NewFunctionCallResultFrame("zzz", "other", nil, "ok")) != true {
-		t.Error("an unrelated result must leave the in-flight calls muted")
-	}
 }
 
 func TestDefaultStrategyChains(t *testing.T) {
 	t.Run("start defaults", func(t *testing.T) {
-		got := DefaultStartStrategies()
-		if len(got) != 2 {
-			t.Fatalf("len = %d, want 2", len(got))
-		}
-		if _, ok := got[0].(*VADStart); !ok {
-			t.Errorf("first = %T, want *VADStart", got[0])
-		}
-		if _, ok := got[1].(*TranscriptionStart); !ok {
-			t.Errorf("second = %T, want *TranscriptionStart", got[1])
-		}
+		synctest.Test(t, func(t *testing.T) {
+			got := DefaultStartStrategies()
+			if len(got) != 2 {
+				t.Fatalf("len = %d, want 2", len(got))
+			}
+			if _, ok := got[0].(*VADStart); !ok {
+				t.Errorf("first = %T, want *VADStart", got[0])
+			}
+			if _, ok := got[1].(*TranscriptionStart); !ok {
+				t.Errorf("second = %T, want *TranscriptionStart", got[1])
+			}
+		})
 	})
 
 	t.Run("stop defaults", func(t *testing.T) {
-		got := DefaultStopStrategies()
-		if len(got) != 1 {
-			t.Fatalf("len = %d, want 1", len(got))
-		}
-		// The end of a turn is the model's call by default, so a pause it rates
-		// as unfinished does not end the turn.
-		stop, ok := got[0].(*TurnAnalyzerStop)
-		if !ok {
-			t.Fatalf("first = %T, want *TurnAnalyzerStop", got[0])
-		}
-		if !onnxrt.Available() {
-			// With no runtime to load the model with, the chain carries the
-			// reason and reports it from Setup rather than pretending to decide.
-			if err := stop.Setup(processor.Setup{}); err == nil {
-				t.Error("Setup succeeded with no ONNX runtime to load the model with")
+		synctest.Test(t, func(t *testing.T) {
+			got := DefaultStopStrategies()
+			if len(got) != 1 {
+				t.Fatalf("len = %d, want 1", len(got))
 			}
-			return
-		}
-		if stop.analyzer == nil {
-			t.Error("the default stop strategy has no analyzer")
-		}
+			// The end of a turn is the model's call by default, so a pause it rates
+			// as unfinished does not end the turn.
+			stop, ok := got[0].(*TurnAnalyzerStop)
+			if !ok {
+				t.Fatalf("first = %T, want *TurnAnalyzerStop", got[0])
+			}
+			if !onnxrt.Available() {
+				// With no runtime to load the model with, the chain carries the
+				// reason and reports it from Setup rather than pretending to decide.
+				if err := stop.Setup(processor.Setup{}); err == nil {
+					t.Error("Setup succeeded with no ONNX runtime to load the model with")
+				}
+				return
+			}
+			if stop.analyzer == nil {
+				t.Error("the default stop strategy has no analyzer")
+			}
+		})
 	})
 
 	t.Run("fillDefaults only fills empty chains", func(t *testing.T) {
-		custom := NewExternalStart(ExternalStartConfig{})
-		s := UserTurnStrategies{Start: []StartStrategy{custom}}
-		s.FillDefaults()
-		if len(s.Start) != 1 || s.Start[0] != custom {
-			t.Error("a provided start chain must be left alone")
-		}
-		if len(s.Stop) == 0 {
-			t.Error("an empty stop chain must be filled")
-		}
+		synctest.Test(t, func(t *testing.T) {
+			custom := NewExternalStart(ExternalStartConfig{})
+			s := UserTurnStrategies{Start: []StartStrategy{custom}}
+			s.FillDefaults()
+			if len(s.Start) != 1 || s.Start[0] != custom {
+				t.Error("a provided start chain must be left alone")
+			}
+			if len(s.Stop) == 0 {
+				t.Error("an empty stop chain must be filled")
+			}
+		})
 	})
 }
 
 func TestExternalStrategies(t *testing.T) {
-	s := ExternalStrategies(ExternalStrategiesConfig{})
-	if len(s.Start) != 1 {
-		t.Fatalf("start len = %d, want 1", len(s.Start))
-	}
-	if _, ok := s.Start[0].(*ExternalStart); !ok {
-		t.Errorf("start = %T, want *ExternalStart", s.Start[0])
-	}
-	if len(s.Stop) != 1 {
-		t.Fatalf("stop len = %d, want 1", len(s.Stop))
-	}
-	if _, ok := s.Stop[0].(*ExternalStop); !ok {
-		t.Errorf("stop = %T, want *ExternalStop", s.Stop[0])
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := ExternalStrategies(ExternalStrategiesConfig{})
+		if len(s.Start) != 1 {
+			t.Fatalf("start len = %d, want 1", len(s.Start))
+		}
+		if _, ok := s.Start[0].(*ExternalStart); !ok {
+			t.Errorf("start = %T, want *ExternalStart", s.Start[0])
+		}
+		if len(s.Stop) != 1 {
+			t.Fatalf("stop len = %d, want 1", len(s.Stop))
+		}
+		if _, ok := s.Stop[0].(*ExternalStop); !ok {
+			t.Errorf("stop = %T, want *ExternalStop", s.Stop[0])
+		}
+	})
 }
 
 // TestFilterIncompleteUserTurnStrategies checks the stop strategies given are
 // kept as they are and the LLM gate is added after them.
 func TestFilterIncompleteUserTurnStrategies(t *testing.T) {
 	t.Run("keeps supplied detectors", func(t *testing.T) {
-		detector := NewExternalStop(ExternalStopConfig{})
-		got := FilterIncompleteUserTurnStrategies([]StopStrategy{detector}, llm.UserTurnCompletionConfig{})
-		if len(got.Stop) != 2 {
-			t.Fatalf("stop len = %d, want detector + completion", len(got.Stop))
-		}
-		if got.Stop[0] != StopStrategy(detector) {
-			t.Errorf("detector = %T, want the one given", got.Stop[0])
-		}
-		if _, ok := got.Stop[1].(*LLMTurnCompletionStop); !ok {
-			t.Errorf("finalizer = %T, want *LLMTurnCompletionStop", got.Stop[1])
-		}
-		if len(got.Start) != 0 {
-			t.Error("the start chain should be left to fillDefaults")
-		}
+		synctest.Test(t, func(t *testing.T) {
+			detector := NewExternalStop(ExternalStopConfig{})
+			got := FilterIncompleteUserTurnStrategies([]StopStrategy{detector}, llm.UserTurnCompletionConfig{})
+			if len(got.Stop) != 2 {
+				t.Fatalf("stop len = %d, want detector + completion", len(got.Stop))
+			}
+			if got.Stop[0] != StopStrategy(detector) {
+				t.Errorf("detector = %T, want the one given", got.Stop[0])
+			}
+			if _, ok := got.Stop[1].(*LLMTurnCompletionStop); !ok {
+				t.Errorf("finalizer = %T, want *LLMTurnCompletionStop", got.Stop[1])
+			}
+			if len(got.Start) != 0 {
+				t.Error("the start chain should be left to fillDefaults")
+			}
+		})
 	})
 
 	t.Run("empty detectors use the defaults", func(t *testing.T) {
-		got := FilterIncompleteUserTurnStrategies(nil, llm.UserTurnCompletionConfig{})
-		if len(got.Stop) != len(DefaultStopStrategies())+1 {
-			t.Errorf("stop len = %d, want defaults + completion", len(got.Stop))
-		}
+		synctest.Test(t, func(t *testing.T) {
+			got := FilterIncompleteUserTurnStrategies(nil, llm.UserTurnCompletionConfig{})
+			if len(got.Stop) != len(DefaultStopStrategies())+1 {
+				t.Errorf("stop len = %d, want defaults + completion", len(got.Stop))
+			}
+		})
 	})
 }
 
@@ -1124,157 +1201,169 @@ func TestFilterIncompleteUserTurnStrategies(t *testing.T) {
 // gate that failed to send this would leave the model answering without the
 // protocol and every turn would fall through the unmarked-response path.
 func TestLLMTurnCompletionStopConfiguresTheLLM(t *testing.T) {
-	cfg := llm.UserTurnCompletionConfig{
-		IncompleteShortTimeout: 3 * time.Second,
-		IncompleteShortPrompt:  "Go on.",
-	}
-	spy := newSpy()
-	gate := NewLLMTurnCompletionStop(cfg)
-	gate.attach(gate, spy.env())
+	synctest.Test(t, func(t *testing.T) {
+		cfg := llm.UserTurnCompletionConfig{
+			IncompleteShortTimeout: 3 * time.Second,
+			IncompleteShortPrompt:  "Go on.",
+		}
+		spy := newSpy()
+		gate := NewLLMTurnCompletionStop(cfg)
+		gate.attach(gate, spy.env())
 
-	spy.sendStop(gate, frames.NewStartFrame())
+		spy.sendStop(gate, frames.NewStartFrame())
 
-	spy.mu.Lock()
-	defer spy.mu.Unlock()
-	if len(spy.pushedFrame) != 1 {
-		t.Fatalf("the gate pushed %d frames on start, want 1 settings update", len(spy.pushedFrame))
-	}
-	if spy.pushed[0] != processor.Downstream {
-		t.Errorf("the settings update went %v, want downstream to the LLM", spy.pushed[0])
-	}
+		spy.mu.Lock()
+		defer spy.mu.Unlock()
+		if len(spy.pushedFrame) != 1 {
+			t.Fatalf("the gate pushed %d frames on start, want 1 settings update", len(spy.pushedFrame))
+		}
+		if spy.pushed[0] != processor.Downstream {
+			t.Errorf("the settings update went %v, want downstream to the LLM", spy.pushed[0])
+		}
 
-	update, ok := spy.pushedFrame[0].(*frames.LLMUpdateSettingsFrame)
-	if !ok {
-		t.Fatalf("pushed %T, want an LLMUpdateSettingsFrame", spy.pushedFrame[0])
-	}
-	if !update.ReachInactiveServices {
-		t.Error("the update must reach every LLM behind a switcher, not only the active one")
-	}
+		update, ok := spy.pushedFrame[0].(*frames.LLMUpdateSettingsFrame)
+		if !ok {
+			t.Fatalf("pushed %T, want an LLMUpdateSettingsFrame", spy.pushedFrame[0])
+		}
+		if !update.ReachInactiveServices {
+			t.Error("the update must reach every LLM behind a switcher, not only the active one")
+		}
 
-	delta, ok := update.Delta.(*settings.LLM)
-	if !ok {
-		t.Fatalf("the update carries %T, want *settings.LLM", update.Delta)
-	}
-	entries, _ := delta.Extensions.Value()
-	if len(entries) != 1 {
-		t.Fatalf("the update carries %d extension entries, want one", len(entries))
-	}
-	build, ok := entries[0].(func() llm.Extension)
-	if !ok {
-		t.Fatalf("the entry is %T, want a function that builds the extension for each service", entries[0])
-	}
-	extension, ok := build().(*llm.TurnCompletionExtension)
-	if !ok {
-		t.Fatal("the entry does not build the turn-completion extension")
-	}
-	if c := extension.Config(); c.IncompleteShortPrompt != "Go on." {
-		t.Errorf("the extension is configured with %+v, want the configuration the gate was built with", c)
-	}
-	if build() == llm.Extension(extension) {
-		t.Error("the entry built the same extension twice; each service needs one of its own")
-	}
+		delta, ok := update.Delta.(*settings.LLM)
+		if !ok {
+			t.Fatalf("the update carries %T, want *settings.LLM", update.Delta)
+		}
+		entries, _ := delta.Extensions.Value()
+		if len(entries) != 1 {
+			t.Fatalf("the update carries %d extension entries, want one", len(entries))
+		}
+		build, ok := entries[0].(func() llm.Extension)
+		if !ok {
+			t.Fatalf("the entry is %T, want a function that builds the extension for each service", entries[0])
+		}
+		extension, ok := build().(*llm.TurnCompletionExtension)
+		if !ok {
+			t.Fatal("the entry does not build the turn-completion extension")
+		}
+		if c := extension.Config(); c.IncompleteShortPrompt != "Go on." {
+			t.Errorf("the extension is configured with %+v, want the configuration the gate was built with", c)
+		}
+		if build() == llm.Extension(extension) {
+			t.Error("the entry built the same extension twice; each service needs one of its own")
+		}
+	})
 }
 
 func TestDefaultTurnParams(t *testing.T) {
-	if got := DefaultStartedParams(); !got.EnableInterruptions || !got.EnableUserSpeakingFrames {
-		t.Errorf("DefaultStartedParams = %+v, want both enabled", got)
-	}
-	if got := DefaultStoppedParams(); !got.EnableUserSpeakingFrames {
-		t.Errorf("DefaultStoppedParams = %+v, want speaking frames enabled", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if got := DefaultStartedParams(); !got.EnableInterruptions || !got.EnableUserSpeakingFrames {
+			t.Errorf("DefaultStartedParams = %+v, want both enabled", got)
+		}
+		if got := DefaultStoppedParams(); !got.EnableUserSpeakingFrames {
+			t.Errorf("DefaultStoppedParams = %+v, want speaking frames enabled", got)
+		}
+	})
 }
 
 // TestStopStrategyBaseEmits covers the frame-emitting helpers a stop strategy
 // uses to reach the pipeline.
 func TestStopStrategyBaseEmits(t *testing.T) {
-	b := &plainStop{}
-	b.EnableUserSpeakingFrames = new(true)
-	spy := newSpy()
-	b.attach(b, spy.env())
+	synctest.Test(t, func(t *testing.T) {
+		b := &plainStop{}
+		b.EnableUserSpeakingFrames = new(true)
+		spy := newSpy()
+		b.attach(b, spy.env())
 
-	b.Push(frames.NewUserSpeakingFrame(), processor.Upstream)
-	b.BroadcastFrame(func() frames.Frame { return frames.NewBotSpeakingFrame() })
-	b.ReportStopped()
+		b.Push(frames.NewUserSpeakingFrame(), processor.Upstream)
+		b.BroadcastFrame(func() frames.Frame { return frames.NewBotSpeakingFrame() })
+		b.ReportStopped()
 
-	// The decision is attributed to the strategy that made it, which is what
-	// lets a listener tell one stop strategy's verdict from another's.
-	if len(spy.stoppedBy) != 1 || spy.stoppedBy[0] != StopStrategy(b) {
-		t.Errorf("stoppedBy = %v, want the strategy that triggered", spy.stoppedBy)
-	}
+		// The decision is attributed to the strategy that made it, which is what
+		// lets a listener tell one stop strategy's verdict from another's.
+		if len(spy.stoppedBy) != 1 || spy.stoppedBy[0] != StopStrategy(b) {
+			t.Errorf("stoppedBy = %v, want the strategy that triggered", spy.stoppedBy)
+		}
 
-	if len(spy.pushed) != 1 || spy.pushed[0] != processor.Upstream {
-		t.Errorf("pushed = %v, want one Upstream push", spy.pushed)
-	}
-	if len(spy.broadcast) != 1 {
-		t.Errorf("broadcast = %d frames, want 1", len(spy.broadcast))
-	}
-	// ReportStopped only reports the decision: the controller runs the
-	// inference.
-	if spy.inferences != 0 || len(spy.stopped) != 1 {
-		t.Errorf("inferences = %d, stops = %d, want 0 and 1", spy.inferences, len(spy.stopped))
-	}
-	if !spy.stopped[0].EnableUserSpeakingFrames {
-		t.Error("the base's EnableUserSpeakingFrames should reach the stop params")
-	}
+		if len(spy.pushed) != 1 || spy.pushed[0] != processor.Upstream {
+			t.Errorf("pushed = %v, want one Upstream push", spy.pushed)
+		}
+		if len(spy.broadcast) != 1 {
+			t.Errorf("broadcast = %d frames, want 1", len(spy.broadcast))
+		}
+		// ReportStopped only reports the decision: the controller runs the
+		// inference.
+		if spy.inferences != 0 || len(spy.stopped) != 1 {
+			t.Errorf("inferences = %d, stops = %d, want 0 and 1", spy.inferences, len(spy.stopped))
+		}
+		if !spy.stopped[0].EnableUserSpeakingFrames {
+			t.Error("the base's EnableUserSpeakingFrames should reach the stop params")
+		}
+	})
 }
 
 // TestStartStrategyBaseEmits covers the frame-emitting helpers a start strategy
 // uses to reach the pipeline.
 func TestStartStrategyBaseEmits(t *testing.T) {
-	b := &plainStart{}
-	spy := newSpy()
-	b.attach(b, spy.env())
+	synctest.Test(t, func(t *testing.T) {
+		b := &plainStart{}
+		spy := newSpy()
+		b.attach(b, spy.env())
 
-	b.Push(frames.NewUserSpeakingFrame(), processor.Upstream)
-	b.BroadcastFrame(func() frames.Frame { return frames.NewBotSpeakingFrame() })
+		b.Push(frames.NewUserSpeakingFrame(), processor.Upstream)
+		b.BroadcastFrame(func() frames.Frame { return frames.NewBotSpeakingFrame() })
 
-	if len(spy.pushed) != 1 || spy.pushed[0] != processor.Upstream {
-		t.Errorf("pushed = %v, want one Upstream push", spy.pushed)
-	}
-	if len(spy.broadcast) != 1 {
-		t.Errorf("broadcast = %d frames, want 1", len(spy.broadcast))
-	}
+		if len(spy.pushed) != 1 || spy.pushed[0] != processor.Upstream {
+			t.Errorf("pushed = %v, want one Upstream push", spy.pushed)
+		}
+		if len(spy.broadcast) != 1 {
+			t.Errorf("broadcast = %d frames, want 1", len(spy.broadcast))
+		}
+	})
 }
 
 // TestStrategyEnvAfterCancel checks a canceled timeout never runs its callback.
 func TestStrategyEnvAfterCancel(t *testing.T) {
-	spy := newSpy()
-	env := spy.env()
+	synctest.Test(t, func(t *testing.T) {
+		spy := newSpy()
+		env := spy.env()
 
-	fired := false
-	spy.mu.Lock()
-	cancel := env.after(10*time.Millisecond, func() { fired = true })
-	cancel()
-	spy.mu.Unlock()
+		fired := false
+		spy.mu.Lock()
+		cancel := env.after(10*time.Millisecond, func() { fired = true })
+		cancel()
+		spy.mu.Unlock()
 
-	time.Sleep(100 * time.Millisecond)
-	spy.mu.Lock()
-	defer spy.mu.Unlock()
-	if fired {
-		t.Error("a canceled timeout must not run")
-	}
+		time.Sleep(100 * time.Millisecond)
+		spy.mu.Lock()
+		defer spy.mu.Unlock()
+		if fired {
+			t.Error("a canceled timeout must not run")
+		}
+	})
 }
 
 // TestStrategyEnvAfterRuns checks the callback runs with the shared mutex held,
 // which is the contract strategies rely on instead of locking themselves.
 func TestStrategyEnvAfterRuns(t *testing.T) {
-	spy := newSpy()
-	env := spy.env()
+	synctest.Test(t, func(t *testing.T) {
+		spy := newSpy()
+		env := spy.env()
 
-	done := make(chan struct{})
-	env.after(5*time.Millisecond, func() {
-		if spy.mu.TryLock() {
-			spy.mu.Unlock()
-			t.Error("callback should run with the shared mutex already held")
+		done := make(chan struct{})
+		env.after(5*time.Millisecond, func() {
+			if spy.mu.TryLock() {
+				spy.mu.Unlock()
+				t.Error("callback should run with the shared mutex already held")
+			}
+			close(done)
+		})
+
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timeout callback never ran")
 		}
-		close(done)
 	})
-
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timeout callback never ran")
-	}
 }
 
 // errEmit is the failure a fakeEmitter reports.
@@ -1304,47 +1393,53 @@ func (e *fakeEmitter) BroadcastFrame(_ context.Context, _ func() frames.Frame) e
 // uses, including the guard for a controller that was never set up.
 func TestUserIdleControllerEmit(t *testing.T) {
 	t.Run("without an emitter", func(t *testing.T) {
-		c := NewUserIdleController(IdleConfig{})
-		if err := c.Push(t.Context(), frames.NewUserSpeakingFrame(), processor.Downstream); err != nil {
-			t.Errorf("Push before Setup: %v", err)
-		}
-		if err := c.BroadcastFrame(t.Context(), func() frames.Frame { return frames.NewUserSpeakingFrame() }); err != nil {
-			t.Errorf("Broadcast before Setup: %v", err)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			c := NewUserIdleController(IdleConfig{})
+			if err := c.Push(t.Context(), frames.NewUserSpeakingFrame(), processor.Downstream); err != nil {
+				t.Errorf("Push before Setup: %v", err)
+			}
+			if err := c.BroadcastFrame(t.Context(), func() frames.Frame { return frames.NewUserSpeakingFrame() }); err != nil {
+				t.Errorf("Broadcast before Setup: %v", err)
+			}
+		})
 	})
 
 	t.Run("with an emitter", func(t *testing.T) {
-		emit := &fakeEmitter{}
-		c := NewUserIdleController(IdleConfig{})
-		c.Setup(t.Context(), emit)
+		synctest.Test(t, func(t *testing.T) {
+			emit := &fakeEmitter{}
+			c := NewUserIdleController(IdleConfig{})
+			c.Setup(t.Context(), emit)
 
-		if err := c.Push(t.Context(), frames.NewUserSpeakingFrame(), processor.Upstream); err != nil {
-			t.Errorf("Push: %v", err)
-		}
-		if err := c.BroadcastFrame(t.Context(), func() frames.Frame { return frames.NewUserSpeakingFrame() }); err != nil {
-			t.Errorf("Broadcast: %v", err)
-		}
-		if len(emit.pushed) != 1 || emit.pushed[0] != processor.Upstream {
-			t.Errorf("pushed = %v, want one Upstream push", emit.pushed)
-		}
-		if emit.broadcast != 1 {
-			t.Errorf("broadcast = %d, want 1", emit.broadcast)
-		}
-		c.Cleanup()
+			if err := c.Push(t.Context(), frames.NewUserSpeakingFrame(), processor.Upstream); err != nil {
+				t.Errorf("Push: %v", err)
+			}
+			if err := c.BroadcastFrame(t.Context(), func() frames.Frame { return frames.NewUserSpeakingFrame() }); err != nil {
+				t.Errorf("Broadcast: %v", err)
+			}
+			if len(emit.pushed) != 1 || emit.pushed[0] != processor.Upstream {
+				t.Errorf("pushed = %v, want one Upstream push", emit.pushed)
+			}
+			if emit.broadcast != 1 {
+				t.Errorf("broadcast = %d, want 1", emit.broadcast)
+			}
+			c.Cleanup()
+		})
 	})
 
 	t.Run("emitter errors propagate", func(t *testing.T) {
-		emit := &fakeEmitter{err: errEmit}
-		c := NewUserIdleController(IdleConfig{})
-		c.Setup(t.Context(), emit)
+		synctest.Test(t, func(t *testing.T) {
+			emit := &fakeEmitter{err: errEmit}
+			c := NewUserIdleController(IdleConfig{})
+			c.Setup(t.Context(), emit)
 
-		if err := c.Push(t.Context(), frames.NewUserSpeakingFrame(), processor.Downstream); !errors.Is(err, errEmit) {
-			t.Errorf("Push error = %v, want errEmit", err)
-		}
-		build := func() frames.Frame { return frames.NewUserSpeakingFrame() }
-		if err := c.BroadcastFrame(t.Context(), build); !errors.Is(err, errEmit) {
-			t.Errorf("Broadcast error = %v, want errEmit", err)
-		}
+			if err := c.Push(t.Context(), frames.NewUserSpeakingFrame(), processor.Downstream); !errors.Is(err, errEmit) {
+				t.Errorf("Push error = %v, want errEmit", err)
+			}
+			build := func() frames.Frame { return frames.NewUserSpeakingFrame() }
+			if err := c.BroadcastFrame(t.Context(), build); !errors.Is(err, errEmit) {
+				t.Errorf("Broadcast error = %v, want errEmit", err)
+			}
+		})
 	})
 }
 
@@ -1372,60 +1467,64 @@ func (slowAnalyzer) UpdateVADStartSecs(float64) {}
 // the analyzer spends judging the turn comes out of the budget rather than
 // extending it.
 func TestTurnAnalyzerSTTTimeoutAnchoredToSpeechEnd(t *testing.T) {
-	const (
-		inference = 150 * time.Millisecond
-		stopSecs  = 0.2
-		sttP99    = 600 * time.Millisecond
-	)
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			inference = 150 * time.Millisecond
+			stopSecs  = 0.2
+			sttP99    = 600 * time.Millisecond
+		)
 
-	s := NewTurnAnalyzerStop(TurnAnalyzerConfig{Analyzer: slowAnalyzer{took: inference}})
-	spy := attachStop(s)
+		s := NewTurnAnalyzerStop(TurnAnalyzerConfig{Analyzer: slowAnalyzer{took: inference}})
+		spy := attachStop(s)
 
-	spy.sendStop(s, frames.NewSTTMetadataFrame("stt", sttP99))
-	spy.sendStop(s, frames.NewVADUserStartedSpeakingFrame(stopSecs, time.Now()))
+		spy.sendStop(s, frames.NewSTTMetadataFrame("stt", sttP99))
+		spy.sendStop(s, frames.NewVADUserStartedSpeakingFrame(stopSecs, time.Now()))
 
-	// A transcript that is not final: only the safety net can release the turn.
-	spy.sendStop(s, transcript("hello"))
+		// A transcript that is not final: only the safety net can release the turn.
+		spy.sendStop(s, transcript("hello"))
 
-	start := time.Now()
-	spy.sendStop(s, frames.NewVADUserStoppedSpeakingFrame(stopSecs, time.Now()))
+		start := time.Now()
+		spy.sendStop(s, frames.NewVADUserStoppedSpeakingFrame(stopSecs, time.Now()))
 
-	// Anchored, the turn is released sttP99 minus the VAD's own stop window after
-	// the speech ended, whatever the analyzer cost. Unanchored it would be that
-	// plus the inference time.
-	want := sttP99 - time.Duration(stopSecs*float64(time.Second))
-	eventually(t, func() bool { return spy.stops() == 1 }, 2*time.Second, "turn never released")
-	elapsed := time.Since(start)
+		// Anchored, the turn is released sttP99 minus the VAD's own stop window after
+		// the speech ended, whatever the analyzer cost. Unanchored it would be that
+		// plus the inference time.
+		want := sttP99 - time.Duration(stopSecs*float64(time.Second))
+		eventually(t, func() bool { return spy.stops() == 1 }, 2*time.Second, "turn never released")
+		elapsed := time.Since(start)
 
-	if elapsed < inference {
-		t.Errorf("released after %v, before the analyzer even finished (%v)", elapsed, inference)
-	}
-	if slack := want + inference/2; elapsed > slack {
-		t.Errorf("released after %v, want about %v: the inference time was added to "+
-			"the budget rather than taken out of it", elapsed, want)
-	}
+		if elapsed < inference {
+			t.Errorf("released after %v, before the analyzer even finished (%v)", elapsed, inference)
+		}
+		if slack := want + inference/2; elapsed > slack {
+			t.Errorf("released after %v, want about %v: the inference time was added to "+
+				"the budget rather than taken out of it", elapsed, want)
+		}
+	})
 }
 
 // A service whose server decides where a turn ends publishes no latency, and
 // none is what the strategy must wait: there is no closing transcript still on
 // its way to leave room for.
 func TestTurnAnalyzerNoPublishedLatencyWaitsNothing(t *testing.T) {
-	const stopSecs = 0.2
+	synctest.Test(t, func(t *testing.T) {
+		const stopSecs = 0.2
 
-	s := NewTurnAnalyzerStop(TurnAnalyzerConfig{Analyzer: slowAnalyzer{}})
-	spy := attachStop(s)
+		s := NewTurnAnalyzerStop(TurnAnalyzerConfig{Analyzer: slowAnalyzer{}})
+		spy := attachStop(s)
 
-	spy.sendStop(s, frames.NewSTTMetadataFrame("stt", 0))
-	spy.sendStop(s, frames.NewVADUserStartedSpeakingFrame(stopSecs, time.Now()))
-	spy.sendStop(s, transcript("hello"))
+		spy.sendStop(s, frames.NewSTTMetadataFrame("stt", 0))
+		spy.sendStop(s, frames.NewVADUserStartedSpeakingFrame(stopSecs, time.Now()))
+		spy.sendStop(s, transcript("hello"))
 
-	start := time.Now()
-	spy.sendStop(s, frames.NewVADUserStoppedSpeakingFrame(stopSecs, time.Now()))
+		start := time.Now()
+		spy.sendStop(s, frames.NewVADUserStoppedSpeakingFrame(stopSecs, time.Now()))
 
-	eventually(t, func() bool { return spy.stops() == 1 }, time.Second, "turn never released")
-	if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
-		t.Errorf("released after %v, want no wait at all", elapsed)
-	}
+		eventually(t, func() bool { return spy.stops() == 1 }, time.Second, "turn never released")
+		if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
+			t.Errorf("released after %v, want no wait at all", elapsed)
+		}
+	})
 }
 
 // plainStop is a stop strategy that does nothing but carry the base, for testing
@@ -1554,40 +1653,44 @@ func cleanupStop(t *testing.T, sp *spy, s StopStrategy) {
 // TranscriptionFinalizedFrame. It releases the turn like a finalized transcript
 // instead of waiting out the safety net.
 func TestTurnAnalyzerFinalizedFrameReleasesTheTextBeforeIt(t *testing.T) {
-	s := NewTurnAnalyzerStop(TurnAnalyzerConfig{Analyzer: slowAnalyzer{}})
-	sp := attachStop(s)
-	cleanupStop(t, sp, s)
+	synctest.Test(t, func(t *testing.T) {
+		s := NewTurnAnalyzerStop(TurnAnalyzerConfig{Analyzer: slowAnalyzer{}})
+		sp := attachStop(s)
+		cleanupStop(t, sp, s)
 
-	// The safety net is far out, so an immediate release is unambiguous.
-	sp.sendStop(s, frames.NewSTTMetadataFrame("stt", 5*time.Second))
-	sp.sendStop(s, frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
-	sp.sendStop(s, transcript("hello"))
-	sp.sendStop(s, frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
-	if sp.stops() != 0 {
-		t.Fatal("released before the finalization")
-	}
+		// The safety net is far out, so an immediate release is unambiguous.
+		sp.sendStop(s, frames.NewSTTMetadataFrame("stt", 5*time.Second))
+		sp.sendStop(s, frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
+		sp.sendStop(s, transcript("hello"))
+		sp.sendStop(s, frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
+		if sp.stops() != 0 {
+			t.Fatal("released before the finalization")
+		}
 
-	sp.sendStop(s, frames.NewTranscriptionFinalizedFrame("", ""))
+		sp.sendStop(s, frames.NewTranscriptionFinalizedFrame("", ""))
 
-	eventually(t, func() bool { return sp.stops() == 1 }, time.Second, "turn never released")
+		eventually(t, func() bool { return sp.stops() == 1 }, time.Second, "turn never released")
+	})
 }
 
 // A confirmation with no transcript before it has no turn to release.
 func TestTurnAnalyzerFinalizedFrameWithoutTextReleasesNothing(t *testing.T) {
-	s := NewTurnAnalyzerStop(TurnAnalyzerConfig{Analyzer: slowAnalyzer{}})
-	sp := attachStop(s)
-	cleanupStop(t, sp, s)
+	synctest.Test(t, func(t *testing.T) {
+		s := NewTurnAnalyzerStop(TurnAnalyzerConfig{Analyzer: slowAnalyzer{}})
+		sp := attachStop(s)
+		cleanupStop(t, sp, s)
 
-	sp.sendStop(s, frames.NewSTTMetadataFrame("stt", 5*time.Second))
-	sp.sendStop(s, frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
-	sp.sendStop(s, frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
+		sp.sendStop(s, frames.NewSTTMetadataFrame("stt", 5*time.Second))
+		sp.sendStop(s, frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
+		sp.sendStop(s, frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
 
-	sp.sendStop(s, frames.NewTranscriptionFinalizedFrame("", ""))
-	time.Sleep(50 * time.Millisecond)
+		sp.sendStop(s, frames.NewTranscriptionFinalizedFrame("", ""))
+		time.Sleep(50 * time.Millisecond)
 
-	if sp.stops() != 0 {
-		t.Fatal("a confirmation with no text before it released the turn")
-	}
+		if sp.stops() != 0 {
+			t.Fatal("a confirmation with no text before it released the turn")
+		}
+	})
 }
 
 // A finalization confirmed after its text cancels the STT wait too. An STT's
@@ -1595,30 +1698,32 @@ func TestTurnAnalyzerFinalizedFrameWithoutTextReleasesNothing(t *testing.T) {
 // finalize; the confirmation then arrives without text, as a
 // TranscriptionFinalizedFrame.
 func TestSpeechTimeoutFinalizedFrameShortCircuitsTheSTTWait(t *testing.T) {
-	const speechTimeout = 100 * time.Millisecond
-	s := NewSpeechTimeoutStop(SpeechTimeoutConfig{UserSpeechTimeout: speechTimeout})
-	sp := attachStop(s)
-	cleanupStop(t, sp, s)
+	synctest.Test(t, func(t *testing.T) {
+		const speechTimeout = 100 * time.Millisecond
+		s := NewSpeechTimeoutStop(SpeechTimeoutConfig{UserSpeechTimeout: speechTimeout})
+		sp := attachStop(s)
+		cleanupStop(t, sp, s)
 
-	sp.sendStop(s, frames.NewSTTMetadataFrame("stt", 4*speechTimeout))
+		sp.sendStop(s, frames.NewSTTMetadataFrame("stt", 4*speechTimeout))
 
-	// The transcript is not finalized, so the STT wait is armed.
-	sp.sendStop(s, frames.NewVADUserStartedSpeakingFrame(0, time.Now()))
-	sp.sendStop(s, transcript("Hello!"))
-	start := time.Now()
-	sp.sendStop(s, frames.NewVADUserStoppedSpeakingFrame(0, time.Now()))
+		// The transcript is not finalized, so the STT wait is armed.
+		sp.sendStop(s, frames.NewVADUserStartedSpeakingFrame(0, time.Now()))
+		sp.sendStop(s, transcript("Hello!"))
+		start := time.Now()
+		sp.sendStop(s, frames.NewVADUserStoppedSpeakingFrame(0, time.Now()))
 
-	sp.sendStop(s, frames.NewTranscriptionFinalizedFrame("", ""))
-	if sp.stops() != 0 {
-		t.Fatal("released before the speech timeout")
-	}
+		sp.sendStop(s, frames.NewTranscriptionFinalizedFrame("", ""))
+		if sp.stops() != 0 {
+			t.Fatal("released before the speech timeout")
+		}
 
-	// The turn stops at the speech timeout rather than at the STT wait.
-	eventually(t, func() bool { return sp.stops() == 1 }, 2*time.Second, "turn never released")
-	if elapsed := time.Since(start); elapsed >= 3*speechTimeout {
-		t.Errorf("released after %v, want about the %v speech timeout rather than the STT wait",
-			elapsed, speechTimeout)
-	}
+		// The turn stops at the speech timeout rather than at the STT wait.
+		eventually(t, func() bool { return sp.stops() == 1 }, 2*time.Second, "turn never released")
+		if elapsed := time.Since(start); elapsed >= 3*speechTimeout {
+			t.Errorf("released after %v, want about the %v speech timeout rather than the STT wait",
+				elapsed, speechTimeout)
+		}
+	})
 }
 
 // A transcript finalized while the analyzer is still judging the turn releases
@@ -1650,106 +1755,49 @@ func TestTurnAnalyzerFinalizedTranscriptDuringInferenceReleasesAtOnce(t *testing
 // Without waiting for a transcript, the analyzer's verdict alone releases the
 // turn.
 func TestTurnAnalyzerNotWaitingForATranscriptReleasesOnTheVerdict(t *testing.T) {
-	s := NewTurnAnalyzerStop(TurnAnalyzerConfig{
-		Analyzer:          slowAnalyzer{took: 100 * time.Millisecond},
-		WaitForTranscript: new(false),
+	synctest.Test(t, func(t *testing.T) {
+		s := NewTurnAnalyzerStop(TurnAnalyzerConfig{
+			Analyzer:          slowAnalyzer{took: 100 * time.Millisecond},
+			WaitForTranscript: new(false),
+		})
+		sp := attachStop(s)
+		cleanupStop(t, sp, s)
+
+		sp.sendStop(s, frames.NewSTTMetadataFrame("stt", 5*time.Second))
+		sp.sendStop(s, frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
+		sp.sendStop(s, frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
+
+		eventually(t, func() bool { return sp.stops() == 1 }, time.Second, "turn never released")
 	})
-	sp := attachStop(s)
-	cleanupStop(t, sp, s)
-
-	sp.sendStop(s, frames.NewSTTMetadataFrame("stt", 5*time.Second))
-	sp.sendStop(s, frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
-	sp.sendStop(s, frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
-
-	eventually(t, func() bool { return sp.stops() == 1 }, time.Second, "turn never released")
 }
 
 // A stop strategy built not to emit the user's stopped frame reports its
 // decisions that way.
 func TestStopStrategyBaseEmitsNoStoppedFrameWhenToldNotTo(t *testing.T) {
-	b := &plainStop{}
-	b.EnableUserSpeakingFrames = new(false)
-	spy := attachStop(b)
+	synctest.Test(t, func(t *testing.T) {
+		b := &plainStop{}
+		b.EnableUserSpeakingFrames = new(false)
+		spy := attachStop(b)
 
-	spy.mu.Lock()
-	b.ReportStopped()
-	spy.mu.Unlock()
+		spy.mu.Lock()
+		b.ReportStopped()
+		spy.mu.Unlock()
 
-	if spy.stops() != 1 || spy.stopped[0].EnableUserSpeakingFrames {
-		t.Fatalf("stops = %+v, want one without the user speaking frames", spy.stopped)
-	}
+		if spy.stops() != 1 || spy.stopped[0].EnableUserSpeakingFrames {
+			t.Fatalf("stops = %+v, want one without the user speaking frames", spy.stopped)
+		}
+	})
 }
 
 // While the bot speaks, each transcription is counted on its own, and the
 // strategy needs the words again once the next turn has started.
 func TestMinWordsStartBotSpeakingTranscriptions(t *testing.T) {
-	s := NewMinWordsStart(MinWordsStartConfig{MinWords: 2})
-	spy := attachStart(s)
-
-	spy.send(s, frames.NewBotStartedSpeakingFrame())
-	spy.send(s, transcript("Hello"))
-	if spy.starts() != 0 {
-		t.Fatal("one word interrupted the bot with MinWords=2")
-	}
-	spy.send(s, transcript("Hello there!"))
-	if spy.starts() != 1 {
-		t.Fatalf("starts = %d, want 1", spy.starts())
-	}
-
-	spy.mu.Lock()
-	s.TurnStarted()
-	spy.mu.Unlock()
-
-	spy.send(s, frames.NewBotStartedSpeakingFrame())
-	spy.send(s, transcript("Hello!"))
-	if spy.starts() != 1 {
-		t.Fatal("one word interrupted the bot in the next turn")
-	}
-	spy.send(s, transcript("How are you?"))
-	if spy.starts() != 2 {
-		t.Fatalf("starts = %d, want 2", spy.starts())
-	}
-}
-
-// Single words one after another do not add up to an interruption.
-func TestMinWordsStartBotSpeakingSingleWords(t *testing.T) {
-	s := NewMinWordsStart(MinWordsStartConfig{MinWords: 3})
-	spy := attachStart(s)
-
-	spy.send(s, frames.NewBotStartedSpeakingFrame())
-	for _, word := range []string{"One", "Two", "Three"} {
-		spy.send(s, transcript(word))
-		if spy.starts() != 0 {
-			t.Fatalf("%q interrupted the bot with MinWords=3", word)
-		}
-	}
-}
-
-// Interim transcriptions count while the bot speaks, alone or before a final
-// one.
-func TestMinWordsStartBotSpeakingInterimTranscriptions(t *testing.T) {
-	t.Run("interims", func(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
 		s := NewMinWordsStart(MinWordsStartConfig{MinWords: 2})
 		spy := attachStart(s)
 
 		spy.send(s, frames.NewBotStartedSpeakingFrame())
-		spy.send(s, interim("Hello"))
-		if spy.starts() != 0 {
-			t.Fatal("one word interrupted the bot with MinWords=2")
-		}
-		spy.send(s, frames.NewBotStartedSpeakingFrame())
-		spy.send(s, interim("Hello there!"))
-		if spy.starts() != 1 {
-			t.Fatalf("starts = %d, want 1", spy.starts())
-		}
-	})
-
-	t.Run("an interim then a transcription", func(t *testing.T) {
-		s := NewMinWordsStart(MinWordsStartConfig{MinWords: 2})
-		spy := attachStart(s)
-
-		spy.send(s, frames.NewBotStartedSpeakingFrame())
-		spy.send(s, interim("Hello"))
+		spy.send(s, transcript("Hello"))
 		if spy.starts() != 0 {
 			t.Fatal("one word interrupted the bot with MinWords=2")
 		}
@@ -1757,65 +1805,142 @@ func TestMinWordsStartBotSpeakingInterimTranscriptions(t *testing.T) {
 		if spy.starts() != 1 {
 			t.Fatalf("starts = %d, want 1", spy.starts())
 		}
+
+		spy.mu.Lock()
+		s.TurnStarted()
+		spy.mu.Unlock()
+
+		spy.send(s, frames.NewBotStartedSpeakingFrame())
+		spy.send(s, transcript("Hello!"))
+		if spy.starts() != 1 {
+			t.Fatal("one word interrupted the bot in the next turn")
+		}
+		spy.send(s, transcript("How are you?"))
+		if spy.starts() != 2 {
+			t.Fatalf("starts = %d, want 2", spy.starts())
+		}
+	})
+}
+
+// Single words one after another do not add up to an interruption.
+func TestMinWordsStartBotSpeakingSingleWords(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewMinWordsStart(MinWordsStartConfig{MinWords: 3})
+		spy := attachStart(s)
+
+		spy.send(s, frames.NewBotStartedSpeakingFrame())
+		for _, word := range []string{"One", "Two", "Three"} {
+			spy.send(s, transcript(word))
+			if spy.starts() != 0 {
+				t.Fatalf("%q interrupted the bot with MinWords=3", word)
+			}
+		}
+	})
+}
+
+// Interim transcriptions count while the bot speaks, alone or before a final
+// one.
+func TestMinWordsStartBotSpeakingInterimTranscriptions(t *testing.T) {
+	t.Run("interims", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := NewMinWordsStart(MinWordsStartConfig{MinWords: 2})
+			spy := attachStart(s)
+
+			spy.send(s, frames.NewBotStartedSpeakingFrame())
+			spy.send(s, interim("Hello"))
+			if spy.starts() != 0 {
+				t.Fatal("one word interrupted the bot with MinWords=2")
+			}
+			spy.send(s, frames.NewBotStartedSpeakingFrame())
+			spy.send(s, interim("Hello there!"))
+			if spy.starts() != 1 {
+				t.Fatalf("starts = %d, want 1", spy.starts())
+			}
+		})
+	})
+
+	t.Run("an interim then a transcription", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := NewMinWordsStart(MinWordsStartConfig{MinWords: 2})
+			spy := attachStart(s)
+
+			spy.send(s, frames.NewBotStartedSpeakingFrame())
+			spy.send(s, interim("Hello"))
+			if spy.starts() != 0 {
+				t.Fatal("one word interrupted the bot with MinWords=2")
+			}
+			spy.send(s, transcript("Hello there!"))
+			if spy.starts() != 1 {
+				t.Fatalf("starts = %d, want 1", spy.starts())
+			}
+		})
 	})
 }
 
 // A transcription start strategy takes no cue from the VAD.
 func TestTranscriptionStartIgnoresTheVAD(t *testing.T) {
-	s := NewTranscriptionStart(TranscriptionStartConfig{})
-	spy := attachStart(s)
+	synctest.Test(t, func(t *testing.T) {
+		s := NewTranscriptionStart(TranscriptionStartConfig{})
+		spy := attachStart(s)
 
-	spy.send(s, frames.NewVADUserStartedSpeakingFrame(0, time.Now()))
-	if spy.starts() != 0 {
-		t.Fatal("the VAD started a turn")
-	}
-	spy.send(s, transcript("Hello!"))
-	if spy.starts() != 1 {
-		t.Fatalf("starts = %d, want 1", spy.starts())
-	}
+		spy.send(s, frames.NewVADUserStartedSpeakingFrame(0, time.Now()))
+		if spy.starts() != 0 {
+			t.Fatal("the VAD started a turn")
+		}
+		spy.send(s, transcript("Hello!"))
+		if spy.starts() != 1 {
+			t.Fatalf("starts = %d, want 1", spy.starts())
+		}
+	})
 }
 
 // A start strategy built not to emit the user's started frame reports its
 // decisions that way.
 func TestStartStrategyBaseEmitsNoStartedFrameWhenToldNotTo(t *testing.T) {
-	s := NewVADStart()
-	s.EnableUserSpeakingFrames = new(false)
-	spy := attachStart(s)
+	synctest.Test(t, func(t *testing.T) {
+		s := NewVADStart()
+		s.EnableUserSpeakingFrames = new(false)
+		spy := attachStart(s)
 
-	spy.send(s, frames.NewVADUserStartedSpeakingFrame(0, time.Now()))
+		spy.send(s, frames.NewVADUserStartedSpeakingFrame(0, time.Now()))
 
-	if spy.starts() != 1 || spy.started[0].EnableUserSpeakingFrames {
-		t.Fatalf("starts = %+v, want one without the user speaking frames", spy.started)
-	}
+		if spy.starts() != 1 || spy.started[0].EnableUserSpeakingFrames {
+			t.Fatalf("starts = %+v, want one without the user speaking frames", spy.started)
+		}
+	})
 }
 
 // A call reported finished twice, as an async tool's update and then its final
 // result, stays settled.
 func TestFunctionCallUserMuteARepeatedResultStaysUnmuted(t *testing.T) {
-	s := NewFunctionCallUserMute()
+	synctest.Test(t, func(t *testing.T) {
+		s := NewFunctionCallUserMute()
 
-	started := frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "1", FunctionName: "fn"}})
-	if !s.ShouldMute(started) {
-		t.Fatal("a call in flight: want muted")
-	}
-	result := frames.NewFunctionCallResultFrame("1", "fn", nil, "ok")
-	if s.ShouldMute(result) {
-		t.Fatal("the call settled: want unmuted")
-	}
-	if s.ShouldMute(result) {
-		t.Error("the same result again: want still unmuted")
-	}
+		started := frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "1", FunctionName: "fn"}})
+		if !s.ShouldMute(started) {
+			t.Fatal("a call in flight: want muted")
+		}
+		result := frames.NewFunctionCallResultFrame("1", "fn", nil, "ok")
+		if s.ShouldMute(result) {
+			t.Fatal("the call settled: want unmuted")
+		}
+		if s.ShouldMute(result) {
+			t.Error("the same result again: want still unmuted")
+		}
+	})
 }
 
 // A result or cancel for a call never seen starting, such as the built-in
 // cancel tool's, leaves the user unmuted.
 func TestFunctionCallUserMuteAnUnknownCallStaysUnmuted(t *testing.T) {
-	s := NewFunctionCallUserMute()
+	synctest.Test(t, func(t *testing.T) {
+		s := NewFunctionCallUserMute()
 
-	if s.ShouldMute(frames.NewFunctionCallCancelFrame("unknown", "fn")) {
-		t.Error("a cancel for an unknown call muted the user")
-	}
-	if s.ShouldMute(frames.NewFunctionCallResultFrame("unknown", "fn", nil, "ok")) {
-		t.Error("a result for an unknown call muted the user")
-	}
+		if s.ShouldMute(frames.NewFunctionCallCancelFrame("unknown", "fn")) {
+			t.Error("a cancel for an unknown call muted the user")
+		}
+		if s.ShouldMute(frames.NewFunctionCallResultFrame("unknown", "fn", nil, "ok")) {
+			t.Error("a result for an unknown call muted the user")
+		}
+	})
 }

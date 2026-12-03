@@ -17,6 +17,7 @@ import (
 // follows. A language the service is not verified for is forwarded by its base
 // code, for the server to accept or refuse.
 func TestPrepareLanguageCodes(t *testing.T) {
+	t.Parallel()
 	got := prepareLanguageCodes([]language.Language{
 		language.Language("es-MX"), language.Language("en-US"),
 		language.Language("es-ES"), language.Language("xx"),
@@ -30,6 +31,7 @@ func TestPrepareLanguageCodes(t *testing.T) {
 // Steering is prompt-based, so the declared languages are sent to a U3 Pro model
 // and to no other.
 func TestQuerySendsLanguageCodesToU3ProOnly(t *testing.T) {
+	t.Parallel()
 	langs := []language.Language{language.Language("en"), language.Language("es")}
 
 	pro := Config{APIKey: "k", Model: "u3-rt-pro", Encoding: defaultEncoding, LanguageCodes: langs}
@@ -46,6 +48,7 @@ func TestQuerySendsLanguageCodesToU3ProOnly(t *testing.T) {
 // universal-3-6-pro is universal-3-5-pro upgraded, so the U3 Pro settings reach
 // it as they reach any model of the family.
 func TestQuerySendsU3ProSettingsToUniversal36Pro(t *testing.T) {
+	t.Parallel()
 	cfg := Config{
 		APIKey:        "k",
 		Model:         "universal-3-6-pro",
@@ -63,6 +66,7 @@ func TestQuerySendsU3ProSettingsToUniversal36Pro(t *testing.T) {
 
 // assemblyai-stt-3-7-realtime-agent is the default model sent to AssemblyAI.
 func TestDefaultModelIsAssemblyAISTT37RealtimeAgent(t *testing.T) {
+	t.Parallel()
 	cfg := Config{APIKey: "k"}.withDefaults()
 	if got := cfg.query(16000).Get("speech_model"); got != "assemblyai-stt-3-7-realtime-agent" {
 		t.Errorf("speech_model = %q, want assemblyai-stt-3-7-realtime-agent", got)
@@ -72,6 +76,7 @@ func TestDefaultModelIsAssemblyAISTT37RealtimeAgent(t *testing.T) {
 // assemblyai-stt-3-7-realtime-agent is a U3 Pro model, so the U3 Pro settings
 // reach it as they reach any model of the family.
 func TestQuerySendsU3ProSettingsToAssemblyAISTT37RealtimeAgent(t *testing.T) {
+	t.Parallel()
 	cfg := Config{
 		APIKey:        "k",
 		Model:         "assemblyai-stt-3-7-realtime-agent",
@@ -97,6 +102,7 @@ func TestQuerySendsU3ProSettingsToAssemblyAISTT37RealtimeAgent(t *testing.T) {
 // assemblyai-stt-3-7-realtime is not meant for voice agents, so it is not a U3
 // Pro model and a prompt is refused for it.
 func TestValidateRejectsPromptForAssemblyAISTT37Realtime(t *testing.T) {
+	t.Parallel()
 	cfg := Config{APIKey: "k", Model: "assemblyai-stt-3-7-realtime", Prompt: "Transcribe the order."}
 	if err := cfg.Validate(); !errors.Is(err, errPromptNotSupported) {
 		t.Errorf("Validate = %v, want errPromptNotSupported", err)
@@ -106,6 +112,7 @@ func TestValidateRejectsPromptForAssemblyAISTT37Realtime(t *testing.T) {
 // The default model is a U3 Pro model, so the declared languages steer it
 // without a model being named.
 func TestDefaultModelSendsLanguageCodes(t *testing.T) {
+	t.Parallel()
 	cfg := Config{APIKey: "k", LanguageCodes: []language.Language{language.Language("en")}}.withDefaults()
 	if got := cfg.query(16000).Get("language_codes"); got != `["en"]` {
 		t.Errorf("language_codes = %q, want the declared list", got)
@@ -116,6 +123,7 @@ func TestDefaultModelSendsLanguageCodes(t *testing.T) {
 // these languages is a verified entry sent as its code, not one dropped as
 // unsupported.
 func TestLanguageCodesCoverUniversal36ProAdditions(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		lang language.Language
 		want string
@@ -146,6 +154,7 @@ func TestLanguageCodesCoverUniversal36ProAdditions(t *testing.T) {
 
 // U3 Pro models accept a prompt together with key terms.
 func TestValidateAcceptsPromptAndKeytermsForU3RtPro(t *testing.T) {
+	t.Parallel()
 	cfg := Config{
 		APIKey:         "k",
 		Model:          "u3-rt-pro",
@@ -166,6 +175,7 @@ func TestValidateAcceptsPromptAndKeytermsForU3RtPro(t *testing.T) {
 // A model that is not U3 Pro rejects a prompt, with or without key terms, so
 // it is refused before anything connects.
 func TestValidateRejectsPromptForUniversalStreaming(t *testing.T) {
+	t.Parallel()
 	withKeyterms := Config{
 		APIKey:         "k",
 		Model:          "universal-streaming-english",
@@ -189,6 +199,7 @@ func TestValidateRejectsPromptForUniversalStreaming(t *testing.T) {
 // The default model is U3 Pro, so a prompt is accepted without a model being
 // named.
 func TestValidateAcceptsPromptForDefaultModel(t *testing.T) {
+	t.Parallel()
 	if err := (Config{APIKey: "k", Prompt: "Transcribe the order."}).Validate(); err != nil {
 		t.Errorf("Validate: %v", err)
 	}
@@ -197,6 +208,7 @@ func TestValidateAcceptsPromptForDefaultModel(t *testing.T) {
 // More languages than AssemblyAI accepts is rejected before anything connects,
 // since the service closes the session over it rather than ignoring it.
 func TestValidateRejectsTooManyLanguages(t *testing.T) {
+	t.Parallel()
 	// Eleven distinct languages, one past the limit.
 	langs := []language.Language{"en", "es", "fr", "de", "it", "pt", "tr", "nl", "sv", "no", "da"}
 	if err := (Config{APIKey: "k", LanguageCodes: langs}).Validate(); err == nil {
@@ -215,6 +227,7 @@ func TestValidateRejectsTooManyLanguages(t *testing.T) {
 // A U3 Pro model is recognized by the prefixes the service names its streaming
 // variants with.
 func TestIsU3ProModel(t *testing.T) {
+	t.Parallel()
 	cases := map[string]bool{
 		"u3-rt-pro":                         true,
 		"u3-rt-pro-2026":                    true,
@@ -238,6 +251,7 @@ func TestIsU3ProModel(t *testing.T) {
 
 // With no language declared nothing is sent, so the session is not steered.
 func TestLanguageCodeIsLeftOutByDefault(t *testing.T) {
+	t.Parallel()
 	cfg := Config{APIKey: "k"}.withDefaults()
 	q := cfg.query(16000)
 	if _, sent := q["language_code"]; sent {
@@ -247,6 +261,7 @@ func TestLanguageCodeIsLeftOutByDefault(t *testing.T) {
 
 // A declared language is sent as its code.
 func TestLanguageCodeIsSentWhenSet(t *testing.T) {
+	t.Parallel()
 	cfg := Config{APIKey: "k", Language: language.Spanish}.withDefaults()
 	q := cfg.query(16000)
 	if got := q.Get("language_code"); got != "es" {
@@ -257,6 +272,7 @@ func TestLanguageCodeIsSentWhenSet(t *testing.T) {
 // Unlike the declared-language list, a single language is not U3 Pro only: it
 // reaches any model.
 func TestLanguageCodeIsSentForUniversalStreaming(t *testing.T) {
+	t.Parallel()
 	cfg := Config{APIKey: "k", Model: "universal-streaming-english", Language: language.English}
 	cfg = cfg.withDefaults()
 	if got := cfg.query(16000).Get("language_code"); got != "en" {
@@ -266,6 +282,7 @@ func TestLanguageCodeIsSentForUniversalStreaming(t *testing.T) {
 
 // With no languages declared nothing is sent, so the session is not steered.
 func TestLanguageCodesAreLeftOutByDefault(t *testing.T) {
+	t.Parallel()
 	cfg := Config{APIKey: "k"}.withDefaults()
 	q := cfg.query(16000)
 	if _, sent := q["language_codes"]; sent {

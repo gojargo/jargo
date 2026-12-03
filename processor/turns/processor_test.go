@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/audio/turn"
@@ -58,197 +59,209 @@ func await(seen chan frames.Frame, match func(frames.Frame) bool) bool {
 // configured runs: the VAD and a transcript to open a turn, and the Smart Turn
 // model to close it.
 func TestUserTurnProcessorDefaultChain(t *testing.T) {
-	p := turns.NewUserTurnProcessor(turns.Config{})
-	s := p.Controller().Strategies()
+	synctest.Test(t, func(t *testing.T) {
+		p := turns.NewUserTurnProcessor(turns.Config{})
+		s := p.Controller().Strategies()
 
-	if len(s.Start) != 2 {
-		t.Fatalf("start chain = %d strategies, want 2", len(s.Start))
-	}
-	if _, ok := s.Start[0].(*turns.VADStart); !ok {
-		t.Errorf("first start strategy = %T, want the VAD one", s.Start[0])
-	}
-	if _, ok := s.Start[1].(*turns.TranscriptionStart); !ok {
-		t.Errorf("second start strategy = %T, want the transcription one", s.Start[1])
-	}
-	if len(s.Stop) != 1 {
-		t.Fatalf("stop chain = %d strategies, want 1", len(s.Stop))
-	}
-	if _, ok := s.Stop[0].(*turns.TurnAnalyzerStop); !ok {
-		t.Errorf("stop strategy = %T, want the turn-analyzer one", s.Stop[0])
-	}
+		if len(s.Start) != 2 {
+			t.Fatalf("start chain = %d strategies, want 2", len(s.Start))
+		}
+		if _, ok := s.Start[0].(*turns.VADStart); !ok {
+			t.Errorf("first start strategy = %T, want the VAD one", s.Start[0])
+		}
+		if _, ok := s.Start[1].(*turns.TranscriptionStart); !ok {
+			t.Errorf("second start strategy = %T, want the transcription one", s.Start[1])
+		}
+		if len(s.Stop) != 1 {
+			t.Fatalf("stop chain = %d strategies, want 1", len(s.Stop))
+		}
+		if _, ok := s.Stop[0].(*turns.TurnAnalyzerStop); !ok {
+			t.Errorf("stop strategy = %T, want the turn-analyzer one", s.Stop[0])
+		}
+	})
 }
 
 // The speech-timeout chain opens the turn on the VAD and closes it once the
 // timeout has elapsed with a transcript in hand. It is the model-free chain, so
 // it runs wherever the tests do.
 func TestUserTurnProcessorSpeechTimeoutStrategies(t *testing.T) {
-	p := turns.NewUserTurnProcessor(turns.Config{
-		Strategies: turns.UserTurnStrategies{
-			Start: turns.DefaultStartStrategies(),
-			Stop:  []turns.StopStrategy{turns.NewSpeechTimeoutStop(turns.SpeechTimeoutConfig{})},
-		},
-	})
+	synctest.Test(t, func(t *testing.T) {
+		p := turns.NewUserTurnProcessor(turns.Config{
+			Strategies: turns.UserTurnStrategies{
+				Start: turns.DefaultStartStrategies(),
+				Stop:  []turns.StopStrategy{turns.NewSpeechTimeoutStop(turns.SpeechTimeoutConfig{})},
+			},
+		})
 
-	started := make(chan turns.StartStrategy, 1)
-	stopped := make(chan turns.StopStrategy, 1)
-	event.On(p.Events(), turns.EventUserTurnStarted, func(_ context.Context, s turns.StartStrategy) {
+		started := make(chan turns.StartStrategy, 1)
+		stopped := make(chan turns.StopStrategy, 1)
+		event.On(p.Events(), turns.EventUserTurnStarted, func(_ context.Context, s turns.StartStrategy) {
+			select {
+			case started <- s:
+			default:
+			}
+		})
+		event.On(p.Events(), turns.EventUserTurnStopped, func(_ context.Context, s turns.StopStrategy) {
+			select {
+			case stopped <- s:
+			default:
+			}
+		})
+
+		task, seen, runDone := runProcessor(t, p)
+		defer func() { task.StopWhenDone(); <-runDone }()
+
+		task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
+		if !await(seen, func(f frames.Frame) bool {
+			_, ok := f.(*frames.UserStartedSpeakingFrame)
+			return ok
+		}) {
+			t.Fatal("the VAD start never opened a turn")
+		}
 		select {
-		case started <- s:
-		default:
+		case s := <-started:
+			if _, ok := s.(*turns.VADStart); !ok {
+				t.Errorf("the turn was opened by %T, want the VAD strategy", s)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("the turn start was never reported")
 		}
-	})
-	event.On(p.Events(), turns.EventUserTurnStopped, func(_ context.Context, s turns.StopStrategy) {
+
+		task.QueueFrame(frames.NewTranscriptionFrame("hello there", "u", "ts"))
+		task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
+
+		if !await(seen, func(f frames.Frame) bool {
+			_, ok := f.(*frames.UserStoppedSpeakingFrame)
+			return ok
+		}) {
+			t.Fatal("the turn never closed")
+		}
 		select {
-		case stopped <- s:
-		default:
+		case s := <-stopped:
+			if _, ok := s.(*turns.SpeechTimeoutStop); !ok {
+				t.Errorf("the turn was closed by %T, want the speech-timeout strategy", s)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("the turn stop was never reported")
 		}
 	})
-
-	task, seen, runDone := runProcessor(t, p)
-	defer func() { task.StopWhenDone(); <-runDone }()
-
-	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
-	if !await(seen, func(f frames.Frame) bool {
-		_, ok := f.(*frames.UserStartedSpeakingFrame)
-		return ok
-	}) {
-		t.Fatal("the VAD start never opened a turn")
-	}
-	select {
-	case s := <-started:
-		if _, ok := s.(*turns.VADStart); !ok {
-			t.Errorf("the turn was opened by %T, want the VAD strategy", s)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("the turn start was never reported")
-	}
-
-	task.QueueFrame(frames.NewTranscriptionFrame("hello there", "u", "ts"))
-	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
-
-	if !await(seen, func(f frames.Frame) bool {
-		_, ok := f.(*frames.UserStoppedSpeakingFrame)
-		return ok
-	}) {
-		t.Fatal("the turn never closed")
-	}
-	select {
-	case s := <-stopped:
-		if _, ok := s.(*turns.SpeechTimeoutStop); !ok {
-			t.Errorf("the turn was closed by %T, want the speech-timeout strategy", s)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("the turn stop was never reported")
-	}
 }
 
 // A proposal leaves the decision here, so the processor announces the turn and
 // barges in itself, and the proposal does not travel on to a second resolver.
 func TestUserTurnProcessorResolvesProposals(t *testing.T) {
-	p := turns.NewUserTurnProcessor(turns.Config{
-		Strategies: turns.ExternalStrategies(turns.ExternalStrategiesConfig{}),
-	})
-	task, seen, runDone := runProcessor(t, p)
-	defer func() { task.StopWhenDone(); <-runDone }()
+	synctest.Test(t, func(t *testing.T) {
+		p := turns.NewUserTurnProcessor(turns.Config{
+			Strategies: turns.ExternalStrategies(turns.ExternalStrategiesConfig{}),
+		})
+		task, seen, runDone := runProcessor(t, p)
+		defer func() { task.StopWhenDone(); <-runDone }()
 
-	task.QueueFrame(frames.NewProposedUserStartedSpeakingFrame())
+		task.QueueFrame(frames.NewProposedUserStartedSpeakingFrame())
 
-	var started, interrupted, forwarded int
-	deadline := time.After(3 * time.Second)
-	for started == 0 || interrupted == 0 {
-		select {
-		case f := <-seen:
-			switch f.(type) {
-			case *frames.UserStartedSpeakingFrame:
-				started++
-			case *frames.InterruptionFrame:
-				interrupted++
-			case *frames.ProposedUserStartedSpeakingFrame:
-				forwarded++
+		var started, interrupted, forwarded int
+		deadline := time.After(3 * time.Second)
+		for started == 0 || interrupted == 0 {
+			select {
+			case f := <-seen:
+				switch f.(type) {
+				case *frames.UserStartedSpeakingFrame:
+					started++
+				case *frames.InterruptionFrame:
+					interrupted++
+				case *frames.ProposedUserStartedSpeakingFrame:
+					forwarded++
+				}
+			case <-deadline:
+				t.Fatalf("the proposal was not resolved (started=%d interrupted=%d)", started, interrupted)
 			}
-		case <-deadline:
-			t.Fatalf("the proposal was not resolved (started=%d interrupted=%d)", started, interrupted)
 		}
-	}
-	if forwarded != 0 {
-		t.Errorf("the proposal was forwarded %d times; the resolver consumes it", forwarded)
-	}
+		if forwarded != 0 {
+			t.Errorf("the proposal was forwarded %d times; the resolver consumes it", forwarded)
+		}
+	})
 }
 
 // Nothing here resolves proposals, so they travel on for a resolver further
 // along to decide.
 func TestUserTurnProcessorForwardsUnresolvedProposals(t *testing.T) {
-	p := turns.NewUserTurnProcessor(turns.Config{})
-	task, seen, runDone := runProcessor(t, p)
-	defer func() { task.StopWhenDone(); <-runDone }()
+	synctest.Test(t, func(t *testing.T) {
+		p := turns.NewUserTurnProcessor(turns.Config{})
+		task, seen, runDone := runProcessor(t, p)
+		defer func() { task.StopWhenDone(); <-runDone }()
 
-	task.QueueFrame(frames.NewProposedUserStartedSpeakingFrame())
-	if !await(seen, func(f frames.Frame) bool {
-		_, ok := f.(*frames.ProposedUserStartedSpeakingFrame)
-		return ok
-	}) {
-		t.Error("an unresolved proposal must travel on")
-	}
+		task.QueueFrame(frames.NewProposedUserStartedSpeakingFrame())
+		if !await(seen, func(f frames.Frame) bool {
+			_, ok := f.(*frames.ProposedUserStartedSpeakingFrame)
+			return ok
+		}) {
+			t.Error("an unresolved proposal must travel on")
+		}
+	})
 }
 
 // The watchdog closes a turn no strategy closed, and says so.
 func TestUserTurnProcessorStopTimeout(t *testing.T) {
-	p := turns.NewUserTurnProcessor(turns.Config{
-		Strategies: turns.UserTurnStrategies{
-			Start: []turns.StartStrategy{turns.NewVADStart()},
-			Stop:  []turns.StopStrategy{turns.NewExternalStop(turns.ExternalStopConfig{})},
-		},
-		StopTimeout: 200 * time.Millisecond,
-	})
+	synctest.Test(t, func(t *testing.T) {
+		p := turns.NewUserTurnProcessor(turns.Config{
+			Strategies: turns.UserTurnStrategies{
+				Start: []turns.StartStrategy{turns.NewVADStart()},
+				Stop:  []turns.StopStrategy{turns.NewExternalStop(turns.ExternalStopConfig{})},
+			},
+			StopTimeout: 200 * time.Millisecond,
+		})
 
-	timedOut := make(chan struct{}, 1)
-	event.OnSignal(p.Events(), turns.EventUserTurnStopTimeout, func(context.Context) {
+		timedOut := make(chan struct{}, 1)
+		event.OnSignal(p.Events(), turns.EventUserTurnStopTimeout, func(context.Context) {
+			select {
+			case timedOut <- struct{}{}:
+			default:
+			}
+		})
+
+		task, seen, runDone := runProcessor(t, p)
+		defer func() { task.StopWhenDone(); <-runDone }()
+
+		task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
+		task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
+
 		select {
-		case timedOut <- struct{}{}:
-		default:
+		case <-timedOut:
+		case <-time.After(3 * time.Second):
+			t.Fatal("a turn nothing closed was never timed out")
+		}
+		if !await(seen, func(f frames.Frame) bool {
+			_, ok := f.(*frames.UserStoppedSpeakingFrame)
+			return ok
+		}) {
+			t.Error("the timed-out turn was never announced as closed")
 		}
 	})
-
-	task, seen, runDone := runProcessor(t, p)
-	defer func() { task.StopWhenDone(); <-runDone }()
-
-	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
-	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
-
-	select {
-	case <-timedOut:
-	case <-time.After(3 * time.Second):
-		t.Fatal("a turn nothing closed was never timed out")
-	}
-	if !await(seen, func(f frames.Frame) bool {
-		_, ok := f.(*frames.UserStoppedSpeakingFrame)
-		return ok
-	}) {
-		t.Error("the timed-out turn was never announced as closed")
-	}
 }
 
 // The end-of-turn parameters the pipeline runs under are published when it
 // starts, so a processor downstream can size its own behavior to them and
 // clients and observers can mirror them.
 func TestTurnAnalyzerStopPublishesItsParams(t *testing.T) {
-	p := turns.NewUserTurnProcessor(turns.Config{
-		Strategies: turns.UserTurnStrategies{
-			Start: []turns.StartStrategy{turns.NewVADStart()},
-			Stop: []turns.StopStrategy{turns.NewTurnAnalyzerStop(turns.TurnAnalyzerConfig{
-				Analyzer: stubAnalyzer{},
-			})},
-		},
-	})
-	task, seen, runDone := runProcessor(t, p)
-	defer func() { task.StopWhenDone(); <-runDone }()
+	synctest.Test(t, func(t *testing.T) {
+		p := turns.NewUserTurnProcessor(turns.Config{
+			Strategies: turns.UserTurnStrategies{
+				Start: []turns.StartStrategy{turns.NewVADStart()},
+				Stop: []turns.StopStrategy{turns.NewTurnAnalyzerStop(turns.TurnAnalyzerConfig{
+					Analyzer: stubAnalyzer{},
+				})},
+			},
+		})
+		task, seen, runDone := runProcessor(t, p)
+		defer func() { task.StopWhenDone(); <-runDone }()
 
-	if !await(seen, func(f frames.Frame) bool {
-		sc, ok := f.(*frames.SpeechControlParamsFrame)
-		return ok && sc.TurnParams != nil && sc.TurnParams.StopSecs == turn.DefaultParams().StopSecs
-	}) {
-		t.Error("the end-of-turn parameters were never published")
-	}
+		if !await(seen, func(f frames.Frame) bool {
+			sc, ok := f.(*frames.SpeechControlParamsFrame)
+			return ok && sc.TurnParams != nil && sc.TurnParams.StopSecs == turn.DefaultParams().StopSecs
+		}) {
+			t.Error("the end-of-turn parameters were never published")
+		}
+	})
 }
 
 // stubAnalyzer is a turn analyzer that judges nothing, for the parameters it
@@ -285,60 +298,64 @@ func (s *countingStop) Cleanup() { s.cleanups++ }
 // session leaves an ordinary run cleaning its strategies up twice, and a
 // strategy holding a shared resource hands it back once more than it took it.
 func TestSessionEndDoesNotCleanUpTwice(t *testing.T) {
-	stop := &countingStop{}
-	p := turns.NewUserTurnProcessor(turns.Config{
-		Strategies: turns.UserTurnStrategies{
-			Start: []turns.StartStrategy{turns.NewVADStart()},
-			Stop:  []turns.StopStrategy{stop},
-		},
+	synctest.Test(t, func(t *testing.T) {
+		stop := &countingStop{}
+		p := turns.NewUserTurnProcessor(turns.Config{
+			Strategies: turns.UserTurnStrategies{
+				Start: []turns.StartStrategy{turns.NewVADStart()},
+				Stop:  []turns.StopStrategy{stop},
+			},
+		})
+		task, _, runDone := runProcessor(t, p)
+
+		task.StopWhenDone()
+		<-runDone
+
+		if stop.cleanups != 1 {
+			t.Errorf("strategy cleanups = %d, want 1 over an ordinary session", stop.cleanups)
+		}
 	})
-	task, _, runDone := runProcessor(t, p)
-
-	task.StopWhenDone()
-	<-runDone
-
-	if stop.cleanups != 1 {
-		t.Errorf("strategy cleanups = %d, want 1 over an ordinary session", stop.cleanups)
-	}
 }
 
 // The user speaking again in a turn that is still open resumes it.
 func TestUserTurnProcessorUserTurnResumed(t *testing.T) {
-	p := turns.NewUserTurnProcessor(turns.Config{
-		Strategies: turns.UserTurnStrategies{
-			Stop: []turns.StopStrategy{turns.NewSpeechTimeoutStop(turns.SpeechTimeoutConfig{
-				UserSpeechTimeout: time.Second,
-			})},
-		},
-	})
-	resumes := make(chan bool, 4)
-	event.On(p.Events(), turns.EventUserTurnResumed, func(_ context.Context, params turns.UserTurnResumedParams) {
-		resumes <- params.InferenceTriggered
-	})
-	task, _, runDone := runProcessor(t, p)
-	defer func() { task.StopWhenDone(); <-runDone }()
+	synctest.Test(t, func(t *testing.T) {
+		p := turns.NewUserTurnProcessor(turns.Config{
+			Strategies: turns.UserTurnStrategies{
+				Stop: []turns.StopStrategy{turns.NewSpeechTimeoutStop(turns.SpeechTimeoutConfig{
+					UserSpeechTimeout: time.Second,
+				})},
+			},
+		})
+		resumes := make(chan bool, 4)
+		event.On(p.Events(), turns.EventUserTurnResumed, func(_ context.Context, params turns.UserTurnResumedParams) {
+			resumes <- params.InferenceTriggered
+		})
+		task, _, runDone := runProcessor(t, p)
+		defer func() { task.StopWhenDone(); <-runDone }()
 
-	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
-	task.QueueFrame(frames.NewTranscriptionFrame("Book a flight", "", "now"))
-	time.Sleep(50 * time.Millisecond)
-	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
-	time.Sleep(50 * time.Millisecond)
-	// The turn is still open, so speaking again resumes it.
-	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
+		task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
+		task.QueueFrame(frames.NewTranscriptionFrame("Book a flight", "", "now"))
+		time.Sleep(50 * time.Millisecond)
+		task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
+		time.Sleep(50 * time.Millisecond)
+		// The turn is still open, so speaking again resumes it.
+		task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
 
-	select {
-	case triggered := <-resumes:
-		if triggered {
-			t.Error("the resume says the inference ran, want it not to have")
+		select {
+		case triggered := <-resumes:
+			if triggered {
+				t.Error("the resume says the inference ran, want it not to have")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("the turn was never resumed")
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the turn was never resumed")
-	}
-	select {
-	case <-resumes:
-		t.Error("the turn was resumed twice")
-	case <-time.After(100 * time.Millisecond):
-	}
+		select {
+		case <-resumes:
+			t.Error("the turn was resumed twice")
+		case <-time.After(100 * time.Millisecond):
+		}
+	})
 }
 
 // collect gathers the frames that reach the end of the pipeline for d.
@@ -359,113 +376,119 @@ func collect(seen chan frames.Frame, d time.Duration) []frames.Frame {
 // user's start and the interruption after the VAD start, and the user's stop
 // after the VAD stop.
 func TestUserTurnProcessorEmitsTheTurnFramesInOrder(t *testing.T) {
-	p := turns.NewUserTurnProcessor(turns.Config{
-		Strategies: turns.UserTurnStrategies{
-			Stop: []turns.StopStrategy{turns.NewSpeechTimeoutStop(turns.SpeechTimeoutConfig{
-				UserSpeechTimeout: 100 * time.Millisecond,
-			})},
-		},
-	})
-	task, seen, runDone := runProcessor(t, p)
-	defer func() { task.StopWhenDone(); <-runDone }()
+	synctest.Test(t, func(t *testing.T) {
+		p := turns.NewUserTurnProcessor(turns.Config{
+			Strategies: turns.UserTurnStrategies{
+				Stop: []turns.StopStrategy{turns.NewSpeechTimeoutStop(turns.SpeechTimeoutConfig{
+					UserSpeechTimeout: 100 * time.Millisecond,
+				})},
+			},
+		})
+		task, seen, runDone := runProcessor(t, p)
+		defer func() { task.StopWhenDone(); <-runDone }()
 
-	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
-	task.QueueFrame(frames.NewTranscriptionFrame("Hello!", "", "now"))
-	time.Sleep(50 * time.Millisecond)
-	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
+		task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
+		task.QueueFrame(frames.NewTranscriptionFrame("Hello!", "", "now"))
+		time.Sleep(50 * time.Millisecond)
+		task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
 
-	var got []string
-	for _, f := range collect(seen, 400*time.Millisecond) {
-		switch f.(type) {
-		case *frames.VADUserStartedSpeakingFrame, *frames.UserStartedSpeakingFrame,
-			*frames.InterruptionFrame, *frames.TranscriptionFrame,
-			*frames.VADUserStoppedSpeakingFrame, *frames.UserStoppedSpeakingFrame:
-			got = append(got, fmt.Sprintf("%T", f))
+		var got []string
+		for _, f := range collect(seen, 400*time.Millisecond) {
+			switch f.(type) {
+			case *frames.VADUserStartedSpeakingFrame, *frames.UserStartedSpeakingFrame,
+				*frames.InterruptionFrame, *frames.TranscriptionFrame,
+				*frames.VADUserStoppedSpeakingFrame, *frames.UserStoppedSpeakingFrame:
+				got = append(got, fmt.Sprintf("%T", f))
+			}
 		}
-	}
-	want := []string{
-		"*frames.VADUserStartedSpeakingFrame", "*frames.UserStartedSpeakingFrame",
-		"*frames.InterruptionFrame", "*frames.TranscriptionFrame",
-		"*frames.VADUserStoppedSpeakingFrame", "*frames.UserStoppedSpeakingFrame",
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("frames = %v, want %v", got, want)
-	}
+		want := []string{
+			"*frames.VADUserStartedSpeakingFrame", "*frames.UserStartedSpeakingFrame",
+			"*frames.InterruptionFrame", "*frames.TranscriptionFrame",
+			"*frames.VADUserStoppedSpeakingFrame", "*frames.UserStoppedSpeakingFrame",
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("frames = %v, want %v", got, want)
+		}
+	})
 }
 
 // A stop strategy that ends the turn before the stop timeout leaves the
 // timeout out of it.
 func TestUserTurnProcessorStopStrategyEndsTheTurnBeforeTheTimeout(t *testing.T) {
-	p := turns.NewUserTurnProcessor(turns.Config{
-		Strategies: turns.UserTurnStrategies{
-			Stop: []turns.StopStrategy{turns.NewSpeechTimeoutStop(turns.SpeechTimeoutConfig{
-				UserSpeechTimeout: 100 * time.Millisecond,
-			})},
-		},
-		StopTimeout: 300 * time.Millisecond,
-	})
-	stopped := make(chan struct{}, 1)
-	timedOut := make(chan struct{}, 1)
-	event.On(p.Events(), turns.EventUserTurnStopped, func(context.Context, turns.StopStrategy) {
+	synctest.Test(t, func(t *testing.T) {
+		p := turns.NewUserTurnProcessor(turns.Config{
+			Strategies: turns.UserTurnStrategies{
+				Stop: []turns.StopStrategy{turns.NewSpeechTimeoutStop(turns.SpeechTimeoutConfig{
+					UserSpeechTimeout: 100 * time.Millisecond,
+				})},
+			},
+			StopTimeout: 300 * time.Millisecond,
+		})
+		stopped := make(chan struct{}, 1)
+		timedOut := make(chan struct{}, 1)
+		event.On(p.Events(), turns.EventUserTurnStopped, func(context.Context, turns.StopStrategy) {
+			select {
+			case stopped <- struct{}{}:
+			default:
+			}
+		})
+		event.OnSignal(p.Events(), turns.EventUserTurnStopTimeout, func(context.Context) {
+			select {
+			case timedOut <- struct{}{}:
+			default:
+			}
+		})
+		task, _, runDone := runProcessor(t, p)
+		defer func() { task.StopWhenDone(); <-runDone }()
+
+		task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
+		task.QueueFrame(frames.NewTranscriptionFrame("Hello!", "", "now"))
+		task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
+
 		select {
-		case stopped <- struct{}{}:
-		default:
+		case <-stopped:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the turn never stopped")
+		}
+		select {
+		case <-timedOut:
+			t.Error("the stop timeout ended a turn the stop strategy had ended")
+		case <-time.After(400 * time.Millisecond):
 		}
 	})
-	event.OnSignal(p.Events(), turns.EventUserTurnStopTimeout, func(context.Context) {
-		select {
-		case timedOut <- struct{}{}:
-		default:
-		}
-	})
-	task, _, runDone := runProcessor(t, p)
-	defer func() { task.StopWhenDone(); <-runDone }()
-
-	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
-	task.QueueFrame(frames.NewTranscriptionFrame("Hello!", "", "now"))
-	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
-
-	select {
-	case <-stopped:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the turn never stopped")
-	}
-	select {
-	case <-timedOut:
-		t.Error("the stop timeout ended a turn the stop strategy had ended")
-	case <-time.After(400 * time.Millisecond):
-	}
 }
 
 // With a user aggregator downstream, the proposal is resolved once: the
 // processor consumes it, and the aggregator adopts the turn frames it emitted.
 func TestUserTurnProcessorResolvesAProposalOnceWithAnAggregatorDownstream(t *testing.T) {
-	p := turns.NewUserTurnProcessor(turns.Config{
-		Strategies: turns.ExternalStrategies(turns.ExternalStrategiesConfig{}),
-	})
-	agg := aggregators.New(frames.NewLLMContext(""), aggregators.WithTurns(turns.Config{
-		Strategies: turns.ExternalStrategies(turns.ExternalStrategiesConfig{}),
-	}))
-	task, seen, runDone := runProcessor(t, p, agg.User())
-	defer func() { task.StopWhenDone(); <-runDone }()
+	synctest.Test(t, func(t *testing.T) {
+		p := turns.NewUserTurnProcessor(turns.Config{
+			Strategies: turns.ExternalStrategies(turns.ExternalStrategiesConfig{}),
+		})
+		agg := aggregators.New(frames.NewLLMContext(""), aggregators.WithTurns(turns.Config{
+			Strategies: turns.ExternalStrategies(turns.ExternalStrategiesConfig{}),
+		}))
+		task, seen, runDone := runProcessor(t, p, agg.User())
+		defer func() { task.StopWhenDone(); <-runDone }()
 
-	task.QueueFrame(frames.NewProposedUserStartedSpeakingFrame())
-	task.QueueFrame(frames.NewTranscriptionFrame("Hello!", "", "now"))
-	task.QueueFrame(frames.NewProposedUserStoppedSpeakingFrame())
+		task.QueueFrame(frames.NewProposedUserStartedSpeakingFrame())
+		task.QueueFrame(frames.NewTranscriptionFrame("Hello!", "", "now"))
+		task.QueueFrame(frames.NewProposedUserStoppedSpeakingFrame())
 
-	counts := map[string]int{}
-	for _, f := range collect(seen, time.Second) {
-		counts[fmt.Sprintf("%T", f)]++
-	}
-	for name, want := range map[string]int{
-		"*frames.UserStartedSpeakingFrame":         1,
-		"*frames.UserStoppedSpeakingFrame":         1,
-		"*frames.InterruptionFrame":                1,
-		"*frames.ProposedUserStartedSpeakingFrame": 0,
-		"*frames.ProposedUserStoppedSpeakingFrame": 0,
-	} {
-		if counts[name] != want {
-			t.Errorf("%s reached the end %d times, want %d", name, counts[name], want)
+		counts := map[string]int{}
+		for _, f := range collect(seen, time.Second) {
+			counts[fmt.Sprintf("%T", f)]++
 		}
-	}
+		for name, want := range map[string]int{
+			"*frames.UserStartedSpeakingFrame":         1,
+			"*frames.UserStoppedSpeakingFrame":         1,
+			"*frames.InterruptionFrame":                1,
+			"*frames.ProposedUserStartedSpeakingFrame": 0,
+			"*frames.ProposedUserStoppedSpeakingFrame": 0,
+		} {
+			if counts[name] != want {
+				t.Errorf("%s reached the end %d times, want %d", name, counts[name], want)
+			}
+		}
+	})
 }

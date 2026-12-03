@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -87,73 +88,79 @@ func startedWorker(t *testing.T) (w *Worker, finished func() []frames.Frame, sto
 // the run is over, and neither is anything watching the worker. The frame goes
 // straight into the pipeline instead, carrying the reason that was asked for.
 func TestContextEndReportsFinishedWhenACancelWasAlreadyAskedFor(t *testing.T) {
-	w, finished, stop := startedWorker(t)
-	defer stop()
+	synctest.Test(t, func(t *testing.T) {
+		w, finished, stop := startedWorker(t)
+		defer stop()
 
-	// Exactly the state the runner leaves behind when it cancels a worker as the
-	// process is shutting down: the request is in, its frame is in the queue, and
-	// the run loop has stopped draining.
-	w.mu.Lock()
-	w.canceling = true
-	w.cancelReason = "hung up"
-	w.mu.Unlock()
+		// Exactly the state the runner leaves behind when it cancels a worker as the
+		// process is shutting down: the request is in, its frame is in the queue, and
+		// the run loop has stopped draining.
+		w.mu.Lock()
+		w.canceling = true
+		w.cancelReason = "hung up"
+		w.mu.Unlock()
 
-	ended := w.cancelOnContextEnd(context.Background())
+		ended := w.cancelOnContextEnd(context.Background())
 
-	cancelFrame, ok := ended.(*frames.CancelFrame)
-	if !ok {
-		t.Fatalf("the run ended on %T, want a CancelFrame", ended)
-	}
-	if cancelFrame.Reason != "hung up" {
-		t.Errorf("reason = %q, want the one the cancellation was asked for", cancelFrame.Reason)
-	}
-	got := finished()
-	if len(got) != 1 {
-		t.Fatalf("the pipeline reported finished %d times, want once", len(got))
-	}
-	if _, ok := got[0].(*frames.CancelFrame); !ok {
-		t.Errorf("finished on %T, want a CancelFrame", got[0])
-	}
+		cancelFrame, ok := ended.(*frames.CancelFrame)
+		if !ok {
+			t.Fatalf("the run ended on %T, want a CancelFrame", ended)
+		}
+		if cancelFrame.Reason != "hung up" {
+			t.Errorf("reason = %q, want the one the cancellation was asked for", cancelFrame.Reason)
+		}
+		got := finished()
+		if len(got) != 1 {
+			t.Fatalf("the pipeline reported finished %d times, want once", len(got))
+		}
+		if _, ok := got[0].(*frames.CancelFrame); !ok {
+			t.Errorf("finished on %T, want a CancelFrame", got[0])
+		}
+	})
 }
 
 // TestContextEndDoesNotSendASecondCancelFrame covers the run's context ending
 // while a CancelFrame it already sent is still traveling: the pipeline has been
 // told, so it is waited out rather than told again.
 func TestContextEndDoesNotSendASecondCancelFrame(t *testing.T) {
-	w, finished, stop := startedWorker(t)
-	defer stop()
+	synctest.Test(t, func(t *testing.T) {
+		w, finished, stop := startedWorker(t)
+		defer stop()
 
-	// What the run loop leaves behind when its own wait is cut short.
-	sent := frames.NewCancelFrame()
-	sent.Reason = "already going"
-	w.mu.Lock()
-	w.canceling = true
-	w.cancelFrame = sent
-	w.mu.Unlock()
+		// What the run loop leaves behind when its own wait is cut short.
+		sent := frames.NewCancelFrame()
+		sent.Reason = "already going"
+		w.mu.Lock()
+		w.canceling = true
+		w.cancelFrame = sent
+		w.mu.Unlock()
 
-	ended := w.cancelOnContextEnd(context.Background())
+		ended := w.cancelOnContextEnd(context.Background())
 
-	if ended != frames.Frame(sent) {
-		t.Errorf("the run ended on %v, want the frame already sent", ended)
-	}
-	if got := finished(); len(got) != 1 {
-		t.Fatalf("the pipeline reported finished %d times, want once", len(got))
-	}
+		if ended != frames.Frame(sent) {
+			t.Errorf("the run ended on %v, want the frame already sent", ended)
+		}
+		if got := finished(); len(got) != 1 {
+			t.Fatalf("the pipeline reported finished %d times, want once", len(got))
+		}
+	})
 }
 
 // TestThePipelineFinishesOnce covers the report being made once however often
 // the paths that make it are reached.
 func TestThePipelineFinishesOnce(t *testing.T) {
-	w, finished, stop := startedWorker(t)
-	defer stop()
-	ctx := context.Background()
+	synctest.Test(t, func(t *testing.T) {
+		w, finished, stop := startedWorker(t)
+		defer stop()
+		ctx := context.Background()
 
-	w.callPipelineFinished(ctx, frames.NewCancelFrame())
-	w.callPipelineFinished(ctx, frames.NewCancelFrame())
-	w.callPipelineFinished(ctx, frames.NewEndFrame())
-	w.Registry.Cleanup(ctx)
+		w.callPipelineFinished(ctx, frames.NewCancelFrame())
+		w.callPipelineFinished(ctx, frames.NewCancelFrame())
+		w.callPipelineFinished(ctx, frames.NewEndFrame())
+		w.Registry.Cleanup(ctx)
 
-	if got := finished(); len(got) != 1 {
-		t.Errorf("the pipeline reported finished %d times, want once", len(got))
-	}
+		if got := finished(); len(got) != 1 {
+			t.Errorf("the pipeline reported finished %d times, want once", len(got))
+		}
+	})
 }

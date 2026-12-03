@@ -17,6 +17,7 @@ import (
 // TestOnParticipantDisconnectedDeliversWhoLeftFirst checks a departure before
 // the handler is registered is held, like an arrival.
 func TestOnParticipantDisconnectedDeliversWhoLeftFirst(t *testing.T) {
+	t.Parallel()
 	c := &Connection{}
 	c.deliverParticipantLeft("first")
 	var got []string
@@ -31,8 +32,9 @@ func TestOnParticipantDisconnectedDeliversWhoLeftFirst(t *testing.T) {
 // conversation on: a participant joining raises the participant and client
 // events, and leaving raises their counterparts and the left event.
 func TestClientEventsFollowParticipants(t *testing.T) {
+	t.Parallel()
 	conn := &Connection{}
-	tr := NewTransport(conn, transport.DefaultParams())
+	tr := newTransport(conn, transport.DefaultParams())
 
 	var mu sync.Mutex
 	var got []string
@@ -101,8 +103,9 @@ func TestClientEventsFollowParticipants(t *testing.T) {
 // fires once until the room empties, and data packets: every one is raised as
 // data received, and a JSON object also as an app message.
 func TestFirstParticipantAndDataEvents(t *testing.T) {
+	t.Parallel()
 	conn := &Connection{}
-	tr := NewTransport(conn, transport.DefaultParams())
+	tr := newTransport(conn, transport.DefaultParams())
 
 	firsts := make(chan string, 4)
 	data := make(chan string, 4)
@@ -233,8 +236,9 @@ func awaitEvent[T any](t *testing.T, ch chan T, what string) T {
 // keypad key also enters the pipeline as an InputDTMFFrame; one that is not is
 // raised but goes no further.
 func TestDTMFIsRaisedAndPushed(t *testing.T) {
+	t.Parallel()
 	conn := &Connection{}
-	tr := NewTransport(conn, transport.DefaultParams())
+	tr := newTransport(conn, transport.DefaultParams())
 	raised := make(chan DTMFEvent, 4)
 	event.On(tr.Events(), EventDTMF, func(_ context.Context, e DTMFEvent) { raised <- e })
 	log := runInput(t, tr)
@@ -264,8 +268,9 @@ func TestDTMFIsRaisedAndPushed(t *testing.T) {
 // as it changes, and the disconnect, once, after the handlers that run before
 // it.
 func TestRoomEventsAreRaised(t *testing.T) {
+	t.Parallel()
 	conn := &Connection{}
-	tr := NewTransport(conn, transport.DefaultParams())
+	tr := newTransport(conn, transport.DefaultParams())
 	got := make(chan string, 16)
 	tr.Events().Add(EventConnected, func(context.Context, any, ...any) { got <- "connected" })
 	event.On(tr.Events(), EventAudioTrackUnsubscribed, func(_ context.Context, id string) {
@@ -291,8 +296,8 @@ func TestRoomEventsAreRaised(t *testing.T) {
 	}
 
 	// The server closing the room is reported once, however often it says so.
-	conn.reportDisconnected()
-	conn.reportDisconnected()
+	conn.roomDisconnected()
+	conn.roomDisconnected()
 	if e := awaitEvent(t, got, "disconnected"); e != "disconnected" {
 		t.Errorf("event = %q, want disconnected", e)
 	}

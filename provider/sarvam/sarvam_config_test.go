@@ -10,6 +10,7 @@ import (
 
 // TestConfigValidateSTT pins which STTConfig fields the provider requires.
 func TestConfigValidateSTT(t *testing.T) {
+	t.Parallel()
 	providertest.Configs(t, []providertest.ConfigCase{
 		{Name: "missing API key", Cfg: sarvam.STTConfig{}, Valid: false},
 		{Name: "API key only", Cfg: sarvam.STTConfig{APIKey: "k"}, Valid: true},
@@ -22,6 +23,7 @@ func TestConfigValidateSTT(t *testing.T) {
 
 // TestConfigValidateTTS pins which TTSConfig fields the provider requires.
 func TestConfigValidateTTS(t *testing.T) {
+	t.Parallel()
 	providertest.Configs(t, []providertest.ConfigCase{
 		{Name: "missing API key", Cfg: sarvam.TTSConfig{}, Valid: false},
 		{Name: "API key only", Cfg: sarvam.TTSConfig{APIKey: "k"}, Valid: true},
@@ -33,6 +35,7 @@ func TestConfigValidateTTS(t *testing.T) {
 // TestNewServices checks each constructor returns a service under the label
 // that identifies it in logs, metrics and traces.
 func TestNewServices(t *testing.T) {
+	t.Parallel()
 	providertest.Service(t, "SarvamSTT", sarvam.NewSTT(sarvam.STTConfig{APIKey: "k"}))
 	providertest.Service(t, "SarvamTTS", sarvam.NewTTS(sarvam.TTSConfig{APIKey: "k"}))
 }
@@ -40,6 +43,7 @@ func TestNewServices(t *testing.T) {
 // TestNewLLM checks the Sarvam OpenAI-compatible LLM shim wires the right
 // service name and default model into the shared client.
 func TestNewLLM(t *testing.T) {
+	t.Parallel()
 	build := func(cfg chat.LLMConfig) *sarvam.LLMService {
 		return sarvam.NewLLM(sarvam.LLMConfig{LLMConfig: cfg})
 	}
@@ -49,6 +53,7 @@ func TestNewLLM(t *testing.T) {
 // TestConfigValidateLLM pins which LLMConfig fields the provider requires: an
 // API key, a model Sarvam serves, and a reasoning effort it knows.
 func TestConfigValidateLLM(t *testing.T) {
+	t.Parallel()
 	llmConfig := func(model, effort string) sarvam.LLMConfig {
 		return sarvam.LLMConfig{APIKey: "k", Model: model, ReasoningEffort: effort}
 	}

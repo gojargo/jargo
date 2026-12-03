@@ -9,6 +9,7 @@ import (
 // TestSTTMetadataReportsTheModel checks the transcriber names the model it is
 // transcribing with, which is what labels the service's metrics and spans.
 func TestSTTMetadataReportsTheModel(t *testing.T) {
+	t.Parallel()
 	tr := newTranscriber(STTConfig{Model: "gpt-4o-mini-transcribe"}, nil, nil)
 	if got := tr.Metadata().Model; got != "gpt-4o-mini-transcribe" {
 		t.Errorf("Model = %q, want the configured model", got)

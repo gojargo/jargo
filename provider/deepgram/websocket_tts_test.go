@@ -257,6 +257,7 @@ func (c *connectionErrors) await(n int) []string {
 // A rejected API key would be rejected again on a retry, so the service gives
 // up on the first refusal.
 func TestWebsocketTTSRejectedAPIKeyMakesTheServiceUnusable(t *testing.T) {
+	t.Parallel()
 	b, s := newWebsocketTTS(auraTestConfig(refusingServer(t, http.StatusUnauthorized, "")))
 
 	_ = s.ConnectWebsocket(t.Context())
@@ -268,6 +269,7 @@ func TestWebsocketTTSRejectedAPIKeyMakesTheServiceUnusable(t *testing.T) {
 
 // A server error is worth retrying, so the service stays usable.
 func TestWebsocketTTSServerErrorLeavesTheServiceUsable(t *testing.T) {
+	t.Parallel()
 	b, s := newWebsocketTTS(auraTestConfig(refusingServer(t, http.StatusServiceUnavailable, "")))
 
 	_ = s.ConnectWebsocket(t.Context())
@@ -280,6 +282,7 @@ func TestWebsocketTTSServerErrorLeavesTheServiceUsable(t *testing.T) {
 // Deepgram's reason for refusing the handshake reaches the error and the
 // event.
 func TestWebsocketTTSRefusalReportsDeepgramsReason(t *testing.T) {
+	t.Parallel()
 	reason := "'speed' must be within documented range."
 	b, s := newWebsocketTTS(auraTestConfig(refusingServer(t, http.StatusBadRequest, reason)))
 	errs := watchConnectionErrors(b)
@@ -295,6 +298,7 @@ func TestWebsocketTTSRefusalReportsDeepgramsReason(t *testing.T) {
 // RunTTS sends the text and returns, leaving the audio to the receive loop, so
 // the service reports no processing time.
 func TestWebsocketTTSDoesNotReportProcessingMetrics(t *testing.T) {
+	t.Parallel()
 	_, baseURL := newAuraServer(t, auraServerOptions{})
 	svc, _ := newWebsocketTTS(auraTestConfig(baseURL))
 	noInitial := false
@@ -322,6 +326,7 @@ func TestWebsocketTTSDoesNotReportProcessingMetrics(t *testing.T) {
 
 // The WebSocket service formats a pronunciation exactly as the HTTP one does.
 func TestWebsocketTTSFormatsPronunciationsLikeHTTP(t *testing.T) {
+	t.Parallel()
 	want, _ := (&synthesizer{}).FormatPronunciation("Crete", "kriːt")
 	if got, _ := (&wsSynth{}).FormatPronunciation("Crete", "kriːt"); got != want {
 		t.Fatalf("the WebSocket service formats %q, want %q", got, want)
@@ -329,6 +334,7 @@ func TestWebsocketTTSFormatsPronunciationsLikeHTTP(t *testing.T) {
 }
 
 func TestWebsocketTTSValidate(t *testing.T) {
+	t.Parallel()
 	if err := (WebsocketTTSConfig{APIKey: "k"}).Validate(); err != nil {
 		t.Fatalf("valid config rejected: %v", err)
 	}
@@ -347,6 +353,7 @@ func TestWebsocketTTSValidate(t *testing.T) {
 }
 
 func TestWebsocketTTSDefaults(t *testing.T) {
+	t.Parallel()
 	cfg := WebsocketTTSConfig{APIKey: "k"}.withDefaults()
 	if cfg.Voice != "aura-2-helena-en" || cfg.BaseURL != "wss://api.deepgram.com" ||
 		cfg.SampleRate != defaultTTSSampleRate || cfg.Encoding != "linear16" {
@@ -367,6 +374,7 @@ func TestWebsocketTTSDefaults(t *testing.T) {
 // The connection is opened on the speak path, authorized with Deepgram's token
 // scheme, with the voice as the model and the options as query parameters.
 func TestWebsocketTTSQueryParams(t *testing.T) {
+	t.Parallel()
 	server, baseURL := newAuraServer(t, auraServerOptions{})
 	cfg := auraTestConfig(baseURL)
 	cfg.Voice = "aura-2-andromeda-en"
@@ -395,6 +403,7 @@ func TestWebsocketTTSQueryParams(t *testing.T) {
 
 // Speed and the opt-out are left off the query when unset.
 func TestWebsocketTTSUnsetOptionsAreOmitted(t *testing.T) {
+	t.Parallel()
 	server, baseURL := newAuraServer(t, auraServerOptions{})
 	connectedAuraSynth(t, auraTestConfig(baseURL))
 
@@ -409,6 +418,7 @@ func TestWebsocketTTSUnsetOptionsAreOmitted(t *testing.T) {
 // A turn's text is sent as Speak, flushed once the turn ends, and its audio is
 // played and closed out by the Flushed that answers the Flush.
 func TestWebsocketTTSProtocolRoundtrip(t *testing.T) {
+	t.Parallel()
 	server, baseURL := newAuraServer(t, auraServerOptions{})
 	svc, _ := newWebsocketTTS(auraTestConfig(baseURL))
 
@@ -449,6 +459,7 @@ func TestWebsocketTTSProtocolRoundtrip(t *testing.T) {
 
 // A Warning is logged, not pushed as an error.
 func TestWebsocketTTSWarningIsNotFatal(t *testing.T) {
+	t.Parallel()
 	_, baseURL := newAuraServer(t, auraServerOptions{warning: true})
 	svc, _ := newWebsocketTTS(auraTestConfig(baseURL))
 
@@ -469,6 +480,7 @@ func TestWebsocketTTSWarningIsNotFatal(t *testing.T) {
 // An interruption while Aura is still generating sends a Clear and keeps the
 // connection.
 func TestWebsocketTTSInterruptionSendsClear(t *testing.T) {
+	t.Parallel()
 	server, baseURL := newAuraServer(t, auraServerOptions{holdFlush: true})
 	svc, _ := newWebsocketTTS(auraTestConfig(baseURL))
 
@@ -490,6 +502,7 @@ func TestWebsocketTTSInterruptionSendsClear(t *testing.T) {
 
 // A settings change reconnects with the new settings in the query.
 func TestWebsocketTTSSettingsUpdateReconnects(t *testing.T) {
+	t.Parallel()
 	server, baseURL := newAuraServer(t, auraServerOptions{})
 	_, s := connectedAuraSynth(t, auraTestConfig(baseURL))
 
@@ -515,6 +528,7 @@ func TestWebsocketTTSSettingsUpdateReconnects(t *testing.T) {
 // A voice change reconnects with the new voice, and relabels the model the
 // synthesis is reported against: Deepgram takes the voice as the model.
 func TestWebsocketTTSVoiceUpdateFollowsTheModel(t *testing.T) {
+	t.Parallel()
 	server, baseURL := newAuraServer(t, auraServerOptions{})
 	_, s := connectedAuraSynth(t, auraTestConfig(baseURL))
 
@@ -540,6 +554,7 @@ func TestWebsocketTTSVoiceUpdateFollowsTheModel(t *testing.T) {
 // A sentence that finds the connection closed opens a new one and goes out on
 // it.
 func TestWebsocketTTSRunTTSReconnectsAClosedConnection(t *testing.T) {
+	t.Parallel()
 	server, baseURL := newAuraServer(t, auraServerOptions{})
 	_, s := newWebsocketTTS(auraTestConfig(baseURL))
 	t.Cleanup(func() { s.Disconnect(context.Background()) })
@@ -569,6 +584,7 @@ func TestWebsocketTTSRunTTSReconnectsAClosedConnection(t *testing.T) {
 // A sentence that cannot get a connection yields an error in its stream rather
 // than being taken as spoken.
 func TestWebsocketTTSRunTTSWithoutAConnectionYieldsAnError(t *testing.T) {
+	t.Parallel()
 	_, s := newWebsocketTTS(auraTestConfig(refusingServer(t, http.StatusServiceUnavailable, "")))
 	t.Cleanup(func() { s.Disconnect(context.Background()) })
 

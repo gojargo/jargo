@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
+	lksdk "github.com/livekit/server-sdk-go/v2"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -83,8 +84,8 @@ const (
 	// EventDisconnected fires once the room has disconnected, whether the bot
 	// left it or the server closed it, with no argument.
 	EventDisconnected = "on_disconnected"
-	// EventBeforeDisconnect fires just before the bot leaves the room through
-	// Connection.Close, while it is still connected, with no argument. Its
+	// EventBeforeDisconnect fires just before the bot leaves the room as the
+	// pipeline stops, while it is still connected, with no argument. Its
 	// handlers run synchronously, so what they send still reaches the room.
 	EventBeforeDisconnect = "on_before_disconnect"
 	// EventDTMF fires for every key a caller presses on a SIP leg of the room,
@@ -105,8 +106,18 @@ type Client struct {
 	ID string
 }
 
-// NewTransport builds a transport over a joined LiveKit connection.
-func NewTransport(conn *Connection, params transport.Params, opts ...Option) *Transport {
+// NewTransport builds a transport for the configured LiveKit room. The transport
+// owns its connection to the room: it joins the room as the pipeline sets it up,
+// and leaves it once both its input and its output have stopped.
+func NewTransport(cfg Config, params transport.Params, opts ...Option) (*Transport, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return newTransport(newConnection(cfg, channels(params.AudioOutChannels)), params, opts...), nil
+}
+
+// newTransport builds a transport over conn.
+func newTransport(conn *Connection, params transport.Params, opts ...Option) *Transport {
 	o := options{audioInUserTracks: true}
 	for _, opt := range opts {
 		opt(&o)
@@ -127,8 +138,8 @@ func NewTransport(conn *Connection, params transport.Params, opts ...Option) *Tr
 		ev.Register(name, false)
 	}
 	ev.Register(EventBeforeDisconnect, true)
-	// The room's own lifecycle is raised whether or not a pipeline is running
-	// over it: leaving the room comes after the pipeline has stopped.
+	// The room's own lifecycle is raised whether or not the input is still
+	// reading: leaving the room comes as the pipeline stops.
 	conn.OnBeforeDisconnect(func() {
 		ev.Call(context.Background(), EventBeforeDisconnect, t.in)
 	})
@@ -140,6 +151,10 @@ func NewTransport(conn *Connection, params transport.Params, opts ...Option) *Tr
 
 // Input returns the input processor.
 func (t *Transport) Input() processor.Processor { return t.in }
+
+// Room is the LiveKit room the transport joins, for what the transport does not
+// cover itself: the room's participants, or the statistics of its connection.
+func (t *Transport) Room() *lksdk.Room { return t.in.conn.Room() }
 
 // Events returns the registry of the events the transport raises.
 func (t *Transport) Events() *event.Registry { return t.in.Events() }
@@ -226,6 +241,18 @@ func newInput(conn *Connection, params transport.Params, opts options) *inputTra
 	return in
 }
 
+// Setup joins the room, or counts the input in when the output joined it first.
+func (in *inputTransport) Setup(ctx context.Context, s processor.Setup) error {
+	if err := in.BaseInput.Setup(ctx, s); err != nil {
+		return err
+	}
+	if err := in.conn.connect(ctx); err != nil {
+		return err
+	}
+	slog.Info("livekit: input connected")
+	return nil
+}
+
 // StartReading starts the audio task, and has the connection's events handled
 // from here on.
 //
@@ -296,10 +323,10 @@ func (in *inputTransport) StartReading(ctx context.Context) error {
 		handle("on_sip_dtmf_received", func() { in.dtmfReceived(readCtx, e) })
 	})
 
-	// The bot is a participant in the room like any other, and it joined when
-	// the connection was made, which is before the pipeline was built. So the
-	// join is reported here rather than waited for: by the time a pipeline is
-	// running over this connection it has already happened.
+	// The bot is a participant in the room like any other, and it joined as the
+	// transport was set up, before frames could flow. So the join is reported
+	// here rather than waited for: by the time the input reads, it has already
+	// happened.
 	in.PushBotConnected(readCtx)
 	in.Events().Call(readCtx, EventConnected, in)
 
@@ -376,12 +403,15 @@ func (in *inputTransport) dataReceived(ctx context.Context, raw []byte, sender s
 	in.Events().Call(ctx, EventDataReceived, in, raw, sender)
 }
 
-// StopReading stops the reading tasks and waits for them.
+// StopReading lets go of the room, then stops the reading tasks and waits for
+// them. The base calls it as an end or a cancel stops the input, and again at
+// cleanup; the room is left once the output has let go of it too.
 //
 // The audio task is waited for without a bound, since the resamplers it uses
 // are closed right after; it ends as soon as it is canceled.
 func (in *inputTransport) StopReading(ctx context.Context) error {
 	ctx = context.WithoutCancel(ctx)
+	_ = in.conn.disconnect()
 	in.mu.Lock()
 	cancel := in.readCancel
 	readers := in.readerTasks
@@ -586,6 +616,37 @@ func newOutput(conn *Connection, params transport.Params) *outputTransport {
 	out := &outputTransport{conn: conn}
 	out.BaseOutput = transport.NewBaseOutput("LiveKitOutput", params, out)
 	return out
+}
+
+// Setup joins the room, or counts the output in when the input joined it first.
+func (out *outputTransport) Setup(ctx context.Context, s processor.Setup) error {
+	if err := out.BaseOutput.Setup(ctx, s); err != nil {
+		return err
+	}
+	if err := out.conn.connect(ctx); err != nil {
+		return err
+	}
+	slog.Info("livekit: output connected")
+	return nil
+}
+
+// StopWriting lets go of the room once the queued audio has been sent, before
+// the base pushes the EndFrame on. The room is left once the input has let go
+// of it too.
+func (out *outputTransport) StopWriting(context.Context, *frames.EndFrame) error {
+	return out.conn.disconnect()
+}
+
+// CancelWriting lets go of the room before the base pushes the CancelFrame on.
+func (out *outputTransport) CancelWriting(context.Context, *frames.CancelFrame) error {
+	return out.conn.disconnect()
+}
+
+// Cleanup lets go of the room for a teardown that delivered no end or cancel.
+func (out *outputTransport) Cleanup(ctx context.Context) error {
+	err := out.BaseOutput.Cleanup(ctx)
+	_ = out.conn.disconnect()
+	return err
 }
 
 // SendMessage publishes an application message to the room. The payload is

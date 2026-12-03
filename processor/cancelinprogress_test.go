@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/clock"
@@ -118,58 +119,64 @@ func texts(fs []frames.Frame) []string {
 }
 
 func TestCancelFrameInProgressKeepsTheQueue(t *testing.T) {
-	p := newCancelInProgressProcessor()
-	inProgress := frames.NewTextFrame("in progress")
-	down := runCancelInProgress(t, p,
-		inProgress,
-		100*time.Millisecond,
-		frames.NewTextFrame("queued"),
-		newCancelInProgressFrame(inProgress),
-	)
-	if got := p.results(); !slices.Equal(got, []bool{true}) {
-		t.Errorf("canceled = %v, want [true]", got)
-	}
-	if got := texts(down); !slices.Equal(got, []string{"cancel", "queued"}) {
-		t.Errorf("down = %v, want [cancel queued]", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		p := newCancelInProgressProcessor()
+		inProgress := frames.NewTextFrame("in progress")
+		down := runCancelInProgress(t, p,
+			inProgress,
+			100*time.Millisecond,
+			frames.NewTextFrame("queued"),
+			newCancelInProgressFrame(inProgress),
+		)
+		if got := p.results(); !slices.Equal(got, []bool{true}) {
+			t.Errorf("canceled = %v, want [true]", got)
+		}
+		if got := texts(down); !slices.Equal(got, []string{"cancel", "queued"}) {
+			t.Errorf("down = %v, want [cancel queued]", got)
+		}
+	})
 }
 
 func TestCancelFrameInProgressLeavesOtherFramesAlone(t *testing.T) {
-	p := newCancelInProgressProcessor()
-	queued := frames.NewTextFrame("queued")
-	down := runCancelInProgress(t, p,
-		frames.NewTextFrame("in progress"),
-		100*time.Millisecond,
-		queued,
-		newCancelInProgressFrame(queued),
-		// The two text frames take 800ms between them.
-		400*time.Millisecond,
-	)
-	if got := p.results(); !slices.Equal(got, []bool{false}) {
-		t.Errorf("canceled = %v, want [false]", got)
-	}
-	if got := texts(down); !slices.Equal(got, []string{"cancel", "in progress", "queued"}) {
-		t.Errorf("down = %v, want [cancel, in progress, queued]", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		p := newCancelInProgressProcessor()
+		queued := frames.NewTextFrame("queued")
+		down := runCancelInProgress(t, p,
+			frames.NewTextFrame("in progress"),
+			100*time.Millisecond,
+			queued,
+			newCancelInProgressFrame(queued),
+			// The two text frames take 800ms between them.
+			400*time.Millisecond,
+		)
+		if got := p.results(); !slices.Equal(got, []bool{false}) {
+			t.Errorf("canceled = %v, want [false]", got)
+		}
+		if got := texts(down); !slices.Equal(got, []string{"cancel", "in progress", "queued"}) {
+			t.Errorf("down = %v, want [cancel, in progress, queued]", got)
+		}
+	})
 }
 
 func TestAnInterruptionAfterCancelFrameInProgressStillInterrupts(t *testing.T) {
-	p := newCancelInProgressProcessor()
-	inProgress := frames.NewTextFrame("in progress")
-	down := runCancelInProgress(t, p,
-		inProgress,
-		100*time.Millisecond,
-		newCancelInProgressFrame(inProgress),
-		frames.NewTextFrame("next"),
-		100*time.Millisecond,
-		frames.NewInterruptionFrame(),
-	)
-	if got := p.results(); !slices.Equal(got, []bool{true}) {
-		t.Errorf("canceled = %v, want [true]", got)
-	}
-	if got := texts(down); !slices.Equal(got, []string{"cancel", "interruption"}) {
-		t.Errorf("down = %v, want [cancel interruption]", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		p := newCancelInProgressProcessor()
+		inProgress := frames.NewTextFrame("in progress")
+		down := runCancelInProgress(t, p,
+			inProgress,
+			100*time.Millisecond,
+			newCancelInProgressFrame(inProgress),
+			frames.NewTextFrame("next"),
+			100*time.Millisecond,
+			frames.NewInterruptionFrame(),
+		)
+		if got := p.results(); !slices.Equal(got, []bool{true}) {
+			t.Errorf("canceled = %v, want [true]", got)
+		}
+		if got := texts(down); !slices.Equal(got, []string{"cancel", "interruption"}) {
+			t.Errorf("down = %v, want [cancel interruption]", got)
+		}
+	})
 }
 
 // selfCancelingProcessor tries to cancel every text frame from that frame's own
@@ -203,17 +210,19 @@ func (p *selfCancelingProcessor) ProcessFrame(ctx context.Context, f frames.Fram
 // A frame cannot cancel itself: the attempt is an error, and the frame goes on
 // being processed.
 func TestCancelFrameInProgressRefusesAFrameCancelingItself(t *testing.T) {
-	p := newSelfCancelingProcessor()
-	down, _ := runTest(t, []processor.Processor{p},
-		[]frames.Frame{frames.NewTextFrame("first"), frames.NewTextFrame("second")}, runOptions{})
+	synctest.Test(t, func(t *testing.T) {
+		p := newSelfCancelingProcessor()
+		down, _ := runTest(t, []processor.Processor{p},
+			[]frames.Frame{frames.NewTextFrame("first"), frames.NewTextFrame("second")}, runOptions{})
 
-	p.mu.Lock()
-	errs := len(p.errs)
-	p.mu.Unlock()
-	if errs != 2 {
-		t.Errorf("got %d errors, want one for each frame", errs)
-	}
-	if got := texts(down); !slices.Equal(got, []string{"first", "second"}) {
-		t.Errorf("down = %v, want [first second]", got)
-	}
+		p.mu.Lock()
+		errs := len(p.errs)
+		p.mu.Unlock()
+		if errs != 2 {
+			t.Errorf("got %d errors, want one for each frame", errs)
+		}
+		if got := texts(down); !slices.Equal(got, []string{"first", "second"}) {
+			t.Errorf("down = %v, want [first second]", got)
+		}
+	})
 }

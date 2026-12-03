@@ -12,6 +12,7 @@ import (
 // TestTTFATStopsAtTheFirstToolCallDelta checks a tool-only turn ends TTFAT at
 // the first delta carrying the call, not after its arguments have streamed.
 func TestTTFATStopsAtTheFirstToolCallDelta(t *testing.T) {
+	t.Parallel()
 	const gap = 300 * time.Millisecond
 	const first = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\"," +
 		"\"function\":{\"name\":\"get_weather\",\"arguments\":\"\"}}]}}]}\n\n"

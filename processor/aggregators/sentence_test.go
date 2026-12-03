@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -74,154 +75,170 @@ func collectText(seen chan frames.Frame) []string {
 }
 
 func TestSentenceAggregatorHoldsUntilASentenceEnds(t *testing.T) {
-	task, seen, runDone := runProcessor(t, aggregators.NewSentence("Sentence"))
+	synctest.Test(t, func(t *testing.T) {
+		task, seen, runDone := runProcessor(t, aggregators.NewSentence("Sentence"))
 
-	task.QueueFrame(frames.NewTextFrame("Hello,"))
-	task.QueueFrame(frames.NewTextFrame(" world. "))
+		task.QueueFrame(frames.NewTextFrame("Hello,"))
+		task.QueueFrame(frames.NewTextFrame(" world. "))
 
-	got := collectText(seen)
-	if len(got) != 1 || got[0] != "Hello, world. " {
-		t.Errorf("text = %q, want the one whole sentence", got)
-	}
+		got := collectText(seen)
+		if len(got) != 1 || got[0] != "Hello, world. " {
+			t.Errorf("text = %q, want the one whole sentence", got)
+		}
 
-	task.StopWhenDone()
-	<-runDone
+		task.StopWhenDone()
+		<-runDone
+	})
 }
 
 func TestSentenceAggregatorDropsInterimTranscriptions(t *testing.T) {
-	// An interim transcription is a guess that will be revised, so folding it in
-	// would repeat what the final one says.
-	task, seen, runDone := runProcessor(t, aggregators.NewSentence("Sentence"))
+	synctest.Test(t, func(t *testing.T) {
+		// An interim transcription is a guess that will be revised, so folding it in
+		// would repeat what the final one says.
+		task, seen, runDone := runProcessor(t, aggregators.NewSentence("Sentence"))
 
-	task.QueueFrame(frames.NewInterimTranscriptionFrame("Hel", "user-1", "ts"))
-	task.QueueFrame(frames.NewTextFrame("Hello. "))
+		task.QueueFrame(frames.NewInterimTranscriptionFrame("Hel", "user-1", "ts"))
+		task.QueueFrame(frames.NewTextFrame("Hello. "))
 
-	got := collectText(seen)
-	if len(got) != 1 || got[0] != "Hello. " {
-		t.Errorf("text = %q, want the final sentence alone", got)
-	}
+		got := collectText(seen)
+		if len(got) != 1 || got[0] != "Hello. " {
+			t.Errorf("text = %q, want the final sentence alone", got)
+		}
 
-	task.StopWhenDone()
-	<-runDone
+		task.StopWhenDone()
+		<-runDone
+	})
 }
 
 func TestSentenceAggregatorFlushesWhatIsHeldAtTheEnd(t *testing.T) {
-	task, seen, runDone := runProcessor(t, aggregators.NewSentence("Sentence"))
+	synctest.Test(t, func(t *testing.T) {
+		task, seen, runDone := runProcessor(t, aggregators.NewSentence("Sentence"))
 
-	task.QueueFrame(frames.NewTextFrame("half a thought"))
-	task.StopWhenDone()
-	<-runDone
+		task.QueueFrame(frames.NewTextFrame("half a thought"))
+		task.StopWhenDone()
+		<-runDone
 
-	got := collectText(seen)
-	if len(got) != 1 || got[0] != "half a thought" {
-		t.Errorf("text = %q, want what was held to go out unfinished", got)
-	}
+		got := collectText(seen)
+		if len(got) != 1 || got[0] != "half a thought" {
+			t.Errorf("text = %q, want what was held to go out unfinished", got)
+		}
+	})
 }
 
 func TestSentenceAggregatorForwardsWhatItDoesNotGather(t *testing.T) {
-	task, seen, runDone := runProcessor(t, aggregators.NewSentence("Sentence"))
+	synctest.Test(t, func(t *testing.T) {
+		task, seen, runDone := runProcessor(t, aggregators.NewSentence("Sentence"))
 
-	task.QueueFrame(frames.NewTTSSpeakFrame("say this"))
+		task.QueueFrame(frames.NewTTSSpeakFrame("say this"))
 
-	deadline := time.After(2 * time.Second)
-	for {
-		select {
-		case f := <-seen:
-			if _, ok := f.(*frames.TTSSpeakFrame); ok {
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case f := <-seen:
+				if _, ok := f.(*frames.TTSSpeakFrame); ok {
+					task.StopWhenDone()
+					<-runDone
+					return
+				}
+			case <-deadline:
 				task.StopWhenDone()
 				<-runDone
-				return
+				t.Fatal("a frame the aggregator does not gather never reached the end")
 			}
-		case <-deadline:
-			task.StopWhenDone()
-			<-runDone
-			t.Fatal("a frame the aggregator does not gather never reached the end")
 		}
-	}
+	})
 }
 
 // TestSentenceAggregatorSplitsAStreamIntoSentences checks a paragraph fed word
 // by word comes out one sentence at a time.
 func TestSentenceAggregatorSplitsAStreamIntoSentences(t *testing.T) {
-	task, seen, runDone := runProcessor(t, aggregators.NewSentence("Sentence"))
+	synctest.Test(t, func(t *testing.T) {
+		task, seen, runDone := runProcessor(t, aggregators.NewSentence("Sentence"))
 
-	for word := range strings.SplitSeq("Hello, world. How are you? I am fine!", " ") {
-		task.QueueFrame(frames.NewTextFrame(word + " "))
-	}
-
-	got := collectText(seen)
-	want := []string{"Hello, world. ", "How are you? ", "I am fine! "}
-	if len(got) != len(want) {
-		t.Fatalf("sentences = %q, want %q", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("sentence %d = %q, want %q", i, got[i], want[i])
+		for word := range strings.SplitSeq("Hello, world. How are you? I am fine!", " ") {
+			task.QueueFrame(frames.NewTextFrame(word + " "))
 		}
-	}
 
-	task.StopWhenDone()
-	<-runDone
+		got := collectText(seen)
+		want := []string{"Hello, world. ", "How are you? ", "I am fine! "}
+		if len(got) != len(want) {
+			t.Fatalf("sentences = %q, want %q", got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("sentence %d = %q, want %q", i, got[i], want[i])
+			}
+		}
+
+		task.StopWhenDone()
+		<-runDone
+	})
 }
 
 // TestSentenceAggregatorGathersLLMTokens checks the tokens an LLM streams are
 // gathered, which is what the aggregator is placed after an LLM for, and the
 // unfinished rest goes out at the end.
 func TestSentenceAggregatorGathersLLMTokens(t *testing.T) {
-	task, seen, runDone := runProcessor(t, aggregators.NewSentence("Sentence"))
+	synctest.Test(t, func(t *testing.T) {
+		task, seen, runDone := runProcessor(t, aggregators.NewSentence("Sentence"))
 
-	task.QueueFrames([]frames.Frame{
-		frames.NewLLMTextFrame("Hello,"), frames.NewLLMTextFrame(" world."), frames.NewLLMTextFrame(" Bye"),
-	})
-	task.StopWhenDone()
-	<-runDone
+		task.QueueFrames([]frames.Frame{
+			frames.NewLLMTextFrame("Hello,"), frames.NewLLMTextFrame(" world."), frames.NewLLMTextFrame(" Bye"),
+		})
+		task.StopWhenDone()
+		<-runDone
 
-	var got []string
-	for _, f := range drainAfterGrace(seen) {
-		switch fr := f.(type) {
-		case *frames.TextFrame:
-			got = append(got, fr.Text)
-		case *frames.LLMTextFrame:
-			t.Errorf("an LLM token went past ungathered: %q", fr.Text)
+		var got []string
+		for _, f := range drainAfterGrace(seen) {
+			switch fr := f.(type) {
+			case *frames.TextFrame:
+				got = append(got, fr.Text)
+			case *frames.LLMTextFrame:
+				t.Errorf("an LLM token went past ungathered: %q", fr.Text)
+			}
 		}
-	}
-	if len(got) != 2 || got[0] != "Hello, world." || got[1] != " Bye" {
-		t.Errorf("text = %q, want the sentence, then the rest at the end", got)
-	}
+		if len(got) != 2 || got[0] != "Hello, world." || got[1] != " Bye" {
+			t.Errorf("text = %q, want the sentence, then the rest at the end", got)
+		}
+	})
 }
 
 // TestSentenceAggregatorGathersTranscriptions checks a final transcription is
 // gathered and an eager one, which the final one will repeat, is dropped.
 func TestSentenceAggregatorGathersTranscriptions(t *testing.T) {
-	task, seen, runDone := runProcessor(t, aggregators.NewSentence("Sentence"))
+	synctest.Test(t, func(t *testing.T) {
+		task, seen, runDone := runProcessor(t, aggregators.NewSentence("Sentence"))
 
-	task.QueueFrame(frames.NewEagerTranscriptionFrame("book a", "user-1", "ts"))
-	task.QueueFrame(frames.NewTranscriptionFrame("Book a flight.", "user-1", "ts"))
+		task.QueueFrame(frames.NewEagerTranscriptionFrame("book a", "user-1", "ts"))
+		task.QueueFrame(frames.NewTranscriptionFrame("Book a flight.", "user-1", "ts"))
 
-	got := collectText(seen)
-	if len(got) != 1 || got[0] != "Book a flight." {
-		t.Errorf("text = %q, want the final transcription as a sentence", got)
-	}
+		got := collectText(seen)
+		if len(got) != 1 || got[0] != "Book a flight." {
+			t.Errorf("text = %q, want the final transcription as a sentence", got)
+		}
 
-	task.StopWhenDone()
-	<-runDone
+		task.StopWhenDone()
+		<-runDone
+	})
 }
 
 // TestSentenceAggregatorDropsAHalfSentenceOnAnInterruption checks a sentence cut
 // off by an interruption is dropped rather than joined to the next one.
 func TestSentenceAggregatorDropsAHalfSentenceOnAnInterruption(t *testing.T) {
-	task, seen, runDone := runProcessor(t, aggregators.NewSentence("Sentence"))
+	synctest.Test(t, func(t *testing.T) {
+		task, seen, runDone := runProcessor(t, aggregators.NewSentence("Sentence"))
 
-	task.QueueFrame(frames.NewLLMTextFrame("Let me check the"))
-	awaitNothing(seen)
-	task.QueueFrame(frames.NewInterruptionFrame())
-	task.QueueFrame(frames.NewLLMTextFrame("Okay."))
+		task.QueueFrame(frames.NewLLMTextFrame("Let me check the"))
+		awaitNothing(seen)
+		task.QueueFrame(frames.NewInterruptionFrame())
+		task.QueueFrame(frames.NewLLMTextFrame("Okay."))
 
-	got := collectText(seen)
-	if len(got) != 1 || got[0] != "Okay." {
-		t.Errorf("text = %q, want only the sentence said after the interruption", got)
-	}
+		got := collectText(seen)
+		if len(got) != 1 || got[0] != "Okay." {
+			t.Errorf("text = %q, want only the sentence said after the interruption", got)
+		}
 
-	task.StopWhenDone()
-	<-runDone
+		task.StopWhenDone()
+		<-runDone
+	})
 }

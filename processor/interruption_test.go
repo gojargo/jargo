@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/gojargo/jargo/clock"
 	"github.com/gojargo/jargo/frames"
@@ -95,70 +96,76 @@ func isInterruption(f frames.Frame) bool {
 // inside a processor reaches the processors on either side of it, so neither
 // half of the pipeline is left carrying on with the turn that was cut off.
 func TestBroadcastInterruptionGoesBothWays(t *testing.T) {
-	ctx := t.Context()
-	up, mid, down := newSink("Up"), newInterrupter(), newSink("Down")
-	linkChain(t, ctx, processor.Setup{Clock: clock.NewSystem()}, up, mid, down)
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		up, mid, down := newSink("Up"), newInterrupter(), newSink("Down")
+		linkChain(t, ctx, processor.Setup{Clock: clock.NewSystem()}, up, mid, down)
 
-	queue(t, ctx, up, frames.NewStartFrame())
-	queue(t, ctx, up, frames.NewTextFrame("cut me off"))
+		queue(t, ctx, up, frames.NewStartFrame())
+		queue(t, ctx, up, frames.NewTextFrame("cut me off"))
 
-	if !waitFor(t, func() bool {
-		return up.counts(isInterruption) == 1 && down.counts(isInterruption) == 1
-	}) {
-		t.Fatalf("interruptions seen: %d upstream, %d downstream, want one each way",
-			up.counts(isInterruption), down.counts(isInterruption))
-	}
+		if !waitFor(t, func() bool {
+			return up.counts(isInterruption) == 1 && down.counts(isInterruption) == 1
+		}) {
+			t.Fatalf("interruptions seen: %d upstream, %d downstream, want one each way",
+				up.counts(isInterruption), down.counts(isInterruption))
+		}
+	})
 }
 
 // TestBroadcastInterruptionAllowsSubsequentCode checks that interrupting does
 // not cancel the caller. A processor interrupts in order to say something in
 // place of what it cut off, so it has to still be running afterwards.
 func TestBroadcastInterruptionAllowsSubsequentCode(t *testing.T) {
-	ctx := t.Context()
-	up, mid, down := newSink("Up"), newInterrupter(), newSink("Down")
-	linkChain(t, ctx, processor.Setup{Clock: clock.NewSystem()}, up, mid, down)
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		up, mid, down := newSink("Up"), newInterrupter(), newSink("Down")
+		linkChain(t, ctx, processor.Setup{Clock: clock.NewSystem()}, up, mid, down)
 
-	queue(t, ctx, up, frames.NewStartFrame())
-	queue(t, ctx, up, frames.NewTextFrame("cut me off"))
+		queue(t, ctx, up, frames.NewStartFrame())
+		queue(t, ctx, up, frames.NewTextFrame("cut me off"))
 
-	isUrgent := func(f frames.Frame) bool {
-		_, ok := f.(*frames.OutputTransportMessageUrgentFrame)
-		return ok
-	}
-	if !waitFor(t, func() bool { return down.counts(isUrgent) == 1 }) {
-		t.Fatal("the frame pushed after the interruption never arrived")
-	}
-	if !mid.carriedOn() {
-		t.Error("the code after the interruption did not run")
-	}
+		isUrgent := func(f frames.Frame) bool {
+			_, ok := f.(*frames.OutputTransportMessageUrgentFrame)
+			return ok
+		}
+		if !waitFor(t, func() bool { return down.counts(isUrgent) == 1 }) {
+			t.Fatal("the frame pushed after the interruption never arrived")
+		}
+		if !mid.carriedOn() {
+			t.Error("the code after the interruption did not run")
+		}
+	})
 }
 
 // TestBroadcastInterruptionDropsQueuedWork checks that the work a processor had
 // queued behind the frame it is handling is dropped, which is the point of
 // interrupting: what was queued belongs to the turn that was cut off.
 func TestBroadcastInterruptionDropsQueuedWork(t *testing.T) {
-	ctx := t.Context()
-	h := newHolder()
-	if err := h.Setup(ctx, processor.Setup{Clock: clock.NewSystem()}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = h.Cleanup(context.Background()) })
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		h := newHolder()
+		if err := h.Setup(ctx, processor.Setup{Clock: clock.NewSystem()}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = h.Cleanup(context.Background()) })
 
-	queue(t, ctx, h, frames.NewStartFrame())
-	queue(t, ctx, h, frames.NewTextFrame("held"))
-	<-h.entered
+		queue(t, ctx, h, frames.NewStartFrame())
+		queue(t, ctx, h, frames.NewTextFrame("held"))
+		<-h.entered
 
-	queue(t, ctx, h, frames.NewTextFrame("queued behind it"))
-	isText := func(f frames.Frame) bool { _, ok := f.(*frames.TextFrame); return ok }
-	if !waitFor(t, func() bool { return h.HasQueuedFrame(isText) }) {
-		t.Fatal("the frame never reached the in-order queue")
-	}
+		queue(t, ctx, h, frames.NewTextFrame("queued behind it"))
+		isText := func(f frames.Frame) bool { _, ok := f.(*frames.TextFrame); return ok }
+		if !waitFor(t, func() bool { return h.HasQueuedFrame(isText) }) {
+			t.Fatal("the frame never reached the in-order queue")
+		}
 
-	if err := h.BroadcastInterruption(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if h.HasQueuedFrame(isText) {
-		t.Error("the queued frame survived the interruption")
-	}
-	close(h.release)
+		if err := h.BroadcastInterruption(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if h.HasQueuedFrame(isText) {
+			t.Error("the queued frame survived the interruption")
+		}
+		close(h.release)
+	})
 }

@@ -11,6 +11,7 @@ import (
 // TestTTSSettingsSeed checks the store opens on what the service was built with,
 // so an update is compared against the real configuration rather than nothing.
 func TestTTSSettingsSeed(t *testing.T) {
+	t.Parallel()
 	speed := 1.2
 	s := newSynthesizer(ttsDefaults(Config{
 		APIKey:              "k",
@@ -41,6 +42,7 @@ func TestTTSSettingsSeed(t *testing.T) {
 // TestTTSSettingsReachTheRequest checks a changed setting goes out on the next
 // synthesis rather than the value the service was built with.
 func TestTTSSettingsReachTheRequest(t *testing.T) {
+	t.Parallel()
 	endpoint, seen := ttsServer(t, []map[string]any{{"type": "done"}})
 	s := newSynthesizer(ttsConfig(endpoint))
 	s.live.Voice = settings.Set("voice-2")
@@ -75,6 +77,7 @@ func TestTTSSettingsReachTheRequest(t *testing.T) {
 // context, so a change to any of them opens a new one: the rest of the turn is
 // spoken with the new settings, and what was already sent finishes as it was.
 func TestTTSSettingsRotateTheContext(t *testing.T) {
+	t.Parallel()
 	s := newSynthesizer(ttsDefaults(Config{APIKey: "k", VoiceID: testVoiceID}))
 	host := &ttsHost{}
 	s.SetAudioContextHost(host)
@@ -93,6 +96,7 @@ func TestTTSSettingsRotateTheContext(t *testing.T) {
 // A setting that goes out on every request needs no new context: the next
 // sentence carries it.
 func TestTTSSettingsThatNeedNoNewContext(t *testing.T) {
+	t.Parallel()
 	s := newSynthesizer(ttsDefaults(Config{APIKey: "k", VoiceID: testVoiceID}))
 	host := &ttsHost{}
 	s.SetAudioContextHost(host)
@@ -109,6 +113,7 @@ func TestTTSSettingsThatNeedNoNewContext(t *testing.T) {
 // TestTTSServiceLanguage checks a language given neutrally is stored under
 // Cartesia's own code, so the same language does not read as a change.
 func TestTTSServiceLanguage(t *testing.T) {
+	t.Parallel()
 	s := newSynthesizer(ttsDefaults(Config{APIKey: "k", VoiceID: testVoiceID}))
 	namer, ok := any(s).(tts.LanguageNamer)
 	if !ok {

@@ -10,6 +10,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -135,120 +136,134 @@ func (h *silenceHarness) errors() []*frames.ErrorFrame {
 // Nothing else marks the end of one that never played audio, so this error is
 // all anything waiting on the bot to speak has to go on.
 func TestTheFirstSilentContextIsReported(t *testing.T) {
-	h := newSilenceHarness(t, 3, newSilentSynth())
-	h.speak("one")
+	synctest.Test(t, func(t *testing.T) {
+		h := newSilenceHarness(t, 3, newSilentSynth())
+		h.speak("one")
 
-	if errs := h.errors(); len(errs) != 1 {
-		t.Fatalf("errors = %d, want 1: %v", len(errs), errs)
-	}
-	if !h.base.Usable() {
-		t.Error("one silent context wrote the service off, want it still usable")
-	}
+		if errs := h.errors(); len(errs) != 1 {
+			t.Fatalf("errors = %d, want 1: %v", len(errs), errs)
+		}
+		if !h.base.Usable() {
+			t.Error("one silent context wrote the service off, want it still usable")
+		}
+	})
 }
 
 // TestSilenceUnderTheLimitLeavesTheServiceUsable checks each silent context is
 // reported as it happens, so a first turn that never speaks is something
 // application code can act on right away.
 func TestSilenceUnderTheLimitLeavesTheServiceUsable(t *testing.T) {
-	h := newSilenceHarness(t, 3, newSilentSynth())
-	h.speak("one", "two")
+	synctest.Test(t, func(t *testing.T) {
+		h := newSilenceHarness(t, 3, newSilentSynth())
+		h.speak("one", "two")
 
-	if !h.base.Usable() {
-		t.Error("two silent contexts wrote the service off, want it still usable")
-	}
-	errs := h.errors()
-	if len(errs) != 2 {
-		t.Fatalf("errors = %d, want 2: %v", len(errs), errs)
-	}
-	for i, ef := range errs {
-		if ef.Source == nil || ef.Source.Name() != h.base.Name() {
-			t.Errorf("error %d came from %v, want the service", i, ef.Source)
+		if !h.base.Usable() {
+			t.Error("two silent contexts wrote the service off, want it still usable")
 		}
-		if !ef.Source.Usable() {
-			t.Errorf("error %d reported the service unusable", i)
+		errs := h.errors()
+		if len(errs) != 2 {
+			t.Fatalf("errors = %d, want 2: %v", len(errs), errs)
 		}
-	}
+		for i, ef := range errs {
+			if ef.Source == nil || ef.Source.Name() != h.base.Name() {
+				t.Errorf("error %d came from %v, want the service", i, ef.Source)
+			}
+			if !ef.Source.Usable() {
+				t.Errorf("error %d reported the service unusable", i)
+			}
+		}
+	})
 }
 
 // TestConsecutiveSilentContextsWriteOffTheService checks the context that
 // reaches the limit reports the permanent error in place of the recoverable one,
 // so each silent context is reported once.
 func TestConsecutiveSilentContextsWriteOffTheService(t *testing.T) {
-	h := newSilenceHarness(t, 2, newSilentSynth())
-	h.speak("one", "two")
+	synctest.Test(t, func(t *testing.T) {
+		h := newSilenceHarness(t, 2, newSilentSynth())
+		h.speak("one", "two")
 
-	if h.base.Usable() {
-		t.Error("the service is still usable after reaching the limit")
-	}
-	errs := h.errors()
-	if len(errs) != 2 {
-		t.Fatalf("errors = %d, want 2: %v", len(errs), errs)
-	}
-	// Already written off by the time the last error is seen, which is what
-	// tells application code the error is not a transient one.
-	if errs[len(errs)-1].Source.Usable() {
-		t.Error("the last error reported the service as still usable")
-	}
+		if h.base.Usable() {
+			t.Error("the service is still usable after reaching the limit")
+		}
+		errs := h.errors()
+		if len(errs) != 2 {
+			t.Fatalf("errors = %d, want 2: %v", len(errs), errs)
+		}
+		// Already written off by the time the last error is seen, which is what
+		// tells application code the error is not a transient one.
+		if errs[len(errs)-1].Source.Usable() {
+			t.Error("the last error reported the service as still usable")
+		}
+	})
 }
 
 // TestAudioResetsTheSilentCount puts silence either side of an utterance that
 // does produce audio. Without the reset the two silent ones together would
 // reach the limit.
 func TestAudioResetsTheSilentCount(t *testing.T) {
-	h := newSilenceHarness(t, 2, newSilentSynth(2))
-	h.speak("silent", "spoken", "silent again")
+	synctest.Test(t, func(t *testing.T) {
+		h := newSilenceHarness(t, 2, newSilentSynth(2))
+		h.speak("silent", "spoken", "silent again")
 
-	if !h.base.Usable() {
-		t.Error("the run of silence was not reset by the utterance that spoke")
-	}
-	if errs := h.errors(); len(errs) != 2 {
-		t.Fatalf("errors = %d, want 2, one per silent context: %v", len(errs), errs)
-	}
+		if !h.base.Usable() {
+			t.Error("the run of silence was not reset by the utterance that spoke")
+		}
+		if errs := h.errors(); len(errs) != 2 {
+			t.Fatalf("errors = %d, want 2, one per silent context: %v", len(errs), errs)
+		}
+	})
 }
 
 // TestZeroLimitReportsSilenceWithoutWritingTheServiceOff checks silence is
 // reported however long it goes on, but never costs the service its usability.
 func TestZeroLimitReportsSilenceWithoutWritingTheServiceOff(t *testing.T) {
-	h := newSilenceHarness(t, 0, newSilentSynth())
-	h.speak("one", "two", "three", "four")
+	synctest.Test(t, func(t *testing.T) {
+		h := newSilenceHarness(t, 0, newSilentSynth())
+		h.speak("one", "two", "three", "four")
 
-	if !h.base.Usable() {
-		t.Error("a zero limit wrote the service off")
-	}
-	if errs := h.errors(); len(errs) != 4 {
-		t.Fatalf("errors = %d, want 4: %v", len(errs), errs)
-	}
+		if !h.base.Usable() {
+			t.Error("a zero limit wrote the service off")
+		}
+		if errs := h.errors(); len(errs) != 4 {
+			t.Fatalf("errors = %d, want 4: %v", len(errs), errs)
+		}
+	})
 }
 
 // TestTheServiceIsWrittenOffOnce checks an unusable service is no longer given
 // work, so its silent contexts say nothing new and are not reported again.
 func TestTheServiceIsWrittenOffOnce(t *testing.T) {
-	h := newSilenceHarness(t, 1, newSilentSynth())
-	h.speak("one", "two", "three")
+	synctest.Test(t, func(t *testing.T) {
+		h := newSilenceHarness(t, 1, newSilentSynth())
+		h.speak("one", "two", "three")
 
-	if errs := h.errors(); len(errs) != 1 {
-		t.Fatalf("errors = %d, want 1: %v", len(errs), errs)
-	}
+		if errs := h.errors(); len(errs) != 1 {
+			t.Fatalf("errors = %d, want 1: %v", len(errs), errs)
+		}
+	})
 }
 
 // TestBecomingUsableAgainClearsTheSilentCount checks the count starts over once
 // whatever silenced the service has been dealt with.
 func TestBecomingUsableAgainClearsTheSilentCount(t *testing.T) {
-	h := newSilenceHarness(t, 2, newSilentSynth())
-	h.speak("one")
+	synctest.Test(t, func(t *testing.T) {
+		h := newSilenceHarness(t, 2, newSilentSynth())
+		h.speak("one")
 
-	if errs := h.errors(); len(errs) != 1 {
-		t.Fatalf("errors = %d, want 1: %v", len(errs), errs)
-	}
+		if errs := h.errors(); len(errs) != 1 {
+			t.Fatalf("errors = %d, want 1: %v", len(errs), errs)
+		}
 
-	h.base.SetUsable(context.Background(), true)
+		h.base.SetUsable(context.Background(), true)
 
-	// With the count cleared, the next silent context is the first of a fresh
-	// run and cannot reach a limit of two on its own.
-	h.speak("two")
-	if !h.base.Usable() {
-		t.Error("the run of silence carried over the service being brought back")
-	}
+		// With the count cleared, the next silent context is the first of a fresh
+		// run and cannot reach a limit of two on its own.
+		h.speak("two")
+		if !h.base.Usable() {
+			t.Error("the run of silence carried over the service being brought back")
+		}
+	})
 }
 
 // TestAnInterruptedContextIsNotCounted covers a context cut off before it could
@@ -259,60 +274,62 @@ func TestBecomingUsableAgainClearsTheSilentCount(t *testing.T) {
 // stop frame timeout runs out. The interruption is sent as soon as the context
 // is open, a second before that, and the test then waits past the timeout.
 func TestAnInterruptedContextIsNotCounted(t *testing.T) {
-	syn := &unansweredSynth{called: make(chan struct{}, 1)}
-	base := tts.New("UnansweredTTS", syn, tts.WithStopFrameTimeout(unansweredTimeout))
-	base.SetZeroAudioContextLimit(1)
+	synctest.Test(t, func(t *testing.T) {
+		syn := &unansweredSynth{called: make(chan struct{}, 1)}
+		base := tts.New("UnansweredTTS", syn, tts.WithStopFrameTimeout(unansweredTimeout))
+		base.SetZeroAudioContextLimit(1)
 
-	var mu sync.Mutex
-	var errs []*frames.ErrorFrame
-	interrupted := make(chan struct{})
-	var once sync.Once
-	task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
-		ReachedUpstreamFilter:   pipeline.AnyFrame,
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
-		if ef, ok := f.(*frames.ErrorFrame); ok {
-			mu.Lock()
-			errs = append(errs, ef)
-			mu.Unlock()
+		var mu sync.Mutex
+		var errs []*frames.ErrorFrame
+		interrupted := make(chan struct{})
+		var once sync.Once
+		task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
+			ReachedUpstreamFilter:   pipeline.AnyFrame,
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
+			if ef, ok := f.(*frames.ErrorFrame); ok {
+				mu.Lock()
+				errs = append(errs, ef)
+				mu.Unlock()
+			}
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if _, ok := f.(*frames.InterruptionFrame); ok {
+				once.Do(func() { close(interrupted) })
+			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		defer func() {
+			task.Cancel(context.Background(), "")
+			<-runDone
+		}()
+
+		task.QueueFrame(frames.NewTTSSpeakFrame("interrupted"))
+		select {
+		case <-syn.called:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the context was never opened")
+		}
+		task.QueueFrame(frames.NewInterruptionFrame())
+		select {
+		case <-interrupted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the interruption never went through")
+		}
+		// Past the timeout, when a context still counted would complete in silence.
+		time.Sleep(unansweredTimeout * 3 / 2)
+
+		if !base.Usable() {
+			t.Error("an interrupted context was counted against the service")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(errs) != 0 {
+			t.Errorf("errors = %v, want none", errs)
 		}
 	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		if _, ok := f.(*frames.InterruptionFrame); ok {
-			once.Do(func() { close(interrupted) })
-		}
-	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-	defer func() {
-		task.Cancel(context.Background(), "")
-		<-runDone
-	}()
-
-	task.QueueFrame(frames.NewTTSSpeakFrame("interrupted"))
-	select {
-	case <-syn.called:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the context was never opened")
-	}
-	task.QueueFrame(frames.NewInterruptionFrame())
-	select {
-	case <-interrupted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the interruption never went through")
-	}
-	// Past the timeout, when a context still counted would complete in silence.
-	time.Sleep(unansweredTimeout * 3 / 2)
-
-	if !base.Usable() {
-		t.Error("an interrupted context was counted against the service")
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(errs) != 0 {
-		t.Errorf("errors = %v, want none", errs)
-	}
 }
 
 // unansweredTimeout is the stop frame timeout of the context left unanswered.
@@ -337,31 +354,33 @@ func (s *unansweredSynth) RunTTS(context.Context, string, string, func(frames.Fr
 // is still open and might yet produce audio; nothing else would resume it once
 // the context completes in silence.
 func TestASilentContextLiftsThePauseItTook(t *testing.T) {
-	syn := newSilentSynth()
-	base := tts.New("SilentPausingTTS", syn)
-	base.SetPauseFrameProcessing(tts.PauseOptions{Enabled: true})
-	base.SetZeroAudioContextLimit(0)
+	synctest.Test(t, func(t *testing.T) {
+		syn := newSilentSynth()
+		base := tts.New("SilentPausingTTS", syn)
+		base.SetPauseFrameProcessing(tts.PauseOptions{Enabled: true})
+		base.SetZeroAudioContextLimit(0)
 
-	var mu sync.Mutex
-	var seen []string
-	task := pipeline.NewWorker(pipeline.New(base, newMarker(&mu, &seen)), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-	defer func() {
-		task.Cancel(context.Background(), "")
-		<-runDone
-		syn.wg.Wait()
-	}()
+		var mu sync.Mutex
+		var seen []string
+		task := pipeline.NewWorker(pipeline.New(base, newMarker(&mu, &seen)), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		defer func() {
+			task.Cancel(context.Background(), "")
+			<-runDone
+			syn.wg.Wait()
+		}()
 
-	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
-	task.QueueFrame(frames.NewLLMTextFrame("Hello."))
-	task.QueueFrame(frames.NewLLMFullResponseEndFrame())
-	task.QueueFrame(&markerFrame{
-		BaseDataFrame: frames.NewBaseDataFrame("MarkerFrame"),
-		label:         "after the silence",
+		task.QueueFrame(frames.NewLLMFullResponseStartFrame())
+		task.QueueFrame(frames.NewLLMTextFrame("Hello."))
+		task.QueueFrame(frames.NewLLMFullResponseEndFrame())
+		task.QueueFrame(&markerFrame{
+			BaseDataFrame: frames.NewBaseDataFrame("MarkerFrame"),
+			label:         "after the silence",
+		})
+
+		waitForMarker(t, &mu, &seen, "frame handling stayed paused after a context completed with no audio")
 	})
-
-	waitForMarker(t, &mu, &seen, "frame handling stayed paused after a context completed with no audio")
 }
 
 // waitForMarker waits for a marker to reach the end of the pipeline, which is

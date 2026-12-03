@@ -126,6 +126,7 @@ func TestSTTLogsAServerLogReceivedDuringTheSession(t *testing.T) {
 
 // The TTS asks for server logs only when enabled.
 func TestTTSAsksForServerLogsOnlyWhenEnabled(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		level LogLevel
 		want  any

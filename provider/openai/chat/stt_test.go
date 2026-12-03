@@ -97,6 +97,7 @@ func transcribe(t *testing.T, srv *httptest.Server, cfg STTConfig, pcm []byte, r
 // TestTranscriptCarriesTheResponse checks the transcript comes with the
 // response it was read from.
 func TestTranscriptCarriesTheResponse(t *testing.T) {
+	t.Parallel()
 	srv, _ := newSTTServer(t, "hello there")
 	got := transcripts(t, runnerFor(srv, STTConfig{}))
 
@@ -110,6 +111,7 @@ func TestTranscriptCarriesTheResponse(t *testing.T) {
 
 // TestSTTConfigValidate pins the credential the transcription API requires.
 func TestSTTConfigValidate(t *testing.T) {
+	t.Parallel()
 	if err := (STTConfig{}).Validate(); err == nil {
 		t.Error("Validate() on a keyless config = nil, want an error")
 	}
@@ -123,6 +125,7 @@ func TestSTTConfigValidate(t *testing.T) {
 // a transcription. It is also where the constructor's defaults become visible,
 // since only the service it builds knows which model it settled on.
 func TestSTTSegmentTranscribesBufferedSpeech(t *testing.T) {
+	t.Parallel()
 	srv, got := newSTTServer(t, "buffered words")
 	svc := NewSTT(STTConfig{APIKey: "k", BaseURL: srv.URL, SampleRate: 16000})
 
@@ -170,6 +173,7 @@ func TestSTTSegmentTranscribesBufferedSpeech(t *testing.T) {
 // TestNewCompatSTTLabel checks a compatible provider gets its own label on the
 // service it builds from this base.
 func TestNewCompatSTTLabel(t *testing.T) {
+	t.Parallel()
 	wantLabel(t, "GroqSTT", NewCompatSTT("GroqSTT", "https://base.example", "whisper-large-v3", STTConfig{APIKey: "k"}))
 }
 
@@ -177,6 +181,7 @@ func TestNewCompatSTTLabel(t *testing.T) {
 // header describes the PCM it wraps, since the API reads the format from the
 // file rather than from a parameter.
 func TestTranscribeUploadsWAV(t *testing.T) {
+	t.Parallel()
 	srv, got := newSTTServer(t, "hello world")
 	pcm := bytes.Repeat([]byte{0x01, 0x02}, 160)
 
@@ -204,6 +209,7 @@ func TestTranscribeUploadsWAV(t *testing.T) {
 // TestTranscribeFields checks the form carries the fields the API expects, and
 // omits every optional one the caller left unset.
 func TestTranscribeFields(t *testing.T) {
+	t.Parallel()
 	srv, got := newSTTServer(t, "")
 	transcribe(t, srv, STTConfig{APIKey: "k"}, []byte{0, 0}, 16000)
 
@@ -221,6 +227,7 @@ func TestTranscribeFields(t *testing.T) {
 // TestTranscribeOptionalFields checks each optional field crosses the wire when
 // set, with the language reduced to its base code.
 func TestTranscribeOptionalFields(t *testing.T) {
+	t.Parallel()
 	srv, got := newSTTServer(t, "")
 	temp := 0.2
 	transcribe(t, srv, STTConfig{
@@ -248,6 +255,7 @@ func TestTranscribeOptionalFields(t *testing.T) {
 // TestTranscribeOmitsEmptyModel checks an empty model sends no model field.
 // Azure addresses the model by deployment in the URL and rejects the field.
 func TestTranscribeOmitsEmptyModel(t *testing.T) {
+	t.Parallel()
 	srv, got := newSTTServer(t, "")
 	transcribe(t, srv, STTConfig{APIKey: "k", Model: ""}, []byte{0, 0}, 16000)
 	if _, present := got.fields["model"]; present {
@@ -270,6 +278,7 @@ func (sttShaper) Authorize(req *http.Request, apiKey string) {
 // TestNewShapedSTTUsesShaper checks the shaper decides both the URL and the
 // authorization for transcription too.
 func TestNewShapedSTTUsesShaper(t *testing.T) {
+	t.Parallel()
 	srv, got := newSTTServer(t, "bonjour")
 	tr := newTranscriber(STTConfig{APIKey: "azure-key", BaseURL: srv.URL}, &http.Client{}, sttShaper{})
 	text, err := tr.Transcribe(t.Context(), []byte{0, 0}, 16000)
@@ -296,6 +305,7 @@ func TestNewShapedSTTUsesShaper(t *testing.T) {
 // TestTranscribeStatusError checks a non-200 is reported with the body, rather
 // than decoded as an empty transcript.
 func TestTranscribeStatusError(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte("unsupported audio"))
@@ -315,6 +325,7 @@ func TestTranscribeStatusError(t *testing.T) {
 // TestSTTUsesConfiguredHTTPClient checks the configured client is the one that
 // makes the request, not merely stored.
 func TestSTTUsesConfiguredHTTPClient(t *testing.T) {
+	t.Parallel()
 	srv, _ := newSTTServer(t, "ok")
 	rt := &countingTransport{base: http.DefaultTransport}
 	transcribe(t, srv, STTConfig{APIKey: "k", HTTPClient: &http.Client{Transport: rt}}, []byte{0, 0}, 16000)

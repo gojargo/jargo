@@ -36,6 +36,7 @@ func inputFor(t *testing.T, m frames.Message) []InputItem {
 }
 
 func TestMultimodalImageConversion(t *testing.T) {
+	t.Parallel()
 	input := inputFor(t, frames.CreateImageURLMessage(frames.RoleUser, "data:image/jpeg;base64,abc123", "Describe this:"))
 	content := encodedParts(t, input[0])
 	if len(content) != 2 {
@@ -51,6 +52,7 @@ func TestMultimodalImageConversion(t *testing.T) {
 }
 
 func TestMultimodalImageWithDetail(t *testing.T) {
+	t.Parallel()
 	input := inputFor(t, frames.Message{Role: frames.RoleUser, Content: []frames.ContentPart{
 		{Type: frames.ContentPartImageURL, ImageURL: "https://example.com/img.png", Detail: "high"},
 	}})
@@ -60,6 +62,7 @@ func TestMultimodalImageWithDetail(t *testing.T) {
 }
 
 func TestLoggingElidesImageData(t *testing.T) {
+	t.Parallel()
 	c := frames.NewLLMContext("")
 	c.SetMessages([]frames.Message{
 		frames.CreateImageURLMessage(frames.RoleUser, "data:image/png;base64,iVBORw==", "look"),

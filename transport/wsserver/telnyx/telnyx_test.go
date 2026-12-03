@@ -40,6 +40,7 @@ func ready(t *testing.T, cfg Config, rate int) *Serializer {
 }
 
 func TestDeserializeStartLearnsEncoding(t *testing.T) {
+	t.Parallel()
 	s := ready(t, Config{}, wireRate)
 
 	start := `{"event":"start","stream_id":"stream-1",` +
@@ -64,6 +65,7 @@ func TestDeserializeStartLearnsEncoding(t *testing.T) {
 }
 
 func TestSerializeAudioDefaultPCMU(t *testing.T) {
+	t.Parallel()
 	s := ready(t, Config{}, wireRate)
 	msg, err := serialized(s.Serialize(frames.NewTTSAudioRawFrame(silence(), wireRate, 1)))
 	if err != nil {
@@ -86,6 +88,7 @@ func TestSerializeAudioDefaultPCMU(t *testing.T) {
 }
 
 func TestSerializeSendEncodingPCMA(t *testing.T) {
+	t.Parallel()
 	s := ready(t, Config{SendEncoding: EncodingPCMA}, wireRate)
 	// A non-silent sample so μ-law and A-law encodings differ.
 	pcm := make([]byte, 4)
@@ -102,6 +105,7 @@ func TestSerializeSendEncodingPCMA(t *testing.T) {
 }
 
 func TestSerializeInterruptionClear(t *testing.T) {
+	t.Parallel()
 	s := ready(t, Config{}, wireRate)
 	msg, err := serialized(s.Serialize(frames.NewInterruptionFrame()))
 	if err != nil {
@@ -119,6 +123,7 @@ func TestSerializeInterruptionClear(t *testing.T) {
 // TestSetupTakesThePipelineRate checks the serializer converts to whatever rate
 // the pipeline runs at, rather than forcing the pipeline down to the wire's.
 func TestSetupTakesThePipelineRate(t *testing.T) {
+	t.Parallel()
 	for _, rate := range []int{8000, 16000, 24000} {
 		s := ready(t, Config{}, rate)
 		if got := s.codec.SampleRate(); got != rate {
@@ -138,6 +143,7 @@ func TestSetupTakesThePipelineRate(t *testing.T) {
 // gets its audio converted at each edge rather than being pinned to 8 kHz, for
 // both compandings Telnyx speaks.
 func TestConvertsBetweenWireAndPipelineRates(t *testing.T) {
+	t.Parallel()
 	const (
 		pipelineRate = 16000
 		samples      = 320 // 20ms at 16kHz
@@ -213,6 +219,7 @@ func serialized(m wsserver.Message, err error) ([]byte, error) { return m.Data, 
 // pipeline addresses to the client reaches the socket as its own JSON, whether
 // it was sent normally or urgently.
 func TestSerializeOutputTransportMessageIsPassedThrough(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		frame frames.Frame
@@ -243,6 +250,7 @@ func TestSerializeOutputTransportMessageIsPassedThrough(t *testing.T) {
 // the protocol a browser client speaks, and Telnyx expects its own control
 // messages on this socket.
 func TestSerializeRTVIMessageIsDropped(t *testing.T) {
+	t.Parallel()
 	s := ready(t, Config{}, wireRate)
 	msg := rtvi.Message{Label: rtvi.MessageLabel, Type: rtvi.TypeBotReady}
 	out, err := serialized(s.Serialize(frames.NewOutputTransportMessageUrgentFrame(msg)))

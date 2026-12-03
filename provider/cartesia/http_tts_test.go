@@ -84,6 +84,7 @@ func httpTTSConfig(base string) HTTPTTSConfig {
 
 // TestHTTPTTSConfigValidate pins what the service cannot be built without.
 func TestHTTPTTSConfigValidate(t *testing.T) {
+	t.Parallel()
 	providertest.Configs(t, []providertest.ConfigCase{
 		{Name: "missing key", Cfg: HTTPTTSConfig{VoiceID: testVoiceID}, Valid: false},
 		{Name: "missing voice", Cfg: HTTPTTSConfig{APIKey: "k"}, Valid: false},
@@ -94,12 +95,14 @@ func TestHTTPTTSConfigValidate(t *testing.T) {
 // TestNewHTTPTTS checks the constructor returns a service under the label that
 // identifies it in logs, metrics and traces.
 func TestNewHTTPTTS(t *testing.T) {
+	t.Parallel()
 	providertest.Service(t, "CartesiaHTTPTTS",
 		NewHTTPTTS(HTTPTTSConfig{APIKey: "k", VoiceID: testVoiceID}))
 }
 
 // TestHTTPTTSRequestShape pins the request the service makes.
 func TestHTTPTTSRequestShape(t *testing.T) {
+	t.Parallel()
 	want := []byte{0x11, 0x22, 0x33, 0x44}
 	base, seen := httpTTSServer(t, http.StatusOK, want)
 
@@ -153,6 +156,7 @@ func TestHTTPTTSRequestShape(t *testing.T) {
 // TestHTTPTTSOptionalFields checks the language, generation config,
 // pronunciation dictionary and accent are sent when they are set.
 func TestHTTPTTSOptionalFields(t *testing.T) {
+	t.Parallel()
 	base, seen := httpTTSServer(t, http.StatusOK, []byte{1, 2})
 	speed := 1.2
 	cfg := httpTTSConfig(base)
@@ -185,6 +189,7 @@ func TestHTTPTTSOptionalFields(t *testing.T) {
 // TestHTTPTTSReportsAFailure checks a rejected request surfaces with the status
 // and what the service said about it.
 func TestHTTPTTSReportsAFailure(t *testing.T) {
+	t.Parallel()
 	base, _ := httpTTSServer(t, http.StatusUnauthorized, []byte("invalid api key"))
 	s := newHTTPSynthesizer(httpTTSConfig(base))
 
@@ -201,6 +206,7 @@ func TestHTTPTTSReportsAFailure(t *testing.T) {
 // next synthesis rather than the value the service was built with, as it does
 // on the WebSocket service.
 func TestHTTPTTSSettingsReachTheRequest(t *testing.T) {
+	t.Parallel()
 	base, seen := httpTTSServer(t, http.StatusOK, []byte{1, 2})
 	s := newHTTPSynthesizer(httpTTSConfig(base))
 	if _, ok := any(s).(tts.SettingsHolder); !ok {

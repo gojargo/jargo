@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -263,61 +264,71 @@ func assertTurnContinuedUnderNewContext(t *testing.T, down []frames.Frame) {
 }
 
 func TestReconnectContinuesTurnUnderNewContext(t *testing.T) {
-	syn := newWSSynth()
-	syn.reconnectAfter = 1
-	down := speakTwoSentences(t, newWSService(syn, false))
-	assertTurnContinuedUnderNewContext(t, down)
+	synctest.Test(t, func(t *testing.T) {
+		syn := newWSSynth()
+		syn.reconnectAfter = 1
+		down := speakTwoSentences(t, newWSService(syn, false))
+		assertTurnContinuedUnderNewContext(t, down)
+	})
 }
 
 func TestDisconnectAndConnectContinuesTurnUnderNewContext(t *testing.T) {
-	syn := newWSSynth()
-	syn.reconnectAfter = 1
-	syn.byDisconnecting = true
-	down := speakTwoSentences(t, newWSService(syn, false))
-	assertTurnContinuedUnderNewContext(t, down)
+	synctest.Test(t, func(t *testing.T) {
+		syn := newWSSynth()
+		syn.reconnectAfter = 1
+		syn.byDisconnecting = true
+		down := speakTwoSentences(t, newWSService(syn, false))
+		assertTurnContinuedUnderNewContext(t, down)
+	})
 }
 
 func TestSettingsChangeMidTurnContinuesTurnUnderNewContext(t *testing.T) {
-	syn := newWSSynth()
-	syn.reconnectOnSettings = true
-	down := speakTwoSentences(t, newWSService(syn, false),
-		frames.NewTTSUpdateSettingsFrame(&settings.TTS{Voice: settings.Set("other-voice")}))
-	assertTurnContinuedUnderNewContext(t, down)
+	synctest.Test(t, func(t *testing.T) {
+		syn := newWSSynth()
+		syn.reconnectOnSettings = true
+		down := speakTwoSentences(t, newWSService(syn, false),
+			frames.NewTTSUpdateSettingsFrame(&settings.TTS{Voice: settings.Set("other-voice")}))
+		assertTurnContinuedUnderNewContext(t, down)
+	})
 }
 
 func TestReconnectFlushesHeldPartialSample(t *testing.T) {
-	syn := newWSSynth()
-	syn.reconnectAfter = 1
-	syn.firstAudio = append(bytes.Repeat([]byte{1, 0}, 160), 1)
-	down := speakTwoSentences(t, newWSService(syn, false))
+	synctest.Test(t, func(t *testing.T) {
+		syn := newWSSynth()
+		syn.reconnectAfter = 1
+		syn.firstAudio = append(bytes.Repeat([]byte{1, 0}, 160), 1)
+		down := speakTwoSentences(t, newWSService(syn, false))
 
-	audio := audioBySentence(down)
-	var first []byte
-	for _, f := range audio[1] {
-		first = append(first, f.Audio...)
-	}
-	if want := append(slices.Clone(syn.firstAudio), 0); !bytes.Equal(first, want) {
-		t.Errorf("first sentence audio = %d bytes, want the held byte padded (%d bytes)", len(first), len(want))
-	}
-	for _, f := range audio[2] {
-		if len(f.Audio)%2 != 0 {
-			t.Errorf("second sentence frame of %d bytes, want whole samples", len(f.Audio))
+		audio := audioBySentence(down)
+		var first []byte
+		for _, f := range audio[1] {
+			first = append(first, f.Audio...)
 		}
-	}
+		if want := append(slices.Clone(syn.firstAudio), 0); !bytes.Equal(first, want) {
+			t.Errorf("first sentence audio = %d bytes, want the held byte padded (%d bytes)", len(first), len(want))
+		}
+		for _, f := range audio[2] {
+			if len(f.Audio)%2 != 0 {
+				t.Errorf("second sentence frame of %d bytes, want whole samples", len(f.Audio))
+			}
+		}
+	})
 }
 
 func TestLazyConnectionKeepsTheContextItSendsTo(t *testing.T) {
-	syn := newWSSynth()
-	syn.needsConnection = true
-	down := speakTwoSentences(t, newWSService(syn, false))
+	synctest.Test(t, func(t *testing.T) {
+		syn := newWSSynth()
+		syn.needsConnection = true
+		down := speakTwoSentences(t, newWSService(syn, false))
 
-	audio := audioBySentence(down)
-	if len(audio) != 2 || audio[1] == nil || audio[2] == nil {
-		t.Fatalf("audio by sentence = %v, want sentences 1 and 2", audio)
-	}
-	if audio[1][0].ContextID != audio[2][0].ContextID {
-		t.Errorf("contexts = %q, %q, want the same one", audio[1][0].ContextID, audio[2][0].ContextID)
-	}
+		audio := audioBySentence(down)
+		if len(audio) != 2 || audio[1] == nil || audio[2] == nil {
+			t.Fatalf("audio by sentence = %v, want sentences 1 and 2", audio)
+		}
+		if audio[1][0].ContextID != audio[2][0].ContextID {
+			t.Errorf("contexts = %q, %q, want the same one", audio[1][0].ContextID, audio[2][0].ContextID)
+		}
+	})
 }
 
 // wsRun is a running pipeline around a websocket service, whose frames can be
@@ -450,64 +461,72 @@ func reconnected(calls []string) bool {
 }
 
 func TestReconnectsWhenBotConfirmedSpeaking(t *testing.T) {
-	syn := newWSSynth()
-	b := newWSService(syn, true)
-	r := runWS(t, b)
-	defer r.cancel()
+	synctest.Test(t, func(t *testing.T) {
+		syn := newWSSynth()
+		b := newWSService(syn, true)
+		r := runWS(t, b)
+		defer r.cancel()
 
-	r.send(frames.NewBotStartedSpeakingFrame())
-	wantFlags(t, syn.ws, true, false)
-	r.send(frames.NewInterruptionFrame())
-	if calls := syn.reconnects(); !reconnected(calls) {
-		t.Errorf("calls = %v, want a disconnect and a connect after the first connect", calls)
-	}
+		r.send(frames.NewBotStartedSpeakingFrame())
+		wantFlags(t, syn.ws, true, false)
+		r.send(frames.NewInterruptionFrame())
+		if calls := syn.reconnects(); !reconnected(calls) {
+			t.Errorf("calls = %v, want a disconnect and a connect after the first connect", calls)
+		}
+	})
 }
 
 func TestReconnectsWhenStartedButNotYetConfirmed(t *testing.T) {
-	syn := newWSSynth()
-	syn.deliver = false
-	b := newWSService(syn, true)
-	r := runWS(t, b)
-	defer r.cancel()
+	synctest.Test(t, func(t *testing.T) {
+		syn := newWSSynth()
+		syn.deliver = false
+		b := newWSService(syn, true)
+		r := runWS(t, b)
+		defer r.cancel()
 
-	r.startedSpeech()
-	wantFlags(t, syn.ws, false, true)
-	r.send(frames.NewInterruptionFrame())
-	if calls := syn.reconnects(); !reconnected(calls) {
-		t.Errorf("calls = %v, want a disconnect and a connect after the first connect", calls)
-	}
-	// Consumed by the interruption it was needed for.
-	wantStarted(t, syn.ws, false)
+		r.startedSpeech()
+		wantFlags(t, syn.ws, false, true)
+		r.send(frames.NewInterruptionFrame())
+		if calls := syn.reconnects(); !reconnected(calls) {
+			t.Errorf("calls = %v, want a disconnect and a connect after the first connect", calls)
+		}
+		// Consumed by the interruption it was needed for.
+		wantStarted(t, syn.ws, false)
+	})
 }
 
 func TestNoReconnectWhenBotNeverSpoke(t *testing.T) {
-	syn := newWSSynth()
-	b := newWSService(syn, true)
-	r := runWS(t, b)
-	defer r.cancel()
+	synctest.Test(t, func(t *testing.T) {
+		syn := newWSSynth()
+		b := newWSService(syn, true)
+		r := runWS(t, b)
+		defer r.cancel()
 
-	r.send(frames.NewInterruptionFrame())
-	if calls := syn.reconnects(); !slices.Equal(calls, []string{"connect"}) {
-		t.Errorf("calls = %v, want only the first connect", calls)
-	}
+		r.send(frames.NewInterruptionFrame())
+		if calls := syn.reconnects(); !slices.Equal(calls, []string{"connect"}) {
+			t.Errorf("calls = %v, want only the first connect", calls)
+		}
+	})
 }
 
 func TestTTSStartedClearedOnNewTurn(t *testing.T) {
-	syn := newWSSynth()
-	syn.deliver = false
-	b := newWSService(syn, true)
-	r := runWS(t, b)
-	defer r.cancel()
+	synctest.Test(t, func(t *testing.T) {
+		syn := newWSSynth()
+		syn.deliver = false
+		b := newWSService(syn, true)
+		r := runWS(t, b)
+		defer r.cancel()
 
-	r.startedSpeech()
-	wantStarted(t, syn.ws, true)
-	// A new turn begins without the previous one ever resolving it.
-	r.send(frames.NewLLMFullResponseStartFrame())
-	wantStarted(t, syn.ws, false)
-	r.send(frames.NewInterruptionFrame())
-	if calls := syn.reconnects(); !slices.Equal(calls, []string{"connect"}) {
-		t.Errorf("calls = %v, want only the first connect", calls)
-	}
+		r.startedSpeech()
+		wantStarted(t, syn.ws, true)
+		// A new turn begins without the previous one ever resolving it.
+		r.send(frames.NewLLMFullResponseStartFrame())
+		wantStarted(t, syn.ws, false)
+		r.send(frames.NewInterruptionFrame())
+		if calls := syn.reconnects(); !slices.Equal(calls, []string{"connect"}) {
+			t.Errorf("calls = %v, want only the first connect", calls)
+		}
+	})
 }
 
 // silentWSSynth completes each context with no audio at all.
@@ -529,41 +548,45 @@ func (s silentWSSynth) RunTTS(_ context.Context, _, contextID string, _ func(fra
 // it: the context completes with no audio, and no bot speaking frame ever
 // comes.
 func TestSilentTurnResumesFrameProcessing(t *testing.T) {
-	syn := silentWSSynth{newWSSynth()}
-	b := New("WebsocketTTS", syn)
-	syn.ws = NewInterruptibleWebsocket(b, syn, wsservice.Options{})
-	b.SetPauseFrameProcessing(PauseOptions{Enabled: true})
-	down := runBase(t, b,
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewTextFrame("Hello."),
-		frames.NewLLMFullResponseEndFrame(),
-		sleepFor(400*time.Millisecond),
-		frames.NewOutputTransportMessageFrame("after silence"),
-	)
-	if !slices.ContainsFunc(down, func(f frames.Frame) bool {
-		m, ok := f.(*frames.OutputTransportMessageFrame)
-		return ok && m.Message == "after silence"
-	}) {
-		t.Error("frame processing stayed paused after a turn completed with no audio")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		syn := silentWSSynth{newWSSynth()}
+		b := New("WebsocketTTS", syn)
+		syn.ws = NewInterruptibleWebsocket(b, syn, wsservice.Options{})
+		b.SetPauseFrameProcessing(PauseOptions{Enabled: true})
+		down := runBase(t, b,
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewTextFrame("Hello."),
+			frames.NewLLMFullResponseEndFrame(),
+			sleepFor(400*time.Millisecond),
+			frames.NewOutputTransportMessageFrame("after silence"),
+		)
+		if !slices.ContainsFunc(down, func(f frames.Frame) bool {
+			m, ok := f.(*frames.OutputTransportMessageFrame)
+			return ok && m.Message == "after silence"
+		}) {
+			t.Error("frame processing stayed paused after a turn completed with no audio")
+		}
+	})
 }
 
 func TestReconnectFlagsTrackFullTurn(t *testing.T) {
-	syn := newWSSynth()
-	syn.deliver = false
-	b := newWSService(syn, true)
-	r := runWS(t, b)
-	defer r.cancel()
+	synctest.Test(t, func(t *testing.T) {
+		syn := newWSSynth()
+		syn.deliver = false
+		b := newWSService(syn, true)
+		r := runWS(t, b)
+		defer r.cancel()
 
-	r.send(frames.NewLLMFullResponseStartFrame())
-	r.startedSpeech()
-	r.send(frames.NewBotStartedSpeakingFrame())
-	r.send(frames.NewBotStoppedSpeakingFrame())
-	wantFlags(t, syn.ws, false, false)
-	r.send(frames.NewInterruptionFrame())
-	if calls := syn.reconnects(); !slices.Equal(calls, []string{"connect"}) {
-		t.Errorf("calls = %v, want no reconnect after a turn that finished cleanly", calls)
-	}
+		r.send(frames.NewLLMFullResponseStartFrame())
+		r.startedSpeech()
+		r.send(frames.NewBotStartedSpeakingFrame())
+		r.send(frames.NewBotStoppedSpeakingFrame())
+		wantFlags(t, syn.ws, false, false)
+		r.send(frames.NewInterruptionFrame())
+		if calls := syn.reconnects(); !slices.Equal(calls, []string{"connect"}) {
+			t.Errorf("calls = %v, want no reconnect after a turn that finished cleanly", calls)
+		}
+	})
 }
 
 // streamingWSSynth streams requests in order on one connection and labels its
@@ -637,130 +660,142 @@ func (s *streamingWSSynth) RunTTS(_ context.Context, text, _ string, _ func(fram
 // playing: the connection is reset, so none of the reply's audio is labeled
 // with the uninterruptible context.
 func TestInterruptedReplyStaysInterruptibleBehindUninterruptibleSpeech(t *testing.T) {
-	syn := &streamingWSSynth{wsSynth: newWSSynth()}
-	b := New("WebsocketTTS", syn)
-	b.stopFrameTimeout = 200 * time.Millisecond
-	b.SetPauseFrameProcessing(PauseOptions{Enabled: true})
-	syn.b = b
-	syn.ws = NewInterruptibleWebsocket(b, syn, wsservice.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		syn := &streamingWSSynth{wsSynth: newWSSynth()}
+		b := New("WebsocketTTS", syn)
+		b.stopFrameTimeout = 200 * time.Millisecond
+		b.SetPauseFrameProcessing(PauseOptions{Enabled: true})
+		syn.b = b
+		syn.ws = NewInterruptibleWebsocket(b, syn, wsservice.Options{})
 
-	speech := frames.NewTTSSpeakFrame("One moment.")
-	speech.AppendToContext = false
-	speech.SetInterruptible(false)
-	down := runBase(t, b,
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewTextFrame("Hello there. "),
-		frames.NewTextFrame("How"),
-		speech,
-		sleepFor(100*time.Millisecond),
-		frames.NewBotStartedSpeakingFrame(),
-		sleepFor(50*time.Millisecond),
-		frames.NewInterruptionFrame(),
-		sleepFor(400*time.Millisecond),
-	)
-	audio := audioOf(down)
-	if len(audio) == 0 {
-		t.Fatal("no audio")
-	}
-	for _, f := range audio {
-		if !frames.Interruptible(f) {
-			t.Errorf("audio frame of context %q is uninterruptible", f.ContextID)
+		speech := frames.NewTTSSpeakFrame("One moment.")
+		speech.AppendToContext = false
+		speech.SetInterruptible(false)
+		down := runBase(t, b,
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewTextFrame("Hello there. "),
+			frames.NewTextFrame("How"),
+			speech,
+			sleepFor(100*time.Millisecond),
+			frames.NewBotStartedSpeakingFrame(),
+			sleepFor(50*time.Millisecond),
+			frames.NewInterruptionFrame(),
+			sleepFor(400*time.Millisecond),
+		)
+		audio := audioOf(down)
+		if len(audio) == 0 {
+			t.Fatal("no audio")
 		}
-	}
+		for _, f := range audio {
+			if !frames.Interruptible(f) {
+				t.Errorf("audio frame of context %q is uninterruptible", f.ContextID)
+			}
+		}
+	})
 }
 
 // TestEndDisconnects checks the service disconnects when the pipeline ends.
 func TestEndDisconnects(t *testing.T) {
-	syn := newWSSynth()
-	b := newWSService(syn, false)
-	r := runWS(t, b)
-	if !syn.ws.ReceiveTaskRunning() {
-		t.Fatal("no receive loop after connecting")
-	}
-	r.stop()
-	if calls := syn.reconnects(); len(calls) < 2 || calls[1] != "disconnect" {
-		t.Errorf("calls = %v, want a disconnect after the connect", calls)
-	}
-	if syn.Connected() || syn.ws.ReceiveTaskRunning() {
-		t.Error("still connected after the pipeline ended")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		syn := newWSSynth()
+		b := newWSService(syn, false)
+		r := runWS(t, b)
+		if !syn.ws.ReceiveTaskRunning() {
+			t.Fatal("no receive loop after connecting")
+		}
+		r.stop()
+		if calls := syn.reconnects(); len(calls) < 2 || calls[1] != "disconnect" {
+			t.Errorf("calls = %v, want a disconnect after the connect", calls)
+		}
+		if syn.Connected() || syn.ws.ReceiveTaskRunning() {
+			t.Error("still connected after the pipeline ended")
+		}
+	})
 }
 
 // TestCancelDisconnects checks a canceled pipeline closes the connection.
 func TestCancelDisconnects(t *testing.T) {
-	syn := newWSSynth()
-	b := newWSService(syn, false)
-	r := runWS(t, b)
-	r.cancel()
-	if calls := syn.reconnects(); len(calls) < 2 || calls[1] != "disconnect" {
-		t.Errorf("calls = %v, want a disconnect after the connect", calls)
-	}
-	if syn.Connected() || syn.ws.ReceiveTaskRunning() {
-		t.Error("still connected after the pipeline was canceled")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		syn := newWSSynth()
+		b := newWSService(syn, false)
+		r := runWS(t, b)
+		r.cancel()
+		if calls := syn.reconnects(); len(calls) < 2 || calls[1] != "disconnect" {
+			t.Errorf("calls = %v, want a disconnect after the connect", calls)
+		}
+		if syn.Connected() || syn.ws.ReceiveTaskRunning() {
+			t.Error("still connected after the pipeline was canceled")
+		}
+	})
 }
 
 // TestCleanupDisconnects checks tearing the service down disconnects it.
 func TestCleanupDisconnects(t *testing.T) {
-	syn := newWSSynth()
-	b := newWSService(syn, false)
-	syn.Connect(context.Background())
-	if err := b.Cleanup(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if syn.Connected() || syn.ws.ReceiveTaskRunning() {
-		t.Error("still connected after cleanup")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		syn := newWSSynth()
+		b := newWSService(syn, false)
+		syn.Connect(context.Background())
+		if err := b.Cleanup(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if syn.Connected() || syn.ws.ReceiveTaskRunning() {
+			t.Error("still connected after cleanup")
+		}
+	})
 }
 
 // TestWebsocketServicesReportNoProcessingMetrics checks the processing metric is
 // off for a websocket service, whose RunTTS only hands the text off.
 func TestWebsocketServicesReportNoProcessingMetrics(t *testing.T) {
-	syn := newWSSynth()
-	b := newWSService(syn, false)
-	if b.reportsProcessingMetrics() {
-		t.Error("a websocket service reports processing metrics")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		syn := newWSSynth()
+		b := newWSService(syn, false)
+		if b.reportsProcessingMetrics() {
+			t.Error("a websocket service reports processing metrics")
+		}
+	})
 }
 
 // TestALostConnectionIsRestoredAndReported checks a connection the receive loop
 // loses is redialed, and a connection error is raised and pushed for each
 // redial that fails.
 func TestALostConnectionIsRestoredAndReported(t *testing.T) {
-	syn := newWSSynth()
-	b := newWSService(syn, false)
-	syn.ws.ws = wsservice.New(wsHandler{syn.ws}, wsservice.Config{
-		ReconnectBackoffMinWait: time.Millisecond, ReconnectBackoffMaxWait: time.Millisecond,
-	})
-	var mu sync.Mutex
-	var reported []string
-	event.On(b.Events(), service.EventConnectionError, func(_ context.Context, msg string) {
-		mu.Lock()
-		reported = append(reported, msg)
-		mu.Unlock()
-	})
-	r := runWS(t, b)
-	defer r.cancel()
+	synctest.Test(t, func(t *testing.T) {
+		syn := newWSSynth()
+		b := newWSService(syn, false)
+		syn.ws.ws = wsservice.New(wsHandler{syn.ws}, wsservice.Config{
+			ReconnectBackoffMinWait: time.Millisecond, ReconnectBackoffMaxWait: time.Millisecond,
+		})
+		var mu sync.Mutex
+		var reported []string
+		event.On(b.Events(), service.EventConnectionError, func(_ context.Context, msg string) {
+			mu.Lock()
+			reported = append(reported, msg)
+			mu.Unlock()
+		})
+		r := runWS(t, b)
+		defer r.cancel()
 
-	syn.receive <- errConnectionReset
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if calls := syn.reconnectsWithDials(); len(calls) >= 3 {
-			break
+		syn.receive <- errConnectionReset
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if calls := syn.reconnectsWithDials(); len(calls) >= 3 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if calls := syn.reconnectsWithDials(); !slices.Equal(calls, []string{"connect", "dial", "dial"}) {
-		t.Errorf("calls = %v, want the connection dialed again", calls)
-	}
-	if !syn.Connected() || !b.Usable() {
-		t.Errorf("connected %v, usable %v, want the connection restored", syn.Connected(), b.Usable())
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(reported) != 0 {
-		t.Errorf("reported %q for a redial that worked", reported)
-	}
+		if calls := syn.reconnectsWithDials(); !slices.Equal(calls, []string{"connect", "dial", "dial"}) {
+			t.Errorf("calls = %v, want the connection dialed again", calls)
+		}
+		if !syn.Connected() || !b.Usable() {
+			t.Errorf("connected %v, usable %v, want the connection restored", syn.Connected(), b.Usable())
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(reported) != 0 {
+			t.Errorf("reported %q for a redial that worked", reported)
+		}
+	})
 }
 
 func (s *wsSynth) reconnectsWithDials() []string {
@@ -773,18 +808,20 @@ func (s *wsSynth) reconnectsWithDials() []string {
 // whose connection keeps no state per context continues the turn on the same
 // context when the connection is replaced.
 func TestAConnectionWithoutContextStateLeavesTheContextsAlone(t *testing.T) {
-	syn := newWSSynth()
-	syn.reconnectAfter = 1
-	b := New("WebsocketTTS", syn)
-	b.stopFrameTimeout = 300 * time.Millisecond
-	syn.ws = NewWebsocketConnection(b, syn, wsservice.Options{})
-	down := speakTwoSentences(t, b)
+	synctest.Test(t, func(t *testing.T) {
+		syn := newWSSynth()
+		syn.reconnectAfter = 1
+		b := New("WebsocketTTS", syn)
+		b.stopFrameTimeout = 300 * time.Millisecond
+		syn.ws = NewWebsocketConnection(b, syn, wsservice.Options{})
+		down := speakTwoSentences(t, b)
 
-	audio := audioBySentence(down)
-	if len(audio) != 2 || audio[1] == nil || audio[2] == nil {
-		t.Fatalf("audio by sentence = %v, want sentences 1 and 2", audio)
-	}
-	if audio[1][0].ContextID != audio[2][0].ContextID {
-		t.Errorf("contexts = %q, %q, want the same one", audio[1][0].ContextID, audio[2][0].ContextID)
-	}
+		audio := audioBySentence(down)
+		if len(audio) != 2 || audio[1] == nil || audio[2] == nil {
+			t.Fatalf("audio by sentence = %v, want sentences 1 and 2", audio)
+		}
+		if audio[1][0].ContextID != audio[2][0].ContextID {
+			t.Errorf("contexts = %q, %q, want the same one", audio[1][0].ContextID, audio[2][0].ContextID)
+		}
+	})
 }

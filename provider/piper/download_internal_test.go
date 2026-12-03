@@ -197,6 +197,7 @@ func TestDownloadVoiceRejectsAShortResponse(t *testing.T) {
 }
 
 func TestDefaultCacheDir(t *testing.T) {
+	t.Parallel()
 	dir, err := DefaultCacheDir()
 	if err != nil {
 		t.Skipf("no user cache directory: %v", err)

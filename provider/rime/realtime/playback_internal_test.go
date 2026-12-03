@@ -36,6 +36,7 @@ func (h *harness) lastTruncation() object {
 }
 
 func TestStopOfAnEarlierOutputKeepsTheNextOneTruncatable(t *testing.T) {
+	t.Parallel()
 	for _, generationEnded := range []bool{false, true} {
 		t.Run(fmt.Sprint(generationEnded), func(t *testing.T) {
 			var stops *atomic.Int64
@@ -79,6 +80,7 @@ func TestStopOfAnEarlierOutputKeepsTheNextOneTruncatable(t *testing.T) {
 }
 
 func TestQueuedOutputPlaybackIsTimedFromTheEarlierStop(t *testing.T) {
+	t.Parallel()
 	var stops *atomic.Int64
 	h := converse(t, harnessOptions{setup: func(s *LLMService) { stops = observeStops(s) }})
 	base := stops.Load()
@@ -112,6 +114,7 @@ func TestQueuedOutputPlaybackIsTimedFromTheEarlierStop(t *testing.T) {
 }
 
 func TestInterruptionDuringAnEarlierOutputTruncatesIt(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	writing, _ := h.output.gateWrites(t, 1)
 	first := h.peer.start(nil, nil)
@@ -136,6 +139,7 @@ func TestInterruptionDuringAnEarlierOutputTruncatesIt(t *testing.T) {
 }
 
 func TestCompletedOutputIsNotTruncatedByALaterInterruption(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	ref := h.peer.start(nil, nil)
 	h.peer.say(ref, "Hello")
@@ -158,6 +162,7 @@ func TestCompletedOutputIsNotTruncatedByALaterInterruption(t *testing.T) {
 }
 
 func TestPlaybackStopWaitsForTheTransportWrite(t *testing.T) {
+	t.Parallel()
 	var stops *atomic.Int64
 	h := converse(t, harnessOptions{setup: func(s *LLMService) { stops = observeStops(s) }})
 	base := stops.Load()

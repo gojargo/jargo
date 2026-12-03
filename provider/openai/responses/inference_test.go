@@ -14,6 +14,7 @@ import (
 // does not stream, the instruction and bound this inference was given, and the
 // output text handed straight back.
 func TestRunInferenceAnswersOnce(t *testing.T) {
+	t.Parallel()
 	var body map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -55,6 +56,7 @@ func TestRunInferenceAnswersOnce(t *testing.T) {
 // the other one: a one-shot inference is a plain request, so the connection it
 // holds open for its turns is left to them.
 func TestBothServicesRunOneShotInferences(t *testing.T) {
+	t.Parallel()
 	var _ llm.Inferencer = (*HTTPLLMService)(nil)
 	var _ llm.Inferencer = (*LLMService)(nil)
 }
@@ -62,6 +64,7 @@ func TestBothServicesRunOneShotInferences(t *testing.T) {
 // TestWebSocketServiceAnswersOneShotOverHTTP checks the WebSocket service does
 // not need its connection to answer a one-shot inference.
 func TestWebSocketServiceAnswersOneShotOverHTTP(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"output":[{"content":[{"type":"output_text","text":"answered"}]}]}`))
 	}))
@@ -80,6 +83,7 @@ func TestWebSocketServiceAnswersOneShotOverHTTP(t *testing.T) {
 // TestRunInferenceSendsTools checks an inference carries the conversation's
 // tools as a streamed turn does.
 func TestRunInferenceSendsTools(t *testing.T) {
+	t.Parallel()
 	svc, body := recordedBody(t, Config{})
 	convo := frames.NewLLMContext("")
 	convo.SetTools([]frames.Tool{{Name: "get_weather", Parameters: json.RawMessage(`{"type":"object"}`)}})

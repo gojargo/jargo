@@ -16,6 +16,7 @@ import (
 // and it names its version with or without a minor part.
 
 func TestVersion(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		model        string
 		major, minor int
@@ -42,6 +43,7 @@ func TestVersion(t *testing.T) {
 // The 3.x models before 3.8 take no declaration saying whether to wait for a
 // call; everything else does, a model of no readable generation included.
 func TestSupportsNonBlockingTools(t *testing.T) {
+	t.Parallel()
 	for model, want := range map[string]bool{
 		"gemini-2.5-flash-native-audio-preview-12-2025": true,
 		"gemini-2.0-flash-live-001":                     true,
@@ -60,6 +62,7 @@ func TestSupportsNonBlockingTools(t *testing.T) {
 // The 3.8 family runs a call without waiting unless the declaration asks it to,
 // and the thinking models refuse to be asked.
 func TestToolWaitingDefaults(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		model                    string
 		defaultsNonBlocking      bool
@@ -103,6 +106,7 @@ func taggedDeclarations(t *testing.T, model string) []map[string]any {
 // them: the model finishes its turn only once the result has landed, which is
 // what keeps it from announcing that it will go and look something up.
 func TestSyncToolsBlockWhereTheModelAllowsIt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		model string
 		sync  any
@@ -163,6 +167,7 @@ func TestNothingIsReportedWhenASyncToolCanBlock(t *testing.T) {
 // sets none, so an unset one takes the lowest they accept. Every other model is
 // left exactly as it was configured.
 func TestThinkingLevelDefaultsOnlyOnLiveThinkingModels(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		model string
 		level string // "" means no thinking configuration at all
@@ -184,6 +189,7 @@ func TestThinkingLevelDefaultsOnlyOnLiveThinkingModels(t *testing.T) {
 
 // A level the caller chose is never overridden by the default.
 func TestAConfiguredThinkingLevelIsKept(t *testing.T) {
+	t.Parallel()
 	got := resolvedThinking("gemini-3.8-live-extended-thinking", &gemini.ThinkingConfig{Level: "HIGH"})
 	if got == nil || got.Level != "HIGH" {
 		t.Errorf("thinking = %+v, want the configured level", got)
@@ -193,6 +199,7 @@ func TestAConfiguredThinkingLevelIsKept(t *testing.T) {
 // Defaulting the level keeps the rest of the configuration, and leaves the
 // caller's own value as it stands.
 func TestDefaultingTheLevelKeepsTheRestOfTheConfiguration(t *testing.T) {
+	t.Parallel()
 	cfg := &gemini.ThinkingConfig{IncludeThoughts: true}
 	got := resolvedThinking("gemini-3.8-live-extended-thinking", cfg)
 
@@ -208,6 +215,7 @@ func TestDefaultingTheLevelKeepsTheRestOfTheConfiguration(t *testing.T) {
 // the API reads the thinking block inside the generation config rather than
 // beside it.
 func TestTheSetupCarriesTheThinkingConfig(t *testing.T) {
+	t.Parallel()
 	svc := New(Config{APIKey: "k", Model: "gemini-3.8-live-extended-thinking"})
 	gen, ok := setupOf(t, svc)["generationConfig"].(map[string]any)
 	if !ok {

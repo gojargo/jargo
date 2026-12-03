@@ -22,6 +22,7 @@ func turnsService(url string) *stt.StreamService {
 // TestTurnsAFailedFirstConnectIsRetriedInTheBackground checks a connection
 // refused at start is retried in the background while the audio keeps flowing.
 func TestTurnsAFailedFirstConnectIsRetriedInTheBackground(t *testing.T) {
+	t.Parallel()
 	server := &fakeInk2{rejectedHandshakes: 1}
 	svc := turnsService(server.start(t))
 
@@ -42,6 +43,7 @@ func TestTurnsAFailedFirstConnectIsRetriedInTheBackground(t *testing.T) {
 // TestTurnsADroppedConnectionIsReplacedByOneNewConnection checks a dropped
 // connection is replaced by exactly one new connection.
 func TestTurnsADroppedConnectionIsReplacedByOneNewConnection(t *testing.T) {
+	t.Parallel()
 	server := &fakeInk2{dropFirstAfter: 10}
 	run(t, turnsService(server.start(t)), time.Second)
 
@@ -55,6 +57,7 @@ func TestTurnsADroppedConnectionIsReplacedByOneNewConnection(t *testing.T) {
 // connection drops in the middle of ends at the drop, with what was transcribed
 // so far as its transcript, unfinalized, and a proposed stop.
 func TestTurnsATurnCutShortByADropEndsWithItsTranscriptSoFar(t *testing.T) {
+	t.Parallel()
 	server := &fakeInk2{dropFirstAfter: 10, dropMidTurn: true}
 	res := run(t, turnsService(server.start(t)), time.Second)
 
@@ -97,6 +100,7 @@ func usageBeforeFirstTranscript(down []frames.Frame) bool {
 // after a drop is a turn of its own on the new connection, with its own
 // proposed start and stop.
 func TestTurnsSpeechContinuingAfterADropBecomesANewTurn(t *testing.T) {
+	t.Parallel()
 	server := &fakeInk2{dropFirstAfter: 10, dropMidTurn: true, resumeTurn: true}
 	res := run(t, turnsService(server.start(t)), time.Second)
 
@@ -121,6 +125,7 @@ func TestTurnsSpeechContinuingAfterADropBecomesANewTurn(t *testing.T) {
 // TestTurnsATurnEndsWhenReconnectingGivesUp checks a turn cut short ends at the
 // drop even when no connection replaces it.
 func TestTurnsATurnEndsWhenReconnectingGivesUp(t *testing.T) {
+	t.Parallel()
 	server := &fakeInk2{dropFirstAfter: 10, dropMidTurn: true, rejectAfter: 1}
 	res := run(t, turnsService(server.start(t)), time.Second)
 
@@ -136,6 +141,7 @@ func TestTurnsATurnEndsWhenReconnectingGivesUp(t *testing.T) {
 // TestTurnsStoppingMidTurnLetsTheServerEndTheTurn checks stopping in the middle
 // of a turn lets the server end it, rather than ending it as cut short.
 func TestTurnsStoppingMidTurnLetsTheServerEndTheTurn(t *testing.T) {
+	t.Parallel()
 	server := &fakeInk2{openTurnAfter: 5}
 	res := run(t, turnsService(server.start(t)), 400*time.Millisecond)
 
@@ -151,6 +157,7 @@ func TestTurnsStoppingMidTurnLetsTheServerEndTheTurn(t *testing.T) {
 // TestTurnsRejectedSettingsAreNotRetried checks settings the server rejects are
 // not retried: the service reports one invalid request and becomes unusable.
 func TestTurnsRejectedSettingsAreNotRetried(t *testing.T) {
+	t.Parallel()
 	server := &fakeInk2{rejectSettings: true}
 	svc := turnsService(server.start(t))
 	res := run(t, svc, 500*time.Millisecond)
@@ -170,6 +177,7 @@ func TestTurnsRejectedSettingsAreNotRetried(t *testing.T) {
 // TestTurnsAudioKeepsFlowingWhileTheProviderIsDown checks audio keeps flowing
 // down the pipeline while the provider is unreachable.
 func TestTurnsAudioKeepsFlowingWhileTheProviderIsDown(t *testing.T) {
+	t.Parallel()
 	server := &fakeInk2{dropFirstAfter: 5, rejectAfter: 1}
 	res := run(t, turnsService(server.start(t)), 500*time.Millisecond)
 
@@ -190,6 +198,7 @@ func TestTurnsAudioKeepsFlowingWhileTheProviderIsDown(t *testing.T) {
 // TestTurnsStoppingDoesNotReconnect checks stopping the pipeline does not
 // reconnect.
 func TestTurnsStoppingDoesNotReconnect(t *testing.T) {
+	t.Parallel()
 	server := &fakeInk2{}
 	run(t, turnsService(server.start(t)), 300*time.Millisecond)
 	time.Sleep(300 * time.Millisecond)
@@ -203,6 +212,7 @@ func TestTurnsStoppingDoesNotReconnect(t *testing.T) {
 // carries a language only when its event detected one. The fake server detects
 // none, and interim transcripts never carry one.
 func TestTurnsTranscriptsWithoutADetectedLanguageCarryNone(t *testing.T) {
+	t.Parallel()
 	server := &fakeInk2{openTurnAfter: 5}
 	res := run(t, turnsService(server.start(t)), time.Second)
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -93,83 +94,86 @@ func silenceBytes(rate int) int {
 // towards the session's usage.
 func TestKeepaliveSilenceCountsTowardUsage(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		st := &kaStream{}
+		conn := &kaConnector{stream: st, wants: true, opts: KeepaliveOptions{Timeout: time.Second}}
+		s := NewStream("FakeSTT", conn, 16000)
+		s.sampleRate, s.sendRate = 16000, 16000
+		s.stream = st
 
-	st := &kaStream{}
-	conn := &kaConnector{stream: st, wants: true, opts: KeepaliveOptions{Timeout: time.Second}}
-	s := NewStream("FakeSTT", conn, 16000)
-	s.sampleRate, s.sendRate = 16000, 16000
-	s.stream = st
-
-	if err := s.sendKeepalive(); err != nil {
-		t.Fatalf("sending the keepalive failed: %v", err)
-	}
-
-	want := int64(silenceBytes(16000))
-	if s.audioBytes != want {
-		t.Errorf("billed %d bytes of audio, want %d", s.audioBytes, want)
-	}
-	sends := st.sends()
-	if len(sends) != 1 {
-		t.Fatalf("submitted %d times, want 1", len(sends))
-	}
-	if len(sends[0]) != int(want) {
-		t.Errorf("submitted %d bytes, want %d", len(sends[0]), want)
-	}
-	for i, b := range sends[0] {
-		if b != 0 {
-			t.Fatalf("byte %d of the keepalive is %d, want silence", i, b)
+		if err := s.sendKeepalive(); err != nil {
+			t.Fatalf("sending the keepalive failed: %v", err)
 		}
-	}
+
+		want := int64(silenceBytes(16000))
+		if s.audioBytes != want {
+			t.Errorf("billed %d bytes of audio, want %d", s.audioBytes, want)
+		}
+		sends := st.sends()
+		if len(sends) != 1 {
+			t.Fatalf("submitted %d times, want 1", len(sends))
+		}
+		if len(sends[0]) != int(want) {
+			t.Errorf("submitted %d bytes, want %d", len(sends[0]), want)
+		}
+		for i, b := range sends[0] {
+			if b != 0 {
+				t.Fatalf("byte %d of the keepalive is %d, want silence", i, b)
+			}
+		}
+	})
 }
 
 // The silence goes straight to the provider, so it is built at the rate the
 // provider is sent audio at, not the rate the pipeline runs at.
 func TestKeepaliveSilenceIsAtTheSendSampleRate(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		st := &kaStream{}
+		conn := &kaConnector{stream: st, wants: true, opts: KeepaliveOptions{Timeout: time.Second}}
+		s := NewStream("FakeSTT", conn, 48000)
+		s.sampleRate, s.sendRate = 48000, 8000
+		s.stream = st
 
-	st := &kaStream{}
-	conn := &kaConnector{stream: st, wants: true, opts: KeepaliveOptions{Timeout: time.Second}}
-	s := NewStream("FakeSTT", conn, 48000)
-	s.sampleRate, s.sendRate = 48000, 8000
-	s.stream = st
+		if err := s.sendKeepalive(); err != nil {
+			t.Fatalf("sending the keepalive failed: %v", err)
+		}
 
-	if err := s.sendKeepalive(); err != nil {
-		t.Fatalf("sending the keepalive failed: %v", err)
-	}
-
-	sends := st.sends()
-	if len(sends) != 1 {
-		t.Fatalf("submitted %d times, want 1", len(sends))
-	}
-	if len(sends[0]) != silenceBytes(8000) {
-		t.Fatalf("submitted %d bytes, want %d: 100 ms at 8 kHz", len(sends[0]), silenceBytes(8000))
-	}
+		sends := st.sends()
+		if len(sends) != 1 {
+			t.Fatalf("submitted %d times, want 1", len(sends))
+		}
+		if len(sends[0]) != silenceBytes(8000) {
+			t.Fatalf("submitted %d bytes, want %d: 100 ms at 8 kHz", len(sends[0]), silenceBytes(8000))
+		}
+	})
 }
 
 // A provider that swaps the silence for a message of its own submitted no audio,
 // so there is nothing to bill for.
 func TestKeepaliveProtocolMessageIsNotBilled(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		st := &kaProtocolStream{}
+		conn := &kaConnector{stream: st, wants: true, opts: KeepaliveOptions{Timeout: time.Second}}
+		s := NewStream("FakeSTT", conn, 16000)
+		s.sampleRate, s.sendRate = 16000, 16000
+		s.stream = st
 
-	st := &kaProtocolStream{}
-	conn := &kaConnector{stream: st, wants: true, opts: KeepaliveOptions{Timeout: time.Second}}
-	s := NewStream("FakeSTT", conn, 16000)
-	s.sampleRate, s.sendRate = 16000, 16000
-	s.stream = st
+		if err := s.sendKeepalive(); err != nil {
+			t.Fatalf("sending the keepalive failed: %v", err)
+		}
 
-	if err := s.sendKeepalive(); err != nil {
-		t.Fatalf("sending the keepalive failed: %v", err)
-	}
-
-	if s.audioBytes != 0 {
-		t.Errorf("billed %d bytes of audio for a protocol keepalive, want 0", s.audioBytes)
-	}
-	if got := st.keepalives(); got != 1 {
-		t.Errorf("sent %d protocol keepalives, want 1", got)
-	}
-	if got := len(st.sends()); got != 0 {
-		t.Errorf("submitted audio %d times, want 0: the provider took the protocol route", got)
-	}
+		if s.audioBytes != 0 {
+			t.Errorf("billed %d bytes of audio for a protocol keepalive, want 0", s.audioBytes)
+		}
+		if got := st.keepalives(); got != 1 {
+			t.Errorf("sent %d protocol keepalives, want 1", got)
+		}
+		if got := len(st.sends()); got != 0 {
+			t.Errorf("submitted audio %d times, want 0: the provider took the protocol route", got)
+		}
+	})
 }
 
 // runKeepaliveService runs svc until the returned stop is called.
@@ -208,107 +212,112 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 // A session carrying no audio is held open rather than left to be closed.
 func TestKeepaliveFiresWhenTheSessionGoesIdle(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		st := &kaProtocolStream{}
+		conn := &kaConnector{stream: st, wants: true, opts: KeepaliveOptions{
+			Timeout:  20 * time.Millisecond,
+			Interval: 5 * time.Millisecond,
+		}}
+		svc := NewStream("FakeSTT", conn, 16000)
+		_, stop := runKeepaliveService(t, svc)
+		defer stop()
 
-	st := &kaProtocolStream{}
-	conn := &kaConnector{stream: st, wants: true, opts: KeepaliveOptions{
-		Timeout:  20 * time.Millisecond,
-		Interval: 5 * time.Millisecond,
-	}}
-	svc := NewStream("FakeSTT", conn, 16000)
-	_, stop := runKeepaliveService(t, svc)
-	defer stop()
-
-	waitFor(t, "the idle session to be kept alive", func() bool { return st.keepalives() > 0 })
+		waitFor(t, "the idle session to be kept alive", func() bool { return st.keepalives() > 0 })
+	})
 }
 
 // A session carrying audio is not idle, so nothing is sent to hold it open.
 func TestKeepaliveStaysQuietWhileAudioFlows(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		st := &kaProtocolStream{}
+		conn := &kaConnector{stream: st, wants: true, opts: KeepaliveOptions{
+			Timeout:  150 * time.Millisecond,
+			Interval: 5 * time.Millisecond,
+		}}
+		svc := NewStream("FakeSTT", conn, 16000)
+		task, stop := runKeepaliveService(t, svc)
+		defer stop()
 
-	st := &kaProtocolStream{}
-	conn := &kaConnector{stream: st, wants: true, opts: KeepaliveOptions{
-		Timeout:  150 * time.Millisecond,
-		Interval: 5 * time.Millisecond,
-	}}
-	svc := NewStream("FakeSTT", conn, 16000)
-	task, stop := runKeepaliveService(t, svc)
-	defer stop()
+		waitFor(t, "the session to open", func() bool { return svc.Connected() })
+		// Audio every 20ms for well past one timeout's worth of time.
+		for range 15 {
+			task.QueueFrame(frames.NewInputAudioRawFrame(make([]byte, 64), 16000, 1))
+			time.Sleep(20 * time.Millisecond)
+		}
 
-	waitFor(t, "the session to open", func() bool { return svc.Connected() })
-	// Audio every 20ms for well past one timeout's worth of time.
-	for range 15 {
-		task.QueueFrame(frames.NewInputAudioRawFrame(make([]byte, 64), 16000, 1))
-		time.Sleep(20 * time.Millisecond)
-	}
-
-	if got := st.keepalives(); got != 0 {
-		t.Errorf("sent %d keepalives while audio was flowing, want 0", got)
-	}
+		if got := st.keepalives(); got != 0 {
+			t.Errorf("sent %d keepalives while audio was flowing, want 0", got)
+		}
+	})
 }
 
 // A provider that leaves an idle session alone is not given a keepalive.
 func TestKeepaliveOffWhenTheProviderDoesNotAskForIt(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		st := &kaProtocolStream{}
+		conn := &kaConnector{stream: st} // does not want a keepalive
+		svc := NewStream("FakeSTT", conn, 16000)
+		_, stop := runKeepaliveService(t, svc)
+		defer stop()
 
-	st := &kaProtocolStream{}
-	conn := &kaConnector{stream: st} // does not want a keepalive
-	svc := NewStream("FakeSTT", conn, 16000)
-	_, stop := runKeepaliveService(t, svc)
-	defer stop()
+		waitFor(t, "the session to open", func() bool { return svc.Connected() })
+		time.Sleep(100 * time.Millisecond)
 
-	waitFor(t, "the session to open", func() bool { return svc.Connected() })
-	time.Sleep(100 * time.Millisecond)
-
-	if got := st.keepalives(); got != 0 {
-		t.Errorf("sent %d keepalives for a provider that asked for none, want 0", got)
-	}
-	svc.mu.Lock()
-	running := svc.keepaliveTask != nil
-	svc.mu.Unlock()
-	if running {
-		t.Error("a keepalive is running for a provider that asked for none")
-	}
+		if got := st.keepalives(); got != 0 {
+			t.Errorf("sent %d keepalives for a provider that asked for none, want 0", got)
+		}
+		svc.mu.Lock()
+		running := svc.keepaliveTask != nil
+		svc.mu.Unlock()
+		if running {
+			t.Error("a keepalive is running for a provider that asked for none")
+		}
+	})
 }
 
 // Shutting the session down stops the keepalive with it.
 func TestKeepaliveStopsWithTheSession(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		st := &kaProtocolStream{}
+		conn := &kaConnector{stream: st, wants: true, opts: KeepaliveOptions{
+			Timeout:  10 * time.Millisecond,
+			Interval: 5 * time.Millisecond,
+		}}
+		svc := NewStream("FakeSTT", conn, 16000)
+		_, stop := runKeepaliveService(t, svc)
 
-	st := &kaProtocolStream{}
-	conn := &kaConnector{stream: st, wants: true, opts: KeepaliveOptions{
-		Timeout:  10 * time.Millisecond,
-		Interval: 5 * time.Millisecond,
-	}}
-	svc := NewStream("FakeSTT", conn, 16000)
-	_, stop := runKeepaliveService(t, svc)
+		waitFor(t, "the idle session to be kept alive", func() bool { return st.keepalives() > 0 })
+		stop()
 
-	waitFor(t, "the idle session to be kept alive", func() bool { return st.keepalives() > 0 })
-	stop()
+		svc.mu.Lock()
+		running := svc.keepaliveTask != nil
+		svc.mu.Unlock()
+		if running {
+			t.Error("the keepalive outlived the session it was holding open")
+		}
 
-	svc.mu.Lock()
-	running := svc.keepaliveTask != nil
-	svc.mu.Unlock()
-	if running {
-		t.Error("the keepalive outlived the session it was holding open")
-	}
-
-	settled := st.keepalives()
-	time.Sleep(50 * time.Millisecond)
-	if got := st.keepalives(); got != settled {
-		t.Errorf("keepalives went from %d to %d after shutdown, want no more", settled, got)
-	}
+		settled := st.keepalives()
+		time.Sleep(50 * time.Millisecond)
+		if got := st.keepalives(); got != settled {
+			t.Errorf("keepalives went from %d to %d after shutdown, want no more", settled, got)
+		}
+	})
 }
 
 // The interval a provider leaves unset takes the default rather than spinning.
 func TestKeepaliveIntervalDefaults(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		conn := &kaConnector{stream: &kaStream{}, wants: true, opts: KeepaliveOptions{Timeout: time.Second}}
+		svc := NewStream("FakeSTT", conn, 16000)
 
-	conn := &kaConnector{stream: &kaStream{}, wants: true, opts: KeepaliveOptions{Timeout: time.Second}}
-	svc := NewStream("FakeSTT", conn, 16000)
-
-	if svc.keepalive.Interval != DefaultKeepaliveInterval {
-		t.Errorf("interval = %v, want %v", svc.keepalive.Interval, DefaultKeepaliveInterval)
-	}
+		if svc.keepalive.Interval != DefaultKeepaliveInterval {
+			t.Errorf("interval = %v, want %v", svc.keepalive.Interval, DefaultKeepaliveInterval)
+		}
+	})
 }
 
 var _ processor.Processor = (*StreamService)(nil)
@@ -341,30 +350,31 @@ func (s *kaFlakyStream) counts() (failuresLeft, sentOK int) {
 // A failed send is logged and later keepalives still go out.
 func TestKeepaliveSurvivesFailedSend(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const interval = 10 * time.Millisecond
+		st := &kaFlakyStream{failuresLeft: 2}
+		conn := &kaConnector{stream: st, wants: true}
+		s := NewStream("FakeSTT", conn, 16000)
+		s.keepalive = KeepaliveOptions{Timeout: interval, Interval: interval}
+		s.sampleRate, s.sendRate = 16000, 16000
+		s.stream = st
 
-	const interval = 10 * time.Millisecond
-	st := &kaFlakyStream{failuresLeft: 2}
-	conn := &kaConnector{stream: st, wants: true}
-	s := NewStream("FakeSTT", conn, 16000)
-	s.keepalive = KeepaliveOptions{Timeout: interval, Interval: interval}
-	s.sampleRate, s.sendRate = 16000, 16000
-	s.stream = st
+		s.startKeepalive(t.Context())
+		defer s.stopKeepalive()
 
-	s.startKeepalive(t.Context())
-	defer s.stopKeepalive()
-
-	deadline := time.Now().Add(time.Second)
-	for {
-		failuresLeft, sentOK := st.counts()
-		if sentOK >= 2 {
-			if failuresLeft != 0 {
-				t.Fatalf("%d failures left, want 0", failuresLeft)
+		deadline := time.Now().Add(time.Second)
+		for {
+			failuresLeft, sentOK := st.counts()
+			if sentOK >= 2 {
+				if failuresLeft != 0 {
+					t.Fatalf("%d failures left, want 0", failuresLeft)
+				}
+				return
 			}
-			return
+			if time.Now().After(deadline) {
+				t.Fatalf("only %d keepalives went out after the failed sends", sentOK)
+			}
+			time.Sleep(interval)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("only %d keepalives went out after the failed sends", sentOK)
-		}
-		time.Sleep(interval)
-	}
+	})
 }

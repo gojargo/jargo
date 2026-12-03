@@ -79,6 +79,7 @@ func synthesize(t *testing.T, syn *synthesizer, text string) ([]byte, int) {
 
 // TestTTSConfigValidate pins the credential the Aura API requires.
 func TestTTSConfigValidate(t *testing.T) {
+	t.Parallel()
 	providertest.Configs(t, []providertest.ConfigCase{
 		{Name: "missing API key", Cfg: TTSConfig{}, Valid: false},
 		{Name: "API key only", Cfg: TTSConfig{APIKey: "k"}, Valid: true},
@@ -92,6 +93,7 @@ func TestTTSConfigValidate(t *testing.T) {
 // TestNewServices checks each constructor returns a service under the label that
 // identifies it in logs, metrics and traces.
 func TestNewServices(t *testing.T) {
+	t.Parallel()
 	providertest.Service(t, "DeepgramTTS", NewTTS(TTSConfig{APIKey: "k"}))
 	providertest.Service(t, "DeepgramWebsocketTTS", NewWebsocketTTS(WebsocketTTSConfig{APIKey: "k"}))
 	providertest.Service(t, "DeepgramSTT", NewSTT(Config{APIKey: "k"}))
@@ -100,6 +102,7 @@ func TestNewServices(t *testing.T) {
 // TestTTSMetadata checks the service reports the voice model synthesis is billed
 // against.
 func TestTTSMetadata(t *testing.T) {
+	t.Parallel()
 	s := newSynthesizer(TTSConfig{APIKey: "k", SampleRate: 24000})
 	if got := s.Metadata().Model; got != defaultTTSVoice {
 		t.Errorf("Metadata().Model = %q, want %q", got, defaultTTSVoice)
@@ -112,6 +115,7 @@ func TestTTSMetadata(t *testing.T) {
 // TestTTSDefaults pins the voice spoken when none is set, the same one the
 // WebSocket service uses.
 func TestTTSDefaults(t *testing.T) {
+	t.Parallel()
 	s := newSynthesizer(TTSConfig{APIKey: "k"})
 	if s.cfg.Voice != "aura-2-helena-en" {
 		t.Errorf("voice = %q, want aura-2-helena-en", s.cfg.Voice)
@@ -128,6 +132,7 @@ func TestTTSDefaults(t *testing.T) {
 // asking for headerless PCM, authorized with Deepgram's own token scheme, and
 // that the audio comes back tagged with the rate it was asked for.
 func TestRunTTSRequestShape(t *testing.T) {
+	t.Parallel()
 	want := bytes.Repeat([]byte{0x11, 0x22}, 64)
 	rt := &speakTripper{body: want}
 	s := newSynthesizer(TTSConfig{APIKey: "test-key", SampleRate: 24000})
@@ -177,6 +182,7 @@ func TestRunTTSRequestShape(t *testing.T) {
 // TestRunTTSSendsSpeedAndOptOut checks the speed and the Model Improvement
 // Program opt-out reach the query when set.
 func TestRunTTSSendsSpeedAndOptOut(t *testing.T) {
+	t.Parallel()
 	rt := &speakTripper{body: []byte{0, 0}}
 	s := newSynthesizer(TTSConfig{APIKey: "k", Voice: "aura-2-andromeda-en", Speed: new(0.9), MipOptOut: new(true)})
 	s.http = &http.Client{Transport: rt}
@@ -192,6 +198,7 @@ func TestRunTTSSendsSpeedAndOptOut(t *testing.T) {
 // TestRunTTSUsesTheSettingsAsTheyStand checks a voice or speed changed while
 // the pipeline runs goes out on the next request, and relabels the synthesis.
 func TestRunTTSUsesTheSettingsAsTheyStand(t *testing.T) {
+	t.Parallel()
 	rt := &speakTripper{body: []byte{0, 0}}
 	s := newSynthesizer(TTSConfig{APIKey: "k"})
 	s.http = &http.Client{Transport: rt}
@@ -221,6 +228,7 @@ func TestRunTTSUsesTheSettingsAsTheyStand(t *testing.T) {
 // samples however the HTTP stream is split, with metrics on, where the time to
 // first audio is found by reading the audio as 16-bit samples.
 func TestHTTPTTSFramesStaySampleAligned(t *testing.T) {
+	t.Parallel()
 	pcm := bytes.Repeat([]byte{0x00, 0x01, 0x02, 0x03}, 1024)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != speakPath {
@@ -260,6 +268,7 @@ func TestHTTPTTSFramesStaySampleAligned(t *testing.T) {
 // TestRunTTSStatusError checks a non-200 is reported rather than streamed on as
 // though the body were audio.
 func TestRunTTSStatusError(t *testing.T) {
+	t.Parallel()
 	rt := &speakTripper{status: http.StatusUnauthorized, body: []byte("bad credentials")}
 	s := newSynthesizer(TTSConfig{APIKey: "k", SampleRate: 24000})
 	s.http = &http.Client{Transport: rt}
@@ -276,6 +285,7 @@ func TestRunTTSStatusError(t *testing.T) {
 // TestAuthToken pins the scheme Deepgram authorizes with. It is not a Bearer
 // token, and sending one is rejected.
 func TestAuthToken(t *testing.T) {
+	t.Parallel()
 	if got := authToken("abc"); got != "Token abc" {
 		t.Errorf("authToken() = %q, want the Token scheme", got)
 	}

@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/clock"
@@ -99,29 +100,31 @@ func (p *selfInterrupter) ProcessFrame(ctx context.Context, f frames.Frame, dir 
 // itself from inside its own frame handling neither deadlocks nor starts a
 // second goroutine: the frames queued behind are dropped and it carries on.
 func TestStartInterruptionFromTheProcessGoroutine(t *testing.T) {
-	p := &selfInterrupter{entered: make(chan struct{}), release: make(chan struct{})}
-	p.Base = processor.New("SelfInterrupter", p)
-	_, down := linkAndStart(t, p)
-	ctx := context.Background()
+	synctest.Test(t, func(t *testing.T) {
+		p := &selfInterrupter{entered: make(chan struct{}), release: make(chan struct{})}
+		p.Base = processor.New("SelfInterrupter", p)
+		_, down := linkAndStart(t, p)
+		ctx := context.Background()
 
-	queue(t, ctx, p, frames.NewTextFrame("interrupt"))
-	<-p.entered
-	queue(t, ctx, p, frames.NewTextFrame("dropped"))
-	time.Sleep(50 * time.Millisecond)
-	close(p.release)
+		queue(t, ctx, p, frames.NewTextFrame("interrupt"))
+		<-p.entered
+		queue(t, ctx, p, frames.NewTextFrame("dropped"))
+		time.Sleep(50 * time.Millisecond)
+		close(p.release)
 
-	if tf := mustReceive[*frames.TextFrame](t, down.got, "TextFrame"); tf.Text != "interrupt" {
-		t.Fatalf("got %q downstream, want the frame that interrupted", tf.Text)
-	}
-	queue(t, ctx, p, frames.NewTextFrame("after"))
-	if tf := mustReceive[*frames.TextFrame](t, down.got, "TextFrame"); tf.Text != "after" {
-		t.Fatalf("got %q downstream, want the frame sent after the interruption", tf.Text)
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, text := range p.seen {
-		if text == "dropped" {
-			t.Fatal("the frame queued behind the interruption was handled")
+		if tf := mustReceive[*frames.TextFrame](t, down.got, "TextFrame"); tf.Text != "interrupt" {
+			t.Fatalf("got %q downstream, want the frame that interrupted", tf.Text)
 		}
-	}
+		queue(t, ctx, p, frames.NewTextFrame("after"))
+		if tf := mustReceive[*frames.TextFrame](t, down.got, "TextFrame"); tf.Text != "after" {
+			t.Fatalf("got %q downstream, want the frame sent after the interruption", tf.Text)
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		for _, text := range p.seen {
+			if text == "dropped" {
+				t.Fatal("the frame queued behind the interruption was handled")
+			}
+		}
+	})
 }

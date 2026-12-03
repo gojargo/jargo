@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/clock"
@@ -119,43 +120,47 @@ func runOutput(t *testing.T, o *fakeOutput) (*pipeline.Worker, func()) {
 }
 
 func TestBaseOutputWritesTheFilteredAudio(t *testing.T) {
-	filter := &invertingFilter{}
-	o := newFakeOutput(filterParams(filter))
-	task, stop := runOutput(t, o)
+	synctest.Test(t, func(t *testing.T) {
+		filter := &invertingFilter{}
+		o := newFakeOutput(filterParams(filter))
+		task, stop := runOutput(t, o)
 
-	frame := filterAudio(1)
-	audio := slices.Clone(frame.Audio)
-	task.QueueFrame(frame)
-	if got := recvWrite(t, o); !bytes.Equal(got, inverted(audio)) {
-		t.Errorf("written %s, want the filtered audio %s", fingerprint(got), fingerprint(inverted(audio)))
-	}
-	stop()
+		frame := filterAudio(1)
+		audio := slices.Clone(frame.Audio)
+		task.QueueFrame(frame)
+		if got := recvWrite(t, o); !bytes.Equal(got, inverted(audio)) {
+			t.Errorf("written %s, want the filtered audio %s", fingerprint(got), fingerprint(inverted(audio)))
+		}
+		stop()
 
-	if got := filter.rate.Load(); got != filterTestRate {
-		t.Errorf("filter started at %d Hz, want the transport's %d", got, filterTestRate)
-	}
-	if got := filter.stops.Load(); got != 1 {
-		t.Errorf("filter stopped %d times, want once", got)
-	}
+		if got := filter.rate.Load(); got != filterTestRate {
+			t.Errorf("filter started at %d Hz, want the transport's %d", got, filterTestRate)
+		}
+		if got := filter.stops.Load(); got != 1 {
+			t.Errorf("filter stopped %d times, want once", got)
+		}
+	})
 }
 
 func TestBaseOutputSkipsAChunkTheFilterEmpties(t *testing.T) {
-	filter := &invertingFilter{empties: true}
-	o := newFakeOutput(filterParams(filter))
-	task, stop := runOutput(t, o)
-	defer stop()
+	synctest.Test(t, func(t *testing.T) {
+		filter := &invertingFilter{empties: true}
+		o := newFakeOutput(filterParams(filter))
+		task, stop := runOutput(t, o)
+		defer stop()
 
-	task.QueueFrame(filterAudio(1))
-	time.Sleep(100 * time.Millisecond)
+		task.QueueFrame(filterAudio(1))
+		time.Sleep(100 * time.Millisecond)
 
-	if got := len(filter.recorded()); got != 1 {
-		t.Errorf("filter called %d times, want once", got)
-	}
-	select {
-	case got := <-o.writes:
-		t.Errorf("a chunk the filter emptied was written: %s", fingerprint(got))
-	default:
-	}
+		if got := len(filter.recorded()); got != 1 {
+			t.Errorf("filter called %d times, want once", got)
+		}
+		select {
+		case got := <-o.writes:
+			t.Errorf("a chunk the filter emptied was written: %s", fingerprint(got))
+		default:
+		}
+	})
 }
 
 // recordingMixer passes its audio through and records each chunk it mixes.
@@ -183,65 +188,69 @@ func (m *recordingMixer) recorded() []string {
 }
 
 func TestBaseOutputFilterRunsBeforeTheMixerAndSkipsMixerAudio(t *testing.T) {
-	filter := &invertingFilter{}
-	mixer := &recordingMixer{}
-	params := filterParams(filter)
-	params.AudioOutMixer = mixer
-	o := newFakeOutput(params)
-	task, stop := runOutput(t, o)
-	defer stop()
+	synctest.Test(t, func(t *testing.T) {
+		filter := &invertingFilter{}
+		mixer := &recordingMixer{}
+		params := filterParams(filter)
+		params.AudioOutMixer = mixer
+		o := newFakeOutput(params)
+		task, stop := runOutput(t, o)
+		defer stop()
 
-	frame := filterAudio(1)
-	audio := slices.Clone(frame.Audio)
-	task.QueueFrame(frame)
-	deadline := time.Now().Add(3 * time.Second)
-	for !slices.Contains(mixer.recorded(), fingerprint(inverted(audio))) {
-		if time.Now().After(deadline) {
-			t.Fatal("the mixer never mixed the filtered audio")
+		frame := filterAudio(1)
+		audio := slices.Clone(frame.Audio)
+		task.QueueFrame(frame)
+		deadline := time.Now().Add(3 * time.Second)
+		for !slices.Contains(mixer.recorded(), fingerprint(inverted(audio))) {
+			if time.Now().After(deadline) {
+				t.Fatal("the mixer never mixed the filtered audio")
+			}
+			// The writes pace the loop, so they have to be taken for it to go on.
+			select {
+			case <-o.writes:
+			case <-time.After(10 * time.Millisecond):
+			}
 		}
-		// The writes pace the loop, so they have to be taken for it to go on.
-		select {
-		case <-o.writes:
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
 
-	// The mixer mixes a silent chunk on each pass with an empty queue, and the
-	// filter gets none of them.
-	if got := filter.recorded(); !slices.Equal(got, []string{fingerprint(audio)}) {
-		t.Errorf("filter calls = %q, want only the queued audio", got)
-	}
+		// The mixer mixes a silent chunk on each pass with an empty queue, and the
+		// filter gets none of them.
+		if got := filter.recorded(); !slices.Equal(got, []string{fingerprint(audio)}) {
+			t.Errorf("filter calls = %q, want only the queued audio", got)
+		}
+	})
 }
 
 func TestBaseOutputFilterControlFramesReachTheFilterInOrderWithTheAudio(t *testing.T) {
-	filter := &invertingFilter{}
-	o := newGatedOutput(filterParams(filter))
-	task, _, stop := runLogged(t, o)
-	defer stop()
+	synctest.Test(t, func(t *testing.T) {
+		filter := &invertingFilter{}
+		o := newGatedOutput(filterParams(filter))
+		task, _, stop := runLogged(t, o)
+		defer stop()
 
-	first, second, third := filterAudio(1), filterAudio(2), filterAudio(3)
-	audio := []string{fingerprint(first.Audio), fingerprint(second.Audio), fingerprint(third.Audio)}
-	controls := []frames.Frame{
-		frames.NewFilterEnableFrame(false),
-		frames.NewFilterUpdateSettingsFrame(map[string]any{}),
-	}
-
-	// The first chunk holds the write, so the second chunk is still queued when
-	// the control frames arrive.
-	task.QueueFrame(first)
-	waitEntered(t, o.entered)
-	task.QueueFrames(append(append([]frames.Frame{second}, controls...), third))
-	time.Sleep(100 * time.Millisecond)
-	close(o.gate)
-
-	want := []string{audio[0], audio[1], controls[0].Name(), controls[1].Name(), audio[2]}
-	deadline := time.Now().Add(3 * time.Second)
-	for !slices.Equal(filter.recorded(), want) {
-		if time.Now().After(deadline) {
-			t.Fatalf("filter calls = %q, want %q", filter.recorded(), want)
+		first, second, third := filterAudio(1), filterAudio(2), filterAudio(3)
+		audio := []string{fingerprint(first.Audio), fingerprint(second.Audio), fingerprint(third.Audio)}
+		controls := []frames.Frame{
+			frames.NewFilterEnableFrame(false),
+			frames.NewFilterUpdateSettingsFrame(map[string]any{}),
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
+
+		// The first chunk holds the write, so the second chunk is still queued when
+		// the control frames arrive.
+		task.QueueFrame(first)
+		waitEntered(t, o.entered)
+		task.QueueFrames(append(append([]frames.Frame{second}, controls...), third))
+		time.Sleep(100 * time.Millisecond)
+		close(o.gate)
+
+		want := []string{audio[0], audio[1], controls[0].Name(), controls[1].Name(), audio[2]}
+		deadline := time.Now().Add(3 * time.Second)
+		for !slices.Equal(filter.recorded(), want) {
+			if time.Now().After(deadline) {
+				t.Fatalf("filter calls = %q, want %q", filter.recorded(), want)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
 }
 
 var errNoLicense = errors.New("no license")
@@ -270,22 +279,24 @@ func TestAFilterThatFailsToStartFailsTheSetup(t *testing.T) {
 
 // Audio sent to the output directly is written like audio from the pipeline.
 func TestBaseOutputSendAudioWritesIt(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = filterTestRate
-	o := newFakeOutput(params)
-	_, stop := runOutput(t, o)
-	defer stop()
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = filterTestRate
+		o := newFakeOutput(params)
+		_, stop := runOutput(t, o)
+		defer stop()
 
-	time.Sleep(100 * time.Millisecond)
-	if err := o.SendAudio(context.Background(), filterAudio(0x11)); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case pcm := <-o.writes:
-		if !bytes.Equal(pcm[:4], []byte{0x11, 0x11, 0x11, 0x11}) {
-			t.Errorf("wrote %x, want the audio sent", pcm[:4])
+		time.Sleep(100 * time.Millisecond)
+		if err := o.SendAudio(context.Background(), filterAudio(0x11)); err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the audio sent was never written")
-	}
+		select {
+		case pcm := <-o.writes:
+			if !bytes.Equal(pcm[:4], []byte{0x11, 0x11, 0x11, 0x11}) {
+				t.Errorf("wrote %x, want the audio sent", pcm[:4])
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the audio sent was never written")
+		}
+	})
 }

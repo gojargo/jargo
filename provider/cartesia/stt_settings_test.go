@@ -276,6 +276,7 @@ func TestFinalizationSettingsAreLeftOffAnotherModel(t *testing.T) {
 // The websocket options the configuration carries reach the stream base, which
 // reconnects with them.
 func TestSTTHandsTheBaseItsWebsocketOptions(t *testing.T) {
+	t.Parallel()
 	off := false
 	cfg := sttConfig()
 	cfg.Websocket = wsservice.Options{ReconnectOnError: &off, ReconnectBackoffMinWait: time.Second}

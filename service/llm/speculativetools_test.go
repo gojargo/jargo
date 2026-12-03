@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -151,29 +152,33 @@ func runToolCalls(t *testing.T, gen *streamingToolGen, steps ...toolCallStep) to
 // speculation could not undo them: the call does not run, and the speculation
 // is withdrawn both ways instead.
 func TestASpeculativeInferenceDoesNotRunItsTools(t *testing.T) {
-	run := runToolCalls(t, &streamingToolGen{},
-		send(contextFrame(true)), pause(100*time.Millisecond))
+	synctest.Test(t, func(t *testing.T) {
+		run := runToolCalls(t, &streamingToolGen{},
+			send(contextFrame(true)), pause(100*time.Millisecond))
 
-	if len(run.calls) != 0 {
-		t.Errorf("calls = %v, want none", run.calls)
-	}
-	if n := run.withdrawals(); n != 2 {
-		t.Errorf("withdrawals = %d, want 2", n)
-	}
+		if len(run.calls) != 0 {
+			t.Errorf("calls = %v, want none", run.calls)
+		}
+		if n := run.withdrawals(); n != 2 {
+			t.Errorf("withdrawals = %d, want 2", n)
+		}
+	})
 }
 
 // TestACommittedInferenceRunsItsTools covers the ordinary inference, which
 // answers a turn that has ended and runs its call.
 func TestACommittedInferenceRunsItsTools(t *testing.T) {
-	run := runToolCalls(t, &streamingToolGen{},
-		send(contextFrame(false)), pause(500*time.Millisecond))
+	synctest.Test(t, func(t *testing.T) {
+		run := runToolCalls(t, &streamingToolGen{},
+			send(contextFrame(false)), pause(500*time.Millisecond))
 
-	if len(run.calls) != 1 {
-		t.Errorf("calls = %v, want one", run.calls)
-	}
-	if n := run.withdrawals(); n != 0 {
-		t.Errorf("withdrawals = %d, want none", n)
-	}
+		if len(run.calls) != 1 {
+			t.Errorf("calls = %v, want one", run.calls)
+		}
+		if n := run.withdrawals(); n != 0 {
+			t.Errorf("withdrawals = %d, want none", n)
+		}
+	})
 }
 
 // TestATurnConfirmedMidStreamLetsTheCallRun covers the committed end of turn
@@ -181,66 +186,74 @@ func TestACommittedInferenceRunsItsTools(t *testing.T) {
 // its tool call it is confirmed, and the call is an ordinary one. The released
 // reply survives, since nothing withdraws it.
 func TestATurnConfirmedMidStreamLetsTheCallRun(t *testing.T) {
-	run := runToolCalls(t, &streamingToolGen{streamFor: 400 * time.Millisecond, preamble: true},
-		send(contextFrame(true)),
-		pause(150*time.Millisecond),
-		send(frames.NewUserStoppedSpeakingFrame()),
-		pause(time.Second))
+	synctest.Test(t, func(t *testing.T) {
+		run := runToolCalls(t, &streamingToolGen{streamFor: 400 * time.Millisecond, preamble: true},
+			send(contextFrame(true)),
+			pause(150*time.Millisecond),
+			send(frames.NewUserStoppedSpeakingFrame()),
+			pause(time.Second))
 
-	if !slices.Equal(run.calls, []string{"call-1"}) {
-		t.Errorf("calls = %v, want [call-1]", run.calls)
-	}
-	if got := run.spoken(); !slices.Equal(got, []string{"Let me check that."}) {
-		t.Errorf("spoken = %q, want the preamble once", got)
-	}
-	if n := run.withdrawals(); n != 0 {
-		t.Errorf("withdrawals = %d, want none", n)
-	}
+		if !slices.Equal(run.calls, []string{"call-1"}) {
+			t.Errorf("calls = %v, want [call-1]", run.calls)
+		}
+		if got := run.spoken(); !slices.Equal(got, []string{"Let me check that."}) {
+			t.Errorf("spoken = %q, want the preamble once", got)
+		}
+		if n := run.withdrawals(); n != 0 {
+			t.Errorf("withdrawals = %d, want none", n)
+		}
+	})
 }
 
 // TestAConfirmationThatOvertakesTheInferenceLetsTheCallRun covers the turn's
 // confirmation, a system frame, passing the context frame that starts the
 // inference it confirms.
 func TestAConfirmationThatOvertakesTheInferenceLetsTheCallRun(t *testing.T) {
-	run := runToolCalls(t, &streamingToolGen{streamFor: 100 * time.Millisecond, preamble: true},
-		send(frames.NewUserStoppedSpeakingFrame()),
-		pause(10*time.Millisecond),
-		send(contextFrame(true)),
-		pause(500*time.Millisecond))
+	synctest.Test(t, func(t *testing.T) {
+		run := runToolCalls(t, &streamingToolGen{streamFor: 100 * time.Millisecond, preamble: true},
+			send(frames.NewUserStoppedSpeakingFrame()),
+			pause(10*time.Millisecond),
+			send(contextFrame(true)),
+			pause(500*time.Millisecond))
 
-	if !slices.Equal(run.calls, []string{"call-1"}) {
-		t.Errorf("calls = %v, want [call-1]", run.calls)
-	}
-	if n := run.withdrawals(); n != 0 {
-		t.Errorf("withdrawals = %d, want none", n)
-	}
+		if !slices.Equal(run.calls, []string{"call-1"}) {
+			t.Errorf("calls = %v, want [call-1]", run.calls)
+		}
+		if n := run.withdrawals(); n != 0 {
+			t.Errorf("withdrawals = %d, want none", n)
+		}
+	})
 }
 
 // TestACallReachedBeforeTheTurnEndsIsWithdrawn covers a reply still
 // speculative when it reaches its call: the tool does not run, and the
 // withdrawal lets the strategy answer the committed transcript afresh.
 func TestACallReachedBeforeTheTurnEndsIsWithdrawn(t *testing.T) {
-	run := runToolCalls(t, &streamingToolGen{streamFor: 50 * time.Millisecond, preamble: true},
-		send(contextFrame(true)), pause(800*time.Millisecond))
+	synctest.Test(t, func(t *testing.T) {
+		run := runToolCalls(t, &streamingToolGen{streamFor: 50 * time.Millisecond, preamble: true},
+			send(contextFrame(true)), pause(800*time.Millisecond))
 
-	if len(run.calls) != 0 {
-		t.Errorf("calls = %v, want none", run.calls)
-	}
-	if n := run.withdrawals(); n != 2 {
-		t.Errorf("withdrawals = %d, want 2", n)
-	}
+		if len(run.calls) != 0 {
+			t.Errorf("calls = %v, want none", run.calls)
+		}
+		if n := run.withdrawals(); n != 2 {
+			t.Errorf("withdrawals = %d, want 2", n)
+		}
+	})
 }
 
 // TestAnOrdinaryInferenceCallsItsTool covers the same streaming reply
 // answering a turn that has ended.
 func TestAnOrdinaryInferenceCallsItsTool(t *testing.T) {
-	run := runToolCalls(t, &streamingToolGen{streamFor: 50 * time.Millisecond, preamble: true},
-		send(contextFrame(false)), pause(800*time.Millisecond))
+	synctest.Test(t, func(t *testing.T) {
+		run := runToolCalls(t, &streamingToolGen{streamFor: 50 * time.Millisecond, preamble: true},
+			send(contextFrame(false)), pause(800*time.Millisecond))
 
-	if !slices.Equal(run.calls, []string{"call-1"}) {
-		t.Errorf("calls = %v, want [call-1]", run.calls)
-	}
-	if n := run.withdrawals(); n != 0 {
-		t.Errorf("withdrawals = %d, want none", n)
-	}
+		if !slices.Equal(run.calls, []string{"call-1"}) {
+			t.Errorf("calls = %v, want [call-1]", run.calls)
+		}
+		if n := run.withdrawals(); n != 0 {
+			t.Errorf("withdrawals = %d, want none", n)
+		}
+	})
 }

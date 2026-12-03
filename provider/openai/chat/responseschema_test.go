@@ -43,6 +43,7 @@ func inferWithSchema(t *testing.T, model, schema string) map[string]any {
 
 // A schema is sent as a strict json_schema response format.
 func TestRunInferenceSendsTheResponseSchema(t *testing.T) {
+	t.Parallel()
 	body := inferWithSchema(t, "gpt-4.1", testSchema)
 	var schema any
 	_ = json.Unmarshal([]byte(testSchema), &schema)
@@ -57,6 +58,7 @@ func TestRunInferenceSendsTheResponseSchema(t *testing.T) {
 
 // Without a schema no response format is sent.
 func TestRunInferenceWithoutASchemaSendsNoFormat(t *testing.T) {
+	t.Parallel()
 	if body := inferWithSchema(t, "gpt-4.1", ""); body["response_format"] != nil {
 		t.Errorf("response_format = %v, want none", body["response_format"])
 	}
@@ -64,6 +66,7 @@ func TestRunInferenceWithoutASchemaSendsNoFormat(t *testing.T) {
 
 // A model that cannot enforce a schema runs without one.
 func TestRunInferenceLeavesTheSchemaOffALegacyModel(t *testing.T) {
+	t.Parallel()
 	if body := inferWithSchema(t, "gpt-4", testSchema); body["response_format"] != nil {
 		t.Errorf("response_format = %v, want none on a model that cannot enforce one", body["response_format"])
 	}

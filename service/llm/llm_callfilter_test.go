@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -134,102 +135,79 @@ func runTurn(t *testing.T, svc *llm.Base, tools ...string) *watch {
 // whole of what a response does: the dropped call runs no handler, and neither
 // the frame nor the application's notification mentions it.
 func TestFunctionCallFilterKeepsOnlyWhatItReturns(t *testing.T) {
-	gen := &filterGen{calls: []frames.ToolCall{call("c1", "keep"), call("c2", "drop")}}
+	synctest.Test(t, func(t *testing.T) {
+		gen := &filterGen{calls: []frames.ToolCall{call("c1", "keep"), call("c2", "drop")}}
 
-	var sawConvo bool
-	filter := func(calls []frames.FunctionCallFromLLM) []frames.FunctionCallFromLLM {
-		sawConvo = calls[0].Context != nil
-		return slices.DeleteFunc(slices.Clone(calls), func(c frames.FunctionCallFromLLM) bool {
-			return c.FunctionName == "drop"
-		})
-	}
-	svc := llm.New("FakeToolLLM", gen, llm.WithFunctionCallFilter(filter))
+		var sawConvo bool
+		filter := func(calls []frames.FunctionCallFromLLM) []frames.FunctionCallFromLLM {
+			sawConvo = calls[0].Context != nil
+			return slices.DeleteFunc(slices.Clone(calls), func(c frames.FunctionCallFromLLM) bool {
+				return c.FunctionName == "drop"
+			})
+		}
+		svc := llm.New("FakeToolLLM", gen, llm.WithFunctionCallFilter(filter))
 
-	var mu sync.Mutex
-	var ran []string
-	handler := func(ctx context.Context, p llm.FunctionCallParams) error {
+		var mu sync.Mutex
+		var ran []string
+		handler := func(ctx context.Context, p llm.FunctionCallParams) error {
+			mu.Lock()
+			ran = append(ran, p.FunctionName)
+			mu.Unlock()
+			return p.Result(ctx, "ok", nil)
+		}
+		svc.RegisterFunction("keep", handler)
+		svc.RegisterFunction("drop", handler)
+
+		w := runTurn(t, svc, "keep", "drop")
+
+		if !sawConvo {
+			t.Error("the calls the filter was given do not carry the conversation they were made in")
+		}
 		mu.Lock()
-		ran = append(ran, p.FunctionName)
-		mu.Unlock()
-		return p.Result(ctx, "ok", nil)
-	}
-	svc.RegisterFunction("keep", handler)
-	svc.RegisterFunction("drop", handler)
-
-	w := runTurn(t, svc, "keep", "drop")
-
-	if !sawConvo {
-		t.Error("the calls the filter was given do not carry the conversation they were made in")
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Equal(ran, []string{"keep"}) {
-		t.Errorf("handlers run = %v, want only the kept call", ran)
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if len(w.announced) != 1 || !slices.Equal(w.announced[0], []string{"keep"}) {
-		t.Errorf("FunctionCallsStartedFrame calls = %v, want one frame naming only the kept call", w.announced)
-	}
-	if len(w.notified) != 1 || !slices.Equal(w.notified[0], []string{"keep"}) {
-		t.Errorf("OnFunctionCallsStarted saw %v, want only the kept call", w.notified)
-	}
-	if !slices.Equal(w.started, []string{"keep"}) {
-		t.Errorf("calls started = %v, want only the kept call", w.started)
-	}
+		defer mu.Unlock()
+		if !slices.Equal(ran, []string{"keep"}) {
+			t.Errorf("handlers run = %v, want only the kept call", ran)
+		}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if len(w.announced) != 1 || !slices.Equal(w.announced[0], []string{"keep"}) {
+			t.Errorf("FunctionCallsStartedFrame calls = %v, want one frame naming only the kept call", w.announced)
+		}
+		if len(w.notified) != 1 || !slices.Equal(w.notified[0], []string{"keep"}) {
+			t.Errorf("OnFunctionCallsStarted saw %v, want only the kept call", w.notified)
+		}
+		if !slices.Equal(w.started, []string{"keep"}) {
+			t.Errorf("calls started = %v, want only the kept call", w.started)
+		}
+	})
 }
 
 // TestFunctionCallFilterDroppingEverythingAnnouncesNothing checks a response
 // whose calls are all dropped is, to everything downstream, a response that
 // requested none: no announcement, no handler, and the response still ends.
 func TestFunctionCallFilterDroppingEverythingAnnouncesNothing(t *testing.T) {
-	gen := &filterGen{calls: []frames.ToolCall{call("c1", "drop"), call("c2", "drop")}}
-	svc := llm.New("FakeToolLLM", gen, llm.WithFunctionCallFilter(
-		func([]frames.FunctionCallFromLLM) []frames.FunctionCallFromLLM { return nil },
-	))
+	synctest.Test(t, func(t *testing.T) {
+		gen := &filterGen{calls: []frames.ToolCall{call("c1", "drop"), call("c2", "drop")}}
+		svc := llm.New("FakeToolLLM", gen, llm.WithFunctionCallFilter(
+			func([]frames.FunctionCallFromLLM) []frames.FunctionCallFromLLM { return nil },
+		))
 
-	var mu sync.Mutex
-	ran := 0
-	svc.RegisterFunction("drop", func(ctx context.Context, p llm.FunctionCallParams) error {
+		var mu sync.Mutex
+		ran := 0
+		svc.RegisterFunction("drop", func(ctx context.Context, p llm.FunctionCallParams) error {
+			mu.Lock()
+			ran++
+			mu.Unlock()
+			return p.Result(ctx, "ok", nil)
+		})
+
+		w := runTurn(t, svc, "drop")
+
 		mu.Lock()
-		ran++
-		mu.Unlock()
-		return p.Result(ctx, "ok", nil)
-	})
-
-	w := runTurn(t, svc, "drop")
-
-	mu.Lock()
-	defer mu.Unlock()
-	if ran != 0 {
-		t.Errorf("handler ran %d times, want none", ran)
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if len(w.announced) != 0 {
-		t.Errorf("FunctionCallsStartedFrame calls = %v, want no announcement", w.announced)
-	}
-	if len(w.notified) != 0 {
-		t.Errorf("OnFunctionCallsStarted saw %v, want nothing", w.notified)
-	}
-	if w.ends != 1 {
-		t.Errorf("response-end frames = %d, want the response bracketed once", w.ends)
-	}
-}
-
-// TestCancelAsyncToolIsNotAnnounced checks the built-in cancellation tool is
-// kept out of what the application is told: it is how the model abandons an
-// asynchronous call, not a tool the application put up. It still runs.
-func TestCancelAsyncToolIsNotAnnounced(t *testing.T) {
-	t.Run("alone", func(t *testing.T) {
-		gen := &filterGen{calls: []frames.ToolCall{call("c1", llm.CancelToolName("watch"))}}
-		svc := llm.New("FakeToolLLM", gen)
-		svc.RegisterFunction("watch", func(ctx context.Context, p llm.FunctionCallParams) error {
-			return p.Result(ctx, "watching", nil)
-		}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
-
-		w := runTurn(t, svc, "watch")
-
+		defer mu.Unlock()
+		if ran != 0 {
+			t.Errorf("handler ran %d times, want none", ran)
+		}
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		if len(w.announced) != 0 {
@@ -238,38 +216,69 @@ func TestCancelAsyncToolIsNotAnnounced(t *testing.T) {
 		if len(w.notified) != 0 {
 			t.Errorf("OnFunctionCallsStarted saw %v, want nothing", w.notified)
 		}
-		if !slices.Contains(w.started, llm.CancelToolName("watch")) {
-			t.Errorf("calls started = %v, want the cancellation to have run", w.started)
+		if w.ends != 1 {
+			t.Errorf("response-end frames = %d, want the response bracketed once", w.ends)
 		}
-		// Leaving the announcement out means the mute strategy sees a result for
-		// a call it never tracked, which must leave it unmuted rather than stuck.
-		if w.muted {
-			t.Error("the user was left muted by a call that was never announced")
-		}
+	})
+}
+
+// TestCancelAsyncToolIsNotAnnounced checks the built-in cancellation tool is
+// kept out of what the application is told: it is how the model abandons an
+// asynchronous call, not a tool the application put up. It still runs.
+func TestCancelAsyncToolIsNotAnnounced(t *testing.T) {
+	t.Run("alone", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			gen := &filterGen{calls: []frames.ToolCall{call("c1", llm.CancelToolName("watch"))}}
+			svc := llm.New("FakeToolLLM", gen)
+			svc.RegisterFunction("watch", func(ctx context.Context, p llm.FunctionCallParams) error {
+				return p.Result(ctx, "watching", nil)
+			}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+
+			w := runTurn(t, svc, "watch")
+
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			if len(w.announced) != 0 {
+				t.Errorf("FunctionCallsStartedFrame calls = %v, want no announcement", w.announced)
+			}
+			if len(w.notified) != 0 {
+				t.Errorf("OnFunctionCallsStarted saw %v, want nothing", w.notified)
+			}
+			if !slices.Contains(w.started, llm.CancelToolName("watch")) {
+				t.Errorf("calls started = %v, want the cancellation to have run", w.started)
+			}
+			// Leaving the announcement out means the mute strategy sees a result for
+			// a call it never tracked, which must leave it unmuted rather than stuck.
+			if w.muted {
+				t.Error("the user was left muted by a call that was never announced")
+			}
+		})
 	})
 
 	t.Run("alongside a tool of the application's", func(t *testing.T) {
-		gen := &filterGen{calls: []frames.ToolCall{
-			call("c1", llm.CancelToolName("watch")),
-			call("c2", "watch"),
-		}}
-		svc := llm.New("FakeToolLLM", gen)
-		svc.RegisterFunction("watch", func(ctx context.Context, p llm.FunctionCallParams) error {
-			return p.Result(ctx, "watching", nil)
-		}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+		synctest.Test(t, func(t *testing.T) {
+			gen := &filterGen{calls: []frames.ToolCall{
+				call("c1", llm.CancelToolName("watch")),
+				call("c2", "watch"),
+			}}
+			svc := llm.New("FakeToolLLM", gen)
+			svc.RegisterFunction("watch", func(ctx context.Context, p llm.FunctionCallParams) error {
+				return p.Result(ctx, "watching", nil)
+			}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
 
-		w := runTurn(t, svc, "watch")
+			w := runTurn(t, svc, "watch")
 
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		if len(w.announced) != 1 || !slices.Equal(w.announced[0], []string{"watch"}) {
-			t.Errorf("FunctionCallsStartedFrame calls = %v, want only the application's tool", w.announced)
-		}
-		if len(w.notified) != 1 || !slices.Equal(w.notified[0], []string{"watch"}) {
-			t.Errorf("OnFunctionCallsStarted saw %v, want only the application's tool", w.notified)
-		}
-		if !slices.Contains(w.started, llm.CancelToolName("watch")) {
-			t.Errorf("calls started = %v, want the cancellation to have run as well", w.started)
-		}
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			if len(w.announced) != 1 || !slices.Equal(w.announced[0], []string{"watch"}) {
+				t.Errorf("FunctionCallsStartedFrame calls = %v, want only the application's tool", w.announced)
+			}
+			if len(w.notified) != 1 || !slices.Equal(w.notified[0], []string{"watch"}) {
+				t.Errorf("OnFunctionCallsStarted saw %v, want only the application's tool", w.notified)
+			}
+			if !slices.Contains(w.started, llm.CancelToolName("watch")) {
+				t.Errorf("calls started = %v, want the cancellation to have run as well", w.started)
+			}
+		})
 	})
 }

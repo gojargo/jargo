@@ -34,6 +34,7 @@ func telephonySerializers(t *testing.T) map[string]wsserver.Serializer {
 }
 
 func TestDeserializeDropsANonKeypadDigit(t *testing.T) {
+	t.Parallel()
 	for name, s := range telephonySerializers(t) {
 		for _, digit := range []string{"A", "D", "x", "12", ""} {
 			f, err := s.Deserialize([]byte(`{"event":"dtmf","dtmf":{"digit":"` + digit + `"}}`))

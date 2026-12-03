@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -33,46 +34,52 @@ func responseEnds(down []frames.Frame) []*frames.LLMFullResponseEndFrame {
 }
 
 func TestAReplyWithoutTextEndsDownstream(t *testing.T) {
-	end := frames.NewLLMFullResponseEndFrame()
-	down := runInlineReplies(t, frames.NewLLMFullResponseStartFrame(), end, sleepFor(300*time.Millisecond))
+	synctest.Test(t, func(t *testing.T) {
+		end := frames.NewLLMFullResponseEndFrame()
+		down := runInlineReplies(t, frames.NewLLMFullResponseStartFrame(), end, sleepFor(300*time.Millisecond))
 
-	if got := responseEnds(down); len(got) != 1 || got[0] != end {
-		t.Fatalf("reply ends = %v, want the one sent", got)
-	}
+		if got := responseEnds(down); len(got) != 1 || got[0] != end {
+			t.Fatalf("reply ends = %v, want the one sent", got)
+		}
+	})
 }
 
 func TestAReplyWithoutTextBetweenSpokenOnesEndsOnce(t *testing.T) {
-	down := runInlineReplies(t,
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewTextFrame("First."),
-		frames.NewLLMFullResponseEndFrame(),
-		sleepFor(300*time.Millisecond),
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewLLMFullResponseEndFrame(),
-		sleepFor(300*time.Millisecond),
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewTextFrame("Third."),
-		frames.NewLLMFullResponseEndFrame(),
-		sleepFor(300*time.Millisecond),
-	)
+	synctest.Test(t, func(t *testing.T) {
+		down := runInlineReplies(t,
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewTextFrame("First."),
+			frames.NewLLMFullResponseEndFrame(),
+			sleepFor(300*time.Millisecond),
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewLLMFullResponseEndFrame(),
+			sleepFor(300*time.Millisecond),
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewTextFrame("Third."),
+			frames.NewLLMFullResponseEndFrame(),
+			sleepFor(300*time.Millisecond),
+		)
 
-	var got []string
-	for _, f := range down {
-		switch f.(type) {
-		case *frames.LLMFullResponseStartFrame, *frames.LLMFullResponseEndFrame:
-			got = append(got, reflect.TypeOf(f).Elem().Name())
+		var got []string
+		for _, f := range down {
+			switch f.(type) {
+			case *frames.LLMFullResponseStartFrame, *frames.LLMFullResponseEndFrame:
+				got = append(got, reflect.TypeOf(f).Elem().Name())
+			}
 		}
-	}
-	pair := []string{"LLMFullResponseStartFrame", "LLMFullResponseEndFrame"}
-	if want := slices.Concat(pair, pair, pair); !slices.Equal(got, want) {
-		t.Fatalf("reply boundaries = %v, want %v", got, want)
-	}
+		pair := []string{"LLMFullResponseStartFrame", "LLMFullResponseEndFrame"}
+		if want := slices.Concat(pair, pair, pair); !slices.Equal(got, want) {
+			t.Fatalf("reply boundaries = %v, want %v", got, want)
+		}
+	})
 }
 
 func TestASpeakFrameDoesNotEndAReply(t *testing.T) {
-	down := runInlineReplies(t, frames.NewTTSSpeakFrame("Standalone."), sleepFor(300*time.Millisecond))
+	synctest.Test(t, func(t *testing.T) {
+		down := runInlineReplies(t, frames.NewTTSSpeakFrame("Standalone."), sleepFor(300*time.Millisecond))
 
-	if got := responseEnds(down); len(got) != 0 {
-		t.Fatalf("a speak frame pushed %d reply ends", len(got))
-	}
+		if got := responseEnds(down); len(got) != 0 {
+			t.Fatalf("a speak frame pushed %d reply ends", len(got))
+		}
+	})
 }

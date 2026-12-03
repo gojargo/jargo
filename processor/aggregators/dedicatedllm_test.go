@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -108,101 +109,109 @@ func dedicatedConfig(inf llm.Inferencer) frames.AutoSummarizationConfig {
 // applied, and the pipeline is never asked. It is how the work is routed to a
 // cheaper model than the one carrying the conversation.
 func TestDedicatedLLMSummarizesWithoutThePipeline(t *testing.T) {
-	convo := summarizerFixture()
-	inf := &fakeInferencer{answer: "They discussed the weather."}
-	s := aggregators.NewSummarizer(convo, dedicatedConfig(inf), true)
-	defer s.Cleanup(t.Context())
-	requests := recordRequests(s)
+	synctest.Test(t, func(t *testing.T) {
+		convo := summarizerFixture()
+		inf := &fakeInferencer{answer: "They discussed the weather."}
+		s := aggregators.NewSummarizer(convo, dedicatedConfig(inf), true)
+		defer s.Cleanup(t.Context())
+		requests := recordRequests(s)
 
-	addUserMessages(convo, 10, "Test message.")
-	originalCount := len(convo.Messages())
-	s.ProcessFrame(t.Context(), frames.NewLLMFullResponseStartFrame())
+		addUserMessages(convo, 10, "Test message.")
+		originalCount := len(convo.Messages())
+		s.ProcessFrame(t.Context(), frames.NewLLMFullResponseStartFrame())
 
-	if !waitFor(3*time.Second, func() bool { return len(convo.Messages()) < originalCount }) {
-		t.Fatalf("the conversation still holds %d messages, want the summary applied",
-			len(convo.Messages()))
-	}
-	if inf.timesAsked() != 1 {
-		t.Errorf("the dedicated model was asked %d times, want 1", inf.timesAsked())
-	}
-	if len(*requests) != 0 {
-		t.Errorf("the pipeline was asked to summarize %d times, want none: the "+
-			"dedicated model answers directly", len(*requests))
-	}
-
-	var summaries int
-	for _, m := range convo.Messages() {
-		if strings.Contains(m.Text, "They discussed the weather.") {
-			summaries++
+		if !waitFor(3*time.Second, func() bool { return len(convo.Messages()) < originalCount }) {
+			t.Fatalf("the conversation still holds %d messages, want the summary applied",
+				len(convo.Messages()))
 		}
-	}
-	if summaries != 1 {
-		t.Errorf("the conversation holds %d copies of the summary, want 1", summaries)
-	}
+		if inf.timesAsked() != 1 {
+			t.Errorf("the dedicated model was asked %d times, want 1", inf.timesAsked())
+		}
+		if len(*requests) != 0 {
+			t.Errorf("the pipeline was asked to summarize %d times, want none: the "+
+				"dedicated model answers directly", len(*requests))
+		}
+
+		var summaries int
+		for _, m := range convo.Messages() {
+			if strings.Contains(m.Text, "They discussed the weather.") {
+				summaries++
+			}
+		}
+		if summaries != 1 {
+			t.Errorf("the conversation holds %d copies of the summary, want 1", summaries)
+		}
+	})
 }
 
 // TestDedicatedLLMIsGivenTheTranscript checks the model is asked to summarize
 // the conversation rather than handed an empty request.
 func TestDedicatedLLMIsGivenTheTranscript(t *testing.T) {
-	convo := summarizerFixture()
-	inf := &fakeInferencer{answer: "A summary."}
-	s := aggregators.NewSummarizer(convo, dedicatedConfig(inf), true)
-	defer s.Cleanup(t.Context())
+	synctest.Test(t, func(t *testing.T) {
+		convo := summarizerFixture()
+		inf := &fakeInferencer{answer: "A summary."}
+		s := aggregators.NewSummarizer(convo, dedicatedConfig(inf), true)
+		defer s.Cleanup(t.Context())
 
-	addUserMessages(convo, 10, "The train leaves at nine.")
-	s.ProcessFrame(t.Context(), frames.NewLLMFullResponseStartFrame())
+		addUserMessages(convo, 10, "The train leaves at nine.")
+		s.ProcessFrame(t.Context(), frames.NewLLMFullResponseStartFrame())
 
-	if !waitFor(3*time.Second, func() bool { return inf.timesAsked() == 1 }) {
-		t.Fatal("the dedicated model was never asked")
-	}
-	if got := inf.lastPrompt(); !strings.Contains(got, "The train leaves at nine.") {
-		t.Errorf("the model was asked %q, want the conversation to summarize", got)
-	}
+		if !waitFor(3*time.Second, func() bool { return inf.timesAsked() == 1 }) {
+			t.Fatal("the dedicated model was never asked")
+		}
+		if got := inf.lastPrompt(); !strings.Contains(got, "The train leaves at nine.") {
+			t.Errorf("the model was asked %q, want the conversation to summarize", got)
+		}
+	})
 }
 
 // TestDedicatedLLMFailureLeavesTheConversationAlone checks a model that cannot
 // answer costs nothing: the conversation is left as it stands rather than being
 // truncated against a summary that does not exist.
 func TestDedicatedLLMFailureLeavesTheConversationAlone(t *testing.T) {
-	convo := summarizerFixture()
-	inf := &fakeInferencer{err: errModelUnavailable}
-	s := aggregators.NewSummarizer(convo, dedicatedConfig(inf), true)
-	defer s.Cleanup(t.Context())
+	synctest.Test(t, func(t *testing.T) {
+		convo := summarizerFixture()
+		inf := &fakeInferencer{err: errModelUnavailable}
+		s := aggregators.NewSummarizer(convo, dedicatedConfig(inf), true)
+		defer s.Cleanup(t.Context())
 
-	addUserMessages(convo, 10, "Test message.")
-	before := len(convo.Messages())
-	s.ProcessFrame(t.Context(), frames.NewLLMFullResponseStartFrame())
+		addUserMessages(convo, 10, "Test message.")
+		before := len(convo.Messages())
+		s.ProcessFrame(t.Context(), frames.NewLLMFullResponseStartFrame())
 
-	if !waitFor(3*time.Second, func() bool { return inf.timesAsked() == 1 }) {
-		t.Fatal("the dedicated model was never asked")
-	}
-	// Give the failure every chance to do damage before concluding it did none.
-	time.Sleep(200 * time.Millisecond)
-	if got := len(convo.Messages()); got != before {
-		t.Errorf("the conversation holds %d messages, want the original %d", got, before)
-	}
+		if !waitFor(3*time.Second, func() bool { return inf.timesAsked() == 1 }) {
+			t.Fatal("the dedicated model was never asked")
+		}
+		// Give the failure every chance to do damage before concluding it did none.
+		time.Sleep(200 * time.Millisecond)
+		if got := len(convo.Messages()); got != before {
+			t.Errorf("the conversation holds %d messages, want the original %d", got, before)
+		}
+	})
 }
 
 // TestDedicatedLLMFailureReleasesTheNextAttempt checks a failed summary does not
 // leave the summarizer thinking one is still in flight, which would stop it ever
 // trying again.
 func TestDedicatedLLMFailureReleasesTheNextAttempt(t *testing.T) {
-	convo := summarizerFixture()
-	inf := &fakeInferencer{err: errModelUnavailable}
-	s := aggregators.NewSummarizer(convo, dedicatedConfig(inf), true)
-	defer s.Cleanup(t.Context())
+	synctest.Test(t, func(t *testing.T) {
+		convo := summarizerFixture()
+		inf := &fakeInferencer{err: errModelUnavailable}
+		s := aggregators.NewSummarizer(convo, dedicatedConfig(inf), true)
+		defer s.Cleanup(t.Context())
 
-	addUserMessages(convo, 10, "Test message.")
-	s.ProcessFrame(t.Context(), frames.NewLLMFullResponseStartFrame())
-	if !waitFor(3*time.Second, func() bool { return inf.timesAsked() == 1 }) {
-		t.Fatal("the dedicated model was never asked")
-	}
+		addUserMessages(convo, 10, "Test message.")
+		s.ProcessFrame(t.Context(), frames.NewLLMFullResponseStartFrame())
+		if !waitFor(3*time.Second, func() bool { return inf.timesAsked() == 1 }) {
+			t.Fatal("the dedicated model was never asked")
+		}
 
-	s.ProcessFrame(t.Context(), frames.NewLLMFullResponseStartFrame())
-	if !waitFor(3*time.Second, func() bool { return inf.timesAsked() == 2 }) {
-		t.Errorf("the model was asked %d times, want the failed attempt to have "+
-			"released the next one", inf.timesAsked())
-	}
+		s.ProcessFrame(t.Context(), frames.NewLLMFullResponseStartFrame())
+		if !waitFor(3*time.Second, func() bool { return inf.timesAsked() == 2 }) {
+			t.Errorf("the model was asked %d times, want the failed attempt to have "+
+				"released the next one", inf.timesAsked())
+		}
+	})
 }
 
 // TestDedicatedLLMCleanupStopsTheSummaryAndWaitsForIt checks teardown does both
@@ -211,82 +220,86 @@ func TestDedicatedLLMFailureReleasesTheNextAttempt(t *testing.T) {
 // once the goroutine doing it has actually stopped, so none outlives the
 // pipeline that started it.
 func TestDedicatedLLMCleanupStopsTheSummaryAndWaitsForIt(t *testing.T) {
-	convo := summarizerFixture()
-	inf := &fakeInferencer{
-		answer: "A summary.",
-		// Never closed: the summary only ends by being canceled.
-		gate:   make(chan struct{}),
-		exited: make(chan struct{}),
-	}
-	s := aggregators.NewSummarizer(convo, dedicatedConfig(inf), true)
+	synctest.Test(t, func(t *testing.T) {
+		convo := summarizerFixture()
+		inf := &fakeInferencer{
+			answer: "A summary.",
+			// Never closed: the summary only ends by being canceled.
+			gate:   make(chan struct{}),
+			exited: make(chan struct{}),
+		}
+		s := aggregators.NewSummarizer(convo, dedicatedConfig(inf), true)
 
-	addUserMessages(convo, 10, "Test message.")
-	s.ProcessFrame(t.Context(), frames.NewLLMFullResponseStartFrame())
-	if !waitFor(3*time.Second, func() bool { return inf.timesEntered() == 1 }) {
-		t.Fatal("the dedicated model was never asked")
-	}
+		addUserMessages(convo, 10, "Test message.")
+		s.ProcessFrame(t.Context(), frames.NewLLMFullResponseStartFrame())
+		if !waitFor(3*time.Second, func() bool { return inf.timesEntered() == 1 }) {
+			t.Fatal("the dedicated model was never asked")
+		}
 
-	done := make(chan struct{})
-	go func() {
-		s.Cleanup(context.Background())
-		close(done)
-	}()
+		done := make(chan struct{})
+		go func() {
+			s.Cleanup(context.Background())
+			close(done)
+		}()
 
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Cleanup never returned: the summary was not canceled")
-	}
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Cleanup never returned: the summary was not canceled")
+		}
 
-	select {
-	case <-inf.exited:
-	default:
-		t.Error("Cleanup returned while the summary goroutine was still running")
-	}
+		select {
+		case <-inf.exited:
+		default:
+			t.Error("Cleanup returned while the summary goroutine was still running")
+		}
+	})
 }
 
 // TestDedicatedLLMTimeoutLeavesTheConversationAlone checks a model that takes
 // too long is abandoned, the conversation is left as it stands, and the state
 // is cleared so the next turn may try again.
 func TestDedicatedLLMTimeoutLeavesTheConversationAlone(t *testing.T) {
-	convo := summarizerFixture()
-	// Never answers on its own: only the timeout ends it.
-	inf := &fakeInferencer{answer: "A summary.", gate: make(chan struct{})}
-	cfg := dedicatedConfig(inf)
-	cfg.SummaryConfig.SummarizationTimeout = 100 * time.Millisecond
-	s := aggregators.NewSummarizer(convo, cfg, true)
-	defer s.Cleanup(t.Context())
+	synctest.Test(t, func(t *testing.T) {
+		convo := summarizerFixture()
+		// Never answers on its own: only the timeout ends it.
+		inf := &fakeInferencer{answer: "A summary.", gate: make(chan struct{})}
+		cfg := dedicatedConfig(inf)
+		cfg.SummaryConfig.SummarizationTimeout = 100 * time.Millisecond
+		s := aggregators.NewSummarizer(convo, cfg, true)
+		defer s.Cleanup(t.Context())
 
-	addUserMessages(convo, 10, "Test message.")
-	before := len(convo.Messages())
-	s.ProcessFrame(t.Context(), frames.NewLLMFullResponseStartFrame())
+		addUserMessages(convo, 10, "Test message.")
+		before := len(convo.Messages())
+		s.ProcessFrame(t.Context(), frames.NewLLMFullResponseStartFrame())
 
-	if !waitFor(3*time.Second, func() bool { return inf.timesEntered() == 1 }) {
-		t.Fatal("the dedicated model was never asked")
-	}
-	// Past the timeout, with room for the abandonment to do damage if it were
-	// going to.
-	time.Sleep(400 * time.Millisecond)
+		if !waitFor(3*time.Second, func() bool { return inf.timesEntered() == 1 }) {
+			t.Fatal("the dedicated model was never asked")
+		}
+		// Past the timeout, with room for the abandonment to do damage if it were
+		// going to.
+		time.Sleep(400 * time.Millisecond)
 
-	if got := len(convo.Messages()); got != before {
-		t.Errorf("the conversation holds %d messages, want the original %d: a "+
-			"summary that timed out must not be applied", got, before)
-	}
+		if got := len(convo.Messages()); got != before {
+			t.Errorf("the conversation holds %d messages, want the original %d: a "+
+				"summary that timed out must not be applied", got, before)
+		}
 
-	// The abandoned attempt was entered and never answered, so nothing has been
-	// asked yet.
-	if got := inf.timesAsked(); got != 0 {
-		t.Errorf("the model answered %d times, want 0: the attempt was abandoned", got)
-	}
+		// The abandoned attempt was entered and never answered, so nothing has been
+		// asked yet.
+		if got := inf.timesAsked(); got != 0 {
+			t.Errorf("the model answered %d times, want 0: the attempt was abandoned", got)
+		}
 
-	// The state is cleared, so the next turn summarizes again. A second entry is
-	// what shows it: a summarizer that still thought one was in flight would
-	// refuse, and a timeout that never fired would leave the first attempt
-	// holding the gate rather than starting another.
-	close(inf.gate)
-	s.ProcessFrame(t.Context(), frames.NewLLMFullResponseStartFrame())
-	if !waitFor(3*time.Second, func() bool { return inf.timesEntered() == 2 }) {
-		t.Errorf("the model was entered %d times, want 2: the timed-out attempt "+
-			"left the summarizer thinking one was still in flight", inf.timesEntered())
-	}
+		// The state is cleared, so the next turn summarizes again. A second entry is
+		// what shows it: a summarizer that still thought one was in flight would
+		// refuse, and a timeout that never fired would leave the first attempt
+		// holding the gate rather than starting another.
+		close(inf.gate)
+		s.ProcessFrame(t.Context(), frames.NewLLMFullResponseStartFrame())
+		if !waitFor(3*time.Second, func() bool { return inf.timesEntered() == 2 }) {
+			t.Errorf("the model was entered %d times, want 2: the timed-out attempt "+
+				"left the summarizer thinking one was still in flight", inf.timesEntered())
+		}
+	})
 }

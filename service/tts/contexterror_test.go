@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -30,54 +31,56 @@ func (erroringSynth) RunTTS(_ context.Context, _, _ string, yield func(frames.Fr
 // context comes, rather than sent on downstream with the audio, and that the
 // audio around it still plays.
 func TestAnErrorInTheStreamIsPushedAsAnError(t *testing.T) {
-	var mu sync.Mutex
-	var down, up []frames.Frame
-	task := pipeline.NewWorker(pipeline.New(tts.New("ErroringTTS", erroringSynth{})), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-		ReachedUpstreamFilter:   pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var down, up []frames.Frame
+		task := pipeline.NewWorker(pipeline.New(tts.New("ErroringTTS", erroringSynth{})), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+			ReachedUpstreamFilter:   pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			down = append(down, f)
+			mu.Unlock()
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			up = append(up, f)
+			mu.Unlock()
+		})
+		done := make(chan error, 1)
+		go func() { done <- task.Run(context.Background(), workers.Params{}) }()
+		task.QueueFrame(frames.NewTTSSpeakFrame("Hello."))
+		time.Sleep(100 * time.Millisecond)
+		task.StopWhenDone()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the pipeline did not finish")
+		}
 		mu.Lock()
-		down = append(down, f)
-		mu.Unlock()
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
-		mu.Lock()
-		up = append(up, f)
-		mu.Unlock()
-	})
-	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
-	task.QueueFrame(frames.NewTTSSpeakFrame("Hello."))
-	time.Sleep(100 * time.Millisecond)
-	task.StopWhenDone()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the pipeline did not finish")
-	}
-	mu.Lock()
-	defer mu.Unlock()
+		defer mu.Unlock()
 
-	var upErrors []string
-	for _, f := range up {
-		if ef, ok := f.(*frames.ErrorFrame); ok {
-			upErrors = append(upErrors, ef.Error)
+		var upErrors []string
+		for _, f := range up {
+			if ef, ok := f.(*frames.ErrorFrame); ok {
+				upErrors = append(upErrors, ef.Error)
+			}
 		}
-	}
-	if len(upErrors) != 1 || upErrors[0] != "one event failed" {
-		t.Errorf("errors upstream = %q, want the one yielded", upErrors)
-	}
-	audio := 0
-	for _, f := range down {
-		switch f.(type) {
-		case *frames.ErrorFrame:
-			t.Errorf("an error went downstream: %v", f)
-		case *frames.TTSAudioRawFrame:
-			audio++
+		if len(upErrors) != 1 || upErrors[0] != "one event failed" {
+			t.Errorf("errors upstream = %q, want the one yielded", upErrors)
 		}
-	}
-	if audio == 0 {
-		t.Error("the audio after the error was not played")
-	}
+		audio := 0
+		for _, f := range down {
+			switch f.(type) {
+			case *frames.ErrorFrame:
+				t.Errorf("an error went downstream: %v", f)
+			case *frames.TTSAudioRawFrame:
+				audio++
+			}
+		}
+		if audio == 0 {
+			t.Error("the audio after the error was not played")
+		}
+	})
 }

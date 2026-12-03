@@ -41,6 +41,7 @@ func ready(t *testing.T, cfg Config, rate int) *Serializer {
 }
 
 func TestDeserializeStartThenMedia(t *testing.T) {
+	t.Parallel()
 	s := ready(t, Config{}, wireRate)
 
 	start := `{"event":"start","start":{"streamId":"stream-1","callId":"call-1"}}`
@@ -71,6 +72,7 @@ func TestDeserializeStartThenMedia(t *testing.T) {
 }
 
 func TestDeserializeDTMF(t *testing.T) {
+	t.Parallel()
 	s := ready(t, Config{}, wireRate)
 	f, err := s.Deserialize([]byte(`{"event":"dtmf","dtmf":{"digit":"5"}}`))
 	if err != nil {
@@ -86,6 +88,7 @@ func TestDeserializeDTMF(t *testing.T) {
 }
 
 func TestSerializeAudioDroppedBeforeStart(t *testing.T) {
+	t.Parallel()
 	s := ready(t, Config{}, wireRate)
 	msg, err := serialized(s.Serialize(frames.NewTTSAudioRawFrame(silence(), wireRate, 1)))
 	if err != nil {
@@ -100,6 +103,7 @@ func TestSerializeAudioDroppedBeforeStart(t *testing.T) {
 // direction wins over the one given for both: here the stream is received at
 // 8 kHz and played at 16 kHz, which playAudio announces.
 func TestWireRatesPerDirection(t *testing.T) {
+	t.Parallel()
 	s := ready(t, Config{Audio: wsserver.AudioConfig{WireSampleRate: 8000, WireOutSampleRate: 16000}}, 16000)
 	if in, out := s.codec.WireInSampleRate(), s.codec.WireOutSampleRate(); in != 8000 || out != 16000 {
 		t.Fatalf("wire rates = %d in, %d out, want 8000 and 16000", in, out)
@@ -125,6 +129,7 @@ func TestWireRatesPerDirection(t *testing.T) {
 }
 
 func TestSerializeAudioAfterStart(t *testing.T) {
+	t.Parallel()
 	s := ready(t, Config{}, wireRate)
 	if _, err := s.Deserialize([]byte(`{"event":"start","start":{"streamId":"stream-1"}}`)); err != nil {
 		t.Fatalf("deserialize start: %v", err)
@@ -153,6 +158,7 @@ func TestSerializeAudioAfterStart(t *testing.T) {
 }
 
 func TestSerializeInterruption(t *testing.T) {
+	t.Parallel()
 	s := ready(t, Config{}, wireRate)
 	if _, err := s.Deserialize([]byte(`{"event":"start","start":{"streamId":"stream-1"}}`)); err != nil {
 		t.Fatalf("deserialize start: %v", err)
@@ -173,6 +179,7 @@ func TestSerializeInterruption(t *testing.T) {
 // TestSetupTakesThePipelineRate checks the serializer converts to whatever rate
 // the pipeline runs at, rather than forcing the pipeline down to the wire's.
 func TestSetupTakesThePipelineRate(t *testing.T) {
+	t.Parallel()
 	for _, rate := range []int{8000, 16000, 24000} {
 		s := ready(t, Config{}, rate)
 		if got := s.codec.SampleRate(); got != rate {
@@ -192,6 +199,7 @@ func TestSetupTakesThePipelineRate(t *testing.T) {
 // gets its audio converted at each edge rather than being pinned to 8 kHz, and
 // that the payload still announces the rate it is actually at.
 func TestConvertsBetweenWireAndPipelineRates(t *testing.T) {
+	t.Parallel()
 	const (
 		pipelineRate = 16000
 		samples      = 320 // 20ms at 16kHz
@@ -261,6 +269,7 @@ func TestConvertsBetweenWireAndPipelineRates(t *testing.T) {
 // RTVI message is not. RTVI is the protocol a browser client speaks, and Plivo
 // expects its own control messages on this socket.
 func TestSerializeApplicationMessage(t *testing.T) {
+	t.Parallel()
 	s := ready(t, Config{}, wireRate)
 
 	out, err := serialized(s.Serialize(frames.NewOutputTransportMessageUrgentFrame(

@@ -17,6 +17,7 @@ import (
 
 // TestSTTConfigValidate pins which STTConfig fields the provider requires.
 func TestSTTConfigValidate(t *testing.T) {
+	t.Parallel()
 	providertest.Configs(t, []providertest.ConfigCase{
 		{Name: "missing everything", Cfg: STTConfig{}, Valid: false},
 		{Name: "key and region", Cfg: STTConfig{APIKey: "k", Region: "eastus"}, Valid: true},
@@ -31,12 +32,14 @@ func TestSTTConfigValidate(t *testing.T) {
 // TestNewSTT checks the constructor returns a service under the label that
 // identifies it in logs, metrics and traces.
 func TestNewSTT(t *testing.T) {
+	t.Parallel()
 	providertest.Service(t, "AzureSTT", NewSTT(STTConfig{APIKey: "k", Region: "eastus"}))
 }
 
 // TestAzureLocale checks base languages are expanded to the locale Azure wants,
 // while an already-qualified or unknown code passes through.
 func TestAzureLocale(t *testing.T) {
+	t.Parallel()
 	cases := map[language.Language]string{
 		"":                      "en-US", // unset falls back
 		language.English:        "en-US",
@@ -57,6 +60,7 @@ func TestAzureLocale(t *testing.T) {
 // TestSTTEndpoint checks the recognition parameters, which Azure takes as query
 // parameters rather than in a configuration message.
 func TestSTTEndpoint(t *testing.T) {
+	t.Parallel()
 	t.Run("defaults", func(t *testing.T) {
 		c := newSTTConnector(STTConfig{APIKey: "k", Region: "eastus"})
 		raw := c.endpoint()
@@ -107,6 +111,7 @@ func TestSTTEndpoint(t *testing.T) {
 // mono PCM at the session rate, with both lengths left at zero because the
 // stream's length is not known up front.
 func TestWavHeader(t *testing.T) {
+	t.Parallel()
 	h := wavHeader(16000)
 	if len(h) != wavHeaderLen {
 		t.Fatalf("header is %d bytes, want %d", len(h), wavHeaderLen)
@@ -147,6 +152,7 @@ func TestWavHeader(t *testing.T) {
 // a blank line, then the body; a binary one prefixes the headers with their
 // length.
 func TestParseMessage(t *testing.T) {
+	t.Parallel()
 	t.Run("text", func(t *testing.T) {
 		raw := "X-RequestId: abc\r\nPath: speech.phrase\r\nContent-Type: application/json\r\n\r\n{\"DisplayText\":\"hi\"}"
 		msg, err := parseMessage(websocket.MessageText, []byte(raw))
@@ -198,6 +204,7 @@ func TestParseMessage(t *testing.T) {
 // TestHeaderValue checks header lookup is case-insensitive, as Azure's own
 // parser is.
 func TestHeaderValue(t *testing.T) {
+	t.Parallel()
 	headers := []byte("path: speech.hypothesis\r\nX-RequestId:  abc  ")
 	if got := headerValue(headers, "path"); got != "speech.hypothesis" {
 		t.Errorf("path = %q, want speech.hypothesis", got)
@@ -300,6 +307,7 @@ func textFrame(path, requestID, body string) string {
 // and the session is opened with a client description, a recognition
 // configuration, and the WAV header describing the audio that follows.
 func TestSTTOpensSession(t *testing.T) {
+	t.Parallel()
 	session := newAzureSession(t)
 	conn := newSTTConnector(STTConfig{APIKey: "test-key", Host: session.url})
 
@@ -343,6 +351,7 @@ func TestSTTOpensSession(t *testing.T) {
 // TestSTTRecvTranscripts checks a hypothesis becomes an interim result and a
 // successful phrase a finalized one that ends the turn.
 func TestSTTRecvTranscripts(t *testing.T) {
+	t.Parallel()
 	session := newAzureSession(t)
 	conn := newSTTConnector(STTConfig{APIKey: "k", Host: session.url, Language: language.French})
 
@@ -377,6 +386,7 @@ func TestSTTRecvTranscripts(t *testing.T) {
 // TestSTTSkipsUnsuccessfulPhrases checks a phrase that recognized nothing
 // produces no transcript rather than an empty one.
 func TestSTTSkipsUnsuccessfulPhrases(t *testing.T) {
+	t.Parallel()
 	session := newAzureSession(t)
 	conn := newSTTConnector(STTConfig{APIKey: "k", Host: session.url})
 
@@ -403,6 +413,7 @@ func TestSTTSkipsUnsuccessfulPhrases(t *testing.T) {
 // ends a turn after each utterance, and the client has to open the next one.
 // Without this a session goes silent after the first phrase.
 func TestSTTOpensNextTurn(t *testing.T) {
+	t.Parallel()
 	session := newAzureSession(t)
 	conn := newSTTConnector(STTConfig{APIKey: "k", Host: session.url})
 
@@ -449,6 +460,7 @@ func TestSTTOpensNextTurn(t *testing.T) {
 // TestSTTSendAndClose checks audio reaches the service under the current turn
 // and that closing signals end of stream with an empty audio message.
 func TestSTTSendAndClose(t *testing.T) {
+	t.Parallel()
 	session := newAzureSession(t)
 	conn := newSTTConnector(STTConfig{APIKey: "k", Host: session.url})
 
@@ -480,6 +492,7 @@ func TestSTTSendAndClose(t *testing.T) {
 // TestSpeechConfigBody checks the client description is well-formed JSON with
 // the context object Azure expects.
 func TestSpeechConfigBody(t *testing.T) {
+	t.Parallel()
 	var body struct {
 		Context struct {
 			System map[string]any `json:"system"`

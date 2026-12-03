@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 )
 
 // The JSON Schema checks of the conformance tests. The protocol documents
@@ -329,49 +330,53 @@ func pathOrRoot(path string) string {
 // TestSchemaChecker checks the schema checks themselves, on the keywords the
 // documents use, so a conformance test passing means what it says.
 func TestSchemaChecker(t *testing.T) {
-	c := schemaChecker{document: map[string]any{"components": map[string]any{"schemas": map[string]any{
-		"Key": map[string]any{"type": "string", "enum": []any{"1", "#"}},
-	}}}}
-	schema := map[string]any{
-		"type":     "object",
-		"required": []any{"keys", "kind"},
-		"properties": map[string]any{
-			"keys": map[string]any{
-				"type": "array", "minItems": json.Number("1"),
-				"items": map[string]any{"$ref": "#/components/schemas/Key"},
+	synctest.Test(t, func(t *testing.T) {
+		c := schemaChecker{document: map[string]any{"components": map[string]any{"schemas": map[string]any{
+			"Key": map[string]any{"type": "string", "enum": []any{"1", "#"}},
+		}}}}
+		schema := map[string]any{
+			"type":     "object",
+			"required": []any{"keys", "kind"},
+			"properties": map[string]any{
+				"keys": map[string]any{
+					"type": "array", "minItems": json.Number("1"),
+					"items": map[string]any{"$ref": "#/components/schemas/Key"},
+				},
+				"kind":  map[string]any{"const": "press"},
+				"count": map[string]any{"type": "integer"},
+				"note":  map[string]any{"anyOf": []any{map[string]any{"type": "string"}, map[string]any{"type": "null"}}},
+				"name": map[string]any{
+					"allOf": []any{map[string]any{"type": "string"}}, "not": map[string]any{"enum": []any{"x"}},
+				},
+				"extra": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{}},
 			},
-			"kind":  map[string]any{"const": "press"},
-			"count": map[string]any{"type": "integer"},
-			"note":  map[string]any{"anyOf": []any{map[string]any{"type": "string"}, map[string]any{"type": "null"}}},
-			"name":  map[string]any{"allOf": []any{map[string]any{"type": "string"}}, "not": map[string]any{"enum": []any{"x"}}},
-			"extra": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{}},
-		},
-	}
-	valid := map[string]any{
-		"keys": []any{"1", "#"}, "kind": "press", "count": json.Number("2.0"), "note": nil, "name": "y",
-		"extra": map[string]any{}, "unknown": true,
-	}
-	if problems := c.errors(schema, valid, ""); len(problems) != 0 {
-		t.Errorf("a valid value has problems: %v", problems)
-	}
-	for name, invalid := range map[string]map[string]any{
-		"a required field missing": {"keys": []any{"1"}},
-		"of the wrong type":        {"keys": []any{"1"}, "kind": "press", "count": json.Number("2.5")},
-		"not in an enum":           {"keys": []any{"A"}, "kind": "press"},
-		"too few items":            {"keys": []any{}, "kind": "press"},
-		"not the const":            {"keys": []any{"1"}, "kind": "release"},
-		"no alternative matching":  {"keys": []any{"1"}, "kind": "press", "note": json.Number("1")},
-		"a forbidden value":        {"keys": []any{"1"}, "kind": "press", "name": "x"},
-		"an unlisted property":     {"keys": []any{"1"}, "kind": "press", "extra": map[string]any{"a": true}},
-	} {
-		if c.valid(schema, invalid) {
-			t.Errorf("%s: %v passes", name, invalid)
 		}
-	}
-	if c.valid(map[string]any{"patternProperties": map[string]any{}}, map[string]any{}) {
-		t.Error("a keyword the checks do not know passes")
-	}
-	if c.valid(map[string]any{"$ref": "#/components/schemas/Missing"}, "1") {
-		t.Error("a reference to nothing passes")
-	}
+		valid := map[string]any{
+			"keys": []any{"1", "#"}, "kind": "press", "count": json.Number("2.0"), "note": nil, "name": "y",
+			"extra": map[string]any{}, "unknown": true,
+		}
+		if problems := c.errors(schema, valid, ""); len(problems) != 0 {
+			t.Errorf("a valid value has problems: %v", problems)
+		}
+		for name, invalid := range map[string]map[string]any{
+			"a required field missing": {"keys": []any{"1"}},
+			"of the wrong type":        {"keys": []any{"1"}, "kind": "press", "count": json.Number("2.5")},
+			"not in an enum":           {"keys": []any{"A"}, "kind": "press"},
+			"too few items":            {"keys": []any{}, "kind": "press"},
+			"not the const":            {"keys": []any{"1"}, "kind": "release"},
+			"no alternative matching":  {"keys": []any{"1"}, "kind": "press", "note": json.Number("1")},
+			"a forbidden value":        {"keys": []any{"1"}, "kind": "press", "name": "x"},
+			"an unlisted property":     {"keys": []any{"1"}, "kind": "press", "extra": map[string]any{"a": true}},
+		} {
+			if c.valid(schema, invalid) {
+				t.Errorf("%s: %v passes", name, invalid)
+			}
+		}
+		if c.valid(map[string]any{"patternProperties": map[string]any{}}, map[string]any{}) {
+			t.Error("a keyword the checks do not know passes")
+		}
+		if c.valid(map[string]any{"$ref": "#/components/schemas/Missing"}, "1") {
+			t.Error("a reference to nothing passes")
+		}
+	})
 }

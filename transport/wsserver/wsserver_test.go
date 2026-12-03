@@ -395,6 +395,7 @@ func params() wsserver.Params {
 // StartFrame before any socket traffic is deserialized: it is where a provider
 // learns the sample rate it must encode at.
 func TestSetupRunsBeforeReading(t *testing.T) {
+	t.Parallel()
 	ser := &testSerializer{}
 	c := dial(t, ser, params())
 	defer c.shutdown(t)
@@ -421,6 +422,7 @@ func TestSetupRunsBeforeReading(t *testing.T) {
 // answer. A pipeline canceled while it is still starting is only cleaned up, so
 // nothing is asserted about how far its StartFrame got.
 func TestSetupErrorEndsTheCall(t *testing.T) {
+	t.Parallel()
 	ser := &testSerializer{setupErr: errSerialize}
 	c := dialTuned(t, ser, params(), func(tp *pipeline.WorkerConfig) {
 		tp.ProcessorUnusablePolicy = pipeline.UnusableCancel
@@ -457,6 +459,7 @@ func TestSetupErrorEndsTheCall(t *testing.T) {
 // TestInboundAudioBecomesFrames is the read path: provider media messages must
 // arrive downstream as input audio for VAD, STT and turn detection.
 func TestInboundAudioBecomesFrames(t *testing.T) {
+	t.Parallel()
 	c := dial(t, &testSerializer{}, params())
 	defer c.shutdown(t)
 
@@ -477,6 +480,7 @@ func TestInboundAudioBecomesFrames(t *testing.T) {
 // calling: those messages are deserialized before anything read afterwards, so
 // the serializer still sees the call's opening.
 func TestPendingMessagesAreReadFirst(t *testing.T) {
+	t.Parallel()
 	first, _ := json.Marshal(message{Kind: "audio", Payload: "opening"})
 	c := dialWith(t, &testSerializer{}, params(), dialOpts{pending: [][]byte{first}})
 	defer c.shutdown(t)
@@ -497,6 +501,7 @@ func TestPendingMessagesAreReadFirst(t *testing.T) {
 // TestInboundNonAudioFrames checks messages that deserialize to something other
 // than audio still reach the pipeline.
 func TestInboundNonAudioFrames(t *testing.T) {
+	t.Parallel()
 	c := dial(t, &testSerializer{}, params())
 	defer c.shutdown(t)
 
@@ -512,6 +517,7 @@ func TestInboundNonAudioFrames(t *testing.T) {
 // provider sending one bad message must not end a live phone call. The read loop
 // logs and continues.
 func TestMalformedMessagesDoNotKillTheCall(t *testing.T) {
+	t.Parallel()
 	ser := &testSerializer{}
 	c := dial(t, ser, params())
 	defer c.shutdown(t)
@@ -533,6 +539,7 @@ func TestMalformedMessagesDoNotKillTheCall(t *testing.T) {
 // TestOutboundAudio is the write path: TTS audio must reach the socket as a
 // provider media message.
 func TestOutboundAudio(t *testing.T) {
+	t.Parallel()
 	c := dial(t, &testSerializer{}, params())
 	defer c.shutdown(t)
 
@@ -547,6 +554,7 @@ func TestOutboundAudio(t *testing.T) {
 // TestOutboundAudioDropped checks a serializer returning no message (the
 // provider is not ready) writes nothing rather than an empty frame.
 func TestOutboundAudioDropped(t *testing.T) {
+	t.Parallel()
 	c := dial(t, &testSerializer{dropAudio: true}, params())
 	defer c.shutdown(t)
 
@@ -564,6 +572,7 @@ func TestOutboundAudioDropped(t *testing.T) {
 // provider's playout buffer at once, and a barge-in then cuts only audio that
 // has not been handed over yet, so the caller keeps hearing the bot.
 func TestOutboundAudioIsPaced(t *testing.T) {
+	t.Parallel()
 	p := params()
 	p.AudioOut10msChunks = 10 // 100 ms chunks, long enough to time reliably
 	c := dial(t, &testSerializer{}, p)
@@ -633,6 +642,7 @@ func (s *bufferingSerializer) Deserialize([]byte) (frames.Frame, error) {
 // the whole turn is handed over as fast as it is produced and a barge-in has
 // nothing left to cut.
 func TestAudioTheSerializerBufferedIsStillPaced(t *testing.T) {
+	t.Parallel()
 	p := params()
 	p.AudioOut10msChunks = 10 // 100 ms chunks, long enough to time reliably
 	// One 100 ms chunk at 8 kHz mono 16-bit is 1600 bytes, so a message carries
@@ -667,6 +677,7 @@ func TestAudioTheSerializerBufferedIsStillPaced(t *testing.T) {
 // discard the audio it has already buffered, or the bot keeps talking over the
 // caller.
 func TestInterruptionSendsClear(t *testing.T) {
+	t.Parallel()
 	c := dial(t, &testSerializer{}, params())
 	defer c.shutdown(t)
 
@@ -682,6 +693,7 @@ func TestInterruptionSendsClear(t *testing.T) {
 // serializer produced rather than what arrived on the socket, because the
 // transport closes the connection immediately afterwards.
 func TestEndFrameReachesSerializer(t *testing.T) {
+	t.Parallel()
 	ser := &testSerializer{}
 	c := dial(t, ser, params())
 
@@ -696,6 +708,7 @@ func TestEndFrameReachesSerializer(t *testing.T) {
 // TestClientDisconnectClosesDone checks the caller hanging up closes Done, which
 // is the signal an app cancels the pipeline context on.
 func TestClientDisconnectClosesDone(t *testing.T) {
+	t.Parallel()
 	c := dial(t, &testSerializer{}, params())
 
 	c.ready(t)
@@ -713,6 +726,7 @@ func TestClientDisconnectClosesDone(t *testing.T) {
 // TestDoneClosedOnce checks Done is closed exactly once even when the client
 // disconnects and the pipeline stops. A double close would panic.
 func TestDoneClosedOnce(t *testing.T) {
+	t.Parallel()
 	c := dial(t, &testSerializer{}, params())
 
 	c.ready(t)
@@ -731,6 +745,7 @@ func TestDoneClosedOnce(t *testing.T) {
 // TestInputOutputProcessors checks the transport exposes both ends of the
 // pipeline it is meant to sit at.
 func TestInputOutputProcessors(t *testing.T) {
+	t.Parallel()
 	c := dial(t, &testSerializer{}, params())
 	defer c.shutdown(t)
 
@@ -751,6 +766,7 @@ func TestInputOutputProcessors(t *testing.T) {
 // TestAcceptRejectsPlainHTTP checks a request that is not a WebSocket upgrade is
 // refused rather than producing a half-built transport.
 func TestAcceptRejectsPlainHTTP(t *testing.T) {
+	t.Parallel()
 	var acceptErr error
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, acceptErr = wsserver.Accept(w, r, &testSerializer{}, params())
@@ -786,6 +802,7 @@ const teardownBudget = time.Second
 // handshake for no longer than the close timeout: the close frame is sent, and a
 // peer that never answers it is not waited on for the library's five seconds.
 func TestTeardownIsPromptWhenPeerIsSilent(t *testing.T) {
+	t.Parallel()
 	c := dial(t, &testSerializer{}, params())
 	c.ready(t)
 
@@ -802,6 +819,7 @@ func TestTeardownIsPromptWhenPeerIsSilent(t *testing.T) {
 // a close frame, so a client sees a normal closure (1000) rather than the
 // connection dropping (1006), which client SDKs take for a lost connection.
 func TestClientSeesANormalClose(t *testing.T) {
+	t.Parallel()
 	c := dial(t, &testSerializer{}, params())
 	c.ready(t)
 
@@ -835,6 +853,7 @@ func TestClientSeesANormalClose(t *testing.T) {
 // TestCloseTimeoutBoundsTheHandshake checks the configured close timeout is the
 // bound on waiting for a silent client: zero does not wait at all.
 func TestCloseTimeoutBoundsTheHandshake(t *testing.T) {
+	t.Parallel()
 	p := params()
 	p.CloseTimeout = new(time.Duration(0))
 	c := dial(t, &testSerializer{}, p)
@@ -851,6 +870,7 @@ func TestCloseTimeoutBoundsTheHandshake(t *testing.T) {
 // provider tore the call down on its side, so nothing will ever answer a close
 // frame. Teardown must not stall on it.
 func TestTeardownIsPromptWhenPeerVanished(t *testing.T) {
+	t.Parallel()
 	c := dial(t, &testSerializer{}, params())
 	c.ready(t)
 	_ = c.client.CloseNow()
@@ -869,6 +889,7 @@ func TestTeardownIsPromptWhenPeerVanished(t *testing.T) {
 // there at all: on this transport the connection is a precondition of the run
 // rather than an event during it.
 func TestClientConnectedIsReportedOnce(t *testing.T) {
+	t.Parallel()
 	c := dial(t, &testSerializer{}, params())
 	defer c.shutdown(t)
 
@@ -889,6 +910,7 @@ func TestClientConnectedIsReportedOnce(t *testing.T) {
 // what a measurement of how long the call took to become answerable is anchored
 // to, so it has to land before the traffic it is measuring against.
 func TestClientConnectedComesBeforeAnythingRead(t *testing.T) {
+	t.Parallel()
 	c := dial(t, &testSerializer{}, params())
 	defer c.shutdown(t)
 
@@ -923,6 +945,7 @@ func TestClientConnectedComesBeforeAnythingRead(t *testing.T) {
 // nothing to measure unless the transport says the caller arrived, so this is
 // the wiring, not the observer, that the test is about.
 func TestTheConnectionIsTimedByAnObserver(t *testing.T) {
+	t.Parallel()
 	reports := make(chan observers.TransportTimingReport, 4)
 	o := observers.NewStartupTiming(observers.StartupTimingConfig{
 		OnTransportTimingReport: func(r observers.TransportTimingReport) { reports <- r },
@@ -993,6 +1016,7 @@ func acceptWithOrigin(t *testing.T, allowed []string, origin string) error {
 // client in. A telephony provider is not a browser and sends no Origin at all,
 // so a default that turned those away would refuse every call.
 func TestAcceptAllowsAnyOriginByDefault(t *testing.T) {
+	t.Parallel()
 	for _, origin := range []string{"", "https://anywhere.example"} {
 		if err := acceptWithOrigin(t, nil, origin); err != nil {
 			t.Errorf("Accept with no origin list and origin %q: %v", origin, err)
@@ -1004,6 +1028,7 @@ func TestAcceptAllowsAnyOriginByDefault(t *testing.T) {
 // opening this socket in a visitor's browser: the browser sends that site's
 // origin, and a named list is what turns it away.
 func TestAcceptRefusesAnUnlistedOrigin(t *testing.T) {
+	t.Parallel()
 	err := acceptWithOrigin(t, []string{"https://app.example"}, "https://evil.example")
 	if !errors.Is(err, wsserver.ErrOriginNotAllowed) {
 		t.Errorf("Accept from an unlisted origin = %v, want ErrOriginNotAllowed", err)
@@ -1014,6 +1039,7 @@ func TestAcceptRefusesAnUnlistedOrigin(t *testing.T) {
 // turned away once a list is set, rather than slipping through the check by
 // carrying nothing to check.
 func TestAcceptRefusesAMissingOrigin(t *testing.T) {
+	t.Parallel()
 	err := acceptWithOrigin(t, []string{"https://app.example"}, "")
 	if !errors.Is(err, wsserver.ErrOriginNotAllowed) {
 		t.Errorf("Accept with no origin header = %v, want ErrOriginNotAllowed", err)
@@ -1023,6 +1049,7 @@ func TestAcceptRefusesAMissingOrigin(t *testing.T) {
 // TestAcceptAdmitsAListedOrigin checks the list admits what it names, whatever
 // case the browser sent it in.
 func TestAcceptAdmitsAListedOrigin(t *testing.T) {
+	t.Parallel()
 	if err := acceptWithOrigin(t, []string{"https://app.example"}, "HTTPS://App.Example"); err != nil {
 		t.Errorf("Accept from a listed origin: %v", err)
 	}
@@ -1032,6 +1059,7 @@ func TestAcceptAdmitsAListedOrigin(t *testing.T) {
 // reported. Nothing is closed by it: what to do about a call that has gone on
 // too long is the endpoint's call, and it usually wants to say something first.
 func TestSessionTimeoutFires(t *testing.T) {
+	t.Parallel()
 	p := params()
 	p.SessionTimeout = 50 * time.Millisecond
 	c := dial(t, &testSerializer{}, p)
@@ -1052,6 +1080,7 @@ func TestSessionTimeoutFires(t *testing.T) {
 // TestSessionTimeoutDoesNotFireEarly checks a session inside its allowance is
 // left alone, so the event means what it says.
 func TestSessionTimeoutDoesNotFireEarly(t *testing.T) {
+	t.Parallel()
 	p := params()
 	p.SessionTimeout = 5 * time.Second
 	c := dial(t, &testSerializer{}, p)
@@ -1072,6 +1101,7 @@ func TestSessionTimeoutDoesNotFireEarly(t *testing.T) {
 // TestNoSessionTimeoutByDefault checks a session with no allowance set runs as
 // long as it likes.
 func TestNoSessionTimeoutByDefault(t *testing.T) {
+	t.Parallel()
 	c := dial(t, &testSerializer{}, params())
 	defer c.shutdown(t)
 
@@ -1123,6 +1153,7 @@ func (c *call) readAudioUntilClosed(t *testing.T) string {
 // of it written. Both sides hold the connection instead, and the output's hold
 // outlives the input's.
 func TestAudioQueuedBeforeTheEndFrameIsSent(t *testing.T) {
+	t.Parallel()
 	c := dial(t, &testSerializer{}, params())
 	c.ready(t)
 
@@ -1153,6 +1184,7 @@ func TestAudioQueuedBeforeTheEndFrameIsSent(t *testing.T) {
 // Done that fired the moment the input stopped reading would cancel the pipeline
 // in the middle of its own drain and lose the goodbye that way instead.
 func TestCancelingOnDoneDoesNotCutTheGoodbye(t *testing.T) {
+	t.Parallel()
 	c := dial(t, &testSerializer{}, params())
 	c.ready(t)
 
@@ -1187,6 +1219,7 @@ func TestCancelingOnDoneDoesNotCutTheGoodbye(t *testing.T) {
 // on an output that was never in the pipeline would hold the socket open for a
 // side that is never going to let go.
 func TestTheInputAloneEndsTheSession(t *testing.T) {
+	t.Parallel()
 	c := dialWith(t, &testSerializer{}, params(), dialOpts{noOutput: true})
 	c.ready(t)
 
@@ -1234,6 +1267,7 @@ func (c *call) readTyped(t *testing.T) (websocket.MessageType, []byte) {
 // A wire whose format is binary cannot be read at all if its messages arrive in
 // text frames, and a client is entitled to reject them.
 func TestABinaryMessageIsFramedAsBinary(t *testing.T) {
+	t.Parallel()
 	c := dial(t, &binarySerializer{}, params())
 	defer c.shutdown(t)
 
@@ -1248,6 +1282,7 @@ func TestABinaryMessageIsFramedAsBinary(t *testing.T) {
 // TestAMessageIsTextByDefault is the other half: a serializer that says nothing
 // about framing gets text, which is what every provider streaming JSON expects.
 func TestAMessageIsTextByDefault(t *testing.T) {
+	t.Parallel()
 	c := dial(t, &testSerializer{}, params())
 	defer c.shutdown(t)
 
@@ -1263,6 +1298,7 @@ func TestAMessageIsTextByDefault(t *testing.T) {
 // endpoint that waits for this is waiting for the session to be able to carry
 // conversation rather than for the connection.
 func TestTheClientConnectingIsReported(t *testing.T) {
+	t.Parallel()
 	connected := make(chan struct{}, 2)
 	c := dialWith(t, &testSerializer{}, params(), dialOpts{
 		onTransport: func(tr *wsserver.Transport) {
@@ -1287,6 +1323,7 @@ func TestTheClientConnectingIsReported(t *testing.T) {
 // It is what tells a bot the conversation is over when the other side ends it,
 // which on a call is the usual way one ends.
 func TestTheClientHangingUpIsReported(t *testing.T) {
+	t.Parallel()
 	c := dial(t, &testSerializer{}, params())
 	defer c.shutdown(t)
 
@@ -1308,6 +1345,7 @@ func TestTheClientHangingUpIsReported(t *testing.T) {
 // pipeline that ends its own session has not been hung up on, and an endpoint
 // that treated the two alike would report every ordinary shutdown as one.
 func TestEndingTheSessionIsNotAHangUp(t *testing.T) {
+	t.Parallel()
 	c := dial(t, &testSerializer{}, params())
 
 	var hangups atomic.Int32
@@ -1420,6 +1458,7 @@ func (s *capturingSerializer) first(t *testing.T) []byte {
 // whole blobs needs: each chunk arrives as a container it can decode on its own
 // rather than as a stream it has to be told the shape of.
 func TestAudioGetsAWAVHeaderWhenAsked(t *testing.T) {
+	t.Parallel()
 	p := params()
 	p.AddWAVHeader = true
 	ser := &capturingSerializer{}
@@ -1441,6 +1480,7 @@ func TestAudioGetsAWAVHeaderWhenAsked(t *testing.T) {
 // TestAudioHasNoWAVHeaderByDefault is the other half. A telephony provider
 // streaming a call expects the samples it asked for and nothing around them.
 func TestAudioHasNoWAVHeaderByDefault(t *testing.T) {
+	t.Parallel()
 	ser := &capturingSerializer{}
 	c := dial(t, ser, params())
 	defer c.shutdown(t)
@@ -1456,6 +1496,7 @@ func TestAudioHasNoWAVHeaderByDefault(t *testing.T) {
 // framing: it is entitled to reject a short frame, so what does not fill a
 // packet waits for the audio that completes it.
 func TestBinaryAudioIsFramedAtAFixedSize(t *testing.T) {
+	t.Parallel()
 	p := params()
 	p.FixedAudioPacketSize = 64
 	c := dial(t, &binarySerializer{}, p)
@@ -1479,6 +1520,7 @@ func TestBinaryAudioIsFramedAtAFixedSize(t *testing.T) {
 // spliced onto the front of the next one, which is what a client would hear if
 // the bytes waiting for a packet to complete survived the interruption.
 func TestAPartialPacketIsDroppedOnABargeIn(t *testing.T) {
+	t.Parallel()
 	p := params()
 	p.FixedAudioPacketSize = 64
 	c := dial(t, &binarySerializer{}, p)
@@ -1523,6 +1565,7 @@ func (bulkySerializer) Deserialize([]byte) (frames.Frame, error) { return nil, e
 // closes the whole connection when a write is abandoned halfway, so the barge-in
 // must leave that write to finish: cutting it short would hang up the call.
 func TestBargeInDuringABlockedWriteKeepsTheCall(t *testing.T) {
+	t.Parallel()
 	trCh := make(chan *wsserver.Transport, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := wsserver.DefaultParams()
@@ -1596,6 +1639,7 @@ func TestBargeInDuringABlockedWriteKeepsTheCall(t *testing.T) {
 // bounds how long closing a session waits: the close frame still goes out, and
 // a client answering it sees the session end normally, however short the wait.
 func TestAnExpiredCloseTimeoutStillSendsTheClose(t *testing.T) {
+	t.Parallel()
 	p := params()
 	p.CloseTimeout = new(time.Duration(0))
 	c := dial(t, &testSerializer{}, p)

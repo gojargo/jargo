@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -44,53 +45,59 @@ func (failingCleanup) Cleanup(context.Context) error { return errCleanupFailed }
 // release what it holds: the pipeline cleans up only the observers still
 // registered when it stops.
 func TestARemovedObserverIsCleanedUp(t *testing.T) {
-	o := &cleanupRecorder{}
-	p := newObserverProxy([]processor.Observer{o})
-	p.start(nil)
-	t.Cleanup(p.stop)
+	synctest.Test(t, func(t *testing.T) {
+		o := &cleanupRecorder{}
+		p := newObserverProxy([]processor.Observer{o})
+		p.start(nil)
+		t.Cleanup(p.stop)
 
-	p.remove(o)
+		p.remove(o)
 
-	if !o.cleanedUp.Load() {
-		t.Error("the removed observer was not cleaned up")
-	}
+		if !o.cleanedUp.Load() {
+			t.Error("the removed observer was not cleaned up")
+		}
+	})
 }
 
 // TestAnObserverRemovedFromItsOwnCallbackIsCleanedUp checks an observer that
 // removes itself is cleaned up too.
 func TestAnObserverRemovedFromItsOwnCallbackIsCleanedUp(t *testing.T) {
-	removed := make(chan struct{})
-	var p *observerProxy
-	o := &cleanupRecorder{onText: func(o *cleanupRecorder) {
-		p.remove(o)
-		close(removed)
-	}}
-	p = newObserverProxy([]processor.Observer{o})
-	p.start(nil)
-	t.Cleanup(p.stop)
+	synctest.Test(t, func(t *testing.T) {
+		removed := make(chan struct{})
+		var p *observerProxy
+		o := &cleanupRecorder{onText: func(o *cleanupRecorder) {
+			p.remove(o)
+			close(removed)
+		}}
+		p = newObserverProxy([]processor.Observer{o})
+		p.start(nil)
+		t.Cleanup(p.stop)
 
-	p.OnPushFrame(processor.FramePushed{Frame: frames.NewTextFrame("hello"), Direction: processor.Downstream})
+		p.OnPushFrame(processor.FramePushed{Frame: frames.NewTextFrame("hello"), Direction: processor.Downstream})
 
-	select {
-	case <-removed:
-	case <-time.After(time.Second):
-		t.Fatal("the observer never removed itself")
-	}
-	if !o.cleanedUp.Load() {
-		t.Error("the observer that removed itself was not cleaned up")
-	}
+		select {
+		case <-removed:
+		case <-time.After(time.Second):
+			t.Fatal("the observer never removed itself")
+		}
+		if !o.cleanedUp.Load() {
+			t.Error("the observer that removed itself was not cleaned up")
+		}
+	})
 }
 
 // TestAnObserverFailingCleanupDoesNotStopTheOthers checks stopping is best
 // effort: the observers after one whose cleanup fails are still cleaned up.
 func TestAnObserverFailingCleanupDoesNotStopTheOthers(t *testing.T) {
-	later := &cleanupRecorder{}
-	p := newObserverProxy([]processor.Observer{failingCleanup{}, later})
-	p.start(nil)
+	synctest.Test(t, func(t *testing.T) {
+		later := &cleanupRecorder{}
+		p := newObserverProxy([]processor.Observer{failingCleanup{}, later})
+		p.start(nil)
 
-	p.stop()
+		p.stop()
 
-	if !later.cleanedUp.Load() {
-		t.Error("the observer after the failing one was not cleaned up")
-	}
+		if !later.cleanedUp.Load() {
+			t.Error("the observer after the failing one was not cleaned up")
+		}
+	})
 }

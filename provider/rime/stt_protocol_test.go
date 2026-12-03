@@ -242,6 +242,7 @@ func startSpeech(t *testing.T, r *sttRun, p *peer) *peerCall {
 
 // The streaming config, PCM and transcripts follow each contract.
 func TestSTTStreamingConfigPCMAndTranscriptContract(t *testing.T) {
+	t.Parallel()
 	for _, contract := range []string{contractRevised, contractAppendFragments} {
 		for _, rate := range sttSupportedSampleRates {
 			t.Run(fmt.Sprintf("%s/%d", contract, rate), func(t *testing.T) {
@@ -319,6 +320,7 @@ func TestSTTStreamingConfigPCMAndTranscriptContract(t *testing.T) {
 
 // A later reply waits for the earlier final.
 func TestSTTLaterReplyWaitsForTheEarlierFinal(t *testing.T) {
+	t.Parallel()
 	p, newClient := peerServer(t)
 	r := runSTTWith(t, STTConfig{APIKey: "local-peer"}, newClient)
 	r.waitConnected(t)
@@ -353,6 +355,7 @@ func TestSTTLaterReplyWaitsForTheEarlierFinal(t *testing.T) {
 // failure, which leaves the service usable so it recovers once credits are
 // added.
 func TestSTTInsufficientCreditsIsAQuotaFailure(t *testing.T) {
+	t.Parallel()
 	p, newClient := peerServer(t)
 	r := runSTTWith(t, STTConfig{APIKey: "local-peer"}, newClient)
 	r.waitConnected(t)
@@ -378,6 +381,7 @@ func TestSTTInsufficientCreditsIsAQuotaFailure(t *testing.T) {
 
 // A gRPC failure gets its category, usability and request id.
 func TestSTTGRPCFailureCategoryAndRequestID(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		code     codes.Code
 		category errclass.Category
@@ -423,6 +427,7 @@ func TestSTTGRPCFailureCategoryAndRequestID(t *testing.T) {
 
 // An invalid completion reports an error and no final.
 func TestSTTInvalidCompletionReportsAnErrorWithoutAFinal(t *testing.T) {
+	t.Parallel()
 	for _, malformed := range []string{"missing_final", "mismatched_final"} {
 		t.Run(malformed, func(t *testing.T) {
 			p, newClient := peerServer(t)
@@ -454,6 +459,7 @@ func TestSTTInvalidCompletionReportsAnErrorWithoutAFinal(t *testing.T) {
 // no delay: a constant signal stays constant from its first sample, and the
 // length scales with the rate.
 func TestSTTRateConversionKeepsPaceWithNoDelay(t *testing.T) {
+	t.Parallel()
 	for _, rate := range []int{8000, 24000, 48000} {
 		c := rimepcm.NewRateConverter(rate, 16000)
 		var in []byte
@@ -475,6 +481,7 @@ func TestSTTRateConversionKeepsPaceWithNoDelay(t *testing.T) {
 
 // Cleanup closes the client.
 func TestSTTCleanupClosesTheClient(t *testing.T) {
+	t.Parallel()
 	_, newClient := peerServer(t)
 	client, err := newClient("local-peer", nil)
 	if err != nil {

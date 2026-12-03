@@ -10,6 +10,69 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** the LiveKit transport owns its connection to the room.
+  `livekit.NewTransport(cfg, params, opts...)` takes the room's `Config` and
+  returns `(*Transport, error)`; `livekit.Connect` and `Connection.Close` are
+  gone. The transport joins the room as the pipeline sets up its input and
+  output, trying three times with a backoff, and leaves it once both have
+  stopped (on an end, a cancel or at cleanup), raising `on_before_disconnect`
+  and `on_disconnected` then. `Config.AudioOutChannels` is gone: the published
+  track follows the transport's `AudioOutChannels`. `Transport.Room` gives the
+  joined room. A room that failed to join partway, or that the bot is leaving
+  itself, no longer reports a disconnect.
+- **Breaking:** `transport.OutputDriver` gains `StopWriting` and
+  `CancelWriting`, which the base output calls on an end or a cancel once its
+  senders have stopped, and before it pushes the frame on. A transport ends its
+  outgoing media path there (a hang-up, a disconnect) rather than in
+  `ProcessFrame` after the frame has gone downstream. `transport.BaseOutput`
+  provides no-op defaults, so a transport that embeds it keeps compiling; one
+  that implements `OutputDriver` without it adds the two methods.
+- **AssemblyAI transcription runs in AssemblyAI's manual mode by default.**
+  With the pipeline deciding the turns (`VADForceTurnEndpoint`, the default)
+  and the default `assemblyai-stt-3-7-realtime-agent` model, the session opens
+  with `mode=manual`: AssemblyAI ends no turns on its own, each VAD stop's
+  ForceEndpoint ends the turn, and the turn silences are left to the server
+  (no more 100 ms defaults), so a short pause no longer splits a turn. Set a
+  `Mode` preset to keep AssemblyAI's turn detection running under the
+  ForceEndpoint as before. `Mode: "manual"` can also be set explicitly; it
+  requires that model and `VADForceTurnEndpoint`, and does not support
+  `SpeakerLabels` yet.
+
+### Fixed
+
+- **Websocket server, websocket client and WebRTC outputs** send what they
+  send as a call ends (the serializer's hang-up, the disconnect) before the
+  EndFrame or CancelFrame goes on downstream. Sent after it, the pipeline could
+  finish first, and the server transport then closed the socket without the
+  close frame, so the client saw the connection drop instead of a normal
+  closure. The websocket client's input disconnects as it stops reading, and
+  the local audio output closes its playback stream at cleanup.
+- **AssemblyAI** sends the audio held short of a whole chunk ahead of each
+  ForceEndpoint, so the final covers the end of the turn; a tail under 20 ms
+  (the shortest chunk AssemblyAI accepts) starts the next chunk instead. The
+  last tail is padded to 20 ms as the session terminates. A ForceEndpoint with
+  nothing to end now confirms the finalize, so the user turn no longer waits
+  out the transcription timeout.
+- **Cartesia, Sarvam and AssemblyAI transcription** no longer report a send
+  error for audio that reaches a connection the server has just closed: it is
+  dropped, as audio for a closed connection always was. Sarvam's realtime
+  transcription no longer buffers audio once its connection is closed.
+- **Streaming transcription** keeps sending audio after one send fails. The
+  service used to stop feeding a session after its first failed send until the
+  session was replaced; only that chunk is lost now, and a provider that
+  reports its failed sends reports each of them.
+- **AssemblyAI transcription** keeps the audio it has not sent yet across a
+  reconnect: the audio short of a whole chunk and the audio that arrives while
+  the connection is down go out at the start of the next session, rather than
+  being lost with the session that dropped. A provider that buffers this way
+  implements the new optional `stt.AudioBufferer`.
+- **AssemblyAI and Speechmatics transcription** log a warning when the server
+  does not acknowledge the end of the session in time (the Termination or the
+  EndOfTranscript); it was logged at debug level. A provider reports this
+  through the new optional `stt.DrainTimeoutReporter`.
+
 ### Removed
 
 - **The cgo binding of the ONNX Runtime.** A build with cgo on used to bind

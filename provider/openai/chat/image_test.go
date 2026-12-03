@@ -30,6 +30,7 @@ func encoded(t *testing.T, m Message) map[string]any {
 }
 
 func TestComplexMessageContentPreserved(t *testing.T) {
+	t.Parallel()
 	url := "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD..."
 	params, err := (&Adapter{}).LLMInvocationParams(imageConvo(url), adapter.Options{})
 	if err != nil {
@@ -54,6 +55,7 @@ func TestComplexMessageContentPreserved(t *testing.T) {
 }
 
 func TestImageDetailIsKept(t *testing.T) {
+	t.Parallel()
 	c := frames.NewLLMContext("")
 	c.SetMessages([]frames.Message{{Role: frames.RoleUser, Content: []frames.ContentPart{
 		{Type: frames.ContentPartImageURL, ImageURL: "https://example.com/img.png", Detail: "high"},
@@ -85,6 +87,7 @@ func loggedImageURLs(t *testing.T, c *frames.LLMContext) []any {
 }
 
 func TestLoggingElidesBase64ImageURL(t *testing.T) {
+	t.Parallel()
 	urls := loggedImageURLs(t, imageConvo("data:image/jpeg;base64,/9j/4AAQSkZJRg=="))
 	if len(urls) != 1 || urls[0] != "data:image/..." {
 		t.Errorf("logged urls %v, want the placeholder", urls)
@@ -92,6 +95,7 @@ func TestLoggingElidesBase64ImageURL(t *testing.T) {
 }
 
 func TestLoggingPreservesHTTPImageURL(t *testing.T) {
+	t.Parallel()
 	urls := loggedImageURLs(t, imageConvo("https://example.com/image.jpg"))
 	if len(urls) != 1 || urls[0] != "https://example.com/image.jpg" {
 		t.Errorf("logged urls %v, want the web URL", urls)
@@ -99,6 +103,7 @@ func TestLoggingPreservesHTTPImageURL(t *testing.T) {
 }
 
 func TestLoggingElidesMultipleImages(t *testing.T) {
+	t.Parallel()
 	c := frames.NewLLMContext("")
 	c.SetMessages([]frames.Message{{Role: frames.RoleUser, Content: []frames.ContentPart{
 		{Type: frames.ContentPartImageURL, ImageURL: "data:image/jpeg;base64,AAAA"},
@@ -117,6 +122,7 @@ func TestLoggingElidesMultipleImages(t *testing.T) {
 }
 
 func TestLoggingDoesNotMutateTheConversation(t *testing.T) {
+	t.Parallel()
 	url := "data:image/jpeg;base64,/9j/4AAQSkZJRg=="
 	c := imageConvo(url)
 	loggedImageURLs(t, c)

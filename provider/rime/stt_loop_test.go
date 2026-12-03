@@ -16,6 +16,7 @@ import (
 // has run, which it can only do once the stream has let go; each update is
 // handed on, on the loop.
 func TestSTTClientLetsTheLoopRunWhileItWaits(t *testing.T) {
+	t.Parallel()
 	p, newClient := peerServer(t)
 	loop := tasks.New(tasks.Config{})
 	defer loop.Close()

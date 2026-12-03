@@ -10,6 +10,7 @@ import (
 // TestSTTEndpointCarriesTheRecognitionSettings checks each recognition setting
 // reaches the URL a session opens on when set, and is left off otherwise.
 func TestSTTEndpointCarriesTheRecognitionSettings(t *testing.T) {
+	t.Parallel()
 	q := parseQuery(t, newSTTConnector(STTConfig{APIKey: "k", Region: "eastus"}).endpoint())
 	for _, name := range []string{"profanity", "segmentationSilenceTimeoutMs", "postprocessing"} {
 		if q.Has(name) {
@@ -32,6 +33,7 @@ func TestSTTEndpointCarriesTheRecognitionSettings(t *testing.T) {
 // TestSTTSettingsUpdateReopensTheSession checks a change reaches the next
 // session's URL, which Azure reads it from, so the session is reopened.
 func TestSTTSettingsUpdateReopensTheSession(t *testing.T) {
+	t.Parallel()
 	c := newSTTConnector(STTConfig{APIKey: "k", Region: "eastus", Profanity: "masked"})
 	delta := &STTSettings{Profanity: settings.Set("raw"), SegmentationSilenceTimeoutMS: settings.Set(800)}
 	delta.Language = settings.Set("fr-FR")
@@ -49,6 +51,7 @@ func TestSTTSettingsUpdateReopensTheSession(t *testing.T) {
 }
 
 func TestSTTConfigValidatesTheRecognitionSettings(t *testing.T) {
+	t.Parallel()
 	bad := []STTConfig{
 		{APIKey: "k", Region: "eastus", SegmentationSilenceTimeoutMS: new(50)},
 		{APIKey: "k", Region: "eastus", PostProcessingOption: "Other"},

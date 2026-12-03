@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -78,60 +79,62 @@ func sendTextFrame(t *testing.T, content string) frames.Frame {
 // Without waiting for the pipeline to settle in between, the append can overtake
 // the commit and the model sees the two the wrong way round.
 func TestSendTextRunImmediatelyCommitsBeforeAppending(t *testing.T) {
-	convo := frames.NewLLMContext("system")
-	agg := aggregators.New(convo)
-	proc := rtvi.NewProcessor()
-	llm := newOpenEndedLLM()
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("system")
+		agg := aggregators.New(convo)
+		proc := rtvi.NewProcessor()
+		llm := newOpenEndedLLM()
 
-	task := pipeline.NewWorker(
-		pipeline.New(proc, agg.User(), llm, agg.Assistant()),
-		pipeline.WorkerConfig{},
-	)
-	done := make(chan error, 1)
-	go func() { done <- task.Run(t.Context(), workers.Params{}) }()
+		task := pipeline.NewWorker(
+			pipeline.New(proc, agg.User(), llm, agg.Assistant()),
+			pipeline.WorkerConfig{},
+		)
+		done := make(chan error, 1)
+		go func() { done <- task.Run(t.Context(), workers.Params{}) }()
 
-	// The first turn gets the bot talking.
-	task.QueueFrame(sendTextFrame(t, "tell me about Paris"))
-	select {
-	case <-llm.answering:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the bot never started answering")
-	}
-	// The answer has been pushed, but the assistant aggregator may not have taken
-	// it in yet, and an interruption drops what a processor has still to handle.
-	// Letting the pipeline settle puts the bot mid-answer, holding text the
-	// interruption has to commit.
-	if err := task.Flush(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-
-	// The second turn arrives mid-answer, so it interrupts.
-	task.QueueFrame(sendTextFrame(t, "actually, never mind"))
-
-	// Wait for the interrupted answer and the new turn to both be in.
-	deadline := time.Now().Add(5 * time.Second)
-	for len(texts(convo)) < 3 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	task.StopWhenDone()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-
-	// The claim under test is the order of these three. The second turn's own
-	// answer may follow them: this bot answers open-endedly and the end of the
-	// session commits whatever it had said by then, so whether there is a fourth
-	// message depends on how far it got, which is not what this test is about.
-	want := []string{"tell me about Paris", "I was still talking", "actually, never mind"}
-	got := texts(convo)
-	if len(got) < len(want) {
-		t.Fatalf("context has %d messages, want at least %d: %v", len(got), len(want), got)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("the interrupted answer must be committed before the new turn.\ngot  %v\nwant %v", got, want)
+		// The first turn gets the bot talking.
+		task.QueueFrame(sendTextFrame(t, "tell me about Paris"))
+		select {
+		case <-llm.answering:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the bot never started answering")
 		}
-	}
+		// The answer has been pushed, but the assistant aggregator may not have taken
+		// it in yet, and an interruption drops what a processor has still to handle.
+		// Letting the pipeline settle puts the bot mid-answer, holding text the
+		// interruption has to commit.
+		if err := task.Flush(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		// The second turn arrives mid-answer, so it interrupts.
+		task.QueueFrame(sendTextFrame(t, "actually, never mind"))
+
+		// Wait for the interrupted answer and the new turn to both be in.
+		deadline := time.Now().Add(5 * time.Second)
+		for len(texts(convo)) < 3 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		task.StopWhenDone()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+
+		// The claim under test is the order of these three. The second turn's own
+		// answer may follow them: this bot answers open-endedly and the end of the
+		// session commits whatever it had said by then, so whether there is a fourth
+		// message depends on how far it got, which is not what this test is about.
+		want := []string{"tell me about Paris", "I was still talking", "actually, never mind"}
+		got := texts(convo)
+		if len(got) < len(want) {
+			t.Fatalf("context has %d messages, want at least %d: %v", len(got), len(want), got)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("the interrupted answer must be committed before the new turn.\ngot  %v\nwant %v", got, want)
+			}
+		}
+	})
 }
 
 // texts is the conversation's messages, in order.
@@ -147,28 +150,30 @@ func texts(convo *frames.LLMContext) []string {
 // The appended message carries whether the LLM runs on it, rather than a run
 // following it as a frame of its own.
 func TestSendTextAppendCarriesWhetherTheLLMRuns(t *testing.T) {
-	for _, run := range []bool{true, false} {
-		c := newClient(t)
-		c.send(t, rtvi.Message{
-			Label: rtvi.MessageLabel, Type: rtvi.TypeSendText, ID: "st",
-			Data: rtvi.SendTextData{Content: "hello", Options: &rtvi.SendTextOptions{RunImmediately: &run}},
-		})
-		got := await[*frames.LLMMessagesAppendFrame](t, c)
-		if got.RunLLM != run {
-			t.Errorf("run_immediately %v: append RunLLM = %v", run, got.RunLLM)
-		}
-		c.task.StopWhenDone()
-		c.waitForEnd(t)
-		for {
-			select {
-			case f := <-c.sink.frames:
-				if _, ok := f.(*frames.LLMRunFrame); ok {
-					t.Errorf("run_immediately %v: an LLMRunFrame followed the append", run)
-				}
-				continue
-			default:
+	synctest.Test(t, func(t *testing.T) {
+		for _, run := range []bool{true, false} {
+			c := newClient(t)
+			c.send(t, rtvi.Message{
+				Label: rtvi.MessageLabel, Type: rtvi.TypeSendText, ID: "st",
+				Data: rtvi.SendTextData{Content: "hello", Options: &rtvi.SendTextOptions{RunImmediately: &run}},
+			})
+			got := await[*frames.LLMMessagesAppendFrame](t, c)
+			if got.RunLLM != run {
+				t.Errorf("run_immediately %v: append RunLLM = %v", run, got.RunLLM)
 			}
-			break
+			c.task.StopWhenDone()
+			c.waitForEnd(t)
+			for {
+				select {
+				case f := <-c.sink.frames:
+					if _, ok := f.(*frames.LLMRunFrame); ok {
+						t.Errorf("run_immediately %v: an LLMRunFrame followed the append", run)
+					}
+					continue
+				default:
+				}
+				break
+			}
 		}
-	}
+	})
 }

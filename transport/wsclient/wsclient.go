@@ -393,25 +393,18 @@ func (in *InputTransport) Setup(ctx context.Context, s processor.Setup) error {
 	return in.session.Connect(ctx)
 }
 
-// Cleanup disconnects the session and cleans the transport up.
+// Cleanup disconnects the session and cleans the transport up. The base's
+// cleanup stops the reading, and StopReading is what disconnects.
 func (in *InputTransport) Cleanup(ctx context.Context) error {
 	err := in.BaseInput.Cleanup(ctx)
-	_ = in.session.Disconnect(ctx)
 	in.transport.cleanup(ctx)
 	return err
 }
 
-// ProcessFrame disconnects the session once an end or cancel frame has stopped
-// the input.
-func (in *InputTransport) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
-	if err := in.BaseInput.ProcessFrame(ctx, f, dir); err != nil {
-		return err
-	}
-	switch f.(type) {
-	case *frames.EndFrame, *frames.CancelFrame:
-		return in.session.Disconnect(ctx)
-	}
-	return nil
+// StopReading disconnects the session as an end or cancel frame stops the
+// input: after the EndFrame has gone on, and before the CancelFrame does.
+func (in *InputTransport) StopReading(ctx context.Context) error {
+	return in.session.Disconnect(ctx)
 }
 
 // onMessage deserializes a message received on the connection and pushes its
@@ -511,17 +504,16 @@ func (out *OutputTransport) Setup(ctx context.Context, s processor.Setup) error 
 	return out.session.Connect(ctx)
 }
 
-// ProcessFrame disconnects the session once an end or cancel frame has stopped
-// the output.
-func (out *OutputTransport) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
-	if err := out.BaseOutput.ProcessFrame(ctx, f, dir); err != nil {
-		return err
-	}
-	switch f.(type) {
-	case *frames.EndFrame, *frames.CancelFrame:
-		return out.session.Disconnect(ctx)
-	}
-	return nil
+// StopWriting disconnects the session once the senders have delivered what was
+// queued, before the base pushes the EndFrame on.
+func (out *OutputTransport) StopWriting(ctx context.Context, _ *frames.EndFrame) error {
+	return out.session.Disconnect(ctx)
+}
+
+// CancelWriting disconnects the session before the base pushes the CancelFrame
+// on.
+func (out *OutputTransport) CancelWriting(ctx context.Context, _ *frames.CancelFrame) error {
+	return out.session.Disconnect(ctx)
 }
 
 // Cleanup disconnects the session and cleans the transport up.

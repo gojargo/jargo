@@ -111,6 +111,7 @@ func recvOne(t *testing.T, s *sttStream) stt.Result {
 // of it goes out as an interim, so what is shown grows with the utterance rather
 // than flickering between fragments.
 func TestRecvSurfacesTheRunningTranscript(t *testing.T) {
+	t.Parallel()
 	s := newTestStream()
 	s.feed(text("hello"), text("there"))
 
@@ -130,6 +131,7 @@ func TestRecvSurfacesTheRunningTranscript(t *testing.T) {
 // arrives drops them, and because the transcript is cleared with it, they then
 // turn up at the front of whatever the user says next.
 func TestRecvKeepsTheWordsThatArriveAfterAFlush(t *testing.T) {
+	t.Parallel()
 	s := newFlushedStream()
 	// The trailing fragment is already on its way when the flush is handled.
 	s.feed(text("what is the"), flushedID(1), text("weather today"))
@@ -157,6 +159,7 @@ func TestRecvKeepsTheWordsThatArriveAfterAFlush(t *testing.T) {
 // The transcript stays open only for the aggregation window, so an utterance
 // that really has ended is not held up.
 func TestRecvSettlesOnceNothingMoreArrives(t *testing.T) {
+	t.Parallel()
 	s := newTestStream()
 	s.feed(text("goodbye"), flushed())
 
@@ -178,6 +181,7 @@ func TestRecvSettlesOnceNothingMoreArrives(t *testing.T) {
 // inside the aggregation window. It was read to see whether it was a trailing
 // word, and has to be acted on afterwards rather than swallowed.
 func TestRecvHoldsWhatItReadWhileWaiting(t *testing.T) {
+	t.Parallel()
 	s := newTestStream()
 	s.feed(text("hello"), flushed(), errMsg("stream failed"))
 
@@ -200,6 +204,7 @@ func TestRecvHoldsWhatItReadWhileWaiting(t *testing.T) {
 // the transcript open for its window all the same, and what arrives in it is
 // the utterance the flush closed.
 func TestRecvSettlesWhatArrivesAfterAFlushWithNothingHeld(t *testing.T) {
+	t.Parallel()
 	s := newFlushedStream()
 	s.feed(flushedID(1), text("now speaking"))
 
@@ -213,6 +218,7 @@ func TestRecvSettlesWhatArrivesAfterAFlushWithNothingHeld(t *testing.T) {
 // silence. Nothing arrives in its window, so nothing is emitted: a final
 // carrying an empty transcript would end a turn the user never took.
 func TestRecvIgnoresAFlushWithNothingToSettle(t *testing.T) {
+	t.Parallel()
 	s := newTestStream()
 	if got := s.flushed(flushed()); len(got) != 0 {
 		t.Errorf("results = %+v, want nothing for an empty flush", got)
@@ -223,6 +229,7 @@ func TestRecvIgnoresAFlushWithNothingToSettle(t *testing.T) {
 // reports the end rather than blocking on a connection nothing will arrive on
 // again.
 func TestRecvEndsWhenTheReaderStops(t *testing.T) {
+	t.Parallel()
 	s := newTestStream()
 	s.script().reads <- sttRead{err: io.EOF}
 
@@ -246,6 +253,7 @@ func (s *sttStream) drop() { s.script().reads <- sttRead{err: errDropped} }
 // transcript does not end the turn, and nothing is carried into the session
 // that replaces this one.
 func TestRecvADropReturnsTheTextSoFarWithoutEndingTheTurn(t *testing.T) {
+	t.Parallel()
 	s := newTestStream()
 	s.feed(text("book a table"))
 	s.drop()
@@ -272,6 +280,7 @@ func TestRecvADropReturnsTheTextSoFarWithoutEndingTheTurn(t *testing.T) {
 // transcript goes out once, ending the turn the flush closed, and the failure
 // follows without a second transcript.
 func TestRecvADropWhileSettlingReturnsTheTranscriptOnce(t *testing.T) {
+	t.Parallel()
 	s := newFlushedStream()
 	s.feed(text("the tail"), flushedID(1))
 	s.drop()
@@ -290,6 +299,7 @@ func TestRecvADropWhileSettlingReturnsTheTranscriptOnce(t *testing.T) {
 // TestRecvADropWithNothingHeldReportsOnlyTheFailure covers a drop between
 // utterances: there is no transcript to close out.
 func TestRecvADropWithNothingHeldReportsOnlyTheFailure(t *testing.T) {
+	t.Parallel()
 	s := newTestStream()
 	s.drop()
 
@@ -301,6 +311,7 @@ func TestRecvADropWithNothingHeldReportsOnlyTheFailure(t *testing.T) {
 // TestRecvAShutdownDropsTheTextSoFar covers the session being closed on
 // purpose. Its words go with it rather than being reported as a transcript.
 func TestRecvAShutdownDropsTheTextSoFar(t *testing.T) {
+	t.Parallel()
 	s := newTestStream()
 	ctx, cancel := context.WithCancel(context.Background())
 	s.ctx = ctx
@@ -320,6 +331,7 @@ func TestRecvAShutdownDropsTheTextSoFar(t *testing.T) {
 // was captured; an unsupported rate falls back to the one the service always
 // accepts rather than failing the session.
 func TestInputFormatNamesTheRate(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		encoding string
@@ -347,6 +359,7 @@ func TestInputFormatNamesTheRate(t *testing.T) {
 // Gradium accepts is kept, and any other is raised to the next one it accepts,
 // or lowered to the highest when there is none above it.
 func TestPCMIsSentAtARateGradiumAccepts(t *testing.T) {
+	t.Parallel()
 	tests := []struct{ pipeline, sent int }{
 		{8000, 8000},
 		{16000, 16000},
@@ -371,6 +384,7 @@ func TestPCMIsSentAtARateGradiumAccepts(t *testing.T) {
 // a base code, so a regional language is reduced to it, and no language at all
 // leaves the hint off so the server decides.
 func TestGradiumLanguageUsesTheBaseCode(t *testing.T) {
+	t.Parallel()
 	if got := gradiumLanguage(language.FrenchCA); got != "fr" {
 		t.Errorf("fr-CA mapped to %q, want %q", got, "fr")
 	}

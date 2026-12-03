@@ -10,6 +10,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -146,121 +147,133 @@ func remaindersOf(b *Base) int {
 }
 
 func TestSplitSamplesAreRealigned(t *testing.T) {
-	alignPCM := testPCM()
-	// Odd chunk sizes, including a single byte, totaling an even length.
-	syn := &chunkSynth{chunks: splitPCM(alignPCM, 1023, 1, 2047, 1, 1024)}
+	synctest.Test(t, func(t *testing.T) {
+		alignPCM := testPCM()
+		// Odd chunk sizes, including a single byte, totaling an even length.
+		syn := &chunkSynth{chunks: splitPCM(alignPCM, 1023, 1, 2047, 1, 1024)}
 
-	_, down := speakAligned(t, syn)
+		_, down := speakAligned(t, syn)
 
-	audio := audioOf(down)
-	for _, f := range audio {
-		if len(f.Audio)%2 != 0 {
-			t.Fatalf("frame of %d bytes is not whole samples", len(f.Audio))
+		audio := audioOf(down)
+		for _, f := range audio {
+			if len(f.Audio)%2 != 0 {
+				t.Fatalf("frame of %d bytes is not whole samples", len(f.Audio))
+			}
 		}
-	}
-	if !bytes.Equal(joinAudio(audio), alignPCM) {
-		t.Fatal("realigned audio differs from what the provider delivered")
-	}
+		if !bytes.Equal(joinAudio(audio), alignPCM) {
+			t.Fatal("realigned audio differs from what the provider delivered")
+		}
+	})
 }
 
 func TestAlignedFramesPassThroughUntouched(t *testing.T) {
-	alignPCM := testPCM()
-	syn := &chunkSynth{chunks: splitPCM(alignPCM, 1024, 2048, 1024)}
+	synctest.Test(t, func(t *testing.T) {
+		alignPCM := testPCM()
+		syn := &chunkSynth{chunks: splitPCM(alignPCM, 1024, 2048, 1024)}
 
-	_, down := speakAligned(t, syn)
+		_, down := speakAligned(t, syn)
 
-	audio := audioOf(down)
-	if len(audio) != len(syn.yielded) {
-		t.Fatalf("got %d audio frames, want %d", len(audio), len(syn.yielded))
-	}
-	for i, f := range audio {
-		if f != syn.yielded[i] || !bytes.Equal(f.Audio, syn.chunks[i]) {
-			t.Fatalf("frame %d was not passed through as is", i)
+		audio := audioOf(down)
+		if len(audio) != len(syn.yielded) {
+			t.Fatalf("got %d audio frames, want %d", len(audio), len(syn.yielded))
 		}
-	}
+		for i, f := range audio {
+			if f != syn.yielded[i] || !bytes.Equal(f.Audio, syn.chunks[i]) {
+				t.Fatalf("frame %d was not passed through as is", i)
+			}
+		}
+	})
 }
 
 func TestStereoFramesAlignToWholeSamplePairs(t *testing.T) {
-	alignPCM := testPCM()
-	syn := &chunkSynth{chunks: splitPCM(alignPCM, 1022, 3, 2049, 1022), numChannels: 2}
+	synctest.Test(t, func(t *testing.T) {
+		alignPCM := testPCM()
+		syn := &chunkSynth{chunks: splitPCM(alignPCM, 1022, 3, 2049, 1022), numChannels: 2}
 
-	_, down := speakAligned(t, syn)
+		_, down := speakAligned(t, syn)
 
-	audio := audioOf(down)
-	for _, f := range audio {
-		if len(f.Audio)%4 != 0 {
-			t.Fatalf("stereo frame of %d bytes is not whole sample pairs", len(f.Audio))
+		audio := audioOf(down)
+		for _, f := range audio {
+			if len(f.Audio)%4 != 0 {
+				t.Fatalf("stereo frame of %d bytes is not whole sample pairs", len(f.Audio))
+			}
 		}
-	}
-	if !bytes.Equal(joinAudio(audio), alignPCM) {
-		t.Fatal("realigned audio differs from what the provider delivered")
-	}
+		if !bytes.Equal(joinAudio(audio), alignPCM) {
+			t.Fatal("realigned audio differs from what the provider delivered")
+		}
+	})
 }
 
 func TestTrailingPartialSampleIsPaddedAtEndOfContext(t *testing.T) {
-	alignPCM := testPCM()
-	syn := &chunkSynth{chunks: splitPCM(alignPCM[:2047], 1023, 1024)}
+	synctest.Test(t, func(t *testing.T) {
+		alignPCM := testPCM()
+		syn := &chunkSynth{chunks: splitPCM(alignPCM[:2047], 1023, 1024)}
 
-	base, down := speakAligned(t, syn)
+		base, down := speakAligned(t, syn)
 
-	audio := audioOf(down)
-	for _, f := range audio {
-		if len(f.Audio)%2 != 0 {
-			t.Fatalf("frame of %d bytes is not whole samples", len(f.Audio))
-		}
-	}
-	want := append(append([]byte(nil), alignPCM[:2047]...), 0)
-	if !bytes.Equal(joinAudio(audio), want) {
-		t.Fatal("trailing partial sample was not zero-padded onto the audio")
-	}
-	// The padded sample is part of the utterance, so it plays before the stop
-	// frame.
-	lastAudio, stopped := -1, -1
-	for i, f := range down {
-		switch f.(type) {
-		case *frames.TTSAudioRawFrame:
-			lastAudio = i
-		case *frames.TTSStoppedFrame:
-			if stopped < 0 {
-				stopped = i
+		audio := audioOf(down)
+		for _, f := range audio {
+			if len(f.Audio)%2 != 0 {
+				t.Fatalf("frame of %d bytes is not whole samples", len(f.Audio))
 			}
 		}
-	}
-	if stopped < 0 || lastAudio > stopped {
-		t.Fatalf("last audio at %d, stop frame at %d: the padded sample played after the stop", lastAudio, stopped)
-	}
-	if n := remaindersOf(base); n != 0 {
-		t.Fatalf("%d partial samples still held", n)
-	}
+		want := append(append([]byte(nil), alignPCM[:2047]...), 0)
+		if !bytes.Equal(joinAudio(audio), want) {
+			t.Fatal("trailing partial sample was not zero-padded onto the audio")
+		}
+		// The padded sample is part of the utterance, so it plays before the stop
+		// frame.
+		lastAudio, stopped := -1, -1
+		for i, f := range down {
+			switch f.(type) {
+			case *frames.TTSAudioRawFrame:
+				lastAudio = i
+			case *frames.TTSStoppedFrame:
+				if stopped < 0 {
+					stopped = i
+				}
+			}
+		}
+		if stopped < 0 || lastAudio > stopped {
+			t.Fatalf("last audio at %d, stop frame at %d: the padded sample played after the stop", lastAudio, stopped)
+		}
+		if n := remaindersOf(base); n != 0 {
+			t.Fatalf("%d partial samples still held", n)
+		}
+	})
 }
 
 func TestContextTimeoutDropsPartialSample(t *testing.T) {
-	alignPCM := testPCM()
-	// The response stalls mid-sample until its audio context times out, and the
-	// drain loop forgets the context.
-	base := New("AlignTTS", &chunkSynth{})
-	base.CreateAudioContext("ctx")
-	f := frames.NewTTSAudioRawFrame(append([]byte(nil), alignPCM[:1023]...), alignSampleRate, 1)
-	base.AppendToAudioContext("ctx", f)
-	if n := remaindersOf(base); n != 1 {
-		t.Fatalf("%d partial samples held, want 1", n)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		alignPCM := testPCM()
+		// The response stalls mid-sample until its audio context times out, and the
+		// drain loop forgets the context.
+		base := New("AlignTTS", &chunkSynth{})
+		base.CreateAudioContext("ctx")
+		f := frames.NewTTSAudioRawFrame(append([]byte(nil), alignPCM[:1023]...), alignSampleRate, 1)
+		base.AppendToAudioContext("ctx", f)
+		if n := remaindersOf(base); n != 1 {
+			t.Fatalf("%d partial samples held, want 1", n)
+		}
 
-	base.deleteAudioContext("ctx")
+		base.deleteAudioContext("ctx")
 
-	if n := remaindersOf(base); n != 0 {
-		t.Fatalf("%d partial samples still held", n)
-	}
+		if n := remaindersOf(base); n != 0 {
+			t.Fatalf("%d partial samples still held", n)
+		}
+	})
 }
 
 func TestInterruptionDiscardsPartialSample(t *testing.T) {
-	alignPCM := testPCM()
-	syn := &chunkSynth{chunks: splitPCM(alignPCM, 1023, 1024, 2049), delay: 50 * time.Millisecond}
+	synctest.Test(t, func(t *testing.T) {
+		alignPCM := testPCM()
+		syn := &chunkSynth{chunks: splitPCM(alignPCM, 1023, 1024, 2049), delay: 50 * time.Millisecond}
 
-	base, _ := speakAligned(t, syn,
-		sleepFor(20*time.Millisecond), frames.NewInterruptionFrame(), sleepFor(200*time.Millisecond))
+		base, _ := speakAligned(t, syn,
+			sleepFor(20*time.Millisecond), frames.NewInterruptionFrame(), sleepFor(200*time.Millisecond))
 
-	if n := remaindersOf(base); n != 0 {
-		t.Fatalf("%d partial samples still held", n)
-	}
+		if n := remaindersOf(base); n != 0 {
+			t.Fatalf("%d partial samples still held", n)
+		}
+	})
 }

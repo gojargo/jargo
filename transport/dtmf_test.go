@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/audio/dtmf"
@@ -50,53 +51,57 @@ func collectPCM(t *testing.T, o *fakeOutput, n int) []byte {
 // cannot signal one natively as the tone for that key. Without this a bot cannot
 // answer an IVR at all: the frame was defined and nothing ever played it.
 func TestOutputDTMFIsSoundedAsAudio(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 16000
-	o := newFakeOutput(params)
-	task, stop := startFakeOutput(t, o)
-	defer stop()
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 16000
+		o := newFakeOutput(params)
+		task, stop := startFakeOutput(t, o)
+		defer stop()
 
-	press, err := frames.NewOutputDTMFFrame(frames.KeypadSeven)
-	if err != nil {
-		t.Fatal(err)
-	}
-	task.QueueFrame(press)
+		press, err := frames.NewOutputDTMFFrame(frames.KeypadSeven)
+		if err != nil {
+			t.Fatal(err)
+		}
+		task.QueueFrame(press)
 
-	want, err := dtmf.Tone(frames.KeypadSeven, params.AudioOutSampleRate)
-	if err != nil {
-		t.Fatalf("Tone: %v", err)
-	}
-	got := collectPCM(t, o, len(want))
-	if len(got) < len(want) {
-		t.Fatalf("wrote %d bytes, want at least the %d of one tone", len(got), len(want))
-	}
+		want, err := dtmf.Tone(frames.KeypadSeven, params.AudioOutSampleRate)
+		if err != nil {
+			t.Fatalf("Tone: %v", err)
+		}
+		got := collectPCM(t, o, len(want))
+		if len(got) < len(want) {
+			t.Fatalf("wrote %d bytes, want at least the %d of one tone", len(got), len(want))
+		}
+	})
 }
 
 // TestOutputDTMFSequenceKeepsItsOrder checks a run of keys is sounded in the
 // order it was pressed, since a number entered out of order is a different
 // number.
 func TestOutputDTMFSequenceKeepsItsOrder(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 16000
-	o := newFakeOutput(params)
-	task, stop := startFakeOutput(t, o)
-	defer stop()
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 16000
+		o := newFakeOutput(params)
+		task, stop := startFakeOutput(t, o)
+		defer stop()
 
-	keys := []frames.KeypadEntry{frames.KeypadOne, frames.KeypadTwo, frames.KeypadPound}
-	press, err := frames.NewOutputDTMFSequenceFrame(keys)
-	if err != nil {
-		t.Fatal(err)
-	}
-	task.QueueFrame(press)
+		keys := []frames.KeypadEntry{frames.KeypadOne, frames.KeypadTwo, frames.KeypadPound}
+		press, err := frames.NewOutputDTMFSequenceFrame(keys)
+		if err != nil {
+			t.Fatal(err)
+		}
+		task.QueueFrame(press)
 
-	one, err := dtmf.Tone(frames.KeypadOne, params.AudioOutSampleRate)
-	if err != nil {
-		t.Fatalf("Tone: %v", err)
-	}
-	got := collectPCM(t, o, len(one)*len(keys))
-	if len(got) < len(one)*len(keys) {
-		t.Fatalf("wrote %d bytes, want the %d of three tones", len(got), len(one)*len(keys))
-	}
+		one, err := dtmf.Tone(frames.KeypadOne, params.AudioOutSampleRate)
+		if err != nil {
+			t.Fatalf("Tone: %v", err)
+		}
+		got := collectPCM(t, o, len(one)*len(keys))
+		if len(got) < len(one)*len(keys) {
+			t.Fatalf("wrote %d bytes, want the %d of three tones", len(got), len(one)*len(keys))
+		}
+	})
 }
 
 // nativeDTMFOutput reports that it signals keypresses itself, so the base must
@@ -143,58 +148,62 @@ func (o *nativeDTMFOutput) WriteAudio(ctx context.Context, f frames.OutputAudioF
 // keypresses is handed them, and does not also hear them as audio. Sounding the
 // tone as well would put it into anything recording the call.
 func TestNativeDTMFBypassesTheAudioPath(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 16000
-	o := newNativeDTMFOutput(params)
-	task, stop := startFakeOutput2(t, o)
-	defer stop()
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 16000
+		o := newNativeDTMFOutput(params)
+		task, stop := startFakeOutput2(t, o)
+		defer stop()
 
-	press, err := frames.NewOutputDTMFFrame(frames.KeypadFour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	task.QueueFrame(press)
-
-	select {
-	case keys := <-o.keys:
-		if frames.KeypadString(keys) != "4" {
-			t.Errorf("keys = %q, want 4", frames.KeypadString(keys))
+		press, err := frames.NewOutputDTMFFrame(frames.KeypadFour)
+		if err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the transport was never handed the keypress")
-	}
+		task.QueueFrame(press)
 
-	select {
-	case pcm := <-o.pcm:
-		t.Errorf("wrote %d bytes of audio for a natively signaled keypress", len(pcm))
-	case <-time.After(300 * time.Millisecond):
-	}
+		select {
+		case keys := <-o.keys:
+			if frames.KeypadString(keys) != "4" {
+				t.Errorf("keys = %q, want 4", frames.KeypadString(keys))
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the transport was never handed the keypress")
+		}
+
+		select {
+		case pcm := <-o.pcm:
+			t.Errorf("wrote %d bytes of audio for a natively signaled keypress", len(pcm))
+		case <-time.After(300 * time.Millisecond):
+		}
+	})
 }
 
 // TestUrgentDTMFGoesOutAtOnce checks the urgent frame is sent without waiting
 // behind the audio already queued, which is what a keypress answering a prompt
 // that is still playing needs.
 func TestUrgentDTMFGoesOutAtOnce(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 16000
-	o := newNativeDTMFOutput(params)
-	task, stop := startFakeOutput2(t, o)
-	defer stop()
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 16000
+		o := newNativeDTMFOutput(params)
+		task, stop := startFakeOutput2(t, o)
+		defer stop()
 
-	press, err := frames.NewOutputDTMFUrgentFrame(frames.KeypadStar)
-	if err != nil {
-		t.Fatal(err)
-	}
-	task.QueueFrame(press)
-
-	select {
-	case keys := <-o.keys:
-		if frames.KeypadString(keys) != "*" {
-			t.Errorf("keys = %q, want *", frames.KeypadString(keys))
+		press, err := frames.NewOutputDTMFUrgentFrame(frames.KeypadStar)
+		if err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the urgent keypress never reached the transport")
-	}
+		task.QueueFrame(press)
+
+		select {
+		case keys := <-o.keys:
+			if frames.KeypadString(keys) != "*" {
+				t.Errorf("keys = %q, want *", frames.KeypadString(keys))
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the urgent keypress never reached the transport")
+		}
+	})
 }
 
 // pacedDTMFOutput takes a chunk as long as it plays, like a network transport
@@ -233,42 +242,44 @@ func (o *pacedDTMFOutput) WriteAudio(ctx context.Context, f frames.OutputAudioFr
 // The audio task waiting for its chunk to play lets the keypress go out
 // meanwhile, ahead of the audio still queued.
 func TestUrgentDTMFIsNotWrittenOverQueuedAudio(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 16000
-	o := &pacedDTMFOutput{}
-	o.BaseOutput = transport.NewBaseOutput("PacedOutput", params, o)
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-	defer func() {
-		task.Cancel(context.Background(), "")
-		<-runDone
-	}()
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 16000
+		o := &pacedDTMFOutput{}
+		o.BaseOutput = transport.NewBaseOutput("PacedOutput", params, o)
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		defer func() {
+			task.Cancel(context.Background(), "")
+			<-runDone
+		}()
 
-	// One second of audio keeps the audio loop writing while the keypress lands.
-	task.QueueFrame(frames.NewTTSAudioRawFrame(make([]byte, 32000), 16000, 1))
-	deadline := time.Now().Add(3 * time.Second)
-	for o.writes.Load() == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("the audio loop never started writing")
+		// One second of audio keeps the audio loop writing while the keypress lands.
+		task.QueueFrame(frames.NewTTSAudioRawFrame(make([]byte, 32000), 16000, 1))
+		deadline := time.Now().Add(3 * time.Second)
+		for o.writes.Load() == 0 {
+			if time.Now().After(deadline) {
+				t.Fatal("the audio loop never started writing")
+			}
+			time.Sleep(5 * time.Millisecond)
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	before := o.writes.Load()
-	press, err := frames.NewOutputDTMFUrgentFrame(frames.KeypadOne)
-	if err != nil {
-		t.Fatal(err)
-	}
-	task.QueueFrame(press)
+		before := o.writes.Load()
+		press, err := frames.NewOutputDTMFUrgentFrame(frames.KeypadOne)
+		if err != nil {
+			t.Fatal(err)
+		}
+		task.QueueFrame(press)
 
-	// Wait for the tone to be written and for the queued audio to go on.
-	time.Sleep(600 * time.Millisecond)
-	if o.writes.Load() <= before+1 {
-		t.Fatalf("only %d writes after the keypress", o.writes.Load()-before)
-	}
-	if n := o.overlap.Load(); n != 0 {
-		t.Errorf("%d writes were handed to the transport while another was in flight", n)
-	}
+		// Wait for the tone to be written and for the queued audio to go on.
+		time.Sleep(600 * time.Millisecond)
+		if o.writes.Load() <= before+1 {
+			t.Fatalf("only %d writes after the keypress", o.writes.Load()-before)
+		}
+		if n := o.overlap.Load(); n != 0 {
+			t.Errorf("%d writes were handed to the transport while another was in flight", n)
+		}
+	})
 }
 
 // startFakeOutput2 runs a native-DTMF output in a task.

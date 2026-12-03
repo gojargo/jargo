@@ -115,6 +115,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 
 // The setup always asks for resumption, so the server hands out handles.
 func TestTheSetupAsksForResumption(t *testing.T) {
+	t.Parallel()
 	setup := setupOf(t, New(Config{APIKey: "k"}))
 	if r, ok := setup["sessionResumption"].(map[string]any); !ok || len(r) != 0 {
 		t.Errorf("sessionResumption = %v, want an empty request", setup["sessionResumption"])
@@ -124,6 +125,7 @@ func TestTheSetupAsksForResumption(t *testing.T) {
 // A lost session is opened again, resuming from the last handle the server
 // gave, and the resumed session takes input at once.
 func TestALostSessionIsResumed(t *testing.T) {
+	t.Parallel()
 	srv := newDroppingSession(t, 1)
 	s, _, _ := startedOn(t, wsURL(&recordingSession{Server: srv.Server}))
 
@@ -138,6 +140,7 @@ func TestALostSessionIsResumed(t *testing.T) {
 // After maxConsecutiveFailures lost sessions in a row, the service stops
 // reopening and reports an error.
 func TestRepeatedLossesAreReportedAndNotRetried(t *testing.T) {
+	t.Parallel()
 	srv := newDroppingSession(t, 10)
 	_, _, source := startedOn(t, wsURL(&recordingSession{Server: srv.Server}))
 
@@ -150,6 +153,7 @@ func TestRepeatedLossesAreReportedAndNotRetried(t *testing.T) {
 
 // A session closed by the service itself is not reopened.
 func TestAStoppedServiceDoesNotReopen(t *testing.T) {
+	t.Parallel()
 	srv := newDroppingSession(t, 0)
 	s, _, _ := startedOn(t, wsURL(&recordingSession{Server: srv.Server}))
 	waitFor(t, "the session to be ready", s.ready.Load)
@@ -281,6 +285,7 @@ func (r *replyRun) assertReplyEnded(t *testing.T) {
 // A session that drops while the bot is speaking ends the reply, so an EndFrame
 // after the reconnect is not held for a reply that will never finish.
 func TestADropMidReplyEndsTheReply(t *testing.T) {
+	t.Parallel()
 	drop := make(chan struct{})
 	close(drop)
 	srv := newReplyDroppingSession(t, drop)
@@ -298,6 +303,7 @@ func TestADropMidReplyEndsTheReply(t *testing.T) {
 // before the reply finishes, and the session is not opened again for a
 // pipeline that is ending.
 func TestAnEndFrameHeldForTheReplyIsReleasedWhenItDrops(t *testing.T) {
+	t.Parallel()
 	drop := make(chan struct{})
 	srv := newReplyDroppingSession(t, drop)
 	r := runReply(t, srv)
@@ -325,6 +331,7 @@ func TestAnEndFrameHeldForTheReplyIsReleasedWhenItDrops(t *testing.T) {
 // A failed send while the service closes its own session, to stop or to open it
 // again, is expected and ignored.
 func TestASendErrorWhileDisconnectingIsIgnored(t *testing.T) {
+	t.Parallel()
 	for name, disconnect := range map[string]func(s *LLMService){
 		"stopping":  func(s *LLMService) { s.stopped.Store(true) },
 		"reopening": func(s *LLMService) { s.disconnect(context.Background()) },
@@ -345,6 +352,7 @@ func TestASendErrorWhileDisconnectingIsIgnored(t *testing.T) {
 // A failed send on a ready session is reported as an error; one on a session
 // not yet ready is expected and ignored.
 func TestASendErrorIsReported(t *testing.T) {
+	t.Parallel()
 	s, _, source := newTestServiceBothWays(t)
 
 	s.handleSendError(context.Background(), errNotGenerator)

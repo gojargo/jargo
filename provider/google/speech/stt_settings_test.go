@@ -27,6 +27,7 @@ func configAfterUpdate(t *testing.T, delta any) *speechpb.RecognitionConfig {
 }
 
 func TestBaseSettingsDeltaChangesTheLanguages(t *testing.T) {
+	t.Parallel()
 	for _, given := range []language.Language{language.Spanish, language.SpanishES} {
 		delta := &settings.STT{Language: settings.Set(string(given))}
 		config := configAfterUpdate(t, delta)
@@ -41,6 +42,7 @@ func TestBaseSettingsDeltaChangesTheLanguages(t *testing.T) {
 }
 
 func TestBaseSettingsDeltaChangesTheModel(t *testing.T) {
+	t.Parallel()
 	delta := &settings.STT{}
 	delta.Model = settings.Set("telephony")
 	if got := configAfterUpdate(t, delta).GetModel(); got != "telephony" {
@@ -49,6 +51,7 @@ func TestBaseSettingsDeltaChangesTheModel(t *testing.T) {
 }
 
 func TestNoLanguageLeavesTheLanguagesUnchanged(t *testing.T) {
+	t.Parallel()
 	store := newSTTSettings(STTConfig{})
 	if _, err := settings.Apply(store, &settings.STT{Language: settings.Cleared[string]()}); err != nil {
 		t.Fatal(err)

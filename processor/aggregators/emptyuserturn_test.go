@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -181,110 +182,136 @@ func wantInferences(t *testing.T, got, want int) {
 }
 
 func TestEmptyTurnInterruptedWhileSpeaking(t *testing.T) {
-	convo, inferences := runEmptyTurn(t, join(botSpeaking(), emptyTurn()), emptyTurnConfig(withPrompts(""), 0))
-	wantDeveloper(t, convo, interruptedPrompt)
-	wantInferences(t, inferences, 2)
-	// The recovery comes after what the user heard of the interrupted response.
-	msgs := convo.Messages()
-	if len(msgs) < 2 || msgs[len(msgs)-2].Role != frames.RoleAssistant || msgs[len(msgs)-2].Text != "Where would" {
-		t.Fatalf("messages = %+v, want the heard part of the response before the recovery", msgs)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		convo, inferences := runEmptyTurn(t, join(botSpeaking(), emptyTurn()), emptyTurnConfig(withPrompts(""), 0))
+		wantDeveloper(t, convo, interruptedPrompt)
+		wantInferences(t, inferences, 2)
+		// The recovery comes after what the user heard of the interrupted response.
+		msgs := convo.Messages()
+		if len(msgs) < 2 || msgs[len(msgs)-2].Role != frames.RoleAssistant || msgs[len(msgs)-2].Text != "Where would" {
+			t.Fatalf("messages = %+v, want the heard part of the response before the recovery", msgs)
+		}
+	})
 }
 
 func TestEmptyTurnInterruptedBeforeResponseStarted(t *testing.T) {
-	// The previous turn's response had not started when the user spoke: nothing
-	// was heard, and the interruption canceled it.
-	convo, inferences := runEmptyTurn(t, join(botIdle(), transcribedTurn("Tell me a story."), emptyTurn()),
-		emptyTurnConfig(withPrompts(""), 0))
-	wantDeveloper(t, convo, interruptedPrompt)
-	wantInferences(t, inferences, 2)
+	synctest.Test(t, func(t *testing.T) {
+		// The previous turn's response had not started when the user spoke: nothing
+		// was heard, and the interruption canceled it.
+		convo, inferences := runEmptyTurn(t, join(botIdle(), transcribedTurn("Tell me a story."), emptyTurn()),
+			emptyTurnConfig(withPrompts(""), 0))
+		wantDeveloper(t, convo, interruptedPrompt)
+		wantInferences(t, inferences, 2)
+	})
 }
 
 func TestEmptyTurnBeforeBotSpoke(t *testing.T) {
-	// Until the bot first finishes speaking it is not waiting for the user: its
-	// greeting may still be on the way.
-	convo, _ := runEmptyTurn(t, emptyTurn(), emptyTurnConfig(withPrompts(""), 0))
-	wantDeveloper(t, convo, interruptedPrompt)
+	synctest.Test(t, func(t *testing.T) {
+		// Until the bot first finishes speaking it is not waiting for the user: its
+		// greeting may still be on the way.
+		convo, _ := runEmptyTurn(t, emptyTurn(), emptyTurnConfig(withPrompts(""), 0))
+		wantDeveloper(t, convo, interruptedPrompt)
+	})
 }
 
 func TestEmptyTurnIdleIgnoredByDefault(t *testing.T) {
-	convo, inferences := runEmptyTurn(t, join(botIdle(), emptyTurn()), emptyTurnConfig(withPrompts(""), 0))
-	wantDeveloper(t, convo)
-	wantInferences(t, inferences, 0)
+	synctest.Test(t, func(t *testing.T) {
+		convo, inferences := runEmptyTurn(t, join(botIdle(), emptyTurn()), emptyTurnConfig(withPrompts(""), 0))
+		wantDeveloper(t, convo)
+		wantInferences(t, inferences, 0)
+	})
 }
 
 func TestEmptyTurnIdlePrompt(t *testing.T) {
-	convo, inferences := runEmptyTurn(t, join(botIdle(), emptyTurn()), emptyTurnConfig(withPrompts(idlePrompt), 0))
-	wantDeveloper(t, convo, idlePrompt)
-	wantInferences(t, inferences, 1)
+	synctest.Test(t, func(t *testing.T) {
+		convo, inferences := runEmptyTurn(t, join(botIdle(), emptyTurn()), emptyTurnConfig(withPrompts(idlePrompt), 0))
+		wantDeveloper(t, convo, idlePrompt)
+		wantInferences(t, inferences, 1)
+	})
 }
 
 func TestEmptyTurnIdleAfterResponseFinished(t *testing.T) {
-	convo, _ := runEmptyTurn(t,
-		join(botSpeaking(), script{frames.NewLLMFullResponseEndFrame()}, botIdle(), emptyTurn()),
-		emptyTurnConfig(withPrompts(idlePrompt), 0))
-	wantDeveloper(t, convo, idlePrompt)
+	synctest.Test(t, func(t *testing.T) {
+		convo, _ := runEmptyTurn(t,
+			join(botSpeaking(), script{frames.NewLLMFullResponseEndFrame()}, botIdle(), emptyTurn()),
+			emptyTurnConfig(withPrompts(idlePrompt), 0))
+		wantDeveloper(t, convo, idlePrompt)
+	})
 }
 
 func TestEmptyTurnEnabledByDefault(t *testing.T) {
-	convo, inferences := runEmptyTurn(t, join(botSpeaking(), emptyTurn()), emptyTurnConfig(nil, 0))
-	wantDeveloper(t, convo, turns.DefaultEmptyUserTurnInterruptedPrompt)
-	wantInferences(t, inferences, 2)
+	synctest.Test(t, func(t *testing.T) {
+		convo, inferences := runEmptyTurn(t, join(botSpeaking(), emptyTurn()), emptyTurnConfig(nil, 0))
+		wantDeveloper(t, convo, turns.DefaultEmptyUserTurnInterruptedPrompt)
+		wantInferences(t, inferences, 2)
+	})
 }
 
 func TestEmptyTurnDisabled(t *testing.T) {
-	convo, inferences := runEmptyTurn(t, join(botSpeaking(), emptyTurn()), emptyTurnConfig(disabled(), 0))
-	wantDeveloper(t, convo)
-	wantInferences(t, inferences, 1)
+	synctest.Test(t, func(t *testing.T) {
+		convo, inferences := runEmptyTurn(t, join(botSpeaking(), emptyTurn()), emptyTurnConfig(disabled(), 0))
+		wantDeveloper(t, convo)
+		wantInferences(t, inferences, 1)
+	})
 }
 
 func TestEmptyTurnTranscribedTurnNotRecovered(t *testing.T) {
-	convo, inferences := runEmptyTurn(t, join(botSpeaking(), transcribedTurn("Hello!")),
-		emptyTurnConfig(withPrompts(""), 0))
-	wantDeveloper(t, convo)
-	wantInferences(t, inferences, 2)
+	synctest.Test(t, func(t *testing.T) {
+		convo, inferences := runEmptyTurn(t, join(botSpeaking(), transcribedTurn("Hello!")),
+			emptyTurnConfig(withPrompts(""), 0))
+		wantDeveloper(t, convo)
+		wantInferences(t, inferences, 2)
+	})
 }
 
 func TestEmptyTurnConsecutiveRecoveriesAreBounded(t *testing.T) {
-	// The second empty turn interrupts the recovery's own pending response, but
-	// only one recovery in a row is allowed. A transcribed turn resets the count.
-	convo, _ := runEmptyTurn(t,
-		join(botSpeaking(), emptyTurn(), emptyTurn(), transcribedTurn("Sorry, what?"), emptyTurn()),
-		emptyTurnConfig(withPrompts(""), 0))
-	wantDeveloper(t, convo, interruptedPrompt, interruptedPrompt)
+	synctest.Test(t, func(t *testing.T) {
+		// The second empty turn interrupts the recovery's own pending response, but
+		// only one recovery in a row is allowed. A transcribed turn resets the count.
+		convo, _ := runEmptyTurn(t,
+			join(botSpeaking(), emptyTurn(), emptyTurn(), transcribedTurn("Sorry, what?"), emptyTurn()),
+			emptyTurnConfig(withPrompts(""), 0))
+		wantDeveloper(t, convo, interruptedPrompt, interruptedPrompt)
+	})
 }
 
 // TestEmptyTurnZeroRecoveriesAnswersNone checks zero recoveries in a row is a
 // setting of its own, answering no empty turn, rather than standing for the
 // default of one.
 func TestEmptyTurnZeroRecoveriesAnswersNone(t *testing.T) {
-	cfg := withPrompts("")
-	cfg.MaxConsecutiveRecoveries = new(0)
-	convo, inferences := runEmptyTurn(t, join(botSpeaking(), emptyTurn()), emptyTurnConfig(cfg, 0))
-	wantDeveloper(t, convo)
-	wantInferences(t, inferences, 1)
+	synctest.Test(t, func(t *testing.T) {
+		cfg := withPrompts("")
+		cfg.MaxConsecutiveRecoveries = new(0)
+		convo, inferences := runEmptyTurn(t, join(botSpeaking(), emptyTurn()), emptyTurnConfig(cfg, 0))
+		wantDeveloper(t, convo)
+		wantInferences(t, inferences, 1)
+	})
 }
 
 func TestEmptyTurnFunctionCallInProgressNotRecovered(t *testing.T) {
-	// The function call's result will run the LLM on its own.
-	convo, inferences := runEmptyTurn(t, join(
-		script{frames.NewLLMRunFrame()},
-		botIdle(),
-		script{
-			frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "1", FunctionName: "get_weather"}}),
-			50 * time.Millisecond,
-		},
-		emptyTurn(),
-	), emptyTurnConfig(withPrompts(""), 0))
-	wantDeveloper(t, convo)
-	wantInferences(t, inferences, 1)
+	synctest.Test(t, func(t *testing.T) {
+		// The function call's result will run the LLM on its own.
+		convo, inferences := runEmptyTurn(t, join(
+			script{frames.NewLLMRunFrame()},
+			botIdle(),
+			script{
+				frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "1", FunctionName: "get_weather"}}),
+				50 * time.Millisecond,
+			},
+			emptyTurn(),
+		), emptyTurnConfig(withPrompts(""), 0))
+		wantDeveloper(t, convo)
+		wantInferences(t, inferences, 1)
+	})
 }
 
 func TestEmptyTurnWithoutThePair(t *testing.T) {
-	convo := frames.NewLLMContext("")
-	pair := aggregators.New(convo, aggregators.WithTurns(emptyTurnConfig(withPrompts(""), 0)))
-	runScript(t, join(botSpeaking(), emptyTurn()), pair.User())
-	wantDeveloper(t, convo, interruptedPrompt)
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		pair := aggregators.New(convo, aggregators.WithTurns(emptyTurnConfig(withPrompts(""), 0)))
+		runScript(t, join(botSpeaking(), emptyTurn()), pair.User())
+		wantDeveloper(t, convo, interruptedPrompt)
+	})
 }
 
 // idleFired plays the script through a pair with a short idle timeout and
@@ -309,22 +336,26 @@ func idleFired(t *testing.T, s script, empty *turns.EmptyUserTurnConfig) bool {
 }
 
 func TestEmptyTurnIdleTimerRearmedAfterAnEmptyTurn(t *testing.T) {
-	// The output transport stops the bot when the user interrupts it, while the
-	// user turn is in progress, so that does not start the timer.
-	s := join(botSpeaking(), script{
-		frames.NewVADUserStartedSpeakingFrame(0, time.Now()),
-		frames.NewBotStoppedSpeakingFrame(),
-		frames.NewVADUserStoppedSpeakingFrame(0, time.Now()),
-		emptyTurnStopTimeout + 200*time.Millisecond,
+	synctest.Test(t, func(t *testing.T) {
+		// The output transport stops the bot when the user interrupts it, while the
+		// user turn is in progress, so that does not start the timer.
+		s := join(botSpeaking(), script{
+			frames.NewVADUserStartedSpeakingFrame(0, time.Now()),
+			frames.NewBotStoppedSpeakingFrame(),
+			frames.NewVADUserStoppedSpeakingFrame(0, time.Now()),
+			emptyTurnStopTimeout + 200*time.Millisecond,
+		})
+		if !idleFired(t, s, disabled()) {
+			t.Fatal("the idle timer was not restarted after an empty turn")
+		}
 	})
-	if !idleFired(t, s, disabled()) {
-		t.Fatal("the idle timer was not restarted after an empty turn")
-	}
 }
 
 func TestEmptyTurnIdleTimerNotRearmedAfterRecovery(t *testing.T) {
-	// The recovery response is on its way, so the user is not idle yet.
-	if idleFired(t, join(botSpeaking(), emptyTurn()), nil) {
-		t.Fatal("the user was found idle while the recovery response was on its way")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		// The recovery response is on its way, so the user is not idle yet.
+		if idleFired(t, join(botSpeaking(), emptyTurn()), nil) {
+			t.Fatal("the user was found idle while the recovery response was on its way")
+		}
+	})
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -48,23 +49,25 @@ func (o *raising) OnPushFrame(d processor.FramePushed) {
 // is logged and given the next frame all the same, rather than ending the
 // process.
 func TestAnObserverThatPanicsKeepsReceivingFrames(t *testing.T) {
-	p := &panicPassthrough{}
-	p.Base = processor.New("Passthrough", p)
-	o := &raising{}
-	off := false
-	w := pipeline.NewWorker(pipeline.New(p), pipeline.WorkerConfig{
-		Name: "test", IdleTimeout: -1, EnableRTVI: &off, Observers: []processor.Observer{o},
+	synctest.Test(t, func(t *testing.T) {
+		p := &panicPassthrough{}
+		p.Base = processor.New("Passthrough", p)
+		o := &raising{}
+		off := false
+		w := pipeline.NewWorker(pipeline.New(p), pipeline.WorkerConfig{
+			Name: "test", IdleTimeout: -1, EnableRTVI: &off, Observers: []processor.Observer{o},
+		})
+		done := make(chan struct{})
+		go func() { defer close(done); _ = w.Run(context.Background(), workers.Params{}) }()
+		w.QueueFrame(frames.NewTextFrame("one"))
+		w.QueueFrame(frames.NewTextFrame("two"))
+		time.Sleep(200 * time.Millisecond)
+		w.StopWhenDone()
+		<-done
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		if len(o.texts) != 2 {
+			t.Errorf("texts = %v, want [one two]", o.texts)
+		}
 	})
-	done := make(chan struct{})
-	go func() { defer close(done); _ = w.Run(context.Background(), workers.Params{}) }()
-	w.QueueFrame(frames.NewTextFrame("one"))
-	w.QueueFrame(frames.NewTextFrame("two"))
-	time.Sleep(200 * time.Millisecond)
-	w.StopWhenDone()
-	<-done
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if len(o.texts) != 2 {
-		t.Errorf("texts = %v, want [one two]", o.texts)
-	}
 }

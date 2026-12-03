@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -85,68 +86,70 @@ func (s *hookSynth) OnAudioContextCompleted(_ context.Context, contextID string)
 // open, and none is reported completed. Speech requested after the
 // interruption still plays.
 func TestInterruptionReportsOpenContextsToProvider(t *testing.T) {
-	synth := &hookSynth{}
-	base := tts.New("HookTTS", synth)
-	task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	var mu sync.Mutex
-	audioFor := map[string]int{}
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		if a, ok := f.(*frames.TTSAudioRawFrame); ok {
-			mu.Lock()
-			audioFor[a.ContextID]++
-			mu.Unlock()
-		}
-	})
-	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
+	synctest.Test(t, func(t *testing.T) {
+		synth := &hookSynth{}
+		base := tts.New("HookTTS", synth)
+		task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		var mu sync.Mutex
+		audioFor := map[string]int{}
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if a, ok := f.(*frames.TTSAudioRawFrame); ok {
+				mu.Lock()
+				audioFor[a.ContextID]++
+				mu.Unlock()
+			}
+		})
+		done := make(chan error, 1)
+		go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 
-	task.QueueFrame(frames.NewTTSSpeakFrame("One."))
-	task.QueueFrame(frames.NewTTSSpeakFrame("Two."))
-	task.QueueFrame(frames.NewTTSSpeakFrame("Three."))
-	task.QueueFrame(frames.NewTTSSpeakFrame("Four."))
-	time.Sleep(80 * time.Millisecond)
-	task.QueueFrame(frames.NewInterruptionFrame())
-	time.Sleep(50 * time.Millisecond)
-	task.QueueFrame(frames.NewTTSSpeakFrame("Five."))
-	time.Sleep(400 * time.Millisecond)
-	task.QueueFrame(frames.NewEndFrame())
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("pipeline did not end")
-	}
-	synth.wg.Wait()
+		task.QueueFrame(frames.NewTTSSpeakFrame("One."))
+		task.QueueFrame(frames.NewTTSSpeakFrame("Two."))
+		task.QueueFrame(frames.NewTTSSpeakFrame("Three."))
+		task.QueueFrame(frames.NewTTSSpeakFrame("Four."))
+		time.Sleep(80 * time.Millisecond)
+		task.QueueFrame(frames.NewInterruptionFrame())
+		time.Sleep(50 * time.Millisecond)
+		task.QueueFrame(frames.NewTTSSpeakFrame("Five."))
+		time.Sleep(400 * time.Millisecond)
+		task.QueueFrame(frames.NewEndFrame())
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("pipeline did not end")
+		}
+		synth.wg.Wait()
 
-	synth.mu.Lock()
-	defer synth.mu.Unlock()
-	if len(synth.requests) != 5 {
-		t.Fatalf("requests = %v, want five", synth.requests)
-	}
-	// The first is playing and the next three are queued behind it; all four
-	// are reported, in the order they were created.
-	cut, after := synth.requests[:4], synth.requests[4]
-	if !slices.Equal(synth.interrupted, cut) {
-		t.Fatalf("interrupted = %v, want the playing and the queued contexts in creation order %v",
-			synth.interrupted, cut)
-	}
-	for i, open := range synth.openOnHook {
-		if !open {
-			t.Errorf("context %s was already removed when reported interrupted", synth.interrupted[i])
+		synth.mu.Lock()
+		defer synth.mu.Unlock()
+		if len(synth.requests) != 5 {
+			t.Fatalf("requests = %v, want five", synth.requests)
 		}
-	}
-	for _, id := range cut {
-		if slices.Contains(synth.completed, id) {
-			t.Errorf("completed = %v, an interrupted context must not be reported completed", synth.completed)
+		// The first is playing and the next three are queued behind it; all four
+		// are reported, in the order they were created.
+		cut, after := synth.requests[:4], synth.requests[4]
+		if !slices.Equal(synth.interrupted, cut) {
+			t.Fatalf("interrupted = %v, want the playing and the queued contexts in creation order %v",
+				synth.interrupted, cut)
 		}
-	}
-	if !slices.Contains(synth.completed, after) {
-		t.Errorf("completed = %v, want the speech after the interruption %s", synth.completed, after)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if audioFor[after] == 0 {
-		t.Errorf("no audio played for the speech requested after the interruption")
-	}
+		for i, open := range synth.openOnHook {
+			if !open {
+				t.Errorf("context %s was already removed when reported interrupted", synth.interrupted[i])
+			}
+		}
+		for _, id := range cut {
+			if slices.Contains(synth.completed, id) {
+				t.Errorf("completed = %v, an interrupted context must not be reported completed", synth.completed)
+			}
+		}
+		if !slices.Contains(synth.completed, after) {
+			t.Errorf("completed = %v, want the speech after the interruption %s", synth.completed, after)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if audioFor[after] == 0 {
+			t.Errorf("no audio played for the speech requested after the interruption")
+		}
+	})
 }

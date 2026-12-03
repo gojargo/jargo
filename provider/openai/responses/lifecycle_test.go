@@ -85,6 +85,7 @@ func quickService(t *testing.T, url string) *LLMService {
 // TestConnectsAtSetup checks the connection opens when the service is set up,
 // so the first turn does not pay for the handshake.
 func TestConnectsAtSetup(t *testing.T) {
+	t.Parallel()
 	srv := newRefusingWS(t, 0)
 	svc := quickService(t, srv.url())
 
@@ -102,6 +103,7 @@ func TestConnectsAtSetup(t *testing.T) {
 // TestDisconnectsWhenThePipelineEnds checks an EndFrame closes the connection,
 // and that it stays closed.
 func TestDisconnectsWhenThePipelineEnds(t *testing.T) {
+	t.Parallel()
 	for _, f := range []frames.Frame{frames.NewEndFrame(), frames.NewCancelFrame()} {
 		srv := newRefusingWS(t, 0)
 		svc := quickService(t, srv.url())
@@ -121,6 +123,7 @@ func TestDisconnectsWhenThePipelineEnds(t *testing.T) {
 // TestRefusedHandshakeIsRetried checks a refused handshake is retried with
 // backoff before the turn gives up, so one refusal does not cost the reply.
 func TestRefusedHandshakeIsRetried(t *testing.T) {
+	t.Parallel()
 	srv := newRefusingWS(t, 1)
 	svc := quickService(t, srv.url())
 
@@ -139,6 +142,7 @@ func TestRefusedHandshakeIsRetried(t *testing.T) {
 // so reports a permanent error, which leaves the service unusable rather than
 // failing every turn forever.
 func TestUnreachableEndpointMakesTheServiceUnusable(t *testing.T) {
+	t.Parallel()
 	srv := newRefusingWS(t, 1000)
 	svc := quickService(t, srv.url())
 
@@ -158,6 +162,7 @@ func TestUnreachableEndpointMakesTheServiceUnusable(t *testing.T) {
 // goes through the closing handshake, so the server sees a normal closure
 // rather than the connection dropping, although its read loop is reading it.
 func TestDisconnectClosesTheConnectionGracefully(t *testing.T) {
+	t.Parallel()
 	ended := make(chan error, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, nil)

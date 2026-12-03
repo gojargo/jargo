@@ -3,6 +3,7 @@ package inworld
 import "testing"
 
 func TestFormatPronunciation(t *testing.T) {
+	t.Parallel()
 	if got, ok := FormatPronunciation("Crete", "[kriːt]"); !ok || got != "/kriːt/" {
 		t.Fatalf("got %q, %v", got, ok)
 	}

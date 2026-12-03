@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -811,10 +812,12 @@ func implemented(types []string) []string {
 func TestEveryMessageObeysItsVersion(t *testing.T) {
 	for _, version := range supportedVersions(t) {
 		t.Run(version, func(t *testing.T) {
-			s := loadSpec(t, version)
-			if problems := s.allViolations(t, runSession(t, version, everything()), version); len(problems) != 0 {
-				t.Errorf("violations:\n%s", strings.Join(problems, "\n"))
-			}
+			synctest.Test(t, func(t *testing.T) {
+				s := loadSpec(t, version)
+				if problems := s.allViolations(t, runSession(t, version, everything()), version); len(problems) != 0 {
+					t.Errorf("violations:\n%s", strings.Join(problems, "\n"))
+				}
+			})
 		})
 	}
 }
@@ -823,29 +826,31 @@ func TestEveryMessageObeysItsVersion(t *testing.T) {
 // covers the document: a message the document lists but the session never
 // sends goes unchecked. Add what makes the server send it to runSession.
 func TestTheSessionSendsEveryMessageOfTheCurrentVersion(t *testing.T) {
-	s := loadSpec(t, rtvi.ProtocolVersion)
-	sent := typeSet(runSession(t, rtvi.ProtocolVersion, everything()))
-	var missing, unexpected []string
-	for _, msgType := range s.serverTypes {
-		_, unimplemented := unimplementedServerMessages[msgType]
-		switch {
-		case unimplemented && sent[msgType]:
-			unexpected = append(unexpected, msgType)
-		case !unimplemented && !sent[msgType]:
-			missing = append(missing, msgType)
+	synctest.Test(t, func(t *testing.T) {
+		s := loadSpec(t, rtvi.ProtocolVersion)
+		sent := typeSet(runSession(t, rtvi.ProtocolVersion, everything()))
+		var missing, unexpected []string
+		for _, msgType := range s.serverTypes {
+			_, unimplemented := unimplementedServerMessages[msgType]
+			switch {
+			case unimplemented && sent[msgType]:
+				unexpected = append(unexpected, msgType)
+			case !unimplemented && !sent[msgType]:
+				missing = append(missing, msgType)
+			}
 		}
-	}
-	if len(missing) != 0 {
-		t.Errorf("never sent: %v", missing)
-	}
-	if len(unexpected) != 0 {
-		t.Errorf("sent, though listed as not implemented: %v", unexpected)
-	}
-	for msgType := range unimplementedServerMessages {
-		if !slices.Contains(s.serverTypes, msgType) {
-			t.Errorf("%s is listed as not implemented, but the document has no such message", msgType)
+		if len(missing) != 0 {
+			t.Errorf("never sent: %v", missing)
 		}
-	}
+		if len(unexpected) != 0 {
+			t.Errorf("sent, though listed as not implemented: %v", unexpected)
+		}
+		for msgType := range unimplementedServerMessages {
+			if !slices.Contains(s.serverTypes, msgType) {
+				t.Errorf("%s is listed as not implemented, but the document has no such message", msgType)
+			}
+		}
+	})
 }
 
 // TestOlderClientsOnlyGetTheMessagesForTheirVersion checks a client just
@@ -904,14 +909,16 @@ func TestExamplesMatchTheDocument(t *testing.T) {
 		s := loadSpec(t, version)
 		for _, msgType := range slices.Sorted(maps.Keys(s.messages)) {
 			t.Run(version+"/"+msgType, func(t *testing.T) {
-				example := s.example(msgType)
-				if problems := s.validate(msgType, example); len(problems) != 0 {
-					t.Errorf("example %s: %v", show(example), problems)
-				}
-				_, hasData := s.payload(msgType)["properties"].(map[string]any)["data"]
-				if _, exampleData := example["data"]; exampleData != hasData {
-					t.Errorf("example has data: %v, message carries data: %v", exampleData, hasData)
-				}
+				synctest.Test(t, func(t *testing.T) {
+					example := s.example(msgType)
+					if problems := s.validate(msgType, example); len(problems) != 0 {
+						t.Errorf("example %s: %v", show(example), problems)
+					}
+					_, hasData := s.payload(msgType)["properties"].(map[string]any)["data"]
+					if _, exampleData := example["data"]; exampleData != hasData {
+						t.Errorf("example has data: %v, message carries data: %v", exampleData, hasData)
+					}
+				})
 			})
 		}
 	}
@@ -934,10 +941,12 @@ func TestMessagesTheDocumentForbidsGetAnErrorResponse(t *testing.T) {
 				continue
 			}
 			t.Run(msgType+"/"+v.problem, func(t *testing.T) {
-				sess := receiveOne(t, version, msgType, v.data)
-				if got := sess.responsesTo("under-test"); !slices.Equal(got, []string{rtvi.TypeErrorResponse}) {
-					t.Errorf("answered %v, want one error-response", got)
-				}
+				synctest.Test(t, func(t *testing.T) {
+					sess := receiveOne(t, version, msgType, v.data)
+					if got := sess.responsesTo("under-test"); !slices.Equal(got, []string{rtvi.TypeErrorResponse}) {
+						t.Errorf("answered %v, want one error-response", got)
+					}
+				})
 			})
 		}
 	}
@@ -953,11 +962,13 @@ func TestClientReadyIsLenientAboutTheClient(t *testing.T) {
 		"about without a library": {"version": rtvi.ProtocolVersion, "about": map[string]any{"platform": "iOS"}},
 	} {
 		t.Run(problem, func(t *testing.T) {
-			sess := receiveOne(t, rtvi.ProtocolVersion, rtvi.TypeClientReady, data)
-			got := typesOf(sess.answersTo("under-test"))
-			if !slices.Equal(got, []string{rtvi.TypeBotReady}) {
-				t.Errorf("answered %v, want a bot-ready alone", got)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				sess := receiveOne(t, rtvi.ProtocolVersion, rtvi.TypeClientReady, data)
+				got := typesOf(sess.answersTo("under-test"))
+				if !slices.Equal(got, []string{rtvi.TypeBotReady}) {
+					t.Errorf("answered %v, want a bot-ready alone", got)
+				}
+			})
 		})
 	}
 }
@@ -972,10 +983,12 @@ func TestExamplesAreAccepted(t *testing.T) {
 				continue
 			}
 			t.Run(version+"/"+msgType, func(t *testing.T) {
-				sess := receiveOne(t, version, msgType, s.example(msgType)["data"])
-				if got := sess.responsesTo("under-test"); len(got) != 0 {
-					t.Errorf("answered %v, want nothing", got)
-				}
+				synctest.Test(t, func(t *testing.T) {
+					sess := receiveOne(t, version, msgType, s.example(msgType)["data"])
+					if got := sess.responsesTo("under-test"); len(got) != 0 {
+						t.Errorf("answered %v, want nothing", got)
+					}
+				})
 			})
 		}
 	}
@@ -1014,12 +1027,14 @@ func TestUnknownFieldsAreIgnored(t *testing.T) {
 				continue
 			}
 			t.Run(version+"/"+msgType, func(t *testing.T) {
-				withUnknown := maps.Clone(data)
-				withUnknown["x_unknown"] = json.Number("1")
-				sess := receiveOne(t, version, msgType, withUnknown)
-				if got := sess.responsesTo("under-test"); len(got) != 0 {
-					t.Errorf("answered %v, want nothing", got)
-				}
+				synctest.Test(t, func(t *testing.T) {
+					withUnknown := maps.Clone(data)
+					withUnknown["x_unknown"] = json.Number("1")
+					sess := receiveOne(t, version, msgType, withUnknown)
+					if got := sess.responsesTo("under-test"); len(got) != 0 {
+						t.Errorf("answered %v, want nothing", got)
+					}
+				})
 			})
 		}
 	}
@@ -1038,35 +1053,37 @@ func typesOf(msgs []map[string]any) []string {
 // turns a message on is one of the observer's, on by default exactly when the
 // document says so.
 func TestEnabledByNamesAnObserverSetting(t *testing.T) {
-	defaults := rtvi.DefaultObserverParams()
-	for _, version := range spec.Versions() {
-		s := loadSpec(t, version)
-		for _, msgType := range slices.Sorted(maps.Keys(s.messages)) {
-			m := s.messages[msgType]
-			setting, ok := m["x-rtvi-enabled-by"].(string)
-			if !ok {
-				continue
-			}
-			if _, ok := unimplementedSettings[setting]; ok {
-				if _, ok := unimplementedServerMessages[msgType]; !ok {
-					t.Errorf("spec/%s: %s is turned on by %s, which is listed as not implemented",
-						version, msgType, setting)
+	synctest.Test(t, func(t *testing.T) {
+		defaults := rtvi.DefaultObserverParams()
+		for _, version := range spec.Versions() {
+			s := loadSpec(t, version)
+			for _, msgType := range slices.Sorted(maps.Keys(s.messages)) {
+				m := s.messages[msgType]
+				setting, ok := m["x-rtvi-enabled-by"].(string)
+				if !ok {
+					continue
 				}
-				continue
-			}
-			sw, ok := observerSwitches[setting]
-			if !ok {
-				t.Errorf("spec/%s: %s is turned on by %s, which is not an observer setting", version, msgType, setting)
-				continue
-			}
-			summary, _ := m["summary"].(string)
-			onByDefault := strings.Contains(summary, "On by default;")
-			if sw.get(defaults) != onByDefault {
-				t.Errorf("spec/%s: %s is on by default: %v, the document says %v",
-					version, setting, sw.get(defaults), onByDefault)
+				if _, ok := unimplementedSettings[setting]; ok {
+					if _, ok := unimplementedServerMessages[msgType]; !ok {
+						t.Errorf("spec/%s: %s is turned on by %s, which is listed as not implemented",
+							version, msgType, setting)
+					}
+					continue
+				}
+				sw, ok := observerSwitches[setting]
+				if !ok {
+					t.Errorf("spec/%s: %s is turned on by %s, which is not an observer setting", version, msgType, setting)
+					continue
+				}
+				summary, _ := m["summary"].(string)
+				onByDefault := strings.Contains(summary, "On by default;")
+				if sw.get(defaults) != onByDefault {
+					t.Errorf("spec/%s: %s is on by default: %v, the document says %v",
+						version, setting, sw.get(defaults), onByDefault)
+				}
 			}
 		}
-	}
+	})
 }
 
 // constants are the string constants declared in the package's source files,
@@ -1113,24 +1130,26 @@ func constants(t *testing.T, files ...string) map[string]string {
 // or accepts needs its entry in the document, with a description and an
 // example, even before anything sends it.
 func TestEveryMessageTypeIsInTheSpec(t *testing.T) {
-	s := loadSpec(t, rtvi.ProtocolVersion)
-	declared := constants(t, "messages.go")
-	var missing []string
-	for name, value := range declared {
-		if !strings.HasPrefix(name, "Type") {
-			continue
+	synctest.Test(t, func(t *testing.T) {
+		s := loadSpec(t, rtvi.ProtocolVersion)
+		declared := constants(t, "messages.go")
+		var missing []string
+		for name, value := range declared {
+			if !strings.HasPrefix(name, "Type") {
+				continue
+			}
+			if _, ok := s.messages[value]; !ok {
+				missing = append(missing, value)
+			}
 		}
-		if _, ok := s.messages[value]; !ok {
-			missing = append(missing, value)
+		if len(missing) == 0 && len(declared) == 0 {
+			t.Fatal("found no message type in messages.go")
 		}
-	}
-	if len(missing) == 0 && len(declared) == 0 {
-		t.Fatal("found no message type in messages.go")
-	}
-	slices.Sort(missing)
-	if len(missing) != 0 {
-		t.Errorf("not in the document: %v", missing)
-	}
+		slices.Sort(missing)
+		if len(missing) != 0 {
+			t.Errorf("not in the document: %v", missing)
+		}
+	})
 }
 
 // handledTypes are the message types Processor.handleMessage has a case for.
@@ -1190,18 +1209,20 @@ func isSelector(expr ast.Expr, x, sel string) bool {
 // describes has its case in handleMessage, unless it is listed as not
 // implemented.
 func TestEveryHandledClientMessageIsInTheSpec(t *testing.T) {
-	handled := handledTypes(t)
-	if len(handled) == 0 {
-		t.Fatal("found no case in handleMessage")
-	}
-	s := loadSpec(t, rtvi.ProtocolVersion)
-	want := slices.DeleteFunc(slices.Clone(s.clientTypes), func(msgType string) bool {
-		_, ok := unimplementedClientMessages[msgType]
-		return ok
+	synctest.Test(t, func(t *testing.T) {
+		handled := handledTypes(t)
+		if len(handled) == 0 {
+			t.Fatal("found no case in handleMessage")
+		}
+		s := loadSpec(t, rtvi.ProtocolVersion)
+		want := slices.DeleteFunc(slices.Clone(s.clientTypes), func(msgType string) bool {
+			_, ok := unimplementedClientMessages[msgType]
+			return ok
+		})
+		if !slices.Equal(handled, want) {
+			t.Errorf("handleMessage handles %v, want %v", handled, want)
+		}
 	})
-	if !slices.Equal(handled, want) {
-		t.Errorf("handleMessage handles %v, want %v", handled, want)
-	}
 }
 
 // behaviorTests are the tests of the documents' behaviors, by id. The test of
@@ -1225,38 +1246,42 @@ var behaviorTests = map[string]func(t *testing.T){
 // TestEveryBehaviorHasATest checks each behavior of a document the server
 // still serves has its test.
 func TestEveryBehaviorHasATest(t *testing.T) {
-	for _, version := range supportedVersions(t) {
-		for _, b := range asList(loadSpec(t, version).document["x-rtvi-behaviors"]) {
-			id := asString(at(b, "id"))
-			test, ok := behaviorTests[id]
-			if !ok {
-				t.Errorf("spec/%s: behavior %q has no test", version, id)
-				continue
-			}
-			name := "TestBehavior"
-			for part := range strings.SplitSeq(id, "-") {
-				name += strings.ToUpper(part[:1]) + part[1:]
-			}
-			if got := runtime.FuncForPC(reflect.ValueOf(test).Pointer()).Name(); !strings.HasSuffix(got, "."+name) {
-				t.Errorf("behavior %q is tested by %s, want %s", id, got, name)
+	synctest.Test(t, func(t *testing.T) {
+		for _, version := range supportedVersions(t) {
+			for _, b := range asList(loadSpec(t, version).document["x-rtvi-behaviors"]) {
+				id := asString(at(b, "id"))
+				test, ok := behaviorTests[id]
+				if !ok {
+					t.Errorf("spec/%s: behavior %q has no test", version, id)
+					continue
+				}
+				name := "TestBehavior"
+				for part := range strings.SplitSeq(id, "-") {
+					name += strings.ToUpper(part[:1]) + part[1:]
+				}
+				if got := runtime.FuncForPC(reflect.ValueOf(test).Pointer()).Name(); !strings.HasSuffix(got, "."+name) {
+					t.Errorf("behavior %q is tested by %s, want %s", id, got, name)
+				}
 			}
 		}
-	}
+	})
 }
 
 // TestBehaviorBotReadyAnswersClientReady checks the bot-ready-answers-client-ready behavior.
 func TestBehaviorBotReadyAnswersClientReady(t *testing.T) {
-	s := newSpecSession(t, nil)
-	s.ready(rtvi.ProtocolVersion)
-	var ids []any
-	for _, m := range s.close() {
-		if m["type"] == rtvi.TypeBotReady {
-			ids = append(ids, m["id"])
+	synctest.Test(t, func(t *testing.T) {
+		s := newSpecSession(t, nil)
+		s.ready(rtvi.ProtocolVersion)
+		var ids []any
+		for _, m := range s.close() {
+			if m["type"] == rtvi.TypeBotReady {
+				ids = append(ids, m["id"])
+			}
 		}
-	}
-	if !reflect.DeepEqual(ids, []any{"ready"}) {
-		t.Errorf("bot-ready ids = %v, want [ready]", ids)
-	}
+		if !reflect.DeepEqual(ids, []any{"ready"}) {
+			t.Errorf("bot-ready ids = %v, want [ready]", ids)
+		}
+	})
 }
 
 // TestBehaviorBotReadyVersion checks the bot-ready-version behavior.
@@ -1268,38 +1293,42 @@ func TestBehaviorBotReadyVersion(t *testing.T) {
 		{"1.2.0", "1.2.0"},
 	} {
 		t.Run(tc.client, func(t *testing.T) {
-			s := newSpecSession(t, nil)
-			s.ready(tc.client)
-			var versions []any
-			for _, m := range s.close() {
-				if m["type"] == rtvi.TypeBotReady {
-					versions = append(versions, at(m, "data", "version"))
+			synctest.Test(t, func(t *testing.T) {
+				s := newSpecSession(t, nil)
+				s.ready(tc.client)
+				var versions []any
+				for _, m := range s.close() {
+					if m["type"] == rtvi.TypeBotReady {
+						versions = append(versions, at(m, "data", "version"))
+					}
 				}
-			}
-			if !reflect.DeepEqual(versions, []any{tc.want}) {
-				t.Errorf("bot-ready versions = %v, want [%s]", versions, tc.want)
-			}
+				if !reflect.DeepEqual(versions, []any{tc.want}) {
+					t.Errorf("bot-ready versions = %v, want [%s]", versions, tc.want)
+				}
+			})
 		})
 	}
 }
 
 // TestBehaviorCurrentVersionBeforeClientReady checks the current-version-before-client-ready behavior.
 func TestBehaviorCurrentVersionBeforeClientReady(t *testing.T) {
-	// llm-raw-text is for clients of 2.2.0 and later.
-	params := rtvi.DefaultObserverParams()
-	params.LLMRawTextEnabled = true
-	s := newSpecSession(t, &params)
-	s.push(frames.NewLLMTextFrame("Hello."))
-	time.Sleep(50 * time.Millisecond)
-	if !slices.Contains(s.sentTypes(), rtvi.TypeLLMRawText) {
-		t.Errorf("before client-ready sent %v, want an llm-raw-text", s.sentTypes())
-	}
-	s.clear()
-	s.ready("2.1.0")
-	s.push(frames.NewLLMTextFrame("Hello."))
-	if got := typesOf(s.close()); slices.Contains(got, rtvi.TypeLLMRawText) {
-		t.Errorf("after a 2.1.0 client-ready sent %v, want no llm-raw-text", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		// llm-raw-text is for clients of 2.2.0 and later.
+		params := rtvi.DefaultObserverParams()
+		params.LLMRawTextEnabled = true
+		s := newSpecSession(t, &params)
+		s.push(frames.NewLLMTextFrame("Hello."))
+		time.Sleep(50 * time.Millisecond)
+		if !slices.Contains(s.sentTypes(), rtvi.TypeLLMRawText) {
+			t.Errorf("before client-ready sent %v, want an llm-raw-text", s.sentTypes())
+		}
+		s.clear()
+		s.ready("2.1.0")
+		s.push(frames.NewLLMTextFrame("Hello."))
+		if got := typesOf(s.close()); slices.Contains(got, rtvi.TypeLLMRawText) {
+			t.Errorf("after a 2.1.0 client-ready sent %v, want no llm-raw-text", got)
+		}
+	})
 }
 
 // TestBehaviorClientReadyVersionCheck checks the client-ready-version-check behavior.
@@ -1317,16 +1346,18 @@ func TestBehaviorClientReadyVersionCheck(t *testing.T) {
 		{"1.0.0", false},
 	} {
 		t.Run(tc.version, func(t *testing.T) {
-			s := newSpecSession(t, nil)
-			s.ready(tc.version)
-			s.close()
-			want := []string{rtvi.TypeBotReady}
-			if tc.complains {
-				want = []string{rtvi.TypeErrorResponse, rtvi.TypeBotReady}
-			}
-			if got := typesOf(s.answersTo("ready")); !slices.Equal(got, want) {
-				t.Errorf("answered %v, want %v", got, want)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				s := newSpecSession(t, nil)
+				s.ready(tc.version)
+				s.close()
+				want := []string{rtvi.TypeBotReady}
+				if tc.complains {
+					want = []string{rtvi.TypeErrorResponse, rtvi.TypeBotReady}
+				}
+				if got := typesOf(s.answersTo("ready")); !slices.Equal(got, want) {
+					t.Errorf("answered %v, want %v", got, want)
+				}
+			})
 		})
 	}
 }
@@ -1342,13 +1373,15 @@ func TestBehaviorFailedRequestGetsErrorResponse(t *testing.T) {
 	}
 	for _, msgType := range malformed {
 		t.Run(msgType, func(t *testing.T) {
-			sess := newSpecSession(t, nil)
-			sess.receive(msgType, nil, "under-test")
-			sess.settle()
-			sess.close()
-			if got := sess.responsesTo("under-test"); !slices.Equal(got, []string{rtvi.TypeErrorResponse}) {
-				t.Errorf("answered %v, want one error-response", got)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				sess := newSpecSession(t, nil)
+				sess.receive(msgType, nil, "under-test")
+				sess.settle()
+				sess.close()
+				if got := sess.responsesTo("under-test"); !slices.Equal(got, []string{rtvi.TypeErrorResponse}) {
+					t.Errorf("answered %v, want one error-response", got)
+				}
+			})
 		})
 	}
 }
@@ -1368,18 +1401,20 @@ func TestBehaviorInvalidMessageGetsError(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := newSpecSession(t, nil)
-			s.receiveRaw(raw)
-			s.settle()
-			var got []string
-			for _, m := range s.close() {
-				if m["id"] != "settle" {
-					got = append(got, asString(m["type"]))
+			synctest.Test(t, func(t *testing.T) {
+				s := newSpecSession(t, nil)
+				s.receiveRaw(raw)
+				s.settle()
+				var got []string
+				for _, m := range s.close() {
+					if m["id"] != "settle" {
+						got = append(got, asString(m["type"]))
+					}
 				}
-			}
-			if !slices.Equal(got, []string{rtvi.TypeError}) {
-				t.Errorf("sent %v, want one error", got)
-			}
+				if !slices.Equal(got, []string{rtvi.TypeError}) {
+					t.Errorf("sent %v, want one error", got)
+				}
+			})
 		})
 	}
 
@@ -1396,60 +1431,64 @@ func TestBehaviorInvalidMessageGetsError(t *testing.T) {
 
 // TestBehaviorClientMessageAnswer checks the client-message-answer behavior.
 func TestBehaviorClientMessageAnswer(t *testing.T) {
-	s := newSpecSession(t, nil)
-	s.receive(rtvi.TypeClientMessage, map[string]any{"t": "get-weather", "d": map[string]any{}}, "cm")
-	s.settle()
-	var request *rtvi.ClientMessageFrame
-	s.mu.Lock()
-	for _, f := range s.pushed {
-		if cm, ok := f.(*rtvi.ClientMessageFrame); ok {
-			request = cm
+	synctest.Test(t, func(t *testing.T) {
+		s := newSpecSession(t, nil)
+		s.receive(rtvi.TypeClientMessage, map[string]any{"t": "get-weather", "d": map[string]any{}}, "cm")
+		s.settle()
+		var request *rtvi.ClientMessageFrame
+		s.mu.Lock()
+		for _, f := range s.pushed {
+			if cm, ok := f.(*rtvi.ClientMessageFrame); ok {
+				request = cm
+			}
 		}
-	}
-	s.mu.Unlock()
-	if request == nil {
+		s.mu.Unlock()
+		if request == nil {
+			s.close()
+			t.Fatal("the client-message reached no one in the pipeline")
+		}
+		s.push(rtvi.NewServerResponseFrame(request, map[string]any{"temperature": 21}))
+		s.push(rtvi.NewServerErrorResponseFrame(request, "No city"))
+		ctx := context.Background()
+		if err := s.proc.SendServerResponse(ctx, request, map[string]any{"temperature": 21}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+		if err := s.proc.SendErrorResponse(ctx, request, "No city"); err != nil {
+			t.Fatal(err)
+		}
 		s.close()
-		t.Fatal("the client-message reached no one in the pipeline")
-	}
-	s.push(rtvi.NewServerResponseFrame(request, map[string]any{"temperature": 21}))
-	s.push(rtvi.NewServerErrorResponseFrame(request, "No city"))
-	ctx := context.Background()
-	if err := s.proc.SendServerResponse(ctx, request, map[string]any{"temperature": 21}); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(10 * time.Millisecond)
-	if err := s.proc.SendErrorResponse(ctx, request, "No city"); err != nil {
-		t.Fatal(err)
-	}
-	s.close()
-	answers := s.answersTo("cm")
-	want := []string{
-		rtvi.TypeServerResponse, rtvi.TypeErrorResponse, rtvi.TypeServerResponse, rtvi.TypeErrorResponse,
-	}
-	if got := typesOf(answers); !slices.Equal(got, want) {
-		t.Errorf("answered %v, want %v", got, want)
-	}
-	for _, answer := range answers {
-		if answer["type"] == rtvi.TypeServerResponse && at(answer, "data", "t") != "get-weather" {
-			t.Errorf("server-response t = %v, want get-weather", answer["data"])
+		answers := s.answersTo("cm")
+		want := []string{
+			rtvi.TypeServerResponse, rtvi.TypeErrorResponse, rtvi.TypeServerResponse, rtvi.TypeErrorResponse,
 		}
-	}
+		if got := typesOf(answers); !slices.Equal(got, want) {
+			t.Errorf("answered %v, want %v", got, want)
+		}
+		for _, answer := range answers {
+			if answer["type"] == rtvi.TypeServerResponse && at(answer, "data", "t") != "get-weather" {
+				t.Errorf("server-response t = %v, want get-weather", answer["data"])
+			}
+		}
+	})
 }
 
 // TestBehaviorDisconnectBotEndsSession checks the disconnect-bot-ends-session behavior.
 func TestBehaviorDisconnectBotEndsSession(t *testing.T) {
-	s := newSpecSession(t, nil)
-	s.receive(rtvi.TypeDisconnectBot, nil, "msg_1")
-	s.settle()
-	s.close()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !slices.ContainsFunc(s.pushed, func(f frames.Frame) bool {
-		_, ok := f.(*frames.EndWorkerFrame)
-		return ok
-	}) {
-		t.Error("disconnect-bot did not end the worker")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := newSpecSession(t, nil)
+		s.receive(rtvi.TypeDisconnectBot, nil, "msg_1")
+		s.settle()
+		s.close()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if !slices.ContainsFunc(s.pushed, func(f frames.Frame) bool {
+			_, ok := f.(*frames.EndWorkerFrame)
+			return ok
+		}) {
+			t.Error("disconnect-bot did not end the worker")
+		}
+	})
 }
 
 // TestBehaviorMessagesTurnedOff checks the messages-turned-off behavior.
@@ -1470,60 +1509,66 @@ func TestBehaviorMessagesTurnedOff(t *testing.T) {
 	}
 	for _, setting := range slices.Sorted(maps.Keys(settings)) {
 		t.Run(setting, func(t *testing.T) {
-			params := everything()
-			observerSwitches[setting].set(&params, false)
-			sent := typeSet(runSession(t, rtvi.ProtocolVersion, params))
-			for msgType, by := range switches {
-				switch {
-				case by == setting && sent[msgType]:
-					t.Errorf("%s sent with %s off", msgType, setting)
-				case by != setting && !sent[msgType]:
-					// Turning one off leaves the rest on.
-					t.Errorf("%s not sent with only %s off", msgType, setting)
+			synctest.Test(t, func(t *testing.T) {
+				params := everything()
+				observerSwitches[setting].set(&params, false)
+				sent := typeSet(runSession(t, rtvi.ProtocolVersion, params))
+				for msgType, by := range switches {
+					switch {
+					case by == setting && sent[msgType]:
+						t.Errorf("%s sent with %s off", msgType, setting)
+					case by != setting && !sent[msgType]:
+						// Turning one off leaves the rest on.
+						t.Errorf("%s not sent with only %s off", msgType, setting)
+					}
 				}
-			}
+			})
 		})
 	}
 }
 
 // TestBehaviorSpokenOutputWaitsForSpeech checks the spoken-output-waits-for-speech behavior.
 func TestBehaviorSpokenOutputWaitsForSpeech(t *testing.T) {
-	s := newSpecSession(t, nil)
-	s.ready(rtvi.ProtocolVersion)
-	s.push(segment("It's sunny.", frames.TextTypeSentence))
-	s.push(segment("In Lisbon.", frames.TextTypeSentence))
-	time.Sleep(50 * time.Millisecond)
-	if slices.Contains(s.sentTypes(), rtvi.TypeBotOutput) {
-		t.Errorf("sent %v before the bot spoke, want no bot-output", s.sentTypes())
-	}
-	s.push(speaking())
-	var after []string
-	for _, m := range s.close() {
-		switch m["type"] {
-		case rtvi.TypeBotStartedSpeaking:
-			after = append(after, rtvi.TypeBotStartedSpeaking)
-		case rtvi.TypeBotOutput:
-			after = append(after, rtvi.TypeBotOutput+" "+asString(at(m, "data", "text")))
+	synctest.Test(t, func(t *testing.T) {
+		s := newSpecSession(t, nil)
+		s.ready(rtvi.ProtocolVersion)
+		s.push(segment("It's sunny.", frames.TextTypeSentence))
+		s.push(segment("In Lisbon.", frames.TextTypeSentence))
+		time.Sleep(50 * time.Millisecond)
+		if slices.Contains(s.sentTypes(), rtvi.TypeBotOutput) {
+			t.Errorf("sent %v before the bot spoke, want no bot-output", s.sentTypes())
 		}
-	}
-	want := []string{rtvi.TypeBotStartedSpeaking, "bot-output It's sunny.", "bot-output In Lisbon."}
-	if !slices.Equal(after, want) {
-		t.Errorf("sent %q, want %q", after, want)
-	}
+		s.push(speaking())
+		var after []string
+		for _, m := range s.close() {
+			switch m["type"] {
+			case rtvi.TypeBotStartedSpeaking:
+				after = append(after, rtvi.TypeBotStartedSpeaking)
+			case rtvi.TypeBotOutput:
+				after = append(after, rtvi.TypeBotOutput+" "+asString(at(m, "data", "text")))
+			}
+		}
+		want := []string{rtvi.TypeBotStartedSpeaking, "bot-output It's sunny.", "bot-output In Lisbon."}
+		if !slices.Equal(after, want) {
+			t.Errorf("sent %q, want %q", after, want)
+		}
+	})
 }
 
 // TestBehaviorInterruptionDropsUnspokenOutput checks the interruption-drops-unspoken-output behavior.
 func TestBehaviorInterruptionDropsUnspokenOutput(t *testing.T) {
-	s := newSpecSession(t, nil)
-	s.ready(rtvi.ProtocolVersion)
-	s.push(segment("It's sunny.", frames.TextTypeSentence))
-	s.push(frames.NewInterruptionFrame())
-	s.push(speaking())
-	got := typesOf(s.close())
-	if !slices.Contains(got, rtvi.TypeBotInterrupted) {
-		t.Errorf("sent %v, want a bot-interrupted", got)
-	}
-	if slices.Contains(got, rtvi.TypeBotOutput) {
-		t.Errorf("sent %v, want no bot-output", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := newSpecSession(t, nil)
+		s.ready(rtvi.ProtocolVersion)
+		s.push(segment("It's sunny.", frames.TextTypeSentence))
+		s.push(frames.NewInterruptionFrame())
+		s.push(speaking())
+		got := typesOf(s.close())
+		if !slices.Contains(got, rtvi.TypeBotInterrupted) {
+			t.Errorf("sent %v, want a bot-interrupted", got)
+		}
+		if slices.Contains(got, rtvi.TypeBotOutput) {
+			t.Errorf("sent %v, want no bot-output", got)
+		}
+	})
 }

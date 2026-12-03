@@ -8,6 +8,7 @@ import (
 
 // The OpenAI models that predate strict JSON schema replies cannot enforce one.
 func TestModelSupportsResponseSchema(t *testing.T) {
+	t.Parallel()
 	for model, want := range map[string]bool{
 		"gpt-4o-mini":       true,
 		"gpt-4o-2024-08-06": true,

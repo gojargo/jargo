@@ -20,6 +20,7 @@ func convo() *frames.LLMContext {
 // Unknown is its own answer: a name matching neither shape is not assumed
 // either way.
 func TestModelSupportsReasoning(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		model          string
 		reasons, known bool
@@ -52,6 +53,7 @@ func reasoningSent(t *testing.T, model string) *ReasoningConfig {
 // TestOriginalGPT5GetsMinimal covers the original gpt-5 models, which reason
 // before most replies and reject "none".
 func TestOriginalGPT5GetsMinimal(t *testing.T) {
+	t.Parallel()
 	for _, model := range []string{"gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-5-2025-08-07"} {
 		if got := reasoningSent(t, model); got == nil || *got != (ReasoningConfig{Effort: "minimal"}) {
 			t.Errorf("%s carries reasoning %+v, want effort minimal", model, got)
@@ -62,6 +64,7 @@ func TestOriginalGPT5GetsMinimal(t *testing.T) {
 // TestLaterModelsGetNone covers the models from gpt-5.1 on, most of which can
 // skip reasoning entirely.
 func TestLaterModelsGetNone(t *testing.T) {
+	t.Parallel()
 	for _, model := range []string{"gpt-5.1", "gpt-5.4-mini", "gpt-5.5", "gpt-5.6-sol", "gpt-6-luna", "gpt-6.1-terra"} {
 		if got := reasoningSent(t, model); got == nil || *got != (ReasoningConfig{Effort: "none"}) {
 			t.Errorf("%s carries reasoning %+v, want effort none", model, got)
@@ -72,6 +75,7 @@ func TestLaterModelsGetNone(t *testing.T) {
 // TestModelsThatMustReasonGetTheirLowestEffort covers the models that reject
 // "none": they get the lowest effort they accept.
 func TestModelsThatMustReasonGetTheirLowestEffort(t *testing.T) {
+	t.Parallel()
 	for model, effort := range map[string]string{
 		"gpt-6-astra": "low",
 		"gpt-6.1-sol": "low",
@@ -90,6 +94,7 @@ func TestModelsThatMustReasonGetTheirLowestEffort(t *testing.T) {
 // models get an effort, so a model is never sent one it rejects. Of the
 // o-series, only o3 and o3-pro are listed.
 func TestUnlistedModelsRunAtOpenAIsDefault(t *testing.T) {
+	t.Parallel()
 	for _, model := range []string{
 		"gpt-6.2", "gpt-5-codex", "gpt-4.1", "gpt-5-chat-latest", "o1", "o1-pro", "o3-mini", "o4-mini",
 	} {
@@ -102,6 +107,7 @@ func TestUnlistedModelsRunAtOpenAIsDefault(t *testing.T) {
 // TestReasoningInExtraReplacesTheDefault covers reasoning passed through Extra,
 // which wins over the lowest-effort default.
 func TestReasoningInExtraReplacesTheDefault(t *testing.T) {
+	t.Parallel()
 	cfg := Config{Model: "gpt-5-mini", Extra: map[string]any{"reasoning": map[string]any{"effort": "low"}}}
 	req := mustRequest(t, cfg, convo())
 	body, err := encodeBody(req, cfg.Extra)
@@ -144,6 +150,7 @@ func (r *recorder) ReportThinkingDefault(model, setting string, canThink bool, _
 // each request: the effort sent, or a warning for a reasoning model with no
 // default. The base reports each model once; see ReportThinkingDefault.
 func TestTheDefaultIsReportedForEachRequest(t *testing.T) {
+	t.Parallel()
 	var r recorder
 	for _, model := range []string{"gpt-5-mini", "gpt-6.2", "gpt-4.1"} {
 		var req request
@@ -158,6 +165,7 @@ func TestTheDefaultIsReportedForEachRequest(t *testing.T) {
 // TestNothingIsReportedWhenReasoningIsConfigured covers an explicit setting,
 // which is the developer's choice and needs no comment.
 func TestNothingIsReportedWhenReasoningIsConfigured(t *testing.T) {
+	t.Parallel()
 	var r recorder
 	cfg := Config{Model: "gpt-6.2", Reasoning: &ReasoningConfig{Effort: "low"}}
 	req, err := cfg.newRequest(&Adapter{}, convo(), adapter.Options{}, false)
@@ -173,6 +181,7 @@ func TestNothingIsReportedWhenReasoningIsConfigured(t *testing.T) {
 // TestGPT61SolExplicitEffortHonored checks an explicit effort reaches the
 // request unchanged.
 func TestGPT61SolExplicitEffortHonored(t *testing.T) {
+	t.Parallel()
 	cfg := Config{Model: "gpt-6.1-sol", Reasoning: &ReasoningConfig{Effort: "medium"}}
 	if got := mustRequest(t, cfg, convo()).Reasoning; got == nil || got.Effort != "medium" {
 		t.Errorf("reasoning = %+v, want the configured effort medium", got)
@@ -181,6 +190,7 @@ func TestGPT61SolExplicitEffortHonored(t *testing.T) {
 
 // A configured effort is sent as it stands, on any model.
 func TestConfiguredReasoningWins(t *testing.T) {
+	t.Parallel()
 	cfg := Config{Model: "gpt-5.6-terra", Reasoning: &ReasoningConfig{Effort: "high", Summary: "concise"}}
 	got := mustRequest(t, cfg, convo()).Reasoning
 	if got == nil || got.Effort != "high" || got.Summary != "concise" {
@@ -197,6 +207,7 @@ func TestConfiguredReasoningWins(t *testing.T) {
 // gpt-5.6 series offers beside the effort level: the two travel together, the
 // effort choosing how hard the model thinks within the mode.
 func TestReasoningModeIsSentAlongsideTheEffort(t *testing.T) {
+	t.Parallel()
 	cfg := Config{Model: "gpt-5.6-sol", Reasoning: &ReasoningConfig{Effort: "low", Mode: "pro"}}
 	got := mustRequest(t, cfg, convo()).Reasoning
 	if got == nil || got.Effort != "low" || got.Mode != "pro" {
@@ -207,6 +218,7 @@ func TestReasoningModeIsSentAlongsideTheEffort(t *testing.T) {
 // TestUnsetReasoningModeIsOmitted checks the mode is absent rather than empty
 // when nobody chose one: "mode": "" is not a mode the API knows.
 func TestUnsetReasoningModeIsOmitted(t *testing.T) {
+	t.Parallel()
 	raw, err := json.Marshal(mustRequest(t, Config{Model: "gpt-5.6-terra"}, convo()))
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -224,6 +236,7 @@ func TestUnsetReasoningModeIsOmitted(t *testing.T) {
 // An empty config is the same as none: it must not send an empty object, which
 // asks the API to reason at its default rather than at the lowest effort.
 func TestEmptyReasoningConfigFallsBackToTheDefault(t *testing.T) {
+	t.Parallel()
 	req := mustRequest(t, Config{Model: "gpt-5-mini", Reasoning: &ReasoningConfig{}}, convo())
 	if req.Reasoning == nil || req.Reasoning.Effort != "minimal" {
 		t.Errorf("reasoning = %+v, want effort minimal", req.Reasoning)
@@ -233,6 +246,7 @@ func TestEmptyReasoningConfigFallsBackToTheDefault(t *testing.T) {
 // What actually reaches the API. An unset field must be absent rather than
 // empty: "summary": "" is not a summary the API knows.
 func TestReasoningEncoding(t *testing.T) {
+	t.Parallel()
 	raw, err := json.Marshal(mustRequest(t, Config{Model: "gpt-5.6-terra"}, convo()))
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -268,6 +282,7 @@ func TestReasoningEncoding(t *testing.T) {
 // TestUseProviderThinkingDefaultRunsAtOpenAIsDefault checks the setting sends no
 // default, and that the base is told the model runs at OpenAI's default.
 func TestUseProviderThinkingDefaultRunsAtOpenAIsDefault(t *testing.T) {
+	t.Parallel()
 	r := recorder{providerDefault: true}
 	var req request
 	Config{Model: "gpt-5.5"}.applyThinkingDefault(&req, &r)
@@ -283,6 +298,7 @@ func TestUseProviderThinkingDefaultRunsAtOpenAIsDefault(t *testing.T) {
 // TestUseProviderThinkingDefaultOnAModelThatDoesNotReasonLogsNothing checks a
 // model without reasoning has no default to skip.
 func TestUseProviderThinkingDefaultOnAModelThatDoesNotReasonLogsNothing(t *testing.T) {
+	t.Parallel()
 	r := recorder{providerDefault: true}
 	var req request
 	Config{Model: "gpt-4.1"}.applyThinkingDefault(&req, &r)

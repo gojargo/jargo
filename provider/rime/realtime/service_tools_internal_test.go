@@ -59,6 +59,7 @@ func (h *harness) waitResponse(ref string) {
 }
 
 func TestAsyncFinalResultEnvelopeDoesNotDuplicateProviderHistory(t *testing.T) {
+	t.Parallel()
 	handler, finish := gatedLookup(t)
 	h := converse(t, harnessOptions{config: withTools(lookup("lookup", handler))})
 	h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false))
@@ -75,6 +76,7 @@ func TestAsyncFinalResultEnvelopeDoesNotDuplicateProviderHistory(t *testing.T) {
 }
 
 func TestLaterContextFramesDoNotReimportHistoryOrReply(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	ref := h.peer.start(nil, nil)
 	h.peer.message(ref, messageOptions{itemID: "message-1", text: "First sentence."})
@@ -97,6 +99,7 @@ func TestLaterContextFramesDoNotReimportHistoryOrReply(t *testing.T) {
 }
 
 func TestLateTranscriptIsFlushedBeforeTheAssistantRecord(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	h.userSpeaks()
 	ref := h.peer.start(nil, []string{"speech-1"})
@@ -126,6 +129,7 @@ func asyncPayload(t *testing.T, item object) map[string]any {
 }
 
 func TestSilentProgressKeepsTheCallOpenUntilTheFinalResult(t *testing.T) {
+	t.Parallel()
 	handler := func(ctx context.Context, p llm.FunctionCallParams) error {
 		if err := p.Result(ctx, `"Working"`, &frames.FunctionCallResultProperties{
 			IsFinal: new(false), RunLLM: new(false),
@@ -173,6 +177,7 @@ func TestSilentProgressKeepsTheCallOpenUntilTheFinalResult(t *testing.T) {
 }
 
 func TestToolResultWaitsForTheBotToStopSpeaking(t *testing.T) {
+	t.Parallel()
 	handler, finish := gatedLookup(t)
 	h := converse(t, harnessOptions{config: withTools(lookup("lookup", handler))})
 	release := h.output.holdAudio(t)
@@ -199,6 +204,7 @@ func TestToolResultWaitsForTheBotToStopSpeaking(t *testing.T) {
 }
 
 func TestToolResultFramesKeepTheirReplyPolicy(t *testing.T) {
+	t.Parallel()
 	handler := func(ctx context.Context, p llm.FunctionCallParams) error {
 		return p.Result(ctx, `{"status": "paid"}`, &frames.FunctionCallResultProperties{RunLLM: new(false)})
 	}
@@ -233,6 +239,7 @@ func TestToolResultFramesKeepTheirReplyPolicy(t *testing.T) {
 }
 
 func TestToolResultDeadlineIsQuietWhileTheToolRuns(t *testing.T) {
+	t.Parallel()
 	for _, running := range []bool{true, false} {
 		t.Run(map[bool]string{true: "running", false: "finished"}[running], func(t *testing.T) {
 			handler, finish := gatedLookup(t)
@@ -273,6 +280,7 @@ func TestToolResultDeadlineIsQuietWhileTheToolRuns(t *testing.T) {
 }
 
 func TestAsyncResultAfterItsRoundClosedIsReported(t *testing.T) {
+	t.Parallel()
 	for _, movedOn := range []bool{false, true} {
 		t.Run(map[bool]string{true: "moved on", false: "same round"}[movedOn], func(t *testing.T) {
 			handler, finish := gatedLookup(t)
@@ -326,6 +334,7 @@ func (h *harness) lateResult(finish func()) {
 }
 
 func TestLateResultReportSurvivesAnInterruption(t *testing.T) {
+	t.Parallel()
 	handler, finish := gatedLookup(t)
 	h := converse(t, harnessOptions{config: withTools(lookup("lookup", handler))})
 	h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false))
@@ -351,6 +360,7 @@ func TestLateResultReportSurvivesAnInterruption(t *testing.T) {
 }
 
 func TestRefusedLateResultReportIsRequestedOnceMore(t *testing.T) {
+	t.Parallel()
 	handler, finish := gatedLookup(t)
 	h := converse(t, harnessOptions{config: withTools(lookup("lookup", handler))})
 	h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false))
@@ -369,6 +379,7 @@ func TestRefusedLateResultReportIsRequestedOnceMore(t *testing.T) {
 }
 
 func TestServerPlaybackAdmissionWaitDoesNotBlockMicrophoneFrames(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	ref := h.peer.start(nil, nil)
 	h.peer.say(ref, "Waiting for server playback estimate")
@@ -418,6 +429,7 @@ func errorFrames(fs []frames.Frame) []*frames.ErrorFrame {
 }
 
 func TestFailedStartupClosesSessionButLeavesTheEndpointUsable(t *testing.T) {
+	t.Parallel()
 	p := newPeer(t, false)
 	p.setRefusal(kindSessionUpdate, "invalid_request")
 	svc := newService(p, nil)
@@ -440,6 +452,7 @@ func TestFailedStartupClosesSessionButLeavesTheEndpointUsable(t *testing.T) {
 }
 
 func TestCompletedToolHistoryImportDoesNotExecuteTools(t *testing.T) {
+	t.Parallel()
 	calls := &counter{}
 	handler := func(ctx context.Context, p llm.FunctionCallParams) error {
 		calls.add()
@@ -466,6 +479,7 @@ func TestCompletedToolHistoryImportDoesNotExecuteTools(t *testing.T) {
 }
 
 func TestUnexpectedConnectionCloseRequiresExplicitRecovery(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	h.peer.closeSocket()
 	until(t, "an error", h.failed)
@@ -481,6 +495,7 @@ func TestUnexpectedConnectionCloseRequiresExplicitRecovery(t *testing.T) {
 // disabled tool selection, the zero choice meaning automatic, and refuses a
 // required or named one it has no way to honor.
 func TestToolSelectionIsAutomaticOrDisabled(t *testing.T) {
+	t.Parallel()
 	s := &LLMService{toolChoice: frames.ToolChoiceNone}
 	if err := s.selectTools(frames.ToolChoice{}); err != nil || s.toolChoice != frames.ToolChoiceAuto {
 		t.Errorf("zero choice: err = %v, selection = %v, want automatic", err, s.toolChoice)

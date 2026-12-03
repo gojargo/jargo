@@ -167,6 +167,7 @@ func update(t *testing.T, c *fluxConnector, delta *FluxSettings) bool {
 
 // With nothing in flight a Configure goes out at once.
 func TestFluxConfigureSendsImmediatelyWhenIdle(t *testing.T) {
+	t.Parallel()
 	srv, c, stream := fluxSession(t)
 
 	update(t, c, &FluxSettings{EOTThreshold: settings.Set(0.8)})
@@ -188,6 +189,7 @@ func TestFluxConfigureSendsImmediatelyWhenIdle(t *testing.T) {
 // follow-up rather than replayed message by message. The follow-up carries the
 // latest value of each field, not the value in force when it was queued.
 func TestFluxConfigureCoalescesBurstWhileInFlight(t *testing.T) {
+	t.Parallel()
 	srv, c, stream := fluxSession(t)
 
 	update(t, c, &FluxSettings{EOTThreshold: settings.Set(0.1)})
@@ -217,6 +219,7 @@ func TestFluxConfigureCoalescesBurstWhileInFlight(t *testing.T) {
 
 // A rejection still acks, so the coalesced update is not stranded behind it.
 func TestFluxConfigureFailureFlushesPending(t *testing.T) {
+	t.Parallel()
 	srv, c, stream := fluxSession(t)
 
 	update(t, c, &FluxSettings{EOTThreshold: settings.Set(0.5)})
@@ -233,6 +236,7 @@ func TestFluxConfigureFailureFlushesPending(t *testing.T) {
 
 // A Configure whose ack never arrives must not block later updates for good.
 func TestFluxConfigureSupersedesStaleInFlight(t *testing.T) {
+	t.Parallel()
 	srv, c, stream := fluxSession(t)
 
 	update(t, c, &FluxSettings{EOTThreshold: settings.Set(0.5)})
@@ -257,6 +261,7 @@ func TestFluxConfigureSupersedesStaleInFlight(t *testing.T) {
 // An ack with nothing in flight is what a stray or duplicate one looks like, and
 // it must not send anything.
 func TestFluxStrayAckIsIgnored(t *testing.T) {
+	t.Parallel()
 	srv, _, stream := fluxSession(t)
 
 	stream.onConfigureAcked()
@@ -274,6 +279,7 @@ func TestFluxStrayAckIsIgnored(t *testing.T) {
 // The fields Flux only reads from the connection URL are applied by opening
 // another connection, not by sending anything.
 func TestFluxConnectionFieldReopensTheSession(t *testing.T) {
+	t.Parallel()
 	srv, c, _ := fluxSession(t)
 
 	delta := &FluxSettings{}
@@ -288,6 +294,7 @@ func TestFluxConnectionFieldReopensTheSession(t *testing.T) {
 
 // Numerals are toggled over the live connection rather than by opening another.
 func TestFluxUpdateSettingsConfiguresNumerals(t *testing.T) {
+	t.Parallel()
 	srv, c, _ := fluxSession(t)
 
 	if update(t, c, &FluxSettings{Numerals: settings.Set(true)}) {
@@ -302,6 +309,7 @@ func TestFluxUpdateSettingsConfiguresNumerals(t *testing.T) {
 
 // The fields a live connection takes reach it without the connection dropping.
 func TestFluxConfigureFieldDoesNotReopenTheSession(t *testing.T) {
+	t.Parallel()
 	srv, c, _ := fluxSession(t)
 
 	if update(t, c, &FluxSettings{EOTThreshold: settings.Set(0.9)}) {
@@ -313,6 +321,7 @@ func TestFluxConfigureFieldDoesNotReopenTheSession(t *testing.T) {
 // The confidence floor is applied to results as they arrive, so a change to it
 // needs neither a message nor a new session.
 func TestFluxConfidenceFloorAppliesLocally(t *testing.T) {
+	t.Parallel()
 	srv, c, stream := fluxSession(t)
 
 	if update(t, c, &FluxSettings{MinConfidence: settings.Set(0.7)}) {
@@ -332,6 +341,7 @@ func TestFluxConfidenceFloorAppliesLocally(t *testing.T) {
 // without being classified would otherwise only show up as a log line at
 // runtime.
 func TestFluxEverySettingIsClassified(t *testing.T) {
+	t.Parallel()
 	// Flux has no language parameter; language_hints covers multilingual input.
 	unsupported := []string{"language"}
 	classified := slices.Concat(fluxConfigureFields, fluxConnectionFields, fluxLocalFields, unsupported)
@@ -351,6 +361,7 @@ func TestFluxEverySettingIsClassified(t *testing.T) {
 // A field belongs to one bucket only: two would make which way a change reaches
 // Flux depend on the order the buckets happen to be checked in.
 func TestFluxNoSettingIsClassifiedTwoWays(t *testing.T) {
+	t.Parallel()
 	seen := map[string]string{}
 	for bucket, fields := range map[string][]string{
 		"configure": fluxConfigureFields, "connection": fluxConnectionFields, "local": fluxLocalFields,
@@ -387,6 +398,7 @@ func fluxSettingNames() []string {
 // A fatal error reports the code and the description Flux names, which is the
 // only place it says what went wrong.
 func TestFluxFatalErrorReportsCodeAndDescription(t *testing.T) {
+	t.Parallel()
 	srv, _, stream := fluxSession(t)
 
 	srv.send(t, map[string]any{
@@ -412,6 +424,7 @@ func TestFluxFatalErrorReportsCodeAndDescription(t *testing.T) {
 // The code travels with the error, since it is what says whether a retry could
 // ever clear the cause.
 func TestFluxFatalErrorCarriesTheCode(t *testing.T) {
+	t.Parallel()
 	srv, _, stream := fluxSession(t)
 
 	srv.send(t, map[string]any{
@@ -431,6 +444,7 @@ func TestFluxFatalErrorCarriesTheCode(t *testing.T) {
 // Flux reports these over the connection rather than as an HTTP status, so
 // without classifying them the service would keep looking healthy.
 func TestFluxErrorCodesAreClassified(t *testing.T) {
+	t.Parallel()
 	c := newFluxConnector(FluxConfig{APIKey: "k", Model: defaultFluxModel})
 
 	got := c.ClassifyError(&fluxFatalError{code: "UNPARSABLE_CLIENT_MESSAGE", text: "bad message"})
@@ -446,6 +460,7 @@ func TestFluxErrorCodesAreClassified(t *testing.T) {
 // A code that is not listed defers to the shared classification, leaving
 // recovery to the service's own reconnect handling.
 func TestFluxUnrecognizedErrorCodeFallsBack(t *testing.T) {
+	t.Parallel()
 	c := newFluxConnector(FluxConfig{APIKey: "k", Model: defaultFluxModel})
 
 	if got := c.ClassifyError(&fluxFatalError{code: "SOMETHING_NEW", text: "boom"}); got != errclass.Unset {
@@ -457,6 +472,7 @@ func TestFluxUnrecognizedErrorCodeFallsBack(t *testing.T) {
 // leaving it waiting forever. The connection opens, and the first read gives up
 // once the bound passes.
 func TestFluxConnectionWaitTimesOutInsteadOfHanging(t *testing.T) {
+	t.Parallel()
 	srv := newFluxFakeServer(t, false)
 	c := newFluxConnector(FluxConfig{APIKey: "k", ListenURL: wsURL(srv.URL), Model: defaultFluxModel})
 	c.connectionTimeout = 50 * time.Millisecond
@@ -475,6 +491,7 @@ func TestFluxConnectionWaitTimesOutInsteadOfHanging(t *testing.T) {
 // unsupported settings with an HTTP 400 during the handshake, so silence after
 // it is not a rejected request, and the connection is retried.
 func TestFluxUnconfirmedConnectionIsNotARejectedRequest(t *testing.T) {
+	t.Parallel()
 	c := newFluxConnector(FluxConfig{APIKey: "k", Model: defaultFluxModel})
 
 	if got := c.ClassifyError(wsservice.ErrNotConfirmed); got != errclass.Unset {
@@ -484,6 +501,7 @@ func TestFluxUnconfirmedConnectionIsNotARejectedRequest(t *testing.T) {
 
 // A confirmed connection returns without waiting the bound out.
 func TestFluxConnectionWaitReturnsOnceConfirmed(t *testing.T) {
+	t.Parallel()
 	start := time.Now()
 	fluxSession(t)
 	if elapsed := time.Since(start); elapsed > fluxConnectionTimeout/2 {

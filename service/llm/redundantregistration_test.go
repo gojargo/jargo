@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/service/llm"
@@ -33,28 +34,32 @@ func lookupOrderTool() frames.Tool {
 // and the redundant registration is warned about once, however often the tools
 // are synced.
 func TestExplicitRegistrationWinsAndWarnsOnce(t *testing.T) {
-	logs := captureWarningLog(t)
-	svc := llm.New("FakeLLM", &advertisingGen{})
-	svc.RegisterFunction("lookup_order", noop)
-	for range 3 {
-		svc.SyncToolHandlers(context.Background(), frames.ToolsSchema{Standard: []frames.Tool{lookupOrderTool()}})
-	}
-	if n := strings.Count(logs.String(), "lookup_order"); n != 1 {
-		t.Errorf("warned %d times, want once:\n%s", n, logs)
-	}
-	if !strings.Contains(logs.String(), "unnecessary") {
-		t.Errorf("logs = %s, want the registration called unnecessary", logs)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		logs := captureWarningLog(t)
+		svc := llm.New("FakeLLM", &advertisingGen{})
+		svc.RegisterFunction("lookup_order", noop)
+		for range 3 {
+			svc.SyncToolHandlers(context.Background(), frames.ToolsSchema{Standard: []frames.Tool{lookupOrderTool()}})
+		}
+		if n := strings.Count(logs.String(), "lookup_order"); n != 1 {
+			t.Errorf("warned %d times, want once:\n%s", n, logs)
+		}
+		if !strings.Contains(logs.String(), "unnecessary") {
+			t.Errorf("logs = %s, want the registration called unnecessary", logs)
+		}
+	})
 }
 
 // Registering by hand the handler of a tool advertised without one is the
 // ordinary pattern, and is not warned about.
 func TestNoWarningForAnAdvertiseOnlyTool(t *testing.T) {
-	logs := captureWarningLog(t)
-	svc := llm.New("FakeLLM", &advertisingGen{})
-	svc.RegisterFunction("advertise_only", noop)
-	svc.SyncToolHandlers(context.Background(), frames.ToolsSchema{Standard: []frames.Tool{{Name: "advertise_only"}}})
-	if logs.Len() != 0 {
-		t.Errorf("logs = %s, want nothing", logs)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		logs := captureWarningLog(t)
+		svc := llm.New("FakeLLM", &advertisingGen{})
+		svc.RegisterFunction("advertise_only", noop)
+		svc.SyncToolHandlers(context.Background(), frames.ToolsSchema{Standard: []frames.Tool{{Name: "advertise_only"}}})
+		if logs.Len() != 0 {
+			t.Errorf("logs = %s, want nothing", logs)
+		}
+	})
 }

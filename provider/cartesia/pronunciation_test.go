@@ -3,6 +3,7 @@ package cartesia
 import "testing"
 
 func TestFormatPronunciation(t *testing.T) {
+	t.Parallel()
 	if got, ok := FormatPronunciation("Metformin", "mɛtˈfɔɹmɪn"); !ok || got != "<<m|ɛ|t|f|ˈ|ɔ|ɹ|m|ɪ|n>>" {
 		t.Fatalf("got %q, %v", got, ok)
 	}
@@ -23,6 +24,7 @@ func TestFormatPronunciation(t *testing.T) {
 }
 
 func TestBothServicesFormatPronunciationsTheSame(t *testing.T) {
+	t.Parallel()
 	ws, _ := (&synthesizer{}).FormatPronunciation("Metformin", "mɛtˈfɔɹmɪn")
 	http, _ := (&httpSynthesizer{}).FormatPronunciation("Metformin", "mɛtˈfɔɹmɪn")
 	if ws != http {

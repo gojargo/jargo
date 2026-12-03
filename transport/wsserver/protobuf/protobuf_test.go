@@ -34,6 +34,7 @@ func roundtrip(t *testing.T, s *protobuf.Serializer, f frames.Frame) frames.Fram
 }
 
 func TestTextFrameRoundtrip(t *testing.T) {
+	t.Parallel()
 	got := roundtrip(t, protobuf.New(), frames.NewTextFrame("hello world"))
 
 	tf, ok := got.(*frames.TextFrame)
@@ -46,6 +47,7 @@ func TestTextFrameRoundtrip(t *testing.T) {
 }
 
 func TestTranscriptionFrameRoundtrip(t *testing.T) {
+	t.Parallel()
 	in := frames.NewTranscriptionFrame("Hello there!", "123", "2021-01-01")
 	got := roundtrip(t, protobuf.New(), in)
 
@@ -63,6 +65,7 @@ func TestTranscriptionFrameRoundtrip(t *testing.T) {
 // speech out, and the client's microphone back in as the mic audio the pipeline
 // runs on.
 func TestAudioFrameRoundtrip(t *testing.T) {
+	t.Parallel()
 	in := frames.NewOutputAudioRawFrame([]byte("1234567890"), 16000, 1)
 	got := roundtrip(t, protobuf.New(), in)
 
@@ -81,6 +84,7 @@ func TestAudioFrameRoundtrip(t *testing.T) {
 }
 
 func TestInterruptionFrameRoundtrip(t *testing.T) {
+	t.Parallel()
 	got := roundtrip(t, protobuf.New(), frames.NewInterruptionFrame())
 
 	if _, ok := got.(*frames.InterruptionFrame); !ok {
@@ -91,6 +95,7 @@ func TestInterruptionFrameRoundtrip(t *testing.T) {
 // TestRTVIMessageRoundtrip is what makes this the wire a client drives the bot
 // over: the RTVI protocol travels inside the message frame, in both directions.
 func TestRTVIMessageRoundtrip(t *testing.T) {
+	t.Parallel()
 	msg := rtvi.Message{Label: rtvi.MessageLabel, Type: rtvi.TypeBotReady}
 	got := roundtrip(t, protobuf.New(), frames.NewOutputTransportMessageUrgentFrame(msg))
 
@@ -114,6 +119,7 @@ func TestRTVIMessageRoundtrip(t *testing.T) {
 // carries back: a presentation timestamp describes the audio, so a client that
 // sends one has it honored.
 func TestPTSSurvivesTheRoundtrip(t *testing.T) {
+	t.Parallel()
 	in := frames.NewOutputAudioRawFrame([]byte{1, 2, 3, 4}, 16000, 1)
 	in.SetPTS(1234)
 
@@ -128,6 +134,7 @@ func TestPTSSurvivesTheRoundtrip(t *testing.T) {
 // TestUnsentFramesProduceNothing checks a frame the format has no message for is
 // dropped rather than written as an empty one.
 func TestUnsentFramesProduceNothing(t *testing.T) {
+	t.Parallel()
 	s := protobuf.New()
 	for _, f := range []frames.Frame{
 		frames.NewEndFrame(),
@@ -146,6 +153,7 @@ func TestUnsentFramesProduceNothing(t *testing.T) {
 // case that matters: it decodes cleanly as a message with nothing set, which is
 // what a client speaking a format this one does not know would send.
 func TestDeserializeRejectsAFrameItCannotRead(t *testing.T) {
+	t.Parallel()
 	s := protobuf.New()
 	if _, err := s.Deserialize([]byte{}); !errors.Is(err, protobuf.ErrUnknownFrame) {
 		t.Errorf("Deserialize(empty) = %v, want %v", err, protobuf.ErrUnknownFrame)
@@ -157,6 +165,7 @@ var _ wsserver.Serializer = (*protobuf.Serializer)(nil)
 
 // A malformed message decodes to nothing, and the next one decodes as usual.
 func TestMalformedMessageDoesNotPreventNextFrame(t *testing.T) {
+	t.Parallel()
 	s := protobuf.New()
 	for _, data := range [][]byte{{0x80}, {0x0a, 0x05, 'x'}, {0x00}} {
 		f, err := s.Deserialize(data)

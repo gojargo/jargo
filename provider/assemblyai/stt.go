@@ -31,8 +31,13 @@ const (
 	maxAgentContext = 1500
 	// updateConfiguration is the message that changes a live session.
 	updateConfiguration = "UpdateConfiguration"
+	// modeManual is the mode that leaves every turn end to the ForceEndpoint.
+	modeManual = "manual"
 	// sttAudioChunk is how much audio goes out per message.
 	sttAudioChunk = 50 * time.Millisecond
+	// minAudioChunk is the shortest audio chunk AssemblyAI accepts: a shorter
+	// one is refused with error 3007.
+	minAudioChunk = 20 * time.Millisecond
 	// minLanguageConfidence is the confidence a detected language needs to
 	// label a transcript; below it the transcript is labeled English.
 	minLanguageConfidence = 0.7
@@ -96,7 +101,6 @@ func buildSTT(cfg Config, opts ...stt.Option) *stt.StreamService {
 	c := newConnector(cfg)
 	c.cfg.warnLanguageSettings()
 	c.cfg.warnU3ProSettings()
-	c.cfg.warnTurnSettings()
 	svc := stt.NewStream("AssemblyAISTT", c, cfg.SampleRate, opts...)
 	svc.Events().Register(EventEndOfTurn, false)
 	// The connector reports through the service it drives.
@@ -108,7 +112,26 @@ func buildSTT(cfg Config, opts ...stt.Option) *stt.StreamService {
 // seeded.
 func newConnector(cfg Config) *connector {
 	cfg = cfg.withDefaults()
-	return &connector{cfg: cfg, live: newSTTSettings(cfg)}
+	live := newSTTSettings(cfg)
+	// Manual mode leaves the turn silences to the server: MaxTurnSilence is its
+	// only turn end, a fallback for when no ForceEndpoint arrives.
+	manual := usesManualMode(live, cfg.forceTurns())
+	if cfg.forceTurns() && !manual {
+		forceTurnSettings(live, isU3ProModel(cfg.Model))
+	}
+	return &connector{cfg: cfg, live: live, manualMode: manual}
+}
+
+// usesManualMode reports whether a session with these settings runs in mode
+// "manual". An explicit "manual" always does. With the mode unset, the
+// pipeline deciding the turns uses manual mode on a model that supports it,
+// except with speaker labels, where the server keeps its own turn detection.
+func usesManualMode(s *STTSettings, forceTurns bool) bool {
+	mode := s.Mode.Or("")
+	if mode == modeManual {
+		return true
+	}
+	return forceTurns && mode == "" && isManualModeModel(s.Model.Or("")) && !s.SpeakerLabels.Or(false)
 }
 
 // withDefaults fills the unset fields that have a default.
@@ -196,9 +219,6 @@ func newSTTSettings(cfg Config) *STTSettings {
 	s.VoiceFocus = optString(cfg.VoiceFocus)
 	s.VoiceFocusThreshold = optPtr(cfg.VoiceFocusThreshold)
 	s.Mode = optString(cfg.Mode)
-	if cfg.forceTurns() {
-		forceTurnSettings(s, isU3ProModel(cfg.Model))
-	}
 	return s
 }
 
@@ -206,33 +226,24 @@ func newSTTSettings(cfg Config) *STTSettings {
 // the pipeline's turn detection to decide where the turn ends; the VAD stop is
 // the ceiling. A U3 Pro model ends a turn on its minimum silence, 100 ms unless
 // set, with the maximum always matching it so the two do not both detect the
-// turn. Any other model has its semantic turn detection turned off and a
-// minimum silence of 160 ms.
+// turn; a maximum that was set is overridden, with a warning. Any other model
+// has its semantic turn detection turned off and a minimum silence of 160 ms.
+// It is not used in manual mode, which leaves the settings as given.
 func forceTurnSettings(s *STTSettings, u3Pro bool) {
 	if u3Pro {
 		silence := s.MinTurnSilence.Or(forcedMinTurnSilence)
+		if maxSilence, ok := s.MaxTurnSilence.Value(); ok {
+			slog.Warn("assemblyai: MaxTurnSilence is overridden to match MinTurnSilence while "+
+				"VADForceTurnEndpoint is on, so AssemblyAI and the pipeline do not both detect the turn; "+
+				"turn VADForceTurnEndpoint off to use it as it is",
+				"max_turn_silence", maxSilence, "sent", silence)
+		}
 		s.MinTurnSilence = settings.Set(silence)
 		s.MaxTurnSilence = settings.Set(silence)
 		return
 	}
 	s.EndOfTurnConfidenceThreshold = settings.Set(forcedUniversalEndOfTurnConfidence)
 	s.MinTurnSilence = settings.Set(forcedUniversalMinTurnSilence)
-}
-
-// warnTurnSettings reports a maximum turn silence that the pipeline deciding
-// the turns overrides.
-func (cfg *Config) warnTurnSettings() {
-	if !cfg.forceTurns() || !isU3ProModel(cfg.Model) || cfg.MaxTurnSilence == nil {
-		return
-	}
-	silence := forcedMinTurnSilence
-	if cfg.MinTurnSilence != nil {
-		silence = *cfg.MinTurnSilence
-	}
-	slog.Warn("assemblyai: MaxTurnSilence is overridden to match MinTurnSilence while "+
-		"VADForceTurnEndpoint is on, so AssemblyAI and the pipeline do not both detect the turn; "+
-		"turn VADForceTurnEndpoint off to use it as it is",
-		"max_turn_silence", *cfg.MaxTurnSilence, "sent", silence)
 }
 
 func boolOr(v *bool, def bool) bool {
@@ -264,11 +275,22 @@ type connector struct {
 	// svc is the service this connector drives, nil for one built outside
 	// NewSTT.
 	svc *stt.StreamService
+	// manualMode is whether sessions are opened in mode "manual". It is
+	// decided when the service is built: an update can leave it, not enter it.
+	// Read and changed on the session's loop, as live is.
+	manualMode bool
 
 	// mu guards the session configuration updates go out on, and the warnings
 	// given once.
 	mu     sync.Mutex
 	stream *stream
+
+	// bufMu guards buf, which the audio path and the drain share.
+	bufMu sync.Mutex
+	// buf holds the audio short of a whole chunk, and the audio that arrived
+	// while no connection was open. It belongs to the service, not to one
+	// session, so a reconnect sends what the session it replaces never did.
+	buf []byte
 	// agentContextWarned and languageCodesWarned keep a warning about a model
 	// that takes neither from repeating on every assistant turn or update.
 	agentContextWarned  bool
@@ -311,6 +333,7 @@ func (c *connector) PrepareSettings(delta any) error {
 	if !ok {
 		return nil
 	}
+	c.prepareModeSettings(d)
 	codes, ok := d.LanguageCodes.Value()
 	if !ok {
 		return nil
@@ -323,6 +346,32 @@ func (c *connector) PrepareSettings(delta any) error {
 	return nil
 }
 
+// prepareModeSettings drops what an update cannot do to manual mode. Outside
+// manual mode, the turn silences set for the pipeline deciding the turns would
+// end turns on every short pause, so a session cannot enter it. An explicit
+// "manual" stays, so what it cannot run with is dropped.
+func (c *connector) prepareModeSettings(d *STTSettings) {
+	mode, modeGiven := d.Mode.Value()
+	if modeGiven && mode == modeManual && !c.manualMode {
+		slog.Warn("assemblyai: ignoring the mode update, switching into \"manual\" is only " +
+			"supported when the service is built")
+		d.Mode = settings.Opt[string]{}
+		modeGiven = false
+	}
+	if c.live.Mode.Or("") != modeManual || (modeGiven && mode != modeManual) {
+		return
+	}
+	if d.SpeakerLabels.Or(false) {
+		slog.Warn("assemblyai: ignoring the speaker_labels update, mode \"manual\" doesn't support it yet")
+		d.SpeakerLabels = settings.Opt[bool]{}
+	}
+	if model, ok := d.Model.Value(); ok && !isManualModeModel(model) {
+		slog.Warn("assemblyai: ignoring the model update, mode \"manual\" isn't supported with it",
+			"model", model)
+		d.Model = settings.Opt[string]{}
+	}
+}
+
 // UpdateSettings applies a change the way AssemblyAI takes it. A change to a
 // setting it reads when a connection opens reopens the session, whose URL
 // carries the agent context and the declared languages as they stand too.
@@ -330,6 +379,12 @@ func (c *connector) PrepareSettings(delta any) error {
 // session in an UpdateConfiguration, and a new speaker format applies to the
 // next transcript.
 func (c *connector) UpdateSettings(_ context.Context, changed settings.Changed) (bool, error) {
+	if c.manualMode && !usesManualMode(c.live, c.cfg.forceTurns()) {
+		// A preset, a model without manual mode, or speaker labels left it.
+		// Each is a connection setting, so the reopen below applies this.
+		c.manualMode = false
+		forceTurnSettings(c.live, isU3ProModel(c.model()))
+	}
 	if len(changed.Except(fieldAgentContext, fieldLanguageCodes, fieldSpeakerFormat)) > 0 {
 		return true, nil
 	}
@@ -441,7 +496,7 @@ func (c *connector) sendUpdateConfiguration(fields map[string]any) {
 	if err != nil {
 		return
 	}
-	if err := s.conn.Write(s.ctx, websocket.MessageText, b); err != nil {
+	if _, err := s.conn.WriteIfOpen(s.ctx, websocket.MessageText, b); err != nil {
 		slog.Warn("assemblyai: sending UpdateConfiguration failed", "err", err)
 	}
 }
@@ -457,7 +512,7 @@ func (c *connector) forget(s *stream) {
 
 // buildQuery builds the streaming query string from the settings as they
 // stand. The U3 Pro-only settings are sent to U3 Pro models alone.
-func buildQuery(cfg *Config, s *STTSettings, sampleRate int) url.Values {
+func buildQuery(cfg *Config, s *STTSettings, manual bool, sampleRate int) url.Values {
 	q := url.Values{}
 	q.Set("sample_rate", strconv.Itoa(sampleRate))
 	q.Set("encoding", cfg.Encoding)
@@ -485,7 +540,11 @@ func buildQuery(cfg *Config, s *STTSettings, sampleRate int) url.Values {
 		query.SetIntOpt(q, "previous_context_n_turns", s.PreviousContextNTurns.Ptr())
 		query.SetStrOpt(q, "voice_focus", s.VoiceFocus.Or(""))
 		query.SetFloatOpt(q, "voice_focus_threshold", s.VoiceFocusThreshold.Ptr())
-		query.SetStrOpt(q, "mode", s.Mode.Or(""))
+		mode := s.Mode.Or("")
+		if manual {
+			mode = modeManual
+		}
+		query.SetStrOpt(q, "mode", mode)
 		if text, ok := s.AgentContext.Value(); ok {
 			q.Set(fieldAgentContext, clipAgentContext(text))
 		}
@@ -598,7 +657,7 @@ func resolveLanguage(l language.Language) string {
 func (c *connector) WebsocketOptions() wsservice.Options { return c.cfg.Websocket }
 
 func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, error) {
-	q := buildQuery(&c.cfg, c.live, sampleRate)
+	q := buildQuery(&c.cfg, c.live, c.manualMode, sampleRate)
 
 	conn, err := c.cfg.Websocket.Dial(ctx, c.cfg.BaseURL+"?"+q.Encode(), authHeader(c.cfg.APIKey), readLimit)
 	if err != nil {
@@ -606,7 +665,9 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 	}
 	s := &stream{
 		conn: conn, ctx: ctx, c: c, forceTurns: c.cfg.forceTurns(),
-		chunkSize: int(float64(sampleRate*2) * sttAudioChunk.Seconds()),
+		chunkSize:    int(float64(sampleRate*2) * sttAudioChunk.Seconds()),
+		minChunkSize: int(float64(sampleRate*2) * minAudioChunk.Seconds()),
+		silence:      silenceByte(c.cfg.Encoding),
 	}
 	c.mu.Lock()
 	c.stream = s
@@ -625,13 +686,12 @@ type stream struct {
 	// forceTurns is whether the pipeline decides where turns end (see
 	// Config.VADForceTurnEndpoint).
 	forceTurns bool
-	// chunkSize is how many bytes of audio go out per message.
-	chunkSize int
-
-	// mu guards buf, which the audio path and the drain share.
-	mu sync.Mutex
-	// buf holds audio short of a whole chunk.
-	buf []byte
+	// chunkSize is how many bytes of audio go out per message, and
+	// minChunkSize the fewest AssemblyAI accepts in one.
+	chunkSize    int
+	minChunkSize int
+	// silence is a byte of silence in the session's encoding.
+	silence byte
 
 	// Read loop only. endedTurns are the final results of the turns whose end
 	// is still to be announced with EventEndOfTurn, once they are pushed.
@@ -656,45 +716,102 @@ type turnMessage struct {
 	LanguageConfidence float64    `json:"language_confidence"`
 }
 
-// Send buffers the audio and sends it in binary frames of a fixed length.
+// BufferAudio holds audio that arrived while no session was open, implementing
+// stt.AudioBufferer: the next session sends it ahead of the audio after it.
+func (c *connector) BufferAudio(audio []byte) {
+	c.bufMu.Lock()
+	c.buf = append(c.buf, audio...)
+	c.bufMu.Unlock()
+}
+
+// Send buffers the audio and sends it in binary frames of a fixed length while
+// the connection is open.
 func (s *stream) Send(audio []byte) error {
 	if len(audio) == 0 {
 		return nil
 	}
+	c := s.c
+	c.BufferAudio(audio)
+	if s.conn.Closed() {
+		return nil
+	}
 	for {
-		s.mu.Lock()
-		s.buf = append(s.buf, audio...)
-		audio = nil
-		if s.chunkSize <= 0 || len(s.buf) < s.chunkSize {
-			s.mu.Unlock()
+		c.bufMu.Lock()
+		if s.chunkSize <= 0 || len(c.buf) < s.chunkSize {
+			c.bufMu.Unlock()
 			return nil
 		}
-		chunk := slices.Clone(s.buf[:s.chunkSize])
-		s.buf = s.buf[s.chunkSize:]
-		s.mu.Unlock()
-		if err := s.conn.Write(s.ctx, websocket.MessageBinary, chunk); err != nil {
-			return err
+		chunk := slices.Clone(c.buf[:s.chunkSize])
+		c.buf = c.buf[s.chunkSize:]
+		c.bufMu.Unlock()
+		sent, err := s.conn.WriteIfOpen(s.ctx, websocket.MessageBinary, chunk)
+		if err != nil {
+			// The audio is given up on, not the session: the next audio is
+			// sent again, and the read loop reports a session that is gone.
+			slog.Warn("assemblyai: send failed", "err", err)
+			return nil
+		}
+		if !sent {
+			return nil
 		}
 	}
 }
 
-// flush sends the audio held short of a whole chunk.
-func (s *stream) flush() error {
-	s.mu.Lock()
-	chunk := s.buf
-	s.buf = nil
-	s.mu.Unlock()
-	if len(chunk) == 0 {
+// sendTail sends the audio held since the last whole chunk. A tail shorter than
+// the shortest chunk AssemblyAI accepts stays held and starts the next chunk:
+// padding it would insert audio and shift the timestamp of every later word.
+func (s *stream) sendTail() error {
+	c := s.c
+	c.bufMu.Lock()
+	if len(c.buf) == 0 || len(c.buf) < s.minChunkSize {
+		c.bufMu.Unlock()
 		return nil
 	}
-	return s.conn.Write(s.ctx, websocket.MessageBinary, chunk)
+	tail := c.buf
+	c.buf = nil
+	c.bufMu.Unlock()
+	_, err := s.conn.WriteIfOpen(s.ctx, websocket.MessageBinary, tail)
+	return err
+}
+
+// sendLastTail sends the audio still held as the session ends. No audio
+// follows it, so a tail shorter than the shortest chunk AssemblyAI accepts is
+// padded with silence up to it. The audio stays held unless it went out.
+func (s *stream) sendLastTail() error {
+	c := s.c
+	c.bufMu.Lock()
+	tail := slices.Clone(c.buf)
+	c.bufMu.Unlock()
+	if len(tail) == 0 {
+		return nil
+	}
+	for len(tail) < s.minChunkSize {
+		tail = append(tail, s.silence)
+	}
+	sent, err := s.conn.WriteIfOpen(s.ctx, websocket.MessageBinary, tail)
+	if err == nil && sent {
+		c.bufMu.Lock()
+		c.buf = nil
+		c.bufMu.Unlock()
+	}
+	return err
+}
+
+// silenceByte is a byte of silence in encoding: mu-law codes silence as 0xff.
+func silenceByte(encoding string) byte {
+	if encoding == "pcm_mulaw" {
+		return 0xff
+	}
+	return 0
 }
 
 // Finalize asks AssemblyAI to end the turn now, with a ForceEndpoint, when the
 // pipeline's VAD reports the user stopped, implementing stt.Finalizer. Only
 // with VADForceTurnEndpoint: otherwise AssemblyAI decides where a turn ends.
 // The request is recorded with the service first, so the formatted turn that
-// answers it closes the utterance.
+// answers it closes the utterance. The audio held since the last whole chunk
+// goes out ahead of the ForceEndpoint, as the final covers only the audio sent
+// before it.
 func (s *stream) Finalize() error {
 	if !s.forceTurns || s.conn.Closed() {
 		return nil
@@ -702,7 +819,11 @@ func (s *stream) Finalize() error {
 	if s.c != nil && s.c.svc != nil {
 		s.c.svc.RequestFinalize()
 	}
-	return s.conn.Write(s.ctx, websocket.MessageText, []byte(`{"type":"ForceEndpoint"}`))
+	if err := s.sendTail(); err != nil {
+		return err
+	}
+	_, err := s.conn.WriteIfOpen(s.ctx, websocket.MessageText, []byte(`{"type":"ForceEndpoint"}`))
+	return err
 }
 
 // Recv reads the next Turn message and maps it to results. A turn is final once
@@ -747,31 +868,44 @@ func (s *stream) Recv() ([]stt.Result, error) {
 		default:
 			continue
 		}
-		if m.Transcript == "" {
-			continue
+		if res := s.turnResults(m, data); res != nil {
+			return res, nil
 		}
-		var raw map[string]any
-		_ = json.Unmarshal(data, &raw)
-		lang := turnLanguage(m)
-		if !s.finalTurn(m) {
-			return []stt.Result{{Text: m.Transcript, Language: lang, Raw: raw}}, nil
-		}
-		res := turnRuns(m)
-		for i := range res {
-			res[i].Language, res[i].Raw = lang, raw
-		}
-		last := &res[len(res)-1]
-		if s.forceTurns {
-			// The pipeline decides where the turn ends: the turn closes the
-			// utterance only as the answer to a ForceEndpoint.
-			last.EndOfTurn = false
-			last.FromFinalize = m.TurnIsFormatted
-		} else {
-			last.Speech = stt.SpeechStopped
-		}
-		s.endedTurns = append(s.endedTurns, res)
-		return res, nil
 	}
+}
+
+// turnResults maps a Turn message to results, nil for one that carries none.
+func (s *stream) turnResults(m turnMessage, data []byte) []stt.Result {
+	if m.Transcript == "" {
+		// A ForceEndpoint gets a final even when nothing was said since the
+		// last one. It still confirms the finalize, so the user turn does not
+		// wait out the STT timeout for a transcript that is not coming.
+		if s.forceTurns && s.finalTurn(m) {
+			return []stt.Result{{Final: true, FromFinalize: true, PushFinalized: true}}
+		}
+		return nil
+	}
+	var raw map[string]any
+	_ = json.Unmarshal(data, &raw)
+	lang := turnLanguage(m)
+	if !s.finalTurn(m) {
+		return []stt.Result{{Text: m.Transcript, Language: lang, Raw: raw}}
+	}
+	res := turnRuns(m)
+	for i := range res {
+		res[i].Language, res[i].Raw = lang, raw
+	}
+	last := &res[len(res)-1]
+	if s.forceTurns {
+		// The pipeline decides where the turn ends: the turn closes the
+		// utterance only as the answer to a ForceEndpoint.
+		last.EndOfTurn = false
+		last.FromFinalize = m.TurnIsFormatted
+	} else {
+		last.Speech = stt.SpeechStopped
+	}
+	s.endedTurns = append(s.endedTurns, res)
+	return res
 }
 
 // announceEndedTurns fires EventEndOfTurn for each turn pushed since the last
@@ -861,21 +995,38 @@ func assignedSpeaker(label string) string {
 	return label
 }
 
-// Drain terminates the session, implementing stt.Drainer: it sends Terminate
-// while the socket is still open, and asks the service to wait up to
+// Drain terminates the session, implementing stt.Drainer: while the socket is
+// still open it sends the audio still held and Terminate, and asks the service to wait up to
 // terminationTimeout for the Termination that acknowledges it. The turns that
 // arrive meanwhile are still read, and the Termination ends the read, which
 // ends the wait early. The service drains every session it ends deliberately,
 // whether the pipeline stops or is canceled.
 func (s *stream) Drain() (time.Duration, error) {
 	s.terminating.Store(true)
-	if err := s.flush(); err != nil {
-		return 0, err
+	if s.conn.Closed() {
+		return 0, nil
 	}
-	if err := s.conn.Write(s.ctx, websocket.MessageText, []byte(`{"type":"Terminate"}`)); err != nil {
-		return 0, err
+	err := s.sendLastTail()
+	sent := false
+	if err == nil {
+		sent, err = s.conn.WriteIfOpen(s.ctx, websocket.MessageText, []byte(`{"type":"Terminate"}`))
+	}
+	if err != nil {
+		if s.c != nil && s.c.svc != nil {
+			s.c.svc.PushError(s.ctx, "Error terminating session: "+err.Error(), err)
+		}
+		return 0, nil
+	}
+	if !sent {
+		return 0, nil
 	}
 	return terminationTimeout, nil
+}
+
+// DrainTimedOut reports a Termination that did not arrive within
+// terminationTimeout, implementing stt.DrainTimeoutReporter.
+func (s *stream) DrainTimedOut() {
+	slog.Warn("assemblyai: timed out waiting for termination message from server")
 }
 
 // Close closes the socket. The session is terminated by Drain as the service
@@ -905,6 +1056,8 @@ var (
 	_ stt.LanguageNamer          = (*connector)(nil)
 	_ stt.AssistantTurnProcessor = (*connector)(nil)
 	_ stt.Describer              = (*connector)(nil)
+	_ stt.AudioBufferer          = (*connector)(nil)
 	_ stt.Finalizer              = (*stream)(nil)
 	_ stt.Drainer                = (*stream)(nil)
+	_ stt.DrainTimeoutReporter   = (*stream)(nil)
 )

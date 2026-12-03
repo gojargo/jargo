@@ -37,6 +37,7 @@ func sttMessage(t *testing.T, raw string) sttServerMessage {
 }
 
 func TestInterimTranscriptionsAreInterimResults(t *testing.T) {
+	t.Parallel()
 	var got []stt.Result
 	for _, raw := range []string{
 		`{"serverContent":{"interimInputTranscription":{"text":"hello"}}}`,
@@ -51,6 +52,7 @@ func TestInterimTranscriptionsAreInterimResults(t *testing.T) {
 }
 
 func TestInputTranscriptionIsAFinalizedResult(t *testing.T) {
+	t.Parallel()
 	var got []stt.Result
 	for _, raw := range []string{
 		`{"serverContent":{"interimInputTranscription":{"text":"hello"}}}`,
@@ -70,6 +72,7 @@ func TestInputTranscriptionIsAFinalizedResult(t *testing.T) {
 }
 
 func TestEmptyAndMissingTranscriptionsAreIgnored(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{
 		`{"serverContent":{"interimInputTranscription":{"text":""}}}`,
 		`{"serverContent":{"inputTranscription":{"text":""}}}`,
@@ -82,6 +85,7 @@ func TestEmptyAndMissingTranscriptionsAreIgnored(t *testing.T) {
 }
 
 func TestTranscriptionLanguageCodes(t *testing.T) {
+	t.Parallel()
 	hola := sttMessage(t, `{"serverContent":{"inputTranscription":{"text":"hola","languageCode":"es-ES"}}}`)
 	unknown := sttMessage(t, `{"serverContent":{"inputTranscription":{"text":"??","languageCode":"not-a-language"}}}`)
 	if got := hola.results()[0].Language; got != "es-ES" {
@@ -93,6 +97,7 @@ func TestTranscriptionLanguageCodes(t *testing.T) {
 }
 
 func TestSetupDefaultsToLanguageAuto(t *testing.T) {
+	t.Parallel()
 	setup := sttConnectorWith(STTConfig{}).setup()["setup"].(map[string]any) //nolint:forcetypeassert // built here
 	want := map[string]any{
 		"model":                   "models/gemini-3.5-transcribe-live",
@@ -109,6 +114,7 @@ func TestSetupDefaultsToLanguageAuto(t *testing.T) {
 }
 
 func TestTranscriptionConfig(t *testing.T) {
+	t.Parallel()
 	on, off := true, false
 	hints := func(codes ...string) map[string]any {
 		return map[string]any{"languageHints": map[string]any{"languageCodes": codes}}
@@ -144,6 +150,7 @@ func TestTranscriptionConfig(t *testing.T) {
 }
 
 func TestUpdateSettingsReopensOnlyOnAChange(t *testing.T) {
+	t.Parallel()
 	c := sttConnectorWith(STTConfig{})
 	if reopen, _ := c.UpdateSettings(context.Background(), settings.Changed{"languages": nil}); !reopen {
 		t.Error("a change did not reopen the session")
@@ -154,6 +161,7 @@ func TestUpdateSettingsReopensOnlyOnAChange(t *testing.T) {
 }
 
 func TestLanguagesUpdateFromPlainData(t *testing.T) {
+	t.Parallel()
 	c := sttConnectorWith(STTConfig{})
 	delta := &STTSettings{}
 	if err := settings.FromMap(delta, map[string]any{"languages": []any{"fr"}, "mode": "SMART"}); err != nil {
@@ -263,6 +271,7 @@ func audioSent(t *testing.T, msg map[string]any) (data []byte, mimeType string) 
 }
 
 func TestAudioIsStreamedContinuously(t *testing.T) {
+	t.Parallel()
 	f := newFakeLiveSTT(t)
 	s := connectFake(t, f)
 	for _, chunk := range [][]byte{{1, 2}, {3, 4}} {
@@ -285,6 +294,7 @@ func TestAudioIsStreamedContinuously(t *testing.T) {
 }
 
 func TestFinalizeSendsAudioStreamEnd(t *testing.T) {
+	t.Parallel()
 	f := newFakeLiveSTT(t)
 	s := connectFake(t, f)
 	fin, ok := s.(stt.Finalizer)

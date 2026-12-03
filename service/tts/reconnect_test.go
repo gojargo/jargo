@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -58,51 +59,53 @@ func (s *reconnectingSynth) contextIDs() []string {
 // whose audio already received still plays, and speaks the rest of the turn
 // under a new context ID the new connection opens fresh.
 func TestReplacingTheConnectionMovesTheTurnToANewContext(t *testing.T) {
-	syn := &reconnectingSynth{}
-	base := tts.New("ReconnectingTTS", syn)
-	task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	var mu sync.Mutex
-	audio := 0
-	ended := make(chan struct{})
-	var once sync.Once
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		switch f.(type) {
-		case *frames.TTSAudioRawFrame:
-			mu.Lock()
-			audio++
-			mu.Unlock()
-		case *frames.LLMFullResponseEndFrame:
-			once.Do(func() { close(ended) })
+	synctest.Test(t, func(t *testing.T) {
+		syn := &reconnectingSynth{}
+		base := tts.New("ReconnectingTTS", syn)
+		task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		var mu sync.Mutex
+		audio := 0
+		ended := make(chan struct{})
+		var once sync.Once
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			switch f.(type) {
+			case *frames.TTSAudioRawFrame:
+				mu.Lock()
+				audio++
+				mu.Unlock()
+			case *frames.LLMFullResponseEndFrame:
+				once.Do(func() { close(ended) })
+			}
+		})
+		done := make(chan error, 1)
+		go func() { done <- task.Run(context.Background(), workers.Params{}) }()
+		t.Cleanup(func() {
+			task.Cancel(context.Background(), "")
+			<-done
+		})
+
+		task.QueueFrame(frames.NewLLMFullResponseStartFrame())
+		task.QueueFrame(frames.NewLLMTextFrame("First sentence. Second sentence. "))
+		task.QueueFrame(frames.NewLLMFullResponseEndFrame())
+
+		// Well inside the stop-frame timeout: the context the old connection left
+		// open is closed, not waited out.
+		select {
+		case <-ended:
+		case <-time.After(2 * time.Second):
+			t.Fatal("the reply never finished: a context left open on the old connection held it")
+		}
+
+		ids := syn.contextIDs()
+		if len(ids) != 2 || ids[0] == ids[1] {
+			t.Errorf("context IDs = %v, want the second sentence on a new one", ids)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if audio != 2 {
+			t.Errorf("audio frames = %d, want both, the old connection's included", audio)
 		}
 	})
-	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
-	t.Cleanup(func() {
-		task.Cancel(context.Background(), "")
-		<-done
-	})
-
-	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
-	task.QueueFrame(frames.NewLLMTextFrame("First sentence. Second sentence. "))
-	task.QueueFrame(frames.NewLLMFullResponseEndFrame())
-
-	// Well inside the stop-frame timeout: the context the old connection left
-	// open is closed, not waited out.
-	select {
-	case <-ended:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the reply never finished: a context left open on the old connection held it")
-	}
-
-	ids := syn.contextIDs()
-	if len(ids) != 2 || ids[0] == ids[1] {
-		t.Errorf("context IDs = %v, want the second sentence on a new one", ids)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if audio != 2 {
-		t.Errorf("audio frames = %d, want both, the old connection's included", audio)
-	}
 }

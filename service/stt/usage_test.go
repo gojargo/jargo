@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -119,17 +120,19 @@ func (tr *speakingHalfRateTranscriber) Transcribe(ctx context.Context, audio []b
 // over at another rate: it is billed on how long it lasts, which resampling
 // does not change.
 func TestSegmentUsageMeasuresTheAudioOfAResampledSegment(t *testing.T) {
-	svc := stt.NewSegment("FakeSTT", &speakingHalfRateTranscriber{}, 16000)
-	svc.SetTrailingSilence(0)
+	synctest.Test(t, func(t *testing.T) {
+		svc := stt.NewSegment("FakeSTT", &speakingHalfRateTranscriber{}, 16000)
+		svc.SetTrailingSilence(0)
 
-	got := collectSTTUsage(t, svc, true)
-	if len(got) != 1 {
-		t.Fatalf("got %d STT usage reports, want 1", len(got))
-	}
-	// 32000 bytes of 16-bit mono at 16 kHz is one second of audio, at any rate.
-	if got[0].Value.AudioSeconds != 1 {
-		t.Errorf("audio seconds = %v, want 1", got[0].Value.AudioSeconds)
-	}
+		got := collectSTTUsage(t, svc, true)
+		if len(got) != 1 {
+			t.Fatalf("got %d STT usage reports, want 1", len(got))
+		}
+		// 32000 bytes of 16-bit mono at 16 kHz is one second of audio, at any rate.
+		if got[0].Value.AudioSeconds != 1 {
+			t.Errorf("audio seconds = %v, want 1", got[0].Value.AudioSeconds)
+		}
+	})
 }
 
 // TestSegmentUsageIncludesTheTrailingSilence covers the padding being part of

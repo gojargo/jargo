@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+	"testing/synctest"
 
 	"github.com/gojargo/jargo/frames"
 )
@@ -63,51 +64,57 @@ func wireData(t *testing.T, m Message) map[string]any {
 }
 
 func TestADiarizedTranscriptionCarriesItsSpeaker(t *testing.T) {
-	f := frames.NewTranscriptionFrame("Mine is the banana.", "", "now")
-	f.Speaker = speaker
-	msgs := transcriptionMessagesFor(f)
+	synctest.Test(t, func(t *testing.T) {
+		f := frames.NewTranscriptionFrame("Mine is the banana.", "", "now")
+		f.Speaker = speaker
+		msgs := transcriptionMessagesFor(f)
 
-	if len(msgs) != 2 {
-		t.Fatalf("sent %+v, want a user-input and an stt-raw-text", msgs)
-	}
-	want := map[string]any{"label": "B", "number": float64(2)}
-	for _, m := range msgs {
-		if got := wireData(t, m)["speaker"]; !reflect.DeepEqual(got, want) {
-			t.Errorf("%s speaker = %v, want %v", m.Type, got, want)
+		if len(msgs) != 2 {
+			t.Fatalf("sent %+v, want a user-input and an stt-raw-text", msgs)
 		}
-	}
+		want := map[string]any{"label": "B", "number": float64(2)}
+		for _, m := range msgs {
+			if got := wireData(t, m)["speaker"]; !reflect.DeepEqual(got, want) {
+				t.Errorf("%s speaker = %v, want %v", m.Type, got, want)
+			}
+		}
+	})
 }
 
 func TestAnInterimTranscriptionCarriesItsSpeaker(t *testing.T) {
-	f := frames.NewInterimTranscriptionFrame("Mine is", "", "now")
-	f.Speaker = speaker
-	msgs := transcriptionMessagesFor(f)
+	synctest.Test(t, func(t *testing.T) {
+		f := frames.NewInterimTranscriptionFrame("Mine is", "", "now")
+		f.Speaker = speaker
+		msgs := transcriptionMessagesFor(f)
 
-	if len(msgs) != 2 {
-		t.Fatalf("sent %+v, want a user-input and an stt-raw-text", msgs)
-	}
-	for _, m := range msgs {
-		if final := wireData(t, m)["final"]; final != false {
-			t.Errorf("%s final = %v, want false", m.Type, final)
+		if len(msgs) != 2 {
+			t.Fatalf("sent %+v, want a user-input and an stt-raw-text", msgs)
 		}
-		if got := speakerOf(t, m); got != speaker {
-			t.Errorf("%s speaker = %v, want %v", m.Type, got, speaker)
+		for _, m := range msgs {
+			if final := wireData(t, m)["final"]; final != false {
+				t.Errorf("%s final = %v, want false", m.Type, final)
+			}
+			if got := speakerOf(t, m); got != speaker {
+				t.Errorf("%s speaker = %v, want %v", m.Type, got, speaker)
+			}
 		}
-	}
+	})
 }
 
 func TestATranscriptionWithoutASpeakerSendsNone(t *testing.T) {
-	msgs := transcriptionMessagesFor(frames.NewTranscriptionFrame("Hello.", "", "now"))
+	synctest.Test(t, func(t *testing.T) {
+		msgs := transcriptionMessagesFor(frames.NewTranscriptionFrame("Hello.", "", "now"))
 
-	if len(msgs) != 2 {
-		t.Fatalf("sent %+v, want a user-input and an stt-raw-text", msgs)
-	}
-	for _, m := range msgs {
-		if got := speakerOf(t, m); got != nil {
-			t.Errorf("%s speaker = %v, want none", m.Type, got)
+		if len(msgs) != 2 {
+			t.Fatalf("sent %+v, want a user-input and an stt-raw-text", msgs)
 		}
-		if _, ok := wireData(t, m)["speaker"]; ok {
-			t.Errorf("%s wire data carries a speaker, want it left out", m.Type)
+		for _, m := range msgs {
+			if got := speakerOf(t, m); got != nil {
+				t.Errorf("%s speaker = %v, want none", m.Type, got)
+			}
+			if _, ok := wireData(t, m)["speaker"]; ok {
+				t.Errorf("%s wire data carries a speaker, want it left out", m.Type)
+			}
 		}
-	}
+	})
 }

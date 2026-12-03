@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -75,87 +76,93 @@ func (o *settingUpObserver) OnPushFrame(processor.FramePushed) {
 // The observers a worker starts with are set up once, with a task manager,
 // before anything is reported to them.
 func TestObserversAreSetUpBeforeThePipelineReportsToThem(t *testing.T) {
-	o := newSettingUpObserver(false)
-	w := pipeline.NewWorker(pipeline.New(newStartRecorder(time.Now(), 0)), pipeline.WorkerConfig{
-		Observers: []processor.Observer{o},
-	})
-	done := runTask(t, w)
-	w.QueueFrame(frames.NewEndFrame())
-	waitDoneWithin(t, done, 5*time.Second)
+	synctest.Test(t, func(t *testing.T) {
+		o := newSettingUpObserver(false)
+		w := pipeline.NewWorker(pipeline.New(newStartRecorder(time.Now(), 0)), pipeline.WorkerConfig{
+			Observers: []processor.Observer{o},
+		})
+		done := runTask(t, w)
+		w.QueueFrame(frames.NewEndFrame())
+		waitDoneWithin(t, done, 5*time.Second)
 
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.calls != 1 {
-		t.Errorf("the observer was set up %d times, want once", o.calls)
-	}
-	if o.tm == nil {
-		t.Error("the observer was set up without a task manager")
-	}
-	if o.pushes == 0 {
-		t.Fatal("the observer heard of no push")
-	}
-	if o.beforeSetUp != 0 {
-		t.Errorf("the observer heard of %d pushes before it was set up, want none", o.beforeSetUp)
-	}
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		if o.calls != 1 {
+			t.Errorf("the observer was set up %d times, want once", o.calls)
+		}
+		if o.tm == nil {
+			t.Error("the observer was set up without a task manager")
+		}
+		if o.pushes == 0 {
+			t.Fatal("the observer heard of no push")
+		}
+		if o.beforeSetUp != 0 {
+			t.Errorf("the observer heard of %d pushes before it was set up, want none", o.beforeSetUp)
+		}
+	})
 }
 
 // An observer that blocks while setting up keeps the pipeline from starting:
 // the setup timeout gives up on it, and the run ends without the StartFrame
 // reaching any processor.
 func TestAnObserverBlockingItsSetupTimesTheSetupOut(t *testing.T) {
-	o := newSettingUpObserver(true)
-	defer close(o.release)
-	recorder := newStartRecorder(time.Now(), 0)
-	w := pipeline.NewWorker(pipeline.New(recorder), pipeline.WorkerConfig{
-		Observers:    []processor.Observer{o},
-		SetupTimeout: 100 * time.Millisecond,
-	})
-	var timeouts atomic.Int64
-	event.OnSignal(&w.Registry, pipeline.EventSetupTimeout, func(context.Context) {
-		timeouts.Add(1)
-	})
+	synctest.Test(t, func(t *testing.T) {
+		o := newSettingUpObserver(true)
+		defer close(o.release)
+		recorder := newStartRecorder(time.Now(), 0)
+		w := pipeline.NewWorker(pipeline.New(recorder), pipeline.WorkerConfig{
+			Observers:    []processor.Observer{o},
+			SetupTimeout: 100 * time.Millisecond,
+		})
+		var timeouts atomic.Int64
+		event.OnSignal(&w.Registry, pipeline.EventSetupTimeout, func(context.Context) {
+			timeouts.Add(1)
+		})
 
-	waitDoneWithin(t, runTask(t, w), 5*time.Second)
+		waitDoneWithin(t, runTask(t, w), 5*time.Second)
 
-	if got := timeouts.Load(); got != 1 {
-		t.Errorf("the setup timeout was reported %d times, want once", got)
-	}
-	if _, ok := recorder.startedAt(); ok {
-		t.Error("the pipeline started though an observer never finished setting up")
-	}
-	o.mu.Lock()
-	canceled := o.canceled
-	o.mu.Unlock()
-	if !canceled {
-		t.Error("the observer's setup was not told to stop")
-	}
-	if !w.HasFinished() {
-		t.Error("HasFinished() = false, want true")
-	}
-	mustBeStopped(t, w)
+		if got := timeouts.Load(); got != 1 {
+			t.Errorf("the setup timeout was reported %d times, want once", got)
+		}
+		if _, ok := recorder.startedAt(); ok {
+			t.Error("the pipeline started though an observer never finished setting up")
+		}
+		o.mu.Lock()
+		canceled := o.canceled
+		o.mu.Unlock()
+		if !canceled {
+			t.Error("the observer's setup was not told to stop")
+		}
+		if !w.HasFinished() {
+			t.Error("HasFinished() = false, want true")
+		}
+		mustBeStopped(t, w)
+	})
 }
 
 // An observer the worker starts with that fails to set up ends the run with its
 // error, before the pipeline starts.
 func TestAnObserverFailingItsSetupEndsTheRun(t *testing.T) {
-	o := newSettingUpObserver(false)
-	o.err = errNoSink
-	recorder := newStartRecorder(time.Now(), 0)
-	w := pipeline.NewWorker(pipeline.New(recorder), pipeline.WorkerConfig{
-		Observers: []processor.Observer{o},
-	})
+	synctest.Test(t, func(t *testing.T) {
+		o := newSettingUpObserver(false)
+		o.err = errNoSink
+		recorder := newStartRecorder(time.Now(), 0)
+		w := pipeline.NewWorker(pipeline.New(recorder), pipeline.WorkerConfig{
+			Observers: []processor.Observer{o},
+		})
 
-	var err error
-	select {
-	case err = <-runTask(t, w):
-	case <-time.After(5 * time.Second):
-		t.Fatal("the run did not end")
-	}
-	if !errors.Is(err, errNoSink) {
-		t.Errorf("Run() = %v, want the observer's error", err)
-	}
-	if _, ok := recorder.startedAt(); ok {
-		t.Error("the pipeline started though an observer failed to set up")
-	}
-	mustBeStopped(t, w)
+		var err error
+		select {
+		case err = <-runTask(t, w):
+		case <-time.After(5 * time.Second):
+			t.Fatal("the run did not end")
+		}
+		if !errors.Is(err, errNoSink) {
+			t.Errorf("Run() = %v, want the observer's error", err)
+		}
+		if _, ok := recorder.startedAt(); ok {
+			t.Error("the pipeline started though an observer failed to set up")
+		}
+		mustBeStopped(t, w)
+	})
 }

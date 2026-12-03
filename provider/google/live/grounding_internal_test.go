@@ -36,6 +36,7 @@ func searchFrames(c *capture) []*googleframes.LLMSearchResponseFrame {
 // against the whole answer, with each page and the parts of the answer it
 // supports.
 func TestGroundingWithTheAnswerIsReportedAtTheEndOfTheTurn(t *testing.T) {
+	t.Parallel()
 	s, sink := newTestService(t)
 	ctx := context.Background()
 
@@ -76,6 +77,7 @@ func TestGroundingWithTheAnswerIsReportedAtTheEndOfTheTurn(t *testing.T) {
 
 // Grounding on its own is reported at once.
 func TestGroundingOnItsOwnIsReportedAtOnce(t *testing.T) {
+	t.Parallel()
 	s, sink := newTestService(t)
 	s.handle(context.Background(), decode(t, `{"serverContent":{"groundingMetadata":`+groundingJSON+`}}`))
 	if n := len(searchFrames(sink)); n != 1 {

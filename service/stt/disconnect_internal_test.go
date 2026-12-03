@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/pipeline"
@@ -123,30 +124,34 @@ func waitForRun(t *testing.T, done <-chan struct{}) {
 // is over, before the session is closed.
 func TestAGracefulEndTellsTheProviderTheAudioIsOver(t *testing.T) {
 	t.Parallel()
-	st := newClosingStream()
-	task, done := runClosing(t, st)
+	synctest.Test(t, func(t *testing.T) {
+		st := newClosingStream()
+		task, done := runClosing(t, st)
 
-	task.StopWhenDone()
-	waitForRun(t, done)
+		task.StopWhenDone()
+		waitForRun(t, done)
 
-	if steps, _, _ := st.record(); !reflect.DeepEqual(steps, []string{"stop", "close"}) {
-		t.Errorf("teardown = %v, want the provider told the audio is over, then the session closed", steps)
-	}
+		if steps, _, _ := st.record(); !reflect.DeepEqual(steps, []string{"stop", "close"}) {
+			t.Errorf("teardown = %v, want the provider told the audio is over, then the session closed", steps)
+		}
+	})
 }
 
 // A cancel closes the session without telling the provider the audio is over:
 // nothing waits on what it would answer.
 func TestACancelClosesWithoutTellingTheProviderTheAudioIsOver(t *testing.T) {
 	t.Parallel()
-	st := newClosingStream()
-	task, done := runClosing(t, st)
+	synctest.Test(t, func(t *testing.T) {
+		st := newClosingStream()
+		task, done := runClosing(t, st)
 
-	task.Cancel(context.Background(), "the caller hung up")
-	waitForRun(t, done)
+		task.Cancel(context.Background(), "the caller hung up")
+		waitForRun(t, done)
 
-	if steps, _, _ := st.record(); !reflect.DeepEqual(steps, []string{"close"}) {
-		t.Errorf("teardown = %v, want the session closed and nothing else", steps)
-	}
+		if steps, _, _ := st.record(); !reflect.DeepEqual(steps, []string{"close"}) {
+			t.Errorf("teardown = %v, want the session closed and nothing else", steps)
+		}
+	})
 }
 
 // The session is closed while its context is live and its read still pending,
@@ -154,19 +159,21 @@ func TestACancelClosesWithoutTellingTheProviderTheAudioIsOver(t *testing.T) {
 // then is the read ended.
 func TestASessionIsClosedBeforeItsReadIsEnded(t *testing.T) {
 	t.Parallel()
-	st := newClosingStream()
-	task, done := runClosing(t, st)
+	synctest.Test(t, func(t *testing.T) {
+		st := newClosingStream()
+		task, done := runClosing(t, st)
 
-	task.StopWhenDone()
-	waitForRun(t, done)
+		task.StopWhenDone()
+		waitForRun(t, done)
 
-	_, ctxLive, reading := st.record()
-	if !ctxLive {
-		t.Error("the session's context had ended before it was closed")
-	}
-	if !reading {
-		t.Error("the session's read had ended before it was closed")
-	}
+		_, ctxLive, reading := st.record()
+		if !ctxLive {
+			t.Error("the session's context had ended before it was closed")
+		}
+		if !reading {
+			t.Error("the session's read had ended before it was closed")
+		}
+	})
 }
 
 // drainingStream is a closingStream whose provider answers the end of a session
@@ -215,27 +222,29 @@ func (c *reopeningConnector) opened() []*closingStream {
 // stop, so the provider is not told the audio is over.
 func TestASettingsReopenDrainsTheSessionItReplaces(t *testing.T) {
 	t.Parallel()
-	conn := &reopeningConnector{}
-	svc := NewStream("FakeSTT", conn, 16000)
-	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
-	done := make(chan struct{})
-	go func() {
-		_ = task.Run(context.Background(), workers.Params{})
-		close(done)
-	}()
-	waitFor(t, "the session to be read", func() bool {
-		s := conn.opened()
-		return len(s) == 1 && s[0].isReading()
+	synctest.Test(t, func(t *testing.T) {
+		conn := &reopeningConnector{}
+		svc := NewStream("FakeSTT", conn, 16000)
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
+		done := make(chan struct{})
+		go func() {
+			_ = task.Run(context.Background(), workers.Params{})
+			close(done)
+		}()
+		waitFor(t, "the session to be read", func() bool {
+			s := conn.opened()
+			return len(s) == 1 && s[0].isReading()
+		})
+
+		task.QueueFrame(updateFrame(t, "model", "another"))
+		waitFor(t, "the session to be replaced", func() bool { return len(conn.opened()) == 2 })
+		task.StopWhenDone()
+		waitForRun(t, done)
+
+		if steps, _, _ := conn.opened()[0].record(); !reflect.DeepEqual(steps, []string{"drain", "close"}) {
+			t.Errorf("the replaced session's teardown = %v, want it drained, then closed", steps)
+		}
 	})
-
-	task.QueueFrame(updateFrame(t, "model", "another"))
-	waitFor(t, "the session to be replaced", func() bool { return len(conn.opened()) == 2 })
-	task.StopWhenDone()
-	waitForRun(t, done)
-
-	if steps, _, _ := conn.opened()[0].record(); !reflect.DeepEqual(steps, []string{"drain", "close"}) {
-		t.Errorf("the replaced session's teardown = %v, want it drained, then closed", steps)
-	}
 }
 
 // lingeringStream is a closingStream whose provider asks for a drain window and
@@ -263,28 +272,30 @@ func (c *lingeringConnector) Connect(ctx context.Context, _ int) (Stream, error)
 // -race.
 func TestADrainThatRunsOutLeavesNothingToRaceTheReopen(t *testing.T) {
 	t.Parallel()
-	conn := &lingeringConnector{}
-	svc := NewStream("FakeSTT", conn, 16000)
-	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
-	done := make(chan struct{})
-	go func() {
-		_ = task.Run(context.Background(), workers.Params{})
-		close(done)
-	}()
-	defer func() {
-		task.StopWhenDone()
-		waitForRun(t, done)
-	}()
+	synctest.Test(t, func(t *testing.T) {
+		conn := &lingeringConnector{}
+		svc := NewStream("FakeSTT", conn, 16000)
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
+		done := make(chan struct{})
+		go func() {
+			_ = task.Run(context.Background(), workers.Params{})
+			close(done)
+		}()
+		defer func() {
+			task.StopWhenDone()
+			waitForRun(t, done)
+		}()
 
-	for i := 1; i <= 20; i++ {
-		waitFor(t, "the session to be read", func() bool {
+		for i := 1; i <= 20; i++ {
+			waitFor(t, "the session to be read", func() bool {
+				s := conn.opened()
+				return len(s) == i && s[i-1].isReading()
+			})
+			task.QueueFrame(updateFrame(t, "model", fmt.Sprintf("model-%d", i)))
+		}
+		waitFor(t, "the last session to be read", func() bool {
 			s := conn.opened()
-			return len(s) == i && s[i-1].isReading()
+			return len(s) == 21 && s[20].isReading()
 		})
-		task.QueueFrame(updateFrame(t, "model", fmt.Sprintf("model-%d", i)))
-	}
-	waitFor(t, "the last session to be read", func() bool {
-		s := conn.opened()
-		return len(s) == 21 && s[20].isReading()
 	})
 }

@@ -27,6 +27,7 @@ func refusingServer(t *testing.T, status int, reason string) string {
 // refusing the handshake reaches the error, which keeps the status it is
 // classified by.
 func TestFluxSTTRefusalReportsDeepgramsReason(t *testing.T) {
+	t.Parallel()
 	reason := "eot_threshold must be between 0.5 and 1, inclusive."
 	c := newFluxConnector(FluxConfig{
 		APIKey: "k", Model: defaultFluxModel,

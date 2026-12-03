@@ -15,6 +15,7 @@ import (
 // TestQueryDefaults checks the opinionated Deepgram params are omitted when
 // unset, so Deepgram's own defaults apply.
 func TestQueryDefaults(t *testing.T) {
+	t.Parallel()
 	cfg := Config{
 		APIKey:   "k",
 		Model:    defaultSTTModel,
@@ -50,6 +51,7 @@ func queryFor(cfg Config) url.Values {
 // A parameter jargo does not model still reaches Deepgram through the extra
 // query, alongside the modeled ones.
 func TestUnknownParamsStayInTheExtraQueryAndReachTheSession(t *testing.T) {
+	t.Parallel()
 	q := queryFor(Config{Numerals: new(true), ExtraQuery: map[string]string{"custom_param": "test"}})
 
 	if q.Get("numerals") != "true" {
@@ -62,6 +64,7 @@ func TestUnknownParamsStayInTheExtraQueryAndReachTheSession(t *testing.T) {
 
 // Without a version the parameter is left off, so Deepgram picks the default.
 func TestVersionOmittedByDefault(t *testing.T) {
+	t.Parallel()
 	if q := queryFor(Config{}); q.Has("version") {
 		t.Errorf("version = %q, want it omitted", q.Get("version"))
 	}
@@ -69,6 +72,7 @@ func TestVersionOmittedByDefault(t *testing.T) {
 
 // A version set pins the model version the session transcribes with.
 func TestVersionForwardedWhenSet(t *testing.T) {
+	t.Parallel()
 	if got := queryFor(Config{Version: "2021-03-17.0"}).Get("version"); got != "2021-03-17.0" {
 		t.Errorf("version = %q, want 2021-03-17.0", got)
 	}
@@ -76,6 +80,7 @@ func TestVersionForwardedWhenSet(t *testing.T) {
 
 // A version passed through the extra query pins the model the same way.
 func TestVersionForwardedFromTheExtraQuery(t *testing.T) {
+	t.Parallel()
 	q := queryFor(Config{ExtraQuery: map[string]string{"version": "2021-03-17.0"}})
 	if got := q["version"]; len(got) != 1 || got[0] != "2021-03-17.0" {
 		t.Errorf("version = %v, want [2021-03-17.0]", got)
@@ -85,6 +90,7 @@ func TestVersionForwardedFromTheExtraQuery(t *testing.T) {
 // Everything the session yields but a transcript is dropped, and the reader
 // carries on to the next message rather than ending the session over it.
 func TestRecvSkipsWhatCarriesNoTranscript(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -143,6 +149,7 @@ func TestRecvSkipsWhatCarriesNoTranscript(t *testing.T) {
 // out ahead of it. The answer still has to reach the service: it is what says
 // the transcript already sent closed the utterance.
 func TestRecvKeepsAnEmptyFinalizeAnswer(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -177,6 +184,7 @@ func TestRecvKeepsAnEmptyFinalizeAnswer(t *testing.T) {
 // A message that does not parse ends the session rather than being read past:
 // the session is speaking in something other than what was agreed.
 func TestRecvEndsTheSessionOnAMessageThatDoesNotParse(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, nil)
 		if err != nil {

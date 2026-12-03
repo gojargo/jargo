@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -87,40 +88,42 @@ func (w *errorWatcher) errors() []string {
 // handling a frame. Each failing processor reports its own, so one failure
 // never hides another.
 func TestSetupFailuresAreReported(t *testing.T) {
-	first := newFailingSetup("First", errFirstSetup)
-	second := newFailingSetup("Second", errSecondSetup)
-	watcher := newErrorWatcher()
+	synctest.Test(t, func(t *testing.T) {
+		first := newFailingSetup("First", errFirstSetup)
+		second := newFailingSetup("Second", errSecondSetup)
+		watcher := newErrorWatcher()
 
-	task := pipeline.NewWorker(pipeline.New(watcher, first, second), pipeline.WorkerConfig{})
-	done := runTask(t, task)
-	task.QueueFrame(frames.NewEndFrame())
-	waitDoneWithin(t, done, 5*time.Second)
+		task := pipeline.NewWorker(pipeline.New(watcher, first, second), pipeline.WorkerConfig{})
+		done := runTask(t, task)
+		task.QueueFrame(frames.NewEndFrame())
+		waitDoneWithin(t, done, 5*time.Second)
 
-	got := watcher.errors()
-	if len(got) != 2 {
-		t.Fatalf("saw %d error frames, want both setup failures: %q", len(got), got)
-	}
-	var sawFirst, sawSecond bool
-	for _, msg := range got {
-		if strings.Contains(msg, "first failed") {
-			sawFirst = true
+		got := watcher.errors()
+		if len(got) != 2 {
+			t.Fatalf("saw %d error frames, want both setup failures: %q", len(got), got)
 		}
-		if strings.Contains(msg, "second failed") {
-			sawSecond = true
+		var sawFirst, sawSecond bool
+		for _, msg := range got {
+			if strings.Contains(msg, "first failed") {
+				sawFirst = true
+			}
+			if strings.Contains(msg, "second failed") {
+				sawSecond = true
+			}
 		}
-	}
-	if !sawFirst || !sawSecond {
-		t.Fatalf("errors = %q, want one naming each failure", got)
-	}
+		if !sawFirst || !sawSecond {
+			t.Fatalf("errors = %q, want one naming each failure", got)
+		}
 
-	// Setting up is not attempted again, so a processor that failed it can no
-	// longer do its job and a switcher can move off it.
-	if first.Usable() {
-		t.Error("the first processor is still usable after failing to set up")
-	}
-	if second.Usable() {
-		t.Error("the second processor is still usable after failing to set up")
-	}
+		// Setting up is not attempted again, so a processor that failed it can no
+		// longer do its job and a switcher can move off it.
+		if first.Usable() {
+			t.Error("the first processor is still usable after failing to set up")
+		}
+		if second.Usable() {
+			t.Error("the second processor is still usable after failing to set up")
+		}
+	})
 }
 
 // setupBlocker never finishes being set up, the way a service that never
@@ -191,53 +194,57 @@ func (c *cleanupRecorder) wasCleaned() bool {
 // otherwise leave the run waiting on it with nothing to time it out. Nothing
 // else tells the application its pipeline never came up.
 func TestSetupNeverFinishes(t *testing.T) {
-	blocker := newSetupBlocker()
-	defer close(blocker.release)
+	synctest.Test(t, func(t *testing.T) {
+		blocker := newSetupBlocker()
+		defer close(blocker.release)
 
-	task := pipeline.NewWorker(pipeline.New(blocker), pipeline.WorkerConfig{
-		SetupTimeout:  100 * time.Millisecond,
-		CancelTimeout: 100 * time.Millisecond,
+		task := pipeline.NewWorker(pipeline.New(blocker), pipeline.WorkerConfig{
+			SetupTimeout:  100 * time.Millisecond,
+			CancelTimeout: 100 * time.Millisecond,
+		})
+
+		var timeouts atomic.Int64
+		event.OnSignal(&task.Registry, pipeline.EventSetupTimeout, func(context.Context) {
+			timeouts.Add(1)
+		})
+
+		done := runTask(t, task)
+		waitDoneWithin(t, done, 5*time.Second)
+
+		if !task.HasFinished() {
+			t.Error("the run returned without the worker reporting it had finished")
+		}
+		mustBeStopped(t, task)
+		if got := timeouts.Load(); got != 1 {
+			t.Errorf("the setup timeout was reported %d times, want once", got)
+		}
 	})
-
-	var timeouts atomic.Int64
-	event.OnSignal(&task.Registry, pipeline.EventSetupTimeout, func(context.Context) {
-		timeouts.Add(1)
-	})
-
-	done := runTask(t, task)
-	waitDoneWithin(t, done, 5*time.Second)
-
-	if !task.HasFinished() {
-		t.Error("the run returned without the worker reporting it had finished")
-	}
-	mustBeStopped(t, task)
-	if got := timeouts.Load(); got != 1 {
-		t.Errorf("the setup timeout was reported %d times, want once", got)
-	}
 }
 
 // Setting up is abandoned part way, so processors are cleaned up from states
 // they never finished reaching, and a cleanup that fails must not cost the
 // others theirs.
 func TestSetupTimeoutStillCleansTheRestUp(t *testing.T) {
-	blocker := newSetupBlocker()
-	defer close(blocker.release)
-	recorder := newCleanupRecorder()
+	synctest.Test(t, func(t *testing.T) {
+		blocker := newSetupBlocker()
+		defer close(blocker.release)
+		recorder := newCleanupRecorder()
 
-	task := pipeline.NewWorker(
-		pipeline.New(newCleanupFailer(), blocker, recorder),
-		pipeline.WorkerConfig{
-			SetupTimeout:  100 * time.Millisecond,
-			CancelTimeout: 100 * time.Millisecond,
-		},
-	)
+		task := pipeline.NewWorker(
+			pipeline.New(newCleanupFailer(), blocker, recorder),
+			pipeline.WorkerConfig{
+				SetupTimeout:  100 * time.Millisecond,
+				CancelTimeout: 100 * time.Millisecond,
+			},
+		)
 
-	done := runTask(t, task)
-	waitDoneWithin(t, done, 5*time.Second)
+		done := runTask(t, task)
+		waitDoneWithin(t, done, 5*time.Second)
 
-	if !recorder.wasCleaned() {
-		t.Error("a processor was left uncleaned by another's failing cleanup")
-	}
+		if !recorder.wasCleaned() {
+			t.Error("a processor was left uncleaned by another's failing cleanup")
+		}
+	})
 }
 
 // startHolder holds the StartFrame and never passes it on, so the frame never
@@ -267,64 +274,68 @@ func (h *startHolder) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 // half-started, and the worker would wait on it forever. Nothing else tells the
 // application its pipeline never came up.
 func TestStartFrameNeverReachesSink(t *testing.T) {
-	holder := newStartHolder()
-	defer close(holder.release)
+	synctest.Test(t, func(t *testing.T) {
+		holder := newStartHolder()
+		defer close(holder.release)
 
-	task := pipeline.NewWorker(pipeline.New(holder), pipeline.WorkerConfig{
-		StartTimeout:  100 * time.Millisecond,
-		CancelTimeout: 100 * time.Millisecond,
-	})
+		task := pipeline.NewWorker(pipeline.New(holder), pipeline.WorkerConfig{
+			StartTimeout:  100 * time.Millisecond,
+			CancelTimeout: 100 * time.Millisecond,
+		})
 
-	timedOut := make(chan frames.Frame, 4)
-	event.On(&task.Registry, pipeline.EventPipelineTimeout, func(_ context.Context, f frames.Frame) {
-		timedOut <- f
-	})
+		timedOut := make(chan frames.Frame, 4)
+		event.On(&task.Registry, pipeline.EventPipelineTimeout, func(_ context.Context, f frames.Frame) {
+			timedOut <- f
+		})
 
-	done := runTask(t, task)
-	waitDoneWithin(t, done, 5*time.Second)
+		done := runTask(t, task)
+		waitDoneWithin(t, done, 5*time.Second)
 
-	if !task.HasFinished() {
-		t.Error("the run returned without the worker reporting it had finished")
-	}
-	mustBeStopped(t, task)
-	select {
-	case f := <-timedOut:
-		if _, ok := f.(*frames.StartFrame); !ok {
-			t.Errorf("the timeout reported %T, want the StartFrame", f)
+		if !task.HasFinished() {
+			t.Error("the run returned without the worker reporting it had finished")
 		}
-	default:
-		t.Fatal("the pipeline never reported that it failed to start")
-	}
-	if len(timedOut) != 0 {
-		t.Errorf("the timeout was reported %d times, want once", len(timedOut)+1)
-	}
+		mustBeStopped(t, task)
+		select {
+		case f := <-timedOut:
+			if _, ok := f.(*frames.StartFrame); !ok {
+				t.Errorf("the timeout reported %T, want the StartFrame", f)
+			}
+		default:
+			t.Fatal("the pipeline never reported that it failed to start")
+		}
+		if len(timedOut) != 0 {
+			t.Errorf("the timeout was reported %d times, want once", len(timedOut)+1)
+		}
+	})
 }
 
 // A flush asked for before the pipeline starts waits behind the StartFrame, and
 // gives up once nothing has happened for FlushNoProgressTimeout when the
 // pipeline never starts, rather than waiting for a start that is not coming.
 func TestFlushBeforeAStartThatNeverComesGivesUp(t *testing.T) {
-	holder := newStartHolder()
-	defer close(holder.release)
+	synctest.Test(t, func(t *testing.T) {
+		holder := newStartHolder()
+		defer close(holder.release)
 
-	task := pipeline.NewWorker(pipeline.New(holder), pipeline.WorkerConfig{
-		StartTimeout:  100 * time.Millisecond,
-		CancelTimeout: 100 * time.Millisecond,
-	})
+		task := pipeline.NewWorker(pipeline.New(holder), pipeline.WorkerConfig{
+			StartTimeout:  100 * time.Millisecond,
+			CancelTimeout: 100 * time.Millisecond,
+		})
 
-	flushed := make(chan error, 1)
-	go func() { flushed <- task.Flush(t.Context()) }()
+		flushed := make(chan error, 1)
+		go func() { flushed <- task.Flush(t.Context()) }()
 
-	waitDoneWithin(t, runTask(t, task), 5*time.Second)
+		waitDoneWithin(t, runTask(t, task), 5*time.Second)
 
-	select {
-	case err := <-flushed:
-		if !errors.Is(err, pipeline.ErrFlushNoProgress) {
-			t.Errorf("Flush() = %v, want ErrFlushNoProgress", err)
+		select {
+		case err := <-flushed:
+			if !errors.Is(err, pipeline.ErrFlushNoProgress) {
+				t.Errorf("Flush() = %v, want ErrFlushNoProgress", err)
+			}
+		case <-time.After(pipeline.FlushNoProgressTimeout + 5*time.Second):
+			t.Fatal("the flush still waits on a pipeline that never started")
 		}
-	case <-time.After(pipeline.FlushNoProgressTimeout + 5*time.Second):
-		t.Fatal("the flush still waits on a pipeline that never started")
-	}
+	})
 }
 
 // configSpy records the configuration it was set up with, and the StartFrame it
@@ -374,51 +385,53 @@ func (c *configSpy) snapshot() (processor.Setup, *frames.StartFrame) {
 // from the moment it is set up rather than when the StartFrame reaches it. That
 // is what lets it connect while it is being set up.
 func TestSetupCarriesThePipelineConfiguration(t *testing.T) {
-	spy := newConfigSpy()
-	noInitial := false
-	task := pipeline.NewWorker(pipeline.New(spy), pipeline.WorkerConfig{
-		Params: pipeline.Params{
-			AudioInSampleRate:       8000,
-			AudioOutSampleRate:      48000,
-			EnableMetrics:           true,
-			EnableUsageMetrics:      true,
-			ReportOnlyInitialTTFB:   true,
-			SendInitialEmptyMetrics: &noInitial,
-		},
+	synctest.Test(t, func(t *testing.T) {
+		spy := newConfigSpy()
+		noInitial := false
+		task := pipeline.NewWorker(pipeline.New(spy), pipeline.WorkerConfig{
+			Params: pipeline.Params{
+				AudioInSampleRate:       8000,
+				AudioOutSampleRate:      48000,
+				EnableMetrics:           true,
+				EnableUsageMetrics:      true,
+				ReportOnlyInitialTTFB:   true,
+				SendInitialEmptyMetrics: &noInitial,
+			},
+		})
+
+		done := runTask(t, task)
+		task.QueueFrame(frames.NewEndFrame())
+		waitDoneWithin(t, done, 5*time.Second)
+
+		setup, start := spy.snapshot()
+		if setup.AudioInSampleRate != 8000 || setup.AudioOutSampleRate != 48000 {
+			t.Errorf("setup rates = %d/%d, want 8000/48000",
+				setup.AudioInSampleRate, setup.AudioOutSampleRate)
+		}
+		if !setup.EnableMetrics || !setup.EnableUsageMetrics || !setup.ReportOnlyInitialTTFB {
+			t.Errorf("setup flags = %+v, want all three set", setup)
+		}
+		if !spy.MetricsEnabled() || !spy.UsageMetricsEnabled() {
+			t.Error("the processor does not report metrics enabled, though its setup did")
+		}
+		if spy.AudioInSampleRate() != 8000 || spy.AudioOutSampleRate() != 48000 {
+			t.Errorf("the processor reports rates %d/%d, want 8000/48000",
+				spy.AudioInSampleRate(), spy.AudioOutSampleRate())
+		}
+
+		// The StartFrame still carries the same configuration, so a processor that
+		// reads a field off it gets the configured value rather than the default.
+		if start == nil {
+			t.Fatal("the processor never saw a StartFrame")
+		}
+		if start.AudioInSampleRate != 8000 || start.AudioOutSampleRate != 48000 {
+			t.Errorf("the StartFrame carries rates %d/%d, want 8000/48000",
+				start.AudioInSampleRate, start.AudioOutSampleRate)
+		}
+		if !start.EnableMetrics || !start.EnableUsageMetrics || !start.ReportOnlyInitialTTFB {
+			t.Errorf("the StartFrame carries %+v, want all three set", start)
+		}
 	})
-
-	done := runTask(t, task)
-	task.QueueFrame(frames.NewEndFrame())
-	waitDoneWithin(t, done, 5*time.Second)
-
-	setup, start := spy.snapshot()
-	if setup.AudioInSampleRate != 8000 || setup.AudioOutSampleRate != 48000 {
-		t.Errorf("setup rates = %d/%d, want 8000/48000",
-			setup.AudioInSampleRate, setup.AudioOutSampleRate)
-	}
-	if !setup.EnableMetrics || !setup.EnableUsageMetrics || !setup.ReportOnlyInitialTTFB {
-		t.Errorf("setup flags = %+v, want all three set", setup)
-	}
-	if !spy.MetricsEnabled() || !spy.UsageMetricsEnabled() {
-		t.Error("the processor does not report metrics enabled, though its setup did")
-	}
-	if spy.AudioInSampleRate() != 8000 || spy.AudioOutSampleRate() != 48000 {
-		t.Errorf("the processor reports rates %d/%d, want 8000/48000",
-			spy.AudioInSampleRate(), spy.AudioOutSampleRate())
-	}
-
-	// The StartFrame still carries the same configuration, so a processor that
-	// reads a field off it gets the configured value rather than the default.
-	if start == nil {
-		t.Fatal("the processor never saw a StartFrame")
-	}
-	if start.AudioInSampleRate != 8000 || start.AudioOutSampleRate != 48000 {
-		t.Errorf("the StartFrame carries rates %d/%d, want 8000/48000",
-			start.AudioInSampleRate, start.AudioOutSampleRate)
-	}
-	if !start.EnableMetrics || !start.EnableUsageMetrics || !start.ReportOnlyInitialTTFB {
-		t.Errorf("the StartFrame carries %+v, want all three set", start)
-	}
 }
 
 // The StartFrame carries the tracing configuration too, the same the setup
@@ -426,30 +439,32 @@ func TestSetupCarriesThePipelineConfiguration(t *testing.T) {
 //
 //nolint:staticcheck // the deprecated StartFrame fields under test
 func TestTheStartFrameCarriesTheTracingConfiguration(t *testing.T) {
-	for _, traced := range []bool{false, true} {
-		spy := newConfigSpy()
-		task := pipeline.NewWorker(pipeline.New(spy), pipeline.WorkerConfig{EnableTracing: traced})
+	synctest.Test(t, func(t *testing.T) {
+		for _, traced := range []bool{false, true} {
+			spy := newConfigSpy()
+			task := pipeline.NewWorker(pipeline.New(spy), pipeline.WorkerConfig{EnableTracing: traced})
 
-		done := runTask(t, task)
-		task.QueueFrame(frames.NewEndFrame())
-		waitDoneWithin(t, done, 5*time.Second)
+			done := runTask(t, task)
+			task.QueueFrame(frames.NewEndFrame())
+			waitDoneWithin(t, done, 5*time.Second)
 
-		setup, start := spy.snapshot()
-		if start == nil {
-			t.Fatal("the processor never saw a StartFrame")
-		}
-		if start.EnableTracing != traced || setup.TracingEnabled != traced {
-			t.Errorf("traced %t: the StartFrame says %t and the setup %t",
-				traced, start.EnableTracing, setup.TracingEnabled)
-		}
-		if traced {
-			if ctx, ok := start.TracingContext.(*tracing.Context); !ok || ctx != task.Tracing() || ctx != setup.Tracing {
-				t.Errorf("the StartFrame carries tracing %v, want the session's %v", start.TracingContext, task.Tracing())
+			setup, start := spy.snapshot()
+			if start == nil {
+				t.Fatal("the processor never saw a StartFrame")
 			}
-		} else if start.TracingContext != nil {
-			t.Errorf("an untraced StartFrame carries tracing %v", start.TracingContext)
+			if start.EnableTracing != traced || setup.TracingEnabled != traced {
+				t.Errorf("traced %t: the StartFrame says %t and the setup %t",
+					traced, start.EnableTracing, setup.TracingEnabled)
+			}
+			if traced {
+				if ctx, ok := start.TracingContext.(*tracing.Context); !ok || ctx != task.Tracing() || ctx != setup.Tracing {
+					t.Errorf("the StartFrame carries tracing %v, want the session's %v", start.TracingContext, task.Tracing())
+				}
+			} else if start.TracingContext != nil {
+				t.Errorf("an untraced StartFrame carries tracing %v", start.TracingContext)
+			}
 		}
-	}
+	})
 }
 
 // mustBeStopped fails unless the worker has stopped as a worker: whoever waits

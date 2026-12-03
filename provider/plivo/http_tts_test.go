@@ -149,6 +149,7 @@ func TestBatchRequestPostsTheTextAndSettings(t *testing.T) {
 // A body that breaks off or times out plays the audio that came, then reports
 // one error.
 func TestBatchStreamFailureIsReported(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -170,6 +171,7 @@ func TestBatchStreamFailureIsReported(t *testing.T) {
 }
 
 func TestBatchErrorResponse(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		status   int

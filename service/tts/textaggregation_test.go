@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -65,6 +66,8 @@ func collectTextAggregation(
 
 	select {
 	case <-runDone:
+		// The pipeline has stopped, so nothing is spoken any more: end the drain.
+		close(syn.spoken)
 	case <-time.After(5 * time.Second):
 		t.Fatal("task did not finish")
 	}
@@ -83,6 +86,9 @@ func speakOneSentence(task *pipeline.Worker) {
 	task.QueueFrame(frames.NewLLMFullResponseEndFrame())
 }
 
+// This test runs on the real clock rather than in a synctest bubble: what it
+// checks is a measured duration, and in a bubble time stands still while code
+// runs.
 func TestTextAggregationMeasuredPerSentence(t *testing.T) {
 	got := collectTextAggregation(t, true, nil, speakOneSentence)
 
@@ -99,66 +105,74 @@ func TestTextAggregationMeasuredPerSentence(t *testing.T) {
 }
 
 func TestTextAggregationMeasuredFromTheFirstToken(t *testing.T) {
-	// Text keeps arriving while the sentence is being waited for. The wait runs
-	// from the first of it, so a later token must not push the clock forward.
-	const gap = 200 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		// Text keeps arriving while the sentence is being waited for. The wait runs
+		// from the first of it, so a later token must not push the clock forward.
+		const gap = 200 * time.Millisecond
 
-	// What separates the two readings is the whole gap, so the bound is set at
-	// half of it. The clock is started and stopped by the service as it
-	// processes the tokens, not by the test as it queues them, and the first
-	// token crosses a pipeline that has only just started where the last
-	// crosses a warm one. That difference lands on the measurement, and it is
-	// enough to read a few hundred microseconds under the gap. A bound at the
-	// gap itself tests the scheduler; the defect this test is for, a clock
-	// restarted by every token, reports the wait before the last token instead,
-	// which is near zero.
-	const least = gap / 2
+		// What separates the two readings is the whole gap, so the bound is set at
+		// half of it. The clock is started and stopped by the service as it
+		// processes the tokens, not by the test as it queues them, and the first
+		// token crosses a pipeline that has only just started where the last
+		// crosses a warm one. That difference lands on the measurement, and it is
+		// enough to read a few hundred microseconds under the gap. A bound at the
+		// gap itself tests the scheduler; the defect this test is for, a clock
+		// restarted by every token, reports the wait before the last token instead,
+		// which is near zero.
+		const least = gap / 2
 
-	got := collectTextAggregation(t, true, nil, func(task *pipeline.Worker) {
-		task.QueueFrame(frames.NewLLMFullResponseStartFrame())
-		task.QueueFrame(frames.NewLLMTextFrame("Hello "))
-		time.Sleep(gap)
-		task.QueueFrame(frames.NewLLMTextFrame("world. "))
-		// A following non-whitespace character is what confirms the boundary.
-		task.QueueFrame(frames.NewLLMTextFrame("Next"))
-		task.QueueFrame(frames.NewLLMFullResponseEndFrame())
+		got := collectTextAggregation(t, true, nil, func(task *pipeline.Worker) {
+			task.QueueFrame(frames.NewLLMFullResponseStartFrame())
+			task.QueueFrame(frames.NewLLMTextFrame("Hello "))
+			time.Sleep(gap)
+			task.QueueFrame(frames.NewLLMTextFrame("world. "))
+			// A following non-whitespace character is what confirms the boundary.
+			task.QueueFrame(frames.NewLLMTextFrame("Next"))
+			task.QueueFrame(frames.NewLLMFullResponseEndFrame())
+		})
+
+		if len(got) == 0 {
+			t.Fatal("no text aggregation reported")
+		}
+		if got[0].Value < least {
+			t.Errorf("aggregation time = %v, want at least %v: it must run from the first token, not the last",
+				got[0].Value, least)
+		}
 	})
-
-	if len(got) == 0 {
-		t.Fatal("no text aggregation reported")
-	}
-	if got[0].Value < least {
-		t.Errorf("aggregation time = %v, want at least %v: it must run from the first token, not the last",
-			got[0].Value, least)
-	}
 }
 
 func TestTextAggregationNotMeasuredWhenMetricsDisabled(t *testing.T) {
-	if got := collectTextAggregation(t, false, nil, speakOneSentence); len(got) != 0 {
-		t.Errorf("got %d reports with metrics off, want none: %+v", len(got), got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if got := collectTextAggregation(t, false, nil, speakOneSentence); len(got) != 0 {
+			t.Errorf("got %d reports with metrics off, want none: %+v", len(got), got)
+		}
+	})
 }
 
 func TestTextAggregationNotMeasuredWhenStreamingTokens(t *testing.T) {
-	// Grouping by token completes no sentences, so there is no aggregation delay
-	// to measure and none is reported, not even at the end of the response.
-	byToken := ttstext.NewSimpleAggregator(frames.TextTypeToken, "")
+	synctest.Test(t, func(t *testing.T) {
+		// Grouping by token completes no sentences, so there is no aggregation delay
+		// to measure and none is reported, not even at the end of the response.
+		byToken := ttstext.NewSimpleAggregator(frames.TextTypeToken, "")
 
-	if got := collectTextAggregation(t, true, byToken, speakOneSentence); len(got) != 0 {
-		t.Errorf("got %d reports while streaming tokens, want none: %+v", len(got), got)
-	}
+		if got := collectTextAggregation(t, true, byToken, speakOneSentence); len(got) != 0 {
+			t.Errorf("got %d reports while streaming tokens, want none: %+v", len(got), got)
+		}
+	})
 }
 
 func TestTextAggregationReportedWhenNoSentenceCompletes(t *testing.T) {
-	// A response that never terminates a sentence still gets measured, when the
-	// end of the response flushes what is left.
-	got := collectTextAggregation(t, true, nil, func(task *pipeline.Worker) {
-		task.QueueFrame(frames.NewLLMFullResponseStartFrame())
-		task.QueueFrame(frames.NewLLMTextFrame("no terminator here"))
-		task.QueueFrame(frames.NewLLMFullResponseEndFrame())
-	})
+	synctest.Test(t, func(t *testing.T) {
+		// A response that never terminates a sentence still gets measured, when the
+		// end of the response flushes what is left.
+		got := collectTextAggregation(t, true, nil, func(task *pipeline.Worker) {
+			task.QueueFrame(frames.NewLLMFullResponseStartFrame())
+			task.QueueFrame(frames.NewLLMTextFrame("no terminator here"))
+			task.QueueFrame(frames.NewLLMFullResponseEndFrame())
+		})
 
-	if len(got) != 1 {
-		t.Fatalf("got %d reports, want 1: %+v", len(got), got)
-	}
+		if len(got) != 1 {
+			t.Fatalf("got %d reports, want 1: %+v", len(got), got)
+		}
+	})
 }

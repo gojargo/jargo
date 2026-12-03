@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -109,121 +110,133 @@ func receive(t *testing.T, ch chan struct{}, what string) {
 // set up on its own task, with the worker's task manager, before any report
 // reaches it.
 func TestAnObserverIsSetUpBeforeItsEvents(t *testing.T) {
-	p, tm := startedProxy(t)
-	o := newSetupRecordingObserver(true, false)
-	p.add(o)
-	pushText(p)
-	receive(t, o.setupStarted, "the setup to begin")
-	if _, _, pushed, _ := o.state(); len(pushed) != 0 {
-		t.Fatalf("the observer was told about %d pushes while setting up, want none", len(pushed))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		p, tm := startedProxy(t)
+		o := newSetupRecordingObserver(true, false)
+		p.add(o)
+		pushText(p)
+		receive(t, o.setupStarted, "the setup to begin")
+		if _, _, pushed, _ := o.state(); len(pushed) != 0 {
+			t.Fatalf("the observer was told about %d pushes while setting up, want none", len(pushed))
+		}
 
-	close(o.finishSetup)
-	receive(t, o.pushes, "the push")
-	_, _, pushed, gotTM := o.state()
-	if len(pushed) != 1 || !pushed[0] {
-		t.Errorf("set up when pushed = %v, want [true]", pushed)
-	}
-	if gotTM != tm {
-		t.Error("the observer was not set up with the worker's task manager")
-	}
+		close(o.finishSetup)
+		receive(t, o.pushes, "the push")
+		_, _, pushed, gotTM := o.state()
+		if len(pushed) != 1 || !pushed[0] {
+			t.Errorf("set up when pushed = %v, want [true]", pushed)
+		}
+		if gotTM != tm {
+			t.Error("the observer was not set up with the worker's task manager")
+		}
+	})
 }
 
 // TestAnObserverThatFailsSetupKeepsReceivingFrames checks a failed setup is
 // logged and the observer gets its reports all the same.
 func TestAnObserverThatFailsSetupKeepsReceivingFrames(t *testing.T) {
-	p, _ := startedProxy(t)
-	o := newSetupRecordingObserver(false, true)
-	p.add(o)
-	pushText(p)
-	receive(t, o.pushes, "the push")
-	if _, _, pushed, _ := o.state(); len(pushed) != 1 || pushed[0] {
-		t.Errorf("set up when pushed = %v, want [false]", pushed)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		p, _ := startedProxy(t)
+		o := newSetupRecordingObserver(false, true)
+		p.add(o)
+		pushText(p)
+		receive(t, o.pushes, "the push")
+		if _, _, pushed, _ := o.state(); len(pushed) != 1 || pushed[0] {
+			t.Errorf("set up when pushed = %v, want [false]", pushed)
+		}
+	})
 }
 
 // TestRemovingAnObserverCancelsItsSetup checks removing an observer while it
 // sets up stops the setup, and leaves no task behind.
 func TestRemovingAnObserverCancelsItsSetup(t *testing.T) {
-	p, tm := startedProxy(t)
-	o := newSetupRecordingObserver(true, false)
-	p.add(o)
-	receive(t, o.setupStarted, "the setup to begin")
-	p.remove(o)
+	synctest.Test(t, func(t *testing.T) {
+		p, tm := startedProxy(t)
+		o := newSetupRecordingObserver(true, false)
+		p.add(o)
+		receive(t, o.setupStarted, "the setup to begin")
+		p.remove(o)
 
-	if _, setUp, _, _ := o.state(); setUp {
-		t.Error("the removed observer finished setting up")
-	}
-	if n := len(tm.CurrentTasks()); n != 0 {
-		t.Errorf("%d tasks left behind, want none", n)
-	}
+		if _, setUp, _, _ := o.state(); setUp {
+			t.Error("the removed observer finished setting up")
+		}
+		if n := len(tm.CurrentTasks()); n != 0 {
+			t.Errorf("%d tasks left behind, want none", n)
+		}
+	})
 }
 
 // TestAnObserverAddedTwiceIsSetUpOnce checks adding an observer that is already
 // there changes nothing: one task, one setup, each report once.
 func TestAnObserverAddedTwiceIsSetUpOnce(t *testing.T) {
-	p, tm := startedProxy(t)
-	o := newSetupRecordingObserver(false, false)
-	p.add(o)
-	p.add(o)
-	pushText(p)
-	receive(t, o.pushes, "the push")
+	synctest.Test(t, func(t *testing.T) {
+		p, tm := startedProxy(t)
+		o := newSetupRecordingObserver(false, false)
+		p.add(o)
+		p.add(o)
+		pushText(p)
+		receive(t, o.pushes, "the push")
 
-	calls, _, pushed, _ := o.state()
-	if calls != 1 {
-		t.Errorf("set up %d times, want once", calls)
-	}
-	if len(pushed) != 1 || !pushed[0] {
-		t.Errorf("set up when pushed = %v, want [true]", pushed)
-	}
-	if n := len(tm.CurrentTasks()); n != 1 {
-		t.Errorf("%d tasks, want 1", n)
-	}
+		calls, _, pushed, _ := o.state()
+		if calls != 1 {
+			t.Errorf("set up %d times, want once", calls)
+		}
+		if len(pushed) != 1 || !pushed[0] {
+			t.Errorf("set up when pushed = %v, want [true]", pushed)
+		}
+		if n := len(tm.CurrentTasks()); n != 1 {
+			t.Errorf("%d tasks, want 1", n)
+		}
+	})
 }
 
 // TestAnObserverAddedAgainAfterRemovalIsSetUpAgain checks removing an observer
 // forgets it, so adding it back sets it up again.
 func TestAnObserverAddedAgainAfterRemovalIsSetUpAgain(t *testing.T) {
-	p, _ := startedProxy(t)
-	o := newSetupRecordingObserver(false, false)
-	p.add(o)
-	receive(t, o.setupStarted, "the first setup")
-	p.remove(o)
-	p.add(o)
-	pushText(p)
-	receive(t, o.pushes, "the push")
+	synctest.Test(t, func(t *testing.T) {
+		p, _ := startedProxy(t)
+		o := newSetupRecordingObserver(false, false)
+		p.add(o)
+		receive(t, o.setupStarted, "the first setup")
+		p.remove(o)
+		p.add(o)
+		pushText(p)
+		receive(t, o.pushes, "the push")
 
-	calls, _, pushed, _ := o.state()
-	if calls != 2 {
-		t.Errorf("set up %d times, want twice", calls)
-	}
-	if len(pushed) != 1 || !pushed[0] {
-		t.Errorf("set up when pushed = %v, want [true]", pushed)
-	}
+		calls, _, pushed, _ := o.state()
+		if calls != 2 {
+			t.Errorf("set up %d times, want twice", calls)
+		}
+		if len(pushed) != 1 || !pushed[0] {
+			t.Errorf("set up when pushed = %v, want [true]", pushed)
+		}
+	})
 }
 
 // TestAnObserverListedTwiceIsSetUpOnce checks an observer the proxy is built
 // with twice is managed and set up once, and the caller's list is left as it
 // was.
 func TestAnObserverListedTwiceIsSetUpOnce(t *testing.T) {
-	o := newSetupRecordingObserver(false, false)
-	listed := []processor.Observer{o, o}
-	tm := tasks.NewManager(nil)
-	p := newObserverProxy(listed)
-	p.start(tm)
-	t.Cleanup(p.stop)
-	if err := p.setupObservers(t.Context()); err != nil {
-		t.Fatalf("setupObservers() = %v", err)
-	}
-	p.add(newSetupRecordingObserver(false, false))
+	synctest.Test(t, func(t *testing.T) {
+		o := newSetupRecordingObserver(false, false)
+		listed := []processor.Observer{o, o}
+		tm := tasks.NewManager(nil)
+		p := newObserverProxy(listed)
+		p.start(tm)
+		t.Cleanup(p.stop)
+		if err := p.setupObservers(t.Context()); err != nil {
+			t.Fatalf("setupObservers() = %v", err)
+		}
+		p.add(newSetupRecordingObserver(false, false))
 
-	if calls, _, _, _ := o.state(); calls != 1 {
-		t.Errorf("set up %d times, want once", calls)
-	}
-	if n := len(tm.CurrentTasks()); n != 2 {
-		t.Errorf("%d tasks, want 2", n)
-	}
-	if len(listed) != 2 || listed[0] != o || listed[1] != o {
-		t.Error("the list the proxy was built with was changed")
-	}
+		if calls, _, _, _ := o.state(); calls != 1 {
+			t.Errorf("set up %d times, want once", calls)
+		}
+		if n := len(tm.CurrentTasks()); n != 2 {
+			t.Errorf("%d tasks, want 2", n)
+		}
+		if len(listed) != 2 || listed[0] != o || listed[1] != o {
+			t.Error("the list the proxy was built with was changed")
+		}
+	})
 }

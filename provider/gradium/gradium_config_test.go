@@ -9,6 +9,7 @@ import (
 
 // TestConfigValidateSTT pins which STTConfig fields the provider requires.
 func TestConfigValidateSTT(t *testing.T) {
+	t.Parallel()
 	providertest.Configs(t, []providertest.ConfigCase{
 		{Name: "missing API key", Cfg: gradium.STTConfig{}, Valid: false},
 		{Name: "API key only", Cfg: gradium.STTConfig{APIKey: "k"}, Valid: true},
@@ -19,6 +20,7 @@ func TestConfigValidateSTT(t *testing.T) {
 
 // TestConfigValidateTTS pins which TTSConfig fields the provider requires.
 func TestConfigValidateTTS(t *testing.T) {
+	t.Parallel()
 	providertest.Configs(t, []providertest.ConfigCase{
 		{Name: "missing API key", Cfg: gradium.TTSConfig{}, Valid: false},
 		{Name: "API key only", Cfg: gradium.TTSConfig{APIKey: "k"}, Valid: true},
@@ -28,6 +30,7 @@ func TestConfigValidateTTS(t *testing.T) {
 // TestNewServices checks each constructor returns a service under the label
 // that identifies it in logs, metrics and traces.
 func TestNewServices(t *testing.T) {
+	t.Parallel()
 	providertest.Service(t, "GradiumSTT", gradium.NewSTT(gradium.STTConfig{APIKey: "k"}))
 	providertest.Service(t, "GradiumTTS", gradium.NewTTS(gradium.TTSConfig{APIKey: "k"}))
 }

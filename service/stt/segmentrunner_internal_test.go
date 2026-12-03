@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/errclass"
@@ -49,74 +50,76 @@ func (r *diarizingRunner) RunSTT(_ context.Context, _ []byte, _ int) iter.Seq[fr
 // speaker run of the segment is finalized.
 func TestSegmentRunnerOwnsTheRun(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		runner := &diarizingRunner{}
+		svc := NewSegmentRunner("RunnerSTT", runner, 16000)
+		runner.svc = svc
 
-	runner := &diarizingRunner{}
-	svc := NewSegmentRunner("RunnerSTT", runner, 16000)
-	runner.svc = svc
-
-	var (
-		mu  sync.Mutex
-		got []*frames.TranscriptionFrame
-	)
-	done := make(chan struct{})
-	task, stop := runWatched(t, pipeline.New(svc), func(_ context.Context, f frames.Frame) {
-		if tf, ok := f.(*frames.TranscriptionFrame); ok {
-			mu.Lock()
-			got = append(got, tf)
-			if len(got) == 2 {
-				close(done)
+		var (
+			mu  sync.Mutex
+			got []*frames.TranscriptionFrame
+		)
+		done := make(chan struct{})
+		task, stop := runWatched(t, pipeline.New(svc), func(_ context.Context, f frames.Frame) {
+			if tf, ok := f.(*frames.TranscriptionFrame); ok {
+				mu.Lock()
+				got = append(got, tf)
+				if len(got) == 2 {
+					close(done)
+				}
+				mu.Unlock()
 			}
-			mu.Unlock()
+		})
+		defer stop()
+
+		task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0, time.Time{}))
+		task.QueueFrame(frames.NewUserAudioRawFrame("user-1", make([]byte, 320), 16000, 1))
+		task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0, time.Time{}))
+
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("no transcripts")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		for i, want := range []struct {
+			text      string
+			number    int
+			finalized bool
+		}{{"Hi.", 1, false}, {"Hello.", 2, true}} {
+			tf := got[i]
+			if tf.Text != want.text || tf.Speaker == nil || tf.Speaker.Number != want.number || tf.Finalized != want.finalized {
+				t.Errorf("transcript %d = %q by %v finalized %v, want %q by speaker %d finalized %v",
+					i, tf.Text, tf.Speaker, tf.Finalized, want.text, want.number, want.finalized)
+			}
+			if tf.UserID != "user-1" {
+				t.Errorf("transcript %d user = %q, want user-1", i, tf.UserID)
+			}
 		}
 	})
-	defer stop()
-
-	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0, time.Time{}))
-	task.QueueFrame(frames.NewUserAudioRawFrame("user-1", make([]byte, 320), 16000, 1))
-	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0, time.Time{}))
-
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("no transcripts")
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	for i, want := range []struct {
-		text      string
-		number    int
-		finalized bool
-	}{{"Hi.", 1, false}, {"Hello.", 2, true}} {
-		tf := got[i]
-		if tf.Text != want.text || tf.Speaker == nil || tf.Speaker.Number != want.number || tf.Finalized != want.finalized {
-			t.Errorf("transcript %d = %q by %v finalized %v, want %q by speaker %d finalized %v",
-				i, tf.Text, tf.Speaker, tf.Finalized, want.text, want.number, want.finalized)
-		}
-		if tf.UserID != "user-1" {
-			t.Errorf("transcript %d user = %q, want user-1", i, tf.UserID)
-		}
-	}
 }
 
 // An error a run yields is reported as the service's own, classified, so a
 // rejected request leaves the service unusable.
 func TestSegmentRunnerErrorIsReportedAndClassified(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		runner := &diarizingRunner{reject: http.StatusUnauthorized}
+		svc := NewSegmentRunner("RunnerSTT", runner, 16000)
+		runner.svc = svc
 
-	runner := &diarizingRunner{reject: http.StatusUnauthorized}
-	svc := NewSegmentRunner("RunnerSTT", runner, 16000)
-	runner.svc = svc
+		var reported []*frames.ErrorFrame
+		event.On(svc.Events(), processor.EventError, func(_ context.Context, ef *frames.ErrorFrame) {
+			reported = append(reported, ef)
+		})
+		svc.pushSegmentFrames(t.Context(), svc.RunSTT()(t.Context(), make([]byte, 320), 16000))
 
-	var reported []*frames.ErrorFrame
-	event.On(svc.Events(), processor.EventError, func(_ context.Context, ef *frames.ErrorFrame) {
-		reported = append(reported, ef)
+		if len(reported) != 1 || reported[0].Category != errclass.Authentication {
+			t.Fatalf("reported = %v, want one authentication error", reported)
+		}
+		if svc.Usable() {
+			t.Error("the service is still usable after its key was rejected")
+		}
 	})
-	svc.pushSegmentFrames(t.Context(), svc.RunSTT()(t.Context(), make([]byte, 320), 16000))
-
-	if len(reported) != 1 || reported[0].Category != errclass.Authentication {
-		t.Fatalf("reported = %v, want one authentication error", reported)
-	}
-	if svc.Usable() {
-		t.Error("the service is still usable after its key was rejected")
-	}
 }

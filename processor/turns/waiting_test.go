@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -98,228 +99,270 @@ func callResult(id string) frames.Frame {
 // A built-in tool whose calls are not announced still reports a result, which
 // settles nothing.
 func TestIdleAResultForACallNotSeenStartingSettlesNothing(t *testing.T) {
-	h := newIdleHarness(t, idleTimeout)
+	synctest.Test(t, func(t *testing.T) {
+		h := newIdleHarness(t, idleTimeout)
 
-	h.send(callsStarted("123"))
-	h.send(frames.NewFunctionCallResultFrame("456", "unannounced", nil, "ok"))
-	h.send(frames.NewBotStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame())
+		h.send(callsStarted("123"))
+		h.send(frames.NewFunctionCallResultFrame("456", "unannounced", nil, "ok"))
+		h.send(frames.NewBotStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame())
 
-	if h.waitFired(3 * idleTimeout) {
-		t.Error("idle fired while the announced call was still running")
-	}
-	if !h.ctrl.FunctionCallsInProgress() {
-		t.Error("a result for another call settled the announced one")
-	}
+		if h.waitFired(3 * idleTimeout) {
+			t.Error("idle fired while the announced call was still running")
+		}
+		if !h.ctrl.FunctionCallsInProgress() {
+			t.Error("a result for another call settled the announced one")
+		}
+	})
 }
 
 // The waiting timer: the same silence as idle, with background work in progress.
 
 func TestWaitingBotStoppingWithWorkInFlightStartsTheWaitingTimer(t *testing.T) {
-	h := newWaiting(t)
-	h.send(workStarted("w1"), frames.NewBotStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame())
-	time.Sleep(letTimersRun)
-	h.want(t, "waiting")
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaiting(t)
+		h.send(workStarted("w1"), frames.NewBotStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame())
+		time.Sleep(letTimersRun)
+		h.want(t, "waiting")
+	})
 }
 
 func TestWaitingBotStoppingWithNothingInFlightStartsTheIdleTimer(t *testing.T) {
-	h := newWaiting(t)
-	h.send(frames.NewBotStoppedSpeakingFrame())
-	time.Sleep(letTimersRun)
-	h.want(t, "idle")
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaiting(t)
+		h.send(frames.NewBotStoppedSpeakingFrame())
+		time.Sleep(letTimersRun)
+		h.want(t, "idle")
+	})
 }
 
 // The call's work frames bracket it; its pending result alone suppresses idle.
 func TestWaitingAnOpenAsyncCallCountsAsWorkInFlight(t *testing.T) {
-	h := newWaiting(t)
-	h.send(callsStarted("123"), workStarted("call_1"),
-		frames.NewBotStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame())
-	time.Sleep(letTimersRun)
-	h.want(t, "waiting")
-	if h.ctrl.WaitingForUser() {
-		t.Error("waiting for the user while a function call is pending")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaiting(t)
+		h.send(callsStarted("123"), workStarted("call_1"),
+			frames.NewBotStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame())
+		time.Sleep(letTimersRun)
+		h.want(t, "waiting")
+		if h.ctrl.WaitingForUser() {
+			t.Error("waiting for the user while a function call is pending")
+		}
+	})
 }
 
 func TestWaitingAPendingSynchronousCallStartsNoTimer(t *testing.T) {
-	h := newWaiting(t)
-	h.send(callsStarted("123"), frames.NewBotStoppedSpeakingFrame())
-	time.Sleep(letTimersRun)
-	h.want(t)
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaiting(t)
+		h.send(callsStarted("123"), frames.NewBotStoppedSpeakingFrame())
+		time.Sleep(letTimersRun)
+		h.want(t)
+	})
 }
 
 func TestWaitingWorkStartingInAQuietConversationStartsTheWaitingTimer(t *testing.T) {
-	h := newWaiting(t)
-	h.send(frames.NewBotStoppedSpeakingFrame())
-	time.Sleep(waitingIdleTimeout * 3 / 10)
-	h.send(workStarted("w1"))
-	time.Sleep(letTimersRun)
-	h.want(t, "waiting")
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaiting(t)
+		h.send(frames.NewBotStoppedSpeakingFrame())
+		time.Sleep(waitingIdleTimeout * 3 / 10)
+		h.send(workStarted("w1"))
+		time.Sleep(letTimersRun)
+		h.want(t, "waiting")
+	})
 }
 
 func TestWaitingWorkStartingWhileTheBotSpeaksWaitsForItToStop(t *testing.T) {
-	h := newWaiting(t)
-	h.send(frames.NewBotStartedSpeakingFrame(), workStarted("w1"))
-	time.Sleep(letTimersRun)
-	h.want(t)
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaiting(t)
+		h.send(frames.NewBotStartedSpeakingFrame(), workStarted("w1"))
+		time.Sleep(letTimersRun)
+		h.want(t)
 
-	h.send(frames.NewBotStoppedSpeakingFrame())
-	time.Sleep(letTimersRun)
-	h.want(t, "waiting")
+		h.send(frames.NewBotStoppedSpeakingFrame())
+		time.Sleep(letTimersRun)
+		h.want(t, "waiting")
+	})
 }
 
 func TestWaitingTheLastWorkFinishingHandsOverToTheIdleTimer(t *testing.T) {
-	h := newWaiting(t)
-	h.send(workStarted("w1"), workStarted("w2"),
-		frames.NewBotStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame())
-	time.Sleep(waitingTimeout * 3 / 10)
-	h.send(workFinished("w2"))
-	time.Sleep(waitingTimeout * 3 / 10)
-	h.want(t)
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaiting(t)
+		h.send(workStarted("w1"), workStarted("w2"),
+			frames.NewBotStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame())
+		time.Sleep(waitingTimeout * 3 / 10)
+		h.send(workFinished("w2"))
+		time.Sleep(waitingTimeout * 3 / 10)
+		h.want(t)
 
-	h.send(workFinished("w1"))
-	time.Sleep(letTimersRun)
-	h.want(t, "idle")
-	if !h.ctrl.WaitingForUser() {
-		t.Error("not waiting for the user once the work was over")
-	}
+		h.send(workFinished("w1"))
+		time.Sleep(letTimersRun)
+		h.want(t, "idle")
+		if !h.ctrl.WaitingForUser() {
+			t.Error("not waiting for the user once the work was over")
+		}
+	})
 }
 
 func TestWaitingAFinishForUnknownWorkIsIgnored(t *testing.T) {
-	h := newWaiting(t)
-	h.send(workStarted("w1"), workFinished("other"), workFinished("w1"), workFinished("w1"),
-		frames.NewBotStoppedSpeakingFrame())
-	time.Sleep(letTimersRun)
-	h.want(t, "idle")
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaiting(t)
+		h.send(workStarted("w1"), workFinished("other"), workFinished("w1"), workFinished("w1"),
+			frames.NewBotStoppedSpeakingFrame())
+		time.Sleep(letTimersRun)
+		h.want(t, "idle")
+	})
 }
 
 func TestWaitingTheWaitingEventFiresOncePerStart(t *testing.T) {
-	h := newWaiting(t)
-	h.send(workStarted("w1"), frames.NewBotStoppedSpeakingFrame())
-	time.Sleep(2 * letTimersRun)
-	h.want(t, "waiting")
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaiting(t)
+		h.send(workStarted("w1"), frames.NewBotStoppedSpeakingFrame())
+		time.Sleep(2 * letTimersRun)
+		h.want(t, "waiting")
 
-	h.send(frames.NewBotStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame())
-	time.Sleep(letTimersRun)
-	h.want(t, "waiting", "waiting")
+		h.send(frames.NewBotStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame())
+		time.Sleep(letTimersRun)
+		h.want(t, "waiting", "waiting")
+	})
 }
 
 func TestWaitingAWaitingTimeoutUpdateAppliesAtOnce(t *testing.T) {
-	h := newWaitingHarness(t, waitingIdleTimeout, 0)
-	h.send(workStarted("w1"), frames.NewBotStoppedSpeakingFrame(),
-		frames.NewUserWaitingTimeoutUpdateFrame(waitingTimeout))
-	time.Sleep(letTimersRun)
-	h.want(t, "waiting")
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaitingHarness(t, waitingIdleTimeout, 0)
+		h.send(workStarted("w1"), frames.NewBotStoppedSpeakingFrame(),
+			frames.NewUserWaitingTimeoutUpdateFrame(waitingTimeout))
+		time.Sleep(letTimersRun)
+		h.want(t, "waiting")
 
-	h.send(frames.NewBotStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame(),
-		frames.NewUserWaitingTimeoutUpdateFrame(0))
-	time.Sleep(letTimersRun)
-	h.want(t, "waiting")
+		h.send(frames.NewBotStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame(),
+			frames.NewUserWaitingTimeoutUpdateFrame(0))
+		time.Sleep(letTimersRun)
+		h.want(t, "waiting")
+	})
 }
 
 func TestWaitingQuietSecsCountsFromWhenTheConversationWentQuiet(t *testing.T) {
-	h := newWaiting(t)
-	if got := h.ctrl.QuietSecs(); got != 0 {
-		t.Fatalf("quiet for %v before anything was said", got)
-	}
-	h.send(frames.NewBotStoppedSpeakingFrame())
-	time.Sleep(100 * time.Millisecond)
-	if got := h.ctrl.QuietSecs(); got < 0.1 {
-		t.Errorf("quiet for %v, want at least 0.1", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaiting(t)
+		if got := h.ctrl.QuietSecs(); got != 0 {
+			t.Fatalf("quiet for %v before anything was said", got)
+		}
+		h.send(frames.NewBotStoppedSpeakingFrame())
+		time.Sleep(100 * time.Millisecond)
+		if got := h.ctrl.QuietSecs(); got < 0.1 {
+			t.Errorf("quiet for %v, want at least 0.1", got)
+		}
 
-	h.send(frames.NewUserStartedSpeakingFrame())
-	if got := h.ctrl.QuietSecs(); got != 0 {
-		t.Errorf("quiet for %v while the user speaks", got)
-	}
-	h.send(frames.NewUserStoppedSpeakingFrame())
-	stoppedAt := time.Now()
-	time.Sleep(50 * time.Millisecond)
-	got := h.ctrl.QuietSecs()
-	if got < 0.05 {
-		t.Errorf("quiet for %v, want at least 0.05", got)
-	}
-	// Counted from the user stopping, not from the bot.
-	if elapsed := time.Since(stoppedAt).Seconds(); got > elapsed {
-		t.Errorf("quiet for %v, more than the %v since the user stopped", got, elapsed)
-	}
+		h.send(frames.NewUserStartedSpeakingFrame())
+		if got := h.ctrl.QuietSecs(); got != 0 {
+			t.Errorf("quiet for %v while the user speaks", got)
+		}
+		h.send(frames.NewUserStoppedSpeakingFrame())
+		stoppedAt := time.Now()
+		time.Sleep(50 * time.Millisecond)
+		got := h.ctrl.QuietSecs()
+		if got < 0.05 {
+			t.Errorf("quiet for %v, want at least 0.05", got)
+		}
+		// Counted from the user stopping, not from the bot.
+		if elapsed := time.Since(stoppedAt).Seconds(); got > elapsed {
+			t.Errorf("quiet for %v, more than the %v since the user stopped", got, elapsed)
+		}
+	})
 }
 
 // The bot speaks, then calls a function, and says nothing on its result.
 func TestWaitingACallSettlingWithWorkInFlightStartsTheWaitingTimerOver(t *testing.T) {
-	h := newWaiting(t)
-	h.send(workStarted("w1"), frames.NewBotStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame(),
-		callsStarted("123"), callResult("123"))
-	time.Sleep(letTimersRun)
-	h.want(t, "waiting")
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaiting(t)
+		h.send(workStarted("w1"), frames.NewBotStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame(),
+			callsStarted("123"), callResult("123"))
+		time.Sleep(letTimersRun)
+		h.want(t, "waiting")
+	})
 }
 
 func TestWaitingACallSettlingWhileTheBotSpeaksStartsNoTimer(t *testing.T) {
-	h := newWaiting(t)
-	h.send(workStarted("w1"), callsStarted("123"), frames.NewBotStartedSpeakingFrame(), callResult("123"))
-	time.Sleep(letTimersRun)
-	h.want(t)
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaiting(t)
+		h.send(workStarted("w1"), callsStarted("123"), frames.NewBotStartedSpeakingFrame(), callResult("123"))
+		time.Sleep(letTimersRun)
+		h.want(t)
+	})
 }
 
 func TestWaitingSpeechCancelsTheWaitingTimer(t *testing.T) {
-	h := newWaiting(t)
-	h.send(workStarted("w1"), frames.NewBotStoppedSpeakingFrame())
-	time.Sleep(waitingTimeout * 3 / 10)
-	h.send(frames.NewUserStartedSpeakingFrame())
-	time.Sleep(letTimersRun)
-	h.want(t)
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaiting(t)
+		h.send(workStarted("w1"), frames.NewBotStoppedSpeakingFrame())
+		time.Sleep(waitingTimeout * 3 / 10)
+		h.send(frames.NewUserStartedSpeakingFrame())
+		time.Sleep(letTimersRun)
+		h.want(t)
+	})
 }
 
 func TestWaitingWaitForUserWithWorkInFlightStartsTheWaitingTimer(t *testing.T) {
-	h := newWaiting(t)
-	h.send(workStarted("w1"), frames.NewBotStoppedSpeakingFrame(),
-		frames.NewUserStartedSpeakingFrame(), frames.NewUserStoppedSpeakingFrame())
-	h.ctrl.WaitForUser()
-	time.Sleep(letTimersRun)
-	h.want(t, "waiting")
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaiting(t)
+		h.send(workStarted("w1"), frames.NewBotStoppedSpeakingFrame(),
+			frames.NewUserStartedSpeakingFrame(), frames.NewUserStoppedSpeakingFrame())
+		h.ctrl.WaitForUser()
+		time.Sleep(letTimersRun)
+		h.want(t, "waiting")
+	})
 }
 
 // An async call stays pending while it runs as background work.
 func TestWaitingWaitForUserDuringAnAsyncFunctionCallStartsTheWaitingTimer(t *testing.T) {
-	h := newWaiting(t)
-	h.send(callsStarted("123"), workStarted("w1"),
-		frames.NewBotStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame(),
-		frames.NewUserStartedSpeakingFrame(), frames.NewUserStoppedSpeakingFrame())
-	h.ctrl.WaitForUser()
-	time.Sleep(letTimersRun)
-	h.want(t, "waiting")
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaiting(t)
+		h.send(callsStarted("123"), workStarted("w1"),
+			frames.NewBotStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame(),
+			frames.NewUserStartedSpeakingFrame(), frames.NewUserStoppedSpeakingFrame())
+		h.ctrl.WaitForUser()
+		time.Sleep(letTimersRun)
+		h.want(t, "waiting")
+	})
 }
 
 func TestWaitingAnIdleTimeoutUpdateDoesNotArmDuringWork(t *testing.T) {
-	h := newWaiting(t)
-	h.send(workStarted("w1"), frames.NewBotStoppedSpeakingFrame(),
-		frames.NewUserIdleTimeoutUpdateFrame(waitingIdleTimeout))
-	time.Sleep(letTimersRun)
-	h.want(t, "waiting")
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaiting(t)
+		h.send(workStarted("w1"), frames.NewBotStoppedSpeakingFrame(),
+			frames.NewUserIdleTimeoutUpdateFrame(waitingIdleTimeout))
+		time.Sleep(letTimersRun)
+		h.want(t, "waiting")
+	})
 }
 
 func TestWaitingWorkStartingCancelsAnIdleTimerEvenWithNoWaitingTimeout(t *testing.T) {
-	h := newWaitingHarness(t, waitingIdleTimeout, 0)
-	h.send(frames.NewBotStoppedSpeakingFrame())
-	time.Sleep(waitingIdleTimeout * 3 / 10)
-	h.send(workStarted("w1"))
-	time.Sleep(letTimersRun)
-	h.want(t)
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaitingHarness(t, waitingIdleTimeout, 0)
+		h.send(frames.NewBotStoppedSpeakingFrame())
+		time.Sleep(waitingIdleTimeout * 3 / 10)
+		h.send(workStarted("w1"))
+		time.Sleep(letTimersRun)
+		h.want(t)
+	})
 }
 
 func TestWaitingWorkFinishingCancelsAWaitingTimerEvenWithNoIdleTimeout(t *testing.T) {
-	h := newWaitingHarness(t, 0, waitingTimeout)
-	h.send(workStarted("w1"), frames.NewBotStoppedSpeakingFrame())
-	time.Sleep(waitingTimeout * 3 / 10)
-	h.send(workFinished("w1"))
-	time.Sleep(letTimersRun)
-	h.want(t)
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaitingHarness(t, 0, waitingTimeout)
+		h.send(workStarted("w1"), frames.NewBotStoppedSpeakingFrame())
+		time.Sleep(waitingTimeout * 3 / 10)
+		h.send(workFinished("w1"))
+		time.Sleep(letTimersRun)
+		h.want(t)
+	})
 }
 
 func TestWaitingDetectionIsOffByDefault(t *testing.T) {
-	h := newWaitingHarness(t, waitingIdleTimeout, 0)
-	h.send(workStarted("w1"), frames.NewBotStoppedSpeakingFrame())
-	time.Sleep(letTimersRun)
-	h.want(t)
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaitingHarness(t, waitingIdleTimeout, 0)
+		h.send(workStarted("w1"), frames.NewBotStoppedSpeakingFrame())
+		time.Sleep(letTimersRun)
+		h.want(t)
+	})
 }
 
 // The hosts expose the waiting timeout and event beside the idle pair, and
@@ -404,85 +447,93 @@ func wantOneEachWay[T frames.Frame](t *testing.T, down, up []frames.Frame, timeo
 }
 
 func TestTheUserAggregatorEmitsOnUserWaiting(t *testing.T) {
-	pair := aggregators.New(frames.NewLLMContext(""), aggregators.WithTurns(turns.Config{
-		WaitingTimeout: waitingTimeout,
-	}))
-	var mu sync.Mutex
-	var fired []string
-	event.OnSignal(pair.User().Events(), aggregators.EventUserWaiting, func(context.Context) {
-		mu.Lock()
-		fired = append(fired, "waiting")
-		mu.Unlock()
+	synctest.Test(t, func(t *testing.T) {
+		pair := aggregators.New(frames.NewLLMContext(""), aggregators.WithTurns(turns.Config{
+			WaitingTimeout: waitingTimeout,
+		}))
+		var mu sync.Mutex
+		var fired []string
+		event.OnSignal(pair.User().Events(), aggregators.EventUserWaiting, func(context.Context) {
+			mu.Lock()
+			fired = append(fired, "waiting")
+			mu.Unlock()
+		})
+
+		down, up := silenceFrames(t, []processor.Processor{pair.User(), pair.Assistant()},
+			workStarted("w1"), frames.NewBotStoppedSpeakingFrame())
+
+		// The handler runs as a task of its own, so it may still be on its way
+		// when the frames have arrived.
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			mu.Lock()
+			got := slices.Clone(fired)
+			mu.Unlock()
+			if slices.Equal(got, []string{"waiting"}) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("events = %v, want one waiting", got)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		wantOneEachWay[*frames.UserWaitingFrame](t, down, up, waitingTimeout)
 	})
-
-	down, up := silenceFrames(t, []processor.Processor{pair.User(), pair.Assistant()},
-		workStarted("w1"), frames.NewBotStoppedSpeakingFrame())
-
-	// The handler runs as a task of its own, so it may still be on its way
-	// when the frames have arrived.
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		mu.Lock()
-		got := slices.Clone(fired)
-		mu.Unlock()
-		if slices.Equal(got, []string{"waiting"}) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("events = %v, want one waiting", got)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	wantOneEachWay[*frames.UserWaitingFrame](t, down, up, waitingTimeout)
 }
 
 func TestTheUserAggregatorBroadcastsTheIdleFrame(t *testing.T) {
-	pair := aggregators.New(frames.NewLLMContext(""), aggregators.WithTurns(turns.Config{
-		IdleTimeout: waitingIdleTimeout,
-	}))
+	synctest.Test(t, func(t *testing.T) {
+		pair := aggregators.New(frames.NewLLMContext(""), aggregators.WithTurns(turns.Config{
+			IdleTimeout: waitingIdleTimeout,
+		}))
 
-	down, up := silenceFrames(t, []processor.Processor{pair.User(), pair.Assistant()},
-		frames.NewBotStoppedSpeakingFrame())
+		down, up := silenceFrames(t, []processor.Processor{pair.User(), pair.Assistant()},
+			frames.NewBotStoppedSpeakingFrame())
 
-	wantOneEachWay[*frames.UserTurnIdleFrame](t, down, up, waitingIdleTimeout)
+		wantOneEachWay[*frames.UserTurnIdleFrame](t, down, up, waitingIdleTimeout)
+	})
 }
 
 func TestTheUserTurnProcessorEmitsOnUserWaiting(t *testing.T) {
-	p := turns.NewUserTurnProcessor(turns.Config{WaitingTimeout: waitingTimeout})
-	var mu sync.Mutex
-	var fired []string
-	event.OnSignal(p.Events(), turns.EventUserWaiting, func(context.Context) {
-		mu.Lock()
-		fired = append(fired, "waiting")
-		mu.Unlock()
+	synctest.Test(t, func(t *testing.T) {
+		p := turns.NewUserTurnProcessor(turns.Config{WaitingTimeout: waitingTimeout})
+		var mu sync.Mutex
+		var fired []string
+		event.OnSignal(p.Events(), turns.EventUserWaiting, func(context.Context) {
+			mu.Lock()
+			fired = append(fired, "waiting")
+			mu.Unlock()
+		})
+
+		down, up := silenceFrames(t, []processor.Processor{p}, workStarted("w1"), frames.NewBotStoppedSpeakingFrame())
+
+		// The handler runs as a task of its own, so it may still be on its way
+		// when the frames have arrived.
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			mu.Lock()
+			got := slices.Clone(fired)
+			mu.Unlock()
+			if slices.Equal(got, []string{"waiting"}) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("events = %v, want one waiting", got)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		wantOneEachWay[*frames.UserWaitingFrame](t, down, up, waitingTimeout)
 	})
-
-	down, up := silenceFrames(t, []processor.Processor{p}, workStarted("w1"), frames.NewBotStoppedSpeakingFrame())
-
-	// The handler runs as a task of its own, so it may still be on its way
-	// when the frames have arrived.
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		mu.Lock()
-		got := slices.Clone(fired)
-		mu.Unlock()
-		if slices.Equal(got, []string{"waiting"}) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("events = %v, want one waiting", got)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	wantOneEachWay[*frames.UserWaitingFrame](t, down, up, waitingTimeout)
 }
 
 func TestTheUserTurnProcessorBroadcastsTheIdleFrame(t *testing.T) {
-	p := turns.NewUserTurnProcessor(turns.Config{IdleTimeout: waitingIdleTimeout})
+	synctest.Test(t, func(t *testing.T) {
+		p := turns.NewUserTurnProcessor(turns.Config{IdleTimeout: waitingIdleTimeout})
 
-	down, up := silenceFrames(t, []processor.Processor{p}, frames.NewBotStoppedSpeakingFrame())
+		down, up := silenceFrames(t, []processor.Processor{p}, frames.NewBotStoppedSpeakingFrame())
 
-	wantOneEachWay[*frames.UserTurnIdleFrame](t, down, up, waitingIdleTimeout)
+		wantOneEachWay[*frames.UserTurnIdleFrame](t, down, up, waitingIdleTimeout)
+	})
 }
 
 // silentReply is the report of a reply the LLM chose to leave unspoken.
@@ -492,57 +543,67 @@ func silentReply() frames.Frame {
 
 // A reply the LLM left unspoken ends its turn like speech would.
 func TestWaitingASilentReplyStartsTheWaitingTimerOver(t *testing.T) {
-	h := newWaiting(t)
-	h.send(frames.NewBackgroundWorkStartedFrame("w1"), frames.NewBotStoppedSpeakingFrame())
-	time.Sleep(letTimersRun)
-	h.want(t, "waiting")
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaiting(t)
+		h.send(frames.NewBackgroundWorkStartedFrame("w1"), frames.NewBotStoppedSpeakingFrame())
+		time.Sleep(letTimersRun)
+		h.want(t, "waiting")
 
-	h.send(silentReply())
-	time.Sleep(letTimersRun)
-	h.want(t, "waiting", "waiting")
+		h.send(silentReply())
+		time.Sleep(letTimersRun)
+		h.want(t, "waiting", "waiting")
+	})
 }
 
 func TestWaitingASilentReplyStartsTheIdleTimerOver(t *testing.T) {
-	h := newWaiting(t)
-	h.send(frames.NewBotStoppedSpeakingFrame())
-	time.Sleep(letTimersRun)
-	h.want(t, "idle")
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaiting(t)
+		h.send(frames.NewBotStoppedSpeakingFrame())
+		time.Sleep(letTimersRun)
+		h.want(t, "idle")
 
-	h.send(silentReply())
-	time.Sleep(letTimersRun)
-	h.want(t, "idle", "idle")
-	if !h.ctrl.WaitingForUser() {
-		t.Error("WaitingForUser() = false after a silent reply, want true")
-	}
+		h.send(silentReply())
+		time.Sleep(letTimersRun)
+		h.want(t, "idle", "idle")
+		if !h.ctrl.WaitingForUser() {
+			t.Error("WaitingForUser() = false after a silent reply, want true")
+		}
+	})
 }
 
 func TestWaitingASilentReplyStartsNoTimerWhileSomeoneSpeaks(t *testing.T) {
-	h := newWaiting(t)
-	h.send(frames.NewBackgroundWorkStartedFrame("w1"), frames.NewBotStartedSpeakingFrame(), silentReply())
-	time.Sleep(letTimersRun)
-	h.want(t)
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaiting(t)
+		h.send(frames.NewBackgroundWorkStartedFrame("w1"), frames.NewBotStartedSpeakingFrame(), silentReply())
+		time.Sleep(letTimersRun)
+		h.want(t)
 
-	h.send(frames.NewBotStoppedSpeakingFrame(), frames.NewUserStartedSpeakingFrame(), silentReply())
-	time.Sleep(letTimersRun)
-	h.want(t)
+		h.send(frames.NewBotStoppedSpeakingFrame(), frames.NewUserStartedSpeakingFrame(), silentReply())
+		time.Sleep(letTimersRun)
+		h.want(t)
+	})
 }
 
 func TestWaitingOtherMarkerReportsStartNoTimer(t *testing.T) {
-	h := newWaiting(t)
-	h.send(frames.NewBotStoppedSpeakingFrame())
-	time.Sleep(letTimersRun)
-	h.send(frames.NewLLMMarkerResponseFrame(frames.UserTurnCompleteMarker+" Hi", frames.UserTurnCompleteMarker,
-		"complete", nil))
-	time.Sleep(letTimersRun)
-	h.want(t, "idle")
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaiting(t)
+		h.send(frames.NewBotStoppedSpeakingFrame())
+		time.Sleep(letTimersRun)
+		h.send(frames.NewLLMMarkerResponseFrame(frames.UserTurnCompleteMarker+" Hi", frames.UserTurnCompleteMarker,
+			"complete", nil))
+		time.Sleep(letTimersRun)
+		h.want(t, "idle")
+	})
 }
 
 func TestWaitingQuietGoesOnThroughASilentReply(t *testing.T) {
-	h := newWaiting(t)
-	h.send(frames.NewBackgroundWorkStartedFrame("w1"), frames.NewBotStoppedSpeakingFrame())
-	time.Sleep(letTimersRun)
-	h.send(silentReply())
-	if got := h.ctrl.QuietSecs(); got < waitingTimeout.Seconds() {
-		t.Errorf("QuietSecs() = %v after a silent reply, want at least %v", got, waitingTimeout.Seconds())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newWaiting(t)
+		h.send(frames.NewBackgroundWorkStartedFrame("w1"), frames.NewBotStoppedSpeakingFrame())
+		time.Sleep(letTimersRun)
+		h.send(silentReply())
+		if got := h.ctrl.QuietSecs(); got < waitingTimeout.Seconds() {
+			t.Errorf("QuietSecs() = %v after a silent reply, want at least %v", got, waitingTimeout.Seconds())
+		}
+	})
 }

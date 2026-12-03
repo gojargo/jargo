@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/tasks"
@@ -472,4 +473,24 @@ func TestWithoutALoopEverythingBlocksPlainly(t *testing.T) {
 // spawn starts fn as a task of m and hands it the task it runs as.
 func spawn(m *tasks.Manager, fn func(task *tasks.Task)) *tasks.Task {
 	return m.CreateTask(context.Background(), "test", func(context.Context) { fn(tasks.Current()) })
+}
+
+// A loop no task ever takes runs nothing in the background, so one built and
+// never used (a worker that never runs) leaks nothing even unclosed. The bubble
+// fails the test if a goroutine is still running when it returns.
+func TestALoopNoTaskTakesStartsNoWatchdog(t *testing.T) {
+	synctest.Test(t, func(*testing.T) {
+		tasks.New(tasks.Config{})
+	})
+}
+
+// The watchdog a task started stops when the loop is closed.
+func TestClosingALoopStopsItsWatchdog(t *testing.T) {
+	synctest.Test(t, func(*testing.T) {
+		loop := tasks.New(tasks.Config{})
+		m := tasks.NewManager(loop)
+		task := spawn(m, func(*tasks.Task) {})
+		<-task.Done()
+		loop.Close()
+	})
 }

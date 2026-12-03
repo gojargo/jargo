@@ -3,6 +3,7 @@ package turn
 import (
 	"math"
 	"testing"
+	"testing/synctest"
 )
 
 // refAudio reproduces the deterministic 2-second signal used to generate the
@@ -31,51 +32,53 @@ func at(features []float32, mel, frame int) float32 {
 // would hide a drift large enough to move a borderline end-of-turn prediction
 // across its threshold.
 func TestComputeLogMel(t *testing.T) {
-	features := computeLogMel(refAudio())
+	synctest.Test(t, func(t *testing.T) {
+		features := computeLogMel(refAudio())
 
-	if len(features) != nMels*nFrames {
-		t.Fatalf("len(features) = %d, want %d", len(features), nMels*nFrames)
-	}
-
-	const tol = 1e-6
-	cases := []struct {
-		mel, frame int
-		want       float32
-	}{
-		{0, 0, 1.61205},
-		{10, 100, 1.588774},
-		{40, 400, -0.245753},
-		{79, 799, -0.245753},
-		{20, 200, 0.928353},
-		{60, 600, -0.245753},
-		{0, 799, -0.245753},
-		{79, 0, 0.361104},
-	}
-	for _, c := range cases {
-		got := at(features, c.mel, c.frame)
-		if math.Abs(float64(got-c.want)) > tol {
-			t.Errorf("feature[%d,%d] = %v, want %v (tol %v)", c.mel, c.frame, got, c.want, tol)
+		if len(features) != nMels*nFrames {
+			t.Fatalf("len(features) = %d, want %d", len(features), nMels*nFrames)
 		}
-	}
 
-	// Aggregate statistics over the whole matrix.
-	var sum, sumSq, mn, mx float64
-	mn, mx = math.Inf(1), math.Inf(-1)
-	for _, v := range features {
-		f := float64(v)
-		sum += f
-		sumSq += f * f
-		mn = math.Min(mn, f)
-		mx = math.Max(mx, f)
-	}
-	n := float64(len(features))
-	mean := sum / n
-	std := math.Sqrt(sumSq/n - mean*mean)
+		const tol = 1e-6
+		cases := []struct {
+			mel, frame int
+			want       float32
+		}{
+			{0, 0, 1.61205},
+			{10, 100, 1.588774},
+			{40, 400, -0.245753},
+			{79, 799, -0.245753},
+			{20, 200, 0.928353},
+			{60, 600, -0.245753},
+			{0, 799, -0.245753},
+			{79, 0, 0.361104},
+		}
+		for _, c := range cases {
+			got := at(features, c.mel, c.frame)
+			if math.Abs(float64(got-c.want)) > tol {
+				t.Errorf("feature[%d,%d] = %v, want %v (tol %v)", c.mel, c.frame, got, c.want, tol)
+			}
+		}
 
-	checkStat(t, "mean", mean, -0.13441035, tol)
-	checkStat(t, "std", std, 0.38163563, tol)
-	checkStat(t, "min", mn, -0.24575278, tol)
-	checkStat(t, "max", mx, 1.7542472, tol)
+		// Aggregate statistics over the whole matrix.
+		var sum, sumSq, mn, mx float64
+		mn, mx = math.Inf(1), math.Inf(-1)
+		for _, v := range features {
+			f := float64(v)
+			sum += f
+			sumSq += f * f
+			mn = math.Min(mn, f)
+			mx = math.Max(mx, f)
+		}
+		n := float64(len(features))
+		mean := sum / n
+		std := math.Sqrt(sumSq/n - mean*mean)
+
+		checkStat(t, "mean", mean, -0.13441035, tol)
+		checkStat(t, "std", std, 0.38163563, tol)
+		checkStat(t, "min", mn, -0.24575278, tol)
+		checkStat(t, "max", mx, 1.7542472, tol)
+	})
 }
 
 func checkStat(t *testing.T, name string, got, want, tol float64) {

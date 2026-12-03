@@ -61,6 +61,7 @@ func fluxPCM() []byte { return bytes.Repeat([]byte{0x00, 0x01, 0x02, 0x03}, 1024
 
 // The text goes to /v2/speak and the audio comes back as whole 16-bit samples.
 func TestFluxHTTPTTSRequestsRawPCMFromV2Speak(t *testing.T) {
+	t.Parallel()
 	pcm := fluxPCM()
 	base, captured := fluxHTTPServer(t, pcm)
 	svc := NewFluxHTTPTTS(FluxHTTPTTSConfig{
@@ -110,6 +111,7 @@ func TestFluxHTTPTTSRequestsRawPCMFromV2Speak(t *testing.T) {
 }
 
 func TestFluxHTTPTTSSendsSettingsAsQueryParameters(t *testing.T) {
+	t.Parallel()
 	base, captured := fluxHTTPServer(t, fluxPCM())
 	svc := NewFluxHTTPTTS(FluxHTTPTTSConfig{
 		APIKey: "test-key", BaseURL: base, SampleRate: 16000,
@@ -138,6 +140,7 @@ func TestFluxHTTPTTSSendsSettingsAsQueryParameters(t *testing.T) {
 }
 
 func TestFluxHTTPTTSSettingsUpdateAppliesToTheNextRequest(t *testing.T) {
+	t.Parallel()
 	base, captured := fluxHTTPServer(t, fluxPCM())
 	svc := NewFluxHTTPTTS(FluxHTTPTTSConfig{APIKey: "test-key", BaseURL: base, SampleRate: 24000})
 	syn, _ := svc.Synthesizer().(*fluxHTTPSynthesizer).Settings().(*FluxTTSSettings)
@@ -171,6 +174,7 @@ func TestFluxHTTPTTSSettingsUpdateAppliesToTheNextRequest(t *testing.T) {
 
 // Deepgram's reason for refusing a request reaches the error frame.
 func TestFluxHTTPTTSReportsARefusedRequest(t *testing.T) {
+	t.Parallel()
 	refusal := `{"err_code":"EXPRESSIVITY_OUT_OF_RANGE",` +
 		`"err_msg":"'expressivity' must be between -2 and 2. Got: 5."}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -198,6 +202,7 @@ func TestFluxHTTPTTSReportsARefusedRequest(t *testing.T) {
 // The synthesis completes inside RunTTS, so the service reports its processing
 // time.
 func TestFluxHTTPTTSReportsProcessingMetrics(t *testing.T) {
+	t.Parallel()
 	if _, handsOff := any(&fluxHTTPSynthesizer{}).(tts.ContextSynthesizer); handsOff {
 		t.Error("the HTTP synthesizer hands its audio off, want it synthesized inside RunTTS")
 	}

@@ -402,14 +402,11 @@ func CreateTransport(ctx context.Context, args Arguments, params TransportParams
 		if params.LiveKit == nil {
 			return nil, missingParams("livekit", "LiveKit")
 		}
-		lkParams := params.LiveKit()
-		conn, err := livekit.Connect(livekit.Config{
-			URL: a.URL, Token: a.Token, AudioOutChannels: lkParams.AudioOutChannels,
-		})
+		t, err := livekit.NewTransport(livekit.Config{URL: a.URL, Token: a.Token}, params.LiveKit())
 		if err != nil {
 			return nil, err
 		}
-		return livekit.NewTransport(conn, lkParams), nil
+		return t, nil
 	}
 	return nil, fmt.Errorf("%w: %T", ErrUnsupportedArguments, args)
 }

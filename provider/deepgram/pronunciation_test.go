@@ -8,6 +8,7 @@ import (
 )
 
 func TestFormatPronunciation(t *testing.T) {
+	t.Parallel()
 	if got, ok := FormatPronunciation("dupilumab", "duːˈpɪljuːmæb"); !ok ||
 		got != `\{"word": "dupilumab", "pronounce": "duːpˈɪljuːmæb"\}` {
 		t.Fatalf("got %q, %v", got, ok)
@@ -23,6 +24,7 @@ func TestFormatPronunciation(t *testing.T) {
 }
 
 func TestFormatPronunciationUnusable(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct{ word, ipa string }{
 		"empty":                    {"Crete", ""},
 		"far longer than the word": {"ab", strings.Repeat("ˈkʌɹənt", 3)},
@@ -41,6 +43,7 @@ func TestFormatPronunciationUnusable(t *testing.T) {
 }
 
 func TestTheServiceFormatsPronunciations(t *testing.T) {
+	t.Parallel()
 	want, _ := FormatPronunciation("Crete", "kriːt")
 	if got, _ := (&synthesizer{}).FormatPronunciation("Crete", "kriːt"); got != want {
 		t.Fatalf("the service formats %q, want %q", got, want)
@@ -49,6 +52,7 @@ func TestTheServiceFormatsPronunciations(t *testing.T) {
 
 // Flux has no pronunciation markup.
 func TestFluxTakesNoPronunciations(t *testing.T) {
+	t.Parallel()
 	if _, ok := any(&fluxSynth{}).(tts.PronunciationFormatter); ok {
 		t.Fatal("the Flux service takes pronunciation hints")
 	}

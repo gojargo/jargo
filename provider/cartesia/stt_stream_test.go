@@ -90,6 +90,7 @@ func sttConfigFor(endpoint string) STTConfig {
 // takes all of it as query parameters, so getting it wrong is a session that
 // transcribes the wrong thing rather than one that fails.
 func TestSTTConnectSendsTheSessionParameters(t *testing.T) {
+	t.Parallel()
 	endpoint, got := sttServer(t, nil)
 	c := newSTTConnector(sttConfigFor(endpoint))
 
@@ -121,6 +122,7 @@ func TestSTTConnectSendsTheSessionParameters(t *testing.T) {
 
 // TestSTTConnectRefused checks a session that cannot be opened is reported.
 func TestSTTConnectRefused(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
@@ -136,6 +138,7 @@ func TestSTTConnectRefused(t *testing.T) {
 // which is how Cartesia distinguishes audio from the control messages that share
 // the socket.
 func TestSTTStreamSendsAudioAsBinary(t *testing.T) {
+	t.Parallel()
 	endpoint, got := sttServer(t, nil)
 	c := newSTTConnector(sttConfigFor(endpoint))
 
@@ -164,6 +167,7 @@ func TestSTTStreamSendsAudioAsBinary(t *testing.T) {
 // the server recognized. Finals do not close the turn here; the upstream turn
 // detector does that.
 func TestSTTStreamRecv(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := sttServer(t, []map[string]any{
 		{"type": "transcript", "text": "hello", "is_final": false, "language": "en"},
 		{"type": "transcript", "text": "", "is_final": false},
@@ -204,6 +208,7 @@ func TestSTTStreamRecv(t *testing.T) {
 // its message, as a non-fatal error, and that the session carries on: the
 // transcript that follows on the same connection still arrives.
 func TestSTTStreamRecvServerError(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := sttServer(t, []map[string]any{
 		{"type": "error", "message": "something went wrong"},
 		{"type": "transcript", "text": "hello", "is_final": true},
@@ -238,6 +243,7 @@ func TestSTTStreamRecvServerError(t *testing.T) {
 // Cartesia the audio is complete, so it finalizes what it has rather than
 // discarding the tail of the utterance.
 func TestSTTStreamCloseSaysDone(t *testing.T) {
+	t.Parallel()
 	endpoint, got := sttServer(t, nil)
 	c := newSTTConnector(sttConfigFor(endpoint))
 
@@ -264,6 +270,7 @@ func TestSTTStreamCloseSaysDone(t *testing.T) {
 // endpointing. The stream implements stt.Finalizer, which is what has the base
 // call it as the VAD reports the user stopped.
 func TestSTTStreamFinalizes(t *testing.T) {
+	t.Parallel()
 	endpoint, got := sttServer(t, nil)
 	c := newSTTConnector(sttConfigFor(endpoint))
 
@@ -295,6 +302,7 @@ func TestSTTStreamFinalizes(t *testing.T) {
 // connection that has carried nothing for three minutes, and silence submitted
 // inside that window resets its timer.
 func TestSTTKeepalive(t *testing.T) {
+	t.Parallel()
 	c := newSTTConnector(sttConfigFor("wss://example.invalid"))
 	k, ok := any(c).(stt.Keepaliver)
 	if !ok {
@@ -316,6 +324,7 @@ func TestSTTKeepalive(t *testing.T) {
 // authorizes or routes the session. They are applied last, so one of them can
 // also replace what the service sets.
 func TestSTTExtraHeadersReachTheHandshake(t *testing.T) {
+	t.Parallel()
 	endpoint, got := sttServer(t, nil)
 	cfg := sttConfigFor(endpoint)
 	cfg.Headers = map[string]string{

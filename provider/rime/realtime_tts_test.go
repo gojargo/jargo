@@ -22,6 +22,7 @@ import (
 )
 
 func TestRealtimeTTSCodaSamplingParamsAreIncludedInWebsocketParams(t *testing.T) {
+	t.Parallel()
 	_, s := newRealtimeTTS(RealtimeTTSConfig{
 		APIKey:            "test-api-key",
 		Model:             "coda",
@@ -50,6 +51,7 @@ func TestRealtimeTTSCodaSamplingParamsAreIncludedInWebsocketParams(t *testing.T)
 }
 
 func TestRealtimeTTSInlineSpeedListsOneSpeedPerBracketedSpan(t *testing.T) {
+	t.Parallel()
 	b, s := newRealtimeTTS(RealtimeTTSConfig{APIKey: "test-api-key"})
 
 	text := InlineSpeed(b, "slow", 0.5) + " and " + InlineSpeed(b, "fast", 1.5)
@@ -68,6 +70,7 @@ func TestRealtimeTTSInlineSpeedListsOneSpeedPerBracketedSpan(t *testing.T) {
 }
 
 func TestRealtimeTTSPronounceWrapsThePhonemeInBraces(t *testing.T) {
+	t.Parallel()
 	b, s := newRealtimeTTS(RealtimeTTSConfig{APIKey: "test-api-key"})
 
 	text := Pronounce(b, "Say hello", "hello", "h'El0")
@@ -84,6 +87,7 @@ func TestRealtimeTTSPronounceWrapsThePhonemeInBraces(t *testing.T) {
 // TestRealtimeTTSMarkupHelpers pins the spelling of Rime's spell function and
 // pause tag.
 func TestRealtimeTTSMarkupHelpers(t *testing.T) {
+	t.Parallel()
 	if got := Spell("ABC"); got != "spell(ABC)" {
 		t.Errorf("Spell = %q", got)
 	}
@@ -94,6 +98,7 @@ func TestRealtimeTTSMarkupHelpers(t *testing.T) {
 
 // The mist controls go to the mist models only, and the coda ones to coda only.
 func TestRealtimeTTSMistParamsFollowTheModel(t *testing.T) {
+	t.Parallel()
 	_, s := newRealtimeTTS(RealtimeTTSConfig{
 		APIKey:                   "k",
 		Model:                    "mistv2",
@@ -129,6 +134,7 @@ func TestRealtimeTTSMistParamsFollowTheModel(t *testing.T) {
 }
 
 func TestRealtimeTTSServiceLabel(t *testing.T) {
+	t.Parallel()
 	providertest.Service(t, "RimeRealtimeTTS", NewRealtimeTTS(RealtimeTTSConfig{APIKey: "k"}))
 }
 
@@ -251,6 +257,7 @@ func testRealtimeTTS(f *fakeRimeWS, cfg RealtimeTTSConfig) (*tts.Base, *realtime
 // sent, and its audio and word timings come back on that context. The stream is
 // ended with eos when the pipeline ends.
 func TestRealtimeTTSRoundTrip(t *testing.T) {
+	t.Parallel()
 	f := newFakeRimeWS(t, &fakeRimeWS{})
 	b, _ := testRealtimeTTS(f, RealtimeTTSConfig{Speaker: "luna"})
 
@@ -288,6 +295,7 @@ func TestRealtimeTTSRoundTrip(t *testing.T) {
 
 // An interruption clears what Rime holds.
 func TestRealtimeTTSInterruptionClearsTheContext(t *testing.T) {
+	t.Parallel()
 	f := newFakeRimeWS(t, &fakeRimeWS{holdDone: true})
 	b, _ := testRealtimeTTS(f, RealtimeTTSConfig{})
 
@@ -306,6 +314,7 @@ func TestRealtimeTTSInterruptionClearsTheContext(t *testing.T) {
 // Every setting is a query parameter of the connection, so a change reconnects
 // with the new value.
 func TestRealtimeTTSSettingsChangeReconnects(t *testing.T) {
+	t.Parallel()
 	f := newFakeRimeWS(t, &fakeRimeWS{})
 	b, _ := testRealtimeTTS(f, RealtimeTTSConfig{Speaker: "luna"})
 
@@ -325,6 +334,7 @@ func TestRealtimeTTSSettingsChangeReconnects(t *testing.T) {
 
 // Rime's own name for the voice is accepted in an update.
 func TestRealtimeTTSSpeakerAlias(t *testing.T) {
+	t.Parallel()
 	delta := &TTSSettings{}
 	if err := settings.FromMap(delta, map[string]any{"speaker": "astra"}); err != nil {
 		t.Fatalf("FromMap: %v", err)

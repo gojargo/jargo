@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/errclass"
@@ -99,192 +100,208 @@ func runFailingCall(t *testing.T, handler llm.FunctionCallHandler) (*callWatch, 
 }
 
 func TestARaisingHandlerSettlesItsCall(t *testing.T) {
-	watch, _ := runFailingCall(t, func(context.Context, llm.FunctionCallParams) error {
-		return errKaboom
-	})
+	synctest.Test(t, func(t *testing.T) {
+		watch, _ := runFailingCall(t, func(context.Context, llm.FunctionCallParams) error {
+			return errKaboom
+		})
 
-	watch.mu.Lock()
-	defer watch.mu.Unlock()
-	if len(watch.results) != 1 {
-		t.Fatalf("the call produced %d results, want 1: a failed handler still settles it", len(watch.results))
-	}
-	want := "The function `get_weather` failed and returned no result."
-	if watch.results[0].Result != want {
-		t.Errorf("result = %q, want %q", watch.results[0].Result, want)
-	}
+		watch.mu.Lock()
+		defer watch.mu.Unlock()
+		if len(watch.results) != 1 {
+			t.Fatalf("the call produced %d results, want 1: a failed handler still settles it", len(watch.results))
+		}
+		want := "The function `get_weather` failed and returned no result."
+		if watch.results[0].Result != want {
+			t.Errorf("result = %q, want %q", watch.results[0].Result, want)
+		}
+	})
 }
 
 func TestARaisingHandlerStillReportsTheErrorUpstream(t *testing.T) {
-	watch, _ := runFailingCall(t, func(context.Context, llm.FunctionCallParams) error {
-		return errKaboom
-	})
+	synctest.Test(t, func(t *testing.T) {
+		watch, _ := runFailingCall(t, func(context.Context, llm.FunctionCallParams) error {
+			return errKaboom
+		})
 
-	watch.mu.Lock()
-	defer watch.mu.Unlock()
-	if len(watch.errors) != 1 {
-		t.Fatalf("reported %d errors, want 1", len(watch.errors))
-	}
-	ef := watch.errors[0]
-	if !strings.Contains(ef.Error, "kaboom") {
-		t.Errorf("error message %q does not carry what the handler said", ef.Error)
-	}
-	if !errors.Is(ef.Err, errKaboom) {
-		t.Errorf("error carries %v, want the handler's own failure", ef.Err)
-	}
-	if ef.Fatal {
-		t.Error("a failing tool handler is not fatal to the pipeline")
-	}
+		watch.mu.Lock()
+		defer watch.mu.Unlock()
+		if len(watch.errors) != 1 {
+			t.Fatalf("reported %d errors, want 1", len(watch.errors))
+		}
+		ef := watch.errors[0]
+		if !strings.Contains(ef.Error, "kaboom") {
+			t.Errorf("error message %q does not carry what the handler said", ef.Error)
+		}
+		if !errors.Is(ef.Err, errKaboom) {
+			t.Errorf("error carries %v, want the handler's own failure", ef.Err)
+		}
+		if ef.Fatal {
+			t.Error("a failing tool handler is not fatal to the pipeline")
+		}
+	})
 }
 
 func TestAToolFailureDoesNotWriteOffTheService(t *testing.T) {
-	// The failure came from the application's handler, so it says nothing about
-	// whether the service can go on doing its job.
-	watch, _ := runFailingCall(t, func(context.Context, llm.FunctionCallParams) error {
-		return errKaboom
-	})
+	synctest.Test(t, func(t *testing.T) {
+		// The failure came from the application's handler, so it says nothing about
+		// whether the service can go on doing its job.
+		watch, _ := runFailingCall(t, func(context.Context, llm.FunctionCallParams) error {
+			return errKaboom
+		})
 
-	watch.mu.Lock()
-	defer watch.mu.Unlock()
-	ef := watch.errors[0]
-	if ef.Category != errclass.Application {
-		t.Errorf("category: got %q, want %q", ef.Category, errclass.Application)
-	}
-	src, ok := ef.Source.(interface{ Usable() bool })
-	if !ok {
-		t.Fatalf("error names %T, want the service", ef.Source)
-	}
-	if !src.Usable() {
-		t.Error("a failing tool handler cost the service its usability")
-	}
+		watch.mu.Lock()
+		defer watch.mu.Unlock()
+		ef := watch.errors[0]
+		if ef.Category != errclass.Application {
+			t.Errorf("category: got %q, want %q", ef.Category, errclass.Application)
+		}
+		src, ok := ef.Source.(interface{ Usable() bool })
+		if !ok {
+			t.Fatalf("error names %T, want the service", ef.Source)
+		}
+		if !src.Usable() {
+			t.Error("a failing tool handler cost the service its usability")
+		}
+	})
 }
 
 func TestTheFailureIsKeptOutOfTheConversation(t *testing.T) {
-	// A failure reaches the user through the model, so what the model is told
-	// names the function and nothing else.
-	watch, _ := runFailingCall(t, func(context.Context, llm.FunctionCallParams) error {
-		return errSecret
-	})
+	synctest.Test(t, func(t *testing.T) {
+		// A failure reaches the user through the model, so what the model is told
+		// names the function and nothing else.
+		watch, _ := runFailingCall(t, func(context.Context, llm.FunctionCallParams) error {
+			return errSecret
+		})
 
-	watch.mu.Lock()
-	defer watch.mu.Unlock()
-	result := watch.results[0].Result
-	if strings.Contains(result, "sk-secret") || strings.Contains(result, "connection refused") {
-		t.Errorf("result %q carries the failure the model should not repeat", result)
-	}
+		watch.mu.Lock()
+		defer watch.mu.Unlock()
+		result := watch.results[0].Result
+		if strings.Contains(result, "sk-secret") || strings.Contains(result, "connection refused") {
+			t.Errorf("result %q carries the failure the model should not repeat", result)
+		}
+	})
 }
 
 func TestAHandlerThatReportsThenFailsKeepsItsResult(t *testing.T) {
-	watch, _ := runFailingCall(t, func(ctx context.Context, p llm.FunctionCallParams) error {
-		if err := p.Result(ctx, "sunny, 20C", nil); err != nil {
-			return err
-		}
-		return errKaboom
-	})
+	synctest.Test(t, func(t *testing.T) {
+		watch, _ := runFailingCall(t, func(ctx context.Context, p llm.FunctionCallParams) error {
+			if err := p.Result(ctx, "sunny, 20C", nil); err != nil {
+				return err
+			}
+			return errKaboom
+		})
 
-	watch.mu.Lock()
-	defer watch.mu.Unlock()
-	if len(watch.results) != 1 {
-		t.Fatalf("the call produced %d results, want 1", len(watch.results))
-	}
-	if watch.results[0].Result != "sunny, 20C" {
-		t.Errorf("result = %q, want the one the handler reported", watch.results[0].Result)
-	}
+		watch.mu.Lock()
+		defer watch.mu.Unlock()
+		if len(watch.results) != 1 {
+			t.Fatalf("the call produced %d results, want 1", len(watch.results))
+		}
+		if watch.results[0].Result != "sunny, 20C" {
+			t.Errorf("result = %q, want the one the handler reported", watch.results[0].Result)
+		}
+	})
 }
 
 func TestARaisingHandlerDoesNotAlsoTimeOut(t *testing.T) {
-	// The deadline is disarmed on the way out, so the call settles once.
-	gen := &onceToolGen{}
-	svc := llm.New("FakeToolLLM", gen, llm.WithFunctionCallTimeout(100*time.Millisecond))
-	svc.RegisterFunction("get_weather", func(context.Context, llm.FunctionCallParams) error {
-		return errKaboom
+	synctest.Test(t, func(t *testing.T) {
+		// The deadline is disarmed on the way out, so the call settles once.
+		gen := &onceToolGen{}
+		svc := llm.New("FakeToolLLM", gen, llm.WithFunctionCallTimeout(100*time.Millisecond))
+		svc.RegisterFunction("get_weather", func(context.Context, llm.FunctionCallParams) error {
+			return errKaboom
+		})
+
+		watch := newCallWatch()
+		probe := newProbe(watch.see)
+		convo := toolConvo("get_weather")
+		pair := aggregators.New(convo)
+		task := pipeline.NewWorker(pipeline.New(svc, probe, pair.Assistant()), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+		watch.wait(t)
+		// Well past the deadline the failed call would otherwise have hit.
+		time.Sleep(300 * time.Millisecond)
+		task.StopWhenDone()
+		<-runDone
+
+		watch.mu.Lock()
+		defer watch.mu.Unlock()
+		if len(watch.cancels) != 0 {
+			t.Errorf("the call was canceled %d times as well as failing", len(watch.cancels))
+		}
 	})
-
-	watch := newCallWatch()
-	probe := newProbe(watch.see)
-	convo := toolConvo("get_weather")
-	pair := aggregators.New(convo)
-	task := pipeline.NewWorker(pipeline.New(svc, probe, pair.Assistant()), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewLLMContextFrame(convo))
-	watch.wait(t)
-	// Well past the deadline the failed call would otherwise have hit.
-	time.Sleep(300 * time.Millisecond)
-	task.StopWhenDone()
-	<-runDone
-
-	watch.mu.Lock()
-	defer watch.mu.Unlock()
-	if len(watch.cancels) != 0 {
-		t.Errorf("the call was canceled %d times as well as failing", len(watch.cancels))
-	}
 }
 
 func TestASecondResultIsRejected(t *testing.T) {
-	// A handler can outlive its call and still hold the callback, so a late
-	// result is rejected rather than broadcast for the aggregator to drop.
-	watch, _ := runFailingCall(t, func(ctx context.Context, p llm.FunctionCallParams) error {
-		if err := p.Result(ctx, "first", nil); err != nil {
-			return err
-		}
-		return p.Result(ctx, "second", nil)
-	})
+	synctest.Test(t, func(t *testing.T) {
+		// A handler can outlive its call and still hold the callback, so a late
+		// result is rejected rather than broadcast for the aggregator to drop.
+		watch, _ := runFailingCall(t, func(ctx context.Context, p llm.FunctionCallParams) error {
+			if err := p.Result(ctx, "first", nil); err != nil {
+				return err
+			}
+			return p.Result(ctx, "second", nil)
+		})
 
-	watch.mu.Lock()
-	defer watch.mu.Unlock()
-	if len(watch.results) != 1 {
-		t.Fatalf("the call produced %d results, want 1", len(watch.results))
-	}
-	if watch.results[0].Result != "first" {
-		t.Errorf("result = %q, want the first one reported", watch.results[0].Result)
-	}
+		watch.mu.Lock()
+		defer watch.mu.Unlock()
+		if len(watch.results) != 1 {
+			t.Fatalf("the call produced %d results, want 1", len(watch.results))
+		}
+		if watch.results[0].Result != "first" {
+			t.Errorf("result = %q, want the first one reported", watch.results[0].Result)
+		}
+	})
 }
 
 func TestAnAsyncCallCanceledByItsDeadlineIsSettledInTheConversation(t *testing.T) {
-	// A call the model does not wait on is settled the same channel its results
-	// would have arrived on, so the conversation is not left showing it running.
-	gen := &onceToolGen{}
-	svc := llm.New("FakeToolLLM", gen, llm.WithFunctionCallTimeout(50*time.Millisecond))
-	release := make(chan struct{})
-	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
-		tasks.Await(func() {
-			select {
-			case <-release:
-			case <-ctx.Done():
+	synctest.Test(t, func(t *testing.T) {
+		// A call the model does not wait on is settled the same channel its results
+		// would have arrived on, so the conversation is not left showing it running.
+		gen := &onceToolGen{}
+		svc := llm.New("FakeToolLLM", gen, llm.WithFunctionCallTimeout(50*time.Millisecond))
+		release := make(chan struct{})
+		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+			tasks.Await(func() {
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			})
+			return nil
+		}, llm.WithCancelOnInterruption(false))
+
+		watch := newCallWatch()
+		probe := newProbe(watch.see)
+		convo := toolConvo("get_weather")
+		pair := aggregators.New(convo)
+		task := pipeline.NewWorker(pipeline.New(svc, probe, pair.Assistant()), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+		watch.wait(t)
+
+		settled := waitForContext(convo, func(msgs []frames.Message) bool {
+			for _, m := range msgs {
+				parsed, ok := frames.ParseAsyncToolMessage(m)
+				if ok && parsed.Kind == frames.AsyncToolFinal &&
+					strings.Contains(parsed.Result, "CANCELLED") { //nolint:misspell // the protocol's own spelling
+					return true
+				}
 			}
+			return false
 		})
-		return nil
-	}, llm.WithCancelOnInterruption(false))
+		close(release)
+		task.StopWhenDone()
+		<-runDone
 
-	watch := newCallWatch()
-	probe := newProbe(watch.see)
-	convo := toolConvo("get_weather")
-	pair := aggregators.New(convo)
-	task := pipeline.NewWorker(pipeline.New(svc, probe, pair.Assistant()), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewLLMContextFrame(convo))
-	watch.wait(t)
-
-	settled := waitForContext(convo, func(msgs []frames.Message) bool {
-		for _, m := range msgs {
-			parsed, ok := frames.ParseAsyncToolMessage(m)
-			if ok && parsed.Kind == frames.AsyncToolFinal &&
-				strings.Contains(parsed.Result, "CANCELLED") { //nolint:misspell // the protocol's own spelling
-				return true
-			}
+		if !settled {
+			t.Errorf("messages = %+v, want the canceled call settled", convo.Messages())
 		}
-		return false
 	})
-	close(release)
-	task.StopWhenDone()
-	<-runDone
-
-	if !settled {
-		t.Errorf("messages = %+v, want the canceled call settled", convo.Messages())
-	}
 }
 
 // TestARaisingHandlerMarksTheResultAsFailed covers the failure traveling on the
@@ -292,35 +309,39 @@ func TestAnAsyncCallCanceledByItsDeadlineIsSettledInTheConversation(t *testing.T
 // only that the function failed, and what actually went wrong is there for
 // anything watching the conversation.
 func TestARaisingHandlerMarksTheResultAsFailed(t *testing.T) {
-	watch, _ := runFailingCall(t, func(context.Context, llm.FunctionCallParams) error {
-		return errKaboom
-	})
+	synctest.Test(t, func(t *testing.T) {
+		watch, _ := runFailingCall(t, func(context.Context, llm.FunctionCallParams) error {
+			return errKaboom
+		})
 
-	watch.mu.Lock()
-	defer watch.mu.Unlock()
-	if len(watch.results) != 1 {
-		t.Fatalf("the call produced %d results, want 1", len(watch.results))
-	}
-	if got := watch.results[0].Error; !strings.Contains(got, "kaboom") {
-		t.Errorf("error = %q, does not carry what the handler said", got)
-	}
+		watch.mu.Lock()
+		defer watch.mu.Unlock()
+		if len(watch.results) != 1 {
+			t.Fatalf("the call produced %d results, want 1", len(watch.results))
+		}
+		if got := watch.results[0].Error; !strings.Contains(got, "kaboom") {
+			t.Errorf("error = %q, does not carry what the handler said", got)
+		}
+	})
 }
 
 // TestACallThatReturnedCarriesNoError covers the other side of the same field: a
 // call that worked must not read as one that failed.
 func TestACallThatReturnedCarriesNoError(t *testing.T) {
-	watch, _ := runFailingCall(t, func(ctx context.Context, params llm.FunctionCallParams) error {
-		return params.Result(ctx, "sunny", nil)
-	})
+	synctest.Test(t, func(t *testing.T) {
+		watch, _ := runFailingCall(t, func(ctx context.Context, params llm.FunctionCallParams) error {
+			return params.Result(ctx, "sunny", nil)
+		})
 
-	watch.mu.Lock()
-	defer watch.mu.Unlock()
-	if len(watch.results) != 1 {
-		t.Fatalf("the call produced %d results, want 1", len(watch.results))
-	}
-	if got := watch.results[0].Error; got != "" {
-		t.Errorf("error = %q, want empty on a call that returned", got)
-	}
+		watch.mu.Lock()
+		defer watch.mu.Unlock()
+		if len(watch.results) != 1 {
+			t.Fatalf("the call produced %d results, want 1", len(watch.results))
+		}
+		if got := watch.results[0].Error; got != "" {
+			t.Errorf("error = %q, want empty on a call that returned", got)
+		}
+	})
 }
 
 // TestAPanickingHandlerSettlesItsCall checks a handler that panics (an index
@@ -328,21 +349,23 @@ func TestACallThatReturnedCarriesNoError(t *testing.T) {
 // result and reported upstream as an application error, and the process lives
 // on.
 func TestAPanickingHandlerSettlesItsCall(t *testing.T) {
-	watch, _ := runFailingCall(t, func(context.Context, llm.FunctionCallParams) error {
-		var calls []string
-		_ = calls[len(calls)] //nolint:gocritic,gosec // the handler's bug: an index out of range
-		return nil
-	})
+	synctest.Test(t, func(t *testing.T) {
+		watch, _ := runFailingCall(t, func(context.Context, llm.FunctionCallParams) error {
+			var calls []string
+			_ = calls[len(calls)] //nolint:gocritic,gosec // the handler's bug: an index out of range
+			return nil
+		})
 
-	watch.mu.Lock()
-	defer watch.mu.Unlock()
-	want := "The function `get_weather` failed and returned no result."
-	if len(watch.results) != 1 || watch.results[0].Result != want {
-		t.Fatalf("results = %v, want the call settled with the failure result", watch.results)
-	}
-	if len(watch.errors) != 1 || watch.errors[0].Category != errclass.Application {
-		t.Errorf("errors = %v, want one application error", watch.errors)
-	}
+		watch.mu.Lock()
+		defer watch.mu.Unlock()
+		want := "The function `get_weather` failed and returned no result."
+		if len(watch.results) != 1 || watch.results[0].Result != want {
+			t.Fatalf("results = %v, want the call settled with the failure result", watch.results)
+		}
+		if len(watch.errors) != 1 || watch.errors[0].Category != errclass.Application {
+			t.Errorf("errors = %v, want one application error", watch.errors)
+		}
+	})
 }
 
 // runCanceledCall runs one tool call whose handler waits for its context and
@@ -399,15 +422,17 @@ func TestACanceledHandlerIsNotAFailure(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			w := runCanceledCall(t, c.opts, c.interrupt)
-			w.mu.Lock()
-			defer w.mu.Unlock()
-			if len(w.errors) != 0 {
-				t.Errorf("errors = %q, want none for a canceled call", w.errors[0].Error)
-			}
-			if len(w.results) != 0 {
-				t.Errorf("results = %d, want none for a canceled call", len(w.results))
-			}
+			synctest.Test(t, func(t *testing.T) {
+				w := runCanceledCall(t, c.opts, c.interrupt)
+				w.mu.Lock()
+				defer w.mu.Unlock()
+				if len(w.errors) != 0 {
+					t.Errorf("errors = %q, want none for a canceled call", w.errors[0].Error)
+				}
+				if len(w.results) != 0 {
+					t.Errorf("results = %d, want none for a canceled call", len(w.results))
+				}
+			})
 		})
 	}
 }

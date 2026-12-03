@@ -5,6 +5,7 @@ import "testing"
 // TestGetClientIDIsTheParticipantIdentity checks the id a client event's client
 // maps to is the identity of the participant it names.
 func TestGetClientIDIsTheParticipantIdentity(t *testing.T) {
+	t.Parallel()
 	tr := &Transport{}
 	if got := tr.GetClientID(Client{ID: "alice"}); got != "alice" {
 		t.Errorf("client id %q, want alice", got)

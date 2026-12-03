@@ -621,10 +621,8 @@ func (m turnsMessage) serverError() error {
 // connection is no longer open is dropped, not reported: the session is ending,
 // and the read loop says why and opens the next one.
 func (s *turnsStream) Send(audio []byte) error {
-	if s.conn.Closed() {
-		return nil
-	}
-	return s.conn.Write(s.ctx, websocket.MessageBinary, audio)
+	_, err := s.conn.WriteIfOpen(s.ctx, websocket.MessageBinary, audio)
+	return err
 }
 
 // Recv reads the next turn event. An update carries the running transcript as an
@@ -708,7 +706,8 @@ func (s *turnsStream) Recv() ([]stt.Result, error) {
 
 // Drain tells the server the session is finishing, so it flushes the turn it was
 // still holding rather than losing it with the socket. The window is what the
-// results already on their way are given to arrive.
+// results already on their way are given to arrive. A connection no longer open
+// is sent nothing and not waited on.
 func (s *turnsStream) Drain() (time.Duration, error) {
 	b, err := json.Marshal(map[string]any{"type": turnsClose})
 	if err != nil {
@@ -716,7 +715,8 @@ func (s *turnsStream) Drain() (time.Duration, error) {
 	}
 	// Its own context: the session's is canceled as the pipeline stops, and the
 	// request is what the drain is waiting on.
-	if err := s.conn.Write(context.Background(), websocket.MessageText, b); err != nil {
+	sent, err := s.conn.WriteIfOpen(context.Background(), websocket.MessageText, b)
+	if err != nil || !sent {
 		return 0, err
 	}
 	return turnsDrainWindow, nil
@@ -728,7 +728,8 @@ func (s *turnsStream) sendConfig(hints []string) error {
 	if err != nil {
 		return err
 	}
-	return s.conn.Write(s.ctx, websocket.MessageText, b)
+	_, err = s.conn.WriteIfOpen(s.ctx, websocket.MessageText, b)
+	return err
 }
 
 // Close tears the session down. Cartesia ends a turn session by closing the

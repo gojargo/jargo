@@ -329,6 +329,7 @@ func newService(f *fakeBland, cfg Config) *tts.Base {
 
 // init, speak and end_of_turn are sent, and the turn's audio is emitted.
 func TestProtocolRoundtrip(t *testing.T) {
+	t.Parallel()
 	f := documented(t, turnFlow{})
 	down, up := runTest(t, newService(f, Config{}), speak("Hello from Bland.")...)
 
@@ -377,6 +378,7 @@ func TestProtocolRoundtrip(t *testing.T) {
 // In the default token mode, the model's tokens map one to one to speak
 // messages, unaltered.
 func TestTokenStreamingSendsTokensVerbatim(t *testing.T) {
+	t.Parallel()
 	f := documented(t, turnFlow{})
 	down, up := runTest(t, newService(f, Config{}),
 		queue(frames.NewLLMFullResponseStartFrame()),
@@ -413,6 +415,7 @@ func TestTokenStreamingSendsTokensVerbatim(t *testing.T) {
 
 // In sentence mode a trailing space separates consecutive generations.
 func TestSentenceModeAppendsTrailingSpace(t *testing.T) {
+	t.Parallel()
 	f := documented(t, turnFlow{})
 	down, up := runTest(t, newService(f, Config{TextAggregation: frames.TextTypeSentence}), speak("Hello from Bland.")...)
 
@@ -426,6 +429,7 @@ func TestSentenceModeAppendsTrailingSpace(t *testing.T) {
 
 // The voice and the controls are fixed at init for the life of the session.
 func TestInitCarriesControls(t *testing.T) {
+	t.Parallel()
 	f := documented(t, turnFlow{})
 	expressiveness, stability := 0.9, 0.4
 	runTest(t, newService(f, Config{Voice: otherVoiceID, Expressiveness: &expressiveness, Stability: &stability}))
@@ -442,6 +446,7 @@ func TestInitCarriesControls(t *testing.T) {
 // Only the controls the caller set are sent, so unset ones keep Bland's
 // defaults.
 func TestPartialControls(t *testing.T) {
+	t.Parallel()
 	f := documented(t, turnFlow{})
 	stability := 0.4
 	runTest(t, newService(f, Config{Stability: &stability}))
@@ -453,6 +458,7 @@ func TestPartialControls(t *testing.T) {
 
 // auto_formatting is fixed at init, like the controls.
 func TestInitCarriesAutoFormatting(t *testing.T) {
+	t.Parallel()
 	f := documented(t, turnFlow{})
 	runTest(t, newService(f, Config{AutoFormatting: new(true)}))
 
@@ -467,6 +473,7 @@ func TestInitCarriesAutoFormatting(t *testing.T) {
 
 // Changing auto_formatting opens a new session, since init fixes it.
 func TestAutoFormattingUpdateReconnects(t *testing.T) {
+	t.Parallel()
 	f := documented(t, turnFlow{})
 	delta := &TTSSettings{AutoFormatting: settings.Set(true)}
 	runTest(t, newService(f, Config{}), queue(frames.NewTTSUpdateSettingsFrame(delta)), wait(300*time.Millisecond))
@@ -486,6 +493,7 @@ func TestAutoFormattingUpdateReconnects(t *testing.T) {
 // A rate Bland cannot render is replaced by its native 48 kHz, and the audio is
 // resampled to the service's rate.
 func TestUnsupportedPipelineRateFallsBack(t *testing.T) {
+	t.Parallel()
 	f := documented(t, turnFlow{})
 	down, _ := runTest(t, newService(f, Config{SampleRate: 22050}), speak("Hi.")...)
 
@@ -510,6 +518,7 @@ func TestUnsupportedPipelineRateFallsBack(t *testing.T) {
 
 // Barge-in sends cancel, so the session and its warm voice survive.
 func TestInterruptionCancelsWithoutReconnecting(t *testing.T) {
+	t.Parallel()
 	f := documented(t, turnFlow{})
 	_, s := newTTS(Config{APIKey: "test-key", URL: f.url, SampleRate: 24000})
 	ctx := context.Background()
@@ -533,6 +542,7 @@ func TestInterruptionCancelsWithoutReconnecting(t *testing.T) {
 // A turn-scoped error becomes an ErrorFrame carrying its code and message, and
 // ends the turn.
 func TestTurnErrorSurfaces(t *testing.T) {
+	t.Parallel()
 	for _, code := range []string{"insufficient_credits", "rate_limited"} {
 		t.Run(code, func(t *testing.T) {
 			f := documented(t, turnFlow{turnError: map[string]any{"code": code, "message": "Turn admission refused."}})
@@ -553,6 +563,7 @@ func TestTurnErrorSurfaces(t *testing.T) {
 // A turn that ends as failed, or that the server preempted, is closed rather
 // than left waiting for audio.
 func TestATurnTheServerEndedIsClosed(t *testing.T) {
+	t.Parallel()
 	for _, reason := range []string{"failed", "preempted"} {
 		t.Run(reason, func(t *testing.T) {
 			f := documented(t, turnFlow{endReason: reason})
@@ -571,6 +582,7 @@ func TestATurnTheServerEndedIsClosed(t *testing.T) {
 
 // A session Bland refuses fails at connect, not on the first turn.
 func TestRejectedInitSurfaces(t *testing.T) {
+	t.Parallel()
 	f := documented(t, turnFlow{initError: map[string]any{"code": "voice_not_found", "message": "Voice was not found."}})
 	down, up := runTest(t, newService(f, Config{}))
 
@@ -583,6 +595,7 @@ func TestRejectedInitSurfaces(t *testing.T) {
 // A peer that upgrades but never acknowledges init cannot hang startup, and
 // the connection it made is closed.
 func TestInitTimeoutClosesProvisionalConnection(t *testing.T) {
+	t.Parallel()
 	f := documented(t, turnFlow{noAcknowledge: true})
 	b, s := newTTS(Config{APIKey: "test-key", URL: f.url, SampleRate: 24000})
 	s.readyTimeout = 50 * time.Millisecond
@@ -601,6 +614,7 @@ func TestInitTimeoutClosesProvisionalConnection(t *testing.T) {
 // A connect canceled while waiting for ready closes the connection it made, and
 // is not reported.
 func TestCanceledInitClosesProvisionalConnection(t *testing.T) {
+	t.Parallel()
 	f := documented(t, turnFlow{noAcknowledge: true})
 	b, s := newTTS(Config{APIKey: "test-key", URL: f.url, SampleRate: 24000})
 	var reported bool
@@ -622,6 +636,7 @@ func TestCanceledInitClosesProvisionalConnection(t *testing.T) {
 }
 
 func TestAPIKeyIsRequired(t *testing.T) {
+	t.Parallel()
 	if (Config{}).Validate() == nil {
 		t.Error("the realtime service took an empty API key")
 	}
@@ -635,6 +650,7 @@ func TestAPIKeyIsRequired(t *testing.T) {
 
 // Audio is never labeled with a format the server did not acknowledge.
 func TestRejectsMismatchedReadyFormat(t *testing.T) {
+	t.Parallel()
 	for name, flow := range map[string]turnFlow{
 		"encoding": {readyEncoding: "mulaw", readySampleRate: 24000},
 		"rate":     {readyEncoding: "pcm_s16le", readySampleRate: 16000},
@@ -652,6 +668,7 @@ func TestRejectsMismatchedReadyFormat(t *testing.T) {
 
 // Shutdown asks Bland to settle usage instead of dropping the socket.
 func TestCloseSettlesTheSession(t *testing.T) {
+	t.Parallel()
 	f := documented(t, turnFlow{})
 	runTest(t, newService(f, Config{}), speak("Hi.")...)
 
@@ -695,6 +712,7 @@ func refusing(t *testing.T) *fakeBland {
 
 // A refused turn's error reaches the pipeline, and later deltas are still sent.
 func TestReportsARefusedTurn(t *testing.T) {
+	t.Parallel()
 	f := refusing(t)
 	down, up := runTest(t, newService(f, Config{}),
 		queue(frames.NewLLMFullResponseStartFrame()),
@@ -729,6 +747,7 @@ func TestReportsARefusedTurn(t *testing.T) {
 // Losing the socket midway through a turn sends the rest of the turn to the new
 // session.
 func TestContinuesATurnWhoseSocketDiedMidway(t *testing.T) {
+	t.Parallel()
 	f := newFakeBland(t, func(s *session, msg map[string]any) bool {
 		switch msg["type"] {
 		case "init":
@@ -816,6 +835,7 @@ func failingTurn(t *testing.T, sendErrorFirst bool) *fakeBland {
 // The error message carries the detail; the end of the turn must not add a
 // vaguer one.
 func TestReportsAFailedTurnOnce(t *testing.T) {
+	t.Parallel()
 	f := failingTurn(t, true)
 	down, up := runTest(t, newService(f, Config{}), speak("Hold on <|30|> there.")...)
 
@@ -834,6 +854,7 @@ func TestReportsAFailedTurnOnce(t *testing.T) {
 
 // A bare failed end closes the turn.
 func TestClosesAFailedTurnWithNoErrorFrame(t *testing.T) {
+	t.Parallel()
 	f := failingTurn(t, false)
 	b := newService(f, Config{})
 	down, _ := runTest(t, b, speak("Hi.")...)
@@ -849,6 +870,7 @@ func TestClosesAFailedTurnWithNoErrorFrame(t *testing.T) {
 // Bland reaps an idle session itself; the session that replaces it is
 // routine.
 func TestIdleCloseIsNotAPipelineError(t *testing.T) {
+	t.Parallel()
 	var reaped bool
 	f := newFakeBland(t, func(s *session, msg map[string]any) bool {
 		if msg["type"] != "init" {

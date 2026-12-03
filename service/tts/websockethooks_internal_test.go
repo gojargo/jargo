@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/gojargo/jargo/service/wsservice"
 )
@@ -42,28 +43,30 @@ func (s *hookedWSSynth) hook(name string) {
 // before the base ends the replaced connection's contexts, and is told about
 // those contexts just before they end, on a redial and on a disconnect alike.
 func TestARedialPreparesBeforeTheContextsEnd(t *testing.T) {
-	syn := &hookedWSSynth{wsSynth: newWSSynth()}
-	b := New("WebsocketTTS", syn)
-	syn.b = b
-	syn.ws = NewWebsocket(b, syn, wsservice.Options{})
-	b.setTurnContextID("turn")
-	syn.turn = "turn"
+	synctest.Test(t, func(t *testing.T) {
+		syn := &hookedWSSynth{wsSynth: newWSSynth()}
+		b := New("WebsocketTTS", syn)
+		syn.b = b
+		syn.ws = NewWebsocket(b, syn, wsservice.Options{})
+		b.setTurnContextID("turn")
+		syn.turn = "turn"
 
-	if !syn.ws.TryReconnect(t.Context()) {
-		t.Fatal("the redial failed")
-	}
-	syn.hmu.Lock()
-	syn.turn = b.turnContextID()
-	syn.hmu.Unlock()
-	syn.ws.Disconnect()
+		if !syn.ws.TryReconnect(t.Context()) {
+			t.Fatal("the redial failed")
+		}
+		syn.hmu.Lock()
+		syn.turn = b.turnContextID()
+		syn.hmu.Unlock()
+		syn.ws.Disconnect()
 
-	want := []string{
-		"prepare", "close contexts", "disconnect websocket (contexts ended)",
-		"close contexts",
-	}
-	syn.hmu.Lock()
-	defer syn.hmu.Unlock()
-	if !slices.Equal(syn.hooks, want) {
-		t.Errorf("hooks = %q, want %q", syn.hooks, want)
-	}
+		want := []string{
+			"prepare", "close contexts", "disconnect websocket (contexts ended)",
+			"close contexts",
+		}
+		syn.hmu.Lock()
+		defer syn.hmu.Unlock()
+		if !slices.Equal(syn.hooks, want) {
+			t.Errorf("hooks = %q, want %q", syn.hooks, want)
+		}
+	})
 }

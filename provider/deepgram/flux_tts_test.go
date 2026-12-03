@@ -279,6 +279,7 @@ func framesOf[T frames.Frame](fs []frames.Frame) []T {
 }
 
 func TestFluxTTSValidate(t *testing.T) {
+	t.Parallel()
 	if err := (FluxTTSConfig{APIKey: "k"}).Validate(); err != nil {
 		t.Fatalf("valid config rejected: %v", err)
 	}
@@ -304,6 +305,7 @@ func TestFluxTTSValidate(t *testing.T) {
 }
 
 func TestFluxTTSDefaults(t *testing.T) {
+	t.Parallel()
 	cfg := FluxTTSConfig{APIKey: "k"}.withDefaults()
 	if cfg.Voice != "flux-heather-en" {
 		t.Fatalf("voice = %q, want flux-heather-en", cfg.Voice)
@@ -332,6 +334,7 @@ func TestFluxTTSDefaults(t *testing.T) {
 }
 
 func TestFluxTTSQuery(t *testing.T) {
+	t.Parallel()
 	mip := true
 	cfg := FluxTTSConfig{
 		Voice:      defaultFluxVoice,
@@ -361,6 +364,7 @@ func TestFluxTTSQuery(t *testing.T) {
 // Speak and Flush are sent, and the turn's audio is played, including what
 // arrives after Flushed.
 func TestFluxTTSProtocolRoundtrip(t *testing.T) {
+	t.Parallel()
 	server, endpoint := newFluxTTSServer(t, fluxTTSServerOptions{})
 	svc, _ := newFluxTTS(FluxTTSConfig{APIKey: "test-key", SpeakURL: endpoint, SampleRate: 24000})
 
@@ -419,6 +423,7 @@ func TestFluxTTSProtocolRoundtrip(t *testing.T) {
 // An uninterruptible utterance survives an interruption that comes before Flux
 // returns its audio.
 func TestFluxTTSUninterruptibleSpeechWaitsForAudioAfterInterruption(t *testing.T) {
+	t.Parallel()
 	server, endpoint := newFluxTTSServer(t, fluxTTSServerOptions{audioDelay: 200 * time.Millisecond})
 	svc, _ := newFluxTTS(FluxTTSConfig{APIKey: "test-key", SpeakURL: endpoint, SampleRate: 24000})
 	speech := frames.NewTTSSpeakFrame("Mm-hmm.")
@@ -469,6 +474,7 @@ func TestFluxTTSUninterruptibleSpeechWaitsForAudioAfterInterruption(t *testing.T
 // inserts nor strips whitespace between the units it is sent, so a space added
 // here would split a word and a space removed would run two together.
 func TestFluxTTSStreamsTokensAsWritten(t *testing.T) {
+	t.Parallel()
 	server, endpoint := newFluxTTSServer(t, fluxTTSServerOptions{})
 	svc, _ := newFluxTTS(fluxTTSTestConfig(endpoint))
 
@@ -510,6 +516,7 @@ func TestFluxTTSStreamsTokensAsWritten(t *testing.T) {
 // grouped into sentences, the text ends in a space, which keeps consecutive
 // sentences apart.
 func TestFluxTTSSentenceModeAppendsTrailingSpace(t *testing.T) {
+	t.Parallel()
 	server, endpoint := newFluxTTSServer(t, fluxTTSServerOptions{})
 	svc, _ := newFluxTTS(fluxTTSTestConfig(endpoint))
 	svc.SetTextAggregator(ttstext.NewSimpleAggregator(frames.TextTypeSentence, "en"))
@@ -531,6 +538,7 @@ func TestFluxTTSSentenceModeAppendsTrailingSpace(t *testing.T) {
 // An interruption sends an Interrupt, with no other field, and keeps the
 // connection.
 func TestFluxTTSInterruptionSendsInterruptAndKeepsConnection(t *testing.T) {
+	t.Parallel()
 	server, endpoint := newFluxTTSServer(t, fluxTTSServerOptions{})
 	_, s := connectedFluxSynth(t, fluxTTSTestConfig(endpoint))
 
@@ -550,6 +558,7 @@ func TestFluxTTSInterruptionSendsInterruptAndKeepsConnection(t *testing.T) {
 // leaving none is what keeps audio generated before the Interrupt out of the
 // next turn.
 func TestFluxTTSInterruptionLeavesNoActiveAudioContext(t *testing.T) {
+	t.Parallel()
 	server, endpoint := newFluxTTSServer(t, fluxTTSServerOptions{holdTurn: true})
 	svc, _ := newFluxTTS(fluxTTSTestConfig(endpoint))
 
@@ -575,6 +584,7 @@ func TestFluxTTSInterruptionLeavesNoActiveAudioContext(t *testing.T) {
 // context closes once its SpeechMetadata arrives, so there is no turn left to
 // cancel.
 func TestFluxTTSCompletedTurnIsNotInterrupted(t *testing.T) {
+	t.Parallel()
 	server, endpoint := newFluxTTSServer(t, fluxTTSServerOptions{})
 	svc, _ := newFluxTTS(fluxTTSTestConfig(endpoint))
 
@@ -592,6 +602,7 @@ func TestFluxTTSCompletedTurnIsNotInterrupted(t *testing.T) {
 
 // A Warning is logged, not pushed as an error.
 func TestFluxTTSWarningIsNotFatal(t *testing.T) {
+	t.Parallel()
 	_, endpoint := newFluxTTSServer(t, fluxTTSServerOptions{warningFirst: true})
 	svc, _ := newFluxTTS(fluxTTSTestConfig(endpoint))
 
@@ -611,6 +622,7 @@ func TestFluxTTSWarningIsNotFatal(t *testing.T) {
 
 // A rejected settings update reaches the application as a non-fatal error.
 func TestFluxTTSConfigureFailurePushesError(t *testing.T) {
+	t.Parallel()
 	server, endpoint := newFluxTTSServer(t, fluxTTSServerOptions{rejectConfigure: true})
 	svc, _ := newFluxTTS(fluxTTSTestConfig(endpoint))
 
@@ -639,6 +651,7 @@ func TestFluxTTSConfigureFailurePushesError(t *testing.T) {
 
 // The connection's configuration and the settings reach the query.
 func TestFluxTTSQueryParams(t *testing.T) {
+	t.Parallel()
 	server, endpoint := newFluxTTSServer(t, fluxTTSServerOptions{})
 	svc, s := newFluxTTS(FluxTTSConfig{
 		APIKey:          "test-key",
@@ -681,6 +694,7 @@ func TestFluxTTSQueryParams(t *testing.T) {
 // Speed, expressivity and volume normalization are left off the query when
 // unset.
 func TestFluxTTSUnsetVoiceControlsAreOmitted(t *testing.T) {
+	t.Parallel()
 	server, endpoint := newFluxTTSServer(t, fluxTTSServerOptions{})
 	svc, _ := newFluxTTS(fluxTTSTestConfig(endpoint))
 
@@ -708,6 +722,7 @@ func updateFluxSettings(t *testing.T, s *fluxSynth, delta *FluxTTSSettings) {
 
 // A speed change is applied on the open connection, without reconnecting.
 func TestFluxTTSSpeedUpdateSendsConfigure(t *testing.T) {
+	t.Parallel()
 	server, endpoint := newFluxTTSServer(t, fluxTTSServerOptions{})
 	_, s := connectedFluxSynth(t, fluxTTSTestConfig(endpoint))
 
@@ -727,6 +742,7 @@ func TestFluxTTSSpeedUpdateSendsConfigure(t *testing.T) {
 
 // clearing the speed restores Flux's default rate explicitly.
 func TestFluxTTSClearedSpeedConfiguresDefaultRate(t *testing.T) {
+	t.Parallel()
 	server, endpoint := newFluxTTSServer(t, fluxTTSServerOptions{})
 	cfg := fluxTTSTestConfig(endpoint)
 	cfg.Speed = new(1.15)
@@ -742,6 +758,7 @@ func TestFluxTTSClearedSpeedConfiguresDefaultRate(t *testing.T) {
 
 // expressivity is fixed for a connection, so a change reconnects with it.
 func TestFluxTTSExpressivityUpdateReconnects(t *testing.T) {
+	t.Parallel()
 	server, endpoint := newFluxTTSServer(t, fluxTTSServerOptions{})
 	_, s := connectedFluxSynth(t, fluxTTSTestConfig(endpoint))
 
@@ -764,6 +781,7 @@ func TestFluxTTSExpressivityUpdateReconnects(t *testing.T) {
 // A voice change reconnects with the new voice, and relabels the model the
 // synthesis is reported against: Deepgram takes the voice as the model.
 func TestFluxTTSVoiceUpdateFollowsTheModel(t *testing.T) {
+	t.Parallel()
 	server, endpoint := newFluxTTSServer(t, fluxTTSServerOptions{})
 	_, s := connectedFluxSynth(t, fluxTTSTestConfig(endpoint))
 
@@ -813,6 +831,7 @@ func TestFluxTTSUnsupportedSampleRateWarns(t *testing.T) {
 // again in full, restarting the receive loop, and goes out on the new
 // connection.
 func TestFluxTTSRunTTSRedialsAClosedConnection(t *testing.T) {
+	t.Parallel()
 	server, endpoint := newFluxTTSServer(t, fluxTTSServerOptions{})
 	_, s := newFluxTTS(fluxTTSTestConfig(endpoint))
 	t.Cleanup(func() { s.Disconnect(context.Background()) })
@@ -842,6 +861,7 @@ func TestFluxTTSRunTTSRedialsAClosedConnection(t *testing.T) {
 // A sentence that cannot get a connection fails, naming the service, rather
 // than being taken as spoken.
 func TestFluxTTSRunTTSWithoutAConnectionFails(t *testing.T) {
+	t.Parallel()
 	_, s := newFluxTTS(fluxTTSTestConfig(refusingServer(t, http.StatusServiceUnavailable, "")))
 	t.Cleanup(func() { s.Disconnect(context.Background()) })
 
@@ -854,6 +874,7 @@ func TestFluxTTSRunTTSWithoutAConnectionFails(t *testing.T) {
 // The server's error message is pushed as a non-fatal error naming its code,
 // and the turn's audio still plays.
 func TestFluxTTSServerErrorIsPushed(t *testing.T) {
+	t.Parallel()
 	_, s := connectedFluxSynth(t, fluxTTSTestConfig(fluxErrorServer(t)))
 	b := s.base
 	var mu sync.Mutex
@@ -908,6 +929,7 @@ func fluxErrorServer(t *testing.T) string {
 // a setting Deepgram refuses would be refused again on a retry, so the refusal
 // is reported with Deepgram's reason and the service gives up.
 func TestFluxTTSRefusedSettingIsPermanent(t *testing.T) {
+	t.Parallel()
 	reason := "'expressivity' must be between -2 and 2. Got: 99."
 	b, s := newFluxTTS(fluxTTSTestConfig(refusingServer(t, http.StatusBadRequest, reason)))
 	var mu sync.Mutex
@@ -944,6 +966,7 @@ func TestFluxTTSRefusedSettingIsPermanent(t *testing.T) {
 
 // A server error is worth retrying, so the service stays usable.
 func TestFluxTTSServerErrorIsNotPermanent(t *testing.T) {
+	t.Parallel()
 	b, s := newFluxTTS(fluxTTSTestConfig(refusingServer(t, http.StatusServiceUnavailable, "")))
 
 	_ = s.ConnectWebsocket(t.Context())

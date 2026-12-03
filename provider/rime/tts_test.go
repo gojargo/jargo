@@ -101,6 +101,7 @@ func run(t *testing.T, s *synthesizer, text string) ([]byte, error) {
 }
 
 func TestRequestCarriesTheTextAndVoice(t *testing.T) {
+	t.Parallel()
 	want := []byte{1, 2, 3, 4, 5, 6, 7, 8}
 	client, seen := rimeServer(t, http.StatusOK, want)
 
@@ -141,6 +142,7 @@ func TestRequestCarriesTheTextAndVoice(t *testing.T) {
 // current model is coda, it names languages with three letters, and it picks the
 // voice itself when none is given.
 func TestDefaults(t *testing.T) {
+	t.Parallel()
 	if defaultModel != "coda" {
 		t.Errorf("defaultModel = %q, want coda", defaultModel)
 	}
@@ -164,6 +166,7 @@ func TestDefaults(t *testing.T) {
 // was written for: the controls sent have to be the ones the chosen model
 // accepts, since each model rejects the other's.
 func TestControlsFollowTheModel(t *testing.T) {
+	t.Parallel()
 	f, b := 0.5, true
 
 	withAll := func(c *Config) {
@@ -212,6 +215,7 @@ func TestControlsFollowTheModel(t *testing.T) {
 // TestSpeedIsSentToEveryModel checks the speed controls are not gated: every
 // model takes them.
 func TestSpeedIsSentToEveryModel(t *testing.T) {
+	t.Parallel()
 	speed := 1.2
 	for _, model := range []string{"coda", "mistv2"} {
 		t.Run(model, func(t *testing.T) {
@@ -239,6 +243,7 @@ func TestSpeedIsSentToEveryModel(t *testing.T) {
 // TestUnsetControlsAreOmitted checks a control nobody set is left out rather
 // than sent as a zero, which Rime would read as a request to use it.
 func TestUnsetControlsAreOmitted(t *testing.T) {
+	t.Parallel()
 	client, seen := rimeServer(t, http.StatusOK, nil)
 	if _, err := run(t, synth(client), "hello"); err != nil {
 		t.Fatalf("RunTTS: %v", err)
@@ -258,6 +263,7 @@ func TestUnsetControlsAreOmitted(t *testing.T) {
 // TestLangIsOmittedWhenUnset checks a caller who clears the language leaves it
 // to Rime rather than sending an empty one.
 func TestLangIsOmittedWhenUnset(t *testing.T) {
+	t.Parallel()
 	client, seen := rimeServer(t, http.StatusOK, nil)
 	if _, err := run(t, synth(client, func(c *Config) { c.Lang = "" }), "hello"); err != nil {
 		t.Fatalf("RunTTS: %v", err)
@@ -270,6 +276,7 @@ func TestLangIsOmittedWhenUnset(t *testing.T) {
 // TestReportsAFailedRequest checks a non-OK reply is reported rather than read
 // as silence.
 func TestReportsAFailedRequest(t *testing.T) {
+	t.Parallel()
 	client, _ := rimeServer(t, http.StatusUnauthorized, nil)
 	if _, err := run(t, synth(client), "hello"); err == nil {
 		t.Fatal("RunTTS accepted an unauthorized reply")
@@ -279,6 +286,7 @@ func TestReportsAFailedRequest(t *testing.T) {
 // TestSampleRate checks the rate the emitted frames are stamped with is the one
 // asked of Rime.
 func TestSampleRate(t *testing.T) {
+	t.Parallel()
 	if got := (&synthesizer{cfg: Config{SampleRate: 16000}}).SampleRate(); got != 16000 {
 		t.Errorf("SampleRate() = %d, want the configured rate", got)
 	}

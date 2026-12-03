@@ -6,6 +6,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -64,40 +65,44 @@ func runUnderRunner(ctx context.Context, t *testing.T, r *workers.Runner, w *pip
 
 func TestRunnerEndsWhenTheWorkerDoes(t *testing.T) {
 	t.Parallel()
-	noSignals := false
-	r := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
-	w, ready, ended := runnerWorker()
+	synctest.Test(t, func(t *testing.T) {
+		noSignals := false
+		r := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
+		w, ready, ended := runnerWorker()
 
-	done := runUnderRunner(t.Context(), t, r, w)
-	awaitClosed(t, ready, "the pipeline starting")
-	w.StopWhenDone()
-	awaitClosed(t, done, "the run returning")
+		done := runUnderRunner(t.Context(), t, r, w)
+		awaitClosed(t, ready, "the pipeline starting")
+		w.StopWhenDone()
+		awaitClosed(t, done, "the run returning")
 
-	if _, ok := ended().(*frames.EndFrame); !ok {
-		t.Errorf("the pipeline ended on %T, want an EndFrame", ended())
-	}
-	if !w.HasFinished() {
-		t.Error("the worker has not finished")
-	}
+		if _, ok := ended().(*frames.EndFrame); !ok {
+			t.Errorf("the pipeline ended on %T, want an EndFrame", ended())
+		}
+		if !w.HasFinished() {
+			t.Error("the worker has not finished")
+		}
+	})
 }
 
 func TestRunnerStopsTheWorkerWhenTheParentContextEnds(t *testing.T) {
 	t.Parallel()
-	noSignals := false
-	r := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
-	w, ready, ended := runnerWorker()
+	synctest.Test(t, func(t *testing.T) {
+		noSignals := false
+		r := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
+		w, ready, ended := runnerWorker()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := runUnderRunner(ctx, t, r, w)
-	awaitClosed(t, ready, "the pipeline starting")
-	cancel()
-	awaitClosed(t, done, "the run returning")
+		ctx, cancel := context.WithCancel(context.Background())
+		done := runUnderRunner(ctx, t, r, w)
+		awaitClosed(t, ready, "the pipeline starting")
+		cancel()
+		awaitClosed(t, done, "the run returning")
 
-	// Cut short, but through the pipeline: every processor was told, so each
-	// closed what it had open rather than being dropped where it stood.
-	if _, ok := ended().(*frames.CancelFrame); !ok {
-		t.Errorf("the pipeline ended on %T, want a CancelFrame", ended())
-	}
+		// Cut short, but through the pipeline: every processor was told, so each
+		// closed what it had open rather than being dropped where it stood.
+		if _, ok := ended().(*frames.CancelFrame); !ok {
+			t.Errorf("the pipeline ended on %T, want a CancelFrame", ended())
+		}
+	})
 }
 
 func TestRunnerCancelsTheWorkerOnASignal(t *testing.T) {
@@ -150,30 +155,32 @@ func TestRunnerCancelsTheWorkerOnASignal(t *testing.T) {
 // children as it finishes.
 func TestRunnerEndsWhenAParentWorkerEndsOnItsOwn(t *testing.T) {
 	t.Parallel()
-	noSignals := false
-	r := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
-	parent, ready, _ := runnerWorker()
+	synctest.Test(t, func(t *testing.T) {
+		noSignals := false
+		r := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
+		parent, ready, _ := runnerWorker()
 
-	childReady := make(chan struct{})
-	var once sync.Once
-	child := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
-		Name:        "child",
-		IdleTimeout: -1,
+		childReady := make(chan struct{})
+		var once sync.Once
+		child := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Name:        "child",
+			IdleTimeout: -1,
+		})
+		event.On(child.Events(), pipeline.EventPipelineStarted,
+			func(_ context.Context, _ *frames.StartFrame) { once.Do(func() { close(childReady) }) })
+
+		done := runUnderRunner(t.Context(), t, r, parent)
+		awaitClosed(t, ready, "the parent pipeline starting")
+		parent.AddWorkers(t.Context(), child)
+		awaitClosed(t, childReady, "the child pipeline starting")
+
+		parent.StopWhenDone()
+		awaitClosed(t, done, "the run returning")
+
+		if !child.HasFinished() {
+			t.Error("the child is still running after its parent finished")
+		}
 	})
-	event.On(child.Events(), pipeline.EventPipelineStarted,
-		func(_ context.Context, _ *frames.StartFrame) { once.Do(func() { close(childReady) }) })
-
-	done := runUnderRunner(t.Context(), t, r, parent)
-	awaitClosed(t, ready, "the parent pipeline starting")
-	parent.AddWorkers(t.Context(), child)
-	awaitClosed(t, childReady, "the child pipeline starting")
-
-	parent.StopWhenDone()
-	awaitClosed(t, done, "the run returning")
-
-	if !child.HasFinished() {
-		t.Error("the child is still running after its parent finished")
-	}
 }
 
 // An idle timeout cancels the whole runner, not just the worker that went idle:
@@ -181,47 +188,51 @@ func TestRunnerEndsWhenAParentWorkerEndsOnItsOwn(t *testing.T) {
 // returns.
 func TestAnIdleTimeoutCancelsTheRunnersOtherWorkers(t *testing.T) {
 	t.Parallel()
-	noSignals := false
-	r := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
-	peer := workers.New(workers.Config{Name: "peer"}, nil)
-	idle := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
-		Name:        "main",
-		IdleTimeout: 200 * time.Millisecond,
+	synctest.Test(t, func(t *testing.T) {
+		noSignals := false
+		r := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
+		peer := workers.New(workers.Config{Name: "peer"}, nil)
+		idle := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Name:        "main",
+			IdleTimeout: 200 * time.Millisecond,
+		})
+
+		r.AddWorkers(t.Context(), peer)
+		done := runUnderRunner(t.Context(), t, r, idle)
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the runner did not return: the peer outlived the idle timeout")
+		}
+
+		select {
+		case <-peer.Finished():
+		default:
+			t.Error("the peer was not canceled with the idle worker")
+		}
 	})
-
-	r.AddWorkers(t.Context(), peer)
-	done := runUnderRunner(t.Context(), t, r, idle)
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the runner did not return: the peer outlived the idle timeout")
-	}
-
-	select {
-	case <-peer.Finished():
-	default:
-		t.Error("the peer was not canceled with the idle worker")
-	}
 }
 
 // A pipeline worker added to a runner reaches it, and through it a peer by
 // name, which is the way from the processors it runs to the other workers.
 func TestAPipelineWorkerReachesAPeerThroughItsRunner(t *testing.T) {
 	t.Parallel()
-	noSignals := false
-	r := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
-	w, _, _ := runnerWorker()
-	helper := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
-		Name: "helper", IdleTimeout: -1,
-	})
-	r.AddWorkers(t.Context(), w, helper)
+	synctest.Test(t, func(t *testing.T) {
+		noSignals := false
+		r := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
+		w, _, _ := runnerWorker()
+		helper := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Name: "helper", IdleTimeout: -1,
+		})
+		r.AddWorkers(t.Context(), w, helper)
 
-	if got := w.Runner(); got != r {
-		t.Fatalf("runner = %v, want the one that added the worker", got)
-	}
-	if got := w.Runner().Worker("helper"); got != helper {
-		t.Errorf("peer = %v, want the helper", got)
-	}
+		if got := w.Runner(); got != r {
+			t.Fatalf("runner = %v, want the one that added the worker", got)
+		}
+		if got := w.Runner().Worker("helper"); got != helper {
+			t.Errorf("peer = %v, want the helper", got)
+		}
+	})
 }
 
 // runnerProbe looks a worker up by name on its runner when the pipeline starts.
@@ -250,33 +261,35 @@ func (p *runnerProbe) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 // application handing it over.
 func TestAProcessorReachesAPeerWorker(t *testing.T) {
 	t.Parallel()
-	noSignals := false
-	r := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
-	probe := &runnerProbe{name: "helper"}
-	probe.Base = processor.New("Probe", probe)
-	ready := make(chan struct{})
-	var once sync.Once
-	w := pipeline.NewWorker(pipeline.New(probe), pipeline.WorkerConfig{Name: "main", IdleTimeout: -1})
-	event.On(w.Events(), pipeline.EventPipelineStarted,
-		func(context.Context, *frames.StartFrame) { once.Do(func() { close(ready) }) })
-	helper := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{Name: "helper", IdleTimeout: -1})
+	synctest.Test(t, func(t *testing.T) {
+		noSignals := false
+		r := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
+		probe := &runnerProbe{name: "helper"}
+		probe.Base = processor.New("Probe", probe)
+		ready := make(chan struct{})
+		var once sync.Once
+		w := pipeline.NewWorker(pipeline.New(probe), pipeline.WorkerConfig{Name: "main", IdleTimeout: -1})
+		event.On(w.Events(), pipeline.EventPipelineStarted,
+			func(context.Context, *frames.StartFrame) { once.Do(func() { close(ready) }) })
+		helper := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{Name: "helper", IdleTimeout: -1})
 
-	r.AddWorkers(t.Context(), w, helper)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		if err := r.Run(t.Context(), workers.RunOptions{}); err != nil {
-			t.Errorf("run: %v", err)
+		r.AddWorkers(t.Context(), w, helper)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if err := r.Run(t.Context(), workers.RunOptions{}); err != nil {
+				t.Errorf("run: %v", err)
+			}
+		}()
+		awaitClosed(t, ready, "the pipeline starting")
+		w.StopWhenDone()
+		r.End(t.Context(), "")
+		awaitClosed(t, done, "the run returning")
+
+		probe.mu.Lock()
+		defer probe.mu.Unlock()
+		if probe.peer != workers.Worker(helper) {
+			t.Errorf("peer = %v, want the helper", probe.peer)
 		}
-	}()
-	awaitClosed(t, ready, "the pipeline starting")
-	w.StopWhenDone()
-	r.End(t.Context(), "")
-	awaitClosed(t, done, "the run returning")
-
-	probe.mu.Lock()
-	defer probe.mu.Unlock()
-	if probe.peer != workers.Worker(helper) {
-		t.Errorf("peer = %v, want the helper", probe.peer)
-	}
+	})
 }

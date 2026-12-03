@@ -10,6 +10,7 @@ import (
 // TestInputAudioIsSentAsItStands checks an input_audio part keeps the shape it
 // has in the conversation.
 func TestInputAudioIsSentAsItStands(t *testing.T) {
+	t.Parallel()
 	input := inputFor(t, frames.Message{Role: frames.RoleUser, Content: []frames.ContentPart{
 		{Type: frames.ContentPartInputAudio, InputAudio: frames.ContentInputAudio{Data: "UklGRg==", Format: "wav"}},
 	}})
@@ -22,6 +23,7 @@ func TestInputAudioIsSentAsItStands(t *testing.T) {
 // TestLoggingElidesAudioData checks a logged conversation shows that audio was
 // sent without carrying its data.
 func TestLoggingElidesAudioData(t *testing.T) {
+	t.Parallel()
 	c := frames.NewLLMContext("")
 	c.SetMessages([]frames.Message{{Role: frames.RoleUser, Content: []frames.ContentPart{
 		{Type: frames.ContentPartInputAudio, InputAudio: frames.ContentInputAudio{Data: "UklGRg==", Format: "wav"}},

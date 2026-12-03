@@ -8,6 +8,7 @@ import (
 
 // TestRoomIsTheJoinedRoom checks the connection hands out the room it joined.
 func TestRoomIsTheJoinedRoom(t *testing.T) {
+	t.Parallel()
 	room := &lksdk.Room{}
 	c := &Connection{room: room}
 	if got := c.Room(); got != room {

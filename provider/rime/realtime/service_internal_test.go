@@ -9,6 +9,7 @@ import (
 )
 
 func TestTypedTextUsesHistoryAndStandardOutputWithoutReceipts(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	h.queue(appendUser("Hello Prism", true))
 	request := h.peer.nextReply()
@@ -42,6 +43,7 @@ func TestTypedTextUsesHistoryAndStandardOutputWithoutReceipts(t *testing.T) {
 }
 
 func TestInitialHistoryImportStartsOneReply(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.SetMessages([]frames.Message{
 		{Role: frames.RoleSystem, Text: "Be brief"},
@@ -65,6 +67,7 @@ func TestInitialHistoryImportStartsOneReply(t *testing.T) {
 }
 
 func TestVoiceTranscriptAndReplyAreRecordedOnceWithoutReimport(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	h.userSpeaks()
 	h.peer.emit("conversation.item.input_audio_transcription.completed",

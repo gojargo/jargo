@@ -38,6 +38,7 @@ func turnsQuery(t *testing.T, cfg TurnsSTTConfig) map[string][]string {
 
 // The turns URL carries the turn detection thresholds.
 func TestTurnsURLIncludesTheTurnDetectionThresholds(t *testing.T) {
+	t.Parallel()
 	q := turnsQuery(t, TurnsSTTConfig{
 		TurnStartThreshold: new(0.7), TurnEagerEndThreshold: new(0.5),
 		TurnEndThreshold: new(0.4), TurnEndTimeoutMs: new(4500),
@@ -54,6 +55,7 @@ func TestTurnsURLIncludesTheTurnDetectionThresholds(t *testing.T) {
 
 // The turns URL leaves out the thresholds that are not set.
 func TestTurnsURLOmitsUnsetTurnDetectionThresholds(t *testing.T) {
+	t.Parallel()
 	q := turnsQuery(t, TurnsSTTConfig{TurnEndTimeoutMs: new(8000)})
 	if got := q["turn_end_timeout_ms"]; len(got) != 1 || got[0] != "8000" {
 		t.Errorf("turn_end_timeout_ms = %v, want 8000", got)
@@ -68,6 +70,7 @@ func TestTurnsURLOmitsUnsetTurnDetectionThresholds(t *testing.T) {
 // A turn detection setting is bound to the connection, so changing one reopens
 // the session, as a keyterm change does; a model change does not.
 func TestTurnsTurnDetectionChangeReopens(t *testing.T) {
+	t.Parallel()
 	c := newTurnsConnector(TurnsSTTConfig{APIKey: "k"})
 	reopen, err := c.UpdateSettings(t.Context(), settings.Changed{"turn_end_timeout_ms": nil})
 	if err != nil || !reopen {
@@ -80,6 +83,7 @@ func TestTurnsTurnDetectionChangeReopens(t *testing.T) {
 
 // The eager strategies are recommended only with eager end of turn on.
 func TestTurnsRecommendsEagerStrategiesWhenAsked(t *testing.T) {
+	t.Parallel()
 	isEager := func(recommended any) bool {
 		s, _ := recommended.(turns.UserTurnStrategies)
 		for _, stop := range s.Stop {
@@ -100,6 +104,7 @@ func TestTurnsRecommendsEagerStrategiesWhenAsked(t *testing.T) {
 // The server's predicted end of a turn becomes an EagerTranscriptionFrame only
 // with eager end of turn on; either way its text is not pushed as a transcript.
 func TestTurnsReportsAnEagerEndOfTurnOnlyWhenEnabled(t *testing.T) {
+	t.Parallel()
 	for _, enabled := range []bool{false, true} {
 		endpoint, _ := turnsServer(t, []map[string]any{
 			{"type": "connected", "request_id": "r1"},

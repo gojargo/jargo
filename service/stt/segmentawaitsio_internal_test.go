@@ -3,6 +3,7 @@ package stt
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -60,11 +61,12 @@ func transcribeOnce(t *testing.T, tr *loopTranscriber) bool {
 // session's loop, and one that does not is run off it.
 func TestSegmentProviderThatAwaitsRunsOnTheLoop(t *testing.T) {
 	t.Parallel()
-
-	if !transcribeOnce(t, &loopTranscriber{awaits: true}) {
-		t.Error("a provider that awaits its I/O transcribed off the session's loop")
-	}
-	if transcribeOnce(t, &loopTranscriber{}) {
-		t.Error("a provider that blocks transcribed on the session's loop")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if !transcribeOnce(t, &loopTranscriber{awaits: true}) {
+			t.Error("a provider that awaits its I/O transcribed off the session's loop")
+		}
+		if transcribeOnce(t, &loopTranscriber{}) {
+			t.Error("a provider that blocks transcribed on the session's loop")
+		}
+	})
 }

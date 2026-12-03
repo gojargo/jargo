@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -54,30 +55,32 @@ func (a *clearingSpy) counts() (interruptions, resets int) {
 // The two are separate hooks so an aggregator can treat them differently, and
 // an aggregator that does would never hear about the barge-in otherwise.
 func TestInterruptionTellsTheTextAggregatorItWasInterrupted(t *testing.T) {
-	spy := newClearingSpy(t)
-	base := tts.New("SpyTTS", &spacedSynth{})
-	base.SetTextAggregator(spy)
+	synctest.Test(t, func(t *testing.T) {
+		spy := newClearingSpy(t)
+		base := tts.New("SpyTTS", &spacedSynth{})
+		base.SetTextAggregator(spy)
 
-	task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
-	task.QueueFrame(frames.NewLLMTextFrame("half a "))
-	task.QueueFrame(frames.NewInterruptionFrame())
-	task.StopWhenDone()
+		task.QueueFrame(frames.NewLLMFullResponseStartFrame())
+		task.QueueFrame(frames.NewLLMTextFrame("half a "))
+		task.QueueFrame(frames.NewInterruptionFrame())
+		task.StopWhenDone()
 
-	select {
-	case <-runDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("pipeline did not stop")
-	}
+		select {
+		case <-runDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("pipeline did not stop")
+		}
 
-	interruptions, resets := spy.counts()
-	if interruptions != 1 {
-		t.Errorf("aggregator was interrupted %d times, want 1", interruptions)
-	}
-	if resets != 0 {
-		t.Errorf("aggregator was reset %d times, want 0: an interruption is not a reset", resets)
-	}
+		interruptions, resets := spy.counts()
+		if interruptions != 1 {
+			t.Errorf("aggregator was interrupted %d times, want 1", interruptions)
+		}
+		if resets != 0 {
+			t.Errorf("aggregator was reset %d times, want 0: an interruption is not a reset", resets)
+		}
+	})
 }

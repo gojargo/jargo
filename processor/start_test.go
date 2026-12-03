@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/clock"
@@ -64,33 +65,35 @@ func waitFor(t *testing.T, cond func() bool) bool {
 // receives until its StartFrame, and that the StartFrame is handled ahead of
 // them even when what is waiting is itself a system frame.
 func TestStartFrameIsProcessedFirst(t *testing.T) {
-	ctx := t.Context()
-	n := newNamer()
-	if err := n.Setup(ctx, processor.Setup{Clock: clock.NewSystem()}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = n.Cleanup(context.Background()) })
-
-	queue(t, ctx, n, frames.NewTextFrame("early"))
-	queue(t, ctx, n, frames.NewUserStartedSpeakingFrame())
-
-	time.Sleep(100 * time.Millisecond)
-	if got := n.handled(); len(got) != 0 {
-		t.Fatalf("frames handled before the StartFrame: %v", got)
-	}
-
-	queue(t, ctx, n, frames.NewStartFrame())
-
-	want := []string{"StartFrame", "UserStartedSpeakingFrame", "TextFrame"}
-	if !waitFor(t, func() bool { return len(n.handled()) == len(want) }) {
-		t.Fatalf("handled = %v, want %v", n.handled(), want)
-	}
-	got := n.handled()
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("handled = %v, want %v", got, want)
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		n := newNamer()
+		if err := n.Setup(ctx, processor.Setup{Clock: clock.NewSystem()}); err != nil {
+			t.Fatal(err)
 		}
-	}
+		t.Cleanup(func() { _ = n.Cleanup(context.Background()) })
+
+		queue(t, ctx, n, frames.NewTextFrame("early"))
+		queue(t, ctx, n, frames.NewUserStartedSpeakingFrame())
+
+		time.Sleep(100 * time.Millisecond)
+		if got := n.handled(); len(got) != 0 {
+			t.Fatalf("frames handled before the StartFrame: %v", got)
+		}
+
+		queue(t, ctx, n, frames.NewStartFrame())
+
+		want := []string{"StartFrame", "UserStartedSpeakingFrame", "TextFrame"}
+		if !waitFor(t, func() bool { return len(n.handled()) == len(want) }) {
+			t.Fatalf("handled = %v, want %v", n.handled(), want)
+		}
+		got := n.handled()
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("handled = %v, want %v", got, want)
+			}
+		}
+	})
 }
 
 // TestFramesQueuedBeforeTheStartFrameSurvive checks that a data frame pushed at
@@ -98,21 +101,23 @@ func TestStartFrameIsProcessedFirst(t *testing.T) {
 // process goroutine flushes its queue when it is created, so a frame already
 // moved there would be lost.
 func TestFramesQueuedBeforeTheStartFrameSurvive(t *testing.T) {
-	ctx := t.Context()
-	n := newNamer()
-	if err := n.Setup(ctx, processor.Setup{Clock: clock.NewSystem()}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = n.Cleanup(context.Background()) })
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		n := newNamer()
+		if err := n.Setup(ctx, processor.Setup{Clock: clock.NewSystem()}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = n.Cleanup(context.Background()) })
 
-	for range 3 {
-		queue(t, ctx, n, frames.NewTextFrame("early"))
-	}
-	queue(t, ctx, n, frames.NewStartFrame())
+		for range 3 {
+			queue(t, ctx, n, frames.NewTextFrame("early"))
+		}
+		queue(t, ctx, n, frames.NewStartFrame())
 
-	if !waitFor(t, func() bool { return len(n.handled()) == 4 }) {
-		t.Fatalf("handled = %v, want the StartFrame and all three text frames", n.handled())
-	}
+		if !waitFor(t, func() bool { return len(n.handled()) == 4 }) {
+			t.Fatalf("handled = %v, want the StartFrame and all three text frames", n.handled())
+		}
+	})
 }
 
 func queue(t *testing.T, ctx context.Context, p processor.Processor, f frames.Frame) {

@@ -13,6 +13,7 @@ import (
 )
 
 func TestTranscriptsReachThePipeline(t *testing.T) {
+	t.Parallel()
 	f := newFakeLiveSTT(t,
 		`{"serverContent":{"interimInputTranscription":{"text":"hel"}}}`,
 		`{"serverContent":{"inputTranscription":{"text":"hello","languageCode":"en-US"}}}`,

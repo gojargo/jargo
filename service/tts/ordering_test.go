@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -131,64 +132,66 @@ func (s *trailingAsyncSynth) RunTTS(_ context.Context, _, contextID string, _ fu
 // it has been processed. The end of the pipeline must wait for it, or the last
 // utterance is cut off halfway through.
 func TestEndFrameWaitsForAudioStillInFlight(t *testing.T) {
-	var mu sync.Mutex
-	var got []frames.Frame
-	synth := &trailingAsyncSynth{}
-	base := tts.New("EndTTS", synth)
-	task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		mu.Lock()
-		got = append(got, f)
-		mu.Unlock()
-	})
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var got []frames.Frame
+		synth := &trailingAsyncSynth{}
+		base := tts.New("EndTTS", synth)
+		task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			got = append(got, f)
+			mu.Unlock()
+		})
 
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	speak := frames.NewTTSSpeakFrame("Goodbye, take care.")
-	speak.AppendToContext = false
-	task.QueueFrame(speak)
-	// Queued right behind the speech, the way a bot that says its farewell and
-	// hangs up does it.
-	task.StopWhenDone()
+		speak := frames.NewTTSSpeakFrame("Goodbye, take care.")
+		speak.AppendToContext = false
+		task.QueueFrame(speak)
+		// Queued right behind the speech, the way a bot that says its farewell and
+		// hangs up does it.
+		task.StopWhenDone()
 
-	select {
-	case <-runDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("task did not finish")
-	}
-	synth.wg.Wait()
-
-	mu.Lock()
-	defer mu.Unlock()
-
-	audio, end, stopped := 0, -1, -1
-	for i, f := range got {
-		switch f.(type) {
-		case *frames.TTSAudioRawFrame:
-			audio++
-			if end >= 0 {
-				t.Errorf("audio arrived after the pipeline had ended\nframes: %s", names(got))
-			}
-		case *frames.TTSStoppedFrame:
-			stopped = i
-		case *frames.EndFrame:
-			end = i
+		select {
+		case <-runDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("task did not finish")
 		}
-	}
-	if end < 0 {
-		t.Fatalf("the pipeline never ended\nframes: %s", names(got))
-	}
-	if audio != trailingChunks {
-		t.Errorf("heard %d of %d audio chunks: the utterance was cut short\nframes: %s",
-			audio, trailingChunks, names(got))
-	}
-	if stopped < 0 || stopped > end {
-		t.Errorf("the end of the audio did not arrive before the end of the pipeline\nframes: %s",
-			names(got))
-	}
+		synth.wg.Wait()
+
+		mu.Lock()
+		defer mu.Unlock()
+
+		audio, end, stopped := 0, -1, -1
+		for i, f := range got {
+			switch f.(type) {
+			case *frames.TTSAudioRawFrame:
+				audio++
+				if end >= 0 {
+					t.Errorf("audio arrived after the pipeline had ended\nframes: %s", names(got))
+				}
+			case *frames.TTSStoppedFrame:
+				stopped = i
+			case *frames.EndFrame:
+				end = i
+			}
+		}
+		if end < 0 {
+			t.Fatalf("the pipeline never ended\nframes: %s", names(got))
+		}
+		if audio != trailingChunks {
+			t.Errorf("heard %d of %d audio chunks: the utterance was cut short\nframes: %s",
+				audio, trailingChunks, names(got))
+		}
+		if stopped < 0 || stopped > end {
+			t.Errorf("the end of the audio did not arrive before the end of the pipeline\nframes: %s",
+				names(got))
+		}
+	})
 }
 
 // assertGroupOrdering checks that the frames arrived as one ordered run per
@@ -325,17 +328,21 @@ func runOrdering(t *testing.T, synth tts.Synthesizer) []frames.Frame {
 
 // TestFrameOrderingInlineProvider covers a provider answering within the call.
 func TestFrameOrderingInlineProvider(t *testing.T) {
-	assertGroupOrdering(t, runOrdering(t, &inlineSynth{}), []string{"1", "2"})
+	synctest.Test(t, func(t *testing.T) {
+		assertGroupOrdering(t, runOrdering(t, &inlineSynth{}), []string{"1", "2"})
+	})
 }
 
 // TestFrameOrderingAsyncProvider covers a provider answering on its own receive
 // loop afterwards. The units must still come out whole and in order, rather than
 // the second one's audio overtaking the first one's end.
 func TestFrameOrderingAsyncProvider(t *testing.T) {
-	synth := &asyncSynthOrdering{}
-	got := runOrdering(t, synth)
-	synth.wg.Wait()
-	assertGroupOrdering(t, got, []string{"1", "2"})
+	synctest.Test(t, func(t *testing.T) {
+		synth := &asyncSynthOrdering{}
+		got := runOrdering(t, synth)
+		synth.wg.Wait()
+		assertGroupOrdering(t, got, []string{"1", "2"})
+	})
 }
 
 // runTurns drives the service with the given frames and returns everything that
@@ -379,33 +386,35 @@ func runTurns(t *testing.T, synth tts.Synthesizer, send []frames.Frame) []frames
 // spoken text closes its turn on that frame, so anything still to come after it
 // is text the conversation loses.
 func TestResponseEndFollowsAllSpokenText(t *testing.T) {
-	got := runTurns(t, &inlineSynth{}, []frames.Frame{
-		frames.NewLLMFullResponseStartFrame(),
-		// The first sentence ends on a period, so it is spoken at once; the
-		// second has no terminator and is flushed by the end of the turn.
-		frames.NewLLMTextFrame("Hello there. "),
-		frames.NewLLMTextFrame("How are you?"),
-		frames.NewLLMFullResponseEndFrame(),
-	})
+	synctest.Test(t, func(t *testing.T) {
+		got := runTurns(t, &inlineSynth{}, []frames.Frame{
+			frames.NewLLMFullResponseStartFrame(),
+			// The first sentence ends on a period, so it is spoken at once; the
+			// second has no terminator and is flushed by the end of the turn.
+			frames.NewLLMTextFrame("Hello there. "),
+			frames.NewLLMTextFrame("How are you?"),
+			frames.NewLLMFullResponseEndFrame(),
+		})
 
-	spoken, end := 0, -1
-	for i, f := range got {
-		switch f.(type) {
-		case *frames.TTSTextFrame:
-			spoken++
-			if end >= 0 {
-				t.Errorf("spoken text arrived after the turn had ended\nframes: %s", names(got))
+		spoken, end := 0, -1
+		for i, f := range got {
+			switch f.(type) {
+			case *frames.TTSTextFrame:
+				spoken++
+				if end >= 0 {
+					t.Errorf("spoken text arrived after the turn had ended\nframes: %s", names(got))
+				}
+			case *frames.LLMFullResponseEndFrame:
+				end = i
 			}
-		case *frames.LLMFullResponseEndFrame:
-			end = i
 		}
-	}
-	if spoken != 2 {
-		t.Errorf("saw %d spoken units, want 2\nframes: %s", spoken, names(got))
-	}
-	if end < 0 {
-		t.Fatalf("the turn never ended\nframes: %s", names(got))
-	}
+		if spoken != 2 {
+			t.Errorf("saw %d spoken units, want 2\nframes: %s", spoken, names(got))
+		}
+		if end < 0 {
+			t.Fatalf("the turn never ended\nframes: %s", names(got))
+		}
+	})
 }
 
 // TestSecondTurnDoesNotOvertakeFirst covers a turn beginning while the one
@@ -415,34 +424,36 @@ func TestResponseEndFollowsAllSpokenText(t *testing.T) {
 // come out behind it: a consumer builds the assistant's turns from this order,
 // and two turns interleaved are two turns merged.
 func TestSecondTurnDoesNotOvertakeFirst(t *testing.T) {
-	synth := &asyncSynthOrdering{}
-	got := runTurns(t, synth, []frames.Frame{
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewLLMTextFrame("Hello there."),
-		frames.NewLLMFullResponseEndFrame(),
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewLLMTextFrame("World."),
-		frames.NewLLMFullResponseEndFrame(),
-	})
-	synth.wg.Wait()
+	synctest.Test(t, func(t *testing.T) {
+		synth := &asyncSynthOrdering{}
+		got := runTurns(t, synth, []frames.Frame{
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewLLMTextFrame("Hello there."),
+			frames.NewLLMFullResponseEndFrame(),
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewLLMTextFrame("World."),
+			frames.NewLLMFullResponseEndFrame(),
+		})
+		synth.wg.Wait()
 
-	var seq []string
-	for _, f := range got {
-		switch f.(type) {
-		case *frames.LLMFullResponseStartFrame:
-			seq = append(seq, "start")
-		case *frames.TTSStoppedFrame:
-			seq = append(seq, "stopped")
-		case *frames.LLMFullResponseEndFrame:
-			seq = append(seq, "end")
+		var seq []string
+		for _, f := range got {
+			switch f.(type) {
+			case *frames.LLMFullResponseStartFrame:
+				seq = append(seq, "start")
+			case *frames.TTSStoppedFrame:
+				seq = append(seq, "stopped")
+			case *frames.LLMFullResponseEndFrame:
+				seq = append(seq, "end")
+			}
 		}
-	}
 
-	want := []string{"start", "stopped", "end", "start", "stopped", "end"}
-	if fmt.Sprint(seq) != fmt.Sprint(want) {
-		t.Errorf("turn order = %v, want %v: the second turn overtook the first\nframes: %s",
-			seq, want, names(got))
-	}
+		want := []string{"start", "stopped", "end", "start", "stopped", "end"}
+		if fmt.Sprint(seq) != fmt.Sprint(want) {
+			t.Errorf("turn order = %v, want %v: the second turn overtook the first\nframes: %s",
+				seq, want, names(got))
+		}
+	})
 }
 
 // Every boundary frame names the synthesis it belongs to. A turn opens one
@@ -450,48 +461,50 @@ func TestSecondTurnDoesNotOvertakeFirst(t *testing.T) {
 // a consumer watching the stream can tell two overlapping syntheses apart
 // instead of guessing from arrival order.
 func TestBoundaryFramesCarryTheirContext(t *testing.T) {
-	var mu sync.Mutex
-	var announced string
-	var started, stopped []string
-	base := tts.New("ContextTTS", &inlineSynth{})
-	task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var announced string
+		var started, stopped []string
+		base := tts.New("ContextTTS", &inlineSynth{})
+		task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch fr := f.(type) {
+			case *frames.AggregatedTextFrame:
+				announced = fr.ContextID
+			case *frames.TTSStartedFrame:
+				started = append(started, fr.ContextID)
+			case *frames.TTSStoppedFrame:
+				stopped = append(stopped, fr.ContextID)
+			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		speak := frames.NewTTSSpeakFrame("Hello there.")
+		speak.AppendToContext = false
+		task.QueueFrame(speak)
+		time.Sleep(300 * time.Millisecond)
+		task.StopWhenDone()
+		select {
+		case <-runDone:
+		case <-time.After(3 * time.Second):
+			t.Fatal("task did not finish")
+		}
+
 		mu.Lock()
 		defer mu.Unlock()
-		switch fr := f.(type) {
-		case *frames.AggregatedTextFrame:
-			announced = fr.ContextID
-		case *frames.TTSStartedFrame:
-			started = append(started, fr.ContextID)
-		case *frames.TTSStoppedFrame:
-			stopped = append(stopped, fr.ContextID)
+		if announced == "" {
+			t.Fatal("the aggregated text frame named no context")
+		}
+		if len(started) != 1 || started[0] != announced {
+			t.Fatalf("started frame contexts = %q, want one carrying %q", started, announced)
+		}
+		if len(stopped) != 1 || stopped[0] != announced {
+			t.Fatalf("stopped frame contexts = %q, want one carrying %q", stopped, announced)
 		}
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	speak := frames.NewTTSSpeakFrame("Hello there.")
-	speak.AppendToContext = false
-	task.QueueFrame(speak)
-	time.Sleep(300 * time.Millisecond)
-	task.StopWhenDone()
-	select {
-	case <-runDone:
-	case <-time.After(3 * time.Second):
-		t.Fatal("task did not finish")
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if announced == "" {
-		t.Fatal("the aggregated text frame named no context")
-	}
-	if len(started) != 1 || started[0] != announced {
-		t.Fatalf("started frame contexts = %q, want one carrying %q", started, announced)
-	}
-	if len(stopped) != 1 || stopped[0] != announced {
-		t.Fatalf("stopped frame contexts = %q, want one carrying %q", stopped, announced)
-	}
 }

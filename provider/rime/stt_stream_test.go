@@ -20,6 +20,7 @@ import (
 
 // A stream starts with the audio from before speech.
 func TestSTTStreamStartsWithAudioFromBeforeSpeech(t *testing.T) {
+	t.Parallel()
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{}, client)
 	r.waitConnected(t)
@@ -42,6 +43,7 @@ func TestSTTStreamStartsWithAudioFromBeforeSpeech(t *testing.T) {
 
 // Audio with no VAD around it is not streamed.
 func TestSTTAudioWithoutVADIsNotStreamed(t *testing.T) {
+	t.Parallel()
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{}, client)
 	r.waitConnected(t)
@@ -56,6 +58,7 @@ func TestSTTAudioWithoutVADIsNotStreamed(t *testing.T) {
 
 // Interims are cumulative for both contracts.
 func TestSTTInterimsAreCumulativeForBothContracts(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		contract string
 		updates  []transcriptUpdate
@@ -97,6 +100,7 @@ func TestSTTInterimsAreCumulativeForBothContracts(t *testing.T) {
 
 // Finals keep speech order, and each segment keeps its settings.
 func TestSTTFinalsKeepSpeechOrderAndEachSegmentKeepsItsSettings(t *testing.T) {
+	t.Parallel()
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{}, client)
 	r.waitConnected(t)
@@ -130,6 +134,7 @@ func TestSTTFinalsKeepSpeechOrderAndEachSegmentKeepsItsSettings(t *testing.T) {
 
 // A final is not finalized once the user speaks again.
 func TestSTTFinalIsNotFinalizedOnceTheUserSpeaksAgain(t *testing.T) {
+	t.Parallel()
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{}, client)
 	r.waitConnected(t)
@@ -146,6 +151,7 @@ func TestSTTFinalIsNotFinalizedOnceTheUserSpeaksAgain(t *testing.T) {
 
 // Each stream error gets its category and usability.
 func TestSTTStreamErrorCategoryAndUsability(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		kind     errorKind
 		category errclass.Category
@@ -198,6 +204,7 @@ func TestSTTStreamErrorCategoryAndUsability(t *testing.T) {
 
 // A failed segment does not block the next.
 func TestSTTFailedSegmentDoesNotBlockTheNext(t *testing.T) {
+	t.Parallel()
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{}, client)
 	r.waitConnected(t)
@@ -217,6 +224,7 @@ func TestSTTFailedSegmentDoesNotBlockTheNext(t *testing.T) {
 
 // A credential failure recovers once the service is marked usable.
 func TestSTTCredentialFailureRecoversWhenMarkedUsable(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []errorKind{kindAuthentication, kindPermission} {
 		t.Run(kind.String(), func(t *testing.T) {
 			client := newFakeRime()
@@ -252,6 +260,7 @@ func TestSTTCredentialFailureRecoversWhenMarkedUsable(t *testing.T) {
 // A client that cannot be created for want of a key is an authentication
 // failure, which leaves the service unusable.
 func TestSTTMissingKeyIsAnAuthenticationFailure(t *testing.T) {
+	t.Parallel()
 	_, err := newSTTClient("", nil, nil)
 	re := asRimeError(err)
 	if re == nil || re.kind != kindAuthentication {
@@ -265,6 +274,7 @@ func TestSTTMissingKeyIsAnAuthenticationFailure(t *testing.T) {
 
 // A supported rate is sent as is.
 func TestSTTSupportedRateIsSentAsIs(t *testing.T) {
+	t.Parallel()
 	for _, rate := range sttSupportedSampleRates {
 		t.Run("", func(t *testing.T) {
 			client := newFakeRime()
@@ -286,6 +296,7 @@ func TestSTTSupportedRateIsSentAsIs(t *testing.T) {
 
 // An unsupported rate is resampled.
 func TestSTTUnsupportedRateIsResampled(t *testing.T) {
+	t.Parallel()
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{SampleRate: 44100}, client)
 	r.waitConnected(t)
@@ -303,6 +314,7 @@ func TestSTTUnsupportedRateIsResampled(t *testing.T) {
 
 // Pre-speech and speech audio are resampled as one stream.
 func TestSTTPreSpeechAndSpeechAreResampledAsOneStream(t *testing.T) {
+	t.Parallel()
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{SampleRate: 44100}, client)
 	r.waitConnected(t)
@@ -330,6 +342,7 @@ func TestSTTPreSpeechAndSpeechAreResampledAsOneStream(t *testing.T) {
 
 // A segment does not start with the previous segment's audio.
 func TestSTTASegmentDoesNotStartWithThePreviousSegmentsAudio(t *testing.T) {
+	t.Parallel()
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{SampleRate: 44100}, client)
 	r.waitConnected(t)
@@ -361,6 +374,7 @@ func TestSTTASegmentDoesNotStartWithThePreviousSegmentsAudio(t *testing.T) {
 
 // Usage and TTFB are reported with the final.
 func TestSTTUsageAndTTFBAreReportedWithTheFinal(t *testing.T) {
+	t.Parallel()
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{}, client)
 	r.waitConnected(t)
@@ -393,6 +407,7 @@ func TestSTTUsageAndTTFBAreReportedWithTheFinal(t *testing.T) {
 
 // Muting stops the audio and new segments.
 func TestSTTMuteStopsAudioAndNewSegments(t *testing.T) {
+	t.Parallel()
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{}, client)
 	r.waitConnected(t)
@@ -415,6 +430,7 @@ func TestSTTMuteStopsAudioAndNewSegments(t *testing.T) {
 
 // An interruption keeps the segment streaming.
 func TestSTTInterruptionKeepsTheSegmentStreaming(t *testing.T) {
+	t.Parallel()
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{}, client)
 	r.waitConnected(t)
@@ -430,6 +446,7 @@ func TestSTTInterruptionKeepsTheSegmentStreaming(t *testing.T) {
 
 // An EndFrame finishes the segment in progress.
 func TestSTTEndFrameFinishesTheSegmentInProgress(t *testing.T) {
+	t.Parallel()
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{}, client)
 	r.waitConnected(t)
@@ -454,6 +471,7 @@ func TestSTTEndFrameFinishesTheSegmentInProgress(t *testing.T) {
 
 // A cancel drops segments without errors.
 func TestSTTCancelDropsSegmentsWithoutErrors(t *testing.T) {
+	t.Parallel()
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{}, client)
 	r.waitConnected(t)
@@ -505,6 +523,7 @@ func userTurns(t *testing.T, client *fakeRime, cfg STTConfig, opts ...aggregator
 
 // The user turn waits for the latest final.
 func TestSTTUserTurnWaitsForTheLatestFinal(t *testing.T) {
+	t.Parallel()
 	for _, secondText := range []string{"second", ""} {
 		t.Run(secondText, func(t *testing.T) {
 			client := newFakeRime()
@@ -544,6 +563,7 @@ func TestSTTUserTurnWaitsForTheLatestFinal(t *testing.T) {
 
 // An empty final adds no user message.
 func TestSTTEmptyFinalAddsNoUserMessage(t *testing.T) {
+	t.Parallel()
 	client := newFakeRime()
 	r, convo, _ := userTurns(t, client, STTConfig{}, aggregators.WithTurns(turns.Config{
 		Strategies: turns.UserTurnStrategies{

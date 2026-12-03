@@ -20,6 +20,7 @@ import (
 
 // TestHTTPTTSConfigValidate pins which fields the service requires.
 func TestHTTPTTSConfigValidate(t *testing.T) {
+	t.Parallel()
 	providertest.Configs(t, []providertest.ConfigCase{
 		{Name: "missing API key", Cfg: HTTPTTSConfig{}, Valid: false},
 		{Name: "API key only", Cfg: HTTPTTSConfig{APIKey: "k"}, Valid: true},
@@ -29,6 +30,7 @@ func TestHTTPTTSConfigValidate(t *testing.T) {
 // TestNewHTTPTTS checks the constructor returns a service under the label that
 // identifies it in logs, metrics and traces.
 func TestNewHTTPTTS(t *testing.T) {
+	t.Parallel()
 	providertest.Service(t, "HeyGenHTTPTTS", NewHTTPTTS(HTTPTTSConfig{APIKey: "k"}))
 }
 
@@ -102,6 +104,7 @@ func httpTTS(s *httpServer, cfg HTTPTTSConfig) *tts.Base {
 
 // The service sends the documented request and emits sample-aligned PCM frames.
 func TestHTTPTTSStreamsPCM(t *testing.T) {
+	t.Parallel()
 	pcm := bytes.Repeat([]byte{0, 1, 2, 3}, 1024)
 	server := newHTTPServer(t, pcm, http.StatusOK, "")
 
@@ -145,6 +148,7 @@ func TestHTTPTTSStreamsPCM(t *testing.T) {
 
 // Voice, model and language settings reach the request body.
 func TestHTTPTTSSettingsInBody(t *testing.T) {
+	t.Parallel()
 	server := newHTTPServer(t, make([]byte, 4096), http.StatusOK, "")
 
 	runTest(t, httpTTS(server, HTTPTTSConfig{
@@ -191,6 +195,7 @@ func TestHTTPTTSUnsupportedSampleRateIsResampled(t *testing.T) {
 // A non-200 response produces an ErrorFrame with HeyGen's code, message and
 // request ID.
 func TestHTTPTTSError(t *testing.T) {
+	t.Parallel()
 	server := newHTTPServer(t, nil, http.StatusTooManyRequests, "Request limit reached.")
 
 	_, up := runTest(t, httpTTS(server, HTTPTTSConfig{}), speak("Hi."))
@@ -208,6 +213,7 @@ func TestHTTPTTSError(t *testing.T) {
 
 // A language HeyGen doesn't speak is left out, so HeyGen detects the language.
 func TestHTTPTTSUnsupportedLanguageIsNotSent(t *testing.T) {
+	t.Parallel()
 	server := newHTTPServer(t, make([]byte, 4096), http.StatusOK, "")
 
 	runTest(t, httpTTS(server, HTTPTTSConfig{Language: language.Norwegian}), speak("Hei."))

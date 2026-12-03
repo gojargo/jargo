@@ -21,6 +21,7 @@ import (
 // The structs are read at the offsets the library writes them at on a 64-bit
 // platform: the options are 16 bytes, a chunk 72 with its samples first.
 func TestStructLayoutsMatchTheLibrary(t *testing.T) {
+	t.Parallel()
 	if unsafe.Sizeof(uintptr(0)) != 8 {
 		t.Skip("the layouts are checked for 64-bit platforms")
 	}
@@ -55,6 +56,7 @@ func TestStructLayoutsMatchTheLibrary(t *testing.T) {
 
 // Only the options given replace the voice's defaults.
 func TestSynthesisOptionsApplyOverTheDefaults(t *testing.T) {
+	t.Parallel()
 	defaults := synthesizeOptions{speakerID: 0, lengthScale: 1, noiseScale: 0.667, noiseWScale: 0.8}
 	speaker, length := 3, 1.25
 
@@ -73,6 +75,7 @@ func TestSynthesisOptionsApplyOverTheDefaults(t *testing.T) {
 }
 
 func TestCStringIsTerminated(t *testing.T) {
+	t.Parallel()
 	if b := cString("abc"); string(b) != "abc\x00" {
 		t.Errorf("cString = %q", b)
 	}
@@ -81,6 +84,7 @@ func TestCStringIsTerminated(t *testing.T) {
 // The espeak-ng data is looked for beside the library's lib directory, as
 // libpiper installs it.
 func TestEspeakDataDirIsBesideTheLibrary(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	lib := filepath.Join(root, "lib", "libpiper.so")
 	if got := espeakDataDir(lib); got != "" {

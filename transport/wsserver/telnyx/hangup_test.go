@@ -81,6 +81,7 @@ func awaitHangup(t *testing.T, got chan *http.Request) *http.Request {
 // the call but names no credentials is refused when the pipeline starts, rather
 // than running a whole conversation and then quietly leaving the leg up.
 func TestSetupRefusesAHangUpItCannotAuthorize(t *testing.T) {
+	t.Parallel()
 	s := New(Config{})
 	if err := s.Setup(processor.Setup{}); !errors.Is(err, ErrHangUpCredentials) {
 		t.Fatalf("Setup with no credentials = %v, want ErrHangUpCredentials", err)
@@ -91,6 +92,7 @@ func TestSetupRefusesAHangUpItCannotAuthorize(t *testing.T) {
 // credentials only when it is going to use them, and needs nothing else:
 // Telnyx audio is always 8 kHz, so there is no rate to reconcile.
 func TestSetupNeedsNothingElseFromTheStartFrame(t *testing.T) {
+	t.Parallel()
 	off := false
 	s := New(Config{AutoHangUp: &off})
 	if err := s.Setup(processor.Setup{}); err != nil {
@@ -101,6 +103,7 @@ func TestSetupNeedsNothingElseFromTheStartFrame(t *testing.T) {
 // TestAutoHangUp checks the REST hang-up: it targets the call control id learned
 // from the start message and authorizes with the configured key.
 func TestAutoHangUp(t *testing.T) {
+	t.Parallel()
 	srv, got := hangupServer(t)
 	s := started(t, Config{APIKey: "key-1", HTTPClient: redirectToServer(srv)})
 
@@ -123,6 +126,7 @@ func TestAutoHangUp(t *testing.T) {
 // TestAutoHangUpOnCancel checks a canceled run hangs up too. A call the bot
 // abandoned must not be left open any more than one it ended cleanly.
 func TestAutoHangUpOnCancel(t *testing.T) {
+	t.Parallel()
 	srv, got := hangupServer(t)
 	s := started(t, Config{APIKey: "key-1", HTTPClient: redirectToServer(srv)})
 
@@ -135,6 +139,7 @@ func TestAutoHangUpOnCancel(t *testing.T) {
 // TestAutoHangUpFiresOnce checks the call is ended once however many ending
 // frames arrive, since an EndFrame and a CancelFrame can both pass through.
 func TestAutoHangUpFiresOnce(t *testing.T) {
+	t.Parallel()
 	srv, got := hangupServer(t)
 	s := started(t, Config{APIKey: "key-1", HTTPClient: redirectToServer(srv)})
 
@@ -155,6 +160,7 @@ func TestAutoHangUpFiresOnce(t *testing.T) {
 // TestNoHangUpWhenNotConfigured checks the cases that must not reach the API:
 // the feature off, no key to authorize with, and no call to hang up.
 func TestNoHangUpWhenNotConfigured(t *testing.T) {
+	t.Parallel()
 	off := false
 	tests := []struct {
 		name    string
@@ -195,6 +201,7 @@ func TestNoHangUpWhenNotConfigured(t *testing.T) {
 // than propagated: the pipeline is already ending, and the socket closing ends
 // the call anyway.
 func TestHangUpSurvivesAFailingAPI(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
@@ -209,6 +216,7 @@ func TestHangUpSurvivesAFailingAPI(t *testing.T) {
 // TestNewDefaultsHTTPClient checks a caller that supplies no client still gets
 // one, so the hang-up does not panic on a nil client.
 func TestNewDefaultsHTTPClient(t *testing.T) {
+	t.Parallel()
 	if s := New(Config{}); s.http == nil {
 		t.Fatal("New left the HTTP client nil")
 	}
@@ -217,6 +225,7 @@ func TestNewDefaultsHTTPClient(t *testing.T) {
 // TestAlreadyEndedRecognizesTheCallHasEnded checks the error Telnyx answers a
 // hang-up of a finished call with is told apart from a genuine failure.
 func TestAlreadyEndedRecognizesTheCallHasEnded(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		body string
 		want bool
@@ -298,6 +307,7 @@ func TestHangUpIsBoundedAgainstAHungAPI(t *testing.T) {
 // inline: by the time the frame ending the run has been serialized, the call
 // has been ended, rather than a request being left in flight behind it.
 func TestHangUpFinishesBeforeTheEndingFrameIsSerialized(t *testing.T) {
+	t.Parallel()
 	srv, got := hangupServer(t)
 	s := started(t, Config{APIKey: "key-1", HTTPClient: redirectToServer(srv)})
 

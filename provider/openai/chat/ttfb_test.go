@@ -24,6 +24,7 @@ func ttfbService(t *testing.T, body string) *chat.LLMService {
 // the model answering. TTFB has to run past it to the first chunk that holds
 // output.
 func TestTTFBEndsAtTheFirstOutputChunk(t *testing.T) {
+	t.Parallel()
 	const usageOnly = "data: {\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":0,\"total_tokens\":10}}\n\n"
 	const text = "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\ndata: [DONE]\n\n"
 

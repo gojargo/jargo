@@ -34,6 +34,7 @@ func pcm() []byte { return bytes.Repeat([]byte{1, 2, 3, 4}, 2048) }
 
 // TestHTTPTTSConfigValidate pins which fields the service requires.
 func TestHTTPTTSConfigValidate(t *testing.T) {
+	t.Parallel()
 	providertest.Configs(t, []providertest.ConfigCase{
 		{Name: "missing API key", Cfg: HTTPTTSConfig{}, Valid: false},
 		{Name: "API key only", Cfg: HTTPTTSConfig{APIKey: "k"}, Valid: true},
@@ -43,6 +44,7 @@ func TestHTTPTTSConfigValidate(t *testing.T) {
 // TestNewHTTPTTS checks the constructor returns a service under the label that
 // identifies it in logs, metrics and traces.
 func TestNewHTTPTTS(t *testing.T) {
+	t.Parallel()
 	providertest.Service(t, "ZoomAIHTTPTTS", NewHTTPTTS(HTTPTTSConfig{APIKey: "k"}))
 }
 
@@ -205,6 +207,7 @@ func zoomErrors(fs []frames.Frame) []*frames.ErrorFrame {
 }
 
 func TestStreamsSampleAlignedAudioAt44100(t *testing.T) {
+	t.Parallel()
 	fake := newFakeZoomTTS(t, nil)
 	down, up := runTest(t, service(fake, HTTPTTSConfig{}), speak("Hello from Zoom."))
 
@@ -230,6 +233,7 @@ func TestStreamsSampleAlignedAudioAt44100(t *testing.T) {
 }
 
 func TestRequestCarriesTextVoiceAndAuth(t *testing.T) {
+	t.Parallel()
 	fake := newFakeZoomTTS(t, nil)
 	runTest(t, service(fake, HTTPTTSConfig{}), speak("Hello from Zoom."))
 
@@ -250,6 +254,7 @@ func TestRequestCarriesTextVoiceAndAuth(t *testing.T) {
 }
 
 func TestSettingsMapToRequestFields(t *testing.T) {
+	t.Parallel()
 	fake := newFakeZoomTTS(t, nil)
 	speed, volume := 1.2, 0.8
 	runTest(t, service(fake, HTTPTTSConfig{Voice: "ava", Speed: &speed, Volume: &volume}), speak("Hello from Zoom."))
@@ -262,6 +267,7 @@ func TestSettingsMapToRequestFields(t *testing.T) {
 
 // Unescaped UTF-8 keeps the longest input within the API's body limit.
 func TestNonASCIITextIsSentAsUTF8(t *testing.T) {
+	t.Parallel()
 	fake := newFakeZoomTTS(t, nil)
 	runTest(t, service(fake, HTTPTTSConfig{}), speak("Café crème."))
 
@@ -275,6 +281,7 @@ func TestNonASCIITextIsSentAsUTF8(t *testing.T) {
 }
 
 func TestLongTextIsSplitAcrossRequests(t *testing.T) {
+	t.Parallel()
 	fake := newFakeZoomTTS(t, nil)
 	text := strings.TrimSpace(strings.Repeat("word ", maxInputChars/4))
 	runTest(t, service(fake, HTTPTTSConfig{}), speak(text))
@@ -298,6 +305,7 @@ func TestLongTextIsSplitAcrossRequests(t *testing.T) {
 }
 
 func TestSplitTextCutsAtWhitespace(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		text  string
 		limit int
@@ -314,6 +322,7 @@ func TestSplitTextCutsAtWhitespace(t *testing.T) {
 }
 
 func TestUnsupportedVoiceReportsZoomReasonAndMakesTheServiceUnusable(t *testing.T) {
+	t.Parallel()
 	fake := newFakeZoomTTS(t, reject(http.StatusBadRequest, "UNSUPPORTED_VOICE", "Unsupported voice", nil))
 	svc := service(fake, HTTPTTSConfig{Voice: "nobody"})
 	down, up := runTest(t, svc, speak("Hello from Zoom."))
@@ -341,6 +350,7 @@ func TestUnsupportedVoiceReportsZoomReasonAndMakesTheServiceUnusable(t *testing.
 }
 
 func TestUnavailableServiceLeavesTheServiceUsable(t *testing.T) {
+	t.Parallel()
 	fake := newFakeZoomTTS(t, reject(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Try again later",
 		map[string]string{"Retry-After": "10"}))
 	svc := service(fake, HTTPTTSConfig{})
@@ -364,6 +374,7 @@ func TestUnavailableServiceLeavesTheServiceUsable(t *testing.T) {
 // A synthesis failure after the 200 ends the chunked response without its last
 // chunk.
 func TestStreamThatEndsEarlyIsReported(t *testing.T) {
+	t.Parallel()
 	cutOff := func(w http.ResponseWriter, _ *http.Request) {
 		hijacker, ok := w.(http.Hijacker)
 		if !ok {
@@ -404,6 +415,7 @@ func TestStreamThatEndsEarlyIsReported(t *testing.T) {
 
 // Closing the request is how Zoom TTS is told to stop synthesizing.
 func TestInterruptionClosesTheRequest(t *testing.T) {
+	t.Parallel()
 	closed := make(chan struct{})
 	var once sync.Once
 	slow := func(w http.ResponseWriter, r *http.Request) {

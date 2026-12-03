@@ -14,6 +14,7 @@ import (
 // TestChannels checks an unset channel count means mono. Zero channels is not a
 // stream anything can be decoded from, so it stands for "not configured".
 func TestChannels(t *testing.T) {
+	t.Parallel()
 	if got := channels(0); got != 1 {
 		t.Errorf("channels(0) = %d, want mono", got)
 	}
@@ -28,7 +29,8 @@ func TestChannels(t *testing.T) {
 // pipeline puts at its ends, each under the label that identifies it in logs,
 // metrics and traces.
 func TestNewTransportProcessors(t *testing.T) {
-	tr := NewTransport(&Connection{}, transport.Params{})
+	t.Parallel()
+	tr := newTransport(&Connection{}, transport.Params{})
 
 	in := tr.Input()
 	if in == nil {
@@ -51,6 +53,7 @@ func TestNewTransportProcessors(t *testing.T) {
 // the way out. StopReading returning is what says the goroutine is gone, so a
 // session that ends cannot leave one decoding into a closed pipeline.
 func TestStartAndStopReading(t *testing.T) {
+	t.Parallel()
 	in := newInput(&Connection{}, transport.Params{}, options{audioInUserTracks: true})
 
 	if err := in.StartReading(t.Context()); err != nil {
@@ -73,6 +76,7 @@ func TestStartAndStopReading(t *testing.T) {
 // that never arrives is released when its context ends rather than blocking for
 // the life of the session.
 func TestRemoteAudioTrackWaitsForTheContext(t *testing.T) {
+	t.Parallel()
 	c := &Connection{closed: make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -85,6 +89,7 @@ func TestRemoteAudioTrackWaitsForTheContext(t *testing.T) {
 // TestRemoteAudioTrackStopsWhenTheRoomGoes checks a caller waiting for a track
 // is released when the room disconnects, with the reason it was released.
 func TestRemoteAudioTrackStopsWhenTheRoomGoes(t *testing.T) {
+	t.Parallel()
 	c := &Connection{closed: make(chan struct{})}
 	close(c.closed)
 
@@ -100,6 +105,7 @@ func TestRemoteAudioTrackStopsWhenTheRoomGoes(t *testing.T) {
 // TestDone reports the channel that closes with the room, which is what a
 // session watches to know the call ended.
 func TestDone(t *testing.T) {
+	t.Parallel()
 	c := &Connection{closed: make(chan struct{})}
 	select {
 	case <-c.Done():
@@ -120,6 +126,7 @@ func TestDone(t *testing.T) {
 // The room is joined before the pipeline runs, so the first messages routinely
 // arrive with nobody listening.
 func TestOnMessageDeliversWhatArrivedFirst(t *testing.T) {
+	t.Parallel()
 	c := &Connection{}
 
 	c.deliver([]byte("first"), "alice")
@@ -148,6 +155,7 @@ func TestOnMessageDeliversWhatArrivedFirst(t *testing.T) {
 // back-to-back would arrive far faster than it plays and flood the client's
 // jitter buffer.
 func TestPaceHoldsOutputAtRealTime(t *testing.T) {
+	t.Parallel()
 	out := newOutput(&Connection{}, transport.Params{})
 	ctx := t.Context()
 
@@ -172,6 +180,7 @@ func TestPaceHoldsOutputAtRealTime(t *testing.T) {
 // rather than sending a burst to catch up. The gap is the bot not talking, and
 // what follows is the start of a new utterance, not a late part of the last one.
 func TestPaceResetsAfterAGap(t *testing.T) {
+	t.Parallel()
 	out := newOutput(&Connection{}, transport.Params{})
 	ctx := t.Context()
 
@@ -189,6 +198,7 @@ func TestPaceResetsAfterAGap(t *testing.T) {
 // TestPaceStopsOnCancel checks a paced send gives up when the session ends, so a
 // pipeline tearing down is not held for the frame it was waiting to place.
 func TestPaceStopsOnCancel(t *testing.T) {
+	t.Parallel()
 	out := newOutput(&Connection{}, transport.Params{})
 	out.pace(t.Context())
 

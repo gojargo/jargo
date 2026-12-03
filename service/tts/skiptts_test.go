@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -97,10 +98,12 @@ func hasText(got []frames.Frame, want string) bool {
 // TestUnstampedResponseIsSpoken is the control: a response nothing configured is
 // synthesized as usual.
 func TestUnstampedResponseIsSpoken(t *testing.T) {
-	spoken, _ := runResponse(t, nil)
-	if len(spoken) == 0 {
-		t.Error("the response never reached the synthesizer")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		spoken, _ := runResponse(t, nil)
+		if len(spoken) == 0 {
+			t.Error("the response never reached the synthesizer")
+		}
+	})
 }
 
 // TestStampedResponseSkipsSynthesis checks a response stamped to skip TTS is
@@ -108,24 +111,28 @@ func TestUnstampedResponseIsSpoken(t *testing.T) {
 // the reply in the conversation and before a client: on the spoken path the
 // service replaces it with the words it actually said, and there are none here.
 func TestStampedResponseSkipsSynthesis(t *testing.T) {
-	skip := true
-	spoken, got := runResponse(t, &skip)
-	if len(spoken) != 0 {
-		t.Errorf("the response was stamped to skip TTS but reached the synthesizer: %q", spoken)
-	}
-	if !hasText(got, "the reply") {
-		t.Error("the response text did not reach the end of the pipeline")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		skip := true
+		spoken, got := runResponse(t, &skip)
+		if len(spoken) != 0 {
+			t.Errorf("the response was stamped to skip TTS but reached the synthesizer: %q", spoken)
+		}
+		if !hasText(got, "the reply") {
+			t.Error("the response text did not reach the end of the pipeline")
+		}
+	})
 }
 
 // TestStampedToSpeakIsSpoken checks a response stamped the other way is
 // synthesized, so putting the configuration back restores speech.
 func TestStampedToSpeakIsSpoken(t *testing.T) {
-	skip := false
-	spoken, _ := runResponse(t, &skip)
-	if len(spoken) == 0 {
-		t.Error("the response was stamped to be spoken but never reached the synthesizer")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		skip := false
+		spoken, _ := runResponse(t, &skip)
+		if len(spoken) == 0 {
+			t.Error("the response was stamped to be spoken but never reached the synthesizer")
+		}
+	})
 }
 
 // runAggregated pushes a response whose text arrives already aggregated (as an
@@ -175,59 +182,65 @@ func runAggregated(
 // TestAggregatedTextIsSpoken checks text that reaches the service already
 // aggregated is spoken as the unit it is, rather than passed on unspoken.
 func TestAggregatedTextIsSpoken(t *testing.T) {
-	spoken, got := runAggregated(t, nil, frames.NewAggregatedTextFrame("Hello there.", frames.TextTypeSentence))
-	if len(spoken) != 1 || spoken[0] != "Hello there." {
-		t.Fatalf("spoken = %q, want the unit as it arrived", spoken)
-	}
-	started := false
-	for _, f := range got {
-		if _, ok := f.(*frames.TTSStartedFrame); ok {
-			started = true
+	synctest.Test(t, func(t *testing.T) {
+		spoken, got := runAggregated(t, nil, frames.NewAggregatedTextFrame("Hello there.", frames.TextTypeSentence))
+		if len(spoken) != 1 || spoken[0] != "Hello there." {
+			t.Fatalf("spoken = %q, want the unit as it arrived", spoken)
 		}
-	}
-	if !started {
-		t.Error("no TTSStartedFrame: the unit was not synthesized")
-	}
+		started := false
+		for _, f := range got {
+			if _, ok := f.(*frames.TTSStartedFrame); ok {
+				started = true
+			}
+		}
+		if !started {
+			t.Error("no TTSStartedFrame: the unit was not synthesized")
+		}
+	})
 }
 
 // TestAggregatedTextStampedToSkipIsNotSpoken checks a unit stamped to skip TTS
 // travels on as it is, unspoken.
 func TestAggregatedTextStampedToSkipIsNotSpoken(t *testing.T) {
-	skip := true
-	unit := frames.NewAggregatedTextFrame("Not said.", frames.TextTypeSentence)
-	unit.SkipTTS = &skip
-	spoken, got := runAggregated(t, nil, unit)
-	if len(spoken) != 0 {
-		t.Errorf("spoken = %q, want nothing synthesized", spoken)
-	}
-	found := false
-	for _, f := range got {
-		if f == unit {
-			found = true
+	synctest.Test(t, func(t *testing.T) {
+		skip := true
+		unit := frames.NewAggregatedTextFrame("Not said.", frames.TextTypeSentence)
+		unit.SkipTTS = &skip
+		spoken, got := runAggregated(t, nil, unit)
+		if len(spoken) != 0 {
+			t.Errorf("spoken = %q, want nothing synthesized", spoken)
 		}
-	}
-	if !found {
-		t.Error("the stamped unit did not travel on")
-	}
+		found := false
+		for _, f := range got {
+			if f == unit {
+				found = true
+			}
+		}
+		if !found {
+			t.Error("the stamped unit did not travel on")
+		}
+	})
 }
 
 // TestAggregatedTextOfASkippedTypeIsNotSpoken checks a unit grouped a way the
 // service does not speak (a code block, say) travels on unspoken, marked as
 // left out, after the spoken text before it.
 func TestAggregatedTextOfASkippedTypeIsNotSpoken(t *testing.T) {
-	code := frames.NewAggregatedTextFrame("x := 1", "code")
-	spoken, got := runAggregated(t, []frames.TextType{"code"},
-		frames.NewAggregatedTextFrame("Here it is.", frames.TextTypeSentence), code)
-	if len(spoken) != 1 || spoken[0] != "Here it is." {
-		t.Errorf("spoken = %q, want only the sentence", spoken)
-	}
-	skipped := false
-	for _, f := range got {
-		if af, ok := f.(*frames.AggregatedTextFrame); ok && af.Text == "x := 1" {
-			skipped = af.SkipTTS != nil && *af.SkipTTS
+	synctest.Test(t, func(t *testing.T) {
+		code := frames.NewAggregatedTextFrame("x := 1", "code")
+		spoken, got := runAggregated(t, []frames.TextType{"code"},
+			frames.NewAggregatedTextFrame("Here it is.", frames.TextTypeSentence), code)
+		if len(spoken) != 1 || spoken[0] != "Here it is." {
+			t.Errorf("spoken = %q, want only the sentence", spoken)
 		}
-	}
-	if !skipped {
-		t.Error("the code unit did not travel on marked as left out")
-	}
+		skipped := false
+		for _, f := range got {
+			if af, ok := f.(*frames.AggregatedTextFrame); ok && af.Text == "x := 1" {
+				skipped = af.SkipTTS != nil && *af.SkipTTS
+			}
+		}
+		if !skipped {
+			t.Error("the code unit did not travel on marked as left out")
+		}
+	})
 }

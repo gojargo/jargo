@@ -35,6 +35,7 @@ func generateText(t *testing.T, svc interface {
 
 // Retrying on a timeout is off by default.
 func TestRetryOnTimeoutIsOffByDefault(t *testing.T) {
+	t.Parallel()
 	var c Config
 	if c.RetryOnTimeout || c.retryTimeout() != 0 {
 		t.Error("a zero config retries on timeout")
@@ -48,6 +49,7 @@ func TestRetryOnTimeoutIsOffByDefault(t *testing.T) {
 // A response that says nothing in time is abandoned with its connection, and
 // the turn is retried on a new one with the full context and no bound.
 func TestWSSilentResponseIsRetriedOnANewConnection(t *testing.T) {
+	t.Parallel()
 	srv := newFakeResponsesWS(t, [][]string{
 		{"__pause__10s"},
 		{replyCreated, replyHi, replyCompleted},
@@ -69,6 +71,7 @@ func TestWSSilentResponseIsRetriedOnANewConnection(t *testing.T) {
 
 // An acknowledged but silent response is just what retrying is for.
 func TestWSResponseCreatedAloneDoesNotCloseTheWindow(t *testing.T) {
+	t.Parallel()
 	srv := newFakeResponsesWS(t, [][]string{
 		{replyCreated, "__pause__10s"},
 		{replyCreated, replyHi, replyCompleted},
@@ -83,6 +86,7 @@ func TestWSResponseCreatedAloneDoesNotCloseTheWindow(t *testing.T) {
 
 // Once output is on its way, a stall does not abandon the response.
 func TestWSFirstOutputMakesTheWaitUnbounded(t *testing.T) {
+	t.Parallel()
 	srv := newFakeResponsesWS(t, [][]string{{replyHi, "__pause__150ms", replyCompleted}})
 	svc := NewLLM(Config{APIKey: "k", WSURL: srv.wsURL(), RetryOnTimeout: true, RetryTimeout: 50 * time.Millisecond})
 	t.Cleanup(svc.disconnect)
@@ -97,6 +101,7 @@ func TestWSFirstOutputMakesTheWaitUnbounded(t *testing.T) {
 
 // No timeout applies when none is asked for.
 func TestWSNoTimeoutWhenNotRequested(t *testing.T) {
+	t.Parallel()
 	srv := newFakeResponsesWS(t, [][]string{{"__pause__100ms", replyHi, replyCompleted}})
 	svc := NewLLM(Config{APIKey: "k", WSURL: srv.wsURL(), RetryTimeout: 20 * time.Millisecond})
 	t.Cleanup(svc.disconnect)
@@ -130,6 +135,7 @@ func stallingHTTP(t *testing.T, stalls ...time.Duration) (*httptest.Server, *ato
 
 // Over HTTP, a request that times out is issued again.
 func TestHTTPReissuesTheRequestOnTimeout(t *testing.T) {
+	t.Parallel()
 	srv, attempts := stallingHTTP(t, 10*time.Second)
 	svc := NewHTTPLLM(Config{APIKey: "k", BaseURL: srv.URL, RetryOnTimeout: true, RetryTimeout: 50 * time.Millisecond})
 	if said, err := generateText(t, svc); err != nil || said != "hi" {
@@ -142,6 +148,7 @@ func TestHTTPReissuesTheRequestOnTimeout(t *testing.T) {
 
 // The retry outlives the bound, or it would be pointless.
 func TestHTTPRetryIsUnbounded(t *testing.T) {
+	t.Parallel()
 	srv, attempts := stallingHTTP(t, 10*time.Second, 150*time.Millisecond)
 	svc := NewHTTPLLM(Config{APIKey: "k", BaseURL: srv.URL, RetryOnTimeout: true, RetryTimeout: 50 * time.Millisecond})
 	if said, err := generateText(t, svc); err != nil || said != "hi" {
@@ -154,6 +161,7 @@ func TestHTTPRetryIsUnbounded(t *testing.T) {
 
 // Over HTTP, no timeout applies when retrying is off.
 func TestHTTPNoTimeoutAppliedWhenDisabled(t *testing.T) {
+	t.Parallel()
 	srv, attempts := stallingHTTP(t, 100*time.Millisecond)
 	svc := NewHTTPLLM(Config{APIKey: "k", BaseURL: srv.URL, RetryTimeout: 20 * time.Millisecond})
 	if said, err := generateText(t, svc); err != nil || said != "hi" {

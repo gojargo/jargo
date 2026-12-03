@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -32,66 +33,70 @@ func (e *echo) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.D
 }
 
 func TestTaskEchoEndToEnd(t *testing.T) {
-	pipe := pipeline.New(newEcho())
+	synctest.Test(t, func(t *testing.T) {
+		pipe := pipeline.New(newEcho())
 
-	var mu sync.Mutex
-	var texts []string
-	params := pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	}
-	task := pipeline.NewWorker(pipe, params)
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		if tf, ok := f.(*frames.TextFrame); ok {
-			mu.Lock()
-			texts = append(texts, tf.Text)
-			mu.Unlock()
+		var mu sync.Mutex
+		var texts []string
+		params := pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		}
+		task := pipeline.NewWorker(pipe, params)
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if tf, ok := f.(*frames.TextFrame); ok {
+				mu.Lock()
+				texts = append(texts, tf.Text)
+				mu.Unlock()
+			}
+		})
+
+		done := make(chan error, 1)
+		go func() { done <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewTextFrame("hello"))
+		task.StopWhenDone()
+
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("task run error: %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("task did not finish")
+		}
+
+		if !task.HasFinished() {
+			t.Error("HasFinished() = false, want true")
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(texts) != 1 || texts[0] != "hello" {
+			t.Fatalf("frames reaching downstream = %v, want [hello]", texts)
 		}
 	})
-
-	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewTextFrame("hello"))
-	task.StopWhenDone()
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("task run error: %v", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("task did not finish")
-	}
-
-	if !task.HasFinished() {
-		t.Error("HasFinished() = false, want true")
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(texts) != 1 || texts[0] != "hello" {
-		t.Fatalf("frames reaching downstream = %v, want [hello]", texts)
-	}
 }
 
 func TestTaskCancelStops(t *testing.T) {
-	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{})
+	synctest.Test(t, func(t *testing.T) {
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{})
 
-	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
+		done := make(chan error, 1)
+		go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 
-	task.QueueFrame(frames.NewTextFrame("hi"))
-	task.Cancel(t.Context(), "")
+		task.QueueFrame(frames.NewTextFrame("hi"))
+		task.Cancel(t.Context(), "")
 
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("task run error: %v", err)
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("task run error: %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("task did not stop after cancel")
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("task did not stop after cancel")
-	}
-	if !task.HasFinished() {
-		t.Error("HasFinished() = false, want true")
-	}
+		if !task.HasFinished() {
+			t.Error("HasFinished() = false, want true")
+		}
+	})
 }

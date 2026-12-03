@@ -57,6 +57,7 @@ func feed(t *testing.T, sink *recordingSink, events ...string) (*streamState, er
 // TestStreamStateText checks text deltas reach the sink and the response id and
 // usage are captured from the lifecycle events.
 func TestStreamStateText(t *testing.T) {
+	t.Parallel()
 	sink := &recordingSink{}
 	state, err := feed(t, sink,
 		`{"type":"response.created","response":{"id":"resp_1"}}`,
@@ -94,6 +95,7 @@ func TestStreamStateText(t *testing.T) {
 // TestStreamStateToolCalls checks function calls are assembled from their
 // fragments and reported in output order once the turn ends.
 func TestStreamStateToolCalls(t *testing.T) {
+	t.Parallel()
 	sink := &recordingSink{}
 	state, err := feed(t, sink,
 		`{"type":"response.created","response":{"id":"resp_2"}}`,
@@ -128,6 +130,7 @@ func TestStreamStateToolCalls(t *testing.T) {
 // replaces the accumulated fragments rather than being appended to them, which
 // would produce invalid JSON.
 func TestStreamStateArgsDoneSupersedes(t *testing.T) {
+	t.Parallel()
 	sink := &recordingSink{}
 	if _, err := feed(t, sink,
 		`{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"c","name":"f"}}`,
@@ -145,6 +148,7 @@ func TestStreamStateArgsDoneSupersedes(t *testing.T) {
 // TestStreamStateEmptyArguments checks a call with no arguments is reported as
 // an empty object, which downstream JSON unmarshalling requires.
 func TestStreamStateEmptyArguments(t *testing.T) {
+	t.Parallel()
 	sink := &recordingSink{}
 	if _, err := feed(t, sink,
 		`{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"c","name":"now"}}`,
@@ -159,6 +163,7 @@ func TestStreamStateEmptyArguments(t *testing.T) {
 
 // TestStreamStateFailures checks each way a turn can fail is surfaced.
 func TestStreamStateFailures(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		event string
@@ -204,6 +209,7 @@ func TestStreamStateFailures(t *testing.T) {
 // TestStreamStateIncomplete checks a response cut short is an error naming the
 // reason, while what the model produced before the cut is still delivered.
 func TestStreamStateIncomplete(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, event, want string
 	}{
@@ -236,6 +242,7 @@ func TestStreamStateIncomplete(t *testing.T) {
 // reported with: the server's own message, or a generic account when it sent
 // none, and for a stream-level error which transport it came over.
 func TestStreamStateErrorMessages(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, prefix, event, want string
 	}{
@@ -281,6 +288,7 @@ func callAdded(idx int, name, callID string) string {
 // finished before the response was cut short or failed is still reported, and a
 // call cut off part way is dropped rather than run with half its arguments.
 func TestTerminalErrorStillReportsCompletedCalls(t *testing.T) {
+	t.Parallel()
 	for _, terminal := range []string{
 		`{"type":"response.incomplete","response":{"id":"r","incomplete_details":{"reason":"max_output_tokens"}}}`,
 		`{"type":"response.failed","response":{"id":"r","error":{"code":"server_error","message":"upstream error"}}}`,
@@ -305,6 +313,7 @@ func TestTerminalErrorStillReportsCompletedCalls(t *testing.T) {
 
 // TestHTTPGenerate drives the HTTP service end to end against a fake endpoint.
 func TestHTTPGenerate(t *testing.T) {
+	t.Parallel()
 	var gotPath, gotAuth string
 	var gotBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -361,6 +370,7 @@ func TestHTTPGenerate(t *testing.T) {
 // default headers reach every request, the default headers applied last so they
 // override what the service sets.
 func TestHTTPSendsTheClientHeaders(t *testing.T) {
+	t.Parallel()
 	var got http.Header
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = r.Header.Clone()
@@ -406,6 +416,7 @@ func TestHTTPSendsTheClientHeaders(t *testing.T) {
 // API key as its only header: no beta opt-in, and none of the HTTP client's
 // headers.
 func TestWSHandshakeCarriesTheKeyAlone(t *testing.T) {
+	t.Parallel()
 	srv := newFakeResponsesWS(t, [][]string{{
 		`{"type":"response.output_text.delta","delta":"hi"}`,
 		`{"type":"response.completed","response":{"id":"resp_1"}}`,
@@ -435,6 +446,7 @@ func TestWSHandshakeCarriesTheKeyAlone(t *testing.T) {
 
 // TestHTTPErrorStatus checks a non-200 is reported rather than parsed.
 func TestHTTPErrorStatus(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte("bad key"))
@@ -594,6 +606,7 @@ func (f *fakeResponsesWS) messageTypes() []string {
 // turn sends the whole conversation, the second sends only what is new and lets
 // the server recall the rest by response id.
 func TestWSIncrementalContext(t *testing.T) {
+	t.Parallel()
 	srv := newFakeResponsesWS(t, [][]string{
 		{
 			`{"type":"response.created","response":{"id":"resp_1"}}`,
@@ -651,6 +664,7 @@ func TestWSIncrementalContext(t *testing.T) {
 // everything when the conversation was rewritten behind its back, rather than
 // continuing from a server copy that no longer matches.
 func TestWSFullContextWhenHistoryChanges(t *testing.T) {
+	t.Parallel()
 	srv := newFakeResponsesWS(t, [][]string{
 		{
 			`{"type":"response.created","response":{"id":"resp_1"}}`,
@@ -698,6 +712,7 @@ func TestWSFullContextWhenHistoryChanges(t *testing.T) {
 // response on the same connection, a spent connection on a fresh one. The
 // WebSocket nests the error under the event, which is the shape tested here.
 func TestWSRetriesOnStaleConnection(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		code  string
 		dials int
@@ -743,6 +758,7 @@ func TestWSRetriesOnStaleConnection(t *testing.T) {
 // after an error is not reused: the error reaches the caller with the server's
 // message, and the next turn opens a fresh connection and succeeds.
 func TestWSReconnectsAfterTheServerCloses(t *testing.T) {
+	t.Parallel()
 	srv := newFakeResponsesWS(t, [][]string{
 		{
 			modelNotFound,
@@ -793,6 +809,7 @@ func TestWSReconnectsAfterTheServerCloses(t *testing.T) {
 // TestIsRecoverable checks which failures trigger a retry. An interruption must
 // not, or a barge-in would produce a second generation.
 func TestIsRecoverable(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		err  error
@@ -827,6 +844,7 @@ func decodeTestEvent(t *testing.T, raw string) event {
 // TestClassifyStreamError checks only the two connection-scoped codes are
 // treated as recoverable; anything else flows on as a normal stream error.
 func TestClassifyStreamError(t *testing.T) {
+	t.Parallel()
 	gone := classifyStreamError(event{Type: evtError, Code: "previous_response_not_found"})
 	if !errors.Is(gone, errPreviousResponseGone) {
 		t.Errorf("previous_response_not_found = %v, want errPreviousResponseGone", gone)
@@ -848,6 +866,7 @@ func TestClassifyStreamError(t *testing.T) {
 // that starts a turn: the request's fields beside the type and the lane, never
 // nested, and without the HTTP stream flag the WebSocket does not take.
 func TestCreateMessageCarriesTheRequestAtTheTopLevel(t *testing.T) {
+	t.Parallel()
 	msg, err := createMessage([]byte(`{"model":"m","input":[],"stream":true,"store":false}`), "lane-3")
 	if err != nil {
 		t.Fatal(err)
@@ -872,6 +891,7 @@ func TestCreateMessageCarriesTheRequestAtTheTopLevel(t *testing.T) {
 // Every count the usage gives is reported, the reasoning tokens included, and a
 // cache write count a server without prompt caching leaves out is zero.
 func TestTokenUsageMetrics(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, usage                string
 		cached, written, reasoning int64

@@ -23,6 +23,7 @@ func ttfbService(t *testing.T, body string) *HTTPLLMService {
 // first event carrying output: a chunk of text, or the item announcing a
 // function call for a turn that produces no text at all.
 func TestTTFBEndsAtTheFirstOutputEvent(t *testing.T) {
+	t.Parallel()
 	const created = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\n"
 	const completed = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\"}}\n\n"
 	const text = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n\n"

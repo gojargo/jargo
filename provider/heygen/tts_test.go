@@ -29,6 +29,7 @@ import (
 
 // TestTTSConfigValidate pins which fields the service requires.
 func TestTTSConfigValidate(t *testing.T) {
+	t.Parallel()
 	providertest.Configs(t, []providertest.ConfigCase{
 		{Name: "missing API key", Cfg: TTSConfig{}, Valid: false},
 		{Name: "API key only", Cfg: TTSConfig{APIKey: "k"}, Valid: true},
@@ -38,6 +39,7 @@ func TestTTSConfigValidate(t *testing.T) {
 // TestNewTTS checks the constructor returns a service under the label that
 // identifies it in logs, metrics and traces.
 func TestNewTTS(t *testing.T) {
+	t.Parallel()
 	providertest.Service(t, "HeyGenTTS", NewTTS(TTSConfig{APIKey: "k"}))
 }
 
@@ -333,6 +335,7 @@ func connectionQuery(t *testing.T, cfg TTSConfig) url.Values {
 // The service connects with the v3 parameters and turns alignment into word
 // frames.
 func TestTTSStreamsAudioAndWords(t *testing.T) {
+	t.Parallel()
 	f := newFakeHeyGen(t, nil)
 	svc, _ := service(f, TTSConfig{Language: language.EnglishUS})
 
@@ -394,6 +397,7 @@ func TestTTSStreamsAudioAndWords(t *testing.T) {
 
 // The service asks HeyGen for its path.
 func TestTTSEndpointPath(t *testing.T) {
+	t.Parallel()
 	_, s := newTTS(TTSConfig{APIKey: "k"})
 	u, err := url.Parse(s.endpoint())
 	if err != nil {
@@ -407,6 +411,7 @@ func TestTTSEndpointPath(t *testing.T) {
 // A last word that no space ends still reaches the assistant when the context
 // ends.
 func TestTTSSpeaksALastWordWithoutATrailingSpace(t *testing.T) {
+	t.Parallel()
 	f := newFakeHeyGen(t, func(f *fakeHeyGen) { f.trimAlignment = true })
 	svc, _ := service(f, TTSConfig{})
 
@@ -420,6 +425,7 @@ func TestTTSSpeaksALastWordWithoutATrailingSpace(t *testing.T) {
 // HeyGen's error message becomes a recoverable error and the next turn still
 // speaks.
 func TestTTSRefusalLosesTheTurnNotTheService(t *testing.T) {
+	t.Parallel()
 	for _, code := range []websocket.StatusCode{1008, 1013} {
 		t.Run(code.String(), func(t *testing.T) {
 			f := newFakeHeyGen(t, func(f *fakeHeyGen) { f.refusedSockets, f.closeCode = 1, code })
@@ -452,6 +458,7 @@ func TestTTSRefusalLosesTheTurnNotTheService(t *testing.T) {
 
 // A handshake refused with Retry-After is retried once, after that wait.
 func TestTTSReconnectWaitsAsLongAsARefusedHandshakeAsks(t *testing.T) {
+	t.Parallel()
 	f := newFakeHeyGen(t, func(f *fakeHeyGen) {
 		f.refusedSockets, f.closeCode = 1, websocket.StatusPolicyViolation
 		f.refuse = func(n int) (refusal, bool) {
@@ -484,6 +491,7 @@ func TestTTSReconnectWaitsAsLongAsARefusedHandshakeAsks(t *testing.T) {
 // turn refused during the wait reports that the socket is not connected, and
 // its context still ends with a stop frame.
 func TestTTSOnDemandConnectWaitsAsLongAsARefusedHandshakeAsks(t *testing.T) {
+	t.Parallel()
 	f := newFakeHeyGen(t, func(f *fakeHeyGen) {
 		f.refuse = func(n int) (refusal, bool) {
 			return refusal{status: http.StatusTooManyRequests, retryAfter: "1", body: envelope}, n == 1
@@ -521,6 +529,7 @@ func TestTTSOnDemandConnectWaitsAsLongAsARefusedHandshakeAsks(t *testing.T) {
 // Text the socket fails to send reports an error and ends its context with a
 // stop frame.
 func TestTTSUnsentTextEndsItsContext(t *testing.T) {
+	t.Parallel()
 	f := newFakeHeyGen(t, nil)
 	svc, s := service(f, TTSConfig{})
 	// The service sends on a connection that reads as open but takes nothing,
@@ -571,6 +580,7 @@ type scriptPart struct {
 // Audio HeyGen could not time still moves later words, so a word is never
 // early.
 func TestTTSWordTimesCountAudioWithNoAlignment(t *testing.T) {
+	t.Parallel()
 	f := newFakeHeyGen(t, func(f *fakeHeyGen) {
 		f.script = scripted(scriptPart{0.1, "One "}, scriptPart{1.0, ""}, scriptPart{0.1, "two "})
 	})
@@ -595,6 +605,7 @@ func TestTTSWordTimesCountAudioWithNoAlignment(t *testing.T) {
 // Chinese has no spaces, so words arrive as they are spoken, not at the
 // context's end.
 func TestTTSTimesChineseCharacterByCharacter(t *testing.T) {
+	t.Parallel()
 	f := newFakeHeyGen(t, func(f *fakeHeyGen) { f.script = scripted(scriptPart{0.2, "你好。"}) })
 	svc, _ := service(f, TTSConfig{Language: language.Chinese})
 
@@ -613,6 +624,7 @@ func TestTTSTimesChineseCharacterByCharacter(t *testing.T) {
 
 // Every setting is in the URL, so the next handshake carries the change.
 func TestTTSSettingsChangeReconnectsWithTheNewSettings(t *testing.T) {
+	t.Parallel()
 	f := newFakeHeyGen(t, nil)
 	svc, _ := service(f, TTSConfig{})
 	delta := &TTSSettings{}
@@ -631,6 +643,7 @@ func TestTTSSettingsChangeReconnectsWithTheNewSettings(t *testing.T) {
 // After HeyGen ends a context mid-turn, the turn's next sentence opens a new
 // one.
 func TestTTSNeverReusesAContextAfterItsFinalMessage(t *testing.T) {
+	t.Parallel()
 	f := newFakeHeyGen(t, func(f *fakeHeyGen) { f.finalAfterText = true })
 	svc, _ := service(f, TTSConfig{})
 
@@ -652,6 +665,7 @@ func TestTTSNeverReusesAContextAfterItsFinalMessage(t *testing.T) {
 
 // On barge-in the service closes the HeyGen context and keeps the socket open.
 func TestTTSInterruptionClosesContextAndKeepsSocket(t *testing.T) {
+	t.Parallel()
 	f := newFakeHeyGen(t, func(f *fakeHeyGen) { f.finalDelay = 5 * time.Second })
 	svc, _ := service(f, TTSConfig{TextAggregation: frames.TextTypeToken})
 
@@ -679,6 +693,7 @@ func TestTTSInterruptionClosesContextAndKeepsSocket(t *testing.T) {
 
 // Keepalives name only an open context; HeyGen opens a context for any other.
 func TestTTSKeepaliveNeverNamesAClosedContext(t *testing.T) {
+	t.Parallel()
 	f := newFakeHeyGen(t, func(f *fakeHeyGen) { f.finalDelay = 300 * time.Millisecond })
 	svc, s := service(f, TTSConfig{TextAggregation: frames.TextTypeToken})
 	s.keepaliveInterval = 50 * time.Millisecond
@@ -717,6 +732,7 @@ func TestTTSKeepaliveNeverNamesAClosedContext(t *testing.T) {
 // A turn that produced no speech, such as a tool call alone, opens no HeyGen
 // context.
 func TestTTSTurnWithoutTextSendsNothing(t *testing.T) {
+	t.Parallel()
 	f := newFakeHeyGen(t, nil)
 	svc, _ := service(f, TTSConfig{})
 
@@ -729,6 +745,7 @@ func TestTTSTurnWithoutTextSendsNothing(t *testing.T) {
 
 // Flushing a context the service never opened would open it at HeyGen.
 func TestTTSFlushNamesOnlyAnOpenContext(t *testing.T) {
+	t.Parallel()
 	f := newFakeHeyGen(t, nil)
 	_, s := service(f, TTSConfig{})
 	s.Connect(context.Background())
@@ -779,6 +796,7 @@ func TestTTSUnsupportedSampleRateIsResampled(t *testing.T) {
 
 // Connection options and settings reach the URL only when given.
 func TestTTSURLOptions(t *testing.T) {
+	t.Parallel()
 	plain := connectionQuery(t, TTSConfig{})
 	for _, name := range []string{
 		"enable_logging", "enable_ssml_parsing", "end_user_id", "apply_text_normalization", "expressiveness_boost",
@@ -810,6 +828,7 @@ func TestTTSURLOptions(t *testing.T) {
 
 // A language HeyGen doesn't speak is left out, so HeyGen detects the language.
 func TestTTSUnsupportedLanguageIsNotSent(t *testing.T) {
+	t.Parallel()
 	if query := connectionQuery(t, TTSConfig{Language: language.Norwegian}); query.Has("language") {
 		t.Fatalf("sent language %q, want none", query.Get("language"))
 	}
@@ -818,6 +837,7 @@ func TestTTSUnsupportedLanguageIsNotSent(t *testing.T) {
 // A refused handshake reaches the error with HeyGen's reason and leaves the
 // service unusable.
 func TestTTSHandshakeRefusalReportsReason(t *testing.T) {
+	t.Parallel()
 	f := newFakeHeyGen(t, func(f *fakeHeyGen) {
 		f.refuse = func(int) (refusal, bool) { return refusal{status: http.StatusBadRequest, body: envelope}, true }
 	})
@@ -837,6 +857,7 @@ func TestTTSHandshakeRefusalReportsReason(t *testing.T) {
 
 // Seven queued sentences never hold more than HeyGen's 5 contexts open at once.
 func TestTTSBackToBackSpeechStaysUnderContextLimit(t *testing.T) {
+	t.Parallel()
 	f := newFakeHeyGen(t, func(f *fakeHeyGen) { f.finalDelay = 200 * time.Millisecond })
 	svc, _ := service(f, TTSConfig{})
 

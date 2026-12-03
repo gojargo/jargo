@@ -914,8 +914,7 @@ func (out *OutputTransport) StartWriting(context.Context) error {
 }
 
 // ProcessFrame adds the control-frame handling the base output does not: an
-// interruption becomes the provider's "clear" message (barge-in), and end or
-// cancel triggers the serializer's hang-up.
+// interruption becomes the provider's "clear" message (barge-in).
 func (out *OutputTransport) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if err := out.BaseOutput.ProcessFrame(ctx, f, dir); err != nil {
 		return err
@@ -923,8 +922,7 @@ func (out *OutputTransport) ProcessFrame(ctx context.Context, f frames.Frame, di
 	if dir != processor.Downstream {
 		return nil
 	}
-	switch f.(type) {
-	case *frames.InterruptionFrame:
+	if _, ok := f.(*frames.InterruptionFrame); ok {
 		out.dropBufferedPacket()
 		out.sendControl(ctx, f)
 		// Restart the playout clock on a barge-in so the next turn's audio goes
@@ -932,21 +930,40 @@ func (out *OutputTransport) ProcessFrame(ctx context.Context, f frames.Frame, di
 		out.paceMu.Lock()
 		out.nextSend = time.Time{}
 		out.paceMu.Unlock()
-	case *frames.EndFrame, *frames.CancelFrame:
-		out.sendControl(ctx, f)
-		// The last use of the serializer in either direction. The frame reached
-		// the input first, which stopped delivering what it reads, and
-		// the base has drained the outgoing audio above, so nothing is still
-		// converting by the time this releases what the serializer holds.
-		if c, ok := out.ser.(closableSerializer); ok {
-			c.Close()
-		}
-		// The base drained the outgoing audio before this ran, so everything the
-		// call had to say has been written. Give the hold back, which closes the
-		// connection once the input has given up its own.
-		out.release()
 	}
 	return nil
+}
+
+// StopWriting sends the serializer's hang-up for the EndFrame and gives the
+// output's hold on the connection back. The base has drained the outgoing audio
+// before calling it, and pushes the EndFrame on only once it returns, so the
+// hang-up goes out while the pipeline is still running.
+func (out *OutputTransport) StopWriting(ctx context.Context, f *frames.EndFrame) error {
+	out.finish(ctx, f)
+	return nil
+}
+
+// CancelWriting sends the serializer's message for the CancelFrame and gives
+// the output's hold on the connection back, before the base pushes the frame
+// on.
+func (out *OutputTransport) CancelWriting(ctx context.Context, f *frames.CancelFrame) error {
+	out.finish(ctx, f)
+	return nil
+}
+
+// finish writes f, an end or cancel frame, and lets the connection go.
+func (out *OutputTransport) finish(ctx context.Context, f frames.Frame) {
+	out.sendControl(ctx, f)
+	// The last use of the serializer in either direction. The frame reached
+	// the input first, which stopped delivering what it reads, and the base
+	// has drained the outgoing audio, so nothing is still converting by the
+	// time this releases what the serializer holds.
+	if c, ok := out.ser.(closableSerializer); ok {
+		c.Close()
+	}
+	// Everything the call had to say has been written. Give the hold back,
+	// which closes the connection once the input has given up its own.
+	out.release()
 }
 
 // sendControl serializes a control frame to the provider's own message, if the

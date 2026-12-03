@@ -21,6 +21,7 @@ import (
 // is accepted for every U3 Pro model, which report SpeechStarted, and refused
 // for any other, the note-taking model included.
 func TestTurnDetectionModeNeedsAU3ProModel(t *testing.T) {
+	t.Parallel()
 	for _, model := range []string{
 		"u3-rt-pro-beta-1", "universal-3-5-pro", "universal-3-6-pro", "assemblyai-stt-3-7-realtime-agent",
 	} {
@@ -42,23 +43,24 @@ func TestTurnDetectionModeNeedsAU3ProModel(t *testing.T) {
 }
 
 // TestForcedTurnSettings checks the turn silences sent while the pipeline
-// decides the turns: on a U3 Pro model the maximum always matches the minimum,
-// 100 ms unless set; any other model has its semantic turn detection off and a
-// minimum of 160 ms; and AssemblyAI's own turn detection leaves both to the
-// server.
+// decides the turns on a model without manual mode: on a U3 Pro model the
+// maximum always matches the minimum, 100 ms unless set; any other model has its
+// semantic turn detection off and a minimum of 160 ms; and AssemblyAI's own turn
+// detection leaves both to the server.
 func TestForcedTurnSettings(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		cfg  Config
 		want map[string]string
 	}{
-		{"default", Config{}, map[string]string{
+		{"default", Config{Model: u3RtPro}, map[string]string{
 			"min_turn_silence": "100", "max_turn_silence": "100",
 		}},
-		{"min set", Config{MinTurnSilence: new(300)}, map[string]string{
+		{"min set", Config{Model: u3RtPro, MinTurnSilence: new(300)}, map[string]string{
 			"min_turn_silence": "300", "max_turn_silence": "300",
 		}},
-		{"max overridden", Config{MaxTurnSilence: new(900)}, map[string]string{
+		{"max overridden", Config{Model: u3RtPro, MaxTurnSilence: new(900)}, map[string]string{
 			"min_turn_silence": "100", "max_turn_silence": "100",
 		}},
 		{"universal streaming", Config{Model: universalStreaming}, map[string]string{
@@ -85,6 +87,7 @@ func TestForcedTurnSettings(t *testing.T) {
 // service recommends the strategies that resolve its proposals only when
 // AssemblyAI decides the turns, with ShouldInterrupt riding on them.
 func TestMetadataRecommendsExternalStrategiesInTurnDetectionMode(t *testing.T) {
+	t.Parallel()
 	if m := newConnector(Config{APIKey: "k"}).Metadata(); m.UserTurnStrategies != nil {
 		t.Errorf("strategies = %v, want none while the pipeline decides the turns", m.UserTurnStrategies)
 	}
@@ -101,6 +104,7 @@ func TestMetadataRecommendsExternalStrategiesInTurnDetectionMode(t *testing.T) {
 // of the user's turn when AssemblyAI decides the turns, and is passed over when
 // the pipeline does.
 func TestSpeechStartedProposesTheTurnStart(t *testing.T) {
+	t.Parallel()
 	for _, force := range []bool{true, false} {
 		s, got := dialAAI(t, Config{VADForceTurnEndpoint: &force})
 		got.send <- `{"type":"SpeechStarted","timestamp":120}`
@@ -122,6 +126,7 @@ func TestSpeechStartedProposesTheTurnStart(t *testing.T) {
 // with its speaker whoever decides the turns, and closes the utterance on its
 // own only when AssemblyAI does.
 func TestFinalTurnCarriesTheSpeakerInBothModes(t *testing.T) {
+	t.Parallel()
 	for _, force := range []bool{true, false} {
 		s, got := dialAAI(t, Config{SpeakerLabels: new(true), VADForceTurnEndpoint: &force})
 		res := recvTurn(t, s, got, map[string]any{
@@ -145,6 +150,7 @@ func TestFinalTurnCarriesTheSpeakerInBothModes(t *testing.T) {
 // TestTurnLanguage checks a transcript is labeled with the language AssemblyAI
 // detected only when it is at least 70% sure of it, English otherwise.
 func TestTurnLanguage(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		code       string
 		confidence float64
@@ -296,6 +302,7 @@ func (r *aaiRun) endedTurns() []string {
 // utterance, while a turn AssemblyAI ended on its own does not. Each turn is
 // announced once pushed.
 func TestVADStopForcesTheEndpoint(t *testing.T) {
+	t.Parallel()
 	r := runAAI(t, Config{})
 	r.got.send <- `{"type":"Turn","transcript":"Hello.","end_of_turn":true,"turn_is_formatted":true}`
 	r.waitFor(t, 1, isTranscript)
@@ -325,6 +332,7 @@ func TestVADStopForcesTheEndpoint(t *testing.T) {
 // utterance and proposes the stop behind its transcript; a VAD stop asks
 // nothing of AssemblyAI.
 func TestTurnDetectionModeProposesTheTurn(t *testing.T) {
+	t.Parallel()
 	r := runAAI(t, Config{VADForceTurnEndpoint: new(false), SpeakerLabels: new(true), SpeakerFormat: "{speaker}: {text}"})
 	r.got.send <- `{"type":"SpeechStarted","timestamp":120}`
 	r.got.send <- `{"type":"Turn","transcript":"hello"}`

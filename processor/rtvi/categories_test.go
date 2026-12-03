@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -62,151 +63,169 @@ func conversation() []frames.Frame {
 // Left alone, every category a client normally wants is reported: the defaults
 // are what an unconfigured observer sends.
 func TestEveryCategoryIsReportedByDefault(t *testing.T) {
-	msgs := observerHarness(t, rtvi.DefaultObserverParams(), conversation()...)
+	synctest.Test(t, func(t *testing.T) {
+		msgs := observerHarness(t, rtvi.DefaultObserverParams(), conversation()...)
 
-	for _, want := range []string{
-		rtvi.TypeUserStartedSpeaking,
-		rtvi.TypeUserTranscription,
-		rtvi.TypeBotLLMStarted,
-		rtvi.TypeBotLLMText,
-		rtvi.TypeBotTTSStarted,
-		rtvi.TypeBotTTSText,
-		rtvi.TypeBotStartedSpeaking,
-	} {
-		if !sent(msgs, want) {
-			t.Errorf("no %s message, got %v", want, types(msgs))
+		for _, want := range []string{
+			rtvi.TypeUserStartedSpeaking,
+			rtvi.TypeUserTranscription,
+			rtvi.TypeBotLLMStarted,
+			rtvi.TypeBotLLMText,
+			rtvi.TypeBotTTSStarted,
+			rtvi.TypeBotTTSText,
+			rtvi.TypeBotStartedSpeaking,
+		} {
+			if !sent(msgs, want) {
+				t.Errorf("no %s message, got %v", want, types(msgs))
+			}
 		}
-	}
+	})
 }
 
 // Turning off what the model produced silences the response brackets and the
 // text inside them, and nothing else.
 func TestBotLLMCategoryCanBeTurnedOff(t *testing.T) {
-	params := rtvi.DefaultObserverParams()
-	params.BotLLMEnabled = off()
-	msgs := observerHarness(t, params, conversation()...)
+	synctest.Test(t, func(t *testing.T) {
+		params := rtvi.DefaultObserverParams()
+		params.BotLLMEnabled = off()
+		msgs := observerHarness(t, params, conversation()...)
 
-	for _, gone := range []string{rtvi.TypeBotLLMStarted, rtvi.TypeBotLLMStopped, rtvi.TypeBotLLMText} {
-		if sent(msgs, gone) {
-			t.Errorf("%s was reported with the category off, got %v", gone, types(msgs))
+		for _, gone := range []string{rtvi.TypeBotLLMStarted, rtvi.TypeBotLLMStopped, rtvi.TypeBotLLMText} {
+			if sent(msgs, gone) {
+				t.Errorf("%s was reported with the category off, got %v", gone, types(msgs))
+			}
 		}
-	}
-	if !sent(msgs, rtvi.TypeBotTTSText) {
-		t.Errorf("turning off the model's text silenced the voice too, got %v", types(msgs))
-	}
+		if !sent(msgs, rtvi.TypeBotTTSText) {
+			t.Errorf("turning off the model's text silenced the voice too, got %v", types(msgs))
+		}
+	})
 }
 
 // Turning off the voice silences the synthesis brackets and the spoken caption.
 func TestBotTTSCategoryCanBeTurnedOff(t *testing.T) {
-	params := rtvi.DefaultObserverParams()
-	params.BotTTSEnabled = off()
-	msgs := observerHarness(t, params, conversation()...)
+	synctest.Test(t, func(t *testing.T) {
+		params := rtvi.DefaultObserverParams()
+		params.BotTTSEnabled = off()
+		msgs := observerHarness(t, params, conversation()...)
 
-	for _, gone := range []string{rtvi.TypeBotTTSStarted, rtvi.TypeBotTTSStopped, rtvi.TypeBotTTSText} {
-		if sent(msgs, gone) {
-			t.Errorf("%s was reported with the category off, got %v", gone, types(msgs))
+		for _, gone := range []string{rtvi.TypeBotTTSStarted, rtvi.TypeBotTTSStopped, rtvi.TypeBotTTSText} {
+			if sent(msgs, gone) {
+				t.Errorf("%s was reported with the category off, got %v", gone, types(msgs))
+			}
 		}
-	}
-	if !sent(msgs, rtvi.TypeBotLLMText) {
-		t.Errorf("turning off the voice silenced the model too, got %v", types(msgs))
-	}
+		if !sent(msgs, rtvi.TypeBotLLMText) {
+			t.Errorf("turning off the voice silenced the model too, got %v", types(msgs))
+		}
+	})
 }
 
 // Turning off the transcription silences both the interim guesses and the final
 // transcript, leaving the turn events that bracket them.
 func TestUserTranscriptionCategoryCanBeTurnedOff(t *testing.T) {
-	params := rtvi.DefaultObserverParams()
-	params.UserTranscriptionEnabled = off()
-	msgs := observerHarness(t, params, conversation()...)
+	synctest.Test(t, func(t *testing.T) {
+		params := rtvi.DefaultObserverParams()
+		params.UserTranscriptionEnabled = off()
+		msgs := observerHarness(t, params, conversation()...)
 
-	if sent(msgs, rtvi.TypeUserTranscription) {
-		t.Errorf("a transcription was reported with the category off, got %v", types(msgs))
-	}
-	if !sent(msgs, rtvi.TypeUserStartedSpeaking) {
-		t.Errorf("turning off the transcript silenced the turn too, got %v", types(msgs))
-	}
+		if sent(msgs, rtvi.TypeUserTranscription) {
+			t.Errorf("a transcription was reported with the category off, got %v", types(msgs))
+		}
+		if !sent(msgs, rtvi.TypeUserStartedSpeaking) {
+			t.Errorf("turning off the transcript silenced the turn too, got %v", types(msgs))
+		}
+	})
 }
 
 // Turning off the user's turn silences its start and end, leaving what was said.
 func TestUserSpeakingCategoryCanBeTurnedOff(t *testing.T) {
-	params := rtvi.DefaultObserverParams()
-	params.UserSpeakingEnabled = off()
-	msgs := observerHarness(t, params, conversation()...)
+	synctest.Test(t, func(t *testing.T) {
+		params := rtvi.DefaultObserverParams()
+		params.UserSpeakingEnabled = off()
+		msgs := observerHarness(t, params, conversation()...)
 
-	for _, gone := range []string{rtvi.TypeUserStartedSpeaking, rtvi.TypeUserStoppedSpeaking} {
-		if sent(msgs, gone) {
-			t.Errorf("%s was reported with the category off, got %v", gone, types(msgs))
+		for _, gone := range []string{rtvi.TypeUserStartedSpeaking, rtvi.TypeUserStoppedSpeaking} {
+			if sent(msgs, gone) {
+				t.Errorf("%s was reported with the category off, got %v", gone, types(msgs))
+			}
 		}
-	}
-	if !sent(msgs, rtvi.TypeUserTranscription) {
-		t.Errorf("turning off the turn silenced the transcript too, got %v", types(msgs))
-	}
+		if !sent(msgs, rtvi.TypeUserTranscription) {
+			t.Errorf("turning off the turn silenced the transcript too, got %v", types(msgs))
+		}
+	})
 }
 
 // Turning off the bot's playback silences its start and stop.
 func TestBotSpeakingCategoryCanBeTurnedOff(t *testing.T) {
-	params := rtvi.DefaultObserverParams()
-	params.BotSpeakingEnabled = off()
-	msgs := observerHarness(t, params, conversation()...)
+	synctest.Test(t, func(t *testing.T) {
+		params := rtvi.DefaultObserverParams()
+		params.BotSpeakingEnabled = off()
+		msgs := observerHarness(t, params, conversation()...)
 
-	for _, gone := range []string{rtvi.TypeBotStartedSpeaking, rtvi.TypeBotStoppedSpeaking} {
-		if sent(msgs, gone) {
-			t.Errorf("%s was reported with the category off, got %v", gone, types(msgs))
+		for _, gone := range []string{rtvi.TypeBotStartedSpeaking, rtvi.TypeBotStoppedSpeaking} {
+			if sent(msgs, gone) {
+				t.Errorf("%s was reported with the category off, got %v", gone, types(msgs))
+			}
 		}
-	}
+	})
 }
 
 // Metrics are reported by default and can be turned off on their own.
 func TestMetricsCategoryCanBeTurnedOff(t *testing.T) {
-	metrics := frames.NewMetricsFrame(frames.TTFBMetricsData{
-		Processor: "TTS",
-		Value:     time.Second,
-	})
-	if msgs := observerHarness(t, rtvi.DefaultObserverParams(), metrics); !sent(msgs, rtvi.TypeMetrics) {
-		t.Fatalf("metrics are not reported by default, got %v", types(msgs))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		metrics := frames.NewMetricsFrame(frames.TTFBMetricsData{
+			Processor: "TTS",
+			Value:     time.Second,
+		})
+		if msgs := observerHarness(t, rtvi.DefaultObserverParams(), metrics); !sent(msgs, rtvi.TypeMetrics) {
+			t.Fatalf("metrics are not reported by default, got %v", types(msgs))
+		}
 
-	params := rtvi.DefaultObserverParams()
-	params.MetricsEnabled = off()
-	metrics2 := frames.NewMetricsFrame(frames.TTFBMetricsData{
-		Processor: "TTS",
-		Value:     time.Second,
+		params := rtvi.DefaultObserverParams()
+		params.MetricsEnabled = off()
+		metrics2 := frames.NewMetricsFrame(frames.TTFBMetricsData{
+			Processor: "TTS",
+			Value:     time.Second,
+		})
+		if msgs := observerHarness(t, params, metrics2); sent(msgs, rtvi.TypeMetrics) {
+			t.Errorf("metrics were reported with the category off, got %v", types(msgs))
+		}
 	})
-	if msgs := observerHarness(t, params, metrics2); sent(msgs, rtvi.TypeMetrics) {
-		t.Errorf("metrics were reported with the category off, got %v", types(msgs))
-	}
 }
 
 // An error explains a conversation that stopped working, so it is reported
 // whatever else has been turned off.
 func TestErrorsAreReportedWhateverIsTurnedOff(t *testing.T) {
-	params := rtvi.ObserverParams{
-		BotLLMEnabled:            off(),
-		BotTTSEnabled:            off(),
-		BotSpeakingEnabled:       off(),
-		UserSpeakingEnabled:      off(),
-		UserTranscriptionEnabled: off(),
-		MetricsEnabled:           off(),
-	}
-	msgs := observerHarness(t, params, frames.NewErrorFrame("it broke"))
+	synctest.Test(t, func(t *testing.T) {
+		params := rtvi.ObserverParams{
+			BotLLMEnabled:            off(),
+			BotTTSEnabled:            off(),
+			BotSpeakingEnabled:       off(),
+			UserSpeakingEnabled:      off(),
+			UserTranscriptionEnabled: off(),
+			MetricsEnabled:           off(),
+		}
+		msgs := observerHarness(t, params, frames.NewErrorFrame("it broke"))
 
-	if !sent(msgs, rtvi.TypeError) {
-		t.Errorf("the error was not reported, got %v", types(msgs))
-	}
+		if !sent(msgs, rtvi.TypeError) {
+			t.Errorf("the error was not reported, got %v", types(msgs))
+		}
+	})
 }
 
 // A branch of the pipeline the client is not meant to see says nothing at all.
 // An evaluation model answering alongside the real one has a conversation of its
 // own, and none of it is the client's business.
 func TestIgnoredSourceIsSilent(t *testing.T) {
-	msgs, ignoredMsgs := runTwoBranches(t)
+	synctest.Test(t, func(t *testing.T) {
+		msgs, ignoredMsgs := runTwoBranches(t)
 
-	if !sent(msgs, rtvi.TypeBotLLMText) {
-		t.Fatalf("the branch said nothing even before it was ignored, got %v", types(msgs))
-	}
-	if sent(ignoredMsgs, rtvi.TypeBotLLMText) {
-		t.Errorf("an ignored branch was still reported, got %v", types(ignoredMsgs))
-	}
+		if !sent(msgs, rtvi.TypeBotLLMText) {
+			t.Fatalf("the branch said nothing even before it was ignored, got %v", types(msgs))
+		}
+		if sent(ignoredMsgs, rtvi.TypeBotLLMText) {
+			t.Errorf("an ignored branch was still reported, got %v", types(ignoredMsgs))
+		}
+	})
 }
 
 // evalBranch stands for a secondary branch of the pipeline: it answers on its

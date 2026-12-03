@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"math"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -54,115 +55,123 @@ func levelOf(t *testing.T, msgs []rtvi.Message, msgType string) (float64, bool) 
 // TestAudioLevelsAreOffByDefault checks a client that never asked for levels is
 // not sent one per period for the length of the call.
 func TestAudioLevelsAreOffByDefault(t *testing.T) {
-	const rate = 16000
-	chunk := levelAudio(100, rate, 8000)
+	synctest.Test(t, func(t *testing.T) {
+		const rate = 16000
+		chunk := levelAudio(100, rate, 8000)
 
-	msgs := observerHarness(t, rtvi.DefaultObserverParams(),
-		userAudio(chunk, rate), botAudio(chunk, rate))
+		msgs := observerHarness(t, rtvi.DefaultObserverParams(),
+			userAudio(chunk, rate), botAudio(chunk, rate))
 
-	if _, ok := levelOf(t, msgs, rtvi.TypeUserAudioLevel); ok {
-		t.Error("a user audio level was sent with the levels off")
-	}
-	if _, ok := levelOf(t, msgs, rtvi.TypeBotAudioLevel); ok {
-		t.Error("a bot audio level was sent with the levels off")
-	}
+		if _, ok := levelOf(t, msgs, rtvi.TypeUserAudioLevel); ok {
+			t.Error("a user audio level was sent with the levels off")
+		}
+		if _, ok := levelOf(t, msgs, rtvi.TypeBotAudioLevel); ok {
+			t.Error("a bot audio level was sent with the levels off")
+		}
+	})
 }
 
 // TestUserAudioLevelReported checks the user's level is measured over the
 // rolling window and reported once enabled. The window is 400 ms, so the first
 // report of a fresh stream reads zero until enough audio has arrived to measure.
 func TestUserAudioLevelReported(t *testing.T) {
-	const rate = 16000
-	params := rtvi.DefaultObserverParams()
-	params.UserAudioLevelEnabled = true
-	// Report every frame, so the levels follow the window filling.
-	params.AudioLevelPeriod = new(time.Duration(0))
+	synctest.Test(t, func(t *testing.T) {
+		const rate = 16000
+		params := rtvi.DefaultObserverParams()
+		params.UserAudioLevelEnabled = true
+		// Report every frame, so the levels follow the window filling.
+		params.AudioLevelPeriod = new(time.Duration(0))
 
-	// Five 100 ms chunks: the window fills on the fourth.
-	chunk := levelAudio(100, rate, 8000)
-	queue := make([]frames.Frame, 0, 5)
-	for range 5 {
-		queue = append(queue, userAudio(chunk, rate))
-	}
+		// Five 100 ms chunks: the window fills on the fourth.
+		chunk := levelAudio(100, rate, 8000)
+		queue := make([]frames.Frame, 0, 5)
+		for range 5 {
+			queue = append(queue, userAudio(chunk, rate))
+		}
 
-	msgs := observerHarness(t, params, queue...)
+		msgs := observerHarness(t, params, queue...)
 
-	var levels []float64
-	for _, m := range msgs {
-		if m.Type == rtvi.TypeUserAudioLevel {
-			d, ok := m.Data.(rtvi.AudioLevelData)
-			if !ok {
-				t.Fatalf("the level message carries %T, want AudioLevelData", m.Data)
+		var levels []float64
+		for _, m := range msgs {
+			if m.Type == rtvi.TypeUserAudioLevel {
+				d, ok := m.Data.(rtvi.AudioLevelData)
+				if !ok {
+					t.Fatalf("the level message carries %T, want AudioLevelData", m.Data)
+				}
+				levels = append(levels, d.Value)
 			}
-			levels = append(levels, d.Value)
 		}
-	}
 
-	if len(levels) != 5 {
-		t.Fatalf("got %d level messages, want one per frame: %v", len(levels), levels)
-	}
-	for i, l := range levels[:3] {
-		if l != 0 {
-			t.Errorf("level %d = %v, want 0 while the window is still filling", i, l)
+		if len(levels) != 5 {
+			t.Fatalf("got %d level messages, want one per frame: %v", len(levels), levels)
 		}
-	}
-	if levels[3] <= 0 {
-		t.Errorf("level 3 = %v, want a positive level once the window is full", levels[3])
-	}
-	if levels[3] > 1 {
-		t.Errorf("level 3 = %v, want a level on the 0..1 scale", levels[3])
-	}
+		for i, l := range levels[:3] {
+			if l != 0 {
+				t.Errorf("level %d = %v, want 0 while the window is still filling", i, l)
+			}
+		}
+		if levels[3] <= 0 {
+			t.Errorf("level 3 = %v, want a positive level once the window is full", levels[3])
+		}
+		if levels[3] > 1 {
+			t.Errorf("level 3 = %v, want a level on the 0..1 scale", levels[3])
+		}
+	})
 }
 
 // TestBotAudioLevelReported checks the bot's level comes off its synthesized
 // audio, and that the two sides are measured separately.
 func TestBotAudioLevelReported(t *testing.T) {
-	const rate = 16000
-	params := rtvi.DefaultObserverParams()
-	params.BotAudioLevelEnabled = true
-	params.AudioLevelPeriod = new(time.Duration(0))
+	synctest.Test(t, func(t *testing.T) {
+		const rate = 16000
+		params := rtvi.DefaultObserverParams()
+		params.BotAudioLevelEnabled = true
+		params.AudioLevelPeriod = new(time.Duration(0))
 
-	// A full window in one chunk, so the level is measurable straight away.
-	full := levelAudio(400, rate, 8000)
-	msgs := observerHarness(t, params, botAudio(full, rate), botAudio(full, rate))
+		// A full window in one chunk, so the level is measurable straight away.
+		full := levelAudio(400, rate, 8000)
+		msgs := observerHarness(t, params, botAudio(full, rate), botAudio(full, rate))
 
-	level, ok := levelOf(t, msgs, rtvi.TypeBotAudioLevel)
-	if !ok {
-		t.Fatal("no bot audio level was reported")
-	}
-	if level < 0 || level > 1 {
-		t.Errorf("level = %v, want it on the 0..1 scale", level)
-	}
+		level, ok := levelOf(t, msgs, rtvi.TypeBotAudioLevel)
+		if !ok {
+			t.Fatal("no bot audio level was reported")
+		}
+		if level < 0 || level > 1 {
+			t.Errorf("level = %v, want it on the 0..1 scale", level)
+		}
 
-	// The user's side was never fed, so it reports nothing.
-	if _, ok := levelOf(t, msgs, rtvi.TypeUserAudioLevel); ok {
-		t.Error("a user level was reported from the bot's audio")
-	}
+		// The user's side was never fed, so it reports nothing.
+		if _, ok := levelOf(t, msgs, rtvi.TypeUserAudioLevel); ok {
+			t.Error("a user level was reported from the bot's audio")
+		}
+	})
 }
 
 // TestAudioLevelPeriodRateLimits checks the level is reported on a period rather
 // than per frame: audio arrives far more often than a meter can be redrawn.
 func TestAudioLevelPeriodRateLimits(t *testing.T) {
-	const rate = 16000
-	params := rtvi.DefaultObserverParams()
-	params.UserAudioLevelEnabled = true
-	params.AudioLevelPeriod = new(time.Hour) // nothing after the first is ever due
+	synctest.Test(t, func(t *testing.T) {
+		const rate = 16000
+		params := rtvi.DefaultObserverParams()
+		params.UserAudioLevelEnabled = true
+		params.AudioLevelPeriod = new(time.Hour) // nothing after the first is ever due
 
-	chunk := levelAudio(100, rate, 8000)
-	queue := make([]frames.Frame, 0, 6)
-	for range 6 {
-		queue = append(queue, userAudio(chunk, rate))
-	}
-
-	msgs := observerHarness(t, params, queue...)
-
-	var n int
-	for _, m := range msgs {
-		if m.Type == rtvi.TypeUserAudioLevel {
-			n++
+		chunk := levelAudio(100, rate, 8000)
+		queue := make([]frames.Frame, 0, 6)
+		for range 6 {
+			queue = append(queue, userAudio(chunk, rate))
 		}
-	}
-	if n != 1 {
-		t.Errorf("got %d level messages from 6 frames, want the period to allow 1", n)
-	}
+
+		msgs := observerHarness(t, params, queue...)
+
+		var n int
+		for _, m := range msgs {
+			if m.Type == rtvi.TypeUserAudioLevel {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("got %d level messages from 6 frames, want the period to allow 1", n)
+		}
+	})
 }

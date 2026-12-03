@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -146,44 +147,54 @@ func TestSpeechTimeoutScenarios(t *testing.T) {
 		}},
 	}
 	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) { runSpeechTimeout(t, 0, c.steps...) })
+		t.Run(c.name, func(t *testing.T) { synctest.Test(t, func(t *testing.T) { runSpeechTimeout(t, 0, c.steps...) }) })
 	}
 }
 
 // A finalized transcription cancels the STT wait. The speech timeout still runs
 // as the floor, so the turn ends at the speech timeout rather than the STT wait.
 func TestSpeechTimeoutFinalizedTranscriptShortCircuitsTheSTTWait(t *testing.T) {
-	runSpeechTimeout(t, 4*aggregationTimeout,
-		vadS(), vadE(), txFinal("Hello!"), stopsAfter(1))
+	synctest.Test(t, func(t *testing.T) {
+		runSpeechTimeout(t, 4*aggregationTimeout,
+			vadS(), vadE(), txFinal("Hello!"), stopsAfter(1))
+	})
 }
 
 // A transcription that is not finalized leaves the STT wait to run its course.
 func TestSpeechTimeoutNonFinalizedTranscriptWaitsTheWholeSTTWait(t *testing.T) {
-	const sttTimeout = 4 * aggregationTimeout
-	runSpeechTimeout(t, sttTimeout,
-		vadS(), vadE(), txT("Hello!"), stopsAfter(0),
-		stopsAfterIn{wait: sttTimeout - aggregationTimeout + 100*time.Millisecond, stops: 1})
+	synctest.Test(t, func(t *testing.T) {
+		const sttTimeout = 4 * aggregationTimeout
+		runSpeechTimeout(t, sttTimeout,
+			vadS(), vadE(), txT("Hello!"), stopsAfter(0),
+			stopsAfterIn{wait: sttTimeout - aggregationTimeout + 100*time.Millisecond, stops: 1})
+	})
 }
 
 // Without the VAD there is no stop for the STT wait to count from, so only the
 // speech timeout applies.
 func TestSpeechTimeoutWithoutTheVADUsesOnlyTheSpeechTimeout(t *testing.T) {
-	runSpeechTimeout(t, 4*aggregationTimeout, txT("Hello!"), stopsAfter(1))
+	synctest.Test(t, func(t *testing.T) {
+		runSpeechTimeout(t, 4*aggregationTimeout, txT("Hello!"), stopsAfter(1))
+	})
 }
 
 // A turn that starts while the VAD hears the user keeps that, so a segment the
 // STT finalizes mid-utterance does not end the turn.
 func TestSpeechTimeoutATurnStartingMidUtteranceKeepsTheUserSpeaking(t *testing.T) {
-	runSpeechTimeout(t, 0, vadS(), turnStarts{}, txFinal("So I was thinking"), stopsAfter(0))
+	synctest.Test(t, func(t *testing.T) {
+		runSpeechTimeout(t, 0, vadS(), turnStarts{}, txFinal("So I was thinking"), stopsAfter(0))
+	})
 }
 
 // The turn callbacks clear a transcription that arrived late, between turns,
 // so it does not end the next turn early.
 func TestSpeechTimeoutTurnCallbacksClearALateTranscription(t *testing.T) {
-	runSpeechTimeout(t, 0,
-		vadS(), txT("Hello!"), vadE(), stopsAfter(1),
-		turnStops{}, txT("Hello!"), turnStarts{},
-		vadS(), txT("How are you?"), vadE(), stopsAfter(2))
+	synctest.Test(t, func(t *testing.T) {
+		runSpeechTimeout(t, 0,
+			vadS(), txT("Hello!"), vadE(), stopsAfter(1),
+			turnStops{}, txT("Hello!"), turnStarts{},
+			vadS(), txT("How are you?"), vadE(), stopsAfter(2))
+	})
 }
 
 // speechTimeoutWarnings runs a strategy told the STT p99 through VAD stops of
@@ -212,39 +223,49 @@ func vadStoppedAfter(stopSecs float64) frames.Frame {
 }
 
 func TestSpeechTimeoutWarnsOnAStopWindowOtherThanTheDefault(t *testing.T) {
-	w := speechTimeoutWarnings(t, time.Second, vadS(), vadStoppedAfter(0.5))
-	if len(w) != 1 || !strings.Contains(w[0], "not the one the STT latencies were measured with") {
-		t.Fatalf("warnings = %q, want one about the stop window", w)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		w := speechTimeoutWarnings(t, time.Second, vadS(), vadStoppedAfter(0.5))
+		if len(w) != 1 || !strings.Contains(w[0], "not the one the STT latencies were measured with") {
+			t.Fatalf("warnings = %q, want one about the stop window", w)
+		}
+	})
 }
 
 func TestSpeechTimeoutWarnsOnAStopWindowCoveringTheSTTWait(t *testing.T) {
-	w := speechTimeoutWarnings(t, 350*time.Millisecond, vadS(), vadStoppedAfter(0.5))
-	if len(w) != 2 || !strings.Contains(w[1], "leaving no transcript wait") {
-		t.Fatalf("warnings = %q, want the stop window and the STT wait it covers", w)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		w := speechTimeoutWarnings(t, 350*time.Millisecond, vadS(), vadStoppedAfter(0.5))
+		if len(w) != 2 || !strings.Contains(w[1], "leaving no transcript wait") {
+			t.Fatalf("warnings = %q, want the stop window and the STT wait it covers", w)
+		}
+	})
 }
 
 func TestSpeechTimeoutWarnsOnlyOnce(t *testing.T) {
-	w := speechTimeoutWarnings(t, time.Second,
-		vadS(), vadStoppedAfter(0.5), vadS(), vadStoppedAfter(0.5))
-	if len(w) != 1 {
-		t.Fatalf("warnings = %q, want one", w)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		w := speechTimeoutWarnings(t, time.Second,
+			vadS(), vadStoppedAfter(0.5), vadS(), vadStoppedAfter(0.5))
+		if len(w) != 1 {
+			t.Fatalf("warnings = %q, want one", w)
+		}
+	})
 }
 
 func TestSpeechTimeoutWarnsAgainOnNewSTTMetadata(t *testing.T) {
-	w := speechTimeoutWarnings(t, time.Second,
-		vadS(), vadStoppedAfter(0.5),
-		frames.NewSTTMetadataFrame("stt", time.Second), vadS(), vadStoppedAfter(0.5))
-	if len(w) != 2 {
-		t.Fatalf("warnings = %q, want two", w)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		w := speechTimeoutWarnings(t, time.Second,
+			vadS(), vadStoppedAfter(0.5),
+			frames.NewSTTMetadataFrame("stt", time.Second), vadS(), vadStoppedAfter(0.5))
+		if len(w) != 2 {
+			t.Fatalf("warnings = %q, want two", w)
+		}
+	})
 }
 
 func TestSpeechTimeoutDoesNotWarnOnTheDefaultStopWindow(t *testing.T) {
-	w := speechTimeoutWarnings(t, 350*time.Millisecond, vadS(), vadStoppedAfter(0.2))
-	if len(w) != 0 {
-		t.Fatalf("warnings = %q, want none", w)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		w := speechTimeoutWarnings(t, 350*time.Millisecond, vadS(), vadStoppedAfter(0.2))
+		if len(w) != 0 {
+			t.Fatalf("warnings = %q, want none", w)
+		}
+	})
 }

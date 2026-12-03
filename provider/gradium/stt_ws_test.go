@@ -129,6 +129,7 @@ func sttConn(endpoint string, opts ...func(*STTConfig)) *sttConnector {
 }
 
 func TestSTTConnectSendsTheSetup(t *testing.T) {
+	t.Parallel()
 	endpoint, seen := sttServer(t, nil, nil)
 
 	s, err := sttConn(endpoint, func(c *STTConfig) { c.Language = language.French }).
@@ -161,6 +162,7 @@ func TestSTTConnectSendsTheSetup(t *testing.T) {
 // TestSTTConnectOmitsTheLanguageHintWhenUnset checks an unset language leaves
 // the hint out, so Gradium detects it rather than being told the wrong one.
 func TestSTTConnectOmitsTheLanguageHintWhenUnset(t *testing.T) {
+	t.Parallel()
 	endpoint, seen := sttServer(t, nil, nil)
 
 	s, err := sttConn(endpoint).Connect(context.Background(), 16000)
@@ -179,6 +181,7 @@ func TestSTTConnectOmitsTheLanguageHintWhenUnset(t *testing.T) {
 // back unless the provider said it is ready, so audio is never sent into a
 // session that never started.
 func TestSTTConnectRefusesAnUnacknowledgedSetup(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		reply map[string]any
@@ -206,6 +209,7 @@ func TestSTTConnectRefusesAnUnacknowledgedSetup(t *testing.T) {
 // TestSTTSendChunksTheAudio checks the audio goes in the fixed-size chunks
 // Gradium expects, with the remainder held back rather than sent short.
 func TestSTTSendChunksTheAudio(t *testing.T) {
+	t.Parallel()
 	endpoint, seen := sttServer(t, nil, nil)
 
 	s, err := sttConn(endpoint).Connect(context.Background(), 16000)
@@ -248,6 +252,7 @@ func TestSTTSendChunksTheAudio(t *testing.T) {
 // does not accept is announced and sent at one it does. One second at 48 kHz is
 // one second at 24 kHz: about twelve chunks of 80 ms, each sized for 24 kHz.
 func TestSTTAudioAtAnUnsupportedRateIsResampled(t *testing.T) {
+	t.Parallel()
 	endpoint, seen := sttServer(t, nil, nil)
 
 	s, err := sttConn(endpoint, func(c *STTConfig) { c.Encoding = encPCM }).Connect(context.Background(), 48000)
@@ -294,6 +299,7 @@ func TestSTTAudioAtAnUnsupportedRateIsResampled(t *testing.T) {
 // transcript and the acknowledgement of the flush the VAD stop asked for
 // settles it, confirming the finalize.
 func TestSTTRecvAccumulatesUntilTheFlush(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := sttServer(t, nil, []map[string]any{
 		{msgType: msgText, "text": "hello"},
 		{msgType: msgText, "text": "there"},
@@ -337,6 +343,7 @@ func TestSTTRecvAccumulatesUntilTheFlush(t *testing.T) {
 // flush only says the buffered audio was processed, so words still arriving
 // belong to this utterance rather than the front of the next one.
 func TestSTTRecvGathersTrailingWords(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := sttServer(t, nil, []map[string]any{
 		{msgType: msgText, "text": "hello"},
 		{msgType: msgFlushed},
@@ -365,6 +372,7 @@ func TestSTTRecvGathersTrailingWords(t *testing.T) {
 // answered ahead of its text still holds the transcript open for its window,
 // so text arriving just behind it settles as the utterance it closed.
 func TestSTTRecvSettlesTrailingTextAfterAFlushWithNothingHeld(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := sttServer(t, nil, []map[string]any{
 		{msgType: msgFlushed, "flush_id": 1},
 		{msgType: msgText, "text": "after"},
@@ -389,6 +397,7 @@ func TestSTTRecvSettlesTrailingTextAfterAFlushWithNothingHeld(t *testing.T) {
 // TestSTTRecvReportsAProtocolError checks an error is surfaced carrying what the
 // provider said.
 func TestSTTRecvReportsAProtocolError(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := sttServer(t, nil, []map[string]any{
 		{msgType: msgError, "message": "stream aborted"},
 	})
@@ -411,6 +420,7 @@ func TestSTTRecvReportsAProtocolError(t *testing.T) {
 // window closes, and the session reads on: what the server sends afterwards is
 // the next result.
 func TestSTTRecvReadsOnAfterTheWindowCloses(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -477,6 +487,7 @@ func TestSTTRecvReadsOnAfterTheWindowCloses(t *testing.T) {
 // TestSTTConnectReportsAnUnreachableEndpoint checks a dial that fails is
 // reported.
 func TestSTTConnectReportsAnUnreachableEndpoint(t *testing.T) {
+	t.Parallel()
 	if _, err := sttConn("ws://127.0.0.1:1").Connect(context.Background(), 16000); err == nil {
 		t.Fatal("Connect accepted an unreachable endpoint")
 	}

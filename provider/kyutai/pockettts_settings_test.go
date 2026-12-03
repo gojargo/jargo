@@ -18,6 +18,7 @@ import (
 // A voice set while the pipeline runs is the one the next sentence is spoken
 // in.
 func TestPocketTTSVoiceUpdate(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var voices []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

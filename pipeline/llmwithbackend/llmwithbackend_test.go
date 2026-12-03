@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -182,140 +183,158 @@ func assistant(text string) frames.Message {
 // --- Connector defaults and the tools it builds ---
 
 func TestATextFrontendHandsOverTheTranscript(t *testing.T) {
-	c := bound(t, nil, false, nil)
-	if _, ok := c.RequestStrategy().(*TranscriptBackendRequestStrategy); !ok {
-		t.Errorf("strategy = %T, want the transcript one", c.RequestStrategy())
-	}
-	var names []string
-	for _, tool := range c.Tools() {
-		names = append(names, tool.Name)
-		if tool.Handler == nil {
-			t.Errorf("%s carries no handler", tool.Name)
+	synctest.Test(t, func(t *testing.T) {
+		c := bound(t, nil, false, nil)
+		if _, ok := c.RequestStrategy().(*TranscriptBackendRequestStrategy); !ok {
+			t.Errorf("strategy = %T, want the transcript one", c.RequestStrategy())
 		}
-	}
-	if !slices.Equal(names, []string{"delegate"}) {
-		t.Errorf("tools = %v", names)
-	}
-	var schema struct {
-		Properties map[string]any `json:"properties"`
-	}
-	if err := json.Unmarshal(c.Tool().Parameters, &schema); err != nil {
-		t.Fatal(err)
-	}
-	if len(schema.Properties) != 0 {
-		t.Errorf("properties = %v, want none", schema.Properties)
-	}
+		var names []string
+		for _, tool := range c.Tools() {
+			names = append(names, tool.Name)
+			if tool.Handler == nil {
+				t.Errorf("%s carries no handler", tool.Name)
+			}
+		}
+		if !slices.Equal(names, []string{"delegate"}) {
+			t.Errorf("tools = %v", names)
+		}
+		var schema struct {
+			Properties map[string]any `json:"properties"`
+		}
+		if err := json.Unmarshal(c.Tool().Parameters, &schema); err != nil {
+			t.Fatal(err)
+		}
+		if len(schema.Properties) != 0 {
+			t.Errorf("properties = %v, want none", schema.Properties)
+		}
+	})
 }
 
 func TestARealtimeFrontendWordsTheRequest(t *testing.T) {
-	c := bound(t, nil, true, nil)
-	if _, ok := c.RequestStrategy().(*ExplicitBackendRequestStrategy); !ok {
-		t.Errorf("strategy = %T, want the explicit one", c.RequestStrategy())
-	}
-	var schema struct {
-		Required []string `json:"required"`
-	}
-	if err := json.Unmarshal(c.Tool().Parameters, &schema); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(schema.Required, []string{"request"}) {
-		t.Errorf("required = %v", schema.Required)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c := bound(t, nil, true, nil)
+		if _, ok := c.RequestStrategy().(*ExplicitBackendRequestStrategy); !ok {
+			t.Errorf("strategy = %T, want the explicit one", c.RequestStrategy())
+		}
+		var schema struct {
+			Required []string `json:"required"`
+		}
+		if err := json.Unmarshal(c.Tool().Parameters, &schema); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(schema.Required, []string{"request"}) {
+			t.Errorf("required = %v", schema.Required)
+		}
+	})
 }
 
 func TestARealtimeFrontendRefusesTheTranscriptStrategy(t *testing.T) {
-	c := NewBackendConnector(ConnectorConfig{
-		RequestStrategy: NewTranscriptBackendRequestStrategy(StrategyTexts{}),
+	synctest.Test(t, func(t *testing.T) {
+		c := NewBackendConnector(ConnectorConfig{
+			RequestStrategy: NewTranscriptBackendRequestStrategy(StrategyTexts{}),
+		})
+		err := c.Bind(ConnectorContext{BackendName: "backend", FrontendIsRealtime: true})
+		if err == nil || !strings.Contains(err.Error(), "TranscriptBackendRequestStrategy") {
+			t.Errorf("err = %v, want the transcript strategy named", err)
+		}
 	})
-	err := c.Bind(ConnectorContext{BackendName: "backend", FrontendIsRealtime: true})
-	if err == nil || !strings.Contains(err.Error(), "TranscriptBackendRequestStrategy") {
-		t.Errorf("err = %v, want the transcript strategy named", err)
-	}
 }
 
 func TestARealtimeFrontendTakesAGivenExplicitStrategy(t *testing.T) {
-	strategy := NewExplicitBackendRequestStrategy(StrategyTexts{})
-	c := bound(t, NewBackendConnector(ConnectorConfig{RequestStrategy: strategy}), true, nil)
-	if c.RequestStrategy() != strategy {
-		t.Error("the given strategy was replaced")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		strategy := NewExplicitBackendRequestStrategy(StrategyTexts{})
+		c := bound(t, NewBackendConnector(ConnectorConfig{RequestStrategy: strategy}), true, nil)
+		if c.RequestStrategy() != strategy {
+			t.Error("the given strategy was replaced")
+		}
+	})
 }
 
 func TestTheToolDescriptionFramesAHandoff(t *testing.T) {
-	if c := bound(t, nil, false, nil); !strings.Contains(c.Tool().Description, "One handoff per reply") {
-		t.Errorf("description = %q", c.Tool().Description)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if c := bound(t, nil, false, nil); !strings.Contains(c.Tool().Description, "One handoff per reply") {
+			t.Errorf("description = %q", c.Tool().Description)
+		}
+	})
 }
 
 func TestTheFrontendGuidanceCoversDelegationAndTheBackendsMessages(t *testing.T) {
-	guidance := bound(t, nil, false, nil).FrontendInstruction()
-	for _, want := range []string{
-		"delegate tool", `marked "Backend:"`, `"Backend (working):"`, "to start, change or stop its work",
-	} {
-		if !strings.Contains(guidance, want) {
-			t.Errorf("guidance lacks %q", want)
+	synctest.Test(t, func(t *testing.T) {
+		guidance := bound(t, nil, false, nil).FrontendInstruction()
+		for _, want := range []string{
+			"delegate tool", `marked "Backend:"`, `"Backend (working):"`, "to start, change or stop its work",
+		} {
+			if !strings.Contains(guidance, want) {
+				t.Errorf("guidance lacks %q", want)
+			}
 		}
-	}
+	})
 }
 
 func TestTheStrategysGuidanceSitsInsideTheDelegatingParagraph(t *testing.T) {
-	guidance := bound(t, nil, false, nil).FrontendInstruction()
-	if !strings.HasPrefix(guidance, "THE BACKEND:") {
-		t.Errorf("guidance starts %q", guidance[:20])
-	}
-	delegating, _, _ := strings.Cut(guidance, "\n\n")
-	if !strings.HasSuffix(delegating, " "+TranscriptFrontendInstruction) {
-		t.Errorf("the delegating paragraph ends %q", delegating[len(delegating)-60:])
-	}
-	if strings.Contains(guidance, PairingInstructionStrategyPlaceholder) {
-		t.Error("the placeholder was left in")
-	}
-	one, after, messages := strings.Index(guidance, "ONE ASSISTANT:"),
-		strings.Index(guidance, "AFTER DELEGATING:"), strings.Index(guidance, "BACKEND MESSAGES:")
-	if one >= after || after >= messages {
-		t.Errorf("paragraphs out of order: %d %d %d", one, after, messages)
-	}
-	// The instruction ends by restating its rule for messages about delegated
-	// work.
-	paragraphs := strings.Split(guidance, "\n\n")
-	if last := paragraphs[len(paragraphs)-1]; !strings.HasPrefix(last,
-		"Whatever else a reply does, a user message about work") {
-		t.Errorf("the last paragraph is %q", last)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		guidance := bound(t, nil, false, nil).FrontendInstruction()
+		if !strings.HasPrefix(guidance, "THE BACKEND:") {
+			t.Errorf("guidance starts %q", guidance[:20])
+		}
+		delegating, _, _ := strings.Cut(guidance, "\n\n")
+		if !strings.HasSuffix(delegating, " "+TranscriptFrontendInstruction) {
+			t.Errorf("the delegating paragraph ends %q", delegating[len(delegating)-60:])
+		}
+		if strings.Contains(guidance, PairingInstructionStrategyPlaceholder) {
+			t.Error("the placeholder was left in")
+		}
+		one, after, messages := strings.Index(guidance, "ONE ASSISTANT:"),
+			strings.Index(guidance, "AFTER DELEGATING:"), strings.Index(guidance, "BACKEND MESSAGES:")
+		if one >= after || after >= messages {
+			t.Errorf("paragraphs out of order: %d %d %d", one, after, messages)
+		}
+		// The instruction ends by restating its rule for messages about delegated
+		// work.
+		paragraphs := strings.Split(guidance, "\n\n")
+		if last := paragraphs[len(paragraphs)-1]; !strings.HasPrefix(last,
+			"Whatever else a reply does, a user message about work") {
+			t.Errorf("the last paragraph is %q", last)
+		}
+	})
 }
 
 func TestAnAppCanReplaceTheFrontendsPairingInstruction(t *testing.T) {
-	placed := bound(t, NewBackendConnector(ConnectorConfig{
-		FrontendPairingInstruction: "Hand over: {strategy} Then talk.",
-	}), false, nil)
-	if got, want := placed.FrontendInstruction(), "Hand over: "+TranscriptFrontendInstruction+" Then talk."; got != want {
-		t.Errorf("placed = %q, want %q", got, want)
-	}
-	appended := bound(t, NewBackendConnector(ConnectorConfig{
-		FrontendPairingInstruction: "Hand things over.",
-	}), false, nil)
-	if got, want := appended.FrontendInstruction(), "Hand things over.\n\n"+TranscriptFrontendInstruction; got != want {
-		t.Errorf("appended = %q, want %q", got, want)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		placed := bound(t, NewBackendConnector(ConnectorConfig{
+			FrontendPairingInstruction: "Hand over: {strategy} Then talk.",
+		}), false, nil)
+		if got, want := placed.FrontendInstruction(), "Hand over: "+TranscriptFrontendInstruction+" Then talk."; got != want {
+			t.Errorf("placed = %q, want %q", got, want)
+		}
+		appended := bound(t, NewBackendConnector(ConnectorConfig{
+			FrontendPairingInstruction: "Hand things over.",
+		}), false, nil)
+		if got, want := appended.FrontendInstruction(), "Hand things over.\n\n"+TranscriptFrontendInstruction; got != want {
+			t.Errorf("appended = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestAStrategyTakesItsThreeTextsAsArguments(t *testing.T) {
-	strategy := NewExplicitBackendRequestStrategy(StrategyTexts{
-		FrontendInstruction: "Say it plainly.",
-		ToolDescription:     "Hand it over.",
-		RequestInstruction:  "Do it now.",
+	synctest.Test(t, func(t *testing.T) {
+		strategy := NewExplicitBackendRequestStrategy(StrategyTexts{
+			FrontendInstruction: "Say it plainly.",
+			ToolDescription:     "Hand it over.",
+			RequestInstruction:  "Do it now.",
+		})
+		c := bound(t, NewBackendConnector(ConnectorConfig{RequestStrategy: strategy}), false, nil)
+		if !strings.Contains(c.FrontendInstruction(), "waiting. Say it plainly.") {
+			t.Error("the frontend instruction was not placed")
+		}
+		if c.Tool().Description != "Hand it over." {
+			t.Errorf("description = %q", c.Tool().Description)
+		}
+		p, _ := params(nil, `{"request":"Book a taxi"}`)
+		if got, _ := strategy.ComposeRequest(t.Context(), p); got != "Book a taxi\n\nDo it now." {
+			t.Errorf("request = %q", got)
+		}
 	})
-	c := bound(t, NewBackendConnector(ConnectorConfig{RequestStrategy: strategy}), false, nil)
-	if !strings.Contains(c.FrontendInstruction(), "waiting. Say it plainly.") {
-		t.Error("the frontend instruction was not placed")
-	}
-	if c.Tool().Description != "Hand it over." {
-		t.Errorf("description = %q", c.Tool().Description)
-	}
-	p, _ := params(nil, `{"request":"Book a taxi"}`)
-	if got, _ := strategy.ComposeRequest(t.Context(), p); got != "Book a taxi\n\nDo it now." {
-		t.Errorf("request = %q", got)
-	}
 }
 
 // --- Request strategies ---
@@ -323,137 +342,151 @@ func TestAStrategyTakesItsThreeTextsAsArguments(t *testing.T) {
 // TestTheTranscriptRequestSkipsMessagesInAServicesOwnFormat checks a frontend
 // that records its calls in its own format has them left out.
 func TestTheTranscriptRequestSkipsMessagesInAServicesOwnFormat(t *testing.T) {
-	session := &fakeSession{}
-	c := bound(t, nil, false, session)
-	convo := conversation(
-		user("weather in seattle?"),
-		frames.NewLLMSpecificMessage("google", map[string]any{"parts": []any{map[string]any{"text": "call"}}}),
-		assistant("Let me check."),
-	)
+	synctest.Test(t, func(t *testing.T) {
+		session := &fakeSession{}
+		c := bound(t, nil, false, session)
+		convo := conversation(
+			user("weather in seattle?"),
+			frames.NewLLMSpecificMessage("google", map[string]any{"parts": []any{map[string]any{"text": "call"}}}),
+			assistant("Let me check."),
+		)
 
-	p, _ := params(convo, "")
-	if err := c.Delegate(t.Context(), p); err != nil {
-		t.Fatal(err)
-	}
+		p, _ := params(convo, "")
+		if err := c.Delegate(t.Context(), p); err != nil {
+			t.Fatal(err)
+		}
 
-	want := "Voice conversation so far:\n" +
-		"USER: weather in seattle?\n" +
-		"ASSISTANT: Let me check.\n" +
-		"\n" + llmworker.TranscriptRequestInstruction
-	if !slices.Equal(session.requests, []string{want}) {
-		t.Errorf("requests = %q", session.requests)
-	}
+		want := "Voice conversation so far:\n" +
+			"USER: weather in seattle?\n" +
+			"ASSISTANT: Let me check.\n" +
+			"\n" + llmworker.TranscriptRequestInstruction
+		if !slices.Equal(session.requests, []string{want}) {
+			t.Errorf("requests = %q", session.requests)
+		}
+	})
 }
 
 func TestTheTranscriptRequestSendsOnlyWhatTheBackendHasNotSeen(t *testing.T) {
-	session := &fakeSession{}
-	c := bound(t, nil, false, session)
-	convo := conversation(user("weather in seattle?"))
+	synctest.Test(t, func(t *testing.T) {
+		session := &fakeSession{}
+		c := bound(t, nil, false, session)
+		convo := conversation(user("weather in seattle?"))
 
-	p, _ := params(convo, "")
-	if err := c.Delegate(t.Context(), p); err != nil {
-		t.Fatal(err)
-	}
-	convo.AddMessage(assistant("It's raining."))
-	convo.AddMessage(frames.Message{Role: frames.RoleDeveloper, Text: "Backend: Looking it up."})
-	convo.AddMessage(user("and boston?"))
-	p, _ = params(convo, "")
-	if err := c.Delegate(t.Context(), p); err != nil {
-		t.Fatal(err)
-	}
+		p, _ := params(convo, "")
+		if err := c.Delegate(t.Context(), p); err != nil {
+			t.Fatal(err)
+		}
+		convo.AddMessage(assistant("It's raining."))
+		convo.AddMessage(frames.Message{Role: frames.RoleDeveloper, Text: "Backend: Looking it up."})
+		convo.AddMessage(user("and boston?"))
+		p, _ = params(convo, "")
+		if err := c.Delegate(t.Context(), p); err != nil {
+			t.Fatal(err)
+		}
 
-	if !strings.HasPrefix(session.requests[0], "Voice conversation so far:\nUSER: weather in seattle?\n") {
-		t.Errorf("first request = %q", session.requests[0])
-	}
-	// The backend's own messages are not sent back to it.
-	want := "Voice conversation since the previous delegation:\n" +
-		"ASSISTANT: It's raining.\n" +
-		"USER: and boston?\n" +
-		"\n" + llmworker.TranscriptRequestInstruction
-	if session.requests[1] != want {
-		t.Errorf("second request = %q", session.requests[1])
-	}
+		if !strings.HasPrefix(session.requests[0], "Voice conversation so far:\nUSER: weather in seattle?\n") {
+			t.Errorf("first request = %q", session.requests[0])
+		}
+		// The backend's own messages are not sent back to it.
+		want := "Voice conversation since the previous delegation:\n" +
+			"ASSISTANT: It's raining.\n" +
+			"USER: and boston?\n" +
+			"\n" + llmworker.TranscriptRequestInstruction
+		if session.requests[1] != want {
+			t.Errorf("second request = %q", session.requests[1])
+		}
+	})
 }
 
 // TestADelegateCallWithNothingNewSendsNothing checks a second call for the same
 // turn finds the transcript slice empty and settles quietly.
 func TestADelegateCallWithNothingNewSendsNothing(t *testing.T) {
-	session := &fakeSession{}
-	c := bound(t, nil, false, session)
-	convo := conversation(user("weather in seattle?"))
+	synctest.Test(t, func(t *testing.T) {
+		session := &fakeSession{}
+		c := bound(t, nil, false, session)
+		convo := conversation(user("weather in seattle?"))
 
-	p, _ := params(convo, "")
-	if err := c.Delegate(t.Context(), p); err != nil {
-		t.Fatal(err)
-	}
-	p, got := params(convo, "")
-	if err := c.Delegate(t.Context(), p); err != nil {
-		t.Fatal(err)
-	}
+		p, _ := params(convo, "")
+		if err := c.Delegate(t.Context(), p); err != nil {
+			t.Fatal(err)
+		}
+		p, got := params(convo, "")
+		if err := c.Delegate(t.Context(), p); err != nil {
+			t.Fatal(err)
+		}
 
-	if len(session.requests) != 1 {
-		t.Errorf("requests = %q, want the first only", session.requests)
-	}
-	if len(*got) != 1 || (*got)[0].result != `{"status":"already_delegated"}` ||
-		(*got)[0].runLLM == nil || *(*got)[0].runLLM {
-		t.Errorf("settled with %+v", *got)
-	}
+		if len(session.requests) != 1 {
+			t.Errorf("requests = %q, want the first only", session.requests)
+		}
+		if len(*got) != 1 || (*got)[0].result != `{"status":"already_delegated"}` ||
+			(*got)[0].runLLM == nil || *(*got)[0].runLLM {
+			t.Errorf("settled with %+v", *got)
+		}
+	})
 }
 
 func TestTheExplicitRequestSendsTheModelsWords(t *testing.T) {
-	session := &fakeSession{}
-	c := bound(t, NewBackendConnector(ConnectorConfig{
-		RequestStrategy: NewExplicitBackendRequestStrategy(StrategyTexts{}),
-	}), false, session)
+	synctest.Test(t, func(t *testing.T) {
+		session := &fakeSession{}
+		c := bound(t, NewBackendConnector(ConnectorConfig{
+			RequestStrategy: NewExplicitBackendRequestStrategy(StrategyTexts{}),
+		}), false, session)
 
-	p, _ := params(nil, `{"request":"Weather in Seattle, Fahrenheit."}`)
-	if err := c.Delegate(t.Context(), p); err != nil {
-		t.Fatal(err)
-	}
+		p, _ := params(nil, `{"request":"Weather in Seattle, Fahrenheit."}`)
+		if err := c.Delegate(t.Context(), p); err != nil {
+			t.Fatal(err)
+		}
 
-	want := "Weather in Seattle, Fahrenheit.\n\n" + llmworker.ExplicitRequestInstruction
-	if !slices.Equal(session.requests, []string{want}) {
-		t.Errorf("requests = %q", session.requests)
-	}
+		want := "Weather in Seattle, Fahrenheit.\n\n" + llmworker.ExplicitRequestInstruction
+		if !slices.Equal(session.requests, []string{want}) {
+			t.Errorf("requests = %q", session.requests)
+		}
+	})
 }
 
 // --- The delegate tool ---
 
 func TestDelegateSettlesAtOnceWithWhatTheBackendWasDoing(t *testing.T) {
-	for _, status := range []string{"idle", "working"} {
-		p, got := params(conversation(user("do it")), "")
-		if err := bound(t, nil, false, &fakeSession{status: status}).Delegate(t.Context(), p); err != nil {
-			t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		for _, status := range []string{"idle", "working"} {
+			p, got := params(conversation(user("do it")), "")
+			if err := bound(t, nil, false, &fakeSession{status: status}).Delegate(t.Context(), p); err != nil {
+				t.Fatal(err)
+			}
+			want := `{"backend":"` + status + `","status":"delegated"}`
+			if len(*got) != 1 || (*got)[0].result != want || (*got)[0].runLLM == nil || !*(*got)[0].runLLM {
+				t.Errorf("%s: settled with %+v", status, *got)
+			}
 		}
-		want := `{"backend":"` + status + `","status":"delegated"}`
-		if len(*got) != 1 || (*got)[0].result != want || (*got)[0].runLLM == nil || !*(*got)[0].runLLM {
-			t.Errorf("%s: settled with %+v", status, *got)
-		}
-	}
+	})
 }
 
 func TestDelegateCanLeaveTheFrontendQuiet(t *testing.T) {
-	quiet := false
-	p, got := params(conversation(user("do it")), "")
-	c := bound(t, NewBackendConnector(ConnectorConfig{RespondOnDelegate: &quiet}), false, &fakeSession{})
-	if err := c.Delegate(t.Context(), p); err != nil {
-		t.Fatal(err)
-	}
-	if len(*got) != 1 || (*got)[0].runLLM == nil || *(*got)[0].runLLM {
-		t.Errorf("settled with %+v, want no run", *got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		quiet := false
+		p, got := params(conversation(user("do it")), "")
+		c := bound(t, NewBackendConnector(ConnectorConfig{RespondOnDelegate: &quiet}), false, &fakeSession{})
+		if err := c.Delegate(t.Context(), p); err != nil {
+			t.Fatal(err)
+		}
+		if len(*got) != 1 || (*got)[0].runLLM == nil || *(*got)[0].runLLM {
+			t.Errorf("settled with %+v, want no run", *got)
+		}
+	})
 }
 
 func TestDelegateFailsWhenTheBackendNeverAttaches(t *testing.T) {
-	c := bound(t, NewBackendConnector(ConnectorConfig{Timeout: 50 * time.Millisecond}), false, nil)
-	p, got := params(conversation(user("do it")), "")
+	synctest.Test(t, func(t *testing.T) {
+		c := bound(t, NewBackendConnector(ConnectorConfig{Timeout: 50 * time.Millisecond}), false, nil)
+		p, got := params(conversation(user("do it")), "")
 
-	if err := c.Delegate(t.Context(), p); !errors.Is(err, errNotAttached) {
-		t.Errorf("err = %v, want not attached", err)
-	}
-	if len(*got) != 0 {
-		t.Errorf("settled with %+v, want nothing", *got)
-	}
+		if err := c.Delegate(t.Context(), p); !errors.Is(err, errNotAttached) {
+			t.Errorf("err = %v, want not attached", err)
+		}
+		if len(*got) != 0 {
+			t.Errorf("settled with %+v, want nothing", *got)
+		}
+	})
 }
 
 // --- Delivery ---
@@ -533,113 +566,125 @@ type appendedMessage struct {
 }
 
 func TestOutputsAreAppendedToTheFrontendAndRunItAsFlagged(t *testing.T) {
-	c := bound(t, nil, false, nil)
-	frontend := &recordingFrontend{}
+	synctest.Test(t, func(t *testing.T) {
+		c := bound(t, nil, false, nil)
+		frontend := &recordingFrontend{}
 
-	c.Deliver(t.Context(), frontend, llmworker.BackendOutput{Text: "Let me check."})
-	c.Deliver(t.Context(), frontend, llmworker.BackendOutput{Text: "Weather first.", IsThought: true})
-	c.Deliver(t.Context(), frontend, llmworker.NewBackendOutput("It's 62 and raining."))
-	c.Deliver(t.Context(), frontend, llmworker.NewBackendOutput(""))
+		c.Deliver(t.Context(), frontend, llmworker.BackendOutput{Text: "Let me check."})
+		c.Deliver(t.Context(), frontend, llmworker.BackendOutput{Text: "Weather first.", IsThought: true})
+		c.Deliver(t.Context(), frontend, llmworker.NewBackendOutput("It's 62 and raining."))
+		c.Deliver(t.Context(), frontend, llmworker.NewBackendOutput(""))
 
-	want := []appendedMessage{
-		{frames.RoleDeveloper, "Backend (note): Let me check.", false, false},
-		{frames.RoleDeveloper, "Backend (thinking): Weather first.", false, false},
-		{frames.RoleDeveloper, "Backend: It's 62 and raining.\n\n" + BackendMessageRelayInstruction, true, false},
-	}
-	if got := frontend.appended(); !slices.Equal(got, want) {
-		t.Errorf("appended %+v, want %+v", got, want)
-	}
-	if len(frontend.pushed) != 0 {
-		t.Errorf("pushed %v, want nothing", frontend.pushed)
-	}
+		want := []appendedMessage{
+			{frames.RoleDeveloper, "Backend (note): Let me check.", false, false},
+			{frames.RoleDeveloper, "Backend (thinking): Weather first.", false, false},
+			{frames.RoleDeveloper, "Backend: It's 62 and raining.\n\n" + BackendMessageRelayInstruction, true, false},
+		}
+		if got := frontend.appended(); !slices.Equal(got, want) {
+			t.Errorf("appended %+v, want %+v", got, want)
+		}
+		if len(frontend.pushed) != 0 {
+			t.Errorf("pushed %v, want nothing", frontend.pushed)
+		}
+	})
 }
 
 func TestTheBackendsCallsAreReportedAndNothingElseHappensToThem(t *testing.T) {
-	c := bound(t, nil, false, nil)
-	frontend := &recordingFrontend{}
+	synctest.Test(t, func(t *testing.T) {
+		c := bound(t, nil, false, nil)
+		frontend := &recordingFrontend{}
 
-	c.Deliver(t.Context(), frontend, llmworker.BackendToolCall{
-		Phase: llmworker.BackendToolCallInProgress, FunctionName: "get_weather", ToolCallID: "toolu_1",
-		Arguments: json.RawMessage(`{"location":"Seattle"}`),
+		c.Deliver(t.Context(), frontend, llmworker.BackendToolCall{
+			Phase: llmworker.BackendToolCallInProgress, FunctionName: "get_weather", ToolCallID: "toolu_1",
+			Arguments: json.RawMessage(`{"location":"Seattle"}`),
+		})
+
+		if len(frontend.pushed) != 1 {
+			t.Fatalf("pushed %v, want one report", frontend.pushed)
+		}
+		pushed, ok := frontend.pushed[0].(*frames.ExternalFunctionCallInProgressFrame)
+		if !ok || pushed.FunctionName != "get_weather" || pushed.ToolCallID != "toolu_1" {
+			t.Errorf("pushed %v", frontend.pushed[0])
+		}
+		// The call is also recorded in the conversation, silently, so the frontend
+		// can say what the backend is doing.
+		want := []appendedMessage{
+			{frames.RoleDeveloper, "Backend (working): get_weather(location='Seattle')", false, false},
+		}
+		if got := frontend.appended(); !slices.Equal(got, want) {
+			t.Errorf("appended %+v, want %+v", got, want)
+		}
+
+		frontend = &recordingFrontend{}
+		c.Deliver(t.Context(), frontend, llmworker.BackendToolCall{
+			Phase: llmworker.BackendToolCallResult, FunctionName: "get_weather", ToolCallID: "toolu_1", Result: "{}",
+		})
+		if len(frontend.queued) != 0 {
+			t.Errorf("queued %v, want nothing", frontend.queued)
+		}
 	})
-
-	if len(frontend.pushed) != 1 {
-		t.Fatalf("pushed %v, want one report", frontend.pushed)
-	}
-	pushed, ok := frontend.pushed[0].(*frames.ExternalFunctionCallInProgressFrame)
-	if !ok || pushed.FunctionName != "get_weather" || pushed.ToolCallID != "toolu_1" {
-		t.Errorf("pushed %v", frontend.pushed[0])
-	}
-	// The call is also recorded in the conversation, silently, so the frontend
-	// can say what the backend is doing.
-	want := []appendedMessage{
-		{frames.RoleDeveloper, "Backend (working): get_weather(location='Seattle')", false, false},
-	}
-	if got := frontend.appended(); !slices.Equal(got, want) {
-		t.Errorf("appended %+v, want %+v", got, want)
-	}
-
-	frontend = &recordingFrontend{}
-	c.Deliver(t.Context(), frontend, llmworker.BackendToolCall{
-		Phase: llmworker.BackendToolCallResult, FunctionName: "get_weather", ToolCallID: "toolu_1", Result: "{}",
-	})
-	if len(frontend.queued) != 0 {
-		t.Errorf("queued %v, want nothing", frontend.queued)
-	}
 }
 
 func TestABackendErrorIsSpokenAndIdleIsNot(t *testing.T) {
-	c := bound(t, nil, false, nil)
-	frontend := &recordingFrontend{}
+	synctest.Test(t, func(t *testing.T) {
+		c := bound(t, nil, false, nil)
+		frontend := &recordingFrontend{}
 
-	c.Deliver(t.Context(), frontend, llmworker.BackendIdle{})
-	c.Deliver(t.Context(), frontend, llmworker.BackendError{Error: "provider down"})
+		c.Deliver(t.Context(), frontend, llmworker.BackendIdle{})
+		c.Deliver(t.Context(), frontend, llmworker.BackendError{Error: "provider down"})
 
-	got := frontend.appended()
-	if len(got) != 1 || !got[0].run || !strings.HasPrefix(got[0].text, "Backend: The work could not be completed") {
-		t.Errorf("appended %+v", got)
-	}
+		got := frontend.appended()
+		if len(got) != 1 || !got[0].run || !strings.HasPrefix(got[0].text, "Backend: The work could not be completed") {
+			t.Errorf("appended %+v", got)
+		}
+	})
 }
 
 func TestRenderOutputIsTheSeamForAnotherWording(t *testing.T) {
-	terse := func(o llmworker.BackendOutput) (frames.Message, bool) {
-		if o.IsThought {
-			return frames.Message{}, false
+	synctest.Test(t, func(t *testing.T) {
+		terse := func(o llmworker.BackendOutput) (frames.Message, bool) {
+			if o.IsThought {
+				return frames.Message{}, false
+			}
+			return frames.Message{Role: frames.RoleUser, Text: "[be] " + o.Text}, true
 		}
-		return frames.Message{Role: frames.RoleUser, Text: "[be] " + o.Text}, true
-	}
-	c := bound(t, NewBackendConnector(ConnectorConfig{RenderOutput: terse}), false, nil)
-	frontend := &recordingFrontend{}
+		c := bound(t, NewBackendConnector(ConnectorConfig{RenderOutput: terse}), false, nil)
+		frontend := &recordingFrontend{}
 
-	c.Deliver(t.Context(), frontend, llmworker.BackendOutput{Text: "thinking", IsThought: true})
-	c.Deliver(t.Context(), frontend, llmworker.NewBackendOutput("done"))
+		c.Deliver(t.Context(), frontend, llmworker.BackendOutput{Text: "thinking", IsThought: true})
+		c.Deliver(t.Context(), frontend, llmworker.NewBackendOutput("done"))
 
-	want := []appendedMessage{{frames.RoleUser, "[be] done", true, false}}
-	if got := frontend.appended(); !slices.Equal(got, want) {
-		t.Errorf("appended %+v, want %+v", got, want)
-	}
+		want := []appendedMessage{{frames.RoleUser, "[be] done", true, false}}
+		if got := frontend.appended(); !slices.Equal(got, want) {
+			t.Errorf("appended %+v, want %+v", got, want)
+		}
+	})
 }
 
 // --- The service ---
 
 func TestAFrontendThatDeclinesTheRoleIsRefused(t *testing.T) {
-	frontend := newTextFrontend()
-	frontend.objection = "it has a backend of its own"
-	_, err := New(Config{Frontend: frontend, BackendName: "backend"})
-	if !errors.Is(err, ErrFrontendDeclined) || !strings.Contains(err.Error(), "cannot be the frontend") {
-		t.Errorf("err = %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		frontend := newTextFrontend()
+		frontend.objection = "it has a backend of its own"
+		_, err := New(Config{Frontend: frontend, BackendName: "backend"})
+		if !errors.Is(err, ErrFrontendDeclined) || !strings.Contains(err.Error(), "cannot be the frontend") {
+			t.Errorf("err = %v", err)
+		}
+	})
 }
 
 func TestTheServiceAddsTheConnectorGuidanceToTheFrontendPrompt(t *testing.T) {
-	frontend := newTextFrontend()
-	if _, err := New(Config{Frontend: frontend, BackendName: "backend"}); err != nil {
-		t.Fatal(err)
-	}
-	composed := frontend.SystemInstruction()
-	if !strings.HasPrefix(composed, "You are a voice assistant.") || !strings.Contains(composed, "delegate tool") {
-		t.Errorf("composed %q", composed)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		frontend := newTextFrontend()
+		if _, err := New(Config{Frontend: frontend, BackendName: "backend"}); err != nil {
+			t.Fatal(err)
+		}
+		composed := frontend.SystemInstruction()
+		if !strings.HasPrefix(composed, "You are a voice assistant.") || !strings.Contains(composed, "delegate tool") {
+			t.Errorf("composed %q", composed)
+		}
+	})
 }
 
 func toolNames(tools []frames.Tool) []string {
@@ -651,32 +696,34 @@ func toolNames(tools []frames.Tool) []string {
 }
 
 func TestTheToolsAreBuiltInBesideTheFrontendsOwn(t *testing.T) {
-	frontend := newTextFrontend()
-	if _, err := New(Config{Frontend: frontend, BackendName: "backend"}); err != nil {
-		t.Fatal(err)
-	}
-	convo := frames.NewLLMContext("")
-	convo.SetTools([]frames.Tool{{Name: "get_current_time", Parameters: json.RawMessage(`{"type":"object"}`)}})
-	// The pairing's tools are built in as the frontend syncs its tools, which it
-	// does at setup and before every inference.
-	frontend.SyncToolHandlers(t.Context(), convo.ToolsSchema())
+	synctest.Test(t, func(t *testing.T) {
+		frontend := newTextFrontend()
+		if _, err := New(Config{Frontend: frontend, BackendName: "backend"}); err != nil {
+			t.Fatal(err)
+		}
+		convo := frames.NewLLMContext("")
+		convo.SetTools([]frames.Tool{{Name: "get_current_time", Parameters: json.RawMessage(`{"type":"object"}`)}})
+		// The pairing's tools are built in as the frontend syncs its tools, which it
+		// does at setup and before every inference.
+		frontend.SyncToolHandlers(t.Context(), convo.ToolsSchema())
 
-	// Never in the context's tool set, so no diff sees it.
-	if got := toolNames(convo.Tools()); !slices.Equal(got, []string{"get_current_time"}) {
-		t.Errorf("context tools = %v", got)
-	}
-	// Sent on every inference all the same, beside whatever tools there are.
-	if got := toolNames(frontend.adapter.WithBuiltins(convo.ToolsSchema()).Standard); !slices.Equal(got,
-		[]string{"get_current_time", "delegate"}) {
-		t.Errorf("sent with the context's tools: %v", got)
-	}
-	if got := toolNames(frontend.adapter.WithBuiltins(frames.ToolsSchema{}).Standard); !slices.Equal(got,
-		[]string{"delegate"}) {
-		t.Errorf("sent alone: %v", got)
-	}
-	if !frontend.HasFunction("delegate") {
-		t.Error("delegate has no handler")
-	}
+		// Never in the context's tool set, so no diff sees it.
+		if got := toolNames(convo.Tools()); !slices.Equal(got, []string{"get_current_time"}) {
+			t.Errorf("context tools = %v", got)
+		}
+		// Sent on every inference all the same, beside whatever tools there are.
+		if got := toolNames(frontend.adapter.WithBuiltins(convo.ToolsSchema()).Standard); !slices.Equal(got,
+			[]string{"get_current_time", "delegate"}) {
+			t.Errorf("sent with the context's tools: %v", got)
+		}
+		if got := toolNames(frontend.adapter.WithBuiltins(frames.ToolsSchema{}).Standard); !slices.Equal(got,
+			[]string{"delegate"}) {
+			t.Errorf("sent alone: %v", got)
+		}
+		if !frontend.HasFunction("delegate") {
+			t.Error("delegate has no handler")
+		}
+	})
 }
 
 // scriptedLLM plays one scripted response per context frame: text, and then
@@ -825,211 +872,221 @@ func runSteps(t *testing.T, service *LLMWithBackend, steps ...any) []frames.Fram
 }
 
 func TestClientTracingSendsEachExchangeAsAServerMessage(t *testing.T) {
-	backend := weatherBackend(t,
-		scriptedRun{calls: []frames.ToolCall{
-			{ID: "c1", Name: "get_weather", Args: json.RawMessage(`{"location":"Seattle"}`)},
-		}},
-		scriptedRun{text: ">> It's 62 and raining."},
-	)
-	service, err := New(Config{
-		Frontend: newDelegatingFrontend(""), Backend: backend,
-		Connector: NewBackendConnector(ConnectorConfig{ClientTrace: true}),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		backend := weatherBackend(t,
+			scriptedRun{calls: []frames.ToolCall{
+				{ID: "c1", Name: "get_weather", Args: json.RawMessage(`{"location":"Seattle"}`)},
+			}},
+			scriptedRun{text: ">> It's 62 and raining."},
+		)
+		service, err := New(Config{
+			Frontend: newDelegatingFrontend(""), Backend: backend,
+			Connector: NewBackendConnector(ConnectorConfig{ClientTrace: true}),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	down := runService(t, service, conversation(user("weather in seattle?")))
+		down := runService(t, service, conversation(user("weather in seattle?")))
 
-	var traced []map[string]any
-	for _, f := range down {
-		if sm, ok := f.(*rtvi.ServerMessageFrame); ok {
-			if data, ok := sm.Data.(map[string]any); ok {
-				traced = append(traced, data)
+		var traced []map[string]any
+		for _, f := range down {
+			if sm, ok := f.(*rtvi.ServerMessageFrame); ok {
+				if data, ok := sm.Data.(map[string]any); ok {
+					traced = append(traced, data)
+				}
 			}
 		}
-	}
-	// The request is traced once it has been sent, with the status the send
-	// returned, and the backend answers on a goroutine of its own, so its first
-	// event may be traced ahead of the request. The backend's own events keep
-	// their order.
-	var requests, backendEvents []map[string]any
-	var kinds []string
-	for _, d := range traced {
-		if d["type"] != "llm-with-backend" {
-			t.Errorf("traced %v", d)
+		// The request is traced once it has been sent, with the status the send
+		// returned, and the backend answers on a goroutine of its own, so its first
+		// event may be traced ahead of the request. The backend's own events keep
+		// their order.
+		var requests, backendEvents []map[string]any
+		var kinds []string
+		for _, d := range traced {
+			if d["type"] != "llm-with-backend" {
+				t.Errorf("traced %v", d)
+			}
+			kind, _ := d["event"].(string)
+			if kind == "request" {
+				requests = append(requests, d)
+				continue
+			}
+			backendEvents = append(backendEvents, d)
+			kinds = append(kinds, kind)
 		}
-		kind, _ := d["event"].(string)
-		if kind == "request" {
-			requests = append(requests, d)
-			continue
+		if len(requests) != 1 {
+			t.Fatalf("traced %d requests, want 1", len(requests))
 		}
-		backendEvents = append(backendEvents, d)
-		kinds = append(kinds, kind)
-	}
-	if len(requests) != 1 {
-		t.Fatalf("traced %d requests, want 1", len(requests))
-	}
-	want := []string{"tool_call", "tool_call", "tool_call", "output", "idle"}
-	if !slices.Equal(kinds, want) {
-		t.Fatalf("traced backend events %v, want %v", kinds, want)
-	}
-	request, _ := requests[0]["text"].(string)
-	if requests[0]["backend"] != "idle" || !strings.Contains(request, "weather in seattle?") {
-		t.Errorf("request traced as %v", requests[0])
-	}
-	if backendEvents[3]["text"] != "It's 62 and raining." || backendEvents[3]["spoken"] != true {
-		t.Errorf("output traced as %v", backendEvents[3])
-	}
+		want := []string{"tool_call", "tool_call", "tool_call", "output", "idle"}
+		if !slices.Equal(kinds, want) {
+			t.Fatalf("traced backend events %v, want %v", kinds, want)
+		}
+		request, _ := requests[0]["text"].(string)
+		if requests[0]["backend"] != "idle" || !strings.Contains(request, "weather in seattle?") {
+			t.Errorf("request traced as %v", requests[0])
+		}
+		if backendEvents[3]["text"] != "It's 62 and raining." || backendEvents[3]["spoken"] != true {
+			t.Errorf("output traced as %v", backendEvents[3])
+		}
+	})
 }
 
 // TestADelegateCallIsAnnouncedWhenItStarts checks a delegation is announced as
 // a call of the application's own tools is, to the app and to the pipeline,
 // though delegate is a built-in tool of the pairing extension.
 func TestADelegateCallIsAnnouncedWhenItStarts(t *testing.T) {
-	frontend := newDelegatingFrontend("")
-	service, err := New(Config{Frontend: frontend, Backend: weatherBackend(t, scriptedRun{text: ">> Done."})})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var mu sync.Mutex
-	var announced []string
-	frontend.OnFunctionCallsStarted(func(_ context.Context, calls []frames.FunctionCallFromLLM) {
-		mu.Lock()
-		defer mu.Unlock()
-		for _, c := range calls {
-			announced = append(announced, c.FunctionName)
+	synctest.Test(t, func(t *testing.T) {
+		frontend := newDelegatingFrontend("")
+		service, err := New(Config{Frontend: frontend, Backend: weatherBackend(t, scriptedRun{text: ">> Done."})})
+		if err != nil {
+			t.Fatal(err)
 		}
-	})
+		var mu sync.Mutex
+		var announced []string
+		frontend.OnFunctionCallsStarted(func(_ context.Context, calls []frames.FunctionCallFromLLM) {
+			mu.Lock()
+			defer mu.Unlock()
+			for _, c := range calls {
+				announced = append(announced, c.FunctionName)
+			}
+		})
 
-	down := runService(t, service, conversation(user("weather in seattle?")))
+		down := runService(t, service, conversation(user("weather in seattle?")))
 
-	var started []string
-	for _, f := range down {
-		if fr, ok := f.(*frames.FunctionCallsStartedFrame); ok {
-			for _, c := range fr.FunctionCalls {
-				started = append(started, c.FunctionName)
+		var started []string
+		for _, f := range down {
+			if fr, ok := f.(*frames.FunctionCallsStartedFrame); ok {
+				for _, c := range fr.FunctionCalls {
+					started = append(started, c.FunctionName)
+				}
 			}
 		}
-	}
-	if !slices.Equal(started, []string{"delegate"}) {
-		t.Errorf("FunctionCallsStartedFrame announced %v, want [delegate]", started)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Equal(announced, []string{"delegate"}) {
-		t.Errorf("OnFunctionCallsStarted was told of %v, want [delegate]", announced)
-	}
+		if !slices.Equal(started, []string{"delegate"}) {
+			t.Errorf("FunctionCallsStartedFrame announced %v, want [delegate]", started)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if !slices.Equal(announced, []string{"delegate"}) {
+			t.Errorf("OnFunctionCallsStarted was told of %v, want [delegate]", announced)
+		}
+	})
 }
 
 // TestThePairingIsInstalledAsAnExtension checks the frontend holds the pairing
 // as an LLM extension, whose instruction composes into its system instruction.
 func TestThePairingIsInstalledAsAnExtension(t *testing.T) {
-	frontend := newTextFrontend()
-	service, err := New(Config{Frontend: frontend, BackendName: "backend"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pairing, ok := llm.GetExtension[*BackendPairingLLMExtension](frontend)
-	if !ok {
-		t.Fatal("the frontend holds no pairing extension")
-	}
-	if got := pairing.SystemInstruction(); got != service.Connector().FrontendInstruction() {
-		t.Errorf("the pairing contributes %q, want the connector's frontend instruction", got)
-	}
-	if !strings.HasSuffix(frontend.SystemInstruction(), service.Connector().FrontendInstruction()) {
-		t.Error("the pairing instruction is not composed into the frontend's system instruction")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		frontend := newTextFrontend()
+		service, err := New(Config{Frontend: frontend, BackendName: "backend"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pairing, ok := llm.GetExtension[*BackendPairingLLMExtension](frontend)
+		if !ok {
+			t.Fatal("the frontend holds no pairing extension")
+		}
+		if got := pairing.SystemInstruction(); got != service.Connector().FrontendInstruction() {
+			t.Errorf("the pairing contributes %q, want the connector's frontend instruction", got)
+		}
+		if !strings.HasSuffix(frontend.SystemInstruction(), service.Connector().FrontendInstruction()) {
+			t.Error("the pairing instruction is not composed into the frontend's system instruction")
+		}
+	})
 }
 
 // TestALocalBackendIsHeardThroughTheFrontendsConversation runs the whole path,
 // with the backend worker added and attached by the service itself.
 func TestALocalBackendIsHeardThroughTheFrontendsConversation(t *testing.T) {
-	backend := weatherBackend(t,
-		scriptedRun{text: "Let me check.", calls: []frames.ToolCall{
-			{ID: "c1", Name: "get_weather", Args: json.RawMessage(`{"location":"Seattle"}`)},
-		}},
-		scriptedRun{text: ">> It's 62 and raining."},
-	)
-	service, err := New(Config{Frontend: newDelegatingFrontend(""), Backend: backend})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	down := runService(t, service, conversation(user("weather in seattle?")))
-
-	var results []*frames.FunctionCallResultFrame
-	var appended []appendedMessage
-	var started []*frames.ExternalFunctionCallsStartedFrame
-	var reported []string
-	for _, f := range down {
-		switch fr := f.(type) {
-		case *frames.FunctionCallResultFrame:
-			results = append(results, fr)
-		case *frames.LLMMessagesAppendFrame:
-			appended = append(appended, appendedMessage{
-				role: fr.Messages[0].Role, text: fr.Messages[0].Text, run: fr.RunLLM,
-				interruptible: frames.Interruptible(fr),
-			})
-		case *frames.ExternalFunctionCallsStartedFrame:
-			started = append(started, fr)
-		case *frames.ExternalFunctionCallInProgressFrame:
-			reported = append(reported, "in progress "+fr.FunctionName)
-		case *frames.ExternalFunctionCallResultFrame:
-			reported = append(reported, "result "+fr.FunctionName)
+	synctest.Test(t, func(t *testing.T) {
+		backend := weatherBackend(t,
+			scriptedRun{text: "Let me check.", calls: []frames.ToolCall{
+				{ID: "c1", Name: "get_weather", Args: json.RawMessage(`{"location":"Seattle"}`)},
+			}},
+			scriptedRun{text: ">> It's 62 and raining."},
+		)
+		service, err := New(Config{Frontend: newDelegatingFrontend(""), Backend: backend})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
 
-	if len(results) != 1 || results[0].Result != `{"backend":"idle","status":"delegated"}` ||
-		results[0].Properties == nil || results[0].Properties.RunLLM == nil || !*results[0].Properties.RunLLM {
-		t.Errorf("delegate settled with %+v", results)
-	}
-	// A message queued while the bot speaks waits behind the speech; an
-	// interruption must not drop it on the way to the aggregator.
-	//
-	// The note and the record of the call are both silent, and come from two
-	// places: the call is relayed as it passes the backend's aggregator, the note
-	// when the turn's end is reported, which happens off that path. Either may
-	// arrive first; the spoken result comes after both.
-	silent := []appendedMessage{
-		{frames.RoleDeveloper, "Backend (note): Let me check.", false, false},
-		{frames.RoleDeveloper, "Backend (working): get_weather(location='Seattle')", false, false},
-	}
-	spoken := appendedMessage{
-		frames.RoleDeveloper, "Backend: It's 62 and raining.\n\n" + BackendMessageRelayInstruction, true, false,
-	}
-	if len(appended) != 3 || !slices.Contains(appended[:2], silent[0]) || !slices.Contains(appended[:2], silent[1]) ||
-		appended[2] != spoken {
-		t.Errorf("appended %+v, want %+v in either order, then %+v", appended, silent, spoken)
-	}
-	// The backend's own call reached the frontend's pipeline as a report only.
-	if len(started) != 1 || len(started[0].FunctionCalls) != 1 ||
-		started[0].FunctionCalls[0].FunctionName != "get_weather" {
-		t.Errorf("started %+v", started)
-	}
-	if !slices.Equal(reported, []string{"in progress get_weather", "result get_weather"}) {
-		t.Errorf("reported %v", reported)
-	}
+		down := runService(t, service, conversation(user("weather in seattle?")))
+
+		var results []*frames.FunctionCallResultFrame
+		var appended []appendedMessage
+		var started []*frames.ExternalFunctionCallsStartedFrame
+		var reported []string
+		for _, f := range down {
+			switch fr := f.(type) {
+			case *frames.FunctionCallResultFrame:
+				results = append(results, fr)
+			case *frames.LLMMessagesAppendFrame:
+				appended = append(appended, appendedMessage{
+					role: fr.Messages[0].Role, text: fr.Messages[0].Text, run: fr.RunLLM,
+					interruptible: frames.Interruptible(fr),
+				})
+			case *frames.ExternalFunctionCallsStartedFrame:
+				started = append(started, fr)
+			case *frames.ExternalFunctionCallInProgressFrame:
+				reported = append(reported, "in progress "+fr.FunctionName)
+			case *frames.ExternalFunctionCallResultFrame:
+				reported = append(reported, "result "+fr.FunctionName)
+			}
+		}
+
+		if len(results) != 1 || results[0].Result != `{"backend":"idle","status":"delegated"}` ||
+			results[0].Properties == nil || results[0].Properties.RunLLM == nil || !*results[0].Properties.RunLLM {
+			t.Errorf("delegate settled with %+v", results)
+		}
+		// A message queued while the bot speaks waits behind the speech; an
+		// interruption must not drop it on the way to the aggregator.
+		//
+		// The note and the record of the call are both silent, and come from two
+		// places: the call is relayed as it passes the backend's aggregator, the note
+		// when the turn's end is reported, which happens off that path. Either may
+		// arrive first; the spoken result comes after both.
+		silent := []appendedMessage{
+			{frames.RoleDeveloper, "Backend (note): Let me check.", false, false},
+			{frames.RoleDeveloper, "Backend (working): get_weather(location='Seattle')", false, false},
+		}
+		spoken := appendedMessage{
+			frames.RoleDeveloper, "Backend: It's 62 and raining.\n\n" + BackendMessageRelayInstruction, true, false,
+		}
+		if len(appended) != 3 || !slices.Contains(appended[:2], silent[0]) || !slices.Contains(appended[:2], silent[1]) ||
+			appended[2] != spoken {
+			t.Errorf("appended %+v, want %+v in either order, then %+v", appended, silent, spoken)
+		}
+		// The backend's own call reached the frontend's pipeline as a report only.
+		if len(started) != 1 || len(started[0].FunctionCalls) != 1 ||
+			started[0].FunctionCalls[0].FunctionName != "get_weather" {
+			t.Errorf("started %+v", started)
+		}
+		if !slices.Equal(reported, []string{"in progress get_weather", "result get_weather"}) {
+			t.Errorf("reported %v", reported)
+		}
+	})
 }
 
 // TestALocalBackendIsAddedBeforeTheFrontendStarts checks the backend worker is
 // added before the frontend starts, since the frontend can delegate as soon as
 // it gets the StartFrame.
 func TestALocalBackendIsAddedBeforeTheFrontendStarts(t *testing.T) {
-	backend := weatherBackend(t, scriptedRun{text: "Done."})
-	frontend := newDelegatingFrontend("")
-	var addedFirst bool
-	frontend.onStart = func() { addedFirst = backend.Parent() != "" }
-	service, err := New(Config{Frontend: frontend, Backend: backend})
-	if err != nil {
-		t.Fatal(err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		backend := weatherBackend(t, scriptedRun{text: "Done."})
+		frontend := newDelegatingFrontend("")
+		var addedFirst bool
+		frontend.onStart = func() { addedFirst = backend.Parent() != "" }
+		service, err := New(Config{Frontend: frontend, Backend: backend})
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	runService(t, service, nil)
+		runService(t, service, nil)
 
-	if !addedFirst {
-		t.Error("the frontend started before the backend was added")
-	}
+		if !addedFirst {
+			t.Error("the frontend started before the backend was added")
+		}
+	})
 }
 
 // callsFromLLM pairs scripted tool calls with the conversation they were made in.

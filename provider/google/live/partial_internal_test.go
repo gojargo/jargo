@@ -13,6 +13,7 @@ import (
 // Text streamed before a barge-in reaches the conversation even though the
 // frames closing the turn are still held waiting for an idle status.
 func TestPartialAssistantMessageSurvivesInterruption(t *testing.T) {
+	t.Parallel()
 	// The frames the service pushes while streaming a reply that is cut short:
 	// transcript chunks arrive, the turn's completion is held because the
 	// status is IN_PROGRESS, then the user barges in.

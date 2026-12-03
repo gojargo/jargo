@@ -120,6 +120,7 @@ func reportedUsage(t *testing.T, replies ...string) []frames.LLMTokenUsage {
 // they send the counts, and a running total repeated on every chunk must not
 // be reported as many times as it arrives.
 func TestSnapshotsAreReportedOnceAsAFinalTotal(t *testing.T) {
+	t.Parallel()
 	reported := reportedUsage(t, sseStream(
 		usageChunk(20, 5, 0, 0),
 		usageChunk(20, 12, 0, 0),
@@ -138,6 +139,7 @@ func TestSnapshotsAreReportedOnceAsAFinalTotal(t *testing.T) {
 // TestUsageIsReportedWhenTheResponseIsInterrupted checks a completion cut off
 // part way still reports the last snapshot it saw: the tokens were spent.
 func TestUsageIsReportedWhenTheResponseIsInterrupted(t *testing.T) {
+	t.Parallel()
 	// No terminating [DONE], and the connection drops after the chunks.
 	reported := reportedUsage(t,
 		"data: "+usageChunk(20, 5, 0, 0)+"\n\ndata: "+usageChunk(20, 12, 0, 0)+"\n\n\x00",
@@ -154,6 +156,7 @@ func TestUsageIsReportedWhenTheResponseIsInterrupted(t *testing.T) {
 // TestCachedAndReasoningCountsReachTheReport checks the snapshot is reported
 // whole, so every count the provider sent survives.
 func TestCachedAndReasoningCountsReachTheReport(t *testing.T) {
+	t.Parallel()
 	reported := reportedUsage(t, sseStream(usageChunk(20, 30, 15, 8)))
 
 	if len(reported) != 1 {
@@ -172,6 +175,7 @@ func TestCachedAndReasoningCountsReachTheReport(t *testing.T) {
 // folded into the prompt count they would be priced wrong; and the provider's
 // own totals stay exactly as sent.
 func TestCacheWriteCountsReachTheReport(t *testing.T) {
+	t.Parallel()
 	reported := reportedUsage(t, sseStream(
 		`{"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":30,"total_tokens":50,`+
 			`"prompt_tokens_details":{"cached_tokens":12,"cache_write_tokens":8},`+
@@ -197,6 +201,7 @@ func TestCacheWriteCountsReachTheReport(t *testing.T) {
 // without prompt caching, which sends no cache-write count, is reported with
 // that count absent rather than as a zero that looks measured.
 func TestAProviderThatSendsNoCacheWriteFieldStillReports(t *testing.T) {
+	t.Parallel()
 	reported := reportedUsage(t, sseStream(usageChunk(20, 30, 0, 0)))
 
 	if len(reported) != 1 {
@@ -212,6 +217,7 @@ func TestAProviderThatSendsNoCacheWriteFieldStillReports(t *testing.T) {
 // connection open for the rest of the call. Every OpenAI-compatible provider
 // streams through this one path.
 func TestTheStreamIsClosedWhenTheTurnIsCanceled(t *testing.T) {
+	t.Parallel()
 	closed := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
@@ -248,6 +254,7 @@ func TestTheStreamIsClosedWhenTheTurnIsCanceled(t *testing.T) {
 // TestACompletionWithoutUsageReportsNothing checks a stream carrying no counts
 // produces no metrics rather than a report of zeros.
 func TestACompletionWithoutUsageReportsNothing(t *testing.T) {
+	t.Parallel()
 	if reported := reportedUsage(t, sseStream(contentChunk("hi"))); len(reported) != 0 {
 		t.Errorf("reports = %+v, want none", reported)
 	}
@@ -256,6 +263,7 @@ func TestACompletionWithoutUsageReportsNothing(t *testing.T) {
 // TestALaterCompletionDoesNotInheritEarlierUsage checks each completion starts
 // from a clean slate, so the counts of one turn are not billed to the next.
 func TestALaterCompletionDoesNotInheritEarlierUsage(t *testing.T) {
+	t.Parallel()
 	reported := reportedUsage(t, sseStream(usageChunk(20, 30, 0, 0)), sseStream(contentChunk("hi")))
 
 	if len(reported) != 1 {
@@ -267,6 +275,7 @@ func TestALaterCompletionDoesNotInheritEarlierUsage(t *testing.T) {
 // choice reaches the endpoint in whichever shape it was given, and that a
 // conversation which gave none sends none, leaving the endpoint's default.
 func TestToolChoiceIsSentAsTheConversationGivesIt(t *testing.T) {
+	t.Parallel()
 	tools := []frames.Tool{{Name: "get_weather", Description: "weather"}}
 	send := func(t *testing.T, convo *frames.LLMContext) map[string]any {
 		t.Helper()
@@ -317,6 +326,7 @@ func TestToolChoiceIsSentAsTheConversationGivesIt(t *testing.T) {
 // TestServiceTierIsSentWhenSet checks the tier reaches an endpoint that offers
 // them and is left off otherwise.
 func TestServiceTierIsSentWhenSet(t *testing.T) {
+	t.Parallel()
 	srv := newLLMServer(t, sseStream(contentChunk("ok")))
 	generate(t, srv, LLMConfig{APIKey: "k", ServiceTier: "flex"})
 	if srv.body["service_tier"] != "flex" {
@@ -334,6 +344,7 @@ func TestServiceTierIsSentWhenSet(t *testing.T) {
 // arrive as valid JSON is not reported: nothing downstream could act on them,
 // and the handler's own failure would read to the model as the tool failing.
 func TestUnparsableToolArgumentsAreDropped(t *testing.T) {
+	t.Parallel()
 	c := &toolCoalescer{calls: map[int]*toolAccumulator{}}
 	sink := &fakeSink{}
 
@@ -355,6 +366,7 @@ func TestUnparsableToolArgumentsAreDropped(t *testing.T) {
 // start in time is abandoned and asked again, and that the second attempt is not
 // held to the same bound.
 func TestRetryOnTimeoutAsksAgainUnbounded(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var attempts int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -404,6 +416,7 @@ func TestRetryOnTimeoutAsksAgainUnbounded(t *testing.T) {
 // reported as a timeout, which is the failure a switcher fails over on rather
 // than an error like any other.
 func TestATimeoutIsReportedAsOne(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		<-r.Context().Done()
@@ -423,6 +436,7 @@ func TestATimeoutIsReportedAsOne(t *testing.T) {
 // instruction it was given ahead of the conversation's own, its own bound on the
 // answer, and the text handed straight back.
 func TestRunInferenceAnswersOnce(t *testing.T) {
+	t.Parallel()
 	var body map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -474,6 +488,7 @@ func TestRunInferenceAnswersOnce(t *testing.T) {
 // TestRunInferenceReportsAFailedRequest checks an endpoint that refuses the
 // request is reported rather than read as an empty answer.
 func TestRunInferenceReportsAFailedRequest(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		_, _ = w.Write([]byte(`{"error":"slow down"}`))
@@ -489,6 +504,7 @@ func TestRunInferenceReportsAFailedRequest(t *testing.T) {
 // TestServiceRunsOneShotInferences checks the service satisfies the interface a
 // summarizer or a judge asks for.
 func TestServiceRunsOneShotInferences(t *testing.T) {
+	t.Parallel()
 	var _ llm.Inferencer = (*LLMService)(nil)
 }
 
@@ -497,6 +513,7 @@ func TestServiceRunsOneShotInferences(t *testing.T) {
 // tools as a streamed turn does: a conversation holding a tool exchange is only
 // valid alongside the tools it used.
 func TestRunInferenceSendsTheServiceInstructionAndTools(t *testing.T) {
+	t.Parallel()
 	var body map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -528,6 +545,7 @@ func TestRunInferenceSendsTheServiceInstructionAndTools(t *testing.T) {
 // with no max_completion_tokens field is given an inference's bound in
 // max_tokens, and never sent the field, even when the config sets it.
 func TestRunInferenceBoundOnAnEndpointWithoutMaxCompletionTokens(t *testing.T) {
+	t.Parallel()
 	var body map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -557,6 +575,7 @@ func TestRunInferenceBoundOnAnEndpointWithoutMaxCompletionTokens(t *testing.T) {
 // TestRetriesAServerErrorAsTheSDKDoes checks a completion the endpoint fails
 // with a server error is sent again rather than lost.
 func TestRetriesAServerErrorAsTheSDKDoes(t *testing.T) {
+	t.Parallel()
 	var requests int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests++

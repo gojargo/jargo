@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -44,26 +45,28 @@ func (r *raiser) ProcessFrame(ctx context.Context, f frames.Frame, dir processor
 // TestPipelineStartedReportsTheStartFrame checks the started handler runs once
 // the StartFrame has crossed the whole pipeline, which is what "ready" means.
 func TestPipelineStartedReportsTheStartFrame(t *testing.T) {
-	var (
-		mu    sync.Mutex
-		calls int
-	)
-	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{})
-	event.On(&task.Registry, pipeline.EventPipelineStarted, func(_ context.Context, _ *frames.StartFrame) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			mu    sync.Mutex
+			calls int
+		)
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{})
+		event.On(&task.Registry, pipeline.EventPipelineStarted, func(_ context.Context, _ *frames.StartFrame) {
+			mu.Lock()
+			calls++
+			mu.Unlock()
+		})
+
+		done := runTask(t, task)
+		task.StopWhenDone()
+		waitDone(t, done)
+
 		mu.Lock()
-		calls++
-		mu.Unlock()
+		defer mu.Unlock()
+		if calls != 1 {
+			t.Errorf("OnPipelineStarted called %d times, want 1", calls)
+		}
 	})
-
-	done := runTask(t, task)
-	task.StopWhenDone()
-	waitDone(t, done)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if calls != 1 {
-		t.Errorf("OnPipelineStarted called %d times, want 1", calls)
-	}
 }
 
 // TestPipelineErrorReportsBothKinds checks every error frame reaching the start
@@ -198,44 +201,46 @@ func TestReachedFilterSelectsFrames(t *testing.T) {
 // TestAddReachedFilterWidensTheSelection checks two consumers of one task can
 // each ask for their own frames without knowing about each other.
 func TestAddReachedFilterWidensTheSelection(t *testing.T) {
-	var (
-		mu   sync.Mutex
-		seen []frames.Frame
-	)
-	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.FrameTypes(&frames.TextFrame{}),
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			mu   sync.Mutex
+			seen []frames.Frame
+		)
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.FrameTypes(&frames.TextFrame{}),
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			seen = append(seen, f)
+			mu.Unlock()
+		})
+		task.AddReachedDownstreamFilter(pipeline.FrameTypes(&frames.EndFrame{}))
+
+		done := runTask(t, task)
+		task.QueueFrame(frames.NewTextFrame("hello"))
+		task.StopWhenDone()
+		waitDone(t, done)
+
 		mu.Lock()
-		seen = append(seen, f)
-		mu.Unlock()
-	})
-	task.AddReachedDownstreamFilter(pipeline.FrameTypes(&frames.EndFrame{}))
-
-	done := runTask(t, task)
-	task.QueueFrame(frames.NewTextFrame("hello"))
-	task.StopWhenDone()
-	waitDone(t, done)
-
-	mu.Lock()
-	defer mu.Unlock()
-	var sawText, sawEnd, sawStart bool
-	for _, f := range seen {
-		switch f.(type) {
-		case *frames.TextFrame:
-			sawText = true
-		case *frames.EndFrame:
-			sawEnd = true
-		case *frames.StartFrame:
-			sawStart = true
+		defer mu.Unlock()
+		var sawText, sawEnd, sawStart bool
+		for _, f := range seen {
+			switch f.(type) {
+			case *frames.TextFrame:
+				sawText = true
+			case *frames.EndFrame:
+				sawEnd = true
+			case *frames.StartFrame:
+				sawStart = true
+			}
 		}
-	}
-	if !sawText || !sawEnd {
-		t.Errorf("frames reported = %v, want both the text and the end", seen)
-	}
-	if sawStart {
-		t.Errorf("frames reported = %v, want the StartFrame left out", seen)
-	}
+		if !sawText || !sawEnd {
+			t.Errorf("frames reported = %v, want both the text and the end", seen)
+		}
+		if sawStart {
+			t.Errorf("frames reported = %v, want the StartFrame left out", seen)
+		}
+	})
 }
 
 // heartbeatEater drops every heartbeat, so none reaches the end of the
@@ -263,288 +268,304 @@ func (h *heartbeatEater) ProcessFrame(ctx context.Context, f frames.Frame, dir p
 // TestHeartbeatsCrossThePipeline checks heartbeats are sent once the pipeline is
 // up and arrive at the far end, and that they stop when the run does.
 func TestHeartbeatsCrossThePipeline(t *testing.T) {
-	var (
-		mu    sync.Mutex
-		beats int
-	)
-	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.FrameTypes(&frames.HeartbeatFrame{}),
-		Params: pipeline.Params{
-			EnableHeartbeats: true,
-			HeartbeatPeriod:  20 * time.Millisecond,
-		},
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, _ frames.Frame) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			mu    sync.Mutex
+			beats int
+		)
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.FrameTypes(&frames.HeartbeatFrame{}),
+			Params: pipeline.Params{
+				EnableHeartbeats: true,
+				HeartbeatPeriod:  20 * time.Millisecond,
+			},
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, _ frames.Frame) {
+			mu.Lock()
+			beats++
+			mu.Unlock()
+		})
+
+		done := runTask(t, task)
+		time.Sleep(150 * time.Millisecond)
+		task.StopWhenDone()
+		waitDone(t, done)
+
 		mu.Lock()
-		beats++
+		got := beats
 		mu.Unlock()
+		if got < 3 {
+			t.Errorf("heartbeats reaching the end = %d, want at least 3", got)
+		}
+
+		// The run is over, so the pusher must have stopped with it.
+		time.Sleep(80 * time.Millisecond)
+		mu.Lock()
+		after := beats
+		mu.Unlock()
+		if after != got {
+			t.Errorf("heartbeats kept arriving after the run ended: %d then %d", got, after)
+		}
 	})
-
-	done := runTask(t, task)
-	time.Sleep(150 * time.Millisecond)
-	task.StopWhenDone()
-	waitDone(t, done)
-
-	mu.Lock()
-	got := beats
-	mu.Unlock()
-	if got < 3 {
-		t.Errorf("heartbeats reaching the end = %d, want at least 3", got)
-	}
-
-	// The run is over, so the pusher must have stopped with it.
-	time.Sleep(80 * time.Millisecond)
-	mu.Lock()
-	after := beats
-	mu.Unlock()
-	if after != got {
-		t.Errorf("heartbeats kept arriving after the run ended: %d then %d", got, after)
-	}
 }
 
 // TestHeartbeatTimeoutKeepsReporting checks a stalled pipeline is reported over
 // and over rather than once: one still stuck a while later is still worth
 // hearing about.
 func TestHeartbeatTimeoutKeepsReporting(t *testing.T) {
-	var (
-		mu      sync.Mutex
-		reports int
-	)
-	enough := make(chan struct{})
-	var once sync.Once
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			mu      sync.Mutex
+			reports int
+		)
+		enough := make(chan struct{})
+		var once sync.Once
 
-	task := pipeline.NewWorker(pipeline.New(newHeartbeatEater()), pipeline.WorkerConfig{
-		Params: pipeline.Params{
-			EnableHeartbeats:        true,
-			HeartbeatPeriod:         10 * time.Millisecond,
-			HeartbeatMonitorTimeout: 40 * time.Millisecond,
-		},
-	})
-	event.OnSignal(&task.Registry, pipeline.EventHeartbeatTimeout, func(context.Context) {
-		mu.Lock()
-		reports++
-		done := reports >= 2
-		mu.Unlock()
-		if done {
-			once.Do(func() { close(enough) })
+		task := pipeline.NewWorker(pipeline.New(newHeartbeatEater()), pipeline.WorkerConfig{
+			Params: pipeline.Params{
+				EnableHeartbeats:        true,
+				HeartbeatPeriod:         10 * time.Millisecond,
+				HeartbeatMonitorTimeout: 40 * time.Millisecond,
+			},
+		})
+		event.OnSignal(&task.Registry, pipeline.EventHeartbeatTimeout, func(context.Context) {
+			mu.Lock()
+			reports++
+			done := reports >= 2
+			mu.Unlock()
+			if done {
+				once.Do(func() { close(enough) })
+			}
+		})
+
+		runDone := runTask(t, task)
+		select {
+		case <-enough:
+		case <-time.After(3 * time.Second):
+			mu.Lock()
+			got := reports
+			mu.Unlock()
+			t.Fatalf("heartbeat timeout reported %d times, want it to keep reporting", got)
 		}
+
+		task.StopWhenDone()
+		waitDone(t, runDone)
 	})
-
-	runDone := runTask(t, task)
-	select {
-	case <-enough:
-	case <-time.After(3 * time.Second):
-		mu.Lock()
-		got := reports
-		mu.Unlock()
-		t.Fatalf("heartbeat timeout reported %d times, want it to keep reporting", got)
-	}
-
-	task.StopWhenDone()
-	waitDone(t, runDone)
 }
 
 // TestIdlePipelineIsCanceled checks a pipeline that goes quiet is reported and
 // canceled, which is what keeps an abandoned session from running forever.
 func TestIdlePipelineIsCanceled(t *testing.T) {
-	var (
-		mu       sync.Mutex
-		reports  int
-		finished frames.Frame
-	)
-	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
-		IdleTimeout: 80 * time.Millisecond,
-	})
-	event.OnSignal(&task.Registry, pipeline.EventIdleTimeout, func(context.Context) {
-		mu.Lock()
-		reports++
-		mu.Unlock()
-	})
-	event.On(&task.Registry, pipeline.EventPipelineFinished, func(_ context.Context, f frames.Frame) {
-		mu.Lock()
-		finished = f
-		mu.Unlock()
-	})
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			mu       sync.Mutex
+			reports  int
+			finished frames.Frame
+		)
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			IdleTimeout: 80 * time.Millisecond,
+		})
+		event.OnSignal(&task.Registry, pipeline.EventIdleTimeout, func(context.Context) {
+			mu.Lock()
+			reports++
+			mu.Unlock()
+		})
+		event.On(&task.Registry, pipeline.EventPipelineFinished, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			finished = f
+			mu.Unlock()
+		})
 
-	done := runTask(t, task)
-	waitDone(t, done)
+		done := runTask(t, task)
+		waitDone(t, done)
 
-	mu.Lock()
-	defer mu.Unlock()
-	if reports != 1 {
-		t.Errorf("OnIdleTimeout called %d times, want 1", reports)
-	}
-	if _, ok := finished.(*frames.CancelFrame); !ok {
-		t.Errorf("run ended with %v, want a CancelFrame", finished)
-	}
+		mu.Lock()
+		defer mu.Unlock()
+		if reports != 1 {
+			t.Errorf("OnIdleTimeout called %d times, want 1", reports)
+		}
+		if _, ok := finished.(*frames.CancelFrame); !ok {
+			t.Errorf("run ended with %v, want a CancelFrame", finished)
+		}
+	})
 }
 
 // TestIdleTimeoutCanLeaveTheRunAlone checks a caller can hear about the quiet
 // and decide for itself, and that it keeps hearing about it.
 func TestIdleTimeoutCanLeaveTheRunAlone(t *testing.T) {
-	var (
-		mu      sync.Mutex
-		reports int
-	)
-	enough := make(chan struct{})
-	var once sync.Once
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			mu      sync.Mutex
+			reports int
+		)
+		enough := make(chan struct{})
+		var once sync.Once
 
-	no := false
-	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
-		IdleTimeout:         50 * time.Millisecond,
-		CancelOnIdleTimeout: &no,
-	})
-	event.OnSignal(&task.Registry, pipeline.EventIdleTimeout, func(context.Context) {
-		mu.Lock()
-		reports++
-		done := reports >= 2
-		mu.Unlock()
-		if done {
-			once.Do(func() { close(enough) })
+		no := false
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			IdleTimeout:         50 * time.Millisecond,
+			CancelOnIdleTimeout: &no,
+		})
+		event.OnSignal(&task.Registry, pipeline.EventIdleTimeout, func(context.Context) {
+			mu.Lock()
+			reports++
+			done := reports >= 2
+			mu.Unlock()
+			if done {
+				once.Do(func() { close(enough) })
+			}
+		})
+
+		done := runTask(t, task)
+		select {
+		case <-enough:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the idle pipeline was reported once and then went unwatched")
 		}
+		if task.HasFinished() {
+			t.Error("the task was canceled despite CancelOnIdleTimeout being false")
+		}
+
+		task.StopWhenDone()
+		waitDone(t, done)
 	})
-
-	done := runTask(t, task)
-	select {
-	case <-enough:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the idle pipeline was reported once and then went unwatched")
-	}
-	if task.HasFinished() {
-		t.Error("the task was canceled despite CancelOnIdleTimeout being false")
-	}
-
-	task.StopWhenDone()
-	waitDone(t, done)
 }
 
 // TestActivityKeepsThePipelineAlive checks the frames that count as activity
 // hold the idle timeout off.
 func TestActivityKeepsThePipelineAlive(t *testing.T) {
-	var (
-		mu      sync.Mutex
-		reports int
-	)
-	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
-		IdleTimeout: 100 * time.Millisecond,
-	})
-	event.OnSignal(&task.Registry, pipeline.EventIdleTimeout, func(context.Context) {
-		mu.Lock()
-		reports++
-		mu.Unlock()
-	})
-
-	done := runTask(t, task)
-	// Speak often enough that the pipeline is never quiet for a whole interval.
-	for range 8 {
-		task.QueueFrame(&frames.BotSpeakingFrame{
-			BaseSystemFrame: frames.NewBaseSystemFrame("BotSpeakingFrame"),
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			mu      sync.Mutex
+			reports int
+		)
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			IdleTimeout: 100 * time.Millisecond,
 		})
-		time.Sleep(30 * time.Millisecond)
-	}
+		event.OnSignal(&task.Registry, pipeline.EventIdleTimeout, func(context.Context) {
+			mu.Lock()
+			reports++
+			mu.Unlock()
+		})
 
-	mu.Lock()
-	got := reports
-	mu.Unlock()
-	if got != 0 {
-		t.Errorf("OnIdleTimeout called %d times, want 0 while the bot was speaking", got)
-	}
+		done := runTask(t, task)
+		// Speak often enough that the pipeline is never quiet for a whole interval.
+		for range 8 {
+			task.QueueFrame(&frames.BotSpeakingFrame{
+				BaseSystemFrame: frames.NewBaseSystemFrame("BotSpeakingFrame"),
+			})
+			time.Sleep(30 * time.Millisecond)
+		}
 
-	task.StopWhenDone()
-	waitDone(t, done)
+		mu.Lock()
+		got := reports
+		mu.Unlock()
+		if got != 0 {
+			t.Errorf("OnIdleTimeout called %d times, want 0 while the bot was speaking", got)
+		}
+
+		task.StopWhenDone()
+		waitDone(t, done)
+	})
 }
 
 // TestStartMetadataRidesTheStartFrame checks the values a session is stamped
 // with reach every processor, which they do by traveling on the StartFrame.
 func TestStartMetadataRidesTheStartFrame(t *testing.T) {
-	var (
-		mu   sync.Mutex
-		seen map[string]any
-	)
-	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.FrameTypes(&frames.StartFrame{}),
-		Params: pipeline.Params{
-			StartMetadata: map[string]any{"call_id": "abc-123"},
-		},
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			mu   sync.Mutex
+			seen map[string]any
+		)
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.FrameTypes(&frames.StartFrame{}),
+			Params: pipeline.Params{
+				StartMetadata: map[string]any{"call_id": "abc-123"},
+			},
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			seen = f.Base().Metadata()
+			mu.Unlock()
+		})
+
+		done := runTask(t, task)
+		task.StopWhenDone()
+		waitDone(t, done)
+
 		mu.Lock()
-		seen = f.Base().Metadata()
-		mu.Unlock()
+		defer mu.Unlock()
+		if seen["call_id"] != "abc-123" {
+			t.Errorf("StartFrame metadata = %v, want it carrying call_id", seen)
+		}
 	})
-
-	done := runTask(t, task)
-	task.StopWhenDone()
-	waitDone(t, done)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if seen["call_id"] != "abc-123" {
-		t.Errorf("StartFrame metadata = %v, want it carrying call_id", seen)
-	}
 }
 
 // TestQueueFrameUpstreamEntersAtTheEnd checks a frame can be queued into the far
 // end of the pipeline, which is how a caller answers something the pipeline sent
 // it rather than starting something new.
 func TestQueueFrameUpstreamEntersAtTheEnd(t *testing.T) {
-	var (
-		mu   sync.Mutex
-		seen []string
-	)
-	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
-		ReachedUpstreamFilter:   pipeline.FrameTypes(&frames.TextFrame{}),
-		ReachedDownstreamFilter: pipeline.FrameTypes(&frames.StartFrame{}),
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
-		tf, ok := f.(*frames.TextFrame)
-		if !ok {
-			return
-		}
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			mu   sync.Mutex
+			seen []string
+		)
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			ReachedUpstreamFilter:   pipeline.FrameTypes(&frames.TextFrame{}),
+			ReachedDownstreamFilter: pipeline.FrameTypes(&frames.StartFrame{}),
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
+			tf, ok := f.(*frames.TextFrame)
+			if !ok {
+				return
+			}
+			mu.Lock()
+			seen = append(seen, tf.Text)
+			mu.Unlock()
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, _ frames.Frame) {})
+
+		done := runTask(t, task)
+		// Give the pipeline a moment to come up: a frame pushed before the
+		// StartFrame has crossed is dropped.
+		time.Sleep(100 * time.Millisecond)
+		task.QueueFrames([]frames.Frame{
+			frames.NewTextFrame("first"),
+			frames.NewTextFrame("second"),
+		}, processor.Upstream)
+		time.Sleep(100 * time.Millisecond)
+
+		task.StopWhenDone()
+		waitDone(t, done)
+
 		mu.Lock()
-		seen = append(seen, tf.Text)
-		mu.Unlock()
+		defer mu.Unlock()
+		if len(seen) != 2 || seen[0] != "first" || seen[1] != "second" {
+			t.Errorf("frames reaching the start = %v, want [first second]", seen)
+		}
 	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, _ frames.Frame) {})
-
-	done := runTask(t, task)
-	// Give the pipeline a moment to come up: a frame pushed before the
-	// StartFrame has crossed is dropped.
-	time.Sleep(100 * time.Millisecond)
-	task.QueueFrames([]frames.Frame{
-		frames.NewTextFrame("first"),
-		frames.NewTextFrame("second"),
-	}, processor.Upstream)
-	time.Sleep(100 * time.Millisecond)
-
-	task.StopWhenDone()
-	waitDone(t, done)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(seen) != 2 || seen[0] != "first" || seen[1] != "second" {
-		t.Errorf("frames reaching the start = %v, want [first second]", seen)
-	}
 }
 
 // TestTurnTrackingRunsWithoutTracing checks the turns are followed in a session
 // that is not traced, since where the turns fell is worth knowing either way.
 func TestTurnTrackingRunsWithoutTracing(t *testing.T) {
-	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{})
-	if task.TurnTracking() == nil {
-		t.Error("TurnTracking() = nil, want the turns followed in an untraced task")
-	}
-	if task.TurnTrace() != nil {
-		t.Error("TurnTrace() is set on a task that does not trace")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{})
+		if task.TurnTracking() == nil {
+			t.Error("TurnTracking() = nil, want the turns followed in an untraced task")
+		}
+		if task.TurnTrace() != nil {
+			t.Error("TurnTrace() is set on a task that does not trace")
+		}
 
-	off := false
-	quiet := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
-		EnableTurnTracking: &off,
+		off := false
+		quiet := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			EnableTurnTracking: &off,
+		})
+		if quiet.TurnTracking() != nil {
+			t.Error("TurnTracking() is set on a task that turned it off")
+		}
 	})
-	if quiet.TurnTracking() != nil {
-		t.Error("TurnTracking() is set on a task that turned it off")
-	}
 }
 
 // slowObserver takes its time over every frame, standing in for one that logs
@@ -573,40 +594,42 @@ func (o *slowObserver) count() int {
 // that is slow would otherwise put its own delay between every pair of
 // processors.
 func TestASlowObserverDoesNotHoldUpThePipeline(t *testing.T) {
-	slow := &slowObserver{delay: 50 * time.Millisecond}
+	synctest.Test(t, func(t *testing.T) {
+		slow := &slowObserver{delay: 50 * time.Millisecond}
 
-	arrived := make(chan struct{})
-	var once sync.Once
-	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
-		Observers:               []processor.Observer{slow},
-		ReachedDownstreamFilter: pipeline.FrameTypes(&frames.TextFrame{}),
+		arrived := make(chan struct{})
+		var once sync.Once
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Observers:               []processor.Observer{slow},
+			ReachedDownstreamFilter: pipeline.FrameTypes(&frames.TextFrame{}),
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, _ frames.Frame) {
+			once.Do(func() { close(arrived) })
+		})
+
+		done := runTask(t, task)
+		start := time.Now()
+		task.QueueFrame(frames.NewTextFrame("hello"))
+
+		select {
+		case <-arrived:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the frame never crossed the pipeline")
+		}
+
+		// The frame crosses several handovers. Reported inline, the slow observer
+		// would add its delay to each of them.
+		if elapsed := time.Since(start); elapsed > 40*time.Millisecond {
+			t.Errorf("the frame took %s to cross, want the slow observer kept off the path", elapsed)
+		}
+
+		// Kept off the frame path, but still reported to: it works through its queue
+		// on its own time while the pipeline runs.
+		waitFor(t, func() bool { return slow.count() > 0 }, "the slow observer to be reported to")
+
+		task.StopWhenDone()
+		waitDone(t, done)
 	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, _ frames.Frame) {
-		once.Do(func() { close(arrived) })
-	})
-
-	done := runTask(t, task)
-	start := time.Now()
-	task.QueueFrame(frames.NewTextFrame("hello"))
-
-	select {
-	case <-arrived:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the frame never crossed the pipeline")
-	}
-
-	// The frame crosses several handovers. Reported inline, the slow observer
-	// would add its delay to each of them.
-	if elapsed := time.Since(start); elapsed > 40*time.Millisecond {
-		t.Errorf("the frame took %s to cross, want the slow observer kept off the path", elapsed)
-	}
-
-	// Kept off the frame path, but still reported to: it works through its queue
-	// on its own time while the pipeline runs.
-	waitFor(t, func() bool { return slow.count() > 0 }, "the slow observer to be reported to")
-
-	task.StopWhenDone()
-	waitDone(t, done)
 }
 
 // stalledObserver holds up its first report until it is released, so everything
@@ -643,88 +666,96 @@ func (o *stalledObserver) count() int {
 // counting, and one that lost the start of a turn or the close of a tool call
 // would report a conversation that never happened.
 func TestAnObserverFarBehindLosesNothing(t *testing.T) {
-	stalled := newStalledObserver()
-	keeping := &slowObserver{}
+	synctest.Test(t, func(t *testing.T) {
+		stalled := newStalledObserver()
+		keeping := &slowObserver{}
 
-	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
-		Observers: []processor.Observer{stalled, keeping},
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Observers: []processor.Observer{stalled, keeping},
+		})
+
+		done := runTask(t, task)
+		// Enough frames that a queue with any bound on it would have to drop some.
+		const sent = 600
+		for i := range sent {
+			task.QueueFrame(frames.NewTextFrame(fmt.Sprintf("frame %d", i)))
+		}
+
+		// Released while the run is still going, so it catches up on the reports
+		// that piled up rather than on whatever survived the end of the run.
+		stalled.let()
+		waitFor(t, func() bool {
+			kept := keeping.count()
+			return kept > sent && stalled.count() == kept
+		}, "the observer that fell behind to catch up with the one that kept up")
+
+		task.StopWhenDone()
+		waitDone(t, done)
 	})
-
-	done := runTask(t, task)
-	// Enough frames that a queue with any bound on it would have to drop some.
-	const sent = 600
-	for i := range sent {
-		task.QueueFrame(frames.NewTextFrame(fmt.Sprintf("frame %d", i)))
-	}
-
-	// Released while the run is still going, so it catches up on the reports
-	// that piled up rather than on whatever survived the end of the run.
-	stalled.let()
-	waitFor(t, func() bool {
-		kept := keeping.count()
-		return kept > sent && stalled.count() == kept
-	}, "the observer that fell behind to catch up with the one that kept up")
-
-	task.StopWhenDone()
-	waitDone(t, done)
 }
 
 // TestAddObserverWhileRunning checks something built after the task can still
 // watch the frames going by.
 func TestAddObserverWhileRunning(t *testing.T) {
-	late := &slowObserver{}
-	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{})
+	synctest.Test(t, func(t *testing.T) {
+		late := &slowObserver{}
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{})
 
-	done := runTask(t, task)
-	task.AddObserver(late)
-	task.QueueFrame(frames.NewTextFrame("hello"))
+		done := runTask(t, task)
+		task.AddObserver(late)
+		task.QueueFrame(frames.NewTextFrame("hello"))
 
-	waitFor(t, func() bool { return late.count() > 0 },
-		"the observer added while running to be reported to")
+		waitFor(t, func() bool { return late.count() > 0 },
+			"the observer added while running to be reported to")
 
-	task.StopWhenDone()
-	waitDone(t, done)
+		task.StopWhenDone()
+		waitDone(t, done)
+	})
 }
 
 // TestRemoveObserverStopsReporting checks an observer dropped while the pipeline
 // runs hears nothing more, so a caller may release what it holds.
 func TestRemoveObserverStopsReporting(t *testing.T) {
-	watching := &slowObserver{}
-	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
-		Observers: []processor.Observer{watching},
+	synctest.Test(t, func(t *testing.T) {
+		watching := &slowObserver{}
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Observers: []processor.Observer{watching},
+		})
+
+		done := runTask(t, task)
+		task.QueueFrame(frames.NewTextFrame("before"))
+		waitFor(t, func() bool { return watching.count() > 0 }, "the observer to be reported to")
+
+		task.RemoveObserver(watching)
+		settled := watching.count()
+
+		task.QueueFrame(frames.NewTextFrame("after"))
+		task.StopWhenDone()
+		waitDone(t, done)
+
+		if got := watching.count(); got != settled {
+			t.Errorf("the removed observer saw %d reports, want the %d it had already", got, settled)
+		}
 	})
-
-	done := runTask(t, task)
-	task.QueueFrame(frames.NewTextFrame("before"))
-	waitFor(t, func() bool { return watching.count() > 0 }, "the observer to be reported to")
-
-	task.RemoveObserver(watching)
-	settled := watching.count()
-
-	task.QueueFrame(frames.NewTextFrame("after"))
-	task.StopWhenDone()
-	waitDone(t, done)
-
-	if got := watching.count(); got != settled {
-		t.Errorf("the removed observer saw %d reports, want the %d it had already", got, settled)
-	}
 }
 
 // TestRemoveObserverAfterTheRun checks dropping an observer once the run is over
 // is harmless, so a caller tidying up does not have to know whether the pipeline
 // stopped first.
 func TestRemoveObserverAfterTheRun(t *testing.T) {
-	watching := &slowObserver{}
-	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
-		Observers: []processor.Observer{watching},
+	synctest.Test(t, func(t *testing.T) {
+		watching := &slowObserver{}
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Observers: []processor.Observer{watching},
+		})
+
+		done := runTask(t, task)
+		task.StopWhenDone()
+		waitDone(t, done)
+
+		task.RemoveObserver(watching)
+		task.RemoveObserver(watching)
 	})
-
-	done := runTask(t, task)
-	task.StopWhenDone()
-	waitDone(t, done)
-
-	task.RemoveObserver(watching)
-	task.RemoveObserver(watching)
 }
 
 // startedObserver records the pipeline having started, and whether anything
@@ -763,98 +794,104 @@ func (o *startedObserver) counts() (starts, texts, early int) {
 // has started, once, and in order with the frames: it arrives before anything
 // the conversation queued behind the StartFrame.
 func TestPipelineStartedReachesObservers(t *testing.T) {
-	watching := &startedObserver{}
-	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
-		Observers: []processor.Observer{watching},
+	synctest.Test(t, func(t *testing.T) {
+		watching := &startedObserver{}
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Observers: []processor.Observer{watching},
+		})
+
+		done := runTask(t, task)
+		task.QueueFrame(frames.NewTextFrame("hello"))
+		waitFor(t, func() bool {
+			_, texts, _ := watching.counts()
+			return texts > 0
+		}, "the text frame to be reported")
+
+		task.StopWhenDone()
+		waitDone(t, done)
+
+		starts, _, early := watching.counts()
+		if starts != 1 {
+			t.Errorf("the pipeline started %d times, want 1", starts)
+		}
+		if early != 0 {
+			t.Errorf("%d frames were reported before the pipeline started", early)
+		}
 	})
-
-	done := runTask(t, task)
-	task.QueueFrame(frames.NewTextFrame("hello"))
-	waitFor(t, func() bool {
-		_, texts, _ := watching.counts()
-		return texts > 0
-	}, "the text frame to be reported")
-
-	task.StopWhenDone()
-	waitDone(t, done)
-
-	starts, _, early := watching.counts()
-	if starts != 1 {
-		t.Errorf("the pipeline started %d times, want 1", starts)
-	}
-	if early != 0 {
-		t.Errorf("%d frames were reported before the pipeline started", early)
-	}
 }
 
 // TestOnReachedDownstreamRegistersLateHandlers checks handlers can be added
 // after the task is built. Something that queues frames needs the task to queue
 // them on, so it cannot also have been passed to NewTask.
 func TestOnReachedDownstreamRegistersLateHandlers(t *testing.T) {
-	var (
-		mu    sync.Mutex
-		first []frames.Frame
-		later []frames.Frame
-	)
-	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.FrameTypes(&frames.TextFrame{}),
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		mu.Lock()
-		first = append(first, f)
-		mu.Unlock()
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		mu.Lock()
-		later = append(later, f)
-		mu.Unlock()
-	})
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			mu    sync.Mutex
+			first []frames.Frame
+			later []frames.Frame
+		)
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.FrameTypes(&frames.TextFrame{}),
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			first = append(first, f)
+			mu.Unlock()
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			later = append(later, f)
+			mu.Unlock()
+		})
 
-	done := runTask(t, task)
-	task.QueueFrame(frames.NewTextFrame("hello"))
-	task.StopWhenDone()
-	waitDone(t, done)
+		done := runTask(t, task)
+		task.QueueFrame(frames.NewTextFrame("hello"))
+		task.StopWhenDone()
+		waitDone(t, done)
 
-	mu.Lock()
-	defer mu.Unlock()
-	if len(first) != 1 || len(later) != 1 {
-		t.Fatalf("handlers saw %d and %d frames, want one each", len(first), len(later))
-	}
-	if first[0] != later[0] {
-		t.Error("the two handlers were given different frames")
-	}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(first) != 1 || len(later) != 1 {
+			t.Fatalf("handlers saw %d and %d frames, want one each", len(first), len(later))
+		}
+		if first[0] != later[0] {
+			t.Error("the two handlers were given different frames")
+		}
+	})
 }
 
 // TestSetReachedFilterReplacesTheSelection checks a filter set after the task
 // was built replaces the one it was built with, rather than widening it.
 func TestSetReachedFilterReplacesTheSelection(t *testing.T) {
-	var (
-		mu   sync.Mutex
-		seen []frames.Frame
-	)
-	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			mu   sync.Mutex
+			seen []frames.Frame
+		)
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			seen = append(seen, f)
+			mu.Unlock()
+		})
+		task.SetReachedDownstreamFilter(pipeline.FrameTypes(&frames.TextFrame{}))
+
+		done := runTask(t, task)
+		task.QueueFrame(frames.NewTextFrame("hello"))
+		task.StopWhenDone()
+		waitDone(t, done)
+
 		mu.Lock()
-		seen = append(seen, f)
-		mu.Unlock()
+		defer mu.Unlock()
+		if len(seen) != 1 {
+			t.Fatalf("frames reported = %v, want only the text frame", seen)
+		}
+		if _, ok := seen[0].(*frames.TextFrame); !ok {
+			t.Errorf("frames reported = %v, want only the text frame", seen)
+		}
 	})
-	task.SetReachedDownstreamFilter(pipeline.FrameTypes(&frames.TextFrame{}))
-
-	done := runTask(t, task)
-	task.QueueFrame(frames.NewTextFrame("hello"))
-	task.StopWhenDone()
-	waitDone(t, done)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(seen) != 1 {
-		t.Fatalf("frames reported = %v, want only the text frame", seen)
-	}
-	if _, ok := seen[0].(*frames.TextFrame); !ok {
-		t.Errorf("frames reported = %v, want only the text frame", seen)
-	}
 }
 
 // TestUpstreamReachedFiltersSelectWhatIsReported checks the same two controls on
@@ -924,67 +961,71 @@ func TestUpstreamReachedFiltersSelectWhatIsReported(t *testing.T) {
 // frames counting, a user who keeps talking would have the pipeline canceled out
 // from under them.
 func TestProviderTurnFramesKeepThePipelineAlive(t *testing.T) {
-	const (
-		idleTimeout    = 200 * time.Millisecond
-		activityPeriod = 50 * time.Millisecond
-	)
-	var (
-		mu      sync.Mutex
-		reports int
-	)
-	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
-		IdleTimeout:         idleTimeout,
-		CancelOnIdleTimeout: new(bool), // report the quiet, leave the run alone
-	})
-	event.OnSignal(&task.Registry, pipeline.EventIdleTimeout, func(context.Context) {
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			idleTimeout    = 200 * time.Millisecond
+			activityPeriod = 50 * time.Millisecond
+		)
+		var (
+			mu      sync.Mutex
+			reports int
+		)
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			IdleTimeout:         idleTimeout,
+			CancelOnIdleTimeout: new(bool), // report the quiet, leave the run alone
+		})
+		event.OnSignal(&task.Registry, pipeline.EventIdleTimeout, func(context.Context) {
+			mu.Lock()
+			reports++
+			mu.Unlock()
+		})
+
+		done := runTask(t, task)
+
+		// One user turn, driven entirely by the provider's own turn detection, that
+		// outlasts the idle timeout.
+		task.QueueFrame(frames.NewUserStartedSpeakingFrame())
+		for range 8 {
+			time.Sleep(activityPeriod)
+			task.QueueFrame(frames.NewInterimTranscriptionFrame("Hello jargo!", "cat", ""))
+		}
+		task.QueueFrame(frames.NewUserStoppedSpeakingFrame())
+
 		mu.Lock()
-		reports++
+		duringTurn := reports
 		mu.Unlock()
+		if duringTurn != 0 {
+			t.Errorf("OnIdleTimeout called %d times, want 0 while the user was speaking", duringTurn)
+		}
+
+		// The timeout still fires once the user goes quiet.
+		time.Sleep(idleTimeout * 3)
+		mu.Lock()
+		afterTurn := reports
+		mu.Unlock()
+		if afterTurn == 0 {
+			t.Error("OnIdleTimeout was never called once the user went quiet")
+		}
+
+		task.StopWhenDone()
+		waitDone(t, done)
 	})
-
-	done := runTask(t, task)
-
-	// One user turn, driven entirely by the provider's own turn detection, that
-	// outlasts the idle timeout.
-	task.QueueFrame(frames.NewUserStartedSpeakingFrame())
-	for range 8 {
-		time.Sleep(activityPeriod)
-		task.QueueFrame(frames.NewInterimTranscriptionFrame("Hello jargo!", "cat", ""))
-	}
-	task.QueueFrame(frames.NewUserStoppedSpeakingFrame())
-
-	mu.Lock()
-	duringTurn := reports
-	mu.Unlock()
-	if duringTurn != 0 {
-		t.Errorf("OnIdleTimeout called %d times, want 0 while the user was speaking", duringTurn)
-	}
-
-	// The timeout still fires once the user goes quiet.
-	time.Sleep(idleTimeout * 3)
-	mu.Lock()
-	afterTurn := reports
-	mu.Unlock()
-	if afterTurn == 0 {
-		t.Error("OnIdleTimeout was never called once the user went quiet")
-	}
-
-	task.StopWhenDone()
-	waitDone(t, done)
 }
 
 // TestFrameTypesSelectsTypesBuiltOnAnExemplar checks a filter naming a frame
 // type selects the frames whose types embed it too, and not unrelated ones.
 func TestFrameTypesSelectsTypesBuiltOnAnExemplar(t *testing.T) {
-	filter := pipeline.FrameTypes(&frames.TextFrame{})
-	for _, f := range []frames.Frame{
-		frames.NewTextFrame("a"), frames.NewLLMTextFrame("a"), frames.NewTranscriptionFrame("a", "u", "now"),
-	} {
-		if !filter(f) {
-			t.Errorf("FrameTypes(TextFrame) does not select %T", f)
+	synctest.Test(t, func(t *testing.T) {
+		filter := pipeline.FrameTypes(&frames.TextFrame{})
+		for _, f := range []frames.Frame{
+			frames.NewTextFrame("a"), frames.NewLLMTextFrame("a"), frames.NewTranscriptionFrame("a", "u", "now"),
+		} {
+			if !filter(f) {
+				t.Errorf("FrameTypes(TextFrame) does not select %T", f)
+			}
 		}
-	}
-	if filter(frames.NewEndFrame()) {
-		t.Error("FrameTypes(TextFrame) selected an EndFrame")
-	}
+		if filter(frames.NewEndFrame()) {
+			t.Error("FrameTypes(TextFrame) selected an EndFrame")
+		}
+	})
 }

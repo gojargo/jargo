@@ -149,6 +149,7 @@ func (r *transcriptionRun) pushed() string {
 // pushed cannot be marked finalized any more, so the confirmation is pushed as a
 // frame of its own.
 func TestEmptyFinalizeResponseFinalizesTheTranscriptBeforeIt(t *testing.T) {
+	t.Parallel()
 	endpoint := finalizingServer(t,
 		[]map[string]any{dgResults("Hello there.", true, false)},
 		[]map[string]any{dgResults("", true, true)})
@@ -170,6 +171,7 @@ func TestEmptyFinalizeResponseFinalizesTheTranscriptBeforeIt(t *testing.T) {
 }
 
 func TestFinalizeResponseWithTextFinalizesItsOwnTranscript(t *testing.T) {
+	t.Parallel()
 	endpoint := finalizingServer(t, nil, []map[string]any{
 		dgResults("Hello there.", true, true),
 		// Marks the end of what answers the finalize.
@@ -190,6 +192,7 @@ func TestFinalizeResponseWithTextFinalizesItsOwnTranscript(t *testing.T) {
 // A confirmation that arrives after the user spoke again belongs to no
 // utterance.
 func TestEmptyFinalizeResponseNobodyAskedForFinalizesNothing(t *testing.T) {
+	t.Parallel()
 	endpoint := finalizingServer(t, []map[string]any{
 		dgResults("", true, true),
 		// Marks the end of what the session sent.

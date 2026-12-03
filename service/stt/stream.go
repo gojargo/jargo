@@ -300,6 +300,23 @@ type Drainer interface {
 	Drain() (window time.Duration, err error)
 }
 
+// AudioBufferer is an optional interface a Connector implements when it keeps
+// the audio that arrives while no session is open, to send it on the next one,
+// rather than have it dropped. BufferAudio is handed that audio, at the rate
+// sessions are opened for. Audio held while a session is being replaced on
+// purpose is replayed by the service itself and does not reach it.
+type AudioBufferer interface {
+	BufferAudio(audio []byte)
+}
+
+// DrainTimeoutReporter is an optional interface a Drainer implements to report,
+// in its own words and at the level the provider gives it, a drain whose window
+// passed before the session finished. DrainTimedOut is called once the service
+// stops waiting. Without it the timeout is logged at debug level.
+type DrainTimeoutReporter interface {
+	DrainTimedOut()
+}
+
 // Stopper is an optional interface a Stream implements when the provider is to
 // be told the audio is over when the pipeline ends gracefully, and only then.
 // Stop is called on an EndFrame, before the session is torn down; a CancelFrame,
@@ -520,14 +537,6 @@ type StreamService struct {
 	// the rate of the audio it converts. Only the frame path uses them.
 	sendResampler *resample.Resampler
 	resampleFrom  int
-	// sendFailed records that the session refused the audio it was last given,
-	// which takes it out of use until the read loop replaces it. Writing on
-	// indefinitely is how a call goes quiet with nothing in the log to say
-	// whether the provider heard nothing or the audio never reached it, and
-	// repeating the send would repeat the warning for every 20ms of speech.
-	// What the session no longer takes is still audio the call submitted, so it
-	// still counts towards usage.
-	sendFailed bool
 	// sessionCancel ends the current session, replaced on every reconnect.
 	sessionCancel context.CancelFunc
 	// readCancel ends the read loop, and with it the whole connection. It
@@ -1047,16 +1056,25 @@ func (s *StreamService) drainSession() {
 	if window <= 0 {
 		return
 	}
+	timedOut := false
 	tasks.Await(func() {
 		timer := time.NewTimer(window)
 		defer timer.Stop()
 		select {
 		case <-task.Done():
 		case <-timer.C:
-			slog.Debug("the transcription session did not finish within its drain window",
-				"service", s.Name(), "window", window)
+			timedOut = true
 		}
 	})
+	if !timedOut {
+		return
+	}
+	if r, ok := stream.(DrainTimeoutReporter); ok {
+		s.callProvider(r.DrainTimedOut)
+		return
+	}
+	slog.Debug("the transcription session did not finish within its drain window",
+		"service", s.Name(), "window", window)
 }
 
 // ConnectWebsocket opens a transcription session. The read loop calls it for
@@ -1092,7 +1110,6 @@ func (s *StreamService) ConnectWebsocket(ctx context.Context) error {
 	s.mu.Lock()
 	s.stream = stream
 	s.sessionCancel = cancel
-	s.sendFailed = false
 	s.mu.Unlock()
 	// The base holds the session's connection, and aborts the one it replaces
 	// if that is still open.
@@ -1406,7 +1423,6 @@ func (s *StreamService) send(audio []byte) {
 		return
 	}
 	stream := s.stream
-	failed := s.sendFailed
 	// Stamped whether or not there is a session to send on: audio arriving is
 	// what says the call is not idle, and a session that opens a moment later
 	// has no catching up to do.
@@ -1417,20 +1433,19 @@ func (s *StreamService) send(audio []byte) {
 		s.audioBytes += int64(len(audio))
 	}
 	s.mu.Unlock()
-	if stream == nil || failed {
+	if stream == nil {
+		if b, ok := s.conn.(AudioBufferer); ok {
+			s.callProvider(func() { b.BufferAudio(audio) })
+		}
 		return
 	}
 	var err error
 	s.callProvider(func() { err = stream.Send(audio) })
 	if err != nil {
-		// The session is gone as far as the audio is concerned. Reopening it is
-		// the read loop's job, which the same failure ends; this only says so
-		// once, and stops feeding a session that is not listening.
+		// Only this audio is given up on. The next chunk is sent again, and
+		// reopening a session that is gone is the read loop's job.
 		slog.Warn("sending audio to the transcription session failed",
 			"service", s.Name(), "err", err)
-		s.mu.Lock()
-		s.sendFailed = true
-		s.mu.Unlock()
 		// A provider that reports a failed send has it pushed as an error too.
 		if r, ok := stream.(SendErrorReporter); ok {
 			s.PushError(context.Background(), r.SendErrorMessage(err), err)

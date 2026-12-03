@@ -3,6 +3,7 @@ package stt_test
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -89,9 +90,11 @@ func TestPublishedTTFS(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := publishedTTFS(t, tc.conn); got != tc.want {
-				t.Errorf("published TTFS = %v, want %v", got, tc.want)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				if got := publishedTTFS(t, tc.conn); got != tc.want {
+					t.Errorf("published TTFS = %v, want %v", got, tc.want)
+				}
+			})
 		})
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -63,33 +64,39 @@ func speak(t *testing.T, supported bool, texts ...string) []string {
 }
 
 func TestPronunciationsAreAppliedWhenTheProviderReadsThem(t *testing.T) {
-	if got := speak(t, true, "Visit Crete"); len(got) != 1 || got[0] != "VISIT <kriːt>" {
-		t.Fatalf("spoken = %q, want VISIT <kriːt>", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if got := speak(t, true, "Visit Crete"); len(got) != 1 || got[0] != "VISIT <kriːt>" {
+			t.Fatalf("spoken = %q, want VISIT <kriːt>", got)
+		}
+	})
 }
 
 // Other transforms still run, and the warning is logged once.
 func TestPronunciationsAreSkippedWhenTheProviderCannotReadThem(t *testing.T) {
-	var logs syncBuffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	synctest.Test(t, func(t *testing.T) {
+		var logs syncBuffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		t.Cleanup(func() { slog.SetDefault(prev) })
 
-	got := speak(t, false, "Visit Crete", "Crete again")
-	if len(got) != 2 || got[0] != "VISIT CRETE" || got[1] != "CRETE AGAIN" {
-		t.Fatalf("spoken = %q, want the words as written", got)
-	}
-	if n := strings.Count(logs.String(), "pronunciation markup"); n != 1 {
-		t.Fatalf("warned %d times, want once:\n%s", n, logs.String())
-	}
+		got := speak(t, false, "Visit Crete", "Crete again")
+		if len(got) != 2 || got[0] != "VISIT CRETE" || got[1] != "CRETE AGAIN" {
+			t.Fatalf("spoken = %q, want the words as written", got)
+		}
+		if n := strings.Count(logs.String(), "pronunciation markup"); n != 1 {
+			t.Fatalf("warned %d times, want once:\n%s", n, logs.String())
+		}
+	})
 }
 
 // A service whose provider takes no pronunciations speaks every word as written.
 func TestAServiceWithoutAFormatterPronouncesNothing(t *testing.T) {
-	base := tts.New("PlainTTS", &spacedSynth{})
-	tr := base.PronunciationTransformIPA(map[string]string{"Metformin": "mɛtˈfɔɹmɪn"})
-	got, err := tr.Transform(context.Background(), "Metformin", frames.AnyTextType)
-	if err != nil || got != "Metformin" {
-		t.Fatalf("got %q, %v; want the word as written", got, err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		base := tts.New("PlainTTS", &spacedSynth{})
+		tr := base.PronunciationTransformIPA(map[string]string{"Metformin": "mɛtˈfɔɹmɪn"})
+		got, err := tr.Transform(context.Background(), "Metformin", frames.AnyTextType)
+		if err != nil || got != "Metformin" {
+			t.Fatalf("got %q, %v; want the word as written", got, err)
+		}
+	})
 }

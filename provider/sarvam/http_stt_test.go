@@ -129,6 +129,7 @@ func onlyTranscript(t *testing.T, fs []frames.Frame) *frames.TranscriptionFrame 
 // TestHTTPSTTConfigValidate pins the models and modes the REST service takes:
 // the same as the WebSocket one.
 func TestHTTPSTTConfigValidate(t *testing.T) {
+	t.Parallel()
 	providertest.Configs(t, []providertest.ConfigCase{
 		{Name: "missing API key", Cfg: HTTPSTTConfig{}, Valid: false},
 		{Name: "API key only", Cfg: HTTPSTTConfig{APIKey: "k"}, Valid: true},
@@ -144,6 +145,7 @@ func TestHTTPSTTConfigValidate(t *testing.T) {
 // TestHTTPSTTDefaults checks an unconfigured service uses the latest model in
 // transcribe mode, with the language left to Sarvam.
 func TestHTTPSTTDefaults(t *testing.T) {
+	t.Parallel()
 	for _, model := range []string{"", "saaras:v3", "saaras:v4"} {
 		_, tr := buildHTTPSTT(HTTPSTTConfig{APIKey: "k", Model: model})
 		if tr.cfg.Mode != "transcribe" {
@@ -163,6 +165,7 @@ func TestHTTPSTTDefaults(t *testing.T) {
 // the model, the mode and Sarvam's auto-detect language, and its transcript
 // comes back in the language Sarvam detected, with the answer on it.
 func TestHTTPSTTYieldsTheTranscription(t *testing.T) {
+	t.Parallel()
 	f := &restServer{replies: []any{restReply("मेरा ऑर्डर कहाँ है", "hi-IN")}}
 	tr := httpSTTFor(t, f, HTTPSTTConfig{Model: "saaras:v3"})
 
@@ -191,6 +194,7 @@ func TestHTTPSTTYieldsTheTranscription(t *testing.T) {
 // mode are sent, Odia under Sarvam's own code, and no keyterms when none were
 // given.
 func TestHTTPSTTSendsTheConfiguredLanguageAndMode(t *testing.T) {
+	t.Parallel()
 	f := &restServer{replies: []any{restReply("hello", "en-IN")}}
 	tr := httpSTTFor(t, f, HTTPSTTConfig{Mode: "translate", Language: language.EnglishIN})
 	tf := onlyTranscript(t, runHTTPSTT(tr, 1))
@@ -216,6 +220,7 @@ func TestHTTPSTTSendsTheConfiguredLanguageAndMode(t *testing.T) {
 // TestHTTPSTTSendsKeyterms checks the keyterms go out as one form field
 // holding a JSON array.
 func TestHTTPSTTSendsKeyterms(t *testing.T) {
+	t.Parallel()
 	f := &restServer{replies: []any{restReply("hello", "")}}
 	runHTTPSTT(httpSTTFor(t, f, HTTPSTTConfig{Keyterms: []string{"Sarvam", "New Delhi"}}), 1)
 	var got []string
@@ -230,6 +235,7 @@ func TestHTTPSTTSendsKeyterms(t *testing.T) {
 // TestHTTPSTTSendsAShortSegmentWhole checks a segment within the limit is one
 // request.
 func TestHTTPSTTSendsAShortSegmentWhole(t *testing.T) {
+	t.Parallel()
 	f := &restServer{replies: []any{restReply("hello", "")}}
 	runHTTPSTT(httpSTTFor(t, f, HTTPSTTConfig{}), 30)
 	if reqs := f.got(); len(reqs) != 1 || wavSeconds(reqs[0].file) != 30 {
@@ -243,6 +249,7 @@ func wavSeconds(wav []byte) float64 { return float64(len(wav)-44) / 2 / 8000 }
 // TestHTTPSTTSplitsALongSegment checks a segment over the limit is sent in
 // pieces, whose transcripts are joined into one, in the language detected.
 func TestHTTPSTTSplitsALongSegment(t *testing.T) {
+	t.Parallel()
 	f := &restServer{replies: []any{
 		restReply("first part", "hi-IN"), restReply("second part", "hi-IN"), restReply("end", ""),
 	}}
@@ -266,6 +273,7 @@ func TestHTTPSTTSplitsALongSegment(t *testing.T) {
 // TestHTTPSTTFailedPieceYieldsAnError checks a piece that fails fails the
 // segment.
 func TestHTTPSTTFailedPieceYieldsAnError(t *testing.T) {
+	t.Parallel()
 	f := &restServer{replies: []any{restReply("first part", ""), http.StatusInternalServerError}}
 	got := runHTTPSTT(httpSTTFor(t, f, HTTPSTTConfig{}), 45)
 	if len(got) != 1 {
@@ -282,6 +290,7 @@ func TestHTTPSTTFailedPieceYieldsAnError(t *testing.T) {
 // with detection configured, and none for a code with no mapping, warned
 // about once.
 func TestHTTPSTTLanguageLabel(t *testing.T) {
+	t.Parallel()
 	f := &restServer{replies: []any{restReply("नमस्ते", "hi-IN")}}
 	tf := onlyTranscript(t, runHTTPSTT(httpSTTFor(t, f, HTTPSTTConfig{Language: language.EnglishIN}), 1))
 	if tf.Language != string(language.HindiIN) {
@@ -308,6 +317,7 @@ func TestHTTPSTTLanguageLabel(t *testing.T) {
 // TestHTTPSTTSkipsAnEmptyTranscript checks a segment with no words yields
 // nothing.
 func TestHTTPSTTSkipsAnEmptyTranscript(t *testing.T) {
+	t.Parallel()
 	f := &restServer{replies: []any{restReply("   ", "")}}
 	if got := runHTTPSTT(httpSTTFor(t, f, HTTPSTTConfig{}), 1); len(got) != 0 {
 		t.Errorf("yielded %v, want nothing", got)
@@ -317,6 +327,7 @@ func TestHTTPSTTSkipsAnEmptyTranscript(t *testing.T) {
 // TestHTTPSTTFailureYieldsAnError checks a refused request yields an error,
 // classified by its status.
 func TestHTTPSTTFailureYieldsAnError(t *testing.T) {
+	t.Parallel()
 	f := &restServer{replies: []any{http.StatusUnauthorized}}
 	got := runHTTPSTT(httpSTTFor(t, f, HTTPSTTConfig{}), 1)
 	if len(got) != 1 {
@@ -330,6 +341,7 @@ func TestHTTPSTTFailureYieldsAnError(t *testing.T) {
 // TestHTTPSTTRejectsAnUnsupportedModelUpdate checks an update naming a model
 // the REST endpoint does not offer is refused before it is applied.
 func TestHTTPSTTRejectsAnUnsupportedModelUpdate(t *testing.T) {
+	t.Parallel()
 	_, tr := buildHTTPSTT(HTTPSTTConfig{APIKey: "k"})
 	err := tr.PrepareSettings(&settings.STT{Model: settings.Set("saarika:v2.5")})
 	if !errors.Is(err, errHTTPSTTModel) || !strings.Contains(err.Error(), "saaras:v3, saaras:v4") {
@@ -343,6 +355,7 @@ func TestHTTPSTTRejectsAnUnsupportedModelUpdate(t *testing.T) {
 // TestHTTPSTTModelChangeKeepsTheMode checks a new model is used from the next
 // segment, in the mode the service was built with.
 func TestHTTPSTTModelChangeKeepsTheMode(t *testing.T) {
+	t.Parallel()
 	f := &restServer{replies: []any{restReply("hello", "")}}
 	tr := httpSTTFor(t, f, HTTPSTTConfig{Mode: "codemix", Model: "saaras:v3"})
 	if _, err := settings.Apply(tr.live, &settings.STT{Model: settings.Set("saaras:v4")}); err != nil {
@@ -357,6 +370,7 @@ func TestHTTPSTTModelChangeKeepsTheMode(t *testing.T) {
 // TestHTTPSTTPipelineEmitsAFinalizedTranscription checks a segment the VAD
 // delimits comes back as one finalized transcript, with its usage ahead of it.
 func TestHTTPSTTPipelineEmitsAFinalizedTranscription(t *testing.T) {
+	t.Parallel()
 	f := &restServer{replies: []any{restReply("chai aur samosa", "hi-IN")}}
 	svc := NewHTTPSTT(HTTPSTTConfig{APIKey: "k", URL: f.start(t), SampleRate: 16000})
 

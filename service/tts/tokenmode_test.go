@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -146,17 +147,19 @@ func spokenWords(down []frames.Frame) []string {
 // streaming tokens. It is a sentence of its own with no following token to
 // confirm its boundary, so without being finalized its words are never emitted.
 func TestIsolatedSpeakFrameFinalizesInTokenMode(t *testing.T) {
-	synth := &tokenStreamingSynth{wordTimes: [][]align.WordTiming{
-		{{Word: "hello", Offset: 0}, {Word: "world", Offset: 0.2}},
-	}}
-	speak := frames.NewTTSSpeakFrame("hello world")
-	speak.AppendToContext = false
+	synctest.Test(t, func(t *testing.T) {
+		synth := &tokenStreamingSynth{wordTimes: [][]align.WordTiming{
+			{{Word: "hello", Offset: 0}, {Word: "world", Offset: 0.2}},
+		}}
+		speak := frames.NewTTSSpeakFrame("hello world")
+		speak.AppendToContext = false
 
-	got := spokenWords(runTokenMode(t, synth, speak))
+		got := spokenWords(runTokenMode(t, synth, speak))
 
-	if strings.Join(got, "|") != "hello|world" {
-		t.Fatalf("words = %q, want [hello world]", got)
-	}
+		if strings.Join(got, "|") != "hello|world" {
+			t.Fatalf("words = %q, want [hello world]", got)
+		}
+	})
 }
 
 // TestTokenModeTracksTheWholeSentence covers a sentence streamed as two tokens.
@@ -164,149 +167,159 @@ func TestIsolatedSpeakFrameFinalizesInTokenMode(t *testing.T) {
 // frames grow across all of it, and its words reach the conversation even
 // though the response ends with no token after the sentence's last one.
 func TestTokenModeTracksTheWholeSentence(t *testing.T) {
-	synth := &tokenStreamingSynth{wordTimes: [][]align.WordTiming{
-		{{Word: "Hi", Offset: 0}},
-		{{Word: "there.", Offset: 0.2}},
-	}}
+	synctest.Test(t, func(t *testing.T) {
+		synth := &tokenStreamingSynth{wordTimes: [][]align.WordTiming{
+			{{Word: "Hi", Offset: 0}},
+			{{Word: "there.", Offset: 0.2}},
+		}}
 
-	down := runTokenMode(t, synth,
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewTextFrame("Hi"),
-		frames.NewTextFrame(" there."),
-		frames.NewLLMFullResponseEndFrame(),
-	)
+		down := runTokenMode(t, synth,
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewTextFrame("Hi"),
+			frames.NewTextFrame(" there."),
+			frames.NewLLMFullResponseEndFrame(),
+		)
 
-	var progress []*frames.AggregatedTextProgressFrame
-	var anchors []*frames.AggregatedTextFrame
-	for _, f := range down {
-		switch fr := f.(type) {
-		case *frames.AggregatedTextProgressFrame:
-			progress = append(progress, fr)
-		case *frames.AggregatedTextFrame:
-			if fr.TextType == frames.TextTypeSentence {
-				anchors = append(anchors, fr)
+		var progress []*frames.AggregatedTextProgressFrame
+		var anchors []*frames.AggregatedTextFrame
+		for _, f := range down {
+			switch fr := f.(type) {
+			case *frames.AggregatedTextProgressFrame:
+				progress = append(progress, fr)
+			case *frames.AggregatedTextFrame:
+				if fr.TextType == frames.TextTypeSentence {
+					anchors = append(anchors, fr)
+				}
 			}
 		}
-	}
-	if len(progress) != 2 {
-		t.Fatalf("%d progress frames, want 2", len(progress))
-	}
-	if progress[0].AccumulatedText != "Hi" || progress[0].RemainingText != " there." {
-		t.Fatalf("first progress = %q / %q", progress[0].AccumulatedText, progress[0].RemainingText)
-	}
-	if progress[1].AccumulatedText != "Hi there." || progress[1].RemainingText != "" {
-		t.Fatalf("second progress = %q / %q", progress[1].AccumulatedText, progress[1].RemainingText)
-	}
-	if len(anchors) != 1 || anchors[0].Text != "Hi there." || !anchors[0].WillBeSpoken {
-		t.Fatalf("sentence anchors = %v, want one for %q", anchors, "Hi there.")
-	}
-	if progress[0].SegmentID != anchors[0].ID() || progress[1].SegmentID != anchors[0].ID() {
-		t.Fatal("progress frames do not refer to the sentence anchor")
-	}
-	if got := strings.Join(spokenWords(down), " "); got != "Hi there." {
-		t.Fatalf("words = %q, want %q", got, "Hi there.")
-	}
-	// The words carry no spacing of their own, so the conversation puts it
-	// back between them.
-	if got := assembled(wordFrames(down)); got != "Hi there." {
-		t.Fatalf("the conversation assembles %q, want %q", got, "Hi there.")
-	}
+		if len(progress) != 2 {
+			t.Fatalf("%d progress frames, want 2", len(progress))
+		}
+		if progress[0].AccumulatedText != "Hi" || progress[0].RemainingText != " there." {
+			t.Fatalf("first progress = %q / %q", progress[0].AccumulatedText, progress[0].RemainingText)
+		}
+		if progress[1].AccumulatedText != "Hi there." || progress[1].RemainingText != "" {
+			t.Fatalf("second progress = %q / %q", progress[1].AccumulatedText, progress[1].RemainingText)
+		}
+		if len(anchors) != 1 || anchors[0].Text != "Hi there." || !anchors[0].WillBeSpoken {
+			t.Fatalf("sentence anchors = %v, want one for %q", anchors, "Hi there.")
+		}
+		if progress[0].SegmentID != anchors[0].ID() || progress[1].SegmentID != anchors[0].ID() {
+			t.Fatal("progress frames do not refer to the sentence anchor")
+		}
+		if got := strings.Join(spokenWords(down), " "); got != "Hi there." {
+			t.Fatalf("words = %q, want %q", got, "Hi there.")
+		}
+		// The words carry no spacing of their own, so the conversation puts it
+		// back between them.
+		if got := assembled(wordFrames(down)); got != "Hi there." {
+			t.Fatalf("the conversation assembles %q, want %q", got, "Hi there.")
+		}
+	})
 }
 
 // TestTokenModeSpeaksAnUnpunctuatedTrailingSentence covers a response whose
 // last sentence has no terminal punctuation. Nothing confirms its boundary, so
 // it is the end of the response that has to promote it.
 func TestTokenModeSpeaksAnUnpunctuatedTrailingSentence(t *testing.T) {
-	synth := &tokenStreamingSynth{wordTimes: [][]align.WordTiming{
-		{{Word: "Hello", Offset: 0}, {Word: "there.", Offset: 0.1}},
-		{{Word: "Sure", Offset: 0}},
-		{{Word: "thing", Offset: 0}},
-	}}
+	synctest.Test(t, func(t *testing.T) {
+		synth := &tokenStreamingSynth{wordTimes: [][]align.WordTiming{
+			{{Word: "Hello", Offset: 0}, {Word: "there.", Offset: 0.1}},
+			{{Word: "Sure", Offset: 0}},
+			{{Word: "thing", Offset: 0}},
+		}}
 
-	down := runTokenMode(t, synth,
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewTextFrame("Hello there. "),
-		frames.NewTextFrame("Sure "),
-		frames.NewTextFrame("thing"),
-		frames.NewLLMFullResponseEndFrame(),
-	)
+		down := runTokenMode(t, synth,
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewTextFrame("Hello there. "),
+			frames.NewTextFrame("Sure "),
+			frames.NewTextFrame("thing"),
+			frames.NewLLMFullResponseEndFrame(),
+		)
 
-	if got := strings.Join(spokenWords(down), " "); got != "Hello there. Sure thing" {
-		t.Fatalf("words = %q, want %q", got, "Hello there. Sure thing")
-	}
+		if got := strings.Join(spokenWords(down), " "); got != "Hello there. Sure thing" {
+			t.Fatalf("words = %q, want %q", got, "Hello there. Sure thing")
+		}
+	})
 }
 
 // TestTokenModeWithoutWordTimestampsRecordsEachSentenceOnce covers a provider
 // with no word timings streaming tokens. The sequencer records each sentence it
 // promotes, so the tokens it was built from are not recorded as well.
 func TestTokenModeWithoutWordTimestampsRecordsEachSentenceOnce(t *testing.T) {
-	convo := frames.NewLLMContext("")
-	pair := aggregators.New(convo)
-	base := tts.New("PlainTTS", &plainSynth{rate: 24000, chunk: []byte{1, 2, 3, 4}})
-	base.SetTextAggregator(ttstext.NewTokenAggregator())
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		pair := aggregators.New(convo)
+		base := tts.New("PlainTTS", &plainSynth{rate: 24000, chunk: []byte{1, 2, 3, 4}})
+		base.SetTextAggregator(ttstext.NewTokenAggregator())
 
-	runFrames(t, []frames.Frame{
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewLLMTextFrame("Hello"),
-		frames.NewLLMTextFrame(" there."),
-		frames.NewLLMFullResponseEndFrame(),
-	}, base, pair.Assistant())
+		runFrames(t, []frames.Frame{
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewLLMTextFrame("Hello"),
+			frames.NewLLMTextFrame(" there."),
+			frames.NewLLMFullResponseEndFrame(),
+		}, base, pair.Assistant())
 
-	msgs := convo.Messages()
-	if len(msgs) != 1 || msgs[0].Text != "Hello there." {
-		t.Fatalf("messages = %+v, want one assistant %q", msgs, "Hello there.")
-	}
+		msgs := convo.Messages()
+		if len(msgs) != 1 || msgs[0].Text != "Hello there." {
+			t.Fatalf("messages = %+v, want one assistant %q", msgs, "Hello there.")
+		}
+	})
 }
 
 // TestTokenModeAnnouncesEachUnitOnce checks a TTSSpeakFrame spoken in token mode
 // is announced once, by the sentence the tokens are gathered into, and the
 // spoken text names that announcement.
 func TestTokenModeAnnouncesEachUnitOnce(t *testing.T) {
-	synth := &tokenStreamingSynth{wordTimes: [][]align.WordTiming{
-		{{Word: "One", Offset: 0}, {Word: "moment,", Offset: 0.1}, {Word: "please.", Offset: 0.2}},
-	}}
-	down := runTokenMode(t, synth, frames.NewTTSSpeakFrame("One moment, please."))
+	synctest.Test(t, func(t *testing.T) {
+		synth := &tokenStreamingSynth{wordTimes: [][]align.WordTiming{
+			{{Word: "One", Offset: 0}, {Word: "moment,", Offset: 0.1}, {Word: "please.", Offset: 0.2}},
+		}}
+		down := runTokenMode(t, synth, frames.NewTTSSpeakFrame("One moment, please."))
 
-	var anchors []*frames.AggregatedTextFrame
-	var words []*frames.TTSTextFrame
-	for _, f := range down {
-		switch fr := f.(type) {
-		case *frames.AggregatedTextFrame:
-			if fr.WillBeSpoken {
-				anchors = append(anchors, fr)
+		var anchors []*frames.AggregatedTextFrame
+		var words []*frames.TTSTextFrame
+		for _, f := range down {
+			switch fr := f.(type) {
+			case *frames.AggregatedTextFrame:
+				if fr.WillBeSpoken {
+					anchors = append(anchors, fr)
+				}
+			case *frames.TTSTextFrame:
+				words = append(words, fr)
 			}
-		case *frames.TTSTextFrame:
-			words = append(words, fr)
 		}
-	}
-	if len(anchors) != 1 {
-		t.Fatalf("announcements = %d, want one", len(anchors))
-	}
-	for _, w := range words {
-		if w.SegmentID != anchors[0].ID() {
-			t.Errorf("word %q names segment %d, want the one announced (%d)", w.Text, w.SegmentID, anchors[0].ID())
+		if len(anchors) != 1 {
+			t.Fatalf("announcements = %d, want one", len(anchors))
 		}
-	}
+		for _, w := range words {
+			if w.SegmentID != anchors[0].ID() {
+				t.Errorf("word %q names segment %d, want the one announced (%d)", w.Text, w.SegmentID, anchors[0].ID())
+			}
+		}
+	})
 }
 
 // TestTokenModeAnnouncesNoTokenOnItsOwn checks streamed tokens are announced as
 // the sentence they make, never one by one.
 func TestTokenModeAnnouncesNoTokenOnItsOwn(t *testing.T) {
-	synth := &tokenStreamingSynth{wordTimes: [][]align.WordTiming{
-		{{Word: "Hi", Offset: 0}},
-		{{Word: "there.", Offset: 0.2}},
-	}}
-	down := runTokenMode(t, synth,
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewTextFrame("Hi"),
-		frames.NewTextFrame(" there."),
-		frames.NewLLMFullResponseEndFrame(),
-	)
-	for _, f := range down {
-		if a, ok := f.(*frames.AggregatedTextFrame); ok && a.WillBeSpoken && a.TextType == frames.TextTypeToken {
-			t.Errorf("a token was announced on its own: %q", a.Text)
+	synctest.Test(t, func(t *testing.T) {
+		synth := &tokenStreamingSynth{wordTimes: [][]align.WordTiming{
+			{{Word: "Hi", Offset: 0}},
+			{{Word: "there.", Offset: 0.2}},
+		}}
+		down := runTokenMode(t, synth,
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewTextFrame("Hi"),
+			frames.NewTextFrame(" there."),
+			frames.NewLLMFullResponseEndFrame(),
+		)
+		for _, f := range down {
+			if a, ok := f.(*frames.AggregatedTextFrame); ok && a.WillBeSpoken && a.TextType == frames.TextTypeToken {
+				t.Errorf("a token was announced on its own: %q", a.Text)
+			}
 		}
-	}
+	})
 }
 
 // TestSegmentAnnouncementPrecedesItsProgress checks, on the word-timestamp
@@ -314,56 +327,58 @@ func TestTokenModeAnnouncesNoTokenOnItsOwn(t *testing.T) {
 // progress frame, so it rides the transport's clock queue ahead of it rather
 // than waiting behind another context's audio.
 func TestSegmentAnnouncementPrecedesItsProgress(t *testing.T) {
-	synth := &tokenStreamingSynth{wordTimes: [][]align.WordTiming{
-		{{Word: "Comment", Offset: 0}, {Word: "ca", Offset: 0.1}, {Word: "va", Offset: 0.2}},
-		{{Word: "Bom", Offset: 0}, {Word: "jour", Offset: 0.1}},
-	}}
-	var mu sync.Mutex
-	var got []frames.Frame
-	task := pipeline.NewWorker(pipeline.New(tts.New("TimedTTS", synth)), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		mu.Lock()
-		got = append(got, f)
-		mu.Unlock()
-	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-	task.QueueFrames([]frames.Frame{frames.NewTTSSpeakFrame("Comment ca va"), frames.NewTTSSpeakFrame("Bom jour")})
-	time.Sleep(400 * time.Millisecond)
-	task.StopWhenDone()
-	<-runDone
-	synth.wg.Wait()
+	synctest.Test(t, func(t *testing.T) {
+		synth := &tokenStreamingSynth{wordTimes: [][]align.WordTiming{
+			{{Word: "Comment", Offset: 0}, {Word: "ca", Offset: 0.1}, {Word: "va", Offset: 0.2}},
+			{{Word: "Bom", Offset: 0}, {Word: "jour", Offset: 0.1}},
+		}}
+		var mu sync.Mutex
+		var got []frames.Frame
+		task := pipeline.NewWorker(pipeline.New(tts.New("TimedTTS", synth)), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			got = append(got, f)
+			mu.Unlock()
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		task.QueueFrames([]frames.Frame{frames.NewTTSSpeakFrame("Comment ca va"), frames.NewTTSSpeakFrame("Bom jour")})
+		time.Sleep(400 * time.Millisecond)
+		task.StopWhenDone()
+		<-runDone
+		synth.wg.Wait()
 
-	mu.Lock()
-	defer mu.Unlock()
-	anchors := map[uint64]int64{}
-	firstProgress := map[uint64]int64{}
-	for _, f := range got {
-		switch fr := f.(type) {
-		case *frames.AggregatedTextFrame:
-			if !fr.WillBeSpoken {
-				continue
-			}
-			pts, ok := fr.PTS()
-			if !ok {
-				t.Errorf("announcement %q carries no PTS", fr.Text)
-			}
-			anchors[fr.ID()] = pts
-		case *frames.AggregatedTextProgressFrame:
-			if _, seen := firstProgress[fr.SegmentID]; !seen {
-				pts, _ := fr.PTS()
-				firstProgress[fr.SegmentID] = pts
+		mu.Lock()
+		defer mu.Unlock()
+		anchors := map[uint64]int64{}
+		firstProgress := map[uint64]int64{}
+		for _, f := range got {
+			switch fr := f.(type) {
+			case *frames.AggregatedTextFrame:
+				if !fr.WillBeSpoken {
+					continue
+				}
+				pts, ok := fr.PTS()
+				if !ok {
+					t.Errorf("announcement %q carries no PTS", fr.Text)
+				}
+				anchors[fr.ID()] = pts
+			case *frames.AggregatedTextProgressFrame:
+				if _, seen := firstProgress[fr.SegmentID]; !seen {
+					pts, _ := fr.PTS()
+					firstProgress[fr.SegmentID] = pts
+				}
 			}
 		}
-	}
-	if len(anchors) != 2 {
-		t.Fatalf("announcements = %d, want two", len(anchors))
-	}
-	for id, pts := range anchors {
-		if first, ok := firstProgress[id]; ok && pts > first {
-			t.Errorf("segment %d announced at %d, after its first progress at %d", id, pts, first)
+		if len(anchors) != 2 {
+			t.Fatalf("announcements = %d, want two", len(anchors))
 		}
-	}
+		for id, pts := range anchors {
+			if first, ok := firstProgress[id]; ok && pts > first {
+				t.Errorf("segment %d announced at %d, after its first progress at %d", id, pts, first)
+			}
+		}
+	})
 }

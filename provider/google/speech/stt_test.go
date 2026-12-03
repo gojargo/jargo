@@ -91,6 +91,7 @@ func drained(s *sttStream) []stt.Result {
 // An interim goes out as an interim, and a final as a transcript that ends the
 // turn, labeled with the primary language.
 func TestGoogleFinalResultEmitsFinalizedTranscriptionFrame(t *testing.T) {
+	t.Parallel()
 	s := bareStream(t, 0)
 
 	err := s.processResponses(&responses{list: []*speechpb.StreamingRecognizeResponse{
@@ -131,6 +132,7 @@ func withoutRaw(rs []stt.Result) []stt.Result {
 // the final is produced by the call half-closing at the limit, so it arrives
 // after the limit and behind any interim still in flight.
 func TestGoogleResultsPastTheStreamingLimitReachThePipeline(t *testing.T) {
+	t.Parallel()
 	s := bareStream(t, StreamingLimit+time.Millisecond)
 
 	err := s.processResponses(&responses{list: []*speechpb.StreamingRecognizeResponse{
@@ -153,6 +155,7 @@ func TestGoogleResultsPastTheStreamingLimitReachThePipeline(t *testing.T) {
 // TestEmptyResultsAreSkipped checks a result with no alternative, or an empty
 // transcript, is not handed on.
 func TestEmptyResultsAreSkipped(t *testing.T) {
+	t.Parallel()
 	s := bareStream(t, 0)
 
 	err := s.processResponses(&responses{list: []*speechpb.StreamingRecognizeResponse{
@@ -171,6 +174,7 @@ func TestEmptyResultsAreSkipped(t *testing.T) {
 // TestAbortedCallIsReturned checks a call Google aborts for inactivity ends the
 // read with the abort, so the session replaces the call.
 func TestAbortedCallIsReturned(t *testing.T) {
+	t.Parallel()
 	s := bareStream(t, 0)
 	aborted := status.Error(codes.Aborted, "stream timed out")
 
@@ -183,6 +187,7 @@ func TestAbortedCallIsReturned(t *testing.T) {
 
 // A native adaptation message is accepted as is.
 func TestNormalizeSpeechAdaptationAcceptsNativeMessage(t *testing.T) {
+	t.Parallel()
 	adaptation := &speechpb.SpeechAdaptation{}
 
 	normalized, err := normalizeSpeechAdaptation(adaptation)
@@ -196,6 +201,7 @@ func TestNormalizeSpeechAdaptationAcceptsNativeMessage(t *testing.T) {
 
 // A single phrase set name is accepted.
 func TestNormalizeSpeechAdaptationAcceptsSinglePhraseSetString(t *testing.T) {
+	t.Parallel()
 	phraseSet := "projects/test/locations/global/phraseSets/support-terms"
 
 	normalized, err := normalizeSpeechAdaptation(map[string]any{"phrase_sets": phraseSet})
@@ -212,6 +218,7 @@ func TestNormalizeSpeechAdaptationAcceptsSinglePhraseSetString(t *testing.T) {
 
 // A single inline phrase set is accepted.
 func TestNormalizeSpeechAdaptationAcceptsSingleInlinePhraseSet(t *testing.T) {
+	t.Parallel()
 	normalized, err := normalizeSpeechAdaptation(map[string]any{
 		"phrase_sets": map[string]any{"phrases": []any{map[string]any{"value": "jargo"}}},
 	})
@@ -228,6 +235,7 @@ func TestNormalizeSpeechAdaptationAcceptsSingleInlinePhraseSet(t *testing.T) {
 
 // Phrase set names and inline phrase sets are both converted.
 func TestNormalizeSpeechAdaptationConvertsStringAndInlinePhraseSets(t *testing.T) {
+	t.Parallel()
 	normalized, err := normalizeSpeechAdaptation(map[string]any{
 		"phrase_sets": []any{
 			"projects/test/locations/global/phraseSets/catalog",
@@ -258,6 +266,7 @@ func TestNormalizeSpeechAdaptationConvertsStringAndInlinePhraseSets(t *testing.T
 
 // Invalid phrase set entries are refused.
 func TestNormalizeSpeechAdaptationRejectsInvalidPhraseSetEntries(t *testing.T) {
+	t.Parallel()
 	_, err := normalizeSpeechAdaptation(map[string]any{"phrase_sets": []any{123}})
 	if !errors.Is(err, errInvalidPhraseSet) {
 		t.Fatalf("normalizeSpeechAdaptation = %v, want errInvalidPhraseSet", err)
@@ -276,6 +285,7 @@ func invalidAdaptation() map[string]any {
 // The service is built without failing; the configuration is refused when it is
 // validated, which the service does when the pipeline starts.
 func TestGoogleSTTRejectsInvalidAdaptationDuringInitialization(t *testing.T) {
+	t.Parallel()
 	cfg := STTConfig{Credentials: testCredentials(), ProjectID: "p", Adaptation: invalidAdaptation()}
 
 	if err := cfg.Validate(); err == nil {
@@ -286,6 +296,7 @@ func TestGoogleSTTRejectsInvalidAdaptationDuringInitialization(t *testing.T) {
 // An update carrying an adaptation Google's API cannot represent is refused
 // before anything is stored.
 func TestGoogleSTTRejectsInvalidRuntimeAdaptationBeforeCommit(t *testing.T) {
+	t.Parallel()
 	r := runGoogleSTT(t, STTConfig{})
 	defer r.stop(t)
 
@@ -318,6 +329,7 @@ func connectedRecognitionConfig(t *testing.T, adaptation any, model string, deno
 
 // Connecting sends the adaptation for a model that supports it.
 func TestGoogleConnectSendsAdaptationForSupportingModels(t *testing.T) {
+	t.Parallel()
 	phraseSet := "projects/test/locations/global/phraseSets/catalog"
 	for _, model := range []string{"latest_long", "short", "chirp_2", "telephony_short"} {
 		config := connectedRecognitionConfig(t, map[string]any{"phrase_sets": []any{phraseSet}}, model, nil)
@@ -333,6 +345,7 @@ func TestGoogleConnectSendsAdaptationForSupportingModels(t *testing.T) {
 
 // Connecting leaves the adaptation out for the telephony model.
 func TestGoogleConnectOmitsAdaptationForTheTelephonyModel(t *testing.T) {
+	t.Parallel()
 	phraseSet := "projects/test/locations/global/phraseSets/catalog"
 	for _, model := range []string{"telephony", "TELEPHONY"} {
 		config := connectedRecognitionConfig(t, map[string]any{"phrase_sets": []any{phraseSet}}, model, nil)
@@ -345,6 +358,7 @@ func TestGoogleConnectOmitsAdaptationForTheTelephonyModel(t *testing.T) {
 
 // Connecting sends the denoiser config.
 func TestGoogleConnectSendsDenoiserConfig(t *testing.T) {
+	t.Parallel()
 	config := connectedRecognitionConfig(t, nil, "chirp_3", map[string]any{"denoise_audio": true})
 
 	if !config.GetDenoiserConfig().GetDenoiseAudio() {
@@ -354,6 +368,7 @@ func TestGoogleConnectSendsDenoiserConfig(t *testing.T) {
 
 // An unconfigured denoiser is left unset.
 func TestGoogleConnectLeavesDenoiserConfigUnsetWhenNotConfigured(t *testing.T) {
+	t.Parallel()
 	if config := connectedRecognitionConfig(t, nil, "", nil); config.GetDenoiserConfig() != nil {
 		t.Errorf("denoiser config = %v, want none", config.GetDenoiserConfig())
 	}
@@ -361,6 +376,7 @@ func TestGoogleConnectLeavesDenoiserConfigUnsetWhenNotConfigured(t *testing.T) {
 
 // An unconfigured adaptation is left unset.
 func TestGoogleConnectLeavesAdaptationUnsetWhenNotConfigured(t *testing.T) {
+	t.Parallel()
 	if config := connectedRecognitionConfig(t, nil, "", nil); config.GetAdaptation() != nil {
 		t.Errorf("adaptation = %v, want none", config.GetAdaptation())
 	}
@@ -370,6 +386,7 @@ func TestGoogleConnectLeavesAdaptationUnsetWhenNotConfigured(t *testing.T) {
 // default: LINEAR16 mono at the session's rate, US English, latest_long, with
 // automatic punctuation and interim results on.
 func TestRecognitionConfigDefaults(t *testing.T) {
+	t.Parallel()
 	cfg := STTConfig{Model: defaultSTTModel}
 	c := &sttConnector{cfg: cfg, live: newSTTSettings(cfg)}
 	config, err := c.streamingConfig(8000)
@@ -401,6 +418,7 @@ func TestRecognitionConfigDefaults(t *testing.T) {
 // replaces the languages, which are what a call opens with, rather than being
 // stored on its own.
 func TestLanguageUpdateReplacesTheLanguages(t *testing.T) {
+	t.Parallel()
 	store := newSTTSettings(STTConfig{Languages: []language.Language{language.EnglishUS, language.French}})
 
 	changed, err := settings.Apply(store, &settings.STT{Language: settings.Set("de-DE")})
@@ -425,6 +443,7 @@ func TestLanguageUpdateReplacesTheLanguages(t *testing.T) {
 // TestLanguageCodesResolveThroughTheTable checks the languages are named the
 // way Speech-to-Text V2 names them.
 func TestLanguageCodesResolveThroughTheTable(t *testing.T) {
+	t.Parallel()
 	c := &sttConnector{live: newSTTSettings(STTConfig{
 		Languages: []language.Language{language.Chinese, language.Hebrew, language.Portuguese},
 	})}
@@ -436,6 +455,7 @@ func TestLanguageCodesResolveThroughTheTable(t *testing.T) {
 // TestSTTConfigValidate checks credentials and a project are required, and the
 // project is read from a service-account key when not given.
 func TestSTTConfigValidate(t *testing.T) {
+	t.Parallel()
 	if err := (STTConfig{ProjectID: "p"}).Validate(); !errors.Is(err, ErrNoCredentials) {
 		t.Errorf("Validate() without credentials = %v, want ErrNoCredentials", err)
 	}
@@ -508,6 +528,7 @@ func recv(t *testing.T, s *sttStream) []stt.Result {
 // there is audio, with the recognizer path and the configuration first and the
 // audio after it, and that what Google answers comes back through Recv.
 func TestStreamingCallOpensWithTheRecognizerAndConfig(t *testing.T) {
+	t.Parallel()
 	s, fake := dialSTT(t, STTConfig{Location: "us", Languages: []language.Language{language.French}}, 0)
 
 	chunk := bytes.Repeat([]byte{1, 2}, 160)
@@ -542,6 +563,7 @@ func TestStreamingCallOpensWithTheRecognizerAndConfig(t *testing.T) {
 // TestNoCallOpensWithoutAudio checks the session waits for audio before it
 // opens a call, so an idle session is not aborted by Google for inactivity.
 func TestNoCallOpensWithoutAudio(t *testing.T) {
+	t.Parallel()
 	_, fake := dialSTT(t, STTConfig{}, 0)
 
 	select {
@@ -555,6 +577,7 @@ func TestNoCallOpensWithoutAudio(t *testing.T) {
 // is half-closed, its last results still come back, and the next call opens
 // with the configuration and carries on with the chunk that found the limit.
 func TestStreamingLimitReplacesTheCall(t *testing.T) {
+	t.Parallel()
 	s, fake := dialSTT(t, STTConfig{}, 200*time.Millisecond)
 
 	if err := s.Send([]byte{1, 1}); err != nil {
@@ -595,6 +618,7 @@ func TestStreamingLimitReplacesTheCall(t *testing.T) {
 // TestFailedCallIsReplaced checks a call that fails is followed by another,
 // carrying on with the audio.
 func TestFailedCallIsReplaced(t *testing.T) {
+	t.Parallel()
 	s, fake := dialSTT(t, STTConfig{}, 0)
 
 	if err := s.Send([]byte{1, 1}); err != nil {
@@ -623,6 +647,7 @@ func TestFailedCallIsReplaced(t *testing.T) {
 // TestCallGoogleEndsEndsTheSession checks a call Google ends before the limit
 // ends the session with io.EOF, which the service reconnects from.
 func TestCallGoogleEndsEndsTheSession(t *testing.T) {
+	t.Parallel()
 	s, fake := dialSTT(t, STTConfig{}, 0)
 
 	if err := s.Send([]byte{1, 1}); err != nil {
@@ -719,6 +744,7 @@ func (r *sttRun) stop(t *testing.T) {
 // and its answers come out of the service as an interim and then a finalized
 // transcript.
 func TestTranscriptsReachThePipeline(t *testing.T) {
+	t.Parallel()
 	r := runGoogleSTT(t, STTConfig{})
 	defer r.stop(t)
 

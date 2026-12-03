@@ -3,6 +3,7 @@ package tts_test
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -52,10 +53,12 @@ func TestTTSUsageFollowsTheUsageMetricsSwitch(t *testing.T) {
 		{"usage off, metrics on", true, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := usageOf(t, tts.New("FakeTTS", &usageSynth{}), tc.metrics, tc.usage, "Hello there.")
-			if (len(got) > 0) != tc.want {
-				t.Errorf("usage reported = %v, want %v", got, tc.want)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				got := usageOf(t, tts.New("FakeTTS", &usageSynth{}), tc.metrics, tc.usage, "Hello there.")
+				if (len(got) > 0) != tc.want {
+					t.Errorf("usage reported = %v, want %v", got, tc.want)
+				}
+			})
 		})
 	}
 }
@@ -63,29 +66,35 @@ func TestTTSUsageFollowsTheUsageMetricsSwitch(t *testing.T) {
 // TestTTSUsageIsReportedPerSentence checks each sentence sent to the provider
 // reports its own characters, rather than the reply reporting them once.
 func TestTTSUsageIsReportedPerSentence(t *testing.T) {
-	got := usageOf(t, tts.New("FakeTTS", &usageSynth{}), false, true, "One. ", "Three.")
-	if len(got) != 2 || got[0] != 4 || got[1] != 6 {
-		t.Errorf("usage = %v, want [4 6]: one report per sentence sent", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		got := usageOf(t, tts.New("FakeTTS", &usageSynth{}), false, true, "One. ", "Three.")
+		if len(got) != 2 || got[0] != 4 || got[1] != 6 {
+			t.Errorf("usage = %v, want [4 6]: one report per sentence sent", got)
+		}
+	})
 }
 
 // TestTTSUsageIsNotReportedForAProviderThatDoesNot checks the base reports no
 // usage of its own: a provider that does not report what it sends, reports
 // nothing.
 func TestTTSUsageIsNotReportedForAProviderThatDoesNot(t *testing.T) {
-	if got := usageOf(t, tts.New("FakeTTS", &toneSynth{}), false, true, "Hello there."); len(got) != 0 {
-		t.Errorf("usage = %v, want none", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if got := usageOf(t, tts.New("FakeTTS", &toneSynth{}), false, true, "Hello there."); len(got) != 0 {
+			t.Errorf("usage = %v, want none", got)
+		}
+	})
 }
 
 // TestTTSUsageStreamingTokensIsReportedOncePerReply checks that, streaming
 // tokens, the provider's per-call reports are skipped, and the reply's whole
 // text is reported once it ends.
 func TestTTSUsageStreamingTokensIsReportedOncePerReply(t *testing.T) {
-	svc := tts.New("FakeTTS", &usageSynth{})
-	svc.SetTextAggregator(ttstext.NewTokenAggregator())
-	got := usageOf(t, svc, false, true, "Hello", " there", ".")
-	if len(got) != 1 || got[0] != len("Hello there.") {
-		t.Errorf("usage = %v, want [%d]: the whole reply, once", got, len("Hello there."))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		svc := tts.New("FakeTTS", &usageSynth{})
+		svc.SetTextAggregator(ttstext.NewTokenAggregator())
+		got := usageOf(t, svc, false, true, "Hello", " there", ".")
+		if len(got) != 1 || got[0] != len("Hello there.") {
+			t.Errorf("usage = %v, want [%d]: the whole reply, once", got, len("Hello there."))
+		}
+	})
 }

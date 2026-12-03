@@ -13,7 +13,10 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/shared"
 	"github.com/gojargo/jargo/internal/validate"
+	"github.com/gojargo/jargo/retry"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/livekit/protocol/livekit"
 	lksdk "github.com/livekit/server-sdk-go/v2"
 	"github.com/pion/webrtc/v4"
@@ -40,10 +43,17 @@ type Config struct {
 	RoomName string `validate:"required_without=Token"`
 	// Identity is this participant's identity. Required without Token.
 	Identity string `validate:"required_without=Token"`
-	// AudioOutChannels is how many channels the bot's published audio track
-	// carries; 0 means one. Set it to the transport's AudioOutChannels.
-	AudioOutChannels int `validate:"omitempty,min=1,max=2"`
 }
+
+// Joining the room is tried connectAttempts times, waiting between attempts
+// with an exponential backoff of connectMultiplier seconds doubled per attempt,
+// kept between connectMinWait and connectMaxWait.
+const (
+	connectAttempts   = 3
+	connectMultiplier = 1.0
+	connectMinWait    = 4 * time.Second
+	connectMaxWait    = 10 * time.Second
+)
 
 // audioTrackName is the name the bot's audio track is published under.
 const audioTrackName = "jargo-audio"
@@ -51,13 +61,25 @@ const audioTrackName = "jargo-audio"
 // Validate reports whether the configuration is usable.
 func (c Config) Validate() error { return validate.Struct(c) }
 
-// Connection wraps a joined LiveKit room for one session. It owns the published
-// audio track and hands on every subscribed remote audio track, with the
-// participant publishing it. It is safe for concurrent use.
+// Connection is the transport's client for a LiveKit room. The transport's
+// input and output each connect it as they are set up and disconnect it as they
+// stop: the first to connect joins the room, and the last to disconnect leaves
+// it. It owns the published audio track and hands on every subscribed remote
+// audio track, with the participant publishing it. It is safe for concurrent
+// use.
 type Connection struct {
 	room       *lksdk.Room
 	localTrack *lksdk.LocalTrack
 
+	// joinRoom joins the room and publishes the bot's track. It is nil for a
+	// connection with no room to join.
+	joinRoom func() error
+	// cb is the room's callbacks, which every room joined is given.
+	cb *lksdk.RoomCallback
+	// connection counts the input and output holding the room joined.
+	connection shared.Resource
+
+	// mu guards room, localTrack and remoteAudio.
 	mu          sync.Mutex
 	remoteAudio *webrtc.TrackRemote
 	remoteCh    chan *webrtc.TrackRemote
@@ -73,9 +95,14 @@ type Connection struct {
 	dtmfHandler func(DTMFEvent)
 	pendingDTMF []DTMFEvent
 
-	// disconnectMu guards the disconnect handlers and whether the room has
-	// been reported disconnected, which happens once.
-	disconnectMu       sync.Mutex
+	// disconnectMu guards the disconnect handlers, whether the bot is in the
+	// room, and whether the room has been reported disconnected, which happens
+	// once.
+	disconnectMu sync.Mutex
+	// connected is set once the bot has joined the room and published its
+	// track, and cleared as it leaves: only a room the bot was in reports a
+	// disconnect.
+	connected          bool
 	beforeDisconnect   func()
 	disconnectHandler  func()
 	disconnected       bool
@@ -102,13 +129,10 @@ type Connection struct {
 	speakerPending bool
 }
 
-// Connect joins the configured room, publishes an Opus audio track, and returns
-// a Connection ready to be wrapped with NewTransport.
-func Connect(cfg Config) (*Connection, error) {
-	if err := cfg.Validate(); err != nil {
-		return nil, err
-	}
-
+// newConnection builds the client for the configured room, with the room's
+// events wired up, without joining it. audioOutChannels is how many channels the
+// bot's published track carries.
+func newConnection(cfg Config, audioOutChannels int) *Connection {
 	c := &Connection{
 		remoteCh: make(chan *webrtc.TrackRemote, 1),
 		closed:   make(chan struct{}),
@@ -150,54 +174,151 @@ func Connect(cfg Config) (*Connection, error) {
 		}
 		c.activeSpeakersChanged(identities)
 	}
-	cb.OnDisconnected = func() {
+	cb.OnDisconnected = c.roomDisconnected
+	c.cb = cb
+
+	c.joinRoom = func() error {
+		// A room of its own for every attempt, so one that failed partway
+		// leaves nothing behind for the next.
+		room := lksdk.NewRoom(c.cb)
+		var err error
+		if cfg.Token != "" {
+			err = room.JoinWithToken(cfg.URL, cfg.Token)
+		} else {
+			err = room.Join(cfg.URL, lksdk.ConnectInfo{
+				APIKey:              cfg.APIKey,
+				APISecret:           cfg.APISecret,
+				RoomName:            cfg.RoomName,
+				ParticipantIdentity: cfg.Identity,
+			})
+		}
+		if err != nil {
+			return err
+		}
+		track, err := lksdk.NewLocalSampleTrack(webrtc.RTPCodecCapability{
+			MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2,
+		})
+		if err != nil {
+			room.Disconnect()
+			return err
+		}
+		// The track is the bot's microphone, as voice front ends look for an
+		// agent's voice by that source.
+		opts := &lksdk.TrackPublicationOptions{
+			Name: audioTrackName, Source: livekit.TrackSource_MICROPHONE, Stereo: audioOutChannels == 2,
+		}
+		if _, err := room.LocalParticipant.PublishTrack(track, opts); err != nil {
+			// Undo the half-made connection, so the next attempt starts over.
+			room.Disconnect()
+			return err
+		}
+		c.mu.Lock()
+		c.room = room
+		c.localTrack = track
+		c.mu.Unlock()
+		return nil
+	}
+	return c
+}
+
+// roomDisconnected handles the room reporting it disconnected. A disconnect the
+// bot did not start (the server closing the room, say) is reported, once; one
+// from a room the bot never finished joining, or is leaving itself, is not.
+func (c *Connection) roomDisconnected() {
+	c.disconnectMu.Lock()
+	connected := c.connected
+	c.connected = false
+	c.disconnectMu.Unlock()
+	if !connected {
+		return
+	}
+	if c.closed != nil {
 		c.closeOnce.Do(func() { close(c.closed) })
-		c.reportDisconnected()
 	}
+	c.reportDisconnected()
+}
 
-	var room *lksdk.Room
-	var err error
-	if cfg.Token != "" {
-		room, err = lksdk.ConnectToRoomWithToken(cfg.URL, cfg.Token, cb)
-	} else {
-		room, err = lksdk.ConnectToRoom(cfg.URL, lksdk.ConnectInfo{
-			APIKey:              cfg.APIKey,
-			APISecret:           cfg.APISecret,
-			RoomName:            cfg.RoomName,
-			ParticipantIdentity: cfg.Identity,
-		}, cb)
-	}
-	if err != nil {
-		return nil, err
-	}
-	c.room = room
-
-	track, err := lksdk.NewLocalSampleTrack(webrtc.RTPCodecCapability{
-		MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2,
+// connect joins the room for one more holder. The first joins it, trying up to
+// connectAttempts times; the rest only count themselves in. The participants
+// already in the room are then reported as though each had just joined, since
+// the room reports only who joins after the bot does.
+func (c *Connection) connect(ctx context.Context) error {
+	return c.connection.Acquire(func() error {
+		if err := c.join(ctx); err != nil {
+			return err
+		}
+		c.disconnectMu.Lock()
+		c.connected = true
+		c.disconnectMu.Unlock()
+		room := c.Room()
+		if room == nil {
+			return nil
+		}
+		slog.Info("livekit: connected to the room", "identity", room.LocalParticipant.Identity())
+		var present []string
+		for _, p := range room.GetRemoteParticipants() {
+			present = append(present, p.Identity())
+		}
+		c.reportPresent(present)
+		return nil
 	})
-	if err != nil {
-		room.Disconnect()
-		return nil, err
-	}
-	// The track is the bot's microphone, as voice front ends look for an agent's
-	// voice by that source.
-	opts := &lksdk.TrackPublicationOptions{
-		Name: audioTrackName, Source: livekit.TrackSource_MICROPHONE, Stereo: cfg.AudioOutChannels == 2,
-	}
-	if _, err := room.LocalParticipant.PublishTrack(track, opts); err != nil {
-		room.Disconnect()
-		return nil, err
-	}
-	c.localTrack = track
+}
 
-	// Participants already in the room raise the same events as those who join
-	// later. The room reports only who joins after the bot does.
-	var present []string
-	for _, p := range room.GetRemoteParticipants() {
-		present = append(present, p.Identity())
+// join joins the room, trying up to connectAttempts times with a backoff
+// between attempts. A connection with no room to join has nothing to do.
+func (c *Connection) join(ctx context.Context) error {
+	if c.joinRoom == nil {
+		return nil
 	}
-	c.reportPresent(present)
-	return c, nil
+	var err error
+	for attempt := 1; attempt <= connectAttempts; attempt++ {
+		if attempt > 1 {
+			wait := retry.ExponentialBackoffTime(attempt-1, connectMinWait, connectMaxWait, connectMultiplier)
+			if sleepErr := tasks.Sleep(ctx, wait); sleepErr != nil {
+				return sleepErr
+			}
+		}
+		slog.Info("livekit: connecting to the room")
+		tasks.Await(func() { err = c.joinRoom() })
+		if err == nil {
+			return nil
+		}
+		slog.Error("livekit: error connecting to the room", "attempt", attempt, "err", err)
+	}
+	return err
+}
+
+// disconnect lets go of the room for one holder. The last leaves it: the
+// before-disconnect handler runs first, while the bot is still in the room, and
+// the disconnect is reported once it has left.
+func (c *Connection) disconnect() error {
+	return c.connection.Release(func() error {
+		c.disconnectMu.Lock()
+		connected := c.connected
+		before := c.beforeDisconnect
+		c.disconnectMu.Unlock()
+		if !connected {
+			return nil
+		}
+		slog.Info("livekit: disconnecting from the room")
+		if before != nil {
+			before()
+		}
+		// Marked disconnected before the room is left, so the room's own
+		// report of it is not a second one.
+		c.disconnectMu.Lock()
+		c.connected = false
+		c.disconnectMu.Unlock()
+		if c.closed != nil {
+			c.closeOnce.Do(func() { close(c.closed) })
+		}
+		if room := c.Room(); room != nil {
+			tasks.Await(room.Disconnect)
+		}
+		c.reportDisconnected()
+		slog.Info("livekit: disconnected from the room")
+		return nil
+	})
 }
 
 // reportPresent reports the participants who were in the room when the bot
@@ -308,12 +429,21 @@ func (c *Connection) RemoteAudioTrack(ctx context.Context) (*webrtc.TrackRemote,
 // Room is the LiveKit room the connection joined, for what the transport does
 // not cover itself: the room's participants, or the statistics of its
 // connection.
-func (c *Connection) Room() *lksdk.Room { return c.room }
+//
+// It is nil until the bot has joined the room.
+func (c *Connection) Room() *lksdk.Room {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.room
+}
 
 // WriteAudio sends one Opus packet on the published track. dur is the packet's
 // playback duration, used to advance RTP timestamps.
 func (c *Connection) WriteAudio(packet []byte, dur time.Duration) error {
-	return c.localTrack.WriteSample(media.Sample{Data: packet, Duration: dur}, nil)
+	c.mu.Lock()
+	track := c.localTrack
+	c.mu.Unlock()
+	return track.WriteSample(media.Sample{Data: packet, Duration: dur}, nil)
 }
 
 // OnMessage registers the handler for data messages received in the room. It is
@@ -406,11 +536,11 @@ func (c *Connection) SendDTMF(key frames.KeypadEntry) error {
 		slog.Warn("livekit: not sending an invalid DTMF key", "key", string(key))
 		return nil
 	}
-	return c.room.LocalParticipant.PublishDTMF(code, string(key))
+	return c.Room().LocalParticipant.PublishDTMF(code, string(key))
 }
 
 // OnBeforeDisconnect registers the handler run just before the bot leaves the
-// room on Close, while it is still connected.
+// room, while it is still connected.
 func (c *Connection) OnBeforeDisconnect(h func()) {
 	c.disconnectMu.Lock()
 	c.beforeDisconnect = h
@@ -451,10 +581,10 @@ func (c *Connection) reportDisconnected() {
 // the room. Participants that joined before a handler was set are reported
 // immediately, in order.
 //
-// Holding them matters here because the room is joined before the transport is
-// built: someone arriving in that window would otherwise go unreported. Someone
-// already in the room when the bot joined is reported the same way, as though
-// they had just joined.
+// Holding them matters here because the room is joined as the transport is set
+// up, before its input starts reading: someone arriving in that window would
+// otherwise go unreported. Someone already in the room when the bot joined is
+// reported the same way, as though they had just joined.
 func (c *Connection) OnParticipantConnected(h func(identity string)) {
 	c.partMu.Lock()
 	c.partHandler = h
@@ -550,26 +680,10 @@ func (c *Connection) activeSpeakersChanged(identities []string) {
 // SendMessage publishes an application message to the room, reliably, so the
 // messages arrive, and in the order they were sent.
 func (c *Connection) SendMessage(data []byte) error {
-	return c.room.LocalParticipant.PublishDataPacket(
+	return c.Room().LocalParticipant.PublishDataPacket(
 		&lksdk.UserDataPacket{Payload: data}, lksdk.WithDataPublishReliable(true),
 	)
 }
 
-// Done returns a channel closed when the room disconnects or Close is called.
+// Done returns a channel closed when the room disconnects or the bot leaves it.
 func (c *Connection) Done() <-chan struct{} { return c.closed }
-
-// Close leaves the room. The before-disconnect handler runs first, while the
-// bot is still in the room, and the disconnect is reported once it has left.
-func (c *Connection) Close() error {
-	c.disconnectMu.Lock()
-	before := c.beforeDisconnect
-	left := c.disconnected
-	c.disconnectMu.Unlock()
-	if before != nil && !left {
-		before()
-	}
-	c.closeOnce.Do(func() { close(c.closed) })
-	c.room.Disconnect()
-	c.reportDisconnected()
-	return nil
-}

@@ -124,6 +124,7 @@ func runSync(tr *syncTranscriber) []frames.Frame {
 // TestSyncDefaults checks an unconfigured service transcribes with the Sync
 // model in English, named the way AssemblyAI names it.
 func TestSyncDefaults(t *testing.T) {
+	t.Parallel()
 	_, tr := buildSyncSTT(SyncSTTConfig{APIKey: "k"})
 	if tr.live.Model.Or("") != "universal-3-6-pro" || tr.live.Language.Or("") != "en" {
 		t.Errorf("model %q, language %q", tr.live.Model.Or(""), tr.live.Language.Or(""))
@@ -139,6 +140,7 @@ func TestSyncDefaults(t *testing.T) {
 // TestSyncPostsTheAudioAndConfig checks a segment is posted as a WAV part with
 // the key, the model header and the declared language.
 func TestSyncPostsTheAudioAndConfig(t *testing.T) {
+	t.Parallel()
 	f := &syncServer{}
 	tr := syncFor(t, f, SyncSTTConfig{})
 	result, err := tr.transcribe(context.Background(), []byte("RIFF....WAVEfmt "))
@@ -163,6 +165,7 @@ func TestSyncPostsTheAudioAndConfig(t *testing.T) {
 // TestSyncModelRoutesTheRequest checks a configured model is the one the
 // request is routed with.
 func TestSyncModelRoutesTheRequest(t *testing.T) {
+	t.Parallel()
 	for _, model := range []string{"universal-3-5-pro", "assemblyai-stt-3-7"} {
 		f := &syncServer{}
 		runSync(syncFor(t, f, SyncSTTConfig{Model: model}))
@@ -174,6 +177,7 @@ func TestSyncModelRoutesTheRequest(t *testing.T) {
 
 // TestSyncConfig pins what the config part carries for each setting.
 func TestSyncConfig(t *testing.T) {
+	t.Parallel()
 	on := true
 	twelve := []language.Language{
 		language.English, language.Spanish, language.French, language.German, language.Italian,
@@ -235,6 +239,7 @@ func TestSyncConfig(t *testing.T) {
 // TestSyncConfigIsOmittedWhenNothingApplies checks no config part is sent when
 // no setting puts anything in it.
 func TestSyncConfigIsOmittedWhenNothingApplies(t *testing.T) {
+	t.Parallel()
 	f := &syncServer{}
 	tr := syncFor(t, f, SyncSTTConfig{})
 	tr.live.Language = settings.Cleared[string]()
@@ -247,6 +252,7 @@ func TestSyncConfigIsOmittedWhenNothingApplies(t *testing.T) {
 // TestSyncYieldsTheTranscription checks the transcript comes back with the
 // configured language and the answer, and a blank one yields nothing.
 func TestSyncYieldsTheTranscription(t *testing.T) {
+	t.Parallel()
 	f := &syncServer{body: map[string]any{"text": " Hello there ", "words": []any{}}}
 	got := runSync(syncFor(t, f, SyncSTTConfig{}))
 	tf, ok := onlyFrame(t, got).(*frames.TranscriptionFrame)
@@ -273,6 +279,7 @@ func onlyFrame(t *testing.T, fs []frames.Frame) frames.Frame {
 // TestSyncErrorDetails checks a refused request is yielded as an error naming
 // what the API said, in either of its error shapes.
 func TestSyncErrorDetails(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		status int
 		body   map[string]any
@@ -356,6 +363,7 @@ func runSyncPipelineThen(
 // TestSyncUsability checks a rejected key leaves the service unusable, and a
 // server error or a segment too long does not.
 func TestSyncUsability(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		status   int
 		category errclass.Category
@@ -381,6 +389,7 @@ func TestSyncUsability(t *testing.T) {
 // context and not its own, alongside the assistant's replies in the order
 // spoken.
 func TestSyncConversationContext(t *testing.T) {
+	t.Parallel()
 	f := &syncServer{}
 	tr := syncFor(t, f, SyncSTTConfig{})
 	runSync(tr)
@@ -398,6 +407,7 @@ func TestSyncConversationContext(t *testing.T) {
 // TestSyncContextCaps checks the oldest turns go first past either cap, a turn
 // longer than the character cap is kept alone, and blank turns are not kept.
 func TestSyncContextCaps(t *testing.T) {
+	t.Parallel()
 	two, ten := 2, 10
 	_, tr := buildSyncSTT(SyncSTTConfig{APIKey: "k", MaxContextTurns: &two})
 	for _, turn := range []string{"one", "two", "three"} {
@@ -429,6 +439,7 @@ func TestSyncContextCaps(t *testing.T) {
 // TestSyncContextOff checks zero turns turns the automatic context off, and an
 // explicit context is sent as it is and stops the buffering.
 func TestSyncContextOff(t *testing.T) {
+	t.Parallel()
 	zero := 0
 	f := &syncServer{}
 	tr := syncFor(t, f, SyncSTTConfig{MaxContextTurns: &zero})
@@ -452,6 +463,7 @@ func TestSyncContextOff(t *testing.T) {
 // TestSyncWarm checks the warm request goes to the warm path with the model
 // and no credentials, and a failed one is dropped.
 func TestSyncWarm(t *testing.T) {
+	t.Parallel()
 	f := &syncServer{}
 	tr := syncFor(t, f, SyncSTTConfig{})
 	tr.warm(context.Background())
@@ -472,6 +484,7 @@ func TestSyncWarm(t *testing.T) {
 // With pre-warming on, the run goes on once the warm has reached the server:
 // ending it first would have the cleanup cancel a warm still in flight.
 func TestSyncSpeechStartWarms(t *testing.T) {
+	t.Parallel()
 	for _, prewarm := range []bool{true, false} {
 		f := &syncServer{}
 		svc := NewSyncSTT(SyncSTTConfig{
@@ -509,6 +522,7 @@ func TestSyncSpeechStartWarms(t *testing.T) {
 // TestSyncAssistantTurnFeedsTheContext checks an assistant turn passing the
 // service lands in the context of the next request.
 func TestSyncAssistantTurnFeedsTheContext(t *testing.T) {
+	t.Parallel()
 	f := &syncServer{}
 	svc := NewSyncSTT(SyncSTTConfig{APIKey: "k", BaseURL: f.start(t), SampleRate: 16000})
 	runSyncPipeline(t, svc, frames.NewLLMContextAssistantTurnFrame("How can I help?", ""))
@@ -521,6 +535,7 @@ func TestSyncAssistantTurnFeedsTheContext(t *testing.T) {
 // TestSyncCleanupCancelsAPendingWarm checks a warm still in flight is canceled
 // when the service is cleaned up.
 func TestSyncCleanupCancelsAPendingWarm(t *testing.T) {
+	t.Parallel()
 	block := make(chan struct{})
 	f := &syncServer{}
 	transcribe := f.start(t)

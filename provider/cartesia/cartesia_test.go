@@ -18,6 +18,7 @@ func names(terms []expressive.ExpressionTerm) []string {
 }
 
 func TestCapabilities(t *testing.T) {
+	t.Parallel()
 	c := cartesia.ExpressionAdapter{}.Capabilities()
 	delivery := names(c.Delivery)
 
@@ -33,6 +34,7 @@ func TestCapabilities(t *testing.T) {
 }
 
 func TestEmotionFormattedWhereItChanges(t *testing.T) {
+	t.Parallel()
 	a := cartesia.ExpressionAdapter{}
 	for _, tt := range []struct {
 		delivery, previous []string
@@ -55,6 +57,7 @@ func TestEmotionFormattedWhereItChanges(t *testing.T) {
 }
 
 func TestSlowAndFastSetTheSpeedNotTheEmotion(t *testing.T) {
+	t.Parallel()
 	a := cartesia.ExpressionAdapter{}
 	delivery := names(a.Capabilities().Delivery)
 	if !slices.Contains(delivery, "slow") || !slices.Contains(delivery, "fast") {
@@ -78,6 +81,7 @@ func TestSlowAndFastSetTheSpeedNotTheEmotion(t *testing.T) {
 }
 
 func TestSoundsAndPauses(t *testing.T) {
+	t.Parallel()
 	a := cartesia.ExpressionAdapter{}
 	if got := a.FormatSound("laughter"); got != " [laughter] " {
 		t.Errorf("sound = %q", got)

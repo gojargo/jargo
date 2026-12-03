@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -82,71 +83,77 @@ func (l *fakeLLM) registeredTools() []string {
 // service is sent the conversation, so an inactive one would otherwise be out
 // of step with what the model is told it can call the moment it takes over.
 func TestLLMSwitcherSyncsToolsOnEveryMember(t *testing.T) {
-	a, b := newFakeLLM("A"), newFakeLLM("B")
-	sw, err := pipeline.NewLLMSwitcher([]pipeline.LLMMember{a, b}, pipeline.NewManualStrategy)
-	if err != nil {
-		t.Fatalf("NewLLMSwitcher: %v", err)
-	}
-
-	task, _, stop := runCollector(t, sw)
-	defer stop()
-
-	convo := frames.NewLLMContext("")
-	convo.SetTools([]frames.Tool{{Name: "book_table"}})
-	task.QueueFrame(frames.NewLLMContextFrame(convo))
-
-	waitFor(t, func() bool {
-		return len(a.syncedTools()) > 0 && len(b.syncedTools()) > 0
-	}, "both members to be synced with the advertised tools")
-
-	for _, l := range []*fakeLLM{a, b} {
-		got := l.syncedTools()
-		if len(got) == 0 || got[0] != "book_table" {
-			t.Errorf("%s synced tools = %v, want [book_table]", l.Name(), got)
+	synctest.Test(t, func(t *testing.T) {
+		a, b := newFakeLLM("A"), newFakeLLM("B")
+		sw, err := pipeline.NewLLMSwitcher([]pipeline.LLMMember{a, b}, pipeline.NewManualStrategy)
+		if err != nil {
+			t.Fatalf("NewLLMSwitcher: %v", err)
 		}
-	}
+
+		task, _, stop := runCollector(t, sw)
+		defer stop()
+
+		convo := frames.NewLLMContext("")
+		convo.SetTools([]frames.Tool{{Name: "book_table"}})
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+
+		waitFor(t, func() bool {
+			return len(a.syncedTools()) > 0 && len(b.syncedTools()) > 0
+		}, "both members to be synced with the advertised tools")
+
+		for _, l := range []*fakeLLM{a, b} {
+			got := l.syncedTools()
+			if len(got) == 0 || got[0] != "book_table" {
+				t.Errorf("%s synced tools = %v, want [book_table]", l.Name(), got)
+			}
+		}
+	})
 }
 
 // TestLLMSwitcherRegistersOnEveryMember checks a handler registered on the
 // switcher reaches every member, so a tool keeps working across a switch.
 func TestLLMSwitcherRegistersOnEveryMember(t *testing.T) {
-	a, b := newFakeLLM("A"), newFakeLLM("B")
-	sw, err := pipeline.NewLLMSwitcher([]pipeline.LLMMember{a, b}, pipeline.NewManualStrategy)
-	if err != nil {
-		t.Fatalf("NewLLMSwitcher: %v", err)
-	}
-
-	sw.RegisterFunction("book_table", func(context.Context, llm.FunctionCallParams) error { return nil })
-
-	for _, l := range []*fakeLLM{a, b} {
-		got := l.registeredTools()
-		if len(got) != 1 || got[0] != "book_table" {
-			t.Errorf("%s registered = %v, want [book_table]", l.Name(), got)
+	synctest.Test(t, func(t *testing.T) {
+		a, b := newFakeLLM("A"), newFakeLLM("B")
+		sw, err := pipeline.NewLLMSwitcher([]pipeline.LLMMember{a, b}, pipeline.NewManualStrategy)
+		if err != nil {
+			t.Fatalf("NewLLMSwitcher: %v", err)
 		}
-	}
+
+		sw.RegisterFunction("book_table", func(context.Context, llm.FunctionCallParams) error { return nil })
+
+		for _, l := range []*fakeLLM{a, b} {
+			got := l.registeredTools()
+			if len(got) != 1 || got[0] != "book_table" {
+				t.Errorf("%s registered = %v, want [book_table]", l.Name(), got)
+			}
+		}
+	})
 }
 
 // TestLLMSwitcherReportsTheActiveLLM checks the switcher tracks which model is
 // answering, and that switching moves it.
 func TestLLMSwitcherReportsTheActiveLLM(t *testing.T) {
-	a, b := newFakeLLM("A"), newFakeLLM("B")
-	sw, err := pipeline.NewLLMSwitcher([]pipeline.LLMMember{a, b}, pipeline.NewManualStrategy)
-	if err != nil {
-		t.Fatalf("NewLLMSwitcher: %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		a, b := newFakeLLM("A"), newFakeLLM("B")
+		sw, err := pipeline.NewLLMSwitcher([]pipeline.LLMMember{a, b}, pipeline.NewManualStrategy)
+		if err != nil {
+			t.Fatalf("NewLLMSwitcher: %v", err)
+		}
 
-	if got := sw.ActiveLLM(); got != a {
-		t.Errorf("ActiveLLM() = %v, want the first member", got)
-	}
-	if sw.Strategy().HandleFrame(frames.NewManuallySwitchServiceFrame(b), processor.Downstream) == nil {
-		t.Fatal("the switch to b was refused")
-	}
-	if got := sw.ActiveLLM(); got != b {
-		t.Errorf("ActiveLLM() after the switch = %v, want b", got)
-	}
-	if got := len(sw.LLMs()); got != 2 {
-		t.Errorf("LLMs() = %d members, want 2", got)
-	}
+		if got := sw.ActiveLLM(); got != a {
+			t.Errorf("ActiveLLM() = %v, want the first member", got)
+		}
+		if sw.Strategy().HandleFrame(frames.NewManuallySwitchServiceFrame(b), processor.Downstream) == nil {
+			t.Fatal("the switch to b was refused")
+		}
+		if got := sw.ActiveLLM(); got != b {
+			t.Errorf("ActiveLLM() after the switch = %v, want b", got)
+		}
+		if got := len(sw.LLMs()); got != 2 {
+			t.Errorf("LLMs() = %d members, want 2", got)
+		}
+	})
 }
 
 // errProviderRefused stands in for whatever a provider reports when it will
@@ -194,69 +201,73 @@ func (l *inferringLLM) asked() (*frames.LLMContext, llm.InferenceOptions) {
 // model is active, and that a member that cannot answer that way says so rather
 // than failing.
 func TestLLMSwitcherRunInference(t *testing.T) {
-	answering := newInferringLLM("Answering", "the answer", nil)
-	plain := newFakeLLM("Plain")
+	synctest.Test(t, func(t *testing.T) {
+		answering := newInferringLLM("Answering", "the answer", nil)
+		plain := newFakeLLM("Plain")
 
-	sw, err := pipeline.NewLLMSwitcher(
-		[]pipeline.LLMMember{answering, plain}, pipeline.NewManualStrategy)
-	if err != nil {
-		t.Fatalf("NewLLMSwitcher: %v", err)
-	}
+		sw, err := pipeline.NewLLMSwitcher(
+			[]pipeline.LLMMember{answering, plain}, pipeline.NewManualStrategy)
+		if err != nil {
+			t.Fatalf("NewLLMSwitcher: %v", err)
+		}
 
-	convo := frames.NewLLMContext("you are helpful")
-	opts := llm.InferenceOptions{MaxTokens: 64, SystemInstruction: "answer briefly"}
+		convo := frames.NewLLMContext("you are helpful")
+		opts := llm.InferenceOptions{MaxTokens: 64, SystemInstruction: "answer briefly"}
 
-	out, ok, err := sw.RunInference(context.Background(), convo, opts)
-	if err != nil {
-		t.Fatalf("RunInference: %v", err)
-	}
-	if !ok {
-		t.Fatal("RunInference reported the active model cannot answer off-pipeline")
-	}
-	if out != "the answer" {
-		t.Errorf("RunInference = %q, want the answer", out)
-	}
-	gotConvo, gotOpts := answering.asked()
-	if gotConvo != convo {
-		t.Error("the model was given a different conversation")
-	}
-	if !reflect.DeepEqual(gotOpts, opts) {
-		t.Errorf("the model was given options %+v, want %+v", gotOpts, opts)
-	}
+		out, ok, err := sw.RunInference(context.Background(), convo, opts)
+		if err != nil {
+			t.Fatalf("RunInference: %v", err)
+		}
+		if !ok {
+			t.Fatal("RunInference reported the active model cannot answer off-pipeline")
+		}
+		if out != "the answer" {
+			t.Errorf("RunInference = %q, want the answer", out)
+		}
+		gotConvo, gotOpts := answering.asked()
+		if gotConvo != convo {
+			t.Error("the model was given a different conversation")
+		}
+		if !reflect.DeepEqual(gotOpts, opts) {
+			t.Errorf("the model was given options %+v, want %+v", gotOpts, opts)
+		}
 
-	// Switching moves the inference to the model now answering, which here
-	// cannot answer off-pipeline at all.
-	if sw.Strategy().HandleFrame(frames.NewManuallySwitchServiceFrame(plain), processor.Downstream) == nil {
-		t.Fatal("the switch to plain was refused")
-	}
-	out, ok, err = sw.RunInference(context.Background(), convo, opts)
-	if err != nil {
-		t.Fatalf("RunInference after the switch: %v", err)
-	}
-	if ok {
-		t.Errorf("RunInference = (%q, true), want false for a model that cannot answer", out)
-	}
-	if out != "" {
-		t.Errorf("RunInference = %q, want no text when the model cannot answer", out)
-	}
+		// Switching moves the inference to the model now answering, which here
+		// cannot answer off-pipeline at all.
+		if sw.Strategy().HandleFrame(frames.NewManuallySwitchServiceFrame(plain), processor.Downstream) == nil {
+			t.Fatal("the switch to plain was refused")
+		}
+		out, ok, err = sw.RunInference(context.Background(), convo, opts)
+		if err != nil {
+			t.Fatalf("RunInference after the switch: %v", err)
+		}
+		if ok {
+			t.Errorf("RunInference = (%q, true), want false for a model that cannot answer", out)
+		}
+		if out != "" {
+			t.Errorf("RunInference = %q, want no text when the model cannot answer", out)
+		}
+	})
 }
 
 // TestLLMSwitcherRunInferenceReportsAnError checks a failure from the model is
 // passed back rather than swallowed, and still reports that the model tried.
 func TestLLMSwitcherRunInferenceReportsAnError(t *testing.T) {
-	failing := newInferringLLM("Failing", "", errProviderRefused)
+	synctest.Test(t, func(t *testing.T) {
+		failing := newInferringLLM("Failing", "", errProviderRefused)
 
-	sw, err := pipeline.NewLLMSwitcher([]pipeline.LLMMember{failing}, pipeline.NewManualStrategy)
-	if err != nil {
-		t.Fatalf("NewLLMSwitcher: %v", err)
-	}
+		sw, err := pipeline.NewLLMSwitcher([]pipeline.LLMMember{failing}, pipeline.NewManualStrategy)
+		if err != nil {
+			t.Fatalf("NewLLMSwitcher: %v", err)
+		}
 
-	_, ok, err := sw.RunInference(
-		context.Background(), frames.NewLLMContext(""), llm.InferenceOptions{})
-	if !ok {
-		t.Error("RunInference reported the model cannot answer, want it tried and failed")
-	}
-	if !errors.Is(err, errProviderRefused) {
-		t.Errorf("RunInference error = %v, want the provider's", err)
-	}
+		_, ok, err := sw.RunInference(
+			context.Background(), frames.NewLLMContext(""), llm.InferenceOptions{})
+		if !ok {
+			t.Error("RunInference reported the model cannot answer, want it tried and failed")
+		}
+		if !errors.Is(err, errProviderRefused) {
+			t.Errorf("RunInference error = %v, want the provider's", err)
+		}
+	})
 }

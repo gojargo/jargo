@@ -37,6 +37,7 @@ func paramsOf(t *testing.T, convo *frames.LLMContext, opts adapter.Options) Para
 // system role: developer is the role it reserves for instructions given out of
 // band, which is what a system message is.
 func TestSystemRoleBecomesDeveloper(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("hello")
 	convo.AddMessage(frames.Message{Role: frames.RoleSystem, Text: "be concise"})
@@ -53,6 +54,7 @@ func TestSystemRoleBecomesDeveloper(t *testing.T) {
 // TestDeveloperRoleKept checks a developer message stays one: it is already the
 // role the API takes.
 func TestDeveloperRoleKept(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddMessage(frames.Message{Role: frames.RoleDeveloper, Text: "a tool reported late"})
 
@@ -142,6 +144,7 @@ func TestNonInitialSystemMessageNoWarning(t *testing.T) {
 // TestInstructionWithMessagesSetsInstructions checks an instruction for a
 // conversation with something in it goes in the instructions field.
 func TestInstructionWithMessagesSetsInstructions(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("Hello")
 
@@ -159,6 +162,7 @@ func TestInstructionWithMessagesSetsInstructions(t *testing.T) {
 // at least one input item when instructions are given, so sending them beside
 // an empty list is a request it refuses.
 func TestInstructionsBecomeADeveloperMessageWhenNothingSaid(t *testing.T) {
+	t.Parallel()
 	p := paramsOf(t, frames.NewLLMContext(""), adapter.Options{SystemInstruction: "Be helpful."})
 	if p.Instructions != "" {
 		t.Errorf("instructions = %q, want none: they went into the input", p.Instructions)
@@ -174,6 +178,7 @@ func TestInstructionsBecomeADeveloperMessageWhenNothingSaid(t *testing.T) {
 // TestNoInstructionOmitsInstructions checks no instruction for the call leaves
 // the instructions field empty, whatever the conversation holds.
 func TestNoInstructionOmitsInstructions(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("Hi")
 	if p := paramsOf(t, convo, adapter.Options{}); p.Instructions != "" {
@@ -184,6 +189,7 @@ func TestNoInstructionOmitsInstructions(t *testing.T) {
 // TestNoInstructionsAndNothingSaid checks an empty conversation with no prompt
 // stays empty rather than gaining a message with nothing in it.
 func TestNoInstructionsAndNothingSaid(t *testing.T) {
+	t.Parallel()
 	p := paramsOf(t, frames.NewLLMContext(""), adapter.Options{})
 	if len(p.Input) != 0 || p.Instructions != "" {
 		t.Errorf("params = %+v, want nothing to send", p)
@@ -191,6 +197,7 @@ func TestNoInstructionsAndNothingSaid(t *testing.T) {
 }
 
 func TestIDForLLMSpecificMessages(t *testing.T) {
+	t.Parallel()
 	if got := (&Adapter{}).IDForLLMSpecificMessages(); got != "openai_responses" {
 		t.Errorf("id = %q, want %q", got, "openai_responses")
 	}
@@ -200,6 +207,7 @@ func TestIDForLLMSpecificMessages(t *testing.T) {
 // is sent as it is, and one written for the chat-completions adapter is left
 // out rather than failing the request.
 func TestLLMSpecificMessagePassthrough(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("Hello")
 	convo.AddMessage(frames.NewLLMSpecificMessage("openai_responses",
@@ -219,6 +227,7 @@ func TestLLMSpecificMessagePassthrough(t *testing.T) {
 // TestToInputMessages checks a plain conversation becomes message items, with
 // the system prompt as the developer message at their head.
 func TestToInputMessages(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("be brief")
 	convo.AddUserMessage("hello")
 	convo.AddAssistantMessage("hi there")
@@ -246,6 +255,7 @@ func TestToInputMessages(t *testing.T) {
 // function_call_output items the Responses API expects, rather than the
 // chat-completions message shapes.
 func TestToInputToolTurn(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("weather?")
 	convo.AddAssistantMessage("let me check")
@@ -275,6 +285,7 @@ func TestToInputToolTurn(t *testing.T) {
 // TestToInputEmptyArguments checks a call with no arguments sends an empty
 // object, which the API requires, rather than an empty string.
 func TestToInputEmptyArguments(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddAssistantToolCall(frames.ToolCall{ID: "c1", Name: "now"})
 	items := paramsOf(t, convo, adapter.Options{}).Input
@@ -286,6 +297,7 @@ func TestToInputEmptyArguments(t *testing.T) {
 // TestToProviderToolsFormat checks the Responses API's flattened tool shape: the function
 // fields sit on the tool rather than nested under a "function" key.
 func TestToProviderToolsFormat(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	if got := paramsOf(t, convo, adapter.Options{}).Tools; got != nil {
 		t.Errorf("buildTools with no tools = %+v, want nil", got)

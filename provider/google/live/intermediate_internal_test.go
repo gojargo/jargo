@@ -169,6 +169,7 @@ func (s *LLMService) withConvo(convo *frames.LLMContext) {
 }
 
 func TestAnIntermediateResultKeepsTheCallOpen(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := startedService(t, srv, defaultModel)
 
@@ -182,6 +183,7 @@ func TestAnIntermediateResultKeepsTheCallOpen(t *testing.T) {
 }
 
 func TestASilentResultAsksTheModelNotToAnswer(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := startedService(t, srv, defaultModel)
 
@@ -200,6 +202,7 @@ func TestASilentResultAsksTheModelNotToAnswer(t *testing.T) {
 }
 
 func TestAFinalResultSettlesTheCall(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := startedService(t, srv, defaultModel)
 
@@ -217,6 +220,7 @@ func TestAFinalResultSettlesTheCall(t *testing.T) {
 }
 
 func TestAnAppendedMessageGoesInWithoutCompletingTheTurn(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := startedService(t, srv, defaultModel)
 	s.withConvo(frames.NewLLMContext(""))
@@ -238,6 +242,7 @@ func TestAnAppendedMessageGoesInWithoutCompletingTheTurn(t *testing.T) {
 }
 
 func TestTheAggregatorAskingToRunCompletesTheTurn(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := startedService(t, srv, defaultModel)
 	convo := frames.NewLLMContext("")
@@ -260,6 +265,7 @@ func TestTheAggregatorAskingToRunCompletesTheTurn(t *testing.T) {
 }
 
 func TestAnInterruptionDropsAReplyOwedForAppendedContent(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := startedService(t, srv, defaultModel)
 	convo := frames.NewLLMContext("")
@@ -280,6 +286,7 @@ func TestAnInterruptionDropsAReplyOwedForAppendedContent(t *testing.T) {
 }
 
 func TestNothingIsAppendedBeforeTheFirstConversation(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := startedService(t, srv, defaultModel)
 
@@ -292,6 +299,7 @@ func TestNothingIsAppendedBeforeTheFirstConversation(t *testing.T) {
 }
 
 func TestAModelWithoutNonBlockingToolsTakesNoIntermediateResults(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := startedService(t, srv, "models/gemini-3.1-flash-live-preview")
 	if s.AcceptsIntermediateFunctionCallResults() {

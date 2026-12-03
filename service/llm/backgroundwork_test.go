@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -119,134 +120,146 @@ func workID(t *testing.T, f frames.Frame) string {
 }
 
 func TestAnAsyncCallIsBracketedByTheWorkFrames(t *testing.T) {
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
-	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
-		notFinal := false
-		if err := p.Result(ctx, "working", &frames.FunctionCallResultProperties{IsFinal: &notFinal}); err != nil {
-			return err
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+			notFinal := false
+			if err := p.Result(ctx, "working", &frames.FunctionCallResultProperties{IsFinal: &notFinal}); err != nil {
+				return err
+			}
+			return p.Result(ctx, "done", nil)
+		}, llm.WithCancelOnInterruption(false))
+
+		watch, stop := runCall(t, svc)
+		defer stop()
+
+		got := waitForKinds(t, watch, []string{
+			"started", "in_progress", "work_started", "result", "result", "work_finished",
+		})
+		if workID(t, got[2]) != "call_1" || workID(t, got[len(got)-1]) != "call_1" {
+			t.Errorf("work ids = %q, %q, want the call's", workID(t, got[2]), workID(t, got[len(got)-1]))
 		}
-		return p.Result(ctx, "done", nil)
-	}, llm.WithCancelOnInterruption(false))
-
-	watch, stop := runCall(t, svc)
-	defer stop()
-
-	got := waitForKinds(t, watch, []string{
-		"started", "in_progress", "work_started", "result", "result", "work_finished",
 	})
-	if workID(t, got[2]) != "call_1" || workID(t, got[len(got)-1]) != "call_1" {
-		t.Errorf("work ids = %q, %q, want the call's", workID(t, got[2]), workID(t, got[len(got)-1]))
-	}
 }
 
 func TestASynchronousCallBroadcastsNoWorkFrames(t *testing.T) {
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
-	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
-		return p.Result(ctx, "done", nil)
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+			return p.Result(ctx, "done", nil)
+		})
+
+		watch, stop := runCall(t, svc)
+		defer stop()
+
+		waitForKinds(t, watch, []string{"started", "in_progress", "result"})
 	})
-
-	watch, stop := runCall(t, svc)
-	defer stop()
-
-	waitForKinds(t, watch, []string{"started", "in_progress", "result"})
 }
 
 // The canceling tool's own result runs the model, so the cancellation does not
 // ask for inference; the call's work is over with it.
 func TestAModelRequestedCancellationFinishesTheWork(t *testing.T) {
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
-	running := make(chan struct{})
-	svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
-		close(running)
-		tasks.Await(func() { <-ctx.Done() })
-		return ctx.Err()
-	}, llm.WithCancelOnInterruption(false))
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+		running := make(chan struct{})
+		svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
+			close(running)
+			tasks.Await(func() { <-ctx.Done() })
+			return ctx.Err()
+		}, llm.WithCancelOnInterruption(false))
 
-	watch, stop := runCall(t, svc)
-	defer stop()
-	select {
-	case <-running:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the handler never ran")
-	}
-	if err := svc.CancelAsyncToolCall(context.Background(), "call_1"); err != nil {
-		t.Fatal(err)
-	}
+		watch, stop := runCall(t, svc)
+		defer stop()
+		select {
+		case <-running:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the handler never ran")
+		}
+		if err := svc.CancelAsyncToolCall(context.Background(), "call_1"); err != nil {
+			t.Fatal(err)
+		}
 
-	got := waitForKinds(t, watch, []string{"started", "in_progress", "work_started", "cancel", "work_finished"})
-	if cancel, _ := got[3].(*frames.FunctionCallCancelFrame); cancel.RunLLM {
-		t.Error("the cancellation asked for inference")
-	}
+		got := waitForKinds(t, watch, []string{"started", "in_progress", "work_started", "cancel", "work_finished"})
+		if cancel, _ := got[3].(*frames.FunctionCallCancelFrame); cancel.RunLLM {
+			t.Error("the cancellation asked for inference")
+		}
+	})
 }
 
 // The deadline covers the handler; a call it deferred still settles, and its
 // work finishes with the result.
 func TestADeferredResultOfAnAsyncCallFinishesTheWork(t *testing.T) {
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{}, llm.WithFunctionCallTimeout(50*time.Millisecond))
-	deferred := make(chan llm.FunctionCallResultCallback, 1)
-	svc.RegisterFunction("get_weather", func(_ context.Context, p llm.FunctionCallParams) error {
-		deferred <- p.Result
-		return nil
-	}, llm.WithCancelOnInterruption(false))
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{}, llm.WithFunctionCallTimeout(50*time.Millisecond))
+		deferred := make(chan llm.FunctionCallResultCallback, 1)
+		svc.RegisterFunction("get_weather", func(_ context.Context, p llm.FunctionCallParams) error {
+			deferred <- p.Result
+			return nil
+		}, llm.WithCancelOnInterruption(false))
 
-	watch, stop := runCall(t, svc)
-	defer stop()
-	var report llm.FunctionCallResultCallback
-	select {
-	case report = <-deferred:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the handler never ran")
-	}
-	time.Sleep(150 * time.Millisecond)
-	if err := report(context.Background(), "ok", nil); err != nil {
-		t.Fatal(err)
-	}
+		watch, stop := runCall(t, svc)
+		defer stop()
+		var report llm.FunctionCallResultCallback
+		select {
+		case report = <-deferred:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the handler never ran")
+		}
+		time.Sleep(150 * time.Millisecond)
+		if err := report(context.Background(), "ok", nil); err != nil {
+			t.Fatal(err)
+		}
 
-	got := waitForKinds(t, watch, []string{"started", "in_progress", "work_started", "result", "work_finished"})
-	if result, _ := got[3].(*frames.FunctionCallResultFrame); result.Result != "ok" {
-		t.Errorf("result = %q, want the deferred one", result.Result)
-	}
+		got := waitForKinds(t, watch, []string{"started", "in_progress", "work_started", "result", "work_finished"})
+		if result, _ := got[3].(*frames.FunctionCallResultFrame); result.Result != "ok" {
+			t.Errorf("result = %q, want the deferred one", result.Result)
+		}
+	})
 }
 
 func TestAnAsyncToolTimingOutAfterAnUpdateFinishesItsWork(t *testing.T) {
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
-	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
-		notFinal := false
-		if err := p.Result(ctx, "still looking", &frames.FunctionCallResultProperties{
-			IsFinal: &notFinal,
-		}); err != nil {
-			return err
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+			notFinal := false
+			if err := p.Result(ctx, "still looking", &frames.FunctionCallResultProperties{
+				IsFinal: &notFinal,
+			}); err != nil {
+				return err
+			}
+			tasks.Await(func() { <-ctx.Done() })
+			return ctx.Err()
+		}, llm.WithCancelOnInterruption(false), llm.WithTimeout(50*time.Millisecond))
+
+		watch, stop := runCall(t, svc)
+		defer stop()
+
+		got := waitForKinds(t, watch, []string{
+			"started", "in_progress", "work_started", "result", "cancel", "work_finished",
+		})
+		if result, _ := got[3].(*frames.FunctionCallResultFrame); result.Properties.Final() {
+			t.Error("the update was reported as a final result")
 		}
-		tasks.Await(func() { <-ctx.Done() })
-		return ctx.Err()
-	}, llm.WithCancelOnInterruption(false), llm.WithTimeout(50*time.Millisecond))
-
-	watch, stop := runCall(t, svc)
-	defer stop()
-
-	got := waitForKinds(t, watch, []string{
-		"started", "in_progress", "work_started", "result", "cancel", "work_finished",
+		if cancel, _ := got[4].(*frames.FunctionCallCancelFrame); !cancel.RunLLM {
+			t.Error("the deadline did not ask for inference")
+		}
 	})
-	if result, _ := got[3].(*frames.FunctionCallResultFrame); result.Properties.Final() {
-		t.Error("the update was reported as a final result")
-	}
-	if cancel, _ := got[4].(*frames.FunctionCallCancelFrame); !cancel.RunLLM {
-		t.Error("the deadline did not ask for inference")
-	}
 }
 
 func TestAHangingAsyncToolTimesOutAndFinishesItsWork(t *testing.T) {
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
-	svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
-		tasks.Await(func() { <-ctx.Done() })
-		return ctx.Err()
-	}, llm.WithCancelOnInterruption(false), llm.WithTimeout(50*time.Millisecond))
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+		svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
+			tasks.Await(func() { <-ctx.Done() })
+			return ctx.Err()
+		}, llm.WithCancelOnInterruption(false), llm.WithTimeout(50*time.Millisecond))
 
-	watch, stop := runCall(t, svc)
-	defer stop()
+		watch, stop := runCall(t, svc)
+		defer stop()
 
-	got := waitForKinds(t, watch, []string{"started", "in_progress", "work_started", "cancel", "work_finished"})
-	if cancel, _ := got[3].(*frames.FunctionCallCancelFrame); !cancel.RunLLM {
-		t.Error("the deadline did not ask for inference")
-	}
+		got := waitForKinds(t, watch, []string{"started", "in_progress", "work_started", "cancel", "work_finished"})
+		if cancel, _ := got[3].(*frames.FunctionCallCancelFrame); !cancel.RunLLM {
+			t.Error("the deadline did not ask for inference")
+		}
+	})
 }

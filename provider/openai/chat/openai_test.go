@@ -61,6 +61,7 @@ func paramsOf(t *testing.T, convo *frames.LLMContext, opts adapter.Options) Para
 }
 
 func TestIDForLLMSpecificMessages(t *testing.T) {
+	t.Parallel()
 	if got := (&Adapter{}).IDForLLMSpecificMessages(); got != "openai" {
 		t.Errorf("id = %q, want %q", got, "openai")
 	}
@@ -69,6 +70,7 @@ func TestIDForLLMSpecificMessages(t *testing.T) {
 // TestStandardMessagesConverted checks the conversation reaches the request in
 // the order it was said, with each role as it was.
 func TestStandardMessagesConverted(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("You are a helpful assistant.")
 	convo.AddUserMessage("Hello, how are you?")
 	convo.AddAssistantMessage("I'm doing well, thank you for asking!")
@@ -92,6 +94,7 @@ func TestStandardMessagesConverted(t *testing.T) {
 // through the conversation stays where it was said. OpenAI takes the system
 // prompt as a message like any other, so there is nothing to hoist out.
 func TestSystemMessagesPreservedThroughout(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("You are a helpful assistant.")
 	convo.AddUserMessage("Hello!")
 	convo.AddAssistantMessage("Hi there!")
@@ -115,6 +118,7 @@ func TestSystemMessagesPreservedThroughout(t *testing.T) {
 // TestSystemInstructionOnly checks an instruction given for one call, with no
 // prompt on the conversation, leads the messages.
 func TestSystemInstructionOnly(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("Hello")
 
@@ -128,6 +132,7 @@ func TestSystemInstructionOnly(t *testing.T) {
 // TestContextSystemOnly checks the conversation's own prompt leads the messages
 // when no instruction was given for the call.
 func TestContextSystemOnly(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("You are helpful.")
 	convo.AddUserMessage("Hello")
 
@@ -206,6 +211,7 @@ func TestConflictWarningFiresOnlyOnce(t *testing.T) {
 // left as it was either way: the conversion is how this endpoint is addressed,
 // not a change to what was said.
 func TestDeveloperMessagesConvertedToUser(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddMessage(frames.Message{Role: frames.RoleDeveloper, Text: "Extra context."})
 	convo.AddUserMessage("Hello")
@@ -232,6 +238,7 @@ func TestDeveloperMessagesConvertedToUser(t *testing.T) {
 // TestDeveloperConversionDoesNotAffectOtherRoles checks the conversion reaches
 // the developer role and nothing else.
 func TestDeveloperConversionDoesNotAffectOtherRoles(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("System prompt.")
 	convo.AddMessage(frames.Message{Role: frames.RoleDeveloper, Text: "Dev guidance."})
 	convo.AddUserMessage("Hello")
@@ -247,6 +254,7 @@ func TestDeveloperConversionDoesNotAffectOtherRoles(t *testing.T) {
 // TestToolTurn checks a tool turn reaches the request as an assistant message
 // carrying the call and a "tool" message carrying its result.
 func TestToolTurn(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("be helpful")
 	convo.AddUserMessage("weather in Paris?")
 	convo.AddAssistantToolCall(frames.ToolCall{
@@ -278,6 +286,7 @@ func TestToolTurn(t *testing.T) {
 // TestToolCallEmptyArgsDefaults checks a call the model made with no arguments
 // goes out as an empty object rather than an empty string, which is not JSON.
 func TestToolCallEmptyArgsDefaults(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddAssistantToolCall(frames.ToolCall{ID: "c1", Name: "now"})
 
@@ -290,6 +299,7 @@ func TestToolCallEmptyArgsDefaults(t *testing.T) {
 // TestToProviderToolsFormat checks an advertised tool reaches the request as an
 // OpenAI function tool with its schema passed through untouched.
 func TestToProviderToolsFormat(t *testing.T) {
+	t.Parallel()
 	out := (&Adapter{}).ToProviderToolsFormat(frames.ToolsSchema{Standard: []frames.Tool{{
 		Name:        "get_weather",
 		Description: "Look up the weather",
@@ -310,6 +320,7 @@ func TestToProviderToolsFormat(t *testing.T) {
 // params as the conversation holds them: chat completions takes every shape of
 // choice, so it passes through unchanged, with or without tools.
 func TestToolsAdvertisedOnParams(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("hello")
 
@@ -336,6 +347,7 @@ func TestToolsAdvertisedOnParams(t *testing.T) {
 // TestMessagesForLogging checks a trace is given the conversation in the shape
 // that goes on the wire.
 func TestMessagesForLogging(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("be helpful")
 	convo.AddUserMessage("hello")
 
@@ -355,6 +367,7 @@ func TestMessagesForLogging(t *testing.T) {
 // this format has its long strings cut in the log, and is left whole in the
 // conversation.
 func TestMessagesForLoggingTruncatesLongNativeStrings(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("a", 500)
 	convo := frames.NewLLMContext("")
 	convo.AddMessage(adapter.CreateLLMSpecificMessage(&Adapter{}, Message{Role: RoleAssistant, Content: long}))
@@ -373,6 +386,7 @@ func TestMessagesForLoggingTruncatesLongNativeStrings(t *testing.T) {
 // OpenAI's schema has no place for is carried, and that it wins over a modeled
 // field of the same name.
 func TestMessageExtraMergedOverModeledFields(t *testing.T) {
+	t.Parallel()
 	raw, err := json.Marshal(Message{
 		Role:    RoleAssistant,
 		Content: "partial",
@@ -400,6 +414,7 @@ func TestMessageExtraMergedOverModeledFields(t *testing.T) {
 // format is sent as it stands, which is what an application uses to say
 // something the universal conversation has no representation for.
 func TestLLMSpecificMessagePassedThrough(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("hello")
 	convo.AddMessage(adapter.CreateLLMSpecificMessage(
@@ -417,6 +432,7 @@ func TestLLMSpecificMessagePassedThrough(t *testing.T) {
 // provider never reaches this one, so a conversation carrying one can still be
 // sent here.
 func TestAnotherProvidersMessageIsLeftOut(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("hello")
 	convo.AddMessage(frames.NewLLMSpecificMessage("anthropic", "not for openai"))
@@ -428,6 +444,7 @@ func TestAnotherProvidersMessageIsLeftOut(t *testing.T) {
 // TestLLMSpecificMessageOfTheWrongTypeFails checks a message written for this
 // provider but holding something it cannot read is reported rather than sent.
 func TestLLMSpecificMessageOfTheWrongTypeFails(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddMessage(frames.NewLLMSpecificMessage("openai", "a bare string"))
 

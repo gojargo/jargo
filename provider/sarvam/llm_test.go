@@ -223,6 +223,7 @@ func refusedTurn(t *testing.T, cfg sarvam.LLMConfig, convo *frames.LLMContext, w
 // TestLLMConfigRejectsAnUnsupportedModel checks a model Sarvam does not serve
 // is refused before anything is sent to it.
 func TestLLMConfigRejectsAnUnsupportedModel(t *testing.T) {
+	t.Parallel()
 	cfg := sarvam.LLMConfig{APIKey: "k", Model: "sarvam-100b"}
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "unsupported LLM model") {
 		t.Errorf("Validate() = %v, want the model refused", err)
@@ -232,6 +233,7 @@ func TestLLMConfigRejectsAnUnsupportedModel(t *testing.T) {
 // TestLLMConfigAcceptsEverySupportedModel checks every model Sarvam serves is
 // accepted, and is the one the service runs.
 func TestLLMConfigAcceptsEverySupportedModel(t *testing.T) {
+	t.Parallel()
 	for _, model := range []string{
 		"deepseekv4.1-flash", "gemma4", "glm5.3", "sarvam-105b", "sarvam-105b-conversations",
 	} {
@@ -250,6 +252,7 @@ func TestLLMConfigAcceptsEverySupportedModel(t *testing.T) {
 // TestAnExplicitBaseURLOverridesTheModelDefault checks a configured base URL is
 // used whatever version the model is served under by default.
 func TestAnExplicitBaseURLOverridesTheModelDefault(t *testing.T) {
+	t.Parallel()
 	req := requestFor(t, withModel("sarvam-105b-conversations"), hello())
 	if req.body["model"] != "sarvam-105b-conversations" {
 		t.Errorf("model = %v, want the request sent to the configured base", req.body["model"])
@@ -259,6 +262,7 @@ func TestAnExplicitBaseURLOverridesTheModelDefault(t *testing.T) {
 // TestTheSubscriptionKeyHeaderIsSent checks the API key is sent as Sarvam's
 // api-subscription-key header as well as a Bearer token.
 func TestTheSubscriptionKeyHeaderIsSent(t *testing.T) {
+	t.Parallel()
 	req := requestFor(t, withModel("sarvam-105b"), hello())
 	if got := req.header.Get("api-subscription-key"); got != "test-key" {
 		t.Errorf("api-subscription-key = %q, want the API key", got)
@@ -272,6 +276,7 @@ func TestTheSubscriptionKeyHeaderIsSent(t *testing.T) {
 // headers are sent too, and that the subscription key Sarvam authorizes by
 // wins over one of the same name.
 func TestTheCallersHeadersAreMergedWithTheSubscriptionKey(t *testing.T) {
+	t.Parallel()
 	cfg := withModel("sarvam-105b")
 	cfg.DefaultHeaders = map[string]string{"X-Test-Header": "enabled", "api-subscription-key": "stale"}
 	req := requestFor(t, cfg, hello())
@@ -289,6 +294,7 @@ func TestTheCallersHeadersAreMergedWithTheSubscriptionKey(t *testing.T) {
 // TestTheReasoningEffortIsSent checks each reasoning effort reaches a model
 // that takes one.
 func TestTheReasoningEffortIsSent(t *testing.T) {
+	t.Parallel()
 	for _, effort := range []string{"low", "medium", "high"} {
 		t.Run(effort, func(t *testing.T) {
 			cfg := withModel("sarvam-105b")
@@ -303,6 +309,7 @@ func TestTheReasoningEffortIsSent(t *testing.T) {
 // TestSarvamsOwnFieldsAreLeftOffWhenUnset checks no wiki grounding or reasoning
 // effort is sent unless one is configured.
 func TestSarvamsOwnFieldsAreLeftOffWhenUnset(t *testing.T) {
+	t.Parallel()
 	body := requestFor(t, withModel("sarvam-105b"), hello()).body
 	for _, field := range []string{"wiki_grounding", "reasoning_effort"} {
 		if _, ok := body[field]; ok {
@@ -314,6 +321,7 @@ func TestSarvamsOwnFieldsAreLeftOffWhenUnset(t *testing.T) {
 // TestWikiGroundingIsSent checks the wiki grounding toggle reaches a model that
 // takes it.
 func TestWikiGroundingIsSent(t *testing.T) {
+	t.Parallel()
 	cfg := withModel("sarvam-105b")
 	cfg.WikiGrounding = new(true)
 	if got := requestFor(t, cfg, hello()).body["wiki_grounding"]; got != true {
@@ -325,6 +333,7 @@ func TestWikiGroundingIsSent(t *testing.T) {
 // OpenAI's fields Sarvam does not take, even when the config sets them, next
 // to Sarvam's own.
 func TestFieldsSarvamDoesNotTakeAreLeftOff(t *testing.T) {
+	t.Parallel()
 	limit := 300
 	cfg := withModel("sarvam-105b")
 	cfg.Temperature = new(0.7)
@@ -351,6 +360,7 @@ func TestFieldsSarvamDoesNotTakeAreLeftOff(t *testing.T) {
 // TestTheCoreAndExtraFieldsAreForwarded checks the sampling controls and a
 // caller's extra fields still reach Sarvam.
 func TestTheCoreAndExtraFieldsAreForwarded(t *testing.T) {
+	t.Parallel()
 	cfg := withModel("sarvam-105b")
 	cfg.Temperature = new(0.9)
 	cfg.TopP = new(0.8)
@@ -375,6 +385,7 @@ func TestTheCoreAndExtraFieldsAreForwarded(t *testing.T) {
 // TestSarvamsFieldsAreMergedWithTheCallersExtra checks the wiki grounding toggle
 // and a caller's own extra field are both sent.
 func TestSarvamsFieldsAreMergedWithTheCallersExtra(t *testing.T) {
+	t.Parallel()
 	cfg := withModel("sarvam-105b")
 	cfg.WikiGrounding = new(true)
 	cfg.Extra = map[string]any{"user_field": 1}
@@ -388,6 +399,7 @@ func TestSarvamsFieldsAreMergedWithTheCallersExtra(t *testing.T) {
 // TestAToolChoiceWithoutToolsIsRefused checks a conversation that states a
 // tool choice but advertises no tools is refused before anything is sent.
 func TestAToolChoiceWithoutToolsIsRefused(t *testing.T) {
+	t.Parallel()
 	convo := hello()
 	convo.SetToolChoice(frames.ToolChoiceRequired)
 	refusedTurn(t, withModel("sarvam-105b"), convo, "requires non-empty `tools`")
@@ -396,6 +408,7 @@ func TestAToolChoiceWithoutToolsIsRefused(t *testing.T) {
 // TestAToolChoiceWithToolsIsAllowed checks a tool_choice sent with tools goes
 // through as asked.
 func TestAToolChoiceWithToolsIsAllowed(t *testing.T) {
+	t.Parallel()
 	for _, model := range []string{"sarvam-105b", "sarvam-105b-conversations"} {
 		t.Run(model, func(t *testing.T) {
 			convo := hello()
@@ -421,6 +434,7 @@ func TestAToolChoiceWithToolsIsAllowed(t *testing.T) {
 // TestAnImageIsRefusedOnAModelThatCannotSee checks an image sent to a model
 // without vision is refused before it is sent, with an error saying so.
 func TestAnImageIsRefusedOnAModelThatCannotSee(t *testing.T) {
+	t.Parallel()
 	for _, model := range []string{"sarvam-105b", "sarvam-105b-conversations", "glm5.3"} {
 		t.Run(model, func(t *testing.T) {
 			refusedTurn(t, withModel(model), withImage(), "does not support image input")
@@ -430,6 +444,7 @@ func TestAnImageIsRefusedOnAModelThatCannotSee(t *testing.T) {
 
 // TestAnImageIsAcceptedOnGemma4 checks the vision model is sent the image.
 func TestAnImageIsAcceptedOnGemma4(t *testing.T) {
+	t.Parallel()
 	if got := requestFor(t, withModel("gemma4"), withImage()).body["model"]; got != "gemma4" {
 		t.Errorf("model = %v, want the image sent to gemma4", got)
 	}
@@ -439,6 +454,7 @@ func TestAnImageIsAcceptedOnGemma4(t *testing.T) {
 // effort set on the model that does not take one is refused rather than
 // dropped without a word.
 func TestAReasoningEffortIsRefusedOnTheConversationsModel(t *testing.T) {
+	t.Parallel()
 	cfg := withModel("sarvam-105b-conversations")
 	cfg.ReasoningEffort = "high"
 	refusedTurn(t, cfg, hello(), "does not support reasoning_effort")
@@ -447,6 +463,7 @@ func TestAReasoningEffortIsRefusedOnTheConversationsModel(t *testing.T) {
 // TestWikiGroundingIsRefusedOnAModelThatDoesNotTakeIt checks wiki grounding set
 // on a model without it is refused rather than dropped without a word.
 func TestWikiGroundingIsRefusedOnAModelThatDoesNotTakeIt(t *testing.T) {
+	t.Parallel()
 	for _, model := range []string{"sarvam-105b-conversations", "glm5.3"} {
 		t.Run(model, func(t *testing.T) {
 			cfg := withModel(model)
@@ -459,6 +476,7 @@ func TestWikiGroundingIsRefusedOnAModelThatDoesNotTakeIt(t *testing.T) {
 // TestGLM53TakesAReasoningEffort checks a reasoning model other than Sarvam's
 // own is sent its reasoning effort.
 func TestGLM53TakesAReasoningEffort(t *testing.T) {
+	t.Parallel()
 	cfg := withModel("glm5.3")
 	cfg.ReasoningEffort = "high"
 	if got := requestFor(t, cfg, hello()).body["reasoning_effort"]; got != "high" {
@@ -501,6 +519,7 @@ func TestAnUpdateAppliesSarvamsOwnSettings(t *testing.T) {
 // streamed turn is: not streamed, without the fields Sarvam does not take, and
 // with Sarvam's own.
 func TestRunInferenceIsShapedForSarvam(t *testing.T) {
+	t.Parallel()
 	srv := newSarvamServer(t)
 	srv.answer = "Hello! How can I help you today?"
 	cfg := withModel("sarvam-105b")
@@ -535,6 +554,7 @@ func TestRunInferenceIsShapedForSarvam(t *testing.T) {
 // TestRunInferenceOverridesTheBoundInMaxTokens checks an inference's own bound
 // goes in max_tokens, the field Sarvam reads.
 func TestRunInferenceOverridesTheBoundInMaxTokens(t *testing.T) {
+	t.Parallel()
 	srv := newSarvamServer(t)
 	cfg := withModel("sarvam-105b")
 	cfg.MaxTokens = 100
@@ -553,6 +573,7 @@ func TestRunInferenceOverridesTheBoundInMaxTokens(t *testing.T) {
 // TestRunInferenceForwardsTheSystemInstruction checks an inference's own
 // instruction is sent.
 func TestRunInferenceForwardsTheSystemInstruction(t *testing.T) {
+	t.Parallel()
 	srv := newSarvamServer(t)
 	opts := llm.InferenceOptions{SystemInstruction: "You are a concise assistant."}
 	if _, err := newService(srv, withModel("sarvam-105b")).RunInference(t.Context(), hello(), opts); err != nil {
@@ -569,6 +590,7 @@ func TestRunInferenceForwardsTheSystemInstruction(t *testing.T) {
 // cannot serve is reported as an error and answers nothing, without being
 // sent.
 func TestRunInferenceReportsARefusedRequest(t *testing.T) {
+	t.Parallel()
 	srv := newSarvamServer(t)
 	cfg := withModel("sarvam-105b-conversations")
 	cfg.ReasoningEffort = "high"
@@ -590,6 +612,7 @@ func TestRunInferenceReportsARefusedRequest(t *testing.T) {
 // TestRunInferenceTimeoutsAreNotWrapped checks an inference that runs out of
 // time fails as having run out of time.
 func TestRunInferenceTimeoutsAreNotWrapped(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		<-r.Context().Done()
@@ -608,6 +631,7 @@ func TestRunInferenceTimeoutsAreNotWrapped(t *testing.T) {
 // request reaches the caller, on the one-shot path, on a streamed turn, and
 // through the pipeline.
 func TestTheServersErrorIsSurfaced(t *testing.T) {
+	t.Parallel()
 	refused := func(t *testing.T, message string) *chat.LLMService {
 		t.Helper()
 		srv := newSarvamServer(t)
@@ -643,6 +667,7 @@ func TestTheServersErrorIsSurfaced(t *testing.T) {
 // as an interruption cancels it, closes the response rather than leaving the
 // connection open.
 func TestTheStreamIsClosedWhenTheTurnIsCanceled(t *testing.T) {
+	t.Parallel()
 	closed := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)

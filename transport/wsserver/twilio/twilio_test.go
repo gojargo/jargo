@@ -78,6 +78,7 @@ func started(t *testing.T, cfg Config) *Serializer {
 // TestSetupTakesThePipelineRate checks the serializer converts to whatever rate
 // the pipeline runs at, rather than forcing the pipeline down to the wire's.
 func TestSetupTakesThePipelineRate(t *testing.T) {
+	t.Parallel()
 	for _, rate := range []int{8000, 16000, 24000} {
 		s := ready(t, Config{}, rate)
 		if got := s.codec.SampleRate(); got != rate {
@@ -93,6 +94,7 @@ func TestSetupTakesThePipelineRate(t *testing.T) {
 // the StartFrame carries, for a pipeline whose transport rate is not the rate
 // this leg should convert to.
 func TestSetupOverridesThePipelineRate(t *testing.T) {
+	t.Parallel()
 	s := ready(t, Config{Audio: wsserver.AudioConfig{SampleRate: 24000}}, 16000)
 	if got := s.codec.SampleRate(); got != 24000 {
 		t.Errorf("pipeline rate = %d, want the configured 24000", got)
@@ -100,6 +102,7 @@ func TestSetupOverridesThePipelineRate(t *testing.T) {
 }
 
 func TestDeserializeMediaDecodesULaw(t *testing.T) {
+	t.Parallel()
 	s := ready(t, Config{}, wireRate)
 	ulaw := encodeULaw(t, pcm())
 	payload := base64.StdEncoding.EncodeToString(ulaw)
@@ -125,6 +128,7 @@ func TestDeserializeMediaDecodesULaw(t *testing.T) {
 }
 
 func TestDeserializeMediaBadBase64(t *testing.T) {
+	t.Parallel()
 	const bad = `{"event":"media","media":{"payload":"!!not base64!!"}}`
 	if _, err := ready(t, Config{}, wireRate).Deserialize([]byte(bad)); err == nil {
 		t.Error("want an error for an undecodable payload")
@@ -132,12 +136,14 @@ func TestDeserializeMediaBadBase64(t *testing.T) {
 }
 
 func TestDeserializeMalformedJSON(t *testing.T) {
+	t.Parallel()
 	if _, err := ready(t, Config{}, wireRate).Deserialize([]byte(`{`)); err == nil {
 		t.Error("want an error for malformed JSON")
 	}
 }
 
 func TestDeserializeDTMF(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		msg   string
@@ -174,6 +180,7 @@ func TestDeserializeDTMF(t *testing.T) {
 // TestDeserializeIgnoredEvents covers the messages Twilio sends that carry no
 // audio or input.
 func TestDeserializeIgnoredEvents(t *testing.T) {
+	t.Parallel()
 	for _, msg := range []string{
 		`{"event":"connected"}`,
 		`{"event":"mark"}`,
@@ -190,6 +197,7 @@ func TestDeserializeIgnoredEvents(t *testing.T) {
 }
 
 func TestSerializeAudio(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		frame frames.Frame
@@ -228,6 +236,7 @@ func TestSerializeAudio(t *testing.T) {
 // TestSerializeBeforeStart checks audio and clears are dropped until the start
 // message supplies a stream SID, since Twilio rejects messages without one.
 func TestSerializeBeforeStart(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name  string
 		frame frames.Frame
@@ -248,6 +257,7 @@ func TestSerializeBeforeStart(t *testing.T) {
 }
 
 func TestSerializeInterruption(t *testing.T) {
+	t.Parallel()
 	s := started(t, Config{})
 	msg, err := serialized(s.Serialize(frames.NewInterruptionFrame()))
 	if err != nil {
@@ -265,6 +275,7 @@ func TestSerializeInterruption(t *testing.T) {
 // TestSerializeUnhandledFrame checks frames Twilio has no representation for are
 // silently skipped rather than erroring the connection.
 func TestSerializeUnhandledFrame(t *testing.T) {
+	t.Parallel()
 	s := started(t, Config{})
 	msg, err := serialized(s.Serialize(frames.NewUserSpeakingFrame()))
 	if err != nil {
@@ -318,6 +329,7 @@ func (r rewriteHost) RoundTrip(req *http.Request) (*http.Response, error) {
 // the call but names no credentials is refused when the pipeline starts, rather
 // than running a whole conversation and then quietly leaving the leg up.
 func TestSetupRefusesAHangUpItCannotAuthorize(t *testing.T) {
+	t.Parallel()
 	s := New(Config{})
 	if err := s.Setup(processor.Setup{}); !errors.Is(err, ErrHangUpCredentials) {
 		t.Fatalf("Setup with no credentials = %v, want ErrHangUpCredentials", err)
@@ -327,6 +339,7 @@ func TestSetupRefusesAHangUpItCannotAuthorize(t *testing.T) {
 // TestSetupAsksForCredentialsOnlyWhenItWillUseThem checks a serializer that is
 // not to hang the call up is set up without them.
 func TestSetupAsksForCredentialsOnlyWhenItWillUseThem(t *testing.T) {
+	t.Parallel()
 	off := false
 	s := New(Config{AutoHangUp: &off})
 	if err := s.Setup(processor.Setup{}); err != nil {
@@ -337,6 +350,7 @@ func TestSetupAsksForCredentialsOnlyWhenItWillUseThem(t *testing.T) {
 // TestAutoHangUp checks the REST hang-up: it targets the call SID learned from
 // the start message, authorizes with the account credentials, and fires once.
 func TestAutoHangUp(t *testing.T) {
+	t.Parallel()
 	srv, got := hangupServer(t)
 	s := started(t, Config{
 		AccountSID: "AC123",
@@ -384,6 +398,7 @@ func TestAutoHangUp(t *testing.T) {
 // REST API. Each must be silent rather than an error, because the pipeline is
 // already shutting down.
 func TestAutoHangUpSkipped(t *testing.T) {
+	t.Parallel()
 	off := false
 	tests := []struct {
 		name     string
@@ -422,6 +437,7 @@ func TestAutoHangUpSkipped(t *testing.T) {
 // TestNewDefaultsHTTPClient checks a caller that supplies no client still gets a
 // usable one.
 func TestNewDefaultsHTTPClient(t *testing.T) {
+	t.Parallel()
 	if New(Config{}).http != http.DefaultClient {
 		t.Error("a nil HTTPClient should fall back to http.DefaultClient")
 	}
@@ -433,6 +449,7 @@ func TestNewDefaultsHTTPClient(t *testing.T) {
 // once at each edge lets everything between them run at a rate it is happier
 // with.
 func TestConvertsBetweenWireAndPipelineRates(t *testing.T) {
+	t.Parallel()
 	const pipelineRate = 16000
 	up := ready(t, Config{}, pipelineRate)
 	if _, err := up.Deserialize([]byte(startMsg)); err != nil {
@@ -504,6 +521,7 @@ func TestConvertsBetweenWireAndPipelineRates(t *testing.T) {
 // inverses: what the pipeline sends comes back at the rate and length it left
 // at, so a leg running above the wire rate is not quietly stretched or clipped.
 func TestAudioRoundTripsThroughThePipelineRate(t *testing.T) {
+	t.Parallel()
 	const pipelineRate = 16000
 	s := ready(t, Config{}, pipelineRate)
 	if _, err := s.Deserialize([]byte(startMsg)); err != nil {
@@ -551,6 +569,7 @@ func TestAudioRoundTripsThroughThePipelineRate(t *testing.T) {
 // RTVI message is not. RTVI is the protocol a browser client speaks, and Twilio
 // expects its own control messages on this socket.
 func TestSerializeApplicationMessage(t *testing.T) {
+	t.Parallel()
 	off := false
 	s := New(Config{AutoHangUp: &off})
 	if err := s.Setup(processor.Setup{AudioInSampleRate: 8000, AudioOutSampleRate: 8000}); err != nil {
@@ -609,6 +628,7 @@ func hungServer(t *testing.T) (srv *httptest.Server, arrived, released chan stru
 // is the Basic Auth login, and the account stays in the URL, on the default
 // host and on a base URL alike.
 func TestHangUpWithAnAPIKey(t *testing.T) {
+	t.Parallel()
 	for _, viaBaseURL := range []bool{false, true} {
 		srv, got := hangupServer(t)
 		cfg := Config{AccountSID: "AC123", APIKeySID: "SK456", APIKeySecret: "secret"}
@@ -638,6 +658,7 @@ func TestHangUpWithAnAPIKey(t *testing.T) {
 
 // The credentials are the auth token or a whole API key, exactly one of them.
 func TestHangUpCredentialRules(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		cfg  Config
@@ -702,6 +723,7 @@ func TestHangUpIsBoundedAgainstAHungAPI(t *testing.T) {
 // inline: by the time the frame ending the run has been serialized, the call
 // has been ended, rather than a request being left in flight behind it.
 func TestHangUpFinishesBeforeTheEndingFrameIsSerialized(t *testing.T) {
+	t.Parallel()
 	srv, got := hangupServer(t)
 	s := started(t, Config{AccountSID: "AC123", AuthToken: "token", HTTPClient: redirectToServer(srv)})
 

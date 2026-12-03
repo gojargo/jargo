@@ -26,6 +26,7 @@ func itemJSON(t *testing.T, item InputItem) map[string]any {
 
 // A reasoning message becomes a reasoning item.
 func TestReasoningMessageBecomesReasoningItem(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddMessage(NewReasoningMessage("rs_1",
 		[]SummaryPart{{Type: SummaryTypeText, Text: "Let me think."}}, "ENCRYPTED"))
@@ -44,6 +45,7 @@ func TestReasoningMessageBecomesReasoningItem(t *testing.T) {
 
 // Reasoning precedes the assistant message.
 func TestReasoningPrecedesAssistantMessage(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddMessage(NewReasoningMessage("rs_1", nil, "ENCRYPTED"))
 	convo.AddAssistantMessage("Hello!")
@@ -56,6 +58,7 @@ func TestReasoningPrecedesAssistantMessage(t *testing.T) {
 
 // The summary is sent even when empty: the API requires one.
 func TestReasoningWithoutEncryptedContentOmitsField(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddMessage(NewReasoningMessage("rs_2", nil, ""))
 
@@ -87,6 +90,7 @@ func reasoningConvo(encrypted string) *frames.LLMContext {
 
 // Encrypted reasoning content is elided from the logs.
 func TestReasoningEncryptedContentIsElidedFromLogs(t *testing.T) {
+	t.Parallel()
 	msgs := (&Adapter{}).MessagesForLogging(reasoningConvo(strings.Repeat("gAAAA", 300)))
 	if len(msgs) != 3 {
 		t.Fatalf("messages = %v, want 3", msgs)
@@ -107,6 +111,7 @@ func TestReasoningEncryptedContentIsElidedFromLogs(t *testing.T) {
 // What is logged feeds the generation span's input attribute, so it must
 // serialize.
 func TestMessagesForLoggingAreJSONSerializable(t *testing.T) {
+	t.Parallel()
 	msgs := (&Adapter{}).MessagesForLogging(reasoningConvo(strings.Repeat("gAAAA", 300)))
 	if _, err := json.Marshal(msgs); err != nil {
 		t.Errorf("messages are not serializable: %v", err)
@@ -115,6 +120,7 @@ func TestMessagesForLoggingAreJSONSerializable(t *testing.T) {
 
 // The conversation's universal messages are logged as they stand.
 func TestStandardMessagesPassThroughToLogs(t *testing.T) {
+	t.Parallel()
 	msgs := (&Adapter{}).MessagesForLogging(reasoningConvo(strings.Repeat("gAAAA", 300)))
 	if len(msgs) != 3 {
 		t.Fatalf("messages = %v, want 3", msgs)
@@ -129,6 +135,7 @@ func TestStandardMessagesPassThroughToLogs(t *testing.T) {
 
 // Eliding for the log leaves the conversation's reasoning item whole.
 func TestContextNotMutatedByElision(t *testing.T) {
+	t.Parallel()
 	encrypted := strings.Repeat("gAAAA", 300)
 	convo := reasoningConvo(encrypted)
 	(&Adapter{}).MessagesForLogging(convo)
@@ -140,6 +147,7 @@ func TestContextNotMutatedByElision(t *testing.T) {
 
 // Reasoning without encrypted content is logged as is.
 func TestReasoningWithoutEncryptedContentLoggedAsIs(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddMessage(NewReasoningMessage("rs_9", nil, ""))
 	msgs := (&Adapter{}).MessagesForLogging(convo)

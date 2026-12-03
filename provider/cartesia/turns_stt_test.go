@@ -20,6 +20,7 @@ import (
 
 // TestTurnsSTTConfigValidate pins which fields the provider requires.
 func TestTurnsSTTConfigValidate(t *testing.T) {
+	t.Parallel()
 	providertest.Configs(t, []providertest.ConfigCase{
 		{Name: "missing API key", Cfg: TurnsSTTConfig{}, Valid: false},
 		{Name: "API key only", Cfg: TurnsSTTConfig{APIKey: "k"}, Valid: true},
@@ -29,12 +30,14 @@ func TestTurnsSTTConfigValidate(t *testing.T) {
 // TestNewTurnsSTT checks the constructor returns a service under the label that
 // identifies it in logs, metrics and traces.
 func TestNewTurnsSTT(t *testing.T) {
+	t.Parallel()
 	providertest.Service(t, "CartesiaTurnsSTT", NewTurnsSTT(TurnsSTTConfig{APIKey: "k"}))
 }
 
 // TestTurnsSTTMetadata checks the service tells downstream it detects turns
 // itself, which is the whole point of this endpoint over the plain STT one.
 func TestTurnsSTTMetadata(t *testing.T) {
+	t.Parallel()
 	cfg := TurnsSTTConfig{APIKey: "k", Model: defaultTurnsModel}
 	c := newTurnsConnector(cfg)
 	meta := c.Metadata()
@@ -96,6 +99,7 @@ func turnsServer(t *testing.T, events []map[string]any) (endpoint string, query 
 // finalize the turn: it is reported as a prediction, and a resume as its
 // withdrawal.
 func TestTurnsSTTRecv(t *testing.T) {
+	t.Parallel()
 	endpoint, query := turnsServer(t, []map[string]any{
 		{"type": "connected", "request_id": "r1"},
 		{"type": "turn.start", "transcript": ""},
@@ -170,6 +174,7 @@ func TestTurnsSTTRecv(t *testing.T) {
 // the session, carrying the HTTP status the server gave it; one that arrives
 // after it is reported and the session carries on.
 func TestTurnsSTTServerError(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := turnsServer(t, []map[string]any{
 		{
 			"type": "error", "error_code": "model_not_found", "message": "Could not resolve model.",
@@ -227,6 +232,7 @@ func TestTurnsSTTServerError(t *testing.T) {
 // socket is open, and the first read waits for the server to confirm the
 // session, so a dial never holds up the audio path for the length of that wait.
 func TestTurnsSTTWaitsForTheAcknowledgement(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, nil)
@@ -287,6 +293,7 @@ func TestTurnsSTTWaitsForTheAcknowledgement(t *testing.T) {
 // before the socket goes, so a turn the server was still holding is flushed
 // rather than lost with the connection.
 func TestTurnsSTTDrainAsksTheServerToFinish(t *testing.T) {
+	t.Parallel()
 	sent := make(chan string, 4)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, nil)
@@ -352,6 +359,7 @@ func TestTurnsSTTDrainAsksTheServerToFinish(t *testing.T) {
 // turn from the audio it is fed, so a turn it has opened hangs open for as long
 // as the audio is stopped.
 func TestTurnsSTTWatchdog(t *testing.T) {
+	t.Parallel()
 	c := newTurnsConnector(TurnsSTTConfig{APIKey: "k"})
 	w, ok := any(c).(stt.TurnWatchdoger)
 	if !ok {
@@ -373,6 +381,7 @@ func TestTurnsSTTWatchdog(t *testing.T) {
 // the listeners, including the eager end and the resume that retracts it, which
 // carry no transcript into the pipeline and would otherwise be unobservable.
 func TestTurnsSTTReportsTheTurnEvents(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := turnsServer(t, []map[string]any{
 		{"type": "connected"},
 		{"type": "turn.start", "transcript": ""},

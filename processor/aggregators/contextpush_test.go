@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -135,29 +136,31 @@ func appendFrame(text string, run bool) *frames.LLMMessagesAppendFrame {
 // TestRunSurvivesALaterResultThatDoesNotAskToRun checks a burst runs inference
 // once, even when its last result does not ask for it.
 func TestRunSurvivesALaterResultThatDoesNotAskToRun(t *testing.T) {
-	convo := frames.NewLLMContext("")
-	h := newAssistantHarness(t, convo)
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		h := newAssistantHarness(t, convo)
 
-	h.task.QueueFrame(frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
-		{ToolCallID: "1", FunctionName: "lookup"},
-	}))
-	h.task.QueueFrame(inProgressAsync("1", "lookup"))
-	if !waitFor(3*time.Second, func() bool { return len(asyncKinds(convo.Messages())) == 1 }) {
-		t.Fatalf("conversation = %+v, want the call started", convo.Messages())
-	}
+		h.task.QueueFrame(frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
+			{ToolCallID: "1", FunctionName: "lookup"},
+		}))
+		h.task.QueueFrame(inProgressAsync("1", "lookup"))
+		if !waitFor(3*time.Second, func() bool { return len(asyncKinds(convo.Messages())) == 1 }) {
+			t.Fatalf("conversation = %+v, want the call started", convo.Messages())
+		}
 
-	// Queued together, so the first result's push is held for the second.
-	first := frames.NewFunctionCallResultFrame("1", "lookup", nil, `{"progress":"on it"}`)
-	first.Properties = &frames.FunctionCallResultProperties{IsFinal: new(false), RunLLM: new(true)}
-	second := frames.NewFunctionCallResultFrame("1", "lookup", nil, `{"progress":"still on it"}`)
-	second.Properties = &frames.FunctionCallResultProperties{IsFinal: new(false), RunLLM: new(false)}
-	h.queueTogether(t, first, second)
+		// Queued together, so the first result's push is held for the second.
+		first := frames.NewFunctionCallResultFrame("1", "lookup", nil, `{"progress":"on it"}`)
+		first.Properties = &frames.FunctionCallResultProperties{IsFinal: new(false), RunLLM: new(true)}
+		second := frames.NewFunctionCallResultFrame("1", "lookup", nil, `{"progress":"still on it"}`)
+		second.Properties = &frames.FunctionCallResultProperties{IsFinal: new(false), RunLLM: new(false)}
+		h.queueTogether(t, first, second)
 
-	awaitCount(t, h.generations, 1, "a burst whose last result does not ask to run")
-	settle()
-	if got := h.generations(); got != 1 {
-		t.Errorf("generation ran %d times for one burst, want 1", got)
-	}
+		awaitCount(t, h.generations, 1, "a burst whose last result does not ask to run")
+		settle()
+		if got := h.generations(); got != 1 {
+			t.Errorf("generation ran %d times for one burst, want 1", got)
+		}
+	})
 }
 
 // TestResultOwedThroughAnEmptyUserTurnIsPushedOnTheNextArrival checks a result
@@ -165,135 +168,145 @@ func TestRunSurvivesALaterResultThatDoesNotAskToRun(t *testing.T) {
 // brings no run, and the next result makes the push though it declines to run
 // itself.
 func TestResultOwedThroughAnEmptyUserTurnIsPushedOnTheNextArrival(t *testing.T) {
-	convo := frames.NewLLMContext("")
-	h := newAssistantHarness(t, convo)
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		h := newAssistantHarness(t, convo)
 
-	h.task.QueueFrame(frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
-		{ToolCallID: "1", FunctionName: "check_stock"}, {ToolCallID: "2", FunctionName: "check_price"},
-	}))
-	// No group, so each result asks to run on its own.
-	h.task.QueueFrame(frames.NewFunctionCallInProgressFrame("1", "check_stock", nil, true, ""))
-	h.task.QueueFrame(frames.NewFunctionCallInProgressFrame("2", "check_price", nil, true, ""))
-	if !waitFor(3*time.Second, func() bool { return len(toolResults(convo.Messages())) == 2 }) {
-		t.Fatalf("conversation = %+v, want both calls started", convo.Messages())
-	}
+		h.task.QueueFrame(frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{
+			{ToolCallID: "1", FunctionName: "check_stock"}, {ToolCallID: "2", FunctionName: "check_price"},
+		}))
+		// No group, so each result asks to run on its own.
+		h.task.QueueFrame(frames.NewFunctionCallInProgressFrame("1", "check_stock", nil, true, ""))
+		h.task.QueueFrame(frames.NewFunctionCallInProgressFrame("2", "check_price", nil, true, ""))
+		if !waitFor(3*time.Second, func() bool { return len(toolResults(convo.Messages())) == 2 }) {
+			t.Fatalf("conversation = %+v, want both calls started", convo.Messages())
+		}
 
-	h.task.QueueFrame(frames.NewUserStartedSpeakingFrame())
-	h.task.QueueFrame(frames.NewFunctionCallResultFrame("1", "check_stock", nil, "in stock"))
-	if !waitFor(3*time.Second, func() bool {
-		return toolResults(convo.Messages())[0].Content == "in stock"
-	}) {
-		t.Fatalf("conversation = %+v, want the first result in place", convo.Messages())
-	}
-	settle()
-	if got := h.generations(); got != 0 {
-		t.Fatalf("generation ran %d times while the user was speaking, want 0", got)
-	}
+		h.task.QueueFrame(frames.NewUserStartedSpeakingFrame())
+		h.task.QueueFrame(frames.NewFunctionCallResultFrame("1", "check_stock", nil, "in stock"))
+		if !waitFor(3*time.Second, func() bool {
+			return toolResults(convo.Messages())[0].Content == "in stock"
+		}) {
+			t.Fatalf("conversation = %+v, want the first result in place", convo.Messages())
+		}
+		settle()
+		if got := h.generations(); got != 0 {
+			t.Fatalf("generation ran %d times while the user was speaking, want 0", got)
+		}
 
-	h.task.QueueFrame(frames.NewUserStoppedSpeakingFrame())
-	settle()
-	h.task.QueueFrame(noRun(frames.NewFunctionCallResultFrame("2", "check_price", nil, "4.50")))
+		h.task.QueueFrame(frames.NewUserStoppedSpeakingFrame())
+		settle()
+		h.task.QueueFrame(noRun(frames.NewFunctionCallResultFrame("2", "check_price", nil, "4.50")))
 
-	awaitCount(t, h.generations, 1, "the result after an empty user turn")
-	settle()
-	if got := h.generations(); got != 1 {
-		t.Errorf("generation ran %d times, want 1", got)
-	}
+		awaitCount(t, h.generations, 1, "the result after an empty user turn")
+		settle()
+		if got := h.generations(); got != 1 {
+			t.Errorf("generation ran %d times, want 1", got)
+		}
+	})
 }
 
 // TestAnAppendAskingToRunWaitsForTheBotToStopSpeaking checks the run waits for
 // the bot to stop speaking. Run mid-sentence, the model would answer a
 // conversation that lacks its answer in progress.
 func TestAnAppendAskingToRunWaitsForTheBotToStopSpeaking(t *testing.T) {
-	convo := frames.NewLLMContext("")
-	h := newAssistantHarness(t, convo)
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		h := newAssistantHarness(t, convo)
 
-	h.task.QueueFrame(frames.NewBotStartedSpeakingFrame())
-	h.task.QueueFrame(appendFrame("Backend: the coffee order is ready.", true))
-	awaitMessageCount(t, convo, 1)
-	settle()
-	if got := h.generations(); got != 0 {
-		t.Fatalf("generation ran %d times while the bot was speaking, want 0", got)
-	}
+		h.task.QueueFrame(frames.NewBotStartedSpeakingFrame())
+		h.task.QueueFrame(appendFrame("Backend: the coffee order is ready.", true))
+		awaitMessageCount(t, convo, 1)
+		settle()
+		if got := h.generations(); got != 0 {
+			t.Fatalf("generation ran %d times while the bot was speaking, want 0", got)
+		}
 
-	h.task.QueueFrame(frames.NewBotStoppedSpeakingFrame())
-	awaitCount(t, h.generations, 1, "the bot having stopped")
-	settle()
-	if got := h.generations(); got != 1 {
-		t.Errorf("generation ran %d times, want 1", got)
-	}
+		h.task.QueueFrame(frames.NewBotStoppedSpeakingFrame())
+		awaitCount(t, h.generations, 1, "the bot having stopped")
+		settle()
+		if got := h.generations(); got != 1 {
+			t.Errorf("generation ran %d times, want 1", got)
+		}
+	})
 }
 
 // TestAnAppendAskingToRunWhileTheUserSpeaksIsSettledByTheTurnsRun checks the
 // run the user's turn brings sees the conversation as it stands, so nothing is
 // owed after it.
 func TestAnAppendAskingToRunWhileTheUserSpeaksIsSettledByTheTurnsRun(t *testing.T) {
-	convo := frames.NewLLMContext("")
-	h := newAssistantHarness(t, convo)
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		h := newAssistantHarness(t, convo)
 
-	h.task.QueueFrame(frames.NewUserStartedSpeakingFrame())
-	h.task.QueueFrame(appendFrame("Backend: done.", true))
-	awaitMessageCount(t, convo, 1)
+		h.task.QueueFrame(frames.NewUserStartedSpeakingFrame())
+		h.task.QueueFrame(appendFrame("Backend: done.", true))
+		awaitMessageCount(t, convo, 1)
 
-	h.task.QueueFrame(frames.NewUserStoppedSpeakingFrame())
-	h.task.QueueFrame(frames.NewLLMFullResponseStartFrame())
-	h.task.QueueFrame(frames.NewLLMFullResponseEndFrame())
-	h.task.QueueFrame(appendFrame("Backend (thinking): ...", false))
-	awaitMessageCount(t, convo, 2)
-	settle()
+		h.task.QueueFrame(frames.NewUserStoppedSpeakingFrame())
+		h.task.QueueFrame(frames.NewLLMFullResponseStartFrame())
+		h.task.QueueFrame(frames.NewLLMFullResponseEndFrame())
+		h.task.QueueFrame(appendFrame("Backend (thinking): ...", false))
+		awaitMessageCount(t, convo, 2)
+		settle()
 
-	if got := h.generations(); got != 0 {
-		t.Errorf("generation ran %d times after the turn's own run had started, want 0", got)
-	}
+		if got := h.generations(); got != 0 {
+			t.Errorf("generation ran %d times after the turn's own run had started, want 0", got)
+		}
+	})
 }
 
 // TestAnAppendOwedThroughAnEmptyUserTurnIsPushedOnTheNextArrival checks a user
 // turn with nothing in it brings no run, so the push is still owed and the next
 // append makes it.
 func TestAnAppendOwedThroughAnEmptyUserTurnIsPushedOnTheNextArrival(t *testing.T) {
-	convo := frames.NewLLMContext("")
-	h := newAssistantHarness(t, convo)
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		h := newAssistantHarness(t, convo)
 
-	h.task.QueueFrame(frames.NewUserStartedSpeakingFrame())
-	h.task.QueueFrame(appendFrame("Backend: done.", true))
-	awaitMessageCount(t, convo, 1)
-	settle()
-	if got := h.generations(); got != 0 {
-		t.Fatalf("generation ran %d times while the user was speaking, want 0", got)
-	}
+		h.task.QueueFrame(frames.NewUserStartedSpeakingFrame())
+		h.task.QueueFrame(appendFrame("Backend: done.", true))
+		awaitMessageCount(t, convo, 1)
+		settle()
+		if got := h.generations(); got != 0 {
+			t.Fatalf("generation ran %d times while the user was speaking, want 0", got)
+		}
 
-	h.task.QueueFrame(frames.NewUserStoppedSpeakingFrame())
-	settle()
-	h.task.QueueFrame(appendFrame("Backend (thinking): ...", false))
-	awaitMessageCount(t, convo, 2)
+		h.task.QueueFrame(frames.NewUserStoppedSpeakingFrame())
+		settle()
+		h.task.QueueFrame(appendFrame("Backend (thinking): ...", false))
+		awaitMessageCount(t, convo, 2)
 
-	awaitCount(t, h.generations, 1, "the append after an empty user turn")
-	settle()
-	if got := h.generations(); got != 1 {
-		t.Errorf("generation ran %d times, want 1", got)
-	}
+		awaitCount(t, h.generations, 1, "the append after an empty user turn")
+		settle()
+		if got := h.generations(); got != 1 {
+			t.Errorf("generation ran %d times, want 1", got)
+		}
+	})
 }
 
 // TestAppendsQueuedTogetherRunInferenceOnce checks a burst of messages is one
 // run, whatever the last one asks.
 func TestAppendsQueuedTogetherRunInferenceOnce(t *testing.T) {
-	convo := frames.NewLLMContext("")
-	h := newAssistantHarness(t, convo)
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		h := newAssistantHarness(t, convo)
 
-	h.queueTogether(t,
-		appendFrame("Backend: one.", true),
-		appendFrame("Backend: two.", true),
-		appendFrame("Backend (thinking): three.", false),
-	)
+		h.queueTogether(t,
+			appendFrame("Backend: one.", true),
+			appendFrame("Backend: two.", true),
+			appendFrame("Backend (thinking): three.", false),
+		)
 
-	awaitCount(t, h.generations, 1, "a burst of appends")
-	settle()
-	if got := h.generations(); got != 1 {
-		t.Errorf("generation ran %d times for one burst, want 1", got)
-	}
-	if got := len(convo.Messages()); got != 3 {
-		t.Errorf("conversation holds %d messages, want 3", got)
-	}
+		awaitCount(t, h.generations, 1, "a burst of appends")
+		settle()
+		if got := h.generations(); got != 1 {
+			t.Errorf("generation ran %d times for one burst, want 1", got)
+		}
+		if got := len(convo.Messages()); got != 3 {
+			t.Errorf("conversation holds %d messages, want 3", got)
+		}
+	})
 }
 
 // TestOnlyASynchronousCallHoldsTheModel checks an asynchronous call in flight,
@@ -317,14 +330,16 @@ func TestOnlyASynchronousCallHoldsTheModel(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newAssistantHarness(t, frames.NewLLMContext(""))
-			h.task.QueueFrames(tc.feed)
-			if !waitFor(3*time.Second, h.assistant.HasFunctionCallsInProgress) {
-				t.Fatal("the call never reached the aggregator")
-			}
-			if got := h.assistant.HasSynchronousFunctionCallsInProgress(); got != tc.want {
-				t.Errorf("synchronous call in progress = %t, want %t", got, tc.want)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				h := newAssistantHarness(t, frames.NewLLMContext(""))
+				h.task.QueueFrames(tc.feed)
+				if !waitFor(3*time.Second, h.assistant.HasFunctionCallsInProgress) {
+					t.Fatal("the call never reached the aggregator")
+				}
+				if got := h.assistant.HasSynchronousFunctionCallsInProgress(); got != tc.want {
+					t.Errorf("synchronous call in progress = %t, want %t", got, tc.want)
+				}
+			})
 		})
 	}
 }
