@@ -194,15 +194,19 @@ func TestFileCleanupOnlyForPayloadShapedErrors(t *testing.T) {
 	}
 }
 
-// TestContentFilterKeepsItsCategoryWhenAFileIsRemoved checks a content filter's
-// refusal is still reported as one when it removed a file.
-func TestContentFilterKeepsItsCategoryWhenAFileIsRemoved(t *testing.T) {
+// TestContentFilterOnFileKeepsItsCategory checks a content filter's refusal is
+// still reported as one when it removed a file, the file being what the filter
+// may have refused.
+func TestContentFilterOnFileKeepsItsCategory(t *testing.T) {
 	convo := helloThenPDF()
 
-	_, ef := failTurn(t, convo, http.StatusBadRequest, `{"error":{"code":"content_filter"}}`)
+	svc, ef := failTurn(t, convo, http.StatusBadRequest, `{"error":{"code":"content_filter"}}`)
 
 	wantOnly(t, convo, "hello")
 	if ef.Category != errclass.ContentFiltered {
 		t.Errorf("category = %q, want %q", ef.Category, errclass.ContentFiltered)
+	}
+	if !svc.Usable() {
+		t.Error("the service was written off by a content filter's refusal")
 	}
 }
