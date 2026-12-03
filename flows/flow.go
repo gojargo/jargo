@@ -218,7 +218,7 @@ func (f *Flow) buildFunction(ref *FlowConfigFunction, where, node string) (NodeF
 
 func (f *Flow) buildAction(action *FlowConfigAction, where, node string) ActionConfig {
 	config := ActionConfig{Type: action.Type}
-	if action.Handler != "" {
+	if action.hasHandler() {
 		switch h := f.lookup(action.Handler, kindActionHandler, where, node).(type) {
 		case ActionHandler:
 			config.Handler = h

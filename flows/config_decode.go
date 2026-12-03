@@ -225,16 +225,22 @@ func (d *configDecoder) node(loc string, value any) *FlowConfigNode {
 			node.TaskMessages = append(node.TaskMessages, d.message(at(loc, locTaskMessages, i), item))
 		}
 	}
-	node.RoleMessage, _ = d.optionalString(loc, obj, locRoleMessage)
+	text := func(key string) string {
+		value, given := d.optionalString(loc, obj, key)
+		if given && value == "" {
+			node.blank = append(node.blank, key)
+		}
+		return value
+	}
+	node.RoleMessage = text(locRoleMessage)
 	node.Functions = d.functions(loc, obj, locFunctions)
 	node.PreActions = d.actions(loc, obj, locPreActions)
 	node.PostActions = d.actions(loc, obj, locPostActions)
-	strategy, _ := d.optionalString(loc, obj, locStrategy)
-	node.ContextStrategy = ContextStrategy(strategy)
+	node.ContextStrategy = ContextStrategy(text(locStrategy))
 	node.RespondImmediately = d.boolean(loc, obj, locRespond)
 	node.Metadata = d.metadata(loc, obj)
-	node.Flow, _ = d.optionalString(loc, obj, locFlow)
-	node.ReturnTo, _ = d.optionalString(loc, obj, locReturnTo)
+	node.Flow = text(locFlow)
+	node.ReturnTo = text(locReturnTo)
 	return node
 }
 
@@ -294,7 +300,7 @@ func (d *configDecoder) transition(loc string, obj *object) FlowConfigTransition
 	case nil:
 		return FlowConfigTransition{}
 	case string:
-		return FlowConfigTransition{Node: v}
+		return FlowConfigTransition{Node: v, blank: v == ""}
 	case *object:
 		return FlowConfigTransition{Branch: d.branch(loc, v)}
 	default:
@@ -361,7 +367,8 @@ func (d *configDecoder) action(loc string, value any) FlowConfigAction {
 		return FlowConfigAction{}
 	}
 	action := FlowConfigAction{Type: d.requiredString(loc, obj, locType)}
-	action.Handler, _ = d.optionalString(loc, obj, locHandler)
+	handler, given := d.optionalString(loc, obj, locHandler)
+	action.Handler, action.blankHandler = handler, given && handler == ""
 	for i, key := range obj.keys {
 		name, _ := key.(string)
 		if name == locType || name == locHandler {

@@ -144,6 +144,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   them: `FlowConfigBranch.Targets` lists them in that order, a branch with
   several unknown targets reports the first written, and a config written back
   as JSON keeps the order. They used to come out sorted by key.
+- **Flow configs** treat an optional text field written as an empty string as
+  a value rather than as absent, and validate it: `transition_to: ""` is a
+  transition to an unknown node, `role_message: ""` or `context_strategy: ""`
+  on a node that runs a subflow is refused, `return_to: ""` on a prompt node
+  and `flow: ""` are refused, `handler: ""` on `tts_say` or
+  `end_conversation` is refused, and `context_strategy: ""` must be `append`
+  or `reset`. These configs used to load.
 
 ### Deprecated
 
