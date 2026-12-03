@@ -248,6 +248,7 @@ func playedAudio(fs []frames.Frame) []byte {
 // request, all named by the turn's context, and that its audio is played at
 // Gradium's rate.
 func TestTTSStreamsTheAudio(t *testing.T) {
+	t.Parallel()
 	want := []byte{1, 2, 3, 4, 5, 6}
 	endpoint, url := newTTSEndpoint(t, ttsAudio(want[:4]), ttsAudio(want[4:]))
 	svc, _ := testTTS(url)
@@ -313,6 +314,7 @@ func TestTTSStreamsTheAudio(t *testing.T) {
 // TestTTSSendsTheJSONConfig checks the optional model configuration is
 // forwarded on the setup when it is given.
 func TestTTSSendsTheJSONConfig(t *testing.T) {
+	t.Parallel()
 	endpoint, url := newTTSEndpoint(t)
 	_, s := testTTS(url, func(c *TTSConfig) { c.JSONConfig = `{"speed":1.2}` })
 	s.Connect(t.Context())
@@ -329,6 +331,7 @@ func TestTTSSendsTheJSONConfig(t *testing.T) {
 // TestTTSSharesOneConnection checks the turns of a call are spoken on one
 // connection, each as a request of its own.
 func TestTTSSharesOneConnection(t *testing.T) {
+	t.Parallel()
 	endpoint, url := newTTSEndpoint(t, ttsAudio([]byte{1, 2}))
 	svc, _ := testTTS(url)
 
@@ -362,6 +365,7 @@ func TestTTSSharesOneConnection(t *testing.T) {
 // TestTTSSetsUpARequestOnce checks a request is set up before its first text
 // only, and again once Gradium has ended it.
 func TestTTSSetsUpARequestOnce(t *testing.T) {
+	t.Parallel()
 	endpoint, url := newTTSEndpoint(t)
 	s := connectedTTS(t, url)
 
@@ -404,6 +408,7 @@ func TestTTSSetsUpARequestOnce(t *testing.T) {
 // TestTTSReportsWhenEachWordIsSpoken checks the word timings Gradium sends
 // become the words spoken, so the conversation keeps only what was heard.
 func TestTTSReportsWhenEachWordIsSpoken(t *testing.T) {
+	t.Parallel()
 	_, url := newTTSEndpoint(t, ttsAudio([]byte{1, 2}), ttsWord("hello", 0), ttsWord("there", 0.4))
 	svc, _ := testTTS(url)
 
@@ -421,6 +426,7 @@ func TestTTSReportsWhenEachWordIsSpoken(t *testing.T) {
 // TestTTSReportsAnError checks an error message from Gradium stops the turn's
 // speech at once and is pushed, not fatal, carrying what the provider said.
 func TestTTSReportsAnError(t *testing.T) {
+	t.Parallel()
 	_, url := newTTSEndpoint(t, map[string]any{msgType: msgError, "message": "unknown voice"})
 	svc, _ := testTTS(url)
 
@@ -440,6 +446,7 @@ func TestTTSReportsAnError(t *testing.T) {
 // request whose context is gone, are stepped over rather than ending the
 // connection.
 func TestTTSSkipsWhatItDoesNotActOn(t *testing.T) {
+	t.Parallel()
 	endpoint, url := newTTSEndpoint(t, map[string]any{msgType: msgReady}, ttsAudio([]byte{9, 9}))
 	svc, _ := testTTS(url)
 
@@ -457,6 +464,7 @@ func TestTTSSkipsWhatItDoesNotActOn(t *testing.T) {
 // is not played as rubbish: the connection carrying it is dropped and
 // replaced.
 func TestTTSUnreadableAudioReplacesTheConnection(t *testing.T) {
+	t.Parallel()
 	endpoint, url := newTTSEndpoint(t, map[string]any{msgType: msgAudio, "audio": "not base64!!"})
 	b, s := testTTS(url, func(c *TTSConfig) { c.Websocket.ReconnectBackoffMinWait = time.Millisecond })
 	s.SetAudioContextHost(openHost{b})
@@ -484,6 +492,7 @@ func (openHost) AudioContextAvailable(string) bool { return true }
 // TestTTSReportsAnUnreachableEndpoint checks a dial that fails is reported as
 // a connection error, and that a sentence finding no connection fails.
 func TestTTSReportsAnUnreachableEndpoint(t *testing.T) {
+	t.Parallel()
 	b, s := testTTS("ws://127.0.0.1:1")
 	var mu sync.Mutex
 	var reported []string
@@ -521,6 +530,7 @@ func TestTTSReportsAnUnreachableEndpoint(t *testing.T) {
 // speech, reports the failure, and has the connection dropped and dialed
 // again.
 func TestTTSFailedSendReconnects(t *testing.T) {
+	t.Parallel()
 	endpoint, url := newTTSEndpoint(t)
 	_, s := testTTS(url)
 	t.Cleanup(func() { s.Disconnect(context.Background()) })
@@ -559,6 +569,7 @@ func TestTTSFailedSendReconnects(t *testing.T) {
 // next request with it, while a setting Gradium is never sent leaves the
 // connection alone.
 func TestTTSVoiceChangeReconnects(t *testing.T) {
+	t.Parallel()
 	endpoint, url := newTTSEndpoint(t)
 	s := connectedTTS(t, url)
 
@@ -598,6 +609,7 @@ func TestTTSVoiceChangeReconnects(t *testing.T) {
 // nothing: the audio still coming for the request is dropped once its context
 // is gone.
 func TestTTSInterruptionSendsNothing(t *testing.T) {
+	t.Parallel()
 	endpoint, url := newTTSEndpoint(t)
 	s := connectedTTS(t, url)
 
@@ -612,6 +624,7 @@ func TestTTSInterruptionSendsNothing(t *testing.T) {
 // TestTTSSampleRate checks the fixed rate Gradium streams at, which is what the
 // emitted frames are stamped with.
 func TestTTSSampleRate(t *testing.T) {
+	t.Parallel()
 	if got := (&ttsSynthesizer{}).SampleRate(); got != ttsSampleRate {
 		t.Errorf("SampleRate() = %d, want %d", got, ttsSampleRate)
 	}

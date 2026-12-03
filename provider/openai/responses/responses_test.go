@@ -31,6 +31,7 @@ func mustRequest(t *testing.T, cfg Config, convo *frames.LLMContext) request {
 
 // TestConfigValidate pins which Config fields the provider requires.
 func TestConfigValidate(t *testing.T) {
+	t.Parallel()
 	providertest.Configs(t, []providertest.ConfigCase{
 		{Name: "missing API key", Cfg: Config{}, Valid: false},
 		{Name: "API key only", Cfg: Config{APIKey: "k"}, Valid: true},
@@ -40,6 +41,7 @@ func TestConfigValidate(t *testing.T) {
 // TestNewServices checks each constructor returns a service under the label that
 // identifies it in logs, metrics and traces.
 func TestNewServices(t *testing.T) {
+	t.Parallel()
 	providertest.Service(t, "OpenAIResponsesLLM", NewLLM(Config{APIKey: "k"}))
 	providertest.Service(t, "OpenAIResponsesHTTPLLM", NewHTTPLLM(Config{APIKey: "k"}))
 }
@@ -96,6 +98,7 @@ func inputOf(t *testing.T, body map[string]any) string {
 // is the base the service composes its own guidance onto, so an addition is
 // sent after it rather than in its place.
 func TestConfiguredInstructionsAreTheBaseInstruction(t *testing.T) {
+	t.Parallel()
 	svc, body := recordedBody(t, Config{Instructions: "You are a booking assistant."})
 	svc.AppendSystemInstruction("Answer in one sentence.")
 	convo := frames.NewLLMContext("")
@@ -111,6 +114,7 @@ func TestConfiguredInstructionsAreTheBaseInstruction(t *testing.T) {
 // prompt still reaches the model when the service composes an instruction of
 // its own: it is the developer message at the head of the input.
 func TestContextPromptKeptBesideComposedInstruction(t *testing.T) {
+	t.Parallel()
 	svc, body := recordedBody(t, Config{Instructions: "from config"})
 	svc.AppendSystemInstruction("Answer in one sentence.")
 	convo := frames.NewLLMContext("from context")
@@ -132,6 +136,7 @@ func TestContextPromptKeptBesideComposedInstruction(t *testing.T) {
 // instruction of its own sends the service's, and one given an instruction
 // sends that in its place.
 func TestInferenceUsesTheServiceInstruction(t *testing.T) {
+	t.Parallel()
 	svc, body := recordedBody(t, Config{Instructions: "Original instruction"})
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("Hello")
@@ -161,6 +166,7 @@ func TestInferenceUsesTheServiceInstruction(t *testing.T) {
 // API needs, and no instructions field beside it. That holds for the service's
 // instruction and for the call's own alike.
 func TestInferenceOnAnEmptyConversation(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, configured, given, want string
 	}{
@@ -189,6 +195,7 @@ func TestInferenceOnAnEmptyConversation(t *testing.T) {
 // through, which is where the base puts the tools the service implements
 // itself (a cancel tool, say), so they reach the request.
 func TestServiceOffersCancelTools(t *testing.T) {
+	t.Parallel()
 	var _ llm.AdapterHolder = (*HTTPLLMService)(nil)
 	var _ llm.AdapterHolder = (*LLMService)(nil)
 
@@ -214,6 +221,7 @@ func TestServiceOffersCancelTools(t *testing.T) {
 // TestEncodeBodyExtraOverrides checks configured extra fields reach the request
 // and win over the modeled ones.
 func TestEncodeBodyExtraOverrides(t *testing.T) {
+	t.Parallel()
 	req := request{Model: "gpt-4.1", Stream: true}
 	raw, err := encodeBody(req, map[string]any{"model": "gpt-5", "custom": 7})
 	if err != nil {
@@ -234,6 +242,7 @@ func TestEncodeBodyExtraOverrides(t *testing.T) {
 // TestNewRequestOmitsUnset checks the optional controls are absent from the wire
 // when unset, leaving the API defaults in place.
 func TestNewRequestOmitsUnset(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("hi")
 
@@ -264,6 +273,7 @@ func TestNewRequestOmitsUnset(t *testing.T) {
 // TestHTTPRetriesARateLimitedTurn checks a turn the API refuses for now (a rate
 // limit, asking to wait a moment) is sent again rather than lost.
 func TestHTTPRetriesARateLimitedTurn(t *testing.T) {
+	t.Parallel()
 	var requests int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests++
@@ -298,6 +308,7 @@ func TestHTTPRetriesARateLimitedTurn(t *testing.T) {
 // TestFailedResponseReportsItsUsage checks a response that failed still reports
 // the tokens it was billed for, beside the error.
 func TestFailedResponseReportsItsUsage(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write([]byte(`data: {"type":"response.failed","response":{"id":"r","status":"failed",` +

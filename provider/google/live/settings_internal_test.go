@@ -14,6 +14,7 @@ import (
 )
 
 func TestConstructorConvertsLanguageToLocaleCode(t *testing.T) {
+	t.Parallel()
 	s := New(Config{APIKey: "test-key", Language: language.Spanish})
 	if got := s.live.Language.Or(""); got != "es-ES" {
 		t.Errorf("language = %q, want es-ES", got)
@@ -21,6 +22,7 @@ func TestConstructorConvertsLanguageToLocaleCode(t *testing.T) {
 }
 
 func TestConstructorKeepsLanguageStringAsGiven(t *testing.T) {
+	t.Parallel()
 	s := New(Config{APIKey: "test-key", Language: "es-MX"})
 	if got := s.live.Language.Or(""); got != "es-MX" {
 		t.Errorf("language = %q, want es-MX", got)
@@ -37,6 +39,7 @@ func updateSettings(t *testing.T, s *LLMService, delta *Settings) {
 }
 
 func TestSettingsUpdateConvertsLanguageToLocaleCode(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestService(t)
 	updateSettings(t, s, &Settings{Language: settings.Set(language.French)})
 	if got := s.live.Language.Or(""); got != "fr-FR" {
@@ -45,6 +48,7 @@ func TestSettingsUpdateConvertsLanguageToLocaleCode(t *testing.T) {
 }
 
 func TestSettingsUpdateKeepsLanguageStringAsGiven(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestService(t)
 	updateSettings(t, s, &Settings{Language: settings.Set(language.Language("fr-CA"))})
 	if got := s.live.Language.Or(""); got != "fr-CA" {
@@ -58,6 +62,7 @@ func TestSettingsUpdateKeepsLanguageStringAsGiven(t *testing.T) {
 // modality and the model's own media resolution. The sampling settings
 // left unset are not sent.
 func TestTheSetupCarriesTheDefaults(t *testing.T) {
+	t.Parallel()
 	gen, _ := setupOf(t, New(Config{APIKey: "k"}))["generationConfig"].(map[string]any)
 	speech, _ := gen["speechConfig"].(map[string]any)
 	voice, _ := speech["voiceConfig"].(map[string]any)["prebuiltVoiceConfig"].(map[string]any)
@@ -87,6 +92,7 @@ func TestTheSetupCarriesTheDefaults(t *testing.T) {
 
 // What the Config sets reaches the setup where the API reads it.
 func TestTheSetupCarriesTheConfiguredSettings(t *testing.T) {
+	t.Parallel()
 	temp, topP, tokens, trigger, padding := 0.4, 0.9, 512, 1000, 200
 	off, proactive := false, true
 	setup := setupOf(t, New(Config{
@@ -130,6 +136,7 @@ func TestTheSetupCarriesTheConfiguredSettings(t *testing.T) {
 
 // Compression that is not enabled, and VAD with nothing set, are left out.
 func TestDisabledCompressionAndEmptyVADAreLeftOut(t *testing.T) {
+	t.Parallel()
 	setup := setupOf(t, New(Config{
 		APIKey: "k", ContextWindowCompression: &ContextWindowCompression{}, VAD: &VADParams{},
 	}))
@@ -143,6 +150,7 @@ func TestDisabledCompressionAndEmptyVADAreLeftOut(t *testing.T) {
 // A settings update is stored, so the next session opens with it, and reported
 // as not applied to the session already open.
 func TestASettingsUpdateIsStoredAndReportedAsNotApplied(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
@@ -167,6 +175,7 @@ func TestASettingsUpdateIsStoredAndReportedAsNotApplied(t *testing.T) {
 
 // Asking for the text modality is reported, since recent models may refuse it.
 func TestTheTextModalityIsReported(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))

@@ -319,6 +319,7 @@ func ttsConfig(endpoint string) Config {
 
 // TestConfigValidate pins which fields the TTS and STT configs require.
 func TestConfigValidate(t *testing.T) {
+	t.Parallel()
 	providertest.Configs(t, []providertest.ConfigCase{
 		{Name: "missing TTS API key", Cfg: Config{VoiceID: testVoiceID}, Valid: false},
 		{Name: "missing TTS voice", Cfg: Config{APIKey: "k"}, Valid: false},
@@ -331,6 +332,7 @@ func TestConfigValidate(t *testing.T) {
 // TestNewServices checks each constructor returns a service under the label that
 // identifies it in logs, metrics and traces.
 func TestNewServices(t *testing.T) {
+	t.Parallel()
 	providertest.Service(t, "CartesiaTTS", NewTTS(Config{APIKey: "k", VoiceID: testVoiceID}))
 	providertest.Service(t, "CartesiaSTT", NewSTT(STTConfig{APIKey: "k"}))
 }
@@ -338,6 +340,7 @@ func TestNewServices(t *testing.T) {
 // TestSynthesizerMetadata checks the service reports the model and voice the
 // synthesis is billed against.
 func TestSynthesizerMetadata(t *testing.T) {
+	t.Parallel()
 	s := newSynthesizer(Config{Model: "sonic-3.5", VoiceID: "voice-1", SampleRate: 24000})
 	meta := s.Metadata()
 	if meta.Model != "sonic-3.5" || meta.VoiceID != "voice-1" {
@@ -352,6 +355,7 @@ func TestSynthesizerMetadata(t *testing.T) {
 // and that the synthesis request names the model, voice, context and output
 // format.
 func TestRunTTSRequestShape(t *testing.T) {
+	t.Parallel()
 	want := []byte{0x11, 0x22, 0x33, 0x44}
 	endpoint, seen := ttsServer(t, []map[string]any{chunk(want), {"type": "done"}})
 
@@ -416,6 +420,7 @@ func TestRunTTSRequestShape(t *testing.T) {
 // TestRunTTSOptionalFields checks the language, generation config and
 // pronunciation dictionary are sent only when set.
 func TestRunTTSOptionalFields(t *testing.T) {
+	t.Parallel()
 	endpoint, seen := ttsServer(t, []map[string]any{{"type": "done"}})
 
 	s := newSynthesizer(ttsConfig(endpoint))
@@ -467,6 +472,7 @@ func TestRunTTSOptionalFields(t *testing.T) {
 // and that a message the service does not model is skipped rather than ending
 // the synthesis.
 func TestRunTTSJoinsChunks(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := ttsServer(t, []map[string]any{
 		chunk([]byte{1, 2}),
 		{"type": "flush_done"},
@@ -485,6 +491,7 @@ func TestRunTTSJoinsChunks(t *testing.T) {
 // connection and one context, which is what lets them stream as a single
 // utterance rather than paying a handshake each.
 func TestRunTTSSharesOneConnection(t *testing.T) {
+	t.Parallel()
 	endpoint, seen := ttsServer(t, []map[string]any{chunk([]byte{1, 2})})
 
 	s := newSynthesizer(ttsConfig(endpoint))
@@ -511,6 +518,7 @@ func TestRunTTSSharesOneConnection(t *testing.T) {
 // TestFlushAudioClosesTheTurn checks the turn's context is closed once its text
 // has all been sent, which is what makes Cartesia generate what it was holding.
 func TestFlushAudioClosesTheTurn(t *testing.T) {
+	t.Parallel()
 	endpoint, seen := ttsServer(t, []map[string]any{chunk([]byte{1, 2})})
 
 	s := newSynthesizer(ttsConfig(endpoint))
@@ -540,6 +548,7 @@ func TestFlushAudioClosesTheTurn(t *testing.T) {
 // TestInterruptionCancelsTheContext checks Cartesia is told to stop generating
 // into a context nobody is listening to any more.
 func TestInterruptionCancelsTheContext(t *testing.T) {
+	t.Parallel()
 	endpoint, seen := ttsServer(t, []map[string]any{chunk([]byte{1, 2})})
 
 	s := newSynthesizer(ttsConfig(endpoint))
@@ -564,6 +573,7 @@ func TestInterruptionCancelsTheContext(t *testing.T) {
 // next turn. An interruption abandons a turn mid-flight, and what the server had
 // already generated for it arrives afterwards.
 func TestAudioForAClosedContextIsDropped(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := ttsServer(t, []map[string]any{chunk([]byte{1, 2}), {"type": "done"}})
 
 	s := newSynthesizer(ttsConfig(endpoint))
@@ -586,6 +596,7 @@ func TestAudioForAClosedContextIsDropped(t *testing.T) {
 // reports the server's message through the service, and forgets the playing
 // context.
 func TestRunTTSServerError(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := ttsServer(t, []map[string]any{{"type": "error", "message": "voice not found"}})
 
 	s := newSynthesizer(ttsConfig(endpoint))
@@ -622,6 +633,7 @@ func TestRunTTSServerError(t *testing.T) {
 // not know is reported as an error rather than only logged: a change
 // on the server's side the application should hear of.
 func TestUnknownMessageTypeIsReported(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := ttsServer(t, []map[string]any{{"type": "mystery"}})
 
 	s := newSynthesizer(ttsConfig(endpoint))
@@ -645,6 +657,7 @@ func TestUnknownMessageTypeIsReported(t *testing.T) {
 // TestRunTTSDialError checks a session that cannot be opened is reported rather
 // than treated as an empty synthesis.
 func TestRunTTSDialError(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
@@ -662,6 +675,7 @@ func TestRunTTSDialError(t *testing.T) {
 // dropped and dialed again. Dropping it ends the connection's contexts, which
 // the base does and its own tests cover.
 func TestRunTTSFailedSendReconnects(t *testing.T) {
+	t.Parallel()
 	endpoint, seen := ttsServer(t, []map[string]any{{"type": "done"}})
 	s := newSynthesizer(ttsConfig(endpoint))
 	host := &ttsHost{}
@@ -701,6 +715,7 @@ func TestRunTTSFailedSendReconnects(t *testing.T) {
 // to that text rather than to a normalized form, and that the timings reach the
 // host with the audio.
 func TestRunTTSTimedRequestsTimestamps(t *testing.T) {
+	t.Parallel()
 	endpoint, seen := ttsServer(t, []map[string]any{
 		chunk([]byte{1, 2}),
 		{"type": "timestamps", "word_timestamps": map[string]any{
@@ -745,6 +760,7 @@ func TestRunTTSTimedRequestsTimestamps(t *testing.T) {
 // spaces between words, which decides whether a reported message is joined into
 // one token.
 func TestSpacelessLanguage(t *testing.T) {
+	t.Parallel()
 	spaceless := []language.Language{language.Chinese, language.ChineseTW, language.Japanese}
 	for _, l := range spaceless {
 		s := newSynthesizer(Config{Language: l})
@@ -766,6 +782,7 @@ func TestSpacelessLanguage(t *testing.T) {
 // own base code rather than dropped. Only the zero value sends nothing, which
 // leaves Cartesia on its own default.
 func TestCartesiaLanguage(t *testing.T) {
+	t.Parallel()
 	cases := map[language.Language]string{
 		// A regional locale Cartesia supports keeps its region.
 		language.Spanish:   "es",
@@ -797,6 +814,7 @@ func TestCartesiaLanguage(t *testing.T) {
 // TestStripCartesiaTags checks the markup this provider accepts comes back off
 // the tokens it reports, so they can be matched against the written text.
 func TestStripCartesiaTags(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"<spell>Hello</spell>":     "Hello",
 		"<emotion name=\"sad\">hi": "hi",
@@ -824,6 +842,7 @@ func TestStripCartesiaTags(t *testing.T) {
 // sentences here disables the server's buffering, streaming tokens leaves it
 // alone, and a value the caller chose is kept either way.
 func TestMaxBufferDelayDefault(t *testing.T) {
+	t.Parallel()
 	sentences := ttsDefaults(Config{APIKey: "k", VoiceID: testVoiceID})
 	if sentences.MaxBufferDelayMs == nil || *sentences.MaxBufferDelayMs != 0 {
 		t.Errorf("aggregating sentences: max_buffer_delay_ms = %v, want 0", sentences.MaxBufferDelayMs)
@@ -844,6 +863,7 @@ func TestMaxBufferDelayDefault(t *testing.T) {
 // TestRunTTSSendsMaxBufferDelay checks the buffering window reaches Cartesia
 // when it is set, and is left off the request when it is not.
 func TestRunTTSSendsMaxBufferDelay(t *testing.T) {
+	t.Parallel()
 	endpoint, seen := ttsServer(t, []map[string]any{{"type": "done"}})
 	cfg := ttsConfig(endpoint)
 	zero := 0
@@ -868,6 +888,7 @@ func TestRunTTSSendsMaxBufferDelay(t *testing.T) {
 // boundary inside a spell tag. The periods in one end no sentence, and splitting
 // it would hand Cartesia half a tag.
 func TestSpellTagReachesTheServiceWhole(t *testing.T) {
+	t.Parallel()
 	endpoint, seen := ttsServer(t, []map[string]any{chunk([]byte{1, 2}), {"type": "done"}})
 	base := NewTTS(ttsConfig(endpoint))
 
@@ -960,6 +981,7 @@ func fastReconnect(endpoint string) Config {
 // failures are plainly not the network, and that giving up is reported as a
 // permanent error, rather than redialed in a tight loop for the rest of the call.
 func TestQuickFailuresGiveUpAndReport(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	dials := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -998,6 +1020,7 @@ func TestQuickFailuresGiveUpAndReport(t *testing.T) {
 // TestStartReportsAFailedConnect checks a connection that cannot be opened when
 // the pipeline starts is reported then, not when the bot first speaks.
 func TestStartReportsAFailedConnect(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
@@ -1024,6 +1047,7 @@ func TestStartReportsAFailedConnect(t *testing.T) {
 // TestRequestsSendTheMappedLanguage checks the language each request carries is
 // the locale Cartesia supports, or the base code of one it does not.
 func TestRequestsSendTheMappedLanguage(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[language.Language]string{
 		language.SpanishMX:       "es-MX",
 		language.EnglishGB:       "en-GB",
@@ -1055,6 +1079,7 @@ func TestRequestsSendTheMappedLanguage(t *testing.T) {
 // starts, speaks every turn over that one connection rather than dialing per
 // sentence, and closes it when the pipeline ends.
 func TestOneConnectionForTheCall(t *testing.T) {
+	t.Parallel()
 	endpoint, seen := ttsServer(t, []map[string]any{chunk([]byte{1, 2}), {"type": "done"}})
 	task := pipeline.NewWorker(pipeline.New(NewTTS(ttsConfig(endpoint))), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
@@ -1104,6 +1129,7 @@ func TestOneConnectionForTheCall(t *testing.T) {
 // dialed again at once rather than after a backoff, and is not reported: it
 // is not a failure.
 func TestAGracefulCloseIsDialedAgainAtOnce(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	dials := 0
 	dialed := func() int {

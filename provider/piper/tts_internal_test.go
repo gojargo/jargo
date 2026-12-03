@@ -423,6 +423,7 @@ func TestLocalPiperCloseReleasesTheVoice(t *testing.T) {
 // Audio is scaled to full scale, a silent chunk stays silent, and samples are
 // truncated toward zero.
 func TestAudioInt16(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		in   []float32
 		want []int16

@@ -62,6 +62,7 @@ func checkLiveUpdate(t *testing.T, body map[string]any) {
 // TestHTTPSettingsUpdateReachesTheNextRequest checks a settings update changes
 // what the next HTTP request asks for.
 func TestHTTPSettingsUpdateReachesTheNextRequest(t *testing.T) {
+	t.Parallel()
 	var body map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body = nil
@@ -99,6 +100,7 @@ func TestHTTPSettingsUpdateReachesTheNextRequest(t *testing.T) {
 // TestWSSettingsUpdateReachesTheNextRequest checks the same over the
 // WebSocket.
 func TestWSSettingsUpdateReachesTheNextRequest(t *testing.T) {
+	t.Parallel()
 	turn := []string{
 		`{"type":"response.output_text.delta","delta":"hi"}`,
 		`{"type":"response.completed","response":{"id":"resp_1"}}`,
@@ -124,6 +126,7 @@ func TestWSSettingsUpdateReachesTheNextRequest(t *testing.T) {
 // built, so an update to one field leaves the rest of the configuration in
 // force.
 func TestSettingsStartFromTheConfig(t *testing.T) {
+	t.Parallel()
 	topP := 0.9
 	s := newLLMSettings(Config{
 		Model: "gpt-4.1", TopP: &topP, MaxOutputTokens: 50,

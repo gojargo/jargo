@@ -158,6 +158,7 @@ func (l lockedWriter) Write(p []byte) (int, error) {
 
 // Regional variants resolve to HeyGen's base ISO 639-1 codes.
 func TestLanguageMapping(t *testing.T) {
+	t.Parallel()
 	for l, want := range map[language.Language]string{
 		language.English:      "en",
 		language.EnglishGB:    "en",
@@ -172,6 +173,7 @@ func TestLanguageMapping(t *testing.T) {
 
 // A language HeyGen doesn't support logs that it isn't applied.
 func TestUnsupportedLanguageIsLogged(t *testing.T) {
+	t.Parallel()
 	logs := captureWarnings(t)
 	heygenLanguage(language.English)
 	if strings.Contains(logs(), "not applied") {
@@ -186,6 +188,7 @@ func TestUnsupportedLanguageIsLogged(t *testing.T) {
 // HeyGen's error envelope is unwrapped to its code, message and request ID; any
 // other body is reported as it is.
 func TestErrorDetail(t *testing.T) {
+	t.Parallel()
 	for body, want := range map[string]string{
 		envelope:                               "invalid_parameter: Voice not found (request_id: req-7)",
 		`{"error":{"code":"x","message":"y"}}`: "x: y (request_id: none)",

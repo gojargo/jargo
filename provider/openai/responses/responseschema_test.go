@@ -14,6 +14,7 @@ import (
 // A schema is sent as a strict json_schema text format, over HTTP and over
 // the WebSocket service's one-shot path alike.
 func TestRunInferenceSendsTheResponseSchema(t *testing.T) {
+	t.Parallel()
 	const schema = `{"type":"object","properties":{"answer":{"type":"string"}},` +
 		`"required":["answer"],"additionalProperties":false}`
 	var body map[string]any

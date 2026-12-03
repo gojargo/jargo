@@ -349,6 +349,7 @@ func startOf(s *v1Synthesizer) *rimepb.SynthesisRequest {
 // ---------------------------------------------------------------------------
 
 func TestV1TTSCodaUsesBinaryAndPublicEndpoint(t *testing.T) {
+	t.Parallel()
 	b, s := testV1TTS(t, V1TTSConfig{Model: "coda"})
 
 	if s.cfg.URL != "wss://coda.api.rime.ai/ws" {
@@ -366,6 +367,7 @@ func TestV1TTSCodaUsesBinaryAndPublicEndpoint(t *testing.T) {
 }
 
 func TestV1TTSModelSelectsThePublicEndpoint(t *testing.T) {
+	t.Parallel()
 	for model, url := range map[string]string{
 		"coda":   "wss://coda.api.rime.ai/ws",
 		"mistv3": "wss://mist.api.rime.ai/ws",
@@ -381,6 +383,7 @@ func TestV1TTSModelSelectsThePublicEndpoint(t *testing.T) {
 }
 
 func TestV1TTSCustomEndpointUsesTheExplicitModel(t *testing.T) {
+	t.Parallel()
 	for _, url := range []string{
 		"wss://coda.api.rime.ai/ws",
 		"wss://mist.api.rime.ai/ws",
@@ -402,6 +405,7 @@ func TestV1TTSCustomEndpointUsesTheExplicitModel(t *testing.T) {
 }
 
 func TestV1TTSCustomModelRequiresAnEndpoint(t *testing.T) {
+	t.Parallel()
 	_, err := NewV1TTS(V1TTSConfig{APIKey: "key", Model: "custom-model"})
 	if !errors.Is(err, errV1URLRequired) {
 		t.Errorf("err = %v, want %v", err, errV1URLRequired)
@@ -409,6 +413,7 @@ func TestV1TTSCustomModelRequiresAnEndpoint(t *testing.T) {
 }
 
 func TestV1TTSEveryEndpointRequiresAnExplicitModel(t *testing.T) {
+	t.Parallel()
 	for _, url := range []string{
 		"",
 		"wss://coda.api.rime.ai/ws",
@@ -425,6 +430,7 @@ func TestV1TTSEveryEndpointRequiresAnExplicitModel(t *testing.T) {
 }
 
 func TestV1TTSRejectsInvalidConfiguration(t *testing.T) {
+	t.Parallel()
 	_, err := NewV1TTS(V1TTSConfig{APIKey: "key", Model: "coda", Protocol: "xml"})
 	if !errors.Is(err, errV1Protocol) {
 		t.Errorf("err = %v, want %v", err, errV1Protocol)
@@ -432,6 +438,7 @@ func TestV1TTSRejectsInvalidConfiguration(t *testing.T) {
 }
 
 func TestV1TTSRejectsNonWebsocketURLs(t *testing.T) {
+	t.Parallel()
 	for _, url := range []string{"https://coda.api.rime.ai/ws", "/ws", "wss:///ws"} {
 		_, err := NewV1TTS(V1TTSConfig{APIKey: "key", Model: "coda", URL: url})
 		if !errors.Is(err, errV1URLInvalid) {
@@ -441,6 +448,7 @@ func TestV1TTSRejectsNonWebsocketURLs(t *testing.T) {
 }
 
 func TestV1TTSSettingsTheModelDoesNotAcceptAreLeftOutWithAWarning(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		url     string
 		cfg     V1TTSConfig
@@ -483,6 +491,7 @@ func TestV1TTSSettingsTheModelDoesNotAcceptAreLeftOutWithAWarning(t *testing.T) 
 }
 
 func TestV1TTSUnknownSettingsAreIgnored(t *testing.T) {
+	t.Parallel()
 	_, s := testV1TTS(t, V1TTSConfig{Model: "coda"})
 	delta := &V1TTSSettings{}
 	if err := settings.FromMap(delta, map[string]any{"model": "coda", "repetition_penalty": 1.1}); err != nil {
@@ -498,6 +507,7 @@ func TestV1TTSUnknownSettingsAreIgnored(t *testing.T) {
 }
 
 func TestV1TTSCodaSettingsMapToTheStartRequest(t *testing.T) {
+	t.Parallel()
 	_, s := testV1TTS(t, V1TTSConfig{
 		Model:               "coda",
 		Speaker:             "astra",
@@ -533,6 +543,7 @@ func TestV1TTSCodaSettingsMapToTheStartRequest(t *testing.T) {
 }
 
 func TestV1TTSTokenModeAsksRimeToAccumulateSentences(t *testing.T) {
+	t.Parallel()
 	_, sentences := testV1TTS(t, V1TTSConfig{Model: "coda"})
 	if startOf(sentences).SplitStrategy != nil {
 		t.Errorf("split strategy = %v, want none", startOf(sentences).GetSplitStrategy())
@@ -545,6 +556,7 @@ func TestV1TTSTokenModeAsksRimeToAccumulateSentences(t *testing.T) {
 }
 
 func TestV1TTSLanguagesMapToBCP47Tags(t *testing.T) {
+	t.Parallel()
 	f := newFakeRimeV1(t, &fakeRimeV1{reply: speakingReply([]byte{1, 2})})
 	b, s := testV1TTS(t, V1TTSConfig{Model: "coda", URL: f.url, Language: language.JapaneseJP})
 	if got := startOf(s).GetLanguage(); got != "ja" {
@@ -561,6 +573,7 @@ func TestV1TTSLanguagesMapToBCP47Tags(t *testing.T) {
 }
 
 func TestV1TTSMistSettingsMapToTheStartRequest(t *testing.T) {
+	t.Parallel()
 	_, s := testV1TTS(t, V1TTSConfig{
 		Model:                "mistv3",
 		URL:                  "wss://mist.api.rime.ai/ws",
@@ -582,6 +595,7 @@ func TestV1TTSMistSettingsMapToTheStartRequest(t *testing.T) {
 }
 
 func TestV1TTSRuntimeSettingsApplyToTheNextContext(t *testing.T) {
+	t.Parallel()
 	warnings := captureWarnings(t)
 	_, s := testV1TTS(t, V1TTSConfig{Model: "coda", Speaker: "old"})
 
@@ -677,6 +691,7 @@ func jsonValue(t *testing.T, data []byte) any {
 }
 
 func TestV1TTSRequestsMatchFixedWireEnvelopes(t *testing.T) {
+	t.Parallel()
 	_, binary := testV1TTS(t, V1TTSConfig{Model: "coda"})
 	_, jsonSynth := testV1TTS(t, V1TTSConfig{Model: "coda", Protocol: V1ProtocolJSON})
 	for _, tc := range v1RequestEnvelopes {
@@ -704,6 +719,7 @@ func TestV1TTSRequestsMatchFixedWireEnvelopes(t *testing.T) {
 }
 
 func TestV1TTSResponsesMatchFixedWireEnvelopes(t *testing.T) {
+	t.Parallel()
 	_, binary := testV1TTS(t, V1TTSConfig{Model: "coda"})
 	_, jsonSynth := testV1TTS(t, V1TTSConfig{Model: "coda", Protocol: V1ProtocolJSON})
 	for _, tc := range v1ResponseEnvelopes {
@@ -737,6 +753,7 @@ func TestV1TTSResponsesMatchFixedWireEnvelopes(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestV1TTSRoundTripStreamsOneContextPerTurn(t *testing.T) {
+	t.Parallel()
 	for _, protocol := range []string{V1ProtocolBinary, V1ProtocolJSON} {
 		t.Run(protocol, func(t *testing.T) {
 			f := newFakeRimeV1(t, &fakeRimeV1{reply: speakingReply([]byte{1, 2, 3, 4})})
@@ -789,6 +806,7 @@ func TestV1TTSRoundTripStreamsOneContextPerTurn(t *testing.T) {
 }
 
 func TestV1TTSTokenModeStreamsTokensAndKeepsSpellTagsWhole(t *testing.T) {
+	t.Parallel()
 	f := newFakeRimeV1(t, &fakeRimeV1{reply: speakingReply([]byte{1, 2})})
 	b, _ := testV1TTS(t, V1TTSConfig{
 		Model:           "coda",
@@ -827,6 +845,7 @@ func TestV1TTSTokenModeStreamsTokensAndKeepsSpellTagsWhole(t *testing.T) {
 }
 
 func TestV1TTSInterruptionCancelsTheContextAndDropsLateAudio(t *testing.T) {
+	t.Parallel()
 	reply := func(req *rimepb.WebSocketRequest) []*rimepb.WebSocketResponse {
 		switch payloadName(req) {
 		case "start":
@@ -867,6 +886,7 @@ func TestV1TTSInterruptionCancelsTheContextAndDropsLateAudio(t *testing.T) {
 }
 
 func TestV1TTSContextErrorReportsAndSkipsTheRestOfTheTurn(t *testing.T) {
+	t.Parallel()
 	reply := func(req *rimepb.WebSocketRequest) []*rimepb.WebSocketResponse {
 		switch payloadName(req) {
 		case "start":
@@ -935,6 +955,7 @@ func TestV1TTSContextErrorReportsAndSkipsTheRestOfTheTurn(t *testing.T) {
 }
 
 func TestV1TTSPermanentContextErrorLeavesTheServiceUsable(t *testing.T) {
+	t.Parallel()
 	reply := func(req *rimepb.WebSocketRequest) []*rimepb.WebSocketResponse {
 		if payloadName(req) == "start" {
 			return []*rimepb.WebSocketResponse{v1ContextError(req, "invalid_input")}
@@ -962,6 +983,7 @@ func TestV1TTSPermanentContextErrorLeavesTheServiceUsable(t *testing.T) {
 }
 
 func TestV1TTSDoneWithoutAudioEndsTheContext(t *testing.T) {
+	t.Parallel()
 	reply := func(req *rimepb.WebSocketRequest) []*rimepb.WebSocketResponse {
 		switch payloadName(req) {
 		case "start":
@@ -992,6 +1014,7 @@ func TestV1TTSDoneWithoutAudioEndsTheContext(t *testing.T) {
 }
 
 func TestV1TTSOddLengthAudioIsPaddedWithoutAnError(t *testing.T) {
+	t.Parallel()
 	reply := func(req *rimepb.WebSocketRequest) []*rimepb.WebSocketResponse {
 		switch payloadName(req) {
 		case "start":
@@ -1022,6 +1045,7 @@ func TestV1TTSOddLengthAudioIsPaddedWithoutAnError(t *testing.T) {
 }
 
 func TestV1TTSReadyErrorIsReportedWithItsCategory(t *testing.T) {
+	t.Parallel()
 	ready := &rimepb.WebSocketResponse{
 		Payload: &rimepb.WebSocketResponse_Error{
 			Error: &rimepb.WebSocketError{Kind: "unauthenticated", Message: "bad key"},
@@ -1045,6 +1069,7 @@ func TestV1TTSReadyErrorIsReportedWithItsCategory(t *testing.T) {
 }
 
 func TestV1TTSNextTurnReconnectsAfterRimeClosesTheSocket(t *testing.T) {
+	t.Parallel()
 	f := newFakeRimeV1(t, &fakeRimeV1{reply: speakingReply([]byte{1, 2}), closeFirstAfterEnd: true})
 	b, _ := testV1TTS(t, V1TTSConfig{Model: "coda", URL: f.url + "/custom/stream"})
 

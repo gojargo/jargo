@@ -710,6 +710,7 @@ func jsonEqual(a, b any) bool {
 }
 
 func TestProtocolRoundtrip(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, clientRef string
 	}{{"no client_ref", ""}, {"client_ref", "call-42"}} {
@@ -761,6 +762,7 @@ func TestProtocolRoundtrip(t *testing.T) {
 // Only the first message carries the settings, and the turn's end sends the
 // finish.
 func TestTokenStreamingSendsTokensIntoOneContext(t *testing.T) {
+	t.Parallel()
 	p := newFakePlivo(t)
 	svc, _ := newTestTTS(p, TTSConfig{SampleRate: 16000})
 
@@ -787,6 +789,7 @@ func TestTokenStreamingSendsTokensIntoOneContext(t *testing.T) {
 
 // A flush has a sentence spoken without a wait for more text.
 func TestSentenceModeFlushesEachSentence(t *testing.T) {
+	t.Parallel()
 	p := newFakePlivo(t)
 	svc, _ := newTestTTS(p, TTSConfig{TextAggregation: frames.TextTypeSentence})
 
@@ -814,6 +817,7 @@ func TestSentenceModeFlushesEachSentence(t *testing.T) {
 }
 
 func TestTextFrameIsItsOwnContext(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		mode  frames.TextType
 		texts []string
@@ -858,6 +862,7 @@ func TestTextFrameIsItsOwnContext(t *testing.T) {
 }
 
 func TestTurnWithoutTextSendsNothing(t *testing.T) {
+	t.Parallel()
 	p := newFakePlivo(t)
 	svc, _ := newTestTTS(p, TTSConfig{})
 
@@ -883,6 +888,7 @@ func afterFrame(svc *tts.Base, pushed bool, match func(frames.Frame) bool) *sign
 }
 
 func TestInterruptionCancelsTheContext(t *testing.T) {
+	t.Parallel()
 	p := newFakePlivo(t)
 	svc, _ := newTestTTS(p, TTSConfig{})
 	send := llmResponse(false, "Hello")
@@ -915,6 +921,7 @@ func TestInterruptionCancelsTheContext(t *testing.T) {
 }
 
 func TestSettingsUpdateRotatesContext(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		delta  func(*TTSSettings)
@@ -961,6 +968,7 @@ func TestSettingsUpdateRotatesContext(t *testing.T) {
 }
 
 func TestOtherSettingsApplyFromTheNextContext(t *testing.T) {
+	t.Parallel()
 	p := newFakePlivo(t)
 	svc, _ := newTestTTS(p, TTSConfig{})
 	delta := &TTSSettings{
@@ -1000,6 +1008,7 @@ func TestOtherSettingsApplyFromTheNextContext(t *testing.T) {
 }
 
 func TestLanguageIsMappedToAPlivoCode(t *testing.T) {
+	t.Parallel()
 	for l, want := range map[language.Language]string{
 		language.EnglishAU: "en-AU",
 		language.EnglishGB: "en-GB",
@@ -1019,6 +1028,7 @@ func TestLanguageIsMappedToAPlivoCode(t *testing.T) {
 // A word starts at its first character's time, and a later sentence starts
 // with a space.
 func TestTimestampsBecomeTimedWords(t *testing.T) {
+	t.Parallel()
 	p := newFakePlivo(t)
 	p.beforeDone = []map[string]any{timestampsEvent("Hello there.", 0), timestampsEvent(" Bye now.", 500)}
 	svc, _ := newTestTTS(p, TTSConfig{})
@@ -1043,6 +1053,7 @@ func TestTimestampsBecomeTimedWords(t *testing.T) {
 // A word that a pronunciation transform wrote as a { } span is timed as that
 // span. The context keeps the word as the LLM wrote it.
 func TestPhonemeSpanIsOneTimedWord(t *testing.T) {
+	t.Parallel()
 	p := newFakePlivo(t)
 	p.beforeDone = []map[string]any{timestampsEvent("Welcome to {ˈpliːvoʊ}, friend.", 0)}
 	svc, _ := newTestTTS(p, TTSConfig{})
@@ -1075,6 +1086,7 @@ func TestPhonemeSpanIsOneTimedWord(t *testing.T) {
 // stop frame timeout on a slow machine (the race detector with coverage), so
 // the test gives the context a minute.
 func TestWarningIsNotAnError(t *testing.T) {
+	t.Parallel()
 	p := newFakePlivo(t)
 	svc, _ := newTestTTS(p, TTSConfig{}, tts.WithStopFrameTimeout(time.Minute))
 	text := strings.Repeat("word ", maxText/5)
@@ -1095,6 +1107,7 @@ func TestWarningIsNotAnError(t *testing.T) {
 // An error with no context is the connection's own. The connection stays open
 // unless the API closes it.
 func TestErrorEventWithoutAContextIsReported(t *testing.T) {
+	t.Parallel()
 	p := newFakePlivo(t)
 	p.emitRaw(map[string]any{
 		"type": "error", "code": "internal_error", "status_code": 500, "api_id": "plivo-api-1",

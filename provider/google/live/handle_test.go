@@ -130,6 +130,7 @@ func audioMessage(pcm []byte) string {
 // start emitted here would never be matched by a stop, and everything keyed off
 // those frames would be left believing the user is still speaking.
 func TestHandleInterruptionEmitsNoUserSpeech(t *testing.T) {
+	t.Parallel()
 	s, sink := newTestService(t)
 
 	ctx := context.Background()
@@ -161,6 +162,7 @@ func TestHandleInterruptionEmitsNoUserSpeech(t *testing.T) {
 // parts: only the first is taken. Text opens the response without a TTS start,
 // since text is not spoken.
 func TestHandleModelTurnTakesTheFirstPart(t *testing.T) {
+	t.Parallel()
 	s, sink := newTestService(t)
 
 	s.handle(context.Background(), decode(t, `{"serverContent":{"modelTurn":{"parts":[
@@ -178,6 +180,7 @@ func TestHandleModelTurnTakesTheFirstPart(t *testing.T) {
 // TestAThoughtIsBracketed covers a part that is the model's reasoning: it
 // arrives whole, so it is sent between its own start and end.
 func TestAThoughtIsBracketed(t *testing.T) {
+	t.Parallel()
 	s, sink := newTestService(t)
 
 	s.handle(context.Background(), decode(t,
@@ -193,6 +196,7 @@ func TestAThoughtIsBracketed(t *testing.T) {
 // TestAudioOfAnUnrecognizedFormatIsSkipped covers audio whose mime type is
 // neither PCM at the output rate nor PCM with no rate.
 func TestAudioOfAnUnrecognizedFormatIsSkipped(t *testing.T) {
+	t.Parallel()
 	s, sink := newTestService(t)
 
 	s.handle(context.Background(), decode(t, `{"serverContent":{"modelTurn":{"parts":[
@@ -212,6 +216,7 @@ func TestAudioOfAnUnrecognizedFormatIsSkipped(t *testing.T) {
 // decoded, or holds nothing. Neither is speech, so neither opens the bot's turn:
 // a turn opened here would never be closed by audio that never arrives.
 func TestHandlePartSkipsUnreadableAudio(t *testing.T) {
+	t.Parallel()
 	s, sink := newTestService(t)
 
 	ctx := context.Background()
@@ -229,6 +234,7 @@ func TestHandlePartSkipsUnreadableAudio(t *testing.T) {
 // is sent as text kept out of the conversation, and as the spoken words the
 // assistant aggregator records.
 func TestHandleTranscriptionsGoBothWays(t *testing.T) {
+	t.Parallel()
 	s, sink, source := newTestServiceBothWays(t)
 
 	s.handle(context.Background(), decode(t, `{"serverContent":{
@@ -267,6 +273,7 @@ func TestHandleTranscriptionsGoBothWays(t *testing.T) {
 // a time: each complete sentence is sent as soon as it ends, and what follows
 // waits for its own end.
 func TestTheUsersWordsAreSentBySentence(t *testing.T) {
+	t.Parallel()
 	s, _, source := newTestServiceBothWays(t)
 	ctx := context.Background()
 
@@ -293,6 +300,7 @@ func TestTheUsersWordsAreSentBySentence(t *testing.T) {
 // sends while it is still listening. It carries nothing, so forwarding it would
 // put an empty user message into the conversation.
 func TestHandleIgnoresEmptyTranscriptions(t *testing.T) {
+	t.Parallel()
 	s, sink := newTestService(t)
 
 	s.handle(context.Background(), decode(t, `{"serverContent":{
@@ -308,6 +316,7 @@ func TestHandleIgnoresEmptyTranscriptions(t *testing.T) {
 // response is closed with its TTS stop and its end, once however many times the
 // signal arrives.
 func TestHandleTurnCompleteClosesTheResponse(t *testing.T) {
+	t.Parallel()
 	s, sink := newTestService(t)
 
 	ctx := context.Background()
@@ -328,6 +337,7 @@ func TestHandleTurnCompleteClosesTheResponse(t *testing.T) {
 // TestATextResponseClosesWithoutATTSStop covers the text modality: nothing was
 // spoken, so the response closes with its end alone.
 func TestATextResponseClosesWithoutATTSStop(t *testing.T) {
+	t.Parallel()
 	s, sink := newTestService(t)
 
 	ctx := context.Background()
@@ -343,6 +353,7 @@ func TestATextResponseClosesWithoutATTSStop(t *testing.T) {
 // TestHandleSetupCompleteMarksReady covers the handshake: nothing may be sent to
 // the model until it has acknowledged the session setup.
 func TestHandleSetupCompleteMarksReady(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestService(t)
 
 	if s.ready.Load() {
@@ -359,6 +370,7 @@ func TestHandleSetupCompleteMarksReady(t *testing.T) {
 // and describe itself to the pipeline twice with them. The input audio travels
 // on once, after the session has been sent it.
 func TestFramesTravelOnce(t *testing.T) {
+	t.Parallel()
 	s, sink, _ := newTestServiceBothWays(t)
 	ctx := context.Background()
 
@@ -390,6 +402,7 @@ func TestFramesTravelOnce(t *testing.T) {
 // act on one, and the one keeping the user's turn sits before this service, so
 // an interruption pushed on alone would never reach it.
 func TestBargeInIsBroadcast(t *testing.T) {
+	t.Parallel()
 	s, sink, source := newTestServiceBothWays(t)
 	ctx := context.Background()
 

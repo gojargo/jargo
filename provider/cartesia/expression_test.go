@@ -8,6 +8,7 @@ import (
 )
 
 func TestARequestInASpeedDeliveryStatesItsSpeed(t *testing.T) {
+	t.Parallel()
 	volume, speed := 1.2, 0.9
 	for _, tt := range []struct {
 		config     *GenerationConfig
@@ -27,6 +28,7 @@ func TestARequestInASpeedDeliveryStatesItsSpeed(t *testing.T) {
 }
 
 func TestTheLaughterTokenIsKept(t *testing.T) {
+	t.Parallel()
 	// It marks when the laughter sound is performed.
 	got, _ := normalizeWordTimings(&wsWordTimings{
 		Words: []string{"ancient.", "[laughter]", "Let"},

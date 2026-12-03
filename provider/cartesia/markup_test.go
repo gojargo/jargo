@@ -6,6 +6,7 @@ import "testing"
 // Cartesia verbatim and the timing tokens it reports back are matched against
 // text that carries them.
 func TestMarkupTags(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ got, want string }{
 		{Spell("A.B.C."), "<spell>A.B.C.</spell>"},
 		{EmotionTag(EmotionExcited), `<emotion value="excited" />`},
@@ -27,6 +28,7 @@ func TestMarkupTags(t *testing.T) {
 // TestMarkupIsStrippedFromTheTimings checks a tag the helpers write comes back
 // off the tokens Cartesia reports, so they still match the text that was sent.
 func TestMarkupIsStrippedFromTheTimings(t *testing.T) {
+	t.Parallel()
 	token := "to" + Spell("1234") + "."
 	if got := stripCartesiaTags(token); got != "to 1234." {
 		t.Errorf("stripCartesiaTags(%q) = %q, want %q", token, got, "to 1234.")

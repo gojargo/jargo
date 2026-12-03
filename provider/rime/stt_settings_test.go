@@ -15,6 +15,7 @@ import (
 
 // The defaults, and no client until the service starts.
 func TestSTTDefaultSettingsAndLazyClient(t *testing.T) {
+	t.Parallel()
 	created := 0
 	c := newSTT(STTConfig{APIKey: "test"}, func(string, *tasks.Manager) (transcriber, error) {
 		created++
@@ -43,6 +44,7 @@ func TestSTTDefaultSettingsAndLazyClient(t *testing.T) {
 
 // Invalid construction settings are refused.
 func TestSTTInvalidConstructionSettingsAreRefused(t *testing.T) {
+	t.Parallel()
 	s := newSTTSettings(STTConfig{})
 	s.Model = settings.Set("unknown")
 	if err := validateSTTSettings(s); !errors.Is(err, errSTTModel) {
@@ -65,6 +67,7 @@ func TestSTTInvalidConstructionSettingsAreRefused(t *testing.T) {
 
 // The language is stored as its tag.
 func TestSTTLanguageIsStoredAsItsTag(t *testing.T) {
+	t.Parallel()
 	r := runSTT(t, STTConfig{Language: language.Spanish}, newFakeRime())
 	r.waitConnected(t)
 	if got := r.c.live.Language.Or(""); got != "es" {
@@ -80,6 +83,7 @@ func TestSTTLanguageIsStoredAsItsTag(t *testing.T) {
 
 // Invalid context terms are refused.
 func TestSTTInvalidContextTerms(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		terms []string
 		want  error
@@ -99,6 +103,7 @@ func TestSTTInvalidContextTerms(t *testing.T) {
 
 // Context terms at the byte limit are accepted.
 func TestSTTContextTermsAtTheByteLimit(t *testing.T) {
+	t.Parallel()
 	terms := []string{strings.Repeat("x", 511), strings.Repeat("y", 511)}
 	cfg := STTConfig{APIKey: "test", ContextTerms: terms}
 	if err := cfg.Validate(); err != nil {
@@ -111,6 +116,7 @@ func TestSTTContextTermsAtTheByteLimit(t *testing.T) {
 
 // Model and extra updates are ignored.
 func TestSTTModelAndExtraUpdatesAreIgnored(t *testing.T) {
+	t.Parallel()
 	r := runSTT(t, STTConfig{}, newFakeRime())
 	r.waitConnected(t)
 	delta := &STTSettings{}
@@ -135,6 +141,7 @@ func TestSTTModelAndExtraUpdatesAreIgnored(t *testing.T) {
 
 // An invalid settings update is rejected whole.
 func TestSTTInvalidSettingsUpdateIsRejectedWhole(t *testing.T) {
+	t.Parallel()
 	r := runSTT(t, STTConfig{}, newFakeRime())
 	r.waitConnected(t)
 	delta := &STTSettings{Mode: settings.Set("invalid")}
@@ -160,6 +167,7 @@ func TestSTTInvalidSettingsUpdateIsRejectedWhole(t *testing.T) {
 
 // The client is created on start and closed on cleanup.
 func TestSTTClientIsCreatedOnStartAndClosedOnCleanup(t *testing.T) {
+	t.Parallel()
 	client := newFakeRime()
 	r := runSTT(t, STTConfig{APIKey: "secret"}, client)
 	r.waitConnected(t)

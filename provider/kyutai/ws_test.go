@@ -92,6 +92,7 @@ func (s *wsSession) await(t *testing.T) map[string]any {
 // message and is flushed with an end-of-stream, which is what makes moshi
 // synthesize rather than wait for more.
 func TestSynthesizeStreamsWordsThenFlushes(t *testing.T) {
+	t.Parallel()
 	endpoint, seen := moshiServer(t, nil, false)
 	s := &synthesizer{cfg: TTSConfig{
 		URL: endpoint, APIKey: defaultToken, Voice: "cc0/alice", SampleRate: defaultSampleRate,
@@ -128,6 +129,7 @@ func TestSynthesizeStreamsWordsThenFlushes(t *testing.T) {
 // is converted to the 16-bit PCM the pipeline carries, and that moshi closing
 // the socket normally ends the synthesis rather than reporting a fault.
 func TestSynthesizeEmitsAudioAndEndsOnClose(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := moshiServer(t, []map[string]any{
 		{msgTypeKey: "Audio", "pcm": []float32{0, 0.5, -0.5}},
 	}, true)
@@ -153,6 +155,7 @@ func TestSynthesizeEmitsAudioAndEndsOnClose(t *testing.T) {
 // TestSynthesizeReportsAnUnreachableEndpoint checks a dial that fails is
 // reported.
 func TestSynthesizeReportsAnUnreachableEndpoint(t *testing.T) {
+	t.Parallel()
 	s := &synthesizer{cfg: TTSConfig{URL: "ws://127.0.0.1:1", Voice: "v"}}
 	err := s.RunTTS(context.Background(), "hi", "", func(frames.Frame) error { return nil })
 	if err == nil {
@@ -162,6 +165,7 @@ func TestSynthesizeReportsAnUnreachableEndpoint(t *testing.T) {
 
 // TestSampleRate checks the rate the emitted frames are stamped with.
 func TestSampleRate(t *testing.T) {
+	t.Parallel()
 	if got := (&synthesizer{cfg: TTSConfig{SampleRate: 16000}}).SampleRate(); got != 16000 {
 		t.Errorf("SampleRate() = %d, want the configured rate", got)
 	}
@@ -170,6 +174,7 @@ func TestSampleRate(t *testing.T) {
 // TestSTTIsSentAudioAtMoshisRate checks the service is asked for audio at the
 // 24 kHz moshi takes, whatever rate the pipeline runs at.
 func TestSTTIsSentAudioAtMoshisRate(t *testing.T) {
+	t.Parallel()
 	c := &connector{}
 	for _, rate := range []int{8000, 16000, 24000, 48000} {
 		if got := c.SendSampleRate(rate); got != defaultSampleRate {
@@ -182,6 +187,7 @@ func TestSTTIsSentAudioAtMoshisRate(t *testing.T) {
 // forwarded in frames of the size it expects, with the remainder held back
 // rather than sent short.
 func TestSTTSendsFixedSizeFrames(t *testing.T) {
+	t.Parallel()
 	endpoint, seen := moshiServer(t, nil, false)
 	c := &connector{cfg: Config{URL: endpoint, APIKey: defaultToken}}
 
@@ -222,6 +228,7 @@ func TestSTTSendsFixedSizeFrames(t *testing.T) {
 // a word extends the utterance, and a pause prediction past the threshold ends
 // the turn.
 func TestSTTRecvReadsWordsAndPauses(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := moshiServer(t, []map[string]any{
 		{msgTypeKey: "Word", "text": "hello"},
 		{msgTypeKey: "Word", "text": "there"},
@@ -263,6 +270,7 @@ func TestSTTRecvReadsWordsAndPauses(t *testing.T) {
 // TestSTTConnectReportsAnUnreachableEndpoint checks a dial that fails is
 // reported rather than handing back a session that transcribes nothing.
 func TestSTTConnectReportsAnUnreachableEndpoint(t *testing.T) {
+	t.Parallel()
 	c := &connector{cfg: Config{URL: "ws://127.0.0.1:1"}}
 	if _, err := c.Connect(context.Background(), 16000); err == nil {
 		t.Fatal("Connect accepted an unreachable endpoint")

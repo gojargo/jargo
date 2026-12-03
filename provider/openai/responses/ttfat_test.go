@@ -11,6 +11,7 @@ import (
 // TestTTFATStopsAtTheFunctionCallItem checks a tool-only turn ends TTFAT at the
 // item announcing the call, not after its arguments have streamed.
 func TestTTFATStopsAtTheFunctionCallItem(t *testing.T) {
+	t.Parallel()
 	const gap = 300 * time.Millisecond
 	const first = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\n" +
 		"data: {\"type\":\"response.output_item.added\",\"output_index\":0," +

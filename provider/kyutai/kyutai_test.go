@@ -7,6 +7,7 @@ import (
 )
 
 func TestPCMRoundTrip(t *testing.T) {
+	t.Parallel()
 	// int16 -> float32 -> int16 should preserve samples (within rounding).
 	in := []int16{0, 1, -1, 32767, -32768, 12345, -12345}
 	b := make([]byte, len(in)*2)
@@ -31,6 +32,7 @@ func TestPCMRoundTrip(t *testing.T) {
 // semantic-VAD pause, then a second utterance, asserting cumulative interims and
 // a single finalized end-of-turn transcript per utterance.
 func TestSTTStateMachine(t *testing.T) {
+	t.Parallel()
 	s := &stream{}
 
 	// Word "je" -> cumulative interim, not final.
@@ -65,6 +67,7 @@ func TestSTTStateMachine(t *testing.T) {
 
 // TestSTTStepBeforeSpeech ensures a pause prediction before any word is ignored.
 func TestSTTStepBeforeSpeech(t *testing.T) {
+	t.Parallel()
 	s := &stream{}
 	if _, ok := s.handle(sttMsg{Type: "Step", Prs: []float64{0.9, 0.9, 0.9, 0.9}}); ok {
 		t.Fatal("pause before any word should not emit")

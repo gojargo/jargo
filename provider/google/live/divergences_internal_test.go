@@ -15,6 +15,7 @@ import (
 
 // The session opens when the service is set up, before the pipeline starts.
 func TestTheSessionOpensAtSetup(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	startedOn(t, wsURL(srv))
 	waitFor(t, "the setup", func() bool { return len(srv.withKey("setup")) == 1 })
@@ -23,6 +24,7 @@ func TestTheSessionOpensAtSetup(t *testing.T) {
 // The conversation stops at the service, and so does a tool set it cannot
 // apply to a running session.
 func TestTheConversationAndToolSetsStopHere(t *testing.T) {
+	t.Parallel()
 	s, sink := newTestService(t)
 	ctx := context.Background()
 
@@ -42,6 +44,7 @@ func TestTheConversationAndToolSetsStopHere(t *testing.T) {
 // An async tool's messages on a model that takes no non-blocking calls are
 // reported once, as an error.
 func TestAnAsyncToolOnAModelWithoutNonBlockingCallsIsReportedOnce(t *testing.T) {
+	t.Parallel()
 	s, _, source := newTestServiceBothWays(t)
 	// A 3.x model before 3.8 takes no non-blocking calls.
 	s.live.Model = settings.Set("gemini-3.1-flash-live-preview")

@@ -94,6 +94,7 @@ func (s *LLMService) prerollLen() int {
 
 // While idle, audio is buffered as pre-roll and not streamed to the service.
 func TestManualVADBuffersAudioUntilTurnStarts(t *testing.T) {
+	t.Parallel()
 	s, srv := audioService(t, true, nil)
 
 	s.sendAudio(t.Context(), []byte{0xaa, 0xbb}, 16000, 1)
@@ -113,6 +114,7 @@ func TestManualVADBuffersAudioUntilTurnStarts(t *testing.T) {
 
 // The activity start is followed by a replay of the buffered pre-roll audio.
 func TestManualVADFlushesPrerollAfterActivityStart(t *testing.T) {
+	t.Parallel()
 	s, srv := audioService(t, true, nil)
 
 	s.sendAudio(t.Context(), []byte{0xaa, 0xbb}, 16000, 1)
@@ -133,6 +135,7 @@ func TestManualVADFlushesPrerollAfterActivityStart(t *testing.T) {
 
 // Once the turn has started, audio is streamed in-band.
 func TestManualVADStreamsAudioDuringTurn(t *testing.T) {
+	t.Parallel()
 	s, srv := audioService(t, true, nil)
 
 	s.handleUserStartedSpeaking(t.Context())
@@ -156,6 +159,7 @@ func TestManualVADStreamsAudioDuringTurn(t *testing.T) {
 
 // The turn stopping sends the activity end.
 func TestManualVADSendsActivityEndOnTurnStop(t *testing.T) {
+	t.Parallel()
 	s, srv := audioService(t, true, nil)
 
 	s.handleUserStartedSpeaking(t.Context())
@@ -170,6 +174,7 @@ func TestManualVADSendsActivityEndOnTurnStop(t *testing.T) {
 
 // Before the detection's parameters are known, the pre-roll keeps half a second.
 func TestManualVADPrerollCappedToDefaultWindow(t *testing.T) {
+	t.Parallel()
 	s, srv := audioService(t, true, nil)
 
 	// One second at 16 kHz mono, 16-bit, is 32000 bytes; half a second is 16000.
@@ -188,6 +193,7 @@ func TestManualVADPrerollCappedToDefaultWindow(t *testing.T) {
 // The pipeline's detection parameters size the pre-roll to its start delay plus
 // a margin.
 func TestManualVADPrerollSizedFromVADStartSecs(t *testing.T) {
+	t.Parallel()
 	s, srv := audioService(t, true, nil)
 
 	const startSecs = 0.5
@@ -210,6 +216,7 @@ func TestManualVADPrerollSizedFromVADStartSecs(t *testing.T) {
 
 // A pre-roll pinned in the Config wins over the detection's parameters.
 func TestManualVADPrerollOverridePinsValueAndIgnoresVADParams(t *testing.T) {
+	t.Parallel()
 	pinned := 0.1
 	s, srv := audioService(t, true, &pinned)
 
@@ -230,6 +237,7 @@ func TestManualVADPrerollOverridePinsValueAndIgnoresVADParams(t *testing.T) {
 
 // With server-side detection, audio is streamed continuously, even while idle.
 func TestServerVADStreamsAudioWhenIdle(t *testing.T) {
+	t.Parallel()
 	s, srv := audioService(t, false, nil)
 
 	s.sendAudio(t.Context(), []byte{0xaa, 0xbb}, 16000, 1)
@@ -250,6 +258,7 @@ func TestServerVADStreamsAudioWhenIdle(t *testing.T) {
 
 // With server-side detection, the client sends no activity signals.
 func TestServerVADDoesNotSendActivityMarkers(t *testing.T) {
+	t.Parallel()
 	s, srv := audioService(t, false, nil)
 
 	s.handleUserStartedSpeaking(t.Context())
@@ -265,6 +274,7 @@ func TestServerVADDoesNotSendActivityMarkers(t *testing.T) {
 
 // Paused audio does not reach the session.
 func TestPausedAudioIsNotSent(t *testing.T) {
+	t.Parallel()
 	s, srv := audioService(t, false, nil)
 
 	s.SetAudioInputPaused(true)
@@ -280,6 +290,7 @@ func TestPausedAudioIsNotSent(t *testing.T) {
 
 // The user's text goes in as realtime input.
 func TestUserTextIsSentAsRealtimeInput(t *testing.T) {
+	t.Parallel()
 	s, srv := audioService(t, false, nil)
 
 	s.sendUserText(t.Context(), "hello")

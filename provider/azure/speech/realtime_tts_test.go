@@ -27,6 +27,7 @@ import (
 // TestRealtimeTTSConfigValidate pins which RealtimeTTSConfig fields the
 // provider requires.
 func TestRealtimeTTSConfigValidate(t *testing.T) {
+	t.Parallel()
 	providertest.Configs(t, []providertest.ConfigCase{
 		{Name: "missing everything", Cfg: RealtimeTTSConfig{}, Valid: false},
 		{Name: "key and region", Cfg: RealtimeTTSConfig{APIKey: "k", Region: "eastus"}, Valid: true},
@@ -43,6 +44,7 @@ func TestRealtimeTTSConfigValidate(t *testing.T) {
 // TestNewRealtimeTTS checks the constructor returns a service under the label
 // that identifies it in logs, metrics and traces.
 func TestNewRealtimeTTS(t *testing.T) {
+	t.Parallel()
 	providertest.Service(t, "AzureRealtimeTTS", NewRealtimeTTS(RealtimeTTSConfig{APIKey: "k", Region: "eastus"}))
 }
 
@@ -75,6 +77,7 @@ func awaitFromAnotherGoroutine[T any](t *testing.T, get func(context.Context) (T
 }
 
 func TestSynthesizingAudioWakesAnIdleGetter(t *testing.T) {
+	t.Parallel()
 	_, s := newRealtimeTTS(RealtimeTTSConfig{APIKey: "test-key", Region: "eastus"})
 	audio := []byte(strings.Repeat("\x00\x01", 256))
 
@@ -86,6 +89,7 @@ func TestSynthesizingAudioWakesAnIdleGetter(t *testing.T) {
 }
 
 func TestCanceledErrorWakesAnIdleGetter(t *testing.T) {
+	t.Parallel()
 	_, s := newRealtimeTTS(RealtimeTTSConfig{APIKey: "test-key", Region: "eastus"})
 
 	item := awaitFromAnotherGoroutine(t, s.audioQueue.get, func() {
@@ -98,6 +102,7 @@ func TestCanceledErrorWakesAnIdleGetter(t *testing.T) {
 }
 
 func TestCompletionSentinelWakesAnIdleGetter(t *testing.T) {
+	t.Parallel()
 	_, s := newRealtimeTTS(RealtimeTTSConfig{APIKey: "test-key", Region: "eastus"})
 
 	item := awaitFromAnotherGoroutine(t, s.wordBoundaryQueue.get, func() { s.handleCompleted(synthesisResult{}) })
@@ -139,6 +144,7 @@ func cmpOr(v, def string) string {
 
 // The default settings emit no <lang> element anywhere in the document.
 func TestConstructSSMLDefaultHasNoLangElement(t *testing.T) {
+	t.Parallel()
 	for name, ssml := range ssmlServices() {
 		t.Run(name, func(t *testing.T) {
 			got := ssml(t, RealtimeTTSConfig{}, "Hello there.")
@@ -161,6 +167,7 @@ func TestConstructSSMLDefaultHasNoLangElement(t *testing.T) {
 
 // ForceLocale off explicitly matches the default byte for byte.
 func TestConstructSSMLForceLocaleFalseMatchesDefault(t *testing.T) {
+	t.Parallel()
 	for name, ssml := range ssmlServices() {
 		t.Run(name, func(t *testing.T) {
 			if a, b := ssml(t, RealtimeTTSConfig{}, "Hello there."),
@@ -173,6 +180,7 @@ func TestConstructSSMLForceLocaleFalseMatchesDefault(t *testing.T) {
 
 // ForceLocale wraps the text in <lang xml:lang> inside <voice>.
 func TestConstructSSMLForceLocaleWrapsTextInLangElement(t *testing.T) {
+	t.Parallel()
 	for name, ssml := range ssmlServices() {
 		t.Run(name, func(t *testing.T) {
 			got := ssml(t, RealtimeTTSConfig{Language: "en-GB", ForceLocale: true}, "Hello there.")
@@ -195,6 +203,7 @@ func TestConstructSSMLForceLocaleWrapsTextInLangElement(t *testing.T) {
 // ForceLocale wraps the whole nested style, prosody and emphasis block, not
 // just the raw text.
 func TestConstructSSMLForceLocaleWrapsNestedStyleAndProsody(t *testing.T) {
+	t.Parallel()
 	for name, ssml := range ssmlServices() {
 		t.Run(name, func(t *testing.T) {
 			got := ssml(t, RealtimeTTSConfig{
@@ -224,6 +233,7 @@ func TestConstructSSMLForceLocaleWrapsNestedStyleAndProsody(t *testing.T) {
 
 // The text is escaped, so it cannot break the markup.
 func TestConstructSSMLEscapesTheText(t *testing.T) {
+	t.Parallel()
 	got := constructSSML(`Tom & "Jerry" <it's>`, ssmlParams{Voice: "v", Language: "en-US"})
 	if want := "Tom &amp; &quot;Jerry&quot; &lt;it&apos;s&gt;"; !strings.Contains(got, want) {
 		t.Errorf("ssml =\n%s\nwant it to contain %s", got, want)
@@ -231,6 +241,7 @@ func TestConstructSSMLEscapesTheText(t *testing.T) {
 }
 
 func TestRealtimeTTSExpressionAdapterFollowsTheVoice(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		voice   string
 		adapter expressive.ExpressionAdapter
@@ -250,6 +261,7 @@ func TestRealtimeTTSExpressionAdapterFollowsTheVoice(t *testing.T) {
 // Azure reports an HD voice's markers across boundaries, joined to the words
 // around them; each is reported as a word of its own.
 func TestMarkersAreSplitOutOfWordBoundaries(t *testing.T) {
+	t.Parallel()
 	_, s := newRealtimeTTS(RealtimeTTSConfig{APIKey: "key", Region: "eastus", Voice: "en-US-Ava:DragonHDLatestNeural"})
 	boundaries := []string{"[", "sighing] [", "sympathetic] It's", "is", "[", "slow] A"}
 
@@ -284,6 +296,7 @@ func queuedWords(t *testing.T, s *realtimeSynthesizer) []wordItem {
 // Punctuation is merged into the word before it, and each word is timed from
 // the start of its sentence's audio.
 func TestWordBoundariesMergePunctuation(t *testing.T) {
+	t.Parallel()
 	_, s := newRealtimeTTS(RealtimeTTSConfig{APIKey: "key", Region: "eastus"})
 	s.currentSentenceBaseOffset = 2
 	for _, b := range []wordBoundaryEvent{
@@ -303,6 +316,7 @@ func TestWordBoundariesMergePunctuation(t *testing.T) {
 // Characters of a language written without spaces are merged into a word until
 // punctuation ends it.
 func TestWordBoundariesMergeCJKCharacters(t *testing.T) {
+	t.Parallel()
 	_, s := newRealtimeTTS(RealtimeTTSConfig{APIKey: "key", Region: "eastus", Language: "ja-JP"})
 	s.cjk = true
 	for _, b := range []wordBoundaryEvent{{"こん", 0}, {"にち", 1}, {"は", 2}, {"。", 3}, {"元気", 4}} {
@@ -320,6 +334,7 @@ func TestWordBoundariesMergeCJKCharacters(t *testing.T) {
 }
 
 func TestSynthesisEndpoint(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name, region, privateEndpoint, want string
 	}{
@@ -588,6 +603,7 @@ func errorTexts(fs []frames.Frame) []string {
 // played as it arrives, and its words are reported with the punctuation merged
 // in. The connection is reused for the next sentence.
 func TestRealtimeTTSSpeaksOverTheSynthesisProtocol(t *testing.T) {
+	t.Parallel()
 	f := newFakeSynthesis(t, speakTurn)
 
 	down, _ := runTest(t, testRealtime(f),
@@ -646,6 +662,7 @@ func TestRealtimeTTSSpeaksOverTheSynthesisProtocol(t *testing.T) {
 // The words of a turn's later sentences are timed after the earlier ones'
 // audio, which the end of each session measures.
 func TestRealtimeTTSTimesLaterSentencesAfterEarlierOnes(t *testing.T) {
+	t.Parallel()
 	f := newFakeSynthesis(t, speakTurn)
 	_, s := newRealtimeTTS(RealtimeTTSConfig{APIKey: "test-key", PrivateEndpoint: f.url})
 	ctx := context.Background()
@@ -667,6 +684,7 @@ func TestRealtimeTTSTimesLaterSentencesAfterEarlierOnes(t *testing.T) {
 
 // An interruption tells the service to stop the synthesis in progress.
 func TestRealtimeTTSStopsSpeakingOnInterruption(t *testing.T) {
+	t.Parallel()
 	f := newFakeSynthesis(t, func(requestID string, s *synthesisSender) {
 		// Audio starts, and the turn never ends on its own.
 		s.audio(requestID, "S1", make([]byte, 4800))
@@ -697,6 +715,7 @@ func TestRealtimeTTSStopsSpeakingOnInterruption(t *testing.T) {
 // A synthesis the service rejects is canceled with the reason it gives, which
 // is reported.
 func TestRealtimeTTSReportsACanceledSynthesis(t *testing.T) {
+	t.Parallel()
 	f := newFakeSynthesis(t, func(_ string, s *synthesisSender) {
 		_ = s.conn.Close(websocket.StatusInvalidFramePayloadData, "Unsupported voice")
 	})

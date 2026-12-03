@@ -22,6 +22,7 @@ func outputOf(t *testing.T, raw string) []responseOutput {
 // from a response's output: a message matches on role and text, a function call
 // on its call id, and any other kind of item never matches.
 func TestStartsWithResponseOutput(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		output string
@@ -169,6 +170,7 @@ func userConvo(text string) *frames.LLMContext {
 // TestContinuationSendsOnlyWhatIsNew checks a conversation holding the previous
 // response's own output continues from it, sending only the new message.
 func TestContinuationSendsOnlyWhatIsNew(t *testing.T) {
+	t.Parallel()
 	req := twoTurns(t, textTurn("hello"), userConvo("hi"), func(c *frames.LLMContext) {
 		c.AddAssistantMessage("hello")
 		c.AddUserMessage("how are you?")
@@ -188,6 +190,7 @@ func TestContinuationSendsOnlyWhatIsNew(t *testing.T) {
 // TestContinuationSameLengthSendsFull checks a conversation that did not grow
 // is sent whole.
 func TestContinuationSameLengthSendsFull(t *testing.T) {
+	t.Parallel()
 	first := []string{
 		`{"type":"response.created","response":{"id":"resp_1"}}`,
 		completedWith("resp_1", `[]`),
@@ -202,6 +205,7 @@ func TestContinuationSameLengthSendsFull(t *testing.T) {
 // input must be the response's own output: anything else in their place sends
 // the full context.
 func TestContinuationOutputMismatchSendsFull(t *testing.T) {
+	t.Parallel()
 	req := twoTurns(t, textTurn("hello"), userConvo("hi"), func(c *frames.LLMContext) {
 		c.AddMessage(frames.Message{Role: frames.RoleDeveloper, Text: "something unexpected"})
 		c.AddUserMessage("how are you?")
@@ -219,6 +223,7 @@ func TestContinuationOutputMismatchSendsFull(t *testing.T) {
 // conversation holds only the words heard. Continuing from the server's copy
 // would leave the model believing the user heard the whole reply.
 func TestContinuationAfterAnInterruptedReplySendsFull(t *testing.T) {
+	t.Parallel()
 	full := "Sure, the options are A, B, C and D. Which one?"
 	req := twoTurns(t, textTurn(full), userConvo("what can I order?"), func(c *frames.LLMContext) {
 		c.AddAssistantMessage("Sure, the options are A")
@@ -232,6 +237,7 @@ func TestContinuationAfterAnInterruptedReplySendsFull(t *testing.T) {
 // TestContinuationCallIDMismatchSendsFull checks a function call whose id is
 // not the one the response made sends the full context.
 func TestContinuationCallIDMismatchSendsFull(t *testing.T) {
+	t.Parallel()
 	req := twoTurns(t, callTurn("call_1"), userConvo("hi"), func(c *frames.LLMContext) {
 		c.AddAssistantToolCall(frames.ToolCall{ID: "call_999", Name: "get_weather", Args: json.RawMessage(`{}`)})
 		c.AddToolResult(frames.ToolResult{ID: "call_999", Content: "sunny"})
@@ -244,6 +250,7 @@ func TestContinuationCallIDMismatchSendsFull(t *testing.T) {
 // TestContinuationFunctionCallMatchesByCallID checks a function call the
 // response made continues from it, sending only the result.
 func TestContinuationFunctionCallMatchesByCallID(t *testing.T) {
+	t.Parallel()
 	req := twoTurns(t, callTurn("call_1"), userConvo("hi"), func(c *frames.LLMContext) {
 		c.AddAssistantToolCall(frames.ToolCall{ID: "call_1", Name: "get_weather", Args: json.RawMessage(`{}`)})
 		c.AddToolResult(frames.ToolResult{ID: "call_1", Content: "sunny"})

@@ -52,6 +52,7 @@ func fluxTurnServer(t *testing.T) *httptest.Server {
 // results that message produced: the results are pushed before the read loop
 // calls Recv again, which is when the event fires.
 func TestFluxTurnEventsFireAfterTheirResults(t *testing.T) {
+	t.Parallel()
 	srv := fluxTurnServer(t)
 	conn := newFluxConnector(FluxConfig{APIKey: "k", ListenURL: wsURL(srv.URL), Model: defaultFluxModel})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -113,6 +114,7 @@ func TestFluxTurnEventsFireAfterTheirResults(t *testing.T) {
 // so a handler attached to the service is given each one: the transcript to a
 // typed handler, and nothing to a signal handler for TurnResumed.
 func TestFluxTurnEventsReachTheService(t *testing.T) {
+	t.Parallel()
 	svc := NewFluxSTT(FluxConfig{APIKey: "k"})
 	// A connector driving the service NewFluxSTT built, as the one inside it
 	// does: the events it raises are the ones the service declared.

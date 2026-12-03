@@ -63,6 +63,7 @@ func (a *shapingAdapter) LLMInvocationParams(
 // TestAdapterDecidesWhatIsSent checks the endpoint's own adapter sees the
 // converted conversation and decides what actually goes out.
 func TestAdapterDecidesWhatIsSent(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("be brief")
 	convo.AddUserMessage("hello")
 
@@ -86,6 +87,7 @@ func TestAdapterDecidesWhatIsSent(t *testing.T) {
 // declares no departures sends, so that serving the ones that do departs from
 // nothing here.
 func TestPlainCompatEndpointSendsTheSameBodyAsBefore(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("be brief")
 	convo.AddUserMessage("hello")
 	convo.AddMessage(frames.Message{Role: frames.RoleDeveloper, Text: "aside"})

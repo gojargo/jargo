@@ -26,6 +26,7 @@ func toolDelta(index int, id, name, args string) toolCallDelta {
 }
 
 func TestToolCoalescer(t *testing.T) {
+	t.Parallel()
 	c := &toolCoalescer{calls: map[int]*toolAccumulator{}}
 	sink := &fakeSink{}
 

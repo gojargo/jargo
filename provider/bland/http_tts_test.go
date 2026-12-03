@@ -78,6 +78,7 @@ func newHTTPService(f *httpBland, cfg HTTPTTSConfig) *httpSynthesizer {
 
 // The documented request is sent, and the PCM of the response is emitted.
 func TestRunHTTPTTSSuccess(t *testing.T) {
+	t.Parallel()
 	payload := pcmBytes(4096)
 	f := newHTTPBland(t, pcmResponse(payload))
 	b := NewHTTPTTS(HTTPTTSConfig{APIKey: "test-key", URL: f.base + "/", SampleRate: 24000})
@@ -118,6 +119,7 @@ func TestRunHTTPTTSSuccess(t *testing.T) {
 
 // auto_formatting reaches the /v2/tts body when set.
 func TestHTTPTTSSendsAutoFormatting(t *testing.T) {
+	t.Parallel()
 	f := newHTTPBland(t, pcmResponse(pcmBytes(4096)))
 	runTest(t, NewHTTPTTS(HTTPTTSConfig{APIKey: "k", URL: f.base, SampleRate: 24000, AutoFormatting: new(true)}).Base,
 		queue(frames.NewTTSSpeakFrame("Call 7327412065.")))
@@ -129,6 +131,7 @@ func TestHTTPTTSSendsAutoFormatting(t *testing.T) {
 
 // A service rate Bland cannot emit falls back to 48 kHz and is resampled down.
 func TestHTTPTTSResamplesUnsupportedPipelineRate(t *testing.T) {
+	t.Parallel()
 	payload := pcmBytes(4800)
 	f := newHTTPBland(t, pcmResponse(payload))
 	down, _ := runTest(t, NewHTTPTTS(HTTPTTSConfig{APIKey: "k", URL: f.base, SampleRate: 22050}).Base,
@@ -151,6 +154,7 @@ func TestHTTPTTSResamplesUnsupportedPipelineRate(t *testing.T) {
 // A split at an odd byte lands midway through a sample; nothing may be dropped
 // or reordered.
 func TestHTTPTTSReassemblesAudioSplitAcrossChunks(t *testing.T) {
+	t.Parallel()
 	payload := pcmBytes(4096)
 	splits := []int{1, 3, 1000, 2001, len(payload)}
 	f := newHTTPBland(t, func(w http.ResponseWriter) {
@@ -174,6 +178,7 @@ func TestHTTPTTSReassemblesAudioSplitAcrossChunks(t *testing.T) {
 // The settings map into the request body, and only the controls the caller set
 // are sent, so unset ones keep Bland's defaults.
 func TestHTTPTTSSettingsPayload(t *testing.T) {
+	t.Parallel()
 	expressiveness, stability := 0.9, 0.4
 	for name, tc := range map[string]struct {
 		cfg   HTTPTTSConfig
@@ -204,6 +209,7 @@ func TestHTTPTTSSettingsPayload(t *testing.T) {
 // A refused request yields an error carrying the v2 error code and message,
 // and a gateway error with an HTML body still surfaces as one.
 func TestHTTPTTSErrorResponse(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		respond func(w http.ResponseWriter)
 		want    []string

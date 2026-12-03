@@ -9,6 +9,7 @@ import (
 // The api key travels in a header, where a failed dial cannot put it in the
 // error it reports, and never in the URL.
 func TestTheAPIKeyTravelsInAHeader(t *testing.T) {
+	t.Parallel()
 	c := apiKeyConnector{baseURL: "wss://example.test/ws", apiKey: "sk-secret"}
 	endpoint, header, err := c.Endpoint(context.Background())
 	if err != nil {

@@ -167,6 +167,7 @@ func assertSpoken(t *testing.T, down []frames.Frame) {
 }
 
 func TestGeminiAPIBackendSynthesizes(t *testing.T) {
+	t.Parallel()
 	api := newGeminiAPI(t, bytes.Repeat([]byte{0}, 4800), bytes.Repeat([]byte{1}, 4800))
 	cfg := GeminiTTSConfig{APIKey: "test-api-key", Model: "gemini-3.1-flash-tts-preview", Voice: "Charon"}
 	if !cfg.useGenAI() {
@@ -192,6 +193,7 @@ func TestGeminiAPIBackendSynthesizes(t *testing.T) {
 }
 
 func TestCredentialsSelectCloudTextToSpeech(t *testing.T) {
+	t.Parallel()
 	cfg := GeminiTTSConfig{Credentials: testCredentials()}
 	if cfg.useGenAI() {
 		t.Error("credentials alone selected the Gemini API backend")
@@ -202,6 +204,7 @@ func TestCredentialsSelectCloudTextToSpeech(t *testing.T) {
 }
 
 func TestUseGenAIWinsOverTheAPIKey(t *testing.T) {
+	t.Parallel()
 	off, on := false, true
 	if (GeminiTTSConfig{UseGenAI: &off, APIKey: "explicit-key", Credentials: testCredentials()}).useGenAI() {
 		t.Error("UseGenAI false did not select Cloud Text-to-Speech")
@@ -215,6 +218,7 @@ func TestUseGenAIWinsOverTheAPIKey(t *testing.T) {
 }
 
 func TestWarnsForUnsupportedGeminiAPISettingsAtConstruction(t *testing.T) {
+	t.Parallel()
 	logs := captureWarnings(t)
 	newGeminiTTSSynthesizer(GeminiTTSConfig{
 		APIKey: "test-api-key", Model: "gemini-3.1-flash-tts-preview", Prompt: "Speak clearly", MultiSpeaker: true,
@@ -225,6 +229,7 @@ func TestWarnsForUnsupportedGeminiAPISettingsAtConstruction(t *testing.T) {
 }
 
 func TestNoPromptWarningForGemini38OnTheGeminiAPI(t *testing.T) {
+	t.Parallel()
 	logs := captureWarnings(t)
 	newGeminiTTSSynthesizer(GeminiTTSConfig{
 		APIKey: "test-api-key", Model: "gemini-3.8-flash-tts", Prompt: "Speak clearly", MultiSpeaker: true,
@@ -235,6 +240,7 @@ func TestNoPromptWarningForGemini38OnTheGeminiAPI(t *testing.T) {
 }
 
 func TestNoWarningForAVoiceDesignID(t *testing.T) {
+	t.Parallel()
 	logs := captureWarnings(t)
 	newGeminiTTSSynthesizer(GeminiTTSConfig{APIKey: "test-api-key", Voice: "voice_abc123"})
 	if strings.Contains(logs.String(), "not in known voices list") {
@@ -262,6 +268,7 @@ func updateGeminiSettings(t *testing.T, syn *geminiTTSSynthesizer, values map[st
 }
 
 func TestSettingsUpdateWarnsForAPromptTheGeminiAPIIgnores(t *testing.T) {
+	t.Parallel()
 	syn := newGeminiTTSSynthesizer(GeminiTTSConfig{APIKey: "test-api-key", Model: "gemini-3.1-flash-tts-preview"})
 	logs := captureWarnings(t)
 	updateGeminiSettings(t, syn, map[string]any{"prompt": "Now use a style"})
@@ -271,6 +278,7 @@ func TestSettingsUpdateWarnsForAPromptTheGeminiAPIIgnores(t *testing.T) {
 }
 
 func TestSettingsUpdateTakesAPromptOnGemini38(t *testing.T) {
+	t.Parallel()
 	syn := newGeminiTTSSynthesizer(GeminiTTSConfig{APIKey: "test-api-key", Model: "gemini-3.8-flash-tts"})
 	logs := captureWarnings(t)
 	changed := updateGeminiSettings(t, syn, map[string]any{"prompt": "Now use a style"})
@@ -283,6 +291,7 @@ func TestSettingsUpdateTakesAPromptOnGemini38(t *testing.T) {
 }
 
 func TestDefaultModelFollowsTheBackend(t *testing.T) {
+	t.Parallel()
 	genAI := newGeminiTTSSynthesizer(GeminiTTSConfig{APIKey: "k"})
 	if got, _ := genAI.live.Model.Value(); got != "gemini-3.8-flash-lite-tts" {
 		t.Errorf("Gemini API model = %q, want gemini-3.8-flash-lite-tts", got)
@@ -294,6 +303,7 @@ func TestDefaultModelFollowsTheBackend(t *testing.T) {
 }
 
 func TestNoGeminiAPIWarningOnCloudTextToSpeech(t *testing.T) {
+	t.Parallel()
 	logs := captureWarnings(t)
 	newGeminiTTSSynthesizer(GeminiTTSConfig{Credentials: testCredentials(), Prompt: "Speak clearly", MultiSpeaker: true})
 	if strings.Contains(logs.String(), "Prompt") || strings.Contains(logs.String(), "Multi-speaker") {
@@ -302,6 +312,7 @@ func TestNoGeminiAPIWarningOnCloudTextToSpeech(t *testing.T) {
 }
 
 func TestCloudTextToSpeechBackendSynthesizes(t *testing.T) {
+	t.Parallel()
 	fake, server := newFakeTextToSpeech(t, [][]byte{bytes.Repeat([]byte{2}, 4800), bytes.Repeat([]byte{3}, 4800)}, nil)
 	cfg := GeminiTTSConfig{
 		Credentials: testCredentials(), Model: "gemini-3.1-flash-tts-preview", Voice: "Charon", Prompt: "Speak clearly",
@@ -323,6 +334,7 @@ func TestCloudTextToSpeechBackendSynthesizes(t *testing.T) {
 }
 
 func TestCloudTextToSpeechMultiSpeaker(t *testing.T) {
+	t.Parallel()
 	fake, server := newFakeTextToSpeech(t, [][]byte{{1, 2}}, nil)
 	syn := newGeminiTTSSynthesizer(GeminiTTSConfig{
 		Credentials: testCredentials(), Voice: "Puck", MultiSpeaker: true,
@@ -344,6 +356,7 @@ func TestCloudTextToSpeechMultiSpeaker(t *testing.T) {
 }
 
 func TestSpeakerConfigsUpdateFromPlainData(t *testing.T) {
+	t.Parallel()
 	syn := newGeminiTTSSynthesizer(GeminiTTSConfig{Credentials: testCredentials()})
 	changed := updateGeminiSettings(t, syn, map[string]any{
 		"multi_speaker":   true,
@@ -357,6 +370,7 @@ func TestSpeakerConfigsUpdateFromPlainData(t *testing.T) {
 }
 
 func TestGemini38RequestShape(t *testing.T) {
+	t.Parallel()
 	api := newGeminiAPI(t, bytes.Repeat([]byte{0}, 4800))
 	cfg := GeminiTTSConfig{
 		APIKey: "test-api-key", Model: "gemini-3.8-flash-tts", Voice: "Puck", Prompt: "Whispering, slow",
@@ -402,6 +416,7 @@ func wavHeader(sampleRate, dataSize int) []byte {
 }
 
 func TestGemini38StripsTheWAVHeader(t *testing.T) {
+	t.Parallel()
 	payload := bytes.Repeat([]byte{1, 2}, 2400)
 	rest := bytes.Repeat([]byte{3, 4}, 2400)
 	if len(wavHeader(24000, len(payload))) != wavHeaderSize {
@@ -421,6 +436,7 @@ func TestGemini38StripsTheWAVHeader(t *testing.T) {
 }
 
 func TestGeminiAPIHeaderlessStreamIsResampled(t *testing.T) {
+	t.Parallel()
 	for _, model := range []string{"gemini-3.1-flash-tts-preview", "gemini-3.8-flash-tts"} {
 		t.Run(model, func(t *testing.T) {
 			// Half a second of 24 kHz audio, sent as streaming does: raw L16.
@@ -451,6 +467,7 @@ func TestGeminiAPIHeaderlessStreamIsResampled(t *testing.T) {
 }
 
 func TestGeminiExpressionAdapterFollowsTheModelAndBackend(t *testing.T) {
+	t.Parallel()
 	on, off := true, false
 	for _, tt := range []struct {
 		model    string
@@ -469,6 +486,7 @@ func TestGeminiExpressionAdapterFollowsTheModelAndBackend(t *testing.T) {
 }
 
 func TestEachRequestAddsItsDeliveryToThePrompt(t *testing.T) {
+	t.Parallel()
 	api := newGeminiAPI(t)
 	cfg := GeminiTTSConfig{APIKey: "key", Model: "gemini-3.8-flash-tts", Voice: "Kore", Prompt: "A friendly host"}
 	runGemini(t, newGeminiService(t, cfg, api, nil), pipeline.Params{EnableExpressiveConversation: true},
@@ -510,6 +528,7 @@ func TestEachRequestAddsItsDeliveryToThePrompt(t *testing.T) {
 }
 
 func TestGeminiTTSLanguageIsNamedTheGeminiWay(t *testing.T) {
+	t.Parallel()
 	syn := newGeminiTTSSynthesizer(GeminiTTSConfig{APIKey: "k", Language: language.Arabic})
 	if got, _ := syn.live.Language.Value(); got != "ar-EG" {
 		t.Errorf("language = %q, want ar-EG", got)

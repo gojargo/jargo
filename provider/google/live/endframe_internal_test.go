@@ -46,6 +46,7 @@ func runningService(t *testing.T, srv *recordingSession) (*LLMService, *pipeline
 func onLoop(s *LLMService, fn func()) { s.EventLoop().Run(fn) }
 
 func TestAnEndFrameWaitsForTheTurnToFinish(t *testing.T) {
+	t.Parallel()
 	s, w, done := runningService(t, newRecordingSession(t))
 	onLoop(s, func() { s.startResponse(t.Context(), true) })
 
@@ -83,6 +84,7 @@ func TestAHeldEndFrameIsReleasedAfterTheDeferral(t *testing.T) {
 
 // An EndFrame with no answer in progress is processed at once.
 func TestAnEndFrameWithNoAnswerInProgressIsNotHeld(t *testing.T) {
+	t.Parallel()
 	_, w, done := runningService(t, newRecordingSession(t))
 	w.StopWhenDone()
 	select {

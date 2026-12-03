@@ -20,6 +20,7 @@ func wsURL(httpURL string) string {
 }
 
 func TestFluxValidate(t *testing.T) {
+	t.Parallel()
 	if err := (FluxConfig{APIKey: "k"}).Validate(); err != nil {
 		t.Fatalf("valid config rejected: %v", err)
 	}
@@ -29,6 +30,7 @@ func TestFluxValidate(t *testing.T) {
 }
 
 func TestFluxQuery(t *testing.T) {
+	t.Parallel()
 	cfg := FluxConfig{
 		Model:             defaultFluxModel,
 		EOTThreshold:      new(0.8),
@@ -67,6 +69,7 @@ func TestFluxQuery(t *testing.T) {
 }
 
 func TestFluxQueryLanguageHintsMultilingual(t *testing.T) {
+	t.Parallel()
 	cfg := FluxConfig{
 		Model:         fluxMultilingualModel,
 		LanguageHints: []language.Language{language.EnglishGB, language.French},
@@ -79,6 +82,7 @@ func TestFluxQueryLanguageHintsMultilingual(t *testing.T) {
 }
 
 func TestFluxResults(t *testing.T) {
+	t.Parallel()
 	// Interim events carry a non-final result.
 	for _, event := range []string{fluxEventUpdate, fluxEventEagerEndOfTurn} {
 		m := fluxMessage{Type: fluxMsgTurnInfo, Event: event, Transcript: "hello there"}
@@ -143,6 +147,7 @@ func TestFluxResults(t *testing.T) {
 }
 
 func TestFluxConfidenceGate(t *testing.T) {
+	t.Parallel()
 	words := []fluxWord{{Confidence: new(0.9)}, {Confidence: new(0.7)}} // avg 0.8
 
 	// No threshold: always accepted.
@@ -173,6 +178,7 @@ func TestFluxConfidenceGate(t *testing.T) {
 }
 
 func TestFluxConnectAndRecv(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -238,6 +244,7 @@ func TestFluxConnectAndRecv(t *testing.T) {
 // every one, including the withdrawn ones, so it is only recommended by a
 // connector actually configured to predict.
 func TestFluxRecommendsEagerTurnsOnlyWhenAskedToPredict(t *testing.T) {
+	t.Parallel()
 	plain := newFluxConnector(FluxConfig{Model: defaultFluxModel})
 	if plain.EagerEndOfTurn() {
 		t.Error("a connector with no eager threshold reports that it predicts")

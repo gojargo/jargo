@@ -8,6 +8,7 @@ import (
 )
 
 func TestExpressionAdapterFollowsTheVoice(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		voice   string
 		adapter expressive.ExpressionAdapter

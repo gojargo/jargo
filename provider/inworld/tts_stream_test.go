@@ -45,6 +45,7 @@ func collect(t *testing.T, body string) []byte {
 // TestStreamEmitsEachLinesAudio covers the ordinary response: it arrives as one
 // JSON object per line, and the audio in each is played in the order it came.
 func TestStreamEmitsEachLinesAudio(t *testing.T) {
+	t.Parallel()
 	body := audioLine([]byte{1, 2}) + audioLine([]byte{3, 4})
 
 	got := collect(t, body)
@@ -57,6 +58,7 @@ func TestStreamEmitsEachLinesAudio(t *testing.T) {
 // The pipeline plays raw samples, so a header left in front of them would be
 // heard as a burst of noise at the start of every chunk.
 func TestStreamStripsTheWAVHeader(t *testing.T) {
+	t.Parallel()
 	pcm := []byte{9, 8, 7, 6}
 	got := collect(t, audioLine(wavOf(pcm)))
 
@@ -69,6 +71,7 @@ func TestStreamStripsTheWAVHeader(t *testing.T) {
 // blank lines, lines that are not JSON at all, and results that hold no audio.
 // None of them is playable, and none may stop the response being read.
 func TestStreamSkipsLinesWithNoAudio(t *testing.T) {
+	t.Parallel()
 	body := "\n" +
 		"not json\n" +
 		`{"result":{}}` + "\n" +
@@ -85,6 +88,7 @@ func TestStreamSkipsLinesWithNoAudio(t *testing.T) {
 // its last object does. The line is complete, so its audio has to be played
 // rather than left in the reader.
 func TestStreamEmitsALastLineWithoutANewline(t *testing.T) {
+	t.Parallel()
 	body := strings.TrimSuffix(audioLine([]byte{7, 7}), "\n")
 
 	if got := collect(t, body); string(got) != string([]byte{7, 7}) {
@@ -96,6 +100,7 @@ func TestStreamEmitsALastLineWithoutANewline(t *testing.T) {
 // response: the failure is reported rather than swallowed, so the turn ends
 // instead of reading out the rest of a reply nobody is listening to.
 func TestStreamStopsOnAFailedEmit(t *testing.T) {
+	t.Parallel()
 	body := audioLine([]byte{1, 1}) + audioLine([]byte{2, 2})
 
 	calls := 0
@@ -116,6 +121,7 @@ func TestStreamStopsOnAFailedEmit(t *testing.T) {
 // own; anything else is passed through as it was given, so a caller asking for a
 // region is answered in that region rather than in the verified one.
 func TestLanguageKeepsTheRegionItWasGiven(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		lang language.Language

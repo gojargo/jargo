@@ -17,6 +17,7 @@ import (
 )
 
 func TestRefusedReplyAllowsNextTurn(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	h.peer.setRefusal(kindResponseNew, "invalid_request")
 	h.queue(appendUser("Refused", true))
@@ -35,6 +36,7 @@ func TestRefusedReplyAllowsNextTurn(t *testing.T) {
 // TestPromptClearAndFillerSurvivesToolHandoff waits for the last update to
 // reach the peer before it asserts on it.
 func TestPromptClearAndFillerSurvivesToolHandoff(t *testing.T) {
+	t.Parallel()
 	tool := lookup("lookup", func(ctx context.Context, p llm.FunctionCallParams) error {
 		return p.Result(ctx, `"done"`, nil)
 	})
@@ -58,6 +60,7 @@ func TestPromptClearAndFillerSurvivesToolHandoff(t *testing.T) {
 }
 
 func TestToolSuppressionAcknowledgesThenRestores(t *testing.T) {
+	t.Parallel()
 	calls := &counter{}
 	tool := lookup("lookup", func(ctx context.Context, p llm.FunctionCallParams) error {
 		calls.add()
@@ -85,6 +88,7 @@ func TestToolSuppressionAcknowledgesThenRestores(t *testing.T) {
 }
 
 func TestDiscardReceiptOrdersNextAdmissionAndSuppressesSpeechAudio(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{config: func(c *Config) { c.Playback = PlaybackDiscard }})
 	until(t, "the opening receipt", func() bool { return len(h.peer.sent("prism.playback.drained")) == 1 })
 	ref := h.peer.start(nil, nil)
@@ -108,6 +112,7 @@ func TestDiscardReceiptOrdersNextAdmissionAndSuppressesSpeechAudio(t *testing.T)
 }
 
 func TestPendingToolSurvivesMoreThan128CompletedResponses(t *testing.T) {
+	t.Parallel()
 	calls := &counter{}
 	release := make(chan struct{})
 	handler := func(ctx context.Context, p llm.FunctionCallParams) error {
@@ -156,6 +161,7 @@ func TestPendingToolSurvivesMoreThan128CompletedResponses(t *testing.T) {
 }
 
 func TestStartupHTTPRefusalPolicy(t *testing.T) {
+	t.Parallel()
 	for _, status := range []int{408, 429, 500, 502, 503, 504, 401} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			p := newPeer(t, false)
@@ -186,6 +192,7 @@ func TestStartupHTTPRefusalPolicy(t *testing.T) {
 }
 
 func TestUsageOnceForTerminalResponseWithRawDiagnostics(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"completed", "cancelled"} { //nolint:misspell // the wire's spelling
 		t.Run(status, func(t *testing.T) {
 			var raw func() []ResponseEnded
@@ -227,6 +234,7 @@ func TestUsageOnceForTerminalResponseWithRawDiagnostics(t *testing.T) {
 }
 
 func TestProgressThenFinalRespectsReplyPolicy(t *testing.T) {
+	t.Parallel()
 	for _, finalRun := range []bool{true, false} {
 		for _, progressRun := range []bool{true, false} {
 			t.Run(fmt.Sprintf("final=%v,progress=%v", finalRun, progressRun), func(t *testing.T) {
@@ -334,6 +342,7 @@ func testProgressThenFinal(t *testing.T, finalRun, progressRun bool) {
 var errSynthetic = errors.New("synthetic failure")
 
 func TestToolFailureSettlesOnceWithoutRepeatExecution(t *testing.T) {
+	t.Parallel()
 	t.Run("exception", func(t *testing.T) {
 		calls := &counter{}
 		handler := func(context.Context, llm.FunctionCallParams) error {
@@ -395,6 +404,7 @@ func TestToolFailureSettlesOnceWithoutRepeatExecution(t *testing.T) {
 }
 
 func TestHistoryAcknowledgmentTimeoutIsTerminal(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{config: func(c *Config) { c.Timeouts.Request = 50 * time.Millisecond }})
 	h.peer.gate(kindItemCreate)
 	h.queue(appendUser("Uncertain", true))
@@ -411,6 +421,7 @@ func TestHistoryAcknowledgmentTimeoutIsTerminal(t *testing.T) {
 }
 
 func TestSettingsConfirmationSurvivesRejectedLabelUpdate(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	h.peer.setRefusal("session.labels", "invalid_request")
 	delta := instruction("Confirmed")
@@ -427,6 +438,7 @@ func TestSettingsConfirmationSurvivesRejectedLabelUpdate(t *testing.T) {
 }
 
 func TestDiscardOrdersOutOfOrderCompletions(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{config: func(c *Config) { c.Playback = PlaybackDiscard }})
 	until(t, "the opening receipt", func() bool { return len(h.peer.sent("prism.playback.drained")) == 1 })
 	first := h.peer.start(nil, nil)
@@ -445,6 +457,7 @@ func TestDiscardOrdersOutOfOrderCompletions(t *testing.T) {
 }
 
 func TestProtectedResponseLimitFailsWithoutEviction(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	for range 129 {
 		h.peer.start(nil, nil)
@@ -459,6 +472,7 @@ func TestProtectedResponseLimitFailsWithoutEviction(t *testing.T) {
 }
 
 func TestStartupRetryExhaustionAndDiagnostics(t *testing.T) {
+	t.Parallel()
 	for _, retryAfter := range []*string{new("0"), new("0.02"), new("bad"), nil} {
 		name := "none"
 		if retryAfter != nil {
@@ -489,6 +503,7 @@ func TestStartupRetryExhaustionAndDiagnostics(t *testing.T) {
 }
 
 func TestInterruptionBeforeCreationCancelsLateReply(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	h.queue(frames.NewLLMSetToolChoiceFrame(frames.ToolChoiceNone))
 	h.queue(appendUser("Accepted late", true))
@@ -514,6 +529,7 @@ func TestInterruptionBeforeCreationCancelsLateReply(t *testing.T) {
 }
 
 func TestRefusedFinalToolOutputEndsUnsettledConversation(t *testing.T) {
+	t.Parallel()
 	tool := lookup("lookup", func(ctx context.Context, p llm.FunctionCallParams) error {
 		return p.Result(ctx, `"Final"`, nil)
 	})
@@ -530,6 +546,7 @@ func TestRefusedFinalToolOutputEndsUnsettledConversation(t *testing.T) {
 }
 
 func TestSuppressionRestoreFailureIsTerminal(t *testing.T) {
+	t.Parallel()
 	tool := lookup("lookup", func(ctx context.Context, p llm.FunctionCallParams) error {
 		return p.Result(ctx, `"unused"`, nil)
 	})

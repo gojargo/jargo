@@ -18,6 +18,7 @@ import (
 )
 
 func TestExpressionAdapterFollowsTheModel(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		model   string
 		adapter expressive.ExpressionAdapter
@@ -34,6 +35,7 @@ func TestExpressionAdapterFollowsTheModel(t *testing.T) {
 }
 
 func TestEachRequestWritesItsInstructions(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var texts []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

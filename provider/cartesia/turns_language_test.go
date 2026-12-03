@@ -34,6 +34,7 @@ var sevenLanguages = []language.Language{
 
 // The turns URL carries the language hints as base codes.
 func TestTurnsURLIncludesLanguageHintsAsBaseCodes(t *testing.T) {
+	t.Parallel()
 	q := turnsQuery(t, TurnsSTTConfig{LanguageHints: []language.Language{
 		language.Hindi, language.EnglishUS, language.English, language.PortugueseBR,
 		language.Spanish, language.French, language.German,
@@ -45,6 +46,7 @@ func TestTurnsURLIncludesLanguageHintsAsBaseCodes(t *testing.T) {
 
 // More than six distinct language hints are refused.
 func TestTurnsRejectsMoreThanSixDistinctLanguageHints(t *testing.T) {
+	t.Parallel()
 	err := TurnsSTTConfig{APIKey: "k", LanguageHints: sevenLanguages}.Validate()
 	if !errors.Is(err, errTooManyLanguageHints) ||
 		!strings.Contains(err.Error(), "language_hints accepts at most 6 distinct base codes") {
@@ -57,6 +59,7 @@ func TestTurnsRejectsMoreThanSixDistinctLanguageHints(t *testing.T) {
 
 // The turns URL leaves out language hints that are not set.
 func TestTurnsURLOmitsLanguageHintsWhenNotSet(t *testing.T) {
+	t.Parallel()
 	for _, hints := range [][]language.Language{nil, {}} {
 		if q := turnsQuery(t, TurnsSTTConfig{LanguageHints: hints}); q["language_hint"] != nil {
 			t.Errorf("hints %v: language_hint = %v, want none", hints, q["language_hint"])
@@ -193,6 +196,7 @@ func waitUntil(t *testing.T, msg string, cond func() bool) {
 
 // Updating the language hints sends a config message.
 func TestTurnsUpdateLanguageHintsSendsConfig(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		hints settings.Opt[[]language.Language]
@@ -227,6 +231,7 @@ func TestTurnsUpdateLanguageHintsSendsConfig(t *testing.T) {
 
 // An update with too many language hints is refused.
 func TestTurnsRejectsAnOversizedLanguageHintUpdate(t *testing.T) {
+	t.Parallel()
 	r := runHints(t, TurnsSTTConfig{LanguageHints: []language.Language{language.Hindi}})
 
 	r.update(&TurnsSTTSettings{
@@ -249,6 +254,7 @@ func TestTurnsRejectsAnOversizedLanguageHintUpdate(t *testing.T) {
 
 // Hints updated with no connection open wait for the next URL.
 func TestTurnsUpdateLanguageHintsWithoutAConnectionWaitsForTheURL(t *testing.T) {
+	t.Parallel()
 	c := newTurnsConnector(TurnsSTTConfig{APIKey: "k"})
 	delta := &TurnsSTTSettings{LanguageHints: settings.Set([]language.Language{language.Japanese})}
 	if err := c.PrepareSettings(delta); err != nil {
@@ -268,6 +274,7 @@ func TestTurnsUpdateLanguageHintsWithoutAConnectionWaitsForTheURL(t *testing.T) 
 
 // An update that reopens the session carries the hints in the URL.
 func TestTurnsUpdateWithAReopenCarriesLanguageHintsInTheURL(t *testing.T) {
+	t.Parallel()
 	r := runHints(t, TurnsSTTConfig{})
 
 	r.update(&TurnsSTTSettings{
@@ -308,6 +315,7 @@ func turnsResults(t *testing.T, cfg TurnsSTTConfig, n int, evs ...map[string]any
 
 // Transcripts are labeled with the detected language.
 func TestTurnsLabelsTranscriptsWithTheDetectedLanguage(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		languages any
@@ -332,6 +340,7 @@ func TestTurnsLabelsTranscriptsWithTheDetectedLanguage(t *testing.T) {
 
 // Each event's transcript is labeled with that event's own detection.
 func TestTurnsUsesEachEventsLanguageDetection(t *testing.T) {
+	t.Parallel()
 	got := turnsResults(t, TurnsSTTConfig{EnableEagerEndOfTurn: true}, 4,
 		map[string]any{
 			"type": "turn.eager_end", "transcript": "bonjour",

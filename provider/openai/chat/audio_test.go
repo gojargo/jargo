@@ -21,6 +21,7 @@ func audioMessage() frames.Message {
 // TestInputAudioIsSentAsItStands checks an input_audio part keeps the shape it
 // has in the conversation, which is the one the API takes.
 func TestInputAudioIsSentAsItStands(t *testing.T) {
+	t.Parallel()
 	c := frames.NewLLMContext("")
 	c.SetMessages([]frames.Message{audioMessage()})
 	params, err := (&Adapter{}).LLMInvocationParams(c, adapter.Options{})
@@ -39,6 +40,7 @@ func TestInputAudioIsSentAsItStands(t *testing.T) {
 // TestLoggingElidesAudioData checks a logged conversation shows that audio was
 // sent without carrying its data.
 func TestLoggingElidesAudioData(t *testing.T) {
+	t.Parallel()
 	c := frames.NewLLMContext("")
 	c.SetMessages([]frames.Message{audioMessage()})
 	logged := (&Adapter{}).MessagesForLogging(c)

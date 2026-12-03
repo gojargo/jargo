@@ -42,6 +42,7 @@ var stopped = []string{
 // A turn that completes while the model is still working closes a chunk of the
 // reply, not the turn.
 func TestATurnCompletedWhileWorkingIsHeldOpen(t *testing.T) {
+	t.Parallel()
 	got := speakingThen(t, `{"serverContent":{"turnComplete":true,"interactionStatus":"IN_PROGRESS"}}`)
 	if !reflect.DeepEqual(got, speaking) {
 		t.Errorf("frames = %v, want the turn still open (%v)", got, speaking)
@@ -50,6 +51,7 @@ func TestATurnCompletedWhileWorkingIsHeldOpen(t *testing.T) {
 
 // Either spelling of the finished state releases the turn that was held.
 func TestReportingItselfFinishedClosesAHeldTurn(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"IDLE", "REQUIRES_ACTION"} {
 		got := speakingThen(t,
 			`{"serverContent":{"turnComplete":true,"interactionStatus":"IN_PROGRESS"}}`,
@@ -62,6 +64,7 @@ func TestReportingItselfFinishedClosesAHeldTurn(t *testing.T) {
 
 // A turn that completes with the model already finished needs no holding.
 func TestATurnCompletedWhileIdleClosesAtOnce(t *testing.T) {
+	t.Parallel()
 	got := speakingThen(t, `{"serverContent":{"turnComplete":true,"interactionStatus":"IDLE"}}`)
 	if !reflect.DeepEqual(got, stopped) {
 		t.Errorf("frames = %v, want the turn closed at once (%v)", got, stopped)
@@ -71,6 +74,7 @@ func TestATurnCompletedWhileIdleClosesAtOnce(t *testing.T) {
 // The models that report no status keep the behavior they had, which is the
 // only behavior there was.
 func TestAModelThatReportsNoStatusClosesTheTurnAsBefore(t *testing.T) {
+	t.Parallel()
 	got := speakingThen(t, `{"serverContent":{"turnComplete":true}}`)
 	if !reflect.DeepEqual(got, stopped) {
 		t.Errorf("frames = %v, want the turn closed (%v)", got, stopped)
@@ -80,6 +84,7 @@ func TestAModelThatReportsNoStatusClosesTheTurnAsBefore(t *testing.T) {
 // A status this does not know says nothing, so it cannot be read as the model
 // still working.
 func TestAnUnknownStatusDoesNotHoldTheTurn(t *testing.T) {
+	t.Parallel()
 	got := speakingThen(t,
 		`{"serverContent":{"turnComplete":true,"interactionStatus":"INTERACTION_STATUS_UNSPECIFIED"}}`)
 	if !reflect.DeepEqual(got, stopped) {
@@ -91,6 +96,7 @@ func TestAnUnknownStatusDoesNotHoldTheTurn(t *testing.T) {
 // to close, and inventing one would tell everything downstream the bot stopped
 // speaking twice.
 func TestReportingItselfFinishedWithNoHeldTurnClosesNothing(t *testing.T) {
+	t.Parallel()
 	got := speakingThen(t,
 		`{"serverContent":{"turnComplete":true,"interactionStatus":"IDLE"}}`,
 		`{"serverContent":{"interactionStatus":"IDLE"}}`)
@@ -102,6 +108,7 @@ func TestReportingItselfFinishedWithNoHeldTurnClosesNothing(t *testing.T) {
 // A completed turn that ends the reply stands in for one still held, and the
 // turn is closed once between them.
 func TestAFinishedTurnSupersedesAHeldOne(t *testing.T) {
+	t.Parallel()
 	got := speakingThen(t,
 		`{"serverContent":{"turnComplete":true,"interactionStatus":"IN_PROGRESS"}}`,
 		`{"serverContent":{"turnComplete":true,"interactionStatus":"REQUIRES_ACTION"}}`)
@@ -113,6 +120,7 @@ func TestAFinishedTurnSupersedesAHeldOne(t *testing.T) {
 // An interruption has ended the turn already, so a held one is moot: releasing
 // it afterwards would report the bot stopping a second time.
 func TestAnInterruptionDropsAHeldTurn(t *testing.T) {
+	t.Parallel()
 	s, sink := newTestService(t)
 	ctx := context.Background()
 	s.handle(ctx, decode(t, audioMessage([]byte{1, 2})))
@@ -158,6 +166,7 @@ func TestAQuietSessionEndsAHeldTurnAnyway(t *testing.T) {
 
 // The watch is on silence, so a server still speaking keeps the turn held.
 func TestAStreamingReplyKeepsAHeldTurnOpen(t *testing.T) {
+	t.Parallel()
 	s, sink := newTestService(t)
 	ctx := context.Background()
 	s.handle(ctx, decode(t, audioMessage([]byte{1, 2})))
@@ -183,6 +192,7 @@ func TestAStreamingReplyKeepsAHeldTurnOpen(t *testing.T) {
 // A held turn is not left with a watch running on it once the session is gone,
 // since nothing is going to report that session finished now.
 func TestDisconnectDropsAHeldTurn(t *testing.T) {
+	t.Parallel()
 	s, _ := newTestService(t)
 	ctx := context.Background()
 	s.handle(ctx, decode(t, audioMessage([]byte{1, 2})))

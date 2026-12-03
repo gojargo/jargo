@@ -50,6 +50,7 @@ func replying(t *testing.T, body string) *httptest.Server {
 }
 
 func TestDiarizationModelRequestsSpeakerSegments(t *testing.T) {
+	t.Parallel()
 	srv, got := newSTTServer(t, "hello")
 	transcribe(t, srv, STTConfig{APIKey: "k", Model: "gpt-4o-transcribe-diarize"}, []byte{0, 0}, 16000)
 	if got.fields["response_format"] != "diarized_json" {
@@ -61,6 +62,7 @@ func TestDiarizationModelRequestsSpeakerSegments(t *testing.T) {
 }
 
 func TestDiarizedResponseEmitsOneFramePerSpeakerRun(t *testing.T) {
+	t.Parallel()
 	srv := replying(t, `{"duration":1.0,"task":"transcribe","text":"Hi there. How are you? Fine.","segments":[`+
 		`{"id":"0","type":"transcript.text.segment","start":0,"end":0.5,"text":" Hi there.","speaker":"A"},`+
 		`{"id":"1","type":"transcript.text.segment","start":0,"end":0.5,"text":" How are you?","speaker":"A"},`+
@@ -91,6 +93,7 @@ func TestDiarizedResponseEmitsOneFramePerSpeakerRun(t *testing.T) {
 // TestSegmentsWithoutSpeakersAreNotSplit checks Whisper's verbose segments,
 // which carry no speaker, leave the result one unlabeled frame.
 func TestSegmentsWithoutSpeakersAreNotSplit(t *testing.T) {
+	t.Parallel()
 	srv := replying(t, `{"text":"Hi there. Hello.","segments":[{"text":"Hi there."},{"text":"Hello."}]}`)
 	got := transcripts(t, runnerFor(srv, STTConfig{Model: "whisper-1"}))
 	if len(got) != 1 || got[0].Text != "Hi there. Hello." || got[0].Speaker != nil {
@@ -104,6 +107,7 @@ func TestSegmentsWithoutSpeakersAreNotSplit(t *testing.T) {
 // TestUpdatedSTTSettingsApplyToTheNextRequest checks a change made while the
 // pipeline runs reaches the request that follows it.
 func TestUpdatedSTTSettingsApplyToTheNextRequest(t *testing.T) {
+	t.Parallel()
 	srv, got := newSTTServer(t, "ok")
 	tr := newTranscriber(STTConfig{APIKey: "k", BaseURL: srv.URL, Model: defaultSTTModel},
 		&http.Client{}, defaultSTTShaper{})
@@ -133,6 +137,7 @@ func TestUpdatedSTTSettingsApplyToTheNextRequest(t *testing.T) {
 // TestUpdatedTTSSettingsApplyToTheNextRequest checks a change made while the
 // pipeline runs reaches the request that follows it.
 func TestUpdatedTTSSettingsApplyToTheNextRequest(t *testing.T) {
+	t.Parallel()
 	srv, _, body := newTTSServer(t, []byte{0, 0})
 	s := newSynthesizer(TTSConfig{APIKey: "k", BaseURL: srv.URL, Model: defaultTTSModel, Voice: "alloy"}, &http.Client{})
 	delta := &TTSSettings{Instructions: settings.Set("sound cheerful"), Speed: settings.Set(1.5)}

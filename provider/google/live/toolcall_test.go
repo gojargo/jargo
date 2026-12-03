@@ -279,6 +279,7 @@ func weatherTool(ran chan<- string) frames.Tool {
 // A conversation that brings tools to a session opened without them reopens it,
 // because the Live API takes tools in the setup message and nowhere else.
 func TestToolsReachTheSessionSetup(t *testing.T) {
+	t.Parallel()
 	srv := newFakeLive(t)
 	toolSession(t, srv, []frames.Tool{weatherTool(make(chan string, 1))})
 	// toolSession waits for the setup declaring the tool, so reaching here is
@@ -288,6 +289,7 @@ func TestToolsReachTheSessionSetup(t *testing.T) {
 // The point of the whole exchange: the model calls a tool and the handler the
 // tool carries runs, with the arguments the model wrote.
 func TestToolCallRunsTheHandler(t *testing.T) {
+	t.Parallel()
 	srv := newFakeLive(t)
 	ran := make(chan string, 1)
 	toolSession(t, srv, []frames.Tool{weatherTool(ran)})
@@ -308,6 +310,7 @@ func TestToolCallRunsTheHandler(t *testing.T) {
 // The result goes back naming the function as well as the call, since that is
 // what the response carries.
 func TestToolResultReachesTheSession(t *testing.T) {
+	t.Parallel()
 	srv := newFakeLive(t)
 	toolSession(t, srv, []frames.Tool{weatherTool(make(chan string, 1))})
 
@@ -329,6 +332,7 @@ func TestToolResultReachesTheSession(t *testing.T) {
 
 // Every call of a turn arrives in one message, and every one of them runs.
 func TestEveryCallInAMessageRuns(t *testing.T) {
+	t.Parallel()
 	srv := newFakeLive(t)
 
 	var mu sync.Mutex
@@ -361,6 +365,7 @@ func TestEveryCallInAMessageRuns(t *testing.T) {
 // Vertex AI sends no call id, and without one there is nothing to pair a result
 // with, so the service supplies one.
 func TestACallWithoutAnIDStillAnswers(t *testing.T) {
+	t.Parallel()
 	srv := newFakeLive(t)
 	toolSession(t, srv, []frames.Tool{weatherTool(make(chan string, 1))})
 
@@ -379,6 +384,7 @@ func TestACallWithoutAnIDStillAnswers(t *testing.T) {
 // the service whenever it changes, and every change carries every result it
 // holds.
 func TestAResultIsSentOnlyOnce(t *testing.T) {
+	t.Parallel()
 	srv := newFakeLive(t)
 	task, convo := toolSession(t, srv, []frames.Tool{weatherTool(make(chan string, 1))})
 
@@ -447,6 +453,7 @@ func (f *fakeLive) declarationsIn(t *testing.T) map[string]map[string]any {
 // The 3.8 family runs a call without waiting unless the declaration asks it to,
 // so what each tool needs travels with it in the setup.
 func TestDeclarationsSayWhetherToWaitForTheCall(t *testing.T) {
+	t.Parallel()
 	srv := newFakeLive(t)
 	toolSessionOn(t, srv, "gemini-3.8-live",
 		[]frames.Tool{weatherTool(make(chan string, 1)), asyncTool()})
@@ -464,6 +471,7 @@ func TestDeclarationsSayWhetherToWaitForTheCall(t *testing.T) {
 // A result the model was not waiting for can land mid-sentence, so it carries
 // the hint that has the model finish what it is saying before turning to it.
 func TestAnAsyncResultAsksToBeTakenWhenIdle(t *testing.T) {
+	t.Parallel()
 	srv := newFakeLive(t)
 	toolSessionOn(t, srv, "gemini-3.8-live",
 		[]frames.Tool{weatherTool(make(chan string, 1)), asyncTool()})
@@ -481,6 +489,7 @@ func TestAnAsyncResultAsksToBeTakenWhenIdle(t *testing.T) {
 // A call the model waited for never leaves it mid-turn, so there is nothing to
 // schedule around.
 func TestASynchronousResultCarriesNoSchedule(t *testing.T) {
+	t.Parallel()
 	srv := newFakeLive(t)
 	toolSessionOn(t, srv, "gemini-3.8-live", []frames.Tool{weatherTool(make(chan string, 1))})
 

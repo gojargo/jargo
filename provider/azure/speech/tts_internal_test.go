@@ -11,6 +11,7 @@ import (
 // multilingual voice to the configured language instead of the one it reads out
 // of the text.
 func TestSSMLForceLocale(t *testing.T) {
+	t.Parallel()
 	cfg := TTSConfig{
 		APIKey: "k", Region: "eastus",
 		Voice: "en-US-EmmaMultilingualNeural", Language: language.Language("fr-FR"),
@@ -27,6 +28,7 @@ func TestSSMLForceLocale(t *testing.T) {
 // Without it the text is spoken as it is, leaving a multilingual voice to read
 // the language out of the text.
 func TestSSMLWithoutForceLocale(t *testing.T) {
+	t.Parallel()
 	s := &ttsSynthesizer{cfg: TTSConfig{
 		APIKey: "k", Region: "eastus",
 		Voice: "en-US-EmmaMultilingualNeural", Language: language.Language("fr-FR"),
@@ -45,6 +47,7 @@ func TestSSMLWithoutForceLocale(t *testing.T) {
 // which is what compensates for the playback distortion of the device the audio
 // is bound for.
 func TestSSMLEffect(t *testing.T) {
+	t.Parallel()
 	s := &ttsSynthesizer{cfg: TTSConfig{
 		Voice:  "en-US-JennyNeural",
 		Effect: "eq_telecomhp8k",
@@ -59,6 +62,7 @@ func TestSSMLEffect(t *testing.T) {
 // TestSSMLWithoutEffect checks the attribute is left off rather than sent empty
 // when no effect was asked for.
 func TestSSMLWithoutEffect(t *testing.T) {
+	t.Parallel()
 	s := &ttsSynthesizer{cfg: TTSConfig{Voice: "en-US-JennyNeural"}}
 
 	doc := s.ssml("hello")

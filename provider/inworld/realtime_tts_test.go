@@ -260,6 +260,7 @@ func createConfig(t *testing.T, cfg RealtimeTTSConfig) map[string]any {
 }
 
 func TestRealtimeTTSTokenModeUsesSentenceBoundary(t *testing.T) {
+	t.Parallel()
 	config := createConfig(t, RealtimeTTSConfig{TextAggregation: frames.TextTypeToken})
 	if config["autoMode"] != true {
 		t.Errorf("autoMode = %v, want true", config["autoMode"])
@@ -273,6 +274,7 @@ func TestRealtimeTTSTokenModeUsesSentenceBoundary(t *testing.T) {
 }
 
 func TestRealtimeTTSSentenceBoundarySendsASetBufferCharThreshold(t *testing.T) {
+	t.Parallel()
 	config := createConfig(t, RealtimeTTSConfig{TextAggregation: frames.TextTypeToken, BufferCharThreshold: 400})
 	if config["autoModeStrategy"] != "SENTENCE_BOUNDARY" {
 		t.Errorf("autoModeStrategy = %v, want SENTENCE_BOUNDARY", config["autoModeStrategy"])
@@ -284,6 +286,7 @@ func TestRealtimeTTSSentenceBoundarySendsASetBufferCharThreshold(t *testing.T) {
 
 // The buffer settings configured are the ones sent.
 func TestRealtimeTTSBufferSettingsAreSent(t *testing.T) {
+	t.Parallel()
 	config := createConfig(t, RealtimeTTSConfig{MaxBufferDelayMs: 500, BufferCharThreshold: 100})
 	if config["maxBufferDelayMs"] != float64(500) {
 		t.Errorf("maxBufferDelayMs = %v, want 500", config["maxBufferDelayMs"])
@@ -294,6 +297,7 @@ func TestRealtimeTTSBufferSettingsAreSent(t *testing.T) {
 }
 
 func TestRealtimeTTSSentenceBoundaryNotRequested(t *testing.T) {
+	t.Parallel()
 	for name, cfg := range map[string]RealtimeTTSConfig{
 		"sentence aggregation": {TextAggregation: frames.TextTypeSentence},
 		"an older model":       {TextAggregation: frames.TextTypeToken, Model: "inworld-tts-1.5-max"},
@@ -314,6 +318,7 @@ func TestRealtimeTTSSentenceBoundaryNotRequested(t *testing.T) {
 // The context is created with the first text it is given, and every text after
 // goes on that context.
 func TestRealtimeTTSContextIsCreatedWithFirstText(t *testing.T) {
+	t.Parallel()
 	f := newFakeInworld(t, &fakeInworld{silent: true})
 	b, s := testRealtimeTTS(f, RealtimeTTSConfig{})
 	ctx := context.Background()
@@ -338,6 +343,7 @@ func TestRealtimeTTSContextIsCreatedWithFirstText(t *testing.T) {
 // A turn whose text never reached the service created no context, so
 // completing it sends nothing.
 func TestRealtimeTTSTurnWithoutTextSendsNothing(t *testing.T) {
+	t.Parallel()
 	f := newFakeInworld(t, &fakeInworld{silent: true})
 	_, s := testRealtimeTTS(f, RealtimeTTSConfig{})
 	ctx := context.Background()
@@ -355,6 +361,7 @@ func TestRealtimeTTSTurnWithoutTextSendsNothing(t *testing.T) {
 // A turn with text is flushed and then closed once its text has all been sent,
 // and nothing cancels it.
 func TestRealtimeTTSTurnWithTextIsFlushedAndClosed(t *testing.T) {
+	t.Parallel()
 	f := newFakeInworld(t, &fakeInworld{})
 	b, _ := testRealtimeTTS(f, RealtimeTTSConfig{})
 
@@ -370,6 +377,7 @@ func TestRealtimeTTSTurnWithTextIsFlushedAndClosed(t *testing.T) {
 // An interruption cancels the context it cuts off, so the server stops
 // synthesizing it.
 func TestRealtimeTTSInterruptionCancelsContext(t *testing.T) {
+	t.Parallel()
 	f := newFakeInworld(t, &fakeInworld{silent: true})
 	b, _ := testRealtimeTTS(f, RealtimeTTSConfig{})
 
@@ -393,6 +401,7 @@ func TestRealtimeTTSInterruptionCancelsContext(t *testing.T) {
 // A turn completed but still being spoken is closed, then canceled when the
 // user interrupts it.
 func TestRealtimeTTSInterruptionAfterTurnCompletedCancelsContext(t *testing.T) {
+	t.Parallel()
 	f := newFakeInworld(t, &fakeInworld{silent: true})
 	b, _ := testRealtimeTTS(f, RealtimeTTSConfig{})
 
@@ -417,6 +426,7 @@ func TestRealtimeTTSInterruptionAfterTurnCompletedCancelsContext(t *testing.T) {
 // Disconnecting cancels the contexts still open, so the server stops
 // synthesizing them.
 func TestRealtimeTTSDisconnectCancelsOpenContexts(t *testing.T) {
+	t.Parallel()
 	f := newFakeInworld(t, &fakeInworld{silent: true})
 	b, s := testRealtimeTTS(f, RealtimeTTSConfig{})
 	ctx := context.Background()
@@ -438,6 +448,7 @@ func TestRealtimeTTSDisconnectCancelsOpenContexts(t *testing.T) {
 // the socket still open: the server sees a normal close, not a connection
 // dropped under it.
 func TestRealtimeTTSPipelineEndClosesTheConnectionGracefully(t *testing.T) {
+	t.Parallel()
 	f := newFakeInworld(t, &fakeInworld{silent: true})
 	b, _ := testRealtimeTTS(f, RealtimeTTSConfig{})
 
@@ -598,6 +609,7 @@ func sendsText(text string) func(map[string]any) bool {
 // A connection dropped after a turn is replaced before the next one, which is
 // spoken on the new connection.
 func TestRealtimeTTSADroppedConnectionIsReplacedBeforeTheNextTurn(t *testing.T) {
+	t.Parallel()
 	f := newFakeInworld(t, &fakeInworld{dropAfterTurns: 1})
 	b, _ := testRealtimeTTS(f, RealtimeTTSConfig{})
 
@@ -617,6 +629,7 @@ func TestRealtimeTTSADroppedConnectionIsReplacedBeforeTheNextTurn(t *testing.T) 
 // A send that stalls fails its turn and drops the connection; the next turn is
 // spoken on a new one, and the service stays usable.
 func TestRealtimeTTSAStalledSendFailsItsTurnAndTheNextTurnIsSpoken(t *testing.T) {
+	t.Parallel()
 	f := newFakeInworld(t, &fakeInworld{})
 	b, s := testRealtimeTTS(f, RealtimeTTSConfig{Websocket: fastFailures()})
 	stallSends(s, 100*time.Millisecond, sendsText(turns[1]))
@@ -643,6 +656,7 @@ func TestRealtimeTTSAStalledSendFailsItsTurnAndTheNextTurnIsSpoken(t *testing.T)
 // A turn starting while the receive loop is reconnecting is skipped with an
 // error rather than opening a second connection that nothing reads.
 func TestRealtimeTTSATurnStartingWhileReconnectingDoesNotOpenASecondConnection(t *testing.T) {
+	t.Parallel()
 	// The second turn's create stalls and drops the connection. The slow
 	// handshake keeps the receive loop reconnecting when the third turn starts.
 	f := newFakeInworld(t, &fakeInworld{handshakeDelay: time.Second})
@@ -673,6 +687,7 @@ func TestRealtimeTTSATurnStartingWhileReconnectingDoesNotOpenASecondConnection(t
 }
 
 func TestRealtimeTTSExpressionAdapterFollowsTheModel(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		model   string
 		adapter expressive.ExpressionAdapter
@@ -690,6 +705,7 @@ func TestRealtimeTTSExpressionAdapterFollowsTheModel(t *testing.T) {
 
 // A pause tag is taken out of the word Inworld reports it as.
 func TestRealtimeTTSAPauseIsLeftOutOfTheWordsReported(t *testing.T) {
+	t.Parallel()
 	_, s := newRealtimeTTS(RealtimeTTSConfig{APIKey: "key"})
 	info := &timestampInfo{}
 	info.WordAlignment.Words = []string{"there", ` <break time="500ms"/> `, "friend"}
@@ -707,6 +723,7 @@ func TestRealtimeTTSAPauseIsLeftOutOfTheWordsReported(t *testing.T) {
 }
 
 func TestRealtimeTTSFormatsPronunciationsLikeHTTP(t *testing.T) {
+	t.Parallel()
 	_, s := newRealtimeTTS(RealtimeTTSConfig{APIKey: "key"})
 	got, _ := s.FormatPronunciation("Crete", "kriːt")
 	want, _ := (&synthesizer{}).FormatPronunciation("Crete", "kriːt")
@@ -716,6 +733,7 @@ func TestRealtimeTTSFormatsPronunciationsLikeHTTP(t *testing.T) {
 }
 
 func TestInworldBaseLanguagesResolveToCanonicalRegionalTags(t *testing.T) {
+	t.Parallel()
 	for l, want := range map[language.Language]string{
 		language.English: "en-US",
 		language.Russian: "ru-RU",
@@ -729,6 +747,7 @@ func TestInworldBaseLanguagesResolveToCanonicalRegionalTags(t *testing.T) {
 }
 
 func TestInworldRegionalLanguagesArePreserved(t *testing.T) {
+	t.Parallel()
 	for l, want := range map[language.Language]string{
 		language.EnglishGB:    "en-GB",
 		language.PortuguesePT: "pt-PT",
@@ -741,6 +760,7 @@ func TestInworldRegionalLanguagesArePreserved(t *testing.T) {
 }
 
 func TestInworldOtherLanguagesArePassedThroughAsBCP47Tags(t *testing.T) {
+	t.Parallel()
 	for l, want := range map[language.Language]string{
 		language.SwedishSE:   "sv-SE",
 		language.UkrainianUA: "uk-UA",

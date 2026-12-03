@@ -32,6 +32,7 @@ func withTools(tools frames.ToolsSchema) *LLMService {
 // The service-tool sync cases, bound to Gemini Live.
 
 func TestServiceSchemaHandlerRegisters(t *testing.T) {
+	t.Parallel()
 	s := withTools(frames.ToolsSchema{Standard: []frames.Tool{sampleTool("sample")}})
 	// An empty conversation falls back to the service tools.
 	s.SyncToolHandlers(context.Background(), frames.ToolsSchema{})
@@ -41,6 +42,7 @@ func TestServiceSchemaHandlerRegisters(t *testing.T) {
 }
 
 func TestServiceAsyncToolOptionHonored(t *testing.T) {
+	t.Parallel()
 	keep := false
 	tool := sampleTool("sample")
 	tool.CancelOnInterruption = &keep
@@ -52,6 +54,7 @@ func TestServiceAsyncToolOptionHonored(t *testing.T) {
 }
 
 func TestNoServiceToolsIsSafe(t *testing.T) {
+	t.Parallel()
 	s := withTools(frames.ToolsSchema{})
 	s.SyncToolHandlers(context.Background(), frames.ToolsSchema{})
 	if s.HasFunction("sample") {
@@ -61,6 +64,7 @@ func TestNoServiceToolsIsSafe(t *testing.T) {
 
 // Gemini accepts tools in its own format, which carry no handler.
 func TestRawServiceToolsRegisterNothing(t *testing.T) {
+	t.Parallel()
 	s := withTools(frames.ToolsSchema{Custom: map[frames.AdapterType][]any{
 		frames.AdapterTypeGemini: {map[string]any{"function_declarations": []any{}}},
 	}})
@@ -71,6 +75,7 @@ func TestRawServiceToolsRegisterNothing(t *testing.T) {
 }
 
 func TestContextToolsTakePrecedence(t *testing.T) {
+	t.Parallel()
 	s := withTools(frames.ToolsSchema{Standard: []frames.Tool{sampleTool("from_init")}})
 	// When the conversation advertises tools, the service tools aren't used.
 	s.SyncToolHandlers(context.Background(), frames.ToolsSchema{Standard: []frames.Tool{sampleTool("from_context")}})
@@ -108,6 +113,7 @@ func declaredNames(setup map[string]any) []string {
 // Before any conversation, the session opens with the configured tools and the
 // built-in ones, and the configured instruction.
 func TestASessionOpensWithTheConfiguredToolsAndInstruction(t *testing.T) {
+	t.Parallel()
 	s := New(Config{
 		APIKey: "k", Instructions: "be brief",
 		Tools: frames.ToolsSchema{Standard: []frames.Tool{sampleTool("sample")}},
@@ -161,6 +167,7 @@ func waitSetups(t *testing.T, srv *recordingSession, n int) []map[string]any {
 // A first conversation bringing tools of its own reopens the session with
 // them, in place of the configured ones.
 func TestAConversationsToolsReplaceTheConfiguredOnes(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := startedServiceBuilt(t, New(Config{
 		APIKey: "k", BaseURL: wsURL(srv),
@@ -181,6 +188,7 @@ func TestAConversationsToolsReplaceTheConfiguredOnes(t *testing.T) {
 // A first conversation whose own prompt becomes the effective instruction,
 // there being none configured, reopens the session with it.
 func TestAConversationsPromptReopensWithoutAConfiguredInstruction(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := New(Config{APIKey: "k", BaseURL: wsURL(srv)})
 	runningLive(t, s)
@@ -200,6 +208,7 @@ func TestAConversationsPromptReopensWithoutAConfiguredInstruction(t *testing.T) 
 // With an instruction configured, the conversation's prompt does not change
 // the effective instruction, so the session is not reopened for it.
 func TestAConfiguredInstructionKeepsTheSession(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := New(Config{APIKey: "k", BaseURL: wsURL(srv), Instructions: "be brief"})
 	runningLive(t, s)
@@ -220,6 +229,7 @@ func TestAConfiguredInstructionKeepsTheSession(t *testing.T) {
 // here the guidance for asynchronous tools, and the first conversation leaves
 // it as it is.
 func TestTheFirstConnectSendsTheComposedInstruction(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := startedServiceBuilt(t, New(Config{APIKey: "k", BaseURL: wsURL(srv), Instructions: "base prompt"}))
 	waitSetups(t, srv, 1)
@@ -243,6 +253,7 @@ func TestTheFirstConnectSendsTheComposedInstruction(t *testing.T) {
 // An instruction appended after setup changes the instruction the session was
 // set up with, so the first conversation reopens it with the new one.
 func TestTheFirstConversationReopensWithAnInstructionComposedAfterSetup(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := New(Config{APIKey: "k", BaseURL: wsURL(srv), Instructions: "base prompt"})
 	runningLive(t, s)
@@ -267,6 +278,7 @@ func TestTheFirstConversationReopensWithAnInstructionComposedAfterSetup(t *testi
 // A session opened again after the instruction was updated at run time is set
 // up with the updated one.
 func TestAReconnectSendsTheCurrentInstruction(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := New(Config{APIKey: "k", BaseURL: wsURL(srv), Instructions: "first"})
 	w := runningLive(t, s)
@@ -291,6 +303,7 @@ func TestAReconnectSendsTheCurrentInstruction(t *testing.T) {
 // A first conversation that reopens the session seeds the reopened session,
 // and only once it has acknowledged its setup.
 func TestAReopenedSessionIsSeededOnlyOnceItIsReady(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := startedServiceBuilt(t, New(Config{APIKey: "k", BaseURL: wsURL(srv)}))
 	// Appended after setup, so the first conversation reopens the session.

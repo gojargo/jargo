@@ -18,6 +18,7 @@ import (
 )
 
 func TestInterruptedLocalTextDoesNotReplaceProviderHistory(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	h.down.mu.Lock()
 	h.down.transform = func(f frames.Frame) {
@@ -43,6 +44,7 @@ func TestInterruptedLocalTextDoesNotReplaceProviderHistory(t *testing.T) {
 }
 
 func TestAppendIsWrittenAtOnceAndRepliesOnlyWhenAsked(t *testing.T) {
+	t.Parallel()
 	for _, runLLM := range []bool{false, true} {
 		t.Run(fmt.Sprint(runLLM), func(t *testing.T) {
 			h := converse(t, harnessOptions{})
@@ -73,6 +75,7 @@ func TestAppendIsWrittenAtOnceAndRepliesOnlyWhenAsked(t *testing.T) {
 }
 
 func TestContextReplacementLeavesProviderHistory(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	ref := h.peer.start(nil, nil)
 	h.peer.message(ref, messageOptions{text: "Old provider answer"})
@@ -93,6 +96,7 @@ func TestContextReplacementLeavesProviderHistory(t *testing.T) {
 }
 
 func TestAppendDuringReplyIsWrittenAtOnce(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	ref := h.peer.start(nil, nil)
 	h.queue(appendUser("Side note", false))
@@ -106,6 +110,7 @@ func TestAppendDuringReplyIsWrittenAtOnce(t *testing.T) {
 }
 
 func TestRejectedHistoryEditLeavesLocalContextChanged(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	h.peer.setRefusal(kindItemCreate, "invalid_request")
 	h.queue(appendUser("Rejected input", true))
@@ -126,6 +131,7 @@ func TestRejectedHistoryEditLeavesLocalContextChanged(t *testing.T) {
 }
 
 func TestPartialAppendFailureIsRecoverable(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	h.peer.failHistoryAt(2)
 	f := frames.NewLLMMessagesAppendFrame([]frames.Message{
@@ -147,6 +153,7 @@ func TestPartialAppendFailureIsRecoverable(t *testing.T) {
 }
 
 func TestAppendQueuedWithTheOpeningReachesPrism(t *testing.T) {
+	t.Parallel()
 	for _, runLLM := range []bool{false, true} {
 		t.Run(fmt.Sprint(runLLM), func(t *testing.T) {
 			convo := frames.NewLLMContext("")
@@ -167,6 +174,7 @@ func TestAppendQueuedWithTheOpeningReachesPrism(t *testing.T) {
 }
 
 func TestAppendRecordedBeforeTheOpeningIsWrittenOnce(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{opening: func(h *harness) {
 		h.queue(appendUser("Early", false))
 		until(h.t, "the append in the conversation", func() bool { return len(h.convo.Messages()) > 0 })
@@ -181,6 +189,7 @@ func TestAppendRecordedBeforeTheOpeningIsWrittenOnce(t *testing.T) {
 }
 
 func TestReplyHeldWhileTheBotSpeaksIsSkippedOncePrismAnswers(t *testing.T) {
+	t.Parallel()
 	for _, prismAnswers := range []bool{false, true} {
 		t.Run(fmt.Sprint(prismAnswers), func(t *testing.T) {
 			h := converse(t, harnessOptions{})
@@ -225,6 +234,7 @@ func TestReplyHeldWhileTheBotSpeaksIsSkippedOncePrismAnswers(t *testing.T) {
 }
 
 func TestResponseStartedDuringTheAppendWriteIsNotItsReply(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	release := h.output.holdAudio(t)
 	written := h.peer.gate(kindItemCreate)
@@ -245,6 +255,7 @@ func TestResponseStartedDuringTheAppendWriteIsNotItsReply(t *testing.T) {
 }
 
 func TestFailedAppendKeepsTheReplyOwedToAnEarlierOne(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	release := h.output.holdAudio(t)
 	h.speak()
@@ -263,6 +274,7 @@ func TestFailedAppendKeepsTheReplyOwedToAnEarlierOne(t *testing.T) {
 }
 
 func TestInterruptionDropsAHeldReply(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	release := h.output.holdAudio(t)
 	h.speak()
@@ -369,6 +381,7 @@ func (p *peer) lastUpdate() object {
 }
 
 func TestSettingsToolsFillersTruncationAndMetadataUpdate(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	delta := instruction("Billing support")
 	delta.Tools = toolset(lookup("lookup", nil))
@@ -403,6 +416,7 @@ func TestSettingsToolsFillersTruncationAndMetadataUpdate(t *testing.T) {
 // TestSpeedAndInterruptionRulesOpenAndUpdate waits for each update to reach
 // the peer before it asserts on it.
 func TestSpeedAndInterruptionRulesOpenAndUpdate(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{config: func(c *Config) {
 		c.Settings.Speed = settings.Set(1.1)
 		c.Settings.InterruptMinWords = settings.Set(2)
@@ -455,6 +469,7 @@ func TestSpeedAndInterruptionRulesOpenAndUpdate(t *testing.T) {
 }
 
 func TestOpeningTurnDetectionRulesJoinTheSettings(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{config: func(c *Config) {
 		c.TurnDetection = &TurnDetection{Eagerness: "low", InterruptMinWords: new(3)}
 	}})
@@ -468,6 +483,7 @@ func TestOpeningTurnDetectionRulesJoinTheSettings(t *testing.T) {
 }
 
 func TestInterruptionRuleSetTwiceIsRejected(t *testing.T) {
+	t.Parallel()
 	cfg := Config{
 		APIKey:        "key",
 		TurnDetection: &TurnDetection{InterruptMinWords: new(3)},
@@ -479,6 +495,7 @@ func TestInterruptionRuleSetTwiceIsRejected(t *testing.T) {
 }
 
 func TestInvalidSpeedAndInterruptionRulesAreRejected(t *testing.T) {
+	t.Parallel()
 	for name, s := range map[string]Settings{
 		"speed":               {Speed: settings.Set(2.0)},
 		"interrupt_min_words": {InterruptMinWords: settings.Set(0)},
@@ -490,6 +507,7 @@ func TestInvalidSpeedAndInterruptionRulesAreRejected(t *testing.T) {
 }
 
 func TestInvalidInterruptionRuleUpdateIsRejectedWithoutAWrite(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	updates := len(h.peer.sent(kindSessionUpdate))
 	h.queue(update(&Settings{InterruptMinWords: settings.Set(11)}))
@@ -503,6 +521,7 @@ func TestInvalidInterruptionRuleUpdateIsRejectedWithoutAWrite(t *testing.T) {
 }
 
 func TestFullPartialTranscriptsReplaceEarlierPartials(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	event := "conversation.item.input_audio_transcription.delta"
 	h.peer.emit(event, object{"item_id": "speech-1", "delta": "Wether"})
@@ -519,6 +538,7 @@ func TestFullPartialTranscriptsReplaceEarlierPartials(t *testing.T) {
 }
 
 func TestLongHistoryMessageIsLeftToPrism(t *testing.T) {
+	t.Parallel()
 	text := strings.Repeat("word ", 1200)
 	convo := frames.NewLLMContext("")
 	convo.SetMessages([]frames.Message{{Role: frames.RoleUser, Text: text}})
@@ -529,6 +549,7 @@ func TestLongHistoryMessageIsLeftToPrism(t *testing.T) {
 }
 
 func TestRejectedSettingsPreserveAcknowledgedProviderSettings(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	h.peer.setRefusal(kindSessionUpdate, "invalid_request")
 	h.queue(update(instruction("Rejected")))
@@ -542,6 +563,7 @@ func TestRejectedSettingsPreserveAcknowledgedProviderSettings(t *testing.T) {
 }
 
 func TestRuntimeInstructionKeepsTheComposedGuidance(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{config: func(c *Config) {
 		c.Settings.SystemInstruction = settings.Set("Support")
 		c.Settings.Tools = toolset(asyncLookup("slow_lookup", false))
@@ -563,6 +585,7 @@ func TestRuntimeInstructionKeepsTheComposedGuidance(t *testing.T) {
 }
 
 func TestToolsUpdateSendsCancelToolsAndTheirGuidance(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{config: func(c *Config) { c.Settings.SystemInstruction = settings.Set("Support") }})
 	h.queue(frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: []frames.Tool{asyncLookup("stoppable_lookup", true)}}))
 	until(t, "the tool advertised", func() bool { return slices.Contains(h.peer.toolNames(), "stoppable_lookup") })
@@ -585,6 +608,7 @@ func TestToolsUpdateSendsCancelToolsAndTheirGuidance(t *testing.T) {
 }
 
 func TestRefusedToolsUpdateRestoresToolsAndInstruction(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{config: func(c *Config) { c.Settings.SystemInstruction = settings.Set("Support") }})
 	h.peer.setRefusal(kindSessionUpdate, "invalid_request")
 	h.queue(frames.NewLLMSetToolsFrame(frames.ToolsSchema{Standard: []frames.Tool{asyncLookup("stoppable_lookup", true)}}))
@@ -614,6 +638,7 @@ func TestRefusedToolsUpdateRestoresToolsAndInstruction(t *testing.T) {
 }
 
 func TestContextFrameDuringToolsUpdateKeepsTheNewHandlers(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.SetTools([]frames.Tool{asyncLookup("slow_lookup", false)})
 	h := converse(t, harnessOptions{convo: convo, config: func(c *Config) {
@@ -642,6 +667,7 @@ func TestContextFrameDuringToolsUpdateKeepsTheNewHandlers(t *testing.T) {
 // TestUpdateWithoutInstructionOrToolChangesSendsNeither waits for the update
 // to reach the peer before it asserts on it.
 func TestUpdateWithoutInstructionOrToolChangesSendsNeither(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{config: func(c *Config) {
 		c.Settings.SystemInstruction = settings.Set("Support")
 		c.Settings.Tools = toolset(asyncLookup("slow_lookup", false))
@@ -659,6 +685,7 @@ func TestUpdateWithoutInstructionOrToolChangesSendsNeither(t *testing.T) {
 // TestSettingsForAnotherServicePassThroughUnapplied waits for the update to be
 // applied before it asserts on it.
 func TestSettingsForAnotherServicePassThroughUnapplied(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	updates := len(h.peer.sent(kindSessionUpdate))
 	other := New(Config{APIKey: "other"})
@@ -679,6 +706,7 @@ func TestSettingsForAnotherServicePassThroughUnapplied(t *testing.T) {
 }
 
 func TestAudioAndEventsContinueWhileSettingsAcknowledgmentWaits(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	open := h.peer.gate(kindSessionUpdate)
 	h.queue(update(instruction("Waiting")))
@@ -712,6 +740,7 @@ func (c *counter) count() int {
 }
 
 func TestToolResultContinuesOnceAndIsNotImportedOnNextTurn(t *testing.T) {
+	t.Parallel()
 	calls := &counter{}
 	handler := func(ctx context.Context, p llm.FunctionCallParams) error {
 		calls.add()
@@ -748,6 +777,7 @@ func TestToolResultContinuesOnceAndIsNotImportedOnNextTurn(t *testing.T) {
 }
 
 func TestMicrophonePCMFormats(t *testing.T) {
+	t.Parallel()
 	for _, format := range [][2]int{{8000, 1}, {16000, 2}, {24000, 1}, {44100, 2}, {48000, 3}} {
 		t.Run(fmt.Sprint(format), func(t *testing.T) {
 			rate, channels := format[0], format[1]
@@ -761,6 +791,7 @@ func TestMicrophonePCMFormats(t *testing.T) {
 }
 
 func TestInterruptionCancelsReplyAndSendsEstimatedPosition(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	ref := h.peer.start(nil, nil)
 	h.peer.message(ref, messageOptions{samples: 24000, open: true})
@@ -809,6 +840,7 @@ func observe[T EventPayload](s *LLMService) func() []T {
 }
 
 func TestRetainedTextEventIsForwardedWithoutReplacingContext(t *testing.T) {
+	t.Parallel()
 	for _, kept := range []*string{nil, new(""), new("Retained words")} {
 		t.Run(fmt.Sprint(kept != nil), func(t *testing.T) {
 			var observed func() []ItemTruncated
@@ -839,6 +871,7 @@ func TestRetainedTextEventIsForwardedWithoutReplacingContext(t *testing.T) {
 }
 
 func TestPromptTruncationSummaryIsForwardedWithoutDeletingHistory(t *testing.T) {
+	t.Parallel()
 	summaries := []object{nil, {"items_left_out": 3}, {"items_left_out": 3, "first_kept_item_id": "kept-item"}}
 	for _, summary := range summaries {
 		t.Run(fmt.Sprint(summary), func(t *testing.T) {
@@ -888,6 +921,7 @@ func TestPromptTruncationSummaryIsForwardedWithoutDeletingHistory(t *testing.T) 
 }
 
 func TestUnversionedSettingsChangesDoNotRequireRevisionTracking(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{unversioned: true})
 	h.queue(update(&Settings{InterruptOnSpeech: settings.Set(false)}))
 	until(t, "the setting", func() bool {
@@ -904,6 +938,7 @@ func TestUnversionedSettingsChangesDoNotRequireRevisionTracking(t *testing.T) {
 }
 
 func TestCleanupLeavesNoOwnedTasks(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	h.close()
 	until(t, "the service's tasks", func() bool {
@@ -917,6 +952,7 @@ func TestCleanupLeavesNoOwnedTasks(t *testing.T) {
 }
 
 func TestSystemAppendWithoutInferenceIsWrittenWithoutAReply(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	h.queue(frames.NewLLMMessagesAppendFrame([]frames.Message{{Role: frames.RoleSystem, Text: "Remember the order"}}))
 	until(t, "the append written", func() bool { return len(h.peer.sent(kindItemCreate)) > 0 })
@@ -931,6 +967,7 @@ func TestSystemAppendWithoutInferenceIsWrittenWithoutAReply(t *testing.T) {
 }
 
 func TestInvalidAppendIsRejectedWithoutWrites(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.SetMessages([]frames.Message{{Role: frames.RoleUser, Text: "Keep me"}})
 	h := converse(t, harnessOptions{convo: convo})
@@ -946,6 +983,7 @@ func TestInvalidAppendIsRejectedWithoutWrites(t *testing.T) {
 }
 
 func TestMissingRequestAcknowledgmentFailsWithoutReplay(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{config: func(c *Config) { c.Timeouts.Request = 50 * time.Millisecond }})
 	h.peer.gate(kindResponseNew)
 	h.queue(appendUser("Hi", true))
@@ -956,6 +994,7 @@ func TestMissingRequestAcknowledgmentFailsWithoutReplay(t *testing.T) {
 }
 
 func TestTextOnlyOutputSurvivesRestorationOfOutputSettings(t *testing.T) {
+	t.Parallel()
 	h := converse(t, harnessOptions{})
 	h.queue(
 		frames.NewLLMConfigureOutputFrame(true), appendUser("Text only", true), frames.NewLLMConfigureOutputFrame(false),
@@ -973,6 +1012,7 @@ func TestTextOnlyOutputSurvivesRestorationOfOutputSettings(t *testing.T) {
 }
 
 func TestMultipleToolResultsStartOneContinuationAfterGenerationEnds(t *testing.T) {
+	t.Parallel()
 	calls := &counter{}
 	handler := func(ctx context.Context, p llm.FunctionCallParams) error {
 		var args struct{ Value string }
@@ -1014,6 +1054,7 @@ func TestMultipleToolResultsStartOneContinuationAfterGenerationEnds(t *testing.T
 }
 
 func TestRemovedToolUsesStandardMissingHandler(t *testing.T) {
+	t.Parallel()
 	calls := &counter{}
 	handler := func(ctx context.Context, p llm.FunctionCallParams) error {
 		calls.add()
@@ -1040,6 +1081,7 @@ func TestRemovedToolUsesStandardMissingHandler(t *testing.T) {
 }
 
 func TestToolResultEncodingMatchesNormalContextAggregation(t *testing.T) {
+	t.Parallel()
 	// The results as a handler gives them: JSON text, or nothing at all.
 	results := []*string{new(`"done"`), new(`""`), nil, new("false"), new("0"), new("{}"), new(`{"status": "paid"}`)}
 	for _, result := range results {

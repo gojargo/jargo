@@ -83,6 +83,7 @@ func runTasks(t *testing.T, done <-chan struct{}, fns ...func(loop *tasks.Loop, 
 // session's loop while it waits for the audio: the server answers only once
 // another task of the same loop has run.
 func TestTTSLetsTheLoopRunWhileItWaits(t *testing.T) {
+	t.Parallel()
 	fake := &heldTextToSpeech{requested: make(chan struct{}), release: make(chan struct{})}
 	server := startFakeServer(t, func(s *grpc.Server) { texttospeechpb.RegisterTextToSpeechServer(s, fake) })
 	s := newTestSynthesizer(t, TTSConfig{}, server)
@@ -123,6 +124,7 @@ func TestTTSLetsTheLoopRunWhileItWaits(t *testing.T) {
 // another task of the same loop has run, and the service's read waits for the
 // result meanwhile.
 func TestSessionLetsTheLoopRunWhileItWaits(t *testing.T) {
+	t.Parallel()
 	s := bareStream(t, 0)
 	call := &heldCall{release: make(chan struct{})}
 

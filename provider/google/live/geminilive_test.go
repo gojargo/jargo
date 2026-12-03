@@ -25,6 +25,7 @@ func partText(t *testing.T, content map[string]any) string {
 
 // Messages with no tool calls are converted just like Gemini's.
 func TestStandardMessagesConvertedToGeminiFormat(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("You are a helpful assistant.")
 	convo.AddUserMessage("Hello, how are you?")
 	convo.AddAssistantMessage("I'm doing well, thank you for asking!")
@@ -45,6 +46,7 @@ func TestStandardMessagesConvertedToGeminiFormat(t *testing.T) {
 // Messages written for Gemini Live are kept, and those written for Gemini are
 // left out.
 func TestLLMSpecificMessageFiltering(t *testing.T) {
+	t.Parallel()
 	content := func(text string) map[string]any {
 		return map[string]any{"role": "model", "parts": []map[string]any{{"text": text}}}
 	}
@@ -67,6 +69,7 @@ func TestLLMSpecificMessageFiltering(t *testing.T) {
 // A tool call and its result are summarized as text: the call as a model turn,
 // its result as a user turn.
 func TestToolCallAndResultSummarizedAsText(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("What's the weather?")
 	convo.AddAssistantToolCall(frames.ToolCall{
@@ -109,6 +112,7 @@ func TestToolCallAndResultSummarizedAsText(t *testing.T) {
 
 // A message calling several functions is summarized as one message.
 func TestParallelToolCallsSummarizedTogether(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddMessage(frames.Message{Role: frames.RoleAssistant, ToolCalls: []frames.ToolCall{
 		{ID: "call-1", Name: "get_weather", Args: json.RawMessage(`{}`)},
@@ -134,6 +138,7 @@ func TestParallelToolCallsSummarizedTogether(t *testing.T) {
 
 // A result whose call is not in the conversation is named with the fallback.
 func TestAResultWithoutItsCallIsNamedWithTheFallback(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddToolResult(frames.ToolResult{ID: "lost", Content: "42"})
 
@@ -146,6 +151,7 @@ func TestAResultWithoutItsCallIsNamedWithTheFallback(t *testing.T) {
 // The session's tools are the conversation's own when it has any, else the
 // configured ones, with the built-in tools riding along.
 func TestTheSessionToolsAreSettledLikeARealtimeSessions(t *testing.T) {
+	t.Parallel()
 	a := &live.Adapter{}
 	a.SetBuiltin(adapter.Builtin{Tool: frames.Tool{Name: "delegate"}})
 	service := frames.ToolsSchema{Standard: []frames.Tool{{Name: "sample"}}}

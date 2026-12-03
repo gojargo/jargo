@@ -76,12 +76,14 @@ func wantEmptyResponseError(t *testing.T, errs []*frames.ErrorFrame) {
 
 // A response holding only reasoning pushes an error.
 func TestReasoningOnlyResponsePushesError(t *testing.T) {
+	t.Parallel()
 	wantEmptyResponseError(t, turnErrors(t, created1,
 		`{"type":"response.completed","response":{"id":"resp_1","output":[{"type":"reasoning","id":"rs_1"}]}}`))
 }
 
 // A refusal pushes an error.
 func TestRefusalPushesError(t *testing.T) {
+	t.Parallel()
 	wantEmptyResponseError(t, turnErrors(t, created1,
 		`{"type":"response.completed","response":{"id":"resp_1","output":[{"type":"message",`+
 			`"role":"assistant","content":[{"type":"refusal","refusal":"I can't help with that."}]}]}}`))
@@ -89,6 +91,7 @@ func TestRefusalPushesError(t *testing.T) {
 
 // A response of whitespace only pushes an error.
 func TestWhitespaceOnlyTextPushesError(t *testing.T) {
+	t.Parallel()
 	wantEmptyResponseError(t, turnErrors(t, created1,
 		`{"type":"response.output_text.delta","delta":"  \n"}`,
 		`{"type":"response.completed","response":{"id":"resp_1"}}`))
@@ -97,6 +100,7 @@ func TestWhitespaceOnlyTextPushesError(t *testing.T) {
 // TestTextResponsePushesNoError checks a response that said something reports
 // nothing.
 func TestTextResponsePushesNoError(t *testing.T) {
+	t.Parallel()
 	if errs := turnErrors(t, created1,
 		`{"type":"response.output_text.delta","delta":"Hello."}`,
 		`{"type":"response.completed","response":{"id":"resp_1"}}`); len(errs) != 0 {
@@ -107,6 +111,7 @@ func TestTextResponsePushesNoError(t *testing.T) {
 // TestRefusalIsNamedInTheOutputItems checks the warning lists a message by its
 // content types, so a refusal shows as message[refusal].
 func TestRefusalIsNamedInTheOutputItems(t *testing.T) {
+	t.Parallel()
 	s := &streamState{output: []responseOutput{{Type: "message"}}}
 	s.output[0].Content = append(s.output[0].Content, struct {
 		Type string `json:"type"`

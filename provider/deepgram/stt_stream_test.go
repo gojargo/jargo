@@ -106,6 +106,7 @@ func openSession(t *testing.T, c *connector) stt.Stream {
 // TestCloseTellsDeepgramTheStreamIsOver checks closing a session sends
 // CloseStream, on a connection still up for it, and ends the connection.
 func TestCloseTellsDeepgramTheStreamIsOver(t *testing.T) {
+	t.Parallel()
 	endpoint, got := listenServer(t)
 	cfg := sttConfigFor(endpoint)
 	c := &connector{cfg: cfg, live: newSettings(cfg)}
@@ -140,6 +141,7 @@ func TestCloseTellsDeepgramTheStreamIsOver(t *testing.T) {
 // does not leave the connection open: the socket is dropped once the wait for
 // the message runs out.
 func TestACloseStuckBehindASendStillClosesTheConnection(t *testing.T) {
+	t.Parallel()
 	endpoint, got := listenServer(t)
 	cfg := sttConfigFor(endpoint)
 	c := &connector{cfg: cfg, live: newSettings(cfg), closeStreamTimeout: 100 * time.Millisecond}
@@ -183,6 +185,7 @@ func TestACloseStuckBehindASendStillClosesTheConnection(t *testing.T) {
 // all of it as query parameters, so getting it wrong transcribes the wrong
 // thing rather than failing.
 func TestConnectDescribesTheSession(t *testing.T) {
+	t.Parallel()
 	endpoint, got := listenServer(t)
 	cfg := sttConfigFor(endpoint)
 	c := &connector{cfg: cfg, live: newSettings(cfg)}
@@ -205,6 +208,7 @@ func TestConnectDescribesTheSession(t *testing.T) {
 
 // TestConnectRefused checks a session that cannot be opened is reported.
 func TestConnectRefused(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
@@ -223,6 +227,7 @@ func TestConnectRefused(t *testing.T) {
 // is what closes an utterance, so the message has to go out as Deepgram spells
 // it.
 func TestStreamSendAndFinalize(t *testing.T) {
+	t.Parallel()
 	endpoint, got := listenServer(t)
 	cfg := sttConfigFor(endpoint)
 	c := &connector{cfg: cfg, live: newSettings(cfg)}

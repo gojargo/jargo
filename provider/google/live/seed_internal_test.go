@@ -47,6 +47,7 @@ func greeting() *frames.LLMContext {
 // The first conversation seeds the session and, by default, has the model
 // answer it; a 3.x model also needs a realtime input before it runs.
 func TestTheFirstConversationSeedsTheSessionAndIsAnswered(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := startedServiceBuilt(t, New(Config{APIKey: "k", BaseURL: wsURL(srv)}))
 
@@ -70,6 +71,7 @@ func TestTheFirstConversationSeedsTheSessionAndIsAnswered(t *testing.T) {
 
 // Told not to answer the first conversation, the model is seeded only.
 func TestASeedNotToBeAnsweredDoesNotCompleteTheTurn(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	no := false
 	s := startedServiceBuilt(t, New(Config{
@@ -91,6 +93,7 @@ func TestASeedNotToBeAnsweredDoesNotCompleteTheTurn(t *testing.T) {
 // A 2.5 model needs the seed to end on a user turn, and, seeded without being
 // asked to answer, has the user's first turn complete one.
 func TestA25SeedEndsOnAUserTurnAndTheFirstTurnCompletesIt(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	no := false
 	s := startedServiceBuilt(t, New(Config{
@@ -133,6 +136,7 @@ func TestA25SeedEndsOnAUserTurnAndTheFirstTurnCompletesIt(t *testing.T) {
 // seed it finds nothing. The bot does not speak first. To have it greet, put a
 // message in the conversation.
 func TestAnEmptyConversationWithAnInstructionIsNotSeeded(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := startedServiceBuilt(t, New(Config{APIKey: "k", BaseURL: wsURL(srv), Instructions: "Greet the user."}))
 
@@ -150,6 +154,7 @@ func TestAnEmptyConversationWithAnInstructionIsNotSeeded(t *testing.T) {
 // An empty conversation with no instruction gives nothing to seed, so the
 // session takes input right away.
 func TestAnEmptyConversationWithoutAnInstructionTakesInputAtOnce(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := startedServiceBuilt(t, New(Config{APIKey: "k", BaseURL: wsURL(srv)}))
 
@@ -166,6 +171,7 @@ func TestAnEmptyConversationWithoutAnInstructionTakesInputAtOnce(t *testing.T) {
 
 // A conversation arriving before the session is ready is seeded once it is.
 func TestAConversationBeforeTheSessionIsReadyIsSeededWhenItIs(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := New(Config{APIKey: "k", BaseURL: wsURL(srv)})
 	runningLive(t, s)
@@ -188,6 +194,7 @@ func TestAConversationBeforeTheSessionIsReadyIsSeededWhenItIs(t *testing.T) {
 // the reopened session becoming ready and the conversation being taken in
 // comes first.
 func TestAConversationThatReopensTheSessionIsSeededOnce(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := startedServiceBuilt(t, New(Config{APIKey: "k", BaseURL: wsURL(srv)}))
 	convo := greeting()
@@ -205,6 +212,7 @@ func TestAConversationThatReopensTheSessionIsSeededOnce(t *testing.T) {
 // A session opened again once the conversation is in is seeded again, without
 // a 3.x model being asked to answer.
 func TestAReopenedSessionIsSeededAgain(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := startedServiceBuilt(t, New(Config{APIKey: "k", BaseURL: wsURL(srv)}))
 	s.handleContext(t.Context(), greeting(), processor.Downstream)
@@ -221,6 +229,7 @@ func TestAReopenedSessionIsSeededAgain(t *testing.T) {
 
 // Audio is not sent until the session has been seeded.
 func TestAudioWaitsForTheSessionToBeSeeded(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := New(Config{APIKey: "k", BaseURL: wsURL(srv)})
 	runningLive(t, s)
@@ -242,6 +251,7 @@ func TestAudioWaitsForTheSessionToBeSeeded(t *testing.T) {
 // The setup tells the API the history comes as client content, unless the
 // connector's deployment does not take that.
 func TestTheSetupCarriesTheHistoryConfig(t *testing.T) {
+	t.Parallel()
 	setup := setupOf(t, New(Config{APIKey: "k"}))
 	history, _ := setup["historyConfig"].(map[string]any)
 	if history["initialHistoryInClientContent"] != true {

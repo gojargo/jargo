@@ -106,6 +106,7 @@ func collect(t *testing.T, s *pocketSynthesizer) []*frames.TTSAudioRawFrame {
 }
 
 func TestValidate(t *testing.T) {
+	t.Parallel()
 	if err := (PocketTTSConfig{BaseURL: "http://localhost:8000"}).Validate(); err != nil {
 		t.Fatalf("valid config rejected: %v", err)
 	}
@@ -120,6 +121,7 @@ func TestValidate(t *testing.T) {
 // The text and the voice travel as the form fields the server reads, addressed
 // to its synthesis endpoint.
 func TestRunTTSSendsTheForm(t *testing.T) {
+	t.Parallel()
 	pcm := bytes.Repeat([]byte{1, 2}, 64)
 	srv, got := serveAudio(t, 24000, [][]byte{pcm}, nil)
 
@@ -144,6 +146,7 @@ func TestRunTTSSendsTheForm(t *testing.T) {
 // Configuring no voice sends none, which is what asks the server for the default
 // voice of the language it was started with.
 func TestRunTTSOmitsAnUnsetVoice(t *testing.T) {
+	t.Parallel()
 	srv, got := serveAudio(t, 24000, [][]byte{bytes.Repeat([]byte{0}, 32)}, nil)
 
 	s := &pocketSynthesizer{cfg: PocketTTSConfig{BaseURL: srv.URL, SampleRate: 24000}, http: srv.Client()}
@@ -156,6 +159,7 @@ func TestRunTTSOmitsAnUnsetVoice(t *testing.T) {
 
 // The header is consumed and only the samples behind it are pushed downstream.
 func TestRunTTSStripsTheHeader(t *testing.T) {
+	t.Parallel()
 	pcm := bytes.Repeat([]byte{7, 8}, 100)
 	srv, _ := serveAudio(t, 24000, [][]byte{pcm}, nil)
 
@@ -175,6 +179,7 @@ func TestRunTTSStripsTheHeader(t *testing.T) {
 // running a model at another rate is played at the right speed rather than the
 // configured one.
 func TestRunTTSLabelsTheServerRate(t *testing.T) {
+	t.Parallel()
 	const serverRate = 16000
 	srv, _ := serveAudio(t, serverRate, [][]byte{bytes.Repeat([]byte{1, 0}, 40)}, nil)
 
@@ -198,6 +203,7 @@ func TestRunTTSLabelsTheServerRate(t *testing.T) {
 // first samples landing early, which collecting the whole response would throw
 // away.
 func TestRunTTSStreamsAsItArrives(t *testing.T) {
+	t.Parallel()
 	sent := make(chan struct{})
 	chunks := [][]byte{bytes.Repeat([]byte{1, 1}, 64), bytes.Repeat([]byte{2, 2}, 64)}
 	srv, _ := serveAudio(t, 24000, chunks, sent)
@@ -234,6 +240,7 @@ func TestRunTTSStreamsAsItArrives(t *testing.T) {
 // A refusal from the server is reported with what it said, since that is where
 // an unknown voice or empty text is caught.
 func TestRunTTSReportsARefusal(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = io.WriteString(w, `{"detail":"voice_url must start with http://, https://, or hf://"}`)
@@ -253,6 +260,7 @@ func TestRunTTSReportsARefusal(t *testing.T) {
 // A response that is not a WAV stream is reported rather than pushed downstream
 // as audio.
 func TestRunTTSRejectsANonWAVResponse(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "not audio at all")
 	}))
@@ -268,6 +276,7 @@ func TestRunTTSRejectsANonWAVResponse(t *testing.T) {
 // The header is walked chunk by chunk, so one carrying more than the format
 // before the samples is handled, and the placeholder data length is ignored.
 func TestPCMStreamWalksTheChunks(t *testing.T) {
+	t.Parallel()
 	var b bytes.Buffer
 	b.WriteString("RIFF")
 	_ = binary.Write(&b, binary.LittleEndian, uint32(0xFFFFFFFF))
@@ -300,6 +309,7 @@ func TestPCMStreamWalksTheChunks(t *testing.T) {
 
 // A stream that ends before the samples do is not audio to push on.
 func TestPCMStreamRejectsATruncatedHeader(t *testing.T) {
+	t.Parallel()
 	for name, b := range map[string][]byte{
 		"empty":          {},
 		"not RIFF":       []byte("something else entirely"),
@@ -317,6 +327,7 @@ func TestPCMStreamRejectsATruncatedHeader(t *testing.T) {
 // NewPocketTTS fills in the rate and tolerates a base URL with a trailing slash, which
 // would otherwise address the endpoint through a double slash.
 func TestNewTTSDefaults(t *testing.T) {
+	t.Parallel()
 	if svc := NewPocketTTS(PocketTTSConfig{BaseURL: "http://localhost:8000/"}); svc == nil {
 		t.Fatal("NewPocketTTS returned nothing")
 	}
@@ -342,6 +353,7 @@ func TestNewTTSDefaults(t *testing.T) {
 // the last generated sample never reaches the pipeline, so a sentence ends where
 // the model ended it.
 func TestRunTTSDropsTheServerPadding(t *testing.T) {
+	t.Parallel()
 	speech := bytes.Repeat([]byte{7, 8}, 100)
 	padding := make([]byte, 24000*2/5) // the server's 200 ms at 24 kHz
 	srv, _ := serveAudio(t, 24000, [][]byte{speech, padding[:1000], padding[1000:]}, nil)
@@ -357,6 +369,7 @@ func TestRunTTSDropsTheServerPadding(t *testing.T) {
 }
 
 func TestPaddingTrimmer(t *testing.T) {
+	t.Parallel()
 	const rate = 100 // padding = 40 bytes
 	zeros := func(n int) []byte { return make([]byte, n) }
 	cat := func(parts ...[]byte) []byte { return bytes.Join(parts, nil) }

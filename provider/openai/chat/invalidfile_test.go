@@ -96,6 +96,7 @@ func wantOnly(t *testing.T, convo *frames.LLMContext, texts ...string) {
 // be converted, and so never reached the API, loses its pending file all the
 // same.
 func TestRemovesFileMessageOnConversionError(t *testing.T) {
+	t.Parallel()
 	convo := helloThenPDF()
 	// Written for this provider but holding something it cannot read.
 	convo.AddMessage(frames.NewLLMSpecificMessage("openai", "a bare string"))
@@ -112,6 +113,7 @@ func TestRemovesFileMessageOnConversionError(t *testing.T) {
 // file, so the conversation is not stuck resending a file OpenAI refused, and
 // that the repaired refusal leaves the service usable.
 func TestRemovesFileMessageOnBadRequestError(t *testing.T) {
+	t.Parallel()
 	convo := helloThenPDF()
 
 	svc, ef := failTurn(t, convo, http.StatusBadRequest, `{"error":{"code":"invalid_value"}}`)
@@ -128,6 +130,7 @@ func TestRemovesFileMessageOnBadRequestError(t *testing.T) {
 // TestRemovesFileMessageDespiteNewerMessage checks the file is found when a
 // message sent after it is newer.
 func TestRemovesFileMessageDespiteNewerMessage(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	addPDF(convo)
 	convo.AddUserMessage("what does it say?")
@@ -140,6 +143,7 @@ func TestRemovesFileMessageDespiteNewerMessage(t *testing.T) {
 // TestLeavesAConfirmedFileMessageAlone checks a file a completion already
 // accepted is not removed on a later refusal.
 func TestLeavesAConfirmedFileMessageAlone(t *testing.T) {
+	t.Parallel()
 	convo := frames.NewLLMContext("")
 	addPDF(convo)
 	convo.AddAssistantMessage("Here's a summary.")
@@ -155,6 +159,7 @@ func TestLeavesAConfirmedFileMessageAlone(t *testing.T) {
 // TestLeavesContextAloneOnUnrelatedError checks a failure that says nothing
 // about the request keeps the file for the next attempt.
 func TestLeavesContextAloneOnUnrelatedError(t *testing.T) {
+	t.Parallel()
 	convo := helloThenPDF()
 
 	failTurn(t, convo, http.StatusInternalServerError, "")
@@ -168,6 +173,7 @@ func TestLeavesContextAloneOnUnrelatedError(t *testing.T) {
 // unprocessable one and one too large remove the pending file, while a rate
 // limit, which says nothing about the file, keeps it.
 func TestFileCleanupOnlyForPayloadShapedErrors(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		status  int
 		removed bool
@@ -198,6 +204,7 @@ func TestFileCleanupOnlyForPayloadShapedErrors(t *testing.T) {
 // still reported as one when it removed a file, the file being what the filter
 // may have refused.
 func TestContentFilterOnFileKeepsItsCategory(t *testing.T) {
+	t.Parallel()
 	convo := helloThenPDF()
 
 	svc, ef := failTurn(t, convo, http.StatusBadRequest, `{"error":{"code":"content_filter"}}`)

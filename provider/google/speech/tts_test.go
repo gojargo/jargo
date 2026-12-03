@@ -62,6 +62,7 @@ func nextSynthesis(t *testing.T, f *fakeTextToSpeech) *synthesizeCall {
 // TestStreamingSynthesisRequests checks a call opens with the voice, the
 // language and raw PCM at the configured rate, then sends the text.
 func TestStreamingSynthesisRequests(t *testing.T) {
+	t.Parallel()
 	fake, server := newFakeTextToSpeech(t, [][]byte{{1, 2}}, nil)
 	rate := 1.25
 	s := newTestSynthesizer(t, TTSConfig{
@@ -93,6 +94,7 @@ func TestStreamingSynthesisRequests(t *testing.T) {
 // TestVoiceCloningKeyReplacesTheVoice checks a cloning key selects the cloned
 // voice in place of the named one.
 func TestVoiceCloningKeyReplacesTheVoice(t *testing.T) {
+	t.Parallel()
 	fake, server := newFakeTextToSpeech(t, nil, nil)
 	s := newTestSynthesizer(t, TTSConfig{VoiceCloningKey: "clone-key"}, server)
 
@@ -111,6 +113,7 @@ func TestVoiceCloningKeyReplacesTheVoice(t *testing.T) {
 // TestAudioIsChunked checks the audio is passed on in frames of the chunk size
 // whatever sizes it arrives in, the last frame holding what is left.
 func TestAudioIsChunked(t *testing.T) {
+	t.Parallel()
 	const rate = 16000
 	chunk := tts.ChunkSize(rate)
 	pcm := bytes.Repeat([]byte{1, 2, 3, 4}, (chunk*2+100)/4)
@@ -142,6 +145,7 @@ func TestAudioIsChunked(t *testing.T) {
 
 // TestSynthesisErrorIsReturned checks a call Google fails reports its error.
 func TestSynthesisErrorIsReturned(t *testing.T) {
+	t.Parallel()
 	_, server := newFakeTextToSpeech(t, nil, status.Error(codes.InvalidArgument, "voice not found"))
 	s := newTestSynthesizer(t, TTSConfig{}, server)
 
@@ -154,6 +158,7 @@ func TestSynthesisErrorIsReturned(t *testing.T) {
 // TestTTSSpeakingRateOutsideTheRangeIsRefused checks an update giving a
 // speaking rate Google would reject leaves the rate as it was.
 func TestTTSSpeakingRateOutsideTheRangeIsRefused(t *testing.T) {
+	t.Parallel()
 	store := newTTSSettings(TTSConfig{})
 
 	changed, err := settings.Apply(store, &TTSSettings{SpeakingRate: settings.Set(0.1)})
@@ -179,6 +184,7 @@ func TestTTSSpeakingRateOutsideTheRangeIsRefused(t *testing.T) {
 // TestTTSLanguageIsNamedTheGoogleWay checks the language is named the way
 // Cloud Text-to-Speech names it, from the configuration and from an update.
 func TestTTSLanguageIsNamedTheGoogleWay(t *testing.T) {
+	t.Parallel()
 	s := &ttsSynthesizer{live: newTTSSettings(TTSConfig{Language: language.Portuguese})}
 	if got, _ := s.live.Language.Value(); got != "pt-BR" {
 		t.Errorf("language = %q, want pt-BR", got)

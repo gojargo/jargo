@@ -11,12 +11,14 @@ import (
 // timedSynthesizer must satisfy tts.WordTimestamps so the base takes the
 // word-aligned path when a caller opts in.
 func TestTimedSynthesizerImplementsWordTimestamps(t *testing.T) {
+	t.Parallel()
 	var _ tts.WordTimestamps = &timedSynthesizer{synthesizer: newSynthesizer(Config{})}
 }
 
 // A plain Cartesia service must not implement the word-timestamp interface, so
 // existing callers keep the unchanged behavior.
 func TestPlainConfigDoesNotOptIn(t *testing.T) {
+	t.Parallel()
 	var s tts.Synthesizer = newSynthesizer(Config{})
 	if _, ok := s.(tts.WordTimestamps); ok {
 		t.Fatal("plain synthesizer must not implement tts.WordTimestamps")
@@ -28,6 +30,7 @@ func TestPlainConfigDoesNotOptIn(t *testing.T) {
 // Punctuation the writing separates from its word stays a token of its own,
 // which is what the text says it is.
 func TestEmitWordTimingsStripsMarkupAndKeepsTokens(t *testing.T) {
+	t.Parallel()
 	in := &wsWordTimings{
 		Words: []string{"<spell>Hello</spell>", ",", " ", "world"},
 		Start: []float64{0.0, 0.4, 0.45, 0.5},
@@ -58,6 +61,7 @@ func TestEmitWordTimingsStripsMarkupAndKeepsTokens(t *testing.T) {
 // Word ends Cartesia reports go along with their words, the markup stripped,
 // and a message without them reports none.
 func TestWordTimingsKeepTheirEnds(t *testing.T) {
+	t.Parallel()
 	got, _ := normalizeWordTimings(&wsWordTimings{
 		Words: []string{"Hello", `<break time="1s"/>`, "world"},
 		Start: []float64{0.0, 0.4, 1.4},
@@ -79,6 +83,7 @@ func TestWordTimingsKeepTheirEnds(t *testing.T) {
 // is asked to merge punctuation into the character before it, and told the
 // tokens carry their own spacing.
 func TestEmitWordTimingsKeepsOneEntryPerCharacter(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		words []string
@@ -108,6 +113,7 @@ func TestEmitWordTimingsKeepsOneEntryPerCharacter(t *testing.T) {
 // A spaced language keeps its words as reported, a Latin word beside a Korean
 // one included, and nothing is merged.
 func TestEmitWordTimingsKeepsKoreanWords(t *testing.T) {
+	t.Parallel()
 	got, asked := normalizeWordTimings(&wsWordTimings{
 		Words: []string{"AI", "어시스턴트입니다."}, Start: []float64{3.7026982, 4.1999383},
 	}, false)
@@ -124,6 +130,7 @@ func TestEmitWordTimingsKeepsKoreanWords(t *testing.T) {
 // character before it, and one that opens the next message is dropped rather
 // than reported as a word of its own.
 func TestJapaneseMarksAttachToThePrecedingCharacter(t *testing.T) {
+	t.Parallel()
 	var words []string
 	for _, batch := range [][]string{{"で", "す", "。"}, {"歯", "科"}} {
 		got, opts := normalizeWordTimings(&wsWordTimings{Words: batch, Start: make([]float64, len(batch))}, true)
@@ -141,6 +148,7 @@ func TestJapaneseMarksAttachToThePrecedingCharacter(t *testing.T) {
 
 // A message that was nothing but markup reports nothing.
 func TestEmitWordTimingsDropsAMessageOfOnlyMarkup(t *testing.T) {
+	t.Parallel()
 	in := &wsWordTimings{Words: []string{"<break/>", " "}, Start: []float64{0.0, 0.1}}
 	if got, _ := normalizeWordTimings(in, false); len(got) != 0 {
 		t.Fatalf("a message holding no words reported %v", got)
@@ -148,6 +156,7 @@ func TestEmitWordTimingsDropsAMessageOfOnlyMarkup(t *testing.T) {
 }
 
 func TestEmitWordTimingsNilIsNoop(t *testing.T) {
+	t.Parallel()
 	if got, _ := normalizeWordTimings(nil, false); len(got) != 0 {
 		t.Fatalf("nil timings reported %v", got)
 	}

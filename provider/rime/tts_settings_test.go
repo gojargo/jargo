@@ -8,6 +8,7 @@ import (
 )
 
 func TestCodaSamplingParamsAreIncludedInHTTPPayload(t *testing.T) {
+	t.Parallel()
 	client, seen := rimeServer(t, http.StatusOK, nil)
 	overrides := &TTSSettings{
 		RepetitionPenalty: settings.Set(1.1),
@@ -38,6 +39,7 @@ func TestCodaSamplingParamsAreIncludedInHTTPPayload(t *testing.T) {
 // TestMistTextSettingsAreUpdatedAtRuntime checks the mist controls given while
 // the pipeline runs, under Rime's own names, reach the request that follows.
 func TestMistTextSettingsAreUpdatedAtRuntime(t *testing.T) {
+	t.Parallel()
 	client, seen := rimeServer(t, http.StatusOK, nil)
 	s := synth(client)
 	delta := &TTSSettings{}

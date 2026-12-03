@@ -70,6 +70,7 @@ func (s *sttStream) steps(inactivity ...float64) []stt.Result {
 
 // External strategies are recommended only with turn detection.
 func TestExternalStrategiesAreRecommendedOnlyWithTurnDetection(t *testing.T) {
+	t.Parallel()
 	on := newSTTConnector(STTConfig{APIKey: "k", EnableTurnDetection: true}).Metadata()
 	strategies, ok := on.UserTurnStrategies.(turns.UserTurnStrategies)
 	if !ok {
@@ -87,6 +88,7 @@ func TestExternalStrategiesAreRecommendedOnlyWithTurnDetection(t *testing.T) {
 
 // The turn detection settings are set only with turn detection.
 func TestTurnDetectionSettingsAreSetOnlyWithTurnDetection(t *testing.T) {
+	t.Parallel()
 	on := newSTTSettings(STTConfig{EnableTurnDetection: true})
 	horizon, _ := on.EOTHorizonS.Value()
 	threshold, _ := on.EOTThreshold.Value()
@@ -114,6 +116,7 @@ func hasValue[T any](o settings.Opt[T]) bool {
 
 // Turn detection settings given win over the defaults.
 func TestTurnDetectionSettingsGivenWinOverTheDefaults(t *testing.T) {
+	t.Parallel()
 	threshold := 0.7
 	s := newSTTSettings(STTConfig{EnableTurnDetection: true, EOTThreshold: &threshold})
 	if got, _ := s.EOTThreshold.Value(); got != 0.7 {
@@ -127,6 +130,7 @@ func TestTurnDetectionSettingsGivenWinOverTheDefaults(t *testing.T) {
 // The turn detection fields are read as steps arrive, so changing them alone
 // reopens nothing, while what the setup message carries reopens the session.
 func TestAnUpdateReopensOnlyForConnectionBoundSettings(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		delta   *STTSettings
@@ -168,6 +172,7 @@ func TestAnUpdateReopensOnlyForConnectionBoundSettings(t *testing.T) {
 
 // TTFS is reported as applying only without turn detection.
 func TestTTFSAppliesOnlyWithoutTurnDetection(t *testing.T) {
+	t.Parallel()
 	on := newSTTConnector(STTConfig{APIKey: "k", EnableTurnDetection: true}).Metadata()
 	if on.SupportsTTFS == nil || *on.SupportsTTFS {
 		t.Error("TTFS is reported as applying with turn detection on")
@@ -182,6 +187,7 @@ func TestTTFSAppliesOnlyWithoutTurnDetection(t *testing.T) {
 // is flushed for it. With turn detection on the end-pointing signal decides, so
 // the VAD flushes nothing: the next thing the server sees is the audio.
 func TestAVADStopFlushesOnlyWithoutTurnDetection(t *testing.T) {
+	t.Parallel()
 	for _, td := range []bool{false, true} {
 		endpoint, seen := sttServer(t, nil, nil)
 		session, err := sttConn(endpoint, func(c *STTConfig) { c.EnableTurnDetection = td }).
@@ -265,6 +271,7 @@ func flushAnsweringServer(t *testing.T, answer ...map[string]any) (string, *sttC
 // The VAD stop's flush asks for the transcript to be finalized, and the
 // server's acknowledgement of that flush confirms it.
 func TestAVADStopTranscriptIsFinalizedByItsFlushAck(t *testing.T) {
+	t.Parallel()
 	endpoint, seen := flushAnsweringServer(t,
 		map[string]any{msgType: msgText, "text": "hello"},
 		// The server returns the id as a number.
@@ -312,6 +319,7 @@ func TestAVADStopTranscriptIsFinalizedByItsFlushAck(t *testing.T) {
 // Two VAD stops in a row: the first flush's acknowledgement arrives after the
 // second flush, and says nothing about the audio sent between them.
 func TestTheAckOfAnEarlierFlushDoesNotFinalizeTheTranscript(t *testing.T) {
+	t.Parallel()
 	s := turnStream(func(c *STTConfig) { c.EnableTurnDetection = false })
 	s.flushCounter = 2
 
@@ -331,6 +339,7 @@ func TestTheAckOfAnEarlierFlushDoesNotFinalizeTheTranscript(t *testing.T) {
 // With turn detection the flush ending a turn asks for a finalize as well, and
 // only the acknowledgement of the latest one confirms it.
 func TestWithTurnDetectionOnlyTheLatestFlushAckConfirmsTheFinalize(t *testing.T) {
+	t.Parallel()
 	s := turnStream()
 	s.flushCounter = 2
 	s.phase = phaseEnding
@@ -348,6 +357,7 @@ func TestWithTurnDetectionOnlyTheLatestFlushAckConfirmsTheFinalize(t *testing.T)
 // An acknowledgement confirming the finalize with nothing to settle still
 // confirms it, which leaves the confirmation to the next transcript.
 func TestAnEmptyAckOfTheLatestFlushStillConfirmsTheFinalize(t *testing.T) {
+	t.Parallel()
 	for _, td := range []bool{false, true} {
 		s := turnStream(func(c *STTConfig) { c.EnableTurnDetection = td })
 		s.flushCounter = 1
@@ -363,6 +373,7 @@ func TestAnEmptyAckOfTheLatestFlushStillConfirmsTheFinalize(t *testing.T) {
 // The end of the stream settles nothing: the words held stay for the flush that
 // settles them.
 func TestTheEndOfTheStreamIsOnlyLogged(t *testing.T) {
+	t.Parallel()
 	s := newTestStream()
 	s.accumulated = []string{"held"}
 
@@ -378,6 +389,7 @@ func TestTheEndOfTheStreamIsOnlyLogged(t *testing.T) {
 
 // The service only proposes the start; the strategies own the interruption.
 func TestTheSignalFallingBelowTheThresholdProposesATurnStart(t *testing.T) {
+	t.Parallel()
 	s := turnStream()
 
 	res := s.steps(0.9, 0.2)
@@ -393,6 +405,7 @@ func TestTheSignalFallingBelowTheThresholdProposesATurnStart(t *testing.T) {
 // With nothing heard yet the estimate starts low and climbs; that is not
 // speech. Only a dip after the signal has read inactive is.
 func TestASignalThatStartsLowOpensNothing(t *testing.T) {
+	t.Parallel()
 	s := turnStream()
 
 	if res := s.steps(0.1, 0.3, 0.45); len(res) != 0 {
@@ -405,6 +418,7 @@ func TestASignalThatStartsLowOpensNothing(t *testing.T) {
 
 // The horizon closest to the setting is the one watched.
 func TestTheHorizonClosestToTheSettingIsWatched(t *testing.T) {
+	t.Parallel()
 	s := turnStream(func(c *STTConfig) { c.EOTHorizonS = new(1.0) })
 	one, three := 1.0, 3.0
 	high, low := 0.9, 0.1
@@ -421,6 +435,7 @@ func TestTheHorizonClosestToTheSettingIsWatched(t *testing.T) {
 
 // A step at the threshold ends an open turn with a flush.
 func TestAStepAtTheThresholdEndsAnOpenTurnWithAFlush(t *testing.T) {
+	t.Parallel()
 	stepReply := func(p float64) map[string]any {
 		return map[string]any{msgType: msgStep, "vad": []map[string]any{{"horizon_s": 3.0, "inactivity_prob": p}}}
 	}
@@ -459,6 +474,7 @@ func TestAStepAtTheThresholdEndsAnOpenTurnWithAFlush(t *testing.T) {
 // steps read meanwhile start nothing; they count against the cooldown the
 // acknowledgement started.
 func TestTheFlushAckStartsTheCooldownAndHoldsTheEndingPhase(t *testing.T) {
+	t.Parallel()
 	s := turnStream()
 	s.phase = phaseEnding
 	s.accumulated = []string{"first turn"}
@@ -481,6 +497,7 @@ func TestTheFlushAckStartsTheCooldownAndHoldsTheEndingPhase(t *testing.T) {
 // After a flush the signal follows the audio: a user who keeps talking reads
 // low straight away, without first reading inactive.
 func TestSpeechContinuingThroughAFlushOpensATurn(t *testing.T) {
+	t.Parallel()
 	s := turnStream(withCooldown(2))
 	s.phase = phaseEnding
 	s.accumulated = []string{"I'd like to book a"}
@@ -498,6 +515,7 @@ func TestSpeechContinuingThroughAFlushOpensATurn(t *testing.T) {
 
 // An empty turn still arms the next turn.
 func TestAnEmptyTurnStillArmsTheNextTurn(t *testing.T) {
+	t.Parallel()
 	s := turnStream()
 	s.phase = phaseEnding
 
@@ -512,6 +530,7 @@ func TestAnEmptyTurnStillArmsTheNextTurn(t *testing.T) {
 // With no cooldown, steps after the acknowledgement are read at once; the
 // turn's transcript still goes out before the next start is proposed.
 func TestNoStartBeforeThePreviousTranscriptIsOut(t *testing.T) {
+	t.Parallel()
 	s := turnStream(withCooldown(0))
 	s.phase = phaseEnding
 	s.accumulated = []string{"first turn"}
@@ -527,6 +546,7 @@ func TestNoStartBeforeThePreviousTranscriptIsOut(t *testing.T) {
 
 // Without turn detection, a flush ack leaves turns alone.
 func TestWithoutTurnDetectionAFlushAckLeavesTurnsAlone(t *testing.T) {
+	t.Parallel()
 	s := turnStream(func(c *STTConfig) { c.EnableTurnDetection = false })
 	s.accumulated = []string{"hello"}
 	s.feed(step(0.9), step(0.1))
@@ -550,6 +570,7 @@ func TestWithoutTurnDetectionAFlushAckLeavesTurnsAlone(t *testing.T) {
 // transcript settles on what has arrived, behind the stop, and nothing confirms
 // it as finalized.
 func TestTheTranscriptFinalizesOnTheSpotWhenTheFlushCannotBeSent(t *testing.T) {
+	t.Parallel()
 	s := turnStream()
 	s.phase = phaseOpen
 	s.accumulated = []string{"so far"}
@@ -570,6 +591,7 @@ func TestTheTranscriptFinalizesOnTheSpotWhenTheFlushCannotBeSent(t *testing.T) {
 // The steps right after a flush can read as speech resuming; none of them may
 // open a turn, and the first one past the cooldown may.
 func TestTheSignalIsIgnoredDuringThePostFlushCooldown(t *testing.T) {
+	t.Parallel()
 	s := turnStream(withCooldown(2))
 	s.cooldown = 2
 
@@ -584,6 +606,7 @@ func TestTheSignalIsIgnoredDuringThePostFlushCooldown(t *testing.T) {
 
 // No new start is proposed while the flush is unacknowledged.
 func TestNoNewStartWhileTheFlushIsUnacknowledged(t *testing.T) {
+	t.Parallel()
 	s := turnStream()
 	s.phase = phaseEnding
 
@@ -612,6 +635,7 @@ func reconnected(t *testing.T, c *sttConnector) *sttStream {
 
 // The user may still be speaking; the new session's signal ends the turn.
 func TestAReconnectPushesTheTextSoFarAndKeepsAnOpenTurnOpen(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := sttServer(t, nil, nil)
 	s := turnStream()
 	s.owner = sttConn(endpoint, func(c *STTConfig) { c.EnableTurnDetection = true })
@@ -638,6 +662,7 @@ func TestAReconnectPushesTheTextSoFarAndKeepsAnOpenTurnOpen(t *testing.T) {
 
 // A reconnect while ending pushes the transcript without a second stop.
 func TestAReconnectWhileEndingPushesTheTranscriptWithoutASecondStop(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := sttServer(t, nil, nil)
 	s := turnStream()
 	s.owner = sttConn(endpoint, func(c *STTConfig) { c.EnableTurnDetection = true })
@@ -656,6 +681,7 @@ func TestAReconnectWhileEndingPushesTheTranscriptWithoutASecondStop(t *testing.T
 
 // Each flush a session sends carries the next number of its own.
 func TestFlushesAreNumberedPerSession(t *testing.T) {
+	t.Parallel()
 	endpoint, seen := sttServer(t, nil, nil)
 	s := reconnected(t, sttConn(endpoint))
 	seen.await(t) // the setup

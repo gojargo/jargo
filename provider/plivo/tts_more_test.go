@@ -80,6 +80,7 @@ func uninterruptibleSpeech(text string) *frames.TTSSpeakFrame {
 }
 
 func TestAPIIDIsLogged(t *testing.T) {
+	t.Parallel()
 	logged := captureLogs(t)
 	p := newFakePlivo(t)
 	svc, _ := newTestTTS(p, TTSConfig{ClientRef: "call-42"})
@@ -96,6 +97,7 @@ func TestAPIIDIsLogged(t *testing.T) {
 // While two contexts are canceled in turn, audio that comes for the first is
 // not played.
 func TestInterruptionOfTwoContextsDropsLateAudio(t *testing.T) {
+	t.Parallel()
 	p := newFakePlivo(t)
 	svc, _ := newTestTTS(p, TTSConfig{})
 	// The speech has no answer yet when the interruption comes.
@@ -129,6 +131,7 @@ func TestInterruptionOfTwoContextsDropsLateAudio(t *testing.T) {
 // A canceled context's late error is skipped: the uninterruptible speech plays
 // in full.
 func TestLateErrorOfAnInterruptedContextIsSkipped(t *testing.T) {
+	t.Parallel()
 	p := newFakePlivo(t)
 	svc, _ := newTestTTS(p, TTSConfig{})
 	p.setBeforeDone(timestampsEvent("Important.", 0))
@@ -186,6 +189,7 @@ func TestLateErrorOfAnInterruptedContextIsSkipped(t *testing.T) {
 // An error for a context behind uninterruptible speech: the speech plays in
 // full.
 func TestErrorOfAWaitingContextKeepsTheSpeechPlaying(t *testing.T) {
+	t.Parallel()
 	p := newFakePlivo(t)
 	svc, _ := newTestTTS(p, TTSConfig{})
 	p.setBeforeDone(timestampsEvent("Important.", 0))
@@ -230,6 +234,7 @@ func TestErrorOfAWaitingContextKeepsTheSpeechPlaying(t *testing.T) {
 // The old context plays first, with its words, even when the new one is
 // answered first.
 func TestVoiceChangeKeepsWordOrderAndTimes(t *testing.T) {
+	t.Parallel()
 	p := newFakePlivo(t)
 	newContextAnswered := newSignal()
 	p.setAnswerAfter("Hello", newContextAnswered.ch)
@@ -290,6 +295,7 @@ func label(id string, old, renewed any) string {
 }
 
 func TestInterruptionDuringAVoiceChange(t *testing.T) {
+	t.Parallel()
 	p := newFakePlivo(t)
 	svc, _ := newTestTTS(p, TTSConfig{})
 	interrupted := after(svc, false, is[*frames.InterruptionFrame])
@@ -323,6 +329,7 @@ func TestInterruptionDuringAVoiceChange(t *testing.T) {
 }
 
 func TestErrorEventIsReported(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		refused func(*TTSSettings)
@@ -384,6 +391,7 @@ func TestErrorEventIsReported(t *testing.T) {
 }
 
 func TestUnsentTextIsReported(t *testing.T) {
+	t.Parallel()
 	for _, lostUnder := range []string{"text", "flush"} {
 		t.Run(lostUnder, func(t *testing.T) {
 			p := newFakePlivo(t)
@@ -416,6 +424,7 @@ func TestUnsentTextIsReported(t *testing.T) {
 }
 
 func TestTurnContinuesOnANewConnection(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		lost     string
@@ -479,6 +488,7 @@ func TestTurnContinuesOnANewConnection(t *testing.T) {
 // The turn's context ID is kept across a TTSSpeakFrame inside the turn, also
 // when the connection is replaced meanwhile.
 func TestNewConnectionOpensTheTurnContextAgain(t *testing.T) {
+	t.Parallel()
 	p := newFakePlivo(t)
 	svc, _ := newTestTTS(p, TTSConfig{})
 	renewed := reconnected(p)
@@ -517,6 +527,7 @@ func TestNewConnectionOpensTheTurnContextAgain(t *testing.T) {
 // With reconnection off, the receive loop ends when the connection closes,
 // and the next text connects again.
 func TestTextConnectsAfterTheLoopEnds(t *testing.T) {
+	t.Parallel()
 	for _, refused := range []bool{false, true} {
 		name := "open context"
 		if refused {
@@ -584,6 +595,7 @@ func TestTextConnectsAfterTheLoopEnds(t *testing.T) {
 }
 
 func TestInterruptionOnALostConnection(t *testing.T) {
+	t.Parallel()
 	p := newFakePlivo(t)
 	p.dropAt = func(msg map[string]any) bool { return msg["type"] == "cancel" }
 	svc, _ := newTestTTS(p, TTSConfig{})
@@ -609,6 +621,7 @@ func TestInterruptionOnALostConnection(t *testing.T) {
 // A text tries to connect again, but not after a 401 or before the
 // Retry-After time.
 func TestRefusedHandshakeReportsItsReason(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		refusal  error

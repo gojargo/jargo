@@ -53,6 +53,7 @@ func newPiperServer(t *testing.T, path string, respond func(w http.ResponseWrite
 // A successful request streams its chunked audio between the started and
 // stopped frames, with only audio and text between them, at the service rate.
 func TestRunPiperTTSSuccess(t *testing.T) {
+	t.Parallel()
 	const chunkSize = 24000
 	srv := newPiperServer(t, "/", func(w http.ResponseWriter) {
 		w.Header().Set("Content-Type", "audio/raw")
@@ -107,6 +108,7 @@ func TestRunPiperTTSSuccess(t *testing.T) {
 // A non-200 answer is reported upstream with its status, and the utterance
 // still closes with no audio.
 func TestRunPiperTTSError(t *testing.T) {
+	t.Parallel()
 	srv := newPiperServer(t, "/", func(w http.ResponseWriter) {
 		http.Error(w, "Not found", http.StatusNotFound)
 	})
@@ -140,6 +142,7 @@ func TestRunPiperTTSError(t *testing.T) {
 // The synthesis settings are sent with the text and the voice, and only when
 // they are set.
 func TestHTTPPiperSendsSynthesisSettingsOnlyWhenSet(t *testing.T) {
+	t.Parallel()
 	speaker, length, noise, noiseW := 2, 1.3, 0.5, 0.6
 	for name, tc := range map[string]struct {
 		cfg  HTTPConfig
@@ -174,6 +177,7 @@ func TestHTTPPiperSendsSynthesisSettingsOnlyWhenSet(t *testing.T) {
 
 // With no voice configured, the request leaves the choice to the server.
 func TestHTTPPiperSendsANullVoiceWhenNoneIsSet(t *testing.T) {
+	t.Parallel()
 	srv := newPiperServer(t, "/synthesize", func(w http.ResponseWriter) { _, _ = w.Write(make([]byte, 480)) })
 	runTest(t, NewHTTPTTS(HTTPConfig{BaseURL: srv.url}).Base, speakFrame("Hi.", false))
 
@@ -187,6 +191,7 @@ func TestHTTPPiperSendsANullVoiceWhenNoneIsSet(t *testing.T) {
 
 // A voice changed while running is sent with the next request.
 func TestHTTPPiperSendsAnUpdatedVoice(t *testing.T) {
+	t.Parallel()
 	srv := newPiperServer(t, "/synthesize", func(w http.ResponseWriter) { _, _ = w.Write(make([]byte, 480)) })
 	b := NewHTTPTTS(HTTPConfig{BaseURL: srv.url, Voice: "en_US-ryan-high"})
 	delta := &HTTPTTSSettings{}
@@ -210,6 +215,7 @@ func TestHTTPPiperSendsAnUpdatedVoice(t *testing.T) {
 // The WAV header the server opens its answer with is removed, and the audio is
 // labeled with the rate it gives.
 func TestHTTPPiperStripsTheWAVHeader(t *testing.T) {
+	t.Parallel()
 	pcm := bytes.Repeat([]byte{0x10, 0x20}, 3000)
 	srv := newPiperServer(t, "/synthesize", func(w http.ResponseWriter) {
 		w.Header().Set("Content-Type", "audio/wav")
@@ -232,6 +238,7 @@ func TestHTTPPiperStripsTheWAVHeader(t *testing.T) {
 // streamWAV labels audio with the header's rate, carries an odd byte into the
 // next chunk, and pads a last odd byte.
 func TestStreamWAV(t *testing.T) {
+	t.Parallel()
 	var out []*frames.TTSAudioRawFrame
 	yield := func(f frames.Frame) error {
 		if a, ok := f.(*frames.TTSAudioRawFrame); ok {
@@ -260,6 +267,7 @@ func TestStreamWAV(t *testing.T) {
 
 // A trailing slash on the base URL is removed.
 func TestHTTPPiperRemovesATrailingSlash(t *testing.T) {
+	t.Parallel()
 	_, s := newHTTPTTS(HTTPConfig{BaseURL: "http://localhost:5000/synthesize/"})
 	if s.cfg.BaseURL != "http://localhost:5000/synthesize" {
 		t.Errorf("base URL = %q", s.cfg.BaseURL)
@@ -270,6 +278,7 @@ func TestHTTPPiperRemovesATrailingSlash(t *testing.T) {
 }
 
 func TestHTTPConfigValidate(t *testing.T) {
+	t.Parallel()
 	if err := (HTTPConfig{}).Validate(); err == nil {
 		t.Error("Validate() with no base URL: want an error")
 	}

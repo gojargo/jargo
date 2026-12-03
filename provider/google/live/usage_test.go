@@ -12,6 +12,7 @@ import (
 // usage, including the per-modality audio/text breakdown folded from the detail
 // lists.
 func TestUsageMetadataParsing(t *testing.T) {
+	t.Parallel()
 	raw := `{
 		"usageMetadata": {
 			"promptTokenCount": 100,
@@ -56,6 +57,7 @@ func TestUsageMetadataParsing(t *testing.T) {
 // TestUsageMetadataTotalFallback verifies the total is derived from prompt +
 // completion when the model omits totalTokenCount.
 func TestUsageMetadataTotalFallback(t *testing.T) {
+	t.Parallel()
 	raw := `{"usageMetadata": {"promptTokenCount": 8, "responseTokenCount": 3}}`
 	var msg serverMessage
 	if err := json.Unmarshal([]byte(raw), &msg); err != nil {
@@ -72,6 +74,7 @@ func TestUsageMetadataTotalFallback(t *testing.T) {
 // since the reported one sometimes leaves the reasoning out. Nothing read from
 // the cache leaves the cache count unreported rather than zero.
 func TestUsageCountsToolResultsAndReasoning(t *testing.T) {
+	t.Parallel()
 	raw := `{"usageMetadata": {
 		"promptTokenCount": 100, "toolUsePromptTokenCount": 20,
 		"responseTokenCount": 40, "thoughtsTokenCount": 15,

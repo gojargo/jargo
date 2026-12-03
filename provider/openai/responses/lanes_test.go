@@ -75,6 +75,7 @@ func drainingLanes(svc *LLMService) []string {
 // from the last completed response, and the abandoned response's events are
 // discarded.
 func TestWSNextResponseDoesNotWaitForAnAbandonedOne(t *testing.T) {
+	t.Parallel()
 	svc, srv := newLaneService(t,
 		[]string{laneCreated("lane-0", "resp_1"), laneDelta("lane-0", "Hello"), laneCompleted("lane-0", "resp_1")},
 		// Started, then left running: only the interruption ends this turn.
@@ -122,6 +123,7 @@ func TestWSNextResponseDoesNotWaitForAnAbandonedOne(t *testing.T) {
 // TestWSResponsesAlternateLanes checks each response goes on a lane other than
 // the previous response's.
 func TestWSResponsesAlternateLanes(t *testing.T) {
+	t.Parallel()
 	svc, srv := newLaneService(t,
 		[]string{laneDelta("lane-0", "one"), laneCompleted("lane-0", "resp_1")},
 		[]string{laneDelta("lane-1", "two"), laneCompleted("lane-1", "resp_2")},
@@ -154,6 +156,7 @@ func TestWSResponsesAlternateLanes(t *testing.T) {
 // abandoned on its lane, with no request to the server, and the connection is
 // kept.
 func TestWSCancellationKeepsTheConnection(t *testing.T) {
+	t.Parallel()
 	svc, srv := newLaneService(t,
 		[]string{laneCreated("lane-0", "resp_1"), laneDelta("lane-0", "partial")},
 	)
@@ -179,6 +182,7 @@ func TestWSCancellationKeepsTheConnection(t *testing.T) {
 // TestWSAnAbandonedResponsesErrorIsNotReported checks an error on a draining
 // lane ends that lane's response and nothing else.
 func TestWSAnAbandonedResponsesErrorIsNotReported(t *testing.T) {
+	t.Parallel()
 	svc, _ := newLaneService(t,
 		[]string{
 			`{"type":"error","stream_id":"lane-1","message":"stale"}`,
@@ -204,6 +208,7 @@ func TestWSAnAbandonedResponsesErrorIsNotReported(t *testing.T) {
 // abandoned response or the previous response, the connection is closed, which
 // ends the abandoned ones.
 func TestWSEveryLaneTakenReconnects(t *testing.T) {
+	t.Parallel()
 	svc, _ := newLaneService(t,
 		[]string{laneDelta("lane-0", "hi"), laneCompleted("lane-0", "resp_1")},
 	)

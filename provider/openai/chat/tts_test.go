@@ -62,6 +62,7 @@ func newTTSServer(t *testing.T, pcm []byte) (*httptest.Server, *uploaded, *map[s
 
 // TestTTSConfigValidate pins the credential the speech API requires.
 func TestTTSConfigValidate(t *testing.T) {
+	t.Parallel()
 	if err := (TTSConfig{}).Validate(); err == nil {
 		t.Error("Validate() on a keyless config = nil, want an error")
 	}
@@ -73,6 +74,7 @@ func TestTTSConfigValidate(t *testing.T) {
 // TestSynthesizerSampleRate checks the service reports the rate OpenAI's "pcm"
 // response format is fixed at, since nothing in the response declares it.
 func TestSynthesizerSampleRate(t *testing.T) {
+	t.Parallel()
 	s := &synthesizer{}
 	if got := s.SampleRate(); got != ttsSampleRate {
 		t.Errorf("SampleRate() = %d, want %d", got, ttsSampleRate)
@@ -83,6 +85,7 @@ func TestSynthesizerSampleRate(t *testing.T) {
 // text and the raw-PCM response format, and that the audio comes back as TTS
 // frames tagged with that rate.
 func TestRunTTSRequestShape(t *testing.T) {
+	t.Parallel()
 	want := bytes.Repeat([]byte{0x11, 0x22}, 64)
 	srv, got, body := newTTSServer(t, want)
 
@@ -116,6 +119,7 @@ func TestRunTTSRequestShape(t *testing.T) {
 // constructor's defaults become visible, since only the service it builds knows
 // which model and voice it settled on.
 func TestTTSSpeaksThroughThePipeline(t *testing.T) {
+	t.Parallel()
 	want := bytes.Repeat([]byte{0x11, 0x22}, 64)
 	srv, _, body := newTTSServer(t, want)
 	svc := NewTTS(TTSConfig{APIKey: "k", BaseURL: srv.URL})
@@ -159,6 +163,7 @@ func TestTTSSpeaksThroughThePipeline(t *testing.T) {
 // TestNewCompatTTSKeepsConfiguredValues checks the model and voice a compatible
 // provider hands in fill the config only where the caller left a gap.
 func TestNewCompatTTSKeepsConfiguredValues(t *testing.T) {
+	t.Parallel()
 	srv, _, body := newTTSServer(t, []byte{0, 0})
 
 	kokoro := NewCompatTTS("KokoroTTS", "https://base.example", "kokoro", "af_heart", TTSConfig{APIKey: "k"})
@@ -173,6 +178,7 @@ func TestNewCompatTTSKeepsConfiguredValues(t *testing.T) {
 // TestRunTTSOptionalFields checks instructions and speed are sent only when set,
 // so the API applies its own defaults otherwise.
 func TestRunTTSOptionalFields(t *testing.T) {
+	t.Parallel()
 	srv, _, body := newTTSServer(t, []byte{0, 0})
 
 	speak(t, srv, TTSConfig{APIKey: "k"}, "hi")
@@ -195,6 +201,7 @@ func TestRunTTSOptionalFields(t *testing.T) {
 // TestRunTTSStatusError checks a non-200 is reported rather than streamed on as
 // though the body were audio.
 func TestRunTTSStatusError(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte("no access"))
@@ -214,6 +221,7 @@ func TestRunTTSStatusError(t *testing.T) {
 // TestRunTTSYieldError checks an error from downstream stops the stream and is
 // reported back.
 func TestRunTTSYieldError(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newTTSServer(t, bytes.Repeat([]byte{1}, 4096))
 
 	s := newSynthesizer(TTSConfig{APIKey: "k", BaseURL: srv.URL}, &http.Client{})
@@ -226,6 +234,7 @@ func TestRunTTSYieldError(t *testing.T) {
 // TestTTSUsesConfiguredHTTPClient checks the configured client is the one that
 // makes the request.
 func TestTTSUsesConfiguredHTTPClient(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := newTTSServer(t, []byte{0, 0})
 	rt := &countingTransport{base: http.DefaultTransport}
 	speak(t, srv, TTSConfig{APIKey: "k", HTTPClient: &http.Client{Transport: rt}}, "hi")

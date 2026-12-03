@@ -24,6 +24,7 @@ func (gatedConnector) SupportsNonBlockingTools(string) bool { return false }
 // and synchronous ones are not declared BLOCKING either, since tagging is gated
 // on the same support.
 func TestAConnectorWithoutNonBlockingToolsDeclaresNoBehavior(t *testing.T) {
+	t.Parallel()
 	s := NewWithConnector("Gated", gatedConnector{}, Config{
 		Model: "gemini-3.8-live",
 		Tools: frames.ToolsSchema{Standard: []frames.Tool{{Name: "sync_tool"}, {Name: "async_tool"}}},
@@ -51,6 +52,7 @@ func TestAConnectorWithoutNonBlockingToolsDeclaresNoBehavior(t *testing.T) {
 
 // Nor does an asynchronous tool's result carry a scheduling hint.
 func TestAConnectorWithoutNonBlockingToolsSendsNoScheduling(t *testing.T) {
+	t.Parallel()
 	srv := newRecordingSession(t)
 	s := startedServiceBuilt(t, NewWithConnector("Gated", gatedConnector{url: wsURL(srv)},
 		Config{Model: "gemini-3.8-live"}))

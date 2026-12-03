@@ -30,6 +30,7 @@ const reasoningCompleted = `{"type":"response.completed","response":{"id":"resp_
 // The streamed summary becomes a thought, and the reasoning item is appended to
 // the conversation, encrypted reasoning and all, so it goes back to the model.
 func TestReasoningSummaryStreamedAndItemPersisted(t *testing.T) {
+	t.Parallel()
 	pushed := feedPushing(t,
 		`{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_1"}}`,
 		`{"type":"response.reasoning_summary_text.delta","delta":"Think"}`,
@@ -74,6 +75,7 @@ func TestReasoningSummaryStreamedAndItemPersisted(t *testing.T) {
 // With no encrypted reasoning (effort none, say) there is nothing to carry
 // over.
 func TestReasoningWithoutEncryptedContentNotPersisted(t *testing.T) {
+	t.Parallel()
 	pushed := feedPushing(t,
 		`{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[]}}`,
 		reasoningCompleted,
@@ -88,6 +90,7 @@ func TestReasoningWithoutEncryptedContentNotPersisted(t *testing.T) {
 // A reasoning item in the output is matched on its id, so a turn that reasoned
 // can still be continued from.
 func TestStartsWithResponseOutputReasoning(t *testing.T) {
+	t.Parallel()
 	output := outputOf(t, `[{"type":"reasoning","id":"rs_1","encrypted_content":"ENC"}]`)
 	items := []inputItem{
 		{Type: itemReasoning, ID: "rs_1", EncryptedContent: "ENC"},
@@ -104,6 +107,7 @@ func TestStartsWithResponseOutputReasoning(t *testing.T) {
 // Configured reasoning asks for the encrypted reasoning; the default effort
 // does not.
 func TestConfiguredReasoningIncludesEncryptedContent(t *testing.T) {
+	t.Parallel()
 	req := mustRequest(t, Config{Model: "gpt-6.1-sol", Reasoning: &ReasoningConfig{Effort: "low"}}, convo())
 	if !reflect.DeepEqual(req.Include, []string{"reasoning.encrypted_content"}) {
 		t.Errorf("include = %v, want [reasoning.encrypted_content]", req.Include)
