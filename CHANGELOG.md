@@ -681,7 +681,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   category the service gives it, such as a content filter's), so it no longer
   costs the service its usability. A service opts in by implementing
   `llm.PayloadErrorClassifier`, which says which of its failures are payload
-  refusals.
+  refusals. The services that do, and what they count as one: OpenAI
+  chat-completions and every OpenAI-compatible service built on it (a 400, 413
+  or 422).
 
 - **`bus.Bus.Unsubscribe` and `Stop` no longer hang** (bus, experimental). The
   dispatch goroutines are tasks, canceled as `tasks.Manager.CancelTask` cancels
