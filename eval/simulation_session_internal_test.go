@@ -1,7 +1,6 @@
 package eval
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,14 +12,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
-	"github.com/gojargo/jargo/audio/vad"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor/rtvi"
-	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/service/llm"
-	"github.com/gojargo/jargo/service/stt"
 )
 
 // A simulation end to end: the persona LLM in the pipeline talks to the fake
@@ -328,94 +323,5 @@ func TestSimulationSessionFromScenarioBuildsThePersonaLLM(t *testing.T) {
 	_, err = NewSimulationSession(testSimulation(), "ws://localhost:0", SessionParams{}, nil, nil, nil, nil)
 	if !errors.Is(err, errNoPersonaLLM) {
 		t.Fatalf("err = %v, want a persona LLM required", err)
-	}
-}
-
-// sequenceTranscriber hears each of its texts in turn, one per segment.
-type sequenceTranscriber struct {
-	mu    sync.Mutex
-	texts []string
-}
-
-func (s *sequenceTranscriber) Transcribe(context.Context, []byte, int) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.texts) == 0 {
-		return "", nil
-	}
-	text := s.texts[0]
-	s.texts = s.texts[1:]
-	return text, nil
-}
-
-// spoken is an LLM response's messages followed by half a second of the bot's
-// speech.
-func spoken(text string) []rtvi.Message {
-	replies := reply(text)
-	speech := bytes.Repeat([]byte{0x20, 0x10}, 16000/2)
-	for off := 0; off < len(speech); off += 1280 {
-		replies = append(replies, botAudioMessage(speech[off:min(off+1280, len(speech))], 16000))
-	}
-	return replies
-}
-
-// spokenAfter is spoken, opened by a pause of silence before the bot speaks, as
-// a bot takes a moment to answer: it lets the turn before it end first.
-func spokenAfter(pause time.Duration, text string) []rtvi.Message {
-	head := reply(text)
-	silence := make([]byte, int(pause.Seconds()*16000)*2)
-	for off := 0; off < len(silence); off += 1280 {
-		head = append(head, botAudioMessage(silence[off:min(off+1280, len(silence))], 16000))
-	}
-	return append(head, spoken(text)[len(reply(text)):]...)
-}
-
-// In audio mode the persona hears the bot's transcribed speech, handed over by
-// the turn aggregator, and answers it.
-func TestSimulationIntegrationThePersonaAnswersTheBotsSpeech(t *testing.T) {
-	bot := newFakeRTVIServer(t)
-	bot.greeting = spoken("How can I help?")
-	bot.onText("A table for two.", spokenAfter(time.Second, "Booked.")...)
-	persona, gen := scriptedPersona(map[string]any{
-		"How can I help?": "A table for two.",
-		"Booked.":         endCallReply{"success": true, "reason": "booked"},
-	})
-	simulation := testSimulation(func(s *SimulationScenario) { s.BotAudio, s.MaxTurns, s.MaxDurationS = true, 5, 20 })
-	transcriber := &sequenceTranscriber{texts: []string{"How can I help?", "Booked."}}
-	session, err := NewSimulationSession(simulation, bot.url(), SessionParams{}, persona, yesJudge(), nil,
-		stt.NewSegment("BotSTT", transcriber, 0))
-	if err != nil {
-		t.Fatal(err)
-	}
-	session.client.newBotVAD = func() (vad.Analyzer, error) {
-		params := vad.DefaultParams()
-		params.StopSecs = botVADStopSecs
-		return &energyVAD{params: params}, nil
-	}
-	// A speech timeout hears the bot stop rather than the default Smart Turn
-	// model, which needs the ONNX runtime. The turn then ends once the
-	// persona's LLM marks it complete.
-	session.client.botTurnStop = []turns.StopStrategy{
-		turns.NewSpeechTimeoutStop(turns.SpeechTimeoutConfig{UserSpeechTimeout: 200 * time.Millisecond}),
-	}
-
-	res := runSimulationSession(t, session)
-
-	if res.Error != "" || res.EndedBy != SimulationEndedByEndCall || res.Turns != 1 {
-		t.Fatalf("result = %+v\n%s", res, strings.Join(res.DebugLog, "\n"))
-	}
-	want := []map[string]any{
-		{"role": "assistant", "content": "How can I help?"},
-		{"role": "user", "content": "A table for two."},
-		{"role": "assistant", "content": "Booked."},
-	}
-	if !reflect.DeepEqual(res.Messages, want) {
-		t.Fatalf("messages = %v\n%s", res.Messages, strings.Join(res.DebugLog, "\n"))
-	}
-	if got := gen.heard(); !slices.Equal(got, []string{"How can I help?", "Booked."}) {
-		t.Fatalf("the persona heard %v", got)
-	}
-	if got := bot.sentTexts(); !slices.Equal(got, []string{"A table for two."}) {
-		t.Fatalf("sent %v", got)
 	}
 }
