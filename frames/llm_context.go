@@ -3,6 +3,7 @@ package frames
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/internal/imageenc"
+	"github.com/gojargo/jargo/internal/wavenc"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // Role identifies who authored a conversation message.
@@ -161,7 +164,18 @@ const (
 	// ContentPartFileURL is a part holding a file by URL, which is resolved when
 	// the conversation is sent: the provider fetches it itself when it can.
 	ContentPartFileURL ContentPartType = "file_url"
+	// ContentPartInputAudio is a part holding audio inline, for a model that
+	// listens to it.
+	ContentPartInputAudio ContentPartType = "input_audio"
 )
+
+// ContentInputAudio is the audio a ContentPartInputAudio part holds.
+type ContentInputAudio struct {
+	// Data is the audio file, base64-encoded.
+	Data string
+	// Format is the audio file's format, such as "wav".
+	Format string
+}
 
 // ContentFile is the file a ContentPartFileBase64 or ContentPartFileURL part
 // holds.
@@ -191,6 +205,8 @@ type ContentPart struct {
 	Detail string
 	// File is the file, for a ContentPartFileBase64 or a ContentPartFileURL.
 	File ContentFile
+	// InputAudio is the audio, for a ContentPartInputAudio.
+	InputAudio ContentInputAudio
 }
 
 // Message is a single conversation turn. A plain turn carries Text; an assistant
@@ -325,6 +341,46 @@ func CreateImageMessage(role Role, format string, width, height int, image []byt
 	}
 	url := "data:" + contentType + ";base64," + base64.StdEncoding.EncodeToString(data)
 	return CreateImageURLMessage(role, url, text), nil
+}
+
+// defaultAudioMessageText is the text an audio message opens with when none is
+// given.
+const defaultAudioMessageText = "Audio follows"
+
+// errNoAudioFrames is returned for an audio message built from no audio.
+var errNoAudioFrames = errors.New("frames: an audio message needs at least one audio frame")
+
+// CreateAudioMessage builds a message holding audio, as a text part followed by
+// the frames' audio joined into one WAV file. An empty role is the user, and an
+// empty text is "Audio follows".
+//
+// The frames are taken to share the first one's sample rate and channel count.
+// Encoding runs off the session's loop, so a long recording does not hold the
+// session up.
+func CreateAudioMessage(role Role, audioFrames []AudioFrame, text string) (Message, error) {
+	if len(audioFrames) == 0 {
+		return Message{}, errNoAudioFrames
+	}
+	if role == "" {
+		role = RoleUser
+	}
+	if text == "" {
+		text = defaultAudioMessageText
+	}
+	var encoded string
+	tasks.Await(func() {
+		first := audioFrames[0].AudioData()
+		var pcm []byte
+		for _, f := range audioFrames {
+			pcm = append(pcm, f.AudioData().Audio...)
+		}
+		wav := wavenc.Encode(pcm, first.SampleRate, first.NumChannels)
+		encoded = base64.StdEncoding.EncodeToString(wav)
+	})
+	return Message{Role: role, Content: []ContentPart{
+		{Type: ContentPartText, Text: text},
+		{Type: ContentPartInputAudio, InputAudio: ContentInputAudio{Data: encoded, Format: "wav"}},
+	}}, nil
 }
 
 // clone returns a message that shares nothing with this one. Copying the struct
@@ -547,6 +603,17 @@ func (c *LLMContext) AddImageFrameMessage(
 	format string, width, height int, image []byte, text string, role Role,
 ) error {
 	m, err := CreateImageMessage(role, format, width, height, image, text)
+	if err != nil {
+		return err
+	}
+	c.AddMessage(m)
+	return nil
+}
+
+// AddAudioFramesMessage appends a user message holding audio, built as
+// CreateAudioMessage builds it.
+func (c *LLMContext) AddAudioFramesMessage(audioFrames []AudioFrame, text string) error {
+	m, err := CreateAudioMessage(RoleUser, audioFrames, text)
 	if err != nil {
 		return err
 	}

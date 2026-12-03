@@ -125,6 +125,20 @@ func TestRemoveInvalidFileMessageLeavesAConfirmedImage(t *testing.T) {
 	}
 }
 
+// Audio in a conversation is ordinary conversation appended every turn, not an
+// attachment: removing it on an unrelated rejection would lose what was said.
+func TestRemoveInvalidFileMessageDoesNotRemoveAnAudioMessage(t *testing.T) {
+	c := frames.NewLLMContext("")
+	c.AddMessage(frames.Message{Role: frames.RoleUser, Content: []frames.ContentPart{{
+		Type:       frames.ContentPartInputAudio,
+		InputAudio: frames.ContentInputAudio{Data: "aGk=", Format: "wav"},
+	}}})
+
+	if c.RemoveInvalidFileMessage() || len(c.Messages()) != 1 {
+		t.Errorf("messages = %+v, want the audio message kept", c.Messages())
+	}
+}
+
 func TestRemoveInvalidFileMessageRemovesTheOldestPendingFile(t *testing.T) {
 	c := frames.NewLLMContext("")
 	addPDF(c, "data:application/pdf;base64,first")

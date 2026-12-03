@@ -314,6 +314,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   application's own local: embedded alongside its band base, it keeps the
   message on the local bus, so a network bus and a proxy never forward it. Only
   the bus's own messages could be local before.
+- **Audio messages in the conversation.** `frames.CreateAudioMessage` builds a
+  message holding audio frames joined into one WAV file, as an `input_audio`
+  content part (`frames.ContentPartInputAudio`, carrying a
+  `frames.ContentInputAudio` of base64 data and its format) after a text part,
+  "Audio follows" unless given; `LLMContext.AddAudioFramesMessage` appends one
+  from the user. The audio is encoded off the session's loop.
+  `RemoveInvalidFileMessage` leaves an audio message alone.
 
 ### Changed
 
