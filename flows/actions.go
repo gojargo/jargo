@@ -65,17 +65,6 @@ func NewActionFinishedFrame() *ActionFinishedFrame {
 	return &ActionFinishedFrame{BaseControlFrame: frames.NewBaseControlFrame("ActionFinishedFrame")}
 }
 
-// Watcher reports frames that reach the end of the pipeline. *pipeline.Worker
-// satisfies it. The action manager uses it to learn when its actions have
-// finished and when the assistant's turn is over, and says which frames it
-// wants to hear about.
-type Watcher interface {
-	// Events is where the handler for the frames reaching the end of the
-	// pipeline is attached.
-	Events() *event.Registry
-	SetReachedDownstreamFilter(f func(frames.Frame) bool)
-}
-
 // actionManager registers and runs a flow's actions.
 //
 // Actions run on the way into and out of a node, and are how a flow does
@@ -84,10 +73,10 @@ type Watcher interface {
 // ("tts_say", "end_conversation" and "function") and an application registers
 // whatever else it needs.
 type actionManager struct {
-	enq   Enqueuer
-	fm    *FlowManager
-	mu    sync.Mutex
-	names map[string]ActionHandler
+	worker Worker
+	fm     *FlowManager
+	mu     sync.Mutex
+	names  map[string]ActionHandler
 	// ongoing counts the actions that have been started and not yet finished.
 	// Waiting for it to reach zero is how one action waits for the last.
 	ongoing int
@@ -100,11 +89,11 @@ type actionManager struct {
 
 // newActionManager builds an action manager, registers the built-in actions and
 // starts watching the end of the pipeline.
-func newActionManager(enq Enqueuer, watch Watcher, fm *FlowManager) *actionManager {
+func newActionManager(worker Worker, fm *FlowManager) *actionManager {
 	am := &actionManager{
-		enq:   enq,
-		fm:    fm,
-		names: make(map[string]ActionHandler, 3),
+		worker: worker,
+		fm:     fm,
+		names:  make(map[string]ActionHandler, 3),
 	}
 	am.finished = make(chan struct{})
 	close(am.finished)
@@ -115,15 +104,13 @@ func newActionManager(enq Enqueuer, watch Watcher, fm *FlowManager) *actionManag
 	_ = am.register(actionEndConversation, am.handleEndConversation)
 	_ = am.register(actionFunction, am.handleFunction)
 
-	if watch != nil {
-		watch.SetReachedDownstreamFilter(pipeline.FrameTypes(
-			&ActionFinishedFrame{},
-			&FunctionActionFrame{},
-			&frames.BotStoppedSpeakingFrame{},
-		))
-		event.On(watch.Events(), pipeline.EventFrameReachedDownstream,
-			func(_ context.Context, f frames.Frame) { am.frameReachedDownstream(f) })
-	}
+	worker.SetReachedDownstreamFilter(pipeline.FrameTypes(
+		&ActionFinishedFrame{},
+		&FunctionActionFrame{},
+		&frames.BotStoppedSpeakingFrame{},
+	))
+	event.On(worker.Events(), pipeline.EventFrameReachedDownstream,
+		func(_ context.Context, f frames.Frame) { am.frameReachedDownstream(f) })
 	return am
 }
 
@@ -369,10 +356,10 @@ func (am *actionManager) handleTTSSay(ctx context.Context, a ActionConfig, _ *Fl
 	am.startAction()
 	speak := frames.NewTTSSpeakFrame(a.Text)
 	speak.AppendToContext = a.appendTextToContext()
-	am.enq.QueueFrame(speak)
+	am.worker.QueueFrame(speak)
 	// Queued behind the speech, so the action counts as finished once the speech
 	// has been handled rather than once it was asked for.
-	am.enq.QueueFrame(NewActionFinishedFrame())
+	am.worker.QueueFrame(NewActionFinishedFrame())
 	return nil
 }
 
@@ -383,9 +370,9 @@ func (am *actionManager) handleEndConversation(_ context.Context, a ActionConfig
 	if a.Text != "" {
 		speak := frames.NewTTSSpeakFrame(a.Text)
 		speak.AppendToContext = a.appendTextToContext()
-		am.enq.QueueFrame(speak)
+		am.worker.QueueFrame(speak)
 	}
-	am.enq.QueueFrame(frames.NewEndFrame())
+	am.worker.QueueFrame(frames.NewEndFrame())
 	// No ActionFinishedFrame: the EndFrame queued ahead of it stops the pipeline,
 	// so it would never arrive to be counted.
 	return nil
@@ -402,6 +389,6 @@ func (am *actionManager) handleFunction(ctx context.Context, a ActionConfig, _ *
 	// pipeline, once the work queued ahead of it is done. It is counted as
 	// finished when the handler returns, not when the frame is delivered, which is
 	// why no ActionFinishedFrame goes with it.
-	am.enq.QueueFrame(NewFunctionActionFrame(a, a.Handler))
+	am.worker.QueueFrame(NewFunctionActionFrame(a, a.Handler))
 	return nil
 }

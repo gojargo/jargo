@@ -56,7 +56,7 @@ func newInterruptionHarness(t *testing.T) *interruptionHarness {
 	no := false
 	h := &interruptionHarness{speaker: newHoldingSpeaker()}
 	h.worker = pipeline.NewWorker(pipeline.New(h.speaker), pipeline.WorkerConfig{CancelOnIdleTimeout: &no})
-	h.actions = newActionManager(h.worker, h.worker, nil)
+	h.actions = newActionManager(h.worker, nil)
 	h.done = make(chan error, 1)
 	go func() { h.done <- h.worker.Run(context.Background(), workers.Params{}) }()
 	t.Cleanup(func() {

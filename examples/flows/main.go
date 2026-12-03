@@ -117,8 +117,7 @@ func runBot(conn *rtc.Connection) {
 	})
 
 	fm, err := flows.New(flows.Config{
-		Enqueuer:    task,
-		Watcher:     task,
+		Worker:      task,
 		Aggregators: agg,
 		LLM:         llmSvc,
 	})

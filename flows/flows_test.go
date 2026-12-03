@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -152,8 +153,7 @@ func newManager(t *testing.T, opts ...func(*Config)) (*FlowManager, *fakeEnq) {
 	t.Helper()
 	enq := newFakeEnq()
 	cfg := Config{
-		Enqueuer:    enq,
-		Watcher:     enq,
+		Worker:      enq,
 		Aggregators: aggregators.New(frames.NewLLMContext("")),
 	}
 	for _, o := range opts {
@@ -175,9 +175,58 @@ func stay(_ context.Context, _ json.RawMessage, _ *FlowManager) (string, *NodeCo
 	return "ok", nil, nil
 }
 
-func TestNewRequiresAnEnqueuer(t *testing.T) {
+// captureWarnings records what is logged at warning level until the test ends.
+func captureWarnings(t *testing.T) *strings.Builder {
+	t.Helper()
+	var buf strings.Builder
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &buf
+}
+
+func TestWorkerAndTaskArguments(t *testing.T) {
+	worker := newFakeEnq()
+
+	// Worker is the canonical argument.
+	fm, err := New(Config{Worker: worker})
+	if err != nil {
+		t.Fatalf("New(Worker) = %v", err)
+	}
+	if fm.Worker() != worker {
+		t.Error("Worker() is not the worker given")
+	}
+
+	// Task still works but is deprecated.
+	warnings := captureWarnings(t)
+	fm, err = New(Config{Task: worker})
+	if err != nil {
+		t.Fatalf("New(Task) = %v", err)
+	}
+	if !strings.Contains(warnings.String(), "deprecated") {
+		t.Errorf("New(Task) logged %q, want a deprecation warning", warnings)
+	}
+	if fm.Worker() != worker {
+		t.Error("Worker() is not the task given")
+	}
+
+	// The Task accessor still resolves to the worker, but is deprecated.
+	warnings.Reset()
+	if fm.Task() != worker {
+		t.Error("Task() is not the worker")
+	}
+	if !strings.Contains(warnings.String(), "deprecated") {
+		t.Errorf("Task() logged %q, want a deprecation warning", warnings)
+	}
+
+	// Passing both is an error.
+	if _, err := New(Config{Worker: worker, Task: worker}); !errors.Is(err, ErrFlow) {
+		t.Errorf("New(Worker and Task) = %v, want an error", err)
+	}
+
+	// Passing neither is an error.
 	if _, err := New(Config{}); !errors.Is(err, ErrFlow) {
-		t.Fatalf("New(empty) = %v, want an ErrFlow", err)
+		t.Errorf("New(neither) = %v, want an error", err)
 	}
 }
 
@@ -1057,7 +1106,7 @@ func TestEndConversationCarriesAppendTextToContext(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			enq := newFakeEnq()
-			am := newActionManager(enq, enq, nil)
+			am := newActionManager(enq, nil)
 			err := am.executeActions(context.Background(), []ActionConfig{
 				{Type: "end_conversation", Text: "Goodbye!", AppendTextToContext: tc.append},
 			})
@@ -1106,7 +1155,7 @@ func TestNoActionsQueueNothing(t *testing.T) {
 	for name, actions := range map[string][]ActionConfig{"nil": nil, "empty": {}} {
 		t.Run(name, func(t *testing.T) {
 			enq := newFakeEnq()
-			am := newActionManager(enq, enq, nil)
+			am := newActionManager(enq, nil)
 			if err := am.executeActions(context.Background(), actions); err != nil {
 				t.Fatalf("executeActions: %v", err)
 			}
@@ -1119,7 +1168,7 @@ func TestNoActionsQueueNothing(t *testing.T) {
 
 func TestActionExecutionErrorsAreReported(t *testing.T) {
 	enq := newFakeEnq()
-	am := newActionManager(enq, enq, nil)
+	am := newActionManager(enq, nil)
 
 	// An action with no handler.
 	err := am.executeActions(context.Background(), []ActionConfig{{Type: "nonexistent_action"}})
@@ -1141,7 +1190,7 @@ func TestActionExecutionErrorsAreReported(t *testing.T) {
 
 func TestInvalidAction(t *testing.T) {
 	enq := newFakeEnq()
-	am := newActionManager(enq, enq, nil)
+	am := newActionManager(enq, nil)
 
 	err := am.executeActions(context.Background(), []ActionConfig{{}})
 	if !errors.Is(err, ErrAction) || !strings.Contains(err.Error(), "missing required 'type' field") {
@@ -1339,7 +1388,7 @@ func TestCurrentContextReadsTheConversation(t *testing.T) {
 	}
 
 	// Without aggregators there is no conversation to read.
-	bare, err := New(Config{Enqueuer: newFakeEnq()})
+	bare, err := New(Config{Worker: newFakeEnq()})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

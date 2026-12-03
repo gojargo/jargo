@@ -18,6 +18,7 @@ import (
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/transport"
 	"github.com/google/uuid"
 )
 
@@ -45,23 +46,35 @@ const acknowledged = `{"status": "acknowledged"}`
 // than this falls back to appending, which keeps the conversation whole.
 const summaryTimeout = 5 * time.Second
 
-// Enqueuer injects frames into the running pipeline; *pipeline.Worker satisfies
-// it. Everything a flow does to the conversation it does by queueing a frame, so
-// the change is ordered against whatever else is in flight.
-type Enqueuer interface {
+// Worker is the pipeline worker a flow runs on; *pipeline.Worker satisfies it.
+//
+// Everything a flow does to the conversation it does by queueing a frame, so the
+// change is ordered against whatever else is in flight. The frames reaching the
+// end of the pipeline are how an action learns it has finished and when the
+// assistant's turn is over, and the flow says which frames it wants to hear
+// about.
+type Worker interface {
 	QueueFrame(f frames.Frame, dir ...processor.Direction)
 	QueueFrames(fs []frames.Frame, dir ...processor.Direction)
+	// Events is where the handler for the frames reaching the end of the
+	// pipeline is attached.
+	Events() *event.Registry
+	SetReachedDownstreamFilter(f func(frames.Frame) bool)
 }
 
 // Config configures a FlowManager. The references are the same instances wired
 // into the pipeline.
 type Config struct {
-	// Enqueuer queues the frames a flow produces; usually the *pipeline.Worker.
-	Enqueuer Enqueuer
-	// Watcher reports frames reaching the end of the pipeline, which is how an
-	// action learns it has finished; usually the same *pipeline.Worker. Leaving it
-	// nil gives up the actions that wait on the pipeline.
-	Watcher Watcher
+	// Worker is the pipeline worker the flow queues its frames on. It is
+	// required.
+	Worker Worker
+	// Task is the pipeline worker the flow queues its frames on.
+	//
+	// Deprecated: Use Worker. Setting both is an error.
+	Task Worker
+	// Transport is the pipeline's transport, for handlers to reach through
+	// FlowManager.Transport. It is optional.
+	Transport transport.Transport
 	// Aggregators are the conversation aggregators the pipeline shares. The flow
 	// reads the conversation through them, and asks the assistant side whether a
 	// turn's tool calls have all reported before it transitions.
@@ -102,13 +115,14 @@ type Config struct {
 type FlowManager struct {
 	events event.Registry
 
-	enq      Enqueuer
-	aggs     *aggregators.Pair
-	llm      Inferencer
-	strategy ContextStrategyConfig
-	globals  []NodeFunction
-	actions  *actionManager
-	adapter  summaryAdapter
+	worker    Worker
+	transport transport.Transport
+	aggs      *aggregators.Pair
+	llm       Inferencer
+	strategy  ContextStrategyConfig
+	globals   []NodeFunction
+	actions   *actionManager
+	adapter   summaryAdapter
 
 	mu          sync.Mutex
 	initialized bool
@@ -134,8 +148,16 @@ type pendingTransition struct {
 
 // New builds a FlowManager from cfg.
 func New(cfg Config) (*FlowManager, error) {
-	if cfg.Enqueuer == nil {
-		return nil, errf(ErrFlow, "an Enqueuer is required")
+	worker := cfg.Worker
+	if worker != nil && cfg.Task != nil {
+		return nil, errf(ErrFlow, "Pass either Worker or Task (deprecated), not both.")
+	}
+	if cfg.Task != nil {
+		slog.Warn("flows: Config.Task is deprecated and will be removed. Use Worker instead.")
+		worker = cfg.Task
+	}
+	if worker == nil {
+		return nil, errf(ErrFlow, "FlowManager requires a Worker (PipelineWorker).")
 	}
 	if cfg.ContextStrategy != nil {
 		if err := cfg.ContextStrategy.Validate(); err != nil {
@@ -154,7 +176,8 @@ func New(cfg Config) (*FlowManager, error) {
 	}
 
 	fm := &FlowManager{
-		enq:        cfg.Enqueuer,
+		worker:     worker,
+		transport:  cfg.Transport,
 		aggs:       cfg.Aggregators,
 		llm:        cfg.LLM,
 		strategy:   strategy,
@@ -162,7 +185,7 @@ func New(cfg Config) (*FlowManager, error) {
 		currentFns: make(map[string]bool),
 		state:      make(map[string]any),
 	}
-	fm.actions = newActionManager(cfg.Enqueuer, cfg.Watcher, fm)
+	fm.actions = newActionManager(worker, fm)
 	fm.events.Register(EventNodeEntered, true)
 	return fm, nil
 }
@@ -200,6 +223,22 @@ func (s *State) Delete(key string) {
 	delete(s.fm.state, key)
 	s.fm.stateMu.Unlock()
 }
+
+// Worker returns the pipeline worker the flow queues its frames on, so a
+// handler given the manager can queue frames of its own.
+func (fm *FlowManager) Worker() Worker { return fm.worker }
+
+// Task returns the pipeline worker the flow queues its frames on.
+//
+// Deprecated: Use Worker.
+func (fm *FlowManager) Task() Worker {
+	slog.Warn("flows: FlowManager.Task is deprecated and will be removed. Use Worker instead.")
+	return fm.worker
+}
+
+// Transport returns the transport given in Config, or nil, so a handler given
+// the manager can reach it.
+func (fm *FlowManager) Transport() transport.Transport { return fm.transport }
 
 // CurrentNode returns the name of the node the flow is on, or "" before
 // Initialize.
@@ -343,11 +382,11 @@ func (fm *FlowManager) enterNode(ctx context.Context, id string, node *NodeConfi
 	fm.mu.Unlock()
 
 	fm.events.Call(ctx, EventNodeEntered, fm, entered)
-	fm.enq.QueueFrame(rtvi.NewFlowNodeEnteredFrame(nodeEnteredData(ctx, entered)))
+	fm.worker.QueueFrame(rtvi.NewFlowNodeEnteredFrame(nodeEnteredData(ctx, entered)))
 
 	respond := node.respondsImmediately()
 	if respond {
-		fm.enq.QueueFrame(frames.NewLLMRunFrame())
+		fm.worker.QueueFrame(frames.NewLLMRunFrame())
 	}
 
 	if len(node.PostActions) > 0 {
@@ -577,7 +616,7 @@ func (fm *FlowManager) updateContext(
 	toolsFrame.SetInterruptible(false)
 	out = append(out, contextFrame, toolsFrame)
 
-	fm.enq.QueueFrames(out)
+	fm.worker.QueueFrames(out)
 	slog.DebugContext(ctx, "flows: updated context", "strategy", strategy.Strategy)
 	return nil
 }

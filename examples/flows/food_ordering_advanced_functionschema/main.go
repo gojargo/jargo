@@ -456,8 +456,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 
 	// Initialize the flow manager.
 	flowManager, err := flows.New(flows.Config{
-		Enqueuer:        worker,
-		Watcher:         worker,
+		Worker:          worker,
 		Aggregators:     agg,
 		LLM:             model,
 		GlobalFunctions: []flows.NodeFunction{getDeliveryEstimateFunc},

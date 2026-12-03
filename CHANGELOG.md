@@ -12,6 +12,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** `flows.Config` takes the pipeline worker as `Worker`, which is
+  required, in place of `Enqueuer` and `Watcher`; the `flows.Enqueuer` and
+  `flows.Watcher` interfaces are replaced by `flows.Worker`, which
+  `*pipeline.Worker` satisfies. A manager built without a `Watcher` used to
+  hang on its first `tts_say` or `function` action. `Config.Task` is kept as a
+  deprecated alias of `Worker` (setting both is an error), and
+  `Config.Transport` is new. `FlowManager.Worker` and `FlowManager.Transport`
+  give a handler the worker and the transport, and `FlowManager.Task` is the
+  deprecated alias of `Worker`.
 - **Breaking:** the LiveKit transport owns its connection to the room.
   `livekit.NewTransport(cfg, params, opts...)` takes the room's `Config` and
   returns `(*Transport, error)`; `livekit.Connect` and `Connection.Close` are

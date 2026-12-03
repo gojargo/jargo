@@ -175,8 +175,7 @@ func buildReservationWorker(
 	})
 
 	flowManager, err := flows.New(flows.Config{
-		Enqueuer:    worker,
-		Watcher:     worker,
+		Worker:      worker,
 		Aggregators: agg,
 		LLM:         model,
 	})
