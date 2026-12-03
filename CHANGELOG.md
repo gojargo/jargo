@@ -136,6 +136,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   code is held to what a loaded one is and returns its `*FlowConfigError`.
   An initial node that does not exist, or a transition to one, used to build
   and fail only when the flow got there.
+- **YAML flow configs** holding more than one document (a second one after
+  `---`), and files they `!include` that do, are refused with
+  `yamlutil.ErrMultipleDocuments`; only the first document used to be read
+  and the rest ignored.
 
 ### Deprecated
 

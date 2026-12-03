@@ -14,8 +14,10 @@
 package yamlutil
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,13 +41,15 @@ var (
 	// ErrIncludeUnavailable reports an !include in a document parsed without
 	// include support.
 	ErrIncludeUnavailable = errors.New("could not determine a constructor for the tag '!include'")
+	// ErrMultipleDocuments reports a file holding more than one YAML document.
+	ErrMultipleDocuments = errors.New("expected a single document in the stream")
 )
 
 // Load parses a YAML document and resolves its !include tags against baseDir,
 // typically the directory of the document being loaded. See ResolveIncludes.
 func Load(data []byte, baseDir string) (*yaml.Node, error) {
 	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	if err := unmarshalOne(data, &doc); err != nil {
 		return nil, err
 	}
 	if err := ResolveIncludes(&doc, baseDir); err != nil {
@@ -59,13 +63,34 @@ func Load(data []byte, baseDir string) (*yaml.Node, error) {
 // read, since an include can read any file the process can read.
 func Parse(data []byte) (*yaml.Node, error) {
 	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	if err := unmarshalOne(data, &doc); err != nil {
 		return nil, err
 	}
 	if node := findInclude(&doc); node != nil {
 		return nil, fmt.Errorf("%w (line %d)", ErrIncludeUnavailable, node.Line)
 	}
 	return &doc, nil
+}
+
+// unmarshalOne parses data, which must hold one YAML document at most, into
+// doc. A second document is an ErrMultipleDocuments; empty data leaves doc
+// empty.
+func unmarshalOne(data []byte, doc *yaml.Node) error {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	if err := dec.Decode(doc); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	}
+	var extra yaml.Node
+	switch err := dec.Decode(&extra); {
+	case errors.Is(err, io.EOF):
+		return nil
+	case err != nil:
+		return err
+	}
+	return fmt.Errorf("%w, but found another document (line %d)", ErrMultipleDocuments, extra.Line)
 }
 
 // ResolveIncludes replaces every `!include <path>` node in the tree with the
@@ -111,7 +136,7 @@ func resolveIncludes(node *yaml.Node, baseDir string, including []string) error 
 		return fmt.Errorf("!include: %w", err)
 	}
 	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	if err := unmarshalOne(data, &doc); err != nil {
 		return fmt.Errorf("!include %s: %w", path, err)
 	}
 	if err := resolveIncludes(&doc, filepath.Dir(path), chain); err != nil {
