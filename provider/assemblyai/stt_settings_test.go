@@ -50,6 +50,7 @@ func (q queryView) get(k string) (string, bool) {
 // ones are sent to every U3 Pro variant and to no other model, and each is
 // left out when unset, continuous partials excepted, which are on by default.
 func TestU3ProOnlySettings(t *testing.T) {
+	t.Parallel()
 	cfg := Config{
 		InterruptionDelay: new(300), PreviousContextNTurns: new(5), VoiceFocus: "near-field",
 		VoiceFocusThreshold: new(0.7), Mode: "max_accuracy", AgentContext: "What is your email?",
@@ -102,6 +103,7 @@ func TestU3ProOnlySettings(t *testing.T) {
 // TestSettingsForEveryModel checks the settings every model takes are sent
 // whatever the model, the formatting on by default.
 func TestSettingsForEveryModel(t *testing.T) {
+	t.Parallel()
 	q := queryFor(Config{
 		Model: universalStreaming, MaxSpeakers: new(3), FilterProfanity: new(true),
 		SpeakerLabels: new(true), SpeakerFormat: "{speaker}: {text}",
@@ -123,6 +125,7 @@ func TestSettingsForEveryModel(t *testing.T) {
 // TestAgentContextIsClippedInTheURL checks an over-long agent context keeps its
 // last 1500 characters.
 func TestAgentContextIsClippedInTheURL(t *testing.T) {
+	t.Parallel()
 	text := strings.Repeat("a", 100) + strings.Repeat("b", maxAgentContext)
 	got, _ := queryFor(Config{Model: u3RtPro, AgentContext: text}).get("agent_context")
 	if got != strings.Repeat("b", maxAgentContext) {
@@ -132,6 +135,7 @@ func TestAgentContextIsClippedInTheURL(t *testing.T) {
 
 // TestU3ProSettingRanges pins the ranges the configuration checks.
 func TestU3ProSettingRanges(t *testing.T) {
+	t.Parallel()
 	cases := []providertest.ConfigCase{}
 	for _, v := range []int{0, 1000} {
 		cases = append(cases, providertest.ConfigCase{
@@ -237,6 +241,7 @@ func update(t *testing.T, c *connector, delta *STTSettings) bool {
 // clipped, is stored for a reconnect, and is not sent for an empty text or a
 // model that is not U3 Pro.
 func TestUpdateAgentContext(t *testing.T) {
+	t.Parallel()
 	c, got := openSession(t, Config{Model: u3RtPro})
 	c.updateAgentContext(strings.Repeat("x", 100) + strings.Repeat("y", maxAgentContext))
 	c.updateAgentContext("")
@@ -259,6 +264,7 @@ func TestUpdateAgentContext(t *testing.T) {
 // an empty list clearing the steering, and that a model that cannot be steered
 // is sent nothing.
 func TestUpdateSettingsHotFields(t *testing.T) {
+	t.Parallel()
 	c, got := openSession(t, Config{Model: u3RtPro})
 	if update(t, c, &STTSettings{AgentContext: settings.Set("How can I help?")}) {
 		t.Error("an agent context reopened the session")
@@ -301,6 +307,7 @@ func TestUpdateSettingsHotFields(t *testing.T) {
 // past the limit is dropped from the update, leaving the steering in force as
 // it was, while the rest of the update still applies.
 func TestUpdateSettingsTooManyLanguagesIsIgnored(t *testing.T) {
+	t.Parallel()
 	eleven := []language.Language{
 		language.English, language.Spanish, language.French, language.German, language.Italian,
 		language.Portuguese, language.Dutch, language.Swedish, language.Danish, language.Finnish,
@@ -326,6 +333,7 @@ func TestUpdateSettingsTooManyLanguagesIsIgnored(t *testing.T) {
 // sent even for the hot fields alongside it, and a new speaker format needs
 // neither.
 func TestUpdateSettingsConnectionFieldsReopen(t *testing.T) {
+	t.Parallel()
 	c, got := openSession(t, Config{Model: u3RtPro})
 	if !update(t, c, &STTSettings{AgentContext: settings.Set("hi"), MinTurnSilence: settings.Set(300)}) {
 		t.Error("a connection setting did not reopen the session")
@@ -342,6 +350,7 @@ func TestUpdateSettingsConnectionFieldsReopen(t *testing.T) {
 // completes is sent as carryover context, unless the model is not U3 Pro or
 // the carryover is off.
 func TestAssistantTurnFeedsTheAgentContext(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		cfg  Config
 		sent bool
@@ -361,6 +370,7 @@ func TestAssistantTurnFeedsTheAgentContext(t *testing.T) {
 // TestAssistantTurnFrameReachesTheSession checks an assistant turn passing the
 // service in a pipeline is sent to the open session.
 func TestAssistantTurnFrameReachesTheSession(t *testing.T) {
+	t.Parallel()
 	endpoint, got := aaiServer(t)
 	svc := NewSTT(Config{APIKey: "k", BaseURL: endpoint, Model: u3RtPro, SampleRate: 16000})
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{IdleTimeout: -1})
@@ -400,6 +410,7 @@ func recvTurn(t *testing.T, s stt.Stream, got *aaiSession, turn map[string]any) 
 // by the speaker of each word, a word not assigned yet taking the turn's label;
 // an interim turn carries none, and neither does a placeholder label.
 func TestTurnSpeakers(t *testing.T) {
+	t.Parallel()
 	s, got := dialAAI(t, Config{Model: u3RtPro, SpeakerLabels: new(true), VADForceTurnEndpoint: new(false)})
 	final := func(transcript, speaker string, words ...map[string]any) map[string]any {
 		return map[string]any{
@@ -448,6 +459,7 @@ func TestTurnSpeakers(t *testing.T) {
 // TestUnformattedTurnsAreFinalWithoutFormatting checks a turn is final at its
 // end when turns are not formatted.
 func TestUnformattedTurnsAreFinalWithoutFormatting(t *testing.T) {
+	t.Parallel()
 	s, got := dialAAI(t, Config{Model: u3RtPro, FormatTurns: new(false)})
 	turn := map[string]any{"transcript": "hi", "end_of_turn": true, "turn_is_formatted": false}
 	res := recvTurn(t, s, got, turn)
@@ -459,6 +471,7 @@ func TestUnformattedTurnsAreFinalWithoutFormatting(t *testing.T) {
 // TestSpeakerFormatLabelsTheText checks the speaker format is applied to a
 // diarized transcript in a pipeline.
 func TestSpeakerFormatLabelsTheText(t *testing.T) {
+	t.Parallel()
 	endpoint, got := aaiServer(t)
 	svc := NewSTT(Config{
 		APIKey: "k", BaseURL: endpoint, Model: u3RtPro, SampleRate: 16000,

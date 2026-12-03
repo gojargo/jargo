@@ -106,6 +106,7 @@ func dialAAI(t *testing.T, cfg Config) (stt.Stream, *aaiSession) {
 // and what the audio is: both travel in the handshake and there is no second
 // chance to send them.
 func TestConnectCarriesTheKeyAndTheAudioShape(t *testing.T) {
+	t.Parallel()
 	_, got := dialAAI(t, Config{})
 
 	if key := got.header.Get("Authorization"); key != "test-key" {
@@ -123,6 +124,7 @@ func TestConnectCarriesTheKeyAndTheAudioShape(t *testing.T) {
 // reach the dial when one is named. They are the reason to choose that model, so
 // a session that dropped them would look like it was working and quietly not be.
 func TestConnectCarriesTheU3ProSettings(t *testing.T) {
+	t.Parallel()
 	_, got := dialAAI(t, Config{
 		Model:         "universal-3-5-pro",
 		LanguageCodes: []language.Language{language.EnglishUS, language.FrenchFR},
@@ -139,6 +141,7 @@ func TestConnectCarriesTheU3ProSettings(t *testing.T) {
 // TestSendWritesAudioAsBinary checks audio goes out as binary frames of 50 ms,
 // a part chunk held until the rest of it arrives.
 func TestSendWritesAudioAsBinary(t *testing.T) {
+	t.Parallel()
 	s, got := dialAAI(t, Config{})
 	// 50 ms at 16 kHz is 1600 bytes.
 	first, second := make([]byte, 1000), make([]byte, 1000)
@@ -170,6 +173,7 @@ func TestSendWritesAudioAsBinary(t *testing.T) {
 // sent ahead of the Terminate, so the end of what the user said is
 // transcribed.
 func TestDrainSendsTheHeldAudioFirst(t *testing.T) {
+	t.Parallel()
 	s, got := dialAAI(t, Config{})
 	if err := s.Send([]byte{1, 2}); err != nil {
 		t.Fatalf("Send: %v", err)
@@ -203,6 +207,7 @@ func TestDrainSendsTheHeldAudioFirst(t *testing.T) {
 // turn is done: AssemblyAI ends a turn before it has formatted it, and treating
 // that as final would commit the unpunctuated text and then commit it again.
 func TestRecvTreatsAnUnformattedTurnAsInterim(t *testing.T) {
+	t.Parallel()
 	s, got := dialAAI(t, Config{})
 
 	got.send <- `{"type":"Turn","transcript":"hello there","end_of_turn":true,"turn_is_formatted":false}`
@@ -224,6 +229,7 @@ func TestRecvTreatsAnUnformattedTurnAsInterim(t *testing.T) {
 // and turns with nothing in them, are stepped over rather than surfacing as
 // empty transcripts.
 func TestRecvSkipsWhatCarriesNoTranscript(t *testing.T) {
+	t.Parallel()
 	s, got := dialAAI(t, Config{})
 
 	got.send <- `not json`
@@ -241,6 +247,7 @@ func TestRecvSkipsWhatCarriesNoTranscript(t *testing.T) {
 // pipeline stops: AssemblyAI is told the session is over so it finalizes rather
 // than waiting, and the Termination acknowledging it is waited for.
 func TestDrainTerminatesTheSession(t *testing.T) {
+	t.Parallel()
 	s, got := dialAAI(t, Config{})
 	drainer, ok := s.(stt.Drainer)
 	if !ok {
@@ -276,6 +283,7 @@ func TestDrainTerminatesTheSession(t *testing.T) {
 // the teardown ends on the Termination that acknowledges it rather than waiting
 // out its window.
 func TestStopTerminatesTheSessionBeforeClosing(t *testing.T) {
+	t.Parallel()
 	endpoint, got := terminatingServer(t)
 	svc := NewSTT(Config{APIKey: "test-key", BaseURL: endpoint, SampleRate: 16000})
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{IdleTimeout: -1})
@@ -306,6 +314,7 @@ func TestStopTerminatesTheSessionBeforeClosing(t *testing.T) {
 // A canceled pipeline terminates the session too, as every session the
 // service ends deliberately is: one Terminate, acknowledged before the close.
 func TestCancelTerminatesTheSession(t *testing.T) {
+	t.Parallel()
 	endpoint, got := terminatingServer(t)
 	svc := NewSTT(Config{APIKey: "test-key", BaseURL: endpoint, SampleRate: 16000})
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{IdleTimeout: -1})
@@ -332,6 +341,7 @@ func TestCancelTerminatesTheSession(t *testing.T) {
 // TestCloseSendsNoTerminate checks a session closed to replace it after it
 // dropped is just closed: Terminate belongs to the service ending a session.
 func TestCloseSendsNoTerminate(t *testing.T) {
+	t.Parallel()
 	s, got := dialAAI(t, Config{})
 	if err := s.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -416,6 +426,7 @@ func recvAAIError(t *testing.T, s stt.Stream) ([]stt.Result, error) {
 // A rate configured on the service wins over the pipeline's input rate, and it
 // is the one the session is opened at.
 func TestExplicitSampleRateOverridesSetup(t *testing.T) {
+	t.Parallel()
 	endpoint, got := aaiServer(t)
 	svc := NewSTT(Config{APIKey: "test-key", BaseURL: endpoint, SampleRate: 16000})
 	ctx := context.Background()
@@ -436,6 +447,7 @@ func TestExplicitSampleRateOverridesSetup(t *testing.T) {
 // sends, including on a reopen a settings change asked for, so it is an
 // acknowledgment: it surfaces nothing and does not end the read.
 func TestTerminationAcknowledgesWithoutEndingTheSession(t *testing.T) {
+	t.Parallel()
 	s, got := dialAAI(t, Config{})
 
 	got.send <- `{"type":"Termination","audio_duration_seconds":1,"session_duration_seconds":2}`

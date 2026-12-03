@@ -352,6 +352,7 @@ func sentConfig(t *testing.T, s *synthesizer) map[string]any {
 
 // TestTTSConfigValidate pins the credential the synthesis API requires.
 func TestTTSConfigValidate(t *testing.T) {
+	t.Parallel()
 	providertest.Configs(t, []providertest.ConfigCase{
 		{Name: "missing API key", Cfg: TTSConfig{}, Valid: false},
 		{Name: "API key only", Cfg: TTSConfig{APIKey: "k"}, Valid: true},
@@ -362,6 +363,7 @@ func TestTTSConfigValidate(t *testing.T) {
 // TestNewTTS checks the constructor returns a service under the label that
 // identifies it in logs, metrics and traces.
 func TestNewTTS(t *testing.T) {
+	t.Parallel()
 	providertest.Service(t, "SarvamTTS", NewTTS(TTSConfig{APIKey: "k"}))
 }
 
@@ -369,6 +371,7 @@ func TestNewTTS(t *testing.T) {
 // authorized, with the model pinned on the URL and the completion event asked
 // for, and that the session is opened with the config message.
 func TestStartOpensASession(t *testing.T) {
+	t.Parallel()
 	server := newTTSFakeServer(t, nil)
 	_, s := newTTS(TTSConfig{APIKey: "test-key", URL: server.url})
 	s.host, s.svc = newFakeTTSHost(), &fakeTTSSvc{}
@@ -418,6 +421,7 @@ func TestStartOpensASession(t *testing.T) {
 // Every sentence goes out on the one connection, and its audio comes back
 // labeled with the context playing.
 func TestSentencesShareTheConnection(t *testing.T) {
+	t.Parallel()
 	server := newTTSFakeServer(t, onText(audioMessage([]byte{1, 2}), audioMessage([]byte{3})))
 	s, host, svc := connectedSynth(t, server, TTSConfig{})
 
@@ -450,6 +454,7 @@ func TestSentencesShareTheConnection(t *testing.T) {
 // than leaving it to the stop-frame timeout. One for a context no longer open
 // does nothing.
 func TestFinalEventEndsTheContext(t *testing.T) {
+	t.Parallel()
 	s := newSynthesizer(TTSConfig{APIKey: "k"})
 	host, svc := newFakeTTSHost("c1"), &fakeTTSSvc{active: "c1"}
 	s.host, s.svc = host, svc
@@ -480,6 +485,7 @@ func TestFinalEventEndsTheContext(t *testing.T) {
 // An error the server reports is pushed once, with the request ID the server
 // gives it, and ends the context playing.
 func TestServerErrorIsReported(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name, msg, want string
 	}{
@@ -519,6 +525,7 @@ func TestServerErrorIsReported(t *testing.T) {
 // A Sarvam error is reported once, and the turn it cut short ends right away
 // instead of waiting out the stop-frame timeout.
 func TestAServerErrorIsReportedOnceAndEndsTheTurn(t *testing.T) {
+	t.Parallel()
 	server := newTTSFakeServer(t, onText(map[string]any{
 		"type": "error", "data": map[string]any{"message": "Unable to process text"},
 	}))
@@ -560,6 +567,7 @@ func TestAServerErrorIsReportedOnceAndEndsTheTurn(t *testing.T) {
 // base64, or a message that is not JSON, fails the connection rather than being
 // played as rubbish.
 func TestUnmodeledAndUnreadableMessages(t *testing.T) {
+	t.Parallel()
 	s := newSynthesizer(TTSConfig{APIKey: "k"})
 	host := newFakeTTSHost("c1")
 	s.host, s.svc = host, &fakeTTSSvc{active: "c1"}
@@ -581,6 +589,7 @@ func TestUnmodeledAndUnreadableMessages(t *testing.T) {
 
 // The keepalive is a ping.
 func TestKeepalive(t *testing.T) {
+	t.Parallel()
 	server := newTTSFakeServer(t, nil)
 	s, _, _ := connectedSynth(t, server, TTSConfig{})
 
@@ -597,6 +606,7 @@ func TestKeepalive(t *testing.T) {
 
 // A flush has Sarvam generate what it is still buffering.
 func TestFlushAudio(t *testing.T) {
+	t.Parallel()
 	server := newTTSFakeServer(t, nil)
 	s, _, _ := connectedSynth(t, server, TTSConfig{})
 
@@ -609,6 +619,7 @@ func TestFlushAudio(t *testing.T) {
 // A connection the server drops is restored by the receive loop, with a fresh
 // session.
 func TestReconnectsWhenTheServerDrops(t *testing.T) {
+	t.Parallel()
 	server := newTTSFakeServer(t, nil)
 	s, _, _ := connectedSynth(t, server, TTSConfig{Websocket: wsservice.Options{
 		ReconnectBackoffMinWait: time.Millisecond,
@@ -624,6 +635,7 @@ func TestReconnectsWhenTheServerDrops(t *testing.T) {
 
 // A sentence after the connection closed opens it again before it is sent.
 func TestSentenceReopensAClosedConnection(t *testing.T) {
+	t.Parallel()
 	server := newTTSFakeServer(t, nil)
 	s, _, _ := connectedSynth(t, server, TTSConfig{})
 	s.Disconnect(context.Background())
@@ -642,6 +654,7 @@ func TestSentenceReopensAClosedConnection(t *testing.T) {
 // A send that fails stops the context's speech, is reported, and resets the
 // connection.
 func TestFailedSendResetsTheConnection(t *testing.T) {
+	t.Parallel()
 	server := newTTSFakeServer(t, nil)
 	_, s := newTTS(TTSConfig{APIKey: "k", URL: server.url})
 	s.host, s.svc = newFakeTTSHost(), &fakeTTSSvc{}
@@ -682,6 +695,7 @@ func TestFailedSendResetsTheConnection(t *testing.T) {
 // to a model that understands it, and left off otherwise rather than being sent
 // and ignored.
 func TestConfigMessageOmitsUnsupportedControls(t *testing.T) {
+	t.Parallel()
 	pitch, loudness, temperature := 0.0, 1.0, 0.5
 	cfg := TTSConfig{APIKey: "k", Pitch: &pitch, Loudness: &loudness, Temperature: &temperature}
 
@@ -701,6 +715,7 @@ func TestConfigMessageOmitsUnsupportedControls(t *testing.T) {
 
 // The service has to land on the same speaker and rate the API defaults to.
 func TestV4FlashDefaults(t *testing.T) {
+	t.Parallel()
 	s := newSynthesizer(TTSConfig{APIKey: "k", Model: v4Flash})
 
 	if voice, _ := s.live.Voice.Value(); voice != "shubh_en_narration_gentle" {
@@ -716,6 +731,7 @@ func TestV4FlashDefaults(t *testing.T) {
 
 // v4-flash applies both pitch and loudness; the v3 models ignore them.
 func TestV4FlashSendsPitchAndLoudness(t *testing.T) {
+	t.Parallel()
 	server := newTTSFakeServer(t, nil)
 	pitch, loudness, pace := 0.3, 1.5, 1.2
 	_, s := newTTS(TTSConfig{
@@ -734,6 +750,7 @@ func TestV4FlashSendsPitchAndLoudness(t *testing.T) {
 // The API pins v4-flash's temperature to 0.6, so sending any value would only
 // mislead.
 func TestV4FlashDropsTemperature(t *testing.T) {
+	t.Parallel()
 	for _, temperature := range []float64{0.6, 0.9} {
 		t.Run(strconv.FormatFloat(temperature, 'g', -1, 64), func(t *testing.T) {
 			s := newSynthesizer(TTSConfig{APIKey: "k", Model: v4Flash, Temperature: &temperature})
@@ -747,6 +764,7 @@ func TestV4FlashDropsTemperature(t *testing.T) {
 // A temperature given while the pipeline runs is no more use to v4-flash: the
 // session is sent a new config without it.
 func TestV4FlashDropsARuntimeTemperatureUpdate(t *testing.T) {
+	t.Parallel()
 	server := newTTSFakeServer(t, nil)
 	s, _, _ := connectedSynth(t, server, TTSConfig{Model: v4Flash})
 
@@ -757,6 +775,7 @@ func TestV4FlashDropsARuntimeTemperatureUpdate(t *testing.T) {
 }
 
 func TestV4FlashClampsPaceToItsOwnRange(t *testing.T) {
+	t.Parallel()
 	pace := 2.5
 	s := newSynthesizer(TTSConfig{APIKey: "k", Model: v4Flash, Pace: &pace})
 	if got, _ := s.live.Pace.Value(); got != 2.0 {
@@ -766,6 +785,7 @@ func TestV4FlashClampsPaceToItsOwnRange(t *testing.T) {
 
 // The model is pinned on the URL, so the switch needs a new connection.
 func TestSwitchingToV4FlashReconnectsWithItsCapabilities(t *testing.T) {
+	t.Parallel()
 	server := newTTSFakeServer(t, nil)
 	s, _, _ := connectedSynth(t, server, TTSConfig{Model: "bulbul:v3"})
 
@@ -791,6 +811,7 @@ func TestSwitchingToV4FlashReconnectsWithItsCapabilities(t *testing.T) {
 }
 
 func TestAVoiceSwitchedWithTheModelIsKept(t *testing.T) {
+	t.Parallel()
 	server := newTTSFakeServer(t, nil)
 	s, _, _ := connectedSynth(t, server, TTSConfig{Model: "bulbul:v3"})
 
@@ -804,6 +825,7 @@ func TestAVoiceSwitchedWithTheModelIsKept(t *testing.T) {
 }
 
 func TestAnUnsupportedModelUpdateIsIgnored(t *testing.T) {
+	t.Parallel()
 	server := newTTSFakeServer(t, nil)
 	s, _, _ := connectedSynth(t, server, TTSConfig{Model: "bulbul:v3"})
 
@@ -827,6 +849,7 @@ func TestAnUnsupportedModelUpdateIsIgnored(t *testing.T) {
 
 // An unaliased key lands in Extra, which never reaches the API.
 func TestSettingsDictsAcceptTheSarvamAPINames(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		key, field, value string
 	}{
@@ -850,6 +873,7 @@ func TestSettingsDictsAcceptTheSarvamAPINames(t *testing.T) {
 }
 
 func TestAVoiceFromASettingsDictIsSentAsTheSpeaker(t *testing.T) {
+	t.Parallel()
 	for _, key := range []string{"voice_id", "speaker"} {
 		t.Run(key, func(t *testing.T) {
 			server := newTTSFakeServer(t, nil)
@@ -937,6 +961,7 @@ func (r *run) wait() {
 // The service connects when the pipeline starts, its audio reaches the
 // pipeline over that one connection, and the final event ends the speech.
 func TestHoldsOneConnectionForThePipeline(t *testing.T) {
+	t.Parallel()
 	server := newTTSFakeServer(t, onText(audioMessage(make([]byte, 480)), finalEvent()))
 	b := NewTTS(TTSConfig{APIKey: "k", URL: server.url})
 	r := runPipeline(t, b.Base)
@@ -959,6 +984,7 @@ func TestHoldsOneConnectionForThePipeline(t *testing.T) {
 
 // A connection the server refuses is reported as a connection error.
 func TestReportsAFailedConnection(t *testing.T) {
+	t.Parallel()
 	server := newTTSFakeServer(t, nil)
 	server.refuse = http.StatusUnauthorized
 	b := NewTTS(TTSConfig{APIKey: "k", URL: server.url})

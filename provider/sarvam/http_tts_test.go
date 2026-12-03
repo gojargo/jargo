@@ -98,6 +98,7 @@ func updateHTTPSettings(t *testing.T, s *httpSynthesizer, delta any) settings.Ch
 }
 
 func TestHTTPPayloadCarriesOnlyTheParametersV4FlashSupports(t *testing.T) {
+	t.Parallel()
 	f := newHTTPTTSServer(t)
 	pitch, loudness, temperature := 0.3, 1.5, 0.9
 	s := httpService(f, HTTPTTSConfig{Pitch: &pitch, Loudness: &loudness, Temperature: &temperature})
@@ -122,6 +123,7 @@ func TestHTTPPayloadCarriesOnlyTheParametersV4FlashSupports(t *testing.T) {
 // The payload is built from the model's capabilities, so the switch has to swap
 // them.
 func TestSwitchingTheHTTPServiceToV4FlashTakesItsCapabilities(t *testing.T) {
+	t.Parallel()
 	f := newHTTPTTSServer(t)
 	s := httpService(f, HTTPTTSConfig{Model: "bulbul:v3"})
 
@@ -147,6 +149,7 @@ func TestSwitchingTheHTTPServiceToV4FlashTakesItsCapabilities(t *testing.T) {
 
 // An unaliased key lands in Extra, which never reaches the API.
 func TestHTTPSettingsDictsAcceptTheSarvamAPINames(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		key, field, value string
 	}{
@@ -170,6 +173,7 @@ func TestHTTPSettingsDictsAcceptTheSarvamAPINames(t *testing.T) {
 }
 
 func TestAVoiceFromASettingsDictReachesTheHTTPPayload(t *testing.T) {
+	t.Parallel()
 	for _, key := range []string{"voice_id", "speaker"} {
 		t.Run(key, func(t *testing.T) {
 			f := newHTTPTTSServer(t)
@@ -190,6 +194,7 @@ func TestAVoiceFromASettingsDictReachesTheHTTPPayload(t *testing.T) {
 }
 
 func TestAnUnsupportedModelUpdateIsIgnoredByTheHTTPService(t *testing.T) {
+	t.Parallel()
 	f := newHTTPTTSServer(t)
 	s := httpService(f, HTTPTTSConfig{Model: "bulbul:v3"})
 
@@ -208,6 +213,7 @@ func TestAnUnsupportedModelUpdateIsIgnoredByTheHTTPService(t *testing.T) {
 // The request goes to the text-to-speech path, authorized with the
 // subscription key, and the audio is yielded with its WAV header stripped.
 func TestHTTPRequestAndAudio(t *testing.T) {
+	t.Parallel()
 	f := newHTTPTTSServer(t)
 	pcm := make([]byte, 64)
 	for i := range pcm {
@@ -241,6 +247,7 @@ func TestHTTPRequestAndAudio(t *testing.T) {
 
 // A refused request and an answer with no audio are yielded as errors.
 func TestHTTPErrorsAreYielded(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		status int
 		reply  string

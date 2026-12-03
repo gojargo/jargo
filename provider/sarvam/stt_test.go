@@ -73,6 +73,7 @@ func connectorFor(cfg STTConfig) *connector { return newConnector(cfg) }
 
 // TestSTTConfigValidate pins the credential and the models the service accepts.
 func TestSTTConfigValidate(t *testing.T) {
+	t.Parallel()
 	providertest.Configs(t, []providertest.ConfigCase{
 		{Name: "missing API key", Cfg: STTConfig{}, Valid: false},
 		{Name: "API key only", Cfg: STTConfig{APIKey: "k"}, Valid: true},
@@ -87,6 +88,7 @@ func TestSTTConfigValidate(t *testing.T) {
 // TestNewSTT checks the constructor returns a service under the label that
 // identifies it in logs, metrics and traces.
 func TestNewSTT(t *testing.T) {
+	t.Parallel()
 	providertest.Service(t, "SarvamSTT", NewSTT(STTConfig{APIKey: "k"}))
 	// A model outside the table falls back to the default's capabilities rather
 	// than to a zero one that would silently drop every parameter.
@@ -97,6 +99,7 @@ func TestNewSTT(t *testing.T) {
 // the transcription endpoint. The translation endpoint served only the model
 // Sarvam has sunset; translation is now a mode of the transcribing models.
 func TestSTTEndpointIsTheTranscriptionOne(t *testing.T) {
+	t.Parallel()
 	for _, model := range []string{"saaras:v3", "saaras:v4"} {
 		if got := connectorFor(STTConfig{APIKey: "k", Model: model}).endpoint(); got != transcribeURL {
 			t.Errorf("model %q dials %q, want the transcription endpoint", model, got)
@@ -108,6 +111,7 @@ func TestSTTEndpointIsTheTranscriptionOne(t *testing.T) {
 // signal is on because the pipeline's own VAD decides when the turn ends, and
 // the server has to honor the flush that follows it.
 func TestSTTQueryDefaults(t *testing.T) {
+	t.Parallel()
 	q := connectorFor(STTConfig{APIKey: "k"}).query(16000)
 
 	if q.Get("model") != defaultSTTModel {
@@ -136,6 +140,7 @@ func TestSTTQueryDefaults(t *testing.T) {
 // TestSTTQueryVADSignals checks the flush signal is dropped once the caller asks
 // Sarvam to detect speech itself: the two ways of closing a turn are exclusive.
 func TestSTTQueryVADSignals(t *testing.T) {
+	t.Parallel()
 	on, off := true, false
 
 	q := connectorFor(STTConfig{APIKey: "k", VADSignals: &on}).query(16000)
@@ -163,6 +168,7 @@ func TestSTTQueryVADSignals(t *testing.T) {
 // understand reach the connection: the fine-grained VAD controls, the mode and
 // the language.
 func TestSTTQueryModelCapabilities(t *testing.T) {
+	t.Parallel()
 	threshold := 0.6
 	frames := 3
 	cfg := STTConfig{
@@ -199,6 +205,7 @@ func withModel(cfg STTConfig, model string) STTConfig {
 
 // TestSTTModeOverride checks a configured mode wins over the model's default.
 func TestSTTModeOverride(t *testing.T) {
+	t.Parallel()
 	c := connectorFor(STTConfig{APIKey: "k", Mode: "translit"})
 	if got := c.mode(); got != "translit" {
 		t.Errorf("mode() = %q, want the configured mode", got)
@@ -212,6 +219,7 @@ func TestSTTModeOverride(t *testing.T) {
 // Indian region, and Odia is "od-IN" rather than the "or" its ISO code would
 // suggest. A language it is not verified for is sent as it stands.
 func TestSTTLanguage(t *testing.T) {
+	t.Parallel()
 	cases := map[language.Language]string{
 		language.Assamese: "as-IN", language.Bengali: "bn-IN", language.English: "en-IN",
 		language.EnglishIN: "en-IN", language.Gujarati: "gu-IN", language.Hindi: "hi-IN",
@@ -233,6 +241,7 @@ func TestSTTLanguage(t *testing.T) {
 // TestSTTLanguageString checks a configured language is sent in Sarvam's naming,
 // and no language sends the model's default, Sarvam's auto-detection.
 func TestSTTLanguageString(t *testing.T) {
+	t.Parallel()
 	if got := connectorFor(STTConfig{APIKey: "k", Language: language.Language("hi")}).languageString(); got != "hi-IN" {
 		t.Errorf("languageString() = %q, want hi-IN", got)
 	}
@@ -244,6 +253,7 @@ func TestSTTLanguageString(t *testing.T) {
 // TestSTTEncoding checks the codec is labeled the way Sarvam expects, with the
 // media type added only when the caller left it off.
 func TestSTTEncoding(t *testing.T) {
+	t.Parallel()
 	if got := connectorFor(STTConfig{APIKey: "k"}).encoding(); got != "audio/wav" {
 		t.Errorf("encoding() = %q, want audio/wav", got)
 	}
@@ -280,6 +290,7 @@ func openSTT(t *testing.T, c *connector, endpoint string) stt.Stream {
 // TestSTTSessionCarriesTheKeyAndParameters checks the session is authorized with
 // Sarvam's subscription-key header and describes what it is about to send.
 func TestSTTSessionCarriesTheKeyAndParameters(t *testing.T) {
+	t.Parallel()
 	endpoint, got := sttServer(t, nil)
 	openSTT(t, connectorFor(STTConfig{APIKey: "test-key"}), endpoint)
 
@@ -298,6 +309,7 @@ func TestSTTSessionCarriesTheKeyAndParameters(t *testing.T) {
 // message, described by the encoding and rate it was captured at. Sarvam takes
 // audio as text rather than as binary frames.
 func TestSTTStreamSendsAudioAsJSON(t *testing.T) {
+	t.Parallel()
 	endpoint, got := sttServer(t, nil)
 	s := openSTT(t, connectorFor(STTConfig{APIKey: "k"}), endpoint)
 
@@ -330,6 +342,7 @@ func TestSTTStreamSendsAudioAsJSON(t *testing.T) {
 // is the turn. A VAD signal proposes the boundary it reports, and a blank
 // transcript is skipped.
 func TestSTTStreamRecv(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := sttServer(t, []map[string]any{
 		{"type": "events", "data": map[string]any{"signal_type": "START_SPEECH"}},
 		{"type": "data", "data": map[string]any{"transcript": "   "}},
@@ -362,6 +375,7 @@ func TestSTTStreamRecv(t *testing.T) {
 // TestSTTStreamRecvServerErrorKeepsTheSession checks an error message leaves
 // the session open: it is passed over, and what follows it still arrives.
 func TestSTTStreamRecvServerErrorKeepsTheSession(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := sttServer(t, []map[string]any{
 		{"type": "error", "data": map[string]any{"error": "unsupported sample rate", "code": "invalid_request"}},
 		{"type": "data", "data": map[string]any{"transcript": "hello there"}},
@@ -390,6 +404,7 @@ func recvOneSTT(t *testing.T, s stt.Stream) stt.Result {
 // auto-detect placeholder, and a transcript that reports no language of its own
 // is left without one rather than labeled with a guess.
 func TestATranscriptWithNoLanguageUnderTheDefaultConfigurationHasNone(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := sttServer(t, []map[string]any{
 		{"type": "data", "data": map[string]any{"transcript": "Hello there"}},
 	})
@@ -403,6 +418,7 @@ func TestATranscriptWithNoLanguageUnderTheDefaultConfigurationHasNone(t *testing
 // A code the table has no entry for leaves the transcript without a language,
 // and is warned about once however often it comes back.
 func TestAnUnrecognizedLanguageCodeLeavesTheLanguageUnset(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := sttServer(t, []map[string]any{
 		{"type": "data", "data": map[string]any{"transcript": "first", "language_code": "new-IN"}},
 		{"type": "data", "data": map[string]any{"transcript": "second", "language_code": "new-IN"}},
@@ -426,6 +442,7 @@ func TestAnUnrecognizedLanguageCodeLeavesTheLanguageUnset(t *testing.T) {
 // A code Sarvam reports is resolved to the language it names, Odia included,
 // which Sarvam reports under a code of its own.
 func TestARecognizedLanguageCodeIsMapped(t *testing.T) {
+	t.Parallel()
 	c := connectorFor(STTConfig{APIKey: "k"})
 	cases := map[string]language.Language{
 		"hi-IN": language.HindiIN, "od-IN": language.OdiaIN, "ur-IN": language.UrduIN,
@@ -442,6 +459,7 @@ func TestARecognizedLanguageCodeIsMapped(t *testing.T) {
 
 // A language the caller configured labels a transcript that carries none.
 func TestTheConfiguredLanguageIsUsedWhenATranscriptHasNone(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := sttServer(t, []map[string]any{
 		{"type": "data", "data": map[string]any{"transcript": "hello"}},
 	})
@@ -455,6 +473,7 @@ func TestTheConfiguredLanguageIsUsedWhenATranscriptHasNone(t *testing.T) {
 // A message that is not JSON, binary or text, is stepped over, and the
 // transcript after it still arrives.
 func TestUndecodableMessagesAreSkipped(t *testing.T) {
+	t.Parallel()
 	transcript, err := json.Marshal(map[string]any{"type": "data", "data": map[string]any{"transcript": "hello"}})
 	if err != nil {
 		t.Fatal(err)

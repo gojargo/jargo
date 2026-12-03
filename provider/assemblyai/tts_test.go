@@ -392,6 +392,7 @@ func pts(t *testing.T, f frames.Frame) int64 {
 // A TTSSpeakFrame is sent as one flushed request and its audio and words come
 // back.
 func TestTTSSpeakStreamsAudioAndWords(t *testing.T) {
+	t.Parallel()
 	endpoint, got := fakeTTSServer(t, ttsServerOptions{})
 	svc, _ := testTTS(endpoint, TTSConfig{})
 	down, up := runTest(t, svc, speakStep("Hello from AssemblyAI."), waitMs(300), botStopped())
@@ -438,6 +439,7 @@ func TestTTSSpeakStreamsAudioAndWords(t *testing.T) {
 
 // Each sentence is its own request, and the turn's words stay in order.
 func TestTTSLLMTurnFlushesEachSentenceIntoOneContext(t *testing.T) {
+	t.Parallel()
 	endpoint, got := fakeTTSServer(t, ttsServerOptions{})
 	svc, _ := testTTS(endpoint, TTSConfig{})
 	tokens := strings.Split("Hi there! Thanks for calling. How can I help?", " ")
@@ -481,6 +483,7 @@ func TestTTSLLMTurnFlushesEachSentenceIntoOneContext(t *testing.T) {
 
 // Filler speech does not steal an LLM turn's unflushed request.
 func TestTTSTokenSpeakFramePreservesUnflushedLLMRequest(t *testing.T) {
+	t.Parallel()
 	for _, protected := range []bool{false, true} {
 		for _, fillers := range []int{1, 2} {
 			t.Run(fmt.Sprintf("protected=%t/fillers=%d", protected, fillers), func(t *testing.T) {
@@ -579,6 +582,7 @@ func TestTTSTokenSpeakFramePreservesUnflushedLLMRequest(t *testing.T) {
 // Without WordBoundaries the context closes after the grace period and keeps
 // its text.
 func TestTTSMissingWordBoundariesStillCloseTheContext(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := fakeTTSServer(t, ttsServerOptions{noWordBoundaries: true})
 	svc, s := testTTS(endpoint, TTSConfig{})
 	s.wordBoundariesGrace = 50 * time.Millisecond
@@ -595,6 +599,7 @@ func TestTTSMissingWordBoundariesStillCloseTheContext(t *testing.T) {
 // An interruption sends Cancel, drops the canceled audio and reuses the
 // session.
 func TestTTSInterruptionCancelsWithoutReconnecting(t *testing.T) {
+	t.Parallel()
 	endpoint, got := fakeTTSServer(t, ttsServerOptions{stallFirstFlush: true})
 	svc, s := testTTS(endpoint, TTSConfig{})
 	down, _ := runTest(t, svc,
@@ -629,6 +634,7 @@ func TestTTSInterruptionCancelsWithoutReconnecting(t *testing.T) {
 // Once every request has been answered there is nothing to cancel on the
 // server.
 func TestTTSInterruptionAfterSynthesisFinishedSendsNoCancel(t *testing.T) {
+	t.Parallel()
 	endpoint, got := fakeTTSServer(t, ttsServerOptions{})
 	svc, _ := testTTS(endpoint, TTSConfig{})
 	runTest(t, svc, speakStep("Hello from AssemblyAI."), waitMs(300), interruption(), waitMs(100))
@@ -652,6 +658,7 @@ func ttsError(code int, errorType, text string, fields map[string]any) map[strin
 
 // A voice that can't be found fails the same way on every retry.
 func TestTTSMissingVoiceMakesTheServiceUnusable(t *testing.T) {
+	t.Parallel()
 	refusal := ttsError(3012, "voice_not_found", "The requested voice was not found.",
 		map[string]any{"param": "voice_id"})
 	endpoint, got := fakeTTSServer(t, ttsServerOptions{errorBeforeBegin: refusal})
@@ -671,6 +678,7 @@ func TestTTSMissingVoiceMakesTheServiceUnusable(t *testing.T) {
 
 // A text the server can't split fails that text only; the service reconnects.
 func TestTTSUnspeakableTextIsNotPermanent(t *testing.T) {
+	t.Parallel()
 	refusal := ttsError(3006, "invalid_request",
 		"Text contains a 900-character segment too long to synthesize. Add spaces or punctuation.", nil)
 	endpoint, got := fakeTTSServer(t, ttsServerOptions{errorAfterBegin: refusal, errorOnce: true})
@@ -690,6 +698,7 @@ func TestTTSUnspeakableTextIsNotPermanent(t *testing.T) {
 
 // A credential refused before Begin fails the same way on every retry.
 func TestTTSRejectedKeyMakesTheServiceUnusable(t *testing.T) {
+	t.Parallel()
 	refusal := ttsError(1008, "unauthorized", "Unauthorized: Invalid API key", nil)
 	endpoint, got := fakeTTSServer(t, ttsServerOptions{errorBeforeBegin: refusal})
 	svc, _ := testTTS(endpoint, TTSConfig{})
@@ -708,6 +717,7 @@ func TestTTSRejectedKeyMakesTheServiceUnusable(t *testing.T) {
 
 // An error after Begin is reported but left to the reconnect to settle.
 func TestTTSErrorWithoutErrorTypeAfterBeginIsNotPermanent(t *testing.T) {
+	t.Parallel()
 	refusal := ttsError(3006, "", "Unsupported preset voice 'nobody'.", nil)
 	endpoint, got := fakeTTSServer(t, ttsServerOptions{errorAfterBegin: refusal, errorOnce: true})
 	svc, _ := testTTS(endpoint, TTSConfig{})
@@ -726,6 +736,7 @@ func TestTTSErrorWithoutErrorTypeAfterBeginIsNotPermanent(t *testing.T) {
 
 // An expired session reconnects without reporting an error.
 func TestTTSRoutineSessionEndIsNotAnError(t *testing.T) {
+	t.Parallel()
 	refusal := ttsError(3008, "session_expired",
 		"Session reached its maximum duration; open a new connection to continue",
 		map[string]any{"retryable": true})
@@ -743,6 +754,7 @@ func TestTTSRoutineSessionEndIsNotAnError(t *testing.T) {
 
 // A retryable refusal is retried no sooner than the server asks.
 func TestTTSReconnectWaitsForRetryAfterSeconds(t *testing.T) {
+	t.Parallel()
 	refusal := ttsError(3005, "at_capacity", "The TTS service is at capacity; please retry in 1 seconds.",
 		map[string]any{"retryable": true, "retry_after_seconds": 0.4})
 	endpoint, got := fakeTTSServer(t, ttsServerOptions{errorAfterBegin: refusal, errorOnce: true})
@@ -765,6 +777,7 @@ func TestTTSReconnectWaitsForRetryAfterSeconds(t *testing.T) {
 
 // Generate texts are split at the limit Begin reports and joined as sent.
 func TestTTSBeginLimitsSizeGenerateMessages(t *testing.T) {
+	t.Parallel()
 	limits := map[string]any{"limits": map[string]any{"max_generate_text_length": 8}}
 	endpoint, got := fakeTTSServer(t, ttsServerOptions{configuration: limits})
 	svc, _ := testTTS(endpoint, TTSConfig{})
@@ -784,6 +797,7 @@ func TestTTSBeginLimitsSizeGenerateMessages(t *testing.T) {
 // An idle session sends KeepAlive, since the server closes sessions that go
 // quiet.
 func TestTTSIdleSessionIsKeptAlive(t *testing.T) {
+	t.Parallel()
 	endpoint, got := fakeTTSServer(t, ttsServerOptions{})
 	svc, s := testTTS(endpoint, TTSConfig{})
 	s.keepaliveInterval = 100 * time.Millisecond
@@ -797,6 +811,7 @@ func TestTTSIdleSessionIsKeptAlive(t *testing.T) {
 // A session near expires_at is replaced before the next request, keeping the
 // turn.
 func TestTTSExpiringSessionIsRenewedBetweenRequests(t *testing.T) {
+	t.Parallel()
 	endpoint, got := fakeTTSServer(t, ttsServerOptions{expiresIn: time.Second})
 	svc, _ := testTTS(endpoint, TTSConfig{})
 	down, _ := runTest(t, svc,
@@ -814,6 +829,7 @@ func TestTTSExpiringSessionIsRenewedBetweenRequests(t *testing.T) {
 // A turn that spans a renewal keeps its word times measured from its first
 // audio.
 func TestTTSSessionRenewedMidTurnKeepsWordTimes(t *testing.T) {
+	t.Parallel()
 	endpoint, got := fakeTTSServer(t, ttsServerOptions{expiresIn: time.Second})
 	svc, _ := testTTS(endpoint, TTSConfig{})
 	tokens := []string{"Hi ", "there! ", "Thanks ", "for ", "calling. ", "Bye."}
@@ -865,6 +881,7 @@ func (h *recordingHost) AddWordTimestamps(contextID string, words []align.WordTi
 // Words after a context times out mid-turn are timed from the recreated
 // context's audio.
 func TestTTSContextRecreatedAfterQuietTimeoutRestartsWordTimes(t *testing.T) {
+	t.Parallel()
 	endpoint, _ := fakeTTSServer(t, ttsServerOptions{})
 	svc, s := testTTS(endpoint, TTSConfig{})
 	host := &recordingHost{AudioContextHost: s.host}
@@ -909,6 +926,7 @@ func urlQuery(t *testing.T, s *synthesizer) url.Values {
 }
 
 func TestTTSLanguageIsSentWhenSet(t *testing.T) {
+	t.Parallel()
 	_, s := newTTS(TTSConfig{APIKey: "test-key", VoiceID: "aai-jane", Language: language.Spanish, SampleRate: 16000})
 	q := urlQuery(t, s)
 	if q.Get("voice_id") != "aai-jane" || q.Get("language") != "spanish" || q.Get("sample_rate") != "16000" {
@@ -917,6 +935,7 @@ func TestTTSLanguageIsSentWhenSet(t *testing.T) {
 }
 
 func TestTTSLanguageMapsToLanguageName(t *testing.T) {
+	t.Parallel()
 	_, s := newTTS(TTSConfig{APIKey: "test-key", Language: language.Language("de-DE")})
 	if got := s.live.Language.Or(""); got != "german" {
 		t.Errorf("language = %q, want german", got)
@@ -924,6 +943,7 @@ func TestTTSLanguageMapsToLanguageName(t *testing.T) {
 }
 
 func TestTTSDefaultVoiceIsSentAndLanguageIsLeftToTheServer(t *testing.T) {
+	t.Parallel()
 	_, s := newTTS(TTSConfig{APIKey: "test-key"})
 	q := urlQuery(t, s)
 	if got := q.Get("voice_id"); got != defaultTTSVoiceID {
@@ -936,6 +956,7 @@ func TestTTSDefaultVoiceIsSentAndLanguageIsLeftToTheServer(t *testing.T) {
 
 // A voice given no value leaves the voice to the server.
 func TestTTSClearedVoiceLeavesTheVoiceToTheServer(t *testing.T) {
+	t.Parallel()
 	_, s := newTTS(TTSConfig{APIKey: "test-key"})
 	delta := &TTSSettings{}
 	delta.Voice = settings.Cleared[string]()
@@ -948,6 +969,7 @@ func TestTTSClearedVoiceLeavesTheVoiceToTheServer(t *testing.T) {
 }
 
 func TestTTSClonedVoiceAndModelAreSent(t *testing.T) {
+	t.Parallel()
 	_, s := newTTS(TTSConfig{
 		APIKey:  "test-key",
 		VoiceID: "01a142a4-66f3-7315-b15f-668b6edfb595",
@@ -964,6 +986,7 @@ func TestTTSClonedVoiceAndModelAreSent(t *testing.T) {
 
 // A settings update keyed voice_id, as other services take it, sets the voice.
 func TestTTSVoiceIDKeySetsTheVoice(t *testing.T) {
+	t.Parallel()
 	delta := &TTSSettings{}
 	if err := settings.FromMap(delta, map[string]any{"voice_id": "aai-mary"}); err != nil {
 		t.Fatal(err)
@@ -976,6 +999,7 @@ func TestTTSVoiceIDKeySetsTheVoice(t *testing.T) {
 // The session is one connection for the call, opened when the pipeline starts
 // and closed when it ends.
 func TestTTSConnectionIsClosedWhenThePipelineEnds(t *testing.T) {
+	t.Parallel()
 	endpoint, got := fakeTTSServer(t, ttsServerOptions{})
 	svc, _ := testTTS(endpoint, TTSConfig{})
 	runTest(t, svc,
@@ -1007,6 +1031,7 @@ func TestTTSConnectionIsClosedWhenThePipelineEnds(t *testing.T) {
 // A handshake the server refuses is reported as a connection error, raising
 // the service's event, not only pushed as an error.
 func TestTTSRefusedHandshakeRaisesAConnectionError(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
@@ -1043,6 +1068,7 @@ func TestTTSRefusedHandshakeRaisesAConnectionError(t *testing.T) {
 }
 
 func TestTTSConfigValidate(t *testing.T) {
+	t.Parallel()
 	if err := (TTSConfig{}).Validate(); err == nil {
 		t.Error("a config without an API key validated")
 	}

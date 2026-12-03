@@ -88,6 +88,7 @@ func (f *streamingServer) flushes(i int) int {
 // TestSTTSettingsAreSeededFromTheConfig checks the starting settings are what
 // the service was built with, and the connection is opened from them.
 func TestSTTSettingsAreSeededFromTheConfig(t *testing.T) {
+	t.Parallel()
 	on := true
 	threshold := 0.6
 	frames := 3
@@ -119,6 +120,7 @@ func TestSTTSettingsAreSeededFromTheConfig(t *testing.T) {
 // language or the fine-grained VAD controls reopens the session, since Sarvam
 // reads them when a connection opens, and any other change does not.
 func TestSTTUpdateSettingsReopensForConnectionFields(t *testing.T) {
+	t.Parallel()
 	c := newConnector(STTConfig{APIKey: "k"})
 	for _, field := range sttReconnectFields {
 		reopen, err := c.UpdateSettings(t.Context(), settings.Changed{field: nil})
@@ -138,6 +140,7 @@ func TestSTTUpdateSettingsReopensForConnectionFields(t *testing.T) {
 // what drive turns when they are on, and the pipeline's own strategies stand
 // when they are not.
 func TestSTTVADSignalsRecommendExternalStrategies(t *testing.T) {
+	t.Parallel()
 	on := true
 	m := newConnector(STTConfig{APIKey: "k", Model: "saaras:v3", VADSignals: &on}).Metadata()
 	if _, ok := m.UserTurnStrategies.(turns.UserTurnStrategies); !ok {
@@ -151,6 +154,7 @@ func TestSTTVADSignalsRecommendExternalStrategies(t *testing.T) {
 // TestSTTKeyterms checks the keyterms go out JSON-encoded on the connection,
 // as given when the service was built, and not at all when none were.
 func TestSTTKeyterms(t *testing.T) {
+	t.Parallel()
 	terms := []string{"New Delhi", "नाम", `quote" & plus+`}
 	c := newConnector(STTConfig{APIKey: "k", Keyterms: terms})
 	want := slices.Clone(terms)
@@ -185,6 +189,7 @@ func runStreaming(t *testing.T, svc *STTService, d time.Duration, inject ...rtIn
 // speech boundaries, with the service's events fired for them and for each
 // transcript, and that the pipeline's VAD stop asks for no flush then.
 func TestSTTVADSignalsDriveTheTurn(t *testing.T) {
+	t.Parallel()
 	f := &streamingServer{reply: []map[string]any{
 		{"type": "events", "data": map[string]any{"signal_type": "START_SPEECH"}},
 		{"type": "events", "data": map[string]any{"signal_type": "END_SPEECH"}},
@@ -232,6 +237,7 @@ func TestSTTVADSignalsDriveTheTurn(t *testing.T) {
 // TestSTTVADStopFlushes checks the pipeline's VAD stop asks Sarvam to flush
 // when its own VAD signals are off.
 func TestSTTVADStopFlushes(t *testing.T) {
+	t.Parallel()
 	f := &streamingServer{}
 	svc := NewSTT(STTConfig{APIKey: "k"})
 	connectTo(svc, f.start(t))
@@ -245,6 +251,7 @@ func TestSTTVADStopFlushes(t *testing.T) {
 // TestSTTLanguageUpdateReopensTheSession checks a language changed while the
 // pipeline runs reopens the session with it, in Sarvam's naming.
 func TestSTTLanguageUpdateReopensTheSession(t *testing.T) {
+	t.Parallel()
 	f := &streamingServer{}
 	svc := NewSTT(STTConfig{APIKey: "k"})
 	connectTo(svc, f.start(t))

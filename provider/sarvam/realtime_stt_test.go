@@ -35,6 +35,7 @@ func rtQuery(cfg RealtimeSTTConfig, rate int) map[string]string {
 
 // TestRealtimeDefaultQuery checks what an unconfigured connection asks for.
 func TestRealtimeDefaultQuery(t *testing.T) {
+	t.Parallel()
 	q := rtQuery(RealtimeSTTConfig{}, 16000)
 	want := map[string]string{
 		"language_code": "en-IN", "stream_type": "balanced", "endpointing": "vad",
@@ -52,6 +53,7 @@ func TestRealtimeDefaultQuery(t *testing.T) {
 // TestRealtimeSettingsReachTheQuery checks the starting settings and the
 // connection-only values are what the connection opens with.
 func TestRealtimeSettingsReachTheQuery(t *testing.T) {
+	t.Parallel()
 	padding, silence := 200, 700
 	threshold := 0.4
 	q := rtQuery(RealtimeSTTConfig{
@@ -74,6 +76,7 @@ func TestRealtimeSettingsReachTheQuery(t *testing.T) {
 // TestRealtimeVADTuningIsOmittedUnderManualEndpointing checks the server's VAD
 // tuning is not sent when the pipeline decides the turns.
 func TestRealtimeVADTuningIsOmittedUnderManualEndpointing(t *testing.T) {
+	t.Parallel()
 	padding, silence, minSpeech := 200, 700, 120
 	threshold := 0.4
 	q := rtQuery(RealtimeSTTConfig{
@@ -94,6 +97,7 @@ func TestRealtimeVADTuningIsOmittedUnderManualEndpointing(t *testing.T) {
 // endpoint's code for it, which names Odia by its ISO code, and that a code
 // the service does not know is passed through.
 func TestRealtimeLanguageCodes(t *testing.T) {
+	t.Parallel()
 	for l, want := range map[language.Language]string{
 		language.Hindi: "hi-IN", language.Odia: "or-IN", language.Nepali: "ne-IN",
 		language.Sanskrit: "sa-IN", language.Konkani: "kok-IN", language.Maithili: "mai-IN",
@@ -109,6 +113,7 @@ func TestRealtimeLanguageCodes(t *testing.T) {
 // TestRealtimeKeyterms checks the keyterms go out JSON-encoded, as the caller
 // gave them when the service was built, and not at all when none were given.
 func TestRealtimeKeyterms(t *testing.T) {
+	t.Parallel()
 	terms := []string{"New Delhi", "नाम", `quote" & plus+`, strings.Repeat("x", 64)}
 	c := newRealtimeConnector(RealtimeSTTConfig{APIKey: "k", Keyterms: terms})
 	want := slices.Clone(terms)
@@ -129,6 +134,7 @@ func TestRealtimeKeyterms(t *testing.T) {
 // integration itself depends on. Sarvam's own vocabulary is left to the
 // server, which rejects a bad value on the wire.
 func TestRealtimeConfigValidate(t *testing.T) {
+	t.Parallel()
 	providertest.Configs(t, []providertest.ConfigCase{
 		{Name: "missing API key", Cfg: RealtimeSTTConfig{}, Valid: false},
 		{Name: "API key only", Cfg: RealtimeSTTConfig{APIKey: "k"}, Valid: true},
@@ -150,6 +156,7 @@ func TestRealtimeConfigValidate(t *testing.T) {
 // changed while the pipeline runs: it picks the turn strategies, which are
 // announced once.
 func TestRealtimeEndpointingIsNotASetting(t *testing.T) {
+	t.Parallel()
 	delta := &RealtimeSTTSettings{}
 	if err := settings.FromMap(delta, map[string]any{"endpointing": "manual"}); err != nil {
 		t.Fatal(err)
@@ -163,6 +170,7 @@ func TestRealtimeEndpointingIsNotASetting(t *testing.T) {
 // under "vad" endpointing, carrying its interruption setting, and none under
 // "manual".
 func TestRealtimeMetadata(t *testing.T) {
+	t.Parallel()
 	m := newRealtimeConnector(RealtimeSTTConfig{}).Metadata()
 	if _, ok := m.UserTurnStrategies.(turns.UserTurnStrategies); !ok {
 		t.Fatalf("strategies = %T, want external user turn strategies", m.UserTurnStrategies)
@@ -185,6 +193,7 @@ func TestRealtimeMetadata(t *testing.T) {
 
 // TestRealtimeErrorEventCategory pins how an error event is categorized.
 func TestRealtimeErrorEventCategory(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		msg  string
 		want errclass.Category
@@ -250,6 +259,7 @@ func waitEvents(t *testing.T, f *fakeRealtime, i, n int) []map[string]any {
 // TestRealtimeSendsFixedChunks checks audio goes out in 50 ms chunks whatever
 // the stream type, a part chunk held until the rest of it arrives.
 func TestRealtimeSendsFixedChunks(t *testing.T) {
+	t.Parallel()
 	for _, streamType := range []string{"fast", "balanced", "simulated"} {
 		f := &fakeRealtime{}
 		_, s := openRealtimeStream(t, f, func(c *RealtimeSTTConfig) { c.StreamType = streamType })
@@ -285,6 +295,7 @@ func TestRealtimeSendsFixedChunks(t *testing.T) {
 // boundaries reach Sarvam under manual endpointing, the audio held short of a
 // chunk sent ahead of the end.
 func TestRealtimeManualEndpointingSendsBoundaries(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{}
 	_, s := openRealtimeStream(t, f, func(c *RealtimeSTTConfig) { c.Endpointing = RealtimeEndpointingManual })
 	s.SpeechStarted()
@@ -306,6 +317,7 @@ func TestRealtimeManualEndpointingSendsBoundaries(t *testing.T) {
 // TestRealtimeVADEndpointingSendsNoBoundaries checks the pipeline's VAD is not
 // forwarded while Sarvam finds the turns itself.
 func TestRealtimeVADEndpointingSendsNoBoundaries(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{}
 	_, s := openRealtimeStream(t, f, nil)
 	s.SpeechStarted()
@@ -324,6 +336,7 @@ func TestRealtimeVADEndpointingSendsNoBoundaries(t *testing.T) {
 // a field Sarvam has no setting for, and that the settings follow what the
 // server was told.
 func TestRealtimeUpdateConfig(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{}
 	c, _ := openRealtimeStream(t, f, nil)
 
@@ -360,6 +373,7 @@ func TestRealtimeUpdateConfig(t *testing.T) {
 // against what UpdateConfig told the server: without the write-back it would
 // compare against a stale "transcribe" and send nothing.
 func TestRealtimeSettingsUpdateAfterUpdateConfig(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{}
 	c, _ := openRealtimeStream(t, f, nil)
 	if err := c.updateConfig(map[string]any{"mode": "translate"}); err != nil {
@@ -384,6 +398,7 @@ func TestRealtimeSettingsUpdateAfterUpdateConfig(t *testing.T) {
 // language_code, a cleared one as auto, one the service does not know as it
 // is, and the stream type as Sarvam's own.
 func TestRealtimeSettingsUpdates(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{}
 	svc := rtService(f.start(t), func(c *RealtimeSTTConfig) { c.Language = "ne-IN" })
 	cleared := &settings.STT{Language: settings.Cleared[string]()}
@@ -427,6 +442,7 @@ func TestRealtimeSettingsUpdates(t *testing.T) {
 // partials as interim transcripts in the language they name, the final as a
 // finalized transcript, and acknowledgements and pongs as nothing.
 func TestRealtimeEventsBecomeFrames(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{scriptAfter: 3, script: []any{
 		map[string]any{"event": "vad.speech_start", "utterance_idx": 3},
 		map[string]any{"event": "transcript.partial", "utterance_idx": 3, "text": "हेलो", "language": "hi"},
@@ -475,6 +491,7 @@ func TestRealtimeEventsBecomeFrames(t *testing.T) {
 // TestRealtimeProviderVADIsIgnoredUnderManualEndpointing checks the server's
 // VAD telemetry does not compete with the pipeline's turn boundaries.
 func TestRealtimeProviderVADIsIgnoredUnderManualEndpointing(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{scriptAfter: 3, script: []any{
 		map[string]any{"event": "vad.speech_start"},
 		map[string]any{"event": "vad.speech_end"},
@@ -490,6 +507,7 @@ func TestRealtimeProviderVADIsIgnoredUnderManualEndpointing(t *testing.T) {
 // TestRealtimeBlankFinalReportsUsage checks a final with no words still
 // reports the audio it consumed, since the final is the billing event.
 func TestRealtimeBlankFinalReportsUsage(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{scriptAfter: 5, script: []any{map[string]any{"event": "transcript.final", "text": "   "}}}
 	svc := rtService(f.start(t), nil)
 	// Stopped by a cancel, which reports no usage of its own.
@@ -507,6 +525,7 @@ func TestRealtimeBlankFinalReportsUsage(t *testing.T) {
 // leaves the session running is reported with the payload Sarvam sent, and
 // does not cost the service its usability.
 func TestRealtimeNonFatalErrorIsReportedUncategorized(t *testing.T) {
+	t.Parallel()
 	payload := `{"event":"error","code":"transient_warning","message":"retrying",` +
 		`"is_fatal":false,"diagnostic":{"attempt":2}}`
 	f := &fakeRealtime{scriptAfter: 3, script: []any{payload}}
@@ -525,6 +544,7 @@ func TestRealtimeNonFatalErrorIsReportedUncategorized(t *testing.T) {
 // TestRealtimeUndecodableMessagesAreSkipped checks a binary message or one that
 // is not JSON is skipped, and what follows still arrives.
 func TestRealtimeUndecodableMessagesAreSkipped(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{script: []any{
 		[]byte{0, 1},
 		"not json",
@@ -546,6 +566,7 @@ func TestRealtimeUndecodableMessagesAreSkipped(t *testing.T) {
 // TestRealtimeSessionEndCompletesTheUtterance checks a session that ends
 // mid-utterance closes it, since its speech end never comes.
 func TestRealtimeSessionEndCompletesTheUtterance(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{scriptAfter: 3, script: []any{
 		map[string]any{"event": "vad.speech_start"},
 		map[string]any{"event": "session.end", "audio_duration_s": 1.0},
@@ -563,6 +584,7 @@ func TestRealtimeSessionEndCompletesTheUtterance(t *testing.T) {
 // without reconnecting, and leaves the service unusable: it has no
 // transcripts left to give.
 func TestRealtimeDropWithoutReconnectEndsTheUtterance(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{dropFirstAfter: 5, dropMidUtterance: true}
 	off := false
 	svc := rtService(f.start(t), func(c *RealtimeSTTConfig) { c.Websocket.ReconnectOnError = &off })
@@ -586,6 +608,7 @@ func TestRealtimeDropWithoutReconnectEndsTheUtterance(t *testing.T) {
 // TestRealtimeFatalErrorWithoutReconnect checks a fatal error event is reported
 // as the server named it, as a non-fatal pipeline error.
 func TestRealtimeFatalErrorWithoutReconnect(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{scriptAfter: 3, script: []any{map[string]any{
 		"event": "error", "code": "invalid_subscription_key", "message": "Invalid subscription key", "is_fatal": true,
 	}}}
@@ -602,6 +625,7 @@ func TestRealtimeFatalErrorWithoutReconnect(t *testing.T) {
 // TestRealtimeStoppingLeavesTheServiceUsable checks an intentional teardown is
 // not read as a failure.
 func TestRealtimeStoppingLeavesTheServiceUsable(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{}
 	off := false
 	svc := rtService(f.start(t), func(c *RealtimeSTTConfig) { c.Websocket.ReconnectOnError = &off })
@@ -618,6 +642,7 @@ func TestRealtimeStoppingLeavesTheServiceUsable(t *testing.T) {
 // TestRealtimeDroppedConnectionIsReopened checks a connection Sarvam closes
 // with an internal error is reopened, and transcribes on.
 func TestRealtimeDroppedConnectionIsReopened(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{finalEvery: 10, closeFirst: websocket.StatusInternalError}
 	svc := rtService(f.start(t), nil)
 	res := rtRun(t, svc.StreamService, 8000, 2*time.Second)
@@ -638,6 +663,7 @@ func TestRealtimeDroppedConnectionIsReopened(t *testing.T) {
 // ends with its latest partial, unfinalized, after its proposed stop and the
 // usage it consumed.
 func TestRealtimeUtteranceCutShortByADrop(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{dropFirstAfter: 10, dropMidUtterance: true}
 	res := rtRun(t, rtService(f.start(t), nil).StreamService, 8000, time.Second)
 
@@ -667,6 +693,7 @@ func TestRealtimeUtteranceCutShortByADrop(t *testing.T) {
 // TestRealtimeFinalizedUtteranceIsNotRepeatedAfterADrop checks an utterance
 // finalized before the drop is not pushed again.
 func TestRealtimeFinalizedUtteranceIsNotRepeatedAfterADrop(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{dropFirstAfter: 10, dropMidUtterance: true, finalBeforeDrop: true}
 	res := rtRun(t, rtService(f.start(t), nil).StreamService, 8000, time.Second)
 	if got, want := rtTranscripts(res.down), []rtTranscript{{"hello there", true}}; !reflect.DeepEqual(got, want) {
@@ -677,6 +704,7 @@ func TestRealtimeFinalizedUtteranceIsNotRepeatedAfterADrop(t *testing.T) {
 // TestRealtimeSpeechAfterADropIsANewUtterance checks speech continuing on the
 // new connection is an utterance of its own.
 func TestRealtimeSpeechAfterADropIsANewUtterance(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{dropFirstAfter: 10, dropMidUtterance: true, resumeUtterance: true}
 	res := rtRun(t, rtService(f.start(t), nil).StreamService, 8000, time.Second)
 	want := []rtTranscript{{"hello there", false}, {"how are you", true}}
@@ -692,6 +720,7 @@ func TestRealtimeSpeechAfterADropIsANewUtterance(t *testing.T) {
 // short still ends when no new connection opens, and the service is left
 // unusable.
 func TestRealtimeUtteranceEndsWhenReconnectingGivesUp(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{dropFirstAfter: 10, dropMidUtterance: true, rejectAfter: 1}
 	svc := rtService(f.start(t), nil)
 	res := rtRun(t, svc.StreamService, 8000, time.Second)
@@ -709,6 +738,7 @@ func TestRealtimeUtteranceEndsWhenReconnectingGivesUp(t *testing.T) {
 // TestRealtimeStoppingMidUtterancePushesNoPartial checks a pipeline stopping
 // mid-utterance does not push the partial as a transcript.
 func TestRealtimeStoppingMidUtterancePushesNoPartial(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{openUtteranceAfter: 5}
 	res := rtRun(t, rtService(f.start(t), nil).StreamService, 8000, 400*time.Millisecond)
 	if got := rtTranscripts(res.down); len(got) != 0 {
@@ -719,6 +749,7 @@ func TestRealtimeStoppingMidUtterancePushesNoPartial(t *testing.T) {
 // TestRealtimeUnconfirmedConnectionIsRetried checks a connection that never
 // gets session.begin is retried like a dropped one.
 func TestRealtimeUnconfirmedConnectionIsRetried(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{unconfirmed: 1}
 	svc := rtService(f.start(t), nil)
 	svc.c.connectionTimeout = 100 * time.Millisecond
@@ -735,6 +766,7 @@ func TestRealtimeUnconfirmedConnectionIsRetried(t *testing.T) {
 // TestRealtimeConnectionsThatNeverConfirmAreGivenUp checks the retrying ends
 // after three unconfirmed connections in a row.
 func TestRealtimeConnectionsThatNeverConfirmAreGivenUp(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{unconfirmed: -1}
 	svc := rtService(f.start(t), nil)
 	svc.c.connectionTimeout = 100 * time.Millisecond
@@ -751,6 +783,7 @@ func TestRealtimeConnectionsThatNeverConfirmAreGivenUp(t *testing.T) {
 // connection's settings with is a permanent invalid-request error carrying its
 // reason.
 func TestRealtimeRejectedSettingsAreNotRetried(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{rejectSettings: true}
 	svc := rtService(f.start(t), nil)
 	res := rtRun(t, svc.StreamService, 8000, 500*time.Millisecond)
@@ -770,6 +803,7 @@ func TestRealtimeRejectedSettingsAreNotRetried(t *testing.T) {
 // account, which fails the same way on every reconnect, is reported once and
 // not retried.
 func TestRealtimePermanentErrorEventIsNotRetried(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		code      string
 		status    int
@@ -800,6 +834,7 @@ func TestRealtimePermanentErrorEventIsNotRetried(t *testing.T) {
 // TestRealtimeTransientErrorEventIsRetried checks a rate limit or exhausted
 // credits, which Sarvam closes with the same 1003 as a bad key, is retried.
 func TestRealtimeTransientErrorEventIsRetried(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		code   string
 		status int
@@ -824,6 +859,7 @@ func TestRealtimeTransientErrorEventIsRetried(t *testing.T) {
 // TestRealtimeUnsupportedPipelineRate checks a pipeline rate the endpoint does
 // not take is reported as a permanent invalid request, without connecting.
 func TestRealtimeUnsupportedPipelineRate(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{}
 	svc := rtService(f.start(t), func(c *RealtimeSTTConfig) { c.SampleRate = 0 })
 	res := rtRun(t, svc.StreamService, 44100, 200*time.Millisecond)
@@ -844,6 +880,7 @@ func TestRealtimeUnsupportedPipelineRate(t *testing.T) {
 // a drop is reopened on the new session, since Sarvam ignores a speech_end
 // whose speech_start went to the old one, and a closed one is not.
 func TestRealtimeReconnectReopensAManualTurn(t *testing.T) {
+	t.Parallel()
 	for _, closed := range []bool{false, true} {
 		f := &fakeRealtime{dropFirstAfter: 10}
 		svc := rtService(f.start(t), func(c *RealtimeSTTConfig) { c.Endpointing = RealtimeEndpointingManual })
@@ -865,6 +902,7 @@ func TestRealtimeReconnectReopensAManualTurn(t *testing.T) {
 // TestRealtimeAuthHeader checks the key goes out as Sarvam's subscription
 // header.
 func TestRealtimeAuthHeader(t *testing.T) {
+	t.Parallel()
 	endpoint, session := sttServer(t, nil)
 	c := newRealtimeConnector(RealtimeSTTConfig{APIKey: "test-key", URL: endpoint})
 	st, err := c.Connect(context.Background(), 16000)
@@ -880,6 +918,7 @@ func TestRealtimeAuthHeader(t *testing.T) {
 // TestRealtimeKeytermsReachTheConnection checks the keyterms are on the query
 // the endpoint receives.
 func TestRealtimeKeytermsReachTheConnection(t *testing.T) {
+	t.Parallel()
 	f := &fakeRealtime{}
 	rtRun(t, rtService(f.start(t), func(c *RealtimeSTTConfig) { c.Keyterms = []string{"New Delhi", "नाम"} }).StreamService,
 		8000, 100*time.Millisecond)
@@ -928,6 +967,7 @@ func rtRaw(t *testing.T, r stt.Result) map[string]any {
 // TestRealtimeInterimCarriesTheEvent checks an interim transcript carries the
 // partial event Sarvam sent.
 func TestRealtimeInterimCarriesTheEvent(t *testing.T) {
+	t.Parallel()
 	_, s := openRealtimeStream(t, &fakeRealtime{}, nil)
 	res := rtHandle(t, s,
 		map[string]any{"event": "transcript.partial", "utterance_idx": 7, "text": "हेलो", "language": "hi"},
@@ -946,6 +986,7 @@ func TestRealtimeInterimCarriesTheEvent(t *testing.T) {
 // one arriving after the utterance's end, reports where in the audio sent the
 // speech ended, and that a partial after the end stays interim.
 func TestRealtimeFinalCarriesWhereTheSpeechEnded(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		seconds float64
@@ -997,6 +1038,7 @@ func TestRealtimeFinalCarriesWhereTheSpeechEnded(t *testing.T) {
 // TestRealtimeConfidenceDefaultsToOne checks a transcript without a numeric
 // confidence reports full confidence, and one with a score keeps it.
 func TestRealtimeConfidenceDefaultsToOne(t *testing.T) {
+	t.Parallel()
 	_, s := openRealtimeStream(t, &fakeRealtime{}, nil)
 	res := rtHandle(t, s,
 		map[string]any{"event": "transcript.partial", "text": "hi"},
@@ -1016,6 +1058,7 @@ func TestRealtimeConfidenceDefaultsToOne(t *testing.T) {
 // TestRealtimeReconnectRestartsTheAudioPosition checks a new session's
 // speech-end position counts from its own start.
 func TestRealtimeReconnectRestartsTheAudioPosition(t *testing.T) {
+	t.Parallel()
 	c, first := openRealtimeStream(t, &fakeRealtime{}, nil)
 	rtSendSeconds(t, first, 3.0)
 	_ = first.Close()
