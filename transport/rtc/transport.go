@@ -602,15 +602,13 @@ func newOutput(conn *Connection, params transport.Params, closing *atomic.Bool, 
 	return out
 }
 
-// ProcessFrame drives the sender's lifecycle around the base output: start it on
-// the StartFrame so silence is already flowing before the first word, drop
-// anything queued on a barge-in, and stop it when the session ends.
 // StartWriting brings the sender up, so the outgoing track is running before the
 // base starts queueing audio for it.
 func (out *outputTransport) StartWriting(context.Context) error {
 	return out.startSending()
 }
 
+// ProcessFrame drops what is queued on a barge-in.
 func (out *outputTransport) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if err := out.BaseOutput.ProcessFrame(ctx, f, dir); err != nil {
 		return err
@@ -618,25 +616,33 @@ func (out *outputTransport) ProcessFrame(ctx context.Context, f frames.Frame, di
 	if dir != processor.Downstream {
 		return nil
 	}
-	switch f.(type) {
-	case *frames.InterruptionFrame:
+	if _, ok := f.(*frames.InterruptionFrame); ok {
 		out.discardQueued()
-	case *frames.EndFrame:
-		// The base output has handed over everything it had; let it play before
-		// the sender goes away, or the farewell loses its last words.
-		out.waitDrained(ctx)
-		out.stopSending()
-		out.disconnect(ctx)
-	case *frames.CancelFrame:
-		out.stopSending()
-		out.disconnect(ctx)
 	}
 	return nil
 }
 
+// StopWriting lets the audio the base output handed over play out, then stops
+// the sender and disconnects, before the base pushes the EndFrame on. Without
+// the wait the farewell would lose its last words.
+func (out *outputTransport) StopWriting(ctx context.Context, _ *frames.EndFrame) error {
+	out.waitDrained(ctx)
+	out.stopSending()
+	out.disconnect(ctx)
+	return nil
+}
+
+// CancelWriting stops the sender and disconnects, before the base pushes the
+// CancelFrame on.
+func (out *outputTransport) CancelWriting(ctx context.Context, _ *frames.CancelFrame) error {
+	out.stopSending()
+	out.disconnect(ctx)
+	return nil
+}
+
 // disconnect tells the client the bot has left and closes the connection, once.
-// It happens here rather than on the input, which sees the EndFrame first:
-// closing there would cut off the audio the output is still draining.
+// It happens on the output rather than on the input, which sees the EndFrame
+// first: closing there would cut off the audio the output is still draining.
 //
 // Closing the connection waits off the loop.
 func (out *outputTransport) disconnect(context.Context) {

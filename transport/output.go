@@ -190,6 +190,14 @@ func (bo *BaseOutput) queueOnLoop(ctx context.Context, f frames.Frame) error {
 // its outgoing media path.
 func (bo *BaseOutput) StartWriting(context.Context) error { return nil }
 
+// StopWriting is the default no-op; a concrete transport overrides it to end
+// its outgoing media path on a graceful end.
+func (bo *BaseOutput) StopWriting(context.Context, *frames.EndFrame) error { return nil }
+
+// CancelWriting is the default no-op; a concrete transport overrides it to end
+// its outgoing media path on a cancel.
+func (bo *BaseOutput) CancelWriting(context.Context, *frames.CancelFrame) error { return nil }
+
 // RegisterAudioDestination is the default no-op; a concrete transport overrides
 // it to open the outgoing stream a destination names.
 func (bo *BaseOutput) RegisterAudioDestination(context.Context, string) error { return nil }
@@ -260,16 +268,9 @@ func (bo *BaseOutput) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 	case *frames.StartFrame:
 		return bo.handleStart(ctx, f, dir)
 	case *frames.EndFrame:
-		// A graceful end delivers what is still due first: the audio queued, and
-		// the frames held for their timestamp, each at its time, so the last
-		// words of a goodbye reach the conversation and the transcripts ahead
-		// of the end. The EndFrame is pushed on once that is done, so the whole
-		// pipeline stops in order.
-		bo.eachSender(func(s *mediaSender) { s.stop(ctx, fr) })
-		return bo.PushFrame(ctx, f, dir)
+		return bo.handleEnd(ctx, fr, dir)
 	case *frames.CancelFrame:
-		bo.eachSender(func(s *mediaSender) { s.cancel(ctx) })
-		return bo.PushFrame(ctx, f, dir)
+		return bo.handleCancel(ctx, fr, dir)
 	case *frames.InterruptionFrame:
 		if err := bo.PushFrame(ctx, f, dir); err != nil {
 			return err
@@ -431,6 +432,31 @@ func (bo *BaseOutput) handleStart(ctx context.Context, f frames.Frame, dir proce
 	// Report ready only once the senders exist, so nothing released by it can
 	// queue audio for a stream that cannot carry it yet.
 	return bo.PushFrame(ctx, frames.NewOutputTransportReadyFrame(), processor.Upstream)
+}
+
+// handleEnd stops the output on a graceful end. What is still due is delivered
+// first: the audio queued, and the frames held for their timestamp, each at its
+// time, so the last words of a goodbye reach the conversation and the
+// transcripts ahead of the end. The transport then ends its own media path, and
+// only once it has is the EndFrame pushed on, so the whole pipeline stops in
+// order and nothing the transport sends as it ends races the pipeline's
+// teardown.
+func (bo *BaseOutput) handleEnd(ctx context.Context, f *frames.EndFrame, dir processor.Direction) error {
+	bo.eachSender(func(s *mediaSender) { s.stop(ctx, f) })
+	if err := bo.self.StopWriting(ctx, f); err != nil {
+		return err
+	}
+	return bo.PushFrame(ctx, f, dir)
+}
+
+// handleCancel cancels the senders, lets the transport end its media path, and
+// only then pushes the CancelFrame on.
+func (bo *BaseOutput) handleCancel(ctx context.Context, f *frames.CancelFrame, dir processor.Direction) error {
+	bo.eachSender(func(s *mediaSender) { s.cancel(ctx) })
+	if err := bo.self.CancelWriting(ctx, f); err != nil {
+		return err
+	}
+	return bo.PushFrame(ctx, f, dir)
 }
 
 // startStreaming opens the transport's own media path, then makes the transport

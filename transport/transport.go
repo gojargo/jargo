@@ -480,6 +480,16 @@ type OutputDriver interface {
 	// once it returns does it start the senders and report the transport ready.
 	// A transport with nothing to open leaves the default, which does nothing.
 	StartWriting(ctx context.Context) error
+	// StopWriting ends the transport's outgoing media path on a graceful end.
+	// The base calls it once the senders have delivered what was queued and
+	// stopped, and pushes the EndFrame on only after it returns, so whatever
+	// the transport sends as it ends (a hang-up, a disconnect) goes out while
+	// the pipeline is still running. The default does nothing.
+	StopWriting(ctx context.Context, f *frames.EndFrame) error
+	// CancelWriting ends the transport's outgoing media path on a cancel. The
+	// base calls it once the senders have been canceled, and pushes the
+	// CancelFrame on only after it returns. The default does nothing.
+	CancelWriting(ctx context.Context, f *frames.CancelFrame) error
 	// RegisterAudioDestination opens the outgoing stream a destination names,
 	// for a transport that serves more than one. It is called for each entry in
 	// Params.AudioOutDestinations when the transport starts, and a destination

@@ -12,6 +12,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** `transport.OutputDriver` gains `StopWriting` and
+  `CancelWriting`, which the base output calls on an end or a cancel once its
+  senders have stopped, and before it pushes the frame on. A transport ends its
+  outgoing media path there (a hang-up, a disconnect) rather than in
+  `ProcessFrame` after the frame has gone downstream. `transport.BaseOutput`
+  provides no-op defaults, so a transport that embeds it keeps compiling; one
+  that implements `OutputDriver` without it adds the two methods.
 - **AssemblyAI transcription runs in AssemblyAI's manual mode by default.**
   With the pipeline deciding the turns (`VADForceTurnEndpoint`, the default)
   and the default `assemblyai-stt-3-7-realtime-agent` model, the session opens
@@ -25,6 +32,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Websocket server, websocket client and WebRTC outputs** send what they
+  send as a call ends (the serializer's hang-up, the disconnect) before the
+  EndFrame or CancelFrame goes on downstream. Sent after it, the pipeline could
+  finish first, and the server transport then closed the socket without the
+  close frame, so the client saw the connection drop instead of a normal
+  closure. The websocket client's input disconnects as it stops reading, and
+  the local audio output closes its playback stream at cleanup.
 - **AssemblyAI** sends the audio held short of a whole chunk ahead of each
   ForceEndpoint, so the final covers the end of the turn; a tail under 20 ms
   (the shortest chunk AssemblyAI accepts) starts the next chunk instead. The

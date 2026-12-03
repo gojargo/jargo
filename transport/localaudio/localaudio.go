@@ -200,8 +200,7 @@ func newOutput(client *pulse.Client, params transport.Params) *outputTransport {
 	return out
 }
 
-// ProcessFrame drives the playback stream's lifecycle around the base output:
-// open it on start, drop buffered audio on a barge-in, and close it on end.
+// ProcessFrame drops the buffered audio on a barge-in.
 func (out *outputTransport) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if err := out.BaseOutput.ProcessFrame(ctx, f, dir); err != nil {
 		return err
@@ -209,15 +208,19 @@ func (out *outputTransport) ProcessFrame(ctx context.Context, f frames.Frame, di
 	if dir != processor.Downstream {
 		return nil
 	}
-	switch f.(type) {
-	case *frames.InterruptionFrame:
+	if _, ok := f.(*frames.InterruptionFrame); ok {
 		out.mu.Lock()
 		out.buf = nil
 		out.mu.Unlock()
-	case *frames.EndFrame, *frames.CancelFrame:
-		out.closeStream()
 	}
 	return nil
+}
+
+// Cleanup closes the playback stream once the base output has stopped.
+func (out *outputTransport) Cleanup(ctx context.Context) error {
+	err := out.BaseOutput.Cleanup(ctx)
+	out.closeStream()
+	return err
 }
 
 // StartWriting opens the playback stream, so the device is running before the
