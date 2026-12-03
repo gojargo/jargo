@@ -213,7 +213,7 @@ func (fm *FlowManager) CurrentNode() string {
 // CurrentContext returns the conversation as it stands.
 func (fm *FlowManager) CurrentContext() ([]frames.Message, error) {
 	if fm.aggs == nil {
-		return nil, errf(ErrFlow, "no aggregators available")
+		return nil, errf(ErrFlow, "No context aggregator available")
 	}
 	return fm.aggs.Context().Messages(), nil
 }
@@ -250,7 +250,7 @@ func (fm *FlowManager) Initialize(ctx context.Context, node *NodeConfig) error {
 		fm.mu.Lock()
 		fm.initialized = false
 		fm.mu.Unlock()
-		return wrapErr(ErrFlowInitialization, err)
+		return wrapErr(ErrFlowInitialization, err, "Failed to initialize flow: "+err.Error())
 	}
 	return nil
 }
@@ -271,8 +271,15 @@ func (fm *FlowManager) SetNode(ctx context.Context, node *NodeConfig) error {
 // setNode enters a node, reporting any failure against the node that failed.
 // via names the function whose call caused the move, if any.
 func (fm *FlowManager) setNode(ctx context.Context, id string, node *NodeConfig, via string) error {
+	fm.mu.Lock()
+	initialized := fm.initialized
+	fm.mu.Unlock()
+	if !initialized {
+		return errf(ErrFlowTransition, "FlowManager must be initialized first")
+	}
 	if err := fm.enterNode(ctx, id, node, via); err != nil {
-		return &flowError{kind: ErrFlow, msg: fmt.Sprintf("failed to set node %q", id), cause: err}
+		slog.ErrorContext(ctx, "flows: error setting node", "node", id, "err", err)
+		return wrapErr(ErrFlow, err, fmt.Sprintf("Failed to set node %s: %v", id, err))
 	}
 	return nil
 }
@@ -283,16 +290,11 @@ func (fm *FlowManager) setNode(ctx context.Context, id string, node *NodeConfig,
 // on entry, and runs the post-actions.
 func (fm *FlowManager) enterNode(ctx context.Context, id string, node *NodeConfig, via string) error {
 	fm.mu.Lock()
-	initialized := fm.initialized
 	// Whatever transition was pending belongs to the node being left. Clearing it
 	// here covers every way of arriving: the tool loop, which has already taken
 	// it, and a manual transition, which never had one.
 	fm.pending = nil
 	fm.mu.Unlock()
-
-	if !initialized {
-		return errf(ErrFlowTransition, "manager must be initialized first")
-	}
 
 	if err := validateNode(id, node); err != nil {
 		return err
@@ -614,7 +616,7 @@ func (fm *FlowManager) transitionFunc(fn NodeFunction) llm.FunctionCallHandler {
 		switch next {
 		case TransitionInYAML:
 			err := errf(ErrInvalidFunction, fmt.Sprintf(
-				"function %s returned TransitionInYAML, but this node was not built from a flow config, "+
+				"Function %s returned TransitionInYAML, but this node was not built from a flow config, "+
 					"so nothing can decide the transition; return a NodeConfig or nil", fn.Name))
 			slog.ErrorContext(ctx, "flows: function failed", "function", fn.Name, "err", err)
 			return params.Result(ctx, fmt.Sprintf(`{"status": "error", "error": %q}`, err.Error()), nil)
@@ -687,7 +689,7 @@ func validateNode(id string, node *NodeConfig) error {
 		return errf(ErrFlow, "node is nil")
 	}
 	if node.TaskMessages == nil {
-		return errf(ErrFlow, fmt.Sprintf("node %q is missing its TaskMessages", id))
+		return errf(ErrFlow, fmt.Sprintf("Node '%s' missing required 'task_messages' field", id))
 	}
 	for _, fn := range node.Functions {
 		if err := validateFunction(fn); err != nil {

@@ -241,7 +241,7 @@ func TestNodeRequiresTaskMessages(t *testing.T) {
 	if !errors.Is(err, ErrFlow) {
 		t.Errorf("SetNode(no TaskMessages) = %v, want ErrFlow", err)
 	}
-	if !strings.Contains(err.Error(), "TaskMessages") {
+	if !strings.Contains(err.Error(), "missing required 'task_messages' field") {
 		t.Errorf("error = %q, want it to name TaskMessages", err)
 	}
 	// An empty non-nil TaskMessages is a node that deliberately adds nothing.
@@ -1094,7 +1094,7 @@ func TestRegisteringANilActionHandlerIsRefused(t *testing.T) {
 	if !errors.Is(err, ErrAction) {
 		t.Fatalf("RegisterAction(nil) = %v, want ErrAction", err)
 	}
-	if !strings.Contains(err.Error(), "must not be nil") {
+	if !strings.Contains(err.Error(), "must be callable") {
 		t.Errorf("error = %q, want it to say the handler must not be nil", err)
 	}
 	if _, ok := fm.actions.registered("invalid"); ok {
@@ -1134,8 +1134,23 @@ func TestActionExecutionErrorsAreReported(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 	err = am.executeActions(context.Background(), []ActionConfig{{Type: "failing_action"}})
-	if !errors.Is(err, ErrAction) {
-		t.Errorf("a failing action = %v, want ErrAction", err)
+	if !errors.Is(err, ErrAction) || !errors.Is(err, errTestHandler) {
+		t.Errorf("a failing action = %v, want ErrAction caused by the handler's error", err)
+	}
+}
+
+func TestInvalidAction(t *testing.T) {
+	enq := newFakeEnq()
+	am := newActionManager(enq, enq, nil)
+
+	err := am.executeActions(context.Background(), []ActionConfig{{}})
+	if !errors.Is(err, ErrAction) || !strings.Contains(err.Error(), "missing required 'type' field") {
+		t.Errorf("an action with no type = %v, want an ErrAction saying the type is missing", err)
+	}
+
+	err = am.executeActions(context.Background(), []ActionConfig{{Type: "invalid"}})
+	if !errors.Is(err, ErrAction) || !strings.Contains(err.Error(), "No handler registered") {
+		t.Errorf("an unknown action = %v, want an ErrAction saying no handler is registered", err)
 	}
 }
 

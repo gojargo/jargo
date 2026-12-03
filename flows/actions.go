@@ -164,7 +164,7 @@ func (am *actionManager) runFunctionAction(fr *FunctionActionFrame) {
 // register records a handler for an action type.
 func (am *actionManager) register(actionType string, h ActionHandler) error {
 	if h == nil {
-		return errf(ErrAction, fmt.Sprintf("handler for %q must not be nil", actionType))
+		return errf(ErrAction, "Action handler must be callable")
 	}
 	am.mu.Lock()
 	am.names[actionType] = h
@@ -184,17 +184,17 @@ func (am *actionManager) registered(actionType string) (ActionHandler, bool) {
 // registerFromConfig registers the handler an action config carries, for a type
 // nothing has registered yet. An action that names an unregistered type and
 // brings no handler is a mistake worth reporting rather than skipping, since the
-// flow expects it to run.
+// flow expects it to run. An action with no type is left to fail when it runs.
 func (am *actionManager) registerFromConfig(a ActionConfig) error {
 	if a.Type == "" {
-		return errf(ErrAction, "action is missing its type")
+		return nil
 	}
 	if _, ok := am.registered(a.Type); ok {
 		return nil
 	}
 	if a.Handler == nil {
 		return errf(ErrAction, fmt.Sprintf(
-			"action %q is not registered: give it a handler or register one", a.Type))
+			"Action '%s' not registered. Provide handler in action config or register manually.", a.Type))
 	}
 	return am.register(a.Type, a.Handler)
 }
@@ -212,11 +212,11 @@ func (am *actionManager) executeActions(ctx context.Context, actions []ActionCon
 	previous := ""
 	for _, a := range actions {
 		if a.Type == "" {
-			return errf(ErrAction, "action is missing its type")
+			return errf(ErrAction, "Action missing required 'type' field")
 		}
 		h, ok := am.registered(a.Type)
 		if !ok {
-			return errf(ErrAction, fmt.Sprintf("no handler registered for action %q", a.Type))
+			return errf(ErrAction, "No handler registered for action type: "+a.Type)
 		}
 
 		am.mu.Lock()
@@ -236,7 +236,7 @@ func (am *actionManager) executeActions(ctx context.Context, actions []ActionCon
 			if started {
 				am.finishAction()
 			}
-			return errf(ErrAction, fmt.Sprintf("action %q failed: %v", a.Type, err))
+			return wrapErr(ErrAction, err, fmt.Sprintf("Failed to execute action %s: %v", a.Type, err))
 		}
 
 		previous = a.Type

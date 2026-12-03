@@ -84,6 +84,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   call that is entering the node ends, so a pipeline that stops while an
   action is in flight no longer leaves `Initialize`, `SetNode` or a
   transition blocked.
+- **Flows** errors read as the message alone, worded as the flow reports it
+  elsewhere ("Failed to set node checkout: Node 'checkout' missing required
+  'task_messages' field"), without the sentinel's text in front. A failing
+  action handler's error stays matchable with `errors.Is` through the
+  `ErrAction` it caused. `SetNode` before `Initialize` returns the
+  `ErrFlowTransition` itself rather than wrapped in a failure to set the node.
+  An action with no type no longer fails while the node registers its
+  actions: it fails when its list runs, so the actions ahead of it have run.
 
 ### Removed
 

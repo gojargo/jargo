@@ -109,7 +109,7 @@ type ContextStrategyConfig struct {
 // Validate reports whether the configuration is usable.
 func (c ContextStrategyConfig) Validate() error {
 	if c.Strategy == ContextStrategyResetWithSummary && c.SummaryPrompt == "" {
-		return errf(ErrFlow, "SummaryPrompt is required when using the reset-with-summary strategy")
+		return errf(ErrFlow, "summary_prompt is required when using RESET_WITH_SUMMARY strategy")
 	}
 	return nil
 }
