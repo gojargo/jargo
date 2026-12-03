@@ -93,9 +93,10 @@ A provider whose result carries more than text (one transcript per speaker of a
 diarized result, say) implements `SegmentRunner` instead, yielding the frames
 itself, and is built with `stt.NewSegmentRunner`.
 
-Segment STT emits no interim transcriptions. It still works with
-`WithTurnTaking()`, which gates on a *finalized* transcript, but start strategies
-that key on partial transcripts never fire, so turn starts fall back to VAD alone.
+Segment STT emits no interim transcriptions. It still works with the user
+aggregator's turn strategies, which wait for a *finalized* transcript before the
+LLM runs, but start strategies that key on partial transcripts never fire, so
+turn starts fall back to VAD alone.
 `chat.NewSTT` and `deepgram.NewSegmentedSTT` (Deepgram's pre-recorded API, one
 request per segment) are segment-based; `deepgram.NewSTT` streams.
 

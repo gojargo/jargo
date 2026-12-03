@@ -58,32 +58,30 @@ how the conversation accumulates across turns. See
 
 ## 4. Turn-taking
 
-Optional, but it is the difference between a demo and something usable:
+It is the difference between a demo and something usable: the bot waits for
+the user to really finish, and the user can interrupt it. The turn strategies run
+inside the user aggregator; give them a voice activity detector and the Smart
+Turn model:
 
 ```go
 vd, _ := vad.NewSilero()
 tr, _ := turn.NewSmartTurnV3()
 
 vadProc := vadproc.New(vadproc.Config{VAD: vd})
-turnsProc := turns.NewUserTurnProcessor(turns.Config{
+agg := aggregators.New(convo, aggregators.WithTurns(turns.Config{
     Strategies: turns.UserTurnStrategies{
         Start: turns.DefaultStartStrategies(),
         Stop: []turns.StopStrategy{
             turns.NewTurnAnalyzerStop(turns.TurnAnalyzerConfig{Analyzer: tr}),
         },
     },
-})
+}))
 ```
 
-Both constructors need the ONNX Runtime and return an error without it. Handle
-that by running without turn-taking rather than failing. The bot still works; it
-just falls back to STT endpointing and loses barge-in.
-
-When you add these, tell the aggregator to wait for them:
-
-```go
-agg := aggregators.New(convo, aggregators.WithTurnTaking())
-```
+Both models need the ONNX Runtime, and both constructors return an error without
+it. Left unconfigured, the aggregator builds these same default strategies
+itself, so a pipeline without the runtime fails to start and says why; see
+**[Turn-taking](../guides/turn-taking.md)** for running without a model.
 
 ## 5. Assemble
 
@@ -94,8 +92,7 @@ task := pipeline.NewWorker(pipeline.New(
     t.Input(),          // audio in
     vadProc,            // is the user speaking?
     stt,                // audio → text
-    turnsProc,          // has the user finished?
-    agg.User(),         // text → context, triggers the LLM
+    agg.User(),         // has the user finished? text → context, triggers the LLM
     llm,                // context → response tokens
     tts,                // tokens → audio
     t.Output(),         // audio out
@@ -115,9 +112,9 @@ Two placements are easy to get wrong:
 - **`agg.Assistant()` goes last, after the output transport.** Put it earlier and
   the context will record sentences the user never heard, because an interruption
   truncates the audio but not the text.
-- **`turnsProc` goes after `stt`, not next to `vadProc`.** It needs
-  transcriptions to decide a turn is over. It reaches the processors behind it by
-  pushing frames upstream.
+- **`agg.User()` goes after `stt`.** It needs the transcriptions to decide a
+  turn is over and to write what the user said. It reaches the processors behind
+  it (the transport, for barge-in) by pushing frames upstream.
 
 ## 6. Run
 

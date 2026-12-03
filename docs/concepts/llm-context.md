@@ -24,7 +24,10 @@ long-lived aggregate shared between the aggregators and the LLM service, and it
 convo.AddUserMessage("What's the weather?")
 convo.AddAssistantMessage("Sunny and 22 degrees.")
 msgs := convo.Messages()          // a copy
-n := convo.EstimatedTokens()
+
+// For logs and traces: inline images, audio and files are elided, and long
+// strings in provider-specific messages are cut short.
+logged := convo.Messages(frames.MessagesOptions{TruncateLargeValues: true})
 
 convo.SetSystem("You are terse.") // swap the prompt mid-conversation
 convo.SetTools(tools)             // change advertised tools
@@ -41,16 +44,32 @@ Chat-completions services (OpenAI and the OpenAI-compatible ones) send it as it
 stands, with or without tools. Rime's speech-to-speech service accepts `auto`
 and `none` only and refuses the rest. The other services do not read it.
 
-A `Message` is a role plus text, and optionally tool calls or tool results:
+A `Message` is a role plus its content, and optionally tool calls or tool
+results:
 
 ```go
 type Message struct {
-    Role        Role        // RoleSystem | RoleUser | RoleAssistant | RoleDeveloper
-    Text        string
-    ToolCalls   []ToolCall  // on an assistant message that requested tools
+    Role        Role          // RoleSystem | RoleUser | RoleAssistant | RoleDeveloper
+    Text        string        // plain text content
+    Content     []ContentPart // or content parts: text, images, audio, files
+    ToolCalls   []ToolCall    // on an assistant message that requested tools
     ToolResults []ToolResult
+    LLM         string        // set on a message in one provider's own format
+    Native      any           // that message, as the provider's adapter reads it
 }
 ```
+
+A message carries either `Text` or `Content`. Content parts are how images,
+audio and files travel with the words that go with them, and helpers build the
+common ones:
+
+```go
+msg := frames.CreateImageURLMessage(frames.RoleUser, url, "What is in this picture?")
+err := convo.AddAudioFramesMessage(audioFrames, "Transcribe this") // joined into one WAV
+```
+
+A file or image the provider refuses is removed from the conversation by the
+LLM service that sent it, so one bad attachment does not fail every later turn.
 
 ## The aggregator pair
 
@@ -76,9 +95,9 @@ flowchart LR
     style AggA fill:#dbeafe,stroke:#2563eb
 ```
 
-**`agg.User()` goes before the LLM.** It collects `TranscriptionFrame`s into a
-user message, appends it to the context, and emits an `LLMContextFrame`, which is
-what actually triggers the LLM.
+**`agg.User()` goes before the LLM.** It collects the `TranscriptionFrame`s of a
+user turn into a user message. When the turn ends it appends that message to the
+context and emits an `LLMContextFrame`, which is what actually triggers the LLM.
 
 **`agg.Assistant()` goes at the very end, after the output transport.** It
 collects the `TTSTextFrame`s the TTS service emits as it speaks, and appends them
@@ -92,45 +111,40 @@ user never heard.
 
 ## When the LLM runs
 
-Two modes, and the difference is worth understanding because it dominates how the
-bot feels.
+When the user's turn ends, which is what decides when the LLM runs, is up to the
+user aggregator's **turn strategies**. It runs a user turn controller with two
+chains: start strategies decide when the user has begun a turn (which also
+interrupts the bot), and stop strategies decide when the turn is over.
 
 ```mermaid
 flowchart TB
-    subgraph Default["default: STT endpointing"]
-        A1["TranscriptionFrame<br/>(final)"] --> A2["append user message"] --> A3["LLMContextFrame"]
-    end
+    S1["VADUserStartedSpeakingFrame<br/>or TranscriptionFrame"] --> S2{"start<br/>strategies"}
+    S2 -->|turn starts| S3["UserStartedSpeakingFrame<br/>+ InterruptionFrame"]
+    T1["VAD stop, transcripts"] --> T2{"stop<br/>strategies"}
+    T2 -->|turn ends| T3["append user message"] --> T4["LLMContextFrame"]
 
-    subgraph Turn["WithTurnTaking(): Smart Turn"]
-        B1["TranscriptionFrame<br/>(final)"] --> B2["held"]
-        B3["UserStoppedSpeakingFrame<br/><i>from UserTurnProcessor</i>"] --> B4{"transcript<br/>in hand?"}
-        B2 --> B4
-        B4 -->|yes| B5["LLMContextFrame"]
-        B4 -->|no| B6["keep waiting"]
-    end
-
-    style A3 fill:#dcfce7,stroke:#16a34a
-    style B5 fill:#dcfce7,stroke:#16a34a
+    style T4 fill:#dcfce7,stroke:#16a34a
 ```
 
-By default the turn ends when the STT provider finalizes a transcription. That is
-simple and provider-dependent: endpointing tuned for dictation tends to cut in
-while someone is still thinking.
-
-With `aggregators.WithTurnTaking()`, the turn instead ends when the
-`UserTurnProcessor` says so (a Smart Turn model looking at prosody, not just
-silence), gated on a finalized transcript being available:
+The defaults are VAD onset (with a transcription as a fallback for soft speech
+the VAD misses) to start, and the Smart Turn v3 model to stop: a pause the model
+rates as unfinished does not end the turn, and a finished one still waits for the
+transcript, so the LLM is never run on words that have not arrived. The VAD
+frames come from a `vadproc.Processor` after the input transport, or from the
+aggregator itself with `aggregators.WithVAD`:
 
 ```go
-agg := aggregators.New(convo, aggregators.WithTurnTaking())
+agg := aggregators.New(convo,
+    aggregators.WithVAD(aggregators.VADConfig{Analyzer: silero}),
+)
 
-pipeline.New(t.Input(), vadProc, stt, turnsProc,
-    agg.User(), llm, tts, t.Output(), agg.Assistant())
+pipeline.New(t.Input(), stt, agg.User(), llm, tts, t.Output(), agg.Assistant())
 ```
 
-The gate matters in both directions: end-of-turn without a transcript waits, and a
-transcript without end-of-turn waits. See
-**[Turn-taking](../guides/turn-taking.md)**.
+`aggregators.WithTurns(turns.Config{...})` replaces the strategies (for example
+`turns.NewSpeechTimeoutStop` to end turns on silence alone, without a model) and
+sets the stop timeout, the idle and waiting callbacks, and the mute strategies.
+See **[Turn-taking](../guides/turn-taking.md)**.
 
 ## Changing the context at runtime
 
@@ -197,32 +211,40 @@ where the model is reading.
 
 ## Long conversations
 
-A voice conversation grows until it hits the model's context window. Two
-mechanisms:
+A voice conversation grows until it hits the model's context window. The
+answer is **summarization**: older messages are replaced by a summary the LLM
+writes, while the most recent ones are kept verbatim. The cut never separates a
+tool call from its result, and a call still running stays out of the summary
+until its result arrives.
+
+To have it happen automatically, pass `aggregators.WithSummarization`. It runs
+when the estimated context size or the number of messages added since the last
+summary passes its threshold:
 
 ```go
-n := convo.EstimatedTokens()   // cheap check
+cfg := frames.NewAutoSummarizationConfig()   // the defaults
+cfg.MaxContextTokens = new(8000)              // estimated tokens
+cfg.MaxUnsummarizedMessages = new(20)         // or messages since the last summary
+cfg.SummaryConfig.MinMessagesAfterSummary = new(4)
 
-// Keep the 10 most recent messages; summarize everything older.
-changed, err := convo.Compact(ctx, 10,
-    func(ctx context.Context, prior string, dropped []frames.Message) (string, error) {
-        return summarize(ctx, prior, dropped)   // your LLM call
-    })
+agg := aggregators.New(convo, aggregators.WithSummarization(cfg))
 ```
 
-`Compact` cuts on a message boundary that keeps tool calls with their results, and
-threads the previous summary in as `prior` so summaries fold into each other
-rather than being rebuilt from nothing.
+Summarization runs beside the conversation, never in the path of a turn. The
+summary is generated by the pipeline's own LLM unless `SummaryConfig.LLM` names
+another one, which is how it is routed to a cheaper model.
 
-To have that happen automatically instead of on your own schedule, pass
-`aggregators.WithSummarization(cfg)`:
+To summarize on your own schedule instead (from a tool the model calls, say),
+push an `LLMSummarizeContextFrame`; the aggregator handles it whether or not
+automatic summarization is on:
 
 ```go
-agg := aggregators.New(convo,
-    aggregators.WithTurnTaking(),
-    aggregators.WithSummarization(aggregators.SummarizeConfig{ /* … */ }),
-)
+task.QueueFrame(frames.NewLLMSummarizeContextFrame())
 ```
+
+The estimate the token threshold uses is `align.EstimateContextTokens(convo)`:
+characters over four for text, a fixed cost per image, and the duration of
+audio.
 
 `SetRecall` is the related hook for retrieval: it injects long-term memory
 alongside the system prompt without touching the message list, which is how the
