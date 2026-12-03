@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -63,16 +64,18 @@ func runSpeechResults(t *testing.T, results [][]stt.Result) []string {
 // proposal each way, so whatever resolves them sees a turn that opens and
 // closes.
 func TestSpeechBoundariesGoOutInPairs(t *testing.T) {
-	got := runSpeechResults(t, [][]stt.Result{
-		{{Speech: stt.SpeechStarted}},
-		{{Text: "hello there", Final: true, EndOfTurn: true}},
-		{{Speech: stt.SpeechStopped}},
-	})
+	synctest.Test(t, func(t *testing.T) {
+		got := runSpeechResults(t, [][]stt.Result{
+			{{Speech: stt.SpeechStarted}},
+			{{Text: "hello there", Final: true, EndOfTurn: true}},
+			{{Speech: stt.SpeechStopped}},
+		})
 
-	want := []string{"started", "stopped"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("frames = %v, want %v", got, want)
-	}
+		want := []string{"started", "stopped"}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("frames = %v, want %v", got, want)
+		}
+	})
 }
 
 // TestSpeechBoundariesAreProposedNotAnnounced covers who decides. The provider
@@ -80,62 +83,70 @@ func TestSpeechBoundariesGoOutInPairs(t *testing.T) {
 // and ends, and whether the bot is barged in on, belongs to the turn strategies
 // this service recommends. So the service proposes and announces nothing.
 func TestSpeechBoundariesAreProposedNotAnnounced(t *testing.T) {
-	got := runSpeechResults(t, [][]stt.Result{
-		{{Speech: stt.SpeechStarted}},
-		{{Speech: stt.SpeechStopped}},
-	})
+	synctest.Test(t, func(t *testing.T) {
+		got := runSpeechResults(t, [][]stt.Result{
+			{{Speech: stt.SpeechStarted}},
+			{{Speech: stt.SpeechStopped}},
+		})
 
-	for _, f := range got {
-		if f == "announced" {
-			t.Error("the service announced the turn itself instead of proposing it")
+		for _, f := range got {
+			if f == "announced" {
+				t.Error("the service announced the turn itself instead of proposing it")
+			}
+			if f == "interrupted" {
+				t.Error("the service barged in itself instead of leaving it to the strategies")
+			}
 		}
-		if f == "interrupted" {
-			t.Error("the service barged in itself instead of leaving it to the strategies")
-		}
-	}
+	})
 }
 
 // TestSpeechStartIsReportedOnce covers a provider repeating itself. Only a
 // change is reported, so a second start does not stack up frames that the single
 // stop will not balance.
 func TestSpeechStartIsReportedOnce(t *testing.T) {
-	got := runSpeechResults(t, [][]stt.Result{
-		{{Speech: stt.SpeechStarted}},
-		{{Speech: stt.SpeechStarted}},
-		{{Speech: stt.SpeechStopped}},
-	})
+	synctest.Test(t, func(t *testing.T) {
+		got := runSpeechResults(t, [][]stt.Result{
+			{{Speech: stt.SpeechStarted}},
+			{{Speech: stt.SpeechStarted}},
+			{{Speech: stt.SpeechStopped}},
+		})
 
-	want := []string{"started", "stopped"}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("frames = %v, want %v: a repeated start was reported twice", got, want)
-	}
+		want := []string{"started", "stopped"}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("frames = %v, want %v: a repeated start was reported twice", got, want)
+		}
+	})
 }
 
 // TestSpeechStopWithoutAStartIsIgnored covers the other direction. A stop for
 // speech that never started here would close a turn the pipeline never opened.
 func TestSpeechStopWithoutAStartIsIgnored(t *testing.T) {
-	got := runSpeechResults(t, [][]stt.Result{
-		{{Speech: stt.SpeechStopped}},
-		{{Speech: stt.SpeechStopped}},
-	})
+	synctest.Test(t, func(t *testing.T) {
+		got := runSpeechResults(t, [][]stt.Result{
+			{{Speech: stt.SpeechStopped}},
+			{{Speech: stt.SpeechStopped}},
+		})
 
-	if len(got) != 0 {
-		t.Errorf("frames = %v, want none: no turn had been opened", got)
-	}
+		if len(got) != 0 {
+			t.Errorf("frames = %v, want none: no turn had been opened", got)
+		}
+	})
 }
 
 // TestATranscriptAloneReportsNoSpeech covers every provider that leaves
 // detection to the pipeline. Their results say nothing about speech boundaries,
 // and the service must not invent any.
 func TestATranscriptAloneReportsNoSpeech(t *testing.T) {
-	got := runSpeechResults(t, [][]stt.Result{
-		{{Text: "hel", Final: false}},
-		{{Text: "hello world", Final: true, EndOfTurn: true}},
-	})
+	synctest.Test(t, func(t *testing.T) {
+		got := runSpeechResults(t, [][]stt.Result{
+			{{Text: "hel", Final: false}},
+			{{Text: "hello world", Final: true, EndOfTurn: true}},
+		})
 
-	if len(got) != 0 {
-		t.Errorf("frames = %v, want none: this provider reports no speech boundaries", got)
-	}
+		if len(got) != 0 {
+			t.Errorf("frames = %v, want none: this provider reports no speech boundaries", got)
+		}
+	})
 }
 
 // TestSpeechBoundaryCanCarryText covers a result that is both: the boundary is
@@ -163,48 +174,50 @@ func TestSpeechBoundaryCanCarryText(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// A stop is only reported for speech that started, so the turn is
-			// opened first whenever the case under test does not open it.
-			results := [][]stt.Result{{tc.result}}
-			want := tc.want
-			if tc.result.Speech == stt.SpeechStopped {
-				results = [][]stt.Result{{{Speech: stt.SpeechStarted}}, {tc.result}}
-				want = append([]string{"started"}, want...)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				// A stop is only reported for speech that started, so the turn is
+				// opened first whenever the case under test does not open it.
+				results := [][]stt.Result{{tc.result}}
+				want := tc.want
+				if tc.result.Speech == stt.SpeechStopped {
+					results = [][]stt.Result{{{Speech: stt.SpeechStarted}}, {tc.result}}
+					want = append([]string{"started"}, want...)
+				}
 
-			conn := &fakeConnector{stream: &fakeStream{results: results}}
-			svc := stt.NewStream("FakeSTT", conn, 16000)
+				conn := &fakeConnector{stream: &fakeStream{results: results}}
+				svc := stt.NewStream("FakeSTT", conn, 16000)
 
-			var mu sync.Mutex
-			var seq []string
-			task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
-				ReachedDownstreamFilter: pipeline.AnyFrame,
-			})
-			event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+				var mu sync.Mutex
+				var seq []string
+				task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
+					ReachedDownstreamFilter: pipeline.AnyFrame,
+				})
+				event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+					mu.Lock()
+					defer mu.Unlock()
+					switch fr := f.(type) {
+					case *frames.ProposedUserStartedSpeakingFrame:
+						seq = append(seq, "started")
+					case *frames.ProposedUserStoppedSpeakingFrame:
+						seq = append(seq, "stopped")
+					case *frames.TranscriptionFrame:
+						seq = append(seq, fr.Text)
+					case *frames.InterimTranscriptionFrame:
+						seq = append(seq, fr.Text)
+					}
+				})
+				runDone := make(chan error, 1)
+				go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+				time.Sleep(300 * time.Millisecond)
+				task.StopWhenDone()
+				<-runDone
+
 				mu.Lock()
 				defer mu.Unlock()
-				switch fr := f.(type) {
-				case *frames.ProposedUserStartedSpeakingFrame:
-					seq = append(seq, "started")
-				case *frames.ProposedUserStoppedSpeakingFrame:
-					seq = append(seq, "stopped")
-				case *frames.TranscriptionFrame:
-					seq = append(seq, fr.Text)
-				case *frames.InterimTranscriptionFrame:
-					seq = append(seq, fr.Text)
+				if !reflect.DeepEqual(seq, want) {
+					t.Errorf("frames = %v, want %v", seq, want)
 				}
 			})
-			runDone := make(chan error, 1)
-			go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-			time.Sleep(300 * time.Millisecond)
-			task.StopWhenDone()
-			<-runDone
-
-			mu.Lock()
-			defer mu.Unlock()
-			if !reflect.DeepEqual(seq, want) {
-				t.Errorf("frames = %v, want %v", seq, want)
-			}
 		})
 	}
 }

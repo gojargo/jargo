@@ -5,6 +5,7 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -83,113 +84,121 @@ func streamAudio(t *testing.T, usable bool) int64 {
 }
 
 func TestAudioIsTranscribedWhileTheServiceIsHealthy(t *testing.T) {
-	if got := streamAudio(t, true); got != 2 {
-		t.Errorf("sent %d chunks, want 2", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if got := streamAudio(t, true); got != 2 {
+			t.Errorf("sent %d chunks, want 2", got)
+		}
+	})
 }
 
 func TestAudioIsDroppedOnceTheServiceIsUnusable(t *testing.T) {
-	if got := streamAudio(t, false); got != 0 {
-		t.Errorf("sent %d chunks, want 0", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if got := streamAudio(t, false); got != 0 {
+			t.Errorf("sent %d chunks, want 0", got)
+		}
+	})
 }
 
 func TestSegmentIsDroppedOnceTheServiceIsUnusable(t *testing.T) {
-	tr := &fakeTranscriber{text: "never asked", got: make(chan []byte, 1)}
-	svc := stt.NewSegment("CountingSegmentSTT", tr, 16000)
-	// The exact bytes are what this test is about, so the segment is sent as it
-	// was cut rather than padded.
-	svc.SetTrailingSilence(0)
-	svc.SetUsable(context.Background(), false)
+	synctest.Test(t, func(t *testing.T) {
+		tr := &fakeTranscriber{text: "never asked", got: make(chan []byte, 1)}
+		svc := stt.NewSegment("CountingSegmentSTT", tr, 16000)
+		// The exact bytes are what this test is about, so the segment is sent as it
+		// was cut rather than padded.
+		svc.SetTrailingSilence(0)
+		svc.SetUsable(context.Background(), false)
 
-	stopped := make(chan struct{}, 1)
-	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		if _, ok := f.(*frames.VADUserStoppedSpeakingFrame); ok {
-			select {
-			case stopped <- struct{}{}:
-			default:
+		stopped := make(chan struct{}, 1)
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if _, ok := f.(*frames.VADUserStoppedSpeakingFrame); ok {
+				select {
+				case stopped <- struct{}{}:
+				default:
+				}
 			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0, time.Time{}))
+		task.QueueFrame(frames.NewInputAudioRawFrame([]byte{1, 2, 3, 4}, 16000, 1))
+		task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0, time.Time{}))
+
+		select {
+		case <-stopped:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the turn never finished")
 		}
+
+		select {
+		case audio := <-tr.got:
+			t.Fatalf("the transcriber was asked for % x", audio)
+		case <-time.After(200 * time.Millisecond):
+		}
+
+		task.StopWhenDone()
+		<-runDone
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0, time.Time{}))
-	task.QueueFrame(frames.NewInputAudioRawFrame([]byte{1, 2, 3, 4}, 16000, 1))
-	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0, time.Time{}))
-
-	select {
-	case <-stopped:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the turn never finished")
-	}
-
-	select {
-	case audio := <-tr.got:
-		t.Fatalf("the transcriber was asked for % x", audio)
-	case <-time.After(200 * time.Millisecond):
-	}
-
-	task.StopWhenDone()
-	<-runDone
 }
 
 func TestABufferedSegmentIsReleasedRatherThanKept(t *testing.T) {
-	// A service that cannot transcribe must not go on accumulating the audio it
-	// will never be asked about.
-	tr := &fakeTranscriber{text: "spoken", got: make(chan []byte, 2)}
-	svc := stt.NewSegment("CountingSegmentSTT", tr, 16000)
-	// The exact bytes are what this test is about, so the segment is sent as it
-	// was cut rather than padded.
-	svc.SetTrailingSilence(0)
-	ctx := context.Background()
-	svc.SetUsable(ctx, false)
+	synctest.Test(t, func(t *testing.T) {
+		// A service that cannot transcribe must not go on accumulating the audio it
+		// will never be asked about.
+		tr := &fakeTranscriber{text: "spoken", got: make(chan []byte, 2)}
+		svc := stt.NewSegment("CountingSegmentSTT", tr, 16000)
+		// The exact bytes are what this test is about, so the segment is sent as it
+		// was cut rather than padded.
+		svc.SetTrailingSilence(0)
+		ctx := context.Background()
+		svc.SetUsable(ctx, false)
 
-	transcribed := make(chan struct{}, 1)
-	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		if _, ok := f.(*frames.TranscriptionFrame); ok {
-			select {
-			case transcribed <- struct{}{}:
-			default:
+		transcribed := make(chan struct{}, 1)
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if _, ok := f.(*frames.TranscriptionFrame); ok {
+				select {
+				case transcribed <- struct{}{}:
+				default:
+				}
 			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		dropped := []byte{9, 9, 9, 9}
+		task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0, time.Time{}))
+		task.QueueFrame(frames.NewInputAudioRawFrame(dropped, 16000, 1))
+		task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0, time.Time{}))
+		time.Sleep(200 * time.Millisecond)
+
+		// Brought back, the next turn carries its own audio alone.
+		svc.SetUsable(ctx, true)
+		kept := []byte{1, 2, 3, 4}
+		task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0, time.Time{}))
+		task.QueueFrame(frames.NewInputAudioRawFrame(kept, 16000, 1))
+		task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0, time.Time{}))
+
+		select {
+		case got := <-tr.got:
+			if !bytes.Equal(got, kept) {
+				t.Fatalf("transcriber audio = % x, want % x", got, kept)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the service never transcribed the turn it could work on")
 		}
+
+		select {
+		case <-transcribed:
+		case <-time.After(3 * time.Second):
+			t.Fatal("no transcript reached the pipeline")
+		}
+		task.StopWhenDone()
+		<-runDone
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	dropped := []byte{9, 9, 9, 9}
-	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0, time.Time{}))
-	task.QueueFrame(frames.NewInputAudioRawFrame(dropped, 16000, 1))
-	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0, time.Time{}))
-	time.Sleep(200 * time.Millisecond)
-
-	// Brought back, the next turn carries its own audio alone.
-	svc.SetUsable(ctx, true)
-	kept := []byte{1, 2, 3, 4}
-	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0, time.Time{}))
-	task.QueueFrame(frames.NewInputAudioRawFrame(kept, 16000, 1))
-	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0, time.Time{}))
-
-	select {
-	case got := <-tr.got:
-		if !bytes.Equal(got, kept) {
-			t.Fatalf("transcriber audio = % x, want % x", got, kept)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the service never transcribed the turn it could work on")
-	}
-
-	select {
-	case <-transcribed:
-	case <-time.After(3 * time.Second):
-		t.Fatal("no transcript reached the pipeline")
-	}
-	task.StopWhenDone()
-	<-runDone
 }

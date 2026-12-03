@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -304,21 +305,23 @@ func TestStreamServiceStopsRedialingAnInstantlyFailingSession(t *testing.T) {
 
 // Shutting the pipeline down is not a dropped session, so nothing is reopened.
 func TestStreamServiceDoesNotReopenOnShutdown(t *testing.T) {
-	conn := &scriptedConnector{}
-	c := newCollector()
-	svc := stt.NewStream("FakeSTT", conn, 16000)
-	stop := runService(t, svc, c)
+	synctest.Test(t, func(t *testing.T) {
+		conn := &scriptedConnector{}
+		c := newCollector()
+		svc := stt.NewStream("FakeSTT", conn, 16000)
+		stop := runService(t, svc, c)
 
-	c.wait(t, "the session to open", func() bool { return conn.Dials() == 1 })
-	stop()
-	time.Sleep(100 * time.Millisecond)
+		c.wait(t, "the session to open", func() bool { return conn.Dials() == 1 })
+		stop()
+		time.Sleep(100 * time.Millisecond)
 
-	if got := conn.Dials(); got != 1 {
-		t.Errorf("dialed %d times, want 1: shutting down is not a drop to recover from", got)
-	}
-	if got := c.errorFrames(); len(got) != 0 {
-		t.Errorf("reported %d errors, want none for a shutdown we asked for", len(got))
-	}
+		if got := conn.Dials(); got != 1 {
+			t.Errorf("dialed %d times, want 1: shutting down is not a drop to recover from", got)
+		}
+		if got := c.errorFrames(); len(got) != 0 {
+			t.Errorf("reported %d errors, want none for a shutdown we asked for", len(got))
+		}
+	})
 }
 
 func equal(a, b []string) bool {

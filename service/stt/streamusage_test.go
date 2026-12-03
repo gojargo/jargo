@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -145,70 +146,78 @@ func sameEvents(got, want []any) bool {
 // reported ahead of it, so the span it closes carries it, and what was reported
 // is not reported again.
 func TestStreamServiceReportsUsageAheadOfEachFinalTranscript(t *testing.T) {
-	r := startUsageRun(t, true)
-	r.sendAudio(t, 1)
-	r.sendAudio(t, 0.5)
-	r.transcribe(t, "one")
-	r.sendAudio(t, 0.5)
-	r.transcribe(t, "two")
-	if got, want := r.stop(), []any{1.5, "one", 0.5, "two"}; !sameEvents(got, want) {
-		t.Errorf("reached the end %v, want %v", got, want)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		r := startUsageRun(t, true)
+		r.sendAudio(t, 1)
+		r.sendAudio(t, 0.5)
+		r.transcribe(t, "one")
+		r.sendAudio(t, 0.5)
+		r.transcribe(t, "two")
+		if got, want := r.stop(), []any{1.5, "one", 0.5, "two"}; !sameEvents(got, want) {
+			t.Errorf("reached the end %v, want %v", got, want)
+		}
+	})
 }
 
 // The audio no final transcript reported is reported when the pipeline stops.
 func TestStreamServiceStopFlushesTrailingUsage(t *testing.T) {
-	r := startUsageRun(t, true)
-	r.sendAudio(t, 1)
-	r.transcribe(t, "one")
-	r.sendAudio(t, 0.5)
-	if got, want := r.stop(), []any{1.0, "one", 0.5}; !sameEvents(got, want) {
-		t.Errorf("reached the end %v, want %v", got, want)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		r := startUsageRun(t, true)
+		r.sendAudio(t, 1)
+		r.transcribe(t, "one")
+		r.sendAudio(t, 0.5)
+		if got, want := r.stop(), []any{1.0, "one", 0.5}; !sameEvents(got, want) {
+			t.Errorf("reached the end %v, want %v", got, want)
+		}
+	})
 }
 
 // With usage metrics off, nothing is reported.
 func TestStreamServiceUsageMetricsOffReportsNothing(t *testing.T) {
-	r := startUsageRun(t, false)
-	r.sendAudio(t, 1)
-	r.transcribe(t, "one")
-	r.sendAudio(t, 0.5)
-	if got, want := r.stop(), []any{"one"}; !sameEvents(got, want) {
-		t.Errorf("reached the end %v, want %v", got, want)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		r := startUsageRun(t, false)
+		r.sendAudio(t, 1)
+		r.transcribe(t, "one")
+		r.sendAudio(t, 0.5)
+		if got, want := r.stop(), []any{"one"}; !sameEvents(got, want) {
+			t.Errorf("reached the end %v, want %v", got, want)
+		}
+	})
 }
 
 // The usage reported ahead of a final transcript lands on the transcription
 // span that transcript closes.
 func TestStreamServiceSpanCarriesItsUsage(t *testing.T) {
-	rec := tracetest.NewSpanRecorder()
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
-	prev := otel.GetTracerProvider()
-	otel.SetTracerProvider(tp)
-	defer otel.SetTracerProvider(prev)
+	synctest.Test(t, func(t *testing.T) {
+		rec := tracetest.NewSpanRecorder()
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
+		prev := otel.GetTracerProvider()
+		otel.SetTracerProvider(tp)
+		defer otel.SetTracerProvider(prev)
 
-	r := startUsageRunTraced(t, false, true)
-	r.sendAudio(t, 1)
-	r.sendAudio(t, 0.5)
-	r.transcribe(t, "one")
-	r.stop()
+		r := startUsageRunTraced(t, false, true)
+		r.sendAudio(t, 1)
+		r.sendAudio(t, 0.5)
+		r.transcribe(t, "one")
+		r.stop()
 
-	var span sdktrace.ReadOnlySpan
-	for _, s := range rec.Ended() {
-		if s.Name() == "stt" {
-			span = s
-		}
-	}
-	if span == nil {
-		t.Fatal("no stt span recorded")
-	}
-	for _, kv := range span.Attributes() {
-		if kv.Key == "metrics.audio_seconds" {
-			if got := kv.Value.AsFloat64(); got != 1.5 {
-				t.Errorf("metrics.audio_seconds = %v, want 1.5", got)
+		var span sdktrace.ReadOnlySpan
+		for _, s := range rec.Ended() {
+			if s.Name() == "stt" {
+				span = s
 			}
-			return
 		}
-	}
-	t.Error("the span carries no metrics.audio_seconds")
+		if span == nil {
+			t.Fatal("no stt span recorded")
+		}
+		for _, kv := range span.Attributes() {
+			if kv.Key == "metrics.audio_seconds" {
+				if got := kv.Value.AsFloat64(); got != 1.5 {
+					t.Errorf("metrics.audio_seconds = %v, want 1.5", got)
+				}
+				return
+			}
+		}
+		t.Error("the span carries no metrics.audio_seconds")
+	})
 }

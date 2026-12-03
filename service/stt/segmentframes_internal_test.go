@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
@@ -51,43 +52,47 @@ func segmentPushes(s *SegmentService) func() []frames.Frame {
 // two transcripts included, and each transcript without a speaker is finalized.
 func TestSegmentKeepsFrameOrderAroundOtherFrames(t *testing.T) {
 	t.Parallel()
-	first := frames.NewTranscriptionFrame("Hi.", "", "")
-	failure := frames.NewErrorFrame("boom")
-	second := frames.NewTranscriptionFrame("Hello.", "", "")
-	svc := NewSegmentRunner("RunnerSTT", &yieldingRunner{frames: []frames.Frame{first, failure, second}}, 16000)
-	pushed := segmentPushes(svc)
+	synctest.Test(t, func(t *testing.T) {
+		first := frames.NewTranscriptionFrame("Hi.", "", "")
+		failure := frames.NewErrorFrame("boom")
+		second := frames.NewTranscriptionFrame("Hello.", "", "")
+		svc := NewSegmentRunner("RunnerSTT", &yieldingRunner{frames: []frames.Frame{first, failure, second}}, 16000)
+		pushed := segmentPushes(svc)
 
-	svc.pushSegmentFrames(t.Context(), svc.RunSTT()(t.Context(), make([]byte, 320), 16000))
+		svc.pushSegmentFrames(t.Context(), svc.RunSTT()(t.Context(), make([]byte, 320), 16000))
 
-	got := pushed()
-	if len(got) != 3 || got[0] != frames.Frame(first) || got[2] != frames.Frame(second) {
-		t.Fatalf("pushed %v, want the first transcript, the error, then the second", got)
-	}
-	if ef, ok := got[1].(*frames.ErrorFrame); !ok || ef.Error != "boom" {
-		t.Fatalf("pushed %v between the transcripts, want the error", got[1])
-	}
-	if !first.Finalized || !second.Finalized {
-		t.Errorf("finalized %v and %v, want both", first.Finalized, second.Finalized)
-	}
+		got := pushed()
+		if len(got) != 3 || got[0] != frames.Frame(first) || got[2] != frames.Frame(second) {
+			t.Fatalf("pushed %v, want the first transcript, the error, then the second", got)
+		}
+		if ef, ok := got[1].(*frames.ErrorFrame); !ok || ef.Error != "boom" {
+			t.Fatalf("pushed %v between the transcripts, want the error", got[1])
+		}
+		if !first.Finalized || !second.Finalized {
+			t.Errorf("finalized %v and %v, want both", first.Finalized, second.Finalized)
+		}
+	})
 }
 
 // A transcript with no speaker has nothing to wait for: it is pushed before the
 // run goes on.
 func TestSegmentPushesAnUnlabelledTranscriptWithoutWaiting(t *testing.T) {
 	t.Parallel()
-	transcript := frames.NewTranscriptionFrame("Hello.", "", "")
-	runner := &yieldingRunner{frames: []frames.Frame{transcript}}
-	svc := NewSegmentRunner("RunnerSTT", runner, 16000)
-	pushed := segmentPushes(svc)
-	var beforeResume []frames.Frame
-	runner.after = func(frames.Frame) { beforeResume = pushed() }
+	synctest.Test(t, func(t *testing.T) {
+		transcript := frames.NewTranscriptionFrame("Hello.", "", "")
+		runner := &yieldingRunner{frames: []frames.Frame{transcript}}
+		svc := NewSegmentRunner("RunnerSTT", runner, 16000)
+		pushed := segmentPushes(svc)
+		var beforeResume []frames.Frame
+		runner.after = func(frames.Frame) { beforeResume = pushed() }
 
-	svc.pushSegmentFrames(t.Context(), svc.RunSTT()(t.Context(), make([]byte, 320), 16000))
+		svc.pushSegmentFrames(t.Context(), svc.RunSTT()(t.Context(), make([]byte, 320), 16000))
 
-	if len(beforeResume) != 1 || beforeResume[0] != frames.Frame(transcript) {
-		t.Fatalf("pushed %v before the run resumed, want the transcript", beforeResume)
-	}
-	if !transcript.Finalized {
-		t.Error("the transcript was not finalized")
-	}
+		if len(beforeResume) != 1 || beforeResume[0] != frames.Frame(transcript) {
+			t.Fatalf("pushed %v before the run resumed, want the transcript", beforeResume)
+		}
+		if !transcript.Finalized {
+			t.Error("the transcript was not finalized")
+		}
+	})
 }

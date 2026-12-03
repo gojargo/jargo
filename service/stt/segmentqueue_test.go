@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -87,101 +88,109 @@ func runSegments(t *testing.T, svc *stt.SegmentService, fs []frames.Frame) []str
 // pending, as a streaming one does not: audio sent after the VAD stop reaches
 // the end of the pipeline before the segment's transcript does.
 func TestAudioKeepsFlowingWhileASegmentIsTranscribed(t *testing.T) {
-	svc := stt.NewSegment("FakeSegmentSTT", &slowTranscriber{delay: 200 * time.Millisecond}, 16000)
-	svc.SetTrailingSilence(0)
+	synctest.Test(t, func(t *testing.T) {
+		svc := stt.NewSegment("FakeSegmentSTT", &slowTranscriber{delay: 200 * time.Millisecond}, 16000)
+		svc.SetTrailingSilence(0)
 
-	pcm := make([]byte, 960)
-	fs := segmentFrames(pcm)
-	for range 3 {
-		fs = append(fs, frames.NewInputAudioRawFrame(pcm, 16000, 1))
-	}
-	seen := runSegments(t, svc, fs)
+		pcm := make([]byte, 960)
+		fs := segmentFrames(pcm)
+		for range 3 {
+			fs = append(fs, frames.NewInputAudioRawFrame(pcm, 16000, 1))
+		}
+		seen := runSegments(t, svc, fs)
 
-	want := []string{"audio", "audio", "audio", "audio", "segment 1"}
-	if fmt.Sprint(seen) != fmt.Sprint(want) {
-		t.Fatalf("frames = %q, want %q", seen, want)
-	}
+		want := []string{"audio", "audio", "audio", "audio", "segment 1"}
+		if fmt.Sprint(seen) != fmt.Sprint(want) {
+			t.Fatalf("frames = %q, want %q", seen, want)
+		}
+	})
 }
 
 // Segments are transcribed one at a time in the order they were cut, and a
 // graceful stop transcribes what is still queued before the service stops.
 func TestSegmentsAreTranscribedInOrderAndFlushedOnStop(t *testing.T) {
-	svc := stt.NewSegment("FakeSegmentSTT", &slowTranscriber{delay: 50 * time.Millisecond}, 16000)
-	svc.SetTrailingSilence(0)
+	synctest.Test(t, func(t *testing.T) {
+		svc := stt.NewSegment("FakeSegmentSTT", &slowTranscriber{delay: 50 * time.Millisecond}, 16000)
+		svc.SetTrailingSilence(0)
 
-	pcm := []byte{1, 2, 3, 4}
-	var fs []frames.Frame
-	for range 3 {
-		fs = append(fs, segmentFrames(pcm)...)
-	}
-	var transcripts []string
-	for _, s := range runSegments(t, svc, fs) {
-		if s != "audio" {
-			transcripts = append(transcripts, s)
+		pcm := []byte{1, 2, 3, 4}
+		var fs []frames.Frame
+		for range 3 {
+			fs = append(fs, segmentFrames(pcm)...)
 		}
-	}
+		var transcripts []string
+		for _, s := range runSegments(t, svc, fs) {
+			if s != "audio" {
+				transcripts = append(transcripts, s)
+			}
+		}
 
-	want := []string{"segment 1", "segment 2", "segment 3"}
-	if fmt.Sprint(transcripts) != fmt.Sprint(want) {
-		t.Fatalf("transcripts = %q, want %q", transcripts, want)
-	}
+		want := []string{"segment 1", "segment 2", "segment 3"}
+		if fmt.Sprint(transcripts) != fmt.Sprint(want) {
+			t.Fatalf("transcripts = %q, want %q", transcripts, want)
+		}
+	})
 }
 
 // Audio from before the VAD reported the speech is kept, up to a second of it,
 // because the VAD reports the start of speech a little after it began.
 func TestASegmentStartsWithTheSecondBeforeTheVAD(t *testing.T) {
-	tr := &slowTranscriber{}
-	svc := stt.NewSegment("FakeSegmentSTT", tr, 16000)
-	svc.SetTrailingSilence(0)
+	synctest.Test(t, func(t *testing.T) {
+		tr := &slowTranscriber{}
+		svc := stt.NewSegment("FakeSegmentSTT", tr, 16000)
+		svc.SetTrailingSilence(0)
 
-	// 1.5 s of audio before the VAD start: only the last second is kept.
-	before := make([]byte, 48000)
-	for i := range before {
-		before[i] = byte(i / 16000)
-	}
-	speech := []byte{9, 9, 9, 9}
-	runSegments(t, svc, []frames.Frame{
-		frames.NewInputAudioRawFrame(before, 16000, 1),
-		frames.NewVADUserStartedSpeakingFrame(0, time.Time{}),
-		frames.NewInputAudioRawFrame(speech, 16000, 1),
-		frames.NewVADUserStoppedSpeakingFrame(0, time.Time{}),
+		// 1.5 s of audio before the VAD start: only the last second is kept.
+		before := make([]byte, 48000)
+		for i := range before {
+			before[i] = byte(i / 16000)
+		}
+		speech := []byte{9, 9, 9, 9}
+		runSegments(t, svc, []frames.Frame{
+			frames.NewInputAudioRawFrame(before, 16000, 1),
+			frames.NewVADUserStartedSpeakingFrame(0, time.Time{}),
+			frames.NewInputAudioRawFrame(speech, 16000, 1),
+			frames.NewVADUserStoppedSpeakingFrame(0, time.Time{}),
+		})
+
+		tr.mu.Lock()
+		defer tr.mu.Unlock()
+		if len(tr.got) != 1 {
+			t.Fatalf("transcribed %d segments, want 1", len(tr.got))
+		}
+		want := append(append([]byte(nil), before[len(before)-32000:]...), speech...)
+		if !bytes.Equal(tr.got[0], want) {
+			t.Fatalf("segment is %d bytes, want the last second before the VAD plus the speech (%d)",
+				len(tr.got[0]), len(want))
+		}
 	})
-
-	tr.mu.Lock()
-	defer tr.mu.Unlock()
-	if len(tr.got) != 1 {
-		t.Fatalf("transcribed %d segments, want 1", len(tr.got))
-	}
-	want := append(append([]byte(nil), before[len(before)-32000:]...), speech...)
-	if !bytes.Equal(tr.got[0], want) {
-		t.Fatalf("segment is %d bytes, want the last second before the VAD plus the speech (%d)",
-			len(tr.got[0]), len(want))
-	}
 }
 
 // A segment is cut by the VAD alone: the turn frames that follow it play no
 // part, so a turn strategy waiting on the transcript is not waiting on itself.
 func TestASegmentIsTranscribedWithoutTheTurnEnding(t *testing.T) {
-	tr := &fakeTranscriber{text: "heard", got: make(chan []byte, 1)}
-	svc := stt.NewSegment("FakeSegmentSTT", tr, 16000)
-	svc.SetTrailingSilence(0)
+	synctest.Test(t, func(t *testing.T) {
+		tr := &fakeTranscriber{text: "heard", got: make(chan []byte, 1)}
+		svc := stt.NewSegment("FakeSegmentSTT", tr, 16000)
+		svc.SetTrailingSilence(0)
 
-	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-	defer func() {
-		task.StopWhenDone()
-		<-runDone
-	}()
-	for _, f := range segmentFrames([]byte{1, 2, 3, 4}) {
-		task.QueueFrame(f)
-	}
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		defer func() {
+			task.StopWhenDone()
+			<-runDone
+		}()
+		for _, f := range segmentFrames([]byte{1, 2, 3, 4}) {
+			task.QueueFrame(f)
+		}
 
-	select {
-	case <-tr.got:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the segment was not transcribed on the VAD stop")
-	}
+		select {
+		case <-tr.got:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the segment was not transcribed on the VAD stop")
+		}
+	})
 }
 
 // finalizedOf runs svc, hands the worker to feed, stops the pipeline gracefully,
@@ -225,48 +234,54 @@ func queueAll(task *pipeline.Worker, fs []frames.Frame) {
 
 // A transcript whose segment is the latest is finalized.
 func TestATranscriptIsFinalizedWhenItsSegmentIsTheLatest(t *testing.T) {
-	svc := stt.NewSegment("FakeSegmentSTT", &slowTranscriber{delay: 50 * time.Millisecond}, 16000)
-	svc.SetTrailingSilence(0)
+	synctest.Test(t, func(t *testing.T) {
+		svc := stt.NewSegment("FakeSegmentSTT", &slowTranscriber{delay: 50 * time.Millisecond}, 16000)
+		svc.SetTrailingSilence(0)
 
-	got := finalizedOf(t, svc, func(task *pipeline.Worker) { queueAll(task, segmentFrames([]byte{1, 2, 3, 4})) })
-	if fmt.Sprint(got) != "[true]" {
-		t.Fatalf("finalized = %v, want [true]", got)
-	}
+		got := finalizedOf(t, svc, func(task *pipeline.Worker) { queueAll(task, segmentFrames([]byte{1, 2, 3, 4})) })
+		if fmt.Sprint(got) != "[true]" {
+			t.Fatalf("finalized = %v, want [true]", got)
+		}
+	})
 }
 
 // Segments are transcribed in order, so an earlier one can finish after the
 // user's next stop; its transcript is then not finalized.
 func TestTranscriptsOfSegmentsSpokenPastAreNotFinalized(t *testing.T) {
-	svc := stt.NewSegment("FakeSegmentSTT", &slowTranscriber{delay: 200 * time.Millisecond}, 16000)
-	svc.SetTrailingSilence(0)
+	synctest.Test(t, func(t *testing.T) {
+		svc := stt.NewSegment("FakeSegmentSTT", &slowTranscriber{delay: 200 * time.Millisecond}, 16000)
+		svc.SetTrailingSilence(0)
 
-	pcm := []byte{1, 2, 3, 4}
-	got := finalizedOf(t, svc, func(task *pipeline.Worker) {
-		for range 3 {
-			queueAll(task, segmentFrames(pcm))
+		pcm := []byte{1, 2, 3, 4}
+		got := finalizedOf(t, svc, func(task *pipeline.Worker) {
+			for range 3 {
+				queueAll(task, segmentFrames(pcm))
+			}
+		})
+		if fmt.Sprint(got) != "[false false true]" {
+			t.Fatalf("finalized = %v, want [false false true]", got)
 		}
 	})
-	if fmt.Sprint(got) != "[false false true]" {
-		t.Fatalf("finalized = %v, want [false false true]", got)
-	}
 }
 
 // A transcript that lands while the user speaks again is not finalized.
 func TestATranscriptLandingWhileTheUserSpeaksAgainIsNotFinalized(t *testing.T) {
-	svc := stt.NewSegment("FakeSegmentSTT", &slowTranscriber{delay: 100 * time.Millisecond}, 16000)
-	svc.SetTrailingSilence(0)
+	synctest.Test(t, func(t *testing.T) {
+		svc := stt.NewSegment("FakeSegmentSTT", &slowTranscriber{delay: 100 * time.Millisecond}, 16000)
+		svc.SetTrailingSilence(0)
 
-	pcm := []byte{1, 2, 3, 4}
-	got := finalizedOf(t, svc, func(task *pipeline.Worker) {
-		queueAll(task, segmentFrames(pcm))
-		task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0, time.Time{}))
-		task.QueueFrame(frames.NewInputAudioRawFrame(pcm, 16000, 1))
-		time.Sleep(300 * time.Millisecond)
-		task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0, time.Time{}))
+		pcm := []byte{1, 2, 3, 4}
+		got := finalizedOf(t, svc, func(task *pipeline.Worker) {
+			queueAll(task, segmentFrames(pcm))
+			task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0, time.Time{}))
+			task.QueueFrame(frames.NewInputAudioRawFrame(pcm, 16000, 1))
+			time.Sleep(300 * time.Millisecond)
+			task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0, time.Time{}))
+		})
+		if fmt.Sprint(got) != "[false true]" {
+			t.Fatalf("finalized = %v, want [false true]", got)
+		}
 	})
-	if fmt.Sprint(got) != "[false true]" {
-		t.Fatalf("finalized = %v, want [false true]", got)
-	}
 }
 
 // halfRateTranscriber reads segments at half the service's rate, and records
@@ -290,19 +305,21 @@ func (tr *halfRateTranscriber) Transcribe(_ context.Context, audio []byte, rate 
 // A model that reads one rate is handed each segment resampled to it: the same
 // duration at half the rate is half the bytes, and the rate it is handed says so.
 func TestASegmentIsResampledToTheSegmentSampleRate(t *testing.T) {
-	tr := &halfRateTranscriber{}
-	svc := stt.NewSegment("FakeSegmentSTT", tr, 16000)
-	svc.SetTrailingSilence(0)
-	pcm := make([]byte, 3200)
+	synctest.Test(t, func(t *testing.T) {
+		tr := &halfRateTranscriber{}
+		svc := stt.NewSegment("FakeSegmentSTT", tr, 16000)
+		svc.SetTrailingSilence(0)
+		pcm := make([]byte, 3200)
 
-	runSegments(t, svc, segmentFrames(pcm))
+		runSegments(t, svc, segmentFrames(pcm))
 
-	tr.mu.Lock()
-	defer tr.mu.Unlock()
-	if len(tr.got) != 1 || len(tr.got[0]) != len(pcm)/2 {
-		t.Fatalf("transcribed %d segments, want one of %d bytes", len(tr.got), len(pcm)/2)
-	}
-	if tr.rates[0] != 8000 {
-		t.Errorf("segment handed over at %d Hz, want 8000", tr.rates[0])
-	}
+		tr.mu.Lock()
+		defer tr.mu.Unlock()
+		if len(tr.got) != 1 || len(tr.got[0]) != len(pcm)/2 {
+			t.Fatalf("transcribed %d segments, want one of %d bytes", len(tr.got), len(pcm)/2)
+		}
+		if tr.rates[0] != 8000 {
+			t.Errorf("segment handed over at %d Hz, want 8000", tr.rates[0])
+		}
+	})
 }

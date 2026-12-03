@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -76,11 +77,13 @@ func sendErrors(t *testing.T, st Stream) []string {
 // its failed sends has the failure pushed as an error, and one that does not
 // only has it logged.
 func TestAFailedSendIsReportedWhenTheProviderAsks(t *testing.T) {
-	reported := sendErrors(t, &reportingStream{})
-	if len(reported) != 1 || !strings.Contains(reported[0], "send error: socket closed") {
-		t.Errorf("errors = %v, want the failed send reported once", reported)
-	}
-	if logged := sendErrors(t, &refusingStream{}); len(logged) != 0 {
-		t.Errorf("errors = %v, want none from a provider that does not report", logged)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		reported := sendErrors(t, &reportingStream{})
+		if len(reported) != 1 || !strings.Contains(reported[0], "send error: socket closed") {
+			t.Errorf("errors = %v, want the failed send reported once", reported)
+		}
+		if logged := sendErrors(t, &refusingStream{}); len(logged) != 0 {
+			t.Errorf("errors = %v, want none from a provider that does not report", logged)
+		}
+	})
 }

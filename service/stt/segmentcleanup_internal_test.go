@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -79,34 +80,35 @@ func (b *blockedSetup) ProcessFrame(ctx context.Context, f frames.Frame, dir pro
 // segments.
 func TestCleanupStopsTheTranscriptionTask(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		svc := NewSegment("FakeSTT", &settingsTranscriber{}, 16000)
+		probe := newStartProbe()
+		task := pipeline.NewWorker(pipeline.New(svc, probe, newBlockedSetup(probe.started)),
+			pipeline.WorkerConfig{SetupTimeout: 200 * time.Millisecond})
+		done := make(chan error, 1)
+		go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 
-	svc := NewSegment("FakeSTT", &settingsTranscriber{}, 16000)
-	probe := newStartProbe()
-	task := pipeline.NewWorker(pipeline.New(svc, probe, newBlockedSetup(probe.started)),
-		pipeline.WorkerConfig{SetupTimeout: 200 * time.Millisecond})
-	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
-
-	select {
-	case <-probe.started:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the service never started")
-	}
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the run did not end after setting up timed out")
-	}
-
-	svc.mu.Lock()
-	running := svc.segmentTask != nil
-	svc.mu.Unlock()
-	if running {
-		t.Error("the transcription task is still running after cleanup")
-	}
-	for _, task := range svc.TaskManager().CurrentTasks() {
-		if strings.HasSuffix(task.Name(), "::segment") {
-			t.Errorf("the transcription task %s did not stop at cleanup", task.Name())
+		select {
+		case <-probe.started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the service never started")
 		}
-	}
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the run did not end after setting up timed out")
+		}
+
+		svc.mu.Lock()
+		running := svc.segmentTask != nil
+		svc.mu.Unlock()
+		if running {
+			t.Error("the transcription task is still running after cleanup")
+		}
+		for _, task := range svc.TaskManager().CurrentTasks() {
+			if strings.HasSuffix(task.Name(), "::segment") {
+				t.Errorf("the transcription task %s did not stop at cleanup", task.Name())
+			}
+		}
+	})
 }

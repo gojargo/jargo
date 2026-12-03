@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -108,10 +109,11 @@ func measureAfter(t *testing.T, reset frames.Frame) []time.Duration {
 // utterance is not measured against a speech end that no longer stands.
 func TestStreamServiceResetsTTFBWhenTheUserStartsSpeaking(t *testing.T) {
 	t.Parallel()
-
-	if seen := measureAfter(t, frames.NewVADUserStartedSpeakingFrame(0.2, time.Now())); len(seen) != 0 {
-		t.Errorf("reported %v after the user started speaking again, want nothing", seen)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if seen := measureAfter(t, frames.NewVADUserStartedSpeakingFrame(0.2, time.Now())); len(seen) != 0 {
+			t.Errorf("reported %v after the user started speaking again, want nothing", seen)
+		}
+	})
 }
 
 // An interruption stops the clock where it stands: what was measured so far is
@@ -119,22 +121,24 @@ func TestStreamServiceResetsTTFBWhenTheUserStartsSpeaking(t *testing.T) {
 // speech end before it.
 func TestStreamServiceStopsTTFBOnAnInterruption(t *testing.T) {
 	t.Parallel()
-
-	seen := measureAfter(t, frames.NewInterruptionFrame())
-	if len(seen) != 1 {
-		t.Fatalf("reported %v around an interruption, want the one the interruption stopped", seen)
-	}
-	if seen[0] > time.Second {
-		t.Errorf("reported %v, want the time from the speech end to the interruption", seen[0])
-	}
+	synctest.Test(t, func(t *testing.T) {
+		seen := measureAfter(t, frames.NewInterruptionFrame())
+		if len(seen) != 1 {
+			t.Fatalf("reported %v around an interruption, want the one the interruption stopped", seen)
+		}
+		if seen[0] > time.Second {
+			t.Errorf("reported %v, want the time from the speech end to the interruption", seen[0])
+		}
+	})
 }
 
 // Without a reset between them, the transcript closes the wait the speech end
 // started and it is reported, which is what the tests above rely on.
 func TestStreamServiceMeasuresWithoutAReset(t *testing.T) {
 	t.Parallel()
-
-	if seen := measureAfter(t, frames.NewTextFrame("unrelated")); len(seen) != 1 {
-		t.Errorf("reported %v, want one measurement", seen)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if seen := measureAfter(t, frames.NewTextFrame("unrelated")); len(seen) != 1 {
+			t.Errorf("reported %v, want one measurement", seen)
+		}
+	})
 }

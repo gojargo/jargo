@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -130,99 +131,103 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 
 func TestSettingsUpdateReachesTheProvider(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		conn := &settingsConnector{store: STTSettings{Language: settings.Set("en")}}
+		svc := NewStream("FakeSTT", conn, 16000)
+		task, stop := runSettingsService(t, svc)
+		defer stop()
+		waitUntil(t, "the session to open", func() bool { return conn.dialCount() == 1 })
 
-	conn := &settingsConnector{store: STTSettings{Language: settings.Set("en")}}
-	svc := NewStream("FakeSTT", conn, 16000)
-	task, stop := runSettingsService(t, svc)
-	defer stop()
-	waitUntil(t, "the session to open", func() bool { return conn.dialCount() == 1 })
+		task.QueueFrame(frames.NewSTTUpdateSettingsFrame(&STTSettings{Language: settings.Set("fr")}))
+		waitUntil(t, "the update to reach the provider", func() bool { return len(conn.updates()) == 1 })
 
-	task.QueueFrame(frames.NewSTTUpdateSettingsFrame(&STTSettings{Language: settings.Set("fr")}))
-	waitUntil(t, "the update to reach the provider", func() bool { return len(conn.updates()) == 1 })
-
-	changed := conn.updates()[0]
-	if !changed.Has("language") {
-		t.Errorf("changed = %v, want language reported", changed)
-	}
-	if changed["language"] != "en" {
-		t.Errorf("previous language = %v, want en", changed["language"])
-	}
-	conn.mu.Lock()
-	got, _ := conn.store.Language.Value()
-	conn.mu.Unlock()
-	if got != "fr" {
-		t.Errorf("stored language = %q, want fr", got)
-	}
+		changed := conn.updates()[0]
+		if !changed.Has("language") {
+			t.Errorf("changed = %v, want language reported", changed)
+		}
+		if changed["language"] != "en" {
+			t.Errorf("previous language = %v, want en", changed["language"])
+		}
+		conn.mu.Lock()
+		got, _ := conn.store.Language.Value()
+		conn.mu.Unlock()
+		if got != "fr" {
+			t.Errorf("stored language = %q, want fr", got)
+		}
+	})
 }
 
 func TestSettingsUpdateSentAsPlainDataIsApplied(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		conn := &settingsConnector{store: STTSettings{Language: settings.Set("en")}}
+		svc := NewStream("FakeSTT", conn, 16000)
+		task, stop := runSettingsService(t, svc)
+		defer stop()
+		waitUntil(t, "the session to open", func() bool { return conn.dialCount() == 1 })
 
-	conn := &settingsConnector{store: STTSettings{Language: settings.Set("en")}}
-	svc := NewStream("FakeSTT", conn, 16000)
-	task, stop := runSettingsService(t, svc)
-	defer stop()
-	waitUntil(t, "the session to open", func() bool { return conn.dialCount() == 1 })
+		f := frames.NewSTTUpdateSettingsFrame(nil)
+		f.Settings = map[string]any{"language": "de"}
+		task.QueueFrame(f)
+		waitUntil(t, "the update to reach the provider", func() bool { return len(conn.updates()) == 1 })
 
-	f := frames.NewSTTUpdateSettingsFrame(nil)
-	f.Settings = map[string]any{"language": "de"}
-	task.QueueFrame(f)
-	waitUntil(t, "the update to reach the provider", func() bool { return len(conn.updates()) == 1 })
-
-	conn.mu.Lock()
-	got, _ := conn.store.Language.Value()
-	conn.mu.Unlock()
-	if got != "de" {
-		t.Errorf("stored language = %q, want de", got)
-	}
+		conn.mu.Lock()
+		got, _ := conn.store.Language.Value()
+		conn.mu.Unlock()
+		if got != "de" {
+			t.Errorf("stored language = %q, want de", got)
+		}
+	})
 }
 
 // Re-sending a service what it already holds is not a change, so the provider is
 // not told to act on one.
 func TestSettingsUpdateThatChangesNothingIsNotReported(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		conn := &settingsConnector{store: STTSettings{Language: settings.Set("en")}}
+		svc := NewStream("FakeSTT", conn, 16000)
+		task, stop := runSettingsService(t, svc)
+		defer stop()
+		waitUntil(t, "the session to open", func() bool { return conn.dialCount() == 1 })
 
-	conn := &settingsConnector{store: STTSettings{Language: settings.Set("en")}}
-	svc := NewStream("FakeSTT", conn, 16000)
-	task, stop := runSettingsService(t, svc)
-	defer stop()
-	waitUntil(t, "the session to open", func() bool { return conn.dialCount() == 1 })
+		task.QueueFrame(frames.NewSTTUpdateSettingsFrame(&STTSettings{Language: settings.Set("en")}))
+		// Follow it with a real change, so the wait has something to land on and the
+		// non-change has had its chance to be reported first.
+		task.QueueFrame(frames.NewSTTUpdateSettingsFrame(&STTSettings{Language: settings.Set("it")}))
+		waitUntil(t, "the second update", func() bool { return len(conn.updates()) == 1 })
 
-	task.QueueFrame(frames.NewSTTUpdateSettingsFrame(&STTSettings{Language: settings.Set("en")}))
-	// Follow it with a real change, so the wait has something to land on and the
-	// non-change has had its chance to be reported first.
-	task.QueueFrame(frames.NewSTTUpdateSettingsFrame(&STTSettings{Language: settings.Set("it")}))
-	waitUntil(t, "the second update", func() bool { return len(conn.updates()) == 1 })
-
-	if got := conn.updates(); len(got) != 1 || !got[0].Has("language") || got[0]["language"] != "en" {
-		t.Errorf("updates = %v, want only the change from en", got)
-	}
+		if got := conn.updates(); len(got) != 1 || !got[0].Has("language") || got[0]["language"] != "en" {
+			t.Errorf("updates = %v, want only the change from en", got)
+		}
+	})
 }
 
 // An update naming another service is left for that one.
 func TestSettingsUpdateForAnotherServiceIsNotApplied(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		conn := &settingsConnector{store: STTSettings{Language: settings.Set("en")}}
+		svc := NewStream("FakeSTT", conn, 16000)
+		task, stop := runSettingsService(t, svc)
+		defer stop()
+		waitUntil(t, "the session to open", func() bool { return conn.dialCount() == 1 })
 
-	conn := &settingsConnector{store: STTSettings{Language: settings.Set("en")}}
-	svc := NewStream("FakeSTT", conn, 16000)
-	task, stop := runSettingsService(t, svc)
-	defer stop()
-	waitUntil(t, "the session to open", func() bool { return conn.dialCount() == 1 })
+		f := frames.NewSTTUpdateSettingsFrame(&STTSettings{Language: settings.Set("fr")})
+		f.Service = otherService("SomeOtherSTT")
+		task.QueueFrame(f)
+		time.Sleep(100 * time.Millisecond)
 
-	f := frames.NewSTTUpdateSettingsFrame(&STTSettings{Language: settings.Set("fr")})
-	f.Service = otherService("SomeOtherSTT")
-	task.QueueFrame(f)
-	time.Sleep(100 * time.Millisecond)
-
-	if got := conn.updates(); len(got) != 0 {
-		t.Errorf("updates = %v, want none: the frame named another service", got)
-	}
-	conn.mu.Lock()
-	got, _ := conn.store.Language.Value()
-	conn.mu.Unlock()
-	if got != "en" {
-		t.Errorf("stored language = %q, want en", got)
-	}
+		if got := conn.updates(); len(got) != 0 {
+			t.Errorf("updates = %v, want none: the frame named another service", got)
+		}
+		conn.mu.Lock()
+		got, _ := conn.store.Language.Value()
+		conn.mu.Unlock()
+		if got != "en" {
+			t.Errorf("stored language = %q, want en", got)
+		}
+	})
 }
 
 // otherService stands in for a different service the frame could name.
@@ -233,15 +238,16 @@ func (o otherService) Name() string { return string(o) }
 // A provider that cannot take the change on a running session gets a new one.
 func TestSettingsUpdateReopensTheSessionWhenTheProviderAsks(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		conn := &settingsConnector{store: STTSettings{Language: settings.Set("en")}, reopen: true}
+		svc := NewStream("FakeSTT", conn, 16000)
+		task, stop := runSettingsService(t, svc)
+		defer stop()
+		waitUntil(t, "the session to open", func() bool { return conn.dialCount() == 1 })
 
-	conn := &settingsConnector{store: STTSettings{Language: settings.Set("en")}, reopen: true}
-	svc := NewStream("FakeSTT", conn, 16000)
-	task, stop := runSettingsService(t, svc)
-	defer stop()
-	waitUntil(t, "the session to open", func() bool { return conn.dialCount() == 1 })
-
-	task.QueueFrame(frames.NewSTTUpdateSettingsFrame(&STTSettings{Language: settings.Set("fr")}))
-	waitUntil(t, "the session to be reopened", func() bool { return conn.dialCount() == 2 })
+		task.QueueFrame(frames.NewSTTUpdateSettingsFrame(&STTSettings{Language: settings.Set("fr")}))
+		waitUntil(t, "the session to be reopened", func() bool { return conn.dialCount() == 2 })
+	})
 }
 
 // Reopening mid-sentence would drop what the user is saying, so it waits for the
@@ -249,30 +255,31 @@ func TestSettingsUpdateReopensTheSessionWhenTheProviderAsks(t *testing.T) {
 // transcribe better.
 func TestSettingsReopenWaitsForTheUserToStopSpeaking(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		conn := &settingsConnector{store: STTSettings{Language: settings.Set("en")}, reopen: true}
+		svc := NewStream("FakeSTT", conn, 16000)
+		task, stop := runSettingsService(t, svc)
+		defer stop()
+		waitUntil(t, "the session to open", func() bool { return conn.dialCount() == 1 })
 
-	conn := &settingsConnector{store: STTSettings{Language: settings.Set("en")}, reopen: true}
-	svc := NewStream("FakeSTT", conn, 16000)
-	task, stop := runSettingsService(t, svc)
-	defer stop()
-	waitUntil(t, "the session to open", func() bool { return conn.dialCount() == 1 })
+		task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.5, time.Now()))
+		waitUntil(t, "the speech to register", func() bool {
+			svc.mu.Lock()
+			defer svc.mu.Unlock()
+			return !svc.canReopen
+		})
 
-	task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.5, time.Now()))
-	waitUntil(t, "the speech to register", func() bool {
-		svc.mu.Lock()
-		defer svc.mu.Unlock()
-		return !svc.canReopen
+		task.QueueFrame(frames.NewSTTUpdateSettingsFrame(&STTSettings{Language: settings.Set("fr")}))
+		waitUntil(t, "the update to reach the provider", func() bool { return len(conn.updates()) == 1 })
+		time.Sleep(100 * time.Millisecond)
+
+		if got := conn.dialCount(); got != 1 {
+			t.Fatalf("dialed %d times, want 1: the session was replaced mid-sentence", got)
+		}
+
+		task.QueueFrame(frames.NewUserStoppedSpeakingFrame())
+		waitUntil(t, "the deferred reopen", func() bool { return conn.dialCount() == 2 })
 	})
-
-	task.QueueFrame(frames.NewSTTUpdateSettingsFrame(&STTSettings{Language: settings.Set("fr")}))
-	waitUntil(t, "the update to reach the provider", func() bool { return len(conn.updates()) == 1 })
-	time.Sleep(100 * time.Millisecond)
-
-	if got := conn.dialCount(); got != 1 {
-		t.Fatalf("dialed %d times, want 1: the session was replaced mid-sentence", got)
-	}
-
-	task.QueueFrame(frames.NewUserStoppedSpeakingFrame())
-	waitUntil(t, "the deferred reopen", func() bool { return conn.dialCount() == 2 })
 }
 
 // Audio that arrives while the session is being replaced is held and sent on, so
@@ -280,60 +287,61 @@ func TestSettingsReopenWaitsForTheUserToStopSpeaking(t *testing.T) {
 // cleared when the reopen starts, so only what arrives during it is replayed.
 func TestAudioIsHeldAndReplayedAcrossAReopen(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		conn := &settingsConnector{
+			store:    STTSettings{Language: settings.Set("en")},
+			reopen:   true,
+			dialing:  make(chan struct{}, 1),
+			holdDial: make(chan struct{}),
+		}
+		svc := NewStream("FakeSTT", conn, 16000)
+		task, stop := runSettingsService(t, svc)
+		defer stop()
+		waitUntil(t, "the session to open", func() bool { return conn.dialCount() == 1 })
 
-	conn := &settingsConnector{
-		store:    STTSettings{Language: settings.Set("en")},
-		reopen:   true,
-		dialing:  make(chan struct{}, 1),
-		holdDial: make(chan struct{}),
-	}
-	svc := NewStream("FakeSTT", conn, 16000)
-	task, stop := runSettingsService(t, svc)
-	defer stop()
-	waitUntil(t, "the session to open", func() bool { return conn.dialCount() == 1 })
+		// Ask for a reopen. The connector holds the new dial open, so the session is
+		// being replaced for as long as the test needs.
+		task.QueueFrame(frames.NewSTTUpdateSettingsFrame(&STTSettings{Language: settings.Set("fr")}))
+		select {
+		case <-conn.dialing:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the session was never reopened")
+		}
 
-	// Ask for a reopen. The connector holds the new dial open, so the session is
-	// being replaced for as long as the test needs.
-	task.QueueFrame(frames.NewSTTUpdateSettingsFrame(&STTSettings{Language: settings.Set("fr")}))
-	select {
-	case <-conn.dialing:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the session was never reopened")
-	}
+		// Audio arrives on the system path, so it lands while the frame goroutine is
+		// partway through replacing the session.
+		svc.send([]byte{1, 2, 3, 4})
+		svc.send([]byte{5, 6, 7, 8})
 
-	// Audio arrives on the system path, so it lands while the frame goroutine is
-	// partway through replacing the session.
-	svc.send([]byte{1, 2, 3, 4})
-	svc.send([]byte{5, 6, 7, 8})
-
-	svc.mu.Lock()
-	held := len(svc.held)
-	svc.mu.Unlock()
-	if held != 2 {
-		t.Fatalf("held %d chunks, want 2: audio must not go to a session being replaced", held)
-	}
-	conn.mu.Lock()
-	first := conn.streams[0]
-	conn.mu.Unlock()
-	if got := len(first.sent()); got != 0 {
-		t.Errorf("the session being replaced was sent %d chunks, want 0", got)
-	}
-
-	close(conn.holdDial)
-
-	waitUntil(t, "the held audio to reach the new session", func() bool {
+		svc.mu.Lock()
+		held := len(svc.held)
+		svc.mu.Unlock()
+		if held != 2 {
+			t.Fatalf("held %d chunks, want 2: audio must not go to a session being replaced", held)
+		}
 		conn.mu.Lock()
-		streams := append([]*settingsStream(nil), conn.streams...)
+		first := conn.streams[0]
 		conn.mu.Unlock()
-		return len(streams) == 2 && len(streams[1].sent()) == 2
-	})
+		if got := len(first.sent()); got != 0 {
+			t.Errorf("the session being replaced was sent %d chunks, want 0", got)
+		}
 
-	svc.mu.Lock()
-	remaining := len(svc.held)
-	svc.mu.Unlock()
-	if remaining != 0 {
-		t.Errorf("%d chunks still held after the reopen, want none", remaining)
-	}
+		close(conn.holdDial)
+
+		waitUntil(t, "the held audio to reach the new session", func() bool {
+			conn.mu.Lock()
+			streams := append([]*settingsStream(nil), conn.streams...)
+			conn.mu.Unlock()
+			return len(streams) == 2 && len(streams[1].sent()) == 2
+		})
+
+		svc.mu.Lock()
+		remaining := len(svc.held)
+		svc.mu.Unlock()
+		if remaining != 0 {
+			t.Errorf("%d chunks still held after the reopen, want none", remaining)
+		}
+	})
 }
 
 // plainConnector holds no settings at all, the way most providers do today.
@@ -358,17 +366,18 @@ func (c *plainConnector) dialCount() int {
 // A provider with no settings at all is unaffected by an update passing through.
 func TestSettingsUpdateForAProviderWithNoSettings(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		conn := &plainConnector{}
+		svc := NewStream("FakeSTT", conn, 16000)
+		task, stop := runSettingsService(t, svc)
+		defer stop()
+		waitUntil(t, "the session to open", func() bool { return conn.dialCount() == 1 })
 
-	conn := &plainConnector{}
-	svc := NewStream("FakeSTT", conn, 16000)
-	task, stop := runSettingsService(t, svc)
-	defer stop()
-	waitUntil(t, "the session to open", func() bool { return conn.dialCount() == 1 })
+		task.QueueFrame(frames.NewSTTUpdateSettingsFrame(&STTSettings{Language: settings.Set("fr")}))
+		time.Sleep(100 * time.Millisecond)
 
-	task.QueueFrame(frames.NewSTTUpdateSettingsFrame(&STTSettings{Language: settings.Set("fr")}))
-	time.Sleep(100 * time.Millisecond)
-
-	if got := conn.dialCount(); got != 1 {
-		t.Errorf("dialed %d times, want 1: nothing should have reopened", got)
-	}
+		if got := conn.dialCount(); got != 1 {
+			t.Errorf("dialed %d times, want 1: nothing should have reopened", got)
+		}
+	})
 }
