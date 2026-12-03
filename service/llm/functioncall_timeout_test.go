@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -111,181 +112,197 @@ func TestATimeoutCancelsTheHandlerBeforeItsSideEffect(t *testing.T) {
 		"sequential": {llm.WithFunctionCallTimeout(callDeadline), llm.WithSequentialFunctionCalls()},
 	} {
 		t.Run(name, func(t *testing.T) {
-			svc := llm.New("FakeToolLLM", &advertisedToolGen{}, opts...)
-			var sideEffects, rolledBack ids
-			svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack))
+			synctest.Test(t, func(t *testing.T) {
+				svc := llm.New("FakeToolLLM", &advertisedToolGen{}, opts...)
+				var sideEffects, rolledBack ids
+				svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack))
 
-			run := startCalls(t, svc)
-			defer run.stop(t)
-			run.call("slow")
+				run := startCalls(t, svc)
+				defer run.stop(t)
+				run.call("slow")
 
-			waitForKinds(t, run.watch, []string{"started", "in_progress", "cancel"})
-			time.Sleep(handlerDuration)
-			if got := sideEffects.get(); len(got) != 0 {
-				t.Errorf("side effects = %v, want none", got)
-			}
-			if got := rolledBack.get(); !slices.Equal(got, []string{"call_1"}) {
-				t.Errorf("rolled back = %v, want [call_1]", got)
-			}
+				waitForKinds(t, run.watch, []string{"started", "in_progress", "cancel"})
+				time.Sleep(handlerDuration)
+				if got := sideEffects.get(); len(got) != 0 {
+					t.Errorf("side effects = %v, want none", got)
+				}
+				if got := rolledBack.get(); !slices.Equal(got, []string{"call_1"}) {
+					t.Errorf("rolled back = %v, want [call_1]", got)
+				}
+			})
 		})
 	}
 }
 
 // The application hears about a call its deadline canceled.
 func TestATimeoutNotifiesTheApplication(t *testing.T) {
-	svc := llm.New("FakeToolLLM", &advertisedToolGen{}, llm.WithFunctionCallTimeout(callDeadline))
-	var canceled ids
-	svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.FunctionCallFromLLM) {
-		for _, c := range calls {
-			canceled.add(c.ToolCallID)
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", &advertisedToolGen{}, llm.WithFunctionCallTimeout(callDeadline))
+		var canceled ids
+		svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.FunctionCallFromLLM) {
+			for _, c := range calls {
+				canceled.add(c.ToolCallID)
+			}
+		})
+		var sideEffects, rolledBack ids
+		svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack))
+
+		run := startCalls(t, svc)
+		defer run.stop(t)
+		run.call("slow")
+
+		waitFor(3*time.Second, func() bool { return len(canceled.get()) > 0 })
+		if got := canceled.get(); !slices.Equal(got, []string{"call_1"}) {
+			t.Errorf("canceled calls = %v, want [call_1]", got)
 		}
 	})
-	var sideEffects, rolledBack ids
-	svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack))
-
-	run := startCalls(t, svc)
-	defer run.stop(t)
-	run.call("slow")
-
-	waitFor(3*time.Second, func() bool { return len(canceled.get()) > 0 })
-	if got := canceled.get(); !slices.Equal(got, []string{"call_1"}) {
-		t.Errorf("canceled calls = %v, want [call_1]", got)
-	}
 }
 
 // The user is talking, so a call an interruption canceled does not answer over
 // them: the cancellation does not ask for inference.
 func TestAnInterruptionDoesNotAskForInference(t *testing.T) {
-	svc := llm.New("FakeToolLLM", &advertisedToolGen{})
-	var sideEffects, rolledBack ids
-	svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack))
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", &advertisedToolGen{})
+		var sideEffects, rolledBack ids
+		svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack))
 
-	run := startCalls(t, svc)
-	defer run.stop(t)
-	run.call("slow")
-	waitFor(3*time.Second, func() bool { return len(run.watch.snapshot()) >= 2 })
-	run.task.QueueFrame(frames.NewInterruptionFrame())
+		run := startCalls(t, svc)
+		defer run.stop(t)
+		run.call("slow")
+		waitFor(3*time.Second, func() bool { return len(run.watch.snapshot()) >= 2 })
+		run.task.QueueFrame(frames.NewInterruptionFrame())
 
-	got := waitForKinds(t, run.watch, []string{"started", "in_progress", "cancel"})
-	if cancel, _ := got[2].(*frames.FunctionCallCancelFrame); cancel.RunLLM {
-		t.Error("the cancellation of an interruption asked for inference")
-	}
+		got := waitForKinds(t, run.watch, []string{"started", "in_progress", "cancel"})
+		if cancel, _ := got[2].(*frames.FunctionCallCancelFrame); cancel.RunLLM {
+			t.Error("the cancellation of an interruption asked for inference")
+		}
+	})
 }
 
 // A call canceled by its deadline does not take the runner of sequential calls
 // down with it: the next call still runs.
 func TestTheSequentialRunnerSurvivesATimeout(t *testing.T) {
-	svc := llm.New("FakeToolLLM", &advertisedToolGen{},
-		llm.WithFunctionCallTimeout(callDeadline), llm.WithSequentialFunctionCalls())
-	var sideEffects, rolledBack, completed ids
-	svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack))
-	svc.RegisterFunction("quick", func(ctx context.Context, p llm.FunctionCallParams) error {
-		completed.add(p.ToolCallID)
-		return p.Result(ctx, `{"ok":true}`, nil)
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", &advertisedToolGen{},
+			llm.WithFunctionCallTimeout(callDeadline), llm.WithSequentialFunctionCalls())
+		var sideEffects, rolledBack, completed ids
+		svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack))
+		svc.RegisterFunction("quick", func(ctx context.Context, p llm.FunctionCallParams) error {
+			completed.add(p.ToolCallID)
+			return p.Result(ctx, `{"ok":true}`, nil)
+		})
+
+		run := startCalls(t, svc)
+		defer run.stop(t)
+		run.call("slow")
+		waitForKinds(t, run.watch, []string{"started", "in_progress", "cancel"})
+		run.call("quick")
+
+		waitFor(3*time.Second, func() bool { return len(completed.get()) > 0 })
+		if got := completed.get(); !slices.Equal(got, []string{"call_2"}) {
+			t.Errorf("completed = %v, want [call_2]", got)
+		}
 	})
-
-	run := startCalls(t, svc)
-	defer run.stop(t)
-	run.call("slow")
-	waitForKinds(t, run.watch, []string{"started", "in_progress", "cancel"})
-	run.call("quick")
-
-	waitFor(3*time.Second, func() bool { return len(completed.get()) > 0 })
-	if got := completed.get(); !slices.Equal(got, []string{"call_2"}) {
-		t.Errorf("completed = %v, want [call_2]", got)
-	}
 }
 
 // A handler that outlives its deadline cannot settle the call late: what it
 // reports while unwinding never reaches the pipeline.
 func TestAResultDeliveredAfterATimeoutIsRejected(t *testing.T) {
-	svc := llm.New("FakeToolLLM", &advertisedToolGen{}, llm.WithFunctionCallTimeout(callDeadline))
-	unwound := make(chan struct{})
-	svc.RegisterFunction("stubborn", func(ctx context.Context, p llm.FunctionCallParams) error {
-		if err := tasks.Sleep(ctx, handlerDuration); err != nil {
-			// The call is already settled, so this must go nowhere.
-			_ = p.Result(context.WithoutCancel(ctx), `{"too":"late"}`, nil)
-			close(unwound)
-			return err
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", &advertisedToolGen{}, llm.WithFunctionCallTimeout(callDeadline))
+		unwound := make(chan struct{})
+		svc.RegisterFunction("stubborn", func(ctx context.Context, p llm.FunctionCallParams) error {
+			if err := tasks.Sleep(ctx, handlerDuration); err != nil {
+				// The call is already settled, so this must go nowhere.
+				_ = p.Result(context.WithoutCancel(ctx), `{"too":"late"}`, nil)
+				close(unwound)
+				return err
+			}
+			return nil
+		})
+
+		run := startCalls(t, svc)
+		defer run.stop(t)
+		run.call("stubborn")
+		select {
+		case <-unwound:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the handler was never canceled")
 		}
-		return nil
+
+		waitForKinds(t, run.watch, []string{"started", "in_progress", "cancel"})
 	})
-
-	run := startCalls(t, svc)
-	defer run.stop(t)
-	run.call("stubborn")
-	select {
-	case <-unwound:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the handler was never canceled")
-	}
-
-	waitForKinds(t, run.watch, []string{"started", "in_progress", "cancel"})
 }
 
 // A handler that reports within its deadline is left alone.
 func TestAHandlerFinishingWithinTheDeadlineIsUntouched(t *testing.T) {
-	svc := llm.New("FakeToolLLM", &advertisedToolGen{}, llm.WithFunctionCallTimeout(handlerDuration))
-	svc.RegisterFunction("quick", func(ctx context.Context, p llm.FunctionCallParams) error {
-		if err := tasks.Sleep(ctx, callDeadline); err != nil {
-			return err
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", &advertisedToolGen{}, llm.WithFunctionCallTimeout(handlerDuration))
+		svc.RegisterFunction("quick", func(ctx context.Context, p llm.FunctionCallParams) error {
+			if err := tasks.Sleep(ctx, callDeadline); err != nil {
+				return err
+			}
+			return p.Result(ctx, `{"ok":true}`, nil)
+		})
+
+		run := startCalls(t, svc)
+		defer run.stop(t)
+		run.call("quick")
+
+		got := waitForKinds(t, run.watch, []string{"started", "in_progress", "result"})
+		time.Sleep(handlerDuration)
+		if after := kinds(run.watch.snapshot()); !slices.Equal(after, []string{"started", "in_progress", "result"}) {
+			t.Errorf("frames = %v, want nothing after the result", after)
 		}
-		return p.Result(ctx, `{"ok":true}`, nil)
+		if result, _ := got[2].(*frames.FunctionCallResultFrame); result.Result != `{"ok":true}` {
+			t.Errorf("result = %q", result.Result)
+		}
 	})
-
-	run := startCalls(t, svc)
-	defer run.stop(t)
-	run.call("quick")
-
-	got := waitForKinds(t, run.watch, []string{"started", "in_progress", "result"})
-	time.Sleep(handlerDuration)
-	if after := kinds(run.watch.snapshot()); !slices.Equal(after, []string{"started", "in_progress", "result"}) {
-		t.Errorf("frames = %v, want nothing after the result", after)
-	}
-	if result, _ := got[2].(*frames.FunctionCallResultFrame); result.Result != `{"ok":true}` {
-		t.Errorf("result = %q", result.Result)
-	}
 }
 
 // The runner of sequential calls going away takes the call it was running
 // with it: the handler is canceled and never reports.
 func TestCancelingTheSequentialRunnerCancelsItsCall(t *testing.T) {
-	svc := llm.New("FakeToolLLM", &advertisedToolGen{}, llm.WithSequentialFunctionCalls())
-	var sideEffects, rolledBack ids
-	svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack))
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", &advertisedToolGen{}, llm.WithSequentialFunctionCalls())
+		var sideEffects, rolledBack ids
+		svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack))
 
-	run := startCalls(t, svc)
-	run.call("slow")
-	waitFor(3*time.Second, func() bool { return len(run.watch.snapshot()) >= 2 })
-	run.task.Cancel(t.Context(), "")
-	select {
-	case <-run.done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the pipeline did not stop")
-	}
+		run := startCalls(t, svc)
+		run.call("slow")
+		waitFor(3*time.Second, func() bool { return len(run.watch.snapshot()) >= 2 })
+		run.task.Cancel(t.Context(), "")
+		select {
+		case <-run.done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the pipeline did not stop")
+		}
 
-	if got := rolledBack.get(); !slices.Equal(got, []string{"call_1"}) {
-		t.Errorf("rolled back = %v, want [call_1]", got)
-	}
-	if got := kinds(run.watch.snapshot()); slices.Contains(got, "result") {
-		t.Errorf("frames = %v, want no result", got)
-	}
+		if got := rolledBack.get(); !slices.Equal(got, []string{"call_1"}) {
+			t.Errorf("rolled back = %v, want [call_1]", got)
+		}
+		if got := kinds(run.watch.snapshot()); slices.Contains(got, "result") {
+			t.Errorf("frames = %v, want no result", got)
+		}
+	})
 }
 
 // With no deadline configured, a slow call runs to its end.
 func TestNoTimeoutConfiguredLeavesTheCallRunning(t *testing.T) {
-	svc := llm.New("FakeToolLLM", &advertisedToolGen{})
-	var sideEffects, rolledBack ids
-	svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack))
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", &advertisedToolGen{})
+		var sideEffects, rolledBack ids
+		svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack))
 
-	run := startCalls(t, svc)
-	defer run.stop(t)
-	run.call("slow")
+		run := startCalls(t, svc)
+		defer run.stop(t)
+		run.call("slow")
 
-	got := waitForKindsWithin(t, run.watch, []string{"started", "in_progress", "result"}, 2*handlerDuration)
-	if result, _ := got[2].(*frames.FunctionCallResultFrame); result.Result != `{"ok":true}` {
-		t.Errorf("result = %q", result.Result)
-	}
+		got := waitForKindsWithin(t, run.watch, []string{"started", "in_progress", "result"}, 2*handlerDuration)
+		if result, _ := got[2].(*frames.FunctionCallResultFrame); result.Result != `{"ok":true}` {
+			t.Errorf("result = %q", result.Result)
+		}
+	})
 }
 
 // waitForKindsWithin is waitForKinds for a sequence that takes a while to

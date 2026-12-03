@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -46,176 +47,181 @@ func (g *fakeToolGen) GenerateWithTools(_ context.Context, _ *frames.LLMContext,
 }
 
 func TestBaseRunsToolLoop(t *testing.T) {
-	gen := &fakeToolGen{}
-	svc := llm.New("FakeToolLLM", gen)
+	synctest.Test(t, func(t *testing.T) {
+		gen := &fakeToolGen{}
+		svc := llm.New("FakeToolLLM", gen)
 
-	var gotArgs string
-	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
-		gotArgs = string(p.Arguments)
-		return p.Result(ctx, "sunny, 20C", nil)
-	})
+		var gotArgs string
+		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+			gotArgs = string(p.Arguments)
+			return p.Result(ctx, "sunny, 20C", nil)
+		})
 
-	convo := frames.NewLLMContext("be brief")
-	convo.SetTools([]frames.Tool{{
-		Name:        "get_weather",
-		Description: "weather",
-		Parameters:  json.RawMessage(`{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]}`),
-	}})
-	convo.AddUserMessage("weather in Paris?")
+		convo := frames.NewLLMContext("be brief")
+		convo.SetTools([]frames.Tool{{
+			Name:        "get_weather",
+			Description: "weather",
+			Parameters: json.RawMessage(
+				`{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]}`),
+		}})
+		convo.AddUserMessage("weather in Paris?")
 
-	// The assistant aggregator commits the tool turn and re-triggers generation,
-	// so the tool loop only completes end to end with it in the pipeline.
-	pair := aggregators.New(convo)
+		// The assistant aggregator commits the tool turn and re-triggers generation,
+		// so the tool loop only completes end to end with it in the pipeline.
+		pair := aggregators.New(convo)
 
-	var mu sync.Mutex
-	var got []string
-	ends := 0
-	done := make(chan struct{}, 1)
-	// The assistant aggregator consumes the function-call frames, so watch them
-	// where anything else would: between the LLM and the aggregator, which is
-	// where an RTVI processor sits.
-	probe := newProbe(func(f frames.Frame) {
-		mu.Lock()
-		defer mu.Unlock()
-		switch fr := f.(type) {
-		case *frames.LLMFullResponseStartFrame:
-			got = append(got, "start")
-		case *frames.FunctionCallsStartedFrame:
-			got = append(got, "calls-started")
-		case *frames.FunctionCallInProgressFrame:
-			got = append(got, "in-progress:"+fr.FunctionName)
-		case *frames.FunctionCallResultFrame:
-			got = append(got, "result:"+fr.Result)
-		case *frames.LLMTextFrame:
-			got = append(got, "text:"+fr.Text)
-		case *frames.LLMFullResponseEndFrame:
-			ends++
-			if ends == 2 {
-				select {
-				case done <- struct{}{}:
-				default:
+		var mu sync.Mutex
+		var got []string
+		ends := 0
+		done := make(chan struct{}, 1)
+		// The assistant aggregator consumes the function-call frames, so watch them
+		// where anything else would: between the LLM and the aggregator, which is
+		// where an RTVI processor sits.
+		probe := newProbe(func(f frames.Frame) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch fr := f.(type) {
+			case *frames.LLMFullResponseStartFrame:
+				got = append(got, "start")
+			case *frames.FunctionCallsStartedFrame:
+				got = append(got, "calls-started")
+			case *frames.FunctionCallInProgressFrame:
+				got = append(got, "in-progress:"+fr.FunctionName)
+			case *frames.FunctionCallResultFrame:
+				got = append(got, "result:"+fr.Result)
+			case *frames.LLMTextFrame:
+				got = append(got, "text:"+fr.Text)
+			case *frames.LLMFullResponseEndFrame:
+				ends++
+				if ends == 2 {
+					select {
+					case done <- struct{}{}:
+					default:
+					}
 				}
 			}
+		})
+		task := pipeline.NewWorker(pipeline.New(svc, probe, pair.Assistant()), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("tool loop did not complete")
+		}
+		task.StopWhenDone()
+		<-runDone
+
+		mu.Lock()
+		defer mu.Unlock()
+		// The response-end frames are counted rather than placed: the tool calls run
+		// off the frame loop, so the first end and the call's own frames race.
+		if ends != 2 {
+			t.Fatalf("response-end frames = %d, want 2", ends)
+		}
+		if !slices.Contains(got, "calls-started") {
+			t.Fatalf("frames = %v, want the calls-started announcement", got)
+		}
+		// calls-started is a system frame, so where it lands among the queued frames
+		// of the turn is deliberately not fixed. What must hold is the order of the
+		// frames that carry the turn: the call starts, reports, and only then does the
+		// continuation run and answer.
+		want := []string{
+			"start",
+			"in-progress:get_weather",
+			"result:sunny, 20C",
+			"start",
+			"text:It is sunny.",
+		}
+		ordered := without(got, "calls-started")
+		if len(ordered) != len(want) {
+			t.Fatalf("frames = %v, want %v", ordered, want)
+		}
+		for i := range want {
+			if ordered[i] != want[i] {
+				t.Fatalf("frame %d = %q, want %q (all: %v)", i, ordered[i], want[i], ordered)
+			}
+		}
+		if gotArgs != `{"location":"Paris"}` {
+			t.Fatalf("handler args = %q, want %q", gotArgs, `{"location":"Paris"}`)
+		}
+		// The aggregator is the sole writer; the turn is recorded as user, assistant
+		// tool-use, tool result, assistant reply. Every tool call is balanced.
+		msgs := convo.Messages()
+		if len(msgs) != 4 {
+			t.Fatalf("context messages = %+v, want 4", msgs)
+		}
+		if msgs[1].Role != frames.RoleAssistant || len(msgs[1].ToolCalls) != 1 {
+			t.Fatalf("message 1 = %+v, want an assistant tool-use", msgs[1])
+		}
+		if len(msgs[2].ToolResults) != 1 {
+			t.Fatalf("message 2 = %+v, want a tool-result message", msgs[2])
+		}
+		if !toolCallsBalanced(convo) {
+			t.Fatalf("context has an unbalanced tool call: %+v", msgs)
 		}
 	})
-	task := pipeline.NewWorker(pipeline.New(svc, probe, pair.Assistant()), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewLLMContextFrame(convo))
-
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("tool loop did not complete")
-	}
-	task.StopWhenDone()
-	<-runDone
-
-	mu.Lock()
-	defer mu.Unlock()
-	// The response-end frames are counted rather than placed: the tool calls run
-	// off the frame loop, so the first end and the call's own frames race.
-	if ends != 2 {
-		t.Fatalf("response-end frames = %d, want 2", ends)
-	}
-	if !slices.Contains(got, "calls-started") {
-		t.Fatalf("frames = %v, want the calls-started announcement", got)
-	}
-	// calls-started is a system frame, so where it lands among the queued frames
-	// of the turn is deliberately not fixed. What must hold is the order of the
-	// frames that carry the turn: the call starts, reports, and only then does the
-	// continuation run and answer.
-	want := []string{
-		"start",
-		"in-progress:get_weather",
-		"result:sunny, 20C",
-		"start",
-		"text:It is sunny.",
-	}
-	ordered := without(got, "calls-started")
-	if len(ordered) != len(want) {
-		t.Fatalf("frames = %v, want %v", ordered, want)
-	}
-	for i := range want {
-		if ordered[i] != want[i] {
-			t.Fatalf("frame %d = %q, want %q (all: %v)", i, ordered[i], want[i], ordered)
-		}
-	}
-	if gotArgs != `{"location":"Paris"}` {
-		t.Fatalf("handler args = %q, want %q", gotArgs, `{"location":"Paris"}`)
-	}
-	// The aggregator is the sole writer; the turn is recorded as user, assistant
-	// tool-use, tool result, assistant reply. Every tool call is balanced.
-	msgs := convo.Messages()
-	if len(msgs) != 4 {
-		t.Fatalf("context messages = %+v, want 4", msgs)
-	}
-	if msgs[1].Role != frames.RoleAssistant || len(msgs[1].ToolCalls) != 1 {
-		t.Fatalf("message 1 = %+v, want an assistant tool-use", msgs[1])
-	}
-	if len(msgs[2].ToolResults) != 1 {
-		t.Fatalf("message 2 = %+v, want a tool-result message", msgs[2])
-	}
-	if !toolCallsBalanced(convo) {
-		t.Fatalf("context has an unbalanced tool call: %+v", msgs)
-	}
 }
 
 // TestToolHandlerDoesNotBlockFrames is the regression test for a handler run on
 // the frame loop: a tool that waits on the network must not hold up the frames
 // queued behind it, which is how a bot covers the wait with speech.
 func TestToolHandlerDoesNotBlockFrames(t *testing.T) {
-	gen := &fakeToolGen{}
-	svc := llm.New("FakeToolLLM", gen)
+	synctest.Test(t, func(t *testing.T) {
+		gen := &fakeToolGen{}
+		svc := llm.New("FakeToolLLM", gen)
 
-	release := make(chan struct{})
-	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
-		tasks.Await(func() {
-			select {
-			case <-release:
-			case <-ctx.Done():
+		release := make(chan struct{})
+		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+			tasks.Await(func() {
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			})
+			return p.Result(ctx, "sunny, 20C", nil)
+		})
+
+		convo := frames.NewLLMContext("be brief")
+		convo.SetTools([]frames.Tool{{
+			Name:        "get_weather",
+			Description: "weather",
+			Parameters:  json.RawMessage(`{"type":"object"}`),
+		}})
+		convo.AddUserMessage("weather?")
+
+		spoken := make(chan struct{}, 1)
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if _, ok := f.(*frames.TTSSpeakFrame); ok {
+				select {
+				case spoken <- struct{}{}:
+				default:
+				}
 			}
 		})
-		return p.Result(ctx, "sunny, 20C", nil)
-	})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	convo := frames.NewLLMContext("be brief")
-	convo.SetTools([]frames.Tool{{
-		Name:        "get_weather",
-		Description: "weather",
-		Parameters:  json.RawMessage(`{"type":"object"}`),
-	}})
-	convo.AddUserMessage("weather?")
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+		task.QueueFrame(frames.NewTTSSpeakFrame("Je regarde la météo."))
 
-	spoken := make(chan struct{}, 1)
-	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		if _, ok := f.(*frames.TTSSpeakFrame); ok {
-			select {
-			case spoken <- struct{}{}:
-			default:
-			}
+		select {
+		case <-spoken:
+		case <-time.After(3 * time.Second):
+			close(release)
+			t.Fatal("speech queued behind a running tool handler never reached the transport")
 		}
-	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewLLMContextFrame(convo))
-	task.QueueFrame(frames.NewTTSSpeakFrame("Je regarde la météo."))
-
-	select {
-	case <-spoken:
-	case <-time.After(3 * time.Second):
 		close(release)
-		t.Fatal("speech queued behind a running tool handler never reached the transport")
-	}
-	close(release)
 
-	task.StopWhenDone()
-	<-runDone
+		task.StopWhenDone()
+		<-runDone
+	})
 }
 
 // balanceCheckGen records whether the context is balanced (every tool-use message
@@ -275,66 +281,68 @@ func (p *delayResults) ProcessFrame(ctx context.Context, f frames.Frame, dir pro
 // continuation race: even when result delivery lags, the continuation runs only
 // after the aggregator has written the result, so the context stays balanced.
 func TestToolContinuationSeesToolResult(t *testing.T) {
-	gen := &balanceCheckGen{}
-	svc := llm.New("FakeToolLLM", gen)
-	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
-		return p.Result(ctx, "sunny", nil)
-	})
+	synctest.Test(t, func(t *testing.T) {
+		gen := &balanceCheckGen{}
+		svc := llm.New("FakeToolLLM", gen)
+		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+			return p.Result(ctx, "sunny", nil)
+		})
 
-	convo := frames.NewLLMContext("be brief")
-	convo.SetTools([]frames.Tool{{
-		Name:        "get_weather",
-		Description: "weather",
-		Parameters:  json.RawMessage(`{"type":"object"}`),
-	}})
-	convo.AddUserMessage("weather?")
+		convo := frames.NewLLMContext("be brief")
+		convo.SetTools([]frames.Tool{{
+			Name:        "get_weather",
+			Description: "weather",
+			Parameters:  json.RawMessage(`{"type":"object"}`),
+		}})
+		convo.AddUserMessage("weather?")
 
-	pair := aggregators.New(convo)
+		pair := aggregators.New(convo)
 
-	done := make(chan struct{}, 1)
-	ends := 0
-	var mu sync.Mutex
-	pipe := pipeline.New(svc, newDelayResults(50*time.Millisecond), pair.Assistant())
-	task := pipeline.NewWorker(pipe, pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		// The response end stops at the assistant aggregator. Past it, the
-		// continuation's answer, the first reply with text, is announced as the
-		// turn it closes: the tool-only turn before it carries none.
-		if _, ok := f.(*frames.LLMContextAssistantTimestampFrame); ok {
-			mu.Lock()
-			ends++
-			if ends == 1 {
-				select {
-				case done <- struct{}{}:
-				default:
+		done := make(chan struct{}, 1)
+		ends := 0
+		var mu sync.Mutex
+		pipe := pipeline.New(svc, newDelayResults(50*time.Millisecond), pair.Assistant())
+		task := pipeline.NewWorker(pipe, pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			// The response end stops at the assistant aggregator. Past it, the
+			// continuation's answer, the first reply with text, is announced as the
+			// turn it closes: the tool-only turn before it carries none.
+			if _, ok := f.(*frames.LLMContextAssistantTimestampFrame); ok {
+				mu.Lock()
+				ends++
+				if ends == 1 {
+					select {
+					case done <- struct{}{}:
+					default:
+					}
 				}
+				mu.Unlock()
 			}
-			mu.Unlock()
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("tool loop did not complete")
+		}
+		task.StopWhenDone()
+		<-runDone
+
+		gen.mu.Lock()
+		defer gen.mu.Unlock()
+		if !gen.sawContinuation {
+			t.Fatal("continuation never ran")
+		}
+		if !gen.balanced {
+			t.Fatal("continuation read an unbalanced context (tool_use without tool_result)")
 		}
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewLLMContextFrame(convo))
-
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("tool loop did not complete")
-	}
-	task.StopWhenDone()
-	<-runDone
-
-	gen.mu.Lock()
-	defer gen.mu.Unlock()
-	if !gen.sawContinuation {
-		t.Fatal("continuation never ran")
-	}
-	if !gen.balanced {
-		t.Fatal("continuation read an unbalanced context (tool_use without tool_result)")
-	}
 }
 
 // without returns got with every occurrence of drop removed.
@@ -410,161 +418,167 @@ func toolConvo(name string) *frames.LLMContext {
 // that reports anyway is ignored, since the conversation already records the
 // call as canceled.
 func TestInterruptionCancelsTheCall(t *testing.T) {
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
 
-	running := make(chan struct{})
-	canceled := make(chan struct{})
-	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
-		close(running)
-		tasks.Await(func() { <-ctx.Done() })
-		close(canceled)
-		// A handler that ignores its cancellation and reports anyway must not
-		// reach the conversation.
-		return p.Result(context.Background(), "too late", nil)
-	})
+		running := make(chan struct{})
+		canceled := make(chan struct{})
+		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+			close(running)
+			tasks.Await(func() { <-ctx.Done() })
+			close(canceled)
+			// A handler that ignores its cancellation and reports anyway must not
+			// reach the conversation.
+			return p.Result(context.Background(), "too late", nil)
+		})
 
-	var mu sync.Mutex
-	var results, cancels int
-	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+		var mu sync.Mutex
+		var results, cancels int
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch f.(type) {
+			case *frames.FunctionCallResultFrame:
+				results++
+			case *frames.FunctionCallCancelFrame:
+				cancels++
+			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
+		select {
+		case <-running:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the handler never ran")
+		}
+
+		task.QueueFrame(frames.NewInterruptionFrame())
+		select {
+		case <-canceled:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the interruption did not cancel the call's context")
+		}
+
+		// Give the ignored result every chance to arrive before checking it did not.
+		time.Sleep(100 * time.Millisecond)
+		task.StopWhenDone()
+		<-runDone
+
 		mu.Lock()
 		defer mu.Unlock()
-		switch f.(type) {
-		case *frames.FunctionCallResultFrame:
-			results++
-		case *frames.FunctionCallCancelFrame:
-			cancels++
+		if cancels == 0 {
+			t.Error("the cancellation was never announced")
+		}
+		if results != 0 {
+			t.Errorf("result frames = %d, want none: the call was canceled", results)
 		}
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
-	select {
-	case <-running:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the handler never ran")
-	}
-
-	task.QueueFrame(frames.NewInterruptionFrame())
-	select {
-	case <-canceled:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the interruption did not cancel the call's context")
-	}
-
-	// Give the ignored result every chance to arrive before checking it did not.
-	time.Sleep(100 * time.Millisecond)
-	task.StopWhenDone()
-	<-runDone
-
-	mu.Lock()
-	defer mu.Unlock()
-	if cancels == 0 {
-		t.Error("the cancellation was never announced")
-	}
-	if results != 0 {
-		t.Errorf("result frames = %d, want none: the call was canceled", results)
-	}
 }
 
 // TestAsyncToolSurvivesInterruption checks a tool registered to survive a
 // barge-in keeps running through one and still reports.
 func TestAsyncToolSurvivesInterruption(t *testing.T) {
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
 
-	running := make(chan struct{})
-	release := make(chan struct{})
-	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
-		close(running)
-		tasks.Await(func() {
-			select {
-			case <-release:
-			case <-ctx.Done():
+		running := make(chan struct{})
+		release := make(chan struct{})
+		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+			close(running)
+			tasks.Await(func() {
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			})
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return p.Result(ctx, "sunny", nil)
+		}, llm.WithCancelOnInterruption(false))
+
+		result := make(chan string, 1)
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if fr, ok := f.(*frames.FunctionCallResultFrame); ok {
+				select {
+				case result <- fr.Result:
+				default:
+				}
 			}
 		})
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return p.Result(ctx, "sunny", nil)
-	}, llm.WithCancelOnInterruption(false))
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	result := make(chan string, 1)
-	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		if fr, ok := f.(*frames.FunctionCallResultFrame); ok {
-			select {
-			case result <- fr.Result:
-			default:
+		task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
+		select {
+		case <-running:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the handler never ran")
+		}
+
+		task.QueueFrame(frames.NewInterruptionFrame())
+		time.Sleep(100 * time.Millisecond)
+		close(release)
+
+		select {
+		case got := <-result:
+			if got != "sunny" {
+				t.Errorf("result = %q, want the tool's own result", got)
 			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("an asynchronous call must survive the barge-in and still report")
 		}
+
+		task.StopWhenDone()
+		<-runDone
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
-	select {
-	case <-running:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the handler never ran")
-	}
-
-	task.QueueFrame(frames.NewInterruptionFrame())
-	time.Sleep(100 * time.Millisecond)
-	close(release)
-
-	select {
-	case got := <-result:
-		if got != "sunny" {
-			t.Errorf("result = %q, want the tool's own result", got)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("an asynchronous call must survive the barge-in and still report")
-	}
-
-	task.StopWhenDone()
-	<-runDone
 }
 
 // TestMissingFunctionAnswersTheCall checks a call to a tool with no registered
 // handler still completes, with a terminal result naming the function. Leaving
 // it unanswered would hang the turn on a call that can never report.
 func TestMissingFunctionAnswersTheCall(t *testing.T) {
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
 
-	result := make(chan string, 1)
-	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		if fr, ok := f.(*frames.FunctionCallResultFrame); ok {
-			select {
-			case result <- fr.Result:
-			default:
+		result := make(chan string, 1)
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if fr, ok := f.(*frames.FunctionCallResultFrame); ok {
+				select {
+				case result <- fr.Result:
+				default:
+				}
 			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		// The tool is advertised but no handler was ever registered for it.
+		task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
+
+		select {
+		case got := <-result:
+			if !strings.Contains(got, "get_weather") || !strings.Contains(got, "not currently available") {
+				t.Errorf("result = %q, want a terminal result naming the function", got)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("a call to an unregistered tool was never answered")
 		}
+
+		task.StopWhenDone()
+		<-runDone
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	// The tool is advertised but no handler was ever registered for it.
-	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
-
-	select {
-	case got := <-result:
-		if !strings.Contains(got, "get_weather") || !strings.Contains(got, "not currently available") {
-			t.Errorf("result = %q, want a terminal result naming the function", got)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("a call to an unregistered tool was never answered")
-	}
-
-	task.StopWhenDone()
-	<-runDone
 }
 
 // probe reports every frame passing through it and forwards it untouched. It
@@ -597,136 +611,140 @@ func (p *probe) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.
 // conversation records the call as canceled, and the cancellation asks for
 // inference so the model can say the call did not complete.
 func TestFunctionCallTimeout(t *testing.T) {
-	gen := &onceToolGen{}
-	svc := llm.New("FakeToolLLM", gen, llm.WithFunctionCallTimeout(50*time.Millisecond))
+	synctest.Test(t, func(t *testing.T) {
+		gen := &onceToolGen{}
+		svc := llm.New("FakeToolLLM", gen, llm.WithFunctionCallTimeout(50*time.Millisecond))
 
-	release := make(chan struct{})
-	rolledBack := make(chan struct{}, 1)
-	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
-		released := false
-		tasks.Await(func() {
+		release := make(chan struct{})
+		rolledBack := make(chan struct{}, 1)
+		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+			released := false
+			tasks.Await(func() {
+				select {
+				case <-release:
+					released = true
+				case <-ctx.Done():
+				}
+			})
+			if released {
+				return p.Result(ctx, "far too late", nil)
+			}
 			select {
-			case <-release:
-				released = true
-			case <-ctx.Done():
+			case rolledBack <- struct{}{}:
+			default:
+			}
+			return ctx.Err()
+		})
+
+		canceled := make(chan *frames.FunctionCallCancelFrame, 4)
+		results := make(chan *frames.FunctionCallResultFrame, 4)
+		probe := newProbe(func(f frames.Frame) {
+			switch fr := f.(type) {
+			case *frames.FunctionCallCancelFrame:
+				select {
+				case canceled <- fr:
+				default:
+				}
+			case *frames.FunctionCallResultFrame:
+				select {
+				case results <- fr:
+				default:
+				}
 			}
 		})
-		if released {
-			return p.Result(ctx, "far too late", nil)
-		}
+		convo := toolConvo("get_weather")
+		pair := aggregators.New(convo)
+		task := pipeline.NewWorker(pipeline.New(svc, probe, pair.Assistant()), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+
 		select {
-		case rolledBack <- struct{}{}:
+		case fr := <-canceled:
+			// Nothing else follows up on a deadline, so it has to run the model.
+			if !fr.RunLLM {
+				t.Error("the deadline did not ask for inference, so the call is never answered")
+			}
+		case <-time.After(3 * time.Second):
+			close(release)
+			t.Fatal("the overrunning call was never given up on")
+		}
+
+		select {
+		case <-rolledBack:
+		case <-time.After(3 * time.Second):
+			close(release)
+			t.Fatal("the handler was never canceled, so it could not roll anything back")
+		}
+
+		// The conversation records it as canceled, not as still running: the user
+		// turn, the call, then the placeholder settled to the canceled marker.
+		if !waitForContext(convo, func(msgs []frames.Message) bool {
+			return len(msgs) >= 3 && len(msgs[2].ToolResults) == 1 &&
+				msgs[2].ToolResults[0].Content == "CANCELLED" //nolint:misspell // the literal written to the conversation
+		}) {
+			t.Errorf("messages = %+v, want the call recorded as canceled", convo.Messages())
+		}
+
+		// The cancellation asked for inference, so the model gets a turn to say the
+		// call did not complete.
+		if !waitFor(3*time.Second, func() bool { return gen.runs.Load() >= 2 }) {
+			t.Errorf("the model ran %d times, want a second run answering the cancellation", gen.runs.Load())
+		}
+
+		// A handler that outlives its deadline cannot settle the call late.
+		select {
+		case fr := <-results:
+			t.Errorf("result %q reached the pipeline after the deadline settled the call", fr.Result)
 		default:
 		}
-		return ctx.Err()
-	})
 
-	canceled := make(chan *frames.FunctionCallCancelFrame, 4)
-	results := make(chan *frames.FunctionCallResultFrame, 4)
-	probe := newProbe(func(f frames.Frame) {
-		switch fr := f.(type) {
-		case *frames.FunctionCallCancelFrame:
-			select {
-			case canceled <- fr:
-			default:
-			}
-		case *frames.FunctionCallResultFrame:
-			select {
-			case results <- fr:
-			default:
-			}
-		}
-	})
-	convo := toolConvo("get_weather")
-	pair := aggregators.New(convo)
-	task := pipeline.NewWorker(pipeline.New(svc, probe, pair.Assistant()), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewLLMContextFrame(convo))
-
-	select {
-	case fr := <-canceled:
-		// Nothing else follows up on a deadline, so it has to run the model.
-		if !fr.RunLLM {
-			t.Error("the deadline did not ask for inference, so the call is never answered")
-		}
-	case <-time.After(3 * time.Second):
 		close(release)
-		t.Fatal("the overrunning call was never given up on")
-	}
-
-	select {
-	case <-rolledBack:
-	case <-time.After(3 * time.Second):
-		close(release)
-		t.Fatal("the handler was never canceled, so it could not roll anything back")
-	}
-
-	// The conversation records it as canceled, not as still running: the user
-	// turn, the call, then the placeholder settled to the canceled marker.
-	if !waitForContext(convo, func(msgs []frames.Message) bool {
-		return len(msgs) >= 3 && len(msgs[2].ToolResults) == 1 &&
-			msgs[2].ToolResults[0].Content == "CANCELLED" //nolint:misspell // the literal written to the conversation
-	}) {
-		t.Errorf("messages = %+v, want the call recorded as canceled", convo.Messages())
-	}
-
-	// The cancellation asked for inference, so the model gets a turn to say the
-	// call did not complete.
-	if !waitFor(3*time.Second, func() bool { return gen.runs.Load() >= 2 }) {
-		t.Errorf("the model ran %d times, want a second run answering the cancellation", gen.runs.Load())
-	}
-
-	// A handler that outlives its deadline cannot settle the call late.
-	select {
-	case fr := <-results:
-		t.Errorf("result %q reached the pipeline after the deadline settled the call", fr.Result)
-	default:
-	}
-
-	close(release)
-	task.StopWhenDone()
-	<-runDone
+		task.StopWhenDone()
+		<-runDone
+	})
 }
 
 // TestFunctionCallTimeoutPerFunction checks a per-function bound overrides the
 // service's, so one slow tool need not loosen the bound for every other.
 func TestFunctionCallTimeoutPerFunction(t *testing.T) {
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{},
-		llm.WithFunctionCallTimeout(20*time.Millisecond))
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{},
+			llm.WithFunctionCallTimeout(20*time.Millisecond))
 
-	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
-		time.Sleep(80 * time.Millisecond)
-		return p.Result(ctx, "sunny", nil)
-	}, llm.WithTimeout(3*time.Second))
+		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+			time.Sleep(80 * time.Millisecond)
+			return p.Result(ctx, "sunny", nil)
+		}, llm.WithTimeout(3*time.Second))
 
-	result := make(chan string, 4)
-	probe := newProbe(func(f frames.Frame) {
-		if fr, ok := f.(*frames.FunctionCallResultFrame); ok {
-			select {
-			case result <- fr.Result:
-			default:
+		result := make(chan string, 4)
+		probe := newProbe(func(f frames.Frame) {
+			if fr, ok := f.(*frames.FunctionCallResultFrame); ok {
+				select {
+				case result <- fr.Result:
+				default:
+				}
 			}
+		})
+		task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
+
+		select {
+		case got := <-result:
+			if got != "sunny" {
+				t.Errorf("result = %q, want the tool's own: its bound is the looser one", got)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the call never reported")
 		}
+
+		task.StopWhenDone()
+		<-runDone
 	})
-	task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
-
-	select {
-	case got := <-result:
-		if got != "sunny" {
-			t.Errorf("result = %q, want the tool's own: its bound is the looser one", got)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the call never reported")
-	}
-
-	task.StopWhenDone()
-	<-runDone
 }
 
 // TestAnIntermediateResultKeepsTheDeadlineArmed checks that reporting progress
@@ -735,216 +753,224 @@ func TestFunctionCallTimeoutPerFunction(t *testing.T) {
 // that reported once and then hung would otherwise run for the rest of the
 // session.
 func TestAnIntermediateResultKeepsTheDeadlineArmed(t *testing.T) {
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
 
-	release := make(chan struct{})
-	rolledBack := make(chan struct{}, 1)
-	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
-		notFinal := false
-		if err := p.Result(ctx, "still looking", &frames.FunctionCallResultProperties{
-			IsFinal: &notFinal,
-		}); err != nil {
-			return err
-		}
-		released := false
-		tasks.Await(func() {
+		release := make(chan struct{})
+		rolledBack := make(chan struct{}, 1)
+		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+			notFinal := false
+			if err := p.Result(ctx, "still looking", &frames.FunctionCallResultProperties{
+				IsFinal: &notFinal,
+			}); err != nil {
+				return err
+			}
+			released := false
+			tasks.Await(func() {
+				select {
+				case <-release:
+					released = true
+				case <-ctx.Done():
+				}
+			})
+			if released {
+				return p.Result(ctx, "far too late", nil)
+			}
 			select {
-			case <-release:
-				released = true
-			case <-ctx.Done():
+			case rolledBack <- struct{}{}:
+			default:
+			}
+			return ctx.Err()
+		}, llm.WithCancelOnInterruption(false), llm.WithTimeout(50*time.Millisecond))
+
+		canceled := make(chan *frames.FunctionCallCancelFrame, 4)
+		results := make(chan *frames.FunctionCallResultFrame, 4)
+		probe := newProbe(func(f frames.Frame) {
+			switch fr := f.(type) {
+			case *frames.FunctionCallCancelFrame:
+				select {
+				case canceled <- fr:
+				default:
+				}
+			case *frames.FunctionCallResultFrame:
+				select {
+				case results <- fr:
+				default:
+				}
 			}
 		})
-		if released {
-			return p.Result(ctx, "far too late", nil)
-		}
-		select {
-		case rolledBack <- struct{}{}:
-		default:
-		}
-		return ctx.Err()
-	}, llm.WithCancelOnInterruption(false), llm.WithTimeout(50*time.Millisecond))
+		task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		defer func() {
+			close(release)
+			task.StopWhenDone()
+			<-runDone
+		}()
 
-	canceled := make(chan *frames.FunctionCallCancelFrame, 4)
-	results := make(chan *frames.FunctionCallResultFrame, 4)
-	probe := newProbe(func(f frames.Frame) {
-		switch fr := f.(type) {
-		case *frames.FunctionCallCancelFrame:
-			select {
-			case canceled <- fr:
-			default:
+		task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
+
+		// The update still travels: holding the deadline is not the same as
+		// swallowing what the handler had to say.
+		select {
+		case fr := <-results:
+			if fr.Result != "still looking" {
+				t.Errorf("first result = %q, want the intermediate update", fr.Result)
 			}
-		case *frames.FunctionCallResultFrame:
-			select {
-			case results <- fr:
-			default:
+			if fr.Properties.Final() {
+				t.Error("the update was reported as a final result")
 			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the intermediate update never reached the pipeline")
+		}
+
+		select {
+		case <-canceled:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the deadline was disarmed by the update, so the hanging call was never given up on")
+		}
+
+		select {
+		case <-rolledBack:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the handler was never canceled, so it could not roll anything back")
 		}
 	})
-	task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-	defer func() {
-		close(release)
-		task.StopWhenDone()
-		<-runDone
-	}()
-
-	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
-
-	// The update still travels: holding the deadline is not the same as
-	// swallowing what the handler had to say.
-	select {
-	case fr := <-results:
-		if fr.Result != "still looking" {
-			t.Errorf("first result = %q, want the intermediate update", fr.Result)
-		}
-		if fr.Properties.Final() {
-			t.Error("the update was reported as a final result")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the intermediate update never reached the pipeline")
-	}
-
-	select {
-	case <-canceled:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the deadline was disarmed by the update, so the hanging call was never given up on")
-	}
-
-	select {
-	case <-rolledBack:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the handler was never canceled, so it could not roll anything back")
-	}
 }
 
 // TestCatchAllFunction checks the handler registered under the empty name takes
 // a call no named handler claims, and runs under the name the model used.
 func TestCatchAllFunction(t *testing.T) {
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
 
-	name := make(chan string, 1)
-	svc.RegisterFunction("", func(ctx context.Context, p llm.FunctionCallParams) error {
-		select {
-		case name <- p.FunctionName:
-		default:
-		}
-		return p.Result(ctx, "handled", nil)
-	})
-	if !svc.HasFunction("anything_at_all") {
-		t.Error("a catch-all should claim any call")
-	}
-
-	result := make(chan string, 4)
-	probe := newProbe(func(f frames.Frame) {
-		if fr, ok := f.(*frames.FunctionCallResultFrame); ok {
+		name := make(chan string, 1)
+		svc.RegisterFunction("", func(ctx context.Context, p llm.FunctionCallParams) error {
 			select {
-			case result <- fr.Result:
+			case name <- p.FunctionName:
 			default:
 			}
+			return p.Result(ctx, "handled", nil)
+		})
+		if !svc.HasFunction("anything_at_all") {
+			t.Error("a catch-all should claim any call")
 		}
+
+		result := make(chan string, 4)
+		probe := newProbe(func(f frames.Frame) {
+			if fr, ok := f.(*frames.FunctionCallResultFrame); ok {
+				select {
+				case result <- fr.Result:
+				default:
+				}
+			}
+		})
+		task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
+
+		select {
+		case got := <-result:
+			if got != "handled" {
+				t.Errorf("result = %q, want the catch-all's", got)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the catch-all never ran")
+		}
+		if got := <-name; got != "get_weather" {
+			t.Errorf("FunctionName = %q, want the name the model used", got)
+		}
+
+		task.StopWhenDone()
+		<-runDone
 	})
-	task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
-
-	select {
-	case got := <-result:
-		if got != "handled" {
-			t.Errorf("result = %q, want the catch-all's", got)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the catch-all never ran")
-	}
-	if got := <-name; got != "get_weather" {
-		t.Errorf("FunctionName = %q, want the name the model used", got)
-	}
-
-	task.StopWhenDone()
-	<-runDone
 }
 
 // TestUnregisterFunction checks a withdrawn handler stops claiming calls, which
 // then fall through to the missing-function answer.
 func TestUnregisterFunction(t *testing.T) {
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
-	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
-		return p.Result(ctx, "sunny", nil)
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+			return p.Result(ctx, "sunny", nil)
+		})
+		if !svc.HasFunction("get_weather") {
+			t.Fatal("the handler was just registered")
+		}
+		if !svc.UnregisterFunction("get_weather") {
+			t.Error("UnregisterFunction should report that it removed one")
+		}
+		if svc.HasFunction("get_weather") {
+			t.Error("the handler was withdrawn")
+		}
+		if svc.UnregisterFunction("get_weather") {
+			t.Error("UnregisterFunction should report false the second time")
+		}
 	})
-	if !svc.HasFunction("get_weather") {
-		t.Fatal("the handler was just registered")
-	}
-	if !svc.UnregisterFunction("get_weather") {
-		t.Error("UnregisterFunction should report that it removed one")
-	}
-	if svc.HasFunction("get_weather") {
-		t.Error("the handler was withdrawn")
-	}
-	if svc.UnregisterFunction("get_weather") {
-		t.Error("UnregisterFunction should report false the second time")
-	}
 }
 
 // TestFunctionCallEvents checks the application is told which calls a response
 // started and which an interruption canceled.
 func TestFunctionCallEvents(t *testing.T) {
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
 
-	started := make(chan []frames.FunctionCallFromLLM, 1)
-	canceled := make(chan []frames.FunctionCallFromLLM, 1)
-	svc.OnFunctionCallsStarted(func(_ context.Context, calls []frames.FunctionCallFromLLM) {
+		started := make(chan []frames.FunctionCallFromLLM, 1)
+		canceled := make(chan []frames.FunctionCallFromLLM, 1)
+		svc.OnFunctionCallsStarted(func(_ context.Context, calls []frames.FunctionCallFromLLM) {
+			select {
+			case started <- calls:
+			default:
+			}
+		})
+		svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.FunctionCallFromLLM) {
+			select {
+			case canceled <- calls:
+			default:
+			}
+		})
+
+		running := make(chan struct{})
+		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+			close(running)
+			tasks.Await(func() { <-ctx.Done() })
+			return ctx.Err()
+		})
+
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
+
 		select {
-		case started <- calls:
-		default:
+		case calls := <-started:
+			if len(calls) != 1 || calls[0].FunctionName != "get_weather" {
+				t.Errorf("started = %+v, want the one call", calls)
+			} else if calls[0].Context == nil {
+				t.Error("the started call does not carry the conversation it was made in")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the started callback never ran")
 		}
-	})
-	svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.FunctionCallFromLLM) {
+
+		<-running
+		task.QueueFrame(frames.NewInterruptionFrame())
+
 		select {
-		case canceled <- calls:
-		default:
+		case calls := <-canceled:
+			if len(calls) != 1 || calls[0].FunctionName != "get_weather" {
+				t.Errorf("canceled = %+v, want the one call", calls)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the canceled callback never ran")
 		}
+
+		task.StopWhenDone()
+		<-runDone
 	})
-
-	running := make(chan struct{})
-	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
-		close(running)
-		tasks.Await(func() { <-ctx.Done() })
-		return ctx.Err()
-	})
-
-	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
-
-	select {
-	case calls := <-started:
-		if len(calls) != 1 || calls[0].FunctionName != "get_weather" {
-			t.Errorf("started = %+v, want the one call", calls)
-		} else if calls[0].Context == nil {
-			t.Error("the started call does not carry the conversation it was made in")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the started callback never ran")
-	}
-
-	<-running
-	task.QueueFrame(frames.NewInterruptionFrame())
-
-	select {
-	case calls := <-canceled:
-		if len(calls) != 1 || calls[0].FunctionName != "get_weather" {
-			t.Errorf("canceled = %+v, want the one call", calls)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the canceled callback never ran")
-	}
-
-	task.StopWhenDone()
-	<-runDone
 }
 
 // waitForContext polls the conversation until cond holds or a deadline passes.
@@ -976,129 +1002,135 @@ func (twoCallGen) GenerateWithTools(_ context.Context, _ *frames.LLMContext, sin
 // handlers overlap, so tools sharing something that does not take concurrent use
 // stay safe.
 func TestSequentialFunctionCalls(t *testing.T) {
-	svc := llm.New("FakeToolLLM", twoCallGen{}, llm.WithSequentialFunctionCalls())
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", twoCallGen{}, llm.WithSequentialFunctionCalls())
 
-	var mu sync.Mutex
-	running, maxRunning := 0, 0
-	done := make(chan struct{}, 2)
-	svc.RegisterFunction("tool", func(ctx context.Context, p llm.FunctionCallParams) error {
-		mu.Lock()
-		running++
-		if running > maxRunning {
-			maxRunning = running
+		var mu sync.Mutex
+		running, maxRunning := 0, 0
+		done := make(chan struct{}, 2)
+		svc.RegisterFunction("tool", func(ctx context.Context, p llm.FunctionCallParams) error {
+			mu.Lock()
+			running++
+			if running > maxRunning {
+				maxRunning = running
+			}
+			mu.Unlock()
+
+			time.Sleep(30 * time.Millisecond)
+
+			mu.Lock()
+			running--
+			mu.Unlock()
+			if err := p.Result(ctx, "ok", nil); err != nil {
+				return err
+			}
+			done <- struct{}{}
+			return nil
+		})
+
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewLLMContextFrame(toolConvo("tool")))
+		for range 2 {
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("both calls should run, one after the other")
+			}
 		}
-		mu.Unlock()
-
-		time.Sleep(30 * time.Millisecond)
 
 		mu.Lock()
-		running--
-		mu.Unlock()
-		if err := p.Result(ctx, "ok", nil); err != nil {
-			return err
+		defer mu.Unlock()
+		if maxRunning != 1 {
+			t.Errorf("handlers running at once = %d, want 1", maxRunning)
 		}
-		done <- struct{}{}
-		return nil
+
+		task.StopWhenDone()
+		<-runDone
 	})
-
-	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("tool")))
-	for range 2 {
-		select {
-		case <-done:
-		case <-time.After(3 * time.Second):
-			t.Fatal("both calls should run, one after the other")
-		}
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if maxRunning != 1 {
-		t.Errorf("handlers running at once = %d, want 1", maxRunning)
-	}
-
-	task.StopWhenDone()
-	<-runDone
 }
 
 // TestUngroupedFunctionCalls checks that without grouping each call carries no
 // group id, so each result re-runs generation on its own.
 func TestUngroupedFunctionCalls(t *testing.T) {
-	svc := llm.New("FakeToolLLM", twoCallGen{}, llm.WithUngroupedFunctionCalls())
-	svc.RegisterFunction("tool", func(ctx context.Context, p llm.FunctionCallParams) error {
-		return p.Result(ctx, "ok", nil)
-	})
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", twoCallGen{}, llm.WithUngroupedFunctionCalls())
+		svc.RegisterFunction("tool", func(ctx context.Context, p llm.FunctionCallParams) error {
+			return p.Result(ctx, "ok", nil)
+		})
 
-	groups := make(chan string, 4)
-	probe := newProbe(func(f frames.Frame) {
-		if fr, ok := f.(*frames.FunctionCallInProgressFrame); ok {
+		groups := make(chan string, 4)
+		probe := newProbe(func(f frames.Frame) {
+			if fr, ok := f.(*frames.FunctionCallInProgressFrame); ok {
+				select {
+				case groups <- fr.GroupID:
+				default:
+				}
+			}
+		})
+		task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewLLMContextFrame(toolConvo("tool")))
+		for range 2 {
 			select {
-			case groups <- fr.GroupID:
-			default:
+			case got := <-groups:
+				if got != "" {
+					t.Errorf("GroupID = %q, want none: the calls are not grouped", got)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("both calls should start")
 			}
 		}
+
+		task.StopWhenDone()
+		<-runDone
 	})
-	task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("tool")))
-	for range 2 {
-		select {
-		case got := <-groups:
-			if got != "" {
-				t.Errorf("GroupID = %q, want none: the calls are not grouped", got)
-			}
-		case <-time.After(3 * time.Second):
-			t.Fatal("both calls should start")
-		}
-	}
-
-	task.StopWhenDone()
-	<-runDone
 }
 
 // TestGroupedFunctionCallsShareAGroup checks the default: the calls of one
 // response carry the same group id, which is what lets the aggregator answer the
 // batch with a single inference.
 func TestGroupedFunctionCallsShareAGroup(t *testing.T) {
-	svc := llm.New("FakeToolLLM", twoCallGen{})
-	svc.RegisterFunction("tool", func(ctx context.Context, p llm.FunctionCallParams) error {
-		return p.Result(ctx, "ok", nil)
-	})
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", twoCallGen{})
+		svc.RegisterFunction("tool", func(ctx context.Context, p llm.FunctionCallParams) error {
+			return p.Result(ctx, "ok", nil)
+		})
 
-	groups := make(chan string, 4)
-	probe := newProbe(func(f frames.Frame) {
-		if fr, ok := f.(*frames.FunctionCallInProgressFrame); ok {
+		groups := make(chan string, 4)
+		probe := newProbe(func(f frames.Frame) {
+			if fr, ok := f.(*frames.FunctionCallInProgressFrame); ok {
+				select {
+				case groups <- fr.GroupID:
+				default:
+				}
+			}
+		})
+		task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewLLMContextFrame(toolConvo("tool")))
+		var seen []string
+		for range 2 {
 			select {
-			case groups <- fr.GroupID:
-			default:
+			case got := <-groups:
+				seen = append(seen, got)
+			case <-time.After(3 * time.Second):
+				t.Fatal("both calls should start")
 			}
 		}
-	})
-	task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("tool")))
-	var seen []string
-	for range 2 {
-		select {
-		case got := <-groups:
-			seen = append(seen, got)
-		case <-time.After(3 * time.Second):
-			t.Fatal("both calls should start")
+		if seen[0] == "" || seen[0] != seen[1] {
+			t.Errorf("group ids = %q, want one shared id", seen)
 		}
-	}
-	if seen[0] == "" || seen[0] != seen[1] {
-		t.Errorf("group ids = %q, want one shared id", seen)
-	}
 
-	task.StopWhenDone()
-	<-runDone
+		task.StopWhenDone()
+		<-runDone
+	})
 }
 
 // asyncToolGen requests the named tool once, then answers with text. It stands
@@ -1165,133 +1197,139 @@ func runToolTurn(t *testing.T, svc *llm.Base, tool string) {
 // TestToolCarriedHandlerIsRegistered checks a tool that carries its own handler
 // needs no separate registration: advertising it is enough.
 func TestToolCarriedHandlerIsRegistered(t *testing.T) {
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
 
-	convo := frames.NewLLMContext("be brief")
-	convo.SetTools([]frames.Tool{{
-		Name:        "get_weather",
-		Description: "weather",
-		Parameters:  json.RawMessage(`{"type":"object"}`),
-		Handler: func(ctx context.Context, p llm.FunctionCallParams) error {
-			return p.Result(ctx, "sunny", nil)
-		},
-	}})
-	convo.AddUserMessage("weather?")
+		convo := frames.NewLLMContext("be brief")
+		convo.SetTools([]frames.Tool{{
+			Name:        "get_weather",
+			Description: "weather",
+			Parameters:  json.RawMessage(`{"type":"object"}`),
+			Handler: func(ctx context.Context, p llm.FunctionCallParams) error {
+				return p.Result(ctx, "sunny", nil)
+			},
+		}})
+		convo.AddUserMessage("weather?")
 
-	result := make(chan string, 4)
-	probe := newProbe(func(f frames.Frame) {
-		if fr, ok := f.(*frames.FunctionCallResultFrame); ok {
-			select {
-			case result <- fr.Result:
-			default:
+		result := make(chan string, 4)
+		probe := newProbe(func(f frames.Frame) {
+			if fr, ok := f.(*frames.FunctionCallResultFrame); ok {
+				select {
+				case result <- fr.Result:
+				default:
+				}
 			}
+		})
+		task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+		select {
+		case got := <-result:
+			if got != "sunny" {
+				t.Errorf("result = %q, want the tool's own handler to have run", got)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the handler the tool carries never ran")
 		}
+
+		task.StopWhenDone()
+		<-runDone
 	})
-	task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewLLMContextFrame(convo))
-	select {
-	case got := <-result:
-		if got != "sunny" {
-			t.Errorf("result = %q, want the tool's own handler to have run", got)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the handler the tool carries never ran")
-	}
-
-	task.StopWhenDone()
-	<-runDone
 }
 
 // TestToolCarriedHandlerIsDroppedWhenWithdrawn checks a handler that came from a
 // toolset goes when the toolset stops advertising it, so what the model can call
 // and what answers stay the same set.
 func TestToolCarriedHandlerIsDroppedWhenWithdrawn(t *testing.T) {
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
 
-	weather := frames.Tool{
-		Name: "get_weather", Description: "weather", Parameters: json.RawMessage(`{"type":"object"}`),
-		Handler: func(ctx context.Context, p llm.FunctionCallParams) error {
-			return p.Result(ctx, "sunny", nil)
-		},
-	}
-	convo := frames.NewLLMContext("be brief")
-	convo.SetTools([]frames.Tool{weather})
-	convo.AddUserMessage("weather?")
+		weather := frames.Tool{
+			Name: "get_weather", Description: "weather", Parameters: json.RawMessage(`{"type":"object"}`),
+			Handler: func(ctx context.Context, p llm.FunctionCallParams) error {
+				return p.Result(ctx, "sunny", nil)
+			},
+		}
+		convo := frames.NewLLMContext("be brief")
+		convo.SetTools([]frames.Tool{weather})
+		convo.AddUserMessage("weather?")
 
-	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	task.QueueFrame(frames.NewLLMContextFrame(convo))
-	if !waitFor(3*time.Second, func() bool { return svc.HasFunction("get_weather") }) {
-		t.Fatal("advertising the tool should have registered the handler it carries")
-	}
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+		if !waitFor(3*time.Second, func() bool { return svc.HasFunction("get_weather") }) {
+			t.Fatal("advertising the tool should have registered the handler it carries")
+		}
 
-	// The toolset stops advertising it.
-	convo.SetTools(nil)
-	task.QueueFrame(frames.NewLLMContextFrame(convo))
-	if !waitFor(3*time.Second, func() bool { return !svc.HasFunction("get_weather") }) {
-		t.Error("withdrawing the tool should have taken its handler with it")
-	}
+		// The toolset stops advertising it.
+		convo.SetTools(nil)
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+		if !waitFor(3*time.Second, func() bool { return !svc.HasFunction("get_weather") }) {
+			t.Error("withdrawing the tool should have taken its handler with it")
+		}
 
-	task.StopWhenDone()
-	<-runDone
+		task.StopWhenDone()
+		<-runDone
+	})
 }
 
 // TestRegisteredHandlerWinsOverToolCarried checks a handler registered by hand
 // is neither replaced by a tool's own nor dropped when the tool is withdrawn.
 // Registering is the deliberate act, and it is the application's to undo.
 func TestRegisteredHandlerWinsOverToolCarried(t *testing.T) {
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
-	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
-		return p.Result(ctx, "registered by hand", nil)
-	})
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+			return p.Result(ctx, "registered by hand", nil)
+		})
 
-	convo := frames.NewLLMContext("be brief")
-	convo.SetTools([]frames.Tool{{
-		Name: "get_weather", Description: "weather", Parameters: json.RawMessage(`{"type":"object"}`),
-		Handler: func(ctx context.Context, p llm.FunctionCallParams) error {
-			return p.Result(ctx, "carried by the tool", nil)
-		},
-	}})
-	convo.AddUserMessage("weather?")
+		convo := frames.NewLLMContext("be brief")
+		convo.SetTools([]frames.Tool{{
+			Name: "get_weather", Description: "weather", Parameters: json.RawMessage(`{"type":"object"}`),
+			Handler: func(ctx context.Context, p llm.FunctionCallParams) error {
+				return p.Result(ctx, "carried by the tool", nil)
+			},
+		}})
+		convo.AddUserMessage("weather?")
 
-	result := make(chan string, 4)
-	probe := newProbe(func(f frames.Frame) {
-		if fr, ok := f.(*frames.FunctionCallResultFrame); ok {
-			select {
-			case result <- fr.Result:
-			default:
+		result := make(chan string, 4)
+		probe := newProbe(func(f frames.Frame) {
+			if fr, ok := f.(*frames.FunctionCallResultFrame); ok {
+				select {
+				case result <- fr.Result:
+				default:
+				}
 			}
+		})
+		task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+		select {
+		case got := <-result:
+			if got != "registered by hand" {
+				t.Errorf("result = %q, want the hand-registered handler to win", got)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("no handler ran")
 		}
+
+		// Withdrawing the tool must not take the hand-registered handler with it.
+		convo.SetTools(nil)
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+		time.Sleep(100 * time.Millisecond)
+		if !svc.HasFunction("get_weather") {
+			t.Error("a hand-registered handler is the application's to remove")
+		}
+
+		task.StopWhenDone()
+		<-runDone
 	})
-	task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewLLMContextFrame(convo))
-	select {
-	case got := <-result:
-		if got != "registered by hand" {
-			t.Errorf("result = %q, want the hand-registered handler to win", got)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("no handler ran")
-	}
-
-	// Withdrawing the tool must not take the hand-registered handler with it.
-	convo.SetTools(nil)
-	task.QueueFrame(frames.NewLLMContextFrame(convo))
-	time.Sleep(100 * time.Millisecond)
-	if !svc.HasFunction("get_weather") {
-		t.Error("a hand-registered handler is the application's to remove")
-	}
-
-	task.StopWhenDone()
-	<-runDone
 }
 
 // waitFor polls cond until it holds or the timeout elapses.
@@ -1322,65 +1360,69 @@ func weatherTool() frames.Tool {
 // undone by the very next one and calls would keep being answered by the handler
 // the application took away.
 func TestUnregisteringAStillAdvertisedHandlerSticks(t *testing.T) {
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
 
-	convo := frames.NewLLMContext("be brief")
-	convo.SetTools([]frames.Tool{weatherTool()})
-	convo.AddUserMessage("weather?")
+		convo := frames.NewLLMContext("be brief")
+		convo.SetTools([]frames.Tool{weatherTool()})
+		convo.AddUserMessage("weather?")
 
-	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	task.QueueFrame(frames.NewLLMContextFrame(convo))
-	if !waitFor(3*time.Second, func() bool { return svc.HasFunction("get_weather") }) {
-		t.Fatal("advertising the tool should have registered the handler it carries")
-	}
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+		if !waitFor(3*time.Second, func() bool { return svc.HasFunction("get_weather") }) {
+			t.Fatal("advertising the tool should have registered the handler it carries")
+		}
 
-	svc.UnregisterFunction("get_weather")
+		svc.UnregisterFunction("get_weather")
 
-	// The tool is still advertised, and the next inference must not bring the
-	// handler back: a call should fall through to the missing-function answer.
-	task.QueueFrame(frames.NewLLMContextFrame(convo))
-	if waitFor(time.Second, func() bool { return svc.HasFunction("get_weather") }) {
-		t.Error("the next inference brought back a handler the application removed")
-	}
+		// The tool is still advertised, and the next inference must not bring the
+		// handler back: a call should fall through to the missing-function answer.
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+		if waitFor(time.Second, func() bool { return svc.HasFunction("get_weather") }) {
+			t.Error("the next inference brought back a handler the application removed")
+		}
 
-	task.StopWhenDone()
-	<-runDone
+		task.StopWhenDone()
+		<-runDone
+	})
 }
 
 // TestRegisteringAgainOverridesTheRemoval checks registering by hand after
 // removing by hand is the application changing its mind, so the handler survives
 // the next inference rather than being held out by the earlier removal.
 func TestRegisteringAgainOverridesTheRemoval(t *testing.T) {
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
 
-	convo := frames.NewLLMContext("be brief")
-	convo.SetTools([]frames.Tool{weatherTool()})
-	convo.AddUserMessage("weather?")
+		convo := frames.NewLLMContext("be brief")
+		convo.SetTools([]frames.Tool{weatherTool()})
+		convo.AddUserMessage("weather?")
 
-	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	task.QueueFrame(frames.NewLLMContextFrame(convo))
-	if !waitFor(3*time.Second, func() bool { return svc.HasFunction("get_weather") }) {
-		t.Fatal("advertising the tool should have registered the handler it carries")
-	}
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+		if !waitFor(3*time.Second, func() bool { return svc.HasFunction("get_weather") }) {
+			t.Fatal("advertising the tool should have registered the handler it carries")
+		}
 
-	svc.UnregisterFunction("get_weather")
-	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
-		return p.Result(ctx, "registered by hand", nil)
+		svc.UnregisterFunction("get_weather")
+		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+			return p.Result(ctx, "registered by hand", nil)
+		})
+
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+		if !waitFor(3*time.Second, func() bool { return svc.HasFunction("get_weather") }) {
+			t.Error("registering again did not survive the next inference")
+		}
+
+		task.StopWhenDone()
+		<-runDone
 	})
-
-	task.QueueFrame(frames.NewLLMContextFrame(convo))
-	if !waitFor(3*time.Second, func() bool { return svc.HasFunction("get_weather") }) {
-		t.Error("registering again did not survive the next inference")
-	}
-
-	task.StopWhenDone()
-	<-runDone
 }
 
 // TestWithdrawingTheToolLetsItRegisterAgain checks the removal only holds while
@@ -1388,40 +1430,42 @@ func TestRegisteringAgainOverridesTheRemoval(t *testing.T) {
 // removal, so once the tool is gone there is nothing left to undo and
 // advertising it again registers its handler afresh.
 func TestWithdrawingTheToolLetsItRegisterAgain(t *testing.T) {
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
 
-	convo := frames.NewLLMContext("be brief")
-	convo.SetTools([]frames.Tool{weatherTool()})
-	convo.AddUserMessage("weather?")
+		convo := frames.NewLLMContext("be brief")
+		convo.SetTools([]frames.Tool{weatherTool()})
+		convo.AddUserMessage("weather?")
 
-	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	task.QueueFrame(frames.NewLLMContextFrame(convo))
-	if !waitFor(3*time.Second, func() bool { return svc.HasFunction("get_weather") }) {
-		t.Fatal("advertising the tool should have registered the handler it carries")
-	}
-	svc.UnregisterFunction("get_weather")
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+		if !waitFor(3*time.Second, func() bool { return svc.HasFunction("get_weather") }) {
+			t.Fatal("advertising the tool should have registered the handler it carries")
+		}
+		svc.UnregisterFunction("get_weather")
 
-	// Each step gets a conversation of its own, so mutating one does not change
-	// the toolset of a frame still queued behind it.
-	withdrawn := frames.NewLLMContext("be brief")
-	withdrawn.AddUserMessage("never mind")
-	readvertised := frames.NewLLMContext("be brief")
-	readvertised.SetTools([]frames.Tool{weatherTool()})
-	readvertised.AddUserMessage("weather?")
+		// Each step gets a conversation of its own, so mutating one does not change
+		// the toolset of a frame still queued behind it.
+		withdrawn := frames.NewLLMContext("be brief")
+		withdrawn.AddUserMessage("never mind")
+		readvertised := frames.NewLLMContext("be brief")
+		readvertised.SetTools([]frames.Tool{weatherTool()})
+		readvertised.AddUserMessage("weather?")
 
-	// Withdrawn from the toolset, then advertised again: the second registers it
-	// afresh, because the removal stopped being held once the tool went away.
-	task.QueueFrame(frames.NewLLMContextFrame(withdrawn))
-	task.QueueFrame(frames.NewLLMContextFrame(readvertised))
-	if !waitFor(3*time.Second, func() bool { return svc.HasFunction("get_weather") }) {
-		t.Error("advertising the tool again did not register the handler it carries")
-	}
+		// Withdrawn from the toolset, then advertised again: the second registers it
+		// afresh, because the removal stopped being held once the tool went away.
+		task.QueueFrame(frames.NewLLMContextFrame(withdrawn))
+		task.QueueFrame(frames.NewLLMContextFrame(readvertised))
+		if !waitFor(3*time.Second, func() bool { return svc.HasFunction("get_weather") }) {
+			t.Error("advertising the tool again did not register the handler it carries")
+		}
 
-	task.StopWhenDone()
-	<-runDone
+		task.StopWhenDone()
+		<-runDone
+	})
 }
 
 // TestAFastToolReportsAfterTheResponseThatAskedForIt checks a tool that answers
@@ -1430,57 +1474,59 @@ func TestWithdrawingTheToolLetsItRegisterAgain(t *testing.T) {
 // at that end, so a result arriving ahead of it would run the model on a
 // conversation that lacks what the model said before calling the tool.
 func TestAFastToolReportsAfterTheResponseThatAskedForIt(t *testing.T) {
-	for range 20 {
-		gen := &scriptedGen{turns: [][]frames.ToolCall{{
-			{ID: "call-1", Name: "book_taxi", Args: json.RawMessage(`{}`)},
-		}}}
-		svc := llm.New("FakeLLM", gen)
-		svc.RegisterFunction("book_taxi", func(ctx context.Context, p llm.FunctionCallParams) error {
-			return p.Result(ctx, `{"status":"done"}`, nil)
-		})
+	synctest.Test(t, func(t *testing.T) {
+		for range 20 {
+			gen := &scriptedGen{turns: [][]frames.ToolCall{{
+				{ID: "call-1", Name: "book_taxi", Args: json.RawMessage(`{}`)},
+			}}}
+			svc := llm.New("FakeLLM", gen)
+			svc.RegisterFunction("book_taxi", func(ctx context.Context, p llm.FunctionCallParams) error {
+				return p.Result(ctx, `{"status":"done"}`, nil)
+			})
 
-		var mu sync.Mutex
-		var order []string
-		reported := make(chan struct{}, 1)
-		probe := newProbe(func(f frames.Frame) {
-			var name string
-			switch f.(type) {
-			case *frames.LLMFullResponseEndFrame:
-				name = "end"
-			case *frames.FunctionCallInProgressFrame:
-				name = "in progress"
-			case *frames.FunctionCallResultFrame:
-				name = "result"
-			default:
-				return
+			var mu sync.Mutex
+			var order []string
+			reported := make(chan struct{}, 1)
+			probe := newProbe(func(f frames.Frame) {
+				var name string
+				switch f.(type) {
+				case *frames.LLMFullResponseEndFrame:
+					name = "end"
+				case *frames.FunctionCallInProgressFrame:
+					name = "in progress"
+				case *frames.FunctionCallResultFrame:
+					name = "result"
+				default:
+					return
+				}
+				mu.Lock()
+				order = append(order, name)
+				mu.Unlock()
+				if name == "result" {
+					reported <- struct{}{}
+				}
+			})
+			task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
+			runDone := make(chan error, 1)
+			go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+			task.QueueFrame(frames.NewLLMContextFrame(toolConvo("book_taxi")))
+			select {
+			case <-reported:
+			case <-time.After(3 * time.Second):
+				t.Fatal("the result never arrived")
 			}
+			task.Cancel(context.Background(), "")
+			<-runDone
+
 			mu.Lock()
-			order = append(order, name)
+			got := slices.Clone(order)
 			mu.Unlock()
-			if name == "result" {
-				reported <- struct{}{}
+			if want := []string{"end", "in progress", "result"}; !slices.Equal(got, want) {
+				t.Fatalf("frames arrived as %v, want %v", got, want)
 			}
-		})
-		task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
-		runDone := make(chan error, 1)
-		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-		task.QueueFrame(frames.NewLLMContextFrame(toolConvo("book_taxi")))
-		select {
-		case <-reported:
-		case <-time.After(3 * time.Second):
-			t.Fatal("the result never arrived")
 		}
-		task.Cancel(context.Background(), "")
-		<-runDone
-
-		mu.Lock()
-		got := slices.Clone(order)
-		mu.Unlock()
-		if want := []string{"end", "in progress", "result"}; !slices.Equal(got, want) {
-			t.Fatalf("frames arrived as %v, want %v", got, want)
-		}
-	}
+	})
 }
 
 // failAfterCallGen reports one finished call, then fails the response, as a
@@ -1507,112 +1553,116 @@ var errUpstream = errors.New("LLM response error: upstream error")
 // before its response failed still runs, beside the error being reported: the
 // model decided on it, and its result belongs in the conversation.
 func TestCompletedCallRunsAfterAFailedResponse(t *testing.T) {
-	svc := llm.New("FailingToolLLM", failAfterCallGen{})
-	ran := make(chan struct{}, 1)
-	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
-		ran <- struct{}{}
-		return p.Result(ctx, "sunny", nil)
-	})
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FailingToolLLM", failAfterCallGen{})
+		ran := make(chan struct{}, 1)
+		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+			ran <- struct{}{}
+			return p.Result(ctx, "sunny", nil)
+		})
 
-	var mu sync.Mutex
-	var errs []string
-	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
-		ReachedUpstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
-		if fr, ok := f.(*frames.ErrorFrame); ok {
-			mu.Lock()
-			errs = append(errs, fr.Error)
-			mu.Unlock()
+		var mu sync.Mutex
+		var errs []string
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
+			ReachedUpstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
+			if fr, ok := f.(*frames.ErrorFrame); ok {
+				mu.Lock()
+				errs = append(errs, fr.Error)
+				mu.Unlock()
+			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		convo := frames.NewLLMContext("")
+		convo.SetTools([]frames.Tool{{Name: "get_weather", Parameters: json.RawMessage(`{"type":"object"}`)}})
+		convo.AddUserMessage("weather in Paris?")
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+
+		select {
+		case <-ran:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the completed call did not run")
+		}
+		time.Sleep(50 * time.Millisecond)
+		task.StopWhenDone()
+		<-runDone
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(errs) != 1 || errs[0] != "LLM response error: upstream error" {
+			t.Errorf("errors = %v, want the failure reported once", errs)
 		}
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	convo := frames.NewLLMContext("")
-	convo.SetTools([]frames.Tool{{Name: "get_weather", Parameters: json.RawMessage(`{"type":"object"}`)}})
-	convo.AddUserMessage("weather in Paris?")
-	task.QueueFrame(frames.NewLLMContextFrame(convo))
-
-	select {
-	case <-ran:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the completed call did not run")
-	}
-	time.Sleep(50 * time.Millisecond)
-	task.StopWhenDone()
-	<-runDone
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(errs) != 1 || errs[0] != "LLM response error: upstream error" {
-		t.Errorf("errors = %v, want the failure reported once", errs)
-	}
 }
 
 // TestCancelAsyncToolCallAbandonsTheCall checks the model can abandon a call
 // that outlives an interruption: its context is canceled, the cancellation is
 // announced, and anything it reports afterwards is ignored.
 func TestCancelAsyncToolCallAbandonsTheCall(t *testing.T) {
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
 
-	running := make(chan struct{})
-	canceled := make(chan struct{})
-	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
-		close(running)
-		tasks.Await(func() { <-ctx.Done() })
-		close(canceled)
-		return p.Result(context.Background(), "far too late", nil)
-	}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+		running := make(chan struct{})
+		canceled := make(chan struct{})
+		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+			close(running)
+			tasks.Await(func() { <-ctx.Done() })
+			close(canceled)
+			return p.Result(context.Background(), "far too late", nil)
+		}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
 
-	var mu sync.Mutex
-	var results []string
-	cancels := 0
-	probe := newProbe(func(f frames.Frame) {
+		var mu sync.Mutex
+		var results []string
+		cancels := 0
+		probe := newProbe(func(f frames.Frame) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch fr := f.(type) {
+			case *frames.FunctionCallResultFrame:
+				results = append(results, fr.Result)
+			case *frames.FunctionCallCancelFrame:
+				cancels++
+			}
+		})
+		task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
+		select {
+		case <-running:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the async handler never ran")
+		}
+
+		// The model asks for it back.
+		if err := svc.CancelAsyncToolCall(context.Background(), "call_1"); err != nil {
+			t.Fatalf("CancelAsyncToolCall: %v", err)
+		}
+		select {
+		case <-canceled:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the request did not cancel the call's context")
+		}
+
+		time.Sleep(100 * time.Millisecond)
+		task.StopWhenDone()
+		<-runDone
+
 		mu.Lock()
 		defer mu.Unlock()
-		switch fr := f.(type) {
-		case *frames.FunctionCallResultFrame:
-			results = append(results, fr.Result)
-		case *frames.FunctionCallCancelFrame:
-			cancels++
+		if cancels == 0 {
+			t.Error("the cancellation was never announced")
+		}
+		for _, r := range results {
+			if r == "far too late" {
+				t.Error("a result reported after cancellation must not reach the conversation")
+			}
 		}
 	})
-	task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
-	select {
-	case <-running:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the async handler never ran")
-	}
-
-	// The model asks for it back.
-	if err := svc.CancelAsyncToolCall(context.Background(), "call_1"); err != nil {
-		t.Fatalf("CancelAsyncToolCall: %v", err)
-	}
-	select {
-	case <-canceled:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the request did not cancel the call's context")
-	}
-
-	time.Sleep(100 * time.Millisecond)
-	task.StopWhenDone()
-	<-runDone
-
-	mu.Lock()
-	defer mu.Unlock()
-	if cancels == 0 {
-		t.Error("the cancellation was never announced")
-	}
-	for _, r := range results {
-		if r == "far too late" {
-			t.Error("a result reported after cancellation must not reach the conversation")
-		}
-	}
 }
 
 // TestAsyncToolCancellationOffersTheBuiltInTool checks the built-in tool and its

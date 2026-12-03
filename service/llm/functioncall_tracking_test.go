@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"runtime"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -18,49 +19,51 @@ import (
 // interruption handled right after the calls were started must cancel it, or
 // its result would ask for inference on a turn the user abandoned.
 func TestInterruptionCancelsACallDispatchedJustBefore(t *testing.T) {
-	// One processor keeps the call's goroutine from running before the
-	// interruption is handled, which is the window being checked.
-	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	synctest.Test(t, func(t *testing.T) {
+		// One processor keeps the call's goroutine from running before the
+		// interruption is handled, which is the window being checked.
+		defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
-	ran := make(chan struct{}, 1)
-	svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
-		ran <- struct{}{}
-		tasks.Await(func() { <-ctx.Done() })
-		return nil
-	})
-	canceled := make(chan []frames.FunctionCallFromLLM, 1)
-	svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.FunctionCallFromLLM) { canceled <- calls })
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+		ran := make(chan struct{}, 1)
+		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+			ran <- struct{}{}
+			tasks.Await(func() { <-ctx.Done() })
+			return nil
+		})
+		canceled := make(chan []frames.FunctionCallFromLLM, 1)
+		svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.FunctionCallFromLLM) { canceled <- calls })
 
-	ctx := context.Background()
-	if err := svc.Setup(ctx, processor.Setup{}); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = svc.Cleanup(ctx) }()
-
-	convo := frames.NewLLMContext("")
-	if err := svc.RunFunctionCalls(ctx, []frames.FunctionCallFromLLM{
-		{FunctionName: "get_weather", ToolCallID: "call_1", Arguments: json.RawMessage(`{}`), Context: convo},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.ProcessFrame(ctx, frames.NewInterruptionFrame(), processor.Downstream); err != nil {
-		t.Fatal(err)
-	}
-
-	select {
-	case calls := <-canceled:
-		if len(calls) != 1 || calls[0].ToolCallID != "call_1" {
-			t.Fatalf("canceled calls = %+v, want call_1", calls)
+		ctx := context.Background()
+		if err := svc.Setup(ctx, processor.Setup{}); err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("the interruption did not cancel the call dispatched just before it")
-	}
-	select {
-	case <-ran:
-		t.Fatal("a call canceled before it started still ran its handler")
-	case <-time.After(100 * time.Millisecond):
-	}
+		defer func() { _ = svc.Cleanup(ctx) }()
+
+		convo := frames.NewLLMContext("")
+		if err := svc.RunFunctionCalls(ctx, []frames.FunctionCallFromLLM{
+			{FunctionName: "get_weather", ToolCallID: "call_1", Arguments: json.RawMessage(`{}`), Context: convo},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.ProcessFrame(ctx, frames.NewInterruptionFrame(), processor.Downstream); err != nil {
+			t.Fatal(err)
+		}
+
+		select {
+		case calls := <-canceled:
+			if len(calls) != 1 || calls[0].ToolCallID != "call_1" {
+				t.Fatalf("canceled calls = %+v, want call_1", calls)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("the interruption did not cancel the call dispatched just before it")
+		}
+		select {
+		case <-ran:
+			t.Fatal("a call canceled before it started still ran its handler")
+		case <-time.After(100 * time.Millisecond):
+		}
+	})
 }
 
 // TestFunctionUnregisteredBetweenQueueAndExecute checks the handler of a call is
@@ -68,42 +71,44 @@ func TestInterruptionCancelsACallDispatchedJustBefore(t *testing.T) {
 // was queued does not run; the call is answered as a missing function instead,
 // so it still ends with an ordinary result.
 func TestFunctionUnregisteredBetweenQueueAndExecute(t *testing.T) {
-	svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{}, llm.WithSequentialFunctionCalls())
-	ran := make(chan string, 2)
-	svc.RegisterFunction("swap", func(ctx context.Context, p llm.FunctionCallParams) error {
-		// A tool set swapped by an earlier call of the same response.
-		svc.UnregisterFunction("doomed_tool")
-		ran <- "swap"
-		return p.Result(ctx, "ok", nil)
-	})
-	svc.RegisterFunction("doomed_tool", func(ctx context.Context, p llm.FunctionCallParams) error {
-		ran <- "doomed_tool"
-		return p.Result(ctx, "should not be called", nil)
-	})
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{}, llm.WithSequentialFunctionCalls())
+		ran := make(chan string, 2)
+		svc.RegisterFunction("swap", func(ctx context.Context, p llm.FunctionCallParams) error {
+			// A tool set swapped by an earlier call of the same response.
+			svc.UnregisterFunction("doomed_tool")
+			ran <- "swap"
+			return p.Result(ctx, "ok", nil)
+		})
+		svc.RegisterFunction("doomed_tool", func(ctx context.Context, p llm.FunctionCallParams) error {
+			ran <- "doomed_tool"
+			return p.Result(ctx, "should not be called", nil)
+		})
 
-	ctx := context.Background()
-	if err := svc.Setup(ctx, processor.Setup{}); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = svc.Cleanup(ctx) }()
-	// The runner of sequential calls starts with the pipeline.
-	if err := svc.ProcessFrame(ctx, frames.NewStartFrame(), processor.Downstream); err != nil {
-		t.Fatal(err)
-	}
+		ctx := context.Background()
+		if err := svc.Setup(ctx, processor.Setup{}); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = svc.Cleanup(ctx) }()
+		// The runner of sequential calls starts with the pipeline.
+		if err := svc.ProcessFrame(ctx, frames.NewStartFrame(), processor.Downstream); err != nil {
+			t.Fatal(err)
+		}
 
-	convo := frames.NewLLMContext("")
-	if err := svc.RunFunctionCalls(ctx, []frames.FunctionCallFromLLM{
-		{FunctionName: "swap", ToolCallID: "call_1", Arguments: json.RawMessage(`{}`), Context: convo},
-		{FunctionName: "doomed_tool", ToolCallID: "call_2", Arguments: json.RawMessage(`{}`), Context: convo},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if got := <-ran; got != "swap" {
-		t.Fatalf("first handler = %s, want swap", got)
-	}
-	select {
-	case got := <-ran:
-		t.Fatalf("handler unregistered before its call started still ran: %s", got)
-	case <-time.After(200 * time.Millisecond):
-	}
+		convo := frames.NewLLMContext("")
+		if err := svc.RunFunctionCalls(ctx, []frames.FunctionCallFromLLM{
+			{FunctionName: "swap", ToolCallID: "call_1", Arguments: json.RawMessage(`{}`), Context: convo},
+			{FunctionName: "doomed_tool", ToolCallID: "call_2", Arguments: json.RawMessage(`{}`), Context: convo},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := <-ran; got != "swap" {
+			t.Fatalf("first handler = %s, want swap", got)
+		}
+		select {
+		case got := <-ran:
+			t.Fatalf("handler unregistered before its call started still ran: %s", got)
+		case <-time.After(200 * time.Millisecond):
+		}
+	})
 }

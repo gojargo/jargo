@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -77,108 +78,114 @@ func waitForUpdates(t *testing.T, gen *settingsGenerator, n int) {
 }
 
 func TestLLMSettingsUpdateReachesTheProvider(t *testing.T) {
-	gen := &settingsGenerator{store: settings.LLM{Temperature: settings.Set(0.7)}}
-	svc := llm.New("FakeLLM", gen)
-	task, stop := runLLM(t, svc)
-	defer stop()
+	synctest.Test(t, func(t *testing.T) {
+		gen := &settingsGenerator{store: settings.LLM{Temperature: settings.Set(0.7)}}
+		svc := llm.New("FakeLLM", gen)
+		task, stop := runLLM(t, svc)
+		defer stop()
 
-	task.QueueFrame(frames.NewLLMUpdateSettingsFrame(&settings.LLM{Temperature: settings.Set(0.2)}))
-	waitForUpdates(t, gen, 1)
+		task.QueueFrame(frames.NewLLMUpdateSettingsFrame(&settings.LLM{Temperature: settings.Set(0.2)}))
+		waitForUpdates(t, gen, 1)
 
-	changed := gen.updates()[0]
-	if !changed.Has("temperature") {
-		t.Errorf("changed = %v, want temperature reported", changed)
-	}
-	if changed["temperature"] != 0.7 {
-		t.Errorf("previous temperature = %v, want 0.7", changed["temperature"])
-	}
-	if v, _ := gen.temperature(); v != 0.2 {
-		t.Errorf("stored temperature = %v, want 0.2", v)
-	}
+		changed := gen.updates()[0]
+		if !changed.Has("temperature") {
+			t.Errorf("changed = %v, want temperature reported", changed)
+		}
+		if changed["temperature"] != 0.7 {
+			t.Errorf("previous temperature = %v, want 0.7", changed["temperature"])
+		}
+		if v, _ := gen.temperature(); v != 0.2 {
+			t.Errorf("stored temperature = %v, want 0.2", v)
+		}
+	})
 }
 
 // The model labels the tokens this service reports and is what they are priced
 // against, so a model changed mid-call has to relabel what follows.
 func TestLLMSettingsUpdateRelabelsTheModel(t *testing.T) {
-	gen := &settingsGenerator{store: settings.LLM{
-		Base: settings.Base{Model: settings.Set("old-model")},
-	}}
-	svc := llm.New("FakeLLM", gen)
-	svc.SetModel("old-model")
+	synctest.Test(t, func(t *testing.T) {
+		gen := &settingsGenerator{store: settings.LLM{
+			Base: settings.Base{Model: settings.Set("old-model")},
+		}}
+		svc := llm.New("FakeLLM", gen)
+		svc.SetModel("old-model")
 
-	var reported []string
-	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-		Params: pipeline.Params{
-			EnableUsageMetrics: true,
-		},
-	})
-	var reportedMu sync.Mutex
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		mf, ok := f.(*frames.MetricsFrame)
-		if !ok {
-			return
+		var reported []string
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+			Params: pipeline.Params{
+				EnableUsageMetrics: true,
+			},
+		})
+		var reportedMu sync.Mutex
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			mf, ok := f.(*frames.MetricsFrame)
+			if !ok {
+				return
+			}
+			reportedMu.Lock()
+			defer reportedMu.Unlock()
+			for _, d := range mf.Data {
+				if u, ok := d.(frames.LLMUsageMetricsData); ok {
+					reported = append(reported, u.MetricsModel())
+				}
+			}
+		})
+		reportedCount := func() int {
+			reportedMu.Lock()
+			defer reportedMu.Unlock()
+			return len(reported)
 		}
-		reportedMu.Lock()
-		defer reportedMu.Unlock()
-		for _, d := range mf.Data {
-			if u, ok := d.(frames.LLMUsageMetricsData); ok {
-				reported = append(reported, u.MetricsModel())
+		done := make(chan error, 1)
+		go func() { done <- task.Run(context.Background(), workers.Params{}) }()
+		defer func() {
+			task.StopWhenDone()
+			<-done
+		}()
+
+		task.QueueFrame(frames.NewLLMUpdateSettingsFrame(&settings.LLM{
+			Model: settings.Set("new-model"),
+		}))
+		waitForUpdates(t, gen, 1)
+
+		if err := svc.PushTokenUsage(context.Background(), frames.LLMTokenUsage{PromptTokens: 1}); err != nil {
+			t.Fatalf("push token usage: %v", err)
+		}
+		deadline := time.After(3 * time.Second)
+		for reportedCount() == 0 {
+			select {
+			case <-time.After(5 * time.Millisecond):
+			case <-deadline:
+				t.Fatal("no usage metrics reported")
 			}
 		}
-	})
-	reportedCount := func() int {
 		reportedMu.Lock()
 		defer reportedMu.Unlock()
-		return len(reported)
-	}
-	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
-	defer func() {
-		task.StopWhenDone()
-		<-done
-	}()
-
-	task.QueueFrame(frames.NewLLMUpdateSettingsFrame(&settings.LLM{
-		Model: settings.Set("new-model"),
-	}))
-	waitForUpdates(t, gen, 1)
-
-	if err := svc.PushTokenUsage(context.Background(), frames.LLMTokenUsage{PromptTokens: 1}); err != nil {
-		t.Fatalf("push token usage: %v", err)
-	}
-	deadline := time.After(3 * time.Second)
-	for reportedCount() == 0 {
-		select {
-		case <-time.After(5 * time.Millisecond):
-		case <-deadline:
-			t.Fatal("no usage metrics reported")
+		if reported[0] != "new-model" {
+			t.Errorf("usage reported against %q, want new-model", reported[0])
 		}
-	}
-	reportedMu.Lock()
-	defer reportedMu.Unlock()
-	if reported[0] != "new-model" {
-		t.Errorf("usage reported against %q, want new-model", reported[0])
-	}
+	})
 }
 
 func TestLLMSettingsUpdateForAnotherServiceIsNotApplied(t *testing.T) {
-	gen := &settingsGenerator{store: settings.LLM{Temperature: settings.Set(0.7)}}
-	svc := llm.New("FakeLLM", gen)
-	task, stop := runLLM(t, svc)
-	defer stop()
+	synctest.Test(t, func(t *testing.T) {
+		gen := &settingsGenerator{store: settings.LLM{Temperature: settings.Set(0.7)}}
+		svc := llm.New("FakeLLM", gen)
+		task, stop := runLLM(t, svc)
+		defer stop()
 
-	f := frames.NewLLMUpdateSettingsFrame(&settings.LLM{Temperature: settings.Set(0.2)})
-	f.Service = namedService("SomeOtherLLM")
-	task.QueueFrame(f)
-	time.Sleep(100 * time.Millisecond)
+		f := frames.NewLLMUpdateSettingsFrame(&settings.LLM{Temperature: settings.Set(0.2)})
+		f.Service = namedService("SomeOtherLLM")
+		task.QueueFrame(f)
+		time.Sleep(100 * time.Millisecond)
 
-	if got := gen.updates(); len(got) != 0 {
-		t.Errorf("updates = %v, want none: the frame named another service", got)
-	}
-	if v, _ := gen.temperature(); v != 0.7 {
-		t.Errorf("stored temperature = %v, want 0.7", v)
-	}
+		if got := gen.updates(); len(got) != 0 {
+			t.Errorf("updates = %v, want none: the frame named another service", got)
+		}
+		if v, _ := gen.temperature(); v != 0.7 {
+			t.Errorf("stored temperature = %v, want 0.7", v)
+		}
+	})
 }
 
 // namedService stands in for a different service the frame could name.
@@ -187,24 +194,26 @@ type namedService string
 func (n namedService) Name() string { return string(n) }
 
 func TestLLMSettingsUpdateSentAsPlainDataIsApplied(t *testing.T) {
-	gen := &settingsGenerator{store: settings.LLM{Temperature: settings.Set(0.7)}}
-	svc := llm.New("FakeLLM", gen)
-	task, stop := runLLM(t, svc)
-	defer stop()
+	synctest.Test(t, func(t *testing.T) {
+		gen := &settingsGenerator{store: settings.LLM{Temperature: settings.Set(0.7)}}
+		svc := llm.New("FakeLLM", gen)
+		task, stop := runLLM(t, svc)
+		defer stop()
 
-	f := frames.NewLLMUpdateSettingsFrame(nil)
-	// Numbers that arrived as JSON are floats, whole ones included.
-	f.Settings = map[string]any{"temperature": 0.1, "max_tokens": float64(512)}
-	task.QueueFrame(f)
-	waitForUpdates(t, gen, 1)
+		f := frames.NewLLMUpdateSettingsFrame(nil)
+		// Numbers that arrived as JSON are floats, whole ones included.
+		f.Settings = map[string]any{"temperature": 0.1, "max_tokens": float64(512)}
+		task.QueueFrame(f)
+		waitForUpdates(t, gen, 1)
 
-	if v, _ := gen.temperature(); v != 0.1 {
-		t.Errorf("stored temperature = %v, want 0.1", v)
-	}
-	gen.mu.Lock()
-	tokens, _ := gen.store.MaxTokens.Value()
-	gen.mu.Unlock()
-	if tokens != 512 {
-		t.Errorf("stored max_tokens = %v, want 512", tokens)
-	}
+		if v, _ := gen.temperature(); v != 0.1 {
+			t.Errorf("stored temperature = %v, want 0.1", v)
+		}
+		gen.mu.Lock()
+		tokens, _ := gen.store.MaxTokens.Value()
+		gen.mu.Unlock()
+		if tokens != 512 {
+			t.Errorf("stored max_tokens = %v, want 512", tokens)
+		}
+	})
 }

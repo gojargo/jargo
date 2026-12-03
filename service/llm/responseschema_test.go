@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/service/llm"
@@ -39,17 +40,19 @@ func TestCheckResponseSchema(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			svc := llm.New("FakeLLM", c.gen)
-			svc.SetModel(c.model)
-			buf, restore := captureDebug(t)
-			got := svc.CheckResponseSchema(t.Context(), schema)
-			restore()
-			if (got != nil) != c.want {
-				t.Fatalf("schema sent = %v, want %v", got != nil, c.want)
-			}
-			if c.warn != "" && !strings.Contains(buf.String(), c.warn) {
-				t.Errorf("log = %q, want a warning containing %q", buf.String(), c.warn)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				svc := llm.New("FakeLLM", c.gen)
+				svc.SetModel(c.model)
+				buf, restore := captureDebug(t)
+				got := svc.CheckResponseSchema(t.Context(), schema)
+				restore()
+				if (got != nil) != c.want {
+					t.Fatalf("schema sent = %v, want %v", got != nil, c.want)
+				}
+				if c.warn != "" && !strings.Contains(buf.String(), c.warn) {
+					t.Errorf("log = %q, want a warning containing %q", buf.String(), c.warn)
+				}
+			})
 		})
 	}
 	if llm.New("FakeLLM", schemaGen{}).CheckResponseSchema(t.Context(), nil) != nil {

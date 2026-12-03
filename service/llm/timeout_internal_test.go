@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -16,61 +17,63 @@ import (
 // rejected its result, so the pipeline is still told the call is over, inference
 // is asked for, and the application hears of it.
 func TestATimeoutSettlesACallWithNoTaskLeftToCancel(t *testing.T) {
-	svc := New("FakeLLM", generatorFunc(func(context.Context, *frames.LLMContext, Emit) error { return nil }))
-	svc.RegisterFunction("quick", func(context.Context, FunctionCallParams) error { return nil })
+	synctest.Test(t, func(t *testing.T) {
+		svc := New("FakeLLM", generatorFunc(func(context.Context, *frames.LLMContext, Emit) error { return nil }))
+		svc.RegisterFunction("quick", func(context.Context, FunctionCallParams) error { return nil })
 
-	var (
-		mu     sync.Mutex
-		pushed []frames.Frame
-	)
-	event.On(svc.Events(), processor.EventBeforePushFrame, func(_ context.Context, f frames.Frame) {
-		if _, ok := f.(*frames.FunctionCallCancelFrame); !ok {
-			return
+		var (
+			mu     sync.Mutex
+			pushed []frames.Frame
+		)
+		event.On(svc.Events(), processor.EventBeforePushFrame, func(_ context.Context, f frames.Frame) {
+			if _, ok := f.(*frames.FunctionCallCancelFrame); !ok {
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if sibling, ok := f.Base().BroadcastSiblingID(); ok {
+				for _, p := range pushed {
+					if p.ID() == sibling {
+						return
+					}
+				}
+			}
+			pushed = append(pushed, f)
+		})
+		canceled := make(chan []frames.FunctionCallFromLLM, 1)
+		svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.FunctionCallFromLLM) { canceled <- calls })
+
+		item, ok := svc.lookupFunction("quick")
+		if !ok {
+			t.Fatal("quick is not registered")
+		}
+		call := &functionCall{item: item, name: "quick", toolCallID: "call_1", convo: frames.NewLLMContext("")}
+
+		// No task is tracked for the call, exactly as when the handler beat the
+		// deadline to the finish.
+		svc.callsMu.Lock()
+		tracked := len(svc.calls)
+		svc.callsMu.Unlock()
+		if tracked != 0 {
+			t.Fatalf("%d calls tracked, want none", tracked)
+		}
+		svc.timeoutFunctionCall(t.Context(), call)
+
+		select {
+		case calls := <-canceled:
+			if len(calls) != 1 || calls[0].ToolCallID != "call_1" {
+				t.Errorf("canceled calls = %+v, want call_1", calls)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("the application was never told the call was canceled")
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		if sibling, ok := f.Base().BroadcastSiblingID(); ok {
-			for _, p := range pushed {
-				if p.ID() == sibling {
-					return
-				}
-			}
+		if len(pushed) != 1 {
+			t.Fatalf("cancel frames = %d, want 1", len(pushed))
 		}
-		pushed = append(pushed, f)
+		if cancel, _ := pushed[0].(*frames.FunctionCallCancelFrame); !cancel.RunLLM {
+			t.Error("the deadline did not ask for inference")
+		}
 	})
-	canceled := make(chan []frames.FunctionCallFromLLM, 1)
-	svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.FunctionCallFromLLM) { canceled <- calls })
-
-	item, ok := svc.lookupFunction("quick")
-	if !ok {
-		t.Fatal("quick is not registered")
-	}
-	call := &functionCall{item: item, name: "quick", toolCallID: "call_1", convo: frames.NewLLMContext("")}
-
-	// No task is tracked for the call, exactly as when the handler beat the
-	// deadline to the finish.
-	svc.callsMu.Lock()
-	tracked := len(svc.calls)
-	svc.callsMu.Unlock()
-	if tracked != 0 {
-		t.Fatalf("%d calls tracked, want none", tracked)
-	}
-	svc.timeoutFunctionCall(t.Context(), call)
-
-	select {
-	case calls := <-canceled:
-		if len(calls) != 1 || calls[0].ToolCallID != "call_1" {
-			t.Errorf("canceled calls = %+v, want call_1", calls)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the application was never told the call was canceled")
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(pushed) != 1 {
-		t.Fatalf("cancel frames = %d, want 1", len(pushed))
-	}
-	if cancel, _ := pushed[0].(*frames.FunctionCallCancelFrame); !cancel.RunLLM {
-		t.Error("the deadline did not ask for inference")
-	}
 }

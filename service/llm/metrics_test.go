@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -30,110 +31,114 @@ func (g *timingGen) Generate(ctx context.Context, _ *frames.LLMContext, emit llm
 // on its own as the first output arrives, ahead of the reply, and the processing
 // time when the generation ends, without the first byte again.
 func TestEmitsTimingMetricsWhenEnabled(t *testing.T) {
-	gen := &timingGen{}
-	svc := llm.New("FakeLLM", gen)
-	gen.Base = svc
-	svc.SetModel("m1")
+	synctest.Test(t, func(t *testing.T) {
+		gen := &timingGen{}
+		svc := llm.New("FakeLLM", gen)
+		gen.Base = svc
+		svc.SetModel("m1")
 
-	// The zeroed frames the task sends when the pipeline is ready would arrive
-	// first and are not what this is measuring.
-	noInitial := false
-	var mu sync.Mutex
-	var order []string
-	done := make(chan struct{}, 1)
-	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-		Params: pipeline.Params{
-			EnableMetrics:           true,
-			SendInitialEmptyMetrics: &noInitial,
-		},
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		mu.Lock()
-		defer mu.Unlock()
-		switch fr := f.(type) {
-		case *frames.LLMTextFrame:
-			order = append(order, "text")
-		case *frames.MetricsFrame:
-			for _, d := range fr.Data {
-				switch m := d.(type) {
-				case frames.TTFBMetricsData:
-					if m.Model != "m1" {
-						t.Errorf("model = %q, want m1", m.Model)
-					}
-					order = append(order, "ttfb")
-				case frames.ProcessingMetricsData:
-					order = append(order, "processing")
-					select {
-					case done <- struct{}{}:
-					default:
+		// The zeroed frames the task sends when the pipeline is ready would arrive
+		// first and are not what this is measuring.
+		noInitial := false
+		var mu sync.Mutex
+		var order []string
+		done := make(chan struct{}, 1)
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+			Params: pipeline.Params{
+				EnableMetrics:           true,
+				SendInitialEmptyMetrics: &noInitial,
+			},
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch fr := f.(type) {
+			case *frames.LLMTextFrame:
+				order = append(order, "text")
+			case *frames.MetricsFrame:
+				for _, d := range fr.Data {
+					switch m := d.(type) {
+					case frames.TTFBMetricsData:
+						if m.Model != "m1" {
+							t.Errorf("model = %q, want m1", m.Model)
+						}
+						order = append(order, "ttfb")
+					case frames.ProcessingMetricsData:
+						order = append(order, "processing")
+						select {
+						case done <- struct{}{}:
+						default:
+						}
 					}
 				}
 			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		convo := frames.NewLLMContext("sys")
+		convo.AddUserMessage("hi")
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("no timing MetricsFrame emitted")
+		}
+		task.StopWhenDone()
+		<-runDone
+
+		mu.Lock()
+		defer mu.Unlock()
+		want := []string{"ttfb", "text", "processing"}
+		if !slices.Equal(order, want) {
+			t.Errorf("frames in the order %v, want %v: the first byte reported as it arrives, once", order, want)
 		}
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	convo := frames.NewLLMContext("sys")
-	convo.AddUserMessage("hi")
-	task.QueueFrame(frames.NewLLMContextFrame(convo))
-
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("no timing MetricsFrame emitted")
-	}
-	task.StopWhenDone()
-	<-runDone
-
-	mu.Lock()
-	defer mu.Unlock()
-	want := []string{"ttfb", "text", "processing"}
-	if !slices.Equal(order, want) {
-		t.Errorf("frames in the order %v, want %v: the first byte reported as it arrives, once", order, want)
-	}
 }
 
 func TestNoMetricsFrameWhenDisabled(t *testing.T) {
-	gen := &fakeGen{deltas: []string{"hello"}}
-	svc := llm.New("FakeLLM", gen)
+	synctest.Test(t, func(t *testing.T) {
+		gen := &fakeGen{deltas: []string{"hello"}}
+		svc := llm.New("FakeLLM", gen)
 
-	seen := make(chan struct{}, 1)
-	end := make(chan struct{}, 1)
-	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		switch f.(type) {
-		case *frames.MetricsFrame:
-			select {
-			case seen <- struct{}{}:
-			default:
+		seen := make(chan struct{}, 1)
+		end := make(chan struct{}, 1)
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			switch f.(type) {
+			case *frames.MetricsFrame:
+				select {
+				case seen <- struct{}{}:
+				default:
+				}
+			case *frames.LLMFullResponseEndFrame:
+				select {
+				case end <- struct{}{}:
+				default:
+				}
 			}
-		case *frames.LLMFullResponseEndFrame:
-			select {
-			case end <- struct{}{}:
-			default:
-			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		convo := frames.NewLLMContext("sys")
+		convo.AddUserMessage("hi")
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+
+		<-end
+		task.StopWhenDone()
+		<-runDone
+
+		select {
+		case <-seen:
+			t.Fatal("MetricsFrame emitted though metrics were disabled")
+		default:
 		}
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	convo := frames.NewLLMContext("sys")
-	convo.AddUserMessage("hi")
-	task.QueueFrame(frames.NewLLMContextFrame(convo))
-
-	<-end
-	task.StopWhenDone()
-	<-runDone
-
-	select {
-	case <-seen:
-		t.Fatal("MetricsFrame emitted though metrics were disabled")
-	default:
-	}
 }
 
 // thinkingGen streams something before it starts answering, the way a reasoning
@@ -212,29 +217,31 @@ func timingMetrics(t *testing.T, svc *llm.Base) []frames.MetricsData {
 // model thinking from the model answering: the first byte is not the first
 // answer token, and the gap between them is what a reasoning model spends.
 func TestReportsTimeToFirstAnswerToken(t *testing.T) {
-	gen := &thinkingGen{}
-	svc := llm.New("FakeLLM", gen)
-	gen.Base = svc
+	synctest.Test(t, func(t *testing.T) {
+		gen := &thinkingGen{}
+		svc := llm.New("FakeLLM", gen)
+		gen.Base = svc
 
-	var got frames.TTFATMetricsData
-	var found bool
-	for _, d := range timingMetrics(t, svc) {
-		if m, ok := d.(frames.TTFATMetricsData); ok {
-			got, found = m, true
+		var got frames.TTFATMetricsData
+		var found bool
+		for _, d := range timingMetrics(t, svc) {
+			if m, ok := d.(frames.TTFATMetricsData); ok {
+				got, found = m, true
+			}
 		}
-	}
-	if !found {
-		t.Fatal("no time to first answer token was reported")
-	}
-	if got.TTFAT <= got.TTFB {
-		t.Errorf("ttfat %s is not past the ttfb %s it builds on", got.TTFAT, got.TTFB)
-	}
-	if got.ThinkingTime != got.TTFAT-got.TTFB {
-		t.Errorf("thinking time = %s, want the %s between the two", got.ThinkingTime, got.TTFAT-got.TTFB)
-	}
-	if got.ThinkingTime < 10*time.Millisecond {
-		t.Errorf("thinking time = %s, want at least the 20ms the model spent", got.ThinkingTime)
-	}
+		if !found {
+			t.Fatal("no time to first answer token was reported")
+		}
+		if got.TTFAT <= got.TTFB {
+			t.Errorf("ttfat %s is not past the ttfb %s it builds on", got.TTFAT, got.TTFB)
+		}
+		if got.ThinkingTime != got.TTFAT-got.TTFB {
+			t.Errorf("thinking time = %s, want the %s between the two", got.ThinkingTime, got.TTFAT-got.TTFB)
+		}
+		if got.ThinkingTime < 10*time.Millisecond {
+			t.Errorf("thinking time = %s, want at least the 20ms the model spent", got.ThinkingTime)
+		}
+	})
 }
 
 // realtimeGen answers in audio, as a speech-to-speech service does, and says so
@@ -260,15 +267,17 @@ func (g *realtimeGen) ServiceMetadataFrame() frames.ServiceMetadata {
 // measurement does not apply to: it answers in audio, which has no answer token
 // to measure to.
 func TestARealtimeServiceReportsNoAnswerToken(t *testing.T) {
-	gen := &realtimeGen{}
-	svc := llm.New("FakeRealtime", gen)
-	gen.Base = svc
+	synctest.Test(t, func(t *testing.T) {
+		gen := &realtimeGen{}
+		svc := llm.New("FakeRealtime", gen)
+		gen.Base = svc
 
-	for _, d := range timingMetrics(t, svc) {
-		if _, ok := d.(frames.TTFATMetricsData); ok {
-			t.Error("a realtime service reported a time to first answer token, want none")
+		for _, d := range timingMetrics(t, svc) {
+			if _, ok := d.(frames.TTFATMetricsData); ok {
+				t.Error("a realtime service reported a time to first answer token, want none")
+			}
 		}
-	}
+	})
 }
 
 // speculativeGen answers whatever it is asked, so a test can drive one
@@ -336,33 +345,41 @@ func spokeText(fs []frames.Frame) bool {
 // generates: a reply to a turn that may not have ended reaches nobody until the
 // turn is confirmed.
 func TestASpeculativeReplyIsHeldByTheService(t *testing.T) {
-	if got := runSpeculation(t, true); spokeText(got) {
-		t.Error("the speculative reply escaped the service with the turn still open")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if got := runSpeculation(t, true); spokeText(got) {
+			t.Error("the speculative reply escaped the service with the turn still open")
+		}
+	})
 }
 
 // TestAnOrdinaryReplyIsNotHeld covers the other side: an inference answering a
 // turn that has ended is not gated at all.
 func TestAnOrdinaryReplyIsNotHeld(t *testing.T) {
-	if got := runSpeculation(t, false); !spokeText(got) {
-		t.Error("an ordinary reply was held, want it pushed straight through")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if got := runSpeculation(t, false); !spokeText(got) {
+			t.Error("an ordinary reply was held, want it pushed straight through")
+		}
+	})
 }
 
 // TestAConfirmedTurnReleasesTheSpeculativeReply covers the turn ending letting
 // the held reply out.
 func TestAConfirmedTurnReleasesTheSpeculativeReply(t *testing.T) {
-	got := runSpeculation(t, true, frames.NewUserStoppedSpeakingFrame())
-	if !spokeText(got) {
-		t.Error("the confirmed reply never escaped the service")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		got := runSpeculation(t, true, frames.NewUserStoppedSpeakingFrame())
+		if !spokeText(got) {
+			t.Error("the confirmed reply never escaped the service")
+		}
+	})
 }
 
 // TestAWithdrawnTurnDiscardsTheSpeculativeReply covers the withdrawal: the reply
 // answered a turn the user had not finished, so nobody ever hears it.
 func TestAWithdrawnTurnDiscardsTheSpeculativeReply(t *testing.T) {
-	got := runSpeculation(t, true, frames.NewUserTurnResponseCancelFrame())
-	if spokeText(got) {
-		t.Error("the withdrawn reply escaped the service")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		got := runSpeculation(t, true, frames.NewUserTurnResponseCancelFrame())
+		if spokeText(got) {
+			t.Error("the withdrawn reply escaped the service")
+		}
+	})
 }

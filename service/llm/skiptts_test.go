@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -71,43 +72,49 @@ func runStamped(t *testing.T, configure *bool) []*bool {
 // TestOutputUnstampedByDefault checks nothing is stamped until something
 // configures the output, leaving the decision to whatever else may set it.
 func TestOutputUnstampedByDefault(t *testing.T) {
-	stamps := runStamped(t, nil)
-	if len(stamps) == 0 {
-		t.Fatal("the turn produced no response frames")
-	}
-	for i, s := range stamps {
-		if s != nil {
-			t.Errorf("response frame %d was stamped %v, want unstamped", i, *s)
+	synctest.Test(t, func(t *testing.T) {
+		stamps := runStamped(t, nil)
+		if len(stamps) == 0 {
+			t.Fatal("the turn produced no response frames")
 		}
-	}
+		for i, s := range stamps {
+			if s != nil {
+				t.Errorf("response frame %d was stamped %v, want unstamped", i, *s)
+			}
+		}
+	})
 }
 
 // TestOutputStampedToSkipTTS checks the frames of a response carry the
 // configuration in effect, which is what a TTS service downstream reads.
 func TestOutputStampedToSkipTTS(t *testing.T) {
-	skip := true
-	stamps := runStamped(t, &skip)
-	if len(stamps) == 0 {
-		t.Fatal("the turn produced no response frames")
-	}
-	for i, s := range stamps {
-		if s == nil || !*s {
-			t.Errorf("response frame %d = %v, want stamped to skip TTS", i, s)
+	synctest.Test(t, func(t *testing.T) {
+		skip := true
+		stamps := runStamped(t, &skip)
+		if len(stamps) == 0 {
+			t.Fatal("the turn produced no response frames")
 		}
-	}
+		for i, s := range stamps {
+			if s == nil || !*s {
+				t.Errorf("response frame %d = %v, want stamped to skip TTS", i, s)
+			}
+		}
+	})
 }
 
 // TestOutputStampedToSpeak checks the configuration is carried whichever way it
 // is set, so putting it back reaches the frames too.
 func TestOutputStampedToSpeak(t *testing.T) {
-	skip := false
-	stamps := runStamped(t, &skip)
-	if len(stamps) == 0 {
-		t.Fatal("the turn produced no response frames")
-	}
-	for i, s := range stamps {
-		if s == nil || *s {
-			t.Errorf("response frame %d = %v, want stamped to be spoken", i, s)
+	synctest.Test(t, func(t *testing.T) {
+		skip := false
+		stamps := runStamped(t, &skip)
+		if len(stamps) == 0 {
+			t.Fatal("the turn produced no response frames")
 		}
-	}
+		for i, s := range stamps {
+			if s == nil || *s {
+				t.Errorf("response frame %d = %v, want stamped to be spoken", i, s)
+			}
+		}
+	})
 }
