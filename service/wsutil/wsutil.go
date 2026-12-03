@@ -86,6 +86,10 @@ type Conn struct {
 	reading atomic.Int32
 	// reads is how the connection is read; see Read.
 	reads reads
+	// gone records that the library refused a write because it had already
+	// closed the connection: it closes it as it reads the peer's close frame,
+	// before the reader reports the failure.
+	gone atomic.Bool
 	// stopPinging ends the keepalive, and keepaliveDone is closed once it has
 	// ended. Both are nil when the connection has none.
 	stopPinging   context.CancelFunc
@@ -205,12 +209,15 @@ func (c *Conn) readMessages() {
 	}
 }
 
-// Closed reports whether the connection is no longer open: it was closed, or
-// reading it failed (the peer closed it, or it dropped). A connection that has
-// not been read yet is open until it is closed: the peer closing it is only
-// seen by reading.
+// Closed reports whether the connection is no longer open: it was closed,
+// reading it failed (the peer closed it, or it dropped), or a write found it
+// closed. A connection that has not been read yet is open until it is closed:
+// the peer closing it is only seen by reading.
 func (c *Conn) Closed() bool {
 	c.reads.init()
+	if c.gone.Load() {
+		return true
+	}
 	select {
 	case <-c.reads.failed:
 		return true
@@ -390,6 +397,32 @@ func (c *Conn) endTurn() {
 		c.servedTicket++
 	}
 	c.writeTurn.Broadcast()
+}
+
+// WriteIfOpen sends a message if the connection is open and sends nothing
+// otherwise, reporting whether it went out.
+//
+// A service that only sends on an open connection checks its state and sends,
+// and on a single event loop the two are one step: nothing changes the state in
+// between. Here the connection is read by a goroutine of its own, and the
+// library closes the connection as that goroutine reads the peer's close frame,
+// before the failure is reported. A write in that gap finds the connection
+// closed although Closed said it was open. WriteIfOpen takes such a write for
+// what it is, a connection that was not open: nothing was sent, and it is no
+// error. Any other failure is returned as Write returns it.
+func (c *Conn) WriteIfOpen(ctx context.Context, typ websocket.MessageType, p []byte) (sent bool, err error) {
+	if c.Closed() {
+		return false, nil
+	}
+	if err := c.Write(ctx, typ, p); err != nil {
+		// A send that stalled closed the connection itself, and still failed.
+		if errors.Is(err, net.ErrClosed) && !errors.Is(err, ErrSendTimeout) {
+			c.gone.Store(true)
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // ErrSendTimeout is wrapped by the error of a send that outlasted the send

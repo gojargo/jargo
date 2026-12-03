@@ -441,7 +441,7 @@ func (c *connector) sendUpdateConfiguration(fields map[string]any) {
 	if err != nil {
 		return
 	}
-	if err := s.conn.Write(s.ctx, websocket.MessageText, b); err != nil {
+	if _, err := s.conn.WriteIfOpen(s.ctx, websocket.MessageText, b); err != nil {
 		slog.Warn("assemblyai: sending UpdateConfiguration failed", "err", err)
 	}
 }
@@ -656,15 +656,20 @@ type turnMessage struct {
 	LanguageConfidence float64    `json:"language_confidence"`
 }
 
-// Send buffers the audio and sends it in binary frames of a fixed length.
+// Send buffers the audio and sends it in binary frames of a fixed length while
+// the connection is open.
 func (s *stream) Send(audio []byte) error {
 	if len(audio) == 0 {
 		return nil
 	}
+	s.mu.Lock()
+	s.buf = append(s.buf, audio...)
+	s.mu.Unlock()
+	if s.conn.Closed() {
+		return nil
+	}
 	for {
 		s.mu.Lock()
-		s.buf = append(s.buf, audio...)
-		audio = nil
 		if s.chunkSize <= 0 || len(s.buf) < s.chunkSize {
 			s.mu.Unlock()
 			return nil
@@ -672,7 +677,7 @@ func (s *stream) Send(audio []byte) error {
 		chunk := slices.Clone(s.buf[:s.chunkSize])
 		s.buf = s.buf[s.chunkSize:]
 		s.mu.Unlock()
-		if err := s.conn.Write(s.ctx, websocket.MessageBinary, chunk); err != nil {
+		if sent, err := s.conn.WriteIfOpen(s.ctx, websocket.MessageBinary, chunk); err != nil || !sent {
 			return err
 		}
 	}
@@ -687,7 +692,8 @@ func (s *stream) flush() error {
 	if len(chunk) == 0 {
 		return nil
 	}
-	return s.conn.Write(s.ctx, websocket.MessageBinary, chunk)
+	_, err := s.conn.WriteIfOpen(s.ctx, websocket.MessageBinary, chunk)
+	return err
 }
 
 // Finalize asks AssemblyAI to end the turn now, with a ForceEndpoint, when the
@@ -702,7 +708,8 @@ func (s *stream) Finalize() error {
 	if s.c != nil && s.c.svc != nil {
 		s.c.svc.RequestFinalize()
 	}
-	return s.conn.Write(s.ctx, websocket.MessageText, []byte(`{"type":"ForceEndpoint"}`))
+	_, err := s.conn.WriteIfOpen(s.ctx, websocket.MessageText, []byte(`{"type":"ForceEndpoint"}`))
+	return err
 }
 
 // Recv reads the next Turn message and maps it to results. A turn is final once
@@ -869,10 +876,14 @@ func assignedSpeaker(label string) string {
 // whether the pipeline stops or is canceled.
 func (s *stream) Drain() (time.Duration, error) {
 	s.terminating.Store(true)
+	if s.conn.Closed() {
+		return 0, nil
+	}
 	if err := s.flush(); err != nil {
 		return 0, err
 	}
-	if err := s.conn.Write(s.ctx, websocket.MessageText, []byte(`{"type":"Terminate"}`)); err != nil {
+	sent, err := s.conn.WriteIfOpen(s.ctx, websocket.MessageText, []byte(`{"type":"Terminate"}`))
+	if err != nil || !sent {
 		return 0, err
 	}
 	return terminationTimeout, nil

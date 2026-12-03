@@ -676,9 +676,10 @@ type realtimeMessage struct {
 }
 
 // Send buffers the audio and sends it in chunks of a fixed length, as
-// base64 JSON audio_input events.
+// base64 JSON audio_input events. Audio that arrives once the connection is no
+// longer open is dropped.
 func (s *realtimeStream) Send(audio []byte) error {
-	if len(audio) == 0 {
+	if len(audio) == 0 || s.conn.Closed() {
 		return nil
 	}
 	size := s.chunkSize()
@@ -711,11 +712,11 @@ func (s *realtimeStream) chunkSize() int {
 }
 
 func (s *realtimeStream) sendChunk(chunk []byte) error {
-	err := s.writeJSON(struct {
+	sent, err := s.writeJSON(struct {
 		Event string `json:"event"`
 		Audio string `json:"audio"`
 	}{rtSendAudio, base64.StdEncoding.EncodeToString(chunk)})
-	if err != nil {
+	if err != nil || !sent {
 		return err
 	}
 	s.mu.Lock()
@@ -749,29 +750,26 @@ func (s *realtimeStream) flush() {
 }
 
 func (s *realtimeStream) writeEvent(event string) error {
-	return s.writeJSON(map[string]string{"event": event})
+	_, err := s.writeJSON(map[string]string{"event": event})
+	return err
 }
 
-func (s *realtimeStream) writeJSON(v any) error {
+// writeJSON sends v as a JSON event if the connection is open, reporting
+// whether it went out.
+func (s *realtimeStream) writeJSON(v any) (bool, error) {
 	b, err := json.Marshal(v)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return s.conn.Write(s.ctx, websocket.MessageText, b)
+	return s.conn.WriteIfOpen(s.ctx, websocket.MessageText, b)
 }
 
 // sendConfigUpdate sends a config.update, reporting whether it went out: a
 // session whose connection is already closed is sent nothing.
 func (s *realtimeStream) sendConfigUpdate(fields map[string]any) (bool, error) {
-	if s.conn.Closed() {
-		return false, nil
-	}
 	msg := maps.Clone(fields)
 	msg["event"] = rtSendConfigUpdate
-	if err := s.writeJSON(msg); err != nil {
-		return false, err
-	}
-	return true, nil
+	return s.writeJSON(msg)
 }
 
 // SendKeepalive holds the session open with Sarvam's ping event, which it
