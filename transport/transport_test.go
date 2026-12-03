@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -52,36 +53,38 @@ func (in *fakeInput) StartReading(ctx context.Context) error {
 }
 
 func TestBaseInputPushesAudioDownstream(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioInSampleRate = 48000
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioInSampleRate = 48000
 
-	var got atomic.Int32
-	done := make(chan struct{})
-	taskParams := pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	}
-
-	in := newFakeInput(params, 3)
-	task := pipeline.NewWorker(pipeline.New(in), taskParams)
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		if _, ok := f.(*frames.InputAudioRawFrame); ok {
-			if got.Add(1) == 3 {
-				close(done)
-			}
+		var got atomic.Int32
+		done := make(chan struct{})
+		taskParams := pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
 		}
+
+		in := newFakeInput(params, 3)
+		task := pipeline.NewWorker(pipeline.New(in), taskParams)
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if _, ok := f.(*frames.InputAudioRawFrame); ok {
+				if got.Add(1) == 3 {
+					close(done)
+				}
+			}
+		})
+
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("only %d of 3 audio frames reached downstream", got.Load())
+		}
+
+		task.StopWhenDone()
+		<-runDone
 	})
-
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatalf("only %d of 3 audio frames reached downstream", got.Load())
-	}
-
-	task.StopWhenDone()
-	<-runDone
 }
 
 // TestBaseInputRoutesUpstreamAudioThroughFilter covers audio pushed into the
@@ -89,105 +92,111 @@ func TestBaseInputPushesAudioDownstream(t *testing.T) {
 // down the same filtering path as audio read from the transport itself, rather
 // than being forwarded on untouched as a plain frame.
 func TestBaseInputRoutesUpstreamAudioThroughFilter(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioInSampleRate = 48000
-	filter := &fakeFilter{}
-	params.AudioInFilter = filter
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioInSampleRate = 48000
+		filter := &fakeFilter{}
+		params.AudioInFilter = filter
 
-	got := make(chan []byte, 4)
-	taskParams := pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	}
-
-	// No frames of its own: the only audio is the one queued below.
-	in := newFakeInput(params, 0)
-	task := pipeline.NewWorker(pipeline.New(in), taskParams)
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, fr frames.Frame) {
-		if af, ok := fr.(*frames.InputAudioRawFrame); ok {
-			got <- af.Audio
+		got := make(chan []byte, 4)
+		taskParams := pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
 		}
+
+		// No frames of its own: the only audio is the one queued below.
+		in := newFakeInput(params, 0)
+		task := pipeline.NewWorker(pipeline.New(in), taskParams)
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, fr frames.Frame) {
+			if af, ok := fr.(*frames.InputAudioRawFrame); ok {
+				got <- af.Audio
+			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewInputAudioRawFrame([]byte{1, 2, 3, 4}, 48000, 1))
+
+		select {
+		case audio := <-got:
+			// fakeFilter increments every byte, so filtered audio proves the frame
+			// went through the audio path instead of straight downstream.
+			if !bytes.Equal(audio, []byte{2, 3, 4, 5}) {
+				t.Errorf("audio = %v, want %v (upstream audio bypassed the filter)", audio, []byte{2, 3, 4, 5})
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("upstream audio never reached downstream")
+		}
+
+		task.StopWhenDone()
+		<-runDone
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewInputAudioRawFrame([]byte{1, 2, 3, 4}, 48000, 1))
-
-	select {
-	case audio := <-got:
-		// fakeFilter increments every byte, so filtered audio proves the frame
-		// went through the audio path instead of straight downstream.
-		if !bytes.Equal(audio, []byte{2, 3, 4, 5}) {
-			t.Errorf("audio = %v, want %v (upstream audio bypassed the filter)", audio, []byte{2, 3, 4, 5})
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("upstream audio never reached downstream")
-	}
-
-	task.StopWhenDone()
-	<-runDone
 }
 
 // TestBaseInputRoutesUpstreamUserAudioThroughFilter checks that audio attributed
 // to a user takes the same path as plain input audio, and comes out still
 // attributed to that user.
 func TestBaseInputRoutesUpstreamUserAudioThroughFilter(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioInSampleRate = 48000
-	params.AudioInFilter = &fakeFilter{}
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioInSampleRate = 48000
+		params.AudioInFilter = &fakeFilter{}
 
-	got := make(chan *frames.UserAudioRawFrame, 4)
-	in := newFakeInput(params, 0)
-	task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
+		got := make(chan *frames.UserAudioRawFrame, 4)
+		in := newFakeInput(params, 0)
+		task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, fr frames.Frame) {
+			if af, ok := fr.(*frames.UserAudioRawFrame); ok {
+				got <- af
+			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewUserAudioRawFrame("user-1", []byte{1, 2, 3, 4}, 48000, 1))
+
+		select {
+		case af := <-got:
+			if !bytes.Equal(af.Audio, []byte{2, 3, 4, 5}) {
+				t.Errorf("audio = %v, want %v (user audio bypassed the filter)", af.Audio, []byte{2, 3, 4, 5})
+			}
+			if af.UserID != "user-1" {
+				t.Errorf("user id = %q, want %q", af.UserID, "user-1")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("user audio never reached downstream")
+		}
+
+		task.StopWhenDone()
+		<-runDone
 	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, fr frames.Frame) {
-		if af, ok := fr.(*frames.UserAudioRawFrame); ok {
-			got <- af
-		}
-	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewUserAudioRawFrame("user-1", []byte{1, 2, 3, 4}, 48000, 1))
-
-	select {
-	case af := <-got:
-		if !bytes.Equal(af.Audio, []byte{2, 3, 4, 5}) {
-			t.Errorf("audio = %v, want %v (user audio bypassed the filter)", af.Audio, []byte{2, 3, 4, 5})
-		}
-		if af.UserID != "user-1" {
-			t.Errorf("user id = %q, want %q", af.UserID, "user-1")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("user audio never reached downstream")
-	}
-
-	task.StopWhenDone()
-	<-runDone
 }
 
 // TestBaseInputStartAudioStreamingFrame checks that the frame reaches the
 // transport's streaming hook, so starting the stream stays frame-based rather
 // than a direct call across processors.
 func TestBaseInputStartAudioStreamingFrame(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioInSampleRate = 48000
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioInSampleRate = 48000
 
-	in := newFakeInput(params, 0)
-	task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		in := newFakeInput(params, 0)
+		task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	task.QueueFrame(frames.NewInputTransportStartAudioStreamingFrame())
+		task.QueueFrame(frames.NewInputTransportStartAudioStreamingFrame())
 
-	select {
-	case <-in.streaming:
-	case <-time.After(3 * time.Second):
-		t.Fatal("InputTransportStartAudioStreamingFrame did not reach StartAudioStreaming")
-	}
+		select {
+		case <-in.streaming:
+		case <-time.After(3 * time.Second):
+			t.Fatal("InputTransportStartAudioStreamingFrame did not reach StartAudioStreaming")
+		}
 
-	task.StopWhenDone()
-	<-runDone
+		task.StopWhenDone()
+		<-runDone
+	})
 }
 
 // TestBaseInputStopFramePausesAudio covers the pause: a StopFrame stops the
@@ -246,116 +255,122 @@ func TestBaseInputStopFramePausesAudio(t *testing.T) {
 // TestBaseInputRoutesFilterSettings checks that a filter settings frame reaches
 // the filter, so it can be retuned at runtime without being torn down.
 func TestBaseInputRoutesFilterSettings(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioInSampleRate = 48000
-	filter := &fakeFilter{controls: make(chan frames.FilterControlFrame, 4)}
-	params.AudioInFilter = filter
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioInSampleRate = 48000
+		filter := &fakeFilter{controls: make(chan frames.FilterControlFrame, 4)}
+		params.AudioInFilter = filter
 
-	in := newFakeInput(params, 0)
-	task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		in := newFakeInput(params, 0)
+		task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	task.QueueFrame(frames.NewFilterUpdateSettingsFrame(map[string]any{"level": 3}))
+		task.QueueFrame(frames.NewFilterUpdateSettingsFrame(map[string]any{"level": 3}))
 
-	select {
-	case fr := <-filter.controls:
-		settings, ok := fr.(*frames.FilterUpdateSettingsFrame)
-		if !ok {
-			t.Fatalf("filter got %s, want a FilterUpdateSettingsFrame", fr.Name())
+		select {
+		case fr := <-filter.controls:
+			settings, ok := fr.(*frames.FilterUpdateSettingsFrame)
+			if !ok {
+				t.Fatalf("filter got %s, want a FilterUpdateSettingsFrame", fr.Name())
+			}
+			if settings.Settings["level"] != 3 {
+				t.Errorf("settings = %v, want level 3", settings.Settings)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("FilterUpdateSettingsFrame never reached the filter")
 		}
-		if settings.Settings["level"] != 3 {
-			t.Errorf("settings = %v, want level 3", settings.Settings)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("FilterUpdateSettingsFrame never reached the filter")
-	}
 
-	task.StopWhenDone()
-	<-runDone
+		task.StopWhenDone()
+		<-runDone
+	})
 }
 
 // TestBaseInputRoutesFilterEnable checks that switching the filter off at
 // runtime reaches the filter rather than being forwarded past it, and that the
 // frame stops there.
 func TestBaseInputRoutesFilterEnable(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioInSampleRate = 48000
-	filter := &fakeFilter{controls: make(chan frames.FilterControlFrame, 4)}
-	params.AudioInFilter = filter
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioInSampleRate = 48000
+		filter := &fakeFilter{controls: make(chan frames.FilterControlFrame, 4)}
+		params.AudioInFilter = filter
 
-	var forwarded atomic.Int32
-	in := newFakeInput(params, 0)
-	task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		if _, ok := f.(frames.FilterControlFrame); ok {
-			forwarded.Add(1)
+		var forwarded atomic.Int32
+		in := newFakeInput(params, 0)
+		task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if _, ok := f.(frames.FilterControlFrame); ok {
+				forwarded.Add(1)
+			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewFilterEnableFrame(false))
+
+		select {
+		case fr := <-filter.controls:
+			enable, ok := fr.(*frames.FilterEnableFrame)
+			if !ok {
+				t.Fatalf("filter got %s, want a FilterEnableFrame", fr.Name())
+			}
+			if enable.Enable {
+				t.Error("Enable = true, want false")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("FilterEnableFrame never reached the filter")
+		}
+
+		task.StopWhenDone()
+		<-runDone
+		if n := forwarded.Load(); n != 0 {
+			t.Errorf("%d filter control frames were forwarded past the filter", n)
 		}
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewFilterEnableFrame(false))
-
-	select {
-	case fr := <-filter.controls:
-		enable, ok := fr.(*frames.FilterEnableFrame)
-		if !ok {
-			t.Fatalf("filter got %s, want a FilterEnableFrame", fr.Name())
-		}
-		if enable.Enable {
-			t.Error("Enable = true, want false")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("FilterEnableFrame never reached the filter")
-	}
-
-	task.StopWhenDone()
-	<-runDone
-	if n := forwarded.Load(); n != 0 {
-		t.Errorf("%d filter control frames were forwarded past the filter", n)
-	}
 }
 
 // TestBaseInputForwardsFilterControlWithoutFilter checks a filter control frame
 // travels on when this transport has no input filter, so a filter further down
 // the pipeline can still be driven by it.
 func TestBaseInputForwardsFilterControlWithoutFilter(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioInSampleRate = 48000
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioInSampleRate = 48000
 
-	got := make(chan frames.Frame, 4)
-	in := newFakeInput(params, 0)
-	task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		if _, ok := f.(frames.FilterControlFrame); ok {
-			got <- f
-		}
-	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewFilterEnableFrame(true))
-	task.QueueFrame(frames.NewFilterUpdateSettingsFrame(map[string]any{"level": 1}))
-
-	for i, want := range []string{"FilterEnableFrame", "FilterUpdateSettingsFrame"} {
-		select {
-		case f := <-got:
-			_, isEnable := f.(*frames.FilterEnableFrame)
-			if isEnable != (i == 0) {
-				t.Errorf("forwarded %s, want %s", f.Name(), want)
+		got := make(chan frames.Frame, 4)
+		in := newFakeInput(params, 0)
+		task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if _, ok := f.(frames.FilterControlFrame); ok {
+				got <- f
 			}
-		case <-time.After(3 * time.Second):
-			t.Fatalf("%s was not forwarded", want)
-		}
-	}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	task.StopWhenDone()
-	<-runDone
+		task.QueueFrame(frames.NewFilterEnableFrame(true))
+		task.QueueFrame(frames.NewFilterUpdateSettingsFrame(map[string]any{"level": 1}))
+
+		for i, want := range []string{"FilterEnableFrame", "FilterUpdateSettingsFrame"} {
+			select {
+			case f := <-got:
+				_, isEnable := f.(*frames.FilterEnableFrame)
+				if isEnable != (i == 0) {
+					t.Errorf("forwarded %s, want %s", f.Name(), want)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("%s was not forwarded", want)
+			}
+		}
+
+		task.StopWhenDone()
+		<-runDone
+	})
 }
 
 // fakeOutput is an output transport that records the audio chunks it is asked
@@ -436,89 +451,93 @@ func (f *fakeFilter) Filter(_ context.Context, pcm []byte) ([]byte, error) {
 }
 
 func TestBaseInputAppliesFilter(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioInSampleRate = 48000
-	filter := &fakeFilter{}
-	params.AudioInFilter = filter
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioInSampleRate = 48000
+		filter := &fakeFilter{}
+		params.AudioInFilter = filter
 
-	var got atomic.Int32
-	done := make(chan struct{})
-	taskParams := pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	}
-
-	in := newFakeInput(params, 3)
-	task := pipeline.NewWorker(pipeline.New(in), taskParams)
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, fr frames.Frame) {
-		af, ok := fr.(*frames.InputAudioRawFrame)
-		if !ok {
-			return
+		var got atomic.Int32
+		done := make(chan struct{})
+		taskParams := pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
 		}
-		// The fake input emits all-zero audio; the filter increments every
-		// byte, so every downstream sample must be 1.
-		for _, b := range af.Audio {
-			if b != 1 {
-				t.Errorf("downstream byte = %d, want 1 (filtered)", b)
-				break
+
+		in := newFakeInput(params, 3)
+		task := pipeline.NewWorker(pipeline.New(in), taskParams)
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, fr frames.Frame) {
+			af, ok := fr.(*frames.InputAudioRawFrame)
+			if !ok {
+				return
 			}
+			// The fake input emits all-zero audio; the filter increments every
+			// byte, so every downstream sample must be 1.
+			for _, b := range af.Audio {
+				if b != 1 {
+					t.Errorf("downstream byte = %d, want 1 (filtered)", b)
+					break
+				}
+			}
+			if got.Add(1) == 3 {
+				close(done)
+			}
+		})
+
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("only %d of 3 filtered frames reached downstream", got.Load())
 		}
-		if got.Add(1) == 3 {
-			close(done)
+
+		task.StopWhenDone()
+		<-runDone
+
+		if filter.started.Load() != 1 {
+			t.Errorf("Start called %d times, want 1", filter.started.Load())
+		}
+		if filter.rate.Load() != 48000 {
+			t.Errorf("Start sample rate = %d, want 48000", filter.rate.Load())
+		}
+		if filter.filtered.Load() < 3 {
+			t.Errorf("Filter called %d times, want >= 3", filter.filtered.Load())
+		}
+		if filter.stopped.Load() != 1 {
+			t.Errorf("Stop called %d times, want 1", filter.stopped.Load())
 		}
 	})
-
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatalf("only %d of 3 filtered frames reached downstream", got.Load())
-	}
-
-	task.StopWhenDone()
-	<-runDone
-
-	if filter.started.Load() != 1 {
-		t.Errorf("Start called %d times, want 1", filter.started.Load())
-	}
-	if filter.rate.Load() != 48000 {
-		t.Errorf("Start sample rate = %d, want 48000", filter.rate.Load())
-	}
-	if filter.filtered.Load() < 3 {
-		t.Errorf("Filter called %d times, want >= 3", filter.filtered.Load())
-	}
-	if filter.stopped.Load() != 1 {
-		t.Errorf("Stop called %d times, want 1", filter.stopped.Load())
-	}
 }
 
 func TestBaseOutputChunksAudio(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 48000 // chunk size = 480 samples/10ms * 2 * 2 = 1920 bytes
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 48000 // chunk size = 480 samples/10ms * 2 * 2 = 1920 bytes
 
-	o := newFakeOutput(params)
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		o := newFakeOutput(params)
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
 
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	// Two chunks worth of audio in a single frame.
-	task.QueueFrame(frames.NewOutputAudioRawFrame(make([]byte, 3840), 48000, 1))
+		// Two chunks worth of audio in a single frame.
+		task.QueueFrame(frames.NewOutputAudioRawFrame(make([]byte, 3840), 48000, 1))
 
-	for i := range 2 {
-		select {
-		case chunk := <-o.writes:
-			if len(chunk) != 1920 {
-				t.Fatalf("chunk %d = %d bytes, want 1920", i, len(chunk))
+		for i := range 2 {
+			select {
+			case chunk := <-o.writes:
+				if len(chunk) != 1920 {
+					t.Fatalf("chunk %d = %d bytes, want 1920", i, len(chunk))
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("timed out waiting for chunk %d", i)
 			}
-		case <-time.After(3 * time.Second):
-			t.Fatalf("timed out waiting for chunk %d", i)
 		}
-	}
 
-	task.StopWhenDone()
-	<-runDone
+		task.StopWhenDone()
+		<-runDone
+	})
 }
 
 // flagOutput records the interruptible flag of every chunk it is asked to write.
@@ -542,45 +561,47 @@ func (o *flagOutput) WriteAudio(_ context.Context, f frames.OutputAudioFrame) (b
 // buffer keeps the interruptible flag of the audio it holds, and is
 // uninterruptible when any of it is.
 func TestBaseOutputChunksCarryTheFlagOfTheirAudio(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 48000 // 1920-byte chunks
-	const chunk, half = 1920, 960
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 48000 // 1920-byte chunks
+		const chunk, half = 1920, 960
 
-	o := newFlagOutput(params)
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		o := newFlagOutput(params)
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	frame := func(n int, interruptible bool) frames.Frame {
-		f := frames.NewTTSAudioRawFrame(make([]byte, n), 48000, 1)
-		f.SetInterruptible(interruptible)
-		return f
-	}
-	// One protected chunk, then a chunk that spans a protected frame and a plain
-	// one, then a plain chunk.
-	for _, f := range []frames.Frame{
-		frame(chunk, false),
-		frame(half, false),
-		frame(half, true),
-		frame(chunk, true),
-	} {
-		task.QueueFrame(f)
-	}
-
-	want := []bool{false, false, true}
-	for i, w := range want {
-		select {
-		case got := <-o.flags:
-			if got != w {
-				t.Fatalf("chunk %d interruptible = %v, want %v", i, got, w)
-			}
-		case <-time.After(3 * time.Second):
-			t.Fatalf("timed out waiting for chunk %d", i)
+		frame := func(n int, interruptible bool) frames.Frame {
+			f := frames.NewTTSAudioRawFrame(make([]byte, n), 48000, 1)
+			f.SetInterruptible(interruptible)
+			return f
 		}
-	}
+		// One protected chunk, then a chunk that spans a protected frame and a plain
+		// one, then a plain chunk.
+		for _, f := range []frames.Frame{
+			frame(chunk, false),
+			frame(half, false),
+			frame(half, true),
+			frame(chunk, true),
+		} {
+			task.QueueFrame(f)
+		}
 
-	task.StopWhenDone()
-	<-runDone
+		want := []bool{false, false, true}
+		for i, w := range want {
+			select {
+			case got := <-o.flags:
+				if got != w {
+					t.Fatalf("chunk %d interruptible = %v, want %v", i, got, w)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("timed out waiting for chunk %d", i)
+			}
+		}
+
+		task.StopWhenDone()
+		<-runDone
+	})
 }
 
 // pacedOutput records how many chunks it was asked to write, sleeping on each so
@@ -606,29 +627,31 @@ func (o *pacedOutput) WriteAudio(ctx context.Context, _ frames.OutputAudioFrame)
 // cutoff: a graceful EndFrame must let the queued audio finish before the
 // pipeline stops, unlike a CancelFrame which stops at once.
 func TestBaseOutputEndFrameDrainsAudio(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 48000 // 1920-byte chunks
-	// This is about the queued audio surviving the end, so leave the closing
-	// silence out of the count; TestBaseOutputSendsClosingSilence covers that.
-	params.AudioOutEndSilenceSecs = new(0)
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 48000 // 1920-byte chunks
+		// This is about the queued audio surviving the end, so leave the closing
+		// silence out of the count; TestBaseOutputSendsClosingSilence covers that.
+		params.AudioOutEndSilenceSecs = new(0)
 
-	o := newPacedOutput(params)
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		o := newPacedOutput(params)
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	const chunks = 15
-	task.QueueFrame(frames.NewOutputAudioRawFrame(make([]byte, 1920*chunks), 48000, 1))
-	task.StopWhenDone() // EndFrame right behind the audio
+		const chunks = 15
+		task.QueueFrame(frames.NewOutputAudioRawFrame(make([]byte, 1920*chunks), 48000, 1))
+		task.StopWhenDone() // EndFrame right behind the audio
 
-	select {
-	case <-runDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("pipeline did not end")
-	}
-	if got := o.writes.Load(); got != chunks {
-		t.Fatalf("wrote %d/%d chunks: EndFrame cut off queued audio", got, chunks)
-	}
+		select {
+		case <-runDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("pipeline did not end")
+		}
+		if got := o.writes.Load(); got != chunks {
+			t.Fatalf("wrote %d/%d chunks: EndFrame cut off queued audio", got, chunks)
+		}
+	})
 }
 
 // TestBaseOutputEndFrameDeliversPendingTimedFrames checks a frame still waiting
@@ -636,102 +659,106 @@ func TestBaseOutputEndFrameDrainsAudio(t *testing.T) {
 // ahead of the EndFrame, rather than being dropped: the last words of a goodbye
 // reach the conversation and the transcripts.
 func TestBaseOutputEndFrameDeliversPendingTimedFrames(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 16000
-	params.AudioOutEndSilenceSecs = new(0)
-	o := newPacedOutput(params)
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 16000
+		params.AudioOutEndSilenceSecs = new(0)
+		o := newPacedOutput(params)
 
-	var mu sync.Mutex
-	var order []string
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+		var mu sync.Mutex
+		var order []string
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch fr := f.(type) {
+			case *frames.TTSTextFrame:
+				order = append(order, "text:"+fr.Text)
+			case *frames.EndFrame:
+				order = append(order, "end")
+			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		// The word is queued once the clock runs, timed a little ahead of now.
+		deadline := time.Now().Add(3 * time.Second)
+		for o.Clock() == nil && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		word := frames.NewTTSTextFrame("goodbye", frames.TextTypeWord)
+		word.SetPTS(int64(o.Clock().Time() + 300*time.Millisecond))
+		task.QueueFrame(word)
+		task.StopWhenDone()
+
+		select {
+		case <-runDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("pipeline did not end")
+		}
 		mu.Lock()
 		defer mu.Unlock()
-		switch fr := f.(type) {
-		case *frames.TTSTextFrame:
-			order = append(order, "text:"+fr.Text)
-		case *frames.EndFrame:
-			order = append(order, "end")
+		if want := []string{"text:goodbye", "end"}; !slices.Equal(order, want) {
+			t.Errorf("downstream = %v, want %v", order, want)
 		}
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	// The word is queued once the clock runs, timed a little ahead of now.
-	deadline := time.Now().Add(3 * time.Second)
-	for o.Clock() == nil && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	word := frames.NewTTSTextFrame("goodbye", frames.TextTypeWord)
-	word.SetPTS(int64(o.Clock().Time() + 300*time.Millisecond))
-	task.QueueFrame(word)
-	task.StopWhenDone()
-
-	select {
-	case <-runDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("pipeline did not end")
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if want := []string{"text:goodbye", "end"}; !slices.Equal(order, want) {
-		t.Errorf("downstream = %v, want %v", order, want)
-	}
 }
 
 // TestBaseOutputCancelDoesNotReportBotStopped checks canceling the pipeline
 // while the bot is speaking reports no BotStoppedSpeakingFrame: the session is
 // ending, not the bot's turn.
 func TestBaseOutputCancelDoesNotReportBotStopped(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 16000
-	o := newPacedOutput(params)
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 16000
+		o := newPacedOutput(params)
 
-	var mu sync.Mutex
-	var started, stopped int
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+		var mu sync.Mutex
+		var started, stopped int
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch f.(type) {
+			case *frames.BotStartedSpeakingFrame:
+				started++
+			case *frames.BotStoppedSpeakingFrame:
+				stopped++
+			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewTTSAudioRawFrame(make([]byte, 16000*2), 16000, 1))
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			mu.Lock()
+			s := started
+			mu.Unlock()
+			if s > 0 {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		task.Cancel(context.Background(), "")
+		select {
+		case <-runDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("pipeline did not end")
+		}
 		mu.Lock()
 		defer mu.Unlock()
-		switch f.(type) {
-		case *frames.BotStartedSpeakingFrame:
-			started++
-		case *frames.BotStoppedSpeakingFrame:
-			stopped++
+		if started == 0 {
+			t.Fatal("the bot never started speaking")
+		}
+		if stopped != 0 {
+			t.Errorf("a cancel reported %d BotStoppedSpeakingFrames, want none", stopped)
 		}
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewTTSAudioRawFrame(make([]byte, 16000*2), 16000, 1))
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		mu.Lock()
-		s := started
-		mu.Unlock()
-		if s > 0 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	task.Cancel(context.Background(), "")
-	select {
-	case <-runDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("pipeline did not end")
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if started == 0 {
-		t.Fatal("the bot never started speaking")
-	}
-	if stopped != 0 {
-		t.Errorf("a cancel reported %d BotStoppedSpeakingFrames, want none", stopped)
-	}
 }
 
 // TestBaseOutputFlushesTailOnTurnEnd is the regression test for the turn-end
@@ -739,75 +766,79 @@ func TestBaseOutputCancelDoesNotReportBotStopped(t *testing.T) {
 // bot's turn ends, padded to a full chunk so downstream whole-frame encoders
 // emit it instead of stranding it until the next turn.
 func TestBaseOutputFlushesTailOnTurnEnd(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 48000 // 1920-byte chunks
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 48000 // 1920-byte chunks
 
-	o := newFakeOutput(params)
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		o := newFakeOutput(params)
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	// One full chunk plus a half-chunk tail, marked with 0x01 so the padding is
-	// distinguishable from the audio.
-	audio := bytes.Repeat([]byte{0x01}, 1920+960)
-	task.QueueFrame(frames.NewTTSAudioRawFrame(audio, 48000, 1))
+		// One full chunk plus a half-chunk tail, marked with 0x01 so the padding is
+		// distinguishable from the audio.
+		audio := bytes.Repeat([]byte{0x01}, 1920+960)
+		task.QueueFrame(frames.NewTTSAudioRawFrame(audio, 48000, 1))
 
-	// First write is the full chunk, unpadded.
-	first := recvWrite(t, o)
-	if len(first) != 1920 {
-		t.Fatalf("first write = %d bytes, want 1920", len(first))
-	}
+		// First write is the full chunk, unpadded.
+		first := recvWrite(t, o)
+		if len(first) != 1920 {
+			t.Fatalf("first write = %d bytes, want 1920", len(first))
+		}
 
-	// The turn ends: the TTS stop flushes the padded tail ahead of itself, so
-	// the last of the audio plays before the stop is handled.
-	task.QueueFrame(frames.NewTTSStoppedFrame())
-	tail := recvWrite(t, o)
-	if len(tail) != 1920 {
-		t.Fatalf("tail write = %d bytes, want 1920 (padded)", len(tail))
-	}
-	if !bytes.Equal(tail[:960], bytes.Repeat([]byte{0x01}, 960)) {
-		t.Errorf("tail audio was not preserved")
-	}
-	if !bytes.Equal(tail[960:], make([]byte, 960)) {
-		t.Errorf("tail was not zero-padded with silence")
-	}
+		// The turn ends: the TTS stop flushes the padded tail ahead of itself, so
+		// the last of the audio plays before the stop is handled.
+		task.QueueFrame(frames.NewTTSStoppedFrame())
+		tail := recvWrite(t, o)
+		if len(tail) != 1920 {
+			t.Fatalf("tail write = %d bytes, want 1920 (padded)", len(tail))
+		}
+		if !bytes.Equal(tail[:960], bytes.Repeat([]byte{0x01}, 960)) {
+			t.Errorf("tail audio was not preserved")
+		}
+		if !bytes.Equal(tail[960:], make([]byte, 960)) {
+			t.Errorf("tail was not zero-padded with silence")
+		}
 
-	task.StopWhenDone()
-	<-runDone
+		task.StopWhenDone()
+		<-runDone
+	})
 }
 
 // TestBaseOutputFlushedTailKeepsItsChannelCount sends mono audio through a
 // stereo transport: the padded tail flushed at the end of the turn is labeled
 // with the channels of the audio it holds, not with the transport's.
 func TestBaseOutputFlushedTailKeepsItsChannelCount(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 48000
-	params.AudioOutChannels = 2 // 3840-byte chunks
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 48000
+		params.AudioOutChannels = 2 // 3840-byte chunks
 
-	o := newFakeOutput(params)
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		o := newFakeOutput(params)
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	// Mono audio, one and a half chunks long: one whole chunk and a leftover
-	// that the end of the turn pads.
-	const chunkSize = 3840
-	audio := bytes.Repeat([]byte{0x01, 0x02}, chunkSize*3/4)
-	task.QueueFrame(frames.NewTTSAudioRawFrame(audio, 48000, 1))
-	task.QueueFrame(frames.NewTTSStoppedFrame())
+		// Mono audio, one and a half chunks long: one whole chunk and a leftover
+		// that the end of the turn pads.
+		const chunkSize = 3840
+		audio := bytes.Repeat([]byte{0x01, 0x02}, chunkSize*3/4)
+		task.QueueFrame(frames.NewTTSAudioRawFrame(audio, 48000, 1))
+		task.QueueFrame(frames.NewTTSStoppedFrame())
 
-	if got := [2]int{len(recvWrite(t, o)), len(recvWrite(t, o))}; got != [2]int{chunkSize, chunkSize} {
-		t.Errorf("write sizes = %v, want two of %d bytes", got, chunkSize)
-	}
-	o.mu.Lock()
-	channels := slices.Clone(o.channels)
-	o.mu.Unlock()
-	if !slices.Equal(channels, []int{1, 1}) {
-		t.Errorf("written channel counts = %v, want [1 1]", channels)
-	}
+		if got := [2]int{len(recvWrite(t, o)), len(recvWrite(t, o))}; got != [2]int{chunkSize, chunkSize} {
+			t.Errorf("write sizes = %v, want two of %d bytes", got, chunkSize)
+		}
+		o.mu.Lock()
+		channels := slices.Clone(o.channels)
+		o.mu.Unlock()
+		if !slices.Equal(channels, []int{1, 1}) {
+			t.Errorf("written channel counts = %v, want [1 1]", channels)
+		}
 
-	task.StopWhenDone()
-	<-runDone
+		task.StopWhenDone()
+		<-runDone
+	})
 }
 
 // TestBaseOutputShortTurnSignalsBotSpeaking covers a turn whose whole audio
@@ -815,131 +846,135 @@ func TestBaseOutputFlushedTailKeepsItsChannelCount(t *testing.T) {
 // so the bot-speaking bookkeeping (which dispatches on that type) still fires for
 // it instead of skipping the turn's start and stop events.
 func TestBaseOutputShortTurnSignalsBotSpeaking(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 48000 // 1920-byte chunks
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 48000 // 1920-byte chunks
 
-	var mu sync.Mutex
-	var down, up []frames.Frame
-	taskParams := pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-		ReachedUpstreamFilter:   pipeline.AnyFrame,
-	}
-
-	o := newFakeOutput(params)
-	task := pipeline.NewWorker(pipeline.New(o), taskParams)
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		mu.Lock()
-		down = append(down, f)
-		mu.Unlock()
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
-		mu.Lock()
-		up = append(up, f)
-		mu.Unlock()
-	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	// Audio shorter than a single chunk is never queued for playback on its own;
-	// it only ever sits in the buffer until the turn ends.
-	partial := bytes.Repeat([]byte{0x03, 0x04}, 1920/4)
-	task.QueueFrame(frames.NewTTSAudioRawFrame(partial, 48000, 1))
-	task.QueueFrame(frames.NewTTSStoppedFrame())
-
-	got := recvWrite(t, o)
-	if len(got) != 1920 {
-		t.Fatalf("flushed write = %d bytes, want 1920 (padded)", len(got))
-	}
-	if !bytes.Equal(got[:len(partial)], partial) {
-		t.Errorf("flushed audio was not preserved")
-	}
-	if !bytes.Equal(got[len(partial):], make([]byte, 1920-len(partial))) {
-		t.Errorf("flush was not zero-padded with silence")
-	}
-
-	task.StopWhenDone()
-	<-runDone
-
-	mu.Lock()
-	defer mu.Unlock()
-
-	// The flushed chunk must stay a TTSAudioRawFrame rather than being flattened
-	// to a plain OutputAudioRawFrame, or the bookkeeping never recognizes it.
-	var sawTTSAudio bool
-	for _, f := range down {
-		if _, ok := f.(*frames.TTSAudioRawFrame); ok {
-			sawTTSAudio = true
+		var mu sync.Mutex
+		var down, up []frames.Frame
+		taskParams := pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+			ReachedUpstreamFilter:   pipeline.AnyFrame,
 		}
-	}
-	if !sawTTSAudio {
-		t.Errorf("flushed chunk did not reach downstream as a TTSAudioRawFrame")
-	}
 
-	// Both speaking events must have fired even though no full chunk was queued,
-	// and both must be broadcast in each direction.
-	for _, dir := range []struct {
-		name string
-		got  []frames.Frame
-	}{{"downstream", down}, {"upstream", up}} {
-		var started, stopped bool
-		for _, f := range dir.got {
-			switch f.(type) {
-			case *frames.BotStartedSpeakingFrame:
-				started = true
-			case *frames.BotStoppedSpeakingFrame:
-				stopped = true
+		o := newFakeOutput(params)
+		task := pipeline.NewWorker(pipeline.New(o), taskParams)
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			down = append(down, f)
+			mu.Unlock()
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			up = append(up, f)
+			mu.Unlock()
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		// Audio shorter than a single chunk is never queued for playback on its own;
+		// it only ever sits in the buffer until the turn ends.
+		partial := bytes.Repeat([]byte{0x03, 0x04}, 1920/4)
+		task.QueueFrame(frames.NewTTSAudioRawFrame(partial, 48000, 1))
+		task.QueueFrame(frames.NewTTSStoppedFrame())
+
+		got := recvWrite(t, o)
+		if len(got) != 1920 {
+			t.Fatalf("flushed write = %d bytes, want 1920 (padded)", len(got))
+		}
+		if !bytes.Equal(got[:len(partial)], partial) {
+			t.Errorf("flushed audio was not preserved")
+		}
+		if !bytes.Equal(got[len(partial):], make([]byte, 1920-len(partial))) {
+			t.Errorf("flush was not zero-padded with silence")
+		}
+
+		task.StopWhenDone()
+		<-runDone
+
+		mu.Lock()
+		defer mu.Unlock()
+
+		// The flushed chunk must stay a TTSAudioRawFrame rather than being flattened
+		// to a plain OutputAudioRawFrame, or the bookkeeping never recognizes it.
+		var sawTTSAudio bool
+		for _, f := range down {
+			if _, ok := f.(*frames.TTSAudioRawFrame); ok {
+				sawTTSAudio = true
 			}
 		}
-		if !started {
-			t.Errorf("no BotStartedSpeakingFrame reached %s", dir.name)
+		if !sawTTSAudio {
+			t.Errorf("flushed chunk did not reach downstream as a TTSAudioRawFrame")
 		}
-		if !stopped {
-			t.Errorf("no BotStoppedSpeakingFrame reached %s", dir.name)
+
+		// Both speaking events must have fired even though no full chunk was queued,
+		// and both must be broadcast in each direction.
+		for _, dir := range []struct {
+			name string
+			got  []frames.Frame
+		}{{"downstream", down}, {"upstream", up}} {
+			var started, stopped bool
+			for _, f := range dir.got {
+				switch f.(type) {
+				case *frames.BotStartedSpeakingFrame:
+					started = true
+				case *frames.BotStoppedSpeakingFrame:
+					stopped = true
+				}
+			}
+			if !started {
+				t.Errorf("no BotStartedSpeakingFrame reached %s", dir.name)
+			}
+			if !stopped {
+				t.Errorf("no BotStoppedSpeakingFrame reached %s", dir.name)
+			}
 		}
-	}
+	})
 }
 
 // TestBaseOutputSendsClosingSilence covers the run of silence sent after the
 // last of the audio when the pipeline ends, so the closing words are not clipped
 // by whatever closes on top of them.
 func TestBaseOutputSendsClosingSilence(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 48000 // 1920-byte chunks
-	params.AudioOutEndSilenceSecs = new(1)
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 48000 // 1920-byte chunks
+		params.AudioOutEndSilenceSecs = new(1)
 
-	o := newFakeOutput(params)
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		o := newFakeOutput(params)
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	task.QueueFrame(frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{0x01}, 1920), 48000, 1))
-	task.StopWhenDone()
+		task.QueueFrame(frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{0x01}, 1920), 48000, 1))
+		task.StopWhenDone()
 
-	select {
-	case <-runDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("pipeline did not end")
-	}
-	close(o.writes)
+		select {
+		case <-runDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("pipeline did not end")
+		}
+		close(o.writes)
 
-	var last []byte
-	writes := 0
-	for w := range o.writes {
-		last = w
-		writes++
-	}
-	if writes < 2 {
-		t.Fatalf("saw %d writes, want the turn's audio and the closing silence after it", writes)
-	}
+		var last []byte
+		writes := 0
+		for w := range o.writes {
+			last = w
+			writes++
+		}
+		if writes < 2 {
+			t.Fatalf("saw %d writes, want the turn's audio and the closing silence after it", writes)
+		}
 
-	// One second at 48 kHz of 16-bit samples.
-	want := 48000 * 2
-	if len(last) != want {
-		t.Fatalf("closing write = %d bytes, want %d", len(last), want)
-	}
-	if !bytes.Equal(last, make([]byte, want)) {
-		t.Error("the closing write was not silence")
-	}
+		// One second at 48 kHz of 16-bit samples.
+		want := 48000 * 2
+		if len(last) != want {
+			t.Fatalf("closing write = %d bytes, want %d", len(last), want)
+		}
+		if !bytes.Equal(last, make([]byte, want)) {
+			t.Error("the closing write was not silence")
+		}
+	})
 }
 
 // uninterruptibleMarkerFrame is a test-only control frame that must survive an
@@ -994,61 +1029,63 @@ func (o *blockingOutput) WriteAudio(ctx context.Context, _ frames.OutputAudioFra
 // must be delivered even when the bot is cut off. A barge-in drops the audio
 // still queued, but a frame marked uninterruptible stays and is still forwarded.
 func TestBaseOutputKeepsUninterruptibleFramesThroughBargeIn(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 48000 // 1920-byte chunks
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 48000 // 1920-byte chunks
 
-	seen := make(chan struct{}, 4)
-	taskParams := pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	}
-
-	o := newBlockingOutput(params)
-	task := pipeline.NewWorker(pipeline.New(o), taskParams)
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		if _, ok := f.(*uninterruptibleMarkerFrame); ok {
-			seen <- struct{}{}
+		seen := make(chan struct{}, 4)
+		taskParams := pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
 		}
+
+		o := newBlockingOutput(params)
+		task := pipeline.NewWorker(pipeline.New(o), taskParams)
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if _, ok := f.(*uninterruptibleMarkerFrame); ok {
+				seen <- struct{}{}
+			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		// Five chunks: the first is taken up by the loop and blocks in the write,
+		// leaving four queued behind it.
+		task.QueueFrame(frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{0x01}, 1920*5), 48000, 1))
+		select {
+		case <-o.entered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the transport was never asked to write")
+		}
+
+		// Queued behind the audio that is about to be dropped. It has to really be
+		// on the queue when the barge-in lands, or the queue holds nothing that must
+		// survive and this tests the wrong branch. An interruption is a system frame
+		// and would overtake it on the way here, so the two are separated by a
+		// settle. The flush probe cannot be used for that here: it is queued behind
+		// the audio too, and this test is holding that audio up on purpose.
+		task.QueueFrame(newUninterruptibleMarkerFrame())
+		time.Sleep(200 * time.Millisecond)
+
+		task.QueueFrame(frames.NewInterruptionFrame())
+		time.Sleep(200 * time.Millisecond)
+
+		close(o.release)
+
+		select {
+		case <-seen:
+		case <-time.After(3 * time.Second):
+			t.Fatal("the uninterruptible frame was dropped by the barge-in")
+		}
+
+		// The audio behind the in-flight write belonged to the turn that was cut
+		// off, so it must not have been sent.
+		if got := o.writes.Load(); got != 1 {
+			t.Errorf("wrote %d chunks, want 1: audio queued before the barge-in was still sent", got)
+		}
+
+		task.Cancel(t.Context(), "")
+		<-runDone
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	// Five chunks: the first is taken up by the loop and blocks in the write,
-	// leaving four queued behind it.
-	task.QueueFrame(frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{0x01}, 1920*5), 48000, 1))
-	select {
-	case <-o.entered:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the transport was never asked to write")
-	}
-
-	// Queued behind the audio that is about to be dropped. It has to really be
-	// on the queue when the barge-in lands, or the queue holds nothing that must
-	// survive and this tests the wrong branch. An interruption is a system frame
-	// and would overtake it on the way here, so the two are separated by a
-	// settle. The flush probe cannot be used for that here: it is queued behind
-	// the audio too, and this test is holding that audio up on purpose.
-	task.QueueFrame(newUninterruptibleMarkerFrame())
-	time.Sleep(200 * time.Millisecond)
-
-	task.QueueFrame(frames.NewInterruptionFrame())
-	time.Sleep(200 * time.Millisecond)
-
-	close(o.release)
-
-	select {
-	case <-seen:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the uninterruptible frame was dropped by the barge-in")
-	}
-
-	// The audio behind the in-flight write belonged to the turn that was cut
-	// off, so it must not have been sent.
-	if got := o.writes.Load(); got != 1 {
-		t.Errorf("wrote %d chunks, want 1: audio queued before the barge-in was still sent", got)
-	}
-
-	task.Cancel(t.Context(), "")
-	<-runDone
 }
 
 // markerFrame is a plain downstream data frame carrying no audio and no
@@ -1168,43 +1205,45 @@ func (o *readyOutput) WriteAudio(context.Context, frames.OutputAudioFrame) (bool
 // is the pipeline is told upstream, so a producer that must not speak into a
 // connection that is not up yet can wait for it.
 func TestBaseOutputReportsReady(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 48000
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 48000
 
-	ready := make(chan struct{}, 4)
-	taskParams := pipeline.WorkerConfig{
-		ReachedUpstreamFilter: pipeline.AnyFrame,
-	}
+		ready := make(chan struct{}, 4)
+		taskParams := pipeline.WorkerConfig{
+			ReachedUpstreamFilter: pipeline.AnyFrame,
+		}
 
-	o := newReadyOutput(params)
-	task := pipeline.NewWorker(pipeline.New(o), taskParams)
-	event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
-		if _, ok := f.(*frames.OutputTransportReadyFrame); ok {
-			ready <- struct{}{}
+		o := newReadyOutput(params)
+		task := pipeline.NewWorker(pipeline.New(o), taskParams)
+		event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
+			if _, ok := f.(*frames.OutputTransportReadyFrame); ok {
+				ready <- struct{}{}
+			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		select {
+		case <-ready:
+		case <-time.After(3 * time.Second):
+			t.Fatal("no OutputTransportReadyFrame reached upstream")
+		}
+
+		task.QueueFrame(frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{0x01}, 1920), 48000, 1))
+		if err := task.Flush(context.Background()); err != nil {
+			t.Fatalf("flush: %v", err)
+		}
+
+		task.StopWhenDone()
+		<-runDone
+
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		if len(o.calls) == 0 || o.calls[0] != "StartWriting" {
+			t.Fatalf("calls = %v, want StartWriting first: audio was queued before the media path was open", o.calls)
 		}
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	select {
-	case <-ready:
-	case <-time.After(3 * time.Second):
-		t.Fatal("no OutputTransportReadyFrame reached upstream")
-	}
-
-	task.QueueFrame(frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{0x01}, 1920), 48000, 1))
-	if err := task.Flush(context.Background()); err != nil {
-		t.Fatalf("flush: %v", err)
-	}
-
-	task.StopWhenDone()
-	<-runDone
-
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if len(o.calls) == 0 || o.calls[0] != "StartWriting" {
-		t.Fatalf("calls = %v, want StartWriting first: audio was queued before the media path was open", o.calls)
-	}
 }
 
 // addressedWrite is one chunk the transport was asked to send, with the outgoing
@@ -1256,53 +1295,55 @@ func (o *multiDestOutput) WriteAudio(ctx context.Context, f frames.OutputAudioFr
 // transport still carrying that name, or the transport cannot tell the streams
 // apart when it sends.
 func TestBaseOutputRoutesByDestination(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 48000
-	params.AudioOutDestinations = []string{"side"}
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 48000
+		params.AudioOutDestinations = []string{"side"}
 
-	o := newMultiDestOutput(params)
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		o := newMultiDestOutput(params)
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	select {
-	case got := <-o.registered:
-		if got != "side" {
-			t.Errorf("registered destination %q, want \"side\"", got)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the named destination was never registered with the transport")
-	}
-
-	// One full chunk to the default stream, one to the named stream.
-	def := frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{0x01}, 1920), 48000, 1)
-	side := frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{0x02}, 1920), 48000, 1)
-	side.Base().SetTransportDestination("side")
-	task.QueueFrame(def)
-	task.QueueFrame(side)
-
-	seen := map[string]byte{}
-	for range 2 {
 		select {
-		case w := <-o.writes:
-			if len(w.pcm) == 0 {
-				t.Fatalf("empty write for destination %q", w.destination)
+		case got := <-o.registered:
+			if got != "side" {
+				t.Errorf("registered destination %q, want \"side\"", got)
 			}
-			seen[w.destination] = w.pcm[0]
 		case <-time.After(3 * time.Second):
-			t.Fatalf("only saw writes for %v", seen)
+			t.Fatal("the named destination was never registered with the transport")
 		}
-	}
 
-	if seen[""] != 0x01 {
-		t.Errorf("default stream carried %#x, want 0x01", seen[""])
-	}
-	if seen["side"] != 0x02 {
-		t.Errorf("named stream carried %#x, want 0x02: audio reached the wrong stream", seen["side"])
-	}
+		// One full chunk to the default stream, one to the named stream.
+		def := frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{0x01}, 1920), 48000, 1)
+		side := frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{0x02}, 1920), 48000, 1)
+		side.Base().SetTransportDestination("side")
+		task.QueueFrame(def)
+		task.QueueFrame(side)
 
-	task.Cancel(t.Context(), "")
-	<-runDone
+		seen := map[string]byte{}
+		for range 2 {
+			select {
+			case w := <-o.writes:
+				if len(w.pcm) == 0 {
+					t.Fatalf("empty write for destination %q", w.destination)
+				}
+				seen[w.destination] = w.pcm[0]
+			case <-time.After(3 * time.Second):
+				t.Fatalf("only saw writes for %v", seen)
+			}
+		}
+
+		if seen[""] != 0x01 {
+			t.Errorf("default stream carried %#x, want 0x01", seen[""])
+		}
+		if seen["side"] != 0x02 {
+			t.Errorf("named stream carried %#x, want 0x02: audio reached the wrong stream", seen["side"])
+		}
+
+		task.Cancel(t.Context(), "")
+		<-runDone
+	})
 }
 
 // passthroughMixer returns the audio it is given, so the only thing a test can
@@ -1322,34 +1363,36 @@ func (passthroughMixer) ProcessFrame(context.Context, frames.MixerControlFrame) 
 // would only ever be audible underneath the bot's speech and would cut out the
 // moment it stopped.
 func TestBaseOutputMixerFillsGaps(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 48000
-	params.AudioOutMixer = passthroughMixer{}
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 48000
+		params.AudioOutMixer = passthroughMixer{}
 
-	o := newFakeOutput(params)
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		o := newFakeOutput(params)
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	// Nothing is queued at any point: every write below is the mixer's own audio.
-	for i := range 3 {
-		if got := recvWrite(t, o); len(got) == 0 {
-			t.Fatalf("mixer write %d was empty", i)
+		// Nothing is queued at any point: every write below is the mixer's own audio.
+		for i := range 3 {
+			if got := recvWrite(t, o); len(got) == 0 {
+				t.Fatalf("mixer write %d was empty", i)
+			}
 		}
-	}
 
-	task.QueueFrame(frames.NewInterruptionFrame())
+		task.QueueFrame(frames.NewInterruptionFrame())
 
-	// The mixer keeps playing across a barge-in: it is not the bot's turn that
-	// was interrupted, it is the background.
-	for i := range 3 {
-		if got := recvWrite(t, o); len(got) == 0 {
-			t.Fatalf("mixer write %d after the interruption was empty", i)
+		// The mixer keeps playing across a barge-in: it is not the bot's turn that
+		// was interrupted, it is the background.
+		for i := range 3 {
+			if got := recvWrite(t, o); len(got) == 0 {
+				t.Fatalf("mixer write %d after the interruption was empty", i)
+			}
 		}
-	}
 
-	task.Cancel(t.Context(), "")
-	<-runDone
+		task.Cancel(t.Context(), "")
+		<-runDone
+	})
 }
 
 // botAudioByte marks a chunk as the bot's own speech. The mixer's gap-filling
@@ -1480,57 +1523,61 @@ func waitForFullWrites(t *testing.T, o *fakeOutput) {
 // for the loop to finish, so cancellation has to reach inside that write: a
 // transport that blocks past it holds the pipeline open for good.
 func TestBaseOutputShutdownIsNotHeldByAWriteInFlight(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 48000
-	params.AudioOutMixer = passthroughMixer{}
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 48000
+		params.AudioOutMixer = passthroughMixer{}
 
-	o := newFakeOutput(params)
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		o := newFakeOutput(params)
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	// Nobody reads the writes, so the mixer's gap-filling audio fills the
-	// recording buffer and the loop ends up blocked mid-write.
-	waitForFullWrites(t, o)
+		// Nobody reads the writes, so the mixer's gap-filling audio fills the
+		// recording buffer and the loop ends up blocked mid-write.
+		waitForFullWrites(t, o)
 
-	task.Cancel(t.Context(), "")
-	select {
-	case <-runDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the pipeline never stopped: a write in flight held the shutdown open")
-	}
+		task.Cancel(t.Context(), "")
+		select {
+		case <-runDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the pipeline never stopped: a write in flight held the shutdown open")
+		}
+	})
 }
 
 // TestBaseOutputInterruptionDiscardsTail checks the other half of the contract:
 // a barge-in must drop the pending sub-chunk tail, not play it after the fact.
 func TestBaseOutputInterruptionDiscardsTail(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 48000 // 1920-byte chunks
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 48000 // 1920-byte chunks
 
-	o := newFakeOutput(params)
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		o := newFakeOutput(params)
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	audio := bytes.Repeat([]byte{0x01}, 1920+960)
-	task.QueueFrame(frames.NewOutputAudioRawFrame(audio, 48000, 1))
+		audio := bytes.Repeat([]byte{0x01}, 1920+960)
+		task.QueueFrame(frames.NewOutputAudioRawFrame(audio, 48000, 1))
 
-	// Wait for the full chunk so the tail is buffered, then barge in before the
-	// debounce can flush it.
-	if len(recvWrite(t, o)) != 1920 {
-		t.Fatal("did not receive the full chunk")
-	}
-	task.QueueFrame(frames.NewInterruptionFrame())
+		// Wait for the full chunk so the tail is buffered, then barge in before the
+		// debounce can flush it.
+		if len(recvWrite(t, o)) != 1920 {
+			t.Fatal("did not receive the full chunk")
+		}
+		task.QueueFrame(frames.NewInterruptionFrame())
 
-	// The tail must never be written, not even after the debounce window.
-	select {
-	case extra := <-o.writes:
-		t.Fatalf("interruption failed to discard tail: got a %d-byte write", len(extra))
-	case <-time.After(2 * botStopDebounceTest):
-	}
+		// The tail must never be written, not even after the debounce window.
+		select {
+		case extra := <-o.writes:
+			t.Fatalf("interruption failed to discard tail: got a %d-byte write", len(extra))
+		case <-time.After(2 * botStopDebounceTest):
+		}
 
-	task.StopWhenDone()
-	<-runDone
+		task.StopWhenDone()
+		<-runDone
+	})
 }
 
 // botStopDebounceTest mirrors the base output's internal bot-stop debounce so
@@ -1554,114 +1601,118 @@ func recvWrite(t *testing.T, o *fakeOutput) []byte {
 // TTSTextFrame is forwarded downstream in step with the audio it was queued
 // between: after the preceding audio chunk, before the following one.
 func TestBaseOutputForwardsWordFramesInOrder(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 48000 // 1920-byte chunks
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 48000 // 1920-byte chunks
 
-	// Audio and timed frames now reach downstream from separate goroutines, so
-	// the recorded sequence needs its own lock.
-	var mu struct {
-		sync.Mutex
-		seq []string
-	}
-	wordSeen := make(chan struct{}, 1)
-	taskParams := pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	}
+		// Audio and timed frames now reach downstream from separate goroutines, so
+		// the recorded sequence needs its own lock.
+		var mu struct {
+			sync.Mutex
+			seq []string
+		}
+		wordSeen := make(chan struct{}, 1)
+		taskParams := pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		}
 
-	o := newFakeOutput(params)
-	task := pipeline.NewWorker(pipeline.New(o), taskParams)
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+		o := newFakeOutput(params)
+		task := pipeline.NewWorker(pipeline.New(o), taskParams)
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch fr := f.(type) {
+			case *frames.OutputAudioRawFrame:
+				mu.seq = append(mu.seq, "audio")
+			case *frames.TTSTextFrame:
+				mu.seq = append(mu.seq, "word:"+fr.Text)
+				select {
+				case wordSeen <- struct{}{}:
+				default:
+				}
+			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewOutputAudioRawFrame(make([]byte, 1920), 48000, 1))
+		// The word carries the moment it is spoken, which is what holds it back
+		// until the audio around it has gone out.
+		word := frames.NewTTSTextFrame("hello", frames.TextTypeSentence)
+		word.SetPTS(int64(20 * time.Millisecond))
+		task.QueueFrame(word)
+		task.QueueFrame(frames.NewOutputAudioRawFrame(make([]byte, 1920), 48000, 1))
+
+		select {
+		case <-wordSeen:
+		case <-time.After(3 * time.Second):
+			t.Fatal("word frame never reached downstream")
+		}
+		task.StopWhenDone()
+		<-runDone
+
+		// The word frame must appear, and not before the audio queued ahead of it.
 		mu.Lock()
 		defer mu.Unlock()
-		switch fr := f.(type) {
-		case *frames.OutputAudioRawFrame:
-			mu.seq = append(mu.seq, "audio")
-		case *frames.TTSTextFrame:
-			mu.seq = append(mu.seq, "word:"+fr.Text)
-			select {
-			case wordSeen <- struct{}{}:
-			default:
+		idxWord, idxFirstAudio := -1, -1
+		for i, s := range mu.seq {
+			if s == "audio" && idxFirstAudio < 0 {
+				idxFirstAudio = i
+			}
+			if s == "word:hello" {
+				idxWord = i
 			}
 		}
+		if idxWord < 0 {
+			t.Fatalf("word frame missing from downstream sequence %v", mu.seq)
+		}
+		if idxFirstAudio < 0 || idxWord < idxFirstAudio {
+			t.Fatalf("word frame at %d preceded its audio at %d (seq %v)", idxWord, idxFirstAudio, mu.seq)
+		}
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewOutputAudioRawFrame(make([]byte, 1920), 48000, 1))
-	// The word carries the moment it is spoken, which is what holds it back
-	// until the audio around it has gone out.
-	word := frames.NewTTSTextFrame("hello", frames.TextTypeSentence)
-	word.SetPTS(int64(20 * time.Millisecond))
-	task.QueueFrame(word)
-	task.QueueFrame(frames.NewOutputAudioRawFrame(make([]byte, 1920), 48000, 1))
-
-	select {
-	case <-wordSeen:
-	case <-time.After(3 * time.Second):
-		t.Fatal("word frame never reached downstream")
-	}
-	task.StopWhenDone()
-	<-runDone
-
-	// The word frame must appear, and not before the audio queued ahead of it.
-	mu.Lock()
-	defer mu.Unlock()
-	idxWord, idxFirstAudio := -1, -1
-	for i, s := range mu.seq {
-		if s == "audio" && idxFirstAudio < 0 {
-			idxFirstAudio = i
-		}
-		if s == "word:hello" {
-			idxWord = i
-		}
-	}
-	if idxWord < 0 {
-		t.Fatalf("word frame missing from downstream sequence %v", mu.seq)
-	}
-	if idxFirstAudio < 0 || idxWord < idxFirstAudio {
-		t.Fatalf("word frame at %d preceded its audio at %d (seq %v)", idxWord, idxFirstAudio, mu.seq)
-	}
 }
 
 // TestBaseOutputInterruptionDropsUnplayedWordFrames checks that a barge-in drops
 // word-aligned text whose moment has not arrived, so the assistant context never
 // records words that were not actually spoken.
 func TestBaseOutputInterruptionDropsUnplayedWordFrames(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 48000 // 1920-byte chunks
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 48000 // 1920-byte chunks
 
-	lateSeen := make(chan string, 4)
-	taskParams := pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	}
-
-	o := newPacedOutput(params) // ~3ms per chunk write
-	task := pipeline.NewWorker(pipeline.New(o), taskParams)
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		if fr, ok := f.(*frames.TTSTextFrame); ok {
-			lateSeen <- fr.Text
+		lateSeen := make(chan string, 4)
+		taskParams := pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
 		}
+
+		o := newPacedOutput(params) // ~3ms per chunk write
+		task := pipeline.NewWorker(pipeline.New(o), taskParams)
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if fr, ok := f.(*frames.TTSTextFrame); ok {
+				lateSeen <- fr.Text
+			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		// A long run of audio with a word frame queued behind it: the word's audio is
+		// nowhere near played when the interruption arrives.
+		task.QueueFrame(frames.NewOutputAudioRawFrame(make([]byte, 1920*40), 48000, 1))
+		unspoken := frames.NewTTSTextFrame("unspoken", frames.TextTypeSentence)
+		unspoken.SetPTS(int64(700 * time.Millisecond)) // far beyond the interruption
+		task.QueueFrame(unspoken)
+		time.Sleep(10 * time.Millisecond) // a couple of chunks play
+		task.QueueFrame(frames.NewInterruptionFrame())
+
+		select {
+		case got := <-lateSeen:
+			t.Fatalf("interruption failed to drop unplayed word frame: got %q", got)
+		case <-time.After(300 * time.Millisecond):
+		}
+
+		task.StopWhenDone()
+		<-runDone
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	// A long run of audio with a word frame queued behind it: the word's audio is
-	// nowhere near played when the interruption arrives.
-	task.QueueFrame(frames.NewOutputAudioRawFrame(make([]byte, 1920*40), 48000, 1))
-	unspoken := frames.NewTTSTextFrame("unspoken", frames.TextTypeSentence)
-	unspoken.SetPTS(int64(700 * time.Millisecond)) // far beyond the interruption
-	task.QueueFrame(unspoken)
-	time.Sleep(10 * time.Millisecond) // a couple of chunks play
-	task.QueueFrame(frames.NewInterruptionFrame())
-
-	select {
-	case got := <-lateSeen:
-		t.Fatalf("interruption failed to drop unplayed word frame: got %q", got)
-	case <-time.After(300 * time.Millisecond):
-	}
-
-	task.StopWhenDone()
-	<-runDone
 }
 
 // ender pushes an EndWorkerFrame upstream once the pipeline has started.
@@ -1691,18 +1742,20 @@ func (e *ender) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.
 // TestEndWorkerFrameEndsTask checks a processor can end the run gracefully by
 // pushing an EndWorkerFrame upstream: the Task turns it into an EndFrame.
 func TestEndWorkerFrameEndsTask(t *testing.T) {
-	task := pipeline.NewWorker(pipeline.New(newEnder()), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+	synctest.Test(t, func(t *testing.T) {
+		task := pipeline.NewWorker(pipeline.New(newEnder()), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	select {
-	case err := <-runDone:
-		if err != nil {
-			t.Fatalf("run: %v", err)
+		select {
+		case err := <-runDone:
+			if err != nil {
+				t.Fatalf("run: %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("task did not end on EndWorkerFrame")
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("task did not end on EndWorkerFrame")
-	}
+	})
 }
 
 // errClosedForTest stands in for a connection that has gone away.
@@ -1735,35 +1788,37 @@ func (o *failingMessageOutput) WriteAudio(context.Context, frames.OutputAudioFra
 // and with the connection down the pipeline would feed itself errors without
 // end.
 func TestBaseOutputDoesNotEscalateSendFailures(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 48000
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 48000
 
-	errs := make(chan string, 8)
-	o := newFailingMessageOutput(params)
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
-		ReachedUpstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
-		if fr, ok := f.(*frames.ErrorFrame); ok {
-			select {
-			case errs <- fr.Error:
-			default:
+		errs := make(chan string, 8)
+		o := newFailingMessageOutput(params)
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			ReachedUpstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
+			if fr, ok := f.(*frames.ErrorFrame); ok {
+				select {
+				case errs <- fr.Error:
+				default:
+				}
 			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewOutputTransportMessageUrgentFrame("hello"))
+		time.Sleep(200 * time.Millisecond)
+		task.StopWhenDone()
+		<-runDone
+
+		select {
+		case got := <-errs:
+			t.Fatalf("a failed send produced an error frame (%q); it would feed itself", got)
+		default:
 		}
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewOutputTransportMessageUrgentFrame("hello"))
-	time.Sleep(200 * time.Millisecond)
-	task.StopWhenDone()
-	<-runDone
-
-	select {
-	case got := <-errs:
-		t.Fatalf("a failed send produced an error frame (%q); it would feed itself", got)
-	default:
-	}
 }
 
 // errorLogHandler records the messages logged at ERROR or above.
@@ -1828,41 +1883,43 @@ func (o *decliningOutput) WriteAudio(context.Context, frames.OutputAudioFrame) (
 // went wrong, so there is nothing to log, but the audio will not be heard, so it
 // is not forwarded downstream as though it had been.
 func TestBaseOutputDoesNotForwardAudioTheTransportDeclined(t *testing.T) {
-	logged := captureErrorLogs(t)
+	synctest.Test(t, func(t *testing.T) {
+		logged := captureErrorLogs(t)
 
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 48000 // 1920-byte chunks
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 48000 // 1920-byte chunks
 
-	forwarded := make(chan struct{}, 4)
-	o := newDecliningOutput(params)
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		if _, ok := f.(*frames.TTSAudioRawFrame); ok {
-			forwarded <- struct{}{}
+		forwarded := make(chan struct{}, 4)
+		o := newDecliningOutput(params)
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if _, ok := f.(*frames.TTSAudioRawFrame); ok {
+				forwarded <- struct{}{}
+			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{0x01}, 1920), 48000, 1))
+		time.Sleep(300 * time.Millisecond)
+
+		if got := o.asked.Load(); got == 0 {
+			t.Fatal("the transport was never asked to write, so nothing was declined")
 		}
+		select {
+		case <-forwarded:
+			t.Error("audio the transport did not send was forwarded downstream as though it had been heard")
+		default:
+		}
+		if got := logged(); len(got) > 0 {
+			t.Errorf("declining to send is not a failure, but it was reported as one: %v", got)
+		}
+
+		task.Cancel(t.Context(), "")
+		<-runDone
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	task.QueueFrame(frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{0x01}, 1920), 48000, 1))
-	time.Sleep(300 * time.Millisecond)
-
-	if got := o.asked.Load(); got == 0 {
-		t.Fatal("the transport was never asked to write, so nothing was declined")
-	}
-	select {
-	case <-forwarded:
-		t.Error("audio the transport did not send was forwarded downstream as though it had been heard")
-	default:
-	}
-	if got := logged(); len(got) > 0 {
-		t.Errorf("declining to send is not a failure, but it was reported as one: %v", got)
-	}
-
-	task.Cancel(t.Context(), "")
-	<-runDone
 }
 
 // TestBaseInputFilteredAudioKeepsItsFrame checks the frame that travels on is
@@ -1870,45 +1927,47 @@ func TestBaseOutputDoesNotForwardAudioTheTransportDeclined(t *testing.T) {
 // the frame carries about itself (the source it names, the moment it was
 // captured) is not lost with the samples.
 func TestBaseInputFilteredAudioKeepsItsFrame(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioInSampleRate = 48000
-	params.AudioInFilter = &fakeFilter{}
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioInSampleRate = 48000
+		params.AudioInFilter = &fakeFilter{}
 
-	got := make(chan frames.Frame, 4)
-	in := newFakeInput(params, 0)
-	task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
+		got := make(chan frames.Frame, 4)
+		in := newFakeInput(params, 0)
+		task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, fr frames.Frame) {
+			if af, ok := fr.(*frames.InputAudioRawFrame); ok {
+				got <- af
+			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		f := frames.NewInputAudioRawFrame([]byte{1, 2, 3, 4}, 48000, 1)
+		f.SetTransportSource("mic-1")
+		task.QueueFrame(f)
+
+		select {
+		case out := <-got:
+			if src := out.Base().TransportSource(); src != "mic-1" {
+				t.Errorf("TransportSource = %q, want %q: filtering lost what the frame said about itself", src, "mic-1")
+			}
+			af, ok := out.(*frames.InputAudioRawFrame)
+			if !ok {
+				t.Fatalf("got a %T, want an InputAudioRawFrame", out)
+			}
+			if !bytes.Equal(af.Audio, []byte{2, 3, 4, 5}) {
+				t.Errorf("audio = %v, want %v (the filter did not run)", af.Audio, []byte{2, 3, 4, 5})
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("no audio reached downstream")
+		}
+
+		task.StopWhenDone()
+		<-runDone
 	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, fr frames.Frame) {
-		if af, ok := fr.(*frames.InputAudioRawFrame); ok {
-			got <- af
-		}
-	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-
-	f := frames.NewInputAudioRawFrame([]byte{1, 2, 3, 4}, 48000, 1)
-	f.SetTransportSource("mic-1")
-	task.QueueFrame(f)
-
-	select {
-	case out := <-got:
-		if src := out.Base().TransportSource(); src != "mic-1" {
-			t.Errorf("TransportSource = %q, want %q: filtering lost what the frame said about itself", src, "mic-1")
-		}
-		af, ok := out.(*frames.InputAudioRawFrame)
-		if !ok {
-			t.Fatalf("got a %T, want an InputAudioRawFrame", out)
-		}
-		if !bytes.Equal(af.Audio, []byte{2, 3, 4, 5}) {
-			t.Errorf("audio = %v, want %v (the filter did not run)", af.Audio, []byte{2, 3, 4, 5})
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("no audio reached downstream")
-	}
-
-	task.StopWhenDone()
-	<-runDone
 }
 
 // TestBaseInputFiltersWithPassthroughOff checks the filter sees every frame
@@ -1916,29 +1975,31 @@ func TestBaseInputFilteredAudioKeepsItsFrame(t *testing.T) {
 // that happens to be forwarded would leave it working from a signal with holes
 // in it.
 func TestBaseInputFiltersWithPassthroughOff(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioInSampleRate = 48000
-	params.AudioInPassthrough = new(false)
-	filter := &fakeFilter{}
-	params.AudioInFilter = filter
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioInSampleRate = 48000
+		params.AudioInPassthrough = new(false)
+		filter := &fakeFilter{}
+		params.AudioInFilter = filter
 
-	in := newFakeInput(params, 0)
-	task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		in := newFakeInput(params, 0)
+		task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	task.QueueFrame(frames.NewInputAudioRawFrame([]byte{1, 2, 3, 4}, 48000, 1))
+		task.QueueFrame(frames.NewInputAudioRawFrame([]byte{1, 2, 3, 4}, 48000, 1))
 
-	deadline := time.Now().Add(3 * time.Second)
-	for filter.filtered.Load() == 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if filter.filtered.Load() == 0 {
-		t.Error("the input filter never saw the audio: passthrough gated filtering")
-	}
+		deadline := time.Now().Add(3 * time.Second)
+		for filter.filtered.Load() == 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if filter.filtered.Load() == 0 {
+			t.Error("the input filter never saw the audio: passthrough gated filtering")
+		}
 
-	task.StopWhenDone()
-	<-runDone
+		task.StopWhenDone()
+		<-runDone
+	})
 }
 
 // TestBaseInputDoesNotWriteIntoAPushedFrame covers who owns audio that arrived
@@ -1947,37 +2008,39 @@ func TestBaseInputFiltersWithPassthroughOff(t *testing.T) {
 // read it on their own goroutines. So the filtering path takes a copy, and the
 // frame the caller pushed is left as it was.
 func TestBaseInputDoesNotWriteIntoAPushedFrame(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioInSampleRate = 48000
-	params.AudioInPassthrough = new(false)
-	filter := &fakeFilter{}
-	params.AudioInFilter = filter
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioInSampleRate = 48000
+		params.AudioInPassthrough = new(false)
+		filter := &fakeFilter{}
+		params.AudioInFilter = filter
 
-	in := newFakeInput(params, 0)
-	task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		in := newFakeInput(params, 0)
+		task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	audio := []byte{1, 2, 3, 4}
-	f := frames.NewInputAudioRawFrame(audio, 48000, 1)
-	task.QueueFrame(f)
+		audio := []byte{1, 2, 3, 4}
+		f := frames.NewInputAudioRawFrame(audio, 48000, 1)
+		task.QueueFrame(f)
 
-	deadline := time.Now().Add(3 * time.Second)
-	for filter.filtered.Load() == 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if filter.filtered.Load() == 0 {
-		t.Fatal("the input filter never saw the audio")
-	}
+		deadline := time.Now().Add(3 * time.Second)
+		for filter.filtered.Load() == 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if filter.filtered.Load() == 0 {
+			t.Fatal("the input filter never saw the audio")
+		}
 
-	task.StopWhenDone()
-	<-runDone
+		task.StopWhenDone()
+		<-runDone
 
-	// The fake filter adds one to every byte, so the frame would carry 2,3,4,5
-	// if the filtering path had written into it.
-	if got := f.Audio; !bytes.Equal(got, []byte{1, 2, 3, 4}) {
-		t.Errorf("the pushed frame's audio = %v, want it left at 1,2,3,4", got)
-	}
+		// The fake filter adds one to every byte, so the frame would carry 2,3,4,5
+		// if the filtering path had written into it.
+		if got := f.Audio; !bytes.Equal(got, []byte{1, 2, 3, 4}) {
+			t.Errorf("the pushed frame's audio = %v, want it left at 1,2,3,4", got)
+		}
+	})
 }
 
 // wedgedOutput never returns from a write, which is what a peer that has stopped
@@ -2017,57 +2080,61 @@ func oneSecondOfAudio() *frames.TTSAudioRawFrame {
 // timeout per queued chunk would hang the session by a slower route, so the peer
 // is written off once however much audio is queued behind it.
 func TestOutputWritesOffAPeerThatStoppedReading(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 16000
-	params.AudioOutEndSilenceSecs = new(0)
-	params.AudioOutWriteTimeout = 300 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 16000
+		params.AudioOutEndSilenceSecs = new(0)
+		params.AudioOutWriteTimeout = 300 * time.Millisecond
 
-	o := newWedgedOutput(params, 0)
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		o := newWedgedOutput(params, 0)
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	task.QueueFrame(oneSecondOfAudio())
-	time.Sleep(time.Second)
+		task.QueueFrame(oneSecondOfAudio())
+		time.Sleep(time.Second)
 
-	if got := o.writes.Load(); got != 1 {
-		t.Errorf("writes = %d, want 1: the peer was written off per chunk", got)
-	}
-	if o.Usable() {
-		t.Error("the transport is still usable after a write that never returned")
-	}
+		if got := o.writes.Load(); got != 1 {
+			t.Errorf("writes = %d, want 1: the peer was written off per chunk", got)
+		}
+		if o.Usable() {
+			t.Error("the transport is still usable after a write that never returned")
+		}
 
-	task.Cancel(context.Background(), "")
-	<-runDone
+		task.Cancel(context.Background(), "")
+		<-runDone
+	})
 }
 
 // TestOutputDoesNotCutShortASlowWrite is the other half: long playout is
 // legitimately slow, and only a stalled write is written off.
 func TestOutputDoesNotCutShortASlowWrite(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 16000
-	params.AudioOutEndSilenceSecs = new(0)
-	params.AudioOutWriteTimeout = time.Second
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 16000
+		params.AudioOutEndSilenceSecs = new(0)
+		params.AudioOutWriteTimeout = time.Second
 
-	o := newWedgedOutput(params, 10*time.Millisecond)
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		o := newWedgedOutput(params, 10*time.Millisecond)
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	task.QueueFrame(oneSecondOfAudio())
-	time.Sleep(time.Second)
+		task.QueueFrame(oneSecondOfAudio())
+		time.Sleep(time.Second)
 
-	// A second of audio is many chunks; a written-off peer would show one, so
-	// the exact count does not matter.
-	if got := o.writes.Load(); got < 10 {
-		t.Errorf("writes = %d, want a slow write left to carry on", got)
-	}
-	if !o.Usable() {
-		t.Error("a slow but progressing write cost the transport its usability")
-	}
+		// A second of audio is many chunks; a written-off peer would show one, so
+		// the exact count does not matter.
+		if got := o.writes.Load(); got < 10 {
+			t.Errorf("writes = %d, want a slow write left to carry on", got)
+		}
+		if !o.Usable() {
+			t.Error("a slow but progressing write cost the transport its usability")
+		}
 
-	task.Cancel(context.Background(), "")
-	<-runDone
+		task.Cancel(context.Background(), "")
+		<-runDone
+	})
 }
 
 // TestOutputEndFrameStillReachesDownstream covers a graceful end behind a peer
@@ -2075,25 +2142,27 @@ func TestOutputDoesNotCutShortASlowWrite(t *testing.T) {
 // task has worked through the queue up to it, so the bounded write is what
 // lets it get there: the session still ends.
 func TestOutputEndFrameStillReachesDownstream(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 16000
-	params.AudioOutEndSilenceSecs = new(0)
-	params.AudioOutWriteTimeout = 500 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 16000
+		params.AudioOutEndSilenceSecs = new(0)
+		params.AudioOutWriteTimeout = 500 * time.Millisecond
 
-	o := newWedgedOutput(params, 0)
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		o := newWedgedOutput(params, 0)
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-	task.QueueFrame(oneSecondOfAudio())
-	time.Sleep(100 * time.Millisecond)
-	task.StopWhenDone()
+		task.QueueFrame(oneSecondOfAudio())
+		time.Sleep(100 * time.Millisecond)
+		task.StopWhenDone()
 
-	select {
-	case <-runDone:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the EndFrame never got through an output whose peer stopped reading")
-	}
+		select {
+		case <-runDone:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the EndFrame never got through an output whose peer stopped reading")
+		}
+	})
 }
 
 var errNoPeer = errors.New("no peer")
@@ -2110,33 +2179,35 @@ func (*closedOutput) WriteAudio(context.Context, frames.OutputAudioFrame) (bool,
 // An output whose media path cannot open is not ready: it says so with an error
 // and never reports itself ready.
 func TestBaseOutputThatCannotOpenIsNotReady(t *testing.T) {
-	params := transport.DefaultParams()
-	params.AudioOutSampleRate = 48000
-	o := &closedOutput{}
-	o.BaseOutput = transport.NewBaseOutput("ClosedOutput", params, o)
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = 48000
+		o := &closedOutput{}
+		o.BaseOutput = transport.NewBaseOutput("ClosedOutput", params, o)
 
-	var ready, failed atomic.Bool
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{ReachedUpstreamFilter: pipeline.AnyFrame})
-	event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
-		switch fr := f.(type) {
-		case *frames.OutputTransportReadyFrame:
-			ready.Store(true)
-		case *frames.ErrorFrame:
-			if errors.Is(fr.Err, errNoPeer) {
-				failed.Store(true)
+		var ready, failed atomic.Bool
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{ReachedUpstreamFilter: pipeline.AnyFrame})
+		event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
+			switch fr := f.(type) {
+			case *frames.OutputTransportReadyFrame:
+				ready.Store(true)
+			case *frames.ErrorFrame:
+				if errors.Is(fr.Err, errNoPeer) {
+					failed.Store(true)
+				}
 			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		time.Sleep(200 * time.Millisecond)
+		task.StopWhenDone()
+		<-runDone
+
+		if ready.Load() {
+			t.Error("the output reported itself ready with no media path")
+		}
+		if !failed.Load() {
+			t.Error("the failure to open the media path was not reported")
 		}
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-	time.Sleep(200 * time.Millisecond)
-	task.StopWhenDone()
-	<-runDone
-
-	if ready.Load() {
-		t.Error("the output reported itself ready with no media path")
-	}
-	if !failed.Load() {
-		t.Error("the failure to open the media path was not reported")
-	}
 }
