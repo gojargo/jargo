@@ -230,3 +230,22 @@ func TestTheSessionToolsAreSettledLikeARealtimeSessions(t *testing.T) {
 		t.Errorf("tools = %v, want the configured ones and the built-in", got)
 	}
 }
+
+// TestMessagesForLoggingElidesAudioData checks the logged conversation carries
+// its system prompt and messages, with an audio part's data elided.
+func TestMessagesForLoggingElidesAudioData(t *testing.T) {
+	c := frames.NewLLMContext("be brief")
+	c.SetMessages([]frames.Message{{Role: frames.RoleUser, Content: []frames.ContentPart{
+		{Type: frames.ContentPartInputAudio, InputAudio: frames.ContentInputAudio{Data: "UklGRg==", Format: "wav"}},
+	}}})
+	logged := (&Adapter{}).MessagesForLogging(c)
+	want := []map[string]any{
+		{"role": "system", "content": "be brief"},
+		{"role": "user", "content": []any{map[string]any{
+			"type": "input_audio", "input_audio": map[string]any{"data": "...", "format": "wav"},
+		}}},
+	}
+	if !reflect.DeepEqual(logged, want) {
+		t.Errorf("logged %v, want %v", logged, want)
+	}
+}

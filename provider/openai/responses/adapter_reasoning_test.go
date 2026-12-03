@@ -71,36 +71,67 @@ func TestReasoningWithoutEncryptedContentOmitsField(t *testing.T) {
 	}
 }
 
+// reasoningSummary is the summary of the reasoning item reasoningConvo holds.
+func reasoningSummary() []SummaryPart {
+	return []SummaryPart{{Type: SummaryTypeText, Text: "thinking about the weather"}}
+}
+
 // reasoningConvo is a turn whose reply came with a reasoning item.
 func reasoningConvo(encrypted string) *frames.LLMContext {
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("hello")
-	convo.AddMessage(NewReasoningMessage("rs_123",
-		[]SummaryPart{{Type: SummaryTypeText, Text: "thinking about the weather"}}, encrypted))
+	convo.AddMessage(NewReasoningMessage("rs_123", reasoningSummary(), encrypted))
 	convo.AddAssistantMessage("hi")
 	return convo
 }
 
 // Encrypted reasoning content is elided from the logs.
 func TestReasoningEncryptedContentIsElidedFromLogs(t *testing.T) {
-	encrypted := strings.Repeat("gAAAA", 300)
-	convo := reasoningConvo(encrypted)
-	msgs := (&Adapter{}).MessagesForLogging(convo)
+	msgs := (&Adapter{}).MessagesForLogging(reasoningConvo(strings.Repeat("gAAAA", 300)))
 	if len(msgs) != 3 {
 		t.Fatalf("messages = %v, want 3", msgs)
 	}
 	reasoning := msgs[1]
-	if reasoning["type"] != "reasoning" || reasoning["id"] != "rs_123" ||
-		reasoning["encrypted_content"] != "..." {
-		t.Errorf("reasoning = %v, want rs_123 with its encrypted content elided", reasoning)
+	if reasoning["type"] != "reasoning" || reasoning["id"] != "rs_123" {
+		t.Errorf("reasoning = %v, want rs_123", reasoning)
 	}
-	if msgs[0]["role"] != RoleUser || msgs[2]["role"] != RoleAssistant {
-		t.Errorf("messages = %v, want the user and assistant messages around it", msgs)
+	want := []any{map[string]any{"type": SummaryTypeText, "text": "thinking about the weather"}}
+	if !reflect.DeepEqual(reasoning["summary"], want) {
+		t.Errorf("summary = %v, want %v", reasoning["summary"], want)
 	}
+	if reasoning["encrypted_content"] != "..." {
+		t.Errorf("encrypted content = %.20v, want it elided", reasoning["encrypted_content"])
+	}
+}
+
+// What is logged feeds the generation span's input attribute, so it must
+// serialize.
+func TestMessagesForLoggingAreJSONSerializable(t *testing.T) {
+	msgs := (&Adapter{}).MessagesForLogging(reasoningConvo(strings.Repeat("gAAAA", 300)))
 	if _, err := json.Marshal(msgs); err != nil {
 		t.Errorf("messages are not serializable: %v", err)
 	}
+}
 
+// The conversation's universal messages are logged as they stand.
+func TestStandardMessagesPassThroughToLogs(t *testing.T) {
+	msgs := (&Adapter{}).MessagesForLogging(reasoningConvo(strings.Repeat("gAAAA", 300)))
+	if len(msgs) != 3 {
+		t.Fatalf("messages = %v, want 3", msgs)
+	}
+	if want := (map[string]any{"role": "user", "content": "hello"}); !reflect.DeepEqual(msgs[0], want) {
+		t.Errorf("message 0 = %v, want %v", msgs[0], want)
+	}
+	if want := (map[string]any{"role": "assistant", "content": "hi"}); !reflect.DeepEqual(msgs[2], want) {
+		t.Errorf("message 2 = %v, want %v", msgs[2], want)
+	}
+}
+
+// Eliding for the log leaves the conversation's reasoning item whole.
+func TestContextNotMutatedByElision(t *testing.T) {
+	encrypted := strings.Repeat("gAAAA", 300)
+	convo := reasoningConvo(encrypted)
+	(&Adapter{}).MessagesForLogging(convo)
 	stored, ok := convo.MessagesFor(LLMSpecificID)[1].Native.(InputItem)
 	if !ok || stored.EncryptedContent != encrypted {
 		t.Error("eliding for the log changed the conversation")
@@ -115,5 +146,8 @@ func TestReasoningWithoutEncryptedContentLoggedAsIs(t *testing.T) {
 	want := map[string]any{"type": "reasoning", "id": "rs_9", "summary": []any{}}
 	if len(msgs) != 1 || !reflect.DeepEqual(msgs[0], want) {
 		t.Errorf("messages = %v, want [%v]", msgs, want)
+	}
+	if _, err := json.Marshal(msgs); err != nil {
+		t.Errorf("messages are not serializable: %v", err)
 	}
 }

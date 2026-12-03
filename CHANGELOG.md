@@ -350,6 +350,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **The OpenAI adapters log the universal conversation, large values
+  shortened.** The chat-completions, Responses and Realtime adapters render
+  what they log and trace (the LLM span's `input`) with
+  `chat.UniversalMessagesForLogging`: the system prompt and the conversation's
+  messages, read with `frames.MessagesOptions.TruncateLargeValues`, in the
+  chat-completions shape. Audio data and inline file data no longer reach the
+  log in full, and nor do long strings in a provider's own message. Responses
+  logs the universal messages rather than its input items, with a reasoning
+  item's encrypted content still elided; Realtime now includes the system
+  prompt.
+- **Anthropic logs elide thinking signatures and document data**, as well as
+  image data.
+
 - **The proxies read their socket as a task of the worker.** `proxy.Client`
   and `proxy.Server` run their receive loop as `<worker>::receive_loop` on the
   worker's task manager, so the runner tracks it, where it was a plain
@@ -646,6 +659,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `ReportOnlyInitialTTFB`). Read them from `processor.Setup`.
 
 ### Removed
+
+- **Breaking:** **`chat.ElideImageData`** is removed. The data of an image is
+  elided as the conversation is read for logging
+  (`frames.MessagesOptions.TruncateLargeValues`).
 
 - **Breaking:** **`llmworker.Worker.Tools`** is removed. `BuildTools` gives
   what the worker advertises.

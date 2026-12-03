@@ -2,6 +2,7 @@ package anthropic
 
 import (
 	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 
@@ -189,4 +190,41 @@ func TestConcurrentConversionsOfNativeMessages(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+// TestLoggingElidesThinkingSignature checks a thinking block is logged with its
+// signature elided, its text kept.
+func TestLoggingElidesThinkingSignature(t *testing.T) {
+	c := frames.NewLLMContext("")
+	c.AddUserMessage("What's the weather?")
+	c.AddMessage(NewThought(Thought{Text: "Let me check.", Signature: strings.Repeat("s", 300)}))
+	c.AddAssistantMessage("It's sunny.")
+
+	logged := (&Adapter{}).MessagesForLogging(c)
+	if len(logged) != 2 {
+		t.Fatalf("logged %v, want the user and the assistant message", logged)
+	}
+	content, _ := logged[1]["content"].([]any)
+	block, _ := content[0].(map[string]any)
+	if block["type"] != "thinking" || block["thinking"] != "Let me check." || block["signature"] != "..." {
+		t.Errorf("logged block %v, want the thinking text with its signature elided", block)
+	}
+}
+
+// TestLoggingElidesDocumentData checks an inline document is logged without
+// its data.
+func TestLoggingElidesDocumentData(t *testing.T) {
+	c := frames.NewLLMContext("")
+	c.AddMessage(adapter.CreateLLMSpecificMessage(&Adapter{}, sdk.NewUserMessage(
+		sdk.NewDocumentBlock(sdk.Base64PDFSourceParam{Data: strings.Repeat("JVBERi0x", 100)}),
+		sdk.NewTextBlock("Summarize this."),
+	)))
+
+	logged := (&Adapter{}).MessagesForLogging(c)
+	content, _ := logged[0]["content"].([]any)
+	block, _ := content[0].(map[string]any)
+	source, _ := block["source"].(map[string]any)
+	if block["type"] != "document" || source["data"] != "..." || source["media_type"] != "application/pdf" {
+		t.Errorf("logged block %v, want the document with its data elided", block)
+	}
 }

@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"maps"
 	"regexp"
-	"strings"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/service/llm/adapter"
@@ -366,38 +365,36 @@ func (*Adapter) ToProviderToolsFormat(schema frames.ToolsSchema) []Tool {
 }
 
 // MessagesForLogging implements adapter.LLMAdapter. It renders the conversation
-// as the endpoint will see it, so a trace carries the prompt that was actually
-// sent rather than the universal form it was converted from.
+// with [UniversalMessagesForLogging].
 func (a *Adapter) MessagesForLogging(convo *frames.LLMContext) []map[string]any {
-	params, err := a.LLMInvocationParams(convo, adapter.Options{})
-	if err != nil {
-		return nil
-	}
-	return ElideImageData(asMaps(params.Messages))
+	return UniversalMessagesForLogging(convo, a.IDForLLMSpecificMessages())
 }
 
-// elidedImageURL stands in for the data URL of an image in a logged message.
-const elidedImageURL = "data:image/..."
-
-// ElideImageData replaces the data URL of every image the messages carry with
-// a short placeholder, in place, so a log shows that an image was sent without
-// carrying its bytes. An image given by a URL the API fetches keeps its URL.
-// It returns the messages it was given.
-func ElideImageData(msgs []map[string]any) []map[string]any {
-	for _, m := range msgs {
-		parts, _ := m["content"].([]any)
-		for _, p := range parts {
-			part, _ := p.(map[string]any)
-			if part["type"] != ContentPartImageURL {
-				continue
-			}
-			image, _ := part["image_url"].(map[string]any)
-			if url, _ := image["url"].(string); strings.HasPrefix(url, "data:image/") {
-				image["url"] = elidedImageURL
-			}
-		}
+// UniversalMessagesForLogging renders the conversation for a log or a trace:
+// its system prompt and its messages for the provider named llm, with their
+// large values shortened (see frames.MessagesOptions). This format is the
+// universal one's own, so a universal message is rendered in it; a message
+// written in the provider's own format is rendered through its own encoding.
+//
+// It is exported for the adapters whose log shows the universal conversation
+// rather than what they send.
+func UniversalMessagesForLogging(convo *frames.LLMContext, llm string) []map[string]any {
+	var out []map[string]any
+	if system := convo.System(); system != "" {
+		out = append(out, asMaps([]Message{{Role: RoleSystem, Content: system}})...)
 	}
-	return msgs
+	for _, m := range convo.MessagesFor(llm, frames.MessagesOptions{TruncateLargeValues: true}) {
+		if m.IsLLMSpecific() {
+			if native, ok := asMap(m.Native); ok {
+				out = append(out, native)
+			}
+			continue
+		}
+		// A universal message always converts: only a native one can fail.
+		msgs, _ := ToMessages([]frames.Message{m}, false)
+		out = append(out, asMaps(msgs)...)
+	}
+	return out
 }
 
 // asMaps renders messages through their own encoding, so what is logged is the
@@ -406,17 +403,25 @@ func ElideImageData(msgs []map[string]any) []map[string]any {
 func asMaps(msgs []Message) []map[string]any {
 	out := make([]map[string]any, 0, len(msgs))
 	for _, m := range msgs {
-		raw, err := json.Marshal(m)
-		if err != nil {
-			continue
+		if got, ok := asMap(m); ok {
+			out = append(out, got)
 		}
-		var got map[string]any
-		if err := json.Unmarshal(raw, &got); err != nil {
-			continue
-		}
-		out = append(out, got)
 	}
 	return out
+}
+
+// asMap renders v through its own encoding, reporting whether it encodes as a
+// JSON object.
+func asMap(v any) (map[string]any, bool) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, false
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		return nil, false
+	}
+	return got, true
 }
 
 // ResponseFormat asks the chat-completions API to hold the reply to a JSON

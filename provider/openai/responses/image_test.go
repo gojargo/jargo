@@ -67,7 +67,7 @@ func TestLoggingElidesImageData(t *testing.T) {
 	logged := (&Adapter{}).MessagesForLogging(c)
 	content, _ := logged[0]["content"].([]any)
 	image, _ := content[1].(map[string]any)
-	if image["image_url"] != "data:image/..." {
+	if url, _ := image["image_url"].(map[string]any); url["url"] != "data:image/..." {
 		t.Errorf("logged part %v, want the placeholder", image)
 	}
 	if got := c.Messages()[0].Content[1].ImageURL; got != "data:image/png;base64,iVBORw==" {

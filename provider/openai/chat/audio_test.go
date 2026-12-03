@@ -35,3 +35,22 @@ func TestInputAudioIsSentAsItStands(t *testing.T) {
 		t.Errorf("content %v, want the text then %v", content, want)
 	}
 }
+
+// TestLoggingElidesAudioData checks a logged conversation shows that audio was
+// sent without carrying its data.
+func TestLoggingElidesAudioData(t *testing.T) {
+	c := frames.NewLLMContext("")
+	c.SetMessages([]frames.Message{audioMessage()})
+	logged := (&Adapter{}).MessagesForLogging(c)
+	if len(logged) != 1 {
+		t.Fatalf("logged %v, want one message", logged)
+	}
+	content, _ := logged[0]["content"].([]any)
+	want := map[string]any{"type": "input_audio", "input_audio": map[string]any{"data": "...", "format": "wav"}}
+	if len(content) != 2 || !reflect.DeepEqual(content[1], want) {
+		t.Errorf("content %v, want the text then %v", content, want)
+	}
+	if got := c.Messages()[0].Content[1].InputAudio.Data; got != audioMessage().Content[1].InputAudio.Data {
+		t.Errorf("conversation audio %q after logging", got)
+	}
+}
