@@ -60,6 +60,19 @@ func newScriptedPeer(t *testing.T) (*scriptedPeer, string) {
 					return
 				}
 			case code := <-p.closeWith:
+				// A select picks at random among ready cases, so a message
+				// queued before the close may still be waiting: send it first,
+				// as a peer writing in order would have.
+				for drained := false; !drained; {
+					select {
+					case msg := <-p.send:
+						if err := c.Write(ctx, websocket.MessageText, []byte(msg)); err != nil {
+							return
+						}
+					default:
+						drained = true
+					}
+				}
 				_ = c.Close(code, "bye")
 				<-ctx.Done()
 				return
