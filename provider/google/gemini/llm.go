@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -645,11 +646,7 @@ func (s *LLMService) streamChunks(req *http.Request, rs *responseStream) error {
 			slog.DebugContext(ctx, "re-issuing a generation that never began",
 				"service", s.Name(), "model", s.Model())
 		},
-		StatusError: func(resp *http.Response) error {
-			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-			return errclass.NewHTTPStatusError(resp.StatusCode,
-				fmt.Errorf("%w %d: %s", errStatus, resp.StatusCode, msg))
-		},
+		StatusError: refusal,
 	}, func(ctx context.Context, data string) error {
 		return s.handleChunk(ctx, rs, data)
 	})
@@ -720,4 +717,56 @@ func (s *LLMService) MessagesForLogging(convo *frames.LLMContext) []map[string]a
 // generation span. It implements llm.TraceRenderer.
 func (s *LLMService) ToolsForLogging(schema frames.ToolsSchema) []any {
 	return adapter.ToolsForLogging(&s.adapter, schema)
+}
+
+// apiError is a request Gemini refused: the HTTP status, and the status the
+// body names in the API's own terms.
+type apiError struct {
+	*errclass.HTTPStatusError
+	// Status is the body's status (INVALID_ARGUMENT, RESOURCE_EXHAUSTED, ...),
+	// empty when it named none.
+	Status string
+}
+
+// Unwrap returns the status error, so the HTTP status and the wrapped failure
+// are found through it.
+func (e *apiError) Unwrap() error { return e.HTTPStatusError }
+
+// refusal reads a refused response into an apiError. The message carries the
+// start of the body.
+func refusal(resp *http.Response) error {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+	msg := body
+	if len(msg) > 512 {
+		msg = msg[:512]
+	}
+	type envelope struct {
+		Error struct {
+			Status string `json:"status"`
+		} `json:"error"`
+	}
+	// A streamed request is refused with a list of one error.
+	var parsed envelope
+	if json.Unmarshal(body, &parsed) != nil {
+		var list []envelope
+		if json.Unmarshal(body, &list) == nil && len(list) > 0 {
+			parsed = list[0]
+		}
+	}
+	return &apiError{
+		HTTPStatusError: errclass.NewHTTPStatusError(resp.StatusCode,
+			fmt.Errorf("%w %d: %s", errStatus, resp.StatusCode, msg)),
+		Status: parsed.Error.Status,
+	}
+}
+
+// IsPayloadError implements llm.PayloadErrorClassifier. Gemini does not say
+// which field it refused, but a 4xx naming INVALID_ARGUMENT (an unsupported
+// MIME type, corrupt bytes) is a refusal of what the request carried, where
+// UNAUTHENTICATED, PERMISSION_DENIED, NOT_FOUND or RESOURCE_EXHAUSTED say
+// nothing about it.
+func (s *LLMService) IsPayloadError(err error) bool {
+	e, ok := errors.AsType[*apiError](err)
+	return ok && e.Status == "INVALID_ARGUMENT" &&
+		e.HTTPStatusError.Status >= http.StatusBadRequest && e.HTTPStatusError.Status < http.StatusInternalServerError
 }

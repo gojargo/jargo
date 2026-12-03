@@ -684,7 +684,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   refusals. The services that do, and what they count as one: OpenAI
   chat-completions and every OpenAI-compatible service built on it (a 400, 413
   or 422); Anthropic (a 400, 413 or 422); Amazon Bedrock (a
-  `ValidationException`, whether refused up front or mid-stream).
+  `ValidationException`, whether refused up front or mid-stream); Gemini and
+  Vertex AI (a 4xx naming `INVALID_ARGUMENT`).
 
 - **`bus.Bus.Unsubscribe` and `Stop` no longer hang** (bus, experimental). The
   dispatch goroutines are tasks, canceled as `tasks.Manager.CancelTask` cancels
