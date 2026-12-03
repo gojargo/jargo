@@ -1814,13 +1814,19 @@ func (s *registrySpy) BuiltinTools(registered map[string]llm.FunctionCallRegistr
 
 func TestFunctionCallOptionsReachTheLLMService(t *testing.T) {
 	fm, enq := newManager(t)
-	yes, timeout := true, 12.5
+	yes, timeout, directTimeout := true, 12.5, 7.0
+	direct, err := NewDirectFunctionWrapper(directTool, "A direct tool.",
+		ToolOptions{CancelOnInterruption: true, TimeoutSecs: &directTimeout})
+	if err != nil {
+		t.Fatalf("NewDirectFunctionWrapper: %v", err)
+	}
 	if err := fm.Initialize(context.Background(), node("first",
 		FunctionSchema{Name: "defaults", Description: "d", Handler: stay},
 		FunctionSchema{
 			Name: "overrides", Description: "d", Handler: stay,
 			CancelOnInterruption: &yes, TimeoutSecs: &timeout,
 		},
+		direct.FunctionSchema(),
 	)); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
@@ -1843,5 +1849,47 @@ func TestFunctionCallOptionsReachTheLLMService(t *testing.T) {
 	overrides := spy.registered["overrides"]
 	if !overrides.CancelOnInterruption || overrides.Timeout != 12500*time.Millisecond {
 		t.Errorf("overrides = %+v, want cancel on interruption and a 12.5s timeout", overrides)
+	}
+	// A direct function's tool options are honored.
+	honored := spy.registered["directTool"]
+	if !honored.CancelOnInterruption || honored.Timeout != 7*time.Second {
+		t.Errorf("direct tool = %+v, want cancel on interruption and a 7s timeout", honored)
+	}
+}
+
+func directTool(context.Context, *FlowManager) (string, *NodeConfig, error) { return "", nil, nil }
+
+type sizeArgs struct {
+	Size string `json:"size" description:"The size of the pizza."`
+}
+
+func chooseSize(_ context.Context, fm *FlowManager, args sizeArgs) (string, *NodeConfig, error) {
+	fm.State().Set("size", args.Size)
+	return "chose " + args.Size, nil, nil
+}
+
+// A direct function offered at a node is called with the model's arguments and
+// the manager.
+func TestDirectFunctionAtANode(t *testing.T) {
+	fm, enq := newManager(t)
+	direct, err := NewDirectFunctionWrapper(chooseSize, "Choose the pizza's size.")
+	if err != nil {
+		t.Fatalf("NewDirectFunctionWrapper: %v", err)
+	}
+	if err := fm.Initialize(context.Background(), node("first", direct.FunctionSchema())); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	tools := advertisedTools(enq.frames())
+	if len(tools) != 1 || tools[0].Name != "chooseSize" || tools[0].Description != "Choose the pizza's size." {
+		t.Fatalf("tools = %+v, want chooseSize described", tools)
+	}
+	if !strings.Contains(string(tools[0].Parameters), `"size":{"description":"The size of the pizza.","type":"string"}`) {
+		t.Errorf("parameters = %s, want size described", tools[0].Parameters)
+	}
+	if result := invokeWith(t, enq, "chooseSize", `{"size": "large"}`); result != "chose large" {
+		t.Errorf("result = %q, want the function's", result)
+	}
+	if size, _ := fm.State().Get("size"); size != "large" {
+		t.Errorf("state size = %v, want large", size)
 	}
 }

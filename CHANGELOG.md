@@ -24,6 +24,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Tool` carries the function as its handler. `llm.BaseDirectFunctionWrapper`
   is the shared part, for wrappers whose functions take something other than
   the call's params.
+- **Flows direct functions:** `flows.NewDirectFunctionWrapper` wraps a
+  function `func(ctx, fm *flows.FlowManager, args Args) (string,
+  *flows.NodeConfig, error)` as a tool that describes itself, read as
+  `llm.NewDirectFunctionWrapper` reads its functions. Its `FunctionSchema`
+  goes in a node's `Functions`, and a `Flow`'s handlers take the wrapper as
+  it is. `flows.ToolOptions` sets its call options: not canceled on
+  interruption and the service's timeout by default.
 - **`flows.State`** gains `All`, `Len`, `Snapshot`, `Pop`, `Update` and
   `Clear`, so a handler can list what the flow has gathered, take a value out
   as it reads it, or store several at once.
@@ -192,6 +199,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Handler` methods convert. A `Flow`'s handlers take a legacy action handler
   as it is. A manager warns the first time it runs each shape. `FlowResult`
   is a status and error result convention with no replacement.
+
+- `flows.DirectFunctionOptions`, new and deprecated at once: it returns the
+  `flows.ToolOptions` it is given and logs that it is deprecated. Pass the
+  options directly.
 
 ### Removed
 

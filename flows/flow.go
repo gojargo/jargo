@@ -15,7 +15,8 @@ import (
 )
 
 // Handlers is the code behind a flow config, by the name the config refers to
-// it with: a FunctionSchema for a tool, an ActionHandler for an action handler
+// it with: a FunctionSchema or a *DirectFunctionWrapper for a tool, an
+// ActionHandler for an action handler
 // (or a deprecated LegacyActionHandler). Only the names the config references
 // are looked up.
 type Handlers map[string]any
@@ -195,6 +196,8 @@ func (f *Flow) buildFunction(ref *FlowConfigFunction, where, node string) (Funct
 		tool = t
 	case *FunctionSchema:
 		tool = *t
+	case *DirectFunctionWrapper:
+		tool = t.FunctionSchema()
 	}
 	if tool.Handler == nil {
 		f.problem(ProblemInvalidTool,
@@ -288,7 +291,7 @@ func (f *Flow) lookup(name, kind, where, node string) any {
 	want := "an ActionHandler"
 	var ok bool
 	switch target.(type) {
-	case FunctionSchema, *FunctionSchema:
+	case FunctionSchema, *FunctionSchema, *DirectFunctionWrapper:
 		ok = isTool
 	default:
 		ok = !isTool && actionData(target) != nil
@@ -311,6 +314,9 @@ func sameHandler(a, b any) bool {
 	switch x := a.(type) {
 	case *FunctionSchema:
 		y, ok := b.(*FunctionSchema)
+		return ok && x == y
+	case *DirectFunctionWrapper:
+		y, ok := b.(*DirectFunctionWrapper)
 		return ok && x == y
 	case FunctionSchema:
 		y, ok := b.(FunctionSchema)
@@ -370,6 +376,8 @@ func isNilHandler(value any) bool {
 	case nil:
 		return true
 	case *FunctionSchema:
+		return v == nil
+	case *DirectFunctionWrapper:
 		return v == nil
 	case ActionHandler:
 		return v == nil

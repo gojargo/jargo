@@ -1209,3 +1209,18 @@ func TestFlowLegacyActionHandlerResolvesByName(t *testing.T) {
 	}
 	assertEqual(t, seen, []any{"#x"})
 }
+
+// A direct function in the handlers is a tool, described by itself.
+func TestFlowToolFromADirectFunction(t *testing.T) {
+	direct, err := NewDirectFunctionWrapper(chooseSize, "Choose the pizza's size.")
+	if err != nil {
+		t.Fatalf("NewDirectFunctionWrapper: %v", err)
+	}
+	config := singleNode(t, dict{"name": "choose_size"})
+	function := flowNode(t, makeFlow(t, config, Handlers{"choose_size": direct}), "a").Functions[0]
+	assertEqual(t, function.Name, "choose_size")
+	assertEqual(t, function.Description, "Choose the pizza's size.")
+	if function.CancelOnInterruption == nil || *function.CancelOnInterruption {
+		t.Error("a direct function's tool should not be canceled on interruption by default")
+	}
+}
