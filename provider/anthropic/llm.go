@@ -3,8 +3,10 @@ package anthropic
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
@@ -546,4 +548,20 @@ func (s *LLMService) MessagesForLogging(convo *frames.LLMContext) []map[string]a
 // generation span. It implements llm.TraceRenderer.
 func (s *LLMService) ToolsForLogging(schema frames.ToolsSchema) []any {
 	return adapter.ToolsForLogging(&s.adapter, schema)
+}
+
+// IsPayloadError implements llm.PayloadErrorClassifier: a bad request, one too
+// large and an unprocessable one are refusals of what the request carried. The
+// rest of the 4xx range (authentication, permissions, a missing model, rate
+// limiting) says nothing about the request's content.
+func (s *LLMService) IsPayloadError(err error) bool {
+	e, ok := errors.AsType[*sdk.Error](err)
+	if !ok {
+		return false
+	}
+	switch e.StatusCode {
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		return true
+	}
+	return false
 }
