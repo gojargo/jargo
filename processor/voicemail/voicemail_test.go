@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/classifier"
@@ -232,58 +233,66 @@ func names(fs []frames.Frame) []string {
 // Verdicts
 
 func TestVoicemailVerdictFiresHandlerWithTheTranscript(t *testing.T) {
-	d, c := newDetector(t, voicemail.Config{}, answer{label: "voicemail", confidence: 0.95})
-	f := onVoicemail(d)
-	run(t, []processor.Processor{d}, said("Hi, you've reached Sam."), verdictSettle)
-	wantFiredWith(t, f, d)
-	if got := c.askedSoFar(); !slices.Equal(got, []string{"Hi, you've reached Sam."}) {
-		t.Fatalf("asked %q", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		d, c := newDetector(t, voicemail.Config{}, answer{label: "voicemail", confidence: 0.95})
+		f := onVoicemail(d)
+		run(t, []processor.Processor{d}, said("Hi, you've reached Sam."), verdictSettle)
+		wantFiredWith(t, f, d)
+		if got := c.askedSoFar(); !slices.Equal(got, []string{"Hi, you've reached Sam."}) {
+			t.Fatalf("asked %q", got)
+		}
+	})
 }
 
 func TestEachClassificationPushesItsMetrics(t *testing.T) {
-	d, c := newDetector(t, voicemail.Config{}, answer{label: "conversation", confidence: 0.9})
-	down, _ := run(t, []processor.Processor{d}, said("Hello?"), verdictSettle)
-	var metrics []*frames.MetricsFrame
-	for _, f := range down {
-		if m, ok := f.(*frames.MetricsFrame); ok {
-			metrics = append(metrics, m)
+	synctest.Test(t, func(t *testing.T) {
+		d, c := newDetector(t, voicemail.Config{}, answer{label: "conversation", confidence: 0.9})
+		down, _ := run(t, []processor.Processor{d}, said("Hello?"), verdictSettle)
+		var metrics []*frames.MetricsFrame
+		for _, f := range down {
+			if m, ok := f.(*frames.MetricsFrame); ok {
+				metrics = append(metrics, m)
+			}
 		}
-	}
-	if len(metrics) != 1 || len(metrics[0].Data) != 1 {
-		t.Fatalf("got %v, want one metrics frame with the processing time", metrics)
-	}
-	processing, ok := metrics[0].Data[0].(frames.ProcessingMetricsData)
-	if !ok || processing.Processor != c.Name() {
-		t.Fatalf("got %+v, want processing metrics under the classifier's name", metrics[0].Data[0])
-	}
+		if len(metrics) != 1 || len(metrics[0].Data) != 1 {
+			t.Fatalf("got %v, want one metrics frame with the processing time", metrics)
+		}
+		processing, ok := metrics[0].Data[0].(frames.ProcessingMetricsData)
+		if !ok || processing.Processor != c.Name() {
+			t.Fatalf("got %+v, want processing metrics under the classifier's name", metrics[0].Data[0])
+		}
+	})
 }
 
 func TestConversationVerdictFiresHandler(t *testing.T) {
-	d, _ := newDetector(t, voicemail.Config{}, answer{label: "conversation", confidence: 0.9})
-	f := onConversation(d)
-	run(t, []processor.Processor{d}, said("Hello?"), verdictSettle)
-	wantFiredWith(t, f, d)
+	synctest.Test(t, func(t *testing.T) {
+		d, _ := newDetector(t, voicemail.Config{}, answer{label: "conversation", confidence: 0.9})
+		f := onConversation(d)
+		run(t, []processor.Processor{d}, said("Hello?"), verdictSettle)
+		wantFiredWith(t, f, d)
+	})
 }
 
 func TestALaterAnswerReplacesAnEarlierOne(t *testing.T) {
-	d, c := newDetector(t, voicemail.Config{},
-		answer{label: "voicemail", confidence: 0.4}, answer{label: "voicemail", confidence: 0.95})
-	f := onVoicemail(d)
-	run(t, []processor.Processor{d},
-		frames.NewUserStartedSpeakingFrame(),
-		said("Hi,"),
-		200*time.Millisecond,
-		said("you've reached Sam. Leave a message."),
-		frames.NewUserStoppedSpeakingFrame(),
-		verdictSettle,
-	)
-	if f.count() != 1 {
-		t.Fatalf("fired %d times, want once", f.count())
-	}
-	if got := c.askedSoFar(); !slices.Equal(got, []string{"Hi,", "Hi, you've reached Sam. Leave a message."}) {
-		t.Fatalf("asked %q", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		d, c := newDetector(t, voicemail.Config{},
+			answer{label: "voicemail", confidence: 0.4}, answer{label: "voicemail", confidence: 0.95})
+		f := onVoicemail(d)
+		run(t, []processor.Processor{d},
+			frames.NewUserStartedSpeakingFrame(),
+			said("Hi,"),
+			200*time.Millisecond,
+			said("you've reached Sam. Leave a message."),
+			frames.NewUserStoppedSpeakingFrame(),
+			verdictSettle,
+		)
+		if f.count() != 1 {
+			t.Fatalf("fired %d times, want once", f.count())
+		}
+		if got := c.askedSoFar(); !slices.Equal(got, []string{"Hi,", "Hi, you've reached Sam. Leave a message."}) {
+			t.Fatalf("asked %q", got)
+		}
+	})
 }
 
 func testAnErrorDoesNotDecide(t *testing.T, err error) {
@@ -304,171 +313,195 @@ func testAnErrorDoesNotDecide(t *testing.T, err error) {
 }
 
 func TestClassifierErrorDoesNotDecide(t *testing.T) {
-	testAnErrorDoesNotDecide(t, fmt.Errorf("%w: down", classifier.ErrClassifier))
+	synctest.Test(t, func(t *testing.T) {
+		testAnErrorDoesNotDecide(t, fmt.Errorf("%w: down", classifier.ErrClassifier))
+	})
 }
 
 //nolint:err113 // an error of the kind a classifier does not wrap
 func TestAnUnexpectedClassifierErrorDoesNotHangTheDecision(t *testing.T) {
-	testAnErrorDoesNotDecide(t, errors.New("connection reset"))
+	synctest.Test(t, func(t *testing.T) {
+		testAnErrorDoesNotDecide(t, errors.New("connection reset"))
+	})
 }
 
 func TestSetupAndCleanupReachTheClassifier(t *testing.T) {
-	d, c := newDetector(t, voicemail.Config{}, answer{label: "conversation", confidence: 0.9})
-	run(t, []processor.Processor{d}, said("Hello?"))
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.setUp || !c.cleanedUp {
-		t.Fatalf("set up %v, cleaned up %v; want both", c.setUp, c.cleanedUp)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		d, c := newDetector(t, voicemail.Config{}, answer{label: "conversation", confidence: 0.9})
+		run(t, []processor.Processor{d}, said("Hello?"))
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if !c.setUp || !c.cleanedUp {
+			t.Fatalf("set up %v, cleaned up %v; want both", c.setUp, c.cleanedUp)
+		}
+	})
 }
 
 // Silence decides with the latest answer; more speech restarts the wait.
 
 func TestSilenceDecidesWithTheBestAnswerSoFar(t *testing.T) {
-	d, _ := newDetector(t, voicemail.Config{}, answer{label: "voicemail", confidence: 0.3})
-	f := onVoicemail(d)
-	run(t, []processor.Processor{d},
-		said("Hi, this is Sam."), frames.NewUserStoppedSpeakingFrame(), 500*time.Millisecond+verdictSettle)
-	wantFiredWith(t, f, d)
+	synctest.Test(t, func(t *testing.T) {
+		d, _ := newDetector(t, voicemail.Config{}, answer{label: "voicemail", confidence: 0.3})
+		f := onVoicemail(d)
+		run(t, []processor.Processor{d},
+			said("Hi, this is Sam."), frames.NewUserStoppedSpeakingFrame(), 500*time.Millisecond+verdictSettle)
+		wantFiredWith(t, f, d)
+	})
 }
 
 func TestTheMessageIsLeftOnce(t *testing.T) {
-	// A beep or a prompt heard after the message started must not leave it
-	// again.
-	d, _ := newDetector(t, voicemail.Config{}, answer{label: "voicemail", confidence: 0.9})
-	f := onVoicemail(d)
-	run(t, []processor.Processor{d},
-		frames.NewUserStartedSpeakingFrame(),
-		said("Hi, you've reached Sam. Leave a message after the tone."),
-		frames.NewUserStoppedSpeakingFrame(),
-		verdictSettle,
-		frames.NewUserStartedSpeakingFrame(),
-		100*time.Millisecond,
-		frames.NewUserStoppedSpeakingFrame(),
-		verdictSettle,
-	)
-	if f.count() != 1 {
-		t.Fatalf("fired %d times, want once", f.count())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		// A beep or a prompt heard after the message started must not leave it
+		// again.
+		d, _ := newDetector(t, voicemail.Config{}, answer{label: "voicemail", confidence: 0.9})
+		f := onVoicemail(d)
+		run(t, []processor.Processor{d},
+			frames.NewUserStartedSpeakingFrame(),
+			said("Hi, you've reached Sam. Leave a message after the tone."),
+			frames.NewUserStoppedSpeakingFrame(),
+			verdictSettle,
+			frames.NewUserStartedSpeakingFrame(),
+			100*time.Millisecond,
+			frames.NewUserStoppedSpeakingFrame(),
+			verdictSettle,
+		)
+		if f.count() != 1 {
+			t.Fatalf("fired %d times, want once", f.count())
+		}
+	})
 }
 
 func TestMoreSpeechCancelsTheSilenceDecision(t *testing.T) {
-	d, _ := newDetector(t, voicemail.Config{DecisionTimeout: new(300 * time.Millisecond)},
-		answer{label: "voicemail", confidence: 0.3}, answer{label: "conversation", confidence: 0.3})
-	v, c := onVoicemail(d), onConversation(d)
-	run(t, []processor.Processor{d},
-		said("Hi, this is Sam."),
-		frames.NewUserStoppedSpeakingFrame(),
-		100*time.Millisecond,
-		frames.NewUserStartedSpeakingFrame(),
-		400*time.Millisecond,
-	)
-	if v.count() != 0 || c.count() != 0 {
-		t.Fatalf("decided while the caller was speaking: %d voicemail, %d conversation", v.count(), c.count())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		d, _ := newDetector(t, voicemail.Config{DecisionTimeout: new(300 * time.Millisecond)},
+			answer{label: "voicemail", confidence: 0.3}, answer{label: "conversation", confidence: 0.3})
+		v, c := onVoicemail(d), onConversation(d)
+		run(t, []processor.Processor{d},
+			said("Hi, this is Sam."),
+			frames.NewUserStoppedSpeakingFrame(),
+			100*time.Millisecond,
+			frames.NewUserStartedSpeakingFrame(),
+			400*time.Millisecond,
+		)
+		if v.count() != 0 || c.count() != 0 {
+			t.Fatalf("decided while the caller was speaking: %d voicemail, %d conversation", v.count(), c.count())
+		}
+	})
 }
 
 func TestAVoicemailVerdictWaitsForTheCallerToStop(t *testing.T) {
-	// The caller is still speaking: "Hi, this is Sam" looks like a person, then
-	// the greeting goes on and turns out to be a voicemail. Neither verdict acts
-	// until the caller stops.
-	answers := []answer{{label: "conversation", confidence: 0.99}, {label: "voicemail", confidence: 0.98}}
-	speaking := []any{
-		frames.NewUserStartedSpeakingFrame(),
-		said("Hi, this is Sam."),
-		200 * time.Millisecond,
-		said("Sorry I missed your call, leave a message."),
-		verdictSettle,
-	}
+	synctest.Test(t, func(t *testing.T) {
+		// The caller is still speaking: "Hi, this is Sam" looks like a person, then
+		// the greeting goes on and turns out to be a voicemail. Neither verdict acts
+		// until the caller stops.
+		answers := []answer{{label: "conversation", confidence: 0.99}, {label: "voicemail", confidence: 0.98}}
+		speaking := []any{
+			frames.NewUserStartedSpeakingFrame(),
+			said("Hi, this is Sam."),
+			200 * time.Millisecond,
+			said("Sorry I missed your call, leave a message."),
+			verdictSettle,
+		}
 
-	d, _ := newDetector(t, voicemail.Config{}, answers...)
-	v, c := onVoicemail(d), onConversation(d)
-	run(t, []processor.Processor{d}, speaking...)
-	if v.count() != 0 || c.count() != 0 {
-		t.Fatalf("decided while the caller was speaking: %d voicemail, %d conversation", v.count(), c.count())
-	}
+		d, _ := newDetector(t, voicemail.Config{}, answers...)
+		v, c := onVoicemail(d), onConversation(d)
+		run(t, []processor.Processor{d}, speaking...)
+		if v.count() != 0 || c.count() != 0 {
+			t.Fatalf("decided while the caller was speaking: %d voicemail, %d conversation", v.count(), c.count())
+		}
 
-	d, _ = newDetector(t, voicemail.Config{}, answers...)
-	v, c = onVoicemail(d), onConversation(d)
-	speaking[0] = frames.NewUserStartedSpeakingFrame()
-	speaking[1] = said("Hi, this is Sam.")
-	speaking[3] = said("Sorry I missed your call, leave a message.")
-	run(t, []processor.Processor{d}, append(speaking, frames.NewUserStoppedSpeakingFrame(), verdictSettle)...)
-	if c.count() != 0 {
-		t.Fatalf("a conversation was decided %d times, want none", c.count())
-	}
-	wantFiredWith(t, v, d)
+		d, _ = newDetector(t, voicemail.Config{}, answers...)
+		v, c = onVoicemail(d), onConversation(d)
+		speaking[0] = frames.NewUserStartedSpeakingFrame()
+		speaking[1] = said("Hi, this is Sam.")
+		speaking[3] = said("Sorry I missed your call, leave a message.")
+		run(t, []processor.Processor{d}, append(speaking, frames.NewUserStoppedSpeakingFrame(), verdictSettle)...)
+		if c.count() != 0 {
+			t.Fatalf("a conversation was decided %d times, want none", c.count())
+		}
+		wantFiredWith(t, v, d)
+	})
 }
 
 func TestAConfidentConversationDecidesAfterTheSilence(t *testing.T) {
-	d, _ := newDetector(t, voicemail.Config{DecisionTimeout: new(400 * time.Millisecond)},
-		answer{label: "conversation", confidence: 0.99})
-	c := onConversation(d)
-	run(t, []processor.Processor{d},
-		frames.NewUserStartedSpeakingFrame(), said("Hello?"), 100*time.Millisecond,
-		frames.NewUserStoppedSpeakingFrame(), 200*time.Millisecond)
-	if c.count() != 0 {
-		t.Fatal("a conversation verdict did not wait out the silence")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		d, _ := newDetector(t, voicemail.Config{DecisionTimeout: new(400 * time.Millisecond)},
+			answer{label: "conversation", confidence: 0.99})
+		c := onConversation(d)
+		run(t, []processor.Processor{d},
+			frames.NewUserStartedSpeakingFrame(), said("Hello?"), 100*time.Millisecond,
+			frames.NewUserStoppedSpeakingFrame(), 200*time.Millisecond)
+		if c.count() != 0 {
+			t.Fatal("a conversation verdict did not wait out the silence")
+		}
 
-	d, _ = newDetector(t, voicemail.Config{DecisionTimeout: new(200 * time.Millisecond)},
-		answer{label: "conversation", confidence: 0.99})
-	c = onConversation(d)
-	run(t, []processor.Processor{d},
-		frames.NewUserStartedSpeakingFrame(), said("Hello?"), 100*time.Millisecond,
-		frames.NewUserStoppedSpeakingFrame(), 500*time.Millisecond)
-	wantFiredWith(t, c, d)
+		d, _ = newDetector(t, voicemail.Config{DecisionTimeout: new(200 * time.Millisecond)},
+			answer{label: "conversation", confidence: 0.99})
+		c = onConversation(d)
+		run(t, []processor.Processor{d},
+			frames.NewUserStartedSpeakingFrame(), said("Hello?"), 100*time.Millisecond,
+			frames.NewUserStoppedSpeakingFrame(), 500*time.Millisecond)
+		wantFiredWith(t, c, d)
+	})
 }
 
 func TestSilenceWithoutAnyAnswerAssumesAConversation(t *testing.T) {
-	d, _ := newDetector(t, voicemail.Config{}, answer{err: fmt.Errorf("%w: down", classifier.ErrClassifier)})
-	c := onConversation(d)
-	run(t, []processor.Processor{d},
-		said("Hello?"), frames.NewUserStoppedSpeakingFrame(), 500*time.Millisecond+verdictSettle)
-	wantFiredWith(t, c, d)
+	synctest.Test(t, func(t *testing.T) {
+		d, _ := newDetector(t, voicemail.Config{}, answer{err: fmt.Errorf("%w: down", classifier.ErrClassifier)})
+		c := onConversation(d)
+		run(t, []processor.Processor{d},
+			said("Hello?"), frames.NewUserStoppedSpeakingFrame(), 500*time.Millisecond+verdictSettle)
+		wantFiredWith(t, c, d)
+	})
 }
 
 // Gating
 
 func TestConversationReleasesHeldSpeech(t *testing.T) {
-	d, _ := newDetector(t, voicemail.Config{}, answer{label: "conversation", confidence: 0.9})
-	down, _ := run(t, []processor.Processor{d, d.Gate()},
-		frames.NewTTSStartedFrame(),
-		frames.NewTTSTextFrame("Hi, this is Alex.", frames.TextTypeSentence),
-		200*time.Millisecond,
-		said("Hello?"),
-		verdictSettle,
-	)
-	got := names(down)
-	started, text := slices.Index(got, "TTSStartedFrame"), slices.Index(got, "TTSTextFrame")
-	if text == -1 || started == -1 || started > text {
-		t.Fatalf("got %v, want the held speech released in order", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		d, _ := newDetector(t, voicemail.Config{}, answer{label: "conversation", confidence: 0.9})
+		down, _ := run(t, []processor.Processor{d, d.Gate()},
+			frames.NewTTSStartedFrame(),
+			frames.NewTTSTextFrame("Hi, this is Alex.", frames.TextTypeSentence),
+			200*time.Millisecond,
+			said("Hello?"),
+			verdictSettle,
+		)
+		got := names(down)
+		started, text := slices.Index(got, "TTSStartedFrame"), slices.Index(got, "TTSTextFrame")
+		if text == -1 || started == -1 || started > text {
+			t.Fatalf("got %v, want the held speech released in order", got)
+		}
+	})
 }
 
 func TestVoicemailDropsHeldSpeechAndBlocksLaterInput(t *testing.T) {
-	d, _ := newDetector(t, voicemail.Config{}, answer{label: "voicemail", confidence: 0.95})
-	down, _ := run(t, []processor.Processor{d, d.Gate()},
-		frames.NewTTSStartedFrame(),
-		frames.NewTTSTextFrame("Hi, this is Alex.", frames.TextTypeSentence),
-		200*time.Millisecond,
-		said("Please leave a message."),
-		verdictSettle,
-		frames.NewLLMTextFrame("should not reach the conversation"),
-		200*time.Millisecond,
-	)
-	got := names(down)
-	if slices.Contains(got, "TTSTextFrame") || slices.Contains(got, "LLMTextFrame") {
-		t.Fatalf("got %v, want the held speech dropped and later input blocked", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		d, _ := newDetector(t, voicemail.Config{}, answer{label: "voicemail", confidence: 0.95})
+		down, _ := run(t, []processor.Processor{d, d.Gate()},
+			frames.NewTTSStartedFrame(),
+			frames.NewTTSTextFrame("Hi, this is Alex.", frames.TextTypeSentence),
+			200*time.Millisecond,
+			said("Please leave a message."),
+			verdictSettle,
+			frames.NewLLMTextFrame("should not reach the conversation"),
+			200*time.Millisecond,
+		)
+		got := names(down)
+		if slices.Contains(got, "TTSTextFrame") || slices.Contains(got, "LLMTextFrame") {
+			t.Fatalf("got %v, want the held speech dropped and later input blocked", got)
+		}
+	})
 }
 
 func TestTranscriptionsPassThroughBeforeAVerdict(t *testing.T) {
-	d, _ := newDetector(t, voicemail.Config{}, answer{label: "conversation", confidence: 0.9})
-	down, _ := run(t, []processor.Processor{d}, said("Hello?"), verdictSettle)
-	if !slices.Contains(names(down), "TranscriptionFrame") {
-		t.Fatalf("got %v, want the transcription passed on", names(down))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		d, _ := newDetector(t, voicemail.Config{}, answer{label: "conversation", confidence: 0.9})
+		down, _ := run(t, []processor.Processor{d}, said("Hello?"), verdictSettle)
+		if !slices.Contains(names(down), "TranscriptionFrame") {
+			t.Fatalf("got %v, want the transcription passed on", names(down))
+		}
+	})
 }
 
 // A handler can end the call, whichever way it pushes the request.
@@ -476,15 +509,17 @@ func TestTranscriptionsPassThroughBeforeAVerdict(t *testing.T) {
 func TestHandlerEndsTheWorker(t *testing.T) {
 	for _, dir := range []processor.Direction{processor.Upstream, processor.Downstream} {
 		t.Run(dir.String(), func(t *testing.T) {
-			d, _ := newDetector(t, voicemail.Config{}, answer{label: "voicemail", confidence: 0.95})
-			event.OnSignal(d.Events(), voicemail.EventVoicemailDetected, func(ctx context.Context) {
-				end := frames.NewEndWorkerFrame()
-				end.Reason = "Voicemail detected."
-				_ = d.PushFrame(ctx, end, dir)
+			synctest.Test(t, func(t *testing.T) {
+				d, _ := newDetector(t, voicemail.Config{}, answer{label: "voicemail", confidence: 0.95})
+				event.OnSignal(d.Events(), voicemail.EventVoicemailDetected, func(ctx context.Context) {
+					end := frames.NewEndWorkerFrame()
+					end.Reason = "Voicemail detected."
+					_ = d.PushFrame(ctx, end, dir)
+				})
+				if _, ended := run(t, []processor.Processor{d}, said("Please leave a message."), 3*verdictSettle); !ended {
+					t.Fatal("the EndWorkerFrame did not end the worker")
+				}
 			})
-			if _, ended := run(t, []processor.Processor{d}, said("Please leave a message."), 3*verdictSettle); !ended {
-				t.Fatal("the EndWorkerFrame did not end the worker")
-			}
 		})
 	}
 }
@@ -492,19 +527,23 @@ func TestHandlerEndsTheWorker(t *testing.T) {
 // Deprecated LLM path
 
 func TestNeedsAClassifierOrAnLLM(t *testing.T) {
-	if _, err := voicemail.New(voicemail.Config{}); err == nil {
-		t.Fatal("a detector with nothing to decide with was built")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if _, err := voicemail.New(voicemail.Config{}); err == nil {
+			t.Fatal("a detector with nothing to decide with was built")
+		}
+	})
 }
 
 // TestZeroDelaysActAtOnce checks a zero decision timeout and response delay are
 // settings of their own, acting as soon as the answer is in, rather than
 // standing for the defaults of a second and two.
 func TestZeroDelaysActAtOnce(t *testing.T) {
-	d, _ := newDetector(t, voicemail.Config{
-		DecisionTimeout: new(time.Duration(0)), VoicemailResponseDelay: new(time.Duration(0)),
-	}, answer{label: "voicemail", confidence: 0.95})
-	f := onVoicemail(d)
-	run(t, []processor.Processor{d}, said("Hi, you've reached Sam."), 150*time.Millisecond)
-	wantFiredWith(t, f, d)
+	synctest.Test(t, func(t *testing.T) {
+		d, _ := newDetector(t, voicemail.Config{
+			DecisionTimeout: new(time.Duration(0)), VoicemailResponseDelay: new(time.Duration(0)),
+		}, answer{label: "voicemail", confidence: 0.95})
+		f := onVoicemail(d)
+		run(t, []processor.Processor{d}, said("Hi, you've reached Sam."), 150*time.Millisecond)
+		wantFiredWith(t, f, d)
+	})
 }
