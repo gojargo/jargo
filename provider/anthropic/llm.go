@@ -30,9 +30,6 @@ type LLMService struct {
 	live *LLMSettings
 	// adapter converts the conversation into the request Anthropic takes.
 	adapter Adapter
-	// omitInterleavedThinking leaves the interleaved-thinking beta off every
-	// request, for a backend that does not take it.
-	omitInterleavedThinking bool
 }
 
 // NewLLM builds an Anthropic LLM service.
@@ -60,7 +57,7 @@ func clientOptions(cfg Config, extra ...option.RequestOption) []option.RequestOp
 
 // NewLLMWithOptions builds an Anthropic LLM service named name with
 // requestOptions, extra SDK request options, appended. It backs alternative
-// Anthropic backends (such as Amazon Bedrock or Google Vertex) that authorize
+// Anthropic backends (such as Google Vertex) that authorize
 // and address requests through an SDK option rather than an API key; opts
 // configure the service base, and a backend with a type of its own passes
 // llm.WithSelf.
@@ -70,8 +67,6 @@ func NewLLMWithOptions(
 	s := &LLMService{
 		client: sdk.NewClient(clientOptions(cfg, requestOptions...)...),
 		live:   newLLMSettings(cfg),
-
-		omitInterleavedThinking: cfg.OmitInterleavedThinkingBeta,
 	}
 	s.Base = llm.New(name, s, opts...)
 	s.Base.SetModel(s.live.Model.Or(""))
@@ -345,13 +340,9 @@ func interleavedThinking() option.RequestOption {
 }
 
 // requestOpts is what every request this service makes is sent with: the
-// interleaved-thinking beta, unless the service was built for a backend that
-// does not take it, and the settings' extra request fields.
+// interleaved-thinking beta and the settings' extra request fields.
 func (s *LLMService) requestOpts(rs requestSettings) []option.RequestOption {
-	var opts []option.RequestOption
-	if !s.omitInterleavedThinking {
-		opts = append(opts, interleavedThinking())
-	}
+	opts := []option.RequestOption{interleavedThinking()}
 	for k, v := range rs.extra {
 		opts = append(opts, option.WithJSONSet(k, v))
 	}

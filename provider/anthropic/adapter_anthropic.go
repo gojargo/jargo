@@ -1,5 +1,5 @@
 // The LLM adapter in this file converts a universal conversation into the request
-// Anthropic takes, and with it Bedrock, which serves the same models.
+// Anthropic takes.
 
 package anthropic
 

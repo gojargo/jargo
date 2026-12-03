@@ -703,6 +703,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Removed
 
+- **Breaking:** **`anthropic.Config.OmitInterleavedThinkingBeta`** is removed.
+  It existed for the Bedrock service, which no longer runs on the Anthropic
+  one; every Anthropic request carries the interleaved-thinking beta.
+
 - **Breaking:** **`chat.ElideImageData`** is removed. The data of an image is
   elided as the conversation is read for logging
   (`frames.MessagesOptions.TruncateLargeValues`).
