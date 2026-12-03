@@ -614,6 +614,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   bus, from its own handler, and a handler ignoring its context held `Stop` up
   for as long as it ran.
 
+- **A float stays a float across a network bus** (bus, experimental).
+  `bus.JSONSerializer` writes a float with a fractional part or an exponent
+  (`2.0`, `1e+16`), as other JSON peers on a bus do, where it wrote a whole one
+  as `2`, which arrived as an int: `Payload{"price": 2.0}` reached a worker
+  over Redis or a proxy as `int(2)`, and the same in activation args, frame
+  metadata and any other slot typed as `any`. An int in a provider's own
+  message or tool (`frames.Message.Native`, `ToolsSchema.Custom`) no longer
+  arrives as a float64, and the numbers in raw JSON such as a tool call's
+  arguments cross as the text they were written as.
+
 - **Breaking:** **A client proxy that cannot connect fails its activation.**
   `workers.Worker.OnActivated` and `Start` return an error. An `OnActivated`
   that fails leaves the activated event (and, for an activation that came over

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -140,9 +141,11 @@ func (s *JSONSerializer) serializeValue(v any) (any, error) {
 	// made of. A tool's parameters and a call's arguments are carried this way,
 	// and writing them as opaque bytes would leave the far end holding a blob
 	// where it expects an object.
+	// Its numbers are kept as the text they were written as, so a 2.0 is not
+	// rewritten as the 2 a peer would read back as an int.
 	if raw, ok := v.(json.RawMessage); ok {
-		var parsed any
-		if err := json.Unmarshal(raw, &parsed); err != nil {
+		parsed, err := decodeJSON(raw)
+		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrNotJSON, err)
 		}
 		return parsed, nil
@@ -258,10 +261,69 @@ func serializeScalar(rv reflect.Value) (any, bool) {
 		return rv.Int(), true
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		return rv.Uint(), true
-	case reflect.Float32, reflect.Float64:
-		return rv.Float(), true
+	case reflect.Float32:
+		return wireFloat{v: rv.Float(), bits: 32}, true
+	case reflect.Float64:
+		return wireFloat{v: rv.Float(), bits: 64}, true
 	default:
 		return nil, false
+	}
+}
+
+// wireFloat is a float as it is written on the wire: always in a form a JSON
+// reader takes for a float. encoding/json writes float64(2) as 2, which every
+// reader, this one included, reads back as an int, so a whole float sitting
+// in a map or an any would change type on its way across.
+type wireFloat struct {
+	v    float64
+	bits int
+}
+
+// MarshalJSON writes the float the way the JSON peers on a bus write one: the
+// shortest digits that read back as the same value, in positional form with a
+// fractional part when its decimal exponent is from -4 to 15, and in exponent
+// form otherwise (2.0, 0.0001, 1e+16, 1e-05).
+func (f wireFloat) MarshalJSON() ([]byte, error) {
+	if math.IsNaN(f.v) || math.IsInf(f.v, 0) {
+		return nil, &json.UnsupportedValueError{
+			Value: reflect.ValueOf(f.v), Str: strconv.FormatFloat(f.v, 'g', -1, f.bits),
+		}
+	}
+	exp := strconv.FormatFloat(f.v, 'e', -1, f.bits)
+	_, power, _ := strings.Cut(exp, "e")
+	if e, err := strconv.Atoi(power); err == nil && (e < -4 || e >= 16) {
+		return []byte(exp), nil
+	}
+	out := strconv.FormatFloat(f.v, 'f', -1, f.bits)
+	if !strings.Contains(out, ".") {
+		out += ".0"
+	}
+	return []byte(out), nil
+}
+
+// wireNumbers returns v with each float in it, at any depth of plain maps and
+// lists, made a wireFloat, so encoding a value read off the wire writes its
+// floats back as floats.
+func wireNumbers(v any) any {
+	switch t := v.(type) {
+	case float64:
+		return wireFloat{v: t, bits: 64}
+	case float32:
+		return wireFloat{v: float64(t), bits: 32}
+	case []any:
+		out := make([]any, len(t))
+		for i, el := range t {
+			out[i] = wireNumbers(el)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, el := range t {
+			out[k] = wireNumbers(el)
+		}
+		return out
+	default:
+		return v
 	}
 }
 
@@ -467,12 +529,8 @@ func (s *JSONSerializer) assign(fv reflect.Value, raw any) error {
 	// Anything left is a shape json.Unmarshal already knows how to fill: a
 	// nested struct, a slice of them, a map. Round-tripping it through JSON is
 	// what saves this from re-implementing that.
-	encoded, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
 	target := reflect.New(fv.Type())
-	if err := json.Unmarshal(encoded, target.Interface()); err != nil {
+	if err := convertJSON(v, target.Interface()); err != nil {
 		return fmt.Errorf("cannot fill %s from %T: %w", fv.Type(), v, err)
 	}
 	fv.Set(target.Elem())
@@ -484,18 +542,105 @@ func (s *JSONSerializer) assign(fv reflect.Value, raw any) error {
 // and slices becomes the struct a field is typed as.
 func reencode[T any](v any) (T, error) {
 	var out T
-	encoded, err := json.Marshal(v)
-	if err != nil {
-		return out, err
-	}
-	if err := json.Unmarshal(encoded, &out); err != nil {
+	if err := convertJSON(v, &out); err != nil {
 		return out, fmt.Errorf("cannot read a %T back as %T: %w", v, out, err)
 	}
 	return out, nil
 }
 
-// decodeJSON reads JSON keeping its numbers exact, so a whole number arrives as
-// an integer, as it was sent, rather than as a float.
+// convertJSON fills target, a pointer, from a deserialized value by writing it
+// to JSON and reading it back. A number landing in a slot typed as any keeps
+// the kind it had: plain json.Unmarshal would make every one a float64, so an
+// int in a provider's own message or tool would arrive as a float.
+func convertJSON(v any, target any) error {
+	encoded, err := json.Marshal(wireNumbers(v))
+	if err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(encoded))
+	dec.UseNumber()
+	if err := dec.Decode(target); err != nil {
+		return err
+	}
+	restoreNumbers(reflect.ValueOf(target))
+	return nil
+}
+
+// restoreNumbers walks a value decoded with UseNumber and turns each
+// json.Number left in a slot typed as any into the Go value it reads as.
+func restoreNumbers(rv reflect.Value) {
+	switch rv.Kind() {
+	case reflect.Interface:
+		restoreNumberInAny(rv)
+	case reflect.Pointer:
+		if !rv.IsNil() {
+			restoreNumbers(rv.Elem())
+		}
+	case reflect.Struct:
+		for _, f := range rv.Fields() {
+			if f.CanSet() && mayHoldAny(f.Type()) {
+				restoreNumbers(f)
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		if !mayHoldAny(rv.Type().Elem()) {
+			return
+		}
+		for i := range rv.Len() {
+			restoreNumbers(rv.Index(i))
+		}
+	case reflect.Map:
+		restoreNumbersInMap(rv)
+	default:
+	}
+}
+
+// restoreNumberInAny turns the json.Number a slot typed as any holds, or the
+// ones in the plain object or list it holds, into the Go values they read as.
+func restoreNumberInAny(rv reflect.Value) {
+	if rv.IsNil() {
+		return
+	}
+	switch t := rv.Elem().Interface().(type) {
+	case json.Number:
+		if rv.CanSet() && rv.Type().NumMethod() == 0 {
+			rv.Set(reflect.ValueOf(number(t)))
+		}
+	case []any, map[string]any:
+		normalizeNumbers(t)
+	default:
+	}
+}
+
+// restoreNumbersInMap restores the numbers in a map's values. A map's values
+// cannot be set in place, so each is copied out, fixed and put back.
+func restoreNumbersInMap(rv reflect.Value) {
+	elem := rv.Type().Elem()
+	if rv.IsNil() || !mayHoldAny(elem) {
+		return
+	}
+	iter := rv.MapRange()
+	for iter.Next() {
+		el := reflect.New(elem).Elem()
+		el.Set(iter.Value())
+		restoreNumbers(el)
+		rv.SetMapIndex(iter.Key(), el)
+	}
+}
+
+// mayHoldAny reports whether a value of type t can hold a slot typed as any,
+// which is where a decoded number may have been left as a json.Number.
+func mayHoldAny(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Interface, reflect.Pointer, reflect.Struct, reflect.Slice, reflect.Array, reflect.Map:
+		return true
+	default:
+		return false
+	}
+}
+
+// decodeJSON reads JSON keeping its numbers as the text they were written as,
+// so each can be read back as the kind it was sent as.
 func decodeJSON(data []byte) (any, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
@@ -506,9 +651,14 @@ func decodeJSON(data []byte) (any, error) {
 	return raw, nil
 }
 
-// number turns a JSON number into the Go value it reads as: an int when it is
-// whole, a uint64 past the range of an int, and a float64 otherwise.
+// number turns a JSON number into the Go value it reads as: a float64 when it
+// is written with a fractional part or an exponent (2.0, 1e3), and otherwise an
+// int, or a uint64 past the range of an int.
 func number(n json.Number) any {
+	if strings.ContainsAny(string(n), ".eE") {
+		f, _ := n.Float64()
+		return f
+	}
 	if i, err := strconv.Atoi(string(n)); err == nil {
 		return i
 	}
@@ -612,7 +762,8 @@ func (s *JSONSerializer) serializePlainStruct(rv reflect.Value) (any, error) {
 }
 
 // marshalPlain writes a value through encoding/json and reads it back as the
-// plain object, list or scalar it encodes to.
+// plain object, list or scalar it encodes to. Its numbers stay the text the
+// type wrote them as, so they cross as it wrote them.
 func marshalPlain(rv reflect.Value) (any, error) {
 	ptr := reflect.New(rv.Type())
 	ptr.Elem().Set(rv)
@@ -622,11 +773,7 @@ func marshalPlain(rv reflect.Value) (any, error) {
 			"type", rv.Type().String(), "err", err)
 		return nil, nil //nolint:nilnil // a field that cannot cross is dropped, not an error
 	}
-	decoded, err := decodeJSON(encoded)
-	if err != nil {
-		return nil, err
-	}
-	return normalizeNumbers(decoded), nil
+	return decodeJSON(encoded)
 }
 
 // jsonName is the name encoding/json writes a field under, empty when its tag
