@@ -92,6 +92,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `ErrFlowTransition` itself rather than wrapped in a failure to set the node.
   An action with no type no longer fails while the node registers its
   actions: it fails when its list runs, so the actions ahead of it have run.
+- **Flows** answer a node function that returns no result: the call reports
+  `{"status": "acknowledged"}` and the model responds, as it already did for
+  a function that transitions. An empty result used to leave the model silent
+  until the user spoke again.
 
 ### Removed
 

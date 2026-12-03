@@ -36,9 +36,8 @@ const EventNodeEntered = "on_node_entered"
 var placeholder = regexp.MustCompile(
 	`(\\?)\{\{\s*([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*\}\}`)
 
-// acknowledged is the placeholder tool result used for a function that
-// transitioned without a result of its own. The model called it and is owed an
-// answer either way.
+// acknowledged is the tool result reported for a function that returned no
+// result of its own. The model called it and is owed an answer either way.
 const acknowledged = `{"status": "acknowledged"}`
 
 // summaryTimeout bounds how long a transition waits for the conversation
@@ -613,6 +612,12 @@ func (fm *FlowManager) transitionFunc(fn NodeFunction) llm.FunctionCallHandler {
 			return params.Result(ctx, fmt.Sprintf(`{"status": "error", "error": %q}`, err.Error()), nil)
 		}
 
+		// The model called the function and is owed an answer, whether or not the
+		// function had one of its own.
+		if result == "" {
+			result = acknowledged
+		}
+
 		switch next {
 		case TransitionInYAML:
 			err := errf(ErrInvalidFunction, fmt.Sprintf(
@@ -637,9 +642,6 @@ func (fm *FlowManager) transitionFunc(fn NodeFunction) llm.FunctionCallHandler {
 			// An edge function. The transition waits until the result is in the
 			// conversation and the turn's other calls have reported, so the node is
 			// entered against a finished turn rather than a half-finished one.
-			if result == "" {
-				result = acknowledged
-			}
 			fm.mu.Lock()
 			fm.pending = &pendingTransition{next: next, function: fn.Name}
 			fm.mu.Unlock()
