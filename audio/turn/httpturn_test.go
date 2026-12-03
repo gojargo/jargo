@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -30,26 +31,30 @@ var numpyReference = []byte{
 // The service reads the audio with NumPy, so what is posted has to be a NumPy
 // array file byte for byte.
 func TestEncodeNPYMatchesNumPy(t *testing.T) {
-	got := encodeNPY([]float32{0, 1, -1, 0.5})
-	if !slices.Equal(got, numpyReference) {
-		t.Errorf("encodeNPY produced %d bytes:\n%v\nwant %d bytes:\n%v",
-			len(got), got, len(numpyReference), numpyReference)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		got := encodeNPY([]float32{0, 1, -1, 0.5})
+		if !slices.Equal(got, numpyReference) {
+			t.Errorf("encodeNPY produced %d bytes:\n%v\nwant %d bytes:\n%v",
+				len(got), got, len(numpyReference), numpyReference)
+		}
+	})
 }
 
 // The header runs to a 64-byte boundary whatever the array's length, which is
 // what NumPy's reader expects.
 func TestEncodeNPYHeaderIsAligned(t *testing.T) {
-	for _, n := range []int{0, 1, 4, 100, 12345, 128000} {
-		got := encodeNPY(make([]float32, n))
-		header := len(got) - n*4
-		if header%npyAlign != 0 {
-			t.Errorf("n=%d: header is %d bytes, want a multiple of %d", n, header, npyAlign)
+	synctest.Test(t, func(t *testing.T) {
+		for _, n := range []int{0, 1, 4, 100, 12345, 128000} {
+			got := encodeNPY(make([]float32, n))
+			header := len(got) - n*4
+			if header%npyAlign != 0 {
+				t.Errorf("n=%d: header is %d bytes, want a multiple of %d", n, header, npyAlign)
+			}
+			if got[header-1] != '\n' {
+				t.Errorf("n=%d: the header does not end in a newline", n)
+			}
 		}
-		if got[header-1] != '\n' {
-			t.Errorf("n=%d: the header does not end in a newline", n)
-		}
-	}
+	})
 }
 
 // httpTurn builds an analyzer pointed at the handler, with a turn's worth of
@@ -200,7 +205,9 @@ func TestHTTPSmartTurnSendsItsHeaders(t *testing.T) {
 
 // A URL is the one thing the analyzer cannot be built without.
 func TestHTTPSmartTurnNeedsAURL(t *testing.T) {
-	if _, err := NewHTTPSmartTurn(HTTPConfig{}); err == nil {
-		t.Error("NewHTTPSmartTurn() = nil error with no URL")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if _, err := NewHTTPSmartTurn(HTTPConfig{}); err == nil {
+			t.Error("NewHTTPSmartTurn() = nil error with no URL")
+		}
+	})
 }
