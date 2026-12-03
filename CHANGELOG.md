@@ -605,6 +605,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **`bus.Bus.Unsubscribe` and `Stop` no longer hang** (bus, experimental). The
+  dispatch goroutines are tasks, canceled as `tasks.Manager.CancelTask` cancels
+  one: the wait lets go of the caller's session loop, gives up after
+  `processor.DefaultCancelTaskTimeout` with a warning, and skips the task the
+  call runs on. A bridge cleaned up while a frame from the bus waited for its
+  session loop deadlocked, as did a subscriber unsubscribing, or stopping the
+  bus, from its own handler, and a handler ignoring its context held `Stop` up
+  for as long as it ran.
+
 - **Breaking:** **A client proxy that cannot connect fails its activation.**
   `workers.Worker.OnActivated` and `Start` return an error. An `OnActivated`
   that fails leaves the activated event (and, for an activation that came over

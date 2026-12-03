@@ -9,6 +9,7 @@ import (
 	"github.com/gojargo/jargo/bus"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // These cover the bridge processors' filtering rules, which is where all of the
@@ -312,4 +313,51 @@ func TestBridgeIgnoresOtherMessages(t *testing.T) {
 	if len(out.frames()) != 0 {
 		t.Errorf("%d frames were injected for a non-frame message, want none", len(out.frames()))
 	}
+}
+
+// Cleaning a bridge up, from a task that holds the session loop, returns even
+// while a frame arriving from the bus waits for that loop to enter the
+// pipeline.
+func TestBridgeCleanupWhileADeliveryWaitsForTheSessionLoop(t *testing.T) {
+	loop := tasks.New(tasks.Config{StallTimeout: -1})
+	defer loop.Close()
+	tm := tasks.NewManager(loop)
+
+	b := bus.NewAsyncQueueBus()
+	p := bus.NewBridgeProcessor(bus.BridgeConfig{Bus: b.Bus, WorkerName: "worker_a"})
+	out := newSink()
+	p.Link(out)
+	loop.Run(func() {
+		for _, x := range []processor.Processor{p, out} {
+			if err := x.Setup(t.Context(), processor.Setup{TaskManager: tm}); err != nil {
+				t.Fatalf("Setup: %v", err)
+			}
+		}
+	})
+	start(t, b)
+	defer b.Stop()
+
+	done := make(chan struct{})
+	tm.CreateTask(t.Context(), "teardown", func(ctx context.Context) {
+		defer close(done)
+		// Processors are cleaned up as gathered tasks, each holding the loop.
+		tasks.Gather(ctx, func(ctx context.Context) {
+			m := &bus.FrameMessage{Frame: frames.NewLLMTextFrame("hi"), Direction: processor.Downstream}
+			m.From = "worker_b"
+			b.Send(ctx, m)
+			// Holding on to the loop, so the delivery reaches the bridge and
+			// waits for it.
+			time.Sleep(50 * time.Millisecond)
+			if err := p.Cleanup(ctx); err != nil {
+				t.Errorf("Cleanup: %v", err)
+			}
+		})
+	})
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the bridge cleanup never returned: it waited, holding the loop, for a delivery waiting for that loop")
+	}
+	_ = out.Cleanup(context.Background())
 }

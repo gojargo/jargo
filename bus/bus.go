@@ -20,6 +20,7 @@ import (
 	"runtime/debug"
 	"sync"
 
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
 )
 
@@ -69,7 +70,7 @@ type Transport interface {
 }
 
 // subscription is one subscriber's state on the bus: the queue everything
-// arrives in, the queue the router hands data messages to, and the goroutines
+// arrives in, the queue the router hands data messages to, and the tasks
 // draining them.
 type subscription struct {
 	subscriber Subscriber
@@ -80,8 +81,10 @@ type subscription struct {
 	// it.
 	dataQueue *messageQueue
 
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	// routerTask reads queue, handles system messages itself and hands data
+	// messages on to dataTask, which handles them one at a time.
+	routerTask *tasks.Task
+	dataTask   *tasks.Task
 }
 
 // Bus is the transport-independent core of a worker bus. Embed it in a concrete
@@ -99,10 +102,12 @@ type Bus struct {
 	mu            sync.Mutex
 	subscriptions map[string]*subscription
 	running       bool
-	// runCtx is the lifetime the dispatch goroutines run under, live between
+	// runCtx is the lifetime the dispatch tasks run under, live between
 	// Start and Stop.
 	runCtx    context.Context
 	runCancel context.CancelFunc
+	// tm runs the dispatch tasks. Nil runs them as plain goroutines.
+	tm *tasks.Manager
 }
 
 // New builds a Bus. self is the embedding bus, whose Publish carries a message
@@ -149,9 +154,9 @@ func (b *Bus) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop ends dispatch and waits for the goroutines to return, then closes the
-// bus's Transport, if it has one. Messages sent afterwards are queued but not
-// delivered until Start runs again.
+// Stop ends dispatch, waiting for each dispatch task as [Bus.Unsubscribe] does,
+// then closes the bus's Transport, if it has one. Messages sent afterwards are
+// queued but not delivered until Start runs again.
 func (b *Bus) Stop() {
 	if !b.stopDispatch() {
 		return
@@ -161,8 +166,8 @@ func (b *Bus) Stop() {
 	}
 }
 
-// stopDispatch ends dispatch and waits for the goroutines to return, reporting
-// whether it was running.
+// stopDispatch ends dispatch and waits for its tasks, reporting whether it was
+// running.
 func (b *Bus) stopDispatch() bool {
 	b.mu.Lock()
 	if !b.running {
@@ -180,7 +185,7 @@ func (b *Bus) stopDispatch() bool {
 	b.mu.Unlock()
 
 	for _, sub := range subs {
-		sub.stop()
+		b.stopSubscription(sub)
 	}
 	return true
 }
@@ -204,7 +209,14 @@ func (b *Bus) Subscribe(s Subscriber) {
 	}
 }
 
-// Unsubscribe removes a subscriber and stops delivering to it.
+// Unsubscribe removes a subscriber and cancels its dispatch tasks.
+//
+// Each task is waited for as [tasks.Manager.CancelTask] waits, off the caller's
+// session loop and for [processor.DefaultCancelTaskTimeout] at most. A delivery
+// may be waiting for that very loop, and a handler may ignore its context, so
+// waiting while holding the loop, or without a bound, could hang the caller.
+// Called from the subscriber's own handler, it leaves the task it runs on to
+// carry on, since that task cannot wait for itself.
 func (b *Bus) Unsubscribe(s Subscriber) {
 	b.mu.Lock()
 	sub, ok := b.subscriptions[s.Name()]
@@ -212,7 +224,7 @@ func (b *Bus) Unsubscribe(s Subscriber) {
 	b.mu.Unlock()
 
 	if ok {
-		sub.stop()
+		b.stopSubscription(sub)
 	}
 }
 
@@ -250,20 +262,16 @@ func (b *Bus) OnMessageReceived(m Message) {
 	}
 }
 
-// startDispatchLocked starts a subscription's two goroutines. The caller holds
-// b.mu.
+// startDispatchLocked starts a subscription's router and data tasks. The caller
+// holds b.mu.
 func (b *Bus) startDispatchLocked(sub *subscription) {
-	ctx, cancel := context.WithCancel(b.runCtx)
-	sub.cancel = cancel
-	sub.wg.Add(2)
-	go func() {
-		defer sub.wg.Done()
+	name := sub.subscriber.Name()
+	sub.routerTask = b.tm.CreateTask(b.runCtx, "bus_router_"+name, func(ctx context.Context) {
 		b.route(ctx, sub)
-	}()
-	go func() {
-		defer sub.wg.Done()
+	})
+	sub.dataTask = b.tm.CreateTask(b.runCtx, "bus_data_"+name, func(ctx context.Context) {
 		b.dispatchData(ctx, sub)
-	}()
+	})
 }
 
 // route handles system messages as they arrive and hands everything else to the
@@ -318,11 +326,10 @@ func deliver(ctx context.Context, s Subscriber, m Message) {
 	s.OnBusMessage(ctx, m)
 }
 
-// stop ends a subscription's goroutines and waits for them.
-func (s *subscription) stop() {
-	if s.cancel != nil {
-		s.cancel()
-		s.cancel = nil
+// stopSubscription cancels a subscription's dispatch tasks and waits for them.
+func (b *Bus) stopSubscription(sub *subscription) {
+	for _, task := range []*tasks.Task{sub.routerTask, sub.dataTask} {
+		_ = b.tm.CancelTask(context.Background(), task, processor.DefaultCancelTaskTimeout)
 	}
-	s.wg.Wait()
+	sub.routerTask, sub.dataTask = nil, nil
 }
