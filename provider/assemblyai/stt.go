@@ -284,6 +284,13 @@ type connector struct {
 	// given once.
 	mu     sync.Mutex
 	stream *stream
+
+	// bufMu guards buf, which the audio path and the drain share.
+	bufMu sync.Mutex
+	// buf holds the audio short of a whole chunk, and the audio that arrived
+	// while no connection was open. It belongs to the service, not to one
+	// session, so a reconnect sends what the session it replaces never did.
+	buf []byte
 	// agentContextWarned and languageCodesWarned keep a warning about a model
 	// that takes neither from repeating on every assistant turn or update.
 	agentContextWarned  bool
@@ -686,11 +693,6 @@ type stream struct {
 	// silence is a byte of silence in the session's encoding.
 	silence byte
 
-	// mu guards buf, which the audio path and the drain share.
-	mu sync.Mutex
-	// buf holds audio short of a whole chunk.
-	buf []byte
-
 	// Read loop only. endedTurns are the final results of the turns whose end
 	// is still to be announced with EventEndOfTurn, once they are pushed.
 	endedTurns [][]stt.Result
@@ -714,27 +716,34 @@ type turnMessage struct {
 	LanguageConfidence float64    `json:"language_confidence"`
 }
 
+// BufferAudio holds audio that arrived while no session was open, implementing
+// stt.AudioBufferer: the next session sends it ahead of the audio after it.
+func (c *connector) BufferAudio(audio []byte) {
+	c.bufMu.Lock()
+	c.buf = append(c.buf, audio...)
+	c.bufMu.Unlock()
+}
+
 // Send buffers the audio and sends it in binary frames of a fixed length while
 // the connection is open.
 func (s *stream) Send(audio []byte) error {
 	if len(audio) == 0 {
 		return nil
 	}
-	s.mu.Lock()
-	s.buf = append(s.buf, audio...)
-	s.mu.Unlock()
+	c := s.c
+	c.BufferAudio(audio)
 	if s.conn.Closed() {
 		return nil
 	}
 	for {
-		s.mu.Lock()
-		if s.chunkSize <= 0 || len(s.buf) < s.chunkSize {
-			s.mu.Unlock()
+		c.bufMu.Lock()
+		if s.chunkSize <= 0 || len(c.buf) < s.chunkSize {
+			c.bufMu.Unlock()
 			return nil
 		}
-		chunk := slices.Clone(s.buf[:s.chunkSize])
-		s.buf = s.buf[s.chunkSize:]
-		s.mu.Unlock()
+		chunk := slices.Clone(c.buf[:s.chunkSize])
+		c.buf = c.buf[s.chunkSize:]
+		c.bufMu.Unlock()
 		sent, err := s.conn.WriteIfOpen(s.ctx, websocket.MessageBinary, chunk)
 		if err != nil {
 			// The audio is given up on, not the session: the next audio is
@@ -752,33 +761,39 @@ func (s *stream) Send(audio []byte) error {
 // the shortest chunk AssemblyAI accepts stays held and starts the next chunk:
 // padding it would insert audio and shift the timestamp of every later word.
 func (s *stream) sendTail() error {
-	s.mu.Lock()
-	if len(s.buf) == 0 || len(s.buf) < s.minChunkSize {
-		s.mu.Unlock()
+	c := s.c
+	c.bufMu.Lock()
+	if len(c.buf) == 0 || len(c.buf) < s.minChunkSize {
+		c.bufMu.Unlock()
 		return nil
 	}
-	tail := s.buf
-	s.buf = nil
-	s.mu.Unlock()
+	tail := c.buf
+	c.buf = nil
+	c.bufMu.Unlock()
 	_, err := s.conn.WriteIfOpen(s.ctx, websocket.MessageBinary, tail)
 	return err
 }
 
 // sendLastTail sends the audio still held as the session ends. No audio
 // follows it, so a tail shorter than the shortest chunk AssemblyAI accepts is
-// padded with silence up to it.
+// padded with silence up to it. The audio stays held unless it went out.
 func (s *stream) sendLastTail() error {
-	s.mu.Lock()
-	tail := s.buf
-	s.buf = nil
-	s.mu.Unlock()
+	c := s.c
+	c.bufMu.Lock()
+	tail := slices.Clone(c.buf)
+	c.bufMu.Unlock()
 	if len(tail) == 0 {
 		return nil
 	}
 	for len(tail) < s.minChunkSize {
 		tail = append(tail, s.silence)
 	}
-	_, err := s.conn.WriteIfOpen(s.ctx, websocket.MessageBinary, tail)
+	sent, err := s.conn.WriteIfOpen(s.ctx, websocket.MessageBinary, tail)
+	if err == nil && sent {
+		c.bufMu.Lock()
+		c.buf = nil
+		c.bufMu.Unlock()
+	}
 	return err
 }
 
@@ -1041,6 +1056,7 @@ var (
 	_ stt.LanguageNamer          = (*connector)(nil)
 	_ stt.AssistantTurnProcessor = (*connector)(nil)
 	_ stt.Describer              = (*connector)(nil)
+	_ stt.AudioBufferer          = (*connector)(nil)
 	_ stt.Finalizer              = (*stream)(nil)
 	_ stt.Drainer                = (*stream)(nil)
 	_ stt.DrainTimeoutReporter   = (*stream)(nil)

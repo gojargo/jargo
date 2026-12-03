@@ -39,6 +39,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   service used to stop feeding a session after its first failed send until the
   session was replaced; only that chunk is lost now, and a provider that
   reports its failed sends reports each of them.
+- **AssemblyAI transcription** keeps the audio it has not sent yet across a
+  reconnect: the audio short of a whole chunk and the audio that arrives while
+  the connection is down go out at the start of the next session, rather than
+  being lost with the session that dropped. A provider that buffers this way
+  implements the new optional `stt.AudioBufferer`.
 - **AssemblyAI and Speechmatics transcription** log a warning when the server
   does not acknowledge the end of the session in time (the Termination or the
   EndOfTranscript); it was logged at debug level. A provider reports this

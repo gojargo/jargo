@@ -300,6 +300,15 @@ type Drainer interface {
 	Drain() (window time.Duration, err error)
 }
 
+// AudioBufferer is an optional interface a Connector implements when it keeps
+// the audio that arrives while no session is open, to send it on the next one,
+// rather than have it dropped. BufferAudio is handed that audio, at the rate
+// sessions are opened for. Audio held while a session is being replaced on
+// purpose is replayed by the service itself and does not reach it.
+type AudioBufferer interface {
+	BufferAudio(audio []byte)
+}
+
 // DrainTimeoutReporter is an optional interface a Drainer implements to report,
 // in its own words and at the level the provider gives it, a drain whose window
 // passed before the session finished. DrainTimedOut is called once the service
@@ -1425,6 +1434,9 @@ func (s *StreamService) send(audio []byte) {
 	}
 	s.mu.Unlock()
 	if stream == nil {
+		if b, ok := s.conn.(AudioBufferer); ok {
+			s.callProvider(func() { b.BufferAudio(audio) })
+		}
 		return
 	}
 	var err error
