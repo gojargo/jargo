@@ -66,17 +66,28 @@ type InputItem struct {
 const (
 	ContentInputText  = "input_text"
 	ContentInputImage = "input_image"
+	ContentInputAudio = "input_audio"
 )
 
-// ContentPart is one part of a message's content: text, or an image given by a
-// data URL or a URL the API fetches.
+// ContentPart is one part of a message's content: text, an image given by a
+// data URL or a URL the API fetches, or audio.
 type ContentPart struct {
 	Type     string `json:"type"`
 	Text     string `json:"text,omitempty"`
 	ImageURL string `json:"image_url,omitempty"`
 	// Detail is how closely the model looks at an image: "auto" lets it
 	// decide.
-	Detail string `json:"detail,omitempty"`
+	Detail     string      `json:"detail,omitempty"`
+	InputAudio *InputAudio `json:"input_audio,omitempty"`
+}
+
+// InputAudio is the audio an input_audio part holds. The API does not take
+// audio input yet; the part is sent in the shape it announced for it.
+type InputAudio struct {
+	// Data is the audio file, base64-encoded.
+	Data string `json:"data"`
+	// Format is the audio file's format, such as "wav".
+	Format string `json:"format"`
 }
 
 // contentParts converts a universal message's list of parts.
@@ -90,6 +101,11 @@ func contentParts(parts []frames.ContentPart) []ContentPart {
 				detail = "auto"
 			}
 			out = append(out, ContentPart{Type: ContentInputImage, ImageURL: p.ImageURL, Detail: detail})
+		case frames.ContentPartInputAudio:
+			out = append(out, ContentPart{
+				Type:       ContentInputAudio,
+				InputAudio: &InputAudio{Data: p.InputAudio.Data, Format: p.InputAudio.Format},
+			})
 		default:
 			out = append(out, ContentPart{Type: ContentInputText, Text: p.Text})
 		}

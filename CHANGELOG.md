@@ -321,6 +321,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   "Audio follows" unless given; `LLMContext.AddAudioFramesMessage` appends one
   from the user. The audio is encoded off the session's loop.
   `RemoveInvalidFileMessage` leaves an audio message alone.
+- **The OpenAI adapters send audio parts.** The chat-completions adapter (and
+  every OpenAI-compatible provider built on it, and the Realtime adapter's
+  packed history) sends an `input_audio` part as `chat.ContentPart.InputAudio`,
+  the shape the API takes. The Responses adapter sends it as it stands
+  (`responses.ContentPart.InputAudio`), for when the API takes audio.
 
 ### Changed
 

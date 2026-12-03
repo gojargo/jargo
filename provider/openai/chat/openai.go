@@ -32,16 +32,26 @@ const toolTypeFunction = "function"
 
 // The content part types this format uses.
 const (
-	ContentPartText     = "text"
-	ContentPartImageURL = "image_url"
+	ContentPartText       = "text"
+	ContentPartImageURL   = "image_url"
+	ContentPartInputAudio = "input_audio"
 )
 
 // ContentPart is one part of a message's content. The API takes content either
 // as a plain string or as a list of parts.
 type ContentPart struct {
-	Type     string    `json:"type"`
-	Text     string    `json:"text,omitempty"`
-	ImageURL *ImageURL `json:"image_url,omitempty"`
+	Type       string      `json:"type"`
+	Text       string      `json:"text,omitempty"`
+	ImageURL   *ImageURL   `json:"image_url,omitempty"`
+	InputAudio *InputAudio `json:"input_audio,omitempty"`
+}
+
+// InputAudio is the audio an input_audio part holds.
+type InputAudio struct {
+	// Data is the audio file, base64-encoded.
+	Data string `json:"data"`
+	// Format is the audio file's format, such as "wav".
+	Format string `json:"format"`
 }
 
 // ImageURL is the image an image part holds: a data URL carrying the image,
@@ -73,6 +83,11 @@ func contentParts(parts []frames.ContentPart) []ContentPart {
 			part := ImageURLPart(p.ImageURL)
 			part.ImageURL.Detail = p.Detail
 			out = append(out, part)
+		case frames.ContentPartInputAudio:
+			out = append(out, ContentPart{
+				Type:       ContentPartInputAudio,
+				InputAudio: &InputAudio{Data: p.InputAudio.Data, Format: p.InputAudio.Format},
+			})
 		default:
 			out = append(out, TextPart(p.Text))
 		}
