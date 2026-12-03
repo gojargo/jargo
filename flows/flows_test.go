@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
@@ -1130,11 +1131,12 @@ func TestPreAndPostActionsSpeak(t *testing.T) {
 
 func TestTTSActionCarriesAppendTextToContext(t *testing.T) {
 	fm, enq := newManager(t)
-	no := false
+	yes, no := true, false
 	n := node("first")
 	n.PreActions = []ActionConfig{
 		{Type: "tts_say", Text: "kept"},
 		{Type: "tts_say", Text: "dropped", AppendTextToContext: &no},
+		{Type: "tts_say", Text: "also kept", AppendTextToContext: &yes},
 	}
 	if err := fm.Initialize(context.Background(), n); err != nil {
 		t.Fatalf("Initialize: %v", err)
@@ -1146,14 +1148,37 @@ func TestTTSActionCarriesAppendTextToContext(t *testing.T) {
 			spoken = append(spoken, s)
 		}
 	}
-	if len(spoken) != 2 {
-		t.Fatalf("spoke %d times, want 2", len(spoken))
+	if len(spoken) != 3 {
+		t.Fatalf("spoke %d times, want 3", len(spoken))
 	}
 	if !spoken[0].AppendToContext {
 		t.Error("the default must write the spoken text to the conversation")
 	}
 	if spoken[1].AppendToContext {
 		t.Error("AppendTextToContext false must keep the text out of the conversation")
+	}
+	if !spoken[2].AppendToContext {
+		t.Error("AppendTextToContext true must write the text to the conversation")
+	}
+}
+
+func TestEndConversationAction(t *testing.T) {
+	fm, enq := newManager(t)
+	if err := fm.actions.executeActions(context.Background(),
+		[]ActionConfig{{Type: "end_conversation"}}); err != nil {
+		t.Fatalf("executeActions: %v", err)
+	}
+	ended := false
+	for _, f := range enq.frames() {
+		switch f.(type) {
+		case *frames.EndFrame:
+			ended = true
+		case *frames.TTSSpeakFrame:
+			t.Error("an end_conversation without text must not speak")
+		}
+	}
+	if !ended {
+		t.Error("end_conversation must queue an EndFrame")
 	}
 }
 
@@ -1473,8 +1498,14 @@ func TestCurrentContextReadsTheConversation(t *testing.T) {
 	if err := fm.Initialize(context.Background(), node("first")); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
-	if _, err := fm.CurrentContext(); err != nil {
-		t.Errorf("CurrentContext: %v", err)
+	want := []frames.Message{{Role: frames.RoleDeveloper, Text: "Test message"}}
+	fm.aggs.Context().SetMessages(want)
+	got, err := fm.CurrentContext()
+	if err != nil {
+		t.Fatalf("CurrentContext: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("CurrentContext = %+v, want %+v", got, want)
 	}
 
 	// Without aggregators there is no conversation to read.
@@ -1724,5 +1755,93 @@ func TestFunctionHandlerSignatures(t *testing.T) {
 	if strings.Count(warnings.String(), "ZeroArgFunctionHandler") != 1 ||
 		strings.Count(warnings.String(), "LegacyFunctionHandler") != 1 {
 		t.Errorf("logged %q, want one deprecation warning for each", warnings)
+	}
+}
+
+func TestNodeSetErrorKeepsTheManagerInitialized(t *testing.T) {
+	fm, _ := newManager(t)
+	if err := fm.Initialize(context.Background(), nil); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	bad := node("bad", FunctionSchema{Name: "broken"})
+	if err := fm.SetNodeFromConfig(context.Background(), bad); !errors.Is(err, ErrFlow) {
+		t.Fatalf("SetNodeFromConfig(bad) = %v, want an ErrFlow", err)
+	}
+	fm.mu.Lock()
+	initialized := fm.initialized
+	fm.mu.Unlock()
+	if !initialized {
+		t.Error("a node that fails to be set must leave the manager initialized")
+	}
+}
+
+func TestHandlerWithFlowManager(t *testing.T) {
+	fm, enq := newManager(t)
+	var (
+		gotArgs json.RawMessage
+		gotFM   *FlowManager
+	)
+	handler := func(_ context.Context, args json.RawMessage, m *FlowManager) (string, *NodeConfig, error) {
+		gotArgs, gotFM = args, m
+		return `{"status": "success"}`, nil, nil
+	}
+	if err := fm.Initialize(context.Background(),
+		node("first", FunctionSchema{Name: "modern", Description: "d", Handler: handler})); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	if result := invokeWith(t, enq, "modern", `{"test": "value"}`); result != `{"status": "success"}` {
+		t.Errorf("result = %q, want the handler's", result)
+	}
+	if gotFM != fm {
+		t.Error("the handler was not given the manager")
+	}
+	if string(gotArgs) != `{"test": "value"}` {
+		t.Errorf("the handler was given %s, want the call's arguments", gotArgs)
+	}
+}
+
+// registrySpy reads the tools an LLM service has registered, as its
+// extensions are shown them.
+type registrySpy struct {
+	llm.BaseExtension
+	registered map[string]llm.FunctionCallRegistryItem
+}
+
+func (s *registrySpy) BuiltinTools(registered map[string]llm.FunctionCallRegistryItem) []llm.ExtensionTool {
+	s.registered = registered
+	return nil
+}
+
+func TestFunctionCallOptionsReachTheLLMService(t *testing.T) {
+	fm, enq := newManager(t)
+	yes, timeout := true, 12.5
+	if err := fm.Initialize(context.Background(), node("first",
+		FunctionSchema{Name: "defaults", Description: "d", Handler: stay},
+		FunctionSchema{
+			Name: "overrides", Description: "d", Handler: stay,
+			CancelOnInterruption: &yes, TimeoutSecs: &timeout,
+		},
+	)); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+
+	// Register the advertised tools the way the LLM service does on inference.
+	svc := llm.New("FakeLLM", nil)
+	spy := &registrySpy{}
+	if err := svc.AddExtension(spy); err != nil {
+		t.Fatalf("AddExtension: %v", err)
+	}
+	svc.SyncToolHandlers(context.Background(), frames.ToolsSchema{Standard: advertisedTools(enq.frames())})
+
+	// A FunctionSchema's default survives: the flow's false, not the service's
+	// true.
+	defaults := spy.registered["defaults"]
+	if defaults.CancelOnInterruption || defaults.Timeout != 0 {
+		t.Errorf("defaults = %+v, want no cancel on interruption and the service's timeout", defaults)
+	}
+	// Explicit overrides are honored.
+	overrides := spy.registered["overrides"]
+	if !overrides.CancelOnInterruption || overrides.Timeout != 12500*time.Millisecond {
+		t.Errorf("overrides = %+v, want cancel on interruption and a 12.5s timeout", overrides)
 	}
 }
