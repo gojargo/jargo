@@ -21,6 +21,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Config.Transport` is new. `FlowManager.Worker` and `FlowManager.Transport`
   give a handler the worker and the transport, and `FlowManager.Task` is the
   deprecated alias of `Worker`.
+- **Breaking:** `pipeline.LLMSwitcher.RunInference` returns `(string, error)`,
+  like every LLM service, so a switcher is an `llm.Inferencer` and can be a
+  flow's `Config.LLM` for the reset-with-summary strategy. With no active
+  service it answers nothing; an active service that cannot answer off the
+  pipeline is reported as an error wrapping `errors.ErrUnsupported`, in place
+  of the former `false` flag.
 - **Breaking:** the LiveKit transport owns its connection to the room.
   `livekit.NewTransport(cfg, params, opts...)` takes the room's `Config` and
   returns `(*Transport, error)`; `livekit.Connect` and `Connection.Close` are

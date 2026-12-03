@@ -198,8 +198,8 @@ func (l *inferringLLM) asked() (*frames.LLMContext, llm.InferenceOptions) {
 }
 
 // TestLLMSwitcherRunInference checks the off-pipeline answer goes to whichever
-// model is active, and that a member that cannot answer that way says so rather
-// than failing.
+// model is active, and that a member that cannot answer that way reports it as
+// unsupported.
 func TestLLMSwitcherRunInference(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		answering := newInferringLLM("Answering", "the answer", nil)
@@ -214,12 +214,9 @@ func TestLLMSwitcherRunInference(t *testing.T) {
 		convo := frames.NewLLMContext("you are helpful")
 		opts := llm.InferenceOptions{MaxTokens: 64, SystemInstruction: "answer briefly"}
 
-		out, ok, err := sw.RunInference(context.Background(), convo, opts)
+		out, err := sw.RunInference(context.Background(), convo, opts)
 		if err != nil {
 			t.Fatalf("RunInference: %v", err)
-		}
-		if !ok {
-			t.Fatal("RunInference reported the active model cannot answer off-pipeline")
 		}
 		if out != "the answer" {
 			t.Errorf("RunInference = %q, want the answer", out)
@@ -237,12 +234,9 @@ func TestLLMSwitcherRunInference(t *testing.T) {
 		if sw.Strategy().HandleFrame(frames.NewManuallySwitchServiceFrame(plain), processor.Downstream) == nil {
 			t.Fatal("the switch to plain was refused")
 		}
-		out, ok, err = sw.RunInference(context.Background(), convo, opts)
-		if err != nil {
-			t.Fatalf("RunInference after the switch: %v", err)
-		}
-		if ok {
-			t.Errorf("RunInference = (%q, true), want false for a model that cannot answer", out)
+		out, err = sw.RunInference(context.Background(), convo, opts)
+		if !errors.Is(err, errors.ErrUnsupported) {
+			t.Errorf("RunInference after the switch = %v, want errors.ErrUnsupported", err)
 		}
 		if out != "" {
 			t.Errorf("RunInference = %q, want no text when the model cannot answer", out)
@@ -251,7 +245,7 @@ func TestLLMSwitcherRunInference(t *testing.T) {
 }
 
 // TestLLMSwitcherRunInferenceReportsAnError checks a failure from the model is
-// passed back rather than swallowed, and still reports that the model tried.
+// passed back rather than swallowed.
 func TestLLMSwitcherRunInferenceReportsAnError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		failing := newInferringLLM("Failing", "", errProviderRefused)
@@ -261,11 +255,8 @@ func TestLLMSwitcherRunInferenceReportsAnError(t *testing.T) {
 			t.Fatalf("NewLLMSwitcher: %v", err)
 		}
 
-		_, ok, err := sw.RunInference(
+		_, err = sw.RunInference(
 			context.Background(), frames.NewLLMContext(""), llm.InferenceOptions{})
-		if !ok {
-			t.Error("RunInference reported the model cannot answer, want it tried and failed")
-		}
 		if !errors.Is(err, errProviderRefused) {
 			t.Errorf("RunInference error = %v, want the provider's", err)
 		}

@@ -15,7 +15,7 @@ const summaryHeader = "Here's a summary of the conversation:"
 
 // Inferencer answers a conversation once, off to the side of the pipeline. It is
 // what the reset-with-summary strategy summarizes through; the concrete LLM
-// services satisfy it.
+// services and *pipeline.LLMSwitcher satisfy it.
 type Inferencer interface {
 	RunInference(ctx context.Context, convo *frames.LLMContext, opts llm.InferenceOptions) (string, error)
 }

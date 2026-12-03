@@ -18,6 +18,9 @@ import (
 	"github.com/gojargo/jargo/service/settings"
 )
 
+// An LLM switcher is an LLM a flow can summarize through.
+var _ Inferencer = (*pipeline.LLMSwitcher)(nil)
+
 // Failures the fakes below are told to return, so a test can assert on what the
 // manager does with a handler or an inference that did not work.
 var (
