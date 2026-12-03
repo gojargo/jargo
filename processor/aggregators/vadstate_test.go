@@ -13,15 +13,16 @@ package aggregators_test
 import (
 	"context"
 	"encoding/binary"
+	"io"
 	"math"
 	"math/rand/v2"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/audio"
@@ -118,26 +119,37 @@ func newEnergyVAD(stopSecs float64) *energyVAD {
 }
 
 // predictingSmartTurn is an end-of-turn analyzer whose model always gives the
-// same verdict: the real analyzer, scored by a server that answers at once.
+// same verdict: the real analyzer, scored by a service that answers at once.
+// The service answers in memory rather than over a socket, so the analyzer
+// runs inside a synctest bubble.
 func predictingSmartTurn(t *testing.T, complete bool) turn.Analyzer {
 	t.Helper()
 	answer := `{"prediction": 0, "probability": 0.0}`
 	if complete {
 		answer = `{"prediction": 1, "probability": 1.0}`
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(answer))
-	}))
-	t.Cleanup(srv.Close)
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(answer)),
+			Request:    r,
+		}, nil
+	})}
 	params := turn.DefaultParams()
 	params.StopSecs = 3
-	a, err := turn.NewHTTPSmartTurn(turn.HTTPConfig{URL: srv.URL, Params: &params})
+	a, err := turn.NewHTTPSmartTurn(turn.HTTPConfig{URL: "http://smart-turn.test", Client: client, Params: &params})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return a
 }
+
+// roundTripFunc serves HTTP requests with a function, in memory.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // readyInput is an input transport with nothing to connect to, its audio
 // passed through filter.
@@ -273,19 +285,23 @@ func assertOneTurnWithEveryFragment(t *testing.T, got vadStateResult) {
 
 // A turn the VAD starts keeps the whole utterance in one turn.
 func TestAVADStartedTurnAggregatesTheUtterance(t *testing.T) {
-	got := runVADState(t, []turns.StartStrategy{
-		turns.NewVADStart(), turns.NewTranscriptionStart(turns.TranscriptionStartConfig{}),
-	}, passthroughFilter{})
-	assertOneTurnWithEveryFragment(t, got)
+	synctest.Test(t, func(t *testing.T) {
+		got := runVADState(t, []turns.StartStrategy{
+			turns.NewVADStart(), turns.NewTranscriptionStart(turns.TranscriptionStartConfig{}),
+		}, passthroughFilter{})
+		assertOneTurnWithEveryFragment(t, got)
+	})
 }
 
 // A turn a transcript starts reaches the same single turn. It starts
 // mid-utterance, with the VAD stop still to come.
 func TestATranscriptStartedTurnAggregatesTheUtterance(t *testing.T) {
-	got := runVADState(t, []turns.StartStrategy{
-		turns.NewMinWordsStart(turns.MinWordsStartConfig{MinWords: 2}),
-	}, passthroughFilter{})
-	assertOneTurnWithEveryFragment(t, got)
+	synctest.Test(t, func(t *testing.T) {
+		got := runVADState(t, []turns.StartStrategy{
+			turns.NewMinWordsStart(turns.MinWordsStartConfig{MinWords: 2}),
+		}, passthroughFilter{})
+		assertOneTurnWithEveryFragment(t, got)
+	})
 }
 
 // With no VAD signal at all, each transcript drives a turn of its own. An input
@@ -293,16 +309,18 @@ func TestATranscriptStartedTurnAggregatesTheUtterance(t *testing.T) {
 // transport's side keeps transcribing the published track, so the strategy has
 // no VAD state to reason from and the transcript fallback decides every turn.
 func TestWithNoVADSignalEachTranscriptIsATurn(t *testing.T) {
-	got := runVADState(t, []turns.StartStrategy{
-		turns.NewVADStart(), turns.NewTranscriptionStart(turns.TranscriptionStartConfig{}),
-	}, suppressingFilter{})
+	synctest.Test(t, func(t *testing.T) {
+		got := runVADState(t, []turns.StartStrategy{
+			turns.NewVADStart(), turns.NewTranscriptionStart(turns.TranscriptionStartConfig{}),
+		}, suppressingFilter{})
 
-	if got.inferences != len(vadStateFragments) {
-		t.Errorf("inferences = %d, want %d", got.inferences, len(vadStateFragments))
-	}
-	if !slices.Equal(got.userMessages, vadStateFragments) {
-		t.Errorf("user messages = %q, want %q", got.userMessages, vadStateFragments)
-	}
+		if got.inferences != len(vadStateFragments) {
+			t.Errorf("inferences = %d, want %d", got.inferences, len(vadStateFragments))
+		}
+		if !slices.Equal(got.userMessages, vadStateFragments) {
+			t.Errorf("user messages = %q, want %q", got.userMessages, vadStateFragments)
+		}
+	})
 }
 
 // inferenceClock records when each inference is requested.
@@ -336,52 +354,54 @@ func (c *inferenceClock) ProcessFrame(ctx context.Context, f frames.Frame, dir p
 // fallback, on the STT budget rather than the much longer stop watchdog, even
 // after earlier speech in the session drove the VAD normally.
 func TestATranscriptOnlyTurnAfterAVADTurnStillEndsPromptly(t *testing.T) {
-	convo := frames.NewLLMContext("")
-	pair := aggregators.New(convo,
-		aggregators.WithVAD(aggregators.VADConfig{Analyzer: newEnergyVAD(0.2)}),
-		aggregators.WithTurns(turns.Config{
-			Strategies: turns.UserTurnStrategies{
-				Start: []turns.StartStrategy{
-					turns.NewVADStart(), turns.NewTranscriptionStart(turns.TranscriptionStartConfig{}),
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		pair := aggregators.New(convo,
+			aggregators.WithVAD(aggregators.VADConfig{Analyzer: newEnergyVAD(0.2)}),
+			aggregators.WithTurns(turns.Config{
+				Strategies: turns.UserTurnStrategies{
+					Start: []turns.StartStrategy{
+						turns.NewVADStart(), turns.NewTranscriptionStart(turns.TranscriptionStartConfig{}),
+					},
+					Stop: []turns.StopStrategy{
+						turns.NewTurnAnalyzerStop(turns.TurnAnalyzerConfig{Analyzer: predictingSmartTurn(t, true)}),
+					},
 				},
-				Stop: []turns.StopStrategy{
-					turns.NewTurnAnalyzerStop(turns.TurnAnalyzerConfig{Analyzer: predictingSmartTurn(t, true)}),
-				},
+				StopTimeout: vadStateWatchdog,
+			}),
+		)
+		clock := newInferenceClock()
+
+		s := join(
+			script{sttMetadata()},
+			// Audible speech: the VAD reports a start and, after the silence, a stop.
+			speechAudio(time.Second),
+			script{100 * time.Millisecond, finalized("This is a normal audible sentence."), 100 * time.Millisecond},
+			silentAudio(600*time.Millisecond),
+			script{
+				600 * time.Millisecond,
+				// Too quiet for the VAD, but the transcription service still hears it.
+				finalized("Okay."),
+				// Long enough for both the STT budget and the stop watchdog to pass,
+				// so the assertion below shows which one released the turn.
+				vadStateWatchdog + time.Second,
 			},
-			StopTimeout: vadStateWatchdog,
-		}),
-	)
-	clock := newInferenceClock()
+		)
+		runScript(t, s, newReadyInput(passthroughFilter{}), pair.User(), clock)
 
-	s := join(
-		script{sttMetadata()},
-		// Audible speech: the VAD reports a start and, after the silence, a stop.
-		speechAudio(time.Second),
-		script{100 * time.Millisecond, finalized("This is a normal audible sentence."), 100 * time.Millisecond},
-		silentAudio(600*time.Millisecond),
-		script{
-			600 * time.Millisecond,
-			// Too quiet for the VAD, but the transcription service still hears it.
-			finalized("Okay."),
-			// Long enough for both the STT budget and the stop watchdog to pass,
-			// so the assertion below shows which one released the turn.
-			vadStateWatchdog + time.Second,
-		},
-	)
-	runScript(t, s, newReadyInput(passthroughFilter{}), pair.User(), clock)
-
-	clock.mu.Lock()
-	times := slices.Clone(clock.times)
-	clock.mu.Unlock()
-	if len(times) != 2 {
-		t.Fatalf("inferences = %d, want 2", len(times))
-	}
-	// The second turn is decided well inside the watchdog, not by it.
-	if gap := times[1].Sub(times[0]); gap >= vadStateWatchdog {
-		t.Errorf("the second turn ended %v after the first, want less than the %v watchdog", gap, vadStateWatchdog)
-	}
-	want := []string{"This is a normal audible sentence.", "Okay."}
-	if got := userTexts(convo); !slices.Equal(got, want) {
-		t.Errorf("user messages = %q, want %q", got, want)
-	}
+		clock.mu.Lock()
+		times := slices.Clone(clock.times)
+		clock.mu.Unlock()
+		if len(times) != 2 {
+			t.Fatalf("inferences = %d, want 2", len(times))
+		}
+		// The second turn is decided well inside the watchdog, not by it.
+		if gap := times[1].Sub(times[0]); gap >= vadStateWatchdog {
+			t.Errorf("the second turn ended %v after the first, want less than the %v watchdog", gap, vadStateWatchdog)
+		}
+		want := []string{"This is a normal audible sentence.", "Okay."}
+		if got := userTexts(convo); !slices.Equal(got, want) {
+			t.Errorf("user messages = %q, want %q", got, want)
+		}
+	})
 }

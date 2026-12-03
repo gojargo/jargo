@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -92,70 +93,82 @@ func userTurnFrames(down []frames.Frame) []*frames.LLMContextUserTurnFrame {
 }
 
 func TestTheReadingIsWrittenAtTheHeadOfTheUserMessage(t *testing.T) {
-	said, down := userMessages(t, expressiveOn, readTurn("Can you tell me where my order is?", frustrated))
+	synctest.Test(t, func(t *testing.T) {
+		said, down := userMessages(t, expressiveOn, readTurn("Can you tell me where my order is?", frustrated))
 
-	if want := []string{frustratedMessage}; !slices.Equal(said, want) {
-		t.Errorf("user messages = %q, want %q", said, want)
-	}
-	turn := userTurnFrames(down)
-	if len(turn) == 0 || turn[0].Text != "Can you tell me where my order is?" ||
-		!reflect.DeepEqual(turn[0].Perception, frustrated) {
-		t.Errorf("user turn frames = %+v, want the words with their reading", turn)
-	}
+		if want := []string{frustratedMessage}; !slices.Equal(said, want) {
+			t.Errorf("user messages = %q, want %q", said, want)
+		}
+		turn := userTurnFrames(down)
+		if len(turn) == 0 || turn[0].Text != "Can you tell me where my order is?" ||
+			!reflect.DeepEqual(turn[0].Perception, frustrated) {
+			t.Errorf("user turn frames = %+v, want the words with their reading", turn)
+		}
+	})
 }
 
 func TestNoReadingIsWrittenWithoutExpressiveConversation(t *testing.T) {
-	said, down := userMessages(t, pipeline.Params{}, readTurn("Can you tell me where my order is?", frustrated))
+	synctest.Test(t, func(t *testing.T) {
+		said, down := userMessages(t, pipeline.Params{}, readTurn("Can you tell me where my order is?", frustrated))
 
-	if want := []string{"Can you tell me where my order is?"}; !slices.Equal(said, want) {
-		t.Errorf("user messages = %q, want %q", said, want)
-	}
-	if turn := userTurnFrames(down); len(turn) == 0 || turn[0].Perception != nil {
-		t.Errorf("user turn frames = %+v, want no reading", turn)
-	}
+		if want := []string{"Can you tell me where my order is?"}; !slices.Equal(said, want) {
+			t.Errorf("user messages = %q, want %q", said, want)
+		}
+		if turn := userTurnFrames(down); len(turn) == 0 || turn[0].Perception != nil {
+			t.Errorf("user turn frames = %+v, want no reading", turn)
+		}
+	})
 }
 
 func TestAProvisionalReadingIsNotWritten(t *testing.T) {
-	said, _ := userMessages(t, expressiveOn,
-		readTurn("Can you tell me where my order is?", nil, readInterim("Can you tell me", frustrated)))
+	synctest.Test(t, func(t *testing.T) {
+		said, _ := userMessages(t, expressiveOn,
+			readTurn("Can you tell me where my order is?", nil, readInterim("Can you tell me", frustrated)))
 
-	if want := []string{"Can you tell me where my order is?"}; !slices.Equal(said, want) {
-		t.Errorf("user messages = %q, want %q", said, want)
-	}
+		if want := []string{"Can you tell me where my order is?"}; !slices.Equal(said, want) {
+			t.Errorf("user messages = %q, want %q", said, want)
+		}
+	})
 }
 
 // Each final reading of the turn is merged in, keeping the higher of each, so
 // an early one is not lost.
 func TestTheTurnsFinalReadingsAreMerged(t *testing.T) {
-	said, _ := userMessages(t, expressiveOn,
-		readTurn("where my order is?", frustrated, readTranscript("Can you tell me", neutralTone)))
+	synctest.Test(t, func(t *testing.T) {
+		said, _ := userMessages(t, expressiveOn,
+			readTurn("where my order is?", frustrated, readTranscript("Can you tell me", neutralTone)))
 
-	want := []string{"([tone frustrated=0.86, neutral=0.81, positive=0.12]) Can you tell me where my order is?"}
-	if !slices.Equal(said, want) {
-		t.Errorf("user messages = %q, want %q", said, want)
-	}
+		want := []string{"([tone frustrated=0.86, neutral=0.81, positive=0.12]) Can you tell me where my order is?"}
+		if !slices.Equal(said, want) {
+			t.Errorf("user messages = %q, want %q", said, want)
+		}
+	})
 }
 
 // The turn stops with its final readings merged.
 func TestTheTurnStopsWithItsFinalReadingsMerged(t *testing.T) {
-	stopped := stoppedTurns(t, expressiveOn,
-		readTurn("where my order is?", frustrated, readTranscript("Can you tell me", neutralTone)))
-	if len(stopped) == 0 {
-		t.Fatal("no turn stopped")
-	}
-	if want := expressive.MergePerception(neutralTone, frustrated); !reflect.DeepEqual(stopped[0].Perception, want) {
-		t.Errorf("turn perception = %+v, want %+v", stopped[0].Perception, want)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		stopped := stoppedTurns(t, expressiveOn,
+			readTurn("where my order is?", frustrated, readTranscript("Can you tell me", neutralTone)))
+		if len(stopped) == 0 {
+			t.Fatal("no turn stopped")
+		}
+		if want := expressive.MergePerception(neutralTone, frustrated); !reflect.DeepEqual(stopped[0].Perception, want) {
+			t.Errorf("turn perception = %+v, want %+v", stopped[0].Perception, want)
+		}
+	})
 }
 
 func TestAReadingBelongsToItsOwnTurn(t *testing.T) {
-	said, _ := userMessages(t, expressiveOn,
-		readTurn("Can you tell me where my order is?", frustrated), readTurn("Thanks.", nil))
+	synctest.Test(t, func(t *testing.T) {
+		said, _ := userMessages(t, expressiveOn,
+			readTurn("Can you tell me where my order is?", frustrated), readTurn("Thanks.", nil))
 
-	want := []string{frustratedMessage, "Thanks."}
-	if !slices.Equal(said, want) {
-		t.Errorf("user messages = %q, want %q", said, want)
-	}
+		want := []string{frustratedMessage, "Thanks."}
+		if !slices.Equal(said, want) {
+			t.Errorf("user messages = %q, want %q", said, want)
+		}
+	})
 }
 
 // earlyTurn is the user message an early reply is generated from, and the turn
@@ -190,25 +203,29 @@ func earlyTurn(t *testing.T, params pipeline.Params, perception []expressive.Per
 }
 
 func TestAnEarlyReplyReadsTheEagerReading(t *testing.T) {
-	message, turn := earlyTurn(t, expressiveOn, frustrated)
+	synctest.Test(t, func(t *testing.T) {
+		message, turn := earlyTurn(t, expressiveOn, frustrated)
 
-	if want := frustratedMessage; message != want {
-		t.Errorf("early message = %q, want %q", message, want)
-	}
-	if !reflect.DeepEqual(turn.Perception, frustrated) {
-		t.Errorf("speculative turn reading = %+v, want %+v", turn.Perception, frustrated)
-	}
+		if want := frustratedMessage; message != want {
+			t.Errorf("early message = %q, want %q", message, want)
+		}
+		if !reflect.DeepEqual(turn.Perception, frustrated) {
+			t.Errorf("speculative turn reading = %+v, want %+v", turn.Perception, frustrated)
+		}
+	})
 }
 
 func TestAnEagerReadingIsNotWrittenWithoutExpressiveConversation(t *testing.T) {
-	message, turn := earlyTurn(t, pipeline.Params{}, frustrated)
+	synctest.Test(t, func(t *testing.T) {
+		message, turn := earlyTurn(t, pipeline.Params{}, frustrated)
 
-	if want := "Can you tell me where my order is?"; message != want {
-		t.Errorf("early message = %q, want %q", message, want)
-	}
-	if turn.Perception != nil {
-		t.Errorf("speculative turn reading = %+v, want none", turn.Perception)
-	}
+		if want := "Can you tell me where my order is?"; message != want {
+			t.Errorf("early message = %q, want %q", message, want)
+		}
+		if turn.Perception != nil {
+			t.Errorf("speculative turn reading = %+v, want none", turn.Perception)
+		}
+	})
 }
 
 // stoppedTurns runs the turns and returns the reports of each one stopping.
@@ -230,27 +247,33 @@ func stoppedTurns(t *testing.T, params pipeline.Params, turnsToSend ...[]any) []
 }
 
 func TestTheTurnStopsWithItsFinalReading(t *testing.T) {
-	stopped := stoppedTurns(t, expressiveOn,
-		readTurn("Can you tell me where my order is?", frustrated), readTurn("Thanks.", nil))
+	synctest.Test(t, func(t *testing.T) {
+		stopped := stoppedTurns(t, expressiveOn,
+			readTurn("Can you tell me where my order is?", frustrated), readTurn("Thanks.", nil))
 
-	if len(stopped) != 2 || !reflect.DeepEqual(stopped[0].Perception, frustrated) || stopped[1].Perception != nil {
-		t.Errorf("turns stopped = %+v, want the first with its reading and the second with none", stopped)
-	}
+		if len(stopped) != 2 || !reflect.DeepEqual(stopped[0].Perception, frustrated) || stopped[1].Perception != nil {
+			t.Errorf("turns stopped = %+v, want the first with its reading and the second with none", stopped)
+		}
+	})
 }
 
 func TestAProvisionalReadingIsNotReportedWithTheTurn(t *testing.T) {
-	stopped := stoppedTurns(t, expressiveOn,
-		readTurn("Can you tell me where my order is?", nil, readInterim("Can you tell me", neutralTone)))
+	synctest.Test(t, func(t *testing.T) {
+		stopped := stoppedTurns(t, expressiveOn,
+			readTurn("Can you tell me where my order is?", nil, readInterim("Can you tell me", neutralTone)))
 
-	if len(stopped) == 0 || stopped[0].Perception != nil {
-		t.Errorf("turns stopped = %+v, want no reading", stopped)
-	}
+		if len(stopped) == 0 || stopped[0].Perception != nil {
+			t.Errorf("turns stopped = %+v, want no reading", stopped)
+		}
+	})
 }
 
 func TestNoReadingIsReportedWithoutExpressiveConversation(t *testing.T) {
-	stopped := stoppedTurns(t, pipeline.Params{}, readTurn("Can you tell me where my order is?", frustrated))
+	synctest.Test(t, func(t *testing.T) {
+		stopped := stoppedTurns(t, pipeline.Params{}, readTurn("Can you tell me where my order is?", frustrated))
 
-	if len(stopped) == 0 || stopped[0].Perception != nil {
-		t.Errorf("turns stopped = %+v, want no reading", stopped)
-	}
+		if len(stopped) == 0 || stopped[0].Perception != nil {
+			t.Errorf("turns stopped = %+v, want no reading", stopped)
+		}
+	})
 }

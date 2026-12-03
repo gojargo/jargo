@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -66,57 +67,61 @@ func summarizingPair(
 // travels upstream, which is where the LLM service sits relative to the
 // assistant half. Without that, summarization is configured and never happens.
 func TestSummarizationRequestReachesTheModel(t *testing.T) {
-	convo := frames.NewLLMContext("")
-	convo.SetMessages([]frames.Message{{Role: frames.RoleSystem, Text: "You are helpful."}})
-	cfg := frames.AutoSummarizationConfig{MaxContextTokens: new(50)}
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		convo.SetMessages([]frames.Message{{Role: frames.RoleSystem, Text: "You are helpful."}})
+		cfg := frames.AutoSummarizationConfig{MaxContextTokens: new(50)}
 
-	_, task, requests, stop := summarizingPair(t, convo, cfg)
-	defer stop()
+		_, task, requests, stop := summarizingPair(t, convo, cfg)
+		defer stop()
 
-	addUserMessages(convo, 10, "This is a test message that adds tokens to the context.")
-	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
+		addUserMessages(convo, 10, "This is a test message that adds tokens to the context.")
+		task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 
-	if !waitFor(3*time.Second, func() bool { return len(requests()) == 1 }) {
-		t.Fatalf("the model was asked to summarize %d times, want 1", len(requests()))
-	}
-	if got := requests()[0].Context; got != convo {
-		t.Error("the request does not carry the conversation it is for")
-	}
+		if !waitFor(3*time.Second, func() bool { return len(requests()) == 1 }) {
+			t.Fatalf("the model was asked to summarize %d times, want 1", len(requests()))
+		}
+		if got := requests()[0].Context; got != convo {
+			t.Error("the request does not carry the conversation it is for")
+		}
+	})
 }
 
 // TestSummarizerIsReachableForHandlers checks the summarizer the option built is
 // exposed and is the live one, which is the reason the accessor exists: a caller
 // attaches to the events it raises.
 func TestSummarizerIsReachableForHandlers(t *testing.T) {
-	convo := frames.NewLLMContext("")
-	convo.SetMessages([]frames.Message{{Role: frames.RoleSystem, Text: "You are helpful."}})
-	cfg := frames.AutoSummarizationConfig{MaxContextTokens: new(50)}
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		convo.SetMessages([]frames.Message{{Role: frames.RoleSystem, Text: "You are helpful."}})
+		cfg := frames.AutoSummarizationConfig{MaxContextTokens: new(50)}
 
-	pair, task, _, stop := summarizingPair(t, convo, cfg)
-	defer stop()
+		pair, task, _, stop := summarizingPair(t, convo, cfg)
+		defer stop()
 
-	s := pair.Assistant().Summarizer()
-	if s == nil {
-		t.Fatal("Summarizer() is nil, want the one WithSummarization built")
-	}
+		s := pair.Assistant().Summarizer()
+		if s == nil {
+			t.Fatal("Summarizer() is nil, want the one WithSummarization built")
+		}
 
-	seen := make(chan struct{}, 1)
-	s.Add(aggregators.EventRequestSummarization, func(context.Context, any, ...any) {
+		seen := make(chan struct{}, 1)
+		s.Add(aggregators.EventRequestSummarization, func(context.Context, any, ...any) {
+			select {
+			case seen <- struct{}{}:
+			default:
+			}
+		})
+
+		addUserMessages(convo, 10, "This is a test message that adds tokens to the context.")
+		task.QueueFrame(frames.NewLLMFullResponseStartFrame())
+
 		select {
-		case seen <- struct{}{}:
-		default:
+		case <-seen:
+		case <-time.After(3 * time.Second):
+			t.Error("a handler attached through Summarizer() never fired, so it is " +
+				"not the summarizer the aggregator is using")
 		}
 	})
-
-	addUserMessages(convo, 10, "This is a test message that adds tokens to the context.")
-	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
-
-	select {
-	case <-seen:
-	case <-time.After(3 * time.Second):
-		t.Error("a handler attached through Summarizer() never fired, so it is " +
-			"not the summarizer the aggregator is using")
-	}
 }
 
 // TestWithoutTheOptionSummarizationOnlyHappensOnDemand checks what the option
@@ -125,53 +130,55 @@ func TestSummarizerIsReachableForHandlers(t *testing.T) {
 // configuration; the option decides only whether the thresholds trigger one on
 // their own.
 func TestWithoutTheOptionSummarizationOnlyHappensOnDemand(t *testing.T) {
-	convo := frames.NewLLMContext("")
-	convo.SetMessages([]frames.Message{{Role: frames.RoleSystem, Text: "You are helpful."}})
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		convo.SetMessages([]frames.Message{{Role: frames.RoleSystem, Text: "You are helpful."}})
 
-	var (
-		mu  sync.Mutex
-		got int
-	)
-	pair := aggregators.New(convo) // no WithSummarization
-	task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{
-		ReachedUpstreamFilter: pipeline.AnyFrame,
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
-		if _, ok := f.(*frames.LLMContextSummaryRequestFrame); ok {
+		var (
+			mu  sync.Mutex
+			got int
+		)
+		pair := aggregators.New(convo) // no WithSummarization
+		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{
+			ReachedUpstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
+			if _, ok := f.(*frames.LLMContextSummaryRequestFrame); ok {
+				mu.Lock()
+				got++
+				mu.Unlock()
+			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		defer func() {
+			task.StopWhenDone()
+			select {
+			case <-runDone:
+			case <-time.After(3 * time.Second):
+				t.Error("task did not finish")
+			}
+		}()
+
+		count := func() int {
 			mu.Lock()
-			got++
-			mu.Unlock()
+			defer mu.Unlock()
+			return got
+		}
+
+		// Far past any threshold: without the option, nothing is triggered by it.
+		addUserMessages(convo, 50, "This is a test message that adds tokens to the context.")
+		task.QueueFrame(frames.NewLLMFullResponseStartFrame())
+		time.Sleep(300 * time.Millisecond)
+		if n := count(); n != 0 {
+			t.Errorf("the model was asked to summarize %d times, want 0 without the option", n)
+		}
+
+		// Asked outright, it summarizes anyway.
+		task.QueueFrame(frames.NewLLMSummarizeContextFrame())
+		if !waitFor(3*time.Second, func() bool { return count() == 1 }) {
+			t.Errorf("the model was asked to summarize %d times, want 1: an outright "+
+				"request is acted on whatever the configuration", count())
 		}
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-	defer func() {
-		task.StopWhenDone()
-		select {
-		case <-runDone:
-		case <-time.After(3 * time.Second):
-			t.Error("task did not finish")
-		}
-	}()
-
-	count := func() int {
-		mu.Lock()
-		defer mu.Unlock()
-		return got
-	}
-
-	// Far past any threshold: without the option, nothing is triggered by it.
-	addUserMessages(convo, 50, "This is a test message that adds tokens to the context.")
-	task.QueueFrame(frames.NewLLMFullResponseStartFrame())
-	time.Sleep(300 * time.Millisecond)
-	if n := count(); n != 0 {
-		t.Errorf("the model was asked to summarize %d times, want 0 without the option", n)
-	}
-
-	// Asked outright, it summarizes anyway.
-	task.QueueFrame(frames.NewLLMSummarizeContextFrame())
-	if !waitFor(3*time.Second, func() bool { return count() == 1 }) {
-		t.Errorf("the model was asked to summarize %d times, want 1: an outright "+
-			"request is acted on whatever the configuration", count())
-	}
 }
