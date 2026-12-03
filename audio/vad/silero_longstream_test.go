@@ -79,6 +79,13 @@ type longStream struct {
 
 func newLongStream(t *testing.T) *longStream {
 	t.Helper()
+	if raceEnabled {
+		// These tests feed minutes of audio through the analyzer on the test's
+		// own goroutine, so the race detector has nothing to check and only
+		// multiplies their run time. The run without it (CI's coverage job)
+		// still holds them to the same assertions.
+		t.Skip("single goroutine: nothing for the race detector to check")
+	}
 	if !onnxrt.Available() {
 		t.Skip("ONNX runtime not configured; set JARGO_ONNXRUNTIME_LIB")
 	}
