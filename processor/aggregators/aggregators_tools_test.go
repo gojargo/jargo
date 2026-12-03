@@ -500,3 +500,39 @@ func TestAssistantAggregatorCancelBeforeTheCallRunsLeavesItRunning(t *testing.T)
 	task.Cancel(context.Background(), "test over")
 	<-runDone
 }
+
+// A call that times out while a sibling from the same response is still running
+// settles without running inference. The sibling's result then runs it once,
+// with both settled, and leaves no call in progress.
+func TestFunctionCallCancelRunLLMWaitsForGroup(t *testing.T) {
+	h := newAssistantHarness(t, frames.NewLLMContext(""))
+	args := json.RawMessage(`{"location":"Los Angeles"}`)
+
+	h.task.QueueFrames([]frames.Frame{
+		frames.NewFunctionCallInProgressFrame("1", "get_weather", args, false, "group-1"),
+		frames.NewFunctionCallInProgressFrame("2", "get_restaurant", args, true, "group-1"),
+	})
+	settle()
+	cancel := frames.NewFunctionCallCancelFrame("1", "get_weather")
+	cancel.RunLLM = true
+	h.task.QueueFrame(cancel)
+	settle()
+	if got := h.generations(); got != 0 {
+		t.Fatalf("generation ran %d times while a sibling was running, want 0", got)
+	}
+	h.task.QueueFrame(frames.NewFunctionCallResultFrame("2", "get_restaurant", args, `{"name":"Pasta Place"}`))
+	settle()
+
+	if got := h.generations(); got != 1 {
+		t.Errorf("generation ran %d times, want once for the group", got)
+	}
+	h.mu.Lock()
+	down := downstreamTypes(h.down)
+	h.mu.Unlock()
+	if len(down) != 0 {
+		t.Errorf("reached the end %v, want nothing", down)
+	}
+	if h.assistant.HasFunctionCallsInProgress() {
+		t.Error("calls still in progress, want none once the group settled")
+	}
+}
