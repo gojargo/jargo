@@ -806,6 +806,38 @@ func TestResetWithSummaryNeedsAPrompt(t *testing.T) {
 	}
 }
 
+func TestResetWithSummaryDeprecationWarning(t *testing.T) {
+	inf := &fakeInferencer{summary: "Conversation summary"}
+	strategy := ContextStrategyConfig{
+		Strategy: ContextStrategyResetWithSummary, SummaryPrompt: "Summarize the conversation",
+	}
+	fm, _ := newManager(t, func(c *Config) {
+		c.ContextStrategy = &strategy
+		c.LLM = inf
+	})
+	if err := fm.Initialize(context.Background(), nil); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+
+	// The first node using the strategy warns that it is deprecated.
+	warnings := captureWarnings(t)
+	if err := fm.SetNode(context.Background(), node("first")); err != nil {
+		t.Fatalf("SetNode(first): %v", err)
+	}
+	if !strings.Contains(warnings.String(), "ContextStrategyResetWithSummary is deprecated") {
+		t.Errorf("first node logged %q, want the deprecation warning", warnings)
+	}
+
+	// The second does not warn again.
+	warnings.Reset()
+	if err := fm.SetNode(context.Background(), node("second")); err != nil {
+		t.Fatalf("SetNode(second): %v", err)
+	}
+	if strings.Contains(warnings.String(), "deprecated") {
+		t.Errorf("second node logged %q, want the warning given once", warnings)
+	}
+}
+
 func TestFormatSummaryMessage(t *testing.T) {
 	got := summaryAdapter{}.formatSummaryMessage("Test summary")
 	want := frames.Message{

@@ -121,6 +121,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   list of dicts, so tool calls, tool results and content parts reach it. Only
   the text of each message used to be written, and a tool call or a message in
   parts reached the summarizer empty.
+- **Flows** reset-with-summary follows the rest of the flow more closely. A
+  summary that fails or times out switches the strategy it came from to
+  append for good, so later nodes no longer retry it and wait out the timeout
+  again. Without aggregators the node resets without a summary instead of
+  appending. A node's own `ContextStrategy` is validated when the node is
+  entered, so a reset-with-summary without a `SummaryPrompt` is refused.
+
+### Deprecated
+
+- `flows.ContextStrategyResetWithSummary` and
+  `flows.ContextStrategyConfig.SummaryPrompt`: summarize with the aggregators
+  instead, pushing a `frames.LLMSummarizeContextFrame` in a pre-action to
+  summarize during a node transition. A flow manager logs a deprecation
+  warning the first time a node uses the strategy.
 
 ### Removed
 

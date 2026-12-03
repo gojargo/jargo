@@ -92,6 +92,10 @@ const (
 	// ContextStrategyResetWithSummary replaces the conversation with a summary of
 	// what was said, followed by the node's task messages. It keeps the substance
 	// of a long conversation without its length.
+	//
+	// Deprecated: Use the context summarization of the aggregators instead: push
+	// a frames.LLMSummarizeContextFrame in a pre-action to summarize on demand
+	// during a node transition.
 	ContextStrategyResetWithSummary ContextStrategy = "reset_with_summary"
 )
 
@@ -103,6 +107,9 @@ type ContextStrategyConfig struct {
 	Strategy ContextStrategy
 	// SummaryPrompt guides the summary, and is required by
 	// ContextStrategyResetWithSummary.
+	//
+	// Deprecated: Use frames.SummaryConfig.SummarizationPrompt, with the
+	// deprecated ContextStrategyResetWithSummary.
 	SummaryPrompt string
 }
 

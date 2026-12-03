@@ -3,6 +3,7 @@ package flows
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -137,6 +138,8 @@ type FlowManager struct {
 
 	stateMu sync.Mutex
 	state   map[string]any
+
+	warnedResetWithSummary bool
 }
 
 // pendingTransition is a transition an edge function asked for, held until the
@@ -580,21 +583,34 @@ func (fm *FlowManager) updateContext(
 		}))
 	}
 
-	strategy := fm.strategy
+	// A strategy that falls back to appending stays that way for every later
+	// entry that uses it, so a summary that failed is not retried on each node.
+	strategy := &fm.strategy
 	if node.ContextStrategy != nil {
-		strategy = *node.ContextStrategy
+		strategy = node.ContextStrategy
 	}
 
 	messages := make([]frames.Message, 0, len(node.TaskMessages)+1)
 
-	if strategy.Strategy == ContextStrategyResetWithSummary {
-		summary := fm.summarize(ctx, strategy.SummaryPrompt)
-		if summary != "" {
+	if strategy.Strategy == ContextStrategyResetWithSummary && !fm.warnedResetWithSummary {
+		fm.warnedResetWithSummary = true
+		slog.WarnContext(ctx, "flows: ContextStrategyResetWithSummary is deprecated and will be removed. "+
+			"Use the context summarization of the aggregators instead: to summarize on demand during a "+
+			"node transition, push an LLMSummarizeContextFrame in a pre-action.")
+	}
+
+	if strategy.Strategy == ContextStrategyResetWithSummary && fm.aggs != nil {
+		summary, timedOut := fm.summarize(ctx, strategy.SummaryPrompt)
+		switch {
+		case summary != "":
 			messages = append(messages, fm.adapter.formatSummaryMessage(summary))
-		} else {
+		case timedOut:
+			slog.WarnContext(ctx, "flows: summary generation timed out, falling back to APPEND strategy")
+			strategy.Strategy = ContextStrategyAppend
+		default:
 			// Without a summary a reset would throw the conversation away, so the
 			// node appends instead and nothing is lost.
-			slog.WarnContext(ctx, "flows: no summary produced, appending instead")
+			slog.WarnContext(ctx, "flows: failed to generate summary, falling back to APPEND strategy")
 			strategy.Strategy = ContextStrategyAppend
 		}
 	}
@@ -622,15 +638,18 @@ func (fm *FlowManager) updateContext(
 }
 
 // summarize produces the conversation summary the reset-with-summary strategy
-// puts at the head of the new context, or "" when it cannot.
-func (fm *FlowManager) summarize(ctx context.Context, prompt string) string {
-	if fm.llm == nil || fm.aggs == nil {
-		slog.WarnContext(ctx, "flows: reset-with-summary needs an LLM and aggregators")
-		return ""
+// puts at the head of the new context, or "" when it cannot, saying whether it
+// gave up waiting for it.
+func (fm *FlowManager) summarize(ctx context.Context, prompt string) (string, bool) {
+	if fm.llm == nil {
+		slog.ErrorContext(ctx, "flows: summary generation failed: no LLM to summarize with")
+		return "", false
 	}
-	ctx, cancel := context.WithTimeout(ctx, summaryTimeout)
+	summaryCtx, cancel := context.WithTimeout(ctx, summaryTimeout)
 	defer cancel()
-	return fm.adapter.generateSummary(ctx, fm.llm, prompt, fm.aggs.Context())
+	summary := fm.adapter.generateSummary(summaryCtx, fm.llm, prompt, fm.aggs.Context())
+	timedOut := summary == "" && ctx.Err() == nil && errors.Is(summaryCtx.Err(), context.DeadlineExceeded)
+	return summary, timedOut
 }
 
 // transitionFunc adapts a node function into the handler the LLM service runs.
@@ -731,6 +750,11 @@ func validateNode(id string, node *NodeConfig) error {
 	}
 	if node.TaskMessages == nil {
 		return errf(ErrFlow, fmt.Sprintf("Node '%s' missing required 'task_messages' field", id))
+	}
+	if node.ContextStrategy != nil {
+		if err := node.ContextStrategy.Validate(); err != nil {
+			return err
+		}
 	}
 	for _, fn := range node.Functions {
 		if err := validateFunction(fn); err != nil {

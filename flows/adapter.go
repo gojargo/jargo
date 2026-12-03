@@ -53,7 +53,11 @@ func (summaryAdapter) generateSummary(
 
 	summary, err := inf.RunInference(ctx, history, llm.InferenceOptions{SystemInstruction: prompt})
 	if err != nil {
-		slog.ErrorContext(ctx, "flows: summary generation failed", "err", err)
+		// A summary that ran out of time is reported by the caller, which set the
+		// limit.
+		if ctx.Err() == nil {
+			slog.ErrorContext(ctx, "flows: summary generation failed", "err", err)
+		}
 		return ""
 	}
 	return summary
