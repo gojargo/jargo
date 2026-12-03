@@ -55,6 +55,7 @@ func isRTVI(t *testing.T, data []byte) bool {
 // pipeline that has an RTVI processor in it still runs one on a phone call, so
 // the transport is what keeps the protocol off the wire.
 func TestRTVIMessagesAreKeptOffATelephonyWire(t *testing.T) {
+	t.Parallel()
 	c := dial(t, &testSerializer{}, wsserver.Params{AudioOutEnabled: true})
 	defer c.shutdown(t)
 
@@ -76,6 +77,7 @@ func TestRTVIMessagesAreKeptOffATelephonyWire(t *testing.T) {
 // The wire a browser client connects over is the one the protocol is for, so a
 // serializer that says so has its messages passed through.
 func TestRTVIMessagesReachAWireThatCarriesThem(t *testing.T) {
+	t.Parallel()
 	c := dial(t, newRTVISerializer(), wsserver.Params{AudioOutEnabled: true})
 	defer c.shutdown(t)
 
@@ -98,6 +100,7 @@ func TestRTVIMessagesReachAWireThatCarriesThem(t *testing.T) {
 // telephony wire like any other, which is how a provider's own control messages
 // are sent.
 func TestNonRTVIMessagesStillReachATelephonyWire(t *testing.T) {
+	t.Parallel()
 	c := dial(t, &testSerializer{}, wsserver.Params{AudioOutEnabled: true})
 	defer c.shutdown(t)
 
@@ -127,6 +130,7 @@ func messageFrames(message any) []frames.Frame {
 }
 
 func TestShouldIgnoreFrameIgnoresAnRTVIMessage(t *testing.T) {
+	t.Parallel()
 	var s wsserver.BaseSerializer
 	for _, f := range messageFrames(map[string]any{"label": rtvi.MessageLabel}) {
 		if !s.ShouldIgnoreFrame(f) {
@@ -136,6 +140,7 @@ func TestShouldIgnoreFrameIgnoresAnRTVIMessage(t *testing.T) {
 }
 
 func TestShouldIgnoreFrameKeepsOtherMessages(t *testing.T) {
+	t.Parallel()
 	var s wsserver.BaseSerializer
 	if s.ShouldIgnoreFrame(frames.NewOutputTransportMessageFrame(map[string]any{"label": "something-else"})) {
 		t.Error("a message that is not RTVI was ignored")
@@ -148,6 +153,7 @@ func TestShouldIgnoreFrameKeepsOtherMessages(t *testing.T) {
 // A message can be anything, so one that is not an object is kept, and asking
 // about it must not panic.
 func TestShouldIgnoreFrameKeepsAMessageThatIsNotAnObject(t *testing.T) {
+	t.Parallel()
 	var s wsserver.BaseSerializer
 	for _, payload := range []any{[]any{}, []any{"a"}, "str", 123, 1.5, true, nil, [2]int{1, 2}, struct{}{}} {
 		for _, f := range messageFrames(payload) {
@@ -159,6 +165,7 @@ func TestShouldIgnoreFrameKeepsAMessageThatIsNotAnObject(t *testing.T) {
 }
 
 func TestShouldIgnoreFrameKeepsRTVIMessagesWhenAskedTo(t *testing.T) {
+	t.Parallel()
 	s := wsserver.BaseSerializer{KeepRTVIMessages: true}
 	if s.ShouldIgnoreFrame(frames.NewOutputTransportMessageFrame(map[string]any{"label": rtvi.MessageLabel})) {
 		t.Error("an RTVI message was ignored with KeepRTVIMessages on")
