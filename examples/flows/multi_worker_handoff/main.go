@@ -235,7 +235,7 @@ func (rf *reservationFlow) partySizeNode() *flows.NodeConfig {
 				"always call collect_party_size to record it and continue, " +
 				"even if a party size came up earlier in the conversation.",
 		}},
-		Functions: []flows.NodeFunction{rf.collectPartySizeFunc(), rf.transferToRouterFunc()},
+		Functions: []flows.FunctionSchema{rf.collectPartySizeFunc(), rf.transferToRouterFunc()},
 	}
 }
 
@@ -249,7 +249,7 @@ func (rf *reservationFlow) timeSelectionNode() *flows.NodeConfig {
 				"check_availability to verify it and continue; do not assume " +
 				"availability from earlier in the conversation.",
 		}},
-		Functions: []flows.NodeFunction{rf.checkAvailabilityFunc(), rf.transferToRouterFunc()},
+		Functions: []flows.FunctionSchema{rf.checkAvailabilityFunc(), rf.transferToRouterFunc()},
 	}
 }
 
@@ -260,7 +260,7 @@ func (rf *reservationFlow) confirmationNode() *flows.NodeConfig {
 			Role: frames.RoleDeveloper,
 			Text: "Confirm the reservation details and ask if there is anything else.",
 		}},
-		Functions: []flows.NodeFunction{rf.endReservationFunc(), rf.transferToRouterFunc()},
+		Functions: []flows.FunctionSchema{rf.endReservationFunc(), rf.transferToRouterFunc()},
 	}
 }
 
@@ -279,8 +279,8 @@ func endNode() *flows.NodeConfig {
 
 // collectPartySizeFunc records the party size and advances the reservation to
 // choosing a time.
-func (rf *reservationFlow) collectPartySizeFunc() flows.NodeFunction {
-	return flows.NodeFunction{
+func (rf *reservationFlow) collectPartySizeFunc() flows.FunctionSchema {
+	return flows.FunctionSchema{
 		Name: "collect_party_size",
 		Description: "Record the party size and advance the reservation to choosing a time.\n\n" +
 			"Call this whenever the user gives a party size. Always call it to move\n" +
@@ -314,8 +314,8 @@ func (rf *reservationFlow) collectPartySize(
 
 // checkAvailabilityFunc checks availability for the requested time and
 // advances the reservation.
-func (rf *reservationFlow) checkAvailabilityFunc() flows.NodeFunction {
-	return flows.NodeFunction{
+func (rf *reservationFlow) checkAvailabilityFunc() flows.FunctionSchema {
+	return flows.FunctionSchema{
 		Name: "check_availability",
 		Description: "Check availability for the requested time and advance the reservation.\n\n" +
 			"Call this whenever the user gives a time. Availability can change, so\n" +
@@ -367,7 +367,7 @@ func (rf *reservationFlow) checkAvailability(
 			Text: fmt.Sprintf("Apologize that %s is not available. "+
 				"Suggest these alternative times: %s.", in.Time, timesList),
 		}},
-		Functions: []flows.NodeFunction{rf.checkAvailabilityFunc(), rf.transferToRouterFunc()},
+		Functions: []flows.FunctionSchema{rf.checkAvailabilityFunc(), rf.transferToRouterFunc()},
 	}
 	result, err := toJSON(availabilityResult{Time: in.Time, Available: false})
 	if err != nil {
@@ -377,8 +377,8 @@ func (rf *reservationFlow) checkAvailability(
 }
 
 // endReservationFunc finalizes the reservation.
-func (rf *reservationFlow) endReservationFunc() flows.NodeFunction {
-	return flows.NodeFunction{
+func (rf *reservationFlow) endReservationFunc() flows.FunctionSchema {
+	return flows.FunctionSchema{
 		Name:        "end_reservation",
 		Description: "Finalize the reservation. Call this once the user has confirmed the details.",
 		Handler: func(context.Context, json.RawMessage, *flows.FlowManager) (string, *flows.NodeConfig, error) {
@@ -388,8 +388,8 @@ func (rf *reservationFlow) endReservationFunc() flows.NodeFunction {
 }
 
 // transferToRouterFunc hands the conversation back to the general assistant.
-func (rf *reservationFlow) transferToRouterFunc() flows.NodeFunction {
-	return flows.NodeFunction{
+func (rf *reservationFlow) transferToRouterFunc() flows.FunctionSchema {
+	return flows.FunctionSchema{
 		Name: "transfer_to_router",
 		Description: "Hand the conversation back to the general assistant.\n\n" +
 			"Call this when the user no longer wants to make a reservation, or asks\n" +

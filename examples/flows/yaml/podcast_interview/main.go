@@ -7,7 +7,7 @@
 //   - flow.yaml holds the graph: introduction, topic, interview, conclusion,
 //     and final nodes, and where each tool leads. The interview node
 //     transitions back to itself once per topic aspect.
-//   - handlers.go holds the tools: NodeFunctions that carry their own
+//   - handlers.go holds the tools: FunctionSchemas that carry their own
 //     description and parameters.
 //
 // Run it with:
@@ -112,7 +112,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 
 	// Load the flow graph and join it to the handlers. The config is validated
 	// as it loads; building the Flow checks that every tool it names exists and
-	// is a valid NodeFunction.
+	// is a valid FunctionSchema.
 	config, err := flows.FlowConfigFromFile(flowConfigPath())
 	if err != nil {
 		return err

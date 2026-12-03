@@ -15,7 +15,7 @@ import (
 )
 
 // Handlers is the code behind a flow config, by the name the config refers to
-// it with: a NodeFunction for a tool, an ActionHandler for an action handler.
+// it with: a FunctionSchema for a tool, an ActionHandler for an action handler.
 // Only the names the config references are looked up.
 type Handlers map[string]any
 
@@ -27,7 +27,7 @@ const (
 
 // Flow is a FlowConfig joined to the code it names: the config's nodes turned
 // into runnable NodeConfigs, with every tool reference resolved to a
-// NodeFunction, every transition_only function built from the config alone,
+// FunctionSchema, every transition_only function built from the config alone,
 // and every transition wired to the node the config names.
 //
 // The flow hands ready-made nodes to a FlowManager:
@@ -58,19 +58,19 @@ type Flow struct {
 	// entries is, for every node name in the config, the name of the built node
 	// it leads to.
 	entries         map[string]string
-	globalFunctions []NodeFunction
+	globalFunctions []FunctionSchema
 }
 
 // NewFlow joins a config to the handlers it refers to.
 //
-// handlers is the code behind the config: the NodeFunctions that implement its
+// handlers is the code behind the config: the FunctionSchemas that implement its
 // tools and the ActionHandlers that implement its actions. Several may be
 // given, which lets tools and action handlers live apart; a name that resolves
 // to different handlers in more than one of them is an error rather than a
 // silent choice, while the same handler reached through two of them is one.
 // The config's name for a tool is the tool's identity: it is what the LLM sees
-// whatever the NodeFunction's own Name says, so several entries may share one
-// NodeFunction.
+// whatever the FunctionSchema's own Name says, so several entries may share one
+// FunctionSchema.
 //
 // The config is validated first, so one built in code is held to what a
 // loaded one is: an invalid config returns its *FlowConfigError. It returns a
@@ -116,8 +116,8 @@ func (f *Flow) InitialNode() *NodeConfig {
 // GlobalFunctions returns the tools available at every node, for
 // Config.GlobalFunctions. It is a fresh slice each time, so the caller may
 // extend it.
-func (f *Flow) GlobalFunctions() []NodeFunction {
-	return append([]NodeFunction(nil), f.globalFunctions...)
+func (f *Flow) GlobalFunctions() []FunctionSchema {
+	return append([]FunctionSchema(nil), f.globalFunctions...)
 }
 
 // Node returns the node for name: a node name from the config, or
@@ -170,11 +170,11 @@ func (f *Flow) buildNode(name string, node *FlowConfigNode) *NodeConfig {
 	return config
 }
 
-// buildFunction builds the NodeFunction for one function entry, or records why
+// buildFunction builds the FunctionSchema for one function entry, or records why
 // it cannot be built.
-func (f *Flow) buildFunction(ref *FlowConfigFunction, where, node string) (NodeFunction, bool) {
+func (f *Flow) buildFunction(ref *FlowConfigFunction, where, node string) (FunctionSchema, bool) {
 	if ref.TransitionOnly {
-		return NodeFunction{
+		return FunctionSchema{
 			Name:        ref.Name,
 			Description: ref.Description,
 			Properties:  map[string]any{},
@@ -185,26 +185,26 @@ func (f *Flow) buildFunction(ref *FlowConfigFunction, where, node string) (NodeF
 	}
 	target := f.lookup(ref.Name, kindTool, where, node)
 	if target == nil {
-		return NodeFunction{}, false
+		return FunctionSchema{}, false
 	}
-	var tool NodeFunction
+	var tool FunctionSchema
 	switch t := target.(type) {
-	case NodeFunction:
+	case FunctionSchema:
 		tool = t
-	case *NodeFunction:
+	case *FunctionSchema:
 		tool = *t
 	}
 	if tool.Handler == nil {
 		f.problem(ProblemInvalidTool,
-			fmt.Sprintf("%s tool '%s' is not a valid NodeFunction: it has no handler", where, ref.Name),
+			fmt.Sprintf("%s tool '%s' is not a valid FunctionSchema: it has no handler", where, ref.Name),
 			node, ref.Name)
-		return NodeFunction{}, false
+		return FunctionSchema{}, false
 	}
 
 	// The config's name is the tool's identity: it is what the LLM sees, what
 	// the config's other entries refer to, and it may map several names to one
 	// function.
-	return NodeFunction{
+	return FunctionSchema{
 		Name:                 ref.Name,
 		Description:          tool.Description,
 		Properties:           tool.Properties,
@@ -291,13 +291,13 @@ func (f *Flow) lookup(name, kind, where, node string) any {
 	want := "an ActionHandler"
 	ok := false
 	switch target.(type) {
-	case NodeFunction, *NodeFunction:
+	case FunctionSchema, *FunctionSchema:
 		ok = isTool
 	case ActionHandler, func(context.Context, ActionConfig, *FlowManager) error:
 		ok = !isTool
 	}
 	if isTool {
-		want = "a NodeFunction"
+		want = "a FunctionSchema"
 	}
 	if !ok {
 		f.problem(pick(isTool, ProblemInvalidTool, ProblemMissingHandler),
@@ -309,14 +309,14 @@ func (f *Flow) lookup(name, kind, where, node string) any {
 }
 
 // sameHandler reports whether a and b are the same handler: the same
-// *NodeFunction, copies of one NodeFunction, or the same ActionHandler.
+// *FunctionSchema, copies of one FunctionSchema, or the same ActionHandler.
 func sameHandler(a, b any) bool {
 	switch x := a.(type) {
-	case *NodeFunction:
-		y, ok := b.(*NodeFunction)
+	case *FunctionSchema:
+		y, ok := b.(*FunctionSchema)
 		return ok && x == y
-	case NodeFunction:
-		y, ok := b.(NodeFunction)
+	case FunctionSchema:
+		y, ok := b.(FunctionSchema)
 		if !ok || funcData(x.Handler) != funcData(y.Handler) {
 			return false
 		}
@@ -355,7 +355,7 @@ func isNilHandler(value any) bool {
 	switch v := value.(type) {
 	case nil:
 		return true
-	case *NodeFunction:
+	case *FunctionSchema:
 		return v == nil
 	case ActionHandler:
 		return v == nil

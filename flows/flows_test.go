@@ -171,7 +171,7 @@ func newManager(t *testing.T, opts ...func(*Config)) (*FlowManager, *fakeEnq) {
 }
 
 // node builds a minimal valid node: one whose TaskMessages were given.
-func node(name string, fns ...NodeFunction) *NodeConfig {
+func node(name string, fns ...FunctionSchema) *NodeConfig {
 	return &NodeConfig{Name: name, TaskMessages: []frames.Message{}, Functions: fns}
 }
 
@@ -309,7 +309,7 @@ func TestSetNodeQueuesPersonaObjectiveAndTools(t *testing.T) {
 		Name:         "start",
 		RoleMessage:  "be nice",
 		TaskMessages: []frames.Message{{Role: frames.RoleDeveloper, Text: "greet"}},
-		Functions:    []NodeFunction{{Name: "go_next", Handler: stay}},
+		Functions:    []FunctionSchema{{Name: "go_next", Handler: stay}},
 	}
 	if err := fm.Initialize(context.Background(), n); err != nil {
 		t.Fatalf("Initialize: %v", err)
@@ -406,10 +406,10 @@ func TestWaitNodeDoesNotAskForAResponse(t *testing.T) {
 
 func TestGlobalFunctionsComeBeforeTheNodesOwn(t *testing.T) {
 	fm, enq := newManager(t, func(c *Config) {
-		c.GlobalFunctions = []NodeFunction{{Name: "help", Handler: stay}}
+		c.GlobalFunctions = []FunctionSchema{{Name: "help", Handler: stay}}
 	})
 	if err := fm.Initialize(context.Background(), node("first",
-		NodeFunction{Name: "order", Handler: stay})); err != nil {
+		FunctionSchema{Name: "order", Handler: stay})); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
 	tools := advertisedTools(enq.frames())
@@ -423,8 +423,8 @@ func TestFlowFunctionsSurviveAnInterruptionByDefault(t *testing.T) {
 	timeout := 12.5
 	yes := true
 	if err := fm.Initialize(context.Background(), node("first",
-		NodeFunction{Name: "defaults", Handler: stay},
-		NodeFunction{Name: "overrides", Handler: stay, CancelOnInterruption: &yes, TimeoutSecs: &timeout},
+		FunctionSchema{Name: "defaults", Handler: stay},
+		FunctionSchema{Name: "overrides", Handler: stay, CancelOnInterruption: &yes, TimeoutSecs: &timeout},
 	)); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
@@ -457,7 +457,7 @@ func TestFlowFunctionsSurviveAnInterruptionByDefault(t *testing.T) {
 
 func TestAdvertisedParametersDescribeTheArguments(t *testing.T) {
 	fm, enq := newManager(t)
-	if err := fm.Initialize(context.Background(), node("first", NodeFunction{
+	if err := fm.Initialize(context.Background(), node("first", FunctionSchema{
 		Name:       "record",
 		Handler:    stay,
 		Properties: map[string]any{"drink": map[string]any{"type": "string"}},
@@ -490,20 +490,20 @@ func TestFunctionWithoutNameOrHandlerIsRefused(t *testing.T) {
 	if err := fm.Initialize(context.Background(), nil); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
-	err := fm.SetNodeFromConfig(context.Background(), node("a", NodeFunction{Handler: stay}))
+	err := fm.SetNodeFromConfig(context.Background(), node("a", FunctionSchema{Handler: stay}))
 	if !errors.Is(err, ErrInvalidFunction) {
 		t.Errorf("function with no name = %v, want ErrInvalidFunction", err)
 	}
-	err = fm.SetNodeFromConfig(context.Background(), node("b", NodeFunction{Name: "x"}))
+	err = fm.SetNodeFromConfig(context.Background(), node("b", FunctionSchema{Name: "x"}))
 	if !errors.Is(err, ErrInvalidFunction) {
 		t.Errorf("function with no handler = %v, want ErrInvalidFunction", err)
 	}
 }
 
-func TestNodeFunctionStaysAndAnswers(t *testing.T) {
+func TestFunctionSchemaStaysAndAnswers(t *testing.T) {
 	fm, enq := newManager(t)
 	if err := fm.Initialize(context.Background(), node("first",
-		NodeFunction{Name: "note", Handler: stay})); err != nil {
+		FunctionSchema{Name: "note", Handler: stay})); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
 
@@ -535,7 +535,7 @@ func TestNoResponseStaysSilentAndDoesNotTransition(t *testing.T) {
 		return "playing", NoResponse, nil
 	}
 	if err := fm.Initialize(context.Background(), node("first",
-		NodeFunction{Name: "play", Handler: play})); err != nil {
+		FunctionSchema{Name: "play", Handler: play})); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
 	h := advertisedHandler(t, enq.frames(), "play")
@@ -566,13 +566,13 @@ func TestNoResponseStaysSilentAndDoesNotTransition(t *testing.T) {
 
 func TestEdgeFunctionDefersTheTransition(t *testing.T) {
 	fm, enq := newManager(t)
-	next := node("second", NodeFunction{Name: "stay", Handler: stay})
+	next := node("second", FunctionSchema{Name: "stay", Handler: stay})
 	next.RoleMessage = "second persona"
 	advance := func(_ context.Context, _ json.RawMessage, _ *FlowManager) (string, *NodeConfig, error) {
 		return "", next, nil
 	}
 	if err := fm.Initialize(context.Background(), node("first",
-		NodeFunction{Name: "advance", Handler: advance})); err != nil {
+		FunctionSchema{Name: "advance", Handler: advance})); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
 	h := advertisedHandler(t, enq.frames(), "advance")
@@ -623,7 +623,7 @@ func TestTransitionRunsOnlyOnce(t *testing.T) {
 		return "done", next, nil
 	}
 	if err := fm.Initialize(context.Background(), node("first",
-		NodeFunction{Name: "advance", Handler: advance})); err != nil {
+		FunctionSchema{Name: "advance", Handler: advance})); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
 	_, props, err := call(t, advertisedHandler(t, enq.frames(), "advance"))
@@ -651,7 +651,7 @@ func TestFailingHandlerAnswersTheModel(t *testing.T) {
 		return "", nil, errTestHandler
 	}
 	if err := fm.Initialize(context.Background(), node("first",
-		NodeFunction{Name: "boom", Handler: boom})); err != nil {
+		FunctionSchema{Name: "boom", Handler: boom})); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
 
@@ -1090,11 +1090,11 @@ func TestRedeclaredFunctionRebindsTheNewHandler(t *testing.T) {
 		}
 	}
 	if err := fm.Initialize(context.Background(),
-		node("a", NodeFunction{Name: "go", Description: "A's go", Handler: handler("A")})); err != nil {
+		node("a", FunctionSchema{Name: "go", Description: "A's go", Handler: handler("A")})); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
 	if err := fm.SetNodeFromConfig(context.Background(),
-		node("b", NodeFunction{Name: "go", Description: "B's go", Handler: handler("B")})); err != nil {
+		node("b", FunctionSchema{Name: "go", Description: "B's go", Handler: handler("B")})); err != nil {
 		t.Fatalf("SetNodeFromConfig: %v", err)
 	}
 

@@ -15,7 +15,7 @@ import (
 // The business logic, mockReservationSystem, knows nothing about the flow. It
 // answers questions about tables in whatever shape suits it.
 //
-// The tools are thin shims over that logic. Each is a NodeFunction that
+// The tools are thin shims over that logic. Each is a FunctionSchema that
 // carries its own description and parameters. A tool calls the business logic,
 // then reports the outcome as a field of its result, and returns
 // flows.TransitionInYAML in the next-node slot. It never chooses the next node.
@@ -87,7 +87,7 @@ type timeResult struct {
 // flow.yaml.
 func handlers() flows.Handlers {
 	return flows.Handlers{
-		"collect_party_size": flows.NodeFunction{
+		"collect_party_size": flows.FunctionSchema{
 			Name:        "collect_party_size",
 			Description: "Record the number of people in the party.",
 			Properties: map[string]any{
@@ -97,7 +97,7 @@ func handlers() flows.Handlers {
 			Required: []string{"size"},
 			Handler:  collectPartySize,
 		},
-		"check_availability": flows.NodeFunction{
+		"check_availability": flows.FunctionSchema{
 			Name:        "check_availability",
 			Description: "Check availability for requested time.",
 			Properties: map[string]any{

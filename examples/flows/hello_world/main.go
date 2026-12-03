@@ -61,7 +61,7 @@ func createInitialNode() *flows.NodeConfig {
 			Text: "Say 'Hello world' and ask what is the user's favorite color. Wait for the user to " +
 				"answer; call record_favorite_color only with the color they tell you.",
 		}},
-		Functions: []flows.NodeFunction{{
+		Functions: []flows.FunctionSchema{{
 			Name: "record_favorite_color",
 			Description: "Record the color the user said is their favorite.\n\n" +
 				"Here \"record\" means print to the console, but any logic could go here:\n" +

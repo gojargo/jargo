@@ -106,7 +106,7 @@ Parameters:
         When omitted, an unmatched value stays on the current node.`
 	schemaDescriptionFunction = `A tool offered at a node.
 
-Ordinarily the entry names a NodeFunction in the handlers a Flow is
+Ordinarily the entry names a FunctionSchema in the handlers a Flow is
 built with, and the tool's description and parameters come from that
 function. A transition_only entry is defined entirely here instead: it
 takes no parameters, runs no code, and moves the conversation to
@@ -114,12 +114,12 @@ transition_to when the LLM calls it.
 
 Parameters:
     name: The tool's name, as the LLM sees it. For an ordinary entry,
-        also the name of the NodeFunction in the handlers.
+        also the name of the FunctionSchema in the handlers.
     transition_only: Whether the tool is defined here rather than in
         code. Requires description and a transition_to that names a
         node.
     description: What the tool is for, for the LLM. Only a
-        transition_only entry has one; a NodeFunction carries its own.
+        transition_only entry has one; a FunctionSchema carries its own.
     transition_to: Node to transition to after the tool completes, or
         a Branch. Omitted for tools that stay on the current node.
         Inside a subflow a target may also be return; see "Subflows"

@@ -19,13 +19,13 @@ type startInterviewResult struct {
 
 // handlers is the code behind the podcast interview flow defined in flow.yaml.
 //
-// Each tool is a NodeFunction that carries its own description and parameters.
+// Each tool is a FunctionSchema that carries its own description and parameters.
 // None of them chooses the next node. They return flows.TransitionInYAML in the
 // next-node slot and the flow config decides where each one leads, including
 // the interview node's transition back to itself.
 func handlers() flows.Handlers {
 	return flows.Handlers{
-		"proceed_to_topic": flows.NodeFunction{
+		"proceed_to_topic": flows.FunctionSchema{
 			Name:        "proceed_to_topic",
 			Description: "Use after the guest has introduced themselves.",
 			Properties: map[string]any{
@@ -37,7 +37,7 @@ func handlers() flows.Handlers {
 			Required: []string{"guest_summary"},
 			Handler:  proceedToTopic,
 		},
-		"start_interview": flows.NodeFunction{
+		"start_interview": flows.FunctionSchema{
 			Name:        "start_interview",
 			Description: "Use this when the guest has shared a clear topic they want to explore.",
 			Properties: map[string]any{

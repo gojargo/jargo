@@ -121,10 +121,10 @@ func (c ContextStrategyConfig) Validate() error {
 	return nil
 }
 
-// NodeFunction is a tool offered to the model at a node. It pairs the schema the
-// model sees with the handler that runs when the model calls it, and with the
-// options the call runs under.
-type NodeFunction struct {
+// FunctionSchema is a tool offered to the model, at a node or across the whole
+// flow. It pairs the schema the model sees with the handler that runs when the
+// model calls it, and with the options the call runs under.
+type FunctionSchema struct {
 	// Name is the tool name the model calls. It must be unique within a node and
 	// is required.
 	Name string
@@ -155,7 +155,7 @@ type NodeFunction struct {
 // parameters renders the function's arguments as the JSON Schema object a tool
 // advertises. A function with no properties advertises an empty object, which
 // is how a tool that takes no arguments is described.
-func (f NodeFunction) parameters() (json.RawMessage, error) {
+func (f FunctionSchema) parameters() (json.RawMessage, error) {
 	props := f.Properties
 	if props == nil {
 		props = map[string]any{}
@@ -174,7 +174,7 @@ func (f NodeFunction) parameters() (json.RawMessage, error) {
 // cancelOnInterruption returns the call option this function registers with. A
 // flow function defaults to surviving an interruption, which is not the LLM
 // service's own default, so the flow default is stated rather than left out.
-func (f NodeFunction) cancelOnInterruption() *bool {
+func (f FunctionSchema) cancelOnInterruption() *bool {
 	if f.CancelOnInterruption != nil {
 		return f.CancelOnInterruption
 	}
@@ -204,7 +204,7 @@ type NodeConfig struct {
 	// Functions are the tools available at this node. A function whose handler
 	// returns a next node is an edge that transitions the flow; one that returns
 	// no next node only gathers data.
-	Functions []NodeFunction
+	Functions []FunctionSchema
 	// PreActions run before the node's context is applied, so what they say is
 	// spoken ahead of anything the node generates.
 	PreActions []ActionConfig

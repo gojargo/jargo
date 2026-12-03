@@ -143,7 +143,7 @@ func chooseSushi(context.Context, json.RawMessage, *flows.FlowManager) (string, 
 
 // createInitialNode creates the initial node for food type selection.
 func createInitialNode() *flows.NodeConfig {
-	choosePizzaFunc := flows.NodeFunction{
+	choosePizzaFunc := flows.FunctionSchema{
 		Name:        "choose_pizza",
 		Handler:     choosePizza,
 		Description: "User wants to order pizza. Let's get that order started.",
@@ -151,7 +151,7 @@ func createInitialNode() *flows.NodeConfig {
 		Required:    []string{},
 	}
 
-	chooseSushiFunc := flows.NodeFunction{
+	chooseSushiFunc := flows.FunctionSchema{
 		Name:        "choose_sushi",
 		Handler:     chooseSushi,
 		Description: "User wants to order sushi. Let's get that order started.",
@@ -175,7 +175,7 @@ func createInitialNode() *flows.NodeConfig {
 			Type:    "function",
 			Handler: checkKitchenStatus,
 		}},
-		Functions: []flows.NodeFunction{choosePizzaFunc, chooseSushiFunc},
+		Functions: []flows.FunctionSchema{choosePizzaFunc, chooseSushiFunc},
 	}
 }
 
@@ -217,7 +217,7 @@ func createPizzaNode() *flows.NodeConfig {
 	// strict enum constraints on size and type, and in the sushi node a numeric
 	// minimum and maximum on the roll count) that a derived schema could only
 	// describe in prose.
-	selectPizzaFunc := flows.NodeFunction{
+	selectPizzaFunc := flows.FunctionSchema{
 		Name:        "select_pizza_order",
 		Handler:     selectPizzaOrder,
 		Description: "Record the pizza order details",
@@ -255,7 +255,7 @@ Pricing:
 
 Remember to be friendly and casual.`,
 		}},
-		Functions: []flows.NodeFunction{selectPizzaFunc},
+		Functions: []flows.FunctionSchema{selectPizzaFunc},
 	}
 }
 
@@ -289,7 +289,7 @@ func selectSushiOrder(
 
 // createSushiNode creates the sushi ordering node.
 func createSushiNode() *flows.NodeConfig {
-	selectSushiFunc := flows.NodeFunction{
+	selectSushiFunc := flows.FunctionSchema{
 		Name:        "select_sushi_order",
 		Handler:     selectSushiOrder,
 		Description: "Record the sushi order details",
@@ -326,7 +326,7 @@ Pricing:
 
 Remember to be friendly and casual.`,
 		}},
-		Functions: []flows.NodeFunction{selectSushiFunc},
+		Functions: []flows.FunctionSchema{selectSushiFunc},
 	}
 }
 
@@ -342,7 +342,7 @@ func reviseOrder(context.Context, json.RawMessage, *flows.FlowManager) (string, 
 
 // createConfirmationNode creates the order confirmation node.
 func createConfirmationNode() *flows.NodeConfig {
-	completeOrderFunc := flows.NodeFunction{
+	completeOrderFunc := flows.FunctionSchema{
 		Name:        "complete_order",
 		Handler:     completeOrder,
 		Description: "User confirms the order is correct",
@@ -350,7 +350,7 @@ func createConfirmationNode() *flows.NodeConfig {
 		Required:    []string{},
 	}
 
-	reviseOrderFunc := flows.NodeFunction{
+	reviseOrderFunc := flows.FunctionSchema{
 		Name:        "revise_order",
 		Handler:     reviseOrder,
 		Description: "User wants to make changes to their order",
@@ -369,7 +369,7 @@ func createConfirmationNode() *flows.NodeConfig {
 
 Be friendly and clear when reading back the order details.`,
 		}},
-		Functions: []flows.NodeFunction{completeOrderFunc, reviseOrderFunc},
+		Functions: []flows.FunctionSchema{completeOrderFunc, reviseOrderFunc},
 	}
 }
 
@@ -446,7 +446,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 	r.AddWorkers(ctx, worker)
 
 	// The "global" function available at every node.
-	getDeliveryEstimateFunc := flows.NodeFunction{
+	getDeliveryEstimateFunc := flows.FunctionSchema{
 		Name:        "get_delivery_estimate",
 		Handler:     getDeliveryEstimate,
 		Description: "Get a delivery estimate for the current order",
@@ -459,7 +459,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 		Worker:          worker,
 		Aggregators:     agg,
 		LLM:             model,
-		GlobalFunctions: []flows.NodeFunction{getDeliveryEstimateFunc},
+		GlobalFunctions: []flows.FunctionSchema{getDeliveryEstimateFunc},
 	})
 	if err != nil {
 		return err

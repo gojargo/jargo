@@ -26,7 +26,7 @@ func builtInAction(actionType string) bool {
 
 // FlowConfig is a conversation flow described as data: the nodes, what each one
 // says, which tools each node offers, and where each tool leads. It contains no
-// code. Every tool a node references is a NodeFunction that lives in the
+// code. Every tool a node references is a FunctionSchema that lives in the
 // application's code and is resolved by name when the config is joined to the
 // application's handlers with NewFlow. The exception is a transition_only
 // function, which does nothing but move the conversation to another node: the
@@ -221,20 +221,20 @@ func (t FlowConfigTransition) MarshalJSON() ([]byte, error) {
 
 // FlowConfigFunction is a tool offered at a node.
 //
-// Ordinarily the entry names a NodeFunction in the handlers a Flow is built
+// Ordinarily the entry names a FunctionSchema in the handlers a Flow is built
 // with, and the tool's description and parameters come from that function. A
 // transition_only entry is defined entirely here instead: it takes no
 // parameters, runs no code, and moves the conversation to TransitionTo when the
 // LLM calls it.
 type FlowConfigFunction struct {
 	// Name is the tool's name, as the LLM sees it. For an ordinary entry, it is
-	// also the name of the NodeFunction in the handlers.
+	// also the name of the FunctionSchema in the handlers.
 	Name string `json:"name"`
 	// TransitionOnly says the tool is defined here rather than in code. It
 	// requires a Description and a TransitionTo that names a node.
 	TransitionOnly bool `json:"transition_only,omitempty"`
 	// Description is what the tool is for, for the LLM. Only a transition_only
-	// entry has one; a NodeFunction carries its own.
+	// entry has one; a FunctionSchema carries its own.
 	Description string `json:"description,omitempty"`
 	// TransitionTo is the node to transition to after the tool completes, or a
 	// branch. It is left zero for tools that stay on the current node.

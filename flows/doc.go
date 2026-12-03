@@ -46,7 +46,7 @@
 // A flow can also be described as data. A FlowConfig, loaded from YAML or JSON,
 // holds the nodes, what each one says, which tools it offers and where each
 // tool leads, and NewFlow joins it to the application's handlers: the
-// NodeFunctions and ActionHandlers the config refers to by name. The resulting
+// FunctionSchemas and ActionHandlers the config refers to by name. The resulting
 // Flow hands ready-made nodes to the FlowManager. A tool of a configured flow
 // returns TransitionInYAML in its next-node slot and the config decides where
 // the conversation goes, by a fixed target or by a field of the tool's result.

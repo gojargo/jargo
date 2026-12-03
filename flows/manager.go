@@ -90,7 +90,7 @@ type Config struct {
 	// Nil appends, keeping everything said so far.
 	ContextStrategy *ContextStrategyConfig
 	// GlobalFunctions are offered at every node, ahead of the node's own.
-	GlobalFunctions []NodeFunction
+	GlobalFunctions []FunctionSchema
 }
 
 // FlowManager drives a conversation through a graph of nodes.
@@ -124,7 +124,7 @@ type FlowManager struct {
 	aggs      *aggregators.Pair
 	llm       Inferencer
 	strategy  ContextStrategyConfig
-	globals   []NodeFunction
+	globals   []FunctionSchema
 	actions   *actionManager
 	adapter   summaryAdapter
 
@@ -584,7 +584,7 @@ func (fm *FlowManager) stateValue(path string) (string, bool) {
 func (fm *FlowManager) nodeTools(
 	node *NodeConfig,
 ) ([]frames.Tool, map[string]bool, map[string]map[string]any, error) {
-	all := make([]NodeFunction, 0, len(fm.globals)+len(node.Functions))
+	all := make([]FunctionSchema, 0, len(fm.globals)+len(node.Functions))
 	all = append(all, fm.globals...)
 	all = append(all, node.Functions...)
 
@@ -705,7 +705,7 @@ func (fm *FlowManager) summarize(ctx context.Context, prompt string) (string, bo
 // It runs the function, reports what it produced, and says what should happen
 // next: answer from the result, stay silent, or transition once the turn's calls
 // have all reported.
-func (fm *FlowManager) transitionFunc(fn NodeFunction) llm.FunctionCallHandler {
+func (fm *FlowManager) transitionFunc(fn FunctionSchema) llm.FunctionCallHandler {
 	return func(ctx context.Context, params llm.FunctionCallParams) error {
 		slog.DebugContext(ctx, "flows: function called", "function", fn.Name)
 
@@ -813,7 +813,7 @@ func validateNode(id string, node *NodeConfig) error {
 }
 
 // validateFunction checks that a function can be offered.
-func validateFunction(fn NodeFunction) error {
+func validateFunction(fn FunctionSchema) error {
 	switch {
 	case fn.Name == "":
 		return errf(ErrInvalidFunction, "function has no name")

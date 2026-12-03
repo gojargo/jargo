@@ -610,7 +610,7 @@ func TestConfigDuplicateGlobalFunction(t *testing.T) {
 	assertInvalid(t, data, "duplicate function 'f' in global_functions")
 }
 
-func TestConfigNodeFunctionCollidesWithGlobal(t *testing.T) {
+func TestConfigFunctionSchemaCollidesWithGlobal(t *testing.T) {
 	data := minimalConfig()
 	data["global_functions"] = []any{dict{"name": "f"}}
 	dig(t, data, "nodes", "a")["functions"] = []any{dict{"name": "f"}}

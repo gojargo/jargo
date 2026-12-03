@@ -155,7 +155,7 @@ func startNode() *flows.NodeConfig {
 			Role: frames.RoleUser,
 			Text: "Greet the customer in one sentence and ask whether they are ready to order.",
 		}},
-		Functions: []flows.NodeFunction{{
+		Functions: []flows.FunctionSchema{{
 			Name:        "start_order",
 			Description: "The customer is ready to place their order.",
 			Handler:     startOrder,
@@ -172,7 +172,7 @@ func orderNode() *flows.NodeConfig {
 			Text: "Ask which drink the customer would like, then what size. Ask one question at a " +
 				"time. When you have both, call the record_order tool.",
 		}},
-		Functions: []flows.NodeFunction{{
+		Functions: []flows.FunctionSchema{{
 			Name:        "record_order",
 			Description: "Record the order once the drink and size are known.",
 			Properties: map[string]any{

@@ -22,6 +22,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** `flows.NodeFunction` is renamed `flows.FunctionSchema`. The
+  type describes global functions as well as a node's, and the new name is
+  the one the concept goes by elsewhere.
 - **Breaking:** `flows.Config` takes the pipeline worker as `Worker`, which is
   required, in place of `Enqueuer` and `Watcher`; the `flows.Enqueuer` and
   `flows.Watcher` interfaces are replaced by `flows.Worker`, which

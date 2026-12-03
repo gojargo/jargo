@@ -33,7 +33,7 @@ func managerWithEntered(t *testing.T, opts ...func(*Config)) (*FlowManager, *fak
 }
 
 // taskNode is a node whose task message is its name.
-func taskNode(name string, fns ...NodeFunction) *NodeConfig {
+func taskNode(name string, fns ...FunctionSchema) *NodeConfig {
 	return &NodeConfig{
 		Name:         name,
 		TaskMessages: []frames.Message{{Role: frames.RoleDeveloper, Text: name}},
@@ -48,8 +48,8 @@ func withMetadata(n *NodeConfig, metadata map[string]any) *NodeConfig {
 }
 
 // edge is a function that moves the flow to next.
-func edge(name string, next *NodeConfig, metadata map[string]any) NodeFunction {
-	return NodeFunction{
+func edge(name string, next *NodeConfig, metadata map[string]any) FunctionSchema {
+	return FunctionSchema{
 		Name:        name,
 		Description: name,
 		Metadata:    metadata,
@@ -123,7 +123,7 @@ func mustSetNodeFromConfig(t *testing.T, fm *FlowManager, n *NodeConfig) {
 
 // Metadata stays out of the schema the LLM is given.
 func TestFunctionMetadataStaysOutOfTheLLMSchema(t *testing.T) {
-	fn := NodeFunction{
+	fn := FunctionSchema{
 		Name:        "n",
 		Description: "d",
 		Properties:  map[string]any{"size": map[string]any{"type": "string"}},
@@ -139,7 +139,7 @@ func TestFunctionMetadataStaysOutOfTheLLMSchema(t *testing.T) {
 	if string(params) != want {
 		t.Errorf("parameters = %s, want %s", params, want)
 	}
-	if (NodeFunction{Name: "n", Handler: stay}).Metadata != nil {
+	if (FunctionSchema{Name: "n", Handler: stay}).Metadata != nil {
 		t.Error("a function given no metadata has some")
 	}
 }
@@ -148,7 +148,7 @@ func TestFunctionMetadataStaysOutOfTheLLMSchema(t *testing.T) {
 // without it.
 func TestNodeMetadataPassesThrough(t *testing.T) {
 	fm, enq := newManager(t)
-	tagged := withMetadata(taskNode("tagged", NodeFunction{
+	tagged := withMetadata(taskNode("tagged", FunctionSchema{
 		Name:        "test_function",
 		Description: "Test function",
 		Handler:     stay,
@@ -178,7 +178,7 @@ func TestNodeMetadataPassesThrough(t *testing.T) {
 // A node built in code has nothing to decide a deferred transition.
 func TestTransitionInYAMLIsRejectedOutsideAConfiguredFlow(t *testing.T) {
 	fm, enq := newManager(t)
-	defers := NodeFunction{
+	defers := FunctionSchema{
 		Name: "defers",
 		Handler: func(context.Context, json.RawMessage, *FlowManager) (string, *NodeConfig, error) {
 			return `{"ok": true}`, TransitionInYAML, nil
@@ -359,7 +359,7 @@ func TestFunctionWithoutMetadataIsReported(t *testing.T) {
 func TestGlobalFunctionTransitionIsReported(t *testing.T) {
 	helpDesk := taskNode("help_desk")
 	fm, enq, entered := managerWithEntered(t, func(c *Config) {
-		c.GlobalFunctions = []NodeFunction{edge("get_help", helpDesk, map[string]any{"exit": "help"})}
+		c.GlobalFunctions = []FunctionSchema{edge("get_help", helpDesk, map[string]any{"exit": "help"})}
 	})
 	mustInitialize(t, fm, taskNode("start"))
 

@@ -234,7 +234,7 @@ func createInitialNode() *flows.NodeConfig {
 			Type:    "function",
 			Handler: checkKitchenStatus,
 		}},
-		Functions: []flows.NodeFunction{
+		Functions: []flows.FunctionSchema{
 			{
 				Name:        "choose_pizza",
 				Description: "User wants to order pizza. Let's get that order started.",
@@ -266,7 +266,7 @@ Pricing, for questions only:
 - Medium: $15
 - Large: $20`,
 		}},
-		Functions: []flows.NodeFunction{{
+		Functions: []flows.FunctionSchema{{
 			Name:        "select_pizza_order",
 			Description: "Record the pizza order details.",
 			Properties: map[string]any{
@@ -297,7 +297,7 @@ func createSushiNode() *flows.NodeConfig {
 Pricing, for questions only:
 - $8 per roll`,
 		}},
-		Functions: []flows.NodeFunction{{
+		Functions: []flows.FunctionSchema{{
 			Name:        "select_sushi_order",
 			Description: "Record the sushi order details.",
 			Properties: map[string]any{
@@ -329,7 +329,7 @@ func createConfirmationNode() *flows.NodeConfig {
 - Use complete_order when the user confirms the order is correct and has no open question
 - Use revise_order if they want to change something`,
 		}},
-		Functions: []flows.NodeFunction{
+		Functions: []flows.FunctionSchema{
 			{
 				Name:        "complete_order",
 				Description: "User confirms the order is correct.",
@@ -411,7 +411,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 		Worker:      worker,
 		Aggregators: agg,
 		LLM:         model,
-		GlobalFunctions: []flows.NodeFunction{{
+		GlobalFunctions: []flows.FunctionSchema{{
 			Name:        "get_delivery_estimate",
 			Description: "Provide delivery estimate information.",
 			Handler:     getDeliveryEstimate,
