@@ -335,6 +335,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   Interactions sends it as an `audio` content item.
 - **An eval context keeps its audio parts.** The eval serializer reads an
   `input_audio` part of an `eval-context` message; it was dropped.
+- **The conversation token estimate counts audio.**
+  `align.EstimateContextTokens` counts 32 tokens a second of an `input_audio`
+  part, its duration read from the byte rate in its WAV header whatever its
+  format says; a part that is not a readable WAV counts nothing.
 
 ### Changed
 

@@ -1,6 +1,9 @@
 package align
 
 import (
+	"encoding/base64"
+	"encoding/binary"
+	"slices"
 	"strings"
 	"testing"
 
@@ -72,6 +75,78 @@ func TestEstimateContextTokens(t *testing.T) {
 	total := EstimateContextTokens(convo)
 	if total <= 30 || total >= 50 {
 		t.Errorf("EstimateContextTokens = %d, want between 30 and 50 exclusive", total)
+	}
+}
+
+// audioMessage builds an audio message of the given duration, as
+// CreateAudioMessage builds one.
+func audioMessage(t *testing.T, seconds, sampleRate, numChannels int) frames.Message {
+	t.Helper()
+	audio := make([]byte, seconds*sampleRate*numChannels*2)
+	m, err := frames.CreateAudioMessage("", []frames.AudioFrame{
+		frames.NewInputAudioRawFrame(audio, sampleRate, numChannels),
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// audioPartMessage builds a user message holding one audio part.
+func audioPartMessage(audio frames.ContentInputAudio) frames.Message {
+	return frames.Message{Role: frames.RoleUser, Content: []frames.ContentPart{
+		{Type: frames.ContentPartInputAudio, InputAudio: audio},
+	}}
+}
+
+func TestEstimateContextTokensAudioByDuration(t *testing.T) {
+	estimate := func(m frames.Message) int { return EstimateContextTokens(contextOf(m)) }
+
+	// 10 of overhead and 3 for the "Audio follows" label, then the audio.
+	if got, want := estimate(audioMessage(t, 10, 16000, 1)), 13+10*audioTokensPerSecond; got != want {
+		t.Errorf("10 s of audio = %d, want %d", got, want)
+	}
+	if got, want := estimate(audioMessage(t, 30, 16000, 1))-estimate(audioMessage(t, 5, 16000, 1)),
+		25*audioTokensPerSecond; got != want {
+		t.Errorf("30 s less 5 s of audio = %d, want %d", got, want)
+	}
+	// Sample rate and channel count change the size, not the duration.
+	if got, want := estimate(audioMessage(t, 10, 48000, 2)), estimate(audioMessage(t, 10, 16000, 1)); got != want {
+		t.Errorf("10 s of 48 kHz stereo = %d, want %d as at 16 kHz mono", got, want)
+	}
+}
+
+func TestEstimateContextTokensAudioByteRateFromWAVHeader(t *testing.T) {
+	le32 := func(v uint32) []byte { return binary.LittleEndian.AppendUint32(nil, v) }
+	le16 := func(v uint16) []byte { return binary.LittleEndian.AppendUint16(nil, v) }
+	// 10 s of 8 kHz mu-law, after an odd-sized chunk.
+	info := slices.Concat([]byte("LIST"), le32(5), []byte("INFO\x00\x00"))
+	fmtChunk := slices.Concat([]byte("fmt "), le32(16), le16(7), le16(1), le32(8000), le32(8000), le16(1), le16(8))
+	data := make([]byte, 80000)
+	body := slices.Concat([]byte("WAVE"), info, fmtChunk, []byte("data"), le32(uint32(len(data))), data)
+	wav := slices.Concat([]byte("RIFF"), le32(uint32(len(body))), body)
+	m := audioPartMessage(frames.ContentInputAudio{Data: base64.StdEncoding.EncodeToString(wav), Format: "mp3"})
+
+	if got, want := EstimateContextTokens(contextOf(m)), 10+10*audioTokensPerSecond; got != want {
+		t.Errorf("tokens = %d, want %d", got, want)
+	}
+}
+
+func TestEstimateContextTokensMalformedAudio(t *testing.T) {
+	le32 := func(v uint32) []byte { return binary.LittleEndian.AppendUint32(nil, v) }
+	le16 := func(v uint16) []byte { return binary.LittleEndian.AppendUint16(nil, v) }
+	truncatedFmt := base64.StdEncoding.EncodeToString([]byte("RIFF\x0c\x00\x00\x00WAVEfmt \x10\x00\x00\x00"))
+	fmtZeroRate := slices.Concat([]byte("fmt "), le32(16), le16(1), le16(1), le32(0), le32(0), le16(2), le16(16))
+	riffZeroRate := base64.StdEncoding.EncodeToString(slices.Concat([]byte("RIFF\x1c\x00\x00\x00WAVE"), fmtZeroRate))
+	for name, audio := range map[string]frames.ContentInputAudio{
+		"none":           {},
+		"not base64":     {Data: "éééé"},
+		"truncated fmt":  {Data: truncatedFmt},
+		"zero byte rate": {Data: riffZeroRate},
+	} {
+		if got := EstimateContextTokens(contextOf(audioPartMessage(audio))); got != 10 {
+			t.Errorf("%s: tokens = %d, want only the message overhead", name, got)
+		}
 	}
 }
 
