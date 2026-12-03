@@ -454,6 +454,15 @@ func statusError(resp *http.Response) error {
 	return errclass.NewHTTPStatusError(resp.StatusCode, fmt.Errorf("%w %d: %s", errStatus, resp.StatusCode, msg))
 }
 
+// IsPayloadError implements llm.PayloadErrorClassifier. The API refuses a bad
+// request (an unsupported MIME type, corrupt bytes) with a 400 that does not say
+// which field it refused, and that 400 is a refusal of what the request
+// carried.
+func (s *LLMService) IsPayloadError(err error) bool {
+	status, ok := errclass.ExtractHTTPStatusCode(err)
+	return ok && status == http.StatusBadRequest
+}
+
 // event is the subset of a streamed Interactions event the service reads.
 type event struct {
 	EventType string `json:"event_type"` //nolint:tagliatelle // Interactions API field
