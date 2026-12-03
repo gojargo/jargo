@@ -36,7 +36,8 @@ type SystemMessage interface {
 }
 
 // LocalMessage is a message that stays on this bus and is never forwarded to a
-// remote one.
+// remote one. A message type becomes one by embedding [LocalMixin] alongside its
+// band base.
 type LocalMessage interface {
 	Message
 	isLocalMessage()
@@ -68,10 +69,17 @@ type BaseSystemMessage struct{ BaseMessage }
 
 func (m *BaseSystemMessage) isSystemMessage() {}
 
-// localMixin is embedded by a message that never leaves this process.
-type localMixin struct{}
+// LocalMixin is embedded by a message that never leaves this process, typically
+// because it carries an object a remote bus could not serialize:
+//
+//	type MyMessage struct {
+//		bus.BaseDataMessage
+//		bus.LocalMixin
+//		Handle *Resource
+//	}
+type LocalMixin struct{}
 
-func (localMixin) isLocalMessage() {}
+func (LocalMixin) isLocalMessage() {}
 
 // FrameMessage carries a pipeline frame between workers, which is how a worker
 // bridged into another's pipeline exchanges work with it.
@@ -154,7 +162,7 @@ type CancelWorkerMessage struct {
 // runner that receives it.
 type AddWorkerMessage struct {
 	BaseSystemMessage
-	localMixin
+	LocalMixin
 	// Worker is the worker to manage.
 	Worker any
 }
@@ -195,7 +203,7 @@ type WorkerErrorMessage struct {
 // WorkerLocalErrorMessage reports a worker that failed, to this process only.
 type WorkerLocalErrorMessage struct {
 	BaseSystemMessage
-	localMixin
+	LocalMixin
 	// Error describes the failure.
 	Error string
 }

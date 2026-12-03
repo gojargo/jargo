@@ -297,6 +297,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `voice-plivo-http`.
 - **`wsutil.Conn.ResponseHeader`** gives the header of the response that
   accepted the handshake, where a provider names the session it opened.
+- **`bus.LocalMixin`** (bus, experimental) makes a message type of the
+  application's own local: embedded alongside its band base, it keeps the
+  message on the local bus, so a network bus and a proxy never forward it. Only
+  the bus's own messages could be local before.
 
 ### Changed
 

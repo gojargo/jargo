@@ -465,6 +465,40 @@ func TestLocalMessageSkipsTheTransport(t *testing.T) {
 	}
 }
 
+// appLocalMessage is a local message defined outside package bus.
+type appLocalMessage struct {
+	bus.BaseDataMessage
+	bus.LocalMixin
+	handle *sync.Mutex
+}
+
+// A message type of the application's own embedding LocalMixin stays on the
+// local bus, keeping the in-memory object it carries.
+func TestApplicationLocalMessageSkipsTheTransport(t *testing.T) {
+	published := 0
+	tb := &transportBus{onPublish: func() { published++ }}
+	tb.Bus = bus.New(tb)
+
+	sub := newCollector()
+	tb.Subscribe(sub)
+	start(t, tb)
+	defer tb.Stop()
+
+	local := &appLocalMessage{handle: &sync.Mutex{}}
+	local.From = "worker"
+	tb.Send(t.Context(), local)
+
+	if !sub.awaitCount(1) {
+		t.Fatal("the local message never reached the subscriber")
+	}
+	if published != 0 {
+		t.Errorf("the local message went to the transport %d times, want 0", published)
+	}
+	if got, ok := sub.received()[0].(*appLocalMessage); !ok || got.handle != local.handle {
+		t.Errorf("the subscriber received %v, want the message sent", sub.received()[0])
+	}
+}
+
 // starter is a bus that can be started.
 type starter interface {
 	Start(ctx context.Context) error
