@@ -92,6 +92,9 @@ type Loop struct {
 	// when it last did. The watchdog tells one stall from the next by them.
 	grants uint64
 	since  time.Time
+	// watching is set once the watchdog has started, which it does when a task
+	// first takes the loop.
+	watching bool
 
 	stopOnce sync.Once
 	stop     chan struct{}
@@ -102,6 +105,9 @@ type Loop struct {
 const DefaultStallTimeout = 100 * time.Millisecond
 
 // New returns a loop. Call [Loop.Close] when the session is over.
+//
+// The stall watchdog starts when a task first takes the loop, so a loop no task
+// ever uses runs nothing in the background.
 func New(cfg Config) *Loop {
 	if cfg.StallTimeout == 0 {
 		cfg.StallTimeout = DefaultStallTimeout
@@ -109,7 +115,6 @@ func New(cfg Config) *Loop {
 	l := &Loop{cfg: cfg}
 	if cfg.StallTimeout > 0 {
 		l.stop = make(chan struct{})
-		go l.watch()
 	}
 	return l
 }
@@ -264,5 +269,9 @@ func (l *Loop) noteGrant() {
 	l.grants++
 	if l.cfg.StallTimeout > 0 {
 		l.since = time.Now()
+		if !l.watching {
+			l.watching = true
+			go l.watch()
+		}
 	}
 }
