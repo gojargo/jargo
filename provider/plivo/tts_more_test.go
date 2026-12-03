@@ -80,7 +80,6 @@ func uninterruptibleSpeech(text string) *frames.TTSSpeakFrame {
 }
 
 func TestAPIIDIsLogged(t *testing.T) {
-	t.Parallel()
 	logged := captureLogs(t)
 	p := newFakePlivo(t)
 	svc, _ := newTestTTS(p, TTSConfig{ClientRef: "call-42"})

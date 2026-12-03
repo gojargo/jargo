@@ -165,7 +165,6 @@ func TestHTTPTTSSettingsInBody(t *testing.T) {
 
 // A rate HeyGen doesn't offer requests 24 kHz, warns once and resamples.
 func TestHTTPTTSUnsupportedSampleRateIsResampled(t *testing.T) {
-	t.Parallel()
 	server := newHTTPServer(t, make([]byte, 48000), http.StatusOK, "")
 	logs := captureWarnings(t)
 

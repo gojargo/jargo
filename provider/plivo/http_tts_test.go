@@ -92,7 +92,6 @@ func newTestHTTPTTS(b *fakeBatch, cfg HTTPTTSConfig) *HTTPTTSService {
 }
 
 func TestBatchRequestPostsTheTextAndSettings(t *testing.T) {
-	t.Parallel()
 	logged := captureLogs(t)
 	fake := &fakeBatch{}
 	svc := newTestHTTPTTS(fake, HTTPTTSConfig{ClientRef: "call-42", SampleRate: 16000})

@@ -150,7 +150,6 @@ func TestDisabledCompressionAndEmptyVADAreLeftOut(t *testing.T) {
 // A settings update is stored, so the next session opens with it, and reported
 // as not applied to the session already open.
 func TestASettingsUpdateIsStoredAndReportedAsNotApplied(t *testing.T) {
-	t.Parallel()
 	var buf bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
@@ -175,7 +174,6 @@ func TestASettingsUpdateIsStoredAndReportedAsNotApplied(t *testing.T) {
 
 // Asking for the text modality is reported, since recent models may refuse it.
 func TestTheTextModalityIsReported(t *testing.T) {
-	t.Parallel()
 	var buf bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))

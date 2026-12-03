@@ -60,7 +60,6 @@ func recordLogs(t *testing.T) *logRecorder {
 
 // A server log is logged at its own level.
 func TestAServerLogIsLoggedAtItsOwnLevel(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct{ level, want string }{
 		{"debug", "DEBUG gradium debug: m"},
 		{"info", "INFO gradium info: m"},
@@ -82,7 +81,6 @@ func TestAServerLogIsLoggedAtItsOwnLevel(t *testing.T) {
 
 // A log that comes before ready is logged, and the connection still completes.
 func TestSTTAsksForServerLogsOnlyWhenEnabled(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		level LogLevel
 		want  any
@@ -113,7 +111,6 @@ func TestSTTAsksForServerLogsOnlyWhenEnabled(t *testing.T) {
 
 // The STT logs a server log received during the session.
 func TestSTTLogsAServerLogReceivedDuringTheSession(t *testing.T) {
-	t.Parallel()
 	rec := recordLogs(t)
 	s := newTestStream()
 	s.feed(sttMessage{Type: msgLog, Level: "warning", Message: "unused json_config keys: tmep"}, text("hello"))
@@ -146,7 +143,6 @@ func TestTTSAsksForServerLogsOnlyWhenEnabled(t *testing.T) {
 
 // The log is logged, raises no error and pushes no frame: the request goes on.
 func TestTTSLogsAServerLogReceivedDuringTheSession(t *testing.T) {
-	t.Parallel()
 	rec := recordLogs(t)
 	endpoint, url := newTTSEndpoint(t, serverLog(), ttsAudio([]byte{9, 9}))
 	svc, _ := testTTS(url)

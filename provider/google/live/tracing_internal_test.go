@@ -60,7 +60,6 @@ func spansNamed(rec *tracetest.SpanRecorder, name string) []map[string]string {
 }
 
 func TestSetupSpanRecordsToolsAndSystemInstruction(t *testing.T) {
-	t.Parallel()
 	s, rec := tracedService(t, Config{
 		Model:        "gemini-live-test",
 		Instructions: "Be brief.",
@@ -95,7 +94,6 @@ func TestSetupSpanRecordsToolsAndSystemInstruction(t *testing.T) {
 }
 
 func TestSetupSpanTracingDisabledRecordsNothing(t *testing.T) {
-	t.Parallel()
 	s, rec := tracedService(t, Config{Model: "gemini-live-test"}, false)
 
 	s.traceSetup(context.Background())
@@ -114,7 +112,6 @@ func midReply(t *testing.T, model string) (*LLMService, *tracetest.SpanRecorder)
 }
 
 func TestTurnCompleteProducesOneSpanWithUsage(t *testing.T) {
-	t.Parallel()
 	s, rec := midReply(t, "models/gemini-3.8-live")
 
 	s.handle(context.Background(), decode(t, `{"serverContent":{"turnComplete":true},"usageMetadata":{`+
@@ -147,7 +144,6 @@ func TestTurnCompleteProducesOneSpanWithUsage(t *testing.T) {
 // up. This needs usage to be reported before the turn is completed: the second
 // report lands on the reply only while it is still open.
 func TestHeldThinkingTurnSumsUsageOfEveryChunk(t *testing.T) {
-	t.Parallel()
 	s, rec := midReply(t, "models/gemini-3.8-live-extended-thinking")
 	ctx := context.Background()
 
@@ -180,7 +176,6 @@ func TestHeldThinkingTurnSumsUsageOfEveryChunk(t *testing.T) {
 // frames the service pushes, and the spans this service used to raise for it
 // are gone.
 func TestToolCallIsTracedFromThePushedFrames(t *testing.T) {
-	t.Parallel()
 	s, rec := tracedService(t, Config{Model: "gemini-live-test"}, true)
 	ctx := context.Background()
 	args := json.RawMessage(`{"city":"Rome"}`)

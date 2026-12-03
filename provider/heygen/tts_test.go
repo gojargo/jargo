@@ -765,7 +765,6 @@ func TestTTSFlushNamesOnlyAnOpenContext(t *testing.T) {
 // At a rate HeyGen doesn't offer, the socket asks for 24 kHz, warns once and
 // resamples.
 func TestTTSUnsupportedSampleRateIsResampled(t *testing.T) {
-	t.Parallel()
 	f := newFakeHeyGen(t, nil)
 	logs := captureWarnings(t)
 	svc, _ := service(f, TTSConfig{SampleRate: 11025})

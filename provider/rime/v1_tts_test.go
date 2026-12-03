@@ -448,7 +448,6 @@ func TestV1TTSRejectsNonWebsocketURLs(t *testing.T) {
 }
 
 func TestV1TTSSettingsTheModelDoesNotAcceptAreLeftOutWithAWarning(t *testing.T) {
-	t.Parallel()
 	cases := []struct {
 		url     string
 		cfg     V1TTSConfig
@@ -595,7 +594,6 @@ func TestV1TTSMistSettingsMapToTheStartRequest(t *testing.T) {
 }
 
 func TestV1TTSRuntimeSettingsApplyToTheNextContext(t *testing.T) {
-	t.Parallel()
 	warnings := captureWarnings(t)
 	_, s := testV1TTS(t, V1TTSConfig{Model: "coda", Speaker: "old"})
 

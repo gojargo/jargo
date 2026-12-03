@@ -20,7 +20,6 @@ import (
 // response names, a dated build for an alias, is what the spans after it are
 // labeled with, as the chat service does.
 func TestTheModelTheResponseNamesLabelsTheNextSpans(t *testing.T) {
-	t.Parallel()
 	rec := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
 	prev := otel.GetTracerProvider()

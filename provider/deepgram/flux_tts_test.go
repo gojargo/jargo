@@ -807,7 +807,6 @@ func TestFluxTTSVoiceUpdateFollowsTheModel(t *testing.T) {
 // A rate Flux does not synthesize is warned about when connecting, and still
 // sent.
 func TestFluxTTSUnsupportedSampleRateWarns(t *testing.T) {
-	t.Parallel()
 	var buf bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))

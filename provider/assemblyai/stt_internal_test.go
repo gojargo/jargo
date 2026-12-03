@@ -293,7 +293,6 @@ func TestLanguageCodesAreLeftOutByDefault(t *testing.T) {
 // Declaring a language and detecting one are independent on the server, so
 // setting both warns about which does what, and both are still sent.
 func TestLanguageCodeWithLanguageDetectionWarns(t *testing.T) {
-	t.Parallel()
 	detect := true
 	cfg := Config{APIKey: "k", Language: language.Spanish, LanguageDetection: &detect}
 	logs := captureWarnings(t)
@@ -315,7 +314,6 @@ func TestLanguageCodeWithLanguageDetectionWarns(t *testing.T) {
 // Declaring languages and detecting one are independent on the server, so
 // setting both warns about which does what, and both are still sent.
 func TestLanguageCodesWithLanguageDetectionWarns(t *testing.T) {
-	t.Parallel()
 	detect := true
 	cfg := Config{APIKey: "k", LanguageCodes: []language.Language{language.Spanish}, LanguageDetection: &detect}
 	logs := captureWarnings(t)
@@ -337,7 +335,6 @@ func TestLanguageCodesWithLanguageDetectionWarns(t *testing.T) {
 // The two are names for one server parameter, which binds the list and ignores
 // the single language. Setting both warns about that, and both are still sent.
 func TestLanguageCodeAndLanguageCodesTogetherWarn(t *testing.T) {
-	t.Parallel()
 	cfg := Config{
 		APIKey:        "k",
 		Language:      language.Spanish,

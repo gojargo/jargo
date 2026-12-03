@@ -69,7 +69,6 @@ func TestDeveloperRoleKept(t *testing.T) {
 // developer message at the head of the input, the instruction in the
 // instructions field. The conflict is reported, once per adapter.
 func TestContextPromptSentBesideTheInstruction(t *testing.T) {
-	t.Parallel()
 	convo := frames.NewLLMContext("You are helpful.")
 	convo.AddUserMessage("Hello")
 	warnings := capturedWarnings(t)
@@ -98,7 +97,6 @@ func TestContextPromptSentBesideTheInstruction(t *testing.T) {
 // TestContextPromptWithoutInstructionNoWarning checks a conversation's prompt
 // with no instruction for the call raises no warning: there is no conflict.
 func TestContextPromptWithoutInstructionNoWarning(t *testing.T) {
-	t.Parallel()
 	convo := frames.NewLLMContext("You are helpful.")
 	convo.AddUserMessage("Hello")
 	warnings := capturedWarnings(t)
@@ -112,7 +110,6 @@ func TestContextPromptWithoutInstructionNoWarning(t *testing.T) {
 // TestDeveloperMessageWithInstructionNoWarning checks a developer message is no
 // system prompt, so it does not conflict with the call's instruction.
 func TestDeveloperMessageWithInstructionNoWarning(t *testing.T) {
-	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddMessage(frames.Message{Role: frames.RoleDeveloper, Text: "Extra context."})
 	convo.AddUserMessage("Hello")
@@ -130,7 +127,6 @@ func TestDeveloperMessageWithInstructionNoWarning(t *testing.T) {
 // TestNonInitialSystemMessageNoWarning checks a system message said partway
 // through is converted without a warning.
 func TestNonInitialSystemMessageNoWarning(t *testing.T) {
-	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("Hello")
 	convo.AddMessage(frames.Message{Role: frames.RoleSystem, Text: "New instruction"})

@@ -218,7 +218,6 @@ func TestUseGenAIWinsOverTheAPIKey(t *testing.T) {
 }
 
 func TestWarnsForUnsupportedGeminiAPISettingsAtConstruction(t *testing.T) {
-	t.Parallel()
 	logs := captureWarnings(t)
 	newGeminiTTSSynthesizer(GeminiTTSConfig{
 		APIKey: "test-api-key", Model: "gemini-3.1-flash-tts-preview", Prompt: "Speak clearly", MultiSpeaker: true,
@@ -229,7 +228,6 @@ func TestWarnsForUnsupportedGeminiAPISettingsAtConstruction(t *testing.T) {
 }
 
 func TestNoPromptWarningForGemini38OnTheGeminiAPI(t *testing.T) {
-	t.Parallel()
 	logs := captureWarnings(t)
 	newGeminiTTSSynthesizer(GeminiTTSConfig{
 		APIKey: "test-api-key", Model: "gemini-3.8-flash-tts", Prompt: "Speak clearly", MultiSpeaker: true,
@@ -240,7 +238,6 @@ func TestNoPromptWarningForGemini38OnTheGeminiAPI(t *testing.T) {
 }
 
 func TestNoWarningForAVoiceDesignID(t *testing.T) {
-	t.Parallel()
 	logs := captureWarnings(t)
 	newGeminiTTSSynthesizer(GeminiTTSConfig{APIKey: "test-api-key", Voice: "voice_abc123"})
 	if strings.Contains(logs.String(), "not in known voices list") {
@@ -268,7 +265,6 @@ func updateGeminiSettings(t *testing.T, syn *geminiTTSSynthesizer, values map[st
 }
 
 func TestSettingsUpdateWarnsForAPromptTheGeminiAPIIgnores(t *testing.T) {
-	t.Parallel()
 	syn := newGeminiTTSSynthesizer(GeminiTTSConfig{APIKey: "test-api-key", Model: "gemini-3.1-flash-tts-preview"})
 	logs := captureWarnings(t)
 	updateGeminiSettings(t, syn, map[string]any{"prompt": "Now use a style"})
@@ -278,7 +274,6 @@ func TestSettingsUpdateWarnsForAPromptTheGeminiAPIIgnores(t *testing.T) {
 }
 
 func TestSettingsUpdateTakesAPromptOnGemini38(t *testing.T) {
-	t.Parallel()
 	syn := newGeminiTTSSynthesizer(GeminiTTSConfig{APIKey: "test-api-key", Model: "gemini-3.8-flash-tts"})
 	logs := captureWarnings(t)
 	changed := updateGeminiSettings(t, syn, map[string]any{"prompt": "Now use a style"})
@@ -303,7 +298,6 @@ func TestDefaultModelFollowsTheBackend(t *testing.T) {
 }
 
 func TestNoGeminiAPIWarningOnCloudTextToSpeech(t *testing.T) {
-	t.Parallel()
 	logs := captureWarnings(t)
 	newGeminiTTSSynthesizer(GeminiTTSConfig{Credentials: testCredentials(), Prompt: "Speak clearly", MultiSpeaker: true})
 	if strings.Contains(logs.String(), "Prompt") || strings.Contains(logs.String(), "Multi-speaker") {

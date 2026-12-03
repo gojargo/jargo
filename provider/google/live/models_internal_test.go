@@ -132,7 +132,6 @@ func TestSyncToolsBlockWhereTheModelAllowsIt(t *testing.T) {
 // waiting, which is worth saying, and worth saying once however many tools the
 // session advertises.
 func TestASyncToolThatCannotBlockIsReportedOnce(t *testing.T) {
-	t.Parallel()
 	svc := New(Config{APIKey: "k", Model: "gemini-3.8-live-extended-thinking"})
 	noop := func(ctx context.Context, p llm.FunctionCallParams) error { return p.Result(ctx, "", nil) }
 	svc.RegisterFunction("sync_tool", noop)
@@ -153,7 +152,6 @@ func TestASyncToolThatCannotBlockIsReportedOnce(t *testing.T) {
 // On a model that takes a blocking declaration the synchronous semantics are
 // restored rather than lost, so there is nothing to report.
 func TestNothingIsReportedWhenASyncToolCanBlock(t *testing.T) {
-	t.Parallel()
 	var buf bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))

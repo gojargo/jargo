@@ -148,7 +148,6 @@ func TestContextSystemOnly(t *testing.T) {
 // both are sent: OpenAI takes the prompt as a message, so an instruction can
 // supplement it rather than having to replace it.
 func TestBothSystemInstructionAndContextSystemWarns(t *testing.T) {
-	t.Parallel()
 	convo := frames.NewLLMContext("You are helpful.")
 	convo.AddUserMessage("Hello")
 	warnings := capturedWarnings(t)
@@ -171,7 +170,6 @@ func TestBothSystemInstructionAndContextSystemWarns(t *testing.T) {
 // the system prompt alone: a developer message is not one, and carries no
 // instruction to clash with.
 func TestDeveloperMessageWithInstructionDoesNotWarn(t *testing.T) {
-	t.Parallel()
 	convo := frames.NewLLMContext("")
 	convo.AddMessage(frames.Message{Role: frames.RoleDeveloper, Text: "Extra context."})
 	convo.AddUserMessage("Hello")
@@ -188,7 +186,6 @@ func TestDeveloperMessageWithInstructionDoesNotWarn(t *testing.T) {
 // TestConflictWarningFiresOnlyOnce checks the report is made once for the
 // adapter rather than on every generation of a session.
 func TestConflictWarningFiresOnlyOnce(t *testing.T) {
-	t.Parallel()
 	convo := frames.NewLLMContext("You are helpful.")
 	convo.AddUserMessage("Hello")
 	warnings := capturedWarnings(t)

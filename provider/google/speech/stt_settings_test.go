@@ -62,7 +62,6 @@ func TestNoLanguageLeavesTheLanguagesUnchanged(t *testing.T) {
 }
 
 func TestLanguageCodesAreReadWithoutLanguages(t *testing.T) {
-	t.Parallel()
 	logs := captureWarnings(t)
 	store := newSTTSettings(STTConfig{})
 	c := &sttConnector{live: store}

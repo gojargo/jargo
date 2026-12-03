@@ -173,7 +173,6 @@ func TestLanguageMapping(t *testing.T) {
 
 // A language HeyGen doesn't support logs that it isn't applied.
 func TestUnsupportedLanguageIsLogged(t *testing.T) {
-	t.Parallel()
 	logs := captureWarnings(t)
 	heygenLanguage(language.English)
 	if strings.Contains(logs(), "not applied") {

@@ -488,7 +488,6 @@ func TestGLM53TakesAReasoningEffort(t *testing.T) {
 // Sarvam's own fields while the pipeline runs, and that the next request
 // carries them.
 func TestAnUpdateAppliesSarvamsOwnSettings(t *testing.T) {
-	t.Parallel()
 	var logs bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
