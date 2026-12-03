@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -45,31 +46,33 @@ func (s *idSynth) contextIDs() []string {
 // TestContextReuseWithinTurn checks the sentences of a turn share its context
 // by default, and each get one of their own when the service does not reuse it.
 func TestContextReuseWithinTurn(t *testing.T) {
-	for _, reuse := range []bool{true, false} {
-		syn := &idSynth{closeEach: !reuse}
-		b := New("ContextReuseTTS", syn)
-		b.stopFrameTimeout = 200 * time.Millisecond
-		b.SetReuseContextIDWithinTurn(reuse)
-		down := runBase(t, b,
-			frames.NewLLMFullResponseStartFrame(),
-			frames.NewLLMTextFrame("One. Two. "),
-			frames.NewLLMFullResponseEndFrame(),
-		)
-		ids := syn.contextIDs()
-		if len(ids) != 2 {
-			t.Fatalf("reuse %v: spoke %d units, want 2", reuse, len(ids))
-		}
-		if shared := ids[0] == ids[1]; shared != reuse {
-			t.Errorf("reuse %v: contexts %q, shared = %v", reuse, ids, shared)
-		}
-		started := 0
-		for _, f := range down {
-			if _, ok := f.(*frames.TTSStartedFrame); ok {
-				started++
+	synctest.Test(t, func(t *testing.T) {
+		for _, reuse := range []bool{true, false} {
+			syn := &idSynth{closeEach: !reuse}
+			b := New("ContextReuseTTS", syn)
+			b.stopFrameTimeout = 200 * time.Millisecond
+			b.SetReuseContextIDWithinTurn(reuse)
+			down := runBase(t, b,
+				frames.NewLLMFullResponseStartFrame(),
+				frames.NewLLMTextFrame("One. Two. "),
+				frames.NewLLMFullResponseEndFrame(),
+			)
+			ids := syn.contextIDs()
+			if len(ids) != 2 {
+				t.Fatalf("reuse %v: spoke %d units, want 2", reuse, len(ids))
+			}
+			if shared := ids[0] == ids[1]; shared != reuse {
+				t.Errorf("reuse %v: contexts %q, shared = %v", reuse, ids, shared)
+			}
+			started := 0
+			for _, f := range down {
+				if _, ok := f.(*frames.TTSStartedFrame); ok {
+					started++
+				}
+			}
+			if want := map[bool]int{true: 1, false: 2}[reuse]; started != want {
+				t.Errorf("reuse %v: %d started frames, want %d", reuse, started, want)
 			}
 		}
-		if want := map[bool]int{true: 1, false: 2}[reuse]; started != want {
-			t.Errorf("reuse %v: %d started frames, want %d", reuse, started, want)
-		}
-	}
+	})
 }

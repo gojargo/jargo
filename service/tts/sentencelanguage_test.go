@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -85,14 +86,16 @@ func languageUpdate(lang string) frames.Frame {
 }
 
 func TestTTSFindsSentencesInItsSettingsLanguage(t *testing.T) {
-	svc, _ := newLanguageTTS("de")
-	if got := svc.TextAggregationLanguage(); got != "de" {
-		t.Fatalf("language = %q, want de", got)
-	}
-	svc, _ = newLanguageTTS("")
-	if got := svc.TextAggregationLanguage(); got != "en" {
-		t.Fatalf("language = %q, want English when the settings name none", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		svc, _ := newLanguageTTS("de")
+		if got := svc.TextAggregationLanguage(); got != "de" {
+			t.Fatalf("language = %q, want de", got)
+		}
+		svc, _ = newLanguageTTS("")
+		if got := svc.TextAggregationLanguage(); got != "en" {
+			t.Fatalf("language = %q, want English when the settings name none", got)
+		}
+	})
 }
 
 // providerCodeSynth names a language with a code of its own, which is no
@@ -106,95 +109,105 @@ func (s *providerCodeSynth) ServiceLanguage(l language.Language) string {
 // The language the settings start with is named the provider's way in the store,
 // while sentences are found in the language as the caller gave it.
 func TestTTSPreservesLanguageBeforeProviderConversion(t *testing.T) {
-	syn := &providerCodeSynth{}
-	syn.store.Language = settings.Set(string(language.German))
-	svc := tts.New("LanguageTTS", syn)
+	synctest.Test(t, func(t *testing.T) {
+		syn := &providerCodeSynth{}
+		syn.store.Language = settings.Set(string(language.German))
+		svc := tts.New("LanguageTTS", syn)
 
-	if v, _ := syn.store.Language.Value(); v != "provider-de" {
-		t.Errorf("stored language = %q, want provider-de", v)
-	}
-	if got := svc.TextAggregationLanguage(); got != "de" {
-		t.Errorf("sentence language = %q, want de", got)
-	}
+		if v, _ := syn.store.Language.Value(); v != "provider-de" {
+			t.Errorf("stored language = %q, want provider-de", v)
+		}
+		if got := svc.TextAggregationLanguage(); got != "de" {
+			t.Errorf("sentence language = %q, want de", got)
+		}
+	})
 }
 
 // An update applies to the text that follows, and keeps what is buffered.
 func TestTTSLanguageUpdateAppliesToFollowingTextAndPreservesBuffer(t *testing.T) {
-	svc, syn := newLanguageTTS("de")
-	playLanguage(t, svc,
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewLLMTextFrame("Das ist bzw."),
-		languageUpdate("en"),
-		frames.NewLLMTextFrame(" wichtig."),
-		frames.NewLLMFullResponseEndFrame(),
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewLLMTextFrame("Das ist bzw. wichtig."),
-		frames.NewLLMFullResponseEndFrame(),
-	)
-	want := []string{"Das ist bzw. | en", "wichtig. | en", "Das ist bzw. | en", "wichtig. | en"}
-	if got := syn.spoken(); !slices.Equal(got, want) {
-		t.Fatalf("spoken = %q, want %q", got, want)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		svc, syn := newLanguageTTS("de")
+		playLanguage(t, svc,
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewLLMTextFrame("Das ist bzw."),
+			languageUpdate("en"),
+			frames.NewLLMTextFrame(" wichtig."),
+			frames.NewLLMFullResponseEndFrame(),
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewLLMTextFrame("Das ist bzw. wichtig."),
+			frames.NewLLMFullResponseEndFrame(),
+		)
+		want := []string{"Das ist bzw. | en", "wichtig. | en", "Das ist bzw. | en", "wichtig. | en"}
+		if got := syn.spoken(); !slices.Equal(got, want) {
+			t.Fatalf("spoken = %q, want %q", got, want)
+		}
+	})
 }
 
 // With no language the service finds English sentences, and an update applies
 // to the generation after it; a language given no value goes back to English.
 func TestTTSUnspecifiedLanguageDefaultsToEnglishAndUpdates(t *testing.T) {
-	svc, syn := newLanguageTTS("")
-	playLanguage(t, svc,
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewLLMTextFrame("Das ist bzw. wichtig."),
-		frames.NewLLMFullResponseEndFrame(),
-		languageUpdate("de"),
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewLLMTextFrame("Das ist bzw. wichtig."),
-		frames.NewLLMFullResponseEndFrame(),
-		languageUpdate(""),
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewLLMTextFrame("Das ist bzw. wichtig."),
-		frames.NewLLMFullResponseEndFrame(),
-	)
-	want := []string{
-		"Das ist bzw. | en", "wichtig. | en",
-		"Das ist bzw. wichtig. | de",
-		"Das ist bzw. | en", "wichtig. | en",
-	}
-	if got := syn.spoken(); !slices.Equal(got, want) {
-		t.Fatalf("spoken = %q, want %q", got, want)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		svc, syn := newLanguageTTS("")
+		playLanguage(t, svc,
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewLLMTextFrame("Das ist bzw. wichtig."),
+			frames.NewLLMFullResponseEndFrame(),
+			languageUpdate("de"),
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewLLMTextFrame("Das ist bzw. wichtig."),
+			frames.NewLLMFullResponseEndFrame(),
+			languageUpdate(""),
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewLLMTextFrame("Das ist bzw. wichtig."),
+			frames.NewLLMFullResponseEndFrame(),
+		)
+		want := []string{
+			"Das ist bzw. | en", "wichtig. | en",
+			"Das ist bzw. wichtig. | de",
+			"Das ist bzw. | en", "wichtig. | en",
+		}
+		if got := syn.spoken(); !slices.Equal(got, want) {
+			t.Fatalf("spoken = %q, want %q", got, want)
+		}
+	})
 }
 
 // An update addressed to another service leaves this one's language alone.
 func TestTTSTargetedLanguageUpdateDoesNotChangeOtherService(t *testing.T) {
-	svc, syn := newLanguageTTS("de")
-	other, _ := newLanguageTTS("en")
-	update := frames.NewTTSUpdateSettingsFrame(&settings.TTS{Language: settings.Set("en")})
-	update.Service = other
-	playLanguage(t, svc,
-		update,
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewLLMTextFrame("Das ist bzw. wichtig."),
-		frames.NewLLMFullResponseEndFrame(),
-	)
-	if got, want := syn.spoken(), []string{"Das ist bzw. wichtig. | de"}; !slices.Equal(got, want) {
-		t.Fatalf("spoken = %q, want %q", got, want)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		svc, syn := newLanguageTTS("de")
+		other, _ := newLanguageTTS("en")
+		update := frames.NewTTSUpdateSettingsFrame(&settings.TTS{Language: settings.Set("en")})
+		update.Service = other
+		playLanguage(t, svc,
+			update,
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewLLMTextFrame("Das ist bzw. wichtig."),
+			frames.NewLLMFullResponseEndFrame(),
+		)
+		if got, want := syn.spoken(), []string{"Das ist bzw. wichtig. | de"}; !slices.Equal(got, want) {
+			t.Fatalf("spoken = %q, want %q", got, want)
+		}
+	})
 }
 
 // An interruption discards the buffer, and the next generation uses the new
 // language.
 func TestTTSInterruptionDiscardsBufferAndAllowsNewLanguage(t *testing.T) {
-	svc, syn := newLanguageTTS("de")
-	playLanguage(t, svc,
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewLLMTextFrame("Das ist bzw."),
-		frames.NewInterruptionFrame(),
-		languageUpdate("en"),
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewLLMTextFrame("Das ist bzw. wichtig."),
-		frames.NewLLMFullResponseEndFrame(),
-	)
-	if got, want := syn.spoken(), []string{"Das ist bzw. | en", "wichtig. | en"}; !slices.Equal(got, want) {
-		t.Fatalf("spoken = %q, want %q", got, want)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		svc, syn := newLanguageTTS("de")
+		playLanguage(t, svc,
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewLLMTextFrame("Das ist bzw."),
+			frames.NewInterruptionFrame(),
+			languageUpdate("en"),
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewLLMTextFrame("Das ist bzw. wichtig."),
+			frames.NewLLMFullResponseEndFrame(),
+		)
+		if got, want := syn.spoken(), []string{"Das ist bzw. | en", "wichtig. | en"}; !slices.Equal(got, want) {
+			t.Fatalf("spoken = %q, want %q", got, want)
+		}
+	})
 }

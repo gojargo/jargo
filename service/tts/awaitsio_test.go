@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/awaitio"
@@ -111,28 +112,32 @@ func speakOver(t *testing.T, syn *httpSynth) []bool {
 // only while it waits for the next one, so a task it started after the first
 // chunk runs during that wait.
 func TestHTTPProviderThatAwaitsRunsOnTheLoop(t *testing.T) {
-	srv, release := chunkedServer(t)
-	syn := &httpSynth{url: srv.URL, client: awaitio.Client(nil), awaits: true, release: release}
-	onLoop := speakOver(t, syn)
-	if len(onLoop) != 2 {
-		t.Fatalf("the provider handled %d chunks, want 2", len(onLoop))
-	}
-	for i, running := range onLoop {
-		if !running {
-			t.Errorf("chunk %d was handled off the session's loop", i)
+	synctest.Test(t, func(t *testing.T) {
+		srv, release := chunkedServer(t)
+		syn := &httpSynth{url: srv.URL, client: awaitio.Client(nil), awaits: true, release: release}
+		onLoop := speakOver(t, syn)
+		if len(onLoop) != 2 {
+			t.Fatalf("the provider handled %d chunks, want 2", len(onLoop))
 		}
-	}
+		for i, running := range onLoop {
+			if !running {
+				t.Errorf("chunk %d was handled off the session's loop", i)
+			}
+		}
+	})
 }
 
 // TestHTTPProviderThatBlocksRunsOffTheLoop checks a provider that does not say
 // its waits let go of the loop is run off it, so its blocking client holds no
 // other part of the session up.
 func TestHTTPProviderThatBlocksRunsOffTheLoop(t *testing.T) {
-	srv, release := chunkedServer(t)
-	syn := &httpSynth{url: srv.URL, client: &http.Client{}, release: release}
-	for i, running := range speakOver(t, syn) {
-		if running {
-			t.Errorf("chunk %d was handled on the session's loop", i)
+	synctest.Test(t, func(t *testing.T) {
+		srv, release := chunkedServer(t)
+		syn := &httpSynth{url: srv.URL, client: &http.Client{}, release: release}
+		for i, running := range speakOver(t, syn) {
+			if running {
+				t.Errorf("chunk %d was handled on the session's loop", i)
+			}
 		}
-	}
+	})
 }

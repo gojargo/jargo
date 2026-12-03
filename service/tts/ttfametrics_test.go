@@ -6,6 +6,7 @@ import (
 	"math"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -141,55 +142,59 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 // own, rather than when the reply's context finishes. The reply here keeps its
 // context open well after the first audio, as an LLM still streaming would.
 func TestTTFBAndTTFAArePushedAtTheFirstAudio(t *testing.T) {
-	w, r, stop := runRecorded(t, tts.New("FakeTTS", &toneSynth{lead: 0.1}), true, false)
+	synctest.Test(t, func(t *testing.T) {
+		w, r, stop := runRecorded(t, tts.New("FakeTTS", &toneSynth{lead: 0.1}), true, false)
 
-	w.QueueFrame(frames.NewLLMFullResponseStartFrame())
-	w.QueueFrame(frames.NewLLMTextFrame("Hello there. How"))
-	waitFor(t, "the first audio", func() bool { _, ok := firstArrived[*frames.TTSAudioRawFrame](r); return ok })
-	time.Sleep(400 * time.Millisecond) // The LLM is still producing the rest of the reply.
-	w.QueueFrame(frames.NewLLMTextFrame(" are you?"))
-	w.QueueFrame(frames.NewLLMFullResponseEndFrame())
-	waitFor(t, "the stop frame", func() bool { _, ok := firstArrived[*frames.TTSStoppedFrame](r); return ok })
-	stop()
+		w.QueueFrame(frames.NewLLMFullResponseStartFrame())
+		w.QueueFrame(frames.NewLLMTextFrame("Hello there. How"))
+		waitFor(t, "the first audio", func() bool { _, ok := firstArrived[*frames.TTSAudioRawFrame](r); return ok })
+		time.Sleep(400 * time.Millisecond) // The LLM is still producing the rest of the reply.
+		w.QueueFrame(frames.NewLLMTextFrame(" are you?"))
+		w.QueueFrame(frames.NewLLMFullResponseEndFrame())
+		waitFor(t, "the stop frame", func() bool { _, ok := firstArrived[*frames.TTSStoppedFrame](r); return ok })
+		stop()
 
-	audio, _ := firstArrived[*frames.TTSAudioRawFrame](r)
-	ttfb, ttfbAt := metricsArrived[frames.TTFBMetricsData](r)
-	ttfa, ttfaAt := metricsArrived[frames.TTFAMetricsData](r)
-	if len(ttfb) != 1 || len(ttfa) != 1 {
-		t.Fatalf("got %d TTFB and %d TTFA, want one of each", len(ttfb), len(ttfa))
-	}
-	if lag := ttfbAt[0].Sub(audio); lag > 200*time.Millisecond {
-		t.Errorf("the TTFB arrived %s after the first audio, want it with the first audio", lag)
-	}
-	if lag := ttfaAt[0].Sub(audio); lag > 200*time.Millisecond {
-		t.Errorf("the TTFA arrived %s after the first audio, want it once the onset is found", lag)
-	}
-	if ls := ttfa[0].LeadingSilence; (ls - 100*time.Millisecond).Abs() > 20*time.Millisecond {
-		t.Errorf("leading silence = %s, want about 100ms", ls)
-	}
-	if ttfa[0].TTFA != ttfa[0].TTFB+ttfa[0].LeadingSilence {
-		t.Errorf("ttfa %s is not ttfb %s plus the leading silence %s", ttfa[0].TTFA, ttfa[0].TTFB, ttfa[0].LeadingSilence)
-	}
+		audio, _ := firstArrived[*frames.TTSAudioRawFrame](r)
+		ttfb, ttfbAt := metricsArrived[frames.TTFBMetricsData](r)
+		ttfa, ttfaAt := metricsArrived[frames.TTFAMetricsData](r)
+		if len(ttfb) != 1 || len(ttfa) != 1 {
+			t.Fatalf("got %d TTFB and %d TTFA, want one of each", len(ttfb), len(ttfa))
+		}
+		if lag := ttfbAt[0].Sub(audio); lag > 200*time.Millisecond {
+			t.Errorf("the TTFB arrived %s after the first audio, want it with the first audio", lag)
+		}
+		if lag := ttfaAt[0].Sub(audio); lag > 200*time.Millisecond {
+			t.Errorf("the TTFA arrived %s after the first audio, want it once the onset is found", lag)
+		}
+		if ls := ttfa[0].LeadingSilence; (ls - 100*time.Millisecond).Abs() > 20*time.Millisecond {
+			t.Errorf("leading silence = %s, want about 100ms", ls)
+		}
+		if ttfa[0].TTFA != ttfa[0].TTFB+ttfa[0].LeadingSilence {
+			t.Errorf("ttfa %s is not ttfb %s plus the leading silence %s", ttfa[0].TTFA, ttfa[0].TTFB, ttfa[0].LeadingSilence)
+		}
+	})
 }
 
 // TestInterruptedReplyStillReportsTTFBAndTTFA checks a reply cut off while its
 // first sentence plays has reported its TTFB and TTFA already.
 func TestInterruptedReplyStillReportsTTFBAndTTFA(t *testing.T) {
-	w, r, stop := runRecorded(t, tts.New("FakeTTS", &toneSynth{}), true, false)
+	synctest.Test(t, func(t *testing.T) {
+		w, r, stop := runRecorded(t, tts.New("FakeTTS", &toneSynth{}), true, false)
 
-	w.QueueFrame(frames.NewLLMFullResponseStartFrame())
-	w.QueueFrame(frames.NewLLMTextFrame("Hello there. How"))
-	waitFor(t, "the first audio", func() bool { _, ok := firstArrived[*frames.TTSAudioRawFrame](r); return ok })
-	time.Sleep(100 * time.Millisecond)
-	w.QueueFrame(frames.NewInterruptionFrame())
-	time.Sleep(200 * time.Millisecond)
-	stop()
+		w.QueueFrame(frames.NewLLMFullResponseStartFrame())
+		w.QueueFrame(frames.NewLLMTextFrame("Hello there. How"))
+		waitFor(t, "the first audio", func() bool { _, ok := firstArrived[*frames.TTSAudioRawFrame](r); return ok })
+		time.Sleep(100 * time.Millisecond)
+		w.QueueFrame(frames.NewInterruptionFrame())
+		time.Sleep(200 * time.Millisecond)
+		stop()
 
-	ttfb, _ := metricsArrived[frames.TTFBMetricsData](r)
-	ttfa, _ := metricsArrived[frames.TTFAMetricsData](r)
-	if len(ttfb) != 1 || len(ttfa) != 1 {
-		t.Errorf("got %d TTFB and %d TTFA for a reply interrupted after its first audio, want 1 and 1", len(ttfb), len(ttfa))
-	}
+		ttfb, _ := metricsArrived[frames.TTFBMetricsData](r)
+		ttfa, _ := metricsArrived[frames.TTFAMetricsData](r)
+		if len(ttfb) != 1 || len(ttfa) != 1 {
+			t.Errorf("got %d TTFB and %d TTFA for a reply interrupted after its first audio, want 1 and 1", len(ttfb), len(ttfa))
+		}
+	})
 }
 
 // stalledSynth never answers: it waits until the call is given up on.
@@ -205,23 +210,25 @@ func (stalledSynth) RunTTS(ctx context.Context, _, _ string, _ func(f frames.Fra
 // A reply interrupted before its first audio still reports its time to first
 // byte, measured as far as it got: the interruption stops the clock.
 func TestReplyInterruptedBeforeItsAudioReportsTTFB(t *testing.T) {
-	w, r, stop := runRecorded(t, tts.New("FakeTTS", stalledSynth{}), true, false)
+	synctest.Test(t, func(t *testing.T) {
+		w, r, stop := runRecorded(t, tts.New("FakeTTS", stalledSynth{}), true, false)
 
-	w.QueueFrame(frames.NewTTSSpeakFrame("Hello there."))
-	time.Sleep(150 * time.Millisecond)
-	w.QueueFrame(frames.NewInterruptionFrame())
-	waitFor(t, "the TTFB of the interrupted reply", func() bool {
+		w.QueueFrame(frames.NewTTSSpeakFrame("Hello there."))
+		time.Sleep(150 * time.Millisecond)
+		w.QueueFrame(frames.NewInterruptionFrame())
+		waitFor(t, "the TTFB of the interrupted reply", func() bool {
+			ttfb, _ := metricsArrived[frames.TTFBMetricsData](r)
+			return len(ttfb) > 0
+		})
+		time.Sleep(100 * time.Millisecond)
+		stop()
+
 		ttfb, _ := metricsArrived[frames.TTFBMetricsData](r)
-		return len(ttfb) > 0
+		if len(ttfb) != 1 {
+			t.Fatalf("got %d TTFB reports, want 1", len(ttfb))
+		}
+		if ttfb[0].Value < 100*time.Millisecond {
+			t.Errorf("TTFB = %v, want the time until the interruption", ttfb[0].Value)
+		}
 	})
-	time.Sleep(100 * time.Millisecond)
-	stop()
-
-	ttfb, _ := metricsArrived[frames.TTFBMetricsData](r)
-	if len(ttfb) != 1 {
-		t.Fatalf("got %d TTFB reports, want 1", len(ttfb))
-	}
-	if ttfb[0].Value < 100*time.Millisecond {
-		t.Errorf("TTFB = %v, want the time until the interruption", ttfb[0].Value)
-	}
 }

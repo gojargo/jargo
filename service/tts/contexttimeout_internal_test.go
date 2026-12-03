@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -68,39 +69,41 @@ func (s *slowSynth) RunTTS(_ context.Context, _, contextID string, yield func(fr
 // afterwards opens it again rather than being dropped, and the sentence is
 // still heard and recorded.
 func TestAudioAfterTheContextTimedOutIsStillPlayed(t *testing.T) {
-	base := New("SlowTTS", &slowSynth{delay: 250 * time.Millisecond})
-	base.stopFrameTimeout = 100 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		base := New("SlowTTS", &slowSynth{delay: 250 * time.Millisecond})
+		base.stopFrameTimeout = 100 * time.Millisecond
 
-	down := runBase(t, base,
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewTextFrame("Hello there."),
-		frames.NewLLMFullResponseEndFrame(),
-		sleepFor(500*time.Millisecond),
-	)
+		down := runBase(t, base,
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewTextFrame("Hello there."),
+			frames.NewLLMFullResponseEndFrame(),
+			sleepFor(500*time.Millisecond),
+		)
 
-	audio, text, lastAudio, lastStop := 0, 0, -1, -1
-	for i, f := range down {
-		switch fr := f.(type) {
-		case *frames.TTSAudioRawFrame:
-			audio++
-			lastAudio = i
-		case *frames.TTSTextFrame:
-			if fr.Text == "Hello there." {
-				text++
+		audio, text, lastAudio, lastStop := 0, 0, -1, -1
+		for i, f := range down {
+			switch fr := f.(type) {
+			case *frames.TTSAudioRawFrame:
+				audio++
+				lastAudio = i
+			case *frames.TTSTextFrame:
+				if fr.Text == "Hello there." {
+					text++
+				}
+			case *frames.TTSStoppedFrame:
+				lastStop = i
 			}
-		case *frames.TTSStoppedFrame:
-			lastStop = i
 		}
-	}
-	if audio != 1 {
-		t.Fatalf("%d audio frames reached the output, want 1: %s", audio, frameNames(down))
-	}
-	if text != 1 {
-		t.Fatalf("the sentence was recorded %d times, want once: %s", text, frameNames(down))
-	}
-	if lastStop < lastAudio {
-		t.Fatalf("no stop frame follows the late audio: %s", frameNames(down))
-	}
+		if audio != 1 {
+			t.Fatalf("%d audio frames reached the output, want 1: %s", audio, frameNames(down))
+		}
+		if text != 1 {
+			t.Fatalf("the sentence was recorded %d times, want once: %s", text, frameNames(down))
+		}
+		if lastStop < lastAudio {
+			t.Fatalf("no stop frame follows the late audio: %s", frameNames(down))
+		}
+	})
 }
 
 func frameNames(fs []frames.Frame) string {

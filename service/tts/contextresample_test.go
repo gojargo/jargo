@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/audio/resample"
@@ -167,177 +168,195 @@ func joined(as []*frames.TTSAudioRawFrame) []byte {
 // another rate comes out at the service rate, as if the whole clip had been
 // resampled at once, however the provider cut it.
 func TestContextAudioAtAnotherRateIsResampledInOneGo(t *testing.T) {
-	clip := tone(16000, 4000)
-	var chunks []rateChunk
-	for _, c := range splitPCM(clip, 4) {
-		chunks = append(chunks, rateChunk{c, 16000})
-	}
-	audio := audioOf(speakResampled(t, &chunkSynth{chunks: chunks}))
-	for _, a := range audio {
-		if a.SampleRate != resampleServiceRate {
-			t.Fatalf("a frame came out at %d Hz, want the service rate", a.SampleRate)
+	synctest.Test(t, func(t *testing.T) {
+		clip := tone(16000, 4000)
+		var chunks []rateChunk
+		for _, c := range splitPCM(clip, 4) {
+			chunks = append(chunks, rateChunk{c, 16000})
 		}
-	}
-	if !bytes.Equal(joined(audio), resampledWhole(t, clip, 16000)) {
-		t.Error("the audio differs from the clip resampled in one go")
-	}
+		audio := audioOf(speakResampled(t, &chunkSynth{chunks: chunks}))
+		for _, a := range audio {
+			if a.SampleRate != resampleServiceRate {
+				t.Fatalf("a frame came out at %d Hz, want the service rate", a.SampleRate)
+			}
+		}
+		if !bytes.Equal(joined(audio), resampledWhole(t, clip, 16000)) {
+			t.Error("the audio differs from the clip resampled in one go")
+		}
+	})
 }
 
 // TestContextAudioPauseLeavesNoGap checks a pause between chunks does not cut a
 // gap into the resampled audio.
 func TestContextAudioPauseLeavesNoGap(t *testing.T) {
-	clip := tone(16000, 4000)
-	var chunks []rateChunk
-	for _, c := range splitPCM(clip, 2) {
-		chunks = append(chunks, rateChunk{c, 16000})
-	}
-	audio := audioOf(speakResampled(t, &chunkSynth{chunks: chunks, delay: 300 * time.Millisecond}))
-	halves := splitPCM(clip, 2)
-	if !bytes.Equal(joined(audio), resampledChunks(t, 16000, halves...)) {
-		t.Error("the audio differs from the halves resampled back to back")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		clip := tone(16000, 4000)
+		var chunks []rateChunk
+		for _, c := range splitPCM(clip, 2) {
+			chunks = append(chunks, rateChunk{c, 16000})
+		}
+		audio := audioOf(speakResampled(t, &chunkSynth{chunks: chunks, delay: 300 * time.Millisecond}))
+		halves := splitPCM(clip, 2)
+		if !bytes.Equal(joined(audio), resampledChunks(t, 16000, halves...)) {
+			t.Error("the audio differs from the halves resampled back to back")
+		}
+	})
 }
 
 // TestContextAudioTailComesOutBeforeTheStop checks the audio the resampler
 // holds goes out ahead of the context's stopped frame.
 func TestContextAudioTailComesOutBeforeTheStop(t *testing.T) {
-	got := speakResampled(t, &chunkSynth{chunks: []rateChunk{{tone(16000, 4000), 16000}}})
-	stopped, lastAudio := -1, -1
-	for i, f := range got {
-		switch f.(type) {
-		case *frames.TTSStoppedFrame:
-			if stopped < 0 {
-				stopped = i
+	synctest.Test(t, func(t *testing.T) {
+		got := speakResampled(t, &chunkSynth{chunks: []rateChunk{{tone(16000, 4000), 16000}}})
+		stopped, lastAudio := -1, -1
+		for i, f := range got {
+			switch f.(type) {
+			case *frames.TTSStoppedFrame:
+				if stopped < 0 {
+					stopped = i
+				}
+			case *frames.TTSAudioRawFrame:
+				lastAudio = i
 			}
-		case *frames.TTSAudioRawFrame:
-			lastAudio = i
 		}
-	}
-	if stopped < 0 || lastAudio > stopped {
-		t.Errorf("audio at %d, stopped at %d: want the held audio before the stop", lastAudio, stopped)
-	}
-	if n := len(audioOf(got)); n != 2 {
-		t.Errorf("%d audio frames, want the chunk and the resampler's tail", n)
-	}
+		if stopped < 0 || lastAudio > stopped {
+			t.Errorf("audio at %d, stopped at %d: want the held audio before the stop", lastAudio, stopped)
+		}
+		if n := len(audioOf(got)); n != 2 {
+			t.Errorf("%d audio frames, want the chunk and the resampler's tail", n)
+		}
+	})
 }
 
 // TestContextAudioRateChangeFlushesThePreviousRate checks audio at a new rate
 // first ends the audio at the old one, so each comes out whole.
 func TestContextAudioRateChangeFlushesThePreviousRate(t *testing.T) {
-	first, second := tone(16000, 2000), tone(22050, 2000)
-	audio := audioOf(speakResampled(t, &chunkSynth{chunks: []rateChunk{{first, 16000}, {second, 22050}}}))
-	want := append(resampledWhole(t, first, 16000), resampledWhole(t, second, 22050)...)
-	if !bytes.Equal(joined(audio), want) {
-		t.Error("the audio differs from each rate's clip resampled in one go")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		first, second := tone(16000, 2000), tone(22050, 2000)
+		audio := audioOf(speakResampled(t, &chunkSynth{chunks: []rateChunk{{first, 16000}, {second, 22050}}}))
+		want := append(resampledWhole(t, first, 16000), resampledWhole(t, second, 22050)...)
+		if !bytes.Equal(joined(audio), want) {
+			t.Error("the audio differs from each rate's clip resampled in one go")
+		}
+	})
 }
 
 // TestContextAudioBackAtTheServiceRateFollowsTheHeldAudio checks audio back at
 // the service rate goes out after what the resampler held, untouched.
 func TestContextAudioBackAtTheServiceRateFollowsTheHeldAudio(t *testing.T) {
-	first, second := tone(16000, 2000), tone(resampleServiceRate, 3000)
-	audio := audioOf(speakResampled(t, &chunkSynth{chunks: []rateChunk{{first, 16000}, {second, resampleServiceRate}}}))
-	want := append(resampledWhole(t, first, 16000), second...)
-	if !bytes.Equal(joined(audio), want) {
-		t.Error("the audio differs from the resampled first part followed by the second as it was")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		first, second := tone(16000, 2000), tone(resampleServiceRate, 3000)
+		audio := audioOf(speakResampled(t, &chunkSynth{chunks: []rateChunk{{first, 16000}, {second, resampleServiceRate}}}))
+		want := append(resampledWhole(t, first, 16000), second...)
+		if !bytes.Equal(joined(audio), want) {
+			t.Error("the audio differs from the resampled first part followed by the second as it was")
+		}
+	})
 }
 
 // TestContextAudioCutMidSampleIsResampledWhole checks chunks cut in the middle
 // of a sample still come out as the whole clip resampled.
 func TestContextAudioCutMidSampleIsResampledWhole(t *testing.T) {
-	clip := tone(16000, 4000)
-	cuts := [][]byte{clip[:1001], clip[1001:4000], clip[4000:6999], clip[6999:]}
-	var chunks []rateChunk
-	for _, c := range cuts {
-		chunks = append(chunks, rateChunk{c, 16000})
-	}
-	audio := audioOf(speakResampled(t, &chunkSynth{chunks: chunks}))
-	// The split samples are carried forward, so the resampler is given whole
-	// samples only.
-	aligned := [][]byte{clip[:1000], clip[1000:4000], clip[4000:6998], clip[6998:]}
-	if !bytes.Equal(joined(audio), resampledChunks(t, 16000, aligned...)) {
-		t.Error("the audio differs from the realigned chunks resampled back to back")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		clip := tone(16000, 4000)
+		cuts := [][]byte{clip[:1001], clip[1001:4000], clip[4000:6999], clip[6999:]}
+		var chunks []rateChunk
+		for _, c := range cuts {
+			chunks = append(chunks, rateChunk{c, 16000})
+		}
+		audio := audioOf(speakResampled(t, &chunkSynth{chunks: chunks}))
+		// The split samples are carried forward, so the resampler is given whole
+		// samples only.
+		aligned := [][]byte{clip[:1000], clip[1000:4000], clip[4000:6998], clip[6998:]}
+		if !bytes.Equal(joined(audio), resampledChunks(t, 16000, aligned...)) {
+			t.Error("the audio differs from the realigned chunks resampled back to back")
+		}
+	})
 }
 
 // TestContextAudioInterruptionDropsTheHeldAudio checks an interruption drops
 // what the context's resampler holds, so the next reply starts clean and comes
 // out whole.
 func TestContextAudioInterruptionDropsTheHeldAudio(t *testing.T) {
-	clip := tone(16000, 4000)
-	var chunks []rateChunk
-	for _, c := range splitPCM(clip, 4) {
-		chunks = append(chunks, rateChunk{c, 16000})
-	}
-	got := speakResampled(t, &chunkSynth{chunks: chunks, delay: 50 * time.Millisecond},
-		&sleepFrame{d: 70 * time.Millisecond},
-		frames.NewInterruptionFrame(),
-		&sleepFrame{d: 200 * time.Millisecond},
-		frames.NewTTSSpeakFrame("Again."),
-		&sleepFrame{d: 400 * time.Millisecond},
-	)
-	audio := audioOf(got)
-	if len(audio) == 0 {
-		t.Fatal("no audio came out")
-	}
-	last := audio[len(audio)-1].ContextID
-	if audio[0].ContextID == last {
-		t.Fatal("both replies came out on one context, want the interrupted one and the next")
-	}
-	var reply []*frames.TTSAudioRawFrame
-	for _, a := range audio {
-		if a.ContextID == last {
-			reply = append(reply, a)
+	synctest.Test(t, func(t *testing.T) {
+		clip := tone(16000, 4000)
+		var chunks []rateChunk
+		for _, c := range splitPCM(clip, 4) {
+			chunks = append(chunks, rateChunk{c, 16000})
 		}
-	}
-	if !bytes.Equal(joined(reply), resampledWhole(t, clip, 16000)) {
-		t.Error("the reply after the interruption differs from its clip resampled in one go")
-	}
+		got := speakResampled(t, &chunkSynth{chunks: chunks, delay: 50 * time.Millisecond},
+			&sleepFrame{d: 70 * time.Millisecond},
+			frames.NewInterruptionFrame(),
+			&sleepFrame{d: 200 * time.Millisecond},
+			frames.NewTTSSpeakFrame("Again."),
+			&sleepFrame{d: 400 * time.Millisecond},
+		)
+		audio := audioOf(got)
+		if len(audio) == 0 {
+			t.Fatal("no audio came out")
+		}
+		last := audio[len(audio)-1].ContextID
+		if audio[0].ContextID == last {
+			t.Fatal("both replies came out on one context, want the interrupted one and the next")
+		}
+		var reply []*frames.TTSAudioRawFrame
+		for _, a := range audio {
+			if a.ContextID == last {
+				reply = append(reply, a)
+			}
+		}
+		if !bytes.Equal(joined(reply), resampledWhole(t, clip, 16000)) {
+			t.Error("the reply after the interruption differs from its clip resampled in one go")
+		}
+	})
 }
 
 // TestContextAudioAtTheServiceRatePassesThroughUntouched checks audio already
 // at the service rate comes out exactly as the provider sent it.
 func TestContextAudioAtTheServiceRatePassesThroughUntouched(t *testing.T) {
-	clip := tone(resampleServiceRate, 4000)
-	var chunks []rateChunk
-	for _, c := range splitPCM(clip, 4) {
-		chunks = append(chunks, rateChunk{c, resampleServiceRate})
-	}
+	synctest.Test(t, func(t *testing.T) {
+		clip := tone(resampleServiceRate, 4000)
+		var chunks []rateChunk
+		for _, c := range splitPCM(clip, 4) {
+			chunks = append(chunks, rateChunk{c, resampleServiceRate})
+		}
 
-	got := joined(audioOf(speakResampled(t, &chunkSynth{chunks: chunks})))
+		got := joined(audioOf(speakResampled(t, &chunkSynth{chunks: chunks})))
 
-	if !bytes.Equal(got, clip) {
-		t.Errorf("came out as %d bytes differing from the %d sent", len(got), len(clip))
-	}
+		if !bytes.Equal(got, clip) {
+			t.Errorf("came out as %d bytes differing from the %d sent", len(got), len(clip))
+		}
+	})
 }
 
 // TestEachContextLogsItsResamplingOnce checks resampling is logged once per
 // context that needs it, and not at all for audio at the service rate.
 func TestEachContextLogsItsResamplingOnce(t *testing.T) {
-	var logs syncBuffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	synctest.Test(t, func(t *testing.T) {
+		var logs syncBuffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+		t.Cleanup(func() { slog.SetDefault(prev) })
 
-	speakResampled(t, &chunkSynth{chunks: []rateChunk{
-		{tone(16000, 2000), 16000},
-		{tone(16000, 2000), 16000},
-		{tone(resampleServiceRate, 2000), resampleServiceRate},
-	}}, frames.NewTTSSpeakFrame("Again."))
+		speakResampled(t, &chunkSynth{chunks: []rateChunk{
+			{tone(16000, 2000), 16000},
+			{tone(16000, 2000), 16000},
+			{tone(resampleServiceRate, 2000), resampleServiceRate},
+		}}, frames.NewTTSSpeakFrame("Again."))
 
-	var resampling []string
-	for line := range strings.Lines(logs.String()) {
-		if strings.Contains(line, "resampling tts audio to the service rate") {
-			resampling = append(resampling, line)
+		var resampling []string
+		for line := range strings.Lines(logs.String()) {
+			if strings.Contains(line, "resampling tts audio to the service rate") {
+				resampling = append(resampling, line)
+			}
 		}
-	}
-	if len(resampling) != 2 {
-		t.Fatalf("resampling logged %d times, want once per context:\n%s", len(resampling), strings.Join(resampling, ""))
-	}
-	for _, line := range resampling {
-		if !strings.Contains(line, "from=16000") {
-			t.Errorf("logged resampling audio at the service rate: %s", line)
+		if len(resampling) != 2 {
+			t.Fatalf("resampling logged %d times, want once per context:\n%s", len(resampling), strings.Join(resampling, ""))
 		}
-	}
+		for _, line := range resampling {
+			if !strings.Contains(line, "from=16000") {
+				t.Errorf("logged resampling audio at the service rate: %s", line)
+			}
+		}
+	})
 }

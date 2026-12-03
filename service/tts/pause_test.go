@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -131,100 +132,110 @@ func (h *pauseHarness) waitForSpoken(t *testing.T, n int, within time.Duration) 
 // the context still open, so the next request waits for every open context to
 // end, rather than for the bot to stop speaking.
 func TestPauseHoldsTheNextTurnUntilTheAudioContextEnds(t *testing.T) {
-	syn := &gatedSynth{gate: make(chan struct{})}
-	h := newPauseHarnessWith(t, tts.PauseOptions{Enabled: true}, syn)
+	synctest.Test(t, func(t *testing.T) {
+		syn := &gatedSynth{gate: make(chan struct{})}
+		h := newPauseHarnessWith(t, tts.PauseOptions{Enabled: true}, syn)
 
-	h.speakTurn("First one.")
-	if got := h.waitForSpoken(t, 1, 2*time.Second); len(got) != 1 {
-		t.Fatalf("first turn was not spoken: %v", got)
-	}
+		h.speakTurn("First one.")
+		if got := h.waitForSpoken(t, 1, 2*time.Second); len(got) != 1 {
+			t.Fatalf("first turn was not spoken: %v", got)
+		}
 
-	// The first turn's context is still open, waiting on its audio.
-	h.speakTurn("Second one.")
-	if got := h.waitForSpoken(t, 2, 500*time.Millisecond); len(got) != 1 {
-		t.Fatalf("second turn was synthesized while a context was open: %v", got)
-	}
+		// The first turn's context is still open, waiting on its audio.
+		h.speakTurn("Second one.")
+		if got := h.waitForSpoken(t, 2, 500*time.Millisecond); len(got) != 1 {
+			t.Fatalf("second turn was synthesized while a context was open: %v", got)
+		}
 
-	// The audio arrives and the context ends: the held turn is released, in
-	// order, with no bot-speaking frame involved.
-	close(syn.gate)
+		// The audio arrives and the context ends: the held turn is released, in
+		// order, with no bot-speaking frame involved.
+		close(syn.gate)
 
-	got := h.waitForSpoken(t, 2, 3*time.Second)
-	if len(got) != 2 {
-		t.Fatalf("held turn was never released: %v", got)
-	}
-	if got[0] != "First one." || got[1] != "Second one." {
-		t.Errorf("spoken = %v, want [First one. Second one.]", got)
-	}
+		got := h.waitForSpoken(t, 2, 3*time.Second)
+		if len(got) != 2 {
+			t.Fatalf("held turn was never released: %v", got)
+		}
+		if got[0] != "First one." || got[1] != "Second one." {
+			t.Errorf("spoken = %v, want [First one. Second one.]", got)
+		}
+	})
 }
 
 // TestPauseHoldsTheNextFramesAfterAStandaloneSpeak covers a TTSSpeakFrame
 // outside an LLM turn, which holds the frames after it the way the end of a
 // reply does.
 func TestPauseHoldsTheNextFramesAfterAStandaloneSpeak(t *testing.T) {
-	syn := &gatedSynth{gate: make(chan struct{})}
-	h := newPauseHarnessWith(t, tts.PauseOptions{Enabled: true}, syn)
+	synctest.Test(t, func(t *testing.T) {
+		syn := &gatedSynth{gate: make(chan struct{})}
+		h := newPauseHarnessWith(t, tts.PauseOptions{Enabled: true}, syn)
 
-	h.task.QueueFrame(frames.NewTTSSpeakFrame("Hello there."))
-	if got := h.waitForSpoken(t, 1, 2*time.Second); len(got) != 1 {
-		t.Fatalf("the speak frame was not spoken: %v", got)
-	}
-	h.speakTurn("Next one.")
-	if got := h.waitForSpoken(t, 2, 500*time.Millisecond); len(got) != 1 {
-		t.Fatalf("the next turn ran while the speak frame's context was open: %v", got)
-	}
+		h.task.QueueFrame(frames.NewTTSSpeakFrame("Hello there."))
+		if got := h.waitForSpoken(t, 1, 2*time.Second); len(got) != 1 {
+			t.Fatalf("the speak frame was not spoken: %v", got)
+		}
+		h.speakTurn("Next one.")
+		if got := h.waitForSpoken(t, 2, 500*time.Millisecond); len(got) != 1 {
+			t.Fatalf("the next turn ran while the speak frame's context was open: %v", got)
+		}
 
-	close(syn.gate)
-	if got := h.waitForSpoken(t, 2, 3*time.Second); len(got) != 2 {
-		t.Fatalf("held turn was never released: %v", got)
-	}
+		close(syn.gate)
+		if got := h.waitForSpoken(t, 2, 3*time.Second); len(got) != 2 {
+			t.Fatalf("held turn was never released: %v", got)
+		}
+	})
 }
 
 func TestPauseDisabledByDefault(t *testing.T) {
-	// The audio arrives at once, so only a pause could hold the second turn.
-	syn := &gatedSynth{gate: make(chan struct{})}
-	close(syn.gate)
-	h := newPauseHarnessWith(t, tts.PauseOptions{}, syn)
+	synctest.Test(t, func(t *testing.T) {
+		// The audio arrives at once, so only a pause could hold the second turn.
+		syn := &gatedSynth{gate: make(chan struct{})}
+		close(syn.gate)
+		h := newPauseHarnessWith(t, tts.PauseOptions{}, syn)
 
-	h.speakTurn("First one.")
-	h.speakTurn("Second one.")
+		h.speakTurn("First one.")
+		h.speakTurn("Second one.")
 
-	got := h.waitForSpoken(t, 2, 3*time.Second)
-	if len(got) != 2 {
-		t.Fatalf("spoken = %v, want both turns with pausing off", got)
-	}
+		got := h.waitForSpoken(t, 2, 3*time.Second)
+		if len(got) != 2 {
+			t.Fatalf("spoken = %v, want both turns with pausing off", got)
+		}
+	})
 }
 
 func TestPauseSkippedWhenTheTurnSentNoText(t *testing.T) {
-	h := newPauseHarness(t, tts.PauseOptions{Enabled: true})
+	synctest.Test(t, func(t *testing.T) {
+		h := newPauseHarness(t, tts.PauseOptions{Enabled: true})
 
-	// A turn that carries no text, a function call and nothing else, has no
-	// audio to wait for, so it must not pause the service.
-	h.task.QueueFrame(frames.NewLLMFullResponseStartFrame())
-	h.task.QueueFrame(frames.NewLLMFullResponseEndFrame())
+		// A turn that carries no text, a function call and nothing else, has no
+		// audio to wait for, so it must not pause the service.
+		h.task.QueueFrame(frames.NewLLMFullResponseStartFrame())
+		h.task.QueueFrame(frames.NewLLMFullResponseEndFrame())
 
-	h.speakTurn("Straight through.")
-	got := h.waitForSpoken(t, 1, 3*time.Second)
-	if len(got) != 1 || got[0] != "Straight through." {
-		t.Errorf("spoken = %v, want [Straight through.]", got)
-	}
+		h.speakTurn("Straight through.")
+		got := h.waitForSpoken(t, 1, 3*time.Second)
+		if len(got) != 1 || got[0] != "Straight through." {
+			t.Errorf("spoken = %v, want [Straight through.]", got)
+		}
+	})
 }
 
 func TestInterruptionReleasesAPausedService(t *testing.T) {
-	h := newPauseHarness(t, tts.PauseOptions{Enabled: true})
+	synctest.Test(t, func(t *testing.T) {
+		h := newPauseHarness(t, tts.PauseOptions{Enabled: true})
 
-	h.speakTurn("First one.")
-	if got := h.waitForSpoken(t, 1, 2*time.Second); len(got) != 1 {
-		t.Fatalf("first turn was not spoken: %v", got)
-	}
+		h.speakTurn("First one.")
+		if got := h.waitForSpoken(t, 1, 2*time.Second); len(got) != 1 {
+			t.Fatalf("first turn was not spoken: %v", got)
+		}
 
-	// The interruption drops the open context, which never ends on its own, so
-	// the interruption itself has to release the service.
-	h.task.QueueFrame(frames.NewInterruptionFrame())
-	h.speakTurn("After the barge-in.")
+		// The interruption drops the open context, which never ends on its own, so
+		// the interruption itself has to release the service.
+		h.task.QueueFrame(frames.NewInterruptionFrame())
+		h.speakTurn("After the barge-in.")
 
-	got := h.waitForSpoken(t, 2, 3*time.Second)
-	if len(got) != 2 || got[1] != "After the barge-in." {
-		t.Errorf("spoken = %v, want the turn after the interruption to run", got)
-	}
+		got := h.waitForSpoken(t, 2, 3*time.Second)
+		if len(got) != 2 || got[1] != "After the barge-in." {
+			t.Errorf("spoken = %v, want the turn after the interruption to run", got)
+		}
+	})
 }

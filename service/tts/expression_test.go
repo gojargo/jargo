@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -281,51 +282,55 @@ func checkRequests(t *testing.T, got, want []string) {
 func TestTheTTSIsSentTheWordsWithTheirFormattedExpression(t *testing.T) {
 	for _, svc := range services() {
 		t.Run(svc.name, func(t *testing.T) {
-			base := newBase(svc.new(), frames.TextTypeSentence)
-			requests := recordRequests(base)
-			runExpressive(t, false, response(reply()...), base)
+			synctest.Test(t, func(t *testing.T) {
+				base := newBase(svc.new(), frames.TextTypeSentence)
+				requests := recordRequests(base)
+				runExpressive(t, false, response(reply()...), base)
 
-			checkRequests(t, requests(), []string{
-				"<cheerful> It's <laugh> <cheerful,emphasis> back up <cheerful> now.",
-				"<400ms> <cheerful> Bye!",
+				checkRequests(t, requests(), []string{
+					"<cheerful> It's <laugh> <cheerful,emphasis> back up <cheerful> now.",
+					"<400ms> <cheerful> Bye!",
+				})
 			})
 		})
 	}
 }
 
 func TestAppsGetTheWordsWhileTheContextKeepsTheTags(t *testing.T) {
-	convo := frames.NewLLMContext("")
-	pair := aggregators.New(convo)
-	var mu sync.Mutex
-	var stopped []string
-	event.On(pair.Assistant().Events(), aggregators.EventAssistantTurnStopped,
-		func(_ context.Context, m aggregators.AssistantTurnStopped) {
-			mu.Lock()
-			stopped = append(stopped, m.Content)
-			mu.Unlock()
-		})
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		pair := aggregators.New(convo)
+		var mu sync.Mutex
+		var stopped []string
+		event.On(pair.Assistant().Events(), aggregators.EventAssistantTurnStopped,
+			func(_ context.Context, m aggregators.AssistantTurnStopped) {
+				mu.Lock()
+				stopped = append(stopped, m.Content)
+				mu.Unlock()
+			})
 
-	down, _ := runExpressive(t, false, response(reply()...),
-		newBase(&timedSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence), pair.Assistant())
+		down, _ := runExpressive(t, false, response(reply()...),
+			newBase(&timedSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence), pair.Assistant())
 
-	msgs := convo.Messages()
-	if got := msgs[len(msgs)-1].Text; got != written {
-		t.Fatalf("context = %q", got)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Equal(stopped, []string{"It's back up now. Bye!"}) {
-		t.Fatalf("turn stopped with %q", stopped)
-	}
-	var turns []string
-	for _, f := range down {
-		if tf, ok := f.(*frames.LLMContextAssistantTurnFrame); ok {
-			turns = append(turns, tf.Text)
+		msgs := convo.Messages()
+		if got := msgs[len(msgs)-1].Text; got != written {
+			t.Fatalf("context = %q", got)
 		}
-	}
-	if !slices.Equal(turns, []string{"It's back up now. Bye!"}) {
-		t.Fatalf("assistant turns = %q", turns)
-	}
+		mu.Lock()
+		defer mu.Unlock()
+		if !slices.Equal(stopped, []string{"It's back up now. Bye!"}) {
+			t.Fatalf("turn stopped with %q", stopped)
+		}
+		var turns []string
+		for _, f := range down {
+			if tf, ok := f.(*frames.LLMContextAssistantTurnFrame); ok {
+				turns = append(turns, tf.Text)
+			}
+		}
+		if !slices.Equal(turns, []string{"It's back up now. Bye!"}) {
+			t.Fatalf("assistant turns = %q", turns)
+		}
+	})
 }
 
 func TestTheContextKeepsOnlyTheWordsWhenATaggerWroteTheTags(t *testing.T) {
@@ -335,29 +340,31 @@ func TestTheContextKeepsOnlyTheWordsWhenATaggerWroteTheTags(t *testing.T) {
 			name = "tts switcher"
 		}
 		t.Run(name, func(t *testing.T) {
-			convo := frames.NewLLMContext("")
-			pair := aggregators.New(convo)
-			var svc processor.Processor = newBase(&timedSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence)
-			if switched {
-				sw, err := pipeline.NewServiceSwitcher([]processor.Processor{
-					svc, newBase(&timedSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence),
-				}, nil)
-				if err != nil {
-					t.Fatal(err)
+			synctest.Test(t, func(t *testing.T) {
+				convo := frames.NewLLMContext("")
+				pair := aggregators.New(convo)
+				var svc processor.Processor = newBase(&timedSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence)
+				if switched {
+					sw, err := pipeline.NewServiceSwitcher([]processor.Processor{
+						svc, newBase(&timedSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence),
+					}, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					svc = sw
 				}
-				svc = sw
-			}
 
-			feed := append([]frames.Frame{frames.NewExpressionMetadataFrame("tagger")}, response(reply()...)...)
-			runExpressive(t, false, feed, svc, pair.Assistant())
+				feed := append([]frames.Frame{frames.NewExpressionMetadataFrame("tagger")}, response(reply()...)...)
+				runExpressive(t, false, feed, svc, pair.Assistant())
 
-			msgs := convo.Messages()
-			if len(msgs) == 0 {
-				t.Fatal("the conversation holds nothing")
-			}
-			if got := msgs[len(msgs)-1].Text; got != "It's back up now. Bye!" {
-				t.Fatalf("context = %q, want the words alone", got)
-			}
+				msgs := convo.Messages()
+				if len(msgs) == 0 {
+					t.Fatal("the conversation holds nothing")
+				}
+				if got := msgs[len(msgs)-1].Text; got != "It's back up now. Bye!" {
+					t.Fatalf("context = %q, want the words alone", got)
+				}
+			})
 		})
 	}
 }
@@ -365,39 +372,45 @@ func TestTheContextKeepsOnlyTheWordsWhenATaggerWroteTheTags(t *testing.T) {
 func TestTheContextKeepsTheReplyAsWritten(t *testing.T) {
 	for _, svc := range services() {
 		t.Run(svc.name, func(t *testing.T) {
-			if got := contextAfter(t, newBase(svc.new(), frames.TextTypeSentence), response(reply()...)); got != written {
-				t.Fatalf("context = %q", got)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				if got := contextAfter(t, newBase(svc.new(), frames.TextTypeSentence), response(reply()...)); got != written {
+					t.Fatalf("context = %q", got)
+				}
+			})
 		})
 	}
 }
 
 func TestWithoutWordTimestampsASentenceCarriesItsDeliveryAndSounds(t *testing.T) {
-	down, _ := runExpressive(t, false, response(reply()...),
-		newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence))
+	synctest.Test(t, func(t *testing.T) {
+		down, _ := runExpressive(t, false, response(reply()...),
+			newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence))
 
-	// Each sentence is reported whole, in the delivery it starts in, after its
-	// sounds.
-	checkSpoken(t, spokenFrames(down), []spokenFrame{
-		{frames.TextTypeExpressionSound, "laugh", nil},
-		{frames.TextTypeSentence, "It's back up now.", []string{"cheerful"}},
-		{frames.TextTypeExpressionPause, "400", nil},
-		{frames.TextTypeSentence, "Bye!", []string{"cheerful"}},
+		// Each sentence is reported whole, in the delivery it starts in, after its
+		// sounds.
+		checkSpoken(t, spokenFrames(down), []spokenFrame{
+			{frames.TextTypeExpressionSound, "laugh", nil},
+			{frames.TextTypeSentence, "It's back up now.", []string{"cheerful"}},
+			{frames.TextTypeExpressionPause, "400", nil},
+			{frames.TextTypeSentence, "Bye!", []string{"cheerful"}},
+		})
 	})
 }
 
 func TestWordTimestampsReportEachWordsDeliveryAndTheSoundsBetween(t *testing.T) {
-	down, _ := runExpressive(t, false, response(reply()...),
-		newBase(&timedSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence))
+	synctest.Test(t, func(t *testing.T) {
+		down, _ := runExpressive(t, false, response(reply()...),
+			newBase(&timedSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence))
 
-	checkSpoken(t, spokenFrames(down), []spokenFrame{
-		{frames.TextTypeWord, "It's", []string{"cheerful"}},
-		{frames.TextTypeExpressionSound, "laugh", nil},
-		{frames.TextTypeWord, "back", []string{"cheerful", "emphasis"}},
-		{frames.TextTypeWord, "up", []string{"cheerful", "emphasis"}},
-		{frames.TextTypeWord, "now.", []string{"cheerful"}},
-		{frames.TextTypeExpressionPause, "400", nil},
-		{frames.TextTypeWord, "Bye!", []string{"cheerful"}},
+		checkSpoken(t, spokenFrames(down), []spokenFrame{
+			{frames.TextTypeWord, "It's", []string{"cheerful"}},
+			{frames.TextTypeExpressionSound, "laugh", nil},
+			{frames.TextTypeWord, "back", []string{"cheerful", "emphasis"}},
+			{frames.TextTypeWord, "up", []string{"cheerful", "emphasis"}},
+			{frames.TextTypeWord, "now.", []string{"cheerful"}},
+			{frames.TextTypeExpressionPause, "400", nil},
+			{frames.TextTypeWord, "Bye!", []string{"cheerful"}},
+		})
 	})
 }
 
@@ -416,52 +429,56 @@ func (vocabularyAdapter) Capabilities() *expressive.ExpressionCapabilities {
 }
 
 func TestUniversalNamesAreSentByTheServicesNamesAndReportedAsWritten(t *testing.T) {
-	base := newBase(&timedSynth{adapter: vocabularyAdapter{}}, frames.TextTypeSentence)
-	requests := recordRequests(base)
-	down, _ := runExpressive(t, false, response("<<warm>> Hi [[laugh]] there."), base)
+	synctest.Test(t, func(t *testing.T) {
+		base := newBase(&timedSynth{adapter: vocabularyAdapter{}}, frames.TextTypeSentence)
+		requests := recordRequests(base)
+		down, _ := runExpressive(t, false, response("<<warm>> Hi [[laugh]] there."), base)
 
-	checkRequests(t, requests(), []string{"<warmly> Hi <laughs> there."})
-	checkSpoken(t, spokenFrames(down), []spokenFrame{
-		{frames.TextTypeWord, "Hi", []string{"warm"}},
-		{frames.TextTypeExpressionSound, "laugh", nil},
-		{frames.TextTypeWord, "there.", []string{"warm"}},
+		checkRequests(t, requests(), []string{"<warmly> Hi <laughs> there."})
+		checkSpoken(t, spokenFrames(down), []spokenFrame{
+			{frames.TextTypeWord, "Hi", []string{"warm"}},
+			{frames.TextTypeExpressionSound, "laugh", nil},
+			{frames.TextTypeWord, "there.", []string{"warm"}},
+		})
 	})
 }
 
 func TestASentenceIsOneSegmentShownWithoutItsTags(t *testing.T) {
-	down, _ := runExpressive(t, false, response("<<calm>> It's ^^back up^^ now."),
-		newBase(&timedSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence))
+	synctest.Test(t, func(t *testing.T) {
+		down, _ := runExpressive(t, false, response("<<calm>> It's ^^back up^^ now."),
+			newBase(&timedSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence))
 
-	type segment struct{ text, raw string }
-	var segments []segment
-	type progress struct {
-		accumulated string
-		delivery    []string
-	}
-	var progresses []progress
-	for _, f := range down {
-		switch fr := f.(type) {
-		case *frames.AggregatedTextFrame:
-			if fr.WillBeSpoken {
-				segments = append(segments, segment{fr.Text, fr.RawText})
-			}
-		case *frames.AggregatedTextProgressFrame:
-			progresses = append(progresses, progress{fr.AccumulatedText, fr.Delivery})
+		type segment struct{ text, raw string }
+		var segments []segment
+		type progress struct {
+			accumulated string
+			delivery    []string
 		}
-	}
-	if want := []segment{{"It's back up now.", "<<calm>> It's ^^back up^^ now."}}; !reflect.DeepEqual(segments, want) {
-		t.Fatalf("segments = %+v", segments)
-	}
-	// Its progress carries the delivery of each word as it is spoken.
-	want := []progress{
-		{"It's", []string{"calm"}},
-		{"It's back", []string{"calm", "emphasis"}},
-		{"It's back up", []string{"calm", "emphasis"}},
-		{"It's back up now.", []string{"calm"}},
-	}
-	if !reflect.DeepEqual(progresses, want) {
-		t.Fatalf("progress = %+v", progresses)
-	}
+		var progresses []progress
+		for _, f := range down {
+			switch fr := f.(type) {
+			case *frames.AggregatedTextFrame:
+				if fr.WillBeSpoken {
+					segments = append(segments, segment{fr.Text, fr.RawText})
+				}
+			case *frames.AggregatedTextProgressFrame:
+				progresses = append(progresses, progress{fr.AccumulatedText, fr.Delivery})
+			}
+		}
+		if want := []segment{{"It's back up now.", "<<calm>> It's ^^back up^^ now."}}; !reflect.DeepEqual(segments, want) {
+			t.Fatalf("segments = %+v", segments)
+		}
+		// Its progress carries the delivery of each word as it is spoken.
+		want := []progress{
+			{"It's", []string{"calm"}},
+			{"It's back", []string{"calm", "emphasis"}},
+			{"It's back up", []string{"calm", "emphasis"}},
+			{"It's back up now.", []string{"calm"}},
+		}
+		if !reflect.DeepEqual(progresses, want) {
+			t.Fatalf("progress = %+v", progresses)
+		}
+	})
 }
 
 func TestAUnitThatIsOnlyTagsReachesTheContext(t *testing.T) {
@@ -479,10 +496,12 @@ func TestAUnitThatIsOnlyTagsReachesTheContext(t *testing.T) {
 			{frames.TextTypeSentence, []string{"It's fine. Bye. <<calm>>"}},
 		} {
 			t.Run(svc.name+"/"+string(tt.mode)+"/"+strings.Join(tt.chunks, ""), func(t *testing.T) {
-				got := contextAfter(t, newBase(svc.new(), tt.mode), response(tt.chunks...))
-				if want := strings.Join(tt.chunks, ""); got != want {
-					t.Fatalf("context = %q, want %q", got, want)
-				}
+				synctest.Test(t, func(t *testing.T) {
+					got := contextAfter(t, newBase(svc.new(), tt.mode), response(tt.chunks...))
+					if want := strings.Join(tt.chunks, ""); got != want {
+						t.Fatalf("context = %q, want %q", got, want)
+					}
+				})
 			})
 		}
 	}
@@ -493,18 +512,20 @@ func TestAReplyThatIsOnlyTagsIsRecordedAndEnded(t *testing.T) {
 	for _, svc := range services() {
 		for _, mode := range []frames.TextType{frames.TextTypeSentence, frames.TextTypeToken} {
 			t.Run(svc.name+"/"+string(mode), func(t *testing.T) {
-				convo := frames.NewLLMContext("")
-				pair := aggregators.New(convo)
-				feed := append(response("<<calm>>"), sleep(100*time.Millisecond))
-				runExpressive(t, false, append(feed, response("Hi there.")...), newBase(svc.new(), mode), pair.Assistant())
+				synctest.Test(t, func(t *testing.T) {
+					convo := frames.NewLLMContext("")
+					pair := aggregators.New(convo)
+					feed := append(response("<<calm>>"), sleep(100*time.Millisecond))
+					runExpressive(t, false, append(feed, response("Hi there.")...), newBase(svc.new(), mode), pair.Assistant())
 
-				var texts []string
-				for _, m := range convo.Messages() {
-					texts = append(texts, m.Text)
-				}
-				if !slices.Equal(texts, []string{"<<calm>>", "Hi there."}) {
-					t.Fatalf("messages = %q", texts)
-				}
+					var texts []string
+					for _, m := range convo.Messages() {
+						texts = append(texts, m.Text)
+					}
+					if !slices.Equal(texts, []string{"<<calm>>", "Hi there."}) {
+						t.Fatalf("messages = %q", texts)
+					}
+				})
 			})
 		}
 	}
@@ -518,11 +539,13 @@ func TestWhitespaceBeforeAnythingIsSaidIsntSentInTokenMode(t *testing.T) {
 			{"\n", "Hi"}, {" ", "Hi"}, {"<<cheerful>>", "<cheerful> Hi"},
 		} {
 			t.Run(svc.name+"/"+tt.first, func(t *testing.T) {
-				base := newBase(svc.new(), frames.TextTypeToken)
-				requests := recordRequests(base)
-				runExpressive(t, false, response(tt.first, " ", "Hi", " there."), base)
+				synctest.Test(t, func(t *testing.T) {
+					base := newBase(svc.new(), frames.TextTypeToken)
+					requests := recordRequests(base)
+					runExpressive(t, false, response(tt.first, " ", "Hi", " there."), base)
 
-				checkRequests(t, requests(), []string{tt.request, " there."})
+					checkRequests(t, requests(), []string{tt.request, " there."})
+				})
 			})
 		}
 	}
@@ -531,56 +554,64 @@ func TestWhitespaceBeforeAnythingIsSaidIsntSentInTokenMode(t *testing.T) {
 func TestAReplyOfOnlyWhitespaceSaysNothingInTokenMode(t *testing.T) {
 	for _, svc := range services() {
 		t.Run(svc.name, func(t *testing.T) {
-			base := newBase(svc.new(), frames.TextTypeToken)
-			requests := recordRequests(base)
-			down, _ := runExpressive(t, false, response("\n", "\n\n", " "), base)
+			synctest.Test(t, func(t *testing.T) {
+				base := newBase(svc.new(), frames.TextTypeToken)
+				requests := recordRequests(base)
+				down, _ := runExpressive(t, false, response("\n", "\n\n", " "), base)
 
-			checkRequests(t, requests(), nil)
-			for _, f := range down {
-				if _, ok := f.(*frames.TTSStartedFrame); ok {
-					t.Fatal("a context was started")
+				checkRequests(t, requests(), nil)
+				for _, f := range down {
+					if _, ok := f.(*frames.TTSStartedFrame); ok {
+						t.Fatal("a context was started")
+					}
 				}
-			}
+			})
 		})
 	}
 }
 
 func TestAServiceKeepsItsOwnTagsWholeToo(t *testing.T) {
-	// It keeps its own tags whole, as Cartesia keeps <spell> tags.
-	base := tts.New("SpellingTTS", &pushTextSynth{adapter: bracketAdapter{}})
-	base.SetTextAggregator(ttstext.NewSkipTagsAggregator(frames.TextTypeSentence, "",
-		[]ttstext.StartEndTags{{Start: "<spell>", End: "</spell>"}}))
-	requests := recordRequests(base)
+	synctest.Test(t, func(t *testing.T) {
+		// It keeps its own tags whole, as Cartesia keeps <spell> tags.
+		base := tts.New("SpellingTTS", &pushTextSynth{adapter: bracketAdapter{}})
+		base.SetTextAggregator(ttstext.NewSkipTagsAggregator(frames.TextTypeSentence, "",
+			[]ttstext.StartEndTags{{Start: "<spell>", End: "</spell>"}}))
+		requests := recordRequests(base)
 
-	runExpressive(t, false, response("Your code is <spell>A. B. C.</spell> okay? <<calm>> Bye."), base)
+		runExpressive(t, false, response("Your code is <spell>A. B. C.</spell> okay? <<calm>> Bye."), base)
 
-	checkRequests(t, requests(), []string{"Your code is <spell>A. B. C.</spell> okay?", "<calm> Bye."})
+		checkRequests(t, requests(), []string{"Your code is <spell>A. B. C.</spell> okay?", "<calm> Bye."})
+	})
 }
 
 func TestTagsSplitAcrossTokensAreReadInTokenMode(t *testing.T) {
-	base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeToken)
-	requests := recordRequests(base)
-	got := contextAfter(t, base, response("<<chee", "rful>> It's", " [[la", "ugh]] fine."))
+	synctest.Test(t, func(t *testing.T) {
+		base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeToken)
+		requests := recordRequests(base)
+		got := contextAfter(t, base, response("<<chee", "rful>> It's", " [[la", "ugh]] fine."))
 
-	if joined := strings.Join(requests(), ""); joined != "<cheerful> It's <laugh> fine." {
-		t.Fatalf("requests = %q", joined)
-	}
-	if got != "<<cheerful>> It's [[laugh]] fine." {
-		t.Fatalf("context = %q", got)
-	}
+		if joined := strings.Join(requests(), ""); joined != "<cheerful> It's <laugh> fine." {
+			t.Fatalf("requests = %q", joined)
+		}
+		if got != "<<cheerful>> It's [[laugh]] fine." {
+			t.Fatalf("context = %q", got)
+		}
+	})
 }
 
 func TestATTSSpeakFrameIsReadToo(t *testing.T) {
 	for _, svc := range services() {
 		t.Run(svc.name, func(t *testing.T) {
-			base := newBase(svc.new(), frames.TextTypeSentence)
-			requests := recordRequests(base)
-			got := contextAfter(t, base, []frames.Frame{frames.NewTTSSpeakFrame("<<cheerful>> Welcome back!")})
+			synctest.Test(t, func(t *testing.T) {
+				base := newBase(svc.new(), frames.TextTypeSentence)
+				requests := recordRequests(base)
+				got := contextAfter(t, base, []frames.Frame{frames.NewTTSSpeakFrame("<<cheerful>> Welcome back!")})
 
-			checkRequests(t, requests(), []string{"<cheerful> Welcome back!"})
-			if got != "<<cheerful>> Welcome back!" {
-				t.Fatalf("context = %q", got)
-			}
+				checkRequests(t, requests(), []string{"<cheerful> Welcome back!"})
+				if got != "<<cheerful>> Welcome back!" {
+					t.Fatalf("context = %q", got)
+				}
+			})
 		})
 	}
 }
@@ -591,127 +622,145 @@ type trailingSpaceSynth struct{ pushTextSynth }
 func (trailingSpaceSynth) RequiresTrailingSpace() bool { return true }
 
 func TestAServiceThatEndsInputsInASpaceGetsOne(t *testing.T) {
-	// A service whose inputs are joined verbatim needs the space, or one
-	// sentence's last word runs into the next one's first.
-	base := newBase(&trailingSpaceSynth{pushTextSynth{adapter: bracketAdapter{}}}, frames.TextTypeSentence)
-	requests := recordRequests(base)
-	runExpressive(t, false, response(reply()...), base)
+	synctest.Test(t, func(t *testing.T) {
+		// A service whose inputs are joined verbatim needs the space, or one
+		// sentence's last word runs into the next one's first.
+		base := newBase(&trailingSpaceSynth{pushTextSynth{adapter: bracketAdapter{}}}, frames.TextTypeSentence)
+		requests := recordRequests(base)
+		runExpressive(t, false, response(reply()...), base)
 
-	got := requests()
-	if len(got) == 0 {
-		t.Fatal("nothing was sent")
-	}
-	for _, r := range got {
-		if !strings.HasSuffix(r, " ") {
-			t.Fatalf("request %q does not end in a space", r)
+		got := requests()
+		if len(got) == 0 {
+			t.Fatal("nothing was sent")
 		}
-	}
+		for _, r := range got {
+			if !strings.HasSuffix(r, " ") {
+				t.Fatalf("request %q does not end in a space", r)
+			}
+		}
+	})
 }
 
 func TestWordsTheServiceNeverReportsReachTheContextAsWritten(t *testing.T) {
-	for _, text := range []string{
-		"<<calm>> I'm so sorry your order is late.",
-		"<<calm>> Your code is <<slow: A B 7>>, okay?",
-	} {
-		base := newBase(&timedSynth{adapter: bracketAdapter{}, dropLast: 2}, frames.TextTypeSentence)
-		if got := contextAfter(t, base, response(text)); got != text {
-			t.Fatalf("context = %q, want %q", got, text)
+	synctest.Test(t, func(t *testing.T) {
+		for _, text := range []string{
+			"<<calm>> I'm so sorry your order is late.",
+			"<<calm>> Your code is <<slow: A B 7>>, okay?",
+		} {
+			base := newBase(&timedSynth{adapter: bracketAdapter{}, dropLast: 2}, frames.TextTypeSentence)
+			if got := contextAfter(t, base, response(text)); got != text {
+				t.Fatalf("context = %q, want %q", got, text)
+			}
 		}
-	}
+	})
 }
 
 func TestATagCutOffByAnInterruptionIsNeverSpoken(t *testing.T) {
-	base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeToken)
-	requests := recordRequests(base)
-	feed := []frames.Frame{
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewLLMTextFrame("Sure "),
-		frames.NewLLMTextFrame("[[la"),
-		sleep(50 * time.Millisecond),
-		frames.NewInterruptionFrame(),
-		sleep(50 * time.Millisecond),
-	}
-	runExpressive(t, false, append(feed, response("ugh]] Okay.")...), base)
+	synctest.Test(t, func(t *testing.T) {
+		base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeToken)
+		requests := recordRequests(base)
+		feed := []frames.Frame{
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewLLMTextFrame("Sure "),
+			frames.NewLLMTextFrame("[[la"),
+			sleep(50 * time.Millisecond),
+			frames.NewInterruptionFrame(),
+			sleep(50 * time.Millisecond),
+		}
+		runExpressive(t, false, append(feed, response("ugh]] Okay.")...), base)
 
-	checkRequests(t, requests(), []string{"Sure ", "ugh]] Okay."})
+		checkRequests(t, requests(), []string{"Sure ", "ugh]] Okay."})
+	})
 }
 
 func TestTagsAreSpokenAsWrittenWithoutExpressiveConversation(t *testing.T) {
-	base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence)
-	requests := recordRequests(base)
-	runExpressive(t, true, response("<<cheerful>> Hi!"), base)
+	synctest.Test(t, func(t *testing.T) {
+		base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence)
+		requests := recordRequests(base)
+		runExpressive(t, true, response("<<cheerful>> Hi!"), base)
 
-	checkRequests(t, requests(), []string{"<<cheerful>> Hi!"})
+		checkRequests(t, requests(), []string{"<<cheerful>> Hi!"})
+	})
 }
 
 func TestAServiceWithoutAnAdapterSpeaksOnlyTheWords(t *testing.T) {
-	plain := &plainSynth{rate: orderingSampleRate, chunk: make([]byte, orderingChunkBytes)}
-	base := newBase(plain, frames.TextTypeSentence)
-	requests := recordRequests(base)
-	down, _ := runExpressive(t, false, response(reply()...), base)
+	synctest.Test(t, func(t *testing.T) {
+		plain := &plainSynth{rate: orderingSampleRate, chunk: make([]byte, orderingChunkBytes)}
+		base := newBase(plain, frames.TextTypeSentence)
+		requests := recordRequests(base)
+		down, _ := runExpressive(t, false, response(reply()...), base)
 
-	checkRequests(t, requests(), []string{"It's back up now.", "Bye!"})
-	// What clients see matches what was spoken: no delivery, and no sounds.
-	checkSpoken(t, spokenFrames(down), []spokenFrame{
-		{frames.TextTypeSentence, "It's back up now.", []string{}},
-		{frames.TextTypeSentence, "Bye!", []string{}},
+		checkRequests(t, requests(), []string{"It's back up now.", "Bye!"})
+		// What clients see matches what was spoken: no delivery, and no sounds.
+		checkSpoken(t, spokenFrames(down), []spokenFrame{
+			{frames.TextTypeSentence, "It's back up now.", []string{}},
+			{frames.TextTypeSentence, "Bye!", []string{}},
+		})
+		got := contextAfter(t, newBase(&plainSynth{rate: orderingSampleRate, chunk: make([]byte, 4)},
+			frames.TextTypeSentence), response(reply()...))
+		if got != written {
+			t.Fatalf("context = %q", got)
+		}
 	})
-	got := contextAfter(t, newBase(&plainSynth{rate: orderingSampleRate, chunk: make([]byte, 4)},
-		frames.TextTypeSentence), response(reply()...))
-	if got != written {
-		t.Fatalf("context = %q", got)
-	}
 }
 
 func TestADeliveryTheServiceCantPerformIsLeftOut(t *testing.T) {
-	base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence)
-	requests := recordRequests(base)
-	down, _ := runExpressive(t, false, response("<<whisper>> Shh."), base)
+	synctest.Test(t, func(t *testing.T) {
+		base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence)
+		requests := recordRequests(base)
+		down, _ := runExpressive(t, false, response("<<whisper>> Shh."), base)
 
-	checkRequests(t, requests(), []string{"Shh."})
-	checkSpoken(t, spokenFrames(down), []spokenFrame{{frames.TextTypeSentence, "Shh.", []string{}}})
+		checkRequests(t, requests(), []string{"Shh."})
+		checkSpoken(t, spokenFrames(down), []spokenFrame{{frames.TextTypeSentence, "Shh.", []string{}}})
+	})
 }
 
 func TestEachUnperformedTagIsWarnedAboutAsWritten(t *testing.T) {
-	var logs syncBuffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	synctest.Test(t, func(t *testing.T) {
+		var logs syncBuffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		t.Cleanup(func() { slog.SetDefault(prev) })
 
-	runExpressive(t, false, response(reply()...),
-		newBase(&plainSynth{rate: orderingSampleRate, chunk: make([]byte, 4)}, frames.TextTypeSentence))
+		runExpressive(t, false, response(reply()...),
+			newBase(&plainSynth{rate: orderingSampleRate, chunk: make([]byte, 4)}, frames.TextTypeSentence))
 
-	var unperformed []string
-	for line := range strings.SplitSeq(logs.String(), "\n") {
-		if !strings.Contains(line, "can't perform") {
-			continue
+		var unperformed []string
+		for line := range strings.SplitSeq(logs.String(), "\n") {
+			if !strings.Contains(line, "can't perform") {
+				continue
+			}
+			_, tag, _ := strings.Cut(line, "tag=")
+			unperformed = append(unperformed, strings.Trim(tag, `"`))
 		}
-		_, tag, _ := strings.Cut(line, "tag=")
-		unperformed = append(unperformed, strings.Trim(tag, `"`))
-	}
-	if want := []string{"<<cheerful>>", "[[laugh]]", "^^emphasis^^", "[[pause 400]]"}; !slices.Equal(unperformed, want) {
-		t.Fatalf("warned about %q, want %q", unperformed, want)
-	}
+		if want := []string{"<<cheerful>>", "[[laugh]]", "^^emphasis^^", "[[pause 400]]"}; !slices.Equal(unperformed, want) {
+			t.Fatalf("warned about %q, want %q", unperformed, want)
+		}
+	})
 }
 
 func TestASoundTheServiceCantPerformIsLeftOut(t *testing.T) {
-	base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence)
-	requests := recordRequests(base)
-	got := contextAfter(t, base, response("Ha [[snort]] okay."))
+	synctest.Test(t, func(t *testing.T) {
+		base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence)
+		requests := recordRequests(base)
+		got := contextAfter(t, base, response("Ha [[snort]] okay."))
 
-	checkRequests(t, requests(), []string{"Ha okay."})
-	// The context keeps the reply as written.
-	if got != "Ha [[snort]] okay." {
-		t.Fatalf("context = %q", got)
-	}
+		checkRequests(t, requests(), []string{"Ha okay."})
+		// The context keeps the reply as written.
+		if got != "Ha [[snort]] okay." {
+			t.Fatalf("context = %q", got)
+		}
+	})
 }
 
 func TestAPauseIsKeptWithinTheServicesRange(t *testing.T) {
-	base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence)
-	requests := recordRequests(base)
-	runExpressive(t, false, response("One. [[pause 5000]] Two."), base)
+	synctest.Test(t, func(t *testing.T) {
+		base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence)
+		requests := recordRequests(base)
+		runExpressive(t, false, response("One. [[pause 5000]] Two."), base)
 
-	checkRequests(t, requests(), []string{"One.", "<1000ms> Two."})
+		checkRequests(t, requests(), []string{"One.", "<1000ms> Two."})
+	})
 }
 
 // styleAdapter is for a service that takes delivery with each request.
@@ -766,75 +815,87 @@ func (s *styleSynth) recorded() [][2]string {
 }
 
 func TestEachRequestIsGivenTheDeliveryItIsSpokenIn(t *testing.T) {
-	base, syn := newStyleService()
-	feed := response("One. <<calm>> Two. Three. <<neutral>> Four. <<cheerful>> Five.")
-	runExpressive(t, false, append(feed, response("Six.")...), base)
+	synctest.Test(t, func(t *testing.T) {
+		base, syn := newStyleService()
+		feed := response("One. <<calm>> Two. Three. <<neutral>> Four. <<cheerful>> Five.")
+		runExpressive(t, false, append(feed, response("Six.")...), base)
 
-	want := [][2]string{
-		{"One.", "plain"},
-		{"Two.", "calm"},
-		{"Three.", "calm"},
-		{"Four.", "plain"},
-		{"Five.", "cheerful"},
-		{"Six.", "plain"},
-	}
-	if got := syn.recorded(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("styles = %q", got)
-	}
+		want := [][2]string{
+			{"One.", "plain"},
+			{"Two.", "calm"},
+			{"Three.", "calm"},
+			{"Four.", "plain"},
+			{"Five.", "cheerful"},
+			{"Six.", "plain"},
+		}
+		if got := syn.recorded(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("styles = %q", got)
+		}
+	})
 }
 
 func TestEachSentenceStatesItsDelivery(t *testing.T) {
-	// Not every service keeps delivery from one request to the next.
-	base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence)
-	requests := recordRequests(base)
-	runExpressive(t, false, response("<<calm>> One. Two. <<neutral>> Three."), base)
+	synctest.Test(t, func(t *testing.T) {
+		// Not every service keeps delivery from one request to the next.
+		base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence)
+		requests := recordRequests(base)
+		runExpressive(t, false, response("<<calm>> One. Two. <<neutral>> Three."), base)
 
-	checkRequests(t, requests(), []string{"<calm> One.", "<calm> Two.", "Three."})
+		checkRequests(t, requests(), []string{"<calm> One.", "<calm> Two.", "Three."})
+	})
 }
 
 func TestStreamedTokensStateDeliveryOnlyWhereItChanges(t *testing.T) {
-	base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeToken)
-	requests := recordRequests(base)
-	runExpressive(t, false, response("<<calm>> One.", " Two."), base)
+	synctest.Test(t, func(t *testing.T) {
+		base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeToken)
+		requests := recordRequests(base)
+		runExpressive(t, false, response("<<calm>> One.", " Two."), base)
 
-	checkRequests(t, requests(), []string{"<calm> One.", " Two."})
+		checkRequests(t, requests(), []string{"<calm> One.", " Two."})
+	})
 }
 
 func TestEachResponseStartsFromTheBaselineWhenStreamingTokens(t *testing.T) {
-	base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeToken)
-	requests := recordRequests(base)
-	// The first response ends in text the parser holds until its end.
-	runExpressive(t, false, append(response("<<calm>> One ^^two"), response("<<calm>> Three.")...), base)
+	synctest.Test(t, func(t *testing.T) {
+		base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeToken)
+		requests := recordRequests(base)
+		// The first response ends in text the parser holds until its end.
+		runExpressive(t, false, append(response("<<calm>> One ^^two"), response("<<calm>> Three.")...), base)
 
-	got := requests()
-	if len(got) == 0 || got[len(got)-1] != "<calm> Three." {
-		t.Fatalf("requests = %q", got)
-	}
+		got := requests()
+		if len(got) == 0 || got[len(got)-1] != "<calm> Three." {
+			t.Fatalf("requests = %q", got)
+		}
+	})
 }
 
 func TestASpanSetsTheDeliveryOfItsWholeRequest(t *testing.T) {
-	base, syn := newStyleService()
-	runExpressive(t, false, response("Your code is <<calm: A B 7>>. Anything else?"), base)
+	synctest.Test(t, func(t *testing.T) {
+		base, syn := newStyleService()
+		runExpressive(t, false, response("Your code is <<calm: A B 7>>. Anything else?"), base)
 
-	want := [][2]string{{"Your code is A B 7.", "calm"}, {"Anything else?", "plain"}}
-	if got := syn.recorded(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("styles = %q", got)
-	}
+		want := [][2]string{{"Your code is A B 7.", "calm"}, {"Anything else?", "plain"}}
+		if got := syn.recorded(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("styles = %q", got)
+		}
+	})
 }
 
 func TestARequestIsSpokenInTheDeliveryItsWordsStartIn(t *testing.T) {
-	base, syn := newStyleService()
-	down, _ := runExpressive(t, false, response("The code is <<calm>> four two. Anything else?"), base)
+	synctest.Test(t, func(t *testing.T) {
+		base, syn := newStyleService()
+		down, _ := runExpressive(t, false, response("The code is <<calm>> four two. Anything else?"), base)
 
-	// The change takes effect from the next request, as a delivery lasts until
-	// the next tag.
-	want := [][2]string{{"The code is four two.", "plain"}, {"Anything else?", "calm"}}
-	if got := syn.recorded(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("styles = %q", got)
-	}
-	checkSpoken(t, spokenFrames(down), []spokenFrame{
-		{frames.TextTypeSentence, "The code is four two.", []string{}},
-		{frames.TextTypeSentence, "Anything else?", []string{"calm"}},
+		// The change takes effect from the next request, as a delivery lasts until
+		// the next tag.
+		want := [][2]string{{"The code is four two.", "plain"}, {"Anything else?", "calm"}}
+		if got := syn.recorded(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("styles = %q", got)
+		}
+		checkSpoken(t, spokenFrames(down), []spokenFrame{
+			{frames.TextTypeSentence, "The code is four two.", []string{}},
+			{frames.TextTypeSentence, "Anything else?", []string{"calm"}},
+		})
 	})
 }
 
@@ -901,46 +962,52 @@ func textsOf(words []timedWord2) []string {
 }
 
 func TestASoundIsTimedByTheMarkupItsServiceReports(t *testing.T) {
-	words, warnings := spokenWithWarnings(t, reportingSynth(), "It's [[laugh]] back.")
+	synctest.Test(t, func(t *testing.T) {
+		words, warnings := spokenWithWarnings(t, reportingSynth(), "It's [[laugh]] back.")
 
-	// The markup the service reports times the sound.
-	if got := textsOf(words); !slices.Equal(got, []string{"It's", "laugh", "back."}) {
-		t.Fatalf("words = %q", got)
-	}
-	if words[0].pts >= words[1].pts || words[1].pts >= words[2].pts {
-		t.Fatalf("timestamps out of order: %+v", words)
-	}
-	if strings.Contains(warnings, "dropping") {
-		t.Fatalf("a word was dropped:\n%s", warnings)
-	}
+		// The markup the service reports times the sound.
+		if got := textsOf(words); !slices.Equal(got, []string{"It's", "laugh", "back."}) {
+			t.Fatalf("words = %q", got)
+		}
+		if words[0].pts >= words[1].pts || words[1].pts >= words[2].pts {
+			t.Fatalf("timestamps out of order: %+v", words)
+		}
+		if strings.Contains(warnings, "dropping") {
+			t.Fatalf("a word was dropped:\n%s", warnings)
+		}
+	})
 }
 
 func TestASoundItsServiceReportsIsReportedAsPerformed(t *testing.T) {
-	base := newBase(reportingSynth(), frames.TextTypeSentence)
-	down, _ := runExpressive(t, false, response("It's [[laugh]] back."), base)
+	synctest.Test(t, func(t *testing.T) {
+		base := newBase(reportingSynth(), frames.TextTypeSentence)
+		down, _ := runExpressive(t, false, response("It's [[laugh]] back."), base)
 
-	for _, f := range down {
-		if tf, ok := f.(*frames.TTSTextFrame); ok && tf.TextType == frames.TextTypeExpressionSound {
-			// Clients are told a sound was performed when it is spoken, in a
-			// segment of its own.
-			if !tf.WillBeSpoken || tf.SegmentID != 0 {
-				t.Fatalf("sound = %+v", tf)
+		for _, f := range down {
+			if tf, ok := f.(*frames.TTSTextFrame); ok && tf.TextType == frames.TextTypeExpressionSound {
+				// Clients are told a sound was performed when it is spoken, in a
+				// segment of its own.
+				if !tf.WillBeSpoken || tf.SegmentID != 0 {
+					t.Fatalf("sound = %+v", tf)
+				}
+				return
 			}
-			return
 		}
-	}
-	t.Fatal("no sound was reported")
+		t.Fatal("no sound was reported")
+	})
 }
 
 func TestReportedDeliveryMarkupIsNotSpoken(t *testing.T) {
-	words, warnings := spokenWithWarnings(t, reportingSynth(), "<<calm>> It's [[laugh]] back.")
+	synctest.Test(t, func(t *testing.T) {
+		words, warnings := spokenWithWarnings(t, reportingSynth(), "<<calm>> It's [[laugh]] back.")
 
-	if got := textsOf(words); !slices.Equal(got, []string{"It's", "laugh", "back."}) {
-		t.Fatalf("words = %q", got)
-	}
-	if strings.Contains(warnings, "dropping") {
-		t.Fatalf("a word was dropped:\n%s", warnings)
-	}
+		if got := textsOf(words); !slices.Equal(got, []string{"It's", "laugh", "back."}) {
+			t.Fatalf("words = %q", got)
+		}
+		if strings.Contains(warnings, "dropping") {
+			t.Fatalf("a word was dropped:\n%s", warnings)
+		}
+	})
 }
 
 func timedServices() []serviceCase {
@@ -970,12 +1037,14 @@ func TestASpansWordsAreSpokenInItsDelivery(t *testing.T) {
 			}},
 		} {
 			t.Run(svc.name+"/"+tt.text, func(t *testing.T) {
-				down, _ := runExpressive(t, false, response(tt.text), newBase(svc.new(), frames.TextTypeSentence))
+				synctest.Test(t, func(t *testing.T) {
+					down, _ := runExpressive(t, false, response(tt.text), newBase(svc.new(), frames.TextTypeSentence))
 
-				checkSpoken(t, spokenFrames(down), tt.spoken)
-				if got := contextAfter(t, newBase(svc.new(), frames.TextTypeSentence), response(tt.text)); got != tt.text {
-					t.Fatalf("context = %q", got)
-				}
+					checkSpoken(t, spokenFrames(down), tt.spoken)
+					if got := contextAfter(t, newBase(svc.new(), frames.TextTypeSentence), response(tt.text)); got != tt.text {
+						t.Fatalf("context = %q", got)
+					}
+				})
 			})
 		}
 	}
@@ -994,17 +1063,19 @@ func TestASoundBeforePunctuationIsReportedAfterTheWordsItFollows(t *testing.T) {
 			{"See you [[laugh]]", []string{"See", "you", "laugh"}},
 		} {
 			t.Run(svc.name+"/"+tt.text, func(t *testing.T) {
-				words, warnings := spokenWithWarnings(t, svc.new(), tt.text)
+				synctest.Test(t, func(t *testing.T) {
+					words, warnings := spokenWithWarnings(t, svc.new(), tt.text)
 
-				if got := textsOf(words); !slices.Equal(got, tt.spoken) {
-					t.Fatalf("words = %q, want %q", got, tt.spoken)
-				}
-				if strings.Contains(warnings, "dropping") {
-					t.Fatalf("a word was dropped:\n%s", warnings)
-				}
-				if got := contextAfter(t, newBase(svc.new(), frames.TextTypeSentence), response(tt.text)); got != tt.text {
-					t.Fatalf("context = %q", got)
-				}
+					if got := textsOf(words); !slices.Equal(got, tt.spoken) {
+						t.Fatalf("words = %q, want %q", got, tt.spoken)
+					}
+					if strings.Contains(warnings, "dropping") {
+						t.Fatalf("a word was dropped:\n%s", warnings)
+					}
+					if got := contextAfter(t, newBase(svc.new(), frames.TextTypeSentence), response(tt.text)); got != tt.text {
+						t.Fatalf("context = %q", got)
+					}
+				})
 			})
 		}
 	}
@@ -1013,39 +1084,47 @@ func TestASoundBeforePunctuationIsReportedAfterTheWordsItFollows(t *testing.T) {
 func TestPunctuationAfterEmphasisStaysWithItInTheContext(t *testing.T) {
 	for _, svc := range services() {
 		t.Run(svc.name, func(t *testing.T) {
-			got := contextAfter(t, newBase(svc.new(), frames.TextTypeSentence), response("It's ^^back^^! ^^Wow^^, nice."))
-			if got != "It's ^^back^^! ^^Wow^^, nice." {
-				t.Fatalf("context = %q", got)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				got := contextAfter(t, newBase(svc.new(), frames.TextTypeSentence), response("It's ^^back^^! ^^Wow^^, nice."))
+				if got != "It's ^^back^^! ^^Wow^^, nice." {
+					t.Fatalf("context = %q", got)
+				}
+			})
 		})
 	}
 }
 
 func TestSpacingBetweenPiecesIsSentAsWritten(t *testing.T) {
-	base := newBase(&plainSynth{rate: orderingSampleRate, chunk: make([]byte, 4)}, frames.TextTypeSentence)
-	requests := recordRequests(base)
-	runExpressive(t, false, response("That is ^^very^^ ^^good^^ news."), base)
+	synctest.Test(t, func(t *testing.T) {
+		base := newBase(&plainSynth{rate: orderingSampleRate, chunk: make([]byte, 4)}, frames.TextTypeSentence)
+		requests := recordRequests(base)
+		runExpressive(t, false, response("That is ^^very^^ ^^good^^ news."), base)
 
-	checkRequests(t, requests(), []string{"That is very good news."})
+		checkRequests(t, requests(), []string{"That is very good news."})
+	})
 }
 
 func TestSpacingBetweenPiecesIsSentAsWrittenWhenStreamingTokens(t *testing.T) {
-	base := newBase(&plainSynth{rate: orderingSampleRate, chunk: make([]byte, 4)}, frames.TextTypeToken)
-	requests := recordRequests(base)
-	runExpressive(t, false, response("^^Wow^^ that's great."), base)
+	synctest.Test(t, func(t *testing.T) {
+		base := newBase(&plainSynth{rate: orderingSampleRate, chunk: make([]byte, 4)}, frames.TextTypeToken)
+		requests := recordRequests(base)
+		runExpressive(t, false, response("^^Wow^^ that's great."), base)
 
-	if got := strings.Join(requests(), ""); got != "Wow that's great." {
-		t.Fatalf("requests = %q", got)
-	}
+		if got := strings.Join(requests(), ""); got != "Wow that's great." {
+			t.Fatalf("requests = %q", got)
+		}
+	})
 }
 
 func TestAResponseAfterATTSSpeakFrameStatesItsDelivery(t *testing.T) {
-	base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeToken)
-	requests := recordRequests(base)
-	feed := []frames.Frame{frames.NewTTSSpeakFrame("<<calm>> Hi.")}
-	runExpressive(t, false, append(feed, response("<<calm>> Three.")...), base)
+	synctest.Test(t, func(t *testing.T) {
+		base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeToken)
+		requests := recordRequests(base)
+		feed := []frames.Frame{frames.NewTTSSpeakFrame("<<calm>> Hi.")}
+		runExpressive(t, false, append(feed, response("<<calm>> Three.")...), base)
 
-	checkRequests(t, requests(), []string{"<calm> Hi.", "<calm> Three."})
+		checkRequests(t, requests(), []string{"<calm> Hi.", "<calm> Three."})
+	})
 }
 
 // streamingSynth streams each word's audio and timestamp after the request, as
@@ -1094,21 +1173,23 @@ func (s *streamingSynth) RunTTSTimed(
 }
 
 func TestUninterruptibleSpeechKeepsItsDeliveryThroughAnInterruption(t *testing.T) {
-	speech := frames.NewTTSSpeakFrame("<<calm>> One two three four five six.")
-	speech.SetInterruptible(false)
-	syn := &streamingSynth{}
-	base := tts.New("StreamingTTS", syn)
+	synctest.Test(t, func(t *testing.T) {
+		speech := frames.NewTTSSpeakFrame("<<calm>> One two three four five six.")
+		speech.SetInterruptible(false)
+		syn := &streamingSynth{}
+		base := tts.New("StreamingTTS", syn)
 
-	down, _ := runExpressive(t, false, []frames.Frame{
-		speech, sleep(150 * time.Millisecond), frames.NewInterruptionFrame(), sleep(800 * time.Millisecond),
-	}, base)
-	syn.wg.Wait()
+		down, _ := runExpressive(t, false, []frames.Frame{
+			speech, sleep(150 * time.Millisecond), frames.NewInterruptionFrame(), sleep(800 * time.Millisecond),
+		}, base)
+		syn.wg.Wait()
 
-	var want []spokenFrame
-	for _, word := range []string{"One", "two", "three", "four", "five", "six."} {
-		want = append(want, spokenFrame{frames.TextTypeWord, word, []string{"calm"}})
-	}
-	checkSpoken(t, spokenFrames(down), want)
+		var want []spokenFrame
+		for _, word := range []string{"One", "two", "three", "four", "five", "six."} {
+			want = append(want, spokenFrame{frames.TextTypeWord, word, []string{"calm"}})
+		}
+		checkSpoken(t, spokenFrames(down), want)
+	})
 }
 
 // declaringSynth never speaks, and declares the given capabilities.
@@ -1144,37 +1225,43 @@ func metadataFrames(fs []frames.Frame) []*frames.TTSMetadataFrame {
 }
 
 func TestMetadataIsBroadcastBothWaysAtStart(t *testing.T) {
-	// The LLM sits upstream of the TTS, so the metadata goes both ways.
-	base := tts.New("SilentTTS", &declaringSynth{})
-	down, up := runExpressive(t, false, nil, base)
+	synctest.Test(t, func(t *testing.T) {
+		// The LLM sits upstream of the TTS, so the metadata goes both ways.
+		base := tts.New("SilentTTS", &declaringSynth{})
+		down, up := runExpressive(t, false, nil, base)
 
-	d, u := metadataFrames(down), metadataFrames(up)
-	if len(d) != 1 || len(u) != 1 || d[0].ServiceName != base.Name() || u[0].ServiceName != base.Name() {
-		t.Fatalf("metadata down %v, up %v", d, u)
-	}
+		d, u := metadataFrames(down), metadataFrames(up)
+		if len(d) != 1 || len(u) != 1 || d[0].ServiceName != base.Name() || u[0].ServiceName != base.Name() {
+			t.Fatalf("metadata down %v, up %v", d, u)
+		}
+	})
 }
 
 func TestAServiceDeclaresNoExpressionByDefault(t *testing.T) {
-	down, _ := runExpressive(t, false, nil, tts.New("SilentTTS", &declaringSynth{}))
+	synctest.Test(t, func(t *testing.T) {
+		down, _ := runExpressive(t, false, nil, tts.New("SilentTTS", &declaringSynth{}))
 
-	if d := metadataFrames(down); len(d) != 1 || d[0].Expression != nil {
-		t.Fatalf("metadata = %v", d)
-	}
+		if d := metadataFrames(down); len(d) != 1 || d[0].Expression != nil {
+			t.Fatalf("metadata = %v", d)
+		}
+	})
 }
 
 func TestAServiceBroadcastsTheExpressionItDeclares(t *testing.T) {
-	capabilities := &expressive.ExpressionCapabilities{
-		Sounds:        []expressive.ExpressionTerm{{Name: "laugh", Description: "Something is genuinely funny."}},
-		Delivery:      []expressive.ExpressionTerm{{Name: "cheerful"}, {Name: "whisper"}},
-		PauseRangeMS:  &[2]int{100, 3000},
-		Emphasis:      true,
-		DeliveryScope: expressive.DeliveryScopeSentence,
-	}
-	down, _ := runExpressive(t, false, nil, tts.New("SilentTTS", &declaringSynth{capabilities: capabilities}))
+	synctest.Test(t, func(t *testing.T) {
+		capabilities := &expressive.ExpressionCapabilities{
+			Sounds:        []expressive.ExpressionTerm{{Name: "laugh", Description: "Something is genuinely funny."}},
+			Delivery:      []expressive.ExpressionTerm{{Name: "cheerful"}, {Name: "whisper"}},
+			PauseRangeMS:  &[2]int{100, 3000},
+			Emphasis:      true,
+			DeliveryScope: expressive.DeliveryScopeSentence,
+		}
+		down, _ := runExpressive(t, false, nil, tts.New("SilentTTS", &declaringSynth{capabilities: capabilities}))
 
-	if d := metadataFrames(down); len(d) != 1 || !reflect.DeepEqual(d[0].Expression, capabilities) {
-		t.Fatalf("metadata = %v", d)
-	}
+		if d := metadataFrames(down); len(d) != 1 || !reflect.DeepEqual(d[0].Expression, capabilities) {
+			t.Fatalf("metadata = %v", d)
+		}
+	})
 }
 
 // modelSynth performs expression on one model only, as ElevenLabs performs
@@ -1191,57 +1278,65 @@ func (s *modelSynth) ExpressionAdapter() expressive.ExpressionAdapter {
 }
 
 func TestAModelChangeToOneWithoutExpressionIsBroadcast(t *testing.T) {
-	syn := &modelSynth{settingsSynth{store: settings.TTS{Model: settings.Set("expressive")}}}
+	synctest.Test(t, func(t *testing.T) {
+		syn := &modelSynth{settingsSynth{store: settings.TTS{Model: settings.Set("expressive")}}}
 
-	_, up := runExpressive(t, false, []frames.Frame{
-		frames.NewTTSUpdateSettingsFrame(&settings.TTS{Model: settings.Set("plain")}),
-	}, tts.New("ModelTTS", syn))
+		_, up := runExpressive(t, false, []frames.Frame{
+			frames.NewTTSUpdateSettingsFrame(&settings.TTS{Model: settings.Set("plain")}),
+		}, tts.New("ModelTTS", syn))
 
-	metadata := metadataFrames(up)
-	if len(metadata) != 2 || metadata[0].Expression == nil || metadata[1].Expression != nil {
-		t.Fatalf("metadata = %v, want the expression at start and none after the change", metadata)
-	}
+		metadata := metadataFrames(up)
+		if len(metadata) != 2 || metadata[0].Expression == nil || metadata[1].Expression != nil {
+			t.Fatalf("metadata = %v, want the expression at start and none after the change", metadata)
+		}
+	})
 }
 
 func TestAChangeThatKeepsTheExpressionIsNotBroadcast(t *testing.T) {
-	syn := &modelSynth{settingsSynth{store: settings.TTS{Model: settings.Set("plain")}}}
+	synctest.Test(t, func(t *testing.T) {
+		syn := &modelSynth{settingsSynth{store: settings.TTS{Model: settings.Set("plain")}}}
 
-	_, up := runExpressive(t, false, []frames.Frame{
-		frames.NewTTSUpdateSettingsFrame(&settings.TTS{Model: settings.Set("basic")}),
-	}, tts.New("ModelTTS", syn))
+		_, up := runExpressive(t, false, []frames.Frame{
+			frames.NewTTSUpdateSettingsFrame(&settings.TTS{Model: settings.Set("basic")}),
+		}, tts.New("ModelTTS", syn))
 
-	if metadata := metadataFrames(up); len(metadata) != 1 {
-		t.Fatalf("metadata = %v, want only the one at start", metadata)
-	}
+		if metadata := metadataFrames(up); len(metadata) != 1 {
+			t.Fatalf("metadata = %v, want only the one at start", metadata)
+		}
+	})
 }
 
 func TestNothingIsBroadcastWithoutExpressiveConversation(t *testing.T) {
-	capabilities := &expressive.ExpressionCapabilities{Emphasis: true}
-	down, up := runExpressive(t, true, nil, tts.New("SilentTTS", &declaringSynth{capabilities: capabilities}))
+	synctest.Test(t, func(t *testing.T) {
+		capabilities := &expressive.ExpressionCapabilities{Emphasis: true}
+		down, up := runExpressive(t, true, nil, tts.New("SilentTTS", &declaringSynth{capabilities: capabilities}))
 
-	if got := metadataFrames(append(down, up...)); len(got) != 0 {
-		t.Fatalf("metadata = %v", got)
-	}
+		if got := metadataFrames(append(down, up...)); len(got) != 0 {
+			t.Fatalf("metadata = %v", got)
+		}
+	})
 }
 
 // TestWordsReportedBeforeTheAudioGoOutAheadOfIt checks words a provider times
 // before its first audio chunk reach the pipeline ahead of that chunk, as they
 // were reported.
 func TestWordsReportedBeforeTheAudioGoOutAheadOfIt(t *testing.T) {
-	down, _ := runExpressive(t, true, []frames.Frame{frames.NewTTSSpeakFrame("hello world")},
-		newBase(&timedSynth{}, frames.TextTypeSentence))
-	lastWord, firstAudio := -1, -1
-	for i, f := range down {
-		switch f.(type) {
-		case *frames.TTSTextFrame:
-			lastWord = i
-		case *frames.TTSAudioRawFrame:
-			if firstAudio < 0 {
-				firstAudio = i
+	synctest.Test(t, func(t *testing.T) {
+		down, _ := runExpressive(t, true, []frames.Frame{frames.NewTTSSpeakFrame("hello world")},
+			newBase(&timedSynth{}, frames.TextTypeSentence))
+		lastWord, firstAudio := -1, -1
+		for i, f := range down {
+			switch f.(type) {
+			case *frames.TTSTextFrame:
+				lastWord = i
+			case *frames.TTSAudioRawFrame:
+				if firstAudio < 0 {
+					firstAudio = i
+				}
 			}
 		}
-	}
-	if lastWord < 0 || firstAudio < 0 || lastWord > firstAudio {
-		t.Errorf("last word at %d, first audio at %d: want the words ahead of the audio", lastWord, firstAudio)
-	}
+		if lastWord < 0 || firstAudio < 0 || lastWord > firstAudio {
+			t.Errorf("last word at %d, first audio at %d: want the words ahead of the audio", lastWord, firstAudio)
+		}
+	})
 }

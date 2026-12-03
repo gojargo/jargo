@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/errclass"
@@ -98,89 +99,97 @@ func (h *transformHarness) recorded() []string {
 // A transform reshapes what the provider is given, so a tag the provider
 // understands can be added without the model having written it.
 func TestTextTransformReshapesWhatTheProviderIsGiven(t *testing.T) {
-	h := newTransformHarness(t, nil)
-	h.base.SetTextTransformers(tts.TextTransformer{
-		TextType: frames.AnyTextType,
-		Transform: func(_ context.Context, text string, _ frames.TextType) (string, error) {
-			return strings.ReplaceAll(text, "@", " at "), nil
-		},
+	synctest.Test(t, func(t *testing.T) {
+		h := newTransformHarness(t, nil)
+		h.base.SetTextTransformers(tts.TextTransformer{
+			TextType: frames.AnyTextType,
+			Transform: func(_ context.Context, text string, _ frames.TextType) (string, error) {
+				return strings.ReplaceAll(text, "@", " at "), nil
+			},
+		})
+
+		h.runTurn(t, "Mail me at me@example.com.")
+
+		got := h.syn.texts()
+		if len(got) != 1 || !strings.Contains(got[0], "me at example.com") {
+			t.Errorf("spoken = %q, want the address read out", got)
+		}
 	})
-
-	h.runTurn(t, "Mail me at me@example.com.")
-
-	got := h.syn.texts()
-	if len(got) != 1 || !strings.Contains(got[0], "me at example.com") {
-		t.Errorf("spoken = %q, want the address read out", got)
-	}
 }
 
 // The conversation records what the model wrote, not what the provider had to
 // be told, so a tag added for synthesis never reaches the transcript.
 func TestTextTransformDoesNotReachTheConversation(t *testing.T) {
-	h := newTransformHarness(t, nil)
-	h.base.SetTextTransformers(tts.TextTransformer{
-		TextType: frames.AnyTextType,
-		Transform: func(_ context.Context, text string, _ frames.TextType) (string, error) {
-			return "<spell>" + text + "</spell>", nil
-		},
-	})
+	synctest.Test(t, func(t *testing.T) {
+		h := newTransformHarness(t, nil)
+		h.base.SetTextTransformers(tts.TextTransformer{
+			TextType: frames.AnyTextType,
+			Transform: func(_ context.Context, text string, _ frames.TextType) (string, error) {
+				return "<spell>" + text + "</spell>", nil
+			},
+		})
 
-	h.runTurn(t, "Hello there.")
+		h.runTurn(t, "Hello there.")
 
-	for _, got := range h.recorded() {
-		if strings.Contains(got, "<spell>") {
-			t.Errorf("the conversation recorded %q, want the text as written", got)
+		for _, got := range h.recorded() {
+			if strings.Contains(got, "<spell>") {
+				t.Errorf("the conversation recorded %q, want the text as written", got)
+			}
 		}
-	}
+	})
 }
 
 // A transform registered against one way of grouping text is not applied to
 // units grouped another way.
 func TestTextTransformOnlyRunsForItsAggregationType(t *testing.T) {
-	h := newTransformHarness(t, nil)
-	var ran int
-	h.base.SetTextTransformers(tts.TextTransformer{
-		TextType: frames.TextTypeToken,
-		Transform: func(_ context.Context, text string, _ frames.TextType) (string, error) {
-			ran++
-			return "changed", nil
-		},
+	synctest.Test(t, func(t *testing.T) {
+		h := newTransformHarness(t, nil)
+		var ran int
+		h.base.SetTextTransformers(tts.TextTransformer{
+			TextType: frames.TextTypeToken,
+			Transform: func(_ context.Context, text string, _ frames.TextType) (string, error) {
+				ran++
+				return "changed", nil
+			},
+		})
+
+		h.runTurn(t, "Hello there.")
+
+		if ran != 0 {
+			t.Errorf("a token transform ran %d times on sentences", ran)
+		}
+		got := h.syn.texts()
+		if len(got) != 1 || got[0] != "Hello there." {
+			t.Errorf("spoken = %q, want the sentence untouched", got)
+		}
 	})
-
-	h.runTurn(t, "Hello there.")
-
-	if ran != 0 {
-		t.Errorf("a token transform ran %d times on sentences", ran)
-	}
-	got := h.syn.texts()
-	if len(got) != 1 || got[0] != "Hello there." {
-		t.Errorf("spoken = %q, want the sentence untouched", got)
-	}
 }
 
 // Transforms run in the order they were registered, each seeing what the one
 // before it produced.
 func TestTextTransformsRunInOrder(t *testing.T) {
-	h := newTransformHarness(t, nil)
-	h.base.AddTextTransformer(tts.TextTransformer{
-		TextType: frames.AnyTextType,
-		Transform: func(_ context.Context, text string, _ frames.TextType) (string, error) {
-			return text + " one", nil
-		},
-	})
-	h.base.AddTextTransformer(tts.TextTransformer{
-		TextType: frames.TextTypeSentence,
-		Transform: func(_ context.Context, text string, _ frames.TextType) (string, error) {
-			return text + " two", nil
-		},
-	})
+	synctest.Test(t, func(t *testing.T) {
+		h := newTransformHarness(t, nil)
+		h.base.AddTextTransformer(tts.TextTransformer{
+			TextType: frames.AnyTextType,
+			Transform: func(_ context.Context, text string, _ frames.TextType) (string, error) {
+				return text + " one", nil
+			},
+		})
+		h.base.AddTextTransformer(tts.TextTransformer{
+			TextType: frames.TextTypeSentence,
+			Transform: func(_ context.Context, text string, _ frames.TextType) (string, error) {
+				return text + " two", nil
+			},
+		})
 
-	h.runTurn(t, "Start.")
+		h.runTurn(t, "Start.")
 
-	got := h.syn.texts()
-	if len(got) != 1 || got[0] != "Start. one two" {
-		t.Errorf("spoken = %q, want [\"Start. one two\"]", got)
-	}
+		got := h.syn.texts()
+		if len(got) != 1 || got[0] != "Start. one two" {
+			t.Errorf("spoken = %q, want [\"Start. one two\"]", got)
+		}
+	})
 }
 
 // A transform that fails is application code failing, not the provider: the
@@ -188,27 +197,29 @@ func TestTextTransformsRunInOrder(t *testing.T) {
 // Speaking the untransformed text would defeat a transform that exists to take
 // something out.
 func TestFailingTextTransformLeavesTheServiceUsable(t *testing.T) {
-	h := newTransformHarness(t, nil)
-	h.base.SetTextTransformers(tts.TextTransformer{
-		TextType: frames.AnyTextType,
-		Transform: func(_ context.Context, _ string, _ frames.TextType) (string, error) {
-			return "", errTransform
-		},
+	synctest.Test(t, func(t *testing.T) {
+		h := newTransformHarness(t, nil)
+		h.base.SetTextTransformers(tts.TextTransformer{
+			TextType: frames.AnyTextType,
+			Transform: func(_ context.Context, _ string, _ frames.TextType) (string, error) {
+				return "", errTransform
+			},
+		})
+
+		h.runTurn(t, "Hello there.")
+
+		errFrames := h.errorFrames()
+		if len(errFrames) == 0 {
+			t.Fatal("a failing transform reported nothing")
+		}
+		if errFrames[0].Category != errclass.Application {
+			t.Errorf("category = %q, want %q", errFrames[0].Category, errclass.Application)
+		}
+		if !h.base.Usable() {
+			t.Error("application code failing cost the service its usability")
+		}
+		if got := h.syn.texts(); len(got) != 0 {
+			t.Errorf("spoken = %q, want nothing said", got)
+		}
 	})
-
-	h.runTurn(t, "Hello there.")
-
-	errFrames := h.errorFrames()
-	if len(errFrames) == 0 {
-		t.Fatal("a failing transform reported nothing")
-	}
-	if errFrames[0].Category != errclass.Application {
-		t.Errorf("category = %q, want %q", errFrames[0].Category, errclass.Application)
-	}
-	if !h.base.Usable() {
-		t.Error("application code failing cost the service its usability")
-	}
-	if got := h.syn.texts(); len(got) != 0 {
-		t.Errorf("spoken = %q, want nothing said", got)
-	}
 }

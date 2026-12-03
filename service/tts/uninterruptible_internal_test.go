@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -145,54 +146,56 @@ func interruptibility[T frames.Frame](down []frames.Frame) []bool {
 func TestUninterruptibleSpeechSurvivesBeforeAudio(t *testing.T) {
 	for _, delivery := range []string{"http", "websocket", "words", "tokens"} {
 		t.Run(delivery, func(t *testing.T) {
-			held := newHeldSynth(delivery == "http")
-			var syn Synthesizer = held
-			if delivery == "words" || delivery == "tokens" {
-				syn = heldWordSynth{held}
-			}
-			base := New("HeldTTS", syn)
-			if delivery == "tokens" {
-				base.SetTextAggregator(ttstext.NewTokenAggregator())
-			}
-
-			down := runBase(t, base,
-				uninterruptibleSpeak("Mm-hmm.", false),
-				sleepFor(50*time.Millisecond),
-				frames.NewVADUserStartedSpeakingFrame(0, time.Now()),
-				frames.NewInterruptionFrame(),
-				sleepFor(100*time.Millisecond),
-				releaseFrame(held.release),
-				sleepFor(100*time.Millisecond),
-				frames.NewTTSSpeakFrame("Next reply."),
-				sleepFor(200*time.Millisecond),
-			)
-			held.wg.Wait()
-
-			var texts []string
-			for _, f := range down {
-				if tf, ok := f.(*frames.TTSTextFrame); ok {
-					texts = append(texts, tf.Text)
+			synctest.Test(t, func(t *testing.T) {
+				held := newHeldSynth(delivery == "http")
+				var syn Synthesizer = held
+				if delivery == "words" || delivery == "tokens" {
+					syn = heldWordSynth{held}
 				}
-			}
-			if !slices.Equal(texts, []string{"Mm-hmm.", "Next reply."}) {
-				t.Fatalf("spoken %q, want both utterances: %s", texts, frameNames(down))
-			}
-			want := []bool{false, true}
-			if got := interruptibility[*frames.TTSTextFrame](down); !slices.Equal(got, want) {
-				t.Fatalf("text frames interruptible %v, want %v", got, want)
-			}
-			if got := interruptibility[*frames.TTSAudioRawFrame](down); !slices.Equal(got, want) {
-				t.Fatalf("audio frames interruptible %v, want %v", got, want)
-			}
-			if got := interruptibility[*frames.TTSStartedFrame](down); !slices.Equal(got, want) {
-				t.Fatalf("started frames interruptible %v, want %v", got, want)
-			}
-			if got := interruptibility[*frames.TTSStoppedFrame](down); !slices.Equal(got, want) {
-				t.Fatalf("stopped frames interruptible %v, want %v", got, want)
-			}
-			if got := held.interruptedContexts(); len(got) != 0 {
-				t.Fatalf("the provider was told %v were interrupted", got)
-			}
+				base := New("HeldTTS", syn)
+				if delivery == "tokens" {
+					base.SetTextAggregator(ttstext.NewTokenAggregator())
+				}
+
+				down := runBase(t, base,
+					uninterruptibleSpeak("Mm-hmm.", false),
+					sleepFor(50*time.Millisecond),
+					frames.NewVADUserStartedSpeakingFrame(0, time.Now()),
+					frames.NewInterruptionFrame(),
+					sleepFor(100*time.Millisecond),
+					releaseFrame(held.release),
+					sleepFor(100*time.Millisecond),
+					frames.NewTTSSpeakFrame("Next reply."),
+					sleepFor(200*time.Millisecond),
+				)
+				held.wg.Wait()
+
+				var texts []string
+				for _, f := range down {
+					if tf, ok := f.(*frames.TTSTextFrame); ok {
+						texts = append(texts, tf.Text)
+					}
+				}
+				if !slices.Equal(texts, []string{"Mm-hmm.", "Next reply."}) {
+					t.Fatalf("spoken %q, want both utterances: %s", texts, frameNames(down))
+				}
+				want := []bool{false, true}
+				if got := interruptibility[*frames.TTSTextFrame](down); !slices.Equal(got, want) {
+					t.Fatalf("text frames interruptible %v, want %v", got, want)
+				}
+				if got := interruptibility[*frames.TTSAudioRawFrame](down); !slices.Equal(got, want) {
+					t.Fatalf("audio frames interruptible %v, want %v", got, want)
+				}
+				if got := interruptibility[*frames.TTSStartedFrame](down); !slices.Equal(got, want) {
+					t.Fatalf("started frames interruptible %v, want %v", got, want)
+				}
+				if got := interruptibility[*frames.TTSStoppedFrame](down); !slices.Equal(got, want) {
+					t.Fatalf("stopped frames interruptible %v, want %v", got, want)
+				}
+				if got := held.interruptedContexts(); len(got) != 0 {
+					t.Fatalf("the provider was told %v were interrupted", got)
+				}
+			})
 		})
 	}
 }
@@ -202,40 +205,42 @@ func TestUninterruptibleSpeechSurvivesBeforeAudio(t *testing.T) {
 // in. The interruptible context is dropped and reported to the provider; the
 // uninterruptible one keeps its place and plays.
 func TestQueuedUninterruptibleSynthesisSurvivesAnInterruptedContext(t *testing.T) {
-	held := newHeldSynth(false)
-	base := New("QueuedTTS", held)
+	synctest.Test(t, func(t *testing.T) {
+		held := newHeldSynth(false)
+		base := New("QueuedTTS", held)
 
-	down := runBase(t, base,
-		frames.NewTTSSpeakFrame("Drop this."),
-		uninterruptibleSpeak("Keep this.", true),
-		sleepFor(50*time.Millisecond),
-		frames.NewInterruptionFrame(),
-		sleepFor(100*time.Millisecond),
-		releaseFrame(held.release),
-		sleepFor(100*time.Millisecond),
-	)
-	held.wg.Wait()
+		down := runBase(t, base,
+			frames.NewTTSSpeakFrame("Drop this."),
+			uninterruptibleSpeak("Keep this.", true),
+			sleepFor(50*time.Millisecond),
+			frames.NewInterruptionFrame(),
+			sleepFor(100*time.Millisecond),
+			releaseFrame(held.release),
+			sleepFor(100*time.Millisecond),
+		)
+		held.wg.Wait()
 
-	if got := held.interruptedContexts(); !slices.Equal(got, []string{held.contextOf("Drop this.")}) {
-		t.Fatalf("the provider was told %v were interrupted, want only the first utterance", got)
-	}
-	audio := audioOf(down)
-	if len(audio) != 1 {
-		t.Fatalf("%d audio frames, want 1: %s", len(audio), frameNames(down))
-	}
-	if audio[0].ContextID != held.contextOf("Keep this.") || frames.Interruptible(audio[0]) {
-		t.Fatalf("audio on %q (interruptible %v), want the uninterruptible utterance's",
-			audio[0].ContextID, frames.Interruptible(audio[0]))
-	}
-	kept := false
-	for _, f := range down {
-		if tf, ok := f.(*frames.TTSTextFrame); ok && tf.Text == "Keep this." {
-			kept = true
+		if got := held.interruptedContexts(); !slices.Equal(got, []string{held.contextOf("Drop this.")}) {
+			t.Fatalf("the provider was told %v were interrupted, want only the first utterance", got)
 		}
-	}
-	if !kept {
-		t.Fatalf("the uninterruptible utterance was not recorded: %s", frameNames(down))
-	}
+		audio := audioOf(down)
+		if len(audio) != 1 {
+			t.Fatalf("%d audio frames, want 1: %s", len(audio), frameNames(down))
+		}
+		if audio[0].ContextID != held.contextOf("Keep this.") || frames.Interruptible(audio[0]) {
+			t.Fatalf("audio on %q (interruptible %v), want the uninterruptible utterance's",
+				audio[0].ContextID, frames.Interruptible(audio[0]))
+		}
+		kept := false
+		for _, f := range down {
+			if tf, ok := f.(*frames.TTSTextFrame); ok && tf.Text == "Keep this." {
+				kept = true
+			}
+		}
+		if !kept {
+			t.Fatalf("the uninterruptible utterance was not recorded: %s", frameNames(down))
+		}
+	})
 }
 
 // laterWordsSynth delivers each request's words and audio on its own receive
@@ -286,39 +291,41 @@ func (s *laterWordsSynth) RunTTSTimed(
 // before its last word is heard. Those words outlive the interruption, so the
 // words spoken next are timed after them rather than over them.
 func TestWordsAfterAnInterruptionFollowUninterruptibleWordsStillToPlay(t *testing.T) {
-	synth := &laterWordsSynth{calls: [][]align.WordTiming{
-		{{Word: "Keep", Offset: 0}, {Word: "this.", Offset: 5}},
-		{{Word: "Next.", Offset: 0}},
-	}}
-	base := New("LaterTTS", synth)
+	synctest.Test(t, func(t *testing.T) {
+		synth := &laterWordsSynth{calls: [][]align.WordTiming{
+			{{Word: "Keep", Offset: 0}, {Word: "this.", Offset: 5}},
+			{{Word: "Next.", Offset: 0}},
+		}}
+		base := New("LaterTTS", synth)
 
-	next := frames.NewTTSSpeakFrame("Next.")
-	next.AppendToContext = false
-	down := runBase(t, base,
-		uninterruptibleSpeak("Keep this.", false),
-		// Synthesis finishes long before "this." plays.
-		sleepFor(100*time.Millisecond),
-		frames.NewInterruptionFrame(),
-		sleepFor(50*time.Millisecond),
-		next,
-		sleepFor(100*time.Millisecond),
-	)
-	synth.wg.Wait()
+		next := frames.NewTTSSpeakFrame("Next.")
+		next.AppendToContext = false
+		down := runBase(t, base,
+			uninterruptibleSpeak("Keep this.", false),
+			// Synthesis finishes long before "this." plays.
+			sleepFor(100*time.Millisecond),
+			frames.NewInterruptionFrame(),
+			sleepFor(50*time.Millisecond),
+			next,
+			sleepFor(100*time.Millisecond),
+		)
+		synth.wg.Wait()
 
-	var words []*frames.TTSTextFrame
-	for _, f := range down {
-		if tf, ok := f.(*frames.TTSTextFrame); ok {
-			words = append(words, tf)
+		var words []*frames.TTSTextFrame
+		for _, f := range down {
+			if tf, ok := f.(*frames.TTSTextFrame); ok {
+				words = append(words, tf)
+			}
 		}
-	}
-	if len(words) != 3 || words[0].Text != "Keep" || words[1].Text != "this." || words[2].Text != "Next." {
-		t.Fatalf("words = %s, want Keep, this., Next.", frameNames(down))
-	}
-	this, _ := words[1].PTS()
-	after, _ := words[2].PTS()
-	if after < this {
-		t.Fatalf("%q is timed at %d, before %q at %d which is still to play", "Next.", after, "this.", this)
-	}
+		if len(words) != 3 || words[0].Text != "Keep" || words[1].Text != "this." || words[2].Text != "Next." {
+			t.Fatalf("words = %s, want Keep, this., Next.", frameNames(down))
+		}
+		this, _ := words[1].PTS()
+		after, _ := words[2].PTS()
+		if after < this {
+			t.Fatalf("%q is timed at %d, before %q at %d which is still to play", "Next.", after, "this.", this)
+		}
+	})
 }
 
 // silentSynth opens its context and never delivers anything, so the drain loop
@@ -349,28 +356,30 @@ func newMarkerFrame(label string, interruptible bool) *markerFrame {
 // interruption drops the interruptible one and keeps the uninterruptible one,
 // which the restarted drain goroutine then pushes on.
 func TestSerializationQueuePreservesUninterruptibleFramesOnInterruption(t *testing.T) {
-	speak := frames.NewTTSSpeakFrame("hello")
-	speak.AppendToContext = false
+	synctest.Test(t, func(t *testing.T) {
+		speak := frames.NewTTSSpeakFrame("hello")
+		speak.AppendToContext = false
 
-	down := runBase(t, New("SilentTTS", silentSynth{}),
-		speak,
-		sleepFor(50*time.Millisecond),
-		newMarkerFrame("will_be_dropped", true),
-		newMarkerFrame("must_survive", false),
-		sleepFor(50*time.Millisecond),
-		frames.NewInterruptionFrame(),
-		sleepFor(100*time.Millisecond),
-	)
+		down := runBase(t, New("SilentTTS", silentSynth{}),
+			speak,
+			sleepFor(50*time.Millisecond),
+			newMarkerFrame("will_be_dropped", true),
+			newMarkerFrame("must_survive", false),
+			sleepFor(50*time.Millisecond),
+			frames.NewInterruptionFrame(),
+			sleepFor(100*time.Millisecond),
+		)
 
-	var labels []string
-	for _, f := range down {
-		if m, ok := f.(*markerFrame); ok {
-			labels = append(labels, m.label)
+		var labels []string
+		for _, f := range down {
+			if m, ok := f.(*markerFrame); ok {
+				labels = append(labels, m.label)
+			}
 		}
-	}
-	if !slices.Equal(labels, []string{"must_survive"}) {
-		t.Fatalf("markers reaching the output = %q, want only the uninterruptible one", labels)
-	}
+		if !slices.Equal(labels, []string{"must_survive"}) {
+			t.Fatalf("markers reaching the output = %q, want only the uninterruptible one", labels)
+		}
+	})
 }
 
 // releaseFrame is not sent: runBase closes ch when it reaches it, releasing a

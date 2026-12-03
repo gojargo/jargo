@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -77,58 +78,68 @@ func equalUnits(got, want []string) bool {
 // neither inserts nor strips whitespace between the units it is sent would run
 // the words together without it.
 func TestStreamedTokensAreSentAsWritten(t *testing.T) {
-	agg := ttstext.NewSimpleAggregator(frames.TextTypeToken, "")
-	got := speakUnits(t, agg, false, "Unbelieva", "ble", " isn't it?")
+	synctest.Test(t, func(t *testing.T) {
+		agg := ttstext.NewSimpleAggregator(frames.TextTypeToken, "")
+		got := speakUnits(t, agg, false, "Unbelieva", "ble", " isn't it?")
 
-	want := []string{"Unbelieva", "ble", " isn't it?"}
-	if !equalUnits(got, want) {
-		t.Errorf("spoken = %q, want %q", got, want)
-	}
+		want := []string{"Unbelieva", "ble", " isn't it?"}
+		if !equalUnits(got, want) {
+			t.Errorf("spoken = %q, want %q", got, want)
+		}
+	})
 }
 
 // Whitespace between two words is what holds them apart, so once a token
 // carrying something has been sent, a token of nothing but whitespace goes to
 // the provider rather than being dropped as empty.
 func TestWhitespaceBetweenTokensIsSpoken(t *testing.T) {
-	agg := ttstext.NewSimpleAggregator(frames.TextTypeToken, "")
-	got := speakUnits(t, agg, false, "Hi", " ", "there")
+	synctest.Test(t, func(t *testing.T) {
+		agg := ttstext.NewSimpleAggregator(frames.TextTypeToken, "")
+		got := speakUnits(t, agg, false, "Hi", " ", "there")
 
-	want := []string{"Hi", " ", "there"}
-	if !equalUnits(got, want) {
-		t.Errorf("spoken = %q, want %q", got, want)
-	}
+		want := []string{"Hi", " ", "there"}
+		if !equalUnits(got, want) {
+			t.Errorf("spoken = %q, want %q", got, want)
+		}
+	})
 }
 
 // The whitespace opening a context attaches to nothing, so it comes off rather
 // than being sent as a unit of its own or as a lead-in to the first word.
 func TestWhitespaceOpeningAContextIsDropped(t *testing.T) {
-	agg := ttstext.NewSimpleAggregator(frames.TextTypeToken, "")
-	got := speakUnits(t, agg, false, "  ", "\n  Hi", " there")
+	synctest.Test(t, func(t *testing.T) {
+		agg := ttstext.NewSimpleAggregator(frames.TextTypeToken, "")
+		got := speakUnits(t, agg, false, "  ", "\n  Hi", " there")
 
-	want := []string{"Hi", " there"}
-	if !equalUnits(got, want) {
-		t.Errorf("spoken = %q, want %q", got, want)
-	}
+		want := []string{"Hi", " there"}
+		if !equalUnits(got, want) {
+			t.Errorf("spoken = %q, want %q", got, want)
+		}
+	})
 }
 
 // Aggregating sentences, a leading newline is layout rather than speech and
 // comes off, but the spaces inside the sentence are left as they are.
 func TestSentenceAggregationStripsLeadingNewlines(t *testing.T) {
-	got := speakUnits(t, nil, true, "\n\nHello there.")
+	synctest.Test(t, func(t *testing.T) {
+		got := speakUnits(t, nil, true, "\n\nHello there.")
 
-	want := []string{"Hello there."}
-	if !equalUnits(got, want) {
-		t.Errorf("spoken = %q, want %q", got, want)
-	}
+		want := []string{"Hello there."}
+		if !equalUnits(got, want) {
+			t.Errorf("spoken = %q, want %q", got, want)
+		}
+	})
 }
 
 // A unit of nothing but whitespace is not worth speaking when sentences are
 // what is being aggregated: there is no neighboring token for it to hold apart.
 func TestWhitespaceOnlySentenceIsNotSpoken(t *testing.T) {
-	got := speakUnits(t, nil, true, "   \n  ", "Hello there.")
+	synctest.Test(t, func(t *testing.T) {
+		got := speakUnits(t, nil, true, "   \n  ", "Hello there.")
 
-	want := []string{"Hello there."}
-	if !equalUnits(got, want) {
-		t.Errorf("spoken = %q, want %q", got, want)
-	}
+		want := []string{"Hello there."}
+		if !equalUnits(got, want) {
+			t.Errorf("spoken = %q, want %q", got, want)
+		}
+	})
 }

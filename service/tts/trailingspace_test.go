@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -116,77 +117,85 @@ func speakThrough(t *testing.T, syn tts.Synthesizer, agg ttstext.Aggregator, tex
 // space, so the full stop closing a sentence is heard as a pause rather than
 // spoken as "dot".
 func TestTrailingSpaceIsAppendedForAProviderThatNeedsIt(t *testing.T) {
-	syn := &spacedSynth{requires: true}
-	speakThrough(t, syn, nil, "Hi there!")
+	synctest.Test(t, func(t *testing.T) {
+		syn := &spacedSynth{requires: true}
+		speakThrough(t, syn, nil, "Hi there!")
 
-	got := syn.texts()
-	if len(got) != 1 || got[0] != "Hi there! " {
-		t.Errorf("spoken = %q, want [\"Hi there! \"]", got)
-	}
+		got := syn.texts()
+		if len(got) != 1 || got[0] != "Hi there! " {
+			t.Errorf("spoken = %q, want [\"Hi there! \"]", got)
+		}
+	})
 }
 
 // Text that already ends in a space is left alone: appending a second one would
 // change what the provider is given for no reason.
 func TestTrailingSpaceIsNotDoubled(t *testing.T) {
-	syn := &spacedSynth{requires: true}
-	// The aggregator hands sentences over without their trailing space, so the
-	// text is fed straight to the service instead.
-	base := tts.New("SpacingTTS", syn)
-	task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-	})
-	stopped := make(chan struct{}, 1)
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		if _, ok := f.(*frames.TTSStoppedFrame); ok {
-			select {
-			case stopped <- struct{}{}:
-			default:
+	synctest.Test(t, func(t *testing.T) {
+		syn := &spacedSynth{requires: true}
+		// The aggregator hands sentences over without their trailing space, so the
+		// text is fed straight to the service instead.
+		base := tts.New("SpacingTTS", syn)
+		task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		stopped := make(chan struct{}, 1)
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if _, ok := f.(*frames.TTSStoppedFrame); ok {
+				select {
+				case stopped <- struct{}{}:
+				default:
+				}
 			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		task.QueueFrame(frames.NewTTSSpeakFrame("Hi there! "))
+		select {
+		case <-stopped:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the utterance was never spoken")
+		}
+		task.StopWhenDone()
+		select {
+		case <-runDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("task did not finish")
+		}
+
+		got := syn.texts()
+		if len(got) != 1 || got[0] != "Hi there! " {
+			t.Errorf("spoken = %q, want the text unchanged", got)
 		}
 	})
-	runDone := make(chan error, 1)
-	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-	task.QueueFrame(frames.NewTTSSpeakFrame("Hi there! "))
-	select {
-	case <-stopped:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the utterance was never spoken")
-	}
-	task.StopWhenDone()
-	select {
-	case <-runDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("task did not finish")
-	}
-
-	got := syn.texts()
-	if len(got) != 1 || got[0] != "Hi there! " {
-		t.Errorf("spoken = %q, want the text unchanged", got)
-	}
 }
 
 // A provider that says nothing about spacing gets the text as it was aggregated.
 func TestTrailingSpaceIsNotAppendedByDefault(t *testing.T) {
-	syn := &unspacedSynth{}
-	speakThrough(t, syn, nil, "Hi there!")
+	synctest.Test(t, func(t *testing.T) {
+		syn := &unspacedSynth{}
+		speakThrough(t, syn, nil, "Hi there!")
 
-	got := syn.texts()
-	if len(got) != 1 || got[0] != "Hi there!" {
-		t.Errorf("spoken = %q, want [\"Hi there!\"]", got)
-	}
+		got := syn.texts()
+		if len(got) != 1 || got[0] != "Hi there!" {
+			t.Errorf("spoken = %q, want [\"Hi there!\"]", got)
+		}
+	})
 }
 
 // Streaming tokens, the text's own whitespace is what separates the words, so a
 // space appended to every token would break them apart. The provider needing one
 // between sentences does not get one between tokens.
 func TestTrailingSpaceIsNotAppendedWhenStreamingTokens(t *testing.T) {
-	syn := &spacedSynth{requires: true}
-	agg := ttstext.NewSimpleAggregator(frames.TextTypeToken, "")
-	speakThrough(t, syn, agg, "Hi there!")
+	synctest.Test(t, func(t *testing.T) {
+		syn := &spacedSynth{requires: true}
+		agg := ttstext.NewSimpleAggregator(frames.TextTypeToken, "")
+		speakThrough(t, syn, agg, "Hi there!")
 
-	for _, got := range syn.texts() {
-		if got != "Hi there!" {
-			t.Errorf("spoken %q, want the token as written", got)
+		for _, got := range syn.texts() {
+			if got != "Hi there!" {
+				t.Errorf("spoken %q, want the token as written", got)
+			}
 		}
-	}
+	})
 }

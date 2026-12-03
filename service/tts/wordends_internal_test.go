@@ -9,6 +9,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -71,75 +72,83 @@ func wordPTSByText(down []frames.Frame) map[string]int64 {
 // arrives while the one before is still playing. It is timed from where that
 // context's words end, not where its last word starts.
 func TestNextContextWordsStartWherePreviousWordsEnd(t *testing.T) {
-	synth := &perCallWordSynth{calls: [][]align.WordTiming{
-		{{Word: "Hello", Offset: 0.0, End: 0.3}, {Word: "there.", Offset: 0.3, End: 0.8}},
-		{{Word: "Bye", Offset: 0.0, End: 0.2}, {Word: "now.", Offset: 0.2, End: 0.5}},
-	}}
-	down := runBase(t, New("WordEndsTTS", synth),
-		unrecordedSpeak("Hello there."),
-		unrecordedSpeak("Bye now."),
-		sleepFor(100*time.Millisecond),
-	)
+	synctest.Test(t, func(t *testing.T) {
+		synth := &perCallWordSynth{calls: [][]align.WordTiming{
+			{{Word: "Hello", Offset: 0.0, End: 0.3}, {Word: "there.", Offset: 0.3, End: 0.8}},
+			{{Word: "Bye", Offset: 0.0, End: 0.2}, {Word: "now.", Offset: 0.2, End: 0.5}},
+		}}
+		down := runBase(t, New("WordEndsTTS", synth),
+			unrecordedSpeak("Hello there."),
+			unrecordedSpeak("Bye now."),
+			sleepFor(100*time.Millisecond),
+		)
 
-	pts := wordPTSByText(down)
-	if got, want := pts["Bye"]-pts["Hello"], int64(timeutil.SecondsToDuration(0.8)); got != want {
-		t.Errorf("Bye is timed %v after Hello, want %v", time.Duration(got), time.Duration(want))
-	}
+		pts := wordPTSByText(down)
+		if got, want := pts["Bye"]-pts["Hello"], int64(timeutil.SecondsToDuration(0.8)); got != want {
+			t.Errorf("Bye is timed %v after Hello, want %v", time.Duration(got), time.Duration(want))
+		}
+	})
 }
 
 // TestInterruptionForgetsWhereDroppedWordsEnd covers words dropped by an
 // interruption: where they would have ended does not delay the next context's
 // words.
 func TestInterruptionForgetsWhereDroppedWordsEnd(t *testing.T) {
-	synth := &perCallWordSynth{calls: [][]align.WordTiming{
-		{{Word: "Hello.", Offset: 0.0, End: 30.0}},
-		{{Word: "Bye.", Offset: 0.0, End: 0.2}},
-	}}
-	down := runBase(t, New("WordEndsTTS", synth),
-		unrecordedSpeak("Hello."),
-		sleepFor(100*time.Millisecond),
-		frames.NewInterruptionFrame(),
-		unrecordedSpeak("Bye."),
-		sleepFor(100*time.Millisecond),
-	)
+	synctest.Test(t, func(t *testing.T) {
+		synth := &perCallWordSynth{calls: [][]align.WordTiming{
+			{{Word: "Hello.", Offset: 0.0, End: 30.0}},
+			{{Word: "Bye.", Offset: 0.0, End: 0.2}},
+		}}
+		down := runBase(t, New("WordEndsTTS", synth),
+			unrecordedSpeak("Hello."),
+			sleepFor(100*time.Millisecond),
+			frames.NewInterruptionFrame(),
+			unrecordedSpeak("Bye."),
+			sleepFor(100*time.Millisecond),
+		)
 
-	pts := wordPTSByText(down)
-	if _, ok := pts["Bye."]; !ok {
-		t.Fatalf("Bye. was not spoken: %s", frameNames(down))
-	}
-	if got := pts["Bye."] - pts["Hello."]; got >= int64(time.Second) {
-		t.Errorf("Bye. is timed %v after Hello., want under a second", time.Duration(got))
-	}
+		pts := wordPTSByText(down)
+		if _, ok := pts["Bye."]; !ok {
+			t.Fatalf("Bye. was not spoken: %s", frameNames(down))
+		}
+		if got := pts["Bye."] - pts["Hello."]; got >= int64(time.Second) {
+			t.Errorf("Bye. is timed %v after Hello., want under a second", time.Duration(got))
+		}
+	})
 }
 
 // TestWordTimingStartsWhereTheWordsBeforeEnd checks the next context's words
 // start after the last word's end, not its start.
 func TestWordTimingStartsWhereTheWordsBeforeEnd(t *testing.T) {
-	b := New("WordEndsTTS", &perCallWordSynth{})
-	first := newAudioContext(false, context.Background(), nil)
-	first.startWordTimestamps(b.wordTimingBaseline(10 * time.Second))
-	last, _ := first.wordPTS(1.0)
-	b.setLastWordPTS(last)
-	end, _ := first.wordPTS(1.5)
-	b.endWord(end)
+	synctest.Test(t, func(t *testing.T) {
+		b := New("WordEndsTTS", &perCallWordSynth{})
+		first := newAudioContext(false, context.Background(), nil)
+		first.startWordTimestamps(b.wordTimingBaseline(10 * time.Second))
+		last, _ := first.wordPTS(1.0)
+		b.setLastWordPTS(last)
+		end, _ := first.wordPTS(1.5)
+		b.endWord(end)
 
-	next := newAudioContext(false, context.Background(), nil)
-	next.startWordTimestamps(b.wordTimingBaseline(10*time.Second + time.Second/5))
-	if got, _ := next.wordPTS(0); got != 11*time.Second+time.Second/2 {
-		t.Errorf("the next context's words start at %v, want 11.5s", got)
-	}
+		next := newAudioContext(false, context.Background(), nil)
+		next.startWordTimestamps(b.wordTimingBaseline(10*time.Second + time.Second/5))
+		if got, _ := next.wordPTS(0); got != 11*time.Second+time.Second/2 {
+			t.Errorf("the next context's words start at %v, want 11.5s", got)
+		}
+	})
 }
 
 // TestWordTimingStartsNowOnceTheWordsBeforeHaveEnded checks a context that
 // starts after the words before it ended is timed from now.
 func TestWordTimingStartsNowOnceTheWordsBeforeHaveEnded(t *testing.T) {
-	b := New("WordEndsTTS", &perCallWordSynth{})
-	first := newAudioContext(false, context.Background(), nil)
-	first.startWordTimestamps(b.wordTimingBaseline(10 * time.Second))
-	end, _ := first.wordPTS(1.5)
-	b.endWord(end)
+	synctest.Test(t, func(t *testing.T) {
+		b := New("WordEndsTTS", &perCallWordSynth{})
+		first := newAudioContext(false, context.Background(), nil)
+		first.startWordTimestamps(b.wordTimingBaseline(10 * time.Second))
+		end, _ := first.wordPTS(1.5)
+		b.endWord(end)
 
-	if got := b.wordTimingBaseline(20 * time.Second); got != 20*time.Second {
-		t.Errorf("baseline = %v, want 20s", got)
-	}
+		if got := b.wordTimingBaseline(20 * time.Second); got != 20*time.Second {
+			t.Errorf("baseline = %v, want 20s", got)
+		}
+	})
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -79,19 +80,23 @@ func processingMetrics(t *testing.T, syn tts.Synthesizer, text string) int {
 // RunTTS synthesizes before it returns reports a processing time for each
 // sentence it speaks.
 func TestSynchronousServicesReportProcessingPerSentence(t *testing.T) {
-	if n := processingMetrics(t, &recordingSynth{}, "One. Two."); n != 2 {
-		t.Errorf("processing metrics = %d, want one per sentence", n)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if n := processingMetrics(t, &recordingSynth{}, "One. Two."); n != 2 {
+			t.Errorf("processing metrics = %d, want one per sentence", n)
+		}
+	})
 }
 
 // TestHandOffServicesDoNotReportProcessing checks a provider that hands the
 // text off reports no processing time, since the measurement would cover the
 // handoff and nothing else, unless it says its RunTTS waits for the synthesis.
 func TestHandOffServicesDoNotReportProcessing(t *testing.T) {
-	if n := processingMetrics(t, &handOffSynth{}, "One. Two."); n != 0 {
-		t.Errorf("processing metrics = %d, want none for a provider that hands off", n)
-	}
-	if n := processingMetrics(t, &overriddenSynth{}, "One. Two."); n != 2 {
-		t.Errorf("processing metrics = %d, want one per sentence once the provider says so", n)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if n := processingMetrics(t, &handOffSynth{}, "One. Two."); n != 0 {
+			t.Errorf("processing metrics = %d, want none for a provider that hands off", n)
+		}
+		if n := processingMetrics(t, &overriddenSynth{}, "One. Two."); n != 2 {
+			t.Errorf("processing metrics = %d, want one per sentence once the provider says so", n)
+		}
+	})
 }

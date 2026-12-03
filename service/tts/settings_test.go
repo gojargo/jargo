@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -98,154 +99,168 @@ func waitForTTSUpdates(t *testing.T, syn *settingsSynth, n int) {
 }
 
 func TestTTSSettingsUpdateReachesTheProvider(t *testing.T) {
-	syn := &settingsSynth{store: settings.TTS{Voice: settings.Set("alice")}}
-	svc := tts.New("FakeTTS", syn)
-	task, stop := runTTSService(t, svc)
-	defer stop()
+	synctest.Test(t, func(t *testing.T) {
+		syn := &settingsSynth{store: settings.TTS{Voice: settings.Set("alice")}}
+		svc := tts.New("FakeTTS", syn)
+		task, stop := runTTSService(t, svc)
+		defer stop()
 
-	task.QueueFrame(frames.NewTTSUpdateSettingsFrame(&settings.TTS{Voice: settings.Set("bob")}))
-	waitForTTSUpdates(t, syn, 1)
+		task.QueueFrame(frames.NewTTSUpdateSettingsFrame(&settings.TTS{Voice: settings.Set("bob")}))
+		waitForTTSUpdates(t, syn, 1)
 
-	changed := syn.updates()[0]
-	if !changed.Has("voice") {
-		t.Errorf("changed = %v, want voice reported", changed)
-	}
-	if changed["voice"] != "alice" {
-		t.Errorf("previous voice = %v, want alice", changed["voice"])
-	}
-	if v, _ := syn.voice(); v != "bob" {
-		t.Errorf("stored voice = %q, want bob", v)
-	}
+		changed := syn.updates()[0]
+		if !changed.Has("voice") {
+			t.Errorf("changed = %v, want voice reported", changed)
+		}
+		if changed["voice"] != "alice" {
+			t.Errorf("previous voice = %v, want alice", changed["voice"])
+		}
+		if v, _ := syn.voice(); v != "bob" {
+			t.Errorf("stored voice = %q, want bob", v)
+		}
+	})
 }
 
 // A language is stored the way the provider names it, so the store and the next
 // update speak the same vocabulary.
 func TestTTSSettingsUpdateNamesTheLanguageTheProvidersWay(t *testing.T) {
-	syn := &settingsSynth{names: true}
-	svc := tts.New("FakeTTS", syn)
-	task, stop := runTTSService(t, svc)
-	defer stop()
+	synctest.Test(t, func(t *testing.T) {
+		syn := &settingsSynth{names: true}
+		svc := tts.New("FakeTTS", syn)
+		task, stop := runTTSService(t, svc)
+		defer stop()
 
-	task.QueueFrame(frames.NewTTSUpdateSettingsFrame(&settings.TTS{
-		Language: settings.Set(string(language.FrenchCA)),
-	}))
-	waitForTTSUpdates(t, syn, 1)
+		task.QueueFrame(frames.NewTTSUpdateSettingsFrame(&settings.TTS{
+			Language: settings.Set(string(language.FrenchCA)),
+		}))
+		waitForTTSUpdates(t, syn, 1)
 
-	if v, _ := syn.lang(); v != "fr" {
-		t.Errorf("stored language = %q, want fr: the provider names it by base code", v)
-	}
+		if v, _ := syn.lang(); v != "fr" {
+			t.Errorf("stored language = %q, want fr: the provider names it by base code", v)
+		}
+	})
 }
 
 // The update is the caller's: naming its language the provider's way is done on
 // the service's own copy, so the caller's reads afterwards as it was sent.
 func TestTTSLanguageUpdateLeavesTheCallersDeltaUnchanged(t *testing.T) {
-	syn := &settingsSynth{names: true}
-	svc := tts.New("FakeTTS", syn)
-	task, stop := runTTSService(t, svc)
-	defer stop()
+	synctest.Test(t, func(t *testing.T) {
+		syn := &settingsSynth{names: true}
+		svc := tts.New("FakeTTS", syn)
+		task, stop := runTTSService(t, svc)
+		defer stop()
 
-	delta := &settings.TTS{Language: settings.Set(string(language.FrenchCA))}
-	task.QueueFrame(frames.NewTTSUpdateSettingsFrame(delta))
-	waitForTTSUpdates(t, syn, 1)
+		delta := &settings.TTS{Language: settings.Set(string(language.FrenchCA))}
+		task.QueueFrame(frames.NewTTSUpdateSettingsFrame(delta))
+		waitForTTSUpdates(t, syn, 1)
 
-	if v, _ := delta.Language.Value(); v != string(language.FrenchCA) {
-		t.Errorf("the caller's update holds %q after it was applied, want fr-CA as sent", v)
-	}
-	if v, _ := syn.lang(); v != "fr" {
-		t.Errorf("stored language = %q, want fr", v)
-	}
+		if v, _ := delta.Language.Value(); v != string(language.FrenchCA) {
+			t.Errorf("the caller's update holds %q after it was applied, want fr-CA as sent", v)
+		}
+		if v, _ := syn.lang(); v != "fr" {
+			t.Errorf("stored language = %q, want fr", v)
+		}
+	})
 }
 
 // A code naming no language jargo knows may still be one the provider takes, so
 // it is stored as it came, and the log says so.
 func TestTTSSettingsUpdatePassesAnUnrecognizedLanguageAsItIs(t *testing.T) {
-	var logs syncBuffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	synctest.Test(t, func(t *testing.T) {
+		var logs syncBuffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+		t.Cleanup(func() { slog.SetDefault(prev) })
 
-	syn := &settingsSynth{names: true}
-	svc := tts.New("FakeTTS", syn)
-	task, stop := runTTSService(t, svc)
-	defer stop()
+		syn := &settingsSynth{names: true}
+		svc := tts.New("FakeTTS", syn)
+		task, stop := runTTSService(t, svc)
+		defer stop()
 
-	task.QueueFrame(frames.NewTTSUpdateSettingsFrame(&settings.TTS{Language: settings.Set("klingon")}))
-	waitForTTSUpdates(t, syn, 1)
+		task.QueueFrame(frames.NewTTSUpdateSettingsFrame(&settings.TTS{Language: settings.Set("klingon")}))
+		waitForTTSUpdates(t, syn, 1)
 
-	if v, _ := syn.lang(); v != "klingon" {
-		t.Errorf("stored language = %q, want klingon as it came", v)
-	}
-	var notes []string
-	for line := range strings.Lines(logs.String()) {
-		if strings.Contains(line, "not a recognized language code") {
-			notes = append(notes, line)
+		if v, _ := syn.lang(); v != "klingon" {
+			t.Errorf("stored language = %q, want klingon as it came", v)
 		}
-	}
-	if len(notes) != 1 || !strings.Contains(notes[0], "klingon") {
-		t.Errorf("logged %q, want one debug line naming klingon", notes)
-	}
+		var notes []string
+		for line := range strings.Lines(logs.String()) {
+			if strings.Contains(line, "not a recognized language code") {
+				notes = append(notes, line)
+			}
+		}
+		if len(notes) != 1 || !strings.Contains(notes[0], "klingon") {
+			t.Errorf("logged %q, want one debug line naming klingon", notes)
+		}
+	})
 }
 
 // Naming happens before the comparison, so a neutral name meaning the language
 // already stored is not mistaken for a change.
 func TestTTSSettingsUpdateToTheSameLanguageIsNotAChange(t *testing.T) {
-	syn := &settingsSynth{names: true, store: settings.TTS{Language: settings.Set("fr")}}
-	svc := tts.New("FakeTTS", syn)
-	task, stop := runTTSService(t, svc)
-	defer stop()
+	synctest.Test(t, func(t *testing.T) {
+		syn := &settingsSynth{names: true, store: settings.TTS{Language: settings.Set("fr")}}
+		svc := tts.New("FakeTTS", syn)
+		task, stop := runTTSService(t, svc)
+		defer stop()
 
-	// "fr-CA" names the same language this provider already holds as "fr".
-	task.QueueFrame(frames.NewTTSUpdateSettingsFrame(&settings.TTS{
-		Language: settings.Set(string(language.FrenchCA)),
-	}))
-	// A real change behind it, so there is something to wait for.
-	task.QueueFrame(frames.NewTTSUpdateSettingsFrame(&settings.TTS{Voice: settings.Set("bob")}))
-	waitForTTSUpdates(t, syn, 1)
-	time.Sleep(50 * time.Millisecond)
+		// "fr-CA" names the same language this provider already holds as "fr".
+		task.QueueFrame(frames.NewTTSUpdateSettingsFrame(&settings.TTS{
+			Language: settings.Set(string(language.FrenchCA)),
+		}))
+		// A real change behind it, so there is something to wait for.
+		task.QueueFrame(frames.NewTTSUpdateSettingsFrame(&settings.TTS{Voice: settings.Set("bob")}))
+		waitForTTSUpdates(t, syn, 1)
+		time.Sleep(50 * time.Millisecond)
 
-	got := syn.updates()
-	if len(got) != 1 {
-		t.Fatalf("updates = %v, want only the voice change", got)
-	}
-	if got[0].Has("language") {
-		t.Errorf("changed = %v, want no language change: it was already that language", got[0])
-	}
+		got := syn.updates()
+		if len(got) != 1 {
+			t.Fatalf("updates = %v, want only the voice change", got)
+		}
+		if got[0].Has("language") {
+			t.Errorf("changed = %v, want no language change: it was already that language", got[0])
+		}
+	})
 }
 
 // voice_id is the spelling a provider's own API uses, and it means voice.
 func TestTTSSettingsUpdateResolvesTheVoiceAlias(t *testing.T) {
-	syn := &settingsSynth{store: settings.TTS{Voice: settings.Set("alice")}}
-	svc := tts.New("FakeTTS", syn)
-	task, stop := runTTSService(t, svc)
-	defer stop()
+	synctest.Test(t, func(t *testing.T) {
+		syn := &settingsSynth{store: settings.TTS{Voice: settings.Set("alice")}}
+		svc := tts.New("FakeTTS", syn)
+		task, stop := runTTSService(t, svc)
+		defer stop()
 
-	f := frames.NewTTSUpdateSettingsFrame(nil)
-	f.Settings = map[string]any{"voice_id": "bob"}
-	task.QueueFrame(f)
-	waitForTTSUpdates(t, syn, 1)
+		f := frames.NewTTSUpdateSettingsFrame(nil)
+		f.Settings = map[string]any{"voice_id": "bob"}
+		task.QueueFrame(f)
+		waitForTTSUpdates(t, syn, 1)
 
-	if v, _ := syn.voice(); v != "bob" {
-		t.Errorf("stored voice = %q, want bob", v)
-	}
+		if v, _ := syn.voice(); v != "bob" {
+			t.Errorf("stored voice = %q, want bob", v)
+		}
+	})
 }
 
 func TestTTSSettingsUpdateForAnotherServiceIsNotApplied(t *testing.T) {
-	syn := &settingsSynth{store: settings.TTS{Voice: settings.Set("alice")}}
-	svc := tts.New("FakeTTS", syn)
-	task, stop := runTTSService(t, svc)
-	defer stop()
+	synctest.Test(t, func(t *testing.T) {
+		syn := &settingsSynth{store: settings.TTS{Voice: settings.Set("alice")}}
+		svc := tts.New("FakeTTS", syn)
+		task, stop := runTTSService(t, svc)
+		defer stop()
 
-	f := frames.NewTTSUpdateSettingsFrame(&settings.TTS{Voice: settings.Set("bob")})
-	f.Service = otherTTS("SomeOtherTTS")
-	task.QueueFrame(f)
-	time.Sleep(100 * time.Millisecond)
+		f := frames.NewTTSUpdateSettingsFrame(&settings.TTS{Voice: settings.Set("bob")})
+		f.Service = otherTTS("SomeOtherTTS")
+		task.QueueFrame(f)
+		time.Sleep(100 * time.Millisecond)
 
-	if got := syn.updates(); len(got) != 0 {
-		t.Errorf("updates = %v, want none: the frame named another service", got)
-	}
-	if v, _ := syn.voice(); v != "alice" {
-		t.Errorf("stored voice = %q, want alice", v)
-	}
+		if got := syn.updates(); len(got) != 0 {
+			t.Errorf("updates = %v, want none: the frame named another service", got)
+		}
+		if v, _ := syn.voice(); v != "alice" {
+			t.Errorf("stored voice = %q, want alice", v)
+		}
+	})
 }
 
 // otherTTS stands in for a different service the frame could name.

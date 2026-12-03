@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/gojargo/jargo/frames"
 )
@@ -38,14 +39,16 @@ func (s *turnSynth) OnTurnContextCompleted(_ context.Context, contextID string) 
 // context as the turn started is told the turn is over even when no text ever
 // reached it, so it can close what it opened.
 func TestATurnThatSpokeNothingIsCompleted(t *testing.T) {
-	syn := &turnSynth{}
-	runBase(t, New("TurnTTS", syn),
-		frames.NewLLMFullResponseStartFrame(),
-		frames.NewLLMFullResponseEndFrame(),
-	)
-	syn.mu.Lock()
-	defer syn.mu.Unlock()
-	if len(syn.created) != 1 || !slices.Equal(syn.completed, syn.created) {
-		t.Errorf("created %q, completed %q, want the turn completed", syn.created, syn.completed)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		syn := &turnSynth{}
+		runBase(t, New("TurnTTS", syn),
+			frames.NewLLMFullResponseStartFrame(),
+			frames.NewLLMFullResponseEndFrame(),
+		)
+		syn.mu.Lock()
+		defer syn.mu.Unlock()
+		if len(syn.created) != 1 || !slices.Equal(syn.completed, syn.created) {
+			t.Errorf("created %q, completed %q, want the turn completed", syn.created, syn.completed)
+		}
+	})
 }

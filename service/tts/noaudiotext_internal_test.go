@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -104,51 +105,59 @@ func hasTTSText(down []frames.Frame) bool {
 }
 
 func TestASilentContextAddsNoTextToTheContext(t *testing.T) {
-	down := runBase(t, newNoAudioBase(&utteranceSynth{}), speakEach("Hello there.")...)
+	synctest.Test(t, func(t *testing.T) {
+		down := runBase(t, newNoAudioBase(&utteranceSynth{}), speakEach("Hello there.")...)
 
-	if hasTTSText(down) {
-		t.Errorf("text reached the context: %q", contextText(down))
-	}
+		if hasTTSText(down) {
+			t.Errorf("text reached the context: %q", contextText(down))
+		}
+	})
 }
 
 func TestASpokenContextAddsItsTextToTheContext(t *testing.T) {
-	syn := &utteranceSynth{speakOn: map[int]bool{1: true}}
-	down := runBase(t, newNoAudioBase(syn), speakEach("Hello there.")...)
+	synctest.Test(t, func(t *testing.T) {
+		syn := &utteranceSynth{speakOn: map[int]bool{1: true}}
+		down := runBase(t, newNoAudioBase(syn), speakEach("Hello there.")...)
 
-	if got := strings.TrimSpace(strings.Join(contextText(down), "")); got != "Hello there." {
-		t.Errorf("context text = %q, want %q", got, "Hello there.")
-	}
+		if got := strings.TrimSpace(strings.Join(contextText(down), "")); got != "Hello there." {
+			t.Errorf("context text = %q, want %q", got, "Hello there.")
+		}
+	})
 }
 
 func TestTextQueuedBeforeItsAudioIsPushedAheadOfIt(t *testing.T) {
-	syn := &lateAudioSynth{speaks: true}
-	down := runBase(t, newNoAudioBase(syn), speakEach("Hello there.")...)
-	syn.wg.Wait()
+	synctest.Test(t, func(t *testing.T) {
+		syn := &lateAudioSynth{speaks: true}
+		down := runBase(t, newNoAudioBase(syn), speakEach("Hello there.")...)
+		syn.wg.Wait()
 
-	if got := contextText(down); !slices.Equal(got, []string{"Hello there."}) {
-		t.Fatalf("context text = %q, want the sentence", got)
-	}
-	text := slices.IndexFunc(down, func(f frames.Frame) bool { _, ok := f.(*frames.TTSTextFrame); return ok })
-	audio := slices.IndexFunc(down, func(f frames.Frame) bool { _, ok := f.(*frames.TTSAudioRawFrame); return ok })
-	if audio < 0 || text > audio {
-		t.Errorf("text at %d, audio at %d: want the text ahead of its audio", text, audio)
-	}
+		if got := contextText(down); !slices.Equal(got, []string{"Hello there."}) {
+			t.Fatalf("context text = %q, want the sentence", got)
+		}
+		text := slices.IndexFunc(down, func(f frames.Frame) bool { _, ok := f.(*frames.TTSTextFrame); return ok })
+		audio := slices.IndexFunc(down, func(f frames.Frame) bool { _, ok := f.(*frames.TTSAudioRawFrame); return ok })
+		if audio < 0 || text > audio {
+			t.Errorf("text at %d, audio at %d: want the text ahead of its audio", text, audio)
+		}
+	})
 }
 
 // The first silent context writes the service off, so the second, which would
 // have produced audio, is never synthesized.
 func TestAnUnusableServiceAddsNoTextToTheContext(t *testing.T) {
-	b := newNoAudioBase(&utteranceSynth{speakOn: map[int]bool{2: true}})
-	b.SetZeroAudioContextLimit(1)
+	synctest.Test(t, func(t *testing.T) {
+		b := newNoAudioBase(&utteranceSynth{speakOn: map[int]bool{2: true}})
+		b.SetZeroAudioContextLimit(1)
 
-	down := runBase(t, b, speakEach("one", "two")...)
+		down := runBase(t, b, speakEach("one", "two")...)
 
-	if b.Usable() {
-		t.Error("the service is still usable after a silent context")
-	}
-	if hasTTSText(down) {
-		t.Errorf("text reached the context: %q", contextText(down))
-	}
+		if b.Usable() {
+			t.Error("the service is still usable after a silent context")
+		}
+		if hasTTSText(down) {
+			t.Errorf("text reached the context: %q", contextText(down))
+		}
+	})
 }
 
 // skippedCodeType is the kind of unit the service below leaves out of speech.
@@ -195,35 +204,39 @@ func contextEntries(down []frames.Frame) []string {
 }
 
 func TestSkippedTextKeepsItsPlaceBehindTextAwaitingAudio(t *testing.T) {
-	syn := &lateAudioSynth{speaks: true}
-	down := runBase(t, newCodeReplyBase(syn), codeReply()...)
-	syn.wg.Wait()
+	synctest.Test(t, func(t *testing.T) {
+		syn := &lateAudioSynth{speaks: true}
+		down := runBase(t, newCodeReplyBase(syn), codeReply()...)
+		syn.wg.Wait()
 
-	var got []string
-	for _, e := range contextEntries(down) {
-		got = append(got, strings.TrimSpace(e))
-	}
-	if want := []string{"Here is the code.", "some code", "Done."}; !slices.Equal(got, want) {
-		t.Fatalf("context entries = %q, want %q", got, want)
-	}
+		var got []string
+		for _, e := range contextEntries(down) {
+			got = append(got, strings.TrimSpace(e))
+		}
+		if want := []string{"Here is the code.", "some code", "Done."}; !slices.Equal(got, want) {
+			t.Fatalf("context entries = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestASilentStreamingContextKeepsOnlyItsSkippedText(t *testing.T) {
-	down := runBase(t, newCodeReplyBase(&lateAudioSynth{}), codeReply()...)
+	synctest.Test(t, func(t *testing.T) {
+		down := runBase(t, newCodeReplyBase(&lateAudioSynth{}), codeReply()...)
 
-	if hasTTSText(down) {
-		t.Errorf("spoken text reached the conversation from a silent context: %s", frameNames(down))
-	}
-	if got := contextEntries(down); !slices.Equal(got, []string{"some code"}) {
-		t.Fatalf("context entries = %q, want only the skipped text", got)
-	}
-	skipped := slices.IndexFunc(down, func(f frames.Frame) bool {
-		af, ok := f.(*frames.AggregatedTextFrame)
-		return ok && af.SkipTTS != nil && *af.SkipTTS
+		if hasTTSText(down) {
+			t.Errorf("spoken text reached the conversation from a silent context: %s", frameNames(down))
+		}
+		if got := contextEntries(down); !slices.Equal(got, []string{"some code"}) {
+			t.Fatalf("context entries = %q, want only the skipped text", got)
+		}
+		skipped := slices.IndexFunc(down, func(f frames.Frame) bool {
+			af, ok := f.(*frames.AggregatedTextFrame)
+			return ok && af.SkipTTS != nil && *af.SkipTTS
+		})
+		stopped := slices.IndexFunc(down, func(f frames.Frame) bool { _, ok := f.(*frames.TTSStoppedFrame); return ok })
+		if skipped < 0 || stopped < 0 || skipped > stopped {
+			t.Errorf("skipped text at %d, stop frame at %d: want the skipped text first: %s",
+				skipped, stopped, frameNames(down))
+		}
 	})
-	stopped := slices.IndexFunc(down, func(f frames.Frame) bool { _, ok := f.(*frames.TTSStoppedFrame); return ok })
-	if skipped < 0 || stopped < 0 || skipped > stopped {
-		t.Errorf("skipped text at %d, stop frame at %d: want the skipped text first: %s",
-			skipped, stopped, frameNames(down))
-	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -70,26 +71,32 @@ func speakOnce(t *testing.T, usable bool) int64 {
 }
 
 func TestTextIsSynthesizedWhileTheServiceIsHealthy(t *testing.T) {
-	if got := speakOnce(t, true); got != 1 {
-		t.Errorf("synthesized %d times, want 1", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if got := speakOnce(t, true); got != 1 {
+			t.Errorf("synthesized %d times, want 1", got)
+		}
+	})
 }
 
 func TestTextIsDroppedOnceTheServiceIsUnusable(t *testing.T) {
-	if got := speakOnce(t, false); got != 0 {
-		t.Errorf("synthesized %d times, want 0", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if got := speakOnce(t, false); got != 0 {
+			t.Errorf("synthesized %d times, want 0", got)
+		}
+	})
 }
 
 func TestASynthesizerBroughtBackSpeaksAgain(t *testing.T) {
-	syn := &countingSynth{}
-	svc := tts.New("CountingTTS", syn)
-	ctx := context.Background()
+	synctest.Test(t, func(t *testing.T) {
+		syn := &countingSynth{}
+		svc := tts.New("CountingTTS", syn)
+		ctx := context.Background()
 
-	svc.SetUsable(ctx, false)
-	svc.SetUsable(ctx, true)
+		svc.SetUsable(ctx, false)
+		svc.SetUsable(ctx, true)
 
-	if !svc.Usable() {
-		t.Fatal("a service brought back should be able to take work again")
-	}
+		if !svc.Usable() {
+			t.Fatal("a service brought back should be able to take work again")
+		}
+	})
 }
