@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -671,18 +672,28 @@ func TestContextStrategyReset(t *testing.T) {
 	if err := fm.Initialize(context.Background(), node("first")); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
-	var sawUpdate bool
-	for _, f := range enq.frames() {
-		switch f.(type) {
-		case *frames.LLMMessagesUpdateFrame:
-			sawUpdate = true
-		case *frames.LLMMessagesAppendFrame:
-			t.Error("the reset strategy must replace the conversation, not append to it")
+	assertResets := func(which string) {
+		t.Helper()
+		var sawUpdate bool
+		for _, f := range enq.frames() {
+			switch f.(type) {
+			case *frames.LLMMessagesUpdateFrame:
+				sawUpdate = true
+			case *frames.LLMMessagesAppendFrame:
+				t.Errorf("the %s node appended: the reset strategy must replace the conversation", which)
+			}
+		}
+		if !sawUpdate {
+			t.Errorf("the %s node queued no messages-update frame", which)
 		}
 	}
-	if !sawUpdate {
-		t.Error("the reset strategy must queue a messages-update frame")
+	assertResets("first")
+
+	enq.reset()
+	if err := fm.SetNode(context.Background(), node("second")); err != nil {
+		t.Fatalf("SetNode: %v", err)
 	}
+	assertResets("second")
 }
 
 // TestContextAndToolsFramesAreUninterruptible checks a node's context and tools
@@ -792,6 +803,49 @@ func TestResetWithSummaryNeedsAPrompt(t *testing.T) {
 	}
 	if err := good.Validate(); err != nil {
 		t.Errorf("reset-with-summary with a prompt = %v, want it accepted", err)
+	}
+}
+
+func TestFormatSummaryMessage(t *testing.T) {
+	got := summaryAdapter{}.formatSummaryMessage("Test summary")
+	want := frames.Message{
+		Role: frames.RoleDeveloper,
+		Text: "Here's a summary of the conversation:\nTest summary",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("summary message = %+v, want %+v", got, want)
+	}
+}
+
+func TestSummaryGenerationContent(t *testing.T) {
+	inf := &fakeInferencer{summary: "Generated summary"}
+	strategy := ContextStrategyConfig{
+		Strategy: ContextStrategyResetWithSummary, SummaryPrompt: "Create a detailed summary",
+	}
+	fm, _ := newManager(t, func(c *Config) {
+		c.ContextStrategy = &strategy
+		c.LLM = inf
+	})
+	fm.aggs.Context().SetMessages([]frames.Message{
+		{Role: frames.RoleUser, Text: "Hello"},
+		{Role: frames.RoleAssistant, Text: "Hi there"},
+	})
+	if err := fm.Initialize(context.Background(), node("first")); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	if err := fm.SetNode(context.Background(), node("second")); err != nil {
+		t.Fatalf("SetNode: %v", err)
+	}
+
+	if inf.prompt != "Create a detailed summary" {
+		t.Errorf("summary prompt = %q, want the configured one", inf.prompt)
+	}
+	var history []string
+	for _, m := range inf.convo.Messages() {
+		history = append(history, m.Text)
+	}
+	if !strings.Contains(strings.Join(history, "\n"), "Hello") {
+		t.Errorf("summary context = %q, want it to carry the conversation", history)
 	}
 }
 

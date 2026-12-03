@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/gojargo/jargo/internal/ordered"
 	"github.com/gojargo/jargo/internal/pytext"
 )
 
@@ -40,6 +41,59 @@ func TestRoundFollowsPython(t *testing.T) {
 	} {
 		if got := pytext.Round(c.x, c.digits); got != c.want {
 			t.Errorf("Round(%v, %d) = %v, want %v", c.x, c.digits, got, c.want)
+		}
+	}
+}
+
+func TestReprFollowsPython(t *testing.T) {
+	// Python: repr(x) for each x below.
+	for _, c := range []struct {
+		v    any
+		want string
+	}{
+		{nil, "None"},
+		{true, "True"},
+		{2.0, "2.0"},
+		{1e6, "1000000.0"},
+		{1e16, "1e+16"},
+		{1e-7, "1e-07"},
+		{0.1, "0.1"},
+		{3, "3"},
+		{"it's", `"it's"`},
+		{`say "hi"`, `'say "hi"'`},
+		{"a\nb\\", `'a\nb\\'`},
+		{[]any{1, "a", nil}, "[1, 'a', None]"},
+		{map[string]any{"b": 1, "a": []any{}}, "{'a': [], 'b': 1}"},
+		{
+			ordered.Object{{Key: "role", Value: "user"}, {Key: "content", Value: "Hello"}},
+			"{'role': 'user', 'content': 'Hello'}",
+		},
+	} {
+		if got := pytext.Repr(c.v); got != c.want {
+			t.Errorf("Repr(%#v) = %s, want %s", c.v, got, c.want)
+		}
+	}
+	// Python: str("x") == "x", str(True) == "True".
+	if got := pytext.Str("x"); got != "x" {
+		t.Errorf("Str(x) = %q", got)
+	}
+	if got := pytext.Str(true); got != "True" {
+		t.Errorf("Str(true) = %q", got)
+	}
+}
+
+func TestDumpsFollowsPython(t *testing.T) {
+	// Python: json.dumps(json.loads(raw), ensure_ascii=False).
+	for raw, want := range map[string]string{
+		`{"size":"small","n":2}`:  `{"size": "small", "n": 2}`,
+		`{"x":[1.0,1e2,"é"]}`:     `{"x": [1.0, 100.0, "é"]}`,
+		`{"ok":true,"none":null}`: `{"ok": true, "none": null}`,
+		`{"q":"a\"b\n"}`:          `{"q": "a\"b\n"}`,
+		`[]`:                      `[]`,
+	} {
+		got, err := pytext.Dumps([]byte(raw))
+		if err != nil || got != want {
+			t.Errorf("Dumps(%s) = %s, %v, want %s", raw, got, err, want)
 		}
 	}
 }

@@ -116,6 +116,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the same `ActionHandler`); only a name that resolves to different handlers
   is ambiguous. Passing a subset of an application's handlers next to the full
   set used to fail.
+- **Flows** give the reset-with-summary summarizer the whole conversation:
+  the history is the list of messages in the universal format, written as a
+  list of dicts, so tool calls, tool results and content parts reach it. Only
+  the text of each message used to be written, and a tool call or a message in
+  parts reached the summarizer empty.
 
 ### Removed
 
