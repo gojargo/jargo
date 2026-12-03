@@ -14,6 +14,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **A worker bus over PGMQ** (bus, experimental), the PostgreSQL message queue
+  extension, for workers running in different processes: `pgmq.NewBus` in
+  `github.com/gojargo/jargo/bus/network/pgmq`. Every bus gets a queue of its
+  own, joined when it starts and dropped when it stops; a message is sent to
+  every queue on the channel, its own included, and what arrives is read with a
+  long-poll and archived, delivered or not. A local-only message never reaches
+  the database. The database side is a `pgmq.Backend`:
+  `pgmq.DirectBackend` (selected by `Config.Client`, with `pgmq.SQLClient` over
+  a pgx pool) calls the PGMQ functions and finds its peers by queue name, for
+  peers that trust each other; `pgmq.IsolatedBackend` calls the `bus_join`,
+  `bus_publish`, `bus_subscribe`, `bus_archive` and `bus_leave` SECURITY
+  DEFINER wrappers a deployment defines, keeping peers apart.
+
 - **`workers.Base.CreateTask` and `CancelTask`** start a task of the worker,
   named `<worker>::<name>`, on the worker's task manager, and cancel it,
   waiting for at most a timeout (`workers.DefaultCancelTaskTimeout`, one
