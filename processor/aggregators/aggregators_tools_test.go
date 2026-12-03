@@ -3,6 +3,7 @@ package aggregators_test
 import (
 	"context"
 	"encoding/json"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -534,5 +535,49 @@ func TestFunctionCallCancelRunLLMWaitsForGroup(t *testing.T) {
 	}
 	if h.assistant.HasFunctionCallsInProgress() {
 		t.Error("calls still in progress, want none once the group settled")
+	}
+}
+
+// A result's OnContextUpdated runs once the result is in the conversation.
+func TestFunctionCallOnContextUpdated(t *testing.T) {
+	convo := frames.NewLLMContext("")
+	h := newAssistantHarness(t, convo)
+	args := json.RawMessage(`{"location":"Los Angeles"}`)
+
+	var updated atomic.Bool
+	h.task.QueueFrame(frames.NewFunctionCallInProgressFrame("1", "get_weather", args, true, ""))
+	settle()
+	result := frames.NewFunctionCallResultFrame("1", "get_weather", args, `{"conditions":"Sunny"}`)
+	result.Properties = &frames.FunctionCallResultProperties{
+		OnContextUpdated: func(context.Context) error {
+			// The callback runs once the result is in, so the conversation
+			// already says so when it does.
+			if got := toolResults(convo.Messages()); len(got) == 1 && got[0].Content == `{"conditions":"Sunny"}` {
+				updated.Store(true)
+			}
+			return nil
+		},
+	}
+	h.task.QueueFrame(result)
+	settle()
+
+	msgs := convo.Messages()
+	if len(msgs) == 0 {
+		t.Fatal("the conversation is empty")
+	}
+	last := msgs[len(msgs)-1]
+	var content map[string]string
+	if len(last.ToolResults) != 1 || json.Unmarshal([]byte(last.ToolResults[0].Content), &content) != nil ||
+		content["conditions"] != "Sunny" {
+		t.Errorf("last message = %+v, want the call's result", last)
+	}
+	if !updated.Load() {
+		t.Error("OnContextUpdated did not run after the result was in the conversation")
+	}
+	h.mu.Lock()
+	down := downstreamTypes(h.down)
+	h.mu.Unlock()
+	if len(down) != 0 {
+		t.Errorf("reached the end %v, want nothing", down)
 	}
 }
