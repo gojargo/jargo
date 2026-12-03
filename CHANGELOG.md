@@ -326,6 +326,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   packed history) sends an `input_audio` part as `chat.ContentPart.InputAudio`,
   the shape the API takes. The Responses adapter sends it as it stands
   (`responses.ContentPart.InputAudio`), for when the API takes audio.
+- **The Anthropic adapter passes audio parts through.** Anthropic takes no
+  audio: an `input_audio` part is sent as it stands, so the request is refused
+  with Anthropic's error rather than the audio becoming an `(empty)` text
+  block. Bedrock, built on this adapter, does the same.
 
 ### Changed
 

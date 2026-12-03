@@ -207,6 +207,14 @@ func contentBlocks(m frames.Message) []sdk.ContentBlockParamUnion {
 				continue
 			}
 			blocks = append(blocks, block)
+		case frames.ContentPartInputAudio:
+			// Anthropic takes no audio. The part is sent as it stands, so the
+			// request is refused with Anthropic's own error rather than the audio
+			// being silently lost.
+			blocks = append(blocks, param.Override[sdk.ContentBlockParamUnion](map[string]any{
+				"type":        string(frames.ContentPartInputAudio),
+				"input_audio": map[string]any{"data": p.InputAudio.Data, "format": p.InputAudio.Format},
+			}))
 		default:
 			blocks = append(blocks, sdk.NewTextBlock(text(p.Text)))
 		}
