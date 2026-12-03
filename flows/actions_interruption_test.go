@@ -145,3 +145,27 @@ func TestFunctionActionRunsWhenInterrupted(t *testing.T) {
 		}
 	})
 }
+
+// TestFunctionActionFinishesWhenHandlerFails checks a function action whose
+// handler fails still ends, whether it returns an error or panics.
+func TestFunctionActionFinishesWhenHandlerFails(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		handler ActionHandler
+	}{
+		{"error", func(context.Context, ActionConfig, *FlowManager) error { return errTestHandler }},
+		{"panic", func(context.Context, ActionConfig, *FlowManager) error {
+			panic("handler failed") //nolint:forbidigo // the failure under test
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newInterruptionHarness(t)
+				awaitActions(t, h.execute([]ActionConfig{{Type: actionFunction, Handler: tc.handler}}))
+				if got := h.ongoing(); got != 0 {
+					t.Fatalf("ongoing actions = %d, want 0", got)
+				}
+			})
+		})
+	}
+}

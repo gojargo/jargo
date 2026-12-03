@@ -77,6 +77,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `tts_say` cut short still ends and a `function` action queued behind it
   still runs; before, the interruption dropped them and entering the node
   never returned.
+- **Flows** end a `function` action whose handler panics, as they already did
+  for one that returns an error, so the actions after it no longer wait
+  forever.
 
 ### Removed
 

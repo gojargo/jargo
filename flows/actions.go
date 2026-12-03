@@ -131,12 +131,7 @@ func newActionManager(enq Enqueuer, watch Watcher, fm *FlowManager) *actionManag
 func (am *actionManager) frameReachedDownstream(f frames.Frame) {
 	switch fr := f.(type) {
 	case *FunctionActionFrame:
-		// The handler runs here, at the point in the pipeline the frame reached,
-		// which is the whole reason it was queued rather than called directly.
-		if err := fr.Function(context.Background(), fr.Action, am.fm); err != nil {
-			slog.Error("flows: function action failed", "err", err)
-		}
-		am.finishAction()
+		am.runFunctionAction(fr)
 	case *frames.BotStoppedSpeakingFrame:
 		// The assistant's turn is over, so a node that was waiting to run its
 		// post-actions may run them now. Only when nothing else is in flight: an
@@ -150,6 +145,17 @@ func (am *actionManager) frameReachedDownstream(f frames.Frame) {
 		}
 	case *ActionFinishedFrame:
 		am.finishAction()
+	}
+}
+
+// runFunctionAction runs a function action's handler. It runs here, at the
+// point in the pipeline the frame reached, which is the whole reason it was
+// queued rather than called directly. The action ends even if the handler
+// fails or panics.
+func (am *actionManager) runFunctionAction(fr *FunctionActionFrame) {
+	defer am.finishAction()
+	if err := fr.Function(context.Background(), fr.Action, am.fm); err != nil {
+		slog.Error("flows: function action failed", "err", err)
 	}
 }
 
