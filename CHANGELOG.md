@@ -10,6 +10,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Removed
+
+- **Release binaries.** A GitHub Release now carries the release notes only:
+  the two example programs (`jargo-echo`, `jargo-voicebot`) are no longer built
+  and attached, nor are the signed checksums that covered them. jargo is a
+  library, and Go users get a release from the module proxy, verified against
+  the checksum database. The container images are still published.
+
 ## [1.2.0] - 2026-12-03
 
 This release carries breaking changes, each marked **Breaking:** below: the

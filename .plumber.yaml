@@ -24,7 +24,6 @@ github:
       # passes without lowering the bar for everything else.
       trustedGithubActions:
         - golangci/golangci-lint-action
-        - goreleaser/goreleaser-action
         - aquasecurity/trivy-action
         - getplumber/plumber
         - ossf/scorecard-action
@@ -32,8 +31,6 @@ github:
         # Security scanners in the security workflow, pinned by commit SHA there.
         - snyk/actions
         - trufflesecurity/trufflehog
-        # Release signing (release.yml), pinned by commit SHA there.
-        - sigstore/cosign-installer
         # Docker's official actions that build and publish the base images
         # (docker.yml), pinned by commit SHA there.
         - docker/setup-buildx-action

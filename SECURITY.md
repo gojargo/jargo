@@ -32,15 +32,14 @@ remain anonymous.
 
 ## Verifying a release
 
-Releases are signed, and the release workflow also attests build provenance for
-what it builds. Both are worth checking before you run a downloaded binary.
-Releases up to and including `v0.1.0` predate the provenance step and carry
-signatures only.
+jargo is a library, distributed as Go source through the module proxy. The go
+command checks every module it downloads against the public checksum database
+(`sum.golang.org`), so a release cannot be altered after it is published
+without the download failing; nothing needs verifying by hand.
 
-**Checksums and signature.** GoReleaser signs `checksums.txt` with cosign
-keyless, which transitively covers every artifact the file lists. Download the
-archive, `checksums.txt`, `checksums.txt.sig` and `checksums.txt.pem` from the
-release, then:
+Releases up to and including `v1.2.0` also attached two example programs as
+binaries, with `checksums.txt` signed by cosign keyless (from `v0.2.0` on, the
+release workflow also attested their build provenance). To check one of those:
 
 ```sh
 cosign verify-blob \
@@ -50,22 +49,8 @@ cosign verify-blob \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   checksums.txt
 sha256sum --check --ignore-missing checksums.txt
-```
-
-The identity flags are what make the check meaningful: without them cosign
-confirms only that somebody signed the file, not that this project's release
-workflow did.
-
-**Build provenance.** The release workflow attests the artifacts with GitHub
-artifact attestations, which record the workflow and the commit that produced
-them. Verify with the GitHub CLI:
-
-```sh
 gh attestation verify jargo_<version>_linux_amd64.tar.gz --repo gojargo/jargo
 ```
-
-Attestations are held in GitHub's attestation store rather than attached to the
-release, so there is no file to download for this step.
 
 ## Scope
 

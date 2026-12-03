@@ -403,9 +403,8 @@ deps-piper: require-linux ## Build libpiper for the in-process Piper TTS provide
 ##@ Packaging
 
 # These build for the host platform only. The docker workflow publishes the real
-# images multi-arch through buildx with tags from docker/metadata-action, and
-# the release workflow signs artifacts with keyless cosign, neither of which is
-# reproducible locally. Treat both as smoke tests of the Dockerfiles.
+# images multi-arch through buildx with tags from docker/metadata-action, which
+# is not reproducible locally. Treat both as smoke tests of the Dockerfiles.
 
 .PHONY: image-build
 image-build: ## Build the jargo-build base image for the host platform
@@ -417,15 +416,7 @@ image-runtime: ## Build the distroless runtime base image for the host platform
 		--build-arg ORT_SOURCE=$(ORT_SOURCE) --build-arg ORT_NUGET_SHA256=$(ORT_NUGET_SHA256) \
 		-t jargo:local .
 
-.PHONY: release-snapshot
-release-snapshot: ## Build the release artifacts without tagging or publishing
-	@command -v goreleaser >/dev/null || { \
-		echo "goreleaser is required: https://goreleaser.com/install/" >&2; \
-		exit 1; \
-	}
-	goreleaser release --snapshot --clean
-
 .PHONY: clean
 clean: ## Remove build output, coverage profiles and the fetched native libraries
-	rm -rf $(NATIVE_DIR) dist $(WEBSITE_DIR)/public $(WEBSITE_DIR)/resources/_gen
+	rm -rf $(NATIVE_DIR) $(WEBSITE_DIR)/public $(WEBSITE_DIR)/resources/_gen
 	rm -f $(COVERPROFILE)
