@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
@@ -142,7 +143,8 @@ type StartStrategyBase struct {
 	env                      strategyEnv
 	// self is the concrete strategy this base belongs to, so a decision the base
 	// signals is attributed to the strategy that made it rather than to the base.
-	self StartStrategy
+	self   StartStrategy
+	events event.Registry
 }
 
 func (b *StartStrategyBase) attach(self StartStrategy, env strategyEnv) {
@@ -158,8 +160,13 @@ func (b *StartStrategyBase) TurnStopped() {}
 // Setup is the default no-op.
 func (b *StartStrategyBase) Setup(processor.Setup) error { return nil }
 
-// Cleanup is the default no-op.
-func (b *StartStrategyBase) Cleanup() {}
+// Events is where the strategy reports what it does, for the strategies that
+// declare events of their own, such as WakePhraseStart.
+func (b *StartStrategyBase) Events() *event.Registry { return &b.events }
+
+// Cleanup waits for the handlers of the strategy's events that are still
+// running. A strategy that overrides it calls it too.
+func (b *StartStrategyBase) Cleanup() { b.events.Cleanup(context.Background()) }
 
 // Push sends a frame through the user aggregator, in dir.
 func (b *StartStrategyBase) Push(f frames.Frame, dir processor.Direction) {

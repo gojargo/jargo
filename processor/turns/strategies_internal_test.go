@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/audio/turn"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/onnxrt"
 	"github.com/gojargo/jargo/processor"
@@ -474,32 +475,20 @@ func TestWakePhraseStartStripsPunctuation(t *testing.T) {
 	}
 }
 
-// TestWakePhraseStartEvents checks the two callbacks: one naming the phrase that
-// matched, one when the strategy goes back to sleep.
-func TestWakePhraseStartEvents(t *testing.T) {
-	var detected string
+// TestWakePhraseTimeoutEvent checks going back to sleep is reported.
+func TestWakePhraseTimeoutEvent(t *testing.T) {
+	s := NewWakePhraseStart(WakePhraseStartConfig{Phrases: []string{"hey jargo"}, Timeout: 20 * time.Millisecond})
 	timedOut := make(chan struct{}, 1)
-	s := NewWakePhraseStart(WakePhraseStartConfig{
-		Phrases:              []string{"hey jargo", "ok jargo"},
-		Timeout:              20 * time.Millisecond,
-		OnWakePhraseDetected: func(phrase string) { detected = phrase },
-		OnWakePhraseTimeout: func() {
-			select {
-			case timedOut <- struct{}{}:
-			default:
-			}
-		},
+	event.OnSignal(s.Events(), EventWakePhraseTimeout, func(context.Context) {
+		select {
+		case timedOut <- struct{}{}:
+		default:
+		}
 	})
 	spy := attachStart(s)
 	defer s.Cleanup()
 
-	spy.send(s, transcript("ok jargo"))
-	spy.mu.Lock()
-	got := detected
-	spy.mu.Unlock()
-	if got != "ok jargo" {
-		t.Errorf("detected phrase = %q, want %q", got, "ok jargo")
-	}
+	spy.send(s, transcript("hey jargo"))
 
 	select {
 	case <-timedOut:
@@ -1521,19 +1510,31 @@ func TestCleanupCancelsATimerWithoutRacingIt(t *testing.T) {
 
 // The phrase reported is the one configured, as written, though it matched
 // without its punctuation, and a phrase that is only punctuation is skipped.
-func TestWakePhraseDetectedNamesThePhraseAsWritten(t *testing.T) {
-	var detected string
-	s := NewWakePhraseStart(WakePhraseStartConfig{
-		Phrases:              []string{"!!!", "Hey, Jargo!"},
-		Timeout:              time.Minute,
-		OnWakePhraseDetected: func(phrase string) { detected = phrase },
+// The strategy that heard it is the event's source.
+func TestWakePhraseDetectedEvent(t *testing.T) {
+	s := NewWakePhraseStart(WakePhraseStartConfig{Phrases: []string{"!!!", "Hey, Jargo!"}, Timeout: time.Minute})
+	type detection struct {
+		source any
+		phrase any
+	}
+	detected := make(chan detection, 1)
+	s.Events().Add(EventWakePhraseDetected, func(_ context.Context, source any, args ...any) {
+		detected <- detection{source, args[0]}
 	})
 	spy := attachStart(s)
 	defer s.Cleanup()
 
 	spy.send(s, transcript("hey jargo"))
-	if detected != "Hey, Jargo!" {
-		t.Errorf("detected %q, want %q", detected, "Hey, Jargo!")
+	select {
+	case d := <-detected:
+		if d.phrase != "Hey, Jargo!" {
+			t.Errorf("detected %q, want %q", d.phrase, "Hey, Jargo!")
+		}
+		if d.source != s {
+			t.Errorf("source = %v, want the strategy", d.source)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the wake phrase was never reported")
 	}
 }
 

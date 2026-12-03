@@ -223,7 +223,10 @@ default, and the turn ends once both have decided.
 `turns.NewWakePhraseStart` starts turns on its own once it hears the wake
 phrase, so use it as the only start strategy. To combine it with another start
 condition, such as `turns.NewMinWordsStart`, put both in a `StrategyModeAll`
-list.
+list. It raises `turns.EventWakePhraseDetected` on its `Events()` registry, with
+the phrase, and `turns.EventWakePhraseTimeout` when it goes back to sleep. Each
+handler runs as a task of its own, so it can push a frame (a chime, say) or wait
+without holding up the turn.
 
 ### Idle and waiting
 

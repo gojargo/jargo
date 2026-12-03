@@ -637,6 +637,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `eou_timeout_ms`, emotion and gender detection, ITN normalization,
   `no_format_delay` and `speaker_format`; diarized finals are split by speaker,
   and pulse-2 is English-only. The language now defaults to English.
+- **Breaking:** `turns.WakePhraseStart` reports a wake phrase and its timeout
+  as events, `turns.EventWakePhraseDetected` (carrying the phrase) and
+  `turns.EventWakePhraseTimeout`, on `Events()`, in place of
+  `WakePhraseStartConfig.OnWakePhraseDetected` and `OnWakePhraseTimeout`. Each
+  handler runs as a task of its own, so it may push a frame or wait without
+  holding up turn handling, where the callbacks ran with the turn lock held.
+  Every start strategy now has an event registry (`StartStrategyBase.Events`),
+  and its `Cleanup` waits for the handlers still running.
 
 ### Deprecated
 
