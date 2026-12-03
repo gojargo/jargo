@@ -67,14 +67,20 @@ type Flow struct {
 // tools and the ActionHandlers that implement its actions. Several may be
 // given, which lets tools and action handlers live apart; a name that resolves
 // to different handlers in more than one of them is an error rather than a
-// silent choice, while the same handler reached through two of them is one. The config's name
-// for a tool is the tool's identity: it is what the LLM sees whatever the
-// NodeFunction's own Name says, so several entries may share one NodeFunction.
+// silent choice, while the same handler reached through two of them is one.
+// The config's name for a tool is the tool's identity: it is what the LLM sees
+// whatever the NodeFunction's own Name says, so several entries may share one
+// NodeFunction.
 //
-// It returns a *FlowReferenceError if a referenced tool or handler is missing
-// or ambiguous, or a tool cannot be offered. Every such problem is collected
-// and reported together.
+// The config is validated first, so one built in code is held to what a
+// loaded one is: an invalid config returns its *FlowConfigError. It returns a
+// *FlowReferenceError if a referenced tool or handler is missing or ambiguous,
+// or a tool cannot be offered. Every such problem is collected and reported
+// together.
 func NewFlow(config *FlowConfig, handlers ...Handlers) (*Flow, error) {
+	if err := config.Validate(); err != nil {
+		return nil, err
+	}
 	f := &Flow{config: config, handlers: handlers}
 
 	flat := flatten(config)

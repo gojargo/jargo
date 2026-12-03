@@ -132,6 +132,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   rest of the flow writes values into prompts: `True`, `None`, `2.0`,
   `[1, 2]`, `{'a': 1}`, where Go's formatting gave `true`, `<nil>`, `2`,
   `[1 2]` and `map[a:1]`. Strings and integers are unchanged.
+- **Flows** `NewFlow` validates its config first, so a `FlowConfig` built in
+  code is held to what a loaded one is and returns its `*FlowConfigError`.
+  An initial node that does not exist, or a transition to one, used to build
+  and fail only when the flow got there.
 
 ### Deprecated
 
