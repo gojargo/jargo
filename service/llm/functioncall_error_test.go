@@ -3,6 +3,7 @@ package llm_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +24,10 @@ import (
 var (
 	errKaboom = errors.New("kaboom")
 	errSecret = errors.New("connection refused: token=sk-secret")
+	// errNotFound and errUnauthorized are what an unrelated API a tool called
+	// answered.
+	errNotFound     = errors.New("not found")
+	errUnauthorized = errors.New("unauthorized")
 )
 
 // callWatch collects what a tool call produced on its way through the pipeline.
@@ -164,6 +169,48 @@ func TestAToolFailureDoesNotWriteOffTheService(t *testing.T) {
 		if !src.Usable() {
 			t.Error("a failing tool handler cost the service its usability")
 		}
+	})
+}
+
+// toolFailureLeavesServiceUsable runs a tool call failing with err and checks
+// the one error reported is the application's and the service stays usable.
+func toolFailureLeavesServiceUsable(t *testing.T, err error) {
+	t.Helper()
+	watch, _ := runFailingCall(t, func(context.Context, llm.FunctionCallParams) error {
+		return err
+	})
+
+	watch.mu.Lock()
+	defer watch.mu.Unlock()
+	if len(watch.errors) != 1 {
+		t.Fatalf("reported %d errors, want 1", len(watch.errors))
+	}
+	ef := watch.errors[0]
+	if ef.Category != errclass.Application {
+		t.Errorf("category: got %q, want %q", ef.Category, errclass.Application)
+	}
+	src, ok := ef.Source.(interface{ Usable() bool })
+	if !ok {
+		t.Fatalf("error names %T, want the service", ef.Source)
+	}
+	if !src.Usable() {
+		t.Error("a failing tool handler cost the service its usability")
+	}
+}
+
+// A tool calls an unrelated API that answers 404. The service's own
+// credentials are fine, so it must stay usable.
+func TestHTTPErrorFromAToolDoesNotMisconfigureTheService(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		toolFailureLeavesServiceUsable(t, errclass.NewHTTPStatusError(http.StatusNotFound, errNotFound))
+	})
+}
+
+// The same holds for a 401 from whatever the tool called, which on its own
+// classifies as rejected credentials.
+func TestRejectedCredentialsFromAToolLeaveTheServiceUsable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		toolFailureLeavesServiceUsable(t, errclass.NewHTTPStatusError(http.StatusUnauthorized, errUnauthorized))
 	})
 }
 
