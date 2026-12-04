@@ -12,6 +12,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`pipeline/pipelinetest`**, utilities for testing pipeline components.
+  `RunTest` runs a processor in a pipeline between two
+  `QueuedFrameProcessor`s, sends it frames once the pipeline has started,
+  and returns and checks the frames that come out of either end.
+  `SleepFrame` pauses the frames sent, and `HeartbeatsObserver` reports a
+  processor's heartbeats. The frames are sent from the pipeline's loop, so
+  frames sent together are queued together, and a system frame among them
+  overtakes the ones queued ahead of it as it does in a running pipeline.
 - **`flows.FlowConfigJSONSchema`** returns the JSON Schema of a flow config
   document. `flow_config.schema.json` is now written from it by
   `go generate ./flows`, and a test fails when the shipped file drifts from
