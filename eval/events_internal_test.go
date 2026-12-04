@@ -11,6 +11,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor/rtvi"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
 )
 
@@ -68,11 +69,20 @@ func wantNoEvent(t *testing.T, got map[string]any) {
 	}
 }
 
-// queued is every event still queued, in order, without taking them.
+// queued is every event still queued, in order, left queued.
 func queued(s *EventStream) []map[string]any {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]map[string]any(nil), s.queue...)
+	var events []map[string]any
+	for {
+		event, ok := s.queue.GetNowait()
+		if !ok {
+			break
+		}
+		events = append(events, event)
+	}
+	for _, event := range events {
+		s.queue.Put(event)
+	}
+	return events
 }
 
 // A reply carries the time of its first token; a response with no text none.
@@ -292,7 +302,7 @@ func TestUserStartedSpeakingMessageDiscardsTheUnfinishedResponse(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newStream(true)
 		s.textBuffer = []string{"greeting"}
-		s.queue = []map[string]any{{keyType: EventUserTranscription, "transcript": "hi"}}
+		s.queue.Put(map[string]any{keyType: EventUserTranscription, "transcript": "hi"})
 		wantEvent(t, s.RTVIMessageToEvent(rawMessage(t, rtvi.TypeUserStartedSpeaking, nil)),
 			map[string]any{keyType: EventUserStartedSpeaking})
 		if len(s.textBuffer) != 0 {
@@ -360,7 +370,7 @@ func TestInterruptionKeepsTheUsersTurn(t *testing.T) {
 	t.Run("a send still drops the reports of the turn before", func(t *testing.T) {
 		s := newStream(true)
 		for _, kind := range []string{EventVADUserStartedSpeaking, EventUserStartedSpeaking, EventBotInterrupted} {
-			s.queue = append(s.queue, map[string]any{keyType: kind})
+			s.queue.Put(map[string]any{keyType: kind})
 		}
 		s.DropPendingBotOutput("before send")
 		if got := queued(s); len(got) != 0 {
@@ -699,23 +709,27 @@ func TestBotEndedStream(t *testing.T) {
 		}
 	})
 	t.Run("a transcript landing after the bot ended still matches", func(t *testing.T) {
-		s := newStream(true)
-		s.BotTurnStarted()
-		s.BotEnded()
-		got := make(chan map[string]any, 1)
-		go func() {
-			event, _ := s.NextEvent(ctx, EventResponse, time.Now().Add(5*time.Second), FromNow, nil)
-			got <- event
-		}()
-		select {
-		case <-got:
-			t.Fatal("the wait ended before the transcript landed")
-		case <-time.After(50 * time.Millisecond):
-		}
-		s.BotTurnStopped("Goodbye!")
-		if event := <-got; event["text"] != "Goodbye!" {
-			t.Fatalf("event = %v", event)
-		}
+		onLoop(t, func(ctx context.Context, manager *tasks.Manager) {
+			s := newStream(true)
+			s.BotTurnStarted()
+			s.BotEnded()
+			var event map[string]any
+			wait := manager.CreateTask(ctx, "wait", func(ctx context.Context) {
+				event, _ = s.NextEvent(ctx, EventResponse, time.Now().Add(5*time.Second), FromNow, nil)
+			})
+			_ = tasks.Sleep(ctx, 50*time.Millisecond)
+			select {
+			case <-wait.Done():
+				t.Error("the wait ended before the transcript landed")
+				return
+			default:
+			}
+			s.BotTurnStopped("Goodbye!")
+			_ = wait.Wait(ctx)
+			if event["text"] != "Goodbye!" {
+				t.Errorf("event = %v", event)
+			}
+		})
 	})
 	t.Run("dropping the queued bot_ended event keeps the call ended", func(t *testing.T) {
 		s := newStream(false)

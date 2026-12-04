@@ -109,10 +109,9 @@ func mustMatch(t *testing.T, m *ExpectationMatcher, exp Expectation, budgetMS in
 // enqueue puts events on the stream's queue as they are, without stamping
 // them.
 func enqueue(s *EventStream, events ...map[string]any) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.queue = append(s.queue, events...)
-	s.signalLocked()
+	for _, event := range events {
+		s.queue.Put(event)
+	}
 }
 
 // A judge's "no" fails the reply only once the reply is over.

@@ -37,10 +37,8 @@ func (a *fakeAsker) AskQuestions(
 	a.answers = a.answers[1:]
 	a.mu.Unlock()
 	if a.delay > 0 {
-		select {
-		case <-time.After(a.delay):
-		case <-ctx.Done():
-			return nil, nil, fmt.Errorf("%w: %w", classifier.ErrClassifier, ctx.Err())
+		if err := tasks.Sleep(ctx, a.delay); err != nil {
+			return nil, nil, fmt.Errorf("%w: %w", classifier.ErrClassifier, err)
 		}
 	}
 	if err, ok := answer.(error); ok {

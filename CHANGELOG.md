@@ -94,12 +94,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Classifiers** let go of the session's loop themselves while they wait:
+  the Jev, Zoom and Google decision clients send through an HTTP client whose
+  round trips and reads let go of it, and the tone classifier reads its model
+  off it. The turn classifier stop strategy, the voicemail detector, the
+  perception reader and predictive delegation now ask their classifier
+  directly instead of wrapping the whole question in `tasks.Await`, so a
+  classifier's own work runs on the loop between its waits. A custom
+  classifier that blocks must wait through `tasks` the way these do.
 - **Eval runs** run on one loop with the client's pipeline: the session is a
   task of the loop the client's worker runs on, and its waits (the
   handshake, the bot's events, the judge, stopping) let go of it. Between
   `bot-ready` and the driver registering the persona's `end_call`, the
   persona can no longer answer the bot, so a simulation whose persona ends
   the call at once no longer loses the call's end and runs to its time limit.
+  A run made from a task is part of that task, on its loop, and a client
+  started from a task runs its pipeline on that task's loop.
+  The client runs its pipeline's worker through a `workers.Runner`, which
+  ends with it, cancels it on an interrupt signal, and is canceled when the
+  pipeline does not wind down in time.
+- **Eval waits** wait the way the run's loop expects. The event stream's
+  queue is a `tasks.Queue` and the bot being quiet or fully transcribed are
+  `tasks.Event`s, waited on by the run with its task. The judge sets its
+  classifier up once, as a task the first question starts and the others wait
+  for, and asks its questions together with `tasks.Gather`; its questions,
+  the explainer's calls and the client's audio writes no longer run wholly
+  off the loop, and only the network lets go of it.
 - **Websocket server, websocket client and WebRTC outputs** send what they
   send as a call ends (the serializer's hang-up, the disconnect) before the
   EndFrame or CancelFrame goes on downstream. Sent after it, the pipeline could
@@ -220,6 +240,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Removed
 
+- **Breaking:** `eval.EventStream.WaitBotTurnClosed`. The persona's relay no
+  longer waits for the bot's turn to close before it records the persona's
+  answer: with the run, the client's pipeline and its event handlers on one
+  loop, the bot-turn aggregator's report of the turn runs first. No
+  replacement.
 - **The cgo binding of the ONNX Runtime.** A build with cgo on used to bind
   the runtime through Microsoft's Go binding, and only a build with cgo off
   used the purego binding the release images ship. Every build now uses the

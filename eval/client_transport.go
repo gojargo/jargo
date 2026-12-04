@@ -387,13 +387,13 @@ func (o *ClientOutputTransport) sendTaskHandler(ctx context.Context, sampleRate 
 }
 
 // sendToBot serializes and sends one frame (raw PCM, through the RTVI
-// serializer), off the session's loop while it writes to the socket.
+// serializer).
 func (o *ClientOutputTransport) sendToBot(ctx context.Context, f *frames.OutputAudioRawFrame) {
 	session := o.Session()
 	if session.IsClosing() || !session.IsConnected() {
 		return
 	}
-	tasks.Await(func() { _, _ = o.WriteFrame(ctx, f) })
+	_, _ = o.WriteFrame(ctx, f)
 }
 
 // ClientInputTransport feeds the bot's audio to the harness's VAD and STT as a

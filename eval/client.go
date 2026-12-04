@@ -413,12 +413,6 @@ type personaTurnRelay struct {
 	endCall  map[string]any
 }
 
-// botTurnReportTimeout bounds the wait for the bot-turn aggregator to report a
-// turn it has ended. The report is queued as the turn ends, so it lands within
-// moments; the bound only keeps a report that never comes from holding up the
-// run.
-const botTurnReportTimeout = 5 * time.Second
-
 // newPersonaTurnRelay builds the relay: textTurnMessage builds the RTVI
 // send-text message for a turn, and stream is where the persona's turns are
 // counted.
@@ -448,9 +442,6 @@ func (r *personaTurnRelay) ProcessFrame(ctx context.Context, f frames.Frame, dir
 		return err
 	}
 	r.stream.Touch()
-	if _, ok := f.(frames.AnyLLMFullResponseEndFrame); ok && r.answering() {
-		r.awaitBotTurnClosed(ctx)
-	}
 	send := r.take(f)
 	if send != "" {
 		message := frames.NewOutputTransportMessageUrgentFrame(r.textTurnMessage(send))
@@ -498,30 +489,6 @@ func (r *personaTurnRelay) take(f frames.Frame) string {
 		r.spoken = append(r.spoken, fr.Text)
 	}
 	return send
-}
-
-// answering reports whether the reply in progress says anything. A reply that
-// only marks the bot's turn incomplete leaves the turn open, and has nothing to
-// record.
-func (r *personaTurnRelay) answering() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.spoken) > 0 || pytext.Strip(strings.Join(r.text, "")) != ""
-}
-
-// awaitBotTurnClosed holds the persona's reply back until the bot's turn it
-// answers is in the stream.
-//
-// The persona's answer is what ends the bot's turn: its LLM reports the turn
-// complete to the bot-turn aggregator, which closes the turn and reports it on
-// a goroutine of its own while the answer goes on to here. Nothing orders the
-// two, so without the wait the persona's turn could be recorded before the bot's
-// turn it answers, or the bot's turn taken for stale.
-func (r *personaTurnRelay) awaitBotTurnClosed(ctx context.Context) {
-	if r.stream.WaitBotTurnClosed(ctx, botTurnReportTimeout) || ctx.Err() != nil {
-		return
-	}
-	r.trace.Log("warning: the bot's turn was still open when the persona's answer went out")
 }
 
 // endReplyLocked appends what went out of the reply as a turn, then the
@@ -609,10 +576,6 @@ func (e *handshakeTimeoutError) Error() string {
 // the persona answers the bot on its own from the sink. A session builds it,
 // with the params its scenario asks for.
 type Client struct {
-	// taskManager runs the client's pipeline on the loop of the session it
-	// belongs to, or is nil for a pipeline on a loop of its own.
-	taskManager *tasks.Manager
-
 	botURL        string
 	stream        *EventStream
 	trace         *Trace
@@ -650,8 +613,10 @@ type Client struct {
 	// a test stands in for it.
 	injector frameInjector
 	worker   *pipeline.Worker
-	// runDone receives what running the worker returned.
-	runDone chan error
+	// runDone receives what running the worker's runner returned, and
+	// cancelRun cancels that run.
+	runDone   chan error
+	cancelRun context.CancelFunc
 	// stopping is set once Stop begins: a disconnect from then on is our own
 	// teardown.
 	stopping atomic.Bool
@@ -766,6 +731,9 @@ func (c *Client) WaitForBot(ctx context.Context) error {
 // Start builds the eval pipeline and starts running it, which connects to the
 // bot. It fails when a stage of the pipeline cannot be built: the VAD the bot's
 // speech is heard with.
+//
+// Called from a task, the pipeline runs on that task's loop and takes turns
+// with it; called from outside any loop, it runs on a loop of its own.
 func (c *Client) Start(ctx context.Context) error {
 	c.transport = c.newTransport()
 	if c.transportBuilt != nil {
@@ -775,6 +743,10 @@ func (c *Client) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var manager *tasks.Manager
+	if loop := tasks.Current().Loop(); loop != nil {
+		manager = tasks.NewManager(loop)
+	}
 	noRTVI, noIdleCancel := false, false
 	c.worker = pipeline.NewWorker(pipeline.New(processors...),
 		pipeline.WorkerConfig{
@@ -782,7 +754,7 @@ func (c *Client) Start(ctx context.Context) error {
 			Params:              c.pipelineParams(),
 			EnableRTVI:          &noRTVI,
 			CancelOnIdleTimeout: &noIdleCancel,
-			TaskManager:         c.taskManager,
+			TaskManager:         manager,
 		})
 
 	botConnection := []any{c.transport.Input(), c.transport.Output()}
@@ -810,24 +782,45 @@ func (c *Client) Start(ctx context.Context) error {
 		}
 	}
 
+	runner := workers.NewRunner(workers.RunnerConfig{})
+	runner.Add(workers.EventRunnerError, func(_ context.Context, _ any, args ...any) {
+		// The worker fails to run when its processors cannot be set up, and
+		// the transport connects to the bot as it is set up: a refused
+		// connection (an HTTP 403 for a spent token, nothing listening)
+		// surfaces here.
+		if len(args) < 2 {
+			return
+		}
+		if err, ok := args[1].(error); ok {
+			c.runFailed(err)
+		}
+	})
+	runner.AddWorkers(ctx, c.worker)
+	runCtx, cancelRun := context.WithCancel(context.WithoutCancel(ctx))
+	c.cancelRun = cancelRun
 	c.runDone = make(chan error, 1)
 	go func() {
-		err := c.worker.Run(context.WithoutCancel(ctx), workers.Params{})
-		if err != nil && !c.stopping.Load() {
-			// The worker fails to run when its processors cannot be set up,
-			// and the transport connects to the bot as it is set up: a refused
-			// connection (an HTTP 403 for a spent token, nothing listening)
-			// surfaces here.
-			if isConnectionError(err) {
-				c.refuse(FailureConnectFailed, err.Error())
-			} else {
-				c.refuse(FailureError, err.Error())
-			}
-			c.harnessFailed(err.Error())
+		err := runner.Run(runCtx, workers.RunOptions{})
+		if err != nil {
+			c.runFailed(err)
 		}
 		c.runDone <- err
 	}()
 	return nil
+}
+
+// runFailed ends the handshake and reports the harness failing when running
+// the pipeline fails, unless the client is stopping.
+func (c *Client) runFailed(err error) {
+	if c.stopping.Load() {
+		return
+	}
+	if isConnectionError(err) {
+		c.refuse(FailureConnectFailed, err.Error())
+	} else {
+		c.refuse(FailureError, err.Error())
+	}
+	c.harnessFailed(err.Error())
 }
 
 // harnessFailed records the harness's own pipeline failing, and reports it as an
@@ -941,8 +934,8 @@ func (c *Client) Stop(ctx context.Context) {
 	if c.worker == nil || c.runDone == nil {
 		return
 	}
-	// End the worker (which disconnects the transport), falling back to cancel
-	// if it does not wind down cleanly.
+	// End the worker (which disconnects the transport), falling back to
+	// canceling the run if it does not wind down cleanly.
 	c.worker.StopWhenDone()
 	timer := time.NewTimer(stopTimeout)
 	defer timer.Stop()
@@ -952,10 +945,11 @@ func (c *Client) Stop(ctx context.Context) {
 		select {
 		case <-c.runDone:
 		case <-timer.C:
-			c.worker.Cancel(context.WithoutCancel(ctx), "eval client stop timed out")
+			c.cancelRun()
 			<-c.runDone
 		}
 	})
+	c.cancelRun()
 }
 
 // Send sends an RTVI client message to the bot through the transport pipeline.

@@ -237,7 +237,6 @@ func sightAt(s *EventStream, eventType string, when time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.latestEventTimes[eventType] = when
-	s.signalLocked()
 }
 
 // The send_after delay is measured from when its event was seen, not from when

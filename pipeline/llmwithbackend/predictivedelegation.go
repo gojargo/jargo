@@ -533,13 +533,8 @@ func (p *PredictiveDelegation) startClassification(
 // classify asks the classifier about a turn; on a "yes", it asks the frontend to
 // delegate it early.
 func (p *PredictiveDelegation) classify(ctx context.Context, f *frames.LLMContextFrame, state classifierState) {
-	var answers map[string]classifier.YesNoResult
-	var err error
-	// The classifier's answer is a request to a model, waited for off the loop.
-	tasks.Await(func() {
-		answers, err = p.classifier.YesNo(ctx, state, []classifier.Named[classifier.YesNoQuestion]{
-			{Name: needsBackendQuestion, Question: p.question},
-		})
+	answers, err := p.classifier.YesNo(ctx, state, []classifier.Named[classifier.YesNoQuestion]{
+		{Name: needsBackendQuestion, Question: p.question},
 	})
 	if ctx.Err() != nil {
 		return

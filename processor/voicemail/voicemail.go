@@ -312,16 +312,8 @@ func (d *Detector) classifySegments(ctx context.Context) {
 func (d *Detector) classify(ctx context.Context, transcript string) {
 	// Any failure is one missed answer; the silence timer must never be left
 	// waiting on a classification that will not come.
-	var (
-		results map[string]classifier.ChoiceResult
-		err     error
-	)
-	// A classifier asks over the network or runs a model, which the rest of the
-	// session does not wait for.
-	tasks.Await(func() {
-		results, err = d.classifier.Choice(ctx, transcript,
-			[]classifier.Named[classifier.ChoiceQuestion]{{Name: questionName, Question: voicemailQuestion}})
-	})
+	results, err := d.classifier.Choice(ctx, transcript,
+		[]classifier.Named[classifier.ChoiceQuestion]{{Name: questionName, Question: voicemailQuestion}})
 	if err != nil {
 		slog.WarnContext(ctx, "voicemail: classification failed", "detector", d.Name(), "error", err)
 		return

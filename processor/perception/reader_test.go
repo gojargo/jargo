@@ -20,6 +20,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/perception"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/workers"
 )
 
@@ -110,15 +111,14 @@ type fakeClassifier struct {
 	// other, when set, is a classifier this one answers only once it is asked
 	// too, so only when both are asked at once.
 	other    *fakeClassifier
-	askedNow chan struct{}
-	nowOnce  sync.Once
+	askedNow tasks.Event
 
 	mu    sync.Mutex
 	asked []any
 }
 
 func newFakeClassifier() *fakeClassifier {
-	c := &fakeClassifier{askedNow: make(chan struct{})}
+	c := &fakeClassifier{}
 	c.Base = classifier.NewBase("FakeClassifier", "", c)
 	return c
 }
@@ -135,13 +135,9 @@ func (c *fakeClassifier) Setup(ctx context.Context) error {
 func (c *fakeClassifier) AskQuestions(
 	ctx context.Context, state any, qs []classifier.Named[classifier.Question], _ []classifier.Input,
 ) (map[string]classifier.Result, *frames.LLMTokenUsage, error) {
-	c.nowOnce.Do(func() { close(c.askedNow) })
-	if c.other != nil {
-		select {
-		case <-c.other.askedNow:
-		case <-ctx.Done():
-			return nil, nil, ctx.Err()
-		}
+	c.askedNow.Set()
+	if c.other != nil && !c.other.askedNow.Wait(ctx, tasks.Current()) {
+		return nil, nil, ctx.Err()
 	}
 	c.mu.Lock()
 	c.asked = append(c.asked, state)
@@ -246,14 +242,7 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	if d <= 0 {
 		return true
 	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return true
-	case <-ctx.Done():
-		return false
-	}
+	return tasks.Sleep(ctx, d) == nil
 }
 
 func source(t *testing.T, c classifier.Classifier, timeout *time.Duration, names ...string) perception.Source {

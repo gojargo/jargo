@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/classifier"
+	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/ordered"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/retry"
@@ -169,6 +170,9 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		transport.IdleConnTimeout = keepaliveExpiry
 		c.http = &http.Client{Transport: transport, Timeout: c.timeout}
 	}
+	// The questions are asked from a session's loop, which goes on while one
+	// waits for its answer.
+	c.http = awaitio.Client(c.http)
 	return c, nil
 }
 

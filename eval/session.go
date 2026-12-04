@@ -176,14 +176,17 @@ func (*Session[R]) scenarioSession() {}
 // mid-run an <error> or <harness> one, scored against the turn it interrupted.
 // Only ctx ending is returned as an error.
 //
-// The run is one task on a loop of its own, which the client's pipeline runs
-// on too: the run and the pipeline take turns, so between two waits the run
-// does what it does without the pipeline acting meanwhile.
+// The run and the client's pipeline run on one loop and take turns, so between
+// two waits the run does what it does without the pipeline acting meanwhile.
+// Called from a task, the run is part of that task, on its loop; called from
+// outside any loop, it runs as a task on a loop of its own.
 func (s *Session[R]) Run(ctx context.Context) (R, error) {
+	if tasks.Current().Loop() != nil {
+		return s.run(ctx)
+	}
 	loop := tasks.New(tasks.Config{})
 	defer loop.Close()
 	manager := tasks.NewManager(loop)
-	s.client.taskManager = manager
 	var (
 		result R
 		err    error

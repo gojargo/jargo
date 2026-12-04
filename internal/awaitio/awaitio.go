@@ -64,6 +64,18 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
+// CloseIdleConnections closes the idle connections of Base, when it keeps any,
+// so a client sending through t can still drop them.
+func (t *Transport) CloseIdleConnections() {
+	base := t.Base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	if c, ok := base.(interface{ CloseIdleConnections() }); ok {
+		c.CloseIdleConnections()
+	}
+}
+
 // clientTimeoutGrace bounds the wait of awaitClientTimeout.
 const clientTimeoutGrace = 10 * time.Millisecond
 

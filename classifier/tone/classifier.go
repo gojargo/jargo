@@ -20,6 +20,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/modelcache"
 	"github.com/gojargo/jargo/internal/validate"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // The names of the questions the model answers.
@@ -200,7 +201,10 @@ func (c *Classifier) AskQuestions(
 	if err != nil {
 		return nil, nil, err
 	}
-	tags, err := m.Tag(text, previous)
+	var tags Tags
+	// The model's read takes real CPU time, which the session does not wait
+	// for.
+	tasks.Await(func() { tags, err = m.Tag(text, previous) })
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: couldn't read the turn: %w", classifier.ErrClassifier, err)
 	}
