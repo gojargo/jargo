@@ -68,11 +68,20 @@ func wantNoEvent(t *testing.T, got map[string]any) {
 	}
 }
 
-// queued is every event still queued, in order, without taking them.
+// queued is every event still queued, in order, left queued.
 func queued(s *EventStream) []map[string]any {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]map[string]any(nil), s.queue...)
+	var events []map[string]any
+	for {
+		event, ok := s.queue.GetNowait()
+		if !ok {
+			break
+		}
+		events = append(events, event)
+	}
+	for _, event := range events {
+		s.queue.Put(event)
+	}
+	return events
 }
 
 // A reply carries the time of its first token; a response with no text none.
@@ -292,7 +301,7 @@ func TestUserStartedSpeakingMessageDiscardsTheUnfinishedResponse(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newStream(true)
 		s.textBuffer = []string{"greeting"}
-		s.queue = []map[string]any{{keyType: EventUserTranscription, "transcript": "hi"}}
+		s.queue.Put(map[string]any{keyType: EventUserTranscription, "transcript": "hi"})
 		wantEvent(t, s.RTVIMessageToEvent(rawMessage(t, rtvi.TypeUserStartedSpeaking, nil)),
 			map[string]any{keyType: EventUserStartedSpeaking})
 		if len(s.textBuffer) != 0 {
@@ -360,7 +369,7 @@ func TestInterruptionKeepsTheUsersTurn(t *testing.T) {
 	t.Run("a send still drops the reports of the turn before", func(t *testing.T) {
 		s := newStream(true)
 		for _, kind := range []string{EventVADUserStartedSpeaking, EventUserStartedSpeaking, EventBotInterrupted} {
-			s.queue = append(s.queue, map[string]any{keyType: kind})
+			s.queue.Put(map[string]any{keyType: kind})
 		}
 		s.DropPendingBotOutput("before send")
 		if got := queued(s); len(got) != 0 {

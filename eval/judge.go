@@ -320,9 +320,10 @@ type ClassifierJudge struct {
 	allowContinue bool
 	outcomes      []classifier.Option
 
-	setupOnce sync.Once
-
 	mu sync.Mutex
+	// setupTask sets the classifier up; the first question starts it and the
+	// others wait for it.
+	setupTask *tasks.Task
 	// transcript is the conversation the judge evaluates against, grown by the
 	// harness over the scenario.
 	transcript []transcriptEntry
@@ -586,23 +587,22 @@ func (j *ClassifierJudge) EvaluateRun(ctx context.Context, criteria []Criterion,
 	// The goal, and every criterion on each turn: one question each, all at
 	// once.
 	var (
-		wg         sync.WaitGroup
 		goalAnswer classifier.YesNoResult
 		goalErr    error
 	)
 	turnAnswers := make([]map[string]classifier.ChoiceResult, len(turnStates))
 	turnErrs := make([]error, len(turnStates))
-	wg.Go(func() {
+	questions := []func(context.Context){func(ctx context.Context) {
 		goalAnswer, goalErr = j.yesNo(ctx, ordered.Object{{Key: stateConversation, Value: conversation(entries)}}, goalQ)
-	})
+	}}
 	for i, state := range turnStates {
-		wg.Go(func() {
+		questions = append(questions, func(ctx context.Context) {
 			turnAnswers[i], turnErrs[i] = askTwice(ctx, j, func() (map[string]classifier.ChoiceResult, error) {
 				return j.classifier.Choice(ctx, state, turnQuestions)
 			})
 		})
 	}
-	wg.Wait()
+	tasks.Gather(ctx, questions...)
 
 	// The questions ran at once and share the judge's last error, so a failed
 	// verdict's reason may give another question's: they ask the same
@@ -718,13 +718,15 @@ func criteriaObject(criteria []Criterion) ordered.Object {
 // Close releases what the judge holds open; the session calls it when the run
 // ends.
 func (j *ClassifierJudge) Close(ctx context.Context) error {
-	var err error
-	tasks.Await(func() {
-		// A question still setting the classifier up finishes first.
-		j.setupOnce.Do(func() {})
-		err = j.classifier.Cleanup(ctx)
-	})
-	return err
+	j.mu.Lock()
+	setup := j.setupTask
+	j.mu.Unlock()
+	if setup != nil {
+		if err := setup.Wait(ctx); err != nil {
+			return err
+		}
+	}
+	return j.classifier.Cleanup(ctx)
 }
 
 func (j *ClassifierJudge) cached(key string) (JudgeVerdict, bool) {
@@ -740,14 +742,25 @@ func (j *ClassifierJudge) store(key string, v JudgeVerdict) {
 	j.cache[key] = v
 }
 
-// setup wires the classifier up before the first question. A classifier that
-// cannot be set up is only a warning: the question goes out regardless.
+// awaitSetup waits for the classifier to be set up, starting its setup on the
+// first question. The setup outlives a question that stops waiting for it.
+func (j *ClassifierJudge) awaitSetup(ctx context.Context) {
+	j.mu.Lock()
+	if j.setupTask == nil {
+		manager := tasks.NewManager(tasks.Current().Loop())
+		j.setupTask = manager.CreateTask(context.WithoutCancel(ctx), "eval judge setup", j.setup)
+	}
+	setup := j.setupTask
+	j.mu.Unlock()
+	_ = setup.Wait(ctx)
+}
+
+// setup wires the classifier up. A classifier that cannot be set up is only a
+// warning: the questions go out regardless.
 func (j *ClassifierJudge) setup(ctx context.Context) {
-	j.setupOnce.Do(func() {
-		if err := j.classifier.Setup(ctx); err != nil {
-			slog.WarnContext(ctx, "eval: the judge could not set its classifier up", "error", err)
-		}
-	})
+	if err := j.classifier.Setup(ctx); err != nil {
+		slog.WarnContext(ctx, "eval: the judge could not set its classifier up", "error", err)
+	}
 }
 
 // needsReason reports whether a verdict is worth explaining: a no, or an unsure
@@ -759,15 +772,13 @@ func (j *ClassifierJudge) needsReason(v JudgeVerdict) bool {
 
 // askTwice is the classifier's answer, asked once more if it failed.
 func askTwice[R any](ctx context.Context, j *ClassifierJudge, ask func() (R, error)) (R, error) {
-	// The judge is asked from the run, a task of its session's loop, and waits
-	// on its model off that loop.
-	tasks.Await(func() { j.setup(ctx) })
+	j.awaitSetup(ctx)
 	var (
 		answers R
 		err     error
 	)
 	for attempt := 1; attempt <= 2; attempt++ {
-		tasks.Await(func() { answers, err = ask() })
+		answers, err = ask()
 		if err == nil {
 			slog.DebugContext(ctx, "eval: judge answered", "answers", answers)
 			return answers, nil
@@ -1312,16 +1323,10 @@ func (e *explainer) ask(
 
 	callCtx, cancel := context.WithTimeout(ctx, explainerTimeout)
 	defer cancel()
-	var (
-		response string
-		err      error
-	)
-	tasks.Await(func() {
-		response, err = e.inf.RunInference(callCtx, convo, llm.InferenceOptions{
-			MaxTokens:         maxTokens,
-			SystemInstruction: explainSystemInstruction,
-			ResponseSchema:    schema,
-		})
+	response, err := e.inf.RunInference(callCtx, convo, llm.InferenceOptions{
+		MaxTokens:         maxTokens,
+		SystemInstruction: explainSystemInstruction,
+		ResponseSchema:    schema,
 	})
 	if err != nil {
 		slog.ErrorContext(ctx, "eval: explainer call failed", "error", err)

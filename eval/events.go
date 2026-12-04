@@ -145,11 +145,10 @@ type EventStream struct {
 	botAudio bool
 	trace    *Trace
 
+	// queue is the events for the drivers to pop.
+	queue *tasks.Queue[map[string]any]
+
 	mu sync.Mutex
-	// changed is closed and replaced whenever the stream's state changes, so a
-	// wait can sleep until there is something new to look at.
-	changed chan struct{}
-	queue   []map[string]any
 	// The events popped during the current turn, in order, and which of them an
 	// expectation has claimed. An expectation looks for its event from the
 	// point the turn had reached when it began, or from the start of the turn
@@ -195,15 +194,19 @@ type EventStream struct {
 	// is its reply whether or not the bot's LLM produced it. Cleared when the
 	// bot starts speaking.
 	observing bool
-	// Whether the bot is quiet, by its own report.
-	botQuiet bool
+	// Whether the bot is quiet, by its own report: cleared when it starts
+	// speaking, set when it stops or is interrupted. An event, so a driver that
+	// must not talk over the bot can wait for it.
+	botQuiet tasks.Event
 	// Whether everything the bot has said is transcribed and closed into a
 	// turn (audio mode): a segment of its speech the VAD still hears, segments
-	// still to be transcribed, and whether a spoken turn is open.
+	// still to be transcribed, and whether a spoken turn is open. An event, so
+	// a driver can wait for the bot's speech to be accounted for before it
+	// sends.
 	botSegmentOpen     bool
 	botSegmentsPending int
 	botTurnOpen        bool
-	botTranscribed     bool
+	botTranscribed     tasks.Event
 	// Whether the bot closed the connection. Kept apart from its queued
 	// bot_ended event, which a drop of the bot's pending output discards.
 	botEnded bool
@@ -217,67 +220,24 @@ type EventStream struct {
 // is logged as it arrives.
 func NewEventStream(botAudio bool, trace *Trace) *EventStream {
 	now := time.Now()
-	return &EventStream{
+	s := &EventStream{
 		botAudio:           botAudio,
 		trace:              trace,
-		changed:            make(chan struct{}),
+		queue:              tasks.NewQueue[map[string]any](),
 		claimed:            map[int]bool{},
 		latestEventTimes:   map[string]time.Time{},
 		t0:                 now,
 		lastActivity:       now,
 		expressionSegments: map[any]bool{},
-		botQuiet:           true,
-		botTranscribed:     true,
 	}
-}
-
-// signalLocked wakes whatever waits on the stream. The caller holds mu.
-func (s *EventStream) signalLocked() {
-	close(s.changed)
-	s.changed = make(chan struct{})
-}
-
-// waitFor waits up to timeout for cond, read under the lock, to hold, and
-// reports whether it did.
-func (s *EventStream) waitFor(ctx context.Context, timeout time.Duration, cond func() bool) bool {
-	deadline := time.Now().Add(timeout)
-	for {
-		s.mu.Lock()
-		ok := cond()
-		ch := s.changed
-		s.mu.Unlock()
-		if ok {
-			return true
-		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return false
-		}
-		timer := time.NewTimer(remaining)
-		canceled := false
-		// A processor of the client's session waits here for what that session
-		// goes on to report, so it waits off the session's loop.
-		tasks.Await(func() {
-			select {
-			case <-ch:
-			case <-timer.C:
-				// Read once more: the deadline check then ends the wait.
-			case <-ctx.Done():
-				canceled = true
-			}
-		})
-		timer.Stop()
-		if canceled {
-			return false
-		}
-	}
+	s.botQuiet.Set()
+	s.botTranscribed.Set()
+	return s
 }
 
 // BotSpeaking reports whether the bot reports itself speaking right now.
 func (s *EventStream) BotSpeaking() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return !s.botQuiet
+	return !s.botQuiet.IsSet()
 }
 
 // TalkedOverUntil is when the bot started speaking again after the latest turn
@@ -297,9 +257,7 @@ func (s *EventStream) TalkedOverUntil() (until time.Time, ok bool) {
 // BotTranscribed reports whether everything the bot has said is transcribed and
 // closed into a turn.
 func (s *EventStream) BotTranscribed() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.botTranscribed
+	return s.botTranscribed.IsSet()
 }
 
 // BotHasEnded reports whether the bot ended the call (see BotEnded).
@@ -344,7 +302,8 @@ func (s *EventStream) BotSpeechOutstanding() string {
 // WaitBotTranscribed waits up to timeout for everything the bot has said to be
 // transcribed and closed into a turn, and reports whether it was.
 func (s *EventStream) WaitBotTranscribed(ctx context.Context, timeout time.Duration) bool {
-	return s.waitFor(ctx, timeout, func() bool { return s.botTranscribed })
+	set, _ := s.botTranscribed.WaitFor(ctx, tasks.Current(), timeout)
+	return set
 }
 
 // BotSegmentStarted notes that the VAD hears a segment of the bot's speech.
@@ -352,8 +311,7 @@ func (s *EventStream) BotSegmentStarted() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.botSegmentOpen = true
-	s.botTranscribed = false
-	s.signalLocked()
+	s.botTranscribed.Clear()
 }
 
 // BotSegmentEnded notes that a segment of the bot's speech ended and awaits
@@ -363,8 +321,7 @@ func (s *EventStream) BotSegmentEnded() {
 	defer s.mu.Unlock()
 	s.botSegmentOpen = false
 	s.botSegmentsPending++
-	s.botTranscribed = false
-	s.signalLocked()
+	s.botTranscribed.Clear()
 }
 
 // BotSegmentTranscribed notes that a segment of the bot's speech was
@@ -381,8 +338,7 @@ func (s *EventStream) BotTurnStarted() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.botTurnOpen = true
-	s.botTranscribed = false
-	s.signalLocked()
+	s.botTranscribed.Clear()
 }
 
 // BotEnded notes that the bot closed the connection: it sends nothing more, and
@@ -391,8 +347,7 @@ func (s *EventStream) BotEnded() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.botEnded = true
-	s.botQuiet = true
-	s.signalLocked()
+	s.botQuiet.Set()
 }
 
 // HarnessFailed notes that a service in the harness's own pipeline failed; the
@@ -403,20 +358,19 @@ func (s *EventStream) HarnessFailed(err string) {
 	if s.harnessError == nil {
 		s.harnessError = &err
 	}
-	s.signalLocked()
 }
 
 func (s *EventStream) updateBotTranscribedLocked() {
 	if !s.botSegmentOpen && s.botSegmentsPending == 0 && !s.botTurnOpen {
-		s.botTranscribed = true
+		s.botTranscribed.Set()
 	}
-	s.signalLocked()
 }
 
 // WaitBotQuiet waits up to timeout for the bot to stop speaking, and reports
 // whether it is quiet.
 func (s *EventStream) WaitBotQuiet(ctx context.Context, timeout time.Duration) bool {
-	return s.waitFor(ctx, timeout, func() bool { return s.botQuiet })
+	set, _ := s.botQuiet.WaitFor(ctx, tasks.Current(), timeout)
+	return set
 }
 
 // Append queues an event for the drivers. It stamps its arrival time as "at"
@@ -449,8 +403,7 @@ func (s *EventStream) appendLocked(event map[string]any) {
 		line += fmt.Sprintf("  %q", preview)
 	}
 	s.trace.Log(line)
-	s.queue = append(s.queue, event)
-	s.signalLocked()
+	s.queue.Put(event)
 }
 
 // eventPreview is what of an event the trace shows beside its type.
@@ -469,38 +422,16 @@ func (s *EventStream) NextAny(ctx context.Context, deadline time.Time) (map[stri
 	if time.Until(deadline) <= 0 {
 		return nil, ErrTimeout
 	}
-	for {
-		s.mu.Lock()
-		if len(s.queue) > 0 {
-			event := s.queue[0]
-			s.queue = s.queue[1:]
-			s.mu.Unlock()
-			return event, nil
-		}
-		ch := s.changed
-		s.mu.Unlock()
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return nil, ErrTimeout
-		}
-		timer := time.NewTimer(remaining)
-		var err error
-		// The run waits here on its session's loop for what the client's
-		// pipeline reports, so it waits off the loop.
-		tasks.Await(func() {
-			select {
-			case <-ch:
-			case <-timer.C:
-				err = ErrTimeout
-			case <-ctx.Done():
-				err = ctx.Err()
-			}
-		})
-		timer.Stop()
-		if err != nil {
+	waitCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	event, ok := s.queue.Get(waitCtx, tasks.Current())
+	if !ok {
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		return nil, ErrTimeout
 	}
+	return event, nil
 }
 
 // TurnPosition is how many events the turn has popped so far: where an
@@ -570,8 +501,9 @@ func (s *EventStream) NextEvent(
 	}
 	for {
 		s.mu.Lock()
-		harnessError, ended, empty := s.harnessError, s.botEnded, len(s.queue) == 0
+		harnessError, ended := s.harnessError, s.botEnded
 		s.mu.Unlock()
+		empty := s.queue.Len() == 0
 		if harnessError != nil {
 			return nil, &HarnessError{Reason: *harnessError}
 		}
@@ -580,10 +512,7 @@ func (s *EventStream) NextEvent(
 				return nil, ErrTimeout
 			}
 			// A transcription that yields text queues its event as it closes.
-			s.mu.Lock()
-			empty = len(s.queue) == 0
-			s.mu.Unlock()
-			if empty {
+			if s.queue.Len() == 0 {
 				return nil, ErrBotEnded
 			}
 		}
@@ -619,14 +548,20 @@ func (s *EventStream) dropPendingBotOutputLocked(why string) {
 	s.textBuffer = nil
 	var preserved []map[string]any
 	dropped := 0
-	for _, event := range s.queue {
+	for {
+		event, ok := s.queue.GetNowait()
+		if !ok {
+			break
+		}
 		if event[keyType] == EventUserTranscription {
 			preserved = append(preserved, event)
 		} else {
 			dropped++
 		}
 	}
-	s.queue = preserved
+	for _, event := range preserved {
+		s.queue.Put(event)
+	}
 	if dropped > 0 {
 		s.trace.Log(fmt.Sprintf("discard: dropped %d queued event(s) %s", dropped, why))
 	}
@@ -713,8 +648,7 @@ func (s *EventStream) RTVIMessageToEvent(message []byte) map[string]any {
 	case eventType == EventBotStartedSpeaking:
 		s.botStartedSpeakingLocked()
 	case eventType == EventBotStoppedSpeaking:
-		s.botQuiet = true
-		s.signalLocked()
+		s.botQuiet.Set()
 	}
 	return event
 }
@@ -753,7 +687,6 @@ func (s *EventStream) BotTurnStopped(text string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.botTurnOpen = false
-	s.signalLocked()
 	s.updateBotTranscribedLocked()
 	if text == "" {
 		return
@@ -763,17 +696,6 @@ func (s *EventStream) BotTurnStopped(text string) {
 		return
 	}
 	s.appendLocked(map[string]any{keyType: EventResponse, keyText: text})
-}
-
-// WaitBotTurnClosed waits up to timeout for no turn of the bot's to be open, and
-// reports whether none was.
-//
-// The bot-turn aggregator reports a turn's start and stop on a goroutine of its
-// own, after it has handed the turn on, so whatever answers the turn can be
-// ready before the stop is in the stream. A caller about to record an answer
-// waits here first, so the bot's turn always comes before the answer to it.
-func (s *EventStream) WaitBotTurnClosed(ctx context.Context, timeout time.Duration) bool {
-	return s.waitFor(ctx, timeout, func() bool { return !s.botTurnOpen })
 }
 
 // InputSent marks the user's input as sent: the bot's reply is what it says
@@ -796,12 +718,11 @@ func (s *EventStream) turnBoundaryLocked() {
 	s.awaitingReply = true
 	s.inputSentAt = time.Now()
 	s.talkedOverUntil = nil
-	if !s.botQuiet {
+	if !s.botQuiet.IsSet() {
 		until := forever
 		s.talkedOverUntil = &until
 	}
 	s.observing = false
-	s.signalLocked()
 }
 
 // ObservingBoundary starts a turn that sends nothing: what the bot says next
@@ -830,14 +751,13 @@ func (s *EventStream) ObservingBoundary() {
 func (s *EventStream) interruptedLocked() {
 	s.textBuffer = nil
 	s.awaitingReply = true
-	s.botQuiet = true
-	s.signalLocked()
+	s.botQuiet.Set()
 }
 
 // botStartedSpeakingLocked handles the bot reporting it started speaking: it is
 // no longer quiet, and its speech now is the turn's.
 func (s *EventStream) botStartedSpeakingLocked() {
-	s.botQuiet = false
+	s.botQuiet.Clear()
 	if s.talkedOverUntil != nil && s.talkedOverUntil.Equal(forever) {
 		now := time.Now()
 		s.talkedOverUntil = &now
@@ -846,7 +766,6 @@ func (s *EventStream) botStartedSpeakingLocked() {
 		s.observing = false
 		s.awaitingReply = false
 	}
-	s.signalLocked()
 }
 
 // eventForRTVIMessageLocked maps one of the bot's reports, about its own output
