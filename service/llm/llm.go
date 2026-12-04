@@ -2098,7 +2098,7 @@ func (b *Base) runFunctionCall(ctx context.Context, call *functionCall) {
 		}
 		// The failure came from the application's own handler, so it says nothing
 		// about whether this service can go on doing its job.
-		b.PushError(ctx, fmt.Sprintf("error executing function call [%s]: %v", call.name, err), err,
+		b.PushError(ctx, fmt.Sprintf("Error executing function call [%s]: %v", call.name, err), err,
 			processor.WithErrorCategory(errclass.Application))
 		// A handler that failed will never report, so the call is settled on its
 		// behalf: the conversation is left waiting on a result that can never

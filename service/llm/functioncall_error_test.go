@@ -131,8 +131,8 @@ func TestARaisingHandlerStillReportsTheErrorUpstream(t *testing.T) {
 			t.Fatalf("reported %d errors, want 1", len(watch.errors))
 		}
 		ef := watch.errors[0]
-		if !strings.Contains(ef.Error, "kaboom") {
-			t.Errorf("error message %q does not carry what the handler said", ef.Error)
+		if want := "Error executing function call [get_weather]: kaboom"; ef.Error != want {
+			t.Errorf("error message = %q, want %q", ef.Error, want)
 		}
 		if !errors.Is(ef.Err, errKaboom) {
 			t.Errorf("error carries %v, want the handler's own failure", ef.Err)
