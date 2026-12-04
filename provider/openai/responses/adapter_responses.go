@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strings"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/provider/openai/chat"
@@ -67,6 +68,7 @@ const (
 	ContentInputText  = "input_text"
 	ContentInputImage = "input_image"
 	ContentInputAudio = "input_audio"
+	ContentInputFile  = "input_file"
 )
 
 // ContentPart is one part of a message's content: text, an image given by a
@@ -79,6 +81,13 @@ type ContentPart struct {
 	// decide.
 	Detail     string      `json:"detail,omitempty"`
 	InputAudio *InputAudio `json:"input_audio,omitempty"`
+	// Filename is the name of a file inlined in an input_file part, sent even
+	// when empty.
+	Filename *string `json:"filename,omitempty"`
+	// FileData is the file of an input_file part, as a base64 data URL.
+	FileData string `json:"file_data,omitempty"`
+	// FileURL is where the API fetches the file of an input_file part.
+	FileURL string `json:"file_url,omitempty"`
 }
 
 // InputAudio is the audio an input_audio part holds. The API does not take
@@ -90,11 +99,28 @@ type InputAudio struct {
 	Format string `json:"format"`
 }
 
-// contentParts converts a universal message's list of parts.
-func contentParts(parts []frames.ContentPart) []ContentPart {
+// contentParts converts a universal message's list of parts. A file given by
+// URL is inlined through the adapter's file resolver when the API cannot fetch
+// it.
+func (a *Adapter) contentParts(parts []frames.ContentPart) ([]ContentPart, error) {
 	out := make([]ContentPart, 0, len(parts))
 	for _, p := range parts {
 		switch p.Type {
+		case frames.ContentPartFileBase64:
+			out = append(out, inlineFilePart(p.File.FileData, p.File.Filename, p.File.MIMEType))
+		case frames.ContentPartFileURL:
+			resolved, err := a.InlinedFileContent(a, &p.File)
+			if err != nil {
+				return nil, &adapter.ConversionError{Cause: err}
+			}
+			switch {
+			case !resolved.PassThrough:
+				out = append(out, inlineFilePart(resolved.DataURL, p.File.Filename, p.File.MIMEType))
+			case strings.HasPrefix(p.File.MIMEType, "image/"):
+				out = append(out, ContentPart{Type: ContentInputImage, ImageURL: p.File.URL})
+			default:
+				out = append(out, ContentPart{Type: ContentInputFile, FileURL: p.File.URL})
+			}
 		case frames.ContentPartImageURL:
 			detail := p.Detail
 			if detail == "" {
@@ -110,8 +136,26 @@ func contentParts(parts []frames.ContentPart) []ContentPart {
 			out = append(out, ContentPart{Type: ContentInputText, Text: p.Text})
 		}
 	}
-	return out
+	return out, nil
 }
+
+// inlineFilePart builds the part for a file inlined as a base64 data URL: an
+// input_image for an image, an input_file otherwise.
+func inlineFilePart(dataURL, filename, mimeType string) ContentPart {
+	if strings.HasPrefix(mimeType, "image/") {
+		return ContentPart{Type: ContentInputImage, ImageURL: dataURL}
+	}
+	return ContentPart{Type: ContentInputFile, Filename: &filename, FileData: dataURL}
+}
+
+// SupportsFileURL reports whether the API fetches url itself: the Responses API
+// fetches image and file URLs over http(s).
+func (*Adapter) SupportsFileURL(url, _ string) bool {
+	return strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://")
+}
+
+// PrefersRawFileBytes reports false: files are inlined as base64 data URLs.
+func (*Adapter) PrefersRawFileBytes() bool { return false }
 
 // SummaryPart is one part of a reasoning item's summary.
 type SummaryPart struct {
@@ -224,7 +268,10 @@ func (a *Adapter) LLMInvocationParams(
 	a.ResolveSystemInstruction(system, opts.SystemInstruction, false)
 
 	msgs := convo.MessagesFor(a.IDForLLMSpecificMessages())
-	converted, err := toInput(msgs)
+	if err := a.PrepareFileContent(ctx, a, convo); err != nil {
+		return Params{}, err
+	}
+	converted, err := a.toInput(msgs)
 	if err != nil {
 		return Params{}, err
 	}
@@ -252,7 +299,7 @@ func (a *Adapter) LLMInvocationParams(
 // toInput converts the conversation's messages into the Responses input list. A
 // tool turn becomes a function_call item and a function_call_output item
 // answering it, paired by the call id.
-func toInput(msgs []frames.Message) ([]InputItem, error) {
+func (a *Adapter) toInput(msgs []frames.Message) ([]InputItem, error) {
 	items := make([]InputItem, 0, len(msgs))
 	for _, m := range msgs {
 		switch {
@@ -274,7 +321,11 @@ func toInput(msgs []frames.Message) ([]InputItem, error) {
 			item := InputItem{Type: ItemMessage, Role: inputRole(m.Role), Content: m.Text}
 			if len(m.Content) > 0 {
 				item.Content = ""
-				item.ContentParts = contentParts(m.Content)
+				parts, err := a.contentParts(m.Content)
+				if err != nil {
+					return nil, err
+				}
+				item.ContentParts = parts
 			}
 			items = append(items, item)
 		}
