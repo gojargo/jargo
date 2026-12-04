@@ -1243,7 +1243,7 @@ func (b *Base) RegisterFunction(name string, h FunctionCallHandler, opts ...Regi
 }
 
 // UnregisterFunction removes the handler registered for name, reporting whether
-// there was one.
+// there was one. A name with no handler is left as it is.
 //
 // It stops the tool being handled, not being offered. To withdraw a tool
 // properly, push an [frames.LLMSetToolsFrame] with the tool left out: that stops
@@ -1257,7 +1257,12 @@ func (b *Base) RegisterFunction(name string, h FunctionCallHandler, opts ...Regi
 // advertising it again registers its handler afresh.
 func (b *Base) UnregisterFunction(name string) bool {
 	b.handlersMu.Lock()
-	_, ok := b.handlers[name]
+	if _, ok := b.handlers[name]; !ok {
+		// Nothing to remove, so nothing to hold against the toolset: a tool
+		// advertised later with a handler has it registered.
+		b.handlersMu.Unlock()
+		return false
+	}
 	b.deleteHandlerLocked(name)
 	if b.unregisteredByHand == nil {
 		b.unregisteredByHand = make(map[string]bool)
@@ -1266,7 +1271,7 @@ func (b *Base) UnregisterFunction(name string) bool {
 	b.handlersMu.Unlock()
 	// Its cancel tool, if it had one, goes with the next sync of the tool
 	// handlers.
-	return ok
+	return true
 }
 
 // HasFunction reports whether a handler is registered for name. A catch-all

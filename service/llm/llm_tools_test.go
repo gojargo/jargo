@@ -1420,6 +1420,41 @@ func TestUnregisteringAStillAdvertisedHandlerSticks(t *testing.T) {
 	})
 }
 
+// TestUnregisteringANameWithNoHandlerHoldsNothingBack checks unregistering a
+// name nothing handles changes nothing. The tool is advertised without a
+// handler when the caller unregisters it, so a removal would be held against
+// the toolset; advertised next with a handler, it has that handler registered.
+func TestUnregisteringANameWithNoHandlerHoldsNothingBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+
+		bare := weatherTool()
+		bare.Handler = nil
+		convo := frames.NewLLMContext("be brief")
+		convo.SetTools([]frames.Tool{bare})
+		convo.AddUserMessage("weather?")
+
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+		synctest.Wait()
+		if svc.UnregisterFunction("get_weather") {
+			t.Error("unregistering a name with no handler reported one removed")
+		}
+
+		convo.SetTools([]frames.Tool{weatherTool()})
+		task.QueueFrame(frames.NewLLMContextFrame(convo))
+		if !waitFor(3*time.Second, func() bool { return svc.HasFunction("get_weather") }) {
+			t.Error("the handler the tool now carries was held out by a removal that removed nothing")
+		}
+
+		task.StopWhenDone()
+		<-runDone
+	})
+}
+
 // TestRegisteringAgainOverridesTheRemoval checks registering by hand after
 // removing by hand is the application changing its mind, so the handler survives
 // the next inference rather than being held out by the earlier removal.

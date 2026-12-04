@@ -145,6 +145,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   function by function in the order the functions were registered. Two calls
   sharing a `tool_call_id` are both tracked, so neither escapes a
   cancellation.
+- **`UnregisterFunction` on a name with no handler** changes nothing. It
+  used to record the removal anyway, so a tool advertised at the time and
+  advertised again later carrying a handler never had that handler
+  registered.
 - **Classifiers** let go of the session's loop themselves while they wait:
   the Jev, Zoom and Google decision clients send through an HTTP client whose
   round trips and reads let go of it, and the tone classifier reads its model
