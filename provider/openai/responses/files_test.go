@@ -3,6 +3,7 @@ package responses
 import (
 	"testing"
 
+	"github.com/gojargo/jargo/files"
 	"github.com/gojargo/jargo/internal/resolvertest"
 	"github.com/gojargo/jargo/service/llm/adapter"
 )
@@ -59,7 +60,7 @@ func TestOpenAIResponsesSupportsHTTP(t *testing.T) {
 // as an input_file with its name.
 func TestAPrivateFileURLIsInlined(t *testing.T) {
 	r := resolvertest.NewStubbedResolver(t, []byte("x"))
-	r.Reachability["https://internal.example.com/a.pdf"] = "allowed"
+	r.Reachability["https://internal.example.com/a.pdf"] = files.ReachabilityAllowed
 	a := &Adapter{}
 	a.SetFileResolver(r.Resolver)
 	part := firstPart(t, a, "https://internal.example.com/a.pdf", "application/pdf", "a.pdf")
