@@ -10,6 +10,7 @@ import (
 
 	"github.com/gojargo/jargo/clock"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/pipeline/pipelinetest"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/notify"
 )
@@ -59,58 +60,71 @@ func drain(c *capture) []frames.Frame {
 
 func TestIdentityFilterForwardsEverything(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		down, _ := runTest(t, []processor.Processor{processor.NewIdentityFilter("Identity")},
-			[]frames.Frame{frames.NewUserStartedSpeakingFrame(), frames.NewUserStoppedSpeakingFrame()}, runOptions{})
-		expectTypes(t, "down", down, &frames.UserStartedSpeakingFrame{}, &frames.UserStoppedSpeakingFrame{})
+		pipelinetest.RunTest(t, processor.NewIdentityFilter("Identity"), pipelinetest.Options{
+			FramesToSend:       []frames.Frame{frames.NewUserStartedSpeakingFrame(), frames.NewUserStoppedSpeakingFrame()},
+			ExpectedDownFrames: []frames.Frame{&frames.UserStartedSpeakingFrame{}, &frames.UserStoppedSpeakingFrame{}},
+		})
 	})
 }
 
 func TestFrameFilterPassesTheTypeItWasBuiltFor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := processor.NewFrameFilter("Filter", processor.FrameIs[*frames.TextFrame]())
-		down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewTextFrame("Hello jargo!")}, runOptions{})
-		expectTypes(t, "down", down, &frames.TextFrame{})
+		pipelinetest.RunTest(t, f, pipelinetest.Options{
+			FramesToSend:       []frames.Frame{frames.NewTextFrame("Hello jargo!")},
+			ExpectedDownFrames: []frames.Frame{&frames.TextFrame{}},
+		})
 	})
 }
 
 func TestFrameFilterDropsOtherTypes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := processor.NewFrameFilter("Filter", processor.FrameIs[*frames.TextFrame]())
-		down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewLLMFullResponseStartFrame()}, runOptions{})
-		expectTypes(t, "down", down)
+		pipelinetest.RunTest(t, f, pipelinetest.Options{
+			FramesToSend:       []frames.Frame{frames.NewLLMFullResponseStartFrame()},
+			ExpectedDownFrames: []frames.Frame{},
+		})
 	})
 }
 
 func TestFrameFilterPassesTheEndFrame(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := processor.NewFrameFilter("Filter", processor.FrameIs[*frames.EndFrame]())
-		down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewEndFrame()}, runOptions{noEndFrame: true})
-		expectTypes(t, "down", down, &frames.EndFrame{})
+		pipelinetest.RunTest(t, f, pipelinetest.Options{
+			FramesToSend:       []frames.Frame{frames.NewEndFrame()},
+			SendEndFrame:       new(false),
+			ExpectedDownFrames: []frames.Frame{&frames.EndFrame{}},
+		})
 	})
 }
 
 func TestFrameFilterPassesSystemFrames(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := processor.NewFrameFilter("Filter")
-		down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewUserStartedSpeakingFrame()}, runOptions{})
-		expectTypes(t, "down", down, &frames.UserStartedSpeakingFrame{})
+		pipelinetest.RunTest(t, f, pipelinetest.Options{
+			FramesToSend:       []frames.Frame{frames.NewUserStartedSpeakingFrame()},
+			ExpectedDownFrames: []frames.Frame{&frames.UserStartedSpeakingFrame{}},
+		})
 	})
 }
 
 func TestNullFilterDropsOrdinaryFrames(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		down, _ := runTest(t, []processor.Processor{processor.NewNullFilter("Null")},
-			[]frames.Frame{frames.NewTextFrame("hello")}, runOptions{})
-		expectTypes(t, "down", down)
+		pipelinetest.RunTest(t, processor.NewNullFilter("Null"), pipelinetest.Options{
+			FramesToSend:       []frames.Frame{frames.NewTextFrame("hello")},
+			ExpectedDownFrames: []frames.Frame{},
+		})
 	})
 }
 
 // It still passes what the pipeline needs to keep working.
 func TestNullFilterPassesTheFramesThePipelineNeeds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		down, _ := runTest(t, []processor.Processor{processor.NewNullFilter("Null")},
-			[]frames.Frame{frames.NewUserStartedSpeakingFrame(), frames.NewEndFrame()}, runOptions{noEndFrame: true})
-		expectTypes(t, "down", down, &frames.UserStartedSpeakingFrame{}, &frames.EndFrame{})
+		pipelinetest.RunTest(t, processor.NewNullFilter("Null"), pipelinetest.Options{
+			FramesToSend:       []frames.Frame{frames.NewUserStartedSpeakingFrame(), frames.NewEndFrame()},
+			SendEndFrame:       new(false),
+			ExpectedDownFrames: []frames.Frame{&frames.UserStartedSpeakingFrame{}, &frames.EndFrame{}},
+		})
 	})
 }
 
@@ -122,9 +136,10 @@ func TestWakeNotifierSignalsOnAMatch(t *testing.T) {
 		f := processor.NewWakeNotifierFilter("Wake", n,
 			func(frames.Frame) bool { return true },
 			processor.FrameIs[*frames.TextFrame]())
-		down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewTextFrame("hello")}, runOptions{})
-
-		expectTypes(t, "down", down, &frames.TextFrame{})
+		pipelinetest.RunTest(t, f, pipelinetest.Options{
+			FramesToSend:       []frames.Frame{frames.NewTextFrame("hello")},
+			ExpectedDownFrames: []frames.Frame{&frames.TextFrame{}},
+		})
 		if !n.Wait(context.Background()) {
 			t.Fatal("the notifier was not signaled")
 		}
@@ -139,9 +154,10 @@ func TestWakeNotifierStaysQuietWhenThePredicateSaysNo(t *testing.T) {
 		f := processor.NewWakeNotifierFilter("Wake", n,
 			func(frames.Frame) bool { return false },
 			processor.FrameIs[*frames.TextFrame]())
-		down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewTextFrame("hello")}, runOptions{})
-
-		expectTypes(t, "down", down, &frames.TextFrame{})
+		pipelinetest.RunTest(t, f, pipelinetest.Options{
+			FramesToSend:       []frames.Frame{frames.NewTextFrame("hello")},
+			ExpectedDownFrames: []frames.Frame{&frames.TextFrame{}},
+		})
 		quick, cancel := context.WithCancel(context.Background())
 		cancel()
 		if n.Wait(quick) {
@@ -158,12 +174,14 @@ func TestWakeNotifierIgnoresUnwatchedTypes(t *testing.T) {
 		f := processor.NewWakeNotifierFilter("Wake", n,
 			func(frames.Frame) bool { asked.Store(true); return true },
 			processor.FrameIs[*frames.TextFrame]())
-		down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewUserStartedSpeakingFrame()}, runOptions{})
+		pipelinetest.RunTest(t, f, pipelinetest.Options{
+			FramesToSend:       []frames.Frame{frames.NewUserStartedSpeakingFrame()},
+			ExpectedDownFrames: []frames.Frame{&frames.UserStartedSpeakingFrame{}},
+		})
 
 		if asked.Load() {
 			t.Fatal("the predicate was asked about a type the filter does not watch")
 		}
-		expectTypes(t, "down", down, &frames.UserStartedSpeakingFrame{})
 	})
 }
 
@@ -216,10 +234,11 @@ func (b *instanceBroadcaster) ProcessFrame(ctx context.Context, f frames.Frame, 
 func TestBroadcastFrameInstance(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newInstanceBroadcaster()
-		down, up := runTest(t, []processor.Processor{b},
-			[]frames.Frame{newBroadcastTestFrame("test", 99, []string{"x", "y", "z"})}, runOptions{})
-		expectTypes(t, "down", down, &broadcastTestFrame{})
-		expectTypes(t, "up", up, &broadcastTestFrame{})
+		down, up := pipelinetest.RunTest(t, b, pipelinetest.Options{
+			FramesToSend:       []frames.Frame{newBroadcastTestFrame("test", 99, []string{"x", "y", "z"})},
+			ExpectedDownFrames: []frames.Frame{&broadcastTestFrame{}},
+			ExpectedUpFrames:   []frames.Frame{&broadcastTestFrame{}},
+		})
 		if t.Failed() {
 			return
 		}
