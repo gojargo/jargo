@@ -188,6 +188,36 @@ func TestLLMSettingsUpdateForAnotherServiceIsNotApplied(t *testing.T) {
 	})
 }
 
+// settingsProvider is a provider's own service type around the base, the value
+// its constructor returns and an application names in a settings update.
+type settingsProvider struct {
+	*llm.Base
+}
+
+func TestLLMSettingsUpdateAddressedToTheServiceIsApplied(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gen := &settingsGenerator{store: settings.LLM{Temperature: settings.Set(0.7)}}
+		svc := &settingsProvider{}
+		svc.Base = llm.New("FakeLLM", gen, llm.WithSelf(svc))
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
+		done := make(chan error, 1)
+		go func() { done <- task.Run(context.Background(), workers.Params{}) }()
+		defer func() {
+			task.StopWhenDone()
+			<-done
+		}()
+
+		f := frames.NewLLMUpdateSettingsFrame(&settings.LLM{Temperature: settings.Set(0.2)})
+		f.Service = svc
+		task.QueueFrame(f)
+		waitForUpdates(t, gen, 1)
+
+		if v, _ := gen.temperature(); v != 0.2 {
+			t.Errorf("stored temperature = %v, want 0.2", v)
+		}
+	})
+}
+
 // namedService stands in for a different service the frame could name.
 type namedService string
 
@@ -214,6 +244,41 @@ func TestLLMSettingsUpdateSentAsPlainDataIsApplied(t *testing.T) {
 		gen.mu.Unlock()
 		if tokens != 512 {
 			t.Errorf("stored max_tokens = %v, want 512", tokens)
+		}
+	})
+}
+
+// An update the service applied goes on downstream, so a later service it also
+// targets applies it in turn.
+func TestLLMSettingsUpdateGoesOnOnceApplied(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gen := &settingsGenerator{store: settings.LLM{Temperature: settings.Set(0.7)}}
+		svc := llm.New("FakeLLM", gen)
+		var passed []*frames.LLMUpdateSettingsFrame
+		var mu sync.Mutex
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if u, ok := f.(*frames.LLMUpdateSettingsFrame); ok {
+				mu.Lock()
+				passed = append(passed, u)
+				mu.Unlock()
+			}
+		})
+		done := make(chan error, 1)
+		go func() { done <- task.Run(context.Background(), workers.Params{}) }()
+
+		update := frames.NewLLMUpdateSettingsFrame(&settings.LLM{Temperature: settings.Set(0.2)})
+		task.QueueFrame(update)
+		waitForUpdates(t, gen, 1)
+		task.StopWhenDone()
+		<-done
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(passed) != 1 || passed[0] != update {
+			t.Errorf("updates passed on = %v, want the one applied", passed)
 		}
 	})
 }

@@ -266,11 +266,13 @@ func TestTextInterruptedClosesTheResponse(t *testing.T) {
 func TestToolUseRunsTheHandler(t *testing.T) {
 	h, _ := liveStream(t)
 	called := make(chan json.RawMessage, 1)
-	h.s.RegisterFunction("get_weather", llm.FunctionCallHandler(
+	if err := h.s.RegisterFunction("get_weather", llm.FunctionCallHandler(
 		func(ctx context.Context, p llm.FunctionCallParams) error {
 			called <- p.Arguments
 			return p.Result(ctx, weather, nil)
-		}))
+		})); err != nil {
+		t.Fatal(err)
+	}
 	h.drive(t, "contentStart", contentStartBody("TOOL", "TOOL", ""))
 	h.drive(t, "toolUse", map[string]any{
 		"toolName": "get_weather", "toolUseId": "call_1", "content": `{"city":"Paris"}`,

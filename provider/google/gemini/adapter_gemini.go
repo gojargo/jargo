@@ -5,11 +5,13 @@ package gemini
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -100,6 +102,12 @@ type Params struct {
 type Adapter struct {
 	adapter.Base
 
+	// Vertex marks the adapter of a Vertex AI service. It is the Gemini adapter
+	// in every way but one: Vertex reads gs:// URIs directly through its own
+	// IAM, with no registration step, so they pass through rather than being
+	// fetched and inlined.
+	Vertex bool
+
 	// warnedMu guards warnedSchemaAdaptations, which conversions running at
 	// once can both update.
 	warnedMu sync.Mutex
@@ -125,8 +133,47 @@ func (*Adapter) IDForLLMSpecificMessages() string { return "google" }
 // it, so it has one field to put it in: an instruction given for this call
 // replaces the conversation's own prompt rather than supplementing it.
 func (a *Adapter) LLMInvocationParams(
-	convo *frames.LLMContext, opts adapter.Options,
+	ctx context.Context, convo *frames.LLMContext, opts adapter.Options,
 ) (Params, error) {
+	if err := a.PrepareFileContent(ctx, a, convo); err != nil {
+		return Params{}, err
+	}
+	return a.invocationParams(convo, opts)
+}
+
+// SupportsFileURL reports whether Gemini reads url itself. The developer API
+// reads its own Files API URIs only: a gs:// URI has to be registered with the
+// Files API first, which returns a Files API URI to use instead, so it is
+// fetched and inlined like any other URL. Vertex AI (Vertex set) also reads
+// gs:// URIs directly.
+func (a *Adapter) SupportsFileURL(url, _ string) bool {
+	if a.Vertex && strings.HasPrefix(url, "gs://") {
+		return true
+	}
+	return SupportsFileURL(url)
+}
+
+// SupportsFileURL reports whether the Gemini developer API reads a file URL
+// itself: only its own Files API URIs qualify, and other URLs must be inlined.
+func SupportsFileURL(rawURL string) bool {
+	if !strings.HasPrefix(rawURL, "https://") {
+		return false
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "googleapis.com" || strings.HasSuffix(host, ".googleapis.com")
+}
+
+// PrefersRawFileBytes reports true: Gemini's inline data is raw bytes, which
+// the request carries base64-encoded.
+func (*Adapter) PrefersRawFileBytes() bool { return true }
+
+// invocationParams converts the conversation, reading the file content it
+// inlines from the resolver's caches and fetching nothing.
+func (a *Adapter) invocationParams(convo *frames.LLMContext, opts adapter.Options) (Params, error) {
 	params, err := a.ParamsFromMessages(convo.System(), convo.MessagesFor(a.IDForLLMSpecificMessages()), opts)
 	if err != nil {
 		return Params{}, err
@@ -148,7 +195,7 @@ func (a *Adapter) ParamsFromMessages(
 	fromContext, msgs := a.ExtractInitialSystem(contextSystem, opts.SystemInstruction, messages)
 	system := a.ResolveSystemInstruction(fromContext, opts.SystemInstruction, true)
 
-	contents, err := toContents(msgs)
+	contents, err := a.toContents(msgs)
 	if err != nil {
 		return Params{}, err
 	}
@@ -175,7 +222,7 @@ func (a *Adapter) ParamsFromMessages(
 // A message written for Gemini is either a thought signature the service kept
 // for a part of an earlier model turn, which is put back on that part, or a
 // content already in Gemini's format, which is copied in as it stands.
-func toContents(msgs []frames.Message) ([]map[string]any, error) {
+func (a *Adapter) toContents(msgs []frames.Message) ([]map[string]any, error) {
 	names := toolCallNames(msgs)
 	out := make([]map[string]any, 0, len(msgs))
 	var signatures []map[string]any
@@ -210,7 +257,11 @@ func toContents(msgs []frames.Message) ([]map[string]any, error) {
 				role = roleModel
 			}
 			if len(m.Content) > 0 {
-				out = append(out, map[string]any{adapterKeyRole: role, adapterKeyParts: messageParts(m.Content)})
+				parts, err := a.messageParts(m.Content)
+				if err != nil {
+					return nil, &adapter.ConversionError{Cause: err}
+				}
+				out = append(out, map[string]any{adapterKeyRole: role, adapterKeyParts: parts})
 				continue
 			}
 			out = append(out, textContent(role, m.Text))
@@ -522,11 +573,31 @@ func ensureLastMessageIsUser(contents []map[string]any) []map[string]any {
 
 // messageParts converts a message's list of parts. An image carried as a data
 // URL becomes inline data, and so does audio, as WAV; an image given by any
-// other URL becomes file data Gemini fetches from it.
-func messageParts(content []frames.ContentPart) []map[string]any {
+// other URL becomes file data Gemini fetches from it. A file inline as base64
+// becomes inline data; a file given by URL becomes file data when Gemini reads
+// the URL itself, and inline data from the file resolver otherwise.
+func (a *Adapter) messageParts(content []frames.ContentPart) ([]map[string]any, error) {
 	parts := make([]map[string]any, 0, len(content))
 	for _, p := range content {
 		switch {
+		case p.Type == frames.ContentPartFileBase64:
+			data, err := a.DecodedFileBytes(&p.File)
+			if err != nil {
+				return nil, err
+			}
+			parts = append(parts, inlineDataPart(p.File.MIMEType, data))
+		case p.Type == frames.ContentPartFileURL:
+			resolved, err := a.InlinedFileContent(a, &p.File)
+			if err != nil {
+				return nil, err
+			}
+			if resolved.PassThrough {
+				parts = append(parts, map[string]any{
+					keyFileData: map[string]any{keyFileURI: p.File.URL, keyMIMEType: p.File.MIMEType},
+				})
+				continue
+			}
+			parts = append(parts, inlineDataPart(p.File.MIMEType, resolved.Bytes))
 		case p.Type == frames.ContentPartImageURL && strings.HasPrefix(p.ImageURL, "data:"):
 			// A data URL reads "data:image/jpeg;base64,<data>", and the data is
 			// already the base64 the request carries.
@@ -546,7 +617,15 @@ func messageParts(content []frames.ContentPart) []map[string]any {
 			parts = append(parts, map[string]any{adapterKeyText: p.Text})
 		}
 	}
-	return parts
+	return parts, nil
+}
+
+// inlineDataPart builds an inline data part carrying data, base64-encoded as the
+// request takes it.
+func inlineDataPart(mimeType string, data []byte) map[string]any {
+	return map[string]any{
+		keyInlineData: map[string]any{keyMIMEType: mimeType, keyData: base64.StdEncoding.EncodeToString(data)},
+	}
 }
 
 // textContent builds a content carrying one text part.
@@ -833,7 +912,7 @@ func (a *Adapter) warnSchemaAdaptations(adapted map[string][]string) {
 
 // MessagesForLogging implements adapter.LLMAdapter.
 func (a *Adapter) MessagesForLogging(convo *frames.LLMContext) []map[string]any {
-	params, err := a.LLMInvocationParams(convo, adapter.Options{})
+	params, err := a.invocationParams(convo, adapter.Options{})
 	if err != nil {
 		return nil
 	}

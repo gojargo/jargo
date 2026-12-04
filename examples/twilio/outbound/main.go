@@ -267,7 +267,10 @@ func runBot(t *wsserver.Transport, v *viper.Viper) {
 	})
 
 	var collected atomic.Bool
-	llm.RegisterFunction("record_info", recordInfo(&collected))
+	if err := llm.RegisterFunction("record_info", recordInfo(&collected)); err != nil {
+		slog.Error("register record_info", "err", err)
+		return
+	}
 
 	convo := frames.NewLLMContext(systemPrompt)
 	convo.SetTools([]frames.Tool{{

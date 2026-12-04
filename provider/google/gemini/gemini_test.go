@@ -27,7 +27,7 @@ func adapterCapturedWarnings(t *testing.T) func() string {
 // paramsOf converts a conversation and fails the test if the conversion did.
 func paramsOf(t *testing.T, convo *frames.LLMContext, opts adapter.Options) Params {
 	t.Helper()
-	p, err := (&Adapter{}).LLMInvocationParams(convo, opts)
+	p, err := (&Adapter{}).LLMInvocationParams(t.Context(), convo, opts)
 	if err != nil {
 		t.Fatalf("LLMInvocationParams: %v", err)
 	}
@@ -74,7 +74,7 @@ func partsOf(t *testing.T, c map[string]any) []map[string]any {
 // mustContents converts messages and fails the test if the conversion did.
 func mustContents(t *testing.T, msgs []frames.Message) []map[string]any {
 	t.Helper()
-	got, err := toContents(msgs)
+	got, err := (&Adapter{}).toContents(msgs)
 	if err != nil {
 		t.Fatalf("ToContents: %v", err)
 	}

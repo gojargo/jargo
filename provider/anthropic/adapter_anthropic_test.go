@@ -27,7 +27,7 @@ func capturedWarnings(t *testing.T) func() string {
 // adapterParamsOf converts a conversation and fails the test if the conversion did.
 func adapterParamsOf(t *testing.T, convo *frames.LLMContext, opts adapter.Options) Params {
 	t.Helper()
-	p, err := (&Adapter{}).LLMInvocationParams(convo, opts)
+	p, err := (&Adapter{}).LLMInvocationParams(t.Context(), convo, opts)
 	if err != nil {
 		t.Fatalf("LLMInvocationParams: %v", err)
 	}
@@ -273,7 +273,7 @@ func TestMalformedToolCallIsAConversionError(t *testing.T) {
 	convo := frames.NewLLMContext("")
 	convo.AddAssistantToolCall(frames.ToolCall{ID: "c1", Name: "f", Args: []byte("not json")})
 
-	_, err := (&Adapter{}).LLMInvocationParams(convo, adapter.Options{})
+	_, err := (&Adapter{}).LLMInvocationParams(t.Context(), convo, adapter.Options{})
 	if err == nil {
 		t.Fatal("LLMInvocationParams succeeded, want a conversion error")
 	}
@@ -295,7 +295,7 @@ func TestToMessagesBuildsToolTurns(t *testing.T) {
 		}},
 		{Role: frames.RoleAssistant, Text: "It is sunny."},
 	}
-	out, err := toMessages(msgs)
+	out, err := (&Adapter{}).toMessages(msgs)
 	if err != nil {
 		t.Fatalf("ToMessages: %v", err)
 	}
@@ -392,7 +392,7 @@ func TestCacheControlIsOffByRequest(t *testing.T) {
 // TestCacheControlDoesNotMutateTheSource checks the marking leaves the caller's
 // messages alone: the blocks are shared with whoever converted the conversation.
 func TestCacheControlDoesNotMutateTheSource(t *testing.T) {
-	msgs, err := toMessages([]frames.Message{{Role: frames.RoleUser, Text: "hello"}})
+	msgs, err := (&Adapter{}).toMessages([]frames.Message{{Role: frames.RoleUser, Text: "hello"}})
 	if err != nil {
 		t.Fatalf("ToMessages: %v", err)
 	}

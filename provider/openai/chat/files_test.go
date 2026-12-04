@@ -1,0 +1,81 @@
+package chat
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/resolvertest"
+	"github.com/gojargo/jargo/service/llm/adapter"
+)
+
+func wantConversionError(t *testing.T, err error, contains string) {
+	t.Helper()
+	if _, ok := errors.AsType[*adapter.ConversionError](err); !ok {
+		t.Fatalf("error = %v, want a *adapter.ConversionError", err)
+	}
+	if !strings.Contains(err.Error(), contains) {
+		t.Errorf("error = %q, want it to mention %q", err, contains)
+	}
+}
+
+// An unsupported file MIME type fails the conversion rather than silently
+// dropping the file, which would leave its accompanying text referencing a file
+// OpenAI never receives.
+func TestUnsupportedFileMIMETypeRaisesConversionError(t *testing.T) {
+	convo := frames.NewLLMContext("")
+	convo.AddMessage(frames.Message{Role: frames.RoleUser, Content: []frames.ContentPart{
+		{Type: frames.ContentPartText, Text: "please summarize"},
+		{Type: frames.ContentPartFileBase64, File: frames.ContentFile{
+			FileData: "data:text/plain;base64,aGVsbG8=", Filename: "notes.txt", MIMEType: "text/plain",
+		}},
+	}})
+	_, err := (&Adapter{}).LLMInvocationParams(t.Context(), convo, adapter.Options{})
+	wantConversionError(t, err, "unsupported 'file' MIME type")
+}
+
+// A file URL OpenAI cannot consume, with nothing resolved, fails the
+// conversion.
+func TestUnsupportedFileURLRaisesConversionError(t *testing.T) {
+	convo := resolvertest.FileURLContext("https://example.com/doc.pdf", "application/pdf", "")
+	_, err := (&Adapter{}).LLMInvocationParams(t.Context(), convo, adapter.Options{})
+	wantConversionError(t, err, "unresolved file URL")
+}
+
+// An image given as a file URL becomes an image_url part, which OpenAI fetches.
+func TestImageFileURLConvertedToImageURL(t *testing.T) {
+	convo := resolvertest.FileURLContext("https://example.com/photo.jpg", "image/jpeg", "")
+	params, err := (&Adapter{}).LLMInvocationParams(t.Context(), convo, adapter.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := params.Messages[0].ContentParts[0]
+	if part.Type != ContentPartImageURL || part.ImageURL.URL != "https://example.com/photo.jpg" {
+		t.Errorf("part = %+v, want the image URL", part)
+	}
+}
+
+// An inline image file becomes an image_url part carrying its data URL.
+func TestImageFileBase64ConvertedToImageURL(t *testing.T) {
+	const dataURL = "data:image/png;base64,aGVsbG8="
+	convo := resolvertest.FileBase64Context(dataURL, "image/png", "a.png")
+	params, err := (&Adapter{}).LLMInvocationParams(t.Context(), convo, adapter.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := params.Messages[0].ContentParts[0]
+	if part.Type != ContentPartImageURL || part.ImageURL.URL != dataURL {
+		t.Errorf("part = %+v, want the data URL", part)
+	}
+}
+
+// OpenAI chat completions fetches image URLs over http(s) only.
+func TestOpenAISupportsHTTPImagesOnly(t *testing.T) {
+	a := &Adapter{}
+	if !a.SupportsFileURL("https://x.com/a.png", "image/png") ||
+		a.SupportsFileURL("https://x.com/a.pdf", "application/pdf") ||
+		a.SupportsFileURL("s3://bucket/a.png", "image/png") {
+		t.Error("SupportsFileURL disagrees")
+	}
+}

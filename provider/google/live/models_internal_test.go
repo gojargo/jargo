@@ -94,8 +94,12 @@ func taggedDeclarations(t *testing.T, model string) []map[string]any {
 	t.Helper()
 	svc := New(Config{APIKey: "k", Model: model})
 	noop := func(ctx context.Context, p llm.FunctionCallParams) error { return p.Result(ctx, "", nil) }
-	svc.RegisterFunction("sync_tool", noop)
-	svc.RegisterFunction("async_tool", noop, llm.WithCancelOnInterruption(false))
+	if err := svc.RegisterFunction("sync_tool", noop); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RegisterFunction("async_tool", noop, llm.WithCancelOnInterruption(false)); err != nil {
+		t.Fatal(err)
+	}
 
 	decls := []map[string]any{{"name": "sync_tool"}, {"name": "async_tool"}}
 	svc.tagToolBehaviors([]map[string]any{{"functionDeclarations": decls}})
@@ -134,7 +138,9 @@ func TestSyncToolsBlockWhereTheModelAllowsIt(t *testing.T) {
 func TestASyncToolThatCannotBlockIsReportedOnce(t *testing.T) {
 	svc := New(Config{APIKey: "k", Model: "gemini-3.8-live-extended-thinking"})
 	noop := func(ctx context.Context, p llm.FunctionCallParams) error { return p.Result(ctx, "", nil) }
-	svc.RegisterFunction("sync_tool", noop)
+	if err := svc.RegisterFunction("sync_tool", noop); err != nil {
+		t.Fatal(err)
+	}
 
 	var buf bytes.Buffer
 	prev := slog.Default()
@@ -240,7 +246,7 @@ func TestTheSetupCarriesTheThinkingConfig(t *testing.T) {
 // setupOf is the body of the setup message s would open a session with.
 func setupOf(t *testing.T, s *LLMService) map[string]any {
 	t.Helper()
-	msg, err := s.setup()
+	msg, err := s.setup(t.Context())
 	if err != nil {
 		t.Fatalf("setup: %v", err)
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/workers"
 )
 
@@ -87,9 +88,14 @@ func settle() { time.Sleep(100 * time.Millisecond) }
 
 // startedService runs the service against srv in a pipeline, with a
 // conversation and the call call_1 the session is waiting on.
-func startedService(t *testing.T, srv *recordingSession) *LLMService {
+func startedService(t *testing.T, srv *recordingSession, extensions ...llm.Extension) *LLMService {
 	t.Helper()
 	s := New(Config{APIKey: "k", BaseURL: "ws" + strings.TrimPrefix(srv.URL, "http")})
+	for _, extension := range extensions {
+		if err := s.AddExtension(extension); err != nil {
+			t.Fatal(err)
+		}
+	}
 	w := pipeline.NewWorker(pipeline.New(s), pipeline.WorkerConfig{})
 	started := make(chan struct{})
 	event.On(&w.Registry, pipeline.EventPipelineStarted, func(context.Context, *frames.StartFrame) { close(started) })

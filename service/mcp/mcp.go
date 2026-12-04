@@ -364,7 +364,9 @@ func (c *Client) Register(ctx context.Context, base *llm.Base, convo *frames.LLM
 		return err
 	}
 	for _, t := range tools {
-		base.RegisterFunction(t.Name, c.handlerFor(t.Name), llm.WithToolCleanup(c))
+		if err := base.RegisterFunction(t.Name, c.handlerFor(t.Name), llm.WithToolCleanup(c)); err != nil {
+			return err
+		}
 	}
 	convo.SetTools(append(convo.Tools(), tools...))
 	return nil

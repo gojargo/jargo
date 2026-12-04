@@ -4,6 +4,7 @@
 package bedrock
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -50,11 +51,10 @@ const (
 
 // The ways a file part can fail to convert.
 var (
-	errUnresolvedFileURL = errors.New("unresolved file URL for this provider")
-	errUnsupportedFile   = errors.New("unsupported 'file' MIME type for Bedrock")
-	errUnsupportedS3     = errors.New("unsupported MIME type for Bedrock S3 URI")
-	errNoData            = errors.New("data URL has no data")
-	errNoImageType       = errors.New("image data URL has no image type")
+	errUnsupportedFile = errors.New("unsupported 'file' MIME type for Bedrock")
+	errUnsupportedS3   = errors.New("unsupported MIME type for Bedrock S3 URI")
+	errNoData          = errors.New("data URL has no data")
+	errNoImageType     = errors.New("image data URL has no image type")
 )
 
 // The Converse document formats, by MIME type.
@@ -169,7 +169,12 @@ func (*Adapter) IDForLLMSpecificMessages() string { return "aws" }
 // given for this call replaces the conversation's own prompt rather than
 // supplementing it. Converse has neither a system nor a developer input role,
 // so a message in one of those roles enters as the user.
-func (a *Adapter) LLMInvocationParams(convo *frames.LLMContext, opts adapter.Options) (Params, error) {
+func (a *Adapter) LLMInvocationParams(
+	ctx context.Context, convo *frames.LLMContext, opts adapter.Options,
+) (Params, error) {
+	if err := a.PrepareFileContent(ctx, a, convo); err != nil {
+		return Params{}, err
+	}
 	fromContext, messages, err := a.fromUniversalContextMessages(convo, opts.SystemInstruction)
 	if err != nil {
 		return Params{}, err
@@ -236,9 +241,13 @@ func field(m map[string]any, keys ...string) any {
 	return v
 }
 
-// supportsFileURL reports whether Bedrock can be handed url to read itself: it
+// SupportsFileURL reports whether Bedrock can be handed url to read itself: it
 // reads s3:// URIs through AWS IAM, and every other URL has to be inlined.
-func supportsFileURL(url string) bool { return strings.HasPrefix(url, "s3://") }
+func (*Adapter) SupportsFileURL(url, _ string) bool { return strings.HasPrefix(url, "s3://") }
+
+// PrefersRawFileBytes reports true: Converse takes raw bytes for inline
+// content.
+func (*Adapter) PrefersRawFileBytes() bool { return true }
 
 // fromUniversalContextMessages converts the conversation's messages, returning
 // the system prompt to send beside them, if the conversation carries one.
@@ -255,7 +264,7 @@ func (a *Adapter) fromUniversalContextMessages(
 
 	messages := make([]map[string]any, 0, len(msgs))
 	for _, m := range msgs {
-		converted, err := fromUniversalContextMessage(m)
+		converted, err := a.fromUniversalContextMessage(m)
 		if err != nil {
 			if _, ok := errors.AsType[*adapter.ConversionError](err); ok {
 				return "", nil, err
@@ -328,11 +337,11 @@ func ensureLastMessageIsUser(messages []map[string]any) []map[string]any {
 
 // fromUniversalContextMessage converts one message, returning nil for a message
 // there is nothing to send for.
-func fromUniversalContextMessage(m frames.Message) (map[string]any, error) {
+func (a *Adapter) fromUniversalContextMessage(m frames.Message) (map[string]any, error) {
 	if m.IsLLMSpecific() {
 		return fromBedrockSpecificMessage(m)
 	}
-	return fromStandardMessage(m)
+	return a.fromStandardMessage(m)
 }
 
 // thoughtType is the type of the conversation message a thought is kept as. The
@@ -404,7 +413,7 @@ func deepCopy(v any) any {
 // fromStandardMessage converts a universal message into Converse's shape: tool
 // results become toolResult blocks in a user message, tool calls toolUse
 // blocks, and content parts text, image, document and video blocks.
-func fromStandardMessage(m frames.Message) (map[string]any, error) {
+func (a *Adapter) fromStandardMessage(m frames.Message) (map[string]any, error) {
 	switch {
 	case len(m.ToolResults) > 0:
 		content := make([]any, 0, len(m.ToolResults))
@@ -428,7 +437,7 @@ func fromStandardMessage(m frames.Message) (map[string]any, error) {
 
 	content := make([]any, 0, len(m.Content))
 	for _, p := range m.Content {
-		item, err := contentPartItem(p)
+		item, err := a.contentPartItem(p)
 		if err != nil {
 			return nil, err
 		}
@@ -461,7 +470,7 @@ func toolCallMessage(m frames.Message) (map[string]any, error) {
 
 // contentPartItem converts one content part, returning nil for a part that is
 // not sent.
-func contentPartItem(p frames.ContentPart) (map[string]any, error) {
+func (a *Adapter) contentPartItem(p frames.ContentPart) (map[string]any, error) {
 	switch p.Type {
 	case frames.ContentPartText:
 		return map[string]any{keyText: textOrEmpty(p.Text)}, nil
@@ -472,17 +481,22 @@ func contentPartItem(p frames.ContentPart) (map[string]any, error) {
 		}
 		return item, err
 	case frames.ContentPartFileBase64:
-		raw, err := decodedFileBytes(p.File.FileData)
+		raw, err := a.DecodedFileBytes(&p.File)
 		if err != nil {
 			return nil, err
 		}
 		return fileItem(map[string]any{keyBytes: raw}, p.File.Filename, p.File.MIMEType, errUnsupportedFile)
 	case frames.ContentPartFileURL:
-		if !supportsFileURL(p.File.URL) {
-			return nil, fmt.Errorf("%w: %q", errUnresolvedFileURL, p.File.URL)
+		resolved, err := a.InlinedFileContent(a, &p.File)
+		if err != nil {
+			return nil, err
 		}
-		source := map[string]any{"s3Location": map[string]any{"uri": p.File.URL}}
-		return fileItem(source, p.File.Filename, p.File.MIMEType, errUnsupportedS3)
+		if resolved.PassThrough {
+			// Only s3:// URIs pass through, per SupportsFileURL.
+			source := map[string]any{"s3Location": map[string]any{"uri": p.File.URL}}
+			return fileItem(source, p.File.Filename, p.File.MIMEType, errUnsupportedS3)
+		}
+		return fileItem(map[string]any{keyBytes: resolved.Bytes}, p.File.Filename, p.File.MIMEType, errUnsupportedFile)
 	default:
 		// Audio among them: see the note on audio above.
 		return nil, nil //nolint:nilnil // a part left out is no error
@@ -531,19 +545,6 @@ func imageItem(url string) (map[string]any, error) {
 		return nil, fmt.Errorf("image data URL: %w", err)
 	}
 	return map[string]any{keyImage: map[string]any{keyFormat: format, keySource: map[string]any{keyBytes: raw}}}, nil
-}
-
-// decodedFileBytes decodes the bytes of a file given as a base64 data URL.
-func decodedFileBytes(dataURL string) ([]byte, error) {
-	_, data, found := strings.Cut(dataURL, ",")
-	if !found {
-		return nil, fmt.Errorf("file: %w: %.40q", errNoData, dataURL)
-	}
-	raw, err := base64.StdEncoding.DecodeString(data)
-	if err != nil {
-		return nil, fmt.Errorf("file data URL: %w", err)
-	}
-	return raw, nil
 }
 
 // fileItem is the Converse content block for a file read from source: an image,

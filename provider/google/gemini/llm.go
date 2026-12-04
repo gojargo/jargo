@@ -169,7 +169,7 @@ func (s *LLMService) Generate(ctx context.Context, convo *frames.LLMContext, emi
 	rs := &responseStream{s: s, ctx: ctx, text: emit}
 	defer func() { err = rs.reportUsage(err) }()
 	cfg := s.requestConfig()
-	body, err := s.requestBodyFor(cfg, convo, adapter.Options{SystemInstruction: s.SystemInstruction()}, false)
+	body, err := s.requestBodyFor(ctx, cfg, convo, adapter.Options{SystemInstruction: s.SystemInstruction()}, false)
 	if err != nil {
 		return err
 	}
@@ -192,7 +192,7 @@ func (s *LLMService) RunInference(
 		instruction = s.SystemInstruction()
 	}
 	cfg := s.requestConfig()
-	body, err := s.requestBodyFor(cfg, convo, adapter.Options{SystemInstruction: instruction}, true)
+	body, err := s.requestBodyFor(ctx, cfg, convo, adapter.Options{SystemInstruction: instruction}, true)
 	if err != nil {
 		return "", err
 	}
@@ -440,20 +440,20 @@ func supportsPrefill(model string) bool {
 // requestBody builds the generateContent body from the settings as they stand,
 // optionally advertising tools.
 func (s *LLMService) requestBody(
-	convo *frames.LLMContext, opts adapter.Options, withTools bool,
+	ctx context.Context, convo *frames.LLMContext, opts adapter.Options, withTools bool,
 ) (map[string]any, error) {
-	return s.requestBodyFor(s.requestConfig(), convo, opts, withTools)
+	return s.requestBodyFor(ctx, s.requestConfig(), convo, opts, withTools)
 }
 
 // requestBodyFor builds the generateContent body from cfg.
 func (s *LLMService) requestBodyFor(
-	cfg Config, convo *frames.LLMContext, opts adapter.Options, withTools bool,
+	ctx context.Context, cfg Config, convo *frames.LLMContext, opts adapter.Options, withTools bool,
 ) (map[string]any, error) {
 	// A model that cannot continue a trailing model turn rejects the request
 	// carrying one, which is what an assistant message last in the conversation
 	// converts to: filler spoken while a tool ran, say.
 	opts.EnsureLastMessageIsUser = !supportsPrefill(cfg.Model)
-	p, err := s.adapter.LLMInvocationParams(convo, opts)
+	p, err := s.adapter.LLMInvocationParams(ctx, convo, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -689,7 +689,7 @@ func (s *LLMService) GenerateWithTools(ctx context.Context, convo *frames.LLMCon
 	rs := &responseStream{s: s, ctx: ctx, text: sink.Text, tool: sink.Tool}
 	defer func() { err = rs.reportUsage(err) }()
 	cfg := s.requestConfig()
-	body, err := s.requestBodyFor(cfg, convo, adapter.Options{SystemInstruction: s.SystemInstruction()}, true)
+	body, err := s.requestBodyFor(ctx, cfg, convo, adapter.Options{SystemInstruction: s.SystemInstruction()}, true)
 	if err != nil {
 		return err
 	}

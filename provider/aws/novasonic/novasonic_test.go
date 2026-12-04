@@ -20,7 +20,7 @@ func TestIDForLLMSpecificMessages(t *testing.T) {
 
 func params(t *testing.T, convo *frames.LLMContext, instruction string) Params {
 	t.Helper()
-	p, err := (&Adapter{}).LLMInvocationParams(convo, adapter.Options{SystemInstruction: instruction})
+	p, err := (&Adapter{}).LLMInvocationParams(t.Context(), convo, adapter.Options{SystemInstruction: instruction})
 	if err != nil {
 		t.Fatalf("params: %v", err)
 	}
@@ -163,11 +163,11 @@ func TestToolTrafficIsLeftOutOfTheHistory(t *testing.T) {
 func TestTheSessionToolsAreSettledLikeARealtimeSessions(t *testing.T) {
 	a := &Adapter{}
 	service := frames.ToolsSchema{Standard: []frames.Tool{{Name: "sample"}}}
-	p, err := a.LLMInvocationParams(frames.NewLLMContext(""), adapter.Options{ServiceTools: service})
+	p, err := a.LLMInvocationParams(t.Context(), frames.NewLLMContext(""), adapter.Options{ServiceTools: service})
 	if err != nil || len(p.Tools) != 1 {
 		t.Fatalf("tools = %v (%v), want the configured one", p.Tools, err)
 	}
-	p, _ = a.LLMInvocationParams(frames.NewLLMContext(""), adapter.Options{})
+	p, _ = a.LLMInvocationParams(t.Context(), frames.NewLLMContext(""), adapter.Options{})
 	if p.Tools == nil || len(p.Tools) != 0 {
 		t.Errorf("tools = %#v, want an empty list", p.Tools)
 	}

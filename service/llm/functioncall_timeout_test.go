@@ -115,7 +115,9 @@ func TestATimeoutCancelsTheHandlerBeforeItsSideEffect(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				svc := llm.New("FakeToolLLM", &advertisedToolGen{}, opts...)
 				var sideEffects, rolledBack ids
-				svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack))
+				if err := svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack)); err != nil {
+					t.Fatal(err)
+				}
 
 				run := startCalls(t, svc)
 				defer run.stop(t)
@@ -145,7 +147,9 @@ func TestATimeoutNotifiesTheApplication(t *testing.T) {
 			}
 		})
 		var sideEffects, rolledBack ids
-		svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack))
+		if err := svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack)); err != nil {
+			t.Fatal(err)
+		}
 
 		run := startCalls(t, svc)
 		defer run.stop(t)
@@ -164,7 +168,9 @@ func TestAnInterruptionDoesNotAskForInference(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeToolLLM", &advertisedToolGen{})
 		var sideEffects, rolledBack ids
-		svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack))
+		if err := svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack)); err != nil {
+			t.Fatal(err)
+		}
 
 		run := startCalls(t, svc)
 		defer run.stop(t)
@@ -186,11 +192,15 @@ func TestTheSequentialRunnerSurvivesATimeout(t *testing.T) {
 		svc := llm.New("FakeToolLLM", &advertisedToolGen{},
 			llm.WithFunctionCallTimeout(callDeadline), llm.WithSequentialFunctionCalls())
 		var sideEffects, rolledBack, completed ids
-		svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack))
-		svc.RegisterFunction("quick", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack)); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.RegisterFunction("quick", func(ctx context.Context, p llm.FunctionCallParams) error {
 			completed.add(p.ToolCallID)
 			return p.Result(ctx, `{"ok":true}`, nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		run := startCalls(t, svc)
 		defer run.stop(t)
@@ -211,7 +221,7 @@ func TestAResultDeliveredAfterATimeoutIsRejected(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeToolLLM", &advertisedToolGen{}, llm.WithFunctionCallTimeout(callDeadline))
 		unwound := make(chan struct{})
-		svc.RegisterFunction("stubborn", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("stubborn", func(ctx context.Context, p llm.FunctionCallParams) error {
 			if err := tasks.Sleep(ctx, handlerDuration); err != nil {
 				// The call is already settled, so this must go nowhere.
 				_ = p.Result(context.WithoutCancel(ctx), `{"too":"late"}`, nil)
@@ -219,7 +229,9 @@ func TestAResultDeliveredAfterATimeoutIsRejected(t *testing.T) {
 				return err
 			}
 			return nil
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		run := startCalls(t, svc)
 		defer run.stop(t)
@@ -238,12 +250,14 @@ func TestAResultDeliveredAfterATimeoutIsRejected(t *testing.T) {
 func TestAHandlerFinishingWithinTheDeadlineIsUntouched(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeToolLLM", &advertisedToolGen{}, llm.WithFunctionCallTimeout(handlerDuration))
-		svc.RegisterFunction("quick", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("quick", func(ctx context.Context, p llm.FunctionCallParams) error {
 			if err := tasks.Sleep(ctx, callDeadline); err != nil {
 				return err
 			}
 			return p.Result(ctx, `{"ok":true}`, nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		run := startCalls(t, svc)
 		defer run.stop(t)
@@ -266,7 +280,9 @@ func TestCancelingTheSequentialRunnerCancelsItsCall(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeToolLLM", &advertisedToolGen{}, llm.WithSequentialFunctionCalls())
 		var sideEffects, rolledBack ids
-		svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack))
+		if err := svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack)); err != nil {
+			t.Fatal(err)
+		}
 
 		run := startCalls(t, svc)
 		run.call("slow")
@@ -292,7 +308,9 @@ func TestNoTimeoutConfiguredLeavesTheCallRunning(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeToolLLM", &advertisedToolGen{})
 		var sideEffects, rolledBack ids
-		svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack))
+		if err := svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack)); err != nil {
+			t.Fatal(err)
+		}
 
 		run := startCalls(t, svc)
 		defer run.stop(t)

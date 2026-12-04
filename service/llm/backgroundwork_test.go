@@ -122,13 +122,15 @@ func workID(t *testing.T, f frames.Frame) string {
 func TestAnAsyncCallIsBracketedByTheWorkFrames(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
-		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 			notFinal := false
 			if err := p.Result(ctx, "working", &frames.FunctionCallResultProperties{IsFinal: &notFinal}); err != nil {
 				return err
 			}
 			return p.Result(ctx, "done", nil)
-		}, llm.WithCancelOnInterruption(false))
+		}, llm.WithCancelOnInterruption(false)); err != nil {
+			t.Fatal(err)
+		}
 
 		watch, stop := runCall(t, svc)
 		defer stop()
@@ -145,9 +147,11 @@ func TestAnAsyncCallIsBracketedByTheWorkFrames(t *testing.T) {
 func TestASynchronousCallBroadcastsNoWorkFrames(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
-		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 			return p.Result(ctx, "done", nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		watch, stop := runCall(t, svc)
 		defer stop()
@@ -162,11 +166,13 @@ func TestAModelRequestedCancellationFinishesTheWork(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
 		running := make(chan struct{})
-		svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
 			close(running)
 			tasks.Await(func() { <-ctx.Done() })
 			return ctx.Err()
-		}, llm.WithCancelOnInterruption(false))
+		}, llm.WithCancelOnInterruption(false)); err != nil {
+			t.Fatal(err)
+		}
 
 		watch, stop := runCall(t, svc)
 		defer stop()
@@ -192,10 +198,12 @@ func TestADeferredResultOfAnAsyncCallFinishesTheWork(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{}, llm.WithFunctionCallTimeout(50*time.Millisecond))
 		deferred := make(chan llm.FunctionCallResultCallback, 1)
-		svc.RegisterFunction("get_weather", func(_ context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(_ context.Context, p llm.FunctionCallParams) error {
 			deferred <- p.Result
 			return nil
-		}, llm.WithCancelOnInterruption(false))
+		}, llm.WithCancelOnInterruption(false)); err != nil {
+			t.Fatal(err)
+		}
 
 		watch, stop := runCall(t, svc)
 		defer stop()
@@ -220,7 +228,7 @@ func TestADeferredResultOfAnAsyncCallFinishesTheWork(t *testing.T) {
 func TestAnAsyncToolTimingOutAfterAnUpdateFinishesItsWork(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
-		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 			notFinal := false
 			if err := p.Result(ctx, "still looking", &frames.FunctionCallResultProperties{
 				IsFinal: &notFinal,
@@ -229,7 +237,9 @@ func TestAnAsyncToolTimingOutAfterAnUpdateFinishesItsWork(t *testing.T) {
 			}
 			tasks.Await(func() { <-ctx.Done() })
 			return ctx.Err()
-		}, llm.WithCancelOnInterruption(false), llm.WithTimeout(50*time.Millisecond))
+		}, llm.WithCancelOnInterruption(false), llm.WithTimeout(50*time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
 
 		watch, stop := runCall(t, svc)
 		defer stop()
@@ -249,10 +259,12 @@ func TestAnAsyncToolTimingOutAfterAnUpdateFinishesItsWork(t *testing.T) {
 func TestAHangingAsyncToolTimesOutAndFinishesItsWork(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
-		svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
 			tasks.Await(func() { <-ctx.Done() })
 			return ctx.Err()
-		}, llm.WithCancelOnInterruption(false), llm.WithTimeout(50*time.Millisecond))
+		}, llm.WithCancelOnInterruption(false), llm.WithTimeout(50*time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
 
 		watch, stop := runCall(t, svc)
 		defer stop()

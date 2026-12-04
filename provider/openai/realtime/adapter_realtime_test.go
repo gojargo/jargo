@@ -86,7 +86,7 @@ func TestOpenAIRealtimeAdapterWithCustomTools(t *testing.T) {
 
 func params(t *testing.T, convo *frames.LLMContext, instruction string) Params {
 	t.Helper()
-	p, err := (&Adapter{}).LLMInvocationParams(convo, adapter.Options{SystemInstruction: instruction})
+	p, err := (&Adapter{}).LLMInvocationParams(t.Context(), convo, adapter.Options{SystemInstruction: instruction})
 	if err != nil {
 		t.Fatalf("params: %v", err)
 	}
@@ -209,7 +209,7 @@ func TestTheSessionToolsAreSettledLikeARealtimeSessions(t *testing.T) {
 	a := &Adapter{}
 	a.SetBuiltin(adapter.Builtin{Tool: frames.Tool{Name: "delegate"}})
 	names := func(convo *frames.LLMContext, service frames.ToolsSchema) []string {
-		p, err := a.LLMInvocationParams(convo, adapter.Options{ServiceTools: service})
+		p, err := a.LLMInvocationParams(t.Context(), convo, adapter.Options{ServiceTools: service})
 		if err != nil {
 			t.Fatalf("params: %v", err)
 		}
@@ -228,6 +228,16 @@ func TestTheSessionToolsAreSettledLikeARealtimeSessions(t *testing.T) {
 	}
 	if got := names(frames.NewLLMContext(""), service); !reflect.DeepEqual(got, []string{"sample", "delegate"}) {
 		t.Errorf("tools = %v, want the configured ones and the built-in", got)
+	}
+	if got := names(frames.NewLLMContext(""), frames.ToolsSchema{}); !reflect.DeepEqual(got, []string{"delegate"}) {
+		t.Errorf("tools = %v, want the built-in alone when the service has none", got)
+	}
+	bare, err := (&Adapter{}).LLMInvocationParams(t.Context(), frames.NewLLMContext(""), adapter.Options{})
+	if err != nil {
+		t.Fatalf("params: %v", err)
+	}
+	if len(bare.Tools) != 0 {
+		t.Errorf("tools = %v, want none from an adapter with nothing configured", bare.Tools)
 	}
 }
 

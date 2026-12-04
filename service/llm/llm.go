@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/errclass"
+	"github.com/gojargo/jargo/files"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service"
@@ -74,9 +75,12 @@ type InferenceOptions struct {
 	// MaxTokens caps this completion, overriding the service's own bound. Zero
 	// leaves the service's in place.
 	MaxTokens int
-	// SystemInstruction is prepended as a system message for this completion
-	// only, ahead of whatever the conversation carries. Empty leaves the
-	// conversation's own instruction to stand alone.
+	// SystemInstruction is the system instruction for this completion only. If
+	// given, it overrides any system instruction in the conversation: a
+	// provider that takes the instruction beside the conversation sends it in
+	// place of the conversation's own, and one that takes it as a leading
+	// message sends both, with a warning. Empty uses the service's own system
+	// instruction.
 	SystemInstruction string
 	// ResponseSchema is a JSON schema the reply must follow. A service that can
 	// have its provider enforce it returns JSON text matching the schema. When
@@ -182,9 +186,11 @@ type FunctionCallParams struct {
 }
 
 // FunctionCallHandler runs one tool call, reporting what it produced through
-// params.Result. A returned error is reported as a non-fatal pipeline error and
-// no result reaches the conversation, so a handler that wants the model to see a
-// failure should report the failure as its result instead of returning it.
+// params.Result. A returned error is reported as a non-fatal pipeline error, and
+// the call is settled on the handler's behalf: the conversation is told
+// "The function `name` failed and returned no result.", and the result frame
+// carries the error. A handler that wants the model to see what went wrong
+// reports that as its result instead of returning it.
 //
 // A handler that does blocking work must honor ctx: it is canceled when the call
 // is, which for an ordinary tool means the moment the user interrupts.
@@ -222,6 +228,10 @@ type registryItem struct {
 	// missing marks the entry built for a call nothing claims, which answers it
 	// with the missing-function handler.
 	missing bool
+	// direct is the direct function the handler runs, when an advertised direct
+	// function registered it. Whether the toolset changed the handler is read
+	// from the function it wraps.
+	direct *DirectFunctionWrapper
 }
 
 // WithToolCleanup names the resource this tool works through, so the service
@@ -268,9 +278,9 @@ func WithSelf(self processor.Processor) Option {
 }
 
 // WithFunctionCallTimeout bounds how long any tool call may take before it is
-// given up on. A call that overruns reports no result of its own, which records
-// it as completed and leaves generation to whatever comes next rather than
-// answering on the tool's behalf.
+// given up on. A call that runs past it is canceled: its handler's context is
+// canceled, the call is settled as canceled, and inference runs so the model
+// can report that it did not complete.
 //
 // Zero, the default, means no bound: a call runs until it reports, is canceled,
 // or the session ends. WithTimeout overrides it for one function.
@@ -279,6 +289,16 @@ func WithSelf(self processor.Processor) Option {
 // neither clears the bound nor restarts it.
 func WithFunctionCallTimeout(d time.Duration) Option {
 	return func(b *Base) { b.callTimeout = d }
+}
+
+// WithFileResolver sets the resolver for the file URLs in a conversation that
+// this provider cannot fetch itself (see files.Resolver). Pass one built with a
+// files.Storage to resolve the URLs of uploaded files, and share one resolver
+// across the services that may consume the same files (services switched
+// between mid-session, say) so downloads are reused. Without it the service
+// builds a resolver that handles data: and http(s) URLs only.
+func WithFileResolver(r *files.Resolver) Option {
+	return func(b *Base) { b.fileResolver = r }
 }
 
 // WithSequentialFunctionCalls runs the calls of one response one after another
@@ -405,6 +425,10 @@ type Base struct {
 
 	handlersMu sync.RWMutex
 	handlers   map[string]registryItem
+	// handlerOrder names the handlers in the order they were registered, which
+	// is the order an interruption cancels their calls in. A handler registered
+	// again keeps its place.
+	handlerOrder []string
 	// unregisteredByHand names the handlers a caller removed while their tool
 	// was still advertised, so registering from the toolset does not bring one
 	// back on the next inference and undo the removal. A name is forgotten again
@@ -448,8 +472,9 @@ type Base struct {
 	// own, on a lifetime of its own, so that a handler taking its time does not
 	// hold up the frames queued behind it, including the speech that covers the
 	// wait.
-	callsMu     sync.Mutex
-	calls       map[string]*functionCall
+	callsMu sync.Mutex
+	// calls are the calls in flight, in the order they started.
+	calls       []*functionCall
 	callsCtx    context.Context
 	callsCancel context.CancelFunc
 	// sequentialQueue carries the calls of a response to the runner task that
@@ -464,12 +489,14 @@ type Base struct {
 	// it. extensionSetup is the setup the service was given, nil until it is set
 	// up, from when an extension attaching is wired at once. metadataFrames is
 	// the latest metadata frame of each kind the service has processed, handed
-	// to an extension attached later.
+	// to an extension attached later in the order each kind was first seen,
+	// which metadataOrder keeps.
 	extensionsMu   sync.RWMutex
 	attached       []Extension
 	extensions     []Extension
 	extensionSetup *processor.Setup
 	metadataFrames map[reflect.Type]frames.ServiceMetadata
+	metadataOrder  []reflect.Type
 
 	// The summary generation in flight. It runs on the session's lifetime rather
 	// than the turn's, like the tool calls above: compressing the conversation
@@ -510,9 +537,6 @@ type Base struct {
 	// verdict cannot be torn by another goroutine pushing at the same time.
 	gateMu sync.Mutex
 	gate   *speculationGate
-	// outputGate can drop what this service pushes or the function calls it
-	// runs. See OutputGate.
-	outputGate OutputGate
 
 	// The system instruction this service sends, and the parts it is composed
 	// from. baseSystemInstruction is the prompt the application set, which every
@@ -555,22 +579,53 @@ type Base struct {
 
 	// wrapper is the service type WithSelf named, nil when gen is the service.
 	wrapper processor.Processor
+
+	// fileResolver resolves the file URLs in a conversation the provider
+	// cannot fetch itself; the adapter shares it. See WithFileResolver.
+	fileResolver *files.Resolver
+
+	// asyncToolCancellation widens cancellation to every asynchronous tool
+	// rather than the ones that opted in, at registration. Deprecated; see
+	// WithAsyncToolCancellation.
+	asyncToolCancellation bool
 }
 
 // New builds an LLM Base named name driven by gen. The concrete service passes
 // itself as gen and embeds the returned Base.
+//
+// It panics when the extensions in the settings cannot be attached: two of
+// the same type, or an entry that is not an LLM extension.
 func New(name string, gen Generator, opts ...Option) *Base {
 	b := &Base{
 		gen:           gen,
-		calls:         make(map[string]*functionCall),
 		runInParallel: true,
 		groupCalls:    true,
 	}
 	for _, opt := range opts {
 		opt(b)
 	}
+	if b.asyncToolCancellation {
+		slog.Warn("llm.WithAsyncToolCancellation is deprecated and will be removed; use " +
+			"WithCancellableByLLM(true) on the tools that should be cancellable instead")
+	}
 	if !b.runInParallel {
 		b.sequentialQueue = tasks.NewQueue[*functionCall]()
+	}
+	if b.fileResolver == nil {
+		resolver, err := files.NewResolver(files.ResolverConfig{})
+		if err != nil {
+			// A misconfigured environment, as a bad option is a mistake in the
+			// program.
+			panic(fmt.Sprintf("llm: %v", err)) //nolint:forbidigo // see above
+		}
+		b.fileResolver = resolver
+	}
+	// The adapter reads the resolver's caches during every conversion,
+	// invocation parameters and logging alike.
+	if holder, ok := gen.(AdapterHolder); ok {
+		if a, ok := holder.LLMAdapter().(fileResolverHolder); ok {
+			a.SetFileResolver(b.fileResolver)
+		}
 	}
 	// The base dispatches through the concrete service, not through itself. A
 	// service embeds the base, so the base embedded in it is not the processor
@@ -587,8 +642,39 @@ func New(name string, gen Generator, opts ...Option) *Base {
 	}
 	b.Base = service.New(name, self)
 	b.gate = newSpeculationGate(b.Name())
+	// The application's base prompt, without anything composed onto it. It is
+	// taken from the settings here and refreshed when an update changes
+	// system_instruction; every composition rebuilds from it.
+	if base, ok := b.setting("system_instruction").(string); ok {
+		b.baseSystemInstruction = base
+	}
 	b.attachInitialExtensions()
+	b.composeSystemInstruction()
+	b.warnTurnCompletionSettingsAreStrategyOwned()
 	return b
+}
+
+// warnTurnCompletionSettingsAreStrategyOwned warns that the turn-completion
+// settings belong to the user turn strategy. Construction is the one place they
+// can only have come from application code: the strategy configures the service
+// over an LLMUpdateSettingsFrame once the pipeline runs. Given here, they have
+// no effect.
+func (b *Base) warnTurnCompletionSettingsAreStrategyOwned() {
+	for _, r := range []struct{ name, replacement string }{
+		{"filter_incomplete_user_turns", "turns.FilterIncompleteUserTurnStrategies"},
+		{"user_turn_completion_config", "the configuration of turns.FilterIncompleteUserTurnStrategies"},
+	} {
+		switch v := b.setting(r.name).(type) {
+		case nil:
+			continue
+		case bool:
+			if !v {
+				continue
+			}
+		}
+		slog.Warn(fmt.Sprintf("settings %s is deprecated and will be removed; use %s instead. "+
+			"It has no effect here.", r.name, r.replacement), "service", b.Name())
+	}
 }
 
 // LLMService marks this processor as a language-model service.
@@ -760,11 +846,16 @@ func (b *Base) Setup(ctx context.Context, s processor.Setup) error {
 }
 
 // start begins what the service runs for as long as the pipeline does: the
-// runner of sequential tool calls, for a service built to run them that way.
-func (b *Base) start() {
+// runner of sequential tool calls, for a service built to run them that way,
+// and the handlers of the tools it was configured with.
+func (b *Base) start(ctx context.Context) {
 	if !b.runInParallel {
 		b.createSequentialRunnerTask()
 	}
+	// A realtime service can run a tool it was configured with before the
+	// first conversation reaches it, so the handlers of its own tools are
+	// registered up front. Conversations re-sync them from then on.
+	b.SyncToolHandlers(ctx, frames.ToolsSchema{})
 }
 
 // stop ends what start began, and the summary generation in flight, when the
@@ -777,12 +868,14 @@ func (b *Base) stop(ctx context.Context) {
 }
 
 // handleLifecycle starts what the service runs for as long as the pipeline
-// does on the StartFrame, and stops it on the EndFrame or CancelFrame, before
-// the frame goes on.
+// does on the StartFrame, and stops it on the EndFrame or CancelFrame. It runs
+// before the extensions see the frame, so an extension processing a
+// StartFrame finds the service started, and one processing an EndFrame or a
+// CancelFrame finds it stopped.
 func (b *Base) handleLifecycle(ctx context.Context, f frames.Frame) {
 	switch f.(type) {
 	case *frames.StartFrame:
-		b.start()
+		b.start(ctx)
 	case *frames.EndFrame, *frames.CancelFrame:
 		b.stop(ctx)
 	}
@@ -841,11 +934,8 @@ func (b *Base) sequentialRunnerHandler(ctx context.Context) {
 // cancelAllFunctionCallTasks cancels every call in flight and waits for each.
 func (b *Base) cancelAllFunctionCallTasks(ctx context.Context) {
 	b.callsMu.Lock()
-	running := make([]*functionCall, 0, len(b.calls))
-	for _, call := range b.calls {
-		running = append(running, call)
-	}
-	clear(b.calls)
+	running := b.calls
+	b.calls = nil
 	b.callsMu.Unlock()
 	for _, call := range running {
 		call.cancel()
@@ -1216,11 +1306,12 @@ func universalMessages(convo *frames.LLMContext) string {
 //
 // Registering under the empty name registers a catch-all: it takes every call no
 // named handler claims, which is how one handler serves a whole toolset.
-func (b *Base) RegisterFunction(name string, h FunctionCallHandler, opts ...RegisterOption) {
+//
+// It reports ErrReservedToolName, and registers nothing, for the name of a tool
+// an extension adds, such as a cancellable tool's cancel tool.
+func (b *Base) RegisterFunction(name string, h FunctionCallHandler, opts ...RegisterOption) error {
 	if b.isExtensionTool(name) {
-		slog.Error("refusing to register a reserved built-in tool name",
-			"service", b.Name(), "function", name)
-		return
+		return fmt.Errorf("%q %w", name, ErrReservedToolName)
 	}
 	item := registryItem{name: name, handler: h, cancelOnInterruption: true}
 	for _, opt := range opts {
@@ -1231,10 +1322,7 @@ func (b *Base) RegisterFunction(name string, h FunctionCallHandler, opts ...Regi
 	// tool later does not release a resource something else may still be using.
 	b.recordToolCleanup(item.cleanup)
 	b.handlersMu.Lock()
-	if b.handlers == nil {
-		b.handlers = make(map[string]registryItem)
-	}
-	b.handlers[name] = item
+	b.setHandlerLocked(name, item)
 	// Registering by hand is the caller changing their mind about a handler they
 	// removed, so the removal stops being held against the toolset.
 	delete(b.unregisteredByHand, name)
@@ -1243,10 +1331,11 @@ func (b *Base) RegisterFunction(name string, h FunctionCallHandler, opts ...Regi
 	// tool handlers, which settles them once every advertised handler is in:
 	// settled here, it would take a name a tool advertised later in the same
 	// toolset may hold.
+	return nil
 }
 
 // UnregisterFunction removes the handler registered for name, reporting whether
-// there was one.
+// there was one. A name with no handler is left as it is.
 //
 // It stops the tool being handled, not being offered. To withdraw a tool
 // properly, push an [frames.LLMSetToolsFrame] with the tool left out: that stops
@@ -1260,8 +1349,13 @@ func (b *Base) RegisterFunction(name string, h FunctionCallHandler, opts ...Regi
 // advertising it again registers its handler afresh.
 func (b *Base) UnregisterFunction(name string) bool {
 	b.handlersMu.Lock()
-	_, ok := b.handlers[name]
-	delete(b.handlers, name)
+	if _, ok := b.handlers[name]; !ok {
+		// Nothing to remove, so nothing to hold against the toolset: a tool
+		// advertised later with a handler has it registered.
+		b.handlersMu.Unlock()
+		return false
+	}
+	b.deleteHandlerLocked(name)
 	if b.unregisteredByHand == nil {
 		b.unregisteredByHand = make(map[string]bool)
 	}
@@ -1269,7 +1363,7 @@ func (b *Base) UnregisterFunction(name string) bool {
 	b.handlersMu.Unlock()
 	// Its cancel tool, if it had one, goes with the next sync of the tool
 	// handlers.
-	return ok
+	return true
 }
 
 // HasFunction reports whether a handler is registered for name. A catch-all
@@ -1326,15 +1420,28 @@ func missingFunctionItem(name string) registryItem {
 // advertises is the model inventing one, which an application can do little
 // about beyond answering that it is unavailable.
 func (b *Base) logMissingFunction(ctx context.Context, name string, convo *frames.LLMContext) {
-	for _, t := range convo.Tools() {
-		if t.Name == name {
-			slog.ErrorContext(ctx, "tool is advertised to the model but has no handler",
-				"service", b.Name(), "function", name)
-			return
-		}
+	if slices.Contains(advertisedToolNames(convo), name) {
+		slog.ErrorContext(ctx, "tool is advertised to the model but has no handler",
+			"service", b.Name(), "function", name)
+		return
 	}
 	slog.WarnContext(ctx, "model called a tool that is not in the advertised toolset",
 		"service", b.Name(), "function", name)
+}
+
+// advertisedToolNames are the names of the standard tools the conversation
+// advertises to the model; a nil conversation advertises none. Custom tools are
+// left out, since they have no name field common to every adapter.
+func advertisedToolNames(convo *frames.LLMContext) []string {
+	if convo == nil {
+		return nil
+	}
+	tools := convo.Tools()
+	names := make([]string, 0, len(tools))
+	for _, t := range tools {
+		names = append(names, t.Name)
+	}
+	return names
 }
 
 // missingFunctionHandler answers a call to an unregistered tool with a terminal
@@ -1446,8 +1553,8 @@ func (b *Base) ApplySettingsUpdate(
 // for, say.
 //
 // The base hands such a service every update meant for it and applies nothing
-// itself. The service applies the update when its turn comes, with
-// [Base.ApplySettingsUpdate].
+// itself, nor passes the update on. The service applies the update when its
+// turn comes, with [Base.ApplySettingsUpdate].
 type SettingsUpdateDeferrer interface {
 	// DeferSettingsUpdate takes an update to apply later.
 	DeferSettingsUpdate(ctx context.Context, f *frames.LLMUpdateSettingsFrame)
@@ -1576,51 +1683,63 @@ func (b *Base) settingsStore() any {
 }
 
 // ProcessFrame runs the generator on each LLMContextFrame and forwards other
-// frames untouched.
+// frames untouched, once the service has processed the frame as every LLM
+// service does (see ProcessServiceFrame).
 func (b *Base) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	if err := b.ProcessServiceFrame(ctx, f, dir); err != nil {
+		return err
+	}
+	switch fr := f.(type) {
+	case *frames.LLMContextFrame:
+		if b.continuousGeneration {
+			// The service is already generating, so a conversation arriving is
+			// not a prompt to run, and what it does with one is its own.
+			return nil
+		}
+		return b.run(ctx, fr.Context)
+	case *frames.LLMUpdateSettingsFrame:
+		// A service that takes the update over keeps it. Otherwise, once
+		// applied, the update goes on: a later service it also targets applies
+		// it in turn.
+		if _, ok := b.gen.(SettingsUpdateDeferrer); ok && fr.TargetsService(b.Self()) {
+			return nil
+		}
+		return b.PushFrame(ctx, f, dir)
+	default:
+		return b.PushFrame(ctx, f, dir)
+	}
+}
+
+// ProcessServiceFrame processes an incoming frame as every LLM service does,
+// and forwards nothing: a service overriding ProcessFrame calls it first, for
+// every frame, then does its own part and forwards what it forwards.
+//
+// The processor base sees the frame first, and the service starts or stops on
+// a lifecycle frame. Then the extensions get it, from the outside in, so each
+// has seen the frame before it filters anything produced in reaction to it.
+// Then the service handles what it handles for every provider: an
+// interruption, a canceled user turn response, a summary request, the output
+// configuration, a settings update meant for it (applied, or handed to a
+// SettingsUpdateDeferrer), the expression metadata, and on a conversation the
+// speculation it answers and the handlers its toolset carries.
+func (b *Base) ProcessServiceFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if err := b.processIncoming(ctx, f, dir); err != nil {
 		return err
 	}
 	b.handleExpressionMetadata(f)
-	b.handleLifecycle(ctx, f)
 	switch fr := f.(type) {
-	case *frames.LLMContextFrame:
-		// Before the generation starts, so the gate knows what this inference
-		// answers before any of its frames arrive.
-		b.beginSpeculation(fr.Speculation)
-		if b.continuousGeneration {
-			// The service is already generating, so a conversation arriving is
-			// not a prompt to run. It still settles what the model may call, and
-			// what the service does with it beyond that is the service's own.
-			b.SyncToolHandlers(ctx, fr.Context.ToolsSchema())
-			return nil
-		}
-		return b.run(ctx, fr.Context)
 	case *frames.InterruptionFrame:
 		b.handleInterruptions(ctx)
-		return b.PushFrame(ctx, f, dir)
 	case *frames.UserTurnResponseCancelFrame:
 		b.handleUserTurnResponseCancel(ctx)
-		return b.PushFrame(ctx, f, dir)
-	case *frames.StartFrame:
-		// A realtime service can run a tool it was configured with before the
-		// first conversation reaches it, so the handlers of its own tools are
-		// registered up front. Conversations re-sync them from then on.
-		b.SyncToolHandlers(ctx, frames.ToolsSchema{})
-		if err := b.PushFrame(ctx, f, dir); err != nil {
-			return err
-		}
-		return nil
 	case *frames.LLMContextSummaryRequestFrame:
 		b.handleSummaryRequest(ctx, fr)
-		return nil
 	case *frames.LLMConfigureOutputFrame:
 		b.setSkipTTS(fr.SkipTTS)
-		return b.PushFrame(ctx, f, dir)
 	case *frames.LLMUpdateSettingsFrame:
-		if !fr.TargetsService(b) {
-			// Meant for another service; leave it untouched for that one.
-			return b.PushFrame(ctx, f, dir)
+		if !fr.TargetsService(b.Self()) {
+			// Meant for another service; left untouched for that one.
+			return nil
 		}
 		if deferrer, ok := b.gen.(SettingsUpdateDeferrer); ok {
 			deferrer.DeferSettingsUpdate(ctx, fr)
@@ -1629,27 +1748,37 @@ func (b *Base) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.D
 		if err := b.updateSettings(ctx, fr); err != nil {
 			b.PushError(ctx, "llm: settings update", err)
 		}
-		return nil
-	default:
-		return b.PushFrame(ctx, f, dir)
+	case *frames.LLMContextFrame:
+		// Before the generation starts, so the gate knows what this inference
+		// answers before any of its frames arrive.
+		b.beginSpeculation(fr.Speculation)
+		// The conversation carries its current toolset on every inference, so
+		// this is the one place tool changes take effect: pick up the handler
+		// any advertised tool carries, and drop the ones for tools no longer
+		// advertised. A service generating continuously does not get a
+		// conversation per turn, so it also syncs on its own LLMSetToolsFrame.
+		b.SyncToolHandlers(ctx, fr.Context.ToolsSchema())
 	}
+	return nil
 }
 
-// processIncoming has the service base handle a frame, then hands it to the
-// extensions, which are layers around the service: an incoming frame goes
-// through them from the outside in, before the output gate and the service
-// itself handle it.
+// fileResolverHolder is implemented by an adapter whose conversion reads a
+// file resolver's caches. adapter.Base satisfies it, so every jargo adapter
+// does.
+type fileResolverHolder interface {
+	SetFileResolver(*files.Resolver)
+}
+
+// processIncoming has the service base handle a frame, starting or stopping
+// the service on a lifecycle frame, then hands it to the extensions, which are
+// layers around the service: an incoming frame goes through them from the
+// outside in, before the service itself handles it.
 func (b *Base) processIncoming(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if err := b.Base.ProcessFrame(ctx, f, dir); err != nil {
 		return err
 	}
-	if err := b.processThroughExtensions(ctx, f, dir); err != nil {
-		return err
-	}
-	if b.outputGate != nil {
-		return b.outputGate.ProcessFrame(ctx, b, f)
-	}
-	return nil
+	b.handleLifecycle(ctx, f)
+	return b.processThroughExtensions(ctx, f, dir)
 }
 
 // PushFrame pushes a frame through the service's extensions. Each extension
@@ -1659,17 +1788,12 @@ func (b *Base) processIncoming(ctx context.Context, f frames.Frame, dir processo
 // produce them: each frame an extension returns goes through the rest of the
 // chain and out before the next one.
 //
-// An output gate, when one is set, may drop the frame before any of this. Past
-// the extensions, the frames of a response are stamped with the output
+// Past the extensions, the frames of a response are stamped with the output
 // configuration in effect and the frame goes past the speculation gate.
 //
 // On a traced realtime service the frame is read once it has been pushed, which
 // is what its llm_response and llm_tool_call spans follow.
 func (b *Base) PushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
-	if b.outputGate != nil && !b.outputGate.AllowPush(f) {
-		b.traceRealtimeFrame(f, dir)
-		return nil
-	}
 	if err := b.pushThroughExtensions(ctx, f, dir, b.Extensions()); err != nil {
 		return err
 	}
@@ -1749,11 +1873,6 @@ func (b *Base) ServiceMetadataFrame() frames.ServiceMetadata {
 // context or the service carries tools and the generator supports them. It runs under the
 // process goroutine's context, so an interruption cancels the in-flight work.
 func (b *Base) run(ctx context.Context, convo *frames.LLMContext) error {
-	// The conversation carries its current toolset on every inference, so this is
-	// the one place tool changes take effect: pick up the handler any advertised
-	// tool carries, drop the ones for tools no longer advertised, and only then
-	// settle what this service adds on its own account.
-	b.SyncToolHandlers(ctx, convo.ToolsSchema())
 	// The tools this service implements itself go out on every request, so they
 	// are the toolset when the conversation advertises none of its own.
 	if len(convo.Tools()) > 0 || b.hasBuiltinTools() {
@@ -1851,7 +1970,12 @@ func (b *Base) runWithTools(ctx context.Context, convo *frames.LLMContext, tg To
 	// model made them, so they still run; a provider reports only the calls it
 	// knows to be complete.
 	if ctx.Err() == nil && (genErr == nil || len(calls) > 0) {
-		launchCalls, err := b.announceFunctionCalls(ctx, functionCallsFromLLM(convo, calls))
+		// The service's extensions filter the calls first.
+		fromLLM, err := filterFunctionCallsThroughExtensions(ctx, functionCallsFromLLM(convo, calls), b.Extensions())
+		if err != nil {
+			return err
+		}
+		launchCalls, err := b.announceFunctionCalls(ctx, fromLLM)
 		if err != nil {
 			return err
 		}
@@ -1864,37 +1988,34 @@ func (b *Base) runWithTools(ctx context.Context, convo *frames.LLMContext, tg To
 	return err
 }
 
-// RunFunctionCalls runs the tool calls a response requested: it narrows them to
-// the ones that run, announces them, and sets them going without waiting.
+// RunFunctionCalls runs the tool calls a response requested: the service's
+// extensions filter them first, then it narrows them to the ones that run,
+// announces them, and sets them going without waiting.
 //
-// The base calls it for the models it runs itself. A service generating
+// The base does the same for the models it runs itself. A service generating
 // continuously calls it directly, since its calls arrive on its own protocol
 // rather than out of a generation the base drove.
 //
 // Each call carries the conversation it belongs to, which is what its result is
 // written back into.
 func (b *Base) RunFunctionCalls(ctx context.Context, calls []frames.FunctionCallFromLLM) error {
-	launch, err := b.announceFunctionCalls(ctx, calls)
-	if err != nil {
-		return err
-	}
-	launch()
-	return nil
+	return b.runFunctionCallsThroughExtensions(ctx, calls, b.Extensions())
 }
 
 // announceFunctionCalls narrows the calls to the ones that run, announces them,
 // and tracks them, so an interruption from here on cancels them. It returns
 // what sets them going, which the base calls once the response that asked for
 // them has ended.
+//
+// It is the last step for every call the service runs: no extension filters
+// the calls from here. They have already gone through any and all extensions
+// that need to filter them.
 func (b *Base) announceFunctionCalls(ctx context.Context, calls []frames.FunctionCallFromLLM) (func(), error) {
 	noop := func() {}
 	if b.callFilter != nil && len(calls) > 0 {
 		calls = b.callFilter(calls)
 	}
 	if len(calls) == 0 {
-		return noop, nil
-	}
-	if b.outputGate != nil && !b.outputGate.AllowFunctionCalls() {
 		return noop, nil
 	}
 	if b.isSpeculating() {
@@ -2005,18 +2126,15 @@ func (b *Base) runFunctionCalls(ctx context.Context, calls []frames.FunctionCall
 func (b *Base) trackFunctionCall(call *functionCall) {
 	call.ctx, call.cancel = context.WithCancel(b.callsCtx)
 	b.callsMu.Lock()
-	b.calls[call.toolCallID] = call
+	b.calls = append(b.calls, call)
 	b.callsMu.Unlock()
 }
 
-// untrackFunctionCall drops a call that has finished from the calls in flight.
-// Only if it is still this call: a cancellation may already have dropped it,
-// and the model may have called the same tool again since.
+// untrackFunctionCall drops a call that has finished from the calls in flight,
+// if a cancellation has not dropped it already.
 func (b *Base) untrackFunctionCall(call *functionCall) {
 	b.callsMu.Lock()
-	if b.calls[call.toolCallID] == call {
-		delete(b.calls, call.toolCallID)
-	}
+	b.calls = slices.DeleteFunc(b.calls, func(c *functionCall) bool { return c == call })
 	b.callsMu.Unlock()
 }
 
@@ -2084,13 +2202,19 @@ func (b *Base) runFunctionCall(ctx context.Context, call *functionCall) {
 	if err := callHandler(ctx, item.handler, params); err != nil {
 		if ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 			// The call was canceled, by its timeout, an interruption or the
-			// pipeline ending, and whatever canceled it has settled it. A handler
-			// returning the cancellation is how it stops, not a failure.
+			// pipeline ending. A handler returning the cancellation is how it
+			// stops, not a failure. A timeout or an interruption has settled the
+			// call already; a cancellation that did not go through them, such as
+			// teardown, has not, so the call is settled here: a result reported
+			// late through a kept callback is then rejected.
+			b.callsMu.Lock()
+			call.settled = true
+			b.callsMu.Unlock()
 			return
 		}
 		// The failure came from the application's own handler, so it says nothing
 		// about whether this service can go on doing its job.
-		b.PushError(ctx, fmt.Sprintf("error executing function call [%s]: %v", call.name, err), err,
+		b.PushError(ctx, fmt.Sprintf("Error executing function call [%s]: %v", call.name, err), err,
 			processor.WithErrorCategory(errclass.Application))
 		// A handler that failed will never report, so the call is settled on its
 		// behalf: the conversation is left waiting on a result that can never
@@ -2313,13 +2437,12 @@ func (b *Base) settleCall(
 func (b *Base) handleInterruptions(ctx context.Context) {
 	b.handlersMu.RLock()
 	var names []string
-	for name, item := range b.handlers {
-		if item.cancelOnInterruption {
+	for _, name := range b.handlerOrder {
+		if b.handlers[name].cancelOnInterruption {
 			names = append(names, name)
 		}
 	}
 	b.handlersMu.RUnlock()
-	slices.Sort(names)
 	for _, name := range names {
 		b.cancelFunctionCallTasks(ctx, func(call *functionCall) bool {
 			return call.item.name == name
@@ -2400,21 +2523,18 @@ func (b *Base) cancelFunctionCallTasks(
 ) []frames.FunctionCallFromLLM {
 	b.callsMu.Lock()
 	var canceled []*functionCall
-	for id, call := range b.calls {
+	b.calls = slices.DeleteFunc(b.calls, func(call *functionCall) bool {
 		if !match(call) {
-			continue
+			return false
 		}
 		// Settled before canceling, so a handler that catches its cancellation
 		// and reports a result while unwinding cannot reopen a call the pipeline
 		// has stopped tracking.
 		call.settled = true
-		delete(b.calls, id)
 		canceled = append(canceled, call)
-	}
-	b.callsMu.Unlock()
-	slices.SortFunc(canceled, func(x, y *functionCall) int {
-		return strings.Compare(x.toolCallID, y.toolCallID)
+		return true
 	})
+	b.callsMu.Unlock()
 
 	items := make([]frames.FunctionCallFromLLM, 0, len(canceled))
 	for _, call := range canceled {

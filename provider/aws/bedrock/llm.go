@@ -120,9 +120,9 @@ func shouldInjectTrailingUserMessage(model string) bool {
 
 // invocationParams converts the conversation for a request under instruction.
 func (s *LLMService) invocationParams(
-	convo *frames.LLMContext, rs requestSettings, instruction string,
+	ctx context.Context, convo *frames.LLMContext, rs requestSettings, instruction string,
 ) (Params, error) {
-	return s.adapter.LLMInvocationParams(convo, adapter.Options{
+	return s.adapter.LLMInvocationParams(ctx, convo, adapter.Options{
 		SystemInstruction:       instruction,
 		EnsureLastMessageIsUser: shouldInjectTrailingUserMessage(rs.model),
 	})
@@ -323,7 +323,7 @@ func (s *LLMService) processContext(ctx context.Context, convo *frames.LLMContex
 
 	s.StartTTFBMetrics()
 	rs := s.requestSettings()
-	params, err := s.invocationParams(convo, rs, s.SystemInstruction())
+	params, err := s.invocationParams(ctx, convo, rs, s.SystemInstruction())
 	if err != nil {
 		return err
 	}
@@ -625,7 +625,7 @@ func (s *LLMService) RunInference(
 		instruction = s.SystemInstruction()
 	}
 	rs := s.requestSettings()
-	params, err := s.invocationParams(convo, rs, instruction)
+	params, err := s.invocationParams(ctx, convo, rs, instruction)
 	if err != nil {
 		return "", err
 	}
@@ -670,9 +670,9 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 	if !ok {
 		return s.Base.ProcessFrame(ctx, f, dir)
 	}
-	// Only the processor bookkeeping runs: the LLM base would forward the frame,
-	// and it stops here.
-	if err := s.Base.Base.ProcessFrame(ctx, f, dir); err != nil {
+	// The LLM base processes it as it does every frame, extensions included,
+	// but does not forward it: it stops here.
+	if err := s.ProcessServiceFrame(ctx, f, dir); err != nil {
 		return err
 	}
 	slog.DebugContext(ctx, "setting enable prompt caching", "enable", fr.Enable, "service", s.Name())

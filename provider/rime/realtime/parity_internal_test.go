@@ -130,7 +130,9 @@ func TestPendingToolSurvivesMoreThan128CompletedResponses(t *testing.T) {
 		return p.Result(ctx, "false", nil)
 	}
 	h := converse(t, harnessOptions{config: withTools(lookup("lookup", handler))})
-	h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false))
+	if err := h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false)); err != nil {
+		t.Fatal(err)
+	}
 	parent := h.peer.start(nil, nil)
 	h.peer.emitCall(parent, "lookup-1", "lookup")
 	h.peer.complete(parent)
@@ -274,7 +276,9 @@ func testProgressThenFinal(t *testing.T, finalRun, progressRun bool) {
 			close(release)
 		}
 	})
-	h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false))
+	if err := h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false)); err != nil {
+		t.Fatal(err)
+	}
 	parent := h.peer.start(nil, nil)
 	h.peer.emitCall(parent, "lookup-1", "lookup")
 	h.peer.complete(parent)
@@ -350,7 +354,9 @@ func TestToolFailureSettlesOnceWithoutRepeatExecution(t *testing.T) {
 			return errSynthetic
 		}
 		h := converse(t, harnessOptions{config: withTools(lookup("lookup", handler))})
-		h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false))
+		if err := h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false)); err != nil {
+			t.Fatal(err)
+		}
 		parent := h.peer.start(nil, nil)
 		h.peer.emitCall(parent, "lookup-1", "lookup")
 		h.peer.complete(parent)
@@ -372,8 +378,10 @@ func TestToolFailureSettlesOnceWithoutRepeatExecution(t *testing.T) {
 			return ctx.Err()
 		}
 		h := converse(t, harnessOptions{config: withTools(lookup("lookup", handler))})
-		h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false),
-			llm.WithTimeout(50*time.Millisecond))
+		if err := h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false),
+			llm.WithTimeout(50*time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
 		parent := h.peer.start(nil, nil)
 		h.peer.emitCall(parent, "lookup-1", "lookup")
 		h.peer.complete(parent)

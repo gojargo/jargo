@@ -3,7 +3,10 @@ package llm_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -435,44 +438,6 @@ func TestExtensionsProcessAFrameFromTheOutsideIn(t *testing.T) {
 	})
 }
 
-// closedGate stands in for the gate predictive delegation installs: it lets no
-// text out.
-type closedGate struct{}
-
-func (closedGate) ProcessFrame(context.Context, *llm.Base, frames.Frame) error { return nil }
-
-func (closedGate) AllowPush(f frames.Frame) bool {
-	_, isText := f.(*frames.LLMTextFrame)
-	return !isText
-}
-
-func (closedGate) AllowFunctionCalls() bool { return true }
-
-// gateSpeaker pushes text of its own when it processes a
-// UserTurnInferenceCompletedFrame.
-type gateSpeaker struct{ llm.BaseExtension }
-
-func (s *gateSpeaker) ProcessFrame(ctx context.Context, f frames.Frame, _ processor.Direction) error {
-	if _, ok := f.(*frames.UserTurnInferenceCompletedFrame); ok {
-		return s.PushFrame(ctx, frames.NewLLMTextFrame("from the extension"), processor.Downstream)
-	}
-	return nil
-}
-
-func TestWhatAnExtensionPushesIsPastTheOutputGate(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		svc := extendedService(t, &gateSpeaker{})
-		svc.SetOutputGate(closedGate{})
-
-		down, _ := runExtended(t, svc,
-			frames.NewUserTurnInferenceCompletedFrame(), frames.NewLLMTextFrame("from the service"))
-
-		if got := llmTexts(down); !slices.Equal(got, []string{"from the extension"}) {
-			t.Errorf("pushed %v, want only the extension's text", got)
-		}
-	})
-}
-
 // companion adds a built-in tool for every registered tool whose name starts
 // with "go".
 type companion struct {
@@ -480,10 +445,10 @@ type companion struct {
 	handler llm.FunctionCallHandler
 }
 
-func (c *companion) BuiltinTools(registered map[string]llm.FunctionCallRegistryItem) []llm.ExtensionTool {
+func (c *companion) BuiltinTools(registered llm.FunctionCallRegistry) []llm.ExtensionTool {
 	async := false
 	var tools []llm.ExtensionTool
-	for name := range registered {
+	for name := range registered.All() {
 		if len(name) >= 2 && name[:2] == "go" {
 			tools = append(tools, llm.ExtensionTool{
 				Schema: frames.Tool{
@@ -504,7 +469,9 @@ func TestAnExtensionsToolsAreAdvertisedAndWithdrawnWithTheRegistry(t *testing.T)
 		if err := svc.AddExtension(&companion{handler: noop}); err != nil {
 			t.Fatal(err)
 		}
-		svc.RegisterFunction("go_fetch", noop)
+		if err := svc.RegisterFunction("go_fetch", noop); err != nil {
+			t.Fatal(err)
+		}
 		syncTools(svc)
 
 		if got := advertised(gen); !slices.Equal(got, []string{"stop_go_fetch"}) {
@@ -515,10 +482,13 @@ func TestAnExtensionsToolsAreAdvertisedAndWithdrawnWithTheRegistry(t *testing.T)
 		}
 		// The name is reserved while the tool is built in.
 		var replaced bool
-		svc.RegisterFunction("stop_go_fetch", func(context.Context, llm.FunctionCallParams) error {
+		err := svc.RegisterFunction("stop_go_fetch", func(context.Context, llm.FunctionCallParams) error {
 			replaced = true
 			return nil
 		})
+		if !errors.Is(err, llm.ErrReservedToolName) {
+			t.Errorf("registering over the built-in tool returned %v, want ErrReservedToolName", err)
+		}
 		if !svc.FunctionIsAsync("stop_go_fetch") || replaced {
 			t.Error("registering over the built-in tool's name should be refused")
 		}
@@ -538,7 +508,7 @@ func TestAnExtensionsToolsAreAdvertisedAndWithdrawnWithTheRegistry(t *testing.T)
 // helperTool is an extension that adds a built-in tool named "helper".
 type helperTool struct{ llm.BaseExtension }
 
-func (*helperTool) BuiltinTools(map[string]llm.FunctionCallRegistryItem) []llm.ExtensionTool {
+func (*helperTool) BuiltinTools(llm.FunctionCallRegistry) []llm.ExtensionTool {
 	return []llm.ExtensionTool{{Schema: frames.Tool{Name: "helper", Handler: llm.FunctionCallHandler(noop)}}}
 }
 
@@ -549,7 +519,9 @@ func TestAUsersToolKeepsItsNameOverAnExtensions(t *testing.T) {
 		if err := svc.AddExtension(&helperTool{}); err != nil {
 			t.Fatal(err)
 		}
-		svc.RegisterFunction("helper", noop, llm.WithCancelOnInterruption(false))
+		if err := svc.RegisterFunction("helper", noop, llm.WithCancelOnInterruption(false)); err != nil {
+			t.Fatal(err)
+		}
 		syncTools(svc)
 
 		if got := advertised(gen); len(got) != 0 {
@@ -567,7 +539,7 @@ type announcing struct {
 	handler llm.FunctionCallHandler
 }
 
-func (a *announcing) BuiltinTools(map[string]llm.FunctionCallRegistryItem) []llm.ExtensionTool {
+func (a *announcing) BuiltinTools(llm.FunctionCallRegistry) []llm.ExtensionTool {
 	tool := func(name string) frames.Tool {
 		return frames.Tool{Name: name, Parameters: json.RawMessage(`{"type":"object"}`), Handler: a.handler}
 	}
@@ -636,7 +608,10 @@ func TestAnExtensionToolsCallStartIsAnnouncedOnlyIfTheToolAsks(t *testing.T) {
 			t.Errorf("ran %v, want both calls", run)
 		}
 		for _, name := range []string{"quiet", "announced"} {
-			svc.RegisterFunction(name, noop, llm.WithCancelOnInterruption(false))
+			err := svc.RegisterFunction(name, noop, llm.WithCancelOnInterruption(false))
+			if !errors.Is(err, llm.ErrReservedToolName) {
+				t.Errorf("registering over the built-in %s returned %v, want ErrReservedToolName", name, err)
+			}
 			if svc.FunctionIsAsync(name) {
 				t.Errorf("registering over the built-in %s was not refused", name)
 			}
@@ -680,6 +655,85 @@ func TestASettingsUpdateBuildsAndAddsExtensionsWhileRunning(t *testing.T) {
 	})
 }
 
+// startWatcher records, in order, the service syncing its tools with it and it
+// processing a StartFrame.
+type startWatcher struct {
+	llm.BaseExtension
+	mu     sync.Mutex
+	events []string
+}
+
+func (w *startWatcher) BuiltinTools(llm.FunctionCallRegistry) []llm.ExtensionTool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.events = append(w.events, "tools")
+	return nil
+}
+
+func (w *startWatcher) ProcessFrame(_ context.Context, f frames.Frame, _ processor.Direction) error {
+	if _, ok := f.(*frames.StartFrame); ok {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.events = append(w.events, "start")
+	}
+	return nil
+}
+
+// The service starts before its extensions see the StartFrame: the tools it
+// was configured with are synced, which asks every extension for its tools,
+// by the time an extension processes the frame.
+func TestTheServiceStartsBeforeItsExtensionsSeeTheStartFrame(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		watcher := &startWatcher{}
+		runExtended(t, extendedService(t, watcher))
+
+		watcher.mu.Lock()
+		defer watcher.mu.Unlock()
+		at := slices.Index(watcher.events, "start")
+		if at < 1 || watcher.events[at-1] != "tools" || slices.Contains(watcher.events[at:], "tools") {
+			t.Errorf("events = %v, want the start's tool sync right before the StartFrame and none after", watcher.events)
+		}
+	})
+}
+
+// An extension attached while running is handed the latest metadata frame of
+// each kind, in the order each kind was first seen: a later frame of a kind
+// replaces the earlier one and keeps its place.
+func TestAnExtensionAttachedLaterGetsTheMetadataInTheOrderItCame(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := extendedService(t)
+		late := &frameRecorder{}
+		var delta settings.LLM
+		delta.Extensions = settings.Set(settings.Extensions{late})
+		latestTTS := frames.NewTTSMetadataFrame("tts-again")
+		runExtended(t, svc,
+			frames.NewTTSMetadataFrame("tts"),
+			frames.NewSTTMetadataFrame("stt", time.Second),
+			frames.NewServiceMetadataFrame("other"),
+			frames.NewExpressionMetadataFrame("expression"),
+			latestTTS,
+			frames.NewLLMUpdateSettingsFrame(&delta),
+		)
+
+		late.mu.Lock()
+		defer late.mu.Unlock()
+		var got []string
+		for _, p := range late.processed {
+			md, ok := p.frame.(frames.ServiceMetadata)
+			if !ok {
+				continue
+			}
+			if _, own := md.(*frames.LLMServiceMetadataFrame); own {
+				continue
+			}
+			got = append(got, md.Service())
+		}
+		if want := []string{"tts-again", "stt", "other", "expression"}; !slices.Equal(got, want) {
+			t.Errorf("metadata replayed = %v, want %v", got, want)
+		}
+	})
+}
+
 // A tool handler that acts on the calls in flight, such as an extension's
 // cancel tool, sees them in RunningFunctionCalls and cancels one by its
 // tool_call_id with CancelFunctionCall, whatever it was registered with.
@@ -688,12 +742,14 @@ func TestRunningFunctionCallsAndCancelFunctionCall(t *testing.T) {
 		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
 		running := make(chan struct{})
 		canceled := make(chan struct{})
-		svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
 			close(running)
 			tasks.Await(func() { <-ctx.Done() })
 			close(canceled)
 			return nil
-		}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+		}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
 
 		var mu sync.Mutex
 		cancels := 0
@@ -740,6 +796,461 @@ func TestRunningFunctionCallsAndCancelFunctionCall(t *testing.T) {
 		defer mu.Unlock()
 		if cancels == 0 {
 			t.Error("the cancellation was never announced")
+		}
+	})
+}
+
+// functionCallsNamed is a call of each named function.
+func functionCallsNamed(names ...string) []frames.FunctionCallFromLLM {
+	calls := make([]frames.FunctionCallFromLLM, 0, len(names))
+	for _, name := range names {
+		calls = append(calls, frames.FunctionCallFromLLM{
+			FunctionName: name, ToolCallID: name, Arguments: json.RawMessage(`{}`),
+			Context: frames.NewLLMContext(""),
+		})
+	}
+	return calls
+}
+
+// runRecorder records the names of the functions the service runs.
+type runRecorder struct {
+	mu  sync.Mutex
+	ran []string
+}
+
+// register registers each named function with a handler that records its run.
+func (r *runRecorder) register(t *testing.T, svc *llm.Base, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		if err := svc.RegisterFunction(name, func(ctx context.Context, p llm.FunctionCallParams) error {
+			r.mu.Lock()
+			r.ran = append(r.ran, p.FunctionName)
+			r.mu.Unlock()
+			return p.Result(ctx, "ok", nil)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// names are the functions run so far, sorted: calls run in parallel.
+func (r *runRecorder) names() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Sorted(slices.Values(r.ran))
+}
+
+// runFunctionCallsOn sets the service up, has it run a call of each named
+// function, waits for the calls to finish, and returns the names of the ones it
+// ran, sorted.
+func runFunctionCallsOn(t *testing.T, svc *llm.Base, names ...string) []string {
+	t.Helper()
+	rec := &runRecorder{}
+	rec.register(t, svc, names...)
+	ctx := context.Background()
+	if err := svc.Setup(ctx, processor.Setup{}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc.Cleanup(ctx) }()
+	if err := svc.RunFunctionCalls(ctx, functionCallsNamed(names...)); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Wait()
+	return rec.names()
+}
+
+func TestFunctionCallsRunAsGivenWhenNoExtensionFiltersThem(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := extendedService(t, &frameRecorder{})
+		if got := runFunctionCallsOn(t, svc, "first", "second"); !slices.Equal(got, []string{"first", "second"}) {
+			t.Errorf("ran %v, want [first second]", got)
+		}
+	})
+}
+
+// dropper drops every call of the function named "dropped".
+type dropper struct{ llm.BaseExtension }
+
+func (*dropper) FilterFunctionCalls(
+	_ context.Context, calls []frames.FunctionCallFromLLM,
+) ([]frames.FunctionCallFromLLM, error) {
+	return slices.DeleteFunc(slices.Clone(calls), func(c frames.FunctionCallFromLLM) bool {
+		return c.FunctionName == "dropped"
+	}), nil
+}
+
+func TestAnExtensionCanDropAFunctionCall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		got := runFunctionCallsOn(t, extendedService(t, &dropper{}), "kept", "dropped")
+		if !slices.Equal(got, []string{"kept"}) {
+			t.Errorf("ran %v, want [kept]", got)
+		}
+		if got := runFunctionCallsOn(t, extendedService(t, &dropper{}), "dropped"); len(got) != 0 {
+			t.Errorf("ran %v, want nothing", got)
+		}
+	})
+}
+
+// callFilterLog records which extension saw which calls.
+type callFilterLog struct {
+	mu   sync.Mutex
+	seen []string
+}
+
+func (l *callFilterLog) add(who string, calls []frames.FunctionCallFromLLM) {
+	names := make([]string, 0, len(calls))
+	for _, c := range calls {
+		names = append(names, c.FunctionName)
+	}
+	l.mu.Lock()
+	l.seen = append(l.seen, who+":"+strings.Join(names, ","))
+	l.mu.Unlock()
+}
+
+func (l *callFilterLog) entries() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.seen)
+}
+
+// callFilter is an extension that logs the calls it filters and keeps the
+// first keep of them; a negative keep keeps them all.
+type callFilter struct {
+	llm.BaseExtension
+	name  string
+	order int
+	keep  int
+	log   *callFilterLog
+	// run, when set, has the extension run these calls of its own on a
+	// TextFrame.
+	run []string
+}
+
+func (c *callFilter) Order() int { return c.order }
+
+func (c *callFilter) FilterFunctionCalls(
+	_ context.Context, calls []frames.FunctionCallFromLLM,
+) ([]frames.FunctionCallFromLLM, error) {
+	c.log.add(c.name, calls)
+	if c.keep < 0 || c.keep > len(calls) {
+		return calls, nil
+	}
+	return calls[:c.keep], nil
+}
+
+func (c *callFilter) ProcessFrame(ctx context.Context, f frames.Frame, _ processor.Direction) error {
+	if _, ok := f.(*frames.TextFrame); ok && len(c.run) > 0 {
+		return c.RunFunctionCalls(ctx, functionCallsNamed(c.run...))
+	}
+	return nil
+}
+
+type (
+	closerFilter  struct{ *callFilter }
+	fartherFilter struct{ *callFilter }
+)
+
+func TestFunctionCallsGoThroughTheExtensionsClosestFirst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		log := &callFilterLog{}
+		// Attached in the other order: the order decides.
+		svc := extendedService(t,
+			fartherFilter{&callFilter{name: "farther", order: 1, keep: -1, log: log}},
+			closerFilter{&callFilter{name: "closer", order: 0, keep: 1, log: log}},
+		)
+		if got := runFunctionCallsOn(t, svc, "first", "second"); !slices.Equal(got, []string{"first"}) {
+			t.Errorf("ran %v, want [first]", got)
+		}
+		if got := log.entries(); !slices.Equal(got, []string{"closer:first,second", "farther:first"}) {
+			t.Errorf("filters saw %v, want the closer one first", got)
+		}
+	})
+}
+
+func TestAnExtensionCanRunFunctionCalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		caller := &callFilter{name: "caller", keep: -1, log: &callFilterLog{}, run: []string{"from the extension"}}
+		svc := extendedService(t, caller)
+		rec := &runRecorder{}
+		rec.register(t, svc, "from the extension")
+
+		runExtended(t, svc, frames.NewTextFrame("hi"))
+
+		if got := rec.names(); !slices.Equal(got, []string{"from the extension"}) {
+			t.Errorf("ran %v, want [from the extension]", got)
+		}
+	})
+}
+
+type (
+	insideFilter  struct{ *callFilter }
+	callerFilter  struct{ *callFilter }
+	outsideFilter struct{ *callFilter }
+)
+
+func TestFunctionCallsAnExtensionRunsPassTheExtensionsOutsideIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		log := &callFilterLog{}
+		svc := extendedService(t,
+			// A filter that would drop the calls, were it handed them.
+			insideFilter{&callFilter{name: "inside", order: 0, keep: 0, log: log}},
+			callerFilter{&callFilter{name: "caller", order: 1, keep: 0, log: log, run: []string{"first", "second"}}},
+			outsideFilter{&callFilter{name: "outside", order: 2, keep: 1, log: log}},
+		)
+		rec := &runRecorder{}
+		rec.register(t, svc, "first", "second")
+
+		runExtended(t, svc, frames.NewTextFrame("hi"))
+
+		if got := log.entries(); !slices.Equal(got, []string{"outside:first,second"}) {
+			t.Errorf("filters saw %v, want only the outside one", got)
+		}
+		if got := rec.names(); !slices.Equal(got, []string{"first"}) {
+			t.Errorf("ran %v, want [first]", got)
+		}
+	})
+}
+
+// queuer is a recorder that queues a TextFrame "queued" for the service when
+// it processes a TextFrame "trigger".
+type queuer struct{ *frameRecorder }
+
+func (q queuer) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	if err := q.frameRecorder.ProcessFrame(ctx, f, dir); err != nil {
+		return err
+	}
+	if tf, ok := f.(*frames.TextFrame); ok && tf.Text == "trigger" {
+		return q.QueueFrame(ctx, frames.NewTextFrame("queued"), processor.Downstream)
+	}
+	return nil
+}
+
+// processedTexts are the texts of the plain TextFrames r processed.
+func (r *frameRecorder) processedTexts() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []string
+	for _, p := range r.processed {
+		if tf, ok := p.frame.(*frames.TextFrame); ok {
+			out = append(out, tf.Text)
+		}
+	}
+	return out
+}
+
+// plainTexts are the texts of the plain TextFrames among fs, in order.
+func plainTexts(fs []frames.Frame) []string {
+	var out []string
+	for _, f := range fs {
+		if tf, ok := f.(*frames.TextFrame); ok {
+			out = append(out, tf.Text)
+		}
+	}
+	return out
+}
+
+func TestAFrameAnExtensionQueuesIsProcessedAsOneFromThePipeline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		inside := alphaRecorder{&frameRecorder{order: 0}}
+		q := queuer{&frameRecorder{order: 1}}
+		outside := betaRecorder{&frameRecorder{order: 2}}
+		svc := extendedService(t, inside, q, outside)
+
+		down, _ := runExtended(t, svc, frames.NewTextFrame("trigger"))
+
+		// Every extension processes the queued frame, the one that queued it
+		// included, and the service handles it: here, by pushing it on.
+		for name, r := range map[string]*frameRecorder{
+			"outside": outside.frameRecorder, "queuer": q.frameRecorder, "inside": inside.frameRecorder,
+		} {
+			if got := r.processedTexts(); !slices.Equal(got, []string{"trigger", "queued"}) {
+				t.Errorf("%s processed %v, want [trigger queued]", name, got)
+			}
+		}
+		if got := plainTexts(down); !slices.Equal(got, []string{"trigger", "queued"}) {
+			t.Errorf("pushed %v, want [trigger queued]", got)
+		}
+	})
+}
+
+// slowGen is a model whose inference takes 300ms, then answers "answer".
+type slowGen struct{}
+
+func (slowGen) Generate(ctx context.Context, _ *frames.LLMContext, emit llm.Emit) error {
+	if err := tasks.Sleep(ctx, 300*time.Millisecond); err != nil {
+		return err
+	}
+	return emit("answer")
+}
+
+// cancelInferenceFrame asks the canceller to cancel the inference for its
+// context frame.
+type cancelInferenceFrame struct {
+	frames.BaseSystemFrame
+	contextFrame *frames.LLMContextFrame
+}
+
+func newCancelInferenceFrame(cf *frames.LLMContextFrame) *cancelInferenceFrame {
+	return &cancelInferenceFrame{BaseSystemFrame: frames.NewBaseSystemFrame("CancelInferenceFrame"), contextFrame: cf}
+}
+
+// canceller cancels the inference a cancelInferenceFrame names.
+type canceller struct{ llm.BaseExtension }
+
+func (c *canceller) ProcessFrame(ctx context.Context, f frames.Frame, _ processor.Direction) error {
+	if fr, ok := f.(*cancelInferenceFrame); ok {
+		c.CancelInferenceInProgress(ctx, fr.contextFrame)
+	}
+	return nil
+}
+
+// countEnds counts the LLMFullResponseEndFrames among fs.
+func countEnds(fs []frames.Frame) int {
+	n := 0
+	for _, f := range fs {
+		if _, ok := f.(*frames.LLMFullResponseEndFrame); ok {
+			n++
+		}
+	}
+	return n
+}
+
+func TestAnExtensionCanCancelTheInferenceInProgress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeLLM", slowGen{})
+		if err := svc.AddExtension(&canceller{}); err != nil {
+			t.Fatal(err)
+		}
+		inProgress := frames.NewLLMContextFrame(frames.NewLLMContext(""))
+
+		down, _ := runExtended(t, svc,
+			inProgress,
+			100*time.Millisecond,
+			frames.NewTextFrame("queued behind the inference"),
+			newCancelInferenceFrame(inProgress),
+			400*time.Millisecond,
+		)
+
+		// The response ends without its answer, and the frame queued behind the
+		// inference is processed.
+		if got := llmTexts(down); len(got) != 0 {
+			t.Errorf("answer texts = %v, want none", got)
+		}
+		if n := countEnds(down); n != 1 {
+			t.Errorf("%d LLMFullResponseEndFrames, want 1", n)
+		}
+		if got := plainTexts(down); !slices.Equal(got, []string{"queued behind the inference"}) {
+			t.Errorf("pushed %v, want the frame queued behind the inference", got)
+		}
+	})
+}
+
+func TestCancellingLeavesAnInferenceThatIsNotInProgressAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeLLM", slowGen{})
+		if err := svc.AddExtension(&canceller{}); err != nil {
+			t.Fatal(err)
+		}
+		queued := frames.NewLLMContextFrame(frames.NewLLMContext(""))
+
+		down, _ := runExtended(t, svc,
+			frames.NewLLMContextFrame(frames.NewLLMContext("")),
+			100*time.Millisecond,
+			queued,
+			newCancelInferenceFrame(queued),
+			800*time.Millisecond,
+		)
+
+		if got := llmTexts(down); !slices.Equal(got, []string{"answer", "answer"}) {
+			t.Errorf("answer texts = %v, want [answer answer]", got)
+		}
+	})
+}
+
+// selfCanceller asks to cancel the inference from the inference's own output.
+type selfCanceller struct {
+	llm.BaseExtension
+	mu           sync.Mutex
+	contextFrame *frames.LLMContextFrame
+}
+
+func (s *selfCanceller) ProcessFrame(_ context.Context, f frames.Frame, _ processor.Direction) error {
+	if cf, ok := f.(*frames.LLMContextFrame); ok {
+		s.mu.Lock()
+		s.contextFrame = cf
+		s.mu.Unlock()
+	}
+	return nil
+}
+
+func (s *selfCanceller) FilterPushFrame(
+	ctx context.Context, f frames.Frame, _ processor.Direction,
+) ([]frames.Frame, error) {
+	if _, ok := f.(*frames.LLMFullResponseStartFrame); ok {
+		s.mu.Lock()
+		cf := s.contextFrame
+		s.mu.Unlock()
+		s.CancelInferenceInProgress(ctx, cf)
+	}
+	return []frames.Frame{f}, nil
+}
+
+// errorLog captures what is logged at error level.
+type errorLog struct {
+	mu   sync.Mutex
+	msgs []string
+}
+
+func (l *errorLog) Enabled(_ context.Context, level slog.Level) bool { return level >= slog.LevelError }
+
+func (l *errorLog) Handle(_ context.Context, r slog.Record) error {
+	var b strings.Builder
+	b.WriteString(r.Message)
+	r.Attrs(func(a slog.Attr) bool {
+		b.WriteString(" " + a.String())
+		return true
+	})
+	l.mu.Lock()
+	l.msgs = append(l.msgs, b.String())
+	l.mu.Unlock()
+	return nil
+}
+
+func (l *errorLog) WithAttrs([]slog.Attr) slog.Handler { return l }
+func (l *errorLog) WithGroup(string) slog.Handler      { return l }
+
+func (l *errorLog) contains(s string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.ContainsFunc(l.msgs, func(m string) bool { return strings.Contains(m, s) })
+}
+
+func TestAnInferenceCancellingItselfIsRefused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeLLM", slowGen{})
+		if err := svc.AddExtension(&selfCanceller{}); err != nil {
+			t.Fatal(err)
+		}
+		errs := &errorLog{}
+		prev := slog.Default()
+		slog.SetDefault(slog.New(errs))
+		defer slog.SetDefault(prev)
+
+		down, _ := runExtended(t, svc,
+			frames.NewLLMContextFrame(frames.NewLLMContext("")),
+			frames.NewTextFrame("queued behind the inference"),
+			500*time.Millisecond,
+		)
+
+		// The inference runs on, and what is queued behind it is processed once.
+		if got := llmTexts(down); !slices.Equal(got, []string{"answer"}) {
+			t.Errorf("answer texts = %v, want [answer]", got)
+		}
+		if got := plainTexts(down); !slices.Equal(got, []string{"queued behind the inference"}) {
+			t.Errorf("pushed %v, want the frame queued behind the inference once", got)
+		}
+		if !errs.contains("can't be canceled from its own processing") {
+			t.Error("no error was logged for the refused cancellation")
 		}
 	})
 }

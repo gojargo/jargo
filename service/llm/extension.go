@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 
 	"github.com/gojargo/jargo/frames"
@@ -40,11 +41,14 @@ func (t ExtensionTool) cancelOnInterruption() bool {
 
 // Extension is a pluggable feature or behavior of an LLM service. It can add
 // to the service's system instruction, watch the frames the service processes,
-// filter what the service pushes, and push frames of its own.
+// filter what the service pushes, and push frames of its own. It can also have
+// the service act: run function calls, process a frame, or cancel its inference
+// in progress.
 //
 // An extension embeds BaseExtension, which gives it the defaults for every
-// method below and the PushFrame and BroadcastFrame it pushes its own frames
-// with, and overrides what it needs.
+// method below, the PushFrame and BroadcastFrame it pushes its own frames
+// with, and the RunFunctionCalls, QueueFrame and CancelInferenceInProgress it
+// has the service act with, and overrides what it needs.
 //
 // Extensions wrap the service the way middleware wraps a handler: as the layers
 // of an onion, with the service at the center. Order places an extension among
@@ -66,6 +70,11 @@ func (t ExtensionTool) cancelOnInterruption() bool {
 //   - ProcessFrame sees an incoming frame before FilterPushFrame sees anything
 //     produced in reaction to it.
 //
+// The second guarantee has one limit: the service starts and stops before its
+// extensions see the lifecycle frame. Frames the service pushes as it starts
+// or stops reach FilterPushFrame before the StartFrame, EndFrame or
+// CancelFrame that caused them reaches ProcessFrame.
+//
 // An extension is attached to a service by a component that has the service in
 // hand, before the pipeline runs (Base.AddExtension), or by an
 // LLMUpdateSettingsFrame whose delta lists it in Extensions. An extension
@@ -79,8 +88,13 @@ func (t ExtensionTool) cancelOnInterruption() bool {
 //     "closer" to the service, and the service, handle the frame;
 //   - passes every frame pushed from inside its layer through
 //     FilterPushFrame, which can hold the frame back, drop it, or add frames;
+//   - passes the function calls it is about to run through
+//     FilterFunctionCalls, which can drop some;
 //   - sends the frames it pushes with PushFrame and BroadcastFrame through the
-//     extensions "farther" from the service than it, then out of the service.
+//     extensions "farther" from the service than it, then out of the service;
+//   - acts when it asks: runs function calls (RunFunctionCalls), processes a
+//     frame (QueueFrame), or cancels its inference in progress
+//     (CancelInferenceInProgress).
 //
 // A service holds one extension of each type, which GetExtension finds. A
 // developer who needs a parameterized extension twice should make a type of its
@@ -97,6 +111,12 @@ type Extension interface {
 	// one filters an outgoing frame first and sees an incoming frame last.
 	// Instructions compose lowest first. Among extensions of equal order, one
 	// attached earlier sits "closer".
+	//
+	// Use a small integer. The framework's own extensions use -1, 0 and 1, so
+	// an application's extension that needs to sit inside or outside one of
+	// them takes a value just below or above. Orders from -100 to 100 are an
+	// application's to use; values beyond are reserved for the framework's own
+	// extensions.
 	Order() int
 	// SystemInstruction is the standing instructions the extension
 	// contributes, or "". It is composed onto the service's system instruction
@@ -104,12 +124,12 @@ type Extension interface {
 	// composes it.
 	SystemInstruction() string
 	// BuiltinTools are the tools the extension adds, given the tools registered
-	// with the service by name, the extensions' own included; the empty name
-	// keys a catch-all handler. It is called whenever the service syncs its
+	// with the service, the extensions' own included, in the order they were
+	// registered; the empty name keys a catch-all handler. It is called whenever the service syncs its
 	// registered tools, before an inference; the service advertises what is
 	// returned and withdraws what no longer is. SystemInstruction is read after
 	// it, so an instruction can describe the tools.
-	BuiltinTools(registered map[string]FunctionCallRegistryItem) []ExtensionTool
+	BuiltinTools(registered FunctionCallRegistry) []ExtensionTool
 	// Setup sets the extension up, as the service it extends is set up.
 	Setup(ctx context.Context, s processor.Setup) error
 	// Cleanup releases what the extension holds, as the service is cleaned up.
@@ -128,6 +148,12 @@ type Extension interface {
 	// the service than this one. A frame for the other direction is pushed with
 	// PushFrame or BroadcastFrame.
 	FilterPushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) ([]frames.Frame, error)
+	// FilterFunctionCalls filters the function calls the service is about to
+	// run. It returns the calls to run: all of them to let them through, fewer
+	// or none to drop some. A dropped call is not run, and nothing of it
+	// reaches the conversation or the pipeline. The calls returned go on
+	// through the extensions "farther" from the service than this one.
+	FilterFunctionCalls(ctx context.Context, calls []frames.FunctionCallFromLLM) ([]frames.FunctionCallFromLLM, error)
 
 	// extensionBase is the embedded BaseExtension, which the service wires
 	// the extension's own pushes through.
@@ -141,11 +167,16 @@ type extensionPush func(ctx context.Context, f frames.Frame, dir processor.Direc
 // broadcasts.
 type extensionBroadcast func(ctx context.Context, build func() frames.Frame) error
 
+// extensionRunCalls is how a service takes the function calls an extension
+// runs.
+type extensionRunCalls func(ctx context.Context, calls []frames.FunctionCallFromLLM) error
+
 // BaseExtension is embedded by every LLM extension. It gives the defaults: an
 // order of zero, no instruction, no tools, nothing done with the frames the
-// service processes, and every frame pushed passed on. It also holds what the
-// service wired the extension with, which PushFrame and BroadcastFrame send the
-// extension's own frames through.
+// service processes, every frame pushed passed on, and every function call let
+// through. It also holds what the service wired the extension with, which
+// PushFrame and BroadcastFrame send the extension's own frames through, and
+// RunFunctionCalls its own function calls.
 //
 //nolint:revive // the name is the one the extension design uses throughout
 type BaseExtension struct {
@@ -155,6 +186,7 @@ type BaseExtension struct {
 	service   *Base
 	push      extensionPush
 	broadcast extensionBroadcast
+	runCalls  extensionRunCalls
 }
 
 // extensionBase implements Extension.
@@ -167,7 +199,7 @@ func (e *BaseExtension) Order() int { return 0 }
 func (e *BaseExtension) SystemInstruction() string { return "" }
 
 // BuiltinTools implements Extension: none by default.
-func (e *BaseExtension) BuiltinTools(map[string]FunctionCallRegistryItem) []ExtensionTool {
+func (e *BaseExtension) BuiltinTools(FunctionCallRegistry) []ExtensionTool {
 	return nil
 }
 
@@ -188,6 +220,14 @@ func (e *BaseExtension) FilterPushFrame(
 	_ context.Context, f frames.Frame, _ processor.Direction,
 ) ([]frames.Frame, error) {
 	return []frames.Frame{f}, nil
+}
+
+// FilterFunctionCalls implements Extension: every call is let through by
+// default.
+func (e *BaseExtension) FilterFunctionCalls(
+	_ context.Context, calls []frames.FunctionCallFromLLM,
+) ([]frames.FunctionCallFromLLM, error) {
+	return calls, nil
 }
 
 // AttachedService is the service the extension is attached to, known once that
@@ -226,18 +266,68 @@ func (e *BaseExtension) BroadcastFrame(ctx context.Context, build func() frames.
 	return broadcast(ctx, build)
 }
 
-// wire takes the service's handlers for the extension's own frames.
-func (e *BaseExtension) wire(service *Base, push extensionPush, broadcast extensionBroadcast) {
+// RunFunctionCalls runs function calls of the extension's own, as the service
+// runs its model's. The calls go through the FilterFunctionCalls of each
+// extension "farther" from the service than this one, then run. Before the
+// service is set up there is nothing to run them, and they are dropped.
+func (e *BaseExtension) RunFunctionCalls(ctx context.Context, calls []frames.FunctionCallFromLLM) error {
+	e.mu.Lock()
+	runCalls := e.runCalls
+	e.mu.Unlock()
+	if runCalls == nil {
+		return nil
+	}
+	return runCalls(ctx, calls)
+}
+
+// QueueFrame queues a frame for the service to process, as if it came from the
+// pipeline. The frame goes through every extension's ProcessFrame, this one's
+// included, then the service handles it. Before the service is set up there is
+// nothing to process it, and it is dropped.
+func (e *BaseExtension) QueueFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	service := e.AttachedService()
+	if service == nil {
+		return nil
+	}
+	return service.QueueFrame(ctx, f, dir)
+}
+
+// CancelInferenceInProgress cancels the service's inference for a context
+// frame, if it is the one in progress. The response ends there: what the
+// inference already pushed stays, and the frames queued behind the context
+// frame are processed next. If the service is processing any other frame,
+// nothing happens.
+//
+// Call it while processing a system frame, which the service handles apart
+// from its inference. A call from the inference itself (from FilterPushFrame or
+// FilterFunctionCalls on what the inference outputs) is refused, and logged as
+// an error.
+func (e *BaseExtension) CancelInferenceInProgress(ctx context.Context, contextFrame *frames.LLMContextFrame) {
+	service := e.AttachedService()
+	if service == nil {
+		return
+	}
+	if _, err := service.CancelFrameInProgress(contextFrame); err != nil {
+		slog.ErrorContext(ctx, "an extension could not cancel the inference in progress",
+			"service", service.Name(), "error", err)
+	}
+}
+
+// wire takes the service's handlers for the extension's own frames and
+// function calls.
+func (e *BaseExtension) wire(
+	service *Base, push extensionPush, broadcast extensionBroadcast, runCalls extensionRunCalls,
+) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.service, e.push, e.broadcast = service, push, broadcast
+	e.service, e.push, e.broadcast, e.runCalls = service, push, broadcast, runCalls
 }
 
 // unwire drops the service's handlers.
 func (e *BaseExtension) unwire() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.service, e.push, e.broadcast = nil, nil, nil
+	e.service, e.push, e.broadcast, e.runCalls = nil, nil, nil, nil
 }
 
 // ExtensionHolder is implemented by a service that holds LLM extensions. *Base

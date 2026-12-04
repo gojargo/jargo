@@ -16,7 +16,7 @@ func TestInputAudioIsSentAsItStands(t *testing.T) {
 		{Type: frames.ContentPartText, Text: "Audio follows"},
 		{Type: frames.ContentPartInputAudio, InputAudio: frames.ContentInputAudio{Data: "UklGRg==", Format: "wav"}},
 	}}})
-	params, err := (&Adapter{}).LLMInvocationParams(c, adapter.Options{})
+	params, err := (&Adapter{}).LLMInvocationParams(t.Context(), c, adapter.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

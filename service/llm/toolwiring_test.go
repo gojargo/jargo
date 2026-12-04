@@ -20,7 +20,9 @@ func TestAManuallyRegisteredAsyncToolBringsTheGuidance(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeLLM", plainGenerator{})
 		svc.SetSystemInstruction("BASE")
-		svc.RegisterFunction("weather", noop, llm.WithCancelOnInterruption(false))
+		if err := svc.RegisterFunction("weather", noop, llm.WithCancelOnInterruption(false)); err != nil {
+			t.Fatal(err)
+		}
 		syncTools(svc)
 
 		if !strings.Contains(svc.SystemInstruction(), frames.AsyncToolInstructions) {
@@ -33,7 +35,9 @@ func TestNoAsyncToolGuidanceWithoutAnAsyncTool(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeLLM", plainGenerator{})
 		svc.SetSystemInstruction("BASE")
-		svc.RegisterFunction("weather", noop)
+		if err := svc.RegisterFunction("weather", noop); err != nil {
+			t.Fatal(err)
+		}
 		syncTools(svc)
 
 		if got := svc.SystemInstruction(); got != "BASE" {
@@ -48,8 +52,10 @@ func TestACancelToolAloneBringsNoAsyncToolGuidance(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeLLM", plainGenerator{})
 		svc.SetSystemInstruction("BASE")
-		svc.RegisterFunction("write_report", noop,
-			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+		if err := svc.RegisterFunction("write_report", noop,
+			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
 		syncTools(svc)
 		svc.UnregisterFunction("write_report")
 		syncTools(svc)
@@ -126,12 +132,16 @@ func TestAToolsHTTPFailureDoesNotWriteOffTheService(t *testing.T) {
 func TestTheSequentialRunnerSurvivesARaisingHandler(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeToolLLM", &advertisedToolGen{}, llm.WithSequentialFunctionCalls())
-		svc.RegisterFunction("boom", func(context.Context, llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("boom", func(context.Context, llm.FunctionCallParams) error {
 			return errKaboom
-		})
-		svc.RegisterFunction("fine", func(ctx context.Context, p llm.FunctionCallParams) error {
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.RegisterFunction("fine", func(ctx context.Context, p llm.FunctionCallParams) error {
 			return p.Result(ctx, `{"ok":true}`, nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		run := startCalls(t, svc)
 		defer run.stop(t)

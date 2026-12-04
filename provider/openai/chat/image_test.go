@@ -32,7 +32,7 @@ func encoded(t *testing.T, m Message) map[string]any {
 func TestComplexMessageContentPreserved(t *testing.T) {
 	t.Parallel()
 	url := "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD..."
-	params, err := (&Adapter{}).LLMInvocationParams(imageConvo(url), adapter.Options{})
+	params, err := (&Adapter{}).LLMInvocationParams(t.Context(), imageConvo(url), adapter.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestImageDetailIsKept(t *testing.T) {
 	c.SetMessages([]frames.Message{{Role: frames.RoleUser, Content: []frames.ContentPart{
 		{Type: frames.ContentPartImageURL, ImageURL: "https://example.com/img.png", Detail: "high"},
 	}}})
-	params, err := (&Adapter{}).LLMInvocationParams(c, adapter.Options{})
+	params, err := (&Adapter{}).LLMInvocationParams(t.Context(), c, adapter.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

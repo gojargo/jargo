@@ -230,6 +230,41 @@ func TestSettingsUpdateForAnotherServiceIsNotApplied(t *testing.T) {
 	})
 }
 
+// settingsSTTProvider is a provider's own service type around the base, the
+// value its constructor returns and an application names in a settings update.
+type settingsSTTProvider struct {
+	*StreamService
+}
+
+func TestSettingsUpdateAddressedToTheServiceIsApplied(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		conn := &settingsConnector{store: STTSettings{Language: settings.Set("en")}}
+		svc := &settingsSTTProvider{}
+		svc.StreamService = NewStream("FakeSTT", conn, 16000, WithSelf(svc))
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
+		done := make(chan error, 1)
+		go func() { done <- task.Run(context.Background(), workers.Params{}) }()
+		defer func() {
+			task.StopWhenDone()
+			<-done
+		}()
+		waitUntil(t, "the session to open", func() bool { return conn.dialCount() == 1 })
+
+		f := frames.NewSTTUpdateSettingsFrame(&STTSettings{Language: settings.Set("fr")})
+		f.Service = svc
+		task.QueueFrame(f)
+		waitUntil(t, "the update to reach the provider", func() bool { return len(conn.updates()) == 1 })
+
+		conn.mu.Lock()
+		got, _ := conn.store.Language.Value()
+		conn.mu.Unlock()
+		if got != "fr" {
+			t.Errorf("stored language = %q, want fr", got)
+		}
+	})
+}
+
 // otherService stands in for a different service the frame could name.
 type otherService string
 

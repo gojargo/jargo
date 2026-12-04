@@ -178,7 +178,9 @@ func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Se
 //
 //nolint:cyclop,gocognit // one loop over the ways a conversation ends
 func (d *SimulationDriver) run(ctx context.Context) ([]AssertionFailure, error) {
-	d.persona.OnEndCall(d.onEndCall)
+	if err := d.persona.OnEndCall(d.onEndCall); err != nil {
+		return nil, err
+	}
 	simulation := d.simulation
 	started := time.Now()
 	deadline := started.Add(seconds(simulation.MaxDurationS))

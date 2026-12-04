@@ -28,7 +28,7 @@ func inputFor(t *testing.T, m frames.Message) []InputItem {
 	t.Helper()
 	c := frames.NewLLMContext("")
 	c.SetMessages([]frames.Message{m})
-	params, err := (&Adapter{}).LLMInvocationParams(c, adapter.Options{})
+	params, err := (&Adapter{}).LLMInvocationParams(t.Context(), c, adapter.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

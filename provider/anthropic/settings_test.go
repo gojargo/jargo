@@ -103,16 +103,68 @@ func TestExtraWinsOverASamplingSettingKeyByKey(t *testing.T) {
 // built, defaults filled in.
 func TestSettingsStartFromTheConfig(t *testing.T) {
 	s := newLLMSettings(Config{})
-	if s.Model.Or("") == "" || s.MaxTokens.Or(0) != defaultMaxTokens || !s.EnablePromptCaching.Or(false) {
-		t.Errorf("settings = %+v, want the default model, token bound and prompt caching", s)
+	if s.Model.Or("") == "" || s.MaxTokens.Or(0) != defaultMaxTokens || s.EnablePromptCaching.Or(true) {
+		t.Errorf("settings = %+v, want the default model, token bound and no prompt caching", s)
 	}
-	off, topK := false, int64(5)
+	on, topK := true, int64(5)
 	s = newLLMSettings(Config{
-		Model: "m", MaxTokens: 9, TopK: &topK, EnablePromptCaching: &off,
+		Model: "m", MaxTokens: 9, TopK: &topK, EnablePromptCaching: &on,
 		SystemPromptCacheTTL: "1h", Effort: "high", Extra: map[string]any{"x": 1},
 	})
-	if s.Model.Or("") != "m" || s.MaxTokens.Or(0) != 9 || s.TopK.Or(0) != 5 || s.EnablePromptCaching.Or(true) ||
+	if s.Model.Or("") != "m" || s.MaxTokens.Or(0) != 9 || s.TopK.Or(0) != 5 || !s.EnablePromptCaching.Or(false) ||
 		s.SystemPromptCacheTTL.Or("") != "1h" || s.Effort.Or("") != "high" || s.Extra["x"] != 1 {
 		t.Errorf("settings = %+v, want them seeded from the config", s)
+	}
+}
+
+// TestEnablePromptCachingFrameTogglesCaching checks an
+// LLMEnablePromptCachingFrame turns caching off and on again for the next
+// request.
+func TestEnablePromptCachingFrameTogglesCaching(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body = nil
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"))
+	}))
+	defer srv.Close()
+
+	on := true
+	svc := NewLLM(Config{APIKey: "k", BaseURL: srv.URL, EnablePromptCaching: &on})
+	svc.SetSystemInstruction("Be brief.")
+	convo := frames.NewLLMContext("")
+	convo.AddUserMessage("hi")
+	cached := func() bool {
+		t.Helper()
+		if err := svc.Generate(t.Context(), convo, func(string) error { return nil }); err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		sys, _ := body["system"].([]any)
+		if len(sys) == 0 {
+			t.Fatalf("system = %v, want the instruction", body["system"])
+		}
+		block, _ := sys[0].(map[string]any)
+		_, ok := block["cache_control"]
+		return ok
+	}
+	toggle := func(enable bool) {
+		t.Helper()
+		f := frames.NewLLMEnablePromptCachingFrame(enable)
+		if err := svc.ProcessFrame(context.Background(), f, processor.Downstream); err != nil {
+			t.Fatalf("ProcessFrame: %v", err)
+		}
+	}
+
+	if !cached() {
+		t.Fatal("first request carries no cache marker although caching is on")
+	}
+	toggle(false)
+	if cached() {
+		t.Error("request carries a cache marker after caching was turned off")
+	}
+	toggle(true)
+	if !cached() {
+		t.Error("request carries no cache marker after caching was turned back on")
 	}
 }

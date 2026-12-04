@@ -179,7 +179,7 @@ func TestConcurrentConversionsOfNativeMessages(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			p, err := (&Adapter{}).LLMInvocationParams(convo, adapter.Options{EnablePromptCaching: true})
+			p, err := (&Adapter{}).LLMInvocationParams(t.Context(), convo, adapter.Options{EnablePromptCaching: true})
 			if err != nil {
 				t.Error(err)
 				return

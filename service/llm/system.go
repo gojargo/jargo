@@ -1,8 +1,11 @@
 package llm
 
 import (
+	"fmt"
 	"log/slog"
 	"strings"
+
+	"github.com/gojargo/jargo/service/settings"
 )
 
 // The system instruction a service sends is composed rather than stored whole:
@@ -95,12 +98,32 @@ func (b *Base) composeSystemInstruction() {
 	b.systemInstruction = composed
 	b.systemMu.Unlock()
 
+	// The settings hold the instruction in force, so a provider reading its
+	// settings and anyone reading the service's settings see the effective
+	// prompt. None composed leaves it cleared.
+	var held any
+	if composed != "" {
+		held = composed
+	}
+	b.settingsMu.Lock()
+	_ = settings.SetNamed(b.settingsStore(), "system_instruction", held)
+	b.settingsMu.Unlock()
+
 	// The instruction is recomposed whenever anything that feeds it is touched,
 	// which is far more often than it actually changes. Logging every pass buries
 	// the times it moved, which are the ones worth reading.
 	if changed {
-		slog.Debug("composed system instruction", "service", b.Name(), "chars", len(composed))
+		slog.Debug(fmt.Sprintf("%s: System instruction composed: %s", b.Name(), composed))
 	}
+}
+
+// BaseSystemInstruction returns the application's base prompt, without
+// anything composed onto it. A provider reads it where the prompt as the
+// application set it is wanted, such as to seed an empty conversation.
+func (b *Base) BaseSystemInstruction() string {
+	b.systemMu.Lock()
+	defer b.systemMu.Unlock()
+	return b.baseSystemInstruction
 }
 
 // WarnIfRealtimeServiceEmitsNoTurnFrames reports, once, that a realtime service

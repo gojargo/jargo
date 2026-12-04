@@ -3,6 +3,7 @@ package llm_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +24,10 @@ import (
 var (
 	errKaboom = errors.New("kaboom")
 	errSecret = errors.New("connection refused: token=sk-secret")
+	// errNotFound and errUnauthorized are what an unrelated API a tool called
+	// answered.
+	errNotFound     = errors.New("not found")
+	errUnauthorized = errors.New("unauthorized")
 )
 
 // callWatch collects what a tool call produced on its way through the pipeline.
@@ -72,7 +77,9 @@ func runFailingCall(t *testing.T, handler llm.FunctionCallHandler) (*callWatch, 
 	t.Helper()
 	gen := &onceToolGen{}
 	svc := llm.New("FakeToolLLM", gen)
-	svc.RegisterFunction("get_weather", handler)
+	if err := svc.RegisterFunction("get_weather", handler); err != nil {
+		t.Fatal(err)
+	}
 
 	watch := newCallWatch()
 	probe := newProbe(watch.see)
@@ -129,8 +136,8 @@ func TestARaisingHandlerStillReportsTheErrorUpstream(t *testing.T) {
 			t.Fatalf("reported %d errors, want 1", len(watch.errors))
 		}
 		ef := watch.errors[0]
-		if !strings.Contains(ef.Error, "kaboom") {
-			t.Errorf("error message %q does not carry what the handler said", ef.Error)
+		if want := "Error executing function call [get_weather]: kaboom"; ef.Error != want {
+			t.Errorf("error message = %q, want %q", ef.Error, want)
 		}
 		if !errors.Is(ef.Err, errKaboom) {
 			t.Errorf("error carries %v, want the handler's own failure", ef.Err)
@@ -162,6 +169,48 @@ func TestAToolFailureDoesNotWriteOffTheService(t *testing.T) {
 		if !src.Usable() {
 			t.Error("a failing tool handler cost the service its usability")
 		}
+	})
+}
+
+// toolFailureLeavesServiceUsable runs a tool call failing with err and checks
+// the one error reported is the application's and the service stays usable.
+func toolFailureLeavesServiceUsable(t *testing.T, err error) {
+	t.Helper()
+	watch, _ := runFailingCall(t, func(context.Context, llm.FunctionCallParams) error {
+		return err
+	})
+
+	watch.mu.Lock()
+	defer watch.mu.Unlock()
+	if len(watch.errors) != 1 {
+		t.Fatalf("reported %d errors, want 1", len(watch.errors))
+	}
+	ef := watch.errors[0]
+	if ef.Category != errclass.Application {
+		t.Errorf("category: got %q, want %q", ef.Category, errclass.Application)
+	}
+	src, ok := ef.Source.(interface{ Usable() bool })
+	if !ok {
+		t.Fatalf("error names %T, want the service", ef.Source)
+	}
+	if !src.Usable() {
+		t.Error("a failing tool handler cost the service its usability")
+	}
+}
+
+// A tool calls an unrelated API that answers 404. The service's own
+// credentials are fine, so it must stay usable.
+func TestHTTPErrorFromAToolDoesNotMisconfigureTheService(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		toolFailureLeavesServiceUsable(t, errclass.NewHTTPStatusError(http.StatusNotFound, errNotFound))
+	})
+}
+
+// The same holds for a 401 from whatever the tool called, which on its own
+// classifies as rejected credentials.
+func TestRejectedCredentialsFromAToolLeaveTheServiceUsable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		toolFailureLeavesServiceUsable(t, errclass.NewHTTPStatusError(http.StatusUnauthorized, errUnauthorized))
 	})
 }
 
@@ -207,9 +256,11 @@ func TestARaisingHandlerDoesNotAlsoTimeOut(t *testing.T) {
 		// The deadline is disarmed on the way out, so the call settles once.
 		gen := &onceToolGen{}
 		svc := llm.New("FakeToolLLM", gen, llm.WithFunctionCallTimeout(100*time.Millisecond))
-		svc.RegisterFunction("get_weather", func(context.Context, llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(context.Context, llm.FunctionCallParams) error {
 			return errKaboom
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		watch := newCallWatch()
 		probe := newProbe(watch.see)
@@ -263,7 +314,7 @@ func TestAnAsyncCallCanceledByItsDeadlineIsSettledInTheConversation(t *testing.T
 		gen := &onceToolGen{}
 		svc := llm.New("FakeToolLLM", gen, llm.WithFunctionCallTimeout(50*time.Millisecond))
 		release := make(chan struct{})
-		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 			tasks.Await(func() {
 				select {
 				case <-release:
@@ -271,7 +322,9 @@ func TestAnAsyncCallCanceledByItsDeadlineIsSettledInTheConversation(t *testing.T
 				}
 			})
 			return nil
-		}, llm.WithCancelOnInterruption(false))
+		}, llm.WithCancelOnInterruption(false)); err != nil {
+			t.Fatal(err)
+		}
 
 		watch := newCallWatch()
 		probe := newProbe(watch.see)
@@ -376,11 +429,13 @@ func runCanceledCall(t *testing.T, opts []llm.Option, interrupt bool) *callWatch
 	gen := &onceToolGen{}
 	svc := llm.New("FakeToolLLM", gen, opts...)
 	running := make(chan struct{}, 1)
-	svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
+	if err := svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
 		running <- struct{}{}
 		tasks.Await(func() { <-ctx.Done() })
 		return ctx.Err()
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	watch := newCallWatch()
 	probe := newProbe(watch.see)
 	convo := toolConvo("get_weather")

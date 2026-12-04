@@ -20,7 +20,7 @@ func invoke(t *testing.T, convo *frames.LLMContext) []chat.Message {
 	// DeepSeek has no developer role, so the service converts developer
 	// messages to user ones. The tests convert the same way to match what is
 	// sent.
-	p, err := (&Adapter{}).LLMInvocationParams(convo, adapter.Options{ConvertDeveloperToUser: true})
+	p, err := (&Adapter{}).LLMInvocationParams(t.Context(), convo, adapter.Options{ConvertDeveloperToUser: true})
 	if err != nil {
 		t.Fatalf("LLMInvocationParams: %v", err)
 	}

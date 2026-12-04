@@ -155,8 +155,12 @@ func TestFunctionCallFilterKeepsOnlyWhatItReturns(t *testing.T) {
 			mu.Unlock()
 			return p.Result(ctx, "ok", nil)
 		}
-		svc.RegisterFunction("keep", handler)
-		svc.RegisterFunction("drop", handler)
+		if err := svc.RegisterFunction("keep", handler); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.RegisterFunction("drop", handler); err != nil {
+			t.Fatal(err)
+		}
 
 		w := runTurn(t, svc, "keep", "drop")
 
@@ -194,12 +198,14 @@ func TestFunctionCallFilterDroppingEverythingAnnouncesNothing(t *testing.T) {
 
 		var mu sync.Mutex
 		ran := 0
-		svc.RegisterFunction("drop", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("drop", func(ctx context.Context, p llm.FunctionCallParams) error {
 			mu.Lock()
 			ran++
 			mu.Unlock()
 			return p.Result(ctx, "ok", nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		w := runTurn(t, svc, "drop")
 
@@ -230,9 +236,11 @@ func TestCancelAsyncToolIsNotAnnounced(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			gen := &filterGen{calls: []frames.ToolCall{call("c1", llm.CancelToolName("watch"))}}
 			svc := llm.New("FakeToolLLM", gen)
-			svc.RegisterFunction("watch", func(ctx context.Context, p llm.FunctionCallParams) error {
+			if err := svc.RegisterFunction("watch", func(ctx context.Context, p llm.FunctionCallParams) error {
 				return p.Result(ctx, "watching", nil)
-			}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+			}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+				t.Fatal(err)
+			}
 
 			w := runTurn(t, svc, "watch")
 
@@ -262,9 +270,11 @@ func TestCancelAsyncToolIsNotAnnounced(t *testing.T) {
 				call("c2", "watch"),
 			}}
 			svc := llm.New("FakeToolLLM", gen)
-			svc.RegisterFunction("watch", func(ctx context.Context, p llm.FunctionCallParams) error {
+			if err := svc.RegisterFunction("watch", func(ctx context.Context, p llm.FunctionCallParams) error {
 				return p.Result(ctx, "watching", nil)
-			}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+			}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+				t.Fatal(err)
+			}
 
 			w := runTurn(t, svc, "watch")
 

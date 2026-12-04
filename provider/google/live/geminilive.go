@@ -10,6 +10,7 @@
 package live
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -42,8 +43,11 @@ func (*Adapter) IDForLLMSpecificMessages() string { return "gemini-live" }
 // opts.ServiceTools; the built-in tools ride along with whichever set is in use,
 // and are the set when there is neither.
 func (a *Adapter) LLMInvocationParams(
-	convo *frames.LLMContext, opts adapter.Options,
+	ctx context.Context, convo *frames.LLMContext, opts adapter.Options,
 ) (gemini.Params, error) {
+	if err := a.PrepareFileContent(ctx, &a.Adapter, convo); err != nil {
+		return gemini.Params{}, err
+	}
 	params, err := a.ParamsFromMessages(
 		convo.System(), ConvertToolCallsToText(convo.MessagesFor(a.IDForLLMSpecificMessages())), opts,
 	)

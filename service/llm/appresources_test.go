@@ -25,10 +25,12 @@ func TestFunctionCallParamsReceivesAppResources(t *testing.T) {
 		}}}
 		svc := llm.New("FakeLLM", gen)
 		got := make(chan llm.FunctionCallParams, 1)
-		svc.RegisterFunction("lookup", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("lookup", func(ctx context.Context, p llm.FunctionCallParams) error {
 			got <- p
 			return p.Result(ctx, `{"ok": true}`, nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{AppResources: shared})
 		runDone := make(chan error, 1)
@@ -112,10 +114,12 @@ func TestFunctionCallParamsReceivesTheWorkerRunner(t *testing.T) {
 		}}}
 		svc := llm.New("FakeLLM", gen)
 		got := make(chan llm.FunctionCallParams, 1)
-		svc.RegisterFunction("lookup", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("lookup", func(ctx context.Context, p llm.FunctionCallParams) error {
 			got <- p
 			return p.Result(ctx, `{"ok": true}`, nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		noSignals := false
 		runner := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})

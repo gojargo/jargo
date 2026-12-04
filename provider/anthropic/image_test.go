@@ -34,7 +34,7 @@ func TestComplexMessageContentPreserved(t *testing.T) {
 		}},
 		{Role: frames.RoleAssistant, Text: "I can see the image clearly."},
 	})
-	params, err := (&Adapter{}).LLMInvocationParams(c, adapter.Options{})
+	params, err := (&Adapter{}).LLMInvocationParams(t.Context(), c, adapter.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestImageURLBecomesAURLSource(t *testing.T) {
 	c.SetMessages([]frames.Message{
 		frames.CreateImageURLMessage(frames.RoleUser, "https://example.com/a.jpg", ""),
 	})
-	params, err := (&Adapter{}).LLMInvocationParams(c, adapter.Options{})
+	params, err := (&Adapter{}).LLMInvocationParams(t.Context(), c, adapter.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestUnsupportedImageURLIsLeftOut(t *testing.T) {
 	c.SetMessages([]frames.Message{
 		frames.CreateImageURLMessage(frames.RoleUser, "ftp://example.com/a.jpg", "look"),
 	})
-	params, err := (&Adapter{}).LLMInvocationParams(c, adapter.Options{})
+	params, err := (&Adapter{}).LLMInvocationParams(t.Context(), c, adapter.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestSeveralImagesKeepTheirOrder(t *testing.T) {
 		{Type: frames.ContentPartImageURL, ImageURL: "data:image/png;base64,AAAA"},
 		{Type: frames.ContentPartImageURL, ImageURL: "data:image/png;base64,BBBB"},
 	}}})
-	params, err := (&Adapter{}).LLMInvocationParams(c, adapter.Options{})
+	params, err := (&Adapter{}).LLMInvocationParams(t.Context(), c, adapter.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -283,7 +283,7 @@ func (s *SegmentService) setModel(model string) {
 func (s *SegmentService) handleSettings(
 	ctx context.Context, f *frames.STTUpdateSettingsFrame, dir processor.Direction,
 ) error {
-	if !f.TargetsService(s) {
+	if !f.TargetsService(s.Self()) {
 		return s.PushFrame(ctx, f, dir)
 	}
 	s.updateSettings(ctx, f)

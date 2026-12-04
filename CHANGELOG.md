@@ -12,6 +12,57 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **LLM services resolve the file URLs their provider cannot fetch.** Every
+  LLM service holds a `files.Resolver` (`llm.WithFileResolver`, defaulting
+  to one for `data:` and `http(s)` URLs) and hands it to its adapter. An
+  adapter whose provider takes files calls `adapter.Base.PrepareFileContent`
+  before converting: a URL the provider reads itself (and, for `http(s)`, is
+  publicly routable) passes through, and any other is fetched into the
+  resolver's caches, where `InlinedFileContent` and `DecodedFileBytes` read
+  it during conversion.
+- **Files reach every provider that takes them.** Each adapter says which
+  file URLs its provider reads itself (`SupportsFileURL`) and inlines the
+  rest: OpenAI chat completions reads image URLs and takes images and PDFs
+  inline; the Responses API reads any `http(s)` URL and takes any file
+  inline; Anthropic reads image and PDF URLs and takes them inline as image
+  and document blocks; Gemini, Gemini Live and Interactions read Files API
+  URIs, and on Vertex AI (`gemini.Adapter.Vertex`,
+  `interactions.Adapter.Vertex`) `gs://` URIs too; Bedrock reads `s3://`
+  URIs. A file of a type the provider does not take fails the conversion
+  rather than being dropped.
+- **Breaking: `adapter.LLMAdapter.LLMInvocationParams` takes a
+  `context.Context`**, since converting a conversation may fetch the files it
+  references.
+- **`files`: file storage and resolution for file URLs in an LLM context.**
+  `files.Resolver` fetches and caches the bytes behind a file URL a provider
+  cannot fetch itself: it decodes `data:` URLs, fetches `http(s)` URLs only
+  when their host is publicly routable or in the allowed networks
+  (`ResolverConfig.AllowedURLNetworks`, defaulting to
+  `JARGO_ALLOWED_FILE_URL_NETWORKS`), refuses redirects and files over the
+  size limit, and loads other schemes from a `files.Storage`.
+  `files.LocalStorage` keeps uploads on disk as `jargo:<id>` URLs and
+  trims the oldest beyond its limit.
+- **The deprecated `llm.WithAsyncToolCancellation` option is back.** It lets
+  the model cancel every asynchronous tool, not only the ones registered
+  with `WithCancellableByLLM(true)`, and warns at construction.
+- **The deprecated `settings.LLM.FilterIncompleteUserTurns` and
+  `UserTurnCompletionConfig` are back.** An update that sets the flag
+  attaches the turn-completion extension and one that clears it detaches it;
+  an update carrying the configuration reconfigures the attached extension;
+  each warns. Given at construction they only warn. Realtime services hold
+  the flag false, and Rime realtime refuses it.
+- **LLM extensions filter and run function calls.** `llm.Extension` has
+  `FilterFunctionCalls`, through which the service passes the calls it is
+  about to run, the extension "closest" to the service first; a dropped call
+  is not run. `BaseExtension.RunFunctionCalls` has the service run calls of
+  the extension's own, through the filters of the extensions "farther" out.
+  `BaseExtension` lets every call through by default, so an extension
+  embedding it needs no change.
+- **LLM extensions have the service act.** `BaseExtension.QueueFrame` queues
+  a frame for the service to process as if it came from the pipeline,
+  through every extension's `ProcessFrame`. `BaseExtension.CancelInferenceInProgress`
+  cancels the service's inference for a context frame if it is the one in
+  progress; asked from the inference's own output, it is refused and logged.
 - **`pipeline/pipelinetest`**, utilities for testing pipeline components.
   `RunTest` runs a processor in a pipeline between two
   `QueuedFrameProcessor`s, sends it frames once the pipeline has started,
@@ -45,6 +96,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking: `RegisterFunction` returns an error.** Registering the name
+  of a tool an extension adds (a cancellable tool's cancel tool, for
+  example) returns `llm.ErrReservedToolName` and registers nothing, where it
+  used to log and return nothing, so the caller learns at the call site that
+  its handler was not installed. Code calling it as a statement still
+  compiles; a type implementing an interface with `RegisterFunction` (as
+  `pipeline.LLMMember`, `llmworker.ToolRegistrar` and `eval.PersonaLLM`
+  declare it) adds the `error` result. `LLMSwitcher.RegisterFunction` and
+  `Persona.OnEndCall` return the error too.
+- **Breaking:** predictive delegation decides its race in an LLM extension,
+  `llmwithbackend.PredictiveDelegationRaceLLMExtension`, the innermost one on
+  the frontend, so `llm.GetExtension` finds it and `Extensions()` lists it.
+  `llm.OutputGate` and `llm.Base.SetOutputGate` are removed: an extension's
+  `FilterPushFrame` and `FilterFunctionCalls` do what a gate did.
+- **Anthropic** leaves prompt caching off unless `Config.EnablePromptCaching`
+  turns it on, as the setting's default is off. It used to cache whenever
+  the field was unset; set it to `true` to keep that.
 - **Breaking:** `flows.NodeFunction` is renamed `flows.FunctionSchema`. The
   type describes global functions as well as a node's, and the new name is
   the one the concept goes by elsewhere.
@@ -94,6 +162,84 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Settings updates addressed to a service** (`Service` set on an
+  `LLMUpdateSettingsFrame`, `TTSUpdateSettingsFrame` or
+  `STTUpdateSettingsFrame`) are applied by that service. The LLM, TTS and STT
+  bases compared the target with the base embedded in the provider rather
+  than the provider itself, so such an update was passed on and never
+  applied.
+- **Anthropic** applies `frames.LLMEnablePromptCachingFrame`, turning prompt
+  caching on or off for the next request and stopping the frame there. It
+  used to let the frame pass and keep its setting.
+- **A function call with no conversation** (`FunctionCallFromLLM.Context`
+  nil) to a function nothing handles no longer panics while the missing
+  function is logged: no conversation advertises no tool.
+- **A function call canceled by teardown** is settled once its handler
+  stops, so a result reported afterwards through a kept callback is
+  rejected, as it is after a timeout or an interruption, instead of
+  broadcast.
+- **Function calls in flight** are kept in the order they started:
+  `RunningFunctionCalls` lists them, and cancellations settle them, in that
+  order rather than by `tool_call_id`, and an interruption cancels them
+  function by function in the order the functions were registered. Two calls
+  sharing a `tool_call_id` are both tracked, so neither escapes a
+  cancellation.
+- **`UnregisterFunction` on a name with no handler** changes nothing. It
+  used to record the removal anyway, so a tool advertised at the time and
+  advertised again later carrying a handler never had that handler
+  registered.
+- **The LLM extensions see every frame a speech-to-speech service
+  processes.** OpenAI realtime, xAI realtime, Gemini Live, Nova Sonic and
+  Rime realtime handed the user's audio (and Gemini Live a toolset change,
+  Rime an image) to the processor base alone, so no extension saw them; the
+  Anthropic and Bedrock prompt-caching frame skipped the extensions the same
+  way. The new `llm.Base.ProcessServiceFrame` does what every LLM service
+  does with an incoming frame and forwards nothing; a service overriding
+  `ProcessFrame` calls it first, then handles and forwards the frame itself.
+  These services now answer a frame before passing it on, and xAI realtime
+  passes the user's audio on like the others.
+- **A direct function's tool carries its wrapper** (`DirectFunctionWrapper.Tool`
+  sets `Handler` to the `*DirectFunctionWrapper`), so the service registers
+  it as a direct function: advertised direct functions register before the
+  tools carrying a handler, one advertised again wrapped afresh is not
+  rebound, and a name registered by hand keeps its handler without the
+  redundant-registration warning, which stays for tools carrying a handler.
+  `llm.ToolHandler` converts any handler a tool carries; the LLM worker and
+  LLM-with-backend use it.
+- **Breaking: `Extension.BuiltinTools` receives an `llm.FunctionCallRegistry`**
+  instead of a map: the registered tools by name (`Get`) and in the order
+  they were registered (`All`). Cancel tools now come in the order the tools
+  they cancel were registered rather than by name.
+- **Breaking: `llm.New` panics on a misconfigured extension in the
+  settings** (two of the same type, or an entry that is not an LLM
+  extension), so the application stops at startup instead of running with
+  the extension logged and dropped.
+- **The LLM service takes its base prompt from its settings and keeps the
+  composed instruction there.** `llm.New` reads `system_instruction` from
+  the settings as the base prompt, and every composition writes the
+  instruction in force back into the settings, so a provider reading its
+  settings (Nova Sonic, Rime realtime, OpenAI realtime) sends what the
+  extensions and appended instructions add. The OpenAI Responses `Config`
+  instruction now goes into the settings. `BaseSystemInstruction` returns
+  the prompt as the application set it, which Gemini Live seeds an empty
+  conversation with. The composition is logged at debug as
+  "System instruction composed: <text>".
+- **An LLM settings update and a summary request go on once the LLM
+  service has handled them,** so a later service a settings update also
+  targets applies it in turn. A service that takes its updates over
+  (`SettingsUpdateDeferrer`, as Rime realtime does) still keeps them.
+- **The LLM service starts and stops before its extensions see the
+  lifecycle frame.** On a StartFrame the sequential call runner is created
+  and the configured tools are synced before any extension processes the
+  frame; on an EndFrame or CancelFrame the runner and the summary generation
+  are stopped first. Extensions used to see these frames first.
+- **Tool resources are released while the provider connection is still
+  open.** The OpenAI Responses service over WebSocket, OpenAI realtime, xAI
+  realtime and Gemini Live closed their connection before the tool cleanups
+  ran at teardown; they now run the LLM base's cleanup first.
+- **An LLM extension attached while the service runs** is handed the
+  metadata frames the service has seen in the order each kind first came,
+  instead of in random order.
 - **Classifiers** let go of the session's loop themselves while they wait:
   the Jev, Zoom and Google decision clients send through an HTTP client whose
   round trips and reads let go of it, and the tone classifier reads its model

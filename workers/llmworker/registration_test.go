@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
@@ -34,8 +35,8 @@ type registrySpy struct {
 	seen map[string]llm.FunctionCallRegistryItem
 }
 
-func (s *registrySpy) BuiltinTools(registered map[string]llm.FunctionCallRegistryItem) []llm.ExtensionTool {
-	s.seen = registered
+func (s *registrySpy) BuiltinTools(registered llm.FunctionCallRegistry) []llm.ExtensionTool {
+	s.seen = maps.Collect(registered.All())
 	return nil
 }
 

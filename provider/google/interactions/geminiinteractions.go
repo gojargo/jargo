@@ -14,6 +14,7 @@ package interactions
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -93,6 +94,12 @@ type Params struct {
 type Adapter struct {
 	adapter.Base
 
+	// Vertex marks the adapter of a Vertex AI service. It is the Interactions
+	// adapter in every way but one: Vertex reads gs:// URIs directly through its
+	// own IAM, with no registration step, so they pass through rather than being
+	// fetched and inlined.
+	Vertex bool
+
 	// declarations renders the function tools, and keeps the schema adaptations
 	// already reported, so a tool set needing them warns once rather than on
 	// every inference.
@@ -115,12 +122,17 @@ func (*Adapter) IDForLLMSpecificMessages() string { return "google" }
 // The steps always end on the user's side: the API rejects an input that ends
 // with a model turn. The system instruction is carried beside the steps, so an
 // instruction given for this call replaces the conversation's own prompt.
-func (a *Adapter) LLMInvocationParams(convo *frames.LLMContext, opts adapter.Options) (Params, error) {
+func (a *Adapter) LLMInvocationParams(
+	ctx context.Context, convo *frames.LLMContext, opts adapter.Options,
+) (Params, error) {
+	if err := a.PrepareFileContent(ctx, a, convo); err != nil {
+		return Params{}, err
+	}
 	messages := convo.MessagesFor(a.IDForLLMSpecificMessages())
 	contextSystem := convo.System()
 	contextSystem, messages = a.ExtractInitialSystem(contextSystem, opts.SystemInstruction, messages)
 
-	steps, err := a.toSteps(messages)
+	steps, err := a.toSteps(messages, true)
 	if err != nil {
 		return Params{}, &adapter.ConversionError{Cause: err}
 	}
@@ -234,7 +246,7 @@ func sortedKeys(m map[string]any) []string {
 // MessagesForLogging implements adapter.LLMAdapter: the conversation's steps,
 // with media data and thought signatures replaced with "...".
 func (a *Adapter) MessagesForLogging(convo *frames.LLMContext) []map[string]any {
-	steps, err := a.toSteps(convo.MessagesFor(a.IDForLLMSpecificMessages()))
+	steps, err := a.toSteps(convo.MessagesFor(a.IDForLLMSpecificMessages()), false)
 	if err != nil {
 		return nil
 	}
@@ -254,9 +266,24 @@ func (a *Adapter) MessagesForLogging(convo *frames.LLMContext) []map[string]any 
 	return steps
 }
 
+// SupportsFileURL reports whether the API reads url itself. The developer API
+// reads its own Files API URIs only, and other URLs must be inlined; Vertex AI
+// (Vertex set) also reads gs:// URIs directly.
+func (a *Adapter) SupportsFileURL(url, _ string) bool {
+	if a.Vertex && strings.HasPrefix(url, "gs://") {
+		return true
+	}
+	return gemini.SupportsFileURL(url)
+}
+
+// PrefersRawFileBytes reports false: files are inlined as base64.
+func (*Adapter) PrefersRawFileBytes() bool { return false }
+
 // toSteps converts the conversation's messages to steps, thought signatures
-// included.
-func (a *Adapter) toSteps(messages []frames.Message) ([]map[string]any, error) {
+// included. Unless resolveFiles is set, a file given by URL is converted as
+// the URL even when the provider cannot read it, which is what logging wants:
+// it shows the URL, and never fails on a file not resolved.
+func (a *Adapter) toSteps(messages []frames.Message, resolveFiles bool) ([]map[string]any, error) {
 	var steps []map[string]any
 	var signatures []map[string]any
 	toolNames := map[string]string{}
@@ -278,7 +305,7 @@ func (a *Adapter) toSteps(messages []frames.Message) ([]map[string]any, error) {
 			}
 			continue
 		}
-		converted, err := messageSteps(m, toolNames)
+		converted, err := a.messageSteps(m, toolNames, resolveFiles)
 		if err != nil {
 			return nil, err
 		}
@@ -292,7 +319,9 @@ func (a *Adapter) toSteps(messages []frames.Message) ([]map[string]any, error) {
 
 // messageSteps converts one standard message to steps. toolNames maps each call
 // already seen to its function, so a result can be named after its call.
-func messageSteps(m frames.Message, toolNames map[string]string) ([]map[string]any, error) {
+func (a *Adapter) messageSteps(
+	m frames.Message, toolNames map[string]string, resolveFiles bool,
+) ([]map[string]any, error) {
 	if len(m.ToolResults) > 0 {
 		steps := make([]map[string]any, 0, len(m.ToolResults))
 		for _, r := range m.ToolResults {
@@ -309,7 +338,10 @@ func messageSteps(m frames.Message, toolNames map[string]string) ([]map[string]a
 		return steps, nil
 	}
 
-	items := contentItemsOf(m)
+	items, err := a.contentItemsOf(m, resolveFiles)
+	if err != nil {
+		return nil, err
+	}
 
 	if m.Role == frames.RoleAssistant {
 		var steps []map[string]any
@@ -354,13 +386,15 @@ func callArguments(raw json.RawMessage) (any, error) {
 	return arguments, nil
 }
 
-// contentItemsOf converts a message's content to Interactions content items.
-func contentItemsOf(m frames.Message) []map[string]any {
+// contentItemsOf converts a message's content to Interactions content items. A
+// file given by URL is inlined from the file resolver when the API cannot read
+// the URL and resolveFiles is set.
+func (a *Adapter) contentItemsOf(m frames.Message, resolveFiles bool) ([]map[string]any, error) {
 	if len(m.Content) == 0 {
 		if m.Text == "" {
-			return nil
+			return nil, nil
 		}
-		return []map[string]any{{keyType: keyText, keyText: m.Text}}
+		return []map[string]any{{keyType: keyText, keyText: m.Text}}, nil
 	}
 	var items []map[string]any
 	for _, p := range m.Content {
@@ -380,13 +414,23 @@ func contentItemsOf(m frames.Message) []map[string]any {
 		case frames.ContentPartFileBase64:
 			items = append(items, dataURLItem(p.File.FileData, p.File.MIMEType))
 		case frames.ContentPartFileURL:
-			// Passed by URL: no file resolver fetches it into the request.
-			items = append(items, map[string]any{
-				keyType: mediaType(p.File.MIMEType), keyMIMEType: p.File.MIMEType, keyURI: p.File.URL,
-			})
+			resolved := adapter.InlinedFile{PassThrough: true}
+			if resolveFiles {
+				var err error
+				if resolved, err = a.InlinedFileContent(a, &p.File); err != nil {
+					return nil, err
+				}
+			}
+			if resolved.PassThrough {
+				items = append(items, map[string]any{
+					keyType: mediaType(p.File.MIMEType), keyMIMEType: p.File.MIMEType, keyURI: p.File.URL,
+				})
+				continue
+			}
+			items = append(items, dataURLItem(resolved.DataURL, p.File.MIMEType))
 		}
 	}
-	return items
+	return items, nil
 }
 
 // insertThoughtSteps puts each stored signature, as a thought step, ahead of the

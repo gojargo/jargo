@@ -194,7 +194,7 @@ Deepgram Flux has no pronunciation markup.
 Register a handler by name, then advertise the tool on the context:
 
 ```go
-llm.RegisterFunction("get_order_status", func(ctx context.Context, p llm.FunctionCallParams) error {
+err := llm.RegisterFunction("get_order_status", func(ctx context.Context, p llm.FunctionCallParams) error {
     var in struct{ OrderID string `json:"order_id"` }
     if err := json.Unmarshal(p.Arguments, &in); err != nil {
         return err
@@ -207,6 +207,9 @@ llm.RegisterFunction("get_order_status", func(ctx context.Context, p llm.Functio
     }
     return p.Result(ctx, status, nil)
 })
+if err != nil {
+    return err // the name is reserved for a tool an extension adds
+}
 
 convo.SetTools([]frames.Tool{{
     Name:        "get_order_status",

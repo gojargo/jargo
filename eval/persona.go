@@ -59,7 +59,7 @@ const personaInstructionTemplate = "You are playing a person on a phone call wit
 // built on llm.Base is one.
 type PersonaLLM interface {
 	processor.Processor
-	RegisterFunction(name string, h llm.FunctionCallHandler, opts ...llm.RegisterOption)
+	RegisterFunction(name string, h llm.FunctionCallHandler, opts ...llm.RegisterOption) error
 }
 
 // Persona is the simulated caller: its instruction, its LLM, and the context it
@@ -152,6 +152,6 @@ func (p *Persona) Hear(event map[string]any) *frames.LLMContextFrame {
 // OnEndCall registers what happens when the persona calls end_call: handler is
 // run with the call's params, whose success and reason arguments are the
 // persona's own claim.
-func (p *Persona) OnEndCall(handler llm.FunctionCallHandler) {
-	p.llm.RegisterFunction(EndCallFunction, handler)
+func (p *Persona) OnEndCall(handler llm.FunctionCallHandler) error {
+	return p.llm.RegisterFunction(EndCallFunction, handler)
 }

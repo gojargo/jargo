@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/service/settings"
 )
 
 // What an application or a framework component appends follows the prompt
@@ -70,15 +71,24 @@ func TestTheComposedInstructionIsLoggedOnlyWhenItChanges(t *testing.T) {
 
 		svc := llm.New("FakeLLM", plainGenerator{})
 		svc.SetSystemInstruction("APP")
-		before := len(logs.lines("DEBUG", "composed system instruction"))
+		before := len(logs.lines("DEBUG", "System instruction composed"))
 
 		svc.AppendSystemInstruction("GUIDE")
 		syncTools(svc)
 		syncTools(svc)
 		svc.AppendSystemInstruction("MORE")
 
-		if got := len(logs.lines("DEBUG", "composed system instruction")) - before; got != 2 {
-			t.Errorf("the instruction was logged %d times, want once per change (2)", got)
+		composed := logs.lines("DEBUG", "System instruction composed")[before:]
+		if len(composed) != 2 {
+			t.Fatalf("the instruction was logged %d times, want once per change (2)", len(composed))
+		}
+		// The text handler quotes the message, so the joining blank line reads
+		// as escaped newlines.
+		if !strings.Contains(composed[0], `APP\n\nGUIDE`) {
+			t.Errorf("first composition logged %q, want it to carry APP then GUIDE", composed[0])
+		}
+		if !strings.Contains(composed[1], "MORE") {
+			t.Errorf("second composition logged %q, want it to carry MORE", composed[1])
 		}
 	})
 }
@@ -90,8 +100,10 @@ func TestTheCancelToolGuidanceFollowsWhatWasAppended(t *testing.T) {
 		svc := llm.New("FakeLLM", plainGenerator{})
 		svc.SetSystemInstruction("APP")
 		svc.AppendSystemInstruction("GUIDE")
-		svc.RegisterFunction("write_report", noop,
-			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+		if err := svc.RegisterFunction("write_report", noop,
+			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
 		syncTools(svc)
 
 		got := svc.SystemInstruction()
@@ -127,6 +139,29 @@ func TestTurnCompletionInstructionsFollowWhatWasAppended(t *testing.T) {
 		}
 		if n := strings.Count(got, "GUIDE"); n != 1 {
 			t.Errorf("what was appended appears %d times, want once", n)
+		}
+	})
+}
+
+// The settings hold the instruction in force: the base prompt the service was
+// built with, with what is composed onto it.
+func TestTheSettingsHoldTheComposedInstruction(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gen := &settingsGenerator{store: settings.LLM{SystemInstruction: settings.Set("APP")}}
+		svc := llm.New("FakeLLM", gen)
+		if got := svc.SystemInstruction(); got != "APP" {
+			t.Fatalf("SystemInstruction() = %q, want the base prompt from the settings", got)
+		}
+		svc.AppendSystemInstruction("GUIDE")
+
+		gen.mu.Lock()
+		held, _ := gen.store.SystemInstruction.Value()
+		gen.mu.Unlock()
+		if held != "APP\n\nGUIDE" {
+			t.Errorf("settings hold %q, want the composed instruction", held)
+		}
+		if got := svc.BaseSystemInstruction(); got != "APP" {
+			t.Errorf("BaseSystemInstruction() = %q, want APP", got)
 		}
 	})
 }

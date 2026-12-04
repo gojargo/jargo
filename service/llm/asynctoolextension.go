@@ -81,26 +81,28 @@ func (e *AsyncToolExtension) SystemInstruction() string {
 // can never drift from what is actually cancellable. A tool that never opted in
 // has no cancel tool at all, so there is nothing for the model to call against
 // it.
-func (e *AsyncToolExtension) BuiltinTools(registered map[string]FunctionCallRegistryItem) []ExtensionTool {
+func (e *AsyncToolExtension) BuiltinTools(registered FunctionCallRegistry) []ExtensionTool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.hasAsyncTools = false
-	for name, item := range registered {
+	for name, item := range registered.All() {
 		if !e.cancelToolNames[name] && !item.CancelOnInterruption {
 			e.hasAsyncTools = true
 			break
 		}
 	}
-	wanted := make(map[string]string)
-	for name, item := range registered {
+	// In the order the tools they cancel were registered.
+	type cancelTarget struct{ name, target string }
+	var wanted []cancelTarget
+	for name, item := range registered.All() {
 		if name != catchAllFunction && item.CancellableByLLM {
-			wanted[CancelToolName(name)] = name
+			wanted = append(wanted, cancelTarget{name: CancelToolName(name), target: name})
 		}
 	}
 	var tools []ExtensionTool
-	for _, name := range slices.Sorted(maps.Keys(wanted)) {
-		target := wanted[name]
-		if _, claimed := registered[name]; claimed && !e.cancelToolNames[name] {
+	for _, w := range wanted {
+		name, target := w.name, w.target
+		if _, claimed := registered.Get(name); claimed && !e.cancelToolNames[name] {
 			// Once per name: this runs before every inference, and the collision
 			// persists for as long as both tools are registered.
 			if !e.warnedCollisions[name] {

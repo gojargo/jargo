@@ -76,22 +76,22 @@ func NewLLMWithOptions(
 // newParams builds the request params shared by both generation paths from the
 // settings as they stand.
 func (s *LLMService) newParams(
-	convo *frames.LLMContext, opts adapter.Options,
+	ctx context.Context, convo *frames.LLMContext, opts adapter.Options,
 ) (sdk.MessageNewParams, error) {
-	return s.newParamsFrom(s.requestSettings(), convo, opts)
+	return s.newParamsFrom(ctx, s.requestSettings(), convo, opts)
 }
 
 // newParamsFrom builds the request params from rs: model, token cap, the
 // converted conversation, sampling controls and the system prompt.
 func (s *LLMService) newParamsFrom(
-	rs requestSettings, convo *frames.LLMContext, opts adapter.Options,
+	ctx context.Context, rs requestSettings, convo *frames.LLMContext, opts adapter.Options,
 ) (sdk.MessageNewParams, error) {
 	opts.EnablePromptCaching = rs.cachePrompt
 	opts.SystemPromptCacheTTL = rs.systemPromptCacheTTL
 	// A model without assistant-prefill support rejects a request whose message
 	// list ends with an assistant message; give it a trailing user turn.
 	opts.EnsureLastMessageIsUser = !supportsPrefill(rs.model)
-	p, err := s.adapter.LLMInvocationParams(convo, opts)
+	p, err := s.adapter.LLMInvocationParams(ctx, convo, opts)
 	if err != nil {
 		return sdk.MessageNewParams{}, err
 	}
@@ -201,7 +201,7 @@ func toUsage(u sdk.Usage) frames.LLMTokenUsage {
 func (s *LLMService) Generate(ctx context.Context, convo *frames.LLMContext, emit llm.Emit) error {
 	var acc sdk.Message
 	rs := s.requestSettings()
-	params, err := s.newParamsFrom(rs, convo, adapter.Options{SystemInstruction: s.SystemInstruction()})
+	params, err := s.newParamsFrom(ctx, rs, convo, adapter.Options{SystemInstruction: s.SystemInstruction()})
 	if err != nil {
 		return err
 	}
@@ -382,7 +382,7 @@ func (s *LLMService) timeEvent(ctx context.Context, event sdk.MessageStreamEvent
 // replayed as the matching Anthropic blocks.
 func (s *LLMService) GenerateWithTools(ctx context.Context, convo *frames.LLMContext, sink llm.Sink) error {
 	rs := s.requestSettings()
-	params, err := s.newParamsFrom(rs, convo, adapter.Options{SystemInstruction: s.SystemInstruction()})
+	params, err := s.newParamsFrom(ctx, rs, convo, adapter.Options{SystemInstruction: s.SystemInstruction()})
 	if err != nil {
 		return err
 	}
@@ -437,7 +437,7 @@ func (s *LLMService) RunInference(
 	// Built the way a streamed turn is, tools included: the API refuses a
 	// conversation holding tool_use or tool_result blocks without the tools.
 	rs := s.requestSettings()
-	params, err := s.newParamsFrom(rs, convo, adapter.Options{SystemInstruction: instruction})
+	params, err := s.newParamsFrom(ctx, rs, convo, adapter.Options{SystemInstruction: instruction})
 	if err != nil {
 		return "", err
 	}

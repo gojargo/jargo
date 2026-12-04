@@ -342,10 +342,11 @@ func newStubPersonaLLM() *stubPersonaLLM {
 	return s
 }
 
-func (s *stubPersonaLLM) RegisterFunction(name string, h llm.FunctionCallHandler, _ ...llm.RegisterOption) {
+func (s *stubPersonaLLM) RegisterFunction(name string, h llm.FunctionCallHandler, _ ...llm.RegisterOption) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.handlers[name] = h
+	return nil
 }
 
 func (s *stubPersonaLLM) handler(name string) llm.FunctionCallHandler {

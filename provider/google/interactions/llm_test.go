@@ -364,7 +364,9 @@ func TestFunctionCall(t *testing.T) {
 	))})
 	svc := makeService(api, Config{})
 	rec := newCallRecorder(1)
-	svc.RegisterFunction("get_weather", rec.handle)
+	if err := svc.RegisterFunction("get_weather", rec.handle); err != nil {
+		t.Fatal(err)
+	}
 
 	down, _ := runContext(t, svc, toolContext(), pipeline.Params{}, rec.done)
 
@@ -401,7 +403,9 @@ func TestParallelCallsSignedOnce(t *testing.T) {
 	))})
 	svc := makeService(api, Config{})
 	rec := newCallRecorder(2)
-	svc.RegisterFunction("get_weather", rec.handle)
+	if err := svc.RegisterFunction("get_weather", rec.handle); err != nil {
+		t.Fatal(err)
+	}
 
 	down, _ := runContext(t, svc, toolContext(), pipeline.Params{}, rec.done)
 

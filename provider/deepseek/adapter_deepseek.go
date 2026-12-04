@@ -12,6 +12,7 @@
 package deepseek
 
 import (
+	"context"
 	"maps"
 
 	"github.com/gojargo/jargo/frames"
@@ -40,9 +41,9 @@ var _ adapter.LLMAdapter[chat.Params, chat.Tool] = (*Adapter)(nil)
 // LLMInvocationParams converts the conversation and then adds the
 // reasoning_content DeepSeek requires on every assistant message.
 func (a *Adapter) LLMInvocationParams(
-	convo *frames.LLMContext, opts adapter.Options,
+	ctx context.Context, convo *frames.LLMContext, opts adapter.Options,
 ) (chat.Params, error) {
-	p, err := a.Adapter.LLMInvocationParams(convo, opts)
+	p, err := a.Adapter.LLMInvocationParams(ctx, convo, opts)
 	if err != nil {
 		return chat.Params{}, err
 	}

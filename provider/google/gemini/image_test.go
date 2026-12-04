@@ -26,7 +26,7 @@ func TestComplexMessageContentPreserved(t *testing.T) {
 			{Type: frames.ContentPartInputAudio, InputAudio: frames.ContentInputAudio{Data: wavHeader, Format: "wav"}},
 		}},
 	})
-	params, err := (&Adapter{}).LLMInvocationParams(c, adapter.Options{})
+	params, err := (&Adapter{}).LLMInvocationParams(t.Context(), c, adapter.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestImageURLBecomesFileData(t *testing.T) {
 	c.SetMessages([]frames.Message{
 		frames.CreateImageURLMessage(frames.RoleUser, "gs://bucket/a.jpg", ""),
 	})
-	params, err := (&Adapter{}).LLMInvocationParams(c, adapter.Options{})
+	params, err := (&Adapter{}).LLMInvocationParams(t.Context(), c, adapter.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

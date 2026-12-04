@@ -17,7 +17,7 @@ import (
 // did.
 func (s *LLMService) mustParams(t *testing.T, convo *frames.LLMContext) sdk.MessageNewParams {
 	t.Helper()
-	p, err := s.newParams(convo, adapter.Options{})
+	p, err := s.newParams(t.Context(), convo, adapter.Options{})
 	if err != nil {
 		t.Fatalf("newParams: %v", err)
 	}
@@ -156,7 +156,8 @@ func TestToUsageMapsFields(t *testing.T) {
 // cache would be written on every request and never read back, which costs more
 // than not caching at all.
 func TestNewParamsKeepsTheCachedPrefixStableAcrossRecall(t *testing.T) {
-	s := NewLLM(Config{})
+	on := true
+	s := NewLLM(Config{EnablePromptCaching: &on})
 	convo := frames.NewLLMContext("you are a companion")
 	convo.AddUserMessage("hi")
 
@@ -206,12 +207,13 @@ func TestNewParamsStillSendsRecall(t *testing.T) {
 // The instruction the service runs under is sent on every turn, so it is cached,
 // for as long as the service was configured to cache it.
 func TestNewParamsCachesTheSystemInstruction(t *testing.T) {
-	s := NewLLM(Config{SystemPromptCacheTTL: "1h"})
+	on := true
+	s := NewLLM(Config{EnablePromptCaching: &on, SystemPromptCacheTTL: "1h"})
 	s.SetSystemInstruction("You take coffee orders.")
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("hi")
 
-	params, err := s.newParams(convo, adapter.Options{SystemInstruction: s.SystemInstruction()})
+	params, err := s.newParams(t.Context(), convo, adapter.Options{SystemInstruction: s.SystemInstruction()})
 	if err != nil {
 		t.Fatalf("newParams: %v", err)
 	}

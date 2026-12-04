@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"runtime"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -26,11 +27,13 @@ func TestInterruptionCancelsACallDispatchedJustBefore(t *testing.T) {
 
 		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
 		ran := make(chan struct{}, 1)
-		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 			ran <- struct{}{}
 			tasks.Await(func() { <-ctx.Done() })
 			return nil
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 		canceled := make(chan []frames.FunctionCallFromLLM, 1)
 		svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.FunctionCallFromLLM) { canceled <- calls })
 
@@ -74,17 +77,22 @@ func TestFunctionUnregisteredBetweenQueueAndExecute(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{}, llm.WithSequentialFunctionCalls())
 		ran := make(chan string, 2)
-		svc.RegisterFunction("swap", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("swap", func(ctx context.Context, p llm.FunctionCallParams) error {
 			// A tool set swapped by an earlier call of the same response.
 			svc.UnregisterFunction("doomed_tool")
 			ran <- "swap"
 			return p.Result(ctx, "ok", nil)
-		})
-		svc.RegisterFunction("doomed_tool", func(ctx context.Context, p llm.FunctionCallParams) error {
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.RegisterFunction("doomed_tool", func(ctx context.Context, p llm.FunctionCallParams) error {
 			ran <- "doomed_tool"
 			return p.Result(ctx, "should not be called", nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
+		watch := watchCallFrames(svc)
 		ctx := context.Background()
 		if err := svc.Setup(ctx, processor.Setup{}); err != nil {
 			t.Fatal(err)
@@ -109,6 +117,131 @@ func TestFunctionUnregisteredBetweenQueueAndExecute(t *testing.T) {
 		case got := <-ran:
 			t.Fatalf("handler unregistered before its call started still ran: %s", got)
 		case <-time.After(200 * time.Millisecond):
+		}
+
+		// The doomed call still ends: announced, shown in progress, and answered
+		// as missing.
+		var doomed []string
+		var result string
+		for _, f := range watch.snapshot() {
+			switch fr := f.(type) {
+			case *frames.FunctionCallsStartedFrame:
+				if slices.ContainsFunc(fr.FunctionCalls, func(c frames.FunctionCallFromLLM) bool {
+					return c.ToolCallID == "call_2"
+				}) {
+					doomed = append(doomed, "started")
+				}
+			case *frames.FunctionCallInProgressFrame:
+				if fr.ToolCallID == "call_2" {
+					doomed = append(doomed, "in_progress")
+				}
+			case *frames.FunctionCallResultFrame:
+				if fr.ToolCallID == "call_2" {
+					doomed = append(doomed, "result")
+					result = fr.Result
+				}
+			}
+		}
+		if want := []string{"started", "in_progress", "result"}; !slices.Equal(doomed, want) {
+			t.Errorf("frames for the doomed call = %v, want %v", doomed, want)
+		}
+		if want := "The function `doomed_tool` is not currently available."; result != want {
+			t.Errorf("result = %q, want %q", result, want)
+		}
+	})
+}
+
+// TestACallCanceledByTeardownIsSettled checks a call canceled outside the
+// timeout and interruption paths, here by the service being cleaned up, is
+// settled once its handler stops: a result reported afterwards through a kept
+// callback is rejected rather than broadcast.
+func TestACallCanceledByTeardownIsSettled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := captureServiceLogs(t)
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+		kept := make(chan llm.FunctionCallParams, 1)
+		stopped := make(chan struct{})
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+			kept <- p
+			tasks.Await(func() { <-ctx.Done() })
+			close(stopped)
+			return ctx.Err()
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		ctx := context.Background()
+		if err := svc.Setup(ctx, processor.Setup{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.RunFunctionCalls(ctx, []frames.FunctionCallFromLLM{
+			{
+				FunctionName: "get_weather", ToolCallID: "call_1", Arguments: json.RawMessage(`{}`),
+				Context: frames.NewLLMContext(""),
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		p := <-kept
+		if err := svc.Cleanup(ctx); err != nil {
+			t.Fatal(err)
+		}
+		<-stopped
+		synctest.Wait()
+
+		_ = p.Result(ctx, "too late", nil)
+		if got := logs.lines("WARN", "already finished", "call_1"); len(got) != 1 {
+			t.Errorf("warnings about the late result = %q, want one: the call was not settled", got)
+		}
+	})
+}
+
+// TestCallsInFlightAreKeptInTheOrderTheyStarted checks the calls in flight are
+// listed and canceled in the order they started, and that two calls sharing a
+// tool_call_id are both tracked.
+func TestCallsInFlightAreKeptInTheOrderTheyStarted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+		if err := svc.RegisterFunction("wait", func(ctx context.Context, _ llm.FunctionCallParams) error {
+			tasks.Await(func() { <-ctx.Done() })
+			return ctx.Err()
+		}); err != nil {
+			t.Fatal(err)
+		}
+		canceled := make(chan []frames.FunctionCallFromLLM, 1)
+		svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.FunctionCallFromLLM) { canceled <- calls })
+
+		ctx := context.Background()
+		if err := svc.Setup(ctx, processor.Setup{}); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = svc.Cleanup(ctx) }()
+		convo := frames.NewLLMContext("")
+		for _, id := range []string{"call_b", "call_a", "call_a"} {
+			if err := svc.RunFunctionCalls(ctx, []frames.FunctionCallFromLLM{
+				{FunctionName: "wait", ToolCallID: id, Arguments: json.RawMessage(`{}`), Context: convo},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		synctest.Wait()
+
+		var running []string
+		for _, c := range svc.RunningFunctionCalls() {
+			running = append(running, c.ToolCallID)
+		}
+		if want := []string{"call_b", "call_a", "call_a"}; !slices.Equal(running, want) {
+			t.Errorf("running = %v, want %v", running, want)
+		}
+		if err := svc.ProcessFrame(ctx, frames.NewInterruptionFrame(), processor.Downstream); err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, c := range <-canceled {
+			ids = append(ids, c.ToolCallID)
+		}
+		if want := []string{"call_b", "call_a", "call_a"}; !slices.Equal(ids, want) {
+			t.Errorf("canceled = %v, want %v", ids, want)
 		}
 	})
 }

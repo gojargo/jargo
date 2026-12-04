@@ -77,7 +77,7 @@ func newInteractionsLLM(cfg InteractionsLLMConfig, host string, opts ...llm.Opti
 		location:  location(cfg.Location),
 		host:      host,
 	}
-	return interactions.NewShapedLLM("GoogleInteractionsVertexLLM", shaper, interactions.Config{
+	s := interactions.NewShapedLLM("GoogleInteractionsVertexLLM", shaper, interactions.Config{
 		Model:             cfg.Model,
 		MaxTokens:         cfg.MaxTokens,
 		Temperature:       cfg.Temperature,
@@ -93,6 +93,11 @@ func newInteractionsLLM(cfg InteractionsLLMConfig, host string, opts ...llm.Opti
 		RetryTimeout:      cfg.RetryTimeout,
 		Extra:             cfg.Extra,
 	}, opts...)
+	// Vertex reads gs:// URIs itself.
+	if a, ok := s.LLMAdapter().(*interactions.Adapter); ok {
+		a.Vertex = true
+	}
+	return s
 }
 
 // interactionsShaper addresses and authorizes the Interactions API the Vertex

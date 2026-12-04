@@ -118,7 +118,9 @@ func TestTheSameHandlerAdvertisedAgainIsLeftAlone(t *testing.T) {
 func TestAHandRegisteredHandlerIsNotRebound(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
-		svc.RegisterFunction("get_weather", markedHandler("by hand"))
+		if err := svc.RegisterFunction("get_weather", markedHandler("by hand")); err != nil {
+			t.Fatal(err)
+		}
 		ctx := context.Background()
 
 		buf, restore := captureDebug(t)

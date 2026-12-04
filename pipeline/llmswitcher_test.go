@@ -60,10 +60,11 @@ func (l *fakeLLM) SyncToolHandlers(_ context.Context, tools frames.ToolsSchema) 
 	}
 }
 
-func (l *fakeLLM) RegisterFunction(name string, _ llm.FunctionCallHandler, _ ...llm.RegisterOption) {
+func (l *fakeLLM) RegisterFunction(name string, _ llm.FunctionCallHandler, _ ...llm.RegisterOption) error {
 	l.mu.Lock()
 	l.registered = append(l.registered, name)
 	l.mu.Unlock()
+	return nil
 }
 
 func (l *fakeLLM) syncedTools() []string {
@@ -120,7 +121,10 @@ func TestLLMSwitcherRegistersOnEveryMember(t *testing.T) {
 			t.Fatalf("NewLLMSwitcher: %v", err)
 		}
 
-		sw.RegisterFunction("book_table", func(context.Context, llm.FunctionCallParams) error { return nil })
+		noop := func(context.Context, llm.FunctionCallParams) error { return nil }
+		if err := sw.RegisterFunction("book_table", noop); err != nil {
+			t.Fatal(err)
+		}
 
 		for _, l := range []*fakeLLM{a, b} {
 			got := l.registeredTools()

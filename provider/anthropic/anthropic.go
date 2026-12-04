@@ -72,8 +72,7 @@ type Config struct {
 	// default of two retries. Mid-stream failures are not retried.
 	MaxRetries int
 	// EnablePromptCaching caches the system prompt with an ephemeral cache
-	// breakpoint so repeated turns reuse it; nil defaults to true (jargo caches
-	// for latency). Set to false to disable caching.
+	// breakpoint so repeated turns reuse it; nil leaves caching off.
 	EnablePromptCaching *bool
 	// SystemPromptCacheTTL is how long the system prompt's cache entry lives
 	// when prompt caching is enabled: "5m" or "1h". Empty uses Anthropic's

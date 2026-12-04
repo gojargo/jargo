@@ -262,9 +262,6 @@ func NewWithConnector(name string, conn Connector, cfg Config, opts ...llm.Optio
 	// and function calls are traced from the frames it pushes.
 	s.Base = llm.New(name, s, append([]llm.Option{llm.WithContinuousGeneration(), llm.WithRealtimeTracing()}, opts...)...)
 	s.SetModel(cfg.Model)
-	// The configured instruction is the base prompt the base composes the
-	// instruction the session is set up with from.
-	s.SetSystemInstruction(cfg.Instructions)
 	s.audioPaused.Store(cfg.StartAudioPaused)
 	return s
 }
@@ -277,56 +274,48 @@ func (s *LLMService) Generate(context.Context, *frames.LLMContext, llm.Emit) err
 	return errNotGenerator
 }
 
-// ProcessFrame opens the session on StartFrame, forwards input audio to the
-// model, and tears the session down when the pipeline ends.
+// ProcessFrame hands every frame to the LLM base first, extensions included,
+// then sends the user's input to the model, answers the frames that steer the
+// session, and tears the session down when the pipeline ends. Every frame
+// travels on afterwards but the conversation and a toolset change. An EndFrame
+// arriving while the model answers is held until the answer is done.
 func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if end, ok := f.(*frames.EndFrame); ok && s.deferEnd(ctx, end) {
 		return nil
 	}
-	if in, ok := f.(frames.InputAudioFrame); ok && dir == processor.Downstream {
-		audio := in.AudioData()
-		// Only the processor bookkeeping runs here: the LLM base would forward
-		// the frame ahead of the audio being sent.
-		if err := s.Base.Base.ProcessFrame(ctx, f, dir); err != nil {
-			return err
-		}
-		s.sendAudio(ctx, audio.Audio, audio.SampleRate, audio.NumChannels)
-		return s.PushFrame(ctx, f, dir)
-	}
-	if _, ok := f.(*frames.LLMSetToolsFrame); ok {
-		// The Live API takes tools only at setup, and changing them while the
-		// session runs is not supported yet, so the frame stops here. Only the
-		// processor bookkeeping runs: the LLM base would forward it.
-		return s.Base.Base.ProcessFrame(ctx, f, dir)
-	}
-	if _, ok := f.(*frames.InterruptionFrame); ok {
-		// Before the interruption travels on, so whatever closes the response
-		// in progress reaches the processors after this one ahead of it.
-		s.handleInterruption(ctx)
-	}
-	if err := s.Base.ProcessFrame(ctx, f, dir); err != nil {
+	if err := s.ProcessServiceFrame(ctx, f, dir); err != nil {
 		return err
 	}
 	switch fr := f.(type) {
 	case *frames.LLMContextFrame:
 		// The conversation the session is part of: what it is seeded with, and
 		// the tool results it has gained since it was last reported. It stops
-		// here: the base holds a conversation back from a service generating
-		// continuously, and nothing past this service acts on it.
+		// here: nothing past this service acts on it.
 		if fr.Context != nil {
 			s.handleContext(ctx, fr.Context, dir)
 		}
 		return nil
+	case *frames.LLMSetToolsFrame:
+		// The Live API takes tools only at setup, and changing them while the
+		// session runs is not supported yet, so the frame stops here.
+		return nil
+	case frames.InputAudioFrame:
+		if dir == processor.Downstream {
+			audio := fr.AudioData()
+			s.sendAudio(ctx, audio.Audio, audio.SampleRate, audio.NumChannels)
+		}
+	case *frames.InterruptionFrame:
+		// Before the interruption travels on, so whatever closes the response
+		// in progress reaches the processors after this one ahead of it.
+		s.handleInterruption(ctx)
 	case *frames.LLMMessagesAppendFrame:
 		s.handleMessagesAppend(ctx, fr)
-		return nil
 	case *frames.EndFrame, *frames.CancelFrame:
 		s.stop(ctx)
-		return nil
 	default:
 		s.handleUserInput(ctx, f)
-		return nil
 	}
+	return s.PushFrame(ctx, f, dir)
 }
 
 // handleUserInput takes what the pipeline reports about the user: their turn
@@ -362,8 +351,11 @@ func (s *LLMService) Setup(ctx context.Context, setup processor.Setup) error {
 
 // Cleanup tears down the session and stops the connection task.
 func (s *LLMService) Cleanup(ctx context.Context) error {
+	// The base first, so the tool resources are released while the session is
+	// still there for them.
+	err := s.Base.Cleanup(ctx)
 	s.stop(ctx)
-	return s.Base.Cleanup(ctx)
+	return err
 }
 
 // stop closes the session for good: a session lost from now on is not opened
@@ -432,7 +424,7 @@ func (s *LLMService) connect(ctx context.Context) error {
 	s.cancel = cancel
 	s.mu.Unlock()
 
-	setup, err := s.setup()
+	setup, err := s.setup(ctx)
 	if err != nil {
 		cancel()
 		tasks.Await(func() { _ = conn.Close(websocket.StatusInternalError, "setup failed") })
@@ -487,7 +479,7 @@ func (s *LLMService) generationConfig() map[string]any {
 
 // setup is the initial session-configuration message, built from the settings
 // the service holds.
-func (s *LLMService) setup() (map[string]any, error) {
+func (s *LLMService) setup(ctx context.Context) (map[string]any, error) {
 	live := s.live
 	gen := s.generationConfig()
 
@@ -535,7 +527,7 @@ func (s *LLMService) setup() (map[string]any, error) {
 	// instruction configured on the service wins over the conversation's own
 	// prompt, and the conversation's tools win over the configured ones. The
 	// built-in tools ride along either way.
-	system, tools, err := s.sessionInstructionAndTools()
+	system, tools, err := s.sessionInstructionAndTools(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -608,14 +600,14 @@ func activityDetection(vad *VADParams) map[string]any {
 // sessionInstructionAndTools settles the system instruction and the tools a
 // session opens with. Without a conversation yet, they are the configured ones,
 // with the built-in tools added.
-func (s *LLMService) sessionInstructionAndTools() (string, []map[string]any, error) {
+func (s *LLMService) sessionInstructionAndTools(ctx context.Context) (string, []map[string]any, error) {
 	s.mu.Lock()
 	convo := s.convo
 	s.mu.Unlock()
 	if convo == nil {
 		return s.SystemInstruction(), s.adapter.ToProviderToolsFormat(s.adapter.WithBuiltins(s.cfg.Tools)), nil
 	}
-	params, err := s.sessionParams(convo)
+	params, err := s.sessionParams(ctx, convo)
 	if err != nil {
 		return "", nil, err
 	}
@@ -624,8 +616,8 @@ func (s *LLMService) sessionInstructionAndTools() (string, []map[string]any, err
 
 // sessionParams converts the conversation against what the service was
 // configured with.
-func (s *LLMService) sessionParams(convo *frames.LLMContext) (gemini.Params, error) {
-	return s.adapter.LLMInvocationParams(convo, adapter.Options{
+func (s *LLMService) sessionParams(ctx context.Context, convo *frames.LLMContext) (gemini.Params, error) {
+	return s.adapter.LLMInvocationParams(ctx, convo, adapter.Options{
 		SystemInstruction: s.SystemInstruction(),
 		ServiceTools:      s.cfg.Tools,
 	})
@@ -681,7 +673,7 @@ func (s *LLMService) handleContext(ctx context.Context, convo *frames.LLMContext
 	// adapter's to settle, and it still prefers the service's own when there is
 	// one. The session was set up before the pipeline started, so an
 	// instruction composed since then differs from it too.
-	params, err := s.sessionParams(convo)
+	params, err := s.sessionParams(ctx, convo)
 	if err != nil {
 		s.PushError(ctx, "gemini live: converting the conversation", err)
 		return
@@ -711,7 +703,7 @@ func (s *LLMService) handleContext(ctx context.Context, convo *frames.LLMContext
 	if len(params.Contents) == 0 && s.inferenceOnContextInitialization() {
 		// The base prompt, as the application set it, rather than everything
 		// composed onto it.
-		if base := s.live.SystemInstruction.Or(""); base != "" {
+		if base := s.BaseSystemInstruction(); base != "" {
 			slog.DebugContext(ctx, "no messages in the initial conversation; seeding it with the "+
 				"system instruction to have the bot answer", "service", s.Name())
 			convo.AddMessage(frames.Message{Role: frames.RoleDeveloper, Text: base})
@@ -784,7 +776,7 @@ func (s *LLMService) createInitialResponse(ctx context.Context, forReconnect boo
 		return
 	}
 
-	params, err := s.adapter.LLMInvocationParams(convo, adapter.Options{})
+	params, err := s.adapter.LLMInvocationParams(ctx, convo, adapter.Options{})
 	if err != nil {
 		s.PushError(ctx, "gemini live: converting the conversation", err)
 		return

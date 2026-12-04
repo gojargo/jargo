@@ -64,7 +64,7 @@ func contextOf(messages ...frames.Message) *frames.LLMContext {
 
 func params(t *testing.T, a *Adapter, convo *frames.LLMContext, opts adapter.Options) Params {
 	t.Helper()
-	p, err := a.LLMInvocationParams(convo, opts)
+	p, err := a.LLMInvocationParams(t.Context(), convo, opts)
 	if err != nil {
 		t.Fatalf("LLMInvocationParams: %v", err)
 	}

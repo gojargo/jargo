@@ -30,11 +30,11 @@ func TestStandardMessagesConvertedToGeminiFormat(t *testing.T) {
 	convo.AddUserMessage("Hello, how are you?")
 	convo.AddAssistantMessage("I'm doing well, thank you for asking!")
 
-	got, err := (&live.Adapter{}).LLMInvocationParams(convo, adapter.Options{})
+	got, err := (&live.Adapter{}).LLMInvocationParams(t.Context(), convo, adapter.Options{})
 	if err != nil {
 		t.Fatalf("live: %v", err)
 	}
-	want, err := (&gemini.Adapter{}).LLMInvocationParams(convo, adapter.Options{})
+	want, err := (&gemini.Adapter{}).LLMInvocationParams(t.Context(), convo, adapter.Options{})
 	if err != nil {
 		t.Fatalf("gemini: %v", err)
 	}
@@ -54,7 +54,7 @@ func TestLLMSpecificMessageFiltering(t *testing.T) {
 	convo.AddMessage(adapter.CreateLLMSpecificMessage(&gemini.Adapter{}, content("Gemini specific response")))
 	convo.AddMessage(adapter.CreateLLMSpecificMessage(&live.Adapter{}, content("Gemini Live specific response")))
 
-	params, err := (&live.Adapter{}).LLMInvocationParams(convo, adapter.Options{})
+	params, err := (&live.Adapter{}).LLMInvocationParams(t.Context(), convo, adapter.Options{})
 	if err != nil {
 		t.Fatalf("params: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestToolCallAndResultSummarizedAsText(t *testing.T) {
 	})
 	convo.AddToolResult(frames.ToolResult{ID: "call-1", Content: `{"conditions": "nice"}`})
 
-	params, err := (&live.Adapter{}).LLMInvocationParams(convo, adapter.Options{})
+	params, err := (&live.Adapter{}).LLMInvocationParams(t.Context(), convo, adapter.Options{})
 	if err != nil {
 		t.Fatalf("params: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestParallelToolCallsSummarizedTogether(t *testing.T) {
 		{ID: "call-2", Name: "get_restaurant", Args: json.RawMessage(`{}`)},
 	}})
 
-	params, err := (&live.Adapter{}).LLMInvocationParams(convo, adapter.Options{})
+	params, err := (&live.Adapter{}).LLMInvocationParams(t.Context(), convo, adapter.Options{})
 	if err != nil {
 		t.Fatalf("params: %v", err)
 	}
@@ -158,7 +158,7 @@ func TestTheSessionToolsAreSettledLikeARealtimeSessions(t *testing.T) {
 
 	declared := func(convo *frames.LLMContext, service frames.ToolsSchema) []string {
 		t.Helper()
-		params, err := a.LLMInvocationParams(convo, adapter.Options{ServiceTools: service})
+		params, err := a.LLMInvocationParams(t.Context(), convo, adapter.Options{ServiceTools: service})
 		if err != nil {
 			t.Fatalf("params: %v", err)
 		}

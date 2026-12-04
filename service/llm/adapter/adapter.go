@@ -14,6 +14,7 @@
 package adapter
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -21,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/gojargo/jargo/files"
 	"github.com/gojargo/jargo/frames"
 )
 
@@ -84,7 +86,7 @@ type LLMAdapter[P, T any] interface {
 	// LLMInvocationParams converts the conversation into what this provider's API
 	// takes. It returns a [ConversionError] for a conversation the provider has
 	// no representation for.
-	LLMInvocationParams(convo *frames.LLMContext, opts Options) (P, error)
+	LLMInvocationParams(ctx context.Context, convo *frames.LLMContext, opts Options) (P, error)
 	// ToProviderToolsFormat renders the advertised toolset in this provider's
 	// format, including the custom tools written for it and leaving out those
 	// written for another.
@@ -189,6 +191,9 @@ type Base struct {
 	// builtinOrder keeps the order they were added in, so a request carries them
 	// the same way twice running and a cached prompt prefix stays byte-identical.
 	builtinOrder []string
+	// fileResolver fetches and caches the file content conversion inlines; see
+	// SetFileResolver.
+	fileResolver *files.Resolver
 }
 
 // Builtin is a tool the LLM service implements itself.

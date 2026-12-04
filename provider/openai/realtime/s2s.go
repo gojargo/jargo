@@ -203,7 +203,6 @@ func NewWithConnector(name string, conn Connector, cfg Config, opts ...llm.Optio
 	// and function calls are traced from the frames it pushes.
 	s.Base = llm.New(name, s, append([]llm.Option{llm.WithContinuousGeneration(), llm.WithRealtimeTracing()}, opts...)...)
 	s.SetModel(cfg.Model)
-	s.SetSystemInstruction(cfg.Instructions)
 	s.audioPaused.Store(cfg.StartAudioPaused)
 	s.Events().Register(EventConversationItemCreated, false)
 	s.Events().Register(EventConversationItemUpdated, false)
@@ -218,55 +217,43 @@ func (s *LLMService) Generate(context.Context, *frames.LLMContext, llm.Emit) err
 	return errNotGenerator
 }
 
-// ProcessFrame opens the session on StartFrame, forwards input audio up to the
-// model, and tears the session down when the pipeline ends.
+// ProcessFrame hands every frame to the LLM base first, extensions included,
+// then sends input audio up to the model, answers the frames that steer the
+// session, and tears the session down when the pipeline ends. Every frame
+// travels on afterwards.
 //
 //nolint:cyclop // one case per frame the session answers
 func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
-	if in, ok := f.(frames.InputAudioFrame); ok && dir == processor.Downstream {
-		audio := in.AudioData()
-		// Only the processor bookkeeping runs here: the LLM base would forward
-		// the frame ahead of the audio being sent.
-		if err := s.Base.Base.ProcessFrame(ctx, f, dir); err != nil {
-			return err
-		}
-		if !s.audioPaused.Load() {
-			s.sendAudio(ctx, *audio)
-		}
-		return s.PushFrame(ctx, f, dir)
-	}
-	if _, ok := f.(*frames.InterruptionFrame); ok {
-		// Before the interruption travels on, so what closes the response in
-		// progress reaches the processors after this one ahead of it.
-		s.handleInterruption(ctx)
-	}
-	if err := s.Base.ProcessFrame(ctx, f, dir); err != nil {
+	if err := s.ProcessServiceFrame(ctx, f, dir); err != nil {
 		return err
 	}
 	switch fr := f.(type) {
-	case *frames.UserStoppedSpeakingFrame:
-		s.handleUserStoppedSpeaking(ctx)
-		return nil
-	case *frames.SpeechControlParamsFrame:
-		s.handleSpeechControlParams(fr)
-		return nil
-	case *frames.BotStoppedSpeakingFrame:
-		// The audio has played out, so there is no longer an item an
-		// interruption would cut back.
-		s.mu.Lock()
-		s.audioResp = nil
-		s.mu.Unlock()
-		return nil
 	case *frames.LLMContextFrame:
 		// The conversation the session is part of: the toolset it advertises, and
 		// the tool results it has gained since it was last reported.
 		if fr.Context != nil {
 			s.handleContext(ctx, fr.Context, dir)
 		}
-		return s.PushFrame(ctx, f, dir)
+	case frames.InputAudioFrame:
+		if dir == processor.Downstream && !s.audioPaused.Load() {
+			s.sendAudio(ctx, *fr.AudioData())
+		}
+	case *frames.InterruptionFrame:
+		// Before the interruption travels on, so what closes the response in
+		// progress reaches the processors after this one ahead of it.
+		s.handleInterruption(ctx)
+	case *frames.UserStoppedSpeakingFrame:
+		s.handleUserStoppedSpeaking(ctx)
+	case *frames.BotStoppedSpeakingFrame:
+		// The audio has played out, so there is no longer an item an
+		// interruption would cut back.
+		s.mu.Lock()
+		s.audioResp = nil
+		s.mu.Unlock()
+	case *frames.SpeechControlParamsFrame:
+		s.handleSpeechControlParams(fr)
 	case *frames.LLMMessagesAppendFrame:
 		s.handleMessagesAppend(ctx, fr)
-		return nil
 	case *frames.LLMSetToolsFrame:
 		// The toolset changed mid-conversation. A text LLM would pick this up on
 		// its next run; this model is generating continuously, so the session is
@@ -276,20 +263,20 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 		// turn.
 		s.SyncToolHandlers(ctx, fr.Tools)
 		s.sendSessionUpdate(ctx)
-		return nil
 	case *frames.EndFrame, *frames.CancelFrame:
 		s.disconnect(ctx)
-		return nil
-	default:
-		return nil
 	}
+	return s.PushFrame(ctx, f, dir)
 }
 
 // Cleanup tears down the session and stops the receive task.
 func (s *LLMService) Cleanup(ctx context.Context) error {
+	// The base first, so the tool resources are released while the session is
+	// still there for them.
+	err := s.Base.Cleanup(ctx)
 	s.disconnect(ctx)
 	s.closeResampler()
-	return s.Base.Cleanup(ctx)
+	return err
 }
 
 // Setup sets the service up and opens the session, ahead of the pipeline
@@ -351,7 +338,7 @@ func (s *LLMService) sendSessionUpdate(ctx context.Context) {
 	convo := s.convo
 	s.mu.Unlock()
 	if convo != nil {
-		params, err := s.adapter.LLMInvocationParams(convo, adapter.Options{
+		params, err := s.adapter.LLMInvocationParams(ctx, convo, adapter.Options{
 			SystemInstruction: s.SystemInstruction(),
 			ServiceTools:      sp.Tools,
 		})
@@ -628,7 +615,7 @@ func (s *LLMService) createResponse(ctx context.Context) {
 	}
 
 	if setup {
-		params, err := s.adapter.LLMInvocationParams(convo, adapter.Options{})
+		params, err := s.adapter.LLMInvocationParams(ctx, convo, adapter.Options{})
 		if err != nil {
 			s.PushError(ctx, "openai realtime: converting the conversation", err)
 			return

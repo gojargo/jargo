@@ -131,25 +131,14 @@ func (s *LLMService) Generate(context.Context, *frames.LLMContext, llm.Emit) err
 	return errNotGenerator
 }
 
-// ProcessFrame opens the session on StartFrame, forwards input audio up to the
-// model, and tears the session down when the pipeline ends.
+// ProcessFrame hands every frame to the LLM base first, extensions included,
+// then opens the session on StartFrame, sends input audio up to the model,
+// answers the frames that steer the session, and tears the session down when
+// the pipeline ends. Every frame travels on afterwards.
 //
-// Every frame but the input audio is forwarded by the LLM base, which handles it
-// first, so the work done here is the session's side of it and nothing is pushed
-// a second time. The exception is the conversation, which the base holds back
-// from a service that generates continuously.
+//nolint:cyclop // one case per frame the session answers
 func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
-	if in, ok := f.(frames.InputAudioFrame); ok && dir == processor.Downstream {
-		audio := in.AudioData()
-		// The model consumes the audio, so it does not travel on. Only the
-		// processor bookkeeping runs: the LLM base would forward it.
-		if err := s.Base.Base.ProcessFrame(ctx, f, dir); err != nil {
-			return err
-		}
-		s.sendAudio(ctx, audio.Audio)
-		return nil
-	}
-	if err := s.Base.ProcessFrame(ctx, f, dir); err != nil {
+	if err := s.ProcessServiceFrame(ctx, f, dir); err != nil {
 		return err
 	}
 	switch fr := f.(type) {
@@ -157,26 +146,25 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 		if err := s.connect(ctx); err != nil {
 			s.PushError(ctx, "xai realtime connect failed", err)
 		}
-		return nil
-	case *frames.InterruptionFrame:
-		s.handleInterruption(ctx)
-		return nil
-	case *frames.UserStoppedSpeakingFrame:
-		// Under manual turn detection the pipeline decides where the turn ends,
-		// so the input buffer is committed and a response asked for here. With
-		// server VAD on the session does both for itself.
-		s.handleUserStoppedSpeaking(ctx)
-		return nil
 	case *frames.LLMContextFrame:
 		// The conversation the session is part of: the toolset it advertises, and
 		// the tool results it has gained since it was last reported.
 		if fr.Context != nil {
 			s.handleContext(ctx, fr.Context, dir)
 		}
-		return s.PushFrame(ctx, f, dir)
+	case frames.InputAudioFrame:
+		if dir == processor.Downstream {
+			s.sendAudio(ctx, fr.AudioData().Audio)
+		}
+	case *frames.InterruptionFrame:
+		s.handleInterruption(ctx)
+	case *frames.UserStoppedSpeakingFrame:
+		// Under manual turn detection the pipeline decides where the turn ends,
+		// so the input buffer is committed and a response asked for here. With
+		// server VAD on the session does both for itself.
+		s.handleUserStoppedSpeaking(ctx)
 	case *frames.LLMMessagesAppendFrame:
 		s.handleMessagesAppend(ctx, fr)
-		return nil
 	case *frames.LLMSetToolsFrame:
 		// The toolset changed mid-conversation. A text LLM would pick this up on
 		// its next run; this model is generating continuously, so tell it now.
@@ -185,21 +173,19 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 		// service does not get one per turn.
 		s.syncTools(fr.Tools.Standard)
 		s.SyncToolHandlers(ctx, fr.Tools)
-		return nil
 	case *frames.EndFrame, *frames.CancelFrame:
 		s.disconnect(ctx)
-		return nil
-	default:
-		// A tool-choice change reaches no session control: the model always
-		// decides for itself whether to call something.
-		return nil
 	}
+	return s.PushFrame(ctx, f, dir)
 }
 
 // Cleanup tears down the session and stops the receive task.
 func (s *LLMService) Cleanup(ctx context.Context) error {
+	// The base first, so the tool resources are released while the session is
+	// still there for them.
+	err := s.Base.Cleanup(ctx)
 	s.disconnect(ctx)
-	return s.Base.Cleanup(ctx)
+	return err
 }
 
 // connect dials the Realtime WebSocket and starts the receive task. The

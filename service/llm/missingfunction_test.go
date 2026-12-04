@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/service/llm"
 )
@@ -84,6 +85,37 @@ func runConvo(t *testing.T, svc *llm.Base, convo *frames.LLMContext, want []stri
 	return waitForKinds(t, run.watch, want)
 }
 
+// TestMissingFunctionCallEmitsTerminalResult checks a call to a function with
+// no handler is still answered: it is announced, shown in progress and given
+// the missing-function result. The tool was never advertised, so the model made
+// it up and that is warned about when the call is queued; the warning for a
+// handler removed between queueing and running is not logged on top.
+func TestMissingFunctionCallEmitsTerminalResult(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := captureServiceLogs(t)
+		svc := llm.New("FakeToolLLM", newFixedCallGen("missing_tool", "call_1", `{"query":"weather"}`))
+
+		got := runConvo(t, svc, toolConvo("unrelated"), []string{"started", "in_progress", "result"})
+
+		if p, ok := got[1].(*frames.FunctionCallInProgressFrame); !ok || p.FunctionName != "missing_tool" {
+			t.Errorf("in-progress frame = %#v, want one for missing_tool", got[1])
+		}
+		r, ok := got[2].(*frames.FunctionCallResultFrame)
+		if !ok {
+			t.Fatalf("last frame = %T, want a FunctionCallResultFrame", got[2])
+		}
+		if want := "The function `missing_tool` is not currently available."; r.Result != want {
+			t.Errorf("result = %q, want %q", r.Result, want)
+		}
+		if got := logs.lines("WARN", "not in the advertised", "missing_tool"); len(got) != 1 {
+			t.Errorf("warnings at queue time = %q, want one", got)
+		}
+		if got := logs.lines("WARN", "unregistered between being queued and running"); len(got) != 0 {
+			t.Errorf("the missing function was logged again when it ran: %q", got)
+		}
+	})
+}
+
 // A tool the model was offered but has no handler is the developer's mistake,
 // and is logged as an error naming it.
 func TestAMissingAdvertisedFunctionIsLoggedAsAnError(t *testing.T) {
@@ -120,14 +152,41 @@ func TestAMissingUnadvertisedFunctionIsLoggedAsAWarning(t *testing.T) {
 	})
 }
 
+// A call made with no conversation, as RunFunctionCalls allows, advertises no
+// tool: it is logged as the model's, and answered as missing.
+func TestAMissingFunctionCalledWithoutAConversationIsLoggedAsAWarning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := captureServiceLogs(t)
+		svc := llm.New("FakeToolLLM", passingGen{})
+		ctx := context.Background()
+		if err := svc.Setup(ctx, processor.Setup{}); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = svc.Cleanup(ctx) }()
+
+		if err := svc.RunFunctionCalls(ctx, []frames.FunctionCallFromLLM{
+			{FunctionName: "never_advertised", ToolCallID: "call_1", Arguments: json.RawMessage(`{}`)},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+
+		if got := logs.lines("WARN", "not in the advertised", "never_advertised"); len(got) != 1 {
+			t.Errorf("warnings naming the tool = %q, want one", got)
+		}
+	})
+}
+
 // A catch-all handler claims every call, so neither log is written.
 func TestACatchAllHandlerSilencesTheMissingFunctionLogs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logs := captureServiceLogs(t)
 		svc := llm.New("FakeToolLLM", newFixedCallGen("anything", "call_1", `{}`))
-		svc.RegisterFunction("", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("", func(ctx context.Context, p llm.FunctionCallParams) error {
 			return p.Result(ctx, "handled", nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		runConvo(t, svc, toolConvo("unrelated"), []string{"started", "in_progress", "result"})
 
@@ -171,9 +230,11 @@ func TestTheCancelToolLetsTheUserMuteEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cancel := llm.CancelToolName("async_tool")
 		svc := llm.New("FakeToolLLM", newFixedCallGen(cancel, "cancel_1", `{"tool_call_id":"call_1"}`))
-		svc.RegisterFunction("async_tool", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("async_tool", func(ctx context.Context, p llm.FunctionCallParams) error {
 			return p.Result(ctx, "done", nil)
-		}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+		}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
 		syncTools(svc)
 
 		run := startCalls(t, svc)
@@ -201,13 +262,15 @@ func TestTheCancelToolLetsTheUserMuteEnd(t *testing.T) {
 func TestIntermediateResultsLetTheUserMuteEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeToolLLM", newFixedCallGen("async_tool", "call_1", `{}`))
-		svc.RegisterFunction("async_tool", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("async_tool", func(ctx context.Context, p llm.FunctionCallParams) error {
 			notFinal := false
 			if err := p.Result(ctx, "working", &frames.FunctionCallResultProperties{IsFinal: &notFinal}); err != nil {
 				return err
 			}
 			return p.Result(ctx, "done", nil)
-		}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+		}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
 
 		got := runConvo(t, svc, toolConvo("async_tool"), []string{
 			"started", "in_progress", "work_started", "result", "result", "work_finished",

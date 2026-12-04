@@ -44,7 +44,7 @@ var (
 type LLM interface {
 	processor.Processor
 	flows.Inferencer
-	RegisterFunction(name string, h llm.FunctionCallHandler, opts ...llm.RegisterOption)
+	RegisterFunction(name string, h llm.FunctionCallHandler, opts ...llm.RegisterOption) error
 }
 
 // providerConfig is how one provider is built.

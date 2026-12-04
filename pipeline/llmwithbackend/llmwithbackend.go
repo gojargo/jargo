@@ -165,7 +165,7 @@ func New(cfg Config) (*LLMWithBackend, error) {
 	}
 	tools := connector.Tools()
 	for _, tool := range tools {
-		if _, ok := tool.Handler.(llm.FunctionCallHandler); !ok {
+		if _, ok := llm.ToolHandler(tool); !ok {
 			return nil, fmt.Errorf("%w: %s", ErrToolWithoutHandler, tool.Name)
 		}
 	}
@@ -175,7 +175,9 @@ func New(cfg Config) (*LLMWithBackend, error) {
 	}
 	procs := []processor.Processor{frontend}
 	if predictive := cfg.PredictiveDelegation; predictive != nil {
-		predictive.bind(gated, connector)
+		if err := predictive.bind(gated, connector); err != nil {
+			return nil, err
+		}
 		procs = []processor.Processor{predictive, frontend}
 	}
 	return &LLMWithBackend{

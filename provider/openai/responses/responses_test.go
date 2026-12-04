@@ -21,7 +21,7 @@ import (
 // mustRequest builds a request and fails the test if the conversion did.
 func mustRequest(t *testing.T, cfg Config, convo *frames.LLMContext) request {
 	t.Helper()
-	req, err := cfg.newRequest(&Adapter{}, convo, adapter.Options{}, false)
+	req, err := cfg.newRequest(t.Context(), &Adapter{}, convo, adapter.Options{}, false)
 	if err != nil {
 		t.Fatalf("newRequest: %v", err)
 	}

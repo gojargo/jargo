@@ -19,7 +19,9 @@ import (
 func TestATimeoutSettlesACallWithNoTaskLeftToCancel(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := New("FakeLLM", generatorFunc(func(context.Context, *frames.LLMContext, Emit) error { return nil }))
-		svc.RegisterFunction("quick", func(context.Context, FunctionCallParams) error { return nil })
+		if err := svc.RegisterFunction("quick", func(context.Context, FunctionCallParams) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
 
 		var (
 			mu     sync.Mutex

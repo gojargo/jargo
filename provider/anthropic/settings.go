@@ -1,10 +1,14 @@
 package anthropic
 
 import (
+	"context"
+	"log/slog"
 	"maps"
 
 	sdk "github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/packages/param"
+	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/settings"
 )
 
@@ -51,7 +55,7 @@ func newLLMSettings(cfg Config) *LLMSettings {
 	if cfg.TopK != nil {
 		s.TopK = settings.Set(int(*cfg.TopK))
 	}
-	s.EnablePromptCaching = settings.Set(true)
+	s.EnablePromptCaching = settings.Set(false)
 	if cfg.EnablePromptCaching != nil {
 		s.EnablePromptCaching = settings.Set(*cfg.EnablePromptCaching)
 	}
@@ -73,6 +77,24 @@ func newLLMSettings(cfg Config) *LLMSettings {
 // Settings returns the service's runtime-updatable settings, implementing
 // llm.SettingsHolder.
 func (s *LLMService) Settings() any { return s.live }
+
+// ProcessFrame handles an LLMEnablePromptCachingFrame, which turns prompt
+// caching on or off, and leaves every other frame to the LLM base.
+func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	fr, ok := f.(*frames.LLMEnablePromptCachingFrame)
+	if !ok {
+		return s.Base.ProcessFrame(ctx, f, dir)
+	}
+	// The LLM base processes it as it does every frame, extensions included,
+	// but does not forward it: it stops here.
+	if err := s.ProcessServiceFrame(ctx, f, dir); err != nil {
+		return err
+	}
+	slog.DebugContext(ctx, "setting enable prompt caching", "enable", fr.Enable, "service", s.Name())
+	delta := &LLMSettings{EnablePromptCaching: settings.Set(fr.Enable)}
+	_, err := s.ApplySettingsUpdate(ctx, frames.NewLLMUpdateSettingsFrame(delta))
+	return err
+}
 
 // requestSettings is what one request is built from: the settings as they
 // stand, read whole and put in the SDK's terms.
@@ -112,7 +134,7 @@ func (s *LLMService) requestSettings() requestSettings {
 			rs.thinking, rs.thinkingSet = thinkingParam(t)
 		}
 		rs.effort = l.Effort.Or("")
-		rs.cachePrompt = l.EnablePromptCaching.Or(true)
+		rs.cachePrompt = l.EnablePromptCaching.Or(false)
 		rs.systemPromptCacheTTL = l.SystemPromptCacheTTL.Or("")
 		rs.extra = maps.Clone(l.Extra)
 	})

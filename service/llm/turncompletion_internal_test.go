@@ -43,7 +43,8 @@ func newReader(cfg UserTurnCompletionConfig) *reader {
 			r.record(build(), processor.Downstream)
 			r.record(build(), processor.Upstream)
 			return nil
-		})
+		},
+		nil)
 	return r
 }
 
@@ -839,4 +840,108 @@ func TestTurnCompletionComposesAfterTheAppendedGuide(t *testing.T) {
 			t.Errorf("SystemInstruction() = %q, want APP, GUIDE once, then the protocol", composed)
 		}
 	})
+}
+
+// The deprecated settings still switch the turn-completion extension on and
+// off, with a warning.
+func TestTheFlagAttachesAndDetachesTheExtension(t *testing.T) {
+	svc := plainService("You are a helpful assistant.")
+
+	var on settings.LLM
+	on.FilterIncompleteUserTurns = settings.Set(true) //nolint:staticcheck // the deprecated setting under test
+	logged := captureLog(t, func() {
+		if err := updateLLMSettings(t, svc, &on); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(logged, "deprecated") {
+		t.Error("setting the deprecated flag did not warn")
+	}
+	if extensions := svc.Extensions(); len(extensions) == 0 {
+		t.Fatal("no extension attached")
+	} else if _, ok := extensions[0].(*TurnCompletionExtension); !ok {
+		t.Fatalf("the closest extension is %T, want the turn-completion extension", extensions[0])
+	}
+	if !strings.Contains(svc.SystemInstruction(), UserTurnCompletionInstructions) {
+		t.Error("the protocol was not composed on")
+	}
+
+	var off settings.LLM
+	off.FilterIncompleteUserTurns = settings.Set(false) //nolint:staticcheck // the deprecated setting under test
+	logged = captureLog(t, func() {
+		if err := updateLLMSettings(t, svc, &off); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(logged, "deprecated") {
+		t.Error("clearing the deprecated flag did not warn")
+	}
+	if _, ok := GetExtension[*TurnCompletionExtension](svc); ok {
+		t.Error("the turn-completion extension is still attached")
+	}
+	if got := svc.SystemInstruction(); got != "You are a helpful assistant." {
+		t.Errorf("SystemInstruction() = %q, want the base prompt restored", got)
+	}
+	// The base prompt is the single source of truth composition rebuilds from.
+	if got := svc.BaseSystemInstruction(); got != "You are a helpful assistant." {
+		t.Errorf("BaseSystemInstruction() = %q, want it retained", got)
+	}
+}
+
+func TestDisableTurnCompletionRestoresNone(t *testing.T) {
+	svc := plainService("")
+
+	var on settings.LLM
+	on.FilterIncompleteUserTurns = settings.Set(true) //nolint:staticcheck // the deprecated setting under test
+	_ = updateLLMSettings(t, svc, &on)
+	if got := svc.SystemInstruction(); got != UserTurnCompletionInstructions {
+		t.Fatalf("SystemInstruction() = %q, want the protocol alone", got)
+	}
+	var off settings.LLM
+	off.FilterIncompleteUserTurns = settings.Set(false) //nolint:staticcheck // the deprecated setting under test
+	_ = updateLLMSettings(t, svc, &off)
+
+	if v := svc.setting("system_instruction"); v != nil {
+		t.Errorf("settings hold system_instruction %q, want none", v)
+	}
+}
+
+func TestTheConfigFieldReconfiguresTheExtension(t *testing.T) {
+	svc := plainService("Base prompt.")
+	extension := enableTurnCompletion(t, svc, UserTurnCompletionConfig{})
+
+	custom := UserTurnCompletionConfig{Instructions: "Custom turn instructions."}
+	var delta settings.LLM
+	delta.UserTurnCompletionConfig = settings.Set[any](custom) //nolint:staticcheck // the deprecated setting under test
+	logged := captureLog(t, func() {
+		if err := updateLLMSettings(t, svc, &delta); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(logged, "deprecated") {
+		t.Error("setting the deprecated configuration did not warn")
+	}
+	if got := extension.Config(); got != custom {
+		t.Errorf("config = %+v, want the one the update carried", got)
+	}
+	if got := svc.SystemInstruction(); got != "Base prompt.\n\nCustom turn instructions." {
+		t.Errorf("SystemInstruction() = %q, want the custom instructions composed on", got)
+	}
+}
+
+// Given at construction, the deprecated setting only warns: the user turn
+// strategy is what switches turn completion on, over a settings update.
+func TestTheFlagAtConstructionWarnsAndHasNoEffect(t *testing.T) {
+	gen := &extensionGen{}
+	gen.settings.FilterIncompleteUserTurns = settings.Set(true) //nolint:staticcheck // the deprecated setting under test
+	var svc *Base
+	logged := captureLog(t, func() { svc = New("FakeLLM", gen) })
+
+	if !strings.Contains(logged, "filter_incomplete_user_turns is deprecated") ||
+		!strings.Contains(logged, "no effect here") {
+		t.Errorf("construction logged %q, want the deprecation warning", logged)
+	}
+	if _, ok := GetExtension[*TurnCompletionExtension](svc); ok {
+		t.Error("the setting at construction attached the extension")
+	}
 }

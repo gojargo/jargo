@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -36,6 +36,10 @@ var (
 	// the same type already. A service holds one of each type.
 	ErrDuplicateExtension = errors.New("the service holds one extension of each type; if you need a " +
 		"parameterized extension twice, make a type of its own for the second")
+	// ErrReservedToolName is returned by RegisterFunction for the name of a
+	// tool an extension adds: once an extension's tool is added, its name is
+	// reserved.
+	ErrReservedToolName = errors.New("is a reserved built-in tool name and cannot be registered by user code")
 	// ErrExtensionAttachedElsewhere is returned when another service holds the
 	// extension already. An extension belongs to one service.
 	ErrExtensionAttachedElsewhere = errors.New("the extension belongs to another service already, and an " +
@@ -64,6 +68,34 @@ type FunctionCallRegistryItem struct {
 	// carried it, which is dropped again once the tool stops being advertised.
 	AutoRegistered bool
 }
+
+// FunctionCallRegistry is the registry as an extension's BuiltinTools sees it:
+// the registered tools by name, in the order they were registered. The empty
+// name keys a catch-all handler.
+type FunctionCallRegistry struct {
+	names []string
+	items map[string]FunctionCallRegistryItem
+}
+
+// Get returns the tool registered under name, and whether there is one.
+func (r FunctionCallRegistry) Get(name string) (FunctionCallRegistryItem, bool) {
+	item, ok := r.items[name]
+	return item, ok
+}
+
+// All yields the registered tools by name, in the order they were registered.
+func (r FunctionCallRegistry) All() iter.Seq2[string, FunctionCallRegistryItem] {
+	return func(yield func(string, FunctionCallRegistryItem) bool) {
+		for _, name := range r.names {
+			if !yield(name, r.items[name]) {
+				return
+			}
+		}
+	}
+}
+
+// Len is how many tools are registered.
+func (r FunctionCallRegistry) Len() int { return len(r.names) }
 
 // registryView is the registry entry as an extension sees it.
 func registryView(item registryItem) FunctionCallRegistryItem {
@@ -200,17 +232,19 @@ func (b *Base) attachInitialExtensions() {
 	// Every service has one: it contributes nothing until an async tool is
 	// registered.
 	if err := b.attachExtension(NewAsyncToolExtension()); err != nil {
-		slog.Error("attaching the async-tool extension failed", "service", b.Name(), "error", err)
+		panic(fmt.Sprintf("llm: %s: %v", b.Name(), err)) //nolint:forbidigo // a mistake in the program
 	}
+	// A misconfigured extension stops the service being built: it is a
+	// mistake in the application, not something to run degraded with.
 	for _, entry := range initial {
 		extension, ok := buildLLMExtension(entry)
 		if !ok {
-			slog.Error("an extension in the settings is not an LLM extension; ignoring it",
-				"service", b.Name(), "type", fmt.Sprintf("%T", entry))
-			continue
+			//nolint:forbidigo // a mistake in the program, refused where it is made
+			panic(fmt.Sprintf("llm: %s: an extension in the settings is not an LLM extension: %T",
+				b.Name(), entry))
 		}
 		if err := b.attachExtension(extension); err != nil {
-			slog.Error("attaching an extension failed", "service", b.Name(), "error", err)
+			panic(fmt.Sprintf("llm: %s: %v", b.Name(), err)) //nolint:forbidigo // a mistake in the program
 		}
 	}
 }
@@ -241,9 +275,9 @@ func (b *Base) wireExtension(ctx context.Context, extension Extension) error {
 	}
 	b.extensionsMu.RLock()
 	setup := *b.extensionSetup
-	metadata := make([]frames.Frame, 0, len(b.metadataFrames))
-	for _, md := range b.metadataFrames {
-		metadata = append(metadata, md)
+	metadata := make([]frames.Frame, 0, len(b.metadataOrder))
+	for _, kind := range b.metadataOrder {
+		metadata = append(metadata, b.metadataFrames[kind])
 	}
 	b.extensionsMu.RUnlock()
 
@@ -256,6 +290,9 @@ func (b *Base) wireExtension(ctx context.Context, extension Extension) error {
 		},
 		func(ctx context.Context, build func() frames.Frame) error {
 			return b.broadcastThroughExtensions(ctx, build, b.extensionsOutside(extension))
+		},
+		func(ctx context.Context, calls []frames.FunctionCallFromLLM) error {
+			return b.runFunctionCallsThroughExtensions(ctx, calls, b.extensionsOutside(extension))
 		},
 	)
 	for _, md := range metadata {
@@ -358,6 +395,43 @@ func (b *Base) pushPastExtensions(ctx context.Context, f frames.Frame, dir proce
 	return nil
 }
 
+// filterFunctionCallsThroughExtensions runs function calls through the given
+// extensions and returns the ones that come out. The extensions filter them in
+// the order given, as they do an outgoing frame: the one "closest" to the
+// service first.
+func filterFunctionCallsThroughExtensions(
+	ctx context.Context, calls []frames.FunctionCallFromLLM, extensions []Extension,
+) ([]frames.FunctionCallFromLLM, error) {
+	for _, extension := range extensions {
+		if len(calls) == 0 {
+			return nil, nil
+		}
+		filtered, err := extension.FilterFunctionCalls(ctx, calls)
+		if err != nil {
+			return nil, err
+		}
+		calls = filtered
+	}
+	return calls, nil
+}
+
+// runFunctionCallsThroughExtensions runs function calls through the given
+// extensions and runs the ones that come out.
+func (b *Base) runFunctionCallsThroughExtensions(
+	ctx context.Context, calls []frames.FunctionCallFromLLM, extensions []Extension,
+) error {
+	calls, err := filterFunctionCallsThroughExtensions(ctx, calls, extensions)
+	if err != nil {
+		return err
+	}
+	launch, err := b.announceFunctionCalls(ctx, calls)
+	if err != nil {
+		return err
+	}
+	launch()
+	return nil
+}
+
 // processThroughExtensions hands an incoming frame to the extensions from the
 // outside in: the one "farthest" from the service processes it first. Each one
 // has then seen the frame before it filters anything produced in reaction to
@@ -368,7 +442,11 @@ func (b *Base) processThroughExtensions(ctx context.Context, f frames.Frame, dir
 		if b.metadataFrames == nil {
 			b.metadataFrames = make(map[reflect.Type]frames.ServiceMetadata)
 		}
-		b.metadataFrames[reflect.TypeOf(md)] = md
+		kind := reflect.TypeOf(md)
+		if _, seen := b.metadataFrames[kind]; !seen {
+			b.metadataOrder = append(b.metadataOrder, kind)
+		}
+		b.metadataFrames[kind] = md
 	}
 	extensions := slices.Clone(b.extensions)
 	b.extensionsMu.Unlock()
@@ -471,12 +549,15 @@ func sameEntry(a, b any) bool {
 }
 
 // registeredTools is the registry as the extensions see it.
-func (b *Base) registeredTools() map[string]FunctionCallRegistryItem {
+func (b *Base) registeredTools() FunctionCallRegistry {
 	b.handlersMu.RLock()
 	defer b.handlersMu.RUnlock()
-	registered := make(map[string]FunctionCallRegistryItem, len(b.handlers))
+	registered := FunctionCallRegistry{
+		names: slices.Clone(b.handlerOrder),
+		items: make(map[string]FunctionCallRegistryItem, len(b.handlers)),
+	}
 	for name, item := range b.handlers {
-		registered[name] = registryView(item)
+		registered.items[name] = registryView(item)
 	}
 	return registered
 }
@@ -505,7 +586,7 @@ func (b *Base) syncExtensionTools() {
 		if _, keep := wanted[stale]; keep {
 			continue
 		}
-		delete(b.handlers, stale)
+		b.deleteHandlerLocked(stale)
 		delete(b.extensionToolNames, stale)
 		delete(b.announcedExtensionToolNames, stale)
 		withdrawn = append(withdrawn, stale)
@@ -525,14 +606,11 @@ func (b *Base) syncExtensionTools() {
 				"service", b.Name(), "function", name)
 			continue
 		}
-		if b.handlers == nil {
-			b.handlers = make(map[string]registryItem)
-		}
-		b.handlers[name] = registryItem{
+		b.setHandlerLocked(name, registryItem{
 			name:                 name,
 			handler:              handler,
 			cancelOnInterruption: tool.cancelOnInterruption(),
-		}
+		})
 		if b.extensionToolNames == nil {
 			b.extensionToolNames = make(map[string]bool)
 			b.announcedExtensionToolNames = make(map[string]bool)
@@ -564,6 +642,8 @@ func extensionToolHandler(h any) (FunctionCallHandler, bool) {
 		return fn, fn != nil
 	case func(context.Context, FunctionCallParams) error:
 		return fn, fn != nil
+	case *DirectFunctionWrapper:
+		return fn.handler(), fn != nil
 	default:
 		return nil, false
 	}
@@ -620,8 +700,8 @@ func (b *Base) isInternalExtensionTool(name string) bool {
 	return b.extensionToolNames[name] && !b.announcedExtensionToolNames[name]
 }
 
-// RunningFunctionCalls are the function calls in flight, ordered by
-// tool_call_id. It is for a tool handler that acts on calls in progress, such as
+// RunningFunctionCalls are the function calls in flight, in the order they
+// started. It is for a tool handler that acts on calls in progress, such as
 // an extension's cancel tool.
 func (b *Base) RunningFunctionCalls() []FunctionCallRunnerItem {
 	b.callsMu.Lock()
@@ -637,9 +717,6 @@ func (b *Base) RunningFunctionCalls() []FunctionCallRunnerItem {
 		})
 	}
 	b.callsMu.Unlock()
-	slices.SortFunc(running, func(x, y FunctionCallRunnerItem) int {
-		return strings.Compare(x.ToolCallID, y.ToolCallID)
-	})
 	return running
 }
 

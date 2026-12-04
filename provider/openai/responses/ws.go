@@ -175,7 +175,6 @@ func NewLLM(cfg Config) *LLMService {
 	s := &LLMService{cfg: cfg, live: newLLMSettings(cfg), http: &http.Client{}}
 	s.Base = llm.New("OpenAIResponsesLLM", s)
 	s.Base.SetModel(cfg.Model)
-	s.SetSystemInstruction(cfg.Instructions)
 	s.ws = llm.NewWebsocket(s.Base, s, cfg.Websocket.Config())
 	warnIfReasoningUnsupported("OpenAIResponsesLLM", cfg)
 	return s
@@ -240,10 +239,13 @@ func (s *LLMService) ModelSupportsResponseSchema(model string) bool {
 	return chat.ModelSupportsResponseSchema(model)
 }
 
-// Cleanup closes the connection and tears the processor down.
+// Cleanup tears the processor down, then closes the connection.
 func (s *LLMService) Cleanup(ctx context.Context) error {
+	// The base first, so the tool resources are released while the connection
+	// is still there for them.
+	err := s.Base.Cleanup(ctx)
 	s.ws.Disconnect(ctx)
-	return s.Base.Cleanup(ctx)
+	return err
 }
 
 // ConnectWebsocket implements llm.WebsocketHandler. It opens the connection,
@@ -342,7 +344,7 @@ func (s *LLMService) turn(
 	}
 
 	cfg := requestConfig(s.Base, s.cfg, s.live)
-	req, err := cfg.newRequest(
+	req, err := cfg.newRequest(ctx,
 		&s.adapter, convo, adapter.Options{SystemInstruction: s.SystemInstruction()}, withTools,
 	)
 	if err != nil {

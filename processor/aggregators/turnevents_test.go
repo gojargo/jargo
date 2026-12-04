@@ -493,7 +493,7 @@ func TestAThoughtRoundTripsToAnthropic(t *testing.T) {
 		<-runDone
 		settle()
 
-		params, err := (&anthropic.Adapter{}).LLMInvocationParams(convo, adapter.Options{})
+		params, err := (&anthropic.Adapter{}).LLMInvocationParams(t.Context(), convo, adapter.Options{})
 		if err != nil {
 			t.Fatalf("LLMInvocationParams: %v", err)
 		}

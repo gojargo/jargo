@@ -29,6 +29,9 @@ type LLMSettings struct {
 func newLLMSettings(cfg Config) *LLMSettings {
 	s := &LLMSettings{}
 	s.Model = settings.Set(cfg.Model)
+	if cfg.Instructions != "" {
+		s.SystemInstruction = settings.Set(cfg.Instructions)
+	}
 	if cfg.Temperature != nil {
 		s.Temperature = settings.Set(*cfg.Temperature)
 	}

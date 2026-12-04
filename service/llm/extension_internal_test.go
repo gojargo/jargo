@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -235,11 +236,17 @@ func TestGetExtensionFindsTheAttachedExtensionOfAClass(t *testing.T) {
 
 func TestASecondExtensionOfAClassIsRefused(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		// Built with two, the service holds the first and reports the second.
-		built := extensionService("", &recorder{}, &recorder{})
-		if n := len(recordersOf(built)); n != 1 {
-			t.Errorf("a service built with two recorders holds %d, want 1", n)
-		}
+		// Built with two, the service is not built at all.
+		func() {
+			defer func() {
+				r := recover()
+				msg, _ := r.(string)
+				if !strings.Contains(msg, "make a type of its own") {
+					t.Errorf("building with two recorders panicked with %v, want the duplicate refused", r)
+				}
+			}()
+			extensionService("", &recorder{}, &recorder{})
+		}()
 
 		held := &recorder{}
 		svc := extensionService("", held)

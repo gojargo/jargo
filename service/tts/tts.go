@@ -789,7 +789,7 @@ func (b *Base) processControlFrame(ctx context.Context, f frames.Frame, dir proc
 func (b *Base) handleSettingsUpdate(
 	ctx context.Context, f *frames.TTSUpdateSettingsFrame, dir processor.Direction,
 ) error {
-	if !f.TargetsService(b) {
+	if !f.TargetsService(b.Self()) {
 		return b.PushFrame(ctx, f, dir)
 	}
 	b.updateSettings(ctx, f)

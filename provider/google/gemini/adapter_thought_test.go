@@ -332,7 +332,7 @@ func TestConcurrentConversionsOfNativeContents(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			p, err := (&Adapter{}).LLMInvocationParams(convo, adapter.Options{})
+			p, err := (&Adapter{}).LLMInvocationParams(t.Context(), convo, adapter.Options{})
 			if err != nil {
 				t.Error(err)
 				return

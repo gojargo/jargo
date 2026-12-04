@@ -3,6 +3,7 @@ package llm_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -60,8 +61,10 @@ func TestACancellableToolGetsItsOwnCancelTool(t *testing.T) {
 		gen := &advertisingGen{}
 		svc := llm.New("FakeLLM", gen)
 
-		svc.RegisterFunction("write_report", noop,
-			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+		if err := svc.RegisterFunction("write_report", noop,
+			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
 		syncTools(svc)
 
 		want := []string{llm.CancelToolName("write_report")}
@@ -80,8 +83,10 @@ func TestTheCancelToolDoesNotAskForAToolCallID(t *testing.T) {
 		// including the common case of one call running.
 		gen := &advertisingGen{}
 		svc := llm.New("FakeLLM", gen)
-		svc.RegisterFunction("write_report", noop,
-			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+		if err := svc.RegisterFunction("write_report", noop,
+			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
 		syncTools(svc)
 
 		var schema struct {
@@ -110,9 +115,13 @@ func TestAToolThatDidNotOptInGetsNone(t *testing.T) {
 		gen := &advertisingGen{}
 		svc := llm.New("FakeLLM", gen)
 
-		svc.RegisterFunction("write_report", noop,
-			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
-		svc.RegisterFunction("get_current_weather", noop, llm.WithCancelOnInterruption(false))
+		if err := svc.RegisterFunction("write_report", noop,
+			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.RegisterFunction("get_current_weather", noop, llm.WithCancelOnInterruption(false)); err != nil {
+			t.Fatal(err)
+		}
 		syncTools(svc)
 
 		// The weather tool has no cancel tool, so there is nothing to call against it.
@@ -127,7 +136,9 @@ func TestNothingAdvertisedWithoutACancellableTool(t *testing.T) {
 		gen := &advertisingGen{}
 		svc := llm.New("FakeLLM", gen)
 
-		svc.RegisterFunction("get_current_weather", noop, llm.WithCancelOnInterruption(false))
+		if err := svc.RegisterFunction("get_current_weather", noop, llm.WithCancelOnInterruption(false)); err != nil {
+			t.Fatal(err)
+		}
 		syncTools(svc)
 
 		if got := advertised(gen); len(got) != 0 {
@@ -140,8 +151,10 @@ func TestWithdrawnWhenTheCancellableToolGoes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		gen := &advertisingGen{}
 		svc := llm.New("FakeLLM", gen)
-		svc.RegisterFunction("write_report", noop,
-			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+		if err := svc.RegisterFunction("write_report", noop,
+			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
 		syncTools(svc)
 
 		svc.UnregisterFunction("write_report")
@@ -221,7 +234,9 @@ func TestCancellableByLLMIsIgnoredOnASynchronousTool(t *testing.T) {
 		gen := &advertisingGen{}
 		svc := llm.New("FakeLLM", gen)
 
-		svc.RegisterFunction("lookup", noop, llm.WithCancellableByLLM(true))
+		if err := svc.RegisterFunction("lookup", noop, llm.WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
 		syncTools(svc)
 
 		if got := advertised(gen); len(got) != 0 {
@@ -235,10 +250,14 @@ func TestTheGuidanceIsComposedOnce(t *testing.T) {
 		// Several cancellable tools share one block of guidance; repeating it is
 		// nothing but tokens, and reads to a model as emphasis nobody meant.
 		svc := newInstructedService(t, &advertisingGen{}, "be brief")
-		svc.RegisterFunction("write_report", noop,
-			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
-		svc.RegisterFunction("fetch_archive", noop,
-			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+		if err := svc.RegisterFunction("write_report", noop,
+			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.RegisterFunction("fetch_archive", noop,
+			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
 		syncTools(svc)
 
 		system := svc.SystemInstruction()
@@ -255,7 +274,9 @@ func TestTheGuidanceIsComposedOnce(t *testing.T) {
 func TestNoGuidanceWithoutACancellableTool(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := newInstructedService(t, &advertisingGen{}, "be brief")
-		svc.RegisterFunction("lookup", noop)
+		if err := svc.RegisterFunction("lookup", noop); err != nil {
+			t.Fatal(err)
+		}
 		syncTools(svc)
 
 		if system := svc.SystemInstruction(); strings.Contains(system, "ASYNC TOOL CANCELLATION") {
@@ -267,8 +288,10 @@ func TestNoGuidanceWithoutACancellableTool(t *testing.T) {
 func TestTheGuidanceGoesWhenTheToolDoes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := newInstructedService(t, &advertisingGen{}, "be brief")
-		svc.RegisterFunction("write_report", noop,
-			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+		if err := svc.RegisterFunction("write_report", noop,
+			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
 		syncTools(svc)
 		if !strings.Contains(svc.SystemInstruction(), "ASYNC TOOL CANCELLATION") {
 			t.Fatal("the guidance was never composed in")
@@ -287,16 +310,21 @@ func TestRegisteringOverACancelToolNameIsRefused(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		gen := &advertisingGen{}
 		svc := llm.New("FakeLLM", gen)
-		svc.RegisterFunction("write_report", noop,
-			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+		if err := svc.RegisterFunction("write_report", noop,
+			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
 		syncTools(svc)
 
 		name := llm.CancelToolName("write_report")
 		var ran bool
-		svc.RegisterFunction(name, func(context.Context, llm.FunctionCallParams) error {
+		err := svc.RegisterFunction(name, func(context.Context, llm.FunctionCallParams) error {
 			ran = true
 			return nil
 		})
+		if !errors.Is(err, llm.ErrReservedToolName) {
+			t.Errorf("registering over the cancel tool returned %v, want ErrReservedToolName", err)
+		}
 		syncTools(svc)
 
 		// The service owns the name, so the registration is refused rather than
@@ -346,19 +374,32 @@ func cancelResult(
 	t *testing.T, running []frames.ToolCall, target, cancelArgs string,
 ) map[string]any {
 	t.Helper()
+	return cancelResultOn(t, running, target, cancelArgs, nil,
+		llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+}
+
+// cancelResultOn is cancelResult on a service built with svcOpts, the target
+// registered with regOpts.
+func cancelResultOn(
+	t *testing.T, running []frames.ToolCall, target, cancelArgs string,
+	svcOpts []llm.Option, regOpts ...llm.RegisterOption,
+) map[string]any {
+	t.Helper()
 	cancelName := llm.CancelToolName(target)
 	gen := &scriptedGen{turns: [][]frames.ToolCall{
 		running,
 		{{ID: "cancel_call", Name: cancelName, Args: json.RawMessage(cancelArgs)}},
 	}}
-	svc := llm.New("FakeLLM", gen)
+	svc := llm.New("FakeLLM", gen, svcOpts...)
 
 	started := make(chan struct{}, len(running))
-	svc.RegisterFunction(target, func(ctx context.Context, p llm.FunctionCallParams) error {
+	if err := svc.RegisterFunction(target, func(ctx context.Context, p llm.FunctionCallParams) error {
 		started <- struct{}{}
 		tasks.Await(func() { <-ctx.Done() })
 		return nil
-	}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+	}, regOpts...); err != nil {
+		t.Fatal(err)
+	}
 	syncTools(svc)
 
 	reported := make(chan string, 4)
@@ -503,8 +544,10 @@ func TestTheCancelToolSchemaHoldsAnAwkwardName(t *testing.T) {
 
 		gen := &advertisingGen{}
 		svc := llm.New("FakeLLM", gen)
-		svc.RegisterFunction(awkward, noop,
-			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+		if err := svc.RegisterFunction(awkward, noop,
+			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
 		syncTools(svc)
 
 		var schema struct {
@@ -555,8 +598,12 @@ func TestCancelFunctionCallsStopsEveryCallInFlight(t *testing.T) {
 			stopped <- p.ToolCallID
 			return nil
 		}
-		svc.RegisterFunction("write_report", blocking, llm.WithCancelOnInterruption(false))
-		svc.RegisterFunction("lookup", blocking)
+		if err := svc.RegisterFunction("write_report", blocking, llm.WithCancelOnInterruption(false)); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.RegisterFunction("lookup", blocking); err != nil {
+			t.Fatal(err)
+		}
 
 		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 		runDone := make(chan error, 1)
@@ -611,10 +658,12 @@ func TestBuiltInToolsAreSentAloneWhenThereAreNoOthers(t *testing.T) {
 			Name: "delegate", Description: "hand the work over", Parameters: json.RawMessage(`{"type":"object"}`),
 		}})
 		called := make(chan struct{}, 1)
-		svc.RegisterFunction("delegate", func(context.Context, llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("delegate", func(context.Context, llm.FunctionCallParams) error {
 			called <- struct{}{}
 			return nil
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 		runDone := make(chan error, 1)
@@ -665,4 +714,54 @@ func TestUserToolKeepsACollidingCancelToolName(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The deprecated flag advertises a cancel tool for every asynchronous tool, and
+// warns.
+func TestTheDeprecatedFlagCoversEveryAsyncTool(t *testing.T) {
+	logs := captureServiceLogs(t)
+	gen := &advertisingGen{}
+	//nolint:staticcheck // the deprecated option under test
+	svc := llm.New("FakeLLM", gen, llm.WithAsyncToolCancellation())
+	if got := logs.lines("WARN", "deprecated"); len(got) != 1 {
+		t.Errorf("warnings = %q, want the deprecation", got)
+	}
+
+	if err := svc.RegisterFunction("get_current_weather", noop, llm.WithCancelOnInterruption(false)); err != nil {
+		t.Fatal(err)
+	}
+	syncTools(svc)
+
+	want := []string{llm.CancelToolName("get_current_weather")}
+	if got := advertised(gen); !slices.Equal(got, want) {
+		t.Errorf("advertised %v, want %v", got, want)
+	}
+}
+
+// With no asynchronous tool registered, the deprecated flag advertises nothing.
+func TestTheDeprecatedFlagNeedsAnAsyncTool(t *testing.T) {
+	gen := &advertisingGen{}
+	//nolint:staticcheck // the deprecated option under test
+	svc := llm.New("FakeLLM", gen, llm.WithAsyncToolCancellation())
+	syncTools(svc)
+
+	if got := advertised(gen); len(got) != 0 {
+		t.Errorf("advertised %v, want nothing", got)
+	}
+}
+
+// The flag advertises a cancel tool for every asynchronous tool, so the calls
+// it advertises against are the ones it can stop.
+func TestACallCoveredOnlyByTheDeprecatedFlagIsCancelled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		got := cancelResultOn(t, []frames.ToolCall{
+			{ID: "call-1", Name: "write_report", Args: json.RawMessage(`{}`)},
+		}, "write_report", `{}`,
+			[]llm.Option{llm.WithAsyncToolCancellation()}, //nolint:staticcheck // the deprecated option under test
+			llm.WithCancelOnInterruption(false))
+
+		if got["cancelled"] != "call-1" { //nolint:misspell // the key the model is told to expect
+			t.Errorf("cancelled = %v, want call-1", got["cancelled"]) //nolint:misspell // ditto
+		}
+	})
 }

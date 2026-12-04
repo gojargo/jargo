@@ -1,8 +1,12 @@
 package llm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
+	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -34,7 +38,7 @@ func syncAdvertised(svc *Base, tools ...frames.Tool) {
 // registered reads the entry for name, failing the test when there is none.
 func registered(t *testing.T, svc *Base, name string) FunctionCallRegistryItem {
 	t.Helper()
-	item, ok := svc.registeredTools()[name]
+	item, ok := svc.registeredTools().Get(name)
 	if !ok {
 		t.Fatalf("%q is not registered", name)
 	}
@@ -94,17 +98,95 @@ func TestAnAdvertisedToolRegistersWithTheOptionsItCarries(t *testing.T) {
 func TestTheCatchAllIsNotPruned(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := newRegistryService()
-		svc.RegisterFunction(catchAllFunction, answerNothing)
+		if err := svc.RegisterFunction(catchAllFunction, answerNothing); err != nil {
+			t.Fatal(err)
+		}
 
 		syncAdvertised(svc, carryingTool("end_call"))
 		syncAdvertised(svc, carryingTool("get_current_weather"))
 
 		tools := svc.registeredTools()
-		if _, ok := tools[catchAllFunction]; !ok {
+		if _, ok := tools.Get(catchAllFunction); !ok {
 			t.Error("the catch-all was pruned along with the toolset's handlers")
 		}
-		if _, ok := tools["end_call"]; ok {
+		if _, ok := tools.Get("end_call"); ok {
 			t.Error("end_call is no longer advertised, so its handler should have been pruned")
 		}
 	})
+}
+
+// The cancel tools come in the order the tools they cancel were registered.
+func TestCancelToolsComeInRegistrationOrder(t *testing.T) {
+	svc := New("FakeLLM", generatorFunc(func(context.Context, *frames.LLMContext, Emit) error { return nil }))
+	for _, name := range []string{"zeta", "alpha", "mid"} {
+		if err := svc.RegisterFunction(name, func(context.Context, FunctionCallParams) error { return nil },
+			WithCancelOnInterruption(false), WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var names []string
+	for _, tool := range NewAsyncToolExtension().BuiltinTools(svc.registeredTools()) {
+		names = append(names, tool.Schema.Name)
+	}
+	want := []string{CancelToolName("zeta"), CancelToolName("alpha"), CancelToolName("mid")}
+	if !slices.Equal(names, want) {
+		t.Errorf("cancel tools = %v, want %v", names, want)
+	}
+}
+
+// getCurrentWeather is a direct function: its tool is described by it.
+func getCurrentWeather(ctx context.Context, params FunctionCallParams, _ struct {
+	Location string `json:"location"`
+},
+) error {
+	return params.Result(ctx, "sunny", nil)
+}
+
+func weatherDirectTool(t *testing.T) frames.Tool {
+	t.Helper()
+	w, err := NewDirectFunctionWrapper(getCurrentWeather, "Get the weather.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w.Tool()
+}
+
+// An explicit registration is not clobbered by the same function advertised
+// as a direct function, and the registration is not reported as redundant.
+func TestExplicitRegistrationNotClobbered(t *testing.T) {
+	logs := &bytes.Buffer{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	svc := New("FakeLLM", generatorFunc(func(context.Context, *frames.LLMContext, Emit) error { return nil }))
+	tool := weatherDirectTool(t)
+	if err := svc.RegisterFunction(tool.Name, FunctionCallHandler(answerNothing),
+		WithCancelOnInterruption(false), WithTimeout(99*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	syncAdvertised(svc, tool)
+
+	item := registered(t, svc, tool.Name)
+	if item.CancelOnInterruption || item.Timeout != 99*time.Second {
+		t.Errorf("item = %+v, want the explicit registration's options", item)
+	}
+	if strings.Contains(logs.String(), "registration is unnecessary") {
+		t.Errorf("an advertised direct function reported the registration as redundant: %s", logs)
+	}
+}
+
+// The same direct function advertised again, wrapped afresh as each context
+// does, leaves its registration alone.
+func TestDirectFunctionIdempotentAcrossRepeatedContexts(t *testing.T) {
+	svc := New("FakeLLM", generatorFunc(func(context.Context, *frames.LLMContext, Emit) error { return nil }))
+	tool := weatherDirectTool(t)
+	syncAdvertised(svc, tool)
+	first := registered(t, svc, tool.Name).Handler
+
+	syncAdvertised(svc, weatherDirectTool(t))
+	second := registered(t, svc, tool.Name).Handler
+	if !sameHandler(first, second) {
+		t.Error("the same direct function advertised again was rebound")
+	}
 }
