@@ -140,7 +140,9 @@ var forever = time.Unix(math.MaxInt32, 0)
 // until the bot's next llm-started, and a spoken turn that began before the send
 // is dropped when it ends.
 //
-// It is safe for concurrent use: the pipeline feeds it and the driver reads it.
+// The client's pipeline feeds it and the driver reads it, both on the loop the
+// run shares with the pipeline: what one does between two waits, such as a turn
+// closing and queuing its response, the other sees whole.
 type EventStream struct {
 	botAudio bool
 	trace    *Trace

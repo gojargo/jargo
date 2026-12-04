@@ -81,3 +81,16 @@ func TestARunMadeFromATaskRunsOnItsLoop(t *testing.T) {
 		t.Fatalf("run on %p, pipeline on %p; want both on the caller's loop %p", runLoop, pipelineLoop, loop)
 	}
 }
+
+// onLoop runs fn as a task of a loop of its own and waits for it, so what fn
+// starts with manager takes turns with it, as on a session's loop.
+func onLoop(t *testing.T, fn func(ctx context.Context, manager *tasks.Manager)) {
+	t.Helper()
+	loop := tasks.New(tasks.Config{})
+	defer loop.Close()
+	manager := tasks.NewManager(loop)
+	task := manager.CreateTask(t.Context(), "test", func(ctx context.Context) { fn(ctx, manager) })
+	if err := task.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}

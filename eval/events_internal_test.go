@@ -11,6 +11,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor/rtvi"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
 )
 
@@ -708,23 +709,27 @@ func TestBotEndedStream(t *testing.T) {
 		}
 	})
 	t.Run("a transcript landing after the bot ended still matches", func(t *testing.T) {
-		s := newStream(true)
-		s.BotTurnStarted()
-		s.BotEnded()
-		got := make(chan map[string]any, 1)
-		go func() {
-			event, _ := s.NextEvent(ctx, EventResponse, time.Now().Add(5*time.Second), FromNow, nil)
-			got <- event
-		}()
-		select {
-		case <-got:
-			t.Fatal("the wait ended before the transcript landed")
-		case <-time.After(50 * time.Millisecond):
-		}
-		s.BotTurnStopped("Goodbye!")
-		if event := <-got; event["text"] != "Goodbye!" {
-			t.Fatalf("event = %v", event)
-		}
+		onLoop(t, func(ctx context.Context, manager *tasks.Manager) {
+			s := newStream(true)
+			s.BotTurnStarted()
+			s.BotEnded()
+			var event map[string]any
+			wait := manager.CreateTask(ctx, "wait", func(ctx context.Context) {
+				event, _ = s.NextEvent(ctx, EventResponse, time.Now().Add(5*time.Second), FromNow, nil)
+			})
+			_ = tasks.Sleep(ctx, 50*time.Millisecond)
+			select {
+			case <-wait.Done():
+				t.Error("the wait ended before the transcript landed")
+				return
+			default:
+			}
+			s.BotTurnStopped("Goodbye!")
+			_ = wait.Wait(ctx)
+			if event["text"] != "Goodbye!" {
+				t.Errorf("event = %v", event)
+			}
+		})
 	})
 	t.Run("dropping the queued bot_ended event keeps the call ended", func(t *testing.T) {
 		s := newStream(false)
