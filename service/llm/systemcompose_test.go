@@ -90,8 +90,10 @@ func TestTheCancelToolGuidanceFollowsWhatWasAppended(t *testing.T) {
 		svc := llm.New("FakeLLM", plainGenerator{})
 		svc.SetSystemInstruction("APP")
 		svc.AppendSystemInstruction("GUIDE")
-		svc.RegisterFunction("write_report", noop,
-			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+		if err := svc.RegisterFunction("write_report", noop,
+			llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
 		syncTools(svc)
 
 		got := svc.SystemInstruction()

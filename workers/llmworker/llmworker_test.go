@@ -63,10 +63,11 @@ func (l *recordingLLM) ProcessFrame(ctx context.Context, f frames.Frame, dir pro
 
 func (l *recordingLLM) RegisterFunction(
 	name string, h llm.FunctionCallHandler, _ ...llm.RegisterOption,
-) {
+) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.handlers[name] = h
+	return nil
 }
 
 func (l *recordingLLM) handler(t *testing.T, name string) llm.FunctionCallHandler {

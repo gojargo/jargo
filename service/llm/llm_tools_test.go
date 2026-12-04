@@ -52,10 +52,12 @@ func TestBaseRunsToolLoop(t *testing.T) {
 		svc := llm.New("FakeToolLLM", gen)
 
 		var gotArgs string
-		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 			gotArgs = string(p.Arguments)
 			return p.Result(ctx, "sunny, 20C", nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		convo := frames.NewLLMContext("be brief")
 		convo.SetTools([]frames.Tool{{
@@ -175,7 +177,7 @@ func TestToolHandlerDoesNotBlockFrames(t *testing.T) {
 		svc := llm.New("FakeToolLLM", gen)
 
 		release := make(chan struct{})
-		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 			tasks.Await(func() {
 				select {
 				case <-release:
@@ -183,7 +185,9 @@ func TestToolHandlerDoesNotBlockFrames(t *testing.T) {
 				}
 			})
 			return p.Result(ctx, "sunny, 20C", nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		convo := frames.NewLLMContext("be brief")
 		convo.SetTools([]frames.Tool{{
@@ -284,9 +288,11 @@ func TestToolContinuationSeesToolResult(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		gen := &balanceCheckGen{}
 		svc := llm.New("FakeToolLLM", gen)
-		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 			return p.Result(ctx, "sunny", nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		convo := frames.NewLLMContext("be brief")
 		convo.SetTools([]frames.Tool{{
@@ -423,14 +429,16 @@ func TestInterruptionCancelsTheCall(t *testing.T) {
 
 		running := make(chan struct{})
 		canceled := make(chan struct{})
-		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 			close(running)
 			tasks.Await(func() { <-ctx.Done() })
 			close(canceled)
 			// A handler that ignores its cancellation and reports anyway must not
 			// reach the conversation.
 			return p.Result(context.Background(), "too late", nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		var mu sync.Mutex
 		var results, cancels int
@@ -488,7 +496,7 @@ func TestAsyncToolSurvivesInterruption(t *testing.T) {
 
 		running := make(chan struct{})
 		release := make(chan struct{})
-		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 			close(running)
 			tasks.Await(func() {
 				select {
@@ -500,7 +508,9 @@ func TestAsyncToolSurvivesInterruption(t *testing.T) {
 				return ctx.Err()
 			}
 			return p.Result(ctx, "sunny", nil)
-		}, llm.WithCancelOnInterruption(false))
+		}, llm.WithCancelOnInterruption(false)); err != nil {
+			t.Fatal(err)
+		}
 
 		result := make(chan string, 1)
 		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
@@ -617,7 +627,7 @@ func TestFunctionCallTimeout(t *testing.T) {
 
 		release := make(chan struct{})
 		rolledBack := make(chan struct{}, 1)
-		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 			released := false
 			tasks.Await(func() {
 				select {
@@ -634,7 +644,9 @@ func TestFunctionCallTimeout(t *testing.T) {
 			default:
 			}
 			return ctx.Err()
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		canceled := make(chan *frames.FunctionCallCancelFrame, 4)
 		results := make(chan *frames.FunctionCallResultFrame, 4)
@@ -713,10 +725,12 @@ func TestFunctionCallTimeoutPerFunction(t *testing.T) {
 		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{},
 			llm.WithFunctionCallTimeout(20*time.Millisecond))
 
-		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 			time.Sleep(80 * time.Millisecond)
 			return p.Result(ctx, "sunny", nil)
-		}, llm.WithTimeout(3*time.Second))
+		}, llm.WithTimeout(3*time.Second)); err != nil {
+			t.Fatal(err)
+		}
 
 		result := make(chan string, 4)
 		probe := newProbe(func(f frames.Frame) {
@@ -758,7 +772,7 @@ func TestAnIntermediateResultKeepsTheDeadlineArmed(t *testing.T) {
 
 		release := make(chan struct{})
 		rolledBack := make(chan struct{}, 1)
-		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 			notFinal := false
 			if err := p.Result(ctx, "still looking", &frames.FunctionCallResultProperties{
 				IsFinal: &notFinal,
@@ -781,7 +795,9 @@ func TestAnIntermediateResultKeepsTheDeadlineArmed(t *testing.T) {
 			default:
 			}
 			return ctx.Err()
-		}, llm.WithCancelOnInterruption(false), llm.WithTimeout(50*time.Millisecond))
+		}, llm.WithCancelOnInterruption(false), llm.WithTimeout(50*time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
 
 		canceled := make(chan *frames.FunctionCallCancelFrame, 4)
 		results := make(chan *frames.FunctionCallResultFrame, 4)
@@ -845,13 +861,15 @@ func TestCatchAllFunction(t *testing.T) {
 		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
 
 		name := make(chan string, 1)
-		svc.RegisterFunction("", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("", func(ctx context.Context, p llm.FunctionCallParams) error {
 			select {
 			case name <- p.FunctionName:
 			default:
 			}
 			return p.Result(ctx, "handled", nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 		if !svc.HasFunction("anything_at_all") {
 			t.Error("a catch-all should claim any call")
 		}
@@ -893,9 +911,11 @@ func TestCatchAllFunction(t *testing.T) {
 func TestUnregisterFunction(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
-		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 			return p.Result(ctx, "sunny", nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 		if !svc.HasFunction("get_weather") {
 			t.Fatal("the handler was just registered")
 		}
@@ -933,11 +953,13 @@ func TestFunctionCallEvents(t *testing.T) {
 		})
 
 		running := make(chan struct{})
-		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 			close(running)
 			tasks.Await(func() { <-ctx.Done() })
 			return ctx.Err()
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 		runDone := make(chan error, 1)
@@ -1008,7 +1030,7 @@ func TestSequentialFunctionCalls(t *testing.T) {
 		var mu sync.Mutex
 		running, maxRunning := 0, 0
 		done := make(chan struct{}, 2)
-		svc.RegisterFunction("tool", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("tool", func(ctx context.Context, p llm.FunctionCallParams) error {
 			mu.Lock()
 			running++
 			if running > maxRunning {
@@ -1026,7 +1048,9 @@ func TestSequentialFunctionCalls(t *testing.T) {
 			}
 			done <- struct{}{}
 			return nil
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 		runDone := make(chan error, 1)
@@ -1057,9 +1081,11 @@ func TestSequentialFunctionCalls(t *testing.T) {
 func TestUngroupedFunctionCalls(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeToolLLM", twoCallGen{}, llm.WithUngroupedFunctionCalls())
-		svc.RegisterFunction("tool", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("tool", func(ctx context.Context, p llm.FunctionCallParams) error {
 			return p.Result(ctx, "ok", nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		groups := make(chan string, 4)
 		probe := newProbe(func(f frames.Frame) {
@@ -1097,9 +1123,11 @@ func TestUngroupedFunctionCalls(t *testing.T) {
 func TestGroupedFunctionCallsShareAGroup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeToolLLM", twoCallGen{})
-		svc.RegisterFunction("tool", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("tool", func(ctx context.Context, p llm.FunctionCallParams) error {
 			return p.Result(ctx, "ok", nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		groups := make(chan string, 4)
 		probe := newProbe(func(f frames.Frame) {
@@ -1283,9 +1311,11 @@ func TestToolCarriedHandlerIsDroppedWhenWithdrawn(t *testing.T) {
 func TestRegisteredHandlerWinsOverToolCarried(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
-		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 			return p.Result(ctx, "registered by hand", nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		convo := frames.NewLLMContext("be brief")
 		convo.SetTools([]frames.Tool{{
@@ -1411,9 +1441,11 @@ func TestRegisteringAgainOverridesTheRemoval(t *testing.T) {
 		}
 
 		svc.UnregisterFunction("get_weather")
-		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 			return p.Result(ctx, "registered by hand", nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		task.QueueFrame(frames.NewLLMContextFrame(convo))
 		if !waitFor(3*time.Second, func() bool { return svc.HasFunction("get_weather") }) {
@@ -1480,9 +1512,11 @@ func TestAFastToolReportsAfterTheResponseThatAskedForIt(t *testing.T) {
 				{ID: "call-1", Name: "book_taxi", Args: json.RawMessage(`{}`)},
 			}}}
 			svc := llm.New("FakeLLM", gen)
-			svc.RegisterFunction("book_taxi", func(ctx context.Context, p llm.FunctionCallParams) error {
+			if err := svc.RegisterFunction("book_taxi", func(ctx context.Context, p llm.FunctionCallParams) error {
 				return p.Result(ctx, `{"status":"done"}`, nil)
-			})
+			}); err != nil {
+				t.Fatal(err)
+			}
 
 			var mu sync.Mutex
 			var order []string
@@ -1556,10 +1590,12 @@ func TestCompletedCallRunsAfterAFailedResponse(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FailingToolLLM", failAfterCallGen{})
 		ran := make(chan struct{}, 1)
-		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 			ran <- struct{}{}
 			return p.Result(ctx, "sunny", nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		var mu sync.Mutex
 		var errs []string
@@ -1607,12 +1643,14 @@ func TestCancelAsyncToolCallAbandonsTheCall(t *testing.T) {
 
 		running := make(chan struct{})
 		canceled := make(chan struct{})
-		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 			close(running)
 			tasks.Await(func() { <-ctx.Done() })
 			close(canceled)
 			return p.Result(context.Background(), "far too late", nil)
-		}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+		}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
 
 		var mu sync.Mutex
 		var results []string
@@ -1682,9 +1720,11 @@ func TestAsyncToolCancellationOffersTheBuiltInTool(t *testing.T) {
 		gen := &asyncToolGen{name: "watch"}
 		svc := llm.New("FakeToolLLM", gen)
 		gen.svc = svc
-		svc.RegisterFunction("watch", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("watch", func(ctx context.Context, p llm.FunctionCallParams) error {
 			return p.Result(ctx, "watching", nil)
-		}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+		}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
 
 		runToolTurn(t, svc, "watch")
 
@@ -1703,9 +1743,11 @@ func TestAsyncToolCancellationOffersTheBuiltInTool(t *testing.T) {
 		svc := llm.New("FakeToolLLM", gen)
 		gen.svc = svc
 		// Registered the ordinary way, so it is canceled on interruption.
-		svc.RegisterFunction("lookup", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("lookup", func(ctx context.Context, p llm.FunctionCallParams) error {
 			return p.Result(ctx, "found", nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		runToolTurn(t, svc, "lookup")
 
@@ -1723,9 +1765,11 @@ func TestAsyncToolCancellationOffersTheBuiltInTool(t *testing.T) {
 		gen := &asyncToolGen{name: "watch"}
 		svc := llm.New("FakeToolLLM", gen)
 		gen.svc = svc
-		svc.RegisterFunction("watch", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("watch", func(ctx context.Context, p llm.FunctionCallParams) error {
 			return p.Result(ctx, "watching", nil)
-		}, llm.WithCancelOnInterruption(false))
+		}, llm.WithCancelOnInterruption(false)); err != nil {
+			t.Fatal(err)
+		}
 
 		runToolTurn(t, svc, "watch")
 

@@ -134,7 +134,11 @@ func (b *Base) registerToolHandler(ctx context.Context, t frames.Tool) {
 		return
 	}
 
-	b.RegisterFunction(t.Name, h, ToolCallOptions(t)...)
+	if err := b.RegisterFunction(t.Name, h, ToolCallOptions(t)...); err != nil {
+		slog.ErrorContext(ctx, "an advertised tool's handler was not registered",
+			"service", b.Name(), "function", t.Name, "error", err)
+		return
+	}
 	b.handlersMu.Lock()
 	if item, ok := b.handlers[t.Name]; ok {
 		// Marked as the toolset's, so a later sync that stops advertising the tool

@@ -19,7 +19,7 @@ type LLMMember interface {
 	// toolset a conversation advertises.
 	SyncToolHandlers(ctx context.Context, tools frames.ToolsSchema)
 	// RegisterFunction records a handler for a tool the model may call.
-	RegisterFunction(name string, h llm.FunctionCallHandler, opts ...llm.RegisterOption)
+	RegisterFunction(name string, h llm.FunctionCallHandler, opts ...llm.RegisterOption) error
 }
 
 // LLMSwitcher routes the conversation through one of several language model
@@ -97,13 +97,16 @@ func (s *LLMSwitcher) RunInference(
 }
 
 // RegisterFunction records a handler on every member, active or not, so a tool
-// keeps working across a switch.
+// keeps working across a switch. It stops at the first member that refuses it.
 func (s *LLMSwitcher) RegisterFunction(
 	name string, h llm.FunctionCallHandler, opts ...llm.RegisterOption,
-) {
+) error {
 	for _, l := range s.llms {
-		l.RegisterFunction(name, h, opts...)
+		if err := l.RegisterFunction(name, h, opts...); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // ProcessFrame keeps every member's tool handlers in step with the conversation.

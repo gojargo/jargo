@@ -3,6 +3,7 @@ package llm_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -468,7 +469,9 @@ func TestAnExtensionsToolsAreAdvertisedAndWithdrawnWithTheRegistry(t *testing.T)
 		if err := svc.AddExtension(&companion{handler: noop}); err != nil {
 			t.Fatal(err)
 		}
-		svc.RegisterFunction("go_fetch", noop)
+		if err := svc.RegisterFunction("go_fetch", noop); err != nil {
+			t.Fatal(err)
+		}
 		syncTools(svc)
 
 		if got := advertised(gen); !slices.Equal(got, []string{"stop_go_fetch"}) {
@@ -479,10 +482,13 @@ func TestAnExtensionsToolsAreAdvertisedAndWithdrawnWithTheRegistry(t *testing.T)
 		}
 		// The name is reserved while the tool is built in.
 		var replaced bool
-		svc.RegisterFunction("stop_go_fetch", func(context.Context, llm.FunctionCallParams) error {
+		err := svc.RegisterFunction("stop_go_fetch", func(context.Context, llm.FunctionCallParams) error {
 			replaced = true
 			return nil
 		})
+		if !errors.Is(err, llm.ErrReservedToolName) {
+			t.Errorf("registering over the built-in tool returned %v, want ErrReservedToolName", err)
+		}
 		if !svc.FunctionIsAsync("stop_go_fetch") || replaced {
 			t.Error("registering over the built-in tool's name should be refused")
 		}
@@ -513,7 +519,9 @@ func TestAUsersToolKeepsItsNameOverAnExtensions(t *testing.T) {
 		if err := svc.AddExtension(&helperTool{}); err != nil {
 			t.Fatal(err)
 		}
-		svc.RegisterFunction("helper", noop, llm.WithCancelOnInterruption(false))
+		if err := svc.RegisterFunction("helper", noop, llm.WithCancelOnInterruption(false)); err != nil {
+			t.Fatal(err)
+		}
 		syncTools(svc)
 
 		if got := advertised(gen); len(got) != 0 {
@@ -600,7 +608,10 @@ func TestAnExtensionToolsCallStartIsAnnouncedOnlyIfTheToolAsks(t *testing.T) {
 			t.Errorf("ran %v, want both calls", run)
 		}
 		for _, name := range []string{"quiet", "announced"} {
-			svc.RegisterFunction(name, noop, llm.WithCancelOnInterruption(false))
+			err := svc.RegisterFunction(name, noop, llm.WithCancelOnInterruption(false))
+			if !errors.Is(err, llm.ErrReservedToolName) {
+				t.Errorf("registering over the built-in %s returned %v, want ErrReservedToolName", name, err)
+			}
 			if svc.FunctionIsAsync(name) {
 				t.Errorf("registering over the built-in %s was not refused", name)
 			}
@@ -652,12 +663,14 @@ func TestRunningFunctionCallsAndCancelFunctionCall(t *testing.T) {
 		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
 		running := make(chan struct{})
 		canceled := make(chan struct{})
-		svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
 			close(running)
 			tasks.Await(func() { <-ctx.Done() })
 			close(canceled)
 			return nil
-		}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+		}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
 
 		var mu sync.Mutex
 		cancels := 0
@@ -727,14 +740,17 @@ type runRecorder struct {
 }
 
 // register registers each named function with a handler that records its run.
-func (r *runRecorder) register(svc *llm.Base, names ...string) {
+func (r *runRecorder) register(t *testing.T, svc *llm.Base, names ...string) {
+	t.Helper()
 	for _, name := range names {
-		svc.RegisterFunction(name, func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction(name, func(ctx context.Context, p llm.FunctionCallParams) error {
 			r.mu.Lock()
 			r.ran = append(r.ran, p.FunctionName)
 			r.mu.Unlock()
 			return p.Result(ctx, "ok", nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -751,7 +767,7 @@ func (r *runRecorder) names() []string {
 func runFunctionCallsOn(t *testing.T, svc *llm.Base, names ...string) []string {
 	t.Helper()
 	rec := &runRecorder{}
-	rec.register(svc, names...)
+	rec.register(t, svc, names...)
 	ctx := context.Background()
 	if err := svc.Setup(ctx, processor.Setup{}); err != nil {
 		t.Fatal(err)
@@ -877,7 +893,7 @@ func TestAnExtensionCanRunFunctionCalls(t *testing.T) {
 		caller := &callFilter{name: "caller", keep: -1, log: &callFilterLog{}, run: []string{"from the extension"}}
 		svc := extendedService(t, caller)
 		rec := &runRecorder{}
-		rec.register(svc, "from the extension")
+		rec.register(t, svc, "from the extension")
 
 		runExtended(t, svc, frames.NewTextFrame("hi"))
 
@@ -903,7 +919,7 @@ func TestFunctionCallsAnExtensionRunsPassTheExtensionsOutsideIt(t *testing.T) {
 			outsideFilter{&callFilter{name: "outside", order: 2, keep: 1, log: log}},
 		)
 		rec := &runRecorder{}
-		rec.register(svc, "first", "second")
+		rec.register(t, svc, "first", "second")
 
 		runExtended(t, svc, frames.NewTextFrame("hi"))
 

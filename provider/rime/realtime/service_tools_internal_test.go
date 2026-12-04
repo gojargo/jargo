@@ -62,7 +62,9 @@ func TestAsyncFinalResultEnvelopeDoesNotDuplicateProviderHistory(t *testing.T) {
 	t.Parallel()
 	handler, finish := gatedLookup(t)
 	h := converse(t, harnessOptions{config: withTools(lookup("lookup", handler))})
-	h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false))
+	if err := h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false)); err != nil {
+		t.Fatal(err)
+	}
 	ref := h.peer.start(nil, nil)
 	h.peer.emitCall(ref, "call-1", "lookup")
 	h.waitCall("call-1")
@@ -139,7 +141,9 @@ func TestSilentProgressKeepsTheCallOpenUntilTheFinalResult(t *testing.T) {
 		return p.Result(ctx, `"Done"`, nil)
 	}
 	h := converse(t, harnessOptions{config: withTools(lookup("lookup", handler))})
-	h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false))
+	if err := h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false)); err != nil {
+		t.Fatal(err)
+	}
 	ref := h.peer.start(nil, nil)
 	h.peer.emitCall(ref, "call-1", "lookup")
 	h.peer.complete(ref)
@@ -244,7 +248,9 @@ func TestToolResultDeadlineIsQuietWhileTheToolRuns(t *testing.T) {
 		t.Run(map[bool]string{true: "running", false: "finished"}[running], func(t *testing.T) {
 			handler, finish := gatedLookup(t)
 			h := converse(t, harnessOptions{config: withTools(lookup("lookup", handler))})
-			h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false))
+			if err := h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false)); err != nil {
+				t.Fatal(err)
+			}
 			parent := h.peer.start(nil, nil)
 			h.peer.emitCall(parent, "call-1", "lookup")
 			h.peer.complete(parent)
@@ -285,7 +291,9 @@ func TestAsyncResultAfterItsRoundClosedIsReported(t *testing.T) {
 		t.Run(map[bool]string{true: "moved on", false: "same round"}[movedOn], func(t *testing.T) {
 			handler, finish := gatedLookup(t)
 			h := converse(t, harnessOptions{config: withTools(lookup("lookup", handler))})
-			h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false))
+			if err := h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false)); err != nil {
+				t.Fatal(err)
+			}
 			parent := h.peer.start(nil, nil)
 			h.peer.emitCall(parent, "call-1", "lookup")
 			h.peer.complete(parent)
@@ -337,7 +345,9 @@ func TestLateResultReportSurvivesAnInterruption(t *testing.T) {
 	t.Parallel()
 	handler, finish := gatedLookup(t)
 	h := converse(t, harnessOptions{config: withTools(lookup("lookup", handler))})
-	h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false))
+	if err := h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false)); err != nil {
+		t.Fatal(err)
+	}
 	open := h.peer.gate(kindResponseNew)
 	h.lateResult(finish)
 	until(t, "the report requested", func() bool { return h.requestsPending() > 0 })
@@ -363,7 +373,9 @@ func TestRefusedLateResultReportIsRequestedOnceMore(t *testing.T) {
 	t.Parallel()
 	handler, finish := gatedLookup(t)
 	h := converse(t, harnessOptions{config: withTools(lookup("lookup", handler))})
-	h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false))
+	if err := h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false)); err != nil {
+		t.Fatal(err)
+	}
 	h.peer.setRefusal(kindResponseNew, "nudge_superseded")
 	h.lateResult(finish)
 	until(t, "the report asked again", func() bool { return len(h.peer.sent(kindResponseNew)) == 3 })

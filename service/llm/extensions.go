@@ -35,6 +35,10 @@ var (
 	// the same type already. A service holds one of each type.
 	ErrDuplicateExtension = errors.New("the service holds one extension of each type; if you need a " +
 		"parameterized extension twice, make a type of its own for the second")
+	// ErrReservedToolName is returned by RegisterFunction for the name of a
+	// tool an extension adds: once an extension's tool is added, its name is
+	// reserved.
+	ErrReservedToolName = errors.New("is a reserved built-in tool name and cannot be registered by user code")
 	// ErrExtensionAttachedElsewhere is returned when another service holds the
 	// extension already. An extension belongs to one service.
 	ErrExtensionAttachedElsewhere = errors.New("the extension belongs to another service already, and an " +

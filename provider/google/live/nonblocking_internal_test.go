@@ -30,8 +30,12 @@ func TestAConnectorWithoutNonBlockingToolsDeclaresNoBehavior(t *testing.T) {
 		Tools: frames.ToolsSchema{Standard: []frames.Tool{{Name: "sync_tool"}, {Name: "async_tool"}}},
 	})
 	noop := func(ctx context.Context, p llm.FunctionCallParams) error { return p.Result(ctx, "", nil) }
-	s.RegisterFunction("sync_tool", noop)
-	s.RegisterFunction("async_tool", noop, llm.WithCancelOnInterruption(false))
+	if err := s.RegisterFunction("sync_tool", noop); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RegisterFunction("async_tool", noop, llm.WithCancelOnInterruption(false)); err != nil {
+		t.Fatal(err)
+	}
 
 	tools, _ := setupOf(t, s)["tools"].([]map[string]any)
 	if len(tools) == 0 {

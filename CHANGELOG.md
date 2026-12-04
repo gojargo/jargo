@@ -57,6 +57,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking: `RegisterFunction` returns an error.** Registering the name
+  of a tool an extension adds (a cancellable tool's cancel tool, for
+  example) returns `llm.ErrReservedToolName` and registers nothing, where it
+  used to log and return nothing, so the caller learns at the call site that
+  its handler was not installed. Code calling it as a statement still
+  compiles; a type implementing an interface with `RegisterFunction` (as
+  `pipeline.LLMMember`, `llmworker.ToolRegistrar` and `eval.PersonaLLM`
+  declare it) adds the `error` result. `LLMSwitcher.RegisterFunction` and
+  `Persona.OnEndCall` return the error too.
 - **Breaking:** predictive delegation decides its race in an LLM extension,
   `llmwithbackend.PredictiveDelegationRaceLLMExtension`, the innermost one on
   the frontend, so `llm.GetExtension` finds it and `Extensions()` lists it.

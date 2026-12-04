@@ -1214,11 +1214,12 @@ func universalMessages(convo *frames.LLMContext) string {
 //
 // Registering under the empty name registers a catch-all: it takes every call no
 // named handler claims, which is how one handler serves a whole toolset.
-func (b *Base) RegisterFunction(name string, h FunctionCallHandler, opts ...RegisterOption) {
+//
+// It reports ErrReservedToolName, and registers nothing, for the name of a tool
+// an extension adds, such as a cancellable tool's cancel tool.
+func (b *Base) RegisterFunction(name string, h FunctionCallHandler, opts ...RegisterOption) error {
 	if b.isExtensionTool(name) {
-		slog.Error("refusing to register a reserved built-in tool name",
-			"service", b.Name(), "function", name)
-		return
+		return fmt.Errorf("%q %w", name, ErrReservedToolName)
 	}
 	item := registryItem{name: name, handler: h, cancelOnInterruption: true}
 	for _, opt := range opts {
@@ -1238,6 +1239,7 @@ func (b *Base) RegisterFunction(name string, h FunctionCallHandler, opts ...Regi
 	// tool handlers, which settles them once every advertised handler is in:
 	// settled here, it would take a name a tool advertised later in the same
 	// toolset may hold.
+	return nil
 }
 
 // UnregisterFunction removes the handler registered for name, reporting whether

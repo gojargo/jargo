@@ -105,12 +105,14 @@ func runToolCalls(t *testing.T, gen *streamingToolGen, steps ...toolCallStep) to
 
 	var mu sync.Mutex
 	var run toolCallRun
-	svc.RegisterFunction("book_flight", func(ctx context.Context, p llm.FunctionCallParams) error {
+	if err := svc.RegisterFunction("book_flight", func(ctx context.Context, p llm.FunctionCallParams) error {
 		mu.Lock()
 		run.calls = append(run.calls, p.ToolCallID)
 		mu.Unlock()
 		return p.Result(ctx, "booked", nil)
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		ReachedUpstreamFilter:   pipeline.AnyFrame,

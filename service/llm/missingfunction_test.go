@@ -151,9 +151,11 @@ func TestACatchAllHandlerSilencesTheMissingFunctionLogs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logs := captureServiceLogs(t)
 		svc := llm.New("FakeToolLLM", newFixedCallGen("anything", "call_1", `{}`))
-		svc.RegisterFunction("", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("", func(ctx context.Context, p llm.FunctionCallParams) error {
 			return p.Result(ctx, "handled", nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		runConvo(t, svc, toolConvo("unrelated"), []string{"started", "in_progress", "result"})
 
@@ -197,9 +199,11 @@ func TestTheCancelToolLetsTheUserMuteEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cancel := llm.CancelToolName("async_tool")
 		svc := llm.New("FakeToolLLM", newFixedCallGen(cancel, "cancel_1", `{"tool_call_id":"call_1"}`))
-		svc.RegisterFunction("async_tool", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("async_tool", func(ctx context.Context, p llm.FunctionCallParams) error {
 			return p.Result(ctx, "done", nil)
-		}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+		}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
 		syncTools(svc)
 
 		run := startCalls(t, svc)
@@ -227,13 +231,15 @@ func TestTheCancelToolLetsTheUserMuteEnd(t *testing.T) {
 func TestIntermediateResultsLetTheUserMuteEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeToolLLM", newFixedCallGen("async_tool", "call_1", `{}`))
-		svc.RegisterFunction("async_tool", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("async_tool", func(ctx context.Context, p llm.FunctionCallParams) error {
 			notFinal := false
 			if err := p.Result(ctx, "working", &frames.FunctionCallResultProperties{IsFinal: &notFinal}); err != nil {
 				return err
 			}
 			return p.Result(ctx, "done", nil)
-		}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+		}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
 
 		got := runConvo(t, svc, toolConvo("async_tool"), []string{
 			"started", "in_progress", "work_started", "result", "result", "work_finished",

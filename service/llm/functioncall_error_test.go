@@ -72,7 +72,9 @@ func runFailingCall(t *testing.T, handler llm.FunctionCallHandler) (*callWatch, 
 	t.Helper()
 	gen := &onceToolGen{}
 	svc := llm.New("FakeToolLLM", gen)
-	svc.RegisterFunction("get_weather", handler)
+	if err := svc.RegisterFunction("get_weather", handler); err != nil {
+		t.Fatal(err)
+	}
 
 	watch := newCallWatch()
 	probe := newProbe(watch.see)
@@ -207,9 +209,11 @@ func TestARaisingHandlerDoesNotAlsoTimeOut(t *testing.T) {
 		// The deadline is disarmed on the way out, so the call settles once.
 		gen := &onceToolGen{}
 		svc := llm.New("FakeToolLLM", gen, llm.WithFunctionCallTimeout(100*time.Millisecond))
-		svc.RegisterFunction("get_weather", func(context.Context, llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(context.Context, llm.FunctionCallParams) error {
 			return errKaboom
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		watch := newCallWatch()
 		probe := newProbe(watch.see)
@@ -263,7 +267,7 @@ func TestAnAsyncCallCanceledByItsDeadlineIsSettledInTheConversation(t *testing.T
 		gen := &onceToolGen{}
 		svc := llm.New("FakeToolLLM", gen, llm.WithFunctionCallTimeout(50*time.Millisecond))
 		release := make(chan struct{})
-		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 			tasks.Await(func() {
 				select {
 				case <-release:
@@ -271,7 +275,9 @@ func TestAnAsyncCallCanceledByItsDeadlineIsSettledInTheConversation(t *testing.T
 				}
 			})
 			return nil
-		}, llm.WithCancelOnInterruption(false))
+		}, llm.WithCancelOnInterruption(false)); err != nil {
+			t.Fatal(err)
+		}
 
 		watch := newCallWatch()
 		probe := newProbe(watch.see)
@@ -376,11 +382,13 @@ func runCanceledCall(t *testing.T, opts []llm.Option, interrupt bool) *callWatch
 	gen := &onceToolGen{}
 	svc := llm.New("FakeToolLLM", gen, opts...)
 	running := make(chan struct{}, 1)
-	svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
+	if err := svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
 		running <- struct{}{}
 		tasks.Await(func() { <-ctx.Done() })
 		return ctx.Err()
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	watch := newCallWatch()
 	probe := newProbe(watch.see)
 	convo := toolConvo("get_weather")

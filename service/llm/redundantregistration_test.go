@@ -37,7 +37,9 @@ func TestExplicitRegistrationWinsAndWarnsOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logs := captureWarningLog(t)
 		svc := llm.New("FakeLLM", &advertisingGen{})
-		svc.RegisterFunction("lookup_order", noop)
+		if err := svc.RegisterFunction("lookup_order", noop); err != nil {
+			t.Fatal(err)
+		}
 		for range 3 {
 			svc.SyncToolHandlers(context.Background(), frames.ToolsSchema{Standard: []frames.Tool{lookupOrderTool()}})
 		}
@@ -56,7 +58,9 @@ func TestNoWarningForAnAdvertiseOnlyTool(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logs := captureWarningLog(t)
 		svc := llm.New("FakeLLM", &advertisingGen{})
-		svc.RegisterFunction("advertise_only", noop)
+		if err := svc.RegisterFunction("advertise_only", noop); err != nil {
+			t.Fatal(err)
+		}
 		svc.SyncToolHandlers(context.Background(), frames.ToolsSchema{Standard: []frames.Tool{{Name: "advertise_only"}}})
 		if logs.Len() != 0 {
 			t.Errorf("logs = %s, want nothing", logs)

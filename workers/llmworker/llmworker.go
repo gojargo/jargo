@@ -61,7 +61,7 @@ type Config struct {
 // register the tools. The LLM service base satisfies it.
 type ToolRegistrar interface {
 	processor.Processor
-	RegisterFunction(name string, h llm.FunctionCallHandler, opts ...llm.RegisterOption)
+	RegisterFunction(name string, h llm.FunctionCallHandler, opts ...llm.RegisterOption) error
 }
 
 // Worker runs a language model as a worker on the bus, and holds back what its
@@ -330,7 +330,11 @@ func (w *Worker) registerTools() {
 			}
 			continue
 		}
-		w.llm.RegisterFunction(t.Name, w.track(handler), llm.ToolCallOptions(t)...)
+		// Nothing is reserved yet: an extension's tools are added once the
+		// service is set up, after this.
+		if err := w.llm.RegisterFunction(t.Name, w.track(handler), llm.ToolCallOptions(t)...); err != nil {
+			slog.Error("llmworker: a tool's handler was not registered", "tool", t.Name, "error", err)
+		}
 	}
 }
 

@@ -94,7 +94,9 @@ func TestAnAdvertisedToolRegistersWithTheOptionsItCarries(t *testing.T) {
 func TestTheCatchAllIsNotPruned(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := newRegistryService()
-		svc.RegisterFunction(catchAllFunction, answerNothing)
+		if err := svc.RegisterFunction(catchAllFunction, answerNothing); err != nil {
+			t.Fatal(err)
+		}
 
 		syncAdvertised(svc, carryingTool("end_call"))
 		syncAdvertised(svc, carryingTool("get_current_weather"))

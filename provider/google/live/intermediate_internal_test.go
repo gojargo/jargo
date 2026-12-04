@@ -110,8 +110,10 @@ func wsURL(srv *recordingSession) string { return "ws" + strings.TrimPrefix(srv.
 // async tool delegate registered and the call call_1 to it.
 func startedServiceBuilt(t *testing.T, s *LLMService) *LLMService {
 	t.Helper()
-	s.RegisterFunction("delegate", func(context.Context, llm.FunctionCallParams) error { return nil },
-		llm.WithCancelOnInterruption(false))
+	if err := s.RegisterFunction("delegate", func(context.Context, llm.FunctionCallParams) error { return nil },
+		llm.WithCancelOnInterruption(false)); err != nil {
+		t.Fatal(err)
+	}
 	runningLive(t, s)
 	s.mu.Lock()
 	s.toolNames["call_1"] = "delegate"

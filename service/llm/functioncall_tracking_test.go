@@ -27,11 +27,13 @@ func TestInterruptionCancelsACallDispatchedJustBefore(t *testing.T) {
 
 		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
 		ran := make(chan struct{}, 1)
-		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 			ran <- struct{}{}
 			tasks.Await(func() { <-ctx.Done() })
 			return nil
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 		canceled := make(chan []frames.FunctionCallFromLLM, 1)
 		svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.FunctionCallFromLLM) { canceled <- calls })
 
@@ -75,16 +77,20 @@ func TestFunctionUnregisteredBetweenQueueAndExecute(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{}, llm.WithSequentialFunctionCalls())
 		ran := make(chan string, 2)
-		svc.RegisterFunction("swap", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("swap", func(ctx context.Context, p llm.FunctionCallParams) error {
 			// A tool set swapped by an earlier call of the same response.
 			svc.UnregisterFunction("doomed_tool")
 			ran <- "swap"
 			return p.Result(ctx, "ok", nil)
-		})
-		svc.RegisterFunction("doomed_tool", func(ctx context.Context, p llm.FunctionCallParams) error {
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.RegisterFunction("doomed_tool", func(ctx context.Context, p llm.FunctionCallParams) error {
 			ran <- "doomed_tool"
 			return p.Result(ctx, "should not be called", nil)
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		ctx := context.Background()
 		if err := svc.Setup(ctx, processor.Setup{}); err != nil {
@@ -124,12 +130,14 @@ func TestACallCanceledByTeardownIsSettled(t *testing.T) {
 		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
 		kept := make(chan llm.FunctionCallParams, 1)
 		stopped := make(chan struct{})
-		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
 			kept <- p
 			tasks.Await(func() { <-ctx.Done() })
 			close(stopped)
 			return ctx.Err()
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 
 		ctx := context.Background()
 		if err := svc.Setup(ctx, processor.Setup{}); err != nil {
@@ -163,10 +171,12 @@ func TestACallCanceledByTeardownIsSettled(t *testing.T) {
 func TestCallsInFlightAreKeptInTheOrderTheyStarted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
-		svc.RegisterFunction("wait", func(ctx context.Context, _ llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("wait", func(ctx context.Context, _ llm.FunctionCallParams) error {
 			tasks.Await(func() { <-ctx.Done() })
 			return ctx.Err()
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 		canceled := make(chan []frames.FunctionCallFromLLM, 1)
 		svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.FunctionCallFromLLM) { canceled <- calls })
 
