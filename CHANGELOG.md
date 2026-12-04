@@ -20,6 +20,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   publicly routable) passes through, and any other is fetched into the
   resolver's caches, where `InlinedFileContent` and `DecodedFileBytes` read
   it during conversion.
+- **Files reach every provider that takes them.** Each adapter says which
+  file URLs its provider reads itself (`SupportsFileURL`) and inlines the
+  rest: OpenAI chat completions reads image URLs and takes images and PDFs
+  inline; the Responses API reads any `http(s)` URL and takes any file
+  inline; Anthropic reads image and PDF URLs and takes them inline as image
+  and document blocks; Gemini, Gemini Live and Interactions read Files API
+  URIs, and on Vertex AI (`gemini.Adapter.Vertex`,
+  `interactions.Adapter.Vertex`) `gs://` URIs too; Bedrock reads `s3://`
+  URIs. A file of a type the provider does not take fails the conversion
+  rather than being dropped.
 - **Breaking: `adapter.LLMAdapter.LLMInvocationParams` takes a
   `context.Context`**, since converting a conversation may fetch the files it
   references.
