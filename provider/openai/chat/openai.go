@@ -10,9 +10,12 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"regexp"
+	"strings"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/service/llm/adapter"
@@ -35,6 +38,7 @@ const (
 	ContentPartText       = "text"
 	ContentPartImageURL   = "image_url"
 	ContentPartInputAudio = "input_audio"
+	ContentPartFile       = "file"
 )
 
 // ContentPart is one part of a message's content. The API takes content either
@@ -44,6 +48,13 @@ type ContentPart struct {
 	Text       string      `json:"text,omitempty"`
 	ImageURL   *ImageURL   `json:"image_url,omitempty"`
 	InputAudio *InputAudio `json:"input_audio,omitempty"`
+	File       *FilePart   `json:"file,omitempty"`
+}
+
+// FilePart is the file a file part holds, inline as a base64 data URL.
+type FilePart struct {
+	Filename string `json:"filename"`
+	FileData string `json:"file_data"`
 }
 
 // InputAudio is the audio an input_audio part holds.
@@ -74,16 +85,30 @@ func ImageURLPart(url string) ContentPart {
 }
 
 // contentParts converts a universal message's list of parts. The format is the
-// universal one's own, so each part keeps its type.
-func contentParts(parts []frames.ContentPart) []ContentPart {
+// universal one's own, so each part keeps its type. A file is inlined through
+// files, the adapter converting; without one (a conversion that does not take
+// files) a file part carries its text alone.
+func contentParts(parts []frames.ContentPart, files *Adapter) ([]ContentPart, error) {
 	out := make([]ContentPart, 0, len(parts))
 	for _, p := range parts {
-		switch p.Type {
-		case frames.ContentPartImageURL:
+		switch {
+		case files != nil && p.Type == frames.ContentPartFileBase64:
+			part, err := inlineFileItem(p.File.FileData, p.File.Filename, p.File.MIMEType)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, part)
+		case files != nil && p.Type == frames.ContentPartFileURL:
+			part, err := files.fileURLItem(&p.File)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, part)
+		case p.Type == frames.ContentPartImageURL:
 			part := ImageURLPart(p.ImageURL)
 			part.ImageURL.Detail = p.Detail
 			out = append(out, part)
-		case frames.ContentPartInputAudio:
+		case p.Type == frames.ContentPartInputAudio:
 			out = append(out, ContentPart{
 				Type:       ContentPartInputAudio,
 				InputAudio: &InputAudio{Data: p.InputAudio.Data, Format: p.InputAudio.Format},
@@ -92,8 +117,51 @@ func contentParts(parts []frames.ContentPart) []ContentPart {
 			out = append(out, TextPart(p.Text))
 		}
 	}
-	return out
+	return out, nil
 }
+
+// fileURLItem converts a file given by URL: passed through when the API
+// fetches it itself (an image URL), inlined from the file resolver otherwise.
+func (a *Adapter) fileURLItem(f *frames.ContentFile) (ContentPart, error) {
+	resolved, err := a.InlinedFileContent(a, f)
+	if err != nil {
+		return ContentPart{}, &adapter.ConversionError{Cause: err}
+	}
+	if resolved.PassThrough {
+		// Only image URLs pass through, per SupportsFileURL.
+		return ImageURLPart(f.URL), nil
+	}
+	return inlineFileItem(resolved.DataURL, f.Filename, f.MIMEType)
+}
+
+// inlineFileItem builds the content part for a file inlined as a base64 data
+// URL: an image part for an image, a file part for a PDF.
+func inlineFileItem(dataURL, filename, mimeType string) (ContentPart, error) {
+	switch {
+	case strings.HasPrefix(mimeType, "image/"):
+		return ImageURLPart(dataURL), nil
+	case mimeType == "application/pdf":
+		return ContentPart{Type: ContentPartFile, File: &FilePart{Filename: filename, FileData: dataURL}}, nil
+	}
+	return ContentPart{}, &adapter.ConversionError{
+		Cause: fmt.Errorf("%w: %s", errUnsupportedFileMIMEType, mimeType),
+	}
+}
+
+// errUnsupportedFileMIMEType is a file of a type OpenAI does not take.
+//
+//nolint:gochecknoglobals // a sentinel error
+var errUnsupportedFileMIMEType = errors.New("unsupported 'file' MIME type for OpenAI")
+
+// SupportsFileURL reports whether the API fetches url itself: chat completions
+// fetches image URLs, and every other file must be inlined.
+func (*Adapter) SupportsFileURL(url, mimeType string) bool {
+	return strings.HasPrefix(mimeType, "image/") &&
+		(strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://"))
+}
+
+// PrefersRawFileBytes reports false: files are inlined as base64 data URLs.
+func (*Adapter) PrefersRawFileBytes() bool { return false }
 
 // Message is one message of the conversation as the chat-completions API takes
 // it.
@@ -267,7 +335,10 @@ func (a *Adapter) LLMInvocationParams(
 	if system != "" {
 		out = append(out, Message{Role: RoleSystem, Content: system})
 	}
-	converted, err := ToMessages(msgs, opts.ConvertDeveloperToUser)
+	if err := a.PrepareFileContent(ctx, a, convo); err != nil {
+		return Params{}, err
+	}
+	converted, err := toMessages(msgs, opts.ConvertDeveloperToUser, a)
 	if err != nil {
 		return Params{}, err
 	}
@@ -293,6 +364,11 @@ func (a *Adapter) LLMInvocationParams(
 // It is exported so an adapter that embeds this one can convert the conversation
 // once and then rewrite what came out.
 func ToMessages(msgs []frames.Message, convertDeveloperToUser bool) ([]Message, error) {
+	return toMessages(msgs, convertDeveloperToUser, nil)
+}
+
+// toMessages is ToMessages, inlining files through files when it is set.
+func toMessages(msgs []frames.Message, convertDeveloperToUser bool, files *Adapter) ([]Message, error) {
 	out := make([]Message, 0, len(msgs))
 	for _, m := range msgs {
 		switch {
@@ -316,7 +392,11 @@ func ToMessages(msgs []frames.Message, convertDeveloperToUser bool) ([]Message, 
 			msg := Message{Role: role, Content: m.Text}
 			if len(m.Content) > 0 {
 				msg.Content = ""
-				msg.ContentParts = contentParts(m.Content)
+				parts, err := contentParts(m.Content, files)
+				if err != nil {
+					return nil, err
+				}
+				msg.ContentParts = parts
 			}
 			out = append(out, msg)
 		}
