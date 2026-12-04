@@ -158,10 +158,11 @@ func TestFileBase64ImageBecomesImageBlock(t *testing.T) {
 }
 
 func TestSupportsFileURLOnlyS3(t *testing.T) {
-	if !supportsFileURL("s3://bucket/a.pdf") {
+	a := &Adapter{}
+	if !a.SupportsFileURL("s3://bucket/a.pdf", "application/pdf") {
 		t.Error("an s3:// URI is not passed through")
 	}
-	if supportsFileURL("https://x.com/a.pdf") {
+	if a.SupportsFileURL("https://x.com/a.pdf", "application/pdf") {
 		t.Error("an https URL is passed through")
 	}
 }
