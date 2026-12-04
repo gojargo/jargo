@@ -12,6 +12,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **The deprecated `settings.LLM.FilterIncompleteUserTurns` and
+  `UserTurnCompletionConfig` are back.** An update that sets the flag
+  attaches the turn-completion extension and one that clears it detaches it;
+  an update carrying the configuration reconfigures the attached extension;
+  each warns. Given at construction they only warn. Realtime services hold
+  the flag false, and Rime realtime refuses it.
 - **LLM extensions filter and run function calls.** `llm.Extension` has
   `FilterFunctionCalls`, through which the service passes the calls it is
   about to run, the extension "closest" to the service first; a dropped call
@@ -188,10 +194,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   open.** The OpenAI Responses service over WebSocket, OpenAI realtime, xAI
   realtime and Gemini Live closed their connection before the tool cleanups
   ran at teardown; they now run the LLM base's cleanup first.
-- **A settings update naming `filter_incomplete_user_turns` or
-  `user_turn_completion_config` as plain data** no longer switches turn
-  completion. These settings were removed, but an update carrying them still
-  warned and detached the turn-completion extension, whatever the value.
 - **An LLM extension attached while the service runs** is handed the
   metadata frames the service has seen in the order each kind first came,
   instead of in random order.

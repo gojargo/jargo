@@ -610,7 +610,31 @@ func New(name string, gen Generator, opts ...Option) *Base {
 	}
 	b.attachInitialExtensions()
 	b.composeSystemInstruction()
+	b.warnTurnCompletionSettingsAreStrategyOwned()
 	return b
+}
+
+// warnTurnCompletionSettingsAreStrategyOwned warns that the turn-completion
+// settings belong to the user turn strategy. Construction is the one place they
+// can only have come from application code: the strategy configures the service
+// over an LLMUpdateSettingsFrame once the pipeline runs. Given here, they have
+// no effect.
+func (b *Base) warnTurnCompletionSettingsAreStrategyOwned() {
+	for _, r := range []struct{ name, replacement string }{
+		{"filter_incomplete_user_turns", "turns.FilterIncompleteUserTurnStrategies"},
+		{"user_turn_completion_config", "the configuration of turns.FilterIncompleteUserTurnStrategies"},
+	} {
+		switch v := b.setting(r.name).(type) {
+		case nil:
+			continue
+		case bool:
+			if !v {
+				continue
+			}
+		}
+		slog.Warn(fmt.Sprintf("settings %s is deprecated and will be removed; use %s instead. "+
+			"It has no effect here.", r.name, r.replacement), "service", b.Name())
+	}
 }
 
 // LLMService marks this processor as a language-model service.
@@ -1455,8 +1479,28 @@ func (b *Base) ApplySettingsUpdate(
 		}
 	}
 
+	if changed.Has("filter_incomplete_user_turns") {
+		slog.Warn("settings.LLM.FilterIncompleteUserTurns is deprecated and will be removed; "+
+			"use turns.FilterIncompleteUserTurnStrategies instead", "service", b.Name())
+		on, _ := b.setting("filter_incomplete_user_turns").(bool)
+		if err := b.setTurnCompletion(ctx, on, b.turnCompletionConfigSetting()); err != nil {
+			b.composeSystemInstruction()
+			return changed, err
+		}
+	}
+
+	if changed.Has("user_turn_completion_config") {
+		slog.Warn("settings.LLM.UserTurnCompletionConfig is deprecated and will be removed; pass the "+
+			"configuration to turns.FilterIncompleteUserTurnStrategies instead", "service", b.Name())
+		if extension, ok := GetExtension[*TurnCompletionExtension](b); ok {
+			extension.SetConfig(b.turnCompletionConfigSetting())
+		}
+	}
+
 	// Any of these changes the composed instruction, so it is rebuilt.
-	if slices.ContainsFunc([]string{"extensions", "system_instruction"}, changed.Has) {
+	if slices.ContainsFunc([]string{
+		"extensions", "filter_incomplete_user_turns", "system_instruction", "user_turn_completion_config",
+	}, changed.Has) {
 		b.composeSystemInstruction()
 	}
 	return changed, nil
@@ -1519,6 +1563,41 @@ func (b *Base) RestoreSettingsState(state SettingsState) {
 	if store.Kind() == reflect.Pointer && store.Type() == previous.Type() {
 		store.Elem().Set(previous.Elem())
 	}
+}
+
+// turnCompletionConfigSetting is the turn-completion configuration the
+// settings hold, the defaults when they hold none. One of the wrong type is
+// reported and taken as none.
+func (b *Base) turnCompletionConfigSetting() UserTurnCompletionConfig {
+	v := b.setting("user_turn_completion_config")
+	if cfg, ok := v.(UserTurnCompletionConfig); ok {
+		return cfg
+	}
+	if v != nil {
+		slog.Error("the turn-completion configuration is not the expected type; ignoring it",
+			"service", b.Name(), "type", fmt.Sprintf("%T", v))
+	}
+	return UserTurnCompletionConfig{}
+}
+
+// setTurnCompletion installs the turn-completion extension, built with cfg,
+// when on and none is attached, and removes the one attached when off. It is
+// what the deprecated settings that switch turn completion do.
+func (b *Base) setTurnCompletion(ctx context.Context, on bool, cfg UserTurnCompletionConfig) error {
+	extension, attached := GetExtension[*TurnCompletionExtension](b)
+	switch {
+	case on && !attached:
+		extension = NewTurnCompletionExtension(cfg)
+		if err := b.attachExtension(extension); err != nil {
+			return err
+		}
+		if b.isSetUp() {
+			return b.wireExtension(ctx, extension)
+		}
+	case !on && attached:
+		b.detachExtension(ctx, extension)
+	}
+	return nil
 }
 
 // applySettingsUpdate resolves an update against the settings and merges it in,
