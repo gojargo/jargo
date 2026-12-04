@@ -45,6 +45,9 @@ func (*Adapter) IDForLLMSpecificMessages() string { return "gemini-live" }
 func (a *Adapter) LLMInvocationParams(
 	ctx context.Context, convo *frames.LLMContext, opts adapter.Options,
 ) (gemini.Params, error) {
+	if err := a.PrepareFileContent(ctx, &a.Adapter, convo); err != nil {
+		return gemini.Params{}, err
+	}
 	params, err := a.ParamsFromMessages(
 		convo.System(), ConvertToolCallsToText(convo.MessagesFor(a.IDForLLMSpecificMessages())), opts,
 	)

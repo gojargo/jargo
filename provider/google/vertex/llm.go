@@ -84,7 +84,7 @@ func newLLM(cfg LLMConfig, host string, opts ...llm.Option) *gemini.LLMService {
 		location:  location(cfg.Location),
 		host:      host,
 	}
-	return gemini.NewShapedLLM("GoogleVertexLLM", shaper, gemini.Config{
+	s := gemini.NewShapedLLM("GoogleVertexLLM", shaper, gemini.Config{
 		Model:             cfg.Model,
 		MaxTokens:         cfg.MaxTokens,
 		Temperature:       cfg.Temperature,
@@ -98,6 +98,11 @@ func newLLM(cfg LLMConfig, host string, opts ...llm.Option) *gemini.LLMService {
 		RetryTimeout:      cfg.RetryTimeout,
 		Extra:             cfg.Extra,
 	}, opts...)
+	// Vertex reads gs:// URIs itself.
+	if a, ok := s.LLMAdapter().(*gemini.Adapter); ok {
+		a.Vertex = true
+	}
+	return s
 }
 
 // llmShaper addresses and authorizes generateContent the Vertex way.
