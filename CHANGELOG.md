@@ -149,6 +149,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   used to record the removal anyway, so a tool advertised at the time and
   advertised again later carrying a handler never had that handler
   registered.
+- **Tool resources are released while the provider connection is still
+  open.** The OpenAI Responses service over WebSocket, OpenAI realtime, xAI
+  realtime and Gemini Live closed their connection before the tool cleanups
+  ran at teardown; they now run the LLM base's cleanup first.
 - **A settings update naming `filter_incomplete_user_turns` or
   `user_turn_completion_config` as plain data** no longer switches turn
   completion. These settings were removed, but an update carrying them still

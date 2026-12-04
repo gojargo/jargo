@@ -362,8 +362,11 @@ func (s *LLMService) Setup(ctx context.Context, setup processor.Setup) error {
 
 // Cleanup tears down the session and stops the connection task.
 func (s *LLMService) Cleanup(ctx context.Context) error {
+	// The base first, so the tool resources are released while the session is
+	// still there for them.
+	err := s.Base.Cleanup(ctx)
 	s.stop(ctx)
-	return s.Base.Cleanup(ctx)
+	return err
 }
 
 // stop closes the session for good: a session lost from now on is not opened

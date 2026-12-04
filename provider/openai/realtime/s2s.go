@@ -287,9 +287,12 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 
 // Cleanup tears down the session and stops the receive task.
 func (s *LLMService) Cleanup(ctx context.Context) error {
+	// The base first, so the tool resources are released while the session is
+	// still there for them.
+	err := s.Base.Cleanup(ctx)
 	s.disconnect(ctx)
 	s.closeResampler()
-	return s.Base.Cleanup(ctx)
+	return err
 }
 
 // Setup sets the service up and opens the session, ahead of the pipeline

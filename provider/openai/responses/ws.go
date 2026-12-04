@@ -240,10 +240,13 @@ func (s *LLMService) ModelSupportsResponseSchema(model string) bool {
 	return chat.ModelSupportsResponseSchema(model)
 }
 
-// Cleanup closes the connection and tears the processor down.
+// Cleanup tears the processor down, then closes the connection.
 func (s *LLMService) Cleanup(ctx context.Context) error {
+	// The base first, so the tool resources are released while the connection
+	// is still there for them.
+	err := s.Base.Cleanup(ctx)
 	s.ws.Disconnect(ctx)
-	return s.Base.Cleanup(ctx)
+	return err
 }
 
 // ConnectWebsocket implements llm.WebsocketHandler. It opens the connection,

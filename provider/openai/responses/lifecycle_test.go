@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -192,5 +193,44 @@ func TestDisconnectClosesTheConnectionGracefully(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the server never saw the connection end")
+	}
+}
+
+// connectionProbe is a tool resource that records, when it is released,
+// whether the service's connection was still open.
+type connectionProbe struct {
+	svc       *LLMService
+	connected []bool
+}
+
+func (p *connectionProbe) CloseTools(context.Context) error {
+	p.connected = append(p.connected, p.svc.Connected())
+	return nil
+}
+
+// TestCleanupRunsRegisteredToolCleanupBeforeClosingClient checks registered
+// tool resources are released while the connection is still available, and
+// that the connection is closed once they are.
+func TestCleanupRunsRegisteredToolCleanupBeforeClosingClient(t *testing.T) {
+	t.Parallel()
+	srv := newRefusingWS(t, 0)
+	svc := quickService(t, srv.url())
+	probe := &connectionProbe{svc: svc}
+	if err := svc.RegisterFunction("test_tool", func(context.Context, llm.FunctionCallParams) error { return nil },
+		llm.WithToolCleanup(probe)); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Setup(t.Context(), processor.Setup{Clock: clock.NewSystem()}); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+
+	if err := svc.Cleanup(t.Context()); err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+	if !slices.Equal(probe.connected, []bool{true}) {
+		t.Errorf("connected while the tool resource was released = %v, want [true]", probe.connected)
+	}
+	if svc.Connected() {
+		t.Error("Connected = true after cleanup, want the connection closed")
 	}
 }
