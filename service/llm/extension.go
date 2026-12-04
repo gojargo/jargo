@@ -70,6 +70,11 @@ func (t ExtensionTool) cancelOnInterruption() bool {
 //   - ProcessFrame sees an incoming frame before FilterPushFrame sees anything
 //     produced in reaction to it.
 //
+// The second guarantee has one limit: the service starts and stops before its
+// extensions see the lifecycle frame. Frames the service pushes as it starts
+// or stops reach FilterPushFrame before the StartFrame, EndFrame or
+// CancelFrame that caused them reaches ProcessFrame.
+//
 // An extension is attached to a service by a component that has the service in
 // hand, before the pipeline runs (Base.AddExtension), or by an
 // LLMUpdateSettingsFrame whose delta lists it in Extensions. An extension
@@ -106,6 +111,12 @@ type Extension interface {
 	// one filters an outgoing frame first and sees an incoming frame last.
 	// Instructions compose lowest first. Among extensions of equal order, one
 	// attached earlier sits "closer".
+	//
+	// Use a small integer. The framework's own extensions use -1, 0 and 1, so
+	// an application's extension that needs to sit inside or outside one of
+	// them takes a value just below or above. Orders from -100 to 100 are an
+	// application's to use; values beyond are reserved for the framework's own
+	// extensions.
 	Order() int
 	// SystemInstruction is the standing instructions the extension
 	// contributes, or "". It is composed onto the service's system instruction
