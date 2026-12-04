@@ -19,6 +19,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the extension's own, through the filters of the extensions "farther" out.
   `BaseExtension` lets every call through by default, so an extension
   embedding it needs no change.
+- **LLM extensions have the service act.** `BaseExtension.QueueFrame` queues
+  a frame for the service to process as if it came from the pipeline,
+  through every extension's `ProcessFrame`. `BaseExtension.CancelInferenceInProgress`
+  cancels the service's inference for a context frame if it is the one in
+  progress; asked from the inference's own output, it is refused and logged.
 - **`pipeline/pipelinetest`**, utilities for testing pipeline components.
   `RunTest` runs a processor in a pipeline between two
   `QueuedFrameProcessor`s, sends it frames once the pipeline has started,

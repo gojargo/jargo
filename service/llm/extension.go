@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 
 	"github.com/gojargo/jargo/frames"
@@ -41,12 +42,13 @@ func (t ExtensionTool) cancelOnInterruption() bool {
 // Extension is a pluggable feature or behavior of an LLM service. It can add
 // to the service's system instruction, watch the frames the service processes,
 // filter what the service pushes, and push frames of its own. It can also have
-// the service run function calls.
+// the service act: run function calls, process a frame, or cancel its inference
+// in progress.
 //
 // An extension embeds BaseExtension, which gives it the defaults for every
 // method below, the PushFrame and BroadcastFrame it pushes its own frames
-// with, and the RunFunctionCalls it has the service run calls with, and
-// overrides what it needs.
+// with, and the RunFunctionCalls, QueueFrame and CancelInferenceInProgress it
+// has the service act with, and overrides what it needs.
 //
 // Extensions wrap the service the way middleware wraps a handler: as the layers
 // of an onion, with the service at the center. Order places an extension among
@@ -85,7 +87,9 @@ func (t ExtensionTool) cancelOnInterruption() bool {
 //     FilterFunctionCalls, which can drop some;
 //   - sends the frames it pushes with PushFrame and BroadcastFrame through the
 //     extensions "farther" from the service than it, then out of the service;
-//   - runs function calls when it asks (RunFunctionCalls).
+//   - acts when it asks: runs function calls (RunFunctionCalls), processes a
+//     frame (QueueFrame), or cancels its inference in progress
+//     (CancelInferenceInProgress).
 //
 // A service holds one extension of each type, which GetExtension finds. A
 // developer who needs a parameterized extension twice should make a type of its
@@ -263,6 +267,39 @@ func (e *BaseExtension) RunFunctionCalls(ctx context.Context, calls []frames.Fun
 		return nil
 	}
 	return runCalls(ctx, calls)
+}
+
+// QueueFrame queues a frame for the service to process, as if it came from the
+// pipeline. The frame goes through every extension's ProcessFrame, this one's
+// included, then the service handles it. Before the service is set up there is
+// nothing to process it, and it is dropped.
+func (e *BaseExtension) QueueFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	service := e.AttachedService()
+	if service == nil {
+		return nil
+	}
+	return service.QueueFrame(ctx, f, dir)
+}
+
+// CancelInferenceInProgress cancels the service's inference for a context
+// frame, if it is the one in progress. The response ends there: what the
+// inference already pushed stays, and the frames queued behind the context
+// frame are processed next. If the service is processing any other frame,
+// nothing happens.
+//
+// Call it while processing a system frame, which the service handles apart
+// from its inference. A call from the inference itself (from FilterPushFrame or
+// FilterFunctionCalls on what the inference outputs) is refused, and logged as
+// an error.
+func (e *BaseExtension) CancelInferenceInProgress(ctx context.Context, contextFrame *frames.LLMContextFrame) {
+	service := e.AttachedService()
+	if service == nil {
+		return
+	}
+	if _, err := service.CancelFrameInProgress(contextFrame); err != nil {
+		slog.ErrorContext(ctx, "an extension could not cancel the inference in progress",
+			"service", service.Name(), "error", err)
+	}
 }
 
 // wire takes the service's handlers for the extension's own frames and

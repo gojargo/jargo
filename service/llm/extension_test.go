@@ -3,6 +3,7 @@ package llm_test
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -949,6 +950,250 @@ func TestFunctionCallsAnExtensionRunsPassTheExtensionsOutsideIt(t *testing.T) {
 		}
 		if got := rec.names(); !slices.Equal(got, []string{"first"}) {
 			t.Errorf("ran %v, want [first]", got)
+		}
+	})
+}
+
+// queuer is a recorder that queues a TextFrame "queued" for the service when
+// it processes a TextFrame "trigger".
+type queuer struct{ *frameRecorder }
+
+func (q queuer) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	if err := q.frameRecorder.ProcessFrame(ctx, f, dir); err != nil {
+		return err
+	}
+	if tf, ok := f.(*frames.TextFrame); ok && tf.Text == "trigger" {
+		return q.QueueFrame(ctx, frames.NewTextFrame("queued"), processor.Downstream)
+	}
+	return nil
+}
+
+// processedTexts are the texts of the plain TextFrames r processed.
+func (r *frameRecorder) processedTexts() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []string
+	for _, p := range r.processed {
+		if tf, ok := p.frame.(*frames.TextFrame); ok {
+			out = append(out, tf.Text)
+		}
+	}
+	return out
+}
+
+// plainTexts are the texts of the plain TextFrames among fs, in order.
+func plainTexts(fs []frames.Frame) []string {
+	var out []string
+	for _, f := range fs {
+		if tf, ok := f.(*frames.TextFrame); ok {
+			out = append(out, tf.Text)
+		}
+	}
+	return out
+}
+
+func TestAFrameAnExtensionQueuesIsProcessedAsOneFromThePipeline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		inside := alphaRecorder{&frameRecorder{order: 0}}
+		q := queuer{&frameRecorder{order: 1}}
+		outside := betaRecorder{&frameRecorder{order: 2}}
+		svc := extendedService(t, inside, q, outside)
+
+		down, _ := runExtended(t, svc, frames.NewTextFrame("trigger"))
+
+		// Every extension processes the queued frame, the one that queued it
+		// included, and the service handles it: here, by pushing it on.
+		for name, r := range map[string]*frameRecorder{
+			"outside": outside.frameRecorder, "queuer": q.frameRecorder, "inside": inside.frameRecorder,
+		} {
+			if got := r.processedTexts(); !slices.Equal(got, []string{"trigger", "queued"}) {
+				t.Errorf("%s processed %v, want [trigger queued]", name, got)
+			}
+		}
+		if got := plainTexts(down); !slices.Equal(got, []string{"trigger", "queued"}) {
+			t.Errorf("pushed %v, want [trigger queued]", got)
+		}
+	})
+}
+
+// slowGen is a model whose inference takes 300ms, then answers "answer".
+type slowGen struct{}
+
+func (slowGen) Generate(ctx context.Context, _ *frames.LLMContext, emit llm.Emit) error {
+	if err := tasks.Sleep(ctx, 300*time.Millisecond); err != nil {
+		return err
+	}
+	return emit("answer")
+}
+
+// cancelInferenceFrame asks the canceller to cancel the inference for its
+// context frame.
+type cancelInferenceFrame struct {
+	frames.BaseSystemFrame
+	contextFrame *frames.LLMContextFrame
+}
+
+func newCancelInferenceFrame(cf *frames.LLMContextFrame) *cancelInferenceFrame {
+	return &cancelInferenceFrame{BaseSystemFrame: frames.NewBaseSystemFrame("CancelInferenceFrame"), contextFrame: cf}
+}
+
+// canceller cancels the inference a cancelInferenceFrame names.
+type canceller struct{ llm.BaseExtension }
+
+func (c *canceller) ProcessFrame(ctx context.Context, f frames.Frame, _ processor.Direction) error {
+	if fr, ok := f.(*cancelInferenceFrame); ok {
+		c.CancelInferenceInProgress(ctx, fr.contextFrame)
+	}
+	return nil
+}
+
+// countEnds counts the LLMFullResponseEndFrames among fs.
+func countEnds(fs []frames.Frame) int {
+	n := 0
+	for _, f := range fs {
+		if _, ok := f.(*frames.LLMFullResponseEndFrame); ok {
+			n++
+		}
+	}
+	return n
+}
+
+func TestAnExtensionCanCancelTheInferenceInProgress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeLLM", slowGen{})
+		if err := svc.AddExtension(&canceller{}); err != nil {
+			t.Fatal(err)
+		}
+		inProgress := frames.NewLLMContextFrame(frames.NewLLMContext(""))
+
+		down, _ := runExtended(t, svc,
+			inProgress,
+			100*time.Millisecond,
+			frames.NewTextFrame("queued behind the inference"),
+			newCancelInferenceFrame(inProgress),
+			400*time.Millisecond,
+		)
+
+		// The response ends without its answer, and the frame queued behind the
+		// inference is processed.
+		if got := llmTexts(down); len(got) != 0 {
+			t.Errorf("answer texts = %v, want none", got)
+		}
+		if n := countEnds(down); n != 1 {
+			t.Errorf("%d LLMFullResponseEndFrames, want 1", n)
+		}
+		if got := plainTexts(down); !slices.Equal(got, []string{"queued behind the inference"}) {
+			t.Errorf("pushed %v, want the frame queued behind the inference", got)
+		}
+	})
+}
+
+func TestCancellingLeavesAnInferenceThatIsNotInProgressAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeLLM", slowGen{})
+		if err := svc.AddExtension(&canceller{}); err != nil {
+			t.Fatal(err)
+		}
+		queued := frames.NewLLMContextFrame(frames.NewLLMContext(""))
+
+		down, _ := runExtended(t, svc,
+			frames.NewLLMContextFrame(frames.NewLLMContext("")),
+			100*time.Millisecond,
+			queued,
+			newCancelInferenceFrame(queued),
+			800*time.Millisecond,
+		)
+
+		if got := llmTexts(down); !slices.Equal(got, []string{"answer", "answer"}) {
+			t.Errorf("answer texts = %v, want [answer answer]", got)
+		}
+	})
+}
+
+// selfCanceller asks to cancel the inference from the inference's own output.
+type selfCanceller struct {
+	llm.BaseExtension
+	mu           sync.Mutex
+	contextFrame *frames.LLMContextFrame
+}
+
+func (s *selfCanceller) ProcessFrame(_ context.Context, f frames.Frame, _ processor.Direction) error {
+	if cf, ok := f.(*frames.LLMContextFrame); ok {
+		s.mu.Lock()
+		s.contextFrame = cf
+		s.mu.Unlock()
+	}
+	return nil
+}
+
+func (s *selfCanceller) FilterPushFrame(
+	ctx context.Context, f frames.Frame, _ processor.Direction,
+) ([]frames.Frame, error) {
+	if _, ok := f.(*frames.LLMFullResponseStartFrame); ok {
+		s.mu.Lock()
+		cf := s.contextFrame
+		s.mu.Unlock()
+		s.CancelInferenceInProgress(ctx, cf)
+	}
+	return []frames.Frame{f}, nil
+}
+
+// errorLog captures what is logged at error level.
+type errorLog struct {
+	mu   sync.Mutex
+	msgs []string
+}
+
+func (l *errorLog) Enabled(_ context.Context, level slog.Level) bool { return level >= slog.LevelError }
+
+func (l *errorLog) Handle(_ context.Context, r slog.Record) error {
+	var b strings.Builder
+	b.WriteString(r.Message)
+	r.Attrs(func(a slog.Attr) bool {
+		b.WriteString(" " + a.String())
+		return true
+	})
+	l.mu.Lock()
+	l.msgs = append(l.msgs, b.String())
+	l.mu.Unlock()
+	return nil
+}
+
+func (l *errorLog) WithAttrs([]slog.Attr) slog.Handler { return l }
+func (l *errorLog) WithGroup(string) slog.Handler      { return l }
+
+func (l *errorLog) contains(s string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.ContainsFunc(l.msgs, func(m string) bool { return strings.Contains(m, s) })
+}
+
+func TestAnInferenceCancellingItselfIsRefused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeLLM", slowGen{})
+		if err := svc.AddExtension(&selfCanceller{}); err != nil {
+			t.Fatal(err)
+		}
+		errs := &errorLog{}
+		prev := slog.Default()
+		slog.SetDefault(slog.New(errs))
+		defer slog.SetDefault(prev)
+
+		down, _ := runExtended(t, svc,
+			frames.NewLLMContextFrame(frames.NewLLMContext("")),
+			frames.NewTextFrame("queued behind the inference"),
+			500*time.Millisecond,
+		)
+
+		// The inference runs on, and what is queued behind it is processed once.
+		if got := llmTexts(down); !slices.Equal(got, []string{"answer"}) {
+			t.Errorf("answer texts = %v, want [answer]", got)
+		}
+		if got := plainTexts(down); !slices.Equal(got, []string{"queued behind the inference"}) {
+			t.Errorf("pushed %v, want the frame queued behind the inference once", got)
+		}
+		if !errs.contains("can't be canceled from its own processing") {
+			t.Error("no error was logged for the refused cancellation")
 		}
 	})
 }
