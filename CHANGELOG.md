@@ -110,6 +110,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the call at once no longer loses the call's end and runs to its time limit.
   A run made from a task is part of that task, on its loop, and a client
   started from a task runs its pipeline on that task's loop.
+  The client runs its pipeline's worker through a `workers.Runner`, which
+  ends with it, cancels it on an interrupt signal, and is canceled when the
+  pipeline does not wind down in time.
 - **Eval waits** wait the way the run's loop expects. The event stream's
   queue is a `tasks.Queue` and the bot being quiet or fully transcribed are
   `tasks.Event`s, waited on by the run with its task. The judge sets its

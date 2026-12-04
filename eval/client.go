@@ -613,8 +613,10 @@ type Client struct {
 	// a test stands in for it.
 	injector frameInjector
 	worker   *pipeline.Worker
-	// runDone receives what running the worker returned.
-	runDone chan error
+	// runDone receives what running the worker's runner returned, and
+	// cancelRun cancels that run.
+	runDone   chan error
+	cancelRun context.CancelFunc
 	// stopping is set once Stop begins: a disconnect from then on is our own
 	// teardown.
 	stopping atomic.Bool
@@ -780,24 +782,45 @@ func (c *Client) Start(ctx context.Context) error {
 		}
 	}
 
+	runner := workers.NewRunner(workers.RunnerConfig{})
+	runner.Add(workers.EventRunnerError, func(_ context.Context, _ any, args ...any) {
+		// The worker fails to run when its processors cannot be set up, and
+		// the transport connects to the bot as it is set up: a refused
+		// connection (an HTTP 403 for a spent token, nothing listening)
+		// surfaces here.
+		if len(args) < 2 {
+			return
+		}
+		if err, ok := args[1].(error); ok {
+			c.runFailed(err)
+		}
+	})
+	runner.AddWorkers(ctx, c.worker)
+	runCtx, cancelRun := context.WithCancel(context.WithoutCancel(ctx))
+	c.cancelRun = cancelRun
 	c.runDone = make(chan error, 1)
 	go func() {
-		err := c.worker.Run(context.WithoutCancel(ctx), workers.Params{})
-		if err != nil && !c.stopping.Load() {
-			// The worker fails to run when its processors cannot be set up,
-			// and the transport connects to the bot as it is set up: a refused
-			// connection (an HTTP 403 for a spent token, nothing listening)
-			// surfaces here.
-			if isConnectionError(err) {
-				c.refuse(FailureConnectFailed, err.Error())
-			} else {
-				c.refuse(FailureError, err.Error())
-			}
-			c.harnessFailed(err.Error())
+		err := runner.Run(runCtx, workers.RunOptions{})
+		if err != nil {
+			c.runFailed(err)
 		}
 		c.runDone <- err
 	}()
 	return nil
+}
+
+// runFailed ends the handshake and reports the harness failing when running
+// the pipeline fails, unless the client is stopping.
+func (c *Client) runFailed(err error) {
+	if c.stopping.Load() {
+		return
+	}
+	if isConnectionError(err) {
+		c.refuse(FailureConnectFailed, err.Error())
+	} else {
+		c.refuse(FailureError, err.Error())
+	}
+	c.harnessFailed(err.Error())
 }
 
 // harnessFailed records the harness's own pipeline failing, and reports it as an
@@ -911,8 +934,8 @@ func (c *Client) Stop(ctx context.Context) {
 	if c.worker == nil || c.runDone == nil {
 		return
 	}
-	// End the worker (which disconnects the transport), falling back to cancel
-	// if it does not wind down cleanly.
+	// End the worker (which disconnects the transport), falling back to
+	// canceling the run if it does not wind down cleanly.
 	c.worker.StopWhenDone()
 	timer := time.NewTimer(stopTimeout)
 	defer timer.Stop()
@@ -922,10 +945,11 @@ func (c *Client) Stop(ctx context.Context) {
 		select {
 		case <-c.runDone:
 		case <-timer.C:
-			c.worker.Cancel(context.WithoutCancel(ctx), "eval client stop timed out")
+			c.cancelRun()
 			<-c.runDone
 		}
 	})
+	c.cancelRun()
 }
 
 // Send sends an RTVI client message to the bot through the transport pipeline.
