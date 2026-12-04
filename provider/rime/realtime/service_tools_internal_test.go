@@ -399,10 +399,10 @@ func TestServerPlaybackAdmissionWaitDoesNotBlockMicrophoneFrames(t *testing.T) {
 
 // runService runs the service alone in a pipeline with frames, as a test of a
 // processor does, and returns the frames that traveled upstream.
-func runService(t *testing.T, svc *LLMService, wait time.Duration, fs ...frames.Frame) []frames.Frame {
+func runService(t *testing.T, p *peer, svc *LLMService, wait time.Duration, fs ...frames.Frame) []frames.Frame {
 	t.Helper()
 	up := newCapture(processor.Upstream)
-	w := pipeline.NewWorker(pipeline.New(up, svc), pipeline.WorkerConfig{})
+	w := pipeline.NewWorker(pipeline.New(up, svc), pipeline.WorkerConfig{TaskManager: p.taskManager()})
 	done := make(chan error, 1)
 	go func() { done <- w.Run(context.Background(), workers.Params{}) }()
 	w.QueueFrames(fs)
@@ -433,7 +433,7 @@ func TestFailedStartupClosesSessionButLeavesTheEndpointUsable(t *testing.T) {
 	p := newPeer(t, false)
 	p.setRefusal(kindSessionUpdate, "invalid_request")
 	svc := newService(p, nil)
-	up := runService(t, svc, 50*time.Millisecond, frames.NewLLMContextFrame(frames.NewLLMContext("")))
+	up := runService(t, p, svc, 50*time.Millisecond, frames.NewLLMContextFrame(frames.NewLLMContext("")))
 	if svc.Usable() || len(errorFrames(up)) == 0 {
 		t.Errorf("usable = %v, errors = %v, want a failed service", svc.Usable(), errorFrames(up))
 	}
