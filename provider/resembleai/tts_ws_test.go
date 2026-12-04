@@ -41,6 +41,7 @@ type fakeServer struct {
 	reply   func(msg map[string]any) []any
 	refuse  int
 	conns   []*websocket.Conn
+	opened  int
 	headers []http.Header
 }
 
@@ -61,13 +62,18 @@ func (s *fakeServer) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "refused", refuse)
 		return
 	}
+	// Recorded before the handshake is answered, which is what the client's
+	// dial returns on, so a caller that has connected finds it here.
+	s.mu.Lock()
+	s.opened++
+	s.headers = append(s.headers, r.Header.Clone())
+	s.mu.Unlock()
 	c, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}
 	s.mu.Lock()
 	s.conns = append(s.conns, c)
-	s.headers = append(s.headers, r.Header.Clone())
 	reply := s.reply
 	s.mu.Unlock()
 	defer func() { _ = c.CloseNow() }()
@@ -100,7 +106,7 @@ func (s *fakeServer) serve(w http.ResponseWriter, r *http.Request) {
 func (s *fakeServer) connections() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.conns)
+	return s.opened
 }
 
 func (s *fakeServer) header(i int) http.Header {
@@ -112,11 +118,11 @@ func (s *fakeServer) header(i int) http.Header {
 // drop ends every connection without a closing handshake.
 func (s *fakeServer) drop() {
 	// The client's dial returns as soon as the handshake is answered, which is
-	// just before the connection is recorded here.
+	// just before the connection is accepted here.
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		s.mu.Lock()
-		recorded := len(s.conns) > 0
+		recorded := len(s.conns) > 0 && len(s.conns) == s.opened
 		s.mu.Unlock()
 		if recorded || time.Now().After(deadline) {
 			break

@@ -162,6 +162,11 @@ func (s *realtimeServer) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "refused", refuse)
 		return
 	}
+	// Recorded before the handshake is answered, which is what the client's
+	// dial returns on, so a caller that has connected finds it here.
+	s.mu.Lock()
+	s.queries = append(s.queries, r.URL.Query())
+	s.mu.Unlock()
 	c, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
@@ -169,7 +174,6 @@ func (s *realtimeServer) serve(w http.ResponseWriter, r *http.Request) {
 	c.SetReadLimit(-1)
 	s.mu.Lock()
 	s.conns = append(s.conns, c)
-	s.queries = append(s.queries, r.URL.Query())
 	reply := s.reply
 	s.mu.Unlock()
 	defer func() { _ = c.CloseNow() }()
@@ -204,11 +208,18 @@ func (s *realtimeServer) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// connections is how many connections the server has accepted.
+// connections is how many connections the client has opened.
 func (s *realtimeServer) connections() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.conns)
+	return len(s.queries)
+}
+
+// accepted reports whether every connection opened has been accepted.
+func (s *realtimeServer) accepted() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.conns) > 0 && len(s.conns) == len(s.queries)
 }
 
 // query is the query of the n-th connection, from zero.
@@ -222,9 +233,9 @@ func (s *realtimeServer) query(n int) url.Values {
 // failure does.
 func (s *realtimeServer) drop() {
 	// The client's dial returns as soon as the handshake is answered, which is
-	// just before the connection is recorded here.
+	// just before the connection is accepted here.
 	deadline := time.Now().Add(2 * time.Second)
-	for s.connections() == 0 && time.Now().Before(deadline) {
+	for !s.accepted() && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
 	s.mu.Lock()

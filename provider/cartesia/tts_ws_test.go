@@ -102,15 +102,17 @@ func ttsServer(t *testing.T, reply []map[string]any) (endpoint string, got *sess
 	got = &session{}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Recorded before the handshake is answered, which is what the client's
+		// dial returns on, so a caller that has connected finds it here.
 		got.mu.Lock()
 		got.header = r.Header.Clone()
+		got.dials++
 		got.mu.Unlock()
 		c, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			return
 		}
 		got.mu.Lock()
-		got.dials++
 		got.open++
 		got.mu.Unlock()
 		defer func() {

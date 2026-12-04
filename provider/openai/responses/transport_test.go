@@ -506,16 +506,18 @@ func newFakeResponsesWS(t *testing.T, scripts [][]string) *fakeResponsesWS {
 	t.Helper()
 	f := &fakeResponsesWS{}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Recorded before the handshake is answered, which is what the client's
+		// dial returns on, so a caller that has connected finds it here.
+		f.mu.Lock()
+		f.dials++
+		f.header = r.Header.Clone()
+		f.mu.Unlock()
 		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 		if err != nil {
 			return
 		}
 		defer func() { _ = c.Close(websocket.StatusNormalClosure, "") }()
 		ctx := r.Context()
-		f.mu.Lock()
-		f.dials++
-		f.header = r.Header.Clone()
-		f.mu.Unlock()
 
 		for {
 			_, data, err := c.Read(ctx)
