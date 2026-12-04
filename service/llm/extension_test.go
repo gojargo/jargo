@@ -655,6 +655,23 @@ func TestASettingsUpdateBuildsAndAddsExtensionsWhileRunning(t *testing.T) {
 	})
 }
 
+// The turn-completion settings are gone, so an update naming one as plain data
+// leaves the turn-completion extension attached as it was.
+func TestAPlainDataTurnCompletionSettingLeavesTheExtensionAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		extension := llm.NewTurnCompletionExtension(llm.UserTurnCompletionConfig{})
+		svc := extendedService(t, extension)
+
+		f := frames.NewLLMUpdateSettingsFrame(nil)
+		f.Settings = map[string]any{"filter_incomplete_user_turns": true}
+		runExtended(t, svc, f)
+
+		if got, ok := llm.GetExtension[*llm.TurnCompletionExtension](svc); !ok || got != extension {
+			t.Error("the update detached the turn-completion extension")
+		}
+	})
+}
+
 // An extension attached while running is handed the latest metadata frame of
 // each kind, in the order each kind was first seen: a later frame of a kind
 // replaces the earlier one and keeps its place.

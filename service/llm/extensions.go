@@ -148,15 +148,6 @@ func (b *Base) attachExtension(extension Extension) error {
 	return nil
 }
 
-// detachExtension removes an extension from the ones held, and from the
-// running service.
-func (b *Base) detachExtension(ctx context.Context, extension Extension) {
-	if b.removeExtension(extension) {
-		b.unwireExtension(ctx, extension)
-	}
-	b.composeSystemInstruction()
-}
-
 // removeExtension drops an extension from the ones held, reporting whether the
 // service is set up, and so had it wired.
 func (b *Base) removeExtension(extension Extension) bool {

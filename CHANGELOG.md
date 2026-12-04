@@ -149,6 +149,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   used to record the removal anyway, so a tool advertised at the time and
   advertised again later carrying a handler never had that handler
   registered.
+- **A settings update naming `filter_incomplete_user_turns` or
+  `user_turn_completion_config` as plain data** no longer switches turn
+  completion. These settings were removed, but an update carrying them still
+  warned and detached the turn-completion extension, whatever the value.
 - **An LLM extension attached while the service runs** is handed the
   metadata frames the service has seen in the order each kind first came,
   instead of in random order.
