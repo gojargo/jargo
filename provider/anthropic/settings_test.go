@@ -116,3 +116,54 @@ func TestSettingsStartFromTheConfig(t *testing.T) {
 		t.Errorf("settings = %+v, want them seeded from the config", s)
 	}
 }
+
+// TestEnablePromptCachingFrameTogglesCaching checks an
+// LLMEnablePromptCachingFrame turns caching off and on again for the next
+// request.
+func TestEnablePromptCachingFrameTogglesCaching(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body = nil
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"))
+	}))
+	defer srv.Close()
+
+	on := true
+	svc := NewLLM(Config{APIKey: "k", BaseURL: srv.URL, EnablePromptCaching: &on})
+	svc.SetSystemInstruction("Be brief.")
+	convo := frames.NewLLMContext("")
+	convo.AddUserMessage("hi")
+	cached := func() bool {
+		t.Helper()
+		if err := svc.Generate(t.Context(), convo, func(string) error { return nil }); err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		sys, _ := body["system"].([]any)
+		if len(sys) == 0 {
+			t.Fatalf("system = %v, want the instruction", body["system"])
+		}
+		block, _ := sys[0].(map[string]any)
+		_, ok := block["cache_control"]
+		return ok
+	}
+	toggle := func(enable bool) {
+		t.Helper()
+		if err := svc.ProcessFrame(context.Background(), frames.NewLLMEnablePromptCachingFrame(enable), processor.Downstream); err != nil {
+			t.Fatalf("ProcessFrame: %v", err)
+		}
+	}
+
+	if !cached() {
+		t.Fatal("first request carries no cache marker although caching is on")
+	}
+	toggle(false)
+	if cached() {
+		t.Error("request carries a cache marker after caching was turned off")
+	}
+	toggle(true)
+	if !cached() {
+		t.Error("request carries no cache marker after caching was turned back on")
+	}
+}

@@ -100,6 +100,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   bases compared the target with the base embedded in the provider rather
   than the provider itself, so such an update was passed on and never
   applied.
+- **Anthropic** applies `frames.LLMEnablePromptCachingFrame`, turning prompt
+  caching on or off for the next request and stopping the frame there. It
+  used to let the frame pass and keep its setting.
 - **Classifiers** let go of the session's loop themselves while they wait:
   the Jev, Zoom and Google decision clients send through an HTTP client whose
   round trips and reads let go of it, and the tone classifier reads its model
