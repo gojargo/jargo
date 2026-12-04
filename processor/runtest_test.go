@@ -54,12 +54,18 @@ func runTest(
 		up = append(up, f)
 		mu.Unlock()
 	})
+	// Processors drop frames that arrive before the StartFrame, so the frames
+	// are queued once the pipeline has started, all from the loop in one go: a
+	// processor then finds them queued together, and a system frame overtakes
+	// the frames ahead of it as it does in a running pipeline.
+	event.On(&task.Registry, pipeline.EventPipelineStarted, func(context.Context, *frames.StartFrame) {
+		task.QueueFrames(send)
+		if !opts.noEndFrame {
+			task.StopWhenDone()
+		}
+	})
 	done := make(chan error, 1)
 	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
-	task.QueueFrames(send)
-	if !opts.noEndFrame {
-		task.StopWhenDone()
-	}
 	select {
 	case err := <-done:
 		if err != nil {
