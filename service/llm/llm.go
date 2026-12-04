@@ -270,9 +270,9 @@ func WithSelf(self processor.Processor) Option {
 }
 
 // WithFunctionCallTimeout bounds how long any tool call may take before it is
-// given up on. A call that overruns reports no result of its own, which records
-// it as completed and leaves generation to whatever comes next rather than
-// answering on the tool's behalf.
+// given up on. A call that runs past it is canceled: its handler's context is
+// canceled, the call is settled as canceled, and inference runs so the model
+// can report that it did not complete.
 //
 // Zero, the default, means no bound: a call runs until it reports, is canceled,
 // or the session ends. WithTimeout overrides it for one function.
