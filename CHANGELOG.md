@@ -12,6 +12,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`files`: file storage and resolution for file URLs in an LLM context.**
+  `files.Resolver` fetches and caches the bytes behind a file URL a provider
+  cannot fetch itself: it decodes `data:` URLs, fetches `http(s)` URLs only
+  when their host is publicly routable or in the allowed networks
+  (`ResolverConfig.AllowedURLNetworks`, defaulting to
+  `JARGO_ALLOWED_FILE_URL_NETWORKS`), refuses redirects and files over the
+  size limit, and loads other schemes from a `files.Storage`.
+  `files.LocalStorage` keeps uploads on disk as `jargo:<id>` URLs and
+  trims the oldest beyond its limit.
 - **The deprecated `llm.WithAsyncToolCancellation` option is back.** It lets
   the model cancel every asynchronous tool, not only the ones registered
   with `WithCancellableByLLM(true)`, and warns at construction.
