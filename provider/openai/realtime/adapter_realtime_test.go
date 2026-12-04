@@ -229,6 +229,16 @@ func TestTheSessionToolsAreSettledLikeARealtimeSessions(t *testing.T) {
 	if got := names(frames.NewLLMContext(""), service); !reflect.DeepEqual(got, []string{"sample", "delegate"}) {
 		t.Errorf("tools = %v, want the configured ones and the built-in", got)
 	}
+	if got := names(frames.NewLLMContext(""), frames.ToolsSchema{}); !reflect.DeepEqual(got, []string{"delegate"}) {
+		t.Errorf("tools = %v, want the built-in alone when the service has none", got)
+	}
+	bare, err := (&Adapter{}).LLMInvocationParams(frames.NewLLMContext(""), adapter.Options{})
+	if err != nil {
+		t.Fatalf("params: %v", err)
+	}
+	if len(bare.Tools) != 0 {
+		t.Errorf("tools = %v, want none from an adapter with nothing configured", bare.Tools)
+	}
 }
 
 // TestMessagesForLoggingElidesAudioData checks the logged conversation carries
