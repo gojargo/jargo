@@ -322,7 +322,7 @@ type deferredToolFrameProcessor interface {
 // worker never ran.
 func (w *Worker) registerTools() {
 	for _, t := range w.tools {
-		handler, ok := t.Handler.(llm.FunctionCallHandler)
+		handler, ok := llm.ToolHandler(t)
 		if !ok {
 			if t.Handler != nil {
 				slog.Warn("llmworker: a tool's handler is not a function-call handler, "+
@@ -368,7 +368,7 @@ func (w *Worker) toolBuilder() toolBuilder {
 func (w *Worker) BuildTools() []frames.Tool {
 	tools := make([]frames.Tool, len(w.tools))
 	for i, t := range w.tools {
-		if _, registered := t.Handler.(llm.FunctionCallHandler); registered {
+		if _, registered := llm.ToolHandler(t); registered {
 			t.Handler = nil
 		}
 		tools[i] = t

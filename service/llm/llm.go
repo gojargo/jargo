@@ -227,6 +227,10 @@ type registryItem struct {
 	// missing marks the entry built for a call nothing claims, which answers it
 	// with the missing-function handler.
 	missing bool
+	// direct is the direct function the handler runs, when an advertised direct
+	// function registered it. Whether the toolset changed the handler is read
+	// from the function it wraps.
+	direct *DirectFunctionWrapper
 }
 
 // WithToolCleanup names the resource this tool works through, so the service

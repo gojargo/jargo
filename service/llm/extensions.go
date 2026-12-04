@@ -633,6 +633,8 @@ func extensionToolHandler(h any) (FunctionCallHandler, bool) {
 		return fn, fn != nil
 	case func(context.Context, FunctionCallParams) error:
 		return fn, fn != nil
+	case *DirectFunctionWrapper:
+		return fn.handler(), fn != nil
 	default:
 		return nil, false
 	}

@@ -356,12 +356,17 @@ func (w *DirectFunctionWrapper) Invoke(ctx context.Context, args json.RawMessage
 	return nil
 }
 
-// Tool returns the tool the function describes, with the function as its
-// handler.
+// Tool returns the tool the function describes, carrying the wrapper as its
+// handler. Advertising the tool registers the function, as a direct function.
 func (w *DirectFunctionWrapper) Tool() frames.Tool {
 	tool := w.ToFunctionSchema()
-	tool.Handler = FunctionCallHandler(func(ctx context.Context, params FunctionCallParams) error {
-		return w.Invoke(ctx, params.Arguments, params)
-	})
+	tool.Handler = w
 	return tool
+}
+
+// handler is the function as a FunctionCallHandler.
+func (w *DirectFunctionWrapper) handler() FunctionCallHandler {
+	return func(ctx context.Context, params FunctionCallParams) error {
+		return w.Invoke(ctx, params.Arguments, params)
+	}
 }

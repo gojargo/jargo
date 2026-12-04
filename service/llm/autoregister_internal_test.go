@@ -1,9 +1,12 @@
 package llm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -128,5 +131,62 @@ func TestCancelToolsComeInRegistrationOrder(t *testing.T) {
 	want := []string{CancelToolName("zeta"), CancelToolName("alpha"), CancelToolName("mid")}
 	if !slices.Equal(names, want) {
 		t.Errorf("cancel tools = %v, want %v", names, want)
+	}
+}
+
+// getCurrentWeather is a direct function: its tool is described by it.
+func getCurrentWeather(ctx context.Context, params FunctionCallParams, _ struct {
+	Location string `json:"location"`
+},
+) error {
+	return params.Result(ctx, "sunny", nil)
+}
+
+func weatherDirectTool(t *testing.T) frames.Tool {
+	t.Helper()
+	w, err := NewDirectFunctionWrapper(getCurrentWeather, "Get the weather.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w.Tool()
+}
+
+// An explicit registration is not clobbered by the same function advertised
+// as a direct function, and the registration is not reported as redundant.
+func TestExplicitRegistrationNotClobbered(t *testing.T) {
+	logs := &bytes.Buffer{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	svc := New("FakeLLM", generatorFunc(func(context.Context, *frames.LLMContext, Emit) error { return nil }))
+	tool := weatherDirectTool(t)
+	if err := svc.RegisterFunction(tool.Name, FunctionCallHandler(answerNothing),
+		WithCancelOnInterruption(false), WithTimeout(99*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	syncAdvertised(svc, tool)
+
+	item := registered(t, svc, tool.Name)
+	if item.CancelOnInterruption || item.Timeout != 99*time.Second {
+		t.Errorf("item = %+v, want the explicit registration's options", item)
+	}
+	if strings.Contains(logs.String(), "registration is unnecessary") {
+		t.Errorf("an advertised direct function reported the registration as redundant: %s", logs)
+	}
+}
+
+// The same direct function advertised again, wrapped afresh as each context
+// does, leaves its registration alone.
+func TestDirectFunctionIdempotentAcrossRepeatedContexts(t *testing.T) {
+	svc := New("FakeLLM", generatorFunc(func(context.Context, *frames.LLMContext, Emit) error { return nil }))
+	tool := weatherDirectTool(t)
+	syncAdvertised(svc, tool)
+	first := registered(t, svc, tool.Name).Handler
+
+	syncAdvertised(svc, weatherDirectTool(t))
+	second := registered(t, svc, tool.Name).Handler
+	if !sameHandler(first, second) {
+		t.Error("the same direct function advertised again was rebound")
 	}
 }

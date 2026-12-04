@@ -149,6 +149,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   used to record the removal anyway, so a tool advertised at the time and
   advertised again later carrying a handler never had that handler
   registered.
+- **A direct function's tool carries its wrapper** (`DirectFunctionWrapper.Tool`
+  sets `Handler` to the `*DirectFunctionWrapper`), so the service registers
+  it as a direct function: advertised direct functions register before the
+  tools carrying a handler, one advertised again wrapped afresh is not
+  rebound, and a name registered by hand keeps its handler without the
+  redundant-registration warning, which stays for tools carrying a handler.
+  `llm.ToolHandler` converts any handler a tool carries; the LLM worker and
+  LLM-with-backend use it.
 - **Breaking: `Extension.BuiltinTools` receives an `llm.FunctionCallRegistry`**
   instead of a map: the registered tools by name (`Get`) and in the order
   they were registered (`All`). Cancel tools now come in the order the tools

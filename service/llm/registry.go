@@ -41,14 +41,20 @@ func (b *Base) SyncToolHandlers(ctx context.Context, tools frames.ToolsSchema) {
 		}
 	}
 	advertised := make(map[string]bool, len(tools.Standard))
-	for _, t := range tools.Standard {
-		if t.Handler == nil {
-			// Advertise-only. Something must have registered a handler by hand, or
-			// the call falls through to the missing-function answer.
-			continue
+	// The direct functions register first, then the tools carrying a handler.
+	for _, direct := range []bool{true, false} {
+		for _, t := range tools.Standard {
+			if t.Handler == nil {
+				// Advertise-only. Something must have registered a handler by hand,
+				// or the call falls through to the missing-function answer.
+				continue
+			}
+			if _, isDirect := t.Handler.(*DirectFunctionWrapper); isDirect != direct {
+				continue
+			}
+			advertised[t.Name] = true
+			b.registerToolHandler(ctx, t)
 		}
-		advertised[t.Name] = true
-		b.registerToolHandler(ctx, t)
 	}
 	b.dropUnadvertisedToolHandlers(advertised)
 	b.forgetUnadvertisedRemovals(advertised)
@@ -105,6 +111,10 @@ func (b *Base) forgetUnadvertisedRemovals(advertised map[string]bool) {
 // left alone, so a context sent on every turn does not re-register it each
 // time.
 func (b *Base) registerToolHandler(ctx context.Context, t frames.Tool) {
+	if w, ok := t.Handler.(*DirectFunctionWrapper); ok {
+		b.registerDirectFunction(ctx, t, w)
+		return
+	}
 	b.handlersMu.Lock()
 	existing, claimed := b.handlers[t.Name]
 	removed := b.unregisteredByHand[t.Name]
@@ -117,23 +127,46 @@ func (b *Base) registerToolHandler(ctx context.Context, t frames.Tool) {
 		return
 	}
 
-	h, ok := t.Handler.(FunctionCallHandler)
+	h, ok := ToolHandler(t)
 	if !ok {
-		// A plain function with the right signature converts; anything else is a
-		// mistake worth naming, since the tool will otherwise look registered and
-		// answer only that it is unavailable.
-		fn, isFunc := t.Handler.(func(context.Context, FunctionCallParams) error)
-		if !isFunc {
-			slog.ErrorContext(ctx, "advertised tool carries a handler of the wrong type",
-				"service", b.Name(), "function", t.Name, "handler", t.Handler)
-			return
-		}
-		h = fn
-	}
-	if claimed && sameHandler(existing.handler, h) {
+		// Anything else is a mistake worth naming, since the tool will
+		// otherwise look registered and answer only that it is unavailable.
+		slog.ErrorContext(ctx, "advertised tool carries a handler of the wrong type",
+			"service", b.Name(), "function", t.Name, "handler", t.Handler)
 		return
 	}
+	if claimed && existing.direct == nil && sameHandler(existing.handler, h) {
+		return
+	}
+	b.registerAdvertised(ctx, t, h, nil, claimed)
+}
 
+// registerDirectFunction registers the direct function an advertised tool
+// carries. A name registered by hand keeps its handler, silently: unlike a
+// tool carrying a handler, a direct function is not a duplicate of the
+// registration. A name the toolset registered is rebound only when the tool
+// now wraps a different function.
+func (b *Base) registerDirectFunction(ctx context.Context, t frames.Tool, w *DirectFunctionWrapper) {
+	b.handlersMu.Lock()
+	existing, claimed := b.handlers[t.Name]
+	removed := b.unregisteredByHand[t.Name]
+	b.handlersMu.Unlock()
+	if claimed {
+		if !existing.fromToolset || (existing.direct != nil && sameFunction(existing.direct.Function, w.Function)) {
+			return
+		}
+	} else if removed {
+		return
+	}
+	b.registerAdvertised(ctx, t, w.handler(), w, claimed)
+}
+
+// registerAdvertised registers h, the handler an advertised tool carries, as
+// the toolset's, so a later sync that stops advertising the tool takes it away
+// too.
+func (b *Base) registerAdvertised(
+	ctx context.Context, t frames.Tool, h FunctionCallHandler, direct *DirectFunctionWrapper, rebound bool,
+) {
 	if err := b.RegisterFunction(t.Name, h, ToolCallOptions(t)...); err != nil {
 		slog.ErrorContext(ctx, "an advertised tool's handler was not registered",
 			"service", b.Name(), "function", t.Name, "error", err)
@@ -141,20 +174,27 @@ func (b *Base) registerToolHandler(ctx context.Context, t frames.Tool) {
 	}
 	b.handlersMu.Lock()
 	if item, ok := b.handlers[t.Name]; ok {
-		// Marked as the toolset's, so a later sync that stops advertising the tool
-		// takes its handler away too.
 		item.fromToolset = true
+		item.direct = direct
 		b.setHandlerLocked(t.Name, item)
 	}
 	b.handlersMu.Unlock()
 
-	if claimed {
+	if rebound {
 		slog.DebugContext(ctx, "rebound an advertised tool to its new handler",
 			"service", b.Name(), "function", t.Name)
 		return
 	}
 	slog.DebugContext(ctx, "registered the handler an advertised tool carries",
 		"service", b.Name(), "function", t.Name)
+}
+
+// ToolHandler is the handler a tool carries, as a FunctionCallHandler: the
+// handler itself, a plain function of that signature, or the function a
+// direct function's wrapper runs. It reports false for a tool carrying none,
+// or something else.
+func ToolHandler(t frames.Tool) (FunctionCallHandler, bool) {
+	return extensionToolHandler(t.Handler)
 }
 
 // warnRedundantRegistration warns, once per tool, that a tool registered by
@@ -188,6 +228,18 @@ func (b *Base) warnRedundantRegistration(ctx context.Context, name string) {
 // to and an interface holding one carries as its data word.
 func sameHandler(a, b FunctionCallHandler) bool {
 	return funcData(a) == funcData(b)
+}
+
+// sameFunction reports whether a and b are the same function value, which is
+// how a direct function advertised again is told from a new one.
+func sameFunction(a, b any) bool {
+	return anyData(a) == anyData(b)
+}
+
+// anyData returns the data word of an interface value.
+func anyData(v any) unsafe.Pointer {
+	//nolint:gosec // reads the data word of an interface value, which the runtime lays out as a pair of words
+	return (*[2]unsafe.Pointer)(unsafe.Pointer(&v))[1]
 }
 
 // funcData returns the data word of an interface holding h: the closure a func
