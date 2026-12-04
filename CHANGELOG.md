@@ -149,6 +149,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   used to record the removal anyway, so a tool advertised at the time and
   advertised again later carrying a handler never had that handler
   registered.
+- **An LLM extension attached while the service runs** is handed the
+  metadata frames the service has seen in the order each kind first came,
+  instead of in random order.
 - **Classifiers** let go of the session's loop themselves while they wait:
   the Jev, Zoom and Google decision clients send through an HTTP client whose
   round trips and reads let go of it, and the tone classifier reads its model

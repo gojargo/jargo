@@ -244,9 +244,9 @@ func (b *Base) wireExtension(ctx context.Context, extension Extension) error {
 	}
 	b.extensionsMu.RLock()
 	setup := *b.extensionSetup
-	metadata := make([]frames.Frame, 0, len(b.metadataFrames))
-	for _, md := range b.metadataFrames {
-		metadata = append(metadata, md)
+	metadata := make([]frames.Frame, 0, len(b.metadataOrder))
+	for _, kind := range b.metadataOrder {
+		metadata = append(metadata, b.metadataFrames[kind])
 	}
 	b.extensionsMu.RUnlock()
 
@@ -411,7 +411,11 @@ func (b *Base) processThroughExtensions(ctx context.Context, f frames.Frame, dir
 		if b.metadataFrames == nil {
 			b.metadataFrames = make(map[reflect.Type]frames.ServiceMetadata)
 		}
-		b.metadataFrames[reflect.TypeOf(md)] = md
+		kind := reflect.TypeOf(md)
+		if _, seen := b.metadataFrames[kind]; !seen {
+			b.metadataOrder = append(b.metadataOrder, kind)
+		}
+		b.metadataFrames[kind] = md
 	}
 	extensions := slices.Clone(b.extensions)
 	b.extensionsMu.Unlock()

@@ -655,6 +655,44 @@ func TestASettingsUpdateBuildsAndAddsExtensionsWhileRunning(t *testing.T) {
 	})
 }
 
+// An extension attached while running is handed the latest metadata frame of
+// each kind, in the order each kind was first seen: a later frame of a kind
+// replaces the earlier one and keeps its place.
+func TestAnExtensionAttachedLaterGetsTheMetadataInTheOrderItCame(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := extendedService(t)
+		late := &frameRecorder{}
+		var delta settings.LLM
+		delta.Extensions = settings.Set(settings.Extensions{late})
+		latestTTS := frames.NewTTSMetadataFrame("tts-again")
+		runExtended(t, svc,
+			frames.NewTTSMetadataFrame("tts"),
+			frames.NewSTTMetadataFrame("stt", time.Second),
+			frames.NewServiceMetadataFrame("other"),
+			frames.NewExpressionMetadataFrame("expression"),
+			latestTTS,
+			frames.NewLLMUpdateSettingsFrame(&delta),
+		)
+
+		late.mu.Lock()
+		defer late.mu.Unlock()
+		var got []string
+		for _, p := range late.processed {
+			md, ok := p.frame.(frames.ServiceMetadata)
+			if !ok {
+				continue
+			}
+			if _, own := md.(*frames.LLMServiceMetadataFrame); own {
+				continue
+			}
+			got = append(got, md.Service())
+		}
+		if want := []string{"tts-again", "stt", "other", "expression"}; !slices.Equal(got, want) {
+			t.Errorf("metadata replayed = %v, want %v", got, want)
+		}
+	})
+}
+
 // A tool handler that acts on the calls in flight, such as an extension's
 // cancel tool, sees them in RunningFunctionCalls and cancels one by its
 // tool_call_id with CancelFunctionCall, whatever it was registered with.

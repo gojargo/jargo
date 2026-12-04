@@ -474,12 +474,14 @@ type Base struct {
 	// it. extensionSetup is the setup the service was given, nil until it is set
 	// up, from when an extension attaching is wired at once. metadataFrames is
 	// the latest metadata frame of each kind the service has processed, handed
-	// to an extension attached later.
+	// to an extension attached later in the order each kind was first seen,
+	// which metadataOrder keeps.
 	extensionsMu   sync.RWMutex
 	attached       []Extension
 	extensions     []Extension
 	extensionSetup *processor.Setup
 	metadataFrames map[reflect.Type]frames.ServiceMetadata
+	metadataOrder  []reflect.Type
 
 	// The summary generation in flight. It runs on the session's lifetime rather
 	// than the turn's, like the tool calls above: compressing the conversation
