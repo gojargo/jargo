@@ -175,7 +175,6 @@ func NewLLM(cfg Config) *LLMService {
 	s := &LLMService{cfg: cfg, live: newLLMSettings(cfg), http: &http.Client{}}
 	s.Base = llm.New("OpenAIResponsesLLM", s)
 	s.Base.SetModel(cfg.Model)
-	s.SetSystemInstruction(cfg.Instructions)
 	s.ws = llm.NewWebsocket(s.Base, s, cfg.Websocket.Config())
 	warnIfReasoningUnsupported("OpenAIResponsesLLM", cfg)
 	return s

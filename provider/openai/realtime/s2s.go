@@ -203,7 +203,6 @@ func NewWithConnector(name string, conn Connector, cfg Config, opts ...llm.Optio
 	// and function calls are traced from the frames it pushes.
 	s.Base = llm.New(name, s, append([]llm.Option{llm.WithContinuousGeneration(), llm.WithRealtimeTracing()}, opts...)...)
 	s.SetModel(cfg.Model)
-	s.SetSystemInstruction(cfg.Instructions)
 	s.audioPaused.Store(cfg.StartAudioPaused)
 	s.Events().Register(EventConversationItemCreated, false)
 	s.Events().Register(EventConversationItemUpdated, false)

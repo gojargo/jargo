@@ -120,7 +120,6 @@ func NewHTTPVariantLLM(cfg Config, v HTTPVariant, opts ...llm.Option) *HTTPLLMSe
 	s := &HTTPLLMService{cfg: cfg, live: live, store: store, http: &http.Client{}, variant: v}
 	s.Base = llm.New(v.Name, s, opts...)
 	s.Base.SetModel(cfg.Model)
-	s.SetSystemInstruction(cfg.Instructions)
 	warnIfReasoningUnsupported(v.Name, cfg)
 	return s
 }

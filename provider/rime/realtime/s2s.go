@@ -184,7 +184,6 @@ func New(cfg Config) *LLMService {
 	s.lifeCtx, s.cancel = context.WithCancel(context.Background())
 	s.Base = llm.New("RimeRealtime", s, llm.WithContinuousGeneration())
 	s.SetModel(modelPrism)
-	s.SetSystemInstruction(live.SystemInstruction.Or(""))
 	s.Events().Register(EventSessionUpdated, false)
 	s.Events().Register(EventRimeEvent, false)
 	return s
@@ -535,14 +534,14 @@ func (s *LLMService) snapshot() *Settings {
 }
 
 // prismView is the instructions and the tools Prism should hold. The
-// instructions are the whole system instruction the base composes, nil when
-// there is none and none was given, and the tools include the ones the service
+// instructions are the system instruction in force, as the settings hold it,
+// nil when none is composed, and the tools include the ones the service
 // implements itself, such as cancel tools.
 func (s *LLMService) prismView() (*string, []toolDefinition, error) {
 	live := s.snapshot()
 	tools, err := s.sdkTools(live)
-	instructions := s.SystemInstruction()
-	if _, given := live.SystemInstruction.Value(); instructions == "" && !given {
+	instructions, ok := live.SystemInstruction.Value()
+	if !ok {
 		return nil, tools, err
 	}
 	return &instructions, tools, err

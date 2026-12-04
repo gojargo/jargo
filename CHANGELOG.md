@@ -149,6 +149,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   used to record the removal anyway, so a tool advertised at the time and
   advertised again later carrying a handler never had that handler
   registered.
+- **The LLM service takes its base prompt from its settings and keeps the
+  composed instruction there.** `llm.New` reads `system_instruction` from
+  the settings as the base prompt, and every composition writes the
+  instruction in force back into the settings, so a provider reading its
+  settings (Nova Sonic, Rime realtime, OpenAI realtime) sends what the
+  extensions and appended instructions add. The OpenAI Responses `Config`
+  instruction now goes into the settings. `BaseSystemInstruction` returns
+  the prompt as the application set it, which Gemini Live seeds an empty
+  conversation with. The composition is logged at debug as
+  "System instruction composed: <text>".
 - **An LLM settings update and a summary request go on once the LLM
   service has handled them,** so a later service a settings update also
   targets applies it in turn. A service that takes its updates over

@@ -595,7 +595,14 @@ func New(name string, gen Generator, opts ...Option) *Base {
 	}
 	b.Base = service.New(name, self)
 	b.gate = newSpeculationGate(b.Name())
+	// The application's base prompt, without anything composed onto it. It is
+	// taken from the settings here and refreshed when an update changes
+	// system_instruction; every composition rebuilds from it.
+	if base, ok := b.setting("system_instruction").(string); ok {
+		b.baseSystemInstruction = base
+	}
 	b.attachInitialExtensions()
+	b.composeSystemInstruction()
 	return b
 }
 

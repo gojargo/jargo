@@ -262,9 +262,6 @@ func NewWithConnector(name string, conn Connector, cfg Config, opts ...llm.Optio
 	// and function calls are traced from the frames it pushes.
 	s.Base = llm.New(name, s, append([]llm.Option{llm.WithContinuousGeneration(), llm.WithRealtimeTracing()}, opts...)...)
 	s.SetModel(cfg.Model)
-	// The configured instruction is the base prompt the base composes the
-	// instruction the session is set up with from.
-	s.SetSystemInstruction(cfg.Instructions)
 	s.audioPaused.Store(cfg.StartAudioPaused)
 	return s
 }
@@ -714,7 +711,7 @@ func (s *LLMService) handleContext(ctx context.Context, convo *frames.LLMContext
 	if len(params.Contents) == 0 && s.inferenceOnContextInitialization() {
 		// The base prompt, as the application set it, rather than everything
 		// composed onto it.
-		if base := s.live.SystemInstruction.Or(""); base != "" {
+		if base := s.BaseSystemInstruction(); base != "" {
 			slog.DebugContext(ctx, "no messages in the initial conversation; seeding it with the "+
 				"system instruction to have the bot answer", "service", s.Name())
 			convo.AddMessage(frames.Message{Role: frames.RoleDeveloper, Text: base})
