@@ -1618,7 +1618,7 @@ func (b *Base) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.D
 		b.setSkipTTS(fr.SkipTTS)
 		return b.PushFrame(ctx, f, dir)
 	case *frames.LLMUpdateSettingsFrame:
-		if !fr.TargetsService(b) {
+		if !fr.TargetsService(b.Self()) {
 			// Meant for another service; leave it untouched for that one.
 			return b.PushFrame(ctx, f, dir)
 		}

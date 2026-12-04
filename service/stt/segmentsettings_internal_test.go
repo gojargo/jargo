@@ -309,6 +309,30 @@ func TestSegmentServiceLeavesAnUpdateForAnotherService(t *testing.T) {
 	})
 }
 
+// TestSegmentServiceAppliesAnUpdateAddressedToIt checks an update naming the
+// provider's own service type, the value an application holds, is applied.
+func TestSegmentServiceAppliesAnUpdateAddressedToIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr := &settingsTranscriber{}
+		svc := &segmentProvider{}
+		svc.SegmentService = NewSegment("TestSTT", tr, 0, WithSelf(svc))
+
+		f := updateFrame(t, "model", "whisper-2")
+		f.Service = svc
+		if err := svc.ProcessFrame(context.Background(), f, processor.Downstream); err != nil {
+			t.Fatalf("ProcessFrame: %v", err)
+		}
+		if v, _ := settings.Get(&tr.store, "model"); v != "whisper-2" {
+			t.Errorf("the store holds %v, want the model the update named", v)
+		}
+	})
+}
+
+// segmentProvider is a provider's own service type around the segment base.
+type segmentProvider struct {
+	*SegmentService
+}
+
 // TestSegmentServiceTraceSettingsCarryTheStore checks the span covering a
 // transcription reports what the provider is configured with.
 func TestSegmentServiceTraceSettingsCarryTheStore(t *testing.T) {

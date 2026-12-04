@@ -188,6 +188,36 @@ func TestLLMSettingsUpdateForAnotherServiceIsNotApplied(t *testing.T) {
 	})
 }
 
+// settingsProvider is a provider's own service type around the base, the value
+// its constructor returns and an application names in a settings update.
+type settingsProvider struct {
+	*llm.Base
+}
+
+func TestLLMSettingsUpdateAddressedToTheServiceIsApplied(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gen := &settingsGenerator{store: settings.LLM{Temperature: settings.Set(0.7)}}
+		svc := &settingsProvider{}
+		svc.Base = llm.New("FakeLLM", gen, llm.WithSelf(svc))
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
+		done := make(chan error, 1)
+		go func() { done <- task.Run(context.Background(), workers.Params{}) }()
+		defer func() {
+			task.StopWhenDone()
+			<-done
+		}()
+
+		f := frames.NewLLMUpdateSettingsFrame(&settings.LLM{Temperature: settings.Set(0.2)})
+		f.Service = svc
+		task.QueueFrame(f)
+		waitForUpdates(t, gen, 1)
+
+		if v, _ := gen.temperature(); v != 0.2 {
+			t.Errorf("stored temperature = %v, want 0.2", v)
+		}
+	})
+}
+
 // namedService stands in for a different service the frame could name.
 type namedService string
 

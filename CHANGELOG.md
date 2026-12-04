@@ -94,6 +94,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Settings updates addressed to a service** (`Service` set on an
+  `LLMUpdateSettingsFrame`, `TTSUpdateSettingsFrame` or
+  `STTUpdateSettingsFrame`) are applied by that service. The LLM, TTS and STT
+  bases compared the target with the base embedded in the provider rather
+  than the provider itself, so such an update was passed on and never
+  applied.
 - **Classifiers** let go of the session's loop themselves while they wait:
   the Jev, Zoom and Google decision clients send through an HTTP client whose
   round trips and reads let go of it, and the tone classifier reads its model

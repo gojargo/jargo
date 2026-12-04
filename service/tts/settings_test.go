@@ -267,3 +267,33 @@ func TestTTSSettingsUpdateForAnotherServiceIsNotApplied(t *testing.T) {
 type otherTTS string
 
 func (o otherTTS) Name() string { return string(o) }
+
+// settingsTTSProvider is a provider's own service type around the base, the
+// value its constructor returns and an application names in a settings update.
+type settingsTTSProvider struct {
+	*tts.Base
+}
+
+func TestTTSSettingsUpdateAddressedToTheServiceIsApplied(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		syn := &settingsSynth{store: settings.TTS{Voice: settings.Set("alice")}}
+		svc := &settingsTTSProvider{}
+		svc.Base = tts.New("FakeTTS", syn, tts.WithSelf(svc))
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
+		done := make(chan error, 1)
+		go func() { done <- task.Run(context.Background(), workers.Params{}) }()
+		defer func() {
+			task.StopWhenDone()
+			<-done
+		}()
+
+		f := frames.NewTTSUpdateSettingsFrame(&settings.TTS{Voice: settings.Set("bob")})
+		f.Service = svc
+		task.QueueFrame(f)
+		waitForTTSUpdates(t, syn, 1)
+
+		if v, _ := syn.voice(); v != "bob" {
+			t.Errorf("stored voice = %q, want bob", v)
+		}
+	})
+}

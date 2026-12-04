@@ -787,7 +787,7 @@ func (s *StreamService) ProcessFrame(ctx context.Context, f frames.Frame, dir pr
 	case frames.InputAudioFrame:
 		return s.handleAudio(ctx, fr, dir)
 	case *frames.STTUpdateSettingsFrame:
-		if !fr.TargetsService(s) {
+		if !fr.TargetsService(s.Self()) {
 			// Meant for another service; leave it untouched for that one.
 			return s.PushFrame(ctx, f, dir)
 		}
