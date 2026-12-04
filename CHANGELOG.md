@@ -126,6 +126,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A function call with no conversation** (`FunctionCallFromLLM.Context`
   nil) to a function nothing handles no longer panics while the missing
   function is logged: no conversation advertises no tool.
+- **A function call canceled by teardown** is settled once its handler
+  stops, so a result reported afterwards through a kept callback is
+  rejected, as it is after a timeout or an interruption, instead of
+  broadcast.
 - **Classifiers** let go of the session's loop themselves while they wait:
   the Jev, Zoom and Google decision clients send through an HTTP client whose
   round trips and reads let go of it, and the tone classifier reads its model

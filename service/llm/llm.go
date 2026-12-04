@@ -2084,8 +2084,14 @@ func (b *Base) runFunctionCall(ctx context.Context, call *functionCall) {
 	if err := callHandler(ctx, item.handler, params); err != nil {
 		if ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 			// The call was canceled, by its timeout, an interruption or the
-			// pipeline ending, and whatever canceled it has settled it. A handler
-			// returning the cancellation is how it stops, not a failure.
+			// pipeline ending. A handler returning the cancellation is how it
+			// stops, not a failure. A timeout or an interruption has settled the
+			// call already; a cancellation that did not go through them, such as
+			// teardown, has not, so the call is settled here: a result reported
+			// late through a kept callback is then rejected.
+			b.callsMu.Lock()
+			call.settled = true
+			b.callsMu.Unlock()
 			return
 		}
 		// The failure came from the application's own handler, so it says nothing

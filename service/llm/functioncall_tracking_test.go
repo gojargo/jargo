@@ -112,3 +112,46 @@ func TestFunctionUnregisteredBetweenQueueAndExecute(t *testing.T) {
 		}
 	})
 }
+
+// TestACallCanceledByTeardownIsSettled checks a call canceled outside the
+// timeout and interruption paths, here by the service being cleaned up, is
+// settled once its handler stops: a result reported afterwards through a kept
+// callback is rejected rather than broadcast.
+func TestACallCanceledByTeardownIsSettled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := captureServiceLogs(t)
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+		kept := make(chan llm.FunctionCallParams, 1)
+		stopped := make(chan struct{})
+		svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+			kept <- p
+			tasks.Await(func() { <-ctx.Done() })
+			close(stopped)
+			return ctx.Err()
+		})
+
+		ctx := context.Background()
+		if err := svc.Setup(ctx, processor.Setup{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.RunFunctionCalls(ctx, []frames.FunctionCallFromLLM{
+			{
+				FunctionName: "get_weather", ToolCallID: "call_1", Arguments: json.RawMessage(`{}`),
+				Context: frames.NewLLMContext(""),
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		p := <-kept
+		if err := svc.Cleanup(ctx); err != nil {
+			t.Fatal(err)
+		}
+		<-stopped
+		synctest.Wait()
+
+		_ = p.Result(ctx, "too late", nil)
+		if got := logs.lines("WARN", "already finished", "call_1"); len(got) != 1 {
+			t.Errorf("warnings about the late result = %q, want one: the call was not settled", got)
+		}
+	})
+}
