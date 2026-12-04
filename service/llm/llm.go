@@ -1851,7 +1851,12 @@ func (b *Base) runWithTools(ctx context.Context, convo *frames.LLMContext, tg To
 	// model made them, so they still run; a provider reports only the calls it
 	// knows to be complete.
 	if ctx.Err() == nil && (genErr == nil || len(calls) > 0) {
-		launchCalls, err := b.announceFunctionCalls(ctx, functionCallsFromLLM(convo, calls))
+		// The service's extensions filter the calls first.
+		fromLLM, err := filterFunctionCallsThroughExtensions(ctx, functionCallsFromLLM(convo, calls), b.Extensions())
+		if err != nil {
+			return err
+		}
+		launchCalls, err := b.announceFunctionCalls(ctx, fromLLM)
 		if err != nil {
 			return err
 		}
@@ -1864,28 +1869,28 @@ func (b *Base) runWithTools(ctx context.Context, convo *frames.LLMContext, tg To
 	return err
 }
 
-// RunFunctionCalls runs the tool calls a response requested: it narrows them to
-// the ones that run, announces them, and sets them going without waiting.
+// RunFunctionCalls runs the tool calls a response requested: the service's
+// extensions filter them first, then it narrows them to the ones that run,
+// announces them, and sets them going without waiting.
 //
-// The base calls it for the models it runs itself. A service generating
+// The base does the same for the models it runs itself. A service generating
 // continuously calls it directly, since its calls arrive on its own protocol
 // rather than out of a generation the base drove.
 //
 // Each call carries the conversation it belongs to, which is what its result is
 // written back into.
 func (b *Base) RunFunctionCalls(ctx context.Context, calls []frames.FunctionCallFromLLM) error {
-	launch, err := b.announceFunctionCalls(ctx, calls)
-	if err != nil {
-		return err
-	}
-	launch()
-	return nil
+	return b.runFunctionCallsThroughExtensions(ctx, calls, b.Extensions())
 }
 
 // announceFunctionCalls narrows the calls to the ones that run, announces them,
 // and tracks them, so an interruption from here on cancels them. It returns
 // what sets them going, which the base calls once the response that asked for
 // them has ended.
+//
+// It is the last step for every call the service runs: no extension filters
+// the calls from here. They have already gone through any and all extensions
+// that need to filter them.
 func (b *Base) announceFunctionCalls(ctx context.Context, calls []frames.FunctionCallFromLLM) (func(), error) {
 	noop := func() {}
 	if b.callFilter != nil && len(calls) > 0 {

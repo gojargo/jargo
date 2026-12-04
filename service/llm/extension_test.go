@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -740,6 +741,214 @@ func TestRunningFunctionCallsAndCancelFunctionCall(t *testing.T) {
 		defer mu.Unlock()
 		if cancels == 0 {
 			t.Error("the cancellation was never announced")
+		}
+	})
+}
+
+// functionCallsNamed is a call of each named function.
+func functionCallsNamed(names ...string) []frames.FunctionCallFromLLM {
+	calls := make([]frames.FunctionCallFromLLM, 0, len(names))
+	for _, name := range names {
+		calls = append(calls, frames.FunctionCallFromLLM{
+			FunctionName: name, ToolCallID: name, Arguments: json.RawMessage(`{}`),
+			Context: frames.NewLLMContext(""),
+		})
+	}
+	return calls
+}
+
+// runRecorder records the names of the functions the service runs.
+type runRecorder struct {
+	mu  sync.Mutex
+	ran []string
+}
+
+// register registers each named function with a handler that records its run.
+func (r *runRecorder) register(svc *llm.Base, names ...string) {
+	for _, name := range names {
+		svc.RegisterFunction(name, func(ctx context.Context, p llm.FunctionCallParams) error {
+			r.mu.Lock()
+			r.ran = append(r.ran, p.FunctionName)
+			r.mu.Unlock()
+			return p.Result(ctx, "ok", nil)
+		})
+	}
+}
+
+// names are the functions run so far, sorted: calls run in parallel.
+func (r *runRecorder) names() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Sorted(slices.Values(r.ran))
+}
+
+// runFunctionCallsOn sets the service up, has it run a call of each named
+// function, waits for the calls to finish, and returns the names of the ones it
+// ran, sorted.
+func runFunctionCallsOn(t *testing.T, svc *llm.Base, names ...string) []string {
+	t.Helper()
+	rec := &runRecorder{}
+	rec.register(svc, names...)
+	ctx := context.Background()
+	if err := svc.Setup(ctx, processor.Setup{}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc.Cleanup(ctx) }()
+	if err := svc.RunFunctionCalls(ctx, functionCallsNamed(names...)); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Wait()
+	return rec.names()
+}
+
+func TestFunctionCallsRunAsGivenWhenNoExtensionFiltersThem(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := extendedService(t, &frameRecorder{})
+		if got := runFunctionCallsOn(t, svc, "first", "second"); !slices.Equal(got, []string{"first", "second"}) {
+			t.Errorf("ran %v, want [first second]", got)
+		}
+	})
+}
+
+// dropper drops every call of the function named "dropped".
+type dropper struct{ llm.BaseExtension }
+
+func (*dropper) FilterFunctionCalls(
+	_ context.Context, calls []frames.FunctionCallFromLLM,
+) ([]frames.FunctionCallFromLLM, error) {
+	return slices.DeleteFunc(slices.Clone(calls), func(c frames.FunctionCallFromLLM) bool {
+		return c.FunctionName == "dropped"
+	}), nil
+}
+
+func TestAnExtensionCanDropAFunctionCall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		got := runFunctionCallsOn(t, extendedService(t, &dropper{}), "kept", "dropped")
+		if !slices.Equal(got, []string{"kept"}) {
+			t.Errorf("ran %v, want [kept]", got)
+		}
+		if got := runFunctionCallsOn(t, extendedService(t, &dropper{}), "dropped"); len(got) != 0 {
+			t.Errorf("ran %v, want nothing", got)
+		}
+	})
+}
+
+// callFilterLog records which extension saw which calls.
+type callFilterLog struct {
+	mu   sync.Mutex
+	seen []string
+}
+
+func (l *callFilterLog) add(who string, calls []frames.FunctionCallFromLLM) {
+	names := make([]string, 0, len(calls))
+	for _, c := range calls {
+		names = append(names, c.FunctionName)
+	}
+	l.mu.Lock()
+	l.seen = append(l.seen, who+":"+strings.Join(names, ","))
+	l.mu.Unlock()
+}
+
+func (l *callFilterLog) entries() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.seen)
+}
+
+// callFilter is an extension that logs the calls it filters and keeps the
+// first keep of them; a negative keep keeps them all.
+type callFilter struct {
+	llm.BaseExtension
+	name  string
+	order int
+	keep  int
+	log   *callFilterLog
+	// run, when set, has the extension run these calls of its own on a
+	// TextFrame.
+	run []string
+}
+
+func (c *callFilter) Order() int { return c.order }
+
+func (c *callFilter) FilterFunctionCalls(
+	_ context.Context, calls []frames.FunctionCallFromLLM,
+) ([]frames.FunctionCallFromLLM, error) {
+	c.log.add(c.name, calls)
+	if c.keep < 0 || c.keep > len(calls) {
+		return calls, nil
+	}
+	return calls[:c.keep], nil
+}
+
+func (c *callFilter) ProcessFrame(ctx context.Context, f frames.Frame, _ processor.Direction) error {
+	if _, ok := f.(*frames.TextFrame); ok && len(c.run) > 0 {
+		return c.RunFunctionCalls(ctx, functionCallsNamed(c.run...))
+	}
+	return nil
+}
+
+type (
+	closerFilter  struct{ *callFilter }
+	fartherFilter struct{ *callFilter }
+)
+
+func TestFunctionCallsGoThroughTheExtensionsClosestFirst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		log := &callFilterLog{}
+		// Attached in the other order: the order decides.
+		svc := extendedService(t,
+			fartherFilter{&callFilter{name: "farther", order: 1, keep: -1, log: log}},
+			closerFilter{&callFilter{name: "closer", order: 0, keep: 1, log: log}},
+		)
+		if got := runFunctionCallsOn(t, svc, "first", "second"); !slices.Equal(got, []string{"first"}) {
+			t.Errorf("ran %v, want [first]", got)
+		}
+		if got := log.entries(); !slices.Equal(got, []string{"closer:first,second", "farther:first"}) {
+			t.Errorf("filters saw %v, want the closer one first", got)
+		}
+	})
+}
+
+func TestAnExtensionCanRunFunctionCalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		caller := &callFilter{name: "caller", keep: -1, log: &callFilterLog{}, run: []string{"from the extension"}}
+		svc := extendedService(t, caller)
+		rec := &runRecorder{}
+		rec.register(svc, "from the extension")
+
+		runExtended(t, svc, frames.NewTextFrame("hi"))
+
+		if got := rec.names(); !slices.Equal(got, []string{"from the extension"}) {
+			t.Errorf("ran %v, want [from the extension]", got)
+		}
+	})
+}
+
+type (
+	insideFilter  struct{ *callFilter }
+	callerFilter  struct{ *callFilter }
+	outsideFilter struct{ *callFilter }
+)
+
+func TestFunctionCallsAnExtensionRunsPassTheExtensionsOutsideIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		log := &callFilterLog{}
+		svc := extendedService(t,
+			// A filter that would drop the calls, were it handed them.
+			insideFilter{&callFilter{name: "inside", order: 0, keep: 0, log: log}},
+			callerFilter{&callFilter{name: "caller", order: 1, keep: 0, log: log, run: []string{"first", "second"}}},
+			outsideFilter{&callFilter{name: "outside", order: 2, keep: 1, log: log}},
+		)
+		rec := &runRecorder{}
+		rec.register(svc, "first", "second")
+
+		runExtended(t, svc, frames.NewTextFrame("hi"))
+
+		if got := log.entries(); !slices.Equal(got, []string{"outside:first,second"}) {
+			t.Errorf("filters saw %v, want only the outside one", got)
+		}
+		if got := rec.names(); !slices.Equal(got, []string{"first"}) {
+			t.Errorf("ran %v, want [first]", got)
 		}
 	})
 }

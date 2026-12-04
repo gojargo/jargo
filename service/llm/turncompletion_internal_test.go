@@ -43,7 +43,8 @@ func newReader(cfg UserTurnCompletionConfig) *reader {
 			r.record(build(), processor.Downstream)
 			r.record(build(), processor.Upstream)
 			return nil
-		})
+		},
+		nil)
 	return r
 }
 

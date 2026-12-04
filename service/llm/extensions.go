@@ -257,6 +257,9 @@ func (b *Base) wireExtension(ctx context.Context, extension Extension) error {
 		func(ctx context.Context, build func() frames.Frame) error {
 			return b.broadcastThroughExtensions(ctx, build, b.extensionsOutside(extension))
 		},
+		func(ctx context.Context, calls []frames.FunctionCallFromLLM) error {
+			return b.runFunctionCallsThroughExtensions(ctx, calls, b.extensionsOutside(extension))
+		},
 	)
 	for _, md := range metadata {
 		if err := extension.ProcessFrame(ctx, md, processor.Downstream); err != nil {
@@ -355,6 +358,43 @@ func (b *Base) pushPastExtensions(ctx context.Context, f frames.Frame, dir proce
 			return err
 		}
 	}
+	return nil
+}
+
+// filterFunctionCallsThroughExtensions runs function calls through the given
+// extensions and returns the ones that come out. The extensions filter them in
+// the order given, as they do an outgoing frame: the one "closest" to the
+// service first.
+func filterFunctionCallsThroughExtensions(
+	ctx context.Context, calls []frames.FunctionCallFromLLM, extensions []Extension,
+) ([]frames.FunctionCallFromLLM, error) {
+	for _, extension := range extensions {
+		if len(calls) == 0 {
+			return nil, nil
+		}
+		filtered, err := extension.FilterFunctionCalls(ctx, calls)
+		if err != nil {
+			return nil, err
+		}
+		calls = filtered
+	}
+	return calls, nil
+}
+
+// runFunctionCallsThroughExtensions runs function calls through the given
+// extensions and runs the ones that come out.
+func (b *Base) runFunctionCallsThroughExtensions(
+	ctx context.Context, calls []frames.FunctionCallFromLLM, extensions []Extension,
+) error {
+	calls, err := filterFunctionCallsThroughExtensions(ctx, calls, extensions)
+	if err != nil {
+		return err
+	}
+	launch, err := b.announceFunctionCalls(ctx, calls)
+	if err != nil {
+		return err
+	}
+	launch()
 	return nil
 }
 

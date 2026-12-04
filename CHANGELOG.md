@@ -12,6 +12,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **LLM extensions filter and run function calls.** `llm.Extension` has
+  `FilterFunctionCalls`, through which the service passes the calls it is
+  about to run, the extension "closest" to the service first; a dropped call
+  is not run. `BaseExtension.RunFunctionCalls` has the service run calls of
+  the extension's own, through the filters of the extensions "farther" out.
+  `BaseExtension` lets every call through by default, so an extension
+  embedding it needs no change.
 - **`pipeline/pipelinetest`**, utilities for testing pipeline components.
   `RunTest` runs a processor in a pipeline between two
   `QueuedFrameProcessor`s, sends it frames once the pipeline has started,
