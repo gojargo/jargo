@@ -182,9 +182,11 @@ type FunctionCallParams struct {
 }
 
 // FunctionCallHandler runs one tool call, reporting what it produced through
-// params.Result. A returned error is reported as a non-fatal pipeline error and
-// no result reaches the conversation, so a handler that wants the model to see a
-// failure should report the failure as its result instead of returning it.
+// params.Result. A returned error is reported as a non-fatal pipeline error, and
+// the call is settled on the handler's behalf: the conversation is told
+// "The function `name` failed and returned no result.", and the result frame
+// carries the error. A handler that wants the model to see what went wrong
+// reports that as its result instead of returning it.
 //
 // A handler that does blocking work must honor ctx: it is canceled when the call
 // is, which for an ordinary tool means the moment the user interrupts.
