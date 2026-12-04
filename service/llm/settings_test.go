@@ -247,3 +247,38 @@ func TestLLMSettingsUpdateSentAsPlainDataIsApplied(t *testing.T) {
 		}
 	})
 }
+
+// An update the service applied goes on downstream, so a later service it also
+// targets applies it in turn.
+func TestLLMSettingsUpdateGoesOnOnceApplied(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gen := &settingsGenerator{store: settings.LLM{Temperature: settings.Set(0.7)}}
+		svc := llm.New("FakeLLM", gen)
+		var passed []*frames.LLMUpdateSettingsFrame
+		var mu sync.Mutex
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if u, ok := f.(*frames.LLMUpdateSettingsFrame); ok {
+				mu.Lock()
+				passed = append(passed, u)
+				mu.Unlock()
+			}
+		})
+		done := make(chan error, 1)
+		go func() { done <- task.Run(context.Background(), workers.Params{}) }()
+
+		update := frames.NewLLMUpdateSettingsFrame(&settings.LLM{Temperature: settings.Set(0.2)})
+		task.QueueFrame(update)
+		waitForUpdates(t, gen, 1)
+		task.StopWhenDone()
+		<-done
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(passed) != 1 || passed[0] != update {
+			t.Errorf("updates passed on = %v, want the one applied", passed)
+		}
+	})
+}

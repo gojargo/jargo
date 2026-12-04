@@ -149,6 +149,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   used to record the removal anyway, so a tool advertised at the time and
   advertised again later carrying a handler never had that handler
   registered.
+- **An LLM settings update and a summary request go on once the LLM
+  service has handled them,** so a later service a settings update also
+  targets applies it in turn. A service that takes its updates over
+  (`SettingsUpdateDeferrer`, as Rime realtime does) still keeps them.
 - **The LLM service starts and stops before its extensions see the
   lifecycle frame.** On a StartFrame the sequential call runner is created
   and the configured tools are synced before any extension processes the

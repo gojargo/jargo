@@ -1455,8 +1455,8 @@ func (b *Base) ApplySettingsUpdate(
 // for, say.
 //
 // The base hands such a service every update meant for it and applies nothing
-// itself. The service applies the update when its turn comes, with
-// [Base.ApplySettingsUpdate].
+// itself, nor passes the update on. The service applies the update when its
+// turn comes, with [Base.ApplySettingsUpdate].
 type SettingsUpdateDeferrer interface {
 	// DeferSettingsUpdate takes an update to apply later.
 	DeferSettingsUpdate(ctx context.Context, f *frames.LLMUpdateSettingsFrame)
@@ -1577,7 +1577,7 @@ func (b *Base) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.D
 		return b.PushFrame(ctx, f, dir)
 	case *frames.LLMContextSummaryRequestFrame:
 		b.handleSummaryRequest(ctx, fr)
-		return nil
+		return b.PushFrame(ctx, f, dir)
 	case *frames.LLMConfigureOutputFrame:
 		b.setSkipTTS(fr.SkipTTS)
 		return b.PushFrame(ctx, f, dir)
@@ -1586,6 +1586,9 @@ func (b *Base) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.D
 			// Meant for another service; leave it untouched for that one.
 			return b.PushFrame(ctx, f, dir)
 		}
+		// A service that takes the update over keeps it. Otherwise, once
+		// applied, the update goes on: a later service it also targets applies
+		// it in turn.
 		if deferrer, ok := b.gen.(SettingsUpdateDeferrer); ok {
 			deferrer.DeferSettingsUpdate(ctx, fr)
 			return nil
@@ -1593,7 +1596,7 @@ func (b *Base) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.D
 		if err := b.updateSettings(ctx, fr); err != nil {
 			b.PushError(ctx, "llm: settings update", err)
 		}
-		return nil
+		return b.PushFrame(ctx, f, dir)
 	default:
 		return b.PushFrame(ctx, f, dir)
 	}
