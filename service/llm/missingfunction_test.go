@@ -85,6 +85,37 @@ func runConvo(t *testing.T, svc *llm.Base, convo *frames.LLMContext, want []stri
 	return waitForKinds(t, run.watch, want)
 }
 
+// TestMissingFunctionCallEmitsTerminalResult checks a call to a function with
+// no handler is still answered: it is announced, shown in progress and given
+// the missing-function result. The tool was never advertised, so the model made
+// it up and that is warned about when the call is queued; the warning for a
+// handler removed between queueing and running is not logged on top.
+func TestMissingFunctionCallEmitsTerminalResult(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := captureServiceLogs(t)
+		svc := llm.New("FakeToolLLM", newFixedCallGen("missing_tool", "call_1", `{"query":"weather"}`))
+
+		got := runConvo(t, svc, toolConvo("unrelated"), []string{"started", "in_progress", "result"})
+
+		if p, ok := got[1].(*frames.FunctionCallInProgressFrame); !ok || p.FunctionName != "missing_tool" {
+			t.Errorf("in-progress frame = %#v, want one for missing_tool", got[1])
+		}
+		r, ok := got[2].(*frames.FunctionCallResultFrame)
+		if !ok {
+			t.Fatalf("last frame = %T, want a FunctionCallResultFrame", got[2])
+		}
+		if want := "The function `missing_tool` is not currently available."; r.Result != want {
+			t.Errorf("result = %q, want %q", r.Result, want)
+		}
+		if got := logs.lines("WARN", "not in the advertised", "missing_tool"); len(got) != 1 {
+			t.Errorf("warnings at queue time = %q, want one", got)
+		}
+		if got := logs.lines("WARN", "unregistered between being queued and running"); len(got) != 0 {
+			t.Errorf("the missing function was logged again when it ran: %q", got)
+		}
+	})
+}
+
 // A tool the model was offered but has no handler is the developer's mistake,
 // and is logged as an error naming it.
 func TestAMissingAdvertisedFunctionIsLoggedAsAnError(t *testing.T) {
