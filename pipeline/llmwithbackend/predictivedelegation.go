@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"strings"
 	"sync"
 
@@ -37,14 +38,9 @@ import (
 //   - Otherwise, the frontend handles the turn as usual, having waited for
 //     nothing (it may still choose to delegate).
 //
-// predictiveDelegationRace tracks whether a classifier "yes" arrives before the
-// frontend's first output, and so whether the turn is delegated early or handled
-// by the frontend as usual. A classifier "no" plays no part. The frontend is
-// normally idle when a turn ends (the user's speech interrupts it), so its
-// inference starts at once; a "yes" that comes while it is still busy is held
-// until it starts. The race is attached to the frontend as its output gate
-// (llm.OutputGate), which the frontend consults from its ProcessFrame, PushFrame
-// and the running of its function calls.
+// The race is decided inside the frontend, by an LLM extension
+// (PredictiveDelegationRaceLLMExtension), which sees the frontend's inference
+// start and its first output.
 
 // raceState is where the predictive delegation race for a user's turn stands.
 // Its zero value is before the first user turn starts a race.
@@ -94,38 +90,65 @@ func newEarlyDelegationFrame(turn *frames.LLMContextFrame, calls []frames.Functi
 	}
 }
 
-// predictiveDelegationRace tracks whether a classifier "yes" arrives before the
-// frontend's first output for a turn.
+// PredictiveDelegationRaceLLMExtension decides predictive delegation's race for
+// a user's turn.
 //
-// Early delegation makes the frame's calls, then cancels the frontend's
-// inference with CancelFrameInProgress, which keeps the frontend's queue,
-// including the acknowledgement run the call starts. Downstream sees an ordinary
-// response holding the call; any other output the inference pushes before it is
-// canceled is dropped.
+// The race is between a classifier's "yes" ("this turn needs the backend") and
+// the frontend's first output for the turn (see the note on predictive
+// delegation in this file). It is decided inside the frontend, where the
+// inference's start and its first output can be seen. The work has two sides:
+//
+//   - A PredictiveDelegation builds the extension and installs it on the
+//     frontend, starts a race for each turn (startRace), and sends its
+//     classifier's "yes" as an early delegation frame. A classifier "no" plays
+//     no part in the race.
+//   - The extension decides the race. A "yes" that arrives before the
+//     frontend's first output delegates the turn early; otherwise the frontend
+//     handles the turn as usual. The frontend is normally idle when a turn ends
+//     (the user's speech interrupts it), so its inference starts at once; a
+//     "yes" that comes while it is still busy is held until it starts.
+//
+// Early delegation makes the frame's calls (RunFunctionCalls), then cancels the
+// frontend's inference (CancelInferenceInProgress), which keeps the frontend's
+// queue, including the acknowledgement run the call starts. Downstream sees an
+// ordinary response holding the call; any other output the inference pushes
+// before it is canceled is dropped.
 //
 // The frontend's inference is recognized by the goroutine its frames and calls
 // come from, the frontend's process goroutine; everything else the frontend
 // pushes is left alone. Every check is made under one lock, so the frontend's
 // first output and early delegation cannot interleave.
-type predictiveDelegationRace struct {
+//
+// Not for an application to attach: on its own, the extension is half the
+// feature. A PredictiveDelegation starts each race and sends its classifier's
+// "yes", and Config.PredictiveDelegation is how an application turns predictive
+// delegation on.
+type PredictiveDelegationRaceLLMExtension struct {
+	llm.BaseExtension
+
 	mu   sync.Mutex
 	turn *frames.LLMContextFrame
 	// frontendInference is the frontend's process goroutine, which runs its
 	// inference for the turn and goes on to process the frames after it.
 	frontendInference uint64
 	// state is zero until the first user turn starts a race; after that, the
-	// latest race's state, which stays put once decided until the
-	// next turn.
-	state    raceState
-	frontend *llm.Base
+	// latest race's state, which stays put once decided until the next turn.
+	state raceState
 	// heldEarlyDelegation is a "yes" that arrived while racePending, held until
 	// the inference starts its response.
 	heldEarlyDelegation *earlyDelegationFrame
 }
 
-// start starts a race for a user's turn, just before the turn is passed to the
-// frontend.
-func (r *predictiveDelegationRace) start(f *frames.LLMContextFrame) {
+// Order implements llm.Extension. The race reads what the frontend's inference
+// pushes before any other extension filters it, and what it drops no other
+// extension sees. Its order is far below any an application's extension uses,
+// which puts it "closest" to the frontend.
+func (*PredictiveDelegationRaceLLMExtension) Order() int { return -math.MaxInt }
+
+// startRace starts a race for a user's turn. It is called just before the turn
+// is passed to the frontend: the race starts before the frontend reaches the
+// turn, which may wait in its queue behind an earlier response.
+func (r *PredictiveDelegationRaceLLMExtension) startRace(f *frames.LLMContextFrame) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.turn = f
@@ -134,16 +157,17 @@ func (r *predictiveDelegationRace) start(f *frames.LLMContextFrame) {
 	r.heldEarlyDelegation = nil
 }
 
-// ProcessFrame implements llm.OutputGate: it follows the race through the frames
+// ProcessFrame implements llm.Extension: it follows the race through the frames
 // the frontend processes. Racing starts when the frontend's inference for the
 // turn starts, an interruption leaves the turn to the frontend, and an early
 // delegation frame is carried out while racing.
-func (r *predictiveDelegationRace) ProcessFrame(ctx context.Context, service *llm.Base, f frames.Frame) error {
+func (r *PredictiveDelegationRaceLLMExtension) ProcessFrame(
+	ctx context.Context, f frames.Frame, _ processor.Direction,
+) error {
 	switch fr := f.(type) {
 	case *frames.LLMContextFrame:
 		r.mu.Lock()
 		if fr == r.turn && r.state == racePending {
-			r.frontend = service
 			r.frontendInference = goid.Current()
 			r.state = raceRacing
 		}
@@ -157,57 +181,77 @@ func (r *predictiveDelegationRace) ProcessFrame(ctx context.Context, service *ll
 		}
 		r.mu.Unlock()
 	case *earlyDelegationFrame:
-		return r.delegateEarly(ctx, service, fr)
+		return r.delegateEarly(ctx, fr)
 	}
 	return nil
 }
 
-// AllowPush implements llm.OutputGate: whether the frontend may push a frame,
-// noting its inference's first output. It reports false only for what the
+// FilterPushFrame implements llm.Extension: it passes on what the frontend
+// pushes, noting its inference's first output. It holds back only what the
 // inference pushes after the turn was delegated early and before its
 // cancellation lands, other than the end of its response.
-func (r *predictiveDelegationRace) AllowPush(f frames.Frame) bool {
+func (r *PredictiveDelegationRaceLLMExtension) FilterPushFrame(
+	ctx context.Context, f frames.Frame, _ processor.Direction,
+) ([]frames.Frame, error) {
 	r.mu.Lock()
 	if !r.calledFromFrontendInference() {
 		r.mu.Unlock()
-		return true
+		return []frames.Frame{f}, nil
 	}
 	held := r.noteFrontendInferencePush(f)
-	allow := true
+	pass := true
 	if r.state == raceClassifierWon {
 		_, isSystem := f.(frames.SystemFrame)
 		_, isEnd := f.(frames.AnyLLMFullResponseEndFrame)
-		allow = isSystem || isEnd
+		pass = isSystem || isEnd
 	}
-	frontend := r.frontend
 	r.mu.Unlock()
-	if held != nil && frontend != nil {
-		// Carried out on the frontend's input goroutine, like any early
-		// delegation frame.
-		if err := frontend.QueueFrame(context.Background(), held, processor.Downstream); err != nil {
-			slog.Debug("predictive delegation: could not queue the held early delegation", "err", err)
-		}
+	if held != nil {
+		r.queueHeld(ctx, held)
 	}
-	return allow
+	if !pass {
+		return nil, nil
+	}
+	return []frames.Frame{f}, nil
 }
 
-// AllowFunctionCalls implements llm.OutputGate: whether the frontend may run
-// function calls, noting its inference's first call. It reports false only for
+// queueHeld carries out an early delegation held from racePending on the
+// frontend's input goroutine, like any early delegation frame, once the start
+// frame that released it is downstream.
+func (r *PredictiveDelegationRaceLLMExtension) queueHeld(ctx context.Context, held *earlyDelegationFrame) {
+	frontend := r.AttachedService()
+	if frontend == nil {
+		return
+	}
+	frontend.CreateTask(context.WithoutCancel(ctx), "queue_held_early_delegation", func(ctx context.Context) {
+		if err := r.QueueFrame(ctx, held, processor.Downstream); err != nil {
+			slog.DebugContext(ctx, "predictive delegation: could not queue the held early delegation", "err", err)
+		}
+	})
+}
+
+// FilterFunctionCalls implements llm.Extension: it passes on the function calls
+// the frontend is about to run, noting its inference's first. It drops only
 // calls the inference reaches after the turn was delegated early and before its
 // cancellation lands.
-func (r *predictiveDelegationRace) AllowFunctionCalls() bool {
+func (r *PredictiveDelegationRaceLLMExtension) FilterFunctionCalls(
+	_ context.Context, calls []frames.FunctionCallFromLLM,
+) ([]frames.FunctionCallFromLLM, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.calledFromFrontendInference() {
-		return true
+		return calls, nil
 	}
 	r.noteFrontendInferenceFunctionCalls()
-	return r.state != raceClassifierWon
+	if r.state == raceClassifierWon {
+		return nil, nil
+	}
+	return calls, nil
 }
 
 // calledFromFrontendInference reports whether the caller is the frontend's
 // process goroutine, running its inference for the turn. The caller holds mu.
-func (r *predictiveDelegationRace) calledFromFrontendInference() bool {
+func (r *PredictiveDelegationRaceLLMExtension) calledFromFrontendInference() bool {
 	return r.frontendInference != 0 && goid.Current() == r.frontendInference
 }
 
@@ -216,7 +260,7 @@ func (r *predictiveDelegationRace) calledFromFrontendInference() bool {
 // racePending, which it returns for the caller to queue. Any other output but a
 // system frame is the inference's first, and leaves the turn to the frontend.
 // The caller holds mu.
-func (r *predictiveDelegationRace) noteFrontendInferencePush(f frames.Frame) *earlyDelegationFrame {
+func (r *PredictiveDelegationRaceLLMExtension) noteFrontendInferencePush(f frames.Frame) *earlyDelegationFrame {
 	if r.state != raceRacing {
 		return nil
 	}
@@ -235,7 +279,7 @@ func (r *predictiveDelegationRace) noteFrontendInferencePush(f frames.Frame) *ea
 // noteFrontendInferenceFunctionCalls notes the frontend's inference reaching
 // function calls. While racing, its first call leaves the turn to the frontend.
 // The caller holds mu.
-func (r *predictiveDelegationRace) noteFrontendInferenceFunctionCalls() {
+func (r *PredictiveDelegationRaceLLMExtension) noteFrontendInferenceFunctionCalls() {
 	if r.state == raceRacing {
 		r.state = raceFrontendWon
 	}
@@ -244,9 +288,7 @@ func (r *predictiveDelegationRace) noteFrontendInferenceFunctionCalls() {
 // delegateEarly makes the frame's calls and cancels the inference, if the turn
 // is racing. A frame that arrives while the turn is pending is held until the
 // inference starts.
-func (r *predictiveDelegationRace) delegateEarly(
-	ctx context.Context, frontend *llm.Base, f *earlyDelegationFrame,
-) error {
+func (r *PredictiveDelegationRaceLLMExtension) delegateEarly(ctx context.Context, f *earlyDelegationFrame) error {
 	r.mu.Lock()
 	turn := f.turn
 	if turn == nil || turn != r.turn {
@@ -268,14 +310,12 @@ func (r *predictiveDelegationRace) delegateEarly(
 	slog.DebugContext(ctx, "predictive delegation: delegating early, canceling the frontend's inference")
 	r.state = raceClassifierWon
 	r.mu.Unlock()
-	if err := frontend.RunFunctionCalls(ctx, f.functionCalls); err != nil {
+	if err := r.RunFunctionCalls(ctx, f.functionCalls); err != nil {
 		return err
 	}
-	_, err := frontend.CancelFrameInProgress(turn)
-	return err
+	r.CancelInferenceInProgress(ctx, turn)
+	return nil
 }
-
-var _ llm.OutputGate = (*predictiveDelegationRace)(nil)
 
 // delegationPredictionThreshold is how likely a classifier "yes" must be for a
 // turn to be delegated early.
@@ -300,7 +340,7 @@ const needsBackendQuestion = "needs_backend"
 // text LLM service built on the LLM service base.
 type predictiveFrontend interface {
 	llm.ExtensionHolder
-	SetOutputGate(g llm.OutputGate)
+	AddExtension(extension llm.Extension) error
 	SystemInstruction() string
 }
 
@@ -353,7 +393,7 @@ type PredictiveDelegation struct {
 	*processor.Base
 
 	classifier classifier.Classifier
-	race       predictiveDelegationRace
+	race       *PredictiveDelegationRaceLLMExtension
 	frontend   predictiveFrontend
 	question   classifier.YesNoQuestion
 
@@ -380,20 +420,25 @@ func NewPredictiveDelegation(cfg PredictiveDelegationConfig) (*PredictiveDelegat
 	if err := validate.Struct(cfg); err != nil {
 		return nil, fmt.Errorf("predictive delegation: %w", err)
 	}
-	p := &PredictiveDelegation{classifier: cfg.Classifier, warned: map[string]bool{}}
+	p := &PredictiveDelegation{
+		classifier: cfg.Classifier, race: &PredictiveDelegationRaceLLMExtension{}, warned: map[string]bool{},
+	}
 	p.Base = processor.New("PredictiveDelegation", p)
 	return p, nil
 }
 
-// bind attaches the race to the frontend and builds the classifier's question.
-func (p *PredictiveDelegation) bind(frontend predictiveFrontend, connector *BackendConnector) {
+// bind installs the race on the frontend and builds the classifier's question.
+func (p *PredictiveDelegation) bind(frontend predictiveFrontend, connector *BackendConnector) error {
 	p.frontend = frontend
-	frontend.SetOutputGate(&p.race)
+	if err := frontend.AddExtension(p.race); err != nil {
+		return err
+	}
 	p.question = classifier.YesNoQuestion{
 		Instructions: "Does the user's latest message need to be handed to the assistant's backend " +
 			"now? The handoff works like this: " + connector.RequestStrategy().ToolDescription(),
 		No: "The assistant's instructions say not to hand this message to the backend.",
 	}
+	return nil
 }
 
 // Setup sets up the classifier, reporting its metrics in the pipeline.
@@ -434,7 +479,7 @@ func (p *PredictiveDelegation) ProcessFrame(ctx context.Context, f frames.Frame,
 	}
 	if cf, ok := f.(*frames.LLMContextFrame); ok && dir == processor.Downstream && p.shouldStartRace(ctx, cf) {
 		p.cancelClassification(ctx)
-		p.race.start(cf)
+		p.race.startRace(cf)
 		state := p.classifierState(cf)
 		if err := p.PushFrame(ctx, cf, dir); err != nil {
 			return err

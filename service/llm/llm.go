@@ -510,9 +510,6 @@ type Base struct {
 	// verdict cannot be torn by another goroutine pushing at the same time.
 	gateMu sync.Mutex
 	gate   *speculationGate
-	// outputGate can drop what this service pushes or the function calls it
-	// runs. See OutputGate.
-	outputGate OutputGate
 
 	// The system instruction this service sends, and the parts it is composed
 	// from. baseSystemInstruction is the prompt the application set, which every
@@ -1637,19 +1634,12 @@ func (b *Base) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.D
 
 // processIncoming has the service base handle a frame, then hands it to the
 // extensions, which are layers around the service: an incoming frame goes
-// through them from the outside in, before the output gate and the service
-// itself handle it.
+// through them from the outside in, before the service itself handles it.
 func (b *Base) processIncoming(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if err := b.Base.ProcessFrame(ctx, f, dir); err != nil {
 		return err
 	}
-	if err := b.processThroughExtensions(ctx, f, dir); err != nil {
-		return err
-	}
-	if b.outputGate != nil {
-		return b.outputGate.ProcessFrame(ctx, b, f)
-	}
-	return nil
+	return b.processThroughExtensions(ctx, f, dir)
 }
 
 // PushFrame pushes a frame through the service's extensions. Each extension
@@ -1659,17 +1649,12 @@ func (b *Base) processIncoming(ctx context.Context, f frames.Frame, dir processo
 // produce them: each frame an extension returns goes through the rest of the
 // chain and out before the next one.
 //
-// An output gate, when one is set, may drop the frame before any of this. Past
-// the extensions, the frames of a response are stamped with the output
+// Past the extensions, the frames of a response are stamped with the output
 // configuration in effect and the frame goes past the speculation gate.
 //
 // On a traced realtime service the frame is read once it has been pushed, which
 // is what its llm_response and llm_tool_call spans follow.
 func (b *Base) PushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
-	if b.outputGate != nil && !b.outputGate.AllowPush(f) {
-		b.traceRealtimeFrame(f, dir)
-		return nil
-	}
 	if err := b.pushThroughExtensions(ctx, f, dir, b.Extensions()); err != nil {
 		return err
 	}
@@ -1897,9 +1882,6 @@ func (b *Base) announceFunctionCalls(ctx context.Context, calls []frames.Functio
 		calls = b.callFilter(calls)
 	}
 	if len(calls) == 0 {
-		return noop, nil
-	}
-	if b.outputGate != nil && !b.outputGate.AllowFunctionCalls() {
 		return noop, nil
 	}
 	if b.isSpeculating() {

@@ -57,6 +57,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** predictive delegation decides its race in an LLM extension,
+  `llmwithbackend.PredictiveDelegationRaceLLMExtension`, the innermost one on
+  the frontend, so `llm.GetExtension` finds it and `Extensions()` lists it.
+  `llm.OutputGate` and `llm.Base.SetOutputGate` are removed: an extension's
+  `FilterPushFrame` and `FilterFunctionCalls` do what a gate did.
 - **Anthropic** leaves prompt caching off unless `Config.EnablePromptCaching`
   turns it on, as the setting's default is off. It used to cache whenever
   the field was unset; set it to `true` to keep that.

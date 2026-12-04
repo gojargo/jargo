@@ -175,7 +175,9 @@ func New(cfg Config) (*LLMWithBackend, error) {
 	}
 	procs := []processor.Processor{frontend}
 	if predictive := cfg.PredictiveDelegation; predictive != nil {
-		predictive.bind(gated, connector)
+		if err := predictive.bind(gated, connector); err != nil {
+			return nil, err
+		}
 		procs = []processor.Processor{predictive, frontend}
 	}
 	return &LLMWithBackend{

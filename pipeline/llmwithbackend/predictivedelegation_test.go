@@ -15,6 +15,7 @@ import (
 
 	"github.com/gojargo/jargo/classifier"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/llm/adapter"
 	"github.com/gojargo/jargo/service/settings"
@@ -541,6 +542,131 @@ func TestPredictiveDelegationNeedsADelegateCallWithNoArguments(t *testing.T) {
 		if !errors.Is(err, ErrPredictiveDelegationNeedsNoArguments) ||
 			!strings.Contains(err.Error(), "ExplicitBackendRequestStrategy") {
 			t.Errorf("err = %v", err)
+		}
+	})
+}
+
+// The race is an LLM extension on the frontend, the innermost one. The tests
+// below hold it beside the frontend's other extensions.
+
+// startEndSpeaker adds text of its own at the start and the end of the
+// frontend's response.
+type startEndSpeaker struct{ llm.BaseExtension }
+
+func (s *startEndSpeaker) FilterPushFrame(
+	ctx context.Context, f frames.Frame, _ processor.Direction,
+) ([]frames.Frame, error) {
+	switch f.(type) {
+	case *frames.LLMFullResponseStartFrame:
+		return []frames.Frame{f, frames.NewLLMTextFrame("at the start")}, nil
+	case *frames.LLMFullResponseEndFrame:
+		if err := s.PushFrame(ctx, frames.NewLLMTextFrame("at the end"), processor.Downstream); err != nil {
+			return nil, err
+		}
+	}
+	return []frames.Frame{f}, nil
+}
+
+func TestWhatAnotherExtensionAddsIsNoPartOfTheRace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		frontend := newStreamingFrontend(400*ms, 0, "", "")
+		if err := frontend.AddExtension(&startEndSpeaker{}); err != nil {
+			t.Fatal(err)
+		}
+		service, connector := withPredictiveDelegation(t, frontend,
+			newScriptedClassifier(50*ms, false, "Fix the flaky test."))
+
+		down := runSteps(t, service, userTurn(""), 600*ms)
+
+		// The extension's text at the start is not the frontend's first output:
+		// the turn is still delegated early. Its text at the end, after that, is
+		// not dropped with the canceled inference's output.
+		if got := connector.earlyDelegations(); len(got) != 1 {
+			t.Errorf("early delegations = %v, want one", got)
+		}
+		if !frontend.canceled.Load() {
+			t.Error("the frontend's inference was not canceled")
+		}
+		if got := llmTexts(down); !slices.Equal(got, []string{"at the start", "at the end"}) {
+			t.Errorf("texts = %v, want [at the start at the end]", got)
+		}
+	})
+}
+
+// textHolder holds the response's text back until the response ends, as turn
+// completion can. It sits at turn completion's order, which was the innermost
+// before the race took that place.
+type textHolder struct {
+	llm.BaseExtension
+	mu   sync.Mutex
+	held []frames.Frame
+}
+
+// Order is turn completion's.
+func (*textHolder) Order() int { return -1 }
+
+func (h *textHolder) FilterPushFrame(
+	_ context.Context, f frames.Frame, _ processor.Direction,
+) ([]frames.Frame, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch f.(type) {
+	case *frames.LLMTextFrame:
+		h.held = append(h.held, f)
+		return nil, nil
+	case *frames.LLMFullResponseEndFrame:
+		held := h.held
+		h.held = nil
+		return append(held, f), nil
+	}
+	return []frames.Frame{f}, nil
+}
+
+func TestTheRaceReadsTheFrontendsOutputBeforeAnExtensionHoldsItBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		frontend := newStreamingFrontend(50*ms, 300*ms, "", "")
+		service, connector := withPredictiveDelegation(t, frontend,
+			newScriptedClassifier(150*ms, false, "Fix the flaky test."))
+
+		down := runSteps(t, service,
+			// Attached once the frontend runs, as turn completion is, after the
+			// race.
+			frames.NewLLMUpdateSettingsFrame(&settings.LLM{Extensions: settings.Set(settings.Extensions{
+				func() llm.Extension { return &textHolder{} },
+			})}),
+			100*ms, userTurn(""), 600*ms)
+
+		// The frontend's first text decided the race, though none had left the
+		// frontend when the classifier said "yes".
+		if got := connector.calls(); len(got) != 0 {
+			t.Errorf("delegated %v, want nothing", got)
+		}
+		if got := llmTexts(down); !slices.Equal(got, []string{"Hello", " there"}) {
+			t.Errorf("texts = %v, want [Hello  there]", got)
+		}
+	})
+}
+
+func TestTheRaceStaysInnermostWhenTurnCompletionIsAttachedLater(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		frontend := newStreamingFrontend(0, 0, "", "")
+		service, _ := withPredictiveDelegation(t, frontend, newScriptedClassifier(0, false))
+
+		runSteps(t, service,
+			frames.NewLLMUpdateSettingsFrame(&settings.LLM{Extensions: settings.Set(settings.Extensions{
+				func() llm.Extension { return llm.NewTurnCompletionExtension(llm.UserTurnCompletionConfig{}) },
+			})}),
+			100*ms)
+
+		extensions := frontend.Extensions()
+		if len(extensions) < 2 {
+			t.Fatalf("extensions = %T, want the race and turn completion at least", extensions)
+		}
+		if _, ok := extensions[0].(*PredictiveDelegationRaceLLMExtension); !ok {
+			t.Errorf("innermost extension = %T, want the race", extensions[0])
+		}
+		if _, ok := extensions[1].(*llm.TurnCompletionExtension); !ok {
+			t.Errorf("second extension = %T, want turn completion", extensions[1])
 		}
 	})
 }

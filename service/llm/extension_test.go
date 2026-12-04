@@ -437,44 +437,6 @@ func TestExtensionsProcessAFrameFromTheOutsideIn(t *testing.T) {
 	})
 }
 
-// closedGate stands in for the gate predictive delegation installs: it lets no
-// text out.
-type closedGate struct{}
-
-func (closedGate) ProcessFrame(context.Context, *llm.Base, frames.Frame) error { return nil }
-
-func (closedGate) AllowPush(f frames.Frame) bool {
-	_, isText := f.(*frames.LLMTextFrame)
-	return !isText
-}
-
-func (closedGate) AllowFunctionCalls() bool { return true }
-
-// gateSpeaker pushes text of its own when it processes a
-// UserTurnInferenceCompletedFrame.
-type gateSpeaker struct{ llm.BaseExtension }
-
-func (s *gateSpeaker) ProcessFrame(ctx context.Context, f frames.Frame, _ processor.Direction) error {
-	if _, ok := f.(*frames.UserTurnInferenceCompletedFrame); ok {
-		return s.PushFrame(ctx, frames.NewLLMTextFrame("from the extension"), processor.Downstream)
-	}
-	return nil
-}
-
-func TestWhatAnExtensionPushesIsPastTheOutputGate(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		svc := extendedService(t, &gateSpeaker{})
-		svc.SetOutputGate(closedGate{})
-
-		down, _ := runExtended(t, svc,
-			frames.NewUserTurnInferenceCompletedFrame(), frames.NewLLMTextFrame("from the service"))
-
-		if got := llmTexts(down); !slices.Equal(got, []string{"from the extension"}) {
-			t.Errorf("pushed %v, want only the extension's text", got)
-		}
-	})
-}
-
 // companion adds a built-in tool for every registered tool whose name starts
 // with "go".
 type companion struct {
