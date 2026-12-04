@@ -568,6 +568,11 @@ type Base struct {
 
 	// wrapper is the service type WithSelf named, nil when gen is the service.
 	wrapper processor.Processor
+
+	// asyncToolCancellation widens cancellation to every asynchronous tool
+	// rather than the ones that opted in, at registration. Deprecated; see
+	// WithAsyncToolCancellation.
+	asyncToolCancellation bool
 }
 
 // New builds an LLM Base named name driven by gen. The concrete service passes
@@ -583,6 +588,10 @@ func New(name string, gen Generator, opts ...Option) *Base {
 	}
 	for _, opt := range opts {
 		opt(b)
+	}
+	if b.asyncToolCancellation {
+		slog.Warn("llm.WithAsyncToolCancellation is deprecated and will be removed; use " +
+			"WithCancellableByLLM(true) on the tools that should be cancellable instead")
 	}
 	if !b.runInParallel {
 		b.sequentialQueue = tasks.NewQueue[*functionCall]()

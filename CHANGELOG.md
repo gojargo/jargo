@@ -12,6 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **The deprecated `llm.WithAsyncToolCancellation` option is back.** It lets
+  the model cancel every asynchronous tool, not only the ones registered
+  with `WithCancellableByLLM(true)`, and warns at construction.
 - **The deprecated `settings.LLM.FilterIncompleteUserTurns` and
   `UserTurnCompletionConfig` are back.** An update that sets the flag
   attaches the turn-completion extension and one that clears it detaches it;

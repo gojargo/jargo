@@ -374,19 +374,30 @@ func cancelResult(
 	t *testing.T, running []frames.ToolCall, target, cancelArgs string,
 ) map[string]any {
 	t.Helper()
+	return cancelResultOn(t, running, target, cancelArgs, nil,
+		llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true))
+}
+
+// cancelResultOn is cancelResult on a service built with svcOpts, the target
+// registered with regOpts.
+func cancelResultOn(
+	t *testing.T, running []frames.ToolCall, target, cancelArgs string,
+	svcOpts []llm.Option, regOpts ...llm.RegisterOption,
+) map[string]any {
+	t.Helper()
 	cancelName := llm.CancelToolName(target)
 	gen := &scriptedGen{turns: [][]frames.ToolCall{
 		running,
 		{{ID: "cancel_call", Name: cancelName, Args: json.RawMessage(cancelArgs)}},
 	}}
-	svc := llm.New("FakeLLM", gen)
+	svc := llm.New("FakeLLM", gen, svcOpts...)
 
 	started := make(chan struct{}, len(running))
 	if err := svc.RegisterFunction(target, func(ctx context.Context, p llm.FunctionCallParams) error {
 		started <- struct{}{}
 		tasks.Await(func() { <-ctx.Done() })
 		return nil
-	}, llm.WithCancelOnInterruption(false), llm.WithCancellableByLLM(true)); err != nil {
+	}, regOpts...); err != nil {
 		t.Fatal(err)
 	}
 	syncTools(svc)
@@ -703,4 +714,54 @@ func TestUserToolKeepsACollidingCancelToolName(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The deprecated flag advertises a cancel tool for every asynchronous tool, and
+// warns.
+func TestTheDeprecatedFlagCoversEveryAsyncTool(t *testing.T) {
+	logs := captureServiceLogs(t)
+	gen := &advertisingGen{}
+	//nolint:staticcheck // the deprecated option under test
+	svc := llm.New("FakeLLM", gen, llm.WithAsyncToolCancellation())
+	if got := logs.lines("WARN", "deprecated"); len(got) != 1 {
+		t.Errorf("warnings = %q, want the deprecation", got)
+	}
+
+	if err := svc.RegisterFunction("get_current_weather", noop, llm.WithCancelOnInterruption(false)); err != nil {
+		t.Fatal(err)
+	}
+	syncTools(svc)
+
+	want := []string{llm.CancelToolName("get_current_weather")}
+	if got := advertised(gen); !slices.Equal(got, want) {
+		t.Errorf("advertised %v, want %v", got, want)
+	}
+}
+
+// With no asynchronous tool registered, the deprecated flag advertises nothing.
+func TestTheDeprecatedFlagNeedsAnAsyncTool(t *testing.T) {
+	gen := &advertisingGen{}
+	//nolint:staticcheck // the deprecated option under test
+	svc := llm.New("FakeLLM", gen, llm.WithAsyncToolCancellation())
+	syncTools(svc)
+
+	if got := advertised(gen); len(got) != 0 {
+		t.Errorf("advertised %v, want nothing", got)
+	}
+}
+
+// The flag advertises a cancel tool for every asynchronous tool, so the calls
+// it advertises against are the ones it can stop.
+func TestACallCoveredOnlyByTheDeprecatedFlagIsCancelled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		got := cancelResultOn(t, []frames.ToolCall{
+			{ID: "call-1", Name: "write_report", Args: json.RawMessage(`{}`)},
+		}, "write_report", `{}`,
+			[]llm.Option{llm.WithAsyncToolCancellation()}, //nolint:staticcheck // the deprecated option under test
+			llm.WithCancelOnInterruption(false))
+
+		if got["cancelled"] != "call-1" { //nolint:misspell // the key the model is told to expect
+			t.Errorf("cancelled = %v, want call-1", got["cancelled"]) //nolint:misspell // ditto
+		}
+	})
 }
