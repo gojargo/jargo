@@ -10,8 +10,60 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **`pipeline/pipelinetest`**, utilities for testing pipeline components.
+  `RunTest` runs a processor in a pipeline between two
+  `QueuedFrameProcessor`s, sends it frames once the pipeline has started,
+  and returns and checks the frames that come out of either end.
+  `SleepFrame` pauses the frames sent, and `HeartbeatsObserver` reports a
+  processor's heartbeats. The frames are sent from the pipeline's loop, so
+  frames sent together are queued together, and a system frame among them
+  overtakes the ones queued ahead of it as it does in a running pipeline.
+- **`flows.FlowConfigJSONSchema`** returns the JSON Schema of a flow config
+  document. `flow_config.schema.json` is now written from it by
+  `go generate ./flows`, and a test fails when the shipped file drifts from
+  the models.
+- **Direct functions:** `llm.NewDirectFunctionWrapper` wraps a function
+  `func(ctx, params llm.FunctionCallParams, args Args) error` as a tool that
+  describes itself. The tool is named after the function, its parameters are
+  the fields of `Args` (named by their json tags, required unless tagged
+  `omitempty` or `omitzero`, described by a `description` tag), and its
+  `Tool` carries the function as its handler. `llm.BaseDirectFunctionWrapper`
+  is the shared part, for wrappers whose functions take something other than
+  the call's params.
+- **Flows direct functions:** `flows.NewDirectFunctionWrapper` wraps a
+  function `func(ctx, fm *flows.FlowManager, args Args) (string,
+  *flows.NodeConfig, error)` as a tool that describes itself, read as
+  `llm.NewDirectFunctionWrapper` reads its functions. Its `FunctionSchema`
+  goes in a node's `Functions`, and a `Flow`'s handlers take the wrapper as
+  it is. `flows.ToolOptions` sets its call options: not canceled on
+  interruption and the service's timeout by default.
+- **`flows.State`** gains `All`, `Len`, `Snapshot`, `Pop`, `Update` and
+  `Clear`, so a handler can list what the flow has gathered, take a value out
+  as it reads it, or store several at once.
+
 ### Changed
 
+- **Breaking:** `flows.NodeFunction` is renamed `flows.FunctionSchema`. The
+  type describes global functions as well as a node's, and the new name is
+  the one the concept goes by elsewhere.
+- **Breaking:** `flows.Config` takes the pipeline worker as `Worker`, which is
+  required, in place of `Enqueuer` and `Watcher`; the `flows.Enqueuer` and
+  `flows.Watcher` interfaces are replaced by `flows.Worker`, which
+  `*pipeline.Worker` satisfies. A manager built without a `Watcher` used to
+  hang on its first `tts_say` or `function` action. `Config.Task` is kept as a
+  deprecated alias of `Worker` (setting both is an error), and
+  `Config.Transport` is new. `FlowManager.Worker` and `FlowManager.Transport`
+  give a handler the worker and the transport, and `FlowManager.Task` is the
+  deprecated alias of `Worker`.
+- **Breaking:** `pipeline.LLMSwitcher.RunInference` returns `(string, error)`,
+  like every LLM service, so a switcher is an `llm.Inferencer` and can be a
+  flow's `Config.LLM` for the reset-with-summary strategy. With no active
+  service it answers nothing; an active service that cannot answer off the
+  pipeline is reported as an error wrapping `errors.ErrUnsupported`, in place
+  of the former `false` flag.
+- **Breaking:** `flows.FlowManager.SetNode` is renamed `SetNodeFromConfig`.
 - **Breaking:** the LiveKit transport owns its connection to the room.
   `livekit.NewTransport(cfg, params, opts...)` takes the room's `Config` and
   returns `(*Transport, error)`; `livekit.Connect` and `Connection.Close` are
@@ -72,6 +124,93 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   does not acknowledge the end of the session in time (the Termination or the
   EndOfTranscript); it was logged at debug level. A provider reports this
   through the new optional `stt.DrainTimeoutReporter`.
+- **Flows** no longer hang when the user interrupts an action.
+  `FunctionActionFrame` and `ActionFinishedFrame` are uninterruptible, so a
+  `tts_say` cut short still ends and a `function` action queued behind it
+  still runs; before, the interruption dropped them and entering the node
+  never returned.
+- **Flows** end a `function` action whose handler panics, as they already did
+  for one that returns an error, so the actions after it no longer wait
+  forever.
+- **Flows** stop waiting for an action to finish when the context of the
+  call that is entering the node ends, so a pipeline that stops while an
+  action is in flight no longer leaves `Initialize`, `SetNode` or a
+  transition blocked.
+- **Flows** errors read as the message alone, worded as the flow reports it
+  elsewhere ("Failed to set node checkout: Node 'checkout' missing required
+  'task_messages' field"), without the sentinel's text in front. A failing
+  action handler's error stays matchable with `errors.Is` through the
+  `ErrAction` it caused. `SetNode` before `Initialize` returns the
+  `ErrFlowTransition` itself rather than wrapped in a failure to set the node.
+  An action with no type no longer fails while the node registers its
+  actions: it fails when its list runs, so the actions ahead of it have run.
+- **Flows** answer a node function that returns no result: the call reports
+  `{"status": "acknowledged"}` and the model responds, as it already did for
+  a function that transitions. An empty result used to leave the model silent
+  until the user spoke again.
+- **Flows** `NewFlow` accepts the same handler found in more than one of the
+  `Handlers` maps (the same `*NodeFunction`, copies of one `NodeFunction`, or
+  the same `ActionHandler`); only a name that resolves to different handlers
+  is ambiguous. Passing a subset of an application's handlers next to the full
+  set used to fail.
+- **Flows** give the reset-with-summary summarizer the whole conversation:
+  the history is the list of messages in the universal format, written as a
+  list of dicts, so tool calls, tool results and content parts reach it. Only
+  the text of each message used to be written, and a tool call or a message in
+  parts reached the summarizer empty.
+- **Flows** reset-with-summary follows the rest of the flow more closely. A
+  summary that fails or times out switches the strategy it came from to
+  append for good, so later nodes no longer retry it and wait out the timeout
+  again. Without aggregators the node resets without a summary instead of
+  appending. A node's own `ContextStrategy` is validated when the node is
+  entered, so a reset-with-summary without a `SummaryPrompt` is refused.
+- **Flows** fill a `{{ key }}` placeholder with the value written the way the
+  rest of the flow writes values into prompts: `True`, `None`, `2.0`,
+  `[1, 2]`, `{'a': 1}`, where Go's formatting gave `true`, `<nil>`, `2`,
+  `[1 2]` and `map[a:1]`. Strings and integers are unchanged.
+- **Flows** `NewFlow` validates its config first, so a `FlowConfig` built in
+  code is held to what a loaded one is and returns its `*FlowConfigError`.
+  An initial node that does not exist, or a transition to one, used to build
+  and fail only when the flow got there.
+- **YAML flow configs** holding more than one document (a second one after
+  `---`), and files they `!include` that do, are refused with
+  `yamlutil.ErrMultipleDocuments`; only the first document used to be read
+  and the rest ignored.
+- **Flow configs** keep a branch's cases in the order the document wrote
+  them: `FlowConfigBranch.Targets` lists them in that order, a branch with
+  several unknown targets reports the first written, and a config written back
+  as JSON keeps the order. They used to come out sorted by key.
+- **Flow configs** treat an optional text field written as an empty string as
+  a value rather than as absent, and validate it: `transition_to: ""` is a
+  transition to an unknown node, `role_message: ""` or `context_strategy: ""`
+  on a node that runs a subflow is refused, `return_to: ""` on a prompt node
+  and `flow: ""` are refused, `handler: ""` on `tts_say` or
+  `end_conversation` is refused, and `context_strategy: ""` must be `append`
+  or `reset`. These configs used to load.
+
+### Deprecated
+
+- `flows.ContextStrategyResetWithSummary` and
+  `flows.ContextStrategyConfig.SummaryPrompt`: summarize with the aggregators
+  instead, pushing a `frames.LLMSummarizeContextFrame` in a pre-action to
+  summarize during a node transition. A flow manager logs a deprecation
+  warning the first time a node uses the strategy.
+- `flows.NodeConfig.RoleMessages`, new and deprecated at once: a persona given
+  as messages, which lead the node's messages in the conversation. Use
+  `RoleMessage`, which sets the system instruction and takes precedence when
+  both are set (a warning says so). A manager warns the first time a node
+  uses it.
+- `flows.LegacyActionHandler`, `flows.ZeroArgFunctionHandler`,
+  `flows.LegacyFunctionHandler` and `flows.FlowResult`, new and deprecated at
+  once: an action handler given only the action, and function handlers given
+  no arguments or only the arguments, which their `ActionHandler` and
+  `Handler` methods convert. A `Flow`'s handlers take a legacy action handler
+  as it is. A manager warns the first time it runs each shape. `FlowResult`
+  is a status and error result convention with no replacement.
+
+- `flows.DirectFunctionOptions`, new and deprecated at once: it returns the
+  `flows.ToolOptions` it is given and logs that it is deprecated. Pass the
+  options directly.
 
 ### Removed
 

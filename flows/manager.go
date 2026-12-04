@@ -3,21 +3,27 @@ package flows
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
+	"maps"
 	"reflect"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/pytext"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/transport"
 	"github.com/google/uuid"
 )
 
@@ -36,9 +42,8 @@ const EventNodeEntered = "on_node_entered"
 var placeholder = regexp.MustCompile(
 	`(\\?)\{\{\s*([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*\}\}`)
 
-// acknowledged is the placeholder tool result used for a function that
-// transitioned without a result of its own. The model called it and is owed an
-// answer either way.
+// acknowledged is the tool result reported for a function that returned no
+// result of its own. The model called it and is owed an answer either way.
 const acknowledged = `{"status": "acknowledged"}`
 
 // summaryTimeout bounds how long a transition waits for the conversation
@@ -46,23 +51,35 @@ const acknowledged = `{"status": "acknowledged"}`
 // than this falls back to appending, which keeps the conversation whole.
 const summaryTimeout = 5 * time.Second
 
-// Enqueuer injects frames into the running pipeline; *pipeline.Worker satisfies
-// it. Everything a flow does to the conversation it does by queueing a frame, so
-// the change is ordered against whatever else is in flight.
-type Enqueuer interface {
+// Worker is the pipeline worker a flow runs on; *pipeline.Worker satisfies it.
+//
+// Everything a flow does to the conversation it does by queueing a frame, so the
+// change is ordered against whatever else is in flight. The frames reaching the
+// end of the pipeline are how an action learns it has finished and when the
+// assistant's turn is over, and the flow says which frames it wants to hear
+// about.
+type Worker interface {
 	QueueFrame(f frames.Frame, dir ...processor.Direction)
 	QueueFrames(fs []frames.Frame, dir ...processor.Direction)
+	// Events is where the handler for the frames reaching the end of the
+	// pipeline is attached.
+	Events() *event.Registry
+	SetReachedDownstreamFilter(f func(frames.Frame) bool)
 }
 
 // Config configures a FlowManager. The references are the same instances wired
 // into the pipeline.
 type Config struct {
-	// Enqueuer queues the frames a flow produces; usually the *pipeline.Worker.
-	Enqueuer Enqueuer
-	// Watcher reports frames reaching the end of the pipeline, which is how an
-	// action learns it has finished; usually the same *pipeline.Worker. Leaving it
-	// nil gives up the actions that wait on the pipeline.
-	Watcher Watcher
+	// Worker is the pipeline worker the flow queues its frames on. It is
+	// required.
+	Worker Worker
+	// Task is the pipeline worker the flow queues its frames on.
+	//
+	// Deprecated: Use Worker. Setting both is an error.
+	Task Worker
+	// Transport is the pipeline's transport, for handlers to reach through
+	// FlowManager.Transport. It is optional.
+	Transport transport.Transport
 	// Aggregators are the conversation aggregators the pipeline shares. The flow
 	// reads the conversation through them, and asks the assistant side whether a
 	// turn's tool calls have all reported before it transitions.
@@ -74,7 +91,7 @@ type Config struct {
 	// Nil appends, keeping everything said so far.
 	ContextStrategy *ContextStrategyConfig
 	// GlobalFunctions are offered at every node, ahead of the node's own.
-	GlobalFunctions []NodeFunction
+	GlobalFunctions []FunctionSchema
 }
 
 // FlowManager drives a conversation through a graph of nodes.
@@ -103,13 +120,14 @@ type Config struct {
 type FlowManager struct {
 	events event.Registry
 
-	enq      Enqueuer
-	aggs     *aggregators.Pair
-	llm      Inferencer
-	strategy ContextStrategyConfig
-	globals  []NodeFunction
-	actions  *actionManager
-	adapter  summaryAdapter
+	worker    Worker
+	transport transport.Transport
+	aggs      *aggregators.Pair
+	llm       Inferencer
+	strategy  ContextStrategyConfig
+	globals   []FunctionSchema
+	actions   *actionManager
+	adapter   summaryAdapter
 
 	mu          sync.Mutex
 	initialized bool
@@ -124,6 +142,15 @@ type FlowManager struct {
 
 	stateMu sync.Mutex
 	state   map[string]any
+
+	warnedResetWithSummary bool
+	warnedRoleMessages     bool
+
+	// The deprecated handler shapes warn once each, from whichever handler
+	// runs first; a handler run without a manager does not warn.
+	warnedLegacyActionHandler atomic.Bool
+	warnedZeroArgHandler      atomic.Bool
+	warnedLegacyHandler       atomic.Bool
 }
 
 // pendingTransition is a transition an edge function asked for, held until the
@@ -135,8 +162,16 @@ type pendingTransition struct {
 
 // New builds a FlowManager from cfg.
 func New(cfg Config) (*FlowManager, error) {
-	if cfg.Enqueuer == nil {
-		return nil, errf(ErrFlow, "an Enqueuer is required")
+	worker := cfg.Worker
+	if worker != nil && cfg.Task != nil {
+		return nil, errf(ErrFlow, "Pass either Worker or Task (deprecated), not both.")
+	}
+	if cfg.Task != nil {
+		slog.Warn("flows: Config.Task is deprecated and will be removed. Use Worker instead.")
+		worker = cfg.Task
+	}
+	if worker == nil {
+		return nil, errf(ErrFlow, "FlowManager requires a Worker (PipelineWorker).")
 	}
 	if cfg.ContextStrategy != nil {
 		if err := cfg.ContextStrategy.Validate(); err != nil {
@@ -155,7 +190,8 @@ func New(cfg Config) (*FlowManager, error) {
 	}
 
 	fm := &FlowManager{
-		enq:        cfg.Enqueuer,
+		worker:     worker,
+		transport:  cfg.Transport,
 		aggs:       cfg.Aggregators,
 		llm:        cfg.LLM,
 		strategy:   strategy,
@@ -163,7 +199,7 @@ func New(cfg Config) (*FlowManager, error) {
 		currentFns: make(map[string]bool),
 		state:      make(map[string]any),
 	}
-	fm.actions = newActionManager(cfg.Enqueuer, cfg.Watcher, fm)
+	fm.actions = newActionManager(worker, fm)
 	fm.events.Register(EventNodeEntered, true)
 	return fm, nil
 }
@@ -202,6 +238,65 @@ func (s *State) Delete(key string) {
 	s.fm.stateMu.Unlock()
 }
 
+// Pop removes key and returns the value it held, and whether there was one.
+func (s *State) Pop(key string) (any, bool) {
+	s.fm.stateMu.Lock()
+	defer s.fm.stateMu.Unlock()
+	v, ok := s.fm.state[key]
+	delete(s.fm.state, key)
+	return v, ok
+}
+
+// Update stores every value of values under its key.
+func (s *State) Update(values map[string]any) {
+	s.fm.stateMu.Lock()
+	maps.Copy(s.fm.state, values)
+	s.fm.stateMu.Unlock()
+}
+
+// Clear removes every key.
+func (s *State) Clear() {
+	s.fm.stateMu.Lock()
+	clear(s.fm.state)
+	s.fm.stateMu.Unlock()
+}
+
+// Len returns the number of keys stored.
+func (s *State) Len() int {
+	s.fm.stateMu.Lock()
+	defer s.fm.stateMu.Unlock()
+	return len(s.fm.state)
+}
+
+// Snapshot returns a copy of the state, which later changes do not touch.
+func (s *State) Snapshot() map[string]any {
+	s.fm.stateMu.Lock()
+	defer s.fm.stateMu.Unlock()
+	return maps.Clone(s.fm.state)
+}
+
+// All iterates over a snapshot of the state, so the loop body may read and
+// write the state as it goes.
+func (s *State) All() iter.Seq2[string, any] {
+	return maps.All(s.Snapshot())
+}
+
+// Worker returns the pipeline worker the flow queues its frames on, so a
+// handler given the manager can queue frames of its own.
+func (fm *FlowManager) Worker() Worker { return fm.worker }
+
+// Task returns the pipeline worker the flow queues its frames on.
+//
+// Deprecated: Use Worker.
+func (fm *FlowManager) Task() Worker {
+	slog.Warn("flows: FlowManager.Task is deprecated and will be removed. Use Worker instead.")
+	return fm.worker
+}
+
+// Transport returns the transport given in Config, or nil, so a handler given
+// the manager can reach it.
+func (fm *FlowManager) Transport() transport.Transport { return fm.transport }
+
 // CurrentNode returns the name of the node the flow is on, or "" before
 // Initialize.
 func (fm *FlowManager) CurrentNode() string {
@@ -213,7 +308,7 @@ func (fm *FlowManager) CurrentNode() string {
 // CurrentContext returns the conversation as it stands.
 func (fm *FlowManager) CurrentContext() ([]frames.Message, error) {
 	if fm.aggs == nil {
-		return nil, errf(ErrFlow, "no aggregators available")
+		return nil, errf(ErrFlow, "No context aggregator available")
 	}
 	return fm.aggs.Context().Messages(), nil
 }
@@ -229,8 +324,8 @@ func (fm *FlowManager) RegisterAction(actionType string, h ActionHandler) error 
 //
 // Passing a node starts the conversation there. Passing nil initializes the
 // manager without entering a node, for a flow whose opening node is decided
-// later and set with SetNode. Initializing twice is reported and otherwise
-// ignored.
+// later and set with SetNodeFromConfig. Initializing twice is reported and
+// otherwise ignored.
 func (fm *FlowManager) Initialize(ctx context.Context, node *NodeConfig) error {
 	fm.mu.Lock()
 	if fm.initialized {
@@ -250,18 +345,19 @@ func (fm *FlowManager) Initialize(ctx context.Context, node *NodeConfig) error {
 		fm.mu.Lock()
 		fm.initialized = false
 		fm.mu.Unlock()
-		return wrapErr(ErrFlowInitialization, err)
+		return wrapErr(ErrFlowInitialization, err, "Failed to initialize flow: "+err.Error())
 	}
 	return nil
 }
 
-// SetNode transitions the flow to node. Enter the flow with Initialize first.
+// SetNodeFromConfig transitions the flow to node. Enter the flow with
+// Initialize first.
 //
 // It is the manual transition, for a caller that is not part of the graph: a
 // processor moving the conversation on something the model was never asked
 // about. A node function transitions by returning the next node instead, which
 // keeps the move on the tool loop that made it.
-func (fm *FlowManager) SetNode(ctx context.Context, node *NodeConfig) error {
+func (fm *FlowManager) SetNodeFromConfig(ctx context.Context, node *NodeConfig) error {
 	if node == nil {
 		return errf(ErrFlowTransition, "node is nil")
 	}
@@ -271,8 +367,15 @@ func (fm *FlowManager) SetNode(ctx context.Context, node *NodeConfig) error {
 // setNode enters a node, reporting any failure against the node that failed.
 // via names the function whose call caused the move, if any.
 func (fm *FlowManager) setNode(ctx context.Context, id string, node *NodeConfig, via string) error {
+	fm.mu.Lock()
+	initialized := fm.initialized
+	fm.mu.Unlock()
+	if !initialized {
+		return errf(ErrFlowTransition, "FlowManager must be initialized first")
+	}
 	if err := fm.enterNode(ctx, id, node, via); err != nil {
-		return &flowError{kind: ErrFlow, msg: fmt.Sprintf("failed to set node %q", id), cause: err}
+		slog.ErrorContext(ctx, "flows: error setting node", "node", id, "err", err)
+		return wrapErr(ErrFlow, err, fmt.Sprintf("Failed to set node %s: %v", id, err))
 	}
 	return nil
 }
@@ -283,16 +386,11 @@ func (fm *FlowManager) setNode(ctx context.Context, id string, node *NodeConfig,
 // on entry, and runs the post-actions.
 func (fm *FlowManager) enterNode(ctx context.Context, id string, node *NodeConfig, via string) error {
 	fm.mu.Lock()
-	initialized := fm.initialized
 	// Whatever transition was pending belongs to the node being left. Clearing it
 	// here covers every way of arriving: the tool loop, which has already taken
 	// it, and a manual transition, which never had one.
 	fm.pending = nil
 	fm.mu.Unlock()
-
-	if !initialized {
-		return errf(ErrFlowTransition, "manager must be initialized first")
-	}
 
 	if err := validateNode(id, node); err != nil {
 		return err
@@ -319,7 +417,7 @@ func (fm *FlowManager) enterNode(ctx context.Context, id string, node *NodeConfi
 		return err
 	}
 
-	if err := fm.updateContext(ctx, node, tools); err != nil {
+	if err := fm.updateContext(ctx, node, fm.roleMessages(ctx, node), tools); err != nil {
 		return err
 	}
 
@@ -342,11 +440,11 @@ func (fm *FlowManager) enterNode(ctx context.Context, id string, node *NodeConfi
 	fm.mu.Unlock()
 
 	fm.events.Call(ctx, EventNodeEntered, fm, entered)
-	fm.enq.QueueFrame(rtvi.NewFlowNodeEnteredFrame(nodeEnteredData(ctx, entered)))
+	fm.worker.QueueFrame(rtvi.NewFlowNodeEnteredFrame(nodeEnteredData(ctx, entered)))
 
 	respond := node.respondsImmediately()
 	if respond {
-		fm.enq.QueueFrame(frames.NewLLMRunFrame())
+		fm.worker.QueueFrame(frames.NewLLMRunFrame())
 	}
 
 	if len(node.PostActions) > 0 {
@@ -468,7 +566,8 @@ func (fm *FlowManager) renderNode(id string, node *NodeConfig) (*NodeConfig, err
 }
 
 // stateValue reads the value at a dotted path in the flow's state, written out
-// as text. Each part but the last must name a map with string keys.
+// as text by pytext.Str: a string as itself, True, None, 2.0, [1, 2] and
+// {'a': 1}. Each part but the last must name a map with string keys.
 func (fm *FlowManager) stateValue(path string) (string, bool) {
 	fm.stateMu.Lock()
 	defer fm.stateMu.Unlock()
@@ -484,7 +583,7 @@ func (fm *FlowManager) stateValue(path string) (string, bool) {
 		}
 		current = item.Interface()
 	}
-	return fmt.Sprint(current), true
+	return pytext.Str(current), true
 }
 
 // nodeTools builds the toolset a node advertises: the global functions followed
@@ -493,7 +592,7 @@ func (fm *FlowManager) stateValue(path string) (string, bool) {
 func (fm *FlowManager) nodeTools(
 	node *NodeConfig,
 ) ([]frames.Tool, map[string]bool, map[string]map[string]any, error) {
-	all := make([]NodeFunction, 0, len(fm.globals)+len(node.Functions))
+	all := make([]FunctionSchema, 0, len(fm.globals)+len(node.Functions))
 	all = append(all, fm.globals...)
 	all = append(all, node.Functions...)
 
@@ -525,10 +624,29 @@ func (fm *FlowManager) nodeTools(
 	return tools, names, metadata, nil
 }
 
+// roleMessages returns the node's deprecated RoleMessages when they are its
+// persona, which they are unless RoleMessage is set too.
+func (fm *FlowManager) roleMessages(ctx context.Context, node *NodeConfig) []frames.Message {
+	if len(node.RoleMessages) == 0 {
+		return nil
+	}
+	if node.RoleMessage != "" {
+		slog.WarnContext(ctx, "flows: Both 'role_message' and 'role_messages' specified; using 'role_message'")
+		return nil
+	}
+	if !fm.warnedRoleMessages {
+		fm.warnedRoleMessages = true
+		slog.WarnContext(ctx, "flows: NodeConfig.RoleMessages is deprecated and will be removed. "+
+			"Use RoleMessage (a single string) instead.")
+	}
+	return node.RoleMessages
+}
+
 // updateContext queues the frames that make the node current: the persona, the
-// node's objective and its toolset, in that order.
+// node's objective and its toolset, in that order. roleMessages are the
+// deprecated persona as messages, which lead the node's messages.
 func (fm *FlowManager) updateContext(
-	ctx context.Context, node *NodeConfig, tools []frames.Tool,
+	ctx context.Context, node *NodeConfig, roleMessages []frames.Message, tools []frames.Tool,
 ) error {
 	out := make([]frames.Frame, 0, 3)
 
@@ -540,21 +658,35 @@ func (fm *FlowManager) updateContext(
 		}))
 	}
 
-	strategy := fm.strategy
+	// A strategy that falls back to appending stays that way for every later
+	// entry that uses it, so a summary that failed is not retried on each node.
+	strategy := &fm.strategy
 	if node.ContextStrategy != nil {
-		strategy = *node.ContextStrategy
+		strategy = node.ContextStrategy
 	}
 
-	messages := make([]frames.Message, 0, len(node.TaskMessages)+1)
+	messages := make([]frames.Message, 0, len(roleMessages)+len(node.TaskMessages)+1)
+	messages = append(messages, roleMessages...)
 
-	if strategy.Strategy == ContextStrategyResetWithSummary {
-		summary := fm.summarize(ctx, strategy.SummaryPrompt)
-		if summary != "" {
+	if strategy.Strategy == ContextStrategyResetWithSummary && !fm.warnedResetWithSummary {
+		fm.warnedResetWithSummary = true
+		slog.WarnContext(ctx, "flows: ContextStrategyResetWithSummary is deprecated and will be removed. "+
+			"Use the context summarization of the aggregators instead: to summarize on demand during a "+
+			"node transition, push an LLMSummarizeContextFrame in a pre-action.")
+	}
+
+	if strategy.Strategy == ContextStrategyResetWithSummary && fm.aggs != nil {
+		summary, timedOut := fm.summarize(ctx, strategy.SummaryPrompt)
+		switch {
+		case summary != "":
 			messages = append(messages, fm.adapter.formatSummaryMessage(summary))
-		} else {
+		case timedOut:
+			slog.WarnContext(ctx, "flows: summary generation timed out, falling back to APPEND strategy")
+			strategy.Strategy = ContextStrategyAppend
+		default:
 			// Without a summary a reset would throw the conversation away, so the
 			// node appends instead and nothing is lost.
-			slog.WarnContext(ctx, "flows: no summary produced, appending instead")
+			slog.WarnContext(ctx, "flows: failed to generate summary, falling back to APPEND strategy")
 			strategy.Strategy = ContextStrategyAppend
 		}
 	}
@@ -576,21 +708,24 @@ func (fm *FlowManager) updateContext(
 	toolsFrame.SetInterruptible(false)
 	out = append(out, contextFrame, toolsFrame)
 
-	fm.enq.QueueFrames(out)
+	fm.worker.QueueFrames(out)
 	slog.DebugContext(ctx, "flows: updated context", "strategy", strategy.Strategy)
 	return nil
 }
 
 // summarize produces the conversation summary the reset-with-summary strategy
-// puts at the head of the new context, or "" when it cannot.
-func (fm *FlowManager) summarize(ctx context.Context, prompt string) string {
-	if fm.llm == nil || fm.aggs == nil {
-		slog.WarnContext(ctx, "flows: reset-with-summary needs an LLM and aggregators")
-		return ""
+// puts at the head of the new context, or "" when it cannot, saying whether it
+// gave up waiting for it.
+func (fm *FlowManager) summarize(ctx context.Context, prompt string) (string, bool) {
+	if fm.llm == nil {
+		slog.ErrorContext(ctx, "flows: summary generation failed: no LLM to summarize with")
+		return "", false
 	}
-	ctx, cancel := context.WithTimeout(ctx, summaryTimeout)
+	summaryCtx, cancel := context.WithTimeout(ctx, summaryTimeout)
 	defer cancel()
-	return fm.adapter.generateSummary(ctx, fm.llm, prompt, fm.aggs.Context())
+	summary := fm.adapter.generateSummary(summaryCtx, fm.llm, prompt, fm.aggs.Context())
+	timedOut := summary == "" && ctx.Err() == nil && errors.Is(summaryCtx.Err(), context.DeadlineExceeded)
+	return summary, timedOut
 }
 
 // transitionFunc adapts a node function into the handler the LLM service runs.
@@ -598,7 +733,7 @@ func (fm *FlowManager) summarize(ctx context.Context, prompt string) string {
 // It runs the function, reports what it produced, and says what should happen
 // next: answer from the result, stay silent, or transition once the turn's calls
 // have all reported.
-func (fm *FlowManager) transitionFunc(fn NodeFunction) llm.FunctionCallHandler {
+func (fm *FlowManager) transitionFunc(fn FunctionSchema) llm.FunctionCallHandler {
 	return func(ctx context.Context, params llm.FunctionCallParams) error {
 		slog.DebugContext(ctx, "flows: function called", "function", fn.Name)
 
@@ -611,10 +746,16 @@ func (fm *FlowManager) transitionFunc(fn NodeFunction) llm.FunctionCallHandler {
 			return params.Result(ctx, fmt.Sprintf(`{"status": "error", "error": %q}`, err.Error()), nil)
 		}
 
+		// The model called the function and is owed an answer, whether or not the
+		// function had one of its own.
+		if result == "" {
+			result = acknowledged
+		}
+
 		switch next {
 		case TransitionInYAML:
 			err := errf(ErrInvalidFunction, fmt.Sprintf(
-				"function %s returned TransitionInYAML, but this node was not built from a flow config, "+
+				"Function %s returned TransitionInYAML, but this node was not built from a flow config, "+
 					"so nothing can decide the transition; return a NodeConfig or nil", fn.Name))
 			slog.ErrorContext(ctx, "flows: function failed", "function", fn.Name, "err", err)
 			return params.Result(ctx, fmt.Sprintf(`{"status": "error", "error": %q}`, err.Error()), nil)
@@ -635,9 +776,6 @@ func (fm *FlowManager) transitionFunc(fn NodeFunction) llm.FunctionCallHandler {
 			// An edge function. The transition waits until the result is in the
 			// conversation and the turn's other calls have reported, so the node is
 			// entered against a finished turn rather than a half-finished one.
-			if result == "" {
-				result = acknowledged
-			}
 			fm.mu.Lock()
 			fm.pending = &pendingTransition{next: next, function: fn.Name}
 			fm.mu.Unlock()
@@ -687,7 +825,12 @@ func validateNode(id string, node *NodeConfig) error {
 		return errf(ErrFlow, "node is nil")
 	}
 	if node.TaskMessages == nil {
-		return errf(ErrFlow, fmt.Sprintf("node %q is missing its TaskMessages", id))
+		return errf(ErrFlow, fmt.Sprintf("Node '%s' missing required 'task_messages' field", id))
+	}
+	if node.ContextStrategy != nil {
+		if err := node.ContextStrategy.Validate(); err != nil {
+			return err
+		}
 	}
 	for _, fn := range node.Functions {
 		if err := validateFunction(fn); err != nil {
@@ -698,7 +841,7 @@ func validateNode(id string, node *NodeConfig) error {
 }
 
 // validateFunction checks that a function can be offered.
-func validateFunction(fn NodeFunction) error {
+func validateFunction(fn FunctionSchema) error {
 	switch {
 	case fn.Name == "":
 		return errf(ErrInvalidFunction, "function has no name")

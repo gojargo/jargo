@@ -1,6 +1,6 @@
 # The podcast interview flow as data. Loaded by main.go and
 # joined to the tools in handlers.go. Every function named here
-# is a NodeFunction in that file; its description and parameters come
+# is a FunctionSchema in that file; its description and parameters come
 # from the code. The interview node re-enters itself once per topic aspect.
 
 initial_node: introduction

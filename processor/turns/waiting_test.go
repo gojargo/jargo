@@ -11,10 +11,10 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/pipeline/pipelinetest"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
-	"github.com/gojargo/jargo/workers"
 )
 
 // The timeouts the waiting tests run with, and how long they let a timer run to
@@ -372,42 +372,20 @@ func TestWaitingDetectionIsOffByDefault(t *testing.T) {
 // and returns the silence frames that reached each end of the pipeline.
 func silenceFrames(t *testing.T, ps []processor.Processor, fs ...frames.Frame) (down, up []frames.Frame) {
 	t.Helper()
-	keep := func(f frames.Frame) bool {
-		switch f.(type) {
-		case *frames.UserTurnIdleFrame, *frames.UserWaitingFrame:
-			return true
+	keep := func(fs []frames.Frame) []frames.Frame {
+		var kept []frames.Frame
+		for _, f := range fs {
+			switch f.(type) {
+			case *frames.UserTurnIdleFrame, *frames.UserWaitingFrame:
+				kept = append(kept, f)
+			}
 		}
-		return false
+		return kept
 	}
-	task := pipeline.NewWorker(pipeline.New(ps...), pipeline.WorkerConfig{
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-		ReachedUpstreamFilter:   pipeline.AnyFrame,
-	})
-	var mu sync.Mutex
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		if keep(f) {
-			mu.Lock()
-			down = append(down, f)
-			mu.Unlock()
-		}
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
-		if keep(f) {
-			mu.Lock()
-			up = append(up, f)
-			mu.Unlock()
-		}
-	})
-	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
-	for _, f := range fs {
-		task.QueueFrame(f)
-	}
-	time.Sleep(letTimersRun + 100*time.Millisecond)
-	finish(t, task, done)
-	mu.Lock()
-	defer mu.Unlock()
-	return down, up
+	// The timers run while the sleep holds the EndFrame back.
+	send := append(slices.Clone(fs), pipelinetest.NewSleepFrame(letTimersRun+100*time.Millisecond))
+	down, up = pipelinetest.RunTest(t, pipeline.New(ps...), pipelinetest.Options{FramesToSend: send})
+	return keep(down), keep(up)
 }
 
 // quietSecs reads how long a silence frame says it has been quiet.

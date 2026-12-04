@@ -24,8 +24,8 @@ type toolbox struct {
 }
 
 // inYAML is a tool that returns result and leaves the transition to the config.
-func inYAML(description string, result func(args map[string]any, fm *FlowManager) any) NodeFunction {
-	return NodeFunction{
+func inYAML(description string, result func(args map[string]any, fm *FlowManager) any) FunctionSchema {
+	return FunctionSchema{
 		Description: description,
 		Handler: func(_ context.Context, raw json.RawMessage, fm *FlowManager) (string, *NodeConfig, error) {
 			var args map[string]any
@@ -83,23 +83,23 @@ func newToolbox() *toolbox {
 		"get_delivery_estimate": inYAML("Get a delivery estimate.", func(map[string]any, *FlowManager) any {
 			return map[string]any{"time": "30 minutes"}
 		}),
-		"stay_quiet": NodeFunction{
+		"stay_quiet": FunctionSchema{
 			Description: "Do work without prompting a bot response.",
 			Handler:     fixed(`{"ok": true}`, NoResponse),
 		},
-		"returns_none": NodeFunction{
+		"returns_none": FunctionSchema{
 			Description: "Break the contract with nil as the next node.",
 			Handler:     fixed(`{"ok": true}`, nil),
 		},
-		"returns_node": NodeFunction{
+		"returns_node": FunctionSchema{
 			Description: "Break the contract with a node.",
 			Handler:     fixed("", &NodeConfig{TaskMessages: []frames.Message{}}),
 		},
-		"returns_non_mapping": NodeFunction{
+		"returns_non_mapping": FunctionSchema{
 			Description: "Return a result a branch cannot read.",
 			Handler:     fixed(`"sold out"`, TransitionInYAML),
 		},
-		"no_handler": NodeFunction{Description: "A tool that was never given its code."},
+		"no_handler": FunctionSchema{Description: "A tool that was never given its code."},
 		"check_kitchen_status": func(_ context.Context, action ActionConfig, _ *FlowManager) error {
 			box.kitchenChecks = append(box.kitchenChecks, action)
 			return nil
@@ -210,7 +210,7 @@ func assertSays(t *testing.T, err error, want string) {
 	}
 }
 
-func nodeFunctionNames(functions []NodeFunction) []string {
+func nodeFunctionNames(functions []FunctionSchema) []string {
 	names := make([]string, len(functions))
 	for i := range functions {
 		names[i] = functions[i].Name
@@ -247,9 +247,8 @@ func TestFlowHandlersFromSeveralNamespaces(t *testing.T) {
 		"get_delivery_estimate": box.handlers["get_delivery_estimate"],
 	}
 	actions := Handlers{"check_kitchen_status": box.handlers["check_kitchen_status"]}
-	rest := Handlers{"select_pizza_order": box.handlers["select_pizza_order"]}
 
-	flow := makeFlow(t, flowConfig(t), shared, actions, rest)
+	flow := makeFlow(t, flowConfig(t), shared, actions, box.handlers)
 	handler := flowNode(t, flow, "initial").PreActions[0].Handler
 	if handler == nil {
 		t.Fatal("the pre-action should carry the handler the config names")
@@ -259,6 +258,13 @@ func TestFlowHandlersFromSeveralNamespaces(t *testing.T) {
 	}
 	assertEqual(t, len(box.kitchenChecks), 1)
 	assertEqual(t, flowNode(t, flow, "pizza").Functions[0].Name, "select_pizza_order")
+}
+
+func TestFlowSameHandlerInTwoNamespacesIsNotAmbiguous(t *testing.T) {
+	box := newToolbox()
+	flow := makeFlow(t, singleNode(t, dict{"name": "choose_pizza"}),
+		Handlers{"choose_pizza": box.handlers["choose_pizza"]}, box.handlers)
+	assertEqual(t, flowNode(t, flow, "a").Functions[0].Name, "choose_pizza")
 }
 
 func TestFlowFunctionCarriesTheConfiguredName(t *testing.T) {
@@ -282,7 +288,7 @@ func TestFlowFunctionCarriesTheConfiguredName(t *testing.T) {
 }
 
 func TestFlowNameInTwoNamespacesIsAmbiguous(t *testing.T) {
-	override := NodeFunction{Description: "Override.", Handler: stay}
+	override := FunctionSchema{Description: "Override.", Handler: stay}
 	reference := flowProblems(t, singleNode(t, dict{"name": "choose_pizza"}),
 		Handlers{"choose_pizza": override}, newToolbox().handlers)
 
@@ -345,7 +351,7 @@ func TestFlowMissingActionHandler(t *testing.T) {
 func TestFlowReferenceThatIsNotATool(t *testing.T) {
 	reference := flowProblems(t, singleNode(t, dict{"name": "NOT_A_TOOL"}))
 	assertEqual(t, reference.Problems[0].Code, ProblemInvalidTool)
-	assertSays(t, reference, "is not a NodeFunction")
+	assertSays(t, reference, "is not a FunctionSchema")
 
 	// An action handler is held to its own type.
 	config := singleNode(t, dict{"name": "choose_pizza"},
@@ -358,7 +364,7 @@ func TestFlowReferenceThatIsNotATool(t *testing.T) {
 func TestFlowToolWithoutAHandlerIsInvalid(t *testing.T) {
 	reference := flowProblems(t, singleNode(t, dict{"name": "no_handler"}))
 	assertEqual(t, reference.Problems[0].Code, ProblemInvalidTool)
-	assertSays(t, reference, "not a valid NodeFunction")
+	assertSays(t, reference, "not a valid FunctionSchema")
 	assertSays(t, reference, "it has no handler")
 }
 
@@ -422,7 +428,7 @@ func TestFlowNodeShape(t *testing.T) {
 	assertEqual(t, len(flowNode(t, flow, "confirm").Functions), 0)
 }
 
-func TestFlowFunctionFromANodeFunction(t *testing.T) {
+func TestFlowFunctionFromAFunctionSchema(t *testing.T) {
 	function := flowNode(t, makeFlow(t, flowConfig(t)), "pizza").Functions[0]
 	assertEqual(t, function.Name, "select_pizza_order")
 	assertEqual(t, function.Description, "Record the pizza order details.")
@@ -1184,4 +1190,37 @@ func TestContractViolationReachesTheLLMAsAnError(t *testing.T) {
 		t.Errorf("the error %q does not say what the tool did", result.Error)
 	}
 	assertEqual(t, fm.CurrentNode(), "a")
+}
+
+// A deprecated handler given only the action resolves like any other.
+func TestFlowLegacyActionHandlerResolvesByName(t *testing.T) {
+	config := singleNode(t, dict{"name": "choose_pizza"}, dict{"post_actions": []any{
+		dict{"type": "notify", "handler": "legacy", "channel": "#x"},
+	}})
+	var seen []any
+	legacy := func(_ context.Context, action ActionConfig) error {
+		seen = append(seen, action.Params["channel"])
+		return nil
+	}
+	box := newToolbox()
+	post := flowNode(t, makeFlow(t, config, box.handlers, Handlers{"legacy": legacy}), "a").PostActions
+	if err := post[0].Handler(context.Background(), post[0], nil); err != nil {
+		t.Fatal(err)
+	}
+	assertEqual(t, seen, []any{"#x"})
+}
+
+// A direct function in the handlers is a tool, described by itself.
+func TestFlowToolFromADirectFunction(t *testing.T) {
+	direct, err := NewDirectFunctionWrapper(chooseSize, "Choose the pizza's size.")
+	if err != nil {
+		t.Fatalf("NewDirectFunctionWrapper: %v", err)
+	}
+	config := singleNode(t, dict{"name": "choose_size"})
+	function := flowNode(t, makeFlow(t, config, Handlers{"choose_size": direct}), "a").Functions[0]
+	assertEqual(t, function.Name, "choose_size")
+	assertEqual(t, function.Description, "Choose the pizza's size.")
+	if function.CancelOnInterruption == nil || *function.CancelOnInterruption {
+		t.Error("a direct function's tool should not be canceled on interruption by default")
+	}
 }

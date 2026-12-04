@@ -10,6 +10,7 @@ import (
 
 	"github.com/gojargo/jargo/clock"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/pipeline/pipelinetest"
 	"github.com/gojargo/jargo/processor"
 )
 
@@ -212,8 +213,9 @@ func (p *selfCancelingProcessor) ProcessFrame(ctx context.Context, f frames.Fram
 func TestCancelFrameInProgressRefusesAFrameCancelingItself(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newSelfCancelingProcessor()
-		down, _ := runTest(t, []processor.Processor{p},
-			[]frames.Frame{frames.NewTextFrame("first"), frames.NewTextFrame("second")}, runOptions{})
+		down, _ := pipelinetest.RunTest(t, p, pipelinetest.Options{
+			FramesToSend: []frames.Frame{frames.NewTextFrame("first"), frames.NewTextFrame("second")},
+		})
 
 		p.mu.Lock()
 		errs := len(p.errs)

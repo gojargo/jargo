@@ -1,5 +1,5 @@
 # The food-ordering flow as data. Loaded by main.go and bound to
-# the tools in handlers.go. Every function named here is a NodeFunction
+# the tools in handlers.go. Every function named here is a FunctionSchema
 # in that file; its description and parameters come from the code.
 
 initial_node: initial

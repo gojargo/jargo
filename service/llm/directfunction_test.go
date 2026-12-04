@@ -1,0 +1,270 @@
+package llm_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/gojargo/jargo/service/llm"
+)
+
+func wrap(t *testing.T, function any, description string) *llm.DirectFunctionWrapper {
+	t.Helper()
+	w, err := llm.NewDirectFunctionWrapper(function, description)
+	if err != nil {
+		t.Fatalf("NewDirectFunctionWrapper: %v", err)
+	}
+	return w
+}
+
+func myFunction(context.Context, llm.FunctionCallParams) error { return nil }
+
+func TestDirectFunctionNameIsSetFromFunction(t *testing.T) {
+	if got := wrap(t, myFunction, "").Name; got != "myFunction" {
+		t.Errorf("name = %q, want myFunction", got)
+	}
+}
+
+func TestDirectFunctionDescriptionIsSetFromFunction(t *testing.T) {
+	if got := wrap(t, myFunction, "This is a test function.").Description; got != "This is a test function." {
+		t.Errorf("description = %q", got)
+	}
+	long := "\n\tThis is a test function.\n\nIt does some really cool stuff.\n\nTrust me, you'll want to use it.\n"
+	want := "This is a test function.\n\nIt does some really cool stuff.\n\nTrust me, you'll want to use it."
+	if got := wrap(t, myFunction, long).Description; got != want {
+		t.Errorf("description = %q, want %q", got, want)
+	}
+}
+
+type simpleArgs struct {
+	Name   string   `json:"name"`
+	Age    int      `json:"age"`
+	Height *float64 `json:"height"`
+}
+
+func myFunctionSimpleParams(context.Context, llm.FunctionCallParams, simpleArgs) error { return nil }
+
+type complexArgs struct {
+	AddressLines []string          `json:"address_lines"`
+	Extra        map[string]string `json:"extra"`
+}
+
+func myFunctionComplexParams(context.Context, llm.FunctionCallParams, complexArgs) error { return nil }
+
+type myInfo1 struct {
+	Name string `json:"name"`
+	Age  int    `json:"age"`
+}
+
+type myInfo2 struct {
+	Name string `json:"name,omitempty"`
+	Age  int    `json:"age,omitempty"`
+}
+
+type complexTypeArgs struct {
+	Info1 myInfo1 `json:"info1"`
+	Info2 myInfo2 `json:"info2"`
+}
+
+func myFunctionComplexTypeParams(context.Context, llm.FunctionCallParams, complexTypeArgs) error {
+	return nil
+}
+
+type dict = map[string]any
+
+func TestDirectFunctionPropertiesAreSetFromFunction(t *testing.T) {
+	if got := wrap(t, myFunction, "").Properties; !reflect.DeepEqual(got, dict{}) {
+		t.Errorf("no params: properties = %v", got)
+	}
+
+	assertProperties(t, wrap(t, myFunctionSimpleParams, "").Properties, dict{
+		"name":   dict{"type": "string"},
+		"age":    dict{"type": "integer"},
+		"height": dict{"anyOf": []any{dict{"type": "number"}, dict{"type": "null"}}},
+	})
+
+	assertProperties(t, wrap(t, myFunctionComplexParams, "").Properties, dict{
+		"address_lines": dict{"type": "array", "items": dict{"type": "string"}},
+		"extra":         dict{"type": "object", "additionalProperties": dict{"type": "string"}},
+	})
+
+	assertProperties(t, wrap(t, myFunctionComplexTypeParams, "").Properties, dict{
+		"info1": dict{
+			"type": "object",
+			"properties": dict{
+				"name": dict{"type": "string"},
+				"age":  dict{"type": "integer"},
+			},
+			"required": []string{"name", "age"},
+		},
+		"info2": dict{
+			"type": "object",
+			"properties": dict{
+				"name": dict{"type": "string"},
+				"age":  dict{"type": "integer"},
+			},
+		},
+	})
+}
+
+type anyArgs struct {
+	Value    any            `json:"value"`
+	Tags     []any          `json:"tags"`
+	Metadata map[string]any `json:"metadata"`
+}
+
+func myFunctionAnyParams(context.Context, llm.FunctionCallParams, anyArgs) error { return nil }
+
+func TestDirectFunctionAnyParamsAcceptAnyValue(t *testing.T) {
+	assertProperties(t, wrap(t, myFunctionAnyParams, "").Properties, dict{
+		"value":    dict{},
+		"tags":     dict{"type": "array", "items": dict{}},
+		"metadata": dict{"type": "object", "additionalProperties": dict{}},
+	})
+}
+
+type defaultedArgs struct {
+	Name   string   `json:"name"`
+	Age    int      `json:"age"`
+	Height *float64 `json:"height,omitempty"`
+}
+
+func myFunctionDefaultedParams(context.Context, llm.FunctionCallParams, defaultedArgs) error {
+	return nil
+}
+
+type defaultedComplexArgs struct {
+	AddressLines []string          `json:"address_lines"`
+	Nickname     string            `json:"nickname,omitempty"`
+	Extra        map[string]string `json:"extra,omitzero"`
+}
+
+func myFunctionDefaultedComplexParams(context.Context, llm.FunctionCallParams, defaultedComplexArgs) error {
+	return nil
+}
+
+func TestDirectFunctionRequiredIsSetFromFunction(t *testing.T) {
+	cases := []struct {
+		function any
+		want     []string
+	}{
+		{myFunction, []string{}},
+		{myFunctionDefaultedParams, []string{"name", "age"}},
+		{myFunctionDefaultedComplexParams, []string{"address_lines"}},
+	}
+	for _, c := range cases {
+		if got := wrap(t, c.function, "").Required; !reflect.DeepEqual(got, c.want) {
+			t.Errorf("required = %q, want %q", got, c.want)
+		}
+	}
+}
+
+// Fields the model cannot pass by name are not parameters.
+type hiddenArgs struct {
+	City    string         `json:"city"`
+	Units   string         `json:"units,omitempty"`
+	Skipped string         `json:"-"`
+	hidden  string         //nolint:unused // the field under test
+	Rest    map[string]any `json:"-"`
+}
+
+func myFunctionHiddenParams(context.Context, llm.FunctionCallParams, hiddenArgs) error { return nil }
+
+func TestDirectFunctionUnnamableFieldsAreNotToolParameters(t *testing.T) {
+	w := wrap(t, myFunctionHiddenParams, "")
+	assertProperties(t, w.Properties, dict{"city": dict{"type": "string"}, "units": dict{"type": "string"}})
+	if !reflect.DeepEqual(w.Required, []string{"city"}) {
+		t.Errorf("required = %q, want [city]", w.Required)
+	}
+}
+
+type describedArgs struct {
+	Name   string   `json:"name" description:"The name of the person."`
+	Age    int      `json:"age" description:"The age of the person."`
+	Height *float64 `json:"height" description:"The height of the person in meters. Defaults to None."`
+}
+
+func myFunctionDescribed(context.Context, llm.FunctionCallParams, describedArgs) error { return nil }
+
+func TestDirectFunctionPropertyDescriptionsAreSetFromFunction(t *testing.T) {
+	w := wrap(t, myFunctionDescribed, "This is a test function.")
+	if w.Description != "This is a test function." {
+		t.Errorf("description = %q", w.Description)
+	}
+	assertProperties(t, w.Properties, dict{
+		"name": dict{"type": "string", "description": "The name of the person."},
+		"age":  dict{"type": "integer", "description": "The age of the person."},
+		"height": dict{
+			"anyOf":       []any{dict{"type": "number"}, dict{"type": "null"}},
+			"description": "The height of the person in meters. Defaults to None.",
+		},
+	})
+}
+
+func myFunctionNotAFunction() {}
+
+func myFunctionMissingParams(context.Context) error { return nil }
+
+func myFunctionMisplacedParams(context.Context, string, llm.FunctionCallParams) error { return nil }
+
+func myFunctionLooseArgs(context.Context, llm.FunctionCallParams, string, int) error { return nil }
+
+func myFunctionNoError(context.Context, llm.FunctionCallParams) {}
+
+func TestDirectFunctionInvalidFunctionsFailValidation(t *testing.T) {
+	cases := []struct {
+		function any
+		want     string
+	}{
+		{"not a function", "must be a function"},
+		{myFunctionMissingParams, "must have at least one parameter (params)"},
+		{myFunctionMisplacedParams, "first parameter must be the params"},
+		{myFunctionLooseArgs, "must take its arguments as one struct"},
+		{myFunctionNoError, "must return an error"},
+		{myFunctionNotAFunction, "must have at least one parameter"},
+	}
+	for _, c := range cases {
+		_, err := llm.NewDirectFunctionWrapper(c.function, "")
+		if !errors.Is(err, llm.ErrInvalidDirectFunction) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("wrapping %T = %v, want an ErrInvalidDirectFunction saying %q", c.function, err, c.want)
+		}
+	}
+}
+
+type invokeArgs struct {
+	Name string `json:"name"`
+	Age  int    `json:"age"`
+}
+
+func TestDirectFunctionInvokeCallsFunctionWithArgsAndParamsObject(t *testing.T) {
+	var (
+		gotParams llm.FunctionCallParams
+		gotArgs   invokeArgs
+	)
+	w := wrap(t, func(_ context.Context, params llm.FunctionCallParams, args invokeArgs) error {
+		gotParams, gotArgs = params, args
+		return nil
+	}, "")
+	params := llm.FunctionCallParams{FunctionName: "my_function", ToolCallID: "call-1"}
+	if err := w.Invoke(context.Background(), json.RawMessage(`{"name": "Alice", "age": 30}`), params); err != nil {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if gotParams.ToolCallID != "call-1" || gotParams.FunctionName != "my_function" {
+		t.Errorf("params = %+v, want the call's", gotParams)
+	}
+	if gotArgs != (invokeArgs{Name: "Alice", Age: 30}) {
+		t.Errorf("args = %+v, want Alice, 30", gotArgs)
+	}
+}
+
+func assertProperties(t *testing.T, got, want dict) {
+	t.Helper()
+	gotJSON, _ := json.Marshal(got)
+	wantJSON, _ := json.Marshal(want)
+	if string(gotJSON) != string(wantJSON) {
+		t.Errorf("properties = %s, want %s", gotJSON, wantJSON)
+	}
+}

@@ -6,7 +6,7 @@
 //
 //   - flow.yaml holds the graph: the nodes, what each one says, which tools
 //     each offers, and where each tool leads.
-//   - handlers.go holds the tools: NodeFunctions that carry their own
+//   - handlers.go holds the tools: FunctionSchemas that carry their own
 //     description and parameters.
 //
 // This bot reads the YAML from disk when it starts a session. A production bot
@@ -115,7 +115,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 
 	// Load the flow graph and join it to the handlers. The config is validated
 	// as it loads; building the Flow checks that every tool it names exists and
-	// is a valid NodeFunction.
+	// is a valid FunctionSchema.
 	config, err := flows.FlowConfigFromFile(flowConfigPath())
 	if err != nil {
 		return err
@@ -126,8 +126,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 	}
 
 	flowManager, err := flows.New(flows.Config{
-		Enqueuer:        worker,
-		Watcher:         worker,
+		Worker:          worker,
 		Aggregators:     agg,
 		LLM:             model,
 		GlobalFunctions: flow.GlobalFunctions(),

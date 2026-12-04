@@ -19,13 +19,13 @@ import (
 	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/pipeline/pipelinetest"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
-	"github.com/gojargo/jargo/workers"
 )
 
 const written = "<<cheerful>> It's [[laugh]] ^^back up^^ now. [[pause 400]] Bye!"
@@ -175,57 +175,17 @@ func recordRequests(base *tts.Base) func() []string {
 	}
 }
 
-// pause is a frame the runner waits on instead of queueing.
-type pause struct {
-	frames.BaseDataFrame
-	d time.Duration
-}
-
-func sleep(d time.Duration) frames.Frame {
-	return &pause{BaseDataFrame: frames.NewBaseDataFrame("pause"), d: d}
-}
-
 // runExpressive runs feed through procs with expressive conversation on, or off
 // when plain, and returns the frames that reached each end of the pipeline.
 func runExpressive(
 	t *testing.T, plain bool, feed []frames.Frame, procs ...processor.Processor,
 ) (down, up []frames.Frame) {
 	t.Helper()
-	var mu sync.Mutex
-	task := pipeline.NewWorker(pipeline.New(procs...), pipeline.WorkerConfig{
-		Params:                  pipeline.Params{EnableExpressiveConversation: !plain},
-		ReachedDownstreamFilter: pipeline.AnyFrame,
-		ReachedUpstreamFilter:   pipeline.AnyFrame,
+	send := append(slices.Clone(feed), pipelinetest.NewSleepFrame(100*time.Millisecond))
+	return pipelinetest.RunTest(t, pipeline.New(procs...), pipelinetest.Options{
+		FramesToSend:   send,
+		PipelineParams: &pipeline.Params{EnableExpressiveConversation: !plain},
 	})
-	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-		mu.Lock()
-		down = append(down, f)
-		mu.Unlock()
-	})
-	event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
-		mu.Lock()
-		up = append(up, f)
-		mu.Unlock()
-	})
-	done := make(chan error, 1)
-	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
-	for _, f := range feed {
-		if p, ok := f.(*pause); ok {
-			time.Sleep(p.d)
-			continue
-		}
-		task.QueueFrame(f)
-	}
-	time.Sleep(100 * time.Millisecond)
-	task.StopWhenDone()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the pipeline did not finish")
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	return append([]frames.Frame(nil), down...), append([]frames.Frame(nil), up...)
 }
 
 func newBase(syn tts.Synthesizer, mode frames.TextType) *tts.Base {
@@ -515,7 +475,7 @@ func TestAReplyThatIsOnlyTagsIsRecordedAndEnded(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					convo := frames.NewLLMContext("")
 					pair := aggregators.New(convo)
-					feed := append(response("<<calm>>"), sleep(100*time.Millisecond))
+					feed := append(response("<<calm>>"), pipelinetest.NewSleepFrame(100*time.Millisecond))
 					runExpressive(t, false, append(feed, response("Hi there.")...), newBase(svc.new(), mode), pair.Assistant())
 
 					var texts []string
@@ -663,9 +623,9 @@ func TestATagCutOffByAnInterruptionIsNeverSpoken(t *testing.T) {
 			frames.NewLLMFullResponseStartFrame(),
 			frames.NewLLMTextFrame("Sure "),
 			frames.NewLLMTextFrame("[[la"),
-			sleep(50 * time.Millisecond),
+			pipelinetest.NewSleepFrame(50 * time.Millisecond),
 			frames.NewInterruptionFrame(),
-			sleep(50 * time.Millisecond),
+			pipelinetest.NewSleepFrame(50 * time.Millisecond),
 		}
 		runExpressive(t, false, append(feed, response("ugh]] Okay.")...), base)
 
@@ -1180,7 +1140,8 @@ func TestUninterruptibleSpeechKeepsItsDeliveryThroughAnInterruption(t *testing.T
 		base := tts.New("StreamingTTS", syn)
 
 		down, _ := runExpressive(t, false, []frames.Frame{
-			speech, sleep(150 * time.Millisecond), frames.NewInterruptionFrame(), sleep(800 * time.Millisecond),
+			speech, pipelinetest.NewSleepFrame(150 * time.Millisecond),
+			frames.NewInterruptionFrame(), pipelinetest.NewSleepFrame(800 * time.Millisecond),
 		}, base)
 		syn.wg.Wait()
 

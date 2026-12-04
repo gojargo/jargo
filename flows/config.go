@@ -26,7 +26,7 @@ func builtInAction(actionType string) bool {
 
 // FlowConfig is a conversation flow described as data: the nodes, what each one
 // says, which tools each node offers, and where each tool leads. It contains no
-// code. Every tool a node references is a NodeFunction that lives in the
+// code. Every tool a node references is a FunctionSchema that lives in the
 // application's code and is resolved by name when the config is joined to the
 // application's handlers with NewFlow. The exception is a transition_only
 // function, which does nothing but move the conversation to another node: the
@@ -161,15 +161,19 @@ type FlowConfigBranch struct {
 	// Default is the node to transition to when the value matches no case.
 	// When empty, an unmatched value stays on the current node.
 	Default string `json:"default,omitempty"`
+
+	// caseOrder is the keys of Cases in the order the document wrote them.
+	caseOrder []string
 }
 
-// Targets returns every node name this branch can transition to.
+// caseKeys is the keys of Cases in the order the document wrote them, then any
+// added in code by key.
+func (b *FlowConfigBranch) caseKeys() []string { return orderedKeys(b.Cases, b.caseOrder) }
+
+// Targets returns every node name this branch can transition to, in the order
+// its cases were written.
 func (b *FlowConfigBranch) Targets() []string {
-	keys := make([]string, 0, len(b.Cases))
-	for key := range b.Cases {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
+	keys := b.caseKeys()
 	targets := make([]string, 0, len(keys)+1)
 	for _, key := range keys {
 		targets = append(targets, b.Cases[key])
@@ -190,17 +194,24 @@ type FlowConfigTransition struct {
 	// Branch chooses the node from the tool's result. It replaces Node when it
 	// is set.
 	Branch *FlowConfigBranch
+
+	// blank says a document named the node as an empty string, which is a node
+	// name all the same.
+	blank bool
 }
 
 // IsZero reports whether the transition leads nowhere.
-func (t FlowConfigTransition) IsZero() bool { return t.Node == "" && t.Branch == nil }
+func (t FlowConfigTransition) IsZero() bool { return !t.hasNode() && t.Branch == nil }
+
+// hasNode reports whether the transition names a node.
+func (t FlowConfigTransition) hasNode() bool { return t.Node != "" || t.blank }
 
 // MarshalJSON writes the transition as a document has it: a node name, a branch
 // mapping, or null.
 func (t FlowConfigTransition) MarshalJSON() ([]byte, error) {
 	switch {
 	case t.Branch != nil:
-		return json.Marshal(t.Branch)
+		return t.Branch.MarshalJSON()
 	case t.Node != "":
 		return json.Marshal(t.Node)
 	default:
@@ -210,20 +221,20 @@ func (t FlowConfigTransition) MarshalJSON() ([]byte, error) {
 
 // FlowConfigFunction is a tool offered at a node.
 //
-// Ordinarily the entry names a NodeFunction in the handlers a Flow is built
+// Ordinarily the entry names a FunctionSchema in the handlers a Flow is built
 // with, and the tool's description and parameters come from that function. A
 // transition_only entry is defined entirely here instead: it takes no
 // parameters, runs no code, and moves the conversation to TransitionTo when the
 // LLM calls it.
 type FlowConfigFunction struct {
 	// Name is the tool's name, as the LLM sees it. For an ordinary entry, it is
-	// also the name of the NodeFunction in the handlers.
+	// also the name of the FunctionSchema in the handlers.
 	Name string `json:"name"`
 	// TransitionOnly says the tool is defined here rather than in code. It
 	// requires a Description and a TransitionTo that names a node.
 	TransitionOnly bool `json:"transition_only,omitempty"`
 	// Description is what the tool is for, for the LLM. Only a transition_only
-	// entry has one; a NodeFunction carries its own.
+	// entry has one; a FunctionSchema carries its own.
 	Description string `json:"description,omitempty"`
 	// TransitionTo is the node to transition to after the tool completes, or a
 	// branch. It is left zero for tools that stay on the current node.
@@ -238,7 +249,7 @@ func (f *FlowConfigFunction) Targets() []string {
 	switch {
 	case f.TransitionTo.Branch != nil:
 		return f.TransitionTo.Branch.Targets()
-	case f.TransitionTo.Node != "":
+	case f.TransitionTo.hasNode():
 		return []string{f.TransitionTo.Node}
 	default:
 		return nil
@@ -251,7 +262,7 @@ func (f *FlowConfigFunction) checkShape() string {
 	switch {
 	case f.TransitionOnly && f.Description == "":
 		return fmt.Sprintf("function '%s' is transition_only and needs a description", f.Name)
-	case f.TransitionOnly && (f.TransitionTo.Branch != nil || f.TransitionTo.Node == ""):
+	case f.TransitionOnly && (f.TransitionTo.Branch != nil || !f.TransitionTo.hasNode()):
 		return fmt.Sprintf("function '%s' is transition_only and must name the node it transitions to", f.Name)
 	case !f.TransitionOnly && f.Description != "":
 		return descriptionNotTaken(f.Name)
@@ -285,12 +296,19 @@ type FlowConfigAction struct {
 	Handler string
 	// Extras are the pass-through keys beyond type and handler.
 	Extras map[string]any
+
+	// blankHandler says a document gave the handler as an empty string, which
+	// is a handler name all the same.
+	blankHandler bool
 }
+
+// hasHandler reports whether the action names a handler.
+func (a *FlowConfigAction) hasHandler() bool { return a.Handler != "" || a.blankHandler }
 
 // RegisteredInCode reports whether this is a custom type whose handler the
 // config does not name.
 func (a *FlowConfigAction) RegisteredInCode() bool {
-	return !builtInAction(a.Type) && a.Handler == ""
+	return !builtInAction(a.Type) && !a.hasHandler()
 }
 
 // MarshalJSON writes the action as a document has it: its type, its handler and
@@ -311,7 +329,7 @@ func (a *FlowConfigAction) checkHandler() string {
 	switch {
 	case a.Type == actionFunction && a.Handler == "":
 		return "a 'function' action requires a 'handler' name"
-	case builtInActionWithoutHandler(a.Type) && a.Handler != "":
+	case builtInActionWithoutHandler(a.Type) && a.hasHandler():
 		return fmt.Sprintf("the built-in '%s' action does not take a 'handler'", a.Type)
 	default:
 		return ""
@@ -358,7 +376,23 @@ type FlowConfigNode struct {
 	// ReturnTo is the node that return in the subflow leads to. It may be
 	// omitted when the subflow never returns.
 	ReturnTo string `json:"return_to,omitempty"`
+
+	// blank is the optional text fields a document gave as an empty string,
+	// which is a value all the same, by their key.
+	blank []string
 }
+
+// given reports whether the node has the optional text field key, holding
+// value: one that is set, or that a document gave as an empty string.
+func (n *FlowConfigNode) given(key, value string) bool {
+	return value != "" || slices.Contains(n.blank, key)
+}
+
+// runsAFlow reports whether the node runs a subflow.
+func (n *FlowConfigNode) runsAFlow() bool { return n.given(locFlow, n.Flow) }
+
+// hasReturnTo reports whether the node says where its subflow returns.
+func (n *FlowConfigNode) hasReturnTo() bool { return n.given(locReturnTo, n.ReturnTo) }
 
 // respondsImmediately reports whether the node responds on entry. The zero
 // value (nil) means it does.
@@ -370,11 +404,11 @@ func (n *FlowConfigNode) respondsImmediately() bool {
 // that its function names are unique. It returns what is wrong or "".
 func (n *FlowConfigNode) checkShape() string {
 	switch {
-	case n.Flow == "" && n.TaskMessages == nil:
+	case !n.runsAFlow() && n.TaskMessages == nil:
 		return "a node needs 'task_messages', or a 'flow' to run"
-	case n.Flow == "" && n.ReturnTo != "":
+	case !n.runsAFlow() && n.hasReturnTo():
 		return "'return_to' applies only to a node that runs a 'flow'"
-	case n.Flow != "" && n.promptsTheLLM():
+	case n.runsAFlow() && n.promptsTheLLM():
 		return fmt.Sprintf("a node that runs flow '%s' takes only 'flow', 'return_to' and 'metadata'", n.Flow)
 	default:
 		return checkUnique(n.Functions, "node")
@@ -385,11 +419,11 @@ func (n *FlowConfigNode) checkShape() string {
 // a node with prompts of its own.
 func (n *FlowConfigNode) promptsTheLLM() bool {
 	return len(n.TaskMessages) > 0 ||
-		n.RoleMessage != "" ||
+		n.given(locRoleMessage, n.RoleMessage) ||
 		len(n.Functions) > 0 ||
 		len(n.PreActions) > 0 ||
 		len(n.PostActions) > 0 ||
-		n.ContextStrategy != "" ||
+		n.given(locStrategy, string(n.ContextStrategy)) ||
 		!n.respondsImmediately()
 }
 
@@ -445,7 +479,7 @@ func (s *FlowConfigSubflow) checkGraph() string {
 	}
 	for _, name := range names {
 		node := s.Nodes[name]
-		if node.Flow != "" {
+		if node.runsAFlow() {
 			return fmt.Sprintf("node '%s' runs a flow, which a subflow's nodes cannot do", name)
 		}
 		for i := range node.Functions {
@@ -513,7 +547,7 @@ func (c *FlowConfig) checkSubflowsRun(names []string) string {
 	run := make(map[string]bool)
 	for _, name := range names {
 		node := c.Nodes[name]
-		if node.Flow == "" {
+		if !node.runsAFlow() {
 			continue
 		}
 		subflow := c.Flows[node.Flow]
@@ -521,7 +555,7 @@ func (c *FlowConfig) checkSubflowsRun(names []string) string {
 			return fmt.Sprintf("node '%s' runs unknown flow '%s'", name, node.Flow)
 		}
 		run[node.Flow] = true
-		if node.ReturnTo == "" {
+		if !node.hasReturnTo() {
 			if subflow.Returns() {
 				return fmt.Sprintf("node '%s' runs flow '%s', which returns, and needs a 'return_to'",
 					name, node.Flow)
@@ -687,6 +721,10 @@ const (
 	locCases          = "transition_to.cases"
 	locType           = "type"
 	locHandler        = "handler"
+	locRole           = "role"
+	locContent        = "content"
+	locField          = "field"
+	locDefault        = "default"
 )
 
 // at is the location of part under loc.
@@ -777,9 +815,9 @@ func (v *configValidator) node(loc string, n *FlowConfigNode) bool {
 	ok = v.actions(at(loc, locPreActions), n.PreActions) && ok
 	ok = v.actions(at(loc, locPostActions), n.PostActions) && ok
 	ok = v.metadata(loc, n.Metadata) && ok
-	switch n.ContextStrategy {
-	case "", ContextStrategyAppend, ContextStrategyReset:
-	default:
+	switch {
+	case n.ContextStrategy == ContextStrategyAppend, n.ContextStrategy == ContextStrategyReset:
+	case n.given(locStrategy, string(n.ContextStrategy)):
 		ok = v.fail(at(loc, locStrategy), msgNotStrategy)
 	}
 	return ok && v.check(loc, n.checkShape())

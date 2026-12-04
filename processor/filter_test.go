@@ -2,12 +2,16 @@ package processor_test
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/pipeline/pipelinetest"
 	"github.com/gojargo/jargo/processor"
 )
 
@@ -43,16 +47,20 @@ func (p *upstreamPusher) ProcessFrame(ctx context.Context, f frames.Frame, dir p
 func TestFunctionFilterPassthrough(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := processor.NewFunctionFilter("Filter", allowAll)
-		down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewTextFrame("Hello jargo!")}, runOptions{})
-		expectTypes(t, "down", down, &frames.TextFrame{})
+		pipelinetest.RunTest(t, f, pipelinetest.Options{
+			FramesToSend:       []frames.Frame{frames.NewTextFrame("Hello jargo!")},
+			ExpectedDownFrames: []frames.Frame{&frames.TextFrame{}},
+		})
 	})
 }
 
 func TestFunctionFilterNoPassthrough(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := processor.NewFunctionFilter("Filter", blockAll)
-		down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewTextFrame("Hello jargo!")}, runOptions{})
-		expectTypes(t, "down", down)
+		pipelinetest.RunTest(t, f, pipelinetest.Options{
+			FramesToSend:       []frames.Frame{frames.NewTextFrame("Hello jargo!")},
+			ExpectedDownFrames: []frames.Frame{},
+		})
 	})
 }
 
@@ -69,10 +77,10 @@ func TestFunctionFilterIsNotCalledForUnfilteredFrames(t *testing.T) {
 			return !ok || !strings.HasPrefix(text.Text, "#")
 		}
 		f := processor.NewFunctionFilter("Filter", hideComments, processor.WithFilterDirection(processor.Downstream))
-		down, _ := runTest(t, []processor.Processor{f},
-			[]frames.Frame{frames.NewTextFrame("Hello!"), frames.NewTextFrame("# hidden")}, runOptions{})
-
-		expectTypes(t, "down", down, &frames.TextFrame{})
+		pipelinetest.RunTest(t, f, pipelinetest.Options{
+			FramesToSend:       []frames.Frame{frames.NewTextFrame("Hello!"), frames.NewTextFrame("# hidden")},
+			ExpectedDownFrames: []frames.Frame{&frames.TextFrame{}},
+		})
 		mu.Lock()
 		defer mu.Unlock()
 		expectTypes(t, "seen", seen, &frames.TextFrame{}, &frames.TextFrame{})
@@ -83,10 +91,11 @@ func TestFunctionFilterIsNotCalledForUnfilteredFrames(t *testing.T) {
 func TestFunctionFilterBothDirectionsFiltersBoth(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := processor.NewFunctionFilter("Filter", blockText, processor.WithFilterBothDirections())
-		down, up := runTest(t, []processor.Processor{f, newUpstreamPusher()},
-			[]frames.Frame{frames.NewTextFrame("Hello!"), frames.NewUserStartedSpeakingFrame()}, runOptions{})
-		expectTypes(t, "down", down, &frames.UserStartedSpeakingFrame{})
-		expectTypes(t, "up", up)
+		pipelinetest.RunTest(t, pipeline.New(f, newUpstreamPusher()), pipelinetest.Options{
+			FramesToSend:       []frames.Frame{frames.NewTextFrame("Hello!"), frames.NewUserStartedSpeakingFrame()},
+			ExpectedDownFrames: []frames.Frame{&frames.UserStartedSpeakingFrame{}},
+			ExpectedUpFrames:   []frames.Frame{},
+		})
 	})
 }
 
@@ -95,21 +104,23 @@ func TestFunctionFilterBothDirectionsFiltersBoth(t *testing.T) {
 func TestFunctionFilterDownstreamDirectionPassesUpstream(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := processor.NewFunctionFilter("Filter", blockText)
-		down, up := runTest(t, []processor.Processor{f, newUpstreamPusher()},
-			[]frames.Frame{frames.NewUserStartedSpeakingFrame()}, runOptions{})
-		expectTypes(t, "down", down, &frames.UserStartedSpeakingFrame{})
-		expectTypes(t, "up", up, &frames.TextFrame{})
+		pipelinetest.RunTest(t, pipeline.New(f, newUpstreamPusher()), pipelinetest.Options{
+			FramesToSend:       []frames.Frame{frames.NewUserStartedSpeakingFrame()},
+			ExpectedDownFrames: []frames.Frame{&frames.UserStartedSpeakingFrame{}},
+			ExpectedUpFrames:   []frames.Frame{&frames.TextFrame{}},
+		})
 	})
 }
 
 func TestFunctionFilterUpstreamDirectionPassesDownstream(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := processor.NewFunctionFilter("Filter", blockText, processor.WithFilterDirection(processor.Upstream))
-		down, up := runTest(t, []processor.Processor{f, newUpstreamPusher()},
-			[]frames.Frame{frames.NewTextFrame("Hello!"), frames.NewUserStartedSpeakingFrame()}, runOptions{})
 		// The system frame overtakes the text queued ahead of it.
-		expectTypes(t, "down", down, &frames.UserStartedSpeakingFrame{}, &frames.TextFrame{})
-		expectTypes(t, "up", up)
+		pipelinetest.RunTest(t, pipeline.New(f, newUpstreamPusher()), pipelinetest.Options{
+			FramesToSend:       []frames.Frame{frames.NewTextFrame("Hello!"), frames.NewUserStartedSpeakingFrame()},
+			ExpectedDownFrames: []frames.Frame{&frames.UserStartedSpeakingFrame{}, &frames.TextFrame{}},
+			ExpectedUpFrames:   []frames.Frame{},
+		})
 	})
 }
 
@@ -119,8 +130,11 @@ func TestFunctionFilterUpstreamDirectionPassesDownstream(t *testing.T) {
 func TestFunctionFilterAlwaysPassesLifecycleFrames(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := processor.NewFunctionFilter("Filter", blockAll, processor.WithFilterSystemFrames())
-		down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewEndFrame()}, runOptions{noEndFrame: true})
-		expectTypes(t, "down", down, &frames.EndFrame{})
+		pipelinetest.RunTest(t, f, pipelinetest.Options{
+			FramesToSend:       []frames.Frame{frames.NewEndFrame()},
+			SendEndFrame:       new(false),
+			ExpectedDownFrames: []frames.Frame{&frames.EndFrame{}},
+		})
 	})
 }
 
@@ -129,8 +143,10 @@ func TestFunctionFilterAlwaysPassesLifecycleFrames(t *testing.T) {
 func TestFunctionFilterPassesSystemFramesByDefault(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := processor.NewFunctionFilter("Filter", blockAll)
-		down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewUserStartedSpeakingFrame()}, runOptions{})
-		expectTypes(t, "down", down, &frames.UserStartedSpeakingFrame{})
+		pipelinetest.RunTest(t, f, pipelinetest.Options{
+			FramesToSend:       []frames.Frame{frames.NewUserStartedSpeakingFrame()},
+			ExpectedDownFrames: []frames.Frame{&frames.UserStartedSpeakingFrame{}},
+		})
 	})
 }
 
@@ -140,7 +156,25 @@ func TestFunctionFilterPassesSystemFramesByDefault(t *testing.T) {
 func TestFunctionFilterCanGateSystemFrames(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := processor.NewFunctionFilter("Filter", blockAll, processor.WithFilterSystemFrames())
-		down, _ := runTest(t, []processor.Processor{f}, []frames.Frame{frames.NewUserStartedSpeakingFrame()}, runOptions{})
-		expectTypes(t, "down", down)
+		pipelinetest.RunTest(t, f, pipelinetest.Options{
+			FramesToSend:       []frames.Frame{frames.NewUserStartedSpeakingFrame()},
+			ExpectedDownFrames: []frames.Frame{},
+		})
 	})
+}
+
+// expectTypes fails the test unless got holds frames of exactly the types of
+// want, in order.
+func expectTypes(t *testing.T, what string, got []frames.Frame, want ...frames.Frame) {
+	t.Helper()
+	g, w := make([]string, len(got)), make([]string, len(want))
+	for i, f := range got {
+		g[i] = fmt.Sprintf("%T", f)
+	}
+	for i, f := range want {
+		w[i] = fmt.Sprintf("%T", f)
+	}
+	if !slices.Equal(g, w) {
+		t.Errorf("%s frames = %v, want %v", what, g, w)
+	}
 }

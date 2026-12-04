@@ -33,7 +33,7 @@ func managerWithEntered(t *testing.T, opts ...func(*Config)) (*FlowManager, *fak
 }
 
 // taskNode is a node whose task message is its name.
-func taskNode(name string, fns ...NodeFunction) *NodeConfig {
+func taskNode(name string, fns ...FunctionSchema) *NodeConfig {
 	return &NodeConfig{
 		Name:         name,
 		TaskMessages: []frames.Message{{Role: frames.RoleDeveloper, Text: name}},
@@ -48,8 +48,8 @@ func withMetadata(n *NodeConfig, metadata map[string]any) *NodeConfig {
 }
 
 // edge is a function that moves the flow to next.
-func edge(name string, next *NodeConfig, metadata map[string]any) NodeFunction {
-	return NodeFunction{
+func edge(name string, next *NodeConfig, metadata map[string]any) FunctionSchema {
+	return FunctionSchema{
 		Name:        name,
 		Description: name,
 		Metadata:    metadata,
@@ -114,16 +114,16 @@ func mustInitialize(t *testing.T, fm *FlowManager, n *NodeConfig) {
 	}
 }
 
-func mustSetNode(t *testing.T, fm *FlowManager, n *NodeConfig) {
+func mustSetNodeFromConfig(t *testing.T, fm *FlowManager, n *NodeConfig) {
 	t.Helper()
-	if err := fm.SetNode(context.Background(), n); err != nil {
-		t.Fatalf("SetNode: %v", err)
+	if err := fm.SetNodeFromConfig(context.Background(), n); err != nil {
+		t.Fatalf("SetNodeFromConfig: %v", err)
 	}
 }
 
 // Metadata stays out of the schema the LLM is given.
 func TestFunctionMetadataStaysOutOfTheLLMSchema(t *testing.T) {
-	fn := NodeFunction{
+	fn := FunctionSchema{
 		Name:        "n",
 		Description: "d",
 		Properties:  map[string]any{"size": map[string]any{"type": "string"}},
@@ -139,7 +139,7 @@ func TestFunctionMetadataStaysOutOfTheLLMSchema(t *testing.T) {
 	if string(params) != want {
 		t.Errorf("parameters = %s, want %s", params, want)
 	}
-	if (NodeFunction{Name: "n", Handler: stay}).Metadata != nil {
+	if (FunctionSchema{Name: "n", Handler: stay}).Metadata != nil {
 		t.Error("a function given no metadata has some")
 	}
 }
@@ -148,7 +148,7 @@ func TestFunctionMetadataStaysOutOfTheLLMSchema(t *testing.T) {
 // without it.
 func TestNodeMetadataPassesThrough(t *testing.T) {
 	fm, enq := newManager(t)
-	tagged := withMetadata(taskNode("tagged", NodeFunction{
+	tagged := withMetadata(taskNode("tagged", FunctionSchema{
 		Name:        "test_function",
 		Description: "Test function",
 		Handler:     stay,
@@ -178,7 +178,7 @@ func TestNodeMetadataPassesThrough(t *testing.T) {
 // A node built in code has nothing to decide a deferred transition.
 func TestTransitionInYAMLIsRejectedOutsideAConfiguredFlow(t *testing.T) {
 	fm, enq := newManager(t)
-	defers := NodeFunction{
+	defers := FunctionSchema{
 		Name: "defers",
 		Handler: func(context.Context, json.RawMessage, *FlowManager) (string, *NodeConfig, error) {
 			return `{"ok": true}`, TransitionInYAML, nil
@@ -233,7 +233,7 @@ func TestParentOfASubflowNode(t *testing.T) {
 	mustInitialize(t, fm, taskNode("start"))
 	ask := taskNode("verify.ask")
 	ask.Parent = "verify"
-	mustSetNode(t, fm, ask)
+	mustSetNodeFromConfig(t, fm, ask)
 
 	if (*entered)[0].Parent != "" {
 		t.Errorf("the first node's parent = %q, want none", (*entered)[0].Parent)
@@ -359,7 +359,7 @@ func TestFunctionWithoutMetadataIsReported(t *testing.T) {
 func TestGlobalFunctionTransitionIsReported(t *testing.T) {
 	helpDesk := taskNode("help_desk")
 	fm, enq, entered := managerWithEntered(t, func(c *Config) {
-		c.GlobalFunctions = []NodeFunction{edge("get_help", helpDesk, map[string]any{"exit": "help"})}
+		c.GlobalFunctions = []FunctionSchema{edge("get_help", helpDesk, map[string]any{"exit": "help"})}
 	})
 	mustInitialize(t, fm, taskNode("start"))
 
@@ -401,7 +401,7 @@ func TestFunctionMetadataComesFromTheNodeBeingLeft(t *testing.T) {
 func TestSetNodeIsReported(t *testing.T) {
 	fm, _, entered := managerWithEntered(t)
 	mustInitialize(t, fm, withMetadata(taskNode("start"), map[string]any{"step": 1}))
-	mustSetNode(t, fm, taskNode("other"))
+	mustSetNodeFromConfig(t, fm, taskNode("other"))
 
 	if want := map[string]any{"step": 1}; !reflect.DeepEqual((*entered)[0].Metadata, want) {
 		t.Errorf("the first node's metadata = %v, want %v", (*entered)[0].Metadata, want)
@@ -414,7 +414,7 @@ func TestSetNodeIsReported(t *testing.T) {
 func TestReenteringANodeFiresAgain(t *testing.T) {
 	fm, _, entered := managerWithEntered(t)
 	mustInitialize(t, fm, taskNode("start"))
-	mustSetNode(t, fm, taskNode("start"))
+	mustSetNodeFromConfig(t, fm, taskNode("start"))
 
 	want := []NodeEntered{{Node: "start"}, {Node: "start", PreviousNode: "start"}}
 	if !reflect.DeepEqual(*entered, want) {

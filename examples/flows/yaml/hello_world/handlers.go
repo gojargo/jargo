@@ -10,12 +10,12 @@ import (
 
 // handlers is the one tool for flow.yaml.
 //
-// A tool is a NodeFunction: its description and parameters are written here,
+// A tool is a FunctionSchema: its description and parameters are written here,
 // beside the code. It returns flows.TransitionInYAML in its next-node slot;
 // flow.yaml decides that the conversation moves to the end node afterwards.
 func handlers() flows.Handlers {
 	return flows.Handlers{
-		"record_favorite_color": flows.NodeFunction{
+		"record_favorite_color": flows.FunctionSchema{
 			Name: "record_favorite_color",
 			Description: "Record the color the user said is their favorite.\n\n" +
 				"Here \"record\" means print to the console, but any logic could go here:\n" +

@@ -3,6 +3,7 @@ package flows
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 
 	"github.com/gojargo/jargo/frames"
 )
@@ -46,6 +47,71 @@ var TransitionInYAML = &NodeConfig{Name: "transition-in-yaml"}
 // ActionHandler runs one action. It is given the action that named it and the
 // manager driving the flow, so an action can read the flow's state or move it.
 type ActionHandler func(ctx context.Context, action ActionConfig, fm *FlowManager) error
+
+// LegacyActionHandler runs one action given only the action.
+//
+// Deprecated: Use an ActionHandler, which is given the manager as well. A
+// Flow's handlers accept one as they are; elsewhere, convert it with its
+// ActionHandler method.
+type LegacyActionHandler func(ctx context.Context, action ActionConfig) error
+
+// ActionHandler returns h as an ActionHandler. A manager logs that h is
+// deprecated the first time it runs one.
+func (h LegacyActionHandler) ActionHandler() ActionHandler {
+	return func(ctx context.Context, action ActionConfig, fm *FlowManager) error {
+		if fm != nil && fm.warnedLegacyActionHandler.CompareAndSwap(false, true) {
+			slog.WarnContext(ctx, "flows: a LegacyActionHandler, func(ctx, action), "+
+				"is deprecated and will be removed. Use an ActionHandler, func(ctx, action, fm), instead.")
+		}
+		return h(ctx, action)
+	}
+}
+
+// ZeroArgFunctionHandler runs when the model calls a function, given neither
+// the arguments nor the manager. It returns what a Handler returns.
+//
+// Deprecated: Use a Handler. Convert one with its Handler method.
+type ZeroArgFunctionHandler func(ctx context.Context) (string, *NodeConfig, error)
+
+// Handler returns h as a Handler. A manager logs that h is deprecated the
+// first time it runs one.
+func (h ZeroArgFunctionHandler) Handler() Handler {
+	return func(ctx context.Context, _ json.RawMessage, fm *FlowManager) (string, *NodeConfig, error) {
+		if fm != nil && fm.warnedZeroArgHandler.CompareAndSwap(false, true) {
+			slog.WarnContext(ctx, "flows: a ZeroArgFunctionHandler, func(ctx), "+
+				"is deprecated and will be removed. Use a Handler, func(ctx, args, fm), instead.")
+		}
+		return h(ctx)
+	}
+}
+
+// LegacyFunctionHandler runs when the model calls a function, given the
+// arguments but not the manager. It returns what a Handler returns.
+//
+// Deprecated: Use a Handler. Convert one with its Handler method.
+type LegacyFunctionHandler func(ctx context.Context, args json.RawMessage) (string, *NodeConfig, error)
+
+// Handler returns h as a Handler. A manager logs that h is deprecated the
+// first time it runs one.
+func (h LegacyFunctionHandler) Handler() Handler {
+	return func(ctx context.Context, args json.RawMessage, fm *FlowManager) (string, *NodeConfig, error) {
+		if fm != nil && fm.warnedLegacyHandler.CompareAndSwap(false, true) {
+			slog.WarnContext(ctx, "flows: a LegacyFunctionHandler, func(ctx, args), "+
+				"is deprecated and will be removed. Use a Handler, func(ctx, args, fm), instead.")
+		}
+		return h(ctx, args)
+	}
+}
+
+// FlowResult is a convention for a function's result: a status, and an error
+// when it failed. Marshal it to JSON for the result string.
+//
+// Deprecated: No replacement. Nothing requires or reads it; a result is any
+// text, JSON or otherwise.
+type FlowResult struct {
+	Status string `json:"status,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
 
 // ActionConfig configures one action to run on entering or leaving a node.
 //
@@ -92,6 +158,10 @@ const (
 	// ContextStrategyResetWithSummary replaces the conversation with a summary of
 	// what was said, followed by the node's task messages. It keeps the substance
 	// of a long conversation without its length.
+	//
+	// Deprecated: Use the context summarization of the aggregators instead: push
+	// a frames.LLMSummarizeContextFrame in a pre-action to summarize on demand
+	// during a node transition.
 	ContextStrategyResetWithSummary ContextStrategy = "reset_with_summary"
 )
 
@@ -103,21 +173,24 @@ type ContextStrategyConfig struct {
 	Strategy ContextStrategy
 	// SummaryPrompt guides the summary, and is required by
 	// ContextStrategyResetWithSummary.
+	//
+	// Deprecated: Use frames.SummaryConfig.SummarizationPrompt, with the
+	// deprecated ContextStrategyResetWithSummary.
 	SummaryPrompt string
 }
 
 // Validate reports whether the configuration is usable.
 func (c ContextStrategyConfig) Validate() error {
 	if c.Strategy == ContextStrategyResetWithSummary && c.SummaryPrompt == "" {
-		return errf(ErrFlow, "SummaryPrompt is required when using the reset-with-summary strategy")
+		return errf(ErrFlow, "summary_prompt is required when using RESET_WITH_SUMMARY strategy")
 	}
 	return nil
 }
 
-// NodeFunction is a tool offered to the model at a node. It pairs the schema the
-// model sees with the handler that runs when the model calls it, and with the
-// options the call runs under.
-type NodeFunction struct {
+// FunctionSchema is a tool offered to the model, at a node or across the whole
+// flow. It pairs the schema the model sees with the handler that runs when the
+// model calls it, and with the options the call runs under.
+type FunctionSchema struct {
 	// Name is the tool name the model calls. It must be unique within a node and
 	// is required.
 	Name string
@@ -148,7 +221,7 @@ type NodeFunction struct {
 // parameters renders the function's arguments as the JSON Schema object a tool
 // advertises. A function with no properties advertises an empty object, which
 // is how a tool that takes no arguments is described.
-func (f NodeFunction) parameters() (json.RawMessage, error) {
+func (f FunctionSchema) parameters() (json.RawMessage, error) {
 	props := f.Properties
 	if props == nil {
 		props = map[string]any{}
@@ -158,16 +231,16 @@ func (f NodeFunction) parameters() (json.RawMessage, error) {
 		required = []string{}
 	}
 	return json.Marshal(map[string]any{
-		"type":       "object",
-		"properties": props,
-		"required":   required,
+		locType:      typeObject,
+		kwProperties: props,
+		kwRequired:   required,
 	})
 }
 
 // cancelOnInterruption returns the call option this function registers with. A
 // flow function defaults to surviving an interruption, which is not the LLM
 // service's own default, so the flow default is stated rather than left out.
-func (f NodeFunction) cancelOnInterruption() *bool {
+func (f FunctionSchema) cancelOnInterruption() *bool {
 	if f.CancelOnInterruption != nil {
 		return f.CancelOnInterruption
 	}
@@ -187,6 +260,13 @@ type NodeConfig struct {
 	// transitions until another node sets its own. Leave it empty to keep the
 	// current persona.
 	RoleMessage string
+	// RoleMessages are the assistant's persona as messages, put at the head of
+	// the node's messages in the conversation. RoleMessage takes their place
+	// when both are set.
+	//
+	// Deprecated: Use RoleMessage, which sets the persona as the LLM service's
+	// system instruction.
+	RoleMessages []frames.Message
 	// TaskMessages state the assistant's objective at this node. They are added to
 	// the conversation on entry, as the node's context strategy says.
 	//
@@ -197,7 +277,7 @@ type NodeConfig struct {
 	// Functions are the tools available at this node. A function whose handler
 	// returns a next node is an edge that transitions the flow; one that returns
 	// no next node only gathers data.
-	Functions []NodeFunction
+	Functions []FunctionSchema
 	// PreActions run before the node's context is applied, so what they say is
 	// spoken ahead of anything the node generates.
 	PreActions []ActionConfig
@@ -232,7 +312,7 @@ type NodeEntered struct {
 	// node.
 	PreviousNode string
 	// Function is the function whose call caused the move, or "" when the node
-	// was set directly (Initialize, SetNode).
+	// was set directly (Initialize, SetNodeFromConfig).
 	Function string
 	// Metadata is the entered node's Metadata, or nil.
 	Metadata map[string]any

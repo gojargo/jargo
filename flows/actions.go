@@ -28,8 +28,12 @@ const (
 // of the pipeline. Queueing it rather than running the handler on the spot is
 // what makes the handler happen at the right moment: after the speech queued
 // ahead of it has been said, rather than while it is still being synthesized.
+//
+// It is uninterruptible: the action runs, and ends, when the frame reaches the
+// end of the pipeline, so an interruption must not drop it.
 type FunctionActionFrame struct {
 	frames.BaseControlFrame
+	frames.UninterruptibleMixin
 	// Action is the action that named the handler.
 	Action ActionConfig
 	// Function is the handler to run.
@@ -48,24 +52,17 @@ func NewFunctionActionFrame(action ActionConfig, fn ActionHandler) *FunctionActi
 // ActionFinishedFrame marks an action as complete. An action that queues frames
 // queues one of these behind them, so the action counts as finished when its
 // frames have been processed rather than when it returned.
+//
+// It is uninterruptible: the action it marks ends when the frame reaches the
+// end of the pipeline, so an interruption must not drop it.
 type ActionFinishedFrame struct {
 	frames.BaseControlFrame
+	frames.UninterruptibleMixin
 }
 
 // NewActionFinishedFrame builds an ActionFinishedFrame.
 func NewActionFinishedFrame() *ActionFinishedFrame {
 	return &ActionFinishedFrame{BaseControlFrame: frames.NewBaseControlFrame("ActionFinishedFrame")}
-}
-
-// Watcher reports frames that reach the end of the pipeline. *pipeline.Worker
-// satisfies it. The action manager uses it to learn when its actions have
-// finished and when the assistant's turn is over, and says which frames it
-// wants to hear about.
-type Watcher interface {
-	// Events is where the handler for the frames reaching the end of the
-	// pipeline is attached.
-	Events() *event.Registry
-	SetReachedDownstreamFilter(f func(frames.Frame) bool)
 }
 
 // actionManager registers and runs a flow's actions.
@@ -76,14 +73,15 @@ type Watcher interface {
 // ("tts_say", "end_conversation" and "function") and an application registers
 // whatever else it needs.
 type actionManager struct {
-	enq   Enqueuer
-	fm    *FlowManager
-	mu    sync.Mutex
-	cond  *sync.Cond
-	names map[string]ActionHandler
+	worker Worker
+	fm     *FlowManager
+	mu     sync.Mutex
+	names  map[string]ActionHandler
 	// ongoing counts the actions that have been started and not yet finished.
 	// Waiting for it to reach zero is how one action waits for the last.
 	ongoing int
+	// finished is closed while no action is ongoing.
+	finished chan struct{}
 	// deferred are the post-actions of a node that waits for the user, held back
 	// until the assistant's first turn at that node is over.
 	deferred []ActionConfig
@@ -91,13 +89,14 @@ type actionManager struct {
 
 // newActionManager builds an action manager, registers the built-in actions and
 // starts watching the end of the pipeline.
-func newActionManager(enq Enqueuer, watch Watcher, fm *FlowManager) *actionManager {
+func newActionManager(worker Worker, fm *FlowManager) *actionManager {
 	am := &actionManager{
-		enq:   enq,
-		fm:    fm,
-		names: make(map[string]ActionHandler, 3),
+		worker: worker,
+		fm:     fm,
+		names:  make(map[string]ActionHandler, 3),
 	}
-	am.cond = sync.NewCond(&am.mu)
+	am.finished = make(chan struct{})
+	close(am.finished)
 
 	// register only fails on a nil handler, and these three are method values
 	// on am, so none of them can be.
@@ -105,15 +104,13 @@ func newActionManager(enq Enqueuer, watch Watcher, fm *FlowManager) *actionManag
 	_ = am.register(actionEndConversation, am.handleEndConversation)
 	_ = am.register(actionFunction, am.handleFunction)
 
-	if watch != nil {
-		watch.SetReachedDownstreamFilter(pipeline.FrameTypes(
-			&ActionFinishedFrame{},
-			&FunctionActionFrame{},
-			&frames.BotStoppedSpeakingFrame{},
-		))
-		event.On(watch.Events(), pipeline.EventFrameReachedDownstream,
-			func(_ context.Context, f frames.Frame) { am.frameReachedDownstream(f) })
-	}
+	worker.SetReachedDownstreamFilter(pipeline.FrameTypes(
+		&ActionFinishedFrame{},
+		&FunctionActionFrame{},
+		&frames.BotStoppedSpeakingFrame{},
+	))
+	event.On(worker.Events(), pipeline.EventFrameReachedDownstream,
+		func(_ context.Context, f frames.Frame) { am.frameReachedDownstream(f) })
 	return am
 }
 
@@ -123,12 +120,7 @@ func newActionManager(enq Enqueuer, watch Watcher, fm *FlowManager) *actionManag
 func (am *actionManager) frameReachedDownstream(f frames.Frame) {
 	switch fr := f.(type) {
 	case *FunctionActionFrame:
-		// The handler runs here, at the point in the pipeline the frame reached,
-		// which is the whole reason it was queued rather than called directly.
-		if err := fr.Function(context.Background(), fr.Action, am.fm); err != nil {
-			slog.Error("flows: function action failed", "err", err)
-		}
-		am.finishAction()
+		am.runFunctionAction(fr)
 	case *frames.BotStoppedSpeakingFrame:
 		// The assistant's turn is over, so a node that was waiting to run its
 		// post-actions may run them now. Only when nothing else is in flight: an
@@ -145,10 +137,21 @@ func (am *actionManager) frameReachedDownstream(f frames.Frame) {
 	}
 }
 
+// runFunctionAction runs a function action's handler. It runs here, at the
+// point in the pipeline the frame reached, which is the whole reason it was
+// queued rather than called directly. The action ends even if the handler
+// fails or panics.
+func (am *actionManager) runFunctionAction(fr *FunctionActionFrame) {
+	defer am.finishAction()
+	if err := fr.Function(context.Background(), fr.Action, am.fm); err != nil {
+		slog.Error("flows: function action failed", "err", err)
+	}
+}
+
 // register records a handler for an action type.
 func (am *actionManager) register(actionType string, h ActionHandler) error {
 	if h == nil {
-		return errf(ErrAction, fmt.Sprintf("handler for %q must not be nil", actionType))
+		return errf(ErrAction, "Action handler must be callable")
 	}
 	am.mu.Lock()
 	am.names[actionType] = h
@@ -168,17 +171,17 @@ func (am *actionManager) registered(actionType string) (ActionHandler, bool) {
 // registerFromConfig registers the handler an action config carries, for a type
 // nothing has registered yet. An action that names an unregistered type and
 // brings no handler is a mistake worth reporting rather than skipping, since the
-// flow expects it to run.
+// flow expects it to run. An action with no type is left to fail when it runs.
 func (am *actionManager) registerFromConfig(a ActionConfig) error {
 	if a.Type == "" {
-		return errf(ErrAction, "action is missing its type")
+		return nil
 	}
 	if _, ok := am.registered(a.Type); ok {
 		return nil
 	}
 	if a.Handler == nil {
 		return errf(ErrAction, fmt.Sprintf(
-			"action %q is not registered: give it a handler or register one", a.Type))
+			"Action '%s' not registered. Provide handler in action config or register manually.", a.Type))
 	}
 	return am.register(a.Type, a.Handler)
 }
@@ -196,18 +199,20 @@ func (am *actionManager) executeActions(ctx context.Context, actions []ActionCon
 	previous := ""
 	for _, a := range actions {
 		if a.Type == "" {
-			return errf(ErrAction, "action is missing its type")
+			return errf(ErrAction, "Action missing required 'type' field")
 		}
 		h, ok := am.registered(a.Type)
 		if !ok {
-			return errf(ErrAction, fmt.Sprintf("no handler registered for action %q", a.Type))
+			return errf(ErrAction, "No handler registered for action type: "+a.Type)
 		}
 
 		am.mu.Lock()
 		before := am.ongoing
 		am.mu.Unlock()
 
-		am.waitForOngoing(previous, a.Type)
+		if err := am.waitForOngoing(ctx, previous, a.Type); err != nil {
+			return err
+		}
 
 		if err := h(ctx, a, am.fm); err != nil {
 			// Undo the start this action counted, so a failure does not leave the
@@ -218,7 +223,7 @@ func (am *actionManager) executeActions(ctx context.Context, actions []ActionCon
 			if started {
 				am.finishAction()
 			}
-			return errf(ErrAction, fmt.Sprintf("action %q failed: %v", a.Type, err))
+			return wrapErr(ErrAction, err, fmt.Sprintf("Failed to execute action %s: %v", a.Type, err))
 		}
 
 		previous = a.Type
@@ -234,8 +239,7 @@ func (am *actionManager) executeActions(ctx context.Context, actions []ActionCon
 
 	// The last action may still be in flight, and what comes next is usually the
 	// node's own context update, which takes effect earlier in the pipeline.
-	am.waitForOngoing(previous, "")
-	return nil
+	return am.waitForOngoing(ctx, previous, "")
 }
 
 // waitForOngoing waits for the actions already started to finish, when going
@@ -246,7 +250,9 @@ func (am *actionManager) executeActions(ctx context.Context, actions []ActionCon
 // whose frames are handled at the same point or later need no wait between
 // them: the pipeline already orders them. A wait is needed when what comes next
 // takes effect earlier, which is where the ordering would otherwise invert.
-func (am *actionManager) waitForOngoing(previous, upcoming string) {
+//
+// It returns ctx's error when ctx ends the wait.
+func (am *actionManager) waitForOngoing(ctx context.Context, previous, upcoming string) error {
 	wait := false
 	switch previous {
 	case actionTTSSay:
@@ -269,17 +275,22 @@ func (am *actionManager) waitForOngoing(previous, upcoming string) {
 		// does is its own business and there is no frame of ours to wait for.
 	}
 	if !wait {
-		return
+		return nil
 	}
 
+	am.mu.Lock()
+	finished := am.finished
+	am.mu.Unlock()
 	// Waited for off the loop: what finishes the actions runs on the session.
+	var err error
 	tasks.Await(func() {
-		am.mu.Lock()
-		for am.ongoing > 0 {
-			am.cond.Wait()
+		select {
+		case <-finished:
+		case <-ctx.Done():
+			err = ctx.Err()
 		}
-		am.mu.Unlock()
 	})
+	return err
 }
 
 // scheduleDeferredPostActions holds a node's post-actions back until the
@@ -316,6 +327,9 @@ func (am *actionManager) runDeferredPostActions() {
 func (am *actionManager) startAction() {
 	am.mu.Lock()
 	am.ongoing++
+	if am.ongoing == 1 {
+		am.finished = make(chan struct{})
+	}
 	am.mu.Unlock()
 }
 
@@ -325,9 +339,9 @@ func (am *actionManager) finishAction() {
 	am.mu.Lock()
 	if am.ongoing > 0 {
 		am.ongoing--
-	}
-	if am.ongoing == 0 {
-		am.cond.Broadcast()
+		if am.ongoing == 0 {
+			close(am.finished)
+		}
 	}
 	am.mu.Unlock()
 }
@@ -342,10 +356,10 @@ func (am *actionManager) handleTTSSay(ctx context.Context, a ActionConfig, _ *Fl
 	am.startAction()
 	speak := frames.NewTTSSpeakFrame(a.Text)
 	speak.AppendToContext = a.appendTextToContext()
-	am.enq.QueueFrame(speak)
+	am.worker.QueueFrame(speak)
 	// Queued behind the speech, so the action counts as finished once the speech
 	// has been handled rather than once it was asked for.
-	am.enq.QueueFrame(NewActionFinishedFrame())
+	am.worker.QueueFrame(NewActionFinishedFrame())
 	return nil
 }
 
@@ -356,9 +370,9 @@ func (am *actionManager) handleEndConversation(_ context.Context, a ActionConfig
 	if a.Text != "" {
 		speak := frames.NewTTSSpeakFrame(a.Text)
 		speak.AppendToContext = a.appendTextToContext()
-		am.enq.QueueFrame(speak)
+		am.worker.QueueFrame(speak)
 	}
-	am.enq.QueueFrame(frames.NewEndFrame())
+	am.worker.QueueFrame(frames.NewEndFrame())
 	// No ActionFinishedFrame: the EndFrame queued ahead of it stops the pipeline,
 	// so it would never arrive to be counted.
 	return nil
@@ -375,6 +389,6 @@ func (am *actionManager) handleFunction(ctx context.Context, a ActionConfig, _ *
 	// pipeline, once the work queued ahead of it is done. It is counted as
 	// finished when the handler returns, not when the frame is delivered, which is
 	// why no ActionFinishedFrame goes with it.
-	am.enq.QueueFrame(NewFunctionActionFrame(a, a.Handler))
+	am.worker.QueueFrame(NewFunctionActionFrame(a, a.Handler))
 	return nil
 }

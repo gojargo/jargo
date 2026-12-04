@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/pipeline/pipelinetest"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/service/tts"
@@ -572,7 +573,8 @@ func TestTwoSentencesCarryingTheirOwnSpacingAssembleWithNone(t *testing.T) {
 			opts: tts.WordTimingOptions{IncludesInterFrameSpaces: true},
 		}
 		down := runSpeech(t, []frames.Frame{
-			speakOnly(first), sleep(50 * time.Millisecond), speakOnly(second), sleep(50 * time.Millisecond),
+			speakOnly(first), pipelinetest.NewSleepFrame(50 * time.Millisecond),
+			speakOnly(second), pipelinetest.NewSleepFrame(50 * time.Millisecond),
 		}, newReceiveService("CJKTTS", syn, true))
 
 		var parts []ttstext.Part
@@ -935,7 +937,7 @@ func TestResponseEndFollowsTheWordsReportedOnAReceiveLoop(t *testing.T) {
 					frames.NewLLMFullResponseStartFrame(),
 					frames.NewTextFrame("Hello there."),
 					end,
-					sleep(200 * time.Millisecond),
+					pipelinetest.NewSleepFrame(200 * time.Millisecond),
 				}, base)
 
 				var seq []frames.Frame

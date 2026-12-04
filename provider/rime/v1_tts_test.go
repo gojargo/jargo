@@ -134,6 +134,12 @@ func newFakeRimeV1(t *testing.T, f *fakeRimeV1) *fakeRimeV1 {
 }
 
 func (f *fakeRimeV1) serve(w http.ResponseWriter, r *http.Request) {
+	// Recorded before the handshake is answered, which is what the client's
+	// dial returns on, so a caller that has connected finds it here.
+	f.mu.Lock()
+	f.connections++
+	connection := f.connections
+	f.mu.Unlock()
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		Subprotocols: []string{"rime.v1.binary", "rime.v1.json"},
 	})
@@ -141,10 +147,6 @@ func (f *fakeRimeV1) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = c.CloseNow() }()
-	f.mu.Lock()
-	f.connections++
-	connection := f.connections
-	f.mu.Unlock()
 
 	ctx := r.Context()
 	binary := c.Subprotocol() == "rime.v1.binary"

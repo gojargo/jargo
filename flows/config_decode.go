@@ -225,27 +225,33 @@ func (d *configDecoder) node(loc string, value any) *FlowConfigNode {
 			node.TaskMessages = append(node.TaskMessages, d.message(at(loc, locTaskMessages, i), item))
 		}
 	}
-	node.RoleMessage, _ = d.optionalString(loc, obj, locRoleMessage)
+	text := func(key string) string {
+		value, given := d.optionalString(loc, obj, key)
+		if given && value == "" {
+			node.blank = append(node.blank, key)
+		}
+		return value
+	}
+	node.RoleMessage = text(locRoleMessage)
 	node.Functions = d.functions(loc, obj, locFunctions)
 	node.PreActions = d.actions(loc, obj, locPreActions)
 	node.PostActions = d.actions(loc, obj, locPostActions)
-	strategy, _ := d.optionalString(loc, obj, locStrategy)
-	node.ContextStrategy = ContextStrategy(strategy)
+	node.ContextStrategy = ContextStrategy(text(locStrategy))
 	node.RespondImmediately = d.boolean(loc, obj, locRespond)
 	node.Metadata = d.metadata(loc, obj)
-	node.Flow, _ = d.optionalString(loc, obj, locFlow)
-	node.ReturnTo, _ = d.optionalString(loc, obj, locReturnTo)
+	node.Flow = text(locFlow)
+	node.ReturnTo = text(locReturnTo)
 	return node
 }
 
 func (d *configDecoder) message(loc string, value any) FlowConfigMessage {
-	obj := d.model(loc, value, "role", "content")
+	obj := d.model(loc, value, locRole, locContent)
 	if obj == nil {
 		return FlowConfigMessage{}
 	}
 	return FlowConfigMessage{
-		Role:    d.requiredString(loc, obj, "role"),
-		Content: d.requiredString(loc, obj, "content"),
+		Role:    d.requiredString(loc, obj, locRole),
+		Content: d.requiredString(loc, obj, locContent),
 	}
 }
 
@@ -294,7 +300,7 @@ func (d *configDecoder) transition(loc string, obj *object) FlowConfigTransition
 	case nil:
 		return FlowConfigTransition{}
 	case string:
-		return FlowConfigTransition{Node: v}
+		return FlowConfigTransition{Node: v, blank: v == ""}
 	case *object:
 		return FlowConfigTransition{Branch: d.branch(loc, v)}
 	default:
@@ -308,12 +314,12 @@ func (d *configDecoder) transition(loc string, obj *object) FlowConfigTransition
 func (d *configDecoder) branch(loc string, obj *object) *FlowConfigBranch {
 	branch := &FlowConfigBranch{}
 	for _, key := range obj.keys {
-		if name, ok := key.(string); !ok || !slices.Contains([]string{"field", "cases", "default"}, name) {
+		if name, ok := key.(string); !ok || !slices.Contains([]string{locField, "cases", locDefault}, name) {
 			d.fail(at(loc, key), msgExtra)
 		}
 	}
-	branch.Field = d.requiredString(loc, obj, "field")
-	branch.Default, _ = d.optionalString(loc, obj, "default")
+	branch.Field = d.requiredString(loc, obj, locField)
+	branch.Default, _ = d.optionalString(loc, obj, locDefault)
 
 	value, has := obj.get("cases")
 	if !has {
@@ -331,6 +337,9 @@ func (d *configDecoder) branch(loc string, obj *object) *FlowConfigBranch {
 		if !ok {
 			d.fail(at(loc, "cases", caseKey(key)), msgNotString)
 			continue
+		}
+		if _, seen := branch.Cases[caseKey(key)]; !seen {
+			branch.caseOrder = append(branch.caseOrder, caseKey(key))
 		}
 		branch.Cases[caseKey(key)] = target
 	}
@@ -358,7 +367,8 @@ func (d *configDecoder) action(loc string, value any) FlowConfigAction {
 		return FlowConfigAction{}
 	}
 	action := FlowConfigAction{Type: d.requiredString(loc, obj, locType)}
-	action.Handler, _ = d.optionalString(loc, obj, locHandler)
+	handler, given := d.optionalString(loc, obj, locHandler)
+	action.Handler, action.blankHandler = handler, given && handler == ""
 	for i, key := range obj.keys {
 		name, _ := key.(string)
 		if name == locType || name == locHandler {

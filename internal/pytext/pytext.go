@@ -1,5 +1,7 @@
-// Package pytext holds the string and rounding rules the tone models' inputs
-// were written by, which differ from Go's at the edges.
+// Package pytext follows Python's rules for text where they differ from Go's:
+// the string and rounding rules the tone models' inputs were written by, and
+// the way Python writes a value out with str(), repr() and json.dumps(), which
+// is what a model reads when a prompt quotes one.
 package pytext
 
 import (

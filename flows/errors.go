@@ -39,6 +39,7 @@ var (
 // A failure reported at a boundary keeps the failure underneath it as its cause,
 // so a caller may match the outer kind or what actually went wrong: a bad action
 // that stops initialization matches both ErrFlowInitialization and ErrAction.
+// The message already says what the cause was.
 type flowError struct {
 	kind  error
 	msg   string
@@ -46,16 +47,7 @@ type flowError struct {
 }
 
 // Error implements error.
-func (e *flowError) Error() string {
-	parts := e.kind.Error()
-	if e.msg != "" {
-		parts += ": " + e.msg
-	}
-	if e.cause != nil {
-		parts += ": " + e.cause.Error()
-	}
-	return parts
-}
+func (e *flowError) Error() string { return e.msg }
 
 // Is reports the error as both its own kind and a flow error.
 func (e *flowError) Is(target error) bool {
@@ -68,8 +60,11 @@ func (e *flowError) Unwrap() error { return e.cause }
 // errf builds a flow error of the given kind carrying msg.
 func errf(kind error, msg string) error { return &flowError{kind: kind, msg: msg} }
 
-// wrapErr reports cause as a failure of the given kind, keeping cause matchable.
-func wrapErr(kind error, cause error) error { return &flowError{kind: kind, cause: cause} }
+// wrapErr reports cause as a failure of the given kind carrying msg, keeping
+// cause matchable. msg is expected to say what cause was.
+func wrapErr(kind error, cause error, msg string) error {
+	return &flowError{kind: kind, msg: msg, cause: cause}
+}
 
 // The codes of a FlowProblem.
 const (

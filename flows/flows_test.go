@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
@@ -16,6 +20,9 @@ import (
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/settings"
 )
+
+// An LLM switcher is an LLM a flow can summarize through.
+var _ Inferencer = (*pipeline.LLMSwitcher)(nil)
 
 // Failures the fakes below are told to return, so a test can assert on what the
 // manager does with a handler or an inference that did not work.
@@ -152,8 +159,7 @@ func newManager(t *testing.T, opts ...func(*Config)) (*FlowManager, *fakeEnq) {
 	t.Helper()
 	enq := newFakeEnq()
 	cfg := Config{
-		Enqueuer:    enq,
-		Watcher:     enq,
+		Worker:      enq,
 		Aggregators: aggregators.New(frames.NewLLMContext("")),
 	}
 	for _, o := range opts {
@@ -167,7 +173,7 @@ func newManager(t *testing.T, opts ...func(*Config)) (*FlowManager, *fakeEnq) {
 }
 
 // node builds a minimal valid node: one whose TaskMessages were given.
-func node(name string, fns ...NodeFunction) *NodeConfig {
+func node(name string, fns ...FunctionSchema) *NodeConfig {
 	return &NodeConfig{Name: name, TaskMessages: []frames.Message{}, Functions: fns}
 }
 
@@ -175,21 +181,70 @@ func stay(_ context.Context, _ json.RawMessage, _ *FlowManager) (string, *NodeCo
 	return "ok", nil, nil
 }
 
-func TestNewRequiresAnEnqueuer(t *testing.T) {
+// captureWarnings records what is logged at warning level until the test ends.
+func captureWarnings(t *testing.T) *strings.Builder {
+	t.Helper()
+	var buf strings.Builder
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &buf
+}
+
+func TestWorkerAndTaskArguments(t *testing.T) {
+	worker := newFakeEnq()
+
+	// Worker is the canonical argument.
+	fm, err := New(Config{Worker: worker})
+	if err != nil {
+		t.Fatalf("New(Worker) = %v", err)
+	}
+	if fm.Worker() != worker {
+		t.Error("Worker() is not the worker given")
+	}
+
+	// Task still works but is deprecated.
+	warnings := captureWarnings(t)
+	fm, err = New(Config{Task: worker})
+	if err != nil {
+		t.Fatalf("New(Task) = %v", err)
+	}
+	if !strings.Contains(warnings.String(), "deprecated") {
+		t.Errorf("New(Task) logged %q, want a deprecation warning", warnings)
+	}
+	if fm.Worker() != worker {
+		t.Error("Worker() is not the task given")
+	}
+
+	// The Task accessor still resolves to the worker, but is deprecated.
+	warnings.Reset()
+	if fm.Task() != worker {
+		t.Error("Task() is not the worker")
+	}
+	if !strings.Contains(warnings.String(), "deprecated") {
+		t.Errorf("Task() logged %q, want a deprecation warning", warnings)
+	}
+
+	// Passing both is an error.
+	if _, err := New(Config{Worker: worker, Task: worker}); !errors.Is(err, ErrFlow) {
+		t.Errorf("New(Worker and Task) = %v, want an error", err)
+	}
+
+	// Passing neither is an error.
 	if _, err := New(Config{}); !errors.Is(err, ErrFlow) {
-		t.Fatalf("New(empty) = %v, want an ErrFlow", err)
+		t.Errorf("New(neither) = %v, want an error", err)
 	}
 }
 
 func TestSetNodeBeforeInitializeIsRefused(t *testing.T) {
 	fm, _ := newManager(t)
-	err := fm.SetNode(context.Background(), node("second"))
+	err := fm.SetNodeFromConfig(context.Background(), node("second"))
 	if !errors.Is(err, ErrFlowTransition) {
-		t.Errorf("SetNode before Initialize = %v, want ErrFlowTransition", err)
+		t.Errorf("SetNodeFromConfig before Initialize = %v, want ErrFlowTransition", err)
 	}
 	// Every flow error is also an ErrFlow, so a caller may match either.
 	if !errors.Is(err, ErrFlow) {
-		t.Errorf("SetNode before Initialize = %v, want it to match ErrFlow too", err)
+		t.Errorf("SetNodeFromConfig before Initialize = %v, want it to match ErrFlow too", err)
 	}
 }
 
@@ -205,8 +260,8 @@ func TestInitializeWithoutANodeEntersNothing(t *testing.T) {
 		t.Errorf("queued %d frames, want 0", len(enq.frames()))
 	}
 	// Initialized, so a node may now be set.
-	if err := fm.SetNode(context.Background(), node("first")); err != nil {
-		t.Fatalf("SetNode: %v", err)
+	if err := fm.SetNodeFromConfig(context.Background(), node("first")); err != nil {
+		t.Fatalf("SetNodeFromConfig: %v", err)
 	}
 	if fm.CurrentNode() != "first" {
 		t.Errorf("CurrentNode = %q, want first", fm.CurrentNode())
@@ -237,16 +292,16 @@ func TestNodeRequiresTaskMessages(t *testing.T) {
 		t.Fatalf("Initialize: %v", err)
 	}
 	// A nil TaskMessages is a node that never said what it is for.
-	err := fm.SetNode(context.Background(), &NodeConfig{Name: "bad"})
+	err := fm.SetNodeFromConfig(context.Background(), &NodeConfig{Name: "bad"})
 	if !errors.Is(err, ErrFlow) {
-		t.Errorf("SetNode(no TaskMessages) = %v, want ErrFlow", err)
+		t.Errorf("SetNodeFromConfig(no TaskMessages) = %v, want ErrFlow", err)
 	}
-	if !strings.Contains(err.Error(), "TaskMessages") {
+	if !strings.Contains(err.Error(), "missing required 'task_messages' field") {
 		t.Errorf("error = %q, want it to name TaskMessages", err)
 	}
 	// An empty non-nil TaskMessages is a node that deliberately adds nothing.
-	if err := fm.SetNode(context.Background(), node("ok")); err != nil {
-		t.Errorf("SetNode(empty TaskMessages) = %v, want it accepted", err)
+	if err := fm.SetNodeFromConfig(context.Background(), node("ok")); err != nil {
+		t.Errorf("SetNodeFromConfig(empty TaskMessages) = %v, want it accepted", err)
 	}
 }
 
@@ -256,7 +311,7 @@ func TestSetNodeQueuesPersonaObjectiveAndTools(t *testing.T) {
 		Name:         "start",
 		RoleMessage:  "be nice",
 		TaskMessages: []frames.Message{{Role: frames.RoleDeveloper, Text: "greet"}},
-		Functions:    []NodeFunction{{Name: "go_next", Handler: stay}},
+		Functions:    []FunctionSchema{{Name: "go_next", Handler: stay}},
 	}
 	if err := fm.Initialize(context.Background(), n); err != nil {
 		t.Fatalf("Initialize: %v", err)
@@ -327,8 +382,8 @@ func TestNodeWithoutRoleMessageLeavesThePersonaAlone(t *testing.T) {
 	}
 	enq.reset()
 
-	if err := fm.SetNode(context.Background(), node("second")); err != nil {
-		t.Fatalf("SetNode: %v", err)
+	if err := fm.SetNodeFromConfig(context.Background(), node("second")); err != nil {
+		t.Fatalf("SetNodeFromConfig: %v", err)
 	}
 	for _, f := range enq.frames() {
 		if _, ok := f.(*frames.LLMUpdateSettingsFrame); ok {
@@ -353,10 +408,10 @@ func TestWaitNodeDoesNotAskForAResponse(t *testing.T) {
 
 func TestGlobalFunctionsComeBeforeTheNodesOwn(t *testing.T) {
 	fm, enq := newManager(t, func(c *Config) {
-		c.GlobalFunctions = []NodeFunction{{Name: "help", Handler: stay}}
+		c.GlobalFunctions = []FunctionSchema{{Name: "help", Handler: stay}}
 	})
 	if err := fm.Initialize(context.Background(), node("first",
-		NodeFunction{Name: "order", Handler: stay})); err != nil {
+		FunctionSchema{Name: "order", Handler: stay})); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
 	tools := advertisedTools(enq.frames())
@@ -370,8 +425,8 @@ func TestFlowFunctionsSurviveAnInterruptionByDefault(t *testing.T) {
 	timeout := 12.5
 	yes := true
 	if err := fm.Initialize(context.Background(), node("first",
-		NodeFunction{Name: "defaults", Handler: stay},
-		NodeFunction{Name: "overrides", Handler: stay, CancelOnInterruption: &yes, TimeoutSecs: &timeout},
+		FunctionSchema{Name: "defaults", Handler: stay},
+		FunctionSchema{Name: "overrides", Handler: stay, CancelOnInterruption: &yes, TimeoutSecs: &timeout},
 	)); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
@@ -404,7 +459,7 @@ func TestFlowFunctionsSurviveAnInterruptionByDefault(t *testing.T) {
 
 func TestAdvertisedParametersDescribeTheArguments(t *testing.T) {
 	fm, enq := newManager(t)
-	if err := fm.Initialize(context.Background(), node("first", NodeFunction{
+	if err := fm.Initialize(context.Background(), node("first", FunctionSchema{
 		Name:       "record",
 		Handler:    stay,
 		Properties: map[string]any{"drink": map[string]any{"type": "string"}},
@@ -437,20 +492,20 @@ func TestFunctionWithoutNameOrHandlerIsRefused(t *testing.T) {
 	if err := fm.Initialize(context.Background(), nil); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
-	err := fm.SetNode(context.Background(), node("a", NodeFunction{Handler: stay}))
+	err := fm.SetNodeFromConfig(context.Background(), node("a", FunctionSchema{Handler: stay}))
 	if !errors.Is(err, ErrInvalidFunction) {
 		t.Errorf("function with no name = %v, want ErrInvalidFunction", err)
 	}
-	err = fm.SetNode(context.Background(), node("b", NodeFunction{Name: "x"}))
+	err = fm.SetNodeFromConfig(context.Background(), node("b", FunctionSchema{Name: "x"}))
 	if !errors.Is(err, ErrInvalidFunction) {
 		t.Errorf("function with no handler = %v, want ErrInvalidFunction", err)
 	}
 }
 
-func TestNodeFunctionStaysAndAnswers(t *testing.T) {
+func TestFunctionSchemaStaysAndAnswers(t *testing.T) {
 	fm, enq := newManager(t)
 	if err := fm.Initialize(context.Background(), node("first",
-		NodeFunction{Name: "note", Handler: stay})); err != nil {
+		FunctionSchema{Name: "note", Handler: stay})); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
 
@@ -482,7 +537,7 @@ func TestNoResponseStaysSilentAndDoesNotTransition(t *testing.T) {
 		return "playing", NoResponse, nil
 	}
 	if err := fm.Initialize(context.Background(), node("first",
-		NodeFunction{Name: "play", Handler: play})); err != nil {
+		FunctionSchema{Name: "play", Handler: play})); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
 	h := advertisedHandler(t, enq.frames(), "play")
@@ -513,13 +568,13 @@ func TestNoResponseStaysSilentAndDoesNotTransition(t *testing.T) {
 
 func TestEdgeFunctionDefersTheTransition(t *testing.T) {
 	fm, enq := newManager(t)
-	next := node("second", NodeFunction{Name: "stay", Handler: stay})
+	next := node("second", FunctionSchema{Name: "stay", Handler: stay})
 	next.RoleMessage = "second persona"
 	advance := func(_ context.Context, _ json.RawMessage, _ *FlowManager) (string, *NodeConfig, error) {
 		return "", next, nil
 	}
 	if err := fm.Initialize(context.Background(), node("first",
-		NodeFunction{Name: "advance", Handler: advance})); err != nil {
+		FunctionSchema{Name: "advance", Handler: advance})); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
 	h := advertisedHandler(t, enq.frames(), "advance")
@@ -570,7 +625,7 @@ func TestTransitionRunsOnlyOnce(t *testing.T) {
 		return "done", next, nil
 	}
 	if err := fm.Initialize(context.Background(), node("first",
-		NodeFunction{Name: "advance", Handler: advance})); err != nil {
+		FunctionSchema{Name: "advance", Handler: advance})); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
 	_, props, err := call(t, advertisedHandler(t, enq.frames(), "advance"))
@@ -598,7 +653,7 @@ func TestFailingHandlerAnswersTheModel(t *testing.T) {
 		return "", nil, errTestHandler
 	}
 	if err := fm.Initialize(context.Background(), node("first",
-		NodeFunction{Name: "boom", Handler: boom})); err != nil {
+		FunctionSchema{Name: "boom", Handler: boom})); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
 
@@ -619,18 +674,28 @@ func TestContextStrategyReset(t *testing.T) {
 	if err := fm.Initialize(context.Background(), node("first")); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
-	var sawUpdate bool
-	for _, f := range enq.frames() {
-		switch f.(type) {
-		case *frames.LLMMessagesUpdateFrame:
-			sawUpdate = true
-		case *frames.LLMMessagesAppendFrame:
-			t.Error("the reset strategy must replace the conversation, not append to it")
+	assertResets := func(which string) {
+		t.Helper()
+		var sawUpdate bool
+		for _, f := range enq.frames() {
+			switch f.(type) {
+			case *frames.LLMMessagesUpdateFrame:
+				sawUpdate = true
+			case *frames.LLMMessagesAppendFrame:
+				t.Errorf("the %s node appended: the reset strategy must replace the conversation", which)
+			}
+		}
+		if !sawUpdate {
+			t.Errorf("the %s node queued no messages-update frame", which)
 		}
 	}
-	if !sawUpdate {
-		t.Error("the reset strategy must queue a messages-update frame")
+	assertResets("first")
+
+	enq.reset()
+	if err := fm.SetNodeFromConfig(context.Background(), node("second")); err != nil {
+		t.Fatalf("SetNodeFromConfig: %v", err)
 	}
+	assertResets("second")
 }
 
 // TestContextAndToolsFramesAreUninterruptible checks a node's context and tools
@@ -657,8 +722,8 @@ func TestContextAndToolsFramesAreUninterruptible(t *testing.T) {
 				t.Fatalf("Initialize: %v", err)
 			}
 			enq.reset()
-			if err := fm.SetNode(context.Background(), node("second")); err != nil {
-				t.Fatalf("SetNode: %v", err)
+			if err := fm.SetNodeFromConfig(context.Background(), node("second")); err != nil {
+				t.Fatalf("SetNodeFromConfig: %v", err)
 			}
 			var checked []frames.Frame
 			for _, f := range enq.frames() {
@@ -691,8 +756,8 @@ func TestContextStrategyDefaultsToAppendingOnEveryNode(t *testing.T) {
 		}
 	}
 	enq.reset()
-	if err := fm.SetNode(context.Background(), node("second")); err != nil {
-		t.Fatalf("SetNode: %v", err)
+	if err := fm.SetNodeFromConfig(context.Background(), node("second")); err != nil {
+		t.Fatalf("SetNodeFromConfig: %v", err)
 	}
 	var sawAppend bool
 	for _, f := range enq.frames() {
@@ -716,8 +781,8 @@ func TestNodeStrategyOverridesTheManagers(t *testing.T) {
 	reset := ContextStrategyConfig{Strategy: ContextStrategyReset}
 	n := node("second")
 	n.ContextStrategy = &reset
-	if err := fm.SetNode(context.Background(), n); err != nil {
-		t.Fatalf("SetNode: %v", err)
+	if err := fm.SetNodeFromConfig(context.Background(), n); err != nil {
+		t.Fatalf("SetNodeFromConfig: %v", err)
 	}
 	var sawUpdate bool
 	for _, f := range enq.frames() {
@@ -740,6 +805,81 @@ func TestResetWithSummaryNeedsAPrompt(t *testing.T) {
 	}
 	if err := good.Validate(); err != nil {
 		t.Errorf("reset-with-summary with a prompt = %v, want it accepted", err)
+	}
+}
+
+func TestResetWithSummaryDeprecationWarning(t *testing.T) {
+	inf := &fakeInferencer{summary: "Conversation summary"}
+	strategy := ContextStrategyConfig{
+		Strategy: ContextStrategyResetWithSummary, SummaryPrompt: "Summarize the conversation",
+	}
+	fm, _ := newManager(t, func(c *Config) {
+		c.ContextStrategy = &strategy
+		c.LLM = inf
+	})
+	if err := fm.Initialize(context.Background(), nil); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+
+	// The first node using the strategy warns that it is deprecated.
+	warnings := captureWarnings(t)
+	if err := fm.SetNodeFromConfig(context.Background(), node("first")); err != nil {
+		t.Fatalf("SetNodeFromConfig(first): %v", err)
+	}
+	if !strings.Contains(warnings.String(), "ContextStrategyResetWithSummary is deprecated") {
+		t.Errorf("first node logged %q, want the deprecation warning", warnings)
+	}
+
+	// The second does not warn again.
+	warnings.Reset()
+	if err := fm.SetNodeFromConfig(context.Background(), node("second")); err != nil {
+		t.Fatalf("SetNodeFromConfig(second): %v", err)
+	}
+	if strings.Contains(warnings.String(), "deprecated") {
+		t.Errorf("second node logged %q, want the warning given once", warnings)
+	}
+}
+
+func TestFormatSummaryMessage(t *testing.T) {
+	got := summaryAdapter{}.formatSummaryMessage("Test summary")
+	want := frames.Message{
+		Role: frames.RoleDeveloper,
+		Text: "Here's a summary of the conversation:\nTest summary",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("summary message = %+v, want %+v", got, want)
+	}
+}
+
+func TestSummaryGenerationContent(t *testing.T) {
+	inf := &fakeInferencer{summary: "Generated summary"}
+	strategy := ContextStrategyConfig{
+		Strategy: ContextStrategyResetWithSummary, SummaryPrompt: "Create a detailed summary",
+	}
+	fm, _ := newManager(t, func(c *Config) {
+		c.ContextStrategy = &strategy
+		c.LLM = inf
+	})
+	fm.aggs.Context().SetMessages([]frames.Message{
+		{Role: frames.RoleUser, Text: "Hello"},
+		{Role: frames.RoleAssistant, Text: "Hi there"},
+	})
+	if err := fm.Initialize(context.Background(), node("first")); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	if err := fm.SetNodeFromConfig(context.Background(), node("second")); err != nil {
+		t.Fatalf("SetNodeFromConfig: %v", err)
+	}
+
+	if inf.prompt != "Create a detailed summary" {
+		t.Errorf("summary prompt = %q, want the configured one", inf.prompt)
+	}
+	var history []string
+	for _, m := range inf.convo.Messages() {
+		history = append(history, m.Text)
+	}
+	if !strings.Contains(strings.Join(history, "\n"), "Hello") {
+		t.Errorf("summary context = %q, want it to carry the conversation", history)
 	}
 }
 
@@ -826,8 +966,8 @@ func TestSummaryTimeoutFallsBackToAppending(t *testing.T) {
 	}
 	enq.reset()
 
-	if err := fm.SetNode(context.Background(), node("second")); err != nil {
-		t.Fatalf("SetNode: %v", err)
+	if err := fm.SetNodeFromConfig(context.Background(), node("second")); err != nil {
+		t.Fatalf("SetNodeFromConfig: %v", err)
 	}
 	var sawAppend bool
 	for _, f := range enq.frames() {
@@ -863,12 +1003,12 @@ func TestResetWithSummaryAndARoleMessageCoexist(t *testing.T) {
 	}
 	enq.reset()
 
-	if err := fm.SetNode(context.Background(), &NodeConfig{
+	if err := fm.SetNodeFromConfig(context.Background(), &NodeConfig{
 		Name:         "second",
 		RoleMessage:  "You are now a different assistant.",
 		TaskMessages: []frames.Message{{Role: frames.RoleDeveloper, Text: "Second task."}},
 	}); err != nil {
-		t.Fatalf("SetNode: %v", err)
+		t.Fatalf("SetNodeFromConfig: %v", err)
 	}
 
 	settingsIdx, updateIdx, settingsCount := -1, -1, 0
@@ -923,8 +1063,8 @@ func TestRoleMessagePersistsAcrossAReset(t *testing.T) {
 	enq.reset()
 
 	task := []frames.Message{{Role: frames.RoleDeveloper, Text: "Second task."}}
-	if err := fm.SetNode(context.Background(), &NodeConfig{Name: "second", TaskMessages: task}); err != nil {
-		t.Fatalf("SetNode: %v", err)
+	if err := fm.SetNodeFromConfig(context.Background(), &NodeConfig{Name: "second", TaskMessages: task}); err != nil {
+		t.Fatalf("SetNodeFromConfig: %v", err)
 	}
 	var updates []*frames.LLMMessagesUpdateFrame
 	for _, f := range enq.frames() {
@@ -952,12 +1092,12 @@ func TestRedeclaredFunctionRebindsTheNewHandler(t *testing.T) {
 		}
 	}
 	if err := fm.Initialize(context.Background(),
-		node("a", NodeFunction{Name: "go", Description: "A's go", Handler: handler("A")})); err != nil {
+		node("a", FunctionSchema{Name: "go", Description: "A's go", Handler: handler("A")})); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
-	if err := fm.SetNode(context.Background(),
-		node("b", NodeFunction{Name: "go", Description: "B's go", Handler: handler("B")})); err != nil {
-		t.Fatalf("SetNode: %v", err)
+	if err := fm.SetNodeFromConfig(context.Background(),
+		node("b", FunctionSchema{Name: "go", Description: "B's go", Handler: handler("B")})); err != nil {
+		t.Fatalf("SetNodeFromConfig: %v", err)
 	}
 
 	result, _, err := call(t, advertisedHandler(t, enq.frames(), "go"))
@@ -991,11 +1131,12 @@ func TestPreAndPostActionsSpeak(t *testing.T) {
 
 func TestTTSActionCarriesAppendTextToContext(t *testing.T) {
 	fm, enq := newManager(t)
-	no := false
+	yes, no := true, false
 	n := node("first")
 	n.PreActions = []ActionConfig{
 		{Type: "tts_say", Text: "kept"},
 		{Type: "tts_say", Text: "dropped", AppendTextToContext: &no},
+		{Type: "tts_say", Text: "also kept", AppendTextToContext: &yes},
 	}
 	if err := fm.Initialize(context.Background(), n); err != nil {
 		t.Fatalf("Initialize: %v", err)
@@ -1007,14 +1148,37 @@ func TestTTSActionCarriesAppendTextToContext(t *testing.T) {
 			spoken = append(spoken, s)
 		}
 	}
-	if len(spoken) != 2 {
-		t.Fatalf("spoke %d times, want 2", len(spoken))
+	if len(spoken) != 3 {
+		t.Fatalf("spoke %d times, want 3", len(spoken))
 	}
 	if !spoken[0].AppendToContext {
 		t.Error("the default must write the spoken text to the conversation")
 	}
 	if spoken[1].AppendToContext {
 		t.Error("AppendTextToContext false must keep the text out of the conversation")
+	}
+	if !spoken[2].AppendToContext {
+		t.Error("AppendTextToContext true must write the text to the conversation")
+	}
+}
+
+func TestEndConversationAction(t *testing.T) {
+	fm, enq := newManager(t)
+	if err := fm.actions.executeActions(context.Background(),
+		[]ActionConfig{{Type: "end_conversation"}}); err != nil {
+		t.Fatalf("executeActions: %v", err)
+	}
+	ended := false
+	for _, f := range enq.frames() {
+		switch f.(type) {
+		case *frames.EndFrame:
+			ended = true
+		case *frames.TTSSpeakFrame:
+			t.Error("an end_conversation without text must not speak")
+		}
+	}
+	if !ended {
+		t.Error("end_conversation must queue an EndFrame")
 	}
 }
 
@@ -1057,7 +1221,7 @@ func TestEndConversationCarriesAppendTextToContext(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			enq := newFakeEnq()
-			am := newActionManager(enq, enq, nil)
+			am := newActionManager(enq, nil)
 			err := am.executeActions(context.Background(), []ActionConfig{
 				{Type: "end_conversation", Text: "Goodbye!", AppendTextToContext: tc.append},
 			})
@@ -1094,7 +1258,7 @@ func TestRegisteringANilActionHandlerIsRefused(t *testing.T) {
 	if !errors.Is(err, ErrAction) {
 		t.Fatalf("RegisterAction(nil) = %v, want ErrAction", err)
 	}
-	if !strings.Contains(err.Error(), "must not be nil") {
+	if !strings.Contains(err.Error(), "must be callable") {
 		t.Errorf("error = %q, want it to say the handler must not be nil", err)
 	}
 	if _, ok := fm.actions.registered("invalid"); ok {
@@ -1106,7 +1270,7 @@ func TestNoActionsQueueNothing(t *testing.T) {
 	for name, actions := range map[string][]ActionConfig{"nil": nil, "empty": {}} {
 		t.Run(name, func(t *testing.T) {
 			enq := newFakeEnq()
-			am := newActionManager(enq, enq, nil)
+			am := newActionManager(enq, nil)
 			if err := am.executeActions(context.Background(), actions); err != nil {
 				t.Fatalf("executeActions: %v", err)
 			}
@@ -1119,7 +1283,7 @@ func TestNoActionsQueueNothing(t *testing.T) {
 
 func TestActionExecutionErrorsAreReported(t *testing.T) {
 	enq := newFakeEnq()
-	am := newActionManager(enq, enq, nil)
+	am := newActionManager(enq, nil)
 
 	// An action with no handler.
 	err := am.executeActions(context.Background(), []ActionConfig{{Type: "nonexistent_action"}})
@@ -1134,8 +1298,23 @@ func TestActionExecutionErrorsAreReported(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 	err = am.executeActions(context.Background(), []ActionConfig{{Type: "failing_action"}})
-	if !errors.Is(err, ErrAction) {
-		t.Errorf("a failing action = %v, want ErrAction", err)
+	if !errors.Is(err, ErrAction) || !errors.Is(err, errTestHandler) {
+		t.Errorf("a failing action = %v, want ErrAction caused by the handler's error", err)
+	}
+}
+
+func TestInvalidAction(t *testing.T) {
+	enq := newFakeEnq()
+	am := newActionManager(enq, nil)
+
+	err := am.executeActions(context.Background(), []ActionConfig{{}})
+	if !errors.Is(err, ErrAction) || !strings.Contains(err.Error(), "missing required 'type' field") {
+		t.Errorf("an action with no type = %v, want an ErrAction saying the type is missing", err)
+	}
+
+	err = am.executeActions(context.Background(), []ActionConfig{{Type: "invalid"}})
+	if !errors.Is(err, ErrAction) || !strings.Contains(err.Error(), "No handler registered") {
+		t.Errorf("an unknown action = %v, want an ErrAction saying no handler is registered", err)
 	}
 }
 
@@ -1282,8 +1461,8 @@ func TestLeavingANodeDropsItsDeferredPostActions(t *testing.T) {
 	if err := fm.Initialize(context.Background(), first); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
-	if err := fm.SetNode(context.Background(), node("second")); err != nil {
-		t.Fatalf("SetNode: %v", err)
+	if err := fm.SetNodeFromConfig(context.Background(), node("second")); err != nil {
+		t.Fatalf("SetNodeFromConfig: %v", err)
 	}
 	enq.reset()
 
@@ -1301,8 +1480,8 @@ func TestStateSurvivesTransitions(t *testing.T) {
 		t.Fatalf("Initialize: %v", err)
 	}
 	fm.State().Set("drink", "latte")
-	if err := fm.SetNode(context.Background(), node("second")); err != nil {
-		t.Fatalf("SetNode: %v", err)
+	if err := fm.SetNodeFromConfig(context.Background(), node("second")); err != nil {
+		t.Fatalf("SetNodeFromConfig: %v", err)
 	}
 	got, ok := fm.State().Get("drink")
 	if !ok || got != "latte" {
@@ -1319,12 +1498,18 @@ func TestCurrentContextReadsTheConversation(t *testing.T) {
 	if err := fm.Initialize(context.Background(), node("first")); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
-	if _, err := fm.CurrentContext(); err != nil {
-		t.Errorf("CurrentContext: %v", err)
+	want := []frames.Message{{Role: frames.RoleDeveloper, Text: "Test message"}}
+	fm.aggs.Context().SetMessages(want)
+	got, err := fm.CurrentContext()
+	if err != nil {
+		t.Fatalf("CurrentContext: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("CurrentContext = %+v, want %+v", got, want)
 	}
 
 	// Without aggregators there is no conversation to read.
-	bare, err := New(Config{Enqueuer: newFakeEnq()})
+	bare, err := New(Config{Worker: newFakeEnq()})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -1344,10 +1529,10 @@ func TestUnnamedNodesAreToldApart(t *testing.T) {
 	if first == "" {
 		t.Fatal("an unnamed node must still be given a name")
 	}
-	if err := fm.SetNode(context.Background(), &NodeConfig{
+	if err := fm.SetNodeFromConfig(context.Background(), &NodeConfig{
 		TaskMessages: []frames.Message{},
 	}); err != nil {
-		t.Fatalf("SetNode: %v", err)
+		t.Fatalf("SetNodeFromConfig: %v", err)
 	}
 	if fm.CurrentNode() == first {
 		t.Error("two unnamed nodes must be told apart")
@@ -1361,11 +1546,350 @@ func TestFailureNamesTheNode(t *testing.T) {
 	}
 	n := node("checkout")
 	n.PreActions = []ActionConfig{{Type: "nope"}}
-	err := fm.SetNode(context.Background(), n)
+	err := fm.SetNodeFromConfig(context.Background(), n)
 	if !errors.Is(err, ErrAction) {
 		t.Errorf("err = %v, want it to match ErrAction", err)
 	}
 	if !strings.Contains(err.Error(), "checkout") {
 		t.Errorf("err = %q, want it to name the node that failed", err)
+	}
+}
+
+func TestRoleMessagesDeprecatedWarning(t *testing.T) {
+	fm, enq := newManager(t)
+	if err := fm.Initialize(context.Background(), nil); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	node := &NodeConfig{
+		RoleMessages: []frames.Message{{Role: frames.RoleDeveloper, Text: "You are a helpful assistant."}},
+		TaskMessages: []frames.Message{{Role: frames.RoleDeveloper, Text: "Do the task."}},
+	}
+
+	warnings := captureWarnings(t)
+	if err := fm.SetNodeFromConfig(context.Background(), node); err != nil {
+		t.Fatalf("SetNodeFromConfig: %v", err)
+	}
+	if !strings.Contains(warnings.String(), "RoleMessages is deprecated") ||
+		!strings.Contains(warnings.String(), "Use RoleMessage") {
+		t.Errorf("logged %q, want the deprecation warning", warnings)
+	}
+
+	// The node still works: the legacy messages go into the conversation, not
+	// the system instruction.
+	var appends []*frames.LLMMessagesAppendFrame
+	for _, f := range enq.frames() {
+		switch fr := f.(type) {
+		case *frames.LLMUpdateSettingsFrame:
+			t.Error("RoleMessages must not set the system instruction")
+		case *frames.LLMMessagesAppendFrame:
+			appends = append(appends, fr)
+		}
+	}
+	if len(appends) != 1 || appends[0].Messages[0].Text != "You are a helpful assistant." {
+		t.Fatalf("appends = %+v, want one led by the role message", appends)
+	}
+
+	// The warning is given once.
+	warnings.Reset()
+	if err := fm.SetNodeFromConfig(context.Background(), node); err != nil {
+		t.Fatalf("SetNodeFromConfig: %v", err)
+	}
+	if strings.Contains(warnings.String(), "deprecated") {
+		t.Errorf("second node logged %q, want the warning given once", warnings)
+	}
+}
+
+func TestRoleMessageAndRoleMessagesBothSpecified(t *testing.T) {
+	fm, enq := newManager(t)
+	if err := fm.Initialize(context.Background(), nil); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	warnings := captureWarnings(t)
+	if err := fm.SetNodeFromConfig(context.Background(), &NodeConfig{
+		RoleMessage:  "I am the preferred role.",
+		RoleMessages: []frames.Message{{Role: frames.RoleDeveloper, Text: "I am the deprecated role."}},
+		TaskMessages: []frames.Message{{Role: frames.RoleDeveloper, Text: "Do the task."}},
+	}); err != nil {
+		t.Fatalf("SetNodeFromConfig: %v", err)
+	}
+	if !strings.Contains(warnings.String(),
+		"Both 'role_message' and 'role_messages' specified; using 'role_message'") {
+		t.Errorf("logged %q, want the warning that both are given", warnings)
+	}
+
+	var personas []string
+	for _, f := range enq.frames() {
+		if s, ok := f.(*frames.LLMUpdateSettingsFrame); ok {
+			delta, _ := s.Delta.(*settings.LLM)
+			got, _ := delta.SystemInstruction.Value()
+			personas = append(personas, got)
+		}
+	}
+	if len(personas) != 1 || personas[0] != "I am the preferred role." {
+		t.Errorf("personas = %q, want the role message", personas)
+	}
+}
+
+func TestRoleMessagesListFormatStillWorks(t *testing.T) {
+	fm, enq := newManager(t)
+	if err := fm.Initialize(context.Background(), nil); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	warnings := captureWarnings(t)
+	if err := fm.SetNodeFromConfig(context.Background(), &NodeConfig{
+		RoleMessages: []frames.Message{
+			{Role: frames.RoleDeveloper, Text: "You are a helpful assistant."},
+			{Role: frames.RoleDeveloper, Text: "Be concise."},
+		},
+		TaskMessages: []frames.Message{{Role: frames.RoleDeveloper, Text: "Do the task."}},
+	}); err != nil {
+		t.Fatalf("SetNodeFromConfig: %v", err)
+	}
+	if strings.Count(warnings.String(), "deprecated") != 1 {
+		t.Errorf("logged %q, want one deprecation warning", warnings)
+	}
+
+	var appends []*frames.LLMMessagesAppendFrame
+	for _, f := range enq.frames() {
+		switch fr := f.(type) {
+		case *frames.LLMUpdateSettingsFrame:
+			t.Error("RoleMessages must not set the system instruction")
+		case *frames.LLMMessagesAppendFrame:
+			appends = append(appends, fr)
+		}
+	}
+	if len(appends) != 1 {
+		t.Fatalf("appends = %d, want 1", len(appends))
+	}
+	var got []string
+	for _, m := range appends[0].Messages {
+		got = append(got, m.Text)
+	}
+	want := []string{"You are a helpful assistant.", "Be concise.", "Do the task."}
+	if !slices.Equal(got, want) {
+		t.Errorf("messages = %q, want %q", got, want)
+	}
+}
+
+func TestActionHandlerSignatures(t *testing.T) {
+	fm, _ := newManager(t)
+	warnings := captureWarnings(t)
+
+	// A legacy handler is given only the action, and warns once.
+	var legacy []any
+	legacyHandler := LegacyActionHandler(func(_ context.Context, action ActionConfig) error {
+		legacy = append(legacy, action.Params["data"])
+		return nil
+	})
+	if err := fm.RegisterAction("legacy", legacyHandler.ActionHandler()); err != nil {
+		t.Fatalf("RegisterAction(legacy): %v", err)
+	}
+	for range 2 {
+		if err := fm.actions.executeActions(context.Background(),
+			[]ActionConfig{{Type: "legacy", Params: map[string]any{"data": "legacy"}}}); err != nil {
+			t.Fatalf("executeActions(legacy): %v", err)
+		}
+	}
+	if !slices.Equal(legacy, []any{"legacy", "legacy"}) {
+		t.Errorf("legacy handler saw %v, want the action's data twice", legacy)
+	}
+	if strings.Count(warnings.String(), "LegacyActionHandler") != 1 {
+		t.Errorf("logged %q, want one deprecation warning", warnings)
+	}
+
+	// A modern handler is given the manager too.
+	var got *FlowManager
+	if err := fm.RegisterAction("modern", func(_ context.Context, action ActionConfig, m *FlowManager) error {
+		if action.Params["data"] != "modern" {
+			t.Errorf("modern handler saw %v, want the action's data", action.Params["data"])
+		}
+		got = m
+		return nil
+	}); err != nil {
+		t.Fatalf("RegisterAction(modern): %v", err)
+	}
+	if err := fm.actions.executeActions(context.Background(),
+		[]ActionConfig{{Type: "modern", Params: map[string]any{"data": "modern"}}}); err != nil {
+		t.Fatalf("executeActions(modern): %v", err)
+	}
+	if got != fm {
+		t.Error("modern handler was not given the manager")
+	}
+}
+
+func TestBuiltinActionsEmitNoDeprecationWarning(t *testing.T) {
+	fm, _ := newManager(t)
+	warnings := captureWarnings(t)
+	if err := fm.actions.executeActions(context.Background(), []ActionConfig{
+		{Type: "tts_say", Text: "Hello"},
+		{Type: "function", Handler: func(context.Context, ActionConfig, *FlowManager) error { return nil }},
+		{Type: "end_conversation"},
+	}); err != nil {
+		t.Fatalf("executeActions: %v", err)
+	}
+	if strings.Contains(warnings.String(), "deprecated") {
+		t.Errorf("logged %q, want no deprecation warning", warnings)
+	}
+}
+
+func TestFunctionHandlerSignatures(t *testing.T) {
+	fm, _ := newManager(t)
+	warnings := captureWarnings(t)
+	args := json.RawMessage(`{"test": "value"}`)
+
+	zero := ZeroArgFunctionHandler(func(context.Context) (string, *NodeConfig, error) {
+		return "zero", nil, nil
+	}).Handler()
+	legacy := LegacyFunctionHandler(func(_ context.Context, got json.RawMessage) (string, *NodeConfig, error) {
+		return string(got), nil, nil
+	}).Handler()
+
+	for range 2 {
+		if result, _, _ := zero(context.Background(), args, fm); result != "zero" {
+			t.Errorf("zero-argument handler = %q, want its result", result)
+		}
+		if result, _, _ := legacy(context.Background(), args, fm); result != string(args) {
+			t.Errorf("args-only handler = %q, want the arguments it was given", result)
+		}
+	}
+	if strings.Count(warnings.String(), "ZeroArgFunctionHandler") != 1 ||
+		strings.Count(warnings.String(), "LegacyFunctionHandler") != 1 {
+		t.Errorf("logged %q, want one deprecation warning for each", warnings)
+	}
+}
+
+func TestNodeSetErrorKeepsTheManagerInitialized(t *testing.T) {
+	fm, _ := newManager(t)
+	if err := fm.Initialize(context.Background(), nil); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	bad := node("bad", FunctionSchema{Name: "broken"})
+	if err := fm.SetNodeFromConfig(context.Background(), bad); !errors.Is(err, ErrFlow) {
+		t.Fatalf("SetNodeFromConfig(bad) = %v, want an ErrFlow", err)
+	}
+	fm.mu.Lock()
+	initialized := fm.initialized
+	fm.mu.Unlock()
+	if !initialized {
+		t.Error("a node that fails to be set must leave the manager initialized")
+	}
+}
+
+func TestHandlerWithFlowManager(t *testing.T) {
+	fm, enq := newManager(t)
+	var (
+		gotArgs json.RawMessage
+		gotFM   *FlowManager
+	)
+	handler := func(_ context.Context, args json.RawMessage, m *FlowManager) (string, *NodeConfig, error) {
+		gotArgs, gotFM = args, m
+		return `{"status": "success"}`, nil, nil
+	}
+	if err := fm.Initialize(context.Background(),
+		node("first", FunctionSchema{Name: "modern", Description: "d", Handler: handler})); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	if result := invokeWith(t, enq, "modern", `{"test": "value"}`); result != `{"status": "success"}` {
+		t.Errorf("result = %q, want the handler's", result)
+	}
+	if gotFM != fm {
+		t.Error("the handler was not given the manager")
+	}
+	if string(gotArgs) != `{"test": "value"}` {
+		t.Errorf("the handler was given %s, want the call's arguments", gotArgs)
+	}
+}
+
+// registrySpy reads the tools an LLM service has registered, as its
+// extensions are shown them.
+type registrySpy struct {
+	llm.BaseExtension
+	registered map[string]llm.FunctionCallRegistryItem
+}
+
+func (s *registrySpy) BuiltinTools(registered map[string]llm.FunctionCallRegistryItem) []llm.ExtensionTool {
+	s.registered = registered
+	return nil
+}
+
+func TestFunctionCallOptionsReachTheLLMService(t *testing.T) {
+	fm, enq := newManager(t)
+	yes, timeout, directTimeout := true, 12.5, 7.0
+	direct, err := NewDirectFunctionWrapper(directTool, "A direct tool.",
+		ToolOptions{CancelOnInterruption: true, TimeoutSecs: &directTimeout})
+	if err != nil {
+		t.Fatalf("NewDirectFunctionWrapper: %v", err)
+	}
+	if err := fm.Initialize(context.Background(), node("first",
+		FunctionSchema{Name: "defaults", Description: "d", Handler: stay},
+		FunctionSchema{
+			Name: "overrides", Description: "d", Handler: stay,
+			CancelOnInterruption: &yes, TimeoutSecs: &timeout,
+		},
+		direct.FunctionSchema(),
+	)); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+
+	// Register the advertised tools the way the LLM service does on inference.
+	svc := llm.New("FakeLLM", nil)
+	spy := &registrySpy{}
+	if err := svc.AddExtension(spy); err != nil {
+		t.Fatalf("AddExtension: %v", err)
+	}
+	svc.SyncToolHandlers(context.Background(), frames.ToolsSchema{Standard: advertisedTools(enq.frames())})
+
+	// A FunctionSchema's default survives: the flow's false, not the service's
+	// true.
+	defaults := spy.registered["defaults"]
+	if defaults.CancelOnInterruption || defaults.Timeout != 0 {
+		t.Errorf("defaults = %+v, want no cancel on interruption and the service's timeout", defaults)
+	}
+	// Explicit overrides are honored.
+	overrides := spy.registered["overrides"]
+	if !overrides.CancelOnInterruption || overrides.Timeout != 12500*time.Millisecond {
+		t.Errorf("overrides = %+v, want cancel on interruption and a 12.5s timeout", overrides)
+	}
+	// A direct function's tool options are honored.
+	honored := spy.registered["directTool"]
+	if !honored.CancelOnInterruption || honored.Timeout != 7*time.Second {
+		t.Errorf("direct tool = %+v, want cancel on interruption and a 7s timeout", honored)
+	}
+}
+
+func directTool(context.Context, *FlowManager) (string, *NodeConfig, error) { return "", nil, nil }
+
+type sizeArgs struct {
+	Size string `json:"size" description:"The size of the pizza."`
+}
+
+func chooseSize(_ context.Context, fm *FlowManager, args sizeArgs) (string, *NodeConfig, error) {
+	fm.State().Set("size", args.Size)
+	return "chose " + args.Size, nil, nil
+}
+
+// A direct function offered at a node is called with the model's arguments and
+// the manager.
+func TestDirectFunctionAtANode(t *testing.T) {
+	fm, enq := newManager(t)
+	direct, err := NewDirectFunctionWrapper(chooseSize, "Choose the pizza's size.")
+	if err != nil {
+		t.Fatalf("NewDirectFunctionWrapper: %v", err)
+	}
+	if err := fm.Initialize(context.Background(), node("first", direct.FunctionSchema())); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	tools := advertisedTools(enq.frames())
+	if len(tools) != 1 || tools[0].Name != "chooseSize" || tools[0].Description != "Choose the pizza's size." {
+		t.Fatalf("tools = %+v, want chooseSize described", tools)
+	}
+	if !strings.Contains(string(tools[0].Parameters), `"size":{"description":"The size of the pizza.","type":"string"}`) {
+		t.Errorf("parameters = %s, want size described", tools[0].Parameters)
+	}
+	if result := invokeWith(t, enq, "chooseSize", `{"size": "large"}`); result != "chose large" {
+		t.Errorf("result = %q, want the function's", result)
+	}
+	if size, _ := fm.State().Get("size"); size != "large" {
+		t.Errorf("state size = %v, want large", size)
 	}
 }

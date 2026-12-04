@@ -87,14 +87,14 @@ func cancelToolParameters(functionName string) json.RawMessage {
 		"Which %s call to stop. Needed only when several are running, and carried "+
 			"by the message in the conversation that reported each one running.", functionName)
 	schema, err := json.Marshal(map[string]any{
-		"type": "object",
-		"properties": map[string]any{
+		schemaKeyType: "object",
+		schemaKeyProperties: map[string]any{
 			"tool_call_id": map[string]any{
-				"type":        "string",
+				schemaKeyType: "string",
 				"description": described,
 			},
 		},
-		"required": []string{},
+		schemaKeyRequired: []string{},
 	})
 	if err != nil {
 		// Strings and maps of them always encode. Fall back to the same shape

@@ -610,7 +610,7 @@ func TestConfigDuplicateGlobalFunction(t *testing.T) {
 	assertInvalid(t, data, "duplicate function 'f' in global_functions")
 }
 
-func TestConfigNodeFunctionCollidesWithGlobal(t *testing.T) {
+func TestConfigFunctionSchemaCollidesWithGlobal(t *testing.T) {
 	data := minimalConfig()
 	data["global_functions"] = []any{dict{"name": "f"}}
 	dig(t, data, "nodes", "a")["functions"] = []any{dict{"name": "f"}}
@@ -1109,5 +1109,21 @@ func TestConfigKeepsDocumentOrder(t *testing.T) {
 	assertEqual(t, config.nodeNames(), []string{"z", "m", "a", "b"})
 	if err := config.Validate(); err != nil {
 		t.Errorf("Validate: %v", err)
+	}
+}
+
+func TestShippedSchemaFileIsCurrent(t *testing.T) {
+	// The repository keeps the schema for editors and other tools to vendor.
+	// Regenerate it with `go generate ./flows`.
+	shipped, err := os.ReadFile("flow_config.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := FlowConfigJSONSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(shipped) != string(want) {
+		t.Error("flow_config.schema.json is out of date; run `go generate ./flows`")
 	}
 }

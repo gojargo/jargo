@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
@@ -77,17 +79,21 @@ func (s *LLMSwitcher) ActiveLLM() LLMMember {
 }
 
 // RunInference answers a conversation once on the active service, off to the
-// side of the pipeline. It reports false if the active service cannot answer
-// off-pipeline.
+// side of the pipeline. With no active service it answers nothing. An active
+// service that cannot answer off-pipeline is reported as an error wrapping
+// errors.ErrUnsupported.
 func (s *LLMSwitcher) RunInference(
 	ctx context.Context, convo *frames.LLMContext, opts llm.InferenceOptions,
-) (string, bool, error) {
-	inf, ok := s.ActiveLLM().(llm.Inferencer)
-	if !ok {
-		return "", false, nil
+) (string, error) {
+	active := s.ActiveLLM()
+	if active == nil {
+		return "", nil
 	}
-	out, err := inf.RunInference(ctx, convo, opts)
-	return out, true, err
+	inf, ok := active.(llm.Inferencer)
+	if !ok {
+		return "", fmt.Errorf("RunInference not supported by %s: %w", active.Name(), errors.ErrUnsupported)
+	}
+	return inf.RunInference(ctx, convo, opts)
 }
 
 // RegisterFunction records a handler on every member, active or not, so a tool

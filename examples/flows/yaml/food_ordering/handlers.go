@@ -44,7 +44,7 @@ type deliveryEstimateResult struct {
 
 // handlers is the code behind the food-ordering flow defined in flow.yaml.
 //
-// Each tool is a NodeFunction: its description and parameters are written
+// Each tool is a FunctionSchema: its description and parameters are written
 // here, and its handler does the work. None of them chooses the next node.
 // They return flows.TransitionInYAML in the next-node slot and the flow config
 // decides where each one leads.
@@ -54,7 +54,7 @@ func handlers() flows.Handlers {
 		"check_kitchen_status": flows.ActionHandler(checkKitchenStatus),
 
 		// Tools that do work
-		"select_pizza_order": flows.NodeFunction{
+		"select_pizza_order": flows.FunctionSchema{
 			Name:        "select_pizza_order",
 			Description: "Record the pizza order details.",
 			Properties: map[string]any{
@@ -67,7 +67,7 @@ func handlers() flows.Handlers {
 			Required: []string{fieldSize, fieldPizzaType},
 			Handler:  selectPizzaOrder,
 		},
-		"select_sushi_order": flows.NodeFunction{
+		"select_sushi_order": flows.FunctionSchema{
 			Name:        "select_sushi_order",
 			Description: "Record the sushi order details.",
 			Properties: map[string]any{
@@ -80,7 +80,7 @@ func handlers() flows.Handlers {
 			Required: []string{fieldCount, fieldRollType},
 			Handler:  selectSushiOrder,
 		},
-		"get_delivery_estimate": flows.NodeFunction{
+		"get_delivery_estimate": flows.FunctionSchema{
 			Name:        "get_delivery_estimate",
 			Description: "Provide delivery estimate information.",
 			Handler:     getDeliveryEstimate,
