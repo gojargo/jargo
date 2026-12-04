@@ -130,6 +130,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   stops, so a result reported afterwards through a kept callback is
   rejected, as it is after a timeout or an interruption, instead of
   broadcast.
+- **Function calls in flight** are kept in the order they started:
+  `RunningFunctionCalls` lists them, and cancellations settle them, in that
+  order rather than by `tool_call_id`, and an interruption cancels them
+  function by function in the order the functions were registered. Two calls
+  sharing a `tool_call_id` are both tracked, so neither escapes a
+  cancellation.
 - **Classifiers** let go of the session's loop themselves while they wait:
   the Jev, Zoom and Google decision clients send through an HTTP client whose
   round trips and reads let go of it, and the tone classifier reads its model

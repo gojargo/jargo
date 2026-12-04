@@ -405,6 +405,10 @@ type Base struct {
 
 	handlersMu sync.RWMutex
 	handlers   map[string]registryItem
+	// handlerOrder names the handlers in the order they were registered, which
+	// is the order an interruption cancels their calls in. A handler registered
+	// again keeps its place.
+	handlerOrder []string
 	// unregisteredByHand names the handlers a caller removed while their tool
 	// was still advertised, so registering from the toolset does not bring one
 	// back on the next inference and undo the removal. A name is forgotten again
@@ -448,8 +452,9 @@ type Base struct {
 	// own, on a lifetime of its own, so that a handler taking its time does not
 	// hold up the frames queued behind it, including the speech that covers the
 	// wait.
-	callsMu     sync.Mutex
-	calls       map[string]*functionCall
+	callsMu sync.Mutex
+	// calls are the calls in flight, in the order they started.
+	calls       []*functionCall
 	callsCtx    context.Context
 	callsCancel context.CancelFunc
 	// sequentialQueue carries the calls of a response to the runner task that
@@ -559,7 +564,6 @@ type Base struct {
 func New(name string, gen Generator, opts ...Option) *Base {
 	b := &Base{
 		gen:           gen,
-		calls:         make(map[string]*functionCall),
 		runInParallel: true,
 		groupCalls:    true,
 	}
@@ -838,11 +842,8 @@ func (b *Base) sequentialRunnerHandler(ctx context.Context) {
 // cancelAllFunctionCallTasks cancels every call in flight and waits for each.
 func (b *Base) cancelAllFunctionCallTasks(ctx context.Context) {
 	b.callsMu.Lock()
-	running := make([]*functionCall, 0, len(b.calls))
-	for _, call := range b.calls {
-		running = append(running, call)
-	}
-	clear(b.calls)
+	running := b.calls
+	b.calls = nil
 	b.callsMu.Unlock()
 	for _, call := range running {
 		call.cancel()
@@ -1228,10 +1229,7 @@ func (b *Base) RegisterFunction(name string, h FunctionCallHandler, opts ...Regi
 	// tool later does not release a resource something else may still be using.
 	b.recordToolCleanup(item.cleanup)
 	b.handlersMu.Lock()
-	if b.handlers == nil {
-		b.handlers = make(map[string]registryItem)
-	}
-	b.handlers[name] = item
+	b.setHandlerLocked(name, item)
 	// Registering by hand is the caller changing their mind about a handler they
 	// removed, so the removal stops being held against the toolset.
 	delete(b.unregisteredByHand, name)
@@ -1258,7 +1256,7 @@ func (b *Base) RegisterFunction(name string, h FunctionCallHandler, opts ...Regi
 func (b *Base) UnregisterFunction(name string) bool {
 	b.handlersMu.Lock()
 	_, ok := b.handlers[name]
-	delete(b.handlers, name)
+	b.deleteHandlerLocked(name)
 	if b.unregisteredByHand == nil {
 		b.unregisteredByHand = make(map[string]bool)
 	}
@@ -2005,18 +2003,15 @@ func (b *Base) runFunctionCalls(ctx context.Context, calls []frames.FunctionCall
 func (b *Base) trackFunctionCall(call *functionCall) {
 	call.ctx, call.cancel = context.WithCancel(b.callsCtx)
 	b.callsMu.Lock()
-	b.calls[call.toolCallID] = call
+	b.calls = append(b.calls, call)
 	b.callsMu.Unlock()
 }
 
-// untrackFunctionCall drops a call that has finished from the calls in flight.
-// Only if it is still this call: a cancellation may already have dropped it,
-// and the model may have called the same tool again since.
+// untrackFunctionCall drops a call that has finished from the calls in flight,
+// if a cancellation has not dropped it already.
 func (b *Base) untrackFunctionCall(call *functionCall) {
 	b.callsMu.Lock()
-	if b.calls[call.toolCallID] == call {
-		delete(b.calls, call.toolCallID)
-	}
+	b.calls = slices.DeleteFunc(b.calls, func(c *functionCall) bool { return c == call })
 	b.callsMu.Unlock()
 }
 
@@ -2319,13 +2314,12 @@ func (b *Base) settleCall(
 func (b *Base) handleInterruptions(ctx context.Context) {
 	b.handlersMu.RLock()
 	var names []string
-	for name, item := range b.handlers {
-		if item.cancelOnInterruption {
+	for _, name := range b.handlerOrder {
+		if b.handlers[name].cancelOnInterruption {
 			names = append(names, name)
 		}
 	}
 	b.handlersMu.RUnlock()
-	slices.Sort(names)
 	for _, name := range names {
 		b.cancelFunctionCallTasks(ctx, func(call *functionCall) bool {
 			return call.item.name == name
@@ -2406,21 +2400,18 @@ func (b *Base) cancelFunctionCallTasks(
 ) []frames.FunctionCallFromLLM {
 	b.callsMu.Lock()
 	var canceled []*functionCall
-	for id, call := range b.calls {
+	b.calls = slices.DeleteFunc(b.calls, func(call *functionCall) bool {
 		if !match(call) {
-			continue
+			return false
 		}
 		// Settled before canceling, so a handler that catches its cancellation
 		// and reports a result while unwinding cannot reopen a call the pipeline
 		// has stopped tracking.
 		call.settled = true
-		delete(b.calls, id)
 		canceled = append(canceled, call)
-	}
-	b.callsMu.Unlock()
-	slices.SortFunc(canceled, func(x, y *functionCall) int {
-		return strings.Compare(x.toolCallID, y.toolCallID)
+		return true
 	})
+	b.callsMu.Unlock()
 
 	items := make([]frames.FunctionCallFromLLM, 0, len(canceled))
 	for _, call := range canceled {

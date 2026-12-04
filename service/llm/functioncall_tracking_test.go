@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"runtime"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -152,6 +153,54 @@ func TestACallCanceledByTeardownIsSettled(t *testing.T) {
 		_ = p.Result(ctx, "too late", nil)
 		if got := logs.lines("WARN", "already finished", "call_1"); len(got) != 1 {
 			t.Errorf("warnings about the late result = %q, want one: the call was not settled", got)
+		}
+	})
+}
+
+// TestCallsInFlightAreKeptInTheOrderTheyStarted checks the calls in flight are
+// listed and canceled in the order they started, and that two calls sharing a
+// tool_call_id are both tracked.
+func TestCallsInFlightAreKeptInTheOrderTheyStarted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+		svc.RegisterFunction("wait", func(ctx context.Context, _ llm.FunctionCallParams) error {
+			tasks.Await(func() { <-ctx.Done() })
+			return ctx.Err()
+		})
+		canceled := make(chan []frames.FunctionCallFromLLM, 1)
+		svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.FunctionCallFromLLM) { canceled <- calls })
+
+		ctx := context.Background()
+		if err := svc.Setup(ctx, processor.Setup{}); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = svc.Cleanup(ctx) }()
+		convo := frames.NewLLMContext("")
+		for _, id := range []string{"call_b", "call_a", "call_a"} {
+			if err := svc.RunFunctionCalls(ctx, []frames.FunctionCallFromLLM{
+				{FunctionName: "wait", ToolCallID: id, Arguments: json.RawMessage(`{}`), Context: convo},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		synctest.Wait()
+
+		var running []string
+		for _, c := range svc.RunningFunctionCalls() {
+			running = append(running, c.ToolCallID)
+		}
+		if want := []string{"call_b", "call_a", "call_a"}; !slices.Equal(running, want) {
+			t.Errorf("running = %v, want %v", running, want)
+		}
+		if err := svc.ProcessFrame(ctx, frames.NewInterruptionFrame(), processor.Downstream); err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, c := range <-canceled {
+			ids = append(ids, c.ToolCallID)
+		}
+		if want := []string{"call_b", "call_a", "call_a"}; !slices.Equal(ids, want) {
+			t.Errorf("canceled = %v, want %v", ids, want)
 		}
 	})
 }

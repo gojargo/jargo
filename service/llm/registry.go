@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"time"
 	"unsafe"
 
@@ -139,7 +140,7 @@ func (b *Base) registerToolHandler(ctx context.Context, t frames.Tool) {
 		// Marked as the toolset's, so a later sync that stops advertising the tool
 		// takes its handler away too.
 		item.fromToolset = true
-		b.handlers[t.Name] = item
+		b.setHandlerLocked(t.Name, item)
 	}
 	b.handlersMu.Unlock()
 
@@ -232,7 +233,30 @@ func (b *Base) dropUnadvertisedToolHandlers(advertised map[string]bool) {
 	defer b.handlersMu.Unlock()
 	for name, item := range b.handlers {
 		if item.fromToolset && !advertised[name] {
-			delete(b.handlers, name)
+			b.deleteHandlerLocked(name)
 		}
 	}
+}
+
+// setHandlerLocked registers item under name. A name registered for the first
+// time goes last in the registration order; one registered again keeps its
+// place. Call it with handlersMu held.
+func (b *Base) setHandlerLocked(name string, item registryItem) {
+	if b.handlers == nil {
+		b.handlers = make(map[string]registryItem)
+	}
+	if _, ok := b.handlers[name]; !ok {
+		b.handlerOrder = append(b.handlerOrder, name)
+	}
+	b.handlers[name] = item
+}
+
+// deleteHandlerLocked removes the handler registered under name, if any. Call
+// it with handlersMu held.
+func (b *Base) deleteHandlerLocked(name string) {
+	if _, ok := b.handlers[name]; !ok {
+		return
+	}
+	delete(b.handlers, name)
+	b.handlerOrder = slices.DeleteFunc(b.handlerOrder, func(n string) bool { return n == name })
 }

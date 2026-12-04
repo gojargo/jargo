@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
@@ -545,7 +544,7 @@ func (b *Base) syncExtensionTools() {
 		if _, keep := wanted[stale]; keep {
 			continue
 		}
-		delete(b.handlers, stale)
+		b.deleteHandlerLocked(stale)
 		delete(b.extensionToolNames, stale)
 		delete(b.announcedExtensionToolNames, stale)
 		withdrawn = append(withdrawn, stale)
@@ -565,14 +564,11 @@ func (b *Base) syncExtensionTools() {
 				"service", b.Name(), "function", name)
 			continue
 		}
-		if b.handlers == nil {
-			b.handlers = make(map[string]registryItem)
-		}
-		b.handlers[name] = registryItem{
+		b.setHandlerLocked(name, registryItem{
 			name:                 name,
 			handler:              handler,
 			cancelOnInterruption: tool.cancelOnInterruption(),
-		}
+		})
 		if b.extensionToolNames == nil {
 			b.extensionToolNames = make(map[string]bool)
 			b.announcedExtensionToolNames = make(map[string]bool)
@@ -660,8 +656,8 @@ func (b *Base) isInternalExtensionTool(name string) bool {
 	return b.extensionToolNames[name] && !b.announcedExtensionToolNames[name]
 }
 
-// RunningFunctionCalls are the function calls in flight, ordered by
-// tool_call_id. It is for a tool handler that acts on calls in progress, such as
+// RunningFunctionCalls are the function calls in flight, in the order they
+// started. It is for a tool handler that acts on calls in progress, such as
 // an extension's cancel tool.
 func (b *Base) RunningFunctionCalls() []FunctionCallRunnerItem {
 	b.callsMu.Lock()
@@ -677,9 +673,6 @@ func (b *Base) RunningFunctionCalls() []FunctionCallRunnerItem {
 		})
 	}
 	b.callsMu.Unlock()
-	slices.SortFunc(running, func(x, y FunctionCallRunnerItem) int {
-		return strings.Compare(x.ToolCallID, y.ToolCallID)
-	})
 	return running
 }
 
