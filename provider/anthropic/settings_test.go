@@ -150,7 +150,8 @@ func TestEnablePromptCachingFrameTogglesCaching(t *testing.T) {
 	}
 	toggle := func(enable bool) {
 		t.Helper()
-		if err := svc.ProcessFrame(context.Background(), frames.NewLLMEnablePromptCachingFrame(enable), processor.Downstream); err != nil {
+		f := frames.NewLLMEnablePromptCachingFrame(enable)
+		if err := svc.ProcessFrame(context.Background(), f, processor.Downstream); err != nil {
 			t.Fatalf("ProcessFrame: %v", err)
 		}
 	}

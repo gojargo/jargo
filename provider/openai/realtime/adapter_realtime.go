@@ -66,7 +66,9 @@ func (*Adapter) IDForLLMSpecificMessages() string { return "openai-realtime" }
 // the API having one place for it. The tools are the conversation's own when it
 // advertises any, else the ones in opts.ServiceTools; the built-in tools ride
 // along with whichever set is in use, and are the set when there is neither.
-func (a *Adapter) LLMInvocationParams(ctx context.Context, convo *frames.LLMContext, opts adapter.Options) (Params, error) {
+func (a *Adapter) LLMInvocationParams(
+	ctx context.Context, convo *frames.LLMContext, opts adapter.Options,
+) (Params, error) {
 	items, fromContext, err := a.fromMessages(convo.System(), convo.MessagesFor(a.IDForLLMSpecificMessages()))
 	if err != nil {
 		return Params{}, err

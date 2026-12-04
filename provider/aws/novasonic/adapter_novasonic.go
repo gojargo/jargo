@@ -63,7 +63,9 @@ func (*Adapter) IDForLLMSpecificMessages() string { return "aws-nova-sonic" }
 // The tools are the conversation's own when it advertises any, else the ones in
 // opts.ServiceTools; the built-in tools ride along with whichever set is in
 // use, and are the set when there is neither.
-func (a *Adapter) LLMInvocationParams(ctx context.Context, convo *frames.LLMContext, opts adapter.Options) (Params, error) {
+func (a *Adapter) LLMInvocationParams(
+	ctx context.Context, convo *frames.LLMContext, opts adapter.Options,
+) (Params, error) {
 	history := a.fromMessages(convo.MessagesFor(a.IDForLLMSpecificMessages()))
 	tools := a.ToProviderToolsFormat(a.RealtimeSessionTools(convo.ToolsSchema(), opts.ServiceTools))
 	if tools == nil {
