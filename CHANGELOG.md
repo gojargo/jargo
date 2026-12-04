@@ -149,6 +149,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   used to record the removal anyway, so a tool advertised at the time and
   advertised again later carrying a handler never had that handler
   registered.
+- **The LLM service starts and stops before its extensions see the
+  lifecycle frame.** On a StartFrame the sequential call runner is created
+  and the configured tools are synced before any extension processes the
+  frame; on an EndFrame or CancelFrame the runner and the summary generation
+  are stopped first. Extensions used to see these frames first.
 - **Tool resources are released while the provider connection is still
   open.** The OpenAI Responses service over WebSocket, OpenAI realtime, xAI
   realtime and Gemini Live closed their connection before the tool cleanups

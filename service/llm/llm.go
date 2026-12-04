@@ -768,11 +768,16 @@ func (b *Base) Setup(ctx context.Context, s processor.Setup) error {
 }
 
 // start begins what the service runs for as long as the pipeline does: the
-// runner of sequential tool calls, for a service built to run them that way.
-func (b *Base) start() {
+// runner of sequential tool calls, for a service built to run them that way,
+// and the handlers of the tools it was configured with.
+func (b *Base) start(ctx context.Context) {
 	if !b.runInParallel {
 		b.createSequentialRunnerTask()
 	}
+	// A realtime service can run a tool it was configured with before the
+	// first conversation reaches it, so the handlers of its own tools are
+	// registered up front. Conversations re-sync them from then on.
+	b.SyncToolHandlers(ctx, frames.ToolsSchema{})
 }
 
 // stop ends what start began, and the summary generation in flight, when the
@@ -785,12 +790,14 @@ func (b *Base) stop(ctx context.Context) {
 }
 
 // handleLifecycle starts what the service runs for as long as the pipeline
-// does on the StartFrame, and stops it on the EndFrame or CancelFrame, before
-// the frame goes on.
+// does on the StartFrame, and stops it on the EndFrame or CancelFrame. It runs
+// before the extensions see the frame, so an extension processing a
+// StartFrame finds the service started, and one processing an EndFrame or a
+// CancelFrame finds it stopped.
 func (b *Base) handleLifecycle(ctx context.Context, f frames.Frame) {
 	switch f.(type) {
 	case *frames.StartFrame:
-		b.start()
+		b.start(ctx)
 	case *frames.EndFrame, *frames.CancelFrame:
 		b.stop(ctx)
 	}
@@ -1549,7 +1556,6 @@ func (b *Base) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.D
 		return err
 	}
 	b.handleExpressionMetadata(f)
-	b.handleLifecycle(ctx, f)
 	switch fr := f.(type) {
 	case *frames.LLMContextFrame:
 		// Before the generation starts, so the gate knows what this inference
@@ -1569,15 +1575,6 @@ func (b *Base) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.D
 	case *frames.UserTurnResponseCancelFrame:
 		b.handleUserTurnResponseCancel(ctx)
 		return b.PushFrame(ctx, f, dir)
-	case *frames.StartFrame:
-		// A realtime service can run a tool it was configured with before the
-		// first conversation reaches it, so the handlers of its own tools are
-		// registered up front. Conversations re-sync them from then on.
-		b.SyncToolHandlers(ctx, frames.ToolsSchema{})
-		if err := b.PushFrame(ctx, f, dir); err != nil {
-			return err
-		}
-		return nil
 	case *frames.LLMContextSummaryRequestFrame:
 		b.handleSummaryRequest(ctx, fr)
 		return nil
@@ -1602,13 +1599,15 @@ func (b *Base) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.D
 	}
 }
 
-// processIncoming has the service base handle a frame, then hands it to the
-// extensions, which are layers around the service: an incoming frame goes
-// through them from the outside in, before the service itself handles it.
+// processIncoming has the service base handle a frame, starting or stopping
+// the service on a lifecycle frame, then hands it to the extensions, which are
+// layers around the service: an incoming frame goes through them from the
+// outside in, before the service itself handles it.
 func (b *Base) processIncoming(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if err := b.Base.ProcessFrame(ctx, f, dir); err != nil {
 		return err
 	}
+	b.handleLifecycle(ctx, f)
 	return b.processThroughExtensions(ctx, f, dir)
 }
 

@@ -655,6 +655,47 @@ func TestASettingsUpdateBuildsAndAddsExtensionsWhileRunning(t *testing.T) {
 	})
 }
 
+// startWatcher records, in order, the service syncing its tools with it and it
+// processing a StartFrame.
+type startWatcher struct {
+	llm.BaseExtension
+	mu     sync.Mutex
+	events []string
+}
+
+func (w *startWatcher) BuiltinTools(map[string]llm.FunctionCallRegistryItem) []llm.ExtensionTool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.events = append(w.events, "tools")
+	return nil
+}
+
+func (w *startWatcher) ProcessFrame(_ context.Context, f frames.Frame, _ processor.Direction) error {
+	if _, ok := f.(*frames.StartFrame); ok {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.events = append(w.events, "start")
+	}
+	return nil
+}
+
+// The service starts before its extensions see the StartFrame: the tools it
+// was configured with are synced, which asks every extension for its tools,
+// by the time an extension processes the frame.
+func TestTheServiceStartsBeforeItsExtensionsSeeTheStartFrame(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		watcher := &startWatcher{}
+		runExtended(t, extendedService(t, watcher))
+
+		watcher.mu.Lock()
+		defer watcher.mu.Unlock()
+		at := slices.Index(watcher.events, "start")
+		if at < 1 || watcher.events[at-1] != "tools" || slices.Contains(watcher.events[at:], "tools") {
+			t.Errorf("events = %v, want the start's tool sync right before the StartFrame and none after", watcher.events)
+		}
+	})
+}
+
 // The turn-completion settings are gone, so an update naming one as plain data
 // leaves the turn-completion extension attached as it was.
 func TestAPlainDataTurnCompletionSettingLeavesTheExtensionAlone(t *testing.T) {
