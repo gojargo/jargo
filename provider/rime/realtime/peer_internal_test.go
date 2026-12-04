@@ -34,9 +34,15 @@ type object = map[string]any
 
 // peer is a local Prism protocol peer: it accepts the session's requests and
 // lets each test control the response events and the failures.
+//
+// It serves on a loop of its own, which a conversation under test runs on too:
+// Prism's answers then take their turn with the session's other work, rather
+// than landing between two of its steps.
 type peer struct {
 	t           *testing.T
 	server      *httptest.Server
+	loop        *tasks.Loop
+	manager     *tasks.Manager
 	unversioned bool
 	// refuseUpgrade, when set, answers an upgrade attempt with an HTTP refusal
 	// instead: it returns the status and the Retry-After header, or 0 to
@@ -72,11 +78,17 @@ func newPeer(t *testing.T, unversioned bool) *peer {
 		settings:    object{},
 		gates:       map[string]chan struct{}{},
 		refuse:      map[string]string{},
+		loop:        tasks.New(tasks.Config{}),
 	}
+	p.manager = tasks.NewManager(p.loop)
+	t.Cleanup(p.loop.Close)
 	p.server = httptest.NewServer(http.HandlerFunc(p.handle))
 	t.Cleanup(p.server.Close)
 	return p
 }
+
+// taskManager is a manager for a worker that runs on the peer's loop.
+func (p *peer) taskManager() *tasks.Manager { return tasks.NewManager(p.loop) }
 
 // endpoint is the peer's Prism endpoint.
 func (p *peer) endpoint() string {
@@ -107,11 +119,26 @@ func (p *peer) handle(w http.ResponseWriter, req *http.Request) {
 	p.conn, p.connCtx = conn, req.Context()
 	p.mu.Unlock()
 	defer func() { _ = conn.CloseNow() }()
+	serving := p.manager.CreateTask(req.Context(), "peer", func(ctx context.Context) { p.serve(ctx, conn) })
+	_ = serving.Wait(context.Background())
+}
+
+// serve reads the session's requests on the peer's loop, each handled by a task
+// of its own.
+func (p *peer) serve(ctx context.Context, conn *websocket.Conn) {
 	p.emit("session.created", object{"session": object{"id": "session-1"}})
-	var handlers sync.WaitGroup
-	defer handlers.Wait()
+	var handlers []*tasks.Task
+	defer func() {
+		for _, handler := range handlers {
+			_ = handler.Wait(context.Background())
+		}
+	}()
 	for {
-		_, data, err := conn.Read(req.Context())
+		var (
+			data []byte
+			err  error
+		)
+		tasks.Await(func() { _, data, err = conn.Read(ctx) })
 		if err != nil {
 			return
 		}
@@ -123,18 +150,23 @@ func (p *peer) handle(w http.ResponseWriter, req *http.Request) {
 		p.events = append(p.events, event)
 		gate, gated := p.gates[event["type"].(string)]
 		p.mu.Unlock()
-		if !gated {
-			p.handleRequest(event)
-			continue
-		}
 		// A gated request waits apart, and those after it go on.
-		handlers.Go(func() {
-			select {
-			case <-gate:
-				p.handleRequest(event)
-			case <-req.Context().Done():
+		handlers = append(handlers, p.manager.CreateTask(ctx, "peer request", func(ctx context.Context) {
+			if gated {
+				open := false
+				tasks.Await(func() {
+					select {
+					case <-gate:
+						open = true
+					case <-ctx.Done():
+					}
+				})
+				if !open {
+					return
+				}
 			}
-		})
+			p.handleRequest(event)
+		}))
 	}
 }
 
@@ -153,9 +185,11 @@ func (p *peer) emit(kind string, body object) {
 	if conn == nil {
 		return
 	}
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
-	_ = conn.Write(ctx, websocket.MessageText, data)
+	tasks.Await(func() {
+		p.writeMu.Lock()
+		defer p.writeMu.Unlock()
+		_ = conn.Write(ctx, websocket.MessageText, data)
+	})
 }
 
 // closeSocket closes the connection the way a server going away does.
@@ -737,7 +771,7 @@ func converse(t *testing.T, o harnessOptions) *harness {
 	h.down = newCapture(processor.Downstream)
 	h.worker = pipeline.NewWorker(pipeline.New(
 		h.up, pair.User(), h.svc, h.upAfter, h.output, h.down, pair.Assistant(),
-	), pipeline.WorkerConfig{Params: o.params})
+	), pipeline.WorkerConfig{Params: o.params, TaskManager: h.peer.taskManager()})
 	started := make(chan struct{})
 	event.On(&h.worker.Registry, pipeline.EventPipelineStarted, func(context.Context, *frames.StartFrame) {
 		close(started)

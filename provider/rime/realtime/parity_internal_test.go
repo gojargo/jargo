@@ -176,7 +176,7 @@ func TestStartupHTTPRefusalPolicy(t *testing.T) {
 				c.Startup = StartupParams{RetryInterval: new(time.Duration(0)), TotalTimeout: 2 * time.Second}
 			})
 			svc.shutdownTimeout = 100 * time.Millisecond
-			up := runService(t, svc, 150*time.Millisecond, frames.NewLLMContextFrame(frames.NewLLMContext("")))
+			up := runService(t, p, svc, 150*time.Millisecond, frames.NewLLMContextFrame(frames.NewLLMContext("")))
 			want := 2
 			if status == 401 {
 				want = 1
@@ -487,7 +487,7 @@ func TestStartupRetryExhaustionAndDiagnostics(t *testing.T) {
 				}
 			})
 			svc.shutdownTimeout = 100 * time.Millisecond
-			up := runService(t, svc, 120*time.Millisecond, frames.NewLLMContextFrame(frames.NewLLMContext("")))
+			up := runService(t, p, svc, 120*time.Millisecond, frames.NewLLMContextFrame(frames.NewLLMContext("")))
 			attempts := p.attemptTimes()
 			if len(attempts) != 2 {
 				t.Fatalf("%d attempts, want 2", len(attempts))
