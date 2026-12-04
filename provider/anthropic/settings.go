@@ -55,7 +55,7 @@ func newLLMSettings(cfg Config) *LLMSettings {
 	if cfg.TopK != nil {
 		s.TopK = settings.Set(int(*cfg.TopK))
 	}
-	s.EnablePromptCaching = settings.Set(true)
+	s.EnablePromptCaching = settings.Set(false)
 	if cfg.EnablePromptCaching != nil {
 		s.EnablePromptCaching = settings.Set(*cfg.EnablePromptCaching)
 	}
@@ -134,7 +134,7 @@ func (s *LLMService) requestSettings() requestSettings {
 			rs.thinking, rs.thinkingSet = thinkingParam(t)
 		}
 		rs.effort = l.Effort.Or("")
-		rs.cachePrompt = l.EnablePromptCaching.Or(true)
+		rs.cachePrompt = l.EnablePromptCaching.Or(false)
 		rs.systemPromptCacheTTL = l.SystemPromptCacheTTL.Or("")
 		rs.extra = maps.Clone(l.Extra)
 	})

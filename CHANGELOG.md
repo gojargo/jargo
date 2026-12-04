@@ -45,6 +45,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Anthropic** leaves prompt caching off unless `Config.EnablePromptCaching`
+  turns it on, as the setting's default is off. It used to cache whenever
+  the field was unset; set it to `true` to keep that.
 - **Breaking:** `flows.NodeFunction` is renamed `flows.FunctionSchema`. The
   type describes global functions as well as a node's, and the new name is
   the one the concept goes by elsewhere.

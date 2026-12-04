@@ -103,15 +103,15 @@ func TestExtraWinsOverASamplingSettingKeyByKey(t *testing.T) {
 // built, defaults filled in.
 func TestSettingsStartFromTheConfig(t *testing.T) {
 	s := newLLMSettings(Config{})
-	if s.Model.Or("") == "" || s.MaxTokens.Or(0) != defaultMaxTokens || !s.EnablePromptCaching.Or(false) {
-		t.Errorf("settings = %+v, want the default model, token bound and prompt caching", s)
+	if s.Model.Or("") == "" || s.MaxTokens.Or(0) != defaultMaxTokens || s.EnablePromptCaching.Or(true) {
+		t.Errorf("settings = %+v, want the default model, token bound and no prompt caching", s)
 	}
-	off, topK := false, int64(5)
+	on, topK := true, int64(5)
 	s = newLLMSettings(Config{
-		Model: "m", MaxTokens: 9, TopK: &topK, EnablePromptCaching: &off,
+		Model: "m", MaxTokens: 9, TopK: &topK, EnablePromptCaching: &on,
 		SystemPromptCacheTTL: "1h", Effort: "high", Extra: map[string]any{"x": 1},
 	})
-	if s.Model.Or("") != "m" || s.MaxTokens.Or(0) != 9 || s.TopK.Or(0) != 5 || s.EnablePromptCaching.Or(true) ||
+	if s.Model.Or("") != "m" || s.MaxTokens.Or(0) != 9 || s.TopK.Or(0) != 5 || !s.EnablePromptCaching.Or(false) ||
 		s.SystemPromptCacheTTL.Or("") != "1h" || s.Effort.Or("") != "high" || s.Extra["x"] != 1 {
 		t.Errorf("settings = %+v, want them seeded from the config", s)
 	}
