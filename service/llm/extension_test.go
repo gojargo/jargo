@@ -445,10 +445,10 @@ type companion struct {
 	handler llm.FunctionCallHandler
 }
 
-func (c *companion) BuiltinTools(registered map[string]llm.FunctionCallRegistryItem) []llm.ExtensionTool {
+func (c *companion) BuiltinTools(registered llm.FunctionCallRegistry) []llm.ExtensionTool {
 	async := false
 	var tools []llm.ExtensionTool
-	for name := range registered {
+	for name := range registered.All() {
 		if len(name) >= 2 && name[:2] == "go" {
 			tools = append(tools, llm.ExtensionTool{
 				Schema: frames.Tool{
@@ -508,7 +508,7 @@ func TestAnExtensionsToolsAreAdvertisedAndWithdrawnWithTheRegistry(t *testing.T)
 // helperTool is an extension that adds a built-in tool named "helper".
 type helperTool struct{ llm.BaseExtension }
 
-func (*helperTool) BuiltinTools(map[string]llm.FunctionCallRegistryItem) []llm.ExtensionTool {
+func (*helperTool) BuiltinTools(llm.FunctionCallRegistry) []llm.ExtensionTool {
 	return []llm.ExtensionTool{{Schema: frames.Tool{Name: "helper", Handler: llm.FunctionCallHandler(noop)}}}
 }
 
@@ -539,7 +539,7 @@ type announcing struct {
 	handler llm.FunctionCallHandler
 }
 
-func (a *announcing) BuiltinTools(map[string]llm.FunctionCallRegistryItem) []llm.ExtensionTool {
+func (a *announcing) BuiltinTools(llm.FunctionCallRegistry) []llm.ExtensionTool {
 	tool := func(name string) frames.Tool {
 		return frames.Tool{Name: name, Parameters: json.RawMessage(`{"type":"object"}`), Handler: a.handler}
 	}
@@ -663,7 +663,7 @@ type startWatcher struct {
 	events []string
 }
 
-func (w *startWatcher) BuiltinTools(map[string]llm.FunctionCallRegistryItem) []llm.ExtensionTool {
+func (w *startWatcher) BuiltinTools(llm.FunctionCallRegistry) []llm.ExtensionTool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.events = append(w.events, "tools")

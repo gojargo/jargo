@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -67,6 +68,34 @@ type FunctionCallRegistryItem struct {
 	// carried it, which is dropped again once the tool stops being advertised.
 	AutoRegistered bool
 }
+
+// FunctionCallRegistry is the registry as an extension's BuiltinTools sees it:
+// the registered tools by name, in the order they were registered. The empty
+// name keys a catch-all handler.
+type FunctionCallRegistry struct {
+	names []string
+	items map[string]FunctionCallRegistryItem
+}
+
+// Get returns the tool registered under name, and whether there is one.
+func (r FunctionCallRegistry) Get(name string) (FunctionCallRegistryItem, bool) {
+	item, ok := r.items[name]
+	return item, ok
+}
+
+// All yields the registered tools by name, in the order they were registered.
+func (r FunctionCallRegistry) All() iter.Seq2[string, FunctionCallRegistryItem] {
+	return func(yield func(string, FunctionCallRegistryItem) bool) {
+		for _, name := range r.names {
+			if !yield(name, r.items[name]) {
+				return
+			}
+		}
+	}
+}
+
+// Len is how many tools are registered.
+func (r FunctionCallRegistry) Len() int { return len(r.names) }
 
 // registryView is the registry entry as an extension sees it.
 func registryView(item registryItem) FunctionCallRegistryItem {
@@ -511,12 +540,15 @@ func sameEntry(a, b any) bool {
 }
 
 // registeredTools is the registry as the extensions see it.
-func (b *Base) registeredTools() map[string]FunctionCallRegistryItem {
+func (b *Base) registeredTools() FunctionCallRegistry {
 	b.handlersMu.RLock()
 	defer b.handlersMu.RUnlock()
-	registered := make(map[string]FunctionCallRegistryItem, len(b.handlers))
+	registered := FunctionCallRegistry{
+		names: slices.Clone(b.handlerOrder),
+		items: make(map[string]FunctionCallRegistryItem, len(b.handlers)),
+	}
 	for name, item := range b.handlers {
-		registered[name] = registryView(item)
+		registered.items[name] = registryView(item)
 	}
 	return registered
 }

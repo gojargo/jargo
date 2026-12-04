@@ -124,12 +124,12 @@ type Extension interface {
 	// composes it.
 	SystemInstruction() string
 	// BuiltinTools are the tools the extension adds, given the tools registered
-	// with the service by name, the extensions' own included; the empty name
-	// keys a catch-all handler. It is called whenever the service syncs its
+	// with the service, the extensions' own included, in the order they were
+	// registered; the empty name keys a catch-all handler. It is called whenever the service syncs its
 	// registered tools, before an inference; the service advertises what is
 	// returned and withdraws what no longer is. SystemInstruction is read after
 	// it, so an instruction can describe the tools.
-	BuiltinTools(registered map[string]FunctionCallRegistryItem) []ExtensionTool
+	BuiltinTools(registered FunctionCallRegistry) []ExtensionTool
 	// Setup sets the extension up, as the service it extends is set up.
 	Setup(ctx context.Context, s processor.Setup) error
 	// Cleanup releases what the extension holds, as the service is cleaned up.
@@ -199,7 +199,7 @@ func (e *BaseExtension) Order() int { return 0 }
 func (e *BaseExtension) SystemInstruction() string { return "" }
 
 // BuiltinTools implements Extension: none by default.
-func (e *BaseExtension) BuiltinTools(map[string]FunctionCallRegistryItem) []ExtensionTool {
+func (e *BaseExtension) BuiltinTools(FunctionCallRegistry) []ExtensionTool {
 	return nil
 }
 

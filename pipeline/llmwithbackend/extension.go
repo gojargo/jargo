@@ -46,6 +46,6 @@ func (e *BackendPairingLLMExtension) SystemInstruction() string { return e.instr
 
 // BuiltinTools implements llm.Extension: the delegation tools, whatever is
 // registered.
-func (e *BackendPairingLLMExtension) BuiltinTools(map[string]llm.FunctionCallRegistryItem) []llm.ExtensionTool {
+func (e *BackendPairingLLMExtension) BuiltinTools(llm.FunctionCallRegistry) []llm.ExtensionTool {
 	return e.tools
 }

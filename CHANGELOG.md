@@ -149,6 +149,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   used to record the removal anyway, so a tool advertised at the time and
   advertised again later carrying a handler never had that handler
   registered.
+- **Breaking: `Extension.BuiltinTools` receives an `llm.FunctionCallRegistry`**
+  instead of a map: the registered tools by name (`Get`) and in the order
+  they were registered (`All`). Cancel tools now come in the order the tools
+  they cancel were registered rather than by name.
 - **Breaking: `llm.New` panics on a misconfigured extension in the
   settings** (two of the same type, or an entry that is not an LLM
   extension), so the application stops at startup instead of running with

@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -34,7 +35,7 @@ func syncAdvertised(svc *Base, tools ...frames.Tool) {
 // registered reads the entry for name, failing the test when there is none.
 func registered(t *testing.T, svc *Base, name string) FunctionCallRegistryItem {
 	t.Helper()
-	item, ok := svc.registeredTools()[name]
+	item, ok := svc.registeredTools().Get(name)
 	if !ok {
 		t.Fatalf("%q is not registered", name)
 	}
@@ -102,11 +103,30 @@ func TestTheCatchAllIsNotPruned(t *testing.T) {
 		syncAdvertised(svc, carryingTool("get_current_weather"))
 
 		tools := svc.registeredTools()
-		if _, ok := tools[catchAllFunction]; !ok {
+		if _, ok := tools.Get(catchAllFunction); !ok {
 			t.Error("the catch-all was pruned along with the toolset's handlers")
 		}
-		if _, ok := tools["end_call"]; ok {
+		if _, ok := tools.Get("end_call"); ok {
 			t.Error("end_call is no longer advertised, so its handler should have been pruned")
 		}
 	})
+}
+
+// The cancel tools come in the order the tools they cancel were registered.
+func TestCancelToolsComeInRegistrationOrder(t *testing.T) {
+	svc := New("FakeLLM", generatorFunc(func(context.Context, *frames.LLMContext, Emit) error { return nil }))
+	for _, name := range []string{"zeta", "alpha", "mid"} {
+		if err := svc.RegisterFunction(name, func(context.Context, FunctionCallParams) error { return nil },
+			WithCancelOnInterruption(false), WithCancellableByLLM(true)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var names []string
+	for _, tool := range NewAsyncToolExtension().BuiltinTools(svc.registeredTools()) {
+		names = append(names, tool.Schema.Name)
+	}
+	want := []string{CancelToolName("zeta"), CancelToolName("alpha"), CancelToolName("mid")}
+	if !slices.Equal(names, want) {
+		t.Errorf("cancel tools = %v, want %v", names, want)
+	}
 }
