@@ -35,6 +35,7 @@ import (
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/wsutil"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport/wsclient"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
 	"github.com/gojargo/jargo/workers"
@@ -608,6 +609,10 @@ func (e *handshakeTimeoutError) Error() string {
 // the persona answers the bot on its own from the sink. A session builds it,
 // with the params its scenario asks for.
 type Client struct {
+	// taskManager runs the client's pipeline on the loop of the session it
+	// belongs to, or is nil for a pipeline on a loop of its own.
+	taskManager *tasks.Manager
+
 	botURL        string
 	stream        *EventStream
 	trace         *Trace
@@ -653,11 +658,11 @@ type Client struct {
 	// connected is set once the connection to the bot is open.
 	connected atomic.Bool
 
-	// handshakeOver is closed once the handshake is over: by the bot's
+	// handshakeOver is set once the handshake is over: by the bot's
 	// bot-ready, or by the bot refusing or closing the connection first, which
 	// leaves refusal set. Handshake waits on it.
 	mu            sync.Mutex
-	handshakeOver chan struct{}
+	handshakeOver tasks.Event
 	refusal       *BotUnavailableError
 
 	nextID atomic.Uint64
@@ -688,7 +693,6 @@ func NewClient(
 		botSTT:        botSTT,
 		persona:       persona,
 		newBotVAD:     newSileroBotVAD,
-		handshakeOver: make(chan struct{}),
 	}
 	c.send = c.queueMessage
 	return c
@@ -737,7 +741,8 @@ func (c *Client) WaitForBot(ctx context.Context) error {
 	)
 	for time.Now().Before(deadline) {
 		attemptCtx, cancel := context.WithDeadline(ctx, deadline)
-		conn, err := dialer.DialContext(attemptCtx, "tcp", addr)
+		var conn net.Conn
+		tasks.Await(func() { conn, err = dialer.DialContext(attemptCtx, "tcp", addr) })
 		cancel()
 		if err == nil {
 			_ = conn.Close()
@@ -777,6 +782,7 @@ func (c *Client) Start(ctx context.Context) error {
 			Params:              c.pipelineParams(),
 			EnableRTVI:          &noRTVI,
 			CancelOnIdleTimeout: &noIdleCancel,
+			TaskManager:         c.taskManager,
 		})
 
 	botConnection := []any{c.transport.Input(), c.transport.Output()}
@@ -877,16 +883,14 @@ func describeError(ef *frames.ErrorFrame) string {
 // timeout when bot-ready never comes.
 func (c *Client) Handshake(ctx context.Context) error {
 	// The transport sends client-ready on connect and fires its bot-ready
-	// event when the bot answers; the handler closes handshakeOver.
+	// event when the bot answers; the handler sets handshakeOver.
 	timeout := c.sessionParams.BotReadyTimeout
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case <-c.handshakeOver:
-	case <-timer.C:
+	over, err := c.handshakeOver.WaitFor(ctx, tasks.Current(), timeout)
+	if err != nil {
+		return err
+	}
+	if !over {
 		return &handshakeTimeoutError{timeout: timeout}
-	case <-ctx.Done():
-		return ctx.Err()
 	}
 	c.mu.Lock()
 	refusal := c.refusal
@@ -942,12 +946,16 @@ func (c *Client) Stop(ctx context.Context) {
 	c.worker.StopWhenDone()
 	timer := time.NewTimer(stopTimeout)
 	defer timer.Stop()
-	select {
-	case <-c.runDone:
-	case <-timer.C:
-		c.worker.Cancel(context.WithoutCancel(ctx), "eval client stop timed out")
-		<-c.runDone
-	}
+	// The pipeline winds down on the loop this may hold, so the wait lets go
+	// of it.
+	tasks.Await(func() {
+		select {
+		case <-c.runDone:
+		case <-timer.C:
+			c.worker.Cancel(context.WithoutCancel(ctx), "eval client stop timed out")
+			<-c.runDone
+		}
+	})
 }
 
 // Send sends an RTVI client message to the bot through the transport pipeline.
@@ -1142,28 +1150,22 @@ func (c *Client) checkAudioSupport(caps *capabilities.BotCapabilities) {
 func (c *Client) refuse(kind, reason string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	select {
-	case <-c.handshakeOver:
+	if c.handshakeOver.IsSet() {
 		return
-	default:
 	}
 	c.refusal = &BotUnavailableError{Kind: kind, Reason: reason}
 	// A bot can greet as the run is torn down; the persona must not answer it.
 	if c.persona != nil {
 		c.persona.HangUp()
 	}
-	close(c.handshakeOver)
+	c.handshakeOver.Set()
 }
 
 // endHandshake ends the handshake, unless it is already over.
 func (c *Client) endHandshake() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	select {
-	case <-c.handshakeOver:
-	default:
-		close(c.handshakeOver)
-	}
+	c.handshakeOver.Set()
 }
 
 // connectionFlags is what this connection asks of the bot: skip_tts in text
@@ -1393,7 +1395,11 @@ func (c *Client) writeRecording() {
 	if c.recorder == nil || path == "" || !c.recorder.HasAudio() {
 		return
 	}
-	written, err := c.recorder.Write(path)
+	var (
+		written bool
+		err     error
+	)
+	tasks.Await(func() { written, err = c.recorder.Write(path) })
 	if err != nil {
 		slog.Warn("eval: could not save the recording", "path", path, "err", err)
 		return
