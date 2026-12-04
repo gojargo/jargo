@@ -22,6 +22,7 @@ import (
 	"github.com/gojargo/jargo/internal/ordered"
 	"github.com/gojargo/jargo/internal/security"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // fenced matches the markdown code fences a judge model wraps its JSON in when
@@ -717,9 +718,13 @@ func criteriaObject(criteria []Criterion) ordered.Object {
 // Close releases what the judge holds open; the session calls it when the run
 // ends.
 func (j *ClassifierJudge) Close(ctx context.Context) error {
-	// A question still setting the classifier up finishes first.
-	j.setupOnce.Do(func() {})
-	return j.classifier.Cleanup(ctx)
+	var err error
+	tasks.Await(func() {
+		// A question still setting the classifier up finishes first.
+		j.setupOnce.Do(func() {})
+		err = j.classifier.Cleanup(ctx)
+	})
+	return err
 }
 
 func (j *ClassifierJudge) cached(key string) (JudgeVerdict, bool) {
@@ -754,13 +759,15 @@ func (j *ClassifierJudge) needsReason(v JudgeVerdict) bool {
 
 // askTwice is the classifier's answer, asked once more if it failed.
 func askTwice[R any](ctx context.Context, j *ClassifierJudge, ask func() (R, error)) (R, error) {
-	j.setup(ctx)
+	// The judge is asked from the run, a task of its session's loop, and waits
+	// on its model off that loop.
+	tasks.Await(func() { j.setup(ctx) })
 	var (
 		answers R
 		err     error
 	)
 	for attempt := 1; attempt <= 2; attempt++ {
-		answers, err = ask()
+		tasks.Await(func() { answers, err = ask() })
 		if err == nil {
 			slog.DebugContext(ctx, "eval: judge answered", "answers", answers)
 			return answers, nil
@@ -1305,10 +1312,16 @@ func (e *explainer) ask(
 
 	callCtx, cancel := context.WithTimeout(ctx, explainerTimeout)
 	defer cancel()
-	response, err := e.inf.RunInference(callCtx, convo, llm.InferenceOptions{
-		MaxTokens:         maxTokens,
-		SystemInstruction: explainSystemInstruction,
-		ResponseSchema:    schema,
+	var (
+		response string
+		err      error
+	)
+	tasks.Await(func() {
+		response, err = e.inf.RunInference(callCtx, convo, llm.InferenceOptions{
+			MaxTokens:         maxTokens,
+			SystemInstruction: explainSystemInstruction,
+			ResponseSchema:    schema,
+		})
 	})
 	if err != nil {
 		slog.ErrorContext(ctx, "eval: explainer call failed", "error", err)

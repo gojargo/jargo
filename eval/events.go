@@ -484,14 +484,21 @@ func (s *EventStream) NextAny(ctx context.Context, deadline time.Time) (map[stri
 			return nil, ErrTimeout
 		}
 		timer := time.NewTimer(remaining)
-		select {
-		case <-ch:
-			timer.Stop()
-		case <-timer.C:
-			return nil, ErrTimeout
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, ctx.Err()
+		var err error
+		// The run waits here on its session's loop for what the client's
+		// pipeline reports, so it waits off the loop.
+		tasks.Await(func() {
+			select {
+			case <-ch:
+			case <-timer.C:
+				err = ErrTimeout
+			case <-ctx.Done():
+				err = ctx.Err()
+			}
+		})
+		timer.Stop()
+		if err != nil {
+			return nil, err
 		}
 	}
 }

@@ -94,6 +94,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Eval runs** run on one loop with the client's pipeline: the session is a
+  task of the loop the client's worker runs on, and its waits (the
+  handshake, the bot's events, the judge, stopping) let go of it. Between
+  `bot-ready` and the driver registering the persona's `end_call`, the
+  persona can no longer answer the bot, so a simulation whose persona ends
+  the call at once no longer loses the call's end and runs to its time limit.
 - **Websocket server, websocket client and WebRTC outputs** send what they
   send as a call ends (the serializer's hang-up, the disconnect) before the
   EndFrame or CancelFrame goes on downstream. Sent after it, the pipeline could

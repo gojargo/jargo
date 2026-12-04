@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/event"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // The eval session: one conversation with a bot, driven to a result.
@@ -174,7 +175,34 @@ func (*Session[R]) scenarioSession() {}
 // that never becomes ready a <bot-ready> failure, and a harness that fails
 // mid-run an <error> or <harness> one, scored against the turn it interrupted.
 // Only ctx ending is returned as an error.
+//
+// The run is one task on a loop of its own, which the client's pipeline runs
+// on too: the run and the pipeline take turns, so between two waits the run
+// does what it does without the pipeline acting meanwhile.
 func (s *Session[R]) Run(ctx context.Context) (R, error) {
+	loop := tasks.New(tasks.Config{})
+	defer loop.Close()
+	manager := tasks.NewManager(loop)
+	s.client.taskManager = manager
+	var (
+		result R
+		err    error
+		ran    bool
+	)
+	run := manager.CreateTask(ctx, "eval session", func(ctx context.Context) {
+		ran = true
+		result, err = s.run(ctx)
+	})
+	// The run answers ctx ending itself, so it is waited out whatever ctx does.
+	_ = run.Wait(context.WithoutCancel(ctx))
+	if !ran {
+		return result, ctx.Err()
+	}
+	return result, err
+}
+
+// run is Run's body, a task on the session's loop.
+func (s *Session[R]) run(ctx context.Context) (R, error) {
 	started := time.Now()
 	s.trace.Start()
 	s.trace.Log(fmt.Sprintf("run: %s %q -> %s", s.kind, s.name, s.botURL))
