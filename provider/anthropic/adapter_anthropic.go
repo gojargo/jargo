@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -56,10 +57,23 @@ func (*Adapter) IDForLLMSpecificMessages() string { return "anthropic" }
 // neither a system nor a developer input role either, so a message in one of
 // those roles enters as the user.
 func (a *Adapter) LLMInvocationParams(
-	_ context.Context, convo *frames.LLMContext, opts adapter.Options,
+	ctx context.Context, convo *frames.LLMContext, opts adapter.Options,
 ) (Params, error) {
+	if err := a.PrepareFileContent(ctx, a, convo); err != nil {
+		return Params{}, err
+	}
 	return a.invocationParams(convo, opts)
 }
+
+// SupportsFileURL reports whether Anthropic fetches url itself: it fetches
+// image and PDF URLs over http(s), and every other file must be inlined.
+func (*Adapter) SupportsFileURL(url, mimeType string) bool {
+	return (strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://")) &&
+		(strings.HasPrefix(mimeType, "image/") || mimeType == mimePDF)
+}
+
+// PrefersRawFileBytes reports false: files are inlined as base64.
+func (*Adapter) PrefersRawFileBytes() bool { return false }
 
 // invocationParams converts the conversation, reading the file content it
 // inlines from the resolver's caches and fetching nothing.
@@ -69,7 +83,7 @@ func (a *Adapter) invocationParams(convo *frames.LLMContext, opts adapter.Option
 		convo.MessagesFor(a.IDForLLMSpecificMessages()),
 	)
 
-	converted, err := toMessages(msgs)
+	converted, err := a.toMessages(msgs)
 	if err != nil {
 		return Params{}, err
 	}
@@ -151,10 +165,10 @@ func systemCacheControl(ttl string) sdk.CacheControlEphemeralParam {
 // A system or developer message enters as the user, which is the only input
 // role Anthropic offers besides the assistant. Consecutive messages of one role
 // are merged, because Anthropic requires the roles to alternate.
-func toMessages(msgs []frames.Message) ([]sdk.MessageParam, error) {
+func (a *Adapter) toMessages(msgs []frames.Message) ([]sdk.MessageParam, error) {
 	out := make([]sdk.MessageParam, 0, len(msgs))
 	for _, m := range msgs {
-		converted, send, err := toMessage(m)
+		converted, send, err := a.toMessage(m)
 		if err != nil {
 			if _, ok := errors.AsType[*adapter.ConversionError](err); ok {
 				return nil, err
@@ -171,7 +185,7 @@ func toMessages(msgs []frames.Message) ([]sdk.MessageParam, error) {
 
 // toMessage converts one message, reporting whether there is one to send: a
 // thought Anthropic cannot read is left out rather than sent as something else.
-func toMessage(m frames.Message) (sdk.MessageParam, bool, error) {
+func (a *Adapter) toMessage(m frames.Message) (sdk.MessageParam, bool, error) {
 	switch {
 	case m.IsLLMSpecific():
 		return nativeMessage(m)
@@ -185,28 +199,42 @@ func toMessage(m frames.Message) (sdk.MessageParam, bool, error) {
 		msg, err := toolCallMessage(m)
 		return msg, err == nil, err
 	case m.Role == frames.RoleAssistant:
-		return sdk.NewAssistantMessage(contentBlocks(m)...), true, nil
+		blocks, err := a.contentBlocks(m)
+		return sdk.NewAssistantMessage(blocks...), err == nil, err
 	default:
 		// A user message, and a system or developer message too: Anthropic has
 		// neither a system nor a developer input role, so all three enter as the
 		// user rather than being dropped.
-		return sdk.NewUserMessage(contentBlocks(m)...), true, nil
+		blocks, err := a.contentBlocks(m)
+		return sdk.NewUserMessage(blocks...), err == nil, err
 	}
 }
 
 // contentBlocks converts the content of a plain message: its text, or its list
-// of parts, an image becoming an image block.
+// of parts, an image becoming an image block and a PDF a document block.
 //
-// When the parts hold a single image, as a message built from one image frame
-// does, it is moved ahead of the text, which is where Anthropic recommends an
-// image goes.
-func contentBlocks(m frames.Message) []sdk.ContentBlockParamUnion {
+// When the parts hold a single image or document, as a message built from one
+// image or file frame does, it is moved ahead of the text, which is where
+// Anthropic recommends it goes.
+func (a *Adapter) contentBlocks(m frames.Message) ([]sdk.ContentBlockParamUnion, error) {
 	if len(m.Content) == 0 {
-		return []sdk.ContentBlockParamUnion{sdk.NewTextBlock(text(m.Text))}
+		return []sdk.ContentBlockParamUnion{sdk.NewTextBlock(text(m.Text))}, nil
 	}
 	blocks := make([]sdk.ContentBlockParamUnion, 0, len(m.Content))
 	for _, p := range m.Content {
 		switch p.Type {
+		case frames.ContentPartFileURL:
+			block, err := a.fileURLBlock(&p.File)
+			if err != nil {
+				return nil, err
+			}
+			blocks = append(blocks, block)
+		case frames.ContentPartFileBase64:
+			block, err := fileBase64Block(p.File.FileData, p.File.MIMEType)
+			if err != nil {
+				return nil, err
+			}
+			blocks = append(blocks, block)
 		case frames.ContentPartImageURL:
 			block, ok := imageBlock(p.ImageURL)
 			if !ok {
@@ -226,7 +254,46 @@ func contentBlocks(m frames.Message) []sdk.ContentBlockParamUnion {
 			blocks = append(blocks, sdk.NewTextBlock(text(p.Text)))
 		}
 	}
-	return imageBeforeText(blocks)
+	return imageBeforeText(blocks), nil
+}
+
+// mimePDF is the MIME type of a PDF, the one document type Anthropic reads.
+const mimePDF = "application/pdf"
+
+// errUnsupportedFile is a file of a type Anthropic does not take.
+var errUnsupportedFile = errors.New("unsupported 'file' MIME type") //nolint:gochecknoglobals // a sentinel error
+
+// fileURLBlock converts a file given by URL: passed through for Anthropic to
+// fetch (an image or a PDF over http(s)), inlined from the file resolver
+// otherwise.
+func (a *Adapter) fileURLBlock(f *frames.ContentFile) (sdk.ContentBlockParamUnion, error) {
+	resolved, err := a.InlinedFileContent(a, f)
+	if err != nil {
+		return sdk.ContentBlockParamUnion{}, err
+	}
+	if !resolved.PassThrough {
+		return fileBase64Block(resolved.DataURL, f.MIMEType)
+	}
+	// Only images and PDFs pass through, per SupportsFileURL.
+	if strings.HasPrefix(f.MIMEType, "image/") {
+		return sdk.NewImageBlock(sdk.URLImageSourceParam{URL: f.URL}), nil
+	}
+	return sdk.NewDocumentBlock(sdk.URLPDFSourceParam{URL: f.URL}), nil
+}
+
+// fileBase64Block converts a file inlined as a base64 data URL: an image
+// becomes an image block and a PDF a document block. Any other type is an
+// error rather than being dropped, which would leave the text that goes with it
+// referring to a file Anthropic never receives.
+func fileBase64Block(dataURL, mimeType string) (sdk.ContentBlockParamUnion, error) {
+	_, data, _ := strings.Cut(dataURL, ",")
+	switch {
+	case strings.HasPrefix(mimeType, "image/"):
+		return sdk.NewImageBlockBase64(mimeType, data), nil
+	case mimeType == mimePDF:
+		return sdk.NewDocumentBlock(sdk.Base64PDFSourceParam{Data: data}), nil
+	}
+	return sdk.ContentBlockParamUnion{}, fmt.Errorf("%w: %s", errUnsupportedFile, mimeType)
 }
 
 // imageBlock converts an image given by URL: a data URL carries the image
@@ -246,13 +313,13 @@ func imageBlock(url string) (sdk.ContentBlockParamUnion, bool) {
 	}
 }
 
-// imageBeforeText moves the only image among the blocks ahead of the first
-// text block.
+// imageBeforeText moves the only image or document among the blocks ahead of
+// the first text block.
 func imageBeforeText(blocks []sdk.ContentBlockParamUnion) []sdk.ContentBlockParamUnion {
 	image, firstText := -1, -1
 	for i, b := range blocks {
 		switch {
-		case b.OfImage != nil:
+		case b.OfImage != nil || b.OfDocument != nil:
 			if image >= 0 {
 				return blocks
 			}

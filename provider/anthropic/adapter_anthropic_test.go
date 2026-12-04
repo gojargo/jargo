@@ -295,7 +295,7 @@ func TestToMessagesBuildsToolTurns(t *testing.T) {
 		}},
 		{Role: frames.RoleAssistant, Text: "It is sunny."},
 	}
-	out, err := toMessages(msgs)
+	out, err := (&Adapter{}).toMessages(msgs)
 	if err != nil {
 		t.Fatalf("ToMessages: %v", err)
 	}
@@ -392,7 +392,7 @@ func TestCacheControlIsOffByRequest(t *testing.T) {
 // TestCacheControlDoesNotMutateTheSource checks the marking leaves the caller's
 // messages alone: the blocks are shared with whoever converted the conversation.
 func TestCacheControlDoesNotMutateTheSource(t *testing.T) {
-	msgs, err := toMessages([]frames.Message{{Role: frames.RoleUser, Text: "hello"}})
+	msgs, err := (&Adapter{}).toMessages([]frames.Message{{Role: frames.RoleUser, Text: "hello"}})
 	if err != nil {
 		t.Fatalf("ToMessages: %v", err)
 	}
