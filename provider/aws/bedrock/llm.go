@@ -670,9 +670,9 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 	if !ok {
 		return s.Base.ProcessFrame(ctx, f, dir)
 	}
-	// Only the processor bookkeeping runs: the LLM base would forward the frame,
-	// and it stops here.
-	if err := s.Base.Base.ProcessFrame(ctx, f, dir); err != nil {
+	// The LLM base processes it as it does every frame, extensions included,
+	// but does not forward it: it stops here.
+	if err := s.ProcessServiceFrame(ctx, f, dir); err != nil {
 		return err
 	}
 	slog.DebugContext(ctx, "setting enable prompt caching", "enable", fr.Enable, "service", s.Name())

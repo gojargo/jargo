@@ -158,6 +158,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   used to record the removal anyway, so a tool advertised at the time and
   advertised again later carrying a handler never had that handler
   registered.
+- **The LLM extensions see every frame a speech-to-speech service
+  processes.** OpenAI realtime, xAI realtime, Gemini Live, Nova Sonic and
+  Rime realtime handed the user's audio (and Gemini Live a toolset change,
+  Rime an image) to the processor base alone, so no extension saw them; the
+  Anthropic and Bedrock prompt-caching frame skipped the extensions the same
+  way. The new `llm.Base.ProcessServiceFrame` does what every LLM service
+  does with an incoming frame and forwards nothing; a service overriding
+  `ProcessFrame` calls it first, then handles and forwards the frame itself.
+  These services now answer a frame before passing it on, and xAI realtime
+  passes the user's audio on like the others.
 - **A direct function's tool carries its wrapper** (`DirectFunctionWrapper.Tool`
   sets `Handler` to the `*DirectFunctionWrapper`), so the service registers
   it as a direct function: advertised direct functions register before the

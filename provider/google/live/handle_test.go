@@ -365,10 +365,8 @@ func TestHandleSetupCompleteMarksReady(t *testing.T) {
 	}
 }
 
-// TestFramesTravelOnce covers what the service forwards. The LLM base forwards
-// what it handles, so a service pushing again would deliver two of every frame,
-// and describe itself to the pipeline twice with them. The input audio travels
-// on once, after the session has been sent it.
+// TestFramesTravelOnce covers what the service forwards: every frame once, the
+// input audio after the session has been sent it.
 func TestFramesTravelOnce(t *testing.T) {
 	t.Parallel()
 	s, sink, _ := newTestServiceBothWays(t)

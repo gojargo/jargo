@@ -433,33 +433,25 @@ func (s *LLMService) disconnect(ctx context.Context) {
 // ProcessFrame takes the conversation, the user's audio and appended messages,
 // and ends the session with the pipeline. Every frame travels on.
 func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
-	if in, ok := f.(frames.InputAudioFrame); ok && dir == processor.Downstream {
-		// Only the processor bookkeeping runs here: the LLM base would forward
-		// the frame ahead of the audio being sent.
-		if err := s.Base.Base.ProcessFrame(ctx, f, dir); err != nil {
-			return err
-		}
-		data := in.AudioData()
-		s.handleInputAudio(ctx, data.Audio, data.SampleRate)
-		return s.PushFrame(ctx, f, dir)
-	}
-	if err := s.Base.ProcessFrame(ctx, f, dir); err != nil {
+	if err := s.ProcessServiceFrame(ctx, f, dir); err != nil {
 		return err
 	}
 	switch fr := f.(type) {
 	case *frames.LLMContextFrame:
-		// The base holds a conversation back from a service generating
-		// continuously, so this is where it travels on.
 		if fr.Context != nil {
 			s.handleContext(ctx, fr.Context)
 		}
-		return s.PushFrame(ctx, f, dir)
+	case frames.InputAudioFrame:
+		if dir == processor.Downstream {
+			data := fr.AudioData()
+			s.handleInputAudio(ctx, data.Audio, data.SampleRate)
+		}
 	case *frames.LLMMessagesAppendFrame:
 		s.handleMessagesAppend(ctx, fr)
 	case *frames.EndFrame, *frames.CancelFrame:
 		s.teardown(ctx)
 	}
-	return nil
+	return s.PushFrame(ctx, f, dir)
 }
 
 // PushFrame pushes a frame, sending function call results to the session on

@@ -274,56 +274,48 @@ func (s *LLMService) Generate(context.Context, *frames.LLMContext, llm.Emit) err
 	return errNotGenerator
 }
 
-// ProcessFrame opens the session on StartFrame, forwards input audio to the
-// model, and tears the session down when the pipeline ends.
+// ProcessFrame hands every frame to the LLM base first, extensions included,
+// then sends the user's input to the model, answers the frames that steer the
+// session, and tears the session down when the pipeline ends. Every frame
+// travels on afterwards but the conversation and a toolset change. An EndFrame
+// arriving while the model answers is held until the answer is done.
 func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if end, ok := f.(*frames.EndFrame); ok && s.deferEnd(ctx, end) {
 		return nil
 	}
-	if in, ok := f.(frames.InputAudioFrame); ok && dir == processor.Downstream {
-		audio := in.AudioData()
-		// Only the processor bookkeeping runs here: the LLM base would forward
-		// the frame ahead of the audio being sent.
-		if err := s.Base.Base.ProcessFrame(ctx, f, dir); err != nil {
-			return err
-		}
-		s.sendAudio(ctx, audio.Audio, audio.SampleRate, audio.NumChannels)
-		return s.PushFrame(ctx, f, dir)
-	}
-	if _, ok := f.(*frames.LLMSetToolsFrame); ok {
-		// The Live API takes tools only at setup, and changing them while the
-		// session runs is not supported yet, so the frame stops here. Only the
-		// processor bookkeeping runs: the LLM base would forward it.
-		return s.Base.Base.ProcessFrame(ctx, f, dir)
-	}
-	if _, ok := f.(*frames.InterruptionFrame); ok {
-		// Before the interruption travels on, so whatever closes the response
-		// in progress reaches the processors after this one ahead of it.
-		s.handleInterruption(ctx)
-	}
-	if err := s.Base.ProcessFrame(ctx, f, dir); err != nil {
+	if err := s.ProcessServiceFrame(ctx, f, dir); err != nil {
 		return err
 	}
 	switch fr := f.(type) {
 	case *frames.LLMContextFrame:
 		// The conversation the session is part of: what it is seeded with, and
 		// the tool results it has gained since it was last reported. It stops
-		// here: the base holds a conversation back from a service generating
-		// continuously, and nothing past this service acts on it.
+		// here: nothing past this service acts on it.
 		if fr.Context != nil {
 			s.handleContext(ctx, fr.Context, dir)
 		}
 		return nil
+	case *frames.LLMSetToolsFrame:
+		// The Live API takes tools only at setup, and changing them while the
+		// session runs is not supported yet, so the frame stops here.
+		return nil
+	case frames.InputAudioFrame:
+		if dir == processor.Downstream {
+			audio := fr.AudioData()
+			s.sendAudio(ctx, audio.Audio, audio.SampleRate, audio.NumChannels)
+		}
+	case *frames.InterruptionFrame:
+		// Before the interruption travels on, so whatever closes the response
+		// in progress reaches the processors after this one ahead of it.
+		s.handleInterruption(ctx)
 	case *frames.LLMMessagesAppendFrame:
 		s.handleMessagesAppend(ctx, fr)
-		return nil
 	case *frames.EndFrame, *frames.CancelFrame:
 		s.stop(ctx)
-		return nil
 	default:
 		s.handleUserInput(ctx, f)
-		return nil
 	}
+	return s.PushFrame(ctx, f, dir)
 }
 
 // handleUserInput takes what the pipeline reports about the user: their turn

@@ -1652,45 +1652,64 @@ func (b *Base) settingsStore() any {
 }
 
 // ProcessFrame runs the generator on each LLMContextFrame and forwards other
-// frames untouched.
+// frames untouched, once the service has processed the frame as every LLM
+// service does (see ProcessServiceFrame).
 func (b *Base) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	if err := b.ProcessServiceFrame(ctx, f, dir); err != nil {
+		return err
+	}
+	switch fr := f.(type) {
+	case *frames.LLMContextFrame:
+		if b.continuousGeneration {
+			// The service is already generating, so a conversation arriving is
+			// not a prompt to run, and what it does with one is its own.
+			return nil
+		}
+		return b.run(ctx, fr.Context)
+	case *frames.LLMUpdateSettingsFrame:
+		// A service that takes the update over keeps it. Otherwise, once
+		// applied, the update goes on: a later service it also targets applies
+		// it in turn.
+		if _, ok := b.gen.(SettingsUpdateDeferrer); ok && fr.TargetsService(b.Self()) {
+			return nil
+		}
+		return b.PushFrame(ctx, f, dir)
+	default:
+		return b.PushFrame(ctx, f, dir)
+	}
+}
+
+// ProcessServiceFrame processes an incoming frame as every LLM service does,
+// and forwards nothing: a service overriding ProcessFrame calls it first, for
+// every frame, then does its own part and forwards what it forwards.
+//
+// The processor base sees the frame first, and the service starts or stops on
+// a lifecycle frame. Then the extensions get it, from the outside in, so each
+// has seen the frame before it filters anything produced in reaction to it.
+// Then the service handles what it handles for every provider: an
+// interruption, a canceled user turn response, a summary request, the output
+// configuration, a settings update meant for it (applied, or handed to a
+// SettingsUpdateDeferrer), the expression metadata, and on a conversation the
+// speculation it answers and the handlers its toolset carries.
+func (b *Base) ProcessServiceFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if err := b.processIncoming(ctx, f, dir); err != nil {
 		return err
 	}
 	b.handleExpressionMetadata(f)
 	switch fr := f.(type) {
-	case *frames.LLMContextFrame:
-		// Before the generation starts, so the gate knows what this inference
-		// answers before any of its frames arrive.
-		b.beginSpeculation(fr.Speculation)
-		if b.continuousGeneration {
-			// The service is already generating, so a conversation arriving is
-			// not a prompt to run. It still settles what the model may call, and
-			// what the service does with it beyond that is the service's own.
-			b.SyncToolHandlers(ctx, fr.Context.ToolsSchema())
-			return nil
-		}
-		return b.run(ctx, fr.Context)
 	case *frames.InterruptionFrame:
 		b.handleInterruptions(ctx)
-		return b.PushFrame(ctx, f, dir)
 	case *frames.UserTurnResponseCancelFrame:
 		b.handleUserTurnResponseCancel(ctx)
-		return b.PushFrame(ctx, f, dir)
 	case *frames.LLMContextSummaryRequestFrame:
 		b.handleSummaryRequest(ctx, fr)
-		return b.PushFrame(ctx, f, dir)
 	case *frames.LLMConfigureOutputFrame:
 		b.setSkipTTS(fr.SkipTTS)
-		return b.PushFrame(ctx, f, dir)
 	case *frames.LLMUpdateSettingsFrame:
 		if !fr.TargetsService(b.Self()) {
-			// Meant for another service; leave it untouched for that one.
-			return b.PushFrame(ctx, f, dir)
+			// Meant for another service; left untouched for that one.
+			return nil
 		}
-		// A service that takes the update over keeps it. Otherwise, once
-		// applied, the update goes on: a later service it also targets applies
-		// it in turn.
 		if deferrer, ok := b.gen.(SettingsUpdateDeferrer); ok {
 			deferrer.DeferSettingsUpdate(ctx, fr)
 			return nil
@@ -1698,10 +1717,18 @@ func (b *Base) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.D
 		if err := b.updateSettings(ctx, fr); err != nil {
 			b.PushError(ctx, "llm: settings update", err)
 		}
-		return b.PushFrame(ctx, f, dir)
-	default:
-		return b.PushFrame(ctx, f, dir)
+	case *frames.LLMContextFrame:
+		// Before the generation starts, so the gate knows what this inference
+		// answers before any of its frames arrive.
+		b.beginSpeculation(fr.Speculation)
+		// The conversation carries its current toolset on every inference, so
+		// this is the one place tool changes take effect: pick up the handler
+		// any advertised tool carries, and drop the ones for tools no longer
+		// advertised. A service generating continuously does not get a
+		// conversation per turn, so it also syncs on its own LLMSetToolsFrame.
+		b.SyncToolHandlers(ctx, fr.Context.ToolsSchema())
 	}
+	return nil
 }
 
 // processIncoming has the service base handle a frame, starting or stopping
@@ -1808,11 +1835,6 @@ func (b *Base) ServiceMetadataFrame() frames.ServiceMetadata {
 // context or the service carries tools and the generator supports them. It runs under the
 // process goroutine's context, so an interruption cancels the in-flight work.
 func (b *Base) run(ctx context.Context, convo *frames.LLMContext) error {
-	// The conversation carries its current toolset on every inference, so this is
-	// the one place tool changes take effect: pick up the handler any advertised
-	// tool carries, drop the ones for tools no longer advertised, and only then
-	// settle what this service adds on its own account.
-	b.SyncToolHandlers(ctx, convo.ToolsSchema())
 	// The tools this service implements itself go out on every request, so they
 	// are the toolset when the conversation advertises none of its own.
 	if len(convo.Tools()) > 0 || b.hasBuiltinTools() {

@@ -291,29 +291,39 @@ func (s *LLMService) enqueue(op operation) {
 // ProcessFrame queues the session's work without holding up audio and control
 // frames.
 //
-// Every frame but an image is forwarded by the LLM base, which handles it
-// first, so the work done here is the session's side of it.
+// The LLM base, extensions included, processes every frame first. Every frame
+// then travels on but the conversation, an image (reported as unsupported), and
+// a settings update meant for this service.
 func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	switch f.(type) {
-	case frames.InputImageFrame:
-		if err := s.Base.Base.ProcessFrame(ctx, f, dir); err != nil {
-			return err
-		}
-		s.PushError(ctx, "Prism does not support images or video", nil)
-		return nil
 	case *frames.EndFrame:
 		// Before the frame travels on, so what the drain produces precedes it.
 		s.stop(ctx)
 	case *frames.CancelFrame:
 		s.close(ctx)
 	}
-	if err := s.Base.ProcessFrame(ctx, f, dir); err != nil {
+	if err := s.ProcessServiceFrame(ctx, f, dir); err != nil {
 		return err
 	}
 	if err := s.handleFrame(f, dir); err != nil {
 		s.operationError(err)
 	}
-	return nil
+	switch fr := f.(type) {
+	case *frames.LLMContextFrame:
+		// The session takes the conversation in; nothing past it acts on it.
+		return nil
+	case *frames.LLMUpdateSettingsFrame:
+		// The base queued an update meant for this service behind the earlier
+		// operations, and the service keeps it. One meant for another service
+		// travels on.
+		if fr.TargetsService(s.Self()) {
+			return nil
+		}
+	case frames.InputImageFrame:
+		s.PushError(ctx, "Prism does not support images or video", nil)
+		return nil
+	}
+	return s.PushFrame(ctx, f, dir)
 }
 
 // handleFrame does the session's side of a frame.
