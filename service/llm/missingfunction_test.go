@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/service/llm"
 )
@@ -116,6 +117,31 @@ func TestAMissingUnadvertisedFunctionIsLoggedAsAWarning(t *testing.T) {
 		}
 		if got := logs.lines("ERROR", "has no handler"); len(got) != 0 {
 			t.Errorf("the model's mistake was also reported as the developer's: %q", got)
+		}
+	})
+}
+
+// A call made with no conversation, as RunFunctionCalls allows, advertises no
+// tool: it is logged as the model's, and answered as missing.
+func TestAMissingFunctionCalledWithoutAConversationIsLoggedAsAWarning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := captureServiceLogs(t)
+		svc := llm.New("FakeToolLLM", passingGen{})
+		ctx := context.Background()
+		if err := svc.Setup(ctx, processor.Setup{}); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = svc.Cleanup(ctx) }()
+
+		if err := svc.RunFunctionCalls(ctx, []frames.FunctionCallFromLLM{
+			{FunctionName: "never_advertised", ToolCallID: "call_1", Arguments: json.RawMessage(`{}`)},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+
+		if got := logs.lines("WARN", "not in the advertised", "never_advertised"); len(got) != 1 {
+			t.Errorf("warnings naming the tool = %q, want one", got)
 		}
 	})
 }

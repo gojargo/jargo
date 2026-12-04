@@ -1323,15 +1323,28 @@ func missingFunctionItem(name string) registryItem {
 // advertises is the model inventing one, which an application can do little
 // about beyond answering that it is unavailable.
 func (b *Base) logMissingFunction(ctx context.Context, name string, convo *frames.LLMContext) {
-	for _, t := range convo.Tools() {
-		if t.Name == name {
-			slog.ErrorContext(ctx, "tool is advertised to the model but has no handler",
-				"service", b.Name(), "function", name)
-			return
-		}
+	if slices.Contains(advertisedToolNames(convo), name) {
+		slog.ErrorContext(ctx, "tool is advertised to the model but has no handler",
+			"service", b.Name(), "function", name)
+		return
 	}
 	slog.WarnContext(ctx, "model called a tool that is not in the advertised toolset",
 		"service", b.Name(), "function", name)
+}
+
+// advertisedToolNames are the names of the standard tools the conversation
+// advertises to the model; a nil conversation advertises none. Custom tools are
+// left out, since they have no name field common to every adapter.
+func advertisedToolNames(convo *frames.LLMContext) []string {
+	if convo == nil {
+		return nil
+	}
+	tools := convo.Tools()
+	names := make([]string, 0, len(tools))
+	for _, t := range tools {
+		names = append(names, t.Name)
+	}
+	return names
 }
 
 // missingFunctionHandler answers a call to an unregistered tool with a terminal

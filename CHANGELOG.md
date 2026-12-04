@@ -123,6 +123,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Anthropic** applies `frames.LLMEnablePromptCachingFrame`, turning prompt
   caching on or off for the next request and stopping the frame there. It
   used to let the frame pass and keep its setting.
+- **A function call with no conversation** (`FunctionCallFromLLM.Context`
+  nil) to a function nothing handles no longer panics while the missing
+  function is logged: no conversation advertises no tool.
 - **Classifiers** let go of the session's loop themselves while they wait:
   the Jev, Zoom and Google decision clients send through an HTTP client whose
   round trips and reads let go of it, and the tone classifier reads its model
