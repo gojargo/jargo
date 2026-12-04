@@ -555,7 +555,7 @@ func TestRequestBodyPrefillFixup(t *testing.T) {
 
 	contentsOf := func(model string) []map[string]any {
 		t.Helper()
-		body, err := NewLLM(Config{APIKey: "k", Model: model}).requestBody(convo, adapter.Options{}, false)
+		body, err := NewLLM(Config{APIKey: "k", Model: model}).requestBody(t.Context(), convo, adapter.Options{}, false)
 		if err != nil {
 			t.Fatalf("requestBody(%s): %v", model, err)
 		}

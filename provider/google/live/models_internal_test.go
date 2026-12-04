@@ -246,7 +246,7 @@ func TestTheSetupCarriesTheThinkingConfig(t *testing.T) {
 // setupOf is the body of the setup message s would open a session with.
 func setupOf(t *testing.T, s *LLMService) map[string]any {
 	t.Helper()
-	msg, err := s.setup()
+	msg, err := s.setup(t.Context())
 	if err != nil {
 		t.Fatalf("setup: %v", err)
 	}

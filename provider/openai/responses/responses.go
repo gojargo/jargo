@@ -373,9 +373,9 @@ const includeEncryptedReasoning = "reasoning.encrypted_content"
 // newRequest builds the request for a conversation, without the streaming or
 // continuation fields the transports set themselves.
 func (c Config) newRequest(
-	a *Adapter, convo *frames.LLMContext, opts adapter.Options, withTools bool,
+	ctx context.Context, a *Adapter, convo *frames.LLMContext, opts adapter.Options, withTools bool,
 ) (request, error) {
-	p, err := a.LLMInvocationParams(convo, opts)
+	p, err := a.LLMInvocationParams(ctx, convo, opts)
 	if err != nil {
 		return request{}, err
 	}
@@ -426,7 +426,7 @@ func runInference(
 	ctx context.Context, cfg Config, a *Adapter, client *http.Client,
 	convo *frames.LLMContext, opts llm.InferenceOptions, encode func(request) ([]byte, error),
 ) (string, error) {
-	body, err := cfg.newRequest(
+	body, err := cfg.newRequest(ctx,
 		a, convo, adapter.Options{SystemInstruction: opts.SystemInstruction}, true,
 	)
 	if err != nil {

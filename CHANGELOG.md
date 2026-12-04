@@ -12,6 +12,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **LLM services resolve the file URLs their provider cannot fetch.** Every
+  LLM service holds a `files.Resolver` (`llm.WithFileResolver`, defaulting
+  to one for `data:` and `http(s)` URLs) and hands it to its adapter. An
+  adapter whose provider takes files calls `adapter.Base.PrepareFileContent`
+  before converting: a URL the provider reads itself (and, for `http(s)`, is
+  publicly routable) passes through, and any other is fetched into the
+  resolver's caches, where `InlinedFileContent` and `DecodedFileBytes` read
+  it during conversion.
+- **Breaking: `adapter.LLMAdapter.LLMInvocationParams` takes a
+  `context.Context`**, since converting a conversation may fetch the files it
+  references.
 - **`files`: file storage and resolution for file URLs in an LLM context.**
   `files.Resolver` fetches and caches the bytes behind a file URL a provider
   cannot fetch itself: it decodes `data:` URLs, fetches `http(s)` URLs only

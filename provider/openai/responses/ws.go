@@ -344,7 +344,7 @@ func (s *LLMService) turn(
 	}
 
 	cfg := requestConfig(s.Base, s.cfg, s.live)
-	req, err := cfg.newRequest(
+	req, err := cfg.newRequest(ctx,
 		&s.adapter, convo, adapter.Options{SystemInstruction: s.SystemInstruction()}, withTools,
 	)
 	if err != nil {

@@ -448,7 +448,7 @@ func (textSink) Tool(frames.ToolCall) error { return nil }
 
 // Generate streams a chat completion, emitting each content delta.
 func (s *LLMService) Generate(ctx context.Context, convo *frames.LLMContext, emit llm.Emit) error {
-	reqBody, err := s.baseRequest(convo, adapter.Options{SystemInstruction: s.SystemInstruction()})
+	reqBody, err := s.baseRequest(ctx, convo, adapter.Options{SystemInstruction: s.SystemInstruction()})
 	if err != nil {
 		return err
 	}
@@ -464,7 +464,7 @@ func (s *LLMService) Generate(ctx context.Context, convo *frames.LLMContext, emi
 // the model produced. The conversation's tools are sent on the request, and any
 // tool turns already in the context are replayed as the matching messages.
 func (s *LLMService) GenerateWithTools(ctx context.Context, convo *frames.LLMContext, sink llm.Sink) error {
-	reqBody, err := s.baseRequest(convo, adapter.Options{SystemInstruction: s.SystemInstruction()})
+	reqBody, err := s.baseRequest(ctx, convo, adapter.Options{SystemInstruction: s.SystemInstruction()})
 	if err != nil {
 		return err
 	}
@@ -473,9 +473,9 @@ func (s *LLMService) GenerateWithTools(ctx context.Context, convo *frames.LLMCon
 
 // baseRequest builds the streaming request shared by both generation paths.
 func (s *LLMService) baseRequest(
-	convo *frames.LLMContext, opts adapter.Options,
+	ctx context.Context, convo *frames.LLMContext, opts adapter.Options,
 ) (chatRequest, error) {
-	p, err := s.params(convo, opts)
+	p, err := s.params(ctx, convo, opts)
 	if err != nil {
 		return chatRequest{}, err
 	}
@@ -735,7 +735,7 @@ func (s *LLMService) RunInference(
 	}
 	// Built the way a streamed turn is, tools included: a conversation holding a
 	// tool exchange is only valid alongside the tools it used.
-	reqBody, err := s.baseRequest(convo, adapter.Options{SystemInstruction: instruction})
+	reqBody, err := s.baseRequest(ctx, convo, adapter.Options{SystemInstruction: instruction})
 	if rejected, ok := errors.AsType[*requestRejectedError](err); ok {
 		// Reported rather than returned, as a streamed turn's failure is, so a
 		// switcher can fall back to another service.
@@ -792,10 +792,10 @@ func (s *LLMService) RunInference(
 
 // params converts the conversation into what this endpoint takes.
 func (s *LLMService) params(
-	convo *frames.LLMContext, opts adapter.Options,
+	ctx context.Context, convo *frames.LLMContext, opts adapter.Options,
 ) (Params, error) {
 	opts.ConvertDeveloperToUser = s.noDeveloperRole
-	return s.adapter.LLMInvocationParams(convo, opts)
+	return s.adapter.LLMInvocationParams(ctx, convo, opts)
 }
 
 // LLMAdapter returns the adapter this service converts through, so the base can

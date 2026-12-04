@@ -142,7 +142,7 @@ func (s *LLMService) RunInference(
 	if instruction == "" {
 		instruction = s.SystemInstruction()
 	}
-	params, err := s.adapter.LLMInvocationParams(convo, adapter.Options{SystemInstruction: instruction})
+	params, err := s.adapter.LLMInvocationParams(ctx, convo, adapter.Options{SystemInstruction: instruction})
 	if err != nil {
 		return "", err
 	}
@@ -238,7 +238,7 @@ func (s *LLMService) processContext(
 		}
 	}()
 
-	params, err := s.adapter.LLMInvocationParams(convo, adapter.Options{SystemInstruction: s.SystemInstruction()})
+	params, err := s.adapter.LLMInvocationParams(ctx, convo, adapter.Options{SystemInstruction: s.SystemInstruction()})
 	if err != nil {
 		return err
 	}

@@ -8,6 +8,7 @@
 package chat
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"maps"
@@ -251,7 +252,7 @@ func (*Adapter) IDForLLMSpecificMessages() string { return "openai" }
 // prompt can both be sent, and both are: an instruction supplements the
 // conversation's prompt rather than silently replacing it.
 func (a *Adapter) LLMInvocationParams(
-	convo *frames.LLMContext, opts adapter.Options,
+	ctx context.Context, convo *frames.LLMContext, opts adapter.Options,
 ) (Params, error) {
 	system := convo.System()
 	// Only the conflict is resolved here, not the prompt's position: OpenAI

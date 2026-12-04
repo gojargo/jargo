@@ -41,7 +41,7 @@ func TestSettingsUpdateReachesTheNextRequest(t *testing.T) {
 	cfg := svc.requestConfig()
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("hi")
-	body, err := svc.requestBodyFor(cfg, convo, adapter.Options{}, false)
+	body, err := svc.requestBodyFor(t.Context(), cfg, convo, adapter.Options{}, false)
 	if err != nil {
 		t.Fatalf("requestBody: %v", err)
 	}

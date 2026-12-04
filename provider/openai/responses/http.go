@@ -191,7 +191,7 @@ func (s *HTTPLLMService) ModelSupportsResponseSchema(model string) bool {
 // run issues one turn and feeds its event stream to the state machine.
 func (s *HTTPLLMService) run(ctx context.Context, convo *frames.LLMContext, sink llm.Sink, withTools bool) error {
 	cfg := requestConfig(s.Base, s.cfg, s.live)
-	reqBody, err := cfg.newRequest(
+	reqBody, err := cfg.newRequest(ctx,
 		&s.adapter, convo, adapter.Options{SystemInstruction: s.SystemInstruction()}, withTools,
 	)
 	if err != nil {

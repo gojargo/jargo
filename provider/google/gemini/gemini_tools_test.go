@@ -22,7 +22,7 @@ func (f *fakeSink) Tool(c frames.ToolCall) error { f.calls = append(f.calls, c);
 // mustBody builds a request body and fails the test if the conversion did.
 func mustBody(t *testing.T, s *LLMService, convo *frames.LLMContext) map[string]any {
 	t.Helper()
-	body, err := s.requestBody(convo, adapter.Options{}, false)
+	body, err := s.requestBody(t.Context(), convo, adapter.Options{}, false)
 	if err != nil {
 		t.Fatalf("requestBody: %v", err)
 	}

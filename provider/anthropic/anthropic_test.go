@@ -17,7 +17,7 @@ import (
 // did.
 func (s *LLMService) mustParams(t *testing.T, convo *frames.LLMContext) sdk.MessageNewParams {
 	t.Helper()
-	p, err := s.newParams(convo, adapter.Options{})
+	p, err := s.newParams(t.Context(), convo, adapter.Options{})
 	if err != nil {
 		t.Fatalf("newParams: %v", err)
 	}
@@ -213,7 +213,7 @@ func TestNewParamsCachesTheSystemInstruction(t *testing.T) {
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("hi")
 
-	params, err := s.newParams(convo, adapter.Options{SystemInstruction: s.SystemInstruction()})
+	params, err := s.newParams(t.Context(), convo, adapter.Options{SystemInstruction: s.SystemInstruction()})
 	if err != nil {
 		t.Fatalf("newParams: %v", err)
 	}

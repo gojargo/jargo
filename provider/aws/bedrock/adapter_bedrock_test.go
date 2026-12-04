@@ -27,7 +27,7 @@ func capturedWarnings(t *testing.T) func() string {
 // paramsOf converts a conversation and fails the test if the conversion did.
 func paramsOf(t *testing.T, convo *frames.LLMContext, opts adapter.Options) Params {
 	t.Helper()
-	p, err := (&Adapter{}).LLMInvocationParams(convo, opts)
+	p, err := (&Adapter{}).LLMInvocationParams(t.Context(), convo, opts)
 	if err != nil {
 		t.Fatalf("LLMInvocationParams: %v", err)
 	}
@@ -38,7 +38,7 @@ func paramsOf(t *testing.T, convo *frames.LLMContext, opts adapter.Options) Para
 // conversion error it failed with.
 func conversionError(t *testing.T, convo *frames.LLMContext) *adapter.ConversionError {
 	t.Helper()
-	_, err := (&Adapter{}).LLMInvocationParams(convo, adapter.Options{})
+	_, err := (&Adapter{}).LLMInvocationParams(t.Context(), convo, adapter.Options{})
 	ce, ok := errors.AsType[*adapter.ConversionError](err)
 	if !ok {
 		t.Fatalf("err = %v, want a conversion error", err)

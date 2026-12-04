@@ -4,6 +4,7 @@
 package bedrock
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -169,7 +170,7 @@ func (*Adapter) IDForLLMSpecificMessages() string { return "aws" }
 // given for this call replaces the conversation's own prompt rather than
 // supplementing it. Converse has neither a system nor a developer input role,
 // so a message in one of those roles enters as the user.
-func (a *Adapter) LLMInvocationParams(convo *frames.LLMContext, opts adapter.Options) (Params, error) {
+func (a *Adapter) LLMInvocationParams(ctx context.Context, convo *frames.LLMContext, opts adapter.Options) (Params, error) {
 	fromContext, messages, err := a.fromUniversalContextMessages(convo, opts.SystemInstruction)
 	if err != nil {
 		return Params{}, err

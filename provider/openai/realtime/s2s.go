@@ -338,7 +338,7 @@ func (s *LLMService) sendSessionUpdate(ctx context.Context) {
 	convo := s.convo
 	s.mu.Unlock()
 	if convo != nil {
-		params, err := s.adapter.LLMInvocationParams(convo, adapter.Options{
+		params, err := s.adapter.LLMInvocationParams(ctx, convo, adapter.Options{
 			SystemInstruction: s.SystemInstruction(),
 			ServiceTools:      sp.Tools,
 		})
@@ -615,7 +615,7 @@ func (s *LLMService) createResponse(ctx context.Context) {
 	}
 
 	if setup {
-		params, err := s.adapter.LLMInvocationParams(convo, adapter.Options{})
+		params, err := s.adapter.LLMInvocationParams(ctx, convo, adapter.Options{})
 		if err != nil {
 			s.PushError(ctx, "openai realtime: converting the conversation", err)
 			return

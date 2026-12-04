@@ -25,7 +25,7 @@ func capturedWarnings(t *testing.T) func() string {
 // paramsOf converts a conversation and fails the test if the conversion did.
 func paramsOf(t *testing.T, convo *frames.LLMContext, opts adapter.Options) Params {
 	t.Helper()
-	p, err := (&Adapter{}).LLMInvocationParams(convo, opts)
+	p, err := (&Adapter{}).LLMInvocationParams(t.Context(), convo, opts)
 	if err != nil {
 		t.Fatalf("LLMInvocationParams: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestContextPromptSentBesideTheInstruction(t *testing.T) {
 	a := &Adapter{}
 
 	for range 2 {
-		p, err := a.LLMInvocationParams(convo, adapter.Options{SystemInstruction: "Be concise."})
+		p, err := a.LLMInvocationParams(t.Context(), convo, adapter.Options{SystemInstruction: "Be concise."})
 		if err != nil {
 			t.Fatalf("LLMInvocationParams: %v", err)
 		}

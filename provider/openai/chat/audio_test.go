@@ -24,7 +24,7 @@ func TestInputAudioIsSentAsItStands(t *testing.T) {
 	t.Parallel()
 	c := frames.NewLLMContext("")
 	c.SetMessages([]frames.Message{audioMessage()})
-	params, err := (&Adapter{}).LLMInvocationParams(c, adapter.Options{})
+	params, err := (&Adapter{}).LLMInvocationParams(t.Context(), c, adapter.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

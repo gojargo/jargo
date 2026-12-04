@@ -4,6 +4,7 @@
 package anthropic
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -55,8 +56,14 @@ func (*Adapter) IDForLLMSpecificMessages() string { return "anthropic" }
 // neither a system nor a developer input role either, so a message in one of
 // those roles enters as the user.
 func (a *Adapter) LLMInvocationParams(
-	convo *frames.LLMContext, opts adapter.Options,
+	_ context.Context, convo *frames.LLMContext, opts adapter.Options,
 ) (Params, error) {
+	return a.invocationParams(convo, opts)
+}
+
+// invocationParams converts the conversation, reading the file content it
+// inlines from the resolver's caches and fetching nothing.
+func (a *Adapter) invocationParams(convo *frames.LLMContext, opts adapter.Options) (Params, error) {
 	fromContext, msgs := a.ExtractInitialSystem(
 		convo.System(), opts.SystemInstruction,
 		convo.MessagesFor(a.IDForLLMSpecificMessages()),
@@ -504,7 +511,7 @@ func (*Adapter) ToProviderToolsFormat(schema frames.ToolsSchema) []sdk.ToolUnion
 
 // MessagesForLogging implements adapter.LLMAdapter.
 func (a *Adapter) MessagesForLogging(convo *frames.LLMContext) []map[string]any {
-	params, err := a.LLMInvocationParams(convo, adapter.Options{})
+	params, err := a.invocationParams(convo, adapter.Options{})
 	if err != nil {
 		return nil
 	}

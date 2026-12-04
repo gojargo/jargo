@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/errclass"
+	"github.com/gojargo/jargo/files"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service"
@@ -288,6 +289,16 @@ func WithSelf(self processor.Processor) Option {
 // neither clears the bound nor restarts it.
 func WithFunctionCallTimeout(d time.Duration) Option {
 	return func(b *Base) { b.callTimeout = d }
+}
+
+// WithFileResolver sets the resolver for the file URLs in a conversation that
+// this provider cannot fetch itself (see files.Resolver). Pass one built with a
+// files.Storage to resolve the URLs of uploaded files, and share one resolver
+// across the services that may consume the same files (services switched
+// between mid-session, say) so downloads are reused. Without it the service
+// builds a resolver that handles data: and http(s) URLs only.
+func WithFileResolver(r *files.Resolver) Option {
+	return func(b *Base) { b.fileResolver = r }
 }
 
 // WithSequentialFunctionCalls runs the calls of one response one after another
@@ -569,6 +580,10 @@ type Base struct {
 	// wrapper is the service type WithSelf named, nil when gen is the service.
 	wrapper processor.Processor
 
+	// fileResolver resolves the file URLs in a conversation the provider
+	// cannot fetch itself; the adapter shares it. See WithFileResolver.
+	fileResolver *files.Resolver
+
 	// asyncToolCancellation widens cancellation to every asynchronous tool
 	// rather than the ones that opted in, at registration. Deprecated; see
 	// WithAsyncToolCancellation.
@@ -595,6 +610,22 @@ func New(name string, gen Generator, opts ...Option) *Base {
 	}
 	if !b.runInParallel {
 		b.sequentialQueue = tasks.NewQueue[*functionCall]()
+	}
+	if b.fileResolver == nil {
+		resolver, err := files.NewResolver(files.ResolverConfig{})
+		if err != nil {
+			// A misconfigured environment, as a bad option is a mistake in the
+			// program.
+			panic(fmt.Sprintf("llm: %v", err)) //nolint:forbidigo // see above
+		}
+		b.fileResolver = resolver
+	}
+	// The adapter reads the resolver's caches during every conversion,
+	// invocation parameters and logging alike.
+	if holder, ok := gen.(AdapterHolder); ok {
+		if a, ok := holder.LLMAdapter().(fileResolverHolder); ok {
+			a.SetFileResolver(b.fileResolver)
+		}
 	}
 	// The base dispatches through the concrete service, not through itself. A
 	// service embeds the base, so the base embedded in it is not the processor
@@ -1729,6 +1760,13 @@ func (b *Base) ProcessServiceFrame(ctx context.Context, f frames.Frame, dir proc
 		b.SyncToolHandlers(ctx, fr.Context.ToolsSchema())
 	}
 	return nil
+}
+
+// fileResolverHolder is implemented by an adapter whose conversion reads a
+// file resolver's caches. adapter.Base satisfies it, so every jargo adapter
+// does.
+type fileResolverHolder interface {
+	SetFileResolver(*files.Resolver)
 }
 
 // processIncoming has the service base handle a frame, starting or stopping

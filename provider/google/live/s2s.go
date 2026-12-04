@@ -424,7 +424,7 @@ func (s *LLMService) connect(ctx context.Context) error {
 	s.cancel = cancel
 	s.mu.Unlock()
 
-	setup, err := s.setup()
+	setup, err := s.setup(ctx)
 	if err != nil {
 		cancel()
 		tasks.Await(func() { _ = conn.Close(websocket.StatusInternalError, "setup failed") })
@@ -479,7 +479,7 @@ func (s *LLMService) generationConfig() map[string]any {
 
 // setup is the initial session-configuration message, built from the settings
 // the service holds.
-func (s *LLMService) setup() (map[string]any, error) {
+func (s *LLMService) setup(ctx context.Context) (map[string]any, error) {
 	live := s.live
 	gen := s.generationConfig()
 
@@ -527,7 +527,7 @@ func (s *LLMService) setup() (map[string]any, error) {
 	// instruction configured on the service wins over the conversation's own
 	// prompt, and the conversation's tools win over the configured ones. The
 	// built-in tools ride along either way.
-	system, tools, err := s.sessionInstructionAndTools()
+	system, tools, err := s.sessionInstructionAndTools(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -600,14 +600,14 @@ func activityDetection(vad *VADParams) map[string]any {
 // sessionInstructionAndTools settles the system instruction and the tools a
 // session opens with. Without a conversation yet, they are the configured ones,
 // with the built-in tools added.
-func (s *LLMService) sessionInstructionAndTools() (string, []map[string]any, error) {
+func (s *LLMService) sessionInstructionAndTools(ctx context.Context) (string, []map[string]any, error) {
 	s.mu.Lock()
 	convo := s.convo
 	s.mu.Unlock()
 	if convo == nil {
 		return s.SystemInstruction(), s.adapter.ToProviderToolsFormat(s.adapter.WithBuiltins(s.cfg.Tools)), nil
 	}
-	params, err := s.sessionParams(convo)
+	params, err := s.sessionParams(ctx, convo)
 	if err != nil {
 		return "", nil, err
 	}
@@ -616,8 +616,8 @@ func (s *LLMService) sessionInstructionAndTools() (string, []map[string]any, err
 
 // sessionParams converts the conversation against what the service was
 // configured with.
-func (s *LLMService) sessionParams(convo *frames.LLMContext) (gemini.Params, error) {
-	return s.adapter.LLMInvocationParams(convo, adapter.Options{
+func (s *LLMService) sessionParams(ctx context.Context, convo *frames.LLMContext) (gemini.Params, error) {
+	return s.adapter.LLMInvocationParams(ctx, convo, adapter.Options{
 		SystemInstruction: s.SystemInstruction(),
 		ServiceTools:      s.cfg.Tools,
 	})
@@ -673,7 +673,7 @@ func (s *LLMService) handleContext(ctx context.Context, convo *frames.LLMContext
 	// adapter's to settle, and it still prefers the service's own when there is
 	// one. The session was set up before the pipeline started, so an
 	// instruction composed since then differs from it too.
-	params, err := s.sessionParams(convo)
+	params, err := s.sessionParams(ctx, convo)
 	if err != nil {
 		s.PushError(ctx, "gemini live: converting the conversation", err)
 		return
@@ -776,7 +776,7 @@ func (s *LLMService) createInitialResponse(ctx context.Context, forReconnect boo
 		return
 	}
 
-	params, err := s.adapter.LLMInvocationParams(convo, adapter.Options{})
+	params, err := s.adapter.LLMInvocationParams(ctx, convo, adapter.Options{})
 	if err != nil {
 		s.PushError(ctx, "gemini live: converting the conversation", err)
 		return

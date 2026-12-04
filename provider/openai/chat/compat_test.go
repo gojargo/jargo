@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"context"
 	"testing"
 
 	"github.com/gojargo/jargo/frames"
@@ -47,9 +48,9 @@ type shapingAdapter struct {
 }
 
 func (a *shapingAdapter) LLMInvocationParams(
-	convo *frames.LLMContext, opts adapter.Options,
+	ctx context.Context, convo *frames.LLMContext, opts adapter.Options,
 ) (Params, error) {
-	p, err := a.Adapter.LLMInvocationParams(convo, opts)
+	p, err := a.Adapter.LLMInvocationParams(ctx, convo, opts)
 	if err != nil {
 		return Params{}, err
 	}

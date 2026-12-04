@@ -168,7 +168,7 @@ func TestNothingIsReportedWhenReasoningIsConfigured(t *testing.T) {
 	t.Parallel()
 	var r recorder
 	cfg := Config{Model: "gpt-6.2", Reasoning: &ReasoningConfig{Effort: "low"}}
-	req, err := cfg.newRequest(&Adapter{}, convo(), adapter.Options{}, false)
+	req, err := cfg.newRequest(t.Context(), &Adapter{}, convo(), adapter.Options{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

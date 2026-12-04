@@ -313,7 +313,7 @@ func (s *LLMService) finishConnectingIfContextAvailable(ctx context.Context) {
 	// session existed: they are recorded as known rather than sent.
 	s.processCompletedFunctionCalls(ctx, false)
 
-	params, err := s.adapter.LLMInvocationParams(convo, adapter.Options{
+	params, err := s.adapter.LLMInvocationParams(ctx, convo, adapter.Options{
 		SystemInstruction: s.live.SystemInstruction.Or(""),
 		ServiceTools:      s.tools,
 	})
@@ -762,7 +762,7 @@ func (s *LLMService) setupParams(ctx context.Context) (string, []map[string]any)
 	if convo == nil {
 		return "", nil
 	}
-	params, err := s.adapter.LLMInvocationParams(convo, adapter.Options{
+	params, err := s.adapter.LLMInvocationParams(ctx, convo, adapter.Options{
 		SystemInstruction: s.live.SystemInstruction.Or(""),
 		ServiceTools:      s.tools,
 	})

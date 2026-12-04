@@ -14,6 +14,7 @@ package interactions
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -115,7 +116,7 @@ func (*Adapter) IDForLLMSpecificMessages() string { return "google" }
 // The steps always end on the user's side: the API rejects an input that ends
 // with a model turn. The system instruction is carried beside the steps, so an
 // instruction given for this call replaces the conversation's own prompt.
-func (a *Adapter) LLMInvocationParams(convo *frames.LLMContext, opts adapter.Options) (Params, error) {
+func (a *Adapter) LLMInvocationParams(ctx context.Context, convo *frames.LLMContext, opts adapter.Options) (Params, error) {
 	messages := convo.MessagesFor(a.IDForLLMSpecificMessages())
 	contextSystem := convo.System()
 	contextSystem, messages = a.ExtractInitialSystem(contextSystem, opts.SystemInstruction, messages)

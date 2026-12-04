@@ -85,6 +85,10 @@ type ResolverConfig struct {
 	// additional schemes or credentialed fetches beyond what the storage
 	// backend provides. The bytes it returns are cached like any others.
 	Fetch func(ctx context.Context, url string) ([]byte, error)
+	// Classify, when set, replaces how an http(s) URL not classified yet is
+	// classified, for a deployment that decides reachability its own way. The
+	// verdict is cached like any other.
+	Classify func(ctx context.Context, url string) Reachability
 }
 
 // Resolver fetches and caches the bytes behind the file URLs an LLM provider
@@ -167,6 +171,11 @@ func NewResolver(cfg ResolverConfig) (*Resolver, error) {
 		bytesCache:        make(map[string][]byte),
 		dataURLCache:      make(map[string]string),
 		reachabilityCache: make(map[string]Reachability),
+	}
+	if cfg.Classify != nil {
+		r.classifyURL = func(ctx context.Context, url string, _ []netip.Prefix) Reachability {
+			return cfg.Classify(ctx, url)
+		}
 	}
 	if r.maxFetchBytes == 0 {
 		r.maxFetchBytes = DefaultMaxFetchBytes

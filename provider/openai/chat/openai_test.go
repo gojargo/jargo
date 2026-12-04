@@ -53,7 +53,7 @@ func wantRoles(t *testing.T, msgs []Message, want ...string) {
 // paramsOf converts a conversation and fails the test if the conversion did.
 func paramsOf(t *testing.T, convo *frames.LLMContext, opts adapter.Options) Params {
 	t.Helper()
-	p, err := (&Adapter{}).LLMInvocationParams(convo, opts)
+	p, err := (&Adapter{}).LLMInvocationParams(t.Context(), convo, opts)
 	if err != nil {
 		t.Fatalf("LLMInvocationParams: %v", err)
 	}
@@ -192,7 +192,7 @@ func TestConflictWarningFiresOnlyOnce(t *testing.T) {
 
 	a := &Adapter{}
 	for range 2 {
-		if _, err := a.LLMInvocationParams(
+		if _, err := a.LLMInvocationParams(t.Context(),
 			convo, adapter.Options{SystemInstruction: "Be concise."},
 		); err != nil {
 			t.Fatalf("LLMInvocationParams: %v", err)
@@ -448,7 +448,7 @@ func TestLLMSpecificMessageOfTheWrongTypeFails(t *testing.T) {
 	convo := frames.NewLLMContext("")
 	convo.AddMessage(frames.NewLLMSpecificMessage("openai", "a bare string"))
 
-	_, err := (&Adapter{}).LLMInvocationParams(convo, adapter.Options{})
+	_, err := (&Adapter{}).LLMInvocationParams(t.Context(), convo, adapter.Options{})
 	if err == nil {
 		t.Fatal("LLMInvocationParams succeeded, want a conversion error")
 	}

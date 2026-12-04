@@ -5,6 +5,7 @@
 package responses
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 
@@ -216,7 +217,7 @@ func (*Adapter) IDForLLMSpecificMessages() string { return LLMSpecificID }
 // nothing in it at all: the API requires at least one input item when
 // instructions are given, so the instruction becomes that item instead.
 func (a *Adapter) LLMInvocationParams(
-	convo *frames.LLMContext, opts adapter.Options,
+	ctx context.Context, convo *frames.LLMContext, opts adapter.Options,
 ) (Params, error) {
 	system := convo.System()
 	// Only the conflict is reported here: both are sent either way.

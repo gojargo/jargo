@@ -5,6 +5,7 @@ package gemini
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -125,8 +126,14 @@ func (*Adapter) IDForLLMSpecificMessages() string { return "google" }
 // it, so it has one field to put it in: an instruction given for this call
 // replaces the conversation's own prompt rather than supplementing it.
 func (a *Adapter) LLMInvocationParams(
-	convo *frames.LLMContext, opts adapter.Options,
+	_ context.Context, convo *frames.LLMContext, opts adapter.Options,
 ) (Params, error) {
+	return a.invocationParams(convo, opts)
+}
+
+// invocationParams converts the conversation, reading the file content it
+// inlines from the resolver's caches and fetching nothing.
+func (a *Adapter) invocationParams(convo *frames.LLMContext, opts adapter.Options) (Params, error) {
 	params, err := a.ParamsFromMessages(convo.System(), convo.MessagesFor(a.IDForLLMSpecificMessages()), opts)
 	if err != nil {
 		return Params{}, err
@@ -833,7 +840,7 @@ func (a *Adapter) warnSchemaAdaptations(adapted map[string][]string) {
 
 // MessagesForLogging implements adapter.LLMAdapter.
 func (a *Adapter) MessagesForLogging(convo *frames.LLMContext) []map[string]any {
-	params, err := a.LLMInvocationParams(convo, adapter.Options{})
+	params, err := a.invocationParams(convo, adapter.Options{})
 	if err != nil {
 		return nil
 	}
