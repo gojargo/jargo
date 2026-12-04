@@ -18,6 +18,7 @@ import (
 	"github.com/gojargo/jargo/classifier"
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/awaitio"
 )
 
 // usageReply is the usage a stand-in reply reports.
@@ -287,8 +288,9 @@ func TestClientKeepsIdleConnectionsOpenBetweenQuestions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	transport, ok := c.http.Transport.(*http.Transport)
-	if !ok || transport.IdleConnTimeout != 240*time.Second || !transport.ForceAttemptHTTP2 {
+	wrapped, _ := c.http.Transport.(*awaitio.Transport)
+	transport, ok := wrapped.Base.(*http.Transport)
+	if wrapped == nil || !ok || transport.IdleConnTimeout != 240*time.Second || !transport.ForceAttemptHTTP2 {
 		t.Fatalf("transport = %+v, want HTTP/2 kept alive for 240s", c.http.Transport)
 	}
 }

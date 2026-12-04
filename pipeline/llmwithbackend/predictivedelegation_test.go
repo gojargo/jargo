@@ -115,10 +115,8 @@ func (c *scriptedClassifier) AskQuestions(
 	c.mu.Lock()
 	c.states = append(c.states, s)
 	c.mu.Unlock()
-	select {
-	case <-time.After(c.after):
-	case <-ctx.Done():
-		return nil, nil, ctx.Err()
+	if err := tasks.Sleep(ctx, c.after); err != nil {
+		return nil, nil, err
 	}
 	if c.fail {
 		return nil, nil, fmt.Errorf("%w: unavailable", classifier.ErrClassifier)

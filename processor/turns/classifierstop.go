@@ -14,7 +14,6 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/processor"
-	"github.com/gojargo/jargo/tasks"
 )
 
 const (
@@ -341,16 +340,8 @@ func (s *ClassifierStop) startClassification(text string) {
 	state := s.state(text)
 	s.env.run(ctx, "classify_turn", func(ctx context.Context) {
 		defer cancel()
-		var (
-			results map[string]classifier.ChoiceResult
-			err     error
-		)
-		// The classifier is asked over the network, so the rest of the session
-		// carries on meanwhile.
-		tasks.Await(func() {
-			results, err = s.classifier.Choice(ctx, state, []classifier.Named[classifier.ChoiceQuestion]{
-				{Name: turnCompletionQuestionName, Question: turnCompletionQuestion},
-			})
+		results, err := s.classifier.Choice(ctx, state, []classifier.Named[classifier.ChoiceQuestion]{
+			{Name: turnCompletionQuestionName, Question: turnCompletionQuestion},
 		})
 		if ctx.Err() != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			// Canceled: the user spoke again, or the turn is over.

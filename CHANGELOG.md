@@ -94,6 +94,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Classifiers** let go of the session's loop themselves while they wait:
+  the Jev, Zoom and Google decision clients send through an HTTP client whose
+  round trips and reads let go of it, and the tone classifier reads its model
+  off it. The turn classifier stop strategy, the voicemail detector, the
+  perception reader and predictive delegation now ask their classifier
+  directly instead of wrapping the whole question in `tasks.Await`, so a
+  classifier's own work runs on the loop between its waits. A custom
+  classifier that blocks must wait through `tasks` the way these do.
 - **Eval runs** run on one loop with the client's pipeline: the session is a
   task of the loop the client's worker runs on, and its waits (the
   handshake, the bot's events, the judge, stopping) let go of it. Between

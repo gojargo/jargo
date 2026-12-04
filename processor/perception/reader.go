@@ -531,12 +531,7 @@ func (r *Reader) ask(
 	if err != nil {
 		return nil, err
 	}
-	var results map[string]classifier.Result
-	// A classifier asks over the network or runs a model, which the rest of the
-	// session does not wait for.
-	tasks.Await(func() {
-		results, err = source.Classifier().Ask(ctx, state, classifierQuestions(questions), inputs...)
-	})
+	results, err := source.Classifier().Ask(ctx, state, classifierQuestions(questions), inputs...)
 	if err != nil {
 		return nil, err
 	}
