@@ -194,17 +194,19 @@ func (b *Base) attachInitialExtensions() {
 	// Every service has one: it contributes nothing until an async tool is
 	// registered.
 	if err := b.attachExtension(NewAsyncToolExtension()); err != nil {
-		slog.Error("attaching the async-tool extension failed", "service", b.Name(), "error", err)
+		panic(fmt.Sprintf("llm: %s: %v", b.Name(), err)) //nolint:forbidigo // a mistake in the program
 	}
+	// A misconfigured extension stops the service being built: it is a
+	// mistake in the application, not something to run degraded with.
 	for _, entry := range initial {
 		extension, ok := buildLLMExtension(entry)
 		if !ok {
-			slog.Error("an extension in the settings is not an LLM extension; ignoring it",
-				"service", b.Name(), "type", fmt.Sprintf("%T", entry))
-			continue
+			//nolint:forbidigo // a mistake in the program, refused where it is made
+			panic(fmt.Sprintf("llm: %s: an extension in the settings is not an LLM extension: %T",
+				b.Name(), entry))
 		}
 		if err := b.attachExtension(extension); err != nil {
-			slog.Error("attaching an extension failed", "service", b.Name(), "error", err)
+			panic(fmt.Sprintf("llm: %s: %v", b.Name(), err)) //nolint:forbidigo // a mistake in the program
 		}
 	}
 }

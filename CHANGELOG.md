@@ -149,6 +149,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   used to record the removal anyway, so a tool advertised at the time and
   advertised again later carrying a handler never had that handler
   registered.
+- **Breaking: `llm.New` panics on a misconfigured extension in the
+  settings** (two of the same type, or an entry that is not an LLM
+  extension), so the application stops at startup instead of running with
+  the extension logged and dropped.
 - **The LLM service takes its base prompt from its settings and keeps the
   composed instruction there.** `llm.New` reads `system_instruction` from
   the settings as the base prompt, and every composition writes the

@@ -568,6 +568,9 @@ type Base struct {
 
 // New builds an LLM Base named name driven by gen. The concrete service passes
 // itself as gen and embeds the returned Base.
+//
+// It panics when the extensions in the settings cannot be attached: two of
+// the same type, or an entry that is not an LLM extension.
 func New(name string, gen Generator, opts ...Option) *Base {
 	b := &Base{
 		gen:           gen,
