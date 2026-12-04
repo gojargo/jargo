@@ -74,9 +74,12 @@ type InferenceOptions struct {
 	// MaxTokens caps this completion, overriding the service's own bound. Zero
 	// leaves the service's in place.
 	MaxTokens int
-	// SystemInstruction is prepended as a system message for this completion
-	// only, ahead of whatever the conversation carries. Empty leaves the
-	// conversation's own instruction to stand alone.
+	// SystemInstruction is the system instruction for this completion only. If
+	// given, it overrides any system instruction in the conversation: a
+	// provider that takes the instruction beside the conversation sends it in
+	// place of the conversation's own, and one that takes it as a leading
+	// message sends both, with a warning. Empty uses the service's own system
+	// instruction.
 	SystemInstruction string
 	// ResponseSchema is a JSON schema the reply must follow. A service that can
 	// have its provider enforce it returns JSON text matching the schema. When
