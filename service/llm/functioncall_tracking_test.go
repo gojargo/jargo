@@ -92,6 +92,7 @@ func TestFunctionUnregisteredBetweenQueueAndExecute(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		watch := watchCallFrames(svc)
 		ctx := context.Background()
 		if err := svc.Setup(ctx, processor.Setup{}); err != nil {
 			t.Fatal(err)
@@ -116,6 +117,36 @@ func TestFunctionUnregisteredBetweenQueueAndExecute(t *testing.T) {
 		case got := <-ran:
 			t.Fatalf("handler unregistered before its call started still ran: %s", got)
 		case <-time.After(200 * time.Millisecond):
+		}
+
+		// The doomed call still ends: announced, shown in progress, and answered
+		// as missing.
+		var doomed []string
+		var result string
+		for _, f := range watch.snapshot() {
+			switch fr := f.(type) {
+			case *frames.FunctionCallsStartedFrame:
+				if slices.ContainsFunc(fr.FunctionCalls, func(c frames.FunctionCallFromLLM) bool {
+					return c.ToolCallID == "call_2"
+				}) {
+					doomed = append(doomed, "started")
+				}
+			case *frames.FunctionCallInProgressFrame:
+				if fr.ToolCallID == "call_2" {
+					doomed = append(doomed, "in_progress")
+				}
+			case *frames.FunctionCallResultFrame:
+				if fr.ToolCallID == "call_2" {
+					doomed = append(doomed, "result")
+					result = fr.Result
+				}
+			}
+		}
+		if want := []string{"started", "in_progress", "result"}; !slices.Equal(doomed, want) {
+			t.Errorf("frames for the doomed call = %v, want %v", doomed, want)
+		}
+		if want := "The function `doomed_tool` is not currently available."; result != want {
+			t.Errorf("result = %q, want %q", result, want)
 		}
 	})
 }
