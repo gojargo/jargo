@@ -415,6 +415,10 @@ type functionCall struct {
 	// here rather than broadcasting a result the conversation has already
 	// answered for.
 	settled bool
+	// inProgressSent reports that the call's in-progress frame has been
+	// broadcast. A call canceled before then has it broadcast ahead of the
+	// cancel, so the aggregator always has a call to settle.
+	inProgressSent bool
 	// timeoutTask bounds how long the call may take. It is nil when no bound
 	// applies.
 	timeoutTask *tasks.Task
@@ -2184,19 +2188,8 @@ func (b *Base) runFunctionCall(ctx context.Context, call *functionCall) {
 	slog.DebugContext(ctx, "calling function", "service", b.Name(),
 		"function", call.name, "tool_call_id", call.toolCallID)
 
-	if err := b.BroadcastFrame(ctx, func() frames.Frame {
-		return frames.NewFunctionCallInProgressFrame(
-			call.toolCallID, call.name, call.args, item.cancelOnInterruption, call.groupID,
-		)
-	}); err != nil {
+	if err := b.broadcastFunctionCallInProgress(ctx, call, item); err != nil {
 		return
-	}
-	// An async call is background work: the pipeline is told when it starts and
-	// when it settles.
-	if !item.cancelOnInterruption {
-		_ = b.BroadcastFrame(ctx, func() frames.Frame {
-			return frames.NewBackgroundWorkStartedFrame(call.toolCallID)
-		})
 	}
 
 	report := b.resultCallback(call, item)
@@ -2247,6 +2240,29 @@ func (b *Base) runFunctionCall(ctx context.Context, call *functionCall) {
 		}
 		_ = b.settleCall(ctx, call, item, formatFunctionMessage(template, call.name), err.Error(), nil)
 	}
+}
+
+// broadcastFunctionCallInProgress tells the pipeline a function call is
+// running. The in-progress frame lets the assistant aggregator add the call to
+// the conversation. An async call is also background work: the pipeline is told
+// when it starts and when it settles.
+func (b *Base) broadcastFunctionCallInProgress(ctx context.Context, call *functionCall, item registryItem) error {
+	b.callsMu.Lock()
+	call.inProgressSent = true
+	b.callsMu.Unlock()
+	if err := b.BroadcastFrame(ctx, func() frames.Frame {
+		return frames.NewFunctionCallInProgressFrame(
+			call.toolCallID, call.name, call.args, item.cancelOnInterruption, call.groupID,
+		)
+	}); err != nil {
+		return err
+	}
+	if !item.cancelOnInterruption {
+		_ = b.BroadcastFrame(ctx, func() frames.Frame {
+			return frames.NewBackgroundWorkStartedFrame(call.toolCallID)
+		})
+	}
+	return nil
 }
 
 // callHandler runs a tool handler, turning a panic into the error it returns. A
@@ -2368,6 +2384,15 @@ func (b *Base) timeoutFunctionCall(ctx context.Context, call *functionCall) {
 func (b *Base) broadcastFunctionCallCanceled(
 	ctx context.Context, call *functionCall, runLLM bool,
 ) {
+	// A call canceled before it started still announces itself, so the
+	// aggregator, which settles a cancel against the call's in-progress frame,
+	// is not left waiting for one that never comes.
+	b.callsMu.Lock()
+	sent := call.inProgressSent
+	b.callsMu.Unlock()
+	if !sent {
+		_ = b.broadcastFunctionCallInProgress(ctx, call, call.item)
+	}
 	_ = b.BroadcastFrame(ctx, func() frames.Frame {
 		f := frames.NewFunctionCallCancelFrame(call.toolCallID, call.name)
 		f.RunLLM = runLLM

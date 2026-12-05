@@ -124,3 +124,102 @@ func TestUngroupedFunctionCallResultsRunInferenceEach(t *testing.T) {
 		}
 	})
 }
+
+// TestFunctionCallCancelOvertakingInProgressSettlesWhenItLands checks a cancel
+// that overtakes its call's in-progress frame settles the call once that frame
+// lands.
+func TestFunctionCallCancelOvertakingInProgressSettlesWhenItLands(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		h := newAssistantHarness(t, convo)
+
+		h.task.QueueFrame(announced("group-1"))
+		settle()
+		// Call 1 is interrupted, and its cancel overtakes its in-progress frame.
+		h.task.QueueFrame(frames.NewFunctionCallCancelFrame("1", "get_weather"))
+		settle()
+		h.task.QueueFrames([]frames.Frame{
+			frames.NewFunctionCallInProgressFrame("1", "get_weather", nil, true, "group-1"),
+			frames.NewFunctionCallInProgressFrame("2", "get_restaurant", nil, true, "group-1"),
+			frames.NewFunctionCallResultFrame("2", "get_restaurant", nil, `{"name":"Pasta Place"}`),
+		})
+		settle()
+
+		if got := h.generations(); got != 1 {
+			t.Errorf("generation ran %d times, want once for the group", got)
+		}
+		if h.assistant.HasFunctionCallsInProgress() {
+			t.Error("calls still in progress, want none once the group settled")
+		}
+		want := map[string]string{"1": frames.ToolResultCanceled, "2": `{"name":"Pasta Place"}`}
+		if got := resultsByCall(convo); len(got) != 2 || got["1"] != want["1"] || got["2"] != want["2"] {
+			t.Errorf("tool results = %v, want %v", got, want)
+		}
+	})
+}
+
+// TestCancelOvertakingInProgressHoldsTheGroupUntilItLands checks a canceled
+// call whose in-progress frame has not landed still holds its group.
+func TestCancelOvertakingInProgressHoldsTheGroupUntilItLands(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newAssistantHarness(t, frames.NewLLMContext(""))
+
+		h.task.QueueFrame(announced("group-1"))
+		settle()
+		h.task.QueueFrames([]frames.Frame{
+			frames.NewFunctionCallInProgressFrame("1", "get_weather", nil, true, "group-1"),
+			frames.NewFunctionCallResultFrame("1", "get_weather", nil, `{"conditions":"sunny"}`),
+		})
+		// The cancel is a system frame: the result lands first.
+		settle()
+		// Call 2 times out, and its in-progress frame is still on its way.
+		cancel := frames.NewFunctionCallCancelFrame("2", "get_restaurant")
+		cancel.RunLLM = true
+		h.task.QueueFrame(cancel)
+		settle()
+
+		if got := h.generations(); got != 0 {
+			t.Errorf("generation ran %d times, want none until the call lands", got)
+		}
+		if !h.assistant.HasFunctionCallsInProgress() {
+			t.Error("no call in progress, want the canceled call held until it lands")
+		}
+	})
+}
+
+// TestLastSiblingCanceledBeforeInProgressRunsInference checks a timeout cancel
+// that overtakes its in-progress frame settles the call once that frame lands,
+// and, being the group's last word, runs inference.
+func TestLastSiblingCanceledBeforeInProgressRunsInference(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		h := newAssistantHarness(t, convo)
+
+		h.task.QueueFrame(announced("group-1"))
+		settle()
+		h.task.QueueFrames([]frames.Frame{
+			frames.NewFunctionCallInProgressFrame("1", "get_weather", nil, true, "group-1"),
+			frames.NewFunctionCallResultFrame("1", "get_weather", nil, `{"conditions":"sunny"}`),
+		})
+		// The cancel is a system frame: the result lands first.
+		settle()
+		// Call 2 times out, and its cancel overtakes its in-progress frame.
+		cancel := frames.NewFunctionCallCancelFrame("2", "get_restaurant")
+		cancel.RunLLM = true
+		h.task.QueueFrame(cancel)
+		settle()
+		h.task.QueueFrame(frames.NewFunctionCallInProgressFrame("2", "get_restaurant", nil, true, "group-1"))
+		settle()
+
+		if got := h.generations(); got != 1 {
+			t.Errorf("generation ran %d times, want once for the group", got)
+		}
+		if h.assistant.HasFunctionCallsInProgress() {
+			t.Error("calls still in progress, want none once the group settled")
+		}
+		want := map[string]string{"1": `{"conditions":"sunny"}`, "2": frames.ToolResultCanceled}
+		if got := resultsByCall(convo); len(got) != 2 || got["1"] != want["1"] || got["2"] != want["2"] {
+			t.Errorf("tool results = %v, want %v", got, want)
+		}
+	})
+}
