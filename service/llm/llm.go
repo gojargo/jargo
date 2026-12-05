@@ -419,6 +419,10 @@ type functionCall struct {
 	// broadcast. A call canceled before then has it broadcast ahead of the
 	// cancel, so the aggregator always has a call to settle.
 	inProgressSent bool
+	// resultDelivered reports that the handler has reported its final result.
+	// Such a call is over for the pipeline and is no longer canceled, even while
+	// its handler is still running.
+	resultDelivered bool
 	// timeoutTask bounds how long the call may take. It is nil when no bound
 	// applies.
 	timeoutTask *tasks.Task
@@ -2445,6 +2449,7 @@ func (b *Base) settleCall(
 	}
 	if props.Final() {
 		call.settled = true
+		call.resultDelivered = true
 	}
 	b.callsMu.Unlock()
 	if props.Final() {
@@ -2564,7 +2569,9 @@ func (b *Base) cancelFunctionCallTasks(
 	b.callsMu.Lock()
 	var canceled []*functionCall
 	b.calls = slices.DeleteFunc(b.calls, func(call *functionCall) bool {
-		if !match(call) {
+		// A call that reported its final result is over for the pipeline, though
+		// its handler may still be running (cleaning up, for instance).
+		if call.resultDelivered || !match(call) {
 			return false
 		}
 		// Settled before canceling, so a handler that catches its cancellation

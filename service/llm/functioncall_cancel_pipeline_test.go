@@ -9,6 +9,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/tasks"
@@ -181,6 +182,69 @@ func TestTimeoutDuringTheSpeechBeforeACallIsRecorded(t *testing.T) {
 		}
 		if got := toolResultsByCall(r.convo); len(got) != 1 || got["call_1"] != frames.ToolResultCanceled {
 			t.Errorf("tool results = %v, want call_1 canceled", got)
+		}
+	})
+}
+
+// TestInterruptionKeepsTheResultOfACallStillCleaningUp covers a call that has
+// already replied when the user interrupts. The handler is still running after
+// its result, and the result waits behind the speech before the call when the
+// user interrupts that speech. The call keeps its result.
+func TestInterruptionKeepsTheResultOfACallStillCleaningUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := startCancelRun(t, func(ctx context.Context, p llm.FunctionCallParams) error {
+			if err := p.Result(ctx, `{"answer":42}`, nil); err != nil {
+				return err
+			}
+			return tasks.Sleep(ctx, 10*time.Second)
+		})
+		r.callAfterSpeech()
+		time.Sleep(300 * time.Millisecond)
+		r.task.QueueFrame(frames.NewInterruptionFrame())
+		time.Sleep(time.Second)
+		r.stop(t)
+
+		if got := r.arrivals.get(); len(got) != 1 || got[0] != "in_progress" {
+			t.Errorf("arrivals = %q, want only the in-progress frame", got)
+		}
+		if r.assistant.HasFunctionCallsInProgress() {
+			t.Error("the call is still in progress")
+		}
+		if got := toolResultsByCall(r.convo); len(got) != 1 || got["call_1"] != `{"answer":42}` {
+			t.Errorf("tool results = %v, want call_1's own result", got)
+		}
+	})
+}
+
+// TestInterruptionKeepsTheResultQueuedBehindTheCallsSpeech covers a call that
+// spoke, then replied: its result is kept when that speech is interrupted.
+func TestInterruptionKeepsTheResultQueuedBehindTheCallsSpeech(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := startCancelRun(t, func(ctx context.Context, p llm.FunctionCallParams) error {
+			for _, f := range speech() {
+				if err := p.LLM.PushFrame(ctx, f, processor.Downstream); err != nil {
+					return err
+				}
+			}
+			if err := p.Result(ctx, `{"answer":42}`, nil); err != nil {
+				return err
+			}
+			return tasks.Sleep(ctx, 10*time.Second)
+		})
+		r.task.QueueFrame(frames.NewLLMContextFrame(r.convo))
+		time.Sleep(300 * time.Millisecond)
+		r.task.QueueFrame(frames.NewInterruptionFrame())
+		time.Sleep(time.Second)
+		r.stop(t)
+
+		if got := r.arrivals.get(); len(got) != 1 || got[0] != "in_progress" {
+			t.Errorf("arrivals = %q, want only the in-progress frame", got)
+		}
+		if r.assistant.HasFunctionCallsInProgress() {
+			t.Error("the call is still in progress")
+		}
+		if got := toolResultsByCall(r.convo); len(got) != 1 || got["call_1"] != `{"answer":42}` {
+			t.Errorf("tool results = %v, want call_1's own result", got)
 		}
 	})
 }
