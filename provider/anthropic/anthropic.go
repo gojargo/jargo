@@ -105,6 +105,21 @@ type thinkingDefault struct {
 	effort   string
 }
 
+// The request fields a thinking default is sent in.
+const (
+	fieldThinking     = "thinking"
+	fieldOutputConfig = "output_config"
+)
+
+// fields is the default as request fields: output_config with the effort, or
+// thinking with the type.
+func (d thinkingDefault) fields() map[string]map[string]any {
+	if d.effort != "" {
+		return map[string]map[string]any{fieldOutputConfig: {"effort": d.effort}}
+	}
+	return map[string]map[string]any{fieldThinking: {"type": d.thinking}}
+}
+
 // thinkingDefaults is the request fields sent when the caller sets neither
 // Thinking nor Effort, keyed by model name. Each is the model's lowest
 // documented setting, for the fastest responses, unless that setting makes the

@@ -330,3 +330,51 @@ func waitForKindsWithin(t *testing.T, watch *callFrames, want []string, d time.D
 	time.Sleep(d)
 	return waitForKinds(t, watch, want)
 }
+
+// A handler still running after its final result keeps that result: the call is
+// over for the pipeline, so canceling the calls in flight leaves it alone.
+func TestACallThatReportedItsResultIsNotCanceled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", &advertisedToolGen{})
+		var cleanedUp, canceled ids
+		svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.FunctionCallFromLLM) {
+			for _, c := range calls {
+				canceled.add(c.ToolCallID)
+			}
+		})
+		if err := svc.RegisterFunction("tool", func(ctx context.Context, p llm.FunctionCallParams) error {
+			if err := p.Result(ctx, `{"answer":42}`, nil); err != nil {
+				return err
+			}
+			if err := tasks.Sleep(ctx, handlerDuration); err != nil {
+				return err
+			}
+			cleanedUp.add(p.ToolCallID)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		run := startCalls(t, svc)
+		defer run.stop(t)
+		run.call("tool")
+		waitForKinds(t, run.watch, []string{"started", "in_progress", "result"})
+
+		if got := svc.CancelFunctionCalls(t.Context(), "test"); len(got) != 0 {
+			t.Errorf("canceled = %+v, want none", got)
+		}
+		time.Sleep(2 * handlerDuration)
+
+		if got := cleanedUp.get(); !slices.Equal(got, []string{"call_1"}) {
+			t.Errorf("cleaned up = %v, want the handler to run to completion", got)
+		}
+		if got := canceled.get(); len(got) != 0 {
+			t.Errorf("canceled calls = %v, want none", got)
+		}
+		for _, f := range run.watch.snapshot() {
+			if _, ok := f.(*frames.FunctionCallCancelFrame); ok {
+				t.Error("a cancel frame was sent for a call that had reported its result")
+			}
+		}
+	})
+}

@@ -24,11 +24,14 @@ const (
 
 // The LLM models Sarvam serves.
 const (
-	modelDeepSeekV41Flash        = "deepseekv4.1-flash"
-	modelGemma4                  = "gemma4"
-	modelGLM53                   = "glm5.3"
-	modelSarvam105b              = "sarvam-105b"
-	modelSarvam105bConversations = "sarvam-105b-conversations"
+	modelDeepSeekV41Flash                = "deepseekv4.1-flash"
+	modelDeepSeekV41Flash1017            = "deepseekv4.1-flash-1017"
+	modelDeepSeekV41Flash1017Interactive = "deepseekv4.1-flash-1017-interactive"
+	modelGemma4                          = "gemma4"
+	modelGLM53                           = "glm5.3"
+	modelGLM53Flash                      = "glm5.3-flash"
+	modelSarvam105b                      = "sarvam-105b"
+	modelSarvam105bConversations         = "sarvam-105b-conversations"
 )
 
 // The models Sarvam serves, and what each can do.
@@ -36,13 +39,28 @@ const (
 //nolint:gochecknoglobals // fixed lookup tables
 var (
 	supportedLLMModels = []string{
-		modelDeepSeekV41Flash, modelGemma4, modelGLM53, modelSarvam105b, modelSarvam105bConversations,
+		modelDeepSeekV41Flash, modelDeepSeekV41Flash1017, modelDeepSeekV41Flash1017Interactive,
+		modelGemma4, modelGLM53, modelGLM53Flash, modelSarvam105b, modelSarvam105bConversations,
 	}
-	visionModels        = []string{modelGemma4}
-	reasoningModels     = []string{modelDeepSeekV41Flash, modelGemma4, modelGLM53, modelSarvam105b}
+	visionModels    = []string{modelGemma4}
+	reasoningModels = []string{
+		modelDeepSeekV41Flash, modelDeepSeekV41Flash1017, modelDeepSeekV41Flash1017Interactive,
+		modelGemma4, modelGLM53, modelGLM53Flash, modelSarvam105b,
+	}
 	wikiGroundingModels = []string{modelGemma4, modelSarvam105b}
 	// v1Models are served under /v1; every other model is served under /v2.
 	v1Models = []string{modelSarvam105bConversations}
+	// thinkingDefaults is the lowest reasoning setting each model takes on
+	// Sarvam's /v2 API, sent when the caller configures no reasoning, keyed by
+	// model name. "none" turns thinking off; glm5.3 always reasons, and rejects
+	// anything below "low". sarvam-105b is left out: without reasoning it skips
+	// some tool calls on Hindi and Hinglish requests, so it keeps Sarvam's
+	// default unless configured.
+	thinkingDefaults = map[string]string{
+		modelDeepSeekV41Flash: "none",
+		modelGemma4:           "none",
+		modelGLM53:            "low",
+	}
 )
 
 var (
@@ -68,8 +86,14 @@ type LLMConfig struct {
 	WikiGrounding *bool
 	// ReasoningEffort is how much the model reasons before it answers. Every
 	// model but sarvam-105b-conversations takes it; on that one a turn is
-	// refused with an error. Empty sends nothing, leaving Sarvam's default.
-	ReasoningEffort string `validate:"omitempty,oneof=low medium high"`
+	// refused with an error. "none" turns reasoning off on the models that
+	// allow it (sarvam-105b, gemma4 and deepseekv4.1-flash); glm5.3 accepts
+	// "low", "high" and "max". Left empty, gemma4, deepseekv4.1-flash and
+	// glm5.3 are sent their lowest setting (see use_provider_thinking_default),
+	// while sarvam-105b keeps Sarvam's default and reasons. "none" makes
+	// sarvam-105b reply sooner, but it then calls tools less reliably on some
+	// Hindi and Hinglish requests, answering in text instead.
+	ReasoningEffort string `validate:"omitempty,oneof=none low medium high max"`
 }
 
 // Validate reports whether the configuration is usable: it needs an API key,
@@ -95,7 +119,8 @@ type LLMSettings struct {
 	chat.LLMSettings
 	// WikiGrounding grounds the answer in Wikipedia, on the models that take it.
 	WikiGrounding settings.Opt[bool] `settings:"wiki_grounding"`
-	// ReasoningEffort is how much the model reasons: "low", "medium" or "high".
+	// ReasoningEffort is how much the model reasons: "none", "low", "medium",
+	// "high" or "max", as LLMConfig.ReasoningEffort describes.
 	ReasoningEffort settings.Opt[string] `settings:"reasoning_effort"`
 }
 
@@ -148,6 +173,9 @@ func buildLLM(cfg LLMConfig, opts ...llm.Option) *chat.LLMService {
 	if cfg.ReasoningEffort != "" {
 		live.ReasoningEffort = settings.Set(cfg.ReasoningEffort)
 	}
+	// The /v2 defaults do not apply on /v1, which accepts only low, medium and
+	// high.
+	usesV1API := strings.HasSuffix(strings.TrimRight(compat.BaseURL, "/"), "/v1")
 	return chat.NewCompatLLM(chat.Compat{
 		Name:            "SarvamLLM",
 		DefaultModel:    defaultLLMModel,
@@ -157,7 +185,43 @@ func buildLLM(cfg LLMConfig, opts ...llm.Option) *chat.LLMService {
 		Settings:              live,
 		CheckRequest:          live.checkRequest,
 		Request:               live.editRequest,
+		ThinkingDefault: func(b *llm.Base, body map[string]any) {
+			applyThinkingDefault(b, body, usesV1API)
+		},
 	}, compat, opts...)
+}
+
+// applyThinkingDefault sends the model its lowest reasoning setting when no
+// reasoning is configured.
+//
+// It applies the model's entry in thinkingDefaults, if it has one. A request
+// that already sets reasoning_effort, from the settings or from Extra, is left
+// as it is, and so is every request when use_provider_thinking_default is set.
+// No default is sent to Sarvam's /v1 API, which accepts only low, medium and
+// high. The first request for each model logs the setting sent, or that the
+// model runs at Sarvam's default.
+func applyThinkingDefault(b *llm.Base, body map[string]any, usesV1API bool) {
+	if _, ok := body["reasoning_effort"]; ok {
+		return
+	}
+	if extra, ok := body["extra_body"].(map[string]any); ok {
+		if _, ok := extra["reasoning_effort"]; ok {
+			return
+		}
+	}
+	model, _ := body["model"].(string)
+	var def map[string]map[string]any
+	if effort, ok := thinkingDefaults[model]; ok && !usesV1API {
+		def = map[string]map[string]any{"extra_body": {"reasoning_effort": effort}}
+	}
+	// The default names the field as part of the extra body, which is sent at
+	// the top level of the request.
+	fields := map[string]any{}
+	b.ApplyThinkingDefault(fields, model, def, slices.Contains(reasoningModels, model),
+		"Sarvam", "ReasoningEffort in sarvam.LLMConfig")
+	if extra, ok := fields["extra_body"].(map[string]any); ok {
+		maps.Copy(body, extra)
+	}
 }
 
 // llmBaseURL is the API base model is served under: /v1 for the models still

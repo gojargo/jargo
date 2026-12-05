@@ -778,6 +778,9 @@ func TestRunningFunctionCallsAndCancelFunctionCall(t *testing.T) {
 			call.RegistryItem.CancelOnInterruption || !call.RegistryItem.CancellableByLLM {
 			t.Errorf("running call = %+v, want get_weather/call_1, asynchronous and cancellable", call)
 		}
+		if call := calls[0]; !call.InProgressSent || call.Settled || call.ResultDelivered || call.RunLLM != nil {
+			t.Errorf("running call = %+v, want in progress, unsettled, with no result and no RunLLM", call)
+		}
 
 		svc.CancelFunctionCall(context.Background(), "call_1", "test")
 		select {

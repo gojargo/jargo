@@ -3,7 +3,7 @@ package perplexity
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
+	"maps"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/validate"
@@ -20,6 +20,12 @@ const (
 	// low for models from every provider it serves.
 	fastPreset = "fast"
 )
+
+// thinkingDefault is the default sent when no preset or reasoning is
+// configured: the fastest preset.
+//
+//nolint:gochecknoglobals // a constant table
+var thinkingDefault = map[string]map[string]any{"extra_body": {"preset": fastPreset}}
 
 // errModelOrPresetRequired reports a configuration that leaves the Agent API
 // neither a model nor a preset to choose one.
@@ -146,23 +152,26 @@ func buildAgentLLM(cfg AgentConfig, opts ...llm.Option) *responses.HTTPLLMServic
 // configured.
 //
 // A request that already sets reasoning or a preset, from the config or from
-// Extra, is left as it is, and so is every one when the reporter's
-// UseProviderThinkingDefault is set. The first request for each model logs the
-// preset sent, or that the model runs at Perplexity's default.
-func (s *AgentSettings) applyThinkingDefault(body map[string]any, model string, report responses.ThinkingReporter) {
+// Extra, is left as it is, and so is every one when
+// use_provider_thinking_default is set. The first request for each model logs
+// the preset sent, or that the model runs at Perplexity's default.
+func (s *AgentSettings) applyThinkingDefault(
+	body map[string]any, model string, defaulter responses.ThinkingDefaulter,
+) {
 	if _, ok := body["reasoning"]; ok {
 		return
 	}
 	if _, ok := body["preset"]; ok || s.current().preset != "" {
 		return
 	}
-	if report.UseProviderThinkingDefault() {
-		report.ReportThinkingDefault(model, "", true, "Perplexity", "Preset or Reasoning in perplexity.AgentConfig")
-		return
-	}
-	body["preset"] = fastPreset
-	report.ReportThinkingDefault(model, fmt.Sprintf("preset=%q", fastPreset), true,
+	// The preset is a top-level field of the body as sent, which the default
+	// names as part of the extra body.
+	fields := map[string]any{}
+	defaulter.ApplyThinkingDefault(fields, model, thinkingDefault, true,
 		"Perplexity", "Preset or Reasoning in perplexity.AgentConfig")
+	if extra, ok := fields["extra_body"].(map[string]any); ok {
+		maps.Copy(body, extra)
+	}
 }
 
 // editRequest adds Perplexity's own fields to a request body: the web_search

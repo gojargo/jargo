@@ -995,6 +995,56 @@ func TestFunctionCallEvents(t *testing.T) {
 	})
 }
 
+// TestFunctionCallEventsReachEveryHandler checks every handler attached to the
+// started and canceled events is told, whether attached through the service's
+// methods or through its event registry: an application and a framework
+// component can watch the same calls.
+func TestFunctionCallEventsReachEveryHandler(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+
+		var mu sync.Mutex
+		told := map[string]int{}
+		record := func(name string) func(context.Context, []frames.FunctionCallFromLLM) {
+			return func(context.Context, []frames.FunctionCallFromLLM) {
+				mu.Lock()
+				told[name]++
+				mu.Unlock()
+			}
+		}
+		svc.OnFunctionCallsStarted(record("started"))
+		event.On(svc.Events(), llm.EventFunctionCallsStarted, record("started"))
+		svc.OnFunctionCallsCanceled(record("canceled"))
+		event.On(svc.Events(), llm.EventFunctionCallsCancelled, record("canceled"))
+
+		running := make(chan struct{})
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
+			close(running)
+			tasks.Await(func() { <-ctx.Done() })
+			return ctx.Err()
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		task.QueueFrame(frames.NewLLMContextFrame(toolConvo("get_weather")))
+		<-running
+		task.QueueFrame(frames.NewInterruptionFrame())
+		synctest.Wait()
+		task.StopWhenDone()
+		<-runDone
+
+		mu.Lock()
+		defer mu.Unlock()
+		if told["started"] != 2 || told["canceled"] != 2 {
+			t.Errorf("handlers told = %v, want both handlers of each event", told)
+		}
+	})
+}
+
 // waitForContext polls the conversation until cond holds or a deadline passes.
 func waitForContext(convo *frames.LLMContext, cond func([]frames.Message) bool) bool {
 	deadline := time.Now().Add(3 * time.Second)
@@ -1158,6 +1208,73 @@ func TestGroupedFunctionCallsShareAGroup(t *testing.T) {
 
 		task.StopWhenDone()
 		<-runDone
+	})
+}
+
+// startedAndInProgress runs one response of two tool calls through svc and
+// returns the group of the FunctionCallsStartedFrame announcing them, and the
+// groups of the calls' in-progress frames.
+func startedAndInProgress(t *testing.T, svc *llm.Base) (started string, inProgress []string) {
+	t.Helper()
+	if err := svc.RegisterFunction("tool", func(ctx context.Context, p llm.FunctionCallParams) error {
+		return p.Result(ctx, "ok", nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var startedGroups []string
+	probe := newProbe(func(f frames.Frame) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch fr := f.(type) {
+		case *frames.FunctionCallsStartedFrame:
+			startedGroups = append(startedGroups, fr.GroupID)
+		case *frames.FunctionCallInProgressFrame:
+			inProgress = append(inProgress, fr.GroupID)
+		}
+	})
+	task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
+	runDone := make(chan error, 1)
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("tool")))
+	time.Sleep(time.Second)
+	task.StopWhenDone()
+	<-runDone
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(startedGroups) != 1 {
+		t.Fatalf("FunctionCallsStartedFrames = %d, want 1", len(startedGroups))
+	}
+	return startedGroups[0], inProgress
+}
+
+// TestFunctionCallsStartedFrameCarriesTheGroupID checks the aggregator learns
+// each call's group before its in-progress frame arrives.
+func TestFunctionCallsStartedFrameCarriesTheGroupID(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started, inProgress := startedAndInProgress(t, llm.New("FakeToolLLM", twoCallGen{}))
+		if started == "" {
+			t.Fatal("the started frame carries no group")
+		}
+		if len(inProgress) != 2 || inProgress[0] != started || inProgress[1] != started {
+			t.Errorf("in-progress groups = %q, want both %q", inProgress, started)
+		}
+	})
+}
+
+// TestFunctionCallsStartedFrameHasNoGroupWhenNotGrouping checks ungrouped calls
+// are announced without a group.
+func TestFunctionCallsStartedFrameHasNoGroupWhenNotGrouping(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", twoCallGen{}, llm.WithUngroupedFunctionCalls())
+		started, inProgress := startedAndInProgress(t, svc)
+		if started != "" {
+			t.Errorf("started group = %q, want none", started)
+		}
+		if len(inProgress) != 2 || inProgress[0] != "" || inProgress[1] != "" {
+			t.Errorf("in-progress groups = %q, want two without a group", inProgress)
+		}
 	})
 }
 

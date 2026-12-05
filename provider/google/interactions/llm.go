@@ -410,12 +410,11 @@ func (s *LLMService) maybeApplyThinkingDefault(request map[string]any, model str
 		}
 	}
 	thinking, canThink := gemini.ThinkingDefault(model, true)
-	var setting string
-	if thinking != nil && thinking.Level != "" && !s.UseProviderThinkingDefault() {
-		generationConfig(request)[keyThinkingLevel] = thinking.Level
-		setting = fmt.Sprintf(`%s={"%s":%q}`, keyGenerationConfig, keyThinkingLevel, thinking.Level)
+	var def map[string]map[string]any
+	if thinking != nil && thinking.Level != "" {
+		def = map[string]map[string]any{keyGenerationConfig: {keyThinkingLevel: thinking.Level}}
 	}
-	s.ReportThinkingDefault(model, setting, canThink, "Google", "Thinking in the service's Config")
+	s.ApplyThinkingDefault(request, model, def, canThink, "Google", "Thinking in the service's Config")
 }
 
 // warnUnsupported reports, once per setting, a setting the Interactions API has

@@ -324,7 +324,7 @@ func TestTheDefaultPresetIsLoggedOnce(t *testing.T) {
 		}
 	}
 	if len(lines) != 1 || !strings.Contains(lines[0], "level=INFO") ||
-		!strings.Contains(lines[0], `setting="preset=\"fast\""`) {
+		!strings.Contains(lines[0], `setting="extra_body={\"preset\":\"fast\"}"`) {
 		t.Errorf("logged %q, want one INFO line about the fast preset", lines)
 	}
 }

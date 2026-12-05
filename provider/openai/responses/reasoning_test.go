@@ -2,10 +2,12 @@ package responses
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"testing"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/llm/adapter"
 )
 
@@ -129,16 +131,23 @@ type recorder struct {
 	providerDefault bool
 }
 
-func (r *recorder) UseProviderThinkingDefault() bool { return r.providerDefault }
-
-func (r *recorder) ReportThinkingDefault(model, setting string, canThink bool, _, _ string) {
+// ApplyThinkingDefault merges the default as the LLM base does, and records
+// what the base would log.
+func (r *recorder) ApplyThinkingDefault(
+	params map[string]any, model string, def map[string]map[string]any, canThink bool, _, _ string,
+) {
+	if def != nil && !r.providerDefault {
+		for field, value := range def {
+			params[field] = maps.Clone(value)
+		}
+	}
 	switch {
 	case r.providerDefault:
 		if canThink {
 			r.lines = append(r.lines, "DEBUG "+model)
 		}
-	case setting != "":
-		r.lines = append(r.lines, "INFO "+model+" "+setting)
+	case def != nil:
+		r.lines = append(r.lines, "INFO "+model+" "+llm.ThinkingDefaultSetting(def))
 	case canThink:
 		r.lines = append(r.lines, "WARN "+model)
 	default:
@@ -148,7 +157,7 @@ func (r *recorder) ReportThinkingDefault(model, setting string, canThink bool, _
 
 // TestTheDefaultIsReportedForEachRequest covers what the base is told about
 // each request: the effort sent, or a warning for a reasoning model with no
-// default. The base reports each model once; see ReportThinkingDefault.
+// default. The base reports each model once; see llm.Base.ApplyThinkingDefault.
 func TestTheDefaultIsReportedForEachRequest(t *testing.T) {
 	t.Parallel()
 	var r recorder
