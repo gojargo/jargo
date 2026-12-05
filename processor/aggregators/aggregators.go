@@ -1322,6 +1322,10 @@ type AssistantAggregator struct {
 	// FunctionCallsStartedFrame that announced the call and the
 	// FunctionCallInProgressFrame that starts it.
 	inProgress map[string]*frames.FunctionCallInProgressFrame
+	// announcedGroupIDs holds the group of each call announced by a
+	// FunctionCallsStartedFrame whose in-progress frame, which carries the group,
+	// has not arrived yet.
+	announcedGroupIDs map[string]string
 	// imageResults holds the image a tool call asked the user for, keyed by tool
 	// call id, until the call's result arrives and the image goes into the
 	// conversation after it.
@@ -1370,6 +1374,7 @@ func newAssistant(
 		context:            ctx,
 		toolChangeMessages: toolChangeMessages,
 		inProgress:         make(map[string]*frames.FunctionCallInProgressFrame),
+		announcedGroupIDs:  make(map[string]string),
 		imageResults:       make(map[string]*frames.UserImageRawFrame),
 		realtime:           realtime,
 	}
@@ -1974,7 +1979,29 @@ func (a *AssistantAggregator) handleFunctionCallsStarted(fr *frames.FunctionCall
 	defer a.mu.Unlock()
 	for _, c := range fr.FunctionCalls {
 		a.inProgress[c.ToolCallID] = nil
+		a.announcedGroupIDs[c.ToolCallID] = fr.GroupID
 	}
+}
+
+// hasPendingSiblings reports whether another call of groupID than toolCallID is
+// still running or not yet in progress. toolCallID is the call settling now,
+// which an intermediate result leaves in the map.
+func (a *AssistantAggregator) hasPendingSiblings(groupID, toolCallID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for id, started := range a.inProgress {
+		if id == toolCallID {
+			continue
+		}
+		sibling := a.announcedGroupIDs[id]
+		if started != nil {
+			sibling = started.GroupID
+		}
+		if sibling == groupID {
+			return true
+		}
+	}
+	return false
 }
 
 // handleFunctionCallInProgress writes the assistant message requesting this one
@@ -1995,6 +2022,7 @@ func (a *AssistantAggregator) handleFunctionCallInProgress(fr *frames.FunctionCa
 	}
 	a.mu.Lock()
 	a.inProgress[fr.ToolCallID] = fr
+	delete(a.announcedGroupIDs, fr.ToolCallID)
 	a.mu.Unlock()
 }
 
@@ -2064,9 +2092,10 @@ func (a *AssistantAggregator) handleFunctionCallResult(
 
 // shouldRunLLM decides whether this result re-runs generation. An explicit
 // choice, from the properties or the frame, wins. Otherwise a call that belongs
-// to a group re-runs only as the last of its group to report, so a turn that
-// requested several calls answers once rather than once per call; a call with no
-// group re-runs on its own.
+// to a group re-runs only as the last of its group to settle, so a turn that
+// requested several calls answers once rather than once per call. Siblings
+// announced but not yet in progress count too. A call with no group re-runs on
+// its own.
 func (a *AssistantAggregator) shouldRunLLM(
 	fr *frames.FunctionCallResultFrame, props *frames.FunctionCallResultProperties, groupID string,
 ) bool {
@@ -2079,24 +2108,10 @@ func (a *AssistantAggregator) shouldRunLLM(
 	case fr.RunLLM != nil:
 		return *fr.RunLLM
 	case groupID != "":
-		return !a.groupStillRunning(groupID, fr.ToolCallID)
+		return !a.hasPendingSiblings(groupID, fr.ToolCallID)
 	default:
 		return true
 	}
-}
-
-// groupStillRunning reports whether a call of groupID other than exclude has yet
-// to report. exclude is the call reporting now, which an intermediate result
-// leaves in the map.
-func (a *AssistantAggregator) groupStillRunning(groupID, exclude string) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for id, started := range a.inProgress {
-		if started != nil && started.GroupID == groupID && id != exclude {
-			return true
-		}
-	}
-	return false
 }
 
 // finishFunctionCall applies a call's final result and stops tracking it. A
@@ -2235,7 +2250,7 @@ func (a *AssistantAggregator) handleFunctionCallCancel(
 	// Hold off while siblings from the same response are still running:
 	// whichever of them settles last runs inference, with this cancellation
 	// already in the conversation.
-	if groupID != "" && a.groupStillRunning(groupID, fr.ToolCallID) {
+	if groupID != "" && a.hasPendingSiblings(groupID, fr.ToolCallID) {
 		return nil
 	}
 	return a.maybePushContext(ctx)

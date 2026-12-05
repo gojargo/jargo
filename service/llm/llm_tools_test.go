@@ -1211,6 +1211,73 @@ func TestGroupedFunctionCallsShareAGroup(t *testing.T) {
 	})
 }
 
+// startedAndInProgress runs one response of two tool calls through svc and
+// returns the group of the FunctionCallsStartedFrame announcing them, and the
+// groups of the calls' in-progress frames.
+func startedAndInProgress(t *testing.T, svc *llm.Base) (started string, inProgress []string) {
+	t.Helper()
+	if err := svc.RegisterFunction("tool", func(ctx context.Context, p llm.FunctionCallParams) error {
+		return p.Result(ctx, "ok", nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var startedGroups []string
+	probe := newProbe(func(f frames.Frame) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch fr := f.(type) {
+		case *frames.FunctionCallsStartedFrame:
+			startedGroups = append(startedGroups, fr.GroupID)
+		case *frames.FunctionCallInProgressFrame:
+			inProgress = append(inProgress, fr.GroupID)
+		}
+	})
+	task := pipeline.NewWorker(pipeline.New(svc, probe), pipeline.WorkerConfig{})
+	runDone := make(chan error, 1)
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+	task.QueueFrame(frames.NewLLMContextFrame(toolConvo("tool")))
+	time.Sleep(time.Second)
+	task.StopWhenDone()
+	<-runDone
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(startedGroups) != 1 {
+		t.Fatalf("FunctionCallsStartedFrames = %d, want 1", len(startedGroups))
+	}
+	return startedGroups[0], inProgress
+}
+
+// TestFunctionCallsStartedFrameCarriesTheGroupID checks the aggregator learns
+// each call's group before its in-progress frame arrives.
+func TestFunctionCallsStartedFrameCarriesTheGroupID(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started, inProgress := startedAndInProgress(t, llm.New("FakeToolLLM", twoCallGen{}))
+		if started == "" {
+			t.Fatal("the started frame carries no group")
+		}
+		if len(inProgress) != 2 || inProgress[0] != started || inProgress[1] != started {
+			t.Errorf("in-progress groups = %q, want both %q", inProgress, started)
+		}
+	})
+}
+
+// TestFunctionCallsStartedFrameHasNoGroupWhenNotGrouping checks ungrouped calls
+// are announced without a group.
+func TestFunctionCallsStartedFrameHasNoGroupWhenNotGrouping(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", twoCallGen{}, llm.WithUngroupedFunctionCalls())
+		started, inProgress := startedAndInProgress(t, svc)
+		if started != "" {
+			t.Errorf("started group = %q, want none", started)
+		}
+		if len(inProgress) != 2 || inProgress[0] != "" || inProgress[1] != "" {
+			t.Errorf("in-progress groups = %q, want two without a group", inProgress)
+		}
+	})
+}
+
 // asyncToolGen requests the named tool once, then answers with text. It stands
 // in for a service that converts through an adapter, which is where the tools
 // the service implements itself are added.

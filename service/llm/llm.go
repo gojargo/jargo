@@ -2043,15 +2043,31 @@ func (b *Base) announceFunctionCalls(ctx context.Context, calls []frames.Functio
 	// The extensions' built-in tools that are their own mechanism, such as a
 	// cancel tool, are announced to neither the application nor the pipeline. An
 	// extension's tool is one unless it asks for its calls to be announced.
-	if visible := b.userVisibleCalls(calls); len(visible) > 0 {
+	visible := b.userVisibleCalls(calls)
+
+	// When calls are grouped they all share a group id, so the aggregator runs
+	// inference once, after the last of them completes. Ungrouped, the id is
+	// empty and each result runs inference on its own.
+	groupID := ""
+	if b.groupCalls {
+		groupID = uuid.NewString()
+	}
+
+	// The frame tells the aggregator each call's group ahead of its in-progress
+	// frame. Internal calls are left out of it, so the aggregator does not hold a
+	// group's inference for an internal call that has not started yet; one model
+	// response rarely mixes an internal call with others.
+	if len(visible) > 0 {
 		b.notifyFunctionCalls(ctx, EventFunctionCallsStarted, visible)
 		if err := b.BroadcastFrame(ctx, func() frames.Frame {
-			return frames.NewFunctionCallsStartedFrame(visible)
+			f := frames.NewFunctionCallsStartedFrame(visible)
+			f.GroupID = groupID
+			return f
 		}); err != nil {
 			return noop, err
 		}
 	}
-	return b.runFunctionCalls(ctx, calls), nil
+	return b.runFunctionCalls(ctx, calls, groupID), nil
 }
 
 // functionCallsFromLLM pairs the calls a generation produced with the
@@ -2085,14 +2101,10 @@ func (b *Base) userVisibleCalls(calls []frames.FunctionCallFromLLM) []frames.Fun
 // before the launch finds them and cancels them; a call canceled that way never
 // runs its handler.
 //
-// The calls share a group id, which is how the aggregator recognizes them as one
+// The calls share groupID, which is how the aggregator recognizes them as one
 // batch and answers the batch with a single inference once the last of them has
-// reported, rather than once per call.
-func (b *Base) runFunctionCalls(ctx context.Context, calls []frames.FunctionCallFromLLM) func() {
-	groupID := ""
-	if b.groupCalls {
-		groupID = uuid.NewString()
-	}
+// reported, rather than once per call. It is empty when calls are not grouped.
+func (b *Base) runFunctionCalls(ctx context.Context, calls []frames.FunctionCallFromLLM, groupID string) func() {
 	tracked := make([]*functionCall, 0, len(calls))
 	for _, c := range calls {
 		item, claimed := b.lookupFunction(c.FunctionName)
