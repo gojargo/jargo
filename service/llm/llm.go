@@ -45,11 +45,44 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// missingFunctionMessage is the tool result returned when the model calls a
-// function no handler is registered for. It is a terminal result rather than an
-// error, so the call completes normally and the model is told the function is
-// unavailable instead of being left waiting.
-const missingFunctionMessage = "The function `%s` is not currently available."
+// MissingFunctionCallMessageTemplate is returned to the model as the tool
+// result when it calls a function no handler is registered for, with
+// {function_name} replaced by the function's name. It is a terminal result
+// rather than an error, so the call completes normally and the model is told
+// the function is unavailable instead of being left waiting. It is deliberately
+// neutral about future availability, so the model can pick the function up
+// again if it returns. A service returns another text through
+// MissingFunctionCallMessager.
+const MissingFunctionCallMessageTemplate = "The function `{function_name}` is not currently available."
+
+// FunctionCallErrorMessageTemplate is returned to the model as the tool result
+// when a handler fails, with {function_name} replaced by the function's name.
+// It names the function as the thing that failed, and the failure itself is
+// deliberately left out. A service returns another text through
+// FunctionCallErrorMessager.
+const FunctionCallErrorMessageTemplate = "The function `{function_name}` failed and returned no result."
+
+// MissingFunctionCallMessager is implemented by a service that tells the model
+// something other than MissingFunctionCallMessageTemplate when it calls a
+// function no handler is registered for.
+type MissingFunctionCallMessager interface {
+	// MissingFunctionCallMessageTemplate is the tool result, with
+	// {function_name} replaced by the function's name.
+	MissingFunctionCallMessageTemplate() string
+}
+
+// FunctionCallErrorMessager is implemented by a service that tells the model
+// something other than FunctionCallErrorMessageTemplate when a handler fails.
+type FunctionCallErrorMessager interface {
+	// FunctionCallErrorMessageTemplate is the tool result, with
+	// {function_name} replaced by the function's name.
+	FunctionCallErrorMessageTemplate() string
+}
+
+// formatFunctionMessage puts the function's name into a tool result template.
+func formatFunctionMessage(template, functionName string) string {
+	return strings.ReplaceAll(template, "{function_name}", functionName)
+}
 
 // Emit pushes a chunk of generated text downstream as an LLMTextFrame. A
 // Generator calls it once per delta received from the provider; empty deltas are
@@ -1384,8 +1417,8 @@ func (b *Base) lookupFunction(name string) (registryItem, bool) {
 }
 
 // missingFunctionItem builds the entry that answers a call nothing claims.
-func missingFunctionItem(name string) registryItem {
-	return registryItem{name: name, handler: missingFunctionHandler, cancelOnInterruption: true, missing: true}
+func (b *Base) missingFunctionItem(name string) registryItem {
+	return registryItem{name: name, handler: b.missingFunctionHandler, cancelOnInterruption: true, missing: true}
 }
 
 // logMissingFunction says why a call had no handler, telling apart the two cases
@@ -1420,8 +1453,12 @@ func advertisedToolNames(convo *frames.LLMContext) []string {
 
 // missingFunctionHandler answers a call to an unregistered tool with a terminal
 // result naming it.
-func missingFunctionHandler(ctx context.Context, params FunctionCallParams) error {
-	return params.Result(ctx, fmt.Sprintf(missingFunctionMessage, params.FunctionName), nil)
+func (b *Base) missingFunctionHandler(ctx context.Context, params FunctionCallParams) error {
+	template := MissingFunctionCallMessageTemplate
+	if m, ok := b.Self().(MissingFunctionCallMessager); ok {
+		template = m.MissingFunctionCallMessageTemplate()
+	}
+	return params.Result(ctx, formatFunctionMessage(template, params.FunctionName), nil)
 }
 
 // updateSettings merges an update into the provider's own settings and lets it
@@ -2063,7 +2100,7 @@ func (b *Base) runFunctionCalls(ctx context.Context, calls []frames.FunctionCall
 			// Nothing claims it, so say which of the two ways that happened before
 			// the missing-function handler answers the model.
 			b.logMissingFunction(ctx, c.FunctionName, c.Context)
-			item = missingFunctionItem(c.FunctionName)
+			item = b.missingFunctionItem(c.FunctionName)
 		}
 		call := &functionCall{
 			item:       item,
@@ -2192,7 +2229,11 @@ func (b *Base) runFunctionCall(ctx context.Context, call *functionCall) {
 		// arrive otherwise. What it is told names the function and nothing else.
 		// The error itself reaches the user through the model, and it carries
 		// whatever the handler put in it.
-		_ = b.settleCall(ctx, call, item, fmt.Sprintf(functionCallErrorTemplate, call.name), err.Error(), nil)
+		template := FunctionCallErrorMessageTemplate
+		if m, ok := b.Self().(FunctionCallErrorMessager); ok {
+			template = m.FunctionCallErrorMessageTemplate()
+		}
+		_ = b.settleCall(ctx, call, item, formatFunctionMessage(template, call.name), err.Error(), nil)
 	}
 }
 
@@ -2230,13 +2271,8 @@ func (b *Base) resolveFunctionCall(ctx context.Context, call *functionCall) regi
 	}
 	slog.WarnContext(ctx, "function was unregistered between being queued and running",
 		"service", b.Name(), "function", call.name, "tool_call_id", call.toolCallID)
-	return missingFunctionItem(call.name)
+	return b.missingFunctionItem(call.name)
 }
-
-// functionCallErrorTemplate is returned to the model as the tool result when a
-// handler fails. It names the function as the thing that failed, and the failure
-// itself is deliberately left out.
-const functionCallErrorTemplate = "The function `%s` failed and returned no result."
 
 // startCallTimeout arms the bound on how long a call may take: a task that
 // sleeps for it and then cancels the call. The call is settled first, so a
