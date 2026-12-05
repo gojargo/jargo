@@ -723,7 +723,7 @@ func (b *Base) RunningFunctionCalls() []FunctionCallRunnerItem {
 // CancelFunctionCall cancels the function call in flight with the given
 // tool_call_id, whatever it was registered with. Its handler's context is
 // canceled, the call is settled downstream as canceled, and
-// OnFunctionCallsCanceled is told. reason is what triggered the cancellation,
+// EventFunctionCallsCancelled fires. reason is what triggered the cancellation,
 // for the logs.
 func (b *Base) CancelFunctionCall(ctx context.Context, toolCallID, reason string) {
 	b.cancelFunctionCallTasks(ctx, func(call *functionCall) bool {

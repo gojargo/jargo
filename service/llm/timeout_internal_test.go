@@ -60,6 +60,9 @@ func TestATimeoutSettlesACallWithNoTaskLeftToCancel(t *testing.T) {
 			t.Fatalf("%d calls tracked, want none", tracked)
 		}
 		svc.timeoutFunctionCall(t.Context(), call)
+		// Fired from outside any session, the event runs on the registry's own
+		// loop, which cleaning the registry up closes.
+		defer svc.Events().Cleanup(context.Background())
 
 		select {
 		case calls := <-canceled:

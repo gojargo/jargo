@@ -38,7 +38,7 @@ func (stalledGen) Generate(context.Context, *frames.LLMContext, llm.Emit) error 
 
 // TestACompletionTimeoutIsReportedAndAnnounced checks a generation that gave up
 // waiting reports itself as a timeout rather than as a failure like any other,
-// tells anything watching for one, and still brackets the response: a switcher
+// tells every handler watching for one, and still brackets the response: a switcher
 // reads the error frame to fail over, and the pipeline must not be left waiting
 // for an end that never comes.
 func TestACompletionTimeoutIsReportedAndAnnounced(t *testing.T) {
@@ -47,7 +47,13 @@ func TestACompletionTimeoutIsReportedAndAnnounced(t *testing.T) {
 
 		var mu sync.Mutex
 		announced := 0
+		// Two handlers, attached both ways: each is told.
 		svc.OnCompletionTimeout(func(context.Context) {
+			mu.Lock()
+			announced++
+			mu.Unlock()
+		})
+		event.OnSignal(svc.Events(), llm.EventCompletionTimeout, func(context.Context) {
 			mu.Lock()
 			announced++
 			mu.Unlock()
@@ -100,8 +106,8 @@ func TestACompletionTimeoutIsReportedAndAnnounced(t *testing.T) {
 
 		mu.Lock()
 		defer mu.Unlock()
-		if announced != 1 {
-			t.Errorf("timeout announcements = %d, want one", announced)
+		if announced != 2 {
+			t.Errorf("timeout announcements = %d, want one per handler", announced)
 		}
 		if len(errs) != 1 || !strings.Contains(errs[0], "LLM completion timeout") {
 			t.Errorf("errors = %v, want the failure reported as a timeout", errs)

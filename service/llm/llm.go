@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/errclass"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/files"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
@@ -508,15 +509,6 @@ type Base struct {
 	summaryCtx  context.Context
 	summaryTask *tasks.Task
 
-	// Notifications about the calls of a response, set by the application.
-	eventsMu   sync.RWMutex
-	onStarted  FunctionCallsHandler
-	onCanceled FunctionCallsHandler
-	onTimeout  CompletionTimeoutHandler
-	// eventTasks are the tasks running those callbacks, waited for at cleanup.
-	// Guarded by eventsMu.
-	eventTasks map[*tasks.Task]struct{}
-
 	ttfbMu    sync.Mutex
 	ttfbStart time.Time
 	// processingStart is when a continuously generating service started
@@ -645,6 +637,9 @@ func New(name string, gen Generator, opts ...Option) *Base {
 		self = b.wrapper
 	}
 	b.Base = service.New(name, self)
+	b.Events().Register(EventFunctionCallsStarted, false)
+	b.Events().Register(EventFunctionCallsCancelled, false)
+	b.Events().Register(EventCompletionTimeout, false)
 	b.gate = newSpeculationGate(b.Name())
 	// The application's base prompt, without anything composed onto it. It is
 	// taken from the settings here and refreshed when an update changes
@@ -689,31 +684,38 @@ func (b *Base) warnTurnCompletionSettingsAreStrategyOwned() {
 // of frame reaching it from an aggregator or a conversation flow.
 func (b *Base) LLMService() {}
 
-// OnFunctionCallsStarted registers a callback run when the model requests tool
-// calls, with the calls of that response. It runs as a task of its own, so what
-// it does cannot hold up the frame that raised it.
-func (b *Base) OnFunctionCallsStarted(h FunctionCallsHandler) {
-	b.eventsMu.Lock()
-	b.onStarted = h
-	b.eventsMu.Unlock()
+// The events every LLM service raises. Each handler runs as a task of its own,
+// so what it does cannot hold up the frame that raised it, and any number of
+// handlers can be attached to one event.
+const (
+	// EventFunctionCallsStarted fires when the model requests tool calls,
+	// with the calls of that response the application sees
+	// ([]frames.FunctionCallFromLLM).
+	EventFunctionCallsStarted = "on_function_calls_started"
+	// EventFunctionCallsCancelled fires when tool calls are canceled, with the
+	// calls that were ([]frames.FunctionCallFromLLM).
+	EventFunctionCallsCancelled = "on_function_calls_cancelled" //nolint:misspell // the event's name
+	// EventCompletionTimeout fires when a generation gives up waiting for the
+	// provider. It carries nothing.
+	EventCompletionTimeout = "on_completion_timeout"
+)
+
+// OnFunctionCallsStarted attaches h to EventFunctionCallsStarted, and returns
+// the id that removes it again.
+func (b *Base) OnFunctionCallsStarted(h FunctionCallsHandler) event.HandlerID {
+	return event.On(b.Events(), EventFunctionCallsStarted, h)
 }
 
-// OnFunctionCallsCanceled registers a callback run when tool calls are
-// canceled, with the calls that were. It runs as a task of its own.
-func (b *Base) OnFunctionCallsCanceled(h FunctionCallsHandler) {
-	b.eventsMu.Lock()
-	b.onCanceled = h
-	b.eventsMu.Unlock()
+// OnFunctionCallsCanceled attaches h to EventFunctionCallsCancelled, and
+// returns the id that removes it again.
+func (b *Base) OnFunctionCallsCanceled(h FunctionCallsHandler) event.HandlerID {
+	return event.On(b.Events(), EventFunctionCallsCancelled, h)
 }
 
-// OnCompletionTimeout registers a callback run when a generation gives up
-// waiting for the provider. It is the signal a switcher fails over on, so it is
-// reported apart from the error frame that also goes out. It runs as a task of
-// its own.
-func (b *Base) OnCompletionTimeout(h CompletionTimeoutHandler) {
-	b.eventsMu.Lock()
-	b.onTimeout = h
-	b.eventsMu.Unlock()
+// OnCompletionTimeout attaches h to EventCompletionTimeout, and returns the
+// id that removes it again.
+func (b *Base) OnCompletionTimeout(h CompletionTimeoutHandler) event.HandlerID {
+	return event.OnSignal(b.Events(), EventCompletionTimeout, h)
 }
 
 // PayloadErrorClassifier is implemented by a service whose provider takes files
@@ -744,14 +746,7 @@ func (b *Base) reportGenerationFailure(ctx context.Context, convo *frames.LLMCon
 		b.reportFailure(ctx, convo, err)
 		return
 	}
-	b.eventsMu.RLock()
-	h := b.onTimeout
-	b.eventsMu.RUnlock()
-	if h != nil {
-		b.callEventHandler(ctx, "on_completion_timeout", func(ctx context.Context) {
-			h(context.WithoutCancel(ctx))
-		})
-	}
+	b.Events().Call(ctx, EventCompletionTimeout, b.Self())
 	b.PushError(ctx, "LLM completion timeout", err)
 }
 
@@ -788,51 +783,13 @@ func (b *Base) reportFailure(ctx context.Context, convo *frames.LLMContext, err 
 	b.PushError(ctx, err.Error(), err, processor.WithErrorCategory(category))
 }
 
-// notify runs one of the two callbacks about tool calls as a task of its own,
-// tracked so Cleanup waits for it.
-func (b *Base) notify(ctx context.Context, name string, h FunctionCallsHandler, calls []frames.FunctionCallFromLLM) {
-	if h == nil || len(calls) == 0 {
+// notifyFunctionCalls fires one of the two events about tool calls, when there
+// are calls to tell of.
+func (b *Base) notifyFunctionCalls(ctx context.Context, name string, calls []frames.FunctionCallFromLLM) {
+	if len(calls) == 0 {
 		return
 	}
-	b.callEventHandler(ctx, name, func(ctx context.Context) { h(ctx, calls) })
-}
-
-// callEventHandler runs an application callback as a task named after its
-// event, so what it does cannot hold up the frame that raised it. Cleanup waits
-// for the ones still running.
-func (b *Base) callEventHandler(ctx context.Context, name string, fn func(ctx context.Context)) {
-	b.eventsMu.Lock()
-	defer b.eventsMu.Unlock()
-	if b.eventTasks == nil {
-		b.eventTasks = make(map[*tasks.Task]struct{})
-	}
-	var task *tasks.Task
-	task = b.CreateTask(context.WithoutCancel(ctx), name, func(ctx context.Context) {
-		defer func() {
-			b.eventsMu.Lock()
-			delete(b.eventTasks, task)
-			b.eventsMu.Unlock()
-		}()
-		fn(ctx)
-	})
-	b.eventTasks[task] = struct{}{}
-}
-
-// waitEventHandlers waits for the callbacks still running, except the one the
-// caller runs on, since a task cannot wait for itself.
-func (b *Base) waitEventHandlers(ctx context.Context) {
-	cur := tasks.Current()
-	b.eventsMu.Lock()
-	running := make([]*tasks.Task, 0, len(b.eventTasks))
-	for t := range b.eventTasks {
-		if t != cur {
-			running = append(running, t)
-		}
-	}
-	b.eventsMu.Unlock()
-	for _, t := range running {
-		_ = t.Wait(ctx)
-	}
+	b.Events().Call(ctx, name, b.Self(), calls)
 }
 
 // Setup opens the lifetime the tool calls run under. It is the session's, not
@@ -970,7 +927,7 @@ func (b *Base) Cleanup(ctx context.Context) error {
 	if b.callsCancel != nil {
 		b.callsCancel()
 	}
-	b.waitEventHandlers(ctx)
+	b.Events().Cleanup(ctx)
 	// Released after the calls that were using them have been stopped and waited
 	// for, so nothing is mid-call against a connection being closed.
 	b.runToolCleanups(ctx)
@@ -2050,10 +2007,7 @@ func (b *Base) announceFunctionCalls(ctx context.Context, calls []frames.Functio
 	// cancel tool, are announced to neither the application nor the pipeline. An
 	// extension's tool is one unless it asks for its calls to be announced.
 	if visible := b.userVisibleCalls(calls); len(visible) > 0 {
-		b.eventsMu.RLock()
-		started := b.onStarted
-		b.eventsMu.RUnlock()
-		b.notify(ctx, "on_function_calls_started", started, visible)
+		b.notifyFunctionCalls(ctx, EventFunctionCallsStarted, visible)
 		if err := b.BroadcastFrame(ctx, func() frames.Frame {
 			return frames.NewFunctionCallsStartedFrame(visible)
 		}); err != nil {
@@ -2357,11 +2311,7 @@ func (b *Base) timeoutFunctionCall(ctx context.Context, call *functionCall) {
 	}
 	b.broadcastFunctionCallCanceled(ctx, call, true)
 
-	b.eventsMu.RLock()
-	h := b.onCanceled
-	b.eventsMu.RUnlock()
-	b.notify(ctx, "on_function_calls_canceled", h,
-		[]frames.FunctionCallFromLLM{call.fromLLM()})
+	b.notifyFunctionCalls(ctx, EventFunctionCallsCancelled, []frames.FunctionCallFromLLM{call.fromLLM()})
 }
 
 // broadcastFunctionCallCanceled settles a canceled call downstream, asking for
@@ -2471,7 +2421,7 @@ func (b *Base) handleInterruptions(ctx context.Context) {
 // survives interruptions, and returns the calls it canceled.
 //
 // Each handler's context is canceled, the call is settled downstream as
-// canceled, and OnFunctionCallsCanceled is told. No inference runs for the
+// canceled, and EventFunctionCallsCancelled fires. No inference runs for the
 // cancellations. reason is what triggered them, for the logs.
 //
 // An interruption cancels only the calls registered to be canceled by one; this
@@ -2529,7 +2479,7 @@ func (b *Base) AcceptsIntermediateFunctionCallResults() bool { return true }
 // cancelFunctionCallTasks cancels the calls in flight that match, and returns
 // them. Each handler's task is canceled and waited for, so a cancel-aware
 // handler runs its cleanup, a FunctionCallCancelFrame is broadcast so the rest
-// of the pipeline settles the call, and OnFunctionCallsCanceled is told.
+// of the pipeline settles the call, and EventFunctionCallsCancelled fires.
 //
 // runLLM says whether inference runs once the canceled calls are settled in
 // the conversation. Only a deadline asks for it: an interruption means the
@@ -2568,10 +2518,7 @@ func (b *Base) cancelFunctionCallTasks(
 		items = append(items, call.fromLLM())
 	}
 
-	b.eventsMu.RLock()
-	h := b.onCanceled
-	b.eventsMu.RUnlock()
-	b.notify(ctx, "on_function_calls_canceled", h, items)
+	b.notifyFunctionCalls(ctx, EventFunctionCallsCancelled, items)
 	return items
 }
 
