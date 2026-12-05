@@ -50,6 +50,11 @@ type WebsocketHandler interface {
 // retries with an exponential backoff and reports each failed attempt, and
 // running out of attempts reports a permanent error, which makes the service
 // unusable (see service/wsservice).
+//
+// The base drives the lifecycle: it connects once the service is set up, and
+// disconnects when the service stops or is canceled, before the EndFrame or
+// CancelFrame goes on. A service that also wants the connection closed when it
+// is torn down calls Disconnect from its Cleanup.
 type Websocket struct {
 	llm     *Base
 	handler WebsocketHandler
@@ -57,10 +62,13 @@ type Websocket struct {
 }
 
 // NewWebsocket builds the connection lifecycle for the service b, whose
-// connection handler opens and closes.
+// connection handler opens and closes. It attaches itself to b, which from
+// then on connects the service at setup and disconnects it when the pipeline
+// ends or is canceled.
 func NewWebsocket(b *Base, handler WebsocketHandler, cfg wsservice.Config) *Websocket {
 	w := &Websocket{llm: b, handler: handler}
 	w.ws = wsservice.New(wsHandler{w}, cfg)
+	b.websocket = w
 	return w
 }
 

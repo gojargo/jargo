@@ -416,6 +416,10 @@ type SettingsUpdater interface {
 type Base struct {
 	*service.Base
 	gen Generator
+	// websocket is the connection lifecycle of a service that runs each
+	// inference over a WebSocket held open for the call, nil for any other.
+	// See websocket.go.
+	websocket *Websocket
 
 	// modelMu guards model, which labels the metrics and can change mid-call.
 	modelMu sync.Mutex
@@ -842,7 +846,15 @@ func (b *Base) Setup(ctx context.Context, s processor.Setup) error {
 	b.callsCtx, b.callsCancel = context.WithCancel(ctx)
 	b.summaryCtx = ctx
 	b.setupExpression(s)
-	return b.setupExtensions(ctx, s)
+	if err := b.setupExtensions(ctx, s); err != nil {
+		return err
+	}
+	// A websocket service connects once set up, so the first inference does
+	// not pay for the handshake.
+	if b.websocket != nil {
+		b.websocket.Connect(ctx)
+	}
+	return nil
 }
 
 // start begins what the service runs for as long as the pipeline does: the
@@ -868,16 +880,21 @@ func (b *Base) stop(ctx context.Context) {
 }
 
 // handleLifecycle starts what the service runs for as long as the pipeline
-// does on the StartFrame, and stops it on the EndFrame or CancelFrame. It runs
-// before the extensions see the frame, so an extension processing a
-// StartFrame finds the service started, and one processing an EndFrame or a
-// CancelFrame finds it stopped.
+// does on the StartFrame, and stops it on the EndFrame or CancelFrame, closing
+// a websocket service's connection too. It runs before the extensions see the
+// frame, so an extension processing a StartFrame finds the service started,
+// and one processing an EndFrame or a CancelFrame finds it stopped. The frame
+// is only pushed on after that, so the connection is closed by the time the
+// EndFrame or CancelFrame leaves the service.
 func (b *Base) handleLifecycle(ctx context.Context, f frames.Frame) {
 	switch f.(type) {
 	case *frames.StartFrame:
 		b.start(ctx)
 	case *frames.EndFrame, *frames.CancelFrame:
 		b.stop(ctx)
+		if b.websocket != nil {
+			b.websocket.Disconnect(context.WithoutCancel(ctx))
+		}
 	}
 }
 

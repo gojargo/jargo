@@ -100,8 +100,9 @@ type LLMService struct {
 	// http answers a one-shot inference. It is a plain request, so it does not
 	// go near the connection this service holds open for its turns.
 	http *http.Client
-	// ws runs the connection's lifecycle: it opens it at setup, closes it when
-	// the pipeline ends, and restores it with backoff when it is lost.
+	// ws runs the connection's lifecycle: the LLM base opens it at setup and
+	// closes it when the pipeline ends, and it is restored with backoff when it
+	// is lost.
 	ws *llm.Websocket
 
 	mu   sync.Mutex
@@ -178,27 +179,6 @@ func NewLLM(cfg Config) *LLMService {
 	s.ws = llm.NewWebsocket(s.Base, s, cfg.Websocket.Config())
 	warnIfReasoningUnsupported("OpenAIResponsesLLM", cfg)
 	return s
-}
-
-// Setup sets the service up and opens the connection, so the first turn does
-// not pay for the handshake. A connection that cannot be opened is reported,
-// and the first turn tries again.
-func (s *LLMService) Setup(ctx context.Context, setup processor.Setup) error {
-	if err := s.Base.Setup(ctx, setup); err != nil {
-		return err
-	}
-	s.ws.Connect(ctx)
-	return nil
-}
-
-// ProcessFrame closes the connection when the pipeline ends or is canceled.
-func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
-	err := s.Base.ProcessFrame(ctx, f, dir)
-	switch f.(type) {
-	case *frames.EndFrame, *frames.CancelFrame:
-		s.ws.Disconnect(ctx)
-	}
-	return err
 }
 
 // Generate streams a completion, emitting each text delta.
