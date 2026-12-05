@@ -338,7 +338,9 @@ func WithFileResolver(r *files.Resolver) Option {
 // WithSequentialFunctionCalls runs the calls of one response one after another
 // rather than at the same time. Use it when the tools share something that does
 // not take concurrent use, or when a later call is only meaningful once an
-// earlier one has taken effect.
+// earlier one has taken effect. The calls stay grouped unless
+// WithUngroupedFunctionCalls says otherwise, so inference still runs once,
+// after the last of them has completed.
 func WithSequentialFunctionCalls() Option {
 	return func(b *Base) { b.runInParallel = false }
 }
@@ -346,7 +348,9 @@ func WithSequentialFunctionCalls() Option {
 // WithUngroupedFunctionCalls makes each tool result re-run generation on its own
 // instead of the batch answering once its last call reports. The model then
 // answers as many times as it made calls, which is rarely what a spoken
-// conversation wants, so grouping is the default.
+// conversation wants, so grouping is the default. Grouping applies whether the
+// calls run at the same time or one after another (see
+// WithSequentialFunctionCalls).
 func WithUngroupedFunctionCalls() Option {
 	return func(b *Base) { b.groupCalls = false }
 }
