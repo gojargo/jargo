@@ -44,9 +44,9 @@ type HTTPVariant struct {
 	Name string
 	// ThinkingDefault replaces the lowest-effort default OpenAI models get. It
 	// is called on each request body, as JSON fields, after Extra, and decides
-	// for itself whether the body already configures reasoning. report is the
-	// service, for reporting what it sent.
-	ThinkingDefault func(body map[string]any, model string, report ThinkingReporter)
+	// for itself whether the body already configures reasoning. defaulter is
+	// the service, which sends the default and logs it.
+	ThinkingDefault func(body map[string]any, model string, defaulter ThinkingDefaulter)
 	// Request edits each request body last, as JSON fields.
 	Request func(body map[string]any)
 	// Events returns a filter for one response's event stream. It is given each
