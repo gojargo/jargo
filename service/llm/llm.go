@@ -404,7 +404,9 @@ type functionCall struct {
 	toolCallID string
 	args       json.RawMessage
 	convo      *frames.LLMContext
-	groupID    string
+	// runLLM, when set, says whether inference runs after the call's result.
+	runLLM  *bool
+	groupID string
 
 	// ctx is the lifetime the handler's task runs under, and cancel ends it.
 	// Both are set when the call starts being tracked, which can be before its
@@ -2465,6 +2467,7 @@ func (b *Base) settleCall(
 	}
 	if err := b.BroadcastFrame(ctx, func() frames.Frame {
 		f := frames.NewFunctionCallResultFrame(call.toolCallID, call.name, call.args, result)
+		f.RunLLM = call.runLLM
 		f.Properties = props
 		f.Error = failure
 		return f
