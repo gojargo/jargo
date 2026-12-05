@@ -10,6 +10,75 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **The websocket LLM base sends and receives.** `llm.Websocket.Send`
+  encodes a message as JSON and sends it, and `Recv` reads one and decodes
+  it. Both restore a connection they find gone and then return
+  `llm.ErrWebsocketReconnected`, so the caller starts the inference over.
+  `Send` sends nothing while the service is disconnecting.
+- **The model's tool results for a missing or failed function are exported.**
+  `llm.MissingFunctionCallMessageTemplate` and
+  `llm.FunctionCallErrorMessageTemplate` hold the texts, with
+  `{function_name}` in place of the name. A service tells the model
+  something else by implementing `llm.MissingFunctionCallMessager` or
+  `llm.FunctionCallErrorMessager`.
+- **`frames.FunctionCallsStartedFrame.GroupID`** is the group shared by the
+  calls of one model response when they run as a group, and empty
+  otherwise.
+- **`llm.FunctionCallRunnerItem` reports where a running call stands:**
+  `RunLLM`, `Settled`, `InProgressSent` and `ResultDelivered`.
+- **A direct function takes its call options when it is wrapped.**
+  `llm.NewDirectFunctionWrapper` accepts `llm.ToolOptions`
+  (`CancelOnInterruption`, `TimeoutSecs`, `CancellableByLLM`), which the
+  tool it describes carries.
+- **Sarvam's current LLM models:** `deepseekv4.1-flash-1017`,
+  `deepseekv4.1-flash-1017-interactive` and `glm5.3-flash`. Sarvam's
+  `ReasoningEffort` also takes `"none"` and `"max"`.
+
+### Changed
+
+- **Websocket LLM services connect at setup and disconnect as they stop.**
+  The LLM base drives the connection: it connects once the service is set
+  up, and disconnects while handling an `EndFrame` or `CancelFrame`, before
+  the frame goes on.
+- **The OpenAI Responses WebSocket service runs each inference on the base's
+  `Send` and `Recv`.** A response that produced nothing in time, a lost
+  previous response, the connection time limit or a restored connection
+  retries once with the full context. A malformed event now fails the
+  inference instead of being skipped.
+- **Breaking: `OnFunctionCallsStarted`, `OnFunctionCallsCanceled` and
+  `OnCompletionTimeout` add a handler and return its id** instead of
+  replacing the one set before. The events are declared on the service's
+  event registry as `llm.EventFunctionCallsStarted`,
+  `llm.EventFunctionCallsCancelled` and `llm.EventCompletionTimeout`.
+- **Breaking: `llm.Base.ApplyThinkingDefault` replaces
+  `ReportThinkingDefault`.** It merges the default into the request, unless
+  `use_provider_thinking_default` is set, and logs once per model. The log
+  names the setting as the request fields sent. `responses.ThinkingReporter`
+  is replaced by `ThinkingDefaulter`. `chat.Compat` gains a
+  `ThinkingDefault` hook.
+- **Sarvam sends each LLM model its lowest reasoning setting by default.**
+  Unless reasoning is configured, `gemma4` and `deepseekv4.1-flash` are
+  sent `reasoning_effort` `"none"` and `glm5.3` `"low"`. `sarvam-105b` keeps
+  Sarvam's default, and the `/v1` API is sent no default.
+
+### Fixed
+
+- **A group of tool calls no longer runs inference before every call in it
+  has settled.** A result that reached the aggregator before a sibling's
+  in-progress frame ran inference early, so the bot could reply twice, or
+  before every result was in.
+- **A tool call no longer stays in progress when the user interrupts the
+  speech before it, or when it times out while that speech plays.** The
+  cancel overtook the call's in-progress frame. The aggregator now settles
+  the call once that frame lands, and a call canceled before it started
+  still sends its in-progress frame.
+- **An interruption no longer replaces the result of a call that already
+  reported it** with `CANCELLED`, while its handler is still running.
+- **The OpenAI Responses WebSocket service reports the metrics in flight when
+  its connection closes.**
+
 ## [1.3.0] - 2026-12-04
 
 ### Added
