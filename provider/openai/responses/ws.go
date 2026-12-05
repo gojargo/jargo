@@ -25,11 +25,6 @@ import (
 	"github.com/gojargo/jargo/tasks"
 )
 
-// maxTurnAttempts bounds how many times a turn is retried after a recoverable
-// connection failure. Two is enough: the retry reconnects and sends the full
-// context, which cannot hit the same fault again.
-const maxTurnAttempts = 2
-
 // errResponseTimeout reports a response that produced no output within the
 // time RetryOnTimeout allows its first attempt.
 //
@@ -64,28 +59,6 @@ var errPreviousResponseGone = errors.New("openai responses: previous response no
 //nolint:gochecknoglobals // sentinel error
 var errConnectionLimit = errors.New("openai responses: connection limit reached")
 
-// errConnectionClosed reports that the connection ended: the server closed it,
-// after an error or on its own, before or during the turn. The turn retries on a
-// fresh one.
-//
-//nolint:gochecknoglobals // sentinel error
-var errConnectionClosed = errors.New("openai responses: connection closed")
-
-// session is the lifetime of one connection, which the service's websocket
-// base holds.
-type session struct {
-	// ctx is what the session's writes go out under, and cancel ends it.
-	ctx    context.Context
-	cancel context.CancelFunc
-}
-
-// websocketOpen reports whether the connection the service holds is still
-// open.
-func (s *LLMService) websocketOpen() bool {
-	conn := s.ws.Websocket()
-	return conn != nil && !conn.Closed()
-}
-
 // LLMService is a Responses LLM processor over a persistent WebSocket.
 type LLMService struct {
 	*llm.Base
@@ -105,8 +78,7 @@ type LLMService struct {
 	// is lost.
 	ws *llm.Websocket
 
-	mu   sync.Mutex
-	sess *session
+	mu sync.Mutex
 	// cont is what the server is known to hold, so the next turn can send only
 	// what is new. It is reset whenever the connection is replaced.
 	cont continuation
@@ -231,8 +203,7 @@ func (s *LLMService) Cleanup(ctx context.Context) error {
 // ConnectWebsocket implements llm.WebsocketHandler. It opens the connection,
 // and does nothing while one is open.
 func (s *LLMService) ConnectWebsocket(ctx context.Context) error {
-	_, err := s.connect(ctx)
-	return err
+	return s.connect(ctx)
 }
 
 // DisconnectWebsocket implements llm.WebsocketHandler. It closes the
@@ -244,58 +215,91 @@ func (s *LLMService) DisconnectWebsocket(context.Context) error {
 
 // Connected implements llm.WebsocketHandler.
 func (s *LLMService) Connected() bool {
-	s.mu.Lock()
-	sess := s.sess
-	s.mu.Unlock()
-	return sess != nil && s.websocketOpen()
+	conn := s.ws.Websocket()
+	return conn != nil && !conn.Closed()
 }
 
-// run drives one turn, retrying once when it hit a recoverable fault. Every one
-// of them loses what the server held for the conversation, so the retry drops
-// the continuation and resends the full context: on the same connection when
-// the server merely lost the previous response, on a restored one when the
-// connection itself is gone or spent. A connection that cannot be restored
-// fails the turn; restoring it has already reported why.
+// run drives one inference. The request is built once. The first attempt
+// sends only what the server does not already hold, and waits a bounded time
+// for the response to get under way when RetryOnTimeout is set. Four faults
+// lose what the server held for the conversation, and are retried once with the
+// full context and no bound: a response that produced nothing in time (on a
+// replaced connection), a previous response the server no longer holds, a
+// connection past its time limit (replaced), and a connection lost and
+// restored by Send or Recv. Any other error fails the inference. An
+// interruption leaves the response draining from its lane.
 func (s *LLMService) run(ctx context.Context, convo *frames.LLMContext, sink llm.Sink, withTools bool) error {
-	lane := s.chooseNextLane()
-	var err error
-	// Only the first attempt is bounded: the retry waits as long as it takes.
-	outputTimeout := s.cfg.retryTimeout()
-	for attempt := range maxTurnAttempts {
-		err = s.turn(ctx, convo, sink, withTools, lane, outputTimeout)
-		outputTimeout = 0
-		if !isRecoverable(err) {
-			return err
-		}
-		slog.Warn("openai responses turn failed recoverably, retrying with the full context",
-			"attempt", attempt+1, "err", err)
-		if errors.Is(err, errResponseTimeout) {
-			// Dropping the connection also ends the response that produced
-			// nothing, so the retry starts on a clean socket.
-			s.forgetContinuation()
-		}
-		if errors.Is(err, errPreviousResponseGone) {
-			s.forgetContinuation()
-			continue
-		}
-		if !s.ws.Reconnect(ctx) {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return err
-		}
+	err := s.processContext(ctx, convo, sink, withTools)
+	if err != nil && ctx.Err() != nil {
+		// The response drains from its lane, and the next one goes on another
+		// (see chooseNextLane).
+		s.abandonResponse()
+		return ctx.Err()
 	}
 	return err
 }
 
-// isRecoverable reports whether a failed turn is worth retrying. A canceled
-// context is an interruption, not a fault.
-func isRecoverable(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) {
-		return false
+// processContext is run without the interruption handling.
+func (s *LLMService) processContext(
+	ctx context.Context, convo *frames.LLMContext, sink llm.Sink, withTools bool,
+) error {
+	lane := s.chooseNextLane()
+
+	cfg := requestConfig(s.Base, s.cfg, s.live)
+	req, err := cfg.newRequest(ctx,
+		&s.adapter, convo, adapter.Options{SystemInstruction: s.SystemInstruction()}, withTools,
+	)
+	if err != nil {
+		return err
 	}
-	return errors.Is(err, errPreviousResponseGone) || errors.Is(err, errConnectionLimit) ||
-		errors.Is(err, errConnectionClosed) || errors.Is(err, errResponseTimeout)
+	cfg.applyThinkingDefault(&req, s)
+	full := len(req.Input)
+
+	cleanup := func() {
+		s.forgetContinuation()
+		s.StopTTFBMetrics(ctx)
+	}
+
+	err = s.sendAndReceive(ctx, cfg, req, true, sink, lane, s.cfg.retryTimeout())
+	switch {
+	case err == nil:
+		return nil
+	case ctx.Err() != nil:
+		return err
+	case errors.Is(err, errResponseTimeout):
+		// Dropping the connection also ends the response that produced
+		// nothing, so the retry starts on a clean socket.
+		slog.Warn("openai responses: no output in time, reconnecting and retrying with the full context",
+			"timeout", s.cfg.retryTimeout(), "items", full)
+		cleanup()
+		s.ws.TryReconnect(ctx)
+	case errors.Is(err, errPreviousResponseGone):
+		slog.Warn("openai responses: previous_response_not_found, retrying with the full context",
+			"items", full)
+		cleanup()
+	case errors.Is(err, errConnectionLimit):
+		slog.Warn("openai responses: websocket connection limit reached, reconnecting and retrying"+
+			" with the full context", "items", full)
+		cleanup()
+		s.ws.TryReconnect(ctx)
+	case errors.Is(err, llm.ErrWebsocketReconnected):
+		// The connection is fresh, so whatever the server held for the old
+		// one is gone.
+		slog.Warn("openai responses: connection lost and recovered, retrying with the full context",
+			"items", full)
+		cleanup()
+	default:
+		cleanup()
+		return err
+	}
+
+	if err := s.sendAndReceive(ctx, cfg, req, false, sink, lane, 0); err != nil {
+		if ctx.Err() == nil {
+			cleanup()
+		}
+		return err
+	}
+	return nil
 }
 
 // forgetContinuation drops what the previous turn left the server holding, so
@@ -306,34 +310,22 @@ func (s *LLMService) forgetContinuation() {
 	s.mu.Unlock()
 }
 
-// turn runs one exchange on a lane: it builds the request, sends it, and reads
-// events until the response ends.
-func (s *LLMService) turn(
-	ctx context.Context, convo *frames.LLMContext, sink llm.Sink, withTools bool, lane string,
+// sendAndReceive makes one attempt at the inference on lane: it sends the
+// request, trimmed to what the server does not already hold when optimize is
+// set, and reads the response's events until it ends. A non-zero
+// outputTimeout bounds the wait for the response to get under way.
+func (s *LLMService) sendAndReceive(
+	ctx context.Context, cfg Config, req request, optimize bool, sink llm.Sink, lane string,
 	outputTimeout time.Duration,
 ) error {
 	if err := s.ws.EnsureConnected(ctx); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	sess := s.sess
-	s.mu.Unlock()
-	if sess == nil {
-		// Closed on purpose since it was ensured: the pipeline is ending.
-		return errConnectionClosed
-	}
-
-	cfg := requestConfig(s.Base, s.cfg, s.live)
-	req, err := cfg.newRequest(ctx,
-		&s.adapter, convo, adapter.Options{SystemInstruction: s.SystemInstruction()}, withTools,
-	)
-	if err != nil {
-		return err
-	}
-	cfg.applyThinkingDefault(&req, s)
 	full := req.Input
-	sent := s.applyContinuation(&req)
-
+	sent := len(full)
+	if optimize {
+		sent = s.applyContinuation(&req)
+	}
 	inner, err := encodeBody(req, cfg.Extra)
 	if err != nil {
 		return err
@@ -342,35 +334,23 @@ func (s *LLMService) turn(
 	if err != nil {
 		return err
 	}
-	// The write uses the session's context, not the turn's: canceling a write
-	// closes the socket, and an interruption has to leave it usable.
+
 	s.StartTTFBMetrics()
 	// Set before sending: an interruption during the send may still let the
 	// response go out, and its lane must then count as draining.
 	s.mu.Lock()
 	s.currentLane = lane
 	s.mu.Unlock()
-	conn := s.ws.Websocket()
-	if conn == nil {
-		return errConnectionClosed
-	}
-	var werr error
-	tasks.Await(func() { werr = conn.Write(sess.ctx, websocket.MessageText, body) })
-	if werr != nil {
-		// The server closed the connection since the last turn.
-		return fmt.Errorf("%w: %w", errConnectionClosed, werr)
+	if err = s.ws.Send(ctx, json.RawMessage(body)); err != nil {
+		return err
 	}
 
 	state, err := s.readTurn(ctx, sink, lane, outputTimeout)
 	if err != nil {
-		if ctx.Err() != nil {
-			// An interruption. The response drains from its lane, and the next
-			// one goes on another (see chooseNextLane).
-			s.abandonResponse()
-			return ctx.Err()
+		if ctx.Err() == nil {
+			// A response cut short or failed is still billed for its tokens.
+			s.reportUsage(ctx, state)
 		}
-		// A response cut short or failed is still billed for its tokens.
-		s.reportUsage(ctx, state)
 		return err
 	}
 	s.recordContinuation(state, full, sent, lane)
@@ -386,15 +366,13 @@ func (s *LLMService) turn(
 }
 
 // readTurn consumes the events of the response on lane until it ends, reading
-// them off the connection under the turn's context: a read given up on leaves
-// the connection open, so an interruption leaves it usable for the next turn.
+// them under the turn's context: a read given up on leaves the connection
+// open, so an interruption leaves it usable for the next turn.
 //
 // A non-zero outputTimeout bounds the wait for the response to get under way:
 // with nothing past response.created by then it reports errResponseTimeout.
 // Once the response is under way the wait is unbounded, since its output is
 // already on its way and re-issuing it would repeat it.
-//
-// Each event is waited for off the session's loop and handled on it.
 func (s *LLMService) readTurn(
 	ctx context.Context, sink llm.Sink, lane string, outputTimeout time.Duration,
 ) (*streamState, error) {
@@ -412,8 +390,8 @@ func (s *LLMService) readTurn(
 			return state, ctx.Err()
 		case errors.Is(err, context.DeadlineExceeded):
 			return state, fmt.Errorf("%w: no output within %s", errResponseTimeout, outputTimeout)
-		case err != nil:
-			return state, fmt.Errorf("%w: %w", errConnectionClosed, err)
+		default:
+			return state, err
 		}
 		if !s.followLane(ev, lane) {
 			continue
@@ -429,27 +407,19 @@ func (s *LLMService) readTurn(
 	}
 }
 
-// receiveEvent reads the next event off the connection, skipping a malformed
-// one rather than ending the session. A non-zero deadline bounds the wait.
+// receiveEvent reads the next event off the connection. A non-zero deadline
+// bounds the wait.
 func (s *LLMService) receiveEvent(ctx context.Context, deadline time.Time) (event, error) {
 	if !deadline.IsZero() {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithDeadline(ctx, deadline)
 		defer cancel()
 	}
-	conn := s.ws.Websocket()
-	if conn == nil {
-		return event{}, errConnectionClosed
+	var ev event
+	if err := s.ws.Recv(ctx, &ev); err != nil {
+		return event{}, err
 	}
-	for {
-		_, data, err := conn.Read(ctx)
-		if err != nil {
-			return event{}, err
-		}
-		if ev, ok := decodeEvent(data); ok {
-			return ev, nil
-		}
-	}
+	return ev, nil
 }
 
 // turnEvent folds one event of the response in: the metrics it ends, then the
@@ -662,19 +632,11 @@ func hashItems(items []inputItem) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// connect returns the live session, dialing one if there is none.
-func (s *LLMService) connect(ctx context.Context) (*session, error) {
-	s.mu.Lock()
-	sess := s.sess
-	s.mu.Unlock()
-	if sess != nil && s.websocketOpen() {
-		return sess, nil
+// connect opens the connection, and does nothing while the service holds one.
+func (s *LLMService) connect(ctx context.Context) error {
+	if s.ws.Websocket() != nil {
+		return nil
 	}
-	if sess != nil {
-		// The connection behind it is gone: clear it away before dialing.
-		s.disconnect()
-	}
-
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+s.cfg.APIKey)
 
@@ -682,24 +644,10 @@ func (s *LLMService) connect(ctx context.Context) (*session, error) {
 	var err error
 	tasks.Await(func() { conn, err = s.cfg.Websocket.Dial(ctx, s.cfg.WSURL, header, readLimit) })
 	if err != nil {
-		return nil, err
+		return err
 	}
-
-	// The session outlives any one turn, so its context is rooted in the
-	// background rather than in the turn that happened to open it.
-	sessCtx, cancel := context.WithCancel(context.Background())
-	sess = &session{
-		ctx:    sessCtx,
-		cancel: cancel,
-	}
-
 	s.ws.SetWebsocket(conn)
-	s.mu.Lock()
-	s.sess = sess
-	// A new connection holds nothing, so the next turn starts from scratch.
-	s.cont = continuation{}
-	s.mu.Unlock()
-	return sess, nil
+	return nil
 }
 
 // disconnect closes the connection and forgets what the server held and which
@@ -708,17 +656,12 @@ func (s *LLMService) disconnect() {
 	defer s.ws.SetWebsocket(nil)
 	conn := s.ws.Websocket()
 	s.mu.Lock()
-	sess := s.sess
-	s.sess = nil
 	s.cont = continuation{}
 	s.currentLane = ""
 	s.draining = nil
 	s.mu.Unlock()
 	if conn != nil {
 		_ = conn.Close(websocket.StatusNormalClosure, "")
-	}
-	if sess != nil {
-		sess.cancel()
 	}
 }
 

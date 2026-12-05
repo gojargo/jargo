@@ -101,8 +101,8 @@ func TestConnectsAtSetup(t *testing.T) {
 	}
 }
 
-// TestDisconnectsWhenThePipelineEnds checks an EndFrame closes the connection,
-// and that it stays closed.
+// TestDisconnectsWhenThePipelineEnds checks an EndFrame or a CancelFrame
+// closes the connection, and that a send does not reopen it.
 func TestDisconnectsWhenThePipelineEnds(t *testing.T) {
 	t.Parallel()
 	for _, f := range []frames.Frame{frames.NewEndFrame(), frames.NewCancelFrame()} {
@@ -115,8 +115,11 @@ func TestDisconnectsWhenThePipelineEnds(t *testing.T) {
 		if svc.Connected() {
 			t.Errorf("%T: Connected = true, want the connection closed", f)
 		}
-		if svc.ws.Reconnect(t.Context()) {
-			t.Errorf("%T: a connection closed on purpose was restored", f)
+		if err := svc.ws.Send(t.Context(), map[string]string{"type": "response.create"}); err != nil {
+			t.Errorf("%T: Send = %v, want nothing sent and no error", f, err)
+		}
+		if got := srv.dialed(); got != 1 {
+			t.Errorf("%T: connections opened = %d, want the one from setup alone", f, got)
 		}
 	}
 }

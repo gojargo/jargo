@@ -165,10 +165,7 @@ func TestWSCancellationKeepsTheConnection(t *testing.T) {
 	convo.AddUserMessage("hi")
 	generateInterrupted(t, svc, convo)
 
-	svc.mu.Lock()
-	sess := svc.sess
-	svc.mu.Unlock()
-	if sess == nil {
+	if !svc.Connected() || srv.dialed() != 1 {
 		t.Error("the connection was dropped")
 	}
 	if got := drainingLanes(svc); !slices.Equal(got, []string{"lane-0"}) {
@@ -229,11 +226,11 @@ func TestWSEveryLaneTakenReconnects(t *testing.T) {
 	if got := svc.chooseNextLane(); got != "lane-0" {
 		t.Errorf("lane = %q, want lane-0", got)
 	}
-	svc.mu.Lock()
-	defer svc.mu.Unlock()
-	if svc.sess != nil {
+	if svc.ws.Websocket() != nil {
 		t.Error("the connection was kept")
 	}
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
 	if svc.cont.responseID != "" {
 		t.Errorf("still continuing from %q", svc.cont.responseID)
 	}
