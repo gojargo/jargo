@@ -223,7 +223,7 @@ func TestWSEveryLaneTakenReconnects(t *testing.T) {
 	}
 	svc.mu.Unlock()
 
-	if got := svc.chooseNextLane(); got != "lane-0" {
+	if got := svc.chooseNextLane(t.Context()); got != "lane-0" {
 		t.Errorf("lane = %q, want lane-0", got)
 	}
 	if svc.ws.Websocket() != nil {

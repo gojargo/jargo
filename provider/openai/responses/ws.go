@@ -206,9 +206,11 @@ func (s *LLMService) ConnectWebsocket(ctx context.Context) error {
 	return s.connect(ctx)
 }
 
-// DisconnectWebsocket implements llm.WebsocketHandler. It closes the
-// connection, and forgets what the server held and which lanes were in use.
-func (s *LLMService) DisconnectWebsocket(context.Context) error {
+// DisconnectWebsocket implements llm.WebsocketHandler. It stops and reports
+// whatever is being timed, closes the connection, and forgets what the server
+// held and which lanes were in use.
+func (s *LLMService) DisconnectWebsocket(ctx context.Context) error {
+	s.StopAllMetrics(ctx)
 	s.disconnect()
 	return nil
 }
@@ -243,7 +245,7 @@ func (s *LLMService) run(ctx context.Context, convo *frames.LLMContext, sink llm
 func (s *LLMService) processContext(
 	ctx context.Context, convo *frames.LLMContext, sink llm.Sink, withTools bool,
 ) error {
-	lane := s.chooseNextLane()
+	lane := s.chooseNextLane(ctx)
 
 	cfg := requestConfig(s.Base, s.cfg, s.live)
 	req, err := cfg.newRequest(ctx,
@@ -459,7 +461,7 @@ func (s *LLMService) turnEvent(ctx context.Context, state *streamState, ev event
 //
 // If every lane is taken, the connection is closed, which ends the abandoned
 // responses; the next send opens a new one.
-func (s *LLMService) chooseNextLane() string {
+func (s *LLMService) chooseNextLane(ctx context.Context) string {
 	s.mu.Lock()
 	for i := range laneCount {
 		lane := laneName(i)
@@ -470,7 +472,7 @@ func (s *LLMService) chooseNextLane() string {
 	}
 	s.mu.Unlock()
 	slog.Debug("openai responses: every lane is draining or holds the previous response, reconnecting")
-	s.disconnect()
+	_ = s.DisconnectWebsocket(ctx)
 	return laneName(0)
 }
 
@@ -651,7 +653,8 @@ func (s *LLMService) connect(ctx context.Context) error {
 }
 
 // disconnect closes the connection and forgets what the server held and which
-// lanes were in use. It is safe to call more than once.
+// lanes were in use, leaving the metrics alone (see DisconnectWebsocket). It is
+// safe to call more than once.
 func (s *LLMService) disconnect() {
 	defer s.ws.SetWebsocket(nil)
 	conn := s.ws.Websocket()

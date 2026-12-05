@@ -13,10 +13,13 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/clock"
+	events "github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/wsservice"
+	"github.com/gojargo/jargo/workers"
 )
 
 // refusingWS is a Responses WebSocket endpoint that refuses its first
@@ -235,5 +238,58 @@ func TestCleanupRunsRegisteredToolCleanupBeforeClosingClient(t *testing.T) {
 	}
 	if svc.Connected() {
 		t.Error("Connected = true after cleanup, want the connection closed")
+	}
+}
+
+// TestDisconnectReportsTheMetricsInFlight checks closing the connection stops
+// and reports what was being timed: an inference it cuts short will not.
+func TestDisconnectReportsTheMetricsInFlight(t *testing.T) {
+	t.Parallel()
+	srv := newRefusingWS(t, 0)
+	svc := quickService(t, srv.url())
+
+	var mu sync.Mutex
+	var ttfb, processing int
+	started := make(chan struct{})
+	worker := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
+		ReachedDownstreamFilter: pipeline.AnyFrame,
+		Params:                  pipeline.Params{EnableMetrics: true, SendInitialEmptyMetrics: new(false)},
+	})
+	events.On(&worker.Registry, pipeline.EventPipelineStarted, func(context.Context, *frames.StartFrame) {
+		close(started)
+	})
+	events.On(&worker.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+		m, ok := f.(*frames.MetricsFrame)
+		if !ok {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		for _, d := range m.Data {
+			switch d.(type) {
+			case frames.TTFBMetricsData:
+				ttfb++
+			case frames.ProcessingMetricsData:
+				processing++
+			}
+		}
+	})
+	runDone := make(chan error, 1)
+	go func() { runDone <- worker.Run(context.Background(), workers.Params{}) }()
+	<-started
+
+	ctx := context.Background()
+	svc.StartProcessingMetrics()
+	svc.StartTTFBMetrics()
+	if err := svc.DisconnectWebsocket(ctx); err != nil {
+		t.Fatalf("DisconnectWebsocket: %v", err)
+	}
+
+	worker.StopWhenDone()
+	<-runDone
+	mu.Lock()
+	defer mu.Unlock()
+	if ttfb != 1 || processing != 1 {
+		t.Errorf("reported %d TTFB and %d processing measurements, want one of each", ttfb, processing)
 	}
 }
