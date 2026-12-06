@@ -29,6 +29,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`audiobuffer.Processor` downmixes stereo bot audio before recording.**
+  Multi-channel output audio is mixed down to mono before it is resampled and
+  written to the bot track, as user audio already is.
 - **`audiobuffer.Processor` downmixes stereo user audio before recording.**
   A multi-channel input frame was written to the mono user track as is,
   doubling its length and distorting the recording; it is now mixed down to

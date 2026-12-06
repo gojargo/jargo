@@ -1,12 +1,14 @@
 package audiobuffer_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gojargo/jargo/audio/resample"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/audiobuffer"
@@ -131,5 +133,34 @@ func TestUnmutedUserAudioDoesNotStartWithAudioFromBeforeTheMute(t *testing.T) {
 	}
 	if n := nonZeroAfter(got.user, 3200); n != 0 {
 		t.Errorf("the user track after the mute holds %d non-zero bytes, want none", n)
+	}
+}
+
+// The 480 stereo frames average to 480 mono samples at 24 kHz before they are
+// resampled.
+func TestStereoBotAudioIsDownmixedBeforeResampling(t *testing.T) {
+	got, w, done := recordAt24k(t)
+	stereo := make([]byte, 0, 4*480)
+	for range 480 {
+		stereo = append(stereo, constant(1000, 1)...)
+		stereo = append(stereo, constant(3000, 1)...)
+	}
+	queuePaced(w, frames.NewOutputAudioRawFrame(stereo, 24000, 2))
+	finishRecording(t, w, done)
+
+	r, err := resample.New(24000, 16000, 1)
+	if err != nil {
+		t.Fatalf("resample.New: %v", err)
+	}
+	defer r.Close()
+	want := r.Process(constant(2000, 480))
+
+	got.mu.Lock()
+	defer got.mu.Unlock()
+	if len(got.bot) != 640 {
+		t.Fatalf("bot track is %d bytes, want 640", len(got.bot))
+	}
+	if !bytes.Equal(got.bot, want) {
+		t.Errorf("bot track differs from the mono audio resampled")
 	}
 }

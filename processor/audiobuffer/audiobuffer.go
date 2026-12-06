@@ -645,7 +645,10 @@ func (p *Processor) resampleInput(pcm []byte, rate, channels int) []byte {
 	return p.inRes.Process(pcm)
 }
 
+// resampleOutput mixes a frame's audio down to mono and resamples it to the
+// recording sample rate.
 func (p *Processor) resampleOutput(pcm []byte, rate, channels int) []byte {
+	pcm = audio.MixChannels(pcm, channels)
 	if rate == p.sampleRate || rate == 0 {
 		return pcm
 	}
@@ -653,7 +656,7 @@ func (p *Processor) resampleOutput(pcm []byte, rate, channels int) []byte {
 		if p.outRes != nil {
 			p.outRes.Close()
 		}
-		r, err := resample.New(rate, p.sampleRate, channels)
+		r, err := resample.New(rate, p.sampleRate, 1)
 		if err != nil {
 			return pcm
 		}

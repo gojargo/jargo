@@ -185,6 +185,21 @@ func TestStereoUserAudioIsDownmixedBeforeRecording(t *testing.T) {
 	}
 }
 
+// Stereo bot audio occupies one sample per frame on the right track.
+func TestStereoBotAudioIsDownmixedBeforeRecording(t *testing.T) {
+	got := &capture{}
+	p := newProc(t, Config{BufferSize: 4}, got, true)
+
+	send(t, p, frames.NewOutputAudioRawFrame(pcm16(1000, 3000, -4000, 1000), testRate, 2))
+
+	got.mu.Lock()
+	defer got.mu.Unlock()
+	if want := pcm16(0, 2000, 0, -1500); !bytes.Equal(got.merged, want) || got.rate != testRate || got.channels != 2 {
+		t.Fatalf("recorded %x at %d Hz on %d channels, want %x at %d Hz on 2",
+			got.merged, got.rate, got.channels, want, testRate)
+	}
+}
+
 // Silence is never inserted into a track while that side is speaking: it would
 // land in the middle of an utterance, which is heard as a crackle. The bot's
 // audio has to start at the beginning of its track, with padding only at the
