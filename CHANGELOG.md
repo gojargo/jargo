@@ -50,6 +50,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **AssemblyAI TTS no longer goes silent after an interruption when the server
+  skips flush IDs after a `Cancel`.** Audio and `FlushDone` frames are dropped
+  until each `Cancel` is acknowledged, and the requests sent since take their
+  IDs from the server's first `Audio` or `FlushDone` after it.
 - **An MCP tool whose schema has `$defs` reaches the model whole.** Only a
   tool's properties and required arguments are advertised, so its `$defs`
   were dropped and each `$ref` into them pointed at nothing, which Gemini

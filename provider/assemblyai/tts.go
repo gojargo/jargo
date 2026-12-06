@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -74,6 +75,7 @@ const (
 	ttsMsgBegin          = "Begin"
 	ttsMsgAudio          = "Audio"
 	ttsMsgFlushDone      = "FlushDone"
+	ttsMsgCancelled      = "Cancelled"
 	ttsMsgWordBoundaries = "WordBoundaries"
 	ttsMsgError          = "Error"
 	ttsMsgGenerate       = "Generate"
@@ -256,9 +258,14 @@ type synthesizer struct {
 	reconnectDelay time.Duration
 
 	// nextFlushID is the number of the request text is being written to now.
-	// The server numbers requests from 0 per session, and each Flush and Cancel
-	// takes the next number.
+	// It starts at 0. The IDs after a Cancel are provisional until an Audio or
+	// FlushDone establishes the server's next ID.
 	nextFlushID int
+	// cancelsPending counts the Cancels whose Cancelled has not arrived yet.
+	cancelsPending int
+	// rebaseFlushID is set once a Cancelled arrives, until the next Audio or
+	// FlushDone gives the server's ID for the oldest request sent since.
+	rebaseFlushID bool
 	// requests maps flush ID to context, for requests whose FlushDone is still
 	// due.
 	requests map[int]string
@@ -431,6 +438,8 @@ func (s *synthesizer) disconnectWebsocket(ctx context.Context) {
 // carry over. Callers hold mu.
 func (s *synthesizer) resetSessionState() {
 	s.nextFlushID = 0
+	s.cancelsPending = 0
+	s.rebaseFlushID = false
 	clear(s.requests)
 	clear(s.wordContexts)
 	s.sessionID = ""
@@ -473,6 +482,9 @@ func (s *synthesizer) ReceiveMessages(ctx context.Context) error {
 			slog.Warn("assemblyai tts sent an invalid JSON message", "message", string(data))
 			continue
 		}
+		if (m.Type == ttsMsgAudio || m.Type == ttsMsgFlushDone) && !s.followServerFlushID(&m) {
+			continue
+		}
 		switch m.Type {
 		case ttsMsgAudio:
 			s.handleAudio(&m)
@@ -482,6 +494,13 @@ func (s *synthesizer) ReceiveMessages(ctx context.Context) error {
 			s.handleWordBoundaries(&m)
 		case ttsMsgBegin:
 			s.handleBegin(&m)
+		case ttsMsgCancelled:
+			s.mu.Lock()
+			if s.cancelsPending > 0 {
+				s.cancelsPending--
+				s.rebaseFlushID = true
+			}
+			s.mu.Unlock()
 		case ttsMsgError:
 			s.handleError(ctx, &m)
 		default:
@@ -489,6 +508,32 @@ func (s *synthesizer) ReceiveMessages(ctx context.Context) error {
 			slog.Debug("assemblyai tts sent an unhandled message", "message", string(data))
 		}
 	}
+}
+
+// followServerFlushID reports whether an Audio or FlushDone is for a request
+// still due.
+//
+// Frames before the last Cancelled are for cancelled requests. Cancelled
+// carries no ID, so each one is paired with its Cancel by order. Cancel may
+// skip IDs, so the first frame after it gives the ID of the oldest request sent
+// since, and the provisional IDs shift to match.
+func (s *synthesizer) followServerFlushID(m *ttsServerMessage) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cancelsPending > 0 {
+		return false
+	}
+	if s.rebaseFlushID && len(s.requests) > 0 {
+		shift := m.FlushID - slices.Min(slices.Collect(maps.Keys(s.requests)))
+		rebased := make(map[int]string, len(s.requests))
+		for flushID, owner := range s.requests {
+			rebased[flushID+shift] = owner
+		}
+		s.requests = rebased
+		s.nextFlushID += shift
+		s.rebaseFlushID = false
+	}
+	return true
 }
 
 // Connected reports whether there is a live session, implementing
@@ -666,7 +711,7 @@ func (s *synthesizer) FlushAudio(ctx context.Context, contextID string) {
 func (s *synthesizer) OnAudioContextInterrupted(_ context.Context, contextID string) {
 	s.mu.Lock()
 	inFlight := len(s.requests) > 0
-	// Audio still in transit for these requests is dropped by flush_id.
+	// Audio still in transit for these requests is dropped until Cancelled.
 	clear(s.requests)
 	s.mu.Unlock()
 	if inFlight {
@@ -687,6 +732,7 @@ func (s *synthesizer) sendCancel(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	s.nextFlushID++
+	s.cancelsPending++
 	s.mu.Unlock()
 	return s.sendMessage(ctx, map[string]any{fieldType: ttsMsgCancel})
 }
