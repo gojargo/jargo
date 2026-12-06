@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   "25°celsius" is left alone.
 - **`text.ExpandUnits` reads a rate with spaces around the slash.** "100 km /
   h" reads "100 kilometers per hour", like "100 km/h".
+- **`text.ExpandUnits` expands `lbs`:** "10 lbs" reads "10 pounds".
 
 ## [1.4.0] - 2026-12-06
 

@@ -626,6 +626,16 @@ func TestExpandUnitsRateWrittenWithASlash(t *testing.T) {
 	})
 }
 
+func TestExpandUnitsPoundsWrittenAsLbs(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"It weighs 10 lbs": "It weighs 10 pounds",
+		"a 25lbs bag":      "a 25 pounds bag",
+		"2.5 LBS":          "2.5 pounds",
+		"1 lbs":            "1 pound",
+		"10 lb":            "10 pounds",
+	})
+}
+
 func TestExpandNumbersLeadingMinusIsReadAsMinus(t *testing.T) {
 	assertTransform(t, "ExpandNumbers", ExpandNumbers(2025), map[string]string{
 		"-5":                               "minus five",
