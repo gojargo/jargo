@@ -136,7 +136,7 @@ type V1TTSConfig struct {
 	// base BCP-47 tag Rime takes ("en" for English).
 	Language language.Language
 	// SampleRate is the PCM rate requested from Rime and emitted downstream;
-	// 0 uses 24 kHz.
+	// 0 uses the pipeline's output rate.
 	SampleRate int
 	// TimeScaleFactor scales playback speed. Values above 1.0 slow the audio
 	// down; values below 1.0 speed it up. mistv2 does not take it.
@@ -200,9 +200,6 @@ func (c V1TTSConfig) withDefaults() V1TTSConfig {
 	if c.Protocol == "" {
 		c.Protocol = V1ProtocolBinary
 	}
-	if c.SampleRate == 0 {
-		c.SampleRate = defaultSampleRate
-	}
 	if c.TextAggregation == "" {
 		c.TextAggregation = frames.TextTypeSentence
 	}
@@ -248,6 +245,7 @@ func newV1TTS(cfg V1TTSConfig, opts ...tts.Option) (*tts.Base, *v1Synthesizer, e
 	}
 	cfg = cfg.withDefaults()
 	s := &v1Synthesizer{
+		OutputRate:     tts.NewOutputRate(cfg.SampleRate),
 		cfg:            cfg,
 		live:           newV1TTSSettings(cfg),
 		endpointModel:  cfg.Model,
@@ -267,6 +265,9 @@ func newV1TTS(cfg V1TTSConfig, opts ...tts.Option) (*tts.Base, *v1Synthesizer, e
 // v1Synthesizer speaks over one WebSocket v1 connection held open for the call,
 // with a synthesis context per turn.
 type v1Synthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg  V1TTSConfig
 	live *V1TTSSettings
 	host tts.AudioContextHost
@@ -291,9 +292,6 @@ type v1Synthesizer struct {
 // SetAudioContextHost records the host this provider appends its audio to,
 // implementing tts.ContextSynthesizer.
 func (s *v1Synthesizer) SetAudioContextHost(h tts.AudioContextHost) { s.host = h }
-
-// SampleRate reports the requested PCM output rate.
-func (s *v1Synthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // Metadata reports the Rime model and voice synthesis is billed against.
 func (s *v1Synthesizer) Metadata() tts.Metadata {
@@ -320,7 +318,7 @@ func (s *v1Synthesizer) buildStartRequest(contextID string) *rimepb.WebSocketReq
 
 	audio := &rimepb.AudioParameters{
 		AudioFormat:  new(v1AudioFormat),
-		SamplingRate: new(int32(s.cfg.SampleRate)), //nolint:gosec // a sample rate fits
+		SamplingRate: new(int32(s.Rate())), //nolint:gosec // a sample rate fits
 	}
 	if v, ok := live.TimeScaleFactor.Value(); ok {
 		if model == modelMistV2 {
@@ -660,7 +658,7 @@ func (s *v1Synthesizer) handleResponse(ctx context.Context, resp *rimepb.WebSock
 	switch payload := resp.GetPayload().(type) {
 	case *rimepb.WebSocketResponse_Audio:
 		if len(payload.Audio) > 0 {
-			f := frames.NewTTSAudioRawFrame(payload.Audio, s.SampleRate(), 1)
+			f := frames.NewTTSAudioRawFrame(payload.Audio, s.Rate(), 1)
 			f.ContextID = ctxID
 			s.host.AppendToAudioContext(ctxID, f)
 		}
