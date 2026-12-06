@@ -36,6 +36,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The HeyGen HTTP TTS service takes HeyGen's `apply_text_normalization`,
   `expressiveness_boost`, `speed`, `pitch_shift`, `pitch_variance` and `seed`
   controls, in `HTTPTTSConfig` and as settings.
+- `protocol.TurnDetection` for OpenAI Realtime takes `IdleTimeoutMs`, so the
+  model prompts a user who has gone silent for that long.
 
 ### Changed
 
