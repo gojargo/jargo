@@ -38,9 +38,6 @@ func NewPocketTTS(cfg PocketTTSConfig) *PocketTTSService {
 // buildPocketTTS builds the service NewPocketTTS returns, registering the
 // service opts names as the processor the pipeline runs.
 func buildPocketTTS(cfg PocketTTSConfig, opts ...tts.Option) *tts.Base {
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = pocketSampleRate
-	}
 	cfg.BaseURL = strings.TrimSuffix(cfg.BaseURL, "/")
 	live := &settings.TTS{}
 	if cfg.Voice != "" {
@@ -79,7 +76,8 @@ func (s *pocketSynthesizer) UpdateSettings(_ context.Context, changed settings.C
 	return nil
 }
 
-// SampleRate reports the rate the service expects the server to generate at.
+// SampleRate reports the rate the service was configured to output, 0 for the
+// pipeline's.
 func (s *pocketSynthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // AwaitsIO reports that every request the synthesizer makes goes through an
@@ -117,10 +115,6 @@ func (s *pocketSynthesizer) RunTTS(ctx context.Context, text, _ string, yield fu
 	rate, pcm, err := pcmStream(resp.Body)
 	if err != nil {
 		return err
-	}
-	if rate != s.cfg.SampleRate {
-		slog.Warn("pocket-tts server generated at a different rate than configured",
-			"server", rate, "configured", s.cfg.SampleRate)
 	}
 	trim := newPaddingTrimmer(ttsstream.PCMYielder(yield, rate), rate)
 	if err := streamWAV(pcm, trim.write); err != nil {

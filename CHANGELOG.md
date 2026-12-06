@@ -108,7 +108,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   warning about a rate other than 24 kHz on Cloud Text-to-Speech now names the
   rate the service resolved), Groq (which gains SampleRate; Groq's 48 kHz audio
   is resampled to it), HeyGen (both services), Inworld (both services), Kokoro
-  (the model's 24 kHz audio is resampled).
+  (the model's 24 kHz audio is resampled), Kyutai and Pocket TTS.
 
 ### Fixed
 
@@ -279,6 +279,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The Ollama LLM service's `RunInference` limits the reply to the
   `MaxTokens` it is given. Ollama ignores `max_completion_tokens`, so the cap
   is sent as `max_tokens` and `max_completion_tokens` is left off.
+- The Kyutai TTS service stamps its audio with the 24 kHz moshi synthesizes at.
+  It stamped it with the configured rate, so a rate other than 24 kHz played at
+  the wrong speed.
 
 ## [1.4.0] - 2026-12-06
 

@@ -332,17 +332,9 @@ func TestNewTTSDefaults(t *testing.T) {
 		t.Fatal("NewPocketTTS returned nothing")
 	}
 
-	// The service holds the pocketSynthesizer, so the defaults are checked on one
-	// built the same way.
-	cfg := PocketTTSConfig{BaseURL: "http://localhost:8000/"}
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = pocketSampleRate
-	}
-	cfg.BaseURL = strings.TrimSuffix(cfg.BaseURL, "/")
-	s := &pocketSynthesizer{cfg: cfg}
-
-	if got := s.SampleRate(); got != pocketSampleRate {
-		t.Errorf("sample rate = %d, want %d", got, pocketSampleRate)
+	s, _ := buildPocketTTS(PocketTTSConfig{BaseURL: "http://localhost:8000/"}).Synthesizer().(*pocketSynthesizer)
+	if got := s.SampleRate(); got != 0 {
+		t.Errorf("sample rate = %d, want 0 for the pipeline's rate", got)
 	}
 	if s.cfg.BaseURL != "http://localhost:8000" {
 		t.Errorf("base URL = %q, want the trailing slash gone", s.cfg.BaseURL)
