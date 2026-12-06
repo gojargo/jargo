@@ -32,9 +32,6 @@ const (
 	ttsSampleRate = 44100
 	// ttsResponseFormat asks for that PCM.
 	ttsResponseFormat = "pcm_44100"
-	// defaultSampleRate is the PCM rate emitted downstream when the caller
-	// names none: the pipeline's default output rate.
-	defaultSampleRate = 24000
 	// maxInputChars is the longest input one request accepts, in Unicode code
 	// points.
 	maxInputChars = 4000
@@ -49,8 +46,9 @@ type HTTPTTSConfig struct {
 	// "https://api.zoom.us/v2/aiservices/tts/synthesize". A plaintext http://
 	// URL to a host other than localhost logs a warning.
 	URL string
-	// SampleRate is the PCM rate emitted downstream; 0 uses 24 kHz. Zoom TTS
-	// returns 44.1 kHz audio, which is resampled to this rate.
+	// SampleRate is the PCM rate emitted downstream; 0 uses the pipeline's
+	// output rate. Zoom TTS returns 44.1 kHz audio, which is resampled to this
+	// rate.
 	SampleRate int
 	// Voice is a Zoom TTS voice ID, such as "jenna" (the default) or "ava". See
 	// https://developers.zoom.us/docs/ai-services/tts/#language-and-voices for
@@ -116,13 +114,10 @@ func buildHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) *tts.Base {
 // newHTTPTTS builds the service and returns its synthesizer alongside it.
 func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *httpSynthesizer) {
 	cfg.URL = zoomaiutil.CheckURL(cmp.Or(cfg.URL, defaultTTSURL), "Zoom TTS", "text")
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultSampleRate
-	}
 	// The service sends through a copy of the client whose waits let go of
 	// the session's loop, so the caller's own is left as it is.
 	cfg.Client = awaitio.Client(cfg.Client)
-	s := &httpSynthesizer{cfg: cfg, live: newHTTPTTSSettings(cfg)}
+	s := &httpSynthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: newHTTPTTSSettings(cfg)}
 	return tts.New("ZoomAIHTTPTTS", s, opts...), s
 }
 
@@ -147,13 +142,13 @@ func newHTTPTTSSettings(cfg HTTPTTSConfig) *HTTPTTSSettings {
 // httpSynthesizer speaks each sentence with one request to the synthesize
 // endpoint, or several when the sentence is longer than one request accepts.
 type httpSynthesizer struct {
+	// OutputRate is the rate the service outputs: the configured one, or the
+	// pipeline's. Zoom's 44.1 kHz audio is resampled to it.
+	tts.OutputRate
 	cfg HTTPTTSConfig
 	// live is what a caller may change while the pipeline runs.
 	live *HTTPTTSSettings
 }
-
-// SampleRate reports the PCM output rate.
-func (s *httpSynthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // AwaitsIO reports that every request the synthesizer makes goes through an
 // awaiting client, so the service calls it on the session's loop,
@@ -253,7 +248,7 @@ func (s *httpSynthesizer) synthesize(ctx context.Context, text string, yield fun
 	tts.StartUsageMetrics(ctx, text)
 
 	emit := ttsstream.PCMYielder(yield, ttsSampleRate)
-	buf := make([]byte, tts.ChunkSize(s.cfg.SampleRate))
+	buf := make([]byte, tts.ChunkSize(s.Rate()))
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {

@@ -148,8 +148,15 @@ func sleep(d time.Duration) step { return step{sleep: d} }
 // and returns the frames that left it downstream and upstream.
 func runTest(t *testing.T, svc *tts.Base, steps ...step) (down, up []frames.Frame) {
 	t.Helper()
+	return runTestWith(t, pipeline.Params{}, svc, steps...)
+}
+
+// runTestWith is runTest, the pipeline started with params.
+func runTestWith(t *testing.T, params pipeline.Params, svc *tts.Base, steps ...step) (down, up []frames.Frame) {
+	t.Helper()
 	var mu sync.Mutex
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
+		Params:                  params,
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		ReachedUpstreamFilter:   pipeline.AnyFrame,
 	})
@@ -228,6 +235,28 @@ func TestStreamsSampleAlignedAudioAt44100(t *testing.T) {
 	for _, f := range up {
 		if e, ok := f.(*frames.ErrorFrame); ok {
 			t.Errorf("an error was reported: %s", e.Error)
+		}
+	}
+}
+
+// With no rate configured, the service outputs at the pipeline's rate, which
+// Zoom's 44.1 kHz audio is resampled to.
+func TestTheRateFollowsThePipelineByDefault(t *testing.T) {
+	t.Parallel()
+	fake := newFakeZoomTTS(t, nil)
+	_, s := newHTTPTTS(HTTPTTSConfig{APIKey: "test-key", URL: fake.url})
+	if s.SampleRate() != 0 {
+		t.Fatalf("SampleRate() = %d, want 0 for the pipeline's rate", s.SampleRate())
+	}
+	svc := NewHTTPTTS(HTTPTTSConfig{APIKey: "test-key", URL: fake.url}).Base
+	down, _ := runTestWith(t, pipeline.Params{AudioOutSampleRate: 16000}, svc, speak("Hello from Zoom."))
+	audio := audioFrames(down)
+	if len(audio) == 0 {
+		t.Fatal("no audio")
+	}
+	for _, f := range audio {
+		if f.SampleRate != 16000 {
+			t.Fatalf("a frame at %d Hz, want the pipeline's 16000", f.SampleRate)
 		}
 	}
 }
