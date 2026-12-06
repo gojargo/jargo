@@ -514,7 +514,7 @@ func TestExpandPercentages(t *testing.T) {
 		"3.5% rate":  "three point five percent rate",
 	}
 	for in, want := range cases {
-		if got := ExpandPercentages(in); got != want {
+		if got := ExpandPercentages(false)(in); got != want {
 			t.Errorf("ExpandPercentages(%q) = %q, want %q", in, got, want)
 		}
 	}
@@ -524,7 +524,7 @@ func TestExpandPercentages(t *testing.T) {
 // it, and a long number without one is still read whole.
 // The dash of a range is read as "to", not left between a digit and a word.
 func TestExpandPercentagesRange(t *testing.T) {
-	assertTransform(t, "ExpandPercentages", ExpandPercentages, map[string]string{
+	assertTransform(t, "ExpandPercentages", ExpandPercentages(false), map[string]string{
 		"a 5-10% rise":  "a 5 to ten percent rise",
 		"a 5–10% rise":  "a 5 to ten percent rise",
 		"2.5 - 3% fees": "2.5 to three percent fees",
@@ -534,7 +534,7 @@ func TestExpandPercentagesRange(t *testing.T) {
 
 // A dash that is not a range between two standalone numbers is left alone.
 func TestExpandPercentagesRangeLookalikesUnchanged(t *testing.T) {
-	assertTransform(t, "ExpandPercentages", ExpandPercentages, map[string]string{
+	assertTransform(t, "ExpandPercentages", ExpandPercentages(false), map[string]string{
 		"Q3-5%":     "Q3-five percent",
 		"+/-5%":     "+/-five percent",
 		"1-2-3%":    "1-2-three percent",
@@ -546,15 +546,41 @@ func TestExpandPercentagesRangeLookalikesUnchanged(t *testing.T) {
 
 // A leading minus sign is spoken, not dropped in front of the words.
 func TestExpandPercentagesNegative(t *testing.T) {
-	assertTransform(t, "ExpandPercentages", ExpandPercentages, map[string]string{
+	assertTransform(t, "ExpandPercentages", ExpandPercentages(false), map[string]string{
 		"down -5% today": "down minus five percent today",
 		"(−2.5%)":        "(minus two point five percent)",
 		"-5%":            "minus five percent",
 	})
 }
 
+func TestExpandPercentagesRangeAndNegativeWithTrailingZeros(t *testing.T) {
+	assertTransform(t, "ExpandPercentages", ExpandPercentages(true), map[string]string{
+		"5.0-10.50%": "5.0 to ten point five zero percent",
+		"-1.10%":     "minus one point one zero percent",
+	})
+}
+
+// By default a decimal is a quantity, so trailing zeros are not spoken.
+func TestExpandPercentagesReadsTheFractionAsAQuantityByDefault(t *testing.T) {
+	assertTransform(t, "ExpandPercentages", ExpandPercentages(false), map[string]string{
+		"1.10%": "one point one percent",
+		"1.0%":  "one percent",
+		"0.25%": "zero point two five percent",
+	})
+}
+
+// Opting in reads every written fraction digit, as ExpandNumbers does.
+func TestExpandPercentagesReadsTheFractionDigitByDigitWithTrailingZeros(t *testing.T) {
+	assertTransform(t, "ExpandPercentages", ExpandPercentages(true), map[string]string{
+		"1.10%": "one point one zero percent",
+		"1.0%":  "one point zero percent",
+		"0.25%": "zero point two five percent",
+		"50%":   "fifty percent",
+	})
+}
+
 func TestExpandPercentagesReadsThousandsSeparators(t *testing.T) {
-	assertTransform(t, "ExpandPercentages", ExpandPercentages, map[string]string{
+	assertTransform(t, "ExpandPercentages", ExpandPercentages(false), map[string]string{
 		"1,500%":     "one thousand, five hundred percent",
 		"12,500%":    "twelve thousand, five hundred percent",
 		"1,000,000%": "one million percent",
@@ -830,6 +856,24 @@ func newFormatter(t *testing.T, opts FormatterOptions) *VoiceFormatter {
 }
 
 // A transform switched off is not applied.
+func TestVoiceFormatterPercentageTrailingZeros(t *testing.T) {
+	f, err := NewVoiceFormatter(DefaultFormatterOptions())
+	if err != nil {
+		t.Fatalf("NewVoiceFormatter: %v", err)
+	}
+	if got := format(t, f, "Up 1.0%"); !strings.Contains(got, "one percent") {
+		t.Errorf("VoiceFormatter = %q, want it to contain %q", got, "one percent")
+	}
+	opts := DefaultFormatterOptions()
+	opts.PercentageTrailingZeros = true
+	if f, err = NewVoiceFormatter(opts); err != nil {
+		t.Fatalf("NewVoiceFormatter: %v", err)
+	}
+	if got := format(t, f, "Up 1.0%"); !strings.Contains(got, "one point zero percent") {
+		t.Errorf("VoiceFormatter = %q, want it to contain %q", got, "one point zero percent")
+	}
+}
+
 func TestVoiceFormatterSkipsADisabledTransform(t *testing.T) {
 	opts := DefaultFormatterOptions()
 	opts.StripMarkdown = false

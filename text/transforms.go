@@ -860,26 +860,47 @@ func padRight(s string, width int, pad byte) string {
 //nolint:gochecknoglobals // compiled once, immutable
 var percentRE = regexp.MustCompile(`(\d{1,3}(?:,\d{3})*|\d+)(?:\.(\d+))?\s*%`)
 
-// ExpandPercentages expands percentage expressions into spoken form, e.g. "50%"
-// → "fifty percent". A thousands separator is part of the number, so "1,500%"
-// is "one thousand, five hundred percent". The dash of a range reads "to"
-// ("5-10%" → "5 to ten percent") and a leading minus sign reads "minus".
-func ExpandPercentages(text string) string {
-	text = sayPercentRanges(text)
-	text = replaceSigns(text, func(text string, i int) bool {
-		// A hyphen joined to a preceding word or number is not a minus.
-		if r, _ := utf8.DecodeLastRuneInString(text[:i]); i > 0 && (isWordRune(r) || strings.ContainsRune(".,%/+", r)) {
-			return false
+// ExpandPercentages returns a transform that expands percentage expressions
+// into spoken form, e.g. "50%" → "fifty percent". A thousands separator is part
+// of the number, so "1,500%" is "one thousand, five hundred percent". The dash
+// of a range reads "to" ("5-10%" → "5 to ten percent") and a leading minus sign
+// reads "minus".
+//
+// By default a decimal is read as a quantity, so trailing zeros are dropped
+// ("1.0%" → "one percent"). With readTrailingZeros set, the fraction is read
+// one digit at a time, like ExpandNumbers, so every written digit is spoken
+// ("1.10%" → "one point one zero percent").
+func ExpandPercentages(readTrailingZeros bool) Transform {
+	toWords := func(g []string) string {
+		whole := strings.ReplaceAll(g[1], ",", "")
+		if g[2] != "" && readTrailingZeros {
+			n, err := strconv.ParseInt(whole, 10, 64)
+			if err != nil {
+				return g[0]
+			}
+			digits := make([]string, len(g[2]))
+			for i := range g[2] {
+				digits[i] = onesWords[g[2][i]-'0']
+			}
+			return cardinal(n) + " point " + strings.Join(digits, " ") + " percent"
 		}
-		return percentAhead(text, i+signLen(text, i))
-	})
-	return replaceAllSubmatch(percentRE, text, func(g []string) string {
-		value := strings.ReplaceAll(g[1], ",", "")
+		value := whole
 		if g[2] != "" {
 			value += "." + g[2]
 		}
 		return floatToWords(value) + " percent"
-	})
+	}
+	return func(text string) string {
+		text = sayPercentRanges(text)
+		text = replaceSigns(text, func(text string, i int) bool {
+			// A hyphen joined to a preceding word or number is not a minus.
+			if r, _ := utf8.DecodeLastRuneInString(text[:i]); i > 0 && (isWordRune(r) || strings.ContainsRune(".,%/+", r)) {
+				return false
+			}
+			return percentAhead(text, i+signLen(text, i))
+		})
+		return replaceAllSubmatch(percentRE, text, toWords)
+	}
 }
 
 //

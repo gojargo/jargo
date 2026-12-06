@@ -105,7 +105,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 		transformer(text.NormalizeAcronyms),
 		transformer(text.EmailToSpeech),
 		transformer(text.ExpandCurrency),
-		transformer(text.ExpandPercentages),
+		transformer(text.ExpandPercentages(false)),
 		transformer(customSubs),
 	}
 

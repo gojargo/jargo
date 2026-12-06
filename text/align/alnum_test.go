@@ -106,7 +106,7 @@ func TestAlnumPreservingTransformsKeepTheAlnumSequence(t *testing.T) {
 
 // Spelling a percentage out changes its alphanumeric sequence.
 func TestExpandPercentagesChangesTheAlnumSequence(t *testing.T) {
-	if before, after := alnumOf(ttstext.ExpandPercentages, "50%"); after == before {
+	if before, after := alnumOf(ttstext.ExpandPercentages(false), "50%"); after == before {
 		t.Errorf("ExpandPercentages(%q): alnum %q unchanged, want it to differ", "50%", after)
 	}
 }

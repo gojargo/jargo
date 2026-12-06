@@ -10,6 +10,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Percentages can be read with their trailing zeros.**
+  `text.ExpandPercentages(true)` reads a percentage's fraction one digit at a
+  time, like `text.ExpandNumbers`, so "1.10%" reads "one point one zero
+  percent"; `FormatterOptions.PercentageTrailingZeros` turns it on in the voice
+  formatter. The default is unchanged ("one point one percent").
+
+### Changed
+
+- **Breaking:** `text.ExpandPercentages` returns the transform, like
+  `text.ExpandNumbers`, and takes the `readTrailingZeros` option. Use
+  `text.ExpandPercentages(false)` where `text.ExpandPercentages` was passed.
+
 ### Fixed
 
 - **`text.ExpandUnits` reads a lowercase scale letter after a degree sign.**
