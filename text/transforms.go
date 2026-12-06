@@ -609,6 +609,12 @@ var (
 		"cr":       "crore",
 	}
 
+	// currencyCodes maps a currency code to the symbol it stands for, so "Rs
+	// 500" is read like "₹500". "INR" is left out: it is also the International
+	// Normalized Ratio ("Patient INR 3.1 on warfarin"), and an unexpanded "INR
+	// 500" still reads fine as letters.
+	currencyCodes = map[string]rune{"Rs": '₹'}
+
 	// The scale words that may follow an amount after a space, in the order
 	// they are tried; a plural before its singular.
 	currencyScaleWords = []string{
@@ -633,7 +639,8 @@ type currencyMatch struct {
 // ExpandCurrency expands currency amounts into spoken form, e.g. "$42.50" →
 // "forty-two dollars and fifty cents". A minus sign touching the amount is
 // read, "-$5" → "minus five dollars", and the dash of a range reads "to",
-// "$10-$20" → "ten dollars to twenty dollars".
+// "$10-$20" → "ten dollars to twenty dollars". A currency may be written as a
+// code: "Rs 500" reads "five hundred rupees".
 //
 // An amount may be followed by scale words ("$2.5 billion", "₹1.5 lakh crore")
 // or an abbreviation ("$2.5bn"), which multiply the whole amount, so the
@@ -644,7 +651,12 @@ type currencyMatch struct {
 // the symbol ("US$5") is kept apart from the spoken amount.
 func ExpandCurrency(text string) string {
 	text = sayCurrencyRanges(text)
-	text = sayMinus(text, isCurrencySymbol)
+	text = replaceSigns(text, func(text string, i int) bool {
+		if r, _ := utf8.DecodeLastRuneInString(text[:i]); i > 0 && (isWordRune(r) || r == '.' || r == ',') {
+			return false
+		}
+		return currencyAhead(text, i+signLen(text, i), true)
+	})
 	var b strings.Builder
 	last := 0
 	for i := 0; i < len(text); {
@@ -695,6 +707,61 @@ func sayCurrencyRanges(text string) string {
 	return b.String()
 }
 
+// currencyStart is where an amount's currency is written: the symbol it reads
+// as and where the symbol or code ends.
+type currencyStart struct {
+	symbol rune
+	end    int
+}
+
+// currencyStarts lists the ways a currency may be written at byte offset i, in
+// the order they are tried: a symbol ("$5"), or a code ("Rs 5", "Rs. 5"). A
+// code is matched case-sensitively and must start a word, so it is not read
+// inside one ("cars 500", "Mrs 500") and "RS232 port" or "Audi RS3" is not
+// rupees; a symbol needs no such guard because a code may sit right in front
+// of it ("US$5").
+func currencyStarts(text string, i int) []currencyStart {
+	if i >= len(text) {
+		return nil
+	}
+	if r, size := utf8.DecodeRuneInString(text[i:]); isCurrencySymbol(r) {
+		return []currencyStart{{r, i + size}}
+	}
+	if r, _ := utf8.DecodeLastRuneInString(text[:i]); i > 0 && isWordRune(r) {
+		return nil
+	}
+	var starts []currencyStart
+	for code, symbol := range currencyCodes {
+		if !strings.HasPrefix(text[i:], code) {
+			continue
+		}
+		end := i + len(code)
+		if end < len(text) && text[end] == '.' {
+			starts = append(starts, currencyStart{symbol, end + 1})
+		}
+		starts = append(starts, currencyStart{symbol, end})
+	}
+	return starts
+}
+
+// currencyAhead reports whether a currency and the digits of an amount start
+// at byte offset i, with optional spaces between them and, when dot is set, an
+// optional dot before the digits.
+func currencyAhead(text string, i int, dot bool) bool {
+	for _, st := range currencyStarts(text, i) {
+		q := skipPySpaces(text, st.end)
+		if dot && q < len(text) && text[q] == '.' {
+			if r, _ := utf8.DecodeRuneInString(text[q+1:]); unicode.IsDigit(r) {
+				return true
+			}
+		}
+		if r, _ := utf8.DecodeRuneInString(text[q:]); unicode.IsDigit(r) {
+			return true
+		}
+	}
+	return false
+}
+
 // matchCurrencyRange matches an amount starting at text[i] followed by the dash
 // of a range and the symbol and digits of another amount. It returns where the
 // first amount ends and where the dash ends.
@@ -708,12 +775,8 @@ func matchCurrencyRange(text string, i int) (end, dashEnd int, ok bool) {
 			dashEnds = append(dashEnds, after)
 		}
 		for _, d := range dashEnds {
-			if sym, size := utf8.DecodeRuneInString(text[d:]); d < len(text) && isCurrencySymbol(sym) {
-				if q := skipPySpaces(text, d+size); q < len(text) {
-					if r, _ := utf8.DecodeRuneInString(text[q:]); unicode.IsDigit(r) {
-						return m.end, d, true
-					}
-				}
+			if currencyAhead(text, d, false) {
+				return m.end, d, true
 			}
 		}
 	}
@@ -785,11 +848,16 @@ func matchCurrency(text string, i int) (currencyMatch, bool) {
 // currencyReadings lists the ways a currency amount starting at byte offset i
 // can be read, in the order matchCurrency tries them.
 func currencyReadings(text string, i int) []currencyMatch {
-	sym, size := utf8.DecodeRuneInString(text[i:])
-	if _, ok := currencyMap[sym]; !ok {
-		return nil
+	var found []currencyMatch
+	for _, st := range currencyStarts(text, i) {
+		found = append(found, currencyReadingsAfter(text, st.symbol, skipSpaces(text, st.end))...)
 	}
-	p := skipSpaces(text, i+size)
+	return found
+}
+
+// currencyReadingsAfter lists the ways an amount in the currency sym, whose
+// digits start at p, can be read.
+func currencyReadingsAfter(text string, sym rune, p int) []currencyMatch {
 	wholeEnds := append(indianWholeEnds(text, p), currencyWholeEnds(text, p)...)
 	if dotDigitAt(text, p) {
 		// The whole part may be left out before a fraction ("$.99"). Only the

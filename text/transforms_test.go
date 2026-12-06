@@ -655,6 +655,45 @@ func TestExpandCurrencyRange(t *testing.T) {
 	}
 }
 
+// "Rs" is how Indian amounts are written when no symbol is available.
+func TestExpandCurrencyReadsCurrencyCodes(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"Rs 500":  "five hundred rupees",
+		"Rs. 500": "five hundred rupees",
+		"Rs.500":  "five hundred rupees",
+	})
+}
+
+func TestExpandCurrencyCurrencyCodeScalesAndSubunits(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"Rs 2 crore":  "two crore rupees",
+		"Rs 2.5 lakh": "two point five lakh rupees",
+		"Rs 42.50":    "forty-two rupees and fifty paise",
+	})
+}
+
+// A code is case-sensitive and must not start inside a word: "RS232 port",
+// "Audi RS3" and "cars" all keep their letters, not rupees.
+func TestExpandCurrencyCurrencyCodeMustStartAWord(t *testing.T) {
+	for _, in := range []string{"cars 500", "Mrs 500", "Audi RS3 costs more", "RS232 port", "RS 500", "rs 500"} {
+		if got := ExpandCurrency(in); got != in {
+			t.Errorf("ExpandCurrency(%q) = %q, want it unchanged", in, got)
+		}
+	}
+}
+
+func TestExpandCurrencyCurrencyCodeRangeAndMinus(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"Rs 10-Rs 20": "ten rupees to twenty rupees",
+		"-Rs 5":       "minus five rupees",
+		"-Rs 500":     "minus five hundred rupees",
+		// A code that only starts a word ("-Rsvp") or the wrong case ("-RS") is
+		// not a negative amount.
+		"-Rsvp now": "-Rsvp now",
+		"-RS 500":   "-RS 500",
+	})
+}
+
 func TestExpandPercentages(t *testing.T) {
 	cases := map[string]string{
 		"50% off":    "fifty percent off",

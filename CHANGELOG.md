@@ -77,6 +77,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`text.ExpandCurrency` reads the dash of a price range as "to".** "$10-$20"
   and "$150 - $200" read "ten dollars to twenty dollars" and "one hundred and
   fifty dollars to two hundred dollars"; "$10 -$5" keeps its minus sign.
+- **`text.ExpandCurrency` reads the `Rs` code as rupees.** "Rs 500", "Rs.
+  500" and "Rs.500" read "five hundred rupees"; the code is case-sensitive and
+  must start a word, so "RS232" and "Mrs 500" are left alone.
 
 ## [1.4.0] - 2026-12-06
 
