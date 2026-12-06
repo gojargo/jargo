@@ -234,6 +234,19 @@ func TestUnsupportedSampleRateFallsBack(t *testing.T) {
 	}
 }
 
+// With no rate configured, the output format is picked for the rate the
+// service resolved from the pipeline when it is set up.
+func TestTheFormatFollowsThePipelineByDefault(t *testing.T) {
+	_, s := newHTTPTTS(HTTPTTSConfig{APIKey: "k"})
+	if s.SampleRate() != 0 {
+		t.Fatalf("SampleRate() = %d, want 0 for the pipeline's rate", s.SampleRate())
+	}
+	s.SetSampleRate(16000)
+	if s.outputFormat != "pcm_16000" || s.audioSampleRate != 16000 {
+		t.Errorf("format = %s at %d Hz, want pcm_16000 at the resolved 16000", s.outputFormat, s.audioSampleRate)
+	}
+}
+
 // Languages resolve to the regional tags Speechify documents.
 
 func TestLanguageMapping(t *testing.T) {
@@ -276,6 +289,7 @@ func TestHTTPTTSStreamsAudioAndWords(t *testing.T) {
 	_, s := newHTTPTTS(HTTPTTSConfig{
 		APIKey: "k", URL: srv.URL, SampleRate: 32000, TextNormalization: &norm, SafetyIdentifier: "user-1",
 	})
+	s.SetSampleRate(32000) // as the base does when the service is set up
 
 	var out []frames.Frame
 	var words []align.WordTiming

@@ -29,9 +29,10 @@ type HTTPTTSConfig struct {
 	APIKey string `validate:"required"`
 	// URL overrides the API base; empty uses "https://api.speechify.ai".
 	URL string
-	// SampleRate is the PCM rate emitted downstream; 0 uses 24 kHz. A rate
-	// Speechify does not render (it renders 8000, 16000, 22050, 24000, 44100
-	// and 48000) is synthesized at 24 kHz and resampled to this one.
+	// SampleRate is the PCM rate emitted downstream; 0 uses the pipeline's
+	// output rate. A rate Speechify does not render (it renders 8000, 16000,
+	// 22050, 24000, 44100 and 48000) is synthesized at 24 kHz and resampled to
+	// this one.
 	SampleRate int
 	// Model is the Speechify model; empty uses "simba-3.5", which covers 48
 	// languages, English included. The legacy simba-english and
@@ -163,8 +164,8 @@ func outputFormat(sampleRate int) (string, int) {
 	if slices.Contains(pcmSampleRates, sampleRate) {
 		return "pcm_" + strconv.Itoa(sampleRate), sampleRate
 	}
-	slog.Warn("speechify tts: no PCM output format for the sample rate, synthesizing at the default instead",
-		"rate", sampleRate, "default", defaultSampleRate)
+	slog.Warn(fmt.Sprintf("Speechify has no PCM output format for %d Hz, synthesizing at %d Hz instead",
+		sampleRate, defaultSampleRate))
 	return "pcm_" + strconv.Itoa(defaultSampleRate), defaultSampleRate
 }
 
@@ -198,9 +199,6 @@ func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer)
 	if cfg.URL == "" {
 		cfg.URL = defaultURL
 	}
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultSampleRate
-	}
 	if cfg.Model == "" {
 		cfg.Model = defaultModel
 	}
@@ -211,11 +209,11 @@ func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer)
 	// the session's loop, so the caller's own is left as it is.
 	cfg.Client = awaitio.Client(cfg.Client)
 	s := &synthesizer{
-		cfg:  cfg,
-		url:  strings.TrimRight(cfg.URL, "/") + streamPath,
-		live: newTTSSettings(cfg),
+		OutputRate: tts.NewOutputRate(cfg.SampleRate),
+		cfg:        cfg,
+		url:        strings.TrimRight(cfg.URL, "/") + streamPath,
+		live:       newTTSSettings(cfg),
 	}
-	s.outputFormat, s.audioSampleRate = outputFormat(cfg.SampleRate)
 	b := tts.New("SpeechifyHTTPTTS", s, opts...)
 	if cfg.TextAggregation == frames.TextTypeToken {
 		b.SetTextAggregator(ttstext.NewTokenAggregator())
@@ -225,10 +223,14 @@ func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer)
 
 // synthesizer speaks each sentence with one request to the streaming API.
 type synthesizer struct {
+	// OutputRate is the rate the service outputs: the configured one, or the
+	// pipeline's.
+	tts.OutputRate
 	cfg HTTPTTSConfig
 	url string
 	// outputFormat is the pcm_<rate> format requested, and audioSampleRate the
-	// rate it is synthesized at.
+	// rate it is synthesized at. Both are picked for the service's rate when
+	// the service is set up.
 	outputFormat    string
 	audioSampleRate int
 	// live is what a caller may change while the pipeline runs. It is seeded
@@ -243,8 +245,13 @@ type synthesizer struct {
 	cumulativeTime float64
 }
 
-// SampleRate reports the PCM output rate.
-func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
+// SetSampleRate records the rate the service resolved, implementing
+// tts.SampleRateSetter, and picks the output format Speechify synthesizes it
+// with.
+func (s *synthesizer) SetSampleRate(rate int) {
+	s.OutputRate.SetSampleRate(rate)
+	s.outputFormat, s.audioSampleRate = outputFormat(rate)
+}
 
 // AwaitsIO reports that every request the synthesizer makes goes through an
 // awaiting client, so the service calls it on the session's loop,

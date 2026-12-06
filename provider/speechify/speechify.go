@@ -17,8 +17,8 @@ const (
 	// apiVersion is pinned so behavior doesn't depend on the workspace
 	// default; pcm_16000 is 16 kHz from this version on.
 	apiVersion = "2026-09-30"
-	// defaultSampleRate is the rate synthesized when the configured one is not
-	// a rate Speechify renders.
+	// defaultSampleRate is the rate synthesized when the service's rate is not
+	// one Speechify renders.
 	defaultSampleRate = 24000
 	defaultModel      = "simba-3.5"
 	defaultVoice      = "geffen_32"
