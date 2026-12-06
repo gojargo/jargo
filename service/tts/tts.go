@@ -282,6 +282,11 @@ type Base struct {
 	// stopFrameTimeout is how long a context waits for more audio before it is
 	// taken as finished.
 	stopFrameTimeout time.Duration
+	// synthesizing holds the contexts with a provider request still running. A
+	// context isn't idle while its audio is still being synthesized, however
+	// long that takes.
+	synthesizingMu sync.Mutex
+	synthesizing   map[string]struct{}
 
 	// yieldsSync records whether the provider answered the last call with its
 	// audio, which is what says who closes the context out.
@@ -1723,6 +1728,7 @@ func (b *Base) runTTS(
 		})
 	}
 	var err error
+	b.setSynthesizing(contextID, true)
 	usable := b.Usable()
 	if !usable {
 		// A service that can no longer work cannot synthesize anything, and one
@@ -1753,6 +1759,9 @@ func (b *Base) runTTS(
 			})
 		})
 	}
+	b.setSynthesizing(contextID, false)
+	// The context's idle timeout starts once its request ends.
+	b.refreshAudioContext(contextID)
 	if err != nil && ctx.Err() == nil {
 		c.span.RecordError(err)
 		b.PushError(ctx, "tts synthesis failed", err)
@@ -1765,6 +1774,30 @@ func (b *Base) runTTS(
 	b.setYieldsSync(yielded || !usable)
 	b.pushSpokenText(ctx, aggregated, said, contextID, appendToContext)
 	return nil
+}
+
+// setSynthesizing records whether a provider request is running for the
+// context.
+func (b *Base) setSynthesizing(contextID string, running bool) {
+	b.synthesizingMu.Lock()
+	defer b.synthesizingMu.Unlock()
+	if !running {
+		delete(b.synthesizing, contextID)
+		return
+	}
+	if b.synthesizing == nil {
+		b.synthesizing = make(map[string]struct{})
+	}
+	b.synthesizing[contextID] = struct{}{}
+}
+
+// isSynthesizing reports whether a provider request is running for the
+// context.
+func (b *Base) isSynthesizing(contextID string) bool {
+	b.synthesizingMu.Lock()
+	defer b.synthesizingMu.Unlock()
+	_, ok := b.synthesizing[contextID]
+	return ok
 }
 
 // spokenText is a unit's text as it is reported spoken: its words, and the text

@@ -1251,6 +1251,13 @@ func (b *Base) handleAudioContext(ctx context.Context, t *tasks.Task, contextID 
 	for {
 		it, ok, timedOut := c.get(ctx, t, b.stopFrameTimeout)
 		if timedOut {
+			// A slow request (a local model synthesizing a long sentence, say)
+			// can take longer than the timeout to produce its first audio, so
+			// a context with a request running never goes quiet. runTTS
+			// restarts this wait when the request ends.
+			if b.isSynthesizing(contextID) {
+				continue
+			}
 			break
 		}
 		if !ok {

@@ -39,6 +39,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A TTS request slower than the stop-frame timeout no longer ends its
+  context.** While a provider request is still running, its audio context does
+  not go quiet, so a slow first audio (a local model synthesizing a long
+  sentence) is no longer reported as a context with no audio, its
+  `TTSStoppedFrame` no longer goes out ahead of the audio, and its text reaches
+  the conversation.
 - **A TTS service streaming tokens reports the usage of interrupted and
   canceled text.** The text streamed so far is reported when an interruption
   or a `CancelFrame` arrives, once, instead of being dropped.
