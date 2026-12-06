@@ -87,8 +87,14 @@ func ttsCfg(srv *httptest.Server) Config {
 		BaseURL:    srv.URL,
 		VoiceID:    defaultVoiceID,
 		Model:      defaultModel,
-		SampleRate: defaultSampleRate,
+		SampleRate: 48000,
 	}
+}
+
+// httpSynth is the HTTP synthesizer for cfg, at the rate cfg names, as the
+// service sets it up.
+func httpSynth(cfg Config) *synthesizer {
+	return &synthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, http: &http.Client{}}
 }
 
 // timed is what one synthesis produced: the audio and the word timing.
@@ -155,7 +161,10 @@ func TestSynthesizerImplementsWordTimestamps(t *testing.T) {
 // TestSynthesizerMetadata checks the service reports the model and voice the
 // synthesis is billed against.
 func TestSynthesizerMetadata(t *testing.T) {
-	s := &synthesizer{cfg: Config{Model: "eleven_flash_v2_5", VoiceID: "voice-1", SampleRate: 24000}}
+	s := &synthesizer{
+		OutputRate: tts.NewOutputRate(24000),
+		cfg:        Config{Model: "eleven_flash_v2_5", VoiceID: "voice-1", SampleRate: 24000},
+	}
 	meta := s.Metadata()
 	if meta.Model != "eleven_flash_v2_5" || meta.VoiceID != "voice-1" {
 		t.Errorf("Metadata() = %+v, want the configured model and voice", meta)
@@ -174,7 +183,7 @@ func TestRunTTSRequestShape(t *testing.T) {
 
 	cfg := ttsCfg(srv)
 	cfg.VoiceID = "voice-1"
-	got := speak(t, &synthesizer{cfg: cfg, http: &http.Client{}}, "Hello world")
+	got := speak(t, httpSynth(cfg), "Hello world")
 
 	one := (*reqs)[0]
 	if one.path != "/v1/text-to-speech/voice-1/stream/with-timestamps" {
@@ -213,7 +222,7 @@ func TestRunTTSRequestShape(t *testing.T) {
 // turn is sent as context so the prosody carries across the sentence boundary.
 func TestPreviousTextCarriesAcrossTheTurn(t *testing.T) {
 	srv, reqs := newTTSServer(t, []string{alignmentJSON(t, "Hello!", nil)})
-	s := &synthesizer{cfg: ttsCfg(srv), http: &http.Client{}}
+	s := httpSynth(ttsCfg(srv))
 
 	speak(t, s, "Hello!")
 	if _, present := (*reqs)[0].body["previous_text"]; present {
@@ -247,7 +256,7 @@ func testPreviousTextOmitted(t *testing.T, model string) {
 	srv, reqs := newTTSServer(t, []string{alignmentJSON(t, "Hello!", nil)})
 	cfg := ttsCfg(srv)
 	cfg.Model = model
-	s := &synthesizer{cfg: cfg, http: &http.Client{}}
+	s := httpSynth(cfg)
 
 	speak(t, s, "Hello!")
 	speak(t, s, "How can I assist you today?")
@@ -277,7 +286,7 @@ func TestTurnResetDropsTheContext(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, reqs := newTTSServer(t, []string{alignmentJSON(t, "Hello!", nil)})
-			s := &synthesizer{cfg: ttsCfg(srv), http: &http.Client{}}
+			s := httpSynth(ttsCfg(srv))
 
 			speak(t, s, "Hello!")
 			tc.reset(s)
@@ -302,7 +311,7 @@ func TestTurnResetDropsTheContext(t *testing.T) {
 // audio actually playing.
 func TestCumulativeTimeAdvancesAcrossSentences(t *testing.T) {
 	srv, _ := newTTSServer(t, []string{alignmentJSON(t, "Hi there", nil)})
-	s := &synthesizer{cfg: ttsCfg(srv), http: &http.Client{}}
+	s := httpSynth(ttsCfg(srv))
 
 	first := speak(t, s, "Hi there")
 	second := speak(t, s, "Hi there")
@@ -331,7 +340,7 @@ func TestLanguageCodeOnlyForTheModelsThatTakeOne(t *testing.T) {
 		cfg := ttsCfg(srv)
 		cfg.Model = model
 		cfg.Language = language.French
-		speak(t, &synthesizer{cfg: cfg, http: &http.Client{}}, "bonjour")
+		speak(t, httpSynth(cfg), "bonjour")
 
 		got, _ := (*reqs)[0].body["language_code"].(string)
 		if got != want {
@@ -344,7 +353,7 @@ func TestLanguageCodeOnlyForTheModelsThatTakeOne(t *testing.T) {
 // off the request when unset, leaving the voice's own configuration in force.
 func TestRunTTSOmitsUnsetOptions(t *testing.T) {
 	srv, reqs := newTTSServer(t, []string{alignmentJSON(t, "hi", nil)})
-	speak(t, &synthesizer{cfg: ttsCfg(srv), http: &http.Client{}}, "hi")
+	speak(t, httpSynth(ttsCfg(srv)), "hi")
 
 	one := (*reqs)[0]
 	for _, f := range []string{
@@ -376,7 +385,7 @@ func TestRunTTSOptionalOptions(t *testing.T) {
 	cfg.PronunciationDictionaryLocators = []PronunciationDictionaryLocator{{DictionaryID: "dict-1"}}
 	cfg.OptimizeStreamingLatency = &latency
 	cfg.EnableLogging = &logging
-	speak(t, &synthesizer{cfg: cfg, http: &http.Client{}}, "hi")
+	speak(t, httpSynth(cfg), "hi")
 
 	one := (*reqs)[0]
 	settings, _ := one.body["voice_settings"].(map[string]any)
@@ -417,7 +426,7 @@ func TestRunTTSStatusError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	s := &synthesizer{cfg: ttsCfg(srv), http: &http.Client{}}
+	s := httpSynth(ttsCfg(srv))
 	err := s.RunTTS(t.Context(), "hi", "", func(frames.Frame) error {
 		t.Error("a frame was yielded for a failed request")
 		return nil
@@ -440,7 +449,7 @@ func TestRunTTSSkipsUnparseableLines(t *testing.T) {
 		alignmentJSON(t, " there", []byte{3, 4}),
 	})
 
-	got := speak(t, &synthesizer{cfg: ttsCfg(srv), http: &http.Client{}}, "Hi there")
+	got := speak(t, httpSynth(ttsCfg(srv)), "Hi there")
 	if !bytes.Equal(got.pcm, []byte{1, 2, 3, 4}) {
 		t.Errorf("PCM = % x, want the audio from both good lines", got.pcm)
 	}
@@ -457,7 +466,7 @@ func TestFlashAlignmentPreservesInterWordChunkSpace(t *testing.T) {
 		alignmentJSON(t, "any problems. ", nil),
 	})
 
-	got := speak(t, &synthesizer{cfg: ttsCfg(srv), http: &http.Client{}}, "irrelevant")
+	got := speak(t, httpSynth(ttsCfg(srv)), "irrelevant")
 	want := []string{
 		"Why", "did", "the", "math", "book", "look", "so", "sad?",
 		"Because", "it", "had", "too", "many", "problems.",
@@ -529,7 +538,7 @@ func TestSelectAlignmentPrefersNormalizedWithDictionary(t *testing.T) {
 	}
 
 	srv, _ := newTTSServer(t, []string{string(line)})
-	written := speak(t, &synthesizer{cfg: ttsCfg(srv), http: &http.Client{}}, "Doctor Smith")
+	written := speak(t, httpSynth(ttsCfg(srv)), "Doctor Smith")
 	if want := []string{"Doctor", "Smith"}; !equalWords(spokenWords(written), want) {
 		t.Errorf("words = %v, want the written form %v", spokenWords(written), want)
 	}
@@ -537,7 +546,7 @@ func TestSelectAlignmentPrefersNormalizedWithDictionary(t *testing.T) {
 	srv2, _ := newTTSServer(t, []string{string(line)})
 	cfg2 := ttsCfg(srv2)
 	cfg2.PronunciationDictionaryLocators = []PronunciationDictionaryLocator{{DictionaryID: "d"}}
-	normalized := speak(t, &synthesizer{cfg: cfg2, http: &http.Client{}}, "Doctor Smith")
+	normalized := speak(t, httpSynth(cfg2), "Doctor Smith")
 	if want := []string{"Dr", "Smith"}; !equalWords(spokenWords(normalized), want) {
 		t.Errorf("words = %v, want the spoken form %v", spokenWords(normalized), want)
 	}
@@ -568,7 +577,7 @@ func TestSpacelessLanguageTimings(t *testing.T) {
 	})
 	cfg := ttsCfg(srv)
 	cfg.Language = language.Japanese
-	got := speak(t, &synthesizer{cfg: cfg, http: &http.Client{}}, "irrelevant")
+	got := speak(t, httpSynth(cfg), "irrelevant")
 
 	want := []string{"どんなことでも気", "軽に相談してくださいね。"}
 	if !equalWords(spokenWords(got), want) {
@@ -714,6 +723,39 @@ func TestEveryMappedLanguageIsAcceptedBySomeModel(t *testing.T) {
 	for l, code := range elevenlabsTTSLanguages {
 		if _, ok := elevenlabsV4Languages[code]; !ok {
 			t.Errorf("%s maps to %q, which no model takes", l, code)
+		}
+	}
+}
+
+// TestTheRatesFollowThePipelineByDefault checks every service, configured with
+// no rate, asks ElevenLabs for the rate the service resolved from the
+// pipeline.
+func TestTheRatesFollowThePipelineByDefault(t *testing.T) {
+	h, _ := buildTTS(Config{APIKey: "k"}).Synthesizer().(*synthesizer)
+	rt := newRealtimeSynthesizer(RealtimeTTSConfig{APIKey: "k"})
+	dl := newDialogueSynthesizer(DialogueTTSConfig{APIKey: "k"})
+	if h.SampleRate() != 0 || rt.SampleRate() != 0 || dl.SampleRate() != 0 {
+		t.Fatalf("SampleRate() = %d, %d and %d, want 0 for the pipeline's rate",
+			h.SampleRate(), rt.SampleRate(), dl.SampleRate())
+	}
+	h.SetSampleRate(16000)
+	rt.SetSampleRate(16000)
+	dl.SetSampleRate(16000)
+
+	req, err := h.newRequest(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := req.URL.Query().Get("output_format"); got != "pcm_16000" {
+		t.Errorf("HTTP output_format = %q, want the resolved pcm_16000", got)
+	}
+	for name, endpoint := range map[string]string{"realtime": rt.endpoint(), "dialogue": dl.endpoint()} {
+		u, err := url.Parse(endpoint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := u.Query().Get("output_format"); got != "pcm_16000" {
+			t.Errorf("%s output_format = %q, want the resolved pcm_16000", name, got)
 		}
 	}
 }

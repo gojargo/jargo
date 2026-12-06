@@ -103,7 +103,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   provider for it: Fish, AssemblyAI, Async, Amazon Polly (any rate is accepted,
   Polly asked for 8 or 16 kHz and its audio resampled), Azure (both services),
   Bland (both services), Cartesia (both services), Deepgram (Aura, Aura
-  WebSocket, Flux and Flux HTTP).
+  WebSocket, Flux and Flux HTTP), ElevenLabs (HTTP, realtime and dialogue).
 
 ### Fixed
 

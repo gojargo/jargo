@@ -44,8 +44,8 @@ type DialogueTTSConfig struct {
 	VoiceID string
 	// Model is an Eleven v3 or v4 model; empty uses eleven_v4_turbo.
 	Model string
-	// SampleRate is the PCM rate requested and emitted downstream. Empty uses
-	// 48 kHz. Must be a rate ElevenLabs supports.
+	// SampleRate is the PCM rate requested and emitted downstream; 0 uses the
+	// pipeline's output rate. Must be a rate ElevenLabs supports.
 	SampleRate int
 	// Language for the model; the zero value leaves it unset.
 	Language language.Language
@@ -91,9 +91,6 @@ func (c DialogueTTSConfig) withDefaults() DialogueTTSConfig {
 	}
 	if c.Model == "" {
 		c.Model = defaultDialogueModel
-	}
-	if c.SampleRate == 0 {
-		c.SampleRate = defaultSampleRate
 	}
 	if c.PauseFrameProcessing == nil {
 		c.PauseFrameProcessing = new(true)
@@ -236,7 +233,7 @@ func newDialogueSynthesizer(cfg DialogueTTSConfig) *dialogueSynthesizer {
 	s := &dialogueSynthesizer{cfg: cfg.withDefaults()}
 	s.wsTTS = &wsTTS{
 		proto: s, name: "elevenlabs text-to-dialogue", apiKey: s.cfg.APIKey,
-		sampleRate: s.cfg.SampleRate, wordTimestamps: true,
+		OutputRate: tts.NewOutputRate(s.cfg.SampleRate), wordTimestamps: true,
 	}
 	s.live = newDialogueTTSSettings(s.cfg)
 	s.voiceSettings = dialogueVoiceSettings(s.live)
@@ -345,7 +342,11 @@ func (s *dialogueSynthesizer) voice() string { return s.live.Voice.Or(s.cfg.Voic
 func (s *dialogueSynthesizer) endpoint() string {
 	q := url.Values{}
 	q.Set("model_id", s.model())
-	q.Set("output_format", outputFormat(s.cfg.SampleRate))
+	// The rate is known once the pipeline is set up, and Start rebuilds the URL
+	// then.
+	if rate := s.Rate(); rate > 0 {
+		q.Set("output_format", outputFormat(rate))
+	}
 	q.Set("sync_alignment", "true")
 	if s.cfg.EnableLogging != nil {
 		q.Set("enable_logging", strconv.FormatBool(*s.cfg.EnableLogging))
@@ -632,7 +633,7 @@ func (s *dialogueSynthesizer) handleSpeech(id string, c *dialogueContext, msg *d
 		if err != nil {
 			return fmt.Errorf("%w: decode audio: %w", errRealtimeTTS, err)
 		}
-		f := frames.NewTTSAudioRawFrame(pcm, s.cfg.SampleRate, 1)
+		f := frames.NewTTSAudioRawFrame(pcm, s.Rate(), 1)
 		f.ContextID = id
 		s.host.AppendToAudioContext(id, f)
 	}

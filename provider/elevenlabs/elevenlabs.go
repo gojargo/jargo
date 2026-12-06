@@ -1,7 +1,7 @@
 // Package elevenlabs is a streaming text-to-speech service backed by ElevenLabs.
 // The shared TTS base aggregates incoming text into sentences; the service
-// synthesizes each and streams raw PCM downstream at the configured rate (48 kHz
-// by default, matching the WebRTC Opus rate so no resampling is needed).
+// synthesizes each and streams raw PCM downstream at the configured rate, or at
+// the pipeline's output rate when none is configured.
 //
 // There are two transports. NewTTS wraps the HTTP /stream endpoint, one request
 // per sentence. NewRealtimeTTS speaks the WebSocket multi-stream-input protocol
@@ -24,10 +24,6 @@ import (
 const (
 	// defaultBaseURL is the ElevenLabs HTTP API base.
 	defaultBaseURL = "https://api.elevenlabs.io"
-	// defaultSampleRate matches the WebRTC Opus rate so the output transport
-	// does not resample. 48 kHz PCM is not tier-gated (only 44.1 kHz requires a
-	// Pro plan).
-	defaultSampleRate = 48000
 	// defaultVoiceID is a public ElevenLabs voice ("Rachel").
 	defaultVoiceID = "21m00Tcm4TlvDq8ikWAM"
 	// defaultModel is the lowest-latency multilingual model.
@@ -51,8 +47,8 @@ type Config struct {
 	// Model is the ElevenLabs model; empty uses the low-latency flash model.
 	Model string
 	// SampleRate is the PCM rate requested from ElevenLabs and emitted
-	// downstream. Empty uses 48 kHz. Must be a rate ElevenLabs supports
-	// (8000, 16000, 22050, 24000, 32000, 44100, 48000).
+	// downstream; 0 uses the pipeline's output rate. Must be a rate ElevenLabs
+	// supports (8000, 16000, 22050, 24000, 32000, 44100, 48000).
 	SampleRate int
 	// Language for multilingual models; the zero value leaves it unset (the
 	// model auto-detects). Mapped to ElevenLabs' base code per voice.

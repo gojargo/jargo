@@ -175,9 +175,6 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 	if cfg.Model == "" {
 		cfg.Model = defaultModel
 	}
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultSampleRate
-	}
 	s := &synthesizer{cfg: cfg, http: awaitio.Client(nil), live: newTTSSettings(cfg)}
 	b := tts.New("ElevenLabsTTS", s, opts...)
 	s.expressive = b.ExpressiveConversation
@@ -185,6 +182,9 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 }
 
 type synthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg  Config
 	http *http.Client
 	// live is the settings store, which the base updates.
@@ -242,9 +242,6 @@ func (s *synthesizer) Metadata() tts.Metadata {
 	return tts.Metadata{Model: s.cfg.Model, VoiceID: s.cfg.VoiceID}
 }
 
-// SampleRate reports the PCM output rate.
-func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
-
 // AwaitsIO reports that every request the synthesizer makes goes through an
 // awaiting client, so the service calls it on the session's loop,
 // implementing tts.IOAwaiter.
@@ -298,7 +295,7 @@ func (s *synthesizer) requestBody(text string) ([]byte, error) {
 // newRequest builds the POST to the with-timestamps streaming endpoint.
 func (s *synthesizer) newRequest(ctx context.Context, body []byte) (*http.Request, error) {
 	q := url.Values{}
-	q.Set("output_format", outputFormat(s.cfg.SampleRate))
+	q.Set("output_format", outputFormat(s.Rate()))
 	if latency, ok := s.current().OptimizeStreamingLatency.Value(); ok {
 		q.Set("optimize_streaming_latency", strconv.Itoa(latency))
 	}
@@ -342,7 +339,7 @@ func (s *synthesizer) synthesize(
 		return errclass.NewHTTPStatusError(resp.StatusCode, fmt.Errorf("%w %d: %s", errTTSStatus, resp.StatusCode, msg))
 	}
 	tts.StartUsageMetrics(ctx, text)
-	return s.stream(resp.Body, text, ttsstream.PCMYielder(yield, s.SampleRate()), word)
+	return s.stream(resp.Body, text, ttsstream.PCMYielder(yield, s.Rate()), word)
 }
 
 // stream reads the response, one JSON object per line, and folds each one in.
