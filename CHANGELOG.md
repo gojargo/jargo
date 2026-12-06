@@ -70,6 +70,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   read as crore.
 - **`text.ExpandCurrency` reads an amount written without its leading zero.**
   "$.99" reads like "$0.99".
+- **`text.ExpandCurrency` reads the dash of a price range as "to".** "$10-$20"
+  and "$150 - $200" read "ten dollars to twenty dollars" and "one hundred and
+  fifty dollars to two hundred dollars"; "$10 -$5" keeps its minus sign.
 
 ## [1.4.0] - 2026-12-06
 

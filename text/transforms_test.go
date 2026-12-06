@@ -429,9 +429,7 @@ func TestExpandCurrencyLeadingMinusIsReadAsMinus(t *testing.T) {
 		"Your balance is -$2.50": "Your balance is minus two dollars and fifty cents",
 		"−€3":                    "minus three euros",
 		"(-$5)":                  "(minus five dollars)",
-		"$10-$20":                "ten dollars-twenty dollars",
 		"Latte - $4.50":          "Latte - four dollars and fifty cents",
-		"$10 - $20":              "ten dollars - twenty dollars",
 	})
 	f, err := NewVoiceFormatter(DefaultFormatterOptions())
 	if err != nil {
@@ -636,6 +634,25 @@ func TestExpandCurrencyReadsAnAmountWithoutALeadingZero(t *testing.T) {
 		// A dotted sequence after the symbol is still not an amount.
 		"$.1.2": "$.1.2",
 	})
+}
+
+func TestExpandCurrencyRange(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"$10-$20":             "ten dollars to twenty dollars",
+		"€5–€8":               "five euros to eight euros",
+		"$150 - $200 a night": "one hundred and fifty dollars to two hundred dollars a night",
+		"$10 -$5":             "ten dollars minus five dollars",
+		"$10–$20":             "ten dollars to twenty dollars",
+		"$10k-$20k":           "ten thousand dollars to twenty thousand dollars",
+		"₹1,00,000-₹2,00,000": "one hundred thousand rupees to two hundred thousand rupees",
+	})
+	f, err := NewVoiceFormatter(DefaultFormatterOptions())
+	if err != nil {
+		t.Fatalf("NewVoiceFormatter: %v", err)
+	}
+	if got, want := format(t, f, "$10-$20 or 5-10%"), "ten dollars to twenty dollars or 5 to ten percent"; got != want {
+		t.Errorf("VoiceFormatter = %q, want %q", got, want)
+	}
 }
 
 func TestExpandPercentages(t *testing.T) {

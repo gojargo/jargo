@@ -632,7 +632,8 @@ type currencyMatch struct {
 
 // ExpandCurrency expands currency amounts into spoken form, e.g. "$42.50" →
 // "forty-two dollars and fifty cents". A minus sign touching the amount is
-// read, "-$5" → "minus five dollars"; a range ("$10-$20") keeps its hyphen.
+// read, "-$5" → "minus five dollars", and the dash of a range reads "to",
+// "$10-$20" → "ten dollars to twenty dollars".
 //
 // An amount may be followed by scale words ("$2.5 billion", "₹1.5 lakh crore")
 // or an abbreviation ("$2.5bn"), which multiply the whole amount, so the
@@ -642,6 +643,7 @@ type currencyMatch struct {
 // left alone rather than read as cents. A currency code written right before
 // the symbol ("US$5") is kept apart from the spoken amount.
 func ExpandCurrency(text string) string {
+	text = sayCurrencyRanges(text)
 	text = sayMinus(text, isCurrencySymbol)
 	var b strings.Builder
 	last := 0
@@ -666,6 +668,56 @@ func ExpandCurrency(text string) string {
 	}
 	b.WriteString(text[last:])
 	return b.String()
+}
+
+// sayCurrencyRanges reads the dash of a range of amounts as "to". An amount
+// followed by a dash (unspaced, or with a space on both sides) and another
+// amount is a range. A dash before the second amount's symbol with a space only
+// on its left ("$10 -$5") is a minus sign instead.
+func sayCurrencyRanges(text string) string {
+	var b strings.Builder
+	last := 0
+	for i := 0; i < len(text); {
+		end, dashEnd, ok := matchCurrencyRange(text, i)
+		if !ok {
+			_, size := utf8.DecodeRuneInString(text[i:])
+			i += size
+			continue
+		}
+		b.WriteString(text[last:end])
+		b.WriteString(" to ")
+		i, last = dashEnd, dashEnd
+	}
+	if last == 0 {
+		return text
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+// matchCurrencyRange matches an amount starting at text[i] followed by the dash
+// of a range and the symbol and digits of another amount. It returns where the
+// first amount ends and where the dash ends.
+func matchCurrencyRange(text string, i int) (end, dashEnd int, ok bool) {
+	for _, m := range currencyReadings(text, i) {
+		var dashEnds []int
+		if n := dashLen(text, m.end); n > 0 {
+			dashEnds = append(dashEnds, m.end+n)
+		}
+		if after, ok := spacedDash(text, m.end); ok {
+			dashEnds = append(dashEnds, after)
+		}
+		for _, d := range dashEnds {
+			if sym, size := utf8.DecodeRuneInString(text[d:]); d < len(text) && isCurrencySymbol(sym) {
+				if q := skipPySpaces(text, d+size); q < len(text) {
+					if r, _ := utf8.DecodeRuneInString(text[q:]); unicode.IsDigit(r) {
+						return m.end, d, true
+					}
+				}
+			}
+		}
+	}
+	return 0, 0, false
 }
 
 // spokenCurrency reads one matched amount aloud. original is the matched text,
@@ -724,9 +776,18 @@ func spellDecimal(whole int64, frac string) string {
 // ends the word wins: longer before shorter, a fraction before none, a scale
 // before none.
 func matchCurrency(text string, i int) (currencyMatch, bool) {
+	if found := currencyReadings(text, i); len(found) > 0 {
+		return found[0], true
+	}
+	return currencyMatch{}, false
+}
+
+// currencyReadings lists the ways a currency amount starting at byte offset i
+// can be read, in the order matchCurrency tries them.
+func currencyReadings(text string, i int) []currencyMatch {
 	sym, size := utf8.DecodeRuneInString(text[i:])
 	if _, ok := currencyMap[sym]; !ok {
-		return currencyMatch{}, false
+		return nil
 	}
 	p := skipSpaces(text, i+size)
 	wholeEnds := append(indianWholeEnds(text, p), currencyWholeEnds(text, p)...)
@@ -735,31 +796,27 @@ func matchCurrency(text string, i int) (currencyMatch, bool) {
 		// reading with a fraction can then match, so a bare symbol does not.
 		wholeEnds = append(wholeEnds, p)
 	}
+	var found []currencyMatch
 	for _, wholeEnd := range wholeEnds {
 		if wholeEnd < len(text) && isDigit(text[wholeEnd]) {
 			continue
 		}
-		m := currencyMatch{symbol: sym, whole: text[p:wholeEnd]}
 		// With a fraction, every digit of it: a shorter one leaves a digit
 		// behind, which never ends the word.
-		if wholeEnd+1 < len(text) && text[wholeEnd] == '.' && isDigit(text[wholeEnd+1]) {
+		if dotDigitAt(text, wholeEnd) {
 			fracEnd := digitRunEnd(text, wholeEnd+1)
 			if !dotDigitAt(text, fracEnd) {
-				if scale, end, ok := matchCurrencyScale(text, fracEnd); ok {
-					m.frac, m.scale, m.end = text[wholeEnd+1:fracEnd], scale, end
-					return m, true
+				for _, sc := range currencyScaleReadings(text, fracEnd) {
+					found = append(found, currencyMatch{sym, text[p:wholeEnd], text[wholeEnd+1 : fracEnd], sc.spoken, sc.end})
 				}
 			}
-		}
-		if dotDigitAt(text, wholeEnd) {
 			continue
 		}
-		if scale, end, ok := matchCurrencyScale(text, wholeEnd); ok {
-			m.scale, m.end = scale, end
-			return m, true
+		for _, sc := range currencyScaleReadings(text, wholeEnd) {
+			found = append(found, currencyMatch{sym, text[p:wholeEnd], "", sc.spoken, sc.end})
 		}
 	}
-	return currencyMatch{}, false
+	return found
 }
 
 // indianWholeEnds lists, in the order they are tried, the offsets where a
@@ -810,27 +867,35 @@ func currencyWholeEnds(text string, p int) []int {
 	return ends
 }
 
-// matchCurrencyScale matches what may follow an amount ending at p: spaces and
-// one or more scale words separated by spaces, an abbreviated scale, or
-// nothing; whichever it is, it must end the word. It returns the spoken scale
-// (empty for none) and where the match ends.
-func matchCurrencyScale(text string, p int) (string, int, bool) {
+// scaleReading is one way to read what follows an amount: the spoken scale
+// (empty for none) and where it ends.
+type scaleReading struct {
+	spoken string
+	end    int
+}
+
+// currencyScaleReadings lists the ways what follows an amount ending at p can
+// be read, in the order they are tried: spaces and one or more scale words
+// separated by spaces, an abbreviated scale, or nothing. Whichever it is, it
+// must end the word.
+func currencyScaleReadings(text string, p int) []scaleReading {
+	var found []scaleReading
 	if q := skipPySpaces(text, p); q > p {
 		for _, end := range scaleWordsEnds(text, q) {
 			if !wordRuneAt(text, end) {
-				return spokenCurrencyScale(text[q:end]), end, true
+				found = append(found, scaleReading{spokenCurrencyScale(text[q:end]), end})
 			}
 		}
 	}
 	for _, a := range currencyScaleAbbreviations {
 		if n, ok := pytext.IgnoreCasePrefix(text[p:], a); ok && !wordRuneAt(text, p+n) {
-			return spokenCurrencyScale(text[p : p+n]), p + n, true
+			found = append(found, scaleReading{spokenCurrencyScale(text[p : p+n]), p + n})
 		}
 	}
 	if !wordRuneAt(text, p) {
-		return "", p, true
+		found = append(found, scaleReading{"", p})
 	}
-	return "", 0, false
+	return found
 }
 
 // scaleWordsEnds lists, in the order they are tried, where a run of scale
