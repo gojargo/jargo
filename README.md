@@ -125,6 +125,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/provider/openai/chat"
+	"github.com/gojargo/jargo/provider/openai/realtime"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/rtc"
 	"github.com/gojargo/jargo/workers"
@@ -132,7 +133,7 @@ import (
 
 stt := chat.NewSTT(chat.STTConfig{APIKey: key, SampleRate: opus.SampleRate})
 llm := chat.NewLLM(chat.LLMConfig{APIKey: key})
-tts := chat.NewTTS(chat.TTSConfig{APIKey: key})
+tts := realtime.NewTTS(realtime.TTSConfig{APIKey: key})
 
 t := rtc.NewTransport(conn, transport.DefaultParams())
 agg := aggregators.New(frames.NewLLMContext("You are a helpful voice assistant."))

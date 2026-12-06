@@ -57,12 +57,22 @@ type TTSConfig struct {
 func (c TTSConfig) Validate() error { return validate.Struct(c) }
 
 // TTSService is the OpenAI text-to-speech service NewTTS builds.
+//
+// Deprecated: Use realtime.TTSService, from realtime.NewTTS, instead. OpenAI
+// shuts down every Speech API model (gpt-4o-mini-tts, tts-1 and tts-1-hd) on
+// January 6, 2027, after which this service can no longer synthesize speech.
 type TTSService struct {
 	*tts.Base
 }
 
-// NewTTS builds an OpenAI TTS service.
+// NewTTS builds an OpenAI TTS service over the Speech API.
+//
+// Deprecated: Use realtime.NewTTS instead. OpenAI shuts down every Speech API
+// model (gpt-4o-mini-tts, tts-1 and tts-1-hd) on January 6, 2027, after which
+// this service can no longer synthesize speech. It will be removed in the
+// first release after that date.
 func NewTTS(cfg TTSConfig) *TTSService {
+	slog.Warn("chat.NewTTS is deprecated and will be removed. Use realtime.NewTTS instead.")
 	s := &TTSService{}
 	s.Base = buildTTS(cfg, tts.WithSelf(s))
 	return s

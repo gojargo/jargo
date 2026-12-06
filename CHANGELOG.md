@@ -12,6 +12,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **An OpenAI TTS service on the Realtime API.** `realtime.NewTTS` speaks
+  text with `gpt-realtime-2.1-mini` by default. Each sentence is sent as an
+  out-of-band response the model reads aloud word for word, with an audio
+  context of its own, so it keeps working after OpenAI shuts down its Speech
+  API models. Its settings (`realtime.TTSSettings`) include the voice
+  (`marin` by default), delivery `Instructions`, `Speed` and `ReasoningEffort`
+  (`minimal` by default, sent only to reasoning models).
 - **Percentages can be read with their trailing zeros.**
   `text.ExpandPercentages(true)` reads a percentage's fraction one digit at a
   time, like `text.ExpandNumbers`, so "1.10%" reads "one point one zero
@@ -294,6 +301,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a wrapped service configured with no sample rate outputs at the pipeline's
   rate. A `UserTTS` in `eval.Options` with no sample rate streams the user's
   audio at `eval.DefaultSampleRate` (16 kHz).
+
+### Deprecated
+
+- `chat.NewTTS` and `chat.TTSService`, the OpenAI Speech API service. Use
+  `realtime.NewTTS` instead. OpenAI shuts down every model the Speech API
+  serves (`gpt-4o-mini-tts`, `tts-1` and `tts-1-hd`) on January 6, 2027,
+  after which the service can no longer synthesize speech; it will be removed
+  in the first release after that date. `chat.NewCompatTTS`, for
+  OpenAI-compatible servers, stays.
 
 ## [1.4.0] - 2026-12-06
 

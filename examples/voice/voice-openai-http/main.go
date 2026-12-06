@@ -21,7 +21,9 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/provider/openai/chat"
+	"github.com/gojargo/jargo/provider/openai/realtime"
 	"github.com/gojargo/jargo/runner"
+	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
@@ -52,9 +54,9 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 		Prompt: "Expect words related to dogs, such as breed names.",
 	})
 
-	tts := chat.NewTTS(chat.TTSConfig{
-		APIKey: os.Getenv("OPENAI_API_KEY"),
-		Voice:  "ballad",
+	tts := realtime.NewTTS(realtime.TTSConfig{
+		APIKey:   os.Getenv("OPENAI_API_KEY"),
+		Settings: &realtime.TTSSettings{Voice: settings.Set("ballad")},
 	})
 
 	llm := chat.NewLLM(chat.LLMConfig{APIKey: os.Getenv("OPENAI_API_KEY")})
