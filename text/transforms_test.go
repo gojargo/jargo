@@ -614,6 +614,15 @@ func TestExpandUnitsRateWrittenWithASlash(t *testing.T) {
 		"5m/sec":            "5 meters per second",
 		"2 L/min":           "2 liters per minute",
 		"100 MB/s":          "100 megabytes per second",
+		// Spaces around the slash are the same rate, not a unit left next to "/ h".
+		"Limit is 100 km / h": "Limit is 100 kilometers per hour",
+		"at 50km / h":         "at 50 kilometers per hour",
+		"80 km/ h":            "80 kilometers per hour",
+		"80 km /h":            "80 kilometers per hour",
+		"wind at 9.8 m / s":   "wind at 9.8 meters per second",
+		"5 m / sec":           "5 meters per second",
+		"2 L / min":           "2 liters per minute",
+		"100 MB / s":          "100 megabytes per second",
 	})
 }
 

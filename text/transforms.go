@@ -967,9 +967,10 @@ var (
 
 	// A rate expands whole, so it is matched before single units. The slash
 	// marks any unit as one, so even an ambiguous unit may follow a space
-	// ("9.8 m/s").
+	// ("9.8 m/s"). Optional spaces around the slash cover the common written
+	// form "km / h".
 	rateRE = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(` + longestFirst(slices.Collect(maps.Keys(unitMap))) +
-		`)/(` + longestFirst(slices.Collect(maps.Keys(perUnitMap))) + `)\b`)
+		`)\s*/\s*(` + longestFirst(slices.Collect(maps.Keys(perUnitMap))) + `)\b`)
 	// Unambiguous units allow optional whitespace between the number and the
 	// unit, and match in any case.
 	unitRE = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(` + unitAlternation(false) + `)\b`)
