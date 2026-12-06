@@ -107,7 +107,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Google (Cloud Text-to-Speech over REST and streaming, and Gemini TTS, whose
   warning about a rate other than 24 kHz on Cloud Text-to-Speech now names the
   rate the service resolved), Groq (which gains SampleRate; Groq's 48 kHz audio
-  is resampled to it), HeyGen (both services), Inworld (both services).
+  is resampled to it), HeyGen (both services), Inworld (both services), Kokoro
+  (the model's 24 kHz audio is resampled).
 
 ### Fixed
 
