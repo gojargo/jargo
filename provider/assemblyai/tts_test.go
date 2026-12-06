@@ -1076,3 +1076,16 @@ func TestTTSConfigValidate(t *testing.T) {
 		t.Errorf("Validate() = %v, want nil", err)
 	}
 }
+
+// TestTheTTSRateFollowsThePipelineByDefault checks a service configured with
+// no rate asks AssemblyAI for the rate the service resolved from the pipeline.
+func TestTheTTSRateFollowsThePipelineByDefault(t *testing.T) {
+	_, s := newTTS(TTSConfig{APIKey: "k"})
+	if got := s.SampleRate(); got != 0 {
+		t.Fatalf("SampleRate() = %d, want 0 for the pipeline's rate", got)
+	}
+	s.SetSampleRate(16000)
+	if u := s.buildURL(); !strings.Contains(u, "sample_rate=16000") {
+		t.Errorf("URL = %s, want the resolved sample_rate=16000", u)
+	}
+}

@@ -34,8 +34,6 @@ const (
 	// defaultTTSVoiceID is Audrey, a voice from AssemblyAI's public voice
 	// library.
 	defaultTTSVoiceID = "49c443a4-8a1d-5f7e-b70b-98bdbd9823c3"
-	// defaultTTSSampleRate is the PCM rate requested when the caller names none.
-	defaultTTSSampleRate = 24000
 	// ttsUserAgent identifies the client to AssemblyAI on the handshake.
 	ttsUserAgent = "AssemblyAI/1.0 (integration=jargo)"
 
@@ -120,7 +118,8 @@ type TTSConfig struct {
 	// Language is the language the session speaks; the zero value leaves it to
 	// the server, which speaks the voice's own language.
 	Language language.Language
-	// SampleRate is the PCM rate requested and emitted downstream; 0 uses 24 kHz.
+	// SampleRate is the PCM rate requested and emitted downstream; 0 uses the
+	// pipeline's output rate.
 	SampleRate int
 	// TextAggregation is how streamed text is grouped before synthesis:
 	// frames.TextTypeSentence (the zero value) sends each sentence as its own
@@ -142,9 +141,6 @@ func (c TTSConfig) withDefaults() TTSConfig {
 	}
 	if c.VoiceID == "" {
 		c.VoiceID = defaultTTSVoiceID
-	}
-	if c.SampleRate == 0 {
-		c.SampleRate = defaultTTSSampleRate
 	}
 	if c.TextAggregation == "" {
 		c.TextAggregation = frames.TextTypeSentence
@@ -186,6 +182,7 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer) {
 	cfg = cfg.withDefaults()
 	s := &synthesizer{
+		OutputRate:           tts.NewOutputRate(cfg.SampleRate),
 		cfg:                  cfg,
 		live:                 newTTSSettings(cfg),
 		maxGenerateChars:     maxGenerateChars,
@@ -228,6 +225,9 @@ type ttsContextState struct {
 // run by the service's websocket base, which reconnects when the session
 // closes.
 type synthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline\'s.
+	tts.OutputRate
 	cfg  TTSConfig
 	live *TTSSettings
 	// svc is the service this synthesizer drives, for reporting errors. It is
@@ -279,9 +279,6 @@ type synthesizer struct {
 // implementing tts.ContextSynthesizer.
 func (s *synthesizer) SetAudioContextHost(h tts.AudioContextHost) { s.host = h }
 
-// SampleRate reports the requested PCM output rate.
-func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
-
 // Metadata reports the model and voice synthesis is billed against.
 func (s *synthesizer) Metadata() tts.Metadata {
 	return tts.Metadata{Model: s.live.Model.Or(""), VoiceID: s.live.Voice.Or("")}
@@ -298,7 +295,7 @@ func (s *synthesizer) Start(ctx context.Context) {
 // configuration.
 func (s *synthesizer) buildURL() string {
 	q := url.Values{}
-	q.Set("sample_rate", strconv.Itoa(s.cfg.SampleRate))
+	q.Set("sample_rate", strconv.Itoa(s.Rate()))
 	q.Set("encoding", defaultEncoding)
 	q.Set("word_boundaries", "true")
 	// Unset values are left to the server's defaults.
@@ -783,7 +780,7 @@ func (s *synthesizer) handleAudio(m *ttsServerMessage) {
 		slog.Warn("assemblyai tts sent audio that could not be decoded", "err", err)
 		return
 	}
-	f := frames.NewTTSAudioRawFrame(pcm, s.cfg.SampleRate, 1)
+	f := frames.NewTTSAudioRawFrame(pcm, s.Rate(), 1)
 	f.ContextID = contextID
 	s.host.AppendToAudioContext(contextID, f)
 }
