@@ -236,6 +236,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`text.ExpandCurrency` reads the `Rs` code as rupees.** "Rs 500", "Rs.
   500" and "Rs.500" read "five hundred rupees"; the code is case-sensitive and
   must start a word, so "RS232" and "Mrs 500" are left alone.
+- The Gladia STT service sends Burmese, in both of its forms, as `my`, the code
+  Gladia accepts; `mymr` was rejected when the session was initialized. It now
+  resolves languages through the ones Gladia was verified against, and reports
+  a language outside them before sending its base code.
 
 ## [1.4.0] - 2026-12-06
 

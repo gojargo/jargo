@@ -86,9 +86,126 @@ func optMap(m map[string]any) settings.Opt[map[string]any] {
 // implementing stt.SettingsHolder.
 func (c *connector) Settings() any { return c.live }
 
-// ServiceLanguage names a language the way Gladia does, its base code,
-// implementing stt.LanguageNamer.
-func (c *connector) ServiceLanguage(l language.Language) string { return l.BaseCode() }
+// ServiceLanguage names a language the way Gladia does, implementing
+// stt.LanguageNamer.
+func (c *connector) ServiceLanguage(l language.Language) string { return gladiaLanguage(l) }
+
+// gladiaLanguages are the languages this provider has been verified against,
+// under the code Gladia takes for each.
+//
+//nolint:gochecknoglobals // read-only lookup table
+var gladiaLanguages = map[language.Language]string{
+	language.Afrikaans:        "af",
+	language.Amharic:          "am",
+	language.Arabic:           "ar",
+	language.Assamese:         "as",
+	language.Azerbaijani:      "az",
+	language.Bashkir:          "ba",
+	language.Belarusian:       "be",
+	language.Bulgarian:        "bg",
+	language.Bengali:          "bn",
+	language.Tibetan:          "bo",
+	language.Breton:           "br",
+	language.Bosnian:          "bs",
+	language.Catalan:          "ca",
+	language.Czech:            "cs",
+	language.Welsh:            "cy",
+	language.Danish:           "da",
+	language.German:           "de",
+	language.Greek:            "el",
+	language.English:          "en",
+	language.Spanish:          "es",
+	language.Estonian:         "et",
+	language.Basque:           "eu",
+	language.Persian:          "fa",
+	language.Finnish:          "fi",
+	language.Faroese:          "fo",
+	language.French:           "fr",
+	language.Galician:         "gl",
+	language.Gujarati:         "gu",
+	language.Hausa:            "ha",
+	language.Hawaiian:         "haw",
+	language.Hebrew:           "he",
+	language.Hindi:            "hi",
+	language.Croatian:         "hr",
+	language.HaitianCreole:    "ht",
+	language.Hungarian:        "hu",
+	language.Armenian:         "hy",
+	language.Indonesian:       "id",
+	language.Icelandic:        "is",
+	language.Italian:          "it",
+	language.Japanese:         "ja",
+	language.Javanese:         "jv",
+	language.Georgian:         "ka",
+	language.Kazakh:           "kk",
+	language.Khmer:            "km",
+	language.Kannada:          "kn",
+	language.Korean:           "ko",
+	language.Latin:            "la",
+	language.Luxembourgish:    "lb",
+	language.Lingala:          "ln",
+	language.Lao:              "lo",
+	language.Lithuanian:       "lt",
+	language.Latvian:          "lv",
+	language.Malagasy:         "mg",
+	language.Maori:            "mi",
+	language.Macedonian:       "mk",
+	language.Malayalam:        "ml",
+	language.Mongolian:        "mn",
+	language.Marathi:          "mr",
+	language.Malay:            "ms",
+	language.Maltese:          "mt",
+	language.Burmese:          "my",
+	language.BurmeseMymr:      "my",
+	language.Nepali:           "ne",
+	language.Dutch:            "nl",
+	language.NorwegianNynorsk: "nn",
+	language.Norwegian:        "no",
+	language.Occitan:          "oc",
+	language.Punjabi:          "pa",
+	language.Polish:           "pl",
+	language.Pashto:           "ps",
+	language.Portuguese:       "pt",
+	language.Romanian:         "ro",
+	language.Russian:          "ru",
+	language.Sanskrit:         "sa",
+	language.Sindhi:           "sd",
+	language.Sinhala:          "si",
+	language.Slovak:           "sk",
+	language.Slovenian:        "sl",
+	language.Shona:            "sn",
+	language.Somali:           "so",
+	language.Albanian:         "sq",
+	language.Serbian:          "sr",
+	language.Sundanese:        "su",
+	language.Swedish:          "sv",
+	language.Swahili:          "sw",
+	language.Tamil:            "ta",
+	language.Telugu:           "te",
+	language.Tajik:            "tg",
+	language.Thai:             "th",
+	language.Turkmen:          "tk",
+	language.Tagalog:          "tl",
+	language.Turkish:          "tr",
+	language.Tatar:            "tt",
+	language.Ukrainian:        "uk",
+	language.Urdu:             "ur",
+	language.Uzbek:            "uz",
+	language.Vietnamese:       "vi",
+	language.Yiddish:          "yi",
+	language.Yoruba:           "yo",
+	language.Chinese:          "zh",
+}
+
+// gladiaLanguage maps a Language to a Gladia language code. A language Gladia
+// has not been verified against falls back to its base code ("en" for
+// "en-US"), and is reported. The zero value maps to nothing.
+func gladiaLanguage(l language.Language) string {
+	if l == "" {
+		return ""
+	}
+	return language.Resolve(l, gladiaLanguages, true)
+}
 
 // UpdateSettings leaves the session open now as it is, implementing
 // stt.SettingsUpdater: the change is stored, and the next session is
