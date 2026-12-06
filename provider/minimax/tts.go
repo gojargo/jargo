@@ -46,16 +46,19 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 	if cfg.VoiceID == "" {
 		cfg.VoiceID = defaultVoice
 	}
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultSampleRate
+	s := &synthesizer{
+		OutputRate: tts.NewOutputRate(cfg.SampleRate),
+		cfg:        cfg, http: awaitio.Client(nil), live: newTTSSettings(cfg),
 	}
-	s := &synthesizer{cfg: cfg, http: awaitio.Client(nil), live: newTTSSettings(cfg)}
 	b := tts.New("MiniMaxTTS", s, opts...)
 	s.expressionSettings = b.ExpressionSettings
 	return b
 }
 
 type synthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg  Config
 	http *http.Client
 	// live is what a caller may change while the pipeline runs, and what every
@@ -66,9 +69,6 @@ type synthesizer struct {
 	// with the request being synthesized, in an expressive conversation.
 	expressionSettings func() map[string]any
 }
-
-// SampleRate reports the PCM output rate.
-func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // AwaitsIO reports that every request the synthesizer makes goes through an
 // awaiting client, so the service calls it on the session's loop,
@@ -87,7 +87,7 @@ func (s *synthesizer) ExpressionAdapter() expressive.ExpressionAdapter {
 // Synthesize requests speech for text and streams the hex-decoded PCM
 // downstream.
 func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	emit := ttsstream.PCMYielder(yield, s.SampleRate())
+	emit := ttsstream.PCMYielder(yield, s.Rate())
 	body, err := json.Marshal(s.request(text))
 	if err != nil {
 		return err
@@ -145,7 +145,7 @@ func (s *synthesizer) request(text string) map[string]any {
 		"stream":        true,
 		"voice_setting": voice,
 		"audio_setting": map[string]any{
-			"sample_rate": s.cfg.SampleRate,
+			"sample_rate": s.Rate(),
 			"format":      "pcm",
 			"channel":     1,
 		},
