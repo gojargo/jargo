@@ -35,8 +35,6 @@ const (
 	defaultTTSModel = "magpie-tts-multilingual"
 	// defaultTTSVoice is a multilingual Magpie voice.
 	defaultTTSVoice = "Magpie-Multilingual.EN-US.Aria"
-	// defaultTTSSampleRate is the PCM rate requested from the server.
-	defaultTTSSampleRate = 24000
 	// defaultZeroShotQuality is how many decoder passes a zero-shot prompt gets
 	// when unset.
 	defaultZeroShotQuality = 20
@@ -91,7 +89,8 @@ type TTSConfig struct {
 	// US English.
 	Language language.Language
 	// SampleRate is the PCM rate requested from the server and emitted
-	// downstream; 0 uses 24 kHz. Rates below 8 kHz do not produce usable audio.
+	// downstream; 0 uses the pipeline's output rate. Rates below 8 kHz do not
+	// produce usable audio.
 	SampleRate int
 	// UseSSL wraps the gRPC connection in TLS; nil defaults to true. Set to a
 	// pointer to false for a plaintext local NIM.
@@ -147,7 +146,7 @@ func NewTTS(cfg TTSConfig) *TTSService {
 // service opts names as the processor the pipeline runs.
 func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 	cfg = cfg.withTTSDefaults()
-	syn := &ttsSynthesizer{cfg: cfg, live: newTTSSettings(cfg)}
+	syn := &ttsSynthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: newTTSSettings(cfg)}
 	b := tts.New("NvidiaTTS", syn, opts...)
 	syn.tasks = b
 	return b
@@ -169,9 +168,6 @@ func (c TTSConfig) withTTSDefaults() TTSConfig {
 	}
 	if c.Language == "" {
 		c.Language = language.EnglishUS
-	}
-	if c.SampleRate == 0 {
-		c.SampleRate = defaultTTSSampleRate
 	}
 	if c.SynthesisMode == "" {
 		c.SynthesisMode = SynthesisModePerSentence
@@ -230,6 +226,9 @@ func (c TTSConfig) zeroShotData(quality int) *rivapb.ZeroShotData {
 // at each call on the gRPC stream that waits: opening it, sending a request,
 // half-closing it and receiving the next response.
 type ttsSynthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg TTSConfig
 	// live is the settings store, which the base updates.
 	live *TTSSettings
@@ -271,9 +270,6 @@ func (s *ttsSynthesizer) mode() SynthesisMode {
 func (s *ttsSynthesizer) SupportsProcessingMetrics() bool {
 	return s.mode() != SynthesisModeStitched
 }
-
-// SampleRate reports the requested PCM output rate.
-func (s *ttsSynthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // AwaitsIO reports that every wait of the synthesizer lets go of the session's
 // loop, so the base calls it on the loop (see tts.IOAwaiter).
@@ -340,7 +336,7 @@ func (s *ttsSynthesizer) request(text string) *rivapb.SynthesizeSpeechRequest {
 		LanguageCode: live.Language.Or(nvidiaLanguage(s.cfg.Language)),
 		// The pipeline carries linear PCM, so the output encoding is fixed.
 		Encoding:            rivapb.AudioEncoding_LINEAR_PCM,
-		SampleRateHz:        int32(s.cfg.SampleRate),
+		SampleRateHz:        int32(s.Rate()),
 		VoiceName:           live.Voice.Or(s.cfg.Voice),
 		ZeroShotData:        zeroShot,
 		CustomDictionary:    s.cfg.customDictionary(),
@@ -376,7 +372,7 @@ func (s *ttsSynthesizer) runPerSentence(ctx context.Context, text string, yield 
 		return err
 	}
 	tts.StartUsageMetrics(ctx, text)
-	emit := ttsstream.PCMYielder(yield, s.SampleRate())
+	emit := ttsstream.PCMYielder(yield, s.Rate())
 	for _, chunk := range chunks {
 		if err := s.synthesizeChunk(ctx, conn, chunk, emit); err != nil {
 			return err

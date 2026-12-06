@@ -110,7 +110,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   is resampled to it), HeyGen (both services), Inworld (both services), Kokoro
   (the model's 24 kHz audio is resampled), Kyutai and Pocket TTS, Piper (local
   and HTTP; the voice is resampled), Plivo (both services), MiniMax, Mistral
-  (which gains SampleRate; Mistral's 24 kHz audio is resampled to it).
+  (which gains SampleRate; Mistral's 24 kHz audio is resampled to it), NVIDIA
+  Riva.
 
 ### Fixed
 
