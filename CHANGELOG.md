@@ -56,6 +56,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The Gemini services send `gemini-4-carbon`, `gemini-4-hydrogen` and
   `gemini-4-neon` the lowest thinking level Google documents for them, `low`,
   as they already do for `gemini-4-argon`.
+- The OpenAI Responses services send `reasoning.effort` `low`, the lowest
+  effort OpenAI documents, for `gpt-6.2-astra` and `gpt-6.2-sol`.
 
 ### Fixed
 
