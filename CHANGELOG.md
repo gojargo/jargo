@@ -83,6 +83,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`text.ExpandCurrency` reads the dash of a price range as "to".** "$10-$20"
   and "$150 - $200" read "ten dollars to twenty dollars" and "one hundred and
   fifty dollars to two hundred dollars"; "$10 -$5" keeps its minus sign.
+- **`text.ExpandCurrency` reads a range that writes the symbol once.**
+  "$10-20" reads "ten dollars to twenty dollars", and a scale written on the
+  last amount applies to both: "$20-30 million" reads "twenty million dollars
+  to thirty million dollars". A second number that is not a price ("$10-20%",
+  "$50-3-day pass", "$99-12 month plan") is left as written.
 - **`text.ExpandCurrency` reads the `Rs` code as rupees.** "Rs 500", "Rs.
   500" and "Rs.500" read "five hundred rupees"; the code is case-sensitive and
   must start a word, so "RS232" and "Mrs 500" are left alone.

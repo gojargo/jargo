@@ -626,14 +626,16 @@ var (
 	currencyScaleAbbreviations = []string{"k", "mn", "m", "bn", "b", "tn", "t", "cr"}
 )
 
-// currencyMatch is one currency amount found in the text: the symbol, the
-// whole and fractional digits as written, the spoken scale it is multiplied by
-// (empty when none), and the byte offset just past it.
+// currencyMatch is one currency amount found in the text: the symbol it reads
+// as, the whole and fractional digits as written, the spoken scale it is
+// multiplied by (empty when none), and the byte offset just past it.
 type currencyMatch struct {
 	symbol      rune
 	whole, frac string
 	scale       string
 	end         int
+	// symbolEnd is where the symbol or code ends.
+	symbolEnd int
 }
 
 // ExpandCurrency expands currency amounts into spoken form, e.g. "$42.50" →
@@ -650,6 +652,7 @@ type currencyMatch struct {
 // left alone rather than read as cents. A currency code written right before
 // the symbol ("US$5") is kept apart from the spoken amount.
 func ExpandCurrency(text string) string {
+	text = repeatRangeSymbols(text)
 	text = sayCurrencyRanges(text)
 	text = replaceSigns(text, func(text string, i int) bool {
 		if r, _ := utf8.DecodeLastRuneInString(text[:i]); i > 0 && (isWordRune(r) || r == '.' || r == ',') {
@@ -680,6 +683,158 @@ func ExpandCurrency(text string) string {
 	}
 	b.WriteString(text[last:])
 	return b.String()
+}
+
+// repeatRangeSymbols writes a range with one symbol ("$10-20") in full ("$10 to
+// $20"). A range may write the symbol only once, and a scale only on its last
+// amount ("$20-30 million"). Only an unspaced dash counts here, since "$50 - 2
+// nights" is not a range, and the second number must not be part of a
+// percentage, a word or a longer dashed number ("$10-20%", "$50-3-day pass").
+func repeatRangeSymbols(text string) string {
+	var b strings.Builder
+	last := 0
+	for i := 0; i < len(text); {
+		end, spoken, ok := matchSharedSymbolRange(text, i)
+		if !ok {
+			_, size := utf8.DecodeRuneInString(text[i:])
+			i += size
+			continue
+		}
+		b.WriteString(text[last:i])
+		b.WriteString(spoken)
+		i, last = end, end
+	}
+	if last == 0 {
+		return text
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+// matchSharedSymbolRange matches, at text[i], an amount, an unspaced dash and
+// a second number with the scale written after it, if any. It returns where
+// the match ends and what it is written as: in full, or as it was when the
+// second number is not a price after all.
+func matchSharedSymbolRange(text string, i int) (end int, spoken string, ok bool) {
+	for _, m := range currencyReadings(text, i) {
+		n := dashLen(text, m.end)
+		if n == 0 {
+			continue
+		}
+		second := m.end + n
+		for _, secondEnd := range rangeNumberEnds(text, second) {
+			// The scale is committed once found, so a word joined to it ("$3-4
+			// million-a-year") rejects the range instead of leaving the scale
+			// out.
+			scaleEnd := secondEnd
+			if e, ok := firstScaleEnd(text, secondEnd); ok {
+				scaleEnd = e
+			}
+			if !rangeEndsAt(text, scaleEnd) {
+				continue
+			}
+			return scaleEnd, repeatSymbol(text, i, m, text[second:secondEnd], text[secondEnd:scaleEnd]), true
+		}
+	}
+	return 0, "", false
+}
+
+// repeatSymbol writes the range at text[i:] matched as m, the second number and
+// its scale, in full.
+func repeatSymbol(text string, i int, m currencyMatch, second, secondScale string) string {
+	first, symbol := text[i:m.end], text[i:m.symbolEnd]
+	original := first + text[m.end:m.end+dashLen(text, m.end)] + second + secondScale
+	if m.scale == "" {
+		// A range goes up: in "$99-12 month plan" the second number is not a
+		// price.
+		low, err := strconv.ParseFloat(cmp.Or(strings.ReplaceAll(m.whole, ",", ""), "0")+"."+cmp.Or(m.frac, "0"), 64)
+		if err != nil {
+			return original
+		}
+		high, err := strconv.ParseFloat(strings.ReplaceAll(second, ",", ""), 64)
+		if err != nil || high <= low {
+			return original
+		}
+		first += secondScale
+	} else if secondScale == "" {
+		return original
+	}
+	return first + " to " + symbol + second + secondScale
+}
+
+// rangeNumberEnds lists, in the order they are tried, where the second number
+// of a range starting at i may end: a digit, more digits and commas, and an
+// optional decimal part, longer before shorter and a fraction before none.
+func rangeNumberEnds(text string, i int) []int {
+	if r, _ := utf8.DecodeRuneInString(text[i:]); i >= len(text) || !unicode.IsDigit(r) {
+		return nil
+	}
+	var bases []int
+	for j := i; j < len(text); {
+		r, size := utf8.DecodeRuneInString(text[j:])
+		if !unicode.IsDigit(r) && (r != ',' || j == i) {
+			break
+		}
+		j += size
+		bases = append(bases, j)
+	}
+	var ends []int
+	for _, base := range slices.Backward(bases) {
+		if base < len(text) && text[base] == '.' {
+			var fracEnds []int
+			for k := base + 1; k < len(text); {
+				r, size := utf8.DecodeRuneInString(text[k:])
+				if !unicode.IsDigit(r) {
+					break
+				}
+				k += size
+				fracEnds = append(fracEnds, k)
+			}
+			for _, e := range slices.Backward(fracEnds) {
+				ends = append(ends, e)
+			}
+		}
+		ends = append(ends, base)
+	}
+	return ends
+}
+
+// firstScaleEnd finds the scale written after the second number of a range
+// ending at p: spaces and scale words, or an abbreviation, ending the word. It
+// returns where the first one found ends.
+func firstScaleEnd(text string, p int) (int, bool) {
+	if q := skipPySpaces(text, p); q > p {
+		for _, end := range scaleWordsEnds(text, q) {
+			if !wordRuneAt(text, end) {
+				return end, true
+			}
+		}
+	}
+	for _, a := range currencyScaleAbbreviations {
+		if n, ok := pytext.IgnoreCasePrefix(text[p:], a); ok && !wordRuneAt(text, p+n) {
+			return p + n, true
+		}
+	}
+	return 0, false
+}
+
+// rangeEndsAt reports whether a range may end at byte offset i: not before a
+// word character or a percent sign, a separator and a digit (".", ",", "/",
+// ":"), a dash and a word character, or spaces and a percent sign.
+func rangeEndsAt(text string, i int) bool {
+	if wordRuneAt(text, i) || (i < len(text) && text[i] == '%') {
+		return false
+	}
+	if i+1 < len(text) && strings.IndexByte(".,/:", text[i]) >= 0 {
+		if r, _ := utf8.DecodeRuneInString(text[i+1:]); unicode.IsDigit(r) {
+			return false
+		}
+	}
+	if n := dashLen(text, i); n > 0 && wordRuneAt(text, i+n) {
+		return false
+	}
+	j := skipPySpaces(text, i)
+	return j >= len(text) || text[j] != '%'
 }
 
 // sayCurrencyRanges reads the dash of a range of amounts as "to". An amount
@@ -850,14 +1005,14 @@ func matchCurrency(text string, i int) (currencyMatch, bool) {
 func currencyReadings(text string, i int) []currencyMatch {
 	var found []currencyMatch
 	for _, st := range currencyStarts(text, i) {
-		found = append(found, currencyReadingsAfter(text, st.symbol, skipSpaces(text, st.end))...)
+		found = append(found, currencyReadingsAfter(text, st, skipSpaces(text, st.end))...)
 	}
 	return found
 }
 
-// currencyReadingsAfter lists the ways an amount in the currency sym, whose
+// currencyReadingsAfter lists the ways an amount in the currency st, whose
 // digits start at p, can be read.
-func currencyReadingsAfter(text string, sym rune, p int) []currencyMatch {
+func currencyReadingsAfter(text string, st currencyStart, p int) []currencyMatch {
 	wholeEnds := append(indianWholeEnds(text, p), currencyWholeEnds(text, p)...)
 	if dotDigitAt(text, p) {
 		// The whole part may be left out before a fraction ("$.99"). Only the
@@ -875,13 +1030,13 @@ func currencyReadingsAfter(text string, sym rune, p int) []currencyMatch {
 			fracEnd := digitRunEnd(text, wholeEnd+1)
 			if !dotDigitAt(text, fracEnd) {
 				for _, sc := range currencyScaleReadings(text, fracEnd) {
-					found = append(found, currencyMatch{sym, text[p:wholeEnd], text[wholeEnd+1 : fracEnd], sc.spoken, sc.end})
+					found = append(found, currencyMatch{st.symbol, text[p:wholeEnd], text[wholeEnd+1 : fracEnd], sc.spoken, sc.end, st.end})
 				}
 			}
 			continue
 		}
 		for _, sc := range currencyScaleReadings(text, wholeEnd) {
-			found = append(found, currencyMatch{sym, text[p:wholeEnd], "", sc.spoken, sc.end})
+			found = append(found, currencyMatch{st.symbol, text[p:wholeEnd], "", sc.spoken, sc.end, st.end})
 		}
 	}
 	return found

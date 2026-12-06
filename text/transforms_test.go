@@ -655,6 +655,36 @@ func TestExpandCurrencyRange(t *testing.T) {
 	}
 }
 
+func TestExpandCurrencyRangeWithOneSymbol(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"$10-20":     "ten dollars to twenty dollars",
+		"€5–8 each":  "five euros to eight euros each",
+		"$1.50-2.50": "one dollar and fifty cents to two dollars and fifty cents",
+		"$5M-10M":    "five million dollars to ten million dollars",
+		"$500k-1M":   "five hundred thousand dollars to one million dollars",
+		// A scale written once applies to both amounts.
+		"$20-30 million":  "twenty million dollars to thirty million dollars",
+		"$2-3bn":          "two billion dollars to three billion dollars",
+		"₹2-3 lakh crore": "two lakh crore rupees to three lakh crore rupees",
+		"Rs 10-20":        "ten rupees to twenty rupees",
+		// The second number is not a price.
+		"$10-20%":             "ten dollars-20%",
+		"$50-3-day pass":      "fifty dollars-3-day pass",
+		"$5–30–day pass":      "five dollars–30–day pass",
+		"$3-4 million-a-year": "three dollars-4 million-a-year",
+		"$99-12 month plan":   "ninety-nine dollars-12 month plan",
+		"$50 - 2 nights":      "fifty dollars - 2 nights",
+		"$100-2026-01-05":     "one hundred dollars-2026-01-05",
+	})
+	f, err := NewVoiceFormatter(DefaultFormatterOptions())
+	if err != nil {
+		t.Fatalf("NewVoiceFormatter: %v", err)
+	}
+	if got, want := format(t, f, "It costs $10-20 a month"), "It costs ten dollars to twenty dollars a month"; got != want {
+		t.Errorf("VoiceFormatter = %q, want %q", got, want)
+	}
+}
+
 // "Rs" is how Indian amounts are written when no symbol is available.
 func TestExpandCurrencyReadsCurrencyCodes(t *testing.T) {
 	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
