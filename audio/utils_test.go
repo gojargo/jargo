@@ -109,6 +109,37 @@ func TestInterleaveStereo(t *testing.T) {
 	}
 }
 
+func TestMixChannels(t *testing.T) {
+	t.Run("mono is unchanged", func(t *testing.T) {
+		mono := pcm(1000, -2000, 3000)
+		if got := audio.MixChannels(mono, 1); !bytes.Equal(got, mono) {
+			t.Errorf("MixChannels(mono, 1) = %v, want %v", samples(got), samples(mono))
+		}
+	})
+	t.Run("averages each frame", func(t *testing.T) {
+		if got := samples(audio.MixChannels(pcm(1000, 3000, -1000, 1000), 2)); !equal(got, 2000, 0) {
+			t.Errorf("MixChannels(stereo, 2) = %v, want [2000 0]", got)
+		}
+		if got := samples(audio.MixChannels(pcm(100, 200, 300, -300, -300, -300), 3)); !equal(got, 200, -300) {
+			t.Errorf("MixChannels(three, 3) = %v, want [200 -300]", got)
+		}
+	})
+	t.Run("full scale does not overflow", func(t *testing.T) {
+		if got := samples(audio.MixChannels(pcm(32767, 32767, -32768, -32768), 2)); !equal(got, 32767, -32768) {
+			t.Errorf("MixChannels(full scale, 2) = %v, want [32767 -32768]", got)
+		}
+	})
+	t.Run("drops partial trailing frame", func(t *testing.T) {
+		stereo := append(pcm(1000, 3000, 500), 0x01)
+		if got := samples(audio.MixChannels(stereo, 2)); !equal(got, 2000) {
+			t.Errorf("MixChannels(stereo, 2) = %v, want [2000]", got)
+		}
+		if got := audio.MixChannels([]byte{0x01}, 1); len(got) != 0 {
+			t.Errorf("MixChannels(one byte, 1) = %v, want empty", got)
+		}
+	})
+}
+
 // readWAV pulls the format fields and the data payload back out of a WAV file,
 // so a test can check what a reader would actually see.
 func readWAV(t *testing.T, wav []byte) (numChannels, sampleWidth, sampleRate int, data []byte) {

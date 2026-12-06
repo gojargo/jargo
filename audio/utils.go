@@ -56,6 +56,27 @@ func MixAudio(a, b []byte) []byte {
 	return out
 }
 
+// MixChannels mixes 16-bit signed PCM with numChannels interleaved channels
+// down to mono by averaging them. Each output sample is the average of one
+// frame's channel samples, truncated toward zero. A trailing partial frame is
+// dropped.
+func MixChannels(pcm []byte, numChannels int) []byte {
+	if numChannels <= 1 {
+		return pcm[:len(pcm)&^1]
+	}
+
+	frames := len(pcm) / (2 * numChannels)
+	out := make([]byte, frames*2)
+	for f := range frames {
+		var sum int64
+		for c := range numChannels {
+			sum += int64(int16(binary.LittleEndian.Uint16(pcm[(f*numChannels+c)*2:])))
+		}
+		binary.LittleEndian.PutUint16(out[f*2:], uint16(int16(sum/int64(numChannels))))
+	}
+	return out
+}
+
 // ScaleAudio scales the volume of a stream of 16-bit signed PCM by multiplying
 // its samples by factor: 1.0 leaves the audio unchanged, 0.5 halves it. Each
 // sample is scaled in single precision, clipped to the 16-bit range and

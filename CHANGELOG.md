@@ -18,6 +18,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   percent"; `FormatterOptions.PercentageTrailingZeros` turns it on in the voice
   formatter. The default is unchanged ("one point one percent").
 
+- **`audio.MixChannels`** mixes 16-bit PCM with interleaved channels down to
+  mono by averaging each frame.
+
 ### Changed
 
 - **Breaking:** `text.ExpandPercentages` returns the transform, like
@@ -26,6 +29,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`audiobuffer.Processor` downmixes stereo user audio before recording.**
+  A multi-channel input frame was written to the mono user track as is,
+  doubling its length and distorting the recording; it is now mixed down to
+  mono with the new `audio.MixChannels` first. `onset.Detect` downmixes
+  through the same function.
 - **`text.ExpandUnits` reads a lowercase scale letter after a degree sign.**
   "25°c" and "72 °f" read "25 degrees Celsius" and "72 degrees Fahrenheit";
   "25°celsius" is left alone.

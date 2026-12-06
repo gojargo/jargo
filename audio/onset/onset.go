@@ -4,7 +4,11 @@
 // time-to-first-byte into time-to-first-audio (the perceived latency).
 package onset
 
-import "math"
+import (
+	"math"
+
+	"github.com/gojargo/jargo/audio"
+)
 
 // Detection parameters. Short-time RMS energy is measured over a frameMs window
 // hopping every hopMs; an onset is the first run of windows whose energy stays
@@ -26,29 +30,16 @@ func Detect(pcm []byte, sampleRate, numChannels int) int {
 	if sampleRate <= 0 {
 		return -1
 	}
-	total := len(pcm) / 2
-	if total == 0 {
+	samples := audio.MixChannels(pcm, numChannels)
+	if len(samples) == 0 {
 		return -1
 	}
 
-	// Downmix to a mono signal normalized to [-1, 1], keeping the sign so that
-	// mean-removed RMS measures energy correctly.
-	var mono []float64
-	if numChannels > 1 {
-		usable := total - (total % numChannels)
-		mono = make([]float64, usable/numChannels)
-		for i := 0; i < usable; i += numChannels {
-			var sum float64
-			for c := range numChannels {
-				sum += float64(sampleAt(pcm, i+c))
-			}
-			mono[i/numChannels] = sum / float64(numChannels) / 32768.0
-		}
-	} else {
-		mono = make([]float64, total)
-		for i := range total {
-			mono[i] = float64(sampleAt(pcm, i)) / 32768.0
-		}
+	// Normalize to [-1, 1], keeping the sign so that mean-removed RMS measures
+	// energy correctly.
+	mono := make([]float64, len(samples)/2)
+	for i := range mono {
+		mono[i] = float64(sampleAt(samples, i)) / 32768.0
 	}
 
 	n := len(mono)
