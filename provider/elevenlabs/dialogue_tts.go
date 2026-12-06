@@ -342,11 +342,7 @@ func (s *dialogueSynthesizer) voice() string { return s.live.Voice.Or(s.cfg.Voic
 func (s *dialogueSynthesizer) endpoint() string {
 	q := url.Values{}
 	q.Set("model_id", s.model())
-	// The rate is known once the pipeline is set up, and Start rebuilds the URL
-	// then.
-	if rate := s.Rate(); rate > 0 {
-		q.Set("output_format", outputFormat(rate))
-	}
+	q.Set("output_format", outputFormat(s.Rate()))
 	q.Set("sync_alignment", "true")
 	if s.cfg.EnableLogging != nil {
 		q.Set("enable_logging", strconv.FormatBool(*s.cfg.EnableLogging))

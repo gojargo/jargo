@@ -259,11 +259,7 @@ func wordTimestampsIncludeInterFrameSpaces(lang string) bool {
 func (s *realtimeSynthesizer) endpoint() string {
 	q := url.Values{}
 	q.Set("model_id", s.model())
-	// The rate is known once the pipeline is set up, and Start rebuilds the URL
-	// then.
-	if rate := s.Rate(); rate > 0 {
-		q.Set("output_format", outputFormat(rate))
-	}
+	q.Set("output_format", outputFormat(s.Rate()))
 	if s.cfg.AutoMode != nil {
 		q.Set("auto_mode", strconv.FormatBool(*s.cfg.AutoMode))
 	}
