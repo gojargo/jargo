@@ -28,10 +28,6 @@ import (
 	"github.com/gojargo/jargo/service/tts"
 )
 
-// defaultHTTPSampleRate is the rate the HTTP service outputs when none is
-// configured: the rate of most Piper voices ("medium" and "high").
-const defaultHTTPSampleRate = 22050
-
 // wavHeaderSize is the size of the canonical WAV header the server opens its
 // response with.
 const wavHeaderSize = 44
@@ -60,9 +56,9 @@ type HTTPConfig struct {
 	// server.
 	NoiseWScale *float64
 
-	// SampleRate is the rate the service outputs; 0 uses 22050. The server
-	// answers at the rate of the voice it speaks in, which its WAV header
-	// gives, and the audio is resampled to this one.
+	// SampleRate is the rate the service outputs; 0 uses the pipeline's output
+	// rate. The server answers at the rate of the voice it speaks in, which its
+	// WAV header gives, and the audio is resampled to this one.
 	SampleRate int `validate:"gte=0"`
 	// Client makes the requests; nil uses a client of its own. The service
 	// sends through a copy of it, so the client itself is left as it is.
@@ -100,31 +96,29 @@ func newHTTPTTS(cfg HTTPConfig, opts ...tts.Option) (*tts.Base, *httpSynthesizer
 		slog.Warn("Base URL ends with a slash, this is not allowed.", "service", "PiperHTTPTTS")
 		cfg.BaseURL = strings.TrimSuffix(cfg.BaseURL, "/")
 	}
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultHTTPSampleRate
-	}
 	// The service sends through a copy of the client whose waits let go of
 	// the session's loop, so the caller's own is left as it is.
 	cfg.Client = awaitio.Client(cfg.Client)
-	s := &httpSynthesizer{cfg: cfg, live: HTTPTTSSettings(newTTSSettings(cfg.Voice, synthesisConfig{
+	s := &httpSynthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg}
+	s.live = HTTPTTSSettings(newTTSSettings(cfg.Voice, synthesisConfig{
 		speakerID:   cfg.SpeakerID,
 		lengthScale: cfg.LengthScale,
 		noiseScale:  cfg.NoiseScale,
 		noiseWScale: cfg.NoiseWScale,
-	}))}
+	}))
 	return tts.New("PiperHTTPTTS", s, opts...), s
 }
 
 // httpSynthesizer speaks each utterance with one request to the server.
 type httpSynthesizer struct {
+	// OutputRate is the rate the service outputs, which audio with no header is
+	// stamped with: the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg HTTPConfig
 	// live is what a caller may change while the pipeline runs. It is seeded
 	// from cfg, and is what every request is built from.
 	live HTTPTTSSettings
 }
-
-// SampleRate reports the PCM output rate.
-func (s *httpSynthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // AwaitsIO reports that every request the synthesizer makes goes through an
 // awaiting client, so the service calls it on the session's loop,
@@ -186,7 +180,7 @@ func (s *httpSynthesizer) runTTS(ctx context.Context, text string, yield func(f 
 			resp.StatusCode, strings.ToValidUTF8(string(msg), ""))))
 	}
 	tts.StartUsageMetrics(ctx, text)
-	return streamWAV(resp.Body, tts.ChunkSize(s.cfg.SampleRate), s.cfg.SampleRate, yield)
+	return streamWAV(resp.Body, tts.ChunkSize(s.Rate()), s.Rate(), yield)
 }
 
 // streamWAV streams the audio body holds downstream a chunk of up to

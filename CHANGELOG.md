@@ -108,7 +108,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   warning about a rate other than 24 kHz on Cloud Text-to-Speech now names the
   rate the service resolved), Groq (which gains SampleRate; Groq's 48 kHz audio
   is resampled to it), HeyGen (both services), Inworld (both services), Kokoro
-  (the model's 24 kHz audio is resampled), Kyutai and Pocket TTS.
+  (the model's 24 kHz audio is resampled), Kyutai and Pocket TTS, Piper (local
+  and HTTP; the voice is resampled).
 
 ### Fixed
 

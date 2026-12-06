@@ -272,8 +272,8 @@ func TestHTTPPiperRemovesATrailingSlash(t *testing.T) {
 	if s.cfg.BaseURL != "http://localhost:5000/synthesize" {
 		t.Errorf("base URL = %q", s.cfg.BaseURL)
 	}
-	if s.SampleRate() != defaultHTTPSampleRate {
-		t.Errorf("sample rate = %d, want %d", s.SampleRate(), defaultHTTPSampleRate)
+	if s.SampleRate() != 0 {
+		t.Errorf("sample rate = %d, want 0 for the pipeline's rate", s.SampleRate())
 	}
 }
 
@@ -331,4 +331,48 @@ func hasName(fs []frames.Frame, name string) bool {
 		}
 	}
 	return false
+}
+
+// With no rate configured, the service outputs at the rate it resolved from
+// the pipeline: a voice's audio is labeled with the rate its header gives, for
+// the base to resample, and audio with no header is taken to be at the
+// service's rate.
+func TestHTTPPiperFollowsThePipelineRateByDefault(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		body []byte
+		want int
+	}{
+		"a voice at 22050 Hz": {wav(bytes.Repeat([]byte{0x10, 0x20}, 3000), 22050), 22050},
+		"no header":           {bytes.Repeat([]byte{0x10, 0x20}, 3000), 16000},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := newPiperServer(t, "/synthesize", func(w http.ResponseWriter) {
+				_, _ = w.Write(tc.body)
+			})
+			_, s := newHTTPTTS(HTTPConfig{BaseURL: srv.url})
+			if s.SampleRate() != 0 {
+				t.Fatalf("SampleRate() = %d, want 0 for the pipeline's rate", s.SampleRate())
+			}
+			s.SetSampleRate(16000)
+			var rates []int
+			if err := s.RunTTS(t.Context(), "Hi.", "c", func(f frames.Frame) error {
+				if a, ok := f.(*frames.TTSAudioRawFrame); ok {
+					rates = append(rates, a.SampleRate)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if len(rates) == 0 {
+				t.Fatal("no audio")
+			}
+			for _, rate := range rates {
+				if rate != tc.want {
+					t.Errorf("audio at %d Hz, want %d", rate, tc.want)
+				}
+			}
+		})
+	}
 }

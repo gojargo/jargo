@@ -193,17 +193,24 @@ func describe(o synthesisOptions) []any {
 
 // The voice's audio is streamed as Piper hands it over, labeled with the
 // voice's rate, between the started and stopped frames; the service outputs
-// at the voice's rate unless configured otherwise.
+// at the pipeline's rate unless configured otherwise.
 func TestLocalPiperStreamsTheVoicesAudio(t *testing.T) {
 	dir := t.TempDir()
 	writeVoice(t, dir, "en_US-ryan-high", 22050)
 	voice := &fakeVoice{chunks: [][]float32{{0.25, -0.5}, {0.1, 0.2, -0.4}}}
-	b, s, err := newTTS(Config{Voice: "en_US-ryan-high", DownloadDir: dir}, newFakeDeps(voice).deps(t))
+	_, s, err := newTTS(Config{Voice: "en_US-ryan-high", DownloadDir: dir}, newFakeDeps(&fakeVoice{}).deps(t))
 	if err != nil {
 		t.Fatalf("newTTS: %v", err)
 	}
-	if s.SampleRate() != 22050 {
-		t.Errorf("sample rate = %d, want the voice's 22050", s.SampleRate())
+	if s.SampleRate() != 0 || s.voiceRate != 22050 {
+		t.Errorf("sample rate = %d, voice rate = %d, want the pipeline's and the voice's 22050",
+			s.SampleRate(), s.voiceRate)
+	}
+
+	// At the voice's own rate, the audio goes out as the voice gives it.
+	b, _, err := newTTS(Config{Voice: "en_US-ryan-high", DownloadDir: dir, SampleRate: 22050}, newFakeDeps(voice).deps(t))
+	if err != nil {
+		t.Fatalf("newTTS: %v", err)
 	}
 
 	down, _ := runTest(t, b, speakFrame("Hello world.", false))
@@ -298,8 +305,8 @@ func TestLocalPiperLoadsARenamedVoiceUnderItsCurrentName(t *testing.T) {
 	if want := filepath.Join(dir, "de_DE-karlsson-low.onnx"); !slices.Equal(d.lib.models, []string{want}) {
 		t.Errorf("loaded %v, want %s", d.lib.models, want)
 	}
-	if s.SampleRate() != 16000 {
-		t.Errorf("sample rate = %d, want the voice's 16000", s.SampleRate())
+	if s.voiceRate != 16000 {
+		t.Errorf("voice rate = %d, want the voice's 16000", s.voiceRate)
 	}
 }
 
