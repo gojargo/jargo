@@ -254,3 +254,21 @@ func TestHTTPTTSUnsupportedLanguageIsNotSent(t *testing.T) {
 		t.Fatalf("sent language %v, want none", body["language"])
 	}
 }
+
+// TestTheRatesFollowThePipelineByDefault checks both services, configured with
+// no rate, have HeyGen synthesize at the rate the service resolved from the
+// pipeline, or at 24 kHz when HeyGen does not offer it.
+func TestTheRatesFollowThePipelineByDefault(t *testing.T) {
+	_, h := newHTTPTTS(HTTPTTSConfig{APIKey: "k"})
+	_, w := newTTS(TTSConfig{APIKey: "k"})
+	if h.SampleRate() != 0 || w.SampleRate() != 0 {
+		t.Fatalf("SampleRate() = %d and %d, want 0 for the pipeline's rate", h.SampleRate(), w.SampleRate())
+	}
+	for pipelineRate, want := range map[int][2]int{16000: {16000, 16000}, 32000: {24000, 32000}, 11025: {24000, 24000}} {
+		h.SetSampleRate(pipelineRate)
+		w.SetSampleRate(pipelineRate)
+		if got := [2]int{h.synthesisRate, w.synthesisRate}; got != want {
+			t.Errorf("at %d Hz, HeyGen synthesizes at %v (HTTP, WebSocket), want %v", pipelineRate, got, want)
+		}
+	}
+}

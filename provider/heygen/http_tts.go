@@ -33,9 +33,10 @@ type HTTPTTSConfig struct {
 	APIKey string `validate:"required"`
 	// BaseURL overrides the API base; empty uses "https://api.heygen.com".
 	BaseURL string
-	// SampleRate is the PCM rate emitted downstream; 0 uses 24 kHz. A rate
-	// HeyGen does not synthesize (it synthesizes 8000, 16000, 22050, 24000, 44100
-	// and 48000) is synthesized at 24 kHz and resampled to this one.
+	// SampleRate is the PCM rate emitted downstream; 0 uses the pipeline's
+	// output rate. A rate HeyGen does not synthesize (it synthesizes 8000,
+	// 16000, 22050, 24000, 44100 and 48000) is synthesized at 24 kHz and
+	// resampled to this one.
 	SampleRate int
 	// Model is the HeyGen Voice model: "heygen-voice-1", "heygen-voice-1-turbo"
 	// or "heygen-voice-1-turbo-free". Empty uses "heygen-voice-1-turbo".
@@ -132,15 +133,13 @@ func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *httpSynthesi
 		cfg.BaseURL = defaultHTTPBaseURL
 	}
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultSampleRate
-	}
 	// The service sends through a copy of the client whose waits let go of
 	// the session's loop, so the caller's own is left as it is.
 	cfg.Client = awaitio.Client(cfg.Client)
 	s := &httpSynthesizer{
+		OutputRate:    tts.NewOutputRate(cfg.SampleRate),
 		cfg:           cfg,
-		synthesisRate: synthesisRate(cfg.SampleRate, httpSampleRates),
+		synthesisRate: fallbackSampleRate,
 		live:          newHTTPTTSSettings(cfg),
 	}
 	return tts.New("HeyGenHTTPTTS", s, opts...), s
@@ -176,16 +175,23 @@ func optional[T any](v *T) settings.Opt[T] {
 // httpSynthesizer speaks each sentence with one request to the streaming
 // speech endpoint.
 type httpSynthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg HTTPTTSConfig
 	// synthesisRate is the rate HeyGen synthesizes at, resolved from the
-	// service's.
+	// service's when the pipeline is set up.
 	synthesisRate int
 	// live is what a caller may change while the pipeline runs.
 	live *HTTPTTSSettings
 }
 
-// SampleRate reports the PCM output rate.
-func (s *httpSynthesizer) SampleRate() int { return s.cfg.SampleRate }
+// SetSampleRate records the rate the service resolved and the rate HeyGen
+// synthesizes at for it, implementing tts.SampleRateSetter.
+func (s *httpSynthesizer) SetSampleRate(rate int) {
+	s.OutputRate.SetSampleRate(rate)
+	s.synthesisRate = synthesisRate(rate, httpSampleRates)
+}
 
 // AwaitsIO reports that every request the synthesizer makes goes through an
 // awaiting client, so the service calls it on the session's loop,
@@ -279,7 +285,7 @@ func (s *httpSynthesizer) runTTS(ctx context.Context, text string, yield func(f 
 	tts.StartUsageMetrics(ctx, text)
 
 	emit := ttsstream.PCMYielder(yield, s.synthesisRate)
-	buf := make([]byte, tts.ChunkSize(s.cfg.SampleRate))
+	buf := make([]byte, tts.ChunkSize(s.Rate()))
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
