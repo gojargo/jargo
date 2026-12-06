@@ -1129,6 +1129,32 @@ func TestExpandNumbersGroupedNumberAboveTheCutoffExpandsToWords(t *testing.T) {
 	})
 }
 
+// Indian lakh/crore grouping (two-digit groups before the last three digits) is
+// read as a single quantity, matching ExpandCurrency, rather than split at the
+// first comma ("1,00,000" → "one,zero").
+func TestExpandNumbersReadsIndianDigitGrouping(t *testing.T) {
+	assertTransform(t, "ExpandNumbers", ExpandNumbers(2025), map[string]string{
+		"1,00,000 people": "one hundred thousand people",
+		"2,50,000":        "two hundred and fifty thousand",
+		"2,50,000.50":     "two hundred and fifty thousand point five zero",
+		"10,00,000":       "one million",
+		"1,23,45,678":     "twelve million, three hundred and forty-five thousand, six hundred and seventy-eight",
+		"-1,00,000":       "minus one hundred thousand",
+		"1, 20, 300":      "one, twenty, three hundred",
+		"1,2,3":           "one,two,three",
+		"10,20,30":        "ten,twenty,thirty",
+	})
+	opts := DefaultFormatterOptions()
+	opts.ExpandNumbers = true
+	f, err := NewVoiceFormatter(opts)
+	if err != nil {
+		t.Fatalf("NewVoiceFormatter: %v", err)
+	}
+	if got, want := format(t, f, "Population is 1,00,000."), "Population is one hundred thousand."; got != want {
+		t.Errorf("VoiceFormatter = %q, want %q", got, want)
+	}
+}
+
 func TestExpandNumbersCutoffIsInclusive(t *testing.T) {
 	assertTransform(t, "ExpandNumbers", ExpandNumbers(2025), map[string]string{
 		"2025": "two thousand and twenty-five",

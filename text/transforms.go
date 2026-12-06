@@ -1013,7 +1013,7 @@ func currencyReadings(text string, i int) []currencyMatch {
 // currencyReadingsAfter lists the ways an amount in the currency st, whose
 // digits start at p, can be read.
 func currencyReadingsAfter(text string, st currencyStart, p int) []currencyMatch {
-	wholeEnds := append(indianWholeEnds(text, p), currencyWholeEnds(text, p)...)
+	wholeEnds := groupedWholeEnds(text, p)
 	if dotDigitAt(text, p) {
 		// The whole part may be left out before a fraction ("$.99"). Only the
 		// reading with a fraction can then match, so a bare symbol does not.
@@ -1040,6 +1040,13 @@ func currencyReadingsAfter(text string, st currencyStart, p int) []currencyMatch
 		}
 	}
 	return found
+}
+
+// groupedWholeEnds lists, in the order they are tried, the offsets where a
+// whole number starting at p may end: written with Indian lakh/crore grouping
+// ("1,00,000"), thousands grouping ("1,000,000") or no grouping.
+func groupedWholeEnds(text string, p int) []int {
+	return append(indianWholeEnds(text, p), currencyWholeEnds(text, p)...)
 }
 
 // indianWholeEnds lists, in the order they are tried, the offsets where a
@@ -1278,8 +1285,9 @@ type numberMatch struct {
 	whole, frac string
 }
 
-// findNumbers finds the integers and decimals in text, with optional thousand
-// separators, in order and without overlap. A dotted sequence such as a
+// findNumbers finds the integers and decimals in text, accepting both
+// thousands grouping ("1,000,000") and Indian lakh/crore grouping
+// ("1,00,000"), in order and without overlap. A dotted sequence such as a
 // version ("1.2.3") or an IP address is not a decimal, and a clock time
 // ("9:05") or ratio ("3:1") is not two numbers, so no part of either matches. A
 // number starts and ends a word.
@@ -1315,7 +1323,7 @@ func matchNumber(text string, p int) (numberMatch, bool) {
 		return !wordRuneAt(text, end) && !dotDigitAt(text, end) &&
 			!(end+1 < len(text) && text[end] == ':' && isDigit(text[end+1]))
 	}
-	for _, wholeEnd := range currencyWholeEnds(text, p) {
+	for _, wholeEnd := range groupedWholeEnds(text, p) {
 		if dotDigitAt(text, wholeEnd) {
 			for fracEnd := digitRunEnd(text, wholeEnd+1); fracEnd > wholeEnd+1; fracEnd-- {
 				if ends(fracEnd) {
