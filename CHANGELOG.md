@@ -38,6 +38,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   controls, in `HTTPTTSConfig` and as settings.
 - `protocol.TurnDetection` for OpenAI Realtime takes `IdleTimeoutMs`, so the
   model prompts a user who has gone silent for that long.
+- The Smallest TTS service takes `CompleteBackoffMs` (the
+  `complete_backoff_ms` setting), how long the server waits after the last
+  audio chunk before sending the `complete` status that ends its metrics.
 
 ### Changed
 

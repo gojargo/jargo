@@ -83,6 +83,11 @@ type Config struct {
 	// times and dates are read in, independent of the synthesis language.
 	// Empty reads them in the synthesis language.
 	NumberPronunciationLanguage string
+	// CompleteBackoffMs is how long, in milliseconds (0 to 10000), the server
+	// waits after the last audio chunk before sending the "complete" status
+	// that ends the generation; the service stops its metrics on that status.
+	// Nil leaves the API default, 4000 ms.
+	CompleteBackoffMs *float64
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options

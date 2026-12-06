@@ -447,6 +447,21 @@ func TestBuildMsgNumberPronunciationLanguage(t *testing.T) {
 	}
 }
 
+// The server's own backoff before the "complete" status applies unless set.
+func TestBuildMsgOmitsCompleteBackoffByDefault(t *testing.T) {
+	if _, present := newSynthesizer(Config{APIKey: "k"}).buildMsg("hi", "", true)["complete_backoff_ms"]; present {
+		t.Error("complete_backoff_ms was sent though not set")
+	}
+}
+
+func TestBuildMsgIncludesCompleteBackoffWhenSet(t *testing.T) {
+	backoff := 500.0
+	got := newSynthesizer(Config{APIKey: "k", CompleteBackoffMs: &backoff}).buildMsg("hi", "", true)["complete_backoff_ms"]
+	if got != 500.0 {
+		t.Errorf("complete_backoff_ms = %v, want 500", got)
+	}
+}
+
 // The flags that are left out unless set, and sent as given once they are.
 func TestBuildMsgOptionalControls(t *testing.T) {
 	on, speed := true, 1.3

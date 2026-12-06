@@ -222,6 +222,9 @@ func (s *synthesizer) buildMsg(text, contextID string, continueTranscript bool) 
 	if v, ok := s.live.NumberPronunciationLanguage.Value(); ok {
 		msg["number_pronunciation_language"] = v
 	}
+	if v, ok := s.live.CompleteBackoffMs.Value(); ok {
+		msg["complete_backoff_ms"] = v
+	}
 	if s.wordTimestamps {
 		msg["word_timestamps"] = true
 	}
