@@ -80,7 +80,10 @@ import (
 //	                           only makes a function call; and "started_at", when
 //	                           its first text message arrived (in the same seconds
 //	                           as "at"), when any did
-//	tts_response, response     "text"
+//	tts_response               "text"
+//	response                   "text"; and "stale", true on a turn that ended
+//	                           before the bot's reply to the latest send or
+//	                           interruption began (see EventStream.BotTurnStopped)
 //	user_transcription         "transcript"
 //	function_call              "name", the function's name as the bot reports it,
 //	                           or nil; "args", its arguments as reported, or {}
@@ -171,8 +174,9 @@ var forever = time.Unix(math.MaxInt32, 0)
 // pop events as they wait for them. One rule runs through it: what the
 // bot produced before the user's latest send is not the reply to it. An LLM
 // response still streaming at the send, or cut by an interruption, is dropped
-// until the bot's next llm-started, and a spoken turn that began before the send
-// is dropped when it ends.
+// until the bot's next llm-started, and a spoken turn that ends before then is
+// stale: no expectation matches it, but a simulation keeps it in the
+// conversation, since the persona heard it.
 //
 // The client's pipeline feeds it and the driver reads it, both on the loop the
 // run shares with the pipeline: what one does between two waits, such as a turn
@@ -216,9 +220,10 @@ type EventStream struct {
 	expressionDelivery []string
 	expressionSegments map[any]bool
 	// The reply rule's flag: set by a send or an interruption, cleared at the
-	// bot's next llm-started. While set, LLM text is dropped: an interrupted
-	// response can still flush a trailing token after the interruption, and
-	// that straggler must not be attributed to the new turn.
+	// bot's next llm-started. While set, LLM text is dropped and a spoken turn
+	// that ends is stale: an interrupted response can still flush a trailing
+	// token after the interruption, and that straggler must not be attributed
+	// to the new turn.
 	awaitingReply bool
 	// When the driver last sent user input, and, when that send talked over the
 	// bot, when the bot started speaking again (forever until it does): its
@@ -509,7 +514,7 @@ func (s *EventStream) UnclaimedSince(since int) []map[string]any {
 // every event the bot emits, and an expectation that looks back from an earlier
 // point can still claim them. accept, when not nil, is a further check on an
 // event of the type, such as a call's name; one it turns down is left for
-// another expectation.
+// another expectation. A stale event is never matched (see BotTurnStopped).
 //
 // It returns ErrTimeout when none arrives before deadline, ErrBotEnded when the
 // bot ended the call and none is left to arrive (the harness's transcription of
@@ -520,7 +525,7 @@ func (s *EventStream) NextEvent(
 	ctx context.Context, eventType string, deadline time.Time, since int, accept func(map[string]any) bool,
 ) (map[string]any, error) {
 	wanted := func(event map[string]any) bool {
-		return event[keyType] == eventType && (accept == nil || accept(event))
+		return event[keyType] == eventType && !truthy(event[keyStale]) && (accept == nil || accept(event))
 	}
 	if since >= 0 {
 		s.mu.Lock()
@@ -700,6 +705,8 @@ const (
 	// keyCanceled says, in a call event's args, whether the call was canceled,
 	// as the protocol spells it.
 	keyCanceled = "cancelled" //nolint:misspell // the protocol's spelling
+	// keyStale marks a response that is not the reply to the latest turn.
+	keyStale = "stale"
 )
 
 // optionalName is a call's name as the bot reported it, or nil when it
@@ -711,14 +718,14 @@ func optionalName(data map[string]any) any {
 	return nil
 }
 
-// BotTurnStopped appends the bot's finished spoken turn as a response, unless it
-// is stale.
+// BotTurnStopped appends the bot's finished spoken turn as a response.
 //
 // Speech the bot was saying when a send talked over it never reaches a turn
-// (the client drops it by its audio's time). A turn is still stale while the
-// bot's LLM has not restarted since the send: the bot going on with what it was
-// saying, which must not pass for the reply. Nothing is appended for an empty
-// text.
+// (the client drops it by its audio's time). A turn that ends while the bot's
+// LLM has not restarted since the send or an interruption is stale: the bot
+// going on with what it was saying, which must not pass for the reply. No
+// expectation matches it, but a simulation keeps it in the conversation, since
+// the persona heard it. Nothing is appended for an empty text.
 func (s *EventStream) BotTurnStopped(text string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -727,11 +734,12 @@ func (s *EventStream) BotTurnStopped(text string) {
 	if text == "" {
 		return
 	}
+	event := map[string]any{keyType: EventResponse, keyText: text}
 	if s.awaitingReply {
-		s.trace.Log(fmt.Sprintf("discard: bot turn from before the reply %q", text))
-		return
+		s.trace.Log(fmt.Sprintf("stale: bot turn from before the reply %q", text))
+		event[keyStale] = true
 	}
-	s.appendLocked(map[string]any{keyType: EventResponse, keyText: text})
+	s.appendLocked(event)
 }
 
 // InputSent marks the user's input as sent: the bot's reply is what it says
@@ -781,9 +789,9 @@ func (s *EventStream) ObservingBoundary() {
 //
 // The queue is left as it is. The bot reports the user's turn starting just
 // ahead of the interruption, and a driver may not have read those reports yet.
-// The interrupted response's text and spoken turn that still arrive are held
-// back until the bot's next response starts (see awaitingReply), and a send
-// drops whatever is left before it.
+// The interrupted response's text that still arrives is dropped, and its spoken
+// turn is stale, until the bot's next response starts (see awaitingReply), and
+// a send drops whatever is left before it.
 func (s *EventStream) interruptedLocked() {
 	s.textBuffer = nil
 	s.awaitingReply = true

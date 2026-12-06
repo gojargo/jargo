@@ -261,7 +261,8 @@ func (d *SimulationDriver) run(ctx context.Context) ([]AssertionFailure, error) 
 		case d.botSaid:
 			if eventText != "" {
 				d.report("bot", eventText)
-				if !closingEnds.IsZero() {
+				// What an interruption cut the bot off in is not its reply.
+				if !closingEnds.IsZero() && !truthy(event[keyStale]) {
 					d.endedBy = SimulationEndedByEndCall
 				}
 			}

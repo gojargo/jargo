@@ -1298,3 +1298,152 @@ func TestCallLinesWriteTheArgumentsAsTheJudgeReadsThem(t *testing.T) {
 		}
 	})
 }
+
+// bot feeds the bot's RTVI messages to the stream as the client's sink does: a
+// type, or a type and its data.
+func (r *simulationRun) bot(t *testing.T, messages ...any) {
+	t.Helper()
+	for _, message := range messages {
+		msgType, data := "", any(nil)
+		switch m := message.(type) {
+		case string:
+			msgType = m
+		case [2]any:
+			msgType, data = m[0].(string), m[1]
+		}
+		if event := r.stream.RTVIMessageToEvent(rawMessage(t, msgType, data)); event != nil {
+			r.stream.Append(event)
+		}
+	}
+}
+
+// botSays has the bot speak a new response, which cutBy, the bot's reports,
+// interrupt. The harness's turn of the bot's speech starts as the bot speaks
+// and ends once it is silent, after any interruption.
+func (r *simulationRun) botSays(t *testing.T, text string, cutBy ...any) {
+	t.Helper()
+	r.bot(t, rtvi.TypeBotLLMStarted, rtvi.TypeBotStartedSpeaking)
+	r.stream.BotTurnStarted()
+	r.bot(t, append(cutBy, rtvi.TypeBotStoppedSpeaking)...)
+	r.stream.BotTurnStopped(text)
+}
+
+// interruptedBy is what the bot reports when its own turn detection starts a
+// user turn while nobody speaks, or the caller talks over it: either way it
+// stops speaking.
+var interruptedBy = []any{rtvi.TypeUserStartedSpeaking, rtvi.TypeBotInterrupted} //nolint:gochecknoglobals // test fixture
+
+// What the bot said before an interruption cut it short is judged: the persona
+// heard it.
+func TestInterruptedBotTurn(t *testing.T) {
+	// judged is what the judge saw of a spoken conversation, and the run it was
+	// played in.
+	judged := func(t *testing.T, conversation func(r *simulationRun)) ([]map[string]any, *simulationRun) {
+		t.Helper()
+		judge := newFakeConversationJudge([]string{"yes"})
+		r := newSimulationRun(testSimulation(func(s *SimulationScenario) { s.BotAudio = true }), judge)
+		r.play(t, func() {
+			conversation(r)
+			r.endCall(t, true, "done")
+		})
+		return judge.seen(), r
+	}
+
+	t.Run("a line the bot's own interruption cut short is judged", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			seen, _ := judged(t, func(r *simulationRun) {
+				r.say(map[string]any{"type": EventPersonaTurn, "text": "Open late on Fridays?"})
+				r.botSays(t, "Yes, on Fridays we're open a bit later, from", interruptedBy...)
+				r.bot(t, rtvi.TypeUserStoppedSpeaking)
+				r.botSays(t, "Sorry, I missed that. On Fridays we're open until eleven.")
+			})
+			want := []map[string]any{
+				{"role": "user", "content": "Open late on Fridays?"},
+				{
+					"role": "assistant",
+					"content": "Yes, on Fridays we're open a bit later, from " +
+						"Sorry, I missed that. On Fridays we're open until eleven.",
+				},
+			}
+			if !reflect.DeepEqual(seen, want) {
+				t.Fatalf("transcript = %v", seen)
+			}
+		})
+	})
+	t.Run("a line the caller talked over is judged", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			seen, _ := judged(t, func(r *simulationRun) {
+				r.say(map[string]any{"type": EventPersonaTurn, "text": "What are your hours?"})
+				r.botSays(t, "We're open Monday to Friday, nine to", interruptedBy...)
+				r.say(map[string]any{"type": EventPersonaTurn, "text": "Just the weekend, please."})
+				r.bot(t, rtvi.TypeUserStoppedSpeaking)
+				r.botSays(t, "On weekends we're open ten to four.")
+			})
+			want := []map[string]any{
+				{"role": "user", "content": "What are your hours?"},
+				{"role": "assistant", "content": "We're open Monday to Friday, nine to"},
+				{"role": "user", "content": "Just the weekend, please."},
+				{"role": "assistant", "content": "On weekends we're open ten to four."},
+			}
+			if !reflect.DeepEqual(seen, want) {
+				t.Fatalf("transcript = %v", seen)
+			}
+		})
+	})
+	t.Run("a reply cut before it was spoken leaves nothing", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			seen, r := judged(t, func(r *simulationRun) {
+				r.say(map[string]any{"type": EventPersonaTurn, "text": "What are your hours?"})
+				r.bot(t, rtvi.TypeBotLLMStarted, [2]any{rtvi.TypeBotLLMText, map[string]any{"text": "We're open"}})
+				r.bot(t, interruptedBy...)
+				r.bot(t, rtvi.TypeBotLLMStopped, rtvi.TypeUserStoppedSpeaking)
+				r.botSays(t, "Sorry, could you say that again?")
+			})
+			want := []map[string]any{
+				{"role": "user", "content": "What are your hours?"},
+				{"role": "assistant", "content": "Sorry, could you say that again?"},
+			}
+			if !reflect.DeepEqual(seen, want) {
+				t.Fatalf("transcript = %v", seen)
+			}
+			for _, event := range r.stream.EventsSeen() {
+				if event["type"] == EventLLMResponse {
+					t.Errorf("events seen hold an llm_response: %v", event)
+				}
+			}
+		})
+	})
+	// The bot's turn detection cuts off its reply to the persona's goodbye: the
+	// run ends on the reply it starts over, which the judge sees whole.
+	t.Run("a closing reply cut short waits for the one the bot starts over", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			judge := newFakeConversationJudge([]string{"yes"})
+			r := newSimulationRun(testSimulation(func(s *SimulationScenario) { s.BotAudio = true }), judge)
+			r.play(t, func() {
+				r.botSays(t, "Your table is booked.")
+				r.say(map[string]any{"type": EventPersonaTurn, "text": "Great, bye!"})
+				r.endCall(t, true, "done")
+				time.Sleep(100 * time.Millisecond)
+				r.botSays(t, "You're welcome! Your table for four is", interruptedBy...)
+				r.bot(t, rtvi.TypeUserStoppedSpeaking)
+				time.Sleep(100 * time.Millisecond)
+				r.botSays(t, "Sorry about that. See you Friday at seven!")
+			})
+			if res := r.result(nil); res.EndedBy != SimulationEndedByEndCall {
+				t.Fatalf("ended by %s", res.EndedBy)
+			}
+			want := []map[string]any{
+				{"role": "assistant", "content": "Your table is booked."},
+				{"role": "user", "content": "Great, bye!"},
+				{
+					"role": "assistant",
+					"content": "You're welcome! Your table for four is " +
+						"Sorry about that. See you Friday at seven!",
+				},
+			}
+			if seen := judge.seen(); !reflect.DeepEqual(seen, want) {
+				t.Fatalf("transcript = %v", seen)
+			}
+		})
+	})
+}

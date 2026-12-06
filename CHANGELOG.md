@@ -36,6 +36,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A simulation judges what the bot said before an interruption cut it
+  short.** A spoken turn that ends before the bot's reply to the latest send or
+  interruption began is now kept as a `response` marked `"stale": true`
+  instead of being dropped: no expectation matches it, but the persona heard
+  it, so the judge sees it, and a closing turn cut short waits for the reply
+  the bot starts over.
 - **A simulation's `max_duration_s:` and `max_silence_s:` must be finite.**
   `.nan`, `.inf` and `-.inf` are rejected when the file is loaded instead of
   running with no cap.

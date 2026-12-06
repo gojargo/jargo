@@ -1332,8 +1332,8 @@ func (p *personaStage) Setup(ctx context.Context, s processor.Setup) error {
 // It takes the STT's transcriptions in to build the bot's turn, so the response
 // comes from the aggregated turn text here rather than from a frame at the
 // sink. Transcripts of audio from before an interrupting send never reach it
-// (see botSpeechGate); the stream still holds a turn back until the bot's LLM
-// has answered the send (see EventStream.BotTurnStopped). Its turn hooks give
+// (see botSpeechGate); the stream marks a turn stale until the bot's LLM has
+// answered the send (see EventStream.BotTurnStopped). Its turn hooks give
 // the stream the timing of the bot's replies, and its finished turn is the
 // persona's next user message.
 //
