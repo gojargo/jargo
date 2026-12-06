@@ -150,6 +150,13 @@ type TTSConfig struct {
 	// Temperature controls output randomness (0.01 to 1.0); nil omits it. Only
 	// the v3 variants.
 	Temperature *float64
+	// DictID is the ID of a pronunciation dictionary to apply during
+	// synthesis; empty applies none. Dictionaries are created with Sarvam's
+	// /text-to-speech/pronunciation-dictionary endpoints. Supported by
+	// bulbul:v3 and bulbul:v4-flash. An unknown ID fails the utterance with
+	// the HTTP service; with the WebSocket service it is reported as an error
+	// and synthesis continues without the dictionary.
+	DictID string
 	// MinBufferSize is the minimum characters buffered before audio generation;
 	// nil uses 50.
 	MinBufferSize *int
@@ -381,6 +388,9 @@ func (s *synthesizer) configMessage() []byte {
 	}
 	if v, ok := s.live.Temperature.Value(); ok && s.mc.supportsTemperature {
 		data["temperature"] = v
+	}
+	if v, ok := s.live.DictID.Value(); ok {
+		data[keyDictID] = v
 	}
 	b, _ := json.Marshal(map[string]any{msgType: "config", msgData: data}) //nolint:errchkjson // serializable map
 	return b

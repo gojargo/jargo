@@ -1010,3 +1010,22 @@ func TestReportsAFailedConnection(t *testing.T) {
 		return len(reported) > 0
 	})
 }
+
+func TestDictIDIsSentInTheWebsocketConfig(t *testing.T) {
+	t.Parallel()
+	s := newSynthesizer(TTSConfig{APIKey: "k", DictID: "p_5cb7faa6"})
+	if got := sentConfig(t, s)["dict_id"]; got != "p_5cb7faa6" {
+		t.Errorf("dict_id = %v, want p_5cb7faa6", got)
+	}
+}
+
+func TestARuntimeDictIDUpdateResendsTheConfig(t *testing.T) {
+	t.Parallel()
+	server := newTTSFakeServer(t, nil)
+	s, _, _ := connectedSynth(t, server, TTSConfig{})
+
+	updateSettings(t, s, &TTSSettings{HTTPTTSSettings: HTTPTTSSettings{DictID: settings.Set("p_5cb7faa6")}})
+	if got := server.nextConfig(t)["dict_id"]; got != "p_5cb7faa6" {
+		t.Errorf("dict_id = %v, want p_5cb7faa6", got)
+	}
+}

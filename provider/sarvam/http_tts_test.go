@@ -269,3 +269,29 @@ func TestHTTPErrorsAreYielded(t *testing.T) {
 		})
 	}
 }
+
+func TestDictIDReachesTheHTTPPayload(t *testing.T) {
+	t.Parallel()
+	f := newHTTPTTSServer(t)
+	s := httpService(f, HTTPTTSConfig{DictID: "p_5cb7faa6"})
+
+	synthesizeHTTP(t, s)
+	if got := f.lastPayload(t)["dict_id"]; got != "p_5cb7faa6" {
+		t.Errorf("dict_id = %v, want p_5cb7faa6", got)
+	}
+}
+
+func TestNoDictIDIsSentByDefault(t *testing.T) {
+	t.Parallel()
+	f := newHTTPTTSServer(t)
+	httpSynth := httpService(f, HTTPTTSConfig{})
+	s := newSynthesizer(TTSConfig{APIKey: "k"})
+
+	synthesizeHTTP(t, httpSynth)
+	if _, present := sentConfig(t, s)["dict_id"]; present {
+		t.Error("dict_id was sent in the WebSocket config")
+	}
+	if _, present := f.lastPayload(t)["dict_id"]; present {
+		t.Error("dict_id was sent in the HTTP payload")
+	}
+}

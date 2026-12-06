@@ -30,6 +30,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   mono by averaging each frame.
 - **`audio.RepeatChannels`** repeats mono 16-bit PCM across interleaved
   channels, so every channel carries the same signal.
+- `DictID` on the Sarvam TTS services (`TTSConfig`, `HTTPTTSConfig` and the
+  `dict_id` setting) applies a Sarvam pronunciation dictionary during
+  synthesis.
 
 ### Changed
 

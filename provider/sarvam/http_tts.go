@@ -66,6 +66,13 @@ type HTTPTTSConfig struct {
 	// Temperature controls output randomness (0.01 to 1.0); nil uses 0.6. Only
 	// the v3 variants.
 	Temperature *float64
+	// DictID is the ID of a pronunciation dictionary to apply during
+	// synthesis; empty applies none. Dictionaries are created with Sarvam's
+	// /text-to-speech/pronunciation-dictionary endpoints. Supported by
+	// bulbul:v3 and bulbul:v4-flash. An unknown ID fails the utterance with
+	// the HTTP service; with the WebSocket service it is reported as an error
+	// and synthesis continues without the dictionary.
+	DictID string
 	// Client makes the requests; nil uses a client of its own. The service
 	// sends through a copy of it, so the client itself is left as it is.
 	Client *http.Client
@@ -201,6 +208,9 @@ func (s *httpSynthesizer) payload(text string) map[string]any {
 	}
 	if s.mc.supportsTemperature {
 		msg["temperature"] = s.live.Temperature.Or(neutralTemperature)
+	}
+	if v, ok := s.live.DictID.Value(); ok {
+		msg[keyDictID] = v
 	}
 	return msg
 }

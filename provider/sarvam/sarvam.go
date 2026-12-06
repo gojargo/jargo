@@ -20,4 +20,6 @@ const (
 	keySpeaker = "speaker"
 	// keyModel names the model a request is for.
 	keyModel = "model"
+	// keyDictID names the pronunciation dictionary to apply.
+	keyDictID = "dict_id"
 )
