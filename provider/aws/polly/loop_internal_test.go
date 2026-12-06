@@ -46,7 +46,7 @@ func TestRunTTSLetsTheSessionRunWhileItWaits(t *testing.T) {
 
 	cfg := Config{
 		Region: "us-east-1", AccessKeyID: "id", SecretAccessKey: "secret",
-		Voice: defaultVoice, Language: defaultLanguage, SampleRate: defaultSampleRate,
+		Voice: defaultVoice, Language: defaultLanguage, SampleRate: 16000,
 	}
 	s := &synthesizer{
 		cfg:    cfg,

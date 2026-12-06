@@ -100,7 +100,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   model sets `Model`.
 - **Breaking:** TTS services configured with no `SampleRate` put their audio out
   at the pipeline's output rate instead of a rate of their own, and ask the
-  provider for it: Fish, AssemblyAI, Async.
+  provider for it: Fish, AssemblyAI, Async, Amazon Polly (any rate is accepted,
+  Polly asked for 8 or 16 kHz and its audio resampled).
 
 ### Fixed
 

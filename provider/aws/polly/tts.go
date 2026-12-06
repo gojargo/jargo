@@ -56,10 +56,8 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 	if cfg.Language == "" {
 		cfg.Language = defaultLanguage
 	}
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultSampleRate
-	}
-	return tts.New("PollyTTS", &synthesizer{cfg: cfg, live: newTTSSettings(cfg)}, opts...)
+	syn := &synthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: newTTSSettings(cfg)}
+	return tts.New("PollyTTS", syn, opts...)
 }
 
 // synthesizer runs on the session's loop (see AwaitsIO). The SDK waits in ways
@@ -68,6 +66,9 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 // share, and the configuration is read from files. So each SDK call is
 // awaited whole, and the audio is read with each read letting go.
 type synthesizer struct {
+	// OutputRate is the rate the service runs at: the configured one, or the
+	// pipeline's.
+	tts.OutputRate
 	cfg Config
 	// live is what a caller may change while the pipeline runs, and what every
 	// request is built from. Updates and requests both run on the session's
@@ -82,8 +83,15 @@ type synthesizer struct {
 	client *polly.Client
 }
 
-// SampleRate reports the requested PCM output rate.
-func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
+// pollyRate is the rate Polly is asked for, and its audio is stamped with: PCM
+// comes at 8 or 16 kHz, so 8 kHz when the service runs at 8000 and 16 kHz
+// otherwise. The base resamples it to the service's rate.
+func (s *synthesizer) pollyRate() int {
+	if s.Rate() == 8000 {
+		return 8000
+	}
+	return 16000
+}
 
 // AwaitsIO reports that every wait of the synthesizer lets go of the session's
 // loop, so the base calls it on the loop (see tts.IOAwaiter).
@@ -91,13 +99,14 @@ func (s *synthesizer) AwaitsIO() bool { return true }
 
 // RunTTS requests speech for text and streams the raw PCM downstream.
 func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	emit := ttsstream.PCMYielder(yield, s.SampleRate())
+	rate := s.pollyRate()
+	emit := ttsstream.PCMYielder(yield, rate)
 	client, err := s.pollyClient(ctx)
 	if err != nil {
 		return err
 	}
 	var out *polly.SynthesizeSpeechOutput
-	tasks.Await(func() { out, err = client.SynthesizeSpeech(ctx, s.live.request(text, s.cfg.SampleRate)) })
+	tasks.Await(func() { out, err = client.SynthesizeSpeech(ctx, s.live.request(text, rate)) })
 	if err != nil {
 		return err
 	}
