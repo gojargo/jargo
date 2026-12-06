@@ -43,6 +43,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and passes audio through unfiltered for the rest of the session. A filter
   that failed to start is still stopped at cleanup, and filter control frames
   travel on past a transport whose filter was dropped.
+- The RTVI 2.4.0 specification says `user-audio-level` and `bot-audio-level`
+  carry levels the server measures in its pipeline, not the ones a client's
+  transport measures on the device, and its README tells a client how to name
+  each so an app can tell them apart.
 
 ### Fixed
 
