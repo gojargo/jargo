@@ -42,6 +42,21 @@ func TestWithDefaults(t *testing.T) {
 	if got.AudioChannelCount != 1 {
 		t.Errorf("AudioChannelCount = %d, want 1", got.AudioChannelCount)
 	}
+	if got.Model != "nemotron-asr-streaming" || got.FunctionID != "bb0837de-8c7b-481f-9ec8-ef5663e9c1fa" {
+		t.Errorf("model/function = %q/%q, want the hosted Nemotron streaming ASR", got.Model, got.FunctionID)
+	}
+}
+
+// TestDeploymentIsDefaultedAsAPair checks naming either half of the deployment
+// keeps the other from being defaulted, as passing a model and function map of
+// one's own does.
+func TestDeploymentIsDefaultedAsAPair(t *testing.T) {
+	if got := (STTConfig{Model: "local"}).withDefaults(); got.FunctionID != "" {
+		t.Errorf("FunctionID = %q, want none beside a model of one's own", got.FunctionID)
+	}
+	if got := (STTConfig{FunctionID: "f"}).withDefaults(); got.Model != "" {
+		t.Errorf("Model = %q, want none beside a function of one's own", got.Model)
+	}
 }
 
 func TestNewSTTName(t *testing.T) {

@@ -89,6 +89,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   0.192 seconds, the minimum ElevenLabs documents, where it refused anything
   under 0.3. `NoVerbatim` on the batch service is documented for
   `scribe_v2_medical` and `scribe_v3` as well as `scribe_v2`.
+- **Breaking:** the NVIDIA streaming STT service defaults to NVIDIA's hosted
+  Nemotron streaming ASR (`nemotron-asr-streaming` and its function id) when
+  neither `Model` nor `FunctionID` is set. It used to send neither, which the
+  hosted endpoint refuses. A local NIM that relied on the server choosing its
+  model sets `Model`.
 
 ### Fixed
 

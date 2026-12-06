@@ -22,6 +22,13 @@ const (
 	// locally deployed Riva/NIM (for example a parakeet model) with its address
 	// and UseSSL set to false.
 	defaultSTTServer = "grpc.nvcf.nvidia.com:443"
+	// defaultSTTFunctionID and defaultSTTModel are the hosted deployment the
+	// streaming service uses unless told otherwise: NVIDIA's Nemotron streaming
+	// ASR. The function id identifies NVIDIA's hosted deployment of the model
+	// and changes when NVIDIA redeploys it. The current id is on
+	// https://build.nvidia.com/nvidia/nemotron-asr-streaming/api
+	defaultSTTFunctionID = "bb0837de-8c7b-481f-9ec8-ef5663e9c1fa"
+	defaultSTTModel      = "nemotron-asr-streaming"
 )
 
 // Endpointing tunes Riva's server-side start/end-of-utterance detector. Every
@@ -49,13 +56,17 @@ type STTConfig struct {
 	// Required by the hosted endpoint; omit for an unauthenticated local NIM.
 	APIKey string
 	// FunctionID is the NVIDIA Cloud Function id, sent as a "function-id" header.
-	// Required by the hosted endpoint to select the model; omit for a local NIM.
-	// It identifies one deployment of a model rather than the model itself, so
-	// it changes whenever NVIDIA redeploys; the current one is on the model's
-	// page under build.nvidia.com.
+	// The hosted endpoint selects the model by it; a local NIM needs none. It
+	// identifies one deployment of a model rather than the model itself, so it
+	// changes whenever NVIDIA redeploys; the current one is on the model's page
+	// under build.nvidia.com.
+	//
+	// FunctionID and Model name the deployment together. With both empty, the
+	// service uses NVIDIA's hosted Nemotron streaming ASR
+	// (nemotron-asr-streaming); set either to use another model, such as Model
+	// alone for a local NIM.
 	FunctionID string
-	// Model selects a served model by name; empty lets the server choose. A local
-	// Riva build usually serves one model, so this can stay empty.
+	// Model selects a served model by name (see FunctionID).
 	Model string
 	// Language of the audio, mapped to a Riva BCP-47 code; the zero value uses US
 	// English.
@@ -147,6 +158,9 @@ func newSTTConnector(cfg STTConfig) *sttConnector {
 func (c STTConfig) withDefaults() STTConfig {
 	if c.Server == "" {
 		c.Server = defaultSTTServer
+	}
+	if c.FunctionID == "" && c.Model == "" {
+		c.FunctionID, c.Model = defaultSTTFunctionID, defaultSTTModel
 	}
 	if c.Language == "" {
 		c.Language = language.EnglishUS
