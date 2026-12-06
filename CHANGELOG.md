@@ -36,6 +36,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `deepseekv4.1-flash-1017-interactive` and `glm5.3-flash`. Sarvam's
   `ReasoningEffort` also takes `"none"` and `"max"`.
 
+- **xAI Realtime speaks first.** The first `LLMContextFrame` reaching
+  `provider/xai/realtime` has the model respond once the session is ready, so
+  the bot can open the conversation. That first response sets the session's
+  conversation up: the context's messages go in as conversation items (one
+  user message as it stands, a longer history packed into one user message),
+  and the session is configured again with the context's system prompt when
+  `Config.Instructions` is empty. `realtime.Adapter` (with `Params` and
+  `ConversationItem`) does the conversion, and `LLMService.ResetConversation`
+  opens a new session that is set up again on its next response.
+- **xAI Realtime settings, events and session types.** `realtime.Settings`
+  (the LLM settings plus `SessionProperties`) is updated at runtime with an
+  `LLMUpdateSettingsFrame`: new session properties replace the old ones whole,
+  their instructions and the system instruction are kept in step (the
+  top-level value wins), and either change reaches the running session as a
+  `session.update`, with the audio formats filled in at setup kept. Dict
+  updates route the session property names into the properties. The service
+  raises `on_conversation_item_created`, `on_conversation_item_updated`,
+  `on_conversation_item_deleted`, `on_conversation_item_truncated`,
+  `on_idle_timeout`, `on_dtmf_received` and `on_mcp_event`; a SIP DTMF digit is
+  pushed upstream as an `InputDTMFFrame`, an idle-timeout check-in is timed
+  like any response, and a failed MCP call is reported as an error. The wire
+  types are exported (`SessionProperties`, `AudioFormat` with PCM, PCMU and
+  PCMA, `TurnDetection`, `AudioConfiguration`, the `WebSearchTool`,
+  `XSearchTool`, `FileSearchTool`, `FunctionTool` and `McpTool` tools, the
+  client events and `ServerEvent` with `ParseServerEvent`).
+  `LLMService.SetAudioInputPaused` and `Config.StartAudioPaused` hold user
+  audio back, and `SendClientEvent` sends any client event.
+- **`llm.Stopper` and `llm.Canceler`** let a generator close what it runs for
+  the whole pipeline (a provider session) when the pipeline ends or is
+  canceled, before the `EndFrame` or `CancelFrame` goes on.
+- **`llm.Base.LogLLMConversationSetup`** logs, at debug level, the
+  conversation a realtime service seeds its session with.
+- **`adapter.Options.ServiceProviderTools` and `adapter.Base.ProviderTools`**
+  pass a service's tools through as they are when they are configured in the
+  provider's own form, reporting once that the built-in tools could not join
+  them.
+
 ### Changed
 
 - **Websocket LLM services connect at setup and disconnect as they stop.**
@@ -63,6 +100,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   sent `reasoning_effort` `"none"` and `glm5.3` `"low"`. `sarvam-105b` keeps
   Sarvam's default, and the `/v1` API is sent no default.
 
+- **Breaking:** **xAI Realtime brackets its responses like the other
+  speech-to-speech services.** A response is opened with an
+  `LLMFullResponseStartFrame` when it is asked for and when the model's
+  assistant item is added, its speech with a `TTSStartedFrame` at its first
+  audio and a `TTSStoppedFrame` when the audio is done, and it is closed with
+  an `LLMFullResponseEndFrame` at `response.done`; an interruption closes the
+  response in progress. The transcript of the spoken answer arrives as an
+  `LLMTextFrame` kept out of the context and a `TTSTextFrame`, and text-mode
+  deltas as a plain `LLMTextFrame`. The service no longer pushes
+  `BotStartedSpeakingFrame` and `BotStoppedSpeakingFrame`: the output
+  transport reports those from the audio it plays. Its time to first byte and
+  processing time are measured from the end of the user's turn. A manual turn
+  sends `response.create` directly, function tools are sent with their
+  description and full parameter schema, and a failed response is reported
+  with the server's status details.
+- **Breaking:** **xAI Realtime is configured with session properties.**
+  `realtime.Config` keeps `APIKey`, `BaseURL`, `Model` and `Instructions`, and
+  takes `SessionProperties` (voice, audio formats, transcription, turn
+  detection, tools, reasoning, resumption, pronunciations) and
+  `StartAudioPaused`; `Voice`, `SampleRate`, `ServerVAD`, `VAD`,
+  `Transcription`, `WebSearch`, `XSearch`, `XSearchHandles`, `FileSearch`,
+  `Reasoning`, `Resumption` and `Replace` are gone, with the `FileSearch`,
+  `Transcription` and `VADParams` types. Manual turn detection is
+  `TurnDetection: realtime.NoTurnDetection()`, which leaves the field out of
+  the session update. Audio formats left unset are PCM at the pipeline's input
+  and output rates, each its own. Tools configured in the session properties
+  are the session's while the conversation advertises none, their handlers are
+  registered, and xAI's own tools go in `ProviderTools`. The session is opened
+  at setup rather than on the `StartFrame`, and closed before the `EndFrame` or
+  `CancelFrame` goes on. Input audio travels on after it is sent.
+  `DeleteConversationItem`, `ForceMessage` and `ResetConversation` no longer
+  return an error: a send that fails while the session is open is pushed as an
+  `ErrorFrame`. An `LLMSetToolsFrame` sends the whole session again, and a
+  context frame no longer sends a tools-only update of its own.
+
 ### Fixed
 
 - **A group of tool calls no longer runs inference before every call in it
@@ -78,6 +150,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reported it** with `CANCELLED`, while its handler is still running.
 - **The OpenAI Responses WebSocket service reports the metrics in flight when
   its connection closes.**
+
+- **xAI Realtime reports what it used to drop.** The connection ending
+  abnormally is logged as an error (a normal close, or the service's own,
+  stays quiet), a server event of an undocumented type is logged and skipped,
+  a connect failure reads `Error connecting to Grok: …`, transcription frames
+  carry their timestamp and the server event, the model's audio is played at
+  the configured output rate (8 kHz for G.711), a `file_search` tool asks for
+  10 results by default, and function call arguments that are not JSON are
+  logged and the call is not run.
 
 ## [1.3.0] - 2026-12-04
 
