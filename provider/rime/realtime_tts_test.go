@@ -50,6 +50,25 @@ func TestRealtimeTTSCodaSamplingParamsAreIncludedInWebsocketParams(t *testing.T)
 	}
 }
 
+func TestRealtimeTTSMistV3ReceivesTheTimeScaleFactor(t *testing.T) {
+	t.Parallel()
+	_, s := newRealtimeTTS(RealtimeTTSConfig{
+		APIKey:          "test-api-key",
+		Model:           "mistv3",
+		Speaker:         "luna",
+		TimeScaleFactor: new(0.8),
+	})
+
+	params := s.wsParams()
+
+	if got := params.Get("modelId"); got != "mistv3" {
+		t.Errorf("modelId = %q, want mistv3", got)
+	}
+	if got := params.Get("timeScaleFactor"); got != "0.8" {
+		t.Errorf("timeScaleFactor = %q, want 0.8", got)
+	}
+}
+
 func TestRealtimeTTSInlineSpeedListsOneSpeedPerBracketedSpan(t *testing.T) {
 	t.Parallel()
 	b, s := newRealtimeTTS(RealtimeTTSConfig{APIKey: "test-api-key"})

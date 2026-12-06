@@ -95,8 +95,8 @@ type RealtimeTTSConfig struct {
 	Temperature *float64
 	// TopP is the cumulative probability threshold (coda only, 0.0 to 1.0).
 	TopP *float64
-	// TimeScaleFactor scales playback speed (coda only). Values above 1.0 slow
-	// the audio down; values below 1.0 speed it up.
+	// TimeScaleFactor scales playback speed, accepted by coda and mistv3.
+	// Values above 1.0 slow the audio down; values below 1.0 speed it up.
 	TimeScaleFactor *float64
 	// ReduceLatency trades quality for latency (mist models only).
 	ReduceLatency *bool
@@ -295,12 +295,12 @@ func (s *realtimeSynthesizer) wsParams() url.Values {
 		q.Set("segment", segment)
 	}
 	setFloatParam(q, "speedAlpha", s.live.SpeedAlpha)
+	setFloatParam(q, "timeScaleFactor", s.live.TimeScaleFactor)
 
 	if model == modelCoda {
 		setFloatParam(q, "repetition_penalty", s.live.RepetitionPenalty)
 		setFloatParam(q, "temperature", s.live.Temperature)
 		setFloatParam(q, "top_p", s.live.TopP)
-		setFloatParam(q, "timeScaleFactor", s.live.TimeScaleFactor)
 	} else {
 		if v, ok := s.live.ReduceLatency.Value(); ok {
 			q.Set("reduceLatency", capitalizedBool(v))

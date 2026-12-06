@@ -175,7 +175,7 @@ func TestControlsFollowTheModel(t *testing.T) {
 		c.NoTextNormalization = &b
 	}
 
-	coda := []string{"repetition_penalty", "temperature", "top_p", "timeScaleFactor"}
+	coda := []string{"repetition_penalty", "temperature", "top_p"}
 	mist := []string{
 		"reduceLatency", "pauseBetweenBrackets", "phonemizeBetweenBrackets", "noTextNormalization",
 	}
@@ -185,8 +185,8 @@ func TestControlsFollowTheModel(t *testing.T) {
 		want    []string
 		notWant []string
 	}{
-		{model: "coda", want: coda, notWant: mist},
-		{model: "mistv2", want: mist, notWant: coda},
+		{model: "coda", want: append(coda, "timeScaleFactor"), notWant: mist},
+		{model: "mistv2", want: append(mist, "timeScaleFactor"), notWant: coda},
 	}
 
 	for _, tt := range tests {

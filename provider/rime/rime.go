@@ -71,7 +71,8 @@ type Config struct {
 	NoTextNormalization *bool
 	// InlineSpeedAlpha is inline speed-control markup; empty omits it.
 	InlineSpeedAlpha string
-	// TimeScaleFactor scales playback speed (coda only); >1 slows down.
+	// TimeScaleFactor scales playback speed, accepted by coda and mistv3; >1
+	// slows down.
 	TimeScaleFactor *float64
 	// Settings overrides the starting settings, field by field: a field it
 	// does not give keeps its value, and one given no value (settings.Cleared)

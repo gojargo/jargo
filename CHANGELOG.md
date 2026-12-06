@@ -60,6 +60,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   as they already do for `gemini-4-argon`.
 - The OpenAI Responses services send `reasoning.effort` `low`, the lowest
   effort OpenAI documents, for `gpt-6.2-astra` and `gpt-6.2-sol`.
+- The Rime HTTP and WebSocket TTS services send `TimeScaleFactor` for every
+  model, so a mistv3 request can use the speed control Rime documents for it.
 
 ### Fixed
 

@@ -43,8 +43,8 @@ type TTSSettings struct {
 	Temperature settings.Opt[float64] `settings:"temperature"`
 	// TopP is the cumulative probability threshold (coda only, 0.0 to 1.0).
 	TopP settings.Opt[float64] `settings:"top_p"`
-	// TimeScaleFactor scales playback speed (coda only). Values above 1.0 slow
-	// the audio down; values below 1.0 speed it up.
+	// TimeScaleFactor scales playback speed, accepted by coda and mistv3.
+	// Values above 1.0 slow the audio down; values below 1.0 speed it up.
 	TimeScaleFactor settings.Opt[float64] `settings:"timeScaleFactor"`
 }
 

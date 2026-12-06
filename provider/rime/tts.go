@@ -86,12 +86,12 @@ func (s *synthesizer) requestBody(text string) ([]byte, error) {
 	// Speed is accepted by every model.
 	putOpt(m, "speedAlpha", live.SpeedAlpha)
 	putOpt(m, "inlineSpeedAlpha", live.InlineSpeedAlpha)
+	putOpt(m, "timeScaleFactor", live.TimeScaleFactor)
 
 	if model == modelCoda {
 		putOpt(m, "repetition_penalty", live.RepetitionPenalty)
 		putOpt(m, "temperature", live.Temperature)
 		putOpt(m, "top_p", live.TopP)
-		putOpt(m, "timeScaleFactor", live.TimeScaleFactor)
 	} else {
 		putOpt(m, "reduceLatency", live.ReduceLatency)
 		putOpt(m, "pauseBetweenBrackets", live.PauseBetweenBrackets)
