@@ -52,8 +52,11 @@ func replaceSigns(text string, isMinus func(text string, i int) bool) string {
 }
 
 // signLen is the byte length of the minus sign (a hyphen or U+2212) at text[i],
-// or zero when there is none.
+// or zero when there is none or i is past the end.
 func signLen(text string, i int) int {
+	if i >= len(text) {
+		return 0
+	}
 	if text[i] == '-' {
 		return 1
 	}

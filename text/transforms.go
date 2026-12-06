@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/gojargo/jargo/internal/pytext"
 )
 
 // replaceAllSubmatch rewrites every match of re, passing the replacer the full
@@ -1101,6 +1103,14 @@ var (
 	// scale letter on its own ("twenty-five C"). What may follow the sign is
 	// checked by matchDegree.
 	degreeRE = regexp.MustCompile(`(\d+(?:\.\d+)?)\s*°`)
+	// The unit abbreviations, longest first, for matching by hand: all of them,
+	// the time units written after a slash, the unambiguous ones, and the
+	// ambiguous ones with the capital "L" of liters.
+	allUnitsLongestFirst         = longestFirstList(slices.Collect(maps.Keys(unitMap)))
+	perUnitsLongestFirst         = longestFirstList(slices.Collect(maps.Keys(perUnitMap)))
+	unambiguousUnitsLongestFirst = longestFirstList(unitsWhere(false))
+	ambiguousUnitsLongestFirst   = longestFirstList(unitsWhere(true, "L"))
+
 	// degreeScales is what a scale letter after the degree sign reads as.
 	degreeScales = map[byte]string{'C': " Celsius", 'c': " Celsius", 'F': " Fahrenheit", 'f': " Fahrenheit"}
 )
@@ -1108,18 +1118,29 @@ var (
 // unitAlternation builds a regex alternation of the ambiguous or unambiguous
 // unit abbreviations, plus any extra spellings of them.
 func unitAlternation(ambiguous bool, extra ...string) string {
+	return longestFirst(unitsWhere(ambiguous, extra...))
+}
+
+// unitsWhere lists the ambiguous or unambiguous unit abbreviations, plus any
+// extra spellings of them.
+func unitsWhere(ambiguous bool, extra ...string) []string {
 	units := slices.Clone(extra)
 	for u := range unitMap {
 		if ambiguousUnits[u] == ambiguous {
 			units = append(units, u)
 		}
 	}
-	return longestFirst(units)
+	return units
 }
 
 // longestFirst builds a regex alternation of words, longest first so a longer
 // word wins over a prefix of it ("mph" before "mi").
 func longestFirst(words []string) string {
+	return strings.Join(longestFirstList(words), "|")
+}
+
+// longestFirstList sorts a copy of words longest first.
+func longestFirstList(words []string) []string {
 	words = slices.Clone(words)
 	sort.Slice(words, func(i, j int) bool {
 		if len(words[i]) != len(words[j]) {
@@ -1127,12 +1148,14 @@ func longestFirst(words []string) string {
 		}
 		return words[i] < words[j]
 	})
-	return strings.Join(words, "|")
+	return words
 }
 
 // ExpandUnits expands unit abbreviations after a number into their spoken form,
 // e.g. "5km" → "5 kilometers", "100kph" → "100 kilometers per hour". A quantity
-// of exactly one takes the singular form, "1km" → "1 kilometer".
+// of exactly one takes the singular form, "1km" → "1 kilometer". The dash of a
+// range reads "to" ("5-10km" → "5 to 10 kilometers") and a leading minus sign
+// reads "minus" ("-5°C" → "minus 5 degrees Celsius").
 func ExpandUnits(text string) string {
 	expand := func(g []string) string {
 		forms := unitMap[strings.ToLower(g[2])]
@@ -1143,12 +1166,151 @@ func ExpandUnits(text string) string {
 		}
 		return g[1] + " " + forms.plural
 	}
+	text = sayUnitRanges(text)
+	// Like a negative percentage, a "+/-" tolerance is not a minus sign.
+	text = replaceSigns(text, func(text string, i int) bool {
+		if r, _ := utf8.DecodeLastRuneInString(text[:i]); i > 0 && (isWordRune(r) || strings.ContainsRune(".,/+", r)) {
+			return false
+		}
+		return unitQuantityAt(text, i+signLen(text, i))
+	})
 	text = expandDegrees(text)
 	text = replaceAllSubmatch(rateRE, text, func(g []string) string {
 		return expand(g) + " per " + perUnitMap[strings.ToLower(g[3])]
 	})
 	text = replaceAllSubmatch(unitRE, text, expand)
 	return replaceAllSubmatch(ambiguousUnitRE, text, expand)
+}
+
+// sayUnitRanges reads the dash of a range of unit quantities as "to": "5-10km"
+// and "20 – 25°C" become "5 to 10km" and "20 to 25°C". The first number must
+// not be glued to a word or another dash ("Q3-5km", "1-2-3km"), and the dash
+// is spaced on both sides or neither, so "5km -2km" keeps its minus sign. A
+// leading minus on either end reads "minus" ("-10–-5°C").
+func sayUnitRanges(text string) string {
+	var b strings.Builder
+	last := 0
+	for i := 0; i < len(text); {
+		end, spoken, ok := matchUnitRange(text, i)
+		if !ok {
+			_, size := utf8.DecodeRuneInString(text[i:])
+			i += size
+			continue
+		}
+		b.WriteString(text[last:i])
+		b.WriteString(spoken)
+		i, last = end, end
+	}
+	if last == 0 {
+		return text
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+// matchUnitRange matches the start of a range of unit quantities at text[i]:
+// an optional minus sign, the first number with its unit if it has one, the
+// dash, and an optional minus sign, with a unit quantity following. It returns
+// where the match ends and what it reads as.
+func matchUnitRange(text string, i int) (end int, spoken string, ok bool) {
+	if r, _ := utf8.DecodeLastRuneInString(text[:i]); i > 0 && (isWordRune(r) || strings.ContainsRune(".,-–−", r)) {
+		return 0, "", false
+	}
+	if n := signLen(text, i); n > 0 {
+		if end, spoken, ok := matchUnitRangeFrom(text, skipPySpaces(text, i+n)); ok {
+			return end, "minus " + spoken, true
+		}
+	}
+	return matchUnitRangeFrom(text, i)
+}
+
+// matchUnitRangeFrom is matchUnitRange from the first number on.
+func matchUnitRangeFrom(text string, i int) (end int, spoken string, ok bool) {
+	numEnd := scanNumber(text, i)
+	if numEnd < 0 {
+		return 0, "", false
+	}
+	for _, e := range append(attachedUnitEnds(text, numEnd), numEnd) {
+		var dashEnds []int
+		if n := dashLen(text, e); n > 0 {
+			dashEnds = append(dashEnds, e+n)
+		}
+		if after, ok := spacedDash(text, e); ok {
+			dashEnds = append(dashEnds, after)
+		}
+		first := strings.TrimRightFunc(text[i:e], pytext.IsSpace) + " to "
+		for _, d := range dashEnds {
+			if n := signLen(text, d); n > 0 {
+				if q := skipPySpaces(text, d+n); unitQuantityAt(text, q) {
+					return q, first + "minus ", true
+				}
+			}
+			if unitQuantityAt(text, d) {
+				return d, first, true
+			}
+		}
+	}
+	return 0, "", false
+}
+
+// unitQuantityAt reports whether a number with a unit ExpandUnits rewrites
+// starts at text[i].
+func unitQuantityAt(text string, i int) bool {
+	numEnd := scanNumber(text, i)
+	return numEnd >= 0 && len(attachedUnitEnds(text, numEnd)) > 0
+}
+
+// attachedUnitEnds lists, in the order they are tried, where a unit that
+// ExpandUnits rewrites may end when it follows a number ending at i: a degree
+// sign with its scale, a rate, an unambiguous unit, or an ambiguous unit
+// written tight against the number. The units match in the case they are
+// listed in.
+func attachedUnitEnds(text string, i int) []int {
+	var ends []int
+	j := skipPySpaces(text, i)
+	if strings.HasPrefix(text[j:], "°") {
+		if end, _, ok := matchDegree(text, j+len("°")); ok {
+			ends = append(ends, end)
+		}
+	}
+	for _, u := range allUnitsLongestFirst {
+		if !strings.HasPrefix(text[j:], u) {
+			continue
+		}
+		k := skipPySpaces(text, j+len(u))
+		if k < len(text) && text[k] == '/' {
+			k = skipPySpaces(text, k+1)
+			for _, per := range perUnitsLongestFirst {
+				if strings.HasPrefix(text[k:], per) && !wordRuneAt(text, k+len(per)) {
+					ends = append(ends, k+len(per))
+				}
+			}
+		}
+	}
+	for _, u := range unambiguousUnitsLongestFirst {
+		if strings.HasPrefix(text[j:], u) && !wordRuneAt(text, j+len(u)) {
+			ends = append(ends, j+len(u))
+		}
+	}
+	for _, u := range ambiguousUnitsLongestFirst {
+		if strings.HasPrefix(text[i:], u) && !wordRuneAt(text, i+len(u)) {
+			ends = append(ends, i+len(u))
+		}
+	}
+	return ends
+}
+
+// skipPySpaces returns the offset just past the run of whitespace, to
+// pytext.IsSpace, starting at i.
+func skipPySpaces(text string, i int) int {
+	for i < len(text) {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if !pytext.IsSpace(r) {
+			break
+		}
+		i += size
+	}
+	return i
 }
 
 // expandDegrees reads each degree sign after a number as "degrees", with the

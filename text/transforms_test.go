@@ -650,8 +650,6 @@ func TestExpandUnitsDegrees(t *testing.T) {
 		"1°C warmer":       "1 degree Celsius warmer",
 		"a 90° turn":       "a 90 degrees turn",
 		"1.0°C":            "1.0 degrees Celsius",
-		"-1°C":             "-1 degree Celsius",
-		"-5°C":             "-5 degrees Celsius",
 		"72 ° F":           "72 degrees Fahrenheit",
 		// Lowercase scale letters are the same units; informal text often uses them.
 		"It is 25°c today": "It is 25 degrees Celsius today",
@@ -666,6 +664,75 @@ func TestExpandUnitsDegrees(t *testing.T) {
 		// Degrees-minutes coordinates are left alone.
 		"40°30′N": "40°30′N",
 	})
+}
+
+// The dash of a range is read as "to", not left between a digit and the unit.
+func TestExpandUnitsRange(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"a 5-10km run":        "a 5 to 10 kilometers run",
+		"a 5–10km run":        "a 5 to 10 kilometers run",
+		"20-25°C":             "20 to 25 degrees Celsius",
+		"20–25°C":             "20 to 25 degrees Celsius",
+		"2.5 - 3°C overnight": "2.5 to 3 degrees Celsius overnight",
+		"5 - 10 km":           "5 to 10 kilometers",
+		"5km-10km":            "5 kilometers to 10 kilometers",
+		"5°C-10°C":            "5 degrees Celsius to 10 degrees Celsius",
+		"5-10 m/s":            "5 to 10 meters per second",
+	})
+}
+
+// A dash that is not a range between two standalone unit quantities is left
+// alone.
+func TestExpandUnitsRangeLookalikesUnchanged(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"Q3-5km":      "Q3-5 kilometers",
+		"1-2-3km":     "1-2-3 kilometers",
+		"2025-2026":   "2025-2026",
+		"5-10%":       "5-10%",
+		"5-10 people": "5-10 people",
+		// Uneven spacing is a minus sign, not a range, matching ExpandPercentages.
+		"5km -2km": "5 kilometers minus 2 kilometers",
+		// A "+/-" tolerance is not a minus sign, matching ExpandPercentages.
+		"accurate to +/-0.5°C": "accurate to +/-0.5 degrees Celsius",
+		"+/-2km":               "+/-2 kilometers",
+		"5km/-3km":             "5 kilometers/-3 kilometers",
+	})
+}
+
+// A leading minus sign is spoken, not left as a hyphen in front of the unit.
+func TestExpandUnitsNegative(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"-1°C":            "minus 1 degree Celsius",
+		"-5°C":            "minus 5 degrees Celsius",
+		"−5°C":            "minus 5 degrees Celsius",
+		"down -5°C today": "down minus 5 degrees Celsius today",
+		"(-5°C)":          "(minus 5 degrees Celsius)",
+		"-5km":            "minus 5 kilometers",
+		"-5m":             "minus 5 meters",
+		"-9.8 m/s":        "minus 9.8 meters per second",
+		"-100 km/h":       "minus 100 kilometers per hour",
+		// A +/- tolerance is not a minus sign, matching ExpandPercentages.
+		"+/-0.5°C": "+/-0.5 degrees Celsius",
+		// Negative ranges speak both signs and still read the dash as "to".
+		"-10–-5°C":  "minus 10 to minus 5 degrees Celsius",
+		"−5–10°C":   "minus 5 to 10 degrees Celsius",
+		"-5km–-2km": "minus 5 kilometers to minus 2 kilometers",
+		// An evenly spaced dash between a number and a unit is a range, as with
+		// percentages.
+		"10 - 5km": "10 to 5 kilometers",
+		// A spaced dash after a non-number is a separator, not a minus.
+		"Distance - 5km left": "Distance - 5 kilometers left",
+		// A hyphen joined to a preceding word is not a minus.
+		"COVID-19": "COVID-19",
+	})
+	// The default VoiceFormatter expands units but not numbers.
+	f, err := NewVoiceFormatter(DefaultFormatterOptions())
+	if err != nil {
+		t.Fatalf("NewVoiceFormatter: %v", err)
+	}
+	if got, want := format(t, f, "down -5°C today"), "down minus 5 degrees Celsius today"; got != want {
+		t.Errorf("VoiceFormatter = %q, want %q", got, want)
+	}
 }
 
 // A unit over time expands as a whole, not just the part before the slash.
