@@ -32,8 +32,6 @@ const (
 	defaultTTSHTTPURL = "https://api.x.ai/v1/tts"
 	// defaultVoice is a current xAI voice.
 	defaultVoice = "eve"
-	// defaultTTSSampleRate is the PCM rate jargo requests from xAI.
-	defaultTTSSampleRate = 24000
 	// ttsCodec is raw 16-bit little-endian mono PCM. xAI also offers wav, mulaw
 	// and alaw, but the pipeline carries linear PCM, so the codec is fixed.
 	ttsCodec = "pcm"
@@ -89,7 +87,7 @@ type TTSConfig struct {
 	// few languages by region, so a regional language maps to its xAI code.
 	Language language.Language
 	// SampleRate is the PCM rate requested from xAI and emitted downstream;
-	// 0 uses 24 kHz.
+	// 0 uses the pipeline's output rate.
 	SampleRate int
 	// Speed multiplies the speaking rate from 0.7 to 1.5; nil leaves it unset.
 	Speed *float64 `validate:"omitempty,min=0.7,max=1.5"`
@@ -134,9 +132,6 @@ func applyTTSDefaults(cfg TTSConfig, defaultURL string) TTSConfig {
 	}
 	if cfg.Voice == "" {
 		cfg.Voice = defaultVoice
-	}
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultTTSSampleRate
 	}
 	return cfg
 }
@@ -223,7 +218,7 @@ func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *ttsSynthesizer) {
 // and its settings taken from cfg.
 func newTTSSynthesizer(cfg TTSConfig) *ttsSynthesizer {
 	cfg = applyTTSDefaults(cfg, defaultTTSWSURL)
-	s := &ttsSynthesizer{cfg: cfg, live: newWebsocketTTSSettings(cfg)}
+	s := &ttsSynthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: newWebsocketTTSSettings(cfg)}
 	s.refreshEndpoint()
 	return s
 }
@@ -270,6 +265,9 @@ type ttsService interface {
 // sentence is streamed into the utterance and the call returns; the audio
 // arrives on the receive loop.
 type ttsSynthesizer struct {
+	// OutputRate is the rate asked of xAI and stamped on the audio: the
+	// configured one, or the pipeline's.
+	tts.OutputRate
 	cfg TTSConfig
 
 	host tts.AudioContextHost
@@ -317,9 +315,6 @@ func (s *timedTTSSynthesizer) RunTTSTimed(
 // implementing tts.ContextSynthesizer.
 func (s *ttsSynthesizer) SetAudioContextHost(h tts.AudioContextHost) { s.host = h }
 
-// SampleRate reports the requested PCM output rate.
-func (s *ttsSynthesizer) SampleRate() int { return s.cfg.SampleRate }
-
 // Metadata reports the xAI voice synthesis is billed against. xAI selects the
 // model by voice, so there is no separate model identifier.
 func (s *ttsSynthesizer) Metadata() tts.Metadata {
@@ -331,6 +326,14 @@ func (s *ttsSynthesizer) Metadata() tts.Metadata {
 // into one utterance, so without it the last word of one would run into the
 // first of the next.
 func (s *ttsSynthesizer) RequiresTrailingSpace() bool { return true }
+
+// SetSampleRate records the rate the service resolved, implementing
+// tts.SampleRateSetter. The rate is part of the session URL, so the URL is
+// built again.
+func (s *ttsSynthesizer) SetSampleRate(rate int) {
+	s.OutputRate.SetSampleRate(rate)
+	s.refreshEndpoint()
+}
 
 // refreshEndpoint builds the URL a connection is dialed on, and the
 // pronunciation map sent on it, from the settings store. It runs on the frame
@@ -356,7 +359,7 @@ func (s *ttsSynthesizer) buildURL() string {
 	}
 	q.Set("language", lang)
 	q.Set("codec", ttsCodec)
-	q.Set("sample_rate", strconv.Itoa(s.cfg.SampleRate))
+	q.Set("sample_rate", strconv.Itoa(s.Rate()))
 	if v, ok := s.live.Speed.Value(); ok {
 		q.Set("speed", strconv.FormatFloat(v, 'g', -1, 64))
 	}
@@ -576,7 +579,7 @@ func (s *ttsSynthesizer) handleAudioDelta(m ttsMessage, contextID string) error 
 		if err != nil {
 			return fmt.Errorf("xai tts: decode audio: %w", err)
 		}
-		f := frames.NewTTSAudioRawFrame(pcm, s.cfg.SampleRate, 1)
+		f := frames.NewTTSAudioRawFrame(pcm, s.Rate(), 1)
 		f.ContextID = contextID
 		s.host.AppendToAudioContext(contextID, f)
 	}
@@ -710,6 +713,9 @@ func (s *ttsSynthesizer) send(ctx context.Context, msg map[string]any) error {
 
 // httpTTSSynthesizer synthesizes each sentence in a single HTTP request.
 type httpTTSSynthesizer struct {
+	// OutputRate is the rate asked of xAI and stamped on the audio: the
+	// configured one, or the pipeline's.
+	tts.OutputRate
 	cfg  TTSConfig
 	http *http.Client
 	// live is the settings store, which the base updates.
@@ -719,11 +725,11 @@ type httpTTSSynthesizer struct {
 // newHTTPTTSSynthesizer builds the synthesizer, with its settings taken from
 // cfg once its defaults are applied.
 func newHTTPTTSSynthesizer(cfg TTSConfig, client *http.Client) *httpTTSSynthesizer {
-	return &httpTTSSynthesizer{cfg: cfg, http: client, live: newHTTPTTSSettings(cfg)}
+	return &httpTTSSynthesizer{
+		OutputRate: tts.NewOutputRate(cfg.SampleRate),
+		cfg:        cfg, http: client, live: newHTTPTTSSettings(cfg),
+	}
 }
-
-// SampleRate reports the requested PCM output rate.
-func (s *httpTTSSynthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // AwaitsIO reports that every request the synthesizer makes goes through an
 // awaiting client, so the service calls it on the session's loop,
@@ -737,7 +743,7 @@ func (s *httpTTSSynthesizer) Metadata() tts.Metadata {
 
 // Synthesize requests speech for text and streams the raw PCM downstream.
 func (s *httpTTSSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	emit := ttsstream.PCMYielder(yield, s.SampleRate())
+	emit := ttsstream.PCMYielder(yield, s.Rate())
 	live := s.live
 	payload := map[string]any{
 		"text":     text,
@@ -745,7 +751,7 @@ func (s *httpTTSSynthesizer) RunTTS(ctx context.Context, text, _ string, yield f
 		"language": cmp.Or(live.Language.Or(""), ttsLanguageAuto),
 		"output_format": map[string]any{
 			"codec":       ttsCodec,
-			"sample_rate": s.cfg.SampleRate,
+			"sample_rate": s.Rate(),
 		},
 	}
 	if v, ok := live.Speed.Value(); ok {

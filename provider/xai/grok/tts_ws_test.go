@@ -418,7 +418,7 @@ func TestAudioAndDone(t *testing.T) {
 		t.Fatalf("appended %v, want the audio then a stop frame", got)
 	}
 	if a, ok := got[0].(*frames.TTSAudioRawFrame); !ok || !bytes.Equal(a.Audio, []byte{1, 2, 3, 4}) ||
-		a.ContextID != ctxID || a.SampleRate != defaultTTSSampleRate {
+		a.ContextID != ctxID || a.SampleRate != 24000 {
 		t.Errorf("appended %v, want the audio on the active context", got[0])
 	}
 	if stopped, ok := got[1].(*frames.TTSStoppedFrame); !ok || stopped.ContextID != ctxID {
@@ -782,8 +782,8 @@ func TestWebsocketTTSSpeaks(t *testing.T) {
 		case *frames.TTSStartedFrame:
 			started = true
 		case *frames.TTSAudioRawFrame:
-			if f.SampleRate != defaultTTSSampleRate || f.NumChannels != 1 {
-				t.Errorf("audio frame at %d Hz, %d channels, want 24 kHz mono", f.SampleRate, f.NumChannels)
+			if f.SampleRate != 24000 || f.NumChannels != 1 {
+				t.Errorf("audio frame at %d Hz, %d channels, want the pipeline's 24 kHz mono", f.SampleRate, f.NumChannels)
 			}
 			audio = append(audio, f.Audio...)
 		}
