@@ -79,6 +79,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   which ElevenLabs retires on December 31, 2026 and which accounts created
   after March 2026 cannot use. They use Alicia and Darian, ElevenLabs' listed
   replacements.
+- **Breaking:** the NVIDIA segmented STT service defaults to NVIDIA's hosted
+  multilingual Parakeet ASR (`parakeet-1.1b-rnnt-multilingual` and its
+  function id) when neither `Model` nor `FunctionID` is set, as NVIDIA retired
+  the hosted `canary-1b-asr` API on 2026-11-23. It used to send neither, which
+  the hosted endpoint refuses. A local NIM that relied on the server choosing
+  its model sets `Model`.
 
 ### Fixed
 

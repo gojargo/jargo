@@ -180,8 +180,8 @@ func (r recognition) apply(rc *rivapb.RecognitionConfig) {
 }
 
 // speakerWords is an alternative's words with the speaker each was tagged
-// with, or nil when it carries no words (models such as canary-1b-asr return
-// none, so there is nothing to split). NVIDIA numbers speakers from 1; 0 is a
+// with, or nil when it carries no words (some models return none, so there is
+// nothing to split). NVIDIA numbers speakers from 1; 0 is a
 // word the server did not tag.
 func speakerWords(alt *rivapb.SpeechRecognitionAlternative) []stt.SpeakerWord {
 	words := alt.GetWords()

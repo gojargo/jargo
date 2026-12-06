@@ -26,6 +26,21 @@ func TestSegmentedWithDefaults(t *testing.T) {
 	if got.MaxAlternatives != 1 || got.AudioChannelCount != 1 {
 		t.Errorf("alternatives/channels = %d/%d, want 1/1", got.MaxAlternatives, got.AudioChannelCount)
 	}
+	if got.Model != "parakeet-1.1b-rnnt-multilingual" || got.FunctionID != "71203149-d3b7-4460-8231-1be2543a1fca" {
+		t.Errorf("model/function = %q/%q, want the hosted multilingual Parakeet", got.Model, got.FunctionID)
+	}
+}
+
+// TestSegmentedDeploymentIsDefaultedAsAPair checks naming either half of the
+// deployment keeps the other from being defaulted, as passing a model and
+// function map of one's own does.
+func TestSegmentedDeploymentIsDefaultedAsAPair(t *testing.T) {
+	if got := (SegmentedSTTConfig{Model: "local"}).withSegmentedDefaults(); got.FunctionID != "" {
+		t.Errorf("FunctionID = %q, want none beside a model of one's own", got.FunctionID)
+	}
+	if got := (SegmentedSTTConfig{FunctionID: "f"}).withSegmentedDefaults(); got.Model != "" {
+		t.Errorf("Model = %q, want none beside a function of one's own", got.Model)
+	}
 }
 
 func TestNewSegmentedSTTName(t *testing.T) {
@@ -162,6 +177,7 @@ func TestSegmentedLocalNIMOmitsCredentials(t *testing.T) {
 	tr := newSegmentedTranscriber(SegmentedSTTConfig{
 		Server: addr,
 		UseSSL: &no,
+		Model:  "parakeet-ctc-1.1b-asr",
 	}.withSegmentedDefaults())
 	t.Cleanup(func() { _ = tr.Close() })
 
