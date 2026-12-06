@@ -228,6 +228,19 @@ func TestSimulationCapsMustBePositive(t *testing.T) {
 	})
 }
 
+func TestSimulationTimeoutCapsMustBeFinite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, field := range []string{"max_duration_s", "max_silence_s"} {
+			for _, value := range []string{".nan", ".inf", "-.inf"} {
+				err := simulationErr(t, minimalSimulation+field+": "+value+"\n")
+				if !strings.Contains(err.Error(), field) {
+					t.Errorf("%s: %s: error %q does not name the field", field, value, err)
+				}
+			}
+		}
+	})
+}
+
 func TestDescribeSimulation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		text := DescribeSimulation(simulation(t, minimalSimulation), false)

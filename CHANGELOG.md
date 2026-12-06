@@ -36,6 +36,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A simulation's `max_duration_s:` and `max_silence_s:` must be finite.**
+  `.nan`, `.inf` and `-.inf` are rejected when the file is loaded instead of
+  running with no cap.
 - **`audiobuffer.Processor` downmixes stereo bot audio before recording.**
   Multi-channel output audio is mixed down to mono before it is resampled and
   written to the bot track, as user audio already is.
