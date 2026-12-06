@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/text"
 )
 
@@ -85,6 +86,9 @@ func TestChunkBoundariesDoNotChangeSentences(t *testing.T) {
 		{"pl", []string{"Prof. Kowalski przyszedł.", "Potem wyszedł."}},
 		{"it", []string{"Il dott. Rossi arriva.", "Poi parte."}},
 		{"nl", []string{"Dr. Jansen komt.", "Daarna vertrekt hij."}},
+		{"tr-TR", []string{"Kartınızın 3. taksiti yarın ödenecek.", "Başka bir sorunuz var mı?"}},
+		{"tr", []string{"Randevunuz Doç. Dr. Ayşe Kaya ile yarın.", "Lütfen erken gelin."}},
+		{"tr", []string{"Kartınız Bağdat Cad. No: 12 adresine gönderildi.", "Yarın elinizde olur."}},
 		{"ja", []string{"こんにちは。", "次の文です。"}},
 		{"ja", []string{"Dr. 田中が来ます。", "次の文です。"}},
 		{"ja", []string{"U.S.のAWSです。", "次の文です。"}},
@@ -251,7 +255,7 @@ func TestEnglishBoundariesPreserveTextAcrossChunks(t *testing.T) {
 
 func TestResolveSentenceTokenizerLanguage(t *testing.T) {
 	cases := map[string]string{
-		"de": "de", "de-DE": "de", "de_AT": "de", "pt-BR": "pt", "nb-NO": "nb", "nn": "nn",
+		"de": "de", "de-DE": "de", "de_AT": "de", "pt-BR": "pt", string(language.TurkishTR): "tr", "nb-NO": "nb", "nn": "nn",
 		"sl": "sl", "ml": "ml", "unknown": "unknown", "ja": "ja", "auto": "en", "": "en",
 	}
 	for in, want := range cases {
