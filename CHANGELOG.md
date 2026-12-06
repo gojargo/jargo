@@ -41,6 +41,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`text.StripMarkdown` strips Markdown inside a blockquote.** A list bullet,
   header or rule after a `>` marker is removed (`"> - item"` became
   `"- item"`), and so is every marker of a nested quote (`"> > text"`).
+- **`text.StripMarkdown` removes the closing hashes of an ATX heading.** "##
+  Title ##" reads "Title"; the heading text and line breaks are kept, and
+  "#hashtag" or "C#" are left alone.
 - **`text.StripMarkdown` keeps a backslash-escaped character as text.**
   `\_`, `\#` and `\[` lose their backslash and are no longer read as
   markup, so "my\_var\_name" reads "my_var_name".

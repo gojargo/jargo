@@ -38,6 +38,36 @@ func assertStripMarkdown(t *testing.T, strip Transform, cases map[string]string)
 }
 
 // An asterisk that is content rather than emphasis is kept.
+func TestStripMarkdownATXHeaders(t *testing.T) {
+	for level := 1; level <= 6; level++ {
+		marker := strings.Repeat("#", level)
+		if got := StripMarkdown(marker + " Title " + marker); got != "Title" {
+			t.Errorf("StripMarkdown(%q) = %q, want %q", marker+" Title "+marker, got, "Title")
+		}
+	}
+	assertStripMarkdown(t, StripMarkdown, map[string]string{
+		"## Subtitle ###":                  "Subtitle",
+		"## Title ##\n\nBody":              "Title\n\nBody",
+		"## Title ##  \r\nBody":            "Title\r\nBody",
+		"## ##":                            "",
+		"#\nBody":                          "\nBody",
+		"#\r\nBody":                        "\r\nBody",
+		"## Title   ":                      "Title",
+		"# Press `#`":                      "Press #",
+		"# **Title ##**":                   "Title ##",
+		"# [Press #](https://example.com)": "Press #",
+		"# Press #```removed```":           "Press",
+		"# - item ##":                      "item",
+		"## C#":                            "C#",
+		"## Title#":                        "Title#",
+		`## Literal \#`:                    "Literal #",
+		"#hashtag":                         "#hashtag",
+		"####### Literal ##":               "####### Literal ##",
+		"Text # Title ##":                  "Text # Title ##",
+		"> ## Quoted ##":                   "Quoted",
+	})
+}
+
 func TestStripMarkdownKeepsContentAsterisks(t *testing.T) {
 	assertStripMarkdown(t, StripMarkdown, map[string]string{
 		"Press * then #":              "Press * then #",

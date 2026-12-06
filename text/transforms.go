@@ -61,8 +61,10 @@ var (
 	mdBold       = regexp.MustCompile(`\*{2}(.+?)\*{2}`)
 	mdBoldU      = regexp.MustCompile(`_{2}(.+?)_{2}`)
 	mdItalicU    = regexp.MustCompile(`\b_(.+?)_\b`)
-	mdHeader     = regexp.MustCompile(`(?m)^#{1,6}\s+`)
-	mdQuote      = regexp.MustCompile(`(?m)^(?:>[ \t]?)+`)
+	// The heading text is captured lazily so a closing run of hashes is left
+	// out of it; the line break after the heading, a "\r" included, is kept.
+	mdHeader = regexp.MustCompile(`(?m)^#{1,6}(?:[ \t]+(.*?))??(?:[ \t]+#+)?[ \t]*(\r?)$`)
+	mdQuote  = regexp.MustCompile(`(?m)^(?:>[ \t]?)+`)
 )
 
 // mdStar stands in for an asterisk that is content rather than emphasis while
@@ -115,13 +117,17 @@ func stripMarkdown(text string, stripURLs bool) string {
 		codes = append(codes, g[1])
 		return mdCodeOpen + strconv.Itoa(len(codes)-1) + mdCodeClose
 	})
+	// Blockquote markers, nested ones included, before the line-start rules
+	// below so a bullet, header or rule inside a quote is still recognized.
+	text = mdQuote.ReplaceAllString(text, "")
+	// ATX headers (# ## ### etc.) with any closing run of hashes, before the
+	// rules that rewrite the heading text so a closing run is still at the end
+	// of the line.
+	text = mdHeader.ReplaceAllString(text, "${1}${2}")
 	// Images and links, keeping the alt text or label.
 	if stripURLs {
 		text = mdLink.ReplaceAllString(text, "$1")
 	}
-	// Blockquote markers, nested ones included, before the line-start rules
-	// below so a bullet, header or rule inside a quote is still recognized.
-	text = mdQuote.ReplaceAllString(text, "")
 	text = stripStrikethrough(text)
 	// Horizontal rules (---, ***, * * *) go before list bullets, so a spaced
 	// one is not taken for an item.
@@ -135,7 +141,6 @@ func stripMarkdown(text string, stripURLs bool) string {
 	text = mdBoldU.ReplaceAllString(text, "$1")
 	text = stripItalic(text)
 	text = mdItalicU.ReplaceAllString(text, "$1")
-	text = mdHeader.ReplaceAllString(text, "")
 	text = strings.ReplaceAll(text, mdStar, "*")
 	return replaceAllSubmatch(mdCodeRef, text, func(g []string) string {
 		if i, err := strconv.Atoi(g[1]); err == nil && i < len(codes) {
