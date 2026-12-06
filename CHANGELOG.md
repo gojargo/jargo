@@ -290,6 +290,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The Kyutai TTS service stamps its audio with the 24 kHz moshi synthesizes at.
   It stamped it with the configured rate, so a rate other than 24 kHz played at
   the wrong speed.
+- The eval `CachingTTSService` forwards its setup to the service it wraps, so
+  a wrapped service configured with no sample rate outputs at the pipeline's
+  rate. A `UserTTS` in `eval.Options` with no sample rate streams the user's
+  audio at `eval.DefaultSampleRate` (16 kHz).
 
 ## [1.4.0] - 2026-12-06
 

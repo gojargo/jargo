@@ -35,7 +35,8 @@ type Options struct {
 	// the bot's real VAD, turn detection and STT run), instead of the text-mode
 	// send-text. Nil builds one from the scenario's user: block's speech, if
 	// any. A local or HTTP service works, e.g. a Kokoro or an OpenAI TTS; a
-	// WebSocket-streaming one does not.
+	// WebSocket-streaming one does not. The user's audio is streamed at the
+	// service's configured rate, or DefaultSampleRate when it has none.
 	UserTTS TTSService
 	// BotSTT transcribes the bot's audio for a scenario asserting response in
 	// audio mode. Nil builds one from the scenario's judge: block's
