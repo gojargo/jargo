@@ -75,7 +75,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 
 	tts := elevenlabs.NewRealtimeTTS(elevenlabs.RealtimeTTSConfig{
 		APIKey:  os.Getenv("ELEVENLABS_API_KEY"),
-		VoiceID: envOr("ELEVENLABS_VOICE_ID", "Xb7hH8MSUJpSbSDYk0k2"),
+		VoiceID: envOr("ELEVENLABS_VOICE_ID", "BFd5oBc2DDna33pSi4Gf"),
 	})
 
 	llm := chat.NewLLM(chat.LLMConfig{APIKey: os.Getenv("OPENAI_API_KEY")})
@@ -131,7 +131,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 			}
 			slog.Info("Updating ElevenLabs TTS settings: switching to a different voice")
 			worker.QueueFrame(frames.NewTTSUpdateSettingsFrame(&elevenlabs.RealtimeTTSSettings{
-				Voice: settings.Set(envOr("ELEVENLABS_VOICE_ID_ALT", "CwhRBWXzGAHq8TQ4Fs17")),
+				Voice: settings.Set(envOr("ELEVENLABS_VOICE_ID_ALT", "gOupLcAkjEnguROwi4oS")),
 			}))
 		}()
 	})

@@ -75,6 +75,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   function-calling example uses that default.
 - The SambaNova LLM service defaults to `gemma-4-31B-it`, since SambaNova
   retired `Meta-Llama-3.3-70B-Instruct`.
+- The ElevenLabs examples no longer fall back to the Alice and Roger voices,
+  which ElevenLabs retires on December 31, 2026 and which accounts created
+  after March 2026 cannot use. They use Alicia and Darian, ElevenLabs' listed
+  replacements.
 
 ### Fixed
 

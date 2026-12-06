@@ -64,7 +64,7 @@ func elevenLabsVoice() string {
 	if v := os.Getenv("ELEVENLABS_VOICE_ID"); v != "" {
 		return v
 	}
-	return "Xb7hH8MSUJpSbSDYk0k2"
+	return "BFd5oBc2DDna33pSi4Gf"
 }
 
 // tools describes the functions to the LLM, each carrying its own handler.
