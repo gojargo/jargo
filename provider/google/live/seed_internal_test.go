@@ -129,6 +129,31 @@ func TestA25SeedEndsOnAUserTurnAndTheFirstTurnCompletesIt(t *testing.T) {
 	}
 }
 
+// Text input completes the turn of a 2.5 session seeded without being asked to
+// answer, so the user's next spoken turn sends no explicit completion, which
+// would race with their audio.
+func TestA25FirstTurnCompletedByTextSendsNoExplicitCompletion(t *testing.T) {
+	t.Parallel()
+	srv := newRecordingSession(t)
+	no := false
+	s := startedServiceBuilt(t, New(Config{
+		APIKey: "k", BaseURL: wsURL(srv), Model: "gemini-2.5-flash-native-audio-preview",
+		InferenceOnContextInitialization: &no,
+	}))
+	convo := greeting()
+	convo.AddAssistantMessage("Hello!")
+	s.handleContext(t.Context(), convo, processor.Downstream)
+	settle()
+
+	s.sendUserText(t.Context(), "What's on the menu?")
+	s.handleUserStoppedSpeaking(t.Context())
+	settle()
+
+	if n := len(srv.clientContents()); n != 1 {
+		t.Errorf("sent %d client contents, want only the seed", n)
+	}
+}
+
 // An empty first conversation with an instruction configured is not seeded:
 // converting it against the instruction finds content (the instruction itself,
 // put in as a user turn when there is no other text), so the instruction is not

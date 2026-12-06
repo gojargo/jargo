@@ -50,6 +50,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Gemini Live on a 2.5 model no longer fails with a 1007 error on the first
+  spoken turn after text input.** A session seeded without being asked to
+  answer completes its first turn on the user's first input, and text input
+  now counts: the explicit completion sent when the user stops speaking would
+  race with their audio.
 - **AssemblyAI TTS no longer goes silent after an interruption when the server
   skips flush IDs after a `Cancel`.** Audio and `FlushDone` frames are dropped
   until each `Cancel` is acknowledged, and the requests sent since take their
