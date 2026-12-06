@@ -46,6 +46,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **An MCP tool whose schema has `$defs` reaches the model whole.** Only a
+  tool's properties and required arguments are advertised, so its `$defs`
+  were dropped and each `$ref` into them pointed at nothing, which Gemini
+  rejects. The definitions are now inlined; where a definition refers to
+  itself any value is accepted, with a warning, and a tool whose inlined schema
+  would exceed 100,000 objects and arrays is skipped. A tool that fails to read
+  is now logged rather than skipped silently.
 - **An MCP tool's output filter owns the output of a successful call.** A
   filter returning the empty string used to be replaced with `Sorry, could not
   call the MCP tool`; its output now reaches the model as is. A failed call

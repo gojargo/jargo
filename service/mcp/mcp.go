@@ -14,6 +14,7 @@ import (
 	"maps"
 	"net"
 	"os/exec"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -279,8 +280,9 @@ func (c *Client) Tools(ctx context.Context) ([]frames.Tool, error) {
 		if c.filter != nil && !c.filter[t.Name] {
 			continue
 		}
-		schema, err := toolParameters(t.InputSchema, c.fixed[t.Name])
+		schema, err := toolParameters(t.Name, t.InputSchema, c.fixed[t.Name])
 		if err != nil {
+			slog.Error("failed to read an MCP tool", "tool", t.Name, "err", err)
 			continue
 		}
 		tools = append(tools, frames.Tool{
@@ -324,8 +326,10 @@ func (c *Client) warnUnknownFixedArguments(advertised map[string]bool) {
 
 // toolParameters is the parameters the model is given for a tool: the object
 // the server describes, as its properties and the ones it requires. A fixed
-// argument is injected on every call, so it is hidden from the model.
-func toolParameters(inputSchema any, fixed map[string]any) (json.RawMessage, error) {
+// argument is injected on every call, so it is hidden from the model. The
+// schema's $defs do not reach the model, so the references into them are
+// inlined.
+func toolParameters(name string, inputSchema any, fixed map[string]any) (json.RawMessage, error) {
 	raw, err := json.Marshal(inputSchema)
 	if err != nil {
 		return nil, err
@@ -333,6 +337,7 @@ func toolParameters(inputSchema any, fixed map[string]any) (json.RawMessage, err
 	var doc struct {
 		Properties map[string]any `json:"properties"`
 		Required   []string       `json:"required"`
+		Defs       map[string]any `json:"$defs"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, err
@@ -349,11 +354,104 @@ func toolParameters(inputSchema any, fixed map[string]any) (json.RawMessage, err
 			required = append(required, name)
 		}
 	}
+	var inlined any = properties
+	if len(doc.Defs) > 0 {
+		recursive := map[string]bool{}
+		if inlined, err = inlineDefs(properties, doc.Defs, recursive); err != nil {
+			return nil, err
+		}
+		if len(recursive) > 0 {
+			slog.Warn("an MCP tool has a recursive schema; any value is accepted where it recurses",
+				"tool", name, "refs", strings.Join(slices.Sorted(maps.Keys(recursive)), ", "))
+		}
+	}
 	return json.Marshal(map[string]any{
 		"type":       "object",
-		"properties": properties,
+		"properties": inlined,
 		"required":   required,
 	})
+}
+
+// maxInlinedSchemaNodes bounds the objects and arrays a tool's schema may have
+// once inlined, as each reference gets its own copy of its definition.
+const maxInlinedSchemaNodes = 100_000
+
+// defsRefPrefix starts a reference to one of a schema's $defs.
+const defsRefPrefix = "#/$defs/"
+
+// inlineDefs replaces each #/$defs/<name> reference in a tool schema with its
+// definition.
+//
+// Only the properties and required of a tool's input schema reach the LLM, so
+// its $defs are dropped and a reference into them would point at nothing. A
+// reference back into a definition being expanded (a recursive model) keeps
+// only the keywords beside it, so it accepts any value; recursive collects
+// those references.
+//
+// It returns a copy of the schema, or an error when the copy would exceed
+// maxInlinedSchemaNodes objects and arrays.
+func inlineDefs(schema any, defs map[string]any, recursive map[string]bool) (any, error) {
+	nodes := 0
+	var inline func(node any, expanding []string) (any, error)
+	inline = func(node any, expanding []string) (any, error) {
+		switch n := node.(type) {
+		case []any:
+			if nodes++; nodes > maxInlinedSchemaNodes {
+				return nil, fmt.Errorf("inlining exceeds %d schema nodes", maxInlinedSchemaNodes)
+			}
+			out := make([]any, len(n))
+			for i, item := range n {
+				v, err := inline(item, expanding)
+				if err != nil {
+					return nil, err
+				}
+				out[i] = v
+			}
+			return out, nil
+		case map[string]any:
+			if nodes++; nodes > maxInlinedSchemaNodes {
+				return nil, fmt.Errorf("inlining exceeds %d schema nodes", maxInlinedSchemaNodes)
+			}
+			if ref, ok := n["$ref"].(string); ok && strings.HasPrefix(ref, defsRefPrefix) {
+				siblings := make(map[string]any, len(n))
+				for k, v := range n {
+					if k == "$ref" {
+						continue
+					}
+					inlined, err := inline(v, expanding)
+					if err != nil {
+						return nil, err
+					}
+					siblings[k] = inlined
+				}
+				if slices.Contains(expanding, ref) {
+					recursive[ref] = true
+					return siblings, nil
+				}
+				if target, ok := defs[strings.TrimPrefix(ref, defsRefPrefix)].(map[string]any); ok {
+					expanded, err := inline(target, append(slices.Clip(expanding), ref))
+					if err != nil {
+						return nil, err
+					}
+					out := expanded.(map[string]any)
+					maps.Copy(out, siblings)
+					return out, nil
+				}
+			}
+			out := make(map[string]any, len(n))
+			for k, v := range n {
+				inlined, err := inline(v, expanding)
+				if err != nil {
+					return nil, err
+				}
+				out[k] = inlined
+			}
+			return out, nil
+		default:
+			return node, nil
+		}
+	}
+	return inline(schema, nil)
 }
 
 // Register lists the server's tools, adds them to convo, and registers a handler
