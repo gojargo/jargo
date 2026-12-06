@@ -41,6 +41,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`text.StripMarkdown` strips Markdown inside a blockquote.** A list bullet,
   header or rule after a `>` marker is removed (`"> - item"` became
   `"- item"`), and so is every marker of a nested quote (`"> > text"`).
+- **Sentence splitting resolves BCP 47 language codes.** The internal
+  segmenter matches codes case-insensitively, accepts `_` for `-`, ignores
+  surrounding whitespace and drops subtags one at a time ("de-CH-1996" uses
+  the German rules) before falling back to English.
 - **Turkish sentence splitting.** Turkish has its own rules instead of the
   English fallback: an ordinal ("3. taksit", "15. yüzyıl") and abbreviations
   such as "Cad.", "No.", "Prof." and "Doç." no longer end a sentence, and a
