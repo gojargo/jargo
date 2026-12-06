@@ -116,6 +116,10 @@ func TestServiceLanguage(t *testing.T) {
 		language.French:    "fr",
 		language.EnglishUS: "en",
 		language.ChineseHK: "zh-hk",
+		// The languages Qwen3-TTS adds.
+		language.German:  "de",
+		language.Korean:  "ko",
+		language.Russian: "ru",
 	} {
 		if got := s.ServiceLanguage(in); got != want {
 			t.Errorf("ServiceLanguage(%q) = %q, want %q", in, got, want)

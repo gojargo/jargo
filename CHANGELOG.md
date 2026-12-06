@@ -65,6 +65,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   effort OpenAI documents, for `gpt-6.2-astra` and `gpt-6.2-sol`.
 - The Rime HTTP and WebSocket TTS services send `TimeScaleFactor` for every
   model, so a mistv3 request can use the speed control Rime documents for it.
+- The Together TTS service resolves German, Korean and Russian to verified
+  Together language codes, the languages Qwen3-TTS adds.
 
 ### Fixed
 
