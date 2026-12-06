@@ -240,6 +240,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Gladia accepts; `mymr` was rejected when the session was initialized. It now
   resolves languages through the ones Gladia was verified against, and reports
   a language outside them before sending its base code.
+- The Sarvam WebSocket and HTTP TTS services send pitch, loudness and
+  temperature on both `bulbul:v3` and `bulbul:v4-flash`, which Sarvam documents
+  as supporting all four voice controls; each model used to drop some of them.
 
 ## [1.4.0] - 2026-12-06
 

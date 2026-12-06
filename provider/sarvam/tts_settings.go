@@ -27,11 +27,11 @@ type HTTPTTSSettings struct {
 	EnablePreprocessing settings.Opt[bool] `settings:"enable_preprocessing"`
 	// Pace multiplies the speaking rate.
 	Pace settings.Opt[float64] `settings:"pace"`
-	// Pitch adjusts the voice pitch. Only bulbul:v4-flash and bulbul:v2.
+	// Pitch adjusts the voice pitch.
 	Pitch settings.Opt[float64] `settings:"pitch"`
-	// Loudness multiplies the volume. Only bulbul:v4-flash and bulbul:v2.
+	// Loudness multiplies the volume.
 	Loudness settings.Opt[float64] `settings:"loudness"`
-	// Temperature controls output randomness. Only the v3 variants.
+	// Temperature controls output randomness. Not supported by bulbul:v2.
 	Temperature settings.Opt[float64] `settings:"temperature"`
 	// DictID is the ID of a pronunciation dictionary to apply during
 	// synthesis. Cleared applies none.

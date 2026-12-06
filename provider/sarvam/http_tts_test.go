@@ -97,7 +97,7 @@ func updateHTTPSettings(t *testing.T, s *httpSynthesizer, delta any) settings.Ch
 	return changed
 }
 
-func TestHTTPPayloadCarriesOnlyTheParametersV4FlashSupports(t *testing.T) {
+func TestHTTPPayloadCarriesEveryVoiceControl(t *testing.T) {
 	t.Parallel()
 	f := newHTTPTTSServer(t)
 	pitch, loudness, temperature := 0.3, 1.5, 0.9
@@ -115,8 +115,8 @@ func TestHTTPPayloadCarriesOnlyTheParametersV4FlashSupports(t *testing.T) {
 	if payload["pitch"] != 0.3 || payload["loudness"] != 1.5 {
 		t.Errorf("pitch = %v, loudness = %v, want 0.3 and 1.5", payload["pitch"], payload["loudness"])
 	}
-	if _, present := payload["temperature"]; present {
-		t.Error("temperature was sent to v4-flash")
+	if payload["temperature"] != 0.9 {
+		t.Errorf("temperature = %v, want 0.9", payload["temperature"])
 	}
 }
 
@@ -141,9 +141,6 @@ func TestSwitchingTheHTTPServiceToV4FlashTakesItsCapabilities(t *testing.T) {
 	}
 	if payload["pitch"] != 0.3 {
 		t.Errorf("pitch = %v, want 0.3", payload["pitch"])
-	}
-	if _, present := payload["temperature"]; present {
-		t.Error("temperature was sent to v4-flash")
 	}
 }
 
