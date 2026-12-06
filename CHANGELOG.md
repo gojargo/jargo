@@ -246,6 +246,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The Together STT service resamples its input audio to the 16 kHz Together's
   transcription endpoint takes, so a pipeline running at another rate
   transcribes correctly.
+- The Ollama LLM service's `RunInference` limits the reply to the
+  `MaxTokens` it is given. Ollama ignores `max_completion_tokens`, so the cap
+  is sent as `max_tokens` and `max_completion_tokens` is left off.
 
 ## [1.4.0] - 2026-12-06
 
