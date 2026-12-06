@@ -55,6 +55,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   followed by the rest ("one point two.three").
 - **`text.ExpandNumbers` leaves clock times and ratios whole.** "9:05" and
   "3:1" are no longer read as two numbers ("nine:five").
+- **A decimal written without its leading zero is read as one.**
+  `text.ExpandNumbers`, `text.ExpandPercentages` and `text.ExpandUnits` read
+  ".5" as "zero point five", ".5%" as "zero point five percent" and ".1km" as
+  "0.1 kilometers".
 - **`text.ExpandNumbers` reads a number written with thousand separators as
   words, whatever the digit cutoff.** "5,000 people" reads "five thousand
   people" instead of "5 0 0 0 people"; "5000" is still read digit by digit

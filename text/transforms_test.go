@@ -727,6 +727,18 @@ func TestExpandPercentagesReadsTheFractionDigitByDigitWithTrailingZeros(t *testi
 	})
 }
 
+// ".5%" is "0.5%", not a stray dot in front of "five percent".
+func TestExpandPercentagesDecimalWithoutALeadingZero(t *testing.T) {
+	assertTransform(t, "ExpandPercentages", ExpandPercentages(false), map[string]string{
+		"a .5% fee": "a zero point five percent fee",
+		"up .25 %":  "up zero point two five percent",
+		"-.5%":      "minus zero point five percent",
+	})
+	assertTransform(t, "ExpandPercentages", ExpandPercentages(true), map[string]string{
+		".50%": "zero point five zero percent",
+	})
+}
+
 func TestExpandPercentagesReadsThousandsSeparators(t *testing.T) {
 	assertTransform(t, "ExpandPercentages", ExpandPercentages(false), map[string]string{
 		"1,500%":     "one thousand, five hundred percent",
@@ -780,6 +792,15 @@ func TestExpandUnitsExpandsLowercaseUnitsAndTheLiterSymbol(t *testing.T) {
 }
 
 // A unit that cannot be mistaken for a word is expanded with a space before it.
+// ".1km" is "0.1km": a decimal, so the unit takes the plural.
+func TestExpandUnitsDecimalWithoutALeadingZero(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"only .1km left": "only 0.1 kilometers left",
+		".5 kg of flour": "0.5 kilograms of flour",
+		"-.5°C":          "minus 0.5 degrees Celsius",
+	})
+}
+
 func TestExpandUnitsAllowsASpaceBeforeAnUnambiguousUnit(t *testing.T) {
 	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
 		"5 km away":          "5 kilometers away",
@@ -1064,6 +1085,19 @@ func TestExpandNumbersLeavesAClockTimeAlone(t *testing.T) {
 		"It ran for 1:30:45":            "It ran for 1:30:45",
 		"Mix it 3:1 with water":         "Mix it 3:1 with water",
 		"Step 1: open 2 files":          "Step one: open two files",
+	})
+}
+
+// ".5" is "0.5": the fraction is read as a decimal, not left behind a stray
+// dot.
+func TestExpandNumbersDecimalWithoutALeadingZero(t *testing.T) {
+	assertTransform(t, "ExpandNumbers", ExpandNumbers(2025), map[string]string{
+		"a .5 chance":   "a zero point five chance",
+		"a rate of .25": "a rate of zero point two five",
+		"(.75)":         "(zero point seven five)",
+		"-.5":           "minus zero point five",
+		// A dotted sequence is still left whole.
+		"version 1.2.3": "version 1.2.3",
 	})
 }
 
@@ -1361,6 +1395,7 @@ func TestUnitsAndNumbersComposition(t *testing.T) {
 		"2.0km left":     "two point zero kilometers left",
 		"1.5km left":     "one point five kilometers left",
 		"1.0hz tone":     "one point zero hertz tone",
+		".1km left":      "zero point one kilometers left",
 	}
 	for _, f := range []*VoiceFormatter{alone, full} {
 		for in, want := range cases {

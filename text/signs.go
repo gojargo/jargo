@@ -26,6 +26,36 @@ func sayMinus(text string, amountStart func(r rune) bool) string {
 	})
 }
 
+// insertMissingZeros writes the missing leading zero of each decimal such as
+// ".5", so a transform reads it like any other ("0.5"). amountEnd reports
+// whether what follows the decimal's digits, ending at byte offset i, is what
+// the transform reads. The dot must not follow a word character or another
+// dot, so the end of a dotted sequence ("1.2.3", "v1.5") or an ellipsis
+// ("...5") is not a decimal.
+func insertMissingZeros(text string, amountEnd func(text string, i int) bool) string {
+	var b strings.Builder
+	last, inserted := 0, false
+	for i := 0; i+1 < len(text); i++ {
+		if text[i] != '.' || !isDigit(text[i+1]) {
+			continue
+		}
+		if r, _ := utf8.DecodeLastRuneInString(text[:i]); i > 0 && (isWordRune(r) || r == '.') {
+			continue
+		}
+		if !amountEnd(text, digitRunEnd(text, i+1)) {
+			continue
+		}
+		b.WriteString(text[last:i])
+		b.WriteByte('0')
+		last, inserted = i, true
+	}
+	if !inserted {
+		return text
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
 // replaceSigns replaces with "minus " each minus sign in text that isMinus
 // accepts, given the text and the sign's byte offset. Every check reads the
 // text as it was given.

@@ -1028,6 +1028,10 @@ func ExpandPercentages(readTrailingZeros bool) Transform {
 		return floatToWords(value) + " percent"
 	}
 	return func(text string) string {
+		text = insertMissingZeros(text, func(text string, i int) bool {
+			j := skipPySpaces(text, i)
+			return j < len(text) && text[j] == '%'
+		})
 		text = sayPercentRanges(text)
 		text = replaceSigns(text, func(text string, i int) bool {
 			// A hyphen joined to a preceding word or number is not a minus.
@@ -1111,12 +1115,17 @@ func matchNumber(text string, p int) (numberMatch, bool) {
 //
 // Decimals are read as the whole part followed by their fractional digits, one
 // at a time, so every written digit is spoken ("1.0" → "one point zero"). A
-// minus sign touching a number is read, "-5" → "minus five"; a hyphen between
-// numbers ("5-10", "COVID-19") is kept. A dotted sequence such as a version
-// ("1.2.3") or an IP address, and a clock time ("9:05") or ratio ("3:1"), are
-// left whole.
+// decimal written without its leading zero reads as if it had one (".5" →
+// "zero point five"). A minus sign touching a number is read, "-5" → "minus
+// five"; a hyphen between numbers ("5-10", "COVID-19") is kept. A dotted
+// sequence such as a version ("1.2.3") or an IP address, and a clock time
+// ("9:05") or ratio ("3:1"), are left whole.
 func ExpandNumbers(digitCutoff int) Transform {
 	return func(text string) string {
+		text = insertMissingZeros(text, func(text string, i int) bool {
+			return !wordRuneAt(text, i) && !dotDigitAt(text, i) &&
+				!(i+1 < len(text) && text[i] == ':' && isDigit(text[i+1]))
+		})
 		text = sayMinus(text, startsNumber)
 		return replaceNumbers(text, func(m numberMatch) string {
 			wholeStr := strings.ReplaceAll(m.whole, ",", "")
@@ -1318,6 +1327,9 @@ func ExpandUnits(text string) string {
 		}
 		return g[1] + " " + forms.plural
 	}
+	text = insertMissingZeros(text, func(text string, i int) bool {
+		return len(attachedUnitEnds(text, i)) > 0
+	})
 	text = sayUnitRanges(text)
 	// Like a negative percentage, a "+/-" tolerance is not a minus sign.
 	text = replaceSigns(text, func(text string, i int) bool {
