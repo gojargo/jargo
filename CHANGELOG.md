@@ -39,6 +39,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A segmented STT service drops the audio it receives while muted.** It
+  used to keep buffering through an `STTMuteFrame`, so a turn spoken entirely
+  while muted was still transcribed. Muting outside a segment also drops the
+  audio kept from before speech, a turn left with no audio is not sent as its
+  trailing silence alone, and the transcript before it stays finalized.
+  `audio.SpeechSegmentBuffer` gains `Speaking`.
 - **Cartesia TTS records Thai as it was written.** Cartesia timestamps Thai one
   character at a time, as it does Chinese and Japanese, so each vowel, tone
   mark and punctuation mark now joins the character before it, and the

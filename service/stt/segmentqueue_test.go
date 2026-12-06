@@ -323,3 +323,110 @@ func TestASegmentIsResampledToTheSegmentSampleRate(t *testing.T) {
 		}
 	})
 }
+
+// markedAudio is audio whose every 16-bit sample is sample, to tell the phases
+// apart.
+func markedAudio(sample byte) *frames.InputAudioRawFrame {
+	return frames.NewInputAudioRawFrame(bytes.Repeat([]byte{sample, 0}, 160), 16000, 1)
+}
+
+func mutedTurn() []frames.Frame {
+	return []frames.Frame{
+		frames.NewSTTMuteFrame(true),
+		frames.NewVADUserStartedSpeakingFrame(0, time.Time{}),
+		markedAudio(3),
+		frames.NewVADUserStoppedSpeakingFrame(0, time.Time{}),
+	}
+}
+
+// Audio received while the service is muted is not transcribed, and neither is
+// the audio from before speech that a muted turn would open with.
+func TestAudioReceivedWhileMutedIsNotTranscribed(t *testing.T) {
+	cases := []struct {
+		name     string
+		frames   []frames.Frame
+		expected [][]byte
+	}{
+		{"turn spoken while muted", mutedTurn(), nil},
+		{"mute in the middle of a segment", []frames.Frame{
+			frames.NewVADUserStartedSpeakingFrame(0, time.Time{}),
+			markedAudio(2),
+			frames.NewSTTMuteFrame(true),
+			markedAudio(3),
+			frames.NewSTTMuteFrame(false),
+			markedAudio(4),
+			frames.NewVADUserStoppedSpeakingFrame(0, time.Time{}),
+		}, [][]byte{{2, 4}}},
+		{"audio before a muted turn", append([]frames.Frame{markedAudio(1)}, mutedTurn()...), nil},
+		{"unmuted before speech", []frames.Frame{
+			markedAudio(1),
+			frames.NewSTTMuteFrame(true),
+			markedAudio(3),
+			frames.NewSTTMuteFrame(false),
+			markedAudio(4),
+			frames.NewVADUserStartedSpeakingFrame(0, time.Time{}),
+			markedAudio(2),
+			frames.NewVADUserStoppedSpeakingFrame(0, time.Time{}),
+		}, [][]byte{{4, 2}}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tr := &slowTranscriber{}
+				svc := stt.NewSegment("FakeSegmentSTT", tr, 16000)
+				svc.SetTrailingSilence(0)
+
+				runSegments(t, svc, c.frames)
+
+				var want [][]byte
+				for _, segment := range c.expected {
+					var pcm []byte
+					for _, sample := range segment {
+						pcm = append(pcm, markedAudio(sample).Audio...)
+					}
+					want = append(want, pcm)
+				}
+				tr.mu.Lock()
+				defer tr.mu.Unlock()
+				if len(tr.got) != len(want) {
+					t.Fatalf("transcribed %d segments, want %d", len(tr.got), len(want))
+				}
+				for i := range want {
+					if !bytes.Equal(tr.got[i], want[i]) {
+						t.Errorf("segment %d differs from the audio received unmuted", i)
+					}
+				}
+			})
+		})
+	}
+}
+
+// A turn spoken while muted is not sent as its trailing silence alone.
+func TestAMutedTurnIsNotSentAsTrailingSilence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr := &slowTranscriber{}
+		runSegments(t, stt.NewSegment("FakeSegmentSTT", tr, 16000), mutedTurn())
+
+		tr.mu.Lock()
+		defer tr.mu.Unlock()
+		if len(tr.got) != 0 {
+			t.Fatalf("transcribed %d segments, want none", len(tr.got))
+		}
+	})
+}
+
+// A muted turn queues no segment, so the transcript before it, still being
+// transcribed when the muted turn ends, is still the latest.
+func TestAMutedTurnLeavesTheTranscriptBeforeItFinalized(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := stt.NewSegment("FakeSegmentSTT", &slowTranscriber{delay: 200 * time.Millisecond}, 16000)
+		svc.SetTrailingSilence(0)
+
+		got := finalizedOf(t, svc, func(task *pipeline.Worker) {
+			queueAll(task, append(segmentFrames([]byte{1, 2, 3, 4}), mutedTurn()...))
+		})
+		if fmt.Sprint(got) != "[true]" {
+			t.Fatalf("finalized = %v, want [true]", got)
+		}
+	})
+}

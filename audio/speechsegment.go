@@ -64,6 +64,9 @@ func (b *SpeechSegmentBuffer) Append(pcm []byte) {
 	}
 }
 
+// Speaking reports whether a segment is under way, between Start and Stop.
+func (b *SpeechSegmentBuffer) Speaking() bool { return b.speaking }
+
 // Start starts a segment, with the audio kept from before it.
 func (b *SpeechSegmentBuffer) Start() { b.speaking = true }
 
