@@ -446,3 +446,16 @@ func TestTheSynthesizerIsToldTheResolvedRate(t *testing.T) {
 		}
 	})
 }
+
+// TestARateIsKnownBeforeThePipelineIsSetUp checks a Synthesizer driven outside
+// a pipeline has a rate to ask its provider for: the configured one, or the
+// pipeline's default output rate.
+func TestARateIsKnownBeforeThePipelineIsSetUp(t *testing.T) {
+	unset, configured := tts.NewOutputRate(0), tts.NewOutputRate(16000)
+	if got := unset.Rate(); got != frames.DefaultAudioOutSampleRate {
+		t.Errorf("Rate() = %d, want the default %d", got, frames.DefaultAudioOutSampleRate)
+	}
+	if got := configured.Rate(); got != 16000 {
+		t.Errorf("Rate() = %d, want the configured 16000", got)
+	}
+}

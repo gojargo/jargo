@@ -250,12 +250,18 @@ func (r *OutputRate) SampleRate() int { return r.configured }
 func (r *OutputRate) SetSampleRate(rate int) { r.resolved = rate }
 
 // Rate is the rate the service's audio goes out at: the resolved rate once the
-// pipeline is set up, the configured one until then.
+// pipeline is set up. Until then, as for a Synthesizer driven outside a
+// pipeline, it is the configured rate, or the pipeline's default output rate
+// when none was configured.
 func (r *OutputRate) Rate() int {
-	if r.resolved > 0 {
+	switch {
+	case r.resolved > 0:
 		return r.resolved
+	case r.configured > 0:
+		return r.configured
+	default:
+		return frames.DefaultAudioOutSampleRate
 	}
-	return r.configured
 }
 
 // Base is the shared TTS processor. It aggregates text into sentences,
