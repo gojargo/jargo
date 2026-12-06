@@ -350,6 +350,9 @@ type connector struct {
 	// svc is the service this connector drives, for reporting an error Soniox
 	// sends in a session. It is nil for a connector built outside NewSTT.
 	svc *stt.StreamService
+	// dial, when set, opens connections in place of the configuration's
+	// dialer, for a test to hand the connector a connection of its own.
+	dial func(ctx context.Context, url string) (streamConn, error)
 
 	mu sync.Mutex
 	// current is the session open, which agent text is sent on, or nil
@@ -451,6 +454,9 @@ func (c *connector) session() *stream {
 
 // connectTo opens a connection to a Soniox URL, authenticated with the API key.
 func (c *connector) connectTo(ctx context.Context, url string) (streamConn, error) {
+	if c.dial != nil {
+		return c.dial(ctx, url)
+	}
 	conn, err := c.cfg.Websocket.Dial(ctx, url, authHeader(c.cfg.APIKey), readLimit)
 	if err != nil {
 		return nil, err
