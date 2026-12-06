@@ -424,6 +424,24 @@ func TestExpandCurrencyReadsTheWholeAmount(t *testing.T) {
 
 // A scale word after the amount multiplies all of it, so the fraction is part
 // of the number rather than cents, and the unit is plural.
+// A price under one cent has no whole cents, so it is read digit by digit
+// rather than as "zero dollars". Per-minute and per-token rates look like this.
+func TestExpandCurrencyDoesNotReadASubCentAmountAsZero(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"Calls are $0.0085 per minute": "Calls are zero point zero zero eight five dollars per minute",
+		"$0.005":                       "zero point zero zero five dollars",
+		"€0.001":                       "zero point zero zero one euros",
+		// An amount of a cent or more keeps the cent reading, and zero stays zero.
+		"$0.015": "zero dollars and one cent",
+		"$0.000": "zero dollars",
+		// Longer fractions and trailing zeros follow the scaled-amount reading.
+		"$0.00849": "zero point zero zero eight four nine dollars",
+		"$0.0050":  "zero point zero zero five dollars",
+		// The same holds with a whole part: the sub-cent remainder is not dropped.
+		"$1.005": "one point zero zero five dollars",
+	})
+}
+
 func TestExpandCurrencyReadsAScaleWordAfterTheAmount(t *testing.T) {
 	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
 		"Revenue hit $2.5 billion last year": "Revenue hit two point five billion dollars last year",

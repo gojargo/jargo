@@ -652,18 +652,10 @@ func spokenCurrency(m currencyMatch, original string) string {
 		return original
 	}
 	if m.scale != "" {
-		// The fraction belongs to the scaled number, and the unit is always
-		// plural. "$2.50 million" is two and a half million, so a trailing
-		// zero in the written fraction is not a digit to read out.
-		number := cardinal(whole)
-		if fraction := strings.TrimRight(m.frac, "0"); fraction != "" {
-			digits := make([]string, len(fraction))
-			for i := range fraction {
-				digits[i] = onesWords[fraction[i]-'0']
-			}
-			number += " point " + strings.Join(digits, " ")
-		}
-		return number + " " + m.scale + " " + cur.plural
+		// "$2.5 billion" and "$2.5bn" read "two point five billion dollars":
+		// the fraction belongs to the scaled number, and the unit is always
+		// plural.
+		return spellDecimal(whole, m.frac) + " " + m.scale + " " + cur.plural
 	}
 	result := amountWords(whole, cur.singular, cur.plural)
 	if m.frac != "" && cur.centSingular != "" {
@@ -672,9 +664,28 @@ func spokenCurrency(m currencyMatch, original string) string {
 		cents, _ := strconv.ParseInt(padRight(truncate(m.frac, 2), 2, '0'), 10, 64)
 		if cents > 0 {
 			result += " and " + amountWords(cents, cur.centSingular, cur.centPlural)
+		} else if strings.Trim(m.frac, "0") != "" {
+			// No whole cents but a non-zero fraction ("$0.0085"): "zero
+			// dollars" would misstate the price, so read the amount as a
+			// decimal.
+			return spellDecimal(whole, m.frac) + " " + cur.plural
 		}
 	}
 	return result
+}
+
+// spellDecimal spells whole and the digits of frac ("2", "50" is "two point
+// five"). Trailing zeros in frac are not read out.
+func spellDecimal(whole int64, frac string) string {
+	number := cardinal(whole)
+	if fraction := strings.TrimRight(frac, "0"); fraction != "" {
+		digits := make([]string, len(fraction))
+		for i := range fraction {
+			digits[i] = onesWords[fraction[i]-'0']
+		}
+		number += " point " + strings.Join(digits, " ")
+	}
+	return number
 }
 
 // matchCurrency matches a currency amount starting at byte offset i: a symbol,

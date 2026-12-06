@@ -43,6 +43,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   followed by the rest ("one point two.three").
 - **`text.ExpandCurrency` reads Indian lakh/crore digit grouping as one
   amount:** "₹1,00,000" reads "one hundred thousand rupees".
+- **`text.ExpandCurrency` reads an amount below one cent as a decimal.**
+  "$0.0085" reads "zero point zero zero eight five dollars" instead of "zero
+  dollars", and "$1.005" no longer drops its remainder.
 
 ## [1.4.0] - 2026-12-06
 
