@@ -183,6 +183,27 @@ func TestStripMarkdownRemovesHorizontalRules(t *testing.T) {
 	})
 }
 
+func TestStripMarkdownBlockquoteMarkers(t *testing.T) {
+	assertStripMarkdown(t, StripMarkdown, map[string]string{
+		"> A quote.":                 "A quote.",
+		"> **Note:** a quote.":       "Note: a quote.",
+		"> - item one\n> - item two": "item one\nitem two",
+		"> # Heading":                "Heading",
+		"> > Nested quote.":          "Nested quote.",
+		">> Nested quote.":           "Nested quote.",
+		"> 1. First":                 "1. First",
+	})
+}
+
+func TestStripMarkdownBlockquoteMarkerEdgeCases(t *testing.T) {
+	assertStripMarkdown(t, StripMarkdown, map[string]string{
+		"> a\n>\n> b": "a\n\nb",
+		"> a\r\n> b":  "a\r\nb",
+		"a > b":       "a > b",
+		"5 >= 3":      "5 >= 3",
+	})
+}
+
 func TestEmailToSpeech(t *testing.T) {
 	got := EmailToSpeech("Contact user_1@example.com today")
 	want := "Contact user underscore 1 at example dot com today"

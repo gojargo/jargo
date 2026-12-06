@@ -59,7 +59,7 @@ var (
 	mdBoldU      = regexp.MustCompile(`_{2}(.+?)_{2}`)
 	mdItalicU    = regexp.MustCompile(`\b_(.+?)_\b`)
 	mdHeader     = regexp.MustCompile(`(?m)^#{1,6}\s+`)
-	mdQuote      = regexp.MustCompile(`(?m)^>\s?`)
+	mdQuote      = regexp.MustCompile(`(?m)^(?:>[ \t]?)+`)
 )
 
 // mdStar stands in for an asterisk that is content rather than emphasis while
@@ -108,6 +108,9 @@ func stripMarkdown(text string, stripURLs bool) string {
 	if stripURLs {
 		text = mdLink.ReplaceAllString(text, "$1")
 	}
+	// Blockquote markers, nested ones included, before the line-start rules
+	// below so a bullet, header or rule inside a quote is still recognized.
+	text = mdQuote.ReplaceAllString(text, "")
 	text = stripStrikethrough(text)
 	// Horizontal rules (---, ***, * * *) go before list bullets, so a spaced
 	// one is not taken for an item.
@@ -122,7 +125,6 @@ func stripMarkdown(text string, stripURLs bool) string {
 	text = stripItalic(text)
 	text = mdItalicU.ReplaceAllString(text, "$1")
 	text = mdHeader.ReplaceAllString(text, "")
-	text = mdQuote.ReplaceAllString(text, "")
 	text = strings.ReplaceAll(text, mdStar, "*")
 	return replaceAllSubmatch(mdCodeRef, text, func(g []string) string {
 		if i, err := strconv.Atoi(g[1]); err == nil && i < len(codes) {

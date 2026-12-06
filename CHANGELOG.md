@@ -18,6 +18,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`text.ExpandUnits` reads a rate with spaces around the slash.** "100 km /
   h" reads "100 kilometers per hour", like "100 km/h".
 - **`text.ExpandUnits` expands `lbs`:** "10 lbs" reads "10 pounds".
+- **`text.StripMarkdown` strips Markdown inside a blockquote.** A list bullet,
+  header or rule after a `>` marker is removed (`"> - item"` became
+  `"- item"`), and so is every marker of a nested quote (`"> > text"`).
 
 ## [1.4.0] - 2026-12-06
 
