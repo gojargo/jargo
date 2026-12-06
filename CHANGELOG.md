@@ -106,7 +106,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   WebSocket, Flux and Flux HTTP), ElevenLabs (HTTP, realtime and dialogue),
   Google (Cloud Text-to-Speech over REST and streaming, and Gemini TTS, whose
   warning about a rate other than 24 kHz on Cloud Text-to-Speech now names the
-  rate the service resolved).
+  rate the service resolved), Groq (which gains SampleRate; Groq's 48 kHz audio
+  is resampled to it).
 
 ### Fixed
 

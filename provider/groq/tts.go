@@ -46,6 +46,9 @@ type TTSConfig struct {
 	// Speed multiplies the speaking rate; nil uses 1.0. It seeds the speed
 	// setting.
 	Speed *float64
+	// SampleRate is the rate the audio is emitted at; 0 uses the pipeline's
+	// output rate. Groq streams 48 kHz audio, which is resampled to it.
+	SampleRate int
 	// Settings overrides the starting settings, field by field: a field it
 	// does not give keeps its value. It wins over the fields above.
 	Settings *TTSSettings
@@ -60,7 +63,8 @@ type TTSService struct {
 }
 
 // NewTTS builds a Groq TTS service. Groq streams 48 kHz WAV; the service strips
-// the container and emits raw 16-bit mono PCM downstream.
+// the container and emits raw 16-bit mono PCM downstream, resampled to the
+// service's rate.
 func NewTTS(cfg TTSConfig) *TTSService {
 	s := &TTSService{}
 	s.Base = buildTTS(cfg, tts.WithSelf(s))
@@ -97,8 +101,9 @@ type ttsSynthesizer struct {
 	live *TTSSettings
 }
 
-// SampleRate reports Groq's fixed PCM output rate.
-func (s *ttsSynthesizer) SampleRate() int { return ttsSampleRate }
+// SampleRate reports the configured output rate, 0 for the pipeline's. The
+// audio comes at Groq's 48 kHz, and the base resamples it to the service's rate.
+func (s *ttsSynthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // AwaitsIO reports that every request the synthesizer makes goes through an
 // awaiting client, so the service calls it on the session's loop,
@@ -107,7 +112,7 @@ func (s *ttsSynthesizer) AwaitsIO() bool { return true }
 
 // Synthesize requests speech for text and streams the decoded PCM downstream.
 func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	emit := ttsstream.PCMYielder(yield, s.SampleRate())
+	emit := ttsstream.PCMYielder(yield, ttsSampleRate)
 	payload := map[string]any{
 		"input":           text,
 		"response_format": "wav",
