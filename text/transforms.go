@@ -864,8 +864,60 @@ func ExpandPercentages(text string) string {
 // Numbers
 //
 
-//nolint:gochecknoglobals // compiled once, immutable
-var numberRE = regexp.MustCompile(`\b(\d{1,3}(?:,\d{3})*|\d+)(?:\.(\d+))?\b`)
+// numberMatch is one number found in the text: its whole and fractional digits
+// as written, and the byte offsets it spans.
+type numberMatch struct {
+	start, end  int
+	whole, frac string
+}
+
+// findNumbers finds the integers and decimals in text, with optional thousand
+// separators, in order and without overlap. A dotted sequence such as a
+// version ("1.2.3") or an IP address is not a decimal, so no part of it
+// matches. A number starts and ends a word.
+func findNumbers(text string) []numberMatch {
+	var found []numberMatch
+	for i := 0; i < len(text); {
+		if m, ok := matchNumber(text, i); ok {
+			found = append(found, m)
+			i = m.end
+			continue
+		}
+		_, size := utf8.DecodeRuneInString(text[i:])
+		i += size
+	}
+	return found
+}
+
+// matchNumber matches a number starting at byte offset p. Where it can be read
+// more than one way, the readings are tried in a fixed order (longer before
+// shorter, a fraction before none) and the first that ends the word, and is
+// not followed by a dot and a digit, wins.
+func matchNumber(text string, p int) (numberMatch, bool) {
+	if p >= len(text) || !isDigit(text[p]) {
+		return numberMatch{}, false
+	}
+	if r, _ := utf8.DecodeLastRuneInString(text[:p]); p > 0 && isWordRune(r) {
+		return numberMatch{}, false
+	}
+	if p >= 2 && text[p-1] == '.' && isDigit(text[p-2]) {
+		return numberMatch{}, false
+	}
+	ends := func(end int) bool { return !wordRuneAt(text, end) && !dotDigitAt(text, end) }
+	for _, wholeEnd := range currencyWholeEnds(text, p) {
+		if dotDigitAt(text, wholeEnd) {
+			for fracEnd := digitRunEnd(text, wholeEnd+1); fracEnd > wholeEnd+1; fracEnd-- {
+				if ends(fracEnd) {
+					return numberMatch{p, fracEnd, text[p:wholeEnd], text[wholeEnd+1 : fracEnd]}, true
+				}
+			}
+		}
+		if ends(wholeEnd) {
+			return numberMatch{p, wholeEnd, text[p:wholeEnd], ""}, true
+		}
+	}
+	return numberMatch{}, false
+}
 
 // ExpandNumbers returns a transform that expands numbers into spoken form. A
 // number whose whole part exceeds digitCutoff is read digit-by-digit ("2026" →
@@ -876,16 +928,17 @@ var numberRE = regexp.MustCompile(`\b(\d{1,3}(?:,\d{3})*|\d+)(?:\.(\d+))?\b`)
 // Decimals are read as the whole part followed by their fractional digits, one
 // at a time, so every written digit is spoken ("1.0" → "one point zero"). A
 // minus sign touching a number is read, "-5" → "minus five"; a hyphen between
-// numbers ("5-10", "COVID-19") is kept.
+// numbers ("5-10", "COVID-19") is kept. A dotted sequence such as a version
+// ("1.2.3") or an IP address is left whole.
 func ExpandNumbers(digitCutoff int) Transform {
 	return func(text string) string {
 		text = sayMinus(text, startsNumber)
-		return replaceAllSubmatch(numberRE, text, func(g []string) string {
-			wholeStr := strings.ReplaceAll(g[1], ",", "")
-			frac := g[2]
+		return replaceNumbers(text, func(m numberMatch) string {
+			wholeStr := strings.ReplaceAll(m.whole, ",", "")
+			frac := m.frac
 			whole, err := strconv.ParseInt(wholeStr, 10, 64)
 			if err != nil {
-				return g[0]
+				return text[m.start:m.end]
 			}
 			if digitCutoff > 0 && whole > int64(digitCutoff) {
 				out := decimalDigits(wholeStr)
@@ -907,6 +960,23 @@ func ExpandNumbers(digitCutoff int) Transform {
 			return cardinal(whole)
 		})
 	}
+}
+
+// replaceNumbers rewrites every number findNumbers finds with repl.
+func replaceNumbers(text string, repl func(numberMatch) string) string {
+	found := findNumbers(text)
+	if found == nil {
+		return text
+	}
+	var b strings.Builder
+	last := 0
+	for _, m := range found {
+		b.WriteString(text[last:m.start])
+		b.WriteString(repl(m))
+		last = m.end
+	}
+	b.WriteString(text[last:])
+	return b.String()
 }
 
 //

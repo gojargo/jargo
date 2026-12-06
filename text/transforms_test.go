@@ -710,6 +710,16 @@ func TestExpandNumbersCutoffIsInclusive(t *testing.T) {
 	})
 }
 
+// A version or an IP address is not a decimal. Like ExpandCurrency ("$1.2.3"),
+// it is left whole rather than reading "1.2" as a decimal and keeping ".3".
+func TestExpandNumbersLeavesADottedNumberSequenceAlone(t *testing.T) {
+	assertTransform(t, "ExpandNumbers", ExpandNumbers(0), map[string]string{
+		"Update to version 1.2.3 today.": "Update to version 1.2.3 today.",
+		"Connect to 192.168.1.1 now":     "Connect to 192.168.1.1 now",
+		"It costs 3.5.":                  "It costs three point five.",
+	})
+}
+
 func TestReplaceText(t *testing.T) {
 	tr, err := ReplaceText([][2]string{{`\bDr\.`, "Doctor"}, {`\bvs\b`, "versus"}})
 	if err != nil {
