@@ -39,6 +39,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Cartesia TTS records Thai as it was written.** Cartesia timestamps Thai one
+  character at a time, as it does Chinese and Japanese, so each vowel, tone
+  mark and punctuation mark now joins the character before it, and the
+  transcript and word frames keep the spaces between phrases instead of
+  reading one character per word (`ส วั ส ดี`).
 - **A TTS request slower than the stop-frame timeout no longer ends its
   context.** While a provider request is still running, its audio context does
   not go quiet, so a slow first audio (a local model synthesizing a long

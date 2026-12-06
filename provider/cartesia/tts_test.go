@@ -2,9 +2,13 @@ package cartesia
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/tts"
+	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
 )
 
@@ -143,6 +147,125 @@ func TestJapaneseMarksAttachToThePrecedingCharacter(t *testing.T) {
 	}
 	if want := []string{"で", "す。", "歯", "科"}; !slices.Equal(words, want) {
 		t.Errorf("words = %q, want %q", words, want)
+	}
+}
+
+// Cartesia reports Thai one character at a time, one message per word. Each
+// vowel or tone mark and each punctuation mark is a token of its own, and the
+// spaces between phrases are never reported. The batches below are Cartesia's
+// output for these sentences.
+
+// thaiQueuedWords is what the base queues for the batches, merged as it merges
+// them.
+func thaiQueuedWords(t *testing.T, batches [][]string) ([]align.WordTiming, []tts.WordTimingOptions) {
+	t.Helper()
+	s := newSynthesizer(Config{Language: language.Thai})
+	var words []align.WordTiming
+	var opts []tts.WordTimingOptions
+	for _, batch := range batches {
+		got, o := normalizeWordTimings(&wsWordTimings{Words: batch, Start: make([]float64, len(batch))},
+			s.characterTimestampLanguage())
+		if o.PreMergeTokens {
+			got = align.MergePunctTokens(got)
+		}
+		for range got {
+			opts = append(opts, o)
+		}
+		words = append(words, got...)
+	}
+	return words, opts
+}
+
+// thaiSpoken runs the words Cartesia reports for sentence through the
+// sequencer, and returns the words it pushes.
+func thaiSpoken(t *testing.T, sentence string, batches [][]string) []*frames.TTSTextFrame {
+	t.Helper()
+	queued, opts := thaiQueuedWords(t, batches)
+	seq := align.NewAggregatedFrameSequencer("test", false)
+	agg := frames.NewAggregatedTextFrame(sentence, frames.TextTypeSentence)
+	agg.RawText = sentence
+	seq.RegisterSpoken(agg, "ctx1", sentence, true, true, false, "")
+	var out []*frames.TTSTextFrame
+	for i, w := range queued {
+		for _, f := range seq.ProcessWord(w.Word, int64(i+1)*10, "ctx1", opts[i].IncludesInterFrameSpaces) {
+			if tf, ok := f.(*frames.TTSTextFrame); ok {
+				out = append(out, tf)
+			}
+		}
+	}
+	return out
+}
+
+// thaiContextText is the text the words put in the conversation.
+func thaiContextText(words []*frames.TTSTextFrame) string {
+	var parts []ttstext.Part
+	for _, w := range words {
+		if !w.AppendToContext {
+			continue
+		}
+		text := w.RawText
+		if text == "" {
+			text = w.Text
+		}
+		parts = append(parts, ttstext.Part{Text: text, IncludesInterPartSpaces: w.IncludesInterFrameSpaces})
+	}
+	return ttstext.Concatenate(parts)
+}
+
+func thaiJoined(words []*frames.TTSTextFrame) string {
+	var b strings.Builder
+	for _, w := range words {
+		b.WriteString(w.Text)
+	}
+	return b.String()
+}
+
+func TestThaiMarksAttachToThePrecedingCharacter(t *testing.T) {
+	t.Parallel()
+	queued, opts := thaiQueuedWords(t, [][]string{{"ส", "ว", "ั", "ส", "ด", "ี"}, {"ค", "่", "ะ", "!"}})
+	var words []string
+	for _, w := range queued {
+		words = append(words, w.Word)
+	}
+	if want := []string{"ส", "วั", "ส", "ดี", "ค่", "ะ!"}; !slices.Equal(words, want) {
+		t.Errorf("words = %q, want %q", words, want)
+	}
+	for i, o := range opts {
+		if !o.IncludesInterFrameSpaces {
+			t.Errorf("word %d does not carry its own spacing", i)
+		}
+	}
+}
+
+func TestThaiSpacesBetweenPhrasesReachTheTranscript(t *testing.T) {
+	t.Parallel()
+	const sentence = "สวัสดีค่ะ คุณต้องการความช่วยเหลืออะไรคะ"
+	words := thaiSpoken(t, sentence, [][]string{
+		{"ส", "ว", "ั", "ส", "ด", "ี"},
+		{"ค", "่", "ะ"},
+		{"ค", "ุ", "ณ"},
+		{"ต", "้", "อ", "ง", "ก", "า", "ร"},
+		{"ค", "ว", "า", "ม", "ช", "่", "ว", "ย", "เ", "ห", "ล", "ื", "อ"},
+		{"อ", "ะ", "ไ", "ร"},
+		{"ค", "ะ"},
+	})
+	if got := thaiContextText(words); got != sentence {
+		t.Errorf("context text = %q, want %q", got, sentence)
+	}
+	if got := thaiJoined(words); got != sentence {
+		t.Errorf("spoken text = %q, want %q", got, sentence)
+	}
+}
+
+func TestThaiNumbersAndLatinLettersKeepTheirSpaces(t *testing.T) {
+	t.Parallel()
+	const sentence = "ราคา 500 บาท VAT"
+	words := thaiSpoken(t, sentence, [][]string{{"ร", "า", "ค", "า"}, {"500"}, {"บ", "า", "ท"}, {"V", "A", "T"}})
+	if got := thaiContextText(words); got != sentence {
+		t.Errorf("context text = %q, want %q", got, sentence)
+	}
+	if got := thaiJoined(words); got != sentence {
+		t.Errorf("spoken text = %q, want %q", got, sentence)
 	}
 }
 

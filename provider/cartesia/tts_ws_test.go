@@ -758,23 +758,23 @@ func TestRunTTSTimedRequestsTimestamps(t *testing.T) {
 	}
 }
 
-// TestSpacelessLanguage checks which languages are treated as written without
-// spaces between words, which decides whether a reported message is joined into
-// one token.
-func TestSpacelessLanguage(t *testing.T) {
+// TestCharacterTimestampLanguage checks which languages Cartesia timestamps
+// one character at a time, which decides whether a reported message is merged
+// into tokens carrying their own spacing.
+func TestCharacterTimestampLanguage(t *testing.T) {
 	t.Parallel()
-	spaceless := []language.Language{language.Chinese, language.ChineseTW, language.Japanese}
-	for _, l := range spaceless {
+	byCharacter := []language.Language{language.Chinese, language.ChineseTW, language.Japanese, language.Thai}
+	for _, l := range byCharacter {
 		s := newSynthesizer(Config{Language: l})
-		if !s.spacelessLanguage() {
-			t.Errorf("spacelessLanguage(%q) = false, want true", l)
+		if !s.characterTimestampLanguage() {
+			t.Errorf("characterTimestampLanguage(%q) = false, want true", l)
 		}
 	}
 	spaced := []language.Language{language.English, language.Korean, language.French, language.Language("")}
 	for _, l := range spaced {
 		s := newSynthesizer(Config{Language: l})
-		if s.spacelessLanguage() {
-			t.Errorf("spacelessLanguage(%q) = true, want false", l)
+		if s.characterTimestampLanguage() {
+			t.Errorf("characterTimestampLanguage(%q) = true, want false", l)
 		}
 	}
 }

@@ -207,14 +207,13 @@ func (s *synthesizer) Metadata() tts.Metadata {
 // SampleRate reports the requested PCM output rate.
 func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
 
-// spacelessLanguage reports whether the configured language is written without
-// spaces between words. Chinese and Japanese are, and this provider reports
-// their characters one at a time, with each punctuation mark on its own.
-func (s *synthesizer) spacelessLanguage() bool {
+// characterTimestampLanguage reports whether Cartesia timestamps the configured
+// language one character at a time: Chinese, Japanese and Thai.
+func (s *synthesizer) characterTimestampLanguage() bool {
 	code := s.live.Language.Or(cartesiaLanguage(s.cfg.Language))
 	base, _, _ := strings.Cut(code, "-")
 	switch strings.ToLower(base) {
-	case "zh", "ja":
+	case "zh", "ja", "th":
 		return true
 	default:
 		return false
@@ -382,7 +381,7 @@ func (s *synthesizer) dispatch(ctx context.Context, m *wsMessage) {
 	case msgDone:
 		s.finishContext(m.ContextID, host)
 	case msgTimestamps:
-		batch, opts := normalizeWordTimings(m.WordTimestamps, s.spacelessLanguage())
+		batch, opts := normalizeWordTimings(m.WordTimestamps, s.characterTimestampLanguage())
 		if len(batch) > 0 {
 			host.AddWordTimestamps(m.ContextID, batch, opts)
 		}
@@ -763,14 +762,15 @@ func isAlnum(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }
 // an entry left empty by that dropped, so one entry in is at most one token
 // out, whatever the language.
 //
-// Cartesia reports Chinese and Japanese one character at a time, with each
-// punctuation mark as a token of its own. For those the base is asked to merge
-// a mark into the character before it ("す", "。" read "す。"), and told the
-// tokens carry their own spacing.
+// Cartesia reports Chinese, Japanese and Thai one character at a time, with
+// each punctuation mark, and each Thai vowel or tone mark, as a token of its
+// own. For those the base is asked to merge a mark into the character before
+// it ("す", "。" read "す。"; "ด", "ี" read "ดี"), and told the tokens carry
+// their own spacing.
 func normalizeWordTimings(
-	wt *wsWordTimings, spaceless bool,
+	wt *wsWordTimings, byCharacter bool,
 ) ([]align.WordTiming, tts.WordTimingOptions) {
-	opts := tts.WordTimingOptions{IncludesInterFrameSpaces: spaceless, PreMergeTokens: spaceless}
+	opts := tts.WordTimingOptions{IncludesInterFrameSpaces: byCharacter, PreMergeTokens: byCharacter}
 	if wt == nil {
 		return nil, opts
 	}
