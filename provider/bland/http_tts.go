@@ -26,9 +26,9 @@ type HTTPTTSConfig struct {
 	APIKey string `validate:"required"`
 	// URL overrides the API base; empty uses "https://api.bland.ai/v2".
 	URL string
-	// SampleRate is the PCM rate emitted downstream; 0 uses 48 kHz. A rate Bland
-	// does not render (it renders 8000, 16000, 24000, 44100 and 48000) is
-	// synthesized at 48 kHz and resampled to this one.
+	// SampleRate is the PCM rate emitted downstream; 0 uses the pipeline's
+	// output rate. A rate Bland does not render (it renders 8000, 16000, 24000,
+	// 44100 and 48000) is synthesized at 48 kHz and resampled to this one.
 	SampleRate int
 	// Voice is the voice id, which also sets the model; empty uses Bland's
 	// default voice.
@@ -77,32 +77,37 @@ func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *httpSynthesi
 		cfg.URL = defaultHTTPURL
 	}
 	cfg.URL = strings.TrimRight(cfg.URL, "/")
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultSampleRate
-	}
 	// The service sends through a copy of the client whose waits let go of
 	// the session's loop, so the caller's own is left as it is.
 	cfg.Client = awaitio.Client(cfg.Client)
 	s := &httpSynthesizer{
-		cfg:       cfg,
-		blandRate: resolveSampleRate(cfg.SampleRate),
-		live:      newTTSSettings(cfg.Voice, cfg.Expressiveness, cfg.Stability, cfg.AutoFormatting),
+		OutputRate: tts.NewOutputRate(cfg.SampleRate),
+		cfg:        cfg,
+		live:       newTTSSettings(cfg.Voice, cfg.Expressiveness, cfg.Stability, cfg.AutoFormatting),
 	}
 	return tts.New("BlandHTTPTTS", s, opts...), s
 }
 
 // httpSynthesizer speaks each sentence with one request to /v2/tts.
 type httpSynthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline\'s.
+	tts.OutputRate
 	cfg HTTPTTSConfig
-	// blandRate is the rate Bland synthesizes at, resolved from the service's.
+	// blandRate is the rate Bland synthesizes at, resolved from the service's
+	// when the pipeline is set up.
 	blandRate int
 	// live is what a caller may change while the pipeline runs. It is seeded
 	// from cfg, and is what every request is built from.
 	live *TTSSettings
 }
 
-// SampleRate reports the PCM output rate.
-func (s *httpSynthesizer) SampleRate() int { return s.cfg.SampleRate }
+// SetSampleRate records the rate the service resolved and the rate Bland
+// synthesizes at for it, implementing tts.SampleRateSetter.
+func (s *httpSynthesizer) SetSampleRate(rate int) {
+	s.OutputRate.SetSampleRate(rate)
+	s.blandRate = resolveSampleRate(rate)
+}
 
 // AwaitsIO reports that every request the synthesizer makes goes through an
 // awaiting client, so the service calls it on the session's loop,
@@ -173,7 +178,7 @@ func (s *httpSynthesizer) runTTS(ctx context.Context, text string, yield func(f 
 	tts.StartUsageMetrics(ctx, text)
 
 	emit := ttsstream.PCMYielder(yield, s.blandRate)
-	buf := make([]byte, tts.ChunkSize(s.cfg.SampleRate))
+	buf := make([]byte, tts.ChunkSize(s.Rate()))
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {

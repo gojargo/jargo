@@ -73,6 +73,8 @@ func newHTTPService(f *httpBland, cfg HTTPTTSConfig) *httpSynthesizer {
 		cfg.SampleRate = 24000
 	}
 	_, s := newHTTPTTS(cfg)
+	// The base tells the synthesizer the rate when the pipeline is set up.
+	s.SetSampleRate(cfg.SampleRate)
 	return s
 }
 
@@ -246,5 +248,24 @@ func TestHTTPTTSErrorResponse(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestTheRatesFollowThePipelineByDefault checks both services, configured with
+// no rate, have Bland synthesize at the rate the service resolved from the
+// pipeline, or at 48 kHz when Bland cannot render it.
+func TestTheRatesFollowThePipelineByDefault(t *testing.T) {
+	t.Parallel()
+	_, h := newHTTPTTS(HTTPTTSConfig{APIKey: "k"})
+	_, w := newTTS(Config{APIKey: "k"})
+	if h.SampleRate() != 0 || w.SampleRate() != 0 {
+		t.Fatalf("SampleRate() = %d and %d, want 0 for the pipeline's rate", h.SampleRate(), w.SampleRate())
+	}
+	for pipelineRate, want := range map[int]int{16000: 16000, 22050: 48000} {
+		h.SetSampleRate(pipelineRate)
+		w.SetSampleRate(pipelineRate)
+		if h.blandRate != want || w.blandRate != want {
+			t.Errorf("at %d Hz, Bland synthesizes at %d and %d, want %d", pipelineRate, h.blandRate, w.blandRate, want)
+		}
 	}
 }

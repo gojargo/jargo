@@ -73,9 +73,9 @@ type Config struct {
 	APIKey string `validate:"required"`
 	// URL overrides the WebSocket endpoint; empty uses the hosted one.
 	URL string
-	// SampleRate is the PCM rate emitted downstream; 0 uses 48 kHz. A rate Bland
-	// does not render (it renders 8000, 16000, 24000, 44100 and 48000) is
-	// synthesized at 48 kHz and resampled to this one.
+	// SampleRate is the PCM rate emitted downstream; 0 uses the pipeline's
+	// output rate. A rate Bland does not render (it renders 8000, 16000, 24000,
+	// 44100 and 48000) is synthesized at 48 kHz and resampled to this one.
 	SampleRate int
 	// Voice is the voice id, which also sets the model; empty uses Bland's
 	// default voice.
@@ -137,12 +137,9 @@ func newTTS(cfg Config, opts ...tts.Option) (*tts.Base, *synthesizer) {
 	if cfg.URL == "" {
 		cfg.URL = defaultURL
 	}
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultSampleRate
-	}
 	s := &synthesizer{
+		OutputRate:   tts.NewOutputRate(cfg.SampleRate),
 		cfg:          cfg,
-		blandRate:    resolveSampleRate(cfg.SampleRate),
 		live:         newTTSSettings(cfg.Voice, cfg.Expressiveness, cfg.Stability, cfg.AutoFormatting),
 		readyTimeout: readyTimeout,
 	}
@@ -168,8 +165,12 @@ type ttsService interface {
 // names no turn, so it is labeled with the context playing, while the messages
 // that end a turn name it.
 type synthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline\'s.
+	tts.OutputRate
 	cfg Config
-	// blandRate is the rate Bland synthesizes at, resolved from the service's.
+	// blandRate is the rate Bland synthesizes at, resolved from the service's
+	// when the pipeline is set up.
 	blandRate int
 	host      tts.AudioContextHost
 	svc       ttsService
@@ -186,8 +187,12 @@ type synthesizer struct {
 // implementing tts.ContextSynthesizer.
 func (s *synthesizer) SetAudioContextHost(h tts.AudioContextHost) { s.host = h }
 
-// SampleRate reports the PCM output rate.
-func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
+// SetSampleRate records the rate the service resolved and the rate Bland
+// synthesizes at for it, implementing tts.SampleRateSetter.
+func (s *synthesizer) SetSampleRate(rate int) {
+	s.OutputRate.SetSampleRate(rate)
+	s.blandRate = resolveSampleRate(rate)
+}
 
 // Metadata reports the Bland voice synthesis is billed against. The voice sets
 // the model, so there is no model of its own.
