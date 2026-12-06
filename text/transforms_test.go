@@ -995,6 +995,18 @@ func TestExpandNumbersLeavesADottedNumberSequenceAlone(t *testing.T) {
 	})
 }
 
+// "9:05" read as two numbers becomes "nine:five", which loses the "oh"; TTS
+// engines read a clock time or a ratio correctly as written.
+func TestExpandNumbersLeavesAClockTimeAlone(t *testing.T) {
+	assertTransform(t, "ExpandNumbers", ExpandNumbers(0), map[string]string{
+		"The meeting is at 9:05 today.": "The meeting is at 9:05 today.",
+		"Doors open at 12:00.":          "Doors open at 12:00.",
+		"It ran for 1:30:45":            "It ran for 1:30:45",
+		"Mix it 3:1 with water":         "Mix it 3:1 with water",
+		"Step 1: open 2 files":          "Step one: open two files",
+	})
+}
+
 func TestReplaceText(t *testing.T) {
 	tr, err := ReplaceText([][2]string{{`\bDr\.`, "Doctor"}, {`\bvs\b`, "versus"}})
 	if err != nil {

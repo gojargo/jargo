@@ -974,8 +974,9 @@ type numberMatch struct {
 
 // findNumbers finds the integers and decimals in text, with optional thousand
 // separators, in order and without overlap. A dotted sequence such as a
-// version ("1.2.3") or an IP address is not a decimal, so no part of it
-// matches. A number starts and ends a word.
+// version ("1.2.3") or an IP address is not a decimal, and a clock time
+// ("9:05") or ratio ("3:1") is not two numbers, so no part of either matches. A
+// number starts and ends a word.
 func findNumbers(text string) []numberMatch {
 	var found []numberMatch
 	for i := 0; i < len(text); {
@@ -993,7 +994,7 @@ func findNumbers(text string) []numberMatch {
 // matchNumber matches a number starting at byte offset p. Where it can be read
 // more than one way, the readings are tried in a fixed order (longer before
 // shorter, a fraction before none) and the first that ends the word, and is
-// not followed by a dot and a digit, wins.
+// not followed by a dot or a colon and a digit, wins.
 func matchNumber(text string, p int) (numberMatch, bool) {
 	if p >= len(text) || !isDigit(text[p]) {
 		return numberMatch{}, false
@@ -1001,10 +1002,13 @@ func matchNumber(text string, p int) (numberMatch, bool) {
 	if r, _ := utf8.DecodeLastRuneInString(text[:p]); p > 0 && isWordRune(r) {
 		return numberMatch{}, false
 	}
-	if p >= 2 && text[p-1] == '.' && isDigit(text[p-2]) {
+	if p >= 2 && (text[p-1] == '.' || text[p-1] == ':') && isDigit(text[p-2]) {
 		return numberMatch{}, false
 	}
-	ends := func(end int) bool { return !wordRuneAt(text, end) && !dotDigitAt(text, end) }
+	ends := func(end int) bool {
+		return !wordRuneAt(text, end) && !dotDigitAt(text, end) &&
+			!(end+1 < len(text) && text[end] == ':' && isDigit(text[end+1]))
+	}
 	for _, wholeEnd := range currencyWholeEnds(text, p) {
 		if dotDigitAt(text, wholeEnd) {
 			for fracEnd := digitRunEnd(text, wholeEnd+1); fracEnd > wholeEnd+1; fracEnd-- {
@@ -1030,7 +1034,8 @@ func matchNumber(text string, p int) (numberMatch, bool) {
 // at a time, so every written digit is spoken ("1.0" → "one point zero"). A
 // minus sign touching a number is read, "-5" → "minus five"; a hyphen between
 // numbers ("5-10", "COVID-19") is kept. A dotted sequence such as a version
-// ("1.2.3") or an IP address is left whole.
+// ("1.2.3") or an IP address, and a clock time ("9:05") or ratio ("3:1"), are
+// left whole.
 func ExpandNumbers(digitCutoff int) Transform {
 	return func(text string) string {
 		text = sayMinus(text, startsNumber)

@@ -50,6 +50,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`text.ExpandNumbers` leaves a dotted number sequence whole.** A version
   or an IP address ("1.2.3", "192.168.1.1") is no longer read as a decimal
   followed by the rest ("one point two.three").
+- **`text.ExpandNumbers` leaves clock times and ratios whole.** "9:05" and
+  "3:1" are no longer read as two numbers ("nine:five").
 - **`text.ExpandNumbers` reads a number written with thousand separators as
   words, whatever the digit cutoff.** "5,000 people" reads "five thousand
   people" instead of "5 0 0 0 people"; "5000" is still read digit by digit
