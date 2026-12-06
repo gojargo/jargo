@@ -31,12 +31,20 @@ type rateChunk struct {
 }
 
 // chunkSynth yields each utterance as the given chunks, pausing between them.
+// It is configured with the service rate unless pipelineRate asks it to follow
+// the pipeline's.
 type chunkSynth struct {
-	chunks []rateChunk
-	delay  time.Duration
+	chunks       []rateChunk
+	delay        time.Duration
+	pipelineRate bool
 }
 
-func (s *chunkSynth) SampleRate() int { return resampleServiceRate }
+func (s *chunkSynth) SampleRate() int {
+	if s.pipelineRate {
+		return 0
+	}
+	return resampleServiceRate
+}
 
 func (s *chunkSynth) RunTTS(ctx context.Context, _, _ string, yield func(frames.Frame) error) error {
 	for _, c := range s.chunks {
@@ -109,10 +117,19 @@ func resampledChunks(t *testing.T, rate int, chunks ...[]byte) []byte {
 // every frame that reached the end of the pipeline.
 func speakResampled(t *testing.T, syn tts.Synthesizer, after ...frames.Frame) []frames.Frame {
 	t.Helper()
+	return speakResampledAt(t, 0, syn, after...)
+}
+
+// speakResampledAt is speakResampled in a pipeline whose output rate is
+// outRate, or the default when it is 0.
+func speakResampledAt(t *testing.T, outRate int, syn tts.Synthesizer, after ...frames.Frame) []frames.Frame {
+	t.Helper()
 	var mu sync.Mutex
 	var got []frames.Frame
-	task := pipeline.NewWorker(pipeline.New(tts.New("ResampleTTS", syn)),
-		pipeline.WorkerConfig{ReachedDownstreamFilter: pipeline.AnyFrame})
+	task := pipeline.NewWorker(pipeline.New(tts.New("ResampleTTS", syn)), pipeline.WorkerConfig{
+		ReachedDownstreamFilter: pipeline.AnyFrame,
+		Params:                  pipeline.Params{AudioOutSampleRate: outRate},
+	})
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
 		mu.Lock()
 		got = append(got, f)
@@ -344,6 +361,9 @@ func TestEachContextLogsItsResamplingOnce(t *testing.T) {
 			{tone(resampleServiceRate, 2000), resampleServiceRate},
 		}}, frames.NewTTSSpeakFrame("Again."))
 
+		if !strings.Contains(logs.String(), "TTS sample rate 24000 Hz (from service)") {
+			t.Error("the service rate was not logged as the service's own")
+		}
 		var resampling []string
 		for line := range strings.Lines(logs.String()) {
 			if strings.Contains(line, "resampling tts audio to the service rate") {
@@ -357,6 +377,72 @@ func TestEachContextLogsItsResamplingOnce(t *testing.T) {
 			if !strings.Contains(line, "from=16000") {
 				t.Errorf("logged resampling audio at the service rate: %s", line)
 			}
+		}
+	})
+}
+
+// TestTheServiceRateFollowsThePipelineWhenNoneIsConfigured checks a service
+// configured with no rate puts its audio out at the pipeline's output rate,
+// resampling what the provider sends at its own.
+func TestTheServiceRateFollowsThePipelineWhenNoneIsConfigured(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs syncBuffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+		t.Cleanup(func() { slog.SetDefault(prev) })
+
+		clip := tone(resampleServiceRate, 4800)
+		audio := audioOf(speakResampledAt(t, 16000, &chunkSynth{
+			chunks:       []rateChunk{{clip, resampleServiceRate}},
+			pipelineRate: true,
+		}))
+		if len(audio) == 0 {
+			t.Fatal("no audio came out")
+		}
+		for _, a := range audio {
+			if a.SampleRate != 16000 {
+				t.Fatalf("audio came out at %d Hz, want the pipeline's 16000", a.SampleRate)
+			}
+		}
+		if !strings.Contains(logs.String(), "TTS sample rate 16000 Hz (from pipeline)") {
+			t.Error("the service rate was not logged as the pipeline's")
+		}
+	})
+}
+
+// TestAConfiguredRateWinsOverThePipelines checks a service configured with a
+// rate keeps it whatever the pipeline's output rate is.
+func TestAConfiguredRateWinsOverThePipelines(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clip := tone(resampleServiceRate, 4800)
+		audio := audioOf(speakResampledAt(t, 16000, &chunkSynth{chunks: []rateChunk{{clip, resampleServiceRate}}}))
+		if len(audio) == 0 {
+			t.Fatal("no audio came out")
+		}
+		for _, a := range audio {
+			if a.SampleRate != resampleServiceRate {
+				t.Fatalf("audio came out at %d Hz, want the configured %d", a.SampleRate, resampleServiceRate)
+			}
+		}
+	})
+}
+
+// rateSynth records the rate the service resolved for it.
+type rateSynth struct {
+	tts.OutputRate
+	chunkSynth
+}
+
+func (s *rateSynth) SampleRate() int { return s.OutputRate.SampleRate() }
+
+// TestTheSynthesizerIsToldTheResolvedRate checks a Synthesizer that asks for
+// the rate the service resolved is told it when the pipeline is set up.
+func TestTheSynthesizerIsToldTheResolvedRate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		syn := &rateSynth{OutputRate: tts.NewOutputRate(0)}
+		speakResampledAt(t, 16000, syn)
+		if got := syn.Rate(); got != 16000 {
+			t.Errorf("Rate() = %d, want the pipeline's 16000", got)
 		}
 	})
 }

@@ -1371,7 +1371,7 @@ func (rs *contextResampler) close() {
 func (b *Base) resampleContextAudio(
 	ctx context.Context, contextID string, rs *contextResampler, f *frames.TTSAudioRawFrame,
 ) {
-	want := b.syn.SampleRate()
+	want := b.SampleRate()
 	if f.SampleRate != rs.rate {
 		b.pushResamplerTail(ctx, contextID, rs)
 		rs.rate = f.SampleRate
@@ -1407,7 +1407,7 @@ func (b *Base) pushResamplerTail(ctx context.Context, contextID string, rs *cont
 	if len(audio) == 0 {
 		return
 	}
-	tail := frames.NewTTSAudioRawFrame(audio, b.syn.SampleRate(), channels)
+	tail := frames.NewTTSAudioRawFrame(audio, b.SampleRate(), channels)
 	tail.ContextID = contextID
 	_ = b.PushFrame(ctx, tail, processor.Downstream)
 }

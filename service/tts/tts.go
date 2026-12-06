@@ -37,6 +37,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -60,8 +61,10 @@ import (
 // for a speech onset before giving up on the time-to-first-audio measurement.
 const ttfaMaxBufferSeconds = 3
 
-// Synthesizer turns text into speech. SampleRate reports the PCM rate of the
-// audio it produces.
+// Synthesizer turns text into speech. SampleRate reports the PCM rate the
+// service was configured to put its audio out at, or 0 to put it out at the
+// pipeline's output rate. The service resolves it when the pipeline starts, and
+// a provider reads the rate it resolved to from Base.SampleRate.
 //
 // RunTTS synthesizes one unit of text and hands each frame it produces to yield,
 // which routes them to the synthesis context they belong to. Most providers
@@ -217,6 +220,44 @@ type Starter interface {
 	Start(ctx context.Context)
 }
 
+// SampleRateSetter is an optional interface a Synthesizer implements when it
+// needs the rate the service resolved its SampleRate to: to ask its provider
+// for audio at that rate, or to label the audio it produces. The Base calls
+// SetSampleRate when the pipeline is set up, before Starter.Start. OutputRate
+// implements it for a Synthesizer that embeds it.
+type SampleRateSetter interface {
+	SetSampleRate(rate int)
+}
+
+// OutputRate keeps a Synthesizer's sample rate: the rate it was configured
+// with, 0 for the pipeline's output rate, which SampleRate reports to the
+// service; and the rate the service resolved that to, which SetSampleRate
+// records and Rate reads. A Synthesizer embeds it to implement both methods.
+type OutputRate struct {
+	configured int
+	resolved   int
+}
+
+// NewOutputRate is the rate of a Synthesizer configured with rate, 0 for the
+// pipeline's output rate.
+func NewOutputRate(rate int) OutputRate { return OutputRate{configured: rate} }
+
+// SampleRate is the configured rate, implementing part of Synthesizer.
+func (r *OutputRate) SampleRate() int { return r.configured }
+
+// SetSampleRate records the rate the service resolved, implementing
+// SampleRateSetter.
+func (r *OutputRate) SetSampleRate(rate int) { r.resolved = rate }
+
+// Rate is the rate the service's audio goes out at: the resolved rate once the
+// pipeline is set up, the configured one until then.
+func (r *OutputRate) Rate() int {
+	if r.resolved > 0 {
+		return r.resolved
+	}
+	return r.configured
+}
+
 // Base is the shared TTS processor. It aggregates text into sentences,
 // synthesizes each one, and routes the audio through an audio context so it
 // reaches the pipeline in the order it was generated. See audiocontext.go.
@@ -224,6 +265,9 @@ type Base struct {
 	*service.Base
 	syn  Synthesizer
 	meta Metadata
+	// sampleRate is the rate the service's audio goes out at, resolved when
+	// the pipeline starts (see SampleRate).
+	sampleRate atomic.Int64
 	// transforms reshape a unit for the provider after the filters have
 	// normalized it. See TextTransform.
 	transforms []TextTransformer
@@ -453,6 +497,32 @@ func New(name string, syn Synthesizer, opts ...Option) *Base {
 // drives its RunTTS directly, outside the pipeline.
 func (b *Base) Synthesizer() Synthesizer { return b.syn }
 
+// SampleRate is the rate the service's audio goes out at: the rate the
+// Synthesizer was configured with, or, when that is 0, the pipeline's output
+// rate. It is resolved when the pipeline starts; until then it is the
+// configured rate. Audio a provider produces at another rate is resampled to it
+// as it plays.
+func (b *Base) SampleRate() int {
+	if rate := b.sampleRate.Load(); rate > 0 {
+		return int(rate)
+	}
+	return b.syn.SampleRate()
+}
+
+// resolveSampleRate settles the rate the service's audio goes out at: the
+// configured one, or the pipeline's output rate when none was.
+func (b *Base) resolveSampleRate(s processor.Setup) {
+	rate, source := b.syn.SampleRate(), "service"
+	if rate <= 0 {
+		rate, source = s.AudioOutSampleRate, "pipeline"
+	}
+	b.sampleRate.Store(int64(rate))
+	slog.Debug(fmt.Sprintf("%s: TTS sample rate %d Hz (from %s)", b.Name(), rate, source))
+	if setter, ok := b.syn.(SampleRateSetter); ok {
+		setter.SetSampleRate(rate)
+	}
+}
+
 // Cleanup releases the Synthesizer's resources, when it holds any, and tears
 // down the processor.
 func (b *Base) Cleanup(ctx context.Context) error {
@@ -681,6 +751,7 @@ func (b *Base) Setup(ctx context.Context, s processor.Setup) error {
 	if err := b.Base.Setup(ctx, s); err != nil {
 		return err
 	}
+	b.resolveSampleRate(s)
 	b.setupExpression(s)
 	if st, ok := b.syn.(Starter); ok {
 		// The connection outlives this call, so it is not tied to a context that

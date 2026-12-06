@@ -44,6 +44,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The xAI streaming TTS service takes the `Replace` pronunciation map (the
   `replace` setting), sent once per connection as a session update, as the
   HTTP service already did.
+- A TTS service configured with no sample rate puts its audio out at the
+  pipeline's output rate, resolved when the pipeline is set up and logged with
+  where it came from. `tts.Base.SampleRate` reads it; a provider that needs it
+  implements `tts.SampleRateSetter`, or embeds `tts.OutputRate`, to be told it.
 
 ### Changed
 
