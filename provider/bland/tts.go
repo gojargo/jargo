@@ -166,7 +166,7 @@ type ttsService interface {
 // that end a turn name it.
 type synthesizer struct {
 	// OutputRate is the rate asked of the provider and stamped on the audio:
-	// the configured one, or the pipeline\'s.
+	// the configured one, or the pipeline's.
 	tts.OutputRate
 	cfg Config
 	// blandRate is the rate Bland synthesizes at, resolved from the service's

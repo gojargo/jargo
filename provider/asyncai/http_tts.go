@@ -120,7 +120,7 @@ func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *httpSynthesi
 // httpSynthesizer speaks each sentence with one request to the HTTP API.
 type httpSynthesizer struct {
 	// OutputRate is the rate asked of the provider and stamped on the audio:
-	// the configured one, or the pipeline\'s.
+	// the configured one, or the pipeline's.
 	tts.OutputRate
 	cfg HTTPTTSConfig
 	// live is what a caller may change while the pipeline runs. It is seeded

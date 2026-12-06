@@ -118,7 +118,7 @@ type ttsService interface {
 // the receive loop, labeled with that context.
 type synthesizer struct {
 	// OutputRate is the rate asked of the provider and stamped on the audio:
-	// the configured one, or the pipeline\'s.
+	// the configured one, or the pipeline's.
 	tts.OutputRate
 	cfg  Config
 	host tts.AudioContextHost

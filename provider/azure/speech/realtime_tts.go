@@ -172,7 +172,7 @@ type wordItem struct {
 // of the session's loop, so the base calls it on the loop (see AwaitsIO).
 type realtimeSynthesizer struct {
 	// OutputRate is the rate asked of the provider and stamped on the audio:
-	// the configured one, or the pipeline\'s.
+	// the configured one, or the pipeline's.
 	tts.OutputRate
 	cfg    RealtimeTTSConfig
 	live   *TTSSettings

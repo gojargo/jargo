@@ -226,7 +226,7 @@ type ttsContextState struct {
 // closes.
 type synthesizer struct {
 	// OutputRate is the rate asked of the provider and stamped on the audio:
-	// the configured one, or the pipeline\'s.
+	// the configured one, or the pipeline's.
 	tts.OutputRate
 	cfg  TTSConfig
 	live *TTSSettings

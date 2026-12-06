@@ -39,7 +39,7 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 
 type ttsSynthesizer struct {
 	// OutputRate is the rate asked of the provider and stamped on the audio:
-	// the configured one, or the pipeline\'s.
+	// the configured one, or the pipeline's.
 	tts.OutputRate
 	cfg  TTSConfig
 	http *http.Client
