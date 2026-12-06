@@ -67,7 +67,7 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 func newTTS(cfg Config, opts ...tts.Option) (*tts.Base, *synthesizer) {
 	cfg = ttsDefaults(cfg)
 
-	s := &synthesizer{cfg: cfg, live: newTTSSettings(cfg)}
+	s := &synthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: newTTSSettings(cfg)}
 	ts := &timedSynthesizer{synthesizer: s}
 	// Always word-aligned: Cartesia reports when each word is spoken, so the
 	// base emits each word's text as its audio plays and the conversation keeps
@@ -96,9 +96,6 @@ func ttsDefaults(cfg Config) Config {
 	}
 	if cfg.Model == "" {
 		cfg.Model = defaultModel
-	}
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultSampleRate
 	}
 	if cfg.Encoding == "" {
 		cfg.Encoding = defaultEncoding
@@ -131,6 +128,9 @@ func ttsDefaults(cfg Config) Config {
 // sentences of one turn stream continuously: each is sent on the same context
 // with continue set, and the turn is flushed once its last sentence has gone.
 type synthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg Config
 	// live is what a caller may change while the pipeline runs. It is seeded
 	// from cfg, and is what every request is built from.
@@ -203,9 +203,6 @@ func expression(settings func() map[string]any) map[string]any {
 func (s *synthesizer) Metadata() tts.Metadata {
 	return tts.Metadata{Model: s.live.Model.Or(s.cfg.Model), VoiceID: s.live.Voice.Or(s.cfg.VoiceID)}
 }
-
-// SampleRate reports the requested PCM output rate.
-func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // characterTimestampLanguage reports whether Cartesia timestamps the configured
 // language one character at a time: Chinese, Japanese and Thai.
@@ -391,7 +388,7 @@ func (s *synthesizer) dispatch(ctx context.Context, m *wsMessage) {
 			slog.Warn("cartesia tts sent audio that could not be decoded", "err", err)
 			return
 		}
-		f := frames.NewTTSAudioRawFrame(pcm, s.SampleRate(), 1)
+		f := frames.NewTTSAudioRawFrame(pcm, s.Rate(), 1)
 		f.ContextID = m.ContextID
 		host.AppendToAudioContext(m.ContextID, f)
 	case msgError:
@@ -501,7 +498,7 @@ func (s *synthesizer) request(text, contextID string, more bool) map[string]any 
 		"output_format": map[string]any{
 			"container":   s.cfg.Container,
 			"encoding":    s.cfg.Encoding,
-			"sample_rate": s.cfg.SampleRate,
+			"sample_rate": s.Rate(),
 		},
 	}
 	msg["add_timestamps"] = true

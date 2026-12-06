@@ -75,7 +75,7 @@ func httpTTSConfig(base string) HTTPTTSConfig {
 		BaseURL:    base,
 		Version:    defaultVersion,
 		Model:      defaultModel,
-		SampleRate: defaultSampleRate,
+		SampleRate: 24000,
 		Encoding:   defaultEncoding,
 		Container:  defaultContainer,
 		Client:     &http.Client{},
@@ -138,8 +138,8 @@ func TestHTTPTTSRequestShape(t *testing.T) {
 	if format["container"] != defaultContainer || format["encoding"] != defaultEncoding {
 		t.Errorf("output_format = %v, want the raw PCM container", format)
 	}
-	if format["sample_rate"] != float64(defaultSampleRate) {
-		t.Errorf("output_format.sample_rate = %v, want %d", format["sample_rate"], defaultSampleRate)
+	if format["sample_rate"] != float64(24000) {
+		t.Errorf("output_format.sample_rate = %v, want 24000", format["sample_rate"])
 	}
 	// Nothing optional was configured, so nothing optional is sent.
 	// English unless told otherwise, as the service is built.
@@ -228,5 +228,25 @@ func TestHTTPTTSSettingsReachTheRequest(t *testing.T) {
 	}
 	if m := s.Metadata(); m.Model != "sonic-3.5" || m.VoiceID != "voice-2" {
 		t.Errorf("Metadata() = %+v, want the updated model and voice", m)
+	}
+}
+
+// TestTheRatesFollowThePipelineByDefault checks both services, configured with
+// no rate, ask Cartesia for the rate the service resolved from the pipeline.
+func TestTheRatesFollowThePipelineByDefault(t *testing.T) {
+	h := newHTTPSynthesizer(HTTPTTSConfig{APIKey: "k"})
+	_, w := newTTS(Config{APIKey: "k"})
+	if h.SampleRate() != 0 || w.SampleRate() != 0 {
+		t.Fatalf("SampleRate() = %d and %d, want 0 for the pipeline's rate", h.SampleRate(), w.SampleRate())
+	}
+	h.SetSampleRate(16000)
+	w.SetSampleRate(16000)
+	httpFormat, _ := h.payload("hi")["output_format"].(map[string]any)
+	if got := httpFormat["sample_rate"]; got != 16000 {
+		t.Errorf("HTTP sample_rate = %v, want the resolved 16000", got)
+	}
+	wsFormat, _ := w.request("hi", "c", false)["output_format"].(map[string]any)
+	if got := wsFormat["sample_rate"]; got != 16000 {
+		t.Errorf("WebSocket sample_rate = %v, want the resolved 16000", got)
 	}
 }

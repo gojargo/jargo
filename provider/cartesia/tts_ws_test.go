@@ -313,7 +313,7 @@ func ttsConfig(endpoint string) Config {
 		Version:    defaultVersion,
 		Model:      defaultModel,
 		VoiceID:    testVoiceID,
-		SampleRate: defaultSampleRate,
+		SampleRate: 24000,
 		Encoding:   defaultEncoding,
 		Container:  defaultContainer,
 	}
@@ -407,8 +407,8 @@ func TestRunTTSRequestShape(t *testing.T) {
 	if format["container"] != defaultContainer || format["encoding"] != defaultEncoding {
 		t.Errorf("output_format = %v, want the raw PCM container", format)
 	}
-	if format["sample_rate"] != float64(defaultSampleRate) {
-		t.Errorf("output_format.sample_rate = %v, want %d", format["sample_rate"], defaultSampleRate)
+	if format["sample_rate"] != float64(24000) {
+		t.Errorf("output_format.sample_rate = %v, want 24000", format["sample_rate"])
 	}
 
 	// Every request asks for timestamps against the text as written: the
