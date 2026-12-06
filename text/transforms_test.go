@@ -968,6 +968,17 @@ func TestExpandNumbers(t *testing.T) {
 }
 
 // A number equal to the cutoff is still spelled as a quantity.
+// Thousand separators mark a quantity, so the cutoff for IDs and years does not
+// apply.
+func TestExpandNumbersGroupedNumberAboveTheCutoffExpandsToWords(t *testing.T) {
+	assertTransform(t, "ExpandNumbers", ExpandNumbers(2025), map[string]string{
+		"5,000 people": "five thousand people",
+		"10,000,000":   "ten million",
+		"12,345.5":     "twelve thousand, three hundred and forty-five point five",
+		"5000 people":  "5 0 0 0 people",
+	})
+}
+
 func TestExpandNumbersCutoffIsInclusive(t *testing.T) {
 	assertTransform(t, "ExpandNumbers", ExpandNumbers(2025), map[string]string{
 		"2025": "two thousand and twenty-five",

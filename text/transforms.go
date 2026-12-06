@@ -1022,9 +1022,9 @@ func matchNumber(text string, p int) (numberMatch, bool) {
 
 // ExpandNumbers returns a transform that expands numbers into spoken form. A
 // number whose whole part exceeds digitCutoff is read digit-by-digit ("2026" →
-// "2 0 2 6"); at or below the cutoff it is spelled as a quantity ("42" →
-// "forty-two"). A digitCutoff of zero or less disables the cutoff, so every
-// number is spelled as a quantity.
+// "2 0 2 6"); at or below the cutoff, or written with thousand separators
+// ("5,000"), it is spelled as a quantity ("42" → "forty-two"). A digitCutoff of
+// zero or less disables the cutoff, so every number is spelled as a quantity.
 //
 // Decimals are read as the whole part followed by their fractional digits, one
 // at a time, so every written digit is spoken ("1.0" → "one point zero"). A
@@ -1041,7 +1041,10 @@ func ExpandNumbers(digitCutoff int) Transform {
 			if err != nil {
 				return text[m.start:m.end]
 			}
-			if digitCutoff > 0 && whole > int64(digitCutoff) {
+			// Thousand separators mark a quantity ("5,000 people"), never an ID
+			// or a year.
+			grouped := wholeStr != m.whole
+			if digitCutoff > 0 && whole > int64(digitCutoff) && !grouped {
 				out := decimalDigits(wholeStr)
 				if frac != "" {
 					out += " point " + decimalDigits(frac)
