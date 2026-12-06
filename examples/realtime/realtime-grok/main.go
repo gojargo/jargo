@@ -172,12 +172,17 @@ const systemInstruction = `You are a helpful and friendly AI assistant powered b
 func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) error {
 	slog.Info("Starting Grok Voice Agent bot")
 
-	// Grok-specific built-in tools can be turned on here, with WebSearch and
-	// XSearch.
 	s2s := realtime.New(realtime.Config{
 		APIKey:       os.Getenv("XAI_API_KEY"),
-		Voice:        "rex",
 		Instructions: systemInstruction,
+		SessionProperties: &realtime.SessionProperties{
+			Voice: "rex",
+			// Grok-specific built-in tools can be added here:
+			// ProviderTools: []any{
+			// 	realtime.WebSearchTool{}, // Enable web search
+			// 	realtime.XSearchTool{},   // Enable X/Twitter search
+			// },
+		},
 	})
 
 	// The conversation starts with an instruction and the tools.

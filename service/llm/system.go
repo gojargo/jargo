@@ -1,10 +1,12 @@
 package llm
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"strings"
 
+	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/service/settings"
 )
 
@@ -144,4 +146,16 @@ func (b *Base) WarnIfRealtimeServiceEmitsNoTurnFrames(emitsTurnFrames bool) {
 		"turn detection can be enabled on the user aggregator. Local turns may not align with the turns "+
 		"the server decides, so treat them as approximate unless local detection also drives the "+
 		"service's turns.", "service", b.Name())
+}
+
+// LogLLMConversationSetup logs, at debug level, that a realtime service is
+// seeding its server-side conversation, with the conversation as the provider
+// will see it. A realtime service uploads its conversation once per session
+// (and again after a reset), then sends only what is new, so this is the one
+// place the whole of it is logged.
+func (b *Base) LogLLMConversationSetup(ctx context.Context, convo *frames.LLMContext) {
+	if !slog.Default().Enabled(ctx, slog.LevelDebug) {
+		return
+	}
+	slog.DebugContext(ctx, "setting up LLM conversation", "service", b.Name(), "messages", b.traceMessages(convo))
 }

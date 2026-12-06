@@ -183,12 +183,14 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 
 	s2s := realtime.New(realtime.Config{
 		APIKey:       os.Getenv("XAI_API_KEY"),
-		Voice:        "rex",
 		Instructions: systemInstruction,
-		// Turn Grok's server-side turn detection off (manual mode). This example
-		// drives turn boundaries locally, with the VAD in the user aggregator
-		// below.
-		ServerVAD: new(false),
+		SessionProperties: &realtime.SessionProperties{
+			Voice: "rex",
+			// Turn Grok's server-side turn detection off (manual mode). This
+			// example drives turn boundaries locally, with the VAD in the user
+			// aggregator below.
+			TurnDetection: realtime.NoTurnDetection(),
+		},
 	})
 
 	convo := frames.NewLLMContext("")

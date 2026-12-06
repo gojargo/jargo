@@ -873,12 +873,36 @@ func (b *Base) stop(ctx context.Context) {
 // StartFrame finds the service started, and one processing an EndFrame or a
 // CancelFrame finds it stopped.
 func (b *Base) handleLifecycle(ctx context.Context, f frames.Frame) {
-	switch f.(type) {
+	switch fr := f.(type) {
 	case *frames.StartFrame:
 		b.start(ctx)
-	case *frames.EndFrame, *frames.CancelFrame:
+	case *frames.EndFrame:
 		b.stop(ctx)
+		if stopper, ok := b.gen.(Stopper); ok {
+			stopper.Stop(ctx, fr)
+		}
+	case *frames.CancelFrame:
+		b.stop(ctx)
+		if canceler, ok := b.gen.(Canceler); ok {
+			canceler.Cancel(ctx, fr)
+		}
 	}
+}
+
+// Stopper is an optional interface a Generator implements to stop what it runs
+// for as long as the pipeline does, a provider session say, when the pipeline
+// ends gracefully. Stop is called on the EndFrame once the base has stopped its
+// own work, and before the frame goes on.
+type Stopper interface {
+	Stop(ctx context.Context, f *frames.EndFrame)
+}
+
+// Canceler is an optional interface a Generator implements to stop what it runs
+// for as long as the pipeline does when the pipeline is canceled. Cancel is
+// called on the CancelFrame once the base has stopped its own work, and before
+// the frame goes on.
+type Canceler interface {
+	Cancel(ctx context.Context, f *frames.CancelFrame)
 }
 
 // createSequentialRunnerTask starts the task that runs queued calls one at a
