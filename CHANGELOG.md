@@ -111,7 +111,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (the model's 24 kHz audio is resampled), Kyutai and Pocket TTS, Piper (local
   and HTTP; the voice is resampled), Plivo (both services), MiniMax, Mistral
   (which gains SampleRate; Mistral's 24 kHz audio is resampled to it), NVIDIA
-  Riva.
+  Riva, OpenAI Speech and the OpenAI-compatible services built on it, such as
+  Kokoro over HTTP (which gain SampleRate; the audio is stamped with the
+  service's rate and a rate other than 24 kHz is warned about).
 
 ### Fixed
 
