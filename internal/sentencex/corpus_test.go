@@ -52,6 +52,7 @@ func TestLanguageCorpus(t *testing.T) {
 		{"sk.txt", "sk"},
 		{"ta.txt", "ta"},
 		{"te.txt", "te"},
+		{"tr.txt", "tr"},
 		{"uk.txt", "uk"},
 		{"lists.txt", "en"},
 	}

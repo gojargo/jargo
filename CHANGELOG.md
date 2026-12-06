@@ -41,6 +41,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`text.StripMarkdown` strips Markdown inside a blockquote.** A list bullet,
   header or rule after a `>` marker is removed (`"> - item"` became
   `"- item"`), and so is every marker of a nested quote (`"> > text"`).
+- **Turkish sentence splitting.** Turkish has its own rules instead of the
+  English fallback: an ordinal ("3. taksit", "15. yüzyıl") and abbreviations
+  such as "Cad.", "No.", "Prof." and "Doç." no longer end a sentence, and a
+  word starting with a Turkish lowercase letter continues one.
 - **Sentence splitting reads a name initial before Unicode whitespace.** A
   single capital before a non-breaking or other multibyte space and a period
   ("S\u00a0.") is checked as a name initial on the right word.

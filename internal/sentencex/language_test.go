@@ -42,3 +42,12 @@ func TestGermanOrdinalIndicatorsDoNotSplit(t *testing.T) {
 		}
 	}
 }
+
+func TestTurkishEllipsisBeforeLowercaseContinues(t *testing.T) {
+	tr := languages["tr"]()
+	text := "Bekledim... ışıklar yandı. Sonra gittim."
+	want := []string{"Bekledim... ışıklar yandı. ", "Sonra gittim."}
+	if got := tr.segment(text); !slices.Equal(got, want) {
+		t.Errorf("segment(%q) = %q, want %q", text, got, want)
+	}
+}

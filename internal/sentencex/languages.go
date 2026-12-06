@@ -225,6 +225,7 @@ var languages = map[string]func() *language{
 	"sk": sync.OnceValue(newSlovak),
 	"ta": sync.OnceValue(newTamil),
 	"te": sync.OnceValue(newTelugu),
+	"tr": sync.OnceValue(newTurkish),
 	"uk": sync.OnceValue(newUkrainian),
 }
 
@@ -486,6 +487,22 @@ func newTamil() *language {
 // Telugu.
 func newTelugu() *language {
 	return &language{abbreviations: withEnglish("te")}
+}
+
+// Turkish, which writes ordinals as a digit and a period ("3. taksit", "15.
+// yüzyıl"), so a lowercase word after a period and a space continues the
+// sentence, including words that start with a Turkish letter (ç, ğ, ı, ö, ş,
+// ü). A digit continues only right after the period ("1.250"): after a space
+// it starts a new sentence ("Toplam 3 taksit var. 2 tanesi ödendi.").
+func newTurkish() *language {
+	continueRegex := regexp.MustCompile(`^(?:[0-9]|[^` + perlWordClass + `]*[a-zçğıöşüâîû])`)
+	ellipsisContinue := regexp.MustCompile(`^[` + whitespaceClass + `]+[0-9a-zçğıöşüâîû]`)
+
+	return &language{
+		abbreviations:        ownAbbreviations("tr"),
+		continueInNextWord:   continueRegex.MatchString,
+		ellipsisContinuation: ellipsisContinue.MatchString,
+	}
 }
 
 // Ukrainian, which continues a sentence before a Ukrainian lowercase letter.
