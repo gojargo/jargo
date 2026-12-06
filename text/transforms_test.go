@@ -584,8 +584,16 @@ func TestExpandUnitsDegrees(t *testing.T) {
 		"-1°C":             "-1 degree Celsius",
 		"-5°C":             "-5 degrees Celsius",
 		"72 ° F":           "72 degrees Fahrenheit",
+		// Lowercase scale letters are the same units; informal text often uses them.
+		"It is 25°c today": "It is 25 degrees Celsius today",
+		"at 72°f":          "at 72 degrees Fahrenheit",
+		"72 °f":            "72 degrees Fahrenheit",
+		"1°c warmer":       "1 degree Celsius warmer",
+		"72 ° f":           "72 degrees Fahrenheit",
 		// A degree sign directly followed by another word is left alone.
 		"40°N": "40°N",
+		// A lowercase "c" that starts a longer word is not a Celsius scale letter.
+		"25°celsius": "25°celsius",
 		// Degrees-minutes coordinates are left alone.
 		"40°30′N": "40°30′N",
 	})

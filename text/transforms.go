@@ -978,13 +978,14 @@ var (
 	// grams. Liters are also written with a capital "L".
 	ambiguousUnitRE = regexp.MustCompile(`(\d+(?:\.\d+)?)(` + unitAlternation(true, "L") + `)\b`)
 
-	// degreeRE finds a number and a degree sign: "25°C", "72 °F", "a 90° turn".
+	// degreeRE finds a number and a degree sign: "25°C", "25°c", "72 °F", "a 90°
+	// turn".
 	// The degree sign is not a word, so a TTS engine may skip it or read the
 	// scale letter on its own ("twenty-five C"). What may follow the sign is
 	// checked by matchDegree.
 	degreeRE = regexp.MustCompile(`(\d+(?:\.\d+)?)\s*°`)
 	// degreeScales is what a scale letter after the degree sign reads as.
-	degreeScales = map[byte]string{'C': " Celsius", 'F': " Fahrenheit"}
+	degreeScales = map[byte]string{'C': " Celsius", 'c': " Celsius", 'F': " Fahrenheit", 'f': " Fahrenheit"}
 )
 
 // unitAlternation builds a regex alternation of the ambiguous or unambiguous

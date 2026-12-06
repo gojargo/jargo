@@ -10,6 +10,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`text.ExpandUnits` reads a lowercase scale letter after a degree sign.**
+  "25°c" and "72 °f" read "25 degrees Celsius" and "72 degrees Fahrenheit";
+  "25°celsius" is left alone.
+
 ## [1.4.0] - 2026-12-06
 
 ### Added
