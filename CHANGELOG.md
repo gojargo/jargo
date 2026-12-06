@@ -115,7 +115,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Kokoro over HTTP (which gain SampleRate; the audio is stamped with the
   service's rate and a rate other than 24 kHz is warned about), Rime (HTTP,
   realtime and v1 WebSocket), Soniox (a rate Soniox does not support is warned
-  about).
+  about), Smallest.
 
 ### Fixed
 

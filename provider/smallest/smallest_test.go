@@ -398,6 +398,19 @@ func TestBuildMsgBufferDelay(t *testing.T) {
 	}
 }
 
+// With no rate configured, the request asks for the rate the service
+// resolved from the pipeline.
+func TestTheRateFollowsThePipelineByDefault(t *testing.T) {
+	s := newSynthesizer(Config{APIKey: "k"})
+	if s.SampleRate() != 0 {
+		t.Fatalf("SampleRate() = %d, want 0 for the pipeline's rate", s.SampleRate())
+	}
+	s.SetSampleRate(16000)
+	if got := s.buildMsg("hi", ctxID, true)["sample_rate"]; got != 16000 {
+		t.Errorf("sample_rate = %v, want the resolved 16000", got)
+	}
+}
+
 // The request carries what synthesis needs: the voice, the model, the
 // language, the rate and the format.
 func TestBuildMsgCarriesTheSettings(t *testing.T) {

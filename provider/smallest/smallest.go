@@ -18,9 +18,8 @@ const (
 	modelLightning  = "lightning_v3.1"
 	modelLightningP = "lightning_v3.1_pro"
 	defaultModel    = modelLightningP
-	// defaultLanguage and defaultSampleRate are the same for every model.
-	defaultLanguage   = "en"
-	defaultSampleRate = 24000
+	// defaultLanguage is the same for every model.
+	defaultLanguage = "en"
 	// defaultOutputFormat is raw PCM, the audio the pipeline carries.
 	defaultOutputFormat = "pcm"
 )
@@ -47,7 +46,8 @@ type Config struct {
 	Voice string
 	// Language is the synthesis language code; empty uses "en".
 	Language string
-	// SampleRate is the PCM rate requested and emitted downstream; 0 uses 24 kHz.
+	// SampleRate is the PCM rate requested and emitted downstream; 0 uses the
+	// pipeline's output rate.
 	SampleRate int
 	// OutputFormat is the audio format Smallest returns: "pcm", "mp3", "wav",
 	// "ulaw" or "alaw". Empty uses "pcm", which is what the pipeline carries.
