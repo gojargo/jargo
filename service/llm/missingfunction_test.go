@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/pipeline/pipelinetest"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/service/llm"
@@ -104,7 +105,7 @@ func TestMissingFunctionCallEmitsTerminalResult(t *testing.T) {
 		if !ok {
 			t.Fatalf("last frame = %T, want a FunctionCallResultFrame", got[2])
 		}
-		if want := "The function `missing_tool` is not currently available."; r.Result != want {
+		if want := missingFunctionResult("missing_tool"); r.Result != want {
 			t.Errorf("result = %q, want %q", r.Result, want)
 		}
 		if got := logs.lines("WARN", "not in the advertised", "missing_tool"); len(got) != 1 {
@@ -280,4 +281,72 @@ func TestIntermediateResultsLetTheUserMuteEnd(t *testing.T) {
 			t.Error("the user is still muted after the async tool's final result")
 		}
 	})
+}
+
+// missingFunctionResult is the tool result the model is told when it calls the
+// function named, which nothing handles.
+func missingFunctionResult(name string) string {
+	return strings.ReplaceAll(llm.MissingFunctionCallMessageTemplate, "{function_name}", name)
+}
+
+// templatedLLM is a service telling the model its own texts about a function
+// it could not call.
+type templatedLLM struct {
+	*llm.Base
+	*fixedCallGen
+}
+
+func (*templatedLLM) MissingFunctionCallMessageTemplate() string {
+	return "No {function_name} here."
+}
+
+func (*templatedLLM) FunctionCallErrorMessageTemplate() string {
+	return "{function_name} broke."
+}
+
+// TestAServiceTellsTheModelItsOwnFunctionCallMessages checks a service's own
+// texts replace the default ones, for a function nothing handles and for a
+// handler that failed.
+func TestAServiceTellsTheModelItsOwnFunctionCallMessages(t *testing.T) {
+	for _, c := range []struct {
+		function string
+		handler  llm.FunctionCallHandler
+		want     string
+	}{
+		{function: "missing_tool", want: "No missing_tool here."},
+		{
+			function: "failing_tool",
+			handler:  func(context.Context, llm.FunctionCallParams) error { return errKaboom },
+			want:     "failing_tool broke.",
+		},
+	} {
+		t.Run(c.function, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				svc := &templatedLLM{fixedCallGen: newFixedCallGen(c.function, "call_1", `{}`)}
+				svc.Base = llm.New("TemplatedLLM", svc)
+				if c.handler != nil {
+					if err := svc.RegisterFunction(c.function, c.handler); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				down, _ := pipelinetest.RunTest(t, svc, pipelinetest.Options{
+					FramesToSend: []frames.Frame{
+						frames.NewLLMContextFrame(toolConvo(c.function)),
+						pipelinetest.NewSleepFrame(time.Second),
+					},
+				})
+
+				var results []string
+				for _, f := range down {
+					if r, ok := f.(*frames.FunctionCallResultFrame); ok {
+						results = append(results, r.Result)
+					}
+				}
+				if len(results) != 1 || results[0] != c.want {
+					t.Errorf("results = %q, want [%q]", results, c.want)
+				}
+			})
+		})
+	}
 }

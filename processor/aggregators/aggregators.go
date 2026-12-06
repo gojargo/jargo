@@ -1322,6 +1322,14 @@ type AssistantAggregator struct {
 	// FunctionCallsStartedFrame that announced the call and the
 	// FunctionCallInProgressFrame that starts it.
 	inProgress map[string]*frames.FunctionCallInProgressFrame
+	// announcedGroupIDs holds the group of each call announced by a
+	// FunctionCallsStartedFrame whose in-progress frame, which carries the group,
+	// has not arrived yet.
+	announcedGroupIDs map[string]string
+	// cancelsAwaitingInProgress holds the cancels that overtook their call's
+	// in-progress frame (a cancel is a system frame), keyed by tool call id, each
+	// settled once that frame lands.
+	cancelsAwaitingInProgress map[string]*frames.FunctionCallCancelFrame
 	// imageResults holds the image a tool call asked the user for, keyed by tool
 	// call id, until the call's result arrives and the image goes into the
 	// conversation after it.
@@ -1370,9 +1378,11 @@ func newAssistant(
 		context:            ctx,
 		toolChangeMessages: toolChangeMessages,
 		inProgress:         make(map[string]*frames.FunctionCallInProgressFrame),
+		announcedGroupIDs:  make(map[string]string),
 		imageResults:       make(map[string]*frames.UserImageRawFrame),
 		realtime:           realtime,
 	}
+	a.cancelsAwaitingInProgress = make(map[string]*frames.FunctionCallCancelFrame)
 	// The summarizer exists whether or not the thresholds are enabled, so a
 	// pushed LLMSummarizeContextFrame is always acted on; sc is what decides
 	// whether it also triggers on its own.
@@ -1956,7 +1966,7 @@ func (a *AssistantAggregator) handleFunctionCallFrame(ctx context.Context, f fra
 	case *frames.FunctionCallsStartedFrame:
 		a.handleFunctionCallsStarted(fr)
 	case *frames.FunctionCallInProgressFrame:
-		a.handleFunctionCallInProgress(fr)
+		return a.handleFunctionCallInProgress(ctx, fr)
 	case *frames.FunctionCallResultFrame:
 		return a.handleFunctionCallResult(ctx, fr)
 	case *frames.FunctionCallCancelFrame:
@@ -1974,7 +1984,29 @@ func (a *AssistantAggregator) handleFunctionCallsStarted(fr *frames.FunctionCall
 	defer a.mu.Unlock()
 	for _, c := range fr.FunctionCalls {
 		a.inProgress[c.ToolCallID] = nil
+		a.announcedGroupIDs[c.ToolCallID] = fr.GroupID
 	}
+}
+
+// hasPendingSiblings reports whether another call of groupID than toolCallID is
+// still running or not yet in progress. toolCallID is the call settling now,
+// which an intermediate result leaves in the map.
+func (a *AssistantAggregator) hasPendingSiblings(groupID, toolCallID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for id, started := range a.inProgress {
+		if id == toolCallID {
+			continue
+		}
+		sibling := a.announcedGroupIDs[id]
+		if started != nil {
+			sibling = started.GroupID
+		}
+		if sibling == groupID {
+			return true
+		}
+	}
+	return false
 }
 
 // handleFunctionCallInProgress writes the assistant message requesting this one
@@ -1982,7 +2014,12 @@ func (a *AssistantAggregator) handleFunctionCallsStarted(fr *frames.FunctionCall
 // result for an ordinary call, or an async-tool started message for a call the
 // model does not wait on. The pair is written together, so no inference can ever
 // read a tool-use block with nothing answering it.
-func (a *AssistantAggregator) handleFunctionCallInProgress(fr *frames.FunctionCallInProgressFrame) {
+//
+// A cancel that overtook the frame is settled now that the call is in the
+// conversation.
+func (a *AssistantAggregator) handleFunctionCallInProgress(
+	ctx context.Context, fr *frames.FunctionCallInProgressFrame,
+) error {
 	a.context.AddAssistantToolCall(frames.ToolCall{ID: fr.ToolCallID, Name: fr.FunctionName, Args: fr.Arguments})
 	if fr.CancelOnInterruption {
 		a.context.AddToolResult(frames.ToolResult{
@@ -1995,7 +2032,15 @@ func (a *AssistantAggregator) handleFunctionCallInProgress(fr *frames.FunctionCa
 	}
 	a.mu.Lock()
 	a.inProgress[fr.ToolCallID] = fr
+	delete(a.announcedGroupIDs, fr.ToolCallID)
+	cancel, overtaken := a.cancelsAwaitingInProgress[fr.ToolCallID]
+	delete(a.cancelsAwaitingInProgress, fr.ToolCallID)
 	a.mu.Unlock()
+
+	if overtaken {
+		return a.handleFunctionCallCancel(ctx, cancel)
+	}
+	return nil
 }
 
 // handleFunctionCallResult applies one tool result to the context and decides
@@ -2064,9 +2109,10 @@ func (a *AssistantAggregator) handleFunctionCallResult(
 
 // shouldRunLLM decides whether this result re-runs generation. An explicit
 // choice, from the properties or the frame, wins. Otherwise a call that belongs
-// to a group re-runs only as the last of its group to report, so a turn that
-// requested several calls answers once rather than once per call; a call with no
-// group re-runs on its own.
+// to a group re-runs only as the last of its group to settle, so a turn that
+// requested several calls answers once rather than once per call. Siblings
+// announced but not yet in progress count too. A call with no group re-runs on
+// its own.
 func (a *AssistantAggregator) shouldRunLLM(
 	fr *frames.FunctionCallResultFrame, props *frames.FunctionCallResultProperties, groupID string,
 ) bool {
@@ -2079,24 +2125,10 @@ func (a *AssistantAggregator) shouldRunLLM(
 	case fr.RunLLM != nil:
 		return *fr.RunLLM
 	case groupID != "":
-		return !a.groupStillRunning(groupID, fr.ToolCallID)
+		return !a.hasPendingSiblings(groupID, fr.ToolCallID)
 	default:
 		return true
 	}
-}
-
-// groupStillRunning reports whether a call of groupID other than exclude has yet
-// to report. exclude is the call reporting now, which an intermediate result
-// leaves in the map.
-func (a *AssistantAggregator) groupStillRunning(groupID, exclude string) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for id, started := range a.inProgress {
-		if started != nil && started.GroupID == groupID && id != exclude {
-			return true
-		}
-	}
-	return false
 }
 
 // finishFunctionCall applies a call's final result and stops tracking it. A
@@ -2210,10 +2242,17 @@ func (a *AssistantAggregator) handleFunctionCallCancel(
 	ctx context.Context, fr *frames.FunctionCallCancelFrame,
 ) error {
 	a.mu.Lock()
-	// A call announced but not yet in progress has nothing in the conversation
-	// to settle, and stays counted as running.
-	started := a.inProgress[fr.ToolCallID]
+	started, tracked := a.inProgress[fr.ToolCallID]
+	if !tracked {
+		a.mu.Unlock()
+		return nil
+	}
 	if started == nil {
+		// The cancel overtook the call's in-progress frame, which the output
+		// transport holds behind the speech before the call. That frame is
+		// uninterruptible and always lands; the cancel is settled then, so the
+		// call's group keeps waiting for it meanwhile.
+		a.cancelsAwaitingInProgress[fr.ToolCallID] = fr
 		a.mu.Unlock()
 		return nil
 	}
@@ -2235,7 +2274,7 @@ func (a *AssistantAggregator) handleFunctionCallCancel(
 	// Hold off while siblings from the same response are still running:
 	// whichever of them settles last runs inference, with this cancellation
 	// already in the conversation.
-	if groupID != "" && a.groupStillRunning(groupID, fr.ToolCallID) {
+	if groupID != "" && a.hasPendingSiblings(groupID, fr.ToolCallID) {
 		return nil
 	}
 	return a.maybePushContext(ctx)

@@ -122,9 +122,24 @@ type FunctionCallRunnerItem struct {
 	Arguments json.RawMessage
 	// Context is the conversation the call was made in.
 	Context *frames.LLMContext
+	// RunLLM, when set, says whether inference runs after the call's result,
+	// overriding the aggregator's own decision. Nil leaves it to the aggregator.
+	RunLLM *bool
 	// GroupID is the batch the call belongs to, empty when calls are not
 	// grouped.
 	GroupID string
+	// Settled reports that the call has already reached a terminal state: a
+	// final result, a timeout, or a cancellation. Results reported after that
+	// are rejected, since the rest of the pipeline has stopped tracking the call.
+	Settled bool
+	// InProgressSent reports that the call's in-progress frame has been
+	// broadcast. A call canceled before then has it broadcast ahead of the
+	// cancel, so the aggregator always has a call to settle.
+	InProgressSent bool
+	// ResultDelivered reports that the handler has reported its final result.
+	// Such a call is over for the pipeline and is no longer canceled, even while
+	// its handler is still running.
+	ResultDelivered bool
 }
 
 // Extensions implements ExtensionHolder: the extensions attached, from the one
@@ -708,12 +723,16 @@ func (b *Base) RunningFunctionCalls() []FunctionCallRunnerItem {
 	running := make([]FunctionCallRunnerItem, 0, len(b.calls))
 	for _, call := range b.calls {
 		running = append(running, FunctionCallRunnerItem{
-			RegistryItem: registryView(call.item),
-			FunctionName: call.name,
-			ToolCallID:   call.toolCallID,
-			Arguments:    call.args,
-			Context:      call.convo,
-			GroupID:      call.groupID,
+			RegistryItem:    registryView(call.item),
+			FunctionName:    call.name,
+			ToolCallID:      call.toolCallID,
+			Arguments:       call.args,
+			Context:         call.convo,
+			RunLLM:          call.runLLM,
+			GroupID:         call.groupID,
+			Settled:         call.settled,
+			InProgressSent:  call.inProgressSent,
+			ResultDelivered: call.resultDelivered,
 		})
 	}
 	b.callsMu.Unlock()
@@ -723,7 +742,7 @@ func (b *Base) RunningFunctionCalls() []FunctionCallRunnerItem {
 // CancelFunctionCall cancels the function call in flight with the given
 // tool_call_id, whatever it was registered with. Its handler's context is
 // canceled, the call is settled downstream as canceled, and
-// OnFunctionCallsCanceled is told. reason is what triggered the cancellation,
+// EventFunctionCallsCancelled fires. reason is what triggered the cancellation,
 // for the logs.
 func (b *Base) CancelFunctionCall(ctx context.Context, toolCallID, reason string) {
 	b.cancelFunctionCallTasks(ctx, func(call *functionCall) bool {

@@ -132,6 +132,8 @@ type LLMService struct {
 	checkRequest func(Params) error
 	// editRequest edits each request body before it is sent, or is nil.
 	editRequest func(body map[string]any)
+	// thinkingDefault sends the model its thinking default, or is nil.
+	thinkingDefault func(b *llm.Base, body map[string]any)
 }
 
 // StreamDelta is the part of a streamed delta a StreamFilter sees.
@@ -235,6 +237,11 @@ type Compat struct {
 	// over it, and runs with the settings read-locked, so it reads them
 	// directly.
 	Request func(body map[string]any)
+	// ThinkingDefault, when set, sends the model its low-latency thinking
+	// default through b (see llm.Base.ApplyThinkingDefault). It sees the body
+	// last, once the Extra fields are merged over it, so it can leave alone a
+	// request that already configures thinking.
+	ThinkingDefault func(b *llm.Base, body map[string]any)
 	// Base configures the shared LLM base this service is built on.
 	Base []llm.Option
 }
@@ -289,6 +296,7 @@ func NewCompatLLM(c Compat, cfg LLMConfig, opts ...llm.Option) *LLMService {
 		tokenUsage:       c.TokenUsage,
 		checkRequest:     c.CheckRequest,
 		editRequest:      c.Request,
+		thinkingDefault:  c.ThinkingDefault,
 	}
 	s.Base = llm.New(c.Name, s, append(slices.Clone(c.Base), opts...)...)
 	s.Base.SetModel(cfg.Model)
@@ -333,9 +341,10 @@ func encodeBody(req chatRequest, extra map[string]any) ([]byte, error) {
 
 // encode marshals the request as this endpoint takes it: edited by the
 // endpoint's Request hook, if it has one, with the extra fields merged over
-// what that left.
+// what that left, and then given the endpoint's thinking default, if it has
+// one.
 func (s *LLMService) encode(req chatRequest) ([]byte, error) {
-	if s.editRequest == nil {
+	if s.editRequest == nil && s.thinkingDefault == nil {
 		return encodeBody(req, req.extra)
 	}
 	raw, err := json.Marshal(req)
@@ -346,8 +355,13 @@ func (s *LLMService) encode(req chatRequest) ([]byte, error) {
 	if err := json.Unmarshal(raw, &body); err != nil {
 		return nil, err
 	}
-	s.ReadSettings(func() { s.editRequest(body) })
+	if s.editRequest != nil {
+		s.ReadSettings(func() { s.editRequest(body) })
+	}
 	maps.Copy(body, req.extra)
+	if s.thinkingDefault != nil {
+		s.thinkingDefault(s.Base, body)
+	}
 	return json.Marshal(body)
 }
 

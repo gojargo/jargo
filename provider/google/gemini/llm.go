@@ -348,23 +348,11 @@ func (s *LLMService) applyThinkingDefault(g map[string]any, model string) {
 		return
 	}
 	thinking, can := ThinkingDefault(model, false)
-	var setting string
-	if thinking != nil && !s.UseProviderThinkingDefault() {
-		params := ThinkingParams(thinking)
-		g[keyThinkingConfig] = params
-		setting = keyThinkingConfig + "=" + thinkingSetting(params)
+	var def map[string]map[string]any
+	if thinking != nil {
+		def = map[string]map[string]any{keyThinkingConfig: ThinkingParams(thinking)}
 	}
-	s.ReportThinkingDefault(model, setting, can, "Google", "Thinking in the service's Config")
-}
-
-// thinkingSetting renders a thinking default as the JSON it is sent as, for the
-// log line that reports it.
-func thinkingSetting(thinking map[string]any) string {
-	b, err := json.Marshal(thinking)
-	if err != nil {
-		return fmt.Sprint(thinking)
-	}
-	return string(b)
+	s.ApplyThinkingDefault(g, model, def, can, "Google", "Thinking in the service's Config")
 }
 
 // warnIfThinkingBudgetIgnored reports a budget set on a model that reads a level

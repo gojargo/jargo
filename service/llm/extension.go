@@ -24,7 +24,7 @@ type ExtensionTool struct {
 	// user interrupts. Nil means true; false makes it an asynchronous tool.
 	CancelOnInterruption *bool
 	// AnnounceCallStart says whether the service announces a call of the tool
-	// when it starts, with OnFunctionCallsStarted and a
+	// when it starts, with EventFunctionCallsStarted and a
 	// FunctionCallsStartedFrame, as it does for an application's own tools.
 	// False, the default, suits a tool that is the extension's own mechanism,
 	// which the application and the rest of the pipeline need not hear about.

@@ -117,7 +117,7 @@ func TestARaisingHandlerSettlesItsCall(t *testing.T) {
 		if len(watch.results) != 1 {
 			t.Fatalf("the call produced %d results, want 1: a failed handler still settles it", len(watch.results))
 		}
-		want := "The function `get_weather` failed and returned no result."
+		want := strings.ReplaceAll(llm.FunctionCallErrorMessageTemplate, "{function_name}", "get_weather")
 		if watch.results[0].Result != want {
 			t.Errorf("result = %q, want %q", watch.results[0].Result, want)
 		}
@@ -411,7 +411,7 @@ func TestAPanickingHandlerSettlesItsCall(t *testing.T) {
 
 		watch.mu.Lock()
 		defer watch.mu.Unlock()
-		want := "The function `get_weather` failed and returned no result."
+		want := strings.ReplaceAll(llm.FunctionCallErrorMessageTemplate, "{function_name}", "get_weather")
 		if len(watch.results) != 1 || watch.results[0].Result != want {
 			t.Fatalf("results = %v, want the call settled with the failure result", watch.results)
 		}

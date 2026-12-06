@@ -148,22 +148,26 @@ func (s *LLMService) applyThinkingDefault(params *sdk.MessageNewParams, rs reque
 		return
 	}
 	name := modelName(rs.model)
-	var setting string
-	if d, ok := thinkingDefaults[name]; ok && !s.UseProviderThinkingDefault() {
-		switch {
-		case d.effort != "":
-			params.OutputConfig.Effort = sdk.OutputConfigEffort(d.effort)
-			setting = fmt.Sprintf(`output_config={"effort":%q}`, d.effort)
-		case d.thinking == thinkingBetweenTools:
-			params.Thinking = sdk.ThinkingConfigParamUnion{OfBetweenTools: &sdk.ThinkingConfigBetweenToolsParam{}}
-			setting = fmt.Sprintf(`thinking={"type":%q}`, d.thinking)
-		default:
-			params.Thinking = sdk.ThinkingConfigParamUnion{OfDisabled: &sdk.ThinkingConfigDisabledParam{}}
-			setting = fmt.Sprintf(`thinking={"type":%q}`, d.thinking)
+	var def map[string]map[string]any
+	if d, ok := thinkingDefaults[name]; ok {
+		def = d.fields()
+	}
+	fields := map[string]any{}
+	s.ApplyThinkingDefault(fields, rs.model, def, strings.HasPrefix(name, "claude-"),
+		"Anthropic", "Thinking or Effort in anthropic.Config")
+	if oc, ok := fields[fieldOutputConfig].(map[string]any); ok {
+		if effort, ok := oc["effort"].(string); ok {
+			params.OutputConfig.Effort = sdk.OutputConfigEffort(effort)
 		}
 	}
-	s.ReportThinkingDefault(rs.model, setting, strings.HasPrefix(name, "claude-"),
-		"Anthropic", "Thinking or Effort in anthropic.Config")
+	if th, ok := fields[fieldThinking].(map[string]any); ok {
+		switch th["type"] {
+		case thinkingBetweenTools:
+			params.Thinking = sdk.ThinkingConfigParamUnion{OfBetweenTools: &sdk.ThinkingConfigBetweenToolsParam{}}
+		case thinkingDisabled:
+			params.Thinking = sdk.ThinkingConfigParamUnion{OfDisabled: &sdk.ThinkingConfigDisabledParam{}}
+		}
+	}
 }
 
 // reportUsage reports a response's usage, unless it counted no tokens at all:

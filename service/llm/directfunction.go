@@ -317,6 +317,45 @@ func typeToJSONSchema(t reflect.Type) map[string]any {
 // its calls.
 type DirectFunctionWrapper struct {
 	*BaseDirectFunctionWrapper
+
+	// Options are the call options the function's tool carries.
+	Options ToolOptions
+}
+
+// ToolOptions are a handler's call options. They are optional: a handler
+// advertised in an LLMContext's tools is registered automatically with the
+// default call options, so they are only needed to override those defaults.
+// Setting them registers nothing.
+type ToolOptions struct {
+	// CancelOnInterruption says whether a call is canceled when the user
+	// interrupts. Nil leaves the default, which cancels.
+	CancelOnInterruption *bool
+	// TimeoutSecs bounds a call, overriding the LLM service's own timeout. A
+	// call that runs past it is canceled. Nil leaves the service's.
+	TimeoutSecs *float64
+	// CancellableByLLM says whether the model may cancel a running call, by
+	// calling the cancel tool advertised alongside it. It is only meaningful
+	// with CancelOnInterruption false: a synchronous call blocks the model until
+	// it returns, so there is no moment at which it could ask for the call to
+	// stop. What decides it is duration: the model reaches the cancel tool a few
+	// seconds in at best, so work that finishes before then cannot be stopped
+	// whatever it costs. Every tool that opts in also adds a tool for the model
+	// to weigh. Nil leaves the default, which is not to.
+	CancellableByLLM *bool
+}
+
+// apply sets the options on the tool, leaving the fields the options leave
+// unset as they are.
+func (o ToolOptions) apply(tool *frames.Tool) {
+	if o.CancelOnInterruption != nil {
+		tool.CancelOnInterruption = o.CancelOnInterruption
+	}
+	if o.TimeoutSecs != nil {
+		tool.TimeoutSecs = o.TimeoutSecs
+	}
+	if o.CancellableByLLM != nil {
+		tool.CancellableByLLM = o.CancellableByLLM
+	}
 }
 
 // functionCallParamsType is the type of a direct function's special parameter.
@@ -330,9 +369,12 @@ var functionCallParamsType = reflect.TypeFor[FunctionCallParams]()
 var errorType = reflect.TypeFor[error]()
 
 // NewDirectFunctionWrapper wraps function, which describes a tool for what
-// description says. It returns an error naming what is wrong when function is
-// not a direct function.
-func NewDirectFunctionWrapper(function any, description string) (*DirectFunctionWrapper, error) {
+// description says, with the call options given (the defaults when there are
+// none). It returns an error naming what is wrong when function is not a direct
+// function.
+func NewDirectFunctionWrapper(
+	function any, description string, options ...ToolOptions,
+) (*DirectFunctionWrapper, error) {
 	base, err := NewBaseDirectFunctionWrapper(function, description, functionCallParamsType, "params")
 	if err != nil {
 		return nil, err
@@ -340,7 +382,11 @@ func NewDirectFunctionWrapper(function any, description string) (*DirectFunction
 	if t := base.value.Type(); t.NumOut() != 1 || t.Out(0) != errorType {
 		return nil, invalidDirectFunction("Direct function %s must return an error", base.Name)
 	}
-	return &DirectFunctionWrapper{BaseDirectFunctionWrapper: base}, nil
+	w := &DirectFunctionWrapper{BaseDirectFunctionWrapper: base}
+	for _, o := range options {
+		w.Options = o
+	}
+	return w, nil
 }
 
 // Invoke runs the function with the arguments the model passed and the call's
@@ -357,10 +403,12 @@ func (w *DirectFunctionWrapper) Invoke(ctx context.Context, args json.RawMessage
 }
 
 // Tool returns the tool the function describes, carrying the wrapper as its
-// handler. Advertising the tool registers the function, as a direct function.
+// handler and its call options. Advertising the tool registers the function, as
+// a direct function, with those options.
 func (w *DirectFunctionWrapper) Tool() frames.Tool {
 	tool := w.ToFunctionSchema()
 	tool.Handler = w
+	w.Options.apply(&tool)
 	return tool
 }
 

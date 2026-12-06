@@ -190,3 +190,51 @@ func TestDirectFunctionIdempotentAcrossRepeatedContexts(t *testing.T) {
 		t.Error("the same direct function advertised again was rebound")
 	}
 }
+
+// endCall is a direct function the tests give call options to.
+func endCall(ctx context.Context, params FunctionCallParams, _ struct {
+	Reason string `json:"reason"`
+},
+) error {
+	return params.Result(ctx, `{"status":"ending"}`, nil)
+}
+
+// A direct function wrapped with call options registers with them.
+func TestAutoRegisterReadsADirectFunctionsOptions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := newRegistryService()
+		keep, timeout, cancellable := false, 60.0, true
+		w, err := NewDirectFunctionWrapper(endCall, "End the call.", ToolOptions{
+			CancelOnInterruption: &keep, TimeoutSecs: &timeout, CancellableByLLM: &cancellable,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		syncAdvertised(svc, w.Tool())
+
+		item := registered(t, svc, "endCall")
+		if item.CancelOnInterruption {
+			t.Error("CancelOnInterruption = true, want the false it was wrapped with")
+		}
+		if item.Timeout != 60*time.Second {
+			t.Errorf("Timeout = %v, want the 60s it was wrapped with", item.Timeout)
+		}
+		if !item.CancellableByLLM {
+			t.Error("CancellableByLLM = false, want the true it was wrapped with")
+		}
+	})
+}
+
+// A direct function wrapped without call options registers with the defaults.
+func TestADirectFunctionWithoutOptionsRegistersWithTheDefaults(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := newRegistryService()
+		syncAdvertised(svc, weatherDirectTool(t))
+
+		item := registered(t, svc, "getCurrentWeather")
+		if !item.CancelOnInterruption || item.Timeout != 0 || item.CancellableByLLM {
+			t.Errorf("item = %+v, want the defaults", item)
+		}
+	})
+}

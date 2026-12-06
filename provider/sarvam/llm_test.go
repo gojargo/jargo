@@ -235,7 +235,8 @@ func TestLLMConfigRejectsAnUnsupportedModel(t *testing.T) {
 func TestLLMConfigAcceptsEverySupportedModel(t *testing.T) {
 	t.Parallel()
 	for _, model := range []string{
-		"deepseekv4.1-flash", "gemma4", "glm5.3", "sarvam-105b", "sarvam-105b-conversations",
+		"deepseekv4.1-flash", "deepseekv4.1-flash-1017", "deepseekv4.1-flash-1017-interactive",
+		"gemma4", "glm5.3", "glm5.3-flash", "sarvam-105b", "sarvam-105b-conversations",
 	} {
 		t.Run(model, func(t *testing.T) {
 			cfg := sarvam.LLMConfig{APIKey: "k", Model: model}
@@ -295,7 +296,7 @@ func TestTheCallersHeadersAreMergedWithTheSubscriptionKey(t *testing.T) {
 // that takes one.
 func TestTheReasoningEffortIsSent(t *testing.T) {
 	t.Parallel()
-	for _, effort := range []string{"low", "medium", "high"} {
+	for _, effort := range []string{"none", "low", "medium", "high", "max"} {
 		t.Run(effort, func(t *testing.T) {
 			cfg := withModel("sarvam-105b")
 			cfg.ReasoningEffort = effort

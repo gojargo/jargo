@@ -3,6 +3,7 @@ package llm_test
 import (
 	"bytes"
 	"log/slog"
+	"maps"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -27,6 +28,46 @@ func thinkingLogs(t *testing.T) func() []string {
 	}
 }
 
+// disabledThinking is a thinking default that turns thinking off.
+func disabledThinking() map[string]map[string]any {
+	return map[string]map[string]any{"thinking": {"type": "disabled"}}
+}
+
+// TestThinkingDefaultIsMergedIntoTheRequest checks each field of the default is
+// merged into the object the request already holds there.
+func TestThinkingDefaultIsMergedIntoTheRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		thinkingLogs(t)
+		svc := llm.New("FakeLLM", &fakeGen{})
+		params := map[string]any{"output_config": map[string]any{"format": "json"}}
+
+		svc.ApplyThinkingDefault(params, "m", map[string]map[string]any{"output_config": {"effort": "low"}},
+			true, "P", "Effort in p.Config")
+
+		want := map[string]any{"format": "json", "effort": "low"}
+		if got, _ := params["output_config"].(map[string]any); !maps.Equal(got, want) {
+			t.Errorf("output_config = %v, want %v", params["output_config"], want)
+		}
+	})
+}
+
+// TestUseProviderThinkingDefaultSendsNoDefault checks no default is sent once
+// use_provider_thinking_default is set.
+func TestUseProviderThinkingDefaultSendsNoDefault(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		thinkingLogs(t)
+		svc := llm.New("FakeLLM", &fakeGen{})
+		svc.SetUseProviderThinkingDefault(true)
+		params := map[string]any{}
+
+		svc.ApplyThinkingDefault(params, "m", disabledThinking(), true, "P", "Thinking in p.Config")
+
+		if len(params) != 0 {
+			t.Errorf("params = %v, want no default sent", params)
+		}
+	})
+}
+
 // TestThinkingDefaultIsReportedOncePerModel checks that the developer hears what
 // was sent, and when to change it, once per model rather than on every request.
 func TestThinkingDefaultIsReportedOncePerModel(t *testing.T) {
@@ -35,7 +76,7 @@ func TestThinkingDefaultIsReportedOncePerModel(t *testing.T) {
 		svc := llm.New("FakeLLM", &fakeGen{})
 
 		for _, model := range []string{"m-1", "m-1", "m-2", "m-2"} {
-			svc.ReportThinkingDefault(model, `thinking={"type":"disabled"}`, true, "P", "Thinking in p.Config")
+			svc.ApplyThinkingDefault(map[string]any{}, model, disabledThinking(), true, "P", "Thinking in p.Config")
 		}
 
 		got := lines()
@@ -60,8 +101,8 @@ func TestAModelThatCanThinkWithoutADefaultIsWarnedAbout(t *testing.T) {
 		lines := thinkingLogs(t)
 		svc := llm.New("FakeLLM", &fakeGen{})
 
-		svc.ReportThinkingDefault("thinker", "", true, "P", "Thinking in p.Config")
-		svc.ReportThinkingDefault("plain", "", false, "P", "Thinking in p.Config")
+		svc.ApplyThinkingDefault(map[string]any{}, "thinker", nil, true, "P", "Thinking in p.Config")
+		svc.ApplyThinkingDefault(map[string]any{}, "plain", nil, false, "P", "Thinking in p.Config")
 
 		got := lines()
 		if len(got) != 1 {
@@ -89,9 +130,9 @@ func TestUseProviderThinkingDefaultIsReportedAtDebug(t *testing.T) {
 		}
 		svc.SetUseProviderThinkingDefault(true)
 
-		svc.ReportThinkingDefault("thinker", "", true, "P", "Thinking in p.Config")
-		svc.ReportThinkingDefault("thinker", "", true, "P", "Thinking in p.Config")
-		svc.ReportThinkingDefault("plain", "", false, "P", "Thinking in p.Config")
+		svc.ApplyThinkingDefault(map[string]any{}, "thinker", nil, true, "P", "Thinking in p.Config")
+		svc.ApplyThinkingDefault(map[string]any{}, "thinker", nil, true, "P", "Thinking in p.Config")
+		svc.ApplyThinkingDefault(map[string]any{}, "plain", nil, false, "P", "Thinking in p.Config")
 
 		got := strings.Split(strings.TrimSpace(buf.String()), "\n")
 		if len(got) != 1 {

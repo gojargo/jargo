@@ -18,7 +18,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -261,13 +260,13 @@ func modelSupportsReasoning(model string) (reasons, known bool) {
 	return major >= 5 && !strings.Contains(model, "chat"), true
 }
 
-// ThinkingReporter reports the thinking default a request was sent with. The
-// LLM base implements it.
-type ThinkingReporter interface {
-	ReportThinkingDefault(model, setting string, canThink bool, provider, settings string)
-	// UseProviderThinkingDefault reports whether a model with no thinking
-	// configured runs at the provider's default, so no default is sent.
-	UseProviderThinkingDefault() bool
+// ThinkingDefaulter sends a model the thinking default its service lists, and
+// logs it once per model. The LLM base implements it (see
+// llm.Base.ApplyThinkingDefault).
+type ThinkingDefaulter interface {
+	ApplyThinkingDefault(
+		params map[string]any, model string, def map[string]map[string]any, canThink bool, provider, settingsFields string,
+	)
 }
 
 // configuredReasoning is the reasoning the config asks for, or nil when it
@@ -283,36 +282,36 @@ func (c Config) configuredReasoning() *ReasoningConfig {
 // applyThinkingDefault sends the model its lowest reasoning effort when no
 // reasoning is configured.
 //
-// It applies the model's entry in thinkingDefaults, if it has one, for the
-// fastest responses; any other model runs at OpenAI's default. A request that
-// already sets reasoning, from the config or from Extra, is left as it is, and so
-// is every one when the reporter's UseProviderThinkingDefault is set. The first
-// request for each model reports the effort sent, or that the model runs at
-// OpenAI's default, warning for an unlisted reasoning model. report may be nil,
-// which reports nothing.
-func (c Config) applyThinkingDefault(req *request, report ThinkingReporter) {
+// It applies the model's entry in thinkingDefaults, if it has one. A request
+// that already sets reasoning, from the config or from Extra, is left as it
+// is, and so is every one when use_provider_thinking_default is set. The first
+// request for each model logs the effort sent, or that the model runs at
+// OpenAI's default, warning for an unlisted reasoning model.
+func (c Config) applyThinkingDefault(req *request, defaulter ThinkingDefaulter) {
 	if req.Reasoning != nil {
 		return
 	}
 	if _, ok := c.Extra["reasoning"]; ok {
 		return
 	}
-	providerDefault := report != nil && report.UseProviderThinkingDefault()
-	var setting string
-	if effort, ok := thinkingDefaults[modelName(c.Model)]; ok && !providerDefault {
-		req.Reasoning = &ReasoningConfig{Effort: effort}
-		setting = fmt.Sprintf(`reasoning={"effort":%q}`, effort)
+	var def map[string]map[string]any
+	if effort, ok := thinkingDefaults[modelName(c.Model)]; ok {
+		def = map[string]map[string]any{"reasoning": {"effort": effort}}
 	}
-	if report != nil {
-		reasons, _ := modelSupportsReasoning(c.Model)
-		report.ReportThinkingDefault(c.Model, setting, reasons, "OpenAI", "Reasoning in responses.Config")
+	reasons, _ := modelSupportsReasoning(c.Model)
+	fields := map[string]any{}
+	defaulter.ApplyThinkingDefault(fields, c.Model, def, reasons, "OpenAI", "Reasoning in responses.Config")
+	if r, ok := fields["reasoning"].(map[string]any); ok {
+		if effort, ok := r["effort"].(string); ok {
+			req.Reasoning = &ReasoningConfig{Effort: effort}
+		}
 	}
 }
 
 // encode renders a request for the wire: the thinking default, then Extra
 // over the modeled fields.
-func (c Config) encode(req request, report ThinkingReporter) ([]byte, error) {
-	c.applyThinkingDefault(&req, report)
+func (c Config) encode(req request, defaulter ThinkingDefaulter) ([]byte, error) {
+	c.applyThinkingDefault(&req, defaulter)
 	return encodeBody(req, c.Extra)
 }
 

@@ -2,8 +2,11 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 
+	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/service/wsservice"
 )
@@ -13,6 +16,14 @@ import (
 //
 //nolint:gochecknoglobals // sentinel error
 var ErrWebsocketNotConnected = errors.New("llm: failed to establish the websocket connection")
+
+// ErrWebsocketReconnected is returned by Websocket.Send and Websocket.Recv
+// after the connection was lost and re-established. The inference has to be
+// started over: whatever the server held for the old connection (a cached
+// response, say) is gone.
+//
+//nolint:gochecknoglobals // sentinel error
+var ErrWebsocketReconnected = errors.New("llm: the websocket connection was lost and re-established")
 
 // errInlineReceive is what the receive loop would get, were it ever started: a
 // websocket LLM service reads each response inline, during its inference.
@@ -44,12 +55,25 @@ type WebsocketHandler interface {
 // Each inference is a discrete exchange: send one request, read its events
 // until the last, then wait for the next. So unlike a streaming STT or TTS
 // service there is no background receive loop. What Websocket adds is the
-// connection around those exchanges: it opens it when the service is set up
-// and closes it when the pipeline ends, makes sure it is there before each
-// inference, and restores it when a send or a read finds it gone. Restoring
-// retries with an exponential backoff and reports each failed attempt, and
-// running out of attempts reports a permanent error, which makes the service
-// unusable (see service/wsservice).
+// connection around those exchanges, and three helpers to run each one:
+//
+//  1. EnsureConnected makes sure the connection is there, reconnecting with
+//     backoff when it is not.
+//  2. Send sends the request as JSON.
+//  3. Recv reads and decodes the response's events one at a time, until the
+//     caller sees the last.
+//
+// Send and Recv restore a connection they find gone and then return
+// ErrWebsocketReconnected, so the caller knows to start the inference over.
+// When it cannot be restored, the connection's own error is returned.
+// Restoring retries with an exponential backoff and reports each failed
+// attempt, and running out of attempts reports a permanent error, which makes
+// the service unusable (see service/wsservice).
+//
+// The base drives the lifecycle: it connects once the service is set up, and
+// disconnects when the service stops or is canceled, before the EndFrame or
+// CancelFrame goes on. A service that also wants the connection closed when it
+// is torn down calls Disconnect from its Cleanup.
 type Websocket struct {
 	llm     *Base
 	handler WebsocketHandler
@@ -57,10 +81,13 @@ type Websocket struct {
 }
 
 // NewWebsocket builds the connection lifecycle for the service b, whose
-// connection handler opens and closes.
+// connection handler opens and closes. It attaches itself to b, which from
+// then on connects the service at setup and disconnects it when the pipeline
+// ends or is canceled.
 func NewWebsocket(b *Base, handler WebsocketHandler, cfg wsservice.Config) *Websocket {
 	w := &Websocket{llm: b, handler: handler}
 	w.ws = wsservice.New(wsHandler{w}, cfg)
+	b.websocket = w
 	return w
 }
 
@@ -93,12 +120,12 @@ func (w *Websocket) Disconnect(ctx context.Context) {
 
 // EnsureConnected makes sure there is a live connection before an inference,
 // reconnecting with backoff when there is none. It returns
-// ErrWebsocketNotConnected when the connection could not be restored.
+// ErrWebsocketNotConnected when the connection could not be established.
 func (w *Websocket) EnsureConnected(ctx context.Context) error {
 	if w.handler.Connected() {
 		return nil
 	}
-	if w.ws.TryReconnect(ctx, w.reportError) {
+	if w.TryReconnect(ctx) {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -107,15 +134,68 @@ func (w *Websocket) EnsureConnected(ctx context.Context) error {
 	return ErrWebsocketNotConnected
 }
 
-// Reconnect restores a connection a send or a read found gone, reporting
-// whether it is back. The inference that found it gone has to start over: a
-// fresh connection holds nothing of the old one's state. A connection closed
-// on purpose is not restored.
-func (w *Websocket) Reconnect(ctx context.Context) bool {
-	if w.ws.Disconnecting() {
-		return false
-	}
+// TryReconnect replaces the connection, retrying with backoff, and reports
+// whether a live one is back. Each failed attempt is reported as a connection
+// error, and giving up as a permanent one.
+func (w *Websocket) TryReconnect(ctx context.Context) bool {
 	return w.ws.TryReconnect(ctx, w.reportError)
+}
+
+// Send sends message, encoded as JSON, over the connection.
+//
+// Nothing is sent while the service is disconnecting or has no connection. A
+// send that finds the connection gone restores it and returns
+// ErrWebsocketReconnected, so the caller starts the inference over; when it
+// cannot be restored, the send's error is returned.
+//
+// The send itself is not given up on when ctx ends: a message half written
+// would leave the connection unusable for the next inference.
+func (w *Websocket) Send(ctx context.Context, message any) error {
+	conn := w.ws.Websocket()
+	if w.ws.Disconnecting() || conn == nil {
+		return nil
+	}
+	data, err := json.Marshal(message)
+	if err != nil {
+		return err
+	}
+	if err := conn.Write(context.WithoutCancel(ctx), websocket.MessageText, data); err != nil {
+		if w.ws.Disconnecting() {
+			return nil
+		}
+		if w.TryReconnect(ctx) {
+			return ErrWebsocketReconnected
+		}
+		return err
+	}
+	return nil
+}
+
+// Recv reads the next message off the connection and decodes it, as JSON,
+// into v.
+//
+// A read that finds the connection gone restores it and returns
+// ErrWebsocketReconnected, so the caller starts the inference over; when it
+// cannot be restored, or the service is disconnecting, the read's error is
+// returned. A read given up on because ctx ended returns ctx's error and leaves
+// the connection open. Calling Recv with no connection, which EnsureConnected
+// rules out, returns an error wrapping ErrWebsocketNotConnected.
+func (w *Websocket) Recv(ctx context.Context, v any) error {
+	conn := w.ws.Websocket()
+	if conn == nil {
+		return fmt.Errorf("%w: recv called without a websocket", ErrWebsocketNotConnected)
+	}
+	_, data, err := conn.Read(ctx)
+	if err != nil {
+		if ctx.Err() != nil || w.ws.Disconnecting() {
+			return err
+		}
+		if w.TryReconnect(ctx) {
+			return ErrWebsocketReconnected
+		}
+		return err
+	}
+	return json.Unmarshal(data, v)
 }
 
 // Disconnecting reports whether a deliberate disconnect is under way.

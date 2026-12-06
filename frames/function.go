@@ -28,6 +28,11 @@ type FunctionCallsStartedFrame struct {
 	BaseSystemFrame
 	// FunctionCalls are the function calls the model requested this turn.
 	FunctionCalls []FunctionCallFromLLM
+	// GroupID is shared by the calls of one model response when they run as a
+	// group, so the aggregator can tell which calls it must wait for before
+	// running inference, even before their in-progress frames arrive. It is
+	// empty when the calls are not grouped.
+	GroupID string
 }
 
 // NewFunctionCallsStartedFrame builds a FunctionCallsStartedFrame.

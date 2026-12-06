@@ -756,6 +756,57 @@ func TestWSRetriesOnStaleConnection(t *testing.T) {
 	}
 }
 
+// TestWSConnectionLostMidResponseIsRetried checks a connection lost while a
+// response is read is restored, and the inference started over on it with the
+// full context: the new connection holds nothing of the old one's responses.
+func TestWSConnectionLostMidResponseIsRetried(t *testing.T) {
+	t.Parallel()
+	srv := newFakeResponsesWS(t, [][]string{
+		{
+			`{"type":"response.created","response":{"id":"resp_1"}}`,
+			`{"type":"response.output_text.delta","delta":"first"}`,
+			`{"type":"response.completed","response":{"id":"resp_1","output":[` +
+				`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"first"}]}]}}`,
+		},
+		{`{"type":"response.created","response":{"id":"resp_2"}}`, closeConnection},
+		{
+			`{"type":"response.created","response":{"id":"resp_3"}}`,
+			`{"type":"response.output_text.delta","delta":"recovered"}`,
+			`{"type":"response.completed","response":{"id":"resp_3"}}`,
+		},
+	})
+	svc := NewLLM(Config{APIKey: "k", WSURL: srv.wsURL()})
+	t.Cleanup(svc.disconnect)
+
+	convo := frames.NewLLMContext("")
+	convo.AddUserMessage("hello")
+	if err := svc.Generate(context.Background(), convo, func(string) error { return nil }); err != nil {
+		t.Fatalf("first turn: %v", err)
+	}
+	convo.AddAssistantMessage("first")
+	convo.AddUserMessage("and then?")
+
+	var text strings.Builder
+	if err := svc.Generate(context.Background(), convo, func(s string) error {
+		text.WriteString(s)
+		return nil
+	}); err != nil {
+		t.Fatalf("second turn: %v", err)
+	}
+	if text.String() != "recovered" {
+		t.Errorf("text = %q, want the retry's output", text.String())
+	}
+	if got := srv.dialed(); got != 2 {
+		t.Errorf("connections opened = %d, want the lost one restored", got)
+	}
+	if _, ok := srv.turn(1)["previous_response_id"]; !ok {
+		t.Error("the first attempt did not continue from the previous response")
+	}
+	if _, ok := srv.turn(2)["previous_response_id"]; ok {
+		t.Error("the retry continued from a response the new connection does not hold")
+	}
+}
+
 // TestWSReconnectsAfterTheServerCloses checks a connection the server closed
 // after an error is not reused: the error reaches the caller with the server's
 // message, and the next turn opens a fresh connection and succeeds.
@@ -805,31 +856,6 @@ func TestWSReconnectsAfterTheServerCloses(t *testing.T) {
 	}
 	if got := srv.dialed(); got != 2 {
 		t.Errorf("connections opened = %d, want a fresh one for the second turn", got)
-	}
-}
-
-// TestIsRecoverable checks which failures trigger a retry. An interruption must
-// not, or a barge-in would produce a second generation.
-func TestIsRecoverable(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{"no error", nil, false},
-		{"previous response gone", errPreviousResponseGone, true},
-		{"connection limit reached", errConnectionLimit, true},
-		{"connection closed", errConnectionClosed, true},
-		{"canceled", context.Canceled, false},
-		{"server error", errServer, false},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := isRecoverable(c.err); got != c.want {
-				t.Errorf("isRecoverable(%v) = %v, want %v", c.err, got, c.want)
-			}
-		})
 	}
 }
 

@@ -145,7 +145,7 @@ func TestFunctionUnregisteredBetweenQueueAndExecute(t *testing.T) {
 		if want := []string{"started", "in_progress", "result"}; !slices.Equal(doomed, want) {
 			t.Errorf("frames for the doomed call = %v, want %v", doomed, want)
 		}
-		if want := "The function `doomed_tool` is not currently available."; result != want {
+		if want := missingFunctionResult("doomed_tool"); result != want {
 			t.Errorf("result = %q, want %q", result, want)
 		}
 	})

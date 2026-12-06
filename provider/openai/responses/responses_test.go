@@ -25,7 +25,7 @@ func mustRequest(t *testing.T, cfg Config, convo *frames.LLMContext) request {
 	if err != nil {
 		t.Fatalf("newRequest: %v", err)
 	}
-	cfg.applyThinkingDefault(&req, nil)
+	cfg.applyThinkingDefault(&req, &recorder{})
 	return req
 }
 
