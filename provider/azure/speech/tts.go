@@ -33,19 +33,17 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 	if cfg.Voice == "" {
 		cfg.Voice = defaultTTSVoice
 	}
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultTTSRate
-	}
-	return tts.New("AzureTTS", &ttsSynthesizer{cfg: cfg, http: awaitio.Client(nil)}, opts...)
+	syn := &ttsSynthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, http: awaitio.Client(nil)}
+	return tts.New("AzureTTS", syn, opts...)
 }
 
 type ttsSynthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline\'s.
+	tts.OutputRate
 	cfg  TTSConfig
 	http *http.Client
 }
-
-// SampleRate reports the PCM output rate.
-func (s *ttsSynthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // AwaitsIO reports that every request the synthesizer makes goes through an
 // awaiting client, so the service calls it on the session's loop,
@@ -61,7 +59,7 @@ func (s *ttsSynthesizer) ExpressionAdapter() expressive.ExpressionAdapter {
 
 // Synthesize requests speech for text and streams the raw PCM downstream.
 func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	emit := ttsstream.PCMYielder(yield, s.SampleRate())
+	emit := ttsstream.PCMYielder(yield, s.Rate())
 	ssml := s.ssml(text)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpoint(), bytes.NewReader(ssml))
 	if err != nil {
@@ -69,7 +67,7 @@ func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(
 	}
 	req.Header.Set("Ocp-Apim-Subscription-Key", s.cfg.APIKey)
 	req.Header.Set("Content-Type", "application/ssml+xml")
-	req.Header.Set("X-Microsoft-OutputFormat", outputFormat(s.cfg.SampleRate))
+	req.Header.Set("X-Microsoft-OutputFormat", outputFormat(s.Rate()))
 	req.Header.Set("User-Agent", ttsUserAgent)
 	return ttsstream.Speech(s.http, req, text, emit)
 }

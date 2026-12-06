@@ -1,9 +1,12 @@
 package speech
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/language"
 )
 
@@ -68,5 +71,36 @@ func TestSSMLWithoutEffect(t *testing.T) {
 	doc := s.ssml("hello")
 	if strings.Contains(string(doc), "effect=") {
 		t.Errorf("ssml carries an effect nobody asked for:\n%s", doc)
+	}
+}
+
+// TestTheTTSRatesFollowThePipelineByDefault checks both services, configured
+// with no rate, ask Azure for audio at the rate the service resolved from the
+// pipeline.
+func TestTheTTSRatesFollowThePipelineByDefault(t *testing.T) {
+	t.Parallel()
+	formats := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		formats <- r.Header.Get("X-Microsoft-OutputFormat")
+	}))
+	t.Cleanup(srv.Close)
+
+	h, _ := buildTTS(TTSConfig{APIKey: "k", Host: srv.URL}).Synthesizer().(*ttsSynthesizer)
+	_, rt := newRealtimeTTS(RealtimeTTSConfig{APIKey: "k", Region: "eastus"})
+	if h.SampleRate() != 0 || rt.SampleRate() != 0 {
+		t.Fatalf("SampleRate() = %d and %d, want 0 for the pipeline's rate", h.SampleRate(), rt.SampleRate())
+	}
+	h.SetSampleRate(16000)
+	rt.SetSampleRate(16000)
+
+	if err := h.RunTTS(t.Context(), "hi", "c", func(frames.Frame) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if format := <-formats; format != "raw-16khz-16bit-mono-pcm" {
+		t.Errorf("HTTP output format = %q, want the resolved 16 kHz", format)
+	}
+	if rt.speech.outputFormat != "raw-16khz-16bit-mono-pcm" || rt.speech.bytesPerSecond != 32000 {
+		t.Errorf("realtime output = %q at %d bytes/s, want the resolved 16 kHz",
+			rt.speech.outputFormat, rt.speech.bytesPerSecond)
 	}
 }
