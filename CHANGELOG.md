@@ -41,6 +41,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`text.StripMarkdown` strips Markdown inside a blockquote.** A list bullet,
   header or rule after a `>` marker is removed (`"> - item"` became
   `"- item"`), and so is every marker of a nested quote (`"> > text"`).
+- **Sentence splitting reads a name initial before Unicode whitespace.** A
+  single capital before a non-breaking or other multibyte space and a period
+  ("S\u00a0.") is checked as a name initial on the right word.
 - **An emphasis closer stays with its sentence.** When an emphasized span ends
   in sentence punctuation, as in `**Great question!** Let me explain.`,
   `text.MatchEndOfSentence` and the sentence aggregators keep the closing

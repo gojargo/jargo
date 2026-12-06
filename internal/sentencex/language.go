@@ -614,6 +614,7 @@ func (l *language) isNameInitialFor(head, lastWord, nextWordApprox string) bool 
 	// Preceding-token rule: trim the initial and any separators getLastWord
 	// splits on (whitespace, . and /), then take the trailing word of what is
 	// left.
+	head = strings.TrimRightFunc(head, isWhitespace)
 	prefix := strings.TrimRightFunc(head[:len(head)-len(lastWord)], func(c rune) bool {
 		return isWhitespace(c) || c == '.' || c == '/'
 	})
