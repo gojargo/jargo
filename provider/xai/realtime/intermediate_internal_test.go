@@ -126,6 +126,7 @@ func startedService(t *testing.T, srv *recordingSession, extensions ...llm.Exten
 	s.mu.Lock()
 	s.convo = frames.NewLLMContext("")
 	s.sessionReady = true
+	s.needsConversationSetup = false
 	s.openCalls["call_1"] = true
 	s.mu.Unlock()
 	return s
@@ -176,11 +177,11 @@ func (s *LLMService) pushContextUpstream(ctx context.Context) {
 }
 
 func (s *LLMService) responseCreated(ctx context.Context) {
-	s.handleResponseEvent(ctx, serverEvent{Type: "response.created"})
+	s.handleEvent(ctx, &ServerEvent{Type: "response.created"})
 }
 
 func (s *LLMService) responseDone(ctx context.Context) {
-	s.handleResponseEvent(ctx, serverEvent{Type: "response.done"})
+	s.handleEvent(ctx, &ServerEvent{Type: "response.done"})
 }
 
 func TestAnIntermediateResultGoesInBesideTheCall(t *testing.T) {
@@ -392,7 +393,7 @@ func TestNothingIsAppendedBeforeTheConversationIsSetUp(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
 	s.mu.Lock()
-	s.convo = nil
+	s.needsConversationSetup = true
 	s.mu.Unlock()
 
 	onLoop(s, func() { s.handleMessagesAppend(t.Context(), appendFrame(true)) })

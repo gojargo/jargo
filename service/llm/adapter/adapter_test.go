@@ -1,7 +1,10 @@
 package adapter_test
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/gojargo/jargo/frames"
@@ -147,5 +150,30 @@ func TestRealtimeSessionToolsCountsCustomToolsAsTheConversations(t *testing.T) {
 	got := b.RealtimeSessionTools(custom, service)
 	if len(got.Standard) != 0 || len(got.CustomFor(frames.AdapterTypeGemini)) != 1 {
 		t.Errorf("tools = %+v, want the conversation's custom tool alone", got)
+	}
+}
+
+// Tools in a provider's own form pass through as they are. The built-in tools
+// cannot join them, which is reported once, and only when there are any.
+func TestProviderToolsPassThrough(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(prev)
+
+	b := &adapter.Base{}
+	native := []any{map[string]any{"type": "web_search"}}
+	if got := b.ProviderTools(native); len(got) != 1 {
+		t.Errorf("tools = %v, want them as they are", got)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("warned %q with no built-in tools", buf.String())
+	}
+
+	b.SetBuiltin(adapter.Builtin{Tool: frames.Tool{Name: "delegate"}})
+	b.ProviderTools(native)
+	b.ProviderTools(native)
+	if n := strings.Count(buf.String(), "could not be injected"); n != 1 {
+		t.Errorf("warned %d times, want once", n)
 	}
 }
