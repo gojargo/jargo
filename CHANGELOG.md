@@ -44,6 +44,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`text.StripMarkdown` keeps a backslash-escaped character as text.**
   `\_`, `\#` and `\[` lose their backslash and are no longer read as
   markup, so "my\_var\_name" reads "my_var_name".
+- **A pronunciation matches a word written with a dotted or dotless I.**
+  `text.NewPronunciationTransform` matches "İris" and "ıris" with a
+  pronunciation for "iris", as it already did "ſun" and the Kelvin sign.
 - **`text.ExpandNumbers` leaves a dotted number sequence whole.** A version
   or an IP address ("1.2.3", "192.168.1.1") is no longer read as a decimal
   followed by the rest ("one point two.three").

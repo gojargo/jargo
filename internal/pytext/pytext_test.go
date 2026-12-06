@@ -97,3 +97,25 @@ func TestDumpsFollowsPython(t *testing.T) {
 		}
 	}
 }
+
+func TestIgnoreCaseEqualFollowsPython(t *testing.T) {
+	// Python: re.fullmatch(a, b, re.I) for each pair.
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{
+		{"iris", "İris", true},
+		{"iris", "ıris", true},
+		{"sun", "ſun", true},
+		{"kelvin", "\u212aelvin", true},
+		{"ß", "ẞ", true},
+		{"µ", "μ", true},
+		{"i", "I", true},
+		{"ss", "ß", false},
+		{"iris", "iri", false},
+	} {
+		if got := pytext.IgnoreCaseEqual(c.a, c.b); got != c.want {
+			t.Errorf("IgnoreCaseEqual(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
+		}
+	}
+}

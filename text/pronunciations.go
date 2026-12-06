@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/gojargo/jargo/internal/pytext"
 )
 
 // PronunciationFormatter turns a word and its pronunciation in IPA into the text
@@ -127,7 +129,7 @@ func (t *PronunciationTransform) matchAt(rest string) (matched, word string, ok 
 			_, size := utf8.DecodeRuneInString(rest[end:])
 			end += size
 		}
-		if end < 0 || !strings.EqualFold(rest[:end], w) {
+		if end < 0 || !pytext.IgnoreCaseEqual(rest[:end], w) {
 			continue
 		}
 		next, _ := utf8.DecodeRuneInString(rest[end:])
