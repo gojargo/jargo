@@ -273,6 +273,14 @@ func TestBotFrameSink(t *testing.T) {
 			t.Fatalf("pushed %v", got)
 		}
 	})
+	t.Run("handing the persona a turn notes the reply it owes", func(t *testing.T) {
+		persona := stubPersona()
+		s, _ := sinkWith(persona, false)
+		push(s, frames.NewLLMContextFrame(persona.Context()))
+		if _, owed := s.stream.PersonaAskedAt(); !owed {
+			t.Fatal("no reply is owed")
+		}
+	})
 	t.Run("hang up silences the persona", func(t *testing.T) {
 		persona := stubPersona()
 		s, next := sinkWith(persona, true)
@@ -498,6 +506,19 @@ func TestPersonaTurnRelay(t *testing.T) {
 		push(r, frames.NewLLMFullResponseStartFrame(), frames.NewInterruptionFrame(), frames.NewLLMFullResponseEndFrame())
 		wantEvents(t, r)
 	})
+	t.Run("a finished or cut off response is no longer owed", func(t *testing.T) {
+		r, _, _ := relayOf()
+		r.stream.PersonaAsked()
+		push(r, personaResponse(true, "Hi.")...)
+		if _, owed := r.stream.PersonaAskedAt(); owed {
+			t.Fatal("a finished response is still owed")
+		}
+		r.stream.PersonaAsked()
+		push(r, frames.NewLLMFullResponseStartFrame(), frames.NewInterruptionFrame())
+		if _, owed := r.stream.PersonaAskedAt(); owed {
+			t.Fatal("a cut off response is still owed")
+		}
+	})
 	t.Run("an end_call made while the response is spoken follows its turn", func(t *testing.T) {
 		// In audio mode the persona calls end_call before the TTS has spoken the
 		// response it came with.
@@ -536,5 +557,46 @@ func TestPersonaTurnRelay(t *testing.T) {
 		wantEvents(t, r,
 			map[string]any{"type": "persona_turn", "text": "No thanks,"},
 			map[string]any{"type": "end_call", "text": "done"})
+	})
+}
+
+// The end of a simulation cancels a reply the persona's LLM still owes, and
+// nothing else.
+func TestCutOffPersona(t *testing.T) {
+	// cutOff is what cutting off the persona pushes past the sink.
+	cutOff := func(t *testing.T, owed bool) []frames.Frame {
+		t.Helper()
+		ctx := t.Context()
+		stream := newStream(false)
+		sink := newBotFrameSink(stream, stubPersona(), false)
+		if err := sink.Setup(ctx, processor.Setup{}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = sink.Cleanup(context.WithoutCancel(ctx)) })
+		next := newCollector()
+		sink.Link(next)
+		client := &Client{botURL: "ws://localhost:0", stream: stream, trace: NewTrace(), sink: sink}
+		if owed {
+			stream.PersonaAsked()
+		}
+		if err := client.CutOffPersona(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return next.seen()
+	}
+
+	t.Run("a reply still owed is interrupted", func(t *testing.T) {
+		got := cutOff(t, true)
+		if len(got) != 1 {
+			t.Fatalf("pushed %v", got)
+		}
+		if _, ok := got[0].(*frames.InterruptionFrame); !ok {
+			t.Fatalf("pushed %T, want an interruption", got[0])
+		}
+	})
+	t.Run("no reply owed pushes nothing", func(t *testing.T) {
+		if got := cutOff(t, false); len(got) != 0 {
+			t.Fatalf("pushed %v", got)
+		}
 	})
 }

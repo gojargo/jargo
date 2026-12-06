@@ -36,6 +36,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A slow persona LLM no longer fails a simulation as silence.** Waiting on
+  the persona's reply does not count toward `max_silence_s:`; the reply gets
+  `eval.PersonaReplyTimeout` (60 s), and a reply that never comes ends the run
+  as a harness error.
+- **A simulation no longer sends the bot a persona reply after the run
+  ended.** A reply the persona's LLM is still writing when the run ends is cut
+  off.
 - **A simulation judges what the bot said before an interruption cut it
   short.** A spoken turn that ends before the bot's reply to the latest send or
   interruption began is now kept as a `response` marked `"stale": true`

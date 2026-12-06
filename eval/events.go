@@ -213,7 +213,10 @@ type EventStream struct {
 	// When either side last did anything: an event, or a frame that only
 	// buffers toward one.
 	lastActivity time.Time
-	llmTextAt    *float64
+	// When the persona's LLM was asked for a reply it has not finished
+	// (simulations), or nil: waiting on it is the harness's wait, not a lull.
+	personaAskedAt *time.Time
+	llmTextAt      *float64
 	// The delivery the bot last reported speaking in during the current
 	// response, so an expression event marks only where the delivery changes,
 	// and the event and pause segments already reported.
@@ -625,6 +628,36 @@ func (s *EventStream) Touch() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lastActivity = time.Now()
+}
+
+// PersonaAsked notes that the persona's LLM was asked for a reply; an ask still
+// unanswered keeps its time.
+func (s *EventStream) PersonaAsked() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.personaAskedAt == nil {
+		now := time.Now()
+		s.personaAskedAt = &now
+	}
+}
+
+// PersonaAnswered notes that the persona's LLM finished its reply, or the reply
+// was cut off.
+func (s *EventStream) PersonaAnswered() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.personaAskedAt = nil
+}
+
+// PersonaAskedAt is when the persona's LLM was asked for the reply it still
+// owes, and false when it owes none.
+func (s *EventStream) PersonaAskedAt() (time.Time, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.personaAskedAt == nil {
+		return time.Time{}, false
+	}
+	return *s.personaAskedAt, true
 }
 
 // LastActivity is when either side last did anything: an event, or a frame

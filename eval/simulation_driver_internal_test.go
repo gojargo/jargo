@@ -138,6 +138,9 @@ type fakePersonaClient struct {
 	stream *EventStream
 	mu     sync.Mutex
 	hungUp bool
+	// cutOff is whether the run's end found a persona reply still owed, to cut
+	// off.
+	cutOff bool
 	// report, when set, takes the end_call event in place of the stream.
 	report func(event map[string]any)
 }
@@ -146,6 +149,20 @@ func (c *fakePersonaClient) HangUp() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.hungUp = true
+}
+
+func (c *fakePersonaClient) CutOffPersona(context.Context) error {
+	_, owed := c.stream.PersonaAskedAt()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cutOff = owed
+	return nil
+}
+
+func (c *fakePersonaClient) isCutOff() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cutOff
 }
 
 func (c *fakePersonaClient) isHungUp() bool {
@@ -1192,6 +1209,48 @@ func TestSimulationEarlyEndingsActivityKeepsALullFromEndingTheRun(t *testing.T) 
 		})
 		if res := r.result(nil); res.EndedBy != SimulationEndedByEndCall {
 			t.Fatalf("ended by %s", res.EndedBy)
+		}
+	})
+}
+
+func TestSimulationEarlyEndingsWaitingOnThePersonaIsNotSilence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newSimulationRun(testSimulation(func(s *SimulationScenario) { s.MaxSilenceS, s.MaxDurationS = 0.05, 5 }),
+			newFakeConversationJudge([]string{"yes"}))
+		r.play(t, func() {
+			r.say(map[string]any{"type": "llm_response", "text": "Berlin."})
+			// The persona's LLM takes longer than the silence cap to answer.
+			r.stream.PersonaAsked()
+			time.Sleep(200 * time.Millisecond)
+			r.stream.PersonaAnswered()
+			r.endCall(t, true, "done")
+		})
+		if res := r.result(nil); res.EndedBy != SimulationEndedByEndCall {
+			t.Fatalf("ended by %s", res.EndedBy)
+		}
+		if r.client.isCutOff() {
+			t.Fatal("a reply was cut off")
+		}
+	})
+}
+
+func TestSimulationEarlyEndingsAPersonaReplyThatNeverComesIsTheRunsError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newSimulationRun(testSimulation(func(s *SimulationScenario) { s.MaxSilenceS, s.MaxDurationS = 0.05, 5 }),
+			newFakeConversationJudge([]string{"yes"}))
+		r.driver.personaReplyTimeout = 200 * time.Millisecond
+		r.stream.PersonaAsked()
+		failures := r.play(t, nil)
+		if len(failures) != 1 || failures[0].Kind != FailureError ||
+			failures[0].Reason != "the persona's LLM gave no reply within 0.2s" {
+			t.Fatalf("failures = %v", failures)
+		}
+		// The reply is cut off, so it can't reach the bot once it comes.
+		if !r.client.isHungUp() || !r.client.isCutOff() {
+			t.Fatalf("hung up %v, cut off %v", r.client.isHungUp(), r.client.isCutOff())
+		}
+		if res := r.result(failures); res.EndedBy != SimulationEndedByError || res.Passed() {
+			t.Fatalf("result = %+v", res)
 		}
 	})
 }

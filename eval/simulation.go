@@ -157,6 +157,8 @@ type SimulationScenario struct {
 	// MaxDurationS caps the run's wall clock, in seconds.
 	MaxDurationS float64
 	// MaxSilenceS caps a lull with no event from either side, in seconds.
+	// Waiting on the persona's LLM is not a lull: a reply it hasn't finished
+	// within PersonaReplyTimeout ends the run as an error.
 	MaxSilenceS float64
 	// Runs is how many times the suite runs the simulation; every run must
 	// pass.

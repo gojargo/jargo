@@ -377,6 +377,8 @@ func (s *botFrameSink) answer(ctx context.Context, f *frames.LLMContextFrame) er
 	if f == nil || s.persona == nil || s.persona.HungUp() {
 		return nil
 	}
+	// Noted before the push, so a reply can't finish before it is owed.
+	s.stream.PersonaAsked()
 	return s.PushFrame(ctx, f, processor.Downstream)
 }
 
@@ -494,6 +496,7 @@ func (r *personaTurnRelay) take(f frames.Frame) string {
 // endReplyLocked appends what went out of the reply as a turn, then the
 // end_call event held for it.
 func (r *personaTurnRelay) endReplyLocked() {
+	r.stream.PersonaAnswered()
 	if len(r.spoken) > 0 {
 		r.stream.Append(map[string]any{keyType: EventPersonaTurn, keyText: strings.Join(r.spoken, " ")})
 	}
@@ -1093,6 +1096,15 @@ func (c *Client) HangUp() {
 	if c.persona != nil {
 		c.persona.HangUp()
 	}
+}
+
+// CutOffPersona cancels a reply the persona's LLM is still writing, so none of
+// it reaches the bot.
+func (c *Client) CutOffPersona(ctx context.Context) error {
+	if _, owed := c.stream.PersonaAskedAt(); owed {
+		return c.sink.inject(ctx, frames.NewInterruptionFrame())
+	}
+	return nil
 }
 
 // ReportEndCall appends the persona's end_call event once the reply that made
