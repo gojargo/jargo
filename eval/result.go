@@ -191,7 +191,11 @@ type ScriptResult struct {
 	// DurationMS is the wall-clock time the run took, in milliseconds.
 	DurationMS int
 	// EventsSeen is every event observed, for diagnostics, whether or not the
-	// scenario asserted on it: what a failure is read against.
+	// scenario asserted on it: what a failure is read against. A
+	// function_call event holds the call's name and arguments when the bot
+	// reports them: the scenario's expectations, the run's
+	// SessionParams.FunctionCallReportLevel or the bot's own settings can ask
+	// for them.
 	EventsSeen []map[string]any
 	// DebugLog is a timestamped trace of the harness's own decisions (events
 	// received, audio transcribed, matcher progress), for diagnosing a flaky

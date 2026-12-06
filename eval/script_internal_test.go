@@ -1076,6 +1076,50 @@ func TestScriptRequiredReportLevel(t *testing.T) {
 	})
 }
 
+// A run can ask for more function-call detail than its expectations need.
+func TestFunctionCallReportLevelParam(t *testing.T) {
+	asked := func(t *testing.T, level rtvi.FunctionCallReportLevel, expect ...Expectation) rtvi.FunctionCallReportLevel {
+		t.Helper()
+		scenario := &ScriptScenario{Name: "t", Turns: []ScriptTurn{{User: "x", Expect: expect}}}
+		return clientFor(t, scenario, "ws://localhost:0", SessionParams{FunctionCallReportLevel: level}).params.ReportLevel
+	}
+
+	t.Run("nothing asked by default", func(t *testing.T) {
+		if got := asked(t, "", Expectation{Event: EventLLMResponse}); got != "" {
+			t.Errorf("level = %q, want none", got)
+		}
+	})
+	t.Run("the run asks without a function call expectation", func(t *testing.T) {
+		for _, level := range []rtvi.FunctionCallReportLevel{rtvi.ReportName, rtvi.ReportFull} {
+			if got := asked(t, level, Expectation{Event: EventLLMResponse}); got != level {
+				t.Errorf("level = %q, want %q", got, level)
+			}
+		}
+	})
+	t.Run("the more detailed of the run and the expectations wins", func(t *testing.T) {
+		named := Expectation{Event: EventFunctionCall, Calls: []FunctionCall{{Name: "f"}}}
+		withArgs := Expectation{Event: EventFunctionCall, Calls: []FunctionCall{{Name: "f", Args: map[string]any{"a": 1}}}}
+		if got := asked(t, rtvi.ReportFull, named); got != rtvi.ReportFull {
+			t.Errorf("full run, named call: level = %q, want full", got)
+		}
+		if got := asked(t, rtvi.ReportName, withArgs); got != rtvi.ReportFull {
+			t.Errorf("name run, call with args: level = %q, want full", got)
+		}
+		if got := asked(t, "", named); got != rtvi.ReportName {
+			t.Errorf("default run, named call: level = %q, want name", got)
+		}
+	})
+	t.Run("an unknown level is rejected", func(t *testing.T) {
+		for _, level := range []rtvi.FunctionCallReportLevel{"none", "arguments"} {
+			scenario := &ScriptScenario{Name: "t"}
+			if _, err := NewScriptSession(scenario, "ws://localhost:0",
+				SessionParams{FunctionCallReportLevel: level}, nil, nil, nil); err == nil {
+				t.Errorf("level %q: NewScriptSession succeeded, want an error", level)
+			}
+		}
+	})
+}
+
 // The harness enables raw VAD events only when a scenario references them.
 func TestScriptNeedsVADEvents(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

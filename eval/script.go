@@ -383,7 +383,8 @@ func (s *ScriptScenario) WantsResponse() bool {
 // RequiredReportLevel is the function-call report level the scenario's
 // assertions need: full for arguments, name for names, or "" when they need
 // nothing beyond the default. A call with an eval: needs full too, since the
-// judge is asked about the call's arguments.
+// judge is asked about the call's arguments. A run can ask for more with
+// SessionParams.FunctionCallReportLevel.
 func (s *ScriptScenario) RequiredReportLevel() rtvi.FunctionCallReportLevel {
 	needsName := false
 	for _, turn := range s.Turns {

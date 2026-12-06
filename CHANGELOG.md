@@ -18,6 +18,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   percent"; `FormatterOptions.PercentageTrailingZeros` turns it on in the voice
   formatter. The default is unchanged ("one point one percent").
 
+- **`eval.SessionParams.FunctionCallReportLevel`** asks the bot to report
+  function calls at `rtvi.ReportName` or `rtvi.ReportFull` for a scripted run,
+  or at what the scenario's expectations need if that is more, so
+  `EventsSeen` holds call names and arguments without an expectation asking
+  for them.
 - **`audio.MixChannels`** mixes 16-bit PCM with interleaved channels down to
   mono by averaging each frame.
 - **`audio.RepeatChannels`** repeats mono 16-bit PCM across interleaved
