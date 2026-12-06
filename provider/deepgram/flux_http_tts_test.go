@@ -207,3 +207,17 @@ func TestFluxHTTPTTSReportsProcessingMetrics(t *testing.T) {
 		t.Error("the HTTP synthesizer hands its audio off, want it synthesized inside RunTTS")
 	}
 }
+
+// With no rate configured, Flux is asked for the one the service resolved from
+// the pipeline.
+func TestFluxHTTPTTSRateFollowsThePipelineByDefault(t *testing.T) {
+	t.Parallel()
+	s := newFluxHTTPSynthesizer(FluxHTTPTTSConfig{APIKey: "k"}.withDefaults())
+	if s.SampleRate() != 0 {
+		t.Fatalf("SampleRate() = %d, want 0 for the pipeline's rate", s.SampleRate())
+	}
+	s.SetSampleRate(16000)
+	if got := s.speakQuery().Get("sample_rate"); got != "16000" {
+		t.Errorf("sample_rate = %q, want the resolved 16000", got)
+	}
+}

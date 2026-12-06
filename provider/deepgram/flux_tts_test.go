@@ -310,8 +310,8 @@ func TestFluxTTSDefaults(t *testing.T) {
 	if cfg.Voice != "flux-heather-en" {
 		t.Fatalf("voice = %q, want flux-heather-en", cfg.Voice)
 	}
-	if cfg.SampleRate != defaultTTSSampleRate {
-		t.Fatalf("sample_rate = %d, want %d", cfg.SampleRate, defaultTTSSampleRate)
+	if cfg.SampleRate != 0 {
+		t.Fatalf("sample_rate = %d, want 0 for the pipeline's rate", cfg.SampleRate)
 	}
 	if cfg.SpeakURL != fluxSpeakURL {
 		t.Fatalf("speak URL = %q, want %q", cfg.SpeakURL, fluxSpeakURL)
@@ -323,13 +323,18 @@ func TestFluxTTSDefaults(t *testing.T) {
 		t.Fatalf("explicit config overwritten: %+v", custom)
 	}
 
-	// The constructor names the service and reports the configured rate.
+	// The constructor names the service and reports the configured rate: none,
+	// so the service takes the pipeline's, which is what Flux is asked for.
 	svc, s := newFluxTTS(FluxTTSConfig{APIKey: "k"})
 	if !strings.HasPrefix(svc.Name(), "DeepgramFluxTTS") {
 		t.Fatalf("service name = %q", svc.Name())
 	}
-	if s.SampleRate() != defaultTTSSampleRate {
-		t.Fatalf("SampleRate() mismatch")
+	if s.SampleRate() != 0 {
+		t.Fatalf("SampleRate() = %d, want 0 for the pipeline's rate", s.SampleRate())
+	}
+	s.SetSampleRate(16000)
+	if got := fluxTTSQuery(s.cfg, s.live, s.Rate()).Get("sample_rate"); got != "16000" {
+		t.Fatalf("sample_rate = %q, want the resolved 16000", got)
 	}
 }
 
@@ -342,7 +347,7 @@ func TestFluxTTSQuery(t *testing.T) {
 		MipOptOut:  &mip,
 		Tag:        []string{"prod", "agent"},
 	}
-	q := fluxTTSQuery(cfg, newFluxTTSSettings(cfg))
+	q := fluxTTSQuery(cfg, newFluxTTSSettings(cfg), cfg.SampleRate)
 
 	if got := q.Get("model"); got != defaultFluxVoice {
 		t.Fatalf("model = %q (voice is sent as model)", got)
@@ -979,4 +984,19 @@ func TestFluxTTSServerErrorIsNotPermanent(t *testing.T) {
 func mustJSON(v any) []byte {
 	b, _ := json.Marshal(v)
 	return b
+}
+
+// With no rate configured, the connection asks Flux for the pipeline's output
+// rate, the one the service resolved when the pipeline was set up.
+func TestFluxTTSConnectsAtThePipelineRateByDefault(t *testing.T) {
+	server, endpoint := newFluxTTSServer(t, fluxTTSServerOptions{})
+	cfg := fluxTTSTestConfig(endpoint)
+	cfg.SampleRate = 0
+	svc, _ := newFluxTTS(cfg)
+
+	runFluxTTSPipeline(t, svc)
+
+	if got := server.lastQuery(t).Get("sample_rate"); got != "24000" {
+		t.Errorf("sample_rate = %q, want the pipeline's 24000", got)
+	}
 }

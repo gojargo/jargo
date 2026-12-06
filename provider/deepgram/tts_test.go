@@ -120,8 +120,14 @@ func TestTTSDefaults(t *testing.T) {
 	if s.cfg.Voice != "aura-2-helena-en" {
 		t.Errorf("voice = %q, want aura-2-helena-en", s.cfg.Voice)
 	}
-	if s.cfg.SampleRate != 24000 || s.cfg.Encoding != "linear16" || s.cfg.BaseURL != "https://api.deepgram.com" {
+	if s.cfg.SampleRate != 0 || s.cfg.Encoding != "linear16" || s.cfg.BaseURL != "https://api.deepgram.com" {
 		t.Errorf("defaults = %+v", s.cfg)
+	}
+	// With no rate configured, Aura is asked for the one the service resolved
+	// from the pipeline.
+	s.SetSampleRate(16000)
+	if got := s.speakQuery().Get("sample_rate"); got != "16000" {
+		t.Errorf("sample_rate = %q, want the resolved 16000", got)
 	}
 	if _, ok := any(s).(tts.TrailingSpaceRequirer); ok {
 		t.Error("the HTTP service asks for a trailing space, want the text sent as it is")
