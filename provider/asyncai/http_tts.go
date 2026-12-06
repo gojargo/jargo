@@ -50,7 +50,8 @@ type HTTPTTSConfig struct {
 	// Language for synthesis; the zero value leaves it unset. Mapped to Async's
 	// language code.
 	Language language.Language
-	// SampleRate is the PCM rate requested and emitted downstream; 0 uses 24 kHz.
+	// SampleRate is the PCM rate requested and emitted downstream; 0 uses the
+	// pipeline's output rate.
 	SampleRate int
 	// Encoding is the audio encoding; empty uses "pcm_s16le".
 	Encoding string
@@ -97,9 +98,6 @@ func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *httpSynthesi
 	if cfg.Model == "" {
 		cfg.Model = defaultModel
 	}
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultSampleRate
-	}
 	if cfg.Encoding == "" {
 		cfg.Encoding = defaultEncoding
 	}
@@ -109,7 +107,7 @@ func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *httpSynthesi
 	// The service sends through a copy of the client whose waits let go of
 	// the session's loop, so the caller's own is left as it is.
 	cfg.Client = awaitio.Client(cfg.Client)
-	s := &httpSynthesizer{cfg: cfg, live: &settings.TTS{}}
+	s := &httpSynthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: &settings.TTS{}}
 	s.live.Model = settings.Set(cfg.Model)
 	s.live.Voice = settings.Set(cfg.Voice)
 	s.live.Language = settings.Cleared[string]()
@@ -121,14 +119,14 @@ func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *httpSynthesi
 
 // httpSynthesizer speaks each sentence with one request to the HTTP API.
 type httpSynthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline\'s.
+	tts.OutputRate
 	cfg HTTPTTSConfig
 	// live is what a caller may change while the pipeline runs. It is seeded
 	// from cfg, and is what every request is built from.
 	live *settings.TTS
 }
-
-// SampleRate reports the requested PCM output rate.
-func (s *httpSynthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // AwaitsIO reports that every request the synthesizer makes goes through an
 // awaiting client, so the service calls it on the session's loop,
@@ -158,7 +156,7 @@ func (s *httpSynthesizer) payload(text string) map[string]any {
 		"output_format": map[string]any{
 			"container":   s.cfg.Container,
 			"encoding":    s.cfg.Encoding,
-			"sample_rate": s.cfg.SampleRate,
+			"sample_rate": s.Rate(),
 		},
 		keyLanguage: s.live.Language.AsAny(),
 	}
@@ -220,7 +218,7 @@ func (s *httpSynthesizer) runTTS(ctx context.Context, text string, yield func(f 
 		}
 	}
 	tts.StartUsageMetrics(ctx, text)
-	return yield(frames.NewTTSAudioRawFrame(audio.Bytes(), s.cfg.SampleRate, 1))
+	return yield(frames.NewTTSAudioRawFrame(audio.Bytes(), s.Rate(), 1))
 }
 
 // Compile-time checks that the HTTP synthesizer takes settings the way the base

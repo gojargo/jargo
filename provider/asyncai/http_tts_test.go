@@ -55,7 +55,7 @@ func runHTTP(t *testing.T, s *httpSynthesizer) []frames.Frame {
 func TestHTTPTTSRequestsAndYieldsTheAudio(t *testing.T) {
 	pcm := bytes.Repeat([]byte{0x01, 0x02}, 300)
 	requests, url := newHTTPServer(t, http.StatusOK, pcm)
-	_, s := newHTTPTTS(HTTPTTSConfig{APIKey: "k", Voice: "v1", URL: url, Language: language.French})
+	_, s := newHTTPTTS(HTTPTTSConfig{APIKey: "k", Voice: "v1", URL: url, Language: language.French, SampleRate: 24000})
 
 	out := runHTTP(t, s)
 
@@ -116,5 +116,26 @@ func TestHTTPTTSReportsARefusedRequest(t *testing.T) {
 	}
 	if !reflect.DeepEqual(errs, want) {
 		t.Errorf("errors = %q, want %q", errs, want)
+	}
+}
+
+// TestTheRatesFollowThePipelineByDefault checks both services, configured with
+// no rate, ask Async for the rate the service resolved from the pipeline.
+func TestTheRatesFollowThePipelineByDefault(t *testing.T) {
+	_, h := newHTTPTTS(HTTPTTSConfig{APIKey: "k"})
+	_, w := newTTS(Config{APIKey: "k"})
+	if h.SampleRate() != 0 || w.SampleRate() != 0 {
+		t.Fatalf("SampleRate() = %d and %d, want 0 for the pipeline's rate", h.SampleRate(), w.SampleRate())
+	}
+	h.SetSampleRate(16000)
+	w.SetSampleRate(16000)
+	w.refreshInit()
+	httpFormat, _ := h.payload("hi")["output_format"].(map[string]any)
+	if got := httpFormat["sample_rate"]; got != 16000 {
+		t.Errorf("HTTP sample_rate = %v, want the resolved 16000", got)
+	}
+	wsFormat, _ := w.init["output_format"].(map[string]any)
+	if got := wsFormat["sample_rate"]; got != 16000 {
+		t.Errorf("WebSocket sample_rate = %v, want the resolved 16000", got)
 	}
 }

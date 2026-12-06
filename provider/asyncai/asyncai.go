@@ -10,13 +10,12 @@ import (
 )
 
 const (
-	defaultURL        = "wss://api.async.com/text_to_speech/websocket/ws"
-	defaultVersion    = "v1"
-	defaultModel      = "async_flash_v1.5"
-	defaultLanguage   = "en"
-	defaultEncoding   = "pcm_s16le"
-	defaultContainer  = "raw"
-	defaultSampleRate = 24000
+	defaultURL       = "wss://api.async.com/text_to_speech/websocket/ws"
+	defaultVersion   = "v1"
+	defaultModel     = "async_flash_v1.5"
+	defaultLanguage  = "en"
+	defaultEncoding  = "pcm_s16le"
+	defaultContainer = "raw"
 )
 
 // Config configures the Async TTS service.
@@ -33,7 +32,8 @@ type Config struct {
 	Model string
 	// Language is the synthesis language code; empty uses "en".
 	Language string
-	// SampleRate is the PCM rate requested and emitted downstream; 0 uses 24 kHz.
+	// SampleRate is the PCM rate requested and emitted downstream; 0 uses the
+	// pipeline's output rate.
 	SampleRate int
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
