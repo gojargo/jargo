@@ -918,3 +918,52 @@ func TestReportsAFailedConnection(t *testing.T) {
 		return len(reported) > 0
 	})
 }
+
+// A pronunciation map is sent as a session update as soon as a connection
+// opens, ahead of any text, and a connection without one sends nothing.
+func TestReplaceIsSentOncePerConnection(t *testing.T) {
+	replace := map[string]string{"Acme Mobile": "Acme Mobull"}
+	server := newFakeTTSServer(t, nil)
+	s, _, _ := connectedSynth(t, server, TTSConfig{Replace: replace})
+
+	msg := server.next(t)
+	if msg["type"] != ttsClientSessionUpdate {
+		t.Fatalf("first message = %v, want a session update", msg)
+	}
+	if got, _ := msg["replace"].(map[string]any); len(got) != 1 || got["Acme Mobile"] != "Acme Mobull" {
+		t.Errorf("replace = %v, want %v", msg["replace"], replace)
+	}
+
+	if err := s.RunTTS(context.Background(), "Hello. ", ctxID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if msg := server.next(t); msg["type"] == ttsClientSessionUpdate {
+		t.Errorf("the session update was sent again with the text: %v", msg)
+	}
+
+	plain := newFakeTTSServer(t, nil)
+	connectedSynth(t, plain, TTSConfig{})
+	if !plain.quiet() {
+		t.Error("a connection without a pronunciation map sent a message")
+	}
+}
+
+// A new pronunciation map reconnects, and the new connection carries it.
+func TestReplaceChangeIsSentOnTheNewConnection(t *testing.T) {
+	server := newFakeTTSServer(t, nil)
+	s, _, _ := connectedSynth(t, server, TTSConfig{})
+
+	update := &WebsocketTTSSettings{Replace: settings.Set(map[string]string{"SQL": "sequel"})}
+	changed, err := settings.Apply(s.live, update)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateSettings(context.Background(), changed); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the change did not reconnect", func() bool { return server.connections() == 2 })
+	msg := server.next(t)
+	if got, _ := msg["replace"].(map[string]any); msg["type"] != ttsClientSessionUpdate || got["SQL"] != "sequel" {
+		t.Errorf("message = %v, want the new map in a session update", msg)
+	}
+}

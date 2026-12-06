@@ -41,6 +41,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The Smallest TTS service takes `CompleteBackoffMs` (the
   `complete_backoff_ms` setting), how long the server waits after the last
   audio chunk before sending the `complete` status that ends its metrics.
+- The xAI streaming TTS service takes the `Replace` pronunciation map (the
+  `replace` setting), sent once per connection as a session update, as the
+  HTTP service already did.
 
 ### Changed
 

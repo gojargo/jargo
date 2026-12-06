@@ -61,6 +61,10 @@ const (
 	ttsEventDone = "audio.done"
 	// ttsEventClear acknowledges a text.clear.
 	ttsEventClear = "audio.clear"
+	// ttsClientSessionUpdate sets the session's pronunciation map.
+	ttsClientSessionUpdate = "session.update"
+	// ttsEventSessionUpdated acknowledges a session.update.
+	ttsEventSessionUpdated = "session.updated"
 	// ttsEventError reports a server-side failure.
 	ttsEventError = "error"
 )
@@ -99,7 +103,8 @@ type TTSConfig struct {
 	// e.g. {"Acme Mobile": "Acme Mobull"}: respellings, or IPA between forward
 	// slashes, up to 200 entries. Text transforms built with the TTS base's
 	// replacing helpers are another way to guide pronunciation, applied before
-	// the text reaches any provider. The streaming service ignores it.
+	// the text reaches any provider. The streaming service sends it once per
+	// connection, and it applies to every utterance on it.
 	Replace map[string]string
 	// WordTimestamps requests per-character timings and drives the word-aligned
 	// text path: the TTS base emits a TTSTextFrame for each spoken word as its
@@ -272,12 +277,13 @@ type ttsSynthesizer struct {
 	ws   *tts.Websocket
 
 	// live is the settings store, updated on the frame goroutine and read only
-	// there. The URL built from it is copied under mu, since a redial uses it
-	// from the receive loop.
+	// there. The URL and the pronunciation map taken from it are copied under
+	// mu, since a redial uses them from the receive loop.
 	live *WebsocketTTSSettings
 
 	mu       sync.Mutex
 	endpoint string
+	replace  map[string]string
 
 	// The character timings of an utterance are assembled into words across
 	// the messages that carry them. tsMu guards that state, which the receive
@@ -326,12 +332,15 @@ func (s *ttsSynthesizer) Metadata() tts.Metadata {
 // first of the next.
 func (s *ttsSynthesizer) RequiresTrailingSpace() bool { return true }
 
-// refreshEndpoint builds the URL a connection is dialed on from the settings
-// store. It runs on the frame goroutine, which is where the store is written.
+// refreshEndpoint builds the URL a connection is dialed on, and the
+// pronunciation map sent on it, from the settings store. It runs on the frame
+// goroutine, which is where the store is written.
 func (s *ttsSynthesizer) refreshEndpoint() {
 	endpoint := s.buildURL()
+	replace, _ := s.live.Replace.Value()
 	s.mu.Lock()
 	s.endpoint = endpoint
+	s.replace = replace
 	s.mu.Unlock()
 }
 
@@ -396,18 +405,24 @@ func (s *ttsSynthesizer) ConnectWebsocket(ctx context.Context) error {
 	}
 	slog.Debug("connecting to xai tts")
 	s.mu.Lock()
-	endpoint := s.endpoint
+	endpoint, replace := s.endpoint, s.replace
 	s.mu.Unlock()
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+s.cfg.APIKey)
 	conn, err := s.ws.Dial(ctx, endpoint, header, ttsReadLimit)
+	if err == nil {
+		s.ws.SetWebsocket(conn)
+		// The pronunciation map lives on the session rather than the URL, so
+		// it is sent once per connection and covers every utterance on it.
+		if replace != nil {
+			err = s.send(ctx, map[string]any{"type": ttsClientSessionUpdate, "replace": replace})
+		}
+	}
 	if err != nil {
 		ef := frames.NewErrorFrame(fmt.Sprintf("Unknown error occurred: %v", err))
 		ef.Err = err
 		s.ws.ReportError(ctx, ef, false)
-		return nil
 	}
-	s.ws.SetWebsocket(conn)
 	return nil
 }
 
@@ -498,6 +513,8 @@ func (s *ttsSynthesizer) handleMessage(ctx context.Context, data []byte) error {
 		s.handleError(ctx, m, data, contextID)
 	case ttsEventClear:
 		slog.Debug("xai tts: audio clear acknowledged")
+	case ttsEventSessionUpdated:
+		slog.Debug("xai tts: session update acknowledged")
 	default:
 		slog.Debug("xai tts: unhandled message type", "type", m.Type)
 	}
