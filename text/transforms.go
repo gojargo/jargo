@@ -676,8 +676,9 @@ func spokenCurrency(m currencyMatch, original string) string {
 }
 
 // matchCurrency matches a currency amount starting at byte offset i: a symbol,
-// optional whitespace, the whole part (digits grouped by commas, or a plain
-// run of digits), an optional fraction, then an optional scale word or
+// optional whitespace, the whole part (digits grouped by commas in thousands
+// or in Indian lakh/crore groups, or a plain run of digits), an optional
+// fraction, then an optional scale word or
 // abbreviation, ending the word. Where the amount can be read more than one
 // way, the readings are tried in a fixed order and the first that ends the
 // word wins: longer before shorter, a fraction before none, a scale before
@@ -688,7 +689,7 @@ func matchCurrency(text string, i int) (currencyMatch, bool) {
 		return currencyMatch{}, false
 	}
 	p := skipSpaces(text, i+size)
-	for _, wholeEnd := range currencyWholeEnds(text, p) {
+	for _, wholeEnd := range append(indianWholeEnds(text, p), currencyWholeEnds(text, p)...) {
 		if wholeEnd < len(text) && isDigit(text[wholeEnd]) {
 			continue
 		}
@@ -713,6 +714,27 @@ func matchCurrency(text string, i int) (currencyMatch, bool) {
 		}
 	}
 	return currencyMatch{}, false
+}
+
+// indianWholeEnds lists, in the order they are tried, the offsets where a
+// whole part written with Indian lakh/crore grouping (two-digit groups before
+// the last three digits, "1,00,000") may end when it starts at p: a longer
+// lead before a shorter one, more groups before fewer.
+func indianWholeEnds(text string, p int) []int {
+	run := digitRunEnd(text, p) - p
+	var ends []int
+	for lead := min(run, 2); lead >= 1; lead-- {
+		var groups []int
+		for q := p + lead; q+3 <= len(text) && text[q] == ',' && digitRunEnd(text, q+1) >= q+3; q += 3 {
+			groups = append(groups, q+3)
+		}
+		for _, q := range slices.Backward(groups) {
+			if q+4 <= len(text) && text[q] == ',' && digitRunEnd(text, q+1) >= q+4 {
+				ends = append(ends, q+4)
+			}
+		}
+	}
+	return ends
 }
 
 // currencyWholeEnds lists, in the order they are tried, the offsets where the

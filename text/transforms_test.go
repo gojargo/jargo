@@ -485,6 +485,28 @@ func TestExpandCurrencyKeepsACurrencyCodeApartFromTheAmount(t *testing.T) {
 	})
 }
 
+// Rupee amounts are usually written with lakh/crore grouping (two-digit groups
+// before the last three digits); the whole amount must be read.
+func TestExpandCurrencyReadsIndianDigitGrouping(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"The premium is ₹1,00,000 per year": "The premium is one hundred thousand rupees per year",
+		"₹2,50,000.50":                      "two hundred and fifty thousand rupees and fifty paise",
+		"₹1,23,45,678":                      "twelve million, three hundred and forty-five thousand, six hundred and seventy-eight rupees",
+	})
+}
+
+func TestExpandCurrencyThousandsGroupingUnchanged(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"$1,234,567": "one million, two hundred and thirty-four thousand, five hundred and sixty-seven dollars",
+	})
+}
+
+func TestExpandCurrencyReadsIndianDigitGroupingWithAScaleWord(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"₹12,34,567m": "one million, two hundred and thirty-four thousand, five hundred and sixty-seven million rupees",
+	})
+}
+
 func TestExpandPercentages(t *testing.T) {
 	cases := map[string]string{
 		"50% off":    "fifty percent off",
