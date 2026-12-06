@@ -54,6 +54,9 @@ type TTSConfig struct {
 	Model string
 	// Voice is the preset or custom voice id; empty lets the model choose.
 	Voice string
+	// SampleRate is the rate the audio is emitted at; 0 uses the pipeline's
+	// output rate. Mistral speaks at 24 kHz, which is resampled to it.
+	SampleRate int
 }
 
 // Validate reports whether the configuration is usable.
@@ -107,8 +110,10 @@ type ttsSynthesizer struct {
 // implementing tts.SettingsHolder.
 func (s *ttsSynthesizer) Settings() any { return s.live }
 
-// SampleRate reports Mistral's native 24 kHz PCM rate.
-func (s *ttsSynthesizer) SampleRate() int { return ttsSampleRate }
+// SampleRate reports the configured output rate, 0 for the pipeline's. The
+// audio comes at Mistral's native 24 kHz, and the base resamples it to the
+// service's rate.
+func (s *ttsSynthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // AwaitsIO reports that every request the synthesizer makes goes through an
 // awaiting client, so the service calls it on the session's loop,
@@ -127,7 +132,7 @@ func (s *ttsSynthesizer) ExpressionAdapter() expressive.ExpressionAdapter {
 // Synthesize requests streaming speech for text and streams the converted PCM
 // downstream.
 func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	emit := ttsstream.PCMYielder(yield, s.SampleRate())
+	emit := ttsstream.PCMYielder(yield, ttsSampleRate)
 	payload := map[string]any{
 		"model":           s.live.Model.Or(""),
 		"input":           text,

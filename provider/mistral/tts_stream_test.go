@@ -4,9 +4,13 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"io"
 	"math"
+	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/gojargo/jargo/frames"
 )
 
 // errDownstreamGone stands in for the pipeline going away mid-stream.
@@ -194,5 +198,35 @@ func TestStreamEventsStopsOnAFailedEmit(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Errorf("emitted %d times, want 1: the stream carried on past a failed emit", calls)
+	}
+}
+
+// sseTripper answers every request with body, as a server-sent event stream.
+type sseTripper struct{ body string }
+
+func (rt sseTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}},
+		Body: io.NopCloser(strings.NewReader(rt.body)), Request: r,
+	}, nil
+}
+
+// TestAudioIsStampedAtMistralsRate checks the audio is stamped with the 24 kHz
+// Mistral speaks at, whatever rate the service outputs, for the base to
+// resample it.
+func TestAudioIsStampedAtMistralsRate(t *testing.T) {
+	stream := "event: speech.audio.delta\n" + `data: {"audio_data":"` + f32PCM(0, 0.5) + "\"}\n\n"
+	s := newTTSSynthesizer(TTSConfig{APIKey: "k", SampleRate: 16000}, &http.Client{Transport: sseTripper{stream}})
+	var rates []int
+	if err := s.RunTTS(t.Context(), "hi", "c", func(f frames.Frame) error {
+		if a, ok := f.(*frames.TTSAudioRawFrame); ok {
+			rates = append(rates, a.SampleRate)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(rates) == 0 || rates[0] != 24000 {
+		t.Errorf("audio stamped at %v, want Mistral's 24000", rates)
 	}
 }
