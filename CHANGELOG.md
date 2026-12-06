@@ -46,6 +46,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **An MCP tool's output filter owns the output of a successful call.** A
+  filter returning the empty string used to be replaced with `Sorry, could not
+  call the MCP tool`; its output now reaches the model as is. A failed call
+  reports its error whatever the filter would make of it, and a filter that
+  panics still reads as the stock line. Both lines now spell `MCP` in capitals.
 - **A segmented STT service drops the audio it receives while muted.** It
   used to keep buffering through an `STTMuteFrame`, so a turn spoken entirely
   while muted was still transcribed. Muting outside a segment also drops the

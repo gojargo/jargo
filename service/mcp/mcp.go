@@ -42,8 +42,8 @@ const maxErrorDetail = 200
 // names its cause, because the model is the thing that decides whether to call
 // again, differently, or not at all.
 const (
-	callFailedTemplate = "Error calling mcp tool %s: %s"
-	noResultLine       = "Sorry, could not call the mcp tool"
+	callFailedTemplate = "Error calling MCP tool %s: %s"
+	noResultLine       = "Sorry, could not call the MCP tool"
 )
 
 // Config selects and configures a single MCP server. Exactly one transport must
@@ -102,9 +102,10 @@ type Config struct {
 	// mind, and a model reading a page of it will do worse than one reading the
 	// line that matters.
 	//
-	// A filter that panics is treated as one that produced nothing, and the
-	// model is told the call could not be made rather than being handed output
-	// the filter was meant to have reshaped.
+	// A filter owns the output of a successful call, the empty string
+	// included. A failed call still reports its error, and a filter that
+	// panics tells the model the call could not be made rather than handing it
+	// output the filter was meant to have reshaped.
 	ToolsOutputFilters map[string]func(result string) string
 }
 
@@ -373,7 +374,8 @@ func (c *Client) Register(ctx context.Context, base *llm.Base, convo *frames.LLM
 }
 
 // call proxies one tool invocation to the MCP server and returns what the model
-// is told: the tool's text output, or, when the call produced none, the reason.
+// is told: the error of a failed call, the filter's output, or the tool's text
+// output, and when the call produced none, the stock line.
 //
 // The failure goes to the model rather than back to the service, because the
 // model holds the tool loop: it is the thing that decides whether to call again,
@@ -413,13 +415,19 @@ func (c *Client) call(ctx context.Context, name string, args json.RawMessage) (s
 			}
 		}
 	}
-	if out := c.filterResult(name, sb.String()); out != "" {
-		return out, nil
-	}
-	if failure != "" {
+	text := sb.String()
+	// A filter owns the output of a successful call.
+	filter, filtered := c.filters[name]
+	switch {
+	case failure != "":
 		return failure, nil
+	case filtered && filter != nil:
+		return filterResult(name, filter, text), nil
+	case text != "":
+		return text, nil
+	default:
+		return noResultLine, nil
 	}
-	return noResultLine, nil
 }
 
 // callOnSession runs one tool call on the session an owner asked for. It
@@ -489,19 +497,14 @@ func errorDetail(err error) string {
 	return detail
 }
 
-// filterResult reshapes a tool's output for the model, when this session was
-// configured to. A filter that panics is treated as one that produced nothing:
-// handing the model the unfiltered output would defeat a filter that exists to
-// cut something out of it.
-func (c *Client) filterResult(name, result string) (out string) {
-	filter, ok := c.filters[name]
-	if !ok || filter == nil {
-		return result
-	}
+// filterResult reshapes a tool's output for the model. A filter that panics
+// reads as the stock line: handing the model the unfiltered output would defeat
+// a filter that exists to cut something out of it.
+func filterResult(name string, filter func(string) string, result string) (out string) {
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("an MCP tool's output filter failed", "tool", name, "panic", r)
-			out = ""
+			out = noResultLine
 		}
 	}()
 	return filter(result)

@@ -286,6 +286,30 @@ func TestFixedArgumentAbsentFromTheSchemaIsStillSent(t *testing.T) {
 	}
 }
 
+// A filter that redacts everything away still owns a successful call, so the
+// model reads the empty output, not a failure line.
+func TestAnEmptyFilterOutputIsDelivered(t *testing.T) {
+	c, _ := searchClient(t, Config{
+		ToolsOutputFilters: map[string]func(string) string{"search": func(string) string { return "" }},
+	})
+
+	if got := callThrough(t, byName(t, c)["search"], `{"query":"news","mode":"fast"}`); got != "" {
+		t.Errorf("result = %q, want the filter's empty output", got)
+	}
+}
+
+// A filter that panics reads as the stock line.
+func TestAFilterThatPanicsReadsAsTheStockLine(t *testing.T) {
+	c, _ := searchClient(t, Config{
+		ToolsOutputFilters: map[string]func(string) string{"search": func(string) string { panic("missing") }},
+	})
+
+	got := callThrough(t, byName(t, c)["search"], `{"query":"news","mode":"fast"}`)
+	if want := "Sorry, could not call the MCP tool"; got != want {
+		t.Errorf("result = %q, want %q", got, want)
+	}
+}
+
 // The filter still applies to a tool reached through a hand registration, not
 // only through the listing, since both go through the same call.
 func TestFilterAppliesThroughEitherRegistration(t *testing.T) {
