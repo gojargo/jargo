@@ -140,6 +140,42 @@ func TestMixChannels(t *testing.T) {
 	})
 }
 
+func TestRepeatChannels(t *testing.T) {
+	t.Run("mono is unchanged", func(t *testing.T) {
+		mono := pcm(1000, -2000, 3000)
+		if got := audio.RepeatChannels(mono, 1); !bytes.Equal(got, mono) {
+			t.Errorf("RepeatChannels(mono, 1) = %v, want %v", samples(got), samples(mono))
+		}
+	})
+	t.Run("repeats each sample", func(t *testing.T) {
+		mono := pcm(1000, -2000)
+		if got := samples(audio.RepeatChannels(mono, 2)); !equal(got, 1000, 1000, -2000, -2000) {
+			t.Errorf("RepeatChannels(mono, 2) = %v", got)
+		}
+		if got := samples(audio.RepeatChannels(mono, 3)); !equal(got, 1000, 1000, 1000, -2000, -2000, -2000) {
+			t.Errorf("RepeatChannels(mono, 3) = %v", got)
+		}
+	})
+	t.Run("MixChannels undoes it", func(t *testing.T) {
+		mono := pcm(32767, -32768, 7)
+		if got := audio.MixChannels(audio.RepeatChannels(mono, 2), 2); !bytes.Equal(got, mono) {
+			t.Errorf("MixChannels(RepeatChannels(mono, 2), 2) = %v, want %v", samples(got), samples(mono))
+		}
+	})
+	t.Run("drops trailing odd byte", func(t *testing.T) {
+		mono := append(pcm(1000), 0x01)
+		if got := samples(audio.RepeatChannels(mono, 2)); !equal(got, 1000, 1000) {
+			t.Errorf("RepeatChannels(mono, 2) = %v, want [1000 1000]", got)
+		}
+		if got := audio.RepeatChannels([]byte{0x01}, 1); len(got) != 0 {
+			t.Errorf("RepeatChannels(one byte, 1) = %v, want empty", got)
+		}
+		if got := audio.RepeatChannels(nil, 2); len(got) != 0 {
+			t.Errorf("RepeatChannels(empty, 2) = %v, want empty", got)
+		}
+	})
+}
+
 // readWAV pulls the format fields and the data payload back out of a WAV file,
 // so a test can check what a reader would actually see.
 func readWAV(t *testing.T, wav []byte) (numChannels, sampleWidth, sampleRate int, data []byte) {

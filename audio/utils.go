@@ -77,6 +77,24 @@ func MixChannels(pcm []byte, numChannels int) []byte {
 	return out
 }
 
+// RepeatChannels repeats mono 16-bit signed PCM across numChannels
+// interleaved channels. Each sample is written once per channel, so every
+// output channel carries the same signal. A trailing odd byte is dropped.
+func RepeatChannels(pcm []byte, numChannels int) []byte {
+	if numChannels <= 1 {
+		return pcm[:len(pcm)&^1]
+	}
+
+	n := len(pcm) / 2
+	out := make([]byte, 0, n*2*numChannels)
+	for i := range n {
+		for range numChannels {
+			out = append(out, pcm[2*i], pcm[2*i+1])
+		}
+	}
+	return out
+}
+
 // ScaleAudio scales the volume of a stream of 16-bit signed PCM by multiplying
 // its samples by factor: 1.0 leaves the audio unchanged, 0.5 halves it. Each
 // sample is scaled in single precision, clipped to the 16-bit range and

@@ -20,6 +20,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **`audio.MixChannels`** mixes 16-bit PCM with interleaved channels down to
   mono by averaging each frame.
+- **`audio.RepeatChannels`** repeats mono 16-bit PCM across interleaved
+  channels, so every channel carries the same signal.
 
 ### Changed
 
