@@ -50,7 +50,7 @@ type TTSConfig struct {
 	// of each request starts with it. Empty leaves it out.
 	ClientRef string
 	// SampleRate is the rate of the audio in Hz: 8000, 16000, 22050, 24000,
-	// 32000, 44100 or 48000. Zero uses 24000.
+	// 32000, 44100 or 48000. Zero uses the pipeline's output rate.
 	SampleRate int
 	// Model is the TTS model; empty uses "koyal-v1".
 	Model string
@@ -93,9 +93,6 @@ func (c TTSConfig) Validate() error { return validate.Struct(c) }
 // withDefaults fills in what the caller left unset.
 func (c TTSConfig) withDefaults() TTSConfig {
 	c.URL = strings.TrimRight(cmp.Or(c.URL, defaultURL), "/")
-	if c.SampleRate == 0 {
-		c.SampleRate = defaultSampleRate
-	}
 	if c.TextAggregation == "" {
 		c.TextAggregation = frames.TextTypeToken
 	}
@@ -144,11 +141,12 @@ type dialFunc func(ctx context.Context, url string, header http.Header) (wsservi
 func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer) {
 	cfg = cfg.withDefaults()
 	s := &synthesizer{
-		cfg:     cfg,
-		url:     cfg.URL + "/v1/Account/" + cfg.AuthID + "/TTS/Realtime",
-		headers: headers(cfg.AuthID, cfg.AuthToken, cfg.ClientRef),
-		live:    newTTSSettings(cfg.voice()),
-		opened:  map[string]bool{},
+		OutputRate: tts.NewOutputRate(cfg.SampleRate),
+		cfg:        cfg,
+		url:        cfg.URL + "/v1/Account/" + cfg.AuthID + "/TTS/Realtime",
+		headers:    headers(cfg.AuthID, cfg.AuthToken, cfg.ClientRef),
+		live:       newTTSSettings(cfg.voice()),
+		opened:     map[string]bool{},
 	}
 	b := tts.New("PlivoTTS", s, opts...)
 	s.svc = b
@@ -170,6 +168,9 @@ func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer) {
 // one Plivo context per turn. The receive loop is run by the service's
 // websocket base, which reconnects when the connection drops.
 type synthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg     TTSConfig
 	url     string
 	headers http.Header
@@ -195,9 +196,6 @@ type synthesizer struct {
 // SetAudioContextHost records the host this provider appends its audio to,
 // implementing tts.ContextSynthesizer.
 func (s *synthesizer) SetAudioContextHost(h tts.AudioContextHost) { s.host = h }
-
-// SampleRate reports the PCM output rate.
-func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // Metadata reports the Plivo model and voice synthesis is billed against.
 func (s *synthesizer) Metadata() tts.Metadata {
@@ -409,7 +407,7 @@ func (s *synthesizer) handleAudio(data []byte) {
 	if !s.host.AudioContextAvailable(contextID) {
 		return
 	}
-	f := frames.NewTTSAudioRawFrame(data[audioStart:], s.cfg.SampleRate, 1)
+	f := frames.NewTTSAudioRawFrame(data[audioStart:], s.Rate(), 1)
 	f.ContextID = contextID
 	s.host.AppendToAudioContext(contextID, f)
 }
@@ -508,7 +506,7 @@ func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, _ func
 	opened := s.opened[contextID]
 	s.mu.Unlock()
 	if !opened {
-		maps.Copy(msg, requestFields(s.live, s.cfg.SampleRate, true))
+		maps.Copy(msg, requestFields(s.live, s.Rate(), true))
 	}
 
 	err := s.write(ctx, msg)
