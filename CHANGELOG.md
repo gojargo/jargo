@@ -49,6 +49,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `godz.`, so they no longer end a sentence.
 - **Spanish and German ordinal indicators no longer end a sentence:** "1.º" and
   "2.ª" stay with their sentence.
+- **A month name followed by punctuation still continues a sentence** after a
+  date abbreviation, as in German "am 3. März, ...".
 - **An emphasis closer stays with its sentence.** When an emphasized span ends
   in sentence punctuation, as in `**Great question!** Let me explain.`,
   `text.MatchEndOfSentence` and the sentence aggregators keep the closing

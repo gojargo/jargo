@@ -440,7 +440,7 @@ func continuesAfterBoundary(text string, months []string) bool {
 	if fields := strings.Fields(text); len(fields) > 0 {
 		nextWord = fields[0]
 	}
-	nextWord = strings.Trim(nextWord, ".!?")
+	nextWord = strings.Trim(nextWord, ".!?…,;:)")
 	if nextWord == "" {
 		return false
 	}
