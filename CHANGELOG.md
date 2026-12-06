@@ -53,6 +53,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   carry levels the server measures in its pipeline, not the ones a client's
   transport measures on the device, and its README tells a client how to name
   each so an app can tell them apart.
+- The Gemini services send `gemini-4-carbon`, `gemini-4-hydrogen` and
+  `gemini-4-neon` the lowest thinking level Google documents for them, `low`,
+  as they already do for `gemini-4-argon`.
 
 ### Fixed
 

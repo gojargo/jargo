@@ -56,7 +56,11 @@ func TestTheLowestThinkingSettingIsSentPerModel(t *testing.T) {
 		{"gemini-3.1-pro-preview", map[string]any{"thinkingLevel": "low"}},
 		{"gemini-3.7-flash", map[string]any{"thinkingLevel": "low"}},
 		{"gemini-3.8-flash", map[string]any{"thinkingLevel": "low"}},
+		// The Gemini 4 models reject minimal outright, so they get low instead.
 		{"gemini-4-argon", map[string]any{"thinkingLevel": "low"}},
+		{"gemini-4-carbon", map[string]any{"thinkingLevel": "low"}},
+		{"gemini-4-hydrogen", map[string]any{"thinkingLevel": "low"}},
+		{"gemini-4-neon", map[string]any{"thinkingLevel": "low"}},
 		// Resource paths and version suffixes name the same model.
 		{"models/gemini-3.6-flash", map[string]any{"thinkingLevel": "minimal"}},
 		{"publishers/google/models/gemini-3.6-flash", map[string]any{"thinkingLevel": "minimal"}},
