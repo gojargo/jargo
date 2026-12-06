@@ -1,7 +1,10 @@
 package soniox
 
 import (
+	"bytes"
+	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gojargo/jargo/internal/providertest"
@@ -37,6 +40,10 @@ func TestNewTTS(t *testing.T) {
 func TestTTSConfigMessage(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
 		s := newTTSSynthesizer(TTSConfig{APIKey: "k"})
+		if s.SampleRate() != 0 {
+			t.Errorf("SampleRate() = %d, want 0 for the pipeline's rate", s.SampleRate())
+		}
+		s.SetSampleRate(16000)
 		cfg := s.buildConfigMsg("ctx-1")
 
 		want := map[string]any{
@@ -45,7 +52,7 @@ func TestTTSConfigMessage(t *testing.T) {
 			"voice":             defaultVoice,
 			"language":          "en",
 			"audio_format":      defaultTTSAudioFormat,
-			"sample_rate":       defaultTTSSampleRate,
+			"sample_rate":       16000,
 			"return_timestamps": true,
 		}
 		if len(cfg) != len(want) {
@@ -304,5 +311,25 @@ func TestSpacelessPunctuationRecoveredByTheWordTracker(t *testing.T) {
 	}
 	if got := tracker.AccumulatedUserFacingText(); got != sentence {
 		t.Errorf("accumulated = %q, want %q", got, sentence)
+	}
+}
+
+// TestAnUnsupportedRateIsWarnedAbout checks a PCM rate Soniox does not
+// synthesize at is warned about when the service resolves it, and a supported
+// one is not.
+func TestAnUnsupportedRateIsWarnedAbout(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	s := newTTSSynthesizer(TTSConfig{APIKey: "k"})
+	s.SetSampleRate(24000)
+	if logs.Len() != 0 {
+		t.Errorf("warned %q at a supported rate", logs.String())
+	}
+	s.SetSampleRate(22050)
+	if !strings.Contains(logs.String(), "sample_rate=22050 is not in Soniox supported rates") {
+		t.Errorf("warned %q, want the unsupported 22050 named", logs.String())
 	}
 }
