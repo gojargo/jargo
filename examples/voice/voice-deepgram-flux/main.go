@@ -1,10 +1,10 @@
 // Command voice-deepgram-flux is a voice agent: Deepgram Flux speech-to-text
-// and text-to-speech, with an OpenAI LLM.
+// and text-to-speech, with a Deepgram-hosted LLM.
 //
 // Flux detects turn boundaries itself, so the pipeline follows the turns it
 // reports.
 //
-//	DEEPGRAM_API_KEY=… OPENAI_API_KEY=… \
+//	DEEPGRAM_API_KEY=… \
 //	  go run ./examples/voice/voice-deepgram-flux
 //
 // Then open http://localhost:7860 and connect.
@@ -21,7 +21,6 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/provider/deepgram"
-	"github.com/gojargo/jargo/provider/openai/chat"
 	"github.com/gojargo/jargo/runner"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/wsserver"
@@ -57,7 +56,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 		Voice:  "flux-cole-en",
 	})
 
-	llm := chat.NewLLM(chat.LLMConfig{APIKey: os.Getenv("OPENAI_API_KEY")})
+	llm := deepgram.NewLLM(deepgram.LLMConfig{APIKey: os.Getenv("DEEPGRAM_API_KEY")})
 	llm.SetSystemInstruction(systemInstruction)
 
 	silero, err := vad.NewSilero()

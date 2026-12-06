@@ -12,6 +12,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **An LLM service for Deepgram-hosted models.** `deepgram.NewLLM` runs them
+  (`think-fast` by default) through Deepgram's OpenAI-compatible `/v1/think`
+  endpoint, with tool calling, a `ReasoningEffort` setting, and `MipOptOut`
+  for the Deepgram Model Improvement Program. The endpoint rejects fields it
+  does not take, so the token bounds, `top_p`, the seed, the penalties, a
+  service tier and a context's tool choice are left out with a warning. The
+  Deepgram voice examples use it, and `function-calling-deepgram` shows its
+  tool calls.
 - **An OpenAI TTS service on the Realtime API.** `realtime.NewTTS` speaks
   text with `gpt-realtime-2.1-mini` by default. Each sentence is sent as an
   out-of-band response the model reads aloud word for word, with an audio

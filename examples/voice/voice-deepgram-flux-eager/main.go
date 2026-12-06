@@ -1,5 +1,5 @@
 // Command voice-deepgram-flux-eager is a voice agent: Deepgram Flux
-// speech-to-text and text-to-speech, with an OpenAI LLM, answering Flux's
+// speech-to-text and text-to-speech, with a Deepgram-hosted LLM, answering Flux's
 // eager end of turn over a turn held open across segments.
 //
 // Flux's predicted end of turn is answered speculatively, and the LLM's
@@ -14,7 +14,7 @@
 //
 // Run it with:
 //
-//	DEEPGRAM_API_KEY=… OPENAI_API_KEY=… \
+//	DEEPGRAM_API_KEY=… \
 //	  go run ./examples/voice/voice-deepgram-flux-eager
 //
 // Then open http://localhost:7860 and connect.
@@ -32,7 +32,6 @@ import (
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/provider/deepgram"
-	"github.com/gojargo/jargo/provider/openai/chat"
 	"github.com/gojargo/jargo/runner"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/transport"
@@ -73,7 +72,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 		Voice:  "flux-cole-en",
 	})
 
-	model := chat.NewLLM(chat.LLMConfig{APIKey: os.Getenv("OPENAI_API_KEY")})
+	model := deepgram.NewLLM(deepgram.LLMConfig{APIKey: os.Getenv("DEEPGRAM_API_KEY")})
 	model.SetSystemInstruction(systemInstruction)
 
 	silero, err := vad.NewSilero()
