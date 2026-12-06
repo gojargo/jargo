@@ -32,7 +32,7 @@ const (
 	// defaultGeminiTTSModel and defaultGeminiAPITTSModel are the models used
 	// when none is configured, on Cloud Text-to-Speech and on the Gemini API.
 	// The two serve different models: the Gemini API retires
-	// gemini-3.1-flash-tts-preview on November 17, 2026, in favor of
+	// gemini-3.1-flash-tts-preview on December 18, 2026, in favor of
 	// gemini-3.8-flash-lite-tts, which Cloud Text-to-Speech does not serve.
 	defaultGeminiTTSModel    = "gemini-3.1-flash-tts-preview"
 	defaultGeminiAPITTSModel = "gemini-3.8-flash-lite-tts"
