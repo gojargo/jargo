@@ -45,8 +45,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   single capital before a non-breaking or other multibyte space and a period
   ("S\u00a0.") is checked as a name initial on the right word.
 - **Sentence splitting knows more title, rank and saint abbreviations** in
-  French, German, Spanish, Italian and Portuguese, so they no longer end a
-  sentence.
+  French, German, Spanish, Italian and Portuguese, and Polish `r.` and
+  `godz.`, so they no longer end a sentence.
 - **An emphasis closer stays with its sentence.** When an emphasized span ends
   in sentence punctuation, as in `**Great question!** Let me explain.`,
   `text.MatchEndOfSentence` and the sentence aggregators keep the closing
