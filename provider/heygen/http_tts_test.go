@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/providertest"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 )
 
@@ -160,6 +161,37 @@ func TestHTTPTTSSettingsInBody(t *testing.T) {
 	if body["voice_id"] != "my-voice" || body["model"] != "heygen-voice-1-turbo-free" || body["language"] != "en" ||
 		format["sample_rate_hertz"] != float64(16000) {
 		t.Fatalf("body = %v", body)
+	}
+}
+
+// The voice controls reach the request body when set, and a runtime update
+// applies from the next sentence on.
+func TestHTTPTTSVoiceControlsInBody(t *testing.T) {
+	t.Parallel()
+	server := newHTTPServer(t, make([]byte, 4096), http.StatusOK, "")
+	boost, speed, shift, variance, seed := 0.4, 1.1, -2.0, 1.5, int64(42)
+
+	runTest(t, httpTTS(server, HTTPTTSConfig{
+		ApplyTextNormalization: "off", ExpressivenessBoost: &boost, Speed: &speed,
+		PitchShift: &shift, PitchVariance: &variance, Seed: &seed,
+	}), speak("Hi."), sleep(100*time.Millisecond),
+		queue(frames.NewTTSUpdateSettingsFrame(&HTTPTTSSettings{Speed: settings.Set(0.8)})), speak("Again."))
+
+	requests := server.all()
+	if len(requests) != 2 {
+		t.Fatalf("got %d requests, want 2", len(requests))
+	}
+	want := map[string]any{
+		"apply_text_normalization": "off", "expressiveness_boost": 0.4, "speed": 1.1,
+		"pitch_shift": -2.0, "pitch_variance": 1.5, "seed": float64(42),
+	}
+	for name, value := range want {
+		if got := requests[0].body[name]; got != value {
+			t.Errorf("%s = %v, want %v", name, got, value)
+		}
+	}
+	if got := requests[1].body["speed"]; got != 0.8 {
+		t.Errorf("speed after the update = %v, want 0.8", got)
 	}
 }
 

@@ -47,6 +47,25 @@ type HTTPTTSConfig struct {
 	// Language is the language of the text; the zero value lets HeyGen detect
 	// it.
 	Language language.Language
+	// ApplyTextNormalization is the text normalization mode: "auto", "on" or
+	// "off". Empty leaves it to HeyGen, which uses "auto".
+	ApplyTextNormalization string
+	// ExpressivenessBoost is the voice's expressiveness, from 0.0 to 1.0. Nil
+	// leaves it to HeyGen.
+	ExpressivenessBoost *float64
+	// Speed is the speaking rate, from 0.75 to 1.25. Nil uses the voice's own
+	// rate.
+	Speed *float64
+	// PitchShift shifts the pitch by semitones, from -4.0 to 4.0. Nil keeps the
+	// voice's pitch.
+	PitchShift *float64
+	// PitchVariance is the pitch variation, from 0.5 to 2.0, where 1.0 is the
+	// voice's own variation. Nil keeps it.
+	PitchVariance *float64
+	// Seed is the generation seed, from 0 to 4294967295, which makes a repeated
+	// request sound the same on a best-effort basis. Nil lets HeyGen pick one
+	// at random.
+	Seed *int64
 	// Client makes the requests; nil uses a client of its own. The service
 	// sends through a copy of it, so the client itself is left as it is.
 	Client *http.Client
@@ -56,10 +75,31 @@ type HTTPTTSConfig struct {
 func (c HTTPTTSConfig) Validate() error { return validate.Struct(c) }
 
 // HTTPTTSSettings is the HeyGen Voice HTTP configuration that can change while
-// the pipeline runs: the model, the voice and the language. Each request is
-// built from it, so a change applies from the next sentence on.
+// the pipeline runs: the model, the voice, the language and the voice
+// controls. Each request is built from it, so a change applies from the next
+// sentence on.
 type HTTPTTSSettings struct {
 	settings.TTS
+
+	// ApplyTextNormalization is the text normalization mode: "auto", "on" or
+	// "off". None leaves it to HeyGen, which uses "auto".
+	ApplyTextNormalization settings.Opt[string] `settings:"apply_text_normalization"`
+	// ExpressivenessBoost is the voice's expressiveness, from 0.0 to 1.0. None
+	// leaves it to HeyGen.
+	ExpressivenessBoost settings.Opt[float64] `settings:"expressiveness_boost"`
+	// Speed is the speaking rate, from 0.75 to 1.25. None uses the voice's own
+	// rate.
+	Speed settings.Opt[float64] `settings:"speed"`
+	// PitchShift shifts the pitch by semitones, from -4.0 to 4.0. None keeps
+	// the voice's pitch.
+	PitchShift settings.Opt[float64] `settings:"pitch_shift"`
+	// PitchVariance is the pitch variation, from 0.5 to 2.0, where 1.0 is the
+	// voice's own variation. None keeps it.
+	PitchVariance settings.Opt[float64] `settings:"pitch_variance"`
+	// Seed is the generation seed, from 0 to 4294967295, which makes a repeated
+	// request sound the same on a best-effort basis. None lets HeyGen pick one
+	// at random.
+	Seed settings.Opt[int64] `settings:"seed"`
 }
 
 // HTTPTTSService is the HeyGen text-to-speech service NewHTTPTTS builds.
@@ -113,7 +153,24 @@ func newHTTPTTSSettings(cfg HTTPTTSConfig) *HTTPTTSSettings {
 	s.Model = settings.Set(cmp.Or(cfg.Model, defaultModel))
 	s.Voice = settings.Set(cmp.Or(cfg.VoiceID, defaultVoiceID))
 	s.Language = languageSetting(cfg.Language)
+	s.ApplyTextNormalization = settings.Cleared[string]()
+	if cfg.ApplyTextNormalization != "" {
+		s.ApplyTextNormalization = settings.Set(cfg.ApplyTextNormalization)
+	}
+	s.ExpressivenessBoost = optional(cfg.ExpressivenessBoost)
+	s.Speed = optional(cfg.Speed)
+	s.PitchShift = optional(cfg.PitchShift)
+	s.PitchVariance = optional(cfg.PitchVariance)
+	s.Seed = optional(cfg.Seed)
 	return s
+}
+
+// optional is a setting holding *v, or none for a nil v.
+func optional[T any](v *T) settings.Opt[T] {
+	if v == nil {
+		return settings.Cleared[T]()
+	}
+	return settings.Set(*v)
 }
 
 // httpSynthesizer speaks each sentence with one request to the streaming
@@ -162,6 +219,22 @@ func (s *httpSynthesizer) payload(text string) map[string]any {
 	// HeyGen refuses a language it does not speak, and detects one left out.
 	if lang := s.live.Language.Or(""); supportedLanguage(lang) {
 		payload["language"] = lang
+	}
+	controls := []struct {
+		name  string
+		value any
+	}{
+		{"apply_text_normalization", s.live.ApplyTextNormalization.AsAny()},
+		{"expressiveness_boost", s.live.ExpressivenessBoost.AsAny()},
+		{"speed", s.live.Speed.AsAny()},
+		{"pitch_shift", s.live.PitchShift.AsAny()},
+		{"pitch_variance", s.live.PitchVariance.AsAny()},
+		{"seed", s.live.Seed.AsAny()},
+	}
+	for _, c := range controls {
+		if c.value != nil {
+			payload[c.name] = c.value
+		}
 	}
 	return payload
 }
