@@ -47,6 +47,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Sentence splitting knows more title, rank and saint abbreviations** in
   French, German, Spanish, Italian and Portuguese, and Polish `r.` and
   `godz.`, so they no longer end a sentence.
+- **Spanish and German ordinal indicators no longer end a sentence:** "1.º" and
+  "2.ª" stay with their sentence.
 - **An emphasis closer stays with its sentence.** When an emphasized span ends
   in sentence punctuation, as in `**Great question!** Let me explain.`,
   `text.MatchEndOfSentence` and the sentence aggregators keep the closing
