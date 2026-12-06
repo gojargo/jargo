@@ -117,3 +117,30 @@ func TestMatchEndOfSentenceSplitsNumberedListsInEveryLanguage(t *testing.T) {
 		}
 	}
 }
+
+// The rules give a span's closing markers to the next sentence; they stay with
+// the sentence whose span they close. Offsets are in runes, as written.
+func TestMatchEndOfSentenceKeepsEmphasisClosers(t *testing.T) {
+	for _, c := range []struct {
+		text, language string
+		want           int
+	}{
+		{"**Great question!** Let", "", 19},
+		{"**_Wow!_** That", "", 10},
+		{"*Wow **really**!* Next", "", 17},
+		{"**Note: _this matters!_** Next", "", 25},
+		{"**Bold *and italic!*** Next", "", 22},
+		{"_Set my_var to 2*3!_ Next", "", 20},
+		{"I loved *Oklahoma!*. It", "", 20},
+		{"**नमस्ते!**। आप", "hi", 12},
+		// Markers that close no span opened in the sentence stay.
+		{"*Prices\nvary* by store.* Terms", "", 23},
+		{"Our **best** plan is free.* Terms", "", 26},
+		{"* Free shipping on orders.* Some", "", 26},
+	} {
+		want := len(string([]rune(c.text)[:c.want]))
+		if got := text.MatchEndOfSentence(c.text, c.language); got != want {
+			t.Errorf("MatchEndOfSentence(%q) = %d, want %d", c.text, got, want)
+		}
+	}
+}

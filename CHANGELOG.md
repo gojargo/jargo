@@ -41,6 +41,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`text.StripMarkdown` strips Markdown inside a blockquote.** A list bullet,
   header or rule after a `>` marker is removed (`"> - item"` became
   `"- item"`), and so is every marker of a nested quote (`"> > text"`).
+- **An emphasis closer stays with its sentence.** When an emphasized span ends
+  in sentence punctuation, as in `**Great question!** Let me explain.`,
+  `text.MatchEndOfSentence` and the sentence aggregators keep the closing
+  `**` (or `*`, `_`, `__`) with the sentence instead of sending it to the TTS
+  at the start of the next one, so the assistant context keeps the span as
+  written.
 - **`text.StripMarkdown` removes the closing hashes of an ATX heading.** "##
   Title ##" reads "Title"; the heading text and line breaks are kept, and
   "#hashtag" or "C#" are left alone.

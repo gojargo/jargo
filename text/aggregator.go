@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/pytext"
 )
 
 // Aggregation is a run of text an aggregator has completed, and how it was
@@ -259,7 +260,8 @@ func blankPunctuation(text string, end int) string {
 // whether the buffer is ready for a boundary check.
 //
 // The check is made once at the first character that is neither whitespace nor
-// punctuation, and once more when the word that follows ends. An opening quote
+// punctuation, after any closing Markdown marker, and once more when the word
+// that follows ends. An opening quote
 // or a symbol does not start a word. When the first check finds no boundary:
 //
 //	'I. '      -> awaiting a character
@@ -271,6 +273,15 @@ func (a *SimpleAggregator) advanceLookahead(r rune, isPunctuation bool) bool {
 	case lookaheadAwaitingCharacter:
 		if unicode.IsSpace(r) || isPunctuation {
 			return false
+		}
+		// Wait for the rest of a closing marker ("**Hi!**") while a span is
+		// open.
+		if r == '*' || r == '_' {
+			before := a.text[:len(a.text)-utf8.RuneLen(r)]
+			if prev, _ := utf8.DecodeLastRuneInString(before); (before == "" || !pytext.IsSpace(prev)) &&
+				len(openEmphasisRuns(before)) > 0 {
+				return false
+			}
 		}
 		if isAlnum(r) {
 			a.lookahead = lookaheadInWord
