@@ -28,7 +28,7 @@ func body(t *testing.T, s *synthesizer) map[string]any {
 func TestHTTPRequestFollowsTheSettings(t *testing.T) {
 	t.Parallel()
 	cfg := Config{
-		VoiceID: defaultVoiceID, Model: defaultModel, SampleRate: defaultSampleRate,
+		VoiceID: defaultVoiceID, Model: defaultModel, SampleRate: 24000,
 		Encoding: defaultEncoding, Language: language.Spanish,
 	}
 	s := newSynthesizer(cfg, nil)

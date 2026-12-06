@@ -85,7 +85,8 @@ type RealtimeTTSConfig struct {
 	// Language for synthesis; the zero value leaves it unset. Mapped to Inworld's
 	// BCP-47 language tag.
 	Language language.Language
-	// SampleRate is the PCM rate requested and emitted downstream; 0 uses 48 kHz.
+	// SampleRate is the PCM rate requested and emitted downstream; 0 uses the
+	// pipeline's output rate.
 	SampleRate int
 	// Encoding is the audio encoding; empty uses "PCM".
 	Encoding string
@@ -141,9 +142,6 @@ func (c RealtimeTTSConfig) withDefaults() RealtimeTTSConfig {
 	if c.Model == "" {
 		c.Model = defaultModel
 	}
-	if c.SampleRate == 0 {
-		c.SampleRate = defaultSampleRate
-	}
 	if c.Encoding == "" {
 		c.Encoding = defaultEncoding
 	}
@@ -195,6 +193,7 @@ func buildRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) *tts.Base {
 func newRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) (*tts.Base, *realtimeSynthesizer) {
 	cfg = cfg.withDefaults()
 	s := &realtimeSynthesizer{
+		OutputRate:             tts.NewOutputRate(cfg.SampleRate),
 		cfg:                    cfg,
 		live:                   newTTSSettings(cfg),
 		contextTexts:           map[string]string{},
@@ -231,6 +230,9 @@ type realtimeService interface {
 // server had already generated for a turn the user cut off is told apart from
 // the next turn's and dropped.
 type realtimeSynthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg  RealtimeTTSConfig
 	live *TTSSettings
 	host tts.AudioContextHost
@@ -265,9 +267,6 @@ type realtimeSynthesizer struct {
 // SetAudioContextHost records the host this provider appends its audio to,
 // implementing tts.ContextSynthesizer.
 func (s *realtimeSynthesizer) SetAudioContextHost(h tts.AudioContextHost) { s.host = h }
-
-// SampleRate reports the requested PCM output rate.
-func (s *realtimeSynthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // Metadata reports the Inworld model and voice synthesis is billed against.
 func (s *realtimeSynthesizer) Metadata() tts.Metadata {
@@ -652,7 +651,7 @@ func (s *realtimeSynthesizer) handleAudio(ctxID, audioB64 string) {
 	if ctxID == "" {
 		return
 	}
-	f := frames.NewTTSAudioRawFrame(audio, s.SampleRate(), 1)
+	f := frames.NewTTSAudioRawFrame(audio, s.Rate(), 1)
 	f.ContextID = ctxID
 	s.host.AppendToAudioContext(ctxID, f)
 }
@@ -715,7 +714,7 @@ func (s *realtimeSynthesizer) SendKeepalive(ctx context.Context) error {
 func (s *realtimeSynthesizer) sendContext(ctx context.Context, contextID string) error {
 	audioConfig := map[string]any{
 		"audioEncoding":   s.cfg.Encoding,
-		"sampleRateHertz": s.cfg.SampleRate,
+		"sampleRateHertz": s.Rate(),
 	}
 	if rate, ok := s.live.SpeakingRate.Value(); ok {
 		audioConfig["speakingRate"] = rate

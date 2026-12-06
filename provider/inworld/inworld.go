@@ -19,11 +19,10 @@ import (
 var errStatus = errors.New("inworld: unexpected status")
 
 const (
-	defaultURL        = "https://api.inworld.ai/tts/v1/voice:stream"
-	defaultVoiceID    = "Ashley"
-	defaultModel      = "inworld-tts-2"
-	defaultSampleRate = 48000
-	defaultEncoding   = "PCM"
+	defaultURL      = "https://api.inworld.ai/tts/v1/voice:stream"
+	defaultVoiceID  = "Ashley"
+	defaultModel    = "inworld-tts-2"
+	defaultEncoding = "PCM"
 	// wavHeaderSize is the byte length of the RIFF/WAV header Inworld prefixes to
 	// PCM chunks; it is stripped so only raw samples reach downstream.
 	wavHeaderSize = 44
@@ -50,7 +49,8 @@ type Config struct {
 	// Language for synthesis; the zero value leaves it unset. Mapped to Inworld's
 	// BCP-47 language tag.
 	Language language.Language
-	// SampleRate is the PCM rate requested and emitted downstream; 0 uses 48 kHz.
+	// SampleRate is the PCM rate requested and emitted downstream; 0 uses the
+	// pipeline's output rate.
 	SampleRate int
 	// Encoding is the audio encoding; empty uses "PCM".
 	Encoding string

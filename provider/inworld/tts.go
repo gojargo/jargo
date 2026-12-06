@@ -46,9 +46,6 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 	if cfg.Model == "" {
 		cfg.Model = defaultModel
 	}
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultSampleRate
-	}
 	if cfg.Encoding == "" {
 		cfg.Encoding = defaultEncoding
 	}
@@ -58,10 +55,16 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 // newSynthesizer builds a synthesizer sending through client, its settings
 // taken from cfg.
 func newSynthesizer(cfg Config, client *http.Client) *synthesizer {
-	return &synthesizer{cfg: cfg, http: client, live: newHTTPTTSSettings(cfg)}
+	return &synthesizer{
+		OutputRate: tts.NewOutputRate(cfg.SampleRate),
+		cfg:        cfg, http: client, live: newHTTPTTSSettings(cfg),
+	}
 }
 
 type synthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg  Config
 	http *http.Client
 	// live is what a caller may change while the pipeline runs, and what every
@@ -69,9 +72,6 @@ type synthesizer struct {
 	// loop, so a request never sees an update half applied.
 	live *TTSSettings
 }
-
-// SampleRate reports the requested PCM output rate.
-func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // AwaitsIO reports that every request the synthesizer makes goes through an
 // awaiting client, so the service calls it on the session's loop,
@@ -101,7 +101,7 @@ func tts2ExpressionAdapter(model string) expressive.ExpressionAdapter {
 func (s *synthesizer) requestBody(text string) ([]byte, error) {
 	audioConfig := map[string]any{
 		"audioEncoding":   s.cfg.Encoding,
-		"sampleRateHertz": s.cfg.SampleRate,
+		"sampleRateHertz": s.Rate(),
 	}
 	live := s.live
 	putOpt(audioConfig, "speakingRate", live.SpeakingRate)
@@ -121,7 +121,7 @@ func (s *synthesizer) requestBody(text string) ([]byte, error) {
 
 // Synthesize posts text and streams the decoded PCM downstream.
 func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	emit := ttsstream.PCMYielder(yield, s.SampleRate())
+	emit := ttsstream.PCMYielder(yield, s.Rate())
 	body, err := s.requestBody(text)
 	if err != nil {
 		return err

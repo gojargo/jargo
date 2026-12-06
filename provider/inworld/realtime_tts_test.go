@@ -770,3 +770,36 @@ func TestInworldOtherLanguagesArePassedThroughAsBCP47Tags(t *testing.T) {
 		}
 	}
 }
+
+// TestTheRatesFollowThePipelineByDefault checks both services, configured with
+// no rate, ask Inworld for the rate the service resolved from the pipeline.
+func TestTheRatesFollowThePipelineByDefault(t *testing.T) {
+	t.Parallel()
+	h := newSynthesizer(Config{APIKey: "k"}, nil)
+	f := newFakeInworld(t, &fakeInworld{silent: true})
+	_, rt := testRealtimeTTS(f, RealtimeTTSConfig{})
+	if h.SampleRate() != 0 || rt.SampleRate() != 0 {
+		t.Fatalf("SampleRate() = %d and %d, want 0 for the pipeline's rate", h.SampleRate(), rt.SampleRate())
+	}
+	h.SetSampleRate(16000)
+	rt.SetSampleRate(16000)
+
+	body, err := h.requestBody("hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"sampleRateHertz":16000`) {
+		t.Errorf("HTTP request = %s, want the resolved sampleRateHertz 16000", body)
+	}
+	ctx := context.Background()
+	rt.Connect(ctx)
+	t.Cleanup(func() { rt.Disconnect(ctx) })
+	if err := rt.sendContext(ctx, "ctx-1"); err != nil {
+		t.Fatalf("send context: %v", err)
+	}
+	create, _ := f.waitForMessages(t, 1)[0]["create"].(map[string]any)
+	audio, _ := create["audioConfig"].(map[string]any)
+	if audio["sampleRateHertz"] != float64(16000) {
+		t.Errorf("realtime audioConfig = %v, want the resolved sampleRateHertz 16000", audio)
+	}
+}
