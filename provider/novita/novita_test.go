@@ -10,5 +10,5 @@ import (
 // TestNewLLM checks the Novita AI shim wires the right service name and
 // default model into the shared OpenAI-compatible client.
 func TestNewLLM(t *testing.T) {
-	providertest.CompatLLM(t, "NovitaLLM", "moonshotai/kimi-k2.5", providertest.Builder(novita.NewLLM))
+	providertest.CompatLLM(t, "NovitaLLM", "deepseek/deepseek-v4.1-flash", providertest.Builder(novita.NewLLM))
 }

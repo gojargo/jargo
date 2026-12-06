@@ -70,6 +70,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   model, so a mistv3 request can use the speed control Rime documents for it.
 - The Together TTS service resolves German, Korean and Russian to verified
   Together language codes, the languages Qwen3-TTS adds.
+- The Novita LLM service defaults to `deepseek/deepseek-v4.1-flash`, since
+  Novita no longer serves `moonshotai/kimi-k2.5`, and the Novita
+  function-calling example uses that default.
+- The SambaNova LLM service defaults to `gemma-4-31B-it`, since SambaNova
+  retired `Meta-Llama-3.3-70B-Instruct`.
 
 ### Fixed
 

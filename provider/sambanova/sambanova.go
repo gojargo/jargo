@@ -3,5 +3,5 @@ package sambanova
 
 const (
 	baseURL      = "https://api.sambanova.ai/v1"
-	defaultModel = "Meta-Llama-3.3-70B-Instruct"
+	defaultModel = "gemma-4-31B-it"
 )
