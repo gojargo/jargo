@@ -67,6 +67,9 @@ const (
 	// EventJobUpdateRequested fires when the requester asks for progress on a
 	// job this worker is doing.
 	EventJobUpdateRequested = "on_job_update_requested"
+	// EventJobGroupCreated fires when this worker creates a job group, before
+	// the group's requests go out.
+	EventJobGroupCreated = "on_job_group_created"
 	// EventJobCompleted fires when every worker in a group has responded.
 	EventJobCompleted = "on_job_completed"
 	// EventJobError fires when a worker failed and the group was called off.
@@ -131,6 +134,9 @@ type Worker interface {
 	OnJobUpdate(ctx context.Context, m bus.JobUpdate)
 	// OnJobUpdateRequested is called when the requester asks for progress.
 	OnJobUpdateRequested(ctx context.Context, m *bus.JobUpdateRequestMessage)
+	// OnJobGroupCreated is called when this worker creates a job group,
+	// before its requests go out. An error calls the group off.
+	OnJobGroupCreated(ctx context.Context, group *jobcontext.Group) error
 	// OnJobCompleted is called when every worker in a group has responded.
 	OnJobCompleted(ctx context.Context, result jobcontext.GroupResponse)
 	// OnJobError is called when a worker failed and the group was called off.
@@ -338,6 +344,7 @@ func New(cfg Config, self Worker) *Base {
 	w.Register(EventJobResponse, false)
 	w.Register(EventJobUpdate, false)
 	w.Register(EventJobUpdateRequested, false)
+	w.Register(EventJobGroupCreated, false)
 	w.Register(EventJobCompleted, false)
 	w.Register(EventJobError, false)
 	w.Register(EventJobStreamStart, false)

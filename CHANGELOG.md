@@ -23,6 +23,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   or at what the scenario's expectations need if that is more, so
   `EventsSeen` holds call names and arguments without an expectation asking
   for them.
+- **`workers.Base.OnJobGroupCreated` and `workers.EventJobGroupCreated`** run
+  when a worker creates a job group, before the group's job requests go out.
+  The group is called off if the hook returns an error or its context ends.
 - **`audio.MixChannels`** mixes 16-bit PCM with interleaved channels down to
   mono by averaging each frame.
 - **`audio.RepeatChannels`** repeats mono 16-bit PCM across interleaved
@@ -36,6 +39,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A job's `Timeout` is no longer counted twice.** It covers the wait for
+  the workers to be ready and the job together, so the job gets what is left
+  of it. A job group no longer stays open when its requester is canceled while
+  the job request is being sent.
 - **A slow persona LLM no longer fails a simulation as silence.** Waiting on
   the persona's reply does not count toward `max_silence_s:`; the reply gets
   `eval.PersonaReplyTimeout` (60 s), and a reply that never comes ends the run

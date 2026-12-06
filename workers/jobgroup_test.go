@@ -12,6 +12,7 @@ import (
 
 	"github.com/gojargo/jargo/bus"
 	"github.com/gojargo/jargo/pipeline/jobcontext"
+	"github.com/gojargo/jargo/registry"
 	"github.com/gojargo/jargo/workers"
 )
 
@@ -299,6 +300,45 @@ func TestJobGroupFiresJobCompleted(t *testing.T) {
 	want := map[string]map[string]any{"w1": {"ok": true}}
 	if !reflect.DeepEqual(completed[0].Responses, want) {
 		t.Errorf("responses = %v, want %v", completed[0].Responses, want)
+	}
+}
+
+// EventJobGroupCreated fires with the group JobGroup dispatches.
+func TestJobGroupFiresJobGroupCreated(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+
+	parent := newStubWorker("parent")
+	env.setup(parent)
+	env.setup(newJobWorker("w1", map[string]any{"ok": true}, jobcontext.JobCompleted))
+
+	var mu sync.Mutex
+	var created []*jobcontext.Group
+	parent.Add(workers.EventJobGroupCreated, func(_ context.Context, _ any, args ...any) {
+		if group, ok := args[0].(*jobcontext.Group); ok {
+			mu.Lock()
+			created = append(created, group)
+			mu.Unlock()
+		}
+	})
+
+	group, err := parent.JobGroup(env.ctx, []string{"w1"}, jobcontext.Request{}, nil)
+	if err != nil {
+		t.Fatalf("job group: %v", err)
+	}
+
+	eventually(t, "the group's creation is reported", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(created) == 1
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if created[0].JobID != group.JobID {
+		t.Errorf("created %q, want %q", created[0].JobID, group.JobID)
+	}
+	if !reflect.DeepEqual(created[0].WorkerNames, []string{"w1"}) {
+		t.Errorf("worker names = %v, want [w1]", created[0].WorkerNames)
 	}
 }
 
@@ -1077,5 +1117,100 @@ func TestCancelJobGroupIgnoresCancellable(t *testing.T) {
 
 	if parent.HasGroup(jobID) {
 		t.Error("the group is still running")
+	}
+}
+
+// A job's timeout counts the wait for its worker to be ready and the job
+// together.
+func TestJobTimeoutCoversTheWaitForReadiness(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+
+	parent := newStubWorker("parent")
+	env.setup(parent)
+
+	readying := make(chan struct{})
+	go func() {
+		defer close(readying)
+		time.Sleep(250 * time.Millisecond)
+		env.setup(newStubWorker("worker"))
+	}()
+	started := time.Now()
+	_, err := parent.Job(env.ctx, "worker", jobcontext.Request{Timeout: 300 * time.Millisecond}, nil)
+	elapsed := time.Since(started)
+	<-readying
+
+	if !errors.Is(err, jobcontext.ErrJob) {
+		t.Fatalf("error = %v, want an ErrJob", err)
+	}
+	if elapsed >= 450*time.Millisecond {
+		t.Errorf("the job took %v, want under 450ms", elapsed)
+	}
+}
+
+// requestHoldingBus is a local bus whose sending of a job request blocks until
+// the sender gives up.
+type requestHoldingBus struct {
+	*bus.Bus
+	sending chan struct{}
+	once    sync.Once
+}
+
+func newRequestHoldingBus() *requestHoldingBus {
+	b := &requestHoldingBus{sending: make(chan struct{})}
+	b.Bus = bus.New(b)
+	return b
+}
+
+func (b *requestHoldingBus) Publish(ctx context.Context, m bus.Message) {
+	if _, ok := m.(*bus.JobRequestMessage); ok {
+		b.once.Do(func() { close(b.sending) })
+		<-ctx.Done()
+		return
+	}
+	b.OnMessageReceived(m)
+}
+
+// A requester canceled while its request is being sent leaves no group open.
+func TestJobGroupClosedWhenItsRequestIsCanceledWhileSending(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	b := newRequestHoldingBus()
+	if err := b.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.Stop)
+	reg := registry.New(runnerName)
+	setup := func(w workers.Worker) {
+		w.Attach(ctx, reg, b.Bus, nil)
+		reg.Register(ctx, registry.WorkerReadyData{WorkerName: w.Name(), Runner: runnerName})
+	}
+	parent := newStubWorker("parent")
+	setup(parent)
+	setup(newStubWorker("worker"))
+
+	askCtx, cancel := context.WithCancel(ctx)
+	asked := make(chan error, 1)
+	go func() {
+		_, err := parent.Job(askCtx, "worker", jobcontext.Request{}, nil)
+		asked <- err
+	}()
+	select {
+	case <-b.sending:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the request was never sent")
+	}
+	cancel()
+	select {
+	case err := <-asked:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("error = %v, want the cancellation", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the request did not return")
+	}
+
+	if got := parent.JobGroups(); len(got) != 0 {
+		t.Errorf("%d groups left open, want none", len(got))
 	}
 }

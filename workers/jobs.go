@@ -243,13 +243,40 @@ func (w *Base) RequestJobUpdate(ctx context.Context, jobID, workerName string) {
 func (w *Base) CreateJobGroupAndRequestJob(
 	ctx context.Context, workerNames []string, req jobcontext.Request,
 ) (*jobcontext.Group, error) {
+	started := time.Now()
 	if err := w.waitWorkersReady(ctx, workerNames, req.Timeout); err != nil {
 		return nil, err
 	}
 
-	group := w.createGroup(ctx, workerNames, req)
+	// The timeout covers the wait for readiness too, so the job has what is
+	// left of it.
+	timeout := req.Timeout
+	if timeout > 0 {
+		timeout = max(timeout-time.Since(started), 0)
+	}
+	group := w.createGroup(ctx, workerNames, req, timeout)
 
-	for _, workerName := range workerNames {
+	if err := w.requestJobs(ctx, group, req); err != nil {
+		// The caller never gets the group, so nothing else would close it.
+		w.CancelJobGroup(context.WithoutCancel(ctx), group.JobID, "request not sent")
+		return nil, err
+	}
+
+	return group, nil
+}
+
+// requestJobs tells the worker that the group was created, then sends each of
+// the group's workers the request. It fails when OnJobGroupCreated does, or
+// when ctx ends before the requests are out.
+func (w *Base) requestJobs(ctx context.Context, group *jobcontext.Group, req jobcontext.Request) error {
+	if err := w.self.OnJobGroupCreated(ctx, group); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	w.Call(ctx, EventJobGroupCreated, w.self, group)
+	for _, workerName := range group.WorkerNames {
 		m := &bus.JobRequestMessage{
 			JobID:   group.JobID,
 			JobName: req.Name,
@@ -259,8 +286,7 @@ func (w *Base) CreateJobGroupAndRequestJob(
 		m.To = workerName
 		w.SendBusMessage(ctx, m)
 	}
-
-	return group, nil
+	return ctx.Err()
 }
 
 // SendJobResponse answers the worker that asked for a job, and ends this
@@ -382,6 +408,11 @@ func (w *Base) OnJobUpdate(context.Context, bus.JobUpdate) {}
 // OnJobUpdateRequested is called when the requester asks how far along this
 // worker is. Override it to answer with SendJobUpdate.
 func (w *Base) OnJobUpdateRequested(context.Context, *bus.JobUpdateRequestMessage) {}
+
+// OnJobGroupCreated is called when this worker creates a job group, before
+// the group's requests go out. If it fails, or ctx ends while it runs, the
+// group is called off and the request fails.
+func (w *Base) OnJobGroupCreated(context.Context, *jobcontext.Group) error { return nil }
 
 // OnJobCompleted is called when every worker in a group has answered.
 func (w *Base) OnJobCompleted(context.Context, jobcontext.GroupResponse) {}
@@ -599,7 +630,9 @@ func (w *Base) handleJobStreamEnd(ctx context.Context, m *bus.JobStreamEndMessag
 
 // createGroup opens a group for the workers a job is going to, and starts its
 // timeout when it has one.
-func (w *Base) createGroup(ctx context.Context, workerNames []string, req jobcontext.Request) *jobcontext.Group {
+func (w *Base) createGroup(
+	ctx context.Context, workerNames []string, req jobcontext.Request, timeout time.Duration,
+) *jobcontext.Group {
 	group := jobcontext.NewGroup(uuid.NewString(), workerNames, req.CancelsOnError())
 	group.Cancellable = req.IsCancellable()
 
@@ -608,7 +641,7 @@ func (w *Base) createGroup(ctx context.Context, workerNames []string, req jobcon
 	w.mu.Unlock()
 
 	if req.Timeout > 0 {
-		w.startGroupTimeout(ctx, group, req.Timeout)
+		w.startGroupTimeout(ctx, group, timeout)
 	}
 	return group
 }
