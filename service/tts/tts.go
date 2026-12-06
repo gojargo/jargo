@@ -774,6 +774,7 @@ func (b *Base) processControlFrame(ctx context.Context, f frames.Frame, dir proc
 			// is closing the connection.
 			b.websocket.disconnect(context.WithoutCancel(ctx))
 		}
+		b.reportStreamedUsage(ctx)
 		return b.PushFrame(ctx, f, dir)
 	case *frames.StartFrame:
 		return b.handleStart(ctx, f, dir)
@@ -1144,7 +1145,7 @@ func (b *Base) onTurnContextCompleted(ctx context.Context) {
 // nobody is listening to.
 func (b *Base) handleInterruption(ctx context.Context) {
 	b.setSentNonWhitespace(false)
-	b.streamed.take()
+	b.reportStreamedUsage(ctx)
 	b.setLLMResponding(false)
 	if b.aggregator != nil {
 		b.aggregator.HandleInterruption()

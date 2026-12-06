@@ -62,7 +62,8 @@ func (b *Base) reportUsage(ctx context.Context, text string) {
 }
 
 // streamedText gathers the text of a reply spoken token by token, whose usage
-// is reported once, for the whole reply, when it ends.
+// is reported once, for the whole reply, when it ends, is interrupted or is
+// canceled.
 type streamedText struct {
 	mu   sync.Mutex
 	text string
@@ -83,8 +84,9 @@ func (s *streamedText) take() string {
 	return t
 }
 
-// reportStreamedUsage reports the usage of a reply spoken token by token, once
-// it has ended.
+// reportStreamedUsage reports the usage of the text streamed since the last
+// report. The text is taken before the report goes out, so an interruption or
+// cancel handled meanwhile does not report it again.
 func (b *Base) reportStreamedUsage(ctx context.Context) {
 	if text := b.streamed.take(); text != "" {
 		b.reportUsage(ctx, text)

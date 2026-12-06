@@ -39,6 +39,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A TTS service streaming tokens reports the usage of interrupted and
+  canceled text.** The text streamed so far is reported when an interruption
+  or a `CancelFrame` arrives, once, instead of being dropped.
 - **A job's `Timeout` is no longer counted twice.** It covers the wait for
   the workers to be ready and the job together, so the job gets what is left
   of it. A job group no longer stays open when its requester is canceled while
