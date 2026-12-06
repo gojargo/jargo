@@ -717,7 +717,10 @@ func (s *mediaSender) filterAudio(ctx context.Context, f frames.Frame) {
 	}
 	filtered, err := s.filter.Filter(ctx, pcm)
 	if err != nil {
-		s.out.PushError(ctx, "audio output filter failed", err)
+		// The frame keeps its original audio. Audio the filter was still
+		// holding from earlier frames (less than one block) is lost.
+		s.filter = nil
+		s.out.disableAudioOutFilter(ctx, "Audio output filter failed", err)
 		return
 	}
 	setOutputAudio(f, filtered)

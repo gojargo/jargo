@@ -25,6 +25,10 @@ import (
 // that wrote into it would be writing under that reader. Return the filtered
 // audio in a slice of the filter's own, or return the one it was given
 // unchanged.
+//
+// A filter reports a failure by returning an error from Start or Filter. The
+// transport then pushes the error upstream and stops using the filter for the
+// rest of the session, passing audio through unfiltered.
 type Filter interface {
 	Start(ctx context.Context, sampleRate int) error
 	Stop(ctx context.Context) error

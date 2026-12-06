@@ -11,6 +11,7 @@ import (
 
 	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/audio/dtmf"
+	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline/capabilities"
 	"github.com/gojargo/jargo/processor"
@@ -69,10 +70,13 @@ type BaseOutput struct {
 	channels   int
 	chunkSize  int
 
-	// filterActive reports whether the output filter came up, and so whether
-	// the default destination runs it. It is settled in Setup and cleared in
-	// Cleanup, once the senders have stopped.
-	filterActive bool
+	// filter is the output audio filter while it works. It is cleared when the
+	// filter fails to start or fails while filtering, so audio passes through
+	// unfiltered.
+	filter audio.Filter
+	// filterStarted reports whether Setup started the output filter, which
+	// Cleanup then stops, whether or not it came up.
+	filterStarted bool
 
 	sendersMu sync.RWMutex
 	senders   map[string]*mediaSender
@@ -81,7 +85,7 @@ type BaseOutput struct {
 // NewBaseOutput builds a BaseOutput. self is the embedding transport, used to
 // dispatch WriteAudio and to process frames.
 func NewBaseOutput(name string, params Params, self OutputDriver) *BaseOutput {
-	bo := &BaseOutput{params: params, self: self, senders: map[string]*mediaSender{}}
+	bo := &BaseOutput{params: params, self: self, filter: params.AudioOutFilter, senders: map[string]*mediaSender{}}
 	bo.Base = processor.New(name, self)
 	return bo
 }
@@ -248,12 +252,12 @@ func (bo *BaseOutput) Setup(ctx context.Context, s processor.Setup) error {
 	bo.chunkSize = bytesPer10ms * chunks
 
 	// The filter starts here and stops in Cleanup, the only two calls guaranteed
-	// to happen exactly once. A filter that fails to start fails the setup.
-	if f := bo.params.AudioOutFilter; f != nil {
-		if err := f.Start(ctx, bo.sampleRate); err != nil {
-			return fmt.Errorf("start the audio output filter: %w", err)
+	// to happen exactly once.
+	if bo.filter != nil {
+		bo.filterStarted = true
+		if err := bo.filter.Start(ctx, bo.sampleRate); err != nil {
+			bo.disableAudioOutFilter(ctx, "Audio output filter failed to start", err)
 		}
-		bo.filterActive = true
 	}
 	return nil
 }
@@ -349,10 +353,12 @@ func (bo *BaseOutput) handleFrame(ctx context.Context, f frames.Frame) error {
 func (bo *BaseOutput) Cleanup(ctx context.Context) error {
 	bo.EventLoop().Run(func() {
 		bo.eachSender(func(s *mediaSender) { s.cleanup(ctx) })
-		// Paired with the start in Setup. The audio tasks have finished by now,
-		// so no Filter call can race with this Stop.
-		if bo.filterActive {
-			bo.filterActive = false
+		// Paired with the start in Setup, and made even when the filter
+		// failed, to release whatever its Start acquired before failing. The
+		// audio tasks have finished by now, so no Filter call can race with
+		// this Stop.
+		if bo.filterStarted {
+			bo.filterStarted = false
 			_ = bo.params.AudioOutFilter.Stop(ctx)
 		}
 	})
@@ -412,10 +418,19 @@ func (bo *BaseOutput) mixerFor(destination string) audio.Mixer {
 // filterFor returns the output filter a destination runs. The filter belongs to
 // the default destination, like a single mixer.
 func (bo *BaseOutput) filterFor(destination string) audio.Filter {
-	if destination != defaultDestination || !bo.filterActive {
+	if destination != defaultDestination {
 		return nil
 	}
-	return bo.params.AudioOutFilter
+	return bo.filter
+}
+
+// disableAudioOutFilter reports a failed output filter and passes audio
+// through for the rest of the session.
+func (bo *BaseOutput) disableAudioOutFilter(ctx context.Context, msg string, err error) {
+	bo.filter = nil
+	// A broken filter says nothing about the transport, so the error is
+	// reported without a category that would mark the transport unusable.
+	bo.PushError(ctx, msg, err, processor.WithErrorCategory(errclass.Unknown))
 }
 
 // handleStart forwards the StartFrame before starting, so every processor is

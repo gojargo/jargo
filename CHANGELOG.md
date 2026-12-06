@@ -36,6 +36,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Breaking:** `text.ExpandPercentages` returns the transform, like
   `text.ExpandNumbers`, and takes the `readTrailingZeros` option. Use
   `text.ExpandPercentages(false)` where `text.ExpandPercentages` was passed.
+- **Breaking:** an audio filter that fails no longer stops the transport's
+  setup or keeps being called. When `AudioInFilter` or `AudioOutFilter`
+  returns an error from `Start` or `Filter`, the transport pushes a non-fatal
+  `ErrorFrame` (category `errclass.Unknown`, so the transport stays usable)
+  and passes audio through unfiltered for the rest of the session. A filter
+  that failed to start is still stopped at cleanup, and filter control frames
+  travel on past a transport whose filter was dropped.
 
 ### Fixed
 
