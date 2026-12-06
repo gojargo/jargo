@@ -18,7 +18,7 @@ import (
 func newTestSynthesizer(t *testing.T, cfg TTSConfig, server *fakeServer) *ttsSynthesizer {
 	t.Helper()
 	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultTTSSampleRate
+		cfg.SampleRate = 24000
 	}
 	cfg.Credentials = testCredentials()
 	s := &ttsSynthesizer{

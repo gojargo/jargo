@@ -24,8 +24,6 @@ const (
 	defaultVoice = "en-US-Chirp3-HD-Charon"
 	// defaultTTSLanguageCode is the language spoken when none is configured.
 	defaultTTSLanguageCode = "en-US"
-	// defaultTTSSampleRate is the PCM rate requested when none is configured.
-	defaultTTSSampleRate = 24000
 	// minSpeakingRate and maxSpeakingRate bound the speaking rate Google
 	// accepts.
 	minSpeakingRate = 0.25
@@ -56,8 +54,8 @@ type TTSConfig struct {
 	// VoiceCloningKey selects a Chirp 3 custom voice; when set, it is used in
 	// place of Voice.
 	VoiceCloningKey string
-	// SampleRate is the PCM rate requested and emitted downstream; 0 uses
-	// 24 kHz.
+	// SampleRate is the PCM rate requested and emitted downstream; 0 uses the
+	// pipeline's output rate.
 	SampleRate int
 }
 
@@ -123,9 +121,6 @@ func NewTTS(cfg TTSConfig) *TTSService {
 // buildTTS builds the service NewTTS returns, registering the
 // service opts names as the processor the pipeline runs.
 func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultTTSSampleRate
-	}
 	syn := &ttsSynthesizer{
 		streamingTTS: newStreamingTTS(cfg.Credentials, cfg.Location, cfg.SampleRate),
 		cfg:          cfg,
@@ -167,7 +162,9 @@ type synthesizeStream = texttospeechpb.TextToSpeech_StreamingSynthesizeClient
 type streamingTTS struct {
 	credentials Credentials
 	location    string
-	sampleRate  int
+	// OutputRate is the rate asked of Google and stamped on the audio: the
+	// configured one, or the pipeline's.
+	tts.OutputRate
 
 	// clientOptions replace the endpoint and authorization the client is built
 	// with. Tests point the client at a local server this way.
@@ -180,11 +177,8 @@ type streamingTTS struct {
 
 // newStreamingTTS builds the shared half of a streaming service.
 func newStreamingTTS(credentials Credentials, location string, sampleRate int) streamingTTS {
-	return streamingTTS{credentials: credentials, location: location, sampleRate: sampleRate}
+	return streamingTTS{credentials: credentials, location: location, OutputRate: tts.NewOutputRate(sampleRate)}
 }
-
-// SampleRate reports the requested PCM output rate.
-func (s *streamingTTS) SampleRate() int { return s.sampleRate }
 
 // AwaitsIO reports that every wait of the synthesizer lets go of the session's
 // loop, so the base calls it on the loop (see tts.IOAwaiter).
@@ -271,8 +265,8 @@ func (s *streamingTTS) streamTTS(
 	}
 	tts.StartUsageMetrics(ctx, text)
 
-	emit := ttsstream.PCMYielder(yield, s.SampleRate())
-	chunkSize := tts.ChunkSize(s.SampleRate())
+	emit := ttsstream.PCMYielder(yield, s.Rate())
+	chunkSize := tts.ChunkSize(s.Rate())
 	var audioBuffer []byte
 	for {
 		var response *texttospeechpb.StreamingSynthesizeResponse
@@ -377,7 +371,7 @@ func (s *ttsSynthesizer) streamingConfig() *texttospeechpb.StreamingSynthesizeCo
 		Voice: voice,
 		StreamingAudioConfig: &texttospeechpb.StreamingAudioConfig{
 			AudioEncoding:   texttospeechpb.AudioEncoding_PCM,
-			SampleRateHertz: int32(s.SampleRate()), //nolint:gosec // G115: an audio sample rate
+			SampleRateHertz: int32(s.Rate()), //nolint:gosec // G115: an audio sample rate
 			SpeakingRate:    speakingRate,
 		},
 	}

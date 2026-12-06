@@ -531,3 +531,38 @@ func TestGeminiTTSLanguageIsNamedTheGeminiWay(t *testing.T) {
 		t.Errorf("ServiceLanguage(es-419) = %q, want es-419", got)
 	}
 }
+
+// TestTheStreamingRatesFollowThePipelineByDefault checks both streaming
+// services, configured with no rate, ask Google for the rate the service
+// resolved from the pipeline.
+func TestTheStreamingRatesFollowThePipelineByDefault(t *testing.T) {
+	logs := captureWarnings(t)
+	plain, _ := buildTTS(TTSConfig{Credentials: testCredentials()}).Synthesizer().(*ttsSynthesizer)
+	gemini := newGeminiTTSSynthesizer(GeminiTTSConfig{Credentials: testCredentials()})
+	if plain.SampleRate() != 0 || gemini.SampleRate() != 0 {
+		t.Fatalf("SampleRate() = %d and %d, want 0 for the pipeline's rate", plain.SampleRate(), gemini.SampleRate())
+	}
+	plain.SetSampleRate(16000)
+	gemini.SetSampleRate(16000)
+	if got := plain.streamingConfig().GetStreamingAudioConfig().GetSampleRateHertz(); got != 16000 {
+		t.Errorf("Cloud Text-to-Speech sample rate = %d, want the resolved 16000", got)
+	}
+	if got := gemini.gcpStreamingConfig().GetStreamingAudioConfig().GetSampleRateHertz(); got != 16000 {
+		t.Errorf("Gemini sample rate = %d, want the resolved 16000", got)
+	}
+	if !strings.Contains(logs.String(), "Current rate of 16000Hz") {
+		t.Errorf("warnings = %q, want the 24 kHz requirement of Gemini voices on Cloud Text-to-Speech", logs)
+	}
+}
+
+// TestTheGeminiAPIBackendTakesAnyRate checks no rate is warned about on the
+// Gemini API backend, whose 24 kHz audio is resampled to any rate, nor at the
+// 24 kHz Cloud Text-to-Speech synthesizes Gemini voices at.
+func TestTheGeminiAPIBackendTakesAnyRate(t *testing.T) {
+	logs := captureWarnings(t)
+	newGeminiTTSSynthesizer(GeminiTTSConfig{APIKey: "k", Model: "gemini-3.8-flash-tts"}).SetSampleRate(16000)
+	newGeminiTTSSynthesizer(GeminiTTSConfig{Credentials: testCredentials()}).SetSampleRate(24000)
+	if strings.Contains(logs.String(), "Current rate") {
+		t.Errorf("warnings = %q, want none", logs)
+	}
+}

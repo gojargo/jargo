@@ -29,7 +29,6 @@ const (
 	ttsHost          = "texttospeech.googleapis.com"
 	ttsEndpoint      = "https://" + ttsHost + "/v1/text:synthesize"
 	defaultVoiceName = "en-US-Chirp3-HD-Charon"
-	defaultTTSRate   = 24000
 	// wavHeaderBytes is the canonical PCM WAV header the synthesizer strips to
 	// recover raw samples from a LINEAR16 response.
 	wavHeaderBytes = 44
@@ -71,7 +70,8 @@ type TTSConfig struct {
 	// Language selects the spoken language, mapped to a Google language code;
 	// the zero value uses US English.
 	Language language.Language
-	// SampleRate is the PCM rate requested and emitted downstream; 0 uses 24 kHz.
+	// SampleRate is the PCM rate requested and emitted downstream; 0 uses the
+	// pipeline's output rate.
 	SampleRate int
 
 	// Pitch adjusts the voice pitch (e.g. "+2st", "-50%"). Chirp and Journey
@@ -203,13 +203,16 @@ func newTTSSynthesizer(cfg TTSConfig, client *http.Client) *ttsSynthesizer {
 	if cfg.VoiceName == "" {
 		cfg.VoiceName = defaultVoiceName
 	}
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultTTSRate
+	return &ttsSynthesizer{
+		OutputRate: tts.NewOutputRate(cfg.SampleRate),
+		cfg:        cfg, live: newTTSSettings(cfg), http: client,
 	}
-	return &ttsSynthesizer{cfg: cfg, live: newTTSSettings(cfg), http: client}
 }
 
 type ttsSynthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg  TTSConfig
 	live *TTSSettings
 	http *http.Client
@@ -218,9 +221,6 @@ type ttsSynthesizer struct {
 	// built without a context to exchange a key in.
 	source oauth2.TokenSource
 }
-
-// SampleRate reports the requested PCM output rate.
-func (s *ttsSynthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // AwaitsIO reports that every request the synthesizer makes goes through an
 // awaiting client, so the service calls it on the session's loop,
@@ -384,7 +384,7 @@ func (s *ttsSynthesizer) requestBody(text string) ([]byte, error) {
 	}
 	audioConfig := map[string]any{
 		"audioEncoding":   "LINEAR16",
-		"sampleRateHertz": s.cfg.SampleRate,
+		"sampleRateHertz": s.Rate(),
 	}
 	if rate, ok := s.live.SpeakingRate.Value(); ok && plain {
 		audioConfig["speakingRate"] = rate
@@ -402,7 +402,7 @@ func (s *ttsSynthesizer) requestBody(text string) ([]byte, error) {
 // RunTTS requests speech for text and passes the decoded raw PCM on in frames
 // of tts.ChunkSize.
 func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	emit := ttsstream.PCMYielder(yield, s.SampleRate())
+	emit := ttsstream.PCMYielder(yield, s.Rate())
 	body, err := s.requestBody(text)
 	if err != nil {
 		return err
@@ -417,7 +417,7 @@ func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(
 	}
 	tts.StartUsageMetrics(ctx, text)
 
-	chunkSize := tts.ChunkSize(s.SampleRate())
+	chunkSize := tts.ChunkSize(s.Rate())
 	for i := 0; i < len(pcm); i += chunkSize {
 		if err := emit(pcm[i:min(i+chunkSize, len(pcm))]); err != nil {
 			return err

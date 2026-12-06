@@ -128,9 +128,10 @@ type GeminiTTSConfig struct {
 	MultiSpeaker bool
 	// SpeakerConfigs are the speakers of a multi-speaker synthesis.
 	SpeakerConfigs []SpeakerConfig `validate:"omitempty,dive"`
-	// SampleRate is the PCM rate emitted downstream; 0 uses 24 kHz. Cloud
-	// Text-to-Speech synthesizes Gemini voices at 24 kHz only, so another rate
-	// may not work there; the Gemini API's audio is resampled to it.
+	// SampleRate is the PCM rate emitted downstream; 0 uses the pipeline's
+	// output rate. Cloud Text-to-Speech synthesizes Gemini voices at 24 kHz
+	// only, so another rate may not work there; the Gemini API's audio is
+	// resampled to it.
 	SampleRate int
 }
 
@@ -289,14 +290,6 @@ func buildGeminiTTS(cfg GeminiTTSConfig, opts ...tts.Option) *tts.Base {
 // newGeminiTTSSynthesizer builds the synthesizer behind NewGeminiTTS.
 func newGeminiTTSSynthesizer(cfg GeminiTTSConfig) *geminiTTSSynthesizer {
 	genAI := cfg.useGenAI()
-	// The Gemini API's 24 kHz audio is resampled to any rate.
-	if !genAI && cfg.SampleRate != 0 && cfg.SampleRate != GeminiTTSSampleRate {
-		slog.Warn(fmt.Sprintf("Google TTS only supports %dHz sample rate. Current rate of %dHz may cause issues.",
-			GeminiTTSSampleRate, cfg.SampleRate))
-	}
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = GeminiTTSSampleRate
-	}
 	return &geminiTTSSynthesizer{
 		streamingTTS: newStreamingTTS(cfg.Credentials, cfg.Location, cfg.SampleRate),
 		cfg:          cfg,
@@ -304,6 +297,18 @@ func newGeminiTTSSynthesizer(cfg GeminiTTSConfig) *geminiTTSSynthesizer {
 		live:         newGeminiTTSSettings(cfg),
 		http:         &http.Client{},
 		apiBase:      geminiAPIBase,
+	}
+}
+
+// SetSampleRate records the rate the service resolved, implementing
+// tts.SampleRateSetter. Cloud Text-to-Speech synthesizes Gemini voices at
+// 24 kHz only, so another rate is warned about there; the Gemini API's 24 kHz
+// audio is resampled to any rate.
+func (s *geminiTTSSynthesizer) SetSampleRate(rate int) {
+	s.OutputRate.SetSampleRate(rate)
+	if !s.genAI && rate != GeminiTTSSampleRate {
+		slog.Warn(fmt.Sprintf("Google TTS requires %dHz sample rate. Current rate of %dHz may cause issues.",
+			GeminiTTSSampleRate, rate))
 	}
 }
 
@@ -389,7 +394,7 @@ func (s *geminiTTSSynthesizer) gcpStreamingConfig() *texttospeechpb.StreamingSyn
 		Voice: voice,
 		StreamingAudioConfig: &texttospeechpb.StreamingAudioConfig{
 			AudioEncoding:   texttospeechpb.AudioEncoding_PCM,
-			SampleRateHertz: int32(s.SampleRate()), //nolint:gosec // G115: an audio sample rate
+			SampleRateHertz: int32(s.Rate()), //nolint:gosec // G115: an audio sample rate
 		},
 	}
 }
@@ -519,7 +524,7 @@ func (s *geminiTTSSynthesizer) runGenAITTS(ctx context.Context, text string, yie
 	defer func() { tasks.Await(func() { _ = resp.Body.Close() }) }()
 
 	out := &audioFrameStream{yield: yield, rate: GeminiTTSSampleRate, stripWAV: isGemini38TTS(model)}
-	chunkSize := tts.ChunkSize(s.SampleRate())
+	chunkSize := tts.ChunkSize(s.Rate())
 	var buffer []byte
 	err = sse.Scan(resp.Body, func(data string) error {
 		var chunk genAIChunk
