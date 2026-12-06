@@ -67,8 +67,11 @@ type HTTPTTSConfig struct {
 	//	}
 	//
 	// Speechify applies these on simba-3.5 in every language it lists under
-	// pronunciation_languages in GET /v1/audio/models, which excludes English;
-	// any other model or language is refused with pronunciations_unsupported.
+	// pronunciation_languages in GET /v1/audio/models, which is every language
+	// the model speaks, English included; any other model or language is
+	// refused with pronunciations_unsupported. English "ipa" entries draw on a
+	// phone set of their own, separate from the one the other languages share,
+	// and a phone outside the request language's set is rejected.
 	// Text transforms on the service (see tts.Base.SetTextTransformers) are
 	// another way to guide pronunciation, applied before the text reaches the
 	// provider. Nil sends none.
