@@ -11,6 +11,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/service/tts"
 )
 
 // Tests for the synthesis request. Fish takes the text and the voice as JSON and
@@ -63,12 +64,12 @@ func synth(base string, opts ...func(*Config)) *synthesizer {
 		APIKey:     "test-key",
 		BaseURL:    base,
 		Model:      defaultModel,
-		SampleRate: defaultSampleRate,
+		SampleRate: 24000,
 	}
 	for _, o := range opts {
 		o(&cfg)
 	}
-	return &synthesizer{cfg: cfg, http: &http.Client{}, live: newTTSSettings(cfg)}
+	return &synthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, http: &http.Client{}, live: newTTSSettings(cfg)}
 }
 
 // run performs a synthesis and returns the PCM it emitted.
@@ -114,8 +115,8 @@ func TestRequestCarriesTheTextAndFormat(t *testing.T) {
 	if c.body["format"] != "pcm" {
 		t.Errorf("format = %v, want pcm", c.body["format"])
 	}
-	if c.body["sample_rate"] != float64(defaultSampleRate) {
-		t.Errorf("sample_rate = %v, want %d", c.body["sample_rate"], defaultSampleRate)
+	if c.body["sample_rate"] != float64(24000) {
+		t.Errorf("sample_rate = %v, want 24000", c.body["sample_rate"])
 	}
 	if c.body["reference_id"] != "voice-7" {
 		t.Errorf("reference_id = %v, want the configured voice", c.body["reference_id"])
@@ -273,7 +274,20 @@ func TestReportsAnUnreachableEndpoint(t *testing.T) {
 // TestSampleRate checks the rate the emitted frames are stamped with is the one
 // asked of Fish.
 func TestSampleRate(t *testing.T) {
-	if got := (&synthesizer{cfg: Config{SampleRate: 16000}}).SampleRate(); got != 16000 {
+	if got := synth("", func(c *Config) { c.SampleRate = 16000 }).SampleRate(); got != 16000 {
 		t.Errorf("SampleRate() = %d, want the configured rate", got)
+	}
+}
+
+// TestTheRateFollowsThePipelineByDefault checks a service configured with no
+// rate asks Fish for the rate the service resolved from the pipeline.
+func TestTheRateFollowsThePipelineByDefault(t *testing.T) {
+	syn, _ := buildTTS(Config{APIKey: "k"}).Synthesizer().(*synthesizer)
+	if got := syn.SampleRate(); got != 0 {
+		t.Fatalf("SampleRate() = %d, want 0 for the pipeline's rate", got)
+	}
+	syn.SetSampleRate(16000)
+	if got := syn.request("hi")["sample_rate"]; got != 16000 {
+		t.Errorf("sample_rate = %v, want the resolved 16000", got)
 	}
 }
