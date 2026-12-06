@@ -1368,7 +1368,8 @@ func (r *simulationRun) bot(t *testing.T, messages ...any) {
 		case string:
 			msgType = m
 		case [2]any:
-			msgType, data = m[0].(string), m[1]
+			msgType, _ = m[0].(string)
+			data = m[1]
 		}
 		if event := r.stream.RTVIMessageToEvent(rawMessage(t, msgType, data)); event != nil {
 			r.stream.Append(event)
@@ -1390,7 +1391,9 @@ func (r *simulationRun) botSays(t *testing.T, text string, cutBy ...any) {
 // interruptedBy is what the bot reports when its own turn detection starts a
 // user turn while nobody speaks, or the caller talks over it: either way it
 // stops speaking.
-var interruptedBy = []any{rtvi.TypeUserStartedSpeaking, rtvi.TypeBotInterrupted} //nolint:gochecknoglobals // test fixture
+//
+//nolint:gochecknoglobals // test fixture
+var interruptedBy = []any{rtvi.TypeUserStartedSpeaking, rtvi.TypeBotInterrupted}
 
 // What the bot said before an interruption cut it short is judged: the persona
 // heard it.

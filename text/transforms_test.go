@@ -551,7 +551,8 @@ func TestExpandCurrencyReadsIndianDigitGrouping(t *testing.T) {
 	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
 		"The premium is ₹1,00,000 per year": "The premium is one hundred thousand rupees per year",
 		"₹2,50,000.50":                      "two hundred and fifty thousand rupees and fifty paise",
-		"₹1,23,45,678":                      "twelve million, three hundred and forty-five thousand, six hundred and seventy-eight rupees",
+		"₹1,23,45,678": "twelve million, three hundred and forty-five thousand, " +
+			"six hundred and seventy-eight rupees",
 	})
 }
 
@@ -656,7 +657,7 @@ func TestExpandCurrencyRange(t *testing.T) {
 }
 
 func TestExpandCurrencyRangeWithOneSymbol(t *testing.T) {
-	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{ //nolint:gosec // amounts, not credentials
 		"$10-20":     "ten dollars to twenty dollars",
 		"€5–8 each":  "five euros to eight euros each",
 		"$1.50-2.50": "one dollar and fifty cents to two dollars and fifty cents",
@@ -680,7 +681,8 @@ func TestExpandCurrencyRangeWithOneSymbol(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewVoiceFormatter: %v", err)
 	}
-	if got, want := format(t, f, "It costs $10-20 a month"), "It costs ten dollars to twenty dollars a month"; got != want {
+	want := "It costs ten dollars to twenty dollars a month"
+	if got := format(t, f, "It costs $10-20 a month"); got != want {
 		t.Errorf("VoiceFormatter = %q, want %q", got, want)
 	}
 }

@@ -13,9 +13,10 @@ import (
 // that can change while the pipeline runs.
 //
 // xAI reads them from the URL a connection is opened on, and the pronunciation
-// map from the session update sent once it is open, so any change reconnects. Which text path the service takes is fixed when it is
-// built, by TTSConfig.WordTimestamps: turning the timings off here leaves a
-// service built with them pushing no text.
+// map from the session update sent once it is open, so any change reconnects.
+// Which text path the service takes is fixed when it is built, by
+// TTSConfig.WordTimestamps: turning the timings off here leaves a service built
+// with them pushing no text.
 type WebsocketTTSSettings struct {
 	settings.TTS
 

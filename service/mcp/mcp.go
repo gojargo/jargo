@@ -391,67 +391,107 @@ const defsRefPrefix = "#/$defs/"
 // It returns a copy of the schema, or an error when the copy would exceed
 // maxInlinedSchemaNodes objects and arrays.
 func inlineDefs(schema any, defs map[string]any, recursive map[string]bool) (any, error) {
-	nodes := 0
-	var inline func(node any, expanding []string) (any, error)
-	inline = func(node any, expanding []string) (any, error) {
-		switch n := node.(type) {
-		case []any:
-			if nodes++; nodes > maxInlinedSchemaNodes {
-				return nil, fmt.Errorf("inlining exceeds %d schema nodes", maxInlinedSchemaNodes)
-			}
-			out := make([]any, len(n))
-			for i, item := range n {
-				v, err := inline(item, expanding)
-				if err != nil {
-					return nil, err
-				}
-				out[i] = v
-			}
-			return out, nil
-		case map[string]any:
-			if nodes++; nodes > maxInlinedSchemaNodes {
-				return nil, fmt.Errorf("inlining exceeds %d schema nodes", maxInlinedSchemaNodes)
-			}
-			if ref, ok := n["$ref"].(string); ok && strings.HasPrefix(ref, defsRefPrefix) {
-				siblings := make(map[string]any, len(n))
-				for k, v := range n {
-					if k == "$ref" {
-						continue
-					}
-					inlined, err := inline(v, expanding)
-					if err != nil {
-						return nil, err
-					}
-					siblings[k] = inlined
-				}
-				if slices.Contains(expanding, ref) {
-					recursive[ref] = true
-					return siblings, nil
-				}
-				if target, ok := defs[strings.TrimPrefix(ref, defsRefPrefix)].(map[string]any); ok {
-					expanded, err := inline(target, append(slices.Clip(expanding), ref))
-					if err != nil {
-						return nil, err
-					}
-					out := expanded.(map[string]any)
-					maps.Copy(out, siblings)
-					return out, nil
-				}
-			}
-			out := make(map[string]any, len(n))
-			for k, v := range n {
-				inlined, err := inline(v, expanding)
-				if err != nil {
-					return nil, err
-				}
-				out[k] = inlined
-			}
-			return out, nil
-		default:
-			return node, nil
-		}
+	in := &schemaInliner{defs: defs, recursive: recursive}
+	return in.node(schema, nil)
+}
+
+// errSchemaTooLarge is returned when an inlined schema would exceed
+// maxInlinedSchemaNodes objects and arrays.
+//
+//nolint:gochecknoglobals // sentinel error
+var errSchemaTooLarge = errors.New("inlining exceeds the schema node limit")
+
+// schemaInliner walks one schema for inlineDefs. expanding is the chain of
+// references being expanded on the way to a node.
+type schemaInliner struct {
+	defs      map[string]any
+	recursive map[string]bool
+	nodes     int
+}
+
+// count counts one more object or array, failing past the limit.
+func (in *schemaInliner) count() error {
+	if in.nodes++; in.nodes > maxInlinedSchemaNodes {
+		return fmt.Errorf("%w of %d", errSchemaTooLarge, maxInlinedSchemaNodes)
 	}
-	return inline(schema, nil)
+	return nil
+}
+
+// node returns a copy of node with the references in it inlined.
+func (in *schemaInliner) node(node any, expanding []string) (any, error) {
+	switch n := node.(type) {
+	case []any:
+		if err := in.count(); err != nil {
+			return nil, err
+		}
+		out := make([]any, len(n))
+		for i, item := range n {
+			v, err := in.node(item, expanding)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = v
+		}
+		return out, nil
+	case map[string]any:
+		if err := in.count(); err != nil {
+			return nil, err
+		}
+		if ref, ok := n["$ref"].(string); ok && strings.HasPrefix(ref, defsRefPrefix) {
+			if out, done, err := in.ref(n, ref, expanding); done || err != nil {
+				return out, err
+			}
+		}
+		return in.object(n, expanding, "")
+	default:
+		return node, nil
+	}
+}
+
+// object returns a copy of n with the references in its values inlined,
+// leaving out the key skip.
+func (in *schemaInliner) object(n map[string]any, expanding []string, skip string) (map[string]any, error) {
+	out := make(map[string]any, len(n))
+	for k, v := range n {
+		if k == skip {
+			continue
+		}
+		inlined, err := in.node(v, expanding)
+		if err != nil {
+			return nil, err
+		}
+		out[k] = inlined
+	}
+	return out, nil
+}
+
+// ref inlines the object n, which refers to ref. A reference back into a
+// definition being expanded keeps only the keywords beside it. done is false
+// for a reference to a definition that does not exist, which is then copied
+// as it stands.
+func (in *schemaInliner) ref(n map[string]any, ref string, expanding []string) (any, bool, error) {
+	siblings, err := in.object(n, expanding, "$ref")
+	if err != nil {
+		return nil, true, err
+	}
+	if slices.Contains(expanding, ref) {
+		in.recursive[ref] = true
+		return siblings, true, nil
+	}
+	target, ok := in.defs[strings.TrimPrefix(ref, defsRefPrefix)].(map[string]any)
+	if !ok {
+		return nil, false, nil
+	}
+	expanded, err := in.node(target, append(slices.Clip(expanding), ref))
+	if err != nil {
+		return nil, true, err
+	}
+	out, ok := expanded.(map[string]any)
+	if !ok {
+		return expanded, true, nil
+	}
+	maps.Copy(out, siblings)
+	return out, true, nil
 }
 
 // Register lists the server's tools, adds them to convo, and registers a handler

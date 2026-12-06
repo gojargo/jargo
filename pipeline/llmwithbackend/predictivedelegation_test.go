@@ -730,7 +730,8 @@ func (f *scriptedReplyFrontend) reply(
 			}
 			continue
 		}
-		if err := text(chunk.(string)); err != nil {
+		s, _ := chunk.(string)
+		if err := text(s); err != nil {
 			return err
 		}
 	}

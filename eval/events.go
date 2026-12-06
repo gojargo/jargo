@@ -88,6 +88,7 @@ import (
 //	function_call              "name", the function's name as the bot reports it,
 //	                           or nil; "args", its arguments as reported, or {}
 //	function_call_stopped      "name", as above; "args", holding "tool_call_id"
+//nolint:misspell // the bot reports the field as "cancelled"
 //	                           and "cancelled"
 //	llm_marker                 "text", the marker's text, which may be empty;
 //	                           "kind", as the bot reports it, or nil; "raw", the

@@ -126,7 +126,9 @@ func (s *ScriptSession) scriptSkipReason() string {
 
 // reportLevels are the function-call report levels a run asks for, in
 // increasing order of detail.
-var reportLevels = []rtvi.FunctionCallReportLevel{"", rtvi.ReportName, rtvi.ReportFull} //nolint:gochecknoglobals // a fixed order
+//
+//nolint:gochecknoglobals // a fixed order
+var reportLevels = []rtvi.FunctionCallReportLevel{"", rtvi.ReportName, rtvi.ReportFull}
 
 // mostDetailed is the function-call report level that covers each of levels.
 func mostDetailed(levels ...rtvi.FunctionCallReportLevel) rtvi.FunctionCallReportLevel {

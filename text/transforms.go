@@ -588,6 +588,7 @@ var (
 	// a word ("$2.5 billion") or as an abbreviation directly after it
 	// ("$2.5bn"). Indian scales are always singular in speech, so "₹5 lakhs"
 	// reads "five lakh rupees".
+	//nolint:goconst // a table of spoken forms, each written once per spelling
 	currencyScales = map[string]string{
 		"thousand": "thousand",
 		"k":        "thousand",
@@ -1030,7 +1031,8 @@ func currencyReadingsAfter(text string, st currencyStart, p int) []currencyMatch
 			fracEnd := digitRunEnd(text, wholeEnd+1)
 			if !dotDigitAt(text, fracEnd) {
 				for _, sc := range currencyScaleReadings(text, fracEnd) {
-					found = append(found, currencyMatch{st.symbol, text[p:wholeEnd], text[wholeEnd+1 : fracEnd], sc.spoken, sc.end, st.end})
+					frac := text[wholeEnd+1 : fracEnd]
+					found = append(found, currencyMatch{st.symbol, text[p:wholeEnd], frac, sc.spoken, sc.end, st.end})
 				}
 			}
 			continue
@@ -1175,6 +1177,12 @@ func dotDigitAt(text string, i int) bool {
 	return i+1 < len(text) && text[i] == '.' && isDigit(text[i+1])
 }
 
+// colonDigitAt reports whether text[i] is a colon followed by a digit, as in a
+// clock time or a ratio.
+func colonDigitAt(text string, i int) bool {
+	return i+1 < len(text) && text[i] == ':' && isDigit(text[i+1])
+}
+
 // digitRunEnd returns the offset just past the run of ASCII digits starting
 // at i.
 func digitRunEnd(text string, i int) int {
@@ -1310,18 +1318,11 @@ func findNumbers(text string) []numberMatch {
 // shorter, a fraction before none) and the first that ends the word, and is
 // not followed by a dot or a colon and a digit, wins.
 func matchNumber(text string, p int) (numberMatch, bool) {
-	if p >= len(text) || !isDigit(text[p]) {
-		return numberMatch{}, false
-	}
-	if r, _ := utf8.DecodeLastRuneInString(text[:p]); p > 0 && isWordRune(r) {
-		return numberMatch{}, false
-	}
-	if p >= 2 && (text[p-1] == '.' || text[p-1] == ':') && isDigit(text[p-2]) {
+	if !numberStartsAt(text, p) {
 		return numberMatch{}, false
 	}
 	ends := func(end int) bool {
-		return !wordRuneAt(text, end) && !dotDigitAt(text, end) &&
-			!(end+1 < len(text) && text[end] == ':' && isDigit(text[end+1]))
+		return !wordRuneAt(text, end) && !dotDigitAt(text, end) && !colonDigitAt(text, end)
 	}
 	for _, wholeEnd := range groupedWholeEnds(text, p) {
 		if dotDigitAt(text, wholeEnd) {
@@ -1336,6 +1337,19 @@ func matchNumber(text string, p int) (numberMatch, bool) {
 		}
 	}
 	return numberMatch{}, false
+}
+
+// numberStartsAt reports whether a number can start at byte offset p: a digit
+// that neither continues a word nor follows a digit and a dot or a colon (the
+// "5" of "1.5" or the "05" of "9:05").
+func numberStartsAt(text string, p int) bool {
+	if p >= len(text) || !isDigit(text[p]) {
+		return false
+	}
+	if r, _ := utf8.DecodeLastRuneInString(text[:p]); p > 0 && isWordRune(r) {
+		return false
+	}
+	return p < 2 || (text[p-1] != '.' && text[p-1] != ':') || !isDigit(text[p-2])
 }
 
 // ExpandNumbers returns a transform that expands numbers into spoken form. A
@@ -1354,8 +1368,7 @@ func matchNumber(text string, p int) (numberMatch, bool) {
 func ExpandNumbers(digitCutoff int) Transform {
 	return func(text string) string {
 		text = insertMissingZeros(text, func(text string, i int) bool {
-			return !wordRuneAt(text, i) && !dotDigitAt(text, i) &&
-				!(i+1 < len(text) && text[i] == ':' && isDigit(text[i+1]))
+			return !wordRuneAt(text, i) && !dotDigitAt(text, i) && !colonDigitAt(text, i)
 		})
 		text = sayMinus(text, startsNumber)
 		return replaceNumbers(text, func(m numberMatch) string {
@@ -1668,6 +1681,24 @@ func attachedUnitEnds(text string, i int) []int {
 			ends = append(ends, end)
 		}
 	}
+	ends = append(ends, rateUnitEnds(text, j)...)
+	for _, u := range unambiguousUnitsLongestFirst {
+		if strings.HasPrefix(text[j:], u) && !wordRuneAt(text, j+len(u)) {
+			ends = append(ends, j+len(u))
+		}
+	}
+	for _, u := range ambiguousUnitsLongestFirst {
+		if strings.HasPrefix(text[i:], u) && !wordRuneAt(text, i+len(u)) {
+			ends = append(ends, i+len(u))
+		}
+	}
+	return ends
+}
+
+// rateUnitEnds lists, in the order they are tried, where a rate ("km/h") that
+// starts at j may end.
+func rateUnitEnds(text string, j int) []int {
+	var ends []int
 	for _, u := range allUnitsLongestFirst {
 		if !strings.HasPrefix(text[j:], u) {
 			continue
@@ -1680,16 +1711,6 @@ func attachedUnitEnds(text string, i int) []int {
 					ends = append(ends, k+len(per))
 				}
 			}
-		}
-	}
-	for _, u := range unambiguousUnitsLongestFirst {
-		if strings.HasPrefix(text[j:], u) && !wordRuneAt(text, j+len(u)) {
-			ends = append(ends, j+len(u))
-		}
-	}
-	for _, u := range ambiguousUnitsLongestFirst {
-		if strings.HasPrefix(text[i:], u) && !wordRuneAt(text, i+len(u)) {
-			ends = append(ends, i+len(u))
 		}
 	}
 	return ends

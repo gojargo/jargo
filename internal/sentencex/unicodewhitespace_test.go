@@ -5,6 +5,7 @@ import (
 	"testing"
 )
 
+//nolint:gochecknoglobals // test fixtures
 var (
 	whitespaceLanguages = []string{"en", "de", "sv", "fi", "zh"}
 	multibyteWhitespace = []string{"\u0085", " ", " ", " ", " ", "　"}

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/service/tts"
 )
@@ -23,7 +22,7 @@ type skippingCancelOptions struct {
 	skip int
 	// emptyFirst answers the first request after a Cancel with no audio.
 	emptyFirst bool
-	// cancelDelay is how long Cancelled is held back.
+	// cancelDelay is how long the Cancel's acknowledgement is held back.
 	cancelDelay time.Duration
 }
 

@@ -75,7 +75,7 @@ const (
 	ttsMsgBegin          = "Begin"
 	ttsMsgAudio          = "Audio"
 	ttsMsgFlushDone      = "FlushDone"
-	ttsMsgCancelled      = "Cancelled"
+	ttsMsgCancelled      = "Cancelled" //nolint:misspell // AssemblyAI's message type
 	ttsMsgWordBoundaries = "WordBoundaries"
 	ttsMsgError          = "Error"
 	ttsMsgGenerate       = "Generate"
@@ -261,9 +261,9 @@ type synthesizer struct {
 	// It starts at 0. The IDs after a Cancel are provisional until an Audio or
 	// FlushDone establishes the server's next ID.
 	nextFlushID int
-	// cancelsPending counts the Cancels whose Cancelled has not arrived yet.
+	// cancelsPending counts the Cancels not yet acknowledged.
 	cancelsPending int
-	// rebaseFlushID is set once a Cancelled arrives, until the next Audio or
+	// rebaseFlushID is set once a Cancel is acknowledged, until the next Audio or
 	// FlushDone gives the server's ID for the oldest request sent since.
 	rebaseFlushID bool
 	// requests maps flush ID to context, for requests whose FlushDone is still
@@ -513,8 +513,8 @@ func (s *synthesizer) ReceiveMessages(ctx context.Context) error {
 // followServerFlushID reports whether an Audio or FlushDone is for a request
 // still due.
 //
-// Frames before the last Cancelled are for cancelled requests. Cancelled
-// carries no ID, so each one is paired with its Cancel by order. Cancel may
+// Frames before the last acknowledged Cancel are for canceled requests. The
+// acknowledgement carries no ID, so each one is paired with its Cancel by order. Cancel may
 // skip IDs, so the first frame after it gives the ID of the oldest request sent
 // since, and the provisional IDs shift to match.
 func (s *synthesizer) followServerFlushID(m *ttsServerMessage) bool {
@@ -711,7 +711,8 @@ func (s *synthesizer) FlushAudio(ctx context.Context, contextID string) {
 func (s *synthesizer) OnAudioContextInterrupted(_ context.Context, contextID string) {
 	s.mu.Lock()
 	inFlight := len(s.requests) > 0
-	// Audio still in transit for these requests is dropped until Cancelled.
+	// Audio still in transit for these requests is dropped until the Cancel is
+	// acknowledged.
 	clear(s.requests)
 	s.mu.Unlock()
 	if inFlight {

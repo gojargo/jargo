@@ -280,19 +280,27 @@ func openEmphasisRuns(text string) []string {
 		hasBefore := i > 0
 		after, _ := utf8.DecodeRuneInString(text[j:])
 		hasAfter := j < len(text)
-		if hasBefore && !pytext.IsSpace(before) && !(hasAfter && pytext.IsAlnum(after)) {
+		if touchesText(before, hasBefore) && !isAlnumRune(after, hasAfter) {
 			for len(runs) > 0 && strings.HasPrefix(run, runs[len(runs)-1]) {
 				run = run[len(runs[len(runs)-1]):]
 				runs = runs[:len(runs)-1]
 			}
 		}
-		if run != "" && hasAfter && !pytext.IsSpace(after) && !(hasBefore && pytext.IsAlnum(before)) {
+		if run != "" && touchesText(after, hasAfter) && !isAlnumRune(before, hasBefore) {
 			runs = append(runs, run)
 		}
 		i = j
 	}
 	return runs
 }
+
+// touchesText reports whether a rune beside an emphasis run is there and is
+// not whitespace.
+func touchesText(r rune, ok bool) bool { return ok && !pytext.IsSpace(r) }
+
+// isAlnumRune reports whether a rune beside an emphasis run is there and is a
+// letter or digit.
+func isAlnumRune(r rune, ok bool) bool { return ok && pytext.IsAlnum(r) }
 
 // lastRune returns the final rune of text.
 func lastRune(text string) (rune, bool) {

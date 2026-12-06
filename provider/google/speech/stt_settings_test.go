@@ -103,7 +103,8 @@ func updateMidTurn(t *testing.T, r *sttRun) *recognizeCall {
 	r.task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
 	r.task.QueueFrame(speechAudio())
 	call := r.fake.nextCall(t)
-	if got := call.nextRequest(t).GetStreamingConfig().GetConfig().GetLanguageCodes(); !slices.Equal(got, []string{"en-US"}) {
+	got := call.nextRequest(t).GetStreamingConfig().GetConfig().GetLanguageCodes()
+	if !slices.Equal(got, []string{"en-US"}) {
 		t.Fatalf("the call opened with %v, want [en-US]", got)
 	}
 	call.nextRequest(t)

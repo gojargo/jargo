@@ -306,7 +306,9 @@ func TestAnEmptyFilterOutputIsDelivered(t *testing.T) {
 // A filter that panics reads as the stock line.
 func TestAFilterThatPanicsReadsAsTheStockLine(t *testing.T) {
 	c, _ := searchClient(t, Config{
-		ToolsOutputFilters: map[string]func(string) string{"search": func(string) string { panic("missing") }},
+		ToolsOutputFilters: map[string]func(string) string{
+			"search": func(string) string { panic("missing") }, //nolint:forbidigo // the filter under test panics
+		},
 	})
 
 	got := callThrough(t, byName(t, c)["search"], `{"query":"news","mode":"fast"}`)

@@ -1017,7 +1017,7 @@ func TestARuntimeDictIDUpdateResendsTheConfig(t *testing.T) {
 	server := newTTSFakeServer(t, nil)
 	s, _, _ := connectedSynth(t, server, TTSConfig{})
 
-	updateSettings(t, s, &TTSSettings{HTTPTTSSettings: HTTPTTSSettings{DictID: settings.Set("p_5cb7faa6")}})
+	updateSettings(t, s, &TTSSettings{DictID: settings.Set("p_5cb7faa6")})
 	if got := server.nextConfig(t)["dict_id"]; got != "p_5cb7faa6" {
 		t.Errorf("dict_id = %v, want p_5cb7faa6", got)
 	}
