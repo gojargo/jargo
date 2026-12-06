@@ -85,3 +85,20 @@ func runeIgnoreCaseEqual(a, b rune) bool {
 	la, lb := unicode.ToLower(a), unicode.ToLower(b)
 	return la == lb || slices.Contains(extraCases[lb], la)
 }
+
+// IgnoreCasePrefix reports whether s starts with prefix, compared rune by rune
+// as IgnoreCaseEqual does, and the byte length of the part of s that matched.
+func IgnoreCasePrefix(s, prefix string) (int, bool) {
+	n := 0
+	for _, p := range prefix {
+		if n >= len(s) {
+			return 0, false
+		}
+		r, size := utf8.DecodeRuneInString(s[n:])
+		if !runeIgnoreCaseEqual(r, p) {
+			return 0, false
+		}
+		n += size
+	}
+	return n, true
+}

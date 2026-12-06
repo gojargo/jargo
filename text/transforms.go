@@ -578,29 +578,44 @@ var (
 		'₹': {"rupee", "rupees", "paisa", "paise"},
 	}
 
-	// Scale words that may follow an amount after a space ("$2.5 billion"):
-	// thousand, million, billion and trillion.
-	currencyScaleWords = scaleWords[1:5]
+	// currencyScales is the spoken form of a scale written after an amount, as
+	// a word ("$2.5 billion") or as an abbreviation directly after it
+	// ("$2.5bn"). Indian scales are always singular in speech, so "₹5 lakhs"
+	// reads "five lakh rupees".
+	currencyScales = map[string]string{
+		"thousand": "thousand",
+		"k":        "thousand",
+		"million":  "million",
+		"m":        "million",
+		"mn":       "million",
+		"billion":  "billion",
+		"b":        "billion",
+		"bn":       "billion",
+		"trillion": "trillion",
+		"t":        "trillion",
+		"tn":       "trillion",
+		"lakh":     "lakh",
+		"lakhs":    "lakh",
+		"lac":      "lakh",
+		"lacs":     "lakh",
+		"crore":    "crore",
+		"crores":   "crore",
+		"cr":       "crore",
+	}
+
+	// The scale words that may follow an amount after a space, in the order
+	// they are tried; a plural before its singular.
+	currencyScaleWords = []string{
+		"thousand", "million", "billion", "trillion", "lakhs", "lakh", "lacs", "lac", "crores", "crore",
+	}
 
 	// Abbreviated scales written directly after an amount ("$5k", "$2.5m",
-	// "$1.5bn"), in the order they are tried, each with the index of its word
-	// in scaleWords.
-	currencyScaleAbbreviations = []struct {
-		abbr  string
-		scale int
-	}{
-		{"k", 1},
-		{"mn", 2},
-		{"m", 2},
-		{"bn", 3},
-		{"b", 3},
-		{"tn", 4},
-		{"t", 4},
-	}
+	// "$1.5bn", "₹1.5cr"), in the order they are tried.
+	currencyScaleAbbreviations = []string{"k", "mn", "m", "bn", "b", "tn", "t", "cr"}
 )
 
 // currencyMatch is one currency amount found in the text: the symbol, the
-// whole and fractional digits as written, the scale word it is multiplied by
+// whole and fractional digits as written, the spoken scale it is multiplied by
 // (empty when none), and the byte offset just past it.
 type currencyMatch struct {
 	symbol      rune
@@ -613,9 +628,10 @@ type currencyMatch struct {
 // "forty-two dollars and fifty cents". A minus sign touching the amount is
 // read, "-$5" → "minus five dollars"; a range ("$10-$20") keeps its hyphen.
 //
-// An amount may be followed by a scale word ("$2.5 billion") or its
-// abbreviation ("$2.5bn"), which multiplies the whole amount, so the fraction is
-// part of the number rather than a subunit: "two point five billion dollars".
+// An amount may be followed by scale words ("$2.5 billion", "₹1.5 lakh crore")
+// or an abbreviation ("$2.5bn"), which multiply the whole amount, so the
+// fraction is part of the number rather than a subunit: "two point five billion
+// dollars".
 // The amount must end the word, so one with an unrecognized suffix ("$1.5x") is
 // left alone rather than read as cents. A currency code written right before
 // the symbol ("US$5") is kept apart from the spoken amount.
@@ -780,21 +796,21 @@ func currencyWholeEnds(text string, p int) []int {
 	return ends
 }
 
-// matchCurrencyScale matches what may follow an amount ending at p: a space
-// and a scale word, an abbreviated scale, or nothing; whichever it is, it must
-// end the word. It returns the scale word (empty for none) and where the match
-// ends.
+// matchCurrencyScale matches what may follow an amount ending at p: spaces and
+// one or more scale words separated by spaces, an abbreviated scale, or
+// nothing; whichever it is, it must end the word. It returns the spoken scale
+// (empty for none) and where the match ends.
 func matchCurrencyScale(text string, p int) (string, int, bool) {
-	if q := skipSpaces(text, p); q > p {
-		for _, w := range currencyScaleWords {
-			if hasFoldPrefix(text[q:], w) && !wordRuneAt(text, q+len(w)) {
-				return w, q + len(w), true
+	if q := skipPySpaces(text, p); q > p {
+		for _, end := range scaleWordsEnds(text, q) {
+			if !wordRuneAt(text, end) {
+				return spokenCurrencyScale(text[q:end]), end, true
 			}
 		}
 	}
 	for _, a := range currencyScaleAbbreviations {
-		if hasFoldPrefix(text[p:], a.abbr) && !wordRuneAt(text, p+len(a.abbr)) {
-			return scaleWords[a.scale], p + len(a.abbr), true
+		if n, ok := pytext.IgnoreCasePrefix(text[p:], a); ok && !wordRuneAt(text, p+n) {
+			return spokenCurrencyScale(text[p : p+n]), p + n, true
 		}
 	}
 	if !wordRuneAt(text, p) {
@@ -803,10 +819,36 @@ func matchCurrencyScale(text string, p int) (string, int, bool) {
 	return "", 0, false
 }
 
-// hasFoldPrefix reports whether s starts with the lower-case ASCII word w,
-// ignoring case.
-func hasFoldPrefix(s, w string) bool {
-	return len(s) >= len(w) && strings.EqualFold(s[:len(w)], w)
+// scaleWordsEnds lists, in the order they are tried, where a run of scale
+// words separated by spaces and starting at q may end: for each first word,
+// longer runs before shorter ones.
+func scaleWordsEnds(text string, q int) []int {
+	var ends []int
+	for _, w := range currencyScaleWords {
+		n, ok := pytext.IgnoreCasePrefix(text[q:], w)
+		if !ok {
+			continue
+		}
+		if r := skipPySpaces(text, q+n); r > q+n {
+			ends = append(ends, scaleWordsEnds(text, r)...)
+		}
+		ends = append(ends, q+n)
+	}
+	return ends
+}
+
+// spokenCurrencyScale reads the scale written after an amount: each word in its
+// spoken form, or as written (lowercased) when it is a look-alike spelling the
+// case-insensitive match let through ("thouſand"). Lowercasing "İ" gives "i̇",
+// as Python's str.lower does.
+func spokenCurrencyScale(scale string) string {
+	words := pytext.Fields(strings.ToLower(strings.ReplaceAll(scale, "İ", "i\u0307")))
+	for i, w := range words {
+		if spoken, ok := currencyScales[w]; ok {
+			words[i] = spoken
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // wordRuneAt reports whether a word character (a letter, a number or an

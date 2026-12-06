@@ -539,6 +539,62 @@ func TestExpandCurrencyReadsIndianDigitGroupingWithAScaleWord(t *testing.T) {
 	})
 }
 
+// Lakh and crore scale the amount the way thousand, million and billion do;
+// left unread they are glued after the unit ("two rupees crore").
+func TestExpandCurrencyReadsIndianScaleWords(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"₹2 crore":   "two crore rupees",
+		"₹1.5 crore": "one point five crore rupees",
+		"₹5 lakh":    "five lakh rupees",
+		"₹2.5 lakh":  "two point five lakh rupees",
+	})
+}
+
+// Indian English says "five lakh rupees", never "five lakhs rupees".
+func TestExpandCurrencySpeaksIndianScaleWordsSingular(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"₹5 lakhs":  "five lakh rupees",
+		"₹2 crores": "two crore rupees",
+		"₹2.5 lac":  "two point five lakh rupees",
+	})
+}
+
+func TestExpandCurrencyReadsTheIndianScaleAbbreviation(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"₹1.5cr": "one point five crore rupees",
+	})
+}
+
+// Large Indian amounts stack scales: a lakh crore is 10^12.
+func TestExpandCurrencyReadsStackedScaleWords(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"₹1.5 lakh crore":   "one point five lakh crore rupees",
+		"₹45 lakh crores":   "forty-five lakh crore rupees",
+		"₹5 lakh crorepati": "five lakh rupees crorepati",
+	})
+}
+
+// Case-insensitive matching takes "ſ" for "s": the word is a scale the table
+// does not name, so it is read as written.
+func TestExpandCurrencyReadsAScaleWordWithLookalikeLettersAsWritten(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"$5 thouſand": "five thouſand dollars",
+	})
+}
+
+func TestExpandCurrencyReadsAnIndianScaleWordInASentence(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"The flat costs ₹1.5 crore in Pune.": "The flat costs one point five crore rupees in Pune.",
+	})
+}
+
+// A word that merely starts with a scale name is not a scale.
+func TestExpandCurrencyScaleWordMustBeAWord(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"₹5 lakeside": "five rupees lakeside",
+	})
+}
+
 func TestExpandPercentages(t *testing.T) {
 	cases := map[string]string{
 		"50% off":    "fifty percent off",

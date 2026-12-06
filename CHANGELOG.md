@@ -55,6 +55,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`text.ExpandCurrency` reads an amount below one cent as a decimal.**
   "$0.0085" reads "zero point zero zero eight five dollars" instead of "zero
   dollars", and "$1.005" no longer drops its remainder.
+- **`text.ExpandCurrency` reads lakh and crore scale words.** "₹1.5 crore"
+  reads "one point five crore rupees", "₹2 lakh crore" "two lakh crore
+  rupees" (scale words stack), and "₹5 lakhs" "five lakh rupees"; `cr` is
+  read as crore.
 
 ## [1.4.0] - 2026-12-06
 
