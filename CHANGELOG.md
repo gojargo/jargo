@@ -41,6 +41,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`text.StripMarkdown` strips Markdown inside a blockquote.** A list bullet,
   header or rule after a `>` marker is removed (`"> - item"` became
   `"- item"`), and so is every marker of a nested quote (`"> > text"`).
+- **`text.StripMarkdown` keeps a backslash-escaped character as text.**
+  `\_`, `\#` and `\[` lose their backslash and are no longer read as
+  markup, so "my\_var\_name" reads "my_var_name".
 - **`text.ExpandNumbers` leaves a dotted number sequence whole.** A version
   or an IP address ("1.2.3", "192.168.1.1") is no longer read as a decimal
   followed by the rest ("one point two.three").

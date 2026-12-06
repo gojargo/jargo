@@ -51,6 +51,20 @@ func TestStripMarkdownKeepsContentAsterisks(t *testing.T) {
 }
 
 // List bullets are stripped at any indent, and numbered items are left alone.
+func TestStripMarkdownKeepsEscapedCharactersAsText(t *testing.T) {
+	assertStripMarkdown(t, StripMarkdown, map[string]string{
+		`Set my\_var\_name first`: "Set my_var_name first",
+		`Use \_init\_ here`:       "Use _init_ here",
+		`\# Not a heading`:        "# Not a heading",
+		`\- Not a bullet`:         "- Not a bullet",
+		`\[Not a link\](x)`:       "[Not a link](x)",
+		`Keep \~\~this\~\~`:       "Keep ~~this~~",
+		`A \\ backslash`:          `A \ backslash`,
+		"Code `a\\_b` stays":      `Code a\_b stays`,
+		`C:\Users\me`:             `C:\Users\me`,
+	})
+}
+
 func TestStripMarkdownStripsListBullets(t *testing.T) {
 	assertStripMarkdown(t, StripMarkdown, map[string]string{
 		"\n- Coffee for three dollars.": "\nCoffee for three dollars.",

@@ -53,6 +53,7 @@ var (
 	// parenthesis ends at the first ")".
 	mdLink       = regexp.MustCompile(`!?\[((?:[^\[\]]|\[[^\[\]]*\])*)\](?:\((?:[^()]|\([^()]*\))*\)|\([^)]*\))`)
 	mdCodeRef    = regexp.MustCompile(`\x{E001}(\d+)\x{E002}`)
+	mdEscape     = regexp.MustCompile("\\\\([!-/:-@\\[-`{-~])")
 	mdRule       = regexp.MustCompile(`(?m)^[ \t]*(?:-(?:[ \t]*-){2,}|\*(?:[ \t]*\*){2,}|_(?:[ \t]*_){2,})[ \t]*$\n?`)
 	mdBullet     = regexp.MustCompile(`(?m)^([ \t]*)[-+*][ \t]+(\S)`)
 	mdBoldItalic = regexp.MustCompile(`\*{3}(.+?)\*{3}`)
@@ -86,7 +87,9 @@ const (
 // URL is not read out; NewStripMarkdown builds one that keeps them.
 //
 // An asterisk that is content stays: one between digits (2*3), one escaped as
-// \*, or one standing alone between spaces ("Press * then #").
+// \*, or one standing alone between spaces ("Press * then #"). Any
+// backslash-escaped character (\_, \#, \[) is likewise kept as text, without
+// its backslash.
 //
 // Outside of fenced code, struck-through text and link URLs, it preserves the
 // text's letters and digits: the normalized alphanumeric sequence of the output
@@ -106,6 +109,12 @@ func stripMarkdown(text string, stripURLs bool) string {
 	text = mdFence2.ReplaceAllString(text, "")
 	// Inline code: hold the payload aside so later rules cannot rewrite it.
 	text, codes := holdInlineCode(text)
+	// Backslash escapes (\_, \#, \[): the character is text, not markup, so
+	// hold it aside like code and drop the backslash.
+	text = replaceAllSubmatch(mdEscape, text, func(g []string) string {
+		codes = append(codes, g[1])
+		return mdCodeOpen + strconv.Itoa(len(codes)-1) + mdCodeClose
+	})
 	// Images and links, keeping the alt text or label.
 	if stripURLs {
 		text = mdLink.ReplaceAllString(text, "$1")
@@ -195,18 +204,12 @@ func backtickRun(text string, i int) int {
 	return j - i
 }
 
-// protectContentAsterisks replaces each asterisk that is content with mdStar:
-// one escaped as \*, which loses its backslash, and each in a run between two
-// digits (2*3, 2**3).
+// protectContentAsterisks replaces each asterisk that is content, each in a
+// run between two digits (2*3, 2**3), with mdStar.
 func protectContentAsterisks(text string) string {
 	rs := []rune(text)
 	var b strings.Builder
 	for i := 0; i < len(rs); i++ {
-		if rs[i] == '\\' && i+1 < len(rs) && rs[i+1] == '*' {
-			b.WriteString(mdStar)
-			i++
-			continue
-		}
 		if rs[i] == '*' && i > 0 && unicode.IsDigit(rs[i-1]) {
 			j := i
 			for j < len(rs) && rs[j] == '*' {
