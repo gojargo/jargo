@@ -29,7 +29,7 @@ import (
 // TestRealtimeSTTConfigValidate pins the fields the provider requires and the
 // ranges ElevenLabs accepts.
 func TestRealtimeSTTConfigValidate(t *testing.T) {
-	inRange, tooLow := 0.3, 0.2
+	inRange, lowest, tooLow := 0.3, 0.192, 0.19
 	conf, tooHigh := 0.5, 1.5
 	providertest.Configs(t, []providertest.ConfigCase{
 		{Name: "missing API key", Cfg: RealtimeSTTConfig{}, Valid: false},
@@ -37,6 +37,11 @@ func TestRealtimeSTTConfigValidate(t *testing.T) {
 		{
 			Name:  "silence threshold in range",
 			Cfg:   RealtimeSTTConfig{APIKey: "k", SilenceThresholdSecs: &inRange},
+			Valid: true,
+		},
+		{
+			Name:  "silence threshold at its minimum",
+			Cfg:   RealtimeSTTConfig{APIKey: "k", SilenceThresholdSecs: &lowest},
 			Valid: true,
 		},
 		{Name: "silence threshold too low", Cfg: RealtimeSTTConfig{APIKey: "k", SilenceThresholdSecs: &tooLow}, Valid: false},

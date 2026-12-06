@@ -85,6 +85,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the hosted `canary-1b-asr` API on 2026-11-23. It used to send neither, which
   the hosted endpoint refuses. A local NIM that relied on the server choosing
   its model sets `Model`.
+- The ElevenLabs realtime STT service accepts a `SilenceThresholdSecs` down to
+  0.192 seconds, the minimum ElevenLabs documents, where it refused anything
+  under 0.3. `NoVerbatim` on the batch service is documented for
+  `scribe_v2_medical` and `scribe_v3` as well as `scribe_v2`.
 
 ### Fixed
 
