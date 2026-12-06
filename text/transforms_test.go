@@ -790,6 +790,67 @@ func TestExpandUnitsPoundsWrittenAsLbs(t *testing.T) {
 	})
 }
 
+// "lbs" is a plural abbreviation and reads as pounds, so the metric and time
+// ones read the same way rather than being left for the TTS.
+func TestExpandUnitsInformalPlurals(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"The bag is 20 kgs": "The bag is 20 kilograms",
+		"It is 5kms away":   "It is 5 kilometers away",
+		"Give me 5 mins":    "Give me 5 minutes",
+		"Wait 30 secs":      "Wait 30 seconds",
+		"5 hrs later":       "5 hours later",
+	})
+}
+
+// These existed only as the thing after a slash ("5 km/h"), so a bare "30 sec"
+// was left unexpanded.
+func TestExpandUnitsTimeAbbreviations(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"in 30 sec": "in 30 seconds",
+		"in 5 min":  "in 5 minutes",
+		"in 2 hr":   "in 2 hours",
+	})
+}
+
+// Adding the bare forms does not change how a rate is read.
+func TestExpandUnitsTimeAbbreviationKeepsRateReading(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"at 5 km/h": "at 5 kilometers per hour",
+		"at 10 m/s": "at 10 meters per second",
+	})
+}
+
+func TestExpandUnitsPluralAbbreviationIsStillOneQuantity(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"a 5-10kgs bag": "a 5 to 10 kilograms bag",
+		"1 kgs left":    "1 kilogram left",
+	})
+}
+
+func TestExpandUnitsTimeAbbreviationsNotReadInsideWords(t *testing.T) {
+	for _, in := range []string{"5 minor issues", "3 seconds", "2 hours", "1 in 5", "5 minimum", "7 section"} {
+		if got := ExpandUnits(in); got != in {
+			t.Errorf("ExpandUnits(%q) = %q, want it unchanged", in, got)
+		}
+	}
+}
+
+func TestExpandUnitsTimeAbbreviationsInRates(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"5 kms/h":    "5 kilometers per hour",
+		"30 sec/min": "30 seconds per minute",
+	})
+}
+
+func TestExpandUnitsTimeAbbreviationSingularAndCase(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"1 min left": "1 minute left",
+		"1 hr":       "1 hour",
+		"5 Mins":     "5 minutes",
+		"2.5 hrs":    "2.5 hours",
+	})
+}
+
 func TestExpandNumbersLeadingMinusIsReadAsMinus(t *testing.T) {
 	assertTransform(t, "ExpandNumbers", ExpandNumbers(2025), map[string]string{
 		"-5":                               "minus five",

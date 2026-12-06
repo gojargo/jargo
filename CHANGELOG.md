@@ -32,6 +32,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`text.ExpandUnits` reads a rate with spaces around the slash.** "100 km /
   h" reads "100 kilometers per hour", like "100 km/h".
 - **`text.ExpandUnits` expands `lbs`:** "10 lbs" reads "10 pounds".
+- **`text.ExpandUnits` reads plural and bare time abbreviations:** "20 kgs",
+  "5kms", "5 mins", "30 secs" and "5 hrs", and "30 sec", "5 min" and "2 hr",
+  read as their spoken forms.
 - **`text.ExpandUnits` reads the dash of a range and a leading minus sign.**
   "5-10km" reads "5 to 10 kilometers", "20-25°C" "20 to 25 degrees Celsius",
   and "-5°C" "minus 5 degrees Celsius". A "+/-" tolerance is left alone.
