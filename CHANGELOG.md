@@ -243,6 +243,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The Sarvam WebSocket and HTTP TTS services send pitch, loudness and
   temperature on both `bulbul:v3` and `bulbul:v4-flash`, which Sarvam documents
   as supporting all four voice controls; each model used to drop some of them.
+- The Together STT service resamples its input audio to the 16 kHz Together's
+  transcription endpoint takes, so a pipeline running at another rate
+  transcribes correctly.
 
 ## [1.4.0] - 2026-12-06
 

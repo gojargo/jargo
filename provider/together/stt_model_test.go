@@ -21,3 +21,14 @@ func TestSTTMetadataReportsTheModel(t *testing.T) {
 		t.Errorf("TTFSP99 = %v, want the measured figure", *c.Metadata().TTFSP99)
 	}
 }
+
+// TestSTTIsSentAudioAt16kHz checks the service is asked for audio at the 16 kHz
+// the endpoint takes, whatever rate the pipeline runs at.
+func TestSTTIsSentAudioAt16kHz(t *testing.T) {
+	var c stt.SendRater = &connector{}
+	for _, rate := range []int{8000, 16000, 24000, 48000} {
+		if got := c.SendSampleRate(rate); got != 16000 {
+			t.Errorf("at %d Hz the service sends audio at %d Hz, want 16000", rate, got)
+		}
+	}
+}
