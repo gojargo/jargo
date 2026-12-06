@@ -1,6 +1,7 @@
 package text
 
 import (
+	"cmp"
 	"maps"
 	"regexp"
 	"slices"
@@ -671,7 +672,9 @@ func ExpandCurrency(text string) string {
 // returned as is when the whole part does not fit an int64.
 func spokenCurrency(m currencyMatch, original string) string {
 	cur := currencyMap[m.symbol]
-	whole, err := strconv.ParseInt(strings.ReplaceAll(m.whole, ",", ""), 10, 64)
+	// An amount without a leading zero ("$.99") has no whole part.
+	wholeStr := cmp.Or(strings.ReplaceAll(m.whole, ",", ""), "0")
+	whole, err := strconv.ParseInt(wholeStr, 10, 64)
 	if err != nil {
 		return original
 	}
@@ -715,18 +718,24 @@ func spellDecimal(whole int64, frac string) string {
 // matchCurrency matches a currency amount starting at byte offset i: a symbol,
 // optional whitespace, the whole part (digits grouped by commas in thousands
 // or in Indian lakh/crore groups, or a plain run of digits), an optional
-// fraction, then an optional scale word or
-// abbreviation, ending the word. Where the amount can be read more than one
-// way, the readings are tried in a fixed order and the first that ends the
-// word wins: longer before shorter, a fraction before none, a scale before
-// none.
+// fraction (the whole part may be left out before one, "$.99"), then optional
+// scale words or an abbreviation, ending the word. Where the amount can be read
+// more than one way, the readings are tried in a fixed order and the first that
+// ends the word wins: longer before shorter, a fraction before none, a scale
+// before none.
 func matchCurrency(text string, i int) (currencyMatch, bool) {
 	sym, size := utf8.DecodeRuneInString(text[i:])
 	if _, ok := currencyMap[sym]; !ok {
 		return currencyMatch{}, false
 	}
 	p := skipSpaces(text, i+size)
-	for _, wholeEnd := range append(indianWholeEnds(text, p), currencyWholeEnds(text, p)...) {
+	wholeEnds := append(indianWholeEnds(text, p), currencyWholeEnds(text, p)...)
+	if dotDigitAt(text, p) {
+		// The whole part may be left out before a fraction ("$.99"). Only the
+		// reading with a fraction can then match, so a bare symbol does not.
+		wholeEnds = append(wholeEnds, p)
+	}
+	for _, wholeEnd := range wholeEnds {
 		if wholeEnd < len(text) && isDigit(text[wholeEnd]) {
 			continue
 		}

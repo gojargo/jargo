@@ -68,6 +68,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reads "one point five crore rupees", "₹2 lakh crore" "two lakh crore
   rupees" (scale words stack), and "₹5 lakhs" "five lakh rupees"; `cr` is
   read as crore.
+- **`text.ExpandCurrency` reads an amount written without its leading zero.**
+  "$.99" reads like "$0.99".
 
 ## [1.4.0] - 2026-12-06
 
