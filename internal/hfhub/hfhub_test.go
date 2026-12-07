@@ -46,7 +46,11 @@ func (h *hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = fmt.Fprintf(w, `{"sha": %q}`, commit)
+		siblings := make([]string, 0, len(h.files))
+		for name := range h.files {
+			siblings = append(siblings, fmt.Sprintf(`{"rfilename": %q}`, name))
+		}
+		_, _ = fmt.Fprintf(w, `{"sha": %q, "siblings": [%s]}`, commit, strings.Join(siblings, ","))
 		return
 	}
 	if name, ok := strings.CutPrefix(r.URL.Path, "/cdn/"); ok {
@@ -81,6 +85,7 @@ func newHub(t *testing.T) (*hub, *httptest.Server) {
 	h := &hub{files: map[string]string{
 		"reader/config.json":     `{"max_len": 160}`,
 		"reader/model_fp16.onnx": "weights",
+		"reader/sub/vocab.txt":   "a b",
 		"other/config.json":      "{}",
 	}}
 	srv := httptest.NewServer(h)
@@ -199,5 +204,51 @@ func TestDownloadReportsAFileTheRepositoryDoesNotHave(t *testing.T) {
 	cfg.Files = []string{"reader/missing.json"}
 	if _, err := hfhub.Download(context.Background(), cfg); !errors.Is(err, hfhub.ErrStatus) {
 		t.Errorf("err = %v, want ErrStatus", err)
+	}
+}
+
+func TestDownloadFetchesEveryFileAPatternMatches(t *testing.T) {
+	h, srv := newHub(t)
+	cfg := config(srv, t.TempDir())
+	cfg.Files = nil
+	cfg.AllowPatterns = []string{"reader/*"}
+
+	dir, err := hfhub.Download(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"reader/config.json", "reader/model_fp16.onnx", "reader/sub/vocab.txt"} {
+		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(name))); err != nil {
+			t.Errorf("%s was not downloaded: %v", name, err)
+		}
+	}
+	if got := h.downloads(); len(got) != 3 {
+		t.Errorf("downloaded %v, want the three files under reader/", got)
+	}
+}
+
+// Which files a pattern matches cannot be known offline, so the snapshot of
+// the commit the revision last resolved to is used as it is.
+func TestDownloadByPatternFallsBackToTheSnapshotWhenTheHubIsUnreachable(t *testing.T) {
+	_, srv := newHub(t)
+	cache := t.TempDir()
+	cfg := config(srv, cache)
+	cfg.Files = nil
+	cfg.AllowPatterns = []string{"reader/"}
+	want, err := hfhub.Download(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Close()
+
+	cfg.AllowPatterns = []string{"other/*"}
+	if got, err := hfhub.Download(context.Background(), cfg); err != nil || got != want {
+		t.Errorf("offline = %s (%v), want the cached snapshot %s", got, err, want)
+	}
+
+	cfg.CacheDir = t.TempDir()
+	if _, err := hfhub.Download(context.Background(), cfg); !errors.Is(err, hfhub.ErrNotCached) {
+		t.Errorf("offline with no snapshot = %v, want ErrNotCached", err)
 	}
 }
