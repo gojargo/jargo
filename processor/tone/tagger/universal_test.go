@@ -190,4 +190,3 @@ func TestADevelopersNameForALabelIsWrittenWhereThePolicyOffersIt(t *testing.T) {
 		}
 	}
 }
-

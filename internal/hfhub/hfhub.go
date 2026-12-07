@@ -171,7 +171,8 @@ func withMatching(files, repoFiles, patterns []string) ([]string, error) {
 	}
 	out := slices.Clone(files)
 	for _, f := range repoFiles {
-		if slices.Contains(out, f) || !slices.ContainsFunc(matchers, func(m *regexp.Regexp) bool { return m.MatchString(f) }) {
+		matches := func(m *regexp.Regexp) bool { return m.MatchString(f) }
+		if slices.Contains(out, f) || !slices.ContainsFunc(matchers, matches) {
 			continue
 		}
 		if !filepath.IsLocal(filepath.FromSlash(f)) {
@@ -201,35 +202,42 @@ func fnmatchRegexp(pattern string) string {
 		case '?':
 			b.WriteString(`.`)
 		case '[':
-			j := i
-			if j < len(rs) && rs[j] == '!' {
-				j++
-			}
-			if j < len(rs) && rs[j] == ']' {
-				j++
-			}
-			for j < len(rs) && rs[j] != ']' {
-				j++
-			}
-			if j >= len(rs) {
-				b.WriteString(`\[`)
-				continue
-			}
-			seq := strings.NewReplacer(`\`, `\\`, `[`, `\[`).Replace(string(rs[i:j]))
-			i = j + 1
-			switch {
-			case strings.HasPrefix(seq, "!"):
-				seq = "^" + seq[1:]
-			case strings.HasPrefix(seq, "^"):
-				seq = `\` + seq
-			}
-			b.WriteString("[" + seq + "]")
+			class, next := fnmatchClass(rs, i)
+			b.WriteString(class)
+			i = next
 		default:
 			b.WriteString(regexp.QuoteMeta(string(c)))
 		}
 	}
 	b.WriteString(`)\z`)
 	return b.String()
+}
+
+// fnmatchClass is the regular expression for the "[seq]" that opens at
+// pattern[start-1], and where the pattern goes on after it. A "[" that is
+// never closed is itself.
+func fnmatchClass(pattern []rune, start int) (string, int) {
+	j := start
+	if j < len(pattern) && pattern[j] == '!' {
+		j++
+	}
+	if j < len(pattern) && pattern[j] == ']' {
+		j++
+	}
+	for j < len(pattern) && pattern[j] != ']' {
+		j++
+	}
+	if j >= len(pattern) {
+		return `\[`, start
+	}
+	seq := strings.NewReplacer(`\`, `\\`, `[`, `\[`).Replace(string(pattern[start:j]))
+	switch {
+	case strings.HasPrefix(seq, "!"):
+		seq = "^" + seq[1:]
+	case strings.HasPrefix(seq, "^"):
+		seq = `\` + seq
+	}
+	return "[" + seq + "]", j + 1
 }
 
 // complete reports whether the snapshot holds every file.

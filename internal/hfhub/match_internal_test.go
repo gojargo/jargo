@@ -24,7 +24,9 @@ func TestAPatternMatchesTheFilesFnmatchMatches(t *testing.T) {
 		"a[.json":                 {"a[.json"},
 		"tagger/17m/[]]x":         {"tagger/17m/]x"},
 		"*/config.json":           {"tagger/17m/config.json", "reader/config.json"},
-		"tagger/17m/":             {"tagger/17m/config.json", "tagger/17m/model.onnx", "tagger/17m/sub/x.bin", "tagger/17m/]x"},
+		"tagger/17m/": {
+			"tagger/17m/config.json", "tagger/17m/model.onnx", "tagger/17m/sub/x.bin", "tagger/17m/]x",
+		},
 	} {
 		got, err := withMatching(nil, paths, []string{pattern})
 		if err != nil {
