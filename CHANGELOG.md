@@ -18,6 +18,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   can generate metrics. `service.Base.ProcessGenerator` pushes what a provider
   yields, reporting an `ErrorFrame` as an error, and `settings.ImageGen` is its
   settings.
+- **A vision service base, `service/vision`.** A provider implements
+  `RunVision`; the service analyzes each `UserImageRawFrame` that carries text
+  in its place and passes every other frame on, timing the analysis as
+  processing time when the provider can generate metrics. `settings.Vision` is
+  its settings.
 
 ### Changed
 

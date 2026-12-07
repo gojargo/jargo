@@ -203,6 +203,19 @@ prompt, pushing the frames the provider yields after it and reporting an
 `CanGenerateMetrics` has the time each image takes reported as its processing
 time.
 
+### Vision
+
+```go
+type Runner interface {
+    RunVision(ctx context.Context, f *frames.UserImageRawFrame) iter.Seq[frames.Frame]
+}
+```
+
+`vision.Service` analyzes a `UserImageRawFrame` that carries text in its place,
+pushing the frames the provider yields, and passes every other frame on,
+including an image with no text. The analysis is timed as processing time for
+a provider that answers true from `CanGenerateMetrics`.
+
 ## Tool calling
 
 Register a handler by name, then advertise the tool on the context:
