@@ -476,14 +476,27 @@ func (b *Base) StopTextAggregationMetrics(ctx context.Context) {
 	}
 }
 
+// metricsStops is the part of a processor StopAllMetrics stops through, so that
+// a processor overriding one of them (a TTS service keeping its own record of
+// the text aggregation it started) has its override called.
+type metricsStops interface {
+	StopTTFBMetrics(ctx context.Context, end time.Time)
+	StopProcessingMetrics(ctx context.Context, end time.Time)
+	StopTextAggregationMetrics(ctx context.Context)
+}
+
 // StopAllMetrics stops and pushes every measurement running: the time to first
 // byte, the processing time and the text aggregation time. A processor's
 // pipeline calls it on an interruption, since what they measure will never
-// finish.
+// finish. Each is stopped through the processor itself, so its overrides apply.
 func (b *Base) StopAllMetrics(ctx context.Context) {
-	b.StopTTFBMetrics(ctx, time.Time{})
-	b.StopProcessingMetrics(ctx, time.Time{})
-	b.StopTextAggregationMetrics(ctx)
+	var stops metricsStops = b
+	if s, ok := b.self.(metricsStops); ok {
+		stops = s
+	}
+	stops.StopTTFBMetrics(ctx, time.Time{})
+	stops.StopProcessingMetrics(ctx, time.Time{})
+	stops.StopTextAggregationMetrics(ctx)
 }
 
 var _ MetricsCollector = (*FrameProcessorMetrics)(nil)

@@ -222,6 +222,19 @@ func TestTTFASpansMultipleChunks(t *testing.T) {
 	})
 }
 
+// The onset scan reads audio that ends partway through a sample, as a chunk cut
+// at any byte does.
+func TestTTFAToleratesAPartialTrailingSample(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newMetrics("TestTTS")
+		measureTTFB(m, time.Now(), 0, false)
+		audio := append(pcmSilence(100*time.Millisecond), pcmTone(200*time.Millisecond)...)
+		if m.ProcessTTFAMetrics(append(audio, 0x01), metricsSampleRate, 1) == nil {
+			t.Fatal("no speech onset found in audio ending mid-sample")
+		}
+	})
+}
+
 func TestTTFAReportedOncePerResponse(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := newMetrics("TestTTS")

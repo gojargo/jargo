@@ -181,15 +181,17 @@ type audioContext struct {
 	// seq is the context's place in creation order.
 	seq uint64
 
-	start time.Time
 	chars int
 	// texts are the sentences spoken on this context, in the order they were
 	// sent. One context covers a whole utterance, which sentence aggregation
 	// splits into several synthesis calls, so the span reports the utterance
 	// rather than whichever sentence happened to be last.
 	texts []string
-	meter ttfaMeter
-	span  trace.Span
+	// ttfb and ttfa are the service's time to first byte and to first audible
+	// sample measured while this context played, nil until they were, read off
+	// the measurements the service pushed for the span.
+	ttfb, ttfa *time.Duration
+	span       trace.Span
 	// spanCtx carries span, so the usage recorded when the context finishes
 	// lands on the span that covered it.
 	spanCtx context.Context //nolint:containedctx // the span outlives the call that opened it
@@ -205,10 +207,8 @@ type audioContext struct {
 	ended bool
 }
 
-func newAudioContext(report bool, spanCtx context.Context, span trace.Span) *audioContext {
+func newAudioContext(spanCtx context.Context, span trace.Span) *audioContext {
 	return &audioContext{
-		start:                time.Now(),
-		meter:                ttfaMeter{report: report},
 		span:                 span,
 		spanCtx:              spanCtx,
 		initialWordTimestamp: -1,
@@ -226,27 +226,26 @@ func (c *audioContext) addText(text string) {
 	c.chars += utf8.RuneCountInString(text)
 }
 
-// stopTTFB records the context's time to first byte, measured from when it
-// opened, on its first audio. It reports false when the context is not measured
-// or already was.
-func (c *audioContext) stopTTFB() (time.Duration, bool) {
+// recordMetrics keeps, for the span, the first time to first byte and to first
+// audible sample in the measurements the service pushed while this context
+// played.
+func (c *audioContext) recordMetrics(name string, f *frames.MetricsFrame) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.meter.stopTTFB(time.Since(c.start)) {
-		return 0, false
+	for _, d := range f.Data {
+		switch m := d.(type) {
+		case frames.TTFBMetricsData:
+			if m.Processor == name && c.ttfb == nil {
+				v := m.Value
+				c.ttfb = &v
+			}
+		case frames.TTFAMetricsData:
+			if m.Processor == name && c.ttfa == nil {
+				v := m.TTFA
+				c.ttfa = &v
+			}
+		}
 	}
-	return c.meter.ttfb, true
-}
-
-// processTTFA scans a chunk of the context's audio for its first audible
-// sample, reporting the measurement once that is found.
-func (c *audioContext) processTTFA(pcm []byte, rate, channels int) (ttfaMeter, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.meter.processTTFA(pcm, rate, channels) {
-		return ttfaMeter{}, false
-	}
-	return c.meter, true
 }
 
 // startWordTimestamps fixes the point the context's words are timed from, on the
@@ -285,10 +284,10 @@ func (c *audioContext) holdWord(it ctxItem) {
 }
 
 // measurement reports what the context cost, once it has finished draining.
-func (c *audioContext) measurement() (chars int, meter ttfaMeter) {
+func (c *audioContext) measurement() (chars int, ttfb, ttfa *time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.chars, c.meter
+	return c.chars, c.ttfb, c.ttfa
 }
 
 // spoken is everything sent on this context, as one utterance.
@@ -744,7 +743,7 @@ func (b *Base) CreateAudioContext(contextID string) {
 	if b.audioContexts == nil {
 		b.audioContexts = map[string]*audioContext{}
 	}
-	c := newAudioContext(b.BeginTTFB(), spanCtx, span)
+	c := newAudioContext(spanCtx, span)
 	c.traceAttrs = attrs
 	if old, ok := b.audioContexts[contextID]; ok {
 		// A context opened again under the same id keeps its place.
@@ -1349,13 +1348,13 @@ func (b *Base) pushContextAudio(
 ) {
 	b.resampleContextAudio(ctx, contextID, rs, f)
 	if first {
-		b.reportTTFB(ctx, c)
+		b.StopTTFBMetrics(ctx, time.Time{})
 		for _, w := range c.startWordTimestamps(b.wordTimingBaseline(b.now())) {
 			b.pushWord(ctx, c, contextID, w)
 		}
 		b.pushHeldFrames(ctx, held)
 	}
-	b.reportTTFA(ctx, c, f)
+	b.ProcessTTFAMetrics(ctx, f)
 	_ = b.PushFrame(ctx, f, processor.Downstream)
 }
 
@@ -1452,20 +1451,20 @@ func (b *Base) stampLLMResponseFrame(f frames.Frame) {
 
 // finishAudioContext records what the context cost and closes its span.
 func (b *Base) finishAudioContext(c *audioContext) {
-	chars, meter := c.measurement()
+	chars, ttfb, ttfa := c.measurement()
 	// What the span was opened with, as it was then: the settings are not read
 	// again on this goroutine.
 	attrs := c.traceAttrs
 	attrs.Text = c.spoken()
 	attrs.CharacterCount = &chars
-	if meter.hadTTFB {
-		ttfb := meter.ttfb.Seconds()
-		attrs.TTFB = &ttfb
+	if ttfb != nil {
+		seconds := ttfb.Seconds()
+		attrs.TTFB = &seconds
 	}
-	if meter.hadTTFA {
+	if ttfa != nil {
 		// Time to the first audible sample has no key in the GenAI conventions,
 		// which measure the response rather than when it starts being heard.
-		attrs.Extra = map[string]any{"metrics.ttfa": meter.ttfa.Seconds()}
+		attrs.Extra = map[string]any{"metrics.ttfa": ttfa.Seconds()}
 	}
 	tracing.SetTTSAttributes(c.span, attrs)
 	tracing.SetTTSUsage(c.spanCtx, b.meta.Model, chars)
@@ -1477,7 +1476,7 @@ func (b *Base) finishAudioContext(c *audioContext) {
 // discarded whole when the user cuts in, and without this their spans would stay
 // open and never be exported.
 func (b *Base) abandonAudioContext(c *audioContext) {
-	chars, _ := c.measurement()
+	chars, _, _ := c.measurement()
 	tracing.SetTTSAttributes(c.span, tracing.TTSAttributes{
 		Service:        b.TypeName(),
 		Model:          b.meta.Model,

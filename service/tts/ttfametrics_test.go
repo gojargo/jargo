@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"math"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -229,6 +230,101 @@ func TestReplyInterruptedBeforeItsAudioReportsTTFB(t *testing.T) {
 		}
 		if ttfb[0].Value < 100*time.Millisecond {
 			t.Errorf("TTFB = %v, want the time until the interruption", ttfb[0].Value)
+		}
+	})
+}
+
+// lateSynth hands the text off and answers on a receive loop of its own, its
+// first audio arriving only after delay, as a provider slower than the context's
+// idle timeout does. It answers the first request only.
+type lateSynth struct {
+	delay    time.Duration
+	host     tts.AudioContextHost
+	wg       sync.WaitGroup
+	answered atomic.Bool
+}
+
+func (*lateSynth) SampleRate() int { return toneRate }
+
+func (s *lateSynth) SetAudioContextHost(h tts.AudioContextHost) { s.host = h }
+
+func (s *lateSynth) RunTTS(_ context.Context, _, contextID string, _ func(frames.Frame) error) error {
+	if s.answered.Swap(true) {
+		return nil
+	}
+	s.wg.Go(func() {
+		time.Sleep(s.delay)
+		s.host.AppendToAudioContext(contextID, frames.NewTTSAudioRawFrame(make([]byte, 2*toneRate/10), toneRate, 1))
+	})
+	return nil
+}
+
+// Audio arriving after its context went quiet opens the context again, and the
+// time to first byte is still measured from the request: the context opened
+// again does not restart the wait, so a slow provider is reported as slow.
+func TestTTFBOfLateAudioIsMeasuredFromTheRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const delay = 500 * time.Millisecond
+		syn := &lateSynth{delay: delay}
+		w, r, stop := runRecorded(t, tts.New("LateTTS", syn, tts.WithStopFrameTimeout(100*time.Millisecond)), true, false)
+
+		w.QueueFrame(frames.NewLLMFullResponseStartFrame())
+		w.QueueFrame(frames.NewLLMTextFrame("Hello there. How"))
+		waitFor(t, "the late audio", func() bool { _, ok := firstArrived[*frames.TTSAudioRawFrame](r); return ok })
+		w.QueueFrame(frames.NewLLMFullResponseEndFrame())
+		syn.wg.Wait()
+		stop()
+
+		ttfb, _ := metricsArrived[frames.TTFBMetricsData](r)
+		if len(ttfb) != 1 {
+			t.Fatalf("got %d TTFB reports, want 1", len(ttfb))
+		}
+		if ttfb[0].Value < delay {
+			t.Errorf("TTFB = %v, want at least the %v the provider took", ttfb[0].Value, delay)
+		}
+	})
+}
+
+// An interruption stops every clock the service is running: a reply cut off
+// while the provider is still synthesizing reports its processing time as far
+// as it got, once, ahead of the interruption itself rather than when the call
+// unwinds.
+func TestInterruptionReportsTheProcessingTimeSoFar(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w, r, stop := runRecorded(t, tts.New("FakeTTS", stalledSynth{}), true, false)
+
+		w.QueueFrame(frames.NewTTSSpeakFrame("Hello there."))
+		time.Sleep(150 * time.Millisecond)
+		w.QueueFrame(frames.NewInterruptionFrame())
+		waitFor(t, "the processing time of the interrupted reply", func() bool {
+			p, _ := metricsArrived[frames.ProcessingMetricsData](r)
+			return len(p) > 0
+		})
+		time.Sleep(100 * time.Millisecond)
+		stop()
+
+		p, _ := metricsArrived[frames.ProcessingMetricsData](r)
+		if len(p) != 1 {
+			t.Fatalf("got %d processing reports, want 1", len(p))
+		}
+		if p[0].Value < 100*time.Millisecond {
+			t.Errorf("processing = %v, want the time until the interruption", p[0].Value)
+		}
+		var order []string
+		for _, a := range r.snapshot() {
+			switch f := a.f.(type) {
+			case *frames.InterruptionFrame:
+				order = append(order, "interruption")
+			case *frames.MetricsFrame:
+				for _, d := range f.Data {
+					if _, ok := d.(frames.ProcessingMetricsData); ok {
+						order = append(order, "processing")
+					}
+				}
+			}
+		}
+		if len(order) != 2 || order[0] != "processing" {
+			t.Errorf("arrived in order %v, want the processing time ahead of the interruption", order)
 		}
 	})
 }

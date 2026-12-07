@@ -32,10 +32,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a segmented service's processing time, reporting what it measured so far.
   A provider's segment runner passes a time to the processing hooks (zero
   means now).
-- **Breaking: an LLM or STT service's OpenTelemetry metrics are recorded from
-  the measurements it pushes.** `jargo.ttfb` and `jargo.processing` are
-  recorded with `EnableMetrics` on, and `jargo.llm.tokens` and
-  `jargo.stt.audio` with `EnableUsageMetrics` on.
+- **Breaking: the TTS services measure through the processor's metrics
+  collector.** One time-to-first-byte clock per service is started when the
+  service opens a context and stopped at the first audio played, and the time
+  to first audible sample, the processing time, the text aggregation time and
+  the character usage go through the processor's hooks. A context opened again
+  for audio arriving after it went quiet no longer restarts the time to first
+  byte, which made a slow provider look instant. An interruption stops the
+  time to first byte whatever the context's interruptibility, and
+  `processor.Base.StopAllMetrics` stops each clock through the processor, so
+  an override of `StopTextAggregationMetrics` is called. `tts.Base` exports
+  `StartTextAggregationMetrics` and `StopTextAggregationMetrics` and no longer
+  overrides `StopAllMetrics`.
+- **Breaking: an LLM, STT or TTS service's OpenTelemetry metrics are recorded
+  from the measurements it pushes.** `jargo.ttfb`, `jargo.ttfa` and
+  `jargo.processing` are recorded with `EnableMetrics` on, and
+  `jargo.llm.tokens`, `jargo.stt.audio` and `jargo.tts.characters` with
+  `EnableUsageMetrics` on. The `metrics.ttfb` and `metrics.ttfa` attributes of
+  a TTS span are read from the measurements pushed while its context plays.
 - **The `metrics.ttfb` attribute of an LLM generation span is read from the
   measurement** at the end of the generation: the time to first byte measured,
   or the time elapsed when the model produced no output. It is recorded only
