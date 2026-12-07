@@ -134,3 +134,38 @@ func TestASignalWithNeitherLabelsNorAValueCannotBeFormatted(t *testing.T) {
 	}()
 	expressive.FormatPerception([]expressive.PerceptionSignal{{Name: "tone"}})
 }
+
+// A label the earlier reading has twice is merged once, with the confidence it
+// was last read with.
+func TestMergingKeepsALabelReadTwiceOnce(t *testing.T) {
+	earlier := []expressive.PerceptionSignal{tone(
+		expressive.PerceptionLabel{Label: "neutral", Confidence: 0.8},
+		expressive.PerceptionLabel{Label: "happy", Confidence: 0.2},
+		expressive.PerceptionLabel{Label: "neutral", Confidence: 0.3})}
+	later := []expressive.PerceptionSignal{tone(expressive.PerceptionLabel{Label: "happy", Confidence: 0.1})}
+
+	want := []expressive.PerceptionSignal{tone(
+		expressive.PerceptionLabel{Label: "neutral", Confidence: 0.3},
+		expressive.PerceptionLabel{Label: "happy", Confidence: 0.2})}
+	if got := expressive.MergePerception(earlier, later); !reflect.DeepEqual(got, want) {
+		t.Errorf("merged %+v, want %+v", got, want)
+	}
+}
+
+// A signal the readings so far name twice is merged once, where it was first
+// read, as it was last read.
+func TestMergingKeepsASignalReadTwiceOnce(t *testing.T) {
+	merged := []expressive.PerceptionSignal{
+		valued("rate", 3),
+		tone(expressive.PerceptionLabel{Label: "sad", Confidence: 0.5}),
+		valued("rate", 1),
+	}
+
+	want := []expressive.PerceptionSignal{
+		valued("rate", 2),
+		tone(expressive.PerceptionLabel{Label: "sad", Confidence: 0.5}),
+	}
+	if got := expressive.MergePerception(merged, []expressive.PerceptionSignal{valued("rate", 2)}); !reflect.DeepEqual(got, want) {
+		t.Errorf("merged %+v, want %+v", got, want)
+	}
+}

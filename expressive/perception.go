@@ -149,11 +149,19 @@ func formatNumber(v float64, format byte, prec int) string {
 // keeps every label either reading has, each with its highest confidence,
 // likeliest first. A signal only one of them has is kept as it is, and the
 // signals stay in the order they were first read.
+//
+// A signal named twice in merged is kept once, where it was first read, as it
+// was last read.
 func MergePerception(merged, reading []PerceptionSignal) []PerceptionSignal {
-	out := slices.Clone(merged)
-	index := make(map[string]int, len(out))
-	for i, s := range out {
-		index[s.Name] = i
+	out := make([]PerceptionSignal, 0, len(merged)+len(reading))
+	index := make(map[string]int, cap(out))
+	for _, s := range merged {
+		if i, ok := index[s.Name]; ok {
+			out[i] = s
+			continue
+		}
+		index[s.Name] = len(out)
+		out = append(out, s)
 	}
 	for _, signal := range reading {
 		i, ok := index[signal.Name]
@@ -170,10 +178,17 @@ func MergePerception(merged, reading []PerceptionSignal) []PerceptionSignal {
 // mergedSignal is one signal read twice in a turn, keeping the higher of each.
 func mergedSignal(earlier, signal PerceptionSignal) PerceptionSignal {
 	if len(earlier.Labels) > 0 || len(signal.Labels) > 0 {
-		labels := slices.Clone(earlier.Labels)
-		at := make(map[string]int, len(labels))
-		for i, l := range labels {
-			at[l.Label] = i
+		// A label the earlier reading has twice is kept once, where it was
+		// first read, with the confidence it was last read with.
+		labels := make([]PerceptionLabel, 0, len(earlier.Labels)+len(signal.Labels))
+		at := make(map[string]int, cap(labels))
+		for _, l := range earlier.Labels {
+			if i, ok := at[l.Label]; ok {
+				labels[i].Confidence = l.Confidence
+				continue
+			}
+			at[l.Label] = len(labels)
+			labels = append(labels, l)
 		}
 		for _, l := range signal.Labels {
 			if i, ok := at[l.Label]; ok {

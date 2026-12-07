@@ -128,6 +128,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   numbers as `nan`.** `expressive.FormatPerception` wrote `+Inf` and `NaN`. A
   signal with neither labels nor a value, which it wrote as its name alone, now
   panics: no producer reads one, and a processor reports the panic as an error.
+- **Merging the readings of a turn keeps a label or signal read twice once.**
+  `expressive.MergePerception` kept both copies of a label the earlier reading
+  had twice, and both copies of a signal the readings so far named twice. Each
+  is now kept once, where it was first read, as it was last read.
 
 ### Removed
 
