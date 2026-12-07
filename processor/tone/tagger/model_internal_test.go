@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -30,14 +29,6 @@ var errStop = errors.New("stop after the load")
 // asked for in two steps: its config.json, then every file in it.
 func TestEachSizeDownloadsItsOwnFolder(t *testing.T) {
 	root := t.TempDir()
-	folder := filepath.Join(root, "tagger", "32m")
-	if err := os.MkdirAll(folder, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	config := []byte(`{"onnx": "model.int8.onnx"}`)
-	if err := os.WriteFile(filepath.Join(folder, "config.json"), config, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	var asked []hfhub.Config
 	var dir string
 	oldDownload, oldLoad := download, loadFolder
@@ -55,20 +46,16 @@ func TestEachSizeDownloadsItsOwnFolder(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 
-	want := [][]string{
-		{"tagger/32m/config.json"},
-		{"tagger/32m/config.json", "tagger/32m/tokenizer.json", "tagger/32m/model.int8.onnx"},
+	if len(asked) != 1 {
+		t.Fatalf("asked %+v, want one download", asked)
 	}
-	if len(asked) != len(want) {
-		t.Fatalf("asked %+v", asked)
+	cfg := asked[0]
+	if cfg.Repo != "pipecat-ai/tone-models" || cfg.Revision != "tagger-rc1" ||
+		cfg.Files != nil || !slices.Equal(cfg.AllowPatterns, []string{"tagger/32m/*"}) {
+		t.Errorf("asked %+v, want the pattern tagger/32m/*", cfg)
 	}
-	for i, cfg := range asked {
-		if cfg.Repo != "pipecat-ai/tone-models" || cfg.Revision != "tagger-rc1" || !slices.Equal(cfg.Files, want[i]) {
-			t.Errorf("asked %+v, want the files %q", cfg, want[i])
-		}
-	}
-	if dir != folder {
-		t.Errorf("loaded %q, want %q", dir, folder)
+	if want := filepath.Join(root, "tagger", "32m"); dir != want {
+		t.Errorf("loaded %q, want %q", dir, want)
 	}
 }
 

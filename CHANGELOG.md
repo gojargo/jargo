@@ -135,6 +135,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **The tone tagger reads a sentence without holding its session.** Its model
   ran on the session's loop, holding every other processor of the session up
   for the length of each read (about 15 ms on the 17m model).
+- **The tone tagger downloads every file of its model's folder.** It asked for
+  `config.json`, `tokenizer.json` and the ONNX file `config.json` names, so a
+  release that adds a file to the folder would have been loaded without it.
+  `tagger.DownloadModel` now fetches everything under `tagger/<size>/`, and
+  offline it uses the release's cached snapshot as it is.
 
 ### Removed
 
