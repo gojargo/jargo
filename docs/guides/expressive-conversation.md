@@ -214,6 +214,67 @@ default, or `tone.FP32`). The model runs through the ONNX Runtime (see
 [Installation](../getting-started/installation.md#runtime-libraries)). A model that cannot be loaded is reported as an error
 that leaves the reader unusable, and transcriptions pass through unread.
 
+### The voice reader
+
+`processor/voice/reader` hears how each user turn sounded, from the user's
+audio, with the voice reader model
+([pipecat-ai/voice-reader](https://huggingface.co/pipecat-ai/voice-reader)) on
+the CPU, in about a tenth of a second a turn. It goes between the STT service
+and the user aggregator, in a pipeline with a VAD:
+
+```go
+voiceReader, err := reader.New(reader.Config{})
+if err != nil {
+	return err
+}
+p := pipeline.New(transport.Input(), stt, voiceReader, userAgg, llm, tts,
+	transport.Output(), assistantAgg)
+```
+
+Each time the user stops speaking, up to the last 8 seconds of their speech are
+heard, and its transcriptions get five signals: `tone`, the two likeliest of
+`positive`, `neutral`, `sad` and `frustrated` with their confidences;
+`arousal`, how activated the voice sounds, from 0 to 1; `laughter`, the chance
+the turn has laughter in it; `speech_rate`, in syllables per second; and
+`sarcasm_voice`, the chance the delivery alone sounds sarcastic. `Config.Sad`
+adds `sad`, the chance a listener would hear sadness in the turn. Speech
+shorter than 0.8 seconds is not read, and the transcriptions wait for the
+reading up to `Config.Timeout` after the user stopped (2 s by default).
+
+The reader is a `perception.Reader` whose one source is a `reader.VoiceSource`
+asking the `classifier/voice` classifier. The model's sarcasm is reported as
+`sarcasm_voice` so it can go beside the tone reader's `sarcasm`, read from the
+words, in one reader:
+
+```go
+toneSource, err := tonereader.NewSource(tonereader.SourceConfig{})
+if err != nil {
+	return err
+}
+voiceSource, err := voicereader.NewSource(voicereader.SourceConfig{})
+if err != nil {
+	return err
+}
+r, err := perception.New(perception.Config{
+	Sources: []perception.Source{toneSource, voiceSource},
+})
+```
+
+The model loads while the pipeline is set up, once a process, and every reader
+shares it. `Config.Variant` picks its size: `voice.Base`, the default, reads
+tone and sadness best, and `voice.Tiny` costs about half the CPU. The first
+load downloads the variant from Hugging Face into its cache, which holds the
+pipeline's start, so download it ahead:
+
+```sh
+huggingface-cli download pipecat-ai/voice-reader --revision rc6 --include config.json 'voice-reader-base/*'
+```
+
+`Config.ModelDir` loads a folder of your own instead, laid out as one of a
+release's variants, and `Config.Precision` picks the weights (`voice.Int8`, the
+default, or `voice.FP32`). A model that cannot be loaded is reported as an
+error that leaves the reader unusable, and transcriptions pass through unread.
+
 A perception producer of your own is a processor after the STT that
 broadcasts its `PerceptionMetadataFrame` at start and sets `Perception` on
 each final `frames.TranscriptionFrame`.

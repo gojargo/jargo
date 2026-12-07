@@ -40,6 +40,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   as `[happy, excited]`), the `[laughing]` and `[sighing]` sounds, and pauses
   as `<break>` tags. `<<sympathetic>>` is sent as `[empathetic]`. The other
   Camb models keep performing nothing.
+- **The voice reader, `processor/voice/reader` and `classifier/voice`.** A
+  perception producer that hears how each user turn sounded, from up to its
+  last 8 seconds of audio, with the voice reader model on the CPU: the user's
+  `tone` of voice, `arousal`, `laughter`, `speech_rate` and `sarcasm_voice`,
+  and `sad` with `Config.Sad`. `reader.VoiceSource` reads the voice beside
+  other sources in one `perception.Reader`, such as the tone reader's, and the
+  `classifier/voice` classifier answers the model's questions on its own. The
+  model comes in two sizes, `voice.Base` and `voice.Tiny`, and is downloaded
+  from Hugging Face on first use.
 
 ### Changed
 
