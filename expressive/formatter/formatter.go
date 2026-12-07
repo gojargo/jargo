@@ -58,6 +58,7 @@ package formatter
 
 import (
 	"log/slog"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -92,7 +93,7 @@ var (
 	// unfinishedRe is what is left of a tag the unit ended in the middle of.
 	unfinishedRe = regexp.MustCompile(
 		`(?:<<|\[\[)(?:[` + word + `'\-:/][` + word + ` '\-:/]*)?\n?\z|<<[` + word + ` '\-/]+:[^<>\n]*\n?\z`)
-	pauseRe = regexp.MustCompile(`^pause ([0-9]+)$`)
+	pauseRe = regexp.MustCompile(`^pause (\p{Nd}+)$`)
 	// spacesRe is spaces and tabs left side by side where a tag stood between
 	// two words.
 	spacesRe = regexp.MustCompile(`[ \t]{2,}`)
@@ -397,7 +398,7 @@ func (f *ExpressionFormatter) Parse(unit string, whole bool) []Segment {
 		sounds[t.Name] = true
 	}
 	for _, name := range expressive.Sounds() {
-		if _, ok := declared.SoundName(string(name)); ok {
+		if performs(declared.SoundName, string(name)) {
 			sounds[string(name)] = true
 		}
 	}
@@ -406,7 +407,7 @@ func (f *ExpressionFormatter) Parse(unit string, whole bool) []Segment {
 		delivery[t.Name] = true
 	}
 	for _, name := range expressive.Deliveries() {
-		if _, ok := declared.DeliveryName(string(name)); ok {
+		if performs(declared.DeliveryName, string(name)) {
 			delivery[string(name)] = true
 		}
 	}
@@ -739,9 +740,7 @@ func (f *ExpressionFormatter) addTag(
 	written := unit[m[0]:m[1]]
 	if !isDeliveryTag {
 		if pause := pauseRe.FindStringSubmatch(content); pause != nil {
-			if ms, err := strconv.Atoi(pause[1]); err == nil {
-				return append(segments, Pause{DurationMS: ms, Start: m[0], End: m[1]})
-			}
+			return append(segments, Pause{DurationMS: pauseMS(pause[1]), Start: m[0], End: m[1]})
 		}
 		if delivery[content] && !sounds[content] {
 			slog.Warn("reading a delivery written in sound brackets as a delivery", "tag", written)
@@ -791,7 +790,7 @@ func (f *ExpressionFormatter) performedDelivery(
 		case name == expressive.EmphasisDelivery:
 			supported = capabilities.Emphasis
 		default:
-			_, supported = capabilities.DeliveryName(name)
+			supported = performs(capabilities.DeliveryName, name)
 		}
 		if supported {
 			performed = append(performed, name)
@@ -812,8 +811,8 @@ func (f *ExpressionFormatter) formatSound(p performable, capabilities *expressiv
 	case Pause:
 		return f.adapter().FormatPause(s.DurationWithin(capabilities))
 	case Sound:
-		name, ok := capabilities.SoundName(s.Name)
-		if !ok {
+		name, _ := capabilities.SoundName(s.Name)
+		if name == "" {
 			name = s.Name
 		}
 		return f.adapter().FormatSound(name)
@@ -846,6 +845,38 @@ func deliveryName(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+// performs reports whether a service performs a name by a name of its own: an
+// empty one names nothing.
+func performs(nameOf func(string) (string, bool), name string) bool {
+	named, ok := nameOf(name)
+	return ok && named != ""
+}
+
+// pauseMS reads the milliseconds of a pause, written in the decimal digits of
+// any script. A duration too long for an int is the longest there is: a pause
+// is held within the service's range anyway.
+func pauseMS(digits string) int {
+	ms := 0
+	for _, r := range digits {
+		d := digitValue(r)
+		if ms > (math.MaxInt-d)/10 {
+			return math.MaxInt
+		}
+		ms = ms*10 + d
+	}
+	return ms
+}
+
+// digitValue is the value of a decimal digit. The decimal digits of each
+// script are encoded in runs of ten, from zero up.
+func digitValue(r rune) int {
+	zero := r
+	for unicode.IsDigit(zero - 1) {
+		zero--
+	}
+	return int(r-zero) % 10
+}
+
 // serviceDelivery is a performed delivery by the names the service performs it
 // by.
 func serviceDelivery(delivery []string, capabilities *expressive.ExpressionCapabilities) []string {
@@ -855,7 +886,7 @@ func serviceDelivery(delivery []string, capabilities *expressive.ExpressionCapab
 	out := make([]string, 0, len(delivery))
 	for _, name := range delivery {
 		if name != expressive.EmphasisDelivery {
-			if named, ok := capabilities.DeliveryName(name); ok {
+			if named, _ := capabilities.DeliveryName(name); named != "" {
 				name = named
 			}
 		}

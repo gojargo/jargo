@@ -1,6 +1,7 @@
 package formatter_test
 
 import (
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -185,6 +186,21 @@ func TestADeliveryTagEndingTheTextSaysNothing(t *testing.T) {
 
 func TestAPauseIsADurationInMilliseconds(t *testing.T) {
 	checkShapes(t, parse(t, "[[pause 1500]]", nil), []shape{{kind: "pause", text: "1500"}})
+}
+
+// A pause is written in the decimal digits of any script, and one longer than
+// an int holds is the longest there is.
+func TestAPauseIsReadInAnyDigitsAndAtAnyLength(t *testing.T) {
+	for _, tt := range []struct {
+		text string
+		want string
+	}{
+		{"[[pause \u0665\u0660\u0660]]", "500"},
+		{"[[pause \u0967\u0968\u0966\u0966]]", "1200"},
+		{"[[pause 99999999999999999999999999]]", strconv.Itoa(math.MaxInt)},
+	} {
+		checkShapes(t, parse(t, tt.text, nil), []shape{{kind: "pause", text: tt.want}})
+	}
 }
 
 func TestAnythingElseBetweenTheBracketsIsPassedOnAsWritten(t *testing.T) {
@@ -552,6 +568,21 @@ func TestAUniversalSoundIsSentByTheServicesName(t *testing.T) {
 	want := formatter.ExpressionSpan{Start: 3, End: 12, Sound: sound(frames.TextTypeExpressionSound, "laugh")}
 	if !slices.ContainsFunc(formatted.Spans, func(s formatter.ExpressionSpan) bool { return reflect.DeepEqual(s, want) }) {
 		t.Fatalf("spans = %+v", formatted.Spans)
+	}
+}
+
+// A span whose name is blank names no delivery, even on a service that
+// performs any name: its words are spoken in the delivery around them.
+func TestASpanNamingNoDeliveryIsNotPerformed(t *testing.T) {
+	formatted := formattedWith(elevenlabs.AudioTagExpressionAdapter{}, "<< : Hi there.>>")
+
+	if formatted.Text != "Hi there." {
+		t.Fatalf("request = %q", formatted.Text)
+	}
+	for _, span := range formatted.Spans {
+		if len(span.Delivery) != 0 {
+			t.Fatalf("span delivery = %q", span.Delivery)
+		}
 	}
 }
 

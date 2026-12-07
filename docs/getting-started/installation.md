@@ -30,7 +30,7 @@ it unless you have a measured reason not to.
 
 | Library | Needed for | Env var | Without it |
 |---|---|---|---|
-| **ONNX Runtime** | Silero VAD, Smart Turn v3, the tone reader and tagger | `JARGO_ONNXRUNTIME_LIB` | Bot still runs; falls back to STT endpointing, loses barge-in. |
+| **ONNX Runtime** | Silero VAD, Smart Turn v3, the tone reader and tagger, the voice reader | `JARGO_ONNXRUNTIME_LIB` | Bot still runs; falls back to STT endpointing, loses barge-in. |
 | **RNNoise** | Optional input noise reduction | `JARGO_RNNOISE_LIB` | Bot runs without denoising. |
 | **libmoonshine** | The Moonshine STT provider (`provider/moonshine`) | `JARGO_MOONSHINE_LIB` | `moonshine.NewSTT` returns `moonshine.ErrLibraryNotAvailable`. |
 | **libespeak-ng** | The local Kokoro TTS provider (`provider/kokoro`), which also needs the ONNX Runtime | `JARGO_ESPEAK_LIB` | `kokoro.NewTTS` returns `kokoro.ErrEspeakNotAvailable`. |

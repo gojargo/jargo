@@ -173,31 +173,12 @@ func LoadModel(dir string, threads int) (*Model, error) {
 // DownloadModel loads the model of a size from a release on Hugging Face,
 // downloading the files of its folder, "tagger/<size>", into cacheDir the
 // first time. An empty cacheDir is Hugging Face's own cache.
-//
-// The folder holds config.json, tokenizer.json and the ONNX file config.json
-// names, so config.json is fetched first.
 func DownloadModel(ctx context.Context, size Size, revision string, threads int, cacheDir string) (*Model, error) {
 	folder := "tagger/" + string(size)
-	cfg := hfhub.Config{Repo: Repo, Revision: revision, Files: []string{folder + "/config.json"}, CacheDir: cacheDir}
-	root, err := download(ctx, cfg)
+	root, err := download(ctx, hfhub.Config{
+		Repo: Repo, Revision: revision, AllowPatterns: []string{folder + "/*"}, CacheDir: cacheDir,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("tagger: %w", err)
-	}
-	raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(folder), "config.json")) //nolint:gosec // the cache
-	if err != nil {
-		return nil, fmt.Errorf("tagger: %w", err)
-	}
-	var config struct {
-		ONNX string `json:"onnx"`
-	}
-	if err = json.Unmarshal(raw, &config); err != nil {
-		return nil, fmt.Errorf("%w: %w", errConfig, err)
-	}
-	if config.ONNX == "" {
-		return nil, fmt.Errorf("%w: no onnx file", errConfig)
-	}
-	cfg.Files = append(cfg.Files, folder+"/tokenizer.json", folder+"/"+config.ONNX)
-	if root, err = download(ctx, cfg); err != nil {
 		return nil, fmt.Errorf("tagger: %w", err)
 	}
 	return loadFolder(filepath.Join(root, filepath.FromSlash(folder)), threads)

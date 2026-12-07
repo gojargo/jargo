@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/audio/resample"
+	"github.com/gojargo/jargo/internal/logmel"
 	"github.com/gojargo/jargo/internal/onnxrt"
 	"github.com/gojargo/jargo/tasks"
 )
@@ -260,8 +261,8 @@ func (s *SmartTurnV3) predictEndpoint(audio []float32) (bool, float64, error) {
 	if err != nil {
 		return false, 0, err
 	}
-	audio = lastNSamples(audio, nSamples) // keep the last 8s, zero-pad the front
-	features := computeLogMel(audio)
+	audio = lastNSamples(audio, logmel.Samples) // keep the last 8s, zero-pad the front
+	features := logmel.Features(audio)
 	prob, err := s.runModel(features)
 	if err != nil {
 		return false, 0, err
@@ -277,7 +278,7 @@ func (s *SmartTurnV3) runModel(features []float32) (float64, error) {
 		return 0, err
 	}
 	outs, err := session.Run([]onnxrt.Tensor{
-		onnxrt.Float32([]int64{1, nMels, nFrames}, features),
+		onnxrt.Float32([]int64{1, logmel.Mels, logmel.Frames}, features),
 	})
 	if err != nil {
 		return 0, err
@@ -335,7 +336,7 @@ func lastNSamples(audio []float32, n int) []float32 {
 // which is what the converter takes and costs nothing that was not already spent
 // quantizing it in the first place.
 func resampleToModelRate(audio []float32, inRate int) ([]float32, error) {
-	if inRate == melSR || inRate == 0 || len(audio) == 0 {
+	if inRate == logmel.SampleRate || inRate == 0 || len(audio) == 0 {
 		return audio, nil
 	}
 
@@ -344,9 +345,9 @@ func resampleToModelRate(audio []float32, inRate int) ([]float32, error) {
 		binary.LittleEndian.PutUint16(pcm[i*2:], uint16(f32ToS16(s)))
 	}
 
-	out, err := resample.Resample(pcm, inRate, melSR, 1)
+	out, err := resample.Resample(pcm, inRate, logmel.SampleRate, 1)
 	if err != nil {
-		return nil, fmt.Errorf("turn: resample %d Hz to %d Hz: %w", inRate, melSR, err)
+		return nil, fmt.Errorf("turn: resample %d Hz to %d Hz: %w", inRate, logmel.SampleRate, err)
 	}
 
 	res := make([]float32, len(out)/2)

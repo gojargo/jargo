@@ -5,6 +5,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/gojargo/jargo/internal/logmel"
 	"github.com/gojargo/jargo/internal/onnxrt"
 )
 
@@ -21,6 +22,19 @@ import (
 // defect. What is left to check here is that the model is wired to the features
 // correctly, and a wiring error moves the probability by tenths, not
 // thousandths.
+// refAudio is a deterministic 2-second signal of three tones.
+func refAudio() []float32 {
+	const n = 32000
+	audio := make([]float32, n)
+	for i := range n {
+		t := float64(i) / 16000
+		audio[i] = float32(0.3*math.Sin(2*math.Pi*150*t) +
+			0.2*math.Sin(2*math.Pi*440*t) +
+			0.1*math.Sin(2*math.Pi*900*t))
+	}
+	return audio
+}
+
 func TestSmartTurnModelMatchesReference(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		if !onnxrt.Available() {
@@ -33,7 +47,7 @@ func TestSmartTurnModelMatchesReference(t *testing.T) {
 		}
 		defer func() { _ = s.Cleanup() }()
 
-		features := computeLogMel(refAudio())
+		features := logmel.Features(refAudio())
 		prob, err := s.runModel(features)
 		if err != nil {
 			t.Fatalf("runModel: %v", err)
@@ -93,9 +107,9 @@ func TestSmartTurnAnalyzesAgainAfterCleanup(t *testing.T) {
 			t.Fatalf("NewSmartTurnV3: %v", err)
 		}
 		defer func() { _ = s.Cleanup() }()
-		s.SetSampleRate(melSR)
+		s.SetSampleRate(logmel.SampleRate)
 
-		speech := make([]byte, melSR/50*2) // 20 ms
+		speech := make([]byte, logmel.SampleRate/50*2) // 20 ms
 		for i := range 2 {
 			s.AppendAudio(speech, true)
 			if _, _, err := s.AnalyzeEndOfTurn(); err != nil {

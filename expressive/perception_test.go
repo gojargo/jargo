@@ -1,6 +1,7 @@
 package expressive_test
 
 import (
+	"math"
 	"reflect"
 	"slices"
 	"testing"
@@ -109,5 +110,63 @@ func TestMergedCapabilitiesKeepEverySignalTheseFirst(t *testing.T) {
 	}
 	if len(stt.Signals[1].Labels) != 2 {
 		t.Errorf("merging changed the signals merged into: %+v", stt.Signals)
+	}
+}
+
+func TestAnInfiniteOrUndefinedNumberIsWrittenInLowerCase(t *testing.T) {
+	signals := []expressive.PerceptionSignal{
+		valued("rate", math.Inf(1)),
+		valued("pitch", math.NaN()),
+		{Name: "tone", Labels: []expressive.PerceptionLabel{{"calm", math.Inf(-1)}}},
+	}
+
+	want := "([rate value=inf],[pitch value=nan],[tone calm=-inf])"
+	if got := expressive.FormatPerception(signals); got != want {
+		t.Errorf("FormatPerception = %q, want %q", got, want)
+	}
+}
+
+func TestASignalWithNeitherLabelsNorAValueCannotBeFormatted(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("FormatPerception wrote a signal that carries no reading")
+		}
+	}()
+	expressive.FormatPerception([]expressive.PerceptionSignal{{Name: "tone"}})
+}
+
+// A label the earlier reading has twice is merged once, with the confidence it
+// was last read with.
+func TestMergingKeepsALabelReadTwiceOnce(t *testing.T) {
+	earlier := []expressive.PerceptionSignal{tone(
+		expressive.PerceptionLabel{Label: "neutral", Confidence: 0.8},
+		expressive.PerceptionLabel{Label: "happy", Confidence: 0.2},
+		expressive.PerceptionLabel{Label: "neutral", Confidence: 0.3})}
+	later := []expressive.PerceptionSignal{tone(expressive.PerceptionLabel{Label: "happy", Confidence: 0.1})}
+
+	want := []expressive.PerceptionSignal{tone(
+		expressive.PerceptionLabel{Label: "neutral", Confidence: 0.3},
+		expressive.PerceptionLabel{Label: "happy", Confidence: 0.2})}
+	if got := expressive.MergePerception(earlier, later); !reflect.DeepEqual(got, want) {
+		t.Errorf("merged %+v, want %+v", got, want)
+	}
+}
+
+// A signal the readings so far name twice is merged once, where it was first
+// read, as it was last read.
+func TestMergingKeepsASignalReadTwiceOnce(t *testing.T) {
+	merged := []expressive.PerceptionSignal{
+		valued("rate", 3),
+		tone(expressive.PerceptionLabel{Label: "sad", Confidence: 0.5}),
+		valued("rate", 1),
+	}
+
+	want := []expressive.PerceptionSignal{
+		valued("rate", 2),
+		tone(expressive.PerceptionLabel{Label: "sad", Confidence: 0.5}),
+	}
+	got := expressive.MergePerception(merged, []expressive.PerceptionSignal{valued("rate", 2)})
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("merged %+v, want %+v", got, want)
 	}
 }

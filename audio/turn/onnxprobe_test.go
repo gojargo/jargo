@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gojargo/jargo/internal/logmel"
 	"github.com/gojargo/jargo/internal/onnxrt"
 )
 
@@ -15,7 +16,7 @@ import (
 // input-independent for this dense model, so the values only need to avoid
 // denormals.
 func probeFeatures() []float32 {
-	f := make([]float32, nMels*nFrames)
+	f := make([]float32, logmel.Mels*logmel.Frames)
 	for i := range f {
 		f[i] = 0.01
 	}
@@ -49,7 +50,7 @@ func BenchmarkSmartTurnInference(b *testing.B) {
 	sess := newProbeSession(b)
 	defer func() { _ = sess.Close() }()
 
-	in := []onnxrt.Tensor{onnxrt.Float32([]int64{1, nMels, nFrames}, probeFeatures())}
+	in := []onnxrt.Tensor{onnxrt.Float32([]int64{1, logmel.Mels, logmel.Frames}, probeFeatures())}
 	b.ResetTimer()
 	for range b.N {
 		if _, err := sess.Run(in); err != nil {
@@ -81,7 +82,7 @@ func TestSmartTurnSchedulerProbe(t *testing.T) {
 		sessions[i] = newProbeSession(t)
 		defer func(s *onnxrt.Session) { _ = s.Close() }(sessions[i])
 	}
-	in := []onnxrt.Tensor{onnxrt.Float32([]int64{1, nMels, nFrames}, probeFeatures())}
+	in := []onnxrt.Tensor{onnxrt.Float32([]int64{1, logmel.Mels, logmel.Frames}, probeFeatures())}
 
 	// Warm every session so the first measured Run doesn't pay ONNX Runtime's
 	// lazy allocation/optimization, then settle the heap so a GC pause doesn't

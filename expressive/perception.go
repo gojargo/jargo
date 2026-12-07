@@ -2,6 +2,8 @@ package expressive
 
 import (
 	"cmp"
+	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -100,26 +102,44 @@ func (c PerceptionCapabilities) Merge(other PerceptionCapabilities) PerceptionCa
 //
 // Each signal is a category in brackets: its labels with their confidences, so
 // the LLM can tell a clear reading from a guess, or its measure as a value, as
-// in ([tone frustrated=0.86, neutral=0.10],[speech_rate value=4.1]). A signal
-// with neither labels nor a value is written with its name alone.
+// in ([tone frustrated=0.86, neutral=0.10],[speech_rate value=4.1]).
+//
+// It panics on a signal with neither labels nor a value, which no producer
+// reads.
 func FormatPerception(signals []PerceptionSignal) string {
 	categories := make([]string, 0, len(signals))
 	for _, signal := range signals {
 		var pairs string
-		switch {
-		case len(signal.Labels) > 0:
+		if len(signal.Labels) > 0 {
 			labels := make([]string, 0, len(signal.Labels))
 			for _, l := range signal.Labels {
-				labels = append(labels, l.Label+"="+strconv.FormatFloat(l.Confidence, 'f', 2, 64))
+				labels = append(labels, l.Label+"="+formatNumber(l.Confidence, 'f', 2))
 			}
-			pairs = " " + strings.Join(labels, ", ")
-		case signal.Value != nil:
+			pairs = strings.Join(labels, ", ")
+		} else {
+			if signal.Value == nil {
+				//nolint:forbidigo // a mistake in the program: no producer reads such a signal
+				panic(fmt.Sprintf("perception signal %q has neither labels nor a value", signal.Name))
+			}
 			// The shortest of six significant digits, as %g writes a measure.
-			pairs = " value=" + strconv.FormatFloat(*signal.Value, 'g', 6, 64)
+			pairs = "value=" + formatNumber(*signal.Value, 'g', 6)
 		}
-		categories = append(categories, "["+signal.Name+pairs+"]")
+		categories = append(categories, "["+signal.Name+" "+pairs+"]")
 	}
 	return "(" + strings.Join(categories, ",") + ")"
+}
+
+// formatNumber writes a number, an infinity as inf and not a number as nan.
+func formatNumber(v float64, format byte, prec int) string {
+	switch {
+	case math.IsNaN(v):
+		return "nan"
+	case math.IsInf(v, 1):
+		return "inf"
+	case math.IsInf(v, -1):
+		return "-inf"
+	}
+	return strconv.FormatFloat(v, format, prec, 64)
 }
 
 // MergePerception merges a reading into the readings of the same turn so far,
@@ -130,11 +150,19 @@ func FormatPerception(signals []PerceptionSignal) string {
 // keeps every label either reading has, each with its highest confidence,
 // likeliest first. A signal only one of them has is kept as it is, and the
 // signals stay in the order they were first read.
+//
+// A signal named twice in merged is kept once, where it was first read, as it
+// was last read.
 func MergePerception(merged, reading []PerceptionSignal) []PerceptionSignal {
-	out := slices.Clone(merged)
-	index := make(map[string]int, len(out))
-	for i, s := range out {
-		index[s.Name] = i
+	out := make([]PerceptionSignal, 0, len(merged)+len(reading))
+	index := make(map[string]int, cap(out))
+	for _, s := range merged {
+		if i, ok := index[s.Name]; ok {
+			out[i] = s
+			continue
+		}
+		index[s.Name] = len(out)
+		out = append(out, s)
 	}
 	for _, signal := range reading {
 		i, ok := index[signal.Name]
@@ -151,10 +179,17 @@ func MergePerception(merged, reading []PerceptionSignal) []PerceptionSignal {
 // mergedSignal is one signal read twice in a turn, keeping the higher of each.
 func mergedSignal(earlier, signal PerceptionSignal) PerceptionSignal {
 	if len(earlier.Labels) > 0 || len(signal.Labels) > 0 {
-		labels := slices.Clone(earlier.Labels)
-		at := make(map[string]int, len(labels))
-		for i, l := range labels {
-			at[l.Label] = i
+		// A label the earlier reading has twice is kept once, where it was
+		// first read, with the confidence it was last read with.
+		labels := make([]PerceptionLabel, 0, len(earlier.Labels)+len(signal.Labels))
+		at := make(map[string]int, cap(labels))
+		for _, l := range earlier.Labels {
+			if i, ok := at[l.Label]; ok {
+				labels[i].Confidence = l.Confidence
+				continue
+			}
+			at[l.Label] = len(labels)
+			labels = append(labels, l)
 		}
 		for _, l := range signal.Labels {
 			if i, ok := at[l.Label]; ok {

@@ -34,6 +34,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   measures to its name and to the model in force: the LLM, STT and TTS bases
   call it when they are built and whenever their model changes, so a
   measurement taken after a model switch is labeled with the new model.
+- **Expression on Camb.ai mars-instruct, `camb.ExpressionAdapter`.** In an
+  expressive conversation, Camb's `mars-instruct` model performs the emotion
+  and delivery tags Camb documents for it, such as `[happy]` (several at once
+  as `[happy, excited]`), the `[laughing]` and `[sighing]` sounds, and pauses
+  as `<break>` tags. `<<sympathetic>>` is sent as `[empathetic]`. The other
+  Camb models keep performing nothing.
+- **The voice reader, `processor/voice/reader` and `classifier/voice`.** A
+  perception producer that hears how each user turn sounded, from up to its
+  last 8 seconds of audio, with the voice reader model on the CPU: the user's
+  `tone` of voice, `arousal`, `laughter`, `speech_rate` and `sarcasm_voice`,
+  and `sad` with `Config.Sad`. `reader.VoiceSource` reads the voice beside
+  other sources in one `perception.Reader`, such as the tone reader's, and the
+  `classifier/voice` classifier answers the model's questions on its own. The
+  model comes in two sizes, `voice.Base` and `voice.Tiny`, and is downloaded
+  from Hugging Face on first use.
 
 ### Changed
 
@@ -113,6 +128,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   iteration ends, and its task runs a turn after that. A refused tools update on
   the Rime realtime service, for one, no longer lets the assistant aggregator
   put the refused tools back on the conversation.
+- **`expressive.GuidanceMatchStyle` gives the laugh a sentence of its own.**
+  Listed with the moods the user is matched in, the laugh read as one of them,
+  and an LLM could answer a joke with an amused delivery instead of laughing.
+- **A span that names no delivery is not performed.** `<< : words>>` sent an
+  empty delivery to a service that performs any name, such as ElevenLabs,
+  which received `[] words`. The span is now left out with a warning, and its
+  words are spoken in the delivery around them.
+- **A pause is read in the decimal digits of any script, at any length.**
+  `[[pause ٥٠٠]]` was passed on as a sound named `pause ٥٠٠`, and so was a
+  pause too long for an `int`. The first is now a 500 ms pause, and the second
+  is held within the service's pause range like any other.
+- **A reading of how the user spoke writes infinities as `inf` and undefined
+  numbers as `nan`.** `expressive.FormatPerception` wrote `+Inf` and `NaN`. A
+  signal with neither labels nor a value, which it wrote as its name alone, now
+  panics: no producer reads one, and a processor reports the panic as an error.
+- **Merging the readings of a turn keeps a label or signal read twice once.**
+  `expressive.MergePerception` kept both copies of a label the earlier reading
+  had twice, and both copies of a signal the readings so far named twice. Each
+  is now kept once, where it was first read, as it was last read.
+- **The tone tagger reads a sentence without holding its session.** Its model
+  ran on the session's loop, holding every other processor of the session up
+  for the length of each read (about 15 ms on the 17m model).
+- **The tone tagger downloads every file of its model's folder.** It asked for
+  `config.json`, `tokenizer.json` and the ONNX file `config.json` names, so a
+  release that adds a file to the folder would have been loaded without it.
+  `tagger.DownloadModel` now fetches everything under `tagger/<size>/`, and
+  offline it uses the release's cached snapshot as it is.
 
 ### Removed
 
