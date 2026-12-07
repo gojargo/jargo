@@ -10,6 +10,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A session's loop takes back a returned wait where an iteration ends.** A
+  task whose `tasks.Await` (a network read, a timer, any blocking call)
+  returned used to take its place among the ready tasks the moment it returned,
+  so on a slow machine a network reply could overtake a frame still travelling
+  between processors. The loop now runs in iterations, each running the tasks
+  that were ready when it began: a returned wait is taken in where the current
+  iteration ends, and its task runs a turn after that. A refused tools update on
+  the Rime realtime service, for one, no longer lets the assistant aggregator
+  put the refused tools back on the conversation.
+
 ## [1.5.0] - 2026-12-07
 
 ### Added

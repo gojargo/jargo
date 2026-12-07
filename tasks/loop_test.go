@@ -2,6 +2,7 @@ package tasks_test
 
 import (
 	"context"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -167,6 +168,69 @@ func TestTasksWokenOneAfterTheOtherRunInThatOrder(t *testing.T) {
 			if got := strings.Join(rec.entries, ""); got != "fedcba" {
 				t.Fatalf("ran in order %q, want %q", got, "fedcba")
 			}
+		})
+	}
+}
+
+// A task whose Await returns gets the loop back as asyncio gives it back to a
+// task whose socket read or timer completed: observed where the iteration it
+// returned in ends, and run a turn after that. The tasks another task woke
+// meanwhile keep their place ahead of it. asyncio runs this as C, D, A, E for
+// both a socket read and a timer.
+func TestAnAwaitThatReturnsGetsTheLoopBackAfterTheIteration(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wait func(ctx context.Context, release <-chan struct{})
+	}{
+		{"read", func(_ context.Context, release <-chan struct{}) { tasks.Await(func() { <-release }) }},
+		{"timer", func(ctx context.Context, _ <-chan struct{}) { _ = tasks.Sleep(ctx, time.Millisecond) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loop := tasks.New(tasks.Config{})
+			mgr := tasks.NewManager(loop)
+			var (
+				rec        log
+				e1, e2, e3 tasks.Event
+				wg         sync.WaitGroup
+			)
+			ctx := t.Context()
+			chain := func(name string, wait, then *tasks.Event) {
+				wg.Add(1)
+				spawn(mgr, func(task *tasks.Task) {
+					defer wg.Done()
+					wait.Wait(ctx, task)
+					rec.add(name)
+					if then != nil {
+						then.Set()
+					}
+				})
+			}
+			chain("C", &e1, &e2)
+			chain("D", &e2, &e3)
+			chain("E", &e3, nil)
+			release := make(chan struct{})
+			wg.Add(2)
+			a := spawn(mgr, func(*tasks.Task) {
+				defer wg.Done()
+				tc.wait(ctx, release)
+				rec.add("A")
+			})
+			spawn(mgr, func(*tasks.Task) {
+				defer wg.Done()
+				close(release)
+				// Still holding the loop, until A's wait has returned, so it
+				// returns before C is woken.
+				for !loop.Wants(a) {
+					runtime.Gosched()
+				}
+				e1.Set()
+			})
+			wg.Wait()
+			loop.Run(func() {
+				if got := strings.Join(rec.entries, ","); got != "C,D,A,E" {
+					t.Fatalf("ran in order %q, want %q", got, "C,D,A,E")
+				}
+			})
 		})
 	}
 }

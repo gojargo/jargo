@@ -132,6 +132,10 @@ func start(l *Loop, t *Task, fn func()) {
 // What fn touches is no longer protected by the loop: it runs alongside the
 // session's other tasks, like any goroutine.
 //
+// The task gets the loop back as a task of asyncio does once its I/O or timer
+// completes: the return is observed where the loop's current iteration ends,
+// and the task runs a turn after that (see the package documentation).
+//
 // On a nil task, one with no loop, or one that has already let go, it just
 // runs fn.
 func (t *Task) Await(fn func()) {
@@ -140,7 +144,7 @@ func (t *Task) Await(fn func()) {
 		return
 	}
 	t.release()
-	defer t.acquire()
+	defer t.acquireReturned()
 	fn()
 }
 
