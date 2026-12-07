@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-07
+
 ### Added
 
 - **An image generation service base, `service/imagegen`.** A provider
@@ -10968,7 +10970,8 @@ framework for Go, ported from [Pipecat](https://github.com/pipecat-ai/pipecat).
   tracing) and `twiliobot` bots, plus `examples/voice/<provider>` — one small
   bot per provider, each wiring its STT/LLM/TTS explicitly in Go.
 
-[Unreleased]: https://github.com/gojargo/jargo/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/gojargo/jargo/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/gojargo/jargo/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/gojargo/jargo/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/gojargo/jargo/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/gojargo/jargo/compare/v1.2.0...v1.3.0
