@@ -1632,25 +1632,21 @@ func (b *Base) pushSourceTTSFrames(
 		return nil
 	}
 
-	// The unit's processing time, for a provider whose RunTTS synthesizes before
-	// it returns. A token is the wrong unit to report one against: that would be
-	// a metric per token, for work that spans a sentence.
-	if !streaming && b.reportsProcessingMetrics() {
-		start := time.Now()
-		defer func() { b.reportProcessing(ctx, time.Since(start)) }()
-	}
-
 	// With expressive conversation on, the text an LLM writes its replies in is
 	// read for expression tags. Other text, such as a pattern's match, is spoken
 	// as it is.
 	if b.exprFormatter != nil && expressiveTextType(agg.Type) {
+		defer b.timeProcessing(ctx, streaming)()
 		return b.speakExpression(ctx, agg, contextID, interruptible, whole)
 	}
 
+	// Text with nothing to say is dropped before it is timed, so it reports no
+	// processing time.
 	text, worthSpeaking := b.trimIncomingWhitespace(original, streaming)
 	if !worthSpeaking {
 		return nil
 	}
+	defer b.timeProcessing(ctx, streaming)()
 	// Streaming tokens, the reply's usage is reported once, when it ends, on
 	// the text it was given to speak.
 	if streaming {
@@ -1683,6 +1679,18 @@ func (b *Base) reportsProcessingMetrics() bool {
 	}
 	_, handsOff := b.syn.(ContextSynthesizer)
 	return !handsOff
+}
+
+// timeProcessing starts timing a unit's processing, for a provider whose RunTTS
+// synthesizes before it returns, and returns what reports it. A token is the
+// wrong unit to report one against: that would be a metric per token, for work
+// that spans a sentence.
+func (b *Base) timeProcessing(ctx context.Context, streaming bool) func() {
+	if streaming || !b.reportsProcessingMetrics() {
+		return func() {}
+	}
+	start := time.Now()
+	return func() { b.reportProcessing(ctx, time.Since(start)) }
 }
 
 // reportProcessing records how long speaking one unit took, and pushes it
