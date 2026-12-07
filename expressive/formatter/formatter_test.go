@@ -555,6 +555,21 @@ func TestAUniversalSoundIsSentByTheServicesName(t *testing.T) {
 	}
 }
 
+// A span whose name is blank names no delivery, even on a service that
+// performs any name: its words are spoken in the delivery around them.
+func TestASpanNamingNoDeliveryIsNotPerformed(t *testing.T) {
+	formatted := formattedWith(elevenlabs.AudioTagExpressionAdapter{}, "<< : Hi there.>>")
+
+	if formatted.Text != "Hi there." {
+		t.Fatalf("request = %q", formatted.Text)
+	}
+	for _, span := range formatted.Spans {
+		if len(span.Delivery) != 0 {
+			t.Fatalf("span delivery = %q", span.Delivery)
+		}
+	}
+}
+
 func TestADeliverySentAsASettingIsNamedAsTheServiceNamesIt(t *testing.T) {
 	formatted := formattedWith(minimax.ExpressionAdapter{}, "<<warm>> Hi there.")
 

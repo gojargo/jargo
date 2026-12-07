@@ -397,7 +397,7 @@ func (f *ExpressionFormatter) Parse(unit string, whole bool) []Segment {
 		sounds[t.Name] = true
 	}
 	for _, name := range expressive.Sounds() {
-		if _, ok := declared.SoundName(string(name)); ok {
+		if named, ok := declared.SoundName(string(name)); ok && named != "" {
 			sounds[string(name)] = true
 		}
 	}
@@ -406,7 +406,7 @@ func (f *ExpressionFormatter) Parse(unit string, whole bool) []Segment {
 		delivery[t.Name] = true
 	}
 	for _, name := range expressive.Deliveries() {
-		if _, ok := declared.DeliveryName(string(name)); ok {
+		if named, ok := declared.DeliveryName(string(name)); ok && named != "" {
 			delivery[string(name)] = true
 		}
 	}
@@ -791,7 +791,8 @@ func (f *ExpressionFormatter) performedDelivery(
 		case name == expressive.EmphasisDelivery:
 			supported = capabilities.Emphasis
 		default:
-			_, supported = capabilities.DeliveryName(name)
+			named, ok := capabilities.DeliveryName(name)
+			supported = ok && named != ""
 		}
 		if supported {
 			performed = append(performed, name)
@@ -812,8 +813,8 @@ func (f *ExpressionFormatter) formatSound(p performable, capabilities *expressiv
 	case Pause:
 		return f.adapter().FormatPause(s.DurationWithin(capabilities))
 	case Sound:
-		name, ok := capabilities.SoundName(s.Name)
-		if !ok {
+		name, _ := capabilities.SoundName(s.Name)
+		if name == "" {
 			name = s.Name
 		}
 		return f.adapter().FormatSound(name)
@@ -855,7 +856,7 @@ func serviceDelivery(delivery []string, capabilities *expressive.ExpressionCapab
 	out := make([]string, 0, len(delivery))
 	for _, name := range delivery {
 		if name != expressive.EmphasisDelivery {
-			if named, ok := capabilities.DeliveryName(name); ok {
+			if named, _ := capabilities.DeliveryName(name); named != "" {
 				name = named
 			}
 		}

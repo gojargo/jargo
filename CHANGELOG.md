@@ -116,6 +116,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`expressive.GuidanceMatchStyle` gives the laugh a sentence of its own.**
   Listed with the moods the user is matched in, the laugh read as one of them,
   and an LLM could answer a joke with an amused delivery instead of laughing.
+- **A span that names no delivery is not performed.** `<< : words>>` sent an
+  empty delivery to a service that performs any name, such as ElevenLabs,
+  which received `[] words`. The span is now left out with a warning, and its
+  words are spoken in the delivery around them.
 
 ### Removed
 
