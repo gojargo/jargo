@@ -124,6 +124,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `[[pause ٥٠٠]]` was passed on as a sound named `pause ٥٠٠`, and so was a
   pause too long for an `int`. The first is now a 500 ms pause, and the second
   is held within the service's pause range like any other.
+- **A reading of how the user spoke writes infinities as `inf` and undefined
+  numbers as `nan`.** `expressive.FormatPerception` wrote `+Inf` and `NaN`. A
+  signal with neither labels nor a value, which it wrote as its name alone, now
+  panics: no producer reads one, and a processor reports the panic as an error.
 
 ### Removed
 

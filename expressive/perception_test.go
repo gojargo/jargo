@@ -1,6 +1,7 @@
 package expressive_test
 
 import (
+	"math"
 	"reflect"
 	"slices"
 	"testing"
@@ -110,4 +111,26 @@ func TestMergedCapabilitiesKeepEverySignalTheseFirst(t *testing.T) {
 	if len(stt.Signals[1].Labels) != 2 {
 		t.Errorf("merging changed the signals merged into: %+v", stt.Signals)
 	}
+}
+
+func TestAnInfiniteOrUndefinedNumberIsWrittenInLowerCase(t *testing.T) {
+	signals := []expressive.PerceptionSignal{
+		valued("rate", math.Inf(1)),
+		valued("pitch", math.NaN()),
+		{Name: "tone", Labels: []expressive.PerceptionLabel{{"calm", math.Inf(-1)}}},
+	}
+
+	want := "([rate value=inf],[pitch value=nan],[tone calm=-inf])"
+	if got := expressive.FormatPerception(signals); got != want {
+		t.Errorf("FormatPerception = %q, want %q", got, want)
+	}
+}
+
+func TestASignalWithNeitherLabelsNorAValueCannotBeFormatted(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("FormatPerception wrote a signal that carries no reading")
+		}
+	}()
+	expressive.FormatPerception([]expressive.PerceptionSignal{{Name: "tone"}})
 }
