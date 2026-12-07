@@ -209,6 +209,7 @@ func newSegment(
 		s.model = d.Metadata().Model
 	}
 	s.Base = service.New(name, selfOr(s, opts))
+	s.SyncModelNameToMetrics(s.model)
 	s.audioPassthrough = !buildOptions(opts).noPassthrough
 	s.set = &providerSettings{
 		provider: provider, name: s.Name, onModel: s.setModel, onChanged: s.SettingsUpdated,
@@ -274,6 +275,7 @@ func (s *SegmentService) setModel(model string) {
 	s.mu.Lock()
 	s.model = model
 	s.mu.Unlock()
+	s.SyncModelNameToMetrics(model)
 }
 
 // handleSettings applies an update meant for this service. One naming another

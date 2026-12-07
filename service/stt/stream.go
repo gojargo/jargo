@@ -670,6 +670,7 @@ func NewStream(name string, conn Connector, sampleRate int, opts ...Option) *Str
 	}
 	s.canReopen = true
 	s.Base = service.New(name, selfOr(s, opts))
+	s.SyncModelNameToMetrics(s.model)
 	s.audioPassthrough = !buildOptions(opts).noPassthrough
 	s.set = &providerSettings{
 		provider: conn, name: s.Name, onModel: s.setModel, onChanged: s.SettingsUpdated,
@@ -715,6 +716,7 @@ func (s *StreamService) setModel(model string) {
 	s.mu.Lock()
 	s.model = model
 	s.mu.Unlock()
+	s.SyncModelNameToMetrics(model)
 }
 
 // SetTTFBTimeout sets how long the service waits after the speech ends for the

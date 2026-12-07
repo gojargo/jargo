@@ -486,6 +486,7 @@ func New(name string, syn Synthesizer, opts ...Option) *Base {
 		self = o.self
 	}
 	b.Base = service.New(name, self)
+	b.SyncModelNameToMetrics(b.meta.Model)
 	// A provider is handed the language its settings start with as the caller
 	// gave it, and it is named the provider's way here, as an update's is: the
 	// store holds the provider's code from the start.
@@ -1040,6 +1041,7 @@ func (b *Base) updateSettings(ctx context.Context, f *frames.TTSUpdateSettingsFr
 		b.metaMu.Lock()
 		b.meta.Model = model
 		b.metaMu.Unlock()
+		b.SyncModelNameToMetrics(model)
 	}
 
 	if updater, ok := b.syn.(SettingsUpdater); ok {

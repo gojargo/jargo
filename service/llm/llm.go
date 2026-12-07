@@ -1020,8 +1020,9 @@ func (b *Base) Cleanup(ctx context.Context) error {
 // llm.model span attribute. A provider calls it during construction.
 func (b *Base) SetModel(model string) {
 	b.modelMu.Lock()
-	defer b.modelMu.Unlock()
 	b.model = model
+	b.modelMu.Unlock()
+	b.SyncModelNameToMetrics(model)
 }
 
 // Model is the model the service generates with, as it stands now: the one it

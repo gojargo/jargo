@@ -147,6 +147,9 @@ func TestLLMSettingsUpdateRelabelsTheModel(t *testing.T) {
 			Model: settings.Set("new-model"),
 		}))
 		waitForUpdates(t, gen, 1)
+		if got := svc.Metrics().CoreMetricsData(); got.Model != "new-model" || got.Processor != svc.Name() {
+			t.Errorf("metrics are attributed to %+v, want the service and new-model", got)
+		}
 
 		if err := svc.PushTokenUsage(context.Background(), frames.LLMTokenUsage{PromptTokens: 1}); err != nil {
 			t.Fatalf("push token usage: %v", err)

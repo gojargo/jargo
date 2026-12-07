@@ -34,8 +34,12 @@ func (c *describingConnector) Metadata() Metadata { return c.meta }
 func TestSegmentServiceTakesTheModelFromItsTranscriber(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		tr := &describingTranscriber{meta: Metadata{Model: "whisper-large-v3-turbo"}}
-		if s := NewSegment("TestSTT", tr, 0); s.model != "whisper-large-v3-turbo" {
+		s := NewSegment("TestSTT", tr, 0)
+		if s.model != "whisper-large-v3-turbo" {
 			t.Errorf("model = %q, want the transcriber's", s.model)
+		}
+		if got := s.Metrics().CoreMetricsData(); got.Model != "whisper-large-v3-turbo" || got.Processor != s.Name() {
+			t.Errorf("metrics are attributed to %+v, want the service and the transcriber's model", got)
 		}
 	})
 }
@@ -45,8 +49,12 @@ func TestSegmentServiceTakesTheModelFromItsTranscriber(t *testing.T) {
 func TestStreamServiceTakesTheModelFromItsConnector(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := &describingConnector{meta: Metadata{Model: "nova-3"}}
-		if s := NewStream("TestSTT", c, 0); s.modelName() != "nova-3" {
+		s := NewStream("TestSTT", c, 0)
+		if s.modelName() != "nova-3" {
 			t.Errorf("model = %q, want the connector's", s.modelName())
+		}
+		if got := s.Metrics().CoreMetricsData(); got.Model != "nova-3" || got.Processor != s.Name() {
+			t.Errorf("metrics are attributed to %+v, want the service and the connector's model", got)
 		}
 	})
 }
@@ -94,6 +102,9 @@ func TestModelFollowsASettingsChange(t *testing.T) {
 
 		if s.modelName() != "new-model" {
 			t.Errorf("model = %q after the change, want the one now in force", s.modelName())
+		}
+		if got := s.Metrics().CoreMetricsData().Model; got != "new-model" {
+			t.Errorf("metrics are attributed to model %q after the change, want the one now in force", got)
 		}
 		if v, _ := settings.Get(&c.store, "model"); v != "new-model" {
 			t.Errorf("the store holds %v, want the new model", v)

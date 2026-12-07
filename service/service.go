@@ -72,6 +72,14 @@ func (b *Base) ReportConnectionError(ctx context.Context, ef *frames.ErrorFrame,
 	b.PushErrorFrame(ctx, ef, forceTreatAsPermanent)
 }
 
+// SyncModelNameToMetrics attributes every measurement this service makes to it
+// and to model, the model its settings name. A service calls it when it is
+// built and whenever its model changes, so what it measures is labeled with the
+// model in force.
+func (b *Base) SyncModelNameToMetrics(model string) {
+	b.SetCoreMetricsData(frames.BaseMetricsData{Processor: b.Name(), Model: model})
+}
+
 // SettingsUpdated records that this service's settings have actually changed.
 //
 // New settings may be the ones that make the service work, so a service written
