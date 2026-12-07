@@ -120,6 +120,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   empty delivery to a service that performs any name, such as ElevenLabs,
   which received `[] words`. The span is now left out with a warning, and its
   words are spoken in the delivery around them.
+- **A pause is read in the decimal digits of any script, at any length.**
+  `[[pause ٥٠٠]]` was passed on as a sound named `pause ٥٠٠`, and so was a
+  pause too long for an `int`. The first is now a 500 ms pause, and the second
+  is held within the service's pause range like any other.
 
 ### Removed
 

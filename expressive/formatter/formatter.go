@@ -58,6 +58,7 @@ package formatter
 
 import (
 	"log/slog"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -92,7 +93,7 @@ var (
 	// unfinishedRe is what is left of a tag the unit ended in the middle of.
 	unfinishedRe = regexp.MustCompile(
 		`(?:<<|\[\[)(?:[` + word + `'\-:/][` + word + ` '\-:/]*)?\n?\z|<<[` + word + ` '\-/]+:[^<>\n]*\n?\z`)
-	pauseRe = regexp.MustCompile(`^pause ([0-9]+)$`)
+	pauseRe = regexp.MustCompile(`^pause (\p{Nd}+)$`)
 	// spacesRe is spaces and tabs left side by side where a tag stood between
 	// two words.
 	spacesRe = regexp.MustCompile(`[ \t]{2,}`)
@@ -739,9 +740,7 @@ func (f *ExpressionFormatter) addTag(
 	written := unit[m[0]:m[1]]
 	if !isDeliveryTag {
 		if pause := pauseRe.FindStringSubmatch(content); pause != nil {
-			if ms, err := strconv.Atoi(pause[1]); err == nil {
-				return append(segments, Pause{DurationMS: ms, Start: m[0], End: m[1]})
-			}
+			return append(segments, Pause{DurationMS: pauseMS(pause[1]), Start: m[0], End: m[1]})
 		}
 		if delivery[content] && !sounds[content] {
 			slog.Warn("reading a delivery written in sound brackets as a delivery", "tag", written)
@@ -845,6 +844,31 @@ func StripExpressionTags(unit string) string {
 // deliveryName is the delivery a tag names, its words single-spaced.
 func deliveryName(s string) string {
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// pauseMS reads the milliseconds of a pause, written in the decimal digits of
+// any script. A duration too long for an int is the longest there is: a pause
+// is held within the service's range anyway.
+func pauseMS(digits string) int {
+	ms := 0
+	for _, r := range digits {
+		d := digitValue(r)
+		if ms > (math.MaxInt-d)/10 {
+			return math.MaxInt
+		}
+		ms = ms*10 + d
+	}
+	return ms
+}
+
+// digitValue is the value of a decimal digit. The decimal digits of each
+// script are encoded in runs of ten, from zero up.
+func digitValue(r rune) int {
+	zero := r
+	for unicode.IsDigit(zero - 1) {
+		zero--
+	}
+	return int(r-zero) % 10
 }
 
 // serviceDelivery is a performed delivery by the names the service performs it
