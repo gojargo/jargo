@@ -23,6 +23,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   in its place and passes every other frame on, timing the analysis as
   processing time when the provider can generate metrics. `settings.Vision` is
   its settings.
+- **Sentry metrics, `processor/sentrymetrics`.** Give a processor
+  `processor.WithMetrics(sentrymetrics.New())` and each time to first byte and
+  each processing time it measures is also sent to Sentry as a transaction,
+  finished on a task of its own and flushed when the processor is cleaned up.
+  Without `sentry.Init` it warns and sends nothing. This adds a dependency on
+  `github.com/getsentry/sentry-go`, linked only into programs that import the
+  package.
 
 ### Changed
 
