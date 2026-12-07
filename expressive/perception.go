@@ -118,6 +118,7 @@ func FormatPerception(signals []PerceptionSignal) string {
 			pairs = strings.Join(labels, ", ")
 		} else {
 			if signal.Value == nil {
+				//nolint:forbidigo // a mistake in the program: no producer reads such a signal
 				panic(fmt.Sprintf("perception signal %q has neither labels nor a value", signal.Name))
 			}
 			// The shortest of six significant digits, as %g writes a measure.

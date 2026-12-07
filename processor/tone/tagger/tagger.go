@@ -355,12 +355,12 @@ func (t *Tagger) tag(ctx context.Context, sentence string, _ frames.TextType) (s
 
 // label labels the sentence and writes it with its tags.
 func (t *Tagger) label(earlier []string, plain string) (SentenceLabels, string, error) {
-	model, turn := t.model, *t.turn
+	m, turn := t.model, *t.turn
 	var labels SentenceLabels
 	var err error
 	// The model's read takes real CPU time, which the session does not wait
 	// for.
-	tasks.Await(func() { labels, err = model.Tag(turn, earlier, plain) })
+	tasks.Await(func() { labels, err = m.Tag(turn, earlier, plain) })
 	if err != nil {
 		return SentenceLabels{}, "", err
 	}

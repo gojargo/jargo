@@ -165,7 +165,8 @@ func TestMergingKeepsASignalReadTwiceOnce(t *testing.T) {
 		valued("rate", 2),
 		tone(expressive.PerceptionLabel{Label: "sad", Confidence: 0.5}),
 	}
-	if got := expressive.MergePerception(merged, []expressive.PerceptionSignal{valued("rate", 2)}); !reflect.DeepEqual(got, want) {
+	got := expressive.MergePerception(merged, []expressive.PerceptionSignal{valued("rate", 2)})
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("merged %+v, want %+v", got, want)
 	}
 }

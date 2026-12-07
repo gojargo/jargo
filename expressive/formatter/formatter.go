@@ -398,7 +398,7 @@ func (f *ExpressionFormatter) Parse(unit string, whole bool) []Segment {
 		sounds[t.Name] = true
 	}
 	for _, name := range expressive.Sounds() {
-		if named, ok := declared.SoundName(string(name)); ok && named != "" {
+		if performs(declared.SoundName, string(name)) {
 			sounds[string(name)] = true
 		}
 	}
@@ -407,7 +407,7 @@ func (f *ExpressionFormatter) Parse(unit string, whole bool) []Segment {
 		delivery[t.Name] = true
 	}
 	for _, name := range expressive.Deliveries() {
-		if named, ok := declared.DeliveryName(string(name)); ok && named != "" {
+		if performs(declared.DeliveryName, string(name)) {
 			delivery[string(name)] = true
 		}
 	}
@@ -790,8 +790,7 @@ func (f *ExpressionFormatter) performedDelivery(
 		case name == expressive.EmphasisDelivery:
 			supported = capabilities.Emphasis
 		default:
-			named, ok := capabilities.DeliveryName(name)
-			supported = ok && named != ""
+			supported = performs(capabilities.DeliveryName, name)
 		}
 		if supported {
 			performed = append(performed, name)
@@ -844,6 +843,13 @@ func StripExpressionTags(unit string) string {
 // deliveryName is the delivery a tag names, its words single-spaced.
 func deliveryName(s string) string {
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// performs reports whether a service performs a name by a name of its own: an
+// empty one names nothing.
+func performs(nameOf func(string) (string, bool), name string) bool {
+	named, ok := nameOf(name)
+	return ok && named != ""
 }
 
 // pauseMS reads the milliseconds of a pause, written in the decimal digits of
