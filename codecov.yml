@@ -35,6 +35,6 @@ ignore:
   - "internal/providertest/**"
   - "internal/onnxrt/backend_*.go"
 
-comment:
-  layout: "reach, diff, flags, files"
-  require_changes: true
+# No pull-request comment: the patch and project statuses above gate the
+# change, and the full report stays one click away from them.
+comment: false
