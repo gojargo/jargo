@@ -295,6 +295,7 @@ speaks only the words.
 | Soniox | `tts-rt-v2` | its tags; emphasis |
 | Mistral | Voxtral 3 (`voxtral-mini-tts-3*`) | emotion and pace tags |
 | Azure | DragonHD and DragonHD Omni voices | style markers |
+| Camb.ai | `mars-instruct` | its emotion tags, several as one tag |
 | Gemini TTS (Gemini API) | Gemini 3.8 models | free-text style with each request; audio tags; emphasis in capitals |
 
 The Gemini 3.8 adapter (`gemini.TTSExpressionAdapter`) is the one `speech.NewGeminiTTS`

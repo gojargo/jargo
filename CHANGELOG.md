@@ -34,6 +34,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   measures to its name and to the model in force: the LLM, STT and TTS bases
   call it when they are built and whenever their model changes, so a
   measurement taken after a model switch is labeled with the new model.
+- **Expression on Camb.ai mars-instruct, `camb.ExpressionAdapter`.** In an
+  expressive conversation, Camb's `mars-instruct` model performs the emotion
+  and delivery tags Camb documents for it, such as `[happy]` (several at once
+  as `[happy, excited]`), the `[laughing]` and `[sighing]` sounds, and pauses
+  as `<break>` tags. `<<sympathetic>>` is sent as `[empathetic]`. The other
+  Camb models keep performing nothing.
 
 ### Changed
 

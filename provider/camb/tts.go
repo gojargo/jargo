@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/ttsstream"
@@ -65,6 +66,15 @@ func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
 // awaiting client, so the service calls it on the session's loop,
 // implementing tts.IOAwaiter.
 func (s *synthesizer) AwaitsIO() bool { return true }
+
+// ExpressionAdapter implements tts.ExpressionAdapterProvider: mars-instruct
+// performs expression, the other models none.
+func (s *synthesizer) ExpressionAdapter() expressive.ExpressionAdapter {
+	if s.live.Model.Or("") == instructModel {
+		return ExpressionAdapter{}
+	}
+	return expressive.BaseExpressionAdapter{}
+}
 
 // modelSampleRate returns a MARS model's native PCM rate.
 func modelSampleRate(model string) int {
