@@ -400,6 +400,16 @@ type STT struct {
 	Language Opt[string] `settings:"language"`
 }
 
+// ImageGen is the runtime-updatable settings of an image generation service.
+type ImageGen struct {
+	Base
+}
+
+// Vision is the runtime-updatable settings of a vision service.
+type Vision struct {
+	Base
+}
+
 // Resolve turns an update into a delta of the store's own type: the typed one
 // the update carries, or one built from the plain names and values it carries
 // instead. It reports false when the update asks for nothing at all.

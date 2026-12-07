@@ -9,6 +9,7 @@ package service
 
 import (
 	"context"
+	"iter"
 	"log/slog"
 	"slices"
 	"strings"
@@ -133,6 +134,22 @@ func (b *Base) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.D
 		b.BroadcastServiceMetadata(ctx)
 	}
 	return nil
+}
+
+// ProcessGenerator pushes downstream each frame a provider yields, skipping a
+// nil one, and reports an ErrorFrame among them as an error rather than
+// pushing it on.
+func (b *Base) ProcessGenerator(ctx context.Context, seq iter.Seq[frames.Frame]) {
+	for f := range seq {
+		if f == nil {
+			continue
+		}
+		if ef, ok := f.(*frames.ErrorFrame); ok {
+			b.PushErrorFrame(ctx, ef, false)
+			continue
+		}
+		_ = b.Self().PushFrame(ctx, f, processor.Downstream)
+	}
 }
 
 // PushFrame forwards a frame, and describes the service to the pipeline once it

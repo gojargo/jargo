@@ -189,6 +189,20 @@ the WebSocket service only with `EnableSSMLParsing` on; with any other setup
 the transform is skipped with a warning and the words are spoken as written.
 Deepgram Flux has no pronunciation markup.
 
+### Image generation
+
+```go
+type Runner interface {
+    RunImageGen(ctx context.Context, prompt string) iter.Seq[frames.Frame]
+}
+```
+
+`imagegen.Service` passes every text frame on and then uses its text as the
+prompt, pushing the frames the provider yields after it and reporting an
+`ErrorFrame` among them as an error. A provider that answers true from
+`CanGenerateMetrics` has the time each image takes reported as its processing
+time.
+
 ## Tool calling
 
 Register a handler by name, then advertise the tool on the context:

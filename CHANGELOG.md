@@ -10,6 +10,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **An image generation service base, `service/imagegen`.** A provider
+  implements `RunImageGen`; the service passes each text frame on, generates
+  from its text, and times the generation as processing time when the provider
+  can generate metrics. `service.Base.ProcessGenerator` pushes what a provider
+  yields, reporting an `ErrorFrame` as an error, and `settings.ImageGen` is its
+  settings.
+
 ### Changed
 
 - **Breaking: the LLM service base measures through the processor's metrics
