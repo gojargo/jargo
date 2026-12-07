@@ -320,13 +320,6 @@ type Base struct {
 
 	// metrics measures what the processor does. See MetricsCollector.
 	metrics MetricsCollector
-	// ttfbMu guards armTTFB, which unlike the flags above is written on every
-	// measurement rather than once at the start.
-	ttfbMu sync.Mutex
-	// armTTFB says whether another time-to-first-byte may be measured. It stays
-	// true throughout unless only the initial one was asked for, in which case
-	// arming the first measurement clears it for the processor's lifetime.
-	armTTFB bool
 
 	cancelMu  sync.Mutex
 	canceling bool
@@ -368,9 +361,6 @@ func New(typeName string, self Processor, opts ...Option) *Base {
 		setupDone:  newEvent(),
 		inputEvent: newEvent(),
 		procQueue:  newQueue(),
-		// Armed before any StartFrame, so a measurement started early is not
-		// declined for a restriction nothing has asked for yet.
-		armTTFB: true,
 		// A processor can do its job until something says otherwise.
 		usability: usability{usable: true},
 	}
@@ -888,24 +878,6 @@ func (b *Base) CreateTask(ctx context.Context, name string, fn func(ctx context.
 // [tasks.Manager.CancelTask] for what ctx is for and what the error means.
 func (b *Base) CancelTask(ctx context.Context, task *tasks.Task, timeout time.Duration) error {
 	return b.TaskManager().CancelTask(ctx, task, timeout)
-}
-
-// BeginTTFB reports whether a time-to-first-byte measurement should be started,
-// and records that one was. A service calls it where it would start the clock,
-// and measures nothing when it reports false.
-//
-// It answers true every time unless only the initial TTFB was asked for (see
-// ReportOnlyInitialTTFB), in which case the first measurement of the
-// processor's lifetime is the only one armed: a caller who wants the figure the
-// call opened with gets it once rather than on every turn.
-func (b *Base) BeginTTFB() bool {
-	b.ttfbMu.Lock()
-	defer b.ttfbMu.Unlock()
-	if !b.armTTFB {
-		return false
-	}
-	b.armTTFB = !b.ReportOnlyInitialTTFB()
-	return true
 }
 
 // ReportOnlyInitialTTFB reports whether only the first time-to-first-byte is

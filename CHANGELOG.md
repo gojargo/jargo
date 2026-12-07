@@ -67,6 +67,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the Rime realtime service, for one, no longer lets the assistant aggregator
   put the refused tools back on the conversation.
 
+### Removed
+
+- **Breaking: `processor.Base.BeginTTFB`.** It kept a second record of
+  whether a time to first byte may still be measured. Start the measurement
+  with `StartTTFBMetrics`: the metrics collector measures only the first one
+  when `ReportOnlyInitialTTFB` is set.
+
 ## [1.5.0] - 2026-12-07
 
 ### Added
