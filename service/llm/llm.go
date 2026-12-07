@@ -556,20 +556,6 @@ type Base struct {
 	summaryCtx  context.Context
 	summaryTask *tasks.Task
 
-	ttfbMu    sync.Mutex
-	ttfbStart time.Time
-	// processingStart is when a continuously generating service started
-	// processing what it reports the time of. Guarded by ttfbMu.
-	processingStart time.Time
-	ttfb            time.Duration
-	hasTTFB         bool
-	// TTFAT runs from the same request start as the TTFB and ends at the first
-	// token of the answer the caller sees, so whatever the model streamed first
-	// falls between the two. It is armed when the TTFB is reported, which is when
-	// ttfatStart takes the request start, and ttfatActive says it is still to
-	// be reported.
-	ttfatActive bool
-	ttfatStart  time.Time
 	// reportsTTFATOnce caches whether this service answers in text at all, since
 	// working it out builds a metadata frame.
 	reportsTTFATOnce sync.Once
@@ -1066,107 +1052,11 @@ func (b *Base) tracedModelName() string {
 	return b.model
 }
 
-// PushTokenUsage reports a generation's token usage. A service calls it after
-// every generation that reported usage. The usage goes on the span covering the
-// generation either way; the MetricsFrame carrying it downstream is pushed only
-// with usage metrics enabled.
-func (b *Base) PushTokenUsage(ctx context.Context, u frames.LLMTokenUsage) error {
-	tracing.SetTokenUsage(ctx, u)
-	metrics.RecordTokens(ctx, b.TypeName(), b.modelName(), u.PromptTokens, u.CompletionTokens)
-	if !b.UsageMetricsEnabled() {
-		return nil
-	}
-	f := frames.NewMetricsFrame(frames.LLMUsageMetricsData{
-		Processor: b.Name(), Model: b.modelName(),
-		Value: u,
-	})
-	return b.PushFrame(ctx, f, processor.Downstream)
-}
-
-// StartTTFBMetrics starts this generation's time-to-first-byte clock. A service
-// calls it immediately before issuing the request. It measures nothing once the
-// pipeline has had the only measurement it asked for, which leaves the clock
-// unstarted and so reports no time to first byte for this generation.
-func (b *Base) StartTTFBMetrics() {
-	armed := b.BeginTTFB()
-	b.ttfbMu.Lock()
-	defer b.ttfbMu.Unlock()
-	b.ttfbStart = time.Time{}
-	b.ttfb = 0
-	b.hasTTFB = false
-	// A response interrupted before its first answer token leaves TTFAT armed;
-	// it is dropped so this request measures its own, whether or not its TTFB
-	// is reported.
-	b.ttfatActive = false
-	b.ttfatStart = time.Time{}
-	if armed {
-		b.ttfbStart = time.Now()
-	}
-}
-
-// StopTTFBMetrics records time to first byte. A service calls it on the first
-// output the model produces, rather than on an earlier event that merely
-// acknowledges the request: a response's opening event, or a leading chunk
-// carrying only usage metadata, is not the model answering. Stopping every
-// service on the same thing is what makes the number comparable between them.
-//
-// The first output need not be text. A turn that only requests tools streams
-// none, so the event announcing the call counts, and the turn reports a TTFB
-// rather than none at all.
-//
-// The measurement is reported at once, rather than with the processing time at
-// the end of the generation, so whatever watches the pipeline sees the first
-// output land when it does: a latency breakdown places the model's first token
-// by it, while the reply it starts is still being spoken.
-//
-// Only the first call in a generation counts, so a service may call it on every
-// chunk it reads.
-func (b *Base) StopTTFBMetrics(ctx context.Context) {
-	b.ReportTTFBMetrics(ctx)
-}
-
-// StopTTFATMetrics reports the time to the first answer token. A service calls
-// it where it produces that token rather than where the pipeline releases it, so
-// buffering downstream stays out of the number. The measurement is pushed at
-// once, in a frame of its own, with the TTFB and the thinking time between them.
-//
-// It measures from the request start the TTFB was measured from, and only once
-// the TTFB was reported: a response that produced no output has no answer token
-// to time. Only the first call in a generation counts, so a service may call it
-// from every branch that produces an answer: streamed text, and the start of a
-// tool call on a turn that answers with one instead of text.
-func (b *Base) StopTTFATMetrics(ctx context.Context) {
-	if !b.reportsTTFAT() {
-		return
-	}
-	b.ttfbMu.Lock()
-	if !b.ttfatActive || b.ttfatStart.IsZero() {
-		b.ttfbMu.Unlock()
-		return
-	}
-	ttfat := time.Since(b.ttfatStart)
-	ttfb := b.ttfb
-	b.ttfatActive = false
-	b.ttfatStart = time.Time{}
-	b.ttfbMu.Unlock()
-
-	slog.DebugContext(ctx, "TTFAT", "service", b.Name(), "ttfat", ttfat, "thinking", ttfat-ttfb)
-	if !b.MetricsEnabled() {
-		return
-	}
-	base := frames.BaseMetricsData{Processor: b.Name(), Model: b.modelName()}
-	_ = b.PushFrame(ctx, frames.NewMetricsFrame(frames.TTFATMetricsData{
-		BaseMetricsData: base,
-		TTFAT:           ttfat,
-		TTFB:            ttfb,
-		ThinkingTime:    ttfat - ttfb,
-	}), processor.Downstream)
-}
-
-// reportsTTFAT reports whether this service answers in text, and so has an
-// answer token to measure to. A speech-to-speech service answers in audio and
-// reports none.
-func (b *Base) reportsTTFAT() bool {
+// ReportsTTFAT reports whether this service reports the time to its first
+// answer token. A speech-to-speech service answers in audio, which has no answer
+// token to measure to, so only a service answering in text reports it. It is
+// worked out from the service's metadata, once.
+func (b *Base) ReportsTTFAT() bool {
 	b.reportsTTFATOnce.Do(func() {
 		b.reportsTTFATVal = true
 		d, ok := b.Self().(service.MetadataDescriber)
@@ -1180,19 +1070,13 @@ func (b *Base) reportsTTFAT() bool {
 	return b.reportsTTFATVal
 }
 
-// emitTiming records the generation's processing time to OpenTelemetry (always)
-// and, when in-band metrics are enabled, downstream as a MetricsFrame for the
-// RTVI client. The time to first byte and to the first answer token are not
-// among them: each was reported as it was measured.
-func (b *Base) emitTiming(ctx context.Context, _ trace.Span, processing time.Duration) {
-	model := b.modelName()
-	metrics.RecordProcessing(ctx, "llm", b.TypeName(), model, processing.Seconds())
-	if !b.MetricsEnabled() {
-		return
+// traceTTFB records the generation's time to first byte on its span: the one
+// measured, or the time elapsed so far when the generation produced no output.
+// Nothing is recorded when none was measured.
+func (b *Base) traceTTFB(span trace.Span) {
+	if ttfb, ok := b.Metrics().TTFB(); ok {
+		span.SetAttributes(attribute.Float64("metrics.ttfb", ttfb.Seconds()))
 	}
-	base := frames.BaseMetricsData{Processor: b.Name(), Model: model}
-	_ = b.PushFrame(ctx, frames.NewMetricsFrame(frames.ProcessingMetricsData{BaseMetricsData: base, Value: processing}),
-		processor.Downstream)
 }
 
 // TraceRenderer is a generator that can render the conversation and the toolset
@@ -1214,7 +1098,7 @@ type TraceRenderer interface {
 const notGiven = "NOT_GIVEN"
 
 // startSpan opens the generation span. The returned context carries the span so
-// PushTokenUsage and any nested work attach to it. On an untraced pipeline the
+// StartLLMUsageMetrics and any nested work attach to it. On an untraced pipeline the
 // span is a no-op and the attributes below cost nothing.
 func (b *Base) startSpan(ctx context.Context) (context.Context, trace.Span) {
 	return b.StartSpan(ctx, "llm")
@@ -1844,11 +1728,16 @@ func (b *Base) processIncoming(ctx context.Context, f frames.Frame, dir processo
 // Past the extensions, the frames of a response are stamped with the output
 // configuration in effect and the frame goes past the speculation gate.
 //
-// On a traced realtime service the frame is read once it has been pushed, which
-// is what its llm_response and llm_tool_call spans follow.
+// A MetricsFrame carrying what this service measured is recorded as
+// OpenTelemetry metrics once it has been pushed. On a traced realtime service
+// the frame is read once it has been pushed, which is what its llm_response and
+// llm_tool_call spans follow.
 func (b *Base) PushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if err := b.pushThroughExtensions(ctx, f, dir, b.Extensions()); err != nil {
 		return err
+	}
+	if mf, ok := f.(*frames.MetricsFrame); ok {
+		metrics.RecordMetricsFrame(ctx, "llm", b.TypeName(), b.Name(), mf)
 	}
 	b.traceRealtimeFrame(f, dir)
 	return nil
@@ -1946,7 +1835,7 @@ func (b *Base) runText(ctx context.Context, convo *frames.LLMContext) error {
 	if err := b.PushFrame(ctx, frames.NewLLMFullResponseStartFrame(), processor.Downstream); err != nil {
 		return err
 	}
-	start := time.Now()
+	b.StartProcessingMetrics(time.Time{})
 	var out strings.Builder
 	emit := func(text string) error {
 		if text == "" {
@@ -1960,7 +1849,8 @@ func (b *Base) runText(ctx context.Context, convo *frames.LLMContext) error {
 		b.reportGenerationFailure(ctx, convo, err)
 	}
 	traceOutput(span, out.String())
-	b.emitTiming(ctx, span, time.Since(start))
+	b.StopProcessingMetrics(ctx, time.Time{})
+	b.traceTTFB(span)
 	return b.PushFrame(ctx, frames.NewLLMFullResponseEndFrame(), processor.Downstream)
 }
 
@@ -1969,7 +1859,9 @@ func (b *Base) runText(ctx context.Context, convo *frames.LLMContext) error {
 func (b *Base) pushLLMText(ctx context.Context, text string) error {
 	// Measured before the extensions filter the text, which can hold it back or
 	// drop it entirely. Neither says anything about how fast the model answered.
-	b.StopTTFATMetrics(ctx)
+	if b.ReportsTTFAT() {
+		b.StopTTFATMetrics(ctx, time.Time{})
+	}
 	return b.PushFrame(ctx, frames.NewLLMTextFrame(text), processor.Downstream)
 }
 
@@ -1994,7 +1886,7 @@ func (b *Base) runWithTools(ctx context.Context, convo *frames.LLMContext, tg To
 	if err := b.PushFrame(ctx, frames.NewLLMFullResponseStartFrame(), processor.Downstream); err != nil {
 		return err
 	}
-	start := time.Now()
+	b.StartProcessingMetrics(time.Time{})
 	var preamble strings.Builder
 	var calls []frames.ToolCall
 	s := sink{
@@ -2035,7 +1927,8 @@ func (b *Base) runWithTools(ctx context.Context, convo *frames.LLMContext, tg To
 		launch = launchCalls
 	}
 	traceOutput(span, preamble.String())
-	b.emitTiming(ctx, span, time.Since(start))
+	b.StopProcessingMetrics(ctx, time.Time{})
+	b.traceTTFB(span)
 	err := b.PushFrame(ctx, frames.NewLLMFullResponseEndFrame(), processor.Downstream)
 	launch()
 	return err

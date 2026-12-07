@@ -694,15 +694,15 @@ func (b *Base) traceRealtimeFrame(f frames.Frame, dir processor.Direction) {
 	}
 }
 
-// StartLLMUsageMetrics reports the token usage of a reply. It is for a service
-// generating continuously, which calls it with every usage report its provider
-// sends, without checking whether usage metrics are collected: the usage is
-// pushed as a MetricsFrame only when they are, and on a traced realtime
-// service it is recorded on the reply's llm_response span either way.
-func (b *Base) StartLLMUsageMetrics(ctx context.Context, u frames.LLMTokenUsage) error {
-	err := b.PushTokenUsage(ctx, u)
-	if err == nil && b.realtime != nil && b.TracingEnabled() {
+// StartLLMUsageMetrics reports the token usage of a response. A service calls
+// it with every usage report its provider sends, without checking whether usage
+// metrics are collected: the usage is pushed as a MetricsFrame only when they
+// are, and it is recorded on the span covering the work in ctx either way. On a
+// traced realtime service it is also added to the reply's llm_response span.
+func (b *Base) StartLLMUsageMetrics(ctx context.Context, u frames.LLMTokenUsage) {
+	b.Base.StartLLMUsageMetrics(ctx, u)
+	tracing.SetTokenUsage(ctx, u)
+	if b.realtime != nil && b.TracingEnabled() {
 		b.realtime.handleUsage(u)
 	}
-	return err
 }

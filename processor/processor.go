@@ -23,7 +23,6 @@ import (
 	"github.com/gojargo/jargo/internal/instance"
 	"github.com/gojargo/jargo/pipeline/capabilities"
 	"github.com/gojargo/jargo/tasks"
-	"github.com/gojargo/jargo/telemetry/metrics"
 	"github.com/gojargo/jargo/telemetry/tracing"
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
@@ -1097,29 +1096,6 @@ func (b *Base) stopAllMetrics(ctx context.Context) {
 // drop what it has. This one is local, so a caller can abandon its own work and
 // leave the turn open.
 func (b *Base) StartInterruption() { b.startInterruption() }
-
-// PushTokenUsage reports LLM token usage measured by a service that does not run
-// through the LLM base: a realtime (speech-to-speech) service that receives a
-// usage event from its provider. It records the aggregate token counts as
-// metrics and emits a MetricsFrame downstream for in-band consumers (e.g. an
-// RTVI client). The caller passes the model id and gates the call on
-// UsageMetricsEnabled, so the conversion from the provider's usage shape happens
-// only when metrics are collected.
-//
-// The gen_ai.usage.* attributes go on the span already covering the work the
-// usage was measured for, which the caller supplies through ctx. A service that
-// reports usage outside any span of its own records it in metrics alone: usage
-// belongs to the operation that incurred it, and a span raised here just to hold
-// it would have nothing to say about what the model actually did.
-func (b *Base) PushTokenUsage(ctx context.Context, model string, u frames.LLMTokenUsage) error {
-	tracing.SetTokenUsage(ctx, u)
-	metrics.RecordTokens(ctx, b.typeName, model, u.PromptTokens, u.CompletionTokens)
-	f := frames.NewMetricsFrame(frames.LLMUsageMetricsData{
-		Processor: b.name, Model: model,
-		Value: u,
-	})
-	return b.self.PushFrame(ctx, f, Downstream)
-}
 
 func (b *Base) start() {
 	b.createProcessTask()

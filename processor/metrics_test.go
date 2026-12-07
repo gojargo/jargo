@@ -416,3 +416,36 @@ func TestShouldReportTTFBIsClearedByTheOnlyInitialMeasurement(t *testing.T) {
 		t.Error("still set after the only measurement asked for started")
 	}
 }
+
+// A processor reports usage, attributed to it, only when it can generate
+// metrics and the pipeline asked for usage metrics.
+func TestBaseReportsUsageOnlyWhenAsked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		usage := frames.LLMTokenUsage{PromptTokens: 12, CompletionTokens: 34, TotalTokens: 46}
+		for _, enabled := range []bool{true, false} {
+			p := &measuringProcessor{canGenerate: true}
+			p.Base = processor.New("Measuring", p)
+			if err := p.Setup(ctx, processor.Setup{Clock: clock.NewSystem(), EnableUsageMetrics: enabled}); err != nil {
+				t.Fatalf("setup: %v", err)
+			}
+			p.SetCoreMetricsData(frames.BaseMetricsData{Processor: p.Name(), Model: "some-model"})
+			p.StartLLMUsageMetrics(ctx, usage)
+			_ = p.Cleanup(ctx)
+			if !enabled {
+				if len(p.pushed) != 0 {
+					t.Errorf("pushed %v with usage metrics off, want nothing", p.pushed)
+				}
+				continue
+			}
+			if len(p.pushed) != 1 {
+				t.Fatalf("pushed %v, want the usage", p.pushed)
+			}
+			mf, _ := p.pushed[0].(*frames.MetricsFrame)
+			d := onlyData[frames.LLMUsageMetricsData](t, mf)
+			if d.Processor != p.Name() || d.Model != "some-model" || d.Value != usage {
+				t.Errorf("usage = %+v, want %+v from %s on some-model", d, usage, p.Name())
+			}
+		}
+	})
+}

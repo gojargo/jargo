@@ -802,7 +802,7 @@ func (s *LLMService) createInitialResponse(ctx context.Context, forReconnect boo
 
 	slog.DebugContext(ctx, "seeding the live session with the conversation",
 		"service", s.Name(), "turns", len(seed), "answer", trigger)
-	s.StartTTFBMetrics()
+	s.StartTTFBMetrics(time.Time{})
 	if err := s.send(map[string]any{
 		keyClientContent: map[string]any{keyTurns: seed, keyTurnComplete: trigger},
 	}); err != nil {
@@ -830,7 +830,7 @@ func (s *LLMService) handleUserStoppedSpeaking(ctx context.Context) {
 	s.userIsSpeaking = false
 	s.preroll = nil
 	s.mu.Unlock()
-	s.StartTTFBMetrics()
+	s.StartTTFBMetrics(time.Time{})
 	if !s.ready.Load() {
 		return
 	}
@@ -1790,7 +1790,7 @@ func (s *LLMService) handleServerContent(ctx context.Context, msg serverMessage,
 
 // handleUsage reports the accounting that arrives with the turn it belongs to.
 func (s *LLMService) handleUsage(ctx context.Context, msg serverMessage) {
-	_ = s.StartLLMUsageMetrics(ctx, msg.UsageMetadata.tokenUsage())
+	s.StartLLMUsageMetrics(ctx, msg.UsageMetadata.tokenUsage())
 }
 
 // handleInterruption drops what the interruption makes moot: a held turn, a
@@ -1844,7 +1844,7 @@ func (s *LLMService) handleModelTurn(ctx context.Context, parts []part, groundin
 		return
 	}
 	p := parts[0]
-	s.ReportTTFBMetrics(ctx)
+	s.StopTTFBMetrics(ctx, time.Time{})
 
 	if p.Text != "" {
 		s.startResponse(ctx, false)

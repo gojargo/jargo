@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/frames"
@@ -232,11 +233,7 @@ func (s *LLMService) processContext(
 	ctx context.Context, convo *frames.LLMContext, text func(string) error, tool func(frames.ToolCall) error,
 ) (err error) {
 	response := newResponseState(convo)
-	defer func() {
-		if perr := s.PushTokenUsage(ctx, response.usage.tokenUsage()); err == nil {
-			err = perr
-		}
-	}()
+	defer func() { s.StartLLMUsageMetrics(ctx, response.usage.tokenUsage()) }()
 
 	params, err := s.adapter.LLMInvocationParams(ctx, convo, adapter.Options{SystemInstruction: s.SystemInstruction()})
 	if err != nil {
@@ -256,7 +253,7 @@ func (s *LLMService) processContext(
 		IdleTimeout:    cfg.streamIdleTimeout(),
 		RetryOnTimeout: cfg.RetryOnTimeout,
 		RetryTimeout:   cfg.retryTimeout(),
-		Begin:          s.StartTTFBMetrics,
+		Begin:          func() { s.StartTTFBMetrics(time.Time{}) },
 		Retrying: func(ctx context.Context) {
 			slog.DebugContext(ctx, "retrying content generation due to timeout", "service", s.Name())
 		},
@@ -596,13 +593,13 @@ func (s *LLMService) handleStepStart(ctx context.Context, ev event, response *re
 	}
 	// A leading lifecycle event carries no model output, so TTFB ends at the
 	// first step.
-	s.StopTTFBMetrics(ctx)
+	s.StopTTFBMetrics(ctx, time.Time{})
 	response.steps[ev.Index] = ev.Step.Type
 	if ev.Step.Type == StepFunctionCall {
 		// A turn that only calls tools produces no answer text, so the call
 		// itself is what the caller gets and TTFAT ends here rather than going
 		// unmeasured.
-		s.StopTTFATMetrics(ctx)
+		s.StopTTFATMetrics(ctx, time.Time{})
 		response.calls[ev.Index] = &pendingCall{id: ev.Step.ID, name: ev.Step.Name, initial: ev.Step.Arguments}
 	}
 	return s.bookmarkPendingSignature(ctx, response, ev.Index)

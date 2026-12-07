@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/frames"
@@ -201,7 +202,7 @@ func (s *HTTPLLMService) run(ctx context.Context, convo *frames.LLMContext, sink
 	if err != nil {
 		return err
 	}
-	s.StartTTFBMetrics()
+	s.StartTTFBMetrics(time.Time{})
 	resp, err := s.cfg.post(ctx, s.http, body)
 	if err != nil {
 		return llm.AsCompletionTimeout(ctx, err)
@@ -238,13 +239,13 @@ func (s *HTTPLLMService) consume(ctx context.Context, r io.Reader, state *stream
 			return nil // skip a malformed event rather than ending the turn
 		}
 		if carriesModelOutput(ev) {
-			s.StopTTFBMetrics(ctx)
+			s.StopTTFBMetrics(ctx, time.Time{})
 		}
 		if startsFunctionCall(ev) {
 			// A turn that only calls tools produces no answer text, so the call
 			// itself is what the caller gets and TTFAT ends here rather than
 			// going unmeasured.
-			s.StopTTFATMetrics(ctx)
+			s.StopTTFATMetrics(ctx, time.Time{})
 		}
 		done, err := state.handle(ev)
 		if err != nil {
@@ -278,7 +279,7 @@ func (s *HTTPLLMService) reportUsage(ctx context.Context, state *streamState) {
 	if s.variant.Usage != nil {
 		s.variant.Usage(state.usage.raw, &tokens)
 	}
-	_ = s.PushTokenUsage(ctx, tokens)
+	s.StartLLMUsageMetrics(ctx, tokens)
 }
 
 // ClassifyError implements processor.ErrorClassifier: a content filter's

@@ -641,8 +641,8 @@ func (s *LLMService) createResponse(ctx context.Context) {
 	s.mu.Unlock()
 	slog.DebugContext(ctx, "creating a response", "service", s.Name())
 	_ = s.PushFrame(ctx, frames.NewLLMFullResponseStartFrame(), processor.Downstream)
-	s.StartProcessingMetrics()
-	s.StartTTFBMetrics()
+	s.StartProcessingMetrics(time.Time{})
+	s.StartTTFBMetrics(time.Time{})
 	s.sendEvent(ctx, protocol.NewResponseCreateEvent(&protocol.ResponseProperties{
 		OutputModalities: s.enabledModalities(),
 	}))
@@ -1020,8 +1020,8 @@ func (s *LLMService) handleTurnEvent(ctx context.Context, ev *protocol.ServerEve
 		s.truncateAudioResponse(ctx)
 		_ = s.BroadcastFrame(ctx, func() frames.Frame { return frames.NewProposedUserStartedSpeakingFrame() })
 	case "input_audio_buffer.speech_stopped":
-		s.StartTTFBMetrics()
-		s.StartProcessingMetrics()
+		s.StartTTFBMetrics(time.Time{})
+		s.StartProcessingMetrics(time.Time{})
 		_ = s.BroadcastFrame(ctx, func() frames.Frame { return frames.NewProposedUserStoppedSpeakingFrame() })
 	default:
 		return false
@@ -1073,7 +1073,7 @@ func (s *LLMService) handleResponseEvent(ctx context.Context, ev *protocol.Serve
 // response continues it, the item being tracked anew so an interruption cuts
 // back the item the caller was hearing.
 func (s *LLMService) handleAudioDelta(ctx context.Context, ev *protocol.ServerEvent) {
-	s.ReportTTFBMetrics(ctx)
+	s.StopTTFBMetrics(ctx, time.Time{})
 	s.mu.Lock()
 	started := false
 	switch {
@@ -1110,7 +1110,7 @@ func (s *LLMService) handleAudioDelta(ctx context.Context, ev *protocol.ServerEv
 // owed behind it is created, and one that failed is reported as an error.
 func (s *LLMService) handleResponseDone(ctx context.Context, ev *protocol.ServerEvent) {
 	s.reportUsage(ctx, ev)
-	s.StopProcessingMetrics(ctx)
+	s.StopProcessingMetrics(ctx, time.Time{})
 	s.mu.Lock()
 	spoken := s.audioResp != nil
 	s.assistantResponding = false
@@ -1342,7 +1342,7 @@ func (s *LLMService) reportUsage(ctx context.Context, ev *protocol.ServerEvent) 
 	if ev.Response == nil || ev.Response.Usage == nil {
 		return
 	}
-	_ = s.StartLLMUsageMetrics(ctx, tokenUsage(ev.Response.Usage))
+	s.StartLLMUsageMetrics(ctx, tokenUsage(ev.Response.Usage))
 }
 
 // CanGenerateMetrics reports that this service times the conversation and reports

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	sdk "github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
@@ -175,12 +176,10 @@ func (s *LLMService) applyThinkingDefault(params *sdk.MessageNewParams, rs reque
 // it however the response ended. One that failed reports the counts the stream
 // had reached, and one that was interrupted reports completionEstimate as its
 // completion count, since the stream was cut off before its final usage report.
-func (s *LLMService) reportUsage(ctx context.Context, u sdk.Usage, completionEstimate int64) error {
-	usage, ok := turnUsage(u, completionEstimate, ctx.Err() != nil)
-	if !ok {
-		return nil
+func (s *LLMService) reportUsage(ctx context.Context, u sdk.Usage, completionEstimate int64) {
+	if usage, ok := turnUsage(u, completionEstimate, ctx.Err() != nil); ok {
+		s.StartLLMUsageMetrics(ctx, usage)
 	}
-	return s.PushTokenUsage(ctx, usage)
 }
 
 // turnUsage is the usage a response reports, and whether it counted any tokens
@@ -250,17 +249,13 @@ func toUsage(u sdk.Usage) frames.LLMTokenUsage {
 // Generate streams a response for the conversation, emitting each text delta.
 // It accumulates the stream so it can report the turn's token usage once the
 // response completes.
-func (s *LLMService) Generate(ctx context.Context, convo *frames.LLMContext, emit llm.Emit) (err error) {
+func (s *LLMService) Generate(ctx context.Context, convo *frames.LLMContext, emit llm.Emit) error {
 	// Usage is reported however the response ends. An interruption cuts the
 	// stream off before its final usage report, so the completion count is
 	// estimated from the output streamed until then.
 	var acc sdk.Message
 	var completionEstimate int64
-	defer func() {
-		if uerr := s.reportUsage(ctx, acc.Usage, completionEstimate); uerr != nil {
-			err = errors.Join(err, uerr)
-		}
-	}()
+	defer func() { s.reportUsage(ctx, acc.Usage, completionEstimate) }()
 	rs := s.requestSettings()
 	params, err := s.newParamsFrom(ctx, rs, convo, adapter.Options{SystemInstruction: s.SystemInstruction()})
 	if err != nil {
@@ -269,12 +264,12 @@ func (s *LLMService) Generate(ctx context.Context, convo *frames.LLMContext, emi
 	// A text-only generation advertises no tools, so the model has nothing to
 	// call and a reported call would be the provider inventing one.
 	params.Tools = nil
-	s.StartTTFBMetrics()
+	s.StartTTFBMetrics(time.Time{})
 	stream := s.newStream(ctx, params, rs)
 	for nextEvent(stream) {
 		event := stream.Current()
 		if carriesModelOutput(event) {
-			s.StopTTFBMetrics(ctx)
+			s.StopTTFBMetrics(ctx, time.Time{})
 		}
 		if err := acc.Accumulate(event); err != nil {
 			return err
@@ -430,10 +425,10 @@ func carriesModelOutput(event sdk.MessageStreamEventUnion) bool {
 // than going unmeasured.
 func (s *LLMService) timeEvent(ctx context.Context, event sdk.MessageStreamEventUnion) {
 	if carriesModelOutput(event) {
-		s.StopTTFBMetrics(ctx)
+		s.StopTTFBMetrics(ctx, time.Time{})
 	}
 	if start, ok := event.AsAny().(sdk.ContentBlockStartEvent); ok && start.ContentBlock.Type == "tool_use" {
-		s.StopTTFATMetrics(ctx)
+		s.StopTTFATMetrics(ctx, time.Time{})
 	}
 }
 
@@ -442,22 +437,18 @@ func (s *LLMService) timeEvent(ctx context.Context, event sdk.MessageStreamEvent
 // each tool-use block the model produced. The conversation's tools are sent on
 // the request, and any tool-use / tool-result turns already in the context are
 // replayed as the matching Anthropic blocks.
-func (s *LLMService) GenerateWithTools(ctx context.Context, convo *frames.LLMContext, sink llm.Sink) (err error) {
+func (s *LLMService) GenerateWithTools(ctx context.Context, convo *frames.LLMContext, sink llm.Sink) error {
 	// Usage is reported however the response ends; see Generate.
 	var acc sdk.Message
 	var completionEstimate int64
-	defer func() {
-		if uerr := s.reportUsage(ctx, acc.Usage, completionEstimate); uerr != nil {
-			err = errors.Join(err, uerr)
-		}
-	}()
+	defer func() { s.reportUsage(ctx, acc.Usage, completionEstimate) }()
 	rs := s.requestSettings()
 	params, err := s.newParamsFrom(ctx, rs, convo, adapter.Options{SystemInstruction: s.SystemInstruction()})
 	if err != nil {
 		return err
 	}
 
-	s.StartTTFBMetrics()
+	s.StartTTFBMetrics(time.Time{})
 	stream := s.newStream(ctx, params, rs)
 	for nextEvent(stream) {
 		event := stream.Current()

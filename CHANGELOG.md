@@ -10,6 +10,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking: the LLM service base measures through the processor's metrics
+  collector.** `llm.Base` no longer keeps clocks of its own. A provider calls
+  the processor's hooks: `StartTTFBMetrics(start)`, `StopTTFBMetrics(ctx, end)`,
+  `StopTTFATMetrics(ctx, end)`, `StartProcessingMetrics(start)` and
+  `StopProcessingMetrics(ctx, end)`, where a zero time means now, and
+  `StartLLMUsageMetrics(ctx, usage)` for token usage. As for any processor,
+  nothing is timed unless the pipeline enables metrics, and usage is pushed only
+  with usage metrics enabled; the usage still goes on the generation's span
+  either way. `llm.Base.PushTokenUsage`, `llm.Base.ReportTTFBMetrics` and
+  `processor.Base.PushTokenUsage` are removed: use `StartLLMUsageMetrics` and
+  `StopTTFBMetrics`. `llm.Base.ReportsTTFAT` says whether a service reports the
+  time to its first answer token.
+- **Breaking: an LLM service's OpenTelemetry metrics are recorded from the
+  measurements it pushes.** `jargo.ttfb` and `jargo.processing` are recorded
+  with `EnableMetrics` on, and `jargo.llm.tokens` with `EnableUsageMetrics` on.
+- **The `metrics.ttfb` attribute of an LLM generation span is read from the
+  measurement** at the end of the generation: the time to first byte measured,
+  or the time elapsed when the model produced no output. It is recorded only
+  with metrics enabled.
+
 ### Fixed
 
 - **A session's loop takes back a returned wait where an iteration ends.** A

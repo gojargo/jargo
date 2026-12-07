@@ -22,8 +22,8 @@ type timingGen struct {
 }
 
 func (g *timingGen) Generate(ctx context.Context, _ *frames.LLMContext, emit llm.Emit) error {
-	g.StartTTFBMetrics()
-	g.StopTTFBMetrics(ctx)
+	g.StartTTFBMetrics(time.Time{})
+	g.StopTTFBMetrics(ctx, time.Time{})
 	return emit("hello")
 }
 
@@ -148,9 +148,9 @@ type thinkingGen struct {
 }
 
 func (g *thinkingGen) Generate(ctx context.Context, _ *frames.LLMContext, emit llm.Emit) error {
-	g.StartTTFBMetrics()
+	g.StartTTFBMetrics(time.Time{})
 	// The model's first output, which is not yet the answer.
-	g.StopTTFBMetrics(ctx)
+	g.StopTTFBMetrics(ctx, time.Time{})
 	time.Sleep(20 * time.Millisecond)
 	return emit("hello")
 }
@@ -251,8 +251,8 @@ type realtimeGen struct {
 }
 
 func (g *realtimeGen) Generate(ctx context.Context, _ *frames.LLMContext, emit llm.Emit) error {
-	g.StartTTFBMetrics()
-	g.StopTTFBMetrics(ctx)
+	g.StartTTFBMetrics(time.Time{})
+	g.StopTTFBMetrics(ctx, time.Time{})
 	time.Sleep(20 * time.Millisecond)
 	return emit("hello")
 }

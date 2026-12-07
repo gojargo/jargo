@@ -939,7 +939,7 @@ func (s *LLMService) lockedReply(
 	s.mu.Lock()
 	s.replyEpoch, s.replyReports, s.replyAudioResponse = epoch, report, audioResponse
 	s.mu.Unlock()
-	s.StartTTFBMetrics()
+	s.StartTTFBMetrics(time.Time{})
 	if !disableTools {
 		return s.requestReply(ctx, call, instruction, parent)
 	}
@@ -1441,7 +1441,7 @@ func (s *LLMService) handleEvent(sess *session, event *Event) error {
 	case SpeechStarted:
 		return s.BroadcastFrame(s.lifeCtx, func() frames.Frame { return frames.NewProposedUserStartedSpeakingFrame() })
 	case SpeechStopped:
-		s.StartTTFBMetrics()
+		s.StartTTFBMetrics(time.Time{})
 		return s.BroadcastFrame(s.lifeCtx, func() frames.Frame { return frames.NewProposedUserStoppedSpeakingFrame() })
 	case TranscriptDelta:
 		return s.handleTranscript(payload.ItemID, payload.Delta, payload.Transcript, false)
@@ -1664,7 +1664,7 @@ func (s *LLMService) handleOutput(payload EventPayload) error {
 		out.text += p.Delta
 		tooLong := len(out.text) > maxRetainedText
 		s.mu.Unlock()
-		s.StopTTFBMetrics(s.lifeCtx)
+		s.StopTTFBMetrics(s.lifeCtx, time.Time{})
 		if tooLong {
 			return &failureError{message: "Prism output text retention limit exceeded"}
 		}
@@ -1702,7 +1702,7 @@ func (s *LLMService) handleAudioLocked(value *response, out *output, payload Aud
 	s.mu.Unlock()
 	audio := frames.NewTTSAudioRawFrame(payload.Audio, payload.SampleRate, payload.Channels)
 	audio.ContextID = contextID
-	s.StopTTFBMetrics(s.lifeCtx)
+	s.StopTTFBMetrics(s.lifeCtx, time.Time{})
 	s.push(audio)
 }
 
@@ -1769,7 +1769,7 @@ func (s *LLMService) handleResponseEnded(payload ResponseEnded) error {
 		s.endOutput(out)
 	}
 	if usage := payload.Usage; usage != nil {
-		_ = s.StartLLMUsageMetrics(s.lifeCtx, frames.LLMTokenUsage{
+		s.StartLLMUsageMetrics(s.lifeCtx, frames.LLMTokenUsage{
 			PromptTokens:     int64(usage.InputTokens),
 			CompletionTokens: int64(usage.OutputTokens),
 			TotalTokens:      int64(usage.TotalTokens),

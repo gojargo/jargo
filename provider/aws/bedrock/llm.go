@@ -321,7 +321,7 @@ func (s *LLMService) processContext(ctx context.Context, convo *frames.LLMContex
 	}
 	defer func() { err = errors.Join(err, s.finish(ctx, t, sink)) }()
 
-	s.StartTTFBMetrics()
+	s.StartTTFBMetrics(time.Time{})
 	rs := s.requestSettings()
 	params, err := s.invocationParams(ctx, convo, rs, s.SystemInstruction())
 	if err != nil {
@@ -424,17 +424,17 @@ func (s *LLMService) handleEvent(
 	case *types.ConverseStreamOutputMemberContentBlockStart:
 		// The events opening the stream carry no model output, so TTFB ends at
 		// the first content block.
-		s.StopTTFBMetrics(ctx)
+		s.StopTTFBMetrics(ctx, time.Time{})
 		if start, ok := e.Value.Start.(*types.ContentBlockStartMemberToolUse); ok {
 			// A turn that only calls tools produces no answer text, so the call
 			// itself is what the caller gets and TTFAT ends here.
-			s.StopTTFATMetrics(ctx)
+			s.StopTTFATMetrics(ctx, time.Time{})
 			t.toolUses[blockIndex(e.Value.ContentBlockIndex)] = &toolUse{
 				id: aws.ToString(start.Value.ToolUseId), name: aws.ToString(start.Value.Name),
 			}
 		}
 	case *types.ConverseStreamOutputMemberContentBlockDelta:
-		s.StopTTFBMetrics(ctx)
+		s.StopTTFBMetrics(ctx, time.Time{})
 		return s.handleDelta(ctx, t, sink, e.Value)
 	case *types.ConverseStreamOutputMemberContentBlockStop:
 		return s.handleBlockStop(ctx, t, sink, blockIndex(e.Value.ContentBlockIndex), usingNoOp)
@@ -580,16 +580,16 @@ func (s *LLMService) finish(ctx context.Context, t *turn, sink llm.Sink) error {
 	if ctx.Err() != nil {
 		completion = t.completionTokensEstimate
 	}
-	return errors.Join(err, s.reportUsage(ctx, t.promptTokens, completion,
-		t.cacheReadInputTokens, t.cacheCreationInputTokens))
+	s.reportUsage(ctx, t.promptTokens, completion, t.cacheReadInputTokens, t.cacheCreationInputTokens)
+	return err
 }
 
 // reportUsage reports a response's usage, unless it counted no tokens at all.
-func (s *LLMService) reportUsage(ctx context.Context, prompt, completion, cacheRead, cacheCreation int64) error {
+func (s *LLMService) reportUsage(ctx context.Context, prompt, completion, cacheRead, cacheCreation int64) {
 	if prompt == 0 && completion == 0 && cacheRead == 0 && cacheCreation == 0 {
-		return nil
+		return
 	}
-	return s.PushTokenUsage(ctx, frames.LLMTokenUsage{
+	s.StartLLMUsageMetrics(ctx, frames.LLMTokenUsage{
 		PromptTokens:     prompt,
 		CompletionTokens: completion,
 		// Bedrock reports inputTokens net of the cache, so the cached tokens are

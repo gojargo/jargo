@@ -282,46 +282,6 @@ func TestBaseBroadcast(t *testing.T) {
 	})
 }
 
-// TestBasePushTokenUsage checks the usage report a realtime service makes
-// outside the LLM base: it goes downstream as a MetricsFrame so an in-band
-// consumer sees it.
-func TestBasePushTokenUsage(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		mid, down := newEcho(), newCapture()
-
-		ctx := context.Background()
-		linkChain(t, ctx, processor.Setup{Clock: clock.NewSystem()}, mid, down)
-
-		if err := mid.QueueFrame(ctx, frames.NewStartFrame(), processor.Downstream); err != nil {
-			t.Fatal(err)
-		}
-		mustReceive[*frames.StartFrame](t, down.got, "StartFrame")
-
-		usage := frames.LLMTokenUsage{PromptTokens: 12, CompletionTokens: 34, TotalTokens: 46}
-		if err := mid.PushTokenUsage(ctx, "some-model", usage); err != nil {
-			t.Fatalf("PushTokenUsage: %v", err)
-		}
-
-		mf := mustReceive[*frames.MetricsFrame](t, down.got, "MetricsFrame")
-		if len(mf.Data) != 1 {
-			t.Fatalf("the frame carries %d measurements, want 1", len(mf.Data))
-		}
-		data, ok := mf.Data[0].(frames.LLMUsageMetricsData)
-		if !ok {
-			t.Fatalf("the frame carries %T, want LLMUsageMetricsData", mf.Data[0])
-		}
-		if data.Model != "some-model" {
-			t.Errorf("Model = %q, want some-model", data.Model)
-		}
-		if data.Processor != mid.Name() {
-			t.Errorf("Processor = %q, want %q", data.Processor, mid.Name())
-		}
-		if data.Value != usage {
-			t.Errorf("Value = %+v, want %+v", data.Value, usage)
-		}
-	})
-}
-
 // TestBasePushError checks that an error goes upstream, toward the task that
 // decides what to do about it, naming the processor it came from.
 func TestBasePushError(t *testing.T) {

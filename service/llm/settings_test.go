@@ -151,9 +151,7 @@ func TestLLMSettingsUpdateRelabelsTheModel(t *testing.T) {
 			t.Errorf("metrics are attributed to %+v, want the service and new-model", got)
 		}
 
-		if err := svc.PushTokenUsage(context.Background(), frames.LLMTokenUsage{PromptTokens: 1}); err != nil {
-			t.Fatalf("push token usage: %v", err)
-		}
+		svc.StartLLMUsageMetrics(context.Background(), frames.LLMTokenUsage{PromptTokens: 1})
 		deadline := time.After(3 * time.Second)
 		for reportedCount() == 0 {
 			select {

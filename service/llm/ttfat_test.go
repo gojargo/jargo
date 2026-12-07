@@ -140,8 +140,8 @@ const streamGap = 200 * time.Millisecond
 func TestTTFATIsPushedWhenTheAnswerTokenArrives(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		got := runScripted(t, false, func(ctx context.Context, g *scriptGen, emit llm.Emit) error {
-			g.StartTTFBMetrics()
-			g.StopTTFBMetrics(ctx)
+			g.StartTTFBMetrics(time.Time{})
+			g.StopTTFBMetrics(ctx, time.Time{})
 			if err := emit("Hello"); err != nil {
 				return err
 			}
@@ -172,8 +172,8 @@ func TestTTFATIsPushedWhenTheAnswerTokenArrives(t *testing.T) {
 func TestTTFATReportedOncePerResponse(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		got := runScripted(t, false, func(ctx context.Context, g *scriptGen, emit llm.Emit) error {
-			g.StartTTFBMetrics()
-			g.StopTTFBMetrics(ctx)
+			g.StartTTFBMetrics(time.Time{})
+			g.StopTTFBMetrics(ctx, time.Time{})
 			if err := emit("One"); err != nil {
 				return err
 			}
@@ -190,7 +190,7 @@ func TestTTFATReportedOncePerResponse(t *testing.T) {
 func TestNoTTFATWithoutTTFB(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		got := runScripted(t, false, func(_ context.Context, g *scriptGen, emit llm.Emit) error {
-			g.StartTTFBMetrics()
+			g.StartTTFBMetrics(time.Time{})
 			return emit("Hello")
 		})
 		if ttfat, _ := ttfatsOf(t, got); len(ttfat) != 0 {
@@ -203,9 +203,9 @@ func TestNoTTFATWithoutTTFB(t *testing.T) {
 func TestAnswerTokenWithFirstOutputReportsNoThinking(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		got := runScripted(t, false, func(ctx context.Context, g *scriptGen, emit llm.Emit) error {
-			g.StartTTFBMetrics()
+			g.StartTTFBMetrics(time.Time{})
 			time.Sleep(20 * time.Millisecond)
-			g.StopTTFBMetrics(ctx)
+			g.StopTTFBMetrics(ctx, time.Time{})
 			return emit("Hello")
 		})
 		ttfat, _ := ttfatsOf(t, got)
@@ -225,14 +225,14 @@ func TestInterruptedResponseDoesNotLeakTTFATIntoTheNext(t *testing.T) {
 		const gap = 150 * time.Millisecond
 		got := runScripted(t, false,
 			func(ctx context.Context, g *scriptGen, _ llm.Emit) error {
-				g.StartTTFBMetrics()
-				g.StopTTFBMetrics(ctx)
+				g.StartTTFBMetrics(time.Time{})
+				g.StopTTFBMetrics(ctx, time.Time{})
 				_ = tasks.Sleep(ctx, gap) // No answer token arrives.
 				return nil
 			},
 			func(ctx context.Context, g *scriptGen, emit llm.Emit) error {
-				g.StartTTFBMetrics()
-				g.StopTTFBMetrics(ctx)
+				g.StartTTFBMetrics(time.Time{})
+				g.StopTTFBMetrics(ctx, time.Time{})
 				return emit("Hello")
 			},
 		)
@@ -252,13 +252,13 @@ func TestInterruptedResponseDoesNotLeakTTFATWhenReportingOnlyInitialTTFB(t *test
 	synctest.Test(t, func(t *testing.T) {
 		got := runScripted(t, true,
 			func(ctx context.Context, g *scriptGen, _ llm.Emit) error {
-				g.StartTTFBMetrics()
-				g.StopTTFBMetrics(ctx)
+				g.StartTTFBMetrics(time.Time{})
+				g.StopTTFBMetrics(ctx, time.Time{})
 				return nil
 			},
 			func(ctx context.Context, g *scriptGen, emit llm.Emit) error {
-				g.StartTTFBMetrics()
-				g.StopTTFBMetrics(ctx)
+				g.StartTTFBMetrics(time.Time{})
+				g.StopTTFBMetrics(ctx, time.Time{})
 				return emit("Hello")
 			},
 		)
@@ -280,8 +280,8 @@ func TestTTFATIsRecordedBeforeTheTurnCompletionExtensionHoldsTheTextBack(t *test
 			}
 		}
 		got := runScriptedWith(t, withTurnCompletion, false, func(ctx context.Context, g *scriptGen, emit llm.Emit) error {
-			g.StartTTFBMetrics()
-			g.StopTTFBMetrics(ctx)
+			g.StartTTFBMetrics(time.Time{})
+			g.StopTTFBMetrics(ctx, time.Time{})
 			if err := emit("Hello"); err != nil {
 				return err
 			}

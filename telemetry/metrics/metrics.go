@@ -4,8 +4,11 @@
 // frames.MetricsFrame the services emit in-band (and the RTVI metrics messages
 // the client sees).
 //
-// The service processors record through the global meter, so instrumentation
-// costs nothing until a MeterProvider is installed. Call Init at startup to
+// A service records the measurements it pushes in its MetricsFrames, so what is
+// exported is what the pipeline measures: the timings with metrics enabled, the
+// usage with usage metrics enabled (pipeline.Params EnableMetrics and
+// EnableUsageMetrics). The service processors record through the global meter,
+// so instrumentation costs nothing until a MeterProvider is installed. Call Init at startup to
 // export over OTLP; an OpenTelemetry Collector forwards the metrics to
 // Prometheus or any other backend.
 package metrics
@@ -14,6 +17,7 @@ import (
 	"context"
 	"sync"
 
+	"github.com/gojargo/jargo/frames"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
@@ -108,6 +112,33 @@ func RecordTTSCharacters(ctx context.Context, service, model string, n int64) {
 func RecordSTTAudio(ctx context.Context, service, model string, seconds float64) {
 	instruments()
 	sttAudio.Add(ctx, seconds, serviceAttrs("stt", service, model))
+}
+
+// RecordMetricsFrame records the measurements in f that the processor named
+// processorName made, for a service of kind ("llm", "stt" or "tts") and type
+// service. A service calls it with every MetricsFrame it pushes; measurements
+// another processor made, which the service only passes on, are not recorded.
+func RecordMetricsFrame(ctx context.Context, kind, service, processorName string, f *frames.MetricsFrame) {
+	for _, d := range f.Data {
+		if d.MetricsProcessor() != processorName {
+			continue
+		}
+		model := d.MetricsModel()
+		switch d := d.(type) {
+		case frames.TTFBMetricsData:
+			RecordTTFB(ctx, kind, service, model, d.Value.Seconds())
+		case frames.TTFAMetricsData:
+			RecordTTFA(ctx, kind, service, model, d.TTFA.Seconds())
+		case frames.ProcessingMetricsData:
+			RecordProcessing(ctx, kind, service, model, d.Value.Seconds())
+		case frames.LLMUsageMetricsData:
+			RecordTokens(ctx, service, model, d.Value.PromptTokens, d.Value.CompletionTokens)
+		case frames.TTSUsageMetricsData:
+			RecordTTSCharacters(ctx, service, model, int64(d.Value))
+		case frames.STTUsageMetricsData:
+			RecordSTTAudio(ctx, service, model, d.Value.AudioSeconds)
+		}
+	}
 }
 
 // Config configures OTLP metric export.

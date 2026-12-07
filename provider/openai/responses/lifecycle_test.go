@@ -279,8 +279,8 @@ func TestDisconnectReportsTheMetricsInFlight(t *testing.T) {
 	<-started
 
 	ctx := context.Background()
-	svc.StartProcessingMetrics()
-	svc.StartTTFBMetrics()
+	svc.StartProcessingMetrics(time.Time{})
+	svc.StartTTFBMetrics(time.Time{})
 	if err := svc.DisconnectWebsocket(ctx); err != nil {
 		t.Fatalf("DisconnectWebsocket: %v", err)
 	}
