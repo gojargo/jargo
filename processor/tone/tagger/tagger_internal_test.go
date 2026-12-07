@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/processor/tone/internal/tonetest"
 	"github.com/gojargo/jargo/provider/cartesia"
 	"github.com/gojargo/jargo/provider/elevenlabs"
+	"github.com/gojargo/jargo/tasks"
 )
 
 var (
@@ -240,6 +241,37 @@ func TestEachSentenceIsTaggedAfterTheOnesBeforeIt(t *testing.T) {
 	want := []seen{{"", "One."}, {"One.", "Two."}, {"One.|Two.", "Three."}}
 	if !slices.Equal(got, want) {
 		t.Errorf("calls %q, want %q", got, want)
+	}
+}
+
+// sharingModel tags a sentence only once another task of its session has had
+// a turn, which it cannot have while the model holds the session's loop.
+type sharingModel struct {
+	fakeModel
+	shared []bool
+}
+
+func (m *sharingModel) Tag(turn TurnContext, earlier []string, sentence string) (SentenceLabels, error) {
+	turned := make(chan struct{})
+	tasks.NewManager(tasks.Current().Loop()).CreateTask(context.Background(), "turn", func(context.Context) {
+		close(turned)
+	})
+	select {
+	case <-turned:
+		m.shared = append(m.shared, true)
+	case <-time.After(2 * time.Second):
+		m.shared = append(m.shared, false)
+	}
+	return m.fakeModel.Tag(turn, earlier, sentence)
+}
+
+func TestTheModelReadsASentenceWithoutHoldingTheSession(t *testing.T) {
+	m := &sharingModel{}
+
+	tagged(t, m, expressiveParams, elevenLabsMetadata(), reply("One. Two."))
+
+	if !slices.Equal(m.shared, []bool{true, true}) {
+		t.Errorf("the session ran alongside the model: %v, want [true true]", m.shared)
 	}
 }
 

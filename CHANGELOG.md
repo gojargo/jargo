@@ -132,6 +132,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `expressive.MergePerception` kept both copies of a label the earlier reading
   had twice, and both copies of a signal the readings so far named twice. Each
   is now kept once, where it was first read, as it was last read.
+- **The tone tagger reads a sentence without holding its session.** Its model
+  ran on the session's loop, holding every other processor of the session up
+  for the length of each read (about 15 ms on the 17m model).
 
 ### Removed
 

@@ -34,6 +34,7 @@ import (
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/text"
 )
 
@@ -354,7 +355,12 @@ func (t *Tagger) tag(ctx context.Context, sentence string, _ frames.TextType) (s
 
 // label labels the sentence and writes it with its tags.
 func (t *Tagger) label(earlier []string, plain string) (SentenceLabels, string, error) {
-	labels, err := t.model.Tag(*t.turn, earlier, plain)
+	model, turn := t.model, *t.turn
+	var labels SentenceLabels
+	var err error
+	// The model's read takes real CPU time, which the session does not wait
+	// for.
+	tasks.Await(func() { labels, err = model.Tag(turn, earlier, plain) })
 	if err != nil {
 		return SentenceLabels{}, "", err
 	}
