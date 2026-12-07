@@ -30,9 +30,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Without `sentry.Init` it warns and sends nothing. This adds a dependency on
   `github.com/getsentry/sentry-go`, linked only into programs that import the
   package.
+- **`service.Base.SyncModelNameToMetrics`.** A service attributes what it
+  measures to its name and to the model in force: the LLM, STT and TTS bases
+  call it when they are built and whenever their model changes, so a
+  measurement taken after a model switch is labeled with the new model.
 
 ### Changed
 
+- **Breaking: a processor's metrics collector is the `MetricsCollector`
+  interface.** `processor.WithMetrics` takes any `MetricsCollector` and
+  `Base.Metrics` returns one, so a collector that does more with what it
+  measures can embed `FrameProcessorMetrics` and override what it needs. The
+  collector is set up and cleaned up with the processor, through its new
+  `Setup` and `Cleanup` methods, and `FrameProcessorMetrics.ShouldReportTTFB`
+  says whether the next time to first byte will be reported.
 - **Breaking: the LLM service base measures through the processor's metrics
   collector.** `llm.Base` no longer keeps clocks of its own. A provider calls
   the processor's hooks: `StartTTFBMetrics(start)`, `StopTTFBMetrics(ctx, end)`,
@@ -78,6 +89,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Anthropic reports its token usage when a response fails or is
+  interrupted.** The usage was reported only for a response that completed.
+  It is now reported however the response ends, an interrupted one counting
+  an estimate of the completion it had streamed (1.3 tokens a word) and no
+  reasoning tokens.
+- **An STT service no longer reports a time to first byte when its connection
+  to the provider fails.** The failure stopped the wait for the transcript as
+  if one had arrived.
+- **A TTS service no longer reports a processing time for text with nothing to
+  say.** Whitespace alone was timed before it was dropped.
 - **A session's loop takes back a returned wait where an iteration ends.** A
   task whose `tasks.Await` (a network read, a timer, any blocking call)
   returned used to take its place among the ready tasks the moment it returned,
