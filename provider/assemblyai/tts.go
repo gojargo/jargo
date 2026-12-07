@@ -492,18 +492,24 @@ func (s *synthesizer) ReceiveMessages(ctx context.Context) error {
 		case ttsMsgBegin:
 			s.handleBegin(&m)
 		case ttsMsgCancelled:
-			s.mu.Lock()
-			if s.cancelsPending > 0 {
-				s.cancelsPending--
-				s.rebaseFlushID = true
-			}
-			s.mu.Unlock()
+			s.handleCancelled()
 		case ttsMsgError:
 			s.handleError(ctx, &m)
 		default:
 			// The protocol may add frame types, which are safe to ignore.
 			slog.Debug("assemblyai tts sent an unhandled message", "message", string(data))
 		}
+	}
+}
+
+// handleCancelled takes the server's acknowledgement of a Cancel: the frames
+// after it are for the requests sent since, whose IDs the next one rebases.
+func (s *synthesizer) handleCancelled() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cancelsPending > 0 {
+		s.cancelsPending--
+		s.rebaseFlushID = true
 	}
 }
 

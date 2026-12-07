@@ -574,6 +574,7 @@ func ordinal(n int) string {
 
 //nolint:gochecknoglobals // compiled once, immutable
 var (
+	//nolint:goconst // a table of spoken forms
 	currencyMap = map[rune]struct {
 		singular, plural, centSingular, centPlural string
 	}{

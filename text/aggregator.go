@@ -274,14 +274,8 @@ func (a *SimpleAggregator) advanceLookahead(r rune, isPunctuation bool) bool {
 		if unicode.IsSpace(r) || isPunctuation {
 			return false
 		}
-		// Wait for the rest of a closing marker ("**Hi!**") while a span is
-		// open.
-		if r == '*' || r == '_' {
-			before := a.text[:len(a.text)-utf8.RuneLen(r)]
-			if prev, _ := utf8.DecodeLastRuneInString(before); (before == "" || !pytext.IsSpace(prev)) &&
-				len(openEmphasisRuns(before)) > 0 {
-				return false
-			}
+		if a.closesEmphasis(r) {
+			return false
 		}
 		if isAlnum(r) {
 			a.lookahead = lookaheadInWord
@@ -305,6 +299,17 @@ func (a *SimpleAggregator) advanceLookahead(r rune, isPunctuation bool) bool {
 	default:
 		return false
 	}
+}
+
+// closesEmphasis reports whether r, just added, may start the closing marker
+// of an open emphasis span ("**Hi!**"), whose rest the boundary waits for.
+func (a *SimpleAggregator) closesEmphasis(r rune) bool {
+	if r != '*' && r != '_' {
+		return false
+	}
+	before := a.text[:len(a.text)-utf8.RuneLen(r)]
+	prev, _ := utf8.DecodeLastRuneInString(before)
+	return (before == "" || !pytext.IsSpace(prev)) && len(openEmphasisRuns(before)) > 0
 }
 
 // isAlnum reports whether r is a letter or a number, the characters a word is

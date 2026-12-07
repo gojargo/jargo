@@ -345,17 +345,7 @@ func (s *SegmentService) ProcessFrame(ctx context.Context, f frames.Frame, dir p
 	case *frames.STTMuteFrame:
 		// Consumed here: the mute is addressed to this service, and nothing
 		// after it has anything to do with it.
-		s.mu.Lock()
-		s.muted = fr.Mute
-		// Outside a segment, the buffer holds the audio from before speech,
-		// which would open the next segment: a turn spoken entirely while muted
-		// would still be transcribed. A segment already under way keeps what
-		// was said before the mute.
-		if fr.Mute && !s.speech.Speaking() {
-			s.speech.Stop()
-		}
-		s.mu.Unlock()
-		slog.Debug("stt service mute changed", "service", s.Name(), "muted", fr.Mute)
+		s.setMuted(fr.Mute)
 		return nil
 	case frames.InputAudioFrame:
 		s.bufferAudio(fr.AudioData().Audio, audioUserID(fr))
@@ -387,6 +377,21 @@ func (s *SegmentService) ProcessFrame(ctx context.Context, f frames.Frame, dir p
 		s.callAssistantTurn(ctx, f)
 		return s.PushFrame(ctx, f, dir)
 	}
+}
+
+// setMuted mutes or unmutes the service.
+func (s *SegmentService) setMuted(mute bool) {
+	s.mu.Lock()
+	s.muted = mute
+	// Outside a segment, the buffer holds the audio from before speech, which
+	// would open the next segment: a turn spoken entirely while muted would
+	// still be transcribed. A segment already under way keeps what was said
+	// before the mute.
+	if mute && !s.speech.Speaking() {
+		s.speech.Stop()
+	}
+	s.mu.Unlock()
+	slog.Debug("stt service mute changed", "service", s.Name(), "muted", mute)
 }
 
 // providerSpeechStarted lets a provider get ready for the segment the VAD just

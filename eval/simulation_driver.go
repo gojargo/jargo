@@ -186,6 +186,31 @@ func (*SimulationDriver) recordFailure(AssertionFailure) {}
 // seconds is s seconds as a duration.
 func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
 
+// endOnTimeout takes a wait that ended with no event: it ends the call, by
+// setting endedBy, unless the lull is not over yet. It returns the failure a
+// persona that never replied makes.
+func (d *SimulationDriver) endOnTimeout(deadline, closingEnds time.Time) []AssertionFailure {
+	now := time.Now()
+	switch {
+	case !closingEnds.IsZero():
+		// The persona already hung up; the bot's reply was a courtesy.
+		d.trace.Log("persona: no closing reply from the bot; ending the call")
+		d.endedBy = SimulationEndedByEndCall
+	case !now.Before(deadline):
+		d.endedBy = SimulationEndedByMaxDuration
+	case d.lullEnds().After(now):
+		// Still within the lull: keep waiting.
+	default:
+		if _, owed := d.stream.PersonaAskedAt(); owed {
+			d.endedBy = SimulationEndedByError
+			return []AssertionFailure{d.harnessFailure(fmt.Sprintf(
+				"the persona's LLM gave no reply within %ss", formatG(d.personaReplyTimeout.Seconds())))}
+		}
+		d.endedBy = SimulationEndedBySilence
+	}
+	return nil
+}
+
 // run watches the conversation until it ends, then judges it.
 //
 //nolint:cyclop,gocognit // one loop over the ways a conversation ends
@@ -215,32 +240,12 @@ func (d *SimulationDriver) run(ctx context.Context) ([]AssertionFailure, error) 
 			wait = minTime(wait, closingEnds)
 		}
 		event, err := d.stream.NextAny(ctx, wait)
+		if errors.Is(err, ErrTimeout) {
+			failures = append(failures, d.endOnTimeout(deadline, closingEnds)...)
+			continue
+		}
 		if err != nil {
-			if !errors.Is(err, ErrTimeout) {
-				return nil, err
-			}
-			now := time.Now()
-			if !closingEnds.IsZero() {
-				// The persona already hung up; the bot's reply was a courtesy.
-				d.trace.Log("persona: no closing reply from the bot; ending the call")
-				d.endedBy = SimulationEndedByEndCall
-				break
-			}
-			if !now.Before(deadline) {
-				d.endedBy = SimulationEndedByMaxDuration
-				break
-			}
-			if d.lullEnds().After(now) {
-				continue
-			}
-			if _, owed := d.stream.PersonaAskedAt(); owed {
-				d.endedBy = SimulationEndedByError
-				failures = append(failures, d.harnessFailure(fmt.Sprintf(
-					"the persona's LLM gave no reply within %ss", formatG(d.personaReplyTimeout.Seconds()))))
-				break
-			}
-			d.endedBy = SimulationEndedBySilence
-			break
+			return nil, err
 		}
 		d.observeNewEvents()
 		eventText, _ := event[keyText].(string)

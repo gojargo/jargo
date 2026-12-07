@@ -69,7 +69,12 @@ func synth(base string, opts ...func(*Config)) *synthesizer {
 	for _, o := range opts {
 		o(&cfg)
 	}
-	return &synthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, http: &http.Client{}, live: newTTSSettings(cfg)}
+	return &synthesizer{
+		OutputRate: tts.NewOutputRate(cfg.SampleRate),
+		cfg:        cfg,
+		http:       &http.Client{},
+		live:       newTTSSettings(cfg),
+	}
 }
 
 // run performs a synthesis and returns the PCM it emitted.

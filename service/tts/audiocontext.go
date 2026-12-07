@@ -1227,6 +1227,30 @@ func (b *Base) audioContextTaskHandler(ctx context.Context) {
 	}
 }
 
+// nextContextItem waits for the context's next item, skipping keepalives. quiet
+// reports the context went quiet for the stop frame timeout with no request
+// running; ok is false when the wait was canceled.
+func (b *Base) nextContextItem(
+	ctx context.Context, t *tasks.Task, c *audioContext, contextID string,
+) (it ctxItem, ok, quiet bool) {
+	for {
+		it, ok, timedOut := c.get(ctx, t, b.stopFrameTimeout)
+		if timedOut {
+			// A slow request (a local model synthesizing a long sentence, say)
+			// can take longer than the timeout to produce its first audio, so
+			// a context with a request running never goes quiet. runTTS
+			// restarts this wait when the request ends.
+			if b.isSynthesizing(contextID) {
+				continue
+			}
+			return it, ok, true
+		}
+		if !ok || !it.keepalive {
+			return it, ok, false
+		}
+	}
+}
+
 // handleAudioContext pushes one context's frames downstream until the context is
 // marked finished, or until it has been idle long enough to be taken as
 // finished on its own. It reports false when the loop was canceled before the
@@ -1249,22 +1273,12 @@ func (b *Base) handleAudioContext(ctx context.Context, t *tasks.Task, contextID 
 	var rs contextResampler
 	defer rs.close()
 	for {
-		it, ok, timedOut := c.get(ctx, t, b.stopFrameTimeout)
-		if timedOut {
-			// A slow request (a local model synthesizing a long sentence, say)
-			// can take longer than the timeout to produce its first audio, so
-			// a context with a request running never goes quiet. runTTS
-			// restarts this wait when the request ends.
-			if b.isSynthesizing(contextID) {
-				continue
-			}
+		it, ok, quiet := b.nextContextItem(ctx, t, c, contextID)
+		if quiet {
 			break
 		}
 		if !ok {
 			return false
-		}
-		if it.keepalive {
-			continue
 		}
 		if it.sequenced {
 			b.sequencedItemPushed(c, it)

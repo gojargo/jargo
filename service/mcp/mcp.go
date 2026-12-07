@@ -339,7 +339,7 @@ func toolParameters(name string, inputSchema any, fixed map[string]any) (json.Ra
 		Required   []string       `json:"required"`
 		Defs       map[string]any `json:"$defs"`
 	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	if err = json.Unmarshal(raw, &doc); err != nil {
 		return nil, err
 	}
 	properties := map[string]any{}

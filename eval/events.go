@@ -531,18 +531,9 @@ func (s *EventStream) NextEvent(
 	wanted := func(event map[string]any) bool {
 		return event[keyType] == eventType && !truthy(event[keyStale]) && (accept == nil || accept(event))
 	}
-	if since >= 0 {
-		s.mu.Lock()
-		for i := since; i < len(s.turnLog); i++ {
-			if !s.claimed[i] && wanted(s.turnLog[i]) {
-				s.claimed[i] = true
-				event := s.turnLog[i]
-				s.mu.Unlock()
-				s.trace.Log(fmt.Sprintf("match: %q from earlier in the turn", eventType))
-				return event, nil
-			}
-		}
-		s.mu.Unlock()
+	if event, ok := s.claimEarlier(since, wanted); ok {
+		s.trace.Log(fmt.Sprintf("match: %q from earlier in the turn", eventType))
+		return event, nil
 	}
 	for {
 		s.mu.Lock()
@@ -574,6 +565,23 @@ func (s *EventStream) NextEvent(
 		}
 		s.mu.Unlock()
 	}
+}
+
+// claimEarlier claims the first unclaimed event of the turn log, from index
+// since on, that wanted accepts. A negative since searches nothing.
+func (s *EventStream) claimEarlier(since int, wanted func(map[string]any) bool) (map[string]any, bool) {
+	if since < 0 {
+		return nil, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := since; i < len(s.turnLog); i++ {
+		if !s.claimed[i] && wanted(s.turnLog[i]) {
+			s.claimed[i] = true
+			return s.turnLog[i], true
+		}
+	}
+	return nil, false
 }
 
 // DropPendingBotOutput drops the bot's queued output, so a later turn cannot
