@@ -377,6 +377,8 @@ func (s *botFrameSink) answer(ctx context.Context, f *frames.LLMContextFrame) er
 	if f == nil || s.persona == nil || s.persona.HungUp() {
 		return nil
 	}
+	// Noted before the push, so a reply can't finish before it is owed.
+	s.stream.PersonaAsked()
 	return s.PushFrame(ctx, f, processor.Downstream)
 }
 
@@ -494,6 +496,7 @@ func (r *personaTurnRelay) take(f frames.Frame) string {
 // endReplyLocked appends what went out of the reply as a turn, then the
 // end_call event held for it.
 func (r *personaTurnRelay) endReplyLocked() {
+	r.stream.PersonaAnswered()
 	if len(r.spoken) > 0 {
 		r.stream.Append(map[string]any{keyType: EventPersonaTurn, keyText: strings.Join(r.spoken, " ")})
 	}
@@ -1095,6 +1098,15 @@ func (c *Client) HangUp() {
 	}
 }
 
+// CutOffPersona cancels a reply the persona's LLM is still writing, so none of
+// it reaches the bot.
+func (c *Client) CutOffPersona(ctx context.Context) error {
+	if _, owed := c.stream.PersonaAskedAt(); owed {
+		return c.sink.inject(ctx, frames.NewInterruptionFrame())
+	}
+	return nil
+}
+
 // ReportEndCall appends the persona's end_call event once the reply that made
 // the call has gone out.
 func (c *Client) ReportEndCall(event map[string]any) {
@@ -1332,8 +1344,8 @@ func (p *personaStage) Setup(ctx context.Context, s processor.Setup) error {
 // It takes the STT's transcriptions in to build the bot's turn, so the response
 // comes from the aggregated turn text here rather than from a frame at the
 // sink. Transcripts of audio from before an interrupting send never reach it
-// (see botSpeechGate); the stream still holds a turn back until the bot's LLM
-// has answered the send (see EventStream.BotTurnStopped). Its turn hooks give
+// (see botSpeechGate); the stream marks a turn stale until the bot's LLM has
+// answered the send (see EventStream.BotTurnStopped). Its turn hooks give
 // the stream the timing of the bot's replies, and its finished turn is the
 // persona's next user message.
 //

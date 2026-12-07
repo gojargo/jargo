@@ -38,6 +38,7 @@ const (
 	// Wire keys and values shared by the session and transcription messages.
 	keyType          = "type"
 	keyAudio         = "audio"
+	keyInput         = "input"
 	msgSessionUpdate = "session.update"
 	// The pre-roll windows, in seconds: the margin added to the start delay of
 	// the pipeline's voice activity detection, and the window used until that

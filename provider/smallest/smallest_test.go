@@ -398,6 +398,19 @@ func TestBuildMsgBufferDelay(t *testing.T) {
 	}
 }
 
+// With no rate configured, the request asks for the rate the service
+// resolved from the pipeline.
+func TestTheRateFollowsThePipelineByDefault(t *testing.T) {
+	s := newSynthesizer(Config{APIKey: "k"})
+	if s.SampleRate() != 0 {
+		t.Fatalf("SampleRate() = %d, want 0 for the pipeline's rate", s.SampleRate())
+	}
+	s.SetSampleRate(16000)
+	if got := s.buildMsg("hi", ctxID, true)["sample_rate"]; got != 16000 {
+		t.Errorf("sample_rate = %v, want the resolved 16000", got)
+	}
+}
+
 // The request carries what synthesis needs: the voice, the model, the
 // language, the rate and the format.
 func TestBuildMsgCarriesTheSettings(t *testing.T) {
@@ -444,6 +457,21 @@ func TestBuildMsgNumberPronunciationLanguage(t *testing.T) {
 		if got != code {
 			t.Errorf("%s = %v, want %s", key, got, code)
 		}
+	}
+}
+
+// The server's own backoff before the "complete" status applies unless set.
+func TestBuildMsgOmitsCompleteBackoffByDefault(t *testing.T) {
+	if _, present := newSynthesizer(Config{APIKey: "k"}).buildMsg("hi", "", true)["complete_backoff_ms"]; present {
+		t.Error("complete_backoff_ms was sent though not set")
+	}
+}
+
+func TestBuildMsgIncludesCompleteBackoffWhenSet(t *testing.T) {
+	backoff := 500.0
+	got := newSynthesizer(Config{APIKey: "k", CompleteBackoffMs: &backoff}).buildMsg("hi", "", true)["complete_backoff_ms"]
+	if got != 500.0 {
+		t.Errorf("complete_backoff_ms = %v, want 500", got)
 	}
 }
 

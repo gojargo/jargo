@@ -79,7 +79,7 @@ func synth(client *http.Client, opts ...func(*Config)) *synthesizer {
 		APIKey:     "test-key",
 		Model:      defaultModel,
 		Lang:       defaultLang,
-		SampleRate: defaultSampleRate,
+		SampleRate: 24000,
 	}
 	for _, o := range opts {
 		o(&cfg)
@@ -130,8 +130,8 @@ func TestRequestCarriesTheTextAndVoice(t *testing.T) {
 	if c.body["modelId"] != defaultModel {
 		t.Errorf("modelId = %v, want %q", c.body["modelId"], defaultModel)
 	}
-	if c.body["samplingRate"] != float64(defaultSampleRate) {
-		t.Errorf("samplingRate = %v, want %d", c.body["samplingRate"], defaultSampleRate)
+	if c.body["samplingRate"] != float64(24000) {
+		t.Errorf("samplingRate = %v, want 24000", c.body["samplingRate"])
 	}
 	if c.body["lang"] != defaultLang {
 		t.Errorf("lang = %v, want %q", c.body["lang"], defaultLang)
@@ -175,7 +175,7 @@ func TestControlsFollowTheModel(t *testing.T) {
 		c.NoTextNormalization = &b
 	}
 
-	coda := []string{"repetition_penalty", "temperature", "top_p", "timeScaleFactor"}
+	coda := []string{"repetition_penalty", "temperature", "top_p"}
 	mist := []string{
 		"reduceLatency", "pauseBetweenBrackets", "phonemizeBetweenBrackets", "noTextNormalization",
 	}
@@ -185,8 +185,8 @@ func TestControlsFollowTheModel(t *testing.T) {
 		want    []string
 		notWant []string
 	}{
-		{model: "coda", want: coda, notWant: mist},
-		{model: "mistv2", want: mist, notWant: coda},
+		{model: "coda", want: append(coda, "timeScaleFactor"), notWant: mist},
+		{model: "mistv2", want: append(mist, "timeScaleFactor"), notWant: coda},
 	}
 
 	for _, tt := range tests {
@@ -283,11 +283,43 @@ func TestReportsAFailedRequest(t *testing.T) {
 	}
 }
 
-// TestSampleRate checks the rate the emitted frames are stamped with is the one
-// asked of Rime.
+// TestSampleRate checks the services report the rate they were configured
+// with, and, configured with none, ask Rime for the rate the service resolved
+// from the pipeline.
 func TestSampleRate(t *testing.T) {
 	t.Parallel()
-	if got := (&synthesizer{cfg: Config{SampleRate: 16000}}).SampleRate(); got != 16000 {
+	if got := newSynthesizer(Config{SampleRate: 16000}, nil).SampleRate(); got != 16000 {
 		t.Errorf("SampleRate() = %d, want the configured rate", got)
+	}
+
+	h := newSynthesizer(Config{APIKey: "k"}, nil)
+	_, rt := newRealtimeTTS(RealtimeTTSConfig{APIKey: "k"})
+	_, v1, err := newV1TTS(V1TTSConfig{APIKey: "k", Model: "mistv3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.SampleRate() != 0 || rt.SampleRate() != 0 || v1.SampleRate() != 0 {
+		t.Fatalf("SampleRate() = %d, %d and %d, want 0 for the pipeline's rate",
+			h.SampleRate(), rt.SampleRate(), v1.SampleRate())
+	}
+	h.SetSampleRate(16000)
+	rt.SetSampleRate(16000)
+	v1.SetSampleRate(16000)
+	raw, err := h.requestBody("hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatal(err)
+	}
+	if got := body["samplingRate"]; got != float64(16000) {
+		t.Errorf("HTTP samplingRate = %v, want the resolved 16000", got)
+	}
+	if got := rt.wsParams().Get("samplingRate"); got != "16000" {
+		t.Errorf("realtime samplingRate = %q, want the resolved 16000", got)
+	}
+	if got := v1.buildStartRequest("c").GetStart().GetAudioParameters().GetSamplingRate(); got != 16000 {
+		t.Errorf("v1 samplingRate = %d, want the resolved 16000", got)
 	}
 }

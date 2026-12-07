@@ -20,7 +20,7 @@ key := os.Getenv("OPENAI_API_KEY")
 
 stt := chat.NewSTT(chat.STTConfig{APIKey: key, SampleRate: opus.SampleRate})
 llm := chat.NewLLM(chat.LLMConfig{APIKey: key})
-tts := chat.NewTTS(chat.TTSConfig{APIKey: key})
+tts := realtime.NewTTS(realtime.TTSConfig{APIKey: key})
 ```
 
 Any of the three can be swapped for a different provider independently. They are

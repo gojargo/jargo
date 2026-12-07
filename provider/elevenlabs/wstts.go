@@ -69,9 +69,11 @@ type wsProtocol interface {
 type wsTTS struct {
 	proto wsProtocol
 	// name names the endpoint in log lines.
-	name       string
-	apiKey     string
-	sampleRate int
+	name   string
+	apiKey string
+	// OutputRate is the rate asked of ElevenLabs and stamped on the audio: the
+	// configured one, or the pipeline's.
+	tts.OutputRate
 	// wordTimestamps is whether word timings are reported from the alignment.
 	wordTimestamps bool
 
@@ -106,9 +108,6 @@ type wordClock struct {
 // SetAudioContextHost records the host this provider appends its audio to,
 // implementing tts.ContextSynthesizer.
 func (b *wsTTS) SetAudioContextHost(h tts.AudioContextHost) { b.host = h }
-
-// SampleRate reports the requested PCM output rate.
-func (b *wsTTS) SampleRate() int { return b.sampleRate }
 
 // refreshConnectionSettings copies what the connection needs from the settings
 // store. It runs on the frame goroutine, which is where the store is written.

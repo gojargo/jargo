@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/audio/resample"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/google/uuid"
 )
@@ -113,8 +114,8 @@ type CachingTTSConfig struct {
 // For each utterance it emits the cached audio when present, otherwise it runs
 // the wrapped service, caches the audio, and forwards it. The cache stores
 // audio at CacheSampleRate, and the audio is resampled to the service's rate as
-// it plays. The inner service's start and close are forwarded so it works
-// inside the pipeline. Only local and HTTP inner services are supported.
+// it plays. The inner service's setup, start and close are forwarded so it
+// works inside the pipeline. Only local and HTTP inner services are supported.
 type CachingTTSService struct {
 	*tts.Base
 	syn *cachingSynthesizer
@@ -140,7 +141,23 @@ func NewCachingTTSService(inner tts.Synthesizer, cfg CachingTTSConfig) (*Caching
 	if syn.sampleRate == 0 {
 		syn.sampleRate = DefaultSampleRate
 	}
-	return &CachingTTSService{Base: tts.New("CachingTTSService", syn), syn: syn}, nil
+	s := &CachingTTSService{syn: syn}
+	s.Base = tts.New("CachingTTSService", syn, tts.WithSelf(s))
+	return s, nil
+}
+
+// Setup sets up this service and forwards the setup to the inner service: the
+// inner one outputs at its own rate, or the pipeline's. Its rate is resolved
+// before this service's setup starts it.
+func (s *CachingTTSService) Setup(ctx context.Context, setup processor.Setup) error {
+	rate := s.syn.inner.SampleRate()
+	if rate <= 0 {
+		rate = setup.AudioOutSampleRate
+	}
+	if setter, ok := s.syn.inner.(tts.SampleRateSetter); ok {
+		setter.SetSampleRate(rate)
+	}
+	return s.Base.Setup(ctx, setup)
 }
 
 // Inner is the synthesizer the service wraps.

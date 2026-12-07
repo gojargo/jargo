@@ -19,6 +19,8 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/onnxrt"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/provider/kokoro"
 	"github.com/gojargo/jargo/provider/moonshine"
 	"github.com/gojargo/jargo/provider/ollama"
@@ -26,6 +28,7 @@ import (
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/workers"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -737,4 +740,44 @@ eval:
 			t.Fatalf("speech = %+v", user.Speech)
 		}
 	})
+}
+
+// rateTTS records the rate its service resolved for it.
+type rateTTS struct {
+	countingTTS
+	resolved int
+}
+
+func (r *rateTTS) SetSampleRate(rate int) { r.resolved = rate }
+
+// The setup is forwarded to the inner service, which outputs at its own rate
+// or, configured with none, the pipeline's, whatever rate the caching service
+// plays at.
+func TestSetupIsForwardedToTheInnerService(t *testing.T) {
+	ctx := t.Context()
+	inner := &rateTTS{}
+	s := cachingTTS(t, inner, t.TempDir(), 24000)
+	worker := pipeline.NewWorker(pipeline.New(s), pipeline.WorkerConfig{
+		Params: pipeline.Params{AudioOutSampleRate: 16000},
+	})
+	done := make(chan error, 1)
+	go func() { done <- worker.Run(ctx, workers.Params{}) }()
+	worker.StopWhenDone()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if inner.resolved != 16000 {
+		t.Errorf("inner rate = %d, want the pipeline's 16000", inner.resolved)
+	}
+
+	own := &rateTTS{}
+	own.sampleRate = 22050
+	s = cachingTTS(t, own, t.TempDir(), 24000)
+	if err := s.Setup(ctx, processor.Setup{AudioOutSampleRate: 16000}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Cleanup(context.WithoutCancel(ctx)) })
+	if own.resolved != 22050 {
+		t.Errorf("inner rate = %d, want its own 22050", own.resolved)
+	}
 }

@@ -36,14 +36,17 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 	if cfg.Model == "" {
 		cfg.Model = defaultModel
 	}
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultSampleRate
+	syn := &synthesizer{
+		OutputRate: tts.NewOutputRate(cfg.SampleRate),
+		cfg:        cfg, http: awaitio.Client(nil), live: newTTSSettings(cfg),
 	}
-	syn := &synthesizer{cfg: cfg, http: awaitio.Client(nil), live: newTTSSettings(cfg)}
 	return tts.New("FishTTS", syn, opts...)
 }
 
 type synthesizer struct {
+	// OutputRate is the rate asked of Fish and stamped on the audio: the
+	// configured one, or the pipeline's.
+	tts.OutputRate
 	cfg  Config
 	http *http.Client
 	// live is what a caller may change while the pipeline runs, and what every
@@ -51,9 +54,6 @@ type synthesizer struct {
 	// loop, so a request never sees an update half applied.
 	live *TTSSettings
 }
-
-// SampleRate reports the PCM output rate.
-func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // AwaitsIO reports that every request the synthesizer makes goes through an
 // awaiting client, so the service calls it on the session's loop,
@@ -71,7 +71,7 @@ func (s *synthesizer) ExpressionAdapter() expressive.ExpressionAdapter {
 
 // Synthesize requests speech for text and streams the raw PCM downstream.
 func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	emit := ttsstream.PCMYielder(yield, s.SampleRate())
+	emit := ttsstream.PCMYielder(yield, s.Rate())
 	body, err := json.Marshal(s.request(text))
 	if err != nil {
 		return err
@@ -99,7 +99,7 @@ func (s *synthesizer) request(text string) map[string]any {
 	payload := map[string]any{
 		"text":        text,
 		"format":      "pcm",
-		"sample_rate": s.cfg.SampleRate,
+		"sample_rate": s.Rate(),
 		"prosody":     prosody,
 	}
 	putOpt(payload, "reference_id", live.Voice)

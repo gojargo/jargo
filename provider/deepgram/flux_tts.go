@@ -90,8 +90,9 @@ type FluxTTSConfig struct {
 	// "flux-heather-en". It is sent as Deepgram's "model" query parameter, and
 	// is the model the synthesis is reported against.
 	Voice string
-	// SampleRate is the PCM rate requested and emitted downstream; 0 uses 24 kHz.
-	// A non-zero rate must be one of 8000, 16000, 24000, 32000, 44100, 48000.
+	// SampleRate is the PCM rate requested and emitted downstream; 0 uses the
+	// pipeline's output rate. Flux synthesizes at 8000, 16000, 24000, 32000,
+	// 44100 and 48000: a non-zero rate must be one of them.
 	SampleRate int
 	// Speed multiplies the speaking rate, from 0.5 to 1.5 in steps of 0.05. Nil
 	// leaves Flux at its default rate. A change while the pipeline runs is
@@ -134,9 +135,6 @@ func (c FluxTTSConfig) Validate() error {
 func (c FluxTTSConfig) withDefaults() FluxTTSConfig {
 	if c.Voice == "" {
 		c.Voice = defaultFluxVoice
-	}
-	if c.SampleRate == 0 {
-		c.SampleRate = defaultTTSSampleRate
 	}
 	if c.SpeakURL == "" {
 		c.SpeakURL = fluxSpeakURL
@@ -243,7 +241,7 @@ func buildFluxTTS(cfg FluxTTSConfig, opts ...tts.Option) *tts.Base {
 // newFluxTTS builds the service and the synthesizer behind it.
 func newFluxTTS(cfg FluxTTSConfig, opts ...tts.Option) (*tts.Base, *fluxSynth) {
 	cfg = cfg.withDefaults()
-	s := &fluxSynth{cfg: cfg, live: newFluxTTSSettings(cfg)}
+	s := &fluxSynth{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: newFluxTTSSettings(cfg)}
 	b := tts.New("DeepgramFluxTTS", s, opts...)
 	s.base = b
 	// The connection carries one Flux session, whose audio names no turn: it
@@ -260,11 +258,11 @@ func newFluxTTS(cfg FluxTTSConfig, opts ...tts.Option) (*tts.Base, *fluxSynth) {
 // fluxTTSQuery builds the synthesis query string, from the settings as they
 // stand rather than as the service was built: a connection opened after a
 // change to a connection-only setting is where that change takes effect.
-func fluxTTSQuery(cfg FluxTTSConfig, live *FluxTTSSettings) url.Values {
+func fluxTTSQuery(cfg FluxTTSConfig, live *FluxTTSSettings, sampleRate int) url.Values {
 	q := url.Values{}
 	q.Set("model", live.Voice.Or(cfg.Voice))
 	q.Set("encoding", fluxEncoding)
-	q.Set("sample_rate", strconv.Itoa(cfg.SampleRate))
+	q.Set("sample_rate", strconv.Itoa(sampleRate))
 	if v, ok := live.Speed.Value(); ok {
 		q.Set("speed", strconv.FormatFloat(v, 'f', -1, 64))
 	}
@@ -329,6 +327,9 @@ func (m fluxTTSMessage) describe(fallback string) string {
 // playing, so audio the server had already generated for an abandoned turn is
 // dropped.
 type fluxSynth struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg FluxTTSConfig
 	// live is what a caller may change while the pipeline runs. It is seeded
 	// from cfg, and is what every connection is opened with.
@@ -346,9 +347,6 @@ type fluxSynth struct {
 // SetAudioContextHost records the host this provider appends its audio to,
 // implementing tts.ContextSynthesizer.
 func (s *fluxSynth) SetAudioContextHost(h tts.AudioContextHost) { s.host = h }
-
-// SampleRate reports the requested PCM output rate.
-func (s *fluxSynth) SampleRate() int { return s.cfg.SampleRate }
 
 // RequiresTrailingSpace reports that Flux neither inserts nor strips whitespace
 // between the units it is sent, so consecutive sentences would otherwise run
@@ -428,7 +426,7 @@ func (s *fluxSynth) ConnectWebsocket(ctx context.Context) error {
 
 	header := http.Header{}
 	header.Set("Authorization", authToken(s.cfg.APIKey))
-	endpoint := s.cfg.SpeakURL + "?" + fluxTTSQuery(s.cfg, s.live).Encode()
+	endpoint := s.cfg.SpeakURL + "?" + fluxTTSQuery(s.cfg, s.live, s.Rate()).Encode()
 	conn, err := s.ws.Dial(ctx, endpoint, header, fluxTTSReadLimit)
 	if err != nil {
 		s.ws.SetWebsocket(nil)
@@ -448,9 +446,9 @@ func (s *fluxSynth) ConnectWebsocket(ctx context.Context) error {
 // validateSampleRate warns when the rate is one Flux does not synthesize. The
 // connection is still attempted, so Deepgram's own answer is what decides.
 func (s *fluxSynth) validateSampleRate() {
-	if !slices.Contains(fluxTTSSampleRates(), s.cfg.SampleRate) {
+	if !slices.Contains(fluxTTSSampleRates(), s.Rate()) {
 		slog.Warn("deepgram flux tts: sample rate is not supported",
-			"service", s.base.Name(), "sample_rate", s.cfg.SampleRate, "supported", fluxTTSSampleRates())
+			"service", s.base.Name(), "sample_rate", s.Rate(), "supported", fluxTTSSampleRates())
 	}
 }
 
@@ -529,7 +527,7 @@ func (s *fluxSynth) ReceiveMessages(ctx context.Context) error {
 // audio the server had already generated for an abandoned turn is dropped.
 func (s *fluxSynth) handleAudio(pcm []byte) {
 	contextID := s.base.ActiveAudioContextID()
-	f := frames.NewTTSAudioRawFrame(pcm, s.SampleRate(), 1)
+	f := frames.NewTTSAudioRawFrame(pcm, s.Rate(), 1)
 	f.ContextID = contextID
 	s.host.AppendToAudioContext(contextID, f)
 }

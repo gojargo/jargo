@@ -139,13 +139,16 @@ func (c TTSConfig) withTTSDefaults() TTSConfig {
 //
 //nolint:gochecknoglobals // read-only lookup table
 var togetherLanguages = map[language.Language]string{
+	language.German:     "de",
 	language.English:    "en",
 	language.Spanish:    "es",
 	language.French:     "fr",
 	language.Hindi:      "hi",
 	language.Italian:    "it",
 	language.Japanese:   "ja",
+	language.Korean:     "ko",
 	language.Portuguese: "pt",
+	language.Russian:    "ru",
 	language.Chinese:    "zh",
 	language.ChineseHK:  "zh-hk",
 }

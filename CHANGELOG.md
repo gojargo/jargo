@@ -10,6 +10,315 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **An LLM service for Deepgram-hosted models.** `deepgram.NewLLM` runs them
+  (`think-fast` by default) through Deepgram's OpenAI-compatible `/v1/think`
+  endpoint, with tool calling, a `ReasoningEffort` setting, and `MipOptOut`
+  for the Deepgram Model Improvement Program. The endpoint rejects fields it
+  does not take, so the token bounds, `top_p`, the seed, the penalties, a
+  service tier and a context's tool choice are left out with a warning. The
+  Deepgram voice examples use it, and `function-calling-deepgram` shows its
+  tool calls.
+- **An OpenAI TTS service on the Realtime API.** `realtime.NewTTS` speaks
+  text with `gpt-realtime-2.1-mini` by default. Each sentence is sent as an
+  out-of-band response the model reads aloud word for word, with an audio
+  context of its own, so it keeps working after OpenAI shuts down its Speech
+  API models. Its settings (`realtime.TTSSettings`) include the voice
+  (`marin` by default), delivery `Instructions`, `Speed` and `ReasoningEffort`
+  (`minimal` by default, sent only to reasoning models).
+- **Percentages can be read with their trailing zeros.**
+  `text.ExpandPercentages(true)` reads a percentage's fraction one digit at a
+  time, like `text.ExpandNumbers`, so "1.10%" reads "one point one zero
+  percent"; `FormatterOptions.PercentageTrailingZeros` turns it on in the voice
+  formatter. The default is unchanged ("one point one percent").
+
+- **`eval.SessionParams.FunctionCallReportLevel`** asks the bot to report
+  function calls at `rtvi.ReportName` or `rtvi.ReportFull` for a scripted run,
+  or at what the scenario's expectations need if that is more, so
+  `EventsSeen` holds call names and arguments without an expectation asking
+  for them.
+- **`workers.Base.OnJobGroupCreated` and `workers.EventJobGroupCreated`** run
+  when a worker creates a job group, before the group's job requests go out.
+  The group is called off if the hook returns an error or its context ends.
+- **`audio.MixChannels`** mixes 16-bit PCM with interleaved channels down to
+  mono by averaging each frame.
+- **`audio.RepeatChannels`** repeats mono 16-bit PCM across interleaved
+  channels, so every channel carries the same signal.
+- `DictID` on the Sarvam TTS services (`TTSConfig`, `HTTPTTSConfig` and the
+  `dict_id` setting) applies a Sarvam pronunciation dictionary during
+  synthesis.
+- The HeyGen HTTP TTS service takes HeyGen's `apply_text_normalization`,
+  `expressiveness_boost`, `speed`, `pitch_shift`, `pitch_variance` and `seed`
+  controls, in `HTTPTTSConfig` and as settings.
+- `protocol.TurnDetection` for OpenAI Realtime takes `IdleTimeoutMs`, so the
+  model prompts a user who has gone silent for that long.
+- The Smallest TTS service takes `CompleteBackoffMs` (the
+  `complete_backoff_ms` setting), how long the server waits after the last
+  audio chunk before sending the `complete` status that ends its metrics.
+- The xAI streaming TTS service takes the `Replace` pronunciation map (the
+  `replace` setting), sent once per connection as a session update, as the
+  HTTP service already did.
+- A TTS service configured with no sample rate puts its audio out at the
+  pipeline's output rate, resolved when the pipeline is set up and logged with
+  where it came from. `tts.Base.SampleRate` reads it; a provider that needs it
+  implements `tts.SampleRateSetter`, or embeds `tts.OutputRate`, to be told it.
+
+### Changed
+
+- **Breaking:** `text.ExpandPercentages` returns the transform, like
+  `text.ExpandNumbers`, and takes the `readTrailingZeros` option. Use
+  `text.ExpandPercentages(false)` where `text.ExpandPercentages` was passed.
+- **Breaking:** an audio filter that fails no longer stops the transport's
+  setup or keeps being called. When `AudioInFilter` or `AudioOutFilter`
+  returns an error from `Start` or `Filter`, the transport pushes a non-fatal
+  `ErrorFrame` (category `errclass.Unknown`, so the transport stays usable)
+  and passes audio through unfiltered for the rest of the session. A filter
+  that failed to start is still stopped at cleanup, and filter control frames
+  travel on past a transport whose filter was dropped.
+- The RTVI 2.4.0 specification says `user-audio-level` and `bot-audio-level`
+  carry levels the server measures in its pipeline, not the ones a client's
+  transport measures on the device, and its README tells a client how to name
+  each so an app can tell them apart.
+- The Gemini services send `gemini-4-carbon`, `gemini-4-hydrogen` and
+  `gemini-4-neon` the lowest thinking level Google documents for them, `low`,
+  as they already do for `gemini-4-argon`.
+- The OpenAI Responses services send `reasoning.effort` `low`, the lowest
+  effort OpenAI documents, for `gpt-6.2-astra` and `gpt-6.2-sol`.
+- The Rime HTTP and WebSocket TTS services send `TimeScaleFactor` for every
+  model, so a mistv3 request can use the speed control Rime documents for it.
+- The Together TTS service resolves German, Korean and Russian to verified
+  Together language codes, the languages Qwen3-TTS adds.
+- The Novita LLM service defaults to `deepseek/deepseek-v4.1-flash`, since
+  Novita no longer serves `moonshotai/kimi-k2.5`, and the Novita
+  function-calling example uses that default.
+- The SambaNova LLM service defaults to `gemma-4-31B-it`, since SambaNova
+  retired `Meta-Llama-3.3-70B-Instruct`.
+- The ElevenLabs examples no longer fall back to the Alice and Roger voices,
+  which ElevenLabs retires on December 31, 2026 and which accounts created
+  after March 2026 cannot use. They use Alicia and Darian, ElevenLabs' listed
+  replacements.
+- **Breaking:** the NVIDIA segmented STT service defaults to NVIDIA's hosted
+  multilingual Parakeet ASR (`parakeet-1.1b-rnnt-multilingual` and its
+  function id) when neither `Model` nor `FunctionID` is set, as NVIDIA retired
+  the hosted `canary-1b-asr` API on 2026-11-23. It used to send neither, which
+  the hosted endpoint refuses. A local NIM that relied on the server choosing
+  its model sets `Model`.
+- The ElevenLabs realtime STT service accepts a `SilenceThresholdSecs` down to
+  0.192 seconds, the minimum ElevenLabs documents, where it refused anything
+  under 0.3. `NoVerbatim` on the batch service is documented for
+  `scribe_v2_medical` and `scribe_v3` as well as `scribe_v2`.
+- **Breaking:** the NVIDIA streaming STT service defaults to NVIDIA's hosted
+  Nemotron streaming ASR (`nemotron-asr-streaming` and its function id) when
+  neither `Model` nor `FunctionID` is set. It used to send neither, which the
+  hosted endpoint refuses. A local NIM that relied on the server choosing its
+  model sets `Model`.
+- **Breaking:** TTS services configured with no `SampleRate` put their audio out
+  at the pipeline's output rate instead of a rate of their own, and ask the
+  provider for it: Fish, AssemblyAI, Async, Amazon Polly (any rate is accepted,
+  Polly asked for 8 or 16 kHz and its audio resampled), Azure (both services),
+  Bland (both services), Cartesia (both services), Deepgram (Aura, Aura
+  WebSocket, Flux and Flux HTTP), ElevenLabs (HTTP, realtime and dialogue),
+  Google (Cloud Text-to-Speech over REST and streaming, and Gemini TTS, whose
+  warning about a rate other than 24 kHz on Cloud Text-to-Speech now names the
+  rate the service resolved), Groq (which gains SampleRate; Groq's 48 kHz audio
+  is resampled to it), HeyGen (both services), Inworld (both services), Kokoro
+  (the model's 24 kHz audio is resampled), Kyutai and Pocket TTS, Piper (local
+  and HTTP; the voice is resampled), Plivo (both services), MiniMax, Mistral
+  (which gains SampleRate; Mistral's 24 kHz audio is resampled to it), NVIDIA
+  Riva, OpenAI Speech and the OpenAI-compatible services built on it, such as
+  Kokoro over HTTP (which gain SampleRate; the audio is stamped with the
+  service's rate and a rate other than 24 kHz is warned about), Rime (HTTP,
+  realtime and v1 WebSocket), Soniox (a rate Soniox does not support is warned
+  about), Smallest, Speechify (the output format is picked when the service is
+  set up), xAI Grok (both services), Zoom AI.
+
+### Fixed
+
+- **Gemini Live on a 2.5 model no longer fails with a 1007 error on the first
+  spoken turn after text input.** A session seeded without being asked to
+  answer completes its first turn on the user's first input, and text input
+  now counts: the explicit completion sent when the user stops speaking would
+  race with their audio.
+- **AssemblyAI TTS no longer goes silent after an interruption when the server
+  skips flush IDs after a `Cancel`.** Audio and `FlushDone` frames are dropped
+  until each `Cancel` is acknowledged, and the requests sent since take their
+  IDs from the server's first `Audio` or `FlushDone` after it.
+- **An MCP tool whose schema has `$defs` reaches the model whole.** Only a
+  tool's properties and required arguments are advertised, so its `$defs`
+  were dropped and each `$ref` into them pointed at nothing, which Gemini
+  rejects. The definitions are now inlined; where a definition refers to
+  itself any value is accepted, with a warning, and a tool whose inlined schema
+  would exceed 100,000 objects and arrays is skipped. A tool that fails to read
+  is now logged rather than skipped silently.
+- **An MCP tool's output filter owns the output of a successful call.** A
+  filter returning the empty string used to be replaced with `Sorry, could not
+  call the MCP tool`; its output now reaches the model as is. A failed call
+  reports its error whatever the filter would make of it, and a filter that
+  panics still reads as the stock line. Both lines now spell `MCP` in capitals.
+- **A segmented STT service drops the audio it receives while muted.** It
+  used to keep buffering through an `STTMuteFrame`, so a turn spoken entirely
+  while muted was still transcribed. Muting outside a segment also drops the
+  audio kept from before speech, a turn left with no audio is not sent as its
+  trailing silence alone, and the transcript before it stays finalized.
+  `audio.SpeechSegmentBuffer` gains `Speaking`.
+- **Cartesia TTS records Thai as it was written.** Cartesia timestamps Thai one
+  character at a time, as it does Chinese and Japanese, so each vowel, tone
+  mark and punctuation mark now joins the character before it, and the
+  transcript and word frames keep the spaces between phrases instead of
+  reading one character per word (`ส วั ส ดี`).
+- **A TTS request slower than the stop-frame timeout no longer ends its
+  context.** While a provider request is still running, its audio context does
+  not go quiet, so a slow first audio (a local model synthesizing a long
+  sentence) is no longer reported as a context with no audio, its
+  `TTSStoppedFrame` no longer goes out ahead of the audio, and its text reaches
+  the conversation.
+- **A TTS service streaming tokens reports the usage of interrupted and
+  canceled text.** The text streamed so far is reported when an interruption
+  or a `CancelFrame` arrives, once, instead of being dropped.
+- **A job's `Timeout` is no longer counted twice.** It covers the wait for
+  the workers to be ready and the job together, so the job gets what is left
+  of it. A job group no longer stays open when its requester is canceled while
+  the job request is being sent.
+- **A slow persona LLM no longer fails a simulation as silence.** Waiting on
+  the persona's reply does not count toward `max_silence_s:`; the reply gets
+  `eval.PersonaReplyTimeout` (60 s), and a reply that never comes ends the run
+  as a harness error.
+- **A simulation no longer sends the bot a persona reply after the run
+  ended.** A reply the persona's LLM is still writing when the run ends is cut
+  off.
+- **A simulation judges what the bot said before an interruption cut it
+  short.** A spoken turn that ends before the bot's reply to the latest send or
+  interruption began is now kept as a `response` marked `"stale": true`
+  instead of being dropped: no expectation matches it, but the persona heard
+  it, so the judge sees it, and a closing turn cut short waits for the reply
+  the bot starts over.
+- **A simulation's `max_duration_s:` and `max_silence_s:` must be finite.**
+  `.nan`, `.inf` and `-.inf` are rejected when the file is loaded instead of
+  running with no cap.
+- **`audiobuffer.Processor` downmixes stereo bot audio before recording.**
+  Multi-channel output audio is mixed down to mono before it is resampled and
+  written to the bot track, as user audio already is.
+- **`audiobuffer.Processor` downmixes stereo user audio before recording.**
+  A multi-channel input frame was written to the mono user track as is,
+  doubling its length and distorting the recording; it is now mixed down to
+  mono with the new `audio.MixChannels` first. `onset.Detect` downmixes
+  through the same function.
+- **`text.ExpandUnits` reads a lowercase scale letter after a degree sign.**
+  "25°c" and "72 °f" read "25 degrees Celsius" and "72 degrees Fahrenheit";
+  "25°celsius" is left alone.
+- **`text.ExpandUnits` reads a rate with spaces around the slash.** "100 km /
+  h" reads "100 kilometers per hour", like "100 km/h".
+- **`text.ExpandUnits` expands `lbs`:** "10 lbs" reads "10 pounds".
+- **`text.ExpandUnits` reads plural and bare time abbreviations:** "20 kgs",
+  "5kms", "5 mins", "30 secs" and "5 hrs", and "30 sec", "5 min" and "2 hr",
+  read as their spoken forms.
+- **`text.ExpandUnits` reads the dash of a range and a leading minus sign.**
+  "5-10km" reads "5 to 10 kilometers", "20-25°C" "20 to 25 degrees Celsius",
+  and "-5°C" "minus 5 degrees Celsius". A "+/-" tolerance is left alone.
+- **`text.StripMarkdown` strips Markdown inside a blockquote.** A list bullet,
+  header or rule after a `>` marker is removed (`"> - item"` became
+  `"- item"`), and so is every marker of a nested quote (`"> > text"`).
+- **Sentence splitting resolves BCP 47 language codes.** The internal
+  segmenter matches codes case-insensitively, accepts `_` for `-`, ignores
+  surrounding whitespace and drops subtags one at a time ("de-CH-1996" uses
+  the German rules) before falling back to English.
+- **Turkish sentence splitting.** Turkish has its own rules instead of the
+  English fallback: an ordinal ("3. taksit", "15. yüzyıl") and abbreviations
+  such as "Cad.", "No.", "Prof." and "Doç." no longer end a sentence, and a
+  word starting with a Turkish lowercase letter continues one.
+- **Sentence splitting reads a name initial before Unicode whitespace.** A
+  single capital before a non-breaking or other multibyte space and a period
+  ("S\u00a0.") is checked as a name initial on the right word.
+- **Sentence splitting knows more title, rank and saint abbreviations** in
+  French, German, Spanish, Italian and Portuguese, and Polish `r.` and
+  `godz.`, so they no longer end a sentence.
+- **Spanish and German ordinal indicators no longer end a sentence:** "1.º" and
+  "2.ª" stay with their sentence.
+- **A month name followed by punctuation still continues a sentence** after a
+  date abbreviation, as in German "am 3. März, ...".
+- **An emphasis closer stays with its sentence.** When an emphasized span ends
+  in sentence punctuation, as in `**Great question!** Let me explain.`,
+  `text.MatchEndOfSentence` and the sentence aggregators keep the closing
+  `**` (or `*`, `_`, `__`) with the sentence instead of sending it to the TTS
+  at the start of the next one, so the assistant context keeps the span as
+  written.
+- **`text.StripMarkdown` removes the closing hashes of an ATX heading.** "##
+  Title ##" reads "Title"; the heading text and line breaks are kept, and
+  "#hashtag" or "C#" are left alone.
+- **`text.StripMarkdown` keeps a backslash-escaped character as text.**
+  `\_`, `\#` and `\[` lose their backslash and are no longer read as
+  markup, so "my\_var\_name" reads "my_var_name".
+- **A pronunciation matches a word written with a dotted or dotless I.**
+  `text.NewPronunciationTransform` matches "İris" and "ıris" with a
+  pronunciation for "iris", as it already did "ſun" and the Kelvin sign.
+- **`text.ExpandNumbers` leaves a dotted number sequence whole.** A version
+  or an IP address ("1.2.3", "192.168.1.1") is no longer read as a decimal
+  followed by the rest ("one point two.three").
+- **`text.ExpandNumbers` leaves clock times and ratios whole.** "9:05" and
+  "3:1" are no longer read as two numbers ("nine:five").
+- **`text.ExpandNumbers` reads Indian lakh/crore digit grouping as one
+  number:** "1,00,000" reads "one hundred thousand" instead of "one,zero".
+- **A decimal written without its leading zero is read as one.**
+  `text.ExpandNumbers`, `text.ExpandPercentages` and `text.ExpandUnits` read
+  ".5" as "zero point five", ".5%" as "zero point five percent" and ".1km" as
+  "0.1 kilometers".
+- **`text.ExpandNumbers` reads a number written with thousand separators as
+  words, whatever the digit cutoff.** "5,000 people" reads "five thousand
+  people" instead of "5 0 0 0 people"; "5000" is still read digit by digit
+  above the cutoff.
+- **`text.ExpandCurrency` reads Indian lakh/crore digit grouping as one
+  amount:** "₹1,00,000" reads "one hundred thousand rupees".
+- **`text.ExpandCurrency` reads an amount below one cent as a decimal.**
+  "$0.0085" reads "zero point zero zero eight five dollars" instead of "zero
+  dollars", and "$1.005" no longer drops its remainder.
+- **`text.ExpandCurrency` reads lakh and crore scale words.** "₹1.5 crore"
+  reads "one point five crore rupees", "₹2 lakh crore" "two lakh crore
+  rupees" (scale words stack), and "₹5 lakhs" "five lakh rupees"; `cr` is
+  read as crore.
+- **`text.ExpandCurrency` reads an amount written without its leading zero.**
+  "$.99" reads like "$0.99".
+- **`text.ExpandCurrency` reads the dash of a price range as "to".** "$10-$20"
+  and "$150 - $200" read "ten dollars to twenty dollars" and "one hundred and
+  fifty dollars to two hundred dollars"; "$10 -$5" keeps its minus sign.
+- **`text.ExpandCurrency` reads a range that writes the symbol once.**
+  "$10-20" reads "ten dollars to twenty dollars", and a scale written on the
+  last amount applies to both: "$20-30 million" reads "twenty million dollars
+  to thirty million dollars". A second number that is not a price ("$10-20%",
+  "$50-3-day pass", "$99-12 month plan") is left as written.
+- **`text.ExpandCurrency` reads the `Rs` code as rupees.** "Rs 500", "Rs.
+  500" and "Rs.500" read "five hundred rupees"; the code is case-sensitive and
+  must start a word, so "RS232" and "Mrs 500" are left alone.
+- The Gladia STT service sends Burmese, in both of its forms, as `my`, the code
+  Gladia accepts; `mymr` was rejected when the session was initialized. It now
+  resolves languages through the ones Gladia was verified against, and reports
+  a language outside them before sending its base code.
+- The Sarvam WebSocket and HTTP TTS services send pitch, loudness and
+  temperature on both `bulbul:v3` and `bulbul:v4-flash`, which Sarvam documents
+  as supporting all four voice controls; each model used to drop some of them.
+- The Together STT service resamples its input audio to the 16 kHz Together's
+  transcription endpoint takes, so a pipeline running at another rate
+  transcribes correctly.
+- The Ollama LLM service's `RunInference` limits the reply to the
+  `MaxTokens` it is given. Ollama ignores `max_completion_tokens`, so the cap
+  is sent as `max_tokens` and `max_completion_tokens` is left off.
+- The Kyutai TTS service stamps its audio with the 24 kHz moshi synthesizes at.
+  It stamped it with the configured rate, so a rate other than 24 kHz played at
+  the wrong speed.
+- The eval `CachingTTSService` forwards its setup to the service it wraps, so
+  a wrapped service configured with no sample rate outputs at the pipeline's
+  rate. A `UserTTS` in `eval.Options` with no sample rate streams the user's
+  audio at `eval.DefaultSampleRate` (16 kHz).
+
+### Deprecated
+
+- `chat.NewTTS` and `chat.TTSService`, the OpenAI Speech API service. Use
+  `realtime.NewTTS` instead. OpenAI shuts down every model the Speech API
+  serves (`gpt-4o-mini-tts`, `tts-1` and `tts-1-hd`) on January 6, 2027,
+  after which the service can no longer synthesize speech; it will be removed
+  in the first release after that date. `chat.NewCompatTTS`, for
+  OpenAI-compatible servers, stays.
+
 ## [1.4.0] - 2026-12-06
 
 ### Added

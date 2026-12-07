@@ -6,6 +6,7 @@ package audiobuffer
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"sync"
 	"testing"
 	"time"
@@ -92,6 +93,15 @@ func send(t *testing.T, p *Processor, f frames.Frame) {
 	}
 }
 
+// pcm16 builds little-endian 16-bit PCM from samples.
+func pcm16(samples ...int16) []byte {
+	b := make([]byte, 2*len(samples))
+	for i, v := range samples {
+		binary.LittleEndian.PutUint16(b[2*i:], uint16(v))
+	}
+	return b
+}
+
 func userAudio(t *testing.T, p *Processor, pcm []byte) {
 	t.Helper()
 	send(t, p, frames.NewInputAudioRawFrame(pcm, testRate, 1))
@@ -160,6 +170,33 @@ func TestFlushBotAudioPadsUserTrack(t *testing.T) {
 	if !bytes.Equal(got.merged[0:2], []byte{0, 0}) || !bytes.Equal(got.merged[2:4], bot[0:2]) ||
 		!bytes.Equal(got.merged[4:6], []byte{0, 0}) || !bytes.Equal(got.merged[6:8], bot[2:4]) {
 		t.Fatalf("merged = %x, want silence on the left and the bot on the right", got.merged)
+	}
+}
+
+// Stereo input is recorded as one mono sample per source frame.
+func TestStereoUserAudioIsDownmixedBeforeRecording(t *testing.T) {
+	got := &capture{}
+	p := newProc(t, Config{BufferSize: 4}, got, true)
+
+	send(t, p, frames.NewInputAudioRawFrame(pcm16(1000, 3000, -1000, 1000), testRate, 2))
+
+	if gotUser, _ := got.tracks(); !bytes.Equal(gotUser, pcm16(2000, 0)) {
+		t.Fatalf("user track = %x, want %x", gotUser, pcm16(2000, 0))
+	}
+}
+
+// Stereo bot audio occupies one sample per frame on the right track.
+func TestStereoBotAudioIsDownmixedBeforeRecording(t *testing.T) {
+	got := &capture{}
+	p := newProc(t, Config{BufferSize: 4}, got, true)
+
+	send(t, p, frames.NewOutputAudioRawFrame(pcm16(1000, 3000, -4000, 1000), testRate, 2))
+
+	got.mu.Lock()
+	defer got.mu.Unlock()
+	if want := pcm16(0, 2000, 0, -1500); !bytes.Equal(got.merged, want) || got.rate != testRate || got.channels != 2 {
+		t.Fatalf("recorded %x at %d Hz on %d channels, want %x at %d Hz on 2",
+			got.merged, got.rate, got.channels, want, testRate)
 	}
 }
 

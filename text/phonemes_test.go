@@ -137,3 +137,26 @@ func TestStressBeforeComposedAndDecomposedNasalVowels(t *testing.T) {
 		t.Errorf("got %q, want the stress on the nasal vowel", got)
 	}
 }
+
+// A word matched in another case, including letters Python's case-insensitive
+// matching pairs with a plain one ("İ", "ı", "ſ", the Kelvin sign), keeps the
+// pronunciation it matched.
+func TestPronunciationCaseInsensitiveMatchesKeepTheirIPA(t *testing.T) {
+	tr := text.NewPronunciationTransform(
+		map[string]string{"iris": "aɪrɪs", "sun": "sʌn", "kelvin": "kɛlvɪn"},
+		func(word, ipa string) (string, bool) { return "<" + ipa + ">" + word + "</" + ipa + ">", true },
+		"",
+	)
+	for _, word := range []string{"iris", "IRIS", "İris", "ıris", "sun", "ſun", "Kelvin", "\u212aelvin"} {
+		ipa := "aɪrɪs"
+		switch word {
+		case "sun", "ſun":
+			ipa = "sʌn"
+		case "Kelvin", "\u212aelvin":
+			ipa = "kɛlvɪn"
+		}
+		if got, want := tr.Apply(word), "<"+ipa+">"+word+"</"+ipa+">"; got != want {
+			t.Errorf("Apply(%q) = %q, want %q", word, got, want)
+		}
+	}
+}

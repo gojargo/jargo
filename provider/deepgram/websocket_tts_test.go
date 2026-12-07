@@ -356,7 +356,7 @@ func TestWebsocketTTSDefaults(t *testing.T) {
 	t.Parallel()
 	cfg := WebsocketTTSConfig{APIKey: "k"}.withDefaults()
 	if cfg.Voice != "aura-2-helena-en" || cfg.BaseURL != "wss://api.deepgram.com" ||
-		cfg.SampleRate != defaultTTSSampleRate || cfg.Encoding != "linear16" {
+		cfg.SampleRate != 0 || cfg.Encoding != "linear16" {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	svc, s := newWebsocketTTS(WebsocketTTSConfig{APIKey: "k"})
@@ -368,6 +368,10 @@ func TestWebsocketTTSDefaults(t *testing.T) {
 	}
 	if !s.RequiresTrailingSpace() {
 		t.Error("the service does not ask for a trailing space")
+	}
+	s.SetSampleRate(16000)
+	if got := websocketTTSQuery(s.cfg, s.live, s.Rate()).Get("sample_rate"); got != "16000" {
+		t.Errorf("sample_rate = %q, want the resolved 16000", got)
 	}
 }
 
@@ -616,4 +620,21 @@ func mapsEqual(a, b url.Values) bool {
 		}
 	}
 	return true
+}
+
+// With no rate configured, the connection asks Aura for the rate the service
+// resolved from the pipeline.
+func TestWebsocketTTSConnectsAtTheResolvedRateByDefault(t *testing.T) {
+	t.Parallel()
+	server, baseURL := newAuraServer(t, auraServerOptions{})
+	cfg := auraTestConfig(baseURL)
+	cfg.SampleRate = 0
+	_, s := newWebsocketTTS(cfg)
+	s.SetSampleRate(16000)
+	s.Connect(t.Context())
+	t.Cleanup(func() { s.Disconnect(context.Background()) })
+
+	if got := server.lastQuery(t).Get("sample_rate"); got != "16000" {
+		t.Errorf("sample_rate = %q, want the resolved 16000", got)
+	}
 }

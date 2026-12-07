@@ -2,6 +2,7 @@ package tts_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -95,6 +96,58 @@ func TestTTSUsageStreamingTokensIsReportedOncePerReply(t *testing.T) {
 		got := usageOf(t, svc, false, true, "Hello", " there", ".")
 		if len(got) != 1 || got[0] != len("Hello there.") {
 			t.Errorf("usage = %v, want [%d]: the whole reply, once", got, len("Hello there."))
+		}
+	})
+}
+
+const usageGreeting = "Thanks for calling. How can I help?"
+
+// reportedCharacters sends steps (frames, and durations to wait) to a service
+// streaming tokens and reporting usage as providers do, and returns the
+// character counts it reported.
+func reportedCharacters(t *testing.T, steps ...any) []int {
+	t.Helper()
+	svc := tts.New("FakeTTS", &usageSynth{})
+	svc.SetTextAggregator(ttstext.NewTokenAggregator())
+	w, r, stop := runRecorded(t, svc, false, true)
+	for _, step := range steps {
+		switch s := step.(type) {
+		case time.Duration:
+			time.Sleep(s)
+		case frames.Frame:
+			w.QueueFrame(s)
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	stop()
+	got, _ := metricsArrived[frames.TTSUsageMetricsData](r)
+	counts := make([]int, 0, len(got))
+	for _, u := range got {
+		counts = append(counts, u.Value)
+	}
+	return counts
+}
+
+func TestTTSUsageOfInterruptedTextIsReportedOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		got := reportedCharacters(t,
+			frames.NewTTSSpeakFrame(usageGreeting), 100*time.Millisecond,
+			frames.NewInterruptionFrame(), 100*time.Millisecond,
+			frames.NewLLMFullResponseStartFrame(), frames.NewLLMTextFrame("Sure, "), 100*time.Millisecond,
+			frames.NewInterruptionFrame(), 100*time.Millisecond,
+			frames.NewCancelFrame())
+		if want := []int{len(usageGreeting), len("Sure, ")}; !slices.Equal(got, want) {
+			t.Errorf("usage = %v, want %v", got, want)
+		}
+	})
+}
+
+func TestTTSUsageOfCanceledTextIsReported(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		got := reportedCharacters(t,
+			frames.NewTTSSpeakFrame(usageGreeting), 100*time.Millisecond, frames.NewCancelFrame())
+		if want := []int{len(usageGreeting)}; !slices.Equal(got, want) {
+			t.Errorf("usage = %v, want %v", got, want)
 		}
 	})
 }

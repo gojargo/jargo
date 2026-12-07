@@ -68,7 +68,7 @@ func (b *Base) pushTrailingSilence(ctx context.Context, interruptible bool) erro
 	if !o.Enabled {
 		return nil
 	}
-	rate := b.syn.SampleRate()
+	rate := b.SampleRate()
 	if rate <= 0 {
 		return nil
 	}

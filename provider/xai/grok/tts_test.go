@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -66,6 +67,27 @@ func TestXAILanguage(t *testing.T) {
 		if got := xaiLanguage(c.in); got != c.want {
 			t.Errorf("xaiLanguage(%q) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+// TestTheRatesFollowThePipelineByDefault checks both transports, configured
+// with no rate, ask xAI for the rate the service resolved from the pipeline.
+func TestTheRatesFollowThePipelineByDefault(t *testing.T) {
+	_, ws := newTTS(TTSConfig{APIKey: "k"})
+	batch := newHTTPTTSSynthesizer(applyTTSDefaults(TTSConfig{APIKey: "k"}, defaultTTSHTTPURL), nil)
+	if ws.SampleRate() != 0 || batch.SampleRate() != 0 {
+		t.Fatalf("SampleRate() = %d and %d, want 0 for the pipeline's rate", ws.SampleRate(), batch.SampleRate())
+	}
+	ws.SetSampleRate(16000)
+	ws.mu.Lock()
+	endpoint := ws.endpoint
+	ws.mu.Unlock()
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := u.Query().Get("sample_rate"); got != "16000" {
+		t.Errorf("session URL %s, want the resolved sample_rate 16000", endpoint)
 	}
 }
 
@@ -176,6 +198,7 @@ func TestHTTPTTSSynthesize(t *testing.T) {
 		Language: language.English,
 		Speed:    &speed,
 	}, defaultTTSHTTPURL), srv.Client())
+	s.SetSampleRate(16000) // as the base does when the service is set up
 
 	var pcm []byte
 	if err := runPCM(s, context.Background(), "hello", func(chunk []byte) error {
@@ -197,8 +220,8 @@ func TestHTTPTTSSynthesize(t *testing.T) {
 	if got.Text != "hello" || got.VoiceID != defaultVoice || got.Language != "en" {
 		t.Errorf("request = %+v, want the text, default voice and language", got)
 	}
-	if got.Format.Codec != ttsCodec || got.Format.SampleRate != defaultTTSSampleRate {
-		t.Errorf("output_format = %+v, want raw PCM at the default rate", got.Format)
+	if got.Format.Codec != ttsCodec || got.Format.SampleRate != 16000 {
+		t.Errorf("output_format = %+v, want raw PCM at the resolved 16000", got.Format)
 	}
 	if got.Speed == nil || *got.Speed != speed {
 		t.Errorf("speed = %v, want %v", got.Speed, speed)

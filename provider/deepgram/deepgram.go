@@ -96,9 +96,6 @@ func deriveDeepgramURLs(baseURL string) (wsURL, httpURL string) {
 // The following symbols are shared by the Flux STT and TTS streams (flux.go and
 // flux_tts.go); each modality file holds only its own logic.
 const (
-	// defaultTTSSampleRate is the default PCM rate for Deepgram's TTS services
-	// (Aura and Flux TTS).
-	defaultTTSSampleRate = 24000
 	// fluxEncoding is the sole audio encoding the Flux STT and TTS streams use:
 	// signed little-endian 16-bit PCM.
 	fluxEncoding = "linear16"

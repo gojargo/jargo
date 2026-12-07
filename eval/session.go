@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/event"
+	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/tasks"
 )
 
@@ -58,6 +59,9 @@ const EventProgress = "on_progress"
 // errAudioSupportCheck is an AudioSupportCheck of no known value.
 var errAudioSupportCheck = errors.New("eval: audio_support_check must be off or when_advertised")
 
+// errFunctionCallReportLevel is a FunctionCallReportLevel of no known value.
+var errFunctionCallReportLevel = errors.New("eval: function_call_report_level must be name or full")
+
 // SessionParams is how a run behaves, whichever kind of scenario it is:
 // timeouts, recording, caching, teardown.
 //
@@ -91,6 +95,14 @@ type SessionParams struct {
 	// audio_unsupported); a bot that reports nothing runs unchecked. "" is
 	// AudioSupportCheckOff.
 	AudioSupportCheck string
+	// FunctionCallReportLevel is, for scripted scenarios only, the level the
+	// bot reports function calls at, rtvi.ReportName or rtvi.ReportFull, or
+	// what the scenario's expectations need if that is more. ReportName
+	// records call names in EventsSeen; ReportFull adds their arguments (the
+	// bot also sends results, which EventsSeen leaves out). "" asks only for
+	// what the expectations need. The level applies to all of the bot's
+	// functions, replacing the levels the bot set.
+	FunctionCallReportLevel rtvi.FunctionCallReportLevel
 }
 
 // withDefaults is the params with every zero value replaced by its default.
@@ -120,6 +132,11 @@ func (p SessionParams) validate() error {
 	case "", AudioSupportCheckOff, AudioSupportCheckWhenAdvertised:
 	default:
 		return fmt.Errorf("%w, not %q", errAudioSupportCheck, p.AudioSupportCheck)
+	}
+	switch p.FunctionCallReportLevel {
+	case "", rtvi.ReportName, rtvi.ReportFull:
+	default:
+		return fmt.Errorf("%w, not %q", errFunctionCallReportLevel, p.FunctionCallReportLevel)
 	}
 	return nil
 }

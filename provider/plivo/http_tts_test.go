@@ -202,3 +202,33 @@ func itoa(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
 }
+
+// With no rate configured, both services ask Plivo for the pipeline's output
+// rate.
+func TestTheRatesFollowThePipelineByDefault(t *testing.T) {
+	t.Parallel()
+	params := pipeline.Params{AudioOutSampleRate: 16000}
+
+	fake := &fakeBatch{}
+	httpSvc := newTestHTTPTTS(fake, HTTPTTSConfig{})
+	run(t, params, httpSvc.Base, []frames.Frame{frames.NewTTSSpeakFrame("Hello.")})
+	if len(fake.requests) != 1 {
+		t.Fatalf("%d requests", len(fake.requests))
+	}
+	format, _ := fake.requests[0].body["output_format"].(map[string]any)
+	if !jsonEqual(format["sample_rate"], 16000) {
+		t.Errorf("HTTP sample_rate = %v, want the pipeline's 16000", format["sample_rate"])
+	}
+
+	p := newFakePlivo(t)
+	wsSvc, _ := newTestTTS(p, TTSConfig{})
+	run(t, params, wsSvc, llmResponse(true, "Hello."))
+	sent := p.sentMessages()
+	if len(sent) == 0 {
+		t.Fatal("nothing was sent")
+	}
+	format, _ = sent[0]["output_format"].(map[string]any)
+	if !jsonEqual(format["sample_rate"], 16000) {
+		t.Errorf("WebSocket sample_rate = %v, want the pipeline's 16000", format["sample_rate"])
+	}
+}

@@ -592,26 +592,36 @@ func TestAnInterruptionCountsAsTheBotGoingQuiet(t *testing.T) {
 	})
 }
 
-// texts takes every queued event's text.
-func texts(s *EventStream) []string {
-	var out []string
-	for _, event := range queued(s) {
-		text, _ := event["text"].(string)
-		out = append(out, text)
-	}
-	return out
-}
-
 // The bot's finished spoken turn is the reply only once its LLM has answered the
 // input.
 func TestBotTurn(t *testing.T) {
+	// responses are the responses an expectation can match, in order.
+	responses := func(t *testing.T, s *EventStream) []string {
+		t.Helper()
+		var out []string
+		for {
+			event, err := s.NextEvent(t.Context(), EventResponse, time.Now().Add(10*time.Millisecond), FromNow, nil)
+			if err != nil {
+				return out
+			}
+			text, _ := event["text"].(string)
+			out = append(out, text)
+		}
+	}
+	bot := func(t *testing.T, s *EventStream, msgTypes ...string) {
+		t.Helper()
+		for _, msgType := range msgTypes {
+			s.RTVIMessageToEvent(rawMessage(t, msgType, nil))
+		}
+	}
+
 	t.Run("a turn after the input and the LLM restarting is the reply", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			s := newStream(true)
 			s.InputSent()
 			s.RTVIMessageToEvent(rawMessage(t, rtvi.TypeBotLLMStarted, nil)) // the bot's new response
 			s.BotTurnStopped("Tokyo.")
-			if got := texts(s); !reflect.DeepEqual(got, []string{"Tokyo."}) {
+			if got := responses(t, s); !reflect.DeepEqual(got, []string{"Tokyo."}) {
 				t.Fatalf("responses = %v", got)
 			}
 		})
@@ -621,7 +631,7 @@ func TestBotTurn(t *testing.T) {
 			s := newStream(true)
 			s.InputSent()
 			s.BotTurnStopped("straggler")
-			if got := texts(s); len(got) != 0 {
+			if got := responses(t, s); len(got) != 0 {
 				t.Fatalf("responses = %v, want none", got)
 			}
 		})
@@ -630,7 +640,7 @@ func TestBotTurn(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			s := newStream(true)
 			s.BotTurnStopped("Hello there!")
-			if got := texts(s); !reflect.DeepEqual(got, []string{"Hello there!"}) {
+			if got := responses(t, s); !reflect.DeepEqual(got, []string{"Hello there!"}) {
 				t.Fatalf("responses = %v", got)
 			}
 		})
@@ -639,8 +649,45 @@ func TestBotTurn(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			s := newStream(true)
 			s.BotTurnStopped("")
-			if got := texts(s); len(got) != 0 {
+			if got := responses(t, s); len(got) != 0 {
 				t.Fatalf("responses = %v, want none", got)
+			}
+		})
+	})
+	// The rest of the reply the send talked over is not the reply to it,
+	// however late its turn ends.
+	t.Run("a send that cuts into a reply drops its tail", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := newStream(true)
+			bot(t, s, rtvi.TypeBotLLMStarted, rtvi.TypeBotStartedSpeaking)
+			s.BotTurnStarted()
+			s.InputSent()
+			bot(t, s, rtvi.TypeUserStartedSpeaking, rtvi.TypeBotInterrupted, rtvi.TypeBotStoppedSpeaking)
+			s.BotTurnStopped("We're open Monday to Friday, nine to")
+			bot(t, s, rtvi.TypeBotLLMStarted, rtvi.TypeBotStartedSpeaking)
+			s.BotTurnStarted()
+			s.BotTurnStopped("On weekends we're open ten to four.")
+			if got := responses(t, s); !reflect.DeepEqual(got, []string{"On weekends we're open ten to four."}) {
+				t.Fatalf("responses = %v", got)
+			}
+		})
+	})
+	// The bot's turn detection starts a user turn while nobody speaks, and the
+	// bot starts its reply over: the scripted turn's reply is the new one.
+	t.Run("a reply the bot cuts short itself is matched from its next response", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := newStream(true)
+			s.InputSent()
+			bot(t, s, rtvi.TypeBotLLMStarted, rtvi.TypeBotStartedSpeaking)
+			s.BotTurnStarted()
+			bot(t, s, rtvi.TypeUserStartedSpeaking, rtvi.TypeBotInterrupted, rtvi.TypeBotStoppedSpeaking)
+			s.BotTurnStopped("Yes, on Fridays we're open a bit later, from")
+			bot(t, s, rtvi.TypeUserStoppedSpeaking, rtvi.TypeBotLLMStarted, rtvi.TypeBotStartedSpeaking)
+			s.BotTurnStarted()
+			s.BotTurnStopped("Sorry, I missed that. On Fridays we're open until eleven.")
+			want := []string{"Sorry, I missed that. On Fridays we're open until eleven."}
+			if got := responses(t, s); !reflect.DeepEqual(got, want) {
+				t.Fatalf("responses = %v", got)
 			}
 		})
 	})

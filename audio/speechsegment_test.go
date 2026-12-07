@@ -76,3 +76,18 @@ func TestASegmentWithoutMaxKeepsEverything(t *testing.T) {
 		t.Errorf("segment = %v, want %v", got, want)
 	}
 }
+
+func TestSpeakingIsTrueBetweenStartAndStop(t *testing.T) {
+	b := newSegmentBuffer(time.Second, 0)
+	if b.Speaking() {
+		t.Fatal("speaking before Start")
+	}
+	b.Start()
+	if !b.Speaking() {
+		t.Fatal("not speaking after Start")
+	}
+	b.Stop()
+	if b.Speaking() {
+		t.Fatal("speaking after Stop")
+	}
+}

@@ -51,3 +51,19 @@ func TestPollyLanguage(t *testing.T) {
 		}
 	}
 }
+
+// TestPollyIsAskedForTheRateNearestTheService checks a service configured with
+// no rate follows the pipeline's, and Polly, which gives PCM at 8 or 16 kHz
+// only, is asked for 8 kHz when the service runs at 8000 and 16 kHz otherwise.
+func TestPollyIsAskedForTheRateNearestTheService(t *testing.T) {
+	syn, _ := buildTTS(Config{}).Synthesizer().(*synthesizer)
+	if got := syn.SampleRate(); got != 0 {
+		t.Fatalf("SampleRate() = %d, want 0 for the pipeline's rate", got)
+	}
+	for service, want := range map[int]int{8000: 8000, 16000: 16000, 24000: 16000, 48000: 16000} {
+		syn.SetSampleRate(service)
+		if got := syn.pollyRate(); got != want {
+			t.Errorf("at %d Hz, Polly is asked for %d, want %d", service, got, want)
+		}
+	}
+}

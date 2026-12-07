@@ -199,3 +199,21 @@ func TestLanguageToGoogleTTS(t *testing.T) {
 		}
 	}
 }
+
+// TestTheRateFollowsThePipelineByDefault checks a service configured with no
+// rate asks the API for the rate the service resolved from the pipeline.
+func TestTheRateFollowsThePipelineByDefault(t *testing.T) {
+	rt := &roundTripper{body: wavReply([]byte{1, 2})}
+	syn := newTTSSynthesizer(TTSConfig{APIKey: "k"}, &http.Client{Transport: rt})
+	if got := syn.SampleRate(); got != 0 {
+		t.Fatalf("SampleRate() = %d, want 0 for the pipeline's rate", got)
+	}
+	syn.SetSampleRate(16000)
+	if _, rate := synthesize(t, syn, "hi"); rate != 16000 {
+		t.Errorf("frame rate = %d, want the resolved 16000", rate)
+	}
+	audio, _ := rt.sent["audioConfig"].(map[string]any)
+	if audio["sampleRateHertz"] != float64(16000) {
+		t.Errorf("sampleRateHertz = %v, want the resolved 16000", audio["sampleRateHertz"])
+	}
+}

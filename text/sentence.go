@@ -6,6 +6,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/gojargo/jargo/internal/pytext"
 	"github.com/gojargo/jargo/internal/sentencex"
 )
 
@@ -215,10 +216,91 @@ func MatchEndOfSentence(text, language string) int {
 	}
 
 	if len(sentences) > 1 {
-		return len(first)
+		end := len(first)
+		// The rules give a span's closing markers to the next sentence
+		// ("**Hi!", "** Next"). They are kept here when they close a span this
+		// sentence left open.
+		if markersEnd, closerEnd, ok := emphasisCloser(text, end); ok {
+			if len(openEmphasisRuns(text[:markersEnd])) < len(openEmphasisRuns(text[:end])) {
+				end = closerEnd
+			}
+		}
+		return end
 	}
 	return 0
 }
+
+// emphasisCloser matches, at byte offset i, closing emphasis markers and any
+// sentence punctuation after them, before whitespace, as in "*Hi!*. Next". It
+// returns where the markers end and where the match ends. Strikethrough is
+// left out: a struck sentence kept whole transforms to nothing, which the TTS
+// leaves out of the context.
+func emphasisCloser(text string, i int) (markersEnd, end int, ok bool) {
+	j := i
+	for j < len(text) && (text[j] == '*' || text[j] == '_') {
+		j++
+	}
+	if j == i {
+		return 0, 0, false
+	}
+	k := j
+	for k < len(text) {
+		r, size := utf8.DecodeRuneInString(text[k:])
+		if !sentenceEndingPunctuation[r] {
+			break
+		}
+		k += size
+	}
+	if r, _ := utf8.DecodeRuneInString(text[k:]); k >= len(text) || !pytext.IsSpace(r) {
+		return 0, 0, false
+	}
+	return j, k, true
+}
+
+// openEmphasisRuns finds the Markdown emphasis runs (of "*" or of "_") that
+// text opens and leaves open, outermost first: ["**", "_"] for "**Note: _this".
+//
+// A run touching the text after it, with no letter or digit before it, opens
+// ("*Hi"). A run touching the text before it, with no letter or digit after
+// it, closes the innermost open runs it matches ("Hi*"). Bullets ("* item"),
+// "2*3" and "my_var" neither open nor close.
+func openEmphasisRuns(text string) []string {
+	var runs []string
+	for i := 0; i < len(text); {
+		if text[i] != '*' && text[i] != '_' {
+			i++
+			continue
+		}
+		j := i
+		for j < len(text) && text[j] == text[i] {
+			j++
+		}
+		run := text[i:j]
+		before, _ := utf8.DecodeLastRuneInString(text[:i])
+		hasBefore := i > 0
+		after, _ := utf8.DecodeRuneInString(text[j:])
+		hasAfter := j < len(text)
+		if touchesText(before, hasBefore) && !isAlnumRune(after, hasAfter) {
+			for len(runs) > 0 && strings.HasPrefix(run, runs[len(runs)-1]) {
+				run = run[len(runs[len(runs)-1]):]
+				runs = runs[:len(runs)-1]
+			}
+		}
+		if run != "" && touchesText(after, hasAfter) && !isAlnumRune(before, hasBefore) {
+			runs = append(runs, run)
+		}
+		i = j
+	}
+	return runs
+}
+
+// touchesText reports whether a rune beside an emphasis run is there and is
+// not whitespace.
+func touchesText(r rune, ok bool) bool { return ok && !pytext.IsSpace(r) }
+
+// isAlnumRune reports whether a rune beside an emphasis run is there and is a
+// letter or digit.
+func isAlnumRune(r rune, ok bool) bool { return ok && pytext.IsAlnum(r) }
 
 // lastRune returns the final rune of text.
 func lastRune(text string) (rune, bool) {

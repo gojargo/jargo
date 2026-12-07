@@ -3,6 +3,7 @@ package gladia
 import (
 	"testing"
 
+	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/settings"
 )
 
@@ -43,5 +44,21 @@ func TestUpdateIsStoredForTheNextSession(t *testing.T) {
 	}
 	if meta, _ := body["custom_metadata"].(map[string]any); meta["call"] != "7" {
 		t.Errorf("custom_metadata = %v, want the update", body["custom_metadata"])
+	}
+}
+
+// Burmese is sent as "my", the code Gladia accepts, in both of its forms, and a
+// regional variant Gladia was not verified against falls back to its base code.
+func TestGladiaLanguage(t *testing.T) {
+	for in, want := range map[language.Language]string{
+		language.Burmese:     "my",
+		language.BurmeseMymr: "my",
+		language.French:      "fr",
+		language.EnglishUS:   "en",
+		"":                   "",
+	} {
+		if got := gladiaLanguage(in); got != want {
+			t.Errorf("gladiaLanguage(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

@@ -113,7 +113,6 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 
 	model := novita.NewLLM(chat.LLMConfig{
 		APIKey: os.Getenv("NOVITA_API_KEY"),
-		Model:  "openai/gpt-oss-120b",
 	})
 	model.SetSystemInstruction(systemInstruction)
 

@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,13 +73,32 @@ func TestTTSConfigValidate(t *testing.T) {
 	}
 }
 
-// TestSynthesizerSampleRate checks the service reports the rate OpenAI's "pcm"
-// response format is fixed at, since nothing in the response declares it.
+// TestSynthesizerSampleRate checks the service follows the pipeline's rate
+// unless configured with one, and that a rate other than the 24 kHz OpenAI's
+// "pcm" format is fixed at is warned about, when configured and when the
+// service resolves it.
 func TestSynthesizerSampleRate(t *testing.T) {
-	t.Parallel()
-	s := &synthesizer{}
-	if got := s.SampleRate(); got != ttsSampleRate {
-		t.Errorf("SampleRate() = %d, want %d", got, ttsSampleRate)
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	s := newSynthesizer(TTSConfig{APIKey: "k"}, nil)
+	if got := s.SampleRate(); got != 0 {
+		t.Errorf("SampleRate() = %d, want 0 for the pipeline's rate", got)
+	}
+	s.SetSampleRate(ttsSampleRate)
+	if logs.Len() != 0 {
+		t.Errorf("warned %q at 24 kHz", logs.String())
+	}
+	s.SetSampleRate(16000)
+	if !strings.Contains(logs.String(), "OpenAI TTS requires 24000Hz sample rate. Current rate of 16000Hz") {
+		t.Errorf("warned %q, want the resolved 16 kHz named", logs.String())
+	}
+	logs.Reset()
+	newSynthesizer(TTSConfig{APIKey: "k", SampleRate: 16000}, nil)
+	if !strings.Contains(logs.String(), "OpenAI TTS only supports 24000Hz sample rate. Current rate of 16000Hz") {
+		t.Errorf("warned %q, want the configured 16 kHz named", logs.String())
 	}
 }
 
@@ -111,6 +132,16 @@ func TestRunTTSRequestShape(t *testing.T) {
 	}
 	if rate != ttsSampleRate {
 		t.Errorf("frame sample rate = %d, want %d", rate, ttsSampleRate)
+	}
+}
+
+// TestAudioIsStampedWithTheServiceRate checks the audio is stamped with the
+// rate the service runs at, which OpenAI's 24 kHz is not resampled to.
+func TestAudioIsStampedWithTheServiceRate(t *testing.T) {
+	t.Parallel()
+	srv, _, _ := newTTSServer(t, bytes.Repeat([]byte{0x11, 0x22}, 64))
+	if _, rate := speak(t, srv, TTSConfig{APIKey: "test-key", SampleRate: 16000}, "hi"); rate != 16000 {
+		t.Errorf("frame sample rate = %d, want the service's 16000", rate)
 	}
 }
 

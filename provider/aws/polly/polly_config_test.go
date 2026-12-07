@@ -14,7 +14,7 @@ func TestConfigValidate(t *testing.T) {
 		{Name: "known engine", Cfg: polly.Config{Engine: "generative"}, Valid: true},
 		{Name: "unknown engine", Cfg: polly.Config{Engine: "experimental"}, Valid: false},
 		{Name: "supported PCM rate", Cfg: polly.Config{SampleRate: 16000}, Valid: true},
-		{Name: "unsupported PCM rate", Cfg: polly.Config{SampleRate: 24000}, Valid: false},
+		{Name: "a rate Polly does not give", Cfg: polly.Config{SampleRate: 24000}, Valid: true},
 	})
 }
 

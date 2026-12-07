@@ -12,10 +12,11 @@ import (
 // WebsocketTTSSettings is the part of the streaming synthesis configuration
 // that can change while the pipeline runs.
 //
-// xAI reads every one of them from the URL a connection is opened on, so any
-// change reconnects. Which text path the service takes is fixed when it is
-// built, by TTSConfig.WordTimestamps: turning the timings off here leaves a
-// service built with them pushing no text.
+// xAI reads them from the URL a connection is opened on, and the pronunciation
+// map from the session update sent once it is open, so any change reconnects.
+// Which text path the service takes is fixed when it is built, by
+// TTSConfig.WordTimestamps: turning the timings off here leaves a service built
+// with them pushing no text.
 type WebsocketTTSSettings struct {
 	settings.TTS
 
@@ -28,6 +29,9 @@ type WebsocketTTSSettings struct {
 	TextNormalization settings.Opt[bool] `settings:"text_normalization"`
 	// WithTimestamps asks for the character timings the words are timed from.
 	WithTimestamps settings.Opt[bool] `settings:"with_timestamps"`
+	// Replace maps phrases to the spoken substitutions applied before
+	// synthesis (see TTSConfig.Replace).
+	Replace settings.Opt[map[string]string] `settings:"replace"`
 }
 
 // newWebsocketTTSSettings is the starting state, taken from what the service
@@ -43,6 +47,10 @@ func newWebsocketTTSSettings(cfg TTSConfig) *WebsocketTTSSettings {
 	s.OptimizeStreamingLatency = optional(cfg.OptimizeStreamingLatency)
 	s.TextNormalization = optional(cfg.TextNormalization)
 	s.WithTimestamps = settings.Set(cfg.wordTimestamps())
+	s.Replace = settings.Cleared[map[string]string]()
+	if len(cfg.Replace) > 0 {
+		s.Replace = settings.Set(cfg.Replace)
+	}
 	return s
 }
 

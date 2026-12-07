@@ -20,6 +20,16 @@ import (
 	"google.golang.org/grpc/metadata"
 )
 
+// The hosted deployment the segmented service uses unless told otherwise:
+// NVIDIA's multilingual Parakeet ASR. The function id identifies NVIDIA's
+// hosted deployment of the model and changes when NVIDIA redeploys it. The
+// current id is on
+// https://build.nvidia.com/nvidia/parakeet-1_1b-rnnt-multilingual-asr/api
+const (
+	defaultSegmentedFunctionID = "71203149-d3b7-4460-8231-1be2543a1fca"
+	defaultSegmentedModel      = "parakeet-1.1b-rnnt-multilingual"
+)
+
 // SegmentedSTTConfig configures the NVIDIA Riva batch speech-to-text service.
 // It transcribes one complete utterance per call against Riva's offline models,
 // so it needs a turn detector upstream to delimit each segment.
@@ -31,12 +41,17 @@ type SegmentedSTTConfig struct {
 	// Required by the hosted endpoint; omit for an unauthenticated local NIM.
 	APIKey string
 	// FunctionID is the NVIDIA Cloud Function id, sent as a "function-id" header.
-	// Required by the hosted endpoint to select the model; omit for a local NIM.
-	// It identifies one deployment of a model rather than the model itself, so
-	// it changes whenever NVIDIA redeploys; the current one is on the model's
-	// page under build.nvidia.com.
+	// The hosted endpoint selects the model by it; a local NIM needs none. It
+	// identifies one deployment of a model rather than the model itself, so it
+	// changes whenever NVIDIA redeploys; the current one is on the model's page
+	// under build.nvidia.com.
+	//
+	// FunctionID and Model name the deployment together. With both empty, the
+	// service uses NVIDIA's hosted multilingual Parakeet ASR
+	// (parakeet-1.1b-rnnt-multilingual); set either to use another model, such
+	// as Model alone for a local NIM.
 	FunctionID string
-	// Model selects a served model by name; empty lets the server choose.
+	// Model selects a served model by name (see FunctionID).
 	Model string
 	// Language of the audio, mapped to a Riva BCP-47 code; the zero value uses US
 	// English.
@@ -95,6 +110,9 @@ func (c SegmentedSTTConfig) withSegmentedDefaults() SegmentedSTTConfig {
 	if c.Server == "" {
 		c.Server = defaultSTTServer
 	}
+	if c.FunctionID == "" && c.Model == "" {
+		c.FunctionID, c.Model = defaultSegmentedFunctionID, defaultSegmentedModel
+	}
 	if c.Language == "" {
 		c.Language = language.EnglishUS
 	}
@@ -116,6 +134,13 @@ type SegmentedSTTService struct {
 // transcribes each utterance in one call once a turn detector upstream has
 // delimited it, unlike NewSTT which streams continuously. Use it with Riva's
 // offline models, which are more accurate but produce no interim transcripts.
+// By default it uses NVIDIA's hosted multilingual Parakeet ASR.
+//
+// Speaker diarization needs a model that both returns word-level results and
+// tags them with a speaker. A model that returns no words, or returns them
+// untagged, has every segment emitted whole, with no speaker. To use a
+// different model, set its Model and FunctionID (from the model's page on
+// https://build.nvidia.com).
 func NewSegmentedSTT(cfg SegmentedSTTConfig) *SegmentedSTTService {
 	s := &SegmentedSTTService{}
 	s.SegmentService = buildSegmentedSTT(cfg, stt.WithSelf(s))

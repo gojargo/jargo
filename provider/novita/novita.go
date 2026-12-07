@@ -3,5 +3,5 @@ package novita
 
 const (
 	baseURL      = "https://api.novita.ai/openai"
-	defaultModel = "moonshotai/kimi-k2.5"
+	defaultModel = "deepseek/deepseek-v4.1-flash"
 )

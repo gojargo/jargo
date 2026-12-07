@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/gojargo/jargo/frames"
 )
 
 // errDownstreamGone stands in for the pipeline going away mid-response.
@@ -148,5 +152,35 @@ func TestStreamWAVStopsOnAFailedEmit(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Errorf("emitted %d times, want 1: the response was read past a failed emit", calls)
+	}
+}
+
+// TestTheServiceRateFollowsThePipelineByDefault checks a service configured
+// with no rate takes the pipeline's, while its audio is stamped with Groq's
+// 48 kHz for the base to resample.
+func TestTheServiceRateFollowsThePipelineByDefault(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(wavOf([]byte{1, 2, 3, 4}))
+	}))
+	t.Cleanup(srv.Close)
+
+	s := newTTSSynthesizer(TTSConfig{APIKey: "k", BaseURL: srv.URL}, srv.Client())
+	if got := s.SampleRate(); got != 0 {
+		t.Fatalf("SampleRate() = %d, want 0 for the pipeline's rate", got)
+	}
+	if got := newTTSSynthesizer(TTSConfig{SampleRate: 16000}, nil).SampleRate(); got != 16000 {
+		t.Errorf("SampleRate() = %d, want the configured 16000", got)
+	}
+	var rates []int
+	if err := s.RunTTS(t.Context(), "hi", "c", func(f frames.Frame) error {
+		if a, ok := f.(*frames.TTSAudioRawFrame); ok {
+			rates = append(rates, a.SampleRate)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(rates) == 0 || rates[0] != 48000 {
+		t.Errorf("audio stamped at %v, want Groq's 48000", rates)
 	}
 }

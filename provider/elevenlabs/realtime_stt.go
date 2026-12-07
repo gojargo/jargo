@@ -117,8 +117,8 @@ type RealtimeSTTConfig struct {
 	// Keyterms bias the transcription toward these words or phrases.
 	Keyterms []string
 	// SilenceThresholdSecs is how long the service waits through silence before
-	// committing an utterance (0.3 to 3.0); 0 uses its default.
-	SilenceThresholdSecs *float64 `validate:"omitempty,min=0.3,max=3"`
+	// committing an utterance (0.192 to 3.0); 0 uses its default.
+	SilenceThresholdSecs *float64 `validate:"omitempty,min=0.192,max=3"`
 	// VADThreshold is how confident the detector must be that speech is present
 	// (0 to 1); nil uses the service default.
 	VADThreshold *float64 `validate:"omitempty,min=0,max=1"`
@@ -215,7 +215,7 @@ type RealtimeSTTSettings struct {
 	// the transcript.
 	NoVerbatim settings.Opt[bool] `settings:"no_verbatim"`
 	// VADSilenceThresholdSecs is how long the service waits through silence
-	// before committing an utterance (0.3 to 3.0). This and the three below
+	// before committing an utterance (0.192 to 3.0). This and the three below
 	// are only read with CommitStrategyVAD.
 	VADSilenceThresholdSecs settings.Opt[float64] `settings:"vad_silence_threshold_secs"`
 	// VADThreshold is the detector's sensitivity (0.1 to 0.9, lower is more

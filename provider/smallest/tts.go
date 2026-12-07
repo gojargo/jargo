@@ -69,6 +69,7 @@ func newTTS(cfg Config, opts ...tts.Option) (*tts.Base, *synthesizer) {
 func newSynthesizer(cfg Config) *synthesizer {
 	cfg = withDefaults(cfg)
 	s := &synthesizer{
+		OutputRate:     tts.NewOutputRate(cfg.SampleRate),
 		cfg:            cfg,
 		wordTimestamps: cfg.WordTimestamps == nil || *cfg.WordTimestamps,
 		live:           newTTSSettings(cfg),
@@ -108,9 +109,6 @@ func withDefaults(cfg Config) Config {
 	if cfg.Language == "" {
 		cfg.Language = defaultLanguage
 	}
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultSampleRate
-	}
 	if cfg.OutputFormat == "" {
 		cfg.OutputFormat = defaultOutputFormat
 	}
@@ -128,6 +126,9 @@ type ttsService interface {
 // of a turn are sent on the turn's context, each marked as continuing it, and
 // the call returns; the audio arrives on the receive loop.
 type synthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg            Config
 	wordTimestamps bool
 
@@ -184,9 +185,6 @@ func (s *timedSynthesizer) RunTTSTimed(
 // implementing tts.ContextSynthesizer.
 func (s *synthesizer) SetAudioContextHost(h tts.AudioContextHost) { s.host = h }
 
-// SampleRate reports the requested PCM output rate.
-func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
-
 // Metadata reports the Smallest model and voice synthesis is billed against.
 func (s *synthesizer) Metadata() tts.Metadata {
 	return tts.Metadata{Model: s.cfg.Model, VoiceID: s.cfg.Voice}
@@ -203,7 +201,7 @@ func (s *synthesizer) buildMsg(text, contextID string, continueTranscript bool) 
 		"voice_id":    s.live.Voice.AsAny(),
 		"model":       s.live.Model.AsAny(),
 		"language":    s.live.Language.AsAny(),
-		"sample_rate": s.cfg.SampleRate,
+		"sample_rate": s.Rate(),
 		"context_id":  contextID,
 		"continue":    continueTranscript,
 	}
@@ -221,6 +219,9 @@ func (s *synthesizer) buildMsg(text, contextID string, continueTranscript bool) 
 	}
 	if v, ok := s.live.NumberPronunciationLanguage.Value(); ok {
 		msg["number_pronunciation_language"] = v
+	}
+	if v, ok := s.live.CompleteBackoffMs.Value(); ok {
+		msg["complete_backoff_ms"] = v
 	}
 	if s.wordTimestamps {
 		msg["word_timestamps"] = true
@@ -373,7 +374,7 @@ func (s *synthesizer) handleMessage(ctx context.Context, data []byte) error {
 			return fmt.Errorf("smallest tts: decode audio: %w", err)
 		}
 		contextID := s.svc.ActiveAudioContextID()
-		f := frames.NewTTSAudioRawFrame(pcm, s.cfg.SampleRate, 1)
+		f := frames.NewTTSAudioRawFrame(pcm, s.Rate(), 1)
 		f.ContextID = contextID
 		s.host.AppendToAudioContext(contextID, f)
 	case "word_timestamp":

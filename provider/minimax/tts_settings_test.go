@@ -11,7 +11,7 @@ import (
 // requestWith builds the request a service configured with overrides makes.
 func requestWith(t *testing.T, overrides *TTSSettings) map[string]any {
 	t.Helper()
-	cfg := Config{Model: defaultModel, VoiceID: defaultVoice, SampleRate: defaultSampleRate, Settings: overrides}
+	cfg := Config{Model: defaultModel, VoiceID: defaultVoice, SampleRate: 24000, Settings: overrides}
 	s := &synthesizer{cfg: cfg, live: newTTSSettings(cfg)}
 	return s.request("Hello.")
 }
@@ -136,5 +136,19 @@ func TestNestedVoiceSettingMapping(t *testing.T) {
 	}
 	if v, _ := delta.Pitch.Value(); v != 3 {
 		t.Errorf("pitch = %v, want the flat value", delta.Pitch)
+	}
+}
+
+// TestTheRateFollowsThePipelineByDefault checks a service configured with no
+// rate asks MiniMax for the rate the service resolved from the pipeline.
+func TestTheRateFollowsThePipelineByDefault(t *testing.T) {
+	s, _ := buildTTS(Config{APIKey: "k", GroupID: "g"}).Synthesizer().(*synthesizer)
+	if got := s.SampleRate(); got != 0 {
+		t.Fatalf("SampleRate() = %d, want 0 for the pipeline's rate", got)
+	}
+	s.SetSampleRate(16000)
+	audio, _ := s.request("hi")["audio_setting"].(map[string]any)
+	if audio["sample_rate"] != 16000 {
+		t.Errorf("audio_setting = %v, want the resolved sample_rate 16000", audio)
 	}
 }

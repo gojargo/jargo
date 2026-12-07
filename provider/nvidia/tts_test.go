@@ -33,17 +33,22 @@ func TestTTSWithDefaults(t *testing.T) {
 	if got.Language != language.EnglishUS {
 		t.Errorf("Language = %q, want %q", got.Language, language.EnglishUS)
 	}
-	if got.SampleRate != defaultTTSSampleRate {
-		t.Errorf("SampleRate = %d, want %d", got.SampleRate, defaultTTSSampleRate)
+	if got.SampleRate != 0 {
+		t.Errorf("SampleRate = %d, want 0 for the pipeline's rate", got.SampleRate)
 	}
 }
 
 // TestTTSSynthesizerDescription checks the rate it emits and the model and
 // voice the synthesis is billed against.
 func TestTTSSynthesizerDescription(t *testing.T) {
-	s := &ttsSynthesizer{cfg: TTSConfig{Voice: "Magpie-Multilingual.FR-FR.Louise"}.withTTSDefaults()}
-	if got := s.SampleRate(); got != defaultTTSSampleRate {
-		t.Errorf("SampleRate() = %d, want %d", got, defaultTTSSampleRate)
+	cfg := TTSConfig{Voice: "Magpie-Multilingual.FR-FR.Louise"}.withTTSDefaults()
+	s := &ttsSynthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg}
+	if got := s.SampleRate(); got != 0 {
+		t.Errorf("SampleRate() = %d, want 0 for the pipeline's rate", got)
+	}
+	s.SetSampleRate(16000)
+	if got := s.request("hi").GetSampleRateHz(); got != 16000 {
+		t.Errorf("sample_rate_hz = %d, want the resolved 16000", got)
 	}
 	meta := s.Metadata()
 	if meta.Model != defaultTTSModel {
@@ -255,6 +260,7 @@ func TestTTSSynthesize(t *testing.T) {
 		Language:   language.French,
 		SampleRate: 16000,
 	}.withTTSDefaults()}
+	s.OutputRate = tts.NewOutputRate(s.cfg.SampleRate)
 	t.Cleanup(func() { _ = s.Close() })
 
 	var got []byte

@@ -96,10 +96,7 @@ func newSynthesizer(cfg Config) *synthesizer {
 	if cfg.Language == "" {
 		cfg.Language = defaultLanguage
 	}
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultSampleRate
-	}
-	s := &synthesizer{cfg: cfg, live: &settings.TTS{}}
+	s := &synthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: &settings.TTS{}}
 	s.live.Model = settings.Set(cfg.Model)
 	s.live.Voice = settings.Set(cfg.Voice)
 	s.live.Language = settings.Set(cfg.Language)
@@ -120,6 +117,9 @@ type ttsService interface {
 // sent on the context it belongs to and the call returns; the audio arrives on
 // the receive loop, labeled with that context.
 type synthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg  Config
 	host tts.AudioContextHost
 	svc  ttsService
@@ -138,9 +138,6 @@ type synthesizer struct {
 // SetAudioContextHost records the host this provider appends its audio to,
 // implementing tts.ContextSynthesizer.
 func (s *synthesizer) SetAudioContextHost(h tts.AudioContextHost) { s.host = h }
-
-// SampleRate reports the requested PCM output rate.
-func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // Metadata reports the Async model and voice synthesis is billed against.
 func (s *synthesizer) Metadata() tts.Metadata {
@@ -194,7 +191,7 @@ func (s *synthesizer) refreshInit() {
 		"output_format": map[string]any{
 			"container":   defaultContainer,
 			"encoding":    defaultEncoding,
-			"sample_rate": s.cfg.SampleRate,
+			"sample_rate": s.Rate(),
 		},
 		keyLanguage: s.live.Language.AsAny(),
 	}
@@ -362,7 +359,7 @@ func (s *synthesizer) handleMessage(data []byte) error {
 	if err != nil {
 		return fmt.Errorf("asyncai tts: decode audio: %w", err)
 	}
-	f := frames.NewTTSAudioRawFrame(pcm, s.cfg.SampleRate, 1)
+	f := frames.NewTTSAudioRawFrame(pcm, s.Rate(), 1)
 	f.ContextID = id
 	s.host.AppendToAudioContext(id, f)
 	return nil

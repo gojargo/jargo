@@ -36,6 +36,11 @@ const (
 	// the silence that follows, and the turn model may wait out its 3 s silence
 	// fallback.
 	BotEndedWait = 5 * time.Second
+	// PersonaReplyTimeout is how long the persona's LLM has to finish a reply it
+	// was asked for. The wait is the harness's, so it doesn't count as silence,
+	// and a reply that never comes ends the run as the harness's error rather
+	// than the bot's.
+	PersonaReplyTimeout = 60 * time.Second
 )
 
 // The failure kinds of a measured metric.
@@ -63,6 +68,9 @@ const (
 type personaClient interface {
 	// HangUp ends the persona's part of the conversation.
 	HangUp()
+	// CutOffPersona cancels a reply the persona's LLM is still writing, so
+	// none of it reaches the bot.
+	CutOffPersona(ctx context.Context) error
 	// ReportEndCall appends the persona's end_call event once the reply that
 	// made the call has gone out.
 	ReportEndCall(event map[string]any)
@@ -128,6 +136,9 @@ type SimulationDriver struct {
 	observed     int
 	// closingReplyWait is ClosingReplyWait, or what a test shortens it to.
 	closingReplyWait time.Duration
+	// personaReplyTimeout is PersonaReplyTimeout, or what a test shortens it
+	// to.
+	personaReplyTimeout time.Duration
 }
 
 // newSimulationDriver builds the driver of simulation. persona is the simulated
@@ -156,7 +167,8 @@ func newSimulationDriver(
 		botSaid:      botSaid,
 		conversation: NewConversation(),
 
-		closingReplyWait: ClosingReplyWait,
+		closingReplyWait:    ClosingReplyWait,
+		personaReplyTimeout: PersonaReplyTimeout,
 	}
 }
 
@@ -174,6 +186,31 @@ func (*SimulationDriver) recordFailure(AssertionFailure) {}
 // seconds is s seconds as a duration.
 func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
 
+// endOnTimeout takes a wait that ended with no event: it ends the call, by
+// setting endedBy, unless the lull is not over yet. It returns the failure a
+// persona that never replied makes.
+func (d *SimulationDriver) endOnTimeout(deadline, closingEnds time.Time) []AssertionFailure {
+	now := time.Now()
+	switch {
+	case !closingEnds.IsZero():
+		// The persona already hung up; the bot's reply was a courtesy.
+		d.trace.Log("persona: no closing reply from the bot; ending the call")
+		d.endedBy = SimulationEndedByEndCall
+	case !now.Before(deadline):
+		d.endedBy = SimulationEndedByMaxDuration
+	case d.lullEnds().After(now):
+		// Still within the lull: keep waiting.
+	default:
+		if _, owed := d.stream.PersonaAskedAt(); owed {
+			d.endedBy = SimulationEndedByError
+			return []AssertionFailure{d.harnessFailure(fmt.Sprintf(
+				"the persona's LLM gave no reply within %ss", formatG(d.personaReplyTimeout.Seconds())))}
+		}
+		d.endedBy = SimulationEndedBySilence
+	}
+	return nil
+}
+
 // run watches the conversation until it ends, then judges it.
 //
 //nolint:cyclop,gocognit // one loop over the ways a conversation ends
@@ -184,10 +221,10 @@ func (d *SimulationDriver) run(ctx context.Context) ([]AssertionFailure, error) 
 	simulation := d.simulation
 	started := time.Now()
 	deadline := started.Add(seconds(simulation.MaxDurationS))
-	maxSilence := seconds(simulation.MaxSilenceS)
 	// A lull is measured from the stream's last activity, which a token or a
 	// spoken sentence refreshes without making an event, so a reply in
 	// progress on either side is never silence, only nothing happening is.
+	// While the persona's LLM owes a reply, its own timeout applies instead.
 	d.stream.Touch()
 	var failures []AssertionFailure
 	d.trace.Log(fmt.Sprintf("persona: listening (up to %d turn(s), %ss, %ss of silence)",
@@ -198,31 +235,17 @@ func (d *SimulationDriver) run(ctx context.Context) ([]AssertionFailure, error) 
 	// Whether the bot hears the persona speaking, by its own reports.
 	botHearsPersona := false
 	for d.endedBy == "" {
-		wait := minTime(deadline, d.stream.LastActivity().Add(maxSilence))
+		wait := minTime(deadline, d.lullEnds())
 		if !closingEnds.IsZero() {
 			wait = minTime(wait, closingEnds)
 		}
 		event, err := d.stream.NextAny(ctx, wait)
+		if errors.Is(err, ErrTimeout) {
+			failures = append(failures, d.endOnTimeout(deadline, closingEnds)...)
+			continue
+		}
 		if err != nil {
-			if !errors.Is(err, ErrTimeout) {
-				return nil, err
-			}
-			now := time.Now()
-			if !closingEnds.IsZero() {
-				// The persona already hung up; the bot's reply was a courtesy.
-				d.trace.Log("persona: no closing reply from the bot; ending the call")
-				d.endedBy = SimulationEndedByEndCall
-				break
-			}
-			if !now.Before(deadline) {
-				d.endedBy = SimulationEndedByMaxDuration
-				break
-			}
-			if d.stream.LastActivity().Add(maxSilence).After(now) {
-				continue
-			}
-			d.endedBy = SimulationEndedBySilence
-			break
+			return nil, err
 		}
 		d.observeNewEvents()
 		eventText, _ := event[keyText].(string)
@@ -261,7 +284,8 @@ func (d *SimulationDriver) run(ctx context.Context) ([]AssertionFailure, error) 
 		case d.botSaid:
 			if eventText != "" {
 				d.report("bot", eventText)
-				if !closingEnds.IsZero() {
+				// What an interruption cut the bot off in is not its reply.
+				if !closingEnds.IsZero() && !truthy(event[keyStale]) {
 					d.endedBy = SimulationEndedByEndCall
 				}
 			}
@@ -270,8 +294,11 @@ func (d *SimulationDriver) run(ctx context.Context) ([]AssertionFailure, error) 
 	endedAt := d.stream.Elapsed()
 	d.endedAt = &endedAt
 	// The persona has said its last word either way: nothing the bot says from
-	// here on gets an answer.
+	// here on gets an answer, and a reply still being written never goes out.
 	d.client.HangUp()
+	if err := d.client.CutOffPersona(ctx); err != nil {
+		return nil, err
+	}
 	d.durationS = pytext.Round(time.Since(started).Seconds(), 3)
 	d.trace.Log(fmt.Sprintf("persona: ended by %s after %d turn(s)", d.endedBy, d.turns))
 	if d.endedBy == SimulationEndedByBot {
@@ -413,6 +440,15 @@ func (d *SimulationDriver) reportLastWords(ctx context.Context) {
 // report emits one line of the conversation, or its end, as progress.
 func (d *SimulationDriver) report(status, text string) {
 	d.progress(SimulationProgress{Status: status, Text: text, Turn: d.turns})
+}
+
+// lullEnds is when a lull ends the run: the persona's reply timeout while it
+// owes one, else the silence cap.
+func (d *SimulationDriver) lullEnds() time.Time {
+	if askedAt, owed := d.stream.PersonaAskedAt(); owed {
+		return askedAt.Add(d.personaReplyTimeout)
+	}
+	return d.stream.LastActivity().Add(seconds(d.simulation.MaxSilenceS))
 }
 
 // harnessFailure is the failure a harness pipeline error becomes: the run's

@@ -72,8 +72,46 @@ import (
 //	expression                 bot-output in expressive conversation: the expression
 //	                           the bot's TTS performed, in the tags the LLM writes
 //
-// An event is a map with its type under "type" and its payload beside it, the
-// way a results record lists it.
+// Each event is a map. Every one has "type", the recorded event name, and "at",
+// the seconds from the start of the run's stream to its arrival. The rest
+// depends on the type:
+//
+//	llm_response               "text", which may be empty, as for a response that
+//	                           only makes a function call; and "started_at", when
+//	                           its first text message arrived (in the same seconds
+//	                           as "at"), when any did
+//	tts_response               "text"
+//	response                   "text"; and "stale", true on a turn that ended
+//	                           before the bot's reply to the latest send or
+//	                           interruption began (see EventStream.BotTurnStopped)
+//	user_transcription         "transcript"
+//	function_call              "name", the function's name as the bot reports it,
+//	                           or nil; "args", its arguments as reported, or {}
+//	function_call_stopped      "name", as above; "args", holding "tool_call_id"
+//nolint:misspell // the bot reports the field as "cancelled"
+//	                           and "cancelled"
+//	llm_marker                 "text", the marker's text, which may be empty;
+//	                           "kind", as the bot reports it, or nil; "raw", the
+//	                           response's raw text; and "markers", a list
+//	image                      "width", "height", "format"
+//	metrics                    "data", the measurements grouped by kind
+//	server_message             "data", "text"
+//	flow_node                  "data", "text"
+//	bot_backchannel            "text"
+//	user_backchannel           "text"
+//	expression                 "text"
+//
+// bot_started_speaking, bot_stopped_speaking, user_started_speaking,
+// user_stopped_speaking, vad_user_started_speaking, vad_user_stopped_speaking,
+// llm_started and bot_interrupted have no further keys.
+//
+// The harness adds events of its own to the stream: bot_ended when the bot
+// closes the connection; harness_error, with "text", the error, when the
+// harness's pipeline reports one; and in a simulation persona_turn, with
+// "text", the words sent to the bot, and end_call, with "text", "success" and
+// "reason", when the persona hangs up. A run's result keeps them all, in
+// arrival order, as EventsSeen, apart from metrics: those are in BotMetrics,
+// each as At and Data.
 
 // The event types the stream adds beyond the ones a scenario names in script.go.
 const (
@@ -137,8 +175,9 @@ var forever = time.Unix(math.MaxInt32, 0)
 // pop events as they wait for them. One rule runs through it: what the
 // bot produced before the user's latest send is not the reply to it. An LLM
 // response still streaming at the send, or cut by an interruption, is dropped
-// until the bot's next llm-started, and a spoken turn that began before the send
-// is dropped when it ends.
+// until the bot's next llm-started, and a spoken turn that ends before then is
+// stale: no expectation matches it, but a simulation keeps it in the
+// conversation, since the persona heard it.
 //
 // The client's pipeline feeds it and the driver reads it, both on the loop the
 // run shares with the pipeline: what one does between two waits, such as a turn
@@ -175,16 +214,20 @@ type EventStream struct {
 	// When either side last did anything: an event, or a frame that only
 	// buffers toward one.
 	lastActivity time.Time
-	llmTextAt    *float64
+	// When the persona's LLM was asked for a reply it has not finished
+	// (simulations), or nil: waiting on it is the harness's wait, not a lull.
+	personaAskedAt *time.Time
+	llmTextAt      *float64
 	// The delivery the bot last reported speaking in during the current
 	// response, so an expression event marks only where the delivery changes,
 	// and the event and pause segments already reported.
 	expressionDelivery []string
 	expressionSegments map[any]bool
 	// The reply rule's flag: set by a send or an interruption, cleared at the
-	// bot's next llm-started. While set, LLM text is dropped: an interrupted
-	// response can still flush a trailing token after the interruption, and
-	// that straggler must not be attributed to the new turn.
+	// bot's next llm-started. While set, LLM text is dropped and a spoken turn
+	// that ends is stale: an interrupted response can still flush a trailing
+	// token after the interruption, and that straggler must not be attributed
+	// to the new turn.
 	awaitingReply bool
 	// When the driver last sent user input, and, when that send talked over the
 	// bot, when the bot started speaking again (forever until it does): its
@@ -475,7 +518,7 @@ func (s *EventStream) UnclaimedSince(since int) []map[string]any {
 // every event the bot emits, and an expectation that looks back from an earlier
 // point can still claim them. accept, when not nil, is a further check on an
 // event of the type, such as a call's name; one it turns down is left for
-// another expectation.
+// another expectation. A stale event is never matched (see BotTurnStopped).
 //
 // It returns ErrTimeout when none arrives before deadline, ErrBotEnded when the
 // bot ended the call and none is left to arrive (the harness's transcription of
@@ -486,20 +529,11 @@ func (s *EventStream) NextEvent(
 	ctx context.Context, eventType string, deadline time.Time, since int, accept func(map[string]any) bool,
 ) (map[string]any, error) {
 	wanted := func(event map[string]any) bool {
-		return event[keyType] == eventType && (accept == nil || accept(event))
+		return event[keyType] == eventType && !truthy(event[keyStale]) && (accept == nil || accept(event))
 	}
-	if since >= 0 {
-		s.mu.Lock()
-		for i := since; i < len(s.turnLog); i++ {
-			if !s.claimed[i] && wanted(s.turnLog[i]) {
-				s.claimed[i] = true
-				event := s.turnLog[i]
-				s.mu.Unlock()
-				s.trace.Log(fmt.Sprintf("match: %q from earlier in the turn", eventType))
-				return event, nil
-			}
-		}
-		s.mu.Unlock()
+	if event, ok := s.claimEarlier(since, wanted); ok {
+		s.trace.Log(fmt.Sprintf("match: %q from earlier in the turn", eventType))
+		return event, nil
 	}
 	for {
 		s.mu.Lock()
@@ -531,6 +565,23 @@ func (s *EventStream) NextEvent(
 		}
 		s.mu.Unlock()
 	}
+}
+
+// claimEarlier claims the first unclaimed event of the turn log, from index
+// since on, that wanted accepts. A negative since searches nothing.
+func (s *EventStream) claimEarlier(since int, wanted func(map[string]any) bool) (map[string]any, bool) {
+	if since < 0 {
+		return nil, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := since; i < len(s.turnLog); i++ {
+		if !s.claimed[i] && wanted(s.turnLog[i]) {
+			s.claimed[i] = true
+			return s.turnLog[i], true
+		}
+	}
+	return nil, false
 }
 
 // DropPendingBotOutput drops the bot's queued output, so a later turn cannot
@@ -586,6 +637,36 @@ func (s *EventStream) Touch() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lastActivity = time.Now()
+}
+
+// PersonaAsked notes that the persona's LLM was asked for a reply; an ask still
+// unanswered keeps its time.
+func (s *EventStream) PersonaAsked() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.personaAskedAt == nil {
+		now := time.Now()
+		s.personaAskedAt = &now
+	}
+}
+
+// PersonaAnswered notes that the persona's LLM finished its reply, or the reply
+// was cut off.
+func (s *EventStream) PersonaAnswered() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.personaAskedAt = nil
+}
+
+// PersonaAskedAt is when the persona's LLM was asked for the reply it still
+// owes, and false when it owes none.
+func (s *EventStream) PersonaAskedAt() (time.Time, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.personaAskedAt == nil {
+		return time.Time{}, false
+	}
+	return *s.personaAskedAt, true
 }
 
 // LastActivity is when either side last did anything: an event, or a frame
@@ -666,6 +747,8 @@ const (
 	// keyCanceled says, in a call event's args, whether the call was canceled,
 	// as the protocol spells it.
 	keyCanceled = "cancelled" //nolint:misspell // the protocol's spelling
+	// keyStale marks a response that is not the reply to the latest turn.
+	keyStale = "stale"
 )
 
 // optionalName is a call's name as the bot reported it, or nil when it
@@ -677,14 +760,14 @@ func optionalName(data map[string]any) any {
 	return nil
 }
 
-// BotTurnStopped appends the bot's finished spoken turn as a response, unless it
-// is stale.
+// BotTurnStopped appends the bot's finished spoken turn as a response.
 //
 // Speech the bot was saying when a send talked over it never reaches a turn
-// (the client drops it by its audio's time). A turn is still stale while the
-// bot's LLM has not restarted since the send: the bot going on with what it was
-// saying, which must not pass for the reply. Nothing is appended for an empty
-// text.
+// (the client drops it by its audio's time). A turn that ends while the bot's
+// LLM has not restarted since the send or an interruption is stale: the bot
+// going on with what it was saying, which must not pass for the reply. No
+// expectation matches it, but a simulation keeps it in the conversation, since
+// the persona heard it. Nothing is appended for an empty text.
 func (s *EventStream) BotTurnStopped(text string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -693,11 +776,12 @@ func (s *EventStream) BotTurnStopped(text string) {
 	if text == "" {
 		return
 	}
+	event := map[string]any{keyType: EventResponse, keyText: text}
 	if s.awaitingReply {
-		s.trace.Log(fmt.Sprintf("discard: bot turn from before the reply %q", text))
-		return
+		s.trace.Log(fmt.Sprintf("stale: bot turn from before the reply %q", text))
+		event[keyStale] = true
 	}
-	s.appendLocked(map[string]any{keyType: EventResponse, keyText: text})
+	s.appendLocked(event)
 }
 
 // InputSent marks the user's input as sent: the bot's reply is what it says
@@ -747,9 +831,9 @@ func (s *EventStream) ObservingBoundary() {
 //
 // The queue is left as it is. The bot reports the user's turn starting just
 // ahead of the interruption, and a driver may not have read those reports yet.
-// The interrupted response's text and spoken turn that still arrive are held
-// back until the bot's next response starts (see awaitingReply), and a send
-// drops whatever is left before it.
+// The interrupted response's text that still arrives is dropped, and its spoken
+// turn is stale, until the bot's next response starts (see awaitingReply), and
+// a send drops whatever is left before it.
 func (s *EventStream) interruptedLocked() {
 	s.textBuffer = nil
 	s.awaitingReply = true

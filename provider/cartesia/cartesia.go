@@ -16,12 +16,10 @@ import (
 const (
 	defaultURL = "wss://api.cartesia.ai/tts/websocket"
 	// defaultVersion pins the Cartesia API version; it is sent on every request.
-	defaultVersion = "2026-03-01"
-	defaultModel   = "sonic-3.6"
-	// defaultSampleRate is the PCM rate jargo requests from Cartesia.
-	defaultSampleRate = 24000
-	defaultEncoding   = "pcm_s16le"
-	defaultContainer  = "raw"
+	defaultVersion   = "2026-03-01"
+	defaultModel     = "sonic-3.6"
+	defaultEncoding  = "pcm_s16le"
+	defaultContainer = "raw"
 	// readLimit bounds a single WebSocket message; audio chunks arrive base64.
 	readLimit = 1 << 20
 	// The message types Cartesia sends on the synthesis socket.
@@ -61,7 +59,7 @@ type Config struct {
 	// ("es-MX"); any other is sent under its base code.
 	Language language.Language
 	// SampleRate is the PCM rate requested from Cartesia and emitted downstream;
-	// 0 uses 24 kHz.
+	// 0 uses the pipeline's output rate.
 	SampleRate int
 	// Encoding is the audio encoding; empty uses "pcm_s16le".
 	Encoding string

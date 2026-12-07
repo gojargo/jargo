@@ -131,8 +131,8 @@ func TestSettingsStartFromTheConfig(t *testing.T) {
 	if speed := s.live.Speed.Or(0); speed != 1.0 {
 		t.Errorf("speed = %v, want 1", speed)
 	}
-	if s.SampleRate() != SampleRate {
-		t.Errorf("sample rate = %d, want %d", s.SampleRate(), SampleRate)
+	if s.SampleRate() != 0 {
+		t.Errorf("sample rate = %d, want 0 for the pipeline's rate", s.SampleRate())
 	}
 
 	speed := 1.5

@@ -38,7 +38,7 @@ type TTSConfig struct {
 	// it is also the model the synthesis is reported against.
 	Voice string
 	// SampleRate is the PCM rate requested from Aura and emitted downstream;
-	// 0 uses 24 kHz.
+	// 0 uses the pipeline's output rate.
 	SampleRate int
 	// Encoding is the audio encoding; empty uses "linear16".
 	Encoding string
@@ -59,9 +59,6 @@ func (c TTSConfig) Validate() error { return validate.Struct(c) }
 func (c TTSConfig) withDefaults() TTSConfig {
 	if c.Voice == "" {
 		c.Voice = defaultTTSVoice
-	}
-	if c.SampleRate == 0 {
-		c.SampleRate = defaultTTSSampleRate
 	}
 	if c.Encoding == "" {
 		c.Encoding = defaultTTSEncoding
@@ -95,10 +92,16 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 // newSynthesizer builds the HTTP synthesizer with its defaults applied.
 func newSynthesizer(cfg TTSConfig) *synthesizer {
 	cfg = cfg.withDefaults()
-	return &synthesizer{cfg: cfg, live: newTTSSettings(cfg.Voice, cfg.Speed), http: awaitio.Client(nil)}
+	return &synthesizer{
+		OutputRate: tts.NewOutputRate(cfg.SampleRate),
+		cfg:        cfg, live: newTTSSettings(cfg.Voice, cfg.Speed), http: awaitio.Client(nil),
+	}
 }
 
 type synthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg TTSConfig
 	// live is what a caller may change while the pipeline runs. It is seeded
 	// from cfg, and is what every request is built from.
@@ -111,9 +114,6 @@ type synthesizer struct {
 func (s *synthesizer) Metadata() tts.Metadata {
 	return tts.Metadata{Model: s.live.Model.Or(s.cfg.Voice), VoiceID: s.live.Voice.Or(s.cfg.Voice)}
 }
-
-// SampleRate reports the requested PCM output rate.
-func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // AwaitsIO reports that every request the synthesizer makes goes through an
 // awaiting client, so the service calls it on the session's loop,
@@ -132,7 +132,7 @@ func (s *synthesizer) speakQuery() url.Values {
 	q := url.Values{}
 	q.Set("model", s.live.Voice.Or(s.cfg.Voice))
 	q.Set("encoding", s.cfg.Encoding)
-	q.Set("sample_rate", strconv.Itoa(s.cfg.SampleRate))
+	q.Set("sample_rate", strconv.Itoa(s.Rate()))
 	q.Set("container", "none")
 	if v, ok := s.live.Speed.Value(); ok {
 		q.Set("speed", strconv.FormatFloat(v, 'f', -1, 64))
@@ -143,7 +143,7 @@ func (s *synthesizer) speakQuery() url.Values {
 
 // RunTTS requests speech for text and streams the raw PCM downstream.
 func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	emit := ttsstream.PCMYielder(yield, s.SampleRate())
+	emit := ttsstream.PCMYielder(yield, s.Rate())
 	body, err := json.Marshal(map[string]string{"text": text})
 	if err != nil {
 		return err

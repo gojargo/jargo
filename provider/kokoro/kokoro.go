@@ -59,8 +59,8 @@ type Config struct {
 	// Espeak locates espeak-ng, which phonemizes the text.
 	Espeak EspeakConfig
 
-	// SampleRate is the rate the service outputs; 0 uses SampleRate, the
-	// rate the model synthesizes at. Another rate is resampled to.
+	// SampleRate is the rate the service outputs; 0 uses the pipeline's output
+	// rate. The model's audio, at SampleRate, is resampled to it.
 	SampleRate int `validate:"gte=0"`
 }
 

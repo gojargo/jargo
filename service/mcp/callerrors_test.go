@@ -231,7 +231,7 @@ func TestALostConnectionDropsTheSessionAndRunsTheToolOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a lost connection should reach the model, not the service: %v", err)
 	}
-	if !strings.HasPrefix(out, "Error calling mcp tool greet: ") {
+	if !strings.HasPrefix(out, "Error calling MCP tool greet: ") {
 		t.Errorf("result = %q, want the failure named", out)
 	}
 	if s := held(c); s != nil {
@@ -425,7 +425,7 @@ func TestAClosedClientReportsTheLostConnection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the lost connection should reach the model, not the service: %v", err)
 	}
-	if want := "Error calling mcp tool greet: "; !strings.HasPrefix(out, want) {
+	if want := "Error calling MCP tool greet: "; !strings.HasPrefix(out, want) {
 		t.Errorf("result = %q, want it to start %q", out, want)
 	}
 	if held(c) != nil {
@@ -463,7 +463,7 @@ func TestATeardownMeetingADropLeavesNothingOpen(t *testing.T) {
 	}
 	<-teardown
 
-	if want := "Error calling mcp tool greet: "; !strings.HasPrefix(out, want) {
+	if want := "Error calling MCP tool greet: "; !strings.HasPrefix(out, want) {
 		t.Errorf("result = %q, want it to start %q", out, want)
 	}
 	if got := pool.openConnections(); got != 0 {
@@ -487,7 +487,7 @@ func TestADropWhoseTransportFailsKeepsTheCauseOfTheCall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("call: %v", err)
 	}
-	if want := "Error calling mcp tool greet: "; !strings.HasPrefix(out, want) ||
+	if want := "Error calling MCP tool greet: "; !strings.HasPrefix(out, want) ||
 		strings.Contains(out, string(closeFailure)) {
 		t.Errorf("result = %q, want the cause of the call and not the failed close", out)
 	}
@@ -515,7 +515,7 @@ func TestAFailedConnectAfterADropReportsItsErrorAndHeals(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the failed connect should reach the model, not the service: %v", err)
 	}
-	if want := "Error calling mcp tool greet: " + string(errConnectFailed); out != want {
+	if want := "Error calling MCP tool greet: " + string(errConnectFailed); out != want {
 		t.Errorf("result = %q, want %q", out, want)
 	}
 
@@ -539,7 +539,7 @@ func TestAResultWithNoTextReadsAsTheStockLine(t *testing.T) {
 			if err != nil {
 				t.Fatalf("call: %v", err)
 			}
-			if want := "Sorry, could not call the mcp tool"; out != want {
+			if want := "Sorry, could not call the MCP tool"; out != want {
 				t.Errorf("result = %q, want %q", out, want)
 			}
 		})

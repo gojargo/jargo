@@ -27,8 +27,6 @@ const (
 	// defaultLang is English as Rime names it. Rime takes three-letter codes
 	// ("eng", "fra", "ger", "spa", "hin"), not the two-letter ones.
 	defaultLang = "eng"
-	// defaultSampleRate is the PCM rate jargo requests from Rime.
-	defaultSampleRate = 24000
 	// fieldSpeaker is Rime's name for the voice.
 	fieldSpeaker = "speaker"
 )
@@ -50,7 +48,7 @@ type Config struct {
 	// "eng", "fra", "ger", "spa" or "hin"; empty uses English.
 	Lang string
 	// SampleRate is the PCM rate requested from Rime and emitted downstream;
-	// 0 uses 24 kHz.
+	// 0 uses the pipeline's output rate.
 	SampleRate int
 	// RepetitionPenalty penalizes token repetition (coda only, 1.0-2.0).
 	RepetitionPenalty *float64
@@ -71,7 +69,8 @@ type Config struct {
 	NoTextNormalization *bool
 	// InlineSpeedAlpha is inline speed-control markup; empty omits it.
 	InlineSpeedAlpha string
-	// TimeScaleFactor scales playback speed (coda only); >1 slows down.
+	// TimeScaleFactor scales playback speed, accepted by coda and mistv3; >1
+	// slows down.
 	TimeScaleFactor *float64
 	// Settings overrides the starting settings, field by field: a field it
 	// does not give keeps its value, and one given no value (settings.Cleared)

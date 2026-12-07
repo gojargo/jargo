@@ -57,15 +57,22 @@ type HTTPTTSConfig struct {
 	// Pace multiplies the speaking rate; nil uses 1.0. Clamped to the model's
 	// supported range (0.5 to 2.0, 0.3 to 3.0 for bulbul:v2).
 	Pace *float64
-	// Pitch adjusts voice pitch; nil uses 0.0. Only bulbul:v4-flash and
-	// bulbul:v2.
+	// Pitch adjusts voice pitch; nil uses 0.0. -0.5 to 0.5 on bulbul:v3 and
+	// bulbul:v4-flash, -0.75 to 0.75 on bulbul:v2.
 	Pitch *float64
-	// Loudness multiplies volume; nil uses 1.0. Only bulbul:v4-flash and
-	// bulbul:v2.
+	// Loudness multiplies volume; nil uses 1.0. 0.1 to 2.5 on bulbul:v3 and
+	// bulbul:v4-flash, 0.3 to 3.0 on bulbul:v2.
 	Loudness *float64
-	// Temperature controls output randomness (0.01 to 1.0); nil uses 0.6. Only
-	// the v3 variants.
+	// Temperature controls output randomness (0.01 to 1.0); nil uses 0.6. Not
+	// supported by bulbul:v2.
 	Temperature *float64
+	// DictID is the ID of a pronunciation dictionary to apply during
+	// synthesis; empty applies none. Dictionaries are created with Sarvam's
+	// /text-to-speech/pronunciation-dictionary endpoints. Supported by
+	// bulbul:v3 and bulbul:v4-flash. An unknown ID fails the utterance with
+	// the HTTP service; with the WebSocket service it is reported as an error
+	// and synthesis continues without the dictionary.
+	DictID string
 	// Client makes the requests; nil uses a client of its own. The service
 	// sends through a copy of it, so the client itself is left as it is.
 	Client *http.Client
@@ -83,10 +90,10 @@ type HTTPTTSService struct {
 // one request, answered with the whole of its audio. Prefer NewTTS on a call,
 // where the audio streams back over a connection held open for it.
 //
-// bulbul:v3, the default, takes a pace from 0.5 to 2.0 and a temperature, but
-// no pitch or loudness. bulbul:v4-flash takes pitch, loudness and pace, but no
-// temperature, and its own catalog of speakers. Both always preprocess the
-// text.
+// bulbul:v3, the default, takes a pace from 0.5 to 2.0, a pitch from -0.5 to
+// 0.5, a loudness from 0.1 to 2.5 and a temperature from 0.01 to 1.0.
+// bulbul:v4-flash takes the same four controls over the same ranges, and its
+// own catalog of speakers. Both always preprocess the text.
 func NewHTTPTTS(cfg HTTPTTSConfig) *HTTPTTSService {
 	s := &HTTPTTSService{}
 	s.Base = buildHTTPTTS(cfg, tts.WithSelf(s))
@@ -201,6 +208,9 @@ func (s *httpSynthesizer) payload(text string) map[string]any {
 	}
 	if s.mc.supportsTemperature {
 		msg["temperature"] = s.live.Temperature.Or(neutralTemperature)
+	}
+	if v, ok := s.live.DictID.Value(); ok {
+		msg[keyDictID] = v
 	}
 	return msg
 }

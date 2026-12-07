@@ -22,9 +22,6 @@ const (
 	defaultVoiceID = "83548de556df48ba8c09c42a57c51d85"
 	// defaultModel is the lowest-latency HeyGen Voice model.
 	defaultModel = "heygen-voice-1-turbo"
-	// defaultSampleRate is the PCM rate emitted downstream when the caller names
-	// none: the pipeline's default output rate.
-	defaultSampleRate = 24000
 	// fallbackSampleRate is the rate HeyGen synthesizes at when it does not
 	// offer the service's rate. Its audio is resampled to the service's rate.
 	fallbackSampleRate = 24000

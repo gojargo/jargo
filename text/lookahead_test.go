@@ -313,3 +313,36 @@ func firstRune(s string) (string, bool) {
 	}
 	return "", false
 }
+
+func TestSimpleAggregatorKeepsEmphasisClosersWithTheirSentence(t *testing.T) {
+	const in = "**Great question!** Let me explain. **Note: _this matters!_** " +
+		"I loved *Oklahoma!*. It was great. _Really?_"
+	want := []string{
+		"**Great question!**",
+		"Let me explain.",
+		"**Note: _this matters!_**",
+		"I loved *Oklahoma!*.",
+		"It was great.",
+		"_Really?_",
+	}
+	for _, size := range []int{1, 3, len([]rune(in))} {
+		got := aggregateChunks(t, newAggregator(t, frames.TextTypeSentence), chunkBy(in, size))
+		if strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("chunks of %d: sentences = %q, want %q", size, got, want)
+		}
+	}
+	// A marker after a space, or with no opener before it, does not hold the
+	// sentence back.
+	for in, sentence := range map[string]string{
+		"**Tip:** do it. **": "**Tip:** do it.",
+		"Set my_var now!_":   "Set my_var now!",
+	} {
+		var got []string
+		for _, agg := range newAggregator(t, frames.TextTypeSentence).Aggregate(in) {
+			got = append(got, agg.Text)
+		}
+		if len(got) != 1 || got[0] != sentence {
+			t.Errorf("Aggregate(%q) = %q, want [%q]", in, got, sentence)
+		}
+	}
+}

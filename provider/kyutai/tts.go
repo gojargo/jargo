@@ -34,8 +34,8 @@ type TTSConfig struct {
 	// commercially licensed voice: the Expresso and EARS voices in that repo are
 	// CC-BY-NC (non-commercial); use a CC0 or CC-BY voice in a commercial product.
 	Voice string `validate:"required"`
-	// SampleRate is the emitted PCM rate; 0 uses the server's 24 kHz. The output
-	// transport resamples it to its own rate.
+	// SampleRate is the rate the service outputs; 0 uses the pipeline's output
+	// rate. The server's 24 kHz audio is resampled to it.
 	SampleRate int
 	// Language is informational; the model itself is fixed (e.g. en_fr).
 	Language language.Language
@@ -65,9 +65,6 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 	if cfg.APIKey == "" {
 		cfg.APIKey = defaultToken
 	}
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultSampleRate
-	}
 	return tts.New("KyutaiTTS", &synthesizer{cfg: cfg}, opts...)
 }
 
@@ -75,7 +72,9 @@ type synthesizer struct {
 	cfg TTSConfig
 }
 
-// SampleRate reports the PCM rate emitted downstream.
+// SampleRate reports the rate the service was configured to output, 0 for the
+// pipeline's. The server's audio comes at 24 kHz, and the base resamples it to
+// the service's rate.
 func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // AwaitsIO reports that everything the synthesizer waits on is its wsutil
@@ -85,7 +84,7 @@ func (s *synthesizer) AwaitsIO() bool { return true }
 // Synthesize opens a TTS session, streams the sentence word-by-word, then emits
 // the returned PCM audio chunks until the server closes the stream.
 func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	emit := ttsstream.PCMYielder(yield, s.SampleRate())
+	emit := ttsstream.PCMYielder(yield, defaultSampleRate)
 	q := url.Values{}
 	q.Set("format", "PcmMessagePack")
 	q.Set("voice", s.cfg.Voice)

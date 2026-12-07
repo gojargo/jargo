@@ -10,9 +10,8 @@ import (
 )
 
 const (
-	defaultVoice      = "Joanna"
-	defaultLanguage   = "en-US"
-	defaultSampleRate = 16000
+	defaultVoice    = "Joanna"
+	defaultLanguage = "en-US"
 	// readChunk is the size of each audio read from the synthesis stream.
 	readChunk = 8192
 )
@@ -35,9 +34,11 @@ type Config struct {
 	// Language is the BCP-47 language tag applied to the synthesized text
 	// (e.g. en-US, fr-FR); empty uses en-US.
 	Language string
-	// SampleRate is the PCM rate requested from Polly and emitted downstream;
-	// Polly supports 8000 or 16000 for PCM. 0 uses 16 kHz.
-	SampleRate int `validate:"omitempty,oneof=8000 16000"`
+	// SampleRate is the rate the audio is emitted at; 0 uses the pipeline's
+	// output rate. Polly gives PCM at 8 or 16 kHz, so it is asked for 8 kHz when
+	// the service runs at 8000 and 16 kHz otherwise, and its audio is resampled
+	// to the service's rate.
+	SampleRate int
 	// Pitch adjusts voice pitch (standard engine only); empty omits it.
 	Pitch string
 	// Rate adjusts speech rate; empty omits it.

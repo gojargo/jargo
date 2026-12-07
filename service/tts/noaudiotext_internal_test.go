@@ -240,3 +240,34 @@ func TestASilentStreamingContextKeepsOnlyItsSkippedText(t *testing.T) {
 		}
 	})
 }
+
+// A request still synthesizing keeps its context open past the stop timeout:
+// slowSynth's first audio takes longer than the timeout, like a local model
+// synthesizing a long sentence before returning any audio.
+func TestSlowFirstAudioIsNotASilentContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		down, up := runBaseBothWays(t, newNoAudioBase(&slowSynth{delay: noAudioStopTimeout * 5 / 2}),
+			frames.NewTTSSpeakFrame("Hello there."), sleepFor(6*noAudioStopTimeout))
+
+		for _, f := range up {
+			if e, ok := f.(*frames.ErrorFrame); ok {
+				t.Errorf("error pushed: %v", e)
+			}
+		}
+		if got := strings.TrimSpace(strings.Join(contextText(down), "")); got != "Hello there." {
+			t.Errorf("context text = %q, want %q", got, "Hello there.")
+		}
+		var kinds []string
+		for _, f := range down {
+			switch f.(type) {
+			case *frames.TTSAudioRawFrame:
+				kinds = append(kinds, "audio")
+			case *frames.TTSStoppedFrame:
+				kinds = append(kinds, "stopped")
+			}
+		}
+		if !slices.Equal(kinds, []string{"audio", "stopped"}) {
+			t.Errorf("audio and stop frames = %v, want [audio stopped]", kinds)
+		}
+	})
+}

@@ -3,12 +3,12 @@ package transport
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
 
 	"github.com/gojargo/jargo/audio"
+	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline/capabilities"
 	"github.com/gojargo/jargo/processor"
@@ -26,13 +26,15 @@ type BaseInput struct {
 	*processor.Base
 	params Params
 	self   InputDriver
+	// filter is the input audio filter while it works. It is cleared when the
+	// filter fails to start or fails while filtering, so audio passes through
+	// unfiltered.
 	filter audio.Filter
 
 	sampleRate int
-	// filterActive reports whether the input filter came up, and so whether the
-	// audio task runs audio through it. It is written in Setup, before that
-	// task exists, and in Cleanup, once it has finished.
-	filterActive bool
+	// filterStarted reports whether Setup started the input filter, which
+	// Cleanup then stops, whether or not it came up.
+	filterStarted bool
 
 	// audioTask is the audio task. It is created and canceled from the frame
 	// handling only.
@@ -240,12 +242,12 @@ func (bi *BaseInput) Setup(ctx context.Context, s processor.Setup) error {
 	// to happen exactly once. Started from the StartFrame instead, a session that
 	// is stopped and started again would start it twice without an intervening
 	// stop, which a filter holding a shared resource pays for by taking that
-	// resource twice. A filter that fails to start fails the setup.
+	// resource twice.
 	if bi.filter != nil {
+		bi.filterStarted = true
 		if err := bi.filter.Start(ctx, bi.sampleRate); err != nil {
-			return fmt.Errorf("start the audio input filter: %w", err)
+			bi.disableAudioInFilter(ctx, "Audio input filter failed to start", err)
 		}
-		bi.filterActive = true
 	}
 	return nil
 }
@@ -317,11 +319,13 @@ func (bi *BaseInput) Cleanup(ctx context.Context) error {
 	bi.EventLoop().Run(func() {
 		bi.stopStreaming(ctx)
 
-		// Paired with the start in Setup. The audio task has finished by now,
-		// so no Filter call can race with this Stop.
-		if bi.filterActive {
-			bi.filterActive = false
-			_ = bi.filter.Stop(ctx)
+		// Paired with the start in Setup, and made even when the filter
+		// failed, to release whatever its Start acquired before failing. The
+		// audio task has finished by now, so no Filter call can race with this
+		// Stop.
+		if bi.filterStarted {
+			bi.filterStarted = false
+			_ = bi.params.AudioInFilter.Stop(ctx)
 		}
 	})
 	return bi.Base.Cleanup(ctx)
@@ -416,16 +420,27 @@ func (bi *BaseInput) audioTaskHandler(ctx context.Context, queue *tasks.Queue[fr
 // moment it carries belong to that frame and are not the filter's to drop.
 func (bi *BaseInput) applyFilter(ctx context.Context, f frames.InputAudioFrame) bool {
 	audio := f.AudioData()
-	if !bi.filterActive {
+	if bi.filter == nil {
 		return len(audio.Audio) > 0
 	}
 	filtered, err := bi.filter.Filter(ctx, audio.Audio)
 	if err != nil {
-		bi.PushError(ctx, "audio input filter failed", err)
+		// The frame keeps its original audio. Audio the filter was still
+		// holding from earlier frames (less than one block) is lost.
+		bi.disableAudioInFilter(ctx, "Audio input filter failed", err)
 		return len(audio.Audio) > 0
 	}
 	audio.Audio = filtered
 	return len(filtered) > 0
+}
+
+// disableAudioInFilter reports a failed input filter and passes audio through
+// for the rest of the session.
+func (bi *BaseInput) disableAudioInFilter(ctx context.Context, msg string, err error) {
+	bi.filter = nil
+	// A broken filter says nothing about the transport, so the error is
+	// reported without a category that would mark the transport unusable.
+	bi.PushError(ctx, msg, err, processor.WithErrorCategory(errclass.Unknown))
 }
 
 // unshared returns a frame the filtering path may write into, for one that

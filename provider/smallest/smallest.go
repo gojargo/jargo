@@ -18,9 +18,8 @@ const (
 	modelLightning  = "lightning_v3.1"
 	modelLightningP = "lightning_v3.1_pro"
 	defaultModel    = modelLightningP
-	// defaultLanguage and defaultSampleRate are the same for every model.
-	defaultLanguage   = "en"
-	defaultSampleRate = 24000
+	// defaultLanguage is the same for every model.
+	defaultLanguage = "en"
 	// defaultOutputFormat is raw PCM, the audio the pipeline carries.
 	defaultOutputFormat = "pcm"
 )
@@ -47,7 +46,8 @@ type Config struct {
 	Voice string
 	// Language is the synthesis language code; empty uses "en".
 	Language string
-	// SampleRate is the PCM rate requested and emitted downstream; 0 uses 24 kHz.
+	// SampleRate is the PCM rate requested and emitted downstream; 0 uses the
+	// pipeline's output rate.
 	SampleRate int
 	// OutputFormat is the audio format Smallest returns: "pcm", "mp3", "wav",
 	// "ulaw" or "alaw". Empty uses "pcm", which is what the pipeline carries.
@@ -83,6 +83,11 @@ type Config struct {
 	// times and dates are read in, independent of the synthesis language.
 	// Empty reads them in the synthesis language.
 	NumberPronunciationLanguage string
+	// CompleteBackoffMs is how long, in milliseconds (0 to 10000), the server
+	// waits after the last audio chunk before sending the "complete" status
+	// that ends the generation; the service stops its metrics on that status.
+	// Nil leaves the API default, 4000 ms.
+	CompleteBackoffMs *float64
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options

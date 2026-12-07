@@ -52,6 +52,7 @@ func TestLanguageCorpus(t *testing.T) {
 		{"sk.txt", "sk"},
 		{"ta.txt", "ta"},
 		{"te.txt", "te"},
+		{"tr.txt", "tr"},
 		{"uk.txt", "uk"},
 		{"lists.txt", "en"},
 	}
@@ -71,7 +72,7 @@ func TestLanguageCorpus(t *testing.T) {
 // code that resolves by fallback. A case starting with # is skipped, a
 // malformed case fails, and both sides are compared trimmed.
 func TestSegmentCorpus(t *testing.T) {
-	for _, code := range []string{"ur", "zh"} {
+	for _, code := range []string{"ur", "zh", "ka"} {
 		t.Run(code, func(t *testing.T) {
 			runLanguageTestsForLanguage(t, code, filepath.Join("testdata", code+".txt"))
 		})

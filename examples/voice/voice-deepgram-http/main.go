@@ -1,8 +1,8 @@
 // Command voice-deepgram-http is a voice agent: Deepgram speech-to-text (on the
 // pre-recorded API, one request per speech segment) and text-to-speech (over
-// HTTP), with an OpenAI LLM.
+// HTTP), with a Deepgram-hosted LLM.
 //
-//	DEEPGRAM_API_KEY=… OPENAI_API_KEY=… \
+//	DEEPGRAM_API_KEY=… \
 //	  go run ./examples/voice/voice-deepgram-http
 //
 // Then open http://localhost:7860 and connect.
@@ -19,7 +19,6 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/provider/deepgram"
-	"github.com/gojargo/jargo/provider/openai/chat"
 	"github.com/gojargo/jargo/runner"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/wsserver"
@@ -56,7 +55,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 		Voice:  "aura-2-andromeda-en",
 	})
 
-	llm := chat.NewLLM(chat.LLMConfig{APIKey: os.Getenv("OPENAI_API_KEY")})
+	llm := deepgram.NewLLM(deepgram.LLMConfig{APIKey: os.Getenv("DEEPGRAM_API_KEY")})
 	llm.SetSystemInstruction(systemInstruction)
 
 	silero, err := vad.NewSilero()

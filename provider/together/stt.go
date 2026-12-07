@@ -25,6 +25,10 @@ const (
 	// streaming STT contract forwards audio but has no per-turn commit signal,
 	// so the service relies on the server to detect turn boundaries.
 	defaultTurnDetection = "server_vad"
+	// sttSampleRate is the rate audio is sent at. The realtime transcription
+	// endpoint accepts a single input format, pcm_s16le_16000, so audio is sent
+	// at 16 kHz whatever the pipeline runs at.
+	sttSampleRate = 16000
 )
 
 // errSTT wraps an error reported by the Together transcription session.
@@ -45,6 +49,7 @@ type STTConfig struct {
 	// leaves it unknown.
 	Language language.Language
 	// SampleRate is the input audio sample rate; 0 uses the transport's rate.
+	// Audio is sent at the 16 kHz the endpoint takes, whatever this is.
 	SampleRate int
 	// TurnDetection selects server-side endpointing; empty uses "server_vad".
 	TurnDetection string
@@ -65,7 +70,8 @@ type STTService struct {
 	*stt.StreamService
 }
 
-// NewSTT builds a Together AI streaming STT service.
+// NewSTT builds a Together AI streaming STT service. Audio runs at whatever
+// rate the pipeline does and is sent at the 16 kHz the endpoint takes.
 func NewSTT(cfg STTConfig) *STTService {
 	s := &STTService{}
 	s.StreamService = buildSTT(cfg, stt.WithSelf(s))
@@ -97,11 +103,15 @@ func (c *connector) Metadata() stt.Metadata {
 	return stt.Metadata{TTFSP99: stt.TTFSP99Or(c.cfg.TTFSP99, stt.TogetherTTFSP99), Model: c.cfg.Model}
 }
 
-// Connect dials the realtime transcription WebSocket for the given sample rate.
 // WebsocketOptions hands the stream base the connection settings the
 // configuration gives, implementing wsservice.Optioner.
 func (c *connector) WebsocketOptions() wsservice.Options { return c.cfg.Websocket }
 
+// SendSampleRate is the 16 kHz the endpoint takes, whatever rate the service
+// runs at, implementing stt.SendRater.
+func (c *connector) SendSampleRate(int) int { return sttSampleRate }
+
+// Connect dials the realtime transcription WebSocket for the given sample rate.
 func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, error) {
 	url := fmt.Sprintf(
 		"%s/realtime?intent=transcription&model=%s&turn_detection=%s&input_audio_format=pcm_s16le_%d",

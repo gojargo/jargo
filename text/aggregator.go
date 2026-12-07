@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/pytext"
 )
 
 // Aggregation is a run of text an aggregator has completed, and how it was
@@ -259,7 +260,8 @@ func blankPunctuation(text string, end int) string {
 // whether the buffer is ready for a boundary check.
 //
 // The check is made once at the first character that is neither whitespace nor
-// punctuation, and once more when the word that follows ends. An opening quote
+// punctuation, after any closing Markdown marker, and once more when the word
+// that follows ends. An opening quote
 // or a symbol does not start a word. When the first check finds no boundary:
 //
 //	'I. '      -> awaiting a character
@@ -270,6 +272,9 @@ func (a *SimpleAggregator) advanceLookahead(r rune, isPunctuation bool) bool {
 	switch a.lookahead {
 	case lookaheadAwaitingCharacter:
 		if unicode.IsSpace(r) || isPunctuation {
+			return false
+		}
+		if a.closesEmphasis(r) {
 			return false
 		}
 		if isAlnum(r) {
@@ -294,6 +299,17 @@ func (a *SimpleAggregator) advanceLookahead(r rune, isPunctuation bool) bool {
 	default:
 		return false
 	}
+}
+
+// closesEmphasis reports whether r, just added, may start the closing marker
+// of an open emphasis span ("**Hi!**"), whose rest the boundary waits for.
+func (a *SimpleAggregator) closesEmphasis(r rune) bool {
+	if r != '*' && r != '_' {
+		return false
+	}
+	before := a.text[:len(a.text)-utf8.RuneLen(r)]
+	prev, _ := utf8.DecodeLastRuneInString(before)
+	return (before == "" || !pytext.IsSpace(prev)) && len(openEmphasisRuns(before)) > 0
 }
 
 // isAlnum reports whether r is a letter or a number, the characters a word is

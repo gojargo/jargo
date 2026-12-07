@@ -30,6 +30,10 @@ type TTSSettings struct {
 	// NumberPronunciationLanguage is the language code numerals, currency,
 	// times and dates are read in.
 	NumberPronunciationLanguage settings.Opt[string] `settings:"number_pronunciation_language"`
+	// CompleteBackoffMs is how long, in milliseconds, the server waits after
+	// the last audio chunk before sending the "complete" status that ends the
+	// generation.
+	CompleteBackoffMs settings.Opt[float64] `settings:"complete_backoff_ms"`
 }
 
 // newTTSSettings is the starting state, taken from what the service was built
@@ -50,6 +54,10 @@ func newTTSSettings(cfg Config) *TTSSettings {
 	s.ContentFilter = optString(cfg.ContentFilter)
 	s.DateFormat = optString(cfg.DateFormat)
 	s.NumberPronunciationLanguage = optString(cfg.NumberPronunciationLanguage)
+	s.CompleteBackoffMs = settings.Cleared[float64]()
+	if cfg.CompleteBackoffMs != nil {
+		s.CompleteBackoffMs = settings.Set(*cfg.CompleteBackoffMs)
+	}
 	return s
 }
 

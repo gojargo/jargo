@@ -906,6 +906,28 @@ func TestAudioAfterTheConfigIsSentThroughTheReconnectingConnection(t *testing.T)
 	}
 }
 
+// A configuration that cannot be sent leaves no connection behind: it is
+// aborted rather than closed, since a close with status 1000 ends the Soniox
+// stream.
+func TestAFailedConfigSendAbortsTheConnection(t *testing.T) {
+	enabled := true
+	cfg := Config{APIKey: "test-key", Model: defaultModel, EnableReconnect: &enabled}
+	c := &connector{cfg: cfg, live: newSTTSettings(cfg)}
+	conn := newFakeConn()
+	conn.onWrite = func(clientMessage) error { return errFakeDropped }
+	c.dial = func(context.Context, string) (streamConn, error) { return conn, nil }
+
+	if _, err := c.Connect(t.Context(), 16000); err == nil {
+		t.Fatal("Connect succeeded though the configuration could not be sent")
+	}
+	if conn.aborts != 1 {
+		t.Errorf("the connection was aborted %d times, want once", conn.aborts)
+	}
+	if c.session() != nil {
+		t.Error("a session was kept for the failed connection")
+	}
+}
+
 func TestDisconnectingClosesTheReconnectingConnection(t *testing.T) {
 	enabled := true
 	s, got := dialSoniox(t, Config{EnableReconnect: &enabled})

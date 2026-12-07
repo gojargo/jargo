@@ -1,5 +1,5 @@
 // Package sentencex splits text into sentences, with rules for many
-// languages. It is a Go port of sentencex v1.0.32
+// languages. It is a Go port of sentencex v1.0.37
 // (https://github.com/wikimedia/sentencex), the sentence segmentation library
 // by Santhosh Thottingal, released under the MIT License. The algorithm, the
 // per-language rules and the bundled word lists are carried over unchanged,
@@ -11,15 +11,20 @@
 // the input is expected to be valid UTF-8.
 package sentencex
 
+import "strings"
+
 // chunkSize is the text length, in bytes, above which Segment splits the text
 // at paragraph boundaries before segmenting it.
 const chunkSize = 10 * 1024
 
 // languageFactory returns the rules for languageCode, following the fallback
 // chains for a code without rules of its own and settling on English when a
-// chain ends or loops.
+// chain ends or loops. A code with no fallbacks drops its last subtag
+// ("de-ch-1996" → "de-ch" → "de"), as in RFC 4647 lookup, before English.
 func languageFactory(languageCode string) *language {
-	current := languageCode
+	// The table uses lowercase, hyphenated codes. Accept BCP 47 spellings such
+	// as "de-DE", "pt_BR" or "DE" too.
+	current := strings.ReplaceAll(toASCIILowercase(strings.TrimSpace(languageCode)), "_", "-")
 	visited := make(map[string]struct{})
 
 	for {
@@ -35,7 +40,11 @@ func languageFactory(languageCode string) *language {
 
 		fallbacks, ok := getFallbacks(current)
 		if !ok {
-			current = "en" // Default to English when there are no fallbacks.
+			if i := strings.LastIndexByte(current, '-'); i > 0 {
+				current = current[:i]
+			} else {
+				current = "en" // Default to English when there are no fallbacks.
+			}
 			continue
 		}
 		for _, next := range fallbacks {
@@ -45,6 +54,16 @@ func languageFactory(languageCode string) *language {
 			}
 		}
 	}
+}
+
+// toASCIILowercase lowercases the ASCII letters of s and leaves every other
+// character as it is.
+func toASCIILowercase(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		b[i] = asciiLower(c)
+	}
+	return string(b)
 }
 
 // paragraphSpans returns the [start, end) byte ranges of the paragraphs of

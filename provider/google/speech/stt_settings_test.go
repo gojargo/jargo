@@ -1,6 +1,7 @@
 package speech
 
 import (
+	"bytes"
 	"slices"
 	"strings"
 	"testing"
@@ -86,5 +87,71 @@ func TestLanguageCodesAreReadWithoutLanguages(t *testing.T) {
 	}
 	if got := c.languageCodes(); !slices.Equal(got, []string{"fr-CA"}) {
 		t.Errorf("language codes = %v, want [fr-CA]", got)
+	}
+}
+
+// speechAudio is a chunk of the user's speech.
+func speechAudio() *frames.InputAudioRawFrame {
+	return frames.NewInputAudioRawFrame(bytes.Repeat([]byte{1, 2}, 160), 16000, 1)
+}
+
+// updateMidTurn starts the user speaking on a call, sends a settings update
+// switching to Spanish, then more speech, and returns the call the turn started
+// on, with the speech after the update read off it.
+func updateMidTurn(t *testing.T, r *sttRun) *recognizeCall {
+	t.Helper()
+	r.task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
+	r.task.QueueFrame(speechAudio())
+	call := r.fake.nextCall(t)
+	got := call.nextRequest(t).GetStreamingConfig().GetConfig().GetLanguageCodes()
+	if !slices.Equal(got, []string{"en-US"}) {
+		t.Fatalf("the call opened with %v, want [en-US]", got)
+	}
+	call.nextRequest(t)
+
+	r.task.QueueFrame(frames.NewSTTUpdateSettingsFrame(&settings.STT{Language: settings.Set(string(language.SpanishES))}))
+	time.Sleep(300 * time.Millisecond)
+	r.task.QueueFrame(speechAudio())
+	if len(call.nextRequest(t).GetAudio()) == 0 {
+		t.Fatal("the speech after the update did not reach the call the turn started on")
+	}
+	select {
+	case <-r.fake.calls:
+		t.Fatal("a call was opened in the middle of the turn")
+	default:
+	}
+	return call
+}
+
+// A settings update while the user speaks applies once the user stops, so the
+// call carrying the turn is not torn down under it.
+func TestASettingsUpdateWaitsForTheUserToStopSpeaking(t *testing.T) {
+	t.Parallel()
+	r := runGoogleSTT(t, STTConfig{})
+	defer r.stop(t)
+	updateMidTurn(t, r)
+
+	r.task.QueueFrame(frames.NewUserStoppedSpeakingFrame())
+	time.Sleep(300 * time.Millisecond)
+	r.task.QueueFrame(speechAudio())
+	got := r.fake.nextCall(t).nextRequest(t).GetStreamingConfig().GetConfig().GetLanguageCodes()
+	if !slices.Equal(got, []string{"es-ES"}) {
+		t.Errorf("the call after the turn opened with %v, want [es-ES]", got)
+	}
+}
+
+// A mid-turn settings update neither splits the turn nor relabels its
+// transcript: the call it started on answers it, in that call's language.
+func TestAnUtteranceStaysOnOneCallAcrossASettingsUpdate(t *testing.T) {
+	t.Parallel()
+	r := runGoogleSTT(t, STTConfig{})
+	defer r.stop(t)
+	call := updateMidTurn(t, r)
+
+	call.respond <- response("hello there", true)
+	waitFor(t, "the transcript never reached the pipeline", func() bool { return len(r.transcripts()) == 1 })
+	final, ok := r.transcripts()[0].(*frames.TranscriptionFrame)
+	if !ok || final.Text != "hello there" || final.Language != "en-US" {
+		t.Errorf("transcript = %#v, want the call's own en-US", r.transcripts()[0])
 	}
 }

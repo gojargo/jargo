@@ -68,7 +68,7 @@ type WebsocketTTSConfig struct {
 	// it is also the model the synthesis is reported against.
 	Voice string
 	// SampleRate is the audio rate requested from Aura and emitted downstream;
-	// 0 uses 24 kHz.
+	// 0 uses the pipeline's output rate.
 	SampleRate int
 	// Encoding is the audio encoding: "linear16", "mulaw" or "alaw". Empty uses
 	// "linear16".
@@ -105,9 +105,6 @@ func (c WebsocketTTSConfig) withDefaults() WebsocketTTSConfig {
 	}
 	if c.Voice == "" {
 		c.Voice = defaultTTSVoice
-	}
-	if c.SampleRate == 0 {
-		c.SampleRate = defaultTTSSampleRate
 	}
 	if c.Encoding == "" {
 		c.Encoding = defaultTTSEncoding
@@ -200,7 +197,7 @@ func buildWebsocketTTS(cfg WebsocketTTSConfig, opts ...tts.Option) *tts.Base {
 // newWebsocketTTS builds the service and returns its synthesizer alongside it.
 func newWebsocketTTS(cfg WebsocketTTSConfig, opts ...tts.Option) (*tts.Base, *wsSynth) {
 	cfg = cfg.withDefaults()
-	s := &wsSynth{cfg: cfg, live: newTTSSettings(cfg.Voice, cfg.Speed)}
+	s := &wsSynth{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: newTTSSettings(cfg.Voice, cfg.Speed)}
 	s.refreshEndpoint()
 	b := tts.New("DeepgramWebsocketTTS", s, opts...)
 	s.base = b
@@ -212,6 +209,9 @@ func newWebsocketTTS(cfg WebsocketTTSConfig, opts ...tts.Option) (*tts.Base, *ws
 // wsSynth speaks over one Aura WebSocket held open for the call. A sentence is
 // sent and the call returns; the audio arrives on the receive loop.
 type wsSynth struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg WebsocketTTSConfig
 	// live is what a caller may change while the pipeline runs. It is seeded
 	// from cfg, and is what every connection is opened with.
@@ -237,9 +237,6 @@ type wsSynth struct {
 // SetAudioContextHost records the host this provider appends its audio to,
 // implementing tts.ContextSynthesizer.
 func (s *wsSynth) SetAudioContextHost(h tts.AudioContextHost) { s.host = h }
-
-// SampleRate reports the requested output rate.
-func (s *wsSynth) SampleRate() int { return s.cfg.SampleRate }
 
 // RequiresTrailingSpace reports that Aura reads the punctuation ending a
 // sentence aloud, saying "dot" for a full stop, unless the text ends in a space.
@@ -273,10 +270,18 @@ func (s *wsSynth) UpdateSettings(ctx context.Context, changed settings.Changed) 
 	return nil
 }
 
+// SetSampleRate records the rate the service resolved and rebuilds the URL a
+// connection is dialed on, which asks Aura for it, implementing
+// tts.SampleRateSetter.
+func (s *wsSynth) SetSampleRate(rate int) {
+	s.OutputRate.SetSampleRate(rate)
+	s.refreshEndpoint()
+}
+
 // refreshEndpoint builds the URL a connection is dialed on from the settings as
 // they stand. It runs on the frame goroutine, which is where they are written.
 func (s *wsSynth) refreshEndpoint() {
-	endpoint := s.cfg.BaseURL + speakPath + "?" + websocketTTSQuery(s.cfg, s.live).Encode()
+	endpoint := s.cfg.BaseURL + speakPath + "?" + websocketTTSQuery(s.cfg, s.live, s.Rate()).Encode()
 	s.mu.Lock()
 	s.endpoint = endpoint
 	s.mu.Unlock()
@@ -309,11 +314,11 @@ func (s *wsSynth) Disconnect(ctx context.Context) {
 // websocketTTSQuery builds the synthesis query string, from the settings as
 // they stand rather than as the service was built: a connection opened after a
 // change is where that change takes effect.
-func websocketTTSQuery(cfg WebsocketTTSConfig, live *TTSSettings) url.Values {
+func websocketTTSQuery(cfg WebsocketTTSConfig, live *TTSSettings, sampleRate int) url.Values {
 	q := url.Values{}
 	q.Set("model", live.Voice.Or(cfg.Voice))
 	q.Set("encoding", cfg.Encoding)
-	q.Set("sample_rate", strconv.Itoa(cfg.SampleRate))
+	q.Set("sample_rate", strconv.Itoa(sampleRate))
 	if v, ok := live.Speed.Value(); ok {
 		q.Set("speed", strconv.FormatFloat(v, 'f', -1, 64))
 	}
@@ -444,7 +449,7 @@ func (s *wsSynth) ReceiveMessages(ctx context.Context) error {
 // does not say which request it belongs to.
 func (s *wsSynth) handleAudio(audio []byte) {
 	contextID := s.base.ActiveAudioContextID()
-	f := frames.NewTTSAudioRawFrame(audio, s.SampleRate(), 1)
+	f := frames.NewTTSAudioRawFrame(audio, s.Rate(), 1)
 	f.ContextID = contextID
 	s.host.AppendToAudioContext(contextID, f)
 }

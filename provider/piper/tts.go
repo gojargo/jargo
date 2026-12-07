@@ -58,8 +58,8 @@ type Config struct {
 	// HTTPClient downloads the voice; nil uses http.DefaultClient.
 	HTTPClient *http.Client
 
-	// SampleRate is the rate the service outputs; 0 uses the voice's own
-	// rate. The voice's audio is resampled to another rate.
+	// SampleRate is the rate the service outputs; 0 uses the pipeline's output
+	// rate. The voice's audio is resampled to it.
 	SampleRate int `validate:"gte=0"`
 }
 
@@ -223,9 +223,6 @@ func newTTS(cfg Config, deps dependencies, opts ...tts.Option) (*tts.Base, *synt
 	s.voice = model
 	s.voiceRate = rate
 	s.sampleRate = cfg.SampleRate
-	if s.sampleRate == 0 {
-		s.sampleRate = rate
-	}
 	b := tts.New("PiperTTS", s, opts...)
 	s.svc = b
 	return b, s, nil
@@ -262,7 +259,8 @@ type synthesizer struct {
 	svc   unhandledWarner
 	voice voiceModel
 	// voiceRate is the rate the voice synthesizes at, which its audio is
-	// labeled with; sampleRate is the rate the service outputs.
+	// labeled with; sampleRate is the rate the service was configured to
+	// output, 0 for the pipeline's.
 	voiceRate  int
 	sampleRate int
 	// live is the settings store, which the base updates on the frame that
@@ -270,8 +268,9 @@ type synthesizer struct {
 	live TTSSettings
 }
 
-// SampleRate is the rate the service outputs. The voice's audio is labeled
-// with the rate it is synthesized at, and resampled to this one.
+// SampleRate is the rate the service was configured to output, 0 for the
+// pipeline's. The voice's audio is labeled with the rate it is synthesized at,
+// and the base resamples it to the service's rate.
 func (s *synthesizer) SampleRate() int { return s.sampleRate }
 
 // Settings is the configuration a caller may change while the pipeline runs,

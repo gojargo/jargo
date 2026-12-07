@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -667,6 +668,205 @@ func TestTheRaceStaysInnermostWhenTurnCompletionIsAttachedLater(t *testing.T) {
 		}
 		if _, ok := extensions[1].(*llm.TurnCompletionExtension); !ok {
 			t.Errorf("second extension = %T, want turn completion", extensions[1])
+		}
+	})
+}
+
+// scriptedReplyFrontend is a text frontend that answers each context with the
+// next scripted reply. A reply is the chunks of text the model streams, between
+// apart; a chunk that is a callChunk names a function to call instead.
+type scriptedReplyFrontend struct {
+	*llm.Base
+	adapter adapter.Base
+	between time.Duration
+
+	mu      sync.Mutex
+	replies [][]any
+}
+
+// callChunk is a chunk of a scripted reply that calls the function it names.
+type callChunk string
+
+func newScriptedReplyFrontend(between time.Duration, replies ...[]any) *scriptedReplyFrontend {
+	f := &scriptedReplyFrontend{between: between, replies: replies}
+	f.Base = llm.New("ScriptedReplyFrontend", f)
+	f.SetSystemInstruction("You are a voice assistant.")
+	return f
+}
+
+func (f *scriptedReplyFrontend) LLMAdapter() llm.BuiltinToolHolder { return &f.adapter }
+
+func (f *scriptedReplyFrontend) BackendRoleObjection(llm.BackendRole) string { return "" }
+
+func (f *scriptedReplyFrontend) ServiceMetadataFrame() frames.ServiceMetadata {
+	return frames.NewLLMServiceMetadataFrame(f.Name())
+}
+
+func (f *scriptedReplyFrontend) Generate(ctx context.Context, _ *frames.LLMContext, emit llm.Emit) error {
+	return f.reply(ctx, emit, nil)
+}
+
+func (f *scriptedReplyFrontend) GenerateWithTools(ctx context.Context, _ *frames.LLMContext, sink llm.Sink) error {
+	return f.reply(ctx, sink.Text, sink.Tool)
+}
+
+func (f *scriptedReplyFrontend) reply(
+	ctx context.Context, text func(string) error, tool func(frames.ToolCall) error,
+) error {
+	f.mu.Lock()
+	reply := f.replies[0]
+	f.replies = f.replies[1:]
+	f.mu.Unlock()
+	for _, chunk := range reply {
+		if err := tasks.Sleep(ctx, f.between); err != nil {
+			return err
+		}
+		if call, ok := chunk.(callChunk); ok {
+			if tool == nil {
+				continue
+			}
+			if err := tool(frames.ToolCall{ID: "model_call", Name: string(call), Args: json.RawMessage(`{}`)}); err != nil {
+				return err
+			}
+			continue
+		}
+		s, _ := chunk.(string)
+		if err := text(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// shape is what came out of a service, as each frame's type and what it says.
+func shape(fs []frames.Frame) []string {
+	out := make([]string, 0, len(fs))
+	for _, f := range fs {
+		v := reflect.Indirect(reflect.ValueOf(f))
+		field := func(name string) any {
+			if v.Kind() != reflect.Struct {
+				return nil
+			}
+			if fv := v.FieldByName(name); fv.IsValid() {
+				return fv.Interface()
+			}
+			return nil
+		}
+		out = append(out, fmt.Sprintf("%T %v %v %v %v",
+			f, field("Text"), field("Marker"), field("Kind"), field("FunctionName")))
+	}
+	return out
+}
+
+// installTurnCompletion turns turn completion on in the frontend.
+func installTurnCompletion() frames.Frame {
+	return frames.NewLLMUpdateSettingsFrame(&settings.LLM{Extensions: settings.Set(settings.Extensions{
+		func() llm.Extension { return llm.NewTurnCompletionExtension(llm.UserTurnCompletionConfig{}) },
+	})})
+}
+
+// No turn is raced beside turn completion, and the race lets everything
+// through.
+func TestTurnCompletionIsTheSameWithTheRaceAttached(t *testing.T) {
+	cases := []struct {
+		name        string
+		reply       []any
+		interrupted bool
+	}{
+		{"complete", []any{frames.UserTurnCompleteMarker + " Hello", " there."}, false},
+		{"incomplete", []any{frames.UserTurnIncompleteLongMarker}, false},
+		{"no marker", []any{"Hello", " there."}, false},
+		{"tool call", []any{frames.UserTurnCompleteMarker, callChunk(DelegateToolName)}, false},
+		{"interrupted while held", []any{"Hello", " there.", " And more."}, true},
+	}
+	type outcome struct {
+		down, upSystem, upRest, delegated []string
+	}
+	run := func(t *testing.T, reply []any, interrupted, predictiveDelegation bool) outcome {
+		t.Helper()
+		between := time.Duration(0)
+		if interrupted {
+			between = 100 * ms
+		}
+		connector := newRecordingConnector()
+		cfg := Config{
+			Frontend: newScriptedReplyFrontend(between, reply), BackendName: "backend",
+			Connector: connector.BackendConnector,
+		}
+		if predictiveDelegation {
+			pd, err := NewPredictiveDelegation(PredictiveDelegationConfig{
+				Classifier: newScriptedClassifier(0, false, "Fix the flaky test."),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.PredictiveDelegation = pd
+		}
+		service, err := New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		steps := []any{installTurnCompletion(), 100 * ms, userTurn("")}
+		if interrupted {
+			steps = append(steps, 250*ms, frames.NewInterruptionFrame())
+		}
+		steps = append(steps, 300*ms)
+		down, up := runStepsBothWays(t, service, steps...)
+		// Upstream frames leave through predictive delegation's processor,
+		// where a system frame overtakes the frames queued ahead of it: the
+		// order holds within system frames and within the rest.
+		var upSystem, upRest []frames.Frame
+		for _, f := range up {
+			if _, ok := f.(frames.SystemFrame); ok {
+				upSystem = append(upSystem, f)
+			} else {
+				upRest = append(upRest, f)
+			}
+		}
+		return outcome{shape(down), shape(upSystem), shape(upRest), connector.calls()}
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				withRace := run(t, c.reply, c.interrupted, true)
+				alone := run(t, c.reply, c.interrupted, false)
+				if !reflect.DeepEqual(withRace, alone) {
+					t.Errorf("with the race:\n%+v\nalone:\n%+v", withRace, alone)
+				}
+				// The comparison is of a reply that came out, not of two empty
+				// runs.
+				if !slices.ContainsFunc(alone.down, func(s string) bool {
+					return strings.HasPrefix(s, "*frames.LLMFullResponseEndFrame ")
+				}) {
+					t.Errorf("no response ended: %v", alone.down)
+				}
+			})
+		})
+	}
+}
+
+func TestTurnCompletionTurnedOnAfterAnEarlyDelegationIsLeftAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		frontend := newScriptedReplyFrontend(300*ms,
+			[]any{"Hello", " there."},
+			[]any{frames.UserTurnCompleteMarker + " You're", " welcome."})
+		classifier := newScriptedClassifier(50*ms, false, "Fix the flaky test.", "Thanks.")
+		service, connector := withPredictiveDelegation(t, frontend, classifier)
+
+		down := runSteps(t, service,
+			userTurn(""), 500*ms, installTurnCompletion(), 100*ms, userTurn("Thanks."), time.Second)
+
+		// The first turn was delegated early, its reply dropped. The second,
+		// with turn completion on, isn't raced, and its reply comes out without
+		// its marker, as turn completion puts it.
+		if got := connector.earlyDelegations(); len(got) != 1 {
+			t.Errorf("early delegations = %v, want one", got)
+		}
+		if got := classifier.asked(); len(got) != 1 {
+			t.Errorf("the classifier was asked %d times, want once", len(got))
+		}
+		if got := strings.TrimSpace(strings.Join(llmTexts(down), "")); got != "You're welcome." {
+			t.Errorf("texts = %q, want \"You're welcome.\"", got)
 		}
 	})
 }

@@ -260,7 +260,7 @@ func (c *sttConnector) sessionUpdate() map[string]any {
 		keyType: msgSessionUpdate,
 		"session": map[string]any{
 			keyType:  "transcription",
-			keyAudio: map[string]any{"input": input},
+			keyAudio: map[string]any{keyInput: input},
 		},
 	}
 }

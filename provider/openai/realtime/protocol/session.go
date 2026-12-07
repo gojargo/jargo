@@ -97,6 +97,12 @@ type TurnDetection struct {
 	Threshold         *float64 `json:"threshold,omitempty"`
 	PrefixPaddingMs   *int     `json:"prefix_padding_ms,omitempty"`
 	SilenceDurationMs *int     `json:"silence_duration_ms,omitempty"`
+	// IdleTimeoutMs is how long the user may stay silent before the server
+	// prompts them, in milliseconds, counted from the end of the last
+	// response's audio. Useful where a long pause is unexpected, such as a
+	// phone call. Left nil, the user is never prompted. Voice activity
+	// detection only.
+	IdleTimeoutMs *int `json:"idle_timeout_ms,omitempty"`
 	// Eagerness, CreateResponse and InterruptResponse tune semantic detection.
 	Eagerness         string `json:"eagerness,omitempty"`
 	CreateResponse    *bool  `json:"create_response,omitempty"`

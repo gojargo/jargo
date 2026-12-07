@@ -59,7 +59,8 @@ type STTConfig struct {
 	// Keyterms biases transcription towards the given terms; empty applies none.
 	Keyterms []string
 	// NoVerbatim drops filler words, false starts and non-speech sounds from
-	// the transcript (scribe_v2 only); nil leaves it unset.
+	// the transcript (scribe_v2, scribe_v2_medical and scribe_v3); nil leaves
+	// it unset.
 	NoVerbatim *bool
 	// Diarize annotates which speaker is talking: each contiguous speaker run of
 	// a segment is emitted as its own transcript, with ElevenLabs' speaker id
@@ -92,7 +93,7 @@ type STTSettings struct {
 	// Keyterms biases transcription towards the given terms.
 	Keyterms settings.Opt[[]string] `settings:"keyterms"`
 	// NoVerbatim drops filler words, false starts and non-speech sounds from
-	// the transcript (scribe_v2 only).
+	// the transcript (scribe_v2, scribe_v2_medical and scribe_v3).
 	NoVerbatim settings.Opt[bool] `settings:"no_verbatim"`
 	// Diarize annotates which speaker is talking.
 	Diarize settings.Opt[bool] `settings:"diarize"`

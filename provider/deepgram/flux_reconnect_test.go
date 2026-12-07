@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/workers"
@@ -43,6 +45,7 @@ type fakeFlux struct {
 
 	mu         sync.Mutex
 	handshakes int
+	queries    []url.Values
 	audio      []int
 	open       int
 	closeCodes []websocket.StatusCode
@@ -67,6 +70,13 @@ func (f *fakeFlux) counts() (int, []int) {
 	return f.handshakes, append([]int(nil), f.audio...)
 }
 
+// handshakeQueries is the query each handshake was made with, in order.
+func (f *fakeFlux) handshakeQueries() []url.Values {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]url.Values(nil), f.queries...)
+}
+
 // connections is how many connections are open, and the close code each
 // closed one ended with.
 func (f *fakeFlux) connections() (int, []websocket.StatusCode) {
@@ -79,6 +89,7 @@ func (f *fakeFlux) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.handshakes++
 	n := f.handshakes
+	f.queries = append(f.queries, r.URL.Query())
 	f.mu.Unlock()
 	if f.rejectAfter > 0 && n > f.rejectAfter {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -162,6 +173,15 @@ type fluxRun struct {
 // the pipeline.
 func runFluxPipeline(t *testing.T, cfg FluxConfig, d time.Duration) (*stt.StreamService, fluxRun) {
 	t.Helper()
+	return runFluxPipelineQueueing(t, cfg, d, nil)
+}
+
+// runFluxPipelineQueueing is runFluxPipeline, queueing each frame of queueAt
+// ahead of the audio frame of that index.
+func runFluxPipelineQueueing(
+	t *testing.T, cfg FluxConfig, d time.Duration, queueAt map[int]frames.Frame,
+) (*stt.StreamService, fluxRun) {
+	t.Helper()
 	cfg.APIKey = "test-key"
 	cfg.Model = defaultFluxModel
 	c := newFluxConnector(cfg)
@@ -183,7 +203,10 @@ func runFluxPipeline(t *testing.T, cfg FluxConfig, d time.Duration) (*stt.Stream
 	start := time.Now()
 	done := make(chan error, 1)
 	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
-	for range int(d / (20 * time.Millisecond)) {
+	for i := range int(d / (20 * time.Millisecond)) {
+		if f, ok := queueAt[i]; ok {
+			task.QueueFrame(f)
+		}
 		task.QueueFrame(frames.NewInputAudioRawFrame(make([]byte, 640), 16000, 1))
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -261,6 +284,26 @@ func TestFluxATurnCutShortByADropEndsWithItsTranscriptSoFar(t *testing.T) {
 	}
 	if _, audio := server.counts(); len(audio) != 2 {
 		t.Errorf("connections = %d, want 2", len(audio))
+	}
+}
+
+// TestFluxReconnectUsesTheUpdatedEndOfTurnThreshold checks a threshold changed
+// while the pipeline runs is the one the connection replacing a dropped one
+// opens with, rather than the one the first connection was opened with.
+func TestFluxReconnectUsesTheUpdatedEndOfTurnThreshold(t *testing.T) {
+	t.Parallel()
+	server := &fakeFlux{dropFirstAfter: 10}
+	eot := 0.7
+	update := frames.NewSTTUpdateSettingsFrame(&FluxSettings{EOTThreshold: settings.Set(0.9)})
+	runFluxPipelineQueueing(t, FluxConfig{ListenURL: server.start(t), EOTThreshold: &eot},
+		500*time.Millisecond, map[int]frames.Frame{2: update})
+
+	var got []string
+	for _, q := range server.handshakeQueries() {
+		got = append(got, q.Get("eot_threshold"))
+	}
+	if want := []string{"0.7", "0.9"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("eot_threshold per connection = %v, want %v", got, want)
 	}
 }
 

@@ -46,10 +46,17 @@ const minBinarySearchRanges = 64
 // special words (abbreviations, starters and so on) ever exceed it, raise it.
 const maxNextWordBytes = 30
 
-// startsWithASCIILowercaseOrDigit is the pattern ^[0-9a-z], checked on the
-// first byte.
-func startsWithASCIILowercaseOrDigit(s string) bool {
-	return s != "" && (s[0] >= 'a' && s[0] <= 'z' || s[0] >= '0' && s[0] <= '9')
+// startsWithContinuationChar is the pattern ^[0-9a-zªº], checked on the first
+// byte when it is ASCII.
+func startsWithContinuationChar(s string) bool {
+	if s == "" {
+		return false
+	}
+	if s[0] < utf8.RuneSelf {
+		return s[0] >= 'a' && s[0] <= 'z' || s[0] >= '0' && s[0] <= '9'
+	}
+	r, _ := utf8.DecodeRuneInString(s)
+	return r == 'ª' || r == 'º'
 }
 
 // paragraphBreakAt returns the byte range of the \n[\r]*\n paragraph separator
@@ -425,7 +432,7 @@ func mergeListItemBoundaries(boundaries, listStarts []int) []int {
 // its first whitespace-delimited word, as is or with its first character
 // uppercased, is one of months.
 func continuesAfterBoundary(text string, months []string) bool {
-	if continueAfterNonwordRegex.MatchString(text) {
+	if startsWithContinuationChar(text) || continueAfterNonwordRegex.MatchString(text) {
 		return true
 	}
 
@@ -433,7 +440,7 @@ func continuesAfterBoundary(text string, months []string) bool {
 	if fields := strings.Fields(text); len(fields) > 0 {
 		nextWord = fields[0]
 	}
-	nextWord = strings.Trim(nextWord, ".!?")
+	nextWord = strings.Trim(nextWord, ".!?…,;:)")
 	if nextWord == "" {
 		return false
 	}
@@ -614,6 +621,7 @@ func (l *language) isNameInitialFor(head, lastWord, nextWordApprox string) bool 
 	// Preceding-token rule: trim the initial and any separators getLastWord
 	// splits on (whitespace, . and /), then take the trailing word of what is
 	// left.
+	head = strings.TrimRightFunc(head, isWhitespace)
 	prefix := strings.TrimRightFunc(head[:len(head)-len(lastWord)], func(c rune) bool {
 		return isWhitespace(c) || c == '.' || c == '/'
 	})
@@ -774,7 +782,7 @@ func (l *language) terminatorContinues(matched, head, nextWordApprox string) boo
 			return true
 		}
 		last, ok := lastRune(head)
-		return ok && !isWhitespace(last) && startsWithASCIILowercaseOrDigit(nextWordApprox)
+		return ok && !isWhitespace(last) && startsWithContinuationChar(nextWordApprox)
 	}
 
 	if l.isContinueInNextWord(nextWordApprox) {
@@ -860,7 +868,7 @@ func (l *language) isContinueInNextWord(textAfterBoundary string) bool {
 	if l.continueInNextWord != nil {
 		return l.continueInNextWord(textAfterBoundary)
 	}
-	if startsWithASCIILowercaseOrDigit(textAfterBoundary) {
+	if startsWithContinuationChar(textAfterBoundary) {
 		return true
 	}
 	return strings.HasPrefix(peelLeadingSymmetricQuote(textAfterBoundary), ",")

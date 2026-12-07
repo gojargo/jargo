@@ -818,21 +818,34 @@ func runService(t *testing.T, service *LLMWithBackend, convo *frames.LLMContext)
 // the end of the pipeline.
 func runSteps(t *testing.T, service *LLMWithBackend, steps ...any) []frames.Frame {
 	t.Helper()
+	down, _ := runStepsBothWays(t, service, steps...)
+	return down
+}
+
+// runStepsBothWays is runSteps that also returns the frames that left the
+// service upstream.
+func runStepsBothWays(t *testing.T, service *LLMWithBackend, steps ...any) (down, up []frames.Frame) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	off := false
 	worker := pipeline.NewWorker(pipeline.New(service), pipeline.WorkerConfig{
 		Name:                    "frontend",
 		ReachedDownstreamFilter: pipeline.AnyFrame,
+		ReachedUpstreamFilter:   pipeline.AnyFrame,
 		EnableRTVI:              &off,
 		EnableTurnTracking:      &off,
 		IdleTimeout:             -1,
 	})
 	var mu sync.Mutex
-	var down []frames.Frame
 	event.On(&worker.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
 		mu.Lock()
 		down = append(down, f)
+		mu.Unlock()
+	})
+	event.On(&worker.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
+		mu.Lock()
+		up = append(up, f)
 		mu.Unlock()
 	})
 	runner := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &off})
@@ -868,7 +881,7 @@ func runSteps(t *testing.T, service *LLMWithBackend, steps ...any) []frames.Fram
 
 	mu.Lock()
 	defer mu.Unlock()
-	return slices.Clone(down)
+	return slices.Clone(down), slices.Clone(up)
 }
 
 func TestClientTracingSendsEachExchangeAsAServerMessage(t *testing.T) {

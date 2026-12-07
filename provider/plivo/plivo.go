@@ -24,8 +24,6 @@ const (
 	defaultModel = "koyal-v1"
 	// defaultVoice is Hailey, US English.
 	defaultVoice = "lC7qzMoRE7SSjaNCVeff"
-	// defaultSampleRate is the PCM rate used when none is set.
-	defaultSampleRate = 24000
 	// headerAPIID is the response header naming a request's API ID.
 	headerAPIID = "api-id"
 )

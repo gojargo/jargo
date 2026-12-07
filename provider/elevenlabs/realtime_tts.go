@@ -68,8 +68,8 @@ type RealtimeTTSConfig struct {
 	VoiceID string
 	// Model is the ElevenLabs model; empty uses the low-latency flash model.
 	Model string
-	// SampleRate is the PCM rate requested and emitted downstream. Empty uses
-	// 48 kHz. Must be a rate ElevenLabs supports.
+	// SampleRate is the PCM rate requested and emitted downstream; 0 uses the
+	// pipeline's output rate. Must be a rate ElevenLabs supports.
 	SampleRate int
 	// Language for multilingual models; the zero value leaves it unset.
 	Language language.Language
@@ -115,9 +115,6 @@ func (c RealtimeTTSConfig) withDefaults() RealtimeTTSConfig {
 	}
 	if c.Model == "" {
 		c.Model = defaultModel
-	}
-	if c.SampleRate == 0 {
-		c.SampleRate = defaultSampleRate
 	}
 	if c.AutoMode == nil {
 		// Without auto mode the server holds text until it is explicitly
@@ -188,7 +185,7 @@ func newRealtimeSynthesizer(cfg RealtimeTTSConfig) *realtimeSynthesizer {
 	s := &realtimeSynthesizer{cfg: cfg.withDefaults()}
 	s.wsTTS = &wsTTS{
 		proto: s, name: "elevenlabs realtime tts", apiKey: s.cfg.APIKey,
-		sampleRate: s.cfg.SampleRate, wordTimestamps: s.cfg.WordTimestamps,
+		OutputRate: tts.NewOutputRate(s.cfg.SampleRate), wordTimestamps: s.cfg.WordTimestamps,
 	}
 	s.live = newRealtimeTTSSettings(s.cfg)
 	s.refreshConnectionSettings()
@@ -262,7 +259,7 @@ func wordTimestampsIncludeInterFrameSpaces(lang string) bool {
 func (s *realtimeSynthesizer) endpoint() string {
 	q := url.Values{}
 	q.Set("model_id", s.model())
-	q.Set("output_format", outputFormat(s.cfg.SampleRate))
+	q.Set("output_format", outputFormat(s.Rate()))
 	if s.cfg.AutoMode != nil {
 		q.Set("auto_mode", strconv.FormatBool(*s.cfg.AutoMode))
 	}
@@ -324,7 +321,7 @@ func (s *realtimeSynthesizer) handleMessage(data []byte) error {
 			return fmt.Errorf("%w: decode audio: %w", errRealtimeTTS, err)
 		}
 		if s.host != nil {
-			f := frames.NewTTSAudioRawFrame(pcm, s.cfg.SampleRate, 1)
+			f := frames.NewTTSAudioRawFrame(pcm, s.Rate(), 1)
 			f.ContextID = id
 			s.host.AppendToAudioContext(id, f)
 		}

@@ -35,8 +35,9 @@ type RealtimeTTSConfig struct {
 	// Language sets the SSML xml:lang; the zero value uses en-US. A base language
 	// takes the locale Azure defaults it to.
 	Language language.Language
-	// SampleRate is the PCM output rate; empty uses 24 kHz. Must be one Azure
-	// offers as raw PCM (8000, 16000, 22050, 24000, 44100, 48000).
+	// SampleRate is the PCM output rate; 0 uses the pipeline's output rate.
+	// Must be one Azure offers as raw PCM (8000, 16000, 22050, 24000, 44100,
+	// 48000).
 	SampleRate int
 	// Effect names the audio effect processor that compensates for playback
 	// distortion on the device the audio is bound for, as SSML's effect
@@ -78,9 +79,6 @@ func (c RealtimeTTSConfig) withDefaults() RealtimeTTSConfig {
 	if c.Voice == "" {
 		c.Voice = defaultTTSVoice
 	}
-	if c.SampleRate == 0 {
-		c.SampleRate = defaultTTSRate
-	}
 	return c
 }
 
@@ -116,6 +114,7 @@ func newRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) (*tts.Base, *real
 		slog.Warn("azurespeech: both a region and a private endpoint were given; the region is ignored")
 	}
 	s := &realtimeSynthesizer{
+		OutputRate:        tts.NewOutputRate(cfg.SampleRate),
 		cfg:               cfg,
 		live:              newTTSSettings(cfg),
 		audioQueue:        newQueue[audioItem](),
@@ -126,10 +125,8 @@ func newRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) (*tts.Base, *real
 		slog.Error("azurespeech: invalid endpoint", "err", err)
 	}
 	s.speech = &speechSynthesizer{
-		endpoint:       endpoint,
-		apiKey:         cfg.APIKey,
-		outputFormat:   outputFormat(cfg.SampleRate),
-		bytesPerSecond: cfg.SampleRate * 2,
+		endpoint: endpoint,
+		apiKey:   cfg.APIKey,
 		handlers: synthesisHandlers{
 			synthesizing: s.handleSynthesizing,
 			wordBoundary: s.handleWordBoundary,
@@ -174,6 +171,9 @@ type wordItem struct {
 // Everything it waits on is the connection or one of its queues, which let go
 // of the session's loop, so the base calls it on the loop (see AwaitsIO).
 type realtimeSynthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg    RealtimeTTSConfig
 	live   *TTSSettings
 	base   *tts.Base
@@ -217,8 +217,13 @@ type realtimeSynthesizer struct {
 	cjk     bool
 }
 
-// SampleRate reports the PCM output rate.
-func (s *realtimeSynthesizer) SampleRate() int { return s.cfg.SampleRate }
+// SetSampleRate records the rate the service resolved and has the
+// connection ask Azure for audio at it, implementing tts.SampleRateSetter.
+func (s *realtimeSynthesizer) SetSampleRate(rate int) {
+	s.OutputRate.SetSampleRate(rate)
+	s.speech.outputFormat = outputFormat(rate)
+	s.speech.bytesPerSecond = rate * 2
+}
 
 // Metadata reports the voice synthesis is billed against.
 func (s *realtimeSynthesizer) Metadata() tts.Metadata {
@@ -553,7 +558,7 @@ func (s *realtimeSynthesizer) RunTTS(
 			synthErr = item.err
 			break
 		}
-		f := frames.NewTTSAudioRawFrame(item.audio, s.SampleRate(), 1)
+		f := frames.NewTTSAudioRawFrame(item.audio, s.Rate(), 1)
 		f.ContextID = contextID
 		if err := yield(f); err != nil {
 			return err
@@ -564,7 +569,7 @@ func (s *realtimeSynthesizer) RunTTS(
 	// reported length does not match the word boundaries, so the latest
 	// boundary stands in for it.
 	s.mu.Lock()
-	if s.SampleRate() == 8000 {
+	if s.Rate() == 8000 {
 		s.cumulativeAudioOffset += s.currentSentenceMaxWordOffset
 	} else {
 		s.cumulativeAudioOffset += s.currentSentenceDuration

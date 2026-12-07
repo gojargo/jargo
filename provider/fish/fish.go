@@ -7,9 +7,8 @@ import (
 )
 
 const (
-	defaultBaseURL    = "https://api.fish.audio"
-	defaultModel      = "s2.1-pro"
-	defaultSampleRate = 24000
+	defaultBaseURL = "https://api.fish.audio"
+	defaultModel   = "s2.1-pro"
 )
 
 // Config configures the Fish Audio TTS service.
@@ -24,8 +23,8 @@ type Config struct {
 	// ReferenceID selects a voice model (a library or cloned voice). Recommended;
 	// empty uses the model's default voice.
 	ReferenceID string
-	// SampleRate is the PCM output rate; empty uses 24 kHz. Supported: 8000,
-	// 16000, 24000, 32000, 44100.
+	// SampleRate is the PCM output rate; 0 uses the pipeline's output rate.
+	// Supported: 8000, 16000, 24000, 32000, 44100.
 	SampleRate int
 	// Speed scales the speaking rate; nil leaves it at the default. It seeds
 	// the prosody_speed setting.

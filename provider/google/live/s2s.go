@@ -837,11 +837,7 @@ func (s *LLMService) handleUserStoppedSpeaking(ctx context.Context) {
 	if s.vadDisabled && s.readyForInput.Load() {
 		s.sendRealtimeInput(ctx, map[string]any{"activityEnd": map[string]any{}})
 	}
-	s.mu.Lock()
-	needed := s.needsInitialTurnComplete
-	s.needsInitialTurnComplete = false
-	s.mu.Unlock()
-	if needed {
+	if s.consumeInitialTurnComplete() {
 		if err := s.send(map[string]any{keyClientContent: map[string]any{keyTurnComplete: true}}); err != nil {
 			slog.ErrorContext(ctx, "completing the first turn failed", "service", s.Name(), "err", err)
 		}
@@ -1422,7 +1418,25 @@ func (s *LLMService) sendUserText(ctx context.Context, text string) {
 	if !s.ready.Load() || !s.readyForInput.Load() {
 		return
 	}
-	s.sendRealtimeInput(ctx, map[string]any{keyText: text})
+	if err := s.send(map[string]any{keyRealtimeInput: map[string]any{keyText: text}}); err != nil {
+		s.handleSendError(ctx, err)
+		return
+	}
+	s.consumeInitialTurnComplete()
+}
+
+// consumeInitialTurnComplete clears the 2.5 initial turn-complete workaround
+// and reports whether it was pending.
+//
+// Any input that completes the turn (text, or content completing the turn)
+// satisfies the workaround; a later explicit turn-complete would race with
+// realtime audio.
+func (s *LLMService) consumeInitialTurnComplete() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pending := s.needsInitialTurnComplete
+	s.needsInitialTurnComplete = false
+	return pending
 }
 
 // SetAudioInputPaused stops, or resumes, user audio reaching the session.

@@ -13,10 +13,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/gojargo/jargo/clock"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
-	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/workers"
 )
@@ -255,26 +254,227 @@ func TestBaseOutputFilterControlFramesReachTheFilterInOrderWithTheAudio(t *testi
 
 var errNoLicense = errors.New("no license")
 
-// brokenFilter refuses to start.
-type brokenFilter struct{ invertingFilter }
+// failingFilter fails to start, or fails every chunk it is given, recording
+// its calls as invertingFilter does.
+type failingFilter struct {
+	invertingFilter
+	failStart  bool
+	failFilter bool
+}
 
-func (*brokenFilter) Start(context.Context, int) error { return errNoLicense }
-
-// A filter that fails to start fails the transport's setup, on either side.
-func TestAFilterThatFailsToStartFailsTheSetup(t *testing.T) {
-	setup := processor.Setup{Clock: clock.NewSystem(), AudioInSampleRate: 16000, AudioOutSampleRate: 16000}
-
-	inParams := transport.DefaultParams()
-	inParams.AudioInFilter = &brokenFilter{}
-	if err := newFakeInput(inParams, 0).Setup(context.Background(), setup); err == nil {
-		t.Error("the input transport set up with a filter that failed to start")
+func (f *failingFilter) Start(ctx context.Context, sampleRate int) error {
+	if f.failStart {
+		return errNoLicense
 	}
+	return f.invertingFilter.Start(ctx, sampleRate)
+}
 
-	outParams := transport.DefaultParams()
-	outParams.AudioOutFilter = &brokenFilter{}
-	if err := newFakeOutput(outParams).Setup(context.Background(), setup); err == nil {
-		t.Error("the output transport set up with a filter that failed to start")
+func (f *failingFilter) Filter(ctx context.Context, pcm []byte) ([]byte, error) {
+	if f.failFilter {
+		f.record(fingerprint(pcm))
+		return nil, errNoLicense
 	}
+	return f.invertingFilter.Filter(ctx, pcm)
+}
+
+// filterRun is what a transport with a failing filter did: the audio it let
+// through, the errors that reached the start of the pipeline, and whether it
+// was still usable.
+type filterRun struct {
+	audio  []string
+	errors []*frames.ErrorFrame
+	usable bool
+}
+
+// runFilteredInput runs an input transport with filter, feeds it chunks of
+// audio, then sends after.
+func runFilteredInput(
+	t *testing.T, filter *failingFilter, chunks [][]byte, after ...frames.Frame,
+) filterRun {
+	t.Helper()
+	params := transport.DefaultParams()
+	params.AudioInSampleRate = 16000
+	params.AudioInFilter = filter
+	in := newFakeInput(params, 0)
+
+	var (
+		mu  sync.Mutex
+		run filterRun
+	)
+	task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{ReachedDownstreamFilter: pipeline.AnyFrame})
+	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+		if a, ok := f.(*frames.InputAudioRawFrame); ok {
+			mu.Lock()
+			run.audio = append(run.audio, fingerprint(a.Audio))
+			mu.Unlock()
+		}
+	})
+	event.On(&task.Registry, pipeline.EventPipelineError, func(_ context.Context, ef *frames.ErrorFrame) {
+		mu.Lock()
+		run.errors = append(run.errors, ef)
+		mu.Unlock()
+	})
+	runDone := make(chan error, 1)
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+	ctx := context.Background()
+	if err := task.Flush(ctx); err != nil {
+		t.Fatalf("flush after start: %v", err)
+	}
+	for _, pcm := range chunks {
+		in.PushAudioFrame(ctx, frames.NewInputAudioRawFrame(pcm, 16000, 1))
+	}
+	task.QueueFrames(after)
+	time.Sleep(100 * time.Millisecond)
+	run.usable = in.Usable()
+
+	task.StopWhenDone()
+	select {
+	case <-runDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the input task did not shut down")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	return run
+}
+
+// runFilteredOutput runs an output transport with filter and sends it the
+// frames, returning what it wrote as the audio.
+func runFilteredOutput(t *testing.T, filter *failingFilter, send ...frames.Frame) filterRun {
+	t.Helper()
+	params := transport.DefaultParams()
+	params.AudioOutSampleRate = filterTestRate
+	params.AudioOutFilter = filter
+	o := newFakeOutput(params)
+
+	var (
+		mu  sync.Mutex
+		run filterRun
+	)
+	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+	event.On(&task.Registry, pipeline.EventPipelineError, func(_ context.Context, ef *frames.ErrorFrame) {
+		mu.Lock()
+		run.errors = append(run.errors, ef)
+		mu.Unlock()
+	})
+	runDone := make(chan error, 1)
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+	task.QueueFrames(send)
+	for range send {
+		run.audio = append(run.audio, fingerprint(recvWrite(t, o)))
+	}
+	time.Sleep(100 * time.Millisecond)
+	run.usable = o.Usable()
+
+	task.Cancel(context.Background(), "")
+	select {
+	case <-runDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the output task did not shut down")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	return run
+}
+
+// checkFilterFailureReported checks the failure was reported once, with its
+// cause, and left the transport usable.
+func checkFilterFailureReported(t *testing.T, run filterRun) {
+	t.Helper()
+	if len(run.errors) != 1 {
+		t.Fatalf("%d errors reported, want 1", len(run.errors))
+	}
+	if !errors.Is(run.errors[0].Err, errNoLicense) {
+		t.Errorf("error = %v, want the filter's", run.errors[0].Err)
+	}
+	if !run.usable {
+		t.Error("the transport was made unusable by its filter failing")
+	}
+}
+
+// A failing input filter is reported once and audio passes through unfiltered.
+func TestAFailingInputFilterIsReportedAndAudioPassesThrough(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		filter := &failingFilter{failFilter: true}
+		chunks := [][]byte{bytes.Repeat([]byte{1, 0}, 160), bytes.Repeat([]byte{2, 0}, 160)}
+
+		run := runFilteredInput(t, filter, chunks)
+
+		if got := len(filter.recorded()); got != 1 {
+			t.Errorf("filter called %d times, want once", got)
+		}
+		want := []string{fingerprint(chunks[0]), fingerprint(chunks[1])}
+		if !slices.Equal(run.audio, want) {
+			t.Errorf("audio pushed = %q, want the audio received %q", run.audio, want)
+		}
+		checkFilterFailureReported(t, run)
+	})
+}
+
+// An input filter that fails to start is reported and never used, and is still
+// stopped, to release whatever its Start acquired before failing.
+func TestAnInputFilterThatFailsToStartIsReportedAndNeverUsed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		filter := &failingFilter{failStart: true}
+		chunks := [][]byte{bytes.Repeat([]byte{1, 0}, 160)}
+
+		run := runFilteredInput(t, filter, chunks, frames.NewFilterEnableFrame(true))
+
+		if calls := filter.recorded(); len(calls) != 0 {
+			t.Errorf("filter called with %q, want never", calls)
+		}
+		if want := []string{fingerprint(chunks[0])}; !slices.Equal(run.audio, want) {
+			t.Errorf("audio pushed = %q, want the audio received %q", run.audio, want)
+		}
+		checkFilterFailureReported(t, run)
+		if got := filter.stops.Load(); got != 1 {
+			t.Errorf("filter stopped %d times, want once", got)
+		}
+	})
+}
+
+// A failing output filter is reported once and audio passes through unfiltered.
+func TestAFailingOutputFilterIsReportedAndAudioPassesThrough(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		filter := &failingFilter{failFilter: true}
+		first, second := filterAudio(1), filterAudio(2)
+		want := []string{fingerprint(first.Audio), fingerprint(second.Audio)}
+
+		run := runFilteredOutput(t, filter, first, second)
+
+		if got := len(filter.recorded()); got != 1 {
+			t.Errorf("filter called %d times, want once", got)
+		}
+		if !slices.Equal(run.audio, want) {
+			t.Errorf("written %q, want the audio sent %q", run.audio, want)
+		}
+		checkFilterFailureReported(t, run)
+	})
+}
+
+// An output filter that fails to start is reported and never used, and is
+// still stopped, to release whatever its Start acquired before failing.
+func TestAnOutputFilterThatFailsToStartIsReportedAndNeverUsed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		filter := &failingFilter{failStart: true}
+		frame := filterAudio(1)
+		want := []string{fingerprint(frame.Audio)}
+
+		run := runFilteredOutput(t, filter, frame)
+
+		if calls := filter.recorded(); len(calls) != 0 {
+			t.Errorf("filter called with %q, want never", calls)
+		}
+		if !slices.Equal(run.audio, want) {
+			t.Errorf("written %q, want the audio sent %q", run.audio, want)
+		}
+		checkFilterFailureReported(t, run)
+		if got := filter.stops.Load(); got != 1 {
+			t.Errorf("filter stopped %d times, want once", got)
+		}
+	})
 }
 
 // Audio sent to the output directly is written like audio from the pipeline.

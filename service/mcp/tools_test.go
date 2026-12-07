@@ -1,9 +1,14 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"log/slog"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -286,6 +291,32 @@ func TestFixedArgumentAbsentFromTheSchemaIsStillSent(t *testing.T) {
 	}
 }
 
+// A filter that redacts everything away still owns a successful call, so the
+// model reads the empty output, not a failure line.
+func TestAnEmptyFilterOutputIsDelivered(t *testing.T) {
+	c, _ := searchClient(t, Config{
+		ToolsOutputFilters: map[string]func(string) string{"search": func(string) string { return "" }},
+	})
+
+	if got := callThrough(t, byName(t, c)["search"], `{"query":"news","mode":"fast"}`); got != "" {
+		t.Errorf("result = %q, want the filter's empty output", got)
+	}
+}
+
+// A filter that panics reads as the stock line.
+func TestAFilterThatPanicsReadsAsTheStockLine(t *testing.T) {
+	c, _ := searchClient(t, Config{
+		ToolsOutputFilters: map[string]func(string) string{
+			"search": func(string) string { panic("missing") }, //nolint:forbidigo // the filter under test panics
+		},
+	})
+
+	got := callThrough(t, byName(t, c)["search"], `{"query":"news","mode":"fast"}`)
+	if want := "Sorry, could not call the MCP tool"; got != want {
+		t.Errorf("result = %q, want %q", got, want)
+	}
+}
+
 // The filter still applies to a tool reached through a hand registration, not
 // only through the listing, since both go through the same call.
 func TestFilterAppliesThroughEitherRegistration(t *testing.T) {
@@ -315,4 +346,127 @@ func TestToolsReadTheSchema(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("schema = %v, want %v", got, want)
 	}
+}
+
+// toolsClient connects to a server offering tools, each answering with its
+// name.
+func toolsClient(t *testing.T, tools ...*mcpsdk.Tool) *Client {
+	t.Helper()
+	ctx := context.Background()
+	serverT, clientT := mcpsdk.NewInMemoryTransports()
+	server := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "test", Version: "1"}, nil)
+	for _, tool := range tools {
+		server.AddTool(tool, func(context.Context, *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
+			return &mcpsdk.CallToolResult{Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: tool.Name}}}, nil
+		})
+	}
+	go func() { _ = server.Run(ctx, serverT) }()
+	c, err := connect(ctx, func(context.Context) mcpsdk.Transport { return clientT }, Config{})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+// schemaTool is a tool taking properties, with defs as its $defs.
+func schemaTool(name string, properties, defs map[string]any) *mcpsdk.Tool {
+	schema := map[string]any{"type": "object", "properties": properties, "required": []any{}}
+	if defs != nil {
+		schema["$defs"] = defs
+	}
+	return &mcpsdk.Tool{Name: name, Description: "A tool.", InputSchema: schema}
+}
+
+func TestToolsInlinesSchemaReferences(t *testing.T) {
+	order := map[string]any{
+		"description": "An order.",
+		"properties":  map[string]any{"item": map[string]any{"type": "string"}},
+		"required":    []any{"item"},
+		"type":        "object",
+	}
+	color := map[string]any{"enum": []any{"red", "green"}, "type": "string"}
+	properties := map[string]any{
+		"order":  map[string]any{"$ref": "#/$defs/Order", "description": "The order."},
+		"colors": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/$defs/Color"}},
+	}
+	c := toolsClient(t, schemaTool("tool_a", properties, map[string]any{"Order": order, "Color": color}))
+
+	got := schemaOf(t, byName(t, c)["tool_a"])["properties"]
+	orderDescribed := maps.Clone(order)
+	orderDescribed["description"] = "The order."
+	want := map[string]any{
+		"order":  orderDescribed,
+		"colors": map[string]any{"type": "array", "items": color},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("properties = %v, want %v", got, want)
+	}
+}
+
+func TestToolsAcceptsAnyValueWhereASchemaRecurses(t *testing.T) {
+	logged := captureWarningLog(t)
+	node := map[string]any{
+		"properties": map[string]any{
+			"children": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/$defs/Node"}},
+		},
+		"type": "object",
+	}
+	c := toolsClient(t, schemaTool("tool_a",
+		map[string]any{"root": map[string]any{"$ref": "#/$defs/Node"}}, map[string]any{"Node": node}))
+
+	got := schemaOf(t, byName(t, c)["tool_a"])["properties"]
+	want := map[string]any{
+		"root": map[string]any{
+			"properties": map[string]any{"children": map[string]any{"type": "array", "items": map[string]any{}}},
+			"type":       "object",
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("properties = %v, want %v", got, want)
+	}
+	if log := logged.String(); !strings.Contains(log, "recursive schema") ||
+		!strings.Contains(log, "tool=tool_a") || !strings.Contains(log, `refs=#/$defs/Node`) {
+		t.Errorf("no warning of the recursive schema in %q", log)
+	}
+}
+
+func TestToolsSkipsAToolWhoseInlinedSchemaIsTooLarge(t *testing.T) {
+	// Each definition refers to the next one twice, so inlining doubles at each
+	// level.
+	defs := map[string]any{"D20": map[string]any{"type": "string"}}
+	for i := range 20 {
+		next := map[string]any{"$ref": fmt.Sprintf("#/$defs/D%d", i+1)}
+		defs[fmt.Sprintf("D%d", i)] = map[string]any{
+			"properties": map[string]any{"a": next, "b": next},
+			"type":       "object",
+		}
+	}
+	c := toolsClient(t,
+		schemaTool("tool_a", map[string]any{"x": map[string]any{"$ref": "#/$defs/D0"}}, defs),
+		schemaTool("tool_b", map[string]any{"y": map[string]any{"type": "string"}}, nil),
+	)
+
+	tools, err := c.Tools(context.Background())
+	if err != nil {
+		t.Fatalf("Tools: %v", err)
+	}
+	var names []string
+	for _, tool := range tools {
+		names = append(names, tool.Name)
+	}
+	if !slices.Equal(names, []string{"tool_b"}) {
+		t.Errorf("tools = %q, want only tool_b", names)
+	}
+}
+
+// captureWarningLog collects what is logged at warning level or above while the
+// test runs.
+func captureWarningLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &buf
 }

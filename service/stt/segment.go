@@ -161,9 +161,8 @@ type SegmentService struct {
 	// segmentTask transcribes the queued segments, nil when none is running.
 	segmentTask *tasks.Task
 
-	// muted records the last STTMuteFrame. It is reported by Muted but does
-	// not stop the buffering: a segment is cut by the VAD, and the speech in it
-	// is transcribed whatever the mute state was while it was gathered.
+	// muted records the last STTMuteFrame. Audio received while it is set is
+	// dropped.
 	muted bool
 	// userID is the user the audio last buffered was attributed to, "" when it
 	// named nobody. The transcripts the service emits carry it.
@@ -346,10 +345,7 @@ func (s *SegmentService) ProcessFrame(ctx context.Context, f frames.Frame, dir p
 	case *frames.STTMuteFrame:
 		// Consumed here: the mute is addressed to this service, and nothing
 		// after it has anything to do with it.
-		s.mu.Lock()
-		s.muted = fr.Mute
-		s.mu.Unlock()
-		slog.Debug("stt service mute changed", "service", s.Name(), "muted", fr.Mute)
+		s.setMuted(fr.Mute)
 		return nil
 	case frames.InputAudioFrame:
 		s.bufferAudio(fr.AudioData().Audio, audioUserID(fr))
@@ -383,6 +379,21 @@ func (s *SegmentService) ProcessFrame(ctx context.Context, f frames.Frame, dir p
 	}
 }
 
+// setMuted mutes or unmutes the service.
+func (s *SegmentService) setMuted(mute bool) {
+	s.mu.Lock()
+	s.muted = mute
+	// Outside a segment, the buffer holds the audio from before speech, which
+	// would open the next segment: a turn spoken entirely while muted would
+	// still be transcribed. A segment already under way keeps what was said
+	// before the mute.
+	if mute && !s.speech.Speaking() {
+		s.speech.Stop()
+	}
+	s.mu.Unlock()
+	slog.Debug("stt service mute changed", "service", s.Name(), "muted", mute)
+}
+
 // providerSpeechStarted lets a provider get ready for the segment the VAD just
 // opened (see SpeechStarter).
 func (s *SegmentService) providerSpeechStarted() {
@@ -406,10 +417,14 @@ func (s *SegmentService) callAssistantTurn(ctx context.Context, f frames.Frame) 
 // bufferAudio adds audio to the segment being gathered. While the user is
 // speaking the buffer keeps growing; while they are not, only the last second
 // is kept, to cover the delay between the speech starting and the VAD
-// reporting it. The transcripts after it are attributed to userID.
+// reporting it. The transcripts after it are attributed to userID. Audio
+// received while the service is muted is dropped.
 func (s *SegmentService) bufferAudio(pcm []byte, userID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.muted {
+		return
+	}
 	s.userID = userID
 	s.speech.Append(pcm)
 }
@@ -419,6 +434,14 @@ func (s *SegmentService) bufferAudio(pcm []byte, userID string) {
 func (s *SegmentService) endSegment(ctx context.Context) {
 	s.mu.Lock()
 	segment := s.speech.Stop()
+	// No audio was kept, e.g. the whole turn was spoken while muted. The
+	// trailing silence alone is nothing to transcribe, and with no segment
+	// queued for this turn, the one before it is still the latest.
+	if len(segment) == 0 {
+		s.segmentCount--
+		s.mu.Unlock()
+		return
+	}
 	// A service that can no longer work cannot transcribe this segment. The
 	// buffered audio is released above rather than growing for the rest of the
 	// session.
@@ -427,10 +450,6 @@ func (s *SegmentService) endSegment(ctx context.Context) {
 		return
 	}
 	segment = append(segment, silence(s.trailingSilence, s.sampleRate)...)
-	if len(segment) == 0 {
-		s.mu.Unlock()
-		return
-	}
 	rate := s.sampleRate
 	s.mu.Unlock()
 

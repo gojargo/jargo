@@ -144,11 +144,28 @@ func TestPresetsCarryTheirDefaults(t *testing.T) {
 		td["silence_duration_ms"] != 500.0 {
 		t.Errorf("turn_detection = %v, want server VAD at its defaults", td)
 	}
+	if _, present := td["idle_timeout_ms"]; present {
+		t.Errorf("turn_detection = %v, want no idle timeout by default", td)
+	}
 	if tr, _ := input["transcription"].(map[string]any); tr["model"] != protocol.WhisperModel {
 		t.Errorf("transcription = %v, want the whisper model", tr)
 	}
 	if f, _ := input["format"].(map[string]any); f["type"] != "audio/pcm" || f["rate"] != 24000.0 {
 		t.Errorf("format = %v, want PCM at 24 kHz", f)
+	}
+}
+
+// An idle timeout set on voice activity detection is sent with it.
+func TestIdleTimeoutIsSent(t *testing.T) {
+	vad := protocol.ServerVAD()
+	idle := 6000
+	vad.IdleTimeoutMs = &idle
+	got := session(t, protocol.SessionProperties{Audio: &protocol.AudioConfiguration{
+		Input: &protocol.AudioInput{TurnDetection: vad},
+	}})
+	input, _ := got["audio"].(map[string]any)["input"].(map[string]any)
+	if td, _ := input["turn_detection"].(map[string]any); td["idle_timeout_ms"] != 6000.0 {
+		t.Errorf("turn_detection = %v, want idle_timeout_ms 6000", td)
 	}
 }
 

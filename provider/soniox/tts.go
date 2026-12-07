@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,8 +32,6 @@ const (
 	defaultTTSModel = "tts-rt-v2"
 	// defaultVoice is one of Soniox's stock voices.
 	defaultVoice = "Bryce"
-	// defaultTTSSampleRate is the PCM rate requested from Soniox.
-	defaultTTSSampleRate = 24000
 	// defaultTTSAudioFormat is raw 16-bit little-endian mono PCM, the format
 	// the pipeline carries.
 	defaultTTSAudioFormat = "pcm_s16le"
@@ -72,7 +71,8 @@ type TTSConfig struct {
 	// its base.
 	Language language.Language
 	// SampleRate is the PCM rate requested from Soniox and emitted downstream;
-	// 0 uses 24 kHz. Soniox accepts 8000, 16000, 24000, 44100 and 48000.
+	// 0 uses the pipeline's output rate. Soniox accepts 8000, 16000, 24000,
+	// 44100 and 48000, and another rate the pipeline gives is warned about.
 	SampleRate int `validate:"omitempty,oneof=8000 16000 24000 44100 48000"`
 	// AudioFormat is the audio format Soniox sends; empty uses "pcm_s16le",
 	// the raw 16-bit PCM the pipeline carries. The audio is passed on as it
@@ -127,9 +127,6 @@ func (c TTSConfig) withTTSDefaults() TTSConfig {
 	}
 	if c.Language == "" {
 		c.Language = language.English
-	}
-	if c.SampleRate == 0 {
-		c.SampleRate = defaultTTSSampleRate
 	}
 	if c.AudioFormat == "" {
 		c.AudioFormat = defaultTTSAudioFormat
@@ -189,6 +186,7 @@ func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *ttsSynthesizer) {
 func newTTSSynthesizer(cfg TTSConfig) *ttsSynthesizer {
 	cfg = cfg.withTTSDefaults()
 	s := &ttsSynthesizer{
+		OutputRate: tts.NewOutputRate(cfg.SampleRate),
 		cfg:        cfg,
 		live:       newTTSSettings(cfg),
 		configured: map[string]bool{},
@@ -197,6 +195,20 @@ func newTTSSynthesizer(cfg TTSConfig) *ttsSynthesizer {
 	}
 	s.refreshSpaceless()
 	return s
+}
+
+// validTTSSampleRates are the PCM rates Soniox synthesizes at.
+var validTTSSampleRates = []int{8000, 16000, 24000, 44100, 48000} //nolint:gochecknoglobals // a fixed table
+
+// SetSampleRate records the rate the service resolved, implementing
+// tts.SampleRateSetter. Soniox may reject a PCM stream at a rate it does not
+// support, so one is warned about.
+func (s *ttsSynthesizer) SetSampleRate(rate int) {
+	s.OutputRate.SetSampleRate(rate)
+	if strings.HasPrefix(s.cfg.AudioFormat, "pcm_") && !slices.Contains(validTTSSampleRates, rate) {
+		slog.Warn(fmt.Sprintf("SonioxTTS: sample_rate=%d is not in Soniox supported rates %v; "+
+			"the server may reject the stream.", rate, validTTSSampleRates))
+	}
 }
 
 // ttsService is the part of the TTS service the synthesizer asks about the
@@ -209,6 +221,9 @@ type ttsService interface {
 // ttsSynthesizer speaks over one connection held open for the call, with each
 // turn on a stream of its own, named by the turn's audio context.
 type ttsSynthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg  TTSConfig
 	host tts.AudioContextHost
 	svc  ttsService
@@ -266,9 +281,6 @@ func (s *timedTTSSynthesizer) RunTTSTimed(
 // SetAudioContextHost records the host this provider appends its audio to,
 // implementing tts.ContextSynthesizer.
 func (s *ttsSynthesizer) SetAudioContextHost(h tts.AudioContextHost) { s.host = h }
-
-// SampleRate reports the requested PCM output rate.
-func (s *ttsSynthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // ExpressionAdapter implements tts.ExpressionAdapterProvider: audio tags on
 // tts-rt-v2, and none on the other models.
@@ -431,7 +443,7 @@ func (s *ttsSynthesizer) buildConfigMsg(contextID string) map[string]any {
 	// Character timings drive the word-aligned text frames.
 	config["return_timestamps"] = s.cfg.wordTimestamps()
 	if strings.HasPrefix(s.cfg.AudioFormat, "pcm_") {
-		config["sample_rate"] = s.cfg.SampleRate
+		config["sample_rate"] = s.Rate()
 	}
 	return config
 }
@@ -649,7 +661,7 @@ func (s *ttsSynthesizer) handleMessage(ctx context.Context, data []byte) error {
 		if err != nil {
 			return fmt.Errorf("soniox tts: decode audio: %w", err)
 		}
-		f := frames.NewTTSAudioRawFrame(audio, s.SampleRate(), 1)
+		f := frames.NewTTSAudioRawFrame(audio, s.Rate(), 1)
 		f.ContextID = streamID
 		s.host.AppendToAudioContext(streamID, f)
 	}

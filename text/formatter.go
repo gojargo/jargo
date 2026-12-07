@@ -25,6 +25,10 @@ type FormatterOptions struct {
 	ExpandCurrency bool
 	// ExpandPercentages expands percentages ("50%" → "fifty percent").
 	ExpandPercentages bool
+	// PercentageTrailingZeros reads every written fraction digit of a
+	// percentage, trailing zeros included ("1.0%" → "one point zero percent"
+	// instead of "one percent"). Only used with ExpandPercentages.
+	PercentageTrailingZeros bool
 	// ExpandUnits expands unit abbreviations ("5km" → "5 kilometers").
 	ExpandUnits bool
 	// NormalizeAcronyms letter-spaces all-caps acronyms ("API" → "A P I").
@@ -33,7 +37,8 @@ type FormatterOptions struct {
 	// numbers (versions, codes, IDs) read better as digits.
 	ExpandNumbers bool
 	// NumberDigitCutoff is passed to ExpandNumbers when it is enabled: numbers
-	// above it are read digit-by-digit. Zero or less spells every number.
+	// above it are read digit-by-digit, unless written with thousand separators
+	// ("5,000"). Zero or less spells every number.
 	NumberDigitCutoff int
 	// CustomReplacements are {pattern, replacement} regex rules applied last.
 	CustomReplacements [][2]string
@@ -94,7 +99,7 @@ func NewVoiceFormatter(opts FormatterOptions) (*VoiceFormatter, error) {
 		ts = append(ts, ExpandCurrency)
 	}
 	if opts.ExpandPercentages {
-		ts = append(ts, ExpandPercentages)
+		ts = append(ts, ExpandPercentages(opts.PercentageTrailingZeros))
 	}
 	// Units before acronyms: uppercase abbreviations like "MB" or "MPH" would
 	// otherwise be letter-spaced and no longer recognized.

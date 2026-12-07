@@ -13,7 +13,6 @@ import (
 )
 
 const (
-	defaultTTSRate = 24000
 	// ttsUserAgent is sent on every request: Azure requires a non-empty
 	// User-Agent and rejects the request otherwise.
 	ttsUserAgent = "jargo"
@@ -71,8 +70,9 @@ type TTSConfig struct {
 	// Emphasis is the level of emphasis ("strong", "moderate", "reduced"); empty
 	// adds none.
 	Emphasis string
-	// SampleRate is the PCM output rate; empty uses 24 kHz. Must be one Azure
-	// offers as raw PCM (8000, 16000, 22050, 24000, 44100, 48000).
+	// SampleRate is the PCM output rate; 0 uses the pipeline's output rate.
+	// Must be one Azure offers as raw PCM (8000, 16000, 22050, 24000, 44100,
+	// 48000).
 	SampleRate int
 }
 

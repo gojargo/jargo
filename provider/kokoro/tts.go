@@ -162,9 +162,6 @@ func newTTS(cfg Config, ensure ensureFunc, load loadFunc, opts ...tts.Option) (*
 	if err := cfg.Validate(); err != nil {
 		return nil, nil, err
 	}
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = SampleRate
-	}
 	s := &synthesizer{cfg: cfg, live: newTTSSettings(cfg)}
 
 	modelPath, voicesPath, err := cfg.filePaths()
@@ -224,8 +221,9 @@ type synthesizer struct {
 	live *TTSSettings
 }
 
-// SampleRate is the rate the service outputs. The model's audio is labeled
-// with the rate it is synthesized at, and resampled to this one.
+// SampleRate is the rate the service was configured to output, 0 for the
+// pipeline's. The model's audio is labeled with the rate it is synthesized at,
+// and the base resamples it to the service's rate.
 func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // Settings is the configuration a caller may change while the pipeline runs,

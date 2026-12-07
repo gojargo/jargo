@@ -82,7 +82,7 @@ type RealtimeTTSConfig struct {
 	// language code ("eng" for English).
 	Language language.Language
 	// SampleRate is the PCM rate requested from Rime and emitted downstream;
-	// 0 uses 24 kHz.
+	// 0 uses the pipeline's output rate.
 	SampleRate int
 	// Segment is the text segmentation mode: "immediate", "bySentence" or
 	// "never". Empty leaves it to Rime.
@@ -95,8 +95,8 @@ type RealtimeTTSConfig struct {
 	Temperature *float64
 	// TopP is the cumulative probability threshold (coda only, 0.0 to 1.0).
 	TopP *float64
-	// TimeScaleFactor scales playback speed (coda only). Values above 1.0 slow
-	// the audio down; values below 1.0 speed it up.
+	// TimeScaleFactor scales playback speed, accepted by coda and mistv3.
+	// Values above 1.0 slow the audio down; values below 1.0 speed it up.
 	TimeScaleFactor *float64
 	// ReduceLatency trades quality for latency (mist models only).
 	ReduceLatency *bool
@@ -129,9 +129,6 @@ func (c RealtimeTTSConfig) withDefaults() RealtimeTTSConfig {
 	}
 	if c.Model == "" {
 		c.Model = defaultModel
-	}
-	if c.SampleRate == 0 {
-		c.SampleRate = defaultSampleRate
 	}
 	if c.TextAggregation == "" {
 		c.TextAggregation = frames.TextTypeSentence
@@ -172,7 +169,7 @@ func buildRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) *tts.Base {
 // newRealtimeTTS builds the service and returns its synthesizer alongside it.
 func newRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) (*tts.Base, *realtimeSynthesizer) {
 	cfg = cfg.withDefaults()
-	s := &realtimeSynthesizer{cfg: cfg, live: newRealtimeTTSSettings(cfg)}
+	s := &realtimeSynthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: newRealtimeTTSSettings(cfg)}
 	b := tts.New("RimeRealtimeTTS", s, opts...)
 	s.base = b
 	s.ws = tts.NewWebsocket(b, s, cfg.Websocket)
@@ -231,6 +228,9 @@ func realtimeSynthesizerOf(svc *tts.Base) (*realtimeSynthesizer, bool) {
 // so audio Rime had already generated for a turn the user cut off is told apart
 // from the next turn's and dropped.
 type realtimeSynthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg  RealtimeTTSConfig
 	live *TTSSettings
 	host tts.AudioContextHost
@@ -252,9 +252,6 @@ type realtimeSynthesizer struct {
 // SetAudioContextHost records the host this provider appends its audio to,
 // implementing tts.ContextSynthesizer.
 func (s *realtimeSynthesizer) SetAudioContextHost(h tts.AudioContextHost) { s.host = h }
-
-// SampleRate reports the requested PCM output rate.
-func (s *realtimeSynthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // Metadata reports the Rime model and voice synthesis is billed against.
 func (s *realtimeSynthesizer) Metadata() tts.Metadata {
@@ -287,7 +284,7 @@ func (s *realtimeSynthesizer) wsParams() url.Values {
 	model := s.live.Model.Or(s.cfg.Model)
 	q.Set("modelId", model)
 	q.Set("audioFormat", realtimeAudioFormat)
-	q.Set("samplingRate", strconv.Itoa(s.cfg.SampleRate))
+	q.Set("samplingRate", strconv.Itoa(s.Rate()))
 	if lang, ok := s.live.Language.Value(); ok {
 		q.Set("lang", lang)
 	}
@@ -295,12 +292,12 @@ func (s *realtimeSynthesizer) wsParams() url.Values {
 		q.Set("segment", segment)
 	}
 	setFloatParam(q, "speedAlpha", s.live.SpeedAlpha)
+	setFloatParam(q, "timeScaleFactor", s.live.TimeScaleFactor)
 
 	if model == modelCoda {
 		setFloatParam(q, "repetition_penalty", s.live.RepetitionPenalty)
 		setFloatParam(q, "temperature", s.live.Temperature)
 		setFloatParam(q, "top_p", s.live.TopP)
-		setFloatParam(q, "timeScaleFactor", s.live.TimeScaleFactor)
 	} else {
 		if v, ok := s.live.ReduceLatency.Value(); ok {
 			q.Set("reduceLatency", capitalizedBool(v))
@@ -569,7 +566,7 @@ func (s *realtimeSynthesizer) handleMessage(ctx context.Context, msg *realtimeMe
 			slog.Warn("rime tts sent audio that could not be decoded", "err", err)
 			return
 		}
-		f := frames.NewTTSAudioRawFrame(audio, s.SampleRate(), 1)
+		f := frames.NewTTSAudioRawFrame(audio, s.Rate(), 1)
 		f.ContextID = contextID
 		s.host.AppendToAudioContext(contextID, f)
 	case realtimeMsgTimestamps:

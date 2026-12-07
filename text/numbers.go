@@ -24,6 +24,7 @@ var (
 		"", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy",
 		"eighty", "ninety",
 	}
+	//nolint:goconst // a table of spoken forms
 	scaleWords = []string{
 		"", "thousand", "million", "billion", "trillion", "quadrillion",
 		"quintillion",

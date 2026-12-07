@@ -79,12 +79,14 @@ func TestLaterModelsGetNone(t *testing.T) {
 func TestModelsThatMustReasonGetTheirLowestEffort(t *testing.T) {
 	t.Parallel()
 	for model, effort := range map[string]string{
-		"gpt-6-astra": "low",
-		"gpt-6.1-sol": "low",
-		"o3":          "low",
-		"o3-pro":      "low",
-		"gpt-5.5-pro": "medium",
-		"gpt-5-pro":   "high",
+		"gpt-6-astra":   "low",
+		"gpt-6.1-sol":   "low",
+		"gpt-6.2-astra": "low",
+		"gpt-6.2-sol":   "low",
+		"o3":            "low",
+		"o3-pro":        "low",
+		"gpt-5.5-pro":   "medium",
+		"gpt-5-pro":     "high",
 	} {
 		if got := reasoningSent(t, model); got == nil || *got != (ReasoningConfig{Effort: effort}) {
 			t.Errorf("%s carries reasoning %+v, want effort %s", model, got, effort)

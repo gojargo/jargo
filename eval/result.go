@@ -190,8 +190,13 @@ type ScriptResult struct {
 	Turns []ScriptTurnResult
 	// DurationMS is the wall-clock time the run took, in milliseconds.
 	DurationMS int
-	// EventsSeen is every event observed, for diagnostics, whether or not the
-	// scenario asserted on it: what a failure is read against.
+	// EventsSeen is every event observed apart from metrics, in arrival
+	// order, for diagnostics, whether or not the scenario asserted on it: what
+	// a failure is read against. The comment at the top of events.go gives
+	// each event's keys. A function_call event holds the call's name and
+	// arguments when the bot reports them: the scenario's expectations, the
+	// run's SessionParams.FunctionCallReportLevel or the bot's own settings
+	// can ask for them.
 	EventsSeen []map[string]any
 	// DebugLog is a timestamped trace of the harness's own decisions (events
 	// received, audio transcribed, matcher progress), for diagnosing a flaky
@@ -363,7 +368,9 @@ type SimulationResult struct {
 	EndCall map[string]any
 	// DurationMS is the wall-clock time the run took, in milliseconds.
 	DurationMS int
-	// EventsSeen is every event observed, for diagnostics.
+	// EventsSeen is every event observed apart from metrics, in arrival
+	// order, for diagnostics; the comment at the top of events.go gives each
+	// event's keys.
 	EventsSeen []map[string]any
 	// DebugLog is a timestamped trace of the harness's own decisions.
 	DebugLog []string

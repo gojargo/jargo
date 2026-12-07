@@ -33,6 +33,7 @@ import (
 	"github.com/gojargo/jargo/provider/openai/realtime"
 	"github.com/gojargo/jargo/runner"
 	"github.com/gojargo/jargo/service/llm"
+	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
@@ -97,10 +98,12 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 
 	stt := realtime.NewSTT(realtime.STTConfig{APIKey: os.Getenv("OPENAI_API_KEY")})
 
-	tts := chat.NewTTS(chat.TTSConfig{
-		APIKey:       os.Getenv("OPENAI_API_KEY"),
-		Instructions: "Please speak clearly and at a moderate pace.",
-		Voice:        "ballad",
+	tts := realtime.NewTTS(realtime.TTSConfig{
+		APIKey: os.Getenv("OPENAI_API_KEY"),
+		Settings: &realtime.TTSSettings{
+			Voice:        settings.Set("ballad"),
+			Instructions: settings.Set("Please speak clearly and at a moderate pace."),
+		},
 	})
 
 	model := chat.NewLLM(chat.LLMConfig{APIKey: os.Getenv("OPENAI_API_KEY")})

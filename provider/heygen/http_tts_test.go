@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/providertest"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 )
 
@@ -163,6 +164,37 @@ func TestHTTPTTSSettingsInBody(t *testing.T) {
 	}
 }
 
+// The voice controls reach the request body when set, and a runtime update
+// applies from the next sentence on.
+func TestHTTPTTSVoiceControlsInBody(t *testing.T) {
+	t.Parallel()
+	server := newHTTPServer(t, make([]byte, 4096), http.StatusOK, "")
+	boost, speed, shift, variance, seed := 0.4, 1.1, -2.0, 1.5, int64(42)
+
+	runTest(t, httpTTS(server, HTTPTTSConfig{
+		ApplyTextNormalization: "off", ExpressivenessBoost: &boost, Speed: &speed,
+		PitchShift: &shift, PitchVariance: &variance, Seed: &seed,
+	}), speak("Hi."), sleep(100*time.Millisecond),
+		queue(frames.NewTTSUpdateSettingsFrame(&HTTPTTSSettings{Speed: settings.Set(0.8)})), speak("Again."))
+
+	requests := server.all()
+	if len(requests) != 2 {
+		t.Fatalf("got %d requests, want 2", len(requests))
+	}
+	want := map[string]any{
+		"apply_text_normalization": "off", "expressiveness_boost": 0.4, "speed": 1.1,
+		"pitch_shift": -2.0, "pitch_variance": 1.5, "seed": float64(42),
+	}
+	for name, value := range want {
+		if got := requests[0].body[name]; got != value {
+			t.Errorf("%s = %v, want %v", name, got, value)
+		}
+	}
+	if got := requests[1].body["speed"]; got != 0.8 {
+		t.Errorf("speed after the update = %v, want 0.8", got)
+	}
+}
+
 // A rate HeyGen doesn't offer requests 24 kHz, warns once and resamples.
 func TestHTTPTTSUnsupportedSampleRateIsResampled(t *testing.T) {
 	server := newHTTPServer(t, make([]byte, 48000), http.StatusOK, "")
@@ -220,5 +252,23 @@ func TestHTTPTTSUnsupportedLanguageIsNotSent(t *testing.T) {
 
 	if body := server.all()[0].body; body["language"] != nil {
 		t.Fatalf("sent language %v, want none", body["language"])
+	}
+}
+
+// TestTheRatesFollowThePipelineByDefault checks both services, configured with
+// no rate, have HeyGen synthesize at the rate the service resolved from the
+// pipeline, or at 24 kHz when HeyGen does not offer it.
+func TestTheRatesFollowThePipelineByDefault(t *testing.T) {
+	_, h := newHTTPTTS(HTTPTTSConfig{APIKey: "k"})
+	_, w := newTTS(TTSConfig{APIKey: "k"})
+	if h.SampleRate() != 0 || w.SampleRate() != 0 {
+		t.Fatalf("SampleRate() = %d and %d, want 0 for the pipeline's rate", h.SampleRate(), w.SampleRate())
+	}
+	for pipelineRate, want := range map[int][2]int{16000: {16000, 16000}, 32000: {24000, 32000}, 11025: {24000, 24000}} {
+		h.SetSampleRate(pipelineRate)
+		w.SetSampleRate(pipelineRate)
+		if got := [2]int{h.synthesisRate, w.synthesisRate}; got != want {
+			t.Errorf("at %d Hz, HeyGen synthesizes at %v (HTTP, WebSocket), want %v", pipelineRate, got, want)
+		}
 	}
 }

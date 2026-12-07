@@ -1,6 +1,7 @@
 package eval
 
 import (
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -156,6 +157,8 @@ type SimulationScenario struct {
 	// MaxDurationS caps the run's wall clock, in seconds.
 	MaxDurationS float64
 	// MaxSilenceS caps a lull with no event from either side, in seconds.
+	// Waiting on the persona's LLM is not a lull: a reply it hasn't finished
+	// within PersonaReplyTimeout ends the run as an error.
 	MaxSilenceS float64
 	// Runs is how many times the suite runs the simulation; every run must
 	// pass.
@@ -388,15 +391,16 @@ func positiveInt(data map[string]any, key string, def int, path string) (int, er
 	return n, nil
 }
 
-// positiveNumber reads a key that must be a positive number, or its default.
+// positiveNumber reads a key that must be a finite positive number, or its
+// default.
 func positiveNumber(data map[string]any, key string, def float64, path string) (float64, error) {
 	v, set := data[key]
 	if !set {
 		return def, nil
 	}
 	f, ok := isNumber(v)
-	if !ok || f <= 0 {
-		return 0, invalidf("%s: '%s:' must be a positive number", path, key)
+	if !ok || !(f > 0 && f < math.Inf(1)) {
+		return 0, invalidf("%s: '%s:' must be a finite positive number", path, key)
 	}
 	return f, nil
 }

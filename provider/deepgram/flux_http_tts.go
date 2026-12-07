@@ -36,8 +36,9 @@ type FluxHTTPTTSConfig struct {
 	// "flux-heather-en". It is sent as Deepgram's "model" query parameter, and
 	// is the model the synthesis is reported against.
 	Voice string
-	// SampleRate is the PCM rate requested and emitted downstream; 0 uses 24 kHz.
-	// A non-zero rate must be one of 8000, 16000, 24000, 32000, 44100, 48000.
+	// SampleRate is the PCM rate requested and emitted downstream; 0 uses the
+	// pipeline's output rate. Flux synthesizes at 8000, 16000, 24000, 32000,
+	// 44100 and 48000: a non-zero rate must be one of them.
 	SampleRate int
 	// Speed multiplies the speaking rate, from 0.5 to 1.5 in steps of 0.05. Nil
 	// leaves Flux at its default rate.
@@ -71,9 +72,6 @@ func (c FluxHTTPTTSConfig) Validate() error {
 func (c FluxHTTPTTSConfig) withDefaults() FluxHTTPTTSConfig {
 	if c.Voice == "" {
 		c.Voice = defaultFluxVoice
-	}
-	if c.SampleRate == 0 {
-		c.SampleRate = defaultTTSSampleRate
 	}
 	if c.BaseURL == "" {
 		c.BaseURL = "https://" + defaultHost
@@ -117,10 +115,16 @@ func newFluxHTTPSynthesizer(cfg FluxHTTPTTSConfig) *fluxHTTPSynthesizer {
 		Expressivity:    cfg.Expressivity,
 		NormalizeVolume: cfg.NormalizeVolume,
 	})
-	return &fluxHTTPSynthesizer{cfg: cfg, live: live, http: awaitio.Client(nil)}
+	return &fluxHTTPSynthesizer{
+		OutputRate: tts.NewOutputRate(cfg.SampleRate),
+		cfg:        cfg, live: live, http: awaitio.Client(nil),
+	}
 }
 
 type fluxHTTPSynthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg FluxHTTPTTSConfig
 	// live is what a caller may change while the pipeline runs. It is seeded
 	// from cfg, and is what every request is built from.
@@ -133,9 +137,6 @@ type fluxHTTPSynthesizer struct {
 func (s *fluxHTTPSynthesizer) Metadata() tts.Metadata {
 	return tts.Metadata{Model: s.live.Model.Or(s.cfg.Voice), VoiceID: s.live.Voice.Or(s.cfg.Voice)}
 }
-
-// SampleRate reports the requested PCM output rate.
-func (s *fluxHTTPSynthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // AwaitsIO reports that every request the synthesizer makes goes through an
 // awaiting client, so the service calls it on the session's loop,
@@ -153,7 +154,7 @@ func (s *fluxHTTPSynthesizer) speakQuery() url.Values {
 	q := url.Values{}
 	q.Set("model", s.live.Voice.Or(s.cfg.Voice))
 	q.Set("encoding", fluxEncoding)
-	q.Set("sample_rate", strconv.Itoa(s.cfg.SampleRate))
+	q.Set("sample_rate", strconv.Itoa(s.Rate()))
 	q.Set("container", "none")
 	if v, ok := s.live.Speed.Value(); ok {
 		q.Set("speed", strconv.FormatFloat(v, 'f', -1, 64))
@@ -171,7 +172,7 @@ func (s *fluxHTTPSynthesizer) speakQuery() url.Values {
 
 // RunTTS requests speech for text and streams the raw PCM downstream.
 func (s *fluxHTTPSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	emit := ttsstream.PCMYielder(yield, s.SampleRate())
+	emit := ttsstream.PCMYielder(yield, s.Rate())
 	body, err := json.Marshal(map[string]string{"text": text})
 	if err != nil {
 		return err

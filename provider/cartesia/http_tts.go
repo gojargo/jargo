@@ -57,7 +57,7 @@ type HTTPTTSConfig struct {
 	// base code.
 	Language language.Language
 	// SampleRate is the PCM rate requested from Cartesia and emitted downstream;
-	// 0 uses 24 kHz.
+	// 0 uses the pipeline's output rate.
 	SampleRate int
 	// Encoding is the audio encoding; empty uses "pcm_s16le".
 	Encoding string
@@ -113,9 +113,6 @@ func buildHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) *tts.Base {
 	if cfg.Model == "" {
 		cfg.Model = defaultModel
 	}
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultSampleRate
-	}
 	if cfg.Encoding == "" {
 		cfg.Encoding = defaultEncoding
 	}
@@ -132,6 +129,9 @@ func buildHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) *tts.Base {
 }
 
 type httpSynthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg HTTPTTSConfig
 	// live is what a caller may change while the pipeline runs. It is seeded
 	// from cfg, and is what every request is built from.
@@ -143,7 +143,7 @@ type httpSynthesizer struct {
 
 // newHTTPSynthesizer builds the synthesizer with its settings seeded from cfg.
 func newHTTPSynthesizer(cfg HTTPTTSConfig) *httpSynthesizer {
-	return &httpSynthesizer{cfg: cfg, live: newTTSSettings(Config{
+	return &httpSynthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: newTTSSettings(Config{
 		Model:               cfg.Model,
 		VoiceID:             cfg.VoiceID,
 		Language:            cfg.Language,
@@ -171,9 +171,6 @@ func (s *httpSynthesizer) ExpressionAdapter() expressive.ExpressionAdapter {
 	return ExpressionAdapter{}
 }
 
-// SampleRate reports the requested PCM output rate.
-func (s *httpSynthesizer) SampleRate() int { return s.cfg.SampleRate }
-
 // AwaitsIO reports that every request the synthesizer makes goes through an
 // awaiting client, so the service calls it on the session's loop,
 // implementing tts.IOAwaiter.
@@ -190,7 +187,7 @@ func (s *httpSynthesizer) Metadata() tts.Metadata {
 func (s *httpSynthesizer) RunTTS(
 	ctx context.Context, text, _ string, yield func(f frames.Frame) error,
 ) error {
-	emit := ttsstream.PCMYielder(yield, s.SampleRate())
+	emit := ttsstream.PCMYielder(yield, s.Rate())
 
 	body, err := json.Marshal(s.payload(text))
 	if err != nil {
@@ -248,7 +245,7 @@ func (s *httpSynthesizer) payload(text string) map[string]any {
 		"output_format": map[string]any{
 			"container":   s.cfg.Container,
 			"encoding":    s.cfg.Encoding,
-			"sample_rate": s.cfg.SampleRate,
+			"sample_rate": s.Rate(),
 		},
 	}
 	if lang := s.live.Language.Or(cartesiaLanguage(s.cfg.Language)); lang != "" {

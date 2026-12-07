@@ -68,9 +68,9 @@ type ttsModelConfig struct {
 	preprocessingAlwaysEnabled bool
 }
 
-// ttsModelConfigs describes each supported bulbul model. v2 and v4-flash
-// support pitch and loudness; the v3 variants trade those for temperature. All
-// but v2 always preprocess.
+// ttsModelConfigs describes each supported bulbul model. The v3 variants and
+// v4-flash take pitch, loudness and temperature; v2 takes pitch and loudness
+// but no temperature. All but v2 always preprocess.
 //
 //nolint:gochecknoglobals // static model capability table
 var ttsModelConfigs = map[string]ttsModelConfig{
@@ -85,8 +85,8 @@ var ttsModelConfigs = map[string]ttsModelConfig{
 		preprocessingAlwaysEnabled: false,
 	},
 	"bulbul:v3-beta": {
-		supportsPitch:              false,
-		supportsLoudness:           false,
+		supportsPitch:              true,
+		supportsLoudness:           true,
 		supportsTemperature:        true,
 		defaultSampleRate:          24000,
 		defaultSpeaker:             "shubh",
@@ -95,8 +95,8 @@ var ttsModelConfigs = map[string]ttsModelConfig{
 		preprocessingAlwaysEnabled: true,
 	},
 	"bulbul:v3": {
-		supportsPitch:              false,
-		supportsLoudness:           false,
+		supportsPitch:              true,
+		supportsLoudness:           true,
 		supportsTemperature:        true,
 		defaultSampleRate:          24000,
 		defaultSpeaker:             "shubh",
@@ -107,7 +107,7 @@ var ttsModelConfigs = map[string]ttsModelConfig{
 	"bulbul:v4-flash": {
 		supportsPitch:              true,
 		supportsLoudness:           true,
-		supportsTemperature:        false,
+		supportsTemperature:        true,
 		defaultSampleRate:          24000,
 		defaultSpeaker:             "shubh_en_narration_gentle",
 		paceMin:                    0.5,
@@ -141,15 +141,22 @@ type TTSConfig struct {
 	// Pace multiplies the speaking rate; nil uses 1.0. Clamped to the model's
 	// supported range (0.5 to 2.0, 0.3 to 3.0 for bulbul:v2).
 	Pace *float64
-	// Pitch adjusts voice pitch (-0.75 to 0.75); nil omits it. Only bulbul:v4-flash
-	// and bulbul:v2.
+	// Pitch adjusts voice pitch; nil omits it. -0.5 to 0.5 on bulbul:v3 and
+	// bulbul:v4-flash, -0.75 to 0.75 on bulbul:v2.
 	Pitch *float64
-	// Loudness multiplies volume (0.3 to 3.0); nil omits it. Only
-	// bulbul:v4-flash and bulbul:v2.
+	// Loudness multiplies volume; nil omits it. 0.1 to 2.5 on bulbul:v3 and
+	// bulbul:v4-flash, 0.3 to 3.0 on bulbul:v2.
 	Loudness *float64
-	// Temperature controls output randomness (0.01 to 1.0); nil omits it. Only
-	// the v3 variants.
+	// Temperature controls output randomness (0.01 to 1.0); nil omits it. Not
+	// supported by bulbul:v2.
 	Temperature *float64
+	// DictID is the ID of a pronunciation dictionary to apply during
+	// synthesis; empty applies none. Dictionaries are created with Sarvam's
+	// /text-to-speech/pronunciation-dictionary endpoints. Supported by
+	// bulbul:v3 and bulbul:v4-flash. An unknown ID fails the utterance with
+	// the HTTP service; with the WebSocket service it is reported as an error
+	// and synthesis continues without the dictionary.
+	DictID string
 	// MinBufferSize is the minimum characters buffered before audio generation;
 	// nil uses 50.
 	MinBufferSize *int
@@ -381,6 +388,9 @@ func (s *synthesizer) configMessage() []byte {
 	}
 	if v, ok := s.live.Temperature.Value(); ok && s.mc.supportsTemperature {
 		data["temperature"] = v
+	}
+	if v, ok := s.live.DictID.Value(); ok {
+		data[keyDictID] = v
 	}
 	b, _ := json.Marshal(map[string]any{msgType: "config", msgData: data}) //nolint:errchkjson // serializable map
 	return b

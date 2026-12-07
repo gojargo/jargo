@@ -14,6 +14,7 @@ import (
 	"maps"
 	"net"
 	"os/exec"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -42,8 +43,8 @@ const maxErrorDetail = 200
 // names its cause, because the model is the thing that decides whether to call
 // again, differently, or not at all.
 const (
-	callFailedTemplate = "Error calling mcp tool %s: %s"
-	noResultLine       = "Sorry, could not call the mcp tool"
+	callFailedTemplate = "Error calling MCP tool %s: %s"
+	noResultLine       = "Sorry, could not call the MCP tool"
 )
 
 // Config selects and configures a single MCP server. Exactly one transport must
@@ -102,9 +103,10 @@ type Config struct {
 	// mind, and a model reading a page of it will do worse than one reading the
 	// line that matters.
 	//
-	// A filter that panics is treated as one that produced nothing, and the
-	// model is told the call could not be made rather than being handed output
-	// the filter was meant to have reshaped.
+	// A filter owns the output of a successful call, the empty string
+	// included. A failed call still reports its error, and a filter that
+	// panics tells the model the call could not be made rather than handing it
+	// output the filter was meant to have reshaped.
 	ToolsOutputFilters map[string]func(result string) string
 }
 
@@ -278,8 +280,9 @@ func (c *Client) Tools(ctx context.Context) ([]frames.Tool, error) {
 		if c.filter != nil && !c.filter[t.Name] {
 			continue
 		}
-		schema, err := toolParameters(t.InputSchema, c.fixed[t.Name])
+		schema, err := toolParameters(t.Name, t.InputSchema, c.fixed[t.Name])
 		if err != nil {
+			slog.Error("failed to read an MCP tool", "tool", t.Name, "err", err)
 			continue
 		}
 		tools = append(tools, frames.Tool{
@@ -323,8 +326,10 @@ func (c *Client) warnUnknownFixedArguments(advertised map[string]bool) {
 
 // toolParameters is the parameters the model is given for a tool: the object
 // the server describes, as its properties and the ones it requires. A fixed
-// argument is injected on every call, so it is hidden from the model.
-func toolParameters(inputSchema any, fixed map[string]any) (json.RawMessage, error) {
+// argument is injected on every call, so it is hidden from the model. The
+// schema's $defs do not reach the model, so the references into them are
+// inlined.
+func toolParameters(name string, inputSchema any, fixed map[string]any) (json.RawMessage, error) {
 	raw, err := json.Marshal(inputSchema)
 	if err != nil {
 		return nil, err
@@ -332,8 +337,9 @@ func toolParameters(inputSchema any, fixed map[string]any) (json.RawMessage, err
 	var doc struct {
 		Properties map[string]any `json:"properties"`
 		Required   []string       `json:"required"`
+		Defs       map[string]any `json:"$defs"`
 	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	if err = json.Unmarshal(raw, &doc); err != nil {
 		return nil, err
 	}
 	properties := map[string]any{}
@@ -348,11 +354,144 @@ func toolParameters(inputSchema any, fixed map[string]any) (json.RawMessage, err
 			required = append(required, name)
 		}
 	}
+	var inlined any = properties
+	if len(doc.Defs) > 0 {
+		recursive := map[string]bool{}
+		if inlined, err = inlineDefs(properties, doc.Defs, recursive); err != nil {
+			return nil, err
+		}
+		if len(recursive) > 0 {
+			slog.Warn("an MCP tool has a recursive schema; any value is accepted where it recurses",
+				"tool", name, "refs", strings.Join(slices.Sorted(maps.Keys(recursive)), ", "))
+		}
+	}
 	return json.Marshal(map[string]any{
 		"type":       "object",
-		"properties": properties,
+		"properties": inlined,
 		"required":   required,
 	})
+}
+
+// maxInlinedSchemaNodes bounds the objects and arrays a tool's schema may have
+// once inlined, as each reference gets its own copy of its definition.
+const maxInlinedSchemaNodes = 100_000
+
+// defsRefPrefix starts a reference to one of a schema's $defs.
+const defsRefPrefix = "#/$defs/"
+
+// inlineDefs replaces each #/$defs/<name> reference in a tool schema with its
+// definition.
+//
+// Only the properties and required of a tool's input schema reach the LLM, so
+// its $defs are dropped and a reference into them would point at nothing. A
+// reference back into a definition being expanded (a recursive model) keeps
+// only the keywords beside it, so it accepts any value; recursive collects
+// those references.
+//
+// It returns a copy of the schema, or an error when the copy would exceed
+// maxInlinedSchemaNodes objects and arrays.
+func inlineDefs(schema any, defs map[string]any, recursive map[string]bool) (any, error) {
+	in := &schemaInliner{defs: defs, recursive: recursive}
+	return in.node(schema, nil)
+}
+
+// errSchemaTooLarge is returned when an inlined schema would exceed
+// maxInlinedSchemaNodes objects and arrays.
+//
+//nolint:gochecknoglobals // sentinel error
+var errSchemaTooLarge = errors.New("inlining exceeds the schema node limit")
+
+// schemaInliner walks one schema for inlineDefs. expanding is the chain of
+// references being expanded on the way to a node.
+type schemaInliner struct {
+	defs      map[string]any
+	recursive map[string]bool
+	nodes     int
+}
+
+// count counts one more object or array, failing past the limit.
+func (in *schemaInliner) count() error {
+	if in.nodes++; in.nodes > maxInlinedSchemaNodes {
+		return fmt.Errorf("%w of %d", errSchemaTooLarge, maxInlinedSchemaNodes)
+	}
+	return nil
+}
+
+// node returns a copy of node with the references in it inlined.
+func (in *schemaInliner) node(node any, expanding []string) (any, error) {
+	switch n := node.(type) {
+	case []any:
+		if err := in.count(); err != nil {
+			return nil, err
+		}
+		out := make([]any, len(n))
+		for i, item := range n {
+			v, err := in.node(item, expanding)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = v
+		}
+		return out, nil
+	case map[string]any:
+		if err := in.count(); err != nil {
+			return nil, err
+		}
+		if ref, ok := n["$ref"].(string); ok && strings.HasPrefix(ref, defsRefPrefix) {
+			if out, done, err := in.ref(n, ref, expanding); done || err != nil {
+				return out, err
+			}
+		}
+		return in.object(n, expanding, "")
+	default:
+		return node, nil
+	}
+}
+
+// object returns a copy of n with the references in its values inlined,
+// leaving out the key skip.
+func (in *schemaInliner) object(n map[string]any, expanding []string, skip string) (map[string]any, error) {
+	out := make(map[string]any, len(n))
+	for k, v := range n {
+		if k == skip {
+			continue
+		}
+		inlined, err := in.node(v, expanding)
+		if err != nil {
+			return nil, err
+		}
+		out[k] = inlined
+	}
+	return out, nil
+}
+
+// ref inlines the object n, which refers to ref. A reference back into a
+// definition being expanded keeps only the keywords beside it. done is false
+// for a reference to a definition that does not exist, which is then copied
+// as it stands.
+func (in *schemaInliner) ref(n map[string]any, ref string, expanding []string) (any, bool, error) {
+	siblings, err := in.object(n, expanding, "$ref")
+	if err != nil {
+		return nil, true, err
+	}
+	if slices.Contains(expanding, ref) {
+		in.recursive[ref] = true
+		return siblings, true, nil
+	}
+	target, ok := in.defs[strings.TrimPrefix(ref, defsRefPrefix)].(map[string]any)
+	if !ok {
+		return nil, false, nil
+	}
+	expanded, err := in.node(target, append(slices.Clip(expanding), ref))
+	if err != nil {
+		return nil, true, err
+	}
+	out, ok := expanded.(map[string]any)
+	if !ok {
+		return expanded, true, nil
+	}
+	maps.Copy(out, siblings)
+	return out, true, nil
 }
 
 // Register lists the server's tools, adds them to convo, and registers a handler
@@ -373,7 +512,8 @@ func (c *Client) Register(ctx context.Context, base *llm.Base, convo *frames.LLM
 }
 
 // call proxies one tool invocation to the MCP server and returns what the model
-// is told: the tool's text output, or, when the call produced none, the reason.
+// is told: the error of a failed call, the filter's output, or the tool's text
+// output, and when the call produced none, the stock line.
 //
 // The failure goes to the model rather than back to the service, because the
 // model holds the tool loop: it is the thing that decides whether to call again,
@@ -413,13 +553,19 @@ func (c *Client) call(ctx context.Context, name string, args json.RawMessage) (s
 			}
 		}
 	}
-	if out := c.filterResult(name, sb.String()); out != "" {
-		return out, nil
-	}
-	if failure != "" {
+	text := sb.String()
+	// A filter owns the output of a successful call.
+	filter, filtered := c.filters[name]
+	switch {
+	case failure != "":
 		return failure, nil
+	case filtered && filter != nil:
+		return filterResult(name, filter, text), nil
+	case text != "":
+		return text, nil
+	default:
+		return noResultLine, nil
 	}
-	return noResultLine, nil
 }
 
 // callOnSession runs one tool call on the session an owner asked for. It
@@ -489,19 +635,14 @@ func errorDetail(err error) string {
 	return detail
 }
 
-// filterResult reshapes a tool's output for the model, when this session was
-// configured to. A filter that panics is treated as one that produced nothing:
-// handing the model the unfiltered output would defeat a filter that exists to
-// cut something out of it.
-func (c *Client) filterResult(name, result string) (out string) {
-	filter, ok := c.filters[name]
-	if !ok || filter == nil {
-		return result
-	}
+// filterResult reshapes a tool's output for the model. A filter that panics
+// reads as the stock line: handing the model the unfiltered output would defeat
+// a filter that exists to cut something out of it.
+func filterResult(name string, filter func(string) string, result string) (out string) {
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("an MCP tool's output filter failed", "tool", name, "panic", r)
-			out = ""
+			out = noResultLine
 		}
 	}()
 	return filter(result)

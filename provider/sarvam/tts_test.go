@@ -735,48 +735,41 @@ func TestV4FlashDefaults(t *testing.T) {
 	}
 }
 
-// v4-flash applies both pitch and loudness; the v3 models ignore them.
-func TestV4FlashSendsPitchAndLoudness(t *testing.T) {
+// Sarvam takes pace, pitch, loudness and temperature on v3 and v4-flash alike.
+func TestBothModelsSendEveryVoiceControl(t *testing.T) {
 	t.Parallel()
-	server := newTTSFakeServer(t, nil)
-	pitch, loudness, pace := 0.3, 1.5, 1.2
-	_, s := newTTS(TTSConfig{
-		APIKey: "k", URL: server.url, Model: v4Flash, Pitch: &pitch, Loudness: &loudness, Pace: &pace,
-	})
-	s.host, s.svc = newFakeTTSHost(), &fakeTTSSvc{}
-	s.Start(context.Background())
-	t.Cleanup(func() { s.Disconnect(context.Background()) })
+	for _, model := range []string{"bulbul:v3", v4Flash} {
+		t.Run(model, func(t *testing.T) {
+			t.Parallel()
+			server := newTTSFakeServer(t, nil)
+			pitch, loudness, pace, temperature := 0.3, 1.5, 1.2, 0.9
+			_, s := newTTS(TTSConfig{
+				APIKey: "k", URL: server.url, Model: model,
+				Pitch: &pitch, Loudness: &loudness, Pace: &pace, Temperature: &temperature,
+			})
+			s.host, s.svc = newFakeTTSHost(), &fakeTTSSvc{}
+			s.Start(context.Background())
+			t.Cleanup(func() { s.Disconnect(context.Background()) })
 
-	config := server.nextConfig(t)
-	if config["pitch"] != 0.3 || config["loudness"] != 1.5 || config["pace"] != 1.2 {
-		t.Errorf("config = %v, want pitch 0.3, loudness 1.5 and pace 1.2", config)
-	}
-}
-
-// The API pins v4-flash's temperature to 0.6, so sending any value would only
-// mislead.
-func TestV4FlashDropsTemperature(t *testing.T) {
-	t.Parallel()
-	for _, temperature := range []float64{0.6, 0.9} {
-		t.Run(strconv.FormatFloat(temperature, 'g', -1, 64), func(t *testing.T) {
-			s := newSynthesizer(TTSConfig{APIKey: "k", Model: v4Flash, Temperature: &temperature})
-			if _, present := sentConfig(t, s)["temperature"]; present {
-				t.Error("temperature was sent to v4-flash")
+			config := server.nextConfig(t)
+			if config["pitch"] != 0.3 || config["loudness"] != 1.5 || config["pace"] != 1.2 ||
+				config["temperature"] != 0.9 {
+				t.Errorf("config = %v, want pitch 0.3, loudness 1.5, pace 1.2 and temperature 0.9", config)
 			}
 		})
 	}
 }
 
-// A temperature given while the pipeline runs is no more use to v4-flash: the
-// session is sent a new config without it.
-func TestV4FlashDropsARuntimeTemperatureUpdate(t *testing.T) {
+// A temperature given while the pipeline runs reaches v4-flash: the session is
+// sent a new config carrying it.
+func TestARuntimeTemperatureUpdateReachesV4Flash(t *testing.T) {
 	t.Parallel()
 	server := newTTSFakeServer(t, nil)
 	s, _, _ := connectedSynth(t, server, TTSConfig{Model: v4Flash})
 
 	updateSettings(t, s, &TTSSettings{Temperature: settings.Set(0.9)})
-	if _, present := server.nextConfig(t)["temperature"]; present {
-		t.Error("temperature was sent to v4-flash")
+	if got := server.nextConfig(t)["temperature"]; got != 0.9 {
+		t.Errorf("temperature = %v, want 0.9", got)
 	}
 }
 
@@ -1009,4 +1002,23 @@ func TestReportsAFailedConnection(t *testing.T) {
 		defer mu.Unlock()
 		return len(reported) > 0
 	})
+}
+
+func TestDictIDIsSentInTheWebsocketConfig(t *testing.T) {
+	t.Parallel()
+	s := newSynthesizer(TTSConfig{APIKey: "k", DictID: "p_5cb7faa6"})
+	if got := sentConfig(t, s)["dict_id"]; got != "p_5cb7faa6" {
+		t.Errorf("dict_id = %v, want p_5cb7faa6", got)
+	}
+}
+
+func TestARuntimeDictIDUpdateResendsTheConfig(t *testing.T) {
+	t.Parallel()
+	server := newTTSFakeServer(t, nil)
+	s, _, _ := connectedSynth(t, server, TTSConfig{})
+
+	updateSettings(t, s, &TTSSettings{DictID: settings.Set("p_5cb7faa6")})
+	if got := server.nextConfig(t)["dict_id"]; got != "p_5cb7faa6" {
+		t.Errorf("dict_id = %v, want p_5cb7faa6", got)
+	}
 }

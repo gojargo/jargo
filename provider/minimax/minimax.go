@@ -11,10 +11,9 @@ import (
 )
 
 const (
-	defaultBaseURL    = "https://api.minimax.io"
-	defaultModel      = "speech-2.8-turbo"
-	defaultVoice      = "Calm_Woman"
-	defaultSampleRate = 24000
+	defaultBaseURL = "https://api.minimax.io"
+	defaultModel   = "speech-2.8-turbo"
+	defaultVoice   = "Calm_Woman"
 	// sseMaxLine bounds a single SSE line; a hex-encoded audio chunk can be large.
 	sseMaxLine = 8 << 20
 	// statusFinal marks the summary event, whose audio (if any) repeats earlier
@@ -40,8 +39,8 @@ type Config struct {
 	Model string
 	// VoiceID is the voice; empty uses a default.
 	VoiceID string
-	// SampleRate is the PCM output rate; empty uses 24 kHz. Supported: 8000,
-	// 16000, 22050, 24000, 32000, 44100.
+	// SampleRate is the PCM output rate; 0 uses the pipeline's output rate.
+	// Supported: 8000, 16000, 22050, 24000, 32000, 44100.
 	SampleRate int
 	// Speed scales the speaking rate (0.5 to 2.0); nil leaves it at 1.0. It
 	// seeds the speed setting.

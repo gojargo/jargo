@@ -38,6 +38,7 @@ func newHTTPTTSSettings(cfg TTSConfig) *HTTPTTSSettings {
 	s.Speed = optional(cfg.Speed)
 	s.OptimizeStreamingLatency = optional(cfg.OptimizeStreamingLatency)
 	s.TextNormalization = optional(cfg.TextNormalization)
+	s.Replace = settings.Cleared[map[string]string]()
 	if len(cfg.Replace) > 0 {
 		s.Replace = settings.Set(cfg.Replace)
 	}

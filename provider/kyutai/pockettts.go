@@ -25,11 +25,6 @@ var (
 )
 
 const (
-	// pocketSampleRate is the rate every model pocket-tts ships runs at. The
-	// rate the server actually used is on the WAV header of each response, and
-	// the audio is labeled with that; this is what the service declares before
-	// the first response arrives.
-	pocketSampleRate = 24000
 	// pocketTTSPath is the synthesis endpoint of the server.
 	pocketTTSPath = "/tts"
 	// readChunk is how much of the audio stream is read at a time. It is small
@@ -49,11 +44,9 @@ type PocketTTSConfig struct {
 	// language it was started with. A name the server does not know is refused
 	// by the server rather than here, since it holds the list.
 	Voice string
-	// SampleRate is the rate the service declares before it has seen a
-	// response; 0 uses 24 kHz, which is what every bundled model runs at. Each
-	// response carries the rate it was really generated at, and the audio is
-	// labeled with that, so a mismatch costs a warning rather than the wrong
-	// playback speed.
+	// SampleRate is the rate the service outputs; 0 uses the pipeline's output
+	// rate. Each response carries the rate it was generated at, and the audio
+	// is labeled with that and resampled to the service's rate.
 	SampleRate int
 }
 

@@ -97,7 +97,7 @@ func updateHTTPSettings(t *testing.T, s *httpSynthesizer, delta any) settings.Ch
 	return changed
 }
 
-func TestHTTPPayloadCarriesOnlyTheParametersV4FlashSupports(t *testing.T) {
+func TestHTTPPayloadCarriesEveryVoiceControl(t *testing.T) {
 	t.Parallel()
 	f := newHTTPTTSServer(t)
 	pitch, loudness, temperature := 0.3, 1.5, 0.9
@@ -115,8 +115,8 @@ func TestHTTPPayloadCarriesOnlyTheParametersV4FlashSupports(t *testing.T) {
 	if payload["pitch"] != 0.3 || payload["loudness"] != 1.5 {
 		t.Errorf("pitch = %v, loudness = %v, want 0.3 and 1.5", payload["pitch"], payload["loudness"])
 	}
-	if _, present := payload["temperature"]; present {
-		t.Error("temperature was sent to v4-flash")
+	if payload["temperature"] != 0.9 {
+		t.Errorf("temperature = %v, want 0.9", payload["temperature"])
 	}
 }
 
@@ -141,9 +141,6 @@ func TestSwitchingTheHTTPServiceToV4FlashTakesItsCapabilities(t *testing.T) {
 	}
 	if payload["pitch"] != 0.3 {
 		t.Errorf("pitch = %v, want 0.3", payload["pitch"])
-	}
-	if _, present := payload["temperature"]; present {
-		t.Error("temperature was sent to v4-flash")
 	}
 }
 
@@ -267,5 +264,31 @@ func TestHTTPErrorsAreYielded(t *testing.T) {
 				t.Errorf("yielded %v, want the error %q", out[0], tc.want)
 			}
 		})
+	}
+}
+
+func TestDictIDReachesTheHTTPPayload(t *testing.T) {
+	t.Parallel()
+	f := newHTTPTTSServer(t)
+	s := httpService(f, HTTPTTSConfig{DictID: "p_5cb7faa6"})
+
+	synthesizeHTTP(t, s)
+	if got := f.lastPayload(t)["dict_id"]; got != "p_5cb7faa6" {
+		t.Errorf("dict_id = %v, want p_5cb7faa6", got)
+	}
+}
+
+func TestNoDictIDIsSentByDefault(t *testing.T) {
+	t.Parallel()
+	f := newHTTPTTSServer(t)
+	httpSynth := httpService(f, HTTPTTSConfig{})
+	s := newSynthesizer(TTSConfig{APIKey: "k"})
+
+	synthesizeHTTP(t, httpSynth)
+	if _, present := sentConfig(t, s)["dict_id"]; present {
+		t.Error("dict_id was sent in the WebSocket config")
+	}
+	if _, present := f.lastPayload(t)["dict_id"]; present {
+		t.Error("dict_id was sent in the HTTP payload")
 	}
 }

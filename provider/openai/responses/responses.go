@@ -226,6 +226,8 @@ var thinkingDefaults = map[string]string{
 	"gpt-6-sol":     effortNone,
 	"gpt-6.1-sol":   effortLow,
 	"gpt-6.1-terra": effortNone,
+	"gpt-6.2-astra": effortLow,
+	"gpt-6.2-sol":   effortLow,
 	"o3":            effortLow,
 	"o3-pro":        effortLow,
 }

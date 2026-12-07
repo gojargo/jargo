@@ -2,6 +2,9 @@ package eval
 
 import (
 	"fmt"
+	"slices"
+
+	"github.com/gojargo/jargo/processor/rtvi"
 )
 
 // ScriptSession runs one ScriptScenario against a bot.
@@ -52,7 +55,7 @@ func NewScriptSession(
 		UserSpeech:       scenario.UserSpeech,
 		CaptureBotAudio:  scenario.WantsResponse(),
 		CaptureBotImages: scenario.NeedsBotImages(),
-		ReportLevel:      scenario.RequiredReportLevel(),
+		ReportLevel:      mostDetailed(scenario.RequiredReportLevel(), s.params.FunctionCallReportLevel),
 		VADEvents:        scenario.NeedsVADEvents(),
 		MarkerEvents:     scenario.NeedsMarkerEvents(),
 		Context:          scenario.Context,
@@ -119,4 +122,21 @@ func (s *ScriptSession) scriptSkipReason() string {
 		return "asserts 'response' transcription but judge modality is text (no audio)"
 	}
 	return ""
+}
+
+// reportLevels are the function-call report levels a run asks for, in
+// increasing order of detail.
+//
+//nolint:gochecknoglobals // a fixed order
+var reportLevels = []rtvi.FunctionCallReportLevel{"", rtvi.ReportName, rtvi.ReportFull}
+
+// mostDetailed is the function-call report level that covers each of levels.
+func mostDetailed(levels ...rtvi.FunctionCallReportLevel) rtvi.FunctionCallReportLevel {
+	var most rtvi.FunctionCallReportLevel
+	for _, level := range levels {
+		if slices.Index(reportLevels, level) > slices.Index(reportLevels, most) {
+			most = level
+		}
+	}
+	return most
 }

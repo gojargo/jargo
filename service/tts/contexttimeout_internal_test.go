@@ -64,10 +64,9 @@ func (s *slowSynth) RunTTS(_ context.Context, _, contextID string, yield func(fr
 }
 
 // TestAudioAfterTheContextTimedOutIsStillPlayed covers a provider slower to
-// send its first byte than the idle timeout. The drain loop takes the context
-// as finished, but the turn is still being spoken, so the audio that arrives
-// afterwards opens it again rather than being dropped, and the sentence is
-// still heard and recorded.
+// send its first byte than the idle timeout. The context stays open while the
+// request runs, so the audio is not dropped, and the sentence is heard and
+// recorded once, with a stop frame after it.
 func TestAudioAfterTheContextTimedOutIsStillPlayed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		base := New("SlowTTS", &slowSynth{delay: 250 * time.Millisecond})

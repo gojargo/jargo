@@ -625,38 +625,44 @@ func (p *Processor) resetResamplersLocked(input, output bool) {
 	}
 }
 
-func (p *Processor) resampleInput(audio []byte, rate, channels int) []byte {
+// resampleInput mixes a frame's audio down to mono and resamples it to the
+// recording sample rate.
+func (p *Processor) resampleInput(pcm []byte, rate, channels int) []byte {
+	pcm = audio.MixChannels(pcm, channels)
 	if rate == p.sampleRate || rate == 0 {
-		return audio
+		return pcm
 	}
 	if p.inRes == nil || p.inRate != rate {
 		if p.inRes != nil {
 			p.inRes.Close()
 		}
-		r, err := resample.New(rate, p.sampleRate, channels)
+		r, err := resample.New(rate, p.sampleRate, 1)
 		if err != nil {
-			return audio
+			return pcm
 		}
 		p.inRes, p.inRate = r, rate
 	}
-	return p.inRes.Process(audio)
+	return p.inRes.Process(pcm)
 }
 
-func (p *Processor) resampleOutput(audio []byte, rate, channels int) []byte {
+// resampleOutput mixes a frame's audio down to mono and resamples it to the
+// recording sample rate.
+func (p *Processor) resampleOutput(pcm []byte, rate, channels int) []byte {
+	pcm = audio.MixChannels(pcm, channels)
 	if rate == p.sampleRate || rate == 0 {
-		return audio
+		return pcm
 	}
 	if p.outRes == nil || p.outRate != rate {
 		if p.outRes != nil {
 			p.outRes.Close()
 		}
-		r, err := resample.New(rate, p.sampleRate, channels)
+		r, err := resample.New(rate, p.sampleRate, 1)
 		if err != nil {
-			return audio
+			return pcm
 		}
 		p.outRes, p.outRate = r, rate
 	}
-	return p.outRes.Process(audio)
+	return p.outRes.Process(pcm)
 }
 
 type audioKind int

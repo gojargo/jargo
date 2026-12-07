@@ -42,7 +42,7 @@ type HTTPTTSConfig struct {
 	// of each request starts with it. Empty leaves it out.
 	ClientRef string
 	// SampleRate is the rate of the audio in Hz: 8000, 16000, 22050, 24000,
-	// 32000, 44100 or 48000. Zero uses 24000.
+	// 32000, 44100 or 48000. Zero uses the pipeline's output rate.
 	SampleRate int
 	// Model is the TTS model; empty uses "koyal-v1".
 	Model string
@@ -97,14 +97,12 @@ func buildHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) *tts.Base {
 
 // newHTTPSynthesizer builds the HTTP synthesizer with its defaults applied.
 func newHTTPSynthesizer(cfg HTTPTTSConfig) *httpSynthesizer {
-	if cfg.SampleRate == 0 {
-		cfg.SampleRate = defaultSampleRate
-	}
 	base := strings.TrimRight(cmp.Or(cfg.BaseURL, defaultHTTPURL), "/")
 	return &httpSynthesizer{
-		cfg:     cfg,
-		url:     base + "/v1/Account/" + cfg.AuthID + "/TTS",
-		headers: headers(cfg.AuthID, cfg.AuthToken, cfg.ClientRef),
+		OutputRate: tts.NewOutputRate(cfg.SampleRate),
+		cfg:        cfg,
+		url:        base + "/v1/Account/" + cfg.AuthID + "/TTS",
+		headers:    headers(cfg.AuthID, cfg.AuthToken, cfg.ClientRef),
 		live: newTTSSettings(voiceOptions{
 			model: cfg.Model, voice: cfg.Voice, language: cfg.Language, speed: cfg.Speed, volume: cfg.Volume,
 			pronunciationDictionaryID: cfg.PronunciationDictionaryID, seed: cfg.Seed,
@@ -115,6 +113,9 @@ func newHTTPSynthesizer(cfg HTTPTTSConfig) *httpSynthesizer {
 }
 
 type httpSynthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg     HTTPTTSConfig
 	url     string
 	headers http.Header
@@ -123,9 +124,6 @@ type httpSynthesizer struct {
 	live *TTSSettings
 	http *http.Client
 }
-
-// SampleRate reports the PCM output rate.
-func (s *httpSynthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // AwaitsIO reports that every request goes through an awaiting client,
 // implementing tts.IOAwaiter.
@@ -154,7 +152,7 @@ func (s *httpSynthesizer) FormatPronunciation(word, ipa string) (string, bool) {
 // an error frame; the audio that came before a failure plays.
 func (s *httpSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
 	body := map[string]any{keyText: text}
-	maps.Copy(body, requestFields(s.live, s.cfg.SampleRate, false))
+	maps.Copy(body, requestFields(s.live, s.Rate(), false))
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return err
@@ -197,7 +195,7 @@ func (s *httpSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func
 		if aligned := len(pending) &^ 1; aligned > 0 {
 			chunk := bytes.Clone(pending[:aligned])
 			pending = pending[aligned:]
-			if yerr := yield(frames.NewTTSAudioRawFrame(chunk, s.cfg.SampleRate, 1)); yerr != nil {
+			if yerr := yield(frames.NewTTSAudioRawFrame(chunk, s.Rate(), 1)); yerr != nil {
 				return yerr
 			}
 		}
@@ -205,7 +203,7 @@ func (s *httpSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func
 			if len(pending) == 0 {
 				return nil
 			}
-			return yield(frames.NewTTSAudioRawFrame(append(pending, 0), s.cfg.SampleRate, 1))
+			return yield(frames.NewTTSAudioRawFrame(append(pending, 0), s.Rate(), 1))
 		}
 		if err != nil {
 			return failed(err)

@@ -38,6 +38,36 @@ func assertStripMarkdown(t *testing.T, strip Transform, cases map[string]string)
 }
 
 // An asterisk that is content rather than emphasis is kept.
+func TestStripMarkdownATXHeaders(t *testing.T) {
+	for level := 1; level <= 6; level++ {
+		marker := strings.Repeat("#", level)
+		if got := StripMarkdown(marker + " Title " + marker); got != "Title" {
+			t.Errorf("StripMarkdown(%q) = %q, want %q", marker+" Title "+marker, got, "Title")
+		}
+	}
+	assertStripMarkdown(t, StripMarkdown, map[string]string{
+		"## Subtitle ###":                  "Subtitle",
+		"## Title ##\n\nBody":              "Title\n\nBody",
+		"## Title ##  \r\nBody":            "Title\r\nBody",
+		"## ##":                            "",
+		"#\nBody":                          "\nBody",
+		"#\r\nBody":                        "\r\nBody",
+		"## Title   ":                      "Title",
+		"# Press `#`":                      "Press #",
+		"# **Title ##**":                   "Title ##",
+		"# [Press #](https://example.com)": "Press #",
+		"# Press #```removed```":           "Press",
+		"# - item ##":                      "item",
+		"## C#":                            "C#",
+		"## Title#":                        "Title#",
+		`## Literal \#`:                    "Literal #",
+		"#hashtag":                         "#hashtag",
+		"####### Literal ##":               "####### Literal ##",
+		"Text # Title ##":                  "Text # Title ##",
+		"> ## Quoted ##":                   "Quoted",
+	})
+}
+
 func TestStripMarkdownKeepsContentAsterisks(t *testing.T) {
 	assertStripMarkdown(t, StripMarkdown, map[string]string{
 		"Press * then #":              "Press * then #",
@@ -51,6 +81,20 @@ func TestStripMarkdownKeepsContentAsterisks(t *testing.T) {
 }
 
 // List bullets are stripped at any indent, and numbered items are left alone.
+func TestStripMarkdownKeepsEscapedCharactersAsText(t *testing.T) {
+	assertStripMarkdown(t, StripMarkdown, map[string]string{
+		`Set my\_var\_name first`: "Set my_var_name first",
+		`Use \_init\_ here`:       "Use _init_ here",
+		`\# Not a heading`:        "# Not a heading",
+		`\- Not a bullet`:         "- Not a bullet",
+		`\[Not a link\](x)`:       "[Not a link](x)",
+		`Keep \~\~this\~\~`:       "Keep ~~this~~",
+		`A \\ backslash`:          `A \ backslash`,
+		"Code `a\\_b` stays":      `Code a\_b stays`,
+		`C:\Users\me`:             `C:\Users\me`,
+	})
+}
+
 func TestStripMarkdownStripsListBullets(t *testing.T) {
 	assertStripMarkdown(t, StripMarkdown, map[string]string{
 		"\n- Coffee for three dollars.": "\nCoffee for three dollars.",
@@ -180,6 +224,27 @@ func TestStripMarkdownRemovesHorizontalRules(t *testing.T) {
 		"First part.\n\n---\n\nSecond part.": "First part.\n\n\nSecond part.",
 		"* * *\ntext":                        "text",
 		"___\ntext":                          "text",
+	})
+}
+
+func TestStripMarkdownBlockquoteMarkers(t *testing.T) {
+	assertStripMarkdown(t, StripMarkdown, map[string]string{
+		"> A quote.":                 "A quote.",
+		"> **Note:** a quote.":       "Note: a quote.",
+		"> - item one\n> - item two": "item one\nitem two",
+		"> # Heading":                "Heading",
+		"> > Nested quote.":          "Nested quote.",
+		">> Nested quote.":           "Nested quote.",
+		"> 1. First":                 "1. First",
+	})
+}
+
+func TestStripMarkdownBlockquoteMarkerEdgeCases(t *testing.T) {
+	assertStripMarkdown(t, StripMarkdown, map[string]string{
+		"> a\n>\n> b": "a\n\nb",
+		"> a\r\n> b":  "a\r\nb",
+		"a > b":       "a > b",
+		"5 >= 3":      "5 >= 3",
 	})
 }
 
@@ -364,9 +429,7 @@ func TestExpandCurrencyLeadingMinusIsReadAsMinus(t *testing.T) {
 		"Your balance is -$2.50": "Your balance is minus two dollars and fifty cents",
 		"−€3":                    "minus three euros",
 		"(-$5)":                  "(minus five dollars)",
-		"$10-$20":                "ten dollars-twenty dollars",
 		"Latte - $4.50":          "Latte - four dollars and fifty cents",
-		"$10 - $20":              "ten dollars - twenty dollars",
 	})
 	f, err := NewVoiceFormatter(DefaultFormatterOptions())
 	if err != nil {
@@ -403,6 +466,24 @@ func TestExpandCurrencyReadsTheWholeAmount(t *testing.T) {
 
 // A scale word after the amount multiplies all of it, so the fraction is part
 // of the number rather than cents, and the unit is plural.
+// A price under one cent has no whole cents, so it is read digit by digit
+// rather than as "zero dollars". Per-minute and per-token rates look like this.
+func TestExpandCurrencyDoesNotReadASubCentAmountAsZero(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"Calls are $0.0085 per minute": "Calls are zero point zero zero eight five dollars per minute",
+		"$0.005":                       "zero point zero zero five dollars",
+		"€0.001":                       "zero point zero zero one euros",
+		// An amount of a cent or more keeps the cent reading, and zero stays zero.
+		"$0.015": "zero dollars and one cent",
+		"$0.000": "zero dollars",
+		// Longer fractions and trailing zeros follow the scaled-amount reading.
+		"$0.00849": "zero point zero zero eight four nine dollars",
+		"$0.0050":  "zero point zero zero five dollars",
+		// The same holds with a whole part: the sub-cent remainder is not dropped.
+		"$1.005": "one point zero zero five dollars",
+	})
+}
+
 func TestExpandCurrencyReadsAScaleWordAfterTheAmount(t *testing.T) {
 	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
 		"Revenue hit $2.5 billion last year": "Revenue hit two point five billion dollars last year",
@@ -464,6 +545,187 @@ func TestExpandCurrencyKeepsACurrencyCodeApartFromTheAmount(t *testing.T) {
 	})
 }
 
+// Rupee amounts are usually written with lakh/crore grouping (two-digit groups
+// before the last three digits); the whole amount must be read.
+func TestExpandCurrencyReadsIndianDigitGrouping(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"The premium is ₹1,00,000 per year": "The premium is one hundred thousand rupees per year",
+		"₹2,50,000.50":                      "two hundred and fifty thousand rupees and fifty paise",
+		"₹1,23,45,678": "twelve million, three hundred and forty-five thousand, " +
+			"six hundred and seventy-eight rupees",
+	})
+}
+
+func TestExpandCurrencyThousandsGroupingUnchanged(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"$1,234,567": "one million, two hundred and thirty-four thousand, five hundred and sixty-seven dollars",
+	})
+}
+
+func TestExpandCurrencyReadsIndianDigitGroupingWithAScaleWord(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"₹12,34,567m": "one million, two hundred and thirty-four thousand, five hundred and sixty-seven million rupees",
+	})
+}
+
+// Lakh and crore scale the amount the way thousand, million and billion do;
+// left unread they are glued after the unit ("two rupees crore").
+func TestExpandCurrencyReadsIndianScaleWords(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"₹2 crore":   "two crore rupees",
+		"₹1.5 crore": "one point five crore rupees",
+		"₹5 lakh":    "five lakh rupees",
+		"₹2.5 lakh":  "two point five lakh rupees",
+	})
+}
+
+// Indian English says "five lakh rupees", never "five lakhs rupees".
+func TestExpandCurrencySpeaksIndianScaleWordsSingular(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"₹5 lakhs":  "five lakh rupees",
+		"₹2 crores": "two crore rupees",
+		"₹2.5 lac":  "two point five lakh rupees",
+	})
+}
+
+func TestExpandCurrencyReadsTheIndianScaleAbbreviation(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"₹1.5cr": "one point five crore rupees",
+	})
+}
+
+// Large Indian amounts stack scales: a lakh crore is 10^12.
+func TestExpandCurrencyReadsStackedScaleWords(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"₹1.5 lakh crore":   "one point five lakh crore rupees",
+		"₹45 lakh crores":   "forty-five lakh crore rupees",
+		"₹5 lakh crorepati": "five lakh rupees crorepati",
+	})
+}
+
+// Case-insensitive matching takes "ſ" for "s": the word is a scale the table
+// does not name, so it is read as written.
+func TestExpandCurrencyReadsAScaleWordWithLookalikeLettersAsWritten(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"$5 thouſand": "five thouſand dollars",
+	})
+}
+
+func TestExpandCurrencyReadsAnIndianScaleWordInASentence(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"The flat costs ₹1.5 crore in Pune.": "The flat costs one point five crore rupees in Pune.",
+	})
+}
+
+// A word that merely starts with a scale name is not a scale.
+func TestExpandCurrencyScaleWordMustBeAWord(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"₹5 lakeside": "five rupees lakeside",
+	})
+}
+
+// "$.99" is "$0.99": it is read like any other amount, not left as written.
+func TestExpandCurrencyReadsAnAmountWithoutALeadingZero(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"Only $.99 today":   "Only zero dollars and ninety-nine cents today",
+		"£.50":              "zero pounds and fifty pence",
+		"-$.25":             "minus zero dollars and twenty-five cents",
+		"$.0085 per minute": "zero point zero zero eight five dollars per minute",
+		"$.5m":              "zero point five million dollars",
+		// A dotted sequence after the symbol is still not an amount.
+		"$.1.2": "$.1.2",
+	})
+}
+
+func TestExpandCurrencyRange(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"$10-$20":             "ten dollars to twenty dollars",
+		"€5–€8":               "five euros to eight euros",
+		"$150 - $200 a night": "one hundred and fifty dollars to two hundred dollars a night",
+		"$10 -$5":             "ten dollars minus five dollars",
+		"$10–$20":             "ten dollars to twenty dollars",
+		"$10k-$20k":           "ten thousand dollars to twenty thousand dollars",
+		"₹1,00,000-₹2,00,000": "one hundred thousand rupees to two hundred thousand rupees",
+	})
+	f, err := NewVoiceFormatter(DefaultFormatterOptions())
+	if err != nil {
+		t.Fatalf("NewVoiceFormatter: %v", err)
+	}
+	if got, want := format(t, f, "$10-$20 or 5-10%"), "ten dollars to twenty dollars or 5 to ten percent"; got != want {
+		t.Errorf("VoiceFormatter = %q, want %q", got, want)
+	}
+}
+
+func TestExpandCurrencyRangeWithOneSymbol(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{ //nolint:gosec // amounts, not credentials
+		"$10-20":     "ten dollars to twenty dollars",
+		"€5–8 each":  "five euros to eight euros each",
+		"$1.50-2.50": "one dollar and fifty cents to two dollars and fifty cents",
+		"$5M-10M":    "five million dollars to ten million dollars",
+		"$500k-1M":   "five hundred thousand dollars to one million dollars",
+		// A scale written once applies to both amounts.
+		"$20-30 million":  "twenty million dollars to thirty million dollars",
+		"$2-3bn":          "two billion dollars to three billion dollars",
+		"₹2-3 lakh crore": "two lakh crore rupees to three lakh crore rupees",
+		"Rs 10-20":        "ten rupees to twenty rupees",
+		// The second number is not a price.
+		"$10-20%":             "ten dollars-20%",
+		"$50-3-day pass":      "fifty dollars-3-day pass",
+		"$5–30–day pass":      "five dollars–30–day pass",
+		"$3-4 million-a-year": "three dollars-4 million-a-year",
+		"$99-12 month plan":   "ninety-nine dollars-12 month plan",
+		"$50 - 2 nights":      "fifty dollars - 2 nights",
+		"$100-2026-01-05":     "one hundred dollars-2026-01-05",
+	})
+	f, err := NewVoiceFormatter(DefaultFormatterOptions())
+	if err != nil {
+		t.Fatalf("NewVoiceFormatter: %v", err)
+	}
+	want := "It costs ten dollars to twenty dollars a month"
+	if got := format(t, f, "It costs $10-20 a month"); got != want {
+		t.Errorf("VoiceFormatter = %q, want %q", got, want)
+	}
+}
+
+// "Rs" is how Indian amounts are written when no symbol is available.
+func TestExpandCurrencyReadsCurrencyCodes(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"Rs 500":  "five hundred rupees",
+		"Rs. 500": "five hundred rupees",
+		"Rs.500":  "five hundred rupees",
+	})
+}
+
+func TestExpandCurrencyCurrencyCodeScalesAndSubunits(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"Rs 2 crore":  "two crore rupees",
+		"Rs 2.5 lakh": "two point five lakh rupees",
+		"Rs 42.50":    "forty-two rupees and fifty paise",
+	})
+}
+
+// A code is case-sensitive and must not start inside a word: "RS232 port",
+// "Audi RS3" and "cars" all keep their letters, not rupees.
+func TestExpandCurrencyCurrencyCodeMustStartAWord(t *testing.T) {
+	for _, in := range []string{"cars 500", "Mrs 500", "Audi RS3 costs more", "RS232 port", "RS 500", "rs 500"} {
+		if got := ExpandCurrency(in); got != in {
+			t.Errorf("ExpandCurrency(%q) = %q, want it unchanged", in, got)
+		}
+	}
+}
+
+func TestExpandCurrencyCurrencyCodeRangeAndMinus(t *testing.T) {
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"Rs 10-Rs 20": "ten rupees to twenty rupees",
+		"-Rs 5":       "minus five rupees",
+		"-Rs 500":     "minus five hundred rupees",
+		// A code that only starts a word ("-Rsvp") or the wrong case ("-RS") is
+		// not a negative amount.
+		"-Rsvp now": "-Rsvp now",
+		"-RS 500":   "-RS 500",
+	})
+}
+
 func TestExpandPercentages(t *testing.T) {
 	cases := map[string]string{
 		"50% off":    "fifty percent off",
@@ -471,7 +733,7 @@ func TestExpandPercentages(t *testing.T) {
 		"3.5% rate":  "three point five percent rate",
 	}
 	for in, want := range cases {
-		if got := ExpandPercentages(in); got != want {
+		if got := ExpandPercentages(false)(in); got != want {
 			t.Errorf("ExpandPercentages(%q) = %q, want %q", in, got, want)
 		}
 	}
@@ -481,7 +743,7 @@ func TestExpandPercentages(t *testing.T) {
 // it, and a long number without one is still read whole.
 // The dash of a range is read as "to", not left between a digit and a word.
 func TestExpandPercentagesRange(t *testing.T) {
-	assertTransform(t, "ExpandPercentages", ExpandPercentages, map[string]string{
+	assertTransform(t, "ExpandPercentages", ExpandPercentages(false), map[string]string{
 		"a 5-10% rise":  "a 5 to ten percent rise",
 		"a 5–10% rise":  "a 5 to ten percent rise",
 		"2.5 - 3% fees": "2.5 to three percent fees",
@@ -491,7 +753,7 @@ func TestExpandPercentagesRange(t *testing.T) {
 
 // A dash that is not a range between two standalone numbers is left alone.
 func TestExpandPercentagesRangeLookalikesUnchanged(t *testing.T) {
-	assertTransform(t, "ExpandPercentages", ExpandPercentages, map[string]string{
+	assertTransform(t, "ExpandPercentages", ExpandPercentages(false), map[string]string{
 		"Q3-5%":     "Q3-five percent",
 		"+/-5%":     "+/-five percent",
 		"1-2-3%":    "1-2-three percent",
@@ -503,15 +765,53 @@ func TestExpandPercentagesRangeLookalikesUnchanged(t *testing.T) {
 
 // A leading minus sign is spoken, not dropped in front of the words.
 func TestExpandPercentagesNegative(t *testing.T) {
-	assertTransform(t, "ExpandPercentages", ExpandPercentages, map[string]string{
+	assertTransform(t, "ExpandPercentages", ExpandPercentages(false), map[string]string{
 		"down -5% today": "down minus five percent today",
 		"(−2.5%)":        "(minus two point five percent)",
 		"-5%":            "minus five percent",
 	})
 }
 
+func TestExpandPercentagesRangeAndNegativeWithTrailingZeros(t *testing.T) {
+	assertTransform(t, "ExpandPercentages", ExpandPercentages(true), map[string]string{
+		"5.0-10.50%": "5.0 to ten point five zero percent",
+		"-1.10%":     "minus one point one zero percent",
+	})
+}
+
+// By default a decimal is a quantity, so trailing zeros are not spoken.
+func TestExpandPercentagesReadsTheFractionAsAQuantityByDefault(t *testing.T) {
+	assertTransform(t, "ExpandPercentages", ExpandPercentages(false), map[string]string{
+		"1.10%": "one point one percent",
+		"1.0%":  "one percent",
+		"0.25%": "zero point two five percent",
+	})
+}
+
+// Opting in reads every written fraction digit, as ExpandNumbers does.
+func TestExpandPercentagesReadsTheFractionDigitByDigitWithTrailingZeros(t *testing.T) {
+	assertTransform(t, "ExpandPercentages", ExpandPercentages(true), map[string]string{
+		"1.10%": "one point one zero percent",
+		"1.0%":  "one point zero percent",
+		"0.25%": "zero point two five percent",
+		"50%":   "fifty percent",
+	})
+}
+
+// ".5%" is "0.5%", not a stray dot in front of "five percent".
+func TestExpandPercentagesDecimalWithoutALeadingZero(t *testing.T) {
+	assertTransform(t, "ExpandPercentages", ExpandPercentages(false), map[string]string{
+		"a .5% fee": "a zero point five percent fee",
+		"up .25 %":  "up zero point two five percent",
+		"-.5%":      "minus zero point five percent",
+	})
+	assertTransform(t, "ExpandPercentages", ExpandPercentages(true), map[string]string{
+		".50%": "zero point five zero percent",
+	})
+}
+
 func TestExpandPercentagesReadsThousandsSeparators(t *testing.T) {
-	assertTransform(t, "ExpandPercentages", ExpandPercentages, map[string]string{
+	assertTransform(t, "ExpandPercentages", ExpandPercentages(false), map[string]string{
 		"1,500%":     "one thousand, five hundred percent",
 		"12,500%":    "twelve thousand, five hundred percent",
 		"1,000,000%": "one million percent",
@@ -563,6 +863,15 @@ func TestExpandUnitsExpandsLowercaseUnitsAndTheLiterSymbol(t *testing.T) {
 }
 
 // A unit that cannot be mistaken for a word is expanded with a space before it.
+// ".1km" is "0.1km": a decimal, so the unit takes the plural.
+func TestExpandUnitsDecimalWithoutALeadingZero(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"only .1km left": "only 0.1 kilometers left",
+		".5 kg of flour": "0.5 kilograms of flour",
+		"-.5°C":          "minus 0.5 degrees Celsius",
+	})
+}
+
 func TestExpandUnitsAllowsASpaceBeforeAnUnambiguousUnit(t *testing.T) {
 	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
 		"5 km away":          "5 kilometers away",
@@ -581,14 +890,89 @@ func TestExpandUnitsDegrees(t *testing.T) {
 		"1°C warmer":       "1 degree Celsius warmer",
 		"a 90° turn":       "a 90 degrees turn",
 		"1.0°C":            "1.0 degrees Celsius",
-		"-1°C":             "-1 degree Celsius",
-		"-5°C":             "-5 degrees Celsius",
 		"72 ° F":           "72 degrees Fahrenheit",
+		// Lowercase scale letters are the same units; informal text often uses them.
+		"It is 25°c today": "It is 25 degrees Celsius today",
+		"at 72°f":          "at 72 degrees Fahrenheit",
+		"72 °f":            "72 degrees Fahrenheit",
+		"1°c warmer":       "1 degree Celsius warmer",
+		"72 ° f":           "72 degrees Fahrenheit",
 		// A degree sign directly followed by another word is left alone.
 		"40°N": "40°N",
+		// A lowercase "c" that starts a longer word is not a Celsius scale letter.
+		"25°celsius": "25°celsius",
 		// Degrees-minutes coordinates are left alone.
 		"40°30′N": "40°30′N",
 	})
+}
+
+// The dash of a range is read as "to", not left between a digit and the unit.
+func TestExpandUnitsRange(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"a 5-10km run":        "a 5 to 10 kilometers run",
+		"a 5–10km run":        "a 5 to 10 kilometers run",
+		"20-25°C":             "20 to 25 degrees Celsius",
+		"20–25°C":             "20 to 25 degrees Celsius",
+		"2.5 - 3°C overnight": "2.5 to 3 degrees Celsius overnight",
+		"5 - 10 km":           "5 to 10 kilometers",
+		"5km-10km":            "5 kilometers to 10 kilometers",
+		"5°C-10°C":            "5 degrees Celsius to 10 degrees Celsius",
+		"5-10 m/s":            "5 to 10 meters per second",
+	})
+}
+
+// A dash that is not a range between two standalone unit quantities is left
+// alone.
+func TestExpandUnitsRangeLookalikesUnchanged(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"Q3-5km":      "Q3-5 kilometers",
+		"1-2-3km":     "1-2-3 kilometers",
+		"2025-2026":   "2025-2026",
+		"5-10%":       "5-10%",
+		"5-10 people": "5-10 people",
+		// Uneven spacing is a minus sign, not a range, matching ExpandPercentages.
+		"5km -2km": "5 kilometers minus 2 kilometers",
+		// A "+/-" tolerance is not a minus sign, matching ExpandPercentages.
+		"accurate to +/-0.5°C": "accurate to +/-0.5 degrees Celsius",
+		"+/-2km":               "+/-2 kilometers",
+		"5km/-3km":             "5 kilometers/-3 kilometers",
+	})
+}
+
+// A leading minus sign is spoken, not left as a hyphen in front of the unit.
+func TestExpandUnitsNegative(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"-1°C":            "minus 1 degree Celsius",
+		"-5°C":            "minus 5 degrees Celsius",
+		"−5°C":            "minus 5 degrees Celsius",
+		"down -5°C today": "down minus 5 degrees Celsius today",
+		"(-5°C)":          "(minus 5 degrees Celsius)",
+		"-5km":            "minus 5 kilometers",
+		"-5m":             "minus 5 meters",
+		"-9.8 m/s":        "minus 9.8 meters per second",
+		"-100 km/h":       "minus 100 kilometers per hour",
+		// A +/- tolerance is not a minus sign, matching ExpandPercentages.
+		"+/-0.5°C": "+/-0.5 degrees Celsius",
+		// Negative ranges speak both signs and still read the dash as "to".
+		"-10–-5°C":  "minus 10 to minus 5 degrees Celsius",
+		"−5–10°C":   "minus 5 to 10 degrees Celsius",
+		"-5km–-2km": "minus 5 kilometers to minus 2 kilometers",
+		// An evenly spaced dash between a number and a unit is a range, as with
+		// percentages.
+		"10 - 5km": "10 to 5 kilometers",
+		// A spaced dash after a non-number is a separator, not a minus.
+		"Distance - 5km left": "Distance - 5 kilometers left",
+		// A hyphen joined to a preceding word is not a minus.
+		"COVID-19": "COVID-19",
+	})
+	// The default VoiceFormatter expands units but not numbers.
+	f, err := NewVoiceFormatter(DefaultFormatterOptions())
+	if err != nil {
+		t.Fatalf("NewVoiceFormatter: %v", err)
+	}
+	if got, want := format(t, f, "down -5°C today"), "down minus 5 degrees Celsius today"; got != want {
+		t.Errorf("VoiceFormatter = %q, want %q", got, want)
+	}
 }
 
 // A unit over time expands as a whole, not just the part before the slash.
@@ -606,6 +990,86 @@ func TestExpandUnitsRateWrittenWithASlash(t *testing.T) {
 		"5m/sec":            "5 meters per second",
 		"2 L/min":           "2 liters per minute",
 		"100 MB/s":          "100 megabytes per second",
+		// Spaces around the slash are the same rate, not a unit left next to "/ h".
+		"Limit is 100 km / h": "Limit is 100 kilometers per hour",
+		"at 50km / h":         "at 50 kilometers per hour",
+		"80 km/ h":            "80 kilometers per hour",
+		"80 km /h":            "80 kilometers per hour",
+		"wind at 9.8 m / s":   "wind at 9.8 meters per second",
+		"5 m / sec":           "5 meters per second",
+		"2 L / min":           "2 liters per minute",
+		"100 MB / s":          "100 megabytes per second",
+	})
+}
+
+func TestExpandUnitsPoundsWrittenAsLbs(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"It weighs 10 lbs": "It weighs 10 pounds",
+		"a 25lbs bag":      "a 25 pounds bag",
+		"2.5 LBS":          "2.5 pounds",
+		"1 lbs":            "1 pound",
+		"10 lb":            "10 pounds",
+	})
+}
+
+// "lbs" is a plural abbreviation and reads as pounds, so the metric and time
+// ones read the same way rather than being left for the TTS.
+func TestExpandUnitsInformalPlurals(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"The bag is 20 kgs": "The bag is 20 kilograms",
+		"It is 5kms away":   "It is 5 kilometers away",
+		"Give me 5 mins":    "Give me 5 minutes",
+		"Wait 30 secs":      "Wait 30 seconds",
+		"5 hrs later":       "5 hours later",
+	})
+}
+
+// These existed only as the thing after a slash ("5 km/h"), so a bare "30 sec"
+// was left unexpanded.
+func TestExpandUnitsTimeAbbreviations(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"in 30 sec": "in 30 seconds",
+		"in 5 min":  "in 5 minutes",
+		"in 2 hr":   "in 2 hours",
+	})
+}
+
+// Adding the bare forms does not change how a rate is read.
+func TestExpandUnitsTimeAbbreviationKeepsRateReading(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"at 5 km/h": "at 5 kilometers per hour",
+		"at 10 m/s": "at 10 meters per second",
+	})
+}
+
+func TestExpandUnitsPluralAbbreviationIsStillOneQuantity(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"a 5-10kgs bag": "a 5 to 10 kilograms bag",
+		"1 kgs left":    "1 kilogram left",
+	})
+}
+
+func TestExpandUnitsTimeAbbreviationsNotReadInsideWords(t *testing.T) {
+	for _, in := range []string{"5 minor issues", "3 seconds", "2 hours", "1 in 5", "5 minimum", "7 section"} {
+		if got := ExpandUnits(in); got != in {
+			t.Errorf("ExpandUnits(%q) = %q, want it unchanged", in, got)
+		}
+	}
+}
+
+func TestExpandUnitsTimeAbbreviationsInRates(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"5 kms/h":    "5 kilometers per hour",
+		"30 sec/min": "30 seconds per minute",
+	})
+}
+
+func TestExpandUnitsTimeAbbreviationSingularAndCase(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"1 min left": "1 minute left",
+		"1 hr":       "1 hour",
+		"5 Mins":     "5 minutes",
+		"2.5 hrs":    "2.5 hours",
 	})
 }
 
@@ -656,9 +1120,81 @@ func TestExpandNumbers(t *testing.T) {
 }
 
 // A number equal to the cutoff is still spelled as a quantity.
+// Thousand separators mark a quantity, so the cutoff for IDs and years does not
+// apply.
+func TestExpandNumbersGroupedNumberAboveTheCutoffExpandsToWords(t *testing.T) {
+	assertTransform(t, "ExpandNumbers", ExpandNumbers(2025), map[string]string{
+		"5,000 people": "five thousand people",
+		"10,000,000":   "ten million",
+		"12,345.5":     "twelve thousand, three hundred and forty-five point five",
+		"5000 people":  "5 0 0 0 people",
+	})
+}
+
+// Indian lakh/crore grouping (two-digit groups before the last three digits) is
+// read as a single quantity, matching ExpandCurrency, rather than split at the
+// first comma ("1,00,000" → "one,zero").
+func TestExpandNumbersReadsIndianDigitGrouping(t *testing.T) {
+	assertTransform(t, "ExpandNumbers", ExpandNumbers(2025), map[string]string{
+		"1,00,000 people": "one hundred thousand people",
+		"2,50,000":        "two hundred and fifty thousand",
+		"2,50,000.50":     "two hundred and fifty thousand point five zero",
+		"10,00,000":       "one million",
+		"1,23,45,678":     "twelve million, three hundred and forty-five thousand, six hundred and seventy-eight",
+		"-1,00,000":       "minus one hundred thousand",
+		"1, 20, 300":      "one, twenty, three hundred",
+		"1,2,3":           "one,two,three",
+		"10,20,30":        "ten,twenty,thirty",
+	})
+	opts := DefaultFormatterOptions()
+	opts.ExpandNumbers = true
+	f, err := NewVoiceFormatter(opts)
+	if err != nil {
+		t.Fatalf("NewVoiceFormatter: %v", err)
+	}
+	if got, want := format(t, f, "Population is 1,00,000."), "Population is one hundred thousand."; got != want {
+		t.Errorf("VoiceFormatter = %q, want %q", got, want)
+	}
+}
+
 func TestExpandNumbersCutoffIsInclusive(t *testing.T) {
 	assertTransform(t, "ExpandNumbers", ExpandNumbers(2025), map[string]string{
 		"2025": "two thousand and twenty-five",
+	})
+}
+
+// A version or an IP address is not a decimal. Like ExpandCurrency ("$1.2.3"),
+// it is left whole rather than reading "1.2" as a decimal and keeping ".3".
+func TestExpandNumbersLeavesADottedNumberSequenceAlone(t *testing.T) {
+	assertTransform(t, "ExpandNumbers", ExpandNumbers(0), map[string]string{
+		"Update to version 1.2.3 today.": "Update to version 1.2.3 today.",
+		"Connect to 192.168.1.1 now":     "Connect to 192.168.1.1 now",
+		"It costs 3.5.":                  "It costs three point five.",
+	})
+}
+
+// "9:05" read as two numbers becomes "nine:five", which loses the "oh"; TTS
+// engines read a clock time or a ratio correctly as written.
+func TestExpandNumbersLeavesAClockTimeAlone(t *testing.T) {
+	assertTransform(t, "ExpandNumbers", ExpandNumbers(0), map[string]string{
+		"The meeting is at 9:05 today.": "The meeting is at 9:05 today.",
+		"Doors open at 12:00.":          "Doors open at 12:00.",
+		"It ran for 1:30:45":            "It ran for 1:30:45",
+		"Mix it 3:1 with water":         "Mix it 3:1 with water",
+		"Step 1: open 2 files":          "Step one: open two files",
+	})
+}
+
+// ".5" is "0.5": the fraction is read as a decimal, not left behind a stray
+// dot.
+func TestExpandNumbersDecimalWithoutALeadingZero(t *testing.T) {
+	assertTransform(t, "ExpandNumbers", ExpandNumbers(2025), map[string]string{
+		"a .5 chance":   "a zero point five chance",
+		"a rate of .25": "a rate of zero point two five",
+		"(.75)":         "(zero point seven five)",
+		"-.5":           "minus zero point five",
+		// A dotted sequence is still left whole.
+		"version 1.2.3": "version 1.2.3",
 	})
 }
 
@@ -750,6 +1286,24 @@ func newFormatter(t *testing.T, opts FormatterOptions) *VoiceFormatter {
 }
 
 // A transform switched off is not applied.
+func TestVoiceFormatterPercentageTrailingZeros(t *testing.T) {
+	f, err := NewVoiceFormatter(DefaultFormatterOptions())
+	if err != nil {
+		t.Fatalf("NewVoiceFormatter: %v", err)
+	}
+	if got := format(t, f, "Up 1.0%"); !strings.Contains(got, "one percent") {
+		t.Errorf("VoiceFormatter = %q, want it to contain %q", got, "one percent")
+	}
+	opts := DefaultFormatterOptions()
+	opts.PercentageTrailingZeros = true
+	if f, err = NewVoiceFormatter(opts); err != nil {
+		t.Fatalf("NewVoiceFormatter: %v", err)
+	}
+	if got := format(t, f, "Up 1.0%"); !strings.Contains(got, "one point zero percent") {
+		t.Errorf("VoiceFormatter = %q, want it to contain %q", got, "one point zero percent")
+	}
+}
+
 func TestVoiceFormatterSkipsADisabledTransform(t *testing.T) {
 	opts := DefaultFormatterOptions()
 	opts.StripMarkdown = false
@@ -938,6 +1492,7 @@ func TestUnitsAndNumbersComposition(t *testing.T) {
 		"2.0km left":     "two point zero kilometers left",
 		"1.5km left":     "one point five kilometers left",
 		"1.0hz tone":     "one point zero hertz tone",
+		".1km left":      "zero point one kilometers left",
 	}
 	for _, f := range []*VoiceFormatter{alone, full} {
 		for in, want := range cases {

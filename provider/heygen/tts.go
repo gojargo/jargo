@@ -76,10 +76,10 @@ type TTSConfig struct {
 	APIKey string `validate:"required"`
 	// URL overrides the WebSocket base; empty uses "wss://api.heygen.com".
 	URL string
-	// SampleRate is the PCM rate emitted downstream; 0 uses 24 kHz. A rate
-	// HeyGen does not synthesize (it synthesizes 8000, 16000, 22050, 24000,
-	// 32000, 44100 and 48000) is synthesized at 24 kHz and resampled to this
-	// one.
+	// SampleRate is the PCM rate emitted downstream; 0 uses the pipeline's
+	// output rate. A rate HeyGen does not synthesize (it synthesizes 8000,
+	// 16000, 22050, 24000, 32000, 44100 and 48000) is synthesized at 24 kHz and
+	// resampled to this one.
 	SampleRate int
 	// Model is the HeyGen Voice model: "heygen-voice-1", "heygen-voice-1-turbo"
 	// or "heygen-voice-1-turbo-free". Empty uses "heygen-voice-1-turbo".
@@ -123,9 +123,6 @@ func (c TTSConfig) Validate() error { return validate.Struct(c) }
 // withDefaults fills in what the caller left unset.
 func (c TTSConfig) withDefaults() TTSConfig {
 	c.URL = strings.TrimRight(cmp.Or(c.URL, defaultURL), "/")
-	if c.SampleRate == 0 {
-		c.SampleRate = defaultSampleRate
-	}
 	if c.TextAggregation == "" {
 		c.TextAggregation = frames.TextTypeSentence
 	}
@@ -196,9 +193,10 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer) {
 	cfg = cfg.withDefaults()
 	s := &synthesizer{
+		OutputRate:        tts.NewOutputRate(cfg.SampleRate),
 		cfg:               cfg,
 		live:              newTTSSettings(cfg),
-		synthesisRate:     synthesisRate(cfg.SampleRate, websocketSampleRates),
+		synthesisRate:     fallbackSampleRate,
 		keepaliveInterval: keepaliveInterval,
 		openContexts:      map[string]bool{},
 		wordClocks:        map[string]*wordClock{},
@@ -251,6 +249,9 @@ func (c *wordClock) add(a *alignment, perCharacter bool) []align.WordTiming {
 // HeyGen context per turn. The receive loop is run by the service's websocket
 // base, which reconnects when the connection drops.
 type synthesizer struct {
+	// OutputRate is the rate asked of the provider and stamped on the audio:
+	// the configured one, or the pipeline's.
+	tts.OutputRate
 	cfg  TTSConfig
 	live *TTSSettings
 	// svc is the service this synthesizer drives. It is also the host audio is
@@ -259,7 +260,7 @@ type synthesizer struct {
 	host tts.AudioContextHost
 	ws   *tts.Websocket
 	// synthesisRate is the rate HeyGen synthesizes at, resolved from the
-	// service's.
+	// service's when the pipeline is set up.
 	synthesisRate int
 	// keepaliveInterval is held here so a test can shorten it.
 	keepaliveInterval time.Duration
@@ -277,12 +278,16 @@ type synthesizer struct {
 	wordClocks map[string]*wordClock
 }
 
+// SetSampleRate records the rate the service resolved and the rate HeyGen
+// synthesizes at for it, implementing tts.SampleRateSetter.
+func (s *synthesizer) SetSampleRate(rate int) {
+	s.OutputRate.SetSampleRate(rate)
+	s.synthesisRate = synthesisRate(rate, websocketSampleRates)
+}
+
 // SetAudioContextHost records the host this provider appends its audio to,
 // implementing tts.ContextSynthesizer.
 func (s *synthesizer) SetAudioContextHost(h tts.AudioContextHost) { s.host = h }
-
-// SampleRate reports the PCM output rate.
-func (s *synthesizer) SampleRate() int { return s.cfg.SampleRate }
 
 // Metadata reports the HeyGen model and voice synthesis is billed against.
 func (s *synthesizer) Metadata() tts.Metadata {

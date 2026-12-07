@@ -152,6 +152,31 @@ func TestSynthesizeEmitsAudioAndEndsOnClose(t *testing.T) {
 	}
 }
 
+// TestSynthesizedAudioIsStampedAtTheServersRate checks the audio is stamped
+// with the 24 kHz moshi synthesizes at whatever rate the service outputs, for
+// the base to resample it.
+func TestSynthesizedAudioIsStampedAtTheServersRate(t *testing.T) {
+	t.Parallel()
+	endpoint, _ := moshiServer(t, []map[string]any{
+		{msgTypeKey: "Audio", "pcm": []float32{0, 0.5, -0.5}},
+	}, true)
+	s := &synthesizer{cfg: TTSConfig{URL: endpoint, APIKey: defaultToken, Voice: "cc0/alice", SampleRate: 16000}}
+
+	var rates []int
+	err := s.RunTTS(context.Background(), "hi", "", func(f frames.Frame) error {
+		if af, ok := f.(*frames.TTSAudioRawFrame); ok {
+			rates = append(rates, af.SampleRate)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("RunTTS: %v", err)
+	}
+	if len(rates) == 0 || rates[0] != defaultSampleRate {
+		t.Errorf("audio stamped at %v, want the server's %d", rates, defaultSampleRate)
+	}
+}
+
 // TestSynthesizeReportsAnUnreachableEndpoint checks a dial that fails is
 // reported.
 func TestSynthesizeReportsAnUnreachableEndpoint(t *testing.T) {
@@ -163,11 +188,16 @@ func TestSynthesizeReportsAnUnreachableEndpoint(t *testing.T) {
 	}
 }
 
-// TestSampleRate checks the rate the emitted frames are stamped with.
+// TestSampleRate checks the service reports the rate it was configured with,
+// none by default so that it takes the pipeline's.
 func TestSampleRate(t *testing.T) {
 	t.Parallel()
 	if got := (&synthesizer{cfg: TTSConfig{SampleRate: 16000}}).SampleRate(); got != 16000 {
 		t.Errorf("SampleRate() = %d, want the configured rate", got)
+	}
+	syn, _ := buildTTS(TTSConfig{Voice: "cc0/alice"}).Synthesizer().(*synthesizer)
+	if got := syn.SampleRate(); got != 0 {
+		t.Errorf("SampleRate() = %d, want 0 for the pipeline's rate", got)
 	}
 }
 

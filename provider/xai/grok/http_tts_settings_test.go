@@ -60,3 +60,16 @@ func TestHTTPTTSSettingsReachTheNextRequest(t *testing.T) {
 		t.Errorf("replace = %v, want the new replacement", got["replace"])
 	}
 }
+
+// The pronunciation map starts the stores given with no value when none was
+// configured, as every field of a store carries the current state.
+func TestReplaceStartsClearedWhenNoneIsConfigured(t *testing.T) {
+	for name, replace := range map[string]settings.Opt[map[string]string]{
+		"http":      newHTTPTTSSettings(TTSConfig{}).Replace,
+		"websocket": newWebsocketTTSSettings(TTSConfig{}).Replace,
+	} {
+		if _, ok := replace.Value(); !replace.IsGiven() || ok {
+			t.Errorf("%s: Replace = %v, want given with no value", name, replace)
+		}
+	}
+}
