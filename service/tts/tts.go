@@ -41,7 +41,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/gojargo/jargo/audio/onset"
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/expressive/formatter"
@@ -56,10 +55,6 @@ import (
 	"github.com/gojargo/jargo/text/align"
 	"github.com/google/uuid"
 )
-
-// ttfaMaxBufferSeconds bounds how much leading audio is buffered while scanning
-// for a speech onset before giving up on the time-to-first-audio measurement.
-const ttfaMaxBufferSeconds = 3
 
 // Synthesizer turns text into speech. SampleRate reports the PCM rate the
 // service was configured to put its audio out at, or 0 to put it out at the
@@ -486,6 +481,7 @@ func New(name string, syn Synthesizer, opts ...Option) *Base {
 		self = o.self
 	}
 	b.Base = service.New(name, self)
+	b.SyncModelNameToMetrics(b.meta.Model)
 	// A provider is handed the language its settings start with as the caller
 	// gave it, and it is named the provider's way here, as an update's is: the
 	// store holds the provider's code from the start.
@@ -835,9 +831,9 @@ func (b *Base) processFrame(ctx context.Context, f frames.Frame, dir processor.D
 func (b *Base) processControlFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	switch fr := f.(type) {
 	case *frames.InterruptionFrame:
-		// An interruption stops every clock this service is running, this one
-		// included: what it was measuring will never finish.
-		b.stopTextAggregationMetrics(ctx)
+		// The processor stopped every clock on the interruption; the next
+		// response starts its text aggregation clock afresh.
+		b.resetTextAggregationMetrics()
 		reconnect := b.websocket != nil && b.websocket.beginInterruption()
 		b.handleInterruption(ctx)
 		if reconnect {
@@ -1040,6 +1036,7 @@ func (b *Base) updateSettings(ctx context.Context, f *frames.TTSUpdateSettingsFr
 		b.metaMu.Lock()
 		b.meta.Model = model
 		b.metaMu.Unlock()
+		b.SyncModelNameToMetrics(model)
 	}
 
 	if updater, ok := b.syn.(SettingsUpdater); ok {
@@ -1334,7 +1331,7 @@ func (b *Base) handleStart(ctx context.Context, f frames.Frame, dir processor.Di
 func (b *Base) handleText(ctx context.Context, tf *frames.TextFrame, _ frames.Frame, _ processor.Direction) error {
 	// The model has started answering, which is when the wait for the first
 	// sentence starts. A transcription is a distinct type and does not land here.
-	b.startTextAggregationMetrics()
+	b.StartTextAggregationMetrics()
 	return b.aggregate(ctx, tf.Text)
 }
 
@@ -1357,7 +1354,7 @@ func (b *Base) aggregate(ctx context.Context, text string) error {
 		if agg.Type != frames.TextTypeToken {
 			// The first sentence is complete, which is what the aggregation clock
 			// was waiting for. Later ones find it already stopped.
-			b.stopTextAggregationMetrics(ctx)
+			b.StopTextAggregationMetrics(ctx)
 		}
 		if err := b.pushTTSFrames(ctx, agg, "", true, false); err != nil {
 			return err
@@ -1374,7 +1371,7 @@ func (b *Base) flush(ctx context.Context) error {
 	rest, ok := b.aggregator.Flush()
 	// The response is over. Stop the clock whether or not anything was left, for
 	// a response that never completed a sentence at all.
-	b.stopTextAggregationMetrics(ctx)
+	b.StopTextAggregationMetrics(ctx)
 	if !ok || strings.TrimSpace(rest.Text) == "" {
 		return nil
 	}
@@ -1420,6 +1417,9 @@ func (b *Base) wordPath() bool {
 // PushFrame pushes a frame on, closing the assistant turn behind an utterance
 // the service said on its own.
 //
+// What the service measured, carried by a MetricsFrame it pushes, is recorded
+// as OpenTelemetry metrics, and on the span of the context playing.
+//
 // It is done here rather than where the stop frame is built because there is
 // more than one place that builds one, the base's own and a provider's, and
 // every one of them passes through here.
@@ -1457,7 +1457,11 @@ func (b *Base) PushFrame(ctx context.Context, f frames.Frame, dir processor.Dire
 			return nil
 		}
 	}
-	return b.Base.PushFrame(ctx, f, dir)
+	err := b.Base.PushFrame(ctx, f, dir)
+	if mf, ok := f.(*frames.MetricsFrame); ok {
+		b.recordMetrics(ctx, mf)
+	}
+	return err
 }
 
 // stampSegmentAnnouncement sends a segment's will-be-spoken frame through the
@@ -1632,25 +1636,21 @@ func (b *Base) pushSourceTTSFrames(
 		return nil
 	}
 
-	// The unit's processing time, for a provider whose RunTTS synthesizes before
-	// it returns. A token is the wrong unit to report one against: that would be
-	// a metric per token, for work that spans a sentence.
-	if !streaming && b.reportsProcessingMetrics() {
-		start := time.Now()
-		defer func() { b.reportProcessing(ctx, time.Since(start)) }()
-	}
-
 	// With expressive conversation on, the text an LLM writes its replies in is
 	// read for expression tags. Other text, such as a pattern's match, is spoken
 	// as it is.
 	if b.exprFormatter != nil && expressiveTextType(agg.Type) {
+		defer b.timeProcessing(ctx, streaming)()
 		return b.speakExpression(ctx, agg, contextID, interruptible, whole)
 	}
 
+	// Text with nothing to say is dropped before it is timed, so it reports no
+	// processing time.
 	text, worthSpeaking := b.trimIncomingWhitespace(original, streaming)
 	if !worthSpeaking {
 		return nil
 	}
+	defer b.timeProcessing(ctx, streaming)()
 	// Streaming tokens, the reply's usage is reported once, when it ends, on
 	// the text it was given to speak.
 	if streaming {
@@ -1685,16 +1685,16 @@ func (b *Base) reportsProcessingMetrics() bool {
 	return !handsOff
 }
 
-// reportProcessing records how long speaking one unit took, and pushes it
-// downstream when in-band metrics are enabled.
-func (b *Base) reportProcessing(ctx context.Context, processing time.Duration) {
-	metrics.RecordProcessing(ctx, "tts", b.TypeName(), b.model(), processing.Seconds())
-	if !b.MetricsEnabled() {
-		return
+// timeProcessing starts timing a unit's processing, for a provider whose RunTTS
+// synthesizes before it returns, and returns what stops it. A token is the
+// wrong unit to report one against: that would be a metric per token, for work
+// that spans a sentence. The stop is unconditional and reports nothing when no
+// measurement is running, an interruption having already reported it.
+func (b *Base) timeProcessing(ctx context.Context, streaming bool) func() {
+	if !streaming && b.reportsProcessingMetrics() {
+		b.StartProcessingMetrics(time.Time{})
 	}
-	base := frames.BaseMetricsData{Processor: b.Name(), Model: b.model()}
-	_ = b.PushFrame(ctx, frames.NewMetricsFrame(frames.ProcessingMetricsData{BaseMetricsData: base, Value: processing}),
-		processor.Downstream)
+	return func() { b.StopProcessingMetrics(ctx, time.Time{}) }
 }
 
 // transformUnit turns text to speak into the text sent to the provider: the
@@ -1762,6 +1762,10 @@ func (b *Base) speakSourceText(
 
 	if opening {
 		b.CreateAudioContext(contextID)
+		// Only a context the service opens itself starts the wait for its first
+		// audio. One opened again for audio arriving late leaves the wait where
+		// it started.
+		b.StartTTFBMetrics(time.Time{})
 		started := frames.NewTTSStartedFrame()
 		started.ContextID = contextID
 		b.AppendToAudioContext(contextID, started)
@@ -1935,75 +1939,6 @@ func (b *Base) pushSpokenText(
 	b.pushSequencerFrames(ctx, b.sequencer.CompleteSpokenSlot(), contextID)
 }
 
-// StopAllMetrics stops every clock the service is running and reports what each
-// has measured, implementing processor.MetricsStopper. An interruption is what
-// calls it: the text aggregation under way, and the time to first byte of the
-// newest context still waiting for its first audio, as far as it has got. Every
-// other context waiting is measured no further, since it is being dropped.
-func (b *Base) StopAllMetrics(ctx context.Context) {
-	b.stopTextAggregationMetrics(ctx)
-
-	b.audioCtxMu.Lock()
-	var newest *audioContext
-	waiting := make([]*audioContext, 0, len(b.audioContexts))
-	for id, c := range b.audioContexts {
-		if tc, ok := b.ttsContexts[id]; ok && !tc.interruptible {
-			continue
-		}
-		waiting = append(waiting, c)
-		if newest == nil || c.seq > newest.seq {
-			newest = c
-		}
-	}
-	b.audioCtxMu.Unlock()
-
-	if newest != nil {
-		b.reportTTFB(ctx, newest)
-	}
-	for _, c := range waiting {
-		c.stopTTFB()
-	}
-}
-
-// reportTTFB reports a context's time to first byte, on its first audio, and
-// arms the scan for its first audible sample. It is pushed at once, in a frame
-// of its own, so a reply interrupted after its first audio still reports it.
-func (b *Base) reportTTFB(ctx context.Context, c *audioContext) {
-	ttfb, ok := c.stopTTFB()
-	if !ok {
-		return
-	}
-	model := b.model()
-	metrics.RecordTTFB(ctx, "tts", b.TypeName(), model, ttfb.Seconds())
-	if !b.MetricsEnabled() {
-		return
-	}
-	base := frames.BaseMetricsData{Processor: b.Name(), Model: model}
-	_ = b.PushFrame(ctx, frames.NewMetricsFrame(frames.TTFBMetricsData{BaseMetricsData: base, Value: ttfb}),
-		processor.Downstream)
-}
-
-// reportTTFA scans a chunk of a context's audio for the first audible sample,
-// and reports the time to it once found, at once and in a frame of its own.
-func (b *Base) reportTTFA(ctx context.Context, c *audioContext, f *frames.TTSAudioRawFrame) {
-	m, ok := c.processTTFA(f.Audio, f.SampleRate, f.NumChannels)
-	if !ok {
-		return
-	}
-	model := b.model()
-	metrics.RecordTTFA(ctx, "tts", b.TypeName(), model, m.ttfa.Seconds())
-	if !b.MetricsEnabled() {
-		return
-	}
-	base := frames.BaseMetricsData{Processor: b.Name(), Model: model}
-	_ = b.PushFrame(ctx, frames.NewMetricsFrame(frames.TTFAMetricsData{
-		BaseMetricsData: base,
-		TTFA:            m.ttfa,
-		TTFB:            m.ttfb,
-		LeadingSilence:  m.leadingSilence,
-	}), processor.Downstream)
-}
-
 // ServiceMetadataFrame implements service.MetadataDescriber, describing this
 // synthesizer to the rest of the pipeline. With expressive conversation on, a
 // TTSMetadataFrame carries its expression adapter's capabilities; otherwise
@@ -2017,67 +1952,18 @@ func (b *Base) ServiceMetadataFrame() frames.ServiceMetadata {
 	return f
 }
 
-// ttfaMeter measures a synthesis's time-to-first-byte and time-to-first-audible
-// sample. TTFA extends TTFB: once the first byte is recorded, the audio is
-// buffered across chunks (the leading silence may span several, and confirming
-// the onset needs a little audio past it) and scanned for a sustained speech
-// onset, and TTFB plus the leading-silence duration is reported.
-type ttfaMeter struct {
-	// report says whether this synthesis is measured at all. It is false once
-	// the pipeline has had the only measurement it asked for, and nothing is
-	// timed or scanned from then on.
-	report bool
-
-	hadTTFB bool
-	ttfb    time.Duration
-
-	active         bool
-	buf            []byte
-	hadTTFA        bool
-	ttfa           time.Duration
-	leadingSilence time.Duration
-}
-
-// stopTTFB records the time to first byte as d and arms the TTFA scan. Only the
-// first call takes effect, and it reports whether this was it.
-func (m *ttfaMeter) stopTTFB(d time.Duration) bool {
-	if !m.report || m.hadTTFB {
-		return false
-	}
-	m.hadTTFB = true
-	m.ttfb = d
-	m.active = true
-	m.buf = nil
-	return true
-}
-
-// processTTFA scans a chunk of audio for the speech onset, reporting whether it
-// found it with this chunk. It scans nothing until TTFB is recorded, and stops
-// once the onset is found, or once a bounded window of audio held none.
-func (m *ttfaMeter) processTTFA(pcm []byte, rate, channels int) bool {
-	if !m.active || rate <= 0 {
-		return false
-	}
-	m.buf = append(m.buf, pcm...)
-	idx := onset.Detect(m.buf, rate, channels)
-	if idx < 0 {
-		// Bound memory against a long (or never-ending) silence by giving up
-		// past a sane limit.
-		if len(m.buf) >= ttfaMaxBufferSeconds*rate*max(channels, 1)*2 {
-			m.active = false
-			m.buf = nil
-		}
-		return false
-	}
-	m.leadingSilence = time.Duration(float64(idx) / float64(rate) * float64(time.Second))
-	m.ttfa = m.ttfb + m.leadingSilence
-	m.hadTTFA = true
-	m.active = false
-	m.buf = nil
-	return true
-}
-
 // CanGenerateMetrics reports that this service times synthesis and reports
 // the result, so the pipeline counts it when it collects the processors that
 // report metrics.
 func (b *Base) CanGenerateMetrics() bool { return true }
+
+// recordMetrics records what the service measured, carried by a MetricsFrame it
+// has pushed: as OpenTelemetry metrics, and its time to first byte and to first
+// audible sample on the span of the context playing. Measurements another
+// processor made, which the service only passes on, are left alone.
+func (b *Base) recordMetrics(ctx context.Context, f *frames.MetricsFrame) {
+	metrics.RecordMetricsFrame(ctx, "tts", b.TypeName(), b.Name(), f)
+	if c := b.audioContextFor(b.playingContextID()); c != nil {
+		c.recordMetrics(b.Name(), f)
+	}
+}

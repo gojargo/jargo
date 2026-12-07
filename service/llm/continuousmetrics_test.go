@@ -57,12 +57,12 @@ func TestContinuousServicesReportTheirTiming(t *testing.T) {
 	<-started
 
 	ctx := context.Background()
-	svc.StartTTFBMetrics()
-	svc.StartProcessingMetrics()
-	svc.ReportTTFBMetrics(ctx)
-	svc.ReportTTFBMetrics(ctx) // Only the first output reports.
+	svc.StartTTFBMetrics(time.Time{})
+	svc.StartProcessingMetrics(time.Time{})
+	svc.StopTTFBMetrics(ctx, time.Time{})
+	svc.StopTTFBMetrics(ctx, time.Time{}) // Only the first output reports.
 	svc.StopAllMetrics(ctx)
-	svc.StopProcessingMetrics(ctx) // Nothing left to report.
+	svc.StopProcessingMetrics(ctx, time.Time{}) // Nothing left to report.
 
 	time.Sleep(200 * time.Millisecond)
 	task.StopWhenDone()

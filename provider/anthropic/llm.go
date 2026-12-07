@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	sdk "github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
@@ -171,12 +172,58 @@ func (s *LLMService) applyThinkingDefault(params *sdk.MessageNewParams, rs reque
 }
 
 // reportUsage reports a response's usage, unless it counted no tokens at all:
-// an all-zero report says nothing about what the response cost.
-func (s *LLMService) reportUsage(ctx context.Context, u sdk.Usage) error {
-	if u.InputTokens == 0 && u.OutputTokens == 0 && u.CacheCreationInputTokens == 0 && u.CacheReadInputTokens == 0 {
-		return nil
+// an all-zero report says nothing about what the response cost. A service calls
+// it however the response ended. One that failed reports the counts the stream
+// had reached, and one that was interrupted reports completionEstimate as its
+// completion count, since the stream was cut off before its final usage report.
+func (s *LLMService) reportUsage(ctx context.Context, u sdk.Usage, completionEstimate int64) {
+	if usage, ok := turnUsage(u, completionEstimate, ctx.Err() != nil); ok {
+		s.StartLLMUsageMetrics(ctx, usage)
 	}
-	return s.PushTokenUsage(ctx, toUsage(u))
+}
+
+// turnUsage is the usage a response reports, and whether it counted any tokens
+// at all. An interrupted response counts completionEstimate as its completion
+// tokens and reports no reasoning count, which only a complete report carries.
+func turnUsage(u sdk.Usage, completionEstimate int64, interrupted bool) (frames.LLMTokenUsage, bool) {
+	if interrupted {
+		u.OutputTokens = completionEstimate
+	}
+	if u.InputTokens == 0 && u.OutputTokens == 0 && u.CacheCreationInputTokens == 0 && u.CacheReadInputTokens == 0 {
+		return frames.LLMTokenUsage{}, false
+	}
+	out := toUsage(u)
+	if interrupted {
+		out.ReasoningTokens = nil
+	}
+	return out, true
+}
+
+// wordSeparators splits text into the words its token count is estimated from.
+//
+//nolint:gochecknoglobals // compiled once, read-only
+var wordSeparators = regexp.MustCompile(`[^\p{L}\p{N}_]+`)
+
+// estimateTokens estimates how many tokens text is, from its word count. It is
+// what an interrupted response reports as its completion count.
+func estimateTokens(text string) int64 {
+	return int64(float64(len(wordSeparators.Split(text, -1))) * 1.3)
+}
+
+// estimateEvent is the completion tokens a stream event's output is estimated
+// at: its answer text or its tool-call arguments.
+func estimateEvent(event sdk.MessageStreamEventUnion) int64 {
+	delta, ok := event.AsAny().(sdk.ContentBlockDeltaEvent)
+	if !ok {
+		return 0
+	}
+	switch d := delta.Delta.AsAny().(type) {
+	case sdk.TextDelta:
+		return estimateTokens(d.Text)
+	case sdk.InputJSONDelta:
+		return estimateTokens(d.PartialJSON)
+	}
+	return 0
 }
 
 // toUsage converts the SDK's per-request usage into the pipeline's token usage.
@@ -203,7 +250,12 @@ func toUsage(u sdk.Usage) frames.LLMTokenUsage {
 // It accumulates the stream so it can report the turn's token usage once the
 // response completes.
 func (s *LLMService) Generate(ctx context.Context, convo *frames.LLMContext, emit llm.Emit) error {
+	// Usage is reported however the response ends. An interruption cuts the
+	// stream off before its final usage report, so the completion count is
+	// estimated from the output streamed until then.
 	var acc sdk.Message
+	var completionEstimate int64
+	defer func() { s.reportUsage(ctx, acc.Usage, completionEstimate) }()
 	rs := s.requestSettings()
 	params, err := s.newParamsFrom(ctx, rs, convo, adapter.Options{SystemInstruction: s.SystemInstruction()})
 	if err != nil {
@@ -212,16 +264,17 @@ func (s *LLMService) Generate(ctx context.Context, convo *frames.LLMContext, emi
 	// A text-only generation advertises no tools, so the model has nothing to
 	// call and a reported call would be the provider inventing one.
 	params.Tools = nil
-	s.StartTTFBMetrics()
+	s.StartTTFBMetrics(time.Time{})
 	stream := s.newStream(ctx, params, rs)
 	for nextEvent(stream) {
 		event := stream.Current()
 		if carriesModelOutput(event) {
-			s.StopTTFBMetrics(ctx)
+			s.StopTTFBMetrics(ctx, time.Time{})
 		}
 		if err := acc.Accumulate(event); err != nil {
 			return err
 		}
+		completionEstimate += estimateEvent(event)
 		if err := s.pushThought(ctx, event); err != nil {
 			return err
 		}
@@ -241,7 +294,7 @@ func (s *LLMService) Generate(ctx context.Context, convo *frames.LLMContext, emi
 	if err := stream.Err(); err != nil {
 		return llm.AsCompletionTimeout(ctx, err)
 	}
-	return s.reportUsage(ctx, acc.Usage)
+	return nil
 }
 
 // newStream sends a streamed request. The request is waited for off the
@@ -372,10 +425,10 @@ func carriesModelOutput(event sdk.MessageStreamEventUnion) bool {
 // than going unmeasured.
 func (s *LLMService) timeEvent(ctx context.Context, event sdk.MessageStreamEventUnion) {
 	if carriesModelOutput(event) {
-		s.StopTTFBMetrics(ctx)
+		s.StopTTFBMetrics(ctx, time.Time{})
 	}
 	if start, ok := event.AsAny().(sdk.ContentBlockStartEvent); ok && start.ContentBlock.Type == "tool_use" {
-		s.StopTTFATMetrics(ctx)
+		s.StopTTFATMetrics(ctx, time.Time{})
 	}
 }
 
@@ -385,14 +438,17 @@ func (s *LLMService) timeEvent(ctx context.Context, event sdk.MessageStreamEvent
 // the request, and any tool-use / tool-result turns already in the context are
 // replayed as the matching Anthropic blocks.
 func (s *LLMService) GenerateWithTools(ctx context.Context, convo *frames.LLMContext, sink llm.Sink) error {
+	// Usage is reported however the response ends; see Generate.
+	var acc sdk.Message
+	var completionEstimate int64
+	defer func() { s.reportUsage(ctx, acc.Usage, completionEstimate) }()
 	rs := s.requestSettings()
 	params, err := s.newParamsFrom(ctx, rs, convo, adapter.Options{SystemInstruction: s.SystemInstruction()})
 	if err != nil {
 		return err
 	}
 
-	var acc sdk.Message
-	s.StartTTFBMetrics()
+	s.StartTTFBMetrics(time.Time{})
 	stream := s.newStream(ctx, params, rs)
 	for nextEvent(stream) {
 		event := stream.Current()
@@ -400,6 +456,7 @@ func (s *LLMService) GenerateWithTools(ctx context.Context, convo *frames.LLMCon
 		if err := acc.Accumulate(event); err != nil {
 			return err
 		}
+		completionEstimate += estimateEvent(event)
 		if err := s.pushThought(ctx, event); err != nil {
 			return err
 		}
@@ -424,7 +481,7 @@ func (s *LLMService) GenerateWithTools(ctx context.Context, convo *frames.LLMCon
 			}
 		}
 	}
-	return s.reportUsage(ctx, acc.Usage)
+	return nil
 }
 
 // RunInference answers the conversation once, off to the side of the pipeline:

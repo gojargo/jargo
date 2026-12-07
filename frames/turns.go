@@ -22,15 +22,24 @@ type VADUserStartedSpeakingFrame struct {
 	Timestamp time.Time
 }
 
-// NewVADUserStartedSpeakingFrame builds a VADUserStartedSpeakingFrame.
+// NewVADUserStartedSpeakingFrame builds a VADUserStartedSpeakingFrame. A zero
+// timestamp stamps the frame with the time it is built.
 func NewVADUserStartedSpeakingFrame(
 	startSecs float64, timestamp time.Time,
 ) *VADUserStartedSpeakingFrame {
 	return &VADUserStartedSpeakingFrame{
 		BaseSystemFrame: NewBaseSystemFrame("VADUserStartedSpeakingFrame"),
 		StartSecs:       startSecs,
-		Timestamp:       timestamp,
+		Timestamp:       orNow(timestamp),
 	}
+}
+
+// orNow is t, or the current time when t is zero.
+func orNow(t time.Time) time.Time {
+	if t.IsZero() {
+		return time.Now()
+	}
+	return t
 }
 
 // SpeechStart is the moment the speech this frame reports actually began, which
@@ -49,16 +58,16 @@ type VADUserStoppedSpeakingFrame struct {
 	// Timestamp is the wall-clock time at which the VAD made its determination.
 	// Subtracting StopSecs from it gives the moment the speech itself ended,
 	// which is what a deadline measured from the end of speech is anchored to.
-	// The zero value means unset.
 	Timestamp time.Time
 }
 
-// NewVADUserStoppedSpeakingFrame builds a VADUserStoppedSpeakingFrame.
+// NewVADUserStoppedSpeakingFrame builds a VADUserStoppedSpeakingFrame. A zero
+// timestamp stamps the frame with the time it is built.
 func NewVADUserStoppedSpeakingFrame(stopSecs float64, timestamp time.Time) *VADUserStoppedSpeakingFrame {
 	return &VADUserStoppedSpeakingFrame{
 		BaseSystemFrame: NewBaseSystemFrame("VADUserStoppedSpeakingFrame"),
 		StopSecs:        stopSecs,
-		Timestamp:       timestamp,
+		Timestamp:       orNow(timestamp),
 	}
 }
 

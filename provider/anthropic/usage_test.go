@@ -2,12 +2,14 @@ package anthropic
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
+	sdk "github.com/anthropics/anthropic-sdk-go"
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
@@ -127,5 +129,62 @@ func TestKeepsInputCountsAMessageDeltaLeavesOut(t *testing.T) {
 func TestAnEmptyUsageReportIsSkipped(t *testing.T) {
 	if got := usageReports(t, usageStream(`{"input_tokens":0,"output_tokens":0}`, `{"output_tokens":0}`)); len(got) != 0 {
 		t.Errorf("got %+v, want no report for a usage that counted nothing", got)
+	}
+}
+
+// A response that fails part way still reports the counts the stream had
+// reached: the tokens were spent.
+func TestUsageIsReportedWhenTheStreamFails(t *testing.T) {
+	body := sseEvent("message_start", `{"type":"message_start","message":{"id":"m1","type":"message",`+
+		`"role":"assistant","model":"claude","content":[],"stop_reason":null,`+
+		`"usage":{"input_tokens":40,"output_tokens":3,"cache_read_input_tokens":100}}}`) +
+		sseEvent("content_block_start",
+			`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`) +
+		sseEvent("content_block_delta",
+			`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}`) +
+		sseEvent("error", `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`)
+	got := usageReports(t, body)
+	if len(got) != 1 {
+		t.Fatalf("got %d usage reports, want one", len(got))
+	}
+	u := got[0]
+	cacheRead, _ := frames.TokenCount(u.CacheReadTokens)
+	if u.PromptTokens != 40 || u.CompletionTokens != 3 || cacheRead != 100 || u.TotalTokens != 143 {
+		t.Errorf("usage = %+v (cache read %d), want prompt 40, completion 3, cache read 100, total 143", u, cacheRead)
+	}
+}
+
+// An interrupted response never gets its final usage report, so its completion
+// count is the estimate from the output streamed until then, and it reports no
+// reasoning count.
+func TestInterruptedUsageCountsTheEstimatedCompletion(t *testing.T) {
+	var u sdk.Usage
+	if err := json.Unmarshal([]byte(`{"input_tokens":40,"output_tokens":1,"cache_read_input_tokens":100,`+
+		`"output_tokens_details":{"thinking_tokens":1}}`), &u); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := turnUsage(u, 9, true)
+	if !ok {
+		t.Fatal("an interrupted response that counted tokens was not reported")
+	}
+	if got.PromptTokens != 40 || got.CompletionTokens != 9 || got.TotalTokens != 149 {
+		t.Errorf("usage = %+v, want prompt 40, completion 9 (the estimate), total 149", got)
+	}
+	if _, ok := frames.TokenCount(got.ReasoningTokens); ok {
+		t.Error("reasoning tokens reported for an interrupted response, want none")
+	}
+	if got, _ := turnUsage(u, 9, false); got.CompletionTokens != 1 {
+		t.Errorf("completion = %d for a response that completed, want the reported 1", got.CompletionTokens)
+	}
+}
+
+// TestEstimateTokens checks the estimate an interrupted response's completion
+// is counted from: 1.3 tokens a word, words split on anything but letters,
+// digits and underscores.
+func TestEstimateTokens(t *testing.T) {
+	for in, want := range map[string]int64{"Hello, world!": 3, "": 1, "one two three four": 5} {
+		if got := estimateTokens(in); got != want {
+			t.Errorf("estimateTokens(%q) = %d, want %d", in, got, want)
+		}
 	}
 }

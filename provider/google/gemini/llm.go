@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/frames"
@@ -506,12 +507,9 @@ type responseStream struct {
 }
 
 // reportUsage reports the response's token usage once it is over, whether it
-// completed or not: the tokens were spent regardless. It returns err, or the
-// error reporting failed with when there was none.
+// completed or not: the tokens were spent regardless. It returns err.
 func (r *responseStream) reportUsage(err error) error {
-	if perr := r.s.PushTokenUsage(r.ctx, r.usage.tokenUsage()); err == nil {
-		return perr
-	}
+	r.s.StartLLMUsageMetrics(r.ctx, r.usage.tokenUsage())
 	return err
 }
 
@@ -546,7 +544,7 @@ func (r *responseStream) part(p genPart) error {
 		// A turn that only calls tools produces no answer text, so the call
 		// itself is what the caller gets and TTFAT ends here rather than going
 		// unmeasured.
-		r.s.StopTTFATMetrics(r.ctx)
+		r.s.StopTTFATMetrics(r.ctx, time.Time{})
 		callID = p.FunctionCall.ID
 		if callID == "" {
 			callID = uuid.NewString()
@@ -629,7 +627,7 @@ func (s *LLMService) streamChunks(req *http.Request, rs *responseStream) error {
 		IdleTimeout:    s.cfg.streamIdleTimeout(),
 		RetryOnTimeout: s.cfg.RetryOnTimeout,
 		RetryTimeout:   s.cfg.retryTimeout(),
-		Begin:          s.StartTTFBMetrics,
+		Begin:          func() { s.StartTTFBMetrics(time.Time{}) },
 		Retrying: func(ctx context.Context) {
 			slog.DebugContext(ctx, "re-issuing a generation that never began",
 				"service", s.Name(), "model", s.Model())
@@ -654,7 +652,7 @@ func (s *LLMService) handleChunk(ctx context.Context, rs *responseStream, data s
 	}
 	// A leading chunk can carry usage metadata and no candidates, so TTFB
 	// ends at the first chunk that holds model output.
-	s.StopTTFBMetrics(ctx)
+	s.StopTTFBMetrics(ctx, time.Time{})
 	return rs.consume(chunk)
 }
 

@@ -26,14 +26,14 @@ type diarizingRunner struct {
 
 func (r *diarizingRunner) RunSTT(_ context.Context, _ []byte, _ int) iter.Seq[frames.Frame] {
 	return func(yield func(frames.Frame) bool) {
-		r.svc.StartProcessingMetrics()
+		r.svc.StartProcessingMetrics(time.Time{})
 		if r.reject != 0 {
 			ef := frames.NewErrorFrame("rejected")
 			ef.Err = errclass.NewHTTPStatusError(r.reject, nil)
 			yield(ef)
 			return
 		}
-		r.svc.StopProcessingMetrics(context.Background())
+		r.svc.StopProcessingMetrics(context.Background(), time.Time{})
 		ts := frames.NowTimestamp()
 		for _, run := range r.svc.DiarizedRuns("Hi. Hello.", []SpeakerWord{{"Hi.", 0}, {"Hello.", 1}}) {
 			tf := frames.NewTranscriptionFrame(run.Text, r.svc.UserID(), ts)

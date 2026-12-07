@@ -259,7 +259,7 @@ func (s *LLMService) processContext(
 
 	cleanup := func() {
 		s.forgetContinuation()
-		s.StopTTFBMetrics(ctx)
+		s.StopTTFBMetrics(ctx, time.Time{})
 	}
 
 	err = s.sendAndReceive(ctx, cfg, req, true, sink, lane, s.cfg.retryTimeout())
@@ -337,7 +337,7 @@ func (s *LLMService) sendAndReceive(
 		return err
 	}
 
-	s.StartTTFBMetrics()
+	s.StartTTFBMetrics(time.Time{})
 	// Set before sending: an interruption during the send may still let the
 	// response go out, and its lane must then count as draining.
 	s.mu.Lock()
@@ -429,13 +429,13 @@ func (s *LLMService) receiveEvent(ctx context.Context, deadline time.Time) (even
 // response failed.
 func (s *LLMService) turnEvent(ctx context.Context, state *streamState, ev event) (bool, error) {
 	if carriesModelOutput(ev) {
-		s.StopTTFBMetrics(ctx)
+		s.StopTTFBMetrics(ctx, time.Time{})
 	}
 	if startsFunctionCall(ev) {
 		// A turn that only calls tools produces no answer text, so the call
 		// itself is what the caller gets and TTFAT ends here rather than going
 		// unmeasured.
-		s.StopTTFATMetrics(ctx)
+		s.StopTTFATMetrics(ctx, time.Time{})
 	}
 	if cerr := classifyStreamError(ev); cerr != nil {
 		return true, cerr
@@ -673,7 +673,7 @@ func (s *LLMService) reportUsage(ctx context.Context, state *streamState) {
 	if state.usage == nil {
 		return
 	}
-	_ = s.PushTokenUsage(ctx, state.usage.tokenUsage())
+	s.StartLLMUsageMetrics(ctx, state.usage.tokenUsage())
 }
 
 // ClassifyError implements processor.ErrorClassifier, for the one-shot

@@ -1301,3 +1301,19 @@ func TestWordsReportedBeforeTheAudioGoOutAheadOfIt(t *testing.T) {
 		}
 	})
 }
+
+// TestAModelChangeRelabelsTheMetrics checks what the service measures after a
+// model change is attributed to the model now in force.
+func TestAModelChangeRelabelsTheMetrics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		syn := &modelSynth{settingsSynth{store: settings.TTS{Model: settings.Set("expressive")}}}
+		svc := tts.New("ModelTTS", syn)
+		runExpressive(t, false, []frames.Frame{
+			frames.NewTTSUpdateSettingsFrame(&settings.TTS{Model: settings.Set("plain")}),
+		}, svc)
+
+		if got := svc.Metrics().CoreMetricsData(); got.Model != "plain" || got.Processor != svc.Name() {
+			t.Errorf("metrics are attributed to %+v, want the service and the model now in force", got)
+		}
+	})
+}

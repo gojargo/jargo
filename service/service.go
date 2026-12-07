@@ -9,6 +9,7 @@ package service
 
 import (
 	"context"
+	"iter"
 	"log/slog"
 	"slices"
 	"strings"
@@ -72,6 +73,14 @@ func (b *Base) ReportConnectionError(ctx context.Context, ef *frames.ErrorFrame,
 	b.PushErrorFrame(ctx, ef, forceTreatAsPermanent)
 }
 
+// SyncModelNameToMetrics attributes every measurement this service makes to it
+// and to model, the model its settings name. A service calls it when it is
+// built and whenever its model changes, so what it measures is labeled with the
+// model in force.
+func (b *Base) SyncModelNameToMetrics(model string) {
+	b.SetCoreMetricsData(frames.BaseMetricsData{Processor: b.Name(), Model: model})
+}
+
 // SettingsUpdated records that this service's settings have actually changed.
 //
 // New settings may be the ones that make the service work, so a service written
@@ -125,6 +134,22 @@ func (b *Base) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.D
 		b.BroadcastServiceMetadata(ctx)
 	}
 	return nil
+}
+
+// ProcessGenerator pushes downstream each frame a provider yields, skipping a
+// nil one, and reports an ErrorFrame among them as an error rather than
+// pushing it on.
+func (b *Base) ProcessGenerator(ctx context.Context, seq iter.Seq[frames.Frame]) {
+	for f := range seq {
+		if f == nil {
+			continue
+		}
+		if ef, ok := f.(*frames.ErrorFrame); ok {
+			b.PushErrorFrame(ctx, ef, false)
+			continue
+		}
+		_ = b.Self().PushFrame(ctx, f, processor.Downstream)
+	}
 }
 
 // PushFrame forwards a frame, and describes the service to the pipeline once it

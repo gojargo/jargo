@@ -10,8 +10,100 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **An image generation service base, `service/imagegen`.** A provider
+  implements `RunImageGen`; the service passes each text frame on, generates
+  from its text, and times the generation as processing time when the provider
+  can generate metrics. `service.Base.ProcessGenerator` pushes what a provider
+  yields, reporting an `ErrorFrame` as an error, and `settings.ImageGen` is its
+  settings.
+- **A vision service base, `service/vision`.** A provider implements
+  `RunVision`; the service analyzes each `UserImageRawFrame` that carries text
+  in its place and passes every other frame on, timing the analysis as
+  processing time when the provider can generate metrics. `settings.Vision` is
+  its settings.
+- **Sentry metrics, `processor/sentrymetrics`.** Give a processor
+  `processor.WithMetrics(sentrymetrics.New())` and each time to first byte and
+  each processing time it measures is also sent to Sentry as a transaction,
+  finished on a task of its own and flushed when the processor is cleaned up.
+  Without `sentry.Init` it warns and sends nothing. This adds a dependency on
+  `github.com/getsentry/sentry-go`, linked only into programs that import the
+  package.
+- **`service.Base.SyncModelNameToMetrics`.** A service attributes what it
+  measures to its name and to the model in force: the LLM, STT and TTS bases
+  call it when they are built and whenever their model changes, so a
+  measurement taken after a model switch is labeled with the new model.
+
+### Changed
+
+- **Breaking: a processor's metrics collector is the `MetricsCollector`
+  interface.** `processor.WithMetrics` takes any `MetricsCollector` and
+  `Base.Metrics` returns one, so a collector that does more with what it
+  measures can embed `FrameProcessorMetrics` and override what it needs. The
+  collector is set up and cleaned up with the processor, through its new
+  `Setup` and `Cleanup` methods, and `FrameProcessorMetrics.ShouldReportTTFB`
+  says whether the next time to first byte will be reported.
+- **Breaking: the LLM service base measures through the processor's metrics
+  collector.** `llm.Base` no longer keeps clocks of its own. A provider calls
+  the processor's hooks: `StartTTFBMetrics(start)`, `StopTTFBMetrics(ctx, end)`,
+  `StopTTFATMetrics(ctx, end)`, `StartProcessingMetrics(start)` and
+  `StopProcessingMetrics(ctx, end)`, where a zero time means now, and
+  `StartLLMUsageMetrics(ctx, usage)` for token usage. As for any processor,
+  nothing is timed unless the pipeline enables metrics, and usage is pushed only
+  with usage metrics enabled; the usage still goes on the generation's span
+  either way. `llm.Base.PushTokenUsage`, `llm.Base.ReportTTFBMetrics` and
+  `processor.Base.PushTokenUsage` are removed: use `StartLLMUsageMetrics` and
+  `StopTTFBMetrics`. `llm.Base.ReportsTTFAT` says whether a service reports the
+  time to its first answer token.
+- **Breaking: the STT services measure through the processor's metrics
+  collector.** The wait for a transcript is started, stopped and dropped with
+  the processor's TTFB hooks, a segmented service's processing time with
+  `StartProcessingMetrics(start)` and `StopProcessingMetrics(ctx, end)`, and
+  the audio usage with `StartSTTUsageMetrics`. An interruption now also stops
+  a segmented service's processing time, reporting what it measured so far.
+  A provider's segment runner passes a time to the processing hooks (zero
+  means now).
+- **Breaking: the TTS services measure through the processor's metrics
+  collector.** One time-to-first-byte clock per service is started when the
+  service opens a context and stopped at the first audio played, and the time
+  to first audible sample, the processing time, the text aggregation time and
+  the character usage go through the processor's hooks. A context opened again
+  for audio arriving after it went quiet no longer restarts the time to first
+  byte, which made a slow provider look instant. An interruption stops the
+  time to first byte whatever the context's interruptibility, and
+  `processor.Base.StopAllMetrics` stops each clock through the processor, so
+  an override of `StopTextAggregationMetrics` is called. `tts.Base` exports
+  `StartTextAggregationMetrics` and `StopTextAggregationMetrics` and no longer
+  overrides `StopAllMetrics`.
+- **Breaking: an LLM, STT or TTS service's OpenTelemetry metrics are recorded
+  from the measurements it pushes.** `jargo.ttfb`, `jargo.ttfa` and
+  `jargo.processing` are recorded with `EnableMetrics` on, and
+  `jargo.llm.tokens`, `jargo.stt.audio` and `jargo.tts.characters` with
+  `EnableUsageMetrics` on. The `metrics.ttfb` and `metrics.ttfa` attributes of
+  a TTS span are read from the measurements pushed while its context plays.
+- **The `metrics.ttfb` attribute of an LLM generation span is read from the
+  measurement** at the end of the generation: the time to first byte measured,
+  or the time elapsed when the model produced no output. It is recorded only
+  with metrics enabled.
+
 ### Fixed
 
+- **Anthropic reports its token usage when a response fails or is
+  interrupted.** The usage was reported only for a response that completed.
+  It is now reported however the response ends, an interrupted one counting
+  an estimate of the completion it had streamed (1.3 tokens a word) and no
+  reasoning tokens.
+- **An STT service no longer reports a time to first byte when its connection
+  to the provider fails.** The failure stopped the wait for the transcript as
+  if one had arrived.
+- **A VAD frame built without a timestamp is stamped with the time it is
+  built.** `NewVADUserStartedSpeakingFrame` and
+  `NewVADUserStoppedSpeakingFrame` took a zero timestamp as unset, and an STT
+  service measured nothing for an utterance whose end carried none. It is now
+  measured from the frame's own time less the silence the VAD waited.
+- **A TTS service no longer reports a processing time for text with nothing to
+  say.** Whitespace alone was timed before it was dropped.
 - **A session's loop takes back a returned wait where an iteration ends.** A
   task whose `tasks.Await` (a network read, a timer, any blocking call)
   returned used to take its place among the ready tasks the moment it returned,
@@ -21,6 +113,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   iteration ends, and its task runs a turn after that. A refused tools update on
   the Rime realtime service, for one, no longer lets the assistant aggregator
   put the refused tools back on the conversation.
+
+### Removed
+
+- **Breaking: `processor.Base.BeginTTFB`.** It kept a second record of
+  whether a time to first byte may still be measured. Start the measurement
+  with `StartTTFBMetrics`: the metrics collector measures only the first one
+  when `ReportOnlyInitialTTFB` is set.
 
 ## [1.5.0] - 2026-12-07
 

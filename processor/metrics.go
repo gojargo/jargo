@@ -9,6 +9,7 @@ import (
 
 	"github.com/gojargo/jargo/audio/onset"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // ttfaMaxBuffer is how much audio a TTFA measurement scans for a speech onset
@@ -16,14 +17,70 @@ import (
 // silence can hold.
 const ttfaMaxBuffer = 3 * time.Second
 
+// MetricsCollector is what a processor measures with. FrameProcessorMetrics is
+// the collector every processor has unless it is given another (see
+// WithMetrics). A collector that measures differently, for example one that
+// also reports each measurement to a monitoring service, embeds
+// *FrameProcessorMetrics and overrides the methods it changes, calling the
+// embedded ones for the measurement itself.
+//
+// The processor sets its collector up when it is set up and cleans it up when
+// it is cleaned up, so a collector can run tasks of its own between the two.
+type MetricsCollector interface {
+	// Setup prepares the collector, with the task manager of the processor's
+	// session for any task it runs.
+	Setup(ctx context.Context, tm *tasks.Manager) error
+	// Cleanup releases what Setup acquired.
+	Cleanup(ctx context.Context) error
+
+	// TTFB is the last time to first byte measured, or the time elapsed so far
+	// in a measurement still running, and false when none has been started.
+	TTFB() (time.Duration, bool)
+	// SetCoreMetricsData sets the processor and model every measurement is
+	// attributed to.
+	SetCoreMetricsData(data frames.BaseMetricsData)
+	// SetProcessorName attributes every measurement to the named processor,
+	// with no model.
+	SetProcessorName(name string)
+	// CoreMetricsData is the processor and model measurements are attributed
+	// to.
+	CoreMetricsData() frames.BaseMetricsData
+
+	// StartTTFBMetrics starts a time-to-first-byte measurement.
+	StartTTFBMetrics(start time.Time, reportOnlyInitialTTFB bool)
+	// CancelTTFBMetrics drops the running time-to-first-byte measurement.
+	CancelTTFBMetrics()
+	// StopTTFBMetrics ends the time-to-first-byte measurement and returns it.
+	StopTTFBMetrics(end time.Time) *frames.MetricsFrame
+	// ProcessTTFAMetrics scans output audio for the first audible sample.
+	ProcessTTFAMetrics(audio []byte, sampleRate, numChannels int) *frames.MetricsFrame
+	// StopTTFATMetrics ends the time-to-first-answer-token measurement.
+	StopTTFATMetrics(end time.Time) *frames.MetricsFrame
+	// StartProcessingMetrics starts a processing-time measurement.
+	StartProcessingMetrics(start time.Time)
+	// StopProcessingMetrics ends the processing-time measurement.
+	StopProcessingMetrics(end time.Time) *frames.MetricsFrame
+	// StartLLMUsageMetrics returns the tokens an LLM used, as a measurement.
+	StartLLMUsageMetrics(tokens frames.LLMTokenUsage) *frames.MetricsFrame
+	// StartSTTUsageMetrics returns the audio an STT service was given.
+	StartSTTUsageMetrics(usage frames.STTUsage) *frames.MetricsFrame
+	// StartTTSUsageMetrics returns the characters a TTS service synthesized.
+	StartTTSUsageMetrics(text string) *frames.MetricsFrame
+	// StartTextAggregationMetrics starts a text-aggregation measurement.
+	StartTextAggregationMetrics()
+	// StopTextAggregationMetrics ends the text-aggregation measurement.
+	StopTextAggregationMetrics() *frames.MetricsFrame
+}
+
 // FrameProcessorMetrics measures what a processor does: its time to first
 // byte, first audible sample and first answer token, its processing and text
 // aggregation times, and its usage. Each measurement it completes comes back as
 // a MetricsFrame for the processor to push.
 //
-// Every processor owns one (see WithMetrics), and reaches it through the
-// measuring methods of its Base, which only measure when the processor can
-// generate metrics and the pipeline asked for them.
+// Every processor owns a collector, this one unless it is given another (see
+// WithMetrics), and reaches it through the measuring methods of its Base, which
+// only measure when the processor can generate metrics and the pipeline asked
+// for them.
 type FrameProcessorMetrics struct {
 	// mu guards the clocks: a service may stop a measurement from the task
 	// reading its provider while its frame path starts the next one.
@@ -47,6 +104,23 @@ type FrameProcessorMetrics struct {
 // running.
 func NewFrameProcessorMetrics() *FrameProcessorMetrics {
 	return &FrameProcessorMetrics{shouldReportTTFB: true}
+}
+
+// Setup implements MetricsCollector. FrameProcessorMetrics runs no task of its
+// own, so there is nothing to prepare.
+func (m *FrameProcessorMetrics) Setup(context.Context, *tasks.Manager) error { return nil }
+
+// Cleanup implements MetricsCollector. There is nothing to release.
+func (m *FrameProcessorMetrics) Cleanup(context.Context) error { return nil }
+
+// ShouldReportTTFB reports whether the next time-to-first-byte measurement
+// started will be reported: false once the only measurement asked for has been
+// started. A collector embedding FrameProcessorMetrics reads it before starting
+// one, since starting it is what clears it.
+func (m *FrameProcessorMetrics) ShouldReportTTFB() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.shouldReportTTFB
 }
 
 // TTFB is the last time to first byte measured, or the time elapsed so far in
@@ -281,12 +355,12 @@ func (m *FrameProcessorMetrics) StopTextAggregationMetrics() *frames.MetricsFram
 
 // WithMetrics gives the processor m to measure with, in place of a
 // FrameProcessorMetrics of its own.
-func WithMetrics(m *FrameProcessorMetrics) Option {
+func WithMetrics(m MetricsCollector) Option {
 	return func(b *Base) { b.metrics = m }
 }
 
-// Metrics is the FrameProcessorMetrics the processor measures with.
-func (b *Base) Metrics() *FrameProcessorMetrics { return b.metrics }
+// Metrics is the collector the processor measures with.
+func (b *Base) Metrics() MetricsCollector { return b.metrics }
 
 // measures reports whether the processor reports timing metrics: it can
 // generate them, and the pipeline asked for them.
@@ -402,12 +476,27 @@ func (b *Base) StopTextAggregationMetrics(ctx context.Context) {
 	}
 }
 
+// metricsStops is the part of a processor StopAllMetrics stops through, so that
+// a processor overriding one of them (a TTS service keeping its own record of
+// the text aggregation it started) has its override called.
+type metricsStops interface {
+	StopTTFBMetrics(ctx context.Context, end time.Time)
+	StopProcessingMetrics(ctx context.Context, end time.Time)
+	StopTextAggregationMetrics(ctx context.Context)
+}
+
 // StopAllMetrics stops and pushes every measurement running: the time to first
 // byte, the processing time and the text aggregation time. A processor's
 // pipeline calls it on an interruption, since what they measure will never
-// finish.
+// finish. Each is stopped through the processor itself, so its overrides apply.
 func (b *Base) StopAllMetrics(ctx context.Context) {
-	b.StopTTFBMetrics(ctx, time.Time{})
-	b.StopProcessingMetrics(ctx, time.Time{})
-	b.StopTextAggregationMetrics(ctx)
+	var stops metricsStops = b
+	if s, ok := b.self.(metricsStops); ok {
+		stops = s
+	}
+	stops.StopTTFBMetrics(ctx, time.Time{})
+	stops.StopProcessingMetrics(ctx, time.Time{})
+	stops.StopTextAggregationMetrics(ctx)
 }
+
+var _ MetricsCollector = (*FrameProcessorMetrics)(nil)

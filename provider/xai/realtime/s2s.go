@@ -918,8 +918,8 @@ func (s *LLMService) handleEvtSessionUpdated(ctx context.Context, ev *ServerEven
 func (s *LLMService) handleEvtTimeoutTriggered(ctx context.Context, ev *ServerEvent) {
 	slog.DebugContext(ctx, "idle timeout triggered; the server will check in", "service", s.Name())
 	s.Events().Call(ctx, EventIdleTimeout, s, IdleTimeoutEvent{ItemID: ev.ItemID})
-	s.StartTTFBMetrics()
-	s.StartProcessingMetrics()
+	s.StartTTFBMetrics(time.Time{})
+	s.StartProcessingMetrics(time.Time{})
 }
 
 // handleEvtDTMFReceived pushes a DTMF digit detected on a SIP session upstream
@@ -951,7 +951,7 @@ func (s *LLMService) handleEvtMCP(ctx context.Context, ev *ServerEvent) {
 // opens the spoken answer and starts the clock an interruption reads to say how
 // much of it the caller heard; the rest only add to its size.
 func (s *LLMService) handleEvtAudioDelta(ctx context.Context, ev *ServerEvent) {
-	s.StopTTFBMetrics(ctx)
+	s.StopTTFBMetrics(ctx, time.Time{})
 	s.mu.Lock()
 	started := s.audioResp == nil
 	if started {
@@ -1079,14 +1079,14 @@ func (s *LLMService) handleEvtResponseDone(ctx context.Context, ev *ServerEvent)
 		usage = ev.Response.Usage
 	}
 	if usage != nil && valueOr(usage.TotalTokens) != 0 {
-		_ = s.StartLLMUsageMetrics(ctx, frames.LLMTokenUsage{
+		s.StartLLMUsageMetrics(ctx, frames.LLMTokenUsage{
 			PromptTokens:     valueOr(usage.InputTokens),
 			CompletionTokens: valueOr(usage.OutputTokens),
 			TotalTokens:      valueOr(usage.TotalTokens),
 		})
 	}
 
-	s.StopProcessingMetrics(ctx)
+	s.StopProcessingMetrics(ctx, time.Time{})
 	_ = s.PushFrame(ctx, frames.NewLLMFullResponseEndFrame(), processor.Downstream)
 	s.mu.Lock()
 	s.assistantResponse = nil
@@ -1204,8 +1204,8 @@ func (s *LLMService) handleEvtSpeechStopped(ctx context.Context) {
 		return
 	}
 	// The response the session is about to make is timed from here.
-	s.StartTTFBMetrics()
-	s.StartProcessingMetrics()
+	s.StartTTFBMetrics(time.Time{})
+	s.StartProcessingMetrics(time.Time{})
 	_ = s.BroadcastFrame(ctx, func() frames.Frame { return frames.NewProposedUserStoppedSpeakingFrame() })
 }
 
@@ -1319,8 +1319,8 @@ func (s *LLMService) createResponse(ctx context.Context) {
 	s.responseActive = true
 	s.mu.Unlock()
 	_ = s.PushFrame(ctx, frames.NewLLMFullResponseStartFrame(), processor.Downstream)
-	s.StartProcessingMetrics()
-	s.StartTTFBMetrics()
+	s.StartProcessingMetrics(time.Time{})
+	s.StartTTFBMetrics(time.Time{})
 	s.SendClientEvent(ctx, NewResponseCreateEvent(&ResponseProperties{
 		Modalities: []string{ModalityText, ModalityAudio},
 	}))

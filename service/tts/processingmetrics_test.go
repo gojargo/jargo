@@ -41,6 +41,15 @@ func (*overriddenSynth) SupportsProcessingMetrics() bool { return true }
 // on, and counts the processing metrics it pushes.
 func processingMetrics(t *testing.T, syn tts.Synthesizer, text string) int {
 	t.Helper()
+	return processingMetricsOf(t, syn, []frames.Frame{
+		frames.NewLLMFullResponseStartFrame(), frames.NewLLMTextFrame(text), frames.NewLLMFullResponseEndFrame(),
+	})
+}
+
+// processingMetricsOf queues in to a TTS service over syn, with metrics on,
+// and counts the processing metrics it pushes.
+func processingMetricsOf(t *testing.T, syn tts.Synthesizer, in []frames.Frame) int {
+	t.Helper()
 	var mu sync.Mutex
 	n := 0
 	noInitial := false
@@ -61,9 +70,7 @@ func processingMetrics(t *testing.T, syn tts.Synthesizer, text string) int {
 	})
 	done := make(chan error, 1)
 	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
-	task.QueueFrames([]frames.Frame{
-		frames.NewLLMFullResponseStartFrame(), frames.NewLLMTextFrame(text), frames.NewLLMFullResponseEndFrame(),
-	})
+	task.QueueFrames(in)
 	time.Sleep(300 * time.Millisecond)
 	task.StopWhenDone()
 	select {
@@ -97,6 +104,16 @@ func TestHandOffServicesDoNotReportProcessing(t *testing.T) {
 		}
 		if n := processingMetrics(t, &overriddenSynth{}, "One. Two."); n != 2 {
 			t.Errorf("processing metrics = %d, want one per sentence once the provider says so", n)
+		}
+	})
+}
+
+// TestTextWithNothingToSayReportsNoProcessing checks text that is only
+// whitespace, which is dropped before synthesis, reports no processing time.
+func TestTextWithNothingToSayReportsNoProcessing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		if n := processingMetricsOf(t, &recordingSynth{}, []frames.Frame{frames.NewTTSSpeakFrame("   ")}); n != 0 {
+			t.Errorf("processing metrics = %d, want none for text with nothing to say", n)
 		}
 	})
 }

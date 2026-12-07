@@ -15,7 +15,7 @@ import (
 )
 
 // metricsGen emits a short response and reports token usage when usage metrics
-// are enabled. It embeds *llm.Base so it can call PushTokenUsage and read
+// are enabled. It embeds *llm.Base so it can call StartLLMUsageMetrics and read
 // UsageMetricsEnabled, mirroring how a real service is wired.
 type metricsGen struct {
 	*llm.Base
@@ -27,7 +27,7 @@ func (g *metricsGen) Generate(ctx context.Context, _ *frames.LLMContext, emit ll
 		return err
 	}
 	if g.UsageMetricsEnabled() {
-		return g.PushTokenUsage(ctx, g.usage)
+		g.StartLLMUsageMetrics(ctx, g.usage)
 	}
 	return nil
 }

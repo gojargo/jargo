@@ -163,8 +163,8 @@ func newSTTTranscriber(cfg STTConfig, client *http.Client) *sttTranscriber {
 // its frames with. stt.SegmentService implements it.
 type segmentService interface {
 	UserID() string
-	StartProcessingMetrics()
-	StopProcessingMetrics(ctx context.Context)
+	StartProcessingMetrics(start time.Time)
+	StopProcessingMetrics(ctx context.Context, end time.Time)
 	DiarizedRuns(transcript string, words []stt.SpeakerWord) []stt.DiarizedRun
 }
 
@@ -410,7 +410,7 @@ func (t *sttTranscriber) transcribe(ctx context.Context, wav []byte) (map[string
 // heard, and an ErrorFrame on failure.
 func (t *sttTranscriber) RunSTT(ctx context.Context, pcm []byte, sampleRate int) iter.Seq[frames.Frame] {
 	return func(yield func(frames.Frame) bool) {
-		t.svc.StartProcessingMetrics()
+		t.svc.StartProcessingMetrics(time.Time{})
 		raw, result, err := t.transcribe(ctx, audio.PCMToWAV(pcm, sampleRate, 1))
 		if err != nil {
 			if ctx.Err() != nil {
@@ -421,7 +421,7 @@ func (t *sttTranscriber) RunSTT(ctx context.Context, pcm []byte, sampleRate int)
 			yield(ef)
 			return
 		}
-		t.svc.StopProcessingMetrics(ctx)
+		t.svc.StopProcessingMetrics(ctx, time.Time{})
 		text := strings.TrimSpace(result.Text)
 		if text == "" {
 			return

@@ -589,7 +589,7 @@ type listenWord struct {
 // ErrorFrame on failure.
 func (t *segmentedTranscriber) RunSTT(ctx context.Context, pcm []byte, sampleRate int) iter.Seq[frames.Frame] {
 	return func(yield func(frames.Frame) bool) {
-		t.svc.StartProcessingMetrics()
+		t.svc.StartProcessingMetrics(time.Time{})
 		raw, result, err := t.transcribeResult(ctx, audio.PCMToWAV(pcm, sampleRate, 1))
 		if err != nil {
 			if ctx.Err() != nil {
@@ -599,7 +599,7 @@ func (t *segmentedTranscriber) RunSTT(ctx context.Context, pcm []byte, sampleRat
 			yield(t.errorFrame(err))
 			return
 		}
-		t.svc.StopProcessingMetrics(ctx)
+		t.svc.StopProcessingMetrics(ctx, time.Time{})
 
 		// Audio with no samples comes back with no channels at all.
 		channels := result.Results.Channels

@@ -23,7 +23,6 @@ import (
 	"github.com/gojargo/jargo/internal/instance"
 	"github.com/gojargo/jargo/pipeline/capabilities"
 	"github.com/gojargo/jargo/tasks"
-	"github.com/gojargo/jargo/telemetry/metrics"
 	"github.com/gojargo/jargo/telemetry/tracing"
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
@@ -319,15 +318,8 @@ type Base struct {
 	// input goroutine before the process goroutine is created in start(), which
 	// establishes the happens-before for reads from ProcessFrame.
 
-	// metrics measures what the processor does. See FrameProcessorMetrics.
-	metrics *FrameProcessorMetrics
-	// ttfbMu guards armTTFB, which unlike the flags above is written on every
-	// measurement rather than once at the start.
-	ttfbMu sync.Mutex
-	// armTTFB says whether another time-to-first-byte may be measured. It stays
-	// true throughout unless only the initial one was asked for, in which case
-	// arming the first measurement clears it for the processor's lifetime.
-	armTTFB bool
+	// metrics measures what the processor does. See MetricsCollector.
+	metrics MetricsCollector
 
 	cancelMu  sync.Mutex
 	canceling bool
@@ -369,9 +361,6 @@ func New(typeName string, self Processor, opts ...Option) *Base {
 		setupDone:  newEvent(),
 		inputEvent: newEvent(),
 		procQueue:  newQueue(),
-		// Armed before any StartFrame, so a measurement started early is not
-		// declined for a restriction nothing has asked for yet.
-		armTTFB: true,
 		// A processor can do its job until something says otherwise.
 		usability: usability{usable: true},
 	}
@@ -508,9 +497,10 @@ func (b *Base) setupState() setupState {
 	return setupState{}
 }
 
-// Setup implements Processor. It stores the shared components. The goroutines
-// are not started here: nothing is drained until the StartFrame arrives, so a
-// processor never acts on a frame before it has been started.
+// Setup implements Processor. It stores the shared components and sets up the
+// metrics collector. The goroutines are not started here: nothing is drained
+// until the StartFrame arrives, so a processor never acts on a frame before it
+// has been started.
 func (b *Base) Setup(ctx context.Context, s Setup) error {
 	b.state.Store(&setupState{
 		audioInSampleRate:     s.AudioInSampleRate,
@@ -525,6 +515,9 @@ func (b *Base) Setup(ctx context.Context, s Setup) error {
 		running:               s.PipelineWorker,
 		taskManager:           s.TaskManager,
 	})
+	if err := b.metrics.Setup(ctx, s.TaskManager); err != nil {
+		return err
+	}
 	baseCtx, baseCancel := context.WithCancel(ctx)
 	b.baseMu.Lock()
 	b.baseCtx, b.baseCancel = baseCtx, baseCancel
@@ -550,13 +543,13 @@ func (b *Base) Setup(ctx context.Context, s Setup) error {
 // down. The input goroutine is stopped next: its context is the parent of the
 // process goroutine's, so canceling it reaches both at once. The process
 // goroutine is then canceled and waited for like any other task of the
-// processor.
+// processor. Last, the metrics collector is cleaned up.
 func (b *Base) Cleanup(ctx context.Context) error {
 	b.events.Cleanup(ctx)
 	b.cancelPauseWatcher()
 	b.cancelInputTask()
 	b.cancelProcessTask()
-	return nil
+	return b.metrics.Cleanup(ctx)
 }
 
 // cancelInputTask cancels the input goroutine and waits for it to exit, bounded
@@ -887,24 +880,6 @@ func (b *Base) CancelTask(ctx context.Context, task *tasks.Task, timeout time.Du
 	return b.TaskManager().CancelTask(ctx, task, timeout)
 }
 
-// BeginTTFB reports whether a time-to-first-byte measurement should be started,
-// and records that one was. A service calls it where it would start the clock,
-// and measures nothing when it reports false.
-//
-// It answers true every time unless only the initial TTFB was asked for (see
-// ReportOnlyInitialTTFB), in which case the first measurement of the
-// processor's lifetime is the only one armed: a caller who wants the figure the
-// call opened with gets it once rather than on every turn.
-func (b *Base) BeginTTFB() bool {
-	b.ttfbMu.Lock()
-	defer b.ttfbMu.Unlock()
-	if !b.armTTFB {
-		return false
-	}
-	b.armTTFB = !b.ReportOnlyInitialTTFB()
-	return true
-}
-
 // ReportOnlyInitialTTFB reports whether only the first time-to-first-byte is
 // to be measured. It is false before the processor has been set up.
 func (b *Base) ReportOnlyInitialTTFB() bool { return b.setupState().reportOnlyInitialTTFB }
@@ -1093,29 +1068,6 @@ func (b *Base) stopAllMetrics(ctx context.Context) {
 // drop what it has. This one is local, so a caller can abandon its own work and
 // leave the turn open.
 func (b *Base) StartInterruption() { b.startInterruption() }
-
-// PushTokenUsage reports LLM token usage measured by a service that does not run
-// through the LLM base: a realtime (speech-to-speech) service that receives a
-// usage event from its provider. It records the aggregate token counts as
-// metrics and emits a MetricsFrame downstream for in-band consumers (e.g. an
-// RTVI client). The caller passes the model id and gates the call on
-// UsageMetricsEnabled, so the conversion from the provider's usage shape happens
-// only when metrics are collected.
-//
-// The gen_ai.usage.* attributes go on the span already covering the work the
-// usage was measured for, which the caller supplies through ctx. A service that
-// reports usage outside any span of its own records it in metrics alone: usage
-// belongs to the operation that incurred it, and a span raised here just to hold
-// it would have nothing to say about what the model actually did.
-func (b *Base) PushTokenUsage(ctx context.Context, model string, u frames.LLMTokenUsage) error {
-	tracing.SetTokenUsage(ctx, u)
-	metrics.RecordTokens(ctx, b.typeName, model, u.PromptTokens, u.CompletionTokens)
-	f := frames.NewMetricsFrame(frames.LLMUsageMetricsData{
-		Processor: b.name, Model: model,
-		Value: u,
-	})
-	return b.self.PushFrame(ctx, f, Downstream)
-}
 
 func (b *Base) start() {
 	b.createProcessTask()

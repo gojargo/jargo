@@ -23,6 +23,7 @@ require (
 	github.com/aws/smithy-go v1.28.11
 	github.com/coder/websocket v1.8.15
 	github.com/ebitengine/purego v0.11.3
+	github.com/getsentry/sentry-go v0.50.0
 	github.com/go-playground/validator/v10 v10.30.6
 	github.com/gojargo/jargo-web/prebuilt v1.3.0
 	github.com/google/uuid v1.6.0

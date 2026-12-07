@@ -7,6 +7,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/gojargo/jargo/clock"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 )
@@ -136,16 +137,27 @@ func TestAConfirmationWithoutTextIsPushedAsAFrameOfItsOwn(t *testing.T) {
 		s.userID = "session-user"
 		pushed := pushedFrames(s)
 
+		// Measured, so the wait the confirmation ends is reported.
+		if err := s.Base.Base.Setup(ctx, processor.Setup{Clock: clock.NewSystem(), EnableMetrics: true}); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Base.Base.Cleanup(ctx) }()
 		s.emit(ctx, Result{Text: "Hi.", Final: true})
 		// A measurement is under way, as the VAD reporting the speech over starts.
-		s.ttfb.mu.Lock()
-		s.ttfb.start = time.Now()
-		s.ttfb.mu.Unlock()
+		s.StartTTFBMetrics(time.Now())
 		s.finalizeRequested = true
 		s.confirmFinalize()
 		s.pushTranscriptionFinalized(ctx)
 
-		got := pushed()
+		var got []frames.Frame
+		reported := false
+		for _, f := range pushed() {
+			if _, ok := f.(*frames.MetricsFrame); ok {
+				reported = true
+				continue
+			}
+			got = append(got, f)
+		}
 		if len(got) != 2 {
 			t.Fatalf("pushed %v, want the transcript and the confirmation", got)
 		}
@@ -161,17 +173,15 @@ func TestAConfirmationWithoutTextIsPushedAsAFrameOfItsOwn(t *testing.T) {
 			t.Errorf("confirmation user = %q, want session-user", confirmation.UserID)
 		}
 		// The wait for the final transcript ends at the confirmation.
-		s.ttfb.mu.Lock()
-		measuring := !s.ttfb.start.IsZero()
-		s.ttfb.mu.Unlock()
-		if measuring {
+		if !reported {
 			t.Error("the confirmation did not end the wait for the final transcript")
 		}
 
 		// One confirmation finalizes once.
+		before := len(pushed())
 		s.pushTranscriptionFinalized(ctx)
-		if got := pushed(); len(got) != 2 {
-			t.Fatalf("pushed %v after a second call, want nothing more", got)
+		if after := pushed(); len(after) != before {
+			t.Fatalf("pushed %v after a second call, want nothing more", after[before:])
 		}
 	})
 }

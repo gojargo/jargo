@@ -83,9 +83,7 @@ func (s *realtimeStub) pushUp(f frames.Frame) {
 // usage reports token usage, as the service does with what its provider sends.
 func (s *realtimeStub) usage(u frames.LLMTokenUsage) {
 	s.t.Helper()
-	if err := s.StartLLMUsageMetrics(context.Background(), u); err != nil {
-		s.t.Fatalf("usage: %v", err)
-	}
+	s.StartLLMUsageMetrics(context.Background(), u)
 }
 
 // settle lets the grace period run out so pending replies export.

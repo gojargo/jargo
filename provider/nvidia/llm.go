@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
@@ -79,7 +80,7 @@ func (f *reasoningFilter) Delta(ctx context.Context, d *chat.StreamDelta) error 
 	switch {
 	case d.ReasoningContent != "":
 		if !f.hasReasoningField {
-			f.s.StopTTFBMetrics(ctx)
+			f.s.StopTTFBMetrics(ctx, time.Time{})
 			f.hasReasoningField = true
 			start, err := frames.NewLLMThoughtStartFrame(false, "")
 			if err != nil {
@@ -147,7 +148,7 @@ func (f *reasoningFilter) End(ctx context.Context, completed bool, emit func(str
 func (f *reasoningFilter) pushThought(ctx context.Context, c text.TaggedChunk) error {
 	switch c.Kind {
 	case text.TaggedThoughtStart:
-		f.s.StopTTFBMetrics(ctx)
+		f.s.StopTTFBMetrics(ctx, time.Time{})
 		start, err := frames.NewLLMThoughtStartFrame(false, "")
 		if err != nil {
 			return err

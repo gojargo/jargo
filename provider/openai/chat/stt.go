@@ -250,7 +250,7 @@ func (t *transcriber) Transcribe(ctx context.Context, pcm []byte, sampleRate int
 // was heard, and an ErrorFrame on failure.
 func (t *transcriber) RunSTT(ctx context.Context, pcm []byte, sampleRate int) iter.Seq[frames.Frame] {
 	return func(yield func(frames.Frame) bool) {
-		t.svc.StartProcessingMetrics()
+		t.svc.StartProcessingMetrics(time.Time{})
 		raw, out, err := t.transcribe(ctx, pcm, sampleRate)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -260,7 +260,7 @@ func (t *transcriber) RunSTT(ctx context.Context, pcm []byte, sampleRate int) it
 			}
 			return
 		}
-		t.svc.StopProcessingMetrics(ctx)
+		t.svc.StopProcessingMetrics(ctx, time.Time{})
 		text := strings.TrimSpace(out.Text)
 		if text == "" {
 			slog.Warn("received an empty transcription", "service", t.svc.Name())

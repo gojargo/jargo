@@ -166,8 +166,8 @@ func newSegmentedTranscriber(cfg SegmentedSTTConfig) *segmentedTranscriber {
 // its frames with. stt.SegmentService implements it.
 type segmentService interface {
 	UserID() string
-	StartProcessingMetrics()
-	StopProcessingMetrics(ctx context.Context)
+	StartProcessingMetrics(start time.Time)
+	StopProcessingMetrics(ctx context.Context, end time.Time)
 	DiarizedRuns(transcript string, words []stt.SpeakerWord) []stt.DiarizedRun
 }
 
@@ -245,7 +245,7 @@ func (t *segmentedTranscriber) recognitionConfig(sampleRate int) *rivapb.Recogni
 // name, and an ErrorFrame on failure.
 func (t *segmentedTranscriber) RunSTT(ctx context.Context, audio []byte, sampleRate int) iter.Seq[frames.Frame] {
 	return func(yield func(frames.Frame) bool) {
-		t.svc.StartProcessingMetrics()
+		t.svc.StartProcessingMetrics(time.Time{})
 		resp, err := t.recognize(ctx, audio, sampleRate)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -256,7 +256,7 @@ func (t *segmentedTranscriber) RunSTT(ctx context.Context, audio []byte, sampleR
 			yield(ef)
 			return
 		}
-		t.svc.StopProcessingMetrics(ctx)
+		t.svc.StopProcessingMetrics(ctx, time.Time{})
 		lang := t.live.Language.Or("")
 		diarize := t.live.SpeakerDiarization.Or(false)
 		for _, r := range resp.GetResults() {

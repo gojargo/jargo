@@ -13,7 +13,6 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/tasks"
-	"github.com/gojargo/jargo/telemetry/metrics"
 	"github.com/gojargo/jargo/telemetry/tracing"
 )
 
@@ -122,7 +121,6 @@ type SegmentService struct {
 	model   string
 
 	ttfb   *ttfbTracker
-	work   *processingMeter
 	tracer *segmentTracer
 
 	// set applies settings updates to the provider's own store.
@@ -167,20 +165,12 @@ type SegmentService struct {
 	// userID is the user the audio last buffered was attributed to, "" when it
 	// named nobody. The transcripts the service emits carry it.
 	userID string
-	// processingStart is when the provider's request for the segment being
-	// transcribed started, zero when no measurement is running.
-	processingStart time.Time
 }
 
 // CurrentSettings is the service's current settings, for code outside the
 // service to read, or nil when its provider keeps none. They are still changed
 // through an STTUpdateSettingsFrame.
 func (s *SegmentService) CurrentSettings() any { return s.set.settings() }
-
-// StopAllMetrics reports the time to first byte being measured, as far as it
-// has got, implementing processor.MetricsStopper. An interruption is what calls
-// it: the transcript the measurement was waiting for will not come.
-func (s *SegmentService) StopAllMetrics(ctx context.Context) { s.ttfb.reportNow(ctx) }
 
 // NewSegment builds a segmented STT service named name driven by tr. A non-zero
 // sampleRate overrides the transport's input rate.
@@ -209,14 +199,14 @@ func newSegment(
 		s.model = d.Metadata().Model
 	}
 	s.Base = service.New(name, selfOr(s, opts))
+	s.SyncModelNameToMetrics(s.model)
 	s.audioPassthrough = !buildOptions(opts).noPassthrough
 	s.set = &providerSettings{
 		provider: provider, name: s.Name, onModel: s.setModel, onChanged: s.SettingsUpdated,
 		call: s.callProvider,
 	}
 	s.diarization = diarization{set: s.set, name: s.Name}
-	s.ttfb = newTTFBTracker(s.Base.Base, s.modelName)
-	s.work = newProcessingMeter(s.Base.Base, s.modelName)
+	s.ttfb = newTTFBTracker(s.Base.Base)
 	s.tracer = newSegmentTracer(s.Base.Base, func() tracing.STTAttributes {
 		return tracing.STTAttributes{
 			Service:  s.TypeName(),
@@ -224,7 +214,6 @@ func newSegment(
 			Settings: s.set.traceSettings(),
 		}
 	})
-	s.ttfb.onReport = s.tracer.recordTTFB
 	// A wait that ended without the transcript it was for leaves a segment
 	// nothing will close, so it is closed here at the moment measured to.
 	s.ttfb.onGiveUp = s.tracer.abandon
@@ -274,6 +263,7 @@ func (s *SegmentService) setModel(model string) {
 	s.mu.Lock()
 	s.model = model
 	s.mu.Unlock()
+	s.SyncModelNameToMetrics(model)
 }
 
 // handleSettings applies an update meant for this service. One naming another
@@ -457,9 +447,9 @@ func (s *SegmentService) endSegment(ctx context.Context) {
 	// measured on. It is reported before the segment is queued, against the
 	// span the transcript it produces will open and close.
 	played := pcmDuration(int64(len(segment)), rate)
-	s.tracer.addUsage(frames.STTUsage{AudioSeconds: played.Seconds()})
-	metrics.RecordSTTAudio(ctx, s.TypeName(), s.modelName(), played.Seconds())
-	s.pushUsageMetrics(ctx, played)
+	usage := frames.STTUsage{AudioSeconds: played.Seconds()}
+	s.StartSTTUsageMetrics(ctx, usage)
+	s.tracer.addUsage(usage)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -619,6 +609,10 @@ func (s *SegmentService) pushFrame(ctx context.Context, f frames.Frame, dir proc
 		err := s.Base.PushFrame(ctx, f, dir)
 		s.tracer.finalized()
 		return err
+	case *frames.MetricsFrame:
+		err := s.Base.PushFrame(ctx, f, dir)
+		recordMetrics(ctx, s.Base.Base, s.tracer, fr)
+		return err
 	default:
 		return s.Base.PushFrame(ctx, f, dir)
 	}
@@ -671,28 +665,6 @@ func (s *SegmentService) UserID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.userID
-}
-
-// StartProcessingMetrics starts timing the provider's work on a segment. A
-// SegmentRunner calls it as it sends the segment.
-func (s *SegmentService) StartProcessingMetrics() {
-	s.mu.Lock()
-	s.processingStart = time.Now()
-	s.mu.Unlock()
-}
-
-// StopProcessingMetrics stops timing the provider's work on a segment and
-// reports the measurement. A SegmentRunner calls it once the provider has
-// answered. It does nothing when no measurement is running.
-func (s *SegmentService) StopProcessingMetrics(ctx context.Context) {
-	s.mu.Lock()
-	start := s.processingStart
-	s.processingStart = time.Time{}
-	s.mu.Unlock()
-	if start.IsZero() {
-		return
-	}
-	s.work.reportElapsed(ctx, time.Since(start))
 }
 
 // SetRunSTT replaces how the service transcribes a segment. A caller that tags
@@ -798,7 +770,7 @@ func (s *SegmentService) setHasMoreTranscripts(more bool) {
 // here, with the segment's span.
 func (s *SegmentService) transcriberRun(ctx context.Context, audio []byte, rate int) iter.Seq[frames.Frame] {
 	return func(yield func(frames.Frame) bool) {
-		s.StartProcessingMetrics()
+		s.StartProcessingMetrics(time.Time{})
 		res, err := s.transcribeSegment(ctx, audio, rate)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -807,7 +779,7 @@ func (s *SegmentService) transcriberRun(ctx context.Context, audio []byte, rate 
 			}
 			return
 		}
-		s.StopProcessingMetrics(ctx)
+		s.StopProcessingMetrics(ctx, time.Time{})
 		if res.Text == "" {
 			return
 		}

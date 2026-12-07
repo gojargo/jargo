@@ -526,7 +526,7 @@ func (s *LLMService) generate(ctx context.Context, reqBody chatRequest, sink llm
 	if err != nil {
 		return err
 	}
-	s.StartTTFBMetrics()
+	s.StartTTFBMetrics(time.Time{})
 	resp, err := s.send(ctx, body)
 	if err != nil {
 		return err
@@ -579,13 +579,13 @@ func (s *LLMService) consume(ctx context.Context, body io.Reader, sink llm.Sink)
 		if len(chunk.Choices) == 0 {
 			return nil
 		}
-		s.StopTTFBMetrics(ctx)
+		s.StopTTFBMetrics(ctx, time.Time{})
 		delta := chunk.Choices[0].Delta
 		if len(delta.ToolCalls) > 0 {
 			// A turn that only calls tools produces no answer text, so the call
 			// itself is what the caller gets and TTFAT ends here rather than
 			// going unmeasured.
-			s.StopTTFATMetrics(ctx)
+			s.StopTTFATMetrics(ctx, time.Time{})
 		}
 		if filter != nil {
 			if err := filterDelta(ctx, filter, &delta); err != nil {
@@ -598,9 +598,7 @@ func (s *LLMService) consume(ctx context.Context, body io.Reader, sink llm.Sink)
 		scanErr = err
 	}
 	if usage != nil {
-		if err := s.PushTokenUsage(ctx, s.convertUsage(*usage)); err != nil {
-			return err
-		}
+		s.StartLLMUsageMetrics(ctx, s.convertUsage(*usage))
 	}
 	if scanErr != nil {
 		return scanErr

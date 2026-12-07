@@ -3,11 +3,6 @@ package tts
 import (
 	"context"
 	"sync"
-	"unicode/utf8"
-
-	"github.com/gojargo/jargo/frames"
-	"github.com/gojargo/jargo/processor"
-	"github.com/gojargo/jargo/telemetry/metrics"
 )
 
 // usageKey carries the service a RunTTS call is made for, so the provider can
@@ -47,18 +42,11 @@ func (b *Base) StartTTSUsageMetrics(ctx context.Context, text string) {
 	b.onLoop(func() { b.reportUsage(ctx, text) })
 }
 
-// reportUsage records text's characters and, with usage metrics on, pushes
-// them downstream.
+// reportUsage reports text's characters through the processor, past the
+// streaming-tokens gate, for the reply streamed token by token that is reported
+// whole.
 func (b *Base) reportUsage(ctx context.Context, text string) {
-	chars := utf8.RuneCountInString(text)
-	model := b.model()
-	metrics.RecordTTSCharacters(ctx, b.TypeName(), model, int64(chars))
-	if !b.UsageMetricsEnabled() {
-		return
-	}
-	base := frames.BaseMetricsData{Processor: b.Name(), Model: model}
-	_ = b.PushFrame(ctx, frames.NewMetricsFrame(frames.TTSUsageMetricsData{BaseMetricsData: base, Value: chars}),
-		processor.Downstream)
+	b.Base.StartTTSUsageMetrics(ctx, text)
 }
 
 // streamedText gathers the text of a reply spoken token by token, whose usage

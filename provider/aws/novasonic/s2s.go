@@ -1136,7 +1136,7 @@ func (s *LLMService) handleUsage(ctx context.Context, raw json.RawMessage) error
 	if prompt == 0 && completion == 0 {
 		return nil
 	}
-	_ = s.StartLLMUsageMetrics(ctx, frames.LLMTokenUsage{
+	s.StartLLMUsageMetrics(ctx, frames.LLMTokenUsage{
 		PromptTokens:      prompt,
 		CompletionTokens:  completion,
 		TotalTokens:       prompt + completion,
