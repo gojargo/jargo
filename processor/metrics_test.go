@@ -449,3 +449,13 @@ func TestBaseReportsUsageOnlyWhenAsked(t *testing.T) {
 		}
 	})
 }
+
+// The collector returns the audio an STT service was given as a measurement
+// attributed to the processor.
+func TestCollectorReturnsSTTUsageMetricsFrame(t *testing.T) {
+	m := newMetrics("stt")
+	d := onlyData[frames.STTUsageMetricsData](t, m.StartSTTUsageMetrics(frames.STTUsage{AudioSeconds: 1.25}))
+	if d.Processor != "stt" || d.Value.AudioSeconds != 1.25 {
+		t.Errorf("usage = %+v, want 1.25 audio seconds from stt", d)
+	}
+}

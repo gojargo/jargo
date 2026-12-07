@@ -407,7 +407,7 @@ func (t *syncTranscriber) config() map[string]any {
 // words, and an ErrorFrame on failure.
 func (t *syncTranscriber) RunSTT(ctx context.Context, pcm []byte, sampleRate int) iter.Seq[frames.Frame] {
 	return func(yield func(frames.Frame) bool) {
-		t.svc.StartProcessingMetrics()
+		t.svc.StartProcessingMetrics(time.Time{})
 		result, err := t.transcribe(ctx, audio.PCMToWAV(pcm, sampleRate, 1))
 		if err != nil {
 			if ctx.Err() != nil {
@@ -424,7 +424,7 @@ func (t *syncTranscriber) RunSTT(ctx context.Context, pcm []byte, sampleRate int
 		if text == "" {
 			return
 		}
-		t.svc.StopProcessingMetrics(ctx)
+		t.svc.StopProcessingMetrics(ctx, time.Time{})
 		slog.Debug("assemblyai sync transcription", "text", text)
 		f := frames.NewTranscriptionFrame(text, t.svc.UserID(), frames.NowTimestamp())
 		f.Language = t.live.Language.Or("")

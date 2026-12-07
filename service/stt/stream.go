@@ -45,7 +45,6 @@ import (
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/tasks"
-	"github.com/gojargo/jargo/telemetry/metrics"
 	"github.com/gojargo/jargo/telemetry/tracing"
 )
 
@@ -637,11 +636,6 @@ func audioUserID(f frames.InputAudioFrame) string {
 // through an STTUpdateSettingsFrame.
 func (s *StreamService) CurrentSettings() any { return s.set.settings() }
 
-// StopAllMetrics reports the time to first byte being measured, as far as it
-// has got, implementing processor.MetricsStopper. An interruption is what calls
-// it: the transcript the measurement was waiting for will not come.
-func (s *StreamService) StopAllMetrics(ctx context.Context) { s.ttfb.reportNow(ctx) }
-
 // NewStream builds a streaming STT service named name driven by conn. A non-zero
 // sampleRate overrides the transport's input rate.
 func NewStream(name string, conn Connector, sampleRate int, opts ...Option) *StreamService {
@@ -684,7 +678,7 @@ func NewStream(name string, conn Connector, sampleRate int, opts ...Option) *Str
 		wsCfg = o.WebsocketOptions().Config()
 	}
 	s.ws = wsservice.New(s, wsCfg)
-	s.ttfb = newTTFBTracker(s.Base.Base, s.modelName)
+	s.ttfb = newTTFBTracker(s.Base.Base)
 	s.tracer = newSegmentTracer(s.Base.Base, func() tracing.STTAttributes {
 		return tracing.STTAttributes{
 			Service:  s.TypeName(),
@@ -692,7 +686,6 @@ func NewStream(name string, conn Connector, sampleRate int, opts ...Option) *Str
 			Settings: s.traceSettings(),
 		}
 	})
-	s.ttfb.onReport = s.tracer.recordTTFB
 	// A wait that ended without the transcript it was for leaves a segment
 	// nothing will close, so it is closed here at the moment measured to.
 	s.ttfb.onGiveUp = s.tracer.abandon
@@ -897,6 +890,10 @@ func (s *StreamService) PushFrame(ctx context.Context, f frames.Frame, dir proce
 		s.ttfb.reportNow(ctx)
 		err := s.Base.PushFrame(ctx, f, dir)
 		s.tracer.finalized()
+		return err
+	case *frames.MetricsFrame:
+		err := s.Base.PushFrame(ctx, f, dir)
+		recordMetrics(ctx, s.Base.Base, s.tracer, fr)
 		return err
 	default:
 		return s.Base.PushFrame(ctx, f, dir)
@@ -1329,15 +1326,14 @@ func (s *StreamService) EmitSTTUsageMetrics(ctx context.Context) {
 		pending += r.TakeAudioUsage()
 	}
 	s.audioBytes = 0
-	model := s.model
 	s.mu.Unlock()
 	audio := pcmDuration(pending, s.sendRate)
 	if audio == 0 {
 		return
 	}
-	metrics.RecordSTTAudio(ctx, s.TypeName(), model, audio.Seconds())
-	s.tracer.addUsage(frames.STTUsage{AudioSeconds: audio.Seconds()})
-	s.pushUsageMetrics(ctx, audio)
+	usage := frames.STTUsage{AudioSeconds: audio.Seconds()}
+	s.StartSTTUsageMetrics(ctx, usage)
+	s.tracer.addUsage(usage)
 }
 
 // updateSettings merges an update into the provider's own settings and lets it

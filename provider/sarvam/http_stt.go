@@ -224,7 +224,7 @@ func (t *httpTranscriber) RunSTT(ctx context.Context, pcm []byte, sampleRate int
 
 // runSTT is RunSTT, returning what fails.
 func (t *httpTranscriber) runSTT(ctx context.Context, pcm []byte, sampleRate int) (*frames.TranscriptionFrame, error) {
-	t.svc.StartProcessingMetrics()
+	t.svc.StartProcessingMetrics(time.Time{})
 	var (
 		raws    []any
 		answers []httpSTTResponse
@@ -237,7 +237,7 @@ func (t *httpTranscriber) runSTT(ctx context.Context, pcm []byte, sampleRate int
 		raws = append(raws, raw)
 		answers = append(answers, answer)
 	}
-	t.svc.StopProcessingMetrics(ctx)
+	t.svc.StopProcessingMetrics(ctx, time.Time{})
 
 	var parts []string
 	detected := ""

@@ -24,9 +24,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `processor.Base.PushTokenUsage` are removed: use `StartLLMUsageMetrics` and
   `StopTTFBMetrics`. `llm.Base.ReportsTTFAT` says whether a service reports the
   time to its first answer token.
-- **Breaking: an LLM service's OpenTelemetry metrics are recorded from the
-  measurements it pushes.** `jargo.ttfb` and `jargo.processing` are recorded
-  with `EnableMetrics` on, and `jargo.llm.tokens` with `EnableUsageMetrics` on.
+- **Breaking: the STT services measure through the processor's metrics
+  collector.** The wait for a transcript is started, stopped and dropped with
+  the processor's TTFB hooks, a segmented service's processing time with
+  `StartProcessingMetrics(start)` and `StopProcessingMetrics(ctx, end)`, and
+  the audio usage with `StartSTTUsageMetrics`. An interruption now also stops
+  a segmented service's processing time, reporting what it measured so far.
+  A provider's segment runner passes a time to the processing hooks (zero
+  means now).
+- **Breaking: an LLM or STT service's OpenTelemetry metrics are recorded from
+  the measurements it pushes.** `jargo.ttfb` and `jargo.processing` are
+  recorded with `EnableMetrics` on, and `jargo.llm.tokens` and
+  `jargo.stt.audio` with `EnableUsageMetrics` on.
 - **The `metrics.ttfb` attribute of an LLM generation span is read from the
   measurement** at the end of the generation: the time to first byte measured,
   or the time elapsed when the model produced no output. It is recorded only

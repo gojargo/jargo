@@ -7,9 +7,11 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/gojargo/jargo/clock"
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/workers"
 )
 
@@ -167,6 +169,29 @@ func TestStreamServiceConnectionErrorDoesNotReportTTFB(t *testing.T) {
 		synctest.Wait()
 		if seen := c.reported(); len(seen) != 0 {
 			t.Errorf("reported %v for a wait the connection error cut short, want nothing", seen)
+		}
+	})
+}
+
+// An abandoned utterance cannot be measured against later. Leaving it open
+// would let the next transcript, which the service may finalize on its own
+// before the next speech end, be measured from the speech end of an utterance
+// that never got an answer, reporting a large and entirely fictional latency.
+func TestAnUtteranceWithNoTranscriptClosesTheMeasurement(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		svc := NewStream("FakeSTT", &answeringConnector{stream: &answeringStream{}}, 16000)
+		if err := svc.Base.Base.Setup(ctx, processor.Setup{Clock: clock.NewSystem(), EnableMetrics: true}); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = svc.Base.Base.Cleanup(ctx) }()
+
+		svc.StartTTFBMetrics(time.Now().Add(-time.Second))
+		svc.ttfb.ttfbTimeoutHandler(ctx, time.Millisecond)
+
+		if f := svc.Metrics().StopTTFBMetrics(time.Time{}); f != nil {
+			t.Errorf("the measurement was left open, and later output reported %v against it", f)
 		}
 	})
 }
