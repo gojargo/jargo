@@ -113,6 +113,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   iteration ends, and its task runs a turn after that. A refused tools update on
   the Rime realtime service, for one, no longer lets the assistant aggregator
   put the refused tools back on the conversation.
+- **`expressive.GuidanceMatchStyle` gives the laugh a sentence of its own.**
+  Listed with the moods the user is matched in, the laugh read as one of them,
+  and an LLM could answer a joke with an amused delivery instead of laughing.
 
 ### Removed
 

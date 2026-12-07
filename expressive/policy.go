@@ -32,9 +32,12 @@ func (ExpressionGuidance) guidance() {}
 const (
 	// GuidanceMatchStyle answers in the user's mood and energy, but stays calm
 	// with hostility.
+	//
+	// The laugh has a sentence of its own: listed with the moods, it would read
+	// as one, and an LLM could answer a joke with an amused delivery alone.
 	GuidanceMatchStyle ExpressionGuidance = "Let your voice match the user's mood and energy: " +
-		"be excited for their good news, sympathetic with their bad news, and laugh when they " +
-		"say something funny. If they are hostile, stay calm instead of matching it. Most " +
+		"be excited for their good news and sympathetic with their bad news. When they say " +
+		"something funny, laugh. If they are hostile, stay calm instead of matching it. Most " +
 		"sentences need no tag."
 	// GuidanceSlowForDetails says just what the user may need to write down
 	// slowly, in a span. It is for a service that performs the slow delivery.
