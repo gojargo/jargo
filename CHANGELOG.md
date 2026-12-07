@@ -97,6 +97,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **An STT service no longer reports a time to first byte when its connection
   to the provider fails.** The failure stopped the wait for the transcript as
   if one had arrived.
+- **A VAD frame built without a timestamp is stamped with the time it is
+  built.** `NewVADUserStartedSpeakingFrame` and
+  `NewVADUserStoppedSpeakingFrame` took a zero timestamp as unset, and an STT
+  service measured nothing for an utterance whose end carried none. It is now
+  measured from the frame's own time less the silence the VAD waited.
 - **A TTS service no longer reports a processing time for text with nothing to
   say.** Whitespace alone was timed before it was dropped.
 - **A session's loop takes back a returned wait where an iteration ends.** A

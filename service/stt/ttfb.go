@@ -87,11 +87,11 @@ func (t *ttfbTracker) reset() {
 }
 
 // speechEnded starts measuring from the moment the speech itself ended. A VAD
-// that does not say how long it waited, or when it decided, is not measured
-// against: without both there is no telling the wait for the transcript from the
-// wait for the silence that confirmed the speech was over.
+// that does not say how long it waited is not measured against: without it
+// there is no telling the wait for the transcript from the wait for the silence
+// that confirmed the speech was over.
 func (t *ttfbTracker) speechEnded(ctx context.Context, f *frames.VADUserStoppedSpeakingFrame) {
-	if f.StopSecs == 0 || f.Timestamp.IsZero() {
+	if f.StopSecs == 0 {
 		return
 	}
 	silence := time.Duration(f.StopSecs * float64(time.Second))
