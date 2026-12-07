@@ -1309,10 +1309,6 @@ func (s *StreamService) transcriptUserID() string {
 func (s *StreamService) reportConnectionError(
 	ctx context.Context, ef *frames.ErrorFrame, forceTreatAsPermanent bool,
 ) {
-	// Whatever was being measured ends here. The transcript it was waiting on is
-	// not coming on this connection, and holding the measurement open would
-	// carry it into the utterance after the one it belongs to.
-	s.ttfb.reportNow(ctx)
 	// A session the provider says cannot be opened is not retried.
 	permanent := forceTreatAsPermanent || errors.Is(ef.Err, ErrPermanent)
 	s.ReportConnectionError(ctx, ef, permanent)

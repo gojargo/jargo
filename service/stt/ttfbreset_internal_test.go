@@ -142,3 +142,31 @@ func TestStreamServiceMeasuresWithoutAReset(t *testing.T) {
 		}
 	})
 }
+
+// A lost provider connection leaves the wait to its deadline, which reports it
+// against the last transcript or, when none came, reports nothing: the error is
+// not a transcript, and reporting the wait to it would time the failure.
+func TestStreamServiceConnectionErrorDoesNotReportTTFB(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		st := &answeringStream{out: make(chan []Result, 1)}
+		svc := NewStream("FakeSTT", &answeringConnector{stream: st}, 16000)
+		svc.SetTTFBTimeout(50 * time.Millisecond)
+		marker := frames.NewTextFrame("marker")
+		c := &ttfbCounter{watch: marker}
+		w := &transcriptWatcher{}
+		task, stop := runMeasured(t, svc, c, w)
+		defer stop()
+		waitFor(t, "the session to open", func() bool { return svc.Connected() })
+
+		task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
+		task.QueueFrame(marker)
+		waitFor(t, "the speech end to pass", c.sawWatched)
+		svc.reportConnectionError(context.Background(), frames.NewErrorFrame("connection lost"), false)
+		time.Sleep(200 * time.Millisecond)
+		synctest.Wait()
+		if seen := c.reported(); len(seen) != 0 {
+			t.Errorf("reported %v for a wait the connection error cut short, want nothing", seen)
+		}
+	})
+}
