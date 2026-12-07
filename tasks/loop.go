@@ -12,6 +12,15 @@
 // observe half done, and tasks made ready are run in the order they were made
 // ready.
 //
+// The loop runs in iterations, as asyncio's does: each runs the tasks that were
+// ready when it began, and a task they make ready runs in the next one. A
+// blocking call that returns ([Await], and the waits built on it) is observed
+// only where one iteration ends and the next begins, the point at which asyncio
+// polls for I/O and fires its due timers, and it then makes its task ready in
+// one more turn, the turn asyncio's I/O or timer callback takes to wake the
+// task. A task woken by another task of the session therefore keeps its place
+// ahead of one whose network read or timer happened to return first.
+//
 // Sessions stay independent: each has its own loop, and loops run in parallel
 // on every core. Work that should not hold a session up (inference, encoding,
 // anything that takes real CPU time) is run with [Await], which lets the other
@@ -85,9 +94,15 @@ type Loop struct {
 	mu sync.Mutex
 	// running is the task that holds the loop, or nil when it is free.
 	running *Task
-	// ready are the tasks waiting for the loop, oldest first, from head on.
-	ready []*Task
+	// ready are the turns waiting for the loop, oldest first, from head on.
+	ready []turn
 	head  int
+	// left is how many of the ready turns the current iteration still runs:
+	// those that were ready when it began.
+	left int
+	// returned are the tasks whose [Await] has returned, in the order they
+	// returned, waiting for the end of the iteration to be observed.
+	returned []*Task
 	// grants counts how many times the loop has changed hands, and since is
 	// when it last did. The watchdog tells one stall from the next by them.
 	grants uint64
@@ -98,6 +113,14 @@ type Loop struct {
 
 	stopOnce sync.Once
 	stop     chan struct{}
+}
+
+// turn is one turn of the loop: a task's, or the one in which an [Await] that
+// returned is observed, which makes the task ready.
+type turn struct {
+	t *Task
+	// observe marks the turn that makes t ready rather than running it.
+	observe bool
 }
 
 // DefaultStallTimeout is how long a task may hold a loop before it is reported,
@@ -201,13 +224,67 @@ func (l *Loop) enqueue(t *Task) {
 		t.grant <- struct{}{}
 		return
 	}
-	l.ready = append(l.ready, t)
+	l.ready = append(l.ready, turn{t: t})
 	l.mu.Unlock()
+}
+
+// enqueueReturned makes t, whose [Await] has returned, ready the way asyncio
+// makes a task whose I/O completed ready: observed where the current iteration
+// ends, then made ready in a turn of its own. A free loop observes it at once.
+func (l *Loop) enqueueReturned(t *Task) {
+	l.mu.Lock()
+	if l.running == nil {
+		l.running = t
+		l.noteGrant()
+		l.mu.Unlock()
+		t.grant <- struct{}{}
+		return
+	}
+	l.returned = append(l.returned, t)
+	l.mu.Unlock()
+}
+
+// nextLocked takes the task the loop goes to next, or nil when there is none.
+// The caller holds l.mu.
+func (l *Loop) nextLocked() *Task {
+	for {
+		if l.left == 0 {
+			// The iteration is over: the next one begins with what returned
+			// during it, behind the turns already ready.
+			for _, t := range l.returned {
+				l.ready = append(l.ready, turn{t: t, observe: true})
+			}
+			clear(l.returned)
+			l.returned = l.returned[:0]
+			l.left = len(l.ready) - l.head
+			if l.left == 0 {
+				return nil
+			}
+		}
+		next := l.ready[l.head]
+		l.ready[l.head] = turn{}
+		l.head++
+		l.left--
+		if l.head == len(l.ready) {
+			l.ready, l.head = l.ready[:0], 0
+		}
+		if !next.observe {
+			return next.t
+		}
+		l.ready = append(l.ready, turn{t: next.t})
+	}
 }
 
 // acquire waits for the loop behind the tasks already ready.
 func (t *Task) acquire() {
 	t.l.enqueue(t)
+	<-t.grant
+	t.holding = true
+}
+
+// acquireReturned is acquire for a task whose [Await] has returned.
+func (t *Task) acquireReturned() {
+	t.l.enqueueReturned(t)
 	<-t.grant
 	t.holding = true
 }
@@ -222,15 +299,7 @@ func (t *Task) release() {
 		panic("tasks: loop released by a task that does not hold it")
 	}
 	t.holding = false
-	var next *Task
-	if l.head < len(l.ready) {
-		next = l.ready[l.head]
-		l.ready[l.head] = nil
-		l.head++
-		if l.head == len(l.ready) {
-			l.ready, l.head = l.ready[:0], 0
-		}
-	}
+	next := l.nextLocked()
 	l.running = next
 	l.noteGrant()
 	l.mu.Unlock()

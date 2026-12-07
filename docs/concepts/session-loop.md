@@ -17,6 +17,14 @@ waits happens as one step that nothing else in the session can see half done,
 and work that becomes ready is run in the order it became ready. A turn ending,
 a timeout firing and a frame arriving cannot interleave statement by statement.
 
+The loop runs in iterations: each runs the work that was ready when it began,
+and what that work makes ready runs in the next one. A wait on the outside world
+(a network read, a timer, a `tasks.Await`) that returns is taken in where one
+iteration ends and the next begins, and its task runs a turn after that. A frame
+travelling between processors therefore keeps its place ahead of a network reply
+that happened to arrive while it was on its way, whatever the speed of the
+machine.
+
 Sessions stay independent. Each has its own loop, and the loops run in parallel
 on every core, so a server holding a thousand sessions still uses every CPU it
 is given. Within one session, the work takes turns.
