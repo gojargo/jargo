@@ -9,6 +9,7 @@ import (
 
 	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/provider/azure/speech"
+	"github.com/gojargo/jargo/provider/camb"
 	"github.com/gojargo/jargo/provider/cartesia"
 	"github.com/gojargo/jargo/provider/elevenlabs"
 	"github.com/gojargo/jargo/provider/fish"
@@ -22,6 +23,7 @@ import (
 func adapters() map[string]expressive.ExpressionAdapter {
 	return map[string]expressive.ExpressionAdapter{
 		"azure":         speech.HDExpressionAdapter{},
+		"camb":          camb.ExpressionAdapter{},
 		"cartesia":      cartesia.ExpressionAdapter{},
 		"elevenlabs":    elevenlabs.AudioTagExpressionAdapter{},
 		"fish":          fish.S2ExpressionAdapter{},
@@ -82,9 +84,15 @@ func TestAServiceNamesUniversalNamesByNamesItPerforms(t *testing.T) {
 			)
 			switch u := universal.(type) {
 			case expressive.ExpressionDelivery:
+				if !expressive.IsDelivery(string(u)) {
+					t.Errorf("%s: the vocabulary names %q, which is not a universal delivery", name, u)
+				}
 				performed, _ = c.DeliveryName(string(u))
 				freeText, declared = c.AllowsFreeTextDelivery, termNames(c.Delivery)
 			case expressive.ExpressionSound:
+				if !expressive.IsSound(string(u)) {
+					t.Errorf("%s: the vocabulary names %q, which is not a universal sound", name, u)
+				}
 				performed, _ = c.SoundName(string(u))
 				freeText, declared = c.AllowsFreeTextSounds, termNames(c.Sounds)
 			}
