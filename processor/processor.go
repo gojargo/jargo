@@ -319,8 +319,8 @@ type Base struct {
 	// input goroutine before the process goroutine is created in start(), which
 	// establishes the happens-before for reads from ProcessFrame.
 
-	// metrics measures what the processor does. See FrameProcessorMetrics.
-	metrics *FrameProcessorMetrics
+	// metrics measures what the processor does. See MetricsCollector.
+	metrics MetricsCollector
 	// ttfbMu guards armTTFB, which unlike the flags above is written on every
 	// measurement rather than once at the start.
 	ttfbMu sync.Mutex
@@ -508,9 +508,10 @@ func (b *Base) setupState() setupState {
 	return setupState{}
 }
 
-// Setup implements Processor. It stores the shared components. The goroutines
-// are not started here: nothing is drained until the StartFrame arrives, so a
-// processor never acts on a frame before it has been started.
+// Setup implements Processor. It stores the shared components and sets up the
+// metrics collector. The goroutines are not started here: nothing is drained
+// until the StartFrame arrives, so a processor never acts on a frame before it
+// has been started.
 func (b *Base) Setup(ctx context.Context, s Setup) error {
 	b.state.Store(&setupState{
 		audioInSampleRate:     s.AudioInSampleRate,
@@ -525,6 +526,9 @@ func (b *Base) Setup(ctx context.Context, s Setup) error {
 		running:               s.PipelineWorker,
 		taskManager:           s.TaskManager,
 	})
+	if err := b.metrics.Setup(ctx, s.TaskManager); err != nil {
+		return err
+	}
 	baseCtx, baseCancel := context.WithCancel(ctx)
 	b.baseMu.Lock()
 	b.baseCtx, b.baseCancel = baseCtx, baseCancel
@@ -550,13 +554,13 @@ func (b *Base) Setup(ctx context.Context, s Setup) error {
 // down. The input goroutine is stopped next: its context is the parent of the
 // process goroutine's, so canceling it reaches both at once. The process
 // goroutine is then canceled and waited for like any other task of the
-// processor.
+// processor. Last, the metrics collector is cleaned up.
 func (b *Base) Cleanup(ctx context.Context) error {
 	b.events.Cleanup(ctx)
 	b.cancelPauseWatcher()
 	b.cancelInputTask()
 	b.cancelProcessTask()
-	return nil
+	return b.metrics.Cleanup(ctx)
 }
 
 // cancelInputTask cancels the input goroutine and waits for it to exit, bounded

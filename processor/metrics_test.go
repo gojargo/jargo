@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/clock"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 const metricsSampleRate = 16000
@@ -341,4 +342,77 @@ func TestBaseStopAllMetricsReportsEveryRunningMeasurement(t *testing.T) {
 			t.Errorf("model = %q, want the core metrics data's", d.Model)
 		}
 	})
+}
+
+// recordingCollector measures as FrameProcessorMetrics does and records what it
+// is asked to do, the way a collector reporting elsewhere as well would.
+type recordingCollector struct {
+	*processor.FrameProcessorMetrics
+	calls []string
+}
+
+func (c *recordingCollector) Setup(ctx context.Context, tm *tasks.Manager) error {
+	c.calls = append(c.calls, "setup")
+	return c.FrameProcessorMetrics.Setup(ctx, tm)
+}
+
+func (c *recordingCollector) Cleanup(ctx context.Context) error {
+	c.calls = append(c.calls, "cleanup")
+	return c.FrameProcessorMetrics.Cleanup(ctx)
+}
+
+func (c *recordingCollector) StopTTFBMetrics(end time.Time) *frames.MetricsFrame {
+	c.calls = append(c.calls, "stop ttfb")
+	return c.FrameProcessorMetrics.StopTTFBMetrics(end)
+}
+
+// A processor given a collector of its own measures with it: the collector is
+// set up and cleaned up with the processor, and the measuring hooks reach the
+// methods it overrides.
+func TestBaseMeasuresWithTheCollectorItIsGiven(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		c := &recordingCollector{FrameProcessorMetrics: processor.NewFrameProcessorMetrics()}
+		p := &measuringProcessor{canGenerate: true}
+		p.Base = processor.New("Measuring", p, processor.WithMetrics(c))
+		if p.Metrics() != c {
+			t.Fatal("the processor does not measure with the collector it was given")
+		}
+		if err := p.Setup(ctx, processor.Setup{Clock: clock.NewSystem(), EnableMetrics: true}); err != nil {
+			t.Fatalf("setup: %v", err)
+		}
+		p.StartTTFBMetrics(time.Time{})
+		p.StopTTFBMetrics(ctx, time.Time{})
+		if err := p.Cleanup(ctx); err != nil {
+			t.Fatalf("cleanup: %v", err)
+		}
+
+		if want := []string{"setup", "stop ttfb", "cleanup"}; !slices.Equal(c.calls, want) {
+			t.Errorf("collector calls = %v, want %v", c.calls, want)
+		}
+		if len(p.pushed) != 1 {
+			t.Fatalf("pushed %v, want the TTFB the collector measured", p.pushed)
+		}
+		mf, _ := p.pushed[0].(*frames.MetricsFrame)
+		if d := onlyData[frames.TTFBMetricsData](t, mf); d.Processor != p.Name() {
+			t.Errorf("TTFB attributed to %q, want the processor", d.Processor)
+		}
+	})
+}
+
+// ShouldReportTTFB is cleared once the only measurement asked for has started,
+// which a collector embedding FrameProcessorMetrics reads before starting one.
+func TestShouldReportTTFBIsClearedByTheOnlyInitialMeasurement(t *testing.T) {
+	m := newMetrics("P")
+	if !m.ShouldReportTTFB() {
+		t.Fatal("a new collector will not report its first TTFB")
+	}
+	m.StartTTFBMetrics(time.Time{}, false)
+	if !m.ShouldReportTTFB() {
+		t.Error("cleared after a measurement when every one is reported")
+	}
+	m.StartTTFBMetrics(time.Time{}, true)
+	if m.ShouldReportTTFB() {
+		t.Error("still set after the only measurement asked for started")
+	}
 }
