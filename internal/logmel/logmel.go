@@ -1,4 +1,8 @@
-package turn
+// Package logmel computes Whisper-style log-mel features, as
+// transformers.WhisperFeatureExtractor with chunk_length=8 does: a fixed
+// [80, 800] matrix from exactly 8 seconds of 16 kHz audio. The Smart Turn and
+// voice reader models read them.
+package logmel
 
 import (
 	"math"
@@ -7,20 +11,21 @@ import (
 	"gonum.org/v1/gonum/dsp/fourier"
 )
 
-// Whisper-style log-mel feature extraction for Smart Turn v3, matching the
-// numpy reference (transformers.WhisperFeatureExtractor with chunk_length=8).
-// The model consumes a fixed [80, 800] feature matrix computed from exactly 8
-// seconds of 16 kHz audio.
-
 const (
+	// SampleRate is the rate the audio is read at.
+	SampleRate = 16000
+	// Hop is the samples of audio in one frame of the features.
+	Hop = 160
+	// Mels is the mel bands of each frame.
+	Mels = 80
+	// Samples is the audio the features are computed over, 8 seconds.
+	Samples = SampleRate * 8
+	// Frames is the frames of the features, after the trailing one is dropped.
+	Frames = 800
+
 	nFFT       = 400
-	hopLength  = 160
-	nMels      = 80
-	melSR      = 16000
 	melFloor   = 1e-10
 	normVarEps = 1e-7
-	nSamples   = melSR * 8  // 128000
-	nFrames    = 800        // feature frames after dropping the trailing frame
 	numFreqs   = nFFT/2 + 1 // 201
 )
 
@@ -29,10 +34,10 @@ var (
 	hannWindow [nFFT]float64
 	// melFilters projects a power spectrum onto the mel scale; it is mel-major so
 	// the projection's inner loop over frequency bins is contiguous.
-	melFilters [nMels][numFreqs]float64
+	melFilters [Mels][numFreqs]float64
 	// melLo, melHi are the inclusive range of nonzero bins per mel filter; the
 	// filters are triangular, so only a handful of bins are nonzero.
-	melLo, melHi [nMels]int
+	melLo, melHi [Mels]int
 	// hannDFTPower is |DFT(hann)|^2, used to shortcut constant frames.
 	hannDFTPower [numFreqs]float64
 	featuresInit bool
@@ -40,7 +45,7 @@ var (
 
 // featureWorkspace bundles the FFT and scratch buffers one log-mel extraction
 // needs. A gonum FFT holds mutable work buffers and is not safe for concurrent
-// use, so each computeLogMel call borrows a workspace from the pool (one per
+// use, so each Features call borrows a workspace from the pool (one per
 // concurrent turn analysis) rather than sharing a global.
 type featureWorkspace struct {
 	fft      *fourier.FFT
@@ -104,15 +109,15 @@ func melToHertzSlaney(mel float64) float64 {
 // buildMelFilterbank constructs the Slaney-normalized triangular mel
 // filterbank, matching the numpy reference's vectorized construction.
 func buildMelFilterbank() {
-	const maxFreq = melSR / 2.0
+	const maxFreq = SampleRate / 2.0
 
 	melMin := hertzToMelSlaney(0.0)
 	melMax := hertzToMelSlaney(maxFreq)
 
 	// num_mel_filters + 2 mel points, linearly spaced, mapped back to hertz.
-	filterFreqs := make([]float64, nMels+2)
+	filterFreqs := make([]float64, Mels+2)
 	for i := range filterFreqs {
-		mel := melMin + (melMax-melMin)*float64(i)/float64(nMels+1)
+		mel := melMin + (melMax-melMin)*float64(i)/float64(Mels+1)
 		filterFreqs[i] = melToHertzSlaney(mel)
 	}
 
@@ -122,13 +127,13 @@ func buildMelFilterbank() {
 		fftFreqs[i] = maxFreq * float64(i) / float64(numFreqs-1)
 	}
 
-	filterDiff := make([]float64, nMels+1)
-	for i := range nMels + 1 {
+	filterDiff := make([]float64, Mels+1)
+	for i := range Mels + 1 {
 		filterDiff[i] = filterFreqs[i+1] - filterFreqs[i]
 	}
 
 	for b := range numFreqs {
-		for m := range nMels {
+		for m := range Mels {
 			// slopes[b][j] = filterFreqs[j] - fftFreqs[b]
 			down := -(filterFreqs[m] - fftFreqs[b]) / filterDiff[m]
 			up := (filterFreqs[m+2] - fftFreqs[b]) / filterDiff[m+1]
@@ -143,7 +148,7 @@ func buildMelFilterbank() {
 
 	// Record each triangular filter's nonzero bin span so the projection skips
 	// the long runs of zero weights.
-	for m := range nMels {
+	for m := range Mels {
 		lo, hi := 0, -1 // empty by default: lo > hi means no nonzero bins
 		for b := range numFreqs {
 			if melFilters[m][b] > 0 {
@@ -157,7 +162,7 @@ func buildMelFilterbank() {
 	}
 }
 
-// normalizePadded returns the audio padded or truncated to exactly nSamples and
+// normalizePadded returns the audio padded or truncated to exactly Samples and
 // normalized to zero mean and unit variance.
 //
 // The normalization is applied at float32, the width the waveform is carried at,
@@ -167,24 +172,24 @@ func buildMelFilterbank() {
 // accumulated at float64 so a long buffer does not lose the accuracy a pairwise
 // summation would have kept.
 func normalizePadded(audio []float32) []float64 {
-	src := make([]float32, nSamples)
-	copy(src, audio[:min(len(audio), nSamples)])
+	src := make([]float32, Samples)
+	copy(src, audio[:min(len(audio), Samples)])
 
 	var sum float64
 	for _, v := range src {
 		sum += float64(v)
 	}
-	mean := float32(sum / float64(nSamples))
+	mean := float32(sum / float64(Samples))
 
 	var sumSq float64
 	for _, v := range src {
 		d := float64(v - mean)
 		sumSq += d * d
 	}
-	variance := float32(sumSq / float64(nSamples))
+	variance := float32(sumSq / float64(Samples))
 	std := float32(math.Sqrt(float64(variance + normVarEps)))
 
-	x := make([]float64, nSamples)
+	x := make([]float64, Samples)
 	for i, v := range src {
 		x[i] = float64((v - mean) / std)
 	}
@@ -236,13 +241,13 @@ func (ws *featureWorkspace) framePower(padded []float64, start int, power *[numF
 }
 
 // frameLogMel computes the log10 mel spectrum of the frame starting at the
-// given sample offset in the reflect-padded signal, writing nMels values into
+// given sample offset in the reflect-padded signal, writing Mels values into
 // dst.
 func (ws *featureWorkspace) frameLogMel(padded []float64, start int, dst []float64) {
 	var power [numFreqs]float64
 	ws.framePower(padded, start, &power)
 
-	for m := range nMels {
+	for m := range Mels {
 		var sum float64
 		filt := &melFilters[m]
 		for b := melLo[m]; b <= melHi[m]; b++ {
@@ -255,11 +260,11 @@ func (ws *featureWorkspace) frameLogMel(padded []float64, start int, dst []float
 	}
 }
 
-// computeLogMel computes Whisper-style log-mel features for the audio, returning
-// an [nMels*nFrames] row-major (mel-major) slice ready as the model's
+// Features computes Whisper-style log-mel features for the audio, returning
+// an [Mels*Frames] row-major (mel-major) slice ready as the model's
 // [1, 80, 800] input. The audio is float32 PCM normalized to [-1,1] at 16 kHz;
 // it is zero-padded or truncated to 8 seconds internally.
-func computeLogMel(audio []float32) []float32 {
+func Features(audio []float32) []float32 {
 	initFeatures()
 
 	x := normalizePadded(audio)
@@ -268,16 +273,16 @@ func computeLogMel(audio []float32) []float32 {
 	ws, _ := workspacePool.Get().(*featureWorkspace)
 	defer workspacePool.Put(ws)
 
-	mels := make([]float64, nMels*nFrames)
-	logMel := make([]float64, nMels)
+	mels := make([]float64, Mels*Frames)
+	logMel := make([]float64, Mels)
 	maxLog := math.Inf(-1)
 
 	// One extra frame is computed then dropped, matching the reference; only the
-	// first nFrames are kept.
-	for f := range nFrames {
-		ws.frameLogMel(padded, f*hopLength, logMel)
-		for m := range nMels {
-			mels[m*nFrames+f] = logMel[m]
+	// first Frames are kept.
+	for f := range Frames {
+		ws.frameLogMel(padded, f*Hop, logMel)
+		for m := range Mels {
+			mels[m*Frames+f] = logMel[m]
 			if logMel[m] > maxLog {
 				maxLog = logMel[m]
 			}
@@ -286,7 +291,7 @@ func computeLogMel(audio []float32) []float32 {
 
 	// Dynamic-range clamp and scale: max(v, max-8); (v+4)/4.
 	floor := maxLog - 8.0
-	out := make([]float32, nMels*nFrames)
+	out := make([]float32, Mels*Frames)
 	for i, v := range mels {
 		if v < floor {
 			v = floor

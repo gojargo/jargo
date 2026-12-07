@@ -1,4 +1,4 @@
-package turn
+package logmel
 
 import (
 	"math"
@@ -21,7 +21,7 @@ func refAudio() []float32 {
 }
 
 func at(features []float32, mel, frame int) float32 {
-	return features[mel*nFrames+frame]
+	return features[mel*Frames+frame]
 }
 
 // TestComputeLogMel checks the feature extraction against values produced by
@@ -33,10 +33,10 @@ func at(features []float32, mel, frame int) float32 {
 // across its threshold.
 func TestComputeLogMel(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		features := computeLogMel(refAudio())
+		features := Features(refAudio())
 
-		if len(features) != nMels*nFrames {
-			t.Fatalf("len(features) = %d, want %d", len(features), nMels*nFrames)
+		if len(features) != Mels*Frames {
+			t.Fatalf("len(features) = %d, want %d", len(features), Mels*Frames)
 		}
 
 		const tol = 1e-6

@@ -4,6 +4,8 @@ import (
 	"math"
 	"testing"
 	"testing/synctest"
+
+	"github.com/gojargo/jargo/internal/logmel"
 )
 
 // sine builds secs seconds of a tone at freq Hz, sampled at rate.
@@ -73,7 +75,7 @@ func TestResampleToModelRateKeepsSpeechBandContent(t *testing.T) {
 		// The output runs at a third of the input rate, short by the converter's
 		// filter delay. How long that delay is depends on the converter, so the
 		// tolerance is generous: what matters is the rate, not the last few samples.
-		want := len(within) * melSR / inRate
+		want := len(within) * logmel.SampleRate / inRate
 		if diff := len(got) - want; diff > want/20 || diff < -want/20 {
 			t.Errorf("resampled to %d samples, want about %d", len(got), want)
 		}
@@ -84,9 +86,9 @@ func TestResampleToModelRateKeepsSpeechBandContent(t *testing.T) {
 // model's rate is handed on untouched, so the common path costs nothing.
 func TestResampleToModelRatePassesThroughModelRate(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		in := sine(1000, melSR, 0.1)
+		in := sine(1000, logmel.SampleRate, 0.1)
 
-		for _, rate := range []int{melSR, 0} {
+		for _, rate := range []int{logmel.SampleRate, 0} {
 			got, err := resampleToModelRate(in, rate)
 			if err != nil {
 				t.Fatalf("resampleToModelRate at %d: %v", rate, err)
