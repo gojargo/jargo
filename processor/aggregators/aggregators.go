@@ -236,7 +236,9 @@ type VADConfig struct {
 	// defaults do. It stops running when a service recommends strategies that
 	// don't, such as a realtime LLM service or an STT service with its own turn
 	// detection. Silero supports 8000 and 16000 Hz input; at other rates no
-	// default analyzer runs. An analyzer given here always runs.
+	// default analyzer runs. An analyzer given here always runs, at the
+	// pipeline's input rate, and setup fails when it does not support that
+	// rate.
 	Analyzer vad.Analyzer
 	// AudioIdleTimeout is how long to wait, with the user speaking and no audio
 	// arriving at all, before taking the speech to have stopped. It covers the

@@ -33,10 +33,7 @@ type mockAnalyzer struct {
 	// accept is the only rate the detector will take, standing in for one whose
 	// model runs at fixed rates. 0 takes whatever it is given.
 	accept int
-	// analyzed is how many bytes of audio have reached the detector in total, so
-	// a test can tell resampled audio from audio passed straight through. It is
-	// a total rather than the last chunk because a resampler holds a filter
-	// length back between calls, so only the total tracks the rate ratio.
+	// analyzed is how many bytes of audio have reached the detector in total.
 	analyzed int
 }
 
@@ -385,34 +382,29 @@ func TestControllerAdoptsNewParams(t *testing.T) {
 	}
 }
 
-// TestControllerFallsBackWhenTheDetectorRejectsTheRate covers a detector that
-// only runs at fixed rates. The input rate is preferred, since matching it needs
-// no resampling, but a detector that will not take it has to be given one it
-// will rather than left unconfigured.
-func TestControllerFallsBackWhenTheDetectorRejectsTheRate(t *testing.T) {
+// TestControllerSetsTheDetectorToTheInputRate covers setup: the detector is
+// told the pipeline's input rate before any audio arrives.
+func TestControllerSetsTheDetectorToTheInputRate(t *testing.T) {
 	a := newMockAnalyzer()
-	a.accept = 16000
 	r := newRecorder()
 
 	c := controller.New(a, r.handlers(), controller.Config{})
 	t.Cleanup(c.Cleanup)
 
-	if err := c.Setup(processor.Setup{AudioInSampleRate: 44100}); err != nil {
+	if err := c.Setup(processor.Setup{AudioInSampleRate: 8000}); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	want := []int{44100, 16000}
-	if len(a.rates) != len(want) || a.rates[0] != want[0] || a.rates[1] != want[1] {
-		t.Errorf("the detector was set to %v, want %v: the input rate first, then the fallback", a.rates, want)
+	if len(a.rates) != 1 || a.rates[0] != 8000 {
+		t.Errorf("the detector was set to %v, want [8000]", a.rates)
 	}
 }
 
-// TestControllerResamplesToTheDetectorRate covers the audio path that follows
-// from that fallback: once the detector is running at a rate the input does not
-// match, every chunk has to be converted before it is analyzed, or the detector
-// hears an utterance at the wrong speed.
-func TestControllerResamplesToTheDetectorRate(t *testing.T) {
+// TestControllerSetupFailsWhenTheDetectorRejectsTheRate covers a detector that
+// only runs at fixed rates: an input rate it does not take fails the setup
+// rather than being worked around.
+func TestControllerSetupFailsWhenTheDetectorRejectsTheRate(t *testing.T) {
 	a := newMockAnalyzer()
 	a.accept = 16000
 	r := newRecorder()
@@ -420,34 +412,37 @@ func TestControllerResamplesToTheDetectorRate(t *testing.T) {
 	c := controller.New(a, r.handlers(), controller.Config{})
 	t.Cleanup(c.Cleanup)
 
-	if err := c.Setup(processor.Setup{AudioInSampleRate: 48000}); err != nil {
+	if err := c.Setup(processor.Setup{AudioInSampleRate: 48000}); !errors.Is(err, errRateUnsupported) {
+		t.Fatalf("setup err = %v, want %v", err, errRateUnsupported)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.rates) != 1 || a.rates[0] != 48000 {
+		t.Errorf("the detector was set to %v, want [48000] and no other rate", a.rates)
+	}
+}
+
+// TestControllerAnalyzesTheAudioAsItArrives covers the audio path: every chunk
+// reaches the detector unchanged.
+func TestControllerAnalyzesTheAudioAsItArrives(t *testing.T) {
+	a := newMockAnalyzer()
+	r := newRecorder()
+
+	c := controller.New(a, r.handlers(), controller.Config{})
+	t.Cleanup(c.Cleanup)
+
+	if err := c.Setup(processor.Setup{AudioInSampleRate: 16000}); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
-	c.Start(context.Background())
-
-	// Three times the detector's rate in, so a third of the bytes out. Fed as a
-	// stream of chunks rather than one: a resampler holds a filter length of
-	// audio back for the audio it expects to follow, so the ratio only shows
-	// over a stream, which is what a detector is given anyway.
-	const (
-		chunkBytes = 4800 // 50ms at 48kHz
-		chunks     = 20
-	)
-	sent := 0
-	for range chunks {
-		chunk := frames.NewInputAudioRawFrame(make([]byte, chunkBytes), 48000, 1)
-		if err := c.ProcessFrame(context.Background(), chunk); err != nil {
-			t.Fatalf("process audio: %v", err)
-		}
-		sent += len(chunk.Audio)
+	chunk := audioChunk()
+	if err := c.ProcessFrame(context.Background(), chunk); err != nil {
+		t.Fatalf("process audio: %v", err)
 	}
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	want := sent / 3
-	if a.analyzed < want*9/10 || a.analyzed > want*11/10 {
-		t.Errorf("the detector was handed %d bytes of %d sent, want about %d: "+
-			"the audio should be converted down to its own rate", a.analyzed, sent, want)
+	if a.analyzed != len(chunk.Audio) {
+		t.Errorf("the detector was handed %d bytes, want the %d sent", a.analyzed, len(chunk.Audio))
 	}
 }
 

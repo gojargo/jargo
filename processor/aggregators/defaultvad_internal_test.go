@@ -1,6 +1,7 @@
 package aggregators
 
 import (
+	"context"
 	"testing"
 	"testing/synctest"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/pipeline/pipelinetest"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/turns"
 )
 
@@ -60,6 +62,18 @@ func TestUsersAnalyzerKept(t *testing.T) {
 	u := New(frames.NewLLMContext(""), WithVAD(VADConfig{Analyzer: analyzer})).User()
 	if u.vad == nil || u.vad.Analyzer() != vad.Analyzer(analyzer) {
 		t.Error("the application's analyzer is not the one the controller runs")
+	}
+}
+
+func TestUsersAnalyzerAtASampleRateItDoesNotSupportFailsSetup(t *testing.T) {
+	analyzer, err := vad.NewSilero()
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := New(frames.NewLLMContext(""), WithVAD(VADConfig{Analyzer: analyzer})).User()
+	t.Cleanup(func() { _ = u.Cleanup(context.Background()) })
+	if err := u.Setup(context.Background(), processor.Setup{AudioInSampleRate: 24000}); err == nil {
+		t.Error("setup succeeded at 24000 Hz with a Silero analyzer")
 	}
 }
 

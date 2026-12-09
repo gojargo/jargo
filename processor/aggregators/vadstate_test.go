@@ -114,7 +114,7 @@ type energyVAD struct{ *vad.Base }
 
 func newEnergyVAD(stopSecs float64) *energyVAD {
 	// MinVolume is off, so the frame's energy alone drives detection.
-	return &energyVAD{Base: vad.NewBase(energyScorer{},
+	return &energyVAD{Base: vad.NewBase(energyScorer{}, 0,
 		vad.Params{Confidence: 0.7, StartSecs: 0.1, StopSecs: stopSecs, MinVolume: 0})}
 }
 

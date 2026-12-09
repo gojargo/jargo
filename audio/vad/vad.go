@@ -138,14 +138,17 @@ type Base struct {
 	self   Scorer
 	params Params
 
-	sampleRate    int
-	frameNumBytes int
-	startFrames   int
-	stopFrames    int
-	startingCount int
-	stoppingCount int
-	state         State
-	buf           []byte
+	// initSampleRate is the rate the analyzer was built for, which SetSampleRate
+	// keeps in place of the rate it is given. Zero means none.
+	initSampleRate int
+	sampleRate     int
+	frameNumBytes  int
+	startFrames    int
+	stopFrames     int
+	startingCount  int
+	stoppingCount  int
+	state          State
+	buf            []byte
 	// volume measures the stream over a rolling window, which is what loudness
 	// needs: a gating block is far longer than one analysis frame, so a frame
 	// measured on its own is not a loudness reading at all.
@@ -160,8 +163,12 @@ type Base struct {
 
 // NewBase builds the detection logic for an analyzer that scores frames with
 // scorer, usually the analyzer embedding it.
-func NewBase(scorer Scorer, params Params) *Base {
-	return &Base{self: scorer, params: params, state: StateQuiet}
+//
+// sampleRate is the rate of the audio the analyzer will be fed. Leave it zero
+// to take the rate from SetSampleRate, which is what a pipeline calls at setup
+// with its input rate. A nonzero rate is kept whatever SetSampleRate is given.
+func NewBase(scorer Scorer, sampleRate int, params Params) *Base {
+	return &Base{self: scorer, initSampleRate: sampleRate, params: params, state: StateQuiet}
 }
 
 // vadBase seals Analyzer: a type is an analyzer by embedding Base.
@@ -189,10 +196,12 @@ func (m *Base) SetParams(params Params) {
 }
 
 // SetSampleRate sets the stream sample rate, recomputes the frame size and the
-// start and stop frame counts, and resets the detection state. An analyzer that
-// supports only some rates validates the rate in its own SetSampleRate and then
-// calls this one.
+// start and stop frame counts, and resets the detection state. An analyzer built
+// with a sample rate (see NewBase) keeps that one, and sampleRate is ignored. An
+// analyzer that supports only some rates validates the rate in its own
+// SetSampleRate and then calls this one.
 func (m *Base) SetSampleRate(sampleRate int) error {
+	sampleRate = m.effectiveSampleRate(sampleRate)
 	if sampleRate <= 0 {
 		return fmt.Errorf("%w: got %d", errInvalidSampleRate, sampleRate)
 	}
@@ -204,6 +213,15 @@ func (m *Base) SetSampleRate(sampleRate int) error {
 	m.stopFrames = int(math.Round(m.params.StopSecs / framesPerSec))
 	m.resetDetection()
 	return nil
+}
+
+// effectiveSampleRate is the rate SetSampleRate applies when given sampleRate:
+// the one the analyzer was built for, if any.
+func (m *Base) effectiveSampleRate(sampleRate int) int {
+	if m.initSampleRate != 0 {
+		return m.initSampleRate
+	}
+	return sampleRate
 }
 
 // resetDetection returns the decision to its starting point without touching the

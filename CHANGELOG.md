@@ -33,6 +33,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `VADStart`, `TurnAnalyzerStop` and `SpeechTimeoutStop`), and
   `turns.UserTurnStrategies.RequiresVAD` for a whole set.
 - `controller.Controller.Analyzer` returns the detector a VAD controller runs.
+- **A VAD analyzer can be built for a fixed sample rate.** `vad.WithSampleRate`
+  builds a `vad.Silero` for 8000 or 16000 Hz input, and `SetSampleRate` then
+  keeps that rate whatever it is given; it still returns an error for a rate
+  Silero does not support.
 - **A serializer can tell a text message from a binary one.** A
   `wsserver.Serializer` that also implements `wsserver.MessageDeserializer` is
   handed each inbound message as a `wsserver.Message`, whose `Binary` says how
@@ -79,6 +83,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking: a VAD at an input rate its analyzer does not support now fails
+  setup.** The VAD controller (`audio/vad/controller`, run by
+  `vadproc.Processor` and by the user aggregator) sets the analyzer to the
+  pipeline's input rate and returns its error, so the processor's setup fails;
+  it no longer falls back to 16 kHz and resamples the incoming audio. Silero
+  supports only 8000 and 16000 Hz, so a pipeline running a Silero VAD (with
+  `aggregators.WithVAD` or `vadproc.New`) must run its input at one of them:
+  set `AudioInSampleRate` to 16000 (or 8000) in both the transport params and
+  the `pipeline.Params`, and the input transport resamples the audio it
+  receives to that rate. The user aggregator's default VAD is unchanged: at an
+  unsupported rate it is not created and a warning says so.
+- **Breaking: `vad.NewBase` takes the analyzer's sample rate** as its second
+  argument, `NewBase(scorer, sampleRate, params)`. Pass 0 to take the rate
+  from `SetSampleRate`, as before; a nonzero rate is kept whatever
+  `SetSampleRate` is given.
 - **A `vadproc.Processor` in front of a user aggregator whose strategies need
   VAD now means two detectors.** The aggregator runs its default VAD on the same
   audio. Drop the `vadproc.Processor` and let the aggregator detect speech, or
