@@ -116,19 +116,49 @@ func TestRTVIMessageRoundtrip(t *testing.T) {
 	}
 }
 
-// TestPTSSurvivesTheRoundtrip covers the one piece of frame identity the wire
-// carries back: a presentation timestamp describes the audio, so a client that
-// sends one has it honored.
-func TestPTSSurvivesTheRoundtrip(t *testing.T) {
+func TestAudioTimestampSerialization(t *testing.T) {
 	t.Parallel()
-	in := frames.NewOutputAudioRawFrame([]byte{1, 2, 3, 4}, 16000, 1)
-	in.SetPTS(1234)
+	for _, pts := range []*int64{nil, new(int64(0)), new(int64(123456789))} {
+		f := frames.NewOutputAudioRawFrame([]byte{0, 0}, 16000, 1)
+		if pts != nil {
+			f.SetPTS(*pts)
+		}
 
-	got := roundtrip(t, protobuf.New(), in)
+		msg, err := protobuf.New().Serialize(f)
+		if err != nil {
+			t.Fatalf("Serialize: %v", err)
+		}
+		var wire framepb.Frame
+		if err := proto.Unmarshal(msg.Data, &wire); err != nil {
+			t.Fatalf("Unmarshal: %v", err)
+		}
 
-	pts, ok := got.Base().PTS()
-	if !ok || pts != 1234 {
-		t.Errorf("PTS = %d, %v; want 1234, true", pts, ok)
+		got := wire.GetAudio().Pts
+		if (got != nil) != (pts != nil) {
+			t.Errorf("pts %v: wire has pts = %v, want %v", pts, got != nil, pts != nil)
+			continue
+		}
+		if pts != nil && int64(*got) != *pts { //nolint:gosec // the values are small
+			t.Errorf("wire pts = %d, want %d", *got, *pts)
+		}
+	}
+}
+
+func TestAudioTimestampDeserialization(t *testing.T) {
+	t.Parallel()
+	for _, pts := range []*uint64{nil, new(uint64(0)), new(uint64(123456789))} {
+		got := decode(t, &framepb.Frame{Frame: &framepb.Frame_Audio{Audio: &framepb.AudioRawFrame{
+			Audio: []byte{0, 0}, SampleRate: 16000, NumChannels: 1, Pts: pts,
+		}}})
+
+		gotPTS, ok := got.Base().PTS()
+		if ok != (pts != nil) {
+			t.Errorf("pts %v: frame has pts = %v, want %v", pts, ok, pts != nil)
+			continue
+		}
+		if pts != nil && uint64(gotPTS) != *pts { //nolint:gosec // the values are small
+			t.Errorf("frame pts = %d, want %d", gotPTS, *pts)
+		}
 	}
 }
 
