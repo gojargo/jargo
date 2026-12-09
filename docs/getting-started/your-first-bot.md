@@ -18,7 +18,7 @@ variables are read by the library; that is your app's job.
 ```go
 key := os.Getenv("OPENAI_API_KEY")
 
-stt := chat.NewSTT(chat.STTConfig{APIKey: key, SampleRate: opus.SampleRate})
+stt := chat.NewSTT(chat.STTConfig{APIKey: key, SampleRate: 16000})
 llm := chat.NewLLM(chat.LLMConfig{APIKey: key})
 tts := realtime.NewTTS(realtime.TTSConfig{APIKey: key})
 ```
@@ -31,7 +31,7 @@ all just processors behind a small interface. See
 
 ```go
 params := transport.DefaultParams()
-params.AudioInSampleRate = opus.SampleRate
+params.AudioInSampleRate = 16000
 params.AudioOutSampleRate = opus.SampleRate
 
 t := rtc.NewTransport(conn, params)
@@ -39,7 +39,8 @@ t := rtc.NewTransport(conn, params)
 
 `t.Input()` and `t.Output()` are the processors that sit at the head and tail of
 the pipeline. `conn` is a `*rtc.Connection` you have already answered a WebRTC
-offer on.
+offer on. The input transport resamples the 48 kHz the Opus codec decodes to
+16 kHz, a rate the voice activity detector supports.
 
 ## 3. The conversation context
 
@@ -60,28 +61,16 @@ how the conversation accumulates across turns. See
 
 It is the difference between a demo and something usable: the bot waits for
 the user to really finish, and the user can interrupt it. The turn strategies run
-inside the user aggregator; give them a voice activity detector and the Smart
-Turn model:
+inside the user aggregator, and its defaults are the ones you want: a Silero
+voice activity detector starts the turn and the Smart Turn model ends it.
 
 ```go
-vd, _ := vad.NewSilero()
-tr, _ := turn.NewSmartTurnV3()
-
-vadProc := vadproc.New(vadproc.Config{VAD: vd})
-agg := aggregators.New(convo, aggregators.WithTurns(turns.Config{
-    Strategies: turns.UserTurnStrategies{
-        Start: turns.DefaultStartStrategies(),
-        Stop: []turns.StopStrategy{
-            turns.NewTurnAnalyzerStop(turns.TurnAnalyzerConfig{Analyzer: tr}),
-        },
-    },
-}))
+agg := aggregators.New(convo)
 ```
 
-Both models need the ONNX Runtime, and both constructors return an error without
-it. Left unconfigured, the aggregator builds these same default strategies
-itself, so a pipeline without the runtime fails to start and says why; see
-**[Turn-taking](../guides/turn-taking.md)** for running without a model.
+Both models need the ONNX Runtime. Without it the pipeline fails to start and
+says why; see **[Turn-taking](../guides/turn-taking.md)** for running without the
+Smart Turn model.
 
 ## 5. Assemble
 
@@ -90,16 +79,15 @@ Order matters. This is the reference wiring:
 ```go
 task := pipeline.NewWorker(pipeline.New(
     t.Input(),          // audio in
-    vadProc,            // is the user speaking?
     stt,                // audio → text
-    agg.User(),         // has the user finished? text → context, triggers the LLM
+    agg.User(),         // is the user speaking, and have they finished? text → context, triggers the LLM
     llm,                // context → response tokens
     tts,                // tokens → audio
     t.Output(),         // audio out
     agg.Assistant(),    // record what was actually said
 ), pipeline.WorkerConfig{
 	Params: pipeline.Params{
-	    AudioInSampleRate:  opus.SampleRate,
+	    AudioInSampleRate:  16000,
 	    AudioOutSampleRate: opus.SampleRate,
 	    EnableMetrics:      true,
 	    EnableUsageMetrics: true,

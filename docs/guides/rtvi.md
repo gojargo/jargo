@@ -23,8 +23,7 @@ at the far end:
 
 ```go
 task := pipeline.NewWorker(pipeline.New(
-    t.Input(), vadProc, stt, turnsProc,
-    agg.User(), llm, tts,
+    t.Input(), stt, agg.User(), llm, tts,
     t.Output(), agg.Assistant(),
 ), pipeline.WorkerConfig{})
 task.RTVI() // the processor the worker added

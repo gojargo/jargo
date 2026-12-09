@@ -160,8 +160,7 @@ on a phone call:
 
 ```go
 pipeline.New(
-    t.Input(), vadProc, stt, turnsProc,
-    agg.User(), llm, tts, t.Output(), agg.Assistant(),
+    t.Input(), stt, agg.User(), llm, tts, t.Output(), agg.Assistant(),
 )
 ```
 
@@ -170,17 +169,16 @@ See [`examples/twiliobot`](../../examples/twiliobot) for the complete server.
 ## The idle watchdog
 
 Phone calls need this more than browser sessions do: a caller who wanders off
-leaves the line open and the meter running. Configure it on the turn processor:
+leaves the line open and the meter running. Configure it on the user aggregator:
 
 ```go
-turnsProc := turns.NewUserTurnProcessor(turns.Config{
-    Strategies:  strategies,
+agg := aggregators.New(convo, aggregators.WithTurns(turns.Config{
     IdleTimeout: 10 * time.Second,
     OnIdle: func(ctx context.Context, c *turns.UserIdleController) error {
         return c.Push(ctx, frames.NewTTSSpeakFrame("Are you still there?"),
             processor.Downstream)
     },
-})
+}))
 ```
 
 `OnIdle` fires each time the timeout elapses, so escalate and eventually hang up

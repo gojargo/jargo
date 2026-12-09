@@ -162,9 +162,10 @@ it rather than landing mid-sentence.
 
 ## VAD and turn detection
 
-`audio/vad` (Silero) and `audio/turn` (Smart Turn v3) are the analyzers;
-`processor/vadproc` and `processor/turns` are the processors that run them. Both
-models are embedded in the binary and need only the ONNX Runtime at run time.
+`audio/vad` (Silero) and `audio/turn` (Smart Turn v3) are the analyzers. The
+user aggregator runs both by default; `processor/vadproc` runs the VAD on its own
+where a shared `turns.Processor` decides the turns. Both models are embedded in
+the binary and need only the ONNX Runtime at run time.
 
 See **[Turn-taking](turn-taking.md)**.
 

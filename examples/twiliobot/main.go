@@ -24,14 +24,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gojargo/jargo/audio/turn"
-	"github.com/gojargo/jargo/audio/vad"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
-	"github.com/gojargo/jargo/processor/vadproc"
 	"github.com/gojargo/jargo/provider/anthropic"
 	"github.com/gojargo/jargo/provider/deepgram"
 	"github.com/gojargo/jargo/provider/elevenlabs"
@@ -122,20 +119,11 @@ func runBot(t *wsserver.Transport, v *viper.Viper) {
 	})
 
 	convo := frames.NewLLMContext(systemPrompt)
-	vadProc, turnsCfg := newTurnStack(v)
-
-	procs := []processor.Processor{t.Input()}
-	if vadProc != nil {
-		procs = append(procs, vadProc)
-	}
-	procs = append(procs, stt)
-	var aggOpts []aggregators.Option
-	if turnsCfg != nil {
-		// The turn strategies run inside the user aggregator, so a turn that
-		// ends on a transcript ends with that transcript in the message.
-		aggOpts = append(aggOpts, aggregators.WithTurns(*turnsCfg))
-	}
-	agg := aggregators.New(convo, aggOpts...)
+	// The user aggregator takes the turns: its default strategies start a turn on
+	// the Silero VAD it runs and end it with the Smart Turn v3 model. Both need
+	// the ONNX runtime (set JARGO_ONNXRUNTIME_LIB).
+	agg := aggregators.New(convo, aggregators.WithTurns(idleConfig(v)))
+	procs := []processor.Processor{t.Input(), stt}
 	procs = append(procs,
 		agg.User(),
 		llm,
@@ -167,27 +155,11 @@ func runBot(t *wsserver.Transport, v *viper.Viper) {
 	slog.Info("twiliobot pipeline stopped")
 }
 
-// newTurnStack builds the turn-taking stack: a Silero VAD processor and a
-// UserTurnProcessor (Smart Turn v3 stop) with an idle watchdog. The idle
-// callback re-engages a quiet caller and, after idle_max_retries unanswered
+// idleConfig keeps the default turn strategies and adds an idle watchdog. The
+// idle callback re-engages a quiet caller and, after idle_max_retries unanswered
 // nudges, ends the call (which auto-hangs-up via the Twilio serializer); both
-// the nudge and the EndFrame go downstream toward the TTS and output. When the
-// ONNX runtime or models are unavailable it returns nil, nil and the bot falls
-// back to STT endpointing without turn taking or idle.
-func newTurnStack(v *viper.Viper) (*vadproc.Processor, *turns.Config) {
-	vd, err := vad.NewSilero()
-	if err != nil {
-		slog.Warn("turn taking disabled: Silero VAD unavailable (set JARGO_ONNXRUNTIME_LIB)", "err", err)
-		return nil, nil
-	}
-	tr, err := turn.NewSmartTurnV3()
-	if err != nil {
-		slog.Warn("turn taking disabled: Smart Turn unavailable", "err", err)
-		_ = vd.Close()
-		return nil, nil
-	}
-	slog.Info("turn taking enabled (Silero VAD + Smart Turn v3)")
-
+// the nudge and the EndFrame go downstream toward the TTS and output.
+func idleConfig(v *viper.Viper) turns.Config {
 	maxRetries := v.GetInt("idle_max_retries")
 	timeoutSecs := v.GetInt("idle_timeout_secs")
 	if timeoutSecs <= 0 {
@@ -195,12 +167,7 @@ func newTurnStack(v *viper.Viper) (*vadproc.Processor, *turns.Config) {
 	}
 	var retries atomic.Int64
 
-	vp := vadproc.New(vadproc.Config{VAD: vd})
-	tp := &turns.Config{
-		Strategies: turns.UserTurnStrategies{
-			Start: turns.DefaultStartStrategies(),
-			Stop:  []turns.StopStrategy{turns.NewTurnAnalyzerStop(turns.TurnAnalyzerConfig{Analyzer: tr})},
-		},
+	return turns.Config{
 		IdleTimeout: time.Duration(timeoutSecs) * time.Second,
 		OnIdle: func(ctx context.Context, c *turns.UserIdleController) error {
 			n := int(retries.Add(1))
@@ -212,5 +179,4 @@ func newTurnStack(v *viper.Viper) (*vadproc.Processor, *turns.Config) {
 			return c.Push(ctx, frames.NewTTSSpeakFrame("Are you still there?"), processor.Downstream)
 		},
 	}
-	return vp, tp
 }
