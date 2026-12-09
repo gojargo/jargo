@@ -125,9 +125,7 @@ func (*Serializer) Deserialize(data []byte) (frames.Frame, error) {
 		t := f.Transcription
 		return withWireID(frames.NewTranscriptionFrame(t.GetText(), t.GetUserId(), t.GetTimestamp()), t.GetId()), nil
 	case *framepb.Frame_Message:
-		// The pipeline's RTVI processor parses and routes it, so it travels as
-		// the bytes it arrived in.
-		return frames.NewInputTransportMessageFrame([]byte(f.Message.GetData())), nil
+		return inputMessage(f.Message), nil
 	case *framepb.Frame_Interruption:
 		return withWireID(frames.NewInterruptionFrame(), f.Interruption.GetId()), nil
 	default:
@@ -144,6 +142,21 @@ func withWireID[F frames.Frame](f F, id uint64) F {
 		st.ID = id
 		f.Base().SetState(st)
 	}
+	return f
+}
+
+// inputMessage decodes an application message, which travels as JSON. A
+// message whose data is not JSON is logged and yields no frame. One that is
+// keeps the bytes it arrived in, for the pipeline's RTVI processor to route.
+func inputMessage(m *framepb.MessageFrame) frames.Frame {
+	data := []byte(m.GetData())
+	var msg any
+	if err := json.Unmarshal(data, &msg); err != nil {
+		slog.Error("protobuf: error parsing MessageFrame data", "err", err)
+		return nil
+	}
+	f := frames.NewInputTransportMessageFrame(data)
+	slog.Debug("protobuf: transport message", "frame", f)
 	return f
 }
 

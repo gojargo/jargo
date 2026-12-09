@@ -219,3 +219,30 @@ func TestAZeroWireIDLeavesTheFrameItsOwn(t *testing.T) {
 		t.Error("ID = 0, want the frame's own id")
 	}
 }
+
+func TestAMessageWhoseDataIsNotJSONDecodesToNothing(t *testing.T) {
+	t.Parallel()
+	s := protobuf.New()
+	for _, data := range []string{"", "not json", `{"label":`} {
+		wire, err := proto.Marshal(&framepb.Frame{Frame: &framepb.Frame_Message{Message: &framepb.MessageFrame{Data: data}}})
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		if f, err := s.Deserialize(wire); f != nil || err != nil {
+			t.Errorf("Deserialize(%q) = %v, %v; want nothing", data, f, err)
+		}
+	}
+}
+
+func TestAMessageKeepsTheJSONItArrivedIn(t *testing.T) {
+	t.Parallel()
+	const data = `{"label": "rtvi-ai", "type": "client-ready"}`
+	got := decode(t, &framepb.Frame{Frame: &framepb.Frame_Message{Message: &framepb.MessageFrame{Data: data}}})
+	mf, ok := got.(*frames.InputTransportMessageFrame)
+	if !ok {
+		t.Fatalf("Deserialize returned %T, want *frames.InputTransportMessageFrame", got)
+	}
+	if string(mf.Message) != data {
+		t.Errorf("Message = %q, want %q", mf.Message, data)
+	}
+}

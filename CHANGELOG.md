@@ -189,6 +189,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A frame the protobuf serializer reads keeps the id it carried on the
   wire**, for text, audio, transcription and interruption frames. It was given
   a new one. A wire id of zero still leaves the frame its own.
+- **The protobuf serializer drops a message frame whose data is not JSON**,
+  logging it at error level, instead of passing it on to the pipeline as an
+  `InputTransportMessageFrame`.
 
 ### Deprecated
 
