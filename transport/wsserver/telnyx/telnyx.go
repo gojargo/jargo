@@ -19,6 +19,7 @@ import (
 
 	"github.com/gojargo/jargo/audio/g711"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/jsonmsg"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport/wsserver"
@@ -229,12 +230,12 @@ func (s *Serializer) Deserialize(data []byte) (frames.Frame, error) {
 
 // deserializeMedia converts a media event to the audio it carries.
 func (s *Serializer) deserializeMedia(message map[string]any) (frames.Frame, error) {
-	media, err := object(message, "media")
+	media, err := jsonmsg.Object(message, "media", ErrMalformedMessage)
 	if err != nil {
 		return nil, err
 	}
 	payloadBase64 := media["payload"]
-	if !truthy(payloadBase64) {
+	if !jsonmsg.Truthy(payloadBase64) {
 		return nil, nil //nolint:nilnil // no audio to carry
 	}
 	encoded, ok := payloadBase64.(string)
@@ -269,7 +270,7 @@ func (s *Serializer) deserializeMedia(message map[string]any) (frames.Frame, err
 // on the keypad is a keypress: anything else the provider sends is dropped
 // rather than typed into the conversation.
 func deserializeDTMF(message map[string]any) (frames.Frame, error) {
-	dtmf, err := object(message, "dtmf")
+	dtmf, err := jsonmsg.Object(message, "dtmf", ErrMalformedMessage)
 	if err != nil {
 		return nil, err
 	}
@@ -279,41 +280,6 @@ func deserializeDTMF(message map[string]any) (frames.Frame, error) {
 		return nil, nil //nolint:nilnil // not a keypress
 	}
 	return frames.NewInputDTMFFrame(key), nil
-}
-
-// object returns the object a message holds under key, or an empty one when it
-// holds nothing there. It fails when the key holds anything but an object.
-func object(message map[string]any, key string) (map[string]any, error) {
-	v, present := message[key]
-	if !present {
-		return map[string]any{}, nil
-	}
-	o, ok := v.(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("%w: %q is a %T, not an object", ErrMalformedMessage, key, v)
-	}
-	return o, nil
-}
-
-// truthy reports whether a JSON value is anything but null, false, zero or
-// empty.
-func truthy(v any) bool {
-	switch x := v.(type) {
-	case nil:
-		return false
-	case bool:
-		return x
-	case float64:
-		return x != 0
-	case string:
-		return x != ""
-	case []any:
-		return len(x) > 0
-	case map[string]any:
-		return len(x) > 0
-	default:
-		return true
-	}
 }
 
 func (s *Serializer) media(a *frames.AudioRawData) (wsserver.Message, error) {
