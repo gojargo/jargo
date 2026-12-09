@@ -25,15 +25,11 @@ import (
 	"os"
 
 	"github.com/gojargo/jargo/audio/opus"
-	"github.com/gojargo/jargo/audio/turn"
-	"github.com/gojargo/jargo/audio/vad"
 	"github.com/gojargo/jargo/flows"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
-	"github.com/gojargo/jargo/processor/turns"
-	"github.com/gojargo/jargo/processor/vadproc"
 	"github.com/gojargo/jargo/provider/anthropic"
 	"github.com/gojargo/jargo/provider/deepgram"
 	"github.com/gojargo/jargo/provider/elevenlabs"
@@ -42,6 +38,11 @@ import (
 	"github.com/gojargo/jargo/workers"
 	"github.com/pion/webrtc/v4"
 )
+
+// inSampleRate is the rate the transport resamples the 48 kHz the Opus codec
+// decodes to, before the audio enters the pipeline: one the Silero VAD the user
+// aggregator runs supports.
+const inSampleRate = 16000
 
 func main() {
 	http.HandleFunc("/offer", withCORS(handleOffer))
@@ -80,36 +81,27 @@ func handleOffer(w http.ResponseWriter, r *http.Request) {
 func runBot(conn *rtc.Connection) {
 	defer func() { _ = conn.Close() }()
 
-	stt := deepgram.NewSTT(deepgram.Config{APIKey: os.Getenv("DEEPGRAM_API_KEY"), SampleRate: opus.SampleRate})
+	stt := deepgram.NewSTT(deepgram.Config{APIKey: os.Getenv("DEEPGRAM_API_KEY"), SampleRate: inSampleRate})
 	llmSvc := anthropic.NewLLM(anthropic.Config{APIKey: os.Getenv("ANTHROPIC_API_KEY")})
 	tts := elevenlabs.NewTTS(elevenlabs.Config{APIKey: os.Getenv("ELEVENLABS_API_KEY")})
 
 	params := transport.DefaultParams()
-	params.AudioInSampleRate = opus.SampleRate
+	params.AudioInSampleRate = inSampleRate
 	params.AudioOutSampleRate = opus.SampleRate
 	t := rtc.NewTransport(conn, params)
 
 	convo := frames.NewLLMContext("") // the flow's opening node sets the persona.
 
-	vadProc, turnsCfg := buildTurnStack()
-	procs := []processor.Processor{t.Input()}
-	if vadProc != nil {
-		procs = append(procs, vadProc)
-	}
-	procs = append(procs, stt)
-	var aggOpts []aggregators.Option
-	if turnsCfg != nil {
-		// The turn strategies run inside the user aggregator, so a turn that
-		// ends on a transcript ends with that transcript in the message.
-		aggOpts = append(aggOpts, aggregators.WithTurns(*turnsCfg))
-	}
-	agg := aggregators.New(convo, aggOpts...)
-	procs = append(procs, agg.User(), llmSvc, tts, t.Output(), agg.Assistant())
+	// The user aggregator takes the turns: its default strategies start a turn on
+	// the Silero VAD it runs and end it with the Smart Turn v3 model. Both need
+	// the ONNX runtime (set JARGO_ONNXRUNTIME_LIB).
+	agg := aggregators.New(convo)
+	procs := []processor.Processor{t.Input(), stt, agg.User(), llmSvc, tts, t.Output(), agg.Assistant()}
 
 	task := pipeline.NewWorker(pipeline.New(procs...), pipeline.WorkerConfig{
 		// The observer reports pipeline events; the processor carries them.
 		Params: pipeline.Params{
-			AudioInSampleRate:  opus.SampleRate,
+			AudioInSampleRate:  inSampleRate,
 			AudioOutSampleRate: opus.SampleRate,
 			EnableMetrics:      true,
 			EnableUsageMetrics: true,
@@ -213,31 +205,6 @@ func recordOrder(_ context.Context, args json.RawMessage, _ *flows.FlowManager) 
 	}
 	slog.Info("order recorded", "drink", in.Drink, "size", in.Size)
 	return `{"status": "recorded"}`, doneNode(), nil
-}
-
-// buildTurnStack builds the turn-taking stack (Silero VAD + Smart Turn v3). If
-// the ONNX runtime or models cannot be loaded it logs a warning and returns
-// nil, nil, so the bot runs without turn taking (and without barge-in).
-func buildTurnStack() (*vadproc.Processor, *turns.Config) {
-	vd, err := vad.NewSilero()
-	if err != nil {
-		slog.Warn("turn taking disabled: Silero VAD unavailable (set JARGO_ONNXRUNTIME_LIB)", "err", err)
-		return nil, nil
-	}
-	tr, err := turn.NewSmartTurnV3()
-	if err != nil {
-		slog.Warn("turn taking disabled: Smart Turn unavailable", "err", err)
-		_ = vd.Close()
-		return nil, nil
-	}
-	vp := vadproc.New(vadproc.Config{VAD: vd})
-	tp := &turns.Config{
-		Strategies: turns.UserTurnStrategies{
-			Start: turns.DefaultStartStrategies(),
-			Stop:  []turns.StopStrategy{turns.NewTurnAnalyzerStop(turns.TurnAnalyzerConfig{Analyzer: tr})},
-		},
-	}
-	return vp, tp
 }
 
 // withCORS allows a browser client served from another origin (e.g. the Next.js

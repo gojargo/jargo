@@ -46,7 +46,7 @@ between them. Understanding it makes everything else obvious.
 | [Turn-taking](guides/turn-taking.md) | Silero VAD + Smart Turn v3, and the strategies that tune them. |
 | [Services](guides/services.md) | Swapping STT/LLM/TTS providers; tool calling; speech-to-speech. |
 | [Audio](guides/audio.md) | Codecs, sample rates, denoising, mixing, recording. |
-| [Telephony](guides/telephony.md) | Phone calls over Twilio, Telnyx, Plivo, Exotel; DTMF; the idle watchdog. |
+| [Telephony](guides/telephony.md) | Phone calls over Twilio, Telnyx, Plivo, Exotel, Vonage, jambonz, Genesys; DTMF; the idle watchdog. |
 | [RTVI](guides/rtvi.md) | The client event protocol over the data channel. |
 | [Observability](guides/observability.md) | Observers, metrics, tracing, and which numbers matter. |
 

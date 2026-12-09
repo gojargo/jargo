@@ -188,6 +188,10 @@ func (s *EagerStop) ResolvesProposedTurnStopFrames() bool {
 // than waiting for the turn's inference.
 func (s *EagerStop) WaitsForInference() bool { return false }
 
+// RequiresVAD is the external strategy's: the service decides where the turn
+// ends, so no VAD is needed.
+func (s *EagerStop) RequiresVAD() bool { return s.inner.RequiresVAD() }
+
 // DecisionScheduled reports that the strategy schedules no decision of its own.
 func (s *EagerStop) DecisionScheduled() bool { return false }
 

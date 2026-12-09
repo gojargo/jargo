@@ -3,6 +3,9 @@ package plivo
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/gojargo/jargo/audio/g711"
@@ -18,11 +21,14 @@ const wireRate = 8000
 // silence is 20 ms of 8 kHz mono PCM (160 samples).
 func silence() []byte { return make([]byte, 160*2) }
 
+// streamID is the stream the tests' serializers serve.
+const streamID = "stream-1"
+
 // ready returns a serializer set up for a pipeline running at rate. Every
 // serializer is set up before it converts anything, so a test that skips it is
 // testing a state the transport never puts it in.
 //
-// A configuration naming no credentials has the hang-up turned off, since Setup
+// A configuration naming no credentials has the hang-up turned off, since New
 // refuses one that is to hang up with nothing to authorize it. These tests are
 // about the wire format, not about ending the call.
 func ready(t *testing.T, cfg Config, rate int) *Serializer {
@@ -31,7 +37,10 @@ func ready(t *testing.T, cfg Config, rate int) *Serializer {
 		off := false
 		cfg.AutoHangUp = &off
 	}
-	s := New(cfg)
+	s, err := New(streamID, cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
 	setup := processor.Setup{AudioInSampleRate: rate, AudioOutSampleRate: rate}
 	if err := s.Setup(setup); err != nil {
 		t.Fatalf("Setup: %v", err)
@@ -40,22 +49,14 @@ func ready(t *testing.T, cfg Config, rate int) *Serializer {
 	return s
 }
 
-func TestDeserializeStartThenMedia(t *testing.T) {
+func TestDeserializeMedia(t *testing.T) {
 	t.Parallel()
 	s := ready(t, Config{}, wireRate)
 
-	start := `{"event":"start","start":{"streamId":"stream-1","callId":"call-1"}}`
-	f, err := s.Deserialize([]byte(start))
-	if err != nil {
-		t.Fatalf("deserialize start: %v", err)
-	}
-	if f != nil {
-		t.Fatalf("start should carry no frame, got %T", f)
-	}
-
-	payload := base64.StdEncoding.EncodeToString(encodeULaw(t, silence()))
+	ulaw := encodeULaw(t, silence())
+	payload := base64.StdEncoding.EncodeToString(ulaw)
 	media := `{"event":"media","media":{"payload":"` + payload + `"}}`
-	f, err = s.Deserialize([]byte(media))
+	f, err := s.Deserialize([]byte(media))
 	if err != nil {
 		t.Fatalf("deserialize media: %v", err)
 	}
@@ -66,8 +67,29 @@ func TestDeserializeStartThenMedia(t *testing.T) {
 	if af.SampleRate != wireRate || af.NumChannels != 1 {
 		t.Fatalf("media frame = %d Hz/%d ch, want %d/1", af.SampleRate, af.NumChannels, wireRate)
 	}
-	if len(af.Audio) != len(silence()) {
-		t.Fatalf("decoded audio len = %d, want %d", len(af.Audio), len(silence()))
+	if string(af.Audio) != string(g711.DecodeULaw(ulaw)) {
+		t.Fatal("audio was not μ-law decoded")
+	}
+}
+
+// TestDeserializeStartCarriesNoFrameAndChangesNothing checks the "start"
+// message is not read for the stream: the serializer addresses the stream it
+// was built for.
+func TestDeserializeStartCarriesNoFrameAndChangesNothing(t *testing.T) {
+	t.Parallel()
+	s := ready(t, Config{}, wireRate)
+
+	start := `{"event":"start","start":{"streamId":"stream-2","callId":"call-2"}}`
+	if f, err := s.Deserialize([]byte(start)); f != nil || err != nil {
+		t.Fatalf("deserialize start = %v, %v; want nil, nil", f, err)
+	}
+	msg, err := serialized(s.Serialize(frames.NewInterruptionFrame()))
+	if err != nil {
+		t.Fatalf("serialize interruption: %v", err)
+	}
+	var out clearAudio
+	if err := json.Unmarshal(msg, &out); err != nil || out.StreamID != streamID {
+		t.Fatalf("clearAudio = %+v, %v; want it addressed to %s", out, err, streamID)
 	}
 }
 
@@ -87,29 +109,83 @@ func TestDeserializeDTMF(t *testing.T) {
 	}
 }
 
-func TestSerializeAudioDroppedBeforeStart(t *testing.T) {
-	t.Parallel()
+// TestDeserializeDTMFWithoutADigitIsDroppedSilently checks a DTMF event naming
+// no digit yields nothing and logs nothing, while one naming a digit that is
+// not a keypad key yields nothing and is logged. The test swaps the default
+// logger, so it does not run in parallel.
+func TestDeserializeDTMFWithoutADigitIsDroppedSilently(t *testing.T) {
 	s := ready(t, Config{}, wireRate)
-	msg, err := serialized(s.Serialize(frames.NewTTSAudioRawFrame(silence(), wireRate, 1)))
-	if err != nil {
-		t.Fatalf("serialize audio: %v", err)
+	var logs strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+
+	noDigit := []string{`{"event":"dtmf","dtmf":{"digit":""}}`, `{"event":"dtmf","dtmf":{}}`, `{"event":"dtmf"}`}
+	for _, msg := range noDigit {
+		if f, err := s.Deserialize([]byte(msg)); f != nil || err != nil {
+			t.Errorf("Deserialize(%s) = %v, %v; want nil, nil", msg, f, err)
+		}
 	}
-	if msg != nil {
-		t.Fatalf("audio before start should be dropped, got %q", msg)
+	if logs.Len() != 0 {
+		t.Errorf("logged %q for a DTMF event without a digit, want nothing", logs.String())
+	}
+
+	if f, err := s.Deserialize([]byte(`{"event":"dtmf","dtmf":{"digit":"x"}}`)); f != nil || err != nil {
+		t.Errorf("Deserialize(x) = %v, %v; want nil, nil", f, err)
+	}
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "digit=x") {
+		t.Errorf("logged %q for an invalid digit, want a warning naming it", logs.String())
 	}
 }
 
-// The two directions can run at different wire rates, and a rate given for one
-// direction wins over the one given for both: here the stream is received at
-// 8 kHz and played at 16 kHz, which playAudio announces.
+func TestMalformedJSONIsIgnoredNotRaised(t *testing.T) {
+	t.Parallel()
+	f, err := ready(t, Config{}, wireRate).Deserialize([]byte("not json"))
+	if f != nil || err != nil {
+		t.Fatalf("Deserialize = %v, %v; want nil, nil", f, err)
+	}
+}
+
+func TestMediaEventMissingPayloadIsIgnoredNotRaised(t *testing.T) {
+	t.Parallel()
+	f, err := ready(t, Config{}, wireRate).Deserialize([]byte(`{"event":"media","media":{}}`))
+	if f != nil || err != nil {
+		t.Fatalf("Deserialize = %v, %v; want nil, nil", f, err)
+	}
+}
+
+func TestMessageMissingEventKeyIsIgnoredNotRaised(t *testing.T) {
+	t.Parallel()
+	f, err := ready(t, Config{}, wireRate).Deserialize([]byte(`{"foo":"bar"}`))
+	if f != nil || err != nil {
+		t.Fatalf("Deserialize = %v, %v; want nil, nil", f, err)
+	}
+}
+
+func TestDeserializeFailsOnAPayloadThatIsNotBase64(t *testing.T) {
+	t.Parallel()
+	_, err := ready(t, Config{}, wireRate).Deserialize([]byte(`{"event":"media","media":{"payload":"%%%"}}`))
+	if !errors.Is(err, ErrMalformedMessage) {
+		t.Fatalf("Deserialize = %v, want ErrMalformedMessage", err)
+	}
+}
+
+func TestDeserializeFailsOnAMessageOfAnotherShape(t *testing.T) {
+	t.Parallel()
+	for _, msg := range []string{`[1]`, `"media"`, `{"event":"media","media":"x"}`, `{"event":"dtmf","dtmf":null}`} {
+		if f, err := ready(t, Config{}, wireRate).Deserialize([]byte(msg)); !errors.Is(err, ErrMalformedMessage) {
+			t.Errorf("Deserialize(%s) = %v, %v; want ErrMalformedMessage", msg, f, err)
+		}
+	}
+}
+
+// The two directions can run at different wire rates: here the stream is
+// received at 8 kHz and played at 16 kHz, which playAudio announces.
 func TestWireRatesPerDirection(t *testing.T) {
 	t.Parallel()
-	s := ready(t, Config{Audio: wsserver.AudioConfig{WireSampleRate: 8000, WireOutSampleRate: 16000}}, 16000)
-	if in, out := s.codec.WireInSampleRate(), s.codec.WireOutSampleRate(); in != 8000 || out != 16000 {
+	s := ready(t, Config{Audio: wsserver.AudioConfig{AudioInSampleRate: 8000, AudioOutSampleRate: 16000}}, 16000)
+	if in, out := s.codec.AudioInSampleRate(), s.codec.AudioOutSampleRate(); in != 8000 || out != 16000 {
 		t.Fatalf("wire rates = %d in, %d out, want 8000 and 16000", in, out)
-	}
-	if _, err := s.Deserialize([]byte(`{"event":"start","start":{"streamId":"stream-1"}}`)); err != nil {
-		t.Fatalf("deserialize start: %v", err)
 	}
 	pcm := make([]byte, 640) // 20 ms at 16 kHz
 	msg, err := serialized(s.Serialize(frames.NewTTSAudioRawFrame(pcm, 16000, 1)))
@@ -128,12 +204,9 @@ func TestWireRatesPerDirection(t *testing.T) {
 	}
 }
 
-func TestSerializeAudioAfterStart(t *testing.T) {
+func TestSerializeAudio(t *testing.T) {
 	t.Parallel()
 	s := ready(t, Config{}, wireRate)
-	if _, err := s.Deserialize([]byte(`{"event":"start","start":{"streamId":"stream-1"}}`)); err != nil {
-		t.Fatalf("deserialize start: %v", err)
-	}
 	msg, err := serialized(s.Serialize(frames.NewTTSAudioRawFrame(silence(), wireRate, 1)))
 	if err != nil {
 		t.Fatalf("serialize audio: %v", err)
@@ -142,8 +215,8 @@ func TestSerializeAudioAfterStart(t *testing.T) {
 	if err := json.Unmarshal(msg, &out); err != nil {
 		t.Fatalf("unmarshal playAudio: %v", err)
 	}
-	if out.Event != "playAudio" || out.StreamID != "stream-1" {
-		t.Fatalf("playAudio = %+v, want event playAudio / stream-1", out)
+	if out.Event != "playAudio" || out.StreamID != streamID {
+		t.Fatalf("playAudio = %+v, want event playAudio / %s", out, streamID)
 	}
 	if out.Media.ContentType != "audio/x-mulaw" || out.Media.SampleRate != wireRate {
 		t.Fatalf("media header = %+v", out.Media)
@@ -160,9 +233,6 @@ func TestSerializeAudioAfterStart(t *testing.T) {
 func TestSerializeInterruption(t *testing.T) {
 	t.Parallel()
 	s := ready(t, Config{}, wireRate)
-	if _, err := s.Deserialize([]byte(`{"event":"start","start":{"streamId":"stream-1"}}`)); err != nil {
-		t.Fatalf("deserialize start: %v", err)
-	}
 	msg, err := serialized(s.Serialize(frames.NewInterruptionFrame()))
 	if err != nil {
 		t.Fatalf("serialize interruption: %v", err)
@@ -171,7 +241,7 @@ func TestSerializeInterruption(t *testing.T) {
 	if err := json.Unmarshal(msg, &out); err != nil {
 		t.Fatalf("unmarshal clearAudio: %v", err)
 	}
-	if out.Event != "clearAudio" || out.StreamID != "stream-1" {
+	if out.Event != "clearAudio" || out.StreamID != streamID {
 		t.Fatalf("clearAudio = %+v", out)
 	}
 }
@@ -185,13 +255,14 @@ func TestSetupTakesThePipelineRate(t *testing.T) {
 		if got := s.codec.SampleRate(); got != rate {
 			t.Errorf("pipeline rate = %d, want %d", got, rate)
 		}
-		if got := s.codec.WireOutSampleRate(); got != wireRate {
+		if got := s.codec.AudioOutSampleRate(); got != wireRate {
 			t.Errorf("wire rate = %d, want %d", got, wireRate)
 		}
 	}
-	s := ready(t, Config{Audio: wsserver.AudioConfig{SampleRate: 24000}}, 16000)
-	if got := s.codec.SampleRate(); got != 24000 {
-		t.Errorf("pipeline rate = %d, want the configured 24000", got)
+	deprecated := wsserver.AudioConfig{SampleRate: 24000} //nolint:staticcheck // pins the deprecated field
+	s := ready(t, Config{Audio: deprecated}, 16000)
+	if got := s.codec.SampleRate(); got != 16000 {
+		t.Errorf("pipeline rate = %d, want the pipeline's 16000: SampleRate has no effect", got)
 	}
 }
 
@@ -209,9 +280,6 @@ func TestConvertsBetweenWireAndPipelineRates(t *testing.T) {
 		chunks = 200
 	)
 	s := ready(t, Config{}, pipelineRate)
-	if _, err := s.Deserialize([]byte(`{"event":"start","start":{"streamId":"stream-1"}}`)); err != nil {
-		t.Fatalf("deserialize start: %v", err)
-	}
 
 	sent := 0
 	for range chunks {

@@ -203,7 +203,6 @@ func readMessage(ctx context.Context, args *WebSocketRunnerArguments) (map[strin
 	if err != nil {
 		return nil, err
 	}
-	args.consumed = append(args.consumed, data)
 	slog.Debug("runner: telephony message", "message", string(data))
 	m := map[string]any{}
 	if len(data) > 0 {
@@ -225,9 +224,9 @@ func readMessage(ctx context.Context, args *WebSocketRunnerArguments) (map[strin
 // eval flags. No second message is read, so the harness's next message reaches
 // the eval transport.
 //
-// It is idempotent: the messages it reads are gone from
-// the socket, so the first parse is kept on args and returned again, and the
-// transport CreateTransport builds is handed the messages to deserialize first.
+// It is idempotent: the messages it reads are gone from the socket, so the
+// first parse is kept on args and returned again. The transport CreateTransport
+// builds reads from the message after them.
 func ParseTelephonyWebSocket(ctx context.Context, args *WebSocketRunnerArguments) (string, *CallData, error) {
 	args.parseOnce.Do(func() {
 		args.parsedType, args.parsedData, args.parseErr = parseTelephonyWebSocket(ctx, args)
@@ -303,28 +302,31 @@ func parseTelephonyWebSocket(ctx context.Context, args *WebSocketRunnerArguments
 	return transportType, data, nil
 }
 
-// takeConsumed hands over the messages the parse read, once.
-func (a *WebSocketRunnerArguments) takeConsumed() [][]byte {
-	if a.consumedTaken {
-		return nil
-	}
-	a.consumedTaken = true
-	return a.consumed
-}
-
 // createTelephonyTransport builds the WebSocket transport for a detected
-// telephony provider, with the provider's serializer. Credentials come from the
-// environment.
-func createTelephonyTransport(args *WebSocketRunnerArguments, params WebSocketParams, transportType string) (
-	transport.Transport, error,
-) {
+// telephony provider, with the provider's serializer built from the call data
+// the handshake carried.
+func createTelephonyTransport(args *WebSocketRunnerArguments, params WebSocketParams, transportType string,
+	callData *CallData,
+) (transport.Transport, error) {
 	// Telephony audio never carries a WAV header.
 	params.AddWAVHeader = false
 	slog.Info("runner: using pre-detected telephony provider", "provider", transportType)
 
+	serializer, err := telephonySerializer(transportType, callData)
+	if err != nil {
+		return nil, err
+	}
+	params.Serializer = serializer
+	return wsserver.NewTransport(args.WebSocket, params.Serializer, params.Params), nil
+}
+
+// telephonySerializer builds the serializer of a telephony provider from the
+// call data its handshake carried. Credentials come from the environment.
+func telephonySerializer(transportType string, callData *CallData) (wsserver.Serializer, error) {
 	switch transportType {
 	case transportTwilio:
-		params.Serializer = twilio.New(twilio.Config{
+		return twilio.New(callData.StreamID, twilio.Config{
+			CallSID:      callData.CallID,
 			AccountSID:   os.Getenv("TWILIO_ACCOUNT_SID"),
 			AuthToken:    os.Getenv("TWILIO_AUTH_TOKEN"),
 			APIKeySID:    os.Getenv("TWILIO_API_KEY"),
@@ -333,18 +335,19 @@ func createTelephonyTransport(args *WebSocketRunnerArguments, params WebSocketPa
 			Edge:         os.Getenv("TWILIO_EDGE"),
 		})
 	case transportTelnyx:
-		params.Serializer = telnyx.New(telnyx.Config{APIKey: os.Getenv("TELNYX_API_KEY")})
+		return telnyx.New(callData.StreamID, callData.OutboundEncoding, telnyx.EncodingPCMU,
+			telnyx.Config{CallControlID: callData.CallID, APIKey: os.Getenv("TELNYX_API_KEY")})
 	case transportPlivo:
-		params.Serializer = plivo.New(plivo.Config{
+		return plivo.New(callData.StreamID, plivo.Config{
+			CallID:    callData.CallID,
 			AuthID:    os.Getenv("PLIVO_AUTH_ID"),
 			AuthToken: os.Getenv("PLIVO_AUTH_TOKEN"),
 		})
 	case transportExotel:
-		params.Serializer = exotel.New(exotel.Config{})
+		return exotel.New(callData.StreamID, exotel.Config{CallSID: callData.CallID}), nil
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrUnsupportedProvider, transportType)
 	}
-	return wsserver.NewTransport(args.WebSocket, params.Serializer, params.Params, args.takeConsumed()...), nil
 }
 
 // CreateTransport builds the transport for a session from the arguments the
@@ -387,16 +390,14 @@ func CreateTransport(ctx context.Context, args Arguments, params TransportParams
 			if perr != nil {
 				return nil, perr
 			}
-			// The eval-connect the parse read is handed over like a provider's
-			// handshake; the eval serializer consumes it.
-			return evalws.NewTransport(a.WebSocket, p, evalFlags(data.Body), a.takeConsumed()...), nil
+			return evalws.NewTransport(a.WebSocket, p, evalFlags(data.Body)), nil
 		}
 
 		p, err := params.webSocketParams(transportType)
 		if err != nil {
 			return nil, err
 		}
-		return createTelephonyTransport(a, p, transportType)
+		return createTelephonyTransport(a, p, transportType, data)
 
 	case *LiveKitRunnerArguments:
 		if params.LiveKit == nil {

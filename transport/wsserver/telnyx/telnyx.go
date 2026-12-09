@@ -17,7 +17,9 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/gojargo/jargo/audio/g711"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/jsonmsg"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport/wsserver"
@@ -25,6 +27,10 @@ import (
 
 // Serializer implements wsserver.Serializer.
 var _ wsserver.Serializer = (*Serializer)(nil)
+
+// sampleRate is the rate Telnyx streams at, both ways, unless the configuration
+// names another.
+const sampleRate = 8000
 
 const (
 	hangupURL = "https://api.telnyx.com/v2/calls/%s/actions/hangup"
@@ -40,10 +46,13 @@ const (
 	EncodingPCMA = "PCMA"
 )
 
-// Config configures the Telnyx serializer.
+// Config configures the Telnyx serializer beyond the stream it serves.
 type Config struct {
-	// APIKey authorizes the REST hang-up call (Bearer token). Only needed when
-	// AutoHangUp is left on.
+	// CallControlID is the Call Control ID of the Telnyx call, which the REST
+	// hang-up targets. Required while AutoHangUp is on.
+	CallControlID string
+	// APIKey authorizes the REST hang-up call (Bearer token). Required while
+	// AutoHangUp is on.
 	APIKey string
 	// AutoHangUp ends the Telnyx call over the REST API when the pipeline sends an
 	// EndFrame or CancelFrame.
@@ -53,10 +62,6 @@ type Config struct {
 	// it to false for a bot that is one step of a longer call the provider goes
 	// on to route elsewhere.
 	AutoHangUp *bool
-	// SendEncoding is the companding used for audio sent to Telnyx (PCMU or
-	// PCMA); empty defaults to PCMU. The receive encoding is learned from the
-	// "start" message's media_format, falling back to this value.
-	SendEncoding string
 	// HTTPClient is used for the hang-up request; nil uses http.DefaultClient.
 	HTTPClient *http.Client
 	// Audio configures the conversion between Telnyx's 8 kHz companded wire
@@ -67,25 +72,33 @@ type Config struct {
 }
 
 // ErrHangUpCredentials reports a configuration that is to hang the call up but
-// has nothing to authorize it with.
-var ErrHangUpCredentials = errors.New("telnyx: AutoHangUp is on but credentials are missing")
+// is missing what the hang-up needs.
+var ErrHangUpCredentials = errors.New("telnyx: AutoHangUp is enabled but missing required parameters")
+
+// ErrUnsupportedEncoding reports an encoding other than PCMU and PCMA, met when
+// audio is to be encoded or decoded with it.
+var ErrUnsupportedEncoding = errors.New("telnyx: unsupported encoding")
+
+// ErrMalformedMessage reports a message that is JSON but not shaped as Telnyx
+// sends it, or whose audio payload is not base64.
+var ErrMalformedMessage = errors.New("telnyx: malformed message")
 
 // autoHangUp reports whether the call is ended when the pipeline finishes, which
 // it is unless the configuration says otherwise.
 func (c Config) autoHangUp() bool { return c.AutoHangUp == nil || *c.AutoHangUp }
 
 // Validate reports whether the configuration is usable. A serializer that is to
-// hang the call up needs the credentials to do it, so a missing one is refused
-// when the pipeline starts rather than discovered later as a call that never
-// ended.
-//
-// The call control id is not checked: it is learned from Telnyx's own "start"
-// message, so there is nothing to check until the call is under way.
+// hang the call up needs the call to hang up and the key to authorize it, so a
+// missing one is refused when the serializer is built rather than discovered
+// later as a call that never ended.
 func (c Config) Validate() error {
 	if !c.autoHangUp() {
 		return nil
 	}
 	var missing []string
+	if c.CallControlID == "" {
+		missing = append(missing, "CallControlID")
+	}
 	if c.APIKey == "" {
 		missing = append(missing, "APIKey")
 	}
@@ -95,61 +108,85 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// Serializer implements wsserver.Serializer for Telnyx. The stream ID, call
-// control ID and receive encoding are learned from the inbound "start" message.
+// Serializer implements wsserver.Serializer for Telnyx, for one stream.
 type Serializer struct {
 	wsserver.BaseSerializer
 
-	cfg   Config
-	http  *http.Client
-	codec *wsserver.Codec
-	send  string
+	cfg              Config
+	http             *http.Client
+	codec            *wsserver.Codec
+	streamID         string
+	outboundEncoding string
+	inboundEncoding  string
 
-	mu       sync.Mutex
-	streamID string
-	callCtrl string
-	recv     string
-	hungUp   bool
+	mu     sync.Mutex
+	hungUp bool
 }
 
-// New builds a Telnyx serializer.
-func New(cfg Config) *Serializer {
+// New builds a Telnyx serializer for the stream streamID.
+//
+// outboundEncoding is the encoding of the audio received from Telnyx, and
+// inboundEncoding the encoding of the audio sent to Telnyx (Telnyx's own
+// naming, from the call's point of view): EncodingPCMU or EncodingPCMA. The
+// stream ID and the outbound encoding are in Telnyx's "start" message, whose
+// stream_id and start.media_format.encoding the caller reads before building
+// the serializer; the serializer does not read them from the stream.
+//
+// It fails with ErrHangUpCredentials when AutoHangUp is on and cfg names no
+// CallControlID or no APIKey.
+func New(streamID, outboundEncoding, inboundEncoding string, cfg Config) (*Serializer, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 	h := cfg.HTTPClient
 	if h == nil {
 		h = http.DefaultClient
 	}
-	send := cfg.SendEncoding
-	if send == "" {
-		send = EncodingPCMU
-	}
-	return &Serializer{cfg: cfg, http: h, send: send, recv: send, codec: wsserver.NewCodec(cfg.Audio)}
+	return &Serializer{
+		cfg:              cfg,
+		http:             h,
+		codec:            wsserver.NewCodec(cfg.Audio, sampleRate),
+		streamID:         streamID,
+		outboundEncoding: outboundEncoding,
+		inboundEncoding:  inboundEncoding,
+	}, nil
 }
+
+// StreamID is the Telnyx stream the serializer serves.
+func (s *Serializer) StreamID() string { return s.streamID }
 
 // Setup learns the pipeline's sample rate, so the 8 kHz companded audio on the
 // wire can be converted to it and back.
 func (s *Serializer) Setup(st processor.Setup) error {
-	if err := s.cfg.Validate(); err != nil {
-		return err
-	}
-	return s.codec.Setup(st)
+	s.codec.Setup(st)
+	return nil
 }
+
+// AudioInSampleRate is the sample rate of the audio Telnyx sends, which is
+// converted to the pipeline's input rate.
+func (s *Serializer) AudioInSampleRate() int { return s.codec.AudioInSampleRate() }
+
+// AudioOutSampleRate is the sample rate of the audio sent to Telnyx, which audio is
+// converted to before it is encoded.
+func (s *Serializer) AudioOutSampleRate() int { return s.codec.AudioOutSampleRate() }
 
 // Close releases the resamplers.
 func (s *Serializer) Close() { s.codec.Close() }
 
-// Serialize converts an outbound frame to a Telnyx message.
+// Serialize converts an outbound frame to a Telnyx message. Audio fails with
+// ErrUnsupportedEncoding when the inbound encoding is neither PCMU nor PCMA.
 func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 	switch fr := f.(type) {
-	// Every kind of output audio is sent the same way, so match the family
-	// rather than each concrete frame.
-	case frames.OutputAudioFrame:
-		return s.media(fr.AudioData())
-	case *frames.InterruptionFrame:
-		s.codec.ResetOut()
-		return wsserver.TextMessage(json.Marshal(event{Event: "clear"}))
 	case *frames.EndFrame, *frames.CancelFrame:
 		s.hangup()
 		return wsserver.Message{}, nil
+	case *frames.InterruptionFrame:
+		s.codec.ResetOut()
+		return wsserver.TextMessage(json.Marshal(event{Event: "clear"}))
+	// Every kind of audio is sent the same way, so match the family rather
+	// than each concrete frame.
+	case frames.AudioFrame:
+		return s.media(fr.AudioData())
 	case frames.OutputTransportMessage:
 		// An application message the pipeline addressed to the client. RTVI is
 		// dropped here: it is the protocol a browser client speaks, and a
@@ -164,60 +201,110 @@ func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 }
 
 // Deserialize converts a Telnyx message to a frame.
+//
+// A message that is not JSON is logged and yields no frame, as does a media
+// event with no payload, a DTMF digit that is not a keypad key, and any other
+// event. It fails with ErrMalformedMessage on a message whose fields are not
+// the shape Telnyx sends, on a payload that is not base64, and, for audio,
+// with ErrUnsupportedEncoding when the outbound encoding is neither PCMU nor
+// PCMA.
 func (s *Serializer) Deserialize(data []byte) (frames.Frame, error) {
-	var m inbound
-	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, err
+	var parsed any
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		slog.Warn("telnyx: failed to parse JSON message", "message", string(data))
+		return nil, nil //nolint:nilnil,nilerr // not a message, no frame
 	}
-	switch m.Event {
+	message, ok := parsed.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("%w: not a JSON object: %s", ErrMalformedMessage, data)
+	}
+	switch message["event"] {
 	case eventMedia:
-		payload, err := base64.StdEncoding.DecodeString(m.Media.Payload)
-		if err != nil {
-			return nil, err
-		}
-		s.mu.Lock()
-		enc := s.recv
-		s.mu.Unlock()
-		pcm := s.codec.Decode(payload, encodingOf(enc))
-		if len(pcm) == 0 {
-			// The conversion has nothing to emit yet; no audio, no frame.
-			return nil, nil //nolint:nilnil // no audio to carry
-		}
-		return frames.NewInputAudioRawFrame(pcm, s.codec.SampleRate(), 1), nil
-	case "start":
-		s.mu.Lock()
-		s.streamID = m.StreamID
-		s.callCtrl = m.Start.CallControlID
-		if enc := m.Start.MediaFormat.Encoding; enc != "" {
-			s.recv = enc
-		}
-		s.mu.Unlock()
-		return nil, nil //nolint:nilnil // handshake message carries no frame
+		return s.deserializeMedia(message)
 	case "dtmf":
-		// Only a key on the keypad is a keypress: anything else the provider
-		// sends is dropped rather than typed into the conversation.
-		key := frames.KeypadEntry(m.DTMF.Digit)
-		if !key.Valid() {
-			slog.Warn("wsserver: ignoring a DTMF digit that is not a keypad key", "digit", m.DTMF.Digit)
-			return nil, nil //nolint:nilnil // not a keypress
-		}
-		return frames.NewInputDTMFFrame(key), nil
-	default: // connected, mark, stop
+		return deserializeDTMF(message)
+	default: // connected, start, mark, stop
 		return nil, nil //nolint:nilnil // message carries no frame
 	}
 }
 
+// deserializeMedia converts a media event to the audio it carries.
+func (s *Serializer) deserializeMedia(message map[string]any) (frames.Frame, error) {
+	media, err := jsonmsg.Object(message, "media", ErrMalformedMessage)
+	if err != nil {
+		return nil, err
+	}
+	payloadBase64 := media["payload"]
+	if !jsonmsg.Truthy(payloadBase64) {
+		return nil, nil //nolint:nilnil // no audio to carry
+	}
+	encoded, ok := payloadBase64.(string)
+	if !ok {
+		return nil, fmt.Errorf("%w: media payload is a %T, not a string", ErrMalformedMessage, payloadBase64)
+	}
+	payload, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("%w: media payload: %w", ErrMalformedMessage, err)
+	}
+	var pcm []byte
+	switch s.outboundEncoding {
+	case EncodingPCMU:
+		pcm = g711.DecodeULaw(payload)
+	case EncodingPCMA:
+		pcm = g711.DecodeALaw(payload)
+	default:
+		return nil, fmt.Errorf("%w: %s", ErrUnsupportedEncoding, s.outboundEncoding)
+	}
+	audio, err := s.codec.Decode(pcm, wsserver.EncodingLinear)
+	if err != nil {
+		return nil, err
+	}
+	if len(audio) == 0 {
+		// The conversion has nothing to emit yet; no audio, no frame.
+		return nil, nil //nolint:nilnil // no audio to carry
+	}
+	return frames.NewInputAudioRawFrame(audio, s.codec.SampleRate(), 1), nil
+}
+
+// deserializeDTMF converts a DTMF event to the keypress it carries. Only a key
+// on the keypad is a keypress: anything else the provider sends is dropped
+// rather than typed into the conversation.
+func deserializeDTMF(message map[string]any) (frames.Frame, error) {
+	dtmf, err := jsonmsg.Object(message, "dtmf", ErrMalformedMessage)
+	if err != nil {
+		return nil, err
+	}
+	digit, _ := dtmf["digit"].(string)
+	key := frames.KeypadEntry(digit)
+	if !key.Valid() {
+		return nil, nil //nolint:nilnil // not a keypress
+	}
+	return frames.NewInputDTMFFrame(key), nil
+}
+
 func (s *Serializer) media(a *frames.AudioRawData) (wsserver.Message, error) {
-	companded, err := s.codec.Encode(a.Audio, a.SampleRate, encodingOf(s.send))
+	data, err := s.codec.Encode(a.Audio, a.SampleRate, wsserver.EncodingLinear)
 	if err != nil {
 		return wsserver.Message{}, err
 	}
-	if len(companded) == 0 {
+	if len(data) == 0 {
 		// The conversion has nothing to emit yet; no audio, no message.
 		return wsserver.Message{}, nil
 	}
+	var serialized []byte
+	switch s.inboundEncoding {
+	case EncodingPCMU:
+		serialized, err = g711.EncodeULaw(data)
+	case EncodingPCMA:
+		serialized, err = g711.EncodeALaw(data)
+	default:
+		return wsserver.Message{}, fmt.Errorf("%w: %s", ErrUnsupportedEncoding, s.inboundEncoding)
+	}
+	if err != nil {
+		return wsserver.Message{}, err
+	}
 	out := mediaOut{Event: eventMedia}
-	out.Media.Payload = base64.StdEncoding.EncodeToString(companded)
+	out.Media.Payload = base64.StdEncoding.EncodeToString(serialized)
 	return wsserver.TextMessage(json.Marshal(out))
 }
 
@@ -229,22 +316,20 @@ var hangUpTimeout = wsserver.HangUpTimeout //nolint:gochecknoglobals // shortene
 const errCallAlreadyEnded = "90018"
 
 // hangup ends the call once, the first time a frame ending the run is
-// serialized.
+// serialized. New has made sure there is a call to end and a key to end it
+// with whenever AutoHangUp is on.
 func (s *Serializer) hangup() {
 	if !s.cfg.autoHangUp() {
 		return
 	}
 	s.mu.Lock()
-	ready := !s.hungUp && s.callCtrl != "" && s.cfg.APIKey != ""
-	if ready {
-		s.hungUp = true
-	}
-	callCtrl := s.callCtrl
+	attempted := s.hungUp
+	s.hungUp = true
 	s.mu.Unlock()
-	if !ready {
+	if attempted {
 		return
 	}
-	s.hangUpCall(callCtrl)
+	s.hangUpCall(s.cfg.CallControlID)
 }
 
 // hangUpCall ends the call over Telnyx's Call Control API. It runs inline, so
@@ -306,15 +391,6 @@ func alreadyEnded(body []byte) bool {
 	return false
 }
 
-// encodingOf maps a Telnyx media_format encoding name to the companding it
-// names, defaulting to μ-law for anything else.
-func encodingOf(enc string) wsserver.Encoding {
-	if enc == EncodingPCMA {
-		return wsserver.EncodingALaw
-	}
-	return wsserver.EncodingULaw
-}
-
 type event struct {
 	Event string `json:"event"`
 }
@@ -324,21 +400,4 @@ type mediaOut struct {
 	Media struct {
 		Payload string `json:"payload"`
 	} `json:"media"`
-}
-
-type inbound struct {
-	Event    string `json:"event"`
-	StreamID string `json:"stream_id"`
-	Media    struct {
-		Payload string `json:"payload"`
-	} `json:"media"`
-	Start struct {
-		CallControlID string `json:"call_control_id"`
-		MediaFormat   struct {
-			Encoding string `json:"encoding"`
-		} `json:"media_format"`
-	} `json:"start"`
-	DTMF struct {
-		Digit string `json:"digit"`
-	} `json:"dtmf"`
 }

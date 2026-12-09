@@ -110,7 +110,7 @@ It is built from two frames the transports push into the pipeline:
 | Frame | Pushed by | When |
 |---|---|---|
 | `ClientConnectedFrame` | `transport/rtc` (and WhatsApp, which builds on it) | The peer connection is established. |
-| | `transport/wsserver` (Twilio, Telnyx, Plivo, Exotel, RTVI) | The pipeline starts: the socket was accepted before it. |
+| | `transport/wsserver` (Twilio, Telnyx, Plivo, Exotel, Vonage, jambonz, Genesys, RTVI) | The pipeline starts: the socket was accepted before it. |
 | | `transport/livekit` | A remote participant joins the room. |
 | `BotConnectedFrame` | `transport/livekit` | The pipeline starts: the room was joined before it. |
 

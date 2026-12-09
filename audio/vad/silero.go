@@ -103,6 +103,7 @@ type Option func(*config)
 
 type config struct {
 	params         Params
+	sampleRate     int
 	model          *SileroModel
 	modelSpecified bool
 }
@@ -110,6 +111,14 @@ type config struct {
 // WithParams sets the detection parameters.
 func WithParams(p Params) Option {
 	return func(c *config) { c.params = p }
+}
+
+// WithSampleRate sets the rate of the audio the analyzer will be fed, 8000 or
+// 16000 Hz. Without it the rate comes from SetSampleRate, which a pipeline calls
+// at setup with its input rate. With it, that rate is kept whatever
+// SetSampleRate is given.
+func WithSampleRate(sampleRate int) Option {
+	return func(c *config) { c.sampleRate = sampleRate }
 }
 
 // WithModel configures the analyzer to reuse a shared SileroModel session.
@@ -158,19 +167,20 @@ func NewSilero(opts ...Option) (*Silero, error) {
 		sharedSession: sharedSession,
 		state:         make([]float32, 2*1*128),
 	}
-	s.Base = NewBase(s, cfg.params)
+	s.Base = NewBase(s, cfg.sampleRate, cfg.params)
 	return s, nil
 }
 
 // SetSampleRate sets the input sample rate. Silero supports only 8 kHz and
-// 16 kHz. The model starts over only when the rate changes: its state belongs
-// to the rate it was fed.
+// 16 kHz, and any other rate is an error. An analyzer built WithSampleRate keeps
+// that rate. The model starts over only when the rate changes: its state
+// belongs to the rate it was fed.
 func (s *Silero) SetSampleRate(sampleRate int) error {
 	if sampleRate != 8000 && sampleRate != 16000 {
 		return fmt.Errorf("%w: got %d", errUnsupportedSampleRate, sampleRate)
 	}
-	if sampleRate != s.sampleRate {
-		if sampleRate == 16000 {
+	if rate := s.effectiveSampleRate(sampleRate); rate != s.sampleRate {
+		if rate == 16000 {
 			s.contextSize = 64
 		} else {
 			s.contextSize = 32

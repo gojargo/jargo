@@ -47,11 +47,16 @@ fails to start with the reason.
 Turn-taking is a small subsystem, and most of it runs inside the user
 aggregator:
 
-- **Voice activity detection** runs on the incoming audio (resampled to 16 kHz
-  mono) and produces `VADUserStartedSpeakingFrame` / `VADUserStoppedSpeakingFrame`
-  plus a periodic `UserSpeakingFrame`. Either a `vadproc.Processor` just after
-  the input transport runs it, where everything downstream can see the
-  detection, or the aggregator runs it itself with `aggregators.WithVAD`.
+- **Voice activity detection** runs on the incoming audio, at the pipeline's
+  input rate, and produces `VADUserStartedSpeakingFrame` / `VADUserStoppedSpeakingFrame`
+  plus a periodic `UserSpeakingFrame`. The aggregator runs it: with no analyzer
+  given, a Silero VAD runs while the active strategies need one, as the defaults
+  do, and stops when a service recommends strategies that don't (a realtime LLM,
+  or an STT service with its own turn detection). `aggregators.WithVAD` gives it
+  an analyzer of your own, which always runs. Silero supports 8000 and 16000 Hz
+  input, so run the pipeline input at one of them: at other rates no default
+  analyzer runs, and one given with `WithVAD` (or a `vadproc.Processor`) fails
+  setup. The input transport resamples to the pipeline rate.
 - **The user aggregator** runs a user turn controller over those VAD frames and
   the transcripts. Its pluggable **start** and **stop** strategies decide the
   turn: `UserStartedSpeakingFrame` + `InterruptionFrame` open it (the
@@ -64,16 +69,16 @@ The default strategies are VAD-or-transcription to start and Smart Turn v3 to
 stop, so a pause Smart Turn rates incomplete does not end the turn, and a turn
 Smart Turn rates complete still waits for its transcript before the LLM runs.
 Leaving the chains empty builds that default, which loads the model: a pipeline
-that cannot find the ONNX runtime fails to start with the reason (see
-[`make deps-onnx`](../../Makefile)). For turn-taking without a model, build the
-stop chain explicitly with `turns.NewSpeechTimeoutStop`, which ends the turn on
-silence timers alone.
+that cannot find the ONNX runtime fails to start with the reason, as it does for
+the default VAD (see
+[`make deps-onnx`](../../Makefile)). For turn-taking without the Smart Turn
+model, build the stop chain explicitly with `turns.NewSpeechTimeoutStop`, which
+ends the turn on silence timers alone. It still decides from the VAD, so the
+default Silero VAD, and the ONNX runtime, still run.
 
 ```go
-vd, _ := vad.NewSilero()
 tr, _ := turn.NewSmartTurnV3()
 
-vadProc := vadproc.New(vadproc.Config{VAD: vd})
 agg := aggregators.New(convo, aggregators.WithTurns(turns.Config{
     Strategies: turns.UserTurnStrategies{
         Start: turns.DefaultStartStrategies(), // VAD + transcription
@@ -88,7 +93,6 @@ agg := aggregators.New(convo, aggregators.WithTurns(turns.Config{
 
 pipe := pipeline.New(
     t.Input(),
-    vadProc,
     stt,
     agg.User(),
     llm,
@@ -124,8 +128,10 @@ if err != nil {
 }
 defer sileroModel.Close()
 
-// Create stream analyzers reusing the shared model session.
+// Create stream analyzers reusing the shared model session, and give each one
+// to its stream's user aggregator in place of the default VAD.
 vd, err := vad.NewSilero(vad.WithModel(sileroModel))
+agg := aggregators.New(convo, aggregators.WithVAD(aggregators.VADConfig{Analyzer: vd}))
 ```
 
 - **Lifecycle:** A `SileroModel` must outlive every analyzer built from it.

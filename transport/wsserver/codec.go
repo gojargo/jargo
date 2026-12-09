@@ -1,6 +1,8 @@
 package wsserver
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -9,10 +11,9 @@ import (
 	"github.com/gojargo/jargo/processor"
 )
 
-// DefaultWireSampleRate is the rate telephony providers stream at: 8 kHz mono,
-// companded. It is the rate on the wire, not the rate the pipeline has to run
-// at.
-const DefaultWireSampleRate = 8000
+// errResamplerRates reports a stream resampler asked to convert between rates
+// other than the ones it was built for.
+var errResamplerRates = errors.New("wsserver: the inbound resampler cannot be reused with different sample rates")
 
 // Encoding is the companding a provider uses on the wire.
 type Encoding int
@@ -28,34 +29,46 @@ const (
 	EncodingLinear
 )
 
-// AudioConfig configures the conversion between a provider's wire audio and the
-// PCM a pipeline carries. Its zero value is the right one for a telephony
+// AudioConfig configures the conversion between the audio on a wire and the
+// PCM a pipeline carries: incoming audio is converted from AudioInSampleRate to
+// the pipeline's input rate, and outgoing audio from the rate it was produced
+// at to AudioOutSampleRate.
+//
+// A provider's serializer fills a wire rate left at zero with the rate the
+// provider streams at, so the zero value is the right one for a telephony
 // provider: 8 kHz on the wire, the pipeline's own rate on the inside.
 type AudioConfig struct {
-	// WireSampleRate is the rate the provider streams at, both ways; 0 uses
-	// 8 kHz.
+	// AudioInSampleRate is the sample rate of the audio received on the wire,
+	// which is converted to the pipeline's input rate. Zero takes the rate the
+	// provider streams at; for a wire format that carries the rate with the
+	// audio, it means the audio is passed through unconverted.
+	AudioInSampleRate int
+	// AudioOutSampleRate is the sample rate of the audio sent on the wire,
+	// which audio is converted to before it is encoded. Zero takes the rate the
+	// provider streams at; for a wire format that carries the rate with the
+	// audio, it means the audio is passed through unconverted.
+	AudioOutSampleRate int
+	// WireSampleRate is the rate the provider streams at, both ways. It sets
+	// AudioInSampleRate and AudioOutSampleRate, and a rate given for either of
+	// them wins over it.
+	//
+	// Deprecated: Use AudioInSampleRate and AudioOutSampleRate instead.
 	WireSampleRate int
-	// WireInSampleRate is the rate of the audio received on the wire, for a
-	// provider that streams the two directions at different rates; 0 uses
-	// WireSampleRate.
-	WireInSampleRate int
-	// WireOutSampleRate is the rate of the audio sent on the wire; 0 uses
-	// WireSampleRate.
-	WireOutSampleRate int
-	// SampleRate overrides the pipeline rate the audio is converted to and from;
-	// 0 uses the rate the StartFrame carries, which is what a pipeline should
-	// normally decide.
+	// SampleRate has no effect: incoming audio is converted to the pipeline's
+	// input rate.
+	//
+	// Deprecated: Use pipeline.Params.AudioInSampleRate instead.
 	SampleRate int
-	// ResamplerClearAfter is how long the resamplers may sit idle before they
-	// treat the next chunk as a fresh signal rather than the continuation of the
-	// last one. Zero, the default, and a negative value never clear, which is
-	// what a provider whose chunks arrive at irregular intervals wants, since
-	// those gaps are gaps in delivery rather than gaps in the audio.
+	// ResamplerClearAfter has no effect: the serializer resets the resampler of
+	// its outgoing audio on an interruption.
+	//
+	// Deprecated: No replacement.
 	ResamplerClearAfter time.Duration
 }
 
-// Codec converts between a provider's companded wire audio and the PCM a
-// pipeline carries, resampling between the wire rate and the pipeline rate.
+// Codec converts between the audio on a wire and the PCM a pipeline carries:
+// it decodes and encodes the wire's companding, and converts incoming audio to
+// the pipeline's input rate and outgoing audio to the wire's rate.
 //
 // It exists because the wire rate and the pipeline rate are not the same
 // question. Telephony is 8 kHz on the wire and always will be, but a pipeline
@@ -63,99 +76,126 @@ type AudioConfig struct {
 // voice for 8 kHz back, which is audibly worse than converting once at each
 // edge. A Codec is that edge.
 //
-// The zero value is not usable: call Setup with the pipeline's StartFrame
-// first, which is what tells it the rate to convert to.
+// Call Setup with the pipeline's configuration before it converts anything:
+// that is what tells it the rate incoming audio is converted to. Outgoing audio
+// has already been paced by the output transport, and the stream resampler
+// keeps that pace.
 type Codec struct {
-	cfg AudioConfig
+	// audioInRate and audioOutRate are the wire's rates in each direction,
+	// zero for a wire that carries the rate with the audio.
+	audioInRate  int
+	audioOutRate int
+	// sampleRate is the pipeline's input rate, which incoming audio is
+	// converted to. Set in Setup.
+	sampleRate int
 
-	// wireInRate and wireOutRate are the wire's rates in each direction.
-	wireInRate  int
-	wireOutRate int
-	inRate      int
-
-	in *resample.Resampler
-	// out is built on the first frame sent, once the rate that audio actually
-	// arrives at is known, and rebuilt if it ever changes.
+	// in is built on the first audio received. inRate is the pipeline rate it
+	// converts to: a stream resampler converts between one pair of rates.
+	in     *resample.Resampler
+	inRate int
+	// out is built on the first audio sent, once the rate that audio actually
+	// arrives at is known, and built again when it arrives at another one.
 	out     *resample.Resampler
 	outRate int
 }
 
-// NewCodec builds a Codec. Setup must be called before it converts anything.
-func NewCodec(cfg AudioConfig) *Codec {
-	return &Codec{cfg: cfg}
+// NewCodec builds a Codec for cfg. wireRate is the rate the provider streams
+// at, which fills whichever of cfg's two wire rates is left at zero; zero
+// leaves such a direction unconverted, for a wire format that carries the rate
+// with the audio. Setup must be called before it converts anything.
+//
+// It logs a deprecation warning for each deprecated field cfg sets.
+func NewCodec(cfg AudioConfig, wireRate int) *Codec {
+	in, out := cfg.AudioInSampleRate, cfg.AudioOutSampleRate
+	if cfg.WireSampleRate > 0 {
+		slog.Warn("wsserver: AudioConfig.WireSampleRate is deprecated and will be removed. " +
+			"Use AudioInSampleRate and AudioOutSampleRate instead.")
+		if in <= 0 {
+			in = cfg.WireSampleRate
+		}
+		if out <= 0 {
+			out = cfg.WireSampleRate
+		}
+	}
+	if cfg.SampleRate > 0 {
+		slog.Warn("wsserver: AudioConfig.SampleRate is deprecated and will be removed. " +
+			"Use pipeline.Params.AudioInSampleRate instead.")
+	}
+	if cfg.ResamplerClearAfter != 0 {
+		slog.Warn("wsserver: AudioConfig.ResamplerClearAfter is deprecated and will be removed. " +
+			"No replacement.")
+	}
+	if in <= 0 {
+		in = wireRate
+	}
+	if out <= 0 {
+		out = wireRate
+	}
+	return &Codec{audioInRate: max(in, 0), audioOutRate: max(out, 0)}
 }
 
-// Setup takes the rates from the pipeline's configuration and builds the inbound
-// resampler. A serializer calls it from its own Setup.
-func (c *Codec) Setup(s processor.Setup) error {
-	wire := c.cfg.WireSampleRate
-	if wire <= 0 {
-		wire = DefaultWireSampleRate
-	}
-	c.wireInRate = c.cfg.WireInSampleRate
-	if c.wireInRate <= 0 {
-		c.wireInRate = wire
-	}
-	c.wireOutRate = c.cfg.WireOutSampleRate
-	if c.wireOutRate <= 0 {
-		c.wireOutRate = wire
-	}
-
-	c.inRate = c.cfg.SampleRate
-	if c.inRate <= 0 {
-		c.inRate = s.AudioInSampleRate
-	}
-	if c.inRate <= 0 {
-		c.inRate = c.wireInRate
-	}
-
-	c.closeIn()
-	r, err := c.newResampler(c.wireInRate, c.inRate)
-	if err != nil {
-		return err
-	}
-	c.in = r
-	return nil
+// Setup takes the pipeline's input rate, which incoming audio is converted to.
+// A serializer calls it from its own Setup.
+func (c *Codec) Setup(s processor.Setup) {
+	c.sampleRate = s.AudioInSampleRate
 }
 
-// newResampler builds one of the two stream resamplers.
-func (c *Codec) newResampler(from, to int) (*resample.Resampler, error) {
-	return resample.NewWithConfig(from, to, 1, resample.Config{
-		ClearAfter: c.cfg.ResamplerClearAfter,
-	})
+// FillWireRate makes rate the wire rate of each direction that has none, for a
+// provider that states the rate on the connection rather than ahead of it. A
+// direction given a rate when the Codec was built keeps it. A serializer calls
+// it once, before it converts audio in a direction that had no rate.
+func (c *Codec) FillWireRate(rate int) {
+	if rate <= 0 {
+		return
+	}
+	if c.audioInRate <= 0 {
+		c.audioInRate = rate
+	}
+	if c.audioOutRate <= 0 {
+		c.audioOutRate = rate
+	}
 }
 
-// WireInSampleRate is the rate of the audio received on the wire.
-func (c *Codec) WireInSampleRate() int { return c.wireInRate }
+// AudioInSampleRate is the sample rate of the audio received on the wire, or
+// zero when the wire format carries it.
+func (c *Codec) AudioInSampleRate() int { return c.audioInRate }
 
-// WireOutSampleRate is the rate of the audio sent on the wire.
-func (c *Codec) WireOutSampleRate() int { return c.wireOutRate }
+// AudioOutSampleRate is the sample rate of the audio sent on the wire, or zero
+// when the wire format carries it.
+func (c *Codec) AudioOutSampleRate() int { return c.audioOutRate }
 
 // SampleRate is the pipeline rate incoming audio is converted to, and the rate
 // the frames the Codec produces are tagged with.
-func (c *Codec) SampleRate() int { return c.inRate }
+func (c *Codec) SampleRate() int { return c.sampleRate }
 
 // Decode converts one chunk of companded wire audio to PCM at the pipeline
-// rate. It returns nil when the conversion has nothing to emit yet: a resampler
-// holds a filter length of audio back for the audio it expects to follow, so
-// the first chunk of a stream can be swallowed whole. The caller sends no frame
-// for it, exactly as it would for a message carrying no audio.
-func (c *Codec) Decode(companded []byte, enc Encoding) []byte {
+// rate. It returns no audio when the conversion has nothing to emit yet, and
+// the caller sends no frame for it, exactly as it would for a message carrying
+// no audio. It fails when the audio cannot be converted to the pipeline rate.
+func (c *Codec) Decode(companded []byte, enc Encoding) ([]byte, error) {
+	r, err := c.inputResampler()
+	if err != nil {
+		return nil, err
+	}
 	switch enc {
 	case EncodingALaw:
-		return audio.ALawToPCM(companded, c.in)
+		return audio.ALawToPCM(companded, r), nil
 	case EncodingLinear:
-		return audio.ResamplePCM(companded, c.in)
+		return audio.ResamplePCM(companded, r), nil
 	default:
-		return audio.ULawToPCM(companded, c.in)
+		return audio.ULawToPCM(companded, r), nil
 	}
 }
 
 // Encode converts one chunk of PCM at frameRate to companded wire audio. It
-// returns nil when the conversion has nothing to emit yet; see Decode. It fails
-// when companding PCM that is not a whole number of samples.
+// returns no audio when the conversion has nothing to emit yet; see Decode. It
+// fails when the audio cannot be converted to the wire rate, and when
+// companding PCM that is not a whole number of samples.
 func (c *Codec) Encode(pcm []byte, frameRate int, enc Encoding) ([]byte, error) {
-	r := c.outputResampler(frameRate)
+	r, err := c.outputResampler(frameRate)
+	if err != nil {
+		return nil, err
+	}
 	switch enc {
 	case EncodingALaw:
 		return audio.PCMToALaw(pcm, r)
@@ -166,7 +206,7 @@ func (c *Codec) Encode(pcm []byte, frameRate int, enc Encoding) ([]byte, error) 
 	}
 }
 
-// ResetOut discards the audio the outgoing resampler still holds, for a reply
+// ResetOut discards the outgoing audio still in the resampler, for a reply
 // that was cut off: its tail must not be heard at the start of what is sent
 // next. A serializer calls it on an interruption.
 func (c *Codec) ResetOut() {
@@ -175,28 +215,52 @@ func (c *Codec) ResetOut() {
 	}
 }
 
-// outputResampler returns the resampler converting frameRate to the wire rate,
-// building it the first time and again if the rate changes. The rate is taken
-// from the audio rather than from the StartFrame because that is what the
-// samples were actually produced at, and a pipeline may send audio a service
-// generated at its own rate.
-func (c *Codec) outputResampler(frameRate int) *resample.Resampler {
-	if frameRate <= 0 {
-		frameRate = c.inRate
+// inputResampler returns the resampler converting audio received at the wire
+// rate to the pipeline rate, building it on first use. It returns nil when
+// there is nothing to convert: the wire carries the rate, or runs at the
+// pipeline's.
+func (c *Codec) inputResampler() (*resample.Resampler, error) {
+	if c.audioInRate <= 0 || c.audioInRate == c.sampleRate {
+		return nil, nil //nolint:nilnil // no conversion to make
 	}
-	if c.out != nil && c.outRate == frameRate {
-		return c.out
+	if c.in == nil {
+		r, err := resample.New(c.audioInRate, c.sampleRate, 1)
+		if err != nil {
+			return nil, err
+		}
+		c.in, c.inRate = r, c.sampleRate
+	} else if c.inRate != c.sampleRate {
+		return nil, fmt.Errorf("%w: expected %d->%d, got %d->%d",
+			errResamplerRates, c.audioInRate, c.inRate, c.audioInRate, c.sampleRate)
 	}
-	c.closeOut()
+	return c.in, nil
+}
 
-	r, err := c.newResampler(frameRate, c.wireOutRate)
-	if err != nil {
-		slog.Error("wsserver: create outbound resampler",
-			"from", frameRate, "to", c.wireOutRate, "err", err)
-		return nil
+// outputResampler returns the resampler converting audio at frameRate to the
+// wire rate, or nil when there is nothing to convert: the wire carries the
+// rate, or the audio is already at it. The rate is taken from the audio rather
+// than from the pipeline because that is what the samples were actually
+// produced at. A stream resampler converts from one rate, so audio arriving at
+// another one starts a new resampler.
+func (c *Codec) outputResampler(frameRate int) (*resample.Resampler, error) {
+	if c.audioOutRate <= 0 {
+		return nil, nil //nolint:nilnil // no conversion to make
 	}
-	c.out, c.outRate = r, frameRate
-	return c.out
+	if c.outRate != 0 && frameRate != c.outRate {
+		c.closeOut()
+	}
+	c.outRate = frameRate
+	if frameRate == c.audioOutRate {
+		return nil, nil //nolint:nilnil // no conversion to make
+	}
+	if c.out == nil {
+		r, err := resample.New(frameRate, c.audioOutRate, 1)
+		if err != nil {
+			return nil, err
+		}
+		c.out = r
+	}
+	return c.out, nil
 }
 
 // Close releases the resamplers. A serializer that holds a Codec closes it when
@@ -210,6 +274,7 @@ func (c *Codec) closeIn() {
 	if c.in != nil {
 		c.in.Close()
 		c.in = nil
+		c.inRate = 0
 	}
 }
 

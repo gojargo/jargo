@@ -167,14 +167,12 @@ type Transport struct {
 }
 
 // NewTransport builds the eval transport on conn, a WebSocket already accepted
-// with its eval-connect message read, for the connection flags says. pending
-// are messages already read off the socket, as for wsserver.NewTransport; a
-// replayed eval-connect among them is consumed by the serializer.
-func NewTransport(conn *websocket.Conn, params TransportParams, flags ConnectionFlags, pending ...[]byte) *Transport {
+// with its eval-connect message read, for the connection flags says.
+func NewTransport(conn *websocket.Conn, params TransportParams, flags ConnectionFlags) *Transport {
 	if params.Serializer == nil {
 		params.Serializer = NewSerializer()
 	}
-	ws := wsserver.NewTransport(conn, params.Serializer, params.Params, pending...)
+	ws := wsserver.NewTransport(conn, params.Serializer, params.Params)
 	t := &Transport{
 		Transport: ws,
 		params:    params,

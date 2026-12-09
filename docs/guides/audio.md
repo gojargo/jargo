@@ -30,21 +30,25 @@ Two rates, set in both the transport params and the task params:
 
 ```go
 params := transport.DefaultParams()
-params.AudioInSampleRate = opus.SampleRate    // 48 kHz over WebRTC
-params.AudioOutSampleRate = opus.SampleRate
+params.AudioInSampleRate = 16000              // resampled from the 48 kHz Opus decode
+params.AudioOutSampleRate = opus.SampleRate   // 48 kHz over WebRTC
 
 task := pipeline.NewWorker(pipe, pipeline.WorkerConfig{
 	Params: pipeline.Params{
-	    AudioInSampleRate:  opus.SampleRate,
+	    AudioInSampleRate:  16000,
 	    AudioOutSampleRate: opus.SampleRate,
 	},
 })
 ```
 
 Task defaults are **16000 in / 24000 out**, chosen because STT models want 16 kHz
-and TTS output is commonly 24 kHz. Over WebRTC you generally want both at
-`opus.SampleRate` (48 kHz) and let the services resample internally, which avoids
-a double conversion.
+and TTS output is commonly 24 kHz. Keep the input at 16 kHz (or 8 kHz) whenever a
+voice activity detector runs: Silero supports only those two rates and analyzes
+the input audio as it arrives, so a pipeline input at another rate fails setup
+(or, for the user aggregator's default VAD, runs no VAD at all). The input
+transport resamples whatever the codec decodes to the pipeline rate. Over WebRTC
+the output can run at `opus.SampleRate` (48 kHz), which saves a conversion before
+the Opus encoder.
 
 The `StartFrame` carries these rates down the pipeline, which is how every
 processor learns them. Set them on the `pipeline.Params`, not by mutating frames.
@@ -162,9 +166,10 @@ it rather than landing mid-sentence.
 
 ## VAD and turn detection
 
-`audio/vad` (Silero) and `audio/turn` (Smart Turn v3) are the analyzers;
-`processor/vadproc` and `processor/turns` are the processors that run them. Both
-models are embedded in the binary and need only the ONNX Runtime at run time.
+`audio/vad` (Silero) and `audio/turn` (Smart Turn v3) are the analyzers. The
+user aggregator runs both by default; `processor/vadproc` runs the VAD on its own
+where a shared `turns.Processor` decides the turns. Both models are embedded in
+the binary and need only the ONNX Runtime at run time.
 
 See **[Turn-taking](turn-taking.md)**.
 

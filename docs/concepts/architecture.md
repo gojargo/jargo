@@ -23,8 +23,8 @@ flowchart LR
 
     subgraph Pipeline["pipeline.Pipeline"]
         direction LR
-        RTVI["RTVI"] --> In["Input"] --> VAD["VAD"] --> STT["STT"]
-        STT --> Turn["UserTurn"] --> AggU["agg.User"] --> LLM["LLM"]
+        RTVI["RTVI"] --> In["Input"] --> STT["STT"]
+        STT --> AggU["agg.User"] --> LLM["LLM"]
         LLM --> TTS["TTS"] --> Out["Output"] --> AggA["agg.Assistant"]
     end
 
@@ -33,8 +33,7 @@ flowchart LR
 
     style In fill:#dbeafe,stroke:#2563eb
     style Out fill:#dbeafe,stroke:#2563eb
-    style VAD fill:#fef3c7,stroke:#d97706
-    style Turn fill:#fef3c7,stroke:#d97706
+    style AggU fill:#fef3c7,stroke:#d97706
     style STT fill:#dcfce7,stroke:#16a34a
     style LLM fill:#dcfce7,stroke:#16a34a
     style TTS fill:#dcfce7,stroke:#16a34a
@@ -44,8 +43,7 @@ In code, that diagram is a slice:
 
 ```go
 procs := []processor.Processor{
-    t.Input(), vadProc, stt, turnsProc,
-    agg.User(), llm, tts, t.Output(), agg.Assistant(),
+    t.Input(), stt, agg.User(), llm, tts, t.Output(), agg.Assistant(),
 }
 task := pipeline.NewWorker(pipeline.New(procs...), pipeline.WorkerConfig{})
 task.Run(ctx, workers.Params{})
@@ -57,10 +55,10 @@ the design:
 - **The assistant aggregator sits *after* the output transport.** It records what
   the bot actually said into the conversation context, so it has to be positioned
   where the spoken text has already gone out.
-- **`UserTurn` sits after STT, not next to the VAD.** It decides when the user's
-  turn is over, and that decision needs transcriptions and LLM/TTS activity, not
-  just raw speech energy. It reaches the processors *behind* it by pushing frames
-  upstream.
+- **The user aggregator sits after STT.** It runs the voice activity detection
+  and decides when the user's turn is over, and that decision needs
+  transcriptions and LLM/TTS activity, not just raw speech energy. It reaches the
+  processors *behind* it by pushing frames upstream.
 - **The RTVI processor sits at the very top, ahead of the input transport.** The
   worker puts it there. What
   the client injects (a typed message, a keypress) is pushed downstream from

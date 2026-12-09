@@ -140,18 +140,18 @@ func (r *RTVITransport) onConnected(ctx context.Context, conn *websocket.Conn) {
 
 // onMessage watches for bot-ready to complete the handshake, then dispatches
 // the message as usual.
-func (r *RTVITransport) onMessage(ctx context.Context, conn *websocket.Conn, message []byte) {
+func (r *RTVITransport) onMessage(ctx context.Context, conn *websocket.Conn, message wsserver.Message) error {
 	r.mu.Lock()
-	ready := !r.botReady && isBotReady(message)
+	ready := !r.botReady && isBotReady(message.Data)
 	if ready {
 		r.botReady = true
-		r.botCapabilities = botCapabilities(message)
+		r.botCapabilities = botCapabilities(message.Data)
 	}
 	r.mu.Unlock()
 	if ready {
 		r.events.Call(ctx, EventBotReady, r)
 	}
-	r.Transport.onMessage(ctx, conn, message)
+	return r.Transport.onMessage(ctx, conn, message)
 }
 
 // sendClientReady sends the RTVI client-ready message that starts the

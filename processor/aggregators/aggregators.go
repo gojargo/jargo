@@ -229,7 +229,16 @@ type options struct {
 
 // VADConfig configures the voice-activity detection a user aggregator runs.
 type VADConfig struct {
-	// Analyzer detects voice activity in the incoming audio. Required.
+	// Analyzer detects voice activity in the incoming audio.
+	//
+	// When nil, a Silero analyzer (vad.NewSilero) runs while the active user
+	// turn strategies need VAD (see turns.UserTurnStrategies.RequiresVAD), as the
+	// defaults do. It stops running when a service recommends strategies that
+	// don't, such as a realtime LLM service or an STT service with its own turn
+	// detection. Silero supports 8000 and 16000 Hz input; at other rates no
+	// default analyzer runs. An analyzer given here always runs, at the
+	// pipeline's input rate, and setup fails when it does not support that
+	// rate.
 	Analyzer vad.Analyzer
 	// AudioIdleTimeout is how long to wait, with the user speaking and no audio
 	// arriving at all, before taking the speech to have stopped. It covers the
@@ -279,11 +288,9 @@ func WithMuteStrategies(strategies ...turns.MuteStrategy) Option {
 // at a neighbor, so the turn strategies running here see the speech their own
 // detector heard.
 //
-// Use it when the aggregator is the only thing that needs the detection. Where a
-// transport, an interruption decision or a recorder needs it too, put a
-// vadproc.Processor after the input transport instead and leave this unset: the
-// detection is then done once, where everything downstream of it can see it.
-// Running both means analyzing the same audio twice.
+// Without it, the aggregator runs a default Silero analyzer while its user turn
+// strategies need VAD, as the defaults do (see VADConfig.Analyzer). A VADConfig
+// with a nil Analyzer keeps that default and sets the rest, AudioIdleTimeout say.
 //
 // Muted input never reaches the detector, so a muted microphone does not read as
 // speech.
@@ -402,6 +409,15 @@ type UserAggregator struct {
 	// vad detects voice activity for the strategies running here, and is nil
 	// when the pipeline detects speech somewhere else.
 	vad *controller.Controller
+	// vadConfig is the detection the application configured, with a nil
+	// Analyzer when it gave none.
+	vadConfig VADConfig
+	// vadIsDefault is whether vad is the default analyzer, created at setup
+	// because none was given and the strategies need one. vadActive is whether
+	// it runs: the default one stops while the active strategies do not need
+	// VAD. Both are only touched on the frame path, or before it starts.
+	vadIsDefault bool
+	vadActive    bool
 
 	muteStrategies []turns.MuteStrategy
 	muteMu         sync.Mutex
@@ -503,8 +519,16 @@ func newUser(
 		u.mutateForRealtime(&strategies)
 		u.disableEmptyUserTurnRecovery()
 	}
+	// VAD controller. Without an analyzer of the application's, a default one is
+	// created at setup, and runs while the active strategies need VAD; see
+	// setupDefaultVAD and updateDefaultVAD.
 	if vadCfg != nil {
-		u.vad = newVADController(u, *vadCfg)
+		u.vadConfig = *vadCfg
+	}
+	u.vadIsDefault = u.vadConfig.Analyzer == nil && strategies.RequiresVAD()
+	u.vadActive = true
+	if u.vadConfig.Analyzer != nil {
+		u.vad = newVADController(u, u.vadConfig.Analyzer)
 	}
 	// All asynchronous: a handler may do anything, and the turn must not wait on
 	// whatever is listening to it.
@@ -571,8 +595,8 @@ func newUser(
 // detector heard. Queued, it arrives like any other frame and is handled in
 // turn. The copy going the other way is pushed, since there is nothing on this
 // side of the pipeline waiting for it.
-func newVADController(u *UserAggregator, cfg VADConfig) *controller.Controller {
-	return controller.New(cfg.Analyzer, controller.Handlers{
+func newVADController(u *UserAggregator, analyzer vad.Analyzer) *controller.Controller {
+	return controller.New(analyzer, controller.Handlers{
 		OnSpeechStarted: func(ctx context.Context) {
 			startSecs := u.vad.Params().StartSecs
 			// Taken once, outside the builder, so the frame sent each way reports
@@ -596,7 +620,48 @@ func newVADController(u *UserAggregator, cfg VADConfig) *controller.Controller {
 			_ = u.QueueFrame(ctx, f, dir)
 		},
 		OnBroadcastFrame: u.queuedBroadcast,
-	}, controller.Config{AudioIdleTimeout: cfg.AudioIdleTimeout})
+	}, controller.Config{AudioIdleTimeout: u.vadConfig.AudioIdleTimeout})
+}
+
+// setupDefaultVAD creates the default Silero analyzer, if it supports the input
+// sample rate.
+func (u *UserAggregator) setupDefaultVAD(sampleRate int) error {
+	if u.vad != nil {
+		return nil
+	}
+	if sampleRate != 8000 && sampleRate != 16000 {
+		slog.Warn("no default VAD analyzer, as Silero needs 8000 or 16000 Hz input; "+
+			"configure one with WithVAD if the user turn strategies need it",
+			"processor", u.Name(), "audio_in_sample_rate", sampleRate)
+		return nil
+	}
+	analyzer, err := vad.NewSilero()
+	if err != nil {
+		return err
+	}
+	u.vad = newVADController(u, analyzer)
+	slog.Debug("no VAD analyzer given; using Silero", "processor", u.Name())
+	return nil
+}
+
+// updateDefaultVAD runs the default VAD analyzer only while the active
+// strategies need it.
+func (u *UserAggregator) updateDefaultVAD() {
+	if !u.vadIsDefault {
+		return
+	}
+	active := u.turn.Strategies().RequiresVAD()
+	if active == u.vadActive {
+		return
+	}
+	u.vadActive = active
+	if active {
+		slog.Debug("default VAD analyzer running; the active strategies need it",
+			"processor", u.Name())
+	} else {
+		slog.Debug("default VAD analyzer stopped; the active strategies don't need it",
+			"processor", u.Name())
+	}
 }
 
 // Setup wires the controllers.
@@ -608,6 +673,11 @@ func (u *UserAggregator) Setup(ctx context.Context, s processor.Setup) error {
 	u.sessionCtx = ctx
 	u.expressive = s.EnableExpressiveConversation
 	u.mu.Unlock()
+	if u.vadIsDefault {
+		if err := u.setupDefaultVAD(s.AudioInSampleRate); err != nil {
+			return err
+		}
+	}
 	if u.vad != nil {
 		if err := u.vad.Setup(s); err != nil {
 			return err
@@ -741,7 +811,7 @@ func (u *UserAggregator) ProcessFrame(ctx context.Context, f frames.Frame, dir p
 	// Detection runs after the frame has been handled and forwarded, so the
 	// speaking frames it raises are queued behind this one and reach the
 	// strategies in order with it.
-	if u.vad != nil {
+	if u.vad != nil && u.vadActive {
 		if verr := u.vad.ProcessFrame(ctx, f); verr != nil {
 			return verr
 		}
@@ -888,6 +958,7 @@ func (u *UserAggregator) handleLLMServiceMetadata(fr *frames.LLMServiceMetadataF
 		slog.Error("could not apply the speech-to-speech turn strategies",
 			"processor", u.Name(), "err", err)
 	}
+	u.updateDefaultVAD()
 }
 
 // mutateForRealtime strips the transcript dependence from the chains and reports
@@ -967,6 +1038,7 @@ func (u *UserAggregator) handleServiceUserTurnStrategies(service string, recomme
 		slog.Error("could not apply the user turn strategies a service recommends",
 			"processor", u.Name(), "service", service, "err", err)
 	}
+	u.updateDefaultVAD()
 }
 
 // warnOnDiscardedInterruptionSetting reports overruling a service in the one way

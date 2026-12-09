@@ -76,7 +76,7 @@ a caller hears, and cost the same on both. [Method](docs/benchmarks.md).
 ## Features
 
 - **Transports**: WebRTC ([Pion](https://github.com/pion)), WebSocket (server and client), LiveKit, WhatsApp Business calls, and local audio.
-- **Telephony**: inbound and outbound calls over Twilio, Telnyx, Plivo and Exotel media streams, with DTMF input.
+- **Telephony**: inbound and outbound calls over Twilio, Telnyx, Plivo and Exotel media streams, the Vonage Audio Connector, the jambonz listen verb and Genesys Cloud AudioHook, with DTMF input.
 - **Audio**, pure Go: Opus encode and decode via [pion/opus](https://github.com/pion/opus), resampling via [go-resample](https://github.com/gojargo/go-resample). No cgo, and no build tag that adds any.
 - **Streaming voice pipeline**: STT → LLM → TTS, with prompt caching and function calling.
 - **Speech-to-speech**: single-model voice agents (OpenAI Realtime, Gemini Live, AWS Nova Sonic, xAI Realtime, Rime Prism).

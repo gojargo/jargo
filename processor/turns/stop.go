@@ -87,6 +87,9 @@ func NewTurnAnalyzerStop(cfg TurnAnalyzerConfig) *TurnAnalyzerStop {
 // WaitForTranscript reports whether the turn is held open for a transcript.
 func (s *TurnAnalyzerStop) WaitForTranscript() bool { return s.waitForTx }
 
+// RequiresVAD is true: this strategy decides from VAD frames, so it needs VAD.
+func (s *TurnAnalyzerStop) RequiresVAD() bool { return true }
+
 // SetWaitForTranscript changes it for the turns that follow.
 func (s *TurnAnalyzerStop) SetWaitForTranscript(wait bool) { s.waitForTx = wait }
 
@@ -308,14 +311,16 @@ func (s *TurnAnalyzerStop) TurnStopped() {
 // Clearing it at a turn start the VAD did not drive (a turn opened from a
 // transcript, mid-utterance) would leave it wrong until the user next stopped.
 func (s *TurnAnalyzerStop) resetState() {
-	s.text = ""
 	s.discardPendingEndOfTurn()
 }
 
 // discardPendingEndOfTurn drops whatever end-of-turn conclusion has been reached
 // so far. It runs at a turn boundary, and whenever the VAD reports the user
-// speaking again, which makes an earlier conclusion stale mid-turn.
+// speaking again, which makes an earlier conclusion stale mid-turn. The speech
+// that follows needs a transcript of its own before the turn can end, so the
+// transcript seen so far is dropped too.
 func (s *TurnAnalyzerStop) discardPendingEndOfTurn() {
+	s.text = ""
 	s.turnComplete = false
 	s.txFinalized = false
 	s.timeoutExpired = false
@@ -396,6 +401,9 @@ func NewSpeechTimeoutStop(cfg SpeechTimeoutConfig) *SpeechTimeoutStop {
 
 // WaitForTranscript reports whether the turn is held open for a transcript.
 func (s *SpeechTimeoutStop) WaitForTranscript() bool { return s.waitForTx }
+
+// RequiresVAD is true: this strategy decides from VAD frames, so it needs VAD.
+func (s *SpeechTimeoutStop) RequiresVAD() bool { return true }
 
 // SetWaitForTranscript changes it for the turns that follow.
 func (s *SpeechTimeoutStop) SetWaitForTranscript(wait bool) { s.waitForTx = wait }

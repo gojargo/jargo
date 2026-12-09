@@ -3,13 +3,15 @@ package protobuf_test
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
+	"strings"
 	"testing"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/protobuf"
+	"github.com/gojargo/jargo/transport/wsserver/protobuf/internal/framepb"
+	"google.golang.org/protobuf/proto"
 )
 
 // roundtrip encodes f and decodes what comes back, which is the only property
@@ -115,24 +117,55 @@ func TestRTVIMessageRoundtrip(t *testing.T) {
 	}
 }
 
-// TestPTSSurvivesTheRoundtrip covers the one piece of frame identity the wire
-// carries back: a presentation timestamp describes the audio, so a client that
-// sends one has it honored.
-func TestPTSSurvivesTheRoundtrip(t *testing.T) {
+func TestAudioTimestampSerialization(t *testing.T) {
 	t.Parallel()
-	in := frames.NewOutputAudioRawFrame([]byte{1, 2, 3, 4}, 16000, 1)
-	in.SetPTS(1234)
+	for _, pts := range []*int64{nil, new(int64(0)), new(int64(123456789))} {
+		f := frames.NewOutputAudioRawFrame([]byte{0, 0}, 16000, 1)
+		if pts != nil {
+			f.SetPTS(*pts)
+		}
 
-	got := roundtrip(t, protobuf.New(), in)
+		msg, err := protobuf.New().Serialize(f)
+		if err != nil {
+			t.Fatalf("Serialize: %v", err)
+		}
+		var wire framepb.Frame
+		if err := proto.Unmarshal(msg.Data, &wire); err != nil {
+			t.Fatalf("Unmarshal: %v", err)
+		}
 
-	pts, ok := got.Base().PTS()
-	if !ok || pts != 1234 {
-		t.Errorf("PTS = %d, %v; want 1234, true", pts, ok)
+		got := wire.GetAudio().Pts
+		if (got != nil) != (pts != nil) {
+			t.Errorf("pts %v: wire has pts = %v, want %v", pts, got != nil, pts != nil)
+			continue
+		}
+		if pts != nil && int64(*got) != *pts { //nolint:gosec // the values are small
+			t.Errorf("wire pts = %d, want %d", *got, *pts)
+		}
+	}
+}
+
+func TestAudioTimestampDeserialization(t *testing.T) {
+	t.Parallel()
+	for _, pts := range []*uint64{nil, new(uint64(0)), new(uint64(123456789))} {
+		got := decode(t, &framepb.Frame{Frame: &framepb.Frame_Audio{Audio: &framepb.AudioRawFrame{
+			Audio: []byte{0, 0}, SampleRate: 16000, NumChannels: 1, Pts: pts,
+		}}})
+
+		gotPTS, ok := got.Base().PTS()
+		if ok != (pts != nil) {
+			t.Errorf("pts %v: frame has pts = %v, want %v", pts, ok, pts != nil)
+			continue
+		}
+		if pts != nil && uint64(gotPTS) != *pts { //nolint:gosec // the values are small
+			t.Errorf("frame pts = %d, want %d", gotPTS, *pts)
+		}
 	}
 }
 
 // TestUnsentFramesProduceNothing checks a frame the format has no message for is
-// dropped rather than written as an empty one.
+// dropped rather than written as an empty one. Audio goes out only as an
+// OutputAudioRawFrame, the frame the transport hands over.
 func TestUnsentFramesProduceNothing(t *testing.T) {
 	t.Parallel()
 	s := protobuf.New()
@@ -140,6 +173,7 @@ func TestUnsentFramesProduceNothing(t *testing.T) {
 		frames.NewEndFrame(),
 		frames.NewCancelFrame(),
 		frames.NewUserSpeakingFrame(),
+		frames.NewTTSAudioRawFrame([]byte{0, 0}, 16000, 1),
 	} {
 		msg, err := s.Serialize(f)
 		if err != nil || !msg.Empty() {
@@ -148,15 +182,14 @@ func TestUnsentFramesProduceNothing(t *testing.T) {
 	}
 }
 
-// TestDeserializeRejectsAFrameItCannotRead checks a payload carrying none of the
-// five frames is reported rather than turned into one. An empty payload is the
-// case that matters: it decodes cleanly as a message with nothing set, which is
-// what a client speaking a format this one does not know would send.
-func TestDeserializeRejectsAFrameItCannotRead(t *testing.T) {
+// TestAnEmptyPayloadDecodesToNothing checks a payload carrying none of the
+// five frames is not turned into one. An empty payload is the case that
+// matters: it decodes cleanly as a message with nothing set, which is what a
+// client speaking a format this one does not know would send.
+func TestAnEmptyPayloadDecodesToNothing(t *testing.T) {
 	t.Parallel()
-	s := protobuf.New()
-	if _, err := s.Deserialize([]byte{}); !errors.Is(err, protobuf.ErrUnknownFrame) {
-		t.Errorf("Deserialize(empty) = %v, want %v", err, protobuf.ErrUnknownFrame)
+	if f, err := protobuf.New().Deserialize([]byte{}); f != nil || err != nil {
+		t.Errorf("Deserialize(empty) = %v, %v; want nothing", f, err)
 	}
 }
 
@@ -168,14 +201,105 @@ func TestMalformedMessageDoesNotPreventNextFrame(t *testing.T) {
 	t.Parallel()
 	s := protobuf.New()
 	for _, data := range [][]byte{{0x80}, {0x0a, 0x05, 'x'}, {0x00}} {
-		f, err := s.Deserialize(data)
-		if err == nil || f != nil {
-			t.Errorf("Deserialize(%x) = %v, %v; want an error and no frame", data, f, err)
+		if f, err := s.Deserialize(data); f != nil || err != nil {
+			t.Errorf("Deserialize(%x) = %v, %v; want nothing", data, f, err)
 		}
 
 		got := roundtrip(t, s, frames.NewTextFrame("Still connected"))
 		if tf, ok := got.(*frames.TextFrame); !ok || tf.Text != "Still connected" {
 			t.Errorf("after %x: got %#v, want the text frame", data, got)
 		}
+	}
+}
+
+// decode deserializes a wire frame built by hand.
+func decode(t *testing.T, in *framepb.Frame) frames.Frame {
+	t.Helper()
+	data, err := proto.Marshal(in)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	f, err := protobuf.New().Deserialize(data)
+	if err != nil {
+		t.Fatalf("Deserialize: %v", err)
+	}
+	if f == nil {
+		t.Fatal("Deserialize produced no frame")
+	}
+	return f
+}
+
+func TestDeserializedFramesTakeTheWireID(t *testing.T) {
+	t.Parallel()
+	for _, in := range []*framepb.Frame{
+		{Frame: &framepb.Frame_Text{Text: &framepb.TextFrame{Id: 42, Text: "hi"}}},
+		{Frame: &framepb.Frame_Audio{Audio: &framepb.AudioRawFrame{
+			Id: 42, Audio: []byte{0, 0}, SampleRate: 16000, NumChannels: 1,
+		}}},
+		{Frame: &framepb.Frame_Transcription{Transcription: &framepb.TranscriptionFrame{Id: 42, Text: "hi"}}},
+		{Frame: &framepb.Frame_Interruption{Interruption: &framepb.InterruptionFrame{Id: 42}}},
+	} {
+		if got := decode(t, in); got.ID() != 42 {
+			t.Errorf("%T: ID = %d, want 42", got, got.ID())
+		}
+	}
+}
+
+func TestAZeroWireIDLeavesTheFrameItsOwn(t *testing.T) {
+	t.Parallel()
+	got := decode(t, &framepb.Frame{Frame: &framepb.Frame_Text{Text: &framepb.TextFrame{Text: "hi"}}})
+	if got.ID() == 0 {
+		t.Error("ID = 0, want the frame's own id")
+	}
+}
+
+func TestDeserializedFramesTakeTheWireName(t *testing.T) {
+	t.Parallel()
+	for _, in := range []*framepb.Frame{
+		{Frame: &framepb.Frame_Text{Text: &framepb.TextFrame{Name: "remote#7", Text: "hi"}}},
+		{Frame: &framepb.Frame_Audio{Audio: &framepb.AudioRawFrame{
+			Name: "remote#7", Audio: []byte{0, 0}, SampleRate: 16000, NumChannels: 1,
+		}}},
+		{Frame: &framepb.Frame_Transcription{Transcription: &framepb.TranscriptionFrame{Name: "remote#7", Text: "hi"}}},
+		{Frame: &framepb.Frame_Interruption{Interruption: &framepb.InterruptionFrame{Name: "remote#7"}}},
+	} {
+		if got := decode(t, in); got.Name() != "remote#7" {
+			t.Errorf("%T: Name = %q, want remote#7", got, got.Name())
+		}
+	}
+}
+
+func TestAnEmptyWireNameLeavesTheFrameItsOwn(t *testing.T) {
+	t.Parallel()
+	got := decode(t, &framepb.Frame{Frame: &framepb.Frame_Text{Text: &framepb.TextFrame{Text: "hi"}}})
+	if !strings.HasPrefix(got.Name(), "TextFrame#") {
+		t.Errorf("Name = %q, want the frame's own TextFrame#n", got.Name())
+	}
+}
+
+func TestAMessageWhoseDataIsNotJSONDecodesToNothing(t *testing.T) {
+	t.Parallel()
+	s := protobuf.New()
+	for _, data := range []string{"", "not json", `{"label":`} {
+		wire, err := proto.Marshal(&framepb.Frame{Frame: &framepb.Frame_Message{Message: &framepb.MessageFrame{Data: data}}})
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		if f, err := s.Deserialize(wire); f != nil || err != nil {
+			t.Errorf("Deserialize(%q) = %v, %v; want nothing", data, f, err)
+		}
+	}
+}
+
+func TestAMessageKeepsTheJSONItArrivedIn(t *testing.T) {
+	t.Parallel()
+	const data = `{"label": "rtvi-ai", "type": "client-ready"}`
+	got := decode(t, &framepb.Frame{Frame: &framepb.Frame_Message{Message: &framepb.MessageFrame{Data: data}}})
+	mf, ok := got.(*frames.InputTransportMessageFrame)
+	if !ok {
+		t.Fatalf("Deserialize returned %T, want *frames.InputTransportMessageFrame", got)
+	}
+	if string(mf.Message) != data {
+		t.Errorf("Message = %q, want %q", mf.Message, data)
 	}
 }

@@ -191,3 +191,74 @@ func TestARefusedUpgradeIsAHandshakeError(t *testing.T) {
 		t.Errorf("refused with %d %q, want 403 and the body", refused.StatusCode, refused.Body)
 	}
 }
+
+// TestAMessageArrivesWithItsFraming checks a message received is handed on
+// with whether it came as text or as binary, which a serializer can tell its
+// messages apart by.
+func TestAMessageArrivesWithItsFraming(t *testing.T) {
+	srv := newTestServer(t, func(ctx context.Context, conn *websocket.Conn, _ []byte) {
+		_ = conn.Write(ctx, websocket.MessageBinary, []byte("audio"))
+		_ = conn.Write(ctx, websocket.MessageText, []byte("event"))
+	})
+	got := make(chan wsserver.Message, 2)
+	session := NewSession(srv.url, Params{}, Callbacks{
+		OnMessage: func(_ context.Context, _ *websocket.Conn, m wsserver.Message) error {
+			got <- m
+			return nil
+		},
+	}, "Test")
+	if err := session.Connect(t.Context()); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Disconnect(context.Background()) })
+
+	session.Send(t.Context(), wsserver.Message{Data: []byte("hello")})
+
+	for _, want := range []wsserver.Message{{Data: []byte("audio"), Binary: true}, {Data: []byte("event")}} {
+		select {
+		case m := <-got:
+			if string(m.Data) != string(want.Data) || m.Binary != want.Binary {
+				t.Errorf("received %q binary=%v, want %q binary=%v", m.Data, m.Binary, want.Data, want.Binary)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for %q", want.Data)
+		}
+	}
+}
+
+// errCannotDeserialize is the failure the test's message handler reports.
+var errCannotDeserialize = errors.New("cannot deserialize")
+
+// TestAMessageThatFailsEndsTheReading checks a message whose handling fails,
+// such as one the serializer cannot deserialize, ends the reading, which is
+// then reported as the connection being gone.
+func TestAMessageThatFailsEndsTheReading(t *testing.T) {
+	srv := newTestServer(t, func(ctx context.Context, conn *websocket.Conn, _ []byte) {
+		_ = conn.Write(ctx, websocket.MessageText, []byte("bad"))
+		_ = conn.Write(ctx, websocket.MessageText, []byte("next"))
+	})
+	var handled atomic.Int32
+	disconnected := make(chan struct{})
+	session := NewSession(srv.url, Params{}, Callbacks{
+		OnMessage: func(context.Context, *websocket.Conn, wsserver.Message) error {
+			handled.Add(1)
+			return errCannotDeserialize
+		},
+		OnDisconnected: func(context.Context, *websocket.Conn) { close(disconnected) },
+	}, "Test")
+	if err := session.Connect(t.Context()); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Disconnect(context.Background()) })
+
+	session.Send(t.Context(), wsserver.Message{Data: []byte("hello")})
+
+	select {
+	case <-disconnected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the connection was not reported gone")
+	}
+	if n := handled.Load(); n != 1 {
+		t.Errorf("%d messages handled, want the reading to end at the first", n)
+	}
+}

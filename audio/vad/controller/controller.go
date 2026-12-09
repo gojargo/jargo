@@ -1,7 +1,7 @@
 // Package controller drives a voice-activity detector and reports what it hears.
-// It owns the detection state, the resampling the detector needs, and the watch
-// for audio that stops arriving, and it reports speech starting, continuing and
-// stopping through handlers the caller supplies.
+// It owns the detection state and the watch for audio that stops arriving, and
+// it reports speech starting, continuing and stopping through handlers the
+// caller supplies.
 //
 // It is separate from the pipeline processor that usually hosts it (see
 // processor/vadproc) so that anything else needing the same detection can drive
@@ -19,16 +19,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gojargo/jargo/audio/resample"
 	"github.com/gojargo/jargo/audio/vad"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
 )
-
-// analyzerSampleRate is the fallback analyzer rate, used when the input rate is
-// not one the analyzer accepts (Silero also runs natively at 8 kHz).
-const analyzerSampleRate = 16000
 
 // DefaultAudioIdleTimeout is how long the audio can stop arriving mid-speech
 // before the user is taken to have stopped.
@@ -86,10 +81,6 @@ type Controller struct {
 	idleTimeout    time.Duration
 	activityPeriod time.Duration
 
-	resampler    *resample.Resampler
-	inRate       int
-	analyzerRate int
-
 	// taskManager creates the audio idle task. It is the one the controller
 	// was set up with.
 	taskManager *tasks.Manager
@@ -124,6 +115,9 @@ func New(analyzer vad.Analyzer, handlers Handlers, cfg Config) *Controller {
 		activityPeriod: activity,
 	}
 }
+
+// Analyzer returns the detector the controller runs.
+func (c *Controller) Analyzer() vad.Analyzer { return c.analyzer }
 
 // Params returns the detection parameters in force.
 func (c *Controller) Params() vad.Params { return c.analyzer.Params() }
@@ -160,15 +154,11 @@ func (c *Controller) Start(ctx context.Context) {
 // it waits for Cleanup.
 func (c *Controller) Stop() { c.cancelAudioIdleTask() }
 
-// Cleanup stops the audio idle task and releases the detector and resampler.
+// Cleanup stops the audio idle task and releases the detector.
 func (c *Controller) Cleanup() {
 	c.Stop()
 	if c.analyzer != nil {
 		_ = c.analyzer.Close()
-	}
-	if c.resampler != nil {
-		c.resampler.Close()
-		c.resampler = nil
 	}
 }
 
@@ -196,33 +186,23 @@ func (c *Controller) ReportParams(ctx context.Context) {
 	})
 }
 
-// Setup configures the detector for the pipeline's input rate, which is known
-// from the moment the controller is set up, and keeps the task manager the
-// audio idle task is created with.
+// Setup sets the detector to the pipeline's input rate, which is known from the
+// moment the controller is set up, and keeps the task manager the audio idle
+// task is created with.
+//
+// The detector analyzes the input audio as it arrives, at the input rate. One
+// that does not support that rate (Silero takes only 8000 and 16000 Hz) fails
+// the setup with its error: run the pipeline input at a rate it supports.
 func (c *Controller) Setup(s processor.Setup) error {
 	c.mu.Lock()
 	c.taskManager = s.TaskManager
 	c.mu.Unlock()
-	// Prefer the input rate so no resampling is needed: Silero runs natively at
-	// 8 kHz as well as 16 kHz. Fall back to the default rate, and resample, only
-	// if the detector rejects the input rate.
-	rate := s.AudioInSampleRate
-	if rate <= 0 {
-		rate = analyzerSampleRate
-	}
-	if err := c.analyzer.SetSampleRate(rate); err != nil {
-		rate = analyzerSampleRate
-		if err := c.analyzer.SetSampleRate(rate); err != nil {
-			return err
-		}
-	}
-	c.analyzerRate = rate
-	return nil
+	return c.analyzer.SetSampleRate(s.AudioInSampleRate)
 }
 
 // handleAudio runs detection over one chunk and reports what it heard.
 func (c *Controller) handleAudio(ctx context.Context, f *frames.AudioRawData) {
-	state := c.analyzer.AnalyzeAudio(c.toAnalyzerRate(f))
+	state := c.analyzer.AnalyzeAudio(f.Audio)
 
 	now := time.Now()
 
@@ -336,26 +316,4 @@ func (c *Controller) audioIdleHandler(ctx context.Context) {
 			return
 		}
 	}
-}
-
-// toAnalyzerRate returns the frame's audio resampled to the analyzer rate, mono.
-func (c *Controller) toAnalyzerRate(f *frames.AudioRawData) []byte {
-	if f.SampleRate == c.analyzerRate {
-		return f.Audio
-	}
-	if c.resampler == nil || c.inRate != f.SampleRate {
-		if c.resampler != nil {
-			c.resampler.Close()
-			c.resampler = nil
-		}
-		r, err := resample.New(f.SampleRate, c.analyzerRate, 1)
-		if err != nil {
-			slog.Error("vad: create resampler",
-				"from", f.SampleRate, "to", c.analyzerRate, "err", err)
-			return f.Audio
-		}
-		c.resampler = r
-		c.inRate = f.SampleRate
-	}
-	return c.resampler.Process(f.Audio)
 }

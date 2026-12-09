@@ -4,10 +4,11 @@
 // on speech onset and offset, and UserSpeakingFrame for every chunk heard as
 // speech. It does not decide turns, which is the turns package's job.
 //
-// Place it just after the input transport. The detection itself, along with the
-// resampling it needs and the watch for audio that stops arriving, lives in
-// audio/vad/controller, so anything else needing the same detection can drive it
-// without going through a pipeline. Frames are forwarded before detection runs
+// Place it just after the input transport. The detector runs at the pipeline's
+// input rate, and setup fails when it does not support that rate: Silero takes
+// 8000 or 16000 Hz. The detection itself, along with the watch for audio that
+// stops arriving, lives in audio/vad/controller, so anything else needing the
+// same detection can drive it without going through a pipeline. Frames are forwarded before detection runs
 // over them, so audio keeps flowing and the rest of the pipeline is started
 // before the parameters are reported.
 package vadproc
@@ -97,7 +98,8 @@ func New(cfg Config) *Processor {
 }
 
 // Setup hands the controller its configuration, so the detector is told the
-// pipeline's input rate before any audio arrives.
+// pipeline's input rate before any audio arrives. It fails when the detector
+// does not support that rate.
 func (p *Processor) Setup(ctx context.Context, s processor.Setup) error {
 	if err := p.Base.Setup(ctx, s); err != nil {
 		return err

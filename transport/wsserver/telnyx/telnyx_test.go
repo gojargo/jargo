@@ -3,6 +3,7 @@ package telnyx
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/gojargo/jargo/audio/g711"
@@ -17,20 +18,27 @@ const wireRate = 8000
 
 func silence() []byte { return make([]byte, 160*2) }
 
-// ready returns a serializer set up for a pipeline running at rate. Every
-// serializer is set up before it converts anything, so a test that skips it is
-// testing a state the transport never puts it in.
+// streamID is the stream the tests' serializers serve.
+const streamID = "stream123"
+
+// ready returns a serializer set up for a pipeline running at rate, receiving
+// outbound and sending inbound. Every serializer is set up before it converts
+// anything, so a test that skips it is testing a state the transport never puts
+// it in.
 //
-// A configuration naming no credentials has the hang-up turned off, since Setup
+// A configuration naming no credentials has the hang-up turned off, since New
 // refuses one that is to hang up with nothing to authorize it. These tests are
 // about the wire format, not about ending the call.
-func ready(t *testing.T, cfg Config, rate int) *Serializer {
+func ready(t *testing.T, outbound, inbound string, cfg Config, rate int) *Serializer {
 	t.Helper()
 	if cfg.AutoHangUp == nil && cfg.APIKey == "" {
 		off := false
 		cfg.AutoHangUp = &off
 	}
-	s := New(cfg)
+	s, err := New(streamID, outbound, inbound, cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
 	setup := processor.Setup{AudioInSampleRate: rate, AudioOutSampleRate: rate}
 	if err := s.Setup(setup); err != nil {
 		t.Fatalf("Setup: %v", err)
@@ -39,18 +47,18 @@ func ready(t *testing.T, cfg Config, rate int) *Serializer {
 	return s
 }
 
-func TestDeserializeStartLearnsEncoding(t *testing.T) {
+// pcmu returns a serializer receiving and sending PCMU at the wire rate.
+func pcmu(t *testing.T) *Serializer {
+	t.Helper()
+	return ready(t, EncodingPCMU, EncodingPCMU, Config{}, wireRate)
+}
+
+func TestDeserializeDecodesWithTheOutboundEncoding(t *testing.T) {
 	t.Parallel()
-	s := ready(t, Config{}, wireRate)
+	s := ready(t, EncodingPCMA, EncodingPCMU, Config{}, wireRate)
 
-	start := `{"event":"start","stream_id":"stream-1",` +
-		`"start":{"call_control_id":"cc-1","media_format":{"encoding":"PCMA"}}}`
-	if _, err := s.Deserialize([]byte(start)); err != nil {
-		t.Fatalf("deserialize start: %v", err)
-	}
-
-	// After a PCMA start, inbound media must be decoded as A-law.
-	payload := base64.StdEncoding.EncodeToString(encodeALaw(t, silence()))
+	alaw := encodeALaw(t, silence())
+	payload := base64.StdEncoding.EncodeToString(alaw)
 	f, err := s.Deserialize([]byte(`{"event":"media","media":{"payload":"` + payload + `"}}`))
 	if err != nil {
 		t.Fatalf("deserialize media: %v", err)
@@ -59,14 +67,99 @@ func TestDeserializeStartLearnsEncoding(t *testing.T) {
 	if !ok {
 		t.Fatalf("media frame type = %T", f)
 	}
-	if af.SampleRate != wireRate || len(af.Audio) != len(silence()) {
-		t.Fatalf("media frame = %d Hz, %d bytes", af.SampleRate, len(af.Audio))
+	if af.SampleRate != wireRate || string(af.Audio) != string(g711.DecodeALaw(alaw)) {
+		t.Fatalf("media frame = %d Hz, % x, want the A-law silence decoded", af.SampleRate, af.Audio)
 	}
 }
 
-func TestSerializeAudioDefaultPCMU(t *testing.T) {
+// TestDeserializeStartCarriesNoFrameAndChangesNothing checks the "start"
+// message is not read for the stream's encoding: the serializer decodes with
+// the outbound encoding it was built with.
+func TestDeserializeStartCarriesNoFrameAndChangesNothing(t *testing.T) {
 	t.Parallel()
-	s := ready(t, Config{}, wireRate)
+	s := pcmu(t)
+
+	start := `{"event":"start","stream_id":"stream-2",` +
+		`"start":{"call_control_id":"cc-2","media_format":{"encoding":"PCMA"}}}`
+	if f, err := s.Deserialize([]byte(start)); f != nil || err != nil {
+		t.Fatalf("deserialize start = %v, %v; want nil, nil", f, err)
+	}
+
+	payload := base64.StdEncoding.EncodeToString([]byte{0x80})
+	f, err := s.Deserialize([]byte(`{"event":"media","media":{"payload":"` + payload + `"}}`))
+	if err != nil {
+		t.Fatalf("deserialize media: %v", err)
+	}
+	af, ok := f.(*frames.InputAudioRawFrame)
+	if want := g711.DecodeULaw([]byte{0x80}); !ok || string(af.Audio) != string(want) {
+		t.Fatalf("media frame = %v, want the payload decoded as μ-law", f)
+	}
+	if s.StreamID() != streamID {
+		t.Errorf("StreamID = %q, want %q", s.StreamID(), streamID)
+	}
+}
+
+func TestUnsupportedEncodingFails(t *testing.T) {
+	t.Parallel()
+	for _, enc := range []string{"L16", "pcmu", ""} {
+		s := ready(t, enc, enc, Config{}, wireRate)
+
+		_, err := s.Serialize(frames.NewTTSAudioRawFrame(silence(), wireRate, 1))
+		if !errors.Is(err, ErrUnsupportedEncoding) {
+			t.Errorf("%q: Serialize(audio) = %v, want ErrUnsupportedEncoding", enc, err)
+		}
+		payload := base64.StdEncoding.EncodeToString(make([]byte, 160))
+		_, err = s.Deserialize([]byte(`{"event":"media","media":{"payload":"` + payload + `"}}`))
+		if !errors.Is(err, ErrUnsupportedEncoding) {
+			t.Errorf("%q: Deserialize(media) = %v, want ErrUnsupportedEncoding", enc, err)
+		}
+	}
+}
+
+func TestMalformedJSONIsIgnoredNotRaised(t *testing.T) {
+	t.Parallel()
+	f, err := pcmu(t).Deserialize([]byte("not json"))
+	if f != nil || err != nil {
+		t.Fatalf("Deserialize = %v, %v; want nil, nil", f, err)
+	}
+}
+
+func TestMediaEventMissingPayloadIsIgnoredNotRaised(t *testing.T) {
+	t.Parallel()
+	f, err := pcmu(t).Deserialize([]byte(`{"event":"media","media":{}}`))
+	if f != nil || err != nil {
+		t.Fatalf("Deserialize = %v, %v; want nil, nil", f, err)
+	}
+}
+
+func TestMessageMissingEventKeyIsIgnoredNotRaised(t *testing.T) {
+	t.Parallel()
+	f, err := pcmu(t).Deserialize([]byte(`{"foo":"bar"}`))
+	if f != nil || err != nil {
+		t.Fatalf("Deserialize = %v, %v; want nil, nil", f, err)
+	}
+}
+
+func TestDeserializeFailsOnAPayloadThatIsNotBase64(t *testing.T) {
+	t.Parallel()
+	_, err := pcmu(t).Deserialize([]byte(`{"event":"media","media":{"payload":"%%%"}}`))
+	if !errors.Is(err, ErrMalformedMessage) {
+		t.Fatalf("Deserialize = %v, want ErrMalformedMessage", err)
+	}
+}
+
+func TestDeserializeFailsOnAMessageOfAnotherShape(t *testing.T) {
+	t.Parallel()
+	for _, msg := range []string{`[1]`, `"media"`, `{"event":"media","media":"x"}`, `{"event":"dtmf","dtmf":null}`} {
+		if f, err := pcmu(t).Deserialize([]byte(msg)); !errors.Is(err, ErrMalformedMessage) {
+			t.Errorf("Deserialize(%s) = %v, %v; want ErrMalformedMessage", msg, f, err)
+		}
+	}
+}
+
+func TestSerializeAudioPCMU(t *testing.T) {
+	t.Parallel()
+	s := pcmu(t)
 	msg, err := serialized(s.Serialize(frames.NewTTSAudioRawFrame(silence(), wireRate, 1)))
 	if err != nil {
 		t.Fatalf("serialize audio: %v", err)
@@ -87,9 +180,9 @@ func TestSerializeAudioDefaultPCMU(t *testing.T) {
 	}
 }
 
-func TestSerializeSendEncodingPCMA(t *testing.T) {
+func TestSerializeEncodesWithTheInboundEncoding(t *testing.T) {
 	t.Parallel()
-	s := ready(t, Config{SendEncoding: EncodingPCMA}, wireRate)
+	s := ready(t, EncodingPCMU, EncodingPCMA, Config{}, wireRate)
 	// A non-silent sample so μ-law and A-law encodings differ.
 	pcm := make([]byte, 4)
 	pcm[0], pcm[1] = 0x00, 0x40 // 0x4000
@@ -106,7 +199,7 @@ func TestSerializeSendEncodingPCMA(t *testing.T) {
 
 func TestSerializeInterruptionClear(t *testing.T) {
 	t.Parallel()
-	s := ready(t, Config{}, wireRate)
+	s := pcmu(t)
 	msg, err := serialized(s.Serialize(frames.NewInterruptionFrame()))
 	if err != nil {
 		t.Fatalf("serialize interruption: %v", err)
@@ -125,17 +218,18 @@ func TestSerializeInterruptionClear(t *testing.T) {
 func TestSetupTakesThePipelineRate(t *testing.T) {
 	t.Parallel()
 	for _, rate := range []int{8000, 16000, 24000} {
-		s := ready(t, Config{}, rate)
+		s := ready(t, EncodingPCMU, EncodingPCMU, Config{}, rate)
 		if got := s.codec.SampleRate(); got != rate {
 			t.Errorf("pipeline rate = %d, want %d", got, rate)
 		}
-		if got := s.codec.WireOutSampleRate(); got != wireRate {
+		if got := s.codec.AudioOutSampleRate(); got != wireRate {
 			t.Errorf("wire rate = %d, want %d", got, wireRate)
 		}
 	}
-	s := ready(t, Config{Audio: wsserver.AudioConfig{SampleRate: 24000}}, 16000)
-	if got := s.codec.SampleRate(); got != 24000 {
-		t.Errorf("pipeline rate = %d, want the configured 24000", got)
+	deprecated := wsserver.AudioConfig{SampleRate: 24000} //nolint:staticcheck // pins the deprecated field
+	s := ready(t, EncodingPCMU, EncodingPCMU, Config{Audio: deprecated}, 16000)
+	if got := s.codec.SampleRate(); got != 16000 {
+		t.Errorf("pipeline rate = %d, want the pipeline's 16000: SampleRate has no effect", got)
 	}
 }
 
@@ -155,12 +249,7 @@ func TestConvertsBetweenWireAndPipelineRates(t *testing.T) {
 	)
 	for _, enc := range []string{EncodingPCMU, EncodingPCMA} {
 		t.Run(enc, func(t *testing.T) {
-			s := ready(t, Config{SendEncoding: enc}, pipelineRate)
-			start := `{"event":"start","stream_id":"stream-1",` +
-				`"start":{"call_control_id":"cc-1","media_format":{"encoding":"` + enc + `"}}}`
-			if _, err := s.Deserialize([]byte(start)); err != nil {
-				t.Fatalf("deserialize start: %v", err)
-			}
+			s := ready(t, enc, enc, Config{}, pipelineRate)
 
 			sent := 0
 			for range chunks {
@@ -230,7 +319,7 @@ func TestSerializeOutputTransportMessageIsPassedThrough(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s := ready(t, Config{}, wireRate)
+			s := pcmu(t)
 			msg, err := serialized(s.Serialize(tc.frame))
 			if err != nil {
 				t.Fatalf("Serialize: %v", err)
@@ -251,7 +340,7 @@ func TestSerializeOutputTransportMessageIsPassedThrough(t *testing.T) {
 // messages on this socket.
 func TestSerializeRTVIMessageIsDropped(t *testing.T) {
 	t.Parallel()
-	s := ready(t, Config{}, wireRate)
+	s := pcmu(t)
 	msg := rtvi.Message{Label: rtvi.MessageLabel, Type: rtvi.TypeBotReady}
 	out, err := serialized(s.Serialize(frames.NewOutputTransportMessageUrgentFrame(msg)))
 	if err != nil || out != nil {

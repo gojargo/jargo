@@ -130,13 +130,12 @@ The defaults are VAD onset (with a transcription as a fallback for soft speech
 the VAD misses) to start, and the Smart Turn v3 model to stop: a pause the model
 rates as unfinished does not end the turn, and a finished one still waits for the
 transcript, so the LLM is never run on words that have not arrived. The VAD
-frames come from a `vadproc.Processor` after the input transport, or from the
-aggregator itself with `aggregators.WithVAD`:
+frames come from the aggregator itself: with no analyzer given, it runs a
+Silero VAD while its strategies need one, as the defaults do.
+`aggregators.WithVAD` gives it an analyzer of your own:
 
 ```go
-agg := aggregators.New(convo,
-    aggregators.WithVAD(aggregators.VADConfig{Analyzer: silero}),
-)
+agg := aggregators.New(convo)
 
 pipeline.New(t.Input(), stt, agg.User(), llm, tts, t.Output(), agg.Assistant())
 ```

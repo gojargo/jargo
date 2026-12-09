@@ -194,14 +194,13 @@ type dialOpts struct {
 	// noOutput leaves the transport output out of the pipeline, for the test
 	// that checks the input alone still ends the session.
 	noOutput bool
+	// noInput leaves the transport input out of the pipeline.
+	noInput bool
 	// onTransport runs as soon as the transport exists and before the pipeline
 	// does, which is where an endpoint registers its event handlers: the client
 	// is already on the line by the time the pipeline starts, so a handler
 	// registered after it has already missed the connection.
 	onTransport func(*wsserver.Transport)
-	// pending, when set, builds the transport with NewTransport on a socket
-	// accepted by hand, handing these over as messages already read.
-	pending [][]byte
 }
 
 // dial serves the transport over httptest, dials it, and runs a pipeline whose
@@ -234,22 +233,11 @@ func dialWith(
 	t.Cleanup(cancel)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var tr *wsserver.Transport
-		if opts.pending != nil {
-			conn, err := websocket.Accept(w, r, nil)
-			if err != nil {
-				t.Errorf("websocket accept: %v", err)
-				close(ready)
-				return
-			}
-			tr = wsserver.NewTransport(conn, ser, params, opts.pending...)
-		} else {
-			var err error
-			if tr, err = wsserver.Accept(w, r, ser, params); err != nil {
-				t.Errorf("Accept: %v", err)
-				close(ready)
-				return
-			}
+		tr, err := wsserver.Accept(w, r, ser, params)
+		if err != nil {
+			t.Errorf("Accept: %v", err)
+			close(ready)
+			return
 		}
 		c.tr = tr
 		if opts.onTransport != nil {
@@ -272,6 +260,9 @@ func dialWith(
 		procs := []processor.Processor{tr.Input(), c.tap, tr.Output()}
 		if opts.noOutput {
 			procs = procs[:2]
+		}
+		if opts.noInput {
+			procs = procs[1:]
 		}
 		c.task = pipeline.NewWorker(pipeline.New(procs...), tp)
 		close(ready)
@@ -414,9 +405,27 @@ func TestSetupRunsBeforeReading(t *testing.T) {
 	}
 }
 
+// TestTheOutputAloneSetsTheSerializerUp checks a pipeline without the input in
+// it still sets the serializer up, which is where a provider learns the rates
+// it converts the audio it sends between.
+func TestTheOutputAloneSetsTheSerializerUp(t *testing.T) {
+	t.Parallel()
+	ser := &testSerializer{}
+	c := dialWith(t, ser, params(), dialOpts{noInput: true})
+	defer c.shutdown(t)
+
+	c.task.QueueFrame(frames.NewTTSAudioRawFrame(make([]byte, 160), 8000, 1))
+	if got := c.expect(t); got.Kind != "audio" {
+		t.Errorf("message kind = %q, want audio", got.Kind)
+	}
+	if called, rate, _ := ser.snapshot(); !called || rate != 8000 {
+		t.Errorf("Setup called = %v with AudioOutSampleRate %d, want it called with 8000", called, rate)
+	}
+}
+
 // TestSetupErrorEndsTheCall checks a serializer that cannot configure itself
-// closes the socket and leaves the input unusable, so a worker that cancels on
-// an unusable processor ends the call instead of stalling it.
+// leaves the input unusable, so a worker that cancels on an unusable processor
+// ends the call, and closes the socket, instead of stalling it.
 //
 // A session that cannot speak the provider's wire format can neither hear nor
 // answer. A pipeline canceled while it is still starting is only cleaned up, so
@@ -428,11 +437,9 @@ func TestSetupErrorEndsTheCall(t *testing.T) {
 		tp.ProcessorUnusablePolicy = pipeline.UnusableCancel
 	})
 
-	// The budget is deliberately tight. Tearing the session down with the normal
-	// close handshake would block the frame-processing goroutine for up to five
-	// seconds waiting on the peer, wedging the pipeline; aborting takes
-	// microseconds. A regression to the handshake fails here rather than passing
-	// slowly.
+	// The budget is deliberately tight: the close handshake waits off the loop,
+	// so a teardown that wedged the pipeline on the peer fails here rather than
+	// passing slowly.
 	select {
 	case <-c.done:
 	case <-time.After(2 * time.Second):
@@ -448,7 +455,7 @@ func TestSetupErrorEndsTheCall(t *testing.T) {
 	}
 
 	// Done must close, or an app waiting on it to tear the call down would leak
-	// the session: the read loop never started, so nothing else closes it.
+	// the session.
 	select {
 	case <-c.tr.Done():
 	case <-time.After(2 * time.Second):
@@ -475,26 +482,41 @@ func TestInboundAudioBecomesFrames(t *testing.T) {
 	})
 }
 
-// TestPendingMessagesAreReadFirst covers a transport built on a socket whose
-// first messages were already read, as a server does to tell which provider is
-// calling: those messages are deserialized before anything read afterwards, so
-// the serializer still sees the call's opening.
-func TestPendingMessagesAreReadFirst(t *testing.T) {
+// framingSerializer is a testSerializer that is told how each inbound message
+// was framed, and says so in the transcription it makes of it.
+type framingSerializer struct {
+	*testSerializer
+}
+
+func (s framingSerializer) DeserializeMessage(m wsserver.Message) (frames.Frame, error) {
+	framing := "text"
+	if m.Binary {
+		framing = "binary"
+	}
+	return frames.NewTranscriptionFrame(framing+":"+string(m.Data), "caller", ""), nil
+}
+
+// TestASerializerIsToldHowAMessageWasFramed checks a serializer implementing
+// MessageDeserializer is handed each inbound message with whether it came as
+// text or as binary, for a wire that tells its messages apart that way.
+func TestASerializerIsToldHowAMessageWasFramed(t *testing.T) {
 	t.Parallel()
-	first, _ := json.Marshal(message{Kind: "audio", Payload: "opening"})
-	c := dialWith(t, &testSerializer{}, params(), dialOpts{pending: [][]byte{first}})
+	c := dial(t, framingSerializer{&testSerializer{}}, params())
 	defer c.shutdown(t)
 
-	c.send(t, message{Kind: "audio", Payload: "later"})
+	if err := c.client.Write(t.Context(), websocket.MessageBinary, []byte("audio")); err != nil {
+		t.Fatalf("client write: %v", err)
+	}
+	c.sendRaw(t, []byte("event"))
 
-	c.waitFor(t, "both messages, in order", func(fs []frames.Frame) bool {
+	c.waitFor(t, "both messages with their framing", func(fs []frames.Frame) bool {
 		var got []string
 		for _, f := range fs {
-			if af, ok := f.(*frames.InputAudioRawFrame); ok {
-				got = append(got, string(af.Audio))
+			if tf, ok := f.(*frames.TranscriptionFrame); ok {
+				got = append(got, tf.Text)
 			}
 		}
-		return strings.Join(got, ",") == "opening,later"
+		return strings.Join(got, ",") == "binary:audio,text:event"
 	})
 }
 
@@ -513,24 +535,38 @@ func TestInboundNonAudioFrames(t *testing.T) {
 	})
 }
 
-// TestMalformedMessagesDoNotKillTheCall is the important resilience property: a
-// provider sending one bad message must not end a live phone call. The read loop
-// logs and continues.
-func TestMalformedMessagesDoNotKillTheCall(t *testing.T) {
+// TestADeserializeErrorEndsTheReading checks a message the serializer fails to
+// deserialize ends the reading and reports the client disconnected, while the
+// connection stays open: what the pipeline sends in answer, here the cancel an
+// endpoint sends on the event, still reaches the client.
+func TestADeserializeErrorEndsTheReading(t *testing.T) {
 	t.Parallel()
 	ser := &testSerializer{}
-	c := dial(t, ser, params())
+	gone := make(chan struct{}, 1)
+	c := dialWith(t, ser, params(), dialOpts{onTransport: func(tr *wsserver.Transport) {
+		event.On(tr.Events(), wsserver.EventClientDisconnected,
+			func(context.Context, struct{}) { gone <- struct{}{} })
+	}})
 	defer c.shutdown(t)
 
+	c.ready(t)
 	c.sendRaw(t, []byte("{not json"))
-	c.send(t, message{Kind: "keepalive"}) // deserializes to no frame
-	c.send(t, message{Kind: "text", Payload: "still here"})
 
-	c.waitFor(t, "traffic after a malformed message", func(fs []frames.Frame) bool {
-		tf := findTranscription(fs)
-		return tf != nil && tf.Text == "still here"
-	})
+	select {
+	case <-gone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the client was not reported disconnected")
+	}
+	select {
+	case <-c.tr.Done():
+		t.Fatal("the connection was closed: the serializer failed, not the client")
+	default:
+	}
 
+	c.task.Cancel(t.Context(), "the client is gone")
+	if m := c.expect(t); m.Kind != "cancel" {
+		t.Errorf("client received %q, want the cancel", m.Kind)
+	}
 	if _, _, bad := ser.snapshot(); bad != 1 {
 		t.Errorf("deserialize failures = %d, want 1", bad)
 	}
@@ -548,6 +584,47 @@ func TestOutboundAudio(t *testing.T) {
 
 	if got := c.expect(t); got.Kind != "audio" {
 		t.Errorf("message kind = %q, want audio", got.Kind)
+	}
+}
+
+// audioFrameSerializer is a testSerializer that records the audio frames it is
+// handed.
+type audioFrameSerializer struct {
+	*testSerializer
+	audio chan frames.Frame
+}
+
+func (s audioFrameSerializer) Serialize(f frames.Frame) (wsserver.Message, error) {
+	if _, ok := f.(frames.OutputAudioFrame); ok {
+		s.audio <- f
+	}
+	return s.testSerializer.Serialize(f)
+}
+
+// TestOutboundAudioIsSerializedAsAFrameOfItsOwn checks the serializer is handed
+// the audio as a fresh OutputAudioRawFrame at the transport's rate and channel
+// count, not the frame that carried it through the pipeline.
+func TestOutboundAudioIsSerializedAsAFrameOfItsOwn(t *testing.T) {
+	t.Parallel()
+	ser := audioFrameSerializer{&testSerializer{}, make(chan frames.Frame, 8)}
+	c := dial(t, ser, params())
+	defer c.shutdown(t)
+
+	tts := frames.NewTTSAudioRawFrame(make([]byte, 160), 8000, 1)
+	c.task.QueueFrame(tts)
+
+	select {
+	case f := <-ser.audio:
+		a, ok := f.(*frames.OutputAudioRawFrame)
+		if !ok {
+			t.Fatalf("serializer was handed a %T, want an OutputAudioRawFrame", f)
+		}
+		if a.ID() == tts.ID() || a.SampleRate != 8000 || a.NumChannels != 1 {
+			t.Errorf("serializer was handed frame %d at %d Hz, %d channels; want a new frame at 8000 Hz, mono",
+				a.ID(), a.SampleRate, a.NumChannels)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no audio reached the serializer")
 	}
 }
 
@@ -685,6 +762,41 @@ func TestInterruptionSendsClear(t *testing.T) {
 
 	if got := c.expect(t); got.Kind != "clear" {
 		t.Errorf("message kind = %q, want clear", got.Kind)
+	}
+}
+
+// failingClearSerializer is a testSerializer that fails to serialize an
+// interruption.
+type failingClearSerializer struct {
+	*testSerializer
+}
+
+func (s failingClearSerializer) Serialize(f frames.Frame) (wsserver.Message, error) {
+	if _, ok := f.(*frames.InterruptionFrame); ok {
+		return wsserver.Message{}, errSerialize
+	}
+	return s.testSerializer.Serialize(f)
+}
+
+// TestAControlFrameThatFailsToSendIsLogged checks a failure to serialize or
+// send the message for an interruption, an end or a cancel is logged as an
+// error rather than dropped silently: the provider never heard the clear.
+func TestAControlFrameThatFailsToSendIsLogged(t *testing.T) {
+	logs := capturedLogs(t)
+	c := dial(t, failingClearSerializer{&testSerializer{}}, params())
+	defer c.shutdown(t)
+
+	c.task.QueueFrame(frames.NewInterruptionFrame())
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(logs(), "exception sending data") {
+		if time.Now().After(deadline) {
+			t.Fatalf("logged %q, want the failed clear", logs())
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if !strings.Contains(logs(), "level=ERROR") {
+		t.Errorf("logged %q, want it at error level", logs())
 	}
 }
 

@@ -323,3 +323,42 @@ func TestSileroSetSampleRateResetsOnlyOnAChange(t *testing.T) {
 		t.Errorf("context = %d samples starting %v, want a fresh one of 32", len(s.context), s.context[0])
 	}
 }
+
+func TestSileroRejectsUnsupportedSampleRates(t *testing.T) {
+	if !onnxrt.Available() {
+		t.Skip("ONNX runtime not configured; set JARGO_ONNXRUNTIME_LIB")
+	}
+	s, err := NewSilero()
+	if err != nil {
+		t.Fatalf("NewSilero: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	for _, rate := range []int{24000, 44100, 48000} {
+		if err := s.SetSampleRate(rate); !errors.Is(err, errUnsupportedSampleRate) {
+			t.Errorf("SetSampleRate(%d) err = %v, want %v", rate, err, errUnsupportedSampleRate)
+		}
+	}
+}
+
+func TestSileroKeepsTheSampleRateItWasBuiltFor(t *testing.T) {
+	if !onnxrt.Available() {
+		t.Skip("ONNX runtime not configured; set JARGO_ONNXRUNTIME_LIB")
+	}
+	s, err := NewSilero(WithSampleRate(8000))
+	if err != nil {
+		t.Fatalf("NewSilero: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	if err := s.SetSampleRate(16000); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.SampleRate(); got != 8000 {
+		t.Errorf("SampleRate() = %d, want 8000", got)
+	}
+	if got := s.NumFramesRequired(); got != 256 {
+		t.Errorf("NumFramesRequired() = %d, want 256", got)
+	}
+	if len(s.context) != 32 {
+		t.Errorf("context = %d samples, want 32", len(s.context))
+	}
+}

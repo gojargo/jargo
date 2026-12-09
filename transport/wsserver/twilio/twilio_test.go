@@ -34,23 +34,34 @@ func pcm() []byte {
 // wireRate is what Twilio streams at, whatever the pipeline runs at.
 const wireRate = 8000
 
-// startMsg is the handshake that teaches the serializer both SIDs.
-const startMsg = `{"event":"start","start":{"streamSid":"stream-1","callSid":"call-1"}}`
+// streamSID is the stream the tests' serializers serve, and callSID the call
+// they would hang up.
+const (
+	streamSID = "stream-1"
+	callSID   = "call-1"
+)
 
 // ready returns a serializer set up for a pipeline running at rate. Every
 // serializer is set up before it converts anything, so a test that skips it is
 // testing a state the transport never puts it in.
 //
-// A configuration naming no credentials has the hang-up turned off, since Setup
+// A configuration naming no credentials has the hang-up turned off, since New
 // refuses one that is to hang up with nothing to authorize it. These tests are
-// about the wire format, not about ending the call.
+// about the wire format, not about ending the call. One naming them is for the
+// call callSID.
 func ready(t *testing.T, cfg Config, rate int) *Serializer {
 	t.Helper()
 	if cfg.AutoHangUp == nil && cfg.AccountSID == "" {
 		off := false
 		cfg.AutoHangUp = &off
 	}
-	s := New(cfg)
+	if cfg.AccountSID != "" {
+		cfg.CallSID = callSID
+	}
+	s, err := New(streamSID, cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
 	setup := processor.Setup{AudioInSampleRate: rate, AudioOutSampleRate: rate}
 	if err := s.Setup(setup); err != nil {
 		t.Fatalf("Setup: %v", err)
@@ -59,20 +70,11 @@ func ready(t *testing.T, cfg Config, rate int) *Serializer {
 	return s
 }
 
-// started is ready at the wire rate, plus the "start" handshake. At that rate
-// no conversion happens, which keeps a test about the wire format about the
-// wire format.
+// started is ready at the wire rate. At that rate no conversion happens, which
+// keeps a test about the wire format about the wire format.
 func started(t *testing.T, cfg Config) *Serializer {
 	t.Helper()
-	s := ready(t, cfg, wireRate)
-	f, err := s.Deserialize([]byte(startMsg))
-	if err != nil {
-		t.Fatalf("deserialize start: %v", err)
-	}
-	if f != nil {
-		t.Errorf("start message should carry no frame, got %T", f)
-	}
-	return s
+	return ready(t, cfg, wireRate)
 }
 
 // TestSetupTakesThePipelineRate checks the serializer converts to whatever rate
@@ -84,20 +86,20 @@ func TestSetupTakesThePipelineRate(t *testing.T) {
 		if got := s.codec.SampleRate(); got != rate {
 			t.Errorf("pipeline rate = %d, want %d", got, rate)
 		}
-		if got := s.codec.WireOutSampleRate(); got != wireRate {
+		if got := s.codec.AudioOutSampleRate(); got != wireRate {
 			t.Errorf("wire rate = %d, want %d", got, wireRate)
 		}
 	}
 }
 
-// TestSetupOverridesThePipelineRate checks an explicit rate wins over the one
-// the StartFrame carries, for a pipeline whose transport rate is not the rate
-// this leg should convert to.
-func TestSetupOverridesThePipelineRate(t *testing.T) {
+// TestSampleRateHasNoEffect checks the deprecated SampleRate leaves incoming
+// audio converted to the rate the pipeline runs at.
+func TestSampleRateHasNoEffect(t *testing.T) {
 	t.Parallel()
-	s := ready(t, Config{Audio: wsserver.AudioConfig{SampleRate: 24000}}, 16000)
-	if got := s.codec.SampleRate(); got != 24000 {
-		t.Errorf("pipeline rate = %d, want the configured 24000", got)
+	deprecated := wsserver.AudioConfig{SampleRate: 24000} //nolint:staticcheck // pins the deprecated field
+	s := ready(t, Config{Audio: deprecated}, 16000)
+	if got := s.codec.SampleRate(); got != 16000 {
+		t.Errorf("pipeline rate = %d, want the pipeline's 16000: SampleRate has no effect", got)
 	}
 }
 
@@ -127,18 +129,47 @@ func TestDeserializeMediaDecodesULaw(t *testing.T) {
 	}
 }
 
-func TestDeserializeMediaBadBase64(t *testing.T) {
+func TestDeserializeFailsOnAPayloadThatIsNotBase64(t *testing.T) {
 	t.Parallel()
 	const bad = `{"event":"media","media":{"payload":"!!not base64!!"}}`
-	if _, err := ready(t, Config{}, wireRate).Deserialize([]byte(bad)); err == nil {
-		t.Error("want an error for an undecodable payload")
+	if _, err := started(t, Config{}).Deserialize([]byte(bad)); !errors.Is(err, ErrMalformedMessage) {
+		t.Errorf("Deserialize = %v, want ErrMalformedMessage", err)
 	}
 }
 
-func TestDeserializeMalformedJSON(t *testing.T) {
+func TestDeserializeFailsOnAMessageOfAnotherShape(t *testing.T) {
 	t.Parallel()
-	if _, err := ready(t, Config{}, wireRate).Deserialize([]byte(`{`)); err == nil {
-		t.Error("want an error for malformed JSON")
+	for _, msg := range []string{
+		`[1]`, `"media"`, `null`, `{"event":"media","media":"x"}`, `{"event":"media","media":null}`,
+		`{"event":"media","media":{"payload":5}}`, `{"event":"dtmf","dtmf":null}`,
+	} {
+		if f, err := started(t, Config{}).Deserialize([]byte(msg)); !errors.Is(err, ErrMalformedMessage) {
+			t.Errorf("Deserialize(%s) = %v, %v; want ErrMalformedMessage", msg, f, err)
+		}
+	}
+}
+
+func TestMalformedJSONIsIgnoredNotRaised(t *testing.T) {
+	t.Parallel()
+	f, err := started(t, Config{}).Deserialize([]byte("not json"))
+	if f != nil || err != nil {
+		t.Fatalf("Deserialize = %v, %v; want nil, nil", f, err)
+	}
+}
+
+func TestMediaEventMissingPayloadIsIgnoredNotRaised(t *testing.T) {
+	t.Parallel()
+	f, err := started(t, Config{}).Deserialize([]byte(`{"event":"media","media":{}}`))
+	if f != nil || err != nil {
+		t.Fatalf("Deserialize = %v, %v; want nil, nil", f, err)
+	}
+}
+
+func TestMessageMissingEventKeyIsIgnoredNotRaised(t *testing.T) {
+	t.Parallel()
+	f, err := started(t, Config{}).Deserialize([]byte(`{"foo":"bar"}`))
+	if f != nil || err != nil {
+		t.Fatalf("Deserialize = %v, %v; want nil, nil", f, err)
 	}
 }
 
@@ -153,6 +184,8 @@ func TestDeserializeDTMF(t *testing.T) {
 		{"digit", `{"event":"dtmf","dtmf":{"digit":"5"}}`, frames.KeypadFive, true},
 		{"pound", `{"event":"dtmf","dtmf":{"digit":"#"}}`, frames.KeypadPound, true},
 		{"empty keypress is dropped", `{"event":"dtmf","dtmf":{"digit":""}}`, "", false},
+		{"missing digit is dropped", `{"event":"dtmf","dtmf":{}}`, "", false},
+		{"missing dtmf is dropped", `{"event":"dtmf"}`, "", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -178,11 +211,13 @@ func TestDeserializeDTMF(t *testing.T) {
 }
 
 // TestDeserializeIgnoredEvents covers the messages Twilio sends that carry no
-// audio or input.
+// audio or input. The start message is one: the stream it names is the one the
+// serializer was built for.
 func TestDeserializeIgnoredEvents(t *testing.T) {
 	t.Parallel()
 	for _, msg := range []string{
 		`{"event":"connected"}`,
+		`{"event":"start","start":{"streamSid":"stream-2","callSid":"call-2"}}`,
 		`{"event":"mark"}`,
 		`{"event":"stop"}`,
 	} {
@@ -219,8 +254,8 @@ func TestSerializeAudio(t *testing.T) {
 			if out.Event != "media" {
 				t.Errorf("event = %q, want media", out.Event)
 			}
-			if out.StreamSID != "stream-1" {
-				t.Errorf("streamSid = %q, want the SID from the start message", out.StreamSID)
+			if out.StreamSID != streamSID {
+				t.Errorf("streamSid = %q, want the SID the serializer was built for", out.StreamSID)
 			}
 			raw, err := base64.StdEncoding.DecodeString(out.Media.Payload)
 			if err != nil {
@@ -233,26 +268,22 @@ func TestSerializeAudio(t *testing.T) {
 	}
 }
 
-// TestSerializeBeforeStart checks audio and clears are dropped until the start
-// message supplies a stream SID, since Twilio rejects messages without one.
-func TestSerializeBeforeStart(t *testing.T) {
+// TestSerializeAfterAStartForAnotherStream checks a start message read by the
+// serializer leaves the stream it addresses as the one it was built for.
+func TestSerializeAfterAStartForAnotherStream(t *testing.T) {
 	t.Parallel()
-	for _, tt := range []struct {
-		name  string
-		frame frames.Frame
-	}{
-		{"audio", frames.NewTTSAudioRawFrame(pcm(), wireRate, 1)},
-		{"interruption", frames.NewInterruptionFrame()},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			msg, err := serialized(ready(t, Config{}, wireRate).Serialize(tt.frame))
-			if err != nil {
-				t.Fatalf("serialize: %v", err)
-			}
-			if msg != nil {
-				t.Errorf("want the frame dropped before start, got %q", msg)
-			}
-		})
+	s := started(t, Config{})
+	start := `{"event":"start","start":{"streamSid":"stream-2","callSid":"call-2"}}`
+	if _, err := s.Deserialize([]byte(start)); err != nil {
+		t.Fatalf("deserialize start: %v", err)
+	}
+	msg, err := serialized(s.Serialize(frames.NewInterruptionFrame()))
+	if err != nil {
+		t.Fatalf("serialize interruption: %v", err)
+	}
+	var out clearOut
+	if err := json.Unmarshal(msg, &out); err != nil || out.StreamSID != streamSID {
+		t.Errorf("clear = %+v, %v; want it addressed to %s", out, err, streamSID)
 	}
 }
 
@@ -267,8 +298,8 @@ func TestSerializeInterruption(t *testing.T) {
 	if err := json.Unmarshal(msg, &out); err != nil {
 		t.Fatalf("unmarshal clear: %v", err)
 	}
-	if out.Event != "clear" || out.StreamSID != "stream-1" {
-		t.Errorf("clear = %+v, want a clear for stream-1", out)
+	if out.Event != "clear" || out.StreamSID != streamSID {
+		t.Errorf("clear = %+v, want a clear for %s", out, streamSID)
 	}
 }
 
@@ -325,30 +356,45 @@ func (r rewriteHost) RoundTrip(req *http.Request) (*http.Response, error) {
 	return r.base.RoundTrip(req)
 }
 
-// TestSetupRefusesAHangUpItCannotAuthorize checks a configuration that is to end
-// the call but names no credentials is refused when the pipeline starts, rather
-// than running a whole conversation and then quietly leaving the leg up.
-func TestSetupRefusesAHangUpItCannotAuthorize(t *testing.T) {
+// TestNewRefusesAHangUpMissingItsParameters checks a serializer that is to end
+// the call but is missing the call to end, the account, or a credential is
+// refused when it is built, naming what is missing.
+func TestNewRefusesAHangUpMissingItsParameters(t *testing.T) {
 	t.Parallel()
-	s := New(Config{})
-	if err := s.Setup(processor.Setup{}); !errors.Is(err, ErrHangUpCredentials) {
-		t.Fatalf("Setup with no credentials = %v, want ErrHangUpCredentials", err)
+	tests := []struct {
+		name string
+		cfg  Config
+		want string
+	}{
+		{"nothing", Config{}, ": CallSID, AccountSID, AuthToken or APIKeySID + APIKeySecret"},
+		{"no call SID", Config{AccountSID: "AC123", AuthToken: "token"}, ": CallSID"},
+		{"no account SID", Config{CallSID: callSID, AuthToken: "token"}, ": AccountSID"},
+		{"no credentials", Config{CallSID: callSID, AccountSID: "AC123"}, ": AuthToken or APIKeySID + APIKeySecret"},
+	}
+	for _, tt := range tests {
+		s, err := New(streamSID, tt.cfg)
+		if !errors.Is(err, ErrHangUpCredentials) || !strings.HasSuffix(err.Error(), tt.want) {
+			t.Errorf("%s: New = %v, %v, want ErrHangUpCredentials naming %s", tt.name, s, err, tt.want)
+		}
 	}
 }
 
-// TestSetupAsksForCredentialsOnlyWhenItWillUseThem checks a serializer that is
-// not to hang the call up is set up without them.
-func TestSetupAsksForCredentialsOnlyWhenItWillUseThem(t *testing.T) {
+// TestNewNeedsNoHangUpParametersWithAutoHangUpOff checks the call SID and the
+// credentials are asked for only when the serializer is going to use them.
+func TestNewNeedsNoHangUpParametersWithAutoHangUpOff(t *testing.T) {
 	t.Parallel()
 	off := false
-	s := New(Config{AutoHangUp: &off})
+	s, err := New(streamSID, Config{AutoHangUp: &off})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
 	if err := s.Setup(processor.Setup{}); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
 }
 
-// TestAutoHangUp checks the REST hang-up: it targets the call SID learned from
-// the start message, authorizes with the account credentials, and fires once.
+// TestAutoHangUp checks the REST hang-up: it targets the configured call SID,
+// authorizes with the account credentials, and fires once.
 func TestAutoHangUp(t *testing.T) {
 	t.Parallel()
 	srv, got := hangupServer(t)
@@ -394,43 +440,21 @@ func TestAutoHangUp(t *testing.T) {
 	}
 }
 
-// TestAutoHangUpSkipped covers every reason the serializer declines to call the
-// REST API. Each must be silent rather than an error, because the pipeline is
-// already shutting down.
-func TestAutoHangUpSkipped(t *testing.T) {
+// TestNoHangUpWithAutoHangUpOff checks a serializer told not to end the call
+// does not reach the API.
+func TestNoHangUpWithAutoHangUpOff(t *testing.T) {
 	t.Parallel()
 	off := false
-	tests := []struct {
-		name     string
-		cfg      Config
-		sawStart bool // whether the start message (and so the call SID) arrived
-	}{
-		{"disabled", Config{AccountSID: "AC123", AuthToken: "token", AutoHangUp: &off}, true},
-		{"no account SID", Config{AuthToken: "token"}, true},
-		{"no auth token", Config{AccountSID: "AC123"}, true},
-		{"no call SID", Config{AccountSID: "AC123", AuthToken: "token"}, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			srv, got := hangupServer(t)
-			cfg := tt.cfg
-			cfg.HTTPClient = redirectToServer(srv)
+	srv, got := hangupServer(t)
+	s := started(t, Config{AccountSID: "AC123", AuthToken: "token", AutoHangUp: &off, HTTPClient: redirectToServer(srv)})
 
-			s := New(cfg)
-			if tt.sawStart {
-				if _, err := s.Deserialize([]byte(startMsg)); err != nil {
-					t.Fatalf("deserialize start: %v", err)
-				}
-			}
-			if _, err := s.Serialize(frames.NewEndFrame()); err != nil {
-				t.Fatalf("serialize end: %v", err)
-			}
-			select {
-			case <-got:
-				t.Error("hang-up should not have been attempted")
-			case <-time.After(200 * time.Millisecond):
-			}
-		})
+	if _, err := s.Serialize(frames.NewEndFrame()); err != nil {
+		t.Fatalf("serialize end: %v", err)
+	}
+	select {
+	case <-got:
+		t.Error("hang-up should not have been attempted")
+	case <-time.After(200 * time.Millisecond):
 	}
 }
 
@@ -438,7 +462,7 @@ func TestAutoHangUpSkipped(t *testing.T) {
 // usable one.
 func TestNewDefaultsHTTPClient(t *testing.T) {
 	t.Parallel()
-	if New(Config{}).http != http.DefaultClient {
+	if started(t, Config{}).http != http.DefaultClient {
 		t.Error("a nil HTTPClient should fall back to http.DefaultClient")
 	}
 }
@@ -452,9 +476,6 @@ func TestConvertsBetweenWireAndPipelineRates(t *testing.T) {
 	t.Parallel()
 	const pipelineRate = 16000
 	up := ready(t, Config{}, pipelineRate)
-	if _, err := up.Deserialize([]byte(startMsg)); err != nil {
-		t.Fatalf("deserialize start: %v", err)
-	}
 
 	// Inbound: 8 kHz on the wire arrives as 16 kHz in the pipeline, so twice the
 	// samples, and the frame says so.
@@ -524,9 +545,6 @@ func TestAudioRoundTripsThroughThePipelineRate(t *testing.T) {
 	t.Parallel()
 	const pipelineRate = 16000
 	s := ready(t, Config{}, pipelineRate)
-	if _, err := s.Deserialize([]byte(startMsg)); err != nil {
-		t.Fatalf("deserialize start: %v", err)
-	}
 
 	// A sine, so the check is on audio rather than on silence, which survives
 	// any conversion. Long enough that the filter length each of the two
@@ -570,11 +588,7 @@ func TestAudioRoundTripsThroughThePipelineRate(t *testing.T) {
 // expects its own control messages on this socket.
 func TestSerializeApplicationMessage(t *testing.T) {
 	t.Parallel()
-	off := false
-	s := New(Config{AutoHangUp: &off})
-	if err := s.Setup(processor.Setup{AudioInSampleRate: 8000, AudioOutSampleRate: 8000}); err != nil {
-		t.Fatalf("Setup: %v", err)
-	}
+	s := started(t, Config{})
 
 	out, err := serialized(s.Serialize(frames.NewOutputTransportMessageUrgentFrame(
 		map[string]any{"event": "provider-control"})))
@@ -663,22 +677,30 @@ func TestHangUpCredentialRules(t *testing.T) {
 		name string
 		cfg  Config
 		want error
+		says string
 	}{
-		{"api key pair alone", Config{AccountSID: "AC1", APIKeySID: "SK1", APIKeySecret: "s"}, nil},
-		{"api key sid without secret", Config{AccountSID: "AC1", APIKeySID: "SK1"}, ErrHangUpCredentialsConflict},
-		{"api key secret without sid", Config{AccountSID: "AC1", APIKeySecret: "s"}, ErrHangUpCredentialsConflict},
-		{"token and sid", Config{AccountSID: "AC1", AuthToken: "t", APIKeySID: "SK1"}, ErrHangUpCredentialsConflict},
-		{"token and secret", Config{AccountSID: "AC1", AuthToken: "t", APIKeySecret: "s"}, ErrHangUpCredentialsConflict},
+		{"auth token alone", Config{AuthToken: "t"}, nil, ""},
+		{"api key pair alone", Config{APIKeySID: "SK1", APIKeySecret: "s"}, nil, ""},
+		{"api key sid without secret", Config{APIKeySID: "SK1"}, ErrHangUpCredentialsConflict, "missing APIKeySecret"},
+		{"api key secret without sid", Config{APIKeySecret: "s"}, ErrHangUpCredentialsConflict, "missing APIKeySID"},
+		{"token and sid", Config{AuthToken: "t", APIKeySID: "SK1"}, ErrHangUpCredentialsConflict, "not both"},
+		{"token and secret", Config{AuthToken: "t", APIKeySecret: "s"}, ErrHangUpCredentialsConflict, "not both"},
 		{
 			"token and full pair",
-			Config{AccountSID: "AC1", AuthToken: "t", APIKeySID: "SK1", APIKeySecret: "s"},
-			ErrHangUpCredentialsConflict,
+			Config{AuthToken: "t", APIKeySID: "SK1", APIKeySecret: "s"},
+			ErrHangUpCredentialsConflict, "not both",
 		},
-		{"no credentials", Config{AccountSID: "AC1"}, ErrHangUpCredentials},
+		{"no credentials", Config{}, ErrHangUpCredentials, "AuthToken or APIKeySID + APIKeySecret"},
 	}
 	for _, tc := range cases {
-		if err := tc.cfg.Validate(); !errors.Is(err, tc.want) && (err != nil || tc.want != nil) {
-			t.Errorf("%s: Validate = %v, want %v", tc.name, err, tc.want)
+		cfg := tc.cfg
+		cfg.CallSID, cfg.AccountSID = callSID, "AC1"
+		s, err := New(streamSID, cfg)
+		switch {
+		case tc.want == nil && (err != nil || s == nil):
+			t.Errorf("%s: New = %v, %v; want a serializer", tc.name, s, err)
+		case tc.want != nil && (!errors.Is(err, tc.want) || !strings.HasSuffix(err.Error(), tc.says)):
+			t.Errorf("%s: New = %v, want %v ending %q", tc.name, err, tc.want, tc.says)
 		}
 	}
 }

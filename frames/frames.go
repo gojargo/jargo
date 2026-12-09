@@ -83,9 +83,12 @@ type Frame interface {
 // BaseFrame is embedded by every concrete frame and implements Frame. Construct
 // it with NewBaseFrame so the id and name are initialized.
 type BaseFrame struct {
-	id                 uint64
-	count              uint64
-	typeName           string
+	id       uint64
+	count    uint64
+	typeName string
+	// name is the name set on the frame, empty when it is the
+	// "<typeName>#<n>" label formatted on demand.
+	name               string
 	pts                int64
 	hasPTS             bool
 	broadcastSiblingID *uint64
@@ -140,8 +143,18 @@ func (f *BaseFrame) Base() *BaseFrame { return f }
 // ID implements Frame.
 func (f *BaseFrame) ID() uint64 { return f.id }
 
-// Name implements Frame. The label "<typeName>#<n>" is formatted on demand.
-func (f *BaseFrame) Name() string { return instance.Name(f.typeName, f.count) }
+// Name implements Frame. Unless a name was set with SetName, it is the label
+// "<typeName>#<n>", formatted on demand.
+func (f *BaseFrame) Name() string {
+	if f.name != "" {
+		return f.name
+	}
+	return instance.Name(f.typeName, f.count)
+}
+
+// SetName gives the frame a name of its own, such as the one a frame arriving
+// from another process carried there.
+func (f *BaseFrame) SetName(name string) { f.name = name }
 
 // String implements fmt.Stringer and returns Name.
 func (f *BaseFrame) String() string { return f.Name() }
@@ -212,6 +225,9 @@ type BaseState struct {
 	TypeName string
 	// Count is the number part of the frame's name.
 	Count uint64
+	// Name is the name set on the frame with SetName, empty when its name is
+	// formatted from TypeName and Count.
+	Name string
 	// PTS is the presentation timestamp, nil when none is set.
 	PTS *int64
 	// BroadcastSiblingID is the id of the frame broadcast alongside it, nil
@@ -234,6 +250,7 @@ func (f *BaseFrame) State() BaseState {
 		ID:                   f.id,
 		TypeName:             f.typeName,
 		Count:                f.count,
+		Name:                 f.name,
 		TransportSource:      f.transportSource,
 		TransportDestination: f.transportDest,
 	}
@@ -261,6 +278,7 @@ func (f *BaseFrame) State() BaseState {
 func (f *BaseFrame) SetState(s BaseState) {
 	f.id = s.ID
 	f.count = s.Count
+	f.name = s.Name
 	if s.TypeName != "" {
 		f.typeName = s.TypeName
 	}

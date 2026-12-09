@@ -31,14 +31,10 @@ import (
 	"net/http"
 
 	"github.com/gojargo/jargo/audio/opus"
-	"github.com/gojargo/jargo/audio/turn"
-	"github.com/gojargo/jargo/audio/vad"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
-	"github.com/gojargo/jargo/processor/turns"
-	"github.com/gojargo/jargo/processor/vadproc"
 	"github.com/gojargo/jargo/provider/anthropic"
 	"github.com/gojargo/jargo/provider/deepgram"
 	"github.com/gojargo/jargo/provider/elevenlabs"
@@ -54,6 +50,11 @@ import (
 
 //go:embed static
 var staticFiles embed.FS
+
+// inSampleRate is the rate the transport resamples the 48 kHz the Opus codec
+// decodes to, before the audio enters the pipeline: one the Silero VAD the user
+// aggregator runs supports.
+const inSampleRate = 16000
 
 const systemPrompt = "You are a friendly voice assistant. Keep your replies short, " +
 	"warm and conversational, in one or two sentences."
@@ -177,30 +178,18 @@ func runBot(conn *rtc.Connection, v *viper.Viper) {
 	}
 
 	params := transport.DefaultParams()
-	params.AudioInSampleRate = opus.SampleRate
+	params.AudioInSampleRate = inSampleRate
 	params.AudioOutSampleRate = opus.SampleRate
 	t := rtc.NewTransport(conn, params)
 
 	convo := frames.NewLLMContext(systemPrompt)
 
-	// Turn taking (Silero VAD + Smart Turn) needs the ONNX runtime; when it is
-	// unavailable the bot still works, falling back to STT endpointing for
-	// turn-taking and losing barge-in.
-	vadProc, turnsCfg := buildTurnStack()
-
-	procs := []processor.Processor{t.Input()}
-	if vadProc != nil {
-		procs = append(procs, vadProc)
-	}
-	procs = append(procs, stt)
-	var aggOpts []aggregators.Option
-	if turnsCfg != nil {
-		// The turn strategies run inside the user aggregator, so a turn that
-		// ends on a transcript ends with that transcript in the message.
-		aggOpts = append(aggOpts, aggregators.WithTurns(*turnsCfg))
-	}
-	agg := aggregators.New(convo, aggOpts...)
-	procs = append(procs, agg.User())
+	// The user aggregator takes the turns: its default strategies start a turn on
+	// the Silero VAD it runs and end it with the Smart Turn v3 model. Both need
+	// the ONNX runtime (set JARGO_ONNXRUNTIME_LIB); without it the pipeline
+	// fails to start and says why.
+	agg := aggregators.New(convo)
+	procs := []processor.Processor{t.Input(), stt, agg.User()}
 	// Optional long-term memory: when mem0_host is set, recall relevant memories
 	// into the context before the LLM and store new turns after it.
 	if mem := buildMemory(v); mem != nil {
@@ -219,7 +208,7 @@ func runBot(conn *rtc.Connection, v *viper.Viper) {
 		// service spans of each turn beneath it.
 		EnableTracing: true,
 		Params: pipeline.Params{
-			AudioInSampleRate:  opus.SampleRate,
+			AudioInSampleRate:  inSampleRate,
 			AudioOutSampleRate: opus.SampleRate,
 			// Emit per-turn metrics (TTFB, processing, tokens, characters) in-band so
 			// the RTVI client sees live latency.
@@ -258,7 +247,7 @@ func build[C interface{ Validate() error }, S processor.Processor](cfg C, ctor f
 // for the LLM and ElevenLabs for TTS), validating each config so misconfiguration fails
 // fast. See examples/voice for other providers wired one per file.
 func buildStack(v *viper.Viper) (stt, llm, tts processor.Processor, err error) {
-	sttCfg := deepgram.Config{APIKey: v.GetString("DEEPGRAM_API_KEY"), SampleRate: opus.SampleRate}
+	sttCfg := deepgram.Config{APIKey: v.GetString("DEEPGRAM_API_KEY"), SampleRate: inSampleRate}
 	stt, err = build(sttCfg, deepgram.NewSTT)
 	if err != nil {
 		return nil, nil, nil, err
@@ -292,31 +281,4 @@ func buildMemory(v *viper.Viper) *mem0.MemoryService {
 	}
 	slog.Info("long-term memory enabled (mem0)", "host", cfg.Host, "user", cfg.UserID)
 	return mem0.NewMemory(cfg)
-}
-
-// buildTurnStack constructs the turn-taking stack: a VAD processor (Silero) and
-// a UserTurnProcessor whose stop strategy is Smart Turn v3. If the ONNX runtime
-// or models cannot be loaded it logs a warning and returns nil, nil, so the bot
-// runs without turn taking (STT endpointing drives turns, and barge-in is lost).
-func buildTurnStack() (*vadproc.Processor, *turns.Config) {
-	vd, err := vad.NewSilero()
-	if err != nil {
-		slog.Warn("turn taking disabled: Silero VAD unavailable (set JARGO_ONNXRUNTIME_LIB)", "err", err)
-		return nil, nil
-	}
-	tr, err := turn.NewSmartTurnV3()
-	if err != nil {
-		slog.Warn("turn taking disabled: Smart Turn unavailable", "err", err)
-		_ = vd.Close()
-		return nil, nil
-	}
-	slog.Info("turn taking enabled (Silero VAD + Smart Turn v3)")
-	vp := vadproc.New(vadproc.Config{VAD: vd})
-	tp := &turns.Config{
-		Strategies: turns.UserTurnStrategies{
-			Start: turns.DefaultStartStrategies(),
-			Stop:  []turns.StopStrategy{turns.NewTurnAnalyzerStop(turns.TurnAnalyzerConfig{Analyzer: tr})},
-		},
-	}
-	return vp, tp
 }

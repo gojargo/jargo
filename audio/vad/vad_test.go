@@ -27,7 +27,7 @@ func (f *fakeConfidencer) VoiceConfidence([]byte) float64 {
 // frames (0.3 s).
 func newTestMachine(confs []float64) *Base {
 	fc := &fakeConfidencer{frameSamples: 1600, confs: confs}
-	m := NewBase(fc, Params{Confidence: 0.7, StartSecs: 0.2, StopSecs: 0.3})
+	m := NewBase(fc, 0, Params{Confidence: 0.7, StartSecs: 0.2, StopSecs: 0.3})
 	_ = m.SetSampleRate(16000)
 	return m
 }
@@ -111,7 +111,7 @@ func loudFrame(amp float64) []byte {
 func TestStateMachineGatesOnVolume(t *testing.T) {
 	confident := func() *Base {
 		fc := &fakeConfidencer{frameSamples: 1600, confs: []float64{1.0}}
-		m := NewBase(fc, Params{Confidence: 0.7, StartSecs: 0.2, StopSecs: 0.3, MinVolume: 0.6})
+		m := NewBase(fc, 0, Params{Confidence: 0.7, StartSecs: 0.2, StopSecs: 0.3, MinVolume: 0.6})
 		_ = m.SetSampleRate(16000)
 		return m
 	}
@@ -151,7 +151,7 @@ func TestStateMachineGatesOnVolume(t *testing.T) {
 
 	t.Run("the gate can be turned off", func(t *testing.T) {
 		fc := &fakeConfidencer{frameSamples: 1600, confs: []float64{1.0}}
-		m := NewBase(fc, Params{Confidence: 0.7, StartSecs: 0.2, StopSecs: 0.3})
+		m := NewBase(fc, 0, Params{Confidence: 0.7, StartSecs: 0.2, StopSecs: 0.3})
 		_ = m.SetSampleRate(16000)
 		for range 3 {
 			m.AnalyzeAudio(make([]byte, frameBytes))
@@ -168,7 +168,7 @@ func TestStateMachineGatesOnVolume(t *testing.T) {
 // the audio that comes next; dropping it would put a gap in what is analyzed.
 func TestSetParamsKeepsBufferedAudio(t *testing.T) {
 	fc := &fakeConfidencer{frameSamples: 1600, confs: []float64{1.0}}
-	m := NewBase(fc, Params{Confidence: 0.7, StartSecs: 0.2, StopSecs: 0.3})
+	m := NewBase(fc, 0, Params{Confidence: 0.7, StartSecs: 0.2, StopSecs: 0.3})
 	_ = m.SetSampleRate(16000)
 
 	// Half an analysis frame, which stays buffered because it cannot be decided.
@@ -195,5 +195,25 @@ func TestSetParamsKeepsBufferedAudio(t *testing.T) {
 	m.AnalyzeAudio(make([]byte, frameBytes/2))
 	if len(m.buf) != 0 {
 		t.Errorf("buffered %d bytes, want the completed frame consumed", len(m.buf))
+	}
+}
+
+func TestSetSampleRateTakesTheGivenRate(t *testing.T) {
+	m := NewBase(&fakeConfidencer{frameSamples: 1600, confs: []float64{0}}, 0, DefaultParams())
+	if err := m.SetSampleRate(8000); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.SampleRate(); got != 8000 {
+		t.Errorf("SampleRate() = %d, want 8000", got)
+	}
+}
+
+func TestSetSampleRateKeepsTheRateTheAnalyzerWasBuiltFor(t *testing.T) {
+	m := NewBase(&fakeConfidencer{frameSamples: 1600, confs: []float64{0}}, 16000, DefaultParams())
+	if err := m.SetSampleRate(8000); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.SampleRate(); got != 16000 {
+		t.Errorf("SampleRate() = %d, want 16000", got)
 	}
 }

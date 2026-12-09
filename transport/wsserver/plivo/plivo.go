@@ -18,6 +18,7 @@ import (
 	"sync"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/jsonmsg"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport/wsserver"
@@ -26,11 +27,18 @@ import (
 // Serializer implements wsserver.Serializer.
 var _ wsserver.Serializer = (*Serializer)(nil)
 
+// sampleRate is the rate Plivo streams at, both ways, unless the configuration
+// names another.
+const sampleRate = 8000
+
 const hangupURL = "https://api.plivo.com/v1/Account/%s/Call/%s/"
 
-// Config configures the Plivo serializer.
+// Config configures the Plivo serializer beyond the stream it serves.
 type Config struct {
-	// AuthID and AuthToken authorize the REST hang-up call. They are only needed
+	// CallID is the Plivo call the stream belongs to, which the hang-up ends.
+	// It is required unless AutoHangUp is turned off.
+	CallID string
+	// AuthID and AuthToken authorize the REST hang-up call. They are required
 	// unless AutoHangUp is turned off.
 	AuthID    string
 	AuthToken string
@@ -52,25 +60,29 @@ type Config struct {
 }
 
 // ErrHangUpCredentials reports a configuration that is to hang the call up but
-// has nothing to authorize it with.
-var ErrHangUpCredentials = errors.New("plivo: AutoHangUp is on but credentials are missing")
+// is missing what the hang-up needs.
+var ErrHangUpCredentials = errors.New("plivo: AutoHangUp is enabled but missing required parameters")
+
+// ErrMalformedMessage reports a message that is JSON but not shaped as Plivo
+// sends it, or whose audio payload is not base64.
+var ErrMalformedMessage = errors.New("plivo: malformed message")
 
 // autoHangUp reports whether the call is ended when the pipeline finishes, which
 // it is unless the configuration says otherwise.
 func (c Config) autoHangUp() bool { return c.AutoHangUp == nil || *c.AutoHangUp }
 
 // Validate reports whether the configuration is usable. A serializer that is to
-// hang the call up needs the credentials to do it, so a missing one is refused
-// when the pipeline starts rather than discovered later as a call that never
-// ended.
-//
-// The call id is not checked: it is learned from Plivo's own "start" message, so
-// there is nothing to check until the call is under way.
+// hang the call up needs the call to hang up and the credentials to do it, so a
+// missing one is refused when the serializer is built rather than discovered
+// later as a call that never ended.
 func (c Config) Validate() error {
 	if !c.autoHangUp() {
 		return nil
 	}
 	var missing []string
+	if c.CallID == "" {
+		missing = append(missing, "CallID")
+	}
 	if c.AuthID == "" {
 		missing = append(missing, "AuthID")
 	}
@@ -83,38 +95,51 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// Serializer implements wsserver.Serializer for Plivo. The stream and call IDs
-// are learned from the inbound "start" message.
+// Serializer implements wsserver.Serializer for Plivo, for one stream.
 type Serializer struct {
 	wsserver.BaseSerializer
 
-	cfg   Config
-	http  *http.Client
-	codec *wsserver.Codec
-
-	mu       sync.Mutex
+	cfg      Config
+	http     *http.Client
+	codec    *wsserver.Codec
 	streamID string
-	callID   string
-	hungUp   bool
+
+	mu     sync.Mutex
+	hungUp bool
 }
 
-// New builds a Plivo serializer.
-func New(cfg Config) *Serializer {
+// New builds a Plivo serializer for the audio stream streamID. The stream ID
+// and the call ID are in Plivo's "start" message (start.streamId and
+// start.callId), which the caller reads before building the serializer; the
+// serializer does not read them from the stream.
+//
+// It fails with ErrHangUpCredentials when AutoHangUp is on and cfg names no
+// CallID, no AuthID or no AuthToken.
+func New(streamID string, cfg Config) (*Serializer, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 	h := cfg.HTTPClient
 	if h == nil {
 		h = http.DefaultClient
 	}
-	return &Serializer{cfg: cfg, http: h, codec: wsserver.NewCodec(cfg.Audio)}
+	return &Serializer{cfg: cfg, http: h, codec: wsserver.NewCodec(cfg.Audio, sampleRate), streamID: streamID}, nil
 }
 
 // Setup learns the pipeline's sample rate, so the 8 kHz μ-law on the wire can be
 // converted to it and back.
 func (s *Serializer) Setup(st processor.Setup) error {
-	if err := s.cfg.Validate(); err != nil {
-		return err
-	}
-	return s.codec.Setup(st)
+	s.codec.Setup(st)
+	return nil
 }
+
+// AudioInSampleRate is the sample rate of the audio Plivo sends, which is
+// converted to the pipeline's input rate.
+func (s *Serializer) AudioInSampleRate() int { return s.codec.AudioInSampleRate() }
+
+// AudioOutSampleRate is the sample rate of the audio sent to Plivo, which audio is
+// converted to before it is encoded.
+func (s *Serializer) AudioOutSampleRate() int { return s.codec.AudioOutSampleRate() }
 
 // Close releases the resamplers.
 func (s *Serializer) Close() { s.codec.Close() }
@@ -122,16 +147,16 @@ func (s *Serializer) Close() { s.codec.Close() }
 // Serialize converts an outbound frame to a Plivo message.
 func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 	switch fr := f.(type) {
-	// Every kind of output audio is sent the same way, so match the family
-	// rather than each concrete frame.
-	case frames.OutputAudioFrame:
-		return s.media(fr.AudioData())
-	case *frames.InterruptionFrame:
-		s.codec.ResetOut()
-		return s.clear()
 	case *frames.EndFrame, *frames.CancelFrame:
 		s.hangup()
 		return wsserver.Message{}, nil
+	case *frames.InterruptionFrame:
+		s.codec.ResetOut()
+		return wsserver.TextMessage(json.Marshal(clearAudio{Event: "clearAudio", StreamID: s.streamID}))
+	// Every kind of audio is sent the same way, so match the family rather
+	// than each concrete frame.
+	case frames.AudioFrame:
+		return s.media(fr.AudioData())
 	case frames.OutputTransportMessage:
 		// An application message the pipeline addressed to the client. RTVI is
 		// dropped here: it is the protocol a browser client speaks, and a
@@ -146,50 +171,83 @@ func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 }
 
 // Deserialize converts a Plivo message to a frame.
+//
+// A message that is not JSON is logged and yields no frame, as does a media
+// event with no payload, a DTMF event with no digit or one that is not a keypad
+// key (logged), and any other event. It fails with ErrMalformedMessage on a
+// message whose fields are not the shape Plivo sends, and on a payload that is
+// not base64.
 func (s *Serializer) Deserialize(data []byte) (frames.Frame, error) {
-	var m inbound
-	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, err
+	var parsed any
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		slog.Warn("plivo: failed to parse JSON message", "message", string(data))
+		return nil, nil //nolint:nilnil,nilerr // not a message, no frame
 	}
-	switch m.Event {
+	message, ok := parsed.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("%w: not a JSON object: %s", ErrMalformedMessage, data)
+	}
+	switch message["event"] {
 	case "media":
-		ulaw, err := base64.StdEncoding.DecodeString(m.Media.Payload)
-		if err != nil {
-			return nil, err
-		}
-		pcm := s.codec.Decode(ulaw, wsserver.EncodingULaw)
-		if len(pcm) == 0 {
-			// The conversion has nothing to emit yet; no audio, no frame.
-			return nil, nil //nolint:nilnil // no audio to carry
-		}
-		return frames.NewInputAudioRawFrame(pcm, s.codec.SampleRate(), 1), nil
-	case "start":
-		s.mu.Lock()
-		s.streamID = m.Start.StreamID
-		s.callID = m.Start.CallID
-		s.mu.Unlock()
-		return nil, nil //nolint:nilnil // handshake message carries no frame
+		return s.deserializeMedia(message)
 	case "dtmf":
-		// Only a key on the keypad is a keypress: anything else the provider
-		// sends is dropped rather than typed into the conversation.
-		key := frames.KeypadEntry(m.DTMF.Digit)
-		if !key.Valid() {
-			slog.Warn("wsserver: ignoring a DTMF digit that is not a keypad key", "digit", m.DTMF.Digit)
-			return nil, nil //nolint:nilnil // not a keypress
-		}
-		return frames.NewInputDTMFFrame(key), nil
-	default: // connected, checkpoint, clearedAudio
+		return deserializeDTMF(message)
+	default: // start, checkpoint, clearedAudio
 		return nil, nil //nolint:nilnil // message carries no frame
 	}
 }
 
-func (s *Serializer) media(a *frames.AudioRawData) (wsserver.Message, error) {
-	s.mu.Lock()
-	id := s.streamID
-	s.mu.Unlock()
-	if id == "" {
-		return wsserver.Message{}, nil
+// deserializeMedia converts a media event to the audio it carries.
+func (s *Serializer) deserializeMedia(message map[string]any) (frames.Frame, error) {
+	media, err := jsonmsg.Object(message, "media", ErrMalformedMessage)
+	if err != nil {
+		return nil, err
 	}
+	payloadBase64 := media["payload"]
+	if !jsonmsg.Truthy(payloadBase64) {
+		return nil, nil //nolint:nilnil // no audio to carry
+	}
+	encoded, ok := payloadBase64.(string)
+	if !ok {
+		return nil, fmt.Errorf("%w: media payload is a %T, not a string", ErrMalformedMessage, payloadBase64)
+	}
+	payload, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("%w: media payload: %w", ErrMalformedMessage, err)
+	}
+	audio, err := s.codec.Decode(payload, wsserver.EncodingULaw)
+	if err != nil {
+		return nil, err
+	}
+	if len(audio) == 0 {
+		// The conversion has nothing to emit yet; no audio, no frame.
+		return nil, nil //nolint:nilnil // no audio to carry
+	}
+	return frames.NewInputAudioRawFrame(audio, s.codec.SampleRate(), 1), nil
+}
+
+// deserializeDTMF converts a DTMF event to the keypress it carries. Only a key
+// on the keypad is a keypress: anything else the provider sends is dropped
+// rather than typed into the conversation.
+func deserializeDTMF(message map[string]any) (frames.Frame, error) {
+	dtmf, err := jsonmsg.Object(message, "dtmf", ErrMalformedMessage)
+	if err != nil {
+		return nil, err
+	}
+	digit := dtmf["digit"]
+	if !jsonmsg.Truthy(digit) {
+		return nil, nil //nolint:nilnil // no keypress
+	}
+	text, _ := digit.(string)
+	key := frames.KeypadEntry(text)
+	if !key.Valid() {
+		slog.Warn("plivo: invalid DTMF digit received", "digit", digit)
+		return nil, nil //nolint:nilnil // not a keypress
+	}
+	return frames.NewInputDTMFFrame(key), nil
+}
+
+func (s *Serializer) media(a *frames.AudioRawData) (wsserver.Message, error) {
 	ulaw, err := s.codec.Encode(a.Audio, a.SampleRate, wsserver.EncodingULaw)
 	if err != nil {
 		return wsserver.Message{}, err
@@ -198,44 +256,32 @@ func (s *Serializer) media(a *frames.AudioRawData) (wsserver.Message, error) {
 		// The conversion has nothing to emit yet; no audio, no message.
 		return wsserver.Message{}, nil
 	}
-	out := playAudio{Event: "playAudio", StreamID: id}
+	out := playAudio{Event: "playAudio", StreamID: s.streamID}
 	out.Media.ContentType = "audio/x-mulaw"
 	// The rate the payload is at, which is the wire's, not the pipeline's.
-	out.Media.SampleRate = s.codec.WireOutSampleRate()
+	out.Media.SampleRate = s.codec.AudioOutSampleRate()
 	out.Media.Payload = base64.StdEncoding.EncodeToString(ulaw)
 	return wsserver.TextMessage(json.Marshal(out))
-}
-
-func (s *Serializer) clear() (wsserver.Message, error) {
-	s.mu.Lock()
-	id := s.streamID
-	s.mu.Unlock()
-	if id == "" {
-		return wsserver.Message{}, nil
-	}
-	return wsserver.TextMessage(json.Marshal(clearAudio{Event: "clearAudio", StreamID: id}))
 }
 
 // hangUpTimeout bounds the hang-up request. The tests shorten it.
 var hangUpTimeout = wsserver.HangUpTimeout //nolint:gochecknoglobals // shortened by the tests
 
 // hangup ends the call once, the first time a frame ending the run is
-// serialized.
+// serialized. New has made sure there is a call to end and the credentials to
+// end it with whenever AutoHangUp is on.
 func (s *Serializer) hangup() {
 	if !s.cfg.autoHangUp() {
 		return
 	}
 	s.mu.Lock()
-	ready := !s.hungUp && s.callID != "" && s.cfg.AuthID != "" && s.cfg.AuthToken != ""
-	if ready {
-		s.hungUp = true
-	}
-	callID := s.callID
+	attempted := s.hungUp
+	s.hungUp = true
 	s.mu.Unlock()
-	if !ready {
+	if attempted {
 		return
 	}
-	s.hangUpCall(callID)
+	s.hangUpCall(s.cfg.CallID)
 }
 
 // hangUpCall ends the call over Plivo's REST API by deleting it. It runs inline,
@@ -292,18 +338,4 @@ type playAudio struct {
 type clearAudio struct {
 	Event    string `json:"event"`
 	StreamID string `json:"streamId"` //nolint:tagliatelle // Plivo wire field
-}
-
-type inbound struct {
-	Event string `json:"event"`
-	Media struct {
-		Payload string `json:"payload"`
-	} `json:"media"`
-	Start struct {
-		StreamID string `json:"streamId"` //nolint:tagliatelle // Plivo wire field
-		CallID   string `json:"callId"`   //nolint:tagliatelle // Plivo wire field
-	} `json:"start"`
-	DTMF struct {
-		Digit string `json:"digit"`
-	} `json:"dtmf"`
 }

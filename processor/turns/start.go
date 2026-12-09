@@ -32,6 +32,9 @@ func NewVADStart() *VADStart {
 	return s
 }
 
+// RequiresVAD is true: this strategy decides from VAD frames, so it needs VAD.
+func (s *VADStart) RequiresVAD() bool { return true }
+
 // Process reports the user started on a VAD speech-start.
 func (s *VADStart) Process(f frames.Frame) ProcessFrameResult {
 	if _, ok := f.(*frames.VADUserStartedSpeakingFrame); ok {

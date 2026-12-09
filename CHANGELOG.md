@@ -10,6 +10,262 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **`event.Registry.Deprecate`** marks a declared event deprecated: adding a
+  handler to it still works and logs a warning naming what to use instead. The
+  Genesys serializer's `on_pause` event uses it.
+- **`frames.BaseFrame.SetName`** gives a frame a name of its own, which `Name`
+  then returns instead of the `<TypeName>#<n>` label, and `BaseState.Name`
+  carries it through `State` and `SetState`.
+- **The user aggregator runs a Silero VAD by default when its turn strategies
+  need one.** With no `VADConfig.Analyzer` given, it creates a `vad.Silero` at
+  setup while the active user turn strategies need VAD, as the defaults do, so
+  a Silero analyzer no longer has to be passed by hand. The default VAD stops
+  when a service recommends strategies that don't need it, such as a realtime
+  LLM service or an STT service with its own turn detection; an analyzer passed
+  with `WithVAD` always runs. Silero supports 8000 and 16000 Hz input; at other
+  rates no default analyzer runs and a warning says so. A `VADConfig` with a
+  nil `Analyzer` keeps the default and sets the rest (`AudioIdleTimeout`).
+  Setup fails when the ONNX runtime cannot be found.
+- **Turn strategies report whether they need VAD.** `RequiresVAD` on
+  `turns.StartStrategy` and `turns.StopStrategy` (false in the bases, true for
+  `VADStart`, `TurnAnalyzerStop` and `SpeechTimeoutStop`), and
+  `turns.UserTurnStrategies.RequiresVAD` for a whole set.
+- `controller.Controller.Analyzer` returns the detector a VAD controller runs.
+- **A VAD analyzer can be built for a fixed sample rate.** `vad.WithSampleRate`
+  builds a `vad.Silero` for 8000 or 16000 Hz input, and `SetSampleRate` then
+  keeps that rate whatever it is given; it still returns an error for a rate
+  Silero does not support.
+- **A serializer can tell a text message from a binary one.** A
+  `wsserver.Serializer` that also implements `wsserver.MessageDeserializer` is
+  handed each inbound message as a `wsserver.Message`, whose `Binary` says how
+  the WebSocket framed it, for a wire that sends its audio as binary and its
+  events as JSON text. The server and client WebSocket transports call
+  `wsserver.DeserializeMessage`, which uses it when the serializer has it and
+  `Deserialize` otherwise.
+- **Vonage Audio Connector serializer** (`transport/wsserver/vonage`). It
+  carries 16-bit linear PCM, 16 kHz both ways by default (`Config.Audio` names
+  other wire rates), as binary WebSocket messages, converting it to and from
+  the pipeline's rate. It reads DTMF keypresses from the `websocket:dtmf`
+  event, logs the connector's other events, sends `{"action":"clear"}` on an
+  interruption, and sends application messages as JSON text.
+- **jambonz serializer** (`transport/wsserver/jambonz`) for the `listen` verb.
+  Audio is raw 16-bit linear mono PCM in binary messages both ways, converted
+  to and from the pipeline's rate. The first text message is the preamble:
+  the wire rates (unless `Config.Audio` sets them), the `mixType` and the
+  call's identifiers are read from it (`CallSID`, `TraceID`, `CallMeta`), and
+  audio before it is dropped. Later text messages are events: a `dtmf` event
+  yields the keypress, and the rest are logged at debug. Audio from a `stereo`
+  or `mixed` call is dropped with one warning. An interruption sends
+  `{"type":"killAudio"}`, the end of the pipeline sends `{"type":"disconnect"}`
+  once (unless `Config.DisconnectOnEnd` is false), and application messages
+  other than RTVI go out as JSON text.
+- `wsserver.Codec.FillWireRate` sets the wire rate of each direction that has
+  none, for a provider that states its rate on the connection.
+- **Genesys AudioHook serializer** (`transport/wsserver/genesys`) for Genesys
+  Cloud. Audio is PCMU in binary messages, 8 kHz both ways by default
+  (`Config.Audio` names other rates), converted to and from the pipeline's
+  rate; from a stereo session only the external channel is kept. The
+  serializer answers `open`, `ping` and `close` itself, returning `opened`,
+  `pong` and `closed` from `Deserialize` as urgent messages that the output
+  sends back, each in the protocol's envelope (sequence numbers, session id,
+  position). Audio is dropped both ways until the session opens, while Genesys
+  has paused it, and after it closes. A `dtmf` message yields the keypress, and
+  each control message raises its event (`EventOpen`, `EventClose`,
+  `EventPing`, `EventPaused`, `EventResumed`, `EventUpdate`, `EventError`,
+  `EventDTMF`, and `EventPause`, deprecated in favour of `EventPaused`). The
+  open message's participant, input variables and conversation id are kept,
+  and `SetOutputVariables` sends variables back in `closed` and `disconnect`.
+  An interruption sends a `barge_in` event, the end of the pipeline sends
+  `disconnect`, and application messages go out only when they are AudioHook
+  messages (maps with a `version` key), which the `Create*` methods build.
+
+### Changed
+
+- **Breaking: a VAD at an input rate its analyzer does not support now fails
+  setup.** The VAD controller (`audio/vad/controller`, run by
+  `vadproc.Processor` and by the user aggregator) sets the analyzer to the
+  pipeline's input rate and returns its error, so the processor's setup fails;
+  it no longer falls back to 16 kHz and resamples the incoming audio. Silero
+  supports only 8000 and 16000 Hz, so a pipeline running a Silero VAD (with
+  `aggregators.WithVAD` or `vadproc.New`) must run its input at one of them:
+  set `AudioInSampleRate` to 16000 (or 8000) in both the transport params and
+  the `pipeline.Params`, and the input transport resamples the audio it
+  receives to that rate. The user aggregator's default VAD is unchanged: at an
+  unsupported rate it is not created and a warning says so.
+- **Breaking: `vad.NewBase` takes the analyzer's sample rate** as its second
+  argument, `NewBase(scorer, sampleRate, params)`. Pass 0 to take the rate
+  from `SetSampleRate`, as before; a nonzero rate is kept whatever
+  `SetSampleRate` is given.
+- **A `vadproc.Processor` in front of a user aggregator whose strategies need
+  VAD now means two detectors.** The aggregator runs its default VAD on the same
+  audio. Drop the `vadproc.Processor` and let the aggregator detect speech, or
+  give the aggregator strategies that don't need VAD (`turns.ExternalStrategies`)
+  when a shared `turns.Processor` decides the turns.
+- **Breaking: a serializer's wire rates are `wsserver.AudioConfig`'s
+  `AudioInSampleRate` and `AudioOutSampleRate`.** They replace
+  `WireInSampleRate` and `WireOutSampleRate`, and `Codec.AudioInSampleRate`
+  and `Codec.AudioOutSampleRate` replace the `Codec` methods of the old names.
+  A wire rate of zero now means the wire format carries the rate with the
+  audio, which the `Codec` passes through unconverted, so there is no 8 kHz
+  default in the `Codec` any more: `NewCodec` takes the rate the provider
+  streams at as a second argument, which fills a wire rate left at zero, and
+  `DefaultWireSampleRate` is removed. The Twilio, Telnyx, Plivo and Exotel
+  serializers pass 8000, so they behave as before, and state their rates with
+  `AudioInSampleRate` and `AudioOutSampleRate`.
+- **Breaking: `Codec.Setup` only records the pipeline's input rate**, and no
+  longer returns an error; `Codec.Decode` returns one instead, alongside the
+  audio. Incoming audio is converted to the input rate the pipeline's setup
+  carries, with no fallback to the wire rate when it carries none; the
+  resamplers are built on the first audio, and a rate they cannot convert
+  fails the `Decode` or `Encode` that needed it.
+- **Breaking: `wsserver.AudioConfig.SampleRate` and `ResamplerClearAfter`
+  have no effect.** Incoming audio is always converted to the pipeline's input
+  rate: set `pipeline.Params.AudioInSampleRate` instead of `SampleRate`. The
+  serializer resets the resampler of its outgoing audio on an interruption, so
+  `ResamplerClearAfter` has no replacement, and the resamplers never clear on
+  their own. Setting either logs a deprecation warning.
+- **Breaking: `wsclient.Callbacks.OnMessage` takes a `wsserver.Message`**
+  instead of the message's bytes, so the callback knows whether the message
+  came as text or as binary, and returns an error. Read the bytes from its
+  `Data`. An error returned ends the reading, which is logged and reported
+  through `OnDisconnected`.
+- **A message the serializer fails to deserialize ends the reading** in the
+  WebSocket server and client transports, where it was logged as a warning and
+  skipped. The error is logged at error level and the client is reported
+  disconnected (`EventClientDisconnected` on the server, `EventDisconnected` on
+  the client), unless this side is the one ending the session. The connection
+  stays open, so what the pipeline sends in answer, such as the hang-up on a
+  cancel, still reaches the client.
+- **The WebSocket server transport sets its serializer up from its output as
+  well as its input**, in their `Setup`, so a pipeline with only the output in
+  it has a serializer that is set up. A serializer that fails to set up fails
+  the processor's setup, which the pipeline reports as a permanent error; the
+  input no longer pushes the error itself from `StartReading` and tears the
+  socket down.
+- **The WebSocket server transport hands outgoing audio to its serializer as
+  a new `OutputAudioRawFrame`** at the transport's output rate and channel
+  count, as the client transport does, rather than the frame that carried it
+  through the pipeline. A serializer that writes the frame's identity (the
+  protobuf one) no longer sends the TTS frame's id, name and presentation
+  timestamp.
+- **Breaking: the protobuf serializer skips a message it cannot read**
+  instead of returning an error. A message that does not decode, or carries
+  none of the frames the format defines, is logged at error level and yields
+  no frame, so the messages after it are still read. `protobuf.ErrUnknownFrame`
+  is removed.
+- **Breaking: `telnyx.New` takes the stream and its encodings, and returns an
+  error.** It is now `New(streamID, outboundEncoding, inboundEncoding, cfg)`:
+  `outboundEncoding` is the encoding of the audio Telnyx sends and
+  `inboundEncoding` the encoding of the audio sent to it. `Config.SendEncoding`
+  is removed (pass `inboundEncoding` instead), and the call to hang up is
+  `Config.CallControlID`. The serializer no longer reads Telnyx's "start"
+  message: whoever reads the handshake passes its `stream_id`,
+  `start.call_control_id` and `start.media_format.encoding` to `New`, as the
+  runner now does. With `AutoHangUp` on, `New` fails with
+  `ErrHangUpCredentials` when `CallControlID` or `APIKey` is missing, where
+  `Setup` used to check the key alone. `Serializer.StreamID` reports the stream.
+- **The Telnyx serializer's `Deserialize` yields no frame for a message that is
+  not JSON**, and logs a warning, where it returned an error; a message whose
+  fields are not the shape Telnyx sends (not an object, a `media` or `dtmf`
+  that is not one), or whose payload is not base64, returns
+  `telnyx.ErrMalformedMessage`. A media event without a payload yields
+  no frame before any decoding, and a DTMF digit that is not a keypad key is
+  dropped without a warning.
+- **Breaking: `twilio.New` takes the stream it serves, and returns an
+  error.** It is now `New(streamSID, cfg)`, and the call to hang up is
+  `Config.CallSID`. The serializer no longer reads Twilio's "start" message:
+  whoever reads the handshake passes its `start.streamSid` and `start.callSid`,
+  as the runner now does, so audio and clear messages are no longer dropped
+  while no start message has been read. With `AutoHangUp` on, `New` fails with
+  `ErrHangUpCredentials` when `CallSID`, `AccountSID` or a credential is
+  missing (a missing call SID used to skip the hang-up without a word), and
+  with `ErrHangUpCredentialsConflict` or `ErrRegionEdgePair` where `Setup`
+  used to.
+- **The Twilio serializer's `Deserialize` yields no frame for a message that is
+  not JSON**, and logs a warning, where it returned an error; a message whose
+  fields are not the shape Twilio sends, or whose payload is not base64,
+  returns `twilio.ErrMalformedMessage`. A media event without a payload yields
+  no frame, and a DTMF digit that is not a keypad key is dropped without a
+  warning.
+- **Breaking: `plivo.New` takes the stream it serves, and returns an error.**
+  It is now `New(streamID, cfg)`, and the call to hang up is `Config.CallID`.
+  The serializer no longer reads Plivo's "start" message: whoever reads the
+  handshake passes its `start.streamId` and `start.callId`, as the runner now
+  does, so audio and clear messages are no longer dropped while no start
+  message has been read. With `AutoHangUp` on, `New` fails with
+  `ErrHangUpCredentials` when `CallID`, `AuthID` or `AuthToken` is missing,
+  where `Setup` used to check the credentials alone and a missing call id
+  skipped the hang-up without a word.
+- **The Plivo serializer's `Deserialize` yields no frame for a message that is
+  not JSON**, and logs a warning, where it returned an error; a message whose
+  fields are not the shape Plivo sends, or whose payload is not base64, returns
+  `plivo.ErrMalformedMessage`. A media event without a payload yields no
+  frame, and a DTMF event without a digit is dropped without a warning; a
+  digit that is not a keypad key is still dropped with one.
+- **Breaking: `exotel.New` takes the stream it serves.** It is now
+  `New(streamSID, cfg)`, with the call in `Config.CallSID`, which the
+  serializer keeps but does not use. The serializer no longer reads Exotel's
+  "start" message: whoever reads the handshake passes its `start.stream_sid`,
+  as the runner now does, so audio and clear messages are no longer dropped
+  while no start message has been read. `Config.SampleRate` is removed: set
+  the wire rates on `Config.Audio` (`AudioInSampleRate` and
+  `AudioOutSampleRate`), as for the other providers.
+- **The Exotel serializer's `Deserialize` yields no frame for a message that
+  is not JSON**, and logs a warning, where it returned an error; a message
+  whose fields are not the shape Exotel sends, or whose payload is not base64,
+  returns `exotel.ErrMalformedMessage`. A media event without a payload yields
+  no frame, and a DTMF digit that is not a keypad key is logged at info level
+  rather than as a warning.
+- **The Twilio, Telnyx, Plivo and Exotel serializers send any audio frame they
+  are handed**, input audio included, where they sent output audio only. The
+  server transport hands them output audio, so a pipeline sees no difference.
+- **Breaking: the runner no longer hands a transport the messages it read to
+  tell the provider.** `wsserver.NewTransport` and `evalws.NewTransport` no
+  longer take messages already read off the socket: a transport reads from
+  the message after those its server read before building it. The telephony
+  serializers are built from the call data the handshake carried, and the
+  eval transport from the flags its eval-connect message carried, so neither
+  needs those messages again.
+
+### Fixed
+
+- **A turn resumed mid-pause waits for the resumed speech's own transcript.**
+  When the user speaks again within a turn, `turns.TurnAnalyzerStop` now drops
+  the transcript it already had. A turn kept open across a pause (as
+  incomplete-turn filtering does) could otherwise end on the earlier words as
+  soon as the turn analyzer called it complete, before the resumed speech was
+  transcribed; the turn then looked empty.
+- **Outgoing audio that cannot be converted to the wire rate is no longer
+  sent at its own rate.** When the `Codec` cannot build the resampler for it,
+  `Encode` returns the error, where it used to log it and encode the audio
+  unconverted.
+- **A clear, end or cancel message that fails to serialize or send is logged**
+  at error level by the WebSocket server transport. It was dropped without a
+  word.
+- **Telnyx audio in an encoding other than PCMU or PCMA fails** with
+  `telnyx.ErrUnsupportedEncoding`, in `Serialize` for the inbound encoding and
+  in `Deserialize` for the outbound one. It used to be treated as μ-law.
+- **A frame the protobuf serializer reads keeps the id and the name it carried
+  on the wire**, for text, audio, transcription and interruption frames. It was
+  given new ones. A wire id of zero or an empty wire name still leaves the
+  frame its own.
+- **The protobuf serializer drops a message frame whose data is not JSON**,
+  logging it at error level, instead of passing it on to the pipeline as an
+  `InputTransportMessageFrame`.
+- **The protobuf serializer logs a frame it has no message for** at warning
+  level when it drops it, end and cancel frames included. It sends audio only
+  for an `OutputAudioRawFrame`, the frame both WebSocket transports hand it;
+  another kind of audio frame is dropped and logged like any other frame.
+
+### Deprecated
+
+- `wsserver.AudioConfig.WireSampleRate`. Use `AudioInSampleRate` and
+  `AudioOutSampleRate` instead; `WireSampleRate` still sets whichever of them is
+  not given, and logs a deprecation warning. `AudioConfig.SampleRate` and
+  `ResamplerClearAfter` are deprecated too, and no longer do anything.
+
 ## [1.6.0] - 2026-12-07
 
 ### Added

@@ -59,8 +59,8 @@ func TestTheUserAggregatorSetsUpAndCleansUpItsMuteStrategies(t *testing.T) {
 
 // The mute logic does not run on lifecycle frames, so StartFrame reaches
 // downstream before the user is reported muted. The speech control parameters
-// the default stop strategy raises at start come back through the aggregator,
-// and that frame is what mutes the user.
+// the default VAD and the default stop strategy raise at start come back through
+// the aggregator, and that frame is what mutes the user.
 func TestStartFrameReachesDownstreamBeforeTheMuteEvent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		pair := aggregators.New(frames.NewLLMContext(""),
@@ -78,6 +78,7 @@ func TestStartFrameReachesDownstreamBeforeTheMuteEvent(t *testing.T) {
 		want := []string{
 			"*frames.StartFrame",
 			"*frames.UserMuteStartedFrame",
+			"*frames.SpeechControlParamsFrame",
 			"*frames.SpeechControlParamsFrame",
 		}
 		if !slices.Equal(got, want) {

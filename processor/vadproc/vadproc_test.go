@@ -2,6 +2,7 @@ package vadproc_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/vadproc"
 	"github.com/gojargo/jargo/workers"
 )
@@ -267,5 +269,28 @@ func assertEvents(t *testing.T, got, want []string) {
 		if got[i] != want[i] {
 			t.Fatalf("events = %v, want %v", got, want)
 		}
+	}
+}
+
+// errRateUnsupported stands in for a detector refusing a sample rate.
+var errRateUnsupported = errors.New("unsupported sample rate")
+
+// sixteenKHzVAD is a detector that only runs at 16 kHz.
+type sixteenKHzVAD struct{ fakeVAD }
+
+func (*sixteenKHzVAD) SetSampleRate(rate int) error {
+	if rate != 16000 {
+		return errRateUnsupported
+	}
+	return nil
+}
+
+func TestVADSetupFailsAtAnInputRateTheDetectorRejects(t *testing.T) {
+	p := vadproc.New(vadproc.Config{VAD: &sixteenKHzVAD{fakeVAD: *newFakeVAD(vad.StateQuiet)}})
+	t.Cleanup(func() { _ = p.Cleanup(context.Background()) })
+
+	err := p.Setup(context.Background(), processor.Setup{AudioInSampleRate: 48000})
+	if !errors.Is(err, errRateUnsupported) {
+		t.Errorf("setup err = %v, want %v", err, errRateUnsupported)
 	}
 }

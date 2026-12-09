@@ -15,8 +15,8 @@ package protobuf
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
@@ -27,10 +27,6 @@ import (
 
 // Serializer implements wsserver.Serializer.
 var _ wsserver.Serializer = (*Serializer)(nil)
-
-// ErrUnknownFrame reports a wire message carrying none of the frames this
-// format defines.
-var ErrUnknownFrame = errors.New("protobuf: message carries no frame")
 
 // Serializer converts between pipeline frames and their protobuf encoding. It
 // holds no per-session state, so a single value may serve any session.
@@ -49,8 +45,9 @@ func New() *Serializer {
 // there is nothing to take from the StartFrame.
 func (*Serializer) Setup(processor.Setup) error { return nil }
 
-// Serialize encodes an outbound frame. Frames this format has no message for are
-// dropped, which is every frame the client has no use for.
+// Serialize encodes an outbound frame. A frame this format has no message for
+// is logged and dropped: the transport hands audio over as an
+// OutputAudioRawFrame, so any other frame is one the client has no use for.
 func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 	out := &framepb.Frame{}
 	switch fr := f.(type) {
@@ -68,7 +65,7 @@ func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 			Name: fr.Name(),
 			Text: fr.Text,
 		}}
-	case frames.OutputAudioFrame:
+	case *frames.OutputAudioRawFrame:
 		out.Frame = &framepb.Frame_Audio{Audio: audioProto(fr)}
 	case *frames.InterruptionFrame:
 		out.Frame = &framepb.Frame_Interruption{Interruption: &framepb.InterruptionFrame{
@@ -87,7 +84,7 @@ func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 		}
 		out.Frame = &framepb.Frame_Message{Message: &framepb.MessageFrame{Data: string(data)}}
 	default:
-		// Not one of the five frames this format defines.
+		slog.Warn("protobuf: frame type is not serializable", "type", fmt.Sprintf("%T", f))
 		return wsserver.Message{}, nil
 	}
 	return wsserver.BinaryMessage(proto.Marshal(out))
@@ -95,53 +92,82 @@ func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 
 // audioProto encodes one chunk of the bot's audio. The rate and channel count
 // travel with it, because they are what the client needs to play it.
-func audioProto(f frames.OutputAudioFrame) *framepb.AudioRawFrame {
-	a := f.AudioData()
+func audioProto(f *frames.OutputAudioRawFrame) *framepb.AudioRawFrame {
 	out := &framepb.AudioRawFrame{
 		Id:          f.ID(),
 		Name:        f.Name(),
-		Audio:       a.Audio,
-		SampleRate:  uint32(a.SampleRate),  //nolint:gosec // a sample rate is never negative
-		NumChannels: uint32(a.NumChannels), //nolint:gosec // a channel count is never negative
+		Audio:       f.Audio,
+		SampleRate:  uint32(f.SampleRate),  //nolint:gosec // a sample rate is never negative
+		NumChannels: uint32(f.NumChannels), //nolint:gosec // a channel count is never negative
 	}
-	if pts, ok := f.Base().PTS(); ok && pts >= 0 {
+	if pts, ok := f.PTS(); ok && pts >= 0 {
 		out.Pts = new(uint64(pts)) //nolint:gosec // guarded non-negative above
 	}
 	return out
 }
 
-// Deserialize decodes an inbound wire message.
+// Deserialize decodes an inbound wire message. A message that does not decode,
+// or carries none of the frames this format defines, is logged and yields no
+// frame, so the messages after it are still read.
+//
+// A frame takes the id and the name it carries on the wire, each when it is
+// not empty.
 func (*Serializer) Deserialize(data []byte) (frames.Frame, error) {
 	var in framepb.Frame
 	if err := proto.Unmarshal(data, &in); err != nil {
-		return nil, err
+		slog.Error("protobuf: unable to deserialize Protobuf frame", "err", err)
+		return nil, nil //nolint:nilnil // the message is skipped
 	}
 	switch f := in.GetFrame().(type) {
 	case *framepb.Frame_Text:
-		return frames.NewTextFrame(f.Text.GetText()), nil
+		return withWireIdentity(frames.NewTextFrame(f.Text.GetText()), f.Text.GetId(), f.Text.GetName()), nil
 	case *framepb.Frame_Audio:
-		return inputAudio(f.Audio), nil
+		return withWireIdentity(inputAudio(f.Audio), f.Audio.GetId(), f.Audio.GetName()), nil
 	case *framepb.Frame_Transcription:
 		t := f.Transcription
-		return frames.NewTranscriptionFrame(t.GetText(), t.GetUserId(), t.GetTimestamp()), nil
+		tf := frames.NewTranscriptionFrame(t.GetText(), t.GetUserId(), t.GetTimestamp())
+		return withWireIdentity(tf, t.GetId(), t.GetName()), nil
 	case *framepb.Frame_Message:
-		// The pipeline's RTVI processor parses and routes it, so it travels as
-		// the bytes it arrived in.
-		return frames.NewInputTransportMessageFrame([]byte(f.Message.GetData())), nil
+		return inputMessage(f.Message), nil
 	case *framepb.Frame_Interruption:
-		return frames.NewInterruptionFrame(), nil
+		return withWireIdentity(frames.NewInterruptionFrame(), f.Interruption.GetId(), f.Interruption.GetName()), nil
 	default:
-		return nil, fmt.Errorf("%w: %T", ErrUnknownFrame, f)
+		slog.Error("protobuf: unable to deserialize a valid frame")
+		return nil, nil //nolint:nilnil // the message is skipped
 	}
 }
 
-// inputAudio decodes one chunk of the client's microphone audio.
-//
-// The frame is given a fresh identity rather than the one on the wire: an id
-// there was allocated by whatever produced the frame at the other end, and
-// jargo's are a counter local to this process that tracing and the observers
-// key on. The presentation timestamp is carried across, since it describes the
-// audio rather than the frame that held it.
+// withWireIdentity gives f the id and the name it carried on the wire, each
+// unless it is empty, which is what a sender that sets none leaves in the field.
+func withWireIdentity[F frames.Frame](f F, id uint64, name string) F {
+	if id != 0 {
+		st := f.Base().State()
+		st.ID = id
+		f.Base().SetState(st)
+	}
+	if name != "" {
+		f.Base().SetName(name)
+	}
+	return f
+}
+
+// inputMessage decodes an application message, which travels as JSON. A
+// message whose data is not JSON is logged and yields no frame. One that is
+// keeps the bytes it arrived in, for the pipeline's RTVI processor to route.
+func inputMessage(m *framepb.MessageFrame) frames.Frame {
+	data := []byte(m.GetData())
+	var msg any
+	if err := json.Unmarshal(data, &msg); err != nil {
+		slog.Error("protobuf: error parsing MessageFrame data", "err", err)
+		return nil
+	}
+	f := frames.NewInputTransportMessageFrame(data)
+	slog.Debug("protobuf: transport message", "frame", f)
+	return f
+}
+
+// inputAudio decodes one chunk of the client's microphone audio, with the
+// presentation timestamp it carries, if any.
 func inputAudio(a *framepb.AudioRawFrame) *frames.InputAudioRawFrame {
 	f := frames.NewInputAudioRawFrame(a.GetAudio(), int(a.GetSampleRate()), int(a.GetNumChannels()))
 	if a.Pts != nil {

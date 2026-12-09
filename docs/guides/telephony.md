@@ -12,17 +12,31 @@ audio arrives as µ-law 8 kHz over a WebSocket from a phone provider.
 
 `transport/wsserver` serves the WebSocket endpoint the provider streams to. The
 wire format is provider-specific and supplied as a **`Serializer`**, so the
-transport itself stays provider-agnostic:
+transport itself stays provider-agnostic. A serializer is built for the call's
+media stream, which the provider names in its opening messages:
+`runner.ParseTelephonyWebSocket` reads them and reports the stream and the call.
 
 ```go
-ser := twilio.New(twilio.Config{ /* … */ })
-
 params := wsserver.DefaultParams()
 params.AudioInSampleRate = 16000
 params.AudioOutSampleRate = 16000
 
-t, err := wsserver.Accept(w, r, ser, params)
+conn, err := wsserver.AcceptConn(w, r, params)
+if err != nil {
+    return
+}
+_, call, err := runner.ParseTelephonyWebSocket(r.Context(), &runner.WebSocketRunnerArguments{WebSocket: conn})
+if err != nil {
+    return
+}
+ser, err := twilio.New(call.StreamID, twilio.Config{CallSID: call.CallID /* , … */})
+if err != nil {
+    return
+}
+t := wsserver.NewTransport(conn, ser, params)
 ```
+
+The runner's `CreateTransport` does all of this for a bot it runs.
 
 | Provider | Package |
 |---|---|
@@ -30,9 +44,90 @@ t, err := wsserver.Accept(w, r, ser, params)
 | Telnyx Media Streaming | `transport/wsserver/telnyx` |
 | Plivo Audio Streaming | `transport/wsserver/plivo` |
 | Exotel Media Streaming | `transport/wsserver/exotel` |
+| Vonage Audio Connector | `transport/wsserver/vonage` |
+| jambonz `listen` verb | `transport/wsserver/jambonz` |
+| Genesys Cloud AudioHook | `transport/wsserver/genesys` |
 
-Each is `New(Config)` returning a `*Serializer`. One serializer serves **one
-session**: build it per call, not once at startup; it is not safe to share.
+Each provider's `New` takes the stream it serves, read from the provider's
+"start" message, and a `Config`; those that can hang the call up (Twilio, Telnyx
+and Plivo) return an error for a configuration they cannot use. Telnyx's also
+takes the encodings both ways:
+
+```go
+ser, err := telnyx.New(streamID, outboundEncoding, telnyx.EncodingPCMU,
+    telnyx.Config{CallControlID: callControlID, APIKey: apiKey})
+```
+
+`outboundEncoding` is the encoding of the audio Telnyx sends
+(`start.media_format.encoding`) and the third argument the encoding of the
+audio sent to it; each is `PCMU` or `PCMA`, and audio in any other fails the
+call. The runner reads the start message and builds the serializer this way.
+
+The Vonage Audio Connector differs from the others. Its audio is 16-bit linear
+PCM at 16 kHz, sent as binary WebSocket messages, and its events (DTMF among
+them) come as JSON text. There is no stream to read first, so `New` takes the
+`Config` alone, and the runner does not detect it: accept the socket and build
+the serializer yourself. Set `Config.Audio` when the connector is set up for
+another rate, 8000 or 24000 Hz:
+
+```go
+ser := vonage.New(vonage.Config{})
+t := wsserver.NewTransport(conn, ser, params)
+```
+
+On an interruption it sends the connector `{"action":"clear"}` so playback
+stops at once. It has no call to hang up when the pipeline ends.
+
+jambonz forks a call to the bot with its `listen` verb. The audio is raw 16-bit
+linear mono PCM in binary messages both ways, and the first text message is a
+preamble stating the call's `sampleRate`, `mixType` and identifiers; later text
+messages are events, a DTMF digit among them when the verb sets `passDtmf`.
+`New` takes the `Config` alone, and the runner does not detect it:
+
+```go
+ser := jambonz.New(jambonz.Config{})
+t := wsserver.NewTransport(conn, ser, params)
+```
+
+The rates are read from the preamble, so audio before it is dropped. Only
+`mixType` `mono` is read: `stereo` interleaves two channels and `mixed` carries
+the bot's own audio back to it, so both drop the audio with a warning. jambonz
+reads the audio sent back at the verb's `bidirectionalAudio.sampleRate`, which
+the preamble does not state: set it to the verb's `sampleRate`, or set
+`Config.Audio.AudioOutSampleRate` to it. Set `bidirectionalAudio.streaming` to
+true as well, or jambonz ignores the audio sent back. On an interruption the
+serializer sends `{"type":"killAudio"}`.
+
+Genesys Cloud streams a call over its AudioHook protocol: PCMU audio in binary
+messages, 8 kHz both ways by default, and JSON control messages as text. The
+serializer answers the protocol itself. Genesys opens the session with `open`,
+pings it and closes it, and the replies (`opened`, `pong`, `closed`) travel down
+the pipeline as urgent messages and go out through the output. Audio flows only
+while the session is open and not paused. `New` takes the `Config` alone, and
+the runner does not detect it:
+
+```go
+ser, err := genesys.New(genesys.Config{SupportedLanguages: []string{"en-US", "es-ES"}})
+if err != nil {
+    return
+}
+params.AudioOut10msChunks = 20 // 200 ms messages: Genesys limits the message rate
+t := wsserver.NewTransport(conn, ser, params)
+```
+
+The caller's details and the Architect flow's input variables are read from
+`open` (`Participant`, `InputVariables`, `ConversationID`), and
+`SetOutputVariables` hands variables back in the `closed` reply and the
+`disconnect` message. Each control message raises an event carrying it
+(`genesys.EventOpen`, `EventClose`, `EventPaused`, `EventDTMF` and the rest) on
+`ser.Events()`. An interruption sends a `barge_in` event, the end of the
+pipeline sends `disconnect`, and application messages go out only when they are
+AudioHook messages, maps with a `version` key, such as
+`ser.CreateResumeRequest()` sent in an `OutputTransportMessageUrgentFrame` to
+start a session opened with `Config.StartPaused`.
+
+One serializer serves **one session**: build it per call, not once at startup;
+it is not safe to share.
 
 ### Ending the call
 
@@ -41,18 +136,28 @@ REST API when the pipeline sends an `EndFrame` or `CancelFrame`. That is the
 default: a pipeline that has finished otherwise leaves the caller listening to
 silence, and the leg billing, until something else hangs up.
 
-Supply the credentials the REST call needs (`AccountSID`/`AuthToken` for Twilio,
-`APIKey` for Telnyx, `AuthID`/`AuthToken` for Plivo). A serializer that is to
-hang up with nothing to authorize it is refused at `Setup`, so the pipeline fails
-to start rather than running a whole conversation and then leaving the leg up.
+Supply the call to end and the credentials the REST call needs
+(`CallSID`/`AccountSID`/`AuthToken` for Twilio, `CallControlID`/`APIKey` for
+Telnyx, `CallID`/`AuthID`/`AuthToken` for Plivo). A serializer that is to hang
+up with something missing is refused by `New`, so the call fails to start
+rather than running a whole conversation and then leaving the leg up.
 
 Set `AutoHangUp` to `false` for a bot that is one step of a longer call the
 provider goes on to route elsewhere:
 
 ```go
 off := false
-ser := twilio.New(twilio.Config{AutoHangUp: &off})
+ser, err := twilio.New(streamSID, twilio.Config{AutoHangUp: &off})
 ```
+
+The jambonz serializer ends the call without credentials: it sends
+`{"type":"disconnect"}` once, which ends the `listen` verb, and jambonz then
+runs the verb's `actionHook` or hangs up. Set `Config.DisconnectOnEnd` to
+`false` to leave the verb running.
+
+The Genesys serializer ends the session with a `disconnect` message (reason
+`completed`, action `transfer`, and the variables `SetOutputVariables` set),
+which hands the call back to the Architect flow. It needs no credentials either.
 
 Twilio calls carried on a regional edge are ended there, not at the global host.
 Name both halves, which is what Twilio's `api.{edge}.{region}.twilio.com` host
@@ -60,8 +165,8 @@ format needs, or give `BaseURL` outright for a Twilio-compatible or self-hosted
 backend:
 
 ```go
-ser := twilio.New(twilio.Config{
-    AccountSID: "...", AuthToken: "...",
+ser, err := twilio.New(streamSID, twilio.Config{
+    CallSID: callSID, AccountSID: "...", AuthToken: "...",
     Region: "au1", Edge: "sydney",
 })
 ```
@@ -137,21 +242,18 @@ audibly worse than converting once on the way in and once on the way out, so
 16 kHz is the better default. Ask the TTS provider for the pipeline rate
 directly, so its audio is not synthesized at 24 kHz and downsampled twice.
 
-Two knobs on `wsserver.AudioConfig` cover the rest:
+A provider stream configured at another rate than 8 kHz names its rates on
+`wsserver.AudioConfig`, one for each direction:
 
 ```go
-ser := twilio.New(twilio.Config{
+ser, err := plivo.New(streamID, plivo.Config{
+    CallID: callID, AuthID: "...", AuthToken: "...",
     Audio: wsserver.AudioConfig{
-        SampleRate:          24000, // override the pipeline rate for this leg
-        ResamplerClearAfter: -1,    // never clear the resampler history
+        AudioInSampleRate:  16000, // the rate of the audio the provider sends
+        AudioOutSampleRate: 16000, // the rate of the audio sent to the provider
     },
 })
 ```
-
-A stream resampler that has sat idle starts the next chunk fresh, so the tail of
-one utterance is not filtered into the start of the next. Providers whose chunks
-arrive at irregular intervals want that off, since those gaps are gaps in
-delivery rather than gaps in the audio.
 
 ## The pipeline
 
@@ -160,8 +262,7 @@ on a phone call:
 
 ```go
 pipeline.New(
-    t.Input(), vadProc, stt, turnsProc,
-    agg.User(), llm, tts, t.Output(), agg.Assistant(),
+    t.Input(), stt, agg.User(), llm, tts, t.Output(), agg.Assistant(),
 )
 ```
 
@@ -170,17 +271,16 @@ See [`examples/twiliobot`](../../examples/twiliobot) for the complete server.
 ## The idle watchdog
 
 Phone calls need this more than browser sessions do: a caller who wanders off
-leaves the line open and the meter running. Configure it on the turn processor:
+leaves the line open and the meter running. Configure it on the user aggregator:
 
 ```go
-turnsProc := turns.NewUserTurnProcessor(turns.Config{
-    Strategies:  strategies,
+agg := aggregators.New(convo, aggregators.WithTurns(turns.Config{
     IdleTimeout: 10 * time.Second,
     OnIdle: func(ctx context.Context, c *turns.UserIdleController) error {
         return c.Push(ctx, frames.NewTTSSpeakFrame("Are you still there?"),
             processor.Downstream)
     },
-})
+}))
 ```
 
 `OnIdle` fires each time the timeout elapses, so escalate and eventually hang up

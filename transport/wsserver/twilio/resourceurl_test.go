@@ -56,45 +56,49 @@ func TestCallResourceURL(t *testing.T) {
 	}
 }
 
-// TestValidateRefusesHalfAHost checks one half of the region-and-edge host is
+// TestNewRefusesHalfAHost checks one half of the region-and-edge host is
 // refused: the two are woven into one host name, so a lone region would address
 // a host that does not exist and the hang-up would quietly fail.
-func TestValidateRefusesHalfAHost(t *testing.T) {
+func TestNewRefusesHalfAHost(t *testing.T) {
 	t.Parallel()
-	creds := Config{AccountSID: "ACxxxx", AuthToken: "token"}
+	creds := Config{CallSID: "CAyyyy", AccountSID: "ACxxxx", AuthToken: "token"}
 	for _, half := range []Config{{Region: "au1"}, {Edge: "sydney"}} {
 		cfg := creds
 		cfg.Region, cfg.Edge = half.Region, half.Edge
-		if err := cfg.Validate(); !errors.Is(err, ErrRegionEdgePair) {
-			t.Errorf("Validate with Region=%q Edge=%q = %v, want ErrRegionEdgePair",
+		if _, err := New("MZstream", cfg); !errors.Is(err, ErrRegionEdgePair) {
+			t.Errorf("New with Region=%q Edge=%q = %v, want ErrRegionEdgePair",
 				cfg.Region, cfg.Edge, err)
 		}
 	}
 }
 
-// TestValidateAllowsHalfAHostUnderABaseURL checks the pairing rule does not
-// apply once the host is given outright: the base URL is used as it stands, so
-// there is no host being built out of halves.
-func TestValidateAllowsHalfAHostUnderABaseURL(t *testing.T) {
+// TestNewAllowsHalfAHostUnderABaseURL checks the pairing rule does not apply
+// once the host is given outright: the base URL is used as it stands, so there
+// is no host being built out of halves.
+func TestNewAllowsHalfAHostUnderABaseURL(t *testing.T) {
 	t.Parallel()
-	cfg := Config{
+	s, err := New("MZstream", Config{
+		CallSID:    "CAyyyy",
 		AccountSID: "ACxxxx",
 		AuthToken:  "token",
 		BaseURL:    "https://api.example.test",
 		Region:     "au1",
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
 	}
-	if err := cfg.Validate(); err != nil {
-		t.Errorf("Validate: %v", err)
+	if s.cfg.BaseURL != "https://api.example.test" {
+		t.Errorf("BaseURL = %q, want the one given", s.cfg.BaseURL)
 	}
 }
 
-// TestValidateSkipsTheHostWhenNotHangingUp checks the host is only settled when
-// it is going to be used.
-func TestValidateSkipsTheHostWhenNotHangingUp(t *testing.T) {
+// TestNewSkipsTheHostWhenNotHangingUp checks the host is only settled when it
+// is going to be used.
+func TestNewSkipsTheHostWhenNotHangingUp(t *testing.T) {
 	t.Parallel()
 	off := false
-	if err := (Config{Region: "au1", AutoHangUp: &off}).Validate(); err != nil {
-		t.Errorf("Validate: %v", err)
+	if _, err := New("MZstream", Config{Region: "au1", AutoHangUp: &off}); err != nil {
+		t.Errorf("New: %v", err)
 	}
 }
 
@@ -118,15 +122,16 @@ func (r recordHost) RoundTrip(req *http.Request) (*http.Response, error) {
 func TestAutoHangUpAddressesTheConfiguredEdge(t *testing.T) {
 	t.Parallel()
 	urls := make(chan string, 1)
-	s := New(Config{
+	s, err := New(streamSID, Config{
+		CallSID:    "call-1",
 		AccountSID: "ACxxxx",
 		AuthToken:  "token",
 		Region:     "au1",
 		Edge:       "sydney",
 		HTTPClient: &http.Client{Transport: recordHost{urls: urls}},
 	})
-	if _, err := s.Deserialize([]byte(startMsg)); err != nil {
-		t.Fatalf("deserialize start: %v", err)
+	if err != nil {
+		t.Fatalf("New: %v", err)
 	}
 	if _, err := s.Serialize(frames.NewEndFrame()); err != nil {
 		t.Fatalf("serialize end: %v", err)

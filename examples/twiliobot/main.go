@@ -24,17 +24,15 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gojargo/jargo/audio/turn"
-	"github.com/gojargo/jargo/audio/vad"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
-	"github.com/gojargo/jargo/processor/vadproc"
 	"github.com/gojargo/jargo/provider/anthropic"
 	"github.com/gojargo/jargo/provider/deepgram"
 	"github.com/gojargo/jargo/provider/elevenlabs"
+	"github.com/gojargo/jargo/runner"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/twilio"
 	"github.com/gojargo/jargo/workers"
@@ -95,21 +93,37 @@ func handleTwiML(w http.ResponseWriter, r *http.Request, v *viper.Viper) {
 }
 
 func handleStream(w http.ResponseWriter, r *http.Request, v *viper.Viper) {
-	ser := twilio.New(twilio.Config{
-		AccountSID: v.GetString("TWILIO_ACCOUNT_SID"),
-		AuthToken:  v.GetString("TWILIO_AUTH_TOKEN"),
-	})
-
 	params := wsserver.DefaultParams()
 	params.AudioInSampleRate = pipelineSampleRate
 	params.AudioOutSampleRate = pipelineSampleRate
 
-	t, err := wsserver.Accept(w, r, ser, params)
+	conn, err := wsserver.AcceptConn(w, r, params)
 	if err != nil {
 		slog.Error("accept websocket", "err", err)
 		return
 	}
-	runBot(t, v)
+	// Twilio's start message names the stream and the call the serializer is
+	// built for.
+	_, call, err := runner.ParseTelephonyWebSocket(r.Context(), &runner.WebSocketRunnerArguments{WebSocket: conn})
+	if err != nil {
+		slog.Error("read the start message", "err", err)
+		_ = conn.CloseNow()
+		return
+	}
+	// The bot hangs the call up itself only when it has the credentials to.
+	hangUp := v.GetString("TWILIO_ACCOUNT_SID") != "" && v.GetString("TWILIO_AUTH_TOKEN") != ""
+	ser, err := twilio.New(call.StreamID, twilio.Config{
+		CallSID:    call.CallID,
+		AccountSID: v.GetString("TWILIO_ACCOUNT_SID"),
+		AuthToken:  v.GetString("TWILIO_AUTH_TOKEN"),
+		AutoHangUp: &hangUp,
+	})
+	if err != nil {
+		slog.Error("build the serializer", "err", err)
+		_ = conn.CloseNow()
+		return
+	}
+	runBot(wsserver.NewTransport(conn, ser, params), v)
 }
 
 // runBot builds and runs the STT -> LLM -> TTS pipeline for one call.
@@ -122,20 +136,11 @@ func runBot(t *wsserver.Transport, v *viper.Viper) {
 	})
 
 	convo := frames.NewLLMContext(systemPrompt)
-	vadProc, turnsCfg := newTurnStack(v)
-
-	procs := []processor.Processor{t.Input()}
-	if vadProc != nil {
-		procs = append(procs, vadProc)
-	}
-	procs = append(procs, stt)
-	var aggOpts []aggregators.Option
-	if turnsCfg != nil {
-		// The turn strategies run inside the user aggregator, so a turn that
-		// ends on a transcript ends with that transcript in the message.
-		aggOpts = append(aggOpts, aggregators.WithTurns(*turnsCfg))
-	}
-	agg := aggregators.New(convo, aggOpts...)
+	// The user aggregator takes the turns: its default strategies start a turn on
+	// the Silero VAD it runs and end it with the Smart Turn v3 model. Both need
+	// the ONNX runtime (set JARGO_ONNXRUNTIME_LIB).
+	agg := aggregators.New(convo, aggregators.WithTurns(idleConfig(v)))
+	procs := []processor.Processor{t.Input(), stt}
 	procs = append(procs,
 		agg.User(),
 		llm,
@@ -167,27 +172,11 @@ func runBot(t *wsserver.Transport, v *viper.Viper) {
 	slog.Info("twiliobot pipeline stopped")
 }
 
-// newTurnStack builds the turn-taking stack: a Silero VAD processor and a
-// UserTurnProcessor (Smart Turn v3 stop) with an idle watchdog. The idle
-// callback re-engages a quiet caller and, after idle_max_retries unanswered
+// idleConfig keeps the default turn strategies and adds an idle watchdog. The
+// idle callback re-engages a quiet caller and, after idle_max_retries unanswered
 // nudges, ends the call (which auto-hangs-up via the Twilio serializer); both
-// the nudge and the EndFrame go downstream toward the TTS and output. When the
-// ONNX runtime or models are unavailable it returns nil, nil and the bot falls
-// back to STT endpointing without turn taking or idle.
-func newTurnStack(v *viper.Viper) (*vadproc.Processor, *turns.Config) {
-	vd, err := vad.NewSilero()
-	if err != nil {
-		slog.Warn("turn taking disabled: Silero VAD unavailable (set JARGO_ONNXRUNTIME_LIB)", "err", err)
-		return nil, nil
-	}
-	tr, err := turn.NewSmartTurnV3()
-	if err != nil {
-		slog.Warn("turn taking disabled: Smart Turn unavailable", "err", err)
-		_ = vd.Close()
-		return nil, nil
-	}
-	slog.Info("turn taking enabled (Silero VAD + Smart Turn v3)")
-
+// the nudge and the EndFrame go downstream toward the TTS and output.
+func idleConfig(v *viper.Viper) turns.Config {
 	maxRetries := v.GetInt("idle_max_retries")
 	timeoutSecs := v.GetInt("idle_timeout_secs")
 	if timeoutSecs <= 0 {
@@ -195,12 +184,7 @@ func newTurnStack(v *viper.Viper) (*vadproc.Processor, *turns.Config) {
 	}
 	var retries atomic.Int64
 
-	vp := vadproc.New(vadproc.Config{VAD: vd})
-	tp := &turns.Config{
-		Strategies: turns.UserTurnStrategies{
-			Start: turns.DefaultStartStrategies(),
-			Stop:  []turns.StopStrategy{turns.NewTurnAnalyzerStop(turns.TurnAnalyzerConfig{Analyzer: tr})},
-		},
+	return turns.Config{
 		IdleTimeout: time.Duration(timeoutSecs) * time.Second,
 		OnIdle: func(ctx context.Context, c *turns.UserIdleController) error {
 			n := int(retries.Add(1))
@@ -212,5 +196,4 @@ func newTurnStack(v *viper.Viper) (*vadproc.Processor, *turns.Config) {
 			return c.Push(ctx, frames.NewTTSSpeakFrame("Are you still there?"), processor.Downstream)
 		},
 	}
-	return vp, tp
 }

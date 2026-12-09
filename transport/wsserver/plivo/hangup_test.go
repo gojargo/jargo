@@ -52,14 +52,14 @@ func redirectToServer(srv *httptest.Server) *http.Client {
 	return &http.Client{Transport: rewriteHost{target: srv.URL, base: srv.Client().Transport}}
 }
 
-// started returns a serializer that has seen the start message, so it knows the
-// call it would be hanging up.
+// started returns a serializer for the call call-1, which it would be hanging
+// up.
 func started(t *testing.T, cfg Config) *Serializer {
 	t.Helper()
-	s := New(cfg)
-	start := `{"event":"start","start":{"streamId":"stream-1","callId":"call-1"}}`
-	if _, err := s.Deserialize([]byte(start)); err != nil {
-		t.Fatalf("deserialize start: %v", err)
+	cfg.CallID = "call-1"
+	s, err := New("stream-1", cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
 	}
 	return s
 }
@@ -76,31 +76,45 @@ func awaitHangup(t *testing.T, got chan *http.Request) *http.Request {
 	}
 }
 
-// TestSetupRefusesAHangUpItCannotAuthorize checks a configuration that is to end
-// the call but names no credentials is refused when the pipeline starts, rather
-// than running a whole conversation and then quietly leaving the leg up.
-func TestSetupRefusesAHangUpItCannotAuthorize(t *testing.T) {
+// TestNewRefusesAHangUpMissingItsParameters checks a serializer that is to end
+// the call but is missing the call to end or a credential to end it with is
+// refused when it is built, naming what is missing.
+func TestNewRefusesAHangUpMissingItsParameters(t *testing.T) {
 	t.Parallel()
-	s := New(Config{})
-	if err := s.Setup(processor.Setup{}); !errors.Is(err, ErrHangUpCredentials) {
-		t.Fatalf("Setup with no credentials = %v, want ErrHangUpCredentials", err)
+	tests := []struct {
+		name string
+		cfg  Config
+		want string
+	}{
+		{"nothing", Config{}, ": CallID, AuthID, AuthToken"},
+		{"no call id", Config{AuthID: "auth-1", AuthToken: "token-1"}, ": CallID"},
+		{"no auth id", Config{CallID: "call-1", AuthToken: "token-1"}, ": AuthID"},
+		{"no auth token", Config{CallID: "call-1", AuthID: "auth-1"}, ": AuthToken"},
+	}
+	for _, tt := range tests {
+		s, err := New("stream-1", tt.cfg)
+		if !errors.Is(err, ErrHangUpCredentials) || !strings.HasSuffix(err.Error(), tt.want) {
+			t.Errorf("%s: New = %v, %v, want ErrHangUpCredentials naming %s", tt.name, s, err, tt.want)
+		}
 	}
 }
 
-// TestSetupNeedsNothingElseFromTheStartFrame checks the serializer asks for the
-// credentials only when it is going to use them, and needs nothing else:
-// Plivo audio is always 8 kHz, so there is no rate to reconcile.
-func TestSetupNeedsNothingElseFromTheStartFrame(t *testing.T) {
+// TestNewNeedsNoHangUpParametersWithAutoHangUpOff checks the call id and the
+// credentials are asked for only when the serializer is going to use them.
+func TestNewNeedsNoHangUpParametersWithAutoHangUpOff(t *testing.T) {
 	t.Parallel()
 	off := false
-	s := New(Config{AutoHangUp: &off})
+	s, err := New("stream-1", Config{AutoHangUp: &off})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
 	if err := s.Setup(processor.Setup{}); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
 }
 
-// TestAutoHangUp checks the REST hang-up: it deletes the call learned from the
-// start message and authorizes with the configured credentials.
+// TestAutoHangUp checks the REST hang-up: it deletes the configured call and
+// authorizes with the configured credentials.
 func TestAutoHangUp(t *testing.T) {
 	t.Parallel()
 	srv, got := hangupServer(t)
@@ -115,7 +129,7 @@ func TestAutoHangUp(t *testing.T) {
 		t.Errorf("method = %s, want DELETE", req.Method)
 	}
 	if !strings.Contains(req.URL.Path, "call-1") {
-		t.Errorf("path = %s, want the call id from the start message", req.URL.Path)
+		t.Errorf("path = %s, want the configured call id", req.URL.Path)
 	}
 	if !strings.Contains(req.URL.Path, "auth-1") {
 		t.Errorf("path = %s, want the auth id in the endpoint", req.URL.Path)
@@ -165,44 +179,23 @@ func TestAutoHangUpFiresOnce(t *testing.T) {
 	}
 }
 
-// TestNoHangUpWhenNotConfigured checks the cases that must not reach the API:
-// the feature off, no key to authorize with, and no call to hang up.
-func TestNoHangUpWhenNotConfigured(t *testing.T) {
+// TestNoHangUpWithAutoHangUpOff checks a serializer told not to end the call
+// does not reach the API.
+func TestNoHangUpWithAutoHangUpOff(t *testing.T) {
 	t.Parallel()
 	off := false
-	tests := []struct {
-		name    string
-		cfg     Config
-		started bool
-	}{
-		{name: "auto hang-up off", cfg: Config{AuthID: "auth-1", AuthToken: "token-1", AutoHangUp: &off}, started: true},
-		{name: "no auth id", cfg: Config{AuthToken: "token-1"}, started: true},
-		{name: "no auth token", cfg: Config{AuthID: "auth-1"}, started: true},
-		{name: "no start message, so no call", cfg: Config{AuthID: "auth-1", AuthToken: "token-1"}},
+	srv, got := hangupServer(t)
+	cfg := creds(redirectToServer(srv))
+	cfg.AutoHangUp = &off
+	s := started(t, cfg)
+
+	if _, err := s.Serialize(frames.NewEndFrame()); err != nil {
+		t.Fatalf("serialize end: %v", err)
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			srv, got := hangupServer(t)
-			cfg := tt.cfg
-			cfg.HTTPClient = redirectToServer(srv)
-
-			var s *Serializer
-			if tt.started {
-				s = started(t, cfg)
-			} else {
-				s = New(cfg)
-			}
-
-			if _, err := s.Serialize(frames.NewEndFrame()); err != nil {
-				t.Fatalf("serialize end: %v", err)
-			}
-			select {
-			case <-got:
-				t.Error("a hang-up was sent")
-			case <-time.After(300 * time.Millisecond):
-			}
-		})
+	select {
+	case <-got:
+		t.Error("a hang-up was sent")
+	case <-time.After(300 * time.Millisecond):
 	}
 }
 
@@ -226,7 +219,7 @@ func TestHangUpSurvivesAFailingAPI(t *testing.T) {
 // one, so the hang-up does not panic on a nil client.
 func TestNewDefaultsHTTPClient(t *testing.T) {
 	t.Parallel()
-	if s := New(Config{}); s.http == nil {
+	if s := started(t, creds(nil)); s.http == nil {
 		t.Fatal("New left the HTTP client nil")
 	}
 }
