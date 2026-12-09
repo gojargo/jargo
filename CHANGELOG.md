@@ -69,7 +69,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   their own. Setting either logs a deprecation warning.
 - **Breaking: `wsclient.Callbacks.OnMessage` takes a `wsserver.Message`**
   instead of the message's bytes, so the callback knows whether the message
-  came as text or as binary. Read the bytes from its `Data`.
+  came as text or as binary, and returns an error. Read the bytes from its
+  `Data`. An error returned ends the reading, which is logged and reported
+  through `OnDisconnected`.
+- **A message the serializer fails to deserialize ends the reading** in the
+  WebSocket server and client transports, where it was logged as a warning and
+  skipped. The error is logged at error level and the client is reported
+  disconnected (`EventClientDisconnected` on the server, `EventDisconnected` on
+  the client), unless this side is the one ending the session. The connection
+  stays open, so what the pipeline sends in answer, such as the hang-up on a
+  cancel, still reaches the client.
+- **The WebSocket server transport sets its serializer up from its output as
+  well as its input**, in their `Setup`, so a pipeline with only the output in
+  it has a serializer that is set up. A serializer that fails to set up fails
+  the processor's setup, which the pipeline reports as a permanent error; the
+  input no longer pushes the error itself from `StartReading` and tears the
+  socket down.
+- **The WebSocket server transport hands outgoing audio to its serializer as
+  a new `OutputAudioRawFrame`** at the transport's output rate and channel
+  count, as the client transport does, rather than the frame that carried it
+  through the pipeline. A serializer that writes the frame's identity (the
+  protobuf one) no longer sends the TTS frame's id, name and presentation
+  timestamp.
 - **Breaking: the protobuf serializer skips a message it cannot read**
   instead of returning an error. A message that does not decode, or carries
   none of the frames the format defines, is logged at error level and yields
@@ -88,6 +109,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   sent at its own rate.** When the `Codec` cannot build the resampler for it,
   `Encode` returns the error, where it used to log it and encode the audio
   unconverted.
+- **A clear, end or cancel message that fails to serialize or send is logged**
+  at error level by the WebSocket server transport. It was dropped without a
+  word.
 
 ### Deprecated
 

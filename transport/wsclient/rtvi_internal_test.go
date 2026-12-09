@@ -164,7 +164,10 @@ func TestBotReadyFlagSetOnMessage(t *testing.T) {
 		t.Fatal("bot ready before bot-ready")
 	}
 
-	tr.onMessage(t.Context(), nil, wsserver.Message{Data: botReadyMessage(t, map[string]any{"version": "2.0.0"})})
+	message := wsserver.Message{Data: botReadyMessage(t, map[string]any{"version": "2.0.0"})}
+	if err := tr.onMessage(t.Context(), nil, message); err != nil {
+		t.Fatal(err)
+	}
 
 	if !tr.BotReady() {
 		t.Error("bot not ready after bot-ready")
