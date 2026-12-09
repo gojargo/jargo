@@ -57,6 +57,7 @@ import (
 	"github.com/gojargo/jargo/provider/anthropic"
 	"github.com/gojargo/jargo/provider/deepgram"
 	"github.com/gojargo/jargo/provider/elevenlabs"
+	"github.com/gojargo/jargo/runner"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/twilio"
@@ -233,21 +234,34 @@ func originateCall(ctx context.Context, v *viper.Viper) error {
 }
 
 func handleStream(w http.ResponseWriter, r *http.Request, v *viper.Viper) {
-	ser := twilio.New(twilio.Config{
-		AccountSID: v.GetString("twilio.account_sid"),
-		AuthToken:  v.GetString("twilio.auth_token"),
-	})
-
 	params := wsserver.DefaultParams()
 	params.AudioInSampleRate = phoneSampleRate
 	params.AudioOutSampleRate = phoneSampleRate
 
-	t, err := wsserver.Accept(w, r, ser, params)
+	conn, err := wsserver.AcceptConn(w, r, params)
 	if err != nil {
 		slog.Error("accept websocket", "err", err)
 		return
 	}
-	runBot(t, v)
+	// Twilio's start message names the stream and the call the serializer is
+	// built for.
+	_, call, err := runner.ParseTelephonyWebSocket(r.Context(), &runner.WebSocketRunnerArguments{WebSocket: conn})
+	if err != nil {
+		slog.Error("read the start message", "err", err)
+		_ = conn.CloseNow()
+		return
+	}
+	ser, err := twilio.New(call.StreamID, twilio.Config{
+		CallSID:    call.CallID,
+		AccountSID: v.GetString("twilio.account_sid"),
+		AuthToken:  v.GetString("twilio.auth_token"),
+	})
+	if err != nil {
+		slog.Error("build the serializer", "err", err)
+		_ = conn.CloseNow()
+		return
+	}
+	runBot(wsserver.NewTransport(conn, ser, params), v)
 }
 
 // runBot builds and runs the STT -> LLM -> TTS pipeline for one call. The LLM

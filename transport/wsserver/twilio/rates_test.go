@@ -20,20 +20,18 @@ import (
 // rateChunks is how many frames each rate case sends.
 const rateChunks = 60
 
-// readySerializer is a Twilio serializer set up for a pipeline at rate, past
-// the start message that names the stream.
+// readySerializer is a Twilio serializer set up for a pipeline at rate.
 func readySerializer(t *testing.T, rate int) *twilio.Serializer {
 	t.Helper()
 	off := false
-	s := twilio.New(twilio.Config{AutoHangUp: &off})
+	s, err := twilio.New("stream-sid", twilio.Config{AutoHangUp: &off})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Setup(processor.Setup{AudioInSampleRate: rate, AudioOutSampleRate: rate}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	start := `{"event":"start","start":{"streamSid":"stream-sid","callSid":"CA1"}}`
-	if _, err := s.Deserialize([]byte(start)); err != nil {
-		t.Fatal(err)
-	}
 	return s
 }
 

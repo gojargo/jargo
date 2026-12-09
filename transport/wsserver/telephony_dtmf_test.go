@@ -23,8 +23,12 @@ func telephonySerializers(t *testing.T) map[string]wsserver.Serializer {
 	if err != nil {
 		t.Fatalf("telnyx: %v", err)
 	}
+	tw, err := twilio.New("stream-1", twilio.Config{AutoHangUp: &off})
+	if err != nil {
+		t.Fatalf("twilio: %v", err)
+	}
 	all := map[string]wsserver.Serializer{
-		"twilio": twilio.New(twilio.Config{AutoHangUp: &off}),
+		"twilio": tw,
 		"telnyx": tx,
 		"plivo":  plivo.New(plivo.Config{AutoHangUp: &off}),
 		"exotel": exotel.New(exotel.Config{}),

@@ -114,6 +114,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `telnyx.ErrMalformedMessage`. A media event without a payload yields
   no frame before any decoding, and a DTMF digit that is not a keypad key is
   dropped without a warning.
+- **Breaking: `twilio.New` takes the stream it serves, and returns an
+  error.** It is now `New(streamSID, cfg)`, and the call to hang up is
+  `Config.CallSID`. The serializer no longer reads Twilio's "start" message:
+  whoever reads the handshake passes its `start.streamSid` and `start.callSid`,
+  as the runner now does, so audio and clear messages are no longer dropped
+  while no start message has been read. With `AutoHangUp` on, `New` fails with
+  `ErrHangUpCredentials` when `CallSID`, `AccountSID` or a credential is
+  missing (a missing call SID used to skip the hang-up without a word), and
+  with `ErrHangUpCredentialsConflict` or `ErrRegionEdgePair` where `Setup`
+  used to.
+- **The Twilio serializer's `Deserialize` yields no frame for a message that is
+  not JSON**, and logs a warning, where it returned an error; a message whose
+  fields are not the shape Twilio sends, or whose payload is not base64,
+  returns `twilio.ErrMalformedMessage`. A media event without a payload yields
+  no frame, and a DTMF digit that is not a keypad key is dropped without a
+  warning.
 
 ### Fixed
 

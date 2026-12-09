@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
 	"github.com/gojargo/jargo/transport/wsserver/telnyx"
+	"github.com/gojargo/jargo/transport/wsserver/twilio"
 	"github.com/livekit/protocol/auth"
 )
 
@@ -158,6 +160,7 @@ func TestParseIsIdempotent(t *testing.T) {
 // is detected, the bot's arguments carry it and the call data, and the
 // messages the parse read are handed to the transport.
 func TestCreateTransportExposesCallData(t *testing.T) {
+	twilioEnv(t, map[string]string{"TWILIO_ACCOUNT_SID": "ACxxxx", "TWILIO_AUTH_TOKEN": "token"})
 	args := telephonySocket(t, `{"event":"connected"}`,
 		`{"event":"start","start":{"streamSid":"MZ9","callSid":"CA9","customParameters":{"to_number":"+1666"}}}`)
 	tr, err := CreateTransport(context.Background(), args, TransportParams{
@@ -198,6 +201,125 @@ func TestCreateTransportBuildsTelnyxFromTheCallData(t *testing.T) {
 	tr, err := CreateTransport(context.Background(), telephonySocket(t, `{"event":"connected"}`, handshake), params)
 	if err != nil || tr == nil {
 		t.Fatalf("CreateTransport = %v, %v; want a transport", tr, err)
+	}
+}
+
+// twilioEnv sets the Twilio variables the runner reads to env, and every one
+// env does not name to empty.
+func twilioEnv(t *testing.T, env map[string]string) {
+	t.Helper()
+	for _, key := range []string{
+		"TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_API_KEY", "TWILIO_API_SECRET", "TWILIO_REGION", "TWILIO_EDGE",
+	} {
+		t.Setenv(key, env[key])
+	}
+}
+
+// twilioSerializer builds the serializer the runner gives a Twilio call, with
+// the environment set to env.
+func twilioSerializer(t *testing.T, env map[string]string) (*twilio.Serializer, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	typ, data, err := ParseTelephonyWebSocket(ctx,
+		telephonySocket(t, `{"event":"start","start":{"streamSid":"MZ9","callSid":"CA9"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	twilioEnv(t, env)
+	s, err := telephonySerializer(typ, data)
+	if err != nil {
+		return nil, err
+	}
+	tw, ok := s.(*twilio.Serializer)
+	if !ok {
+		t.Fatalf("serializer = %T, want the Twilio one", s)
+	}
+	return tw, nil
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// hangUpRequest serializes an EndFrame on s and returns the hang-up request it
+// made, answered without a network round trip. The runner's serializer uses
+// the default HTTP client, which is swapped for the test, so the test must not
+// run in parallel.
+func hangUpRequest(t *testing.T, s *twilio.Serializer) *http.Request {
+	t.Helper()
+	got := make(chan *http.Request, 1)
+	saved := http.DefaultClient.Transport
+	http.DefaultClient.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		got <- r
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+	})
+	defer func() { http.DefaultClient.Transport = saved }()
+
+	if _, err := s.Serialize(frames.NewEndFrame()); err != nil {
+		t.Fatalf("serialize end: %v", err)
+	}
+	select {
+	case r := <-got:
+		return r
+	default:
+		t.Fatal("no hang-up request")
+		return nil
+	}
+}
+
+func TestTwilioSerializerFromEnvAuthToken(t *testing.T) {
+	s, err := twilioSerializer(t, map[string]string{"TWILIO_ACCOUNT_SID": "ACxxxx", "TWILIO_AUTH_TOKEN": "token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := hangUpRequest(t, s)
+	if user, pass, _ := r.BasicAuth(); user != "ACxxxx" || pass != "token" {
+		t.Errorf("hang-up authorized as %q/%q, want the account and its auth token", user, pass)
+	}
+	if !strings.HasSuffix(r.URL.Path, "/Accounts/ACxxxx/Calls/CA9.json") {
+		t.Errorf("hang-up sent to %s, want the call the handshake named", r.URL)
+	}
+}
+
+func TestTwilioSerializerFromEnvAPIKey(t *testing.T) {
+	s, err := twilioSerializer(t, map[string]string{
+		"TWILIO_ACCOUNT_SID": "ACxxxx",
+		"TWILIO_API_KEY":     "SKxxxx",
+		"TWILIO_API_SECRET":  "secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user, pass, _ := hangUpRequest(t, s).BasicAuth(); user != "SKxxxx" || pass != "secret" {
+		t.Errorf("hang-up authorized as %q/%q, want the API key", user, pass)
+	}
+}
+
+func TestTwilioSerializerFromEnvRegionAndEdge(t *testing.T) {
+	s, err := twilioSerializer(t, map[string]string{
+		"TWILIO_ACCOUNT_SID": "ACxxxx",
+		"TWILIO_AUTH_TOKEN":  "token",
+		"TWILIO_REGION":      "ie1",
+		"TWILIO_EDGE":        "dublin",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host := hangUpRequest(t, s).URL.Host; host != "api.dublin.ie1.twilio.com" {
+		t.Errorf("hang-up sent to %s, want the region and edge host", host)
+	}
+}
+
+func TestTwilioSerializerFromEnvAuthTokenAndAPIKeyRejected(t *testing.T) {
+	_, err := twilioSerializer(t, map[string]string{
+		"TWILIO_ACCOUNT_SID": "ACxxxx",
+		"TWILIO_AUTH_TOKEN":  "token",
+		"TWILIO_API_KEY":     "SKxxxx",
+		"TWILIO_API_SECRET":  "secret",
+	})
+	if !errors.Is(err, twilio.ErrHangUpCredentialsConflict) || !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("err = %v, want the credentials refused as both given", err)
 	}
 }
 

@@ -12,17 +12,31 @@ audio arrives as µ-law 8 kHz over a WebSocket from a phone provider.
 
 `transport/wsserver` serves the WebSocket endpoint the provider streams to. The
 wire format is provider-specific and supplied as a **`Serializer`**, so the
-transport itself stays provider-agnostic:
+transport itself stays provider-agnostic. A serializer is built for the call's
+media stream, which the provider names in its opening messages:
+`runner.ParseTelephonyWebSocket` reads them and reports the stream and the call.
 
 ```go
-ser := twilio.New(twilio.Config{ /* … */ })
-
 params := wsserver.DefaultParams()
 params.AudioInSampleRate = 16000
 params.AudioOutSampleRate = 16000
 
-t, err := wsserver.Accept(w, r, ser, params)
+conn, err := wsserver.AcceptConn(w, r, params)
+if err != nil {
+    return
+}
+_, call, err := runner.ParseTelephonyWebSocket(r.Context(), &runner.WebSocketRunnerArguments{WebSocket: conn})
+if err != nil {
+    return
+}
+ser, err := twilio.New(call.StreamID, twilio.Config{CallSID: call.CallID /* , … */})
+if err != nil {
+    return
+}
+t := wsserver.NewTransport(conn, ser, params)
 ```
+
+The runner's `CreateTransport` does all of this for a bot it runs.
 
 | Provider | Package |
 |---|---|
@@ -31,9 +45,10 @@ t, err := wsserver.Accept(w, r, ser, params)
 | Plivo Audio Streaming | `transport/wsserver/plivo` |
 | Exotel Media Streaming | `transport/wsserver/exotel` |
 
-Each is `New(Config)` returning a `*Serializer`, except Telnyx, whose `New`
-takes the stream it serves and the encodings both ways, read from Telnyx's
-"start" message, and returns an error for a configuration it cannot use:
+The Twilio and Telnyx `New` take the stream they serve, read from the
+provider's "start" message, and return an error for a configuration they cannot
+use; the Plivo and Exotel ones are `New(Config)`. Telnyx's also takes the
+encodings both ways:
 
 ```go
 ser, err := telnyx.New(streamID, outboundEncoding, telnyx.EncodingPCMU,
@@ -55,18 +70,19 @@ REST API when the pipeline sends an `EndFrame` or `CancelFrame`. That is the
 default: a pipeline that has finished otherwise leaves the caller listening to
 silence, and the leg billing, until something else hangs up.
 
-Supply the credentials the REST call needs (`AccountSID`/`AuthToken` for Twilio,
-`CallControlID`/`APIKey` for Telnyx, `AuthID`/`AuthToken` for Plivo). A
-serializer that is to hang up with nothing to authorize it is refused (by
-`telnyx.New` for Telnyx, at `Setup` for the others), so the call fails to start
-rather than running a whole conversation and then leaving the leg up.
+Supply the call to end and the credentials the REST call needs
+(`CallSID`/`AccountSID`/`AuthToken` for Twilio, `CallControlID`/`APIKey` for
+Telnyx, `AuthID`/`AuthToken` for Plivo). A serializer that is to hang up with
+something missing is refused (by `New` for Twilio and Telnyx, at `Setup` for
+Plivo), so the call fails to start rather than running a whole conversation and
+then leaving the leg up.
 
 Set `AutoHangUp` to `false` for a bot that is one step of a longer call the
 provider goes on to route elsewhere:
 
 ```go
 off := false
-ser := twilio.New(twilio.Config{AutoHangUp: &off})
+ser, err := twilio.New(streamSID, twilio.Config{AutoHangUp: &off})
 ```
 
 Twilio calls carried on a regional edge are ended there, not at the global host.
@@ -75,8 +91,8 @@ format needs, or give `BaseURL` outright for a Twilio-compatible or self-hosted
 backend:
 
 ```go
-ser := twilio.New(twilio.Config{
-    AccountSID: "...", AuthToken: "...",
+ser, err := twilio.New(streamSID, twilio.Config{
+    CallSID: callSID, AccountSID: "...", AuthToken: "...",
     Region: "au1", Edge: "sydney",
 })
 ```

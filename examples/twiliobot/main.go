@@ -32,6 +32,7 @@ import (
 	"github.com/gojargo/jargo/provider/anthropic"
 	"github.com/gojargo/jargo/provider/deepgram"
 	"github.com/gojargo/jargo/provider/elevenlabs"
+	"github.com/gojargo/jargo/runner"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/twilio"
 	"github.com/gojargo/jargo/workers"
@@ -92,21 +93,37 @@ func handleTwiML(w http.ResponseWriter, r *http.Request, v *viper.Viper) {
 }
 
 func handleStream(w http.ResponseWriter, r *http.Request, v *viper.Viper) {
-	ser := twilio.New(twilio.Config{
-		AccountSID: v.GetString("TWILIO_ACCOUNT_SID"),
-		AuthToken:  v.GetString("TWILIO_AUTH_TOKEN"),
-	})
-
 	params := wsserver.DefaultParams()
 	params.AudioInSampleRate = pipelineSampleRate
 	params.AudioOutSampleRate = pipelineSampleRate
 
-	t, err := wsserver.Accept(w, r, ser, params)
+	conn, err := wsserver.AcceptConn(w, r, params)
 	if err != nil {
 		slog.Error("accept websocket", "err", err)
 		return
 	}
-	runBot(t, v)
+	// Twilio's start message names the stream and the call the serializer is
+	// built for.
+	_, call, err := runner.ParseTelephonyWebSocket(r.Context(), &runner.WebSocketRunnerArguments{WebSocket: conn})
+	if err != nil {
+		slog.Error("read the start message", "err", err)
+		_ = conn.CloseNow()
+		return
+	}
+	// The bot hangs the call up itself only when it has the credentials to.
+	hangUp := v.GetString("TWILIO_ACCOUNT_SID") != "" && v.GetString("TWILIO_AUTH_TOKEN") != ""
+	ser, err := twilio.New(call.StreamID, twilio.Config{
+		CallSID:    call.CallID,
+		AccountSID: v.GetString("TWILIO_ACCOUNT_SID"),
+		AuthToken:  v.GetString("TWILIO_AUTH_TOKEN"),
+		AutoHangUp: &hangUp,
+	})
+	if err != nil {
+		slog.Error("build the serializer", "err", err)
+		_ = conn.CloseNow()
+		return
+	}
+	runBot(wsserver.NewTransport(conn, ser, params), v)
 }
 
 // runBot builds and runs the STT -> LLM -> TTS pipeline for one call.

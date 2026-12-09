@@ -33,7 +33,9 @@ func providers() []provider {
 	off := false
 	return []provider{
 		{"twilio", func(a wsserver.AudioConfig) wireRates {
-			return twilio.New(twilio.Config{AutoHangUp: &off, Audio: a})
+			// With the hang-up off there is nothing for New to refuse.
+			s, _ := twilio.New("stream-1", twilio.Config{AutoHangUp: &off, Audio: a})
+			return s
 		}, 8000},
 		{"telnyx", func(a wsserver.AudioConfig) wireRates {
 			// With the hang-up off there is nothing for New to refuse.
@@ -129,7 +131,7 @@ func TestAWireRateGivenAlongsideWins(t *testing.T) {
 	off := false
 	var s *twilio.Serializer
 	deprecationsWhile(t, func() {
-		s = twilio.New(twilio.Config{AutoHangUp: &off, Audio: wsserver.AudioConfig{
+		s, _ = twilio.New("stream-1", twilio.Config{AutoHangUp: &off, Audio: wsserver.AudioConfig{
 			WireSampleRate: 16000, AudioOutSampleRate: 8000,
 		}})
 	})
@@ -153,7 +155,7 @@ func TestResamplerClearAfterWarns(t *testing.T) {
 	off := false
 	builds := map[string]func(wsserver.AudioConfig){
 		"codec":  func(a wsserver.AudioConfig) { wsserver.NewCodec(a, 0) },
-		"twilio": func(a wsserver.AudioConfig) { twilio.New(twilio.Config{AutoHangUp: &off, Audio: a}) },
+		"twilio": func(a wsserver.AudioConfig) { _, _ = twilio.New("stream-1", twilio.Config{AutoHangUp: &off, Audio: a}) },
 	}
 	for name, build := range builds {
 		logs := deprecationsWhile(t, func() { build(wsserver.AudioConfig{ResamplerClearAfter: 500 * time.Millisecond}) })

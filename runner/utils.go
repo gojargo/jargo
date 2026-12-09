@@ -314,7 +314,7 @@ func (a *WebSocketRunnerArguments) takeConsumed() [][]byte {
 
 // createTelephonyTransport builds the WebSocket transport for a detected
 // telephony provider, with the provider's serializer built from the call data
-// the handshake carried. Credentials come from the environment.
+// the handshake carried.
 func createTelephonyTransport(args *WebSocketRunnerArguments, params WebSocketParams, transportType string,
 	callData *CallData,
 ) (transport.Transport, error) {
@@ -322,9 +322,21 @@ func createTelephonyTransport(args *WebSocketRunnerArguments, params WebSocketPa
 	params.AddWAVHeader = false
 	slog.Info("runner: using pre-detected telephony provider", "provider", transportType)
 
+	serializer, err := telephonySerializer(transportType, callData)
+	if err != nil {
+		return nil, err
+	}
+	params.Serializer = serializer
+	return wsserver.NewTransport(args.WebSocket, params.Serializer, params.Params, args.takeConsumed()...), nil
+}
+
+// telephonySerializer builds the serializer of a telephony provider from the
+// call data its handshake carried. Credentials come from the environment.
+func telephonySerializer(transportType string, callData *CallData) (wsserver.Serializer, error) {
 	switch transportType {
 	case transportTwilio:
-		params.Serializer = twilio.New(twilio.Config{
+		return twilio.New(callData.StreamID, twilio.Config{
+			CallSID:      callData.CallID,
 			AccountSID:   os.Getenv("TWILIO_ACCOUNT_SID"),
 			AuthToken:    os.Getenv("TWILIO_AUTH_TOKEN"),
 			APIKeySID:    os.Getenv("TWILIO_API_KEY"),
@@ -333,23 +345,18 @@ func createTelephonyTransport(args *WebSocketRunnerArguments, params WebSocketPa
 			Edge:         os.Getenv("TWILIO_EDGE"),
 		})
 	case transportTelnyx:
-		serializer, err := telnyx.New(callData.StreamID, callData.OutboundEncoding, telnyx.EncodingPCMU,
+		return telnyx.New(callData.StreamID, callData.OutboundEncoding, telnyx.EncodingPCMU,
 			telnyx.Config{CallControlID: callData.CallID, APIKey: os.Getenv("TELNYX_API_KEY")})
-		if err != nil {
-			return nil, err
-		}
-		params.Serializer = serializer
 	case transportPlivo:
-		params.Serializer = plivo.New(plivo.Config{
+		return plivo.New(plivo.Config{
 			AuthID:    os.Getenv("PLIVO_AUTH_ID"),
 			AuthToken: os.Getenv("PLIVO_AUTH_TOKEN"),
-		})
+		}), nil
 	case transportExotel:
-		params.Serializer = exotel.New(exotel.Config{})
+		return exotel.New(exotel.Config{}), nil
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrUnsupportedProvider, transportType)
 	}
-	return wsserver.NewTransport(args.WebSocket, params.Serializer, params.Params, args.takeConsumed()...), nil
 }
 
 // CreateTransport builds the transport for a session from the arguments the
