@@ -12,6 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`frames.BaseFrame.SetName`** gives a frame a name of its own, which `Name`
+  then returns instead of the `<TypeName>#<n>` label, and `BaseState.Name`
+  carries it through `State` and `SetState`.
 - **The user aggregator runs a Silero VAD by default when its turn strategies
   need one.** With no `VADConfig.Analyzer` given, it creates a `vad.Silero` at
   setup while the active user turn strategies need VAD, as the defaults do, so
@@ -186,9 +189,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Telnyx audio in an encoding other than PCMU or PCMA fails** with
   `telnyx.ErrUnsupportedEncoding`, in `Serialize` for the inbound encoding and
   in `Deserialize` for the outbound one. It used to be treated as μ-law.
-- **A frame the protobuf serializer reads keeps the id it carried on the
-  wire**, for text, audio, transcription and interruption frames. It was given
-  a new one. A wire id of zero still leaves the frame its own.
+- **A frame the protobuf serializer reads keeps the id and the name it carried
+  on the wire**, for text, audio, transcription and interruption frames. It was
+  given new ones. A wire id of zero or an empty wire name still leaves the
+  frame its own.
 - **The protobuf serializer drops a message frame whose data is not JSON**,
   logging it at error level, instead of passing it on to the pipeline as an
   `InputTransportMessageFrame`.

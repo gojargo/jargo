@@ -110,7 +110,8 @@ func audioProto(f *frames.OutputAudioRawFrame) *framepb.AudioRawFrame {
 // or carries none of the frames this format defines, is logged and yields no
 // frame, so the messages after it are still read.
 //
-// A frame takes the id it carries on the wire, when that id is not zero.
+// A frame takes the id and the name it carries on the wire, each when it is
+// not empty.
 func (*Serializer) Deserialize(data []byte) (frames.Frame, error) {
 	var in framepb.Frame
 	if err := proto.Unmarshal(data, &in); err != nil {
@@ -119,29 +120,33 @@ func (*Serializer) Deserialize(data []byte) (frames.Frame, error) {
 	}
 	switch f := in.GetFrame().(type) {
 	case *framepb.Frame_Text:
-		return withWireID(frames.NewTextFrame(f.Text.GetText()), f.Text.GetId()), nil
+		return withWireIdentity(frames.NewTextFrame(f.Text.GetText()), f.Text.GetId(), f.Text.GetName()), nil
 	case *framepb.Frame_Audio:
-		return withWireID(inputAudio(f.Audio), f.Audio.GetId()), nil
+		return withWireIdentity(inputAudio(f.Audio), f.Audio.GetId(), f.Audio.GetName()), nil
 	case *framepb.Frame_Transcription:
 		t := f.Transcription
-		return withWireID(frames.NewTranscriptionFrame(t.GetText(), t.GetUserId(), t.GetTimestamp()), t.GetId()), nil
+		tf := frames.NewTranscriptionFrame(t.GetText(), t.GetUserId(), t.GetTimestamp())
+		return withWireIdentity(tf, t.GetId(), t.GetName()), nil
 	case *framepb.Frame_Message:
 		return inputMessage(f.Message), nil
 	case *framepb.Frame_Interruption:
-		return withWireID(frames.NewInterruptionFrame(), f.Interruption.GetId()), nil
+		return withWireIdentity(frames.NewInterruptionFrame(), f.Interruption.GetId(), f.Interruption.GetName()), nil
 	default:
 		slog.Error("protobuf: unable to deserialize a valid frame")
 		return nil, nil //nolint:nilnil // the message is skipped
 	}
 }
 
-// withWireID gives f the id it carried on the wire, unless that id is zero,
-// which is what a sender that sets none leaves in the field.
-func withWireID[F frames.Frame](f F, id uint64) F {
+// withWireIdentity gives f the id and the name it carried on the wire, each
+// unless it is empty, which is what a sender that sets none leaves in the field.
+func withWireIdentity[F frames.Frame](f F, id uint64, name string) F {
 	if id != 0 {
 		st := f.Base().State()
 		st.ID = id
 		f.Base().SetState(st)
+	}
+	if name != "" {
+		f.Base().SetName(name)
 	}
 	return f
 }

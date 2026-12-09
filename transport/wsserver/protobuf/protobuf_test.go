@@ -3,6 +3,7 @@ package protobuf_test
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/gojargo/jargo/frames"
@@ -249,6 +250,30 @@ func TestAZeroWireIDLeavesTheFrameItsOwn(t *testing.T) {
 	got := decode(t, &framepb.Frame{Frame: &framepb.Frame_Text{Text: &framepb.TextFrame{Text: "hi"}}})
 	if got.ID() == 0 {
 		t.Error("ID = 0, want the frame's own id")
+	}
+}
+
+func TestDeserializedFramesTakeTheWireName(t *testing.T) {
+	t.Parallel()
+	for _, in := range []*framepb.Frame{
+		{Frame: &framepb.Frame_Text{Text: &framepb.TextFrame{Name: "remote#7", Text: "hi"}}},
+		{Frame: &framepb.Frame_Audio{Audio: &framepb.AudioRawFrame{
+			Name: "remote#7", Audio: []byte{0, 0}, SampleRate: 16000, NumChannels: 1,
+		}}},
+		{Frame: &framepb.Frame_Transcription{Transcription: &framepb.TranscriptionFrame{Name: "remote#7", Text: "hi"}}},
+		{Frame: &framepb.Frame_Interruption{Interruption: &framepb.InterruptionFrame{Name: "remote#7"}}},
+	} {
+		if got := decode(t, in); got.Name() != "remote#7" {
+			t.Errorf("%T: Name = %q, want remote#7", got, got.Name())
+		}
+	}
+}
+
+func TestAnEmptyWireNameLeavesTheFrameItsOwn(t *testing.T) {
+	t.Parallel()
+	got := decode(t, &framepb.Frame{Frame: &framepb.Frame_Text{Text: &framepb.TextFrame{Text: "hi"}}})
+	if !strings.HasPrefix(got.Name(), "TextFrame#") {
+		t.Errorf("Name = %q, want the frame's own TextFrame#n", got.Name())
 	}
 }
 
