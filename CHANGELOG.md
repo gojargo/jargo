@@ -35,6 +35,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   audio. Drop the `vadproc.Processor` and let the aggregator detect speech, or
   give the aggregator strategies that don't need VAD (`turns.ExternalStrategies`)
   when a shared `turns.Processor` decides the turns.
+- **Breaking: a serializer's wire rates are `wsserver.AudioConfig`'s
+  `AudioInSampleRate` and `AudioOutSampleRate`.** They replace
+  `WireInSampleRate` and `WireOutSampleRate`, and `Codec.AudioInSampleRate`
+  and `Codec.AudioOutSampleRate` replace the `Codec` methods of the old names.
+  A wire rate of zero now means the wire format carries the rate with the
+  audio, which the `Codec` passes through unconverted, so there is no 8 kHz
+  default in the `Codec` any more: `NewCodec` takes the rate the provider
+  streams at as a second argument, which fills a wire rate left at zero, and
+  `DefaultWireSampleRate` is removed. The Twilio, Telnyx, Plivo and Exotel
+  serializers pass 8000 (Exotel its `Config.SampleRate`), so they behave as
+  before, and state their rates with `AudioInSampleRate` and
+  `AudioOutSampleRate`. On Exotel, `Audio.WireSampleRate` is no longer
+  overwritten by `Config.SampleRate`.
+- **Breaking: `Codec.Setup` only records the pipeline's input rate**, and no
+  longer returns an error; `Codec.Decode` returns one instead, alongside the
+  audio. Incoming audio is converted to the input rate the pipeline's setup
+  carries, with no fallback to the wire rate when it carries none; the
+  resamplers are built on the first audio, and a rate they cannot convert
+  fails the `Decode` or `Encode` that needed it.
 
 ### Fixed
 
@@ -44,6 +63,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   incomplete-turn filtering does) could otherwise end on the earlier words as
   soon as the turn analyzer called it complete, before the resumed speech was
   transcribed; the turn then looked empty.
+- **Outgoing audio that cannot be converted to the wire rate is no longer
+  sent at its own rate.** When the `Codec` cannot build the resampler for it,
+  `Encode` returns the error, where it used to log it and encode the audio
+  unconverted.
 
 ## [1.6.0] - 2026-12-07
 

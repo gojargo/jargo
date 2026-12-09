@@ -99,13 +99,12 @@ func TestSerializeAudioDroppedBeforeStart(t *testing.T) {
 	}
 }
 
-// The two directions can run at different wire rates, and a rate given for one
-// direction wins over the one given for both: here the stream is received at
-// 8 kHz and played at 16 kHz, which playAudio announces.
+// The two directions can run at different wire rates: here the stream is
+// received at 8 kHz and played at 16 kHz, which playAudio announces.
 func TestWireRatesPerDirection(t *testing.T) {
 	t.Parallel()
-	s := ready(t, Config{Audio: wsserver.AudioConfig{WireSampleRate: 8000, WireOutSampleRate: 16000}}, 16000)
-	if in, out := s.codec.WireInSampleRate(), s.codec.WireOutSampleRate(); in != 8000 || out != 16000 {
+	s := ready(t, Config{Audio: wsserver.AudioConfig{AudioInSampleRate: 8000, AudioOutSampleRate: 16000}}, 16000)
+	if in, out := s.codec.AudioInSampleRate(), s.codec.AudioOutSampleRate(); in != 8000 || out != 16000 {
 		t.Fatalf("wire rates = %d in, %d out, want 8000 and 16000", in, out)
 	}
 	if _, err := s.Deserialize([]byte(`{"event":"start","start":{"streamId":"stream-1"}}`)); err != nil {
@@ -185,7 +184,7 @@ func TestSetupTakesThePipelineRate(t *testing.T) {
 		if got := s.codec.SampleRate(); got != rate {
 			t.Errorf("pipeline rate = %d, want %d", got, rate)
 		}
-		if got := s.codec.WireOutSampleRate(); got != wireRate {
+		if got := s.codec.AudioOutSampleRate(); got != wireRate {
 			t.Errorf("wire rate = %d, want %d", got, wireRate)
 		}
 	}

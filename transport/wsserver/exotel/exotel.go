@@ -20,6 +20,10 @@ import (
 // Serializer implements wsserver.Serializer.
 var _ wsserver.Serializer = (*Serializer)(nil)
 
+// defaultSampleRate is the rate Exotel streams at, both ways, unless the
+// configuration names another.
+const defaultSampleRate = 8000
+
 // eventMedia is the Exotel message event carrying base64 PCM audio.
 const eventMedia = "media"
 
@@ -29,8 +33,8 @@ type Config struct {
 	// 8000. Exotel also supports 16 kHz. It is the rate on the wire, not the
 	// rate the pipeline has to run at: the serializer converts between the two.
 	SampleRate int
-	// Audio configures that conversion. Its WireSampleRate is taken from
-	// SampleRate above, so leave it unset.
+	// Audio configures that conversion. SampleRate above fills whichever of
+	// its wire rates it leaves at zero.
 	Audio wsserver.AudioConfig
 }
 
@@ -47,15 +51,28 @@ type Serializer struct {
 
 // New builds an Exotel serializer.
 func New(cfg Config) *Serializer {
-	audio := cfg.Audio
-	audio.WireSampleRate = cfg.SampleRate
-	return &Serializer{codec: wsserver.NewCodec(audio)}
+	rate := cfg.SampleRate
+	if rate <= 0 {
+		rate = defaultSampleRate
+	}
+	return &Serializer{codec: wsserver.NewCodec(cfg.Audio, rate)}
 }
 
 // Setup learns the pipeline's sample rate, so the stream's PCM can be converted
 // to it and back. Exotel streams linear PCM rather than companded audio, so only
 // the rate changes.
-func (s *Serializer) Setup(st processor.Setup) error { return s.codec.Setup(st) }
+func (s *Serializer) Setup(st processor.Setup) error {
+	s.codec.Setup(st)
+	return nil
+}
+
+// AudioInSampleRate is the sample rate of the audio Exotel sends, which is
+// converted to the pipeline's input rate.
+func (s *Serializer) AudioInSampleRate() int { return s.codec.AudioInSampleRate() }
+
+// AudioOutSampleRate is the sample rate of the audio sent to Exotel, which audio is
+// converted to before it is encoded.
+func (s *Serializer) AudioOutSampleRate() int { return s.codec.AudioOutSampleRate() }
 
 // Close releases the resamplers.
 func (s *Serializer) Close() { s.codec.Close() }
@@ -95,7 +112,10 @@ func (s *Serializer) Deserialize(data []byte) (frames.Frame, error) {
 		if err != nil {
 			return nil, err
 		}
-		converted := s.codec.Decode(pcm, wsserver.EncodingLinear)
+		converted, err := s.codec.Decode(pcm, wsserver.EncodingLinear)
+		if err != nil {
+			return nil, err
+		}
 		if len(converted) == 0 {
 			// The conversion has nothing to emit yet; no audio, no frame.
 			return nil, nil //nolint:nilnil // no audio to carry

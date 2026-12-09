@@ -27,6 +27,10 @@ import (
 // Serializer implements wsserver.Serializer.
 var _ wsserver.Serializer = (*Serializer)(nil)
 
+// sampleRate is the rate Twilio streams at, both ways, unless the configuration
+// names another.
+const sampleRate = 8000
+
 // defaultAPIRoot is Twilio's API host when no region, edge or explicit root is
 // named. callResourceURL hangs the path off whichever root applies.
 const defaultAPIRoot = "https://api.twilio.com"
@@ -186,7 +190,7 @@ func New(cfg Config) *Serializer {
 	if h == nil {
 		h = http.DefaultClient
 	}
-	return &Serializer{cfg: cfg, http: h, codec: wsserver.NewCodec(cfg.Audio)}
+	return &Serializer{cfg: cfg, http: h, codec: wsserver.NewCodec(cfg.Audio, sampleRate)}
 }
 
 // Setup learns the pipeline's sample rate, so the 8 kHz μ-law on the wire can be
@@ -195,8 +199,17 @@ func (s *Serializer) Setup(st processor.Setup) error {
 	if err := s.cfg.Validate(); err != nil {
 		return err
 	}
-	return s.codec.Setup(st)
+	s.codec.Setup(st)
+	return nil
 }
+
+// AudioInSampleRate is the sample rate of the audio Twilio sends, which is
+// converted to the pipeline's input rate.
+func (s *Serializer) AudioInSampleRate() int { return s.codec.AudioInSampleRate() }
+
+// AudioOutSampleRate is the sample rate of the audio sent to Twilio, which audio is
+// converted to before it is encoded.
+func (s *Serializer) AudioOutSampleRate() int { return s.codec.AudioOutSampleRate() }
 
 // Close releases the resamplers.
 func (s *Serializer) Close() { s.codec.Close() }
@@ -239,7 +252,10 @@ func (s *Serializer) Deserialize(data []byte) (frames.Frame, error) {
 		if err != nil {
 			return nil, err
 		}
-		pcm := s.codec.Decode(ulaw, wsserver.EncodingULaw)
+		pcm, err := s.codec.Decode(ulaw, wsserver.EncodingULaw)
+		if err != nil {
+			return nil, err
+		}
 		if len(pcm) == 0 {
 			// The conversion has nothing to emit yet; no audio, no frame.
 			return nil, nil //nolint:nilnil // no audio to carry

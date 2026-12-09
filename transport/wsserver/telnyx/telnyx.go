@@ -26,6 +26,10 @@ import (
 // Serializer implements wsserver.Serializer.
 var _ wsserver.Serializer = (*Serializer)(nil)
 
+// sampleRate is the rate Telnyx streams at, both ways, unless the configuration
+// names another.
+const sampleRate = 8000
+
 const (
 	hangupURL = "https://api.telnyx.com/v2/calls/%s/actions/hangup"
 
@@ -122,7 +126,7 @@ func New(cfg Config) *Serializer {
 	if send == "" {
 		send = EncodingPCMU
 	}
-	return &Serializer{cfg: cfg, http: h, send: send, recv: send, codec: wsserver.NewCodec(cfg.Audio)}
+	return &Serializer{cfg: cfg, http: h, send: send, recv: send, codec: wsserver.NewCodec(cfg.Audio, sampleRate)}
 }
 
 // Setup learns the pipeline's sample rate, so the 8 kHz companded audio on the
@@ -131,8 +135,17 @@ func (s *Serializer) Setup(st processor.Setup) error {
 	if err := s.cfg.Validate(); err != nil {
 		return err
 	}
-	return s.codec.Setup(st)
+	s.codec.Setup(st)
+	return nil
 }
+
+// AudioInSampleRate is the sample rate of the audio Telnyx sends, which is
+// converted to the pipeline's input rate.
+func (s *Serializer) AudioInSampleRate() int { return s.codec.AudioInSampleRate() }
+
+// AudioOutSampleRate is the sample rate of the audio sent to Telnyx, which audio is
+// converted to before it is encoded.
+func (s *Serializer) AudioOutSampleRate() int { return s.codec.AudioOutSampleRate() }
 
 // Close releases the resamplers.
 func (s *Serializer) Close() { s.codec.Close() }
@@ -178,7 +191,10 @@ func (s *Serializer) Deserialize(data []byte) (frames.Frame, error) {
 		s.mu.Lock()
 		enc := s.recv
 		s.mu.Unlock()
-		pcm := s.codec.Decode(payload, encodingOf(enc))
+		pcm, err := s.codec.Decode(payload, encodingOf(enc))
+		if err != nil {
+			return nil, err
+		}
 		if len(pcm) == 0 {
 			// The conversion has nothing to emit yet; no audio, no frame.
 			return nil, nil //nolint:nilnil // no audio to carry
