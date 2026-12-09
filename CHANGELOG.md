@@ -157,6 +157,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   returns `exotel.ErrMalformedMessage`. A media event without a payload yields
   no frame, and a DTMF digit that is not a keypad key is logged at info level
   rather than as a warning.
+- **The Twilio, Telnyx, Plivo and Exotel serializers send any audio frame they
+  are handed**, input audio included, where they sent output audio only. The
+  server transport hands them output audio, so a pipeline sees no difference.
 
 ### Fixed
 
