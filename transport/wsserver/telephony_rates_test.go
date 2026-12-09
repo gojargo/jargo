@@ -170,3 +170,14 @@ func TestResamplerClearAfterWarns(t *testing.T) {
 		}
 	}
 }
+
+func TestAWireRateLearnedOnTheConnectionFillsOnlyTheDirectionsWithoutOne(t *testing.T) {
+	t.Parallel()
+	c := wsserver.NewCodec(wsserver.AudioConfig{AudioOutSampleRate: 8000}, 0)
+
+	c.FillWireRate(16000)
+
+	if in, out := c.AudioInSampleRate(), c.AudioOutSampleRate(); in != 16000 || out != 8000 {
+		t.Errorf("wire rates = %d in, %d out, want 16000 in and 8000 out", in, out)
+	}
+}

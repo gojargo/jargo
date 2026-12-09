@@ -45,6 +45,7 @@ The runner's `CreateTransport` does all of this for a bot it runs.
 | Plivo Audio Streaming | `transport/wsserver/plivo` |
 | Exotel Media Streaming | `transport/wsserver/exotel` |
 | Vonage Audio Connector | `transport/wsserver/vonage` |
+| jambonz `listen` verb | `transport/wsserver/jambonz` |
 
 Each provider's `New` takes the stream it serves, read from the provider's
 "start" message, and a `Config`; those that can hang the call up (Twilio, Telnyx
@@ -76,6 +77,26 @@ t := wsserver.NewTransport(conn, ser, params)
 On an interruption it sends the connector `{"action":"clear"}` so playback
 stops at once. It has no call to hang up when the pipeline ends.
 
+jambonz forks a call to the bot with its `listen` verb. The audio is raw 16-bit
+linear mono PCM in binary messages both ways, and the first text message is a
+preamble stating the call's `sampleRate`, `mixType` and identifiers; later text
+messages are events, a DTMF digit among them when the verb sets `passDtmf`.
+`New` takes the `Config` alone, and the runner does not detect it:
+
+```go
+ser := jambonz.New(jambonz.Config{})
+t := wsserver.NewTransport(conn, ser, params)
+```
+
+The rates are read from the preamble, so audio before it is dropped. Only
+`mixType` `mono` is read: `stereo` interleaves two channels and `mixed` carries
+the bot's own audio back to it, so both drop the audio with a warning. jambonz
+reads the audio sent back at the verb's `bidirectionalAudio.sampleRate`, which
+the preamble does not state: set it to the verb's `sampleRate`, or set
+`Config.Audio.AudioOutSampleRate` to it. Set `bidirectionalAudio.streaming` to
+true as well, or jambonz ignores the audio sent back. On an interruption the
+serializer sends `{"type":"killAudio"}`.
+
 One serializer serves **one session**: build it per call, not once at startup;
 it is not safe to share.
 
@@ -99,6 +120,11 @@ provider goes on to route elsewhere:
 off := false
 ser, err := twilio.New(streamSID, twilio.Config{AutoHangUp: &off})
 ```
+
+The jambonz serializer ends the call without credentials: it sends
+`{"type":"disconnect"}` once, which ends the `listen` verb, and jambonz then
+runs the verb's `actionHook` or hangs up. Set `Config.DisconnectOnEnd` to
+`false` to leave the verb running.
 
 Twilio calls carried on a regional edge are ended there, not at the global host.
 Name both halves, which is what Twilio's `api.{edge}.{region}.twilio.com` host

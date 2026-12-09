@@ -140,6 +140,22 @@ func (c *Codec) Setup(s processor.Setup) {
 	c.sampleRate = s.AudioInSampleRate
 }
 
+// FillWireRate makes rate the wire rate of each direction that has none, for a
+// provider that states the rate on the connection rather than ahead of it. A
+// direction given a rate when the Codec was built keeps it. A serializer calls
+// it once, before it converts audio in a direction that had no rate.
+func (c *Codec) FillWireRate(rate int) {
+	if rate <= 0 {
+		return
+	}
+	if c.audioInRate <= 0 {
+		c.audioInRate = rate
+	}
+	if c.audioOutRate <= 0 {
+		c.audioOutRate = rate
+	}
+}
+
 // AudioInSampleRate is the sample rate of the audio received on the wire, or
 // zero when the wire format carries it.
 func (c *Codec) AudioInSampleRate() int { return c.audioInRate }

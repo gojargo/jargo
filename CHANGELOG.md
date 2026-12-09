@@ -43,6 +43,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the pipeline's rate. It reads DTMF keypresses from the `websocket:dtmf`
   event, logs the connector's other events, sends `{"action":"clear"}` on an
   interruption, and sends application messages as JSON text.
+- **jambonz serializer** (`transport/wsserver/jambonz`) for the `listen` verb.
+  Audio is raw 16-bit linear mono PCM in binary messages both ways, converted
+  to and from the pipeline's rate. The first text message is the preamble:
+  the wire rates (unless `Config.Audio` sets them), the `mixType` and the
+  call's identifiers are read from it (`CallSID`, `TraceID`, `CallMeta`), and
+  audio before it is dropped. Later text messages are events: a `dtmf` event
+  yields the keypress, and the rest are logged at debug. Audio from a `stereo`
+  or `mixed` call is dropped with one warning. An interruption sends
+  `{"type":"killAudio"}`, the end of the pipeline sends `{"type":"disconnect"}`
+  once (unless `Config.DisconnectOnEnd` is false), and application messages
+  other than RTVI go out as JSON text.
+- `wsserver.Codec.FillWireRate` sets the wire rate of each direction that has
+  none, for a provider that states its rate on the connection.
 
 ### Changed
 
