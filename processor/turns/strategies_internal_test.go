@@ -10,6 +10,7 @@ package turns
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -1500,6 +1501,57 @@ func TestTurnAnalyzerSTTTimeoutAnchoredToSpeechEnd(t *testing.T) {
 			t.Errorf("released after %v, want about %v: the inference time was added to "+
 				"the budget rather than taken out of it", elapsed, want)
 		}
+	})
+}
+
+// verdictAnalyzer judges each end of turn by the next verdict in its list.
+type verdictAnalyzer struct {
+	slowAnalyzer
+
+	mu       sync.Mutex
+	verdicts []turn.EndOfTurnState
+}
+
+func (a *verdictAnalyzer) AnalyzeEndOfTurn() (turn.EndOfTurnState, *turn.MetricsData, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	v := a.verdicts[0]
+	a.verdicts = a.verdicts[1:]
+	return v, nil, nil
+}
+
+// Speech resumed within a turn needs its own transcript before the turn ends.
+// A turn kept open across a pause (the first part judged incomplete) already
+// holds the first part's transcript. When the user resumes and the analyzer
+// calls the turn complete, that older transcript must not release the turn
+// before the resumed speech is transcribed.
+func TestSpeechResumedMidTurnWaitsForItsOwnTranscript(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const stopSecs = 0.2
+
+		a := &verdictAnalyzer{verdicts: []turn.EndOfTurnState{turn.Incomplete, turn.Complete}}
+		s := NewTurnAnalyzerStop(TurnAnalyzerConfig{Analyzer: a})
+		spy := attachStop(s)
+
+		// A p99 below stop_secs leaves no STT wait once the user stops.
+		spy.sendStop(s, frames.NewSTTMetadataFrame("stt", 50*time.Millisecond))
+
+		spy.sendStop(s, frames.NewVADUserStartedSpeakingFrame(stopSecs, time.Now()))
+		spy.sendStop(s, transcript("I was thinking about buying"))
+		spy.sendStop(s, frames.NewVADUserStoppedSpeakingFrame(stopSecs, time.Now()))
+
+		spy.sendStop(s, frames.NewVADUserStartedSpeakingFrame(stopSecs, time.Now()))
+		spy.sendStop(s, frames.NewVADUserStoppedSpeakingFrame(stopSecs, time.Now()))
+		time.Sleep(100 * time.Millisecond)
+		synctest.Wait()
+		if n := spy.stops(); n != 0 {
+			t.Fatalf("stops = %d before the resumed speech was transcribed, want 0", n)
+		}
+
+		spy.sendStop(s, transcript("a pair of running shoes"))
+		eventually(t, func() bool { return spy.stops() == 1 }, time.Second, "turn never released")
+
+		s.Cleanup()
 	})
 }
 

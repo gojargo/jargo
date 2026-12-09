@@ -308,14 +308,16 @@ func (s *TurnAnalyzerStop) TurnStopped() {
 // Clearing it at a turn start the VAD did not drive (a turn opened from a
 // transcript, mid-utterance) would leave it wrong until the user next stopped.
 func (s *TurnAnalyzerStop) resetState() {
-	s.text = ""
 	s.discardPendingEndOfTurn()
 }
 
 // discardPendingEndOfTurn drops whatever end-of-turn conclusion has been reached
 // so far. It runs at a turn boundary, and whenever the VAD reports the user
-// speaking again, which makes an earlier conclusion stale mid-turn.
+// speaking again, which makes an earlier conclusion stale mid-turn. The speech
+// that follows needs a transcript of its own before the turn can end, so the
+// transcript seen so far is dropped too.
 func (s *TurnAnalyzerStop) discardPendingEndOfTurn() {
+	s.text = ""
 	s.turnComplete = false
 	s.txFinalized = false
 	s.timeoutExpired = false

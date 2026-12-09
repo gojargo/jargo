@@ -10,6 +10,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A turn resumed mid-pause waits for the resumed speech's own transcript.**
+  When the user speaks again within a turn, `turns.TurnAnalyzerStop` now drops
+  the transcript it already had. A turn kept open across a pause (as
+  incomplete-turn filtering does) could otherwise end on the earlier words as
+  soon as the turn analyzer called it complete, before the resumed speech was
+  transcribed; the turn then looked empty.
+
 ## [1.6.0] - 2026-12-07
 
 ### Added
