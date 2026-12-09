@@ -192,6 +192,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **The protobuf serializer drops a message frame whose data is not JSON**,
   logging it at error level, instead of passing it on to the pipeline as an
   `InputTransportMessageFrame`.
+- **The protobuf serializer logs a frame it has no message for** at warning
+  level when it drops it, end and cancel frames included. It sends audio only
+  for an `OutputAudioRawFrame`, the frame both WebSocket transports hand it;
+  another kind of audio frame is dropped and logged like any other frame.
 
 ### Deprecated
 

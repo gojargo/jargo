@@ -133,7 +133,8 @@ func TestPTSSurvivesTheRoundtrip(t *testing.T) {
 }
 
 // TestUnsentFramesProduceNothing checks a frame the format has no message for is
-// dropped rather than written as an empty one.
+// dropped rather than written as an empty one. Audio goes out only as an
+// OutputAudioRawFrame, the frame the transport hands over.
 func TestUnsentFramesProduceNothing(t *testing.T) {
 	t.Parallel()
 	s := protobuf.New()
@@ -141,6 +142,7 @@ func TestUnsentFramesProduceNothing(t *testing.T) {
 		frames.NewEndFrame(),
 		frames.NewCancelFrame(),
 		frames.NewUserSpeakingFrame(),
+		frames.NewTTSAudioRawFrame([]byte{0, 0}, 16000, 1),
 	} {
 		msg, err := s.Serialize(f)
 		if err != nil || !msg.Empty() {

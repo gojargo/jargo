@@ -15,6 +15,7 @@ package protobuf
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 
 	"github.com/gojargo/jargo/frames"
@@ -44,8 +45,9 @@ func New() *Serializer {
 // there is nothing to take from the StartFrame.
 func (*Serializer) Setup(processor.Setup) error { return nil }
 
-// Serialize encodes an outbound frame. Frames this format has no message for are
-// dropped, which is every frame the client has no use for.
+// Serialize encodes an outbound frame. A frame this format has no message for
+// is logged and dropped: the transport hands audio over as an
+// OutputAudioRawFrame, so any other frame is one the client has no use for.
 func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 	out := &framepb.Frame{}
 	switch fr := f.(type) {
@@ -63,7 +65,7 @@ func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 			Name: fr.Name(),
 			Text: fr.Text,
 		}}
-	case frames.OutputAudioFrame:
+	case *frames.OutputAudioRawFrame:
 		out.Frame = &framepb.Frame_Audio{Audio: audioProto(fr)}
 	case *frames.InterruptionFrame:
 		out.Frame = &framepb.Frame_Interruption{Interruption: &framepb.InterruptionFrame{
@@ -82,7 +84,7 @@ func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 		}
 		out.Frame = &framepb.Frame_Message{Message: &framepb.MessageFrame{Data: string(data)}}
 	default:
-		// Not one of the five frames this format defines.
+		slog.Warn("protobuf: frame type is not serializable", "type", fmt.Sprintf("%T", f))
 		return wsserver.Message{}, nil
 	}
 	return wsserver.BinaryMessage(proto.Marshal(out))
@@ -90,16 +92,15 @@ func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 
 // audioProto encodes one chunk of the bot's audio. The rate and channel count
 // travel with it, because they are what the client needs to play it.
-func audioProto(f frames.OutputAudioFrame) *framepb.AudioRawFrame {
-	a := f.AudioData()
+func audioProto(f *frames.OutputAudioRawFrame) *framepb.AudioRawFrame {
 	out := &framepb.AudioRawFrame{
 		Id:          f.ID(),
 		Name:        f.Name(),
-		Audio:       a.Audio,
-		SampleRate:  uint32(a.SampleRate),  //nolint:gosec // a sample rate is never negative
-		NumChannels: uint32(a.NumChannels), //nolint:gosec // a channel count is never negative
+		Audio:       f.Audio,
+		SampleRate:  uint32(f.SampleRate),  //nolint:gosec // a sample rate is never negative
+		NumChannels: uint32(f.NumChannels), //nolint:gosec // a channel count is never negative
 	}
-	if pts, ok := f.Base().PTS(); ok && pts >= 0 {
+	if pts, ok := f.PTS(); ok && pts >= 0 {
 		out.Pts = new(uint64(pts)) //nolint:gosec // guarded non-negative above
 	}
 	return out
