@@ -56,6 +56,9 @@ type event struct {
 	name     string
 	sync     bool
 	handlers []registered
+	// deprecated is the warning logged when a handler is added, empty for an
+	// event that is not deprecated.
+	deprecated string
 }
 
 // registered is one attached handler and the id that removes it.
@@ -115,6 +118,20 @@ func (r *Registry) Register(name string, sync bool) {
 	r.events[name] = &event{name: name, sync: sync}
 }
 
+// Deprecate marks a declared event deprecated: adding a handler to it still
+// works, and logs message as a warning so the caller learns what to use
+// instead. Call it at construction, after Register.
+func (r *Registry) Deprecate(name, message string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.events[name]
+	if !ok {
+		slog.Warn("event handler not registered", "event", name)
+		return
+	}
+	e.deprecated = message
+}
+
 // Add attaches h to the event named name and returns the id that removes it
 // again. Handlers run in the order they were added.
 //
@@ -128,6 +145,9 @@ func (r *Registry) Add(name string, h Handler) HandlerID {
 	if !ok {
 		slog.Warn("event handler not registered", "event", name)
 		return 0
+	}
+	if e.deprecated != "" {
+		slog.Warn(e.deprecated, "event", name)
 	}
 	r.nextID++
 	id := r.nextID

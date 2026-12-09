@@ -12,6 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`event.Registry.Deprecate`** marks a declared event deprecated: adding a
+  handler to it still works and logs a warning naming what to use instead. The
+  Genesys serializer's `on_pause` event uses it.
 - **`frames.BaseFrame.SetName`** gives a frame a name of its own, which `Name`
   then returns instead of the `<TypeName>#<n>` label, and `BaseState.Name`
   carries it through `State` and `SetState`.

@@ -510,3 +510,26 @@ func TestAHandlerAddedDuringAnEventRunsFromTheNext(t *testing.T) {
 		t.Errorf("calls = %v, want %v", calls, want)
 	}
 }
+
+func TestAddingToADeprecatedEventWarns(t *testing.T) {
+	var logs strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	defer slog.SetDefault(previous)
+
+	var r Registry
+	r.Register("on_old", false)
+	r.Register("on_new", false)
+	r.Deprecate("on_old", "on_old is deprecated. Use on_new instead.")
+
+	r.Add("on_new", func(context.Context, any, ...any) {})
+	if logs.Len() != 0 {
+		t.Fatalf("adding to an event that is not deprecated logged %q", logs.String())
+	}
+	if id := r.Add("on_old", func(context.Context, any, ...any) {}); id == 0 {
+		t.Fatal("the handler was not attached to the deprecated event")
+	}
+	if !strings.Contains(logs.String(), "Use on_new instead") {
+		t.Errorf("logs = %q, want the deprecation warning", logs.String())
+	}
+}

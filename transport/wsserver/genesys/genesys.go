@@ -271,6 +271,7 @@ func New(cfg Config) (*Serializer, error) {
 	s.events.Register(EventPaused, false)
 	s.events.Register(EventResumed, false)
 	s.events.Register(EventPause, false)
+	s.events.Deprecate(EventPause, "genesys: on_pause is deprecated and will be removed. Use on_paused instead.")
 	s.events.Register(EventUpdate, false)
 	s.events.Register(EventError, false)
 	s.events.Register(EventDTMF, false)

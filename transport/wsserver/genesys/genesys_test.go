@@ -537,11 +537,16 @@ func TestAResumedMessageResumesTheSession(t *testing.T) {
 	}
 }
 
-func TestTheDeprecatedPauseEventStillFires(t *testing.T) {
-	t.Parallel()
+func TestThePauseEventIsDeprecatedAndStillFires(t *testing.T) {
 	s := newSerializer(t, Config{})
 	s.isOpen = true
-	paused := record(s, EventPause) //nolint:staticcheck // the deprecated event is what is under test
+	var paused *recorder
+	logs := logged(t, func() {
+		paused = record(s, EventPause) //nolint:staticcheck // the deprecated event is what is under test
+	})
+	if !strings.Contains(logs, "on_paused") {
+		t.Errorf("adding a handler to on_pause logged %q, want a warning naming on_paused", logs)
+	}
 
 	deserialize(t, s, text(t, samplePausedMessage()))
 
