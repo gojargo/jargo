@@ -231,6 +231,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`pipeline.Worker.Flush` returns the context's error when its caller is
+  canceled**, even if the flush probe came back at the same moment. Which of
+  the two it reported used to be chosen at random.
+
 - **A turn resumed mid-pause waits for the resumed speech's own transcript.**
   When the user speaks again within a turn, `turns.TurnAnalyzerStop` now drops
   the transcript it already had. A turn kept open across a pause (as

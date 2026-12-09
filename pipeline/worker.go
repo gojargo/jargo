@@ -894,11 +894,16 @@ func (t *Worker) FlushWithProbe(ctx context.Context, probe *frames.PipelineFlush
 			}
 		})
 		timer.Stop()
+		// A canceled caller learns of it even when the probe arrived at the
+		// same moment: the cancellation is what ended its wait.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			err = ctxErr
+		}
 		switch {
-		case flushed:
-			return nil
 		case err != nil:
 			return err
+		case flushed:
+			return nil
 		default:
 			reported := t.flushReports(probe.FlushID) != reports
 			if t.framesAtSink.Load() == atSink && !reported {
