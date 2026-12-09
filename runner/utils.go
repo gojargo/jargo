@@ -354,7 +354,7 @@ func telephonySerializer(transportType string, callData *CallData) (wsserver.Ser
 			AuthToken: os.Getenv("PLIVO_AUTH_TOKEN"),
 		})
 	case transportExotel:
-		return exotel.New(exotel.Config{}), nil
+		return exotel.New(callData.StreamID, exotel.Config{CallSID: callData.CallID}), nil
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrUnsupportedProvider, transportType)
 	}

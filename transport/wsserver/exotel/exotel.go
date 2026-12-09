@@ -9,10 +9,12 @@ package exotel
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
-	"sync"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/jsonmsg"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport/wsserver"
 )
@@ -20,42 +22,44 @@ import (
 // Serializer implements wsserver.Serializer.
 var _ wsserver.Serializer = (*Serializer)(nil)
 
-// defaultSampleRate is the rate Exotel streams at, both ways, unless the
+// sampleRate is the rate Exotel streams at, both ways, unless the
 // configuration names another.
-const defaultSampleRate = 8000
+const sampleRate = 8000
 
 // eventMedia is the Exotel message event carrying base64 PCM audio.
 const eventMedia = "media"
 
-// Config configures the Exotel serializer.
+// Config configures the Exotel serializer beyond the stream it serves.
 type Config struct {
-	// SampleRate is the PCM rate of the Exotel stream in Hz; 0 defaults to
-	// 8000. Exotel also supports 16 kHz. It is the rate on the wire, not the
-	// rate the pipeline has to run at: the serializer converts between the two.
-	SampleRate int
-	// Audio configures that conversion. SampleRate above fills whichever of
-	// its wire rates it leaves at zero.
+	// CallSID is the Exotel call the stream belongs to. The serializer does not
+	// use it.
+	CallSID string
+	// Audio configures the conversion between the audio on the wire and the
+	// rate the pipeline runs at. Exotel streams at 8 kHz unless its applet is
+	// configured for another rate, which AudioInSampleRate and
+	// AudioOutSampleRate name.
 	Audio wsserver.AudioConfig
 }
 
-// Serializer implements wsserver.Serializer for Exotel. The stream SID is
-// learned from the inbound "start" message.
+// ErrMalformedMessage reports a message that is JSON but not shaped as Exotel
+// sends it, or whose audio payload is not base64.
+var ErrMalformedMessage = errors.New("exotel: malformed message")
+
+// Serializer implements wsserver.Serializer for Exotel, for one stream.
 type Serializer struct {
 	wsserver.BaseSerializer
 
-	codec *wsserver.Codec
-
-	mu        sync.Mutex
+	cfg       Config
+	codec     *wsserver.Codec
 	streamSID string
 }
 
-// New builds an Exotel serializer.
-func New(cfg Config) *Serializer {
-	rate := cfg.SampleRate
-	if rate <= 0 {
-		rate = defaultSampleRate
-	}
-	return &Serializer{codec: wsserver.NewCodec(cfg.Audio, rate)}
+// New builds an Exotel serializer for the media stream streamSID. The stream
+// SID is in Exotel's "start" message (start.stream_sid), which the caller reads
+// before building the serializer; the serializer does not read it from the
+// stream.
+func New(streamSID string, cfg Config) *Serializer {
+	return &Serializer{cfg: cfg, codec: wsserver.NewCodec(cfg.Audio, sampleRate), streamSID: streamSID}
 }
 
 // Setup learns the pipeline's sample rate, so the stream's PCM can be converted
@@ -80,13 +84,13 @@ func (s *Serializer) Close() { s.codec.Close() }
 // Serialize converts an outbound frame to an Exotel message.
 func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 	switch fr := f.(type) {
+	case *frames.InterruptionFrame:
+		s.codec.ResetOut()
+		return wsserver.TextMessage(json.Marshal(clearOut{Event: "clear", StreamSID: s.streamSID}))
 	// Every kind of output audio is sent the same way, so match the family
 	// rather than each concrete frame.
 	case frames.OutputAudioFrame:
 		return s.media(fr.AudioData())
-	case *frames.InterruptionFrame:
-		s.codec.ResetOut()
-		return s.clear()
 	case frames.OutputTransportMessage:
 		// An application message the pipeline addressed to the client. RTVI is
 		// dropped here: it is the protocol a browser client speaks, and a
@@ -101,52 +105,79 @@ func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 }
 
 // Deserialize converts an Exotel message to a frame.
+//
+// A message that is not JSON is logged and yields no frame, as does a media
+// event with no payload, a DTMF digit that is not a keypad key (logged), and
+// any other event. It fails with ErrMalformedMessage on a message whose fields
+// are not the shape Exotel sends, and on a payload that is not base64.
 func (s *Serializer) Deserialize(data []byte) (frames.Frame, error) {
-	var m inbound
-	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, err
+	var parsed any
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		slog.Warn("exotel: failed to parse JSON message", "message", string(data))
+		return nil, nil //nolint:nilnil,nilerr // not a message, no frame
 	}
-	switch m.Event {
+	message, ok := parsed.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("%w: not a JSON object: %s", ErrMalformedMessage, data)
+	}
+	switch message["event"] {
 	case eventMedia:
-		pcm, err := base64.StdEncoding.DecodeString(m.Media.Payload)
-		if err != nil {
-			return nil, err
-		}
-		converted, err := s.codec.Decode(pcm, wsserver.EncodingLinear)
-		if err != nil {
-			return nil, err
-		}
-		if len(converted) == 0 {
-			// The conversion has nothing to emit yet; no audio, no frame.
-			return nil, nil //nolint:nilnil // no audio to carry
-		}
-		return frames.NewInputAudioRawFrame(converted, s.codec.SampleRate(), 1), nil
-	case "start":
-		s.mu.Lock()
-		s.streamSID = m.Start.StreamSID
-		s.mu.Unlock()
-		return nil, nil //nolint:nilnil // handshake message carries no frame
+		return s.deserializeMedia(message)
 	case "dtmf":
-		// Only a key on the keypad is a keypress: anything else the provider
-		// sends is dropped rather than typed into the conversation.
-		key := frames.KeypadEntry(m.DTMF.Digit)
-		if !key.Valid() {
-			slog.Warn("wsserver: ignoring a DTMF digit that is not a keypad key", "digit", m.DTMF.Digit)
-			return nil, nil //nolint:nilnil // not a keypress
-		}
-		return frames.NewInputDTMFFrame(key), nil
-	default: // connected, mark, stop
+		return deserializeDTMF(message)
+	default: // connected, start, mark, stop
 		return nil, nil //nolint:nilnil // message carries no frame
 	}
 }
 
-func (s *Serializer) media(a *frames.AudioRawData) (wsserver.Message, error) {
-	s.mu.Lock()
-	sid := s.streamSID
-	s.mu.Unlock()
-	if sid == "" {
-		return wsserver.Message{}, nil
+// deserializeMedia converts a media event to the audio it carries.
+func (s *Serializer) deserializeMedia(message map[string]any) (frames.Frame, error) {
+	media, err := jsonmsg.Object(message, "media", ErrMalformedMessage)
+	if err != nil {
+		return nil, err
 	}
+	payloadBase64 := media["payload"]
+	if !jsonmsg.Truthy(payloadBase64) {
+		return nil, nil //nolint:nilnil // no audio to carry
+	}
+	encoded, ok := payloadBase64.(string)
+	if !ok {
+		return nil, fmt.Errorf("%w: media payload is a %T, not a string", ErrMalformedMessage, payloadBase64)
+	}
+	payload, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("%w: media payload: %w", ErrMalformedMessage, err)
+	}
+	audio, err := s.codec.Decode(payload, wsserver.EncodingLinear)
+	if err != nil {
+		return nil, err
+	}
+	if len(audio) == 0 {
+		// The conversion has nothing to emit yet; no audio, no frame.
+		return nil, nil //nolint:nilnil // no audio to carry
+	}
+	return frames.NewInputAudioRawFrame(audio, s.codec.SampleRate(), 1), nil
+}
+
+// deserializeDTMF converts a DTMF event to the keypress it carries. Only a key
+// on the keypad is a keypress: anything else the provider sends is dropped
+// rather than typed into the conversation.
+func deserializeDTMF(message map[string]any) (frames.Frame, error) {
+	dtmf, err := jsonmsg.Object(message, "dtmf", ErrMalformedMessage)
+	if err != nil {
+		return nil, err
+	}
+	digit := dtmf["digit"]
+	text, _ := digit.(string)
+	key := frames.KeypadEntry(text)
+	if !key.Valid() {
+		slog.Info("exotel: invalid DTMF digit", "digit", digit)
+		return nil, nil //nolint:nilnil // not a keypress
+	}
+	return frames.NewInputDTMFFrame(key), nil
+}
+
+func (s *Serializer) media(a *frames.AudioRawData) (wsserver.Message, error) {
 	pcm, err := s.codec.Encode(a.Audio, a.SampleRate, wsserver.EncodingLinear)
 	if err != nil {
 		return wsserver.Message{}, err
@@ -155,19 +186,9 @@ func (s *Serializer) media(a *frames.AudioRawData) (wsserver.Message, error) {
 		// The conversion has nothing to emit yet; no audio, no message.
 		return wsserver.Message{}, nil
 	}
-	out := mediaOut{Event: eventMedia, StreamSID: sid}
+	out := mediaOut{Event: eventMedia, StreamSID: s.streamSID}
 	out.Media.Payload = base64.StdEncoding.EncodeToString(pcm)
 	return wsserver.TextMessage(json.Marshal(out))
-}
-
-func (s *Serializer) clear() (wsserver.Message, error) {
-	s.mu.Lock()
-	sid := s.streamSID
-	s.mu.Unlock()
-	if sid == "" {
-		return wsserver.Message{}, nil
-	}
-	return wsserver.TextMessage(json.Marshal(clearOut{Event: "clear", StreamSID: sid}))
 }
 
 // The JSON field names below are Exotel's wire protocol, which spells the stream
@@ -184,18 +205,4 @@ type mediaOut struct {
 type clearOut struct {
 	Event     string `json:"event"`
 	StreamSID string `json:"stream_sid"`
-}
-
-type inbound struct {
-	Event string `json:"event"`
-	Media struct {
-		Payload string `json:"payload"`
-	} `json:"media"`
-	Start struct {
-		StreamSID string `json:"stream_sid"`
-		CallSID   string `json:"call_sid"`
-	} `json:"start"`
-	DTMF struct {
-		Digit string `json:"digit"`
-	} `json:"dtmf"`
 }

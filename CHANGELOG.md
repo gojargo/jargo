@@ -51,10 +51,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   default in the `Codec` any more: `NewCodec` takes the rate the provider
   streams at as a second argument, which fills a wire rate left at zero, and
   `DefaultWireSampleRate` is removed. The Twilio, Telnyx, Plivo and Exotel
-  serializers pass 8000 (Exotel its `Config.SampleRate`), so they behave as
-  before, and state their rates with `AudioInSampleRate` and
-  `AudioOutSampleRate`. On Exotel, `Audio.WireSampleRate` is no longer
-  overwritten by `Config.SampleRate`.
+  serializers pass 8000, so they behave as before, and state their rates with
+  `AudioInSampleRate` and `AudioOutSampleRate`.
 - **Breaking: `Codec.Setup` only records the pipeline's input rate**, and no
   longer returns an error; `Codec.Decode` returns one instead, alongside the
   audio. Incoming audio is converted to the input rate the pipeline's setup
@@ -145,6 +143,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `plivo.ErrMalformedMessage`. A media event without a payload yields no
   frame, and a DTMF event without a digit is dropped without a warning; a
   digit that is not a keypad key is still dropped with one.
+- **Breaking: `exotel.New` takes the stream it serves.** It is now
+  `New(streamSID, cfg)`, with the call in `Config.CallSID`, which the
+  serializer keeps but does not use. The serializer no longer reads Exotel's
+  "start" message: whoever reads the handshake passes its `start.stream_sid`,
+  as the runner now does, so audio and clear messages are no longer dropped
+  while no start message has been read. `Config.SampleRate` is removed: set
+  the wire rates on `Config.Audio` (`AudioInSampleRate` and
+  `AudioOutSampleRate`), as for the other providers.
+- **The Exotel serializer's `Deserialize` yields no frame for a message that
+  is not JSON**, and logs a warning, where it returned an error; a message
+  whose fields are not the shape Exotel sends, or whose payload is not base64,
+  returns `exotel.ErrMalformedMessage`. A media event without a payload yields
+  no frame, and a DTMF digit that is not a keypad key is logged at info level
+  rather than as a warning.
 
 ### Fixed
 

@@ -45,10 +45,10 @@ The runner's `CreateTransport` does all of this for a bot it runs.
 | Plivo Audio Streaming | `transport/wsserver/plivo` |
 | Exotel Media Streaming | `transport/wsserver/exotel` |
 
-The Twilio, Telnyx and Plivo `New` take the stream they serve, read from the
-provider's "start" message, and return an error for a configuration they cannot
-use; the Exotel one is `New(Config)`. Telnyx's also takes the encodings both
-ways:
+Each provider's `New` takes the stream it serves, read from the provider's
+"start" message, and a `Config`; those that can hang the call up (Twilio, Telnyx
+and Plivo) return an error for a configuration they cannot use. Telnyx's also
+takes the encodings both ways:
 
 ```go
 ser, err := telnyx.New(streamID, outboundEncoding, telnyx.EncodingPCMU,

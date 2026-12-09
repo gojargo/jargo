@@ -35,7 +35,7 @@ func telephonySerializers(t *testing.T) map[string]wsserver.Serializer {
 		"twilio": tw,
 		"telnyx": tx,
 		"plivo":  pl,
-		"exotel": exotel.New(exotel.Config{}),
+		"exotel": exotel.New("stream-1", exotel.Config{}),
 	}
 	for name, s := range all {
 		if err := s.Setup(processor.Setup{AudioInSampleRate: 8000, AudioOutSampleRate: 8000}); err != nil {

@@ -48,7 +48,7 @@ func providers() []provider {
 			return s
 		}, 8000},
 		{"exotel", func(a wsserver.AudioConfig) wireRates {
-			return exotel.New(exotel.Config{Audio: a})
+			return exotel.New("stream-1", exotel.Config{Audio: a})
 		}, 8000},
 	}
 }
