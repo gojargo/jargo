@@ -348,10 +348,11 @@ func telephonySerializer(transportType string, callData *CallData) (wsserver.Ser
 		return telnyx.New(callData.StreamID, callData.OutboundEncoding, telnyx.EncodingPCMU,
 			telnyx.Config{CallControlID: callData.CallID, APIKey: os.Getenv("TELNYX_API_KEY")})
 	case transportPlivo:
-		return plivo.New(plivo.Config{
+		return plivo.New(callData.StreamID, plivo.Config{
+			CallID:    callData.CallID,
 			AuthID:    os.Getenv("PLIVO_AUTH_ID"),
 			AuthToken: os.Getenv("PLIVO_AUTH_TOKEN"),
-		}), nil
+		})
 	case transportExotel:
 		return exotel.New(exotel.Config{}), nil
 	default:

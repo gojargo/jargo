@@ -45,10 +45,10 @@ The runner's `CreateTransport` does all of this for a bot it runs.
 | Plivo Audio Streaming | `transport/wsserver/plivo` |
 | Exotel Media Streaming | `transport/wsserver/exotel` |
 
-The Twilio and Telnyx `New` take the stream they serve, read from the
+The Twilio, Telnyx and Plivo `New` take the stream they serve, read from the
 provider's "start" message, and return an error for a configuration they cannot
-use; the Plivo and Exotel ones are `New(Config)`. Telnyx's also takes the
-encodings both ways:
+use; the Exotel one is `New(Config)`. Telnyx's also takes the encodings both
+ways:
 
 ```go
 ser, err := telnyx.New(streamID, outboundEncoding, telnyx.EncodingPCMU,
@@ -72,10 +72,9 @@ silence, and the leg billing, until something else hangs up.
 
 Supply the call to end and the credentials the REST call needs
 (`CallSID`/`AccountSID`/`AuthToken` for Twilio, `CallControlID`/`APIKey` for
-Telnyx, `AuthID`/`AuthToken` for Plivo). A serializer that is to hang up with
-something missing is refused (by `New` for Twilio and Telnyx, at `Setup` for
-Plivo), so the call fails to start rather than running a whole conversation and
-then leaving the leg up.
+Telnyx, `CallID`/`AuthID`/`AuthToken` for Plivo). A serializer that is to hang
+up with something missing is refused by `New`, so the call fails to start
+rather than running a whole conversation and then leaving the leg up.
 
 Set `AutoHangUp` to `false` for a bot that is one step of a longer call the
 provider goes on to route elsewhere:
@@ -172,7 +171,8 @@ A provider stream configured at another rate than 8 kHz names its rates on
 `wsserver.AudioConfig`, one for each direction:
 
 ```go
-ser := plivo.New(plivo.Config{
+ser, err := plivo.New(streamID, plivo.Config{
+    CallID: callID, AuthID: "...", AuthToken: "...",
     Audio: wsserver.AudioConfig{
         AudioInSampleRate:  16000, // the rate of the audio the provider sends
         AudioOutSampleRate: 16000, // the rate of the audio sent to the provider

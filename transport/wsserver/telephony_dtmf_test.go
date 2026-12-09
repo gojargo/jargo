@@ -27,10 +27,14 @@ func telephonySerializers(t *testing.T) map[string]wsserver.Serializer {
 	if err != nil {
 		t.Fatalf("twilio: %v", err)
 	}
+	pl, err := plivo.New("stream-1", plivo.Config{AutoHangUp: &off})
+	if err != nil {
+		t.Fatalf("plivo: %v", err)
+	}
 	all := map[string]wsserver.Serializer{
 		"twilio": tw,
 		"telnyx": tx,
-		"plivo":  plivo.New(plivo.Config{AutoHangUp: &off}),
+		"plivo":  pl,
 		"exotel": exotel.New(exotel.Config{}),
 	}
 	for name, s := range all {

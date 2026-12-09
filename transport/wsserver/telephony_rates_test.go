@@ -44,7 +44,8 @@ func providers() []provider {
 			return s
 		}, 8000},
 		{"plivo", func(a wsserver.AudioConfig) wireRates {
-			return plivo.New(plivo.Config{AutoHangUp: &off, Audio: a})
+			s, _ := plivo.New("stream-1", plivo.Config{AutoHangUp: &off, Audio: a})
+			return s
 		}, 8000},
 		{"exotel", func(a wsserver.AudioConfig) wireRates {
 			return exotel.New(exotel.Config{Audio: a})

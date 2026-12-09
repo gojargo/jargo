@@ -130,6 +130,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   returns `twilio.ErrMalformedMessage`. A media event without a payload yields
   no frame, and a DTMF digit that is not a keypad key is dropped without a
   warning.
+- **Breaking: `plivo.New` takes the stream it serves, and returns an error.**
+  It is now `New(streamID, cfg)`, and the call to hang up is `Config.CallID`.
+  The serializer no longer reads Plivo's "start" message: whoever reads the
+  handshake passes its `start.streamId` and `start.callId`, as the runner now
+  does, so audio and clear messages are no longer dropped while no start
+  message has been read. With `AutoHangUp` on, `New` fails with
+  `ErrHangUpCredentials` when `CallID`, `AuthID` or `AuthToken` is missing,
+  where `Setup` used to check the credentials alone and a missing call id
+  skipped the hang-up without a word.
+- **The Plivo serializer's `Deserialize` yields no frame for a message that is
+  not JSON**, and logs a warning, where it returned an error; a message whose
+  fields are not the shape Plivo sends, or whose payload is not base64, returns
+  `plivo.ErrMalformedMessage`. A media event without a payload yields no
+  frame, and a DTMF event without a digit is dropped without a warning; a
+  digit that is not a keypad key is still dropped with one.
 
 ### Fixed
 
