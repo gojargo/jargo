@@ -10,6 +10,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **The user aggregator runs a Silero VAD by default when its turn strategies
+  need one.** With no `VADConfig.Analyzer` given, it creates a `vad.Silero` at
+  setup while the active user turn strategies need VAD, as the defaults do, so
+  a Silero analyzer no longer has to be passed by hand. The default VAD stops
+  when a service recommends strategies that don't need it, such as a realtime
+  LLM service or an STT service with its own turn detection; an analyzer passed
+  with `WithVAD` always runs. Silero supports 8000 and 16000 Hz input; at other
+  rates no default analyzer runs and a warning says so. A `VADConfig` with a
+  nil `Analyzer` keeps the default and sets the rest (`AudioIdleTimeout`).
+  Setup fails when the ONNX runtime cannot be found.
+- **Turn strategies report whether they need VAD.** `RequiresVAD` on
+  `turns.StartStrategy` and `turns.StopStrategy` (false in the bases, true for
+  `VADStart`, `TurnAnalyzerStop` and `SpeechTimeoutStop`), and
+  `turns.UserTurnStrategies.RequiresVAD` for a whole set.
+- `controller.Controller.Analyzer` returns the detector a VAD controller runs.
+
+### Changed
+
+- **A `vadproc.Processor` in front of a user aggregator whose strategies need
+  VAD now means two detectors.** The aggregator runs its default VAD on the same
+  audio. Drop the `vadproc.Processor` and let the aggregator detect speech, or
+  give the aggregator strategies that don't need VAD (`turns.ExternalStrategies`)
+  when a shared `turns.Processor` decides the turns.
+
 ### Fixed
 
 - **A turn resumed mid-pause waits for the resumed speech's own transcript.**

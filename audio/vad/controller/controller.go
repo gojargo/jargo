@@ -125,6 +125,9 @@ func New(analyzer vad.Analyzer, handlers Handlers, cfg Config) *Controller {
 	}
 }
 
+// Analyzer returns the detector the controller runs.
+func (c *Controller) Analyzer() vad.Analyzer { return c.analyzer }
+
 // Params returns the detection parameters in force.
 func (c *Controller) Params() vad.Params { return c.analyzer.Params() }
 

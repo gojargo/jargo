@@ -74,17 +74,12 @@ jobs:
           restore-keys: |
             go-${{ github.job }}-${{ runner.os }}-${{ hashFiles('**/go.sum') }}-
             go-${{ github.job }}-${{ runner.os }}-
-      # The VAD and turn analyzers load the ONNX Runtime at run time, and their
-      # tests skip without it. The models themselves are in the tree, so this
-      # download is all that stands between the analyzers and being tested. It
-      # is not required, though: every other test runs either way, so a failed
-      # download (#152) must not keep the rest of the suite from running.
+      # The VAD and turn analyzers load the ONNX Runtime at run time. The user
+      # aggregator runs a default Silero VAD whenever its turn strategies need
+      # one, so most tests that build an aggregator need the runtime: the
+      # download is required.
       - run: make deps-onnx
-        continue-on-error: true
-      - run: |
-          if [ -f "$PWD/.native/lib/libonnxruntime.so" ]; then
-            echo "JARGO_ONNXRUNTIME_LIB=$PWD/.native/lib/libonnxruntime.so" >> "$GITHUB_ENV"
-          fi
+      - run: echo "JARGO_ONNXRUNTIME_LIB=$PWD/.native/lib/libonnxruntime.so" >> "$GITHUB_ENV"
       - run: make test
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: always() && github.event_name == 'push'
@@ -118,11 +113,7 @@ jobs:
             go-${{ github.job }}-${{ runner.os }}-
       # The analyzers' tests count towards coverage too; see the test job.
       - run: make deps-onnx
-        continue-on-error: true
-      - run: |
-          if [ -f "$PWD/.native/lib/libonnxruntime.so" ]; then
-            echo "JARGO_ONNXRUNTIME_LIB=$PWD/.native/lib/libonnxruntime.so" >> "$GITHUB_ENV"
-          fi
+      - run: echo "JARGO_ONNXRUNTIME_LIB=$PWD/.native/lib/libonnxruntime.so" >> "$GITHUB_ENV"
       # `make cover` so the profile CI uploads is produced by the same recipe a
       # developer runs locally.
       - run: make cover

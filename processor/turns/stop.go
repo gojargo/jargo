@@ -87,6 +87,9 @@ func NewTurnAnalyzerStop(cfg TurnAnalyzerConfig) *TurnAnalyzerStop {
 // WaitForTranscript reports whether the turn is held open for a transcript.
 func (s *TurnAnalyzerStop) WaitForTranscript() bool { return s.waitForTx }
 
+// RequiresVAD is true: this strategy decides from VAD frames, so it needs VAD.
+func (s *TurnAnalyzerStop) RequiresVAD() bool { return true }
+
 // SetWaitForTranscript changes it for the turns that follow.
 func (s *TurnAnalyzerStop) SetWaitForTranscript(wait bool) { s.waitForTx = wait }
 
@@ -398,6 +401,9 @@ func NewSpeechTimeoutStop(cfg SpeechTimeoutConfig) *SpeechTimeoutStop {
 
 // WaitForTranscript reports whether the turn is held open for a transcript.
 func (s *SpeechTimeoutStop) WaitForTranscript() bool { return s.waitForTx }
+
+// RequiresVAD is true: this strategy decides from VAD frames, so it needs VAD.
+func (s *SpeechTimeoutStop) RequiresVAD() bool { return true }
 
 // SetWaitForTranscript changes it for the turns that follow.
 func (s *SpeechTimeoutStop) SetWaitForTranscript(wait bool) { s.waitForTx = wait }

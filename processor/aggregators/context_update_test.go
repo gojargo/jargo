@@ -176,11 +176,13 @@ func appendToUser(t *testing.T, runLLM bool) (*frames.LLMContext, []string) {
 }
 
 // An append adds the message and, not asked to run the model, pushes no
-// context.
+// context. The two SpeechControlParamsFrames are the default VAD's and the
+// default stop strategy's, raised at start.
 func TestMessagesAppendFrameAddsToTheConversation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		convo, got := appendToUser(t, false)
-		if want := []string{"*frames.SpeechControlParamsFrame"}; !slices.Equal(got, want) {
+		want := []string{"*frames.SpeechControlParamsFrame", "*frames.SpeechControlParamsFrame"}
+		if !slices.Equal(got, want) {
 			t.Errorf("reached the end %v, want %v", got, want)
 		}
 		if msgs := convo.Messages(); len(msgs) != 1 || msgs[0].Text != "Hi there!" {
@@ -193,7 +195,10 @@ func TestMessagesAppendFrameAddsToTheConversation(t *testing.T) {
 func TestMessagesAppendFrameRunLLM(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		convo, got := appendToUser(t, true)
-		want := []string{"*frames.SpeechControlParamsFrame", "*frames.LLMContextFrame"}
+		want := []string{
+			"*frames.SpeechControlParamsFrame", "*frames.SpeechControlParamsFrame",
+			"*frames.LLMContextFrame",
+		}
 		if !slices.Equal(got, want) {
 			t.Errorf("reached the end %v, want %v", got, want)
 		}

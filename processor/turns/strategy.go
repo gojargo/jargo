@@ -142,6 +142,9 @@ type StartStrategy interface {
 	// ResolvesProposedTurnStartFrames reports whether this strategy resolves
 	// proposals into turn starts.
 	ResolvesProposedTurnStartFrames() bool
+	// RequiresVAD reports whether this strategy needs voice activity detection
+	// to work.
+	RequiresVAD() bool
 	attach(self StartStrategy, env strategyEnv)
 }
 
@@ -208,6 +211,14 @@ func (b *StartStrategyBase) BroadcastFrame(build func() frames.Frame) {
 // strategy that handles that frame.
 func (b *StartStrategyBase) ResolvesProposedTurnStartFrames() bool { return false }
 
+// RequiresVAD reports whether this strategy needs voice activity detection to
+// work.
+//
+// The user aggregator runs a default VAD analyzer while an active strategy needs
+// one and none was given. Override to true in a strategy that decides from
+// VADUserStartedSpeakingFrame or VADUserStoppedSpeakingFrame.
+func (b *StartStrategyBase) RequiresVAD() bool { return false }
+
 // StartedOverrides overrides, for one turn, the flags the strategy was built
 // with. A nil field keeps the configured value.
 type StartedOverrides struct {
@@ -271,6 +282,9 @@ type StopStrategy interface {
 	// ResolvesProposedTurnStopFrames reports whether this strategy resolves
 	// proposals into turn stops.
 	ResolvesProposedTurnStopFrames() bool
+	// RequiresVAD reports whether this strategy needs voice activity detection
+	// to work.
+	RequiresVAD() bool
 	// WaitsForInference reports whether this strategy waits for the turn's
 	// inference before deciding.
 	WaitsForInference() bool
@@ -331,6 +345,14 @@ func (b *StopStrategyBase) Cleanup() {}
 // strategy that handles that frame, including one that holds the proposal for a
 // while before deciding.
 func (b *StopStrategyBase) ResolvesProposedTurnStopFrames() bool { return false }
+
+// RequiresVAD reports whether this strategy needs voice activity detection to
+// work.
+//
+// The user aggregator runs a default VAD analyzer while an active strategy needs
+// one and none was given. Override to true in a strategy that decides from
+// VADUserStartedSpeakingFrame or VADUserStoppedSpeakingFrame.
+func (b *StopStrategyBase) RequiresVAD() bool { return false }
 
 // WaitsForInference reports whether this strategy waits for the turn's
 // inference before deciding.

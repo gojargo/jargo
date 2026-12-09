@@ -142,6 +142,28 @@ func (s UserTurnStrategies) ExternalInterruptions() (enabled, isExternal bool) {
 	return *s.external, true
 }
 
+// RequiresVAD reports whether any start or stop strategy needs voice activity
+// detection.
+//
+// An empty chain runs the defaults, and both default chains need it: VADStart
+// starts the turn and TurnAnalyzerStop ends it.
+func (s UserTurnStrategies) RequiresVAD() bool {
+	if len(s.Start) == 0 || len(s.Stop) == 0 {
+		return true
+	}
+	for _, st := range s.Start {
+		if st.RequiresVAD() {
+			return true
+		}
+	}
+	for _, st := range s.Stop {
+		if st.RequiresVAD() {
+			return true
+		}
+	}
+	return false
+}
+
 // FillDefaults populates empty chains with the defaults: VAD and transcription
 // to start, the Smart Turn v3 model to stop. An empty chain means the default
 // one, so filling it in is what lets a change to the chains, the realtime
