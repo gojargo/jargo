@@ -31,8 +31,22 @@ t, err := wsserver.Accept(w, r, ser, params)
 | Plivo Audio Streaming | `transport/wsserver/plivo` |
 | Exotel Media Streaming | `transport/wsserver/exotel` |
 
-Each is `New(Config)` returning a `*Serializer`. One serializer serves **one
-session**: build it per call, not once at startup; it is not safe to share.
+Each is `New(Config)` returning a `*Serializer`, except Telnyx, whose `New`
+takes the stream it serves and the encodings both ways, read from Telnyx's
+"start" message, and returns an error for a configuration it cannot use:
+
+```go
+ser, err := telnyx.New(streamID, outboundEncoding, telnyx.EncodingPCMU,
+    telnyx.Config{CallControlID: callControlID, APIKey: apiKey})
+```
+
+`outboundEncoding` is the encoding of the audio Telnyx sends
+(`start.media_format.encoding`) and the third argument the encoding of the
+audio sent to it; each is `PCMU` or `PCMA`, and audio in any other fails the
+call. The runner reads the start message and builds the serializer this way.
+
+One serializer serves **one session**: build it per call, not once at startup;
+it is not safe to share.
 
 ### Ending the call
 
@@ -42,9 +56,10 @@ default: a pipeline that has finished otherwise leaves the caller listening to
 silence, and the leg billing, until something else hangs up.
 
 Supply the credentials the REST call needs (`AccountSID`/`AuthToken` for Twilio,
-`APIKey` for Telnyx, `AuthID`/`AuthToken` for Plivo). A serializer that is to
-hang up with nothing to authorize it is refused at `Setup`, so the pipeline fails
-to start rather than running a whole conversation and then leaving the leg up.
+`CallControlID`/`APIKey` for Telnyx, `AuthID`/`AuthToken` for Plivo). A
+serializer that is to hang up with nothing to authorize it is refused (by
+`telnyx.New` for Telnyx, at `Setup` for the others), so the call fails to start
+rather than running a whole conversation and then leaving the leg up.
 
 Set `AutoHangUp` to `false` for a bot that is one step of a longer call the
 provider goes on to route elsewhere:

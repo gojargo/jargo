@@ -19,9 +19,13 @@ import (
 func telephonySerializers(t *testing.T) map[string]wsserver.Serializer {
 	t.Helper()
 	off := false
+	tx, err := telnyx.New("stream-1", telnyx.EncodingPCMU, telnyx.EncodingPCMU, telnyx.Config{AutoHangUp: &off})
+	if err != nil {
+		t.Fatalf("telnyx: %v", err)
+	}
 	all := map[string]wsserver.Serializer{
 		"twilio": twilio.New(twilio.Config{AutoHangUp: &off}),
-		"telnyx": telnyx.New(telnyx.Config{AutoHangUp: &off}),
+		"telnyx": tx,
 		"plivo":  plivo.New(plivo.Config{AutoHangUp: &off}),
 		"exotel": exotel.New(exotel.Config{}),
 	}

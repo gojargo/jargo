@@ -36,7 +36,10 @@ func providers() []provider {
 			return twilio.New(twilio.Config{AutoHangUp: &off, Audio: a})
 		}, 8000},
 		{"telnyx", func(a wsserver.AudioConfig) wireRates {
-			return telnyx.New(telnyx.Config{AutoHangUp: &off, Audio: a})
+			// With the hang-up off there is nothing for New to refuse.
+			s, _ := telnyx.New("stream-1", telnyx.EncodingPCMU, telnyx.EncodingPCMU,
+				telnyx.Config{AutoHangUp: &off, Audio: a})
+			return s
 		}, 8000},
 		{"plivo", func(a wsserver.AudioConfig) wireRates {
 			return plivo.New(plivo.Config{AutoHangUp: &off, Audio: a})

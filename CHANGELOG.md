@@ -96,6 +96,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   none of the frames the format defines, is logged at error level and yields
   no frame, so the messages after it are still read. `protobuf.ErrUnknownFrame`
   is removed.
+- **Breaking: `telnyx.New` takes the stream and its encodings, and returns an
+  error.** It is now `New(streamID, outboundEncoding, inboundEncoding, cfg)`:
+  `outboundEncoding` is the encoding of the audio Telnyx sends and
+  `inboundEncoding` the encoding of the audio sent to it. `Config.SendEncoding`
+  is removed (pass `inboundEncoding` instead), and the call to hang up is
+  `Config.CallControlID`. The serializer no longer reads Telnyx's "start"
+  message: whoever reads the handshake passes its `stream_id`,
+  `start.call_control_id` and `start.media_format.encoding` to `New`, as the
+  runner now does. With `AutoHangUp` on, `New` fails with
+  `ErrHangUpCredentials` when `CallControlID` or `APIKey` is missing, where
+  `Setup` used to check the key alone. `Serializer.StreamID` reports the stream.
+- **The Telnyx serializer's `Deserialize` yields no frame for a message that is
+  not JSON**, and logs a warning, where it returned an error; a message whose
+  fields are not the shape Telnyx sends (not an object, a `media` or `dtmf`
+  that is not one), or whose payload is not base64, returns
+  `telnyx.ErrMalformedMessage`. A media event without a payload yields
+  no frame before any decoding, and a DTMF digit that is not a keypad key is
+  dropped without a warning.
 
 ### Fixed
 
@@ -112,6 +130,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A clear, end or cancel message that fails to serialize or send is logged**
   at error level by the WebSocket server transport. It was dropped without a
   word.
+- **Telnyx audio in an encoding other than PCMU or PCMA fails** with
+  `telnyx.ErrUnsupportedEncoding`, in `Serialize` for the inbound encoding and
+  in `Deserialize` for the outbound one. It used to be treated as μ-law.
 
 ### Deprecated
 

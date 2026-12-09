@@ -313,11 +313,11 @@ func (a *WebSocketRunnerArguments) takeConsumed() [][]byte {
 }
 
 // createTelephonyTransport builds the WebSocket transport for a detected
-// telephony provider, with the provider's serializer. Credentials come from the
-// environment.
-func createTelephonyTransport(args *WebSocketRunnerArguments, params WebSocketParams, transportType string) (
-	transport.Transport, error,
-) {
+// telephony provider, with the provider's serializer built from the call data
+// the handshake carried. Credentials come from the environment.
+func createTelephonyTransport(args *WebSocketRunnerArguments, params WebSocketParams, transportType string,
+	callData *CallData,
+) (transport.Transport, error) {
 	// Telephony audio never carries a WAV header.
 	params.AddWAVHeader = false
 	slog.Info("runner: using pre-detected telephony provider", "provider", transportType)
@@ -333,7 +333,12 @@ func createTelephonyTransport(args *WebSocketRunnerArguments, params WebSocketPa
 			Edge:         os.Getenv("TWILIO_EDGE"),
 		})
 	case transportTelnyx:
-		params.Serializer = telnyx.New(telnyx.Config{APIKey: os.Getenv("TELNYX_API_KEY")})
+		serializer, err := telnyx.New(callData.StreamID, callData.OutboundEncoding, telnyx.EncodingPCMU,
+			telnyx.Config{CallControlID: callData.CallID, APIKey: os.Getenv("TELNYX_API_KEY")})
+		if err != nil {
+			return nil, err
+		}
+		params.Serializer = serializer
 	case transportPlivo:
 		params.Serializer = plivo.New(plivo.Config{
 			AuthID:    os.Getenv("PLIVO_AUTH_ID"),
@@ -396,7 +401,7 @@ func CreateTransport(ctx context.Context, args Arguments, params TransportParams
 		if err != nil {
 			return nil, err
 		}
-		return createTelephonyTransport(a, p, transportType)
+		return createTelephonyTransport(a, p, transportType, data)
 
 	case *LiveKitRunnerArguments:
 		if params.LiveKit == nil {

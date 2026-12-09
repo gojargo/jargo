@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
+	"github.com/gojargo/jargo/transport/wsserver/telnyx"
 	"github.com/livekit/protocol/auth"
 )
 
@@ -174,6 +175,29 @@ func TestCreateTransportExposesCallData(t *testing.T) {
 	}
 	if !args.consumedTaken || len(args.consumed) != 2 {
 		t.Fatalf("the transport was not handed the %d messages the parse read", len(args.consumed))
+	}
+}
+
+// TestCreateTransportBuildsTelnyxFromTheCallData covers a Telnyx call: the
+// serializer is built with the call control id the handshake carried and the
+// key from the environment, and is refused without the key it needs to hang up.
+func TestCreateTransportBuildsTelnyxFromTheCallData(t *testing.T) {
+	const handshake = `{"event":"start","stream_id":"stream_123","start":{"call_control_id":"cc_123",` +
+		`"media_format":{"encoding":"PCMU"}}}`
+	params := TransportParams{
+		Telnyx: func() WebSocketParams { return WebSocketParams{Params: wsserver.DefaultParams()} },
+	}
+
+	t.Setenv("TELNYX_API_KEY", "")
+	_, err := CreateTransport(context.Background(), telephonySocket(t, `{"event":"connected"}`, handshake), params)
+	if !errors.Is(err, telnyx.ErrHangUpCredentials) || !strings.HasSuffix(err.Error(), ": APIKey") {
+		t.Fatalf("CreateTransport without TELNYX_API_KEY = %v, want ErrHangUpCredentials naming only APIKey", err)
+	}
+
+	t.Setenv("TELNYX_API_KEY", "key-1")
+	tr, err := CreateTransport(context.Background(), telephonySocket(t, `{"event":"connected"}`, handshake), params)
+	if err != nil || tr == nil {
+		t.Fatalf("CreateTransport = %v, %v; want a transport", tr, err)
 	}
 }
 
