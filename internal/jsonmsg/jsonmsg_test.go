@@ -51,3 +51,17 @@ func TestTruthy(t *testing.T) {
 		}
 	}
 }
+
+func TestTruthyReadsAJSONNumberByItsValue(t *testing.T) {
+	t.Parallel()
+	for _, n := range []json.Number{"0", "-0", "0.0", "0e5"} {
+		if jsonmsg.Truthy(n) {
+			t.Errorf("Truthy(%s) = true, want false", n)
+		}
+	}
+	for _, n := range []json.Number{"1", "-1", "0.5", "1e-3"} {
+		if !jsonmsg.Truthy(n) {
+			t.Errorf("Truthy(%s) = false, want true", n)
+		}
+	}
+}

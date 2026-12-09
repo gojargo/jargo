@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/transport/wsserver/plivo"
 	"github.com/gojargo/jargo/transport/wsserver/telnyx"
 	"github.com/gojargo/jargo/transport/wsserver/twilio"
+	"github.com/gojargo/jargo/transport/wsserver/vonage"
 )
 
 // wireRates is a serializer that states the sample rates of its wire.
@@ -50,6 +51,9 @@ func providers() []provider {
 		{"exotel", func(a wsserver.AudioConfig) wireRates {
 			return exotel.New("stream-1", exotel.Config{Audio: a})
 		}, 8000},
+		{"vonage", func(a wsserver.AudioConfig) wireRates {
+			return vonage.New(vonage.Config{Audio: a})
+		}, 16000},
 	}
 }
 

@@ -3,7 +3,10 @@
 // a field of another kind than the format sends is an error.
 package jsonmsg
 
-import "fmt"
+import (
+	"encoding/json"
+	"fmt"
+)
 
 // Object returns the object m holds under key, or an empty one when m holds
 // nothing there. It fails with malformed when key holds anything but an object,
@@ -21,7 +24,7 @@ func Object(m map[string]any, key string, malformed error) (map[string]any, erro
 }
 
 // Truthy reports whether a decoded JSON value is anything but null, false,
-// zero or empty.
+// zero or empty. A number decoded as a json.Number is read by its value.
 func Truthy(v any) bool {
 	switch x := v.(type) {
 	case nil:
@@ -30,6 +33,9 @@ func Truthy(v any) bool {
 		return x
 	case float64:
 		return x != 0
+	case json.Number:
+		f, err := x.Float64()
+		return err != nil || f != 0
 	case string:
 		return x != ""
 	case []any:

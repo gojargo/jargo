@@ -37,6 +37,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   events as JSON text. The server and client WebSocket transports call
   `wsserver.DeserializeMessage`, which uses it when the serializer has it and
   `Deserialize` otherwise.
+- **Vonage Audio Connector serializer** (`transport/wsserver/vonage`). It
+  carries 16-bit linear PCM, 16 kHz both ways by default (`Config.Audio` names
+  other wire rates), as binary WebSocket messages, converting it to and from
+  the pipeline's rate. It reads DTMF keypresses from the `websocket:dtmf`
+  event, logs the connector's other events, sends `{"action":"clear"}` on an
+  interruption, and sends application messages as JSON text.
 
 ### Changed
 

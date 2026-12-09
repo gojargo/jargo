@@ -44,6 +44,7 @@ The runner's `CreateTransport` does all of this for a bot it runs.
 | Telnyx Media Streaming | `transport/wsserver/telnyx` |
 | Plivo Audio Streaming | `transport/wsserver/plivo` |
 | Exotel Media Streaming | `transport/wsserver/exotel` |
+| Vonage Audio Connector | `transport/wsserver/vonage` |
 
 Each provider's `New` takes the stream it serves, read from the provider's
 "start" message, and a `Config`; those that can hang the call up (Twilio, Telnyx
@@ -59,6 +60,21 @@ ser, err := telnyx.New(streamID, outboundEncoding, telnyx.EncodingPCMU,
 (`start.media_format.encoding`) and the third argument the encoding of the
 audio sent to it; each is `PCMU` or `PCMA`, and audio in any other fails the
 call. The runner reads the start message and builds the serializer this way.
+
+The Vonage Audio Connector differs from the others. Its audio is 16-bit linear
+PCM at 16 kHz, sent as binary WebSocket messages, and its events (DTMF among
+them) come as JSON text. There is no stream to read first, so `New` takes the
+`Config` alone, and the runner does not detect it: accept the socket and build
+the serializer yourself. Set `Config.Audio` when the connector is set up for
+another rate, 8000 or 24000 Hz:
+
+```go
+ser := vonage.New(vonage.Config{})
+t := wsserver.NewTransport(conn, ser, params)
+```
+
+On an interruption it sends the connector `{"action":"clear"}` so playback
+stops at once. It has no call to hang up when the pipeline ends.
 
 One serializer serves **one session**: build it per call, not once at startup;
 it is not safe to share.
