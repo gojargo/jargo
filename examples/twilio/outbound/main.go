@@ -266,8 +266,10 @@ func handleStream(w http.ResponseWriter, r *http.Request, v *viper.Viper) {
 
 // runBot builds and runs the STT -> LLM -> TTS pipeline for one call. The LLM
 // carries a record_info tool; when it has gathered every field it calls the
-// tool, which logs the result and arms the hang-up. Turn detection is left to
-// the STT's endpointing, so no VAD/ONNX runtime is required to run this example.
+// tool, which logs the result and arms the hang-up. The user aggregator takes
+// the turns: its default strategies start a turn on the Silero VAD it runs, at
+// the 8 kHz the pipeline runs at, and end it with the Smart Turn v3 model. Both
+// need the ONNX runtime (set JARGO_ONNXRUNTIME_LIB).
 func runBot(t *wsserver.Transport, v *viper.Viper) {
 	stt := deepgram.NewSTT(deepgram.Config{
 		APIKey:   v.GetString("deepgram.api_key"),

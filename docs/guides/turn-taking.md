@@ -47,14 +47,16 @@ fails to start with the reason.
 Turn-taking is a small subsystem, and most of it runs inside the user
 aggregator:
 
-- **Voice activity detection** runs on the incoming audio (resampled to 16 kHz
-  mono) and produces `VADUserStartedSpeakingFrame` / `VADUserStoppedSpeakingFrame`
+- **Voice activity detection** runs on the incoming audio, at the pipeline's
+  input rate, and produces `VADUserStartedSpeakingFrame` / `VADUserStoppedSpeakingFrame`
   plus a periodic `UserSpeakingFrame`. The aggregator runs it: with no analyzer
   given, a Silero VAD runs while the active strategies need one, as the defaults
   do, and stops when a service recommends strategies that don't (a realtime LLM,
   or an STT service with its own turn detection). `aggregators.WithVAD` gives it
   an analyzer of your own, which always runs. Silero supports 8000 and 16000 Hz
-  input; at other rates no default analyzer runs.
+  input, so run the pipeline input at one of them: at other rates no default
+  analyzer runs, and one given with `WithVAD` (or a `vadproc.Processor`) fails
+  setup. The input transport resamples to the pipeline rate.
 - **The user aggregator** runs a user turn controller over those VAD frames and
   the transcripts. Its pluggable **start** and **stop** strategies decide the
   turn: `UserStartedSpeakingFrame` + `InterruptionFrame` open it (the
