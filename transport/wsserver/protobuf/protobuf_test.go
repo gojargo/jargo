@@ -3,7 +3,6 @@ package protobuf_test
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"testing"
 
 	"github.com/gojargo/jargo/frames"
@@ -148,15 +147,14 @@ func TestUnsentFramesProduceNothing(t *testing.T) {
 	}
 }
 
-// TestDeserializeRejectsAFrameItCannotRead checks a payload carrying none of the
-// five frames is reported rather than turned into one. An empty payload is the
-// case that matters: it decodes cleanly as a message with nothing set, which is
-// what a client speaking a format this one does not know would send.
-func TestDeserializeRejectsAFrameItCannotRead(t *testing.T) {
+// TestAnEmptyPayloadDecodesToNothing checks a payload carrying none of the
+// five frames is not turned into one. An empty payload is the case that
+// matters: it decodes cleanly as a message with nothing set, which is what a
+// client speaking a format this one does not know would send.
+func TestAnEmptyPayloadDecodesToNothing(t *testing.T) {
 	t.Parallel()
-	s := protobuf.New()
-	if _, err := s.Deserialize([]byte{}); !errors.Is(err, protobuf.ErrUnknownFrame) {
-		t.Errorf("Deserialize(empty) = %v, want %v", err, protobuf.ErrUnknownFrame)
+	if f, err := protobuf.New().Deserialize([]byte{}); f != nil || err != nil {
+		t.Errorf("Deserialize(empty) = %v, %v; want nothing", f, err)
 	}
 }
 
@@ -168,9 +166,8 @@ func TestMalformedMessageDoesNotPreventNextFrame(t *testing.T) {
 	t.Parallel()
 	s := protobuf.New()
 	for _, data := range [][]byte{{0x80}, {0x0a, 0x05, 'x'}, {0x00}} {
-		f, err := s.Deserialize(data)
-		if err == nil || f != nil {
-			t.Errorf("Deserialize(%x) = %v, %v; want an error and no frame", data, f, err)
+		if f, err := s.Deserialize(data); f != nil || err != nil {
+			t.Errorf("Deserialize(%x) = %v, %v; want nothing", data, f, err)
 		}
 
 		got := roundtrip(t, s, frames.NewTextFrame("Still connected"))

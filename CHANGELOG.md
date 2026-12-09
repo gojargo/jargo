@@ -70,6 +70,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Breaking: `wsclient.Callbacks.OnMessage` takes a `wsserver.Message`**
   instead of the message's bytes, so the callback knows whether the message
   came as text or as binary. Read the bytes from its `Data`.
+- **Breaking: the protobuf serializer skips a message it cannot read**
+  instead of returning an error. A message that does not decode, or carries
+  none of the frames the format defines, is logged at error level and yields
+  no frame, so the messages after it are still read. `protobuf.ErrUnknownFrame`
+  is removed.
 
 ### Fixed
 

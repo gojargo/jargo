@@ -15,8 +15,7 @@ package protobuf
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
+	"log/slog"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
@@ -27,10 +26,6 @@ import (
 
 // Serializer implements wsserver.Serializer.
 var _ wsserver.Serializer = (*Serializer)(nil)
-
-// ErrUnknownFrame reports a wire message carrying none of the frames this
-// format defines.
-var ErrUnknownFrame = errors.New("protobuf: message carries no frame")
 
 // Serializer converts between pipeline frames and their protobuf encoding. It
 // holds no per-session state, so a single value may serve any session.
@@ -110,11 +105,14 @@ func audioProto(f frames.OutputAudioFrame) *framepb.AudioRawFrame {
 	return out
 }
 
-// Deserialize decodes an inbound wire message.
+// Deserialize decodes an inbound wire message. A message that does not decode,
+// or carries none of the frames this format defines, is logged and yields no
+// frame, so the messages after it are still read.
 func (*Serializer) Deserialize(data []byte) (frames.Frame, error) {
 	var in framepb.Frame
 	if err := proto.Unmarshal(data, &in); err != nil {
-		return nil, err
+		slog.Error("protobuf: unable to deserialize Protobuf frame", "err", err)
+		return nil, nil //nolint:nilnil // the message is skipped
 	}
 	switch f := in.GetFrame().(type) {
 	case *framepb.Frame_Text:
@@ -131,7 +129,8 @@ func (*Serializer) Deserialize(data []byte) (frames.Frame, error) {
 	case *framepb.Frame_Interruption:
 		return frames.NewInterruptionFrame(), nil
 	default:
-		return nil, fmt.Errorf("%w: %T", ErrUnknownFrame, f)
+		slog.Error("protobuf: unable to deserialize a valid frame")
+		return nil, nil //nolint:nilnil // the message is skipped
 	}
 }
 
