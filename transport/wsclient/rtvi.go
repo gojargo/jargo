@@ -140,12 +140,12 @@ func (r *RTVITransport) onConnected(ctx context.Context, conn *websocket.Conn) {
 
 // onMessage watches for bot-ready to complete the handshake, then dispatches
 // the message as usual.
-func (r *RTVITransport) onMessage(ctx context.Context, conn *websocket.Conn, message []byte) {
+func (r *RTVITransport) onMessage(ctx context.Context, conn *websocket.Conn, message wsserver.Message) {
 	r.mu.Lock()
-	ready := !r.botReady && isBotReady(message)
+	ready := !r.botReady && isBotReady(message.Data)
 	if ready {
 		r.botReady = true
-		r.botCapabilities = botCapabilities(message)
+		r.botCapabilities = botCapabilities(message.Data)
 	}
 	r.mu.Unlock()
 	if ready {

@@ -79,8 +79,9 @@ type Callbacks struct {
 	// OnDisconnected is called when the connection is closed by the server or
 	// lost.
 	OnDisconnected func(ctx context.Context, conn *websocket.Conn)
-	// OnMessage is called for each message received on the connection.
-	OnMessage func(ctx context.Context, conn *websocket.Conn, message []byte)
+	// OnMessage is called for each message received on the connection, with
+	// whether it came as text or as binary.
+	OnMessage func(ctx context.Context, conn *websocket.Conn, message wsserver.Message)
 }
 
 // connState is where a Session's connection is in its life.
@@ -309,10 +310,11 @@ func (s *Session) IsClosing() bool {
 func (s *Session) clientTaskHandler(ctx context.Context, conn *websocket.Conn) {
 	for {
 		var (
-			message []byte
-			err     error
+			typ  websocket.MessageType
+			data []byte
+			err  error
 		)
-		tasks.Await(func() { _, message, err = conn.Read(ctx) })
+		tasks.Await(func() { typ, data, err = conn.Read(ctx) })
 		if err != nil {
 			s.mu.Lock()
 			stopping := s.stopping
@@ -331,7 +333,7 @@ func (s *Session) clientTaskHandler(ctx context.Context, conn *websocket.Conn) {
 			break
 		}
 		if s.callbacks.OnMessage != nil {
-			s.callbacks.OnMessage(ctx, conn, message)
+			s.callbacks.OnMessage(ctx, conn, wsserver.Message{Data: data, Binary: typ == websocket.MessageBinary})
 		}
 	}
 	if s.callbacks.OnDisconnected != nil {
@@ -409,11 +411,11 @@ func (in *InputTransport) StopReading(ctx context.Context) error {
 
 // onMessage deserializes a message received on the connection and pushes its
 // frame.
-func (in *InputTransport) onMessage(ctx context.Context, _ *websocket.Conn, message []byte) {
+func (in *InputTransport) onMessage(ctx context.Context, _ *websocket.Conn, message wsserver.Message) {
 	if in.params.Serializer == nil {
 		return
 	}
-	f, err := in.params.Serializer.Deserialize(message)
+	f, err := wsserver.DeserializeMessage(in.params.Serializer, message)
 	if err != nil {
 		slog.Warn("wsclient: deserialize", "err", err)
 		return
@@ -599,7 +601,7 @@ func (out *OutputTransport) writeAudioSleep(ctx context.Context) {
 type connectionHandler interface {
 	onConnected(ctx context.Context, conn *websocket.Conn)
 	onDisconnected(ctx context.Context, conn *websocket.Conn)
-	onMessage(ctx context.Context, conn *websocket.Conn, message []byte)
+	onMessage(ctx context.Context, conn *websocket.Conn, message wsserver.Message)
 }
 
 // Transport is a WebSocket client transport for bidirectional communication:
@@ -635,7 +637,7 @@ func newTransport(name, uri string, params Params) *Transport {
 	callbacks := Callbacks{
 		OnConnected:    func(ctx context.Context, conn *websocket.Conn) { t.self.onConnected(ctx, conn) },
 		OnDisconnected: func(ctx context.Context, conn *websocket.Conn) { t.self.onDisconnected(ctx, conn) },
-		OnMessage: func(ctx context.Context, conn *websocket.Conn, message []byte) {
+		OnMessage: func(ctx context.Context, conn *websocket.Conn, message wsserver.Message) {
 			t.self.onMessage(ctx, conn, message)
 		},
 	}
@@ -710,7 +712,7 @@ func (t *Transport) onDisconnected(ctx context.Context, conn *websocket.Conn) {
 	t.events.Call(ctx, EventDisconnected, t.self, conn)
 }
 
-func (t *Transport) onMessage(ctx context.Context, conn *websocket.Conn, message []byte) {
+func (t *Transport) onMessage(ctx context.Context, conn *websocket.Conn, message wsserver.Message) {
 	t.mu.Lock()
 	in := t.input
 	t.mu.Unlock()

@@ -191,3 +191,34 @@ func TestARefusedUpgradeIsAHandshakeError(t *testing.T) {
 		t.Errorf("refused with %d %q, want 403 and the body", refused.StatusCode, refused.Body)
 	}
 }
+
+// TestAMessageArrivesWithItsFraming checks a message received is handed on
+// with whether it came as text or as binary, which a serializer can tell its
+// messages apart by.
+func TestAMessageArrivesWithItsFraming(t *testing.T) {
+	srv := newTestServer(t, func(ctx context.Context, conn *websocket.Conn, _ []byte) {
+		_ = conn.Write(ctx, websocket.MessageBinary, []byte("audio"))
+		_ = conn.Write(ctx, websocket.MessageText, []byte("event"))
+	})
+	got := make(chan wsserver.Message, 2)
+	session := NewSession(srv.url, Params{}, Callbacks{
+		OnMessage: func(_ context.Context, _ *websocket.Conn, m wsserver.Message) { got <- m },
+	}, "Test")
+	if err := session.Connect(t.Context()); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Disconnect(context.Background()) })
+
+	session.Send(t.Context(), wsserver.Message{Data: []byte("hello")})
+
+	for _, want := range []wsserver.Message{{Data: []byte("audio"), Binary: true}, {Data: []byte("event")}} {
+		select {
+		case m := <-got:
+			if string(m.Data) != string(want.Data) || m.Binary != want.Binary {
+				t.Errorf("received %q binary=%v, want %q binary=%v", m.Data, m.Binary, want.Data, want.Binary)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for %q", want.Data)
+		}
+	}
+}

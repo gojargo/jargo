@@ -498,6 +498,44 @@ func TestPendingMessagesAreReadFirst(t *testing.T) {
 	})
 }
 
+// framingSerializer is a testSerializer that is told how each inbound message
+// was framed, and says so in the transcription it makes of it.
+type framingSerializer struct {
+	*testSerializer
+}
+
+func (s framingSerializer) DeserializeMessage(m wsserver.Message) (frames.Frame, error) {
+	framing := "text"
+	if m.Binary {
+		framing = "binary"
+	}
+	return frames.NewTranscriptionFrame(framing+":"+string(m.Data), "caller", ""), nil
+}
+
+// TestASerializerIsToldHowAMessageWasFramed checks a serializer implementing
+// MessageDeserializer is handed each inbound message with whether it came as
+// text or as binary, for a wire that tells its messages apart that way.
+func TestASerializerIsToldHowAMessageWasFramed(t *testing.T) {
+	t.Parallel()
+	c := dial(t, framingSerializer{&testSerializer{}}, params())
+	defer c.shutdown(t)
+
+	if err := c.client.Write(t.Context(), websocket.MessageBinary, []byte("audio")); err != nil {
+		t.Fatalf("client write: %v", err)
+	}
+	c.sendRaw(t, []byte("event"))
+
+	c.waitFor(t, "both messages with their framing", func(fs []frames.Frame) bool {
+		var got []string
+		for _, f := range fs {
+			if tf, ok := f.(*frames.TranscriptionFrame); ok {
+				got = append(got, tf.Text)
+			}
+		}
+		return strings.Join(got, ",") == "binary:audio,text:event"
+	})
+}
+
 // TestInboundNonAudioFrames checks messages that deserialize to something other
 // than audio still reach the pipeline.
 func TestInboundNonAudioFrames(t *testing.T) {

@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/pipeline/capabilities"
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/transport/wsclient/rtviclient"
+	"github.com/gojargo/jargo/transport/wsserver"
 )
 
 // The RTVI-specific parts added on top of the WebSocket client transport: the
@@ -163,7 +164,7 @@ func TestBotReadyFlagSetOnMessage(t *testing.T) {
 		t.Fatal("bot ready before bot-ready")
 	}
 
-	tr.onMessage(t.Context(), nil, botReadyMessage(t, map[string]any{"version": "2.0.0"}))
+	tr.onMessage(t.Context(), nil, wsserver.Message{Data: botReadyMessage(t, map[string]any{"version": "2.0.0"})})
 
 	if !tr.BotReady() {
 		t.Error("bot not ready after bot-ready")

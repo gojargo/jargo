@@ -27,6 +27,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `VADStart`, `TurnAnalyzerStop` and `SpeechTimeoutStop`), and
   `turns.UserTurnStrategies.RequiresVAD` for a whole set.
 - `controller.Controller.Analyzer` returns the detector a VAD controller runs.
+- **A serializer can tell a text message from a binary one.** A
+  `wsserver.Serializer` that also implements `wsserver.MessageDeserializer` is
+  handed each inbound message as a `wsserver.Message`, whose `Binary` says how
+  the WebSocket framed it, for a wire that sends its audio as binary and its
+  events as JSON text. The server and client WebSocket transports call
+  `wsserver.DeserializeMessage`, which uses it when the serializer has it and
+  `Deserialize` otherwise.
 
 ### Changed
 
@@ -60,6 +67,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   serializer resets the resampler of its outgoing audio on an interruption, so
   `ResamplerClearAfter` has no replacement, and the resamplers never clear on
   their own. Setting either logs a deprecation warning.
+- **Breaking: `wsclient.Callbacks.OnMessage` takes a `wsserver.Message`**
+  instead of the message's bytes, so the callback knows whether the message
+  came as text or as binary. Read the bytes from its `Data`.
 
 ### Fixed
 

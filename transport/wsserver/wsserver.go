@@ -55,7 +55,9 @@ type Serializer interface {
 	// asking BaseSerializer.ShouldIgnoreFrame whether they belong on it.
 	Serialize(f frames.Frame) (Message, error)
 	// Deserialize converts an inbound wire message to a frame, or (nil, nil) for
-	// messages that carry no frame (handshake, marks, stop).
+	// messages that carry no frame (handshake, marks, stop). A serializer that
+	// needs to know whether the message came as text or as binary implements
+	// MessageDeserializer as well.
 	Deserialize(data []byte) (frames.Frame, error)
 }
 
@@ -204,9 +206,9 @@ func AcceptConn(w http.ResponseWriter, r *http.Request, params Params) (*websock
 // NewTransport builds a Transport on a WebSocket that has already been
 // accepted, using ser for the wire format.
 //
-// pending are messages already read off the socket, oldest first: a server that
-// reads the first messages to tell which provider is calling hands them over
-// here, and the transport deserializes them before anything else it reads. A
+// pending are messages already read off the socket, oldest first, as text
+// messages: a server that reads the first messages to tell which provider is
+// calling hands them over here, and the transport deserializes them before anything else it reads. A
 // provider's opening messages carry what its serializer learns the call from,
 // such as the stream to address audio to, so they must not be lost.
 func NewTransport(c *websocket.Conn, ser Serializer, params Params, pending ...[]byte) *Transport {
@@ -317,22 +319,25 @@ type Session struct {
 	closeTimeout time.Duration
 }
 
-// read returns the next message, waiting for it off the loop.
-func (s *Session) read(ctx context.Context) ([]byte, error) {
+// read returns the next message, waiting for it off the loop. A message handed
+// over as already read is a text message, which is how a server reads the
+// opening messages it tells the provider from.
+func (s *Session) read(ctx context.Context) (Message, error) {
 	s.mu.Lock()
 	if len(s.pending) > 0 {
 		data := s.pending[0]
 		s.pending = s.pending[1:]
 		s.mu.Unlock()
-		return data, nil
+		return Message{Data: data}, nil
 	}
 	s.mu.Unlock()
 	var (
+		typ  websocket.MessageType
 		data []byte
 		err  error
 	)
-	tasks.Await(func() { _, data, err = s.conn.Read(ctx) })
-	return data, err
+	tasks.Await(func() { typ, data, err = s.conn.Read(ctx) })
+	return Message{Data: data, Binary: typ == websocket.MessageBinary}, err
 }
 
 // write sends one message. The WebSocket library closes the whole connection
@@ -646,7 +651,7 @@ func (in *InputTransport) stopped() bool {
 func (in *InputTransport) receiveMessages(ctx context.Context) {
 	defer in.reportPeerGone(ctx)
 	for {
-		data, err := in.sess.read(ctx)
+		msg, err := in.sess.read(ctx)
 		if err != nil {
 			return // socket closed or context canceled
 		}
@@ -655,7 +660,7 @@ func (in *InputTransport) receiveMessages(ctx context.Context) {
 			// Whatever arrives now belongs to a call that is already over.
 			return
 		}
-		f, err := in.ser.Deserialize(data)
+		f, err := DeserializeMessage(in.ser, msg)
 		if err != nil {
 			slog.Warn("wsserver: deserialize", "err", err)
 			continue

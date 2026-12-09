@@ -18,8 +18,8 @@ const HangUpTimeout = 5 * time.Minute
 // reads to log alongside the status.
 const HangUpErrorBodyLimit = 64 << 10
 
-// Message is one wire message a Serializer produced, and how the WebSocket
-// frames it.
+// Message is one wire message, and how the WebSocket frames it: one a
+// Serializer produced, or one the transport received.
 //
 // Which framing to use is the serializer's to decide rather than the
 // transport's, because one wire can carry both: a provider that takes raw PCM
@@ -30,6 +30,31 @@ type Message struct {
 	Data []byte
 	// Binary frames the message as binary rather than text.
 	Binary bool
+}
+
+// MessageDeserializer is implemented by a Serializer that needs to know how the
+// WebSocket framed an inbound message, for a wire that tells its messages apart
+// that way: one that sends its audio as binary and its events as JSON text. The
+// transport then hands it the whole Message instead of calling Deserialize.
+//
+// It is optional, and separate from Serializer, so that a serializer whose
+// messages say what they are does not have to implement it.
+type MessageDeserializer interface {
+	// DeserializeMessage converts an inbound wire message to a frame, or
+	// (nil, nil) for a message that carries no frame. See
+	// Serializer.Deserialize.
+	DeserializeMessage(m Message) (frames.Frame, error)
+}
+
+// DeserializeMessage converts an inbound wire message to a frame with s: with
+// DeserializeMessage when s implements MessageDeserializer, and with
+// Deserialize on the message's data otherwise. A transport calls it for every
+// message it receives.
+func DeserializeMessage(s Serializer, m Message) (frames.Frame, error) {
+	if md, ok := s.(MessageDeserializer); ok {
+		return md.DeserializeMessage(m)
+	}
+	return s.Deserialize(m.Data)
 }
 
 // Empty reports that there is nothing to write.
