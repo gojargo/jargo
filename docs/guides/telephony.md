@@ -46,6 +46,7 @@ The runner's `CreateTransport` does all of this for a bot it runs.
 | Exotel Media Streaming | `transport/wsserver/exotel` |
 | Vonage Audio Connector | `transport/wsserver/vonage` |
 | jambonz `listen` verb | `transport/wsserver/jambonz` |
+| Genesys Cloud AudioHook | `transport/wsserver/genesys` |
 
 Each provider's `New` takes the stream it serves, read from the provider's
 "start" message, and a `Config`; those that can hang the call up (Twilio, Telnyx
@@ -97,6 +98,34 @@ the preamble does not state: set it to the verb's `sampleRate`, or set
 true as well, or jambonz ignores the audio sent back. On an interruption the
 serializer sends `{"type":"killAudio"}`.
 
+Genesys Cloud streams a call over its AudioHook protocol: PCMU audio in binary
+messages, 8 kHz both ways by default, and JSON control messages as text. The
+serializer answers the protocol itself. Genesys opens the session with `open`,
+pings it and closes it, and the replies (`opened`, `pong`, `closed`) travel down
+the pipeline as urgent messages and go out through the output. Audio flows only
+while the session is open and not paused. `New` takes the `Config` alone, and
+the runner does not detect it:
+
+```go
+ser, err := genesys.New(genesys.Config{SupportedLanguages: []string{"en-US", "es-ES"}})
+if err != nil {
+    return
+}
+params.AudioOut10msChunks = 20 // 200 ms messages: Genesys limits the message rate
+t := wsserver.NewTransport(conn, ser, params)
+```
+
+The caller's details and the Architect flow's input variables are read from
+`open` (`Participant`, `InputVariables`, `ConversationID`), and
+`SetOutputVariables` hands variables back in the `closed` reply and the
+`disconnect` message. Each control message raises an event carrying it
+(`genesys.EventOpen`, `EventClose`, `EventPaused`, `EventDTMF` and the rest) on
+`ser.Events()`. An interruption sends a `barge_in` event, the end of the
+pipeline sends `disconnect`, and application messages go out only when they are
+AudioHook messages, maps with a `version` key, such as
+`ser.CreateResumeRequest()` sent in an `OutputTransportMessageUrgentFrame` to
+start a session opened with `Config.StartPaused`.
+
 One serializer serves **one session**: build it per call, not once at startup;
 it is not safe to share.
 
@@ -125,6 +154,10 @@ The jambonz serializer ends the call without credentials: it sends
 `{"type":"disconnect"}` once, which ends the `listen` verb, and jambonz then
 runs the verb's `actionHook` or hangs up. Set `Config.DisconnectOnEnd` to
 `false` to leave the verb running.
+
+The Genesys serializer ends the session with a `disconnect` message (reason
+`completed`, action `transfer`, and the variables `SetOutputVariables` set),
+which hands the call back to the Architect flow. It needs no credentials either.
 
 Twilio calls carried on a regional edge are ended there, not at the global host.
 Name both halves, which is what Twilio's `api.{edge}.{region}.twilio.com` host

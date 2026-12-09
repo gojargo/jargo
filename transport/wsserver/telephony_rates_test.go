@@ -9,6 +9,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/exotel"
+	"github.com/gojargo/jargo/transport/wsserver/genesys"
 	"github.com/gojargo/jargo/transport/wsserver/plivo"
 	"github.com/gojargo/jargo/transport/wsserver/telnyx"
 	"github.com/gojargo/jargo/transport/wsserver/twilio"
@@ -50,6 +51,11 @@ func providers() []provider {
 		}, 8000},
 		{"exotel", func(a wsserver.AudioConfig) wireRates {
 			return exotel.New("stream-1", exotel.Config{Audio: a})
+		}, 8000},
+		{"genesys", func(a wsserver.AudioConfig) wireRates {
+			// The default channel layout and format are always accepted.
+			s, _ := genesys.New(genesys.Config{Audio: a})
+			return s
 		}, 8000},
 		{"vonage", func(a wsserver.AudioConfig) wireRates {
 			return vonage.New(vonage.Config{Audio: a})

@@ -56,6 +56,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   other than RTVI go out as JSON text.
 - `wsserver.Codec.FillWireRate` sets the wire rate of each direction that has
   none, for a provider that states its rate on the connection.
+- **Genesys AudioHook serializer** (`transport/wsserver/genesys`) for Genesys
+  Cloud. Audio is PCMU in binary messages, 8 kHz both ways by default
+  (`Config.Audio` names other rates), converted to and from the pipeline's
+  rate; from a stereo session only the external channel is kept. The
+  serializer answers `open`, `ping` and `close` itself, returning `opened`,
+  `pong` and `closed` from `Deserialize` as urgent messages that the output
+  sends back, each in the protocol's envelope (sequence numbers, session id,
+  position). Audio is dropped both ways until the session opens, while Genesys
+  has paused it, and after it closes. A `dtmf` message yields the keypress, and
+  each control message raises its event (`EventOpen`, `EventClose`,
+  `EventPing`, `EventPaused`, `EventResumed`, `EventUpdate`, `EventError`,
+  `EventDTMF`, and `EventPause`, deprecated in favour of `EventPaused`). The
+  open message's participant, input variables and conversation id are kept,
+  and `SetOutputVariables` sends variables back in `closed` and `disconnect`.
+  An interruption sends a `barge_in` event, the end of the pipeline sends
+  `disconnect`, and application messages go out only when they are AudioHook
+  messages (maps with a `version` key), which the `Create*` methods build.
 
 ### Changed
 

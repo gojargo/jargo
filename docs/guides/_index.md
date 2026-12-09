@@ -15,8 +15,8 @@ Task-oriented pages for the subsystems around the core engine.
 - **[Audio](audio.md)**: codecs, sample rates, noise reduction, background
   mixing, recording.
 - **[Telephony](telephony.md)**: phone calls over Twilio, Telnyx, Plivo,
-  Exotel, the Vonage Audio Connector and jambonz, plus DTMF and the idle
-  watchdog.
+  Exotel, the Vonage Audio Connector, jambonz and Genesys AudioHook, plus DTMF
+  and the idle watchdog.
 - **[RTVI](rtvi.md)**: the event protocol that gives a client live transcriptions
   and speaking state.
 - **[Observability](observability.md)**: observers, metrics and tracing, and which
