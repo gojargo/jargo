@@ -204,16 +204,12 @@ func AcceptConn(w http.ResponseWriter, r *http.Request, params Params) (*websock
 }
 
 // NewTransport builds a Transport on a WebSocket that has already been
-// accepted, using ser for the wire format.
-//
-// pending are messages already read off the socket, oldest first, as text
-// messages: a server that reads the first messages to tell which provider is
-// calling hands them over here, and the transport deserializes them before anything else it reads. A
-// provider's opening messages carry what its serializer learns the call from,
-// such as the stream to address audio to, so they must not be lost.
-func NewTransport(c *websocket.Conn, ser Serializer, params Params, pending ...[]byte) *Transport {
+// accepted, using ser for the wire format. Messages a server read off the
+// socket before, such as a provider's opening messages it told the provider
+// from, are not handed to the transport.
+func NewTransport(c *websocket.Conn, ser Serializer, params Params) *Transport {
 	c.SetReadLimit(readLimit)
-	sess := &Session{conn: c, done: make(chan struct{}), pending: pending, closeTimeout: defaultCloseTimeout}
+	sess := &Session{conn: c, done: make(chan struct{}), closeTimeout: defaultCloseTimeout}
 	if params.CloseTimeout != nil {
 		sess.closeTimeout = *params.CloseTimeout
 	}
@@ -304,9 +300,6 @@ type Session struct {
 	done     chan struct{}
 
 	mu sync.Mutex
-	// pending are messages read off the socket before the transport was built,
-	// delivered ahead of anything read from it.
-	pending [][]byte
 	// holds counts the sides of the transport still using the connection.
 	holds int
 	// stopRead ends the receive task, registered by the input once it starts
@@ -319,18 +312,8 @@ type Session struct {
 	closeTimeout time.Duration
 }
 
-// read returns the next message, waiting for it off the loop. A message handed
-// over as already read is a text message, which is how a server reads the
-// opening messages it tells the provider from.
+// read returns the next message, waiting for it off the loop.
 func (s *Session) read(ctx context.Context) (Message, error) {
-	s.mu.Lock()
-	if len(s.pending) > 0 {
-		data := s.pending[0]
-		s.pending = s.pending[1:]
-		s.mu.Unlock()
-		return Message{Data: data}, nil
-	}
-	s.mu.Unlock()
 	var (
 		typ  websocket.MessageType
 		data []byte

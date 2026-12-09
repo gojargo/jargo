@@ -157,8 +157,7 @@ func TestParseIsIdempotent(t *testing.T) {
 }
 
 // TestCreateTransportExposesCallData covers a telephony session: the provider
-// is detected, the bot's arguments carry it and the call data, and the
-// messages the parse read are handed to the transport.
+// is detected, and the bot's arguments carry it and the call data.
 func TestCreateTransportExposesCallData(t *testing.T) {
 	twilioEnv(t, map[string]string{"TWILIO_ACCOUNT_SID": "ACxxxx", "TWILIO_AUTH_TOKEN": "token"})
 	args := telephonySocket(t, `{"event":"connected"}`,
@@ -175,9 +174,6 @@ func TestCreateTransportExposesCallData(t *testing.T) {
 	if args.TransportType != "twilio" || args.CallData == nil || args.CallData.CallID != "CA9" ||
 		args.CallData.ToNumber != "+1666" {
 		t.Fatalf("arguments = %s %+v", args.TransportType, args.CallData)
-	}
-	if !args.consumedTaken || len(args.consumed) != 2 {
-		t.Fatalf("the transport was not handed the %d messages the parse read", len(args.consumed))
 	}
 }
 
@@ -341,11 +337,13 @@ func TestParseEvalConnectDetectedFromFirstMessage(t *testing.T) {
 // client-ready, which follows eval-connect and must reach the bot.
 func TestParseEvalConnectLeavesTheNextMessageUnread(t *testing.T) {
 	args := telephonySocket(t, evalws.ConnectMessage(evalws.ConnectionFlags{}), `{"type":"client-ready"}`)
-	if _, _, err := ParseTelephonyWebSocket(context.Background(), args); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, _, err := ParseTelephonyWebSocket(ctx, args); err != nil {
 		t.Fatal(err)
 	}
-	if len(args.consumed) != 1 {
-		t.Fatalf("the parse read %d messages, want only the eval-connect", len(args.consumed))
+	if _, next, err := args.WebSocket.Read(ctx); err != nil || string(next) != `{"type":"client-ready"}` {
+		t.Fatalf("next message = %s, %v; want the client-ready", next, err)
 	}
 }
 

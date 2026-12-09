@@ -99,13 +99,11 @@ type WebSocketRunnerArguments struct {
 	TransportType string
 
 	// The handshake is parsed once, since the messages it reads are gone from
-	// the socket afterwards. consumed keeps them for the transport.
-	parseOnce     sync.Once
-	parsedType    string
-	parsedData    *CallData
-	parseErr      error
-	consumed      [][]byte
-	consumedTaken bool
+	// the socket afterwards.
+	parseOnce  sync.Once
+	parsedType string
+	parsedData *CallData
+	parseErr   error
 }
 
 // LiveKitRunnerArguments is a session in a LiveKit room the bot joins.

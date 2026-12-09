@@ -160,6 +160,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **The Twilio, Telnyx, Plivo and Exotel serializers send any audio frame they
   are handed**, input audio included, where they sent output audio only. The
   server transport hands them output audio, so a pipeline sees no difference.
+- **Breaking: the runner no longer hands a transport the messages it read to
+  tell the provider.** `wsserver.NewTransport` and `evalws.NewTransport` no
+  longer take messages already read off the socket: a transport reads from
+  the message after those its server read before building it. The telephony
+  serializers are built from the call data the handshake carried, and the
+  eval transport from the flags its eval-connect message carried, so neither
+  needs those messages again.
 
 ### Fixed
 
