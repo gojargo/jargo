@@ -188,9 +188,10 @@ func TestSetupTakesThePipelineRate(t *testing.T) {
 			t.Errorf("wire rate = %d, want %d", got, wireRate)
 		}
 	}
-	s := ready(t, Config{Audio: wsserver.AudioConfig{SampleRate: 24000}}, 16000)
-	if got := s.codec.SampleRate(); got != 24000 {
-		t.Errorf("pipeline rate = %d, want the configured 24000", got)
+	deprecated := wsserver.AudioConfig{SampleRate: 24000} //nolint:staticcheck // pins the deprecated field
+	s := ready(t, Config{Audio: deprecated}, 16000)
+	if got := s.codec.SampleRate(); got != 16000 {
+		t.Errorf("pipeline rate = %d, want the pipeline's 16000: SampleRate has no effect", got)
 	}
 }
 

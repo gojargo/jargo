@@ -137,21 +137,17 @@ audibly worse than converting once on the way in and once on the way out, so
 16 kHz is the better default. Ask the TTS provider for the pipeline rate
 directly, so its audio is not synthesized at 24 kHz and downsampled twice.
 
-Two knobs on `wsserver.AudioConfig` cover the rest:
+A provider stream configured at another rate than 8 kHz names its rates on
+`wsserver.AudioConfig`, one for each direction:
 
 ```go
-ser := twilio.New(twilio.Config{
+ser := plivo.New(plivo.Config{
     Audio: wsserver.AudioConfig{
-        SampleRate:          24000, // override the pipeline rate for this leg
-        ResamplerClearAfter: -1,    // never clear the resampler history
+        AudioInSampleRate:  16000, // the rate of the audio the provider sends
+        AudioOutSampleRate: 16000, // the rate of the audio sent to the provider
     },
 })
 ```
-
-A stream resampler that has sat idle starts the next chunk fresh, so the tail of
-one utterance is not filtered into the start of the next. Providers whose chunks
-arrive at irregular intervals want that off, since those gaps are gaps in
-delivery rather than gaps in the audio.
 
 ## The pipeline
 

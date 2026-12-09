@@ -54,6 +54,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   carries, with no fallback to the wire rate when it carries none; the
   resamplers are built on the first audio, and a rate they cannot convert
   fails the `Decode` or `Encode` that needed it.
+- **Breaking: `wsserver.AudioConfig.SampleRate` and `ResamplerClearAfter`
+  have no effect.** Incoming audio is always converted to the pipeline's input
+  rate: set `pipeline.Params.AudioInSampleRate` instead of `SampleRate`. The
+  serializer resets the resampler of its outgoing audio on an interruption, so
+  `ResamplerClearAfter` has no replacement, and the resamplers never clear on
+  their own. Setting either logs a deprecation warning.
 
 ### Fixed
 
@@ -67,6 +73,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   sent at its own rate.** When the `Codec` cannot build the resampler for it,
   `Encode` returns the error, where it used to log it and encode the audio
   unconverted.
+
+### Deprecated
+
+- `wsserver.AudioConfig.WireSampleRate`. Use `AudioInSampleRate` and
+  `AudioOutSampleRate` instead; `WireSampleRate` still sets whichever of them is
+  not given, and logs a deprecation warning. `AudioConfig.SampleRate` and
+  `ResamplerClearAfter` are deprecated too, and no longer do anything.
 
 ## [1.6.0] - 2026-12-07
 

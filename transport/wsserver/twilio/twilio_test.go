@@ -90,14 +90,14 @@ func TestSetupTakesThePipelineRate(t *testing.T) {
 	}
 }
 
-// TestSetupOverridesThePipelineRate checks an explicit rate wins over the one
-// the StartFrame carries, for a pipeline whose transport rate is not the rate
-// this leg should convert to.
-func TestSetupOverridesThePipelineRate(t *testing.T) {
+// TestSampleRateHasNoEffect checks the deprecated SampleRate leaves incoming
+// audio converted to the rate the pipeline runs at.
+func TestSampleRateHasNoEffect(t *testing.T) {
 	t.Parallel()
-	s := ready(t, Config{Audio: wsserver.AudioConfig{SampleRate: 24000}}, 16000)
-	if got := s.codec.SampleRate(); got != 24000 {
-		t.Errorf("pipeline rate = %d, want the configured 24000", got)
+	deprecated := wsserver.AudioConfig{SampleRate: 24000} //nolint:staticcheck // pins the deprecated field
+	s := ready(t, Config{Audio: deprecated}, 16000)
+	if got := s.codec.SampleRate(); got != 16000 {
+		t.Errorf("pipeline rate = %d, want the pipeline's 16000: SampleRate has no effect", got)
 	}
 }
 

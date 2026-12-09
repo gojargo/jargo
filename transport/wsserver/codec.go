@@ -3,6 +3,7 @@ package wsserver
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/gojargo/jargo/audio"
@@ -50,16 +51,18 @@ type AudioConfig struct {
 	// WireSampleRate is the rate the provider streams at, both ways. It sets
 	// AudioInSampleRate and AudioOutSampleRate, and a rate given for either of
 	// them wins over it.
+	//
+	// Deprecated: Use AudioInSampleRate and AudioOutSampleRate instead.
 	WireSampleRate int
-	// SampleRate overrides the pipeline rate the audio is converted to and from;
-	// 0 uses the rate the StartFrame carries, which is what a pipeline should
-	// normally decide.
+	// SampleRate has no effect: incoming audio is converted to the pipeline's
+	// input rate.
+	//
+	// Deprecated: Use pipeline.Params.AudioInSampleRate instead.
 	SampleRate int
-	// ResamplerClearAfter is how long the resamplers may sit idle before they
-	// treat the next chunk as a fresh signal rather than the continuation of the
-	// last one. Zero, the default, and a negative value never clear, which is
-	// what a provider whose chunks arrive at irregular intervals wants, since
-	// those gaps are gaps in delivery rather than gaps in the audio.
+	// ResamplerClearAfter has no effect: the serializer resets the resampler of
+	// its outgoing audio on an interruption.
+	//
+	// Deprecated: No replacement.
 	ResamplerClearAfter time.Duration
 }
 
@@ -78,8 +81,6 @@ type AudioConfig struct {
 // has already been paced by the output transport, and the stream resampler
 // keeps that pace.
 type Codec struct {
-	cfg AudioConfig
-
 	// audioInRate and audioOutRate are the wire's rates in each direction,
 	// zero for a wire that carries the rate with the audio.
 	audioInRate  int
@@ -102,9 +103,13 @@ type Codec struct {
 // at, which fills whichever of cfg's two wire rates is left at zero; zero
 // leaves such a direction unconverted, for a wire format that carries the rate
 // with the audio. Setup must be called before it converts anything.
+//
+// It logs a deprecation warning for each deprecated field cfg sets.
 func NewCodec(cfg AudioConfig, wireRate int) *Codec {
 	in, out := cfg.AudioInSampleRate, cfg.AudioOutSampleRate
 	if cfg.WireSampleRate > 0 {
+		slog.Warn("wsserver: AudioConfig.WireSampleRate is deprecated and will be removed. " +
+			"Use AudioInSampleRate and AudioOutSampleRate instead.")
 		if in <= 0 {
 			in = cfg.WireSampleRate
 		}
@@ -112,29 +117,27 @@ func NewCodec(cfg AudioConfig, wireRate int) *Codec {
 			out = cfg.WireSampleRate
 		}
 	}
+	if cfg.SampleRate > 0 {
+		slog.Warn("wsserver: AudioConfig.SampleRate is deprecated and will be removed. " +
+			"Use pipeline.Params.AudioInSampleRate instead.")
+	}
+	if cfg.ResamplerClearAfter != 0 {
+		slog.Warn("wsserver: AudioConfig.ResamplerClearAfter is deprecated and will be removed. " +
+			"No replacement.")
+	}
 	if in <= 0 {
 		in = wireRate
 	}
 	if out <= 0 {
 		out = wireRate
 	}
-	return &Codec{cfg: cfg, audioInRate: max(in, 0), audioOutRate: max(out, 0)}
+	return &Codec{audioInRate: max(in, 0), audioOutRate: max(out, 0)}
 }
 
 // Setup takes the pipeline's input rate, which incoming audio is converted to.
 // A serializer calls it from its own Setup.
 func (c *Codec) Setup(s processor.Setup) {
-	c.sampleRate = c.cfg.SampleRate
-	if c.sampleRate <= 0 {
-		c.sampleRate = s.AudioInSampleRate
-	}
-}
-
-// newResampler builds one of the two stream resamplers.
-func (c *Codec) newResampler(from, to int) (*resample.Resampler, error) {
-	return resample.NewWithConfig(from, to, 1, resample.Config{
-		ClearAfter: c.cfg.ResamplerClearAfter,
-	})
+	c.sampleRate = s.AudioInSampleRate
 }
 
 // AudioInSampleRate is the sample rate of the audio received on the wire, or
@@ -205,7 +208,7 @@ func (c *Codec) inputResampler() (*resample.Resampler, error) {
 		return nil, nil //nolint:nilnil // no conversion to make
 	}
 	if c.in == nil {
-		r, err := c.newResampler(c.audioInRate, c.sampleRate)
+		r, err := resample.New(c.audioInRate, c.sampleRate, 1)
 		if err != nil {
 			return nil, err
 		}
@@ -235,7 +238,7 @@ func (c *Codec) outputResampler(frameRate int) (*resample.Resampler, error) {
 		return nil, nil //nolint:nilnil // no conversion to make
 	}
 	if c.out == nil {
-		r, err := c.newResampler(frameRate, c.audioOutRate)
+		r, err := resample.New(frameRate, c.audioOutRate, 1)
 		if err != nil {
 			return nil, err
 		}

@@ -1,7 +1,10 @@
 package wsserver_test
 
 import (
+	"log/slog"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport/wsserver"
@@ -89,5 +92,71 @@ func TestEncodeFailsWhenTheAudioCannotBeConverted(t *testing.T) {
 
 	if out, err := c.Encode(make([]byte, 320), 0, wsserver.EncodingULaw); err == nil {
 		t.Errorf("Encode at no rate = %d bytes, want an error rather than unconverted audio", len(out))
+	}
+}
+
+// deprecationsWhile runs build and returns the deprecation warnings it logged.
+//
+// It swaps the default logger, so a test calling it must not run in parallel.
+func deprecationsWhile(t *testing.T, build func()) string {
+	t.Helper()
+	var logs strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	defer slog.SetDefault(previous)
+	build()
+	return logs.String()
+}
+
+func TestTheProviderRateSetsBothWireRates(t *testing.T) {
+	for _, p := range providers() {
+		var s wireRates
+		logs := deprecationsWhile(t, func() { s = p.new(wsserver.AudioConfig{WireSampleRate: 16000}) })
+
+		if in, out := s.AudioInSampleRate(), s.AudioOutSampleRate(); in != 16000 || out != 16000 {
+			t.Errorf("%s: wire rates = %d in, %d out, want 16000", p.name, in, out)
+		}
+		if !strings.Contains(logs, "AudioConfig.WireSampleRate is deprecated") {
+			t.Errorf("%s: logged %q, want the deprecation warning", p.name, logs)
+		}
+	}
+}
+
+func TestAWireRateGivenAlongsideWins(t *testing.T) {
+	off := false
+	var s *twilio.Serializer
+	deprecationsWhile(t, func() {
+		s = twilio.New(twilio.Config{AutoHangUp: &off, Audio: wsserver.AudioConfig{
+			WireSampleRate: 16000, AudioOutSampleRate: 8000,
+		}})
+	})
+
+	if in, out := s.AudioInSampleRate(), s.AudioOutSampleRate(); in != 16000 || out != 8000 {
+		t.Errorf("wire rates = %d in, %d out, want 16000 in and 8000 out", in, out)
+	}
+}
+
+func TestSampleRateWarns(t *testing.T) {
+	for _, p := range providers() {
+		logs := deprecationsWhile(t, func() { p.new(wsserver.AudioConfig{SampleRate: 16000}) })
+
+		if !strings.Contains(logs, "AudioConfig.SampleRate is deprecated") {
+			t.Errorf("%s: logged %q, want the deprecation warning", p.name, logs)
+		}
+	}
+}
+
+func TestResamplerClearAfterWarns(t *testing.T) {
+	off := false
+	builds := map[string]func(wsserver.AudioConfig){
+		"codec":  func(a wsserver.AudioConfig) { wsserver.NewCodec(a, 0) },
+		"twilio": func(a wsserver.AudioConfig) { twilio.New(twilio.Config{AutoHangUp: &off, Audio: a}) },
+	}
+	for name, build := range builds {
+		logs := deprecationsWhile(t, func() { build(wsserver.AudioConfig{ResamplerClearAfter: 500 * time.Millisecond}) })
+
+		if !strings.Contains(logs, "ResamplerClearAfter") {
+			t.Errorf("%s: logged %q, want the deprecation warning", name, logs)
+		}
 	}
 }
