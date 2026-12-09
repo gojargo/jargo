@@ -186,6 +186,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Telnyx audio in an encoding other than PCMU or PCMA fails** with
   `telnyx.ErrUnsupportedEncoding`, in `Serialize` for the inbound encoding and
   in `Deserialize` for the outbound one. It used to be treated as μ-law.
+- **A frame the protobuf serializer reads keeps the id it carried on the
+  wire**, for text, audio, transcription and interruption frames. It was given
+  a new one. A wire id of zero still leaves the frame its own.
 
 ### Deprecated
 

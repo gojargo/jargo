@@ -9,6 +9,8 @@ import (
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/protobuf"
+	"github.com/gojargo/jargo/transport/wsserver/protobuf/internal/framepb"
+	"google.golang.org/protobuf/proto"
 )
 
 // roundtrip encodes f and decodes what comes back, which is the only property
@@ -174,5 +176,46 @@ func TestMalformedMessageDoesNotPreventNextFrame(t *testing.T) {
 		if tf, ok := got.(*frames.TextFrame); !ok || tf.Text != "Still connected" {
 			t.Errorf("after %x: got %#v, want the text frame", data, got)
 		}
+	}
+}
+
+// decode deserializes a wire frame built by hand.
+func decode(t *testing.T, in *framepb.Frame) frames.Frame {
+	t.Helper()
+	data, err := proto.Marshal(in)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	f, err := protobuf.New().Deserialize(data)
+	if err != nil {
+		t.Fatalf("Deserialize: %v", err)
+	}
+	if f == nil {
+		t.Fatal("Deserialize produced no frame")
+	}
+	return f
+}
+
+func TestDeserializedFramesTakeTheWireID(t *testing.T) {
+	t.Parallel()
+	for _, in := range []*framepb.Frame{
+		{Frame: &framepb.Frame_Text{Text: &framepb.TextFrame{Id: 42, Text: "hi"}}},
+		{Frame: &framepb.Frame_Audio{Audio: &framepb.AudioRawFrame{
+			Id: 42, Audio: []byte{0, 0}, SampleRate: 16000, NumChannels: 1,
+		}}},
+		{Frame: &framepb.Frame_Transcription{Transcription: &framepb.TranscriptionFrame{Id: 42, Text: "hi"}}},
+		{Frame: &framepb.Frame_Interruption{Interruption: &framepb.InterruptionFrame{Id: 42}}},
+	} {
+		if got := decode(t, in); got.ID() != 42 {
+			t.Errorf("%T: ID = %d, want 42", got, got.ID())
+		}
+	}
+}
+
+func TestAZeroWireIDLeavesTheFrameItsOwn(t *testing.T) {
+	t.Parallel()
+	got := decode(t, &framepb.Frame{Frame: &framepb.Frame_Text{Text: &framepb.TextFrame{Text: "hi"}}})
+	if got.ID() == 0 {
+		t.Error("ID = 0, want the frame's own id")
 	}
 }

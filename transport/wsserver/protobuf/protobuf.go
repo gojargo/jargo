@@ -108,6 +108,8 @@ func audioProto(f frames.OutputAudioFrame) *framepb.AudioRawFrame {
 // Deserialize decodes an inbound wire message. A message that does not decode,
 // or carries none of the frames this format defines, is logged and yields no
 // frame, so the messages after it are still read.
+//
+// A frame takes the id it carries on the wire, when that id is not zero.
 func (*Serializer) Deserialize(data []byte) (frames.Frame, error) {
 	var in framepb.Frame
 	if err := proto.Unmarshal(data, &in); err != nil {
@@ -116,31 +118,37 @@ func (*Serializer) Deserialize(data []byte) (frames.Frame, error) {
 	}
 	switch f := in.GetFrame().(type) {
 	case *framepb.Frame_Text:
-		return frames.NewTextFrame(f.Text.GetText()), nil
+		return withWireID(frames.NewTextFrame(f.Text.GetText()), f.Text.GetId()), nil
 	case *framepb.Frame_Audio:
-		return inputAudio(f.Audio), nil
+		return withWireID(inputAudio(f.Audio), f.Audio.GetId()), nil
 	case *framepb.Frame_Transcription:
 		t := f.Transcription
-		return frames.NewTranscriptionFrame(t.GetText(), t.GetUserId(), t.GetTimestamp()), nil
+		return withWireID(frames.NewTranscriptionFrame(t.GetText(), t.GetUserId(), t.GetTimestamp()), t.GetId()), nil
 	case *framepb.Frame_Message:
 		// The pipeline's RTVI processor parses and routes it, so it travels as
 		// the bytes it arrived in.
 		return frames.NewInputTransportMessageFrame([]byte(f.Message.GetData())), nil
 	case *framepb.Frame_Interruption:
-		return frames.NewInterruptionFrame(), nil
+		return withWireID(frames.NewInterruptionFrame(), f.Interruption.GetId()), nil
 	default:
 		slog.Error("protobuf: unable to deserialize a valid frame")
 		return nil, nil //nolint:nilnil // the message is skipped
 	}
 }
 
-// inputAudio decodes one chunk of the client's microphone audio.
-//
-// The frame is given a fresh identity rather than the one on the wire: an id
-// there was allocated by whatever produced the frame at the other end, and
-// jargo's are a counter local to this process that tracing and the observers
-// key on. The presentation timestamp is carried across, since it describes the
-// audio rather than the frame that held it.
+// withWireID gives f the id it carried on the wire, unless that id is zero,
+// which is what a sender that sets none leaves in the field.
+func withWireID[F frames.Frame](f F, id uint64) F {
+	if id != 0 {
+		st := f.Base().State()
+		st.ID = id
+		f.Base().SetState(st)
+	}
+	return f
+}
+
+// inputAudio decodes one chunk of the client's microphone audio, with the
+// presentation timestamp it carries, if any.
 func inputAudio(a *framepb.AudioRawFrame) *frames.InputAudioRawFrame {
 	f := frames.NewInputAudioRawFrame(a.GetAudio(), int(a.GetSampleRate()), int(a.GetNumChannels()))
 	if a.Pts != nil {
