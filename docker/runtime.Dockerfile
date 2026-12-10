@@ -20,9 +20,12 @@ FROM debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595
 ARG ORT_VERSION=1.30.0
 # Where the ONNX Runtime comes from: github, Microsoft's release archive, or
 # nuget, Microsoft's Microsoft.ML.OnnxRuntime package, whose libonnxruntime.so
-# is the same file. nuget while the GitHub release is unavailable (#152); the
-# package is checked against ORT_NUGET_SHA256, which changes with ORT_VERSION.
-ARG ORT_SOURCE=nuget
+# is the same file. Each download is checked against its SHA-256 (the
+# archive's, per architecture, or the package's), which changes with
+# ORT_VERSION.
+ARG ORT_SOURCE=github
+ARG ORT_GITHUB_SHA256_X64=a5ed5a3cac51fbb2e90da632ae43d19212faaa20e76484e62bcb7c23ddb3b3fd
+ARG ORT_GITHUB_SHA256_AARCH64=e16a27a8ed330bbc698df7330b0cf56e722f354e3bcc92118682c74ef3c3e3da
 ARG ORT_NUGET_SHA256=30df119bd9164eaa187666d93147448fdd4a9a1a3caf83f1505daf7af2d1c5d2
 ARG TARGETARCH=amd64
 RUN apt-get update \
@@ -32,14 +35,15 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 RUN set -eux; \
     case "${TARGETARCH}" in \
-      amd64) ort_arch=x64; ort_rid=linux-x64 ;; \
-      arm64) ort_arch=aarch64; ort_rid=linux-arm64 ;; \
+      amd64) ort_arch=x64; ort_rid=linux-x64; ort_sha="${ORT_GITHUB_SHA256_X64}" ;; \
+      arm64) ort_arch=aarch64; ort_rid=linux-arm64; ort_sha="${ORT_GITHUB_SHA256_AARCH64}" ;; \
       *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
     case "${ORT_SOURCE}" in \
       github) \
         curl -fsSL -o /tmp/ort.tgz \
           "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-${ort_arch}-${ORT_VERSION}.tgz"; \
+        echo "${ort_sha}  /tmp/ort.tgz" | sha256sum -c -; \
         mkdir -p /opt/ort && tar -xzf /tmp/ort.tgz -C /opt/ort --strip-components=1; \
         cp -L /opt/ort/lib/libonnxruntime.so /usr/local/lib/libonnxruntime.so ;; \
       nuget) \

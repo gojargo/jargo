@@ -68,10 +68,12 @@ ORT_VERSION ?= 1.30.0
 ORT_ARCH ?= $(if $(filter aarch64 arm64,$(shell uname -m)),aarch64,x64)
 # Where deps-onnx fetches the ONNX Runtime from: github, Microsoft's release
 # archive, or nuget, Microsoft's Microsoft.ML.OnnxRuntime package, whose
-# libonnxruntime.so is the same file. nuget while the GitHub release is
-# unavailable (#152). The package is checked against ORT_NUGET_SHA256, which
-# has to change with ORT_VERSION.
-ORT_SOURCE ?= nuget
+# libonnxruntime.so is the same file. Each download is checked against its
+# SHA-256 (the archive's, per architecture, or the package's), which has to
+# change with ORT_VERSION.
+ORT_SOURCE ?= github
+ORT_GITHUB_SHA256_x64 ?= a5ed5a3cac51fbb2e90da632ae43d19212faaa20e76484e62bcb7c23ddb3b3fd
+ORT_GITHUB_SHA256_aarch64 ?= e16a27a8ed330bbc698df7330b0cf56e722f354e3bcc92118682c74ef3c3e3da
 ORT_NUGET_SHA256 ?= 30df119bd9164eaa187666d93147448fdd4a9a1a3caf83f1505daf7af2d1c5d2
 NATIVE_DIR ?= $(CURDIR)/.native
 
@@ -317,6 +319,7 @@ deps-onnx: require-linux ## Fetch the ONNX Runtime for VAD and turn detection (O
 		set -eux; \
 		curl -fsSL -o $(NATIVE_DIR)/ort.tgz \
 			"https://github.com/microsoft/onnxruntime/releases/download/v$(ORT_VERSION)/onnxruntime-linux-$(ORT_ARCH)-$(ORT_VERSION).tgz"; \
+		echo "$(ORT_GITHUB_SHA256_$(ORT_ARCH))  $(NATIVE_DIR)/ort.tgz" | sha256sum -c -; \
 		tar -xzf $(NATIVE_DIR)/ort.tgz -C $(NATIVE_DIR) --strip-components=1; \
 		rm -f $(NATIVE_DIR)/ort.tgz; \
 	else \

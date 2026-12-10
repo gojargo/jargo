@@ -10,6 +10,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **The ONNX Runtime comes from Microsoft's GitHub release again.** The
+  repository is back, and the release archives hold the same
+  `libonnxruntime.so` as the NuGet package. `make deps-onnx` and the runtime
+  image default to `ORT_SOURCE=github` again, and now check the archive against
+  a pinned SHA-256 per architecture (`ORT_GITHUB_SHA256_x64` and
+  `ORT_GITHUB_SHA256_aarch64` in the Makefile, `ORT_GITHUB_SHA256_X64` and
+  `ORT_GITHUB_SHA256_AARCH64` in the image). `nuget` stays available.
+
 ## [1.8.0] - 2026-12-10
 
 ### Added
