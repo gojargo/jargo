@@ -110,10 +110,10 @@ type RealtimeTTSConfig struct {
 	NoTextNormalization *bool
 	// SaveOovs saves out-of-vocabulary words (mist models only).
 	SaveOovs *bool
-	// TextAggregation is how streamed text is grouped before synthesis:
-	// frames.TextTypeSentence (the zero value) sends a sentence at a time,
-	// frames.TextTypeToken streams the tokens as they arrive.
-	TextAggregation frames.TextType
+	// TextAggregationMode is how incoming text is aggregated before synthesis:
+	// tts.TextAggregationModeSentence (the default) sends a sentence at a time,
+	// tts.TextAggregationModeToken streams the tokens as they arrive.
+	TextAggregationMode tts.TextAggregationMode
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
@@ -129,9 +129,6 @@ func (c RealtimeTTSConfig) withDefaults() RealtimeTTSConfig {
 	}
 	if c.Model == "" {
 		c.Model = defaultModel
-	}
-	if c.TextAggregation == "" {
-		c.TextAggregation = frames.TextTypeSentence
 	}
 	return c
 }
@@ -170,6 +167,7 @@ func buildRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) *tts.Base {
 func newRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) (*tts.Base, *realtimeSynthesizer) {
 	cfg = cfg.withDefaults()
 	s := &realtimeSynthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: newRealtimeTTSSettings(cfg)}
+	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
 	b := tts.New("RimeRealtimeTTS", s, opts...)
 	s.base = b
 	s.ws = tts.NewWebsocket(b, s, cfg.Websocket)
@@ -177,7 +175,8 @@ func newRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) (*tts.Base, *real
 	// Rime's spelling is to have a text transform insert the spell function for
 	// the synthesizer alone; this keeps one that reaches the service by any
 	// other route intact.
-	b.SetTextAggregator(ttstext.NewSkipTagsAggregator(cfg.TextAggregation, b.TextAggregationLanguage(), spellTags()))
+	b.SetTextAggregator(ttstext.NewSkipTagsAggregator(
+		frames.TextType(b.TextAggregationMode()), b.TextAggregationLanguage(), spellTags()))
 	// Frames are held behind a reply until its audio has all played.
 	b.SetPauseFrameProcessing(tts.PauseOptions{Enabled: true})
 	return b, s

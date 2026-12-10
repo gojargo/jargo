@@ -667,7 +667,7 @@ func TestTTSNeverReusesAContextAfterItsFinalMessage(t *testing.T) {
 func TestTTSInterruptionClosesContextAndKeepsSocket(t *testing.T) {
 	t.Parallel()
 	f := newFakeHeyGen(t, func(f *fakeHeyGen) { f.finalDelay = 5 * time.Second })
-	svc, _ := service(f, TTSConfig{TextAggregation: frames.TextTypeToken})
+	svc, _ := service(f, TTSConfig{TextAggregationMode: tts.TextAggregationModeToken})
 
 	runTest(t, svc,
 		responseStart(),
@@ -695,7 +695,7 @@ func TestTTSInterruptionClosesContextAndKeepsSocket(t *testing.T) {
 func TestTTSKeepaliveNeverNamesAClosedContext(t *testing.T) {
 	t.Parallel()
 	f := newFakeHeyGen(t, func(f *fakeHeyGen) { f.finalDelay = 300 * time.Millisecond })
-	svc, s := service(f, TTSConfig{TextAggregation: frames.TextTypeToken})
+	svc, s := service(f, TTSConfig{TextAggregationMode: tts.TextAggregationModeToken})
 	s.keepaliveInterval = 50 * time.Millisecond
 
 	runTest(t, svc,

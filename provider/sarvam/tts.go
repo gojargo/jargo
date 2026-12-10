@@ -169,6 +169,10 @@ type TTSConfig struct {
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
+	// TextAggregationMode is how incoming text is aggregated before synthesis:
+	// tts.TextAggregationModeSentence (the default) waits for the end of each
+	// sentence, tts.TextAggregationModeToken streams the tokens as they arrive.
+	TextAggregationMode tts.TextAggregationMode
 }
 
 // Validate reports whether the configuration is usable.
@@ -203,6 +207,7 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 // newTTS builds the service and returns its synthesizer alongside it.
 func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer) {
 	s := newSynthesizer(cfg)
+	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
 	b := tts.New("SarvamTTS", s, opts...)
 	b.SetPauseFrameProcessing(tts.PauseOptions{Enabled: true})
 	s.svc = b

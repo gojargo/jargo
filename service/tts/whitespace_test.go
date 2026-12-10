@@ -22,7 +22,7 @@ func speakUnits(t *testing.T, agg ttstext.Aggregator, feedAsSpeak bool, texts ..
 	t.Helper()
 
 	syn := &spacedSynth{}
-	base := tts.New("GatingTTS", syn)
+	base := tts.New("GatingTTS", syn, aggregatedAs(agg)...)
 	if agg != nil {
 		base.SetTextAggregator(agg)
 	}

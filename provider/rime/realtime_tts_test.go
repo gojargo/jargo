@@ -362,3 +362,12 @@ func TestRealtimeTTSSpeakerAlias(t *testing.T) {
 		t.Errorf("voice = %q, want astra", got)
 	}
 }
+
+// The aggregator that keeps spelled-out text whole finds sentences in the
+// language the settings name.
+func TestRealtimeTTSSpellTagAggregatorKeepsTheSettingsLanguage(t *testing.T) {
+	b, _ := newRealtimeTTS(RealtimeTTSConfig{APIKey: "k", Speaker: "voice", Language: language.French})
+	if got := b.TextAggregationLanguage(); got != "fr" {
+		t.Errorf("sentence language = %q, want fr", got)
+	}
+}

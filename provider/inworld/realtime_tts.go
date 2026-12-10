@@ -25,7 +25,6 @@ import (
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
-	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
 	"github.com/google/uuid"
 )
@@ -116,10 +115,10 @@ type RealtimeTTSConfig struct {
 	// than it. 0 uses 250, or Inworld's own default when the server finds the
 	// sentence boundaries.
 	BufferCharThreshold int
-	// TextAggregation is how streamed text is grouped before synthesis:
-	// frames.TextTypeSentence (the zero value) sends a sentence at a time,
-	// frames.TextTypeToken streams the tokens as they arrive.
-	TextAggregation frames.TextType
+	// TextAggregationMode is how incoming text is aggregated before synthesis:
+	// tts.TextAggregationModeSentence (the default) sends a sentence at a time,
+	// tts.TextAggregationModeToken streams the tokens as they arrive.
+	TextAggregationMode tts.TextAggregationMode
 	// AppendTrailingSpace appends a space to each sentence sent; nil leaves it
 	// on.
 	AppendTrailingSpace *bool
@@ -150,9 +149,6 @@ func (c RealtimeTTSConfig) withDefaults() RealtimeTTSConfig {
 	}
 	if c.TimestampTransportStrategy == "" {
 		c.TimestampTransportStrategy = defaultTimestampTransportStrategy
-	}
-	if c.TextAggregation == "" {
-		c.TextAggregation = frames.TextTypeSentence
 	}
 	if c.AppendTrailingSpace == nil {
 		c.AppendTrailingSpace = new(true)
@@ -203,12 +199,10 @@ func newRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) (*tts.Base, *real
 	s.write = func(ctx context.Context, conn wsservice.Connection, payload []byte) error {
 		return conn.Write(ctx, websocket.MessageText, payload)
 	}
+	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
 	b := tts.New("InworldRealtimeTTS", s, opts...)
 	s.svc = b
 	s.ws = tts.NewWebsocket(b, s, cfg.Websocket)
-	if cfg.TextAggregation == frames.TextTypeToken {
-		b.SetTextAggregator(ttstext.NewTokenAggregator())
-	}
 	// Frames are held behind a reply until its audio has all played.
 	b.SetPauseFrameProcessing(tts.PauseOptions{Enabled: true})
 	return b, s

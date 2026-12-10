@@ -189,11 +189,7 @@ func runExpressive(
 }
 
 func newBase(syn tts.Synthesizer, mode frames.TextType) *tts.Base {
-	base := tts.New("ExpressiveTTS", syn)
-	if mode == frames.TextTypeToken {
-		base.SetTextAggregator(ttstext.NewTokenAggregator())
-	}
-	return base
+	return tts.New("ExpressiveTTS", syn, tts.WithTextAggregationMode(tts.TextAggregationMode(mode)))
 }
 
 // contextAfter is the last message the conversation holds once feed is spoken.

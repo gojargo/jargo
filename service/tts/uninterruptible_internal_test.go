@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/frames"
-	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
 )
 
@@ -152,10 +151,11 @@ func TestUninterruptibleSpeechSurvivesBeforeAudio(t *testing.T) {
 				if delivery == "words" || delivery == "tokens" {
 					syn = heldWordSynth{held}
 				}
-				base := New("HeldTTS", syn)
+				var opts []Option
 				if delivery == "tokens" {
-					base.SetTextAggregator(ttstext.NewTokenAggregator())
+					opts = append(opts, WithTextAggregationMode(TextAggregationModeToken))
 				}
+				base := New("HeldTTS", syn, opts...)
 
 				down := runBase(t, base,
 					uninterruptibleSpeak("Mm-hmm.", false),

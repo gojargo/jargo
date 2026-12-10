@@ -10,6 +10,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **`tts.TextAggregationMode`** and **`tts.WithTextAggregationMode`**: the TTS
+  base takes how incoming text is aggregated
+  (`tts.TextAggregationModeSentence`, the default, or
+  `tts.TextAggregationModeToken`) and builds its aggregator and sequencer for
+  it, in the settings language. `Base.TextAggregationMode` returns it.
+- ElevenLabs (`Config`, `RealtimeTTSConfig`), Sarvam (`TTSConfig`), Neuphonic
+  and AsyncAI (`Config`) take a `TextAggregationMode`. Left unset, the
+  ElevenLabs WebSocket `AutoMode` follows it: on for sentences, off for tokens.
+- Deepgram Flux (`FluxTTSConfig`) takes a `TextAggregationMode`, token by
+  default.
+
+### Changed
+
+- **Breaking:** the provider config field `TextAggregation frames.TextType` is
+  now `TextAggregationMode tts.TextAggregationMode` (AssemblyAI, Azure
+  realtime, Bland, Cartesia, HeyGen, Inworld realtime, OpenAI realtime, Plivo,
+  Rime realtime and v1, Soniox, Speechify).
+- **Breaking:** `text.NewTokenAggregator` is removed; use
+  `tts.WithTextAggregationMode(tts.TextAggregationModeToken)`.
+  `tts.Base.SetTextAggregator` no longer changes the aggregation mode: it
+  replaces the aggregator the base built, as a provider keeping its own tags
+  whole does.
+- **Breaking:** the ElevenLabs Text-to-Dialogue service no longer overrides
+  `SetTextAggregator`; a `DialogueTTSConfig.TextAggregationMode` other than
+  sentence is logged as ignored.
+
+### Fixed
+
+- Streaming tokens, TTS services found sentence boundaries with English rules
+  whatever their language: the token aggregator providers swapped in had no
+  language. The base now builds it in the settings language.
+- The Rime services stored their own language code in the settings, so the base
+  found sentences in it (`fra`) rather than in the language given (`fr`).
+
 ## [1.7.0] - 2026-12-09
 
 ### Added

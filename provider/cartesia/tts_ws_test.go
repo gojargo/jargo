@@ -850,7 +850,7 @@ func TestMaxBufferDelayDefault(t *testing.T) {
 		t.Errorf("aggregating sentences: max_buffer_delay_ms = %v, want 0", sentences.MaxBufferDelayMs)
 	}
 
-	tokens := ttsDefaults(Config{APIKey: "k", VoiceID: testVoiceID, TextAggregation: frames.TextTypeToken})
+	tokens := ttsDefaults(Config{APIKey: "k", VoiceID: testVoiceID, TextAggregationMode: tts.TextAggregationModeToken})
 	if tokens.MaxBufferDelayMs != nil {
 		t.Errorf("streaming tokens: max_buffer_delay_ms = %v, want it unset", *tokens.MaxBufferDelayMs)
 	}
@@ -879,7 +879,7 @@ func TestRunTTSSendsMaxBufferDelay(t *testing.T) {
 	// goes without one.
 	endpoint, seen = ttsServer(t, []map[string]any{{"type": "done"}})
 	cfg = ttsConfig(endpoint)
-	cfg.TextAggregation = frames.TextTypeToken
+	cfg.TextAggregationMode = tts.TextAggregationModeToken
 	speak(t, newSynthesizer(cfg), "hi")
 	if _, present := seen.first()["max_buffer_delay_ms"]; present {
 		t.Error("max_buffer_delay_ms was sent with no window configured")
@@ -1194,3 +1194,12 @@ func (deadConnection) Ping(context.Context) error { return net.ErrClosed }
 func (deadConnection) Close(websocket.StatusCode, string) error { return nil }
 
 func (deadConnection) Closed() bool { return false }
+
+// The aggregator that keeps spelled-out text whole finds sentences in the
+// language the settings name.
+func TestTTSSpellTagAggregatorKeepsTheSettingsLanguage(t *testing.T) {
+	b, _ := newTTS(Config{APIKey: "k", VoiceID: testVoiceID, Language: language.French})
+	if got := b.TextAggregationLanguage(); got != "fr" {
+		t.Errorf("sentence language = %q, want fr", got)
+	}
+}

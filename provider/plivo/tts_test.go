@@ -791,7 +791,7 @@ func TestTokenStreamingSendsTokensIntoOneContext(t *testing.T) {
 func TestSentenceModeFlushesEachSentence(t *testing.T) {
 	t.Parallel()
 	p := newFakePlivo(t)
-	svc, _ := newTestTTS(p, TTSConfig{TextAggregation: frames.TextTypeSentence})
+	svc, _ := newTestTTS(p, TTSConfig{TextAggregationMode: tts.TextAggregationModeSentence})
 
 	run(t, pipeline.Params{}, svc, llmResponse(true, "One. ", "Two. ", "Three."))
 
@@ -819,16 +819,16 @@ func TestSentenceModeFlushesEachSentence(t *testing.T) {
 func TestTextFrameIsItsOwnContext(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		mode  frames.TextType
+		mode  tts.TextAggregationMode
 		texts []string
 	}{
-		{frames.TextTypeToken, []string{"One. ", "Two. ", "Three."}},
+		{tts.TextAggregationModeToken, []string{"One. ", "Two. ", "Three."}},
 		// The last sentence is handed over after the service has stopped.
-		{frames.TextTypeSentence, []string{"One. ", "Two. ", "Three. "}},
+		{tts.TextAggregationModeSentence, []string{"One. ", "Two. ", "Three. "}},
 	} {
 		t.Run(string(tc.mode), func(t *testing.T) {
 			p := newFakePlivo(t)
-			svc, _ := newTestTTS(p, TTSConfig{TextAggregation: tc.mode})
+			svc, _ := newTestTTS(p, TTSConfig{TextAggregationMode: tc.mode})
 
 			res := run(t, pipeline.Params{}, svc, []frames.Frame{
 				voiceUpdate("other-voice"),

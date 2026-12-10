@@ -23,7 +23,6 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
-	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
 )
 
@@ -90,11 +89,11 @@ type TTSConfig struct {
 	// audio generated can be attributed to a customer or a session. Empty omits
 	// it, and Soniox ignores it for a temporary API key.
 	ClientReferenceID string
-	// TextAggregation is how streamed text is grouped before synthesis:
-	// frames.TextTypeSentence (the zero value) sends the turn's text to its
-	// stream a sentence at a time, frames.TextTypeToken streams it as it is
-	// generated.
-	TextAggregation frames.TextType
+	// TextAggregationMode is how incoming text is aggregated before synthesis:
+	// tts.TextAggregationModeSentence (the default) sends the turn's text to its
+	// stream a sentence at a time, tts.TextAggregationModeToken streams it as it
+	// is generated.
+	TextAggregationMode tts.TextAggregationMode
 	// WordTimestamps requests per-character timings and drives the word-aligned
 	// text path: the TTS base emits a TTSTextFrame for each spoken word as its
 	// audio plays, mapped back to its original written form, so the assistant
@@ -172,12 +171,10 @@ func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *ttsSynthesizer) {
 		// takes the word-aligned path solely when timings were requested.
 		syn = &timedTTSSynthesizer{ttsSynthesizer: s}
 	}
+	opts = append([]tts.Option{tts.WithTextAggregationMode(s.cfg.TextAggregationMode)}, opts...)
 	b := tts.New("SonioxTTS", syn, opts...)
 	s.svc = b
 	s.ws = tts.NewWebsocket(b, syn, s.cfg.Websocket)
-	if s.cfg.TextAggregation == frames.TextTypeToken {
-		b.SetTextAggregator(ttstext.NewTokenAggregator())
-	}
 	return b, s
 }
 

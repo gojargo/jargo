@@ -16,7 +16,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/service/settings"
-	"github.com/gojargo/jargo/text"
+	"github.com/gojargo/jargo/service/tts"
 )
 
 // connectedDialogue builds a Text-to-Dialogue service for a recording server,
@@ -502,7 +502,7 @@ func TestDialogueWordlessAlignmentStillAdvancesTheClock(t *testing.T) {
 }
 
 // Consecutive inputs are concatenated verbatim by the server, so each ends in a
-// space, and the text is grouped into sentences, whatever aggregator the
+// space, and the text is grouped into sentences, whatever aggregation mode the
 // caller asks for.
 func TestDialogueAlwaysAggregatesSentencesEndingInASpace(t *testing.T) {
 	svc := NewDialogueTTS(DialogueTTSConfig{APIKey: "k"})
@@ -512,9 +512,9 @@ func TestDialogueAlwaysAggregatesSentencesEndingInASpace(t *testing.T) {
 	if svc.IsStreamingTokens() {
 		t.Error("the service streams tokens by default")
 	}
-	svc.SetTextAggregator(text.NewTokenAggregator())
-	if svc.IsStreamingTokens() {
-		t.Error("the service took a token aggregator")
+	tokens := NewDialogueTTS(DialogueTTSConfig{APIKey: "k", TextAggregationMode: tts.TextAggregationModeToken})
+	if tokens.IsStreamingTokens() {
+		t.Error("the service took the token aggregation mode")
 	}
 }
 

@@ -65,6 +65,7 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 // newTTS builds the service and returns its synthesizer alongside it.
 func newTTS(cfg Config, opts ...tts.Option) (*tts.Base, *synthesizer) {
 	s := newSynthesizer(cfg)
+	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
 	b := tts.New("NeuphonicTTS", s, opts...)
 	// The service names the language the settings start with, so the URL is
 	// built again from the store as it now stands.

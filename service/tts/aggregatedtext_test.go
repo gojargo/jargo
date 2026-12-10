@@ -27,7 +27,7 @@ func collectAggregated(
 		for range syn.spoken {
 		}
 	}()
-	base := tts.New("AggTTS", syn)
+	base := tts.New("AggTTS", syn, aggregatedAs(aggregator)...)
 	if aggregator != nil {
 		base.SetTextAggregator(aggregator)
 	}

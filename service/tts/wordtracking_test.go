@@ -128,12 +128,12 @@ type timedReceiveSynth struct{ *receiveSynth }
 
 // newReceiveService builds a service around s and hands s the service, whose
 // tasks it delivers on.
-func newReceiveService(name string, s *receiveSynth, timed bool) *tts.Base {
+func newReceiveService(name string, s *receiveSynth, timed bool, opts ...tts.Option) *tts.Base {
 	var syn tts.Synthesizer = s
 	if timed {
 		syn = timedReceiveSynth{s}
 	}
-	s.base = tts.New(name, syn)
+	s.base = tts.New(name, syn, opts...)
 	return s.base
 }
 
@@ -676,8 +676,7 @@ func checkWordsByContext(t *testing.T, ws []*frames.TTSTextFrame, want [][]strin
 func runTokenStream(t *testing.T, feed ...frames.Frame) []frames.Frame {
 	t.Helper()
 	syn := &receiveSynth{keepOpen: true}
-	base := newReceiveService("TokenTTS", syn, false)
-	base.SetTextAggregator(ttstext.NewTokenAggregator())
+	base := newReceiveService("TokenTTS", syn, false, tts.WithTextAggregationMode(tts.TextAggregationModeToken))
 	return runSpeech(t, feed, base)
 }
 
@@ -835,7 +834,7 @@ func TestATagInsideStreamedTokensKeepsTheWordsAroundItTracked(t *testing.T) {
 			{word("love", 0.2)},
 			{word("to", 0.4), word("count", 0.6), word("1234.", 0.8)},
 		}}
-		base := tts.New("MarkupTTS", synth)
+		base := tts.New("MarkupTTS", synth, tts.WithTextAggregationMode(tts.TextAggregationModeToken))
 		base.SetTextAggregator(ttstext.NewSkipTagsAggregator(frames.TextTypeToken, "", spellTags()))
 
 		down := runSpeech(t, markupResponse(), base)
@@ -848,8 +847,8 @@ func TestATagInsideStreamedTokensKeepsTheWordsAroundItTracked(t *testing.T) {
 // segment, streaming tokens too.
 func TestASpeakFrameStreamedAsTokensKeepsItsTypeAndSegment(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		base := tts.New("PlainTTS", &plainSynth{rate: 24000, chunk: []byte{1, 2, 3, 4}})
-		base.SetTextAggregator(ttstext.NewTokenAggregator())
+		base := tts.New("PlainTTS", &plainSynth{rate: 24000, chunk: []byte{1, 2, 3, 4}},
+			tts.WithTextAggregationMode(tts.TextAggregationModeToken))
 		speak := speakOnly("One moment, please.")
 		speak.TextType = "status"
 

@@ -74,6 +74,11 @@ type DialogueTTSConfig struct {
 	// one connection (two speak frames pushed at once, or back-to-back turns)
 	// and still play in order.
 	PauseFrameProcessing *bool
+	// TextAggregationMode is ignored: Text-to-Dialogue always aggregates by
+	// sentence, since it concatenates consecutive inputs verbatim and a
+	// token-sized input would put a space mid-word. A mode other than
+	// tts.TextAggregationModeSentence is logged as ignored.
+	TextAggregationMode tts.TextAggregationMode
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
@@ -201,17 +206,6 @@ func NewDialogueTTS(cfg DialogueTTSConfig) *DialogueTTSService {
 	return s
 }
 
-// SetTextAggregator sets how text is grouped before synthesis. Text-to-Dialogue
-// only takes sentences, so an aggregator that streams tokens is refused with a
-// warning.
-func (s *DialogueTTSService) SetTextAggregator(a text.Aggregator) {
-	if a != nil && a.Type() == frames.TextTypeToken {
-		slog.Warn("elevenlabs: Text-to-Dialogue aggregates by sentence; ignoring the token aggregator")
-		return
-	}
-	s.Base.SetTextAggregator(a)
-}
-
 // newDialogueTTS builds the service and returns its synthesizer alongside it.
 func newDialogueTTS(cfg DialogueTTSConfig, opts ...tts.Option) (*tts.Base, *dialogueSynthesizer) {
 	s := newDialogueSynthesizer(cfg)
@@ -219,7 +213,12 @@ func newDialogueTTS(cfg DialogueTTSConfig, opts ...tts.Option) (*tts.Base, *dial
 		slog.Warn("elevenlabs: Text-to-Dialogue requires an eleven_v3 or eleven_v4 model; "+
 			"use NewRealtimeTTS for Flash, Turbo v2.5 and Multilingual models", "model", model)
 	}
-	b := tts.New("ElevenLabsDialogueTTS", s, opts...)
+	if mode := cfg.TextAggregationMode; mode != "" && mode != tts.TextAggregationModeSentence {
+		slog.Warn("elevenlabs: Text-to-Dialogue aggregates by sentence; ignoring the text aggregation mode", "mode", mode)
+	}
+	// Verbatim concatenation plus the trailing space means a token-sized input
+	// would insert a space mid-word.
+	b := tts.New("ElevenLabsDialogueTTS", s, append(opts, tts.WithTextAggregationMode(tts.TextAggregationModeSentence))...)
 	b.SetPauseFrameProcessing(tts.PauseOptions{Enabled: *s.cfg.PauseFrameProcessing})
 	s.svc = b
 	s.expressive = b.ExpressiveConversation

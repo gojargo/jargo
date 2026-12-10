@@ -979,7 +979,7 @@ func TestTTSSettingsChangeMidSentenceFinalizesTheOldStream(t *testing.T) {
 		}
 		return nil
 	})
-	b := NewTTS(TTSConfig{APIKey: "k", URL: server.url, TextAggregation: frames.TextTypeToken})
+	b := NewTTS(TTSConfig{APIKey: "k", URL: server.url, TextAggregationMode: tts.TextAggregationModeToken})
 	r := runTTSPipeline(t, b.Base)
 	defer r.stop()
 

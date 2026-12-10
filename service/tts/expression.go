@@ -79,7 +79,7 @@ func (b *Base) setupExpression(s processor.Setup) {
 	if own, ok := b.aggregator.(*ttstext.SkipTagsAggregator); ok {
 		tags = append(tags, own.Tags()...)
 	}
-	b.aggregator = ttstext.NewSkipTagsAggregator(b.aggregator.Type(), b.aggregator.Language(), tags)
+	b.aggregator = ttstext.NewSkipTagsAggregator(frames.TextType(b.textAggregationMode), b.aggregator.Language(), tags)
 }
 
 // expressiveTextType reports whether text of this type is what an LLM writes

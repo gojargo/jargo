@@ -488,7 +488,7 @@ func TestTTSTokenSpeakFramePreservesUnflushedLLMRequest(t *testing.T) {
 		for _, fillers := range []int{1, 2} {
 			t.Run(fmt.Sprintf("protected=%t/fillers=%d", protected, fillers), func(t *testing.T) {
 				endpoint, got := fakeTTSServer(t, ttsServerOptions{})
-				svc, _ := testTTS(endpoint, TTSConfig{TextAggregation: frames.TextTypeToken})
+				svc, _ := testTTS(endpoint, TTSConfig{TextAggregationMode: tts.TextAggregationModeToken})
 				var mu sync.Mutex
 				var requests []tts.Request
 				event.On(svc.Events(), tts.EventTTSRequest,

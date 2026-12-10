@@ -76,8 +76,8 @@ type RealtimeTTSConfig struct {
 	// VoiceSettings overrides the voice's default settings when non-nil.
 	VoiceSettings *VoiceSettings
 	// AutoMode lets ElevenLabs decide when it has enough text to start
-	// generating, rather than waiting to be told. nil leaves it on, which is
-	// what suits a sentence at a time.
+	// generating, rather than waiting to be told. Nil derives it from
+	// TextAggregationMode: on for sentences, off for tokens.
 	AutoMode *bool
 	// ApplyTextNormalization controls spoken-form normalization ("auto", "on",
 	// "off"); empty leaves it unset.
@@ -98,6 +98,12 @@ type RealtimeTTSConfig struct {
 	// connection (two speak frames pushed at once, or back-to-back turns) and
 	// still play in order.
 	PauseFrameProcessing bool
+	// TextAggregationMode is how incoming text is aggregated before synthesis.
+	// tts.TextAggregationModeSentence, the default, waits for the end of a
+	// sentence, which adds about 200 to 300 ms per sentence.
+	// tts.TextAggregationModeToken streams tokens directly; it needs AutoMode
+	// off, which is its default, and slows ElevenLabs down.
+	TextAggregationMode tts.TextAggregationMode
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
@@ -117,12 +123,12 @@ func (c RealtimeTTSConfig) withDefaults() RealtimeTTSConfig {
 		c.Model = defaultModel
 	}
 	if c.AutoMode == nil {
-		// Without auto mode the server holds text until it is explicitly
-		// flushed, and closing a context discards whatever was never flushed:
-		// the synthesis then ends with a final marker and no audio at all.
-		// Sentence-at-a-time synthesis has nothing to gain from that buffering,
-		// so it is on unless the caller turns it off.
-		c.AutoMode = new(true)
+		// Auto mode reduces latency by disabling server-side chunk scheduling
+		// and buffering: it is designed for inputs that are already complete
+		// sentences or phrases. Streaming tokens, the server-side scheduler has
+		// to accumulate enough text for natural-sounding synthesis, and auto
+		// mode would hurt quality there. Unset, it follows the aggregation mode.
+		c.AutoMode = new(c.TextAggregationMode != tts.TextAggregationModeToken)
 	}
 	return c
 }
@@ -166,6 +172,7 @@ func newRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) (*tts.Base, *real
 			"model", model)
 	}
 	var b *tts.Base
+	opts = append([]tts.Option{tts.WithTextAggregationMode(s.cfg.TextAggregationMode)}, opts...)
 	if s.cfg.WordTimestamps {
 		// Only the timestamp-aware type implements tts.WordTimestamps, so the
 		// base takes the word-aligned path solely when timings were requested.

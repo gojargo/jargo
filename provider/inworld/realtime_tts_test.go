@@ -261,7 +261,7 @@ func createConfig(t *testing.T, cfg RealtimeTTSConfig) map[string]any {
 
 func TestRealtimeTTSTokenModeUsesSentenceBoundary(t *testing.T) {
 	t.Parallel()
-	config := createConfig(t, RealtimeTTSConfig{TextAggregation: frames.TextTypeToken})
+	config := createConfig(t, RealtimeTTSConfig{TextAggregationMode: tts.TextAggregationModeToken})
 	if config["autoMode"] != true {
 		t.Errorf("autoMode = %v, want true", config["autoMode"])
 	}
@@ -275,7 +275,9 @@ func TestRealtimeTTSTokenModeUsesSentenceBoundary(t *testing.T) {
 
 func TestRealtimeTTSSentenceBoundarySendsASetBufferCharThreshold(t *testing.T) {
 	t.Parallel()
-	config := createConfig(t, RealtimeTTSConfig{TextAggregation: frames.TextTypeToken, BufferCharThreshold: 400})
+	config := createConfig(t, RealtimeTTSConfig{
+		TextAggregationMode: tts.TextAggregationModeToken, BufferCharThreshold: 400,
+	})
 	if config["autoModeStrategy"] != "SENTENCE_BOUNDARY" {
 		t.Errorf("autoModeStrategy = %v, want SENTENCE_BOUNDARY", config["autoModeStrategy"])
 	}
@@ -299,9 +301,9 @@ func TestRealtimeTTSBufferSettingsAreSent(t *testing.T) {
 func TestRealtimeTTSSentenceBoundaryNotRequested(t *testing.T) {
 	t.Parallel()
 	for name, cfg := range map[string]RealtimeTTSConfig{
-		"sentence aggregation": {TextAggregation: frames.TextTypeSentence},
-		"an older model":       {TextAggregation: frames.TextTypeToken, Model: "inworld-tts-1.5-max"},
-		"auto mode off":        {TextAggregation: frames.TextTypeToken, AutoMode: new(false)},
+		"sentence aggregation": {TextAggregationMode: tts.TextAggregationModeSentence},
+		"an older model":       {TextAggregationMode: tts.TextAggregationModeToken, Model: "inworld-tts-1.5-max"},
+		"auto mode off":        {TextAggregationMode: tts.TextAggregationModeToken, AutoMode: new(false)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			config := createConfig(t, cfg)

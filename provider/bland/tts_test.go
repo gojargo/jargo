@@ -417,7 +417,8 @@ func TestTokenStreamingSendsTokensVerbatim(t *testing.T) {
 func TestSentenceModeAppendsTrailingSpace(t *testing.T) {
 	t.Parallel()
 	f := documented(t, turnFlow{})
-	down, up := runTest(t, newService(f, Config{TextAggregation: frames.TextTypeSentence}), speak("Hello from Bland.")...)
+	svc := newService(f, Config{TextAggregationMode: tts.TextAggregationModeSentence})
+	down, up := runTest(t, svc, speak("Hello from Bland.")...)
 
 	if errs := errorsOf(slices.Concat(down, up)); len(errs) > 0 {
 		t.Errorf("errors = %v, want none", errs)

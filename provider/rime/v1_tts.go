@@ -151,11 +151,11 @@ type V1TTSConfig struct {
 	PhonemizeBetweenBrackets *bool
 	// SaveOovs saves out-of-vocabulary words (mist models only).
 	SaveOovs *bool
-	// TextAggregation is how streamed text is grouped before synthesis:
-	// frames.TextTypeSentence (the zero value) sends whole sentences,
-	// frames.TextTypeToken sends the tokens as they arrive and has Rime
+	// TextAggregationMode is how incoming text is aggregated before synthesis:
+	// tts.TextAggregationModeSentence (the default) sends whole sentences,
+	// tts.TextAggregationModeToken sends the tokens as they arrive and has Rime
 	// accumulate them into sentences.
-	TextAggregation frames.TextType
+	TextAggregationMode tts.TextAggregationMode
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
@@ -199,9 +199,6 @@ func (c V1TTSConfig) withDefaults() V1TTSConfig {
 	c.URL, _ = c.endpoint()
 	if c.Protocol == "" {
 		c.Protocol = V1ProtocolBinary
-	}
-	if c.TextAggregation == "" {
-		c.TextAggregation = frames.TextTypeSentence
 	}
 	return c
 }
@@ -252,11 +249,13 @@ func newV1TTS(cfg V1TTSConfig, opts ...tts.Option) (*tts.Base, *v1Synthesizer, e
 		contexts:       map[string]bool{},
 		failedContexts: map[string]bool{},
 	}
+	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
 	b := tts.New("RimeV1TTS", s, opts...)
 	s.base = b
 	s.ws = tts.NewWebsocket(b, s, cfg.Websocket)
 	// Spelled-out text is kept in one aggregate, so a split never breaks it.
-	b.SetTextAggregator(ttstext.NewSkipTagsAggregator(cfg.TextAggregation, b.TextAggregationLanguage(), spellTags()))
+	b.SetTextAggregator(ttstext.NewSkipTagsAggregator(
+		frames.TextType(b.TextAggregationMode()), b.TextAggregationLanguage(), spellTags()))
 	// Frames are held behind a reply until its audio has all played.
 	b.SetPauseFrameProcessing(tts.PauseOptions{Enabled: true})
 	return b, s, nil

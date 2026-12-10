@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/frames"
-	ttstext "github.com/gojargo/jargo/text"
 )
 
 // noAudioStopTimeout is how long a context in these tests waits for more audio
@@ -71,8 +70,8 @@ func (s *lateAudioSynth) RunTTS(_ context.Context, _, contextID string, _ func(f
 	return nil
 }
 
-func newNoAudioBase(syn Synthesizer) *Base {
-	b := New("NoAudioTTS", syn)
+func newNoAudioBase(syn Synthesizer, opts ...Option) *Base {
+	b := New("NoAudioTTS", syn, opts...)
 	b.stopFrameTimeout = noAudioStopTimeout
 	return b
 }
@@ -178,8 +177,7 @@ func codeReply() []frames.Frame {
 
 // newCodeReplyBase streams tokens to syn and leaves code out of speech.
 func newCodeReplyBase(syn Synthesizer) *Base {
-	b := newNoAudioBase(syn)
-	b.SetTextAggregator(ttstext.NewTokenAggregator())
+	b := newNoAudioBase(syn, WithTextAggregationMode(TextAggregationModeToken))
 	b.SetSkipTextTypes(skippedCodeType)
 	return b
 }

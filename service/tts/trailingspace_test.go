@@ -73,7 +73,7 @@ func (s *unspacedSynth) texts() []string {
 func speakThrough(t *testing.T, syn tts.Synthesizer, agg ttstext.Aggregator, text string) {
 	t.Helper()
 
-	base := tts.New("SpacingTTS", syn)
+	base := tts.New("SpacingTTS", syn, aggregatedAs(agg)...)
 	if agg != nil {
 		base.SetTextAggregator(agg)
 	}

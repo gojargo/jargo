@@ -9,7 +9,6 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/service/tts"
-	ttstext "github.com/gojargo/jargo/text"
 )
 
 // usageSynth reports each sentence it is sent as usage, as a provider does once
@@ -91,8 +90,7 @@ func TestTTSUsageIsNotReportedForAProviderThatDoesNot(t *testing.T) {
 // text is reported once it ends.
 func TestTTSUsageStreamingTokensIsReportedOncePerReply(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		svc := tts.New("FakeTTS", &usageSynth{})
-		svc.SetTextAggregator(ttstext.NewTokenAggregator())
+		svc := tts.New("FakeTTS", &usageSynth{}, tts.WithTextAggregationMode(tts.TextAggregationModeToken))
 		got := usageOf(t, svc, false, true, "Hello", " there", ".")
 		if len(got) != 1 || got[0] != len("Hello there.") {
 			t.Errorf("usage = %v, want [%d]: the whole reply, once", got, len("Hello there."))
@@ -107,8 +105,7 @@ const usageGreeting = "Thanks for calling. How can I help?"
 // character counts it reported.
 func reportedCharacters(t *testing.T, steps ...any) []int {
 	t.Helper()
-	svc := tts.New("FakeTTS", &usageSynth{})
-	svc.SetTextAggregator(ttstext.NewTokenAggregator())
+	svc := tts.New("FakeTTS", &usageSynth{}, tts.WithTextAggregationMode(tts.TextAggregationModeToken))
 	w, r, stop := runRecorded(t, svc, false, true)
 	for _, step := range steps {
 		switch s := step.(type) {

@@ -72,6 +72,7 @@ func newTTS(cfg Config, opts ...tts.Option) (*tts.Base, *synthesizer) {
 	// Always word-aligned: Cartesia reports when each word is spoken, so the
 	// base emits each word's text as its audio plays and the conversation keeps
 	// only what was heard before an interruption.
+	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
 	b := tts.New("CartesiaTTS", ts, opts...)
 	s.base = b
 	s.ws = tts.NewWebsocket(b, ts, cfg.Websocket)
@@ -80,7 +81,7 @@ func newTTS(cfg Config, opts ...tts.Option) (*tts.Base, *synthesizer) {
 	// a tag. The preferred way to use Cartesia's markup is to have a text
 	// transform insert it for the synthesizer alone; this keeps markup that
 	// reaches the service by any other route intact.
-	b.SetTextAggregator(text.NewSkipTagsAggregator(cfg.TextAggregation, b.TextAggregationLanguage(),
+	b.SetTextAggregator(text.NewSkipTagsAggregator(frames.TextType(b.TextAggregationMode()), b.TextAggregationLanguage(),
 		[]text.StartEndTags{{Start: "<spell>", End: "</spell>"}}))
 	s.expressionSettings = b.ExpressionSettings
 	return b, s
@@ -103,15 +104,15 @@ func ttsDefaults(cfg Config) Config {
 	if cfg.Container == "" {
 		cfg.Container = defaultContainer
 	}
-	if cfg.TextAggregation == "" {
-		cfg.TextAggregation = frames.TextTypeSentence
+	if cfg.TextAggregationMode == "" {
+		cfg.TextAggregationMode = tts.TextAggregationModeSentence
 	}
 	// Cartesia warns against the middle ground of client-side sentence
 	// aggregation plus the server's default 3000ms buffer. With no value chosen,
 	// send 0 when sentences are aggregated here and leave it unset when tokens
 	// are streamed, so the server's managed buffering applies to the one shape it
 	// suits.
-	if cfg.MaxBufferDelayMs == nil && cfg.TextAggregation != frames.TextTypeToken {
+	if cfg.MaxBufferDelayMs == nil && cfg.TextAggregationMode != tts.TextAggregationModeToken {
 		zero := 0
 		cfg.MaxBufferDelayMs = &zero
 	}

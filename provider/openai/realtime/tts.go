@@ -17,7 +17,6 @@ import (
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
-	ttstext "github.com/gojargo/jargo/text"
 )
 
 const (
@@ -54,11 +53,11 @@ type TTSConfig struct {
 	// (gpt-realtime-2.1-mini by default), the voice (marin), the delivery
 	// instructions, the speed and the reasoning effort (minimal).
 	Settings *TTSSettings
-	// TextAggregation is how streamed text is grouped before synthesis:
-	// frames.TextTypeSentence (the zero value) speaks a sentence at a time.
-	// Each piece of text is its own response, so frames.TextTypeToken makes
-	// every token a separate utterance.
-	TextAggregation frames.TextType
+	// TextAggregationMode is how incoming text is aggregated before synthesis:
+	// tts.TextAggregationModeSentence (the default) speaks a sentence at a time.
+	// Each piece of text is its own response, so tts.TextAggregationModeToken
+	// makes every token a separate utterance.
+	TextAggregationMode tts.TextAggregationMode
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
@@ -107,18 +106,16 @@ func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *ttsSynthesizer) {
 	s.write = func(ctx context.Context, conn wsservice.Connection, payload []byte) error {
 		return conn.Write(ctx, websocket.MessageText, payload)
 	}
+	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
 	b := tts.New("OpenAIRealtimeTTS", s, opts...)
 	s.svc = b
 	s.ws = tts.NewWebsocket(b, s, cfg.Websocket)
 	// Responses run in parallel, so each sentence needs its own audio context
 	// to keep its audio from interleaving with the others.
 	b.SetReuseContextIDWithinTurn(false)
-	if cfg.TextAggregation == frames.TextTypeToken {
-		b.SetTextAggregator(ttstext.NewTokenAggregator())
-	}
 	if b.IsStreamingTokens() {
 		slog.Warn(b.Name() + " speaks each piece of text as its own response, so streaming tokens " +
-			"makes every token a separate utterance. Use frames.TextTypeSentence.")
+			"makes every token a separate utterance. Use tts.TextAggregationModeSentence.")
 	}
 	return b, s
 }

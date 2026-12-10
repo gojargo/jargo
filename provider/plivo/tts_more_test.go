@@ -20,6 +20,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
 )
@@ -397,7 +398,7 @@ func TestUnsentTextIsReported(t *testing.T) {
 			p.dropAt = func(msg map[string]any) bool { return msg["type"] == lostUnder }
 			// In sentence mode the sentence is sent while the response's end is
 			// handled.
-			svc, _ := newTestTTS(p, TTSConfig{TextAggregation: frames.TextTypeSentence})
+			svc, _ := newTestTTS(p, TTSConfig{TextAggregationMode: tts.TextAggregationModeSentence})
 
 			start := time.Now()
 			res := run(t, pipeline.Params{}, svc, llmResponse(true, "Hello."))

@@ -15,7 +15,6 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/tasks"
-	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
 )
 
@@ -65,10 +64,10 @@ type RealtimeTTSConfig struct {
 	Volume string
 	// Emphasis is the level of emphasis ("strong", "moderate", "reduced").
 	Emphasis string
-	// TextAggregation is how streamed text is grouped before synthesis:
-	// frames.TextTypeSentence (the zero value) synthesizes a sentence at a time,
-	// frames.TextTypeToken each token as it arrives.
-	TextAggregation frames.TextType
+	// TextAggregationMode is how incoming text is aggregated before synthesis:
+	// tts.TextAggregationModeSentence (the default) synthesizes a sentence at a
+	// time, tts.TextAggregationModeToken each token as it arrives.
+	TextAggregationMode tts.TextAggregationMode
 }
 
 // Validate reports whether the configuration is usable.
@@ -134,12 +133,10 @@ func newRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) (*tts.Base, *real
 			canceled:     s.handleCanceled,
 		},
 	}
+	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
 	b := tts.New("AzureRealtimeTTS", s, opts...)
 	s.base = b
 	s.speech.createTask = b.CreateTask
-	if cfg.TextAggregation == frames.TextTypeToken {
-		b.SetTextAggregator(ttstext.NewTokenAggregator())
-	}
 	// Frames are held behind a reply until its audio has all played.
 	b.SetPauseFrameProcessing(tts.PauseOptions{Enabled: true})
 	return b, s

@@ -28,7 +28,6 @@ import (
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
 	"github.com/gojargo/jargo/tasks"
-	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
 )
 
@@ -107,11 +106,11 @@ type TTSConfig struct {
 	// EndUserID is your identifier for the end user, recorded with HeyGen's
 	// usage for attribution. Empty leaves it out.
 	EndUserID string
-	// TextAggregation is how streamed text is grouped before synthesis:
-	// frames.TextTypeSentence (the zero value) sends a sentence at a time, and
-	// frames.TextTypeToken streams the LLM's tokens as they arrive, and HeyGen
-	// generates at each sentence end.
-	TextAggregation frames.TextType
+	// TextAggregationMode is how incoming text is aggregated before synthesis:
+	// tts.TextAggregationModeSentence (the default) sends a sentence at a time,
+	// and tts.TextAggregationModeToken streams the LLM's tokens as they arrive,
+	// and HeyGen generates at each sentence end.
+	TextAggregationMode tts.TextAggregationMode
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
@@ -123,9 +122,6 @@ func (c TTSConfig) Validate() error { return validate.Struct(c) }
 // withDefaults fills in what the caller left unset.
 func (c TTSConfig) withDefaults() TTSConfig {
 	c.URL = strings.TrimRight(cmp.Or(c.URL, defaultURL), "/")
-	if c.TextAggregation == "" {
-		c.TextAggregation = frames.TextTypeSentence
-	}
 	return c
 }
 
@@ -201,12 +197,10 @@ func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer) {
 		openContexts:      map[string]bool{},
 		wordClocks:        map[string]*wordClock{},
 	}
+	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
 	b := tts.New("HeyGenTTS", s, opts...)
 	s.svc = b
 	s.ws = tts.NewWebsocket(b, s, cfg.Websocket)
-	if cfg.TextAggregation == frames.TextTypeToken {
-		b.SetTextAggregator(ttstext.NewTokenAggregator())
-	}
 	// HeyGen closes the socket at more than 5 running contexts. So a turn plays
 	// its audio before the next turn opens a context.
 	b.SetPauseFrameProcessing(tts.PauseOptions{Enabled: true})

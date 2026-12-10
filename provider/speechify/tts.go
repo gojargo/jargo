@@ -19,7 +19,6 @@ import (
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
-	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
 )
 
@@ -77,10 +76,10 @@ type HTTPTTSConfig struct {
 	// another way to guide pronunciation, applied before the text reaches the
 	// provider. Nil sends none.
 	Pronunciations []map[string]any
-	// TextAggregation is how streamed text is grouped before synthesis:
-	// frames.TextTypeSentence (the zero value) sends a sentence at a time,
-	// frames.TextTypeToken streams the tokens as they arrive.
-	TextAggregation frames.TextType
+	// TextAggregationMode is how incoming text is aggregated before synthesis:
+	// tts.TextAggregationModeSentence (the default) sends a sentence at a time,
+	// tts.TextAggregationModeToken streams the tokens as they arrive.
+	TextAggregationMode tts.TextAggregationMode
 	// Client makes the requests; nil uses a client of its own. The service
 	// sends through a copy of it, so the client itself is left as it is.
 	Client *http.Client
@@ -214,10 +213,8 @@ func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer)
 		url:        strings.TrimRight(cfg.URL, "/") + streamPath,
 		live:       newTTSSettings(cfg),
 	}
+	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
 	b := tts.New("SpeechifyHTTPTTS", s, opts...)
-	if cfg.TextAggregation == frames.TextTypeToken {
-		b.SetTextAggregator(ttstext.NewTokenAggregator())
-	}
 	return b, s
 }
 

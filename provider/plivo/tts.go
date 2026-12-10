@@ -24,7 +24,6 @@ import (
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
-	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
 )
 
@@ -75,13 +74,13 @@ type TTSConfig struct {
 	// TextNormalization says whether the TTS model spells out numbers, dates
 	// and similar text. Nil leaves it to Plivo, which does.
 	TextNormalization *bool
-	// TextAggregation is how streamed text is grouped before synthesis.
-	// frames.TextTypeToken, the zero value's default, sends the text as it
-	// arrives and the TTS model cuts the sentences: a text transform sees one
-	// token at a time, and the time to first byte starts at the turn's first
-	// token. frames.TextTypeSentence cuts the sentences here, and the TTS
-	// model speaks each one as it arrives.
-	TextAggregation frames.TextType
+	// TextAggregationMode is how incoming text is aggregated before synthesis.
+	// tts.TextAggregationModeToken, the default, sends the text as it arrives
+	// and the TTS model cuts the sentences: a text transform sees one token at a
+	// time, and the time to first byte starts at the turn's first token.
+	// tts.TextAggregationModeSentence cuts the sentences here, and the TTS model
+	// speaks each one as it arrives.
+	TextAggregationMode tts.TextAggregationMode
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
@@ -93,8 +92,8 @@ func (c TTSConfig) Validate() error { return validate.Struct(c) }
 // withDefaults fills in what the caller left unset.
 func (c TTSConfig) withDefaults() TTSConfig {
 	c.URL = strings.TrimRight(cmp.Or(c.URL, defaultURL), "/")
-	if c.TextAggregation == "" {
-		c.TextAggregation = frames.TextTypeToken
+	if c.TextAggregationMode == "" {
+		c.TextAggregationMode = tts.TextAggregationModeToken
 	}
 	return c
 }
@@ -148,6 +147,7 @@ func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer) {
 		live:       newTTSSettings(cfg.voice()),
 		opened:     map[string]bool{},
 	}
+	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
 	b := tts.New("PlivoTTS", s, opts...)
 	s.svc = b
 	s.ws = tts.NewWebsocket(b, s, cfg.Websocket)
@@ -157,9 +157,6 @@ func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer) {
 			return nil, nil, err
 		}
 		return conn, conn.ResponseHeader(), nil
-	}
-	if cfg.TextAggregation == frames.TextTypeToken {
-		b.SetTextAggregator(ttstext.NewTokenAggregator())
 	}
 	return b, s
 }
@@ -514,7 +511,7 @@ func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, _ func
 		s.mu.Lock()
 		s.opened[contextID] = true
 		s.mu.Unlock()
-		if !finish && s.cfg.TextAggregation != frames.TextTypeToken {
+		if !finish && !s.svc.IsStreamingTokens() {
 			err = s.write(ctx, map[string]any{keyType: "flush", keyContextID: contextID})
 		}
 	}

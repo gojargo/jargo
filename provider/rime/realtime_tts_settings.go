@@ -58,7 +58,7 @@ func newRealtimeTTSSettings(cfg RealtimeTTSConfig) *TTSSettings {
 	s := &TTSSettings{}
 	s.Model = settings.Set(cfg.Model)
 	s.Voice = optString(cfg.Speaker)
-	s.Language = optString(rimeLanguage(cfg.Language))
+	s.Language = optString(string(cfg.Language))
 	s.Segment = optString(cfg.Segment)
 	s.SpeedAlpha = optPtr(cfg.SpeedAlpha)
 	s.ReduceLatency = optPtr(cfg.ReduceLatency)

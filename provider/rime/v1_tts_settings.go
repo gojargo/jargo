@@ -42,7 +42,7 @@ func newV1TTSSettings(cfg V1TTSConfig) *V1TTSSettings {
 	s := &V1TTSSettings{}
 	s.Model = settings.Set(cfg.Model)
 	s.Voice = optString(cfg.Speaker)
-	s.Language = optString(rimeV1Language(cfg.Language))
+	s.Language = optString(string(cfg.Language))
 	s.TimeScaleFactor = optPtr(cfg.TimeScaleFactor)
 	s.TextLookaheadTokens = optPtr(cfg.TextLookaheadTokens)
 	s.PauseBetweenBrackets = optPtr(cfg.PauseBetweenBrackets)

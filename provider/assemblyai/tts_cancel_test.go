@@ -140,7 +140,7 @@ func noErrors(t *testing.T, up []frames.Frame) {
 func TestTTSRepeatedInterruptionsFollowServerFlushIDs(t *testing.T) {
 	t.Parallel()
 	for _, skip := range []int{1, 4, 9} {
-		for _, mode := range []frames.TextType{frames.TextTypeSentence, frames.TextTypeToken} {
+		for _, mode := range []tts.TextAggregationMode{tts.TextAggregationModeSentence, tts.TextAggregationModeToken} {
 			t.Run(fmt.Sprintf("%s/skip %d", mode, skip), func(t *testing.T) {
 				t.Parallel()
 				var steps []step
@@ -159,7 +159,7 @@ func TestTTSRepeatedInterruptionsFollowServerFlushIDs(t *testing.T) {
 					)
 				}
 				endpoint, got := skippingCancelServer(t, skippingCancelOptions{skip: skip})
-				svc := skippingTTS(endpoint, TTSConfig{TextAggregation: mode}, 300*time.Millisecond)
+				svc := skippingTTS(endpoint, TTSConfig{TextAggregationMode: mode}, 300*time.Millisecond)
 
 				down, up := runTest(t, svc, steps...)
 

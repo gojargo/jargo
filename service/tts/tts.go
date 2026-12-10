@@ -284,6 +284,9 @@ type Base struct {
 	// in a space. See TrailingSpaceRequirer.
 	appendTrailingSpace bool
 
+	// textAggregationMode is how incoming text is aggregated before synthesis.
+	// It is fixed for the run: the aggregator and the sequencer are built for it.
+	textAggregationMode TextAggregationMode
 	// aggregator groups streamed text into the units the provider is given.
 	aggregator ttstext.Aggregator
 	// skippedAggregator cuts model text marked to skip synthesis into
@@ -463,13 +466,20 @@ func New(name string, syn Synthesizer, opts ...Option) *Base {
 	if o.stopFrameTimeout > 0 {
 		b.stopFrameTimeout = o.stopFrameTimeout
 	}
+	b.textAggregationMode = o.textAggregationMode
+	if b.textAggregationMode == "" {
+		b.textAggregationMode = TextAggregationModeSentence
+	}
 	// Sentences are found in the language the service speaks, as the settings
 	// name it before the provider names it its own way, and English when they
 	// name none.
 	lang := settingsLanguage(syn)
-	b.aggregator = ttstext.NewSimpleAggregator(frames.TextTypeSentence, lang)
+	b.aggregator = ttstext.NewSimpleAggregator(frames.TextType(b.textAggregationMode), lang)
 	b.skippedAggregator = ttstext.NewSimpleAggregator(frames.TextTypeSentence, lang)
-	b.sequencer = align.NewAggregatedFrameSequencer(name, false)
+	// Streaming tokens, the sequencer regroups them back into sentences, which
+	// relies on the whole turn sharing one context id: it is only sound while
+	// context ids are reused within a turn.
+	b.sequencer = align.NewAggregatedFrameSequencer(name, b.isStreamingTokens())
 	if d, ok := syn.(Describer); ok {
 		b.meta = d.Metadata()
 	}
@@ -554,17 +564,17 @@ func settingsLanguage(syn Synthesizer) string {
 // derived from the service's settings.
 func (b *Base) TextAggregationLanguage() string { return b.aggregator.Language() }
 
-// SetTextAggregator sets how streamed text is grouped into the units handed to
-// the provider, replacing the default (sentences in the service's language), or
-// one that aggregates by token to stream text through as it arrives. Call this
-// before the pipeline starts.
+// TextAggregationMode is how incoming text is aggregated before synthesis, as
+// WithTextAggregationMode set it.
+func (b *Base) TextAggregationMode() TextAggregationMode { return b.textAggregationMode }
+
+// SetTextAggregator replaces the aggregator the base built for its
+// TextAggregationMode, as a provider that keeps its own tags whole does (a
+// SkipTagsAggregator). Build it with TextAggregationMode and
+// TextAggregationLanguage, so it aggregates as the base does otherwise. Call
+// this before the pipeline starts.
 func (b *Base) SetTextAggregator(a ttstext.Aggregator) {
 	b.aggregator = a
-	// The sequencer has to be told how the text reaching it was grouped. Given
-	// tokens it assembles them back into sentences and opens a slot only once a
-	// boundary is confirmed; given whole units it opens one per unit. Built here
-	// rather than read at push time because the mode is fixed for the run.
-	b.sequencer = align.NewAggregatedFrameSequencer(b.Name(), a.Type() == frames.TextTypeToken)
 }
 
 // EventTTSRequest fires just before each unit of text is handed to the

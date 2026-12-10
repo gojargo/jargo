@@ -116,6 +116,26 @@ func TestRealtimeTTSEndpointGatesTheLanguageByModel(t *testing.T) {
 	}
 }
 
+// TestRealtimeTTSAutoModeFollowsTheAggregationMode checks that, left unset, auto
+// mode is on when sentences are aggregated and off when tokens are streamed,
+// where the server-side scheduler has to accumulate the text.
+func TestRealtimeTTSAutoModeFollowsTheAggregationMode(t *testing.T) {
+	for mode, want := range map[tts.TextAggregationMode]string{
+		"":                              "true",
+		tts.TextAggregationModeSentence: "true",
+		tts.TextAggregationModeToken:    "false",
+	} {
+		s := newRealtimeSynthesizer(RealtimeTTSConfig{APIKey: "k", TextAggregationMode: mode})
+		u, err := url.Parse(s.endpoint())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := u.Query().Get("auto_mode"); got != want {
+			t.Errorf("mode %q: auto_mode = %q, want %q", mode, got, want)
+		}
+	}
+}
+
 // TestRealtimeTTSAutoModeCanBeDisabled checks the default is a default and not a
 // constant: a caller driving generation itself with explicit flushes can turn it
 // off.

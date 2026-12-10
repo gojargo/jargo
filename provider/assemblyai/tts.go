@@ -24,7 +24,6 @@ import (
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/tasks"
-	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
 )
 
@@ -121,11 +120,11 @@ type TTSConfig struct {
 	// SampleRate is the PCM rate requested and emitted downstream; 0 uses the
 	// pipeline's output rate.
 	SampleRate int
-	// TextAggregation is how streamed text is grouped before synthesis:
-	// frames.TextTypeSentence (the zero value) sends each sentence as its own
-	// request, frames.TextTypeToken streams the turn's text as it is generated
-	// and flushes it when the turn ends.
-	TextAggregation frames.TextType
+	// TextAggregationMode is how incoming text is aggregated before synthesis:
+	// tts.TextAggregationModeSentence (the default) sends each sentence as its
+	// own request, tts.TextAggregationModeToken streams the turn's text as it is
+	// generated and flushes it when the turn ends.
+	TextAggregationMode tts.TextAggregationMode
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
@@ -142,9 +141,6 @@ func (c TTSConfig) withDefaults() TTSConfig {
 	if c.VoiceID == "" {
 		c.VoiceID = defaultTTSVoiceID
 	}
-	if c.TextAggregation == "" {
-		c.TextAggregation = frames.TextTypeSentence
-	}
 	return c
 }
 
@@ -157,7 +153,7 @@ type TTSService struct {
 //
 // It streams text to AssemblyAI over a single WebSocket session and plays the
 // audio as it arrives. Each sentence is sent as its own request (a Generate
-// followed by a Flush). With frames.TextTypeToken the turn's text streams as it
+// followed by a Flush). With tts.TextAggregationModeToken the turn's text streams as it
 // is generated and is flushed when the turn ends. Interruptions send Cancel,
 // which keeps the session open, and per-word timings drive word-level
 // TTSTextFrame output.
@@ -194,12 +190,10 @@ func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer) {
 		sessionRenewalMargin: sessionRenewalMargin,
 		now:                  time.Now,
 	}
+	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
 	b := tts.New("AssemblyAITTS", s, opts...)
 	s.svc = b
 	s.ws = tts.NewWebsocket(b, s, cfg.Websocket)
-	if cfg.TextAggregation == frames.TextTypeToken {
-		b.SetTextAggregator(ttstext.NewTokenAggregator())
-	}
 	// Frames are held behind a reply until its audio has all arrived.
 	b.SetPauseFrameProcessing(tts.PauseOptions{Enabled: true})
 	return b, s

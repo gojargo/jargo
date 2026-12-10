@@ -10,8 +10,30 @@ import (
 type Option func(*options)
 
 type options struct {
-	self             processor.Processor
-	stopFrameTimeout time.Duration
+	self                processor.Processor
+	stopFrameTimeout    time.Duration
+	textAggregationMode TextAggregationMode
+}
+
+// TextAggregationMode controls how incoming text is aggregated before
+// synthesis.
+type TextAggregationMode string
+
+const (
+	// TextAggregationModeSentence buffers text until sentence boundaries are
+	// detected before synthesis. It produces more natural speech but adds
+	// latency (about 200 to 300 ms per sentence).
+	TextAggregationModeSentence TextAggregationMode = "sentence"
+	// TextAggregationModeToken streams text tokens directly to the provider as
+	// they arrive. It reduces latency but may affect speech quality depending
+	// on the provider.
+	TextAggregationModeToken TextAggregationMode = "token"
+)
+
+// WithTextAggregationMode sets how incoming text is aggregated before
+// synthesis. The empty mode keeps the default, TextAggregationModeSentence.
+func WithTextAggregationMode(m TextAggregationMode) Option {
+	return func(o *options) { o.textAggregationMode = m }
 }
 
 // WithSelf names the service type that embeds the Base: the value the pipeline

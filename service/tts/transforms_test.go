@@ -39,7 +39,7 @@ type transformHarness struct {
 func newTransformHarness(t *testing.T, agg ttstext.Aggregator) *transformHarness {
 	t.Helper()
 	h := &transformHarness{syn: &spacedSynth{}}
-	h.base = tts.New("TransformTTS", h.syn)
+	h.base = tts.New("TransformTTS", h.syn, aggregatedAs(agg)...)
 	if agg != nil {
 		h.base.SetTextAggregator(agg)
 	}

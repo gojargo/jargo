@@ -15,7 +15,6 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/service/tts"
-	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/workers"
 )
 
@@ -86,8 +85,7 @@ func TestASkippedReplyIsPushedAsUnspokenSentences(t *testing.T) {
 		t.Run(string(mode), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				synth := &recordingSynth{}
-				base := tts.New("SkipTTS", synth)
-				base.SetTextAggregator(ttstext.NewSimpleAggregator(mode, ""))
+				base := tts.New("SkipTTS", synth, tts.WithTextAggregationMode(tts.TextAggregationMode(mode)))
 
 				down := runFrames(t, skipTTSResponse("Hello there. How", " are you?"), base)
 
