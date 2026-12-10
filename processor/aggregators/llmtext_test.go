@@ -372,13 +372,11 @@ func TestLLMTextFailingTransformDropsTheAggregationAndReports(t *testing.T) {
 	})
 }
 
-// Go function values cannot be compared, so a transform is withdrawn by setting
-// the list again without it.
 func TestLLMTextTransformerCanBeAddedAndRemoved(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := aggregators.NewLLMText("LLMText")
-		p.AddTextTransformer(transformer(frames.AnyTextType, upper))
-		p.SetTextTransformers()
+		remove := p.AddTextTransformer(transformer("", upper))
+		remove()
 		got, _ := runLLMText(t, p, "Hello there. ")
 		if len(got) != 1 || got[0].Text != "Hello there." {
 			t.Errorf("aggregated %+v, want the text untouched", got)

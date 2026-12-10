@@ -2,6 +2,7 @@ package stt
 
 import (
 	"context"
+	"slices"
 	"sync"
 
 	"github.com/gojargo/jargo/frames"
@@ -49,26 +50,34 @@ type TextTransformer struct {
 // changed loses its Result, the provider's response with the text as heard.
 type textTransforms struct {
 	transformsMu sync.Mutex
-	transforms   []TextTransformer
+	transforms   []*TextTransformer
 }
 
 // SetTextTransformers sets the transforms each transcript is rewritten with
 // before it is pushed, replacing any set before. They run in order, each one
 // seeing what the one before it produced.
-//
-// Replacing the list is also how a transform is withdrawn: Go function values
-// cannot be compared, so there is no removing one by naming it.
 func (t *textTransforms) SetTextTransformers(ts ...TextTransformer) {
 	t.transformsMu.Lock()
 	defer t.transformsMu.Unlock()
-	t.transforms = append([]TextTransformer(nil), ts...)
+	ts = slices.Clone(ts)
+	t.transforms = make([]*TextTransformer, len(ts))
+	for i := range ts {
+		t.transforms[i] = &ts[i]
+	}
 }
 
-// AddTextTransformer appends one transform to those already set.
-func (t *textTransforms) AddTextTransformer(tr TextTransformer) {
+// AddTextTransformer appends one transform to those already set. Calling
+// remove withdraws this registration.
+func (t *textTransforms) AddTextTransformer(tr TextTransformer) (remove func()) {
 	t.transformsMu.Lock()
 	defer t.transformsMu.Unlock()
-	t.transforms = append(t.transforms, tr)
+	added := &tr
+	t.transforms = append(t.transforms, added)
+	return func() {
+		t.transformsMu.Lock()
+		defer t.transformsMu.Unlock()
+		t.transforms = slices.DeleteFunc(slices.Clone(t.transforms), func(r *TextTransformer) bool { return r == added })
+	}
 }
 
 // transformTranscription rewrites a transcription's text with the transforms

@@ -37,6 +37,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`Config.TimestampTransportStrategy`, `"ASYNC"` by default) and reports the
   spoken text from them. `Config.Streaming` set to false uses the endpoint
   that answers once with the whole audio.
+- `AddTextTransformer` on TTS and STT services and on `aggregators.LLMText`
+  returns a function that removes that transform. A `TextTransformer` with an
+  empty `TextType` applies to every text type on all three.
+- **`tts.PronunciationTransformer`** registers a `text.PronunciationTransform`
+  built without the service. The service skips any pronunciation transform
+  registered that way while its provider cannot read pronunciation markup, as
+  it did only for `PronunciationTransformIPA`'s.
 - **`tts.StreamAudioFrames`** turns audio read in chunks into audio frames:
   it strips a WAV header and takes the source rate from it, keeps the frames
   sample-aligned, pads an odd last byte, and leaves resampling to the service.

@@ -273,7 +273,7 @@ type Base struct {
 	sampleRate atomic.Int64
 	// transforms reshape a unit for the provider after the filters have
 	// normalized it. See TextTransform.
-	transforms []TextTransformer
+	transforms []*TextTransformer
 	// skippingPronunciations is whether pronunciation transforms are being
 	// skipped, so the warning is logged once each time they start being
 	// skipped, not for every sentence.
@@ -626,15 +626,29 @@ type TextTransform func(ctx context.Context, text string, aggregatedBy frames.Te
 // TextTransformer pairs a transform with the text type whose units it applies
 // to.
 type TextTransformer struct {
-	// TextType names the units this transform applies to. Use
-	// frames.AnyTextType for every unit, whatever its type.
+	// TextType names the units this transform applies to:
+	// frames.AnyTextType, or empty, for every unit whatever its type.
 	TextType frames.TextType
 	// Transform is the reshaping itself.
 	Transform TextTransform
 
-	// pronunciation marks a transform built by PronunciationTransformIPA, which
-	// is skipped while the provider cannot read pronunciation markup.
+	// pronunciation marks a pronunciation transform, which is skipped while
+	// the provider cannot read pronunciation markup.
 	pronunciation bool
+}
+
+// PronunciationTransformer returns a text transformer applying t to every unit.
+// Like every pronunciation transform, it is skipped while the provider cannot
+// read pronunciation markup (see PronunciationSupporter), so its words are
+// spoken as written.
+func PronunciationTransformer(t *ttstext.PronunciationTransform) TextTransformer {
+	return TextTransformer{
+		TextType: frames.AnyTextType,
+		Transform: func(_ context.Context, text string, _ frames.TextType) (string, error) {
+			return t.Apply(text), nil
+		},
+		pronunciation: true,
+	}
 }
 
 // PronunciationFormatter is an optional interface a Synthesizer implements to
@@ -677,14 +691,7 @@ func (b *Base) PronunciationTransformIPA(pronunciations map[string]string) TextT
 		format = f.FormatPronunciation
 	}
 	name, _, _ := strings.Cut(b.Name(), "#")
-	t := ttstext.NewPronunciationTransform(pronunciations, format, name)
-	return TextTransformer{
-		TextType: frames.AnyTextType,
-		Transform: func(_ context.Context, text string, _ frames.TextType) (string, error) {
-			return t.Apply(text), nil
-		},
-		pronunciation: true,
-	}
+	return PronunciationTransformer(ttstext.NewPronunciationTransform(pronunciations, format, name))
 }
 
 // canApplyPronunciations reports whether the provider reads pronunciation markup
@@ -705,18 +712,22 @@ func (b *Base) canApplyPronunciations() bool {
 // SetTextTransformers sets the transforms applied to each unit just before the
 // provider is given it, replacing any set before. They run in order, each one
 // seeing what the one before it produced.
-//
-// Replacing the list is also how a transform is withdrawn: Go function values
-// cannot be compared, so there is no removing one by naming it.
 func (b *Base) SetTextTransformers(ts ...TextTransformer) {
-	b.transforms = make([]TextTransformer, len(ts))
-	copy(b.transforms, ts)
+	b.transforms = nil
+	for _, t := range ts {
+		b.AddTextTransformer(t)
+	}
 }
 
 // AddTextTransformer appends one transform to those already set, for a caller
-// registering them as it builds the service rather than all at once.
-func (b *Base) AddTextTransformer(t TextTransformer) {
-	b.transforms = append(b.transforms, t)
+// registering them as it builds the service rather than all at once. Calling
+// remove withdraws this registration.
+func (b *Base) AddTextTransformer(t TextTransformer) (remove func()) {
+	added := &t
+	b.transforms = append(b.transforms, added)
+	return func() {
+		b.transforms = slices.DeleteFunc(slices.Clone(b.transforms), func(r *TextTransformer) bool { return r == added })
+	}
 }
 
 // transformText applies the transforms whose type matches how this unit was
@@ -728,7 +739,7 @@ func (b *Base) transformText(
 		if t.Transform == nil {
 			continue
 		}
-		if t.TextType != aggregatedBy && t.TextType != frames.AnyTextType {
+		if t.TextType != "" && t.TextType != aggregatedBy && t.TextType != frames.AnyTextType {
 			continue
 		}
 		if t.pronunciation && !b.canApplyPronunciations() {

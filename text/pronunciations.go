@@ -21,7 +21,8 @@ type PronunciationFormatter func(word, ipa string) (string, bool)
 // it cannot read pronunciation markup, so the words are spoken as written.
 //
 // Build one through the service's PronunciationTransformIPA, which supplies the
-// service's own formatter.
+// service's own formatter, or register one built here through
+// tts.PronunciationTransformer.
 type PronunciationTransform struct {
 	// words are the words to replace, lowercased and longest first.
 	words []string

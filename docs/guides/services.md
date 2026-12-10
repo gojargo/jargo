@@ -108,8 +108,8 @@ the RTVI client's transcript and the STT tracing span see only the rewritten
 text: for example, to redact a card number a caller reads out.
 
 ```go
-svc.AddTextTransformer(stt.TextTransformer{
-    TextType:  frames.AnyTextType, // or stt.TranscriptionFinal, stt.TranscriptionInterim
+remove := svc.AddTextTransformer(stt.TextTransformer{
+    TextType:  frames.AnyTextType, // or stt.TranscriptionFinal, stt.TranscriptionInterim; empty means any
     Transform: maskCardNumbers,
 })
 ```
@@ -117,8 +117,9 @@ svc.AddTextTransformer(stt.TextTransformer{
 A transform sees a final transcript as `stt.TranscriptionFinal` and an interim
 one as `stt.TranscriptionInterim`. A transcription whose text a transform
 changed loses its `Result`, the provider's response with the text as heard, and
-one whose transform failed is not pushed at all. `SetTextTransformers` replaces
-the list, which is also how a transform is withdrawn.
+one whose transform failed is not pushed at all. Calling the `remove` function
+`AddTextTransformer` returns withdraws that transform; `SetTextTransformers`
+replaces the whole list.
 
 ### LLM
 
@@ -184,7 +185,9 @@ pronounce := t.PronunciationTransformIPA(map[string]string{"Metformin": "mɛtˈf
 t.SetTextTransformers(stripMarkdown, pronounce) // last, so nothing rewrites its markup
 ```
 
-Register it last, so no later transform rewrites the markup it inserts. The
+Register it last, so no later transform rewrites the markup it inserts. A
+`text.PronunciationTransform` built some other way is registered through
+`tts.PronunciationTransformer`, so the service skips it the same way. The
 ElevenLabs tags are read only by `eleven_flash_v2` and `eleven_turbo_v2`, and on
 the WebSocket service only with `EnableSSMLParsing` on; with any other setup
 the transform is skipped with a warning and the words are spoken as written.

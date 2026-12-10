@@ -182,17 +182,15 @@ func TestTextTransformsApplyToTheirTextTypeInOrder(t *testing.T) {
 	})
 }
 
-// A transform is withdrawn by replacing the list: Go function values cannot
-// be compared, so there is no removing one by naming it.
-func TestTextTransformersCanBeAddedAndWithdrawn(t *testing.T) {
+func TestTextTransformersCanBeAddedAndRemoved(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		s := newConfirmingService(t)
 		pushed := pushedFrames(s)
 
-		s.AddTextTransformer(TextTransformer{Transform: maskCard})
+		remove := s.AddTextTransformer(TextTransformer{Transform: maskCard})
 		pushDown(t, s, heard(cardNumber, true))
-		s.SetTextTransformers()
+		remove()
 		pushDown(t, s, heard(cardNumber, true))
 
 		if texts := textsOf(t, pushed()); !slices.Equal(texts, []string{"[card number]", cardNumber}) {
