@@ -572,6 +572,60 @@ func TestATTSSpeakFrameIsReadToo(t *testing.T) {
 	}
 }
 
+func TestTextAggregatedUpstreamIsReadToo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence)
+		requests := recordRequests(base)
+		sentence := frames.NewAggregatedTextFrame("<<calm>> One moment.", frames.TextTypeSentence)
+		got := contextAfter(t, base, []frames.Frame{
+			frames.NewLLMFullResponseStartFrame(), sentence, frames.NewLLMFullResponseEndFrame(),
+		})
+
+		checkRequests(t, requests(), []string{"<calm> One moment."})
+		if got != "<<calm>> One moment." {
+			t.Fatalf("context = %q", got)
+		}
+	})
+}
+
+func TestExpressionSurvivesMarkdownStrippedBeforeTheTTS(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence)
+		requests := recordRequests(base)
+		llmText := aggregators.NewLLMText("LLMText")
+		llmText.SetTextTransformers(tts.TextTransformer{
+			Transform: func(_ context.Context, text string, _ frames.TextType) (string, error) {
+				return ttstext.StripMarkdown(text), nil
+			},
+		})
+		runExpressive(t, false, response(written), llmText, base)
+
+		want := "<cheerful> It's <laugh> <cheerful,emphasis> back up <cheerful> now.<400ms> <cheerful> Bye!"
+		if joined := strings.Join(requests(), ""); joined != want {
+			t.Fatalf("requests = %q, want %q", joined, want)
+		}
+	})
+}
+
+// Tags are read in the text an LLM writes its reply in, not in a pattern's
+// match.
+func TestAPatternsMatchIsSpokenAsItIs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence)
+		requests := recordRequests(base)
+		spelled := frames.NewAggregatedTextFrame("ABC", "spell")
+		spelled.RawText = "<spell>ABC</spell>"
+		got := contextAfter(t, base, []frames.Frame{
+			frames.NewLLMFullResponseStartFrame(), spelled, frames.NewLLMFullResponseEndFrame(),
+		})
+
+		checkRequests(t, requests(), []string{"ABC"})
+		if got != "<spell>ABC</spell>" {
+			t.Fatalf("context = %q", got)
+		}
+	})
+}
+
 // trailingSpaceSynth needs its inputs to end in a space.
 type trailingSpaceSynth struct{ pushTextSynth }
 

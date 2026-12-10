@@ -60,3 +60,61 @@ func TestMergePunctTokensKeepsAWordAfterALoneAngleBracket(t *testing.T) {
 		t.Errorf("got %+v, want I and <3, the tag merged into the word before it", got)
 	}
 }
+
+// The cases of each upstream merge test, as a table.
+func TestMergePunctTokensCases(t *testing.T) {
+	w := func(word string, offset float64) WordTiming { return WordTiming{Word: word, Offset: offset} }
+	cases := []struct {
+		name    string
+		in, out []WordTiming
+	}{
+		{"empty list", nil, nil},
+		{
+			"all alnum words pass through",
+			[]WordTiming{w("hello", 0), w("world", 1)},
+			[]WordTiming{w("hello", 0), w("world", 1)},
+		},
+		{"trailing space merged and stripped", []WordTiming{w("I", 0), w(" ", 0.2)}, []WordTiming{w("I", 0)}},
+		{
+			"comma space merged and stripped",
+			[]WordTiming{w("questions", 1), w(", ", 1.2), w("explain", 1.4)},
+			[]WordTiming{w("questions,", 1), w("explain", 1.4)},
+		},
+		{"leading space discarded", []WordTiming{w(" ", 0), w("hello", 0.5)}, []WordTiming{w("hello", 0.5)}},
+		{"leading empty string discarded", []WordTiming{w("", 0), w("hello", 0.5)}, []WordTiming{w("hello", 0.5)}},
+		{
+			"consecutive punct tokens merged and stripped",
+			[]WordTiming{w("word", 0), w(",", 0.1), w(" ", 0.2), w("next", 0.3)},
+			[]WordTiming{w("word,", 0), w("next", 0.3)},
+		},
+		{"preceding word's timestamp kept", []WordTiming{w("hello", 2.5), w(",", 2.7)}, []WordTiming{w("hello,", 2.5)}},
+		{
+			"tag-only token treated as punct",
+			[]WordTiming{w("word", 0), w("<break/>", 0.1), w("next", 0.3)},
+			[]WordTiming{w("word<break/>", 0), w("next", 0.3)},
+		},
+		{
+			"tag with alnum content passes through",
+			[]WordTiming{w("<spell>123</spell>", 0), w("and", 0.5)},
+			[]WordTiming{w("<spell>123</spell>", 0), w("and", 0.5)},
+		},
+		{
+			"Inworld-style full stream",
+			[]WordTiming{
+				w("", 0), w("I", 0.1), w(" ", 0.2), w("can", 0.3), w(" ", 0.4), w("answer", 0.5), w(" ", 0.6),
+				w("questions", 0.7), w(", ", 0.8), w("explain", 0.9), w(" ", 1.0), w("things", 1.1), w(".", 1.2),
+			},
+			[]WordTiming{
+				w("I", 0.1), w("can", 0.3), w("answer", 0.5), w("questions,", 0.7), w("explain", 0.9), w("things.", 1.1),
+			},
+		},
+		{"only punct tokens returns empty", []WordTiming{w(" ", 0), w(",", 0.1), w(".", 0.2)}, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := MergePunctTokens(c.in); !slices.Equal(got, c.out) {
+				t.Errorf("got %+v, want %+v", got, c.out)
+			}
+		})
+	}
+}
