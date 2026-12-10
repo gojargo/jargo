@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -431,7 +432,18 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 	c.current = st
 	c.mu.Unlock()
 	c.sessionOpened()
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventConnected, c.svc.Self())
+	}
 	return st, nil
+}
+
+// DisconnectWebsocket fires service.EventDisconnected at the end of every
+// disconnect, implementing stt.WebsocketDisconnecter.
+func (c *connector) DisconnectWebsocket(ctx context.Context) {
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventDisconnected, c.svc.Self())
+	}
 }
 
 // sessionClosed forgets a session that was closed, and the words timed against

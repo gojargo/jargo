@@ -16,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -244,7 +245,9 @@ func NewSTT(cfg STTConfig) *STTService {
 // buildSTT builds the service NewSTT returns, registering the
 // service opts names as the processor the pipeline runs.
 func buildSTT(cfg STTConfig, opts ...stt.Option) *stt.StreamService {
-	return stt.NewStream("SmallestSTT", newConnector(cfg), cfg.SampleRate, opts...)
+	c := newConnector(cfg)
+	c.svc = stt.NewStream("SmallestSTT", c, cfg.SampleRate, opts...)
+	return c.svc
 }
 
 // newConnector builds the connector with its defaults applied and its settings
@@ -266,6 +269,9 @@ func newConnector(cfg STTConfig) *connector {
 }
 
 type connector struct {
+	// svc is the service the connector opens sessions for, which fires the
+	// connection events.
+	svc *stt.StreamService
 	cfg STTConfig
 	// live is what may change while the pipeline runs. Sessions are opened
 	// from it, and updates applied to it, on the session's loop.
@@ -376,7 +382,18 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 	if err != nil {
 		return nil, err
 	}
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventConnected, c.svc.Self())
+	}
 	return &sttStream{ctx: ctx, conn: conn, c: c}, nil
+}
+
+// DisconnectWebsocket fires service.EventDisconnected at the end of every
+// disconnect, implementing stt.WebsocketDisconnecter.
+func (c *connector) DisconnectWebsocket(ctx context.Context) {
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventDisconnected, c.svc.Self())
+	}
 }
 
 type sttStream struct {

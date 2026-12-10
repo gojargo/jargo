@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/provider/openai/realtime/protocol"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
@@ -132,7 +133,9 @@ func buildSTT(cfg STTConfig, opts ...stt.Option) *stt.StreamService {
 	if cfg.Model == "" {
 		cfg.Model = defaultSTTModel
 	}
-	return stt.NewStream("OpenAIRealtimeSTT", newSTTConnector(cfg), 0, opts...)
+	c := newSTTConnector(cfg)
+	c.svc = stt.NewStream("OpenAIRealtimeSTT", c, 0, opts...)
+	return c.svc
 }
 
 // newSTTConnector builds a connector, its settings taken from cfg.
@@ -151,6 +154,9 @@ func (c STTConfig) serverVAD() bool {
 // closing it), whose every wait lets go of the session's loop, and a session
 // keeps no state another task touches. So it runs on the loop (see AwaitsIO).
 type sttConnector struct {
+	// svc is the service the connector opens sessions for, which fires the
+	// connection events.
+	svc *stt.StreamService
 	cfg STTConfig
 	// live is what a caller may change while the pipeline runs. It is
 	// updated on the session's loop, where the sessions run too.
@@ -204,6 +210,9 @@ func (c *sttConnector) Connect(ctx context.Context, _ int) (stt.Stream, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventConnected, c.svc.Self())
+	}
 
 	payload, err := json.Marshal(c.sessionUpdate())
 	if err != nil {
@@ -217,6 +226,14 @@ func (c *sttConnector) Connect(ctx context.Context, _ int) (stt.Stream, error) {
 	s := &sttStream{conn: conn, ctx: ctx, live: c.live, serverVAD: c.cfg.serverVAD(), closed: c.forget}
 	c.stream = s
 	return s, nil
+}
+
+// DisconnectWebsocket fires service.EventDisconnected at the end of every
+// disconnect, implementing stt.WebsocketDisconnecter.
+func (c *sttConnector) DisconnectWebsocket(ctx context.Context) {
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventDisconnected, c.svc.Self())
+	}
 }
 
 // forget clears s as the session open now, once it has closed.

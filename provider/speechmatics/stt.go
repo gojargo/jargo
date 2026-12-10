@@ -23,6 +23,7 @@ import (
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -371,6 +372,14 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 	// The pipeline closes turns, by having the session finalize when its VAD
 	// reports the speech over.
 	return &externalStream{stream: s, requestFinalize: c.requestFinalize}, nil
+}
+
+// DisconnectWebsocket fires service.EventDisconnected at the end of every
+// disconnect, implementing stt.WebsocketDisconnecter.
+func (c *connector) DisconnectWebsocket(ctx context.Context) {
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventDisconnected, c.svc.Self())
+	}
 }
 
 // requestFinalize records with the service that Speechmatics was asked to

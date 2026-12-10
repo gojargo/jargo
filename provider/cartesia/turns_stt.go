@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -445,12 +446,20 @@ func (c *turnsConnector) Connect(ctx context.Context, sampleRate int) (stt.Strea
 		return nil, err
 	}
 	s := &turnsStream{
-		conn: conn, ctx: ctx, cfg: c.cfg, report: c.report, closed: c.forget, connectWait: c.connectionTimeout,
+		conn: conn, svc: c.svc, ctx: ctx, cfg: c.cfg, report: c.report, closed: c.forget, connectWait: c.connectionTimeout,
 	}
 	c.mu.Lock()
 	c.stream = s
 	c.mu.Unlock()
 	return s, nil
+}
+
+// DisconnectWebsocket fires service.EventDisconnected at the end of every
+// disconnect, implementing stt.WebsocketDisconnecter.
+func (c *turnsConnector) DisconnectWebsocket(ctx context.Context) {
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventDisconnected, c.svc.Self())
+	}
 }
 
 // report puts an error the server sent on the pipeline, with the error behind
@@ -464,8 +473,11 @@ func (c *turnsConnector) report(ctx context.Context, err error) {
 
 type turnsStream struct {
 	conn *wsutil.Conn
-	ctx  context.Context
-	cfg  TurnsSTTConfig
+	// svc is the service the session belongs to, which fires the connection
+	// events.
+	svc *stt.StreamService
+	ctx context.Context
+	cfg TurnsSTTConfig
 	// report puts an error the server sent on the pipeline.
 	report func(ctx context.Context, err error)
 	// closed is told once the session is closed.
@@ -572,6 +584,9 @@ func (s *turnsStream) ensureConfirmed() error {
 		return err
 	}
 	s.confirmed = true
+	if s.svc != nil {
+		s.svc.Events().Call(s.ctx, service.EventConnected, s.svc.Self())
+	}
 	return nil
 }
 

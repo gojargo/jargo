@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/provider/google/internal/gcloud"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -156,7 +157,9 @@ func buildSTT(cfg STTConfig, opts ...stt.Option) *stt.StreamService {
 	if cfg.Model == "" {
 		cfg.Model = defaultSTTModel
 	}
-	return stt.NewStream("GeminiSTT", newSTTConnector(cfg), cfg.SampleRate, opts...)
+	c := newSTTConnector(cfg)
+	c.svc = stt.NewStream("GeminiSTT", c, cfg.SampleRate, opts...)
+	return c.svc
 }
 
 func newSTTConnector(cfg STTConfig) *sttConnector {
@@ -167,6 +170,9 @@ func newSTTConnector(cfg STTConfig) *sttConnector {
 // loop (see AwaitsIO), and let go of it only while they wait on their wsutil
 // connection.
 type sttConnector struct {
+	// svc is the service the connector opens sessions for, which fires the
+	// connection events.
+	svc  *stt.StreamService
 	cfg  STTConfig
 	live *STTSettings
 }
@@ -262,7 +268,7 @@ func (c *sttConnector) Connect(ctx context.Context, sampleRate int) (stt.Stream,
 	if err != nil {
 		return nil, err
 	}
-	s := &sttStream{conn: conn, ctx: ctx, rate: sampleRate}
+	s := &sttStream{conn: conn, ctx: ctx, rate: sampleRate, svc: c.svc}
 	if err := s.write(c.setup()); err != nil {
 		_ = conn.Close(websocket.StatusInternalError, "setup failed")
 		return nil, err
@@ -270,6 +276,9 @@ func (c *sttConnector) Connect(ctx context.Context, sampleRate int) (stt.Stream,
 	if err := s.awaitSetupComplete(); err != nil {
 		_ = conn.Close(websocket.StatusInternalError, "setup failed")
 		return nil, err
+	}
+	if s.svc != nil {
+		s.svc.Events().Call(ctx, service.EventConnected, s.svc.Self())
 	}
 	return s, nil
 }
@@ -279,6 +288,9 @@ type sttStream struct {
 	conn *wsutil.Conn
 	ctx  context.Context //nolint:containedctx // the session's lifetime
 	rate int
+	// svc is the service the session belongs to, which fires the connection
+	// events.
+	svc *stt.StreamService
 }
 
 // write sends one client message.
@@ -339,9 +351,13 @@ func (s *sttStream) Recv() ([]stt.Result, error) {
 	}
 }
 
-// Close closes the session.
+// Close closes the session, firing service.EventDisconnected.
 func (s *sttStream) Close() error {
-	return s.conn.Close(websocket.StatusNormalClosure, "")
+	err := s.conn.Close(websocket.StatusNormalClosure, "")
+	if s.svc != nil {
+		s.svc.Events().Call(s.ctx, service.EventDisconnected, s.svc.Self())
+	}
+	return err
 }
 
 // Websocket is the session's connection, implementing stt.WebsocketStream.

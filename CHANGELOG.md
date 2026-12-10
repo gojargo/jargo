@@ -60,7 +60,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `on_disconnected` at the end of every disconnect. The WebSocket TTS services
   (AssemblyAI, AsyncAI, Bland, Cartesia, Deepgram and Flux, ElevenLabs,
   Gradium, HeyGen, Inworld, Neuphonic, OpenAI realtime, Plivo, Resemble AI,
-  Rime realtime and v1, Sarvam, Smallest, Soniox, Together and xAI) fire them.
+  Rime realtime and v1, Sarvam, Smallest, Soniox, Together and xAI) fire them,
+  and so do the streaming STT services (AssemblyAI, AWS Transcribe, Cartesia
+  and Cartesia Turns, Deepgram Flux, ElevenLabs realtime, Gladia, Google
+  Speech, Gemini Live, Gradium, Mistral, OpenAI realtime, Sarvam realtime,
+  Smallest, Soniox, Together and xAI; Speechmatics fires only
+  `on_disconnected`). Flux, Sarvam realtime, Cartesia Turns and Mistral say
+  they have connected once the server confirms the session.
+- **`stt.WebsocketDisconnecter`**: an optional interface a `Connector`
+  implements to be told of every disconnect of a streaming STT service, the
+  one ahead of each redial included, whether or not a session was open.
 - **`stt.WAVSegmentWanter`**: a segmented STT provider that reads raw PCM
   returns false from `WantsWAVSegments`, as Moonshine and the Google batch
   service do.

@@ -20,6 +20,7 @@ import (
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -437,6 +438,9 @@ func (c *sttConnector) Connect(ctx context.Context, sampleRate int) (stt.Stream,
 	if err != nil {
 		return nil, err
 	}
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventConnected, c.svc.Self())
+	}
 
 	if err := conn.Write(ctx, websocket.MessageText, c.setup(sendRate)); err != nil {
 		_ = conn.Close(websocket.StatusInternalError, "setup failed")
@@ -462,6 +466,14 @@ func (c *sttConnector) Connect(ctx context.Context, sampleRate int) (stt.Stream,
 		s.phase = phaseOpen
 	}
 	return s, nil
+}
+
+// DisconnectWebsocket fires service.EventDisconnected at the end of every
+// disconnect, implementing stt.WebsocketDisconnecter.
+func (c *sttConnector) DisconnectWebsocket(ctx context.Context) {
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventDisconnected, c.svc.Self())
+	}
 }
 
 // setup builds the initial setup message carrying the model, input format, and

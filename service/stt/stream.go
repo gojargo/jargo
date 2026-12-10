@@ -1156,13 +1156,22 @@ func (s *StreamService) ConnectWebsocket(ctx context.Context) error {
 	return nil
 }
 
+// WebsocketDisconnecter is an optional interface a Connector implements to be
+// told of every disconnect. The service calls DisconnectWebsocket at the end of
+// each of its own, after the session (if there was one) is closed, including
+// the disconnect ahead of each redial, so a provider can do there what belongs
+// at the end of any disconnect, firing service.EventDisconnected say.
+type WebsocketDisconnecter interface {
+	DisconnectWebsocket(ctx context.Context)
+}
+
 // DisconnectWebsocket closes the current transcription session, if there is one.
 // The session is closed before its context ends, so whatever it sends as it
 // closes goes out on a connection that is still up. A session that has already
 // dropped cannot be closed cleanly, and that says nothing about whether the next
 // one will open, so the failure is logged rather than failing the reconnect
 // attempt that is about to redial.
-func (s *StreamService) DisconnectWebsocket(context.Context) error {
+func (s *StreamService) DisconnectWebsocket(ctx context.Context) error {
 	s.stopTurnWatchdog()
 	s.mu.Lock()
 	stream := s.stream
@@ -1189,6 +1198,9 @@ func (s *StreamService) DisconnectWebsocket(context.Context) error {
 	s.ws.SetWebsocket(nil)
 	if cancel != nil {
 		cancel()
+	}
+	if d, ok := s.conn.(WebsocketDisconnecter); ok {
+		d.DisconnectWebsocket(ctx)
 	}
 	return nil
 }

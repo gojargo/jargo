@@ -24,6 +24,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -45,10 +46,11 @@ const (
 	sttMsgAudioFlush    = "input_audio.flush"
 
 	// Server event types.
-	sttEventTextDelta = "transcription.text.delta"
-	sttEventDone      = "transcription.done"
-	sttEventLanguage  = "transcription.language"
-	sttEventError     = "error"
+	sttEventSessionCreated = "session.created"
+	sttEventTextDelta      = "transcription.text.delta"
+	sttEventDone           = "transcription.done"
+	sttEventLanguage       = "transcription.language"
+	sttEventError          = "error"
 )
 
 // sttModelsWithoutLanguage are the Voxtral realtime models that do not accept a
@@ -113,10 +115,15 @@ func buildSTT(cfg STTConfig, opts ...stt.Option) *stt.StreamService {
 	if cfg.Model == "" {
 		cfg.Model = sttDefaultModel
 	}
-	return stt.NewStream("MistralSTT", newSTTConnector(cfg), cfg.SampleRate, opts...)
+	c := newSTTConnector(cfg)
+	c.svc = stt.NewStream("MistralSTT", c, cfg.SampleRate, opts...)
+	return c.svc
 }
 
 type sttConnector struct {
+	// svc is the service the connector opens sessions for, which fires the
+	// connection events.
+	svc *stt.StreamService
 	cfg STTConfig
 	// live is what may change while the pipeline runs. Mistral takes the model
 	// when the session opens, so a change reaches it only by opening another.
@@ -179,7 +186,7 @@ func (c *sttConnector) Connect(ctx context.Context, sampleRate int) (stt.Stream,
 		_ = conn.Close(websocket.StatusInternalError, "session update failed")
 		return nil, err
 	}
-	return &sttStream{conn: conn, ctx: ctx}, nil
+	return &sttStream{conn: conn, ctx: ctx, svc: c.svc}, nil
 }
 
 func (c *sttConnector) sessionUpdate(sampleRate int) []byte {
@@ -213,6 +220,9 @@ func (c *sttConnector) sessionUpdate(sampleRate int) []byte {
 type sttStream struct {
 	conn *wsutil.Conn
 	ctx  context.Context
+	// svc is the service the session belongs to, which fires the connection
+	// events.
+	svc *stt.StreamService
 	// textMu guards the transcript being built, which the read loop extends and
 	// the start of an utterance clears.
 	textMu      sync.Mutex
@@ -267,6 +277,10 @@ func (s *sttStream) Recv() ([]stt.Result, error) {
 			continue
 		}
 		switch m.Type {
+		case sttEventSessionCreated:
+			if s.svc != nil {
+				s.svc.Events().Call(s.ctx, service.EventConnected, s.svc.Self())
+			}
 		case sttEventTextDelta:
 			s.textMu.Lock()
 			s.accumulated += m.Text
@@ -294,8 +308,14 @@ func (s *sttStream) Recv() ([]stt.Result, error) {
 // Close ends the session. Nothing is asked of the server on the way out: each
 // utterance was flushed as its speech ended, and a request made here would be
 // answered after the reader that would have carried the transcript has gone.
+// Closing a connection that was still open fires service.EventDisconnected.
 func (s *sttStream) Close() error {
-	return s.conn.Close(websocket.StatusNormalClosure, "")
+	wasOpen := !s.conn.Closed()
+	err := s.conn.Close(websocket.StatusNormalClosure, "")
+	if wasOpen && s.svc != nil {
+		s.svc.Events().Call(s.ctx, service.EventDisconnected, s.svc.Self())
+	}
+	return err
 }
 
 // Websocket is the session's connection, implementing stt.WebsocketStream.

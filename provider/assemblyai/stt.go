@@ -18,6 +18,7 @@ import (
 	"github.com/gojargo/jargo/internal/query"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -663,6 +664,9 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 	if err != nil {
 		return nil, err
 	}
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventConnected, c.svc.Self())
+	}
 	s := &stream{
 		conn: conn, ctx: ctx, c: c, forceTurns: c.cfg.forceTurns(),
 		chunkSize:    int(float64(sampleRate*2) * sttAudioChunk.Seconds()),
@@ -673,6 +677,14 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 	c.stream = s
 	c.mu.Unlock()
 	return s, nil
+}
+
+// DisconnectWebsocket fires service.EventDisconnected at the end of every
+// disconnect, implementing stt.WebsocketDisconnecter.
+func (c *connector) DisconnectWebsocket(ctx context.Context) {
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventDisconnected, c.svc.Self())
+	}
 }
 
 type stream struct {

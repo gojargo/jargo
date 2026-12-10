@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/internal/query"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -161,7 +162,9 @@ func NewSTT(cfg STTConfig) *STTService {
 // service opts names as the processor the pipeline runs.
 func buildSTT(cfg STTConfig, opts ...stt.Option) *stt.StreamService {
 	cfg = cfg.withDefaults()
-	return stt.NewStream("XAISTT", newSTTConnector(cfg), cfg.SampleRate, opts...)
+	c := newSTTConnector(cfg)
+	c.svc = stt.NewStream("XAISTT", c, cfg.SampleRate, opts...)
+	return c.svc
 }
 
 // STTSettings is the part of the transcription configuration that can change
@@ -284,6 +287,9 @@ func (c STTConfig) withDefaults() STTConfig {
 }
 
 type sttConnector struct {
+	// svc is the service the connector opens sessions for, which fires the
+	// connection events.
+	svc *stt.StreamService
 	cfg STTConfig
 	// live is the settings store, which the service updates.
 	live *STTSettings
@@ -323,9 +329,20 @@ func (c *sttConnector) Connect(ctx context.Context, sampleRate int) (stt.Stream,
 	if err != nil {
 		return nil, err
 	}
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventConnected, c.svc.Self())
+	}
 	return &sttStream{
 		conn: conn, ctx: ctx, lang: c.live.Language.Or(""), diarize: c.live.Diarize.Or(false),
 	}, nil
+}
+
+// DisconnectWebsocket fires service.EventDisconnected at the end of every
+// disconnect, implementing stt.WebsocketDisconnecter.
+func (c *sttConnector) DisconnectWebsocket(ctx context.Context) {
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventDisconnected, c.svc.Self())
+	}
 }
 
 // endpoint builds the session URL. xAI takes the base two-letter language code,

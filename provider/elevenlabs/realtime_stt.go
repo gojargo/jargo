@@ -17,6 +17,7 @@ import (
 	"github.com/gojargo/jargo/internal/query"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -381,6 +382,9 @@ func (c *realtimeSTTConnector) Connect(ctx context.Context, sampleRate int) (stt
 	if err != nil {
 		return nil, err
 	}
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventConnected, c.svc.Self())
+	}
 	return &realtimeSTTStream{
 		conn:       conn,
 		ctx:        ctx,
@@ -391,6 +395,14 @@ func (c *realtimeSTTConnector) Connect(ctx context.Context, sampleRate int) (stt
 		timed:  c.cfg.IncludeTimestamps || c.cfg.IncludeLanguageDetection,
 		report: c.reportError,
 	}, nil
+}
+
+// DisconnectWebsocket fires service.EventDisconnected at the end of every
+// disconnect, implementing stt.WebsocketDisconnecter.
+func (c *realtimeSTTConnector) DisconnectWebsocket(ctx context.Context) {
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventDisconnected, c.svc.Self())
+	}
 }
 
 type realtimeSTTStream struct {
