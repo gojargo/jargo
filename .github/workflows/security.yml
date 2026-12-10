@@ -60,7 +60,7 @@ jobs:
       # (action pinning, overbroad permissions, curl|bash, risky triggers). It
       # uploads its SARIF to the Security tab itself (upload-sarif defaults true).
       - name: Plumber pipeline scan
-        uses: getplumber/plumber@a8e7aed044e37c1ec5c7e30b2bcb2bf9a4746fc3 # v0.7.24
+        uses: getplumber/plumber@e18ebae58440cee6258b2d0b4cd079047d640c62 # v0.7.29
         with:
           # Gate below the action's default of 100 so CI stays green while the
           # findings still surface in the Security tab. Raise it as the pipelines
