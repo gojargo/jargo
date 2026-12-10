@@ -59,6 +59,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - NVIDIA in stitched mode reports TTS usage for each sentence.
 - An unusable TTS service leaves the context it opened to end when it goes
   quiet, rather than closing it at once.
+- `tts.Base.ActiveAudioContextID` is the context playing, or else the turn's.
+  It no longer looks past an ended context for the oldest one still taking
+  audio.
+- A word timed while frames the sequencer replayed are still queued is pushed at
+  once rather than queued behind them, and the last word's time is the last word
+  pushed rather than the latest one seen.
 - Streaming tokens, each request is logged at trace level as
   `Generating TTS [text]`, and the reply's whole text at debug level when it
   ends; sentences are logged at debug level.
@@ -86,6 +92,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The turn's context id was cleared before the provider flushed the turn's
   audio, so audio the flush brought in could not reopen a context that had gone
   quiet. A provider's `OnTurnContextCompleted` runs once the turn is over.
+- A provider's `OnAudioContextCompleted` or `OnAudioContextInterrupted` that
+  panicked stopped playback for good, or left the interruption half handled.
+  The panic is now logged as a warning and playback carries on.
 
 ## [1.7.0] - 2026-12-09
 
