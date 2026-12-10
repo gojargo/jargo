@@ -806,31 +806,22 @@ func (s *StreamService) ProcessFrame(ctx context.Context, f frames.Frame, dir pr
 		s.tracer.speechStarted(fr.SpeechStart())
 		return s.PushFrame(ctx, f, dir)
 	case *frames.VADUserStoppedSpeakingFrame:
-		s.ttfb.speechEnded(ctx, fr)
-		s.finalize()
-		return s.PushFrame(ctx, f, dir)
+		return s.handleVADUserStoppedSpeaking(ctx, fr, dir)
 	case *frames.InterruptionFrame:
 		// The utterance being measured is not the one that matters any more.
 		s.ttfb.interrupted()
 		return s.PushFrame(ctx, f, dir)
 	case *frames.UserStoppedSpeakingFrame:
-		if err := s.PushFrame(ctx, f, dir); err != nil {
-			return err
-		}
-		// A provider that never marks a transcript as the last one leaves the
-		// segment open. The user turn is over, so whatever it heard is what it
-		// heard, and the segment is closed as one that never finalized.
-		s.tracer.abandon(time.Time{})
-		s.reopenIfDeferred(ctx)
-		return nil
+		return s.handleUserStoppedSpeaking(ctx, fr, dir)
 	case *frames.EndFrame:
-		s.disconnect(ctx, true)
-		// The audio no final transcript has reported yet.
+		// The audio no final transcript has reported yet, before the session
+		// closes.
 		s.EmitSTTUsageMetrics(ctx)
+		s.disconnect(ctx, true)
 		return s.PushFrame(ctx, f, dir)
 	case *frames.CancelFrame:
-		s.disconnect(ctx, false)
 		s.EmitSTTUsageMetrics(ctx)
+		s.disconnect(ctx, false)
 		return s.PushFrame(ctx, f, dir)
 	default:
 		s.callAssistantTurn(ctx, s.conn, f)
@@ -1366,6 +1357,35 @@ func (s *StreamService) requestReopen(ctx context.Context) {
 	if can {
 		s.reopen(ctx)
 	}
+}
+
+// handleVADUserStoppedSpeaking passes the frame on, then asks the provider to
+// finalize, so the transcript answering it cannot overtake the frame.
+func (s *StreamService) handleVADUserStoppedSpeaking(
+	ctx context.Context, f *frames.VADUserStoppedSpeakingFrame, dir processor.Direction,
+) error {
+	s.ttfb.speechEnded(ctx, f)
+	if err := s.PushFrame(ctx, f, dir); err != nil {
+		return err
+	}
+	s.finalize()
+	return nil
+}
+
+// handleUserStoppedSpeaking runs a reopen deferred while the user spoke, then
+// passes the end of the turn on.
+func (s *StreamService) handleUserStoppedSpeaking(
+	ctx context.Context, f *frames.UserStoppedSpeakingFrame, dir processor.Direction,
+) error {
+	s.reopenIfDeferred(ctx)
+	if err := s.PushFrame(ctx, f, dir); err != nil {
+		return err
+	}
+	// A provider that never marks a transcript as the last one leaves the
+	// segment open. The user turn is over, so whatever it heard is what it
+	// heard, and the segment is closed as one that never finalized.
+	s.tracer.abandon(time.Time{})
+	return nil
 }
 
 // reopenIfDeferred runs a reopen that waited for the user to stop speaking.
