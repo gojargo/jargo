@@ -87,6 +87,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   once its audio has played. An interruption before then leaves it out of the
   context, a reply with no audio adds nothing, and an untimed reply is no
   longer added twice.
+- **Breaking:** `audio.NewSpeechSegmentBuffer` takes the segment maximum as a
+  `*time.Duration`: nil keeps the whole segment and zero keeps none of it.
+  `Start` trims the audio kept from before speech to the maximum at once.
 - **Breaking:** `elevenlabs.RealtimeTTSConfig.WordTimestamps` and
   `soniox.TTSConfig.WordTimestamps` are removed: both services always time
   their words.

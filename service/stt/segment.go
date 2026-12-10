@@ -193,7 +193,7 @@ func newSegment(
 	s := &SegmentService{
 		provider: provider, tr: tr, runner: runner,
 		cfgRate: sampleRate, trailingSilence: DefaultTrailingSilence,
-		speech: audio.NewSpeechSegmentBuffer(audio.DefaultPreSpeech, 0),
+		speech: audio.NewSpeechSegmentBuffer(audio.DefaultPreSpeech, nil),
 	}
 	if d, ok := provider.(Describer); ok {
 		s.model = d.Metadata().Model

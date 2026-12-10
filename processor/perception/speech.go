@@ -50,12 +50,13 @@ func newRecentSpeech(classifiers []classifier.Classifier) *recentSpeech {
 		longest = max(longest, c.MaxAudio())
 	}
 	// A stretch is kept whole unless every classifier bounds its clips.
-	if !bounded {
-		longest = 0
+	var maxDuration *time.Duration
+	if bounded {
+		maxDuration = &longest
 	}
 	s := &recentSpeech{
 		reach:   reach,
-		segment: audio.NewSpeechSegmentBuffer(audio.DefaultPreSpeech, longest),
+		segment: audio.NewSpeechSegmentBuffer(audio.DefaultPreSpeech, maxDuration),
 	}
 	s.ended.Set()
 	return s

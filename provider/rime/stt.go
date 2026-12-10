@@ -391,7 +391,7 @@ func (c *sttConnector) Connect(ctx context.Context, sampleRate int) (stt.Stream,
 		return nil, err
 	}
 	// Never started, so it keeps only the audio from just before speech.
-	preSpeech := audio.NewSpeechSegmentBuffer(audio.DefaultPreSpeech, 0)
+	preSpeech := audio.NewSpeechSegmentBuffer(audio.DefaultPreSpeech, nil)
 	preSpeech.SetSampleRate(sampleRate)
 	segmentCtx, cancel := context.WithCancel(ctx)
 	return &sttSession{
