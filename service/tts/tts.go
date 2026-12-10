@@ -507,6 +507,8 @@ func New(name string, syn Synthesizer, opts ...Option) *Base {
 	if holder, ok := syn.(SettingsHolder); ok && lang != "" {
 		b.nameLanguage(holder.Settings())
 	}
+	b.Events().Register(service.EventConnected, false)
+	b.Events().Register(service.EventDisconnected, false)
 	b.Events().Register(EventTTSRequest, false)
 	if cs, ok := syn.(ContextSynthesizer); ok {
 		cs.SetAudioContextHost(b)

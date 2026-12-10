@@ -12,8 +12,11 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/validate"
+	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -162,6 +165,9 @@ type ttsService interface {
 	Name() string
 	ActiveAudioContextID() string
 	StopAllMetrics(ctx context.Context)
+	// Events and Self fire the connection events on the service.
+	Events() *event.Registry
+	Self() processor.Processor
 }
 
 // synthesizer speaks over one session held open for the call. Bland's audio
@@ -289,6 +295,9 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 		s.ws.ReportError(ctx, ef, false)
 		return nil
 	}
+	if s.svc != nil {
+		s.svc.Events().Call(ctx, service.EventConnected, s.svc.Self())
+	}
 	return nil
 }
 
@@ -327,6 +336,11 @@ func (s *synthesizer) openSession(ctx context.Context, conn wsservice.Connection
 // tts.WebsocketHandler. What the service was timing is reported as far as it
 // got first: the audio it was waiting for will not come on this connection.
 func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer func() {
+		if s.svc != nil {
+			s.svc.Events().Call(ctx, service.EventDisconnected, s.svc.Self())
+		}
+	}()
 	if s.svc != nil {
 		s.svc.StopAllMetrics(ctx)
 	}

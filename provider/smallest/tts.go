@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsutil"
 	"github.com/gojargo/jargo/text/align"
@@ -115,6 +117,9 @@ func withDefaults(cfg Config) Config {
 type ttsService interface {
 	ActiveAudioContextID() string
 	StopAllMetrics(ctx context.Context)
+	// Events and Self fire the connection events on the service.
+	Events() *event.Registry
+	Self() processor.Processor
 }
 
 // synthesizer speaks over one connection held open for the call. The sentences
@@ -270,6 +275,9 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 		return nil
 	}
 	s.ws.SetWebsocket(conn)
+	if s.svc != nil {
+		s.svc.Events().Call(ctx, service.EventConnected, s.svc.Self())
+	}
 	return nil
 }
 
@@ -277,6 +285,11 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 // tts.WebsocketHandler. What the service was timing is reported as far as it
 // got first: the audio it was waiting for will not come on this connection.
 func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer func() {
+		if s.svc != nil {
+			s.svc.Events().Call(ctx, service.EventDisconnected, s.svc.Self())
+		}
+	}()
 	if s.svc != nil {
 		s.svc.StopAllMetrics(ctx)
 	}

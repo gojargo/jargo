@@ -14,10 +14,12 @@ import (
 	"sync"
 
 	"github.com/coder/websocket"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
@@ -170,6 +172,9 @@ func togetherLanguage(l language.Language) string {
 type ttsService interface {
 	ActiveAudioContextID() string
 	StopAllMetrics(ctx context.Context)
+	// Events and Self fire the connection events on the service.
+	Events() *event.Registry
+	Self() processor.Processor
 }
 
 // synthesizer speaks over one connection held open for the call. A sentence is
@@ -310,6 +315,9 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 		return nil
 	}
 	s.ws.SetWebsocket(conn)
+	if s.svc != nil {
+		s.svc.Events().Call(ctx, service.EventConnected, s.svc.Self())
+	}
 	if err := conn.Write(ctx, websocket.MessageText, session); err != nil {
 		slog.Warn("together tts: sending the voice setting failed", "err", err)
 	} else {
@@ -322,6 +330,11 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 // DisconnectWebsocket closes the connection and forgets its session,
 // implementing tts.WebsocketHandler.
 func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer func() {
+		if s.svc != nil {
+			s.svc.Events().Call(ctx, service.EventDisconnected, s.svc.Self())
+		}
+	}()
 	defer s.ws.SetWebsocket(nil)
 	c := s.ws.Websocket()
 	s.mu.Lock()

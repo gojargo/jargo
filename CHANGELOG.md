@@ -55,6 +55,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Pocket TTS, Rime, xAI and Zoom stream their audio through it. Pocket TTS
   frames no longer split a sample, and every provider reads chunks of the
   service's chunk size.
+- **`service.EventConnected`** and **`service.EventDisconnected`**: STT and TTS
+  services fire `on_connected` once their provider's connection is ready and
+  `on_disconnected` at the end of every disconnect. The WebSocket TTS services
+  (AssemblyAI, AsyncAI, Bland, Cartesia, Deepgram and Flux, ElevenLabs,
+  Gradium, HeyGen, Inworld, Neuphonic, OpenAI realtime, Plivo, Resemble AI,
+  Rime realtime and v1, Sarvam, Smallest, Soniox, Together and xAI) fire them.
 - **`stt.WAVSegmentWanter`**: a segmented STT provider that reads raw PCM
   returns false from `WantsWAVSegments`, as Moonshine and the Google batch
   service do.

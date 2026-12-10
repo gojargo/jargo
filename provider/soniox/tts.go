@@ -16,11 +16,13 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/errclass"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/text/align"
@@ -197,6 +199,9 @@ func (s *ttsSynthesizer) SetSampleRate(rate int) {
 type ttsService interface {
 	ActiveAudioContextID() string
 	StopAllMetrics(ctx context.Context)
+	// Events and Self fire the connection events on the service.
+	Events() *event.Registry
+	Self() processor.Processor
 }
 
 // ttsSynthesizer speaks over one connection held open for the call, with each
@@ -319,6 +324,7 @@ func (s *ttsSynthesizer) ConnectWebsocket(ctx context.Context) error {
 		return nil
 	}
 	s.ws.SetWebsocket(conn)
+	s.svc.Events().Call(ctx, service.EventConnected, s.svc.Self())
 	return nil
 }
 
@@ -327,6 +333,7 @@ func (s *ttsSynthesizer) ConnectWebsocket(ctx context.Context) error {
 // got first, and the bookkeeping of the streams opened on the connection is
 // dropped: Soniox does not carry a stream over to another.
 func (s *ttsSynthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer s.svc.Events().Call(ctx, service.EventDisconnected, s.svc.Self())
 	s.svc.StopAllMetrics(ctx)
 	defer s.ws.SetWebsocket(nil)
 	c := s.ws.Websocket()

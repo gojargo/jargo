@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
@@ -112,6 +114,9 @@ func newSynthesizer(cfg Config) *synthesizer {
 type ttsService interface {
 	Name() string
 	StopAllMetrics(ctx context.Context)
+	// Events and Self fire the connection events on the service.
+	Events() *event.Registry
+	Self() processor.Processor
 }
 
 // synthesizer speaks over one connection held open for the call. A sentence is
@@ -193,6 +198,7 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 		return nil
 	}
 	s.ws.SetWebsocket(conn)
+	s.svc.Events().Call(ctx, service.EventConnected, s.svc.Self())
 	return nil
 }
 
@@ -201,6 +207,7 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 // got first, and the bookkeeping of the requests sent on the connection is
 // dropped: their audio will not come on another.
 func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer s.svc.Events().Call(ctx, service.EventDisconnected, s.svc.Self())
 	s.svc.StopAllMetrics(ctx)
 	defer s.ws.SetWebsocket(nil)
 	c := s.ws.Websocket()

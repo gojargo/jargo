@@ -18,6 +18,7 @@ import (
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/provider/rime/internal/rimepb"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
@@ -466,6 +467,7 @@ func (s *v1Synthesizer) ConnectWebsocket(ctx context.Context) error {
 		clear(s.failedContexts)
 		s.mu.Unlock()
 		s.ws.SetWebsocket(conn)
+		s.base.Events().Call(ctx, service.EventConnected, s.base.Self())
 		return nil
 	}
 	s.ws.SetWebsocket(nil)
@@ -518,6 +520,7 @@ func (s *v1Synthesizer) dial(ctx context.Context) (*wsutil.Conn, error) {
 // tts.WebsocketHandler. What the service was timing is reported as far as it
 // got first: the audio it was waiting for will not come on this connection.
 func (s *v1Synthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer s.base.Events().Call(ctx, service.EventDisconnected, s.base.Self())
 	defer s.ws.SetWebsocket(nil)
 	s.base.StopAllMetrics(ctx)
 	c := s.ws.Websocket()

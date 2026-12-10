@@ -93,9 +93,6 @@ type fakePlivo struct {
 	dropAt func(msg map[string]any) bool
 	// refusals are errors, each failing one connect; the last one repeats.
 	refusals []error
-	// onConnect is called with the number of connects so far, after each
-	// connect that succeeds.
-	onConnect func(n int)
 	// held holds, for each context whose answer waits, the channel that
 	// cancels the wait.
 	held map[string]chan struct{}
@@ -119,11 +116,7 @@ func newFakePlivo(t *testing.T) *fakePlivo {
 func (p *fakePlivo) dial(
 	_ context.Context, url string, header http.Header,
 ) (wsservice.Connection, http.Header, error) {
-	conn, h, err := p.connect(url, header)
-	if err == nil && p.onConnect != nil {
-		p.onConnect(p.connectCount())
-	}
-	return conn, h, err
+	return p.connect(url, header)
 }
 
 func (p *fakePlivo) connect(url string, header http.Header) (wsservice.Connection, http.Header, error) {

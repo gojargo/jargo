@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/query"
 	"github.com/gojargo/jargo/internal/validate"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -450,6 +451,7 @@ func (s *fluxSynth) ConnectWebsocket(ctx context.Context) error {
 		return nil
 	}
 	s.ws.SetWebsocket(conn)
+	s.base.Events().Call(ctx, service.EventConnected, s.base.Self())
 	return nil
 }
 
@@ -470,6 +472,7 @@ func (s *fluxSynth) validateSampleRate() {
 // active turn, which a teardown has no use for. Closing the socket ends the
 // session outright.
 func (s *fluxSynth) DisconnectWebsocket(ctx context.Context) error {
+	defer s.base.Events().Call(ctx, service.EventDisconnected, s.base.Self())
 	defer s.ws.SetWebsocket(nil)
 	s.base.StopAllMetrics(ctx)
 	conn := s.ws.Websocket()

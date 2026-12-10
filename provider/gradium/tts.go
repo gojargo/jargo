@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -238,6 +239,7 @@ func (s *ttsSynthesizer) ConnectWebsocket(ctx context.Context) error {
 		return nil
 	}
 	s.ws.SetWebsocket(conn)
+	s.base.Events().Call(ctx, service.EventConnected, s.base.Self())
 	return nil
 }
 
@@ -246,6 +248,7 @@ func (s *ttsSynthesizer) ConnectWebsocket(ctx context.Context) error {
 // reported as far as it got first: the audio it was waiting for will not come
 // on this connection.
 func (s *ttsSynthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer s.base.Events().Call(ctx, service.EventDisconnected, s.base.Self())
 	defer s.ws.SetWebsocket(nil)
 	s.base.StopAllMetrics(ctx)
 	conn := s.ws.Websocket()

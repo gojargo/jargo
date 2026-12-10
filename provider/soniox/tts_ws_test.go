@@ -194,6 +194,12 @@ type ttsSvc struct {
 	stopped int
 }
 
+// Events gives the connection events nowhere to go.
+func (*ttsSvc) Events() *event.Registry { return new(event.Registry) }
+
+// Self is no processor.
+func (*ttsSvc) Self() processor.Processor { return nil }
+
 func (f *ttsSvc) ActiveAudioContextID() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

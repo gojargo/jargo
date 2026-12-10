@@ -103,6 +103,12 @@ func (h *contextHost) audio() []appended {
 // quietService is the service the synthesizer asks about, with nothing to stop.
 type quietService struct{}
 
+// Events gives the connection events nowhere to go.
+func (quietService) Events() *event.Registry { return new(event.Registry) }
+
+// Self is no processor.
+func (quietService) Self() processor.Processor { return nil }
+
 func (quietService) Name() string                   { return "OpenAIRealtimeTTS" }
 func (quietService) StopAllMetrics(context.Context) {}
 

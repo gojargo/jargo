@@ -20,6 +20,7 @@ import (
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -383,7 +384,9 @@ func (s *realtimeSynthesizer) ConnectWebsocket(ctx context.Context) error {
 		ef := frames.NewErrorFrame(fmt.Sprintf("Error connecting: %v", err))
 		ef.Err = err
 		s.ws.ReportError(ctx, ef, false)
+		return nil
 	}
+	s.base.Events().Call(ctx, service.EventConnected, s.base.Self())
 	return nil
 }
 
@@ -392,6 +395,7 @@ func (s *realtimeSynthesizer) ConnectWebsocket(ctx context.Context) error {
 // is reported as far as it got first: the audio it was waiting for will not
 // come on this connection.
 func (s *realtimeSynthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer s.base.Events().Call(ctx, service.EventDisconnected, s.base.Self())
 	s.base.StopAllMetrics(ctx)
 	defer s.ws.SetWebsocket(nil)
 	c := s.ws.Websocket()

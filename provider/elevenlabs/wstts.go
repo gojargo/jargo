@@ -15,6 +15,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -172,6 +173,9 @@ func (b *wsTTS) ConnectWebsocket(ctx context.Context) error {
 	}
 	b.ws.SetWebsocket(conn)
 	b.proto.onConnected(ctx)
+	if b.svc != nil {
+		b.svc.Events().Call(ctx, service.EventConnected, b.svc.Self())
+	}
 	return nil
 }
 
@@ -183,6 +187,11 @@ func (b *wsTTS) ConnectWebsocket(ctx context.Context) error {
 // not raced. The server having closed first is the ordinary end of a session
 // and is not an error.
 func (b *wsTTS) DisconnectWebsocket(ctx context.Context) error {
+	defer func() {
+		if b.svc != nil {
+			b.svc.Events().Call(ctx, service.EventDisconnected, b.svc.Self())
+		}
+	}()
 	if b.svc != nil {
 		b.svc.StopAllMetrics(ctx)
 	}

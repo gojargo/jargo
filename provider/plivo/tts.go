@@ -20,6 +20,7 @@ import (
 	"github.com/gojargo/jargo/internal/pytext"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -279,6 +280,7 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 	clear(s.opened)
 	s.mu.Unlock()
 	slog.Debug(fmt.Sprintf("%s: Plivo API ID %s", s.svc.Name(), header.Get(headerAPIID)))
+	s.svc.Events().Call(ctx, service.EventConnected, s.svc.Self())
 	return nil
 }
 
@@ -307,6 +309,7 @@ func (s *synthesizer) refusal(err error) string {
 // DisconnectWebsocket closes the connection, which ends every context opened on
 // it, implementing tts.WebsocketHandler.
 func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer s.svc.Events().Call(ctx, service.EventDisconnected, s.svc.Self())
 	defer s.ws.SetWebsocket(nil)
 	s.svc.StopAllMetrics(ctx)
 	conn := s.ws.Websocket()

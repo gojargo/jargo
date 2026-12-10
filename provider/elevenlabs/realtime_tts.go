@@ -12,9 +12,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 )
@@ -197,6 +199,9 @@ type realtimeService interface {
 	AudioContextIDs() []string
 	StopAllMetrics(ctx context.Context)
 	WarnUnhandledUpdatedSettings(ctx context.Context, unhandled []string)
+	// Events and Self fire the connection events on the service.
+	Events() *event.Registry
+	Self() processor.Processor
 }
 
 // realtimeSynthesizer speaks the text-to-speech multi-stream-input protocol over

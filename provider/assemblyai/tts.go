@@ -21,6 +21,7 @@ import (
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/tasks"
@@ -344,6 +345,7 @@ func (s *synthesizer) openSession(ctx context.Context) {
 func (s *synthesizer) closeSession(ctx context.Context) {
 	s.ws.CancelReceiveTask()
 	s.disconnectWebsocket(ctx)
+	s.svc.Events().Call(ctx, service.EventDisconnected, s.svc.Self())
 }
 
 // renewSessionIfExpiring replaces the session ahead of its expiry, while
@@ -383,6 +385,7 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 		return nil
 	}
 	s.ws.SetWebsocket(conn)
+	s.svc.Events().Call(ctx, service.EventConnected, s.svc.Self())
 	return nil
 }
 
@@ -406,6 +409,7 @@ func (s *synthesizer) PrepareReconnectWebsocket(ctx context.Context) {
 // The receive loop calls it before every reconnect attempt, once the base has
 // ended the audio contexts of the connection being replaced.
 func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer s.svc.Events().Call(ctx, service.EventDisconnected, s.svc.Self())
 	s.disconnectWebsocket(ctx)
 	return nil
 }

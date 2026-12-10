@@ -213,6 +213,8 @@ func newSegment(
 		s.model = d.Metadata().Model
 	}
 	s.Base = service.New(name, selfOr(s, opts))
+	s.Events().Register(service.EventConnected, false)
+	s.Events().Register(service.EventDisconnected, false)
 	s.SyncModelNameToMetrics(s.model)
 	s.audioPassthrough = !buildOptions(opts).noPassthrough
 	s.set = &providerSettings{

@@ -188,6 +188,12 @@ type fakeSvc struct {
 	stopped int
 }
 
+// Events gives the connection events nowhere to go.
+func (*fakeSvc) Events() *event.Registry { return new(event.Registry) }
+
+// Self is no processor.
+func (*fakeSvc) Self() processor.Processor { return nil }
+
 func (f *fakeSvc) Name() string { return "ResembleTTS#0" }
 
 func (f *fakeSvc) StopAllMetrics(context.Context) {

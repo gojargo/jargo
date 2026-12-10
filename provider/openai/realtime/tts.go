@@ -12,8 +12,11 @@ import (
 	"sync"
 
 	"github.com/coder/websocket"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/validate"
+	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -126,6 +129,9 @@ func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *ttsSynthesizer) {
 type ttsService interface {
 	Name() string
 	StopAllMetrics(ctx context.Context)
+	// Events and Self fire the connection events on the service.
+	Events() *event.Registry
+	Self() processor.Processor
 }
 
 // ttsSynthesizer speaks over one Realtime session held open for the call, one
@@ -224,12 +230,14 @@ func (s *ttsSynthesizer) ConnectWebsocket(ctx context.Context) error {
 	// The server handles events in order, so responses requested from here on
 	// use this configuration.
 	s.sendSessionUpdate(ctx)
+	s.svc.Events().Call(ctx, service.EventConnected, s.svc.Self())
 	return nil
 }
 
 // DisconnectWebsocket closes the connection, implementing
 // tts.WebsocketHandler.
 func (s *ttsSynthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer s.svc.Events().Call(ctx, service.EventDisconnected, s.svc.Self())
 	defer s.ws.SetWebsocket(nil)
 	s.svc.StopAllMetrics(ctx)
 	s.mu.Lock()
