@@ -55,6 +55,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Pocket TTS, Rime, xAI and Zoom stream their audio through it. Pocket TTS
   frames no longer split a sample, and every provider reads chunks of the
   service's chunk size.
+- **`stt.WAVSegmentWanter`**: a segmented STT provider that reads raw PCM
+  returns false from `WantsWAVSegments`, as Moonshine and the Google batch
+  service do.
 - **`stt.TranscriptionRuns`** splits a final result into one result per
   speaker run, with **`stt.Result.MoreRuns`** set on every run but the last.
   The runs share one timestamp, and only the last can end the turn or take a
@@ -66,6 +69,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** a segmented STT service hands each segment to its
+  `Transcriber` or `SegmentRunner` as a WAV file, at the segment's sample rate,
+  unless the provider implements `stt.WAVSegmentWanter` and returns false.
+  Groq, Fal, OpenAI (and whisper.cpp), ElevenLabs, AssemblyAI, Deepgram and
+  Sarvam upload the file they are handed, and NVIDIA sends Riva the WAV file.
+  Sarvam splits a segment over its endpoint's limit by reading the WAV file.
 - A streaming STT service whose speaker runs answer a finalize marks the last
   run finalized, not the first.
 - The Smallest and AWS Transcribe services no longer finalize every final

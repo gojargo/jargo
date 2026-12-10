@@ -190,6 +190,9 @@ type fakeTranscriber struct {
 	got  chan []byte
 }
 
+// WantsWAVSegments takes raw PCM, so the test reads the samples it was handed.
+func (tr *fakeTranscriber) WantsWAVSegments() bool { return false }
+
 func (tr *fakeTranscriber) Transcribe(_ context.Context, audio []byte, _ int) (string, error) {
 	tr.got <- append([]byte(nil), audio...)
 	return tr.text, nil
@@ -846,6 +849,13 @@ func TestSegmentServiceSpansOneSegment(t *testing.T) {
 // was handed.
 func segmentAudio(t *testing.T, svc *stt.SegmentService, tr *fakeTranscriber, pcm []byte) []byte {
 	t.Helper()
+	return segmentAudioFrom(t, svc, tr.got, pcm)
+}
+
+// segmentAudioFrom runs pcm through svc as one segment and returns what the
+// transcriber recorded on got.
+func segmentAudioFrom(t *testing.T, svc *stt.SegmentService, got <-chan []byte, pcm []byte) []byte {
+	t.Helper()
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 	runDone := make(chan error, 1)
 	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
@@ -859,8 +869,8 @@ func segmentAudio(t *testing.T, svc *stt.SegmentService, tr *fakeTranscriber, pc
 	task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(0, time.Time{}))
 
 	select {
-	case got := <-tr.got:
-		return got
+	case audio := <-got:
+		return audio
 	case <-time.After(3 * time.Second):
 		t.Fatal("segment service did not call the transcriber")
 		return nil

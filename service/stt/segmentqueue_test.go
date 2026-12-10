@@ -25,6 +25,9 @@ type slowTranscriber struct {
 	got [][]byte
 }
 
+// WantsWAVSegments takes raw PCM, so the test reads the samples it was handed.
+func (tr *slowTranscriber) WantsWAVSegments() bool { return false }
+
 func (tr *slowTranscriber) Transcribe(ctx context.Context, audio []byte, _ int) (string, error) {
 	tr.mu.Lock()
 	tr.got = append(tr.got, append([]byte(nil), audio...))
@@ -293,6 +296,9 @@ type halfRateTranscriber struct {
 }
 
 func (tr *halfRateTranscriber) SegmentSampleRate(sampleRate int) int { return sampleRate / 2 }
+
+// WantsWAVSegments takes raw PCM, so the test reads the samples it was handed.
+func (tr *halfRateTranscriber) WantsWAVSegments() bool { return false }
 
 func (tr *halfRateTranscriber) Transcribe(_ context.Context, audio []byte, rate int) (string, error) {
 	tr.mu.Lock()

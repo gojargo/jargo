@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/awaitio"
@@ -83,11 +84,11 @@ func newSTTServer(t *testing.T, transcript string) (*httptest.Server, *uploaded)
 }
 
 // transcribe runs one segment through a transcriber pointed at srv.
-func transcribe(t *testing.T, srv *httptest.Server, cfg STTConfig, pcm []byte, rate int) string {
+func transcribe(t *testing.T, srv *httptest.Server, cfg STTConfig, wav []byte, rate int) string {
 	t.Helper()
 	cfg.BaseURL = srv.URL
 	tr := newTranscriber(cfg, awaitio.Client(cfg.HTTPClient), defaultSTTShaper{})
-	text, err := tr.Transcribe(t.Context(), pcm, rate)
+	text, err := tr.Transcribe(t.Context(), wav, rate)
 	if err != nil {
 		t.Fatalf("Transcribe: %v", err)
 	}
@@ -177,15 +178,15 @@ func TestNewCompatSTTLabel(t *testing.T) {
 	wantLabel(t, "GroqSTT", NewCompatSTT("GroqSTT", "https://base.example", "whisper-large-v3", STTConfig{APIKey: "k"}))
 }
 
-// TestTranscribeUploadsWAV checks the segment is uploaded as a WAV file whose
-// header describes the PCM it wraps, since the API reads the format from the
-// file rather than from a parameter.
+// TestTranscribeUploadsWAV checks the segment is uploaded as the WAV file the
+// service hands it over as, since the API reads the format from the file rather
+// than from a parameter.
 func TestTranscribeUploadsWAV(t *testing.T) {
 	t.Parallel()
 	srv, got := newSTTServer(t, "hello world")
-	pcm := bytes.Repeat([]byte{0x01, 0x02}, 160)
+	wav := audio.PCMToWAV(bytes.Repeat([]byte{0x01, 0x02}, 160), 16000, 1)
 
-	if text := transcribe(t, srv, STTConfig{APIKey: "test-key"}, pcm, 16000); text != "hello world" {
+	if text := transcribe(t, srv, STTConfig{APIKey: "test-key"}, wav, 16000); text != "hello world" {
 		t.Errorf("transcript = %q, want %q", text, "hello world")
 	}
 
@@ -198,11 +199,8 @@ func TestTranscribeUploadsWAV(t *testing.T) {
 	if got.filename != "audio.wav" {
 		t.Errorf("filename = %q, want audio.wav", got.filename)
 	}
-	if !bytes.HasPrefix(got.file, []byte("RIFF")) || !bytes.Contains(got.file[:16], []byte("WAVE")) {
-		t.Fatalf("uploaded file is not a WAV: % x", got.file[:16])
-	}
-	if !bytes.HasSuffix(got.file, pcm) {
-		t.Error("uploaded WAV does not end with the PCM it was given")
+	if !bytes.Equal(got.file, wav) {
+		t.Errorf("uploaded %d bytes, want the %d of the segment's WAV", len(got.file), len(wav))
 	}
 }
 

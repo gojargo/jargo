@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/service/stt"
@@ -55,15 +54,14 @@ func (t *transcriber) Metadata() stt.Metadata {
 }
 
 // Transcribe uploads the segment as a WAV data URI and returns the transcript.
-func (t *transcriber) Transcribe(ctx context.Context, pcm []byte, sampleRate int) (string, error) {
-	res, err := t.TranscribeResult(ctx, pcm, sampleRate)
+func (t *transcriber) Transcribe(ctx context.Context, wav []byte, sampleRate int) (string, error) {
+	res, err := t.TranscribeResult(ctx, wav, sampleRate)
 	return res.Text, err
 }
 
 // TranscribeResult uploads the segment as a WAV data URI and returns the
 // transcript with the response it came in, implementing stt.ResultTranscriber.
-func (t *transcriber) TranscribeResult(ctx context.Context, pcm []byte, sampleRate int) (stt.SegmentResult, error) {
-	wav := audio.PCMToWAV(pcm, sampleRate, 1)
+func (t *transcriber) TranscribeResult(ctx context.Context, wav []byte, _ int) (stt.SegmentResult, error) {
 	payload := map[string]any{
 		"audio_url": "data:audio/x-wav;base64," + base64.StdEncoding.EncodeToString(wav),
 	}

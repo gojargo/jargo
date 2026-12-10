@@ -17,7 +17,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/awaitio"
@@ -405,10 +404,10 @@ func (t *syncTranscriber) config() map[string]any {
 // RunSTT transcribes one segment with one request, implementing
 // stt.SegmentRunner. It yields the transcript, nothing for a segment with no
 // words, and an ErrorFrame on failure.
-func (t *syncTranscriber) RunSTT(ctx context.Context, pcm []byte, sampleRate int) iter.Seq[frames.Frame] {
+func (t *syncTranscriber) RunSTT(ctx context.Context, wav []byte, _ int) iter.Seq[frames.Frame] {
 	return func(yield func(frames.Frame) bool) {
 		t.svc.StartProcessingMetrics(time.Time{})
-		result, err := t.transcribe(ctx, audio.PCMToWAV(pcm, sampleRate, 1))
+		result, err := t.transcribe(ctx, wav)
 		if err != nil {
 			if ctx.Err() != nil {
 				return

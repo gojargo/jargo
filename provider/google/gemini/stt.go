@@ -104,6 +104,10 @@ func (t *sttTranscriber) requestBody(audio []byte, sampleRate int) ([]byte, erro
 	})
 }
 
+// WantsWAVSegments receives segments as raw 16-bit PCM, which the request
+// sends as LINEAR16 audio, implementing stt.WAVSegmentWanter.
+func (t *sttTranscriber) WantsWAVSegments() bool { return false }
+
 // Transcribe sends the segment to the batch recognize endpoint and returns the
 // joined transcript.
 func (t *sttTranscriber) Transcribe(ctx context.Context, audio []byte, sampleRate int) (string, error) {

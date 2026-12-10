@@ -103,8 +103,9 @@ func TestTranscribeSendsTheSegmentAndSettings(t *testing.T) {
 		Temperature: &temp,
 	}, url)
 
-	pcm := make([]byte, 3200) // 100 ms at 16 kHz
-	text, err := tr.Transcribe(context.Background(), pcm, 16000)
+	// The service hands the segment over as a WAV file: 100 ms at 16 kHz.
+	wav := audio.PCMToWAV(make([]byte, 3200), 16000, 1)
+	text, err := tr.Transcribe(context.Background(), wav, 16000)
 	if err != nil {
 		t.Fatalf("Transcribe: %v", err)
 	}
@@ -134,12 +135,9 @@ func TestTranscribeSendsTheSegmentAndSettings(t *testing.T) {
 		}
 	}
 
-	// The segment is uploaded as a WAV, not as raw PCM.
-	if len(req.file) != len(audio.PCMToWAV(pcm, 16000, 1)) {
-		t.Errorf("uploaded %d bytes, want a WAV of the segment", len(req.file))
-	}
-	if !bytes.HasPrefix(req.file, []byte("RIFF")) {
-		t.Error("the uploaded file is not a WAV")
+	// The segment is uploaded as the WAV file it was handed over as.
+	if !bytes.Equal(req.file, wav) {
+		t.Errorf("uploaded %d bytes, want the %d of the segment's WAV", len(req.file), len(wav))
 	}
 }
 

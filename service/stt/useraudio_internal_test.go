@@ -218,6 +218,9 @@ func TestAnEmptyAudioFrameIsNotSent(t *testing.T) {
 // userTranscriber records the segments it is given and answers with fixed text.
 type userTranscriber struct{ got chan []byte }
 
+// WantsWAVSegments takes raw PCM, so the test reads the samples it was handed.
+func (tr *userTranscriber) WantsWAVSegments() bool { return false }
+
 func (tr *userTranscriber) Transcribe(_ context.Context, audio []byte, _ int) (string, error) {
 	tr.got <- append([]byte(nil), audio...)
 	return "hello", nil

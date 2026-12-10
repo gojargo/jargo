@@ -89,6 +89,11 @@ type Transcriber interface {
 }
 ```
 
+The segment is handed over as a WAV file of 16-bit mono PCM, which is what most
+upload APIs take. A local model that reads raw PCM implements
+`stt.WAVSegmentWanter` and returns false from `WantsWAVSegments`, and is handed
+the samples alone.
+
 A provider whose result carries more than text (one transcript per speaker of a
 diarized result, say) implements `SegmentRunner` instead, yielding the frames
 itself, and is built with `stt.NewSegmentRunner`.
