@@ -148,9 +148,8 @@ var (
 	_ tts.LanguageNamer  = (*synthesizer)(nil)
 )
 
-// Synthesize requests speech for text and streams the raw PCM downstream.
-func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	emit := ttsstream.PCMYielder(yield, s.Rate())
+// RunTTS requests speech for text and streams the raw PCM downstream.
+func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
 	body, err := s.requestBody(text)
 	if err != nil {
 		return err
@@ -162,5 +161,7 @@ func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f f
 	req.Header.Set("Authorization", "Bearer "+s.cfg.APIKey)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "audio/pcm")
-	return ttsstream.Speech(s.http, req, text, emit)
+	// A chunk can end mid-sample, so the helper keeps the frames sample-aligned.
+	return tts.StreamAudioFrames(ttsstream.SpeechChunks(s.http, req, text, tts.ChunkSize(s.Rate())), s.Rate(),
+		tts.StreamAudioOptions{ContextID: contextID}, yield)
 }

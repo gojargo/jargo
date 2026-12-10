@@ -1,9 +1,7 @@
 package deepgram
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -13,7 +11,6 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/query"
-	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/service/tts"
 )
@@ -172,20 +169,11 @@ func (s *fluxHTTPSynthesizer) speakQuery() url.Values {
 }
 
 // RunTTS requests speech for text and streams the raw PCM downstream.
-func (s *fluxHTTPSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	emit := ttsstream.PCMYielder(yield, s.Rate())
-	body, err := json.Marshal(map[string]string{"text": text})
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		s.cfg.BaseURL+fluxSpeakPath+"?"+s.speakQuery().Encode(), bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", authToken(s.cfg.APIKey))
-	req.Header.Set("Content-Type", "application/json")
-	return ttsstream.Speech(s.http, req, text, emit)
+func (s *fluxHTTPSynthesizer) RunTTS(
+	ctx context.Context, text, contextID string, yield func(f frames.Frame) error,
+) error {
+	url := s.cfg.BaseURL + fluxSpeakPath + "?" + s.speakQuery().Encode()
+	return speak(ctx, s.http, url, s.cfg.APIKey, text, contextID, s.Rate(), yield)
 }
 
 // Compile-time checks that the synthesizer takes settings the way the base

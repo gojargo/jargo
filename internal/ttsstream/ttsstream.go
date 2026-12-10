@@ -9,9 +9,11 @@
 package ttsstream
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 
 	"github.com/gojargo/jargo/errclass"
@@ -53,33 +55,65 @@ func Speech(client *http.Client, req *http.Request, text string, emit func(pcm [
 }
 
 func streamResponse(client *http.Client, req *http.Request, text *string, emit func(pcm []byte) error) error {
-	resp, err := client.Do(req) //nolint:gosec // request target is the service's configured endpoint
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return errclass.NewHTTPStatusError(resp.StatusCode, fmt.Errorf("%w %d: %s", errStatus, resp.StatusCode, msg))
-	}
-	if text != nil {
-		tts.StartUsageMetrics(req.Context(), *text)
-	}
-	buf := make([]byte, readChunk)
-	for {
-		n, err := resp.Body.Read(buf)
-		if n > 0 {
-			chunk := make([]byte, n)
-			copy(chunk, buf[:n])
-			if perr := emit(chunk); perr != nil {
-				return perr
-			}
-		}
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
+	for chunk, err := range speechChunks(client, req, text, readChunk) {
 		if err != nil {
 			return err
+		}
+		if err := emit(chunk); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SpeechChunks is Speech as the response body's chunks of up to size bytes,
+// for tts.StreamAudioFrames: the request is issued as they are first read, and
+// a refused request is the one error read.
+func SpeechChunks(client *http.Client, req *http.Request, text string, size int) iter.Seq2[[]byte, error] {
+	return speechChunks(client, req, &text, size)
+}
+
+func speechChunks(client *http.Client, req *http.Request, text *string, size int) iter.Seq2[[]byte, error] {
+	return func(yield func([]byte, error) bool) {
+		resp, err := client.Do(req) //nolint:gosec // request target is the service's configured endpoint
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			yield(nil, errclass.NewHTTPStatusError(resp.StatusCode, fmt.Errorf("%w %d: %s", errStatus, resp.StatusCode, msg)))
+			return
+		}
+		if text != nil {
+			tts.StartUsageMetrics(req.Context(), *text)
+		}
+		for chunk, err := range Chunks(resp.Body, size) {
+			if !yield(chunk, err) || err != nil {
+				return
+			}
+		}
+	}
+}
+
+// Chunks reads r in chunks of up to size bytes until it ends, for
+// tts.StreamAudioFrames.
+func Chunks(r io.Reader, size int) iter.Seq2[[]byte, error] {
+	return func(yield func([]byte, error) bool) {
+		buf := make([]byte, size)
+		for {
+			n, err := r.Read(buf)
+			if n > 0 && !yield(bytes.Clone(buf[:n]), nil) {
+				return
+			}
+			if errors.Is(err, io.EOF) {
+				return
+			}
+			if err != nil {
+				yield(nil, err)
+				return
+			}
 		}
 	}
 }

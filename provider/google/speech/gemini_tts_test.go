@@ -413,7 +413,7 @@ func TestGemini38StripsTheWAVHeader(t *testing.T) {
 	t.Parallel()
 	payload := bytes.Repeat([]byte{1, 2}, 2400)
 	rest := bytes.Repeat([]byte{3, 4}, 2400)
-	if len(wavHeader(24000, len(payload))) != wavHeaderSize {
+	if len(wavHeader(24000, len(payload))) != 44 {
 		t.Fatal("the test header is not 44 bytes")
 	}
 	api := newGeminiAPI(t, append(wavHeader(24000, len(payload)), payload...), rest)

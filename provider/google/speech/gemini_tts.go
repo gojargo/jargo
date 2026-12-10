@@ -42,9 +42,6 @@ const (
 	geminiAPIBase = "https://generativelanguage.googleapis.com/v1beta/models"
 	// customVoicePrefix starts the id of a custom voice made with Voice design.
 	customVoicePrefix = "voice_"
-	// wavHeaderSize is the size of the canonical WAV header a Gemini 3.8 model
-	// may open its audio with.
-	wavHeaderSize = 44
 )
 
 // errNoGeminiAPIKey is returned when the Gemini API backend is selected
@@ -360,9 +357,11 @@ func (s *geminiTTSSynthesizer) ExpressionAdapter() expressive.ExpressionAdapter 
 
 // RunTTS synthesizes text on the configured backend and passes its audio on as
 // it arrives.
-func (s *geminiTTSSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
+func (s *geminiTTSSynthesizer) RunTTS(
+	ctx context.Context, text, contextID string, yield func(f frames.Frame) error,
+) error {
 	if s.genAI {
-		return s.runGenAITTS(ctx, text, yield)
+		return s.runGenAITTS(ctx, text, contextID, yield)
 	}
 	return s.runGCPTTS(ctx, text, yield)
 }
@@ -514,7 +513,9 @@ func (s *geminiTTSSynthesizer) postGenAI(ctx context.Context, model, text string
 // Gemini API. Its audio is headerless 24 kHz PCM, passed on at that rate for
 // the service to resample to its own; a Gemini 3.8 model may open it with a WAV
 // header, which is dropped.
-func (s *geminiTTSSynthesizer) runGenAITTS(ctx context.Context, text string, yield func(f frames.Frame) error) error {
+func (s *geminiTTSSynthesizer) runGenAITTS(
+	ctx context.Context, text, contextID string, yield func(f frames.Frame) error,
+) error {
 	slog.Debug("Generating GenAI TTS", "text", text)
 	model, _ := s.live.Model.Value()
 	tts.StartUsageMetrics(ctx, text)
@@ -524,67 +525,44 @@ func (s *geminiTTSSynthesizer) runGenAITTS(ctx context.Context, text string, yie
 	}
 	defer func() { tasks.Await(func() { _ = resp.Body.Close() }) }()
 
-	out := &audioFrameStream{yield: yield, rate: GeminiTTSSampleRate, stripWAV: isGemini38TTS(model)}
 	chunkSize := tts.ChunkSize(s.Rate())
-	var buffer []byte
-	err = sse.Scan(resp.Body, func(data string) error {
-		var chunk genAIChunk
-		if json.Unmarshal([]byte(data), &chunk) != nil {
-			return nil //nolint:nilerr // a chunk carrying no audio is skipped
-		}
-		audio, decodeErr := chunk.audio()
-		if decodeErr != nil {
-			return decodeErr
-		}
-		buffer = append(buffer, audio...)
-		for len(buffer) >= chunkSize {
-			if pushErr := out.push(buffer[:chunkSize:chunkSize]); pushErr != nil {
-				return pushErr
+	audioChunks := func(yield func([]byte, error) bool) {
+		var buffer []byte
+		err := sse.Scan(resp.Body, func(data string) error {
+			var chunk genAIChunk
+			if json.Unmarshal([]byte(data), &chunk) != nil {
+				return nil //nolint:nilerr // a chunk carrying no audio is skipped
 			}
-			buffer = buffer[chunkSize:]
+			audio, decodeErr := chunk.audio()
+			if decodeErr != nil {
+				return decodeErr
+			}
+			buffer = append(buffer, audio...)
+			for len(buffer) >= chunkSize {
+				if !yield(bytes.Clone(buffer[:chunkSize]), nil) {
+					return errAudioChunksStopped
+				}
+				buffer = buffer[chunkSize:]
+			}
+			return nil
+		})
+		switch {
+		case errors.Is(err, errAudioChunksStopped):
+		case err != nil:
+			yield(nil, err)
+		case len(buffer) > 0:
+			yield(buffer, nil)
 		}
-		return nil
-	})
-	if err != nil {
-		return err
 	}
-	if err := out.push(buffer); err != nil {
-		return err
-	}
-	return out.flush()
+	// Streamed audio is headerless 24 kHz L16 (WAV is only the unary default),
+	// so the source rate is given rather than read from a header.
+	return tts.StreamAudioFrames(audioChunks, s.Rate(), tts.StreamAudioOptions{
+		StripWAVHeader: isGemini38TTS(model),
+		InSampleRate:   GeminiTTSSampleRate,
+		ContextID:      contextID,
+	}, yield)
 }
 
-// audioFrameStream turns a stream of audio bytes into audio frames at a given
-// rate: a WAV header the stream may open with is dropped, and the frames hold
-// whole 16-bit samples, a byte left over being held for the next chunk.
-type audioFrameStream struct {
-	yield     func(f frames.Frame) error
-	rate      int
-	stripWAV  bool
-	remainder []byte
-}
-
-// push passes on the whole samples of chunk and what was left over before it.
-func (a *audioFrameStream) push(chunk []byte) error {
-	if a.stripWAV && bytes.HasPrefix(chunk, []byte("RIFF")) {
-		chunk = chunk[min(wavHeaderSize, len(chunk)):]
-		a.stripWAV = false
-	}
-	buf := slices.Concat(a.remainder, chunk)
-	aligned := len(buf) &^ 1
-	a.remainder = buf[aligned:]
-	if aligned == 0 {
-		return nil
-	}
-	return a.yield(frames.NewTTSAudioRawFrame(buf[:aligned:aligned], a.rate, 1))
-}
-
-// flush passes on a byte left over, padded into a whole sample.
-func (a *audioFrameStream) flush() error {
-	if len(a.remainder) == 0 {
-		return nil
-	}
-	pcm := slices.Concat(a.remainder, []byte{0})
-	a.remainder = nil
-	return a.yield(frames.NewTTSAudioRawFrame(pcm, a.rate, 1))
-}
+// errAudioChunksStopped ends reading the stream once its chunks are no longer
+// read.
+var errAudioChunksStopped = errors.New("audio chunks no longer read")

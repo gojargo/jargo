@@ -186,12 +186,12 @@ func (s *httpSynthesizer) payload(text string) map[string]any {
 // synthesized it; the base resamples it to the service's and keeps the frames
 // sample-aligned. Text longer than one request accepts is sent in several
 // requests, split at whitespace.
-func (s *httpSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
+func (s *httpSynthesizer) RunTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
 	for _, piece := range splitText(text, maxInputChars) {
-		if err := s.synthesize(ctx, piece, yield); err != nil {
+		if err := s.synthesize(ctx, piece, contextID, yield); err != nil {
 			return err
 		}
 	}
@@ -200,7 +200,9 @@ func (s *httpSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func
 
 // synthesize sends one request and streams its audio. What fails is yielded as
 // an error naming the request's tracking ID, and ends this request alone.
-func (s *httpSynthesizer) synthesize(ctx context.Context, text string, yield func(f frames.Frame) error) error {
+func (s *httpSynthesizer) synthesize(
+	ctx context.Context, text, contextID string, yield func(f frames.Frame) error,
+) error {
 	trackingID := zoomaiutil.NewTrackingID()
 	fail := func(message string, cause error, category errclass.Category) error {
 		if ctx.Err() != nil {
@@ -248,27 +250,24 @@ func (s *httpSynthesizer) synthesize(ctx context.Context, text string, yield fun
 	slog.DebugContext(ctx, "zoom tts: synthesizing", headerTrackingID, trackingID)
 	tts.StartUsageMetrics(ctx, text)
 
-	emit := ttsstream.PCMYielder(yield, ttsSampleRate)
-	buf := make([]byte, tts.ChunkSize(s.Rate()))
-	for {
-		n, readErr := resp.Body.Read(buf)
-		if n > 0 {
-			if err := emit(bytes.Clone(buf[:n])); err != nil {
-				return err
+	chunks := func(yield func([]byte, error) bool) {
+		for chunk, readErr := range ttsstream.Chunks(resp.Body, tts.ChunkSize(s.Rate())) {
+			switch {
+			case errors.Is(readErr, io.ErrUnexpectedEOF):
+				// Once audio is streaming the status can't change, so a synthesis
+				// failure ends the response early instead.
+				readErr = fail(fmt.Sprintf("Zoom TTS stream ended early (%s %s): %v",
+					headerTrackingID, trackingID, readErr), readErr, errclass.Server)
+			case readErr != nil:
+				readErr = requestFailed(readErr)
+			}
+			if !yield(chunk, readErr) {
+				return
 			}
 		}
-		switch {
-		case errors.Is(readErr, io.EOF):
-			return nil
-		case errors.Is(readErr, io.ErrUnexpectedEOF):
-			// Once audio is streaming the status can't change, so a synthesis
-			// failure ends the response early instead.
-			return fail(fmt.Sprintf("Zoom TTS stream ended early (%s %s): %v",
-				headerTrackingID, trackingID, readErr), readErr, errclass.Server)
-		case readErr != nil:
-			return requestFailed(readErr)
-		}
 	}
+	return tts.StreamAudioFrames(chunks, s.Rate(),
+		tts.StreamAudioOptions{InSampleRate: ttsSampleRate, ContextID: contextID}, yield)
 }
 
 // describeError describes an error response, with Zoom's reason and message

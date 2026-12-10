@@ -18,7 +18,6 @@ import (
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/awaitio"
-	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 )
@@ -90,7 +89,9 @@ func (s *pocketSynthesizer) AwaitsIO() bool { return true }
 // is generated. The response is a WAV whose header goes out before the samples
 // exist, so the header is consumed and everything after it is pushed on as it
 // arrives rather than collected first.
-func (s *pocketSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
+func (s *pocketSynthesizer) RunTTS(
+	ctx context.Context, text, contextID string, yield func(f frames.Frame) error,
+) error {
 	body, contentType, err := s.requestBody(text)
 	if err != nil {
 		return err
@@ -117,12 +118,27 @@ func (s *pocketSynthesizer) RunTTS(ctx context.Context, text, _ string, yield fu
 	if err != nil {
 		return err
 	}
-	trim := newPaddingTrimmer(ttsstream.PCMYielder(yield, rate), rate)
-	if err := streamWAV(pcm, trim.write); err != nil {
-		return err
+	chunks := func(yield func([]byte, error) bool) {
+		trim := newPaddingTrimmer(func(pcm []byte) error {
+			if len(pcm) > 0 && !yield(pcm, nil) {
+				return errChunksStopped
+			}
+			return nil
+		}, rate)
+		err := streamWAV(pcm, trim.write)
+		if err == nil {
+			err = trim.close()
+		}
+		if err != nil && !errors.Is(err, errChunksStopped) {
+			yield(nil, err)
+		}
 	}
-	return trim.close()
+	return tts.StreamAudioFrames(chunks, s.SampleRate(),
+		tts.StreamAudioOptions{InSampleRate: rate, ContextID: contextID}, yield)
 }
+
+// errChunksStopped ends reading the answer once its audio is no longer read.
+var errChunksStopped = errors.New("audio chunks no longer read")
 
 // serverPadding is the silence `pocket-tts serve` appends to every response
 // after the last generated sample, "to ensure proper playback" of a file. In a

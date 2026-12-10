@@ -657,7 +657,9 @@ func (s *ttsSynthesizer) OnAudioContextInterrupted(ctx context.Context, _ string
 // first. A send that fails ends the context's synthesis with a stop frame, is
 // reported, and resets the connection, whose state on the server is unknown
 // from here.
-func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
+func (s *ttsSynthesizer) RunTTS(
+	ctx context.Context, text, contextID string, yield func(f frames.Frame) error,
+) error {
 	if !s.Connected() {
 		s.Connect(ctx)
 	}
@@ -718,9 +720,10 @@ func (s *httpTTSSynthesizer) Metadata() tts.Metadata {
 	return tts.Metadata{VoiceID: s.live.Voice.Or(s.cfg.Voice)}
 }
 
-// Synthesize requests speech for text and streams the raw PCM downstream.
-func (s *httpTTSSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	emit := ttsstream.PCMYielder(yield, s.Rate())
+// RunTTS requests speech for text and streams the raw PCM downstream.
+func (s *httpTTSSynthesizer) RunTTS(
+	ctx context.Context, text, contextID string, yield func(f frames.Frame) error,
+) error {
 	live := s.live
 	payload := map[string]any{
 		"text":     text,
@@ -754,5 +757,7 @@ func (s *httpTTSSynthesizer) RunTTS(ctx context.Context, text, _ string, yield f
 	}
 	req.Header.Set("Authorization", "Bearer "+s.cfg.APIKey)
 	req.Header.Set("Content-Type", "application/json")
-	return ttsstream.Speech(s.http, req, text, emit)
+	// A chunk can end mid-sample, so the helper keeps the frames sample-aligned.
+	return tts.StreamAudioFrames(ttsstream.SpeechChunks(s.http, req, text, tts.ChunkSize(s.Rate())), s.Rate(),
+		tts.StreamAudioOptions{ContextID: contextID}, yield)
 }

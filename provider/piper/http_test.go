@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/service/tts"
 )
 
 // Tests for the HTTP service, against a fake Piper HTTP server.
@@ -235,8 +237,8 @@ func TestHTTPPiperStripsTheWAVHeader(t *testing.T) {
 	}
 }
 
-// streamWAV labels audio with the header's rate, carries an odd byte into the
-// next chunk, and pads a last odd byte.
+// A WAV answer's audio is labeled with the header's rate, an odd byte is
+// carried into the next chunk, and a last odd byte is padded.
 func TestStreamWAV(t *testing.T) {
 	t.Parallel()
 	var out []*frames.TTSAudioRawFrame
@@ -247,8 +249,9 @@ func TestStreamWAV(t *testing.T) {
 		return nil
 	}
 	body := append(wav(nil, 16000), 1, 2, 3)
-	if err := streamWAV(&slowReader{data: body, step: 45}, 4800, 24000, yield); err != nil {
-		t.Fatalf("streamWAV: %v", err)
+	chunks := ttsstream.Chunks(&slowReader{data: body, step: 45}, 4800)
+	if err := tts.StreamAudioFrames(chunks, 24000, tts.StreamAudioOptions{StripWAVHeader: true}, yield); err != nil {
+		t.Fatalf("StreamAudioFrames: %v", err)
 	}
 	var got []byte
 	for _, f := range out {

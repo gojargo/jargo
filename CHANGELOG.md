@@ -37,6 +37,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`Config.TimestampTransportStrategy`, `"ASYNC"` by default) and reports the
   spoken text from them. `Config.Streaming` set to false uses the endpoint
   that answers once with the whole audio.
+- **`tts.StreamAudioFrames`** turns audio read in chunks into audio frames:
+  it strips a WAV header and takes the source rate from it, keeps the frames
+  sample-aligned, pads an odd last byte, and leaves resampling to the service.
+  Bland, Deepgram (and Flux HTTP), Gemini TTS, HeyGen, Piper (both), Plivo,
+  Pocket TTS, Rime, xAI and Zoom stream their audio through it. Pocket TTS
+  frames no longer split a sample, and every provider reads chunks of the
+  service's chunk size.
 
 ### Changed
 
