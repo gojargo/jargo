@@ -170,3 +170,31 @@ func TestDialKeepsTheHandshakeResponseHeader(t *testing.T) {
 		t.Errorf("api-id = %q, want session-1", got)
 	}
 }
+
+// TestACallersOwnDeadlineIsNotASendStall checks a send that ends on the
+// caller's own deadline is not reported as the send timeout expiring.
+func TestACallersOwnDeadlineIsNotASendStall(t *testing.T) {
+	conn, err := Dial(t.Context(), deafPeer(t), nil, 0)
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer func() { _ = conn.CloseNow() }()
+	conn.SetSendTimeout(5 * time.Second)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	chunk := make([]byte, 1<<20)
+	var sendErr error
+	for range 1000 {
+		if sendErr = conn.Write(ctx, websocket.MessageBinary, chunk); sendErr != nil {
+			break
+		}
+	}
+
+	if sendErr == nil {
+		t.Fatal("the send never stalled")
+	}
+	if errors.Is(sendErr, ErrSendTimeout) {
+		t.Errorf("send error = %v, want the caller's deadline, not the send timeout", sendErr)
+	}
+}

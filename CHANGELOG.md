@@ -58,6 +58,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The language an STT service is built with is converted to the provider's own
+  code, as one given in a settings update is.
 - **Breaking:** the provider config field `TextAggregation frames.TextType` is
   now `TextAggregationMode tts.TextAggregationMode` (AssemblyAI, Azure
   realtime, Bland, Cartesia, HeyGen, Inworld realtime, OpenAI realtime, Plivo,

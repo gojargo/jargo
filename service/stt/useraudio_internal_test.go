@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -139,6 +140,52 @@ func TestOutputAudioIsForwardedWithoutBeingTranscribed(t *testing.T) {
 	})
 }
 
+// Output audio goes on even when the input audio does not.
+func TestOutputAudioIsForwardedEvenWithoutAudioPassthrough(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		st := &kaStream{}
+		svc := NewStream("FakeSTT", &kaConnector{stream: st}, 16000, WithAudioPassthrough(false))
+		var (
+			mu   sync.Mutex
+			seen []string
+		)
+		task, stop := runWatched(t, pipeline.New(svc), func(_ context.Context, f frames.Frame) {
+			switch f.(type) {
+			case *frames.InputAudioRawFrame:
+				mu.Lock()
+				seen = append(seen, "input")
+				mu.Unlock()
+			case *frames.OutputAudioRawFrame:
+				mu.Lock()
+				seen = append(seen, "output")
+				mu.Unlock()
+			}
+		})
+		defer stop()
+		waitFor(t, "the session to open", func() bool { return svc.Connected() })
+
+		input, output := bytes.Repeat([]byte{1, 0}, 160), bytes.Repeat([]byte{2, 0}, 160)
+		task.QueueFrame(frames.NewInputAudioRawFrame(input, 16000, 1))
+		task.QueueFrame(frames.NewOutputAudioRawFrame(output, 16000, 1))
+		waitFor(t, "the output audio downstream", func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return len(seen) > 0
+		})
+		time.Sleep(50 * time.Millisecond)
+
+		mu.Lock()
+		if !slices.Equal(seen, []string{"output"}) {
+			t.Errorf("downstream = %v, want the output audio only", seen)
+		}
+		mu.Unlock()
+		if sends := st.sends(); len(sends) != 1 || !bytes.Equal(sends[0], input) {
+			t.Errorf("sent chunks of %v bytes, want only the input audio", chunkSizes(sends))
+		}
+	})
+}
+
 // An audio frame carrying nothing is not sent to the provider, and is reported:
 // a transport handing over empty frames is one whose audio is not getting
 // through.
@@ -205,4 +252,18 @@ func TestSegmentServiceTranscribesUserAudio(t *testing.T) {
 			t.Errorf("transcript user = %q, want %q", got, "user-1")
 		}
 	})
+}
+
+// With usage metrics off, reporting pushes nothing but still clears the audio
+// waiting to be reported.
+func TestReportingUsageWhenOffClearsWhatWasPending(t *testing.T) {
+	t.Parallel()
+	svc := NewStream("FakeSTT", &kaConnector{stream: &kaStream{}}, 16000)
+	svc.audioBytes = 16000 * 2
+
+	svc.EmitSTTUsageMetrics(context.Background())
+
+	if svc.audioBytes != 0 {
+		t.Errorf("pending audio = %d bytes, want none", svc.audioBytes)
+	}
 }

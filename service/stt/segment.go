@@ -205,6 +205,7 @@ func newSegment(
 		provider: provider, name: s.Name, onModel: s.setModel, onChanged: s.SettingsUpdated,
 		call: s.callProvider,
 	}
+	s.set.nameInitialLanguage()
 	s.diarization = diarization{set: s.set, name: s.Name}
 	s.ttfb = newTTFBTracker(s.Base.Base)
 	s.tracer = newSegmentTracer(s.Base.Base, func() tracing.STTAttributes {

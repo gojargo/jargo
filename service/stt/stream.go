@@ -711,6 +711,7 @@ func (s *StreamService) setModel(model string) {
 	s.mu.Unlock()
 	s.SyncModelNameToMetrics(model)
 }
+	s.set.nameInitialLanguage()
 
 // SetTTFBTimeout sets how long the service waits after the speech ends for the
 // transcript that closes it, before reporting the latency against whatever
