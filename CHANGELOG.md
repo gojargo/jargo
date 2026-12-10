@@ -77,6 +77,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   its surrounding whitespace.
 - A whitespace-only remainder flushed at the end of a reply is spoken (streaming
   tokens, once something else was) or skipped by its type, as any other text.
+- Audio arriving on a turn's context after it went quiet and ended was spoken
+  interruptible and into the conversation even when the context's text was
+  neither: what the base recorded for a context was forgotten when its audio
+  ended. It now lasts until the context's stop frame or an interruption.
+- A `TTSStartedFrame` a provider built for a context the base recorded nothing
+  for had its `AppendToContext` overwritten with true.
+- The turn's context id was cleared before the provider flushed the turn's
+  audio, so audio the flush brought in could not reopen a context that had gone
+  quiet. A provider's `OnTurnContextCompleted` runs once the turn is over.
 
 ## [1.7.0] - 2026-12-09
 

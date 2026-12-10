@@ -1122,6 +1122,15 @@ func (b *Base) appendsToContext(contextID string) bool {
 // appends.
 func (b *Base) AppendsToContext(contextID string) bool { return b.appendsToContext(contextID) }
 
+// ttsContextFor returns what was recorded for a context, and whether anything
+// was.
+func (b *Base) ttsContextFor(contextID string) (ttsContext, bool) {
+	b.audioCtxMu.Lock()
+	defer b.audioCtxMu.Unlock()
+	c, ok := b.ttsContexts[contextID]
+	return c, ok
+}
+
 // takeTTSContext returns what a context carries and forgets it, so the answer is
 // acted on once.
 func (b *Base) takeTTSContext(contextID string) (ttsContext, bool) {
@@ -1222,8 +1231,10 @@ func (b *Base) audioContextTaskHandler(ctx context.Context) {
 			// the loop can report it interrupted rather than completed.
 			return
 		}
+		// What was recorded for the context stays until its stop frame is
+		// pushed or an interruption drops it: audio arriving after the context
+		// went quiet reopens it, and is spoken as the context asked.
 		b.deleteAudioContext(it.contextID)
-		b.deleteTTSContext(it.contextID)
 		if c, ok := b.syn.(AudioContextCompleter); ok {
 			b.callProvider(func() { c.OnAudioContextCompleted(ctx, it.contextID) })
 		}
@@ -1310,8 +1321,11 @@ func (b *Base) handleAudioContext(ctx context.Context, t *tasks.Task, contextID 
 			shouldPushStop = b.pushStopFrames
 			// Stamped here rather than where the frame is built: this is the one
 			// point every started frame passes through, the base's own and the ones
-			// a provider emits for itself.
-			fr.AppendToContext = b.appendsToContext(contextID)
+			// a provider emits for itself. A context nothing was recorded for
+			// keeps what the frame says.
+			if tc, ok := b.ttsContextFor(contextID); ok {
+				fr.AppendToContext = tc.appendToContext
+			}
 		case *frames.TTSAudioRawFrame:
 			b.pushContextAudio(ctx, c, contextID, &rs, fr, !receivedAudio, held)
 			receivedAudio = true

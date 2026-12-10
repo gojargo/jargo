@@ -1214,7 +1214,6 @@ func (b *Base) setTurnContextID(id string) {
 // one that returns its audio inline the base closes it here.
 func (b *Base) onTurnContextCompleted(ctx context.Context) {
 	id := b.turnContextID()
-	b.setTurnContextID("")
 	if id == "" {
 		return
 	}
@@ -1227,19 +1226,27 @@ func (b *Base) onTurnContextCompleted(ctx context.Context) {
 		// canceling only cancels the context, so the call that was in flight
 		// runs to its end and has to notice for itself. Closing the turn out here
 		// would speak what the interruption was meant to cut off.
+		b.setTurnContextID("")
 		return
 	}
+	// A provider that yields its audio inline has its context closed here, once
+	// all the turn's frames, its text frames included, are queued.
 	if b.yieldingSync() && b.AudioContextAvailable(id) {
-		stopped := frames.NewTTSStoppedFrame()
-		stopped.ContextID = id
-		b.AppendToAudioContext(id, stopped)
+		if b.pushStopFrames {
+			stopped := frames.NewTTSStoppedFrame()
+			stopped.ContextID = id
+			b.AppendToAudioContext(id, stopped)
+		}
 		b.RemoveAudioContext(id)
 	}
-	// Anything the provider is still holding is flushed before the context is
-	// closed, so a provider that waits to be told generates what it has.
+	// Anything the provider is still holding is flushed so it closes the
+	// context, if text ever reached it. A turn interrupted before any text
+	// flowed has an id the provider never opened.
 	if f, ok := b.syn.(AudioFlusher); ok && b.AudioContextAvailable(id) {
 		b.callProvider(func() { f.FlushAudio(ctx, id) })
 	}
+	b.setTurnContextID("")
+	// The provider's own handling comes after the base's, with the turn over.
 	if c, ok := b.syn.(TurnContextCompleter); ok {
 		b.callProvider(func() { c.OnTurnContextCompleted(ctx, id) })
 	}
