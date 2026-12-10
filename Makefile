@@ -31,10 +31,10 @@ export PATH := $(GO_BIN):$(PATH)
 # Tool versions, pinned so CI and a developer machine run the same thing. The
 # two protoc plugin pins must match the versions stamped into the headers of the
 # generated *.pb.go files, or `make generate-check` reports a false stale.
-BUF_VERSION ?= v1.73.0
+BUF_VERSION ?= v1.76.0
 PROTOC_GEN_GO_VERSION ?= v1.36.12
 PROTOC_GEN_GO_GRPC_VERSION ?= v1.6.2
-GOVULNCHECK_VERSION ?= v1.8.0
+GOVULNCHECK_VERSION ?= v1.11.0
 GITLEAKS_IMAGE ?= ghcr.io/gitleaks/gitleaks:latest
 SEMGREP_IMAGE ?= semgrep/semgrep:1.179.0
 SEMGREP_SARIF ?= semgrep.sarif
@@ -61,10 +61,10 @@ COVER_MERGE = awk '/^mode:/ { if (!m) { print; m = 1 } next } \
 # inside the repo so nothing here needs root; docker/runtime.Dockerfile installs
 # the same two libraries into /usr/local for the container image.
 #
-# The cgo binding negotiates its API version with whatever runtime it finds, so
-# this is not a floor the build has to clear. It tracks the release the binding
-# itself ships in, which keeps the two halves of the same project in step.
-ORT_VERSION ?= 1.30.0
+# The binding asks the runtime for the newest C API it knows and falls back to
+# older ones, so this is not a floor the build has to clear: it is the release
+# deps-onnx and the runtime image install, kept on the latest.
+ORT_VERSION ?= 1.32.0
 ORT_ARCH ?= $(if $(filter aarch64 arm64,$(shell uname -m)),aarch64,x64)
 # Where deps-onnx fetches the ONNX Runtime from: github, Microsoft's release
 # archive, or nuget, Microsoft's Microsoft.ML.OnnxRuntime package, whose
@@ -72,9 +72,9 @@ ORT_ARCH ?= $(if $(filter aarch64 arm64,$(shell uname -m)),aarch64,x64)
 # SHA-256 (the archive's, per architecture, or the package's), which has to
 # change with ORT_VERSION.
 ORT_SOURCE ?= github
-ORT_GITHUB_SHA256_x64 ?= a5ed5a3cac51fbb2e90da632ae43d19212faaa20e76484e62bcb7c23ddb3b3fd
-ORT_GITHUB_SHA256_aarch64 ?= e16a27a8ed330bbc698df7330b0cf56e722f354e3bcc92118682c74ef3c3e3da
-ORT_NUGET_SHA256 ?= 30df119bd9164eaa187666d93147448fdd4a9a1a3caf83f1505daf7af2d1c5d2
+ORT_GITHUB_SHA256_x64 ?= bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503
+ORT_GITHUB_SHA256_aarch64 ?= 81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939
+ORT_NUGET_SHA256 ?= a9150bc2992cbbb6722070da9910e1ffa989a8bfc67bdd5bb8e745ca755641db
 NATIVE_DIR ?= $(CURDIR)/.native
 
 # libmoonshine, for the Moonshine STT provider, comes from the moonshine-voice
@@ -93,8 +93,8 @@ MOONSHINE_WHEEL = moonshine_voice-$(MOONSHINE_VERSION)-py3-none-manylinux_2_34_$
 # commit is checked. The build fetches and statically links espeak-ng and
 # OpenJTalk; the ONNX Runtime it links against is the one deps-onnx installs,
 # so a process running both Piper and the VAD loads one copy of it.
-PIPER_VERSION ?= v1.8.0
-PIPER_COMMIT ?= 639388b6317fc4731e91d53da42aea68fd4166ff
+PIPER_VERSION ?= v1.9.0
+PIPER_COMMIT ?= 6383ff2c30fcae15d2a6a32aab6e9ebb5cd82d84
 PIPER_JOBS ?= $(shell nproc)
 
 ##@ General
@@ -229,7 +229,7 @@ bench-compare: bench-images ## Run the scenario on both sides under equal limits
 # The Python side's lock is resolved inside the image it is installed in, so it
 # holds the wheels Python 3.12 on Linux actually takes. The image is read from
 # the Dockerfile, which Dependabot keeps current, rather than pinned twice.
-PIP_TOOLS_VERSION ?= 7.6.2
+PIP_TOOLS_VERSION ?= 7.7.0
 BENCH_PYTHON_IMAGE = $(shell sed -n 's/^FROM \(python:[^ ]*\).*/\1/p' $(BENCH_DIR)/pipecat/Dockerfile)
 
 .PHONY: bench-lock

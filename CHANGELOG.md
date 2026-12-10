@@ -19,6 +19,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a pinned SHA-256 per architecture (`ORT_GITHUB_SHA256_x64` and
   `ORT_GITHUB_SHA256_aarch64` in the Makefile, `ORT_GITHUB_SHA256_X64` and
   `ORT_GITHUB_SHA256_AARCH64` in the image). `nuget` stays available.
+- **The ONNX Runtime is 1.32.0 and Piper 1.9.0.** `make deps-onnx` and the
+  runtime image install ONNX Runtime 1.32.0 (from 1.30.0), and `make
+  deps-piper` builds libpiper 1.9.0 (from 1.8.0). Both are drop-in: the ONNX
+  binding falls back to the C API the runtime serves, and libpiper's only API
+  change is a field it reads only when the caller sizes for it.
 
 ## [1.8.0] - 2026-12-10
 

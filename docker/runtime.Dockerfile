@@ -17,16 +17,16 @@
 
 # ---- collect the native runtime libraries from Debian + the ONNX release ----
 FROM debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587 AS libs
-ARG ORT_VERSION=1.30.0
+ARG ORT_VERSION=1.32.0
 # Where the ONNX Runtime comes from: github, Microsoft's release archive, or
 # nuget, Microsoft's Microsoft.ML.OnnxRuntime package, whose libonnxruntime.so
 # is the same file. Each download is checked against its SHA-256 (the
 # archive's, per architecture, or the package's), which changes with
 # ORT_VERSION.
 ARG ORT_SOURCE=github
-ARG ORT_GITHUB_SHA256_X64=a5ed5a3cac51fbb2e90da632ae43d19212faaa20e76484e62bcb7c23ddb3b3fd
-ARG ORT_GITHUB_SHA256_AARCH64=e16a27a8ed330bbc698df7330b0cf56e722f354e3bcc92118682c74ef3c3e3da
-ARG ORT_NUGET_SHA256=30df119bd9164eaa187666d93147448fdd4a9a1a3caf83f1505daf7af2d1c5d2
+ARG ORT_GITHUB_SHA256_X64=bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503
+ARG ORT_GITHUB_SHA256_AARCH64=81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939
+ARG ORT_NUGET_SHA256=a9150bc2992cbbb6722070da9910e1ffa989a8bfc67bdd5bb8e745ca755641db
 ARG TARGETARCH=amd64
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
