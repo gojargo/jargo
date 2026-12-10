@@ -59,17 +59,17 @@ Runtime, the remote services), so giving up Python costs little here. See the
 
 ## Benchmarks
 
-1,000 concurrent sessions served on 3 CPUs: one jargo process, against one
-Pipecat 1.16 process per CPU (the GIL holds each to one core).
+1,000 concurrent sessions served on 3 CPUs: one jargo 1.8 process, against one
+Pipecat 1.17 process per CPU (the GIL holds each to one core).
 
 | | jargo | Pipecat |
 |---|---|---|
-| Memory, idle | 7.8 MiB | 162 MiB |
-| Memory, 1,000 sessions | 131 MiB | 357 MiB |
-| Throughput | 76k frames/s | 14.4k frames/s |
-| Startup per session | 0.13 ms | 0.93 ms |
+| Memory, idle | 8.6 MiB | 164 MiB |
+| Memory, 1,000 sessions | 162 MiB | 360 MiB |
+| Throughput | 72.9k frames/s | 16.2k frames/s |
+| Startup per session | 0.11 ms | 0.99 ms |
 
-Medians of 6 runs on a GitHub-hosted runner (AMD EPYC 9V74), every difference
+Medians of 6 runs on a GitHub-hosted runner (AMD EPYC 9V45), every difference
 significant. This is framework overhead only: provider round trips dominate what
 a caller hears, and cost the same on both. [Method](docs/benchmarks.md).
 
@@ -83,6 +83,19 @@ a caller hears, and cost the same on both. [Method](docs/benchmarks.md).
 - **50+ providers** behind small interfaces: swap any STT, LLM or TTS without touching the rest of the pipeline.
 - **Turn-taking & barge-in**: [Silero VAD](https://huggingface.co/onnx-community/silero-vad) + [Smart Turn v3](https://huggingface.co/pipecat-ai/smart-turn-v3), local ONNX. Both models are embedded in the binary.
 - **User-idle watchdog**: re-engage or hang up when the caller goes silent.
+- **Structured conversations**: [flows](examples/flows) move a conversation
+  through steps, each with its own prompt and functions, defined in Go or YAML.
+- **MCP**: the tools of [Model Context Protocol](examples/mcp) servers become
+  ordinary function calls the LLM can make.
+- **Expressive conversation** (alpha): the LLM hears how the user spoke and
+  answers in kind, on TTS providers that can perform it
+  ([guide](docs/guides/expressive-conversation.md)).
+- **Multi-worker**: workers that hand a conversation to each other or work side
+  by side, connected by a bus in memory, over Redis or over Postgres
+  ([examples](examples/multi-worker)).
+- **Observability and evals**: observers, metrics and OpenTelemetry tracing
+  ([guide](docs/guides/observability.md)), and an [eval harness](examples/eval)
+  that drives a real bot through scripted turns and checks what it says.
 - **RTVI** data channel: works with existing RTVI clients, and with the
   [jargo web clients](https://github.com/gojargo/jargo-web) (JavaScript, React,
   Vue and web components).
@@ -94,27 +107,80 @@ a caller hears, and cost the same on both. [Method](docs/benchmarks.md).
 
 Pick any per category; each is a small `Config` + constructor.
 
-- **STT**: AssemblyAI, AWS Transcribe, Azure, Cartesia, Deepgram (incl. Flux),
-  ElevenLabs, Fal, Gladia, Google Cloud, Gradium, Kyutai, Mistral, Moonshine
-  (local), NVIDIA, OpenAI, Rime, Sarvam, Smallest, Soniox, Speechmatics,
-  Together, Whisper (OpenAI, Groq, whisper.cpp), xAI.
-- **LLM**: Anthropic, AWS Bedrock (Converse), Azure OpenAI, Baseten,
-  Cerebras, Crusoe, DeepSeek, Fireworks, Google Gemini (direct + Vertex), Groq,
-  Mistral, Nebius, Novita, NVIDIA, Ollama, OpenAI (chat + Responses), OpenRouter,
-  Perplexity, Qwen, SambaNova, Sarvam, Smallest, Together, xAI.
-- **TTS**: AssemblyAI, Async, AWS Polly, Azure, Bland, Camb.ai, Cartesia,
-  Deepgram, ElevenLabs, Fish, Google Cloud, Gradium, Groq, HeyGen, Inworld,
-  Kokoro (local), Kyutai (incl. Pocket TTS), MiniMax, Mistral, Neuphonic, NVIDIA,
-  OpenAI, Piper (local), Plivo, Resemble AI, Rime, Sarvam, Smallest, Soniox,
-  Speechify, Speechmatics, Together, xAI, Zoom AI.
-- **Speech-to-speech**: OpenAI Realtime (direct + Azure), Gemini Live (direct + Vertex), AWS Nova Sonic, xAI Realtime, Rime Prism.
-- **Memory**: mem0.
+- **STT**: [AssemblyAI](https://www.assemblyai.com/),
+  [AWS Transcribe](https://aws.amazon.com/transcribe/),
+  [Azure](https://azure.microsoft.com/en-us/products/ai-foundry/tools/speech),
+  [Cartesia](https://www.cartesia.ai/), [Deepgram](https://deepgram.com/) (incl.
+  Flux), [ElevenLabs](https://elevenlabs.io/), [Fal](https://fal.ai/),
+  [Gladia](https://www.gladia.io/), Google
+  ([Cloud Speech](https://cloud.google.com/speech-to-text),
+  [Gemini](https://aistudio.google.com/docs) and
+  [Gemini Live](https://aistudio.google.com/docs/live-api)),
+  [Gradium](https://gradium.ai/), [Kyutai](https://kyutai.org/),
+  [Mistral](https://mistral.ai/), [Moonshine](https://www.moonshine.ai/) (local),
+  [NVIDIA](https://build.nvidia.com/), [OpenAI](https://openai.com/),
+  [Rime](https://www.rime.ai/), [Sarvam](https://www.sarvam.ai/),
+  [Smallest](https://smallest.ai/), [Soniox](https://soniox.com/),
+  [Speechmatics](https://www.speechmatics.com/),
+  [Together](https://www.together.ai/), Whisper ([OpenAI](https://openai.com/),
+  [Groq](https://groq.com/), [whisper.cpp](https://github.com/ggml-org/whisper.cpp)),
+  [xAI](https://x.ai/).
+- **LLM**: [Anthropic](https://www.anthropic.com/),
+  [AWS Bedrock](https://aws.amazon.com/bedrock/) (Converse),
+  [Azure OpenAI](https://azure.microsoft.com/en-us/products/ai-foundry/models/openai/),
+  [Baseten](https://www.baseten.co/), [Cerebras](https://www.cerebras.ai/),
+  [Crusoe](https://www.crusoe.ai/), [Deepgram](https://deepgram.com/),
+  [DeepSeek](https://www.deepseek.com/), [Fireworks](https://fireworks.ai/),
+  Google Gemini ([direct](https://aistudio.google.com/docs) +
+  [Vertex](https://cloud.google.com/gemini/platform)), [Groq](https://groq.com/),
+  [Mistral](https://mistral.ai/), [Nebius](https://nebius.com/),
+  [Novita](https://novita.ai/), [NVIDIA](https://build.nvidia.com/),
+  [Ollama](https://ollama.com/), [OpenAI](https://openai.com/) (chat +
+  Responses), [OpenRouter](https://openrouter.ai/),
+  [Perplexity](https://www.perplexity.ai/), [Qwen](https://qwen.ai/),
+  [SambaNova](https://sambanova.ai/), [Sarvam](https://www.sarvam.ai/),
+  [Smallest](https://smallest.ai/), [Together](https://www.together.ai/),
+  [xAI](https://x.ai/).
+- **TTS**: [AssemblyAI](https://www.assemblyai.com/), [Async](https://async.com/),
+  [AWS Polly](https://aws.amazon.com/polly/),
+  [Azure](https://azure.microsoft.com/en-us/products/ai-foundry/tools/speech),
+  [Bland](https://www.bland.ai/), [Camb.ai](https://www.camb.ai/),
+  [Cartesia](https://www.cartesia.ai/), [Deepgram](https://deepgram.com/),
+  [ElevenLabs](https://elevenlabs.io/), [Fish](https://fish.audio/), Google
+  ([Cloud](https://cloud.google.com/text-to-speech) and
+  [Gemini](https://aistudio.google.com/docs)), [Gradium](https://gradium.ai/),
+  [Groq](https://groq.com/), [HeyGen](https://www.heygen.com/),
+  [Inworld](https://inworld.ai/),
+  [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (local),
+  [Kyutai](https://kyutai.org/) (incl. [Pocket TTS](https://kyutai.org/next/tts/)),
+  [MiniMax](https://www.minimax.io/), [Mistral](https://mistral.ai/),
+  [Neuphonic](https://www.neuphonic.com/), [NVIDIA](https://build.nvidia.com/),
+  [OpenAI](https://openai.com/), [Piper](https://github.com/OHF-Voice/piper1-gpl)
+  (local), [Plivo](https://www.plivo.com/), [Resemble AI](https://www.resemble.ai/),
+  [Rime](https://www.rime.ai/), [Sarvam](https://www.sarvam.ai/),
+  [Smallest](https://smallest.ai/), [Soniox](https://soniox.com/),
+  [Speechify](https://speechify.com/), [Speechmatics](https://www.speechmatics.com/),
+  [Together](https://www.together.ai/), [xAI](https://x.ai/),
+  [Zoom AI](https://www.zoom.ai/).
+- **Speech-to-speech**: [OpenAI Realtime](https://openai.com/) (direct +
+  [Azure](https://azure.microsoft.com/en-us/products/ai-foundry/models/openai/)),
+  [Gemini Live](https://aistudio.google.com/docs/live-api) (direct +
+  [Vertex](https://cloud.google.com/gemini/platform)),
+  [AWS Nova Sonic](https://aws.amazon.com/nova/models/), [xAI](https://x.ai/)
+  Realtime, [Rime](https://www.rime.ai/) Prism.
+- **Memory**: [mem0](https://mem0.ai/).
 
 ## Usage
 
 ```sh
 go get github.com/gojargo/jargo
 ```
+
+It builds with a plain `go build`: no cgo, no C toolchain, no system packages.
+At run time, turn-taking uses the ONNX Runtime (`make deps-onnx` fetches it, and
+the [Docker images](docs/deploy/docker.md) bundle it); without it a bot still
+runs, on STT endpointing, without barge-in.
+[Installation](docs/getting-started/installation.md) has the details.
 
 A bot is an STT → LLM → TTS pipeline over a WebRTC transport. The heart of it:
 
@@ -160,7 +226,8 @@ CARTESIA_API_KEY=... go run ./examples/getting-started/01-say-one-thing
 # then open http://localhost:7860
 ```
 
-The others:
+A few others (every example is listed in
+[`examples/README.md`](examples/README.md)):
 
 - **echo**: hear yourself back, no API keys.
 - **voicebot**: the full voice agent (STT → LLM → TTS over WebRTC) with
@@ -192,24 +259,6 @@ Start with [Architecture](docs/concepts/architecture.md) for the model, or
 the engine. [Writing a processor](docs/extending/custom-processor.md) covers
 extending it. The API reference is the
 [Go reference](https://pkg.go.dev/github.com/gojargo/jargo).
-
-## What you need to install
-
-Nothing, to build: the default build is **cgo-free**, so `CGO_ENABLED=0 go build
-./...` works with no C toolchain and no system packages.
-
-To run a voice bot you need one shared library, and only for turn-taking:
-
-| What | When you need it | How to get it |
-| --- | --- | --- |
-| **ONNX Runtime** | VAD and end-of-turn detection. Without it the bot still runs, on STT endpointing, and loses barge-in. | `make deps-onnx`, or a [release](https://github.com/microsoft/onnxruntime/releases) |
-| **RNNoise** | Optional input noise reduction. | `make deps-rnnoise` |
-
-Both libraries are loaded at run time through
-[purego](https://github.com/ebitengine/purego), so they are never needed at build
-time. Point jargo at them with `JARGO_ONNXRUNTIME_LIB` and `JARGO_RNNOISE_LIB`, or
-leave them on the loader's default search path. The
-[base images](docs/deploy/docker.md) bundle all of them.
 
 ## Deploy
 
