@@ -117,13 +117,17 @@ func TestAPronunciationTransformBuiltDirectlyIsSkippedWhenTheProviderCannotReadI
 }
 
 // A transform registered with no text type applies to every unit, and one
-// removed no longer runs.
+// removed no longer runs. The transform removes itself once it has run, so the
+// removal happens on the session's loop, as any change to a running service
+// must.
 func TestATextTransformerCanBeAddedForEveryTypeAndRemoved(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &pronouncingSynth{}
 		base := newTestTTS("TransformTTS", syn)
-		remove := base.AddTextTransformer(tts.TextTransformer{
+		var remove func()
+		remove = base.AddTextTransformer(tts.TextTransformer{
 			Transform: func(_ context.Context, text string, _ frames.TextType) (string, error) {
+				remove()
 				return strings.ToUpper(text), nil
 			},
 		})
@@ -132,7 +136,6 @@ func TestATextTransformerCanBeAddedForEveryTypeAndRemoved(t *testing.T) {
 		go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 		task.QueueFrame(frames.NewTTSSpeakFrame("Visit Crete"))
 		time.Sleep(200 * time.Millisecond)
-		remove()
 		task.QueueFrame(frames.NewTTSSpeakFrame("Crete again"))
 		time.Sleep(200 * time.Millisecond)
 		task.StopWhenDone()

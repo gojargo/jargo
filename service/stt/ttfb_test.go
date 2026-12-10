@@ -431,12 +431,14 @@ func TestStreamServiceRefusesATranscriptThatPredatesTheSpeech(t *testing.T) {
 		svc.SetTTFBTimeout(deadline)
 		w := newTTFBWatcher()
 		task := newMeasuredTask(svc, w)
+		// Watched for before the run starts, which may deliver it at once.
+		transcript := transcriptSeen(task)
 
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 		// Wait for the stale transcript, then report speech ending after it.
-		waitForTranscript(t, task)
+		waitForTranscript(t, transcript)
 		time.Sleep(50 * time.Millisecond)
 		task.QueueFrame(frames.NewVADUserStoppedSpeakingFrame(silence.Seconds(), time.Now()))
 
@@ -454,10 +456,9 @@ func TestStreamServiceRefusesATranscriptThatPredatesTheSpeech(t *testing.T) {
 	})
 }
 
-// waitForTranscript blocks until a transcript has reached the end of the
-// pipeline, so a test can order what it does next against it.
-func waitForTranscript(t *testing.T, task *pipeline.Worker) {
-	t.Helper()
+// transcriptSeen is signaled once a transcript has reached the end of the
+// pipeline. It is called before the worker runs, so no transcript is missed.
+func transcriptSeen(task *pipeline.Worker) <-chan struct{} {
 	seen := make(chan struct{}, 1)
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
 		if _, ok := f.(*frames.TranscriptionFrame); ok {
@@ -467,6 +468,13 @@ func waitForTranscript(t *testing.T, task *pipeline.Worker) {
 			}
 		}
 	})
+	return seen
+}
+
+// waitForTranscript blocks until seen is signaled, so a test can order what it
+// does next against the transcript.
+func waitForTranscript(t *testing.T, seen <-chan struct{}) {
+	t.Helper()
 	select {
 	case <-seen:
 	case <-time.After(3 * time.Second):
