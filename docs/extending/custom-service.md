@@ -221,10 +221,13 @@ aborted by the base.
 
 ### Word timings
 
-If your provider returns them, implement `WordTimestamps` as well. This is what
-aligns `TTSTextFrame`s to the audio actually spoken, and therefore what lets an
-interrupted response be recorded truncated instead of whole. Worth doing when the
-API supports it.
+If your provider returns them, build the service with
+`tts.WithPushTextFrames(false)` and report them: through the callback
+`RunTTSTimed` is given if you implement `WordTimestamps` and return your audio
+inline, or with `AddWordTimestamps` on the `AudioContextHost` from a receive loop
+of your own. This is what aligns `TTSTextFrame`s to the audio actually spoken,
+and therefore what lets an interrupted response be recorded truncated instead of
+whole. Worth doing when the API supports it.
 
 If it also reports where each word ends, set `End` on each `WordTiming`. A
 context's audio often arrives while the one before it is still playing, and its

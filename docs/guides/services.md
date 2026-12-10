@@ -153,9 +153,10 @@ type Synthesizer interface {
 }
 ```
 
-Providers that return word timings also implement `WordTimestamps`, which is what
-lets `TTSTextFrame`s align to the audio actually being spoken, and therefore what
-lets an interrupted response be recorded truncated rather than whole.
+Providers that return word timings build their service with
+`tts.WithPushTextFrames(false)` and report the timings, which is what lets
+`TTSTextFrame`s align to the audio actually being spoken, and therefore what lets
+an interrupted response be recorded truncated rather than whole.
 
 #### Sentences in the language spoken
 

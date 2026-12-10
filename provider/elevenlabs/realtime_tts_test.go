@@ -47,15 +47,12 @@ func TestNewRealtimeTTS(t *testing.T) {
 	providertest.Service(t, "ElevenLabsRealtimeTTS", NewRealtimeTTS(RealtimeTTSConfig{APIKey: "k"}))
 }
 
-// The spoken text goes out as the words are timed, whether or not timings were
-// asked for: the base never pushes it whole. Without timings, what was not
-// timed is reported when the context ends.
+// The spoken text goes out as the words are timed: the base never pushes it
+// whole.
 func TestRealtimeTTSTextFollowsTheWordTimings(t *testing.T) {
-	for _, timed := range []bool{true, false} {
-		b, _ := newRealtimeTTS(RealtimeTTSConfig{APIKey: "k", WordTimestamps: timed})
-		if b.PushTextFrames() {
-			t.Fatalf("word timestamps %v: the base pushes the spoken text itself", timed)
-		}
+	b, _ := newRealtimeTTS(RealtimeTTSConfig{APIKey: "k"})
+	if b.PushTextFrames() {
+		t.Fatal("the base pushes the spoken text itself")
 	}
 }
 
@@ -632,7 +629,7 @@ func TestRealtimeTTSReportsWords(t *testing.T) {
 		},
 		map[string]any{"isFinal": true},
 	))
-	s, _, _ := connectedSynth(t, server, RealtimeTTSConfig{WordTimestamps: true})
+	s, _, _ := connectedSynth(t, server, RealtimeTTSConfig{})
 
 	// Words are delivered to the host with the audio, not returned by the call.
 	rec := newOffsetHost("c1")
@@ -713,7 +710,7 @@ func TestRealtimeTTSRebasesWordOffsetsOntoTheContext(t *testing.T) {
 	second["alignment"] = alignment
 
 	server := newRealtimeServer(t, onClose(first, second, map[string]any{"isFinal": true}))
-	s, _, _ := connectedSynth(t, server, RealtimeTTSConfig{WordTimestamps: true})
+	s, _, _ := connectedSynth(t, server, RealtimeTTSConfig{})
 	rec := newOffsetHost("turn-1")
 	s.host = rec
 
@@ -790,7 +787,7 @@ func TestRealtimeTTSStripsOnlyUtteranceLeadingSpaces(t *testing.T) {
 		}},
 		map[string]any{"isFinal": true},
 	))
-	s, host, _ := connectedSynth(t, server, RealtimeTTSConfig{WordTimestamps: true})
+	s, host, _ := connectedSynth(t, server, RealtimeTTSConfig{})
 
 	ctx := context.Background()
 	if err := s.RunTTS(ctx, "Why not", "c1", nil); err != nil {
@@ -948,7 +945,7 @@ func (h *wordsHost) joined() string {
 // timedSynth builds a synthesizer reporting words to a host with the context
 // "ctx-1" open.
 func timedSynth(lang language.Language) (*realtimeSynthesizer, *wordsHost) {
-	s := newRealtimeSynthesizer(RealtimeTTSConfig{APIKey: "k", WordTimestamps: true, Language: lang})
+	s := newRealtimeSynthesizer(RealtimeTTSConfig{APIKey: "k", Language: lang})
 	host := newWordsHost("ctx-1")
 	s.host = host
 	return s, host

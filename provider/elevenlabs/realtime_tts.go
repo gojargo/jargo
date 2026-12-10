@@ -88,10 +88,6 @@ type RealtimeTTSConfig struct {
 	EnableSSMLParsing *bool
 	// PronunciationDictionaryLocators applies the given dictionaries.
 	PronunciationDictionaryLocators []PronunciationDictionaryLocator
-	// WordTimestamps reports per-word timing alongside the audio, which lets the
-	// assistant context record what was actually spoken before an interruption.
-	// ElevenLabs times every character, so the words are assembled from those.
-	WordTimestamps bool
 	// PauseFrameProcessing holds incoming frames after a turn until its audio
 	// has played. By default contexts synthesize concurrently on the one
 	// connection (two speak frames pushed at once, or back-to-back turns) and
@@ -187,7 +183,7 @@ func newRealtimeSynthesizer(cfg RealtimeTTSConfig) *realtimeSynthesizer {
 	s := &realtimeSynthesizer{cfg: cfg.withDefaults()}
 	s.wsTTS = &wsTTS{
 		proto: s, name: "elevenlabs realtime tts", apiKey: s.cfg.APIKey,
-		OutputRate: tts.NewOutputRate(s.cfg.SampleRate), wordTimestamps: s.cfg.WordTimestamps,
+		OutputRate: tts.NewOutputRate(s.cfg.SampleRate),
 	}
 	s.live = newRealtimeTTSSettings(s.cfg)
 	s.refreshConnectionSettings()
@@ -325,7 +321,7 @@ func (s *realtimeSynthesizer) handleMessage(data []byte) error {
 
 	// The alignment of an interrupted context keeps arriving after its clock was
 	// dropped; handling it would start a clock nothing removes.
-	if s.host == nil || !s.host.AudioContextAvailable(id) || !s.cfg.WordTimestamps {
+	if s.host == nil || !s.host.AudioContextAvailable(id) {
 		return nil
 	}
 	alignment := selectRealtimeAlignment(&msg, len(s.cfg.PronunciationDictionaryLocators) > 0)

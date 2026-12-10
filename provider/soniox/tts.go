@@ -94,12 +94,6 @@ type TTSConfig struct {
 	// stream a sentence at a time, tts.TextAggregationModeToken streams it as it
 	// is generated.
 	TextAggregationMode tts.TextAggregationMode
-	// WordTimestamps requests per-character timings and drives the word-aligned
-	// text path: the TTS base emits a TTSTextFrame for each spoken word as its
-	// audio plays, mapped back to its original written form, so the assistant
-	// context records only what was actually spoken before an interruption. It
-	// is on by default; set it to false to fall back to aggregated text frames.
-	WordTimestamps *bool
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
@@ -107,11 +101,6 @@ type TTSConfig struct {
 
 // Validate reports whether the configuration is usable.
 func (c TTSConfig) Validate() error { return validate.Struct(c) }
-
-// wordTimestamps reports whether per-word timing is requested.
-func (c TTSConfig) wordTimestamps() bool {
-	return c.WordTimestamps == nil || *c.WordTimestamps
-}
 
 // withTTSDefaults fills the fields whose zero value stands for "use a default".
 func (c TTSConfig) withTTSDefaults() TTSConfig {
@@ -414,7 +403,7 @@ func (s *ttsSynthesizer) buildConfigMsg(contextID string) map[string]any {
 		config["client_reference_id"] = ref
 	}
 	// Character timings drive the word-aligned text frames.
-	config["return_timestamps"] = s.cfg.wordTimestamps()
+	config["return_timestamps"] = true
 	if strings.HasPrefix(s.cfg.AudioFormat, "pcm_") {
 		config["sample_rate"] = s.Rate()
 	}

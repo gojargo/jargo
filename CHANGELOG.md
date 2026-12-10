@@ -46,6 +46,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Breaking:** the ElevenLabs Text-to-Dialogue service no longer overrides
   `SetTextAggregator`; a `DialogueTTSConfig.TextAggregationMode` other than
   sentence is logged as ignored.
+- **Breaking:** `elevenlabs.RealtimeTTSConfig.WordTimestamps` and
+  `soniox.TTSConfig.WordTimestamps` are removed: both services always time
+  their words.
 - **Breaking:** a TTS base built with `tts.New` no longer opens an audio context
   for every request nor pushes a stop frame for every context: a provider
   returning its audio from `RunTTS` passes `tts.WithPushStartFrame(true)` and

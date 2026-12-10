@@ -72,8 +72,6 @@ type wsTTS struct {
 	// OutputRate is the rate asked of ElevenLabs and stamped on the audio: the
 	// configured one, or the pipeline's.
 	tts.OutputRate
-	// wordTimestamps is whether word timings are reported from the alignment.
-	wordTimestamps bool
 
 	host tts.AudioContextHost
 	svc  realtimeService
@@ -241,19 +239,17 @@ func (b *wsTTS) ReceiveMessages(ctx context.Context) error {
 
 // finishContext closes a context out once the server has marked it final.
 func (b *wsTTS) finishContext(id string) {
-	if b.wordTimestamps {
-		// The closing word ends on the utterance, not on a space.
-		b.mu.Lock()
-		var last align.WordTiming
-		var ok bool
-		if clock := b.wordClocks[id]; clock != nil {
-			last, ok = clock.acc.Flush()
-		}
-		spaceless := b.spaceless
-		b.mu.Unlock()
-		if ok {
-			b.host.AddWordTimestamps(id, []align.WordTiming{last}, tts.WordTimingOptions{IncludesInterFrameSpaces: spaceless})
-		}
+	// The closing word ends on the utterance, not on a space.
+	b.mu.Lock()
+	var last align.WordTiming
+	var ok bool
+	if clock := b.wordClocks[id]; clock != nil {
+		last, ok = clock.acc.Flush()
+	}
+	spaceless := b.spaceless
+	b.mu.Unlock()
+	if ok {
+		b.host.AddWordTimestamps(id, []align.WordTiming{last}, tts.WordTimingOptions{IncludesInterFrameSpaces: spaceless})
 	}
 	// The stop frame rides the queue behind the audio, so it is pushed only once
 	// the last of that audio has been.

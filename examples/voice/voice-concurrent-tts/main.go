@@ -88,9 +88,8 @@ func ttsName(body json.RawMessage) string {
 func createTTS(name string) processor.Processor {
 	if name == "elevenlabs" {
 		return elevenlabs.NewRealtimeTTS(elevenlabs.RealtimeTTSConfig{
-			APIKey:         os.Getenv("ELEVENLABS_API_KEY"),
-			VoiceID:        os.Getenv("ELEVENLABS_VOICE_ID"),
-			WordTimestamps: true,
+			APIKey:  os.Getenv("ELEVENLABS_API_KEY"),
+			VoiceID: os.Getenv("ELEVENLABS_VOICE_ID"),
 		})
 	}
 	return cartesia.NewTTS(cartesia.Config{

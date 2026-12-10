@@ -66,7 +66,7 @@ func TestTTSConfigMessage(t *testing.T) {
 	})
 
 	t.Run("optional settings", func(t *testing.T) {
-		speed, reduce, off := 1.1, true, false
+		speed, reduce := 1.1, true
 		// Built through the service, which names the language the Soniox way.
 		_, s := newTTS(TTSConfig{
 			APIKey:            "k",
@@ -75,7 +75,6 @@ func TestTTSConfigMessage(t *testing.T) {
 			Speed:             &speed,
 			ReduceSilence:     &reduce,
 			ClientReferenceID: "call-7",
-			WordTimestamps:    &off,
 		})
 		cfg := s.buildConfigMsg("ctx-1")
 
@@ -84,7 +83,7 @@ func TestTTSConfigMessage(t *testing.T) {
 			"speed":               speed,
 			"reduce_silence":      true,
 			"voice":               "9f2b0c1e",
-			"return_timestamps":   false,
+			"return_timestamps":   true,
 			"client_reference_id": "call-7",
 		} {
 			if cfg[key] != val {
@@ -162,18 +161,6 @@ func TestTTSSynthesizerDescription(t *testing.T) {
 	meta := s.Metadata()
 	if meta.Model != defaultTTSModel || meta.VoiceID != defaultVoice {
 		t.Errorf("Metadata() = %+v, want the default model and voice", meta)
-	}
-}
-
-// TestNewTTSWordTimestampPath checks word timestamps are on by default and can
-// be turned off.
-func TestNewTTSWordTimestampPath(t *testing.T) {
-	off := false
-	if !(TTSConfig{APIKey: "k"}).wordTimestamps() {
-		t.Error("wordTimestamps() = false, want it on by default")
-	}
-	if (TTSConfig{APIKey: "k", WordTimestamps: &off}).wordTimestamps() {
-		t.Error("wordTimestamps() = true, want it off when explicitly disabled")
 	}
 }
 

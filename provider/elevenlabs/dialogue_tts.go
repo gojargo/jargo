@@ -232,7 +232,7 @@ func newDialogueSynthesizer(cfg DialogueTTSConfig) *dialogueSynthesizer {
 	s := &dialogueSynthesizer{cfg: cfg.withDefaults()}
 	s.wsTTS = &wsTTS{
 		proto: s, name: "elevenlabs text-to-dialogue", apiKey: s.cfg.APIKey,
-		OutputRate: tts.NewOutputRate(s.cfg.SampleRate), wordTimestamps: true,
+		OutputRate: tts.NewOutputRate(s.cfg.SampleRate),
 	}
 	s.live = newDialogueTTSSettings(s.cfg)
 	s.voiceSettings = dialogueVoiceSettings(s.live)
