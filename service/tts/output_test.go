@@ -70,7 +70,7 @@ func speakAndCollect(t *testing.T, svc *tts.Base) []frames.Frame {
 // sending the moment audio runs out would otherwise clip the last word.
 func TestSilenceAfterStopPadsTheUtterance(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		svc := tts.New("PlainTTS", outSynth{})
+		svc := newTestTTS("PlainTTS", outSynth{})
 		svc.SetSilenceAfterStop(tts.SilenceOptions{Enabled: true, Duration: 100 * time.Millisecond})
 
 		got := speakAndCollect(t, svc)
@@ -108,7 +108,7 @@ func TestSilenceAfterStopPadsTheUtterance(t *testing.T) {
 // TestNoSilenceByDefault checks a service pads nothing unless asked.
 func TestNoSilenceByDefault(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		svc := tts.New("PlainTTS", outSynth{})
+		svc := newTestTTS("PlainTTS", outSynth{})
 
 		for _, f := range speakAndCollect(t, svc) {
 			if fr, ok := f.(*frames.TTSAudioRawFrame); ok && len(fr.Audio) != 320 {
@@ -123,7 +123,7 @@ func TestNoSilenceByDefault(t *testing.T) {
 // them apart.
 func TestDestinationAddressesTheAudio(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		svc := tts.New("PlainTTS", outSynth{})
+		svc := newTestTTS("PlainTTS", outSynth{})
 		svc.SetDestination("caller-a")
 
 		var addressed int

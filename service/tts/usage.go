@@ -63,6 +63,13 @@ func (s *streamedText) add(text string) {
 	s.mu.Unlock()
 }
 
+// get returns the gathered text.
+func (s *streamedText) get() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.text
+}
+
 // take returns the gathered text and starts over.
 func (s *streamedText) take() string {
 	s.mu.Lock()

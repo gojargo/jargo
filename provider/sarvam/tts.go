@@ -14,9 +14,12 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 )
@@ -169,6 +172,10 @@ type TTSConfig struct {
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
+	// TextAggregationMode is how incoming text is aggregated before synthesis:
+	// tts.TextAggregationModeSentence (the default) waits for the end of each
+	// sentence, tts.TextAggregationModeToken streams the tokens as they arrive.
+	TextAggregationMode tts.TextAggregationMode
 }
 
 // Validate reports whether the configuration is usable.
@@ -203,6 +210,12 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 // newTTS builds the service and returns its synthesizer alongside it.
 func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer) {
 	s := newSynthesizer(cfg)
+	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
+	opts = append([]tts.Option{
+		tts.WithPushStartFrame(true),
+		tts.WithPushStopFrames(true),
+		tts.WithPushTextFrames(true),
+	}, opts...)
 	b := tts.New("SarvamTTS", s, opts...)
 	b.SetPauseFrameProcessing(tts.PauseOptions{Enabled: true})
 	s.svc = b
@@ -310,6 +323,9 @@ func intOr(v *int, def int) int {
 type ttsService interface {
 	ActiveAudioContextID() string
 	StopAllMetrics(ctx context.Context)
+	// Events and Self fire the connection events on the service.
+	Events() *event.Registry
+	Self() processor.Processor
 }
 
 // synthesizer speaks over one connection held open for the call. A sentence is
@@ -450,6 +466,9 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 		s.ws.ReportError(ctx, ef, false)
 		return nil
 	}
+	if s.svc != nil {
+		s.svc.Events().Call(ctx, service.EventConnected, s.svc.Self())
+	}
 	return nil
 }
 
@@ -483,6 +502,11 @@ func (s *synthesizer) sendConfig(ctx context.Context) error {
 // tts.WebsocketHandler. What the service was timing is reported as far as it
 // got first: the audio it was waiting for will not come on this connection.
 func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer func() {
+		if s.svc != nil {
+			s.svc.Events().Call(ctx, service.EventDisconnected, s.svc.Self())
+		}
+	}()
 	if s.svc != nil {
 		s.svc.StopAllMetrics(ctx)
 	}

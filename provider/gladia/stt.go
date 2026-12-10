@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
@@ -123,12 +124,23 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 	if err != nil {
 		return nil, err
 	}
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventConnected, c.svc.Self())
+	}
 	return &stream{
 		conn:   conn,
 		ctx:    ctx,
 		vad:    c.live.EnableVAD.Or(false),
 		report: c.reportProblem,
 	}, nil
+}
+
+// DisconnectWebsocket fires service.EventDisconnected at the end of every
+// disconnect, implementing stt.WebsocketDisconnecter.
+func (c *connector) DisconnectWebsocket(ctx context.Context) {
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventDisconnected, c.svc.Self())
+	}
 }
 
 // sessionBody builds the session-init body for the given sample rate, from the

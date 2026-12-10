@@ -7,9 +7,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/tts"
-	ttstext "github.com/gojargo/jargo/text"
 )
 
 // usageSynth reports each sentence it is sent as usage, as a provider does once
@@ -55,7 +56,7 @@ func TestTTSUsageFollowsTheUsageMetricsSwitch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				got := usageOf(t, tts.New("FakeTTS", &usageSynth{}), tc.metrics, tc.usage, "Hello there.")
+				got := usageOf(t, newTestTTS("FakeTTS", &usageSynth{}), tc.metrics, tc.usage, "Hello there.")
 				if (len(got) > 0) != tc.want {
 					t.Errorf("usage reported = %v, want %v", got, tc.want)
 				}
@@ -68,7 +69,7 @@ func TestTTSUsageFollowsTheUsageMetricsSwitch(t *testing.T) {
 // reports its own characters, rather than the reply reporting them once.
 func TestTTSUsageIsReportedPerSentence(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		got := usageOf(t, tts.New("FakeTTS", &usageSynth{}), false, true, "One. ", "Three.")
+		got := usageOf(t, newTestTTS("FakeTTS", &usageSynth{}), false, true, "One. ", "Three.")
 		if len(got) != 2 || got[0] != 4 || got[1] != 6 {
 			t.Errorf("usage = %v, want [4 6]: one report per sentence sent", got)
 		}
@@ -80,7 +81,7 @@ func TestTTSUsageIsReportedPerSentence(t *testing.T) {
 // nothing.
 func TestTTSUsageIsNotReportedForAProviderThatDoesNot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		if got := usageOf(t, tts.New("FakeTTS", &toneSynth{}), false, true, "Hello there."); len(got) != 0 {
+		if got := usageOf(t, newTestTTS("FakeTTS", &toneSynth{}), false, true, "Hello there."); len(got) != 0 {
 			t.Errorf("usage = %v, want none", got)
 		}
 	})
@@ -91,11 +92,44 @@ func TestTTSUsageIsNotReportedForAProviderThatDoesNot(t *testing.T) {
 // text is reported once it ends.
 func TestTTSUsageStreamingTokensIsReportedOncePerReply(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		svc := tts.New("FakeTTS", &usageSynth{})
-		svc.SetTextAggregator(ttstext.NewTokenAggregator())
+		svc := newTestTTS("FakeTTS", &usageSynth{}, tts.WithTextAggregationMode(tts.TextAggregationModeToken))
 		got := usageOf(t, svc, false, true, "Hello", " there", ".")
 		if len(got) != 1 || got[0] != len("Hello there.") {
 			t.Errorf("usage = %v, want [%d]: the whole reply, once", got, len("Hello there."))
+		}
+	})
+}
+
+// expressiveUsageSynth is usageSynth for a service that performs expression
+// tags.
+type expressiveUsageSynth struct{ usageSynth }
+
+func (s *expressiveUsageSynth) ExpressionAdapter() expressive.ExpressionAdapter {
+	return bracketAdapter{}
+}
+
+// TestTTSUsageStreamingTokensWithExpressionIsReportedOncePerReply checks a reply
+// streamed token by token with expressive conversation on is reported as one
+// without it is: its text is gathered as it is spoken, and reported once it
+// ends.
+func TestTTSUsageStreamingTokensWithExpressionIsReportedOncePerReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := newTestTTS("FakeTTS", &expressiveUsageSynth{}, tts.WithTextAggregationMode(tts.TextAggregationModeToken))
+		w, r, stop := runRecordedWith(t, svc, pipeline.Params{
+			EnableUsageMetrics:           true,
+			EnableExpressiveConversation: true,
+		})
+		w.QueueFrame(frames.NewLLMFullResponseStartFrame())
+		for _, tok := range []string{"Hello", " there", "."} {
+			w.QueueFrame(frames.NewLLMTextFrame(tok))
+		}
+		w.QueueFrame(frames.NewLLMFullResponseEndFrame())
+		waitFor(t, "the stop frame", func() bool { _, ok := firstArrived[*frames.TTSStoppedFrame](r); return ok })
+		time.Sleep(100 * time.Millisecond)
+		stop()
+		got, _ := metricsArrived[frames.TTSUsageMetricsData](r)
+		if len(got) != 1 || got[0].Value != len("Hello there.") {
+			t.Errorf("usage = %v, want one report of %d characters", got, len("Hello there."))
 		}
 	})
 }
@@ -107,8 +141,7 @@ const usageGreeting = "Thanks for calling. How can I help?"
 // character counts it reported.
 func reportedCharacters(t *testing.T, steps ...any) []int {
 	t.Helper()
-	svc := tts.New("FakeTTS", &usageSynth{})
-	svc.SetTextAggregator(ttstext.NewTokenAggregator())
+	svc := newTestTTS("FakeTTS", &usageSynth{}, tts.WithTextAggregationMode(tts.TextAggregationModeToken))
 	w, r, stop := runRecorded(t, svc, false, true)
 	for _, step := range steps {
 		switch s := step.(type) {

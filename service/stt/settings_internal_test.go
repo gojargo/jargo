@@ -3,10 +3,12 @@ package stt
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/settings"
@@ -414,5 +416,43 @@ func TestSettingsUpdateForAProviderWithNoSettings(t *testing.T) {
 		if got := conn.dialCount(); got != 1 {
 			t.Errorf("dialed %d times, want 1: nothing should have reopened", got)
 		}
+	})
+}
+
+// A reopen deferred while the user spoke replaces the session before the end of
+// the turn goes on downstream.
+func TestADeferredReopenRunsBeforeTheTurnEndGoesOn(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		conn := &settingsConnector{store: STTSettings{Language: settings.Set("en")}, reopen: true}
+		svc := NewStream("FakeSTT", conn, 16000)
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{ReachedDownstreamFilter: pipeline.AnyFrame})
+		var dialsAtTurnEnd atomic.Int32
+		dialsAtTurnEnd.Store(-1)
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if _, ok := f.(*frames.UserStoppedSpeakingFrame); ok {
+				dialsAtTurnEnd.Store(int32(conn.dialCount())) //nolint:gosec // a small test count
+			}
+		})
+		done := make(chan error, 1)
+		go func() { done <- task.Run(context.Background(), workers.Params{}) }()
+		waitUntil(t, "the session to open", func() bool { return conn.dialCount() == 1 })
+
+		task.QueueFrame(frames.NewVADUserStartedSpeakingFrame(0.5, time.Now()))
+		waitUntil(t, "the speech to register", func() bool {
+			svc.mu.Lock()
+			defer svc.mu.Unlock()
+			return !svc.canReopen
+		})
+		task.QueueFrame(frames.NewSTTUpdateSettingsFrame(&STTSettings{Language: settings.Set("fr")}))
+		waitUntil(t, "the update to reach the provider", func() bool { return len(conn.updates()) == 1 })
+		task.QueueFrame(frames.NewUserStoppedSpeakingFrame())
+		waitUntil(t, "the turn end to go on", func() bool { return dialsAtTurnEnd.Load() >= 0 })
+
+		if got := dialsAtTurnEnd.Load(); got != 2 {
+			t.Errorf("the turn end went on after %d dials, want 2: the reopen first", got)
+		}
+		task.StopWhenDone()
+		<-done
 	})
 }

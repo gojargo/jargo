@@ -128,12 +128,12 @@ type timedReceiveSynth struct{ *receiveSynth }
 
 // newReceiveService builds a service around s and hands s the service, whose
 // tasks it delivers on.
-func newReceiveService(name string, s *receiveSynth, timed bool) *tts.Base {
+func newReceiveService(name string, s *receiveSynth, timed bool, opts ...tts.Option) *tts.Base {
 	var syn tts.Synthesizer = s
 	if timed {
 		syn = timedReceiveSynth{s}
 	}
-	s.base = tts.New(name, syn)
+	s.base = newTestTTS(name, syn, opts...)
 	return s.base
 }
 
@@ -316,7 +316,7 @@ func TestWordsAnsweredInlineAreTimedAndPushedAheadOfTheAudio(t *testing.T) {
 			words: sameWords(word("hello", 0), word("world", 0.2)),
 			opts:  tts.WordTimingOptions{IncludesInterFrameSpaces: true},
 		}
-		down := runSpeech(t, []frames.Frame{speakOnly("hello world")}, tts.New("InlineTTS", syn))
+		down := runSpeech(t, []frames.Frame{speakOnly("hello world")}, newTestTTS("InlineTTS", syn))
 
 		checkTimedBeforeAudio(t, down, []string{"hello", " world"})
 	})
@@ -350,14 +350,14 @@ func punctuationTokens() wordsBy {
 func TestPunctuationTokensAreMergedIntoTheWordBeforeWhenAsked(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const said = "hello world! How are you?"
-		merged := runSpeech(t, []frames.Frame{speakOnly(said)}, tts.New("InlineTTS", &inlineWordSynth{
+		merged := runSpeech(t, []frames.Frame{speakOnly(said)}, newTestTTS("InlineTTS", &inlineWordSynth{
 			words: punctuationTokens(), opts: tts.WordTimingOptions{PreMergeTokens: true},
 		}))
 		if got := wordTexts(wordFrames(merged)); !slices.Equal(got, []string{"hello", "world!", "How", "are", "you?"}) {
 			t.Errorf("merged words = %q, want the punctuation on the word before it", got)
 		}
 
-		plain := runSpeech(t, []frames.Frame{speakOnly(said)}, tts.New("InlineTTS", &inlineWordSynth{
+		plain := runSpeech(t, []frames.Frame{speakOnly(said)}, newTestTTS("InlineTTS", &inlineWordSynth{
 			words: punctuationTokens(),
 		}))
 		want := []string{"hello", "world", "!", "How", "are", "you", "?"}
@@ -422,7 +422,7 @@ func TestSkippedTextWaitsForTheWordsSpokenBeforeItOnAReceiveLoop(t *testing.T) {
 // Text that is not spoken with nothing spoken before it has nothing to wait for.
 func TestSkippedTextWithNothingSpokenBeforeItIsPushedAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		base := tts.New("InlineTTS", &inlineWordSynth{words: splitWords})
+		base := newTestTTS("InlineTTS", &inlineWordSynth{words: splitWords})
 		base.SetSkipTextTypes(codeType)
 
 		down := runSpeech(t, []frames.Frame{
@@ -452,7 +452,7 @@ func TestSkippedTextWithNothingSpokenBeforeItIsPushedAtOnce(t *testing.T) {
 // text waiting behind the unit is released then rather than held forever.
 func TestSkippedTextIsReleasedWhenTheProviderDropsWords(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		base := tts.New("InlineTTS", &inlineWordSynth{words: sameWords(word("hello", 0))})
+		base := newTestTTS("InlineTTS", &inlineWordSynth{words: sameWords(word("hello", 0))})
 		base.SetSkipTextTypes(codeType)
 
 		down := runSpeech(t, []frames.Frame{
@@ -478,7 +478,7 @@ func cardFrame() *frames.AggregatedTextFrame {
 // markup included, so the conversation records the unit as it was written.
 func TestWordsCarryTheTextAsWrittenThatTheyStandFor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		down := runSpeech(t, []frames.Frame{cardFrame()}, tts.New("InlineTTS", &inlineWordSynth{words: splitWords}))
+		down := runSpeech(t, []frames.Frame{cardFrame()}, newTestTTS("InlineTTS", &inlineWordSynth{words: splitWords}))
 
 		checkRawText(t, wordFrames(down))
 	})
@@ -504,7 +504,7 @@ func TestATokenSpanningTwoUnitsIsSplitBetweenThem(t *testing.T) {
 			frames.NewAggregatedTextFrame("abc", frames.TextTypeSentence),
 			frames.NewAggregatedTextFrame("def", frames.TextTypeSentence),
 			frames.NewLLMFullResponseEndFrame(),
-		}, tts.New("InlineTTS", syn))
+		}, newTestTTS("InlineTTS", syn))
 
 		ws := wordFrames(down)
 		if got := wordTexts(ws); !slices.Equal(got, []string{"abc", "def"}) {
@@ -530,7 +530,7 @@ func TestWordsTheProviderDropsArePushedWhenItsContextEnds(t *testing.T) {
 		t.Run("inline/"+tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				down := runSpeech(t, []frames.Frame{speakOnly("hello world")},
-					tts.New("InlineTTS", &inlineWordSynth{words: tc.words()}))
+					newTestTTS("InlineTTS", &inlineWordSynth{words: tc.words()}))
 				if got := wordTexts(wordFrames(down)); !slices.Equal(got, tc.want) {
 					t.Fatalf("words = %q, want %q", got, tc.want)
 				}
@@ -553,7 +553,7 @@ func TestWordsTheProviderDropsArePushedWhenItsContextEnds(t *testing.T) {
 func TestWordsTheProviderDropsCarryTheTextAsWritten(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &inlineWordSynth{words: wordsPerCall([]align.WordTiming{word("4111", 0)})}
-		down := runSpeech(t, []frames.Frame{cardFrame()}, tts.New("InlineTTS", syn))
+		down := runSpeech(t, []frames.Frame{cardFrame()}, newTestTTS("InlineTTS", syn))
 
 		checkRawText(t, wordFrames(down))
 	})
@@ -676,8 +676,7 @@ func checkWordsByContext(t *testing.T, ws []*frames.TTSTextFrame, want [][]strin
 func runTokenStream(t *testing.T, feed ...frames.Frame) []frames.Frame {
 	t.Helper()
 	syn := &receiveSynth{keepOpen: true}
-	base := newReceiveService("TokenTTS", syn, false)
-	base.SetTextAggregator(ttstext.NewTokenAggregator())
+	base := newReceiveService("TokenTTS", syn, false, tts.WithTextAggregationMode(tts.TextAggregationModeToken))
 	return runSpeech(t, feed, base)
 }
 
@@ -835,7 +834,7 @@ func TestATagInsideStreamedTokensKeepsTheWordsAroundItTracked(t *testing.T) {
 			{word("love", 0.2)},
 			{word("to", 0.4), word("count", 0.6), word("1234.", 0.8)},
 		}}
-		base := tts.New("MarkupTTS", synth)
+		base := newTestTTS("MarkupTTS", synth, tts.WithTextAggregationMode(tts.TextAggregationModeToken))
 		base.SetTextAggregator(ttstext.NewSkipTagsAggregator(frames.TextTypeToken, "", spellTags()))
 
 		down := runSpeech(t, markupResponse(), base)
@@ -848,8 +847,8 @@ func TestATagInsideStreamedTokensKeepsTheWordsAroundItTracked(t *testing.T) {
 // segment, streaming tokens too.
 func TestASpeakFrameStreamedAsTokensKeepsItsTypeAndSegment(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		base := tts.New("PlainTTS", &plainSynth{rate: 24000, chunk: []byte{1, 2, 3, 4}})
-		base.SetTextAggregator(ttstext.NewTokenAggregator())
+		base := newTestTTS("PlainTTS", &plainSynth{rate: 24000, chunk: []byte{1, 2, 3, 4}},
+			tts.WithTextAggregationMode(tts.TextAggregationModeToken))
 		speak := speakOnly("One moment, please.")
 		speak.TextType = "status"
 
@@ -883,7 +882,7 @@ func TestASpeakFramesSettingsReachItsSpeech(t *testing.T) {
 	for _, reuse := range []bool{true, false} {
 		t.Run(map[bool]string{true: "turn context", false: "context per unit"}[reuse], func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				base := tts.New("InlineTTS", &inlineWordSynth{words: splitWords})
+				base := newTestTTS("InlineTTS", &inlineWordSynth{words: splitWords})
 				base.SetReuseContextIDWithinTurn(reuse)
 
 				down := runSpeech(t, []frames.Frame{speakOnly("secret note"), frames.NewTTSSpeakFrame("hello there")}, base)
@@ -1028,7 +1027,7 @@ func TestTheStopFrameFollowsTheLastWord(t *testing.T) {
 			words: sameWords(word("hello", 0), word("world", 0.2)),
 			opts:  tts.WordTimingOptions{IncludesInterFrameSpaces: true},
 		}
-		down := runSpeech(t, []frames.Frame{speakOnly("hello world")}, tts.New("InlineTTS", syn))
+		down := runSpeech(t, []frames.Frame{speakOnly("hello world")}, newTestTTS("InlineTTS", syn))
 
 		ws := wordFrames(down)
 		if len(ws) == 0 {
@@ -1059,7 +1058,7 @@ func TestAggregatedTextIsAnnouncedAsTheFrameItArrivedAs(t *testing.T) {
 		in := frames.NewAggregatedTextFrame("hello world", frames.TextTypeSentence)
 		down := runSpeech(t, []frames.Frame{
 			frames.NewLLMFullResponseStartFrame(), in, frames.NewLLMFullResponseEndFrame(),
-		}, tts.New("InlineTTS", syn))
+		}, newTestTTS("InlineTTS", syn))
 
 		for _, f := range down {
 			if a, ok := f.(*frames.AggregatedTextFrame); ok {
@@ -1084,7 +1083,7 @@ func TestSpokenTextLeavesOutLeadingNewlines(t *testing.T) {
 			frames.NewLLMFullResponseStartFrame(),
 			frames.NewAggregatedTextFrame("\n\nHello there.", frames.TextTypeSentence),
 			frames.NewLLMFullResponseEndFrame(),
-		}, tts.New("PlainTTS", &inlineSynth{}))
+		}, newTestTTS("PlainTTS", &inlineSynth{}))
 
 		for _, f := range down {
 			if tf, ok := f.(*frames.TTSTextFrame); ok {

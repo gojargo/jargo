@@ -160,3 +160,9 @@ func TestPronunciationCaseInsensitiveMatchesKeepTheirIPA(t *testing.T) {
 		}
 	}
 }
+
+func TestStressSkipsNasalConsonantsAndKeepsUncomposedVowels(t *testing.T) {
+	if got, want := text.StressBeforeVowels(text.IPAPhones("ˈɲɑ̃")), []string{"ɲ", "ˈ", "ɑ̃"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

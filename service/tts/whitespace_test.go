@@ -10,7 +10,6 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
-	"github.com/gojargo/jargo/service/tts"
 	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/workers"
 )
@@ -22,7 +21,7 @@ func speakUnits(t *testing.T, agg ttstext.Aggregator, feedAsSpeak bool, texts ..
 	t.Helper()
 
 	syn := &spacedSynth{}
-	base := tts.New("GatingTTS", syn)
+	base := newTestTTS("GatingTTS", syn, aggregatedAs(agg)...)
 	if agg != nil {
 		base.SetTextAggregator(agg)
 	}

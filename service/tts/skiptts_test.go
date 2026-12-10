@@ -10,7 +10,6 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
-	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/workers"
 )
 
@@ -48,7 +47,7 @@ func runResponse(t *testing.T, skipStamp *bool) (spoken []string, reached []fram
 	var mu sync.Mutex
 	var got []frames.Frame
 	task := pipeline.NewWorker(
-		pipeline.New(tts.New("SkipTTS", synth)),
+		pipeline.New(newTestTTS("SkipTTS", synth)),
 		pipeline.WorkerConfig{
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		},
@@ -145,7 +144,7 @@ func runAggregated(
 	t.Helper()
 
 	synth := &recordingSynth{}
-	svc := tts.New("AggregatedTTS", synth)
+	svc := newTestTTS("AggregatedTTS", synth)
 	svc.SetSkipTextTypes(skipTypes...)
 	var mu sync.Mutex
 	var got []frames.Frame

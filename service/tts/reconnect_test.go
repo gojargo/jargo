@@ -61,7 +61,7 @@ func (s *reconnectingSynth) contextIDs() []string {
 func TestReplacingTheConnectionMovesTheTurnToANewContext(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &reconnectingSynth{}
-		base := tts.New("ReconnectingTTS", syn)
+		base := newTestTTS("ReconnectingTTS", syn)
 		task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})

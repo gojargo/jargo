@@ -43,7 +43,7 @@ func runSkipping(t *testing.T, configure func(*tts.Base), text string) (spoken [
 	}
 
 	syn := &spacedSynth{}
-	base := tts.New("SkipTTS", syn)
+	base := newTestTTS("SkipTTS", syn)
 	base.SetTextAggregator(agg)
 	configure(base)
 
@@ -154,7 +154,7 @@ func TestSkippedAggregationTypeLandsInOrder(t *testing.T) {
 			{text: "Hello", offset: 0, pcm: []byte{1, 2, 3, 4}},
 			{text: "there.", offset: 0.1, pcm: []byte{5, 6, 7, 8}},
 		}}
-		base := tts.New("SkipOrderTTS", syn)
+		base := newTestTTS("SkipOrderTTS", syn)
 		base.SetTextAggregator(agg)
 		base.SetSkipTextTypes(codeType)
 
@@ -224,24 +224,21 @@ func (s longSynth) RunTTS(_ context.Context, _, _ string, yield func(f frames.Fr
 // that text: the conversation reads in the order the units came.
 func TestSkippedFrameFollowsTheTextFrameSpokenBeforeIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		agg := ttstext.NewPatternPairAggregator(frames.TextTypeSentence, "")
-		if err := agg.AddPattern(codeType, "<code>", "</code>", ttstext.MatchAggregate); err != nil {
-			t.Fatal(err)
-		}
-		base := tts.New("SkipOrderTTS", &longSynth{})
-		base.SetTextAggregator(agg)
+		base := newTestTTS("SkipOrderTTS", &longSynth{})
 		base.SetSkipTextTypes(codeType)
 		convo := frames.NewLLMContext("")
 		pair := aggregators.New(convo)
 
 		runFrames(t, []frames.Frame{
 			frames.NewLLMFullResponseStartFrame(),
-			frames.NewLLMTextFrame("Hello there. <code>print(1)</code> Done."),
+			frames.NewAggregatedTextFrame("Hello there.", frames.TextTypeSentence),
+			frames.NewAggregatedTextFrame("print(1)", codeType),
+			frames.NewAggregatedTextFrame("Done.", frames.TextTypeSentence),
 			frames.NewLLMFullResponseEndFrame(),
 		}, base, pair.Assistant())
 
 		msgs := convo.Messages()
-		if len(msgs) == 0 || msgs[len(msgs)-1].Text != "Hello there. <code>print(1)</code> Done." {
+		if len(msgs) == 0 || msgs[len(msgs)-1].Text != "Hello there. print(1) Done." {
 			t.Errorf("messages = %+v, want the reply in order", msgs)
 		}
 	})

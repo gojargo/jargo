@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -42,6 +44,9 @@ type fakeFlux struct {
 	// predictMidTurn has Flux predict the end of the turn just before the
 	// drop, and the second connection report the user resuming.
 	predictMidTurn bool
+	// closeFirstOnConfigure closes the first connection cleanly once it reads a
+	// Configure message, the settings change behind it applied.
+	closeFirstOnConfigure bool
 
 	mu         sync.Mutex
 	handshakes int
@@ -122,9 +127,14 @@ func (f *fakeFlux) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	send(map[string]any{"type": fluxMsgConnected, "request_id": "test"})
 	for {
-		kind, _, err := c.Read(ctx)
+		kind, data, err := c.Read(ctx)
 		if err != nil {
 			code = websocket.CloseStatus(err)
+			return
+		}
+		if index == 0 && f.closeFirstOnConfigure && kind == websocket.MessageText &&
+			strings.Contains(string(data), `"Configure"`) {
+			_ = c.Close(websocket.StatusNormalClosure, "")
 			return
 		}
 		if f.stall.CompareAndSwap(true, false) {
@@ -182,6 +192,16 @@ func runFluxPipelineQueueing(
 	t *testing.T, cfg FluxConfig, d time.Duration, queueAt map[int]frames.Frame,
 ) (*stt.StreamService, fluxRun) {
 	t.Helper()
+	return runFluxPipelineConfigured(t, cfg, d, queueAt, nil)
+}
+
+// runFluxPipelineConfigured is runFluxPipelineQueueing, handing the service and
+// the worker running it to configure before the pipeline starts.
+func runFluxPipelineConfigured(
+	t *testing.T, cfg FluxConfig, d time.Duration, queueAt map[int]frames.Frame,
+	configure func(svc *stt.StreamService, task *pipeline.Worker),
+) (*stt.StreamService, fluxRun) {
+	t.Helper()
 	cfg.APIKey = "test-key"
 	cfg.Model = defaultFluxModel
 	c := newFluxConnector(cfg)
@@ -200,6 +220,9 @@ func runFluxPipelineQueueing(
 		res.down = append(res.down, f)
 		mu.Unlock()
 	})
+	if configure != nil {
+		configure(svc, task)
+	}
 	start := time.Now()
 	done := make(chan error, 1)
 	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
@@ -288,15 +311,21 @@ func TestFluxATurnCutShortByADropEndsWithItsTranscriptSoFar(t *testing.T) {
 }
 
 // TestFluxReconnectUsesTheUpdatedEndOfTurnThreshold checks a threshold changed
-// while the pipeline runs is the one the connection replacing a dropped one
-// opens with, rather than the one the first connection was opened with.
+// once the first connection is up is the one the connection replacing it opens
+// with, rather than the one the first connection was opened with.
 func TestFluxReconnectUsesTheUpdatedEndOfTurnThreshold(t *testing.T) {
 	t.Parallel()
-	server := &fakeFlux{dropFirstAfter: 10}
+	server := &fakeFlux{closeFirstOnConfigure: true}
 	eot := 0.7
-	update := frames.NewSTTUpdateSettingsFrame(&FluxSettings{EOTThreshold: settings.Set(0.9)})
-	runFluxPipelineQueueing(t, FluxConfig{ListenURL: server.start(t), EOTThreshold: &eot},
-		500*time.Millisecond, map[int]frames.Frame{2: update})
+	configure := func(svc *stt.StreamService, task *pipeline.Worker) {
+		event.OnSignal(svc.Events(), service.EventConnected, func(context.Context) {
+			if n, _ := server.counts(); n == 1 {
+				task.QueueFrame(frames.NewSTTUpdateSettingsFrame(&FluxSettings{EOTThreshold: settings.Set(0.9)}))
+			}
+		})
+	}
+	runFluxPipelineConfigured(t, FluxConfig{ListenURL: server.start(t), EOTThreshold: &eot},
+		500*time.Millisecond, nil, configure)
 
 	var got []string
 	for _, q := range server.handshakeQueries() {

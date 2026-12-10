@@ -19,6 +19,7 @@ package elevenlabs
 import (
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/service/tts"
 )
 
 const (
@@ -67,6 +68,10 @@ type Config struct {
 	// PronunciationDictionaryLocators applies the given pronunciation
 	// dictionaries; empty applies none.
 	PronunciationDictionaryLocators []PronunciationDictionaryLocator
+	// TextAggregationMode is how incoming text is aggregated before synthesis:
+	// tts.TextAggregationModeSentence (the default) waits for the end of each
+	// sentence, tts.TextAggregationModeToken streams the tokens as they arrive.
+	TextAggregationMode tts.TextAggregationMode
 }
 
 // Validate reports whether the configuration is usable.

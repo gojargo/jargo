@@ -98,6 +98,7 @@ func NewCompatTTS(name, baseURL, defaultModel, defaultVoice string, cfg TTSConfi
 	if cfg.Voice == "" {
 		cfg.Voice = defaultVoice
 	}
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	return tts.New(name, newSynthesizer(cfg, awaitio.Client(cfg.HTTPClient)), opts...)
 }
 

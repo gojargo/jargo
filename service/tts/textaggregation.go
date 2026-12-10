@@ -3,8 +3,6 @@ package tts
 import (
 	"context"
 	"sync"
-
-	"github.com/gojargo/jargo/frames"
 )
 
 // textAggregationMetrics records whether the service has started timing how long
@@ -48,7 +46,7 @@ func (b *Base) setSentNonWhitespace(v bool) {
 // it arrives rather than grouping it into sentences. Per-token aggregation time
 // is not a meaningful measurement, so it is not taken.
 func (b *Base) isStreamingTokens() bool {
-	return b.aggregator != nil && b.aggregator.Type() == frames.TextTypeToken
+	return b.textAggregationMode == TextAggregationModeToken
 }
 
 // IsStreamingTokens reports whether the service passes text straight through

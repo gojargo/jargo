@@ -86,6 +86,7 @@ func NewTTS(cfg TTSConfig) *TTSService {
 // buildTTS builds the service NewTTS returns, registering the
 // service opts names as the processor the pipeline runs.
 func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	return tts.New("DeepgramTTS", newSynthesizer(cfg), opts...)
 }
 
@@ -142,20 +143,9 @@ func (s *synthesizer) speakQuery() url.Values {
 }
 
 // RunTTS requests speech for text and streams the raw PCM downstream.
-func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	emit := ttsstream.PCMYielder(yield, s.Rate())
-	body, err := json.Marshal(map[string]string{"text": text})
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		s.cfg.BaseURL+speakPath+"?"+s.speakQuery().Encode(), bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", authToken(s.cfg.APIKey))
-	req.Header.Set("Content-Type", "application/json")
-	return ttsstream.Speech(s.http, req, text, emit)
+func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
+	url := s.cfg.BaseURL + speakPath + "?" + s.speakQuery().Encode()
+	return speak(ctx, s.http, url, s.cfg.APIKey, text, contextID, s.Rate(), yield)
 }
 
 // Compile-time checks that the synthesizer takes settings the way the base
@@ -164,3 +154,24 @@ var (
 	_ tts.SettingsHolder = (*synthesizer)(nil)
 	_ tts.Describer      = (*synthesizer)(nil)
 )
+
+// speak requests speech for text from a speak endpoint and streams the raw PCM
+// downstream.
+func speak(
+	ctx context.Context, client *http.Client, url, apiKey, text, contextID string, rate int,
+	yield func(f frames.Frame) error,
+) error {
+	body, err := json.Marshal(map[string]string{"text": text})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", authToken(apiKey))
+	req.Header.Set("Content-Type", "application/json")
+	// A chunk can end mid-sample, so the helper keeps the frames sample-aligned.
+	return tts.StreamAudioFrames(ttsstream.SpeechChunks(client, req, text, tts.ChunkSize(rate)), rate,
+		tts.StreamAudioOptions{ContextID: contextID}, yield)
+}

@@ -188,6 +188,12 @@ type fakeSvc struct {
 	stopped int
 }
 
+// Events gives the connection events nowhere to go.
+func (*fakeSvc) Events() *event.Registry { return new(event.Registry) }
+
+// Self is no processor.
+func (*fakeSvc) Self() processor.Processor { return nil }
+
 func (f *fakeSvc) Name() string { return "ResembleTTS#0" }
 
 func (f *fakeSvc) StopAllMetrics(context.Context) {
@@ -283,6 +289,14 @@ func (h *fakeHost) PushError(_ context.Context, msg string, _ error, _ ...proces
 }
 
 func (h *fakeHost) ResetActiveAudioContext() {}
+
+func (h *fakeHost) CreateAudioContext(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.open[id] = true
+}
+
+func (h *fakeHost) StartTTFBMetrics(time.Time) {}
 
 func (h *fakeHost) chunksFor(id string) [][]byte {
 	h.mu.Lock()
@@ -597,6 +611,10 @@ func TestMessagesForNoOpenContextAreDropped(t *testing.T) {
 		t.Fatal(err)
 	}
 	server.next(t)
+	// The context RunTTS opened has since closed.
+	host.mu.Lock()
+	delete(host.open, "gone")
+	host.mu.Unlock()
 
 	for _, raw := range [][]byte{
 		mustJSON(t, audioMessage(0, pcm(jitterBufferBytes))),
@@ -806,11 +824,15 @@ func TestFailedSendResetsTheConnection(t *testing.T) {
 	if err == nil {
 		t.Fatal("RunTTS accepted a failed send")
 	}
-	if len(got) != 1 {
-		t.Fatalf("yielded %v, want one stop frame", got)
+	// The context opened for the sentence is closed again.
+	if len(got) != 2 {
+		t.Fatalf("yielded %v, want the context's start and stop frames", got)
 	}
-	if stopped, ok := got[0].(*frames.TTSStoppedFrame); !ok || stopped.ContextID != "c1" {
-		t.Errorf("yielded %v, want the context's speech stopped", got[0])
+	if started, ok := got[0].(*frames.TTSStartedFrame); !ok || started.ContextID != "c1" {
+		t.Errorf("yielded %v first, want the context's speech started", got[0])
+	}
+	if stopped, ok := got[1].(*frames.TTSStoppedFrame); !ok || stopped.ContextID != "c1" {
+		t.Errorf("yielded %v last, want the context's speech stopped", got[1])
 	}
 	waitUntil(t, "the connection was not reset", func() bool { return server.connections() == 2 })
 	if !s.Connected() {

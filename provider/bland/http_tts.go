@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -85,6 +84,7 @@ func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *httpSynthesi
 		cfg:        cfg,
 		live:       newTTSSettings(cfg.Voice, cfg.Expressiveness, cfg.Stability, cfg.AutoFormatting),
 	}
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	return tts.New("BlandHTTPTTS", s, opts...), s
 }
 
@@ -144,8 +144,8 @@ func (s *httpSynthesizer) payload(text string) map[string]any {
 // RunTTS requests speech for text and streams the audio as it arrives, at the
 // rate Bland synthesized it; the base resamples it to the service's. A failure
 // is yielded as an error in the context's stream.
-func (s *httpSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	err := s.runTTS(ctx, text, yield)
+func (s *httpSynthesizer) RunTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
+	err := s.runTTS(ctx, text, contextID, yield)
 	if err == nil || ctx.Err() != nil {
 		return err
 	}
@@ -155,7 +155,7 @@ func (s *httpSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func
 }
 
 // runTTS is RunTTS, returning what fails.
-func (s *httpSynthesizer) runTTS(ctx context.Context, text string, yield func(f frames.Frame) error) error {
+func (s *httpSynthesizer) runTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
 	body, err := json.Marshal(s.payload(text))
 	if err != nil {
 		return err
@@ -177,22 +177,8 @@ func (s *httpSynthesizer) runTTS(ctx context.Context, text string, yield func(f 
 	}
 	tts.StartUsageMetrics(ctx, text)
 
-	emit := ttsstream.PCMYielder(yield, s.blandRate)
-	buf := make([]byte, tts.ChunkSize(s.Rate()))
-	for {
-		n, readErr := resp.Body.Read(buf)
-		if n > 0 {
-			if err := emit(bytes.Clone(buf[:n])); err != nil {
-				return err
-			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			return nil
-		}
-		if readErr != nil {
-			return readErr
-		}
-	}
+	return tts.StreamAudioFrames(ttsstream.Chunks(resp.Body, tts.ChunkSize(s.Rate())), s.Rate(),
+		tts.StreamAudioOptions{InSampleRate: s.blandRate, ContextID: contextID}, yield)
 }
 
 // errorMessage unwraps the v2 {"error": {"code", "message"}} envelope of a

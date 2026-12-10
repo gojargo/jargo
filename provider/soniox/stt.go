@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -431,7 +432,18 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 	c.current = st
 	c.mu.Unlock()
 	c.sessionOpened()
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventConnected, c.svc.Self())
+	}
 	return st, nil
+}
+
+// DisconnectWebsocket fires service.EventDisconnected at the end of every
+// disconnect, implementing stt.WebsocketDisconnecter.
+func (c *connector) DisconnectWebsocket(ctx context.Context) {
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventDisconnected, c.svc.Self())
+	}
 }
 
 // sessionClosed forgets a session that was closed, and the words timed against
@@ -696,20 +708,8 @@ func (s *stream) flush(results []stt.Result) []stt.Result {
 			slog.Debug("soniox stt: could not split the result by speaker, emitting it unsplit")
 		}
 	}
-	if len(runs) == 0 {
-		return append(results, stt.Result{Text: text, Final: true, EndOfTurn: true, Language: lang, Raw: raw})
-	}
-	for i, r := range runs {
-		results = append(results, stt.Result{
-			Text:      r.Text,
-			Final:     true,
-			EndOfTurn: i == len(runs)-1,
-			Language:  lang,
-			Speaker:   fmt.Sprint(r.Speaker),
-			Raw:       raw,
-		})
-	}
-	return results
+	return append(results, stt.TranscriptionRuns(runs,
+		stt.Result{Text: text, Final: true, EndOfTurn: true, Language: lang, Raw: raw})...)
 }
 
 // speakerWords is each token with Soniox's speaker label for it, nil where it

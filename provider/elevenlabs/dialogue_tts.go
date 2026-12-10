@@ -18,7 +18,6 @@ import (
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/text"
-	"github.com/gojargo/jargo/text/align"
 )
 
 // dialogueTTSPath is the multi-context Text-to-Dialogue endpoint.
@@ -74,6 +73,11 @@ type DialogueTTSConfig struct {
 	// one connection (two speak frames pushed at once, or back-to-back turns)
 	// and still play in order.
 	PauseFrameProcessing *bool
+	// TextAggregationMode is ignored: Text-to-Dialogue always aggregates by
+	// sentence, since it concatenates consecutive inputs verbatim and a
+	// token-sized input would put a space mid-word. A mode other than
+	// tts.TextAggregationModeSentence is logged as ignored.
+	TextAggregationMode tts.TextAggregationMode
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
@@ -201,17 +205,6 @@ func NewDialogueTTS(cfg DialogueTTSConfig) *DialogueTTSService {
 	return s
 }
 
-// SetTextAggregator sets how text is grouped before synthesis. Text-to-Dialogue
-// only takes sentences, so an aggregator that streams tokens is refused with a
-// warning.
-func (s *DialogueTTSService) SetTextAggregator(a text.Aggregator) {
-	if a != nil && a.Type() == frames.TextTypeToken {
-		slog.Warn("elevenlabs: Text-to-Dialogue aggregates by sentence; ignoring the token aggregator")
-		return
-	}
-	s.Base.SetTextAggregator(a)
-}
-
 // newDialogueTTS builds the service and returns its synthesizer alongside it.
 func newDialogueTTS(cfg DialogueTTSConfig, opts ...tts.Option) (*tts.Base, *dialogueSynthesizer) {
 	s := newDialogueSynthesizer(cfg)
@@ -219,7 +212,13 @@ func newDialogueTTS(cfg DialogueTTSConfig, opts ...tts.Option) (*tts.Base, *dial
 		slog.Warn("elevenlabs: Text-to-Dialogue requires an eleven_v3 or eleven_v4 model; "+
 			"use NewRealtimeTTS for Flash, Turbo v2.5 and Multilingual models", "model", model)
 	}
-	b := tts.New("ElevenLabsDialogueTTS", s, opts...)
+	if mode := cfg.TextAggregationMode; mode != "" && mode != tts.TextAggregationModeSentence {
+		slog.Warn("elevenlabs: Text-to-Dialogue aggregates by sentence; ignoring the text aggregation mode", "mode", mode)
+	}
+	// Verbatim concatenation plus the trailing space means a token-sized input
+	// would insert a space mid-word.
+	opts = append([]tts.Option{tts.WithPushTextFrames(false)}, opts...)
+	b := tts.New("ElevenLabsDialogueTTS", s, append(opts, tts.WithTextAggregationMode(tts.TextAggregationModeSentence))...)
 	b.SetPauseFrameProcessing(tts.PauseOptions{Enabled: *s.cfg.PauseFrameProcessing})
 	s.svc = b
 	s.expressive = b.ExpressiveConversation
@@ -233,7 +232,7 @@ func newDialogueSynthesizer(cfg DialogueTTSConfig) *dialogueSynthesizer {
 	s := &dialogueSynthesizer{cfg: cfg.withDefaults()}
 	s.wsTTS = &wsTTS{
 		proto: s, name: "elevenlabs text-to-dialogue", apiKey: s.cfg.APIKey,
-		OutputRate: tts.NewOutputRate(s.cfg.SampleRate), wordTimestamps: true,
+		OutputRate: tts.NewOutputRate(s.cfg.SampleRate),
 	}
 	s.live = newDialogueTTSSettings(s.cfg)
 	s.voiceSettings = dialogueVoiceSettings(s.live)
@@ -424,12 +423,6 @@ func (s *dialogueSynthesizer) sendKeepalive(ctx context.Context) error {
 		return nil
 	}
 	return s.send(ctx, map[string]any{keyContextID: dialogueKeepaliveContextID, "keep_alive": true})
-}
-
-// contextOpened reports whether the context has been registered on this
-// connection, open or closing.
-func (s *dialogueSynthesizer) contextOpened(contextID string) bool {
-	return s.context(contextID) != nil
 }
 
 // sendContextInit opens a context, registering the voice it speaks with.
@@ -652,22 +645,9 @@ func (s *dialogueSynthesizer) handleSpeech(id string, c *dialogueContext, msg *d
 	return nil
 }
 
-// RunTTSTimed sends the sentence like RunTTS, implementing tts.WordTimestamps.
-// The timings arrive on the receive loop with the audio, so neither callback is
-// used here.
-func (s *dialogueSynthesizer) RunTTSTimed(
-	ctx context.Context,
-	text, contextID string,
-	yield func(f frames.Frame) error,
-	_ func(words []align.WordTiming, opts tts.WordTimingOptions) error,
-) error {
-	return s.RunTTS(ctx, text, contextID, yield)
-}
-
 var (
 	_ tts.Synthesizer             = (*dialogueSynthesizer)(nil)
 	_ tts.ContextSynthesizer      = (*dialogueSynthesizer)(nil)
-	_ tts.WordTimestamps          = (*dialogueSynthesizer)(nil)
 	_ tts.WebsocketService        = (*dialogueSynthesizer)(nil)
 	_ tts.KeepaliveHandler        = (*dialogueSynthesizer)(nil)
 	_ tts.Starter                 = (*dialogueSynthesizer)(nil)

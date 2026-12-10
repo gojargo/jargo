@@ -18,11 +18,18 @@ import (
 //nolint:gochecknoglobals // sentinel error
 var errStatus = errors.New("inworld: unexpected status")
 
+// errNoAudio is returned when a whole answer carries no audio.
+//
+//nolint:gochecknoglobals // sentinel error
+var errNoAudio = errors.New("inworld: no audioContent in response")
+
 const (
-	defaultURL      = "https://api.inworld.ai/tts/v1/voice:stream"
-	defaultVoiceID  = "Ashley"
-	defaultModel    = "inworld-tts-2"
-	defaultEncoding = "PCM"
+	defaultURL = "https://api.inworld.ai/tts/v1/voice:stream"
+	// defaultNonStreamingURL answers once with the whole audio.
+	defaultNonStreamingURL = "https://api.inworld.ai/tts/v1/voice"
+	defaultVoiceID         = "Ashley"
+	defaultModel           = "inworld-tts-2"
+	defaultEncoding        = "PCM"
 	// wavHeaderSize is the byte length of the RIFF/WAV header Inworld prefixes to
 	// PCM chunks; it is stripped so only raw samples reach downstream.
 	wavHeaderSize = 44
@@ -40,8 +47,15 @@ const (
 type Config struct {
 	// APIKey is the Inworld API key (a base64 Basic credential). Required.
 	APIKey string `validate:"required"`
-	// URL overrides the streaming endpoint; empty uses the hosted endpoint.
+	// URL overrides the endpoint; empty uses the hosted one for the mode
+	// Streaming chooses.
 	URL string
+	// Streaming has Inworld send the audio as it is generated; false waits for
+	// one answer carrying all of it. nil streams.
+	Streaming *bool
+	// TimestampTransportStrategy is how Inworld delivers the word timings,
+	// "ASYNC" or "SYNC". nil asks for "ASYNC"; an empty string leaves it unset.
+	TimestampTransportStrategy *string
 	// VoiceID is the voice id; empty uses a default voice.
 	VoiceID string
 	// Model is the model id; empty uses "inworld-tts-2".
@@ -71,3 +85,14 @@ type Config struct {
 
 // Validate reports whether the configuration is usable.
 func (c Config) Validate() error { return validate.Struct(c) }
+
+// streaming reports whether the audio is streamed as it is generated.
+func (c Config) streaming() bool { return c.Streaming == nil || *c.Streaming }
+
+// timestampTransportStrategy is the strategy asked for, "" for none.
+func (c Config) timestampTransportStrategy() string {
+	if c.TimestampTransportStrategy == nil {
+		return defaultTimestampTransportStrategy
+	}
+	return *c.TimestampTransportStrategy
+}

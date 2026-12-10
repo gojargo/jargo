@@ -8,15 +8,18 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/errclass"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/providertest"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 )
@@ -1080,5 +1083,38 @@ func TestRealtimeReconnectRestartsTheAudioPosition(t *testing.T) {
 	)
 	if pos := rtRaw(t, res[len(res)-1])["speech_end_audio_position_s"]; pos != 0.5 {
 		t.Errorf("speech_end_audio_position_s = %v, want 0.5", pos)
+	}
+}
+
+// TestConnectedFiresOnceTheSessionBegins checks the service says it has
+// connected once Sarvam has begun the session, by when the session's request ID
+// is known.
+func TestConnectedFiresOnceTheSessionBegins(t *testing.T) {
+	t.Parallel()
+	f := &fakeRealtime{}
+	svc := rtService(f.start(t), nil)
+	var (
+		mu  sync.Mutex
+		got []string
+	)
+	event.OnSignal(svc.Events(), service.EventConnected, func(context.Context) {
+		svc.c.mu.Lock()
+		st := svc.c.stream
+		svc.c.mu.Unlock()
+		id := ""
+		if st != nil {
+			id = st.requestID
+		}
+		mu.Lock()
+		got = append(got, id)
+		mu.Unlock()
+	})
+
+	rtRun(t, svc.StreamService, 8000, 200*time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"test-request"}; !slices.Equal(got, want) {
+		t.Errorf("request ID when connected = %v, want %v", got, want)
 	}
 }

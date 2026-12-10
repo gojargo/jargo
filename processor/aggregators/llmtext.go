@@ -3,6 +3,7 @@ package aggregators
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/gojargo/jargo/errclass"
@@ -37,7 +38,7 @@ import (
 type LLMText struct {
 	*processor.Base
 	aggregator text.Aggregator
-	transforms []tts.TextTransformer
+	transforms []*tts.TextTransformer
 	// skipTTS is the decision the last token carried, which the text still held
 	// when a speech-to-speech service stops its speech goes out with.
 	skipTTS *bool
@@ -72,19 +73,22 @@ func NewLLMTextFor(
 // SetTextTransformers sets the transforms applied to each aggregation, replacing
 // any set before. They run in order, each one seeing what the one before it
 // produced.
-//
-// Replacing the list is also how a transform is withdrawn: Go function values
-// cannot be compared, so there is no removing one by naming it.
 func (p *LLMText) SetTextTransformers(ts ...tts.TextTransformer) {
-	p.transforms = make([]tts.TextTransformer, 0, len(ts))
+	p.transforms = nil
 	for _, t := range ts {
 		p.AddTextTransformer(t)
 	}
 }
 
-// AddTextTransformer appends one transform to those already set.
-func (p *LLMText) AddTextTransformer(t tts.TextTransformer) {
-	p.transforms = append(p.transforms, t)
+// AddTextTransformer appends one transform to those already set. A transform
+// whose TextType is empty applies to every aggregation. Calling remove
+// withdraws this registration.
+func (p *LLMText) AddTextTransformer(t tts.TextTransformer) (remove func()) {
+	added := &t
+	p.transforms = append(p.transforms, added)
+	return func() {
+		p.transforms = slices.DeleteFunc(slices.Clone(p.transforms), func(r *tts.TextTransformer) bool { return r == added })
+	}
 }
 
 // SkippingTTS reports whether the last token said its text is not to be spoken.
@@ -187,7 +191,7 @@ func (p *LLMText) pushAggregation(ctx context.Context, unit text.Aggregation, sk
 func (p *LLMText) transformText(ctx context.Context, original string, textType frames.TextType) (string, bool) {
 	transformed := original
 	for _, t := range p.transforms {
-		if t.Transform == nil || (t.TextType != textType && t.TextType != frames.AnyTextType) {
+		if t.Transform == nil || (t.TextType != "" && t.TextType != textType && t.TextType != frames.AnyTextType) {
 			continue
 		}
 		out, err := t.Transform(ctx, transformed, textType)

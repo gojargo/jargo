@@ -203,6 +203,12 @@ type fakeSvc struct {
 	stopped int
 }
 
+// Events gives the connection events nowhere to go.
+func (*fakeSvc) Events() *event.Registry { return new(event.Registry) }
+
+// Self is no processor.
+func (*fakeSvc) Self() processor.Processor { return nil }
+
 func (f *fakeSvc) ActiveAudioContextID() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -268,6 +274,10 @@ func (h *fakeHost) PushError(_ context.Context, msg string, _ error, _ ...proces
 }
 
 func (h *fakeHost) ResetActiveAudioContext() {}
+
+func (h *fakeHost) CreateAudioContext(string) {}
+
+func (h *fakeHost) StartTTFBMetrics(time.Time) {}
 
 func (h *fakeHost) framesFor(id string) []frames.Frame {
 	h.mu.Lock()

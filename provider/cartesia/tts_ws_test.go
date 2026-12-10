@@ -249,6 +249,10 @@ func (h *ttsHost) ResetActiveAudioContext() {
 	h.resets++
 }
 
+func (h *ttsHost) CreateAudioContext(string) {}
+
+func (h *ttsHost) StartTTFBMetrics(time.Time) {}
+
 // pushedErrors is every error the provider reported through the host.
 func (h *ttsHost) pushedErrors() []*frames.ErrorFrame {
 	h.mu.Lock()
@@ -712,11 +716,11 @@ func TestRunTTSFailedSendReconnects(t *testing.T) {
 	}
 }
 
-// TestRunTTSTimedRequestsTimestamps checks the word-aligned path asks for
-// timestamps against the text as written, since the base matches the tokens back
+// TestRunTTSRequestsTimestamps checks a sentence asks for timestamps against
+// the text as written, since the base matches the tokens back
 // to that text rather than to a normalized form, and that the timings reach the
 // host with the audio.
-func TestRunTTSTimedRequestsTimestamps(t *testing.T) {
+func TestRunTTSRequestsTimestamps(t *testing.T) {
 	t.Parallel()
 	endpoint, seen := ttsServer(t, []map[string]any{
 		chunk([]byte{1, 2}),
@@ -727,19 +731,19 @@ func TestRunTTSTimedRequestsTimestamps(t *testing.T) {
 		{"type": "done"},
 	})
 
-	s := &timedSynthesizer{synthesizer: newSynthesizer(ttsConfig(endpoint))}
+	s := newSynthesizer(ttsConfig(endpoint))
 	host := &ttsHost{}
 	s.SetAudioContextHost(host)
 	t.Cleanup(func() { s.Disconnect(context.Background()) })
 
-	if err := s.RunTTSTimed(t.Context(), "Hello world", "c1", nil, nil); err != nil {
-		t.Fatalf("RunTTSTimed: %v", err)
+	if err := s.RunTTS(t.Context(), "Hello world", "c1", nil); err != nil {
+		t.Fatalf("RunTTS: %v", err)
 	}
 	host.waitForClose(t)
 
 	req := seen.first()
 	if req["add_timestamps"] != true {
-		t.Errorf("add_timestamps = %v, want it requested on the word-aligned path", req["add_timestamps"])
+		t.Errorf("add_timestamps = %v, want it requested", req["add_timestamps"])
 	}
 	if req["use_normalized_timestamps"] != false {
 		t.Errorf("use_normalized_timestamps = %v, want false so the tokens match the text",
@@ -850,7 +854,7 @@ func TestMaxBufferDelayDefault(t *testing.T) {
 		t.Errorf("aggregating sentences: max_buffer_delay_ms = %v, want 0", sentences.MaxBufferDelayMs)
 	}
 
-	tokens := ttsDefaults(Config{APIKey: "k", VoiceID: testVoiceID, TextAggregation: frames.TextTypeToken})
+	tokens := ttsDefaults(Config{APIKey: "k", VoiceID: testVoiceID, TextAggregationMode: tts.TextAggregationModeToken})
 	if tokens.MaxBufferDelayMs != nil {
 		t.Errorf("streaming tokens: max_buffer_delay_ms = %v, want it unset", *tokens.MaxBufferDelayMs)
 	}
@@ -879,7 +883,7 @@ func TestRunTTSSendsMaxBufferDelay(t *testing.T) {
 	// goes without one.
 	endpoint, seen = ttsServer(t, []map[string]any{{"type": "done"}})
 	cfg = ttsConfig(endpoint)
-	cfg.TextAggregation = frames.TextTypeToken
+	cfg.TextAggregationMode = tts.TextAggregationModeToken
 	speak(t, newSynthesizer(cfg), "hi")
 	if _, present := seen.first()["max_buffer_delay_ms"]; present {
 		t.Error("max_buffer_delay_ms was sent with no window configured")
@@ -1194,3 +1198,12 @@ func (deadConnection) Ping(context.Context) error { return net.ErrClosed }
 func (deadConnection) Close(websocket.StatusCode, string) error { return nil }
 
 func (deadConnection) Closed() bool { return false }
+
+// The aggregator that keeps spelled-out text whole finds sentences in the
+// language the settings name.
+func TestTTSSpellTagAggregatorKeepsTheSettingsLanguage(t *testing.T) {
+	b, _ := newTTS(Config{APIKey: "k", VoiceID: testVoiceID, Language: language.French})
+	if got := b.TextAggregationLanguage(); got != "fr" {
+		t.Errorf("sentence language = %q, want fr", got)
+	}
+}

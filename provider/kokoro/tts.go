@@ -186,6 +186,7 @@ func newTTS(cfg Config, ensure ensureFunc, load loadFunc, opts ...tts.Option) (*
 		_ = model.close()
 		return nil, nil, fmt.Errorf("Kokoro TTS voice '%s' %w", voice, errVoiceNotInFile) //nolint:staticcheck // as above
 	}
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	return tts.New("KokoroTTS", s, opts...), s, nil
 }
 

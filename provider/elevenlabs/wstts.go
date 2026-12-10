@@ -10,10 +10,12 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -36,9 +38,6 @@ type wsProtocol interface {
 	clearConnectionState()
 	// handleMessage handles one server message.
 	handleMessage(data []byte) error
-	// contextOpened reports whether the context has been opened on this
-	// connection.
-	contextOpened(contextID string) bool
 	// sendContextInit sends the message that opens a server-side context.
 	sendContextInit(ctx context.Context, contextID string) error
 	// sendText sends text for synthesis.
@@ -74,8 +73,6 @@ type wsTTS struct {
 	// OutputRate is the rate asked of ElevenLabs and stamped on the audio: the
 	// configured one, or the pipeline's.
 	tts.OutputRate
-	// wordTimestamps is whether word timings are reported from the alignment.
-	wordTimestamps bool
 
 	host tts.AudioContextHost
 	svc  realtimeService
@@ -176,6 +173,9 @@ func (b *wsTTS) ConnectWebsocket(ctx context.Context) error {
 	}
 	b.ws.SetWebsocket(conn)
 	b.proto.onConnected(ctx)
+	if b.svc != nil {
+		b.svc.Events().Call(ctx, service.EventConnected, b.svc.Self())
+	}
 	return nil
 }
 
@@ -187,6 +187,11 @@ func (b *wsTTS) ConnectWebsocket(ctx context.Context) error {
 // not raced. The server having closed first is the ordinary end of a session
 // and is not an error.
 func (b *wsTTS) DisconnectWebsocket(ctx context.Context) error {
+	defer func() {
+		if b.svc != nil {
+			b.svc.Events().Call(ctx, service.EventDisconnected, b.svc.Self())
+		}
+	}()
 	if b.svc != nil {
 		b.svc.StopAllMetrics(ctx)
 	}
@@ -243,19 +248,17 @@ func (b *wsTTS) ReceiveMessages(ctx context.Context) error {
 
 // finishContext closes a context out once the server has marked it final.
 func (b *wsTTS) finishContext(id string) {
-	if b.wordTimestamps {
-		// The closing word ends on the utterance, not on a space.
-		b.mu.Lock()
-		var last align.WordTiming
-		var ok bool
-		if clock := b.wordClocks[id]; clock != nil {
-			last, ok = clock.acc.Flush()
-		}
-		spaceless := b.spaceless
-		b.mu.Unlock()
-		if ok {
-			b.host.AddWordTimestamps(id, []align.WordTiming{last}, tts.WordTimingOptions{IncludesInterFrameSpaces: spaceless})
-		}
+	// The closing word ends on the utterance, not on a space.
+	b.mu.Lock()
+	var last align.WordTiming
+	var ok bool
+	if clock := b.wordClocks[id]; clock != nil {
+		last, ok = clock.acc.Flush()
+	}
+	spaceless := b.spaceless
+	b.mu.Unlock()
+	if ok {
+		b.host.AddWordTimestamps(id, []align.WordTiming{last}, tts.WordTimingOptions{IncludesInterFrameSpaces: spaceless})
 	}
 	// The stop frame rides the queue behind the audio, so it is pushed only once
 	// the last of that audio has been.
@@ -358,10 +361,11 @@ func (b *wsTTS) writeTo(ctx context.Context, c wsservice.Connection, msg any) er
 	return c.Write(ctx, websocket.MessageText, payload)
 }
 
-// RunTTS sends one sentence on the turn's context, opening that context on the
-// wire the first time it is used. It yields nothing: the call returns once the
-// text is sent, and the audio arrives on the receive loop, which appends it to
-// the context it belongs to.
+// RunTTS sends one sentence on the turn's context, opening the context the
+// first time it is used: the audio context with its started frame, and the
+// context on the wire. It yields nothing else: the call returns once the text
+// is sent, and the audio arrives on the receive loop, which appends it to the
+// context it belongs to.
 //
 // A connection that has closed is opened again first. A send that fails ends
 // the context's synthesis with a stop frame and is reported.
@@ -375,7 +379,7 @@ func (b *wsTTS) RunTTS(
 		slog.Warn(b.name + ": websocket unavailable after reconnect, skipping TTS")
 		return errWebsocketUnavailable
 	}
-	if err := b.sendSentence(ctx, text, contextID); err != nil {
+	if err := b.sendSentence(ctx, text, contextID, yield); err != nil {
 		if yield != nil {
 			stopped := frames.NewTTSStoppedFrame()
 			stopped.ContextID = contextID
@@ -386,10 +390,19 @@ func (b *wsTTS) RunTTS(
 	return nil
 }
 
-// sendSentence sends text on the context, opening the context first if it has
-// not been opened on this connection.
-func (b *wsTTS) sendSentence(ctx context.Context, text, contextID string) error {
-	if !b.proto.contextOpened(contextID) {
+// sendSentence sends text on the context, opening the context first if it is
+// not open.
+func (b *wsTTS) sendSentence(
+	ctx context.Context, text, contextID string, yield func(f frames.Frame) error,
+) error {
+	if !b.host.AudioContextAvailable(contextID) {
+		b.host.CreateAudioContext(contextID)
+		b.host.StartTTFBMetrics(time.Time{})
+		if yield != nil {
+			started := frames.NewTTSStartedFrame()
+			started.ContextID = contextID
+			_ = yield(started)
+		}
 		b.resetWordClock(contextID)
 		if err := b.proto.sendContextInit(ctx, contextID); err != nil {
 			return err
@@ -406,8 +419,11 @@ func (b *wsTTS) sendSentence(ctx context.Context, text, contextID string) error 
 // all been sent, implementing tts.TurnContextCompleter. Closing is what makes the
 // final marker arrive immediately after the last audio byte rather than after the
 // server waits to see whether more text is coming.
-func (b *wsTTS) OnTurnContextCompleted(ctx context.Context, contextID string) {
-	b.proto.closeContext(ctx, contextID)
+func (b *wsTTS) OnTurnContextCompleted(ctx context.Context, contextID string, complete func()) {
+	complete()
+	if contextID != "" {
+		b.proto.closeContext(ctx, contextID)
+	}
 }
 
 // OnAudioContextInterrupted stops the server generating into a context nobody is

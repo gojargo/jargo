@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -142,6 +141,7 @@ func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *httpSynthesi
 		synthesisRate: fallbackSampleRate,
 		live:          newHTTPTTSSettings(cfg),
 	}
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	return tts.New("HeyGenHTTPTTS", s, opts...), s
 }
 
@@ -249,8 +249,8 @@ func (s *httpSynthesizer) payload(text string) map[string]any {
 // rate HeyGen synthesized it; the base resamples it to the service's and keeps
 // the frames sample-aligned. A failure is yielded as an error in the context's
 // stream.
-func (s *httpSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	err := s.runTTS(ctx, text, yield)
+func (s *httpSynthesizer) RunTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
+	err := s.runTTS(ctx, text, contextID, yield)
 	if err == nil || ctx.Err() != nil {
 		return err
 	}
@@ -260,7 +260,7 @@ func (s *httpSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func
 }
 
 // runTTS is RunTTS, returning what fails.
-func (s *httpSynthesizer) runTTS(ctx context.Context, text string, yield func(f frames.Frame) error) error {
+func (s *httpSynthesizer) runTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
 	body, err := json.Marshal(s.payload(text))
 	if err != nil {
 		return err
@@ -284,22 +284,9 @@ func (s *httpSynthesizer) runTTS(ctx context.Context, text string, yield func(f 
 	}
 	tts.StartUsageMetrics(ctx, text)
 
-	emit := ttsstream.PCMYielder(yield, s.synthesisRate)
-	buf := make([]byte, tts.ChunkSize(s.Rate()))
-	for {
-		n, readErr := resp.Body.Read(buf)
-		if n > 0 {
-			if err := emit(bytes.Clone(buf[:n])); err != nil {
-				return err
-			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			return nil
-		}
-		if readErr != nil {
-			return readErr
-		}
-	}
+	// A chunk can split a sample. The helper keeps frames sample-aligned.
+	return tts.StreamAudioFrames(ttsstream.Chunks(resp.Body, tts.ChunkSize(s.Rate())), s.Rate(),
+		tts.StreamAudioOptions{InSampleRate: s.synthesisRate, ContextID: contextID}, yield)
 }
 
 // languageSetting is the language a service starts with: the one the caller

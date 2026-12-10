@@ -144,15 +144,6 @@ func NewSimpleAggregator(aggregateBy frames.TextType, language string) *SimpleAg
 	return &SimpleAggregator{BaseAggregator: NewBaseAggregator(aggregateBy, language)}
 }
 
-// NewTokenAggregator builds an aggregator that hands text on as it arrives,
-// grouping nothing. It never looks for a sentence boundary: a service that
-// streams tokens sends each one as the model wrote it, trading the naturalness
-// sentence-sized synthesis gives for the latency of not waiting for one to
-// finish.
-func NewTokenAggregator() *SimpleAggregator {
-	return &SimpleAggregator{BaseAggregator: NewBaseAggregator(frames.TextTypeToken, "")}
-}
-
 // Aggregate implements Aggregator. Aggregating by token returns the text as it
 // arrives; aggregating by sentence walks it a character at a time, so a chunk
 // carrying more than one boundary completes more than one sentence.

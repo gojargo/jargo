@@ -16,8 +16,9 @@ import (
 	"github.com/gojargo/jargo/telemetry/tracing"
 )
 
-// Transcriber turns a complete audio segment into text. The audio is 16-bit
-// mono PCM at sampleRate.
+// Transcriber turns a complete audio segment into text. The audio is a WAV file
+// of 16-bit mono PCM at sampleRate, or the PCM alone for a Transcriber that
+// says it wants no WAV segments (see WAVSegmentWanter).
 type Transcriber interface {
 	Transcribe(ctx context.Context, audio []byte, sampleRate int) (string, error)
 }
@@ -59,11 +60,21 @@ type SegmentRater interface {
 	SegmentSampleRate(sampleRate int) int
 }
 
+// WAVSegmentWanter is an optional interface a Transcriber implements to say
+// whether its segments are handed over as a WAV file. The service wraps every
+// segment in one by default, for a provider whose upload takes a WAV file; a
+// local model that reads the buffer as raw 16-bit PCM returns false, or it would
+// read the WAV header as audio.
+type WAVSegmentWanter interface {
+	WantsWAVSegments() bool
+}
+
 // SegmentRunner transcribes a segment into the frames of its transcript itself,
 // for a provider whose result carries more than text: one frame per speaker run
 // of a diarized transcript, say, or the provider's raw result on the frame. A
-// service built with NewSegmentRunner hands each segment, 16-bit mono PCM at
-// sampleRate, to RunSTT and pushes what it yields as it does its own
+// service built with NewSegmentRunner hands each segment, a WAV file of 16-bit
+// mono PCM at sampleRate (or the PCM alone, see WAVSegmentWanter), to RunSTT
+// and pushes what it yields as it does its own
 // transcripts: a TranscriptionFrame per transcript (one per speaker run for a
 // diarized one, of which only the last is finalized) and an ErrorFrame for a
 // failure, which the service reports, classified, as its own error.
@@ -130,6 +141,9 @@ type SegmentService struct {
 	// segmentRate is the rate segments are handed to the Transcriber at:
 	// sampleRate unless it asks for another through SegmentRater.
 	segmentRate int
+	// wantsWAV is whether segments are handed over as a WAV file: true unless
+	// the Transcriber says otherwise through WAVSegmentWanter.
+	wantsWAV bool
 	// trailingSilence is how much silence is appended to a segment before it is
 	// transcribed. It is settable so a caller can turn the padding off.
 	trailingSilence time.Duration
@@ -193,18 +207,21 @@ func newSegment(
 	s := &SegmentService{
 		provider: provider, tr: tr, runner: runner,
 		cfgRate: sampleRate, trailingSilence: DefaultTrailingSilence,
-		speech: audio.NewSpeechSegmentBuffer(audio.DefaultPreSpeech, 0),
+		speech: audio.NewSpeechSegmentBuffer(audio.DefaultPreSpeech, nil),
 	}
 	if d, ok := provider.(Describer); ok {
 		s.model = d.Metadata().Model
 	}
 	s.Base = service.New(name, selfOr(s, opts))
+	s.Events().Register(service.EventConnected, false)
+	s.Events().Register(service.EventDisconnected, false)
 	s.SyncModelNameToMetrics(s.model)
 	s.audioPassthrough = !buildOptions(opts).noPassthrough
 	s.set = &providerSettings{
 		provider: provider, name: s.Name, onModel: s.setModel, onChanged: s.SettingsUpdated,
 		call: s.callProvider,
 	}
+	s.set.nameInitialLanguage()
 	s.diarization = diarization{set: s.set, name: s.Name}
 	s.ttfb = newTTFBTracker(s.Base.Base)
 	s.tracer = newSegmentTracer(s.Base.Base, func() tracing.STTAttributes {
@@ -306,6 +323,10 @@ func (s *SegmentService) Setup(ctx context.Context, st processor.Setup) error {
 	s.segmentRate = s.sampleRate
 	if r, ok := s.provider.(SegmentRater); ok {
 		s.segmentRate = r.SegmentSampleRate(s.sampleRate)
+	}
+	s.wantsWAV = true
+	if w, ok := s.provider.(WAVSegmentWanter); ok {
+		s.wantsWAV = w.WantsWAVSegments()
 	}
 	s.mu.Lock()
 	s.speech.SetSampleRate(s.sampleRate)
@@ -463,6 +484,9 @@ func (s *SegmentService) endSegment(ctx context.Context) {
 			return
 		}
 		segment, rate = resampled, s.segmentRate
+	}
+	if s.wantsWAV {
+		segment = audio.PCMToWAV(segment, rate, 1)
 	}
 	s.queue = append(s.queue, queuedSegment{audio: segment, rate: rate, number: s.segmentCount})
 	s.queued.Set()

@@ -64,6 +64,18 @@ func New(name string, self processor.Processor, opts ...processor.Option) *Base 
 //	    func(ctx context.Context, msg string) { … })
 const EventConnectionError = "on_connection_error"
 
+// EventConnected fires when an STT or TTS service has connected to its
+// provider. The provider fires it once its connection is ready.
+//
+//	event.OnSignal(svc.Events(), service.EventConnected, func(ctx context.Context) { … })
+const EventConnected = "on_connected"
+
+// EventDisconnected fires when an STT or TTS service has disconnected from its
+// provider. The provider fires it at the end of each disconnect.
+//
+//	event.OnSignal(svc.Events(), service.EventDisconnected, func(ctx context.Context) { … })
+const EventDisconnected = "on_disconnected"
+
 // ReportConnectionError reports a failure of the service's connection to its
 // provider: it fires EventConnectionError with the message, then pushes the
 // error frame. forceTreatAsPermanent says the failure will keep recurring, as

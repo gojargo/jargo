@@ -105,8 +105,7 @@ func runTokenMode(t *testing.T, synth *tokenStreamingSynth, send ...frames.Frame
 	t.Helper()
 	var mu sync.Mutex
 	var got []frames.Frame
-	base := tts.New("TokenTTS", synth)
-	base.SetTextAggregator(ttstext.NewTokenAggregator())
+	base := newTestTTS("TokenTTS", synth, tts.WithTextAggregationMode(tts.TextAggregationModeToken))
 	task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})
@@ -250,8 +249,8 @@ func TestTokenModeWithoutWordTimestampsRecordsEachSentenceOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		convo := frames.NewLLMContext("")
 		pair := aggregators.New(convo)
-		base := tts.New("PlainTTS", &plainSynth{rate: 24000, chunk: []byte{1, 2, 3, 4}})
-		base.SetTextAggregator(ttstext.NewTokenAggregator())
+		base := newTestTTS("PlainTTS", &plainSynth{rate: 24000, chunk: []byte{1, 2, 3, 4}},
+			tts.WithTextAggregationMode(tts.TextAggregationModeToken))
 
 		runFrames(t, []frames.Frame{
 			frames.NewLLMFullResponseStartFrame(),
@@ -334,7 +333,7 @@ func TestSegmentAnnouncementPrecedesItsProgress(t *testing.T) {
 		}}
 		var mu sync.Mutex
 		var got []frames.Frame
-		task := pipeline.NewWorker(pipeline.New(tts.New("TimedTTS", synth)), pipeline.WorkerConfig{
+		task := pipeline.NewWorker(pipeline.New(newTestTTS("TimedTTS", synth)), pipeline.WorkerConfig{
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -381,4 +380,15 @@ func TestSegmentAnnouncementPrecedesItsProgress(t *testing.T) {
 			}
 		}
 	})
+}
+
+// aggregatedAs is the option building a base in the aggregation mode agg
+// aggregates by, for a test that swaps in its own aggregator: the base builds
+// its sequencer for its mode, so the two must agree. A nil agg keeps the
+// default.
+func aggregatedAs(agg ttstext.Aggregator) []tts.Option {
+	if agg == nil {
+		return nil
+	}
+	return []tts.Option{tts.WithTextAggregationMode(tts.TextAggregationMode(agg.Type()))}
 }

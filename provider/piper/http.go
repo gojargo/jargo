@@ -12,9 +12,7 @@ package piper
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -23,14 +21,11 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/awaitio"
+	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 )
-
-// wavHeaderSize is the size of the canonical WAV header the server opens its
-// response with.
-const wavHeaderSize = 44
 
 // HTTPConfig configures the Piper HTTP TTS service.
 type HTTPConfig struct {
@@ -106,6 +101,7 @@ func newHTTPTTS(cfg HTTPConfig, opts ...tts.Option) (*tts.Base, *httpSynthesizer
 		noiseScale:  cfg.NoiseScale,
 		noiseWScale: cfg.NoiseWScale,
 	}))
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	return tts.New("PiperHTTPTTS", s, opts...), s
 }
 
@@ -147,8 +143,8 @@ func (s *httpSynthesizer) payload(text string) map[string]any {
 
 // RunTTS requests speech for text and streams the audio as it arrives. A
 // failure is yielded as an error in the context's stream.
-func (s *httpSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	err := s.runTTS(ctx, text, yield)
+func (s *httpSynthesizer) RunTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
+	err := s.runTTS(ctx, text, contextID, yield)
 	if err == nil || ctx.Err() != nil {
 		return err
 	}
@@ -158,7 +154,7 @@ func (s *httpSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func
 }
 
 // runTTS is RunTTS, returning what fails.
-func (s *httpSynthesizer) runTTS(ctx context.Context, text string, yield func(f frames.Frame) error) error {
+func (s *httpSynthesizer) runTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
 	body, err := json.Marshal(s.payload(text))
 	if err != nil {
 		return err
@@ -180,70 +176,8 @@ func (s *httpSynthesizer) runTTS(ctx context.Context, text string, yield func(f 
 			resp.StatusCode, strings.ToValidUTF8(string(msg), ""))))
 	}
 	tts.StartUsageMetrics(ctx, text)
-	return streamWAV(resp.Body, tts.ChunkSize(s.Rate()), s.Rate(), yield)
-}
-
-// streamWAV streams the audio body holds downstream a chunk of up to
-// chunkSize bytes at a time, as it arrives. A body that opens with a WAV
-// header has it removed, and its audio is labeled with the rate the header
-// gives; other audio is labeled with defaultRate. Each chunk is cut to a whole
-// number of samples, the odd byte carried into the next, and a last odd byte
-// is padded.
-func streamWAV(body io.Reader, chunkSize, defaultRate int, yield func(f frames.Frame) error) error {
-	rate := 0
-	stripHeader := true
-	var pending []byte
-	emit := func(audio []byte) error {
-		r := rate
-		if r == 0 {
-			r = defaultRate
-		}
-		return yield(frames.NewTTSAudioRawFrame(audio, r, 1))
-	}
-
-	buf := make([]byte, max(chunkSize, wavHeaderSize))
-	first := true
-	for {
-		var n int
-		var readErr error
-		if first {
-			// The first read waits for a whole header, so one split across
-			// reads is still recognized.
-			n, readErr = io.ReadAtLeast(body, buf, wavHeaderSize)
-			if errors.Is(readErr, io.ErrUnexpectedEOF) {
-				readErr = io.EOF
-			}
-			first = false
-		} else {
-			n, readErr = body.Read(buf)
-		}
-		chunk := buf[:n]
-		if stripHeader && n > 0 && bytes.HasPrefix(chunk, []byte("RIFF")) {
-			if len(chunk) >= wavHeaderSize {
-				rate = int(binary.LittleEndian.Uint32(chunk[24:28]))
-			}
-			chunk = chunk[min(wavHeaderSize, len(chunk)):]
-			stripHeader = false
-		}
-		pending = append(pending, chunk...)
-		if aligned := len(pending) &^ 1; aligned > 0 {
-			audio := bytes.Clone(pending[:aligned])
-			pending = append(pending[:0], pending[aligned:]...)
-			if err := emit(audio); err != nil {
-				return err
-			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			break
-		}
-		if readErr != nil {
-			return readErr
-		}
-	}
-	if len(pending) > 0 {
-		return emit(append(pending, 0))
-	}
-	return nil
+	return tts.StreamAudioFrames(ttsstream.Chunks(resp.Body, tts.ChunkSize(s.Rate())), s.Rate(),
+		tts.StreamAudioOptions{StripWAVHeader: true, ContextID: contextID}, yield)
 }
 
 // Compile-time check that the HTTP synthesizer takes settings the way the base

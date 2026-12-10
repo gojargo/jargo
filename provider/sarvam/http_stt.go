@@ -3,6 +3,7 @@ package sarvam
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +17,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/awaitio"
@@ -204,9 +204,9 @@ type httpSTTResponse struct {
 // longer than the endpoint's limit is sent as consecutive pieces, and their
 // transcripts are joined into one frame. It yields nothing for a segment with
 // no words, and an ErrorFrame on failure.
-func (t *httpTranscriber) RunSTT(ctx context.Context, pcm []byte, sampleRate int) iter.Seq[frames.Frame] {
+func (t *httpTranscriber) RunSTT(ctx context.Context, wav []byte, _ int) iter.Seq[frames.Frame] {
 	return func(yield func(frames.Frame) bool) {
-		f, err := t.runSTT(ctx, pcm, sampleRate)
+		f, err := t.runSTT(ctx, wav)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -223,14 +223,14 @@ func (t *httpTranscriber) RunSTT(ctx context.Context, pcm []byte, sampleRate int
 }
 
 // runSTT is RunSTT, returning what fails.
-func (t *httpTranscriber) runSTT(ctx context.Context, pcm []byte, sampleRate int) (*frames.TranscriptionFrame, error) {
+func (t *httpTranscriber) runSTT(ctx context.Context, wav []byte) (*frames.TranscriptionFrame, error) {
 	t.svc.StartProcessingMetrics(time.Time{})
 	var (
 		raws    []any
 		answers []httpSTTResponse
 	)
-	for _, piece := range splitPCM(pcm, sampleRate, httpMaxRequest) {
-		raw, answer, err := t.transcribe(ctx, audio.PCMToWAV(piece, sampleRate, 1))
+	for _, piece := range splitWAV(wav, httpMaxRequest) {
+		raw, answer, err := t.transcribe(ctx, piece)
 		if err != nil {
 			return nil, err
 		}
@@ -267,18 +267,103 @@ func (t *httpTranscriber) runSTT(ctx context.Context, pcm []byte, sampleRate int
 	return f, nil
 }
 
-// splitPCM splits 16-bit mono PCM into pieces of at most limit each. Audio that
-// already fits is returned whole.
-func splitPCM(pcm []byte, sampleRate int, limit time.Duration) [][]byte {
-	size := int(limit.Seconds()*float64(sampleRate)) * 2
-	if size <= 0 || len(pcm) <= size {
-		return [][]byte{pcm}
+// splitWAV splits a WAV file into WAV files of at most limit each. Audio that
+// already fits is returned whole and unchanged, as is audio that is not WAV
+// (Sarvam's REST endpoint also accepts other formats).
+func splitWAV(file []byte, limit time.Duration) [][]byte {
+	w, ok := readWAV(file)
+	if !ok {
+		return [][]byte{file}
 	}
+	maxFrames := int(float64(w.sampleRate) * limit.Seconds())
+	frameSize := w.sampleWidth * w.channels
+	if len(w.data)/frameSize <= maxFrames {
+		return [][]byte{file}
+	}
+	chunk := maxFrames * frameSize
 	var pieces [][]byte
-	for start := 0; start < len(pcm); start += size {
-		pieces = append(pieces, pcm[start:min(start+size, len(pcm))])
+	for start := 0; start < len(w.data); start += chunk {
+		pieces = append(pieces, w.with(w.data[start:min(start+chunk, len(w.data))]))
 	}
 	return pieces
+}
+
+// wavFile is a PCM WAV file's parameters and its whole frames.
+type wavFile struct {
+	channels, sampleRate, sampleWidth int
+	data                              []byte
+}
+
+// readWAV reads a PCM WAV file, reporting false for anything else.
+func readWAV(file []byte) (wavFile, bool) {
+	var w wavFile
+	if len(file) < 12 || string(file[:4]) != "RIFF" || string(file[8:12]) != "WAVE" {
+		return w, false
+	}
+	haveFormat := false
+	for rest := file[12:]; len(rest) >= 8; {
+		id, size := string(rest[:4]), int(binary.LittleEndian.Uint32(rest[4:8]))
+		body := rest[8:]
+		if size > len(body) {
+			size = len(body)
+		}
+		switch id {
+		case "fmt ":
+			if size < 16 || !pcmFormat(body[:size]) {
+				return w, false
+			}
+			w.channels = int(binary.LittleEndian.Uint16(body[2:4]))
+			w.sampleRate = int(binary.LittleEndian.Uint32(body[4:8]))
+			w.sampleWidth = (int(binary.LittleEndian.Uint16(body[14:16])) + 7) / 8
+			haveFormat = w.channels > 0 && w.sampleRate > 0 && w.sampleWidth > 0
+		case "data":
+			if !haveFormat {
+				return w, false
+			}
+			frameSize := w.sampleWidth * w.channels
+			w.data = body[:size-size%frameSize]
+			return w, true
+		}
+		// Chunks are padded to an even length.
+		next := 8 + size + size%2
+		if next > len(rest) {
+			break
+		}
+		rest = rest[next:]
+	}
+	return w, false
+}
+
+// pcmFormat reports whether a fmt chunk describes PCM samples, given plainly or
+// as the PCM subformat of an extensible one.
+func pcmFormat(fmtChunk []byte) bool {
+	switch binary.LittleEndian.Uint16(fmtChunk[0:2]) {
+	case 1:
+		return true
+	case 0xFFFE:
+		return len(fmtChunk) >= 26 && binary.LittleEndian.Uint16(fmtChunk[24:26]) == 1
+	default:
+		return false
+	}
+}
+
+// with is a WAV file with w's parameters holding data.
+func (w wavFile) with(data []byte) []byte {
+	blockAlign := w.sampleWidth * w.channels
+	out := make([]byte, 0, 44+len(data))
+	out = append(out, "RIFF"...)
+	out = binary.LittleEndian.AppendUint32(out, uint32(36+len(data))) //nolint:gosec // a piece is at most the limit
+	out = append(out, "WAVEfmt "...)
+	out = binary.LittleEndian.AppendUint32(out, 16)
+	out = binary.LittleEndian.AppendUint16(out, 1)
+	out = binary.LittleEndian.AppendUint16(out, uint16(w.channels))              //nolint:gosec // read from a uint16
+	out = binary.LittleEndian.AppendUint32(out, uint32(w.sampleRate))            //nolint:gosec // read from a uint32
+	out = binary.LittleEndian.AppendUint32(out, uint32(w.sampleRate*blockAlign)) //nolint:gosec // bounded by the header's
+	out = binary.LittleEndian.AppendUint16(out, uint16(blockAlign))              //nolint:gosec // a few bytes
+	out = binary.LittleEndian.AppendUint16(out, uint16(w.sampleWidth*8))         //nolint:gosec // a few bits
+	out = append(out, "data"...)
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(data))) //nolint:gosec // a piece is at most the limit
+	return append(out, data...)
 }
 
 // transcribe sends one request, of at most the endpoint's limit of audio, and

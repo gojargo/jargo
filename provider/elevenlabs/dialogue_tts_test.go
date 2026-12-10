@@ -16,7 +16,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/service/settings"
-	"github.com/gojargo/jargo/text"
+	"github.com/gojargo/jargo/service/tts"
 )
 
 // connectedDialogue builds a Text-to-Dialogue service for a recording server,
@@ -166,7 +166,6 @@ func TestDialogueQuietContextIsNotRegisteredAgain(t *testing.T) {
 	// What the base does when an audio context reaches its idle timeout.
 	host.RemoveAudioContext("ctx-1")
 	s.OnAudioContextCompleted(t.Context(), "ctx-1")
-	host.openContext("ctx-1")
 
 	if err := s.RunTTS(t.Context(), "The rest of the turn.", "ctx-1", nil); err != nil {
 		t.Fatal(err)
@@ -252,7 +251,7 @@ func TestDialogueTurnEndClosesTheContext(t *testing.T) {
 	_ = s.sendText(t.Context(), "Sure.", "ctx-1")
 	server.next(t)
 
-	s.OnTurnContextCompleted(t.Context(), "ctx-1")
+	s.OnTurnContextCompleted(t.Context(), "ctx-1", func() {})
 
 	checkMessage(t, server.next(t), map[string]any{keyContextID: "ctx-1", keyCloseContext: true})
 }
@@ -265,7 +264,7 @@ func TestDialogueTurnEndClosesAContextThatWentQuiet(t *testing.T) {
 	// What the base does when an audio context reaches its idle timeout.
 	host.RemoveAudioContext("ctx-1")
 	s.OnAudioContextCompleted(t.Context(), "ctx-1")
-	s.OnTurnContextCompleted(t.Context(), "ctx-1")
+	s.OnTurnContextCompleted(t.Context(), "ctx-1", func() {})
 
 	checkMessage(t, server.next(t), map[string]any{keyContextID: "ctx-1", keyCloseContext: true})
 }
@@ -502,7 +501,7 @@ func TestDialogueWordlessAlignmentStillAdvancesTheClock(t *testing.T) {
 }
 
 // Consecutive inputs are concatenated verbatim by the server, so each ends in a
-// space, and the text is grouped into sentences, whatever aggregator the
+// space, and the text is grouped into sentences, whatever aggregation mode the
 // caller asks for.
 func TestDialogueAlwaysAggregatesSentencesEndingInASpace(t *testing.T) {
 	svc := NewDialogueTTS(DialogueTTSConfig{APIKey: "k"})
@@ -512,9 +511,9 @@ func TestDialogueAlwaysAggregatesSentencesEndingInASpace(t *testing.T) {
 	if svc.IsStreamingTokens() {
 		t.Error("the service streams tokens by default")
 	}
-	svc.SetTextAggregator(text.NewTokenAggregator())
-	if svc.IsStreamingTokens() {
-		t.Error("the service took a token aggregator")
+	tokens := NewDialogueTTS(DialogueTTSConfig{APIKey: "k", TextAggregationMode: tts.TextAggregationModeToken})
+	if tokens.IsStreamingTokens() {
+		t.Error("the service took the token aggregation mode")
 	}
 }
 

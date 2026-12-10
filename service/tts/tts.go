@@ -88,14 +88,16 @@ func ChunkSize(sampleRate int) int {
 	return int(float64(sampleRate)*chunkSeconds) * 2
 }
 
-// WordTimestamps is an optional interface a Synthesizer may implement to report
-// per-word timing aligned to the audio it produces. When the provider driving a
-// Base implements it, the Base tracks word completion and emits playback-aligned
-// TTSTextFrames that map each spoken word back to its original written form, so
-// the assistant context records only what was actually spoken before an
-// interruption, in its written form. A Synthesizer that does not implement this
-// interface is unaffected: the Base pushes text and synthesizes audio exactly as
-// before, and no TTSTextFrames are produced.
+// WordTimestamps is an optional interface a Synthesizer implements to report
+// per-word timing aligned to the audio RunTTS returns, through a callback. A
+// provider that reports its timings on a receive loop of its own adds them to
+// its AudioContextHost instead and needs none of this.
+//
+// Either way, the base turns the timings into playback-aligned TTSTextFrames,
+// mapping each spoken word back to its written form, so the assistant context
+// records only what was actually spoken before an interruption. A provider
+// reporting word timings is built with WithPushTextFrames(false), so the base
+// does not also push the text whole.
 type WordTimestamps interface {
 	Synthesizer
 	// RunTTSTimed synthesizes like RunTTS and additionally reports word timing
@@ -271,7 +273,7 @@ type Base struct {
 	sampleRate atomic.Int64
 	// transforms reshape a unit for the provider after the filters have
 	// normalized it. See TextTransform.
-	transforms []TextTransformer
+	transforms []*TextTransformer
 	// skippingPronunciations is whether pronunciation transforms are being
 	// skipped, so the warning is logged once each time they start being
 	// skipped, not for every sentence.
@@ -284,6 +286,19 @@ type Base struct {
 	// in a space. See TrailingSpaceRequirer.
 	appendTrailingSpace bool
 
+	// pushTextFrames says the base pushes the text it speaks as whole
+	// TTSTextFrames behind their audio; off, the provider's word timings drive
+	// them. See WithPushTextFrames.
+	pushTextFrames bool
+	// pushStopFrames says the base pushes a TTSStoppedFrame when an audio
+	// context ends. See WithPushStopFrames.
+	pushStopFrames bool
+	// pushStartFrame says the base opens each request's audio context, with its
+	// TTSStartedFrame. See WithPushStartFrame.
+	pushStartFrame bool
+	// textAggregationMode is how incoming text is aggregated before synthesis.
+	// It is fixed for the run: the aggregator and the sequencer are built for it.
+	textAggregationMode TextAggregationMode
 	// aggregator groups streamed text into the units the provider is given.
 	aggregator ttstext.Aggregator
 	// skippedAggregator cuts model text marked to skip synthesis into
@@ -351,12 +366,6 @@ type Base struct {
 	// empty between turns. Reusing it is what keeps the provider from opening a
 	// cold context per sentence.
 	turnContext string
-
-	// llmResponseStarted reports whether a model response is driving the speech.
-	// It is what tells an utterance the service says on its own from one the
-	// model composed: the first has no response around it to close the assistant
-	// turn, so the service closes it itself.
-	llmResponseStarted bool
 
 	// Pausing frame handling while a turn's audio is generated. See pause.go.
 	pauseStateMu sync.Mutex
@@ -463,13 +472,23 @@ func New(name string, syn Synthesizer, opts ...Option) *Base {
 	if o.stopFrameTimeout > 0 {
 		b.stopFrameTimeout = o.stopFrameTimeout
 	}
+	b.pushTextFrames = o.pushTextFrames == nil || *o.pushTextFrames
+	b.pushStopFrames = o.pushStopFrames
+	b.pushStartFrame = o.pushStartFrame
+	b.textAggregationMode = o.textAggregationMode
+	if b.textAggregationMode == "" {
+		b.textAggregationMode = TextAggregationModeSentence
+	}
 	// Sentences are found in the language the service speaks, as the settings
 	// name it before the provider names it its own way, and English when they
 	// name none.
 	lang := settingsLanguage(syn)
-	b.aggregator = ttstext.NewSimpleAggregator(frames.TextTypeSentence, lang)
+	b.aggregator = ttstext.NewSimpleAggregator(frames.TextType(b.textAggregationMode), lang)
 	b.skippedAggregator = ttstext.NewSimpleAggregator(frames.TextTypeSentence, lang)
-	b.sequencer = align.NewAggregatedFrameSequencer(name, false)
+	// Streaming tokens, the sequencer regroups them back into sentences, which
+	// relies on the whole turn sharing one context id: it is only sound while
+	// context ids are reused within a turn.
+	b.sequencer = align.NewAggregatedFrameSequencer(name, b.isStreamingTokens())
 	if d, ok := syn.(Describer); ok {
 		b.meta = d.Metadata()
 	}
@@ -488,6 +507,8 @@ func New(name string, syn Synthesizer, opts ...Option) *Base {
 	if holder, ok := syn.(SettingsHolder); ok && lang != "" {
 		b.nameLanguage(holder.Settings())
 	}
+	b.Events().Register(service.EventConnected, false)
+	b.Events().Register(service.EventDisconnected, false)
 	b.Events().Register(EventTTSRequest, false)
 	if cs, ok := syn.(ContextSynthesizer); ok {
 		cs.SetAudioContextHost(b)
@@ -554,18 +575,23 @@ func settingsLanguage(syn Synthesizer) string {
 // derived from the service's settings.
 func (b *Base) TextAggregationLanguage() string { return b.aggregator.Language() }
 
-// SetTextAggregator sets how streamed text is grouped into the units handed to
-// the provider, replacing the default (sentences in the service's language), or
-// one that aggregates by token to stream text through as it arrives. Call this
-// before the pipeline starts.
+// TextAggregationMode is how incoming text is aggregated before synthesis, as
+// WithTextAggregationMode set it.
+func (b *Base) TextAggregationMode() TextAggregationMode { return b.textAggregationMode }
+
+// SetTextAggregator replaces the aggregator the base built for its
+// TextAggregationMode, as a provider that keeps its own tags whole does (a
+// SkipTagsAggregator). Build it with TextAggregationMode and
+// TextAggregationLanguage, so it aggregates as the base does otherwise. Call
+// this before the pipeline starts.
 func (b *Base) SetTextAggregator(a ttstext.Aggregator) {
 	b.aggregator = a
-	// The sequencer has to be told how the text reaching it was grouped. Given
-	// tokens it assembles them back into sentences and opens a slot only once a
-	// boundary is confirmed; given whole units it opens one per unit. Built here
-	// rather than read at push time because the mode is fixed for the run.
-	b.sequencer = align.NewAggregatedFrameSequencer(b.Name(), a.Type() == frames.TextTypeToken)
 }
+
+// PushTextFrames reports whether the base pushes the text it speaks as whole
+// TTSTextFrames behind their audio, rather than the provider's word timings
+// driving them. See WithPushTextFrames.
+func (b *Base) PushTextFrames() bool { return b.pushTextFrames }
 
 // EventTTSRequest fires just before each unit of text is handed to the
 // synthesizer, carrying a Request.
@@ -602,15 +628,29 @@ type TextTransform func(ctx context.Context, text string, aggregatedBy frames.Te
 // TextTransformer pairs a transform with the text type whose units it applies
 // to.
 type TextTransformer struct {
-	// TextType names the units this transform applies to. Use
-	// frames.AnyTextType for every unit, whatever its type.
+	// TextType names the units this transform applies to:
+	// frames.AnyTextType, or empty, for every unit whatever its type.
 	TextType frames.TextType
 	// Transform is the reshaping itself.
 	Transform TextTransform
 
-	// pronunciation marks a transform built by PronunciationTransformIPA, which
-	// is skipped while the provider cannot read pronunciation markup.
+	// pronunciation marks a pronunciation transform, which is skipped while
+	// the provider cannot read pronunciation markup.
 	pronunciation bool
+}
+
+// PronunciationTransformer returns a text transformer applying t to every unit.
+// Like every pronunciation transform, it is skipped while the provider cannot
+// read pronunciation markup (see PronunciationSupporter), so its words are
+// spoken as written.
+func PronunciationTransformer(t *ttstext.PronunciationTransform) TextTransformer {
+	return TextTransformer{
+		TextType: frames.AnyTextType,
+		Transform: func(_ context.Context, text string, _ frames.TextType) (string, error) {
+			return t.Apply(text), nil
+		},
+		pronunciation: true,
+	}
 }
 
 // PronunciationFormatter is an optional interface a Synthesizer implements to
@@ -653,14 +693,7 @@ func (b *Base) PronunciationTransformIPA(pronunciations map[string]string) TextT
 		format = f.FormatPronunciation
 	}
 	name, _, _ := strings.Cut(b.Name(), "#")
-	t := ttstext.NewPronunciationTransform(pronunciations, format, name)
-	return TextTransformer{
-		TextType: frames.AnyTextType,
-		Transform: func(_ context.Context, text string, _ frames.TextType) (string, error) {
-			return t.Apply(text), nil
-		},
-		pronunciation: true,
-	}
+	return PronunciationTransformer(ttstext.NewPronunciationTransform(pronunciations, format, name))
 }
 
 // canApplyPronunciations reports whether the provider reads pronunciation markup
@@ -681,18 +714,22 @@ func (b *Base) canApplyPronunciations() bool {
 // SetTextTransformers sets the transforms applied to each unit just before the
 // provider is given it, replacing any set before. They run in order, each one
 // seeing what the one before it produced.
-//
-// Replacing the list is also how a transform is withdrawn: Go function values
-// cannot be compared, so there is no removing one by naming it.
 func (b *Base) SetTextTransformers(ts ...TextTransformer) {
-	b.transforms = make([]TextTransformer, len(ts))
-	copy(b.transforms, ts)
+	b.transforms = nil
+	for _, t := range ts {
+		b.AddTextTransformer(t)
+	}
 }
 
 // AddTextTransformer appends one transform to those already set, for a caller
-// registering them as it builds the service rather than all at once.
-func (b *Base) AddTextTransformer(t TextTransformer) {
-	b.transforms = append(b.transforms, t)
+// registering them as it builds the service rather than all at once. Calling
+// remove withdraws this registration.
+func (b *Base) AddTextTransformer(t TextTransformer) (remove func()) {
+	added := &t
+	b.transforms = append(b.transforms, added)
+	return func() {
+		b.transforms = slices.DeleteFunc(slices.Clone(b.transforms), func(r *TextTransformer) bool { return r == added })
+	}
 }
 
 // transformText applies the transforms whose type matches how this unit was
@@ -704,7 +741,7 @@ func (b *Base) transformText(
 		if t.Transform == nil {
 			continue
 		}
-		if t.TextType != aggregatedBy && t.TextType != frames.AnyTextType {
+		if t.TextType != "" && t.TextType != aggregatedBy && t.TextType != frames.AnyTextType {
 			continue
 		}
 		if t.pronunciation && !b.canApplyPronunciations() {
@@ -793,7 +830,8 @@ func (b *Base) processFrame(ctx context.Context, f frames.Frame, dir processor.D
 	case frames.AnyAggregatedTextFrame:
 		// Already a unit, aggregated upstream (by an LLMText processor, say), so
 		// it is spoken as it stands rather than aggregated again.
-		return b.handleAggregatedText(ctx, fr)
+		b.handleAggregatedText(ctx, fr.AggregatedText(), "")
+		return nil
 	case *frames.InterimTranscriptionFrame, *frames.TranscriptionFrame, *frames.EagerTranscriptionFrame:
 		// What the user said is text too, but it is not the bot's to speak.
 		return b.processControlFrame(ctx, f, dir)
@@ -806,7 +844,6 @@ func (b *Base) processFrame(ctx context.Context, f frames.Frame, dir processor.D
 	case frames.AnyTTSSpeakFrame:
 		return b.handleSpeak(ctx, fr.TTSSpeak(), dir)
 	case frames.AnyLLMFullResponseStartFrame:
-		b.setLLMResponding(true)
 		// A new turn gets one context id, shared by all of its sentences.
 		b.setTurnContextID(b.createContextID())
 		if c, ok := b.syn.(TurnContextCreator); ok {
@@ -820,7 +857,8 @@ func (b *Base) processFrame(ctx context.Context, f frames.Frame, dir processor.D
 		return b.handleTurnEnd(ctx, f, dir)
 	}
 	if tf, ok := frames.AsTextFrame(f); ok {
-		return b.handleText(ctx, tf, f, dir)
+		b.handleText(ctx, tf)
+		return nil
 	}
 	return b.processControlFrame(ctx, f, dir)
 }
@@ -920,7 +958,7 @@ func (b *Base) queueSkippedLLMText(ctx context.Context, agg ttstext.Aggregation,
 	if strings.TrimSpace(agg.Text) == "" {
 		return nil
 	}
-	f := b.aggregatedFrame(agg, "")
+	f := b.aggregatedTextFrame(agg)
 	skip := true
 	f.SkipTTS = &skip
 	f.SetTransportDestination(b.destinationName())
@@ -1094,9 +1132,7 @@ func (b *Base) handleTurnEnd(ctx context.Context, f frames.Frame, dir processor.
 			b.websocket.disconnect(context.WithoutCancel(ctx))
 		}
 	}
-	if err := b.flush(ctx); err != nil {
-		return err
-	}
+	b.flush(ctx)
 	if b.exprFormatter != nil {
 		b.exprFormatter.Reset()
 	}
@@ -1106,6 +1142,10 @@ func (b *Base) handleTurnEnd(ctx context.Context, f frames.Frame, dir processor.
 	b.pushSequencerFrames(ctx, b.sequencer.Finalize(b.turnContextID()), b.turnContextID())
 	b.endTagsOnlyReply(ctx, b.turnContextID())
 	b.holdFramesWhileAudioContextsOpen()
+	// The streamed reply's text is logged and its usage reported.
+	if text := b.streamed.get(); text != "" {
+		slog.DebugContext(ctx, fmt.Sprintf("%s: Generating TTS [%s]", b.Name(), text))
+	}
 	b.reportStreamedUsage(ctx)
 	// The turn's context is done, so the whitespace opening the next one is its
 	// own to drop again.
@@ -1114,7 +1154,6 @@ func (b *Base) handleTurnEnd(ctx context.Context, f frames.Frame, dir processor.
 	if isEnd {
 		return b.PushFrame(ctx, f, dir)
 	}
-	b.setLLMResponding(false)
 	// Queued behind the audio contexts, so the end follows the response's audio
 	// and text. It goes out whether or not the response produced any speech.
 	return b.queueSerial(ctx, f, dir)
@@ -1185,13 +1224,9 @@ func (b *Base) setTurnContextID(id string) {
 // onTurnContextCompleted closes the turn out once its text has all been sent.
 // The audio for it may still be arriving: for a provider that streams on its own
 // receive loop the context is removed when the provider marks it final, and for
-// one that returns its audio inline the base closes it here.
+// one that returns its audio inline the base closes it here. A provider with
+// handling of its own (see TurnContextCompleter) runs it around the base's.
 func (b *Base) onTurnContextCompleted(ctx context.Context) {
-	id := b.turnContextID()
-	b.setTurnContextID("")
-	if id == "" {
-		return
-	}
 	if ctx.Err() != nil {
 		// Interrupted while the turn's last sentence was still being synthesized.
 		// The interruption tears the context down, and the words it was holding
@@ -1201,22 +1236,42 @@ func (b *Base) onTurnContextCompleted(ctx context.Context) {
 		// canceling only cancels the context, so the call that was in flight
 		// runs to its end and has to notice for itself. Closing the turn out here
 		// would speak what the interruption was meant to cut off.
+		b.setTurnContextID("")
 		return
 	}
-	if b.yieldingSync() && b.AudioContextAvailable(id) {
-		stopped := frames.NewTTSStoppedFrame()
-		stopped.ContextID = id
-		b.AppendToAudioContext(id, stopped)
+	c, ok := b.syn.(TurnContextCompleter)
+	if !ok {
+		b.completeTurnContext(ctx)
+		return
+	}
+	id := b.turnContextID()
+	b.callProvider(func() {
+		// The provider may be running off the loop, and the base's handling
+		// takes it back.
+		c.OnTurnContextCompleted(ctx, id, func() { b.onLoop(func() { b.completeTurnContext(ctx) }) })
+	})
+}
+
+// completeTurnContext is the base's handling of the end of a turn.
+func (b *Base) completeTurnContext(ctx context.Context) {
+	id := b.turnContextID()
+	// A provider that yields its audio inline has its context closed here, once
+	// all the turn's frames, its text frames included, are queued.
+	if id != "" && b.yieldingSync() && b.AudioContextAvailable(id) {
+		if b.pushStopFrames {
+			stopped := frames.NewTTSStoppedFrame()
+			stopped.ContextID = id
+			b.AppendToAudioContext(id, stopped)
+		}
 		b.RemoveAudioContext(id)
 	}
-	// Anything the provider is still holding is flushed before the context is
-	// closed, so a provider that waits to be told generates what it has.
-	if f, ok := b.syn.(AudioFlusher); ok && b.AudioContextAvailable(id) {
+	// Anything the provider is still holding is flushed so it closes the
+	// context, if text ever reached it. A turn interrupted before any text
+	// flowed has an id the provider never opened.
+	if f, ok := b.syn.(AudioFlusher); ok && id != "" && b.AudioContextAvailable(id) {
 		b.callProvider(func() { f.FlushAudio(ctx, id) })
 	}
-	if c, ok := b.syn.(TurnContextCompleter); ok {
-		b.callProvider(func() { c.OnTurnContextCompleted(ctx, id) })
-	}
+	b.setTurnContextID("")
 }
 
 // handleInterruption drops everything queued for playback. The audio is no
@@ -1225,7 +1280,6 @@ func (b *Base) onTurnContextCompleted(ctx context.Context) {
 func (b *Base) handleInterruption(ctx context.Context) {
 	b.setSentNonWhitespace(false)
 	b.reportStreamedUsage(ctx)
-	b.setLLMResponding(false)
 	if b.aggregator != nil {
 		b.aggregator.HandleInterruption()
 	}
@@ -1243,6 +1297,9 @@ func (b *Base) handleInterruption(ctx context.Context) {
 	// own, so frames held for them are released here.
 	b.holdFramesWhileAudioContextsOpen()
 	b.releaseFramesIfAudioContextsEnded()
+	if h, ok := b.syn.(InterruptionHandler); ok {
+		b.callProvider(func() { h.OnInterruption(ctx) })
+	}
 }
 
 // handleSpeak speaks fixed text immediately, bypassing sentence aggregation.
@@ -1257,48 +1314,43 @@ func (b *Base) handleInterruption(ctx context.Context) {
 // a tool call, a stall while something is fetched) stays out of the conversation
 // when the caller asked for that.
 func (b *Base) handleSpeak(ctx context.Context, fr *frames.TTSSpeakFrame, _ processor.Direction) error {
-	appendToContext := fr.AppendToContext
-	// With no model response driving this, nothing else will close the assistant
-	// turn the speech opens, so the service closes it once the words are out.
-	pushAssistantAggregation := appendToContext && !b.llmResponding()
-	// A fixed utterance is independent of any LLM turn, so it gets a context of
-	// its own that is opened and closed around it. Whether a turn was mid-flight
-	// is saved and put back, so speaking this does not look like the end of one.
-	saved := b.turnContextID()
-	// The utterance opens a context of its own, so its leading whitespace is its
-	// own to drop; whatever the interrupted turn had sent is put back after.
 	savedSentNonWhitespace := b.sentNonWhitespace()
 	b.setSentNonWhitespace(false)
-	// The turn's context is cleared first, so the utterance gets a fresh id
-	// rather than the one the turn around it is spoken on.
+	// The speak frame is independent: the turn's context is cleared for now, so
+	// createContextID generates a fresh id for this utterance.
+	saved := b.turnContextID()
 	b.setTurnContextID("")
 	speakContextID := b.createContextID()
-	// Recorded before the id becomes the turn's, so an interruption arriving
-	// while uninterruptible speech is being synthesized already finds it
-	// uninterruptible and leaves it in place.
+	b.setTurnContextID(speakContextID)
+	// Inside an LLM turn, the end of the turn commits the spoken text to the
+	// context. Outside one, the speak frame commits it once spoken.
 	interruptible := frames.Interruptible(fr)
 	b.setTTSContext(speakContextID, ttsContext{
-		appendToContext:          appendToContext,
-		pushAssistantAggregation: pushAssistantAggregation,
+		appendToContext:          fr.AppendToContext,
+		pushAssistantAggregation: fr.AppendToContext && saved == "",
 		interruptible:            interruptible,
 	})
-	b.setTurnContextID(speakContextID)
 	if c, ok := b.syn.(TurnContextCreator); ok {
 		b.callProvider(func() { c.OnTurnContextCreated(ctx, speakContextID) })
 	}
-	// A fixed utterance was never aggregated, so it stands as one sentence and
-	// the text is its own written form.
 	textType := fr.TextType
 	if textType == "" {
 		textType = frames.TextTypeSentence
 	}
-	spoken := ttstext.Aggregation{Text: fr.Text, Type: textType}
-	if err := b.pushSpeech(ctx, spoken, speakContextID, interruptible); err != nil {
-		return err
+	textFrame := frames.NewAggregatedTextFrame(fr.Text, textType)
+	textFrame.RawText = fr.Text
+	textFrame.SetInterruptible(interruptible)
+	if b.exprFormatter != nil && expressiveTextType(textType) {
+		// Text of its own, apart from any response it is spoken in the middle of.
+		b.exprFormatter.RestateDelivery()
+		b.speakExpression(ctx, textFrame, speakContextID, true)
+		b.exprFormatter.RestateDelivery()
+	} else {
+		b.handleAggregatedText(ctx, textFrame, speakContextID)
 	}
-	// Streaming tokens, the utterance is held as a pending sentence with no
-	// following token to confirm its boundary, so it is promoted here or it is
-	// never spoken into the context.
+	// Streaming tokens, the utterance is a self-contained sentence with no
+	// following token to confirm its boundary, so its pending sentence is
+	// promoted here or it is never spoken. A no-op otherwise.
 	b.pushSequencerFrames(ctx, b.sequencer.Finalize(b.turnContextID()), b.turnContextID())
 	b.onTurnContextCompleted(ctx)
 	if !b.AudioContextAvailable(speakContextID) {
@@ -1323,73 +1375,74 @@ func (b *Base) handleStart(ctx context.Context, f frames.Frame, dir processor.Di
 	return nil
 }
 
-// handleText folds a text frame's text into the aggregator. The frame itself is
-// not forwarded: what reaches the pipeline is the text the synthesizer actually
-// spoke, as TTSTextFrames timed to the audio, so the conversation records what
-// was said rather than what was generated. A consumer that wants the text as the
-// model produced it watches for it where the model pushes it.
-func (b *Base) handleText(ctx context.Context, tf *frames.TextFrame, _ frames.Frame, _ processor.Direction) error {
+// levelTrace is the level below debug that the most verbose logs go out at.
+const levelTrace = slog.LevelDebug - 4
+
+// handleText aggregates a text frame's text and speaks each aggregation. The
+// frame itself is not forwarded: what reaches the pipeline is the text the
+// synthesizer actually spoke, as TTSTextFrames timed to the audio, so the
+// conversation records what was said rather than what was generated.
+func (b *Base) handleText(ctx context.Context, tf *frames.TextFrame) {
 	// The model has started answering, which is when the wait for the first
 	// sentence starts. A transcription is a distinct type and does not land here.
 	b.StartTextAggregationMetrics()
-	return b.aggregate(ctx, tf.Text)
-}
-
-// handleAggregatedText speaks a unit that arrived already aggregated, in the
-// turn's context: it is skipped if its kind is not spoken, read for expression
-// tags if it is text the model writes in, and spoken otherwise.
-func (b *Base) handleAggregatedText(ctx context.Context, f frames.AnyAggregatedTextFrame) error {
-	a := f.AggregatedText()
-	agg := ttstext.Aggregation{Text: a.Text, Type: a.TextType, RawText: a.RawText}
-	return b.pushSourceTTSFrames(ctx, agg, a, "", frames.Interruptible(f), false)
-}
-
-// aggregate folds text into the aggregator and synthesizes every unit it
-// completes.
-func (b *Base) aggregate(ctx context.Context, text string) error {
-	if b.aggregator == nil {
-		return nil
-	}
-	for _, agg := range b.aggregator.Aggregate(text) {
+	for _, agg := range b.aggregator.Aggregate(tf.Text) {
 		if agg.Type != frames.TextTypeToken {
-			// The first sentence is complete, which is what the aggregation clock
-			// was waiting for. Later ones find it already stopped.
+			// Stop the aggregation metric on the first sentence only.
 			b.StopTextAggregationMetrics(ctx)
 		}
-		if err := b.pushTTSFrames(ctx, agg, "", true, false); err != nil {
-			return err
+		b.handleAggregatedText(ctx, b.aggregatedTextFrame(agg), "")
+	}
+}
+
+// aggregatedTextFrame builds the frame for an aggregation. Its raw text keeps a
+// pattern's delimiters, which are what the model actually wrote.
+func (b *Base) aggregatedTextFrame(agg ttstext.Aggregation) *frames.AggregatedTextFrame {
+	f := frames.NewAggregatedTextFrame(agg.Text, agg.Type)
+	f.RawText = agg.Original()
+	return f
+}
+
+// handleAggregatedText speaks aggregated text in contextID, or in the context
+// createContextID settles on when it is "", or pushes it on if its type is
+// skipped. A unit that arrived already aggregated, from an LLMText processor
+// say, is src itself.
+func (b *Base) handleAggregatedText(ctx context.Context, src *frames.AggregatedTextFrame, contextID string) {
+	if contextID == "" {
+		contextID = b.createContextID()
+	}
+	switch {
+	case b.skipsSynthesis(src.TextType):
+		b.pushSkippedText(ctx, src, contextID)
+	case b.exprFormatter != nil && expressiveTextType(src.TextType):
+		b.speakExpression(ctx, src, contextID, false)
+	default:
+		if text, ok := b.trimText(src.Text); ok {
+			b.speakText(ctx, src, text, contextID, nil, false)
 		}
 	}
-	return nil
 }
 
-// flush synthesizes text left buffered when a response ends without a boundary.
-func (b *Base) flush(ctx context.Context) error {
-	if b.aggregator == nil {
-		return nil
-	}
+// pushSkippedText pushes text that is not spoken, in order with the spoken text
+// around it.
+func (b *Base) pushSkippedText(ctx context.Context, f *frames.AggregatedTextFrame, contextID string) {
+	// Marked so whatever is downstream knows the TTS left it out.
+	skip := true
+	f.SkipTTS = &skip
+	// The sequencer returns the frame at once if no spoken slot precedes it, or
+	// holds it until it can flush it in order.
+	b.pushSequencerFrames(ctx, b.sequencer.RegisterSkipped(f, contextID, b.destinationName()), contextID)
+}
+
+// flush speaks the text left buffered when a response ends without a boundary.
+func (b *Base) flush(ctx context.Context) {
 	rest, ok := b.aggregator.Flush()
-	// The response is over. Stop the clock whether or not anything was left, for
-	// a response that never completed a sentence at all.
+	// Stop the aggregation metric (a no-op if already stopped on the first
+	// sentence), whether or not anything was left.
 	b.StopTextAggregationMetrics(ctx)
-	if !ok || strings.TrimSpace(rest.Text) == "" {
-		return nil
+	if ok {
+		b.handleAggregatedText(ctx, b.aggregatedTextFrame(rest), "")
 	}
-	return b.pushTTSFrames(ctx, rest, "", true, false)
-}
-
-// setLLMResponding records whether a model response is driving the speech.
-func (b *Base) setLLMResponding(v bool) {
-	b.audioCtxMu.Lock()
-	defer b.audioCtxMu.Unlock()
-	b.llmResponseStarted = v
-}
-
-// llmResponding reports whether a model response is driving the speech.
-func (b *Base) llmResponding() bool {
-	b.audioCtxMu.Lock()
-	defer b.audioCtxMu.Unlock()
-	return b.llmResponseStarted
 }
 
 // setYieldsSync records whether the provider yielded its audio.
@@ -1406,14 +1459,6 @@ func (b *Base) yieldingSync() bool {
 	return b.yieldsSync
 }
 
-// wordPath reports whether the driving provider reports word timings, in which
-// case the base emits playback-aligned TTSTextFrames for interruption-accurate
-// context.
-func (b *Base) wordPath() bool {
-	_, ok := b.syn.(WordTimestamps)
-	return ok
-}
-
 // PushFrame pushes a frame on, closing the assistant turn behind an utterance
 // the service said on its own.
 //
@@ -1424,6 +1469,15 @@ func (b *Base) wordPath() bool {
 // more than one place that builds one, the base's own and a provider's, and
 // every one of them passes through here.
 func (b *Base) PushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	err := b.pushFrame(ctx, f, dir)
+	if h, ok := b.syn.(FramePushHandler); ok {
+		b.callProvider(func() { h.OnPushFrame(ctx, f, dir) })
+	}
+	return err
+}
+
+// pushFrame is PushFrame before the provider is told of the frame.
+func (b *Base) pushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if b.websocket != nil {
 		b.websocket.trackPush(f)
 	}
@@ -1475,7 +1529,7 @@ func (b *Base) PushFrame(ctx context.Context, f frames.Frame, dir processor.Dire
 // baseline its first word will be timed from, so it rides the clock queue
 // too, just ahead of its first progress frame.
 func (b *Base) stampSegmentAnnouncement(f *frames.AggregatedTextFrame) {
-	if !f.WillBeSpoken || !b.wordPath() {
+	if !f.WillBeSpoken || b.pushTextFrames {
 		return
 	}
 	if _, has := f.PTS(); has {
@@ -1505,17 +1559,17 @@ func (b *Base) maybeCloseAssistantTurn(ctx context.Context, contextID string, in
 	return b.Base.PushFrame(ctx, push, processor.Downstream)
 }
 
-// trimIncomingWhitespace takes the whitespace off the front of a unit and
-// reports whether what is left is worth speaking at all.
+// trimText trims leading whitespace from text to synthesize, and reports false
+// when nothing is left to say.
 //
-// What comes off depends on how the text was grouped. Streaming tokens, the
-// whitespace opening a context attaches to nothing and goes, but once a token
-// carrying something has been sent, whitespace is kept as written: it is what
-// holds the words apart, and it shapes the prosody between them. Aggregating
-// sentences, only leading newlines come off, and a unit that is nothing but
-// whitespace is not worth speaking.
-func (b *Base) trimIncomingWhitespace(text string, streaming bool) (string, bool) {
-	if streaming {
+// The whitespace gating depends on the aggregation mode. Streaming tokens, all
+// leading whitespace is dropped at the start of a context, as nothing
+// substantive has been sent yet for it to attach to; once a token carrying
+// something has been sent, whitespace is sent as is, since it can influence the
+// prosody between tokens. Aggregating sentences, only leading newlines come off,
+// and text that is only whitespace is dropped.
+func (b *Base) trimText(text string) (string, bool) {
+	if b.isStreamingTokens() {
 		if !b.sentNonWhitespace() {
 			text = strings.TrimLeftFunc(text, unicode.IsSpace)
 		}
@@ -1525,149 +1579,45 @@ func (b *Base) trimIncomingWhitespace(text string, streaming bool) (string, bool
 	return text, strings.TrimSpace(text) != ""
 }
 
-// keepsFilteredText reports whether what the filters and transforms left is
-// still worth speaking, and records that this context has now carried
-// something. The same question is asked again after them because a filter or a
-// transform can strip a unit to nothing of its own, and that has to be treated
-// like text that arrived so: a lone space is not sent to the synthesizer.
-func (b *Base) keepsFilteredText(text string, streaming bool) bool {
-	if !streaming {
-		return strings.TrimSpace(text) != ""
+// transformForTTS turns text to speak into the text sent to the provider: the
+// transforms, then the last preparation the provider needs. They only affect
+// the text sent to the provider, for its own purposes (inserting tags for
+// spelling or emotion, say, or replacing an @ with "at"); the context keeps the
+// text as it arrived. It reports false when nothing is left to say or a
+// transform failed.
+func (b *Base) transformForTTS(ctx context.Context, text string, textType frames.TextType) (string, bool) {
+	transformed, ok := b.transformText(ctx, text, textType)
+	if !ok {
+		return "", false
 	}
-	if text == "" || (strings.TrimSpace(text) == "" && !b.sentNonWhitespace()) {
-		return false
+	// Mirrors the whitespace gate in trimText, so output that collapses to
+	// whitespace is handled the same way. Streaming tokens, whitespace is only
+	// sent once something else has been.
+	var hasText bool
+	if b.isStreamingTokens() {
+		hasText = strings.TrimSpace(transformed) != "" || (transformed != "" && b.sentNonWhitespace())
+		if hasText {
+			b.setSentNonWhitespace(true)
+		}
+	} else {
+		hasText = strings.TrimSpace(transformed) != ""
 	}
-	b.setSentNonWhitespace(true)
-	return true
-}
-
-// aggregatedFrame announces one unit of text, before the audio describing it
-// opens. A consumer that wants the text ahead of hearing it reads this: an RTVI
-// client starts its segment from it, and the progress frames that follow refer
-// back to it. It carries the text as written, before the filters, and does not
-// itself go into the conversation, which is built from what was actually spoken.
-func (b *Base) aggregatedFrame(
-	agg ttstext.Aggregation, contextID string,
-) *frames.AggregatedTextFrame {
-	f := frames.NewAggregatedTextFrame(agg.Text, agg.Type)
-	// The written form this unit was cut from. It differs from the text only
-	// when the unit came from a matched pattern, where the text is the content
-	// and the delimiters around it are what the model actually wrote.
-	f.RawText = agg.Original()
-	f.ContextID = contextID
-	return f
-}
-
-// sourceOrAggregatedFrame is the frame announcing a unit: src, the frame the
-// unit arrived as, when it has one, and a new frame otherwise.
-func (b *Base) sourceOrAggregatedFrame(
-	src *frames.AggregatedTextFrame, agg ttstext.Aggregation, contextID string,
-) *frames.AggregatedTextFrame {
-	if src == nil {
-		return b.aggregatedFrame(agg, contextID)
+	if !hasText {
+		return "", false
 	}
-	src.ContextID = contextID
-	return src
+	return b.prepareText(transformed), true
 }
 
 // prepareText applies the last shaping the provider needs before it is given
 // the text: a trailing space, for a provider that would otherwise read the
-// punctuation ending a sentence aloud. See TrailingSpaceRequirer.
+// punctuation ending a sentence aloud. See TrailingSpaceRequirer. It only makes
+// sense on sentence-sized inputs: streaming tokens, the text's own whitespace is
+// authoritative, and a space appended to every token would split words.
 func (b *Base) prepareText(text string) string {
 	if b.appendTrailingSpace && !b.isStreamingTokens() && !strings.HasSuffix(text, " ") {
 		return text + " "
 	}
 	return text
-}
-
-// pushTTSFrames synthesizes one piece of text on the turn's audio context,
-// opening the context if this is the turn's first sentence. original is the
-// pre-filter text; the configured filters produce the text sent to the provider.
-// interruptible says whether an interruption may discard this speech. What the
-// context carries (see ttsContext) is recorded for it the first time, unless a
-// TTSSpeakFrame recorded it already, and is stamped onto every frame emitted
-// from it.
-//
-// The audio does not go downstream from here. It is appended to the context and
-// pushed by the audio context task, so a provider whose audio arrives later on
-// its own receive loop and one that returns it inline reach the pipeline the
-// same way, in the order the audio was generated.
-//
-// contextID is the context to speak on, or "" for the one createContextID
-// settles on. A TTSSpeakFrame names the context it opened, so its settings
-// reach its speech even for a service that gives every unit a context of its
-// own.
-//
-// whole says the text stands on its own, apart from any response, as a
-// TTSSpeakFrame's does; it is only read with expressive conversation on.
-func (b *Base) pushTTSFrames(
-	ctx context.Context, agg ttstext.Aggregation, contextID string, interruptible, whole bool,
-) error {
-	return b.pushSourceTTSFrames(ctx, agg, nil, contextID, interruptible, whole)
-}
-
-// pushSourceTTSFrames is pushTTSFrames for a unit that arrived as a frame of
-// its own, src, which is announced as it is rather than as a new frame. src is
-// nil for a unit this service aggregated.
-func (b *Base) pushSourceTTSFrames(
-	ctx context.Context, agg ttstext.Aggregation, src *frames.AggregatedTextFrame,
-	contextID string, interruptible, whole bool,
-) error {
-	original := agg.Text
-	streaming := b.isStreamingTokens()
-
-	// The id is settled first, before anything can drop this unit, because
-	// reading it is also what keeps an open context from timing out while the
-	// turn is still being generated.
-	if contextID == "" {
-		contextID = b.createContextID()
-	}
-
-	// A unit grouped a way that is not spoken goes straight on downstream, held
-	// by the sequencer until whatever was spoken before it has been said, so it
-	// lands in the order it was written rather than ahead of the audio it
-	// follows.
-	if b.skipsSynthesis(agg.Type) {
-		skipped := b.sourceOrAggregatedFrame(src, agg, contextID)
-		// Marked so whatever is downstream knows the service left it out.
-		skip := true
-		skipped.SkipTTS = &skip
-		b.pushSequencerFrames(ctx, b.sequencer.RegisterSkipped(skipped, contextID, b.destinationName()), contextID)
-		return nil
-	}
-
-	// With expressive conversation on, the text an LLM writes its replies in is
-	// read for expression tags. Other text, such as a pattern's match, is spoken
-	// as it is.
-	if b.exprFormatter != nil && expressiveTextType(agg.Type) {
-		defer b.timeProcessing(ctx, streaming)()
-		return b.speakExpression(ctx, agg, contextID, interruptible, whole)
-	}
-
-	// Text with nothing to say is dropped before it is timed, so it reports no
-	// processing time.
-	text, worthSpeaking := b.trimIncomingWhitespace(original, streaming)
-	if !worthSpeaking {
-		return nil
-	}
-	defer b.timeProcessing(ctx, streaming)()
-	// Streaming tokens, the reply's usage is reported once, when it ends, on
-	// the text it was given to speak.
-	if streaming {
-		b.streamed.add(text)
-	}
-
-	// Reshaped for the provider before anything is announced. A transform that
-	// fails, or that leaves nothing but whitespace, abandons the unit here,
-	// before it is announced or any audio is opened for it, so the turn carries
-	// on with this much unspoken rather than waiting on audio that is never
-	// coming.
-	prepared, ok := b.transformUnit(ctx, text, agg.Type)
-	if !ok {
-		return nil
-	}
-	return b.speakSourceText(ctx, agg, src, contextID, spokenText{text: text, raw: writtenText(agg)},
-		prepared, interruptible)
 }
 
 // reportsProcessingMetrics reports whether the provider's processing time means
@@ -1685,144 +1635,179 @@ func (b *Base) reportsProcessingMetrics() bool {
 	return !handsOff
 }
 
-// timeProcessing starts timing a unit's processing, for a provider whose RunTTS
-// synthesizes before it returns, and returns what stops it. A token is the
-// wrong unit to report one against: that would be a metric per token, for work
-// that spans a sentence. The stop is unconditional and reports nothing when no
-// measurement is running, an interruption having already reported it.
-func (b *Base) timeProcessing(ctx context.Context, streaming bool) func() {
-	if !streaming && b.reportsProcessingMetrics() {
+// speakText transforms and synthesizes text, timing it as processing. src is
+// the unit's frame and text its trimmed text.
+//
+// With expressive conversation on, formatted is set and segments are the
+// unit's words and tags, possibly none, and the request is built from them: the
+// words transformed, and the tags formatted in the provider's markup.
+func (b *Base) speakText(
+	ctx context.Context, src *frames.AggregatedTextFrame, text, contextID string,
+	segments []formatter.Segment, formatted bool,
+) {
+	streaming := b.isStreamingTokens()
+	// Streaming tokens, the reply's text is gathered for one log and one usage
+	// report when it ends.
+	if streaming {
+		b.streamed.add(text)
+	}
+	// Two things disqualify the measurement. A service that hands text off for
+	// synthesis elsewhere would time only the handoff, and a token is the wrong
+	// unit to report a processing time against: one metric per token, for work
+	// that spans a sentence. TTFB and TTFA carry the timing that matters in both
+	// cases.
+	if b.reportsProcessingMetrics() && !streaming {
 		b.StartProcessingMetrics(time.Time{})
 	}
-	return func() { b.StopProcessingMetrics(ctx, time.Time{}) }
-}
 
-// transformUnit turns text to speak into the text sent to the provider: the
-// filters, then the transforms, then the last shaping the provider needs. It
-// reports false when nothing is left to say or a transform failed.
-func (b *Base) transformUnit(ctx context.Context, text string, by frames.TextType) (string, bool) {
-	transformed, ok := b.transformText(ctx, text, by)
-	if !ok || !b.keepsFilteredText(transformed, b.isStreamingTokens()) {
-		return "", false
+	var prepared string
+	var spans []formatter.ExpressionSpan
+	formatted = formatted && b.exprFormatter != nil
+	if formatted {
+		request := b.exprFormatter.Format(segments, src.TextType,
+			func(words string, by frames.TextType) (string, bool) { return b.transformForTTS(ctx, words, by) },
+			b.trimText)
+		prepared, spans = request.Text, request.Spans
+		b.setExpressionSettings(request.Settings)
+		// The formatter trims a sentence's request, so a provider that needs its
+		// inputs to end in a space gets it back here.
+		if prepared != "" {
+			prepared = b.prepareText(prepared)
+		}
+	} else {
+		prepared, _ = b.transformForTTS(ctx, text, src.TextType)
 	}
-	// The last shaping before the provider sees the text. Everything measured
-	// against the synthesis counts it, because it is what was synthesized.
-	return b.prepareText(transformed), true
-}
-
-// speakText announces a unit, opens its context if it is the turn's first, and
-// asks the provider to speak prepared, the text as the provider is sent it.
-// said is the unit's text as it is reported spoken.
-func (b *Base) speakText(
-	ctx context.Context, agg ttstext.Aggregation, contextID string, said spokenText, prepared string,
-	interruptible bool,
-) error {
-	return b.speakSourceText(ctx, agg, nil, contextID, said, prepared, interruptible)
-}
-
-// speakSourceText is speakText announcing src, the frame the unit arrived as,
-// when it has one.
-func (b *Base) speakSourceText(
-	ctx context.Context, agg ttstext.Aggregation, src *frames.AggregatedTextFrame, contextID string,
-	said spokenText, prepared string, interruptible bool,
-) error {
-	aggregated := b.sourceOrAggregatedFrame(src, agg, contextID)
-	aggregated.WillBeSpoken = true
-	// It is going to be spoken, so it does not go into the conversation here: the
-	// text that lands there is what was actually said, which an interruption can
-	// cut short. A unit that is never spoken is the other case, and keeps the
-	// default, since nothing later will put it there.
-	aggregated.AppendToContext = false
-	if !interruptible {
-		// Queued for serialization before its context exists, so it carries the
-		// mark itself to survive an interruption.
-		aggregated.SetInterruptible(false)
-	}
-
-	opening := !b.AudioContextAvailable(contextID)
-	// In token mode the unit is a single token, not what a listener cares about:
-	// the sequencer gathers the tokens into a sentence and announces that, so
-	// announcing the unit too would be a second announcement (for a
-	// TTSSpeakFrame, an exact duplicate).
 	switch {
-	case b.isStreamingTokens():
-	case opening:
-		// Serialized so it lands immediately before the start of the context it
-		// describes, rather than racing ahead of audio still draining from the
-		// turn before.
-		_ = b.queueSerial(ctx, aggregated, processor.Downstream)
-	default:
-		b.AppendToAudioContext(contextID, aggregated)
+	case prepared != "":
+		// A TTSSpeakFrame sets up its context before its text gets here.
+		tc := b.ttsContextOrDefault(contextID, ttsContext{appendToContext: true, interruptible: frames.Interruptible(src)})
+		if formatted {
+			b.spokenExpression(contextID).Add(src.RawText, spans)
+		}
+		b.announceText(ctx, src, contextID)
+		// Announced before the provider is asked, with the text exactly as it
+		// will be sent, filters and transforms included.
+		b.Events().Call(ctx, EventTTSRequest, b, Request{ContextID: contextID, Text: prepared})
+		b.startAudioContext(contextID)
+		b.registerSpokenText(ctx, src, prepared, contextID)
+		b.synthesizeText(ctx, prepared, contextID)
+		if ctx.Err() != nil {
+			// Interrupted while the provider was synthesizing. The interruption
+			// dropped the context, and the text it was going to report stays
+			// unspoken.
+			return
+		}
+		b.pushSpokenText(ctx, src, text, contextID, tc.appendToContext)
+	case formatted && strings.TrimSpace(src.RawText) != "":
+		// A unit with nothing to say, such as a tag alone, still reaches the
+		// context as the LLM wrote it, in order with the text around it.
+		tc := b.ttsContextOrDefault(contextID, ttsContext{appendToContext: true, interruptible: frames.Interruptible(src)})
+		b.registerSpokenText(ctx, src, "", contextID)
+		b.pushSpokenText(ctx, src, "", contextID, tc.appendToContext)
 	}
-
-	// Recorded before the context opens, so the audio context task has the answers in
-	// hand by the time the first frame of the context reaches it.
-	tc := b.ttsContextOrDefault(contextID, ttsContext{appendToContext: true, interruptible: interruptible})
-	appendToContext := tc.appendToContext
-
-	if opening {
-		b.CreateAudioContext(contextID)
-		// Only a context the service opens itself starts the wait for its first
-		// audio. One opened again for audio arriving late leaves the wait where
-		// it started.
-		b.StartTTFBMetrics(time.Time{})
-		started := frames.NewTTSStartedFrame()
-		started.ContextID = contextID
-		b.AppendToAudioContext(contextID, started)
-	}
-	c := b.audioContextFor(contextID)
-	if c == nil {
-		return nil
-	}
-	// Announced before the provider is asked, with the text exactly as it will
-	// be sent. It is the last point at which what the bot is about to say can be
-	// seen in the form the synthesizer receives it, filters and transforms
-	// included, which is what a caller logging or auditing speech wants.
-	b.Events().Call(ctx, EventTTSRequest, b, Request{ContextID: contextID, Text: prepared})
-	c.addText(prepared)
-	b.pushSequencerFrames(ctx, b.sequencer.RegisterSpoken(
-		aggregated, contextID, prepared, appendToContext, b.wordPath(), false, b.TextAggregationLanguage()),
-		contextID)
-	return b.runTTS(ctx, c, contextID, prepared, aggregated, said, appendToContext)
+	b.StopProcessingMetrics(ctx, time.Time{})
 }
 
-// runTTS asks the provider to speak one unit of text and routes what it yields
-// to the synthesis context. A provider whose audio arrives later on its own
-// receive loop yields nothing here and appends it itself. aggregated is the
-// frame announcing the unit, which the spoken text is reported as part of.
-func (b *Base) runTTS(
-	ctx context.Context, c *audioContext, contextID, prepared string,
-	aggregated *frames.AggregatedTextFrame, said spokenText, appendToContext bool,
-) error {
-	// Every frame the provider yields is routed to its context, so audio and
-	// anything else it reports stay in the order it produced them.
-	//
+// announceText marks text as about to be spoken and pushes it ahead of its
+// audio, for a consumer that wants to know the text before it is spoken: an
+// RTVI client starts its segment from it. It does not go into the conversation
+// here; the text that lands there is what was actually spoken, which an
+// interruption can cut short.
+func (b *Base) announceText(ctx context.Context, src *frames.AggregatedTextFrame, contextID string) {
+	src.AppendToContext = false
+	src.ContextID = contextID
+	src.WillBeSpoken = true
+	// Streaming tokens, src is a single token, not the unit a listener cares
+	// about: the sequencer regroups the tokens into a sentence and announces
+	// that. Announcing src too would be a second announcement (for a
+	// TTSSpeakFrame, an exact duplicate). Otherwise it is queued behind the
+	// audio contexts, so it lands immediately before the TTSStartedFrame of the
+	// context it describes, or into that context if it is open.
+	if b.isStreamingTokens() {
+		return
+	}
+	if b.AudioContextAvailable(contextID) {
+		b.AppendToAudioContext(contextID, src)
+	} else {
+		_ = b.queueSerial(ctx, src, processor.Downstream)
+	}
+}
+
+// startAudioContext opens an audio context with a TTSStartedFrame, for a
+// provider that leaves it to the base. See WithPushStartFrame.
+func (b *Base) startAudioContext(contextID string) {
+	if !b.pushStartFrame || b.AudioContextAvailable(contextID) {
+		return
+	}
+	b.CreateAudioContext(contextID)
+	b.StartTTFBMetrics(time.Time{})
+	// The started frame's AppendToContext is stamped where every started frame
+	// passes, the base's and a provider's alike, as the context plays.
+	started := frames.NewTTSStartedFrame()
+	started.ContextID = contextID
+	b.AppendToAudioContext(contextID, started)
+}
+
+// registerSpokenText gives the text a slot in the sequencer, which orders it
+// with skipped text. The slot releases any skipped frames queued behind it once
+// it completes: word timings complete it for a provider that reports them, and
+// pushSpokenText does for one that does not. Streaming tokens, the sequencer
+// gathers this call's text into a pending sentence and only opens a slot once a
+// sentence boundary is found.
+func (b *Base) registerSpokenText(ctx context.Context, src *frames.AggregatedTextFrame, text, contextID string) {
+	tc := b.ttsContextOrDefault(contextID, ttsContext{appendToContext: true, interruptible: frames.Interruptible(src)})
+	b.pushSequencerFrames(ctx, b.sequencer.RegisterSpoken(
+		src, contextID, text, tc.appendToContext, !b.pushTextFrames, false, b.TextAggregationLanguage()),
+		contextID)
+}
+
+// synthesizeText has the provider speak text, unless the service is no longer
+// usable.
+func (b *Base) synthesizeText(ctx context.Context, text, contextID string) {
+	// Streaming tokens, each call is logged at trace level; the reply's text is
+	// logged at debug level when it ends.
+	if b.isStreamingTokens() {
+		slog.Log(ctx, levelTrace, fmt.Sprintf("%s: Generating TTS [%s]", b.Name(), text))
+	} else {
+		slog.DebugContext(ctx, fmt.Sprintf("%s: Generating TTS [%s]", b.Name(), text))
+	}
+	// A service that can no longer work cannot synthesize anything, and one that
+	// connects on demand would attempt a handshake per request. The bookkeeping
+	// around this still runs, so the turn completes with no audio rather than
+	// stalling.
+	if !b.Usable() {
+		// The text that goes unspoken is named: silence from the bot is
+		// otherwise hard to trace back to the service that caused it.
+		slog.WarnContext(ctx, fmt.Sprintf("%s: service is no longer usable, not speaking [%s]", b.Name(), text))
+		return
+	}
+	b.ttsProcessGenerator(ctx, contextID, text)
+}
+
+// ttsProcessGenerator runs the provider for text and routes every frame it
+// yields to the audio context contextID, so audio and anything else it reports
+// stay in the order it produced them. A provider whose audio arrives later on
+// its own receive loop yields none and appends it itself: it is the one that
+// ends its contexts. One that yields its audio here leaves its context to
+// onTurnContextCompleted, which closes it once the turn's remaining frames are
+// queued.
+func (b *Base) ttsProcessGenerator(ctx context.Context, contextID, text string) {
 	// A provider run off the loop (see callProvider) hands back what it yields
 	// and the words it times from there, so they take the loop to be appended.
-	yielded := false
+	yielding := false
 	appendYielded := func(f frames.Frame) {
 		b.onLoop(func() {
-			if _, audio := f.(*frames.TTSAudioRawFrame); audio {
-				yielded = true
-			}
 			b.AppendToAudioContext(contextID, f)
+			if _, audio := f.(*frames.TTSAudioRawFrame); audio {
+				yielding = true
+			}
 		})
 	}
 	var err error
 	b.setSynthesizing(contextID, true)
-	usable := b.Usable()
-	if !usable {
-		// A service that can no longer work cannot synthesize anything, and one
-		// that connects on demand would attempt a handshake per request. The
-		// bookkeeping around this still runs, so the turn completes with no audio
-		// rather than stalling. The text that goes unspoken is named: silence
-		// from the bot is otherwise hard to trace back to the service that caused
-		// it.
-		slog.WarnContext(ctx, "service is no longer usable, not speaking",
-			"service", b.Name(), "text", prepared)
-	} else if wt, ok := b.syn.(WordTimestamps); ok {
+	if wt, ok := b.syn.(WordTimestamps); ok {
 		b.callProvider(func() {
-			err = wt.RunTTSTimed(withUsageReporter(ctx, b), prepared, contextID,
+			err = wt.RunTTSTimed(withUsageReporter(ctx, b), text, contextID,
 				func(f frames.Frame) error {
 					appendYielded(f)
 					return nil
@@ -1834,7 +1819,7 @@ func (b *Base) runTTS(
 		})
 	} else {
 		b.callProvider(func() {
-			err = b.syn.RunTTS(withUsageReporter(ctx, b), prepared, contextID, func(f frames.Frame) error {
+			err = b.syn.RunTTS(withUsageReporter(ctx, b), text, contextID, func(f frames.Frame) error {
 				appendYielded(f)
 				return nil
 			})
@@ -1843,18 +1828,19 @@ func (b *Base) runTTS(
 	b.setSynthesizing(contextID, false)
 	// The context's idle timeout starts once its request ends.
 	b.refreshAudioContext(contextID)
-	if err != nil && ctx.Err() == nil {
-		c.span.RecordError(err)
+	if ctx.Err() != nil {
+		return
+	}
+	if c := b.audioContextFor(contextID); c != nil {
+		c.addText(text)
+		if err != nil {
+			c.span.RecordError(err)
+		}
+	}
+	if err != nil {
 		b.PushError(ctx, "tts synthesis failed", err)
 	}
-	// Whether the provider answered here decides who closes the context: one that
-	// yielded its audio is finished, one that did not is still delivering. A
-	// service that can no longer work was never asked, so nothing is coming and
-	// the base closes the context itself rather than leaving the turn open on
-	// audio that will never arrive.
-	b.setYieldsSync(yielded || !usable)
-	b.pushSpokenText(ctx, aggregated, said, contextID, appendToContext)
-	return nil
+	b.setYieldsSync(yielding)
 }
 
 // setSynthesizing records whether a provider request is running for the
@@ -1881,51 +1867,28 @@ func (b *Base) isSynthesizing(contextID string) bool {
 	return ok
 }
 
-// spokenText is a unit's text as it is reported spoken: its words, and the text
-// the LLM wrote, when that differs, such as a pattern's match with its
-// delimiters or a unit with expression tags in it.
-type spokenText struct {
-	text string
-	raw  string
-}
-
-// writtenText is a unit's text as the LLM wrote it: a pattern's match with its
-// delimiters, and any other unit's text as it is.
-func writtenText(agg ttstext.Aggregation) string {
-	if agg.Type == frames.TextTypeSentence || agg.Type == frames.TextTypeToken {
-		return agg.Text
-	}
-	return agg.Original()
-}
-
 // pushSpokenText queues the spoken text behind its audio, for a provider
-// without word timings.
-//
-// With no word timings there is nothing to place the text against, so the
-// whole unit goes in as one, carrying the text as written rather than what the
-// filters made of it: the frame carries the text as the LLM wrote it, which the
-// conversation records, as it does for a provider with word timings.
-//
-// This is the only thing that puts the turn into the conversation: the text
-// the model produced is consumed here and never forwarded, and without word
-// timings no per-word frames are produced either. It cannot depend on the
-// provider having answered inline. One that delivers its audio later on its own
-// receive loop yields nothing here, and gating on that left every one of its
-// turns out of the context entirely.
+// without word timestamps (see WithPushTextFrames). A provider with them has
+// its TTSTextFrames pushed as each word is spoken. Without them, the whole text
+// goes in once the provider has been asked to speak it, as the text arrived
+// rather than what the transforms made of it, so an interruption keeps it out of
+// the conversation and what does go in carries no provider tags. It carries the
+// text as the LLM wrote it, which the context records, as it does for a provider
+// with word timings.
 //
 // Streaming tokens, the sequencer does this instead as it promotes each
-// sentence, since one token is not the unit the conversation should record.
+// sentence: a call here is a single token, not the unit the frame should carry.
 func (b *Base) pushSpokenText(
-	ctx context.Context, src *frames.AggregatedTextFrame, said spokenText, contextID string, appendToContext bool,
+	ctx context.Context, src *frames.AggregatedTextFrame, text, contextID string, appendToContext bool,
 ) {
-	if b.wordPath() || b.isStreamingTokens() {
+	if !b.pushTextFrames || b.isStreamingTokens() {
 		return
 	}
-	f := frames.NewTTSTextFrame(said.text, src.TextType)
-	f.RawText = said.raw
+	f := frames.NewTTSTextFrame(text, src.TextType)
+	f.RawText = src.RawText
 	f.SegmentID = src.ID()
-	f.ContextID = contextID
 	f.WillBeSpoken = true
+	f.ContextID = contextID
 	f.AppendToContext = appendToContext
 	// Appended to the audio context, so it keeps its place. A unit that is only
 	// tags may come before anything is spoken, with no audio context.

@@ -24,6 +24,7 @@ import (
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -618,6 +619,14 @@ func (c *realtimeConnector) Connect(ctx context.Context, sampleRate int) (stt.St
 	return s, nil
 }
 
+// DisconnectWebsocket fires service.EventDisconnected at the end of every
+// disconnect, implementing stt.WebsocketDisconnecter.
+func (c *realtimeConnector) DisconnectWebsocket(ctx context.Context) {
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventDisconnected, c.svc.Self())
+	}
+}
+
 // pushError reports a problem on the pipeline under category, Unset leaving
 // it to the shared classification.
 func (c *realtimeConnector) pushError(ctx context.Context, msg string, err error, category errclass.Category) {
@@ -814,6 +823,9 @@ func (s *realtimeStream) Recv() ([]stt.Result, error) {
 			return nil, s.ended(err)
 		}
 		s.confirmed = true
+		if s.c.svc != nil {
+			s.c.svc.Events().Call(s.ctx, service.EventConnected, s.c.svc.Self())
+		}
 	}
 	if len(s.pending) > 0 {
 		res := s.pending

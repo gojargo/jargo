@@ -105,7 +105,7 @@ func wordsFor(rate int) []timedWord {
 // the spoken words, and returns after the task stops.
 func runConversation(t *testing.T, convo *frames.LLMContext, syn tts.Synthesizer, interrupt bool) {
 	t.Helper()
-	base := tts.New("FakeTTS", syn)
+	base := newTestTTS("FakeTTS", syn)
 	base.SetTextTransformers(currencyTransform())
 	pair := aggregators.New(convo)
 
@@ -215,7 +215,7 @@ func (s *plainSynth) RunTTS(_ context.Context, _, _ string, yield func(f frames.
 func TestNoTimestampsRecordsFullLLMText(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		convo := frames.NewLLMContext("system")
-		base := tts.New("PlainTTS", &plainSynth{rate: 24000, chunk: []byte{1, 2, 3, 4}})
+		base := newTestTTS("PlainTTS", &plainSynth{rate: 24000, chunk: []byte{1, 2, 3, 4}})
 		pair := aggregators.New(convo)
 
 		task := pipeline.NewWorker(pipeline.New(base, pair.Assistant()), pipeline.WorkerConfig{})
@@ -247,7 +247,7 @@ func TestNoTimestampsRecordsFullLLMText(t *testing.T) {
 func TestWordTimestampsCarryPresentationTimestamps(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &fakeTimedSynth{rate: 24000, words: wordsFor(24000)}
-		base := tts.New("FakeTTS", syn)
+		base := newTestTTS("FakeTTS", syn)
 		base.SetTextTransformers(currencyTransform())
 
 		var mu sync.Mutex
@@ -346,7 +346,7 @@ func (s *asyncSynth) RunTTS(_ context.Context, _, contextID string, _ func(f fra
 func TestNoTimestampsRecordsTurnWhenAudioArrivesLater(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		convo := frames.NewLLMContext("system")
-		base := tts.New("AsyncTTS", &asyncSynth{rate: 24000})
+		base := newTestTTS("AsyncTTS", &asyncSynth{rate: 24000})
 		pair := aggregators.New(convo)
 
 		task := pipeline.NewWorker(pipeline.New(base, pair.Assistant()), pipeline.WorkerConfig{})
@@ -398,7 +398,7 @@ func TestSpeakFrameHonoursAppendToContext(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				convo := frames.NewLLMContext("system")
-				base := tts.New("FixedTTS", tc.syn)
+				base := newTestTTS("FixedTTS", tc.syn)
 				pair := aggregators.New(convo)
 
 				task := pipeline.NewWorker(pipeline.New(base, pair.Assistant()), pipeline.WorkerConfig{})
@@ -444,7 +444,7 @@ func TestSpeakFrameEntersTheContextOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				convo := frames.NewLLMContext("system")
-				base := tts.New("FixedTTS", tc.syn)
+				base := newTestTTS("FixedTTS", tc.syn)
 				pair := aggregators.New(convo)
 
 				task := pipeline.NewWorker(pipeline.New(base, pair.Assistant()), pipeline.WorkerConfig{})
@@ -499,7 +499,7 @@ func TestSpeakFrameClosesTheAssistantTurnItOpened(t *testing.T) {
 					{text: "One", offset: 0, pcm: make([]byte, 4800)},
 					{text: "moment.", offset: 0.1, pcm: make([]byte, 4800)},
 				}}
-				base := tts.New("FixedTTS", synth)
+				base := newTestTTS("FixedTTS", synth)
 				task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
 					ReachedDownstreamFilter: pipeline.AnyFrame,
 				})
@@ -561,7 +561,7 @@ func TestResponseEndFollowsTheWordsItEnds(t *testing.T) {
 			{text: "Hello", offset: 0, pcm: make([]byte, 4800)},
 			{text: "there.", offset: 0.1, pcm: make([]byte, 4800)},
 		}}
-		base := tts.New("TimedTTS", synth)
+		base := newTestTTS("TimedTTS", synth)
 		task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
@@ -621,7 +621,7 @@ func runResponseEnds(t *testing.T, send []frames.Frame) []*frames.LLMFullRespons
 	synth := &fakeTimedSynth{rate: 24000, words: []timedWord{
 		{text: "Hi.", offset: 0, pcm: make([]byte, 4800)},
 	}}
-	base := tts.New("TimedTTS", synth)
+	base := newTestTTS("TimedTTS", synth)
 	task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})
@@ -705,7 +705,7 @@ func TestPushAggregationTimedAfterTheLastWord(t *testing.T) {
 			{text: "hello", offset: 0, pcm: make([]byte, 4800)},
 			{text: "world", offset: 0.2, pcm: make([]byte, 4800)},
 		}}
-		base := tts.New("TimedTTS", synth)
+		base := newTestTTS("TimedTTS", synth)
 		task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
@@ -761,7 +761,7 @@ func TestPushAggregationUntimedWithoutWordTimestamps(t *testing.T) {
 		var mu sync.Mutex
 		var timed []bool
 
-		base := tts.New("PlainTTS", &plainSynth{rate: 24000, chunk: []byte{1, 2, 3, 4}})
+		base := newTestTTS("PlainTTS", &plainSynth{rate: 24000, chunk: []byte{1, 2, 3, 4}})
 		task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
@@ -798,50 +798,87 @@ func TestPushAggregationUntimedWithoutWordTimestamps(t *testing.T) {
 	})
 }
 
-// The started frame is what tells the aggregator whether this speech opens an
-// assistant turn, so it has to carry the caller's answer either way round.
-func TestStartedFrameCarriesAppendToContext(t *testing.T) {
-	for _, appendToContext := range []bool{true, false} {
-		t.Run(map[bool]string{true: "recorded", false: "not recorded"}[appendToContext], func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				var mu sync.Mutex
-				var got []bool
-				base := tts.New("PlainTTS", &plainSynth{rate: 24000, chunk: []byte{1, 2, 3, 4}})
-				task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
-					ReachedDownstreamFilter: pipeline.AnyFrame,
-				})
-				event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
-					if fr, ok := f.(*frames.TTSStartedFrame); ok {
-						mu.Lock()
-						got = append(got, fr.AppendToContext)
-						mu.Unlock()
-					}
-				})
-				runDone := make(chan error, 1)
-				go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+// selfStartSynth opens its own audio context, with its started frame, the way
+// a websocket provider does, rather than leaving it to the base.
+type selfStartSynth struct{ host tts.AudioContextHost }
 
-				speak := frames.NewTTSSpeakFrame("hello world")
-				speak.AppendToContext = appendToContext
-				task.QueueFrame(speak)
-				time.Sleep(400 * time.Millisecond)
-				task.StopWhenDone()
-				select {
-				case <-runDone:
-				case <-time.After(3 * time.Second):
-					t.Fatal("task did not finish")
-				}
+func (s *selfStartSynth) SampleRate() int { return 24000 }
 
-				mu.Lock()
-				defer mu.Unlock()
-				if len(got) != 1 {
-					t.Fatalf("%d started frames reached the pipeline, want one", len(got))
-				}
-				if got[0] != appendToContext {
-					t.Fatalf("the started frame says append=%v, want %v", got[0], appendToContext)
-				}
-			})
-		})
+func (s *selfStartSynth) SetAudioContextHost(h tts.AudioContextHost) { s.host = h }
+
+func (s *selfStartSynth) RunTTS(_ context.Context, _, contextID string, yield func(f frames.Frame) error) error {
+	if !s.host.AudioContextAvailable(contextID) {
+		s.host.CreateAudioContext(contextID)
+		started := frames.NewTTSStartedFrame()
+		started.ContextID = contextID
+		if err := yield(started); err != nil {
+			return err
+		}
 	}
+	return ttsstream.PCMYielder(yield, s.SampleRate())([]byte{1, 2, 3, 4})
+}
+
+// The started frame is what tells the aggregator whether this speech opens an
+// assistant turn, so it has to carry the caller's answer either way round,
+// whether the base pushed it or the provider did.
+func TestStartedFrameCarriesAppendToContext(t *testing.T) {
+	services := map[string]func() *tts.Base{
+		"base class start frame": func() *tts.Base {
+			return newTestTTS("PlainTTS", &plainSynth{rate: 24000, chunk: []byte{1, 2, 3, 4}})
+		},
+		"self yielded start frame": func() *tts.Base {
+			return tts.New("SelfStartTTS", &selfStartSynth{},
+				tts.WithPushStopFrames(true), tts.WithPushTextFrames(false))
+		},
+	}
+	for name, service := range services {
+		for _, appendToContext := range []bool{true, false} {
+			t.Run(name+"/"+map[bool]string{true: "recorded", false: "not recorded"}[appendToContext], func(t *testing.T) {
+				startedFrameCarriesAppendToContext(t, service, appendToContext)
+			})
+		}
+	}
+}
+
+func startedFrameCarriesAppendToContext(t *testing.T, service func() *tts.Base, appendToContext bool) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		base := service()
+		var mu sync.Mutex
+		var got []bool
+		task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
+			ReachedDownstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+			if fr, ok := f.(*frames.TTSStartedFrame); ok {
+				mu.Lock()
+				got = append(got, fr.AppendToContext)
+				mu.Unlock()
+			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+		speak := frames.NewTTSSpeakFrame("hello world")
+		speak.AppendToContext = appendToContext
+		task.QueueFrame(speak)
+		time.Sleep(400 * time.Millisecond)
+		task.StopWhenDone()
+		select {
+		case <-runDone:
+		case <-time.After(3 * time.Second):
+			t.Fatal("task did not finish")
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(got) != 1 {
+			t.Fatalf("%d started frames reached the pipeline, want one", len(got))
+		}
+		if got[0] != appendToContext {
+			t.Fatalf("the started frame says append=%v, want %v", got[0], appendToContext)
+		}
+	})
 }
 
 // A language written without spaces between words, Chinese or Japanese, has its
@@ -861,7 +898,7 @@ func TestWordsCarryingTheirOwnSpacingAssembleWithNone(t *testing.T) {
 			{text: "こんにちは、私はあなたのお手伝いをする", offset: 0, pcm: chunk},
 			{text: "AIアシスタントです。", offset: 0.1, pcm: chunk},
 		}}
-		base := tts.New("CJKTTS", synth)
+		base := newTestTTS("CJKTTS", synth)
 		task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
@@ -960,7 +997,7 @@ func testSpeakFrameAfterAResponse(t *testing.T, synth tts.Synthesizer) {
 	t.Helper()
 	var mu sync.Mutex
 	var order []string
-	base := tts.New("SpeakTTS", synth)
+	base := newTestTTS("SpeakTTS", synth)
 	task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})

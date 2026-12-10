@@ -378,6 +378,10 @@ func (t *sttTranscriber) loadModel(ctx context.Context) (transcriber, error) {
 	return tr, nil
 }
 
+// WantsWAVSegments receives segments as raw 16-bit PCM, which the model reads
+// directly, implementing stt.WAVSegmentWanter.
+func (t *sttTranscriber) WantsWAVSegments() bool { return false }
+
 // Transcribe transcribes a segment.
 func (t *sttTranscriber) Transcribe(ctx context.Context, audio []byte, sampleRate int) (string, error) {
 	text, _, err := t.TranscribeLanguage(ctx, audio, sampleRate)

@@ -21,10 +21,10 @@ import (
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/tasks"
-	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
 )
 
@@ -121,11 +121,11 @@ type TTSConfig struct {
 	// SampleRate is the PCM rate requested and emitted downstream; 0 uses the
 	// pipeline's output rate.
 	SampleRate int
-	// TextAggregation is how streamed text is grouped before synthesis:
-	// frames.TextTypeSentence (the zero value) sends each sentence as its own
-	// request, frames.TextTypeToken streams the turn's text as it is generated
-	// and flushes it when the turn ends.
-	TextAggregation frames.TextType
+	// TextAggregationMode is how incoming text is aggregated before synthesis:
+	// tts.TextAggregationModeSentence (the default) sends each sentence as its
+	// own request, tts.TextAggregationModeToken streams the turn's text as it is
+	// generated and flushes it when the turn ends.
+	TextAggregationMode tts.TextAggregationMode
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
@@ -142,9 +142,6 @@ func (c TTSConfig) withDefaults() TTSConfig {
 	if c.VoiceID == "" {
 		c.VoiceID = defaultTTSVoiceID
 	}
-	if c.TextAggregation == "" {
-		c.TextAggregation = frames.TextTypeSentence
-	}
 	return c
 }
 
@@ -157,7 +154,7 @@ type TTSService struct {
 //
 // It streams text to AssemblyAI over a single WebSocket session and plays the
 // audio as it arrives. Each sentence is sent as its own request (a Generate
-// followed by a Flush). With frames.TextTypeToken the turn's text streams as it
+// followed by a Flush). With tts.TextAggregationModeToken the turn's text streams as it
 // is generated and is flushed when the turn ends. Interruptions send Cancel,
 // which keeps the session open, and per-word timings drive word-level
 // TTSTextFrame output.
@@ -194,12 +191,15 @@ func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer) {
 		sessionRenewalMargin: sessionRenewalMargin,
 		now:                  time.Now,
 	}
+	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
+	opts = append([]tts.Option{
+		tts.WithPushStartFrame(true),
+		tts.WithPushStopFrames(true),
+		tts.WithPushTextFrames(false),
+	}, opts...)
 	b := tts.New("AssemblyAITTS", s, opts...)
 	s.svc = b
 	s.ws = tts.NewWebsocket(b, s, cfg.Websocket)
-	if cfg.TextAggregation == frames.TextTypeToken {
-		b.SetTextAggregator(ttstext.NewTokenAggregator())
-	}
 	// Frames are held behind a reply until its audio has all arrived.
 	b.SetPauseFrameProcessing(tts.PauseOptions{Enabled: true})
 	return b, s
@@ -345,6 +345,7 @@ func (s *synthesizer) openSession(ctx context.Context) {
 func (s *synthesizer) closeSession(ctx context.Context) {
 	s.ws.CancelReceiveTask()
 	s.disconnectWebsocket(ctx)
+	s.svc.Events().Call(ctx, service.EventDisconnected, s.svc.Self())
 }
 
 // renewSessionIfExpiring replaces the session ahead of its expiry, while
@@ -384,6 +385,7 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 		return nil
 	}
 	s.ws.SetWebsocket(conn)
+	s.svc.Events().Call(ctx, service.EventConnected, s.svc.Self())
 	return nil
 }
 
@@ -407,6 +409,7 @@ func (s *synthesizer) PrepareReconnectWebsocket(ctx context.Context) {
 // The receive loop calls it before every reconnect attempt, once the base has
 // ended the audio contexts of the connection being replaced.
 func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer s.svc.Events().Call(ctx, service.EventDisconnected, s.svc.Self())
 	s.disconnectWebsocket(ctx)
 	return nil
 }
@@ -979,19 +982,6 @@ func splitRunes(text string, size int) []string {
 	return parts
 }
 
-// RunTTSTimed sends the text like RunTTS, implementing tts.WordTimestamps. The
-// timings arrive on the receive loop with the audio, so neither callback is
-// used here; implementing the interface is what puts the base on the
-// word-aligned path.
-func (s *synthesizer) RunTTSTimed(
-	ctx context.Context,
-	text, contextID string,
-	yield func(f frames.Frame) error,
-	_ func(words []align.WordTiming, opts tts.WordTimingOptions) error,
-) error {
-	return s.RunTTS(ctx, text, contextID, yield)
-}
-
 // ttsServerMessage is the subset of a Streaming TTS server message we read.
 type ttsServerMessage struct {
 	Type string `json:"type"`
@@ -1060,7 +1050,6 @@ func assemblyaiTTSLanguage(l language.Language) string {
 // of a provider whose audio arrives on a receive loop of its own.
 var (
 	_ tts.ContextSynthesizer         = (*synthesizer)(nil)
-	_ tts.WordTimestamps             = (*synthesizer)(nil)
 	_ tts.AudioFlusher               = (*synthesizer)(nil)
 	_ tts.AudioContextInterrupter    = (*synthesizer)(nil)
 	_ tts.AudioContextCompleter      = (*synthesizer)(nil)

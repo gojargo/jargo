@@ -207,6 +207,12 @@ type fakeTTSSvc struct {
 	active string
 }
 
+// Events gives the connection events nowhere to go.
+func (*fakeTTSSvc) Events() *event.Registry { return new(event.Registry) }
+
+// Self is no processor.
+func (*fakeTTSSvc) Self() processor.Processor { return nil }
+
 func (f *fakeTTSSvc) ActiveAudioContextID() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -275,6 +281,14 @@ func (h *fakeTTSHost) PushError(_ context.Context, msg string, _ error, _ ...pro
 }
 
 func (h *fakeTTSHost) ResetActiveAudioContext() {}
+
+func (h *fakeTTSHost) CreateAudioContext(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.open[id] = true
+}
+
+func (h *fakeTTSHost) StartTTFBMetrics(time.Time) {}
 
 // audioFor is the PCM appended to the context.
 func (h *fakeTTSHost) audioFor(id string) []byte {

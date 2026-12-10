@@ -12,13 +12,15 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/validate"
+	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
-	ttstext "github.com/gojargo/jargo/text"
 )
 
 const (
@@ -89,11 +91,12 @@ type Config struct {
 	// AutoFormatting rewrites numbers into the form the voice reads best before
 	// synthesis. Nil leaves it off.
 	AutoFormatting *bool
-	// TextAggregation is how streamed text is grouped before it is sent. Empty
-	// or frames.TextTypeToken streams the model's tokens straight to Bland for
-	// the lowest latency: Bland buffers them and chooses its own synthesis
-	// boundaries. frames.TextTypeSentence sends a sentence at a time instead.
-	TextAggregation frames.TextType
+	// TextAggregationMode is how incoming text is aggregated before it is sent.
+	// Empty or tts.TextAggregationModeToken streams the model's tokens straight
+	// to Bland for the lowest latency: Bland buffers them and chooses its own
+	// synthesis boundaries. tts.TextAggregationModeSentence sends a sentence at
+	// a time instead.
+	TextAggregationMode tts.TextAggregationMode
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
@@ -143,11 +146,14 @@ func newTTS(cfg Config, opts ...tts.Option) (*tts.Base, *synthesizer) {
 		live:         newTTSSettings(cfg.Voice, cfg.Expressiveness, cfg.Stability, cfg.AutoFormatting),
 		readyTimeout: readyTimeout,
 	}
+	mode := cfg.TextAggregationMode
+	if mode == "" {
+		mode = tts.TextAggregationModeToken
+	}
+	opts = append([]tts.Option{tts.WithTextAggregationMode(mode)}, opts...)
+	opts = append([]tts.Option{tts.WithPushStartFrame(true)}, opts...)
 	b := tts.New("BlandTTS", s, opts...)
 	b.SetPauseFrameProcessing(tts.PauseOptions{Enabled: true})
-	if cfg.TextAggregation != frames.TextTypeSentence {
-		b.SetTextAggregator(ttstext.NewTokenAggregator())
-	}
 	s.svc = b
 	s.ws = tts.NewWebsocket(b, s, cfg.Websocket)
 	return b, s
@@ -159,6 +165,9 @@ type ttsService interface {
 	Name() string
 	ActiveAudioContextID() string
 	StopAllMetrics(ctx context.Context)
+	// Events and Self fire the connection events on the service.
+	Events() *event.Registry
+	Self() processor.Processor
 }
 
 // synthesizer speaks over one session held open for the call. Bland's audio
@@ -286,6 +295,9 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 		s.ws.ReportError(ctx, ef, false)
 		return nil
 	}
+	if s.svc != nil {
+		s.svc.Events().Call(ctx, service.EventConnected, s.svc.Self())
+	}
 	return nil
 }
 
@@ -324,6 +336,11 @@ func (s *synthesizer) openSession(ctx context.Context, conn wsservice.Connection
 // tts.WebsocketHandler. What the service was timing is reported as far as it
 // got first: the audio it was waiting for will not come on this connection.
 func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer func() {
+		if s.svc != nil {
+			s.svc.Events().Call(ctx, service.EventDisconnected, s.svc.Self())
+		}
+	}()
 	if s.svc != nil {
 		s.svc.StopAllMetrics(ctx)
 	}

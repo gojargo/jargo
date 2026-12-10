@@ -550,7 +550,7 @@ func TestV1TTSTokenModeAsksRimeToAccumulateSentences(t *testing.T) {
 		t.Errorf("split strategy = %v, want none", startOf(sentences).GetSplitStrategy())
 	}
 
-	_, tokens := testV1TTS(t, V1TTSConfig{Model: "coda", TextAggregation: frames.TextTypeToken})
+	_, tokens := testV1TTS(t, V1TTSConfig{Model: "coda", TextAggregationMode: tts.TextAggregationModeToken})
 	if got := startOf(tokens).GetSplitStrategy(); got != rimepb.SplitStrategy_SPLIT_STRATEGY_ACCUMULATE_SENTENCE {
 		t.Errorf("split strategy = %v, want accumulate sentence", got)
 	}
@@ -809,9 +809,9 @@ func TestV1TTSTokenModeStreamsTokensAndKeepsSpellTagsWhole(t *testing.T) {
 	t.Parallel()
 	f := newFakeRimeV1(t, &fakeRimeV1{reply: speakingReply([]byte{1, 2})})
 	b, _ := testV1TTS(t, V1TTSConfig{
-		Model:           "coda",
-		URL:             f.url + "/custom/stream",
-		TextAggregation: frames.TextTypeToken,
+		Model:               "coda",
+		URL:                 f.url + "/custom/stream",
+		TextAggregationMode: tts.TextAggregationModeToken,
 	})
 
 	steps := []step{queue(frames.NewLLMFullResponseStartFrame())}
@@ -1090,5 +1090,14 @@ func TestV1TTSNextTurnReconnectsAfterRimeClosesTheSocket(t *testing.T) {
 	}
 	if got, want := spokenTexts(down), []string{"First turn.", "Second turn."}; !slices.Equal(got, want) {
 		t.Errorf("spoken texts = %q, want %q", got, want)
+	}
+}
+
+// The aggregator that keeps spelled-out text whole finds sentences in the
+// language the settings name.
+func TestV1TTSSpellTagAggregatorKeepsTheSettingsLanguage(t *testing.T) {
+	b, _ := testV1TTS(t, V1TTSConfig{Model: "coda", Language: language.French})
+	if got := b.TextAggregationLanguage(); got != "fr" {
+		t.Errorf("sentence language = %q, want fr", got)
 	}
 }

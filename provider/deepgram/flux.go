@@ -21,6 +21,7 @@ import (
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor/turns"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -591,6 +592,7 @@ func (c *fluxConnector) Connect(ctx context.Context, sampleRate int) (stt.Stream
 	}
 	s := &fluxStream{
 		conn:        conn,
+		svc:         c.svc,
 		ctx:         ctx,
 		forceTurns:  c.cfg.VADForceTurnEndpoint,
 		sampleRate:  sampleRate,
@@ -616,6 +618,14 @@ func (c *fluxConnector) Connect(ctx context.Context, sampleRate int) (stt.Stream
 	c.stream = s
 	c.mu.Unlock()
 	return s, nil
+}
+
+// DisconnectWebsocket fires service.EventDisconnected at the end of every
+// disconnect, implementing stt.WebsocketDisconnecter.
+func (c *fluxConnector) DisconnectWebsocket(ctx context.Context) {
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventDisconnected, c.svc.Self())
+	}
 }
 
 // reportFailure puts a failure that ends the session on the pipeline, with the
@@ -700,7 +710,10 @@ func fluxTurnEventFor(m fluxMessage) (fluxTurnEvent, bool) {
 }
 
 type fluxStream struct {
-	conn        *wsutil.Conn
+	conn *wsutil.Conn
+	// svc is the service the session belongs to, which fires the connection
+	// events.
+	svc         *stt.StreamService
 	ctx         context.Context //nolint:containedctx // mirrors the STT stream lifetime
 	sampleRate  int
 	model       string
@@ -1040,17 +1053,29 @@ func (s *fluxStream) Send(audio []byte) error {
 	return nil
 }
 
+// confirm waits for Flux to confirm the session, then fires
+// service.EventConnected and starts the watchdog.
+func (s *fluxStream) confirm() error {
+	if err := s.awaitConnected(); err != nil {
+		return err
+	}
+	s.confirmed = true
+	if s.svc != nil {
+		s.svc.Events().Call(s.ctx, service.EventConnected, s.svc.Self())
+	}
+	s.startWatchdog()
+	return nil
+}
+
 // Recv reads the next transcription result. TurnInfo Update/EagerEndOfTurn/
 // StartOfTurn events become interim results; EndOfTurn becomes a finalized,
 // end-of-turn result.
 func (s *fluxStream) Recv() ([]stt.Result, error) {
 	s.fireTurnEvents()
 	if !s.confirmed {
-		if err := s.awaitConnected(); err != nil {
+		if err := s.confirm(); err != nil {
 			return nil, err
 		}
-		s.confirmed = true
-		s.startWatchdog()
 	}
 	// Anything that arrived while the session was still being confirmed is
 	// delivered first, in the order it came.

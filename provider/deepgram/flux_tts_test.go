@@ -24,7 +24,6 @@ import (
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsutil"
-	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/workers"
 )
 
@@ -523,8 +522,9 @@ func TestFluxTTSStreamsTokensAsWritten(t *testing.T) {
 func TestFluxTTSSentenceModeAppendsTrailingSpace(t *testing.T) {
 	t.Parallel()
 	server, endpoint := newFluxTTSServer(t, fluxTTSServerOptions{})
-	svc, _ := newFluxTTS(fluxTTSTestConfig(endpoint))
-	svc.SetTextAggregator(ttstext.NewSimpleAggregator(frames.TextTypeSentence, "en"))
+	cfg := fluxTTSTestConfig(endpoint)
+	cfg.TextAggregationMode = tts.TextAggregationModeSentence
+	svc, _ := newFluxTTS(cfg)
 
 	down, up := runFluxTTSPipeline(t, svc,
 		frames.NewTTSSpeakFrame("Hello from Flux."),

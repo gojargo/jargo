@@ -15,11 +15,14 @@ import (
 	"sync"
 
 	"github.com/coder/websocket"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/text/align"
@@ -205,7 +208,12 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 // newTTS builds the streaming service and returns its synthesizer alongside it.
 func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *ttsSynthesizer) {
 	s := newTTSSynthesizer(cfg)
-	b := tts.New("XAITTS", s.driven(), opts...)
+	opts = append([]tts.Option{
+		tts.WithPushStartFrame(true),
+		tts.WithPushStopFrames(true),
+		tts.WithPushTextFrames(!cfg.wordTimestamps()),
+	}, opts...)
+	b := tts.New("XAITTS", s, opts...)
 	// The service names the language the settings start with, so the URL is
 	// built again from the store as it now stands.
 	s.refreshEndpoint()
@@ -220,16 +228,6 @@ func newTTSSynthesizer(cfg TTSConfig) *ttsSynthesizer {
 	cfg = applyTTSDefaults(cfg, defaultTTSWSURL)
 	s := &ttsSynthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: newWebsocketTTSSettings(cfg)}
 	s.refreshEndpoint()
-	return s
-}
-
-// driven is what the base drives. Only the timestamp-aware type implements
-// tts.WordTimestamps, so the base pushes the text of each word as its audio
-// plays solely when the timings were asked for, and the whole text otherwise.
-func (s *ttsSynthesizer) driven() tts.Synthesizer {
-	if s.cfg.wordTimestamps() {
-		return &timedTTSSynthesizer{ttsSynthesizer: s}
-	}
 	return s
 }
 
@@ -251,6 +249,7 @@ func NewHTTPTTS(cfg TTSConfig) *HTTPTTSService {
 // service opts names as the processor the pipeline runs.
 func buildHTTPTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 	cfg = applyTTSDefaults(cfg, defaultTTSHTTPURL)
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	return tts.New("XAIHTTPTTS", newHTTPTTSSynthesizer(cfg, awaitio.Client(nil)), opts...)
 }
 
@@ -259,6 +258,9 @@ func buildHTTPTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 type ttsService interface {
 	ActiveAudioContextID() string
 	StopAllMetrics(ctx context.Context)
+	// Events and Self fire the connection events on the service.
+	Events() *event.Registry
+	Self() processor.Processor
 }
 
 // ttsSynthesizer speaks over one xAI WebSocket held open for the call. A
@@ -290,25 +292,6 @@ type ttsSynthesizer struct {
 	// tsContextID is the context the words being assembled belong to.
 	tsContextID string
 	words       align.CharAccumulator
-}
-
-// timedTTSSynthesizer adds word timing on top of ttsSynthesizer. It implements
-// tts.WordTimestamps.
-type timedTTSSynthesizer struct {
-	*ttsSynthesizer
-}
-
-// RunTTSTimed streams the text like RunTTS, implementing tts.WordTimestamps.
-// The timings arrive on the receive loop with the audio, so the word callback
-// is not used here; implementing the interface is what has the base push the
-// text of each word as its audio plays.
-func (s *timedTTSSynthesizer) RunTTSTimed(
-	ctx context.Context,
-	text, contextID string,
-	yield func(f frames.Frame) error,
-	_ func(words []align.WordTiming, opts tts.WordTimingOptions) error,
-) error {
-	return s.RunTTS(ctx, text, contextID, yield)
 }
 
 // SetAudioContextHost records the host this provider appends its audio to,
@@ -425,6 +408,10 @@ func (s *ttsSynthesizer) ConnectWebsocket(ctx context.Context) error {
 		ef := frames.NewErrorFrame(fmt.Sprintf("Unknown error occurred: %v", err))
 		ef.Err = err
 		s.ws.ReportError(ctx, ef, false)
+		return nil
+	}
+	if s.svc != nil {
+		s.svc.Events().Call(ctx, service.EventConnected, s.svc.Self())
 	}
 	return nil
 }
@@ -433,6 +420,11 @@ func (s *ttsSynthesizer) ConnectWebsocket(ctx context.Context) error {
 // tts.WebsocketHandler. What the service was timing is reported as far as it
 // got first: the audio it was waiting for will not come on this connection.
 func (s *ttsSynthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer func() {
+		if s.svc != nil {
+			s.svc.Events().Call(ctx, service.EventDisconnected, s.svc.Self())
+		}
+	}()
 	if s.svc != nil {
 		s.svc.StopAllMetrics(ctx)
 	}
@@ -680,7 +672,9 @@ func (s *ttsSynthesizer) OnAudioContextInterrupted(ctx context.Context, _ string
 // first. A send that fails ends the context's synthesis with a stop frame, is
 // reported, and resets the connection, whose state on the server is unknown
 // from here.
-func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
+func (s *ttsSynthesizer) RunTTS(
+	ctx context.Context, text, contextID string, yield func(f frames.Frame) error,
+) error {
 	if !s.Connected() {
 		s.Connect(ctx)
 	}
@@ -741,9 +735,10 @@ func (s *httpTTSSynthesizer) Metadata() tts.Metadata {
 	return tts.Metadata{VoiceID: s.live.Voice.Or(s.cfg.Voice)}
 }
 
-// Synthesize requests speech for text and streams the raw PCM downstream.
-func (s *httpTTSSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	emit := ttsstream.PCMYielder(yield, s.Rate())
+// RunTTS requests speech for text and streams the raw PCM downstream.
+func (s *httpTTSSynthesizer) RunTTS(
+	ctx context.Context, text, contextID string, yield func(f frames.Frame) error,
+) error {
 	live := s.live
 	payload := map[string]any{
 		"text":     text,
@@ -777,5 +772,7 @@ func (s *httpTTSSynthesizer) RunTTS(ctx context.Context, text, _ string, yield f
 	}
 	req.Header.Set("Authorization", "Bearer "+s.cfg.APIKey)
 	req.Header.Set("Content-Type", "application/json")
-	return ttsstream.Speech(s.http, req, text, emit)
+	// A chunk can end mid-sample, so the helper keeps the frames sample-aligned.
+	return tts.StreamAudioFrames(ttsstream.SpeechChunks(s.http, req, text, tts.ChunkSize(s.Rate())), s.Rate(),
+		tts.StreamAudioOptions{ContextID: contextID}, yield)
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
 )
@@ -62,14 +63,14 @@ func captureLogs(t *testing.T) *logLines {
 //nolint:gochecknoglobals // sentinel error
 var errHandshakeRefused = errors.New("handshake refused")
 
-// reconnected is closed once the fake has been connected to a second time.
-func reconnected(p *fakePlivo) *signal {
+// reconnected is set once the service has connected to the fake a second time.
+func reconnected(p *fakePlivo, svc *tts.Base) *signal {
 	s := newSignal()
-	p.onConnect = func(n int) {
-		if n > 1 {
+	event.OnSignal(svc.Events(), service.EventConnected, func(context.Context) {
+		if p.connectCount() > 1 {
 			s.set()
 		}
-	}
+	})
 	return s
 }
 
@@ -397,7 +398,7 @@ func TestUnsentTextIsReported(t *testing.T) {
 			p.dropAt = func(msg map[string]any) bool { return msg["type"] == lostUnder }
 			// In sentence mode the sentence is sent while the response's end is
 			// handled.
-			svc, _ := newTestTTS(p, TTSConfig{TextAggregation: frames.TextTypeSentence})
+			svc, _ := newTestTTS(p, TTSConfig{TextAggregationMode: tts.TextAggregationModeSentence})
 
 			start := time.Now()
 			res := run(t, pipeline.Params{}, svc, llmResponse(true, "Hello."))
@@ -438,7 +439,7 @@ func TestTurnContinuesOnANewConnection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newFakePlivo(t)
 			svc, _ := newTestTTS(p, TTSConfig{})
-			renewed := reconnected(p)
+			renewed := reconnected(p, svc)
 			if tc.lost == "beforeSend" {
 				p.beforeSend = func(msg map[string]any) error {
 					if msg["text"] == " there." {
@@ -490,7 +491,7 @@ func TestNewConnectionOpensTheTurnContextAgain(t *testing.T) {
 	t.Parallel()
 	p := newFakePlivo(t)
 	svc, _ := newTestTTS(p, TTSConfig{})
-	renewed := reconnected(p)
+	renewed := reconnected(p, svc)
 	p.afterSend = func(msg map[string]any) {
 		if msg["text"] == "Please hold." {
 			p.drop()
@@ -598,7 +599,7 @@ func TestInterruptionOnALostConnection(t *testing.T) {
 	p := newFakePlivo(t)
 	p.dropAt = func(msg map[string]any) bool { return msg["type"] == "cancel" }
 	svc, _ := newTestTTS(p, TTSConfig{})
-	renewed := reconnected(p)
+	renewed := reconnected(p, svc)
 	send := llmResponse(false, "Hello")
 	send = append(send, interruption(svc, after(svc, false, is[*frames.LLMTextFrame]))...)
 	send = append(send, newWaitFrame(renewed.ch, false))
@@ -677,4 +678,32 @@ func allContain(ss []string, sub string) bool {
 		}
 	}
 	return true
+}
+
+// The service says when it has connected and when it has disconnected.
+func TestConnectionEventsFire(t *testing.T) {
+	t.Parallel()
+	p := newFakePlivo(t)
+	svc, _ := newTestTTS(p, TTSConfig{})
+	var (
+		mu  sync.Mutex
+		got []string
+	)
+	record := func(name string) func(context.Context) {
+		return func(context.Context) {
+			mu.Lock()
+			got = append(got, name)
+			mu.Unlock()
+		}
+	}
+	event.OnSignal(svc.Events(), service.EventConnected, record("connected"))
+	event.OnSignal(svc.Events(), service.EventDisconnected, record("disconnected"))
+
+	run(t, pipeline.Params{}, svc, []frames.Frame{frames.NewTTSSpeakFrame("Hello.")})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) < 2 || got[0] != "connected" || got[len(got)-1] != "disconnected" {
+		t.Errorf("events = %v, want connected first and disconnected last", got)
+	}
 }

@@ -23,12 +23,12 @@ import (
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
 	"github.com/gojargo/jargo/tasks"
-	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
 )
 
@@ -107,11 +107,11 @@ type TTSConfig struct {
 	// EndUserID is your identifier for the end user, recorded with HeyGen's
 	// usage for attribution. Empty leaves it out.
 	EndUserID string
-	// TextAggregation is how streamed text is grouped before synthesis:
-	// frames.TextTypeSentence (the zero value) sends a sentence at a time, and
-	// frames.TextTypeToken streams the LLM's tokens as they arrive, and HeyGen
-	// generates at each sentence end.
-	TextAggregation frames.TextType
+	// TextAggregationMode is how incoming text is aggregated before synthesis:
+	// tts.TextAggregationModeSentence (the default) sends a sentence at a time,
+	// and tts.TextAggregationModeToken streams the LLM's tokens as they arrive,
+	// and HeyGen generates at each sentence end.
+	TextAggregationMode tts.TextAggregationMode
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
@@ -123,9 +123,6 @@ func (c TTSConfig) Validate() error { return validate.Struct(c) }
 // withDefaults fills in what the caller left unset.
 func (c TTSConfig) withDefaults() TTSConfig {
 	c.URL = strings.TrimRight(cmp.Or(c.URL, defaultURL), "/")
-	if c.TextAggregation == "" {
-		c.TextAggregation = frames.TextTypeSentence
-	}
 	return c
 }
 
@@ -201,12 +198,11 @@ func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer) {
 		openContexts:      map[string]bool{},
 		wordClocks:        map[string]*wordClock{},
 	}
+	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushTextFrames(false)}, opts...)
 	b := tts.New("HeyGenTTS", s, opts...)
 	s.svc = b
 	s.ws = tts.NewWebsocket(b, s, cfg.Websocket)
-	if cfg.TextAggregation == frames.TextTypeToken {
-		b.SetTextAggregator(ttstext.NewTokenAggregator())
-	}
 	// HeyGen closes the socket at more than 5 running contexts. So a turn plays
 	// its audio before the next turn opens a context.
 	b.SetPauseFrameProcessing(tts.PauseOptions{Enabled: true})
@@ -395,6 +391,7 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 		return nil
 	}
 	s.ws.SetWebsocket(conn)
+	s.svc.Events().Call(ctx, service.EventConnected, s.svc.Self())
 	return nil
 }
 
@@ -430,6 +427,7 @@ func isDigits(v string) bool {
 // tts.WebsocketHandler. What the service was timing is reported as far as it
 // got, and the contexts HeyGen held open on the connection are forgotten.
 func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer s.svc.Events().Call(ctx, service.EventDisconnected, s.svc.Self())
 	defer s.ws.SetWebsocket(nil)
 	s.svc.StopAllMetrics(ctx)
 	conn := s.ws.Websocket()
@@ -555,7 +553,8 @@ func (s *synthesizer) FlushAudio(ctx context.Context, contextID string) {
 // OnTurnContextCompleted closes the turn's context so its final message
 // arrives, implementing tts.TurnContextCompleter. The base flushes it first: a
 // close without a flush discards unspoken text.
-func (s *synthesizer) OnTurnContextCompleted(ctx context.Context, contextID string) {
+func (s *synthesizer) OnTurnContextCompleted(ctx context.Context, contextID string, complete func()) {
+	complete()
 	s.closeContext(ctx, contextID)
 }
 
@@ -786,24 +785,10 @@ func (s *synthesizer) sendText(ctx context.Context, text, contextID string) erro
 	return nil
 }
 
-// RunTTSTimed sends the text like RunTTS, implementing tts.WordTimestamps. The
-// timings arrive on the receive loop with the audio, so neither callback is
-// used here; implementing the interface is what puts the base on the
-// word-aligned path.
-func (s *synthesizer) RunTTSTimed(
-	ctx context.Context,
-	text, contextID string,
-	yield func(f frames.Frame) error,
-	_ func(words []align.WordTiming, opts tts.WordTimingOptions) error,
-) error {
-	return s.RunTTS(ctx, text, contextID, yield)
-}
-
 // Compile-time checks that the synthesizer answers to everything the base asks
 // of a provider whose audio arrives on a receive loop of its own.
 var (
 	_ tts.ContextSynthesizer         = (*synthesizer)(nil)
-	_ tts.WordTimestamps             = (*synthesizer)(nil)
 	_ tts.AudioFlusher               = (*synthesizer)(nil)
 	_ tts.TurnContextCompleter       = (*synthesizer)(nil)
 	_ tts.AudioContextInterrupter    = (*synthesizer)(nil)

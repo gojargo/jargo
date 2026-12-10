@@ -15,6 +15,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/text/align"
 )
@@ -272,17 +273,21 @@ func testPreviousTextOmitted(t *testing.T, model string) {
 	}
 }
 
-// TestTurnResetDropsTheContext checks each thing that ends a turn drops what was
-// carried across it, so the next turn does not open with the last one's text as
-// context or its timings as an offset.
+// TestTurnResetDropsTheContext checks each thing that ends a turn's speech drops
+// what was carried across it, so the next turn does not open with the last one's
+// text as context or its timings as an offset.
 func TestTurnResetDropsTheContext(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		reset func(s *synthesizer)
 	}{
 		{"pipeline start", func(s *synthesizer) { s.Start(t.Context()) }},
-		{"interruption", func(s *synthesizer) { s.OnAudioContextInterrupted(t.Context(), "ctx") }},
-		{"turn completed", func(s *synthesizer) { s.OnTurnContextCompleted(t.Context(), "ctx") }},
+		{"interruption", func(s *synthesizer) {
+			s.OnPushFrame(t.Context(), frames.NewInterruptionFrame(), processor.Downstream)
+		}},
+		{"speech stopped", func(s *synthesizer) {
+			s.OnPushFrame(t.Context(), frames.NewTTSStoppedFrame(), processor.Downstream)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, reqs := newTTSServer(t, []string{alignmentJSON(t, "Hello!", nil)})

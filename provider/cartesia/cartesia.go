@@ -7,9 +7,9 @@ package cartesia
 import (
 	"time"
 
-	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 )
 
@@ -81,16 +81,16 @@ type Config struct {
 	// accents field of Cartesia's Get Voice response. Empty lets Cartesia pick
 	// the closest accent the voice supports for the requested language.
 	Accent string
-	// TextAggregation is how streamed text is grouped before synthesis:
-	// frames.AggregationSentence (the zero value) waits for a sentence boundary,
-	// frames.AggregationToken passes each token through as it arrives, which
-	// lowers latency at the cost of a less tested streaming path. It also decides
-	// the default for MaxBufferDelayMs.
-	TextAggregation frames.TextType
+	// TextAggregationMode is how incoming text is aggregated before synthesis:
+	// tts.TextAggregationModeSentence (the default) waits for a sentence
+	// boundary, tts.TextAggregationModeToken passes each token through as it
+	// arrives, which lowers latency at the cost of a less tested streaming path.
+	// It also decides the default for MaxBufferDelayMs.
+	TextAggregationMode tts.TextAggregationMode
 	// MaxBufferDelayMs is the server-side buffering window before generation
 	// starts. 0 disables server buffering (the client is buffering instead); any
 	// value in (0, 5000] enables managed buffering. Left nil it is derived from
-	// TextAggregation: 0 for sentences, which avoids stacking client and server
+	// TextAggregationMode: 0 for sentences, which avoids stacking client and server
 	// buffering, and unset for tokens, which leaves Cartesia on its own 3000ms
 	// default.
 	MaxBufferDelayMs *int

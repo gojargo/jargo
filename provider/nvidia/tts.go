@@ -147,6 +147,7 @@ func NewTTS(cfg TTSConfig) *TTSService {
 func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 	cfg = cfg.withTTSDefaults()
 	syn := &ttsSynthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: newTTSSettings(cfg)}
+	opts = append([]tts.Option{tts.WithPushStopFrames(true)}, opts...)
 	b := tts.New("NvidiaTTS", syn, opts...)
 	syn.tasks = b
 	return b
@@ -243,10 +244,8 @@ type ttsSynthesizer struct {
 	// the loop.
 	conn *grpc.ClientConn
 	// stream is the stitched stream of the reply being spoken, nil when none
-	// is open; streamContext is the context the last one was opened for. Both
-	// are only touched on the loop.
-	stream        *synthesisStream
-	streamContext string
+	// is open. It is only touched on the loop.
+	stream *synthesisStream
 }
 
 // taskRunner starts and stops the tasks of the stitched stream: the service.
@@ -355,14 +354,31 @@ func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, contextID string, yie
 		return nil
 	}
 	if s.mode() == SynthesisModeStitched {
-		return s.runStitched(ctx, text, contextID)
+		return s.runStitched(ctx, text, contextID, yield)
 	}
-	return s.runPerSentence(ctx, text, yield)
+	return s.runPerSentence(ctx, text, contextID, yield)
+}
+
+// openContext opens the audio context, with its started frame, the first time
+// it is used.
+func (s *ttsSynthesizer) openContext(contextID string, yield func(f frames.Frame) error) bool {
+	if s.host == nil || s.host.AudioContextAvailable(contextID) {
+		return false
+	}
+	s.host.CreateAudioContext(contextID)
+	s.host.StartTTFBMetrics(time.Time{})
+	started := frames.NewTTSStartedFrame()
+	started.ContextID = contextID
+	_ = yield(started)
+	return true
 }
 
 // runPerSentence opens one SynthesizeOnline call per piece of the text, and
 // yields the audio of each as it arrives.
-func (s *ttsSynthesizer) runPerSentence(ctx context.Context, text string, yield func(f frames.Frame) error) error {
+func (s *ttsSynthesizer) runPerSentence(
+	ctx context.Context, text, contextID string, yield func(f frames.Frame) error,
+) error {
+	s.openContext(contextID, yield)
 	chunks := pronounceableChunks(text)
 	if len(chunks) == 0 {
 		return nil

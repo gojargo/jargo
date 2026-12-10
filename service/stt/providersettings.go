@@ -148,6 +148,15 @@ func storeModel(store any) string {
 	return model
 }
 
+// nameInitialLanguage names the language the provider starts with the
+// provider's way. An update is named as it is applied, but the settings a
+// provider is built with never go through an update.
+func (p *providerSettings) nameInitialLanguage() {
+	if store, ok := p.store(); ok {
+		p.nameLanguage(store)
+	}
+}
+
 // nameLanguage rewrites a language the delta gives into the code the provider
 // uses, when the provider says how. A code that names no language jargo knows
 // is left as it came, since it may be one the service accepts directly, and so

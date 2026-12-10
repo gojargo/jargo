@@ -143,8 +143,8 @@ func TestMixedSpeakersEmitContiguousRuns(t *testing.T) {
 			word("Hi", 1), word("there", 1), word("hello", 2), word("again", 1))))
 
 	checkResults(t, got, []stt.Result{
-		{Text: "Hi there", Final: true, Speaker: "1"},
-		{Text: "hello", Final: true, Speaker: "2"},
+		{Text: "Hi there", Final: true, Speaker: "1", MoreRuns: true},
+		{Text: "hello", Final: true, Speaker: "2", MoreRuns: true},
 		{Text: "again", Final: true, EndOfTurn: true, Speaker: "1"},
 	})
 }
@@ -157,7 +157,7 @@ func TestEachResultInAResponseIsSplitAndFinalized(t *testing.T) {
 	))
 
 	checkResults(t, got, []stt.Result{
-		{Text: "Hi", Final: true, Speaker: "1"},
+		{Text: "Hi", Final: true, Speaker: "1", MoreRuns: true},
 		{Text: "there", Final: true, EndOfTurn: true, Speaker: "2"},
 		{Text: "Bye", Final: true, EndOfTurn: true, Speaker: "2"},
 	})

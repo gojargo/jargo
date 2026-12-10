@@ -126,6 +126,40 @@ type Result struct {
 	// is coming for it. Most providers leave it unset, and a final result with
 	// no text then pushes nothing.
 	KeepEmpty bool
+	// MoreRuns reports that the result is one speaker run of a final result
+	// split by speaker, with more runs of it to follow (see
+	// TranscriptionRuns). A finalized transcript ends the user's turn, which
+	// must not happen before every run has arrived, so its transcript is never
+	// the finalized one; the runs of a result share one timestamp.
+	MoreRuns bool
+}
+
+// TranscriptionRuns is a final result split into one result per speaker run, in
+// the order of runs. Each run takes the result's language and raw result, and
+// only the last can end the turn or take a pending finalize: every run before
+// it is marked with MoreRuns. A result that confirms a finalize confirms it
+// with its first run, ahead of all of them. With no runs, it is the result
+// whole.
+func TranscriptionRuns(runs []SpeakerRun, r Result) []Result {
+	if len(runs) == 0 {
+		return []Result{r}
+	}
+	out := make([]Result, 0, len(runs))
+	for i, run := range runs {
+		last := i == len(runs)-1
+		res := r
+		res.Text = run.Text
+		res.Speaker = ""
+		if run.Speaker != nil {
+			res.Speaker = fmt.Sprint(run.Speaker)
+		}
+		res.Final = true
+		res.EndOfTurn = r.EndOfTurn && last
+		res.FromFinalize = r.FromFinalize && i == 0
+		res.MoreRuns = !last
+		out = append(out, res)
+	}
+	return out
 }
 
 // SpeechState is a speech boundary a provider detected on its own.
@@ -565,6 +599,13 @@ type StreamService struct {
 	// finalizePending is set once the provider confirms, and marks the next
 	// transcript as the last one for the utterance.
 	finalizePending bool
+	// moreRuns is set while the transcript being pushed is a speaker run with
+	// more runs of its result to follow, which keeps a pending finalize for
+	// the last of them.
+	moreRuns bool
+	// runTimestamp is the timestamp the runs of a result share, set from the
+	// first of them until the last is pushed.
+	runTimestamp string
 
 	// keepalive is what the provider asked for; a zero Timeout means none.
 	keepalive KeepaliveOptions
@@ -664,12 +705,15 @@ func NewStream(name string, conn Connector, sampleRate int, opts ...Option) *Str
 	}
 	s.canReopen = true
 	s.Base = service.New(name, selfOr(s, opts))
+	s.Events().Register(service.EventConnected, false)
+	s.Events().Register(service.EventDisconnected, false)
 	s.SyncModelNameToMetrics(s.model)
 	s.audioPassthrough = !buildOptions(opts).noPassthrough
 	s.set = &providerSettings{
 		provider: conn, name: s.Name, onModel: s.setModel, onChanged: s.SettingsUpdated,
 		call: s.callProvider,
 	}
+	s.set.nameInitialLanguage()
 	s.diarization = diarization{set: s.set, name: s.Name}
 	// The connection's reconnection settings come from the provider's
 	// configuration, where it has any.
@@ -806,31 +850,22 @@ func (s *StreamService) ProcessFrame(ctx context.Context, f frames.Frame, dir pr
 		s.tracer.speechStarted(fr.SpeechStart())
 		return s.PushFrame(ctx, f, dir)
 	case *frames.VADUserStoppedSpeakingFrame:
-		s.ttfb.speechEnded(ctx, fr)
-		s.finalize()
-		return s.PushFrame(ctx, f, dir)
+		return s.handleVADUserStoppedSpeaking(ctx, fr, dir)
 	case *frames.InterruptionFrame:
 		// The utterance being measured is not the one that matters any more.
 		s.ttfb.interrupted()
 		return s.PushFrame(ctx, f, dir)
 	case *frames.UserStoppedSpeakingFrame:
-		if err := s.PushFrame(ctx, f, dir); err != nil {
-			return err
-		}
-		// A provider that never marks a transcript as the last one leaves the
-		// segment open. The user turn is over, so whatever it heard is what it
-		// heard, and the segment is closed as one that never finalized.
-		s.tracer.abandon(time.Time{})
-		s.reopenIfDeferred(ctx)
-		return nil
+		return s.handleUserStoppedSpeaking(ctx, fr, dir)
 	case *frames.EndFrame:
-		s.disconnect(ctx, true)
-		// The audio no final transcript has reported yet.
+		// The audio no final transcript has reported yet, before the session
+		// closes.
 		s.EmitSTTUsageMetrics(ctx)
+		s.disconnect(ctx, true)
 		return s.PushFrame(ctx, f, dir)
 	case *frames.CancelFrame:
-		s.disconnect(ctx, false)
 		s.EmitSTTUsageMetrics(ctx)
+		s.disconnect(ctx, false)
 		return s.PushFrame(ctx, f, dir)
 	default:
 		s.callAssistantTurn(ctx, s.conn, f)
@@ -874,7 +909,7 @@ func (s *StreamService) PushFrame(ctx context.Context, f frames.Frame, dir proce
 	}
 	switch fr := f.(type) {
 	case *frames.TranscriptionFrame:
-		if s.takeFinalizePending() {
+		if !s.pushingMoreRuns() && s.takeFinalizePending() {
 			fr.Finalized = true
 		}
 		// Opened before the push so that the metrics frame the timing raises,
@@ -1121,13 +1156,22 @@ func (s *StreamService) ConnectWebsocket(ctx context.Context) error {
 	return nil
 }
 
+// WebsocketDisconnecter is an optional interface a Connector implements to be
+// told of every disconnect. The service calls DisconnectWebsocket at the end of
+// each of its own, after the session (if there was one) is closed, including
+// the disconnect ahead of each redial, so a provider can do there what belongs
+// at the end of any disconnect, firing service.EventDisconnected say.
+type WebsocketDisconnecter interface {
+	DisconnectWebsocket(ctx context.Context)
+}
+
 // DisconnectWebsocket closes the current transcription session, if there is one.
 // The session is closed before its context ends, so whatever it sends as it
 // closes goes out on a connection that is still up. A session that has already
 // dropped cannot be closed cleanly, and that says nothing about whether the next
 // one will open, so the failure is logged rather than failing the reconnect
 // attempt that is about to redial.
-func (s *StreamService) DisconnectWebsocket(context.Context) error {
+func (s *StreamService) DisconnectWebsocket(ctx context.Context) error {
 	s.stopTurnWatchdog()
 	s.mu.Lock()
 	stream := s.stream
@@ -1154,6 +1198,9 @@ func (s *StreamService) DisconnectWebsocket(context.Context) error {
 	s.ws.SetWebsocket(nil)
 	if cancel != nil {
 		cancel()
+	}
+	if d, ok := s.conn.(WebsocketDisconnecter); ok {
+		d.DisconnectWebsocket(ctx)
 	}
 	return nil
 }
@@ -1366,6 +1413,35 @@ func (s *StreamService) requestReopen(ctx context.Context) {
 	if can {
 		s.reopen(ctx)
 	}
+}
+
+// handleVADUserStoppedSpeaking passes the frame on, then asks the provider to
+// finalize, so the transcript answering it cannot overtake the frame.
+func (s *StreamService) handleVADUserStoppedSpeaking(
+	ctx context.Context, f *frames.VADUserStoppedSpeakingFrame, dir processor.Direction,
+) error {
+	s.ttfb.speechEnded(ctx, f)
+	if err := s.PushFrame(ctx, f, dir); err != nil {
+		return err
+	}
+	s.finalize()
+	return nil
+}
+
+// handleUserStoppedSpeaking runs a reopen deferred while the user spoke, then
+// passes the end of the turn on.
+func (s *StreamService) handleUserStoppedSpeaking(
+	ctx context.Context, f *frames.UserStoppedSpeakingFrame, dir processor.Direction,
+) error {
+	s.reopenIfDeferred(ctx)
+	if err := s.PushFrame(ctx, f, dir); err != nil {
+		return err
+	}
+	// A provider that never marks a transcript as the last one leaves the
+	// segment open. The user turn is over, so whatever it heard is what it
+	// heard, and the segment is closed as one that never finalized.
+	s.tracer.abandon(time.Time{})
+	return nil
 }
 
 // reopenIfDeferred runs a reopen that waited for the user to stop speaking.
@@ -1832,7 +1908,7 @@ func (s *StreamService) emitTranscript(ctx context.Context, r Result) {
 		}
 		return
 	}
-	ts := frames.NowTimestamp()
+	ts := s.transcriptTimestamp(r)
 	speaker := s.Speaker(r.Speaker)
 	text := s.formatSpeaker(r, speaker)
 	if !r.Final {
@@ -1851,7 +1927,42 @@ func (s *StreamService) emitTranscript(ctx context.Context, r Result) {
 	// A final transcript is the billing event: the audio since the last one is
 	// reported ahead of it, so the span the transcript closes carries it.
 	s.EmitSTTUsageMetrics(ctx)
+	s.setMoreRuns(r.MoreRuns)
 	_ = s.PushFrame(ctx, f, processor.Downstream)
+	s.setMoreRuns(false)
+}
+
+// transcriptTimestamp is the timestamp of a result's transcript: now, or for a
+// speaker run the one the runs of its result share.
+func (s *StreamService) transcriptTimestamp(r Result) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ts := s.runTimestamp
+	if ts == "" {
+		ts = frames.NowTimestamp()
+	}
+	if r.Final && r.MoreRuns {
+		s.runTimestamp = ts
+	} else {
+		s.runTimestamp = ""
+	}
+	return ts
+}
+
+// setMoreRuns records whether the transcript being pushed has more runs of
+// its result to follow.
+func (s *StreamService) setMoreRuns(more bool) {
+	s.mu.Lock()
+	s.moreRuns = more
+	s.mu.Unlock()
+}
+
+// pushingMoreRuns reports whether the transcript being pushed has more runs of
+// its result to follow.
+func (s *StreamService) pushingMoreRuns() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.moreRuns
 }
 
 // emitSpeech broadcasts the speech boundary a provider reported, as a proposal

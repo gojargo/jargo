@@ -69,7 +69,7 @@ func (s *slowSynth) RunTTS(_ context.Context, _, contextID string, yield func(fr
 // recorded once, with a stop frame after it.
 func TestAudioAfterTheContextTimedOutIsStillPlayed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		base := New("SlowTTS", &slowSynth{delay: 250 * time.Millisecond})
+		base := newTestBase("SlowTTS", &slowSynth{delay: 250 * time.Millisecond})
 		base.stopFrameTimeout = 100 * time.Millisecond
 
 		down := runBase(t, base,

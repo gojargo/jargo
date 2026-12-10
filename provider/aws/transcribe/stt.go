@@ -14,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/transcribestreaming"
 	"github.com/aws/aws-sdk-go-v2/service/transcribestreaming/types"
 	"github.com/gojargo/jargo/errclass"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/tasks"
@@ -49,7 +50,9 @@ func NewSTT(cfg Config) *STTService {
 // buildSTT builds the service NewSTT returns, registering the
 // service opts names as the processor the pipeline runs.
 func buildSTT(cfg Config, opts ...stt.Option) *stt.StreamService {
-	return stt.NewStream("TranscribeSTT", newConnector(cfg), cfg.SampleRate, opts...)
+	c := newConnector(cfg)
+	c.svc = stt.NewStream("TranscribeSTT", c, cfg.SampleRate, opts...)
+	return c.svc
 }
 
 // newConnector builds the connector a service opens its sessions with, its
@@ -66,6 +69,9 @@ func newConnector(cfg Config) *connector {
 // events to over channels. So each SDK call is awaited whole: opening the
 // stream, sending an event, waiting for the next one, and closing it.
 type connector struct {
+	// svc is the service the connector opens sessions for, which fires the
+	// connection events.
+	svc *stt.StreamService
 	cfg Config
 	// live is the settings store updates are merged into. A session reads it
 	// on the loop, before it lets go to open the stream.
@@ -161,9 +167,20 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 	if err != nil {
 		return nil, err
 	}
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventConnected, c.svc.Self())
+	}
 	s := newStream(ctx, out.GetStream(), lang, in.LanguageCode == "")
 	s.speakers = in.ShowSpeakerLabel
 	return s, nil
+}
+
+// DisconnectWebsocket fires service.EventDisconnected at the end of every
+// disconnect, implementing stt.WebsocketDisconnecter.
+func (c *connector) DisconnectWebsocket(ctx context.Context) {
+	if c.svc != nil {
+		c.svc.Events().Call(ctx, service.EventDisconnected, c.svc.Self())
+	}
 }
 
 // newStream is a session on es, opened to transcribe lang, or to identify the
@@ -324,19 +341,9 @@ func (s *stream) results(segments []types.Result) []stt.Result {
 			slog.Debug("transcribe: could not split the result by speaker, emitting it unsplit")
 		}
 	}
-	if len(runs) == 0 {
-		return []stt.Result{{Text: text, Final: final, EndOfTurn: final, Language: lang, Raw: r}}
-	}
-	// Only the last run ends the segment: the turn must not close before
-	// every run has arrived.
-	results := make([]stt.Result, 0, len(runs))
-	for i, run := range runs {
-		label, _ := run.Speaker.(string)
-		results = append(results, stt.Result{
-			Text: run.Text, Final: true, EndOfTurn: i == len(runs)-1, Language: lang, Raw: r, Speaker: label,
-		})
-	}
-	return results
+	// Transcribe never confirms a finalize, so its transcripts close no
+	// utterance: the pipeline's turn detection decides where the turn ends.
+	return stt.TranscriptionRuns(runs, stt.Result{Text: text, Final: final, Language: lang, Raw: r})
 }
 
 // speakerWords are an alternative's spoken words with the speaker of each.

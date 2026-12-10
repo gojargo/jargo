@@ -24,7 +24,7 @@ func punctuation(content string) types.Item {
 
 // TestDiarizedFinalResultEmitsOneResultPerSpeakerRun checks a labeled final
 // result is split by speaker, punctuation staying with the word before it, and
-// only the last run ends the segment.
+// every run but the last says more runs follow.
 func TestDiarizedFinalResultEmitsOneResultPerSpeakerRun(t *testing.T) {
 	s := &stream{lang: "en-US", speakers: true}
 	got := s.results([]types.Result{finalResult("Hi there. Hello.",
@@ -33,16 +33,16 @@ func TestDiarizedFinalResultEmitsOneResultPerSpeakerRun(t *testing.T) {
 
 	type run struct {
 		speaker, text string
-		endOfTurn     bool
+		moreRuns      bool
 	}
 	var runs []run
 	for _, r := range got {
 		if !r.Final {
 			t.Errorf("run %q is not final", r.Text)
 		}
-		runs = append(runs, run{r.Speaker, r.Text, r.EndOfTurn})
+		runs = append(runs, run{r.Speaker, r.Text, r.MoreRuns})
 	}
-	want := []run{{"0", "Hi there.", false}, {"1", "Hello.", true}}
+	want := []run{{"0", "Hi there.", true}, {"1", "Hello.", false}}
 	if len(runs) != len(want) || runs[0] != want[0] || runs[1] != want[1] {
 		t.Errorf("runs = %+v, want %+v", runs, want)
 	}

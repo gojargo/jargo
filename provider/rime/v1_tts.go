@@ -18,6 +18,7 @@ import (
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/provider/rime/internal/rimepb"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
@@ -151,11 +152,11 @@ type V1TTSConfig struct {
 	PhonemizeBetweenBrackets *bool
 	// SaveOovs saves out-of-vocabulary words (mist models only).
 	SaveOovs *bool
-	// TextAggregation is how streamed text is grouped before synthesis:
-	// frames.TextTypeSentence (the zero value) sends whole sentences,
-	// frames.TextTypeToken sends the tokens as they arrive and has Rime
+	// TextAggregationMode is how incoming text is aggregated before synthesis:
+	// tts.TextAggregationModeSentence (the default) sends whole sentences,
+	// tts.TextAggregationModeToken sends the tokens as they arrive and has Rime
 	// accumulate them into sentences.
-	TextAggregation frames.TextType
+	TextAggregationMode tts.TextAggregationMode
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
@@ -199,9 +200,6 @@ func (c V1TTSConfig) withDefaults() V1TTSConfig {
 	c.URL, _ = c.endpoint()
 	if c.Protocol == "" {
 		c.Protocol = V1ProtocolBinary
-	}
-	if c.TextAggregation == "" {
-		c.TextAggregation = frames.TextTypeSentence
 	}
 	return c
 }
@@ -252,11 +250,14 @@ func newV1TTS(cfg V1TTSConfig, opts ...tts.Option) (*tts.Base, *v1Synthesizer, e
 		contexts:       map[string]bool{},
 		failedContexts: map[string]bool{},
 	}
+	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushTextFrames(false)}, opts...)
 	b := tts.New("RimeV1TTS", s, opts...)
 	s.base = b
 	s.ws = tts.NewWebsocket(b, s, cfg.Websocket)
 	// Spelled-out text is kept in one aggregate, so a split never breaks it.
-	b.SetTextAggregator(ttstext.NewSkipTagsAggregator(cfg.TextAggregation, b.TextAggregationLanguage(), spellTags()))
+	b.SetTextAggregator(ttstext.NewSkipTagsAggregator(
+		frames.TextType(b.TextAggregationMode()), b.TextAggregationLanguage(), spellTags()))
 	// Frames are held behind a reply until its audio has all played.
 	b.SetPauseFrameProcessing(tts.PauseOptions{Enabled: true})
 	return b, s, nil
@@ -466,6 +467,7 @@ func (s *v1Synthesizer) ConnectWebsocket(ctx context.Context) error {
 		clear(s.failedContexts)
 		s.mu.Unlock()
 		s.ws.SetWebsocket(conn)
+		s.base.Events().Call(ctx, service.EventConnected, s.base.Self())
 		return nil
 	}
 	s.ws.SetWebsocket(nil)
@@ -518,6 +520,7 @@ func (s *v1Synthesizer) dial(ctx context.Context) (*wsutil.Conn, error) {
 // tts.WebsocketHandler. What the service was timing is reported as far as it
 // got first: the audio it was waiting for will not come on this connection.
 func (s *v1Synthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer s.base.Events().Call(ctx, service.EventDisconnected, s.base.Self())
 	defer s.ws.SetWebsocket(nil)
 	s.base.StopAllMetrics(ctx)
 	c := s.ws.Websocket()
@@ -566,7 +569,8 @@ func (s *v1Synthesizer) OnAudioContextInterrupted(ctx context.Context, contextID
 
 // OnTurnContextCompleted closes a failed context's audio once its turn has no
 // more text, implementing tts.TurnContextCompleter.
-func (s *v1Synthesizer) OnTurnContextCompleted(_ context.Context, contextID string) {
+func (s *v1Synthesizer) OnTurnContextCompleted(_ context.Context, contextID string, complete func()) {
+	complete()
 	s.mu.Lock()
 	failed := s.failedContexts[contextID]
 	s.mu.Unlock()

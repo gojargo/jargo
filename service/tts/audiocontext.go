@@ -3,6 +3,7 @@ package tts
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -33,6 +34,12 @@ const defaultStopFrameTimeout = 3 * time.Second
 // marked it final. Base implements it; it may gain methods in a minor release,
 // so implement it only as a test double.
 type AudioContextHost interface {
+	// CreateAudioContext opens a context, for a provider that opens its own in
+	// RunTTS rather than leaving it to the base (see WithPushStartFrame).
+	CreateAudioContext(contextID string)
+	// StartTTFBMetrics starts the wait for a context's first audio, for a
+	// provider that opens its own context.
+	StartTTFBMetrics(start time.Time)
 	// AppendToAudioContext adds a frame to an existing context's queue.
 	AppendToAudioContext(contextID string, f frames.Frame)
 	// AppendWordToAudioContext adds one spoken token to a context's queue, with
@@ -105,13 +112,36 @@ type TurnContextCreator interface {
 }
 
 // TurnContextCompleter is an optional interface a Synthesizer implements to
-// close its server-side context once the turn's text has all been sent. The
-// audio for it may still be arriving. It is called for every turn that had a
-// context id, whether or not any text reached it: a provider that opened its
-// context as the turn started (see TurnContextCreator) closes it here even when
-// the turn spoke nothing, as one that only called tools does.
+// act once the turn's text has all been sent, such as closing its server-side
+// context. The audio for it may still be arriving. It is called at the end of
+// every turn, with the turn's context id, "" when there is none, whether or
+// not any text reached it: a provider that opened its context as the turn
+// started (see TurnContextCreator) closes it here even when the turn spoke
+// nothing, as one that only called tools does.
+//
+// complete runs the base's own handling of the turn's end: closing the context
+// of a provider that returns its audio inline, flushing the provider, and
+// ending the turn. The provider calls it exactly once, where its own handling
+// belongs relative to the base's; what it checks before calling it sees the
+// turn as it was before the base closed it.
 type TurnContextCompleter interface {
-	OnTurnContextCompleted(ctx context.Context, contextID string)
+	OnTurnContextCompleted(ctx context.Context, contextID string, complete func())
+}
+
+// FramePushHandler is an optional interface a Synthesizer implements when a
+// frame the service pushes changes its state, such as a stop frame or an
+// interruption starting its word clock from zero. OnPushFrame is called with
+// every frame the service pushes, once it has been pushed.
+type FramePushHandler interface {
+	OnPushFrame(ctx context.Context, f frames.Frame, dir processor.Direction)
+}
+
+// InterruptionHandler is an optional interface a Synthesizer implements to act
+// on every interruption, such as stopping a synthesis still running. The
+// service calls OnInterruption once it has handled the interruption itself,
+// whether or not a context was open.
+type InterruptionHandler interface {
+	OnInterruption(ctx context.Context)
 }
 
 // AudioContextInterrupter is an optional interface a Synthesizer implements when
@@ -134,6 +164,18 @@ type AudioContextCompleter interface {
 	OnAudioContextCompleted(ctx context.Context, contextID string)
 }
 
+// callHook runs a provider's audio context hook, logging a panic in it as a
+// warning rather than letting it end what called it. A hook messages the
+// provider, so it can fail while the connection is down.
+func (b *Base) callHook(name, contextID string, fn func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Warn(fmt.Sprintf("%s %s failed for %s: %v", b.Name(), name, contextID, r))
+		}
+	}()
+	b.callProvider(fn)
+}
+
 // ctxItem is one entry on an audio context's queue: a frame to push, a spoken
 // token to turn into a text frame, a keepalive that only resets the idle
 // timeout, or the sentinel that ends the context.
@@ -153,9 +195,6 @@ type ctxItem struct {
 	isWord             bool
 	keepalive          bool
 	end                bool
-	// sequenced marks a frame the sequencer returned, queued here so it goes
-	// out in order with the context's audio and words.
-	sequenced bool
 }
 
 // audioContext is one context's queue of audio, in the order the provider
@@ -174,9 +213,6 @@ type audioContext struct {
 	items []ctxItem
 	// ready is set while there may be an item to take.
 	ready tasks.Event
-	// sequencedQueued counts the frames the sequencer returned that are still
-	// queued, so a word processed meanwhile goes out behind them.
-	sequencedQueued int
 
 	// seq is the context's place in creation order.
 	seq uint64
@@ -303,9 +339,6 @@ func (c *audioContext) push(it ctxItem) {
 	c.items = append(c.items, it)
 	if it.end {
 		c.ended = true
-	}
-	if it.sequenced {
-		c.sequencedQueued++
 	}
 	c.mu.Unlock()
 	c.ready.Set()
@@ -528,7 +561,8 @@ func (b *Base) interruptAudioContexts(ctx context.Context) {
 			continue
 		}
 		if interrupter != nil {
-			b.callProvider(func() { interrupter.OnAudioContextInterrupted(ctx, id) })
+			// A failing provider hook must not prevent cleanup or task restart.
+			b.callHook("OnAudioContextInterrupted", id, func() { interrupter.OnAudioContextInterrupted(ctx, id) })
 		}
 		b.removeInterruptedAudioContext(id)
 	}
@@ -591,43 +625,16 @@ func (b *Base) HasActiveAudioContext() bool {
 
 // ActiveAudioContextID is the context the provider's audio belongs to now: the
 // one playing, or the turn's context when none is, between contexts and at the
-// start of a turn. It is for a provider whose messages do not name the context
-// they belong to, which labels its audio with this instead. It is "" when there
-// is none.
-//
-// Playback takes contexts up on a goroutine of its own, which may run late. So
-// the context playing counts only while more audio is still coming for it, and
-// otherwise the oldest open context still taking audio stands in for it, which
-// is where playback is headed. Without that, audio arriving before playback
-// had caught up would be labeled with a context already ended, or with none
-// once a fixed utterance had put the turn's context back, and be dropped.
+// start of a turn before playback has taken the context up. It is for a
+// provider whose messages do not name the context they belong to, which labels
+// its audio with this instead. It is "" when there is neither.
 func (b *Base) ActiveAudioContextID() string {
 	b.audioCtxMu.Lock()
-	playing, turn := b.playingContext, b.turnContext
-	b.audioCtxMu.Unlock()
-	if playing != "" && b.takesAudio(playing) {
-		return playing
+	defer b.audioCtxMu.Unlock()
+	if b.playingContext != "" {
+		return b.playingContext
 	}
-	for _, id := range b.openAudioContexts() {
-		if b.takesAudio(id) {
-			return id
-		}
-	}
-	if turn != "" {
-		return turn
-	}
-	return playing
-}
-
-// takesAudio reports whether the context is open and its end not yet queued.
-func (b *Base) takesAudio(contextID string) bool {
-	c := b.audioContextFor(contextID)
-	if c == nil {
-		return false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return !c.ended
+	return b.turnContext
 }
 
 // RemoveActiveAudioContext closes the context playing, if any, once the audio
@@ -1116,6 +1123,15 @@ func (b *Base) appendsToContext(contextID string) bool {
 // appends.
 func (b *Base) AppendsToContext(contextID string) bool { return b.appendsToContext(contextID) }
 
+// ttsContextFor returns what was recorded for a context, and whether anything
+// was.
+func (b *Base) ttsContextFor(contextID string) (ttsContext, bool) {
+	b.audioCtxMu.Lock()
+	defer b.audioCtxMu.Unlock()
+	c, ok := b.ttsContexts[contextID]
+	return c, ok
+}
+
 // takeTTSContext returns what a context carries and forgets it, so the answer is
 // acted on once.
 func (b *Base) takeTTSContext(contextID string) (ttsContext, bool) {
@@ -1216,10 +1232,14 @@ func (b *Base) audioContextTaskHandler(ctx context.Context) {
 			// the loop can report it interrupted rather than completed.
 			return
 		}
+		// What was recorded for the context stays until its stop frame is
+		// pushed or an interruption drops it: audio arriving after the context
+		// went quiet reopens it, and is spoken as the context asked.
 		b.deleteAudioContext(it.contextID)
-		b.deleteTTSContext(it.contextID)
 		if c, ok := b.syn.(AudioContextCompleter); ok {
-			b.callProvider(func() { c.OnAudioContextCompleted(ctx, it.contextID) })
+			// A failing hook must not end the playback task, or no more audio is
+			// played.
+			b.callHook("OnAudioContextCompleted", it.contextID, func() { c.OnAudioContextCompleted(ctx, it.contextID) })
 		}
 		b.setPlayingContextID("")
 		b.releaseFramesIfAudioContextsEnded()
@@ -1279,9 +1299,6 @@ func (b *Base) handleAudioContext(ctx context.Context, t *tasks.Task, contextID 
 		if !ok {
 			return false
 		}
-		if it.sequenced {
-			b.sequencedItemPushed(c, it)
-		}
 		if it.end {
 			break
 		}
@@ -1301,11 +1318,14 @@ func (b *Base) handleAudioContext(ctx context.Context, t *tasks.Task, contextID 
 		}
 		switch fr := it.frame.(type) {
 		case *frames.TTSStartedFrame:
-			shouldPushStop = true
+			shouldPushStop = b.pushStopFrames
 			// Stamped here rather than where the frame is built: this is the one
 			// point every started frame passes through, the base's own and the ones
-			// a provider emits for itself.
-			fr.AppendToContext = b.appendsToContext(contextID)
+			// a provider emits for itself. A context nothing was recorded for
+			// keeps what the frame says.
+			if tc, ok := b.ttsContextFor(contextID); ok {
+				fr.AppendToContext = tc.appendToContext
+			}
 		case *frames.TTSAudioRawFrame:
 			b.pushContextAudio(ctx, c, contextID, &rs, fr, !receivedAudio, held)
 			receivedAudio = true
@@ -1437,7 +1457,7 @@ func (b *Base) stampLLMResponseFrame(f frames.Frame) {
 		b.replyStartPTS = b.wordLastPTS
 		b.audioCtxMu.Unlock()
 	case frames.AnyLLMFullResponseEndFrame:
-		if !b.wordPath() {
+		if b.pushTextFrames {
 			return
 		}
 		b.audioCtxMu.Lock()
@@ -1506,59 +1526,7 @@ func (b *Base) pushWord(ctx context.Context, c *audioContext, contextID string, 
 		end, _ := c.wordPTS(it.wordEnd)
 		b.endWord(end)
 	}
-	// The sequencer may have replayed earlier words when it promoted a sentence,
-	// and queued them here. This word comes after them, so it goes out behind
-	// them rather than ahead.
-	if len(out) > 0 && c.queueAfterSequenced(out) {
-		return
-	}
 	b.pushWordFrames(ctx, out)
-}
-
-// queueAfterSequenced queues frames right behind the last frame the sequencer
-// returned that is still waiting, and reports whether there was one. Behind it
-// rather than at the back, so they still go out ahead of whatever was queued
-// after it, the end of the context included.
-func (c *audioContext) queueAfterSequenced(fs []frames.Frame) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.sequencedQueued == 0 {
-		return false
-	}
-	at := len(c.items)
-	for i, it := range slices.Backward(c.items) {
-		if it.sequenced {
-			at = i + 1
-			break
-		}
-	}
-	added := make([]ctxItem, 0, len(fs))
-	for _, f := range fs {
-		added = append(added, ctxItem{frame: f, sequenced: true})
-	}
-	c.items = slices.Insert(c.items, at, added...)
-	c.sequencedQueued += len(added)
-	return true
-}
-
-// sequencedItemPushed records that the audio context task is pushing a frame the
-// sequencer returned. A word queued this way is a word spoken all the same, so
-// the next context times its words after it.
-func (b *Base) sequencedItemPushed(c *audioContext, it ctxItem) {
-	c.sequencedPushed()
-	if w, ok := it.frame.(*frames.TTSTextFrame); ok {
-		if pts, has := w.PTS(); has {
-			b.setLastWordPTS(time.Duration(pts))
-		}
-	}
-}
-
-// sequencedPushed records that the audio context task pushed a frame the sequencer
-// returned.
-func (c *audioContext) sequencedPushed() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.sequencedQueued--
 }
 
 // pushSequencerFrames emits what the sequencer returned for text registered on a
@@ -1574,7 +1542,7 @@ func (b *Base) pushSequencerFrames(ctx context.Context, out []frames.Frame, cont
 	for _, f := range out {
 		if c := b.audioContextFor(contextID); contextID != "" && c != nil {
 			stampContextID(f, contextID)
-			c.push(ctxItem{frame: f, sequenced: true})
+			c.push(ctxItem{frame: f})
 			continue
 		}
 		_ = b.PushFrame(ctx, f, processor.Downstream)
@@ -1646,9 +1614,7 @@ func (b *Base) endWord(end time.Duration) {
 func (b *Base) setLastWordPTS(pts time.Duration) {
 	b.audioCtxMu.Lock()
 	defer b.audioCtxMu.Unlock()
-	if pts > b.wordLastPTS {
-		b.wordLastPTS = pts
-	}
+	b.wordLastPTS = pts
 }
 
 // applyForceComplete closes out a context whose audio has ended, emitting the

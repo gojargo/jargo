@@ -15,7 +15,6 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/service/tts"
-	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/workers"
 )
 
@@ -86,8 +85,7 @@ func TestASkippedReplyIsPushedAsUnspokenSentences(t *testing.T) {
 		t.Run(string(mode), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				synth := &recordingSynth{}
-				base := tts.New("SkipTTS", synth)
-				base.SetTextAggregator(ttstext.NewSimpleAggregator(mode, ""))
+				base := newTestTTS("SkipTTS", synth, tts.WithTextAggregationMode(tts.TextAggregationMode(mode)))
 
 				down := runFrames(t, skipTTSResponse("Hello there. How", " are you?"), base)
 
@@ -122,7 +120,7 @@ func TestASkippedReplyIsPushedAsUnspokenSentences(t *testing.T) {
 // spoken and holds only whitespace pushes no text.
 func TestASkippedReplyOfOnlyWhitespaceHasNoSentences(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		down := runFrames(t, skipTTSResponse("\n"), tts.New("SkipTTS", &recordingSynth{}))
+		down := runFrames(t, skipTTSResponse("\n"), newTestTTS("SkipTTS", &recordingSynth{}))
 
 		if got := typesOf(down); !slices.Equal(got, []string{"LLMFullResponseStartFrame", "LLMFullResponseEndFrame"}) {
 			t.Errorf("frames = %v, want the brackets alone", got)
@@ -138,7 +136,7 @@ func TestSkippedTextThatIsNotLLMTextPassesThrough(t *testing.T) {
 		tag := frames.NewTextFrame("<dtmf>1</dtmf>")
 		tag.SkipTTS = &skip
 
-		down := runFrames(t, []frames.Frame{tag}, tts.New("SkipTTS", &recordingSynth{}))
+		down := runFrames(t, []frames.Frame{tag}, newTestTTS("SkipTTS", &recordingSynth{}))
 
 		if len(down) != 1 || down[0] != frames.Frame(tag) {
 			t.Errorf("frames = %v, want the tag as it was", down)
@@ -154,7 +152,7 @@ func TestASkippedReplyReachesTheContextOnce(t *testing.T) {
 		pair := aggregators.New(convo)
 
 		runFrames(t, skipTTSResponse("Hello there. How", " are you?"),
-			tts.New("SkipTTS", &recordingSynth{}), pair.Assistant())
+			newTestTTS("SkipTTS", &recordingSynth{}), pair.Assistant())
 
 		msgs := convo.Messages()
 		if len(msgs) != 1 || msgs[0].Role != frames.RoleAssistant || msgs[0].Text != "Hello there. How are you?" {
@@ -169,7 +167,7 @@ func TestASkippedReplyComesOutAfterTheAudioStillPlaying(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		feed := append([]frames.Frame{frames.NewTTSSpeakFrame("One moment.")}, skipTTSResponse("Hello there.")...)
 
-		down := runFrames(t, feed, tts.New("SkipTTS", &recordingSynth{}))
+		down := runFrames(t, feed, newTestTTS("SkipTTS", &recordingSynth{}))
 
 		index := func(match func(frames.Frame) bool) int {
 			return slices.IndexFunc(down, match)

@@ -12,12 +12,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
-	"github.com/gojargo/jargo/text/align"
 )
 
 // realtimeTTSPath is the multi-stream-input endpoint. Multi-stream is what
@@ -76,8 +77,8 @@ type RealtimeTTSConfig struct {
 	// VoiceSettings overrides the voice's default settings when non-nil.
 	VoiceSettings *VoiceSettings
 	// AutoMode lets ElevenLabs decide when it has enough text to start
-	// generating, rather than waiting to be told. nil leaves it on, which is
-	// what suits a sentence at a time.
+	// generating, rather than waiting to be told. Nil derives it from
+	// TextAggregationMode: on for sentences, off for tokens.
 	AutoMode *bool
 	// ApplyTextNormalization controls spoken-form normalization ("auto", "on",
 	// "off"); empty leaves it unset.
@@ -89,15 +90,17 @@ type RealtimeTTSConfig struct {
 	EnableSSMLParsing *bool
 	// PronunciationDictionaryLocators applies the given dictionaries.
 	PronunciationDictionaryLocators []PronunciationDictionaryLocator
-	// WordTimestamps reports per-word timing alongside the audio, which lets the
-	// assistant context record what was actually spoken before an interruption.
-	// ElevenLabs times every character, so the words are assembled from those.
-	WordTimestamps bool
 	// PauseFrameProcessing holds incoming frames after a turn until its audio
 	// has played. By default contexts synthesize concurrently on the one
 	// connection (two speak frames pushed at once, or back-to-back turns) and
 	// still play in order.
 	PauseFrameProcessing bool
+	// TextAggregationMode is how incoming text is aggregated before synthesis.
+	// tts.TextAggregationModeSentence, the default, waits for the end of a
+	// sentence, which adds about 200 to 300 ms per sentence.
+	// tts.TextAggregationModeToken streams tokens directly; it needs AutoMode
+	// off, which is its default, and slows ElevenLabs down.
+	TextAggregationMode tts.TextAggregationMode
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
@@ -117,12 +120,12 @@ func (c RealtimeTTSConfig) withDefaults() RealtimeTTSConfig {
 		c.Model = defaultModel
 	}
 	if c.AutoMode == nil {
-		// Without auto mode the server holds text until it is explicitly
-		// flushed, and closing a context discards whatever was never flushed:
-		// the synthesis then ends with a final marker and no audio at all.
-		// Sentence-at-a-time synthesis has nothing to gain from that buffering,
-		// so it is on unless the caller turns it off.
-		c.AutoMode = new(true)
+		// Auto mode reduces latency by disabling server-side chunk scheduling
+		// and buffering: it is designed for inputs that are already complete
+		// sentences or phrases. Streaming tokens, the server-side scheduler has
+		// to accumulate enough text for natural-sounding synthesis, and auto
+		// mode would hurt quality there. Unset, it follows the aggregation mode.
+		c.AutoMode = new(c.TextAggregationMode != tts.TextAggregationModeToken)
 	}
 	return c
 }
@@ -165,14 +168,11 @@ func newRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) (*tts.Base, *real
 			"endpoint does not serve; use NewDialogueTTS (real-time) or NewTTS for HTTP streaming",
 			"model", model)
 	}
-	var b *tts.Base
-	if s.cfg.WordTimestamps {
-		// Only the timestamp-aware type implements tts.WordTimestamps, so the
-		// base takes the word-aligned path solely when timings were requested.
-		b = tts.New("ElevenLabsRealtimeTTS", &timedRealtimeSynthesizer{realtimeSynthesizer: s}, opts...)
-	} else {
-		b = tts.New("ElevenLabsRealtimeTTS", s, opts...)
-	}
+	opts = append([]tts.Option{
+		tts.WithTextAggregationMode(s.cfg.TextAggregationMode),
+		tts.WithPushTextFrames(false),
+	}, opts...)
+	b := tts.New("ElevenLabsRealtimeTTS", s, opts...)
 	b.SetPauseFrameProcessing(tts.PauseOptions{Enabled: s.cfg.PauseFrameProcessing})
 	s.svc = b
 	s.ws = tts.NewWebsocket(b, s, s.cfg.Websocket)
@@ -185,7 +185,7 @@ func newRealtimeSynthesizer(cfg RealtimeTTSConfig) *realtimeSynthesizer {
 	s := &realtimeSynthesizer{cfg: cfg.withDefaults()}
 	s.wsTTS = &wsTTS{
 		proto: s, name: "elevenlabs realtime tts", apiKey: s.cfg.APIKey,
-		OutputRate: tts.NewOutputRate(s.cfg.SampleRate), wordTimestamps: s.cfg.WordTimestamps,
+		OutputRate: tts.NewOutputRate(s.cfg.SampleRate),
 	}
 	s.live = newRealtimeTTSSettings(s.cfg)
 	s.refreshConnectionSettings()
@@ -199,6 +199,9 @@ type realtimeService interface {
 	AudioContextIDs() []string
 	StopAllMetrics(ctx context.Context)
 	WarnUnhandledUpdatedSettings(ctx context.Context, unhandled []string)
+	// Events and Self fire the connection events on the service.
+	Events() *event.Registry
+	Self() processor.Processor
 }
 
 // realtimeSynthesizer speaks the text-to-speech multi-stream-input protocol over
@@ -221,12 +224,6 @@ type realtimeSynthesizer struct {
 	// alignmentStarted holds the contexts that have been given an alignment
 	// yet, which is what makes the next one utterance-leading or not.
 	alignmentStarted map[string]bool
-}
-
-// timedRealtimeSynthesizer adds word-timestamp streaming on top of
-// realtimeSynthesizer. It implements tts.WordTimestamps.
-type timedRealtimeSynthesizer struct {
-	*realtimeSynthesizer
 }
 
 // Metadata reports the ElevenLabs model and voice synthesis is billed against.
@@ -329,7 +326,7 @@ func (s *realtimeSynthesizer) handleMessage(data []byte) error {
 
 	// The alignment of an interrupted context keeps arriving after its clock was
 	// dropped; handling it would start a clock nothing removes.
-	if s.host == nil || !s.host.AudioContextAvailable(id) || !s.cfg.WordTimestamps {
+	if s.host == nil || !s.host.AudioContextAvailable(id) {
 		return nil
 	}
 	alignment := selectRealtimeAlignment(&msg, len(s.cfg.PronunciationDictionaryLocators) > 0)
@@ -374,14 +371,6 @@ func (s *realtimeSynthesizer) sendKeepalive(ctx context.Context) error {
 		}
 	}
 	return s.send(ctx, msg)
-}
-
-// contextOpened reports whether the context's opening message has gone out on
-// this connection.
-func (s *realtimeSynthesizer) contextOpened(contextID string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.contextInitSent[contextID]
 }
 
 // sendText sends text on the context.
@@ -511,18 +500,4 @@ var (
 	_ tts.TurnContextCompleter    = (*realtimeSynthesizer)(nil)
 	_ tts.AudioContextInterrupter = (*realtimeSynthesizer)(nil)
 	_ tts.AudioContextCompleter   = (*realtimeSynthesizer)(nil)
-	_ tts.WordTimestamps          = (*timedRealtimeSynthesizer)(nil)
-	_ tts.ContextSynthesizer      = (*timedRealtimeSynthesizer)(nil)
 )
-
-// RunTTSTimed sends the sentence like RunTTS, implementing tts.WordTimestamps.
-// The timings arrive on the receive loop with the audio, so neither callback is
-// used here.
-func (s *timedRealtimeSynthesizer) RunTTSTimed(
-	ctx context.Context,
-	text, contextID string,
-	yield func(f frames.Frame) error,
-	_ func(words []align.WordTiming, opts tts.WordTimingOptions) error,
-) error {
-	return s.RunTTS(ctx, text, contextID, yield)
-}

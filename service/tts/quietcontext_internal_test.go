@@ -86,7 +86,7 @@ func (s *activeContextSynth) RunTTS(ctx context.Context, _, _ string, _ func(fra
 
 func newActiveContextBase() *Base {
 	syn := &activeContextSynth{}
-	b := New("ActiveContextTTS", syn)
+	b := newTestBase("ActiveContextTTS", syn)
 	syn.b = b
 	b.stopFrameTimeout = 200 * time.Millisecond
 	b.SetPauseFrameProcessing(PauseOptions{Enabled: true})
@@ -190,7 +190,7 @@ func (s *untimedWordsSynth) RunTTSTimed(
 func TestUntimedWordsComeBeforeTheStopFrameOfAQuietContext(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &untimedWordsSynth{}
-		b := New("UntimedTTS", syn)
+		b := newTestBase("UntimedTTS", syn)
 		syn.b = b
 		b.stopFrameTimeout = 100 * time.Millisecond
 
@@ -235,7 +235,7 @@ func (s *flushedContextSynth) FlushAudio(_ context.Context, contextID string) {
 func TestSpeakFrameInTheMiddleOfAReplyDoesNotHoldTheReply(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &flushedContextSynth{}
-		b := New("FlushedTTS", syn)
+		b := newTestBase("FlushedTTS", syn)
 		syn.b = b
 		b.stopFrameTimeout = time.Second
 		b.SetPauseFrameProcessing(PauseOptions{Enabled: true})
@@ -293,7 +293,7 @@ func labelsOf(down []frames.Frame) []string {
 // frame handling going through the interruption.
 func TestInterruptionBeforeAudioReleasesFramesHeldBehindAnUninterruptibleFrame(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b := New("SilentTTS", silentSynth{})
+		b := newTestBase("SilentTTS", silentSynth{})
 		// Long enough that only the interruption can release the frames.
 		b.stopFrameTimeout = time.Minute
 		b.SetPauseFrameProcessing(PauseOptions{Enabled: true})
@@ -319,7 +319,7 @@ func TestInterruptionBeforeAudioReleasesFramesHeldBehindAnUninterruptibleFrame(t
 // the frames that follow it.
 func TestTextStrippedByATransformDoesNotHoldTheFramesBehindIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b := New("SilentTTS", silentSynth{})
+		b := newTestBase("SilentTTS", silentSynth{})
 		b.stopFrameTimeout = time.Minute
 		b.SetPauseFrameProcessing(PauseOptions{Enabled: true})
 		b.SetTextTransformers(TextTransformer{
@@ -366,7 +366,7 @@ func (s *deliveringSynth) RunTTS(ctx context.Context, _, contextID string, _ fun
 func TestALongStreamingTurnReportsNoError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &deliveringSynth{}
-		b := New("StreamingTTS", syn)
+		b := newTestBase("StreamingTTS", syn)
 		syn.b = b
 		b.SetPauseFrameProcessing(PauseOptions{Enabled: true})
 

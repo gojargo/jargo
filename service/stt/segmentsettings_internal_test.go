@@ -349,3 +349,20 @@ func TestSegmentServiceTraceSettingsCarryTheStore(t *testing.T) {
 		}
 	})
 }
+
+// The language a provider is built with is named its way, as one given in an
+// update is, and one it does not name is passed on as it is.
+func TestTheInitialLanguageIsNamedTheProvidersWay(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ given, want string }{
+		{"fr", "fr-provider"},
+		{"de", "de"},
+		{"klingon", "klingon"},
+	} {
+		tr := &settingsTranscriber{store: STTSettings{Language: settings.Set(c.given)}}
+		NewSegment("TestSTT", tr, 0)
+		if got, _ := tr.store.Language.Value(); got != c.want {
+			t.Errorf("built with %q: the store holds %q, want %q", c.given, got, c.want)
+		}
+	}
+}

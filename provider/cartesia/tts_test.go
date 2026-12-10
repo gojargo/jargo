@@ -12,20 +12,12 @@ import (
 	"github.com/gojargo/jargo/text/align"
 )
 
-// timedSynthesizer must satisfy tts.WordTimestamps so the base takes the
-// word-aligned path when a caller opts in.
-func TestTimedSynthesizerImplementsWordTimestamps(t *testing.T) {
+// Cartesia reports when each word is spoken, so the base pushes no text frames
+// of its own: each word's text goes out as its audio plays.
+func TestTTSTextFollowsTheWordTimings(t *testing.T) {
 	t.Parallel()
-	var _ tts.WordTimestamps = &timedSynthesizer{synthesizer: newSynthesizer(Config{})}
-}
-
-// A plain Cartesia service must not implement the word-timestamp interface, so
-// existing callers keep the unchanged behavior.
-func TestPlainConfigDoesNotOptIn(t *testing.T) {
-	t.Parallel()
-	var s tts.Synthesizer = newSynthesizer(Config{})
-	if _, ok := s.(tts.WordTimestamps); ok {
-		t.Fatal("plain synthesizer must not implement tts.WordTimestamps")
+	if b, _ := newTTS(Config{}); b.PushTextFrames() {
+		t.Fatal("the base pushes the spoken text itself, want it driven by the word timings")
 	}
 }
 

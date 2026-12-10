@@ -201,7 +201,7 @@ func TestSTTUndiarizedFinalIsWhole(t *testing.T) {
 		`{"word":"Hi.","speaker":0},{"word":"Bye.","speaker":1}]}`), &m); err != nil {
 		t.Fatal(err)
 	}
-	want := []stt.Result{{Text: "Hi. Bye.", Final: true, EndOfTurn: true}}
+	want := []stt.Result{{Text: "Hi. Bye.", Final: true}}
 	if got := s.finalResults("Hi. Bye.", m); !reflect.DeepEqual(got, want) {
 		t.Errorf("results = %+v, want %+v", got, want)
 	}

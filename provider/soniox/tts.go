@@ -16,14 +16,15 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/errclass"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
-	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
 )
 
@@ -90,17 +91,11 @@ type TTSConfig struct {
 	// audio generated can be attributed to a customer or a session. Empty omits
 	// it, and Soniox ignores it for a temporary API key.
 	ClientReferenceID string
-	// TextAggregation is how streamed text is grouped before synthesis:
-	// frames.TextTypeSentence (the zero value) sends the turn's text to its
-	// stream a sentence at a time, frames.TextTypeToken streams it as it is
-	// generated.
-	TextAggregation frames.TextType
-	// WordTimestamps requests per-character timings and drives the word-aligned
-	// text path: the TTS base emits a TTSTextFrame for each spoken word as its
-	// audio plays, mapped back to its original written form, so the assistant
-	// context records only what was actually spoken before an interruption. It
-	// is on by default; set it to false to fall back to aggregated text frames.
-	WordTimestamps *bool
+	// TextAggregationMode is how incoming text is aggregated before synthesis:
+	// tts.TextAggregationModeSentence (the default) sends the turn's text to its
+	// stream a sentence at a time, tts.TextAggregationModeToken streams it as it
+	// is generated.
+	TextAggregationMode tts.TextAggregationMode
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
@@ -108,11 +103,6 @@ type TTSConfig struct {
 
 // Validate reports whether the configuration is usable.
 func (c TTSConfig) Validate() error { return validate.Struct(c) }
-
-// wordTimestamps reports whether per-word timing is requested.
-func (c TTSConfig) wordTimestamps() bool {
-	return c.WordTimestamps == nil || *c.WordTimestamps
-}
 
 // withTTSDefaults fills the fields whose zero value stands for "use a default".
 func (c TTSConfig) withTTSDefaults() TTSConfig {
@@ -166,18 +156,11 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 // newTTS builds the service and returns its synthesizer alongside it.
 func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *ttsSynthesizer) {
 	s := newTTSSynthesizer(cfg)
-	var syn tts.WebsocketService = s
-	if s.cfg.wordTimestamps() {
-		// Only the timestamp-aware type implements tts.WordTimestamps, so the base
-		// takes the word-aligned path solely when timings were requested.
-		syn = &timedTTSSynthesizer{ttsSynthesizer: s}
-	}
-	b := tts.New("SonioxTTS", syn, opts...)
+	opts = append([]tts.Option{tts.WithTextAggregationMode(s.cfg.TextAggregationMode)}, opts...)
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushTextFrames(false)}, opts...)
+	b := tts.New("SonioxTTS", s, opts...)
 	s.svc = b
-	s.ws = tts.NewWebsocket(b, syn, s.cfg.Websocket)
-	if s.cfg.TextAggregation == frames.TextTypeToken {
-		b.SetTextAggregator(ttstext.NewTokenAggregator())
-	}
+	s.ws = tts.NewWebsocket(b, s, s.cfg.Websocket)
 	return b, s
 }
 
@@ -216,6 +199,9 @@ func (s *ttsSynthesizer) SetSampleRate(rate int) {
 type ttsService interface {
 	ActiveAudioContextID() string
 	StopAllMetrics(ctx context.Context)
+	// Events and Self fire the connection events on the service.
+	Events() *event.Registry
+	Self() processor.Processor
 }
 
 // ttsSynthesizer speaks over one connection held open for the call, with each
@@ -257,25 +243,6 @@ type ttsSynthesizer struct {
 type partialWord struct {
 	word  string
 	start float64
-}
-
-// timedTTSSynthesizer adds word-timestamp streaming on top of ttsSynthesizer.
-// It implements tts.WordTimestamps.
-type timedTTSSynthesizer struct {
-	*ttsSynthesizer
-}
-
-// RunTTSTimed sends the sentence like RunTTS, implementing tts.WordTimestamps.
-// The timings arrive on the receive loop with the audio, so the word callback
-// is not used here; implementing the interface is what puts the base on the
-// word-aligned path.
-func (s *timedTTSSynthesizer) RunTTSTimed(
-	ctx context.Context,
-	text, contextID string,
-	yield func(f frames.Frame) error,
-	_ func(words []align.WordTiming, opts tts.WordTimingOptions) error,
-) error {
-	return s.RunTTS(ctx, text, contextID, yield)
 }
 
 // SetAudioContextHost records the host this provider appends its audio to,
@@ -357,6 +324,7 @@ func (s *ttsSynthesizer) ConnectWebsocket(ctx context.Context) error {
 		return nil
 	}
 	s.ws.SetWebsocket(conn)
+	s.svc.Events().Call(ctx, service.EventConnected, s.svc.Self())
 	return nil
 }
 
@@ -365,6 +333,7 @@ func (s *ttsSynthesizer) ConnectWebsocket(ctx context.Context) error {
 // got first, and the bookkeeping of the streams opened on the connection is
 // dropped: Soniox does not carry a stream over to another.
 func (s *ttsSynthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer s.svc.Events().Call(ctx, service.EventDisconnected, s.svc.Self())
 	s.svc.StopAllMetrics(ctx)
 	defer s.ws.SetWebsocket(nil)
 	c := s.ws.Websocket()
@@ -441,7 +410,7 @@ func (s *ttsSynthesizer) buildConfigMsg(contextID string) map[string]any {
 		config["client_reference_id"] = ref
 	}
 	// Character timings drive the word-aligned text frames.
-	config["return_timestamps"] = s.cfg.wordTimestamps()
+	config["return_timestamps"] = true
 	if strings.HasPrefix(s.cfg.AudioFormat, "pcm_") {
 		config["sample_rate"] = s.Rate()
 	}
@@ -503,11 +472,12 @@ func (s *ttsSynthesizer) OnTurnContextCreated(ctx context.Context, contextID str
 // (one that only called tools, say) would otherwise leave the stream opened
 // early to Soniox's idle timer. A stream that did receive text was closed by
 // the flush that ends the turn.
-func (s *ttsSynthesizer) OnTurnContextCompleted(ctx context.Context, contextID string) {
-	if s.host.AudioContextAvailable(contextID) {
-		return
+func (s *ttsSynthesizer) OnTurnContextCompleted(ctx context.Context, contextID string, complete func()) {
+	wasActive := contextID != "" && s.host.AudioContextAvailable(contextID)
+	complete()
+	if contextID != "" && !wasActive {
+		s.closeStream(ctx, contextID)
 	}
-	s.closeStream(ctx, contextID)
 }
 
 // OnAudioContextInterrupted cancels the stream of a context the user cut off,
@@ -870,6 +840,4 @@ var (
 	_ tts.TurnContextCreator      = (*ttsSynthesizer)(nil)
 	_ tts.TurnContextCompleter    = (*ttsSynthesizer)(nil)
 	_ tts.Describer               = (*ttsSynthesizer)(nil)
-	_ tts.WordTimestamps          = (*timedTTSSynthesizer)(nil)
-	_ tts.WebsocketService        = (*timedTTSSynthesizer)(nil)
 )

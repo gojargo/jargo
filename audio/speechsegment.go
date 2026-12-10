@@ -15,7 +15,7 @@ const DefaultPreSpeech = time.Second
 // keeps everything, or the last Max of it, and Stop returns the segment. The
 // audio is 16-bit mono PCM.
 //
-//	buffer := audio.NewSpeechSegmentBuffer(audio.DefaultPreSpeech, 0)
+//	buffer := audio.NewSpeechSegmentBuffer(audio.DefaultPreSpeech, nil)
 //	buffer.SetSampleRate(16000)
 //
 //	buffer.Append(pcm)        // every input audio chunk
@@ -25,26 +25,35 @@ const DefaultPreSpeech = time.Second
 // It is not safe for concurrent use.
 type SpeechSegmentBuffer struct {
 	preSpeech time.Duration
-	max       time.Duration
+	// max is the most a segment keeps, or nil for no limit.
+	max *time.Duration
 
 	preSpeechSize int
-	// maxSize is the most bytes a segment keeps, or 0 for no limit.
+	// maxSize is the most bytes a segment keeps, or -1 for no limit.
 	maxSize  int
 	buf      []byte
 	speaking bool
 }
 
 // NewSpeechSegmentBuffer builds a buffer keeping preSpeech of audio from before
-// speech starts, and at most the last max of a segment; a max of zero keeps it
-// all. Set the sample rate before appending audio.
-func NewSpeechSegmentBuffer(preSpeech, maxDuration time.Duration) *SpeechSegmentBuffer {
-	return &SpeechSegmentBuffer{preSpeech: max(preSpeech, 0), max: max(maxDuration, 0)}
+// speech starts, and at most the last maxDuration of a segment, or all of it
+// when maxDuration is nil. Set the sample rate before appending audio.
+func NewSpeechSegmentBuffer(preSpeech time.Duration, maxDuration *time.Duration) *SpeechSegmentBuffer {
+	b := &SpeechSegmentBuffer{preSpeech: max(preSpeech, 0), maxSize: -1}
+	if maxDuration != nil {
+		d := max(*maxDuration, 0)
+		b.max = &d
+	}
+	return b
 }
 
 // SetSampleRate sets the sample rate of the audio to come, in Hz.
 func (b *SpeechSegmentBuffer) SetSampleRate(sampleRate int) {
 	b.preSpeechSize = durationBytes(sampleRate, b.preSpeech)
-	b.maxSize = durationBytes(sampleRate, b.max)
+	b.maxSize = -1
+	if b.max != nil {
+		b.maxSize = durationBytes(sampleRate, *b.max)
+	}
 }
 
 // durationBytes is the size of d of 16-bit mono audio at sampleRate.
@@ -55,11 +64,16 @@ func durationBytes(sampleRate int, d time.Duration) int {
 // Append adds audio, dropping the oldest beyond what the buffer keeps.
 func (b *SpeechSegmentBuffer) Append(pcm []byte) {
 	b.buf = append(b.buf, pcm...)
-	limit, limited := b.preSpeechSize, true
+	b.trim()
+}
+
+// trim drops the oldest audio beyond what the buffer keeps.
+func (b *SpeechSegmentBuffer) trim() {
+	limit := b.preSpeechSize
 	if b.speaking {
-		limit, limited = b.maxSize, b.max > 0
+		limit = b.maxSize
 	}
-	if limited && len(b.buf) > limit {
+	if limit >= 0 && len(b.buf) > limit {
 		b.buf = append([]byte(nil), b.buf[len(b.buf)-limit:]...)
 	}
 }
@@ -68,7 +82,10 @@ func (b *SpeechSegmentBuffer) Append(pcm []byte) {
 func (b *SpeechSegmentBuffer) Speaking() bool { return b.speaking }
 
 // Start starts a segment, with the audio kept from before it.
-func (b *SpeechSegmentBuffer) Start() { b.speaking = true }
+func (b *SpeechSegmentBuffer) Start() {
+	b.speaking = true
+	b.trim()
+}
 
 // Stop ends the segment and returns its audio, emptying the buffer.
 func (b *SpeechSegmentBuffer) Stop() []byte {

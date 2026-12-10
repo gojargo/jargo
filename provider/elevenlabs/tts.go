@@ -23,6 +23,7 @@ import (
 	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/tts"
 	textalign "github.com/gojargo/jargo/text/align"
 )
@@ -176,6 +177,12 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 		cfg.Model = defaultModel
 	}
 	s := &synthesizer{cfg: cfg, http: awaitio.Client(nil), live: newTTSSettings(cfg)}
+	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
+	opts = append([]tts.Option{
+		tts.WithPushStartFrame(true),
+		tts.WithPushStopFrames(true),
+		tts.WithPushTextFrames(false),
+	}, opts...)
 	b := tts.New("ElevenLabsTTS", s, opts...)
 	s.expressive = b.ExpressiveConversation
 	return b
@@ -219,14 +226,18 @@ func (s *synthesizer) resetTurn() {
 // Start drops any state left over from a previous run when the pipeline starts.
 func (s *synthesizer) Start(context.Context) { s.resetTurn() }
 
-// OnAudioContextInterrupted drops the turn's state when the user cuts in. What
-// was being said is not going to be finished, so it is not context for whatever
-// the bot says next.
-func (s *synthesizer) OnAudioContextInterrupted(context.Context, string) { s.resetTurn() }
-
-// OnTurnContextCompleted drops the turn's state once the turn has been spoken.
-// The next turn answers a new question and starts its timeline afresh.
-func (s *synthesizer) OnTurnContextCompleted(context.Context, string) { s.resetTurn() }
+// OnPushFrame drops the turn's state once its speech has stopped or been cut
+// off, and what was said as context once the reply has ended, implementing
+// tts.FramePushHandler. What was being said is not going to be finished, and
+// the next reply answers a new question, starting its timeline afresh.
+func (s *synthesizer) OnPushFrame(_ context.Context, f frames.Frame, _ processor.Direction) {
+	switch f.(type) {
+	case *frames.InterruptionFrame, *frames.TTSStoppedFrame:
+		s.resetTurn()
+	case *frames.LLMFullResponseEndFrame:
+		s.previousText = ""
+	}
+}
 
 // ExpressionAdapter implements tts.ExpressionAdapterProvider: audio tags on
 // Eleven v3 and v4, and none on the other models.
@@ -662,9 +673,8 @@ func elevenlabsLanguage(l language.Language) string {
 // The HTTP service always asks for timestamps, so it always reports word timing,
 // and it carries state across a turn that the base's lifecycle callbacks reset.
 var (
-	_ tts.Synthesizer             = (*synthesizer)(nil)
-	_ tts.WordTimestamps          = (*synthesizer)(nil)
-	_ tts.Starter                 = (*synthesizer)(nil)
-	_ tts.AudioContextInterrupter = (*synthesizer)(nil)
-	_ tts.TurnContextCompleter    = (*synthesizer)(nil)
+	_ tts.Synthesizer      = (*synthesizer)(nil)
+	_ tts.WordTimestamps   = (*synthesizer)(nil)
+	_ tts.Starter          = (*synthesizer)(nil)
+	_ tts.FramePushHandler = (*synthesizer)(nil)
 )

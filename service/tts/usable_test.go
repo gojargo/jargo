@@ -11,7 +11,6 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/pipeline"
-	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/workers"
 )
 
@@ -33,13 +32,15 @@ func (s *countingSynth) RunTTS(_ context.Context, _, _ string, yield func(f fram
 func speakOnce(t *testing.T, usable bool) int64 {
 	t.Helper()
 	syn := &countingSynth{}
-	svc := tts.New("CountingTTS", syn)
+	svc := newTestTTS("CountingTTS", syn)
 	if !usable {
 		svc.SetUsable(context.Background(), false)
 	}
 
 	// The turn completes whether or not anything was spoken, so waiting on the
-	// end of the response is what tells us the service is done with it.
+	// end of the response is what tells us the service is done with it. A
+	// context an unusable service opened gets no audio, so it ends when it goes
+	// quiet for the stop frame timeout.
 	done := make(chan struct{}, 1)
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
@@ -61,7 +62,7 @@ func speakOnce(t *testing.T, usable bool) int64 {
 
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("the TTS service never finished the response")
 	}
 	task.StopWhenDone()
@@ -89,7 +90,7 @@ func TestTextIsDroppedOnceTheServiceIsUnusable(t *testing.T) {
 func TestASynthesizerBroughtBackSpeaksAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &countingSynth{}
-		svc := tts.New("CountingTTS", syn)
+		svc := newTestTTS("CountingTTS", syn)
 		ctx := context.Background()
 
 		svc.SetUsable(ctx, false)

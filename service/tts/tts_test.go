@@ -37,7 +37,7 @@ func (s *fakeSynth) RunTTS(_ context.Context, text, _ string, yield func(f frame
 // sequence and audio sample rates.
 func runTTS(t *testing.T, syn *fakeSynth, feed func(task *pipeline.Worker)) []string {
 	t.Helper()
-	return runTTSBase(t, tts.New("FakeTTS", syn), syn.rate, feed)
+	return runTTSBase(t, newTestTTS("FakeTTS", syn), syn.rate, feed)
 }
 
 // runTTSBase runs svc in a task and records the downstream frame sequence,
@@ -155,7 +155,7 @@ func TestSynthesisReportsCharacterUsage(t *testing.T) {
 		// 11 runes, 13 bytes in UTF-8 (Ç and è take two bytes each).
 		const text = "Ça va très."
 		syn := &describingSynth{&fakeSynth{rate: 24000, chunk: []byte{1, 2}, spoken: make(chan string, 1)}}
-		svc := tts.New("FakeTTS", syn)
+		svc := newTestTTS("FakeTTS", syn)
 
 		stopped := make(chan struct{}, 1)
 		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
@@ -268,7 +268,7 @@ func TestCleanupClosesSynthesizer(t *testing.T) {
 			fakeSynth: &fakeSynth{rate: 24000, chunk: []byte{1}, spoken: make(chan string, 1)},
 			closed:    make(chan struct{}),
 		}
-		base := tts.New("ClosingTTS", syn)
+		base := newTestTTS("ClosingTTS", syn)
 
 		if err := base.Cleanup(context.Background()); err != nil {
 			t.Fatalf("Cleanup: %v", err)
@@ -305,7 +305,7 @@ func TestStartStartsSynthesizer(t *testing.T) {
 			fakeSynth: &fakeSynth{rate: 24000, chunk: []byte{1}, spoken: make(chan string, 1)},
 			started:   make(chan struct{}, 1),
 		}
-		task := pipeline.NewWorker(pipeline.New(tts.New("StartingTTS", syn)), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(newTestTTS("StartingTTS", syn)), pipeline.WorkerConfig{})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -326,7 +326,7 @@ func TestStartStartsSynthesizer(t *testing.T) {
 func TestCleanupWithoutCloserIsFine(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &fakeSynth{rate: 24000, chunk: []byte{1}, spoken: make(chan string, 1)}
-		if err := tts.New("PlainTTS", syn).Cleanup(context.Background()); err != nil {
+		if err := newTestTTS("PlainTTS", syn).Cleanup(context.Background()); err != nil {
 			t.Fatalf("Cleanup: %v", err)
 		}
 	})

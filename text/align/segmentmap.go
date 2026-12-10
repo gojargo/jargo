@@ -51,6 +51,9 @@ func (s *textSegment) isTransformed() bool {
 // since those texts hold the original characters, not the spoken ones.
 func (s *textSegment) originalAlnumCount() int { return len([]rune(alnumOnly(s.original()))) }
 
+// ttsAlnumCount is how many letters and digits the TTS side of the segment has.
+func (s *textSegment) ttsAlnumCount() int { return len([]rune(alnumOnly(s.tts()))) }
+
 // hopKind is what happened when a word was offered to one segment. Trying one
 // word against one segment is called a hop. Two of these answers end the
 // attempt; the other two send the word on to the next segment.

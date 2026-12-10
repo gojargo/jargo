@@ -6,6 +6,7 @@ package asyncai
 
 import (
 	"github.com/gojargo/jargo/internal/validate"
+	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 )
 
@@ -38,6 +39,10 @@ type Config struct {
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
+	// TextAggregationMode is how incoming text is aggregated before synthesis:
+	// tts.TextAggregationModeSentence (the default) waits for the end of each
+	// sentence, tts.TextAggregationModeToken streams the tokens as they arrive.
+	TextAggregationMode tts.TextAggregationMode
 }
 
 // Validate reports whether the configuration is usable.

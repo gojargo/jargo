@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/awaitio"
+	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/tts"
@@ -23,8 +23,6 @@ import (
 const (
 	// defaultHTTPURL is the base URL of the Batch API.
 	defaultHTTPURL = "https://api.plivo.com"
-	// httpReadChunk is the size of each read of the audio stream.
-	httpReadChunk = 4096
 	// refusalLimit bounds how much of a refusal's body is read.
 	refusalLimit = 4096
 )
@@ -92,6 +90,7 @@ func NewHTTPTTS(cfg HTTPTTSConfig) *HTTPTTSService {
 // buildHTTPTTS builds the service NewHTTPTTS returns, registering the service
 // opts names as the processor the pipeline runs.
 func buildHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) *tts.Base {
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	return tts.New("PlivoHTTPTTS", newHTTPSynthesizer(cfg), opts...)
 }
 
@@ -150,7 +149,7 @@ func (s *httpSynthesizer) FormatPronunciation(word, ipa string) (string, bool) {
 // RunTTS synthesizes text with one request to the Batch API, yielding the
 // audio as it streams back. A refused request, or a stream that fails, yields
 // an error frame; the audio that came before a failure plays.
-func (s *httpSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
+func (s *httpSynthesizer) RunTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
 	body := map[string]any{keyText: text}
 	maps.Copy(body, requestFields(s.live, s.Rate(), false))
 	payload, err := json.Marshal(body)
@@ -184,31 +183,23 @@ func (s *httpSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func
 	}
 
 	tts.StartUsageMetrics(ctx, text)
-	// A chunk can end mid-sample, so frames carry whole samples and the odd
-	// byte waits for the next chunk. A body that ends on one is padded; one
-	// that fails leaves it out.
-	var pending []byte
-	buf := make([]byte, httpReadChunk)
-	for {
-		n, err := resp.Body.Read(buf)
-		pending = append(pending, buf[:n]...)
-		if aligned := len(pending) &^ 1; aligned > 0 {
-			chunk := bytes.Clone(pending[:aligned])
-			pending = pending[aligned:]
-			if yerr := yield(frames.NewTTSAudioRawFrame(chunk, s.Rate(), 1)); yerr != nil {
-				return yerr
+	// A chunk can end mid-sample, so the iterator helper keeps frames sample-aligned.
+	var readErr error
+	chunks := func(yield func([]byte, error) bool) {
+		for chunk, err := range ttsstream.Chunks(resp.Body, tts.ChunkSize(s.Rate())) {
+			if err != nil {
+				readErr = err
 			}
-		}
-		if errors.Is(err, io.EOF) {
-			if len(pending) == 0 {
-				return nil
+			if !yield(chunk, err) {
+				return
 			}
-			return yield(frames.NewTTSAudioRawFrame(append(pending, 0), s.Rate(), 1))
-		}
-		if err != nil {
-			return failed(err)
 		}
 	}
+	err = tts.StreamAudioFrames(chunks, s.Rate(), tts.StreamAudioOptions{ContextID: contextID}, yield)
+	if readErr != nil {
+		return failed(readErr)
+	}
+	return err
 }
 
 // Compile-time checks that the synthesizer takes settings the way the base

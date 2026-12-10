@@ -79,7 +79,7 @@ func (s *chunkSynth) RunTTS(ctx context.Context, _, contextID string, yield func
 // pipeline.
 func speakAligned(t *testing.T, syn *chunkSynth, after ...frames.Frame) (*Base, []frames.Frame) {
 	t.Helper()
-	base := New("AlignTTS", syn)
+	base := newTestBase("AlignTTS", syn)
 	task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})
@@ -248,7 +248,7 @@ func TestContextTimeoutDropsPartialSample(t *testing.T) {
 		alignPCM := testPCM()
 		// The response stalls mid-sample until its audio context times out, and the
 		// drain loop forgets the context.
-		base := New("AlignTTS", &chunkSynth{})
+		base := newTestBase("AlignTTS", &chunkSynth{})
 		base.CreateAudioContext("ctx")
 		f := frames.NewTTSAudioRawFrame(append([]byte(nil), alignPCM[:1023]...), alignSampleRate, 1)
 		base.AppendToAudioContext("ctx", f)

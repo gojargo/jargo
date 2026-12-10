@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/providertest"
@@ -106,9 +107,9 @@ func httpSTTFor(t *testing.T, f *restServer, cfg HTTPSTTConfig) *httpTranscriber
 
 // runHTTPSTT transcribes pcm, 8 kHz, and returns what the run yielded.
 func runHTTPSTT(tr *httpTranscriber, seconds float64) []frames.Frame {
-	pcm := make([]byte, int(seconds*8000)*2)
+	wav := audio.PCMToWAV(make([]byte, int(seconds*8000)*2), 8000, 1)
 	var out []frames.Frame
-	for f := range tr.RunSTT(context.Background(), pcm, 8000) {
+	for f := range tr.RunSTT(context.Background(), wav, 8000) {
 		out = append(out, f)
 	}
 	return out

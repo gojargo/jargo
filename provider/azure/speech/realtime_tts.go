@@ -15,7 +15,6 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/tasks"
-	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
 )
 
@@ -65,10 +64,10 @@ type RealtimeTTSConfig struct {
 	Volume string
 	// Emphasis is the level of emphasis ("strong", "moderate", "reduced").
 	Emphasis string
-	// TextAggregation is how streamed text is grouped before synthesis:
-	// frames.TextTypeSentence (the zero value) synthesizes a sentence at a time,
-	// frames.TextTypeToken each token as it arrives.
-	TextAggregation frames.TextType
+	// TextAggregationMode is how incoming text is aggregated before synthesis:
+	// tts.TextAggregationModeSentence (the default) synthesizes a sentence at a
+	// time, tts.TextAggregationModeToken each token as it arrives.
+	TextAggregationMode tts.TextAggregationMode
 }
 
 // Validate reports whether the configuration is usable.
@@ -134,12 +133,15 @@ func newRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) (*tts.Base, *real
 			canceled:     s.handleCanceled,
 		},
 	}
+	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
+	opts = append([]tts.Option{
+		tts.WithPushStartFrame(true),
+		tts.WithPushStopFrames(true),
+		tts.WithPushTextFrames(false),
+	}, opts...)
 	b := tts.New("AzureRealtimeTTS", s, opts...)
 	s.base = b
 	s.speech.createTask = b.CreateTask
-	if cfg.TextAggregation == frames.TextTypeToken {
-		b.SetTextAggregator(ttstext.NewTokenAggregator())
-	}
 	// Frames are held behind a reply until its audio has all played.
 	b.SetPauseFrameProcessing(tts.PauseOptions{Enabled: true})
 	return b, s
@@ -500,17 +502,20 @@ func (s *realtimeSynthesizer) resetState() {
 	s.currentContextID = ""
 }
 
-// OnTurnContextCompleted drops the turn's state once its text has all been
-// spoken, implementing tts.TurnContextCompleter: the next turn's words are
-// timed from zero.
-func (s *realtimeSynthesizer) OnTurnContextCompleted(context.Context, string) {
-	s.resetState()
+// OnPushFrame drops the turn's state once its speech has stopped or been cut
+// off, implementing tts.FramePushHandler: the next words are timed from zero.
+func (s *realtimeSynthesizer) OnPushFrame(_ context.Context, f frames.Frame, _ processor.Direction) {
+	switch f.(type) {
+	case *frames.InterruptionFrame, *frames.TTSStoppedFrame:
+		s.resetState()
+	}
 }
 
-// OnAudioContextInterrupted stops the synthesis in progress, so no more of its
-// words are reported, and drops what it had already queued, implementing
-// tts.AudioContextInterrupter.
-func (s *realtimeSynthesizer) OnAudioContextInterrupted(ctx context.Context, _ string) {
+// OnInterruption stops the synthesis in progress, so no more of its words are
+// reported, and drops what it had already queued, implementing
+// tts.InterruptionHandler.
+func (s *realtimeSynthesizer) OnInterruption(ctx context.Context) {
+	s.base.StopAllMetrics(ctx)
 	if err := s.speech.stopSpeaking(context.WithoutCancel(ctx)); err != nil {
 		s.base.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err)
 	}
@@ -582,19 +587,6 @@ func (s *realtimeSynthesizer) RunTTS(
 	return nil
 }
 
-// RunTTSTimed synthesizes like RunTTS, implementing tts.WordTimestamps. The
-// words are reported by the word processor as the synthesis reaches them, so
-// the word callback is not used here; implementing the interface is what puts
-// the base on the word-aligned path.
-func (s *realtimeSynthesizer) RunTTSTimed(
-	ctx context.Context,
-	text, contextID string,
-	yield func(f frames.Frame) error,
-	_ func(words []align.WordTiming, opts tts.WordTimingOptions) error,
-) error {
-	return s.RunTTS(ctx, text, contextID, yield)
-}
-
 // queue is an unbounded FIFO queue. A put never blocks, so the task reading
 // the connection is never held up by a consumer.
 type queue[T any] struct {
@@ -627,11 +619,10 @@ func (q *queue[T]) drain() {
 
 // Compile-time checks that the synthesizer answers to what the base asks of it.
 var (
-	_ tts.WordTimestamps            = (*realtimeSynthesizer)(nil)
 	_ tts.Starter                   = (*realtimeSynthesizer)(nil)
 	_ tts.Closer                    = (*realtimeSynthesizer)(nil)
-	_ tts.TurnContextCompleter      = (*realtimeSynthesizer)(nil)
-	_ tts.AudioContextInterrupter   = (*realtimeSynthesizer)(nil)
+	_ tts.FramePushHandler          = (*realtimeSynthesizer)(nil)
+	_ tts.InterruptionHandler       = (*realtimeSynthesizer)(nil)
 	_ tts.Describer                 = (*realtimeSynthesizer)(nil)
 	_ tts.ExpressionAdapterProvider = (*realtimeSynthesizer)(nil)
 	_ tts.IOAwaiter                 = (*realtimeSynthesizer)(nil)

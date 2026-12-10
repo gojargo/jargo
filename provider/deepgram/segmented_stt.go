@@ -20,7 +20,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/validate"
@@ -582,15 +581,15 @@ type listenWord struct {
 	Speaker        *int   `json:"speaker"`
 }
 
-// RunSTT transcribes one segment, 16-bit mono PCM at sampleRate, with one
-// request to the pre-recorded API carrying it as a WAV file, implementing
+// RunSTT transcribes one segment, a WAV file, with one request to the
+// pre-recorded API, implementing
 // stt.SegmentRunner. It yields a TranscriptionFrame per transcript (one per
 // speaker run when diarization is on), nothing when nothing was heard, and an
 // ErrorFrame on failure.
-func (t *segmentedTranscriber) RunSTT(ctx context.Context, pcm []byte, sampleRate int) iter.Seq[frames.Frame] {
+func (t *segmentedTranscriber) RunSTT(ctx context.Context, wav []byte, _ int) iter.Seq[frames.Frame] {
 	return func(yield func(frames.Frame) bool) {
 		t.svc.StartProcessingMetrics(time.Time{})
-		raw, result, err := t.transcribeResult(ctx, audio.PCMToWAV(pcm, sampleRate, 1))
+		raw, result, err := t.transcribeResult(ctx, wav)
 		if err != nil {
 			if ctx.Err() != nil {
 				// Canceled with the service: nothing failed.

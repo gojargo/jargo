@@ -57,6 +57,7 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 		cfg.Language = defaultLanguage
 	}
 	syn := &synthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: newTTSSettings(cfg)}
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	return tts.New("PollyTTS", syn, opts...)
 }
 

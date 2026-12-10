@@ -223,6 +223,7 @@ func newTTS(cfg Config, deps dependencies, opts ...tts.Option) (*tts.Base, *synt
 	s.voice = model
 	s.voiceRate = rate
 	s.sampleRate = cfg.SampleRate
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	b := tts.New("PiperTTS", s, opts...)
 	s.svc = b
 	return b, s, nil
@@ -296,9 +297,9 @@ func (s *synthesizer) Close() error {
 
 // RunTTS synthesizes text, yielding its audio a chunk at a time as libpiper
 // produces it. A failure is yielded as an error frame.
-func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
+func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
 	defer slog.Debug("finished TTS", "service", "PiperTTS", "text", text)
-	err := s.runTTS(ctx, text, yield)
+	err := s.runTTS(ctx, text, contextID, yield)
 	if err == nil || ctx.Err() != nil {
 		return err
 	}
@@ -309,7 +310,7 @@ func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f f
 }
 
 // runTTS is RunTTS, returning what fails.
-func (s *synthesizer) runTTS(ctx context.Context, text string, yield func(f frames.Frame) error) error {
+func (s *synthesizer) runTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
 	opts := synthesisOptions{
 		speakerID:   s.live.SpeakerID.Ptr(),
 		lengthScale: s.live.LengthScale.Ptr(),
@@ -317,14 +318,23 @@ func (s *synthesizer) runTTS(ctx context.Context, text string, yield func(f fram
 		noiseWScale: s.live.NoiseWScale.Ptr(),
 	}
 	tts.StartUsageMetrics(ctx, text)
-	return s.voice.synthesize(ctx, text, opts, func(samples []float32, _ int) error {
-		pcm := audioInt16(samples)
-		if len(pcm) == 0 {
+	chunks := func(yield func([]byte, error) bool) {
+		err := s.voice.synthesize(ctx, text, opts, func(samples []float32, _ int) error {
+			if !yield(audioInt16(samples), nil) {
+				return errChunksStopped
+			}
 			return nil
+		})
+		if err != nil && !errors.Is(err, errChunksStopped) {
+			yield(nil, err)
 		}
-		return yield(frames.NewTTSAudioRawFrame(pcm, s.voiceRate, 1))
-	})
+	}
+	streamOpts := tts.StreamAudioOptions{InSampleRate: s.voiceRate, ContextID: contextID}
+	return tts.StreamAudioFrames(chunks, s.SampleRate(), streamOpts, yield)
 }
+
+// errChunksStopped ends a synthesis once its audio is no longer read.
+var errChunksStopped = errors.New("audio chunks no longer read")
 
 // maxWavValue is the full scale of 16-bit PCM.
 const maxWavValue = 32767

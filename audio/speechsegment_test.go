@@ -17,7 +17,7 @@ func seconds(value byte, secs float64) []byte {
 	return bytes.Repeat([]byte{value}, int(segmentRate*secs*2))
 }
 
-func newSegmentBuffer(preSpeech, maxDuration time.Duration) *audio.SpeechSegmentBuffer {
+func newSegmentBuffer(preSpeech time.Duration, maxDuration *time.Duration) *audio.SpeechSegmentBuffer {
 	b := audio.NewSpeechSegmentBuffer(preSpeech, maxDuration)
 	b.SetSampleRate(segmentRate)
 	return b
@@ -26,7 +26,7 @@ func newSegmentBuffer(preSpeech, maxDuration time.Duration) *audio.SpeechSegment
 func join(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
 
 func TestASegmentStartsWithTheLastPreSpeechBeforeIt(t *testing.T) {
-	b := newSegmentBuffer(time.Second, 0)
+	b := newSegmentBuffer(time.Second, nil)
 
 	b.Append(seconds(1, 2))
 	b.Append(seconds(2, 0.5))
@@ -39,7 +39,7 @@ func TestASegmentStartsWithTheLastPreSpeechBeforeIt(t *testing.T) {
 }
 
 func TestStoppingEmptiesTheBufferForTheNextSegment(t *testing.T) {
-	b := newSegmentBuffer(audio.DefaultPreSpeech, 0)
+	b := newSegmentBuffer(audio.DefaultPreSpeech, nil)
 
 	b.Start()
 	b.Append(seconds(1, 1))
@@ -54,7 +54,7 @@ func TestStoppingEmptiesTheBufferForTheNextSegment(t *testing.T) {
 }
 
 func TestASegmentKeepsItsLastMax(t *testing.T) {
-	b := newSegmentBuffer(time.Second, 2*time.Second)
+	b := newSegmentBuffer(time.Second, new(2*time.Second))
 
 	b.Append(seconds(1, 1))
 	b.Start()
@@ -65,8 +65,28 @@ func TestASegmentKeepsItsLastMax(t *testing.T) {
 	}
 }
 
+func TestASegmentCapsPreSpeechAudioWithoutNewAudio(t *testing.T) {
+	for _, c := range []struct {
+		max  time.Duration
+		want []byte
+	}{
+		{0, []byte{}},
+		{400 * time.Millisecond, seconds(2, 0.4)},
+		{1500 * time.Millisecond, join(seconds(1, 0.5), seconds(2, 0.5))},
+	} {
+		b := newSegmentBuffer(time.Second, new(c.max))
+		b.Append(seconds(1, 0.5))
+		b.Append(seconds(2, 0.5))
+		b.Start()
+
+		if got := b.Stop(); !bytes.Equal(got, c.want) {
+			t.Errorf("max %v: segment = %v, want %v", c.max, got, c.want)
+		}
+	}
+}
+
 func TestASegmentWithoutMaxKeepsEverything(t *testing.T) {
-	b := newSegmentBuffer(500*time.Millisecond, 0)
+	b := newSegmentBuffer(500*time.Millisecond, nil)
 
 	b.Append(seconds(1, 1))
 	b.Start()
@@ -78,7 +98,7 @@ func TestASegmentWithoutMaxKeepsEverything(t *testing.T) {
 }
 
 func TestSpeakingIsTrueBetweenStartAndStop(t *testing.T) {
-	b := newSegmentBuffer(time.Second, 0)
+	b := newSegmentBuffer(time.Second, nil)
 	if b.Speaking() {
 		t.Fatal("speaking before Start")
 	}

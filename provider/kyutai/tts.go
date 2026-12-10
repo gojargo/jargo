@@ -65,6 +65,7 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 	if cfg.APIKey == "" {
 		cfg.APIKey = defaultToken
 	}
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	return tts.New("KyutaiTTS", &synthesizer{cfg: cfg}, opts...)
 }
 

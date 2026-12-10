@@ -10,6 +10,178 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **`tts.TextAggregationMode`** and **`tts.WithTextAggregationMode`**: the TTS
+  base takes how incoming text is aggregated
+  (`tts.TextAggregationModeSentence`, the default, or
+  `tts.TextAggregationModeToken`) and builds its aggregator and sequencer for
+  it, in the settings language. `Base.TextAggregationMode` returns it.
+- ElevenLabs (`Config`, `RealtimeTTSConfig`), Sarvam (`TTSConfig`), Neuphonic
+  and AsyncAI (`Config`) take a `TextAggregationMode`. Left unset, the
+  ElevenLabs WebSocket `AutoMode` follows it: on for sentences, off for tokens.
+- Deepgram Flux (`FluxTTSConfig`) takes a `TextAggregationMode`, token by
+  default.
+- **`tts.WithPushStartFrame`**, **`tts.WithPushStopFrames`** and
+  **`tts.WithPushTextFrames`**: the TTS base takes whether it opens each
+  request's audio context with its `TTSStartedFrame` (off by default), whether
+  it pushes a context's `TTSStoppedFrame` (off by default), and whether it
+  pushes the spoken text as whole `TTSTextFrame`s (on by default; off for a
+  provider reporting word timings). Every provider sets them as its service
+  does. `Base.PushTextFrames` returns the last.
+- `tts.AudioContextHost` has `CreateAudioContext` and `StartTTFBMetrics`, for
+  a provider that opens its own audio context in `RunTTS`.
+- **`tts.FramePushHandler`**: a provider is told of every frame its service
+  pushes, once pushed.
+- **`tts.InterruptionHandler`**: a provider is told of every interruption,
+  once its service has handled it. The Azure realtime service stops its
+  synthesis and its metrics there, on every interruption, rather than once per
+  open context.
+- The Inworld HTTP service times its words: it asks for word timestamps
+  (`Config.TimestampTransportStrategy`, `"ASYNC"` by default) and reports the
+  spoken text from them. `Config.Streaming` set to false uses the endpoint
+  that answers once with the whole audio.
+- `AddTextTransformer` on TTS and STT services and on `aggregators.LLMText`
+  returns a function that removes that transform. A `TextTransformer` with an
+  empty `TextType` applies to every text type on all three.
+- **`tts.PronunciationTransformer`** registers a `text.PronunciationTransform`
+  built without the service. The service skips any pronunciation transform
+  registered that way while its provider cannot read pronunciation markup, as
+  it did only for `PronunciationTransformIPA`'s.
+- **`tts.StreamAudioFrames`** turns audio read in chunks into audio frames:
+  it strips a WAV header and takes the source rate from it, keeps the frames
+  sample-aligned, pads an odd last byte, and leaves resampling to the service.
+  Bland, Deepgram (and Flux HTTP), Gemini TTS, HeyGen, Piper (both), Plivo,
+  Pocket TTS, Rime, xAI and Zoom stream their audio through it. Pocket TTS
+  frames no longer split a sample, and every provider reads chunks of the
+  service's chunk size.
+- **`service.EventConnected`** and **`service.EventDisconnected`**: STT and TTS
+  services fire `on_connected` once their provider's connection is ready and
+  `on_disconnected` at the end of every disconnect. The WebSocket TTS services
+  (AssemblyAI, AsyncAI, Bland, Cartesia, Deepgram and Flux, ElevenLabs,
+  Gradium, HeyGen, Inworld, Neuphonic, OpenAI realtime, Plivo, Resemble AI,
+  Rime realtime and v1, Sarvam, Smallest, Soniox, Together and xAI) fire them,
+  and so do the streaming STT services (AssemblyAI, AWS Transcribe, Cartesia
+  and Cartesia Turns, Deepgram Flux, ElevenLabs realtime, Gladia, Google
+  Speech, Gemini Live, Gradium, Mistral, OpenAI realtime, Sarvam realtime,
+  Smallest, Soniox, Together and xAI; Speechmatics fires only
+  `on_disconnected`). Flux, Sarvam realtime, Cartesia Turns and Mistral say
+  they have connected once the server confirms the session.
+- **`stt.WebsocketDisconnecter`**: an optional interface a `Connector`
+  implements to be told of every disconnect of a streaming STT service, the
+  one ahead of each redial included, whether or not a session was open.
+- **`stt.WAVSegmentWanter`**: a segmented STT provider that reads raw PCM
+  returns false from `WantsWAVSegments`, as Moonshine and the Google batch
+  service do.
+- **`stt.TranscriptionRuns`** splits a final result into one result per
+  speaker run, with **`stt.Result.MoreRuns`** set on every run but the last.
+  The runs share one timestamp, and only the last can end the turn or take a
+  pending finalize. AssemblyAI, AWS Transcribe, NVIDIA, Smallest, Soniox and
+  xAI build their runs with it.
+- The Deepgram streaming service splits a final result by speaker when
+  `Diarize` is on, and labels its transcripts with the language Deepgram
+  detected.
+
+### Changed
+
+- **Breaking:** a segmented STT service hands each segment to its
+  `Transcriber` or `SegmentRunner` as a WAV file, at the segment's sample rate,
+  unless the provider implements `stt.WAVSegmentWanter` and returns false.
+  Groq, Fal, OpenAI (and whisper.cpp), ElevenLabs, AssemblyAI, Deepgram and
+  Sarvam upload the file they are handed, and NVIDIA sends Riva the WAV file.
+  Sarvam splits a segment over its endpoint's limit by reading the WAV file.
+- A streaming STT service whose speaker runs answer a finalize marks the last
+  run finalized, not the first.
+- The Smallest and AWS Transcribe services no longer finalize every final
+  transcript: neither confirms a finalize, so the pipeline's turn detection
+  decides where the turn ends.
+- The language an STT service is built with is converted to the provider's own
+  code, as one given in a settings update is.
+- **Breaking:** the provider config field `TextAggregation frames.TextType` is
+  now `TextAggregationMode tts.TextAggregationMode` (AssemblyAI, Azure
+  realtime, Bland, Cartesia, HeyGen, Inworld realtime, OpenAI realtime, Plivo,
+  Rime realtime and v1, Soniox, Speechify).
+- **Breaking:** `text.NewTokenAggregator` is removed; use
+  `tts.WithTextAggregationMode(tts.TextAggregationModeToken)`.
+  `tts.Base.SetTextAggregator` no longer changes the aggregation mode: it
+  replaces the aggregator the base built, as a provider keeping its own tags
+  whole does.
+- **Breaking:** the ElevenLabs Text-to-Dialogue service no longer overrides
+  `SetTextAggregator`; a `DialogueTTSConfig.TextAggregationMode` other than
+  sentence is logged as ignored.
+- **Breaking:** `tts.TurnContextCompleter.OnTurnContextCompleted` takes a
+  `complete func()` that runs the base's handling of the turn's end, which the
+  provider calls where its own handling belongs. It is called at the end of
+  every turn, with `""` when there is no turn context, the end of the pipeline
+  included.
+- The ElevenLabs HTTP, Speechify and Azure realtime services start their word
+  clock from zero when their speech stops or is interrupted, rather than when
+  a turn's text has all been sent. ElevenLabs HTTP stops sending the previous
+  reply's text as context once the reply has ended.
+- Soniox and Inworld realtime decide whether to cancel or close the turn's
+  context from whether it was open before the base handled the end of the
+  turn.
+- The Inworld realtime service no longer pushes a reply's whole text itself
+  when Inworld sends no word timestamps for it: the base completes untimed text
+  once its audio has played. An interruption before then leaves it out of the
+  context, a reply with no audio adds nothing, and an untimed reply is no
+  longer added twice.
+- **Breaking:** `audio.NewSpeechSegmentBuffer` takes the segment maximum as a
+  `*time.Duration`: nil keeps the whole segment and zero keeps none of it.
+  `Start` trims the audio kept from before speech to the maximum at once.
+- **Breaking:** `elevenlabs.RealtimeTTSConfig.WordTimestamps` and
+  `soniox.TTSConfig.WordTimestamps` are removed: both services always time
+  their words.
+- **Breaking:** a TTS base built with `tts.New` no longer opens an audio context
+  for every request nor pushes a stop frame for every context: a provider
+  returning its audio from `RunTTS` passes `tts.WithPushStartFrame(true)` and
+  `tts.WithPushStopFrames(true)`. Whether the base pushes the spoken text whole
+  is `tts.WithPushTextFrames`, no longer whether the synthesizer implements
+  `tts.WordTimestamps`.
+- The ElevenLabs WebSocket and Text-to-Dialogue, Rime realtime, Inworld
+  realtime, Resemble AI and NVIDIA services open their audio context in
+  `RunTTS`, and send the context's opening message when they do. A sentence on
+  a context whose audio timed out mid-turn reopens it.
+- NVIDIA in stitched mode reports TTS usage for each sentence.
+- An unusable TTS service leaves the context it opened to end when it goes
+  quiet, rather than closing it at once.
+- `tts.Base.ActiveAudioContextID` is the context playing, or else the turn's.
+  It no longer looks past an ended context for the oldest one still taking
+  audio.
+- A word timed while frames the sequencer replayed are still queued is pushed at
+  once rather than queued behind them, and the last word's time is the last word
+  pushed rather than the latest one seen.
+- Streaming tokens, each request is logged at trace level as
+  `Generating TTS [text]`, and the reply's whole text at debug level when it
+  ends; sentences are logged at debug level.
+
+### Fixed
+
+- Streaming tokens, TTS services found sentence boundaries with English rules
+  whatever their language: the token aggregator providers swapped in had no
+  language. The base now builds it in the settings language.
+- The Rime services stored their own language code in the settings, so the base
+  found sentences in it (`fra`) rather than in the language given (`fr`).
+- With expressive conversation on and tokens streamed, TTS usage was never
+  reported: the streamed text was not gathered.
+- A service pushing its own text frames recorded an incoming sentence's text in
+  the conversation rather than its raw text, and a pattern-pair sentence lost
+  its surrounding whitespace.
+- A whitespace-only remainder flushed at the end of a reply is spoken (streaming
+  tokens, once something else was) or skipped by its type, as any other text.
+- Audio arriving on a turn's context after it went quiet and ended was spoken
+  interruptible and into the conversation even when the context's text was
+  neither: what the base recorded for a context was forgotten when its audio
+  ended. It now lasts until the context's stop frame or an interruption.
+- A `TTSStartedFrame` a provider built for a context the base recorded nothing
+  for had its `AppendToContext` overwritten with true.
+- The turn's context id was cleared before the provider flushed the turn's
+  audio, so audio the flush brought in could not reopen a context that had gone
+  quiet. A provider's `OnTurnContextCompleted` runs once the turn is over.
+- A provider's `OnAudioContextCompleted` or `OnAudioContextInterrupted` that
+  panicked stopped playback for good, or left the interruption half handled.
+  The panic is now logged as a warning and playback carries on.
+
 ## [1.7.0] - 2026-12-09
 
 ### Added

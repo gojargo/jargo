@@ -70,7 +70,7 @@ func newPauseHarness(t *testing.T, opts tts.PauseOptions) *pauseHarness {
 func newPauseHarnessWith(t *testing.T, opts tts.PauseOptions, syn tts.Synthesizer) *pauseHarness {
 	t.Helper()
 
-	base := tts.New("PauseTTS", syn)
+	base := newTestTTS("PauseTTS", syn)
 	base.SetPauseFrameProcessing(opts)
 
 	h := &pauseHarness{base: base, runDone: make(chan error, 1)}

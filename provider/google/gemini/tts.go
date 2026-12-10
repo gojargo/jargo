@@ -194,6 +194,7 @@ func NewTTS(cfg TTSConfig) *TTSService {
 // buildTTS builds the service NewTTS returns, registering the
 // service opts names as the processor the pipeline runs.
 func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	return tts.New("GoogleTTS", newTTSSynthesizer(cfg, awaitio.Client(nil)), opts...)
 }
 

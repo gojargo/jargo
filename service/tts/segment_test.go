@@ -10,7 +10,6 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
-	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/workers"
 )
 
@@ -28,7 +27,7 @@ func TestSpokenTextCarriesItsSegmentID(t *testing.T) {
 			spoken    []*frames.TTSTextFrame
 		)
 		stopped := make(chan struct{}, 1)
-		task := pipeline.NewWorker(pipeline.New(tts.New("FakeTTS", syn)), pipeline.WorkerConfig{
+		task := pipeline.NewWorker(pipeline.New(newTestTTS("FakeTTS", syn)), pipeline.WorkerConfig{
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {

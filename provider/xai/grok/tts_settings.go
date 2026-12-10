@@ -96,6 +96,4 @@ var (
 	_ tts.SettingsHolder          = (*ttsSynthesizer)(nil)
 	_ tts.SettingsUpdater         = (*ttsSynthesizer)(nil)
 	_ tts.LanguageNamer           = (*ttsSynthesizer)(nil)
-	_ tts.WordTimestamps          = (*timedTTSSynthesizer)(nil)
-	_ tts.ContextSynthesizer      = (*timedTTSSynthesizer)(nil)
 )

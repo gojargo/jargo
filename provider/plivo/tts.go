@@ -20,11 +20,11 @@ import (
 	"github.com/gojargo/jargo/internal/pytext"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
-	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/text/align"
 )
 
@@ -75,13 +75,13 @@ type TTSConfig struct {
 	// TextNormalization says whether the TTS model spells out numbers, dates
 	// and similar text. Nil leaves it to Plivo, which does.
 	TextNormalization *bool
-	// TextAggregation is how streamed text is grouped before synthesis.
-	// frames.TextTypeToken, the zero value's default, sends the text as it
-	// arrives and the TTS model cuts the sentences: a text transform sees one
-	// token at a time, and the time to first byte starts at the turn's first
-	// token. frames.TextTypeSentence cuts the sentences here, and the TTS
-	// model speaks each one as it arrives.
-	TextAggregation frames.TextType
+	// TextAggregationMode is how incoming text is aggregated before synthesis.
+	// tts.TextAggregationModeToken, the default, sends the text as it arrives
+	// and the TTS model cuts the sentences: a text transform sees one token at a
+	// time, and the time to first byte starts at the turn's first token.
+	// tts.TextAggregationModeSentence cuts the sentences here, and the TTS model
+	// speaks each one as it arrives.
+	TextAggregationMode tts.TextAggregationMode
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
@@ -93,8 +93,8 @@ func (c TTSConfig) Validate() error { return validate.Struct(c) }
 // withDefaults fills in what the caller left unset.
 func (c TTSConfig) withDefaults() TTSConfig {
 	c.URL = strings.TrimRight(cmp.Or(c.URL, defaultURL), "/")
-	if c.TextAggregation == "" {
-		c.TextAggregation = frames.TextTypeToken
+	if c.TextAggregationMode == "" {
+		c.TextAggregationMode = tts.TextAggregationModeToken
 	}
 	return c
 }
@@ -148,6 +148,12 @@ func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer) {
 		live:       newTTSSettings(cfg.voice()),
 		opened:     map[string]bool{},
 	}
+	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
+	opts = append([]tts.Option{
+		tts.WithPushStartFrame(true),
+		tts.WithPushStopFrames(true),
+		tts.WithPushTextFrames(false),
+	}, opts...)
 	b := tts.New("PlivoTTS", s, opts...)
 	s.svc = b
 	s.ws = tts.NewWebsocket(b, s, cfg.Websocket)
@@ -157,9 +163,6 @@ func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer) {
 			return nil, nil, err
 		}
 		return conn, conn.ResponseHeader(), nil
-	}
-	if cfg.TextAggregation == frames.TextTypeToken {
-		b.SetTextAggregator(ttstext.NewTokenAggregator())
 	}
 	return b, s
 }
@@ -277,6 +280,7 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 	clear(s.opened)
 	s.mu.Unlock()
 	slog.Debug(fmt.Sprintf("%s: Plivo API ID %s", s.svc.Name(), header.Get(headerAPIID)))
+	s.svc.Events().Call(ctx, service.EventConnected, s.svc.Self())
 	return nil
 }
 
@@ -305,6 +309,7 @@ func (s *synthesizer) refusal(err error) string {
 // DisconnectWebsocket closes the connection, which ends every context opened on
 // it, implementing tts.WebsocketHandler.
 func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer s.svc.Events().Call(ctx, service.EventDisconnected, s.svc.Self())
 	defer s.ws.SetWebsocket(nil)
 	s.svc.StopAllMetrics(ctx)
 	conn := s.ws.Websocket()
@@ -514,7 +519,7 @@ func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, _ func
 		s.mu.Lock()
 		s.opened[contextID] = true
 		s.mu.Unlock()
-		if !finish && s.cfg.TextAggregation != frames.TextTypeToken {
+		if !finish && !s.svc.IsStreamingTokens() {
 			err = s.write(ctx, map[string]any{keyType: "flush", keyContextID: contextID})
 		}
 	}
@@ -529,19 +534,6 @@ func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, _ func
 	return nil
 }
 
-// RunTTSTimed sends the text like RunTTS, implementing tts.WordTimestamps. The
-// timings arrive on the receive loop with the audio, so neither callback is
-// used here; implementing the interface is what puts the base on the
-// word-aligned path.
-func (s *synthesizer) RunTTSTimed(
-	ctx context.Context,
-	text, contextID string,
-	yield func(f frames.Frame) error,
-	_ func(words []align.WordTiming, opts tts.WordTimingOptions) error,
-) error {
-	return s.RunTTS(ctx, text, contextID, yield)
-}
-
 // AwaitsIO reports that everything the synthesizer waits on is its websocket
 // connection, which lets go of the session's loop, implementing tts.IOAwaiter.
 func (s *synthesizer) AwaitsIO() bool { return true }
@@ -550,7 +542,6 @@ func (s *synthesizer) AwaitsIO() bool { return true }
 // of a provider whose audio arrives on a receive loop of its own.
 var (
 	_ tts.ContextSynthesizer      = (*synthesizer)(nil)
-	_ tts.WordTimestamps          = (*synthesizer)(nil)
 	_ tts.AudioFlusher            = (*synthesizer)(nil)
 	_ tts.AudioContextInterrupter = (*synthesizer)(nil)
 	_ tts.Starter                 = (*synthesizer)(nil)

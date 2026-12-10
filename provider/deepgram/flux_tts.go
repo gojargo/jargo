@@ -15,10 +15,10 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/query"
 	"github.com/gojargo/jargo/internal/validate"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
-	ttstext "github.com/gojargo/jargo/text"
 )
 
 const (
@@ -115,6 +115,13 @@ type FluxTTSConfig struct {
 	// ExtraQuery sets arbitrary additional query parameters; values override any
 	// param of the same name set from other fields.
 	ExtraQuery map[string]string
+	// TextAggregationMode is how incoming text is aggregated before synthesis.
+	// tts.TextAggregationModeToken, the default, streams the model's tokens to
+	// Flux as they arrive: Flux is built to take raw LLM output and places
+	// synthesis boundaries itself, so buffering for sentence punctuation only
+	// adds latency. tts.TextAggregationModeSentence aggregates text into
+	// sentences before synthesis instead.
+	TextAggregationMode tts.TextAggregationMode
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
@@ -138,6 +145,9 @@ func (c FluxTTSConfig) withDefaults() FluxTTSConfig {
 	}
 	if c.SpeakURL == "" {
 		c.SpeakURL = fluxSpeakURL
+	}
+	if c.TextAggregationMode == "" {
+		c.TextAggregationMode = tts.TextAggregationModeToken
 	}
 	return c
 }
@@ -216,11 +226,11 @@ type FluxTTSService struct {
 // connection when the pipeline starts and speaks every turn on it, restoring it
 // with backoff if it fails.
 //
-// The model's tokens are streamed straight through rather than grouped into
-// sentences first, which is what Flux is for: synthesis starts on the first
-// token instead of waiting for the sentence to finish. Call SetTextAggregator on
-// the returned Base to group them into sentences instead, which reads more
-// naturally at the cost of that wait.
+// By default the model's tokens are streamed straight through rather than
+// grouped into sentences first, which is what Flux is for: synthesis starts on
+// the first token instead of waiting for the sentence to finish. Set
+// FluxTTSConfig.TextAggregationMode to tts.TextAggregationModeSentence to group
+// them into sentences instead.
 //
 // Flux's inline pronunciation markup is early access and is refused with a
 // fatal error on any connection whose speed is not 1.0, so the service formats
@@ -242,13 +252,14 @@ func buildFluxTTS(cfg FluxTTSConfig, opts ...tts.Option) *tts.Base {
 func newFluxTTS(cfg FluxTTSConfig, opts ...tts.Option) (*tts.Base, *fluxSynth) {
 	cfg = cfg.withDefaults()
 	s := &fluxSynth{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: newFluxTTSSettings(cfg)}
+	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
+	opts = append([]tts.Option{tts.WithPushStartFrame(true)}, opts...)
 	b := tts.New("DeepgramFluxTTS", s, opts...)
 	s.base = b
 	// The connection carries one Flux session, whose audio names no turn: it
 	// is labeled with the context playing, so replacing the connection leaves
 	// the open contexts to end as they would on their own.
 	s.ws = tts.NewWebsocketConnection(b, s, cfg.Websocket)
-	b.SetTextAggregator(ttstext.NewTokenAggregator())
 	// The audio names no turn, so turns are taken one at a time: a reply waits
 	// until the one before it has all its audio.
 	b.SetPauseFrameProcessing(tts.PauseOptions{Enabled: true})
@@ -440,6 +451,7 @@ func (s *fluxSynth) ConnectWebsocket(ctx context.Context) error {
 		return nil
 	}
 	s.ws.SetWebsocket(conn)
+	s.base.Events().Call(ctx, service.EventConnected, s.base.Self())
 	return nil
 }
 
@@ -460,6 +472,7 @@ func (s *fluxSynth) validateSampleRate() {
 // active turn, which a teardown has no use for. Closing the socket ends the
 // session outright.
 func (s *fluxSynth) DisconnectWebsocket(ctx context.Context) error {
+	defer s.base.Events().Call(ctx, service.EventDisconnected, s.base.Self())
 	defer s.ws.SetWebsocket(nil)
 	s.base.StopAllMetrics(ctx)
 	conn := s.ws.Websocket()

@@ -53,7 +53,7 @@ func processingMetricsOf(t *testing.T, syn tts.Synthesizer, in []frames.Frame) i
 	var mu sync.Mutex
 	n := 0
 	noInitial := false
-	task := pipeline.NewWorker(pipeline.New(tts.New("MetricsTTS", syn)), pipeline.WorkerConfig{
+	task := pipeline.NewWorker(pipeline.New(newTestTTS("MetricsTTS", syn)), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		Params:                  pipeline.Params{EnableMetrics: true, SendInitialEmptyMetrics: &noInitial},
 	})

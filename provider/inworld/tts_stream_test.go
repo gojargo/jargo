@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/language"
 )
 
@@ -33,10 +34,13 @@ func wavOf(pcm []byte) []byte {
 func collect(t *testing.T, body string) []byte {
 	t.Helper()
 	var got []byte
-	if err := stream(strings.NewReader(body), func(pcm []byte) error {
-		got = append(got, pcm...)
+	r := response{syn: newSynthesizer(Config{SampleRate: 16000}, nil), yield: func(f frames.Frame) error {
+		if audio, ok := f.(*frames.TTSAudioRawFrame); ok {
+			got = append(got, audio.Audio...)
+		}
 		return nil
-	}); err != nil {
+	}}
+	if err := r.stream(strings.NewReader(body)); err != nil {
 		t.Fatalf("stream: %v", err)
 	}
 	return got
@@ -104,10 +108,11 @@ func TestStreamStopsOnAFailedEmit(t *testing.T) {
 	body := audioLine([]byte{1, 1}) + audioLine([]byte{2, 2})
 
 	calls := 0
-	err := stream(strings.NewReader(body), func([]byte) error {
+	r := response{syn: newSynthesizer(Config{SampleRate: 16000}, nil), yield: func(frames.Frame) error {
 		calls++
 		return errDownstreamGone
-	})
+	}}
+	err := r.stream(strings.NewReader(body))
 	if !errors.Is(err, errDownstreamGone) {
 		t.Errorf("stream returned %v, want the emit failure", err)
 	}

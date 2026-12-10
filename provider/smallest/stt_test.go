@@ -63,7 +63,7 @@ func TestSTTConnectAndRecv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Recv final: %v", err)
 	}
-	if len(res) != 1 || res[0].Text != "hello" || !res[0].Final || !res[0].EndOfTurn || res[0].Language != "en" {
+	if len(res) != 1 || res[0].Text != "hello" || !res[0].Final || res[0].EndOfTurn || res[0].Language != "en" {
 		t.Fatalf("final result = %+v", res)
 	}
 }

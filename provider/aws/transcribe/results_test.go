@@ -17,8 +17,9 @@ func segment(text string, partial bool, lang types.LanguageCode) types.Result {
 
 // TestResultsMarksFinalSegments covers the distinction the rest of the pipeline
 // turns on. A partial segment is the service revising itself and must not close
-// anything; a settled one is the transcript for that stretch of speech, and this
-// service settles per segment, so it ends the segment's transcription with it.
+// anything; a settled one is the transcript for that stretch of speech. The
+// service never confirms a finalize, so neither ends the turn: the pipeline's
+// turn detection does.
 func TestResultsMarksFinalSegments(t *testing.T) {
 	s := &stream{lang: "en-US"}
 
@@ -34,8 +35,11 @@ func TestResultsMarksFinalSegments(t *testing.T) {
 	if len(settled) != 1 {
 		t.Fatalf("mapped %d results, want 1", len(settled))
 	}
-	if !settled[0].Final || !settled[0].EndOfTurn {
+	if !settled[0].Final {
 		t.Error("a settled segment was reported as still being revised")
+	}
+	if settled[0].EndOfTurn {
+		t.Error("a settled segment ended the turn")
 	}
 	if settled[0].Text != "hello there" {
 		t.Errorf("text = %q, want %q", settled[0].Text, "hello there")

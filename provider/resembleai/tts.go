@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
@@ -112,6 +114,9 @@ func newSynthesizer(cfg Config) *synthesizer {
 type ttsService interface {
 	Name() string
 	StopAllMetrics(ctx context.Context)
+	// Events and Self fire the connection events on the service.
+	Events() *event.Registry
+	Self() processor.Processor
 }
 
 // synthesizer speaks over one connection held open for the call. A sentence is
@@ -193,6 +198,7 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 		return nil
 	}
 	s.ws.SetWebsocket(conn)
+	s.svc.Events().Call(ctx, service.EventConnected, s.svc.Self())
 	return nil
 }
 
@@ -201,6 +207,7 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 // got first, and the bookkeeping of the requests sent on the connection is
 // dropped: their audio will not come on another.
 func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer s.svc.Events().Call(ctx, service.EventDisconnected, s.svc.Self())
 	s.svc.StopAllMetrics(ctx)
 	defer s.ws.SetWebsocket(nil)
 	c := s.ws.Websocket()
@@ -489,13 +496,23 @@ func (s *synthesizer) OnAudioContextInterrupted(ctx context.Context, _ string) {
 }
 
 // RunTTS sends one sentence as a request of its own and returns: the audio
-// arrives on the receive loop. A connection that has closed is opened again
+// arrives on the receive loop. The audio context is opened, with its started
+// frame, the first time it is used. A connection that has closed is opened again
 // first. A send that fails ends the context's synthesis with a stop frame, is
 // reported, and resets the connection, whose state on the server is unknown
 // from here.
 func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
 	if !s.Connected() {
 		s.Connect(ctx)
+	}
+	if !s.host.AudioContextAvailable(contextID) {
+		s.host.CreateAudioContext(contextID)
+		s.host.StartTTFBMetrics(time.Time{})
+		if yield != nil {
+			started := frames.NewTTSStartedFrame()
+			started.ContextID = contextID
+			_ = yield(started)
+		}
 	}
 
 	s.stateMu.Lock()

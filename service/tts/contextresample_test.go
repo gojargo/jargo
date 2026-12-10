@@ -126,7 +126,7 @@ func speakResampledAt(t *testing.T, outRate int, syn tts.Synthesizer, after ...f
 	t.Helper()
 	var mu sync.Mutex
 	var got []frames.Frame
-	task := pipeline.NewWorker(pipeline.New(tts.New("ResampleTTS", syn)), pipeline.WorkerConfig{
+	task := pipeline.NewWorker(pipeline.New(newTestTTS("ResampleTTS", syn)), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		Params:                  pipeline.Params{AudioOutSampleRate: outRate},
 	})
@@ -457,5 +457,68 @@ func TestARateIsKnownBeforeThePipelineIsSetUp(t *testing.T) {
 	}
 	if got := configured.Rate(); got != 16000 {
 		t.Errorf("Rate() = %d, want the configured 16000", got)
+	}
+}
+
+// iteratorSynth streams raw PCM through the base's iterator helper.
+type iteratorSynth struct {
+	chunks       [][]byte
+	inSampleRate int
+}
+
+func (s *iteratorSynth) SampleRate() int { return resampleServiceRate }
+
+func (s *iteratorSynth) RunTTS(_ context.Context, _, contextID string, yield func(frames.Frame) error) error {
+	chunks := func(yield func([]byte, error) bool) {
+		for _, c := range s.chunks {
+			if !yield(c, nil) {
+				return
+			}
+		}
+	}
+	opts := tts.StreamAudioOptions{InSampleRate: s.inSampleRate, ContextID: contextID}
+	return tts.StreamAudioFrames(chunks, resampleServiceRate, opts, yield)
+}
+
+func TestTheIteratorHelperStreamsAudioAtTheSourceRate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clip := tone(22050, 4410)
+		audio := audioOf(speakResampled(t, &iteratorSynth{chunks: splitPCM(clip, 3), inSampleRate: 22050}))
+
+		if !bytes.Equal(joined(audio), resampledWhole(t, clip, 22050)) {
+			t.Error("the audio differs from the clip resampled in one go")
+		}
+	})
+}
+
+func TestTheIteratorHelperTakesTheRateFromAWAVHeader(t *testing.T) {
+	clip := tone(16000, 1600)
+	wav := make([]byte, 44, 44+len(clip))
+	copy(wav, "RIFF")
+	copy(wav[8:], "WAVEfmt ")
+	binary.LittleEndian.PutUint32(wav[24:28], 16000)
+	wav = append(wav, clip...)
+	chunks := func(yield func([]byte, error) bool) { yield(wav, nil) }
+
+	var got []*frames.TTSAudioRawFrame
+	err := tts.StreamAudioFrames(chunks, 24000, tts.StreamAudioOptions{StripWAVHeader: true, ContextID: "wav"},
+		func(f frames.Frame) error {
+			if a, ok := f.(*frames.TTSAudioRawFrame); ok {
+				got = append(got, a)
+			}
+			return nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rates := make([]int, 0, len(got))
+	for _, a := range got {
+		rates = append(rates, a.SampleRate)
+	}
+	if !slices.Equal(rates, []int{16000}) {
+		t.Errorf("sample rates %v, want [16000]", rates)
+	}
+	if !bytes.Equal(joined(got), clip) {
+		t.Error("the audio differs from the clip")
 	}
 }

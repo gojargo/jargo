@@ -45,7 +45,7 @@ func (s *hookedWSSynth) hook(name string) {
 func TestARedialPreparesBeforeTheContextsEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &hookedWSSynth{wsSynth: newWSSynth()}
-		b := New("WebsocketTTS", syn)
+		b := newTestBase("WebsocketTTS", syn)
 		syn.b = b
 		syn.ws = NewWebsocket(b, syn, wsservice.Options{})
 		b.setTurnContextID("turn")

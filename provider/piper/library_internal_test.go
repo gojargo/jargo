@@ -150,7 +150,7 @@ func TestRealLibrarySynthesizes(t *testing.T) {
 	for _, length := range []float64{1, 2} {
 		s.live.LengthScale = settings.Set(length)
 		var samples int
-		err := s.runTTS(context.Background(), "Hello from Piper. This is a test.", func(f frames.Frame) error {
+		err := s.runTTS(context.Background(), "Hello from Piper. This is a test.", "", func(f frames.Frame) error {
 			if a, ok := f.(*frames.TTSAudioRawFrame); ok {
 				samples += len(a.Audio) / 2
 			}

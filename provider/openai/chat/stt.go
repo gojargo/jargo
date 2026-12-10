@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/awaitio"
@@ -236,8 +235,8 @@ func (r *transcription) speakerWords() []stt.SpeakerWord {
 }
 
 // Transcribe uploads the segment as a WAV file and returns the transcript.
-func (t *transcriber) Transcribe(ctx context.Context, pcm []byte, sampleRate int) (string, error) {
-	_, out, err := t.transcribe(ctx, pcm, sampleRate)
+func (t *transcriber) Transcribe(ctx context.Context, wav []byte, _ int) (string, error) {
+	_, out, err := t.transcribe(ctx, wav)
 	if err != nil {
 		return "", err
 	}
@@ -248,10 +247,10 @@ func (t *transcriber) Transcribe(ctx context.Context, pcm []byte, sampleRate int
 // implementing stt.SegmentRunner. It yields a TranscriptionFrame per transcript,
 // one per speaker run when the model labels its speakers, nothing when nothing
 // was heard, and an ErrorFrame on failure.
-func (t *transcriber) RunSTT(ctx context.Context, pcm []byte, sampleRate int) iter.Seq[frames.Frame] {
+func (t *transcriber) RunSTT(ctx context.Context, wav []byte, _ int) iter.Seq[frames.Frame] {
 	return func(yield func(frames.Frame) bool) {
 		t.svc.StartProcessingMetrics(time.Time{})
-		raw, out, err := t.transcribe(ctx, pcm, sampleRate)
+		raw, out, err := t.transcribe(ctx, wav)
 		if err != nil {
 			if ctx.Err() == nil {
 				ef := frames.NewErrorFrame(fmt.Sprintf("Unknown error occurred: %v", err))
@@ -282,7 +281,7 @@ func (t *transcriber) RunSTT(ctx context.Context, pcm []byte, sampleRate int) it
 // as the raw decoded JSON the transcripts carry and as the part the service
 // reads.
 func (t *transcriber) transcribe(
-	ctx context.Context, pcm []byte, sampleRate int,
+	ctx context.Context, wav []byte,
 ) (map[string]any, *transcription, error) {
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)
@@ -290,7 +289,7 @@ func (t *transcriber) transcribe(
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, err = part.Write(audio.PCMToWAV(pcm, sampleRate, 1)); err != nil {
+	if _, err = part.Write(wav); err != nil {
 		return nil, nil, err
 	}
 	if err = writeFields(w, t.live); err != nil {

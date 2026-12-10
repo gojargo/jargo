@@ -29,7 +29,12 @@ func (s *turnSynth) OnTurnContextCreated(_ context.Context, contextID string) {
 	s.created = append(s.created, contextID)
 }
 
-func (s *turnSynth) OnTurnContextCompleted(_ context.Context, contextID string) {
+func (s *turnSynth) OnTurnContextCompleted(_ context.Context, contextID string, complete func()) {
+	complete()
+	if contextID == "" {
+		// The end of the pipeline ends a turn that is already over.
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.completed = append(s.completed, contextID)
@@ -41,7 +46,7 @@ func (s *turnSynth) OnTurnContextCompleted(_ context.Context, contextID string) 
 func TestATurnThatSpokeNothingIsCompleted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &turnSynth{}
-		runBase(t, New("TurnTTS", syn),
+		runBase(t, newTestBase("TurnTTS", syn),
 			frames.NewLLMFullResponseStartFrame(),
 			frames.NewLLMFullResponseEndFrame(),
 		)

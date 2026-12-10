@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/awaitio"
@@ -408,10 +407,10 @@ func (t *sttTranscriber) transcribe(ctx context.Context, wav []byte) (map[string
 // TranscriptionFrame per transcript (one per speaker run when diarization is
 // on), labeled with the language ElevenLabs detected, nothing when nothing was
 // heard, and an ErrorFrame on failure.
-func (t *sttTranscriber) RunSTT(ctx context.Context, pcm []byte, sampleRate int) iter.Seq[frames.Frame] {
+func (t *sttTranscriber) RunSTT(ctx context.Context, wav []byte, _ int) iter.Seq[frames.Frame] {
 	return func(yield func(frames.Frame) bool) {
 		t.svc.StartProcessingMetrics(time.Time{})
-		raw, result, err := t.transcribe(ctx, audio.PCMToWAV(pcm, sampleRate, 1))
+		raw, result, err := t.transcribe(ctx, wav)
 		if err != nil {
 			if ctx.Err() != nil {
 				return

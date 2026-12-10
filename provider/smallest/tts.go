@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsutil"
 	"github.com/gojargo/jargo/text/align"
@@ -57,7 +59,12 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 // newTTS builds the service and returns its synthesizer alongside it.
 func newTTS(cfg Config, opts ...tts.Option) (*tts.Base, *synthesizer) {
 	s := newSynthesizer(cfg)
-	b := tts.New("SmallestTTS", s.driven(), opts...)
+	opts = append([]tts.Option{
+		tts.WithPushStartFrame(true),
+		tts.WithPushStopFrames(true),
+		tts.WithPushTextFrames(cfg.WordTimestamps != nil && !*cfg.WordTimestamps),
+	}, opts...)
+	b := tts.New("SmallestTTS", s, opts...)
 	b.SetPauseFrameProcessing(tts.PauseOptions{Enabled: true})
 	s.svc = b
 	s.ws = tts.NewInterruptibleWebsocket(b, s, cfg.Websocket)
@@ -75,16 +82,6 @@ func newSynthesizer(cfg Config) *synthesizer {
 		live:           newTTSSettings(cfg),
 	}
 	s.refreshKeepalive()
-	return s
-}
-
-// driven is what the base drives. Only the timestamp-aware type implements
-// tts.WordTimestamps, so the base pushes the text of each word as its audio
-// plays solely when the timings were asked for, and the whole text otherwise.
-func (s *synthesizer) driven() tts.Synthesizer {
-	if s.wordTimestamps {
-		return &timedSynthesizer{synthesizer: s}
-	}
 	return s
 }
 
@@ -120,6 +117,9 @@ func withDefaults(cfg Config) Config {
 type ttsService interface {
 	ActiveAudioContextID() string
 	StopAllMetrics(ctx context.Context)
+	// Events and Self fire the connection events on the service.
+	Events() *event.Registry
+	Self() processor.Processor
 }
 
 // synthesizer speaks over one connection held open for the call. The sentences
@@ -160,25 +160,6 @@ type synthesizer struct {
 	// wtRequestID is the request in flight, or nil before the turn's first
 	// word.
 	wtRequestID *string
-}
-
-// timedSynthesizer adds word timing on top of synthesizer. It implements
-// tts.WordTimestamps.
-type timedSynthesizer struct {
-	*synthesizer
-}
-
-// RunTTSTimed sends the text like RunTTS, implementing tts.WordTimestamps. The
-// timings arrive on the receive loop with the audio, so the word callback is
-// not used here; implementing the interface is what has the base push the text
-// of each word as its audio plays.
-func (s *timedSynthesizer) RunTTSTimed(
-	ctx context.Context,
-	text, contextID string,
-	yield func(f frames.Frame) error,
-	_ func(words []align.WordTiming, opts tts.WordTimingOptions) error,
-) error {
-	return s.RunTTS(ctx, text, contextID, yield)
 }
 
 // SetAudioContextHost records the host this provider appends its audio to,
@@ -294,6 +275,9 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 		return nil
 	}
 	s.ws.SetWebsocket(conn)
+	if s.svc != nil {
+		s.svc.Events().Call(ctx, service.EventConnected, s.svc.Self())
+	}
 	return nil
 }
 
@@ -301,6 +285,11 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 // tts.WebsocketHandler. What the service was timing is reported as far as it
 // got first: the audio it was waiting for will not come on this connection.
 func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
+	defer func() {
+		if s.svc != nil {
+			s.svc.Events().Call(ctx, service.EventDisconnected, s.svc.Self())
+		}
+	}()
 	if s.svc != nil {
 		s.svc.StopAllMetrics(ctx)
 	}
@@ -529,6 +518,4 @@ var (
 	_ tts.Starter            = (*synthesizer)(nil)
 	_ tts.AudioFlusher       = (*synthesizer)(nil)
 	_ tts.TurnContextCreator = (*synthesizer)(nil)
-	_ tts.WordTimestamps     = (*timedSynthesizer)(nil)
-	_ tts.ContextSynthesizer = (*timedSynthesizer)(nil)
 )

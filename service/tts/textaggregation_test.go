@@ -10,7 +10,6 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
-	"github.com/gojargo/jargo/service/tts"
 	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/workers"
 )
@@ -30,7 +29,7 @@ func collectTextAggregation(
 		for range syn.spoken {
 		}
 	}()
-	base := tts.New("AggTTS", syn)
+	base := newTestTTS("AggTTS", syn, aggregatedAs(aggregator)...)
 	if aggregator != nil {
 		base.SetTextAggregator(aggregator)
 	}

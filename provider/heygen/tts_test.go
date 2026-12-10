@@ -304,8 +304,8 @@ func (f *fakeHeyGen) handshakeTimes() []time.Time {
 	return slices.Clone(f.handshakes)
 }
 
-// service builds the WebSocket service against the fake.
-func service(f *fakeHeyGen, cfg TTSConfig) (*tts.Base, *synthesizer) {
+// newService builds the WebSocket service against the fake.
+func newService(f *fakeHeyGen, cfg TTSConfig) (*tts.Base, *synthesizer) {
 	cfg.APIKey = "test-key"
 	cfg.URL = f.url
 	if cfg.SampleRate == 0 {
@@ -327,7 +327,7 @@ func fastReconnect() wsservice.Options {
 func connectionQuery(t *testing.T, cfg TTSConfig) url.Values {
 	t.Helper()
 	f := newFakeHeyGen(t, nil)
-	svc, _ := service(f, cfg)
+	svc, _ := newService(f, cfg)
 	runTest(t, svc)
 	return f.lastQuery(t)
 }
@@ -337,7 +337,7 @@ func connectionQuery(t *testing.T, cfg TTSConfig) url.Values {
 func TestTTSStreamsAudioAndWords(t *testing.T) {
 	t.Parallel()
 	f := newFakeHeyGen(t, nil)
-	svc, _ := service(f, TTSConfig{Language: language.EnglishUS})
+	svc, _ := newService(f, TTSConfig{Language: language.EnglishUS})
 
 	down, _ := runTest(t, svc, speak("Hello from HeyGen."), sleep(500*time.Millisecond))
 
@@ -413,7 +413,7 @@ func TestTTSEndpointPath(t *testing.T) {
 func TestTTSSpeaksALastWordWithoutATrailingSpace(t *testing.T) {
 	t.Parallel()
 	f := newFakeHeyGen(t, func(f *fakeHeyGen) { f.trimAlignment = true })
-	svc, _ := service(f, TTSConfig{})
+	svc, _ := newService(f, TTSConfig{})
 
 	down, _ := runTest(t, svc, speak("Hello there."), sleep(500*time.Millisecond))
 
@@ -429,7 +429,7 @@ func TestTTSRefusalLosesTheTurnNotTheService(t *testing.T) {
 	for _, code := range []websocket.StatusCode{1008, 1013} {
 		t.Run(code.String(), func(t *testing.T) {
 			f := newFakeHeyGen(t, func(f *fakeHeyGen) { f.refusedSockets, f.closeCode = 1, code })
-			svc, _ := service(f, TTSConfig{Model: "heygen-voice-1-turbo-free", Websocket: fastReconnect()})
+			svc, _ := newService(f, TTSConfig{Model: "heygen-voice-1-turbo-free", Websocket: fastReconnect()})
 
 			down, up := runTest(t, svc,
 				speak("Lost."), sleep(500*time.Millisecond),
@@ -465,7 +465,7 @@ func TestTTSReconnectWaitsAsLongAsARefusedHandshakeAsks(t *testing.T) {
 			return refusal{status: http.StatusTooManyRequests, retryAfter: "1", body: envelope}, n == 2
 		}
 	})
-	svc, _ := service(f, TTSConfig{Websocket: fastReconnect()})
+	svc, _ := newService(f, TTSConfig{Websocket: fastReconnect()})
 
 	down, _ := runTest(t, svc,
 		speak("Lost."), sleep(200*time.Millisecond),
@@ -497,7 +497,7 @@ func TestTTSOnDemandConnectWaitsAsLongAsARefusedHandshakeAsks(t *testing.T) {
 			return refusal{status: http.StatusTooManyRequests, retryAfter: "1", body: envelope}, n == 1
 		}
 	})
-	svc, _ := service(f, TTSConfig{})
+	svc, _ := newService(f, TTSConfig{})
 
 	down, up := runTest(t, svc,
 		speak("Too soon."),
@@ -531,7 +531,7 @@ func TestTTSOnDemandConnectWaitsAsLongAsARefusedHandshakeAsks(t *testing.T) {
 func TestTTSUnsentTextEndsItsContext(t *testing.T) {
 	t.Parallel()
 	f := newFakeHeyGen(t, nil)
-	svc, s := service(f, TTSConfig{})
+	svc, s := newService(f, TTSConfig{})
 	// The service sends on a connection that reads as open but takes nothing,
 	// as one the peer dropped unseen does. The receive loop is stopped first,
 	// so it does not notice and redial before the text goes out.
@@ -584,7 +584,7 @@ func TestTTSWordTimesCountAudioWithNoAlignment(t *testing.T) {
 	f := newFakeHeyGen(t, func(f *fakeHeyGen) {
 		f.script = scripted(scriptPart{0.1, "One "}, scriptPart{1.0, ""}, scriptPart{0.1, "two "})
 	})
-	svc, _ := service(f, TTSConfig{})
+	svc, _ := newService(f, TTSConfig{})
 
 	down, _ := runTest(t, svc, speak("One two."), sleep(300*time.Millisecond))
 
@@ -607,7 +607,7 @@ func TestTTSWordTimesCountAudioWithNoAlignment(t *testing.T) {
 func TestTTSTimesChineseCharacterByCharacter(t *testing.T) {
 	t.Parallel()
 	f := newFakeHeyGen(t, func(f *fakeHeyGen) { f.script = scripted(scriptPart{0.2, "你好。"}) })
-	svc, _ := service(f, TTSConfig{Language: language.Chinese})
+	svc, _ := newService(f, TTSConfig{Language: language.Chinese})
 
 	down, _ := runTest(t, svc, speak("你好。"), sleep(300*time.Millisecond))
 
@@ -626,7 +626,7 @@ func TestTTSTimesChineseCharacterByCharacter(t *testing.T) {
 func TestTTSSettingsChangeReconnectsWithTheNewSettings(t *testing.T) {
 	t.Parallel()
 	f := newFakeHeyGen(t, nil)
-	svc, _ := service(f, TTSConfig{})
+	svc, _ := newService(f, TTSConfig{})
 	delta := &TTSSettings{}
 	delta.Voice = settings.Set("other-voice")
 
@@ -645,7 +645,7 @@ func TestTTSSettingsChangeReconnectsWithTheNewSettings(t *testing.T) {
 func TestTTSNeverReusesAContextAfterItsFinalMessage(t *testing.T) {
 	t.Parallel()
 	f := newFakeHeyGen(t, func(f *fakeHeyGen) { f.finalAfterText = true })
-	svc, _ := service(f, TTSConfig{})
+	svc, _ := newService(f, TTSConfig{})
 
 	runTest(t, svc,
 		responseStart(),
@@ -667,7 +667,7 @@ func TestTTSNeverReusesAContextAfterItsFinalMessage(t *testing.T) {
 func TestTTSInterruptionClosesContextAndKeepsSocket(t *testing.T) {
 	t.Parallel()
 	f := newFakeHeyGen(t, func(f *fakeHeyGen) { f.finalDelay = 5 * time.Second })
-	svc, _ := service(f, TTSConfig{TextAggregation: frames.TextTypeToken})
+	svc, _ := newService(f, TTSConfig{TextAggregationMode: tts.TextAggregationModeToken})
 
 	runTest(t, svc,
 		responseStart(),
@@ -695,7 +695,7 @@ func TestTTSInterruptionClosesContextAndKeepsSocket(t *testing.T) {
 func TestTTSKeepaliveNeverNamesAClosedContext(t *testing.T) {
 	t.Parallel()
 	f := newFakeHeyGen(t, func(f *fakeHeyGen) { f.finalDelay = 300 * time.Millisecond })
-	svc, s := service(f, TTSConfig{TextAggregation: frames.TextTypeToken})
+	svc, s := newService(f, TTSConfig{TextAggregationMode: tts.TextAggregationModeToken})
 	s.keepaliveInterval = 50 * time.Millisecond
 
 	runTest(t, svc,
@@ -734,7 +734,7 @@ func TestTTSKeepaliveNeverNamesAClosedContext(t *testing.T) {
 func TestTTSTurnWithoutTextSendsNothing(t *testing.T) {
 	t.Parallel()
 	f := newFakeHeyGen(t, nil)
-	svc, _ := service(f, TTSConfig{})
+	svc, _ := newService(f, TTSConfig{})
 
 	runTest(t, svc, responseStart(), responseEnd(), sleep(200*time.Millisecond))
 
@@ -747,7 +747,7 @@ func TestTTSTurnWithoutTextSendsNothing(t *testing.T) {
 func TestTTSFlushNamesOnlyAnOpenContext(t *testing.T) {
 	t.Parallel()
 	f := newFakeHeyGen(t, nil)
-	_, s := service(f, TTSConfig{})
+	_, s := newService(f, TTSConfig{})
 	s.Connect(context.Background())
 	t.Cleanup(func() { s.Disconnect(context.Background()) })
 	if !s.Connected() {
@@ -767,7 +767,7 @@ func TestTTSFlushNamesOnlyAnOpenContext(t *testing.T) {
 func TestTTSUnsupportedSampleRateIsResampled(t *testing.T) {
 	f := newFakeHeyGen(t, nil)
 	logs := captureWarnings(t)
-	svc, _ := service(f, TTSConfig{SampleRate: 11025})
+	svc, _ := newService(f, TTSConfig{SampleRate: 11025})
 
 	down, _ := runTest(t, svc, speak("Hello."), sleep(500*time.Millisecond))
 
@@ -841,7 +841,7 @@ func TestTTSHandshakeRefusalReportsReason(t *testing.T) {
 	f := newFakeHeyGen(t, func(f *fakeHeyGen) {
 		f.refuse = func(int) (refusal, bool) { return refusal{status: http.StatusBadRequest, body: envelope}, true }
 	})
-	svc, _ := service(f, TTSConfig{})
+	svc, _ := newService(f, TTSConfig{})
 
 	_, up := runTest(t, svc, speak("Hello."), sleep(300*time.Millisecond))
 
@@ -859,7 +859,7 @@ func TestTTSHandshakeRefusalReportsReason(t *testing.T) {
 func TestTTSBackToBackSpeechStaysUnderContextLimit(t *testing.T) {
 	t.Parallel()
 	f := newFakeHeyGen(t, func(f *fakeHeyGen) { f.finalDelay = 200 * time.Millisecond })
-	svc, _ := service(f, TTSConfig{})
+	svc, _ := newService(f, TTSConfig{})
 
 	steps := make([]step, 0, 8)
 	for i := range 7 {

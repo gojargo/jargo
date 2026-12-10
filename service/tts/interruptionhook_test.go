@@ -88,7 +88,7 @@ func (s *hookSynth) OnAudioContextCompleted(_ context.Context, contextID string)
 func TestInterruptionReportsOpenContextsToProvider(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		synth := &hookSynth{}
-		base := tts.New("HookTTS", synth)
+		base := newTestTTS("HookTTS", synth)
 		task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
