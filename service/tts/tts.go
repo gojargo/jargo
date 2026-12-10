@@ -1211,12 +1211,9 @@ func (b *Base) setTurnContextID(id string) {
 // onTurnContextCompleted closes the turn out once its text has all been sent.
 // The audio for it may still be arriving: for a provider that streams on its own
 // receive loop the context is removed when the provider marks it final, and for
-// one that returns its audio inline the base closes it here.
+// one that returns its audio inline the base closes it here. A provider with
+// handling of its own (see TurnContextCompleter) runs it around the base's.
 func (b *Base) onTurnContextCompleted(ctx context.Context) {
-	id := b.turnContextID()
-	if id == "" {
-		return
-	}
 	if ctx.Err() != nil {
 		// Interrupted while the turn's last sentence was still being synthesized.
 		// The interruption tears the context down, and the words it was holding
@@ -1229,9 +1226,25 @@ func (b *Base) onTurnContextCompleted(ctx context.Context) {
 		b.setTurnContextID("")
 		return
 	}
+	c, ok := b.syn.(TurnContextCompleter)
+	if !ok {
+		b.completeTurnContext(ctx)
+		return
+	}
+	id := b.turnContextID()
+	b.callProvider(func() {
+		// The provider may be running off the loop, and the base's handling
+		// takes it back.
+		c.OnTurnContextCompleted(ctx, id, func() { b.onLoop(func() { b.completeTurnContext(ctx) }) })
+	})
+}
+
+// completeTurnContext is the base's handling of the end of a turn.
+func (b *Base) completeTurnContext(ctx context.Context) {
+	id := b.turnContextID()
 	// A provider that yields its audio inline has its context closed here, once
 	// all the turn's frames, its text frames included, are queued.
-	if b.yieldingSync() && b.AudioContextAvailable(id) {
+	if id != "" && b.yieldingSync() && b.AudioContextAvailable(id) {
 		if b.pushStopFrames {
 			stopped := frames.NewTTSStoppedFrame()
 			stopped.ContextID = id
@@ -1242,14 +1255,10 @@ func (b *Base) onTurnContextCompleted(ctx context.Context) {
 	// Anything the provider is still holding is flushed so it closes the
 	// context, if text ever reached it. A turn interrupted before any text
 	// flowed has an id the provider never opened.
-	if f, ok := b.syn.(AudioFlusher); ok && b.AudioContextAvailable(id) {
+	if f, ok := b.syn.(AudioFlusher); ok && id != "" && b.AudioContextAvailable(id) {
 		b.callProvider(func() { f.FlushAudio(ctx, id) })
 	}
 	b.setTurnContextID("")
-	// The provider's own handling comes after the base's, with the turn over.
-	if c, ok := b.syn.(TurnContextCompleter); ok {
-		b.callProvider(func() { c.OnTurnContextCompleted(ctx, id) })
-	}
 }
 
 // handleInterruption drops everything queued for playback. The audio is no
@@ -1444,6 +1453,15 @@ func (b *Base) yieldingSync() bool {
 // more than one place that builds one, the base's own and a provider's, and
 // every one of them passes through here.
 func (b *Base) PushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	err := b.pushFrame(ctx, f, dir)
+	if h, ok := b.syn.(FramePushHandler); ok {
+		b.callProvider(func() { h.OnPushFrame(ctx, f, dir) })
+	}
+	return err
+}
+
+// pushFrame is PushFrame before the provider is told of the frame.
+func (b *Base) pushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if b.websocket != nil {
 		b.websocket.trackPush(f)
 	}

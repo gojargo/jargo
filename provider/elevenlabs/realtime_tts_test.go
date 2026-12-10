@@ -513,7 +513,7 @@ func speakOne(t *testing.T, s *realtimeSynthesizer, host *fakeHost, text string)
 	if err := s.RunTTS(ctx, text, "c1", nil); err != nil {
 		t.Fatalf("synthesis failed: %v", err)
 	}
-	s.OnTurnContextCompleted(ctx, "c1")
+	s.OnTurnContextCompleted(ctx, "c1", func() {})
 	host.waitForClose(t)
 	audio, _ := host.snapshot()
 	return audio
@@ -638,7 +638,7 @@ func TestRealtimeTTSReportsWords(t *testing.T) {
 	if err := s.RunTTS(ctx, "Salut toi", "c1", nil); err != nil {
 		t.Fatal(err)
 	}
-	s.OnTurnContextCompleted(ctx, "c1")
+	s.OnTurnContextCompleted(ctx, "c1", func() {})
 	rec.waitForClose(t)
 
 	if got, want := rec.offsets(), []float64{0, 0.3}; !slices.Equal(got, want) {
@@ -666,7 +666,7 @@ func TestRealtimeTTSTurnSharesOneContext(t *testing.T) {
 	if err := s.RunTTS(ctx, "Deux.", "turn-1", nil); err != nil {
 		t.Fatal(err)
 	}
-	s.OnTurnContextCompleted(ctx, "turn-1")
+	s.OnTurnContextCompleted(ctx, "turn-1", func() {})
 	host.waitForClose(t)
 
 	audio, seq := host.snapshot()
@@ -718,7 +718,7 @@ func TestRealtimeTTSRebasesWordOffsetsOntoTheContext(t *testing.T) {
 	if err := s.RunTTS(ctx, "Un un.", "turn-1", nil); err != nil {
 		t.Fatal(err)
 	}
-	s.OnTurnContextCompleted(ctx, "turn-1")
+	s.OnTurnContextCompleted(ctx, "turn-1", func() {})
 	rec.waitForClose(t)
 
 	// The first message ends at 200ms plus 100ms of duration, so the second
@@ -793,7 +793,7 @@ func TestRealtimeTTSStripsOnlyUtteranceLeadingSpaces(t *testing.T) {
 	if err := s.RunTTS(ctx, "Why not", "c1", nil); err != nil {
 		t.Fatal(err)
 	}
-	s.OnTurnContextCompleted(ctx, "c1")
+	s.OnTurnContextCompleted(ctx, "c1", func() {})
 	host.waitForClose(t)
 
 	if words, want := host.spokenWords(), []string{"Why", "not"}; !slices.Equal(words, want) {

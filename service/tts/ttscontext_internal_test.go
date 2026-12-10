@@ -6,6 +6,7 @@ package tts
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
 )
 
@@ -120,6 +122,7 @@ type flushRecordingSynth struct {
 	mu          sync.Mutex
 	flushed     []string
 	atFlush     []string
+	atBefore    []string
 	atCompleted []string
 }
 
@@ -137,15 +140,24 @@ func (s *flushRecordingSynth) FlushAudio(_ context.Context, contextID string) {
 	s.atFlush = append(s.atFlush, s.b.TurnContextID())
 }
 
-func (s *flushRecordingSynth) OnTurnContextCompleted(context.Context, string) {
+func (s *flushRecordingSynth) OnTurnContextCompleted(_ context.Context, contextID string, complete func()) {
+	if contextID == "" {
+		// The end of the pipeline ends a turn that is already over.
+		complete()
+		return
+	}
+	s.mu.Lock()
+	s.atBefore = append(s.atBefore, s.b.TurnContextID())
+	s.mu.Unlock()
+	complete()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.atCompleted = append(s.atCompleted, s.b.TurnContextID())
 }
 
 // The turn is still the base's while its audio is flushed, so audio the flush
-// brings in reopens the turn's context, and over once the provider's own
-// handling of its end runs.
+// brings in reopens the turn's context. A provider handling the turn's end sees
+// it open before the base's handling, and over after it.
 func TestTheTurnIsOpenWhileItsAudioIsFlushed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &flushRecordingSynth{}
@@ -166,8 +178,66 @@ func TestTheTurnIsOpenWhileItsAudioIsFlushed(t *testing.T) {
 		if !slices.Equal(syn.atFlush, syn.flushed) {
 			t.Errorf("turn while flushing %q, want %q", syn.atFlush, syn.flushed)
 		}
+		if !slices.Equal(syn.atBefore, syn.flushed) {
+			t.Errorf("turn before the base's handling %q, want %q", syn.atBefore, syn.flushed)
+		}
 		if !slices.Equal(syn.atCompleted, []string{""}) {
 			t.Errorf("turn once completed %q, want it over", syn.atCompleted)
+		}
+	})
+}
+
+// pushRecordingSynth records the frames the service tells it it pushed.
+type pushRecordingSynth struct {
+	mu     sync.Mutex
+	pushed []frames.Frame
+}
+
+func (s *pushRecordingSynth) SampleRate() int { return alignSampleRate }
+
+func (s *pushRecordingSynth) RunTTS(_ context.Context, _, contextID string, yield func(frames.Frame) error) error {
+	audio := quietAudio(contextID)
+	return yield(audio)
+}
+
+func (s *pushRecordingSynth) OnPushFrame(_ context.Context, f frames.Frame, _ processor.Direction) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pushed = append(s.pushed, f)
+}
+
+// A provider is told of every frame the service pushes, in the order it pushes
+// them, its own speech and the interruption that cuts it off included.
+func TestAProviderIsToldOfEveryFramePushed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		syn := &pushRecordingSynth{}
+		down := runBase(t, newTestBase("PushRecordingTTS", syn),
+			frames.NewTTSSpeakFrame("Hello there."),
+			sleepFor(100*time.Millisecond),
+			frames.NewInterruptionFrame(),
+		)
+
+		syn.mu.Lock()
+		defer syn.mu.Unlock()
+		// Each frame the provider is told of is one that went out.
+		for _, f := range syn.pushed {
+			if _, isAudio := f.(*frames.TTSAudioRawFrame); isAudio {
+				continue // resampled or split on its way out
+			}
+			if !slices.Contains(down, f) {
+				t.Errorf("told of %s, which never went out: %s", f.Name(), frameNames(down))
+			}
+		}
+		var order []string
+		for _, f := range syn.pushed {
+			switch f.(type) {
+			case *frames.TTSStartedFrame, *frames.TTSStoppedFrame, *frames.InterruptionFrame:
+				order = append(order, fmt.Sprintf("%T", f))
+			}
+		}
+		want := []string{"*frames.TTSStartedFrame", "*frames.TTSStoppedFrame", "*frames.InterruptionFrame"}
+		if !slices.Equal(order, want) {
+			t.Errorf("told of %v, want %v: %s", order, want, frameNames(syn.pushed))
 		}
 	})
 }

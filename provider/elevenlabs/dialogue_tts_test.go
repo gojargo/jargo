@@ -251,7 +251,7 @@ func TestDialogueTurnEndClosesTheContext(t *testing.T) {
 	_ = s.sendText(t.Context(), "Sure.", "ctx-1")
 	server.next(t)
 
-	s.OnTurnContextCompleted(t.Context(), "ctx-1")
+	s.OnTurnContextCompleted(t.Context(), "ctx-1", func() {})
 
 	checkMessage(t, server.next(t), map[string]any{keyContextID: "ctx-1", keyCloseContext: true})
 }
@@ -264,7 +264,7 @@ func TestDialogueTurnEndClosesAContextThatWentQuiet(t *testing.T) {
 	// What the base does when an audio context reaches its idle timeout.
 	host.RemoveAudioContext("ctx-1")
 	s.OnAudioContextCompleted(t.Context(), "ctx-1")
-	s.OnTurnContextCompleted(t.Context(), "ctx-1")
+	s.OnTurnContextCompleted(t.Context(), "ctx-1", func() {})
 
 	checkMessage(t, server.next(t), map[string]any{keyContextID: "ctx-1", keyCloseContext: true})
 }

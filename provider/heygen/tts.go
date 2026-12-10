@@ -550,7 +550,8 @@ func (s *synthesizer) FlushAudio(ctx context.Context, contextID string) {
 // OnTurnContextCompleted closes the turn's context so its final message
 // arrives, implementing tts.TurnContextCompleter. The base flushes it first: a
 // close without a flush discards unspoken text.
-func (s *synthesizer) OnTurnContextCompleted(ctx context.Context, contextID string) {
+func (s *synthesizer) OnTurnContextCompleted(ctx context.Context, contextID string, complete func()) {
+	complete()
 	s.closeContext(ctx, contextID)
 }
 

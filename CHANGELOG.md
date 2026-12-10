@@ -31,6 +31,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   does. `Base.PushTextFrames` returns the last.
 - `tts.AudioContextHost` has `CreateAudioContext` and `StartTTFBMetrics`, for
   a provider that opens its own audio context in `RunTTS`.
+- **`tts.FramePushHandler`**: a provider is told of every frame its service
+  pushes, once pushed.
 
 ### Changed
 
@@ -46,6 +48,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Breaking:** the ElevenLabs Text-to-Dialogue service no longer overrides
   `SetTextAggregator`; a `DialogueTTSConfig.TextAggregationMode` other than
   sentence is logged as ignored.
+- **Breaking:** `tts.TurnContextCompleter.OnTurnContextCompleted` takes a
+  `complete func()` that runs the base's handling of the turn's end, which the
+  provider calls where its own handling belongs. It is called at the end of
+  every turn, with `""` when there is no turn context, the end of the pipeline
+  included.
+- The ElevenLabs HTTP, Speechify and Azure realtime services start their word
+  clock from zero when their speech stops or is interrupted, rather than when
+  a turn's text has all been sent. ElevenLabs HTTP stops sending the previous
+  reply's text as context once the reply has ended.
+- Soniox and Inworld realtime decide whether to cancel or close the turn's
+  context from whether it was open before the base handled the end of the
+  turn.
 - **Breaking:** `elevenlabs.RealtimeTTSConfig.WordTimestamps` and
   `soniox.TTSConfig.WordTimestamps` are removed: both services always time
   their words.

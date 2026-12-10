@@ -566,7 +566,8 @@ func (s *v1Synthesizer) OnAudioContextInterrupted(ctx context.Context, contextID
 
 // OnTurnContextCompleted closes a failed context's audio once its turn has no
 // more text, implementing tts.TurnContextCompleter.
-func (s *v1Synthesizer) OnTurnContextCompleted(_ context.Context, contextID string) {
+func (s *v1Synthesizer) OnTurnContextCompleted(_ context.Context, contextID string, complete func()) {
+	complete()
 	s.mu.Lock()
 	failed := s.failedContexts[contextID]
 	s.mu.Unlock()

@@ -14,6 +14,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/text/align"
 )
@@ -330,7 +331,7 @@ func TestHTTPTTSStreamsAudioAndWords(t *testing.T) {
 	run()
 	assertWords(t, words, []align.WordTiming{wt("Hello", 2), wt("world.", 2.469)})
 
-	s.OnTurnContextCompleted(t.Context(), "c1")
+	s.OnPushFrame(t.Context(), frames.NewTTSStoppedFrame(), processor.Downstream)
 	words = nil
 	run()
 	assertWords(t, words, []align.WordTiming{wt("Hello", 0), wt("world.", 0.469)})

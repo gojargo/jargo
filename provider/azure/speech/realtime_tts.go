@@ -502,11 +502,13 @@ func (s *realtimeSynthesizer) resetState() {
 	s.currentContextID = ""
 }
 
-// OnTurnContextCompleted drops the turn's state once its text has all been
-// spoken, implementing tts.TurnContextCompleter: the next turn's words are
-// timed from zero.
-func (s *realtimeSynthesizer) OnTurnContextCompleted(context.Context, string) {
-	s.resetState()
+// OnPushFrame drops the turn's state once its speech has stopped or been cut
+// off, implementing tts.FramePushHandler: the next words are timed from zero.
+func (s *realtimeSynthesizer) OnPushFrame(_ context.Context, f frames.Frame, _ processor.Direction) {
+	switch f.(type) {
+	case *frames.InterruptionFrame, *frames.TTSStoppedFrame:
+		s.resetState()
+	}
 }
 
 // OnAudioContextInterrupted stops the synthesis in progress, so no more of its
@@ -618,7 +620,7 @@ func (q *queue[T]) drain() {
 var (
 	_ tts.Starter                   = (*realtimeSynthesizer)(nil)
 	_ tts.Closer                    = (*realtimeSynthesizer)(nil)
-	_ tts.TurnContextCompleter      = (*realtimeSynthesizer)(nil)
+	_ tts.FramePushHandler          = (*realtimeSynthesizer)(nil)
 	_ tts.AudioContextInterrupter   = (*realtimeSynthesizer)(nil)
 	_ tts.Describer                 = (*realtimeSynthesizer)(nil)
 	_ tts.ExpressionAdapterProvider = (*realtimeSynthesizer)(nil)

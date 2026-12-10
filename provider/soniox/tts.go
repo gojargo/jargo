@@ -465,11 +465,12 @@ func (s *ttsSynthesizer) OnTurnContextCreated(ctx context.Context, contextID str
 // (one that only called tools, say) would otherwise leave the stream opened
 // early to Soniox's idle timer. A stream that did receive text was closed by
 // the flush that ends the turn.
-func (s *ttsSynthesizer) OnTurnContextCompleted(ctx context.Context, contextID string) {
-	if s.host.AudioContextAvailable(contextID) {
-		return
+func (s *ttsSynthesizer) OnTurnContextCompleted(ctx context.Context, contextID string, complete func()) {
+	wasActive := contextID != "" && s.host.AudioContextAvailable(contextID)
+	complete()
+	if contextID != "" && !wasActive {
+		s.closeStream(ctx, contextID)
 	}
-	s.closeStream(ctx, contextID)
 }
 
 // OnAudioContextInterrupted cancels the stream of a context the user cut off,

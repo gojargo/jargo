@@ -112,13 +112,28 @@ type TurnContextCreator interface {
 }
 
 // TurnContextCompleter is an optional interface a Synthesizer implements to
-// close its server-side context once the turn's text has all been sent. The
-// audio for it may still be arriving. It is called for every turn that had a
-// context id, whether or not any text reached it: a provider that opened its
-// context as the turn started (see TurnContextCreator) closes it here even when
-// the turn spoke nothing, as one that only called tools does.
+// act once the turn's text has all been sent, such as closing its server-side
+// context. The audio for it may still be arriving. It is called at the end of
+// every turn, with the turn's context id, "" when there is none, whether or
+// not any text reached it: a provider that opened its context as the turn
+// started (see TurnContextCreator) closes it here even when the turn spoke
+// nothing, as one that only called tools does.
+//
+// complete runs the base's own handling of the turn's end: closing the context
+// of a provider that returns its audio inline, flushing the provider, and
+// ending the turn. The provider calls it exactly once, where its own handling
+// belongs relative to the base's; what it checks before calling it sees the
+// turn as it was before the base closed it.
 type TurnContextCompleter interface {
-	OnTurnContextCompleted(ctx context.Context, contextID string)
+	OnTurnContextCompleted(ctx context.Context, contextID string, complete func())
+}
+
+// FramePushHandler is an optional interface a Synthesizer implements when a
+// frame the service pushes changes its state, such as a stop frame or an
+// interruption starting its word clock from zero. OnPushFrame is called with
+// every frame the service pushes, once it has been pushed.
+type FramePushHandler interface {
+	OnPushFrame(ctx context.Context, f frames.Frame, dir processor.Direction)
 }
 
 // AudioContextInterrupter is an optional interface a Synthesizer implements when

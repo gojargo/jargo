@@ -17,6 +17,7 @@ import (
 	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/text/align"
@@ -279,13 +280,14 @@ func (s *synthesizer) resetTurn() { s.cumulativeTime = 0 }
 // Start starts the timeline from zero when the pipeline starts.
 func (s *synthesizer) Start(context.Context) { s.resetTurn() }
 
-// OnAudioContextInterrupted starts the timeline from zero when the user cuts
-// in, implementing tts.AudioContextInterrupter.
-func (s *synthesizer) OnAudioContextInterrupted(context.Context, string) { s.resetTurn() }
-
-// OnTurnContextCompleted starts the timeline from zero once the turn has been
-// spoken, implementing tts.TurnContextCompleter.
-func (s *synthesizer) OnTurnContextCompleted(context.Context, string) { s.resetTurn() }
+// OnPushFrame starts the timeline from zero once speech has stopped or been
+// cut off, implementing tts.FramePushHandler.
+func (s *synthesizer) OnPushFrame(_ context.Context, f frames.Frame, _ processor.Direction) {
+	switch f.(type) {
+	case *frames.InterruptionFrame, *frames.TTSStoppedFrame:
+		s.resetTurn()
+	}
+}
 
 // buildPayload builds the request body for text, carrying the settings in
 // effect for this request.
@@ -446,11 +448,10 @@ func (s *synthesizer) processStream(
 // Compile-time checks that the synthesizer is driven the way the base drives
 // it.
 var (
-	_ tts.WordTimestamps          = (*synthesizer)(nil)
-	_ tts.SettingsHolder          = (*synthesizer)(nil)
-	_ tts.LanguageNamer           = (*synthesizer)(nil)
-	_ tts.Describer               = (*synthesizer)(nil)
-	_ tts.Starter                 = (*synthesizer)(nil)
-	_ tts.AudioContextInterrupter = (*synthesizer)(nil)
-	_ tts.TurnContextCompleter    = (*synthesizer)(nil)
+	_ tts.WordTimestamps   = (*synthesizer)(nil)
+	_ tts.SettingsHolder   = (*synthesizer)(nil)
+	_ tts.LanguageNamer    = (*synthesizer)(nil)
+	_ tts.Describer        = (*synthesizer)(nil)
+	_ tts.Starter          = (*synthesizer)(nil)
+	_ tts.FramePushHandler = (*synthesizer)(nil)
 )

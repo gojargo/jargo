@@ -476,11 +476,12 @@ func (s *realtimeSynthesizer) closeContext(ctx context.Context, contextID string
 // has all been sent, implementing tts.TurnContextCompleter, so the server marks
 // it closed right after its last audio. A turn whose text never reached the
 // service opened no context, and has nothing to close.
-func (s *realtimeSynthesizer) OnTurnContextCompleted(ctx context.Context, contextID string) {
-	if contextID == "" || !s.host.AudioContextAvailable(contextID) {
-		return
+func (s *realtimeSynthesizer) OnTurnContextCompleted(ctx context.Context, contextID string, complete func()) {
+	opened := contextID != "" && s.host.AudioContextAvailable(contextID)
+	complete()
+	if opened {
+		s.closeContext(ctx, contextID, false)
 	}
-	s.closeContext(ctx, contextID, false)
 }
 
 // OnAudioContextInterrupted cancels a context nobody is listening to any more,

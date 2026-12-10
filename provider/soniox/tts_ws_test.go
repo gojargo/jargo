@@ -425,6 +425,31 @@ func TestTTSTurnStreamOpensWhenTheTurnStarts(t *testing.T) {
 	}
 }
 
+// The end of a turn cancels the turn's stream only when no text ever reached
+// it. Whether text did is read before the base handles the turn's end: the
+// flush that ends a stream which spoke can close its context before the
+// provider's own handling runs, and that stream is ended, not canceled.
+func TestTTSTurnCompletedCancelsOnlyAStreamThatNeverSpoke(t *testing.T) {
+	server := newTTSFakeServer(t, nil)
+	s, host, _ := connectedTTS(t, server, TTSConfig{})
+	ctx := context.Background()
+
+	s.OnTurnContextCreated(ctx, "spoke")
+	server.next(t)
+	host.CreateAudioContext("spoke")
+	s.OnTurnContextCompleted(ctx, "spoke", func() { host.RemoveAudioContext("spoke") })
+	if !server.quiet() {
+		t.Error("a stream that spoke was canceled")
+	}
+
+	s.OnTurnContextCreated(ctx, "silent")
+	server.next(t)
+	s.OnTurnContextCompleted(ctx, "silent", func() {})
+	if got := server.next(t); !maps.Equal(got, map[string]any{keyStreamID: "silent", "cancel": true}) {
+		t.Errorf("sent %v, want the silent stream canceled", got)
+	}
+}
+
 // A stream first seen on this connection (after a reconnect, say) is opened
 // before its text, or Soniox would reject it, and opened only once.
 func TestTTSRunTTSConfiguresAStreamItHasNotOpened(t *testing.T) {

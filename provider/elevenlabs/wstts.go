@@ -410,8 +410,11 @@ func (b *wsTTS) sendSentence(
 // all been sent, implementing tts.TurnContextCompleter. Closing is what makes the
 // final marker arrive immediately after the last audio byte rather than after the
 // server waits to see whether more text is coming.
-func (b *wsTTS) OnTurnContextCompleted(ctx context.Context, contextID string) {
-	b.proto.closeContext(ctx, contextID)
+func (b *wsTTS) OnTurnContextCompleted(ctx context.Context, contextID string, complete func()) {
+	complete()
+	if contextID != "" {
+		b.proto.closeContext(ctx, contextID)
+	}
 }
 
 // OnAudioContextInterrupted stops the server generating into a context nobody is

@@ -351,7 +351,7 @@ func TestRealtimeTTSTurnWithoutTextSendsNothing(t *testing.T) {
 	s.Connect(ctx)
 	t.Cleanup(func() { s.Disconnect(ctx) })
 
-	s.OnTurnContextCompleted(ctx, "ctx-1")
+	s.OnTurnContextCompleted(ctx, "ctx-1", func() {})
 
 	time.Sleep(50 * time.Millisecond)
 	if sent := f.sent(); len(sent) != 0 {
