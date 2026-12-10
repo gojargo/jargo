@@ -51,3 +51,8 @@ updates:
       - /benchmarks/pipecat
     schedule:
       interval: weekly
+    # The Python side stays on the Python minor the reference framework runs
+    # its own tests on (see docs/benchmarks.md); only its digest moves.
+    ignore:
+      - dependency-name: python
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
