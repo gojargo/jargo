@@ -33,6 +33,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a provider that opens its own audio context in `RunTTS`.
 - **`tts.FramePushHandler`**: a provider is told of every frame its service
   pushes, once pushed.
+- The Inworld HTTP service times its words: it asks for word timestamps
+  (`Config.TimestampTransportStrategy`, `"ASYNC"` by default) and reports the
+  spoken text from them. `Config.Streaming` set to false uses the endpoint
+  that answers once with the whole audio.
 
 ### Changed
 
@@ -60,6 +64,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Soniox and Inworld realtime decide whether to cancel or close the turn's
   context from whether it was open before the base handled the end of the
   turn.
+- The Inworld realtime service no longer pushes a reply's whole text itself
+  when Inworld sends no word timestamps for it: the base completes untimed text
+  once its audio has played. An interruption before then leaves it out of the
+  context, a reply with no audio adds nothing, and an untimed reply is no
+  longer added twice.
 - **Breaking:** `elevenlabs.RealtimeTTSConfig.WordTimestamps` and
   `soniox.TTSConfig.WordTimestamps` are removed: both services always time
   their words.

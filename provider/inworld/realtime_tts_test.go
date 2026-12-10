@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -45,6 +46,15 @@ type fakeInworld struct {
 	dropAfterTurns int
 	// handshakeDelay delays every handshake after the first.
 	handshakeDelay time.Duration
+	// reply is how text is answered: with audio that has word timestamps
+	// ("timestamps"), with no audio ("noaudio"), or with an error status
+	// ("error"). By default it is answered with audio and no timestamps.
+	reply string
+	// audioSeconds is how much audio a text is answered with, in 100 ms
+	// chunks; by default one 20 ms chunk.
+	audioSeconds float64
+	// delay is how long the server waits before answering text.
+	delay time.Duration
 
 	url string
 
@@ -135,9 +145,21 @@ func (f *fakeInworld) serve(w http.ResponseWriter, r *http.Request) {
 				status(nil, 3, "context_id is required")
 			case !contexts[contextID]:
 				status(contextID, 5, "Context not found")
-			case text != "":
-				audio := base64.StdEncoding.EncodeToString(make([]byte, 960))
-				send(contextID, map[string]any{"audioChunk": map[string]any{"audioContent": audio}})
+			case strings.TrimSpace(text) != "":
+				time.Sleep(f.delay)
+				switch f.reply {
+				case "noaudio":
+				case "error":
+					status(contextID, 3, "rejected")
+				default:
+					for i, audio := range fakeAudioChunks(f.audioSeconds) {
+						chunk := map[string]any{"audioContent": audio}
+						if f.reply == "timestamps" && i == 0 {
+							chunk["timestampInfo"] = fakeAlignment(text, f.audioSeconds)
+						}
+						send(contextID, map[string]any{"audioChunk": chunk})
+					}
+				}
 			}
 		case msg["flush_context"] != nil:
 			send(contextID, map[string]any{"flushCompleted": map[string]any{}})
@@ -152,6 +174,34 @@ func (f *fakeInworld) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+// fakeAudioChunks is seconds of audio in 100 ms chunks, base64 encoded, or one
+// 20 ms chunk when seconds is 0.
+func fakeAudioChunks(seconds float64) []string {
+	if seconds == 0 {
+		return []string{base64.StdEncoding.EncodeToString(make([]byte, 960))}
+	}
+	chunk := base64.StdEncoding.EncodeToString(make([]byte, 4800))
+	return slices.Repeat([]string{chunk}, int(math.Round(seconds*10)))
+}
+
+// fakeAlignment times text's words evenly over seconds of audio, 0.6 s when
+// seconds is 0, the way Inworld reports a word alignment.
+func fakeAlignment(text string, seconds float64) map[string]any {
+	if seconds == 0 {
+		seconds = 0.6
+	}
+	words := strings.Fields(text)
+	step := seconds / float64(len(words))
+	starts, ends := make([]float64, len(words)), make([]float64, len(words))
+	for i := range words {
+		starts[i] = float64(i) * step
+		ends[i] = (float64(i) + 0.9) * step
+	}
+	return map[string]any{"wordAlignment": map[string]any{
+		"words": words, "wordStartTimeSeconds": starts, "wordEndTimeSeconds": ends,
+	}}
 }
 
 // handshakeCount is how many connections were attempted.

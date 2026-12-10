@@ -20,7 +20,6 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
-	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
@@ -189,11 +188,9 @@ func buildRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) *tts.Base {
 func newRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) (*tts.Base, *realtimeSynthesizer) {
 	cfg = cfg.withDefaults()
 	s := &realtimeSynthesizer{
-		OutputRate:             tts.NewOutputRate(cfg.SampleRate),
-		cfg:                    cfg,
-		live:                   newTTSSettings(cfg),
-		contextTexts:           map[string]string{},
-		contextsWithTimestamps: map[string]bool{},
+		OutputRate: tts.NewOutputRate(cfg.SampleRate),
+		cfg:        cfg,
+		live:       newTTSSettings(cfg),
 	}
 	s.write = func(ctx context.Context, conn wsservice.Connection, payload []byte) error {
 		return conn.Write(ctx, websocket.MessageText, payload)
@@ -214,9 +211,9 @@ type realtimeService interface {
 	Name() string
 	ActiveAudioContextID() string
 	AudioContextIDs() []string
-	AppendsToContext(contextID string) bool
 	IsStreamingTokens() bool
 	StopAllMetrics(ctx context.Context)
+	StopTTFBMetrics(ctx context.Context, end time.Time)
 }
 
 // realtimeSynthesizer speaks over one WebSocket held open for the call, with a
@@ -247,12 +244,6 @@ type realtimeSynthesizer struct {
 	cumulativeTime float64
 	// generationEndTime is where the last word of the current generation ends.
 	generationEndTime float64
-	// contextTexts is the text sent on each context, and contextsWithTimestamps
-	// the contexts the server has timed words for. A context that was never
-	// timed has its whole text reported as spoken when it ends: without timings
-	// there is no telling which part was heard.
-	contextTexts           map[string]string
-	contextsWithTimestamps map[string]bool
 }
 
 // SetAudioContextHost records the host this provider appends its audio to,
@@ -360,8 +351,6 @@ func (s *realtimeSynthesizer) DisconnectWebsocket(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	s.cumulativeTime, s.generationEndTime = 0, 0
-	clear(s.contextTexts)
-	clear(s.contextsWithTimestamps)
 	s.mu.Unlock()
 	return nil
 }
@@ -485,36 +474,9 @@ func (s *realtimeSynthesizer) OnTurnContextCompleted(ctx context.Context, contex
 }
 
 // OnAudioContextInterrupted cancels a context nobody is listening to any more,
-// implementing tts.AudioContextInterrupter. A context that was never timed has
-// its text reported first.
+// implementing tts.AudioContextInterrupter.
 func (s *realtimeSynthesizer) OnAudioContextInterrupted(ctx context.Context, contextID string) {
-	ctx = context.WithoutCancel(ctx)
-	s.maybePushFallbackText(ctx, contextID)
-	s.closeContext(ctx, contextID, true)
-}
-
-// maybePushFallbackText reports a context's whole text as spoken when the
-// server timed none of its words, so the conversation still records what the
-// bot said. Without timings the whole text is committed even on an
-// interruption, since there is no telling which part was heard.
-func (s *realtimeSynthesizer) maybePushFallbackText(ctx context.Context, contextID string) {
-	if contextID == "" {
-		return
-	}
-	s.mu.Lock()
-	hadTimestamps := s.contextsWithTimestamps[contextID]
-	text := strings.TrimSpace(s.contextTexts[contextID])
-	delete(s.contextTexts, contextID)
-	delete(s.contextsWithTimestamps, contextID)
-	s.mu.Unlock()
-	if hadTimestamps || text == "" {
-		return
-	}
-	slog.Debug("inworld tts: no timestamps for context, pushing fallback", "context", contextID, "text", text)
-	fallback := frames.NewTTSTextFrame(text, frames.TextTypeSentence)
-	fallback.ContextID = contextID
-	fallback.AppendToContext = s.svc.AppendsToContext(contextID)
-	_ = s.host.PushFrame(ctx, fallback, processor.Downstream)
+	s.closeContext(context.WithoutCancel(ctx), contextID, true)
 }
 
 // ReceiveMessages handles the connection's messages until it ends,
@@ -644,17 +606,12 @@ func (s *realtimeSynthesizer) handleAudio(ctxID, audioB64 string) {
 	s.host.AppendToAudioContext(ctxID, f)
 }
 
-// handleTimestamps reports the words a chunk times, and records that its
-// context was timed.
+// handleTimestamps reports the words a chunk times. Text the server never
+// timed is reported by the base once its context ends, if its audio played.
 func (s *realtimeSynthesizer) handleTimestamps(ctxID string, info *timestampInfo) {
 	words := s.calculateWordTimes(info)
 	if len(words) == 0 {
 		return
-	}
-	if ctxID != "" {
-		s.mu.Lock()
-		s.contextsWithTimestamps[ctxID] = true
-		s.mu.Unlock()
 	}
 	s.host.AddWordTimestamps(ctxID, words, tts.WordTimingOptions{PreMergeTokens: true})
 }
@@ -663,7 +620,7 @@ func (s *realtimeSynthesizer) handleTimestamps(ctxID string, info *timestampInfo
 // follows the audio already queued for it.
 func (s *realtimeSynthesizer) handleContextClosed(ctx context.Context, ctxID string) {
 	slog.Debug("inworld tts: context closed on server", "context", ctxID)
-	s.maybePushFallbackText(ctx, ctxID)
+	s.svc.StopTTFBMetrics(ctx, time.Time{})
 	stopped := frames.NewTTSStoppedFrame()
 	stopped.ContextID = ctxID
 	s.host.AppendToAudioContext(ctxID, stopped)
@@ -821,9 +778,6 @@ func (s *realtimeSynthesizer) sendTurnText(
 			return err
 		}
 	}
-	s.mu.Lock()
-	s.contextTexts[contextID] += text
-	s.mu.Unlock()
 	if err := s.sendText(ctx, contextID, text); err != nil {
 		return err
 	}

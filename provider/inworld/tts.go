@@ -10,15 +10,17 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/awaitio"
-	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/text/align"
 	"github.com/google/uuid"
 )
 
@@ -39,6 +41,9 @@ func NewTTS(cfg Config) *TTSService {
 func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 	if cfg.URL == "" {
 		cfg.URL = defaultURL
+		if !cfg.streaming() {
+			cfg.URL = defaultNonStreamingURL
+		}
 	}
 	if cfg.VoiceID == "" {
 		cfg.VoiceID = defaultVoiceID
@@ -76,6 +81,10 @@ type synthesizer struct {
 	// request is built from. Updates and requests both run on the session's
 	// loop, so a request never sees an update half applied.
 	live *TTSSettings
+	// cumulativeTime keeps word timestamps increasing across requests, which
+	// Inworld each times from zero, until speech stops or is interrupted. It
+	// is used on the session's loop only.
+	cumulativeTime float64
 }
 
 // AwaitsIO reports that every request the synthesizer makes goes through an
@@ -121,12 +130,27 @@ func (s *synthesizer) requestBody(text string) ([]byte, error) {
 	putOpt(m, "instruction", live.Instruction)
 	putOpt(m, "enhanceGeneration", live.EnhanceGeneration)
 	putOpt(m, "language", live.Language)
+	// Word timestamps, for their spacing and capitalization.
+	m["timestampType"] = "WORD"
+	if strategy := s.cfg.timestampTransportStrategy(); strategy != "" {
+		m["timestampTransportStrategy"] = strategy
+	}
 	return json.Marshal(m)
 }
 
-// Synthesize posts text and streams the decoded PCM downstream.
-func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	emit := ttsstream.PCMYielder(yield, s.Rate())
+// RunTTS synthesizes text with nobody listening for the word timing.
+func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
+	return s.RunTTSTimed(ctx, text, contextID, yield, nil)
+}
+
+// RunTTSTimed posts text and streams the decoded PCM downstream, reporting the
+// words Inworld times as they arrive, implementing tts.WordTimestamps.
+func (s *synthesizer) RunTTSTimed(
+	ctx context.Context,
+	text, _ string,
+	yield func(f frames.Frame) error,
+	word func(words []align.WordTiming, opts tts.WordTimingOptions) error,
+) error {
 	body, err := s.requestBody(text)
 	if err != nil {
 		return err
@@ -137,6 +161,7 @@ func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f f
 	}
 	req.Header.Set("Authorization", "Basic "+s.cfg.APIKey)
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-User-Agent", userAgent)
 	req.Header.Set("X-Request-Id", uuid.NewString())
 	resp, err := s.http.Do(req) //nolint:gosec // request target is the configured endpoint
 	if err != nil {
@@ -147,7 +172,13 @@ func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f f
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return errclass.NewHTTPStatusError(resp.StatusCode, fmt.Errorf("%w %d: %s", errStatus, resp.StatusCode, msg))
 	}
-	if err := stream(resp.Body, emit); err != nil {
+	r := response{syn: s, yield: yield, word: word}
+	if s.cfg.streaming() {
+		err = r.stream(resp.Body)
+	} else {
+		err = r.whole(resp.Body)
+	}
+	if err != nil {
 		return err
 	}
 	// Reported once the whole answer is in.
@@ -155,52 +186,161 @@ func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f f
 	return nil
 }
 
-// streamMessage is the subset of an Inworld streaming line we read.
-type streamMessage struct {
-	Result struct {
-		AudioContent string `json:"audioContent"` //nolint:tagliatelle // vendor API field
-	} `json:"result"`
+// OnPushFrame starts the word timeline from zero once speech has stopped or
+// been cut off, implementing tts.FramePushHandler.
+func (s *synthesizer) OnPushFrame(_ context.Context, f frames.Frame, _ processor.Direction) {
+	switch f.(type) {
+	case *frames.InterruptionFrame, *frames.TTSStoppedFrame:
+		s.cumulativeTime = 0
+	}
 }
 
-// stream reads the newline-delimited JSON body and emits each chunk's PCM.
-func stream(body io.Reader, emit func(pcm []byte) error) error {
+// calculateWordTimes turns a word alignment into the words to report, each
+// offset by the requests before it, and returns where its last word ends, from
+// the start of this request. A pause tag is taken out of the word it is
+// reported as.
+func (s *synthesizer) calculateWordTimes(info *timestampInfo) ([]align.WordTiming, float64) {
+	alignment := info.WordAlignment
+	words, starts, ends := alignment.Words, alignment.WordStartTimeSeconds, alignment.WordEndTimeSeconds
+	if len(words) == 0 || len(starts) == 0 || len(words) != len(starts) {
+		return nil, 0
+	}
+	out := make([]align.WordTiming, 0, len(words))
+	for i, word := range words {
+		out = append(out, align.WordTiming{Word: breakTag.ReplaceAllString(word, ""), Offset: s.cumulativeTime + starts[i]})
+	}
+	var end float64
+	if len(ends) > 0 {
+		end = ends[len(ends)-1]
+	}
+	return out, end
+}
+
+// response reads one answer: its audio, and the word timings that come with it.
+type response struct {
+	syn   *synthesizer
+	yield func(f frames.Frame) error
+	word  func(words []align.WordTiming, opts tts.WordTimingOptions) error
+	// duration is where the answer's last word ends.
+	duration float64
+}
+
+// result is the part of an answer, or of one line of a streamed one, read here.
+type result struct {
+	AudioContent  string         `json:"audioContent"`  //nolint:tagliatelle // vendor API field
+	TimestampInfo *timestampInfo `json:"timestampInfo"` //nolint:tagliatelle // vendor API field
+}
+
+// streamMessage is one line of a streamed answer.
+type streamMessage struct {
+	Result *result `json:"result"`
+}
+
+// stream reads a streamed answer, a JSON object per line, playing each line's
+// audio and reporting its words as they come.
+func (r *response) stream(body io.Reader) error {
 	reader := bufio.NewReader(body)
 	for {
 		line, err := reader.ReadBytes('\n')
-		if len(bytes.TrimSpace(line)) > 0 {
-			if perr := emitLine(line, emit); perr != nil {
-				return perr
+		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
+			var m streamMessage
+			if json.Unmarshal(trimmed, &m) == nil && m.Result != nil {
+				if perr := r.handle(m.Result, true); perr != nil {
+					return perr
+				}
 			}
 		}
 		if errors.Is(err, io.EOF) {
-			return nil
+			break
 		}
 		if err != nil {
 			return err
 		}
 	}
+	r.finish()
+	return nil
 }
 
-// emitLine decodes one JSON line's audio and streams it, stripping any WAV header.
-func emitLine(line []byte, emit func(pcm []byte) error) error {
-	var m streamMessage
-	if json.Unmarshal(bytes.TrimSpace(line), &m) != nil {
-		return nil //nolint:nilerr // skip blank or non-JSON lines
+// whole reads an answer carrying all the audio at once, reporting its words
+// before playing it in chunks.
+func (r *response) whole(body io.Reader) error {
+	var m result
+	if err := json.NewDecoder(body).Decode(&m); err != nil {
+		return err
 	}
-	if m.Result.AudioContent == "" {
-		return nil
+	if m.AudioContent == "" {
+		return errNoAudio
 	}
-	pcm, err := base64.StdEncoding.DecodeString(m.Result.AudioContent)
+	if err := r.handle(&m, false); err != nil {
+		return err
+	}
+	r.finish()
+	return nil
+}
+
+// handle plays a result's audio and reports its words. A streamed line's audio
+// goes out as it is, and a whole answer's in chunks.
+func (r *response) handle(m *result, streamed bool) error {
+	if streamed && m.AudioContent != "" {
+		if err := r.play(m.AudioContent, 0); err != nil {
+			return err
+		}
+	}
+	if m.TimestampInfo != nil {
+		if err := r.time(m.TimestampInfo, streamed); err != nil {
+			return err
+		}
+	}
+	if !streamed {
+		return r.play(m.AudioContent, tts.ChunkSize(r.syn.Rate()))
+	}
+	return nil
+}
+
+// time reports the words an alignment times, and where they end: across a
+// streamed answer, the latest end any line reports.
+func (r *response) time(info *timestampInfo, streamed bool) error {
+	words, end := r.syn.calculateWordTimes(info)
+	if len(words) > 0 && r.word != nil {
+		if err := r.word(words, tts.WordTimingOptions{PreMergeTokens: true}); err != nil {
+			return err
+		}
+	}
+	if streamed {
+		r.duration = max(r.duration, end)
+	} else {
+		r.duration = end
+	}
+	return nil
+}
+
+// play decodes base64 audio, strips any WAV header, and yields it: in chunks of
+// size bytes, or whole when size is 0.
+func (r *response) play(content string, size int) error {
+	pcm, err := base64.StdEncoding.DecodeString(content)
 	if err != nil {
 		return err
 	}
 	if len(pcm) > wavHeaderSize && bytes.HasPrefix(pcm, []byte("RIFF")) {
 		pcm = pcm[wavHeaderSize:]
 	}
-	if len(pcm) == 0 {
-		return nil
+	if size <= 0 {
+		size = len(pcm)
 	}
-	return emit(pcm)
+	for chunk := range slices.Chunk(pcm, max(size, 1)) {
+		if err := r.yield(frames.NewTTSAudioRawFrame(chunk, r.syn.Rate(), 1)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// finish moves the timeline past this answer's words, so the next request's
+// start after them.
+func (r *response) finish() {
+	if r.duration > 0 {
+		r.syn.cumulativeTime += r.duration
+	}
 }
 
 // inworldTags gives each language Inworld verifies the tag it is named by, which
@@ -229,3 +369,10 @@ func inworldLanguage(l language.Language) string {
 	}
 	return l.Code()
 }
+
+// Compile-time checks that the synthesizer reports its word timing and resets
+// its timeline as speech ends.
+var (
+	_ tts.WordTimestamps   = (*synthesizer)(nil)
+	_ tts.FramePushHandler = (*synthesizer)(nil)
+)
