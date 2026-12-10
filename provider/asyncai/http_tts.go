@@ -114,6 +114,7 @@ func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *httpSynthesi
 	if cfg.Language != "" {
 		s.live.Language = settings.Set(string(cfg.Language))
 	}
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	return tts.New("AsyncAIHTTPTTS", s, opts...), s
 }
 

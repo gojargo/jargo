@@ -41,7 +41,7 @@ func (s *turnSynth) OnTurnContextCompleted(_ context.Context, contextID string) 
 func TestATurnThatSpokeNothingIsCompleted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &turnSynth{}
-		runBase(t, New("TurnTTS", syn),
+		runBase(t, newTestBase("TurnTTS", syn),
 			frames.NewLLMFullResponseStartFrame(),
 			frames.NewLLMFullResponseEndFrame(),
 		)

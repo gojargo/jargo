@@ -94,15 +94,21 @@ func firstArrived[T frames.Frame](r *arrivals) (time.Time, bool) {
 // everything that reaches the end. stop ends the run.
 func runRecorded(t *testing.T, svc processor.Processor, metrics, usage bool) (*pipeline.Worker, *arrivals, func()) {
 	t.Helper()
+	return runRecordedWith(t, svc, pipeline.Params{EnableMetrics: metrics, EnableUsageMetrics: usage})
+}
+
+// runRecordedWith is runRecorded with the pipeline's params given whole. No
+// initial empty metrics are sent.
+func runRecordedWith(
+	t *testing.T, svc processor.Processor, params pipeline.Params,
+) (*pipeline.Worker, *arrivals, func()) {
+	t.Helper()
 	noInitial := false
+	params.SendInitialEmptyMetrics = &noInitial
 	r := &arrivals{}
 	w := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
-		Params: pipeline.Params{
-			EnableMetrics:           metrics,
-			EnableUsageMetrics:      usage,
-			SendInitialEmptyMetrics: &noInitial,
-		},
+		Params:                  params,
 	})
 	event.On(&w.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
 		r.mu.Lock()
@@ -144,7 +150,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 // context open well after the first audio, as an LLM still streaming would.
 func TestTTFBAndTTFAArePushedAtTheFirstAudio(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		w, r, stop := runRecorded(t, tts.New("FakeTTS", &toneSynth{lead: 0.1}), true, false)
+		w, r, stop := runRecorded(t, newTestTTS("FakeTTS", &toneSynth{lead: 0.1}), true, false)
 
 		w.QueueFrame(frames.NewLLMFullResponseStartFrame())
 		w.QueueFrame(frames.NewLLMTextFrame("Hello there. How"))
@@ -180,7 +186,7 @@ func TestTTFBAndTTFAArePushedAtTheFirstAudio(t *testing.T) {
 // first sentence plays has reported its TTFB and TTFA already.
 func TestInterruptedReplyStillReportsTTFBAndTTFA(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		w, r, stop := runRecorded(t, tts.New("FakeTTS", &toneSynth{}), true, false)
+		w, r, stop := runRecorded(t, newTestTTS("FakeTTS", &toneSynth{}), true, false)
 
 		w.QueueFrame(frames.NewLLMFullResponseStartFrame())
 		w.QueueFrame(frames.NewLLMTextFrame("Hello there. How"))
@@ -212,7 +218,7 @@ func (stalledSynth) RunTTS(ctx context.Context, _, _ string, _ func(f frames.Fra
 // byte, measured as far as it got: the interruption stops the clock.
 func TestReplyInterruptedBeforeItsAudioReportsTTFB(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		w, r, stop := runRecorded(t, tts.New("FakeTTS", stalledSynth{}), true, false)
+		w, r, stop := runRecorded(t, newTestTTS("FakeTTS", stalledSynth{}), true, false)
 
 		w.QueueFrame(frames.NewTTSSpeakFrame("Hello there."))
 		time.Sleep(150 * time.Millisecond)
@@ -266,7 +272,7 @@ func TestTTFBOfLateAudioIsMeasuredFromTheRequest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const delay = 500 * time.Millisecond
 		syn := &lateSynth{delay: delay}
-		w, r, stop := runRecorded(t, tts.New("LateTTS", syn, tts.WithStopFrameTimeout(100*time.Millisecond)), true, false)
+		w, r, stop := runRecorded(t, newTestTTS("LateTTS", syn, tts.WithStopFrameTimeout(100*time.Millisecond)), true, false)
 
 		w.QueueFrame(frames.NewLLMFullResponseStartFrame())
 		w.QueueFrame(frames.NewLLMTextFrame("Hello there. How"))
@@ -291,7 +297,7 @@ func TestTTFBOfLateAudioIsMeasuredFromTheRequest(t *testing.T) {
 // unwinds.
 func TestInterruptionReportsTheProcessingTimeSoFar(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		w, r, stop := runRecorded(t, tts.New("FakeTTS", stalledSynth{}), true, false)
+		w, r, stop := runRecorded(t, newTestTTS("FakeTTS", stalledSynth{}), true, false)
 
 		w.QueueFrame(frames.NewTTSSpeakFrame("Hello there."))
 		time.Sleep(150 * time.Millisecond)

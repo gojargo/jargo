@@ -252,6 +252,7 @@ func newFluxTTS(cfg FluxTTSConfig, opts ...tts.Option) (*tts.Base, *fluxSynth) {
 	cfg = cfg.withDefaults()
 	s := &fluxSynth{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: newFluxTTSSettings(cfg)}
 	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
+	opts = append([]tts.Option{tts.WithPushStartFrame(true)}, opts...)
 	b := tts.New("DeepgramFluxTTS", s, opts...)
 	s.base = b
 	// The connection carries one Flux session, whose audio names no turn: it

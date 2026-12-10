@@ -205,7 +205,12 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 // newTTS builds the streaming service and returns its synthesizer alongside it.
 func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *ttsSynthesizer) {
 	s := newTTSSynthesizer(cfg)
-	b := tts.New("XAITTS", s.driven(), opts...)
+	opts = append([]tts.Option{
+		tts.WithPushStartFrame(true),
+		tts.WithPushStopFrames(true),
+		tts.WithPushTextFrames(!cfg.wordTimestamps()),
+	}, opts...)
+	b := tts.New("XAITTS", s, opts...)
 	// The service names the language the settings start with, so the URL is
 	// built again from the store as it now stands.
 	s.refreshEndpoint()
@@ -220,16 +225,6 @@ func newTTSSynthesizer(cfg TTSConfig) *ttsSynthesizer {
 	cfg = applyTTSDefaults(cfg, defaultTTSWSURL)
 	s := &ttsSynthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: newWebsocketTTSSettings(cfg)}
 	s.refreshEndpoint()
-	return s
-}
-
-// driven is what the base drives. Only the timestamp-aware type implements
-// tts.WordTimestamps, so the base pushes the text of each word as its audio
-// plays solely when the timings were asked for, and the whole text otherwise.
-func (s *ttsSynthesizer) driven() tts.Synthesizer {
-	if s.cfg.wordTimestamps() {
-		return &timedTTSSynthesizer{ttsSynthesizer: s}
-	}
 	return s
 }
 
@@ -251,6 +246,7 @@ func NewHTTPTTS(cfg TTSConfig) *HTTPTTSService {
 // service opts names as the processor the pipeline runs.
 func buildHTTPTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 	cfg = applyTTSDefaults(cfg, defaultTTSHTTPURL)
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	return tts.New("XAIHTTPTTS", newHTTPTTSSynthesizer(cfg, awaitio.Client(nil)), opts...)
 }
 
@@ -290,25 +286,6 @@ type ttsSynthesizer struct {
 	// tsContextID is the context the words being assembled belong to.
 	tsContextID string
 	words       align.CharAccumulator
-}
-
-// timedTTSSynthesizer adds word timing on top of ttsSynthesizer. It implements
-// tts.WordTimestamps.
-type timedTTSSynthesizer struct {
-	*ttsSynthesizer
-}
-
-// RunTTSTimed streams the text like RunTTS, implementing tts.WordTimestamps.
-// The timings arrive on the receive loop with the audio, so the word callback
-// is not used here; implementing the interface is what has the base push the
-// text of each word as its audio plays.
-func (s *timedTTSSynthesizer) RunTTSTimed(
-	ctx context.Context,
-	text, contextID string,
-	yield func(f frames.Frame) error,
-	_ func(words []align.WordTiming, opts tts.WordTimingOptions) error,
-) error {
-	return s.RunTTS(ctx, text, contextID, yield)
 }
 
 // SetAudioContextHost records the host this provider appends its audio to,

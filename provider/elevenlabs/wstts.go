@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/frames"
@@ -36,9 +37,6 @@ type wsProtocol interface {
 	clearConnectionState()
 	// handleMessage handles one server message.
 	handleMessage(data []byte) error
-	// contextOpened reports whether the context has been opened on this
-	// connection.
-	contextOpened(contextID string) bool
 	// sendContextInit sends the message that opens a server-side context.
 	sendContextInit(ctx context.Context, contextID string) error
 	// sendText sends text for synthesis.
@@ -358,10 +356,11 @@ func (b *wsTTS) writeTo(ctx context.Context, c wsservice.Connection, msg any) er
 	return c.Write(ctx, websocket.MessageText, payload)
 }
 
-// RunTTS sends one sentence on the turn's context, opening that context on the
-// wire the first time it is used. It yields nothing: the call returns once the
-// text is sent, and the audio arrives on the receive loop, which appends it to
-// the context it belongs to.
+// RunTTS sends one sentence on the turn's context, opening the context the
+// first time it is used: the audio context with its started frame, and the
+// context on the wire. It yields nothing else: the call returns once the text
+// is sent, and the audio arrives on the receive loop, which appends it to the
+// context it belongs to.
 //
 // A connection that has closed is opened again first. A send that fails ends
 // the context's synthesis with a stop frame and is reported.
@@ -375,7 +374,7 @@ func (b *wsTTS) RunTTS(
 		slog.Warn(b.name + ": websocket unavailable after reconnect, skipping TTS")
 		return errWebsocketUnavailable
 	}
-	if err := b.sendSentence(ctx, text, contextID); err != nil {
+	if err := b.sendSentence(ctx, text, contextID, yield); err != nil {
 		if yield != nil {
 			stopped := frames.NewTTSStoppedFrame()
 			stopped.ContextID = contextID
@@ -386,10 +385,19 @@ func (b *wsTTS) RunTTS(
 	return nil
 }
 
-// sendSentence sends text on the context, opening the context first if it has
-// not been opened on this connection.
-func (b *wsTTS) sendSentence(ctx context.Context, text, contextID string) error {
-	if !b.proto.contextOpened(contextID) {
+// sendSentence sends text on the context, opening the context first if it is
+// not open.
+func (b *wsTTS) sendSentence(
+	ctx context.Context, text, contextID string, yield func(f frames.Frame) error,
+) error {
+	if !b.host.AudioContextAvailable(contextID) {
+		b.host.CreateAudioContext(contextID)
+		b.host.StartTTFBMetrics(time.Time{})
+		if yield != nil {
+			started := frames.NewTTSStartedFrame()
+			started.ContextID = contextID
+			_ = yield(started)
+		}
 		b.resetWordClock(contextID)
 		if err := b.proto.sendContextInit(ctx, contextID); err != nil {
 			return err

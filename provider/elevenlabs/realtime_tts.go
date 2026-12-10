@@ -17,7 +17,6 @@ import (
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
-	"github.com/gojargo/jargo/text/align"
 )
 
 // realtimeTTSPath is the multi-stream-input endpoint. Multi-stream is what
@@ -171,15 +170,11 @@ func newRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) (*tts.Base, *real
 			"endpoint does not serve; use NewDialogueTTS (real-time) or NewTTS for HTTP streaming",
 			"model", model)
 	}
-	var b *tts.Base
-	opts = append([]tts.Option{tts.WithTextAggregationMode(s.cfg.TextAggregationMode)}, opts...)
-	if s.cfg.WordTimestamps {
-		// Only the timestamp-aware type implements tts.WordTimestamps, so the
-		// base takes the word-aligned path solely when timings were requested.
-		b = tts.New("ElevenLabsRealtimeTTS", &timedRealtimeSynthesizer{realtimeSynthesizer: s}, opts...)
-	} else {
-		b = tts.New("ElevenLabsRealtimeTTS", s, opts...)
-	}
+	opts = append([]tts.Option{
+		tts.WithTextAggregationMode(s.cfg.TextAggregationMode),
+		tts.WithPushTextFrames(false),
+	}, opts...)
+	b := tts.New("ElevenLabsRealtimeTTS", s, opts...)
 	b.SetPauseFrameProcessing(tts.PauseOptions{Enabled: s.cfg.PauseFrameProcessing})
 	s.svc = b
 	s.ws = tts.NewWebsocket(b, s, s.cfg.Websocket)
@@ -228,12 +223,6 @@ type realtimeSynthesizer struct {
 	// alignmentStarted holds the contexts that have been given an alignment
 	// yet, which is what makes the next one utterance-leading or not.
 	alignmentStarted map[string]bool
-}
-
-// timedRealtimeSynthesizer adds word-timestamp streaming on top of
-// realtimeSynthesizer. It implements tts.WordTimestamps.
-type timedRealtimeSynthesizer struct {
-	*realtimeSynthesizer
 }
 
 // Metadata reports the ElevenLabs model and voice synthesis is billed against.
@@ -383,14 +372,6 @@ func (s *realtimeSynthesizer) sendKeepalive(ctx context.Context) error {
 	return s.send(ctx, msg)
 }
 
-// contextOpened reports whether the context's opening message has gone out on
-// this connection.
-func (s *realtimeSynthesizer) contextOpened(contextID string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.contextInitSent[contextID]
-}
-
 // sendText sends text on the context.
 func (s *realtimeSynthesizer) sendText(ctx context.Context, text, contextID string) error {
 	if contextID == "" {
@@ -518,18 +499,4 @@ var (
 	_ tts.TurnContextCompleter    = (*realtimeSynthesizer)(nil)
 	_ tts.AudioContextInterrupter = (*realtimeSynthesizer)(nil)
 	_ tts.AudioContextCompleter   = (*realtimeSynthesizer)(nil)
-	_ tts.WordTimestamps          = (*timedRealtimeSynthesizer)(nil)
-	_ tts.ContextSynthesizer      = (*timedRealtimeSynthesizer)(nil)
 )
-
-// RunTTSTimed sends the sentence like RunTTS, implementing tts.WordTimestamps.
-// The timings arrive on the receive loop with the audio, so neither callback is
-// used here.
-func (s *timedRealtimeSynthesizer) RunTTSTimed(
-	ctx context.Context,
-	text, contextID string,
-	yield func(f frames.Frame) error,
-	_ func(words []align.WordTiming, opts tts.WordTimingOptions) error,
-) error {
-	return s.RunTTS(ctx, text, contextID, yield)
-}

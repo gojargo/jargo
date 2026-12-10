@@ -214,6 +214,11 @@ func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer)
 		live:       newTTSSettings(cfg),
 	}
 	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
+	opts = append([]tts.Option{
+		tts.WithPushStartFrame(true),
+		tts.WithPushStopFrames(true),
+		tts.WithPushTextFrames(false),
+	}, opts...)
 	b := tts.New("SpeechifyHTTPTTS", s, opts...)
 	return b, s
 }

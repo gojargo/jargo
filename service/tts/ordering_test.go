@@ -136,7 +136,7 @@ func TestEndFrameWaitsForAudioStillInFlight(t *testing.T) {
 		var mu sync.Mutex
 		var got []frames.Frame
 		synth := &trailingAsyncSynth{}
-		base := tts.New("EndTTS", synth)
+		base := newTestTTS("EndTTS", synth)
 		task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
@@ -293,7 +293,7 @@ func runOrdering(t *testing.T, synth tts.Synthesizer) []frames.Frame {
 
 	var mu sync.Mutex
 	var got []frames.Frame
-	base := tts.New("OrderingTTS", synth)
+	base := newTestTTS("OrderingTTS", synth)
 	task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})
@@ -352,7 +352,7 @@ func runTurns(t *testing.T, synth tts.Synthesizer, send []frames.Frame) []frames
 
 	var mu sync.Mutex
 	var got []frames.Frame
-	base := tts.New("TurnsTTS", synth)
+	base := newTestTTS("TurnsTTS", synth)
 	task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})
@@ -465,7 +465,7 @@ func TestBoundaryFramesCarryTheirContext(t *testing.T) {
 		var mu sync.Mutex
 		var announced string
 		var started, stopped []string
-		base := tts.New("ContextTTS", &inlineSynth{})
+		base := newTestTTS("ContextTTS", &inlineSynth{})
 		task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})

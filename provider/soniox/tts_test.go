@@ -165,8 +165,8 @@ func TestTTSSynthesizerDescription(t *testing.T) {
 	}
 }
 
-// TestNewTTSWordTimestampPath checks the word-aligned path is on by default and
-// can be turned off.
+// TestNewTTSWordTimestampPath checks word timestamps are on by default and can
+// be turned off.
 func TestNewTTSWordTimestampPath(t *testing.T) {
 	off := false
 	if !(TTSConfig{APIKey: "k"}).wordTimestamps() {

@@ -247,8 +247,8 @@ func TestHTTPTTSErrorStatus(t *testing.T) {
 	}
 }
 
-// TestNewTTSWordTimestampPath checks the word-aligned path is taken by default
-// and can be turned off.
+// TestNewTTSWordTimestampPath checks word timestamps drive the spoken text by
+// default, and that turning them off has the base push it whole.
 func TestNewTTSWordTimestampPath(t *testing.T) {
 	off := false
 	cases := []struct {
@@ -264,9 +264,8 @@ func TestNewTTSWordTimestampPath(t *testing.T) {
 			if got := c.cfg.wordTimestamps(); got != c.want {
 				t.Errorf("wordTimestamps() = %v, want %v", got, c.want)
 			}
-			_, timed := newTTSSynthesizer(c.cfg).driven().(tts.WordTimestamps)
-			if timed != c.want {
-				t.Errorf("the driven synthesizer reports word timings: %v, want %v", timed, c.want)
+			if b, _ := newTTS(c.cfg); b.PushTextFrames() == c.want {
+				t.Errorf("the base pushes the whole text: %v, want %v", b.PushTextFrames(), !c.want)
 			}
 		})
 	}

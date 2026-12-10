@@ -83,6 +83,7 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 	if cfg.Voice == "" {
 		cfg.Voice = defaultTTSVoice
 	}
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	return tts.New("GroqTTS", newTTSSynthesizer(cfg, awaitio.Client(nil)), opts...)
 }
 

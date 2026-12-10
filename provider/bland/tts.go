@@ -148,6 +148,7 @@ func newTTS(cfg Config, opts ...tts.Option) (*tts.Base, *synthesizer) {
 		mode = tts.TextAggregationModeToken
 	}
 	opts = append([]tts.Option{tts.WithTextAggregationMode(mode)}, opts...)
+	opts = append([]tts.Option{tts.WithPushStartFrame(true)}, opts...)
 	b := tts.New("BlandTTS", s, opts...)
 	b.SetPauseFrameProcessing(tts.PauseOptions{Enabled: true})
 	s.svc = b

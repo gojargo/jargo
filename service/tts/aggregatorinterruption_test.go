@@ -9,7 +9,6 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
-	"github.com/gojargo/jargo/service/tts"
 	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/workers"
 )
@@ -57,7 +56,7 @@ func (a *clearingSpy) counts() (interruptions, resets int) {
 func TestInterruptionTellsTheTextAggregatorItWasInterrupted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		spy := newClearingSpy(t)
-		base := tts.New("SpyTTS", &spacedSynth{})
+		base := newTestTTS("SpyTTS", &spacedSynth{})
 		base.SetTextAggregator(spy)
 
 		task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{})

@@ -199,6 +199,7 @@ func newWebsocketTTS(cfg WebsocketTTSConfig, opts ...tts.Option) (*tts.Base, *ws
 	cfg = cfg.withDefaults()
 	s := &wsSynth{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: newTTSSettings(cfg.Voice, cfg.Speed)}
 	s.refreshEndpoint()
+	opts = append([]tts.Option{tts.WithPushStartFrame(true)}, opts...)
 	b := tts.New("DeepgramWebsocketTTS", s, opts...)
 	s.base = b
 	s.ws = tts.NewWebsocket(b, s, cfg.Websocket)

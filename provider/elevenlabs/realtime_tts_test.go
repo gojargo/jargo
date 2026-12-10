@@ -47,16 +47,15 @@ func TestNewRealtimeTTS(t *testing.T) {
 	providertest.Service(t, "ElevenLabsRealtimeTTS", NewRealtimeTTS(RealtimeTTSConfig{APIKey: "k"}))
 }
 
-// Word timings are only reported when they were asked for, so the base takes the
-// word-aligned path solely then.
-func TestRealtimeTTSWordTimestampsAreOptional(t *testing.T) {
-	plain := newRealtimeSynthesizer(RealtimeTTSConfig{APIKey: "k"})
-	if _, ok := any(plain).(tts.WordTimestamps); ok {
-		t.Fatal("the plain synthesizer must not implement tts.WordTimestamps")
-	}
-	timed := &timedRealtimeSynthesizer{realtimeSynthesizer: plain}
-	if _, ok := any(timed).(tts.WordTimestamps); !ok {
-		t.Fatal("the timed synthesizer must implement tts.WordTimestamps")
+// The spoken text goes out as the words are timed, whether or not timings were
+// asked for: the base never pushes it whole. Without timings, what was not
+// timed is reported when the context ends.
+func TestRealtimeTTSTextFollowsTheWordTimings(t *testing.T) {
+	for _, timed := range []bool{true, false} {
+		b, _ := newRealtimeTTS(RealtimeTTSConfig{APIKey: "k", WordTimestamps: timed})
+		if b.PushTextFrames() {
+			t.Fatalf("word timestamps %v: the base pushes the spoken text itself", timed)
+		}
 	}
 }
 
@@ -374,7 +373,7 @@ func newFakeHost(ids ...string) *fakeHost {
 	return h
 }
 
-// openContext opens a context, as the base does before asking for speech.
+// openContext opens a context, as a synthesis does with its first text.
 func (h *fakeHost) openContext(id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -441,6 +440,14 @@ func (h *fakeHost) PushFrame(context.Context, frames.Frame, processor.Direction)
 
 func (h *fakeHost) ResetActiveAudioContext() {}
 
+func (h *fakeHost) CreateAudioContext(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.open[id] = true
+}
+
+func (h *fakeHost) StartTTFBMetrics(time.Time) {}
+
 func (h *fakeHost) spokenWords() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -505,7 +512,6 @@ func connectedSynth(t *testing.T, server *realtimeServer, cfg RealtimeTTSConfig)
 // provider delivered to its host.
 func speakOne(t *testing.T, s *realtimeSynthesizer, host *fakeHost, text string) []byte {
 	t.Helper()
-	host.openContext("c1")
 	ctx := context.Background()
 	if err := s.RunTTS(ctx, text, "c1", nil); err != nil {
 		t.Fatalf("synthesis failed: %v", err)
@@ -627,13 +633,12 @@ func TestRealtimeTTSReportsWords(t *testing.T) {
 		map[string]any{"isFinal": true},
 	))
 	s, _, _ := connectedSynth(t, server, RealtimeTTSConfig{WordTimestamps: true})
-	timed := &timedRealtimeSynthesizer{realtimeSynthesizer: s}
 
 	// Words are delivered to the host with the audio, not returned by the call.
 	rec := newOffsetHost("c1")
 	s.host = rec
 	ctx := context.Background()
-	if err := timed.RunTTSTimed(ctx, "Salut toi", "c1", nil, nil); err != nil {
+	if err := s.RunTTS(ctx, "Salut toi", "c1", nil); err != nil {
 		t.Fatal(err)
 	}
 	s.OnTurnContextCompleted(ctx, "c1")
@@ -654,7 +659,6 @@ func TestRealtimeTTSTurnSharesOneContext(t *testing.T) {
 		map[string]any{"isFinal": true},
 	))
 	s, host, _ := connectedSynth(t, server, RealtimeTTSConfig{})
-	host.openContext("turn-1")
 
 	ctx := context.Background()
 	// Neither call waits for the other's audio: the server sends none until the
@@ -787,7 +791,6 @@ func TestRealtimeTTSStripsOnlyUtteranceLeadingSpaces(t *testing.T) {
 		map[string]any{"isFinal": true},
 	))
 	s, host, _ := connectedSynth(t, server, RealtimeTTSConfig{WordTimestamps: true})
-	host.openContext("c1")
 
 	ctx := context.Background()
 	if err := s.RunTTS(ctx, "Why not", "c1", nil); err != nil {

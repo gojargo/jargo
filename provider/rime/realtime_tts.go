@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/frames"
@@ -168,6 +169,7 @@ func newRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) (*tts.Base, *real
 	cfg = cfg.withDefaults()
 	s := &realtimeSynthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: newRealtimeTTSSettings(cfg)}
 	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
+	opts = append([]tts.Option{tts.WithPushTextFrames(false)}, opts...)
 	b := tts.New("RimeRealtimeTTS", s, opts...)
 	s.base = b
 	s.ws = tts.NewWebsocket(b, s, cfg.Websocket)
@@ -239,10 +241,9 @@ type realtimeSynthesizer struct {
 	// mu guards everything below. It is never held across a call into the host
 	// or a write.
 	mu sync.Mutex
-	// timedContext is the context the word timings are being accumulated for,
-	// and cumulativeTime where its audio so far ends. Rime times each message's
-	// words from zero, so each batch is offset by the ones before it.
-	timedContext   string
+	// cumulativeTime is where the open context's audio so far ends. Rime times
+	// each message's words from zero, so each batch is offset by the ones
+	// before it.
 	cumulativeTime float64
 	// extraMsgFields are added to the next text message, then cleared.
 	extraMsgFields map[string]any
@@ -595,27 +596,28 @@ func (s *realtimeSynthesizer) handleMessage(ctx context.Context, msg *realtimeMe
 	}
 }
 
-// startTimedContext starts the word timings of a context from zero the first
-// time it is given text.
-func (s *realtimeSynthesizer) startTimedContext(contextID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.timedContext != contextID {
-		s.timedContext = contextID
-		s.cumulativeTime = 0
-	}
-}
-
-// RunTTS sends one sentence on the turn's context. It yields nothing: the call
-// returns once the text is sent, and the audio arrives on the receive loop,
-// which appends it to the context it belongs to.
+// RunTTS sends one sentence on the turn's context, opening the audio context
+// with its started frame the first time it is used. It yields nothing else:
+// the call returns once the text is sent, and the audio arrives on the receive
+// loop, which appends it to the context it belongs to.
 func (s *realtimeSynthesizer) RunTTS(
 	ctx context.Context, text, contextID string, yield func(f frames.Frame) error,
 ) error {
 	if !s.Connected() {
 		s.Connect(ctx)
 	}
-	s.startTimedContext(contextID)
+	if !s.host.AudioContextAvailable(contextID) {
+		s.host.CreateAudioContext(contextID)
+		s.host.StartTTFBMetrics(time.Time{})
+		if yield != nil {
+			started := frames.NewTTSStartedFrame()
+			started.ContextID = contextID
+			_ = yield(started)
+		}
+		s.mu.Lock()
+		s.cumulativeTime = 0
+		s.mu.Unlock()
+	}
 	err := s.send(ctx, s.buildMsg(text, contextID))
 	if err == nil {
 		tts.StartUsageMetrics(ctx, text)
@@ -633,19 +635,6 @@ func (s *realtimeSynthesizer) RunTTS(
 	return fmt.Errorf("rime tts: %w", err)
 }
 
-// RunTTSTimed sends the sentence like RunTTS, implementing tts.WordTimestamps.
-// The timings arrive on the receive loop with the audio, so the word callback
-// is not used here; implementing the interface is what puts the base on the
-// word-aligned path.
-func (s *realtimeSynthesizer) RunTTSTimed(
-	ctx context.Context,
-	text, contextID string,
-	yield func(f frames.Frame) error,
-	_ func(words []align.WordTiming, opts tts.WordTimingOptions) error,
-) error {
-	return s.RunTTS(ctx, text, contextID, yield)
-}
-
 // Compile-time checks that the synthesizer answers to everything the base asks
 // of a provider whose audio arrives on a receive loop of its own.
 var (
@@ -655,7 +644,6 @@ var (
 	_ tts.AudioFlusher            = (*realtimeSynthesizer)(nil)
 	_ tts.AudioContextInterrupter = (*realtimeSynthesizer)(nil)
 	_ tts.AudioContextCompleter   = (*realtimeSynthesizer)(nil)
-	_ tts.WordTimestamps          = (*realtimeSynthesizer)(nil)
 	_ tts.Describer               = (*realtimeSynthesizer)(nil)
 	_ tts.TrailingSpaceRequirer   = (*realtimeSynthesizer)(nil)
 )

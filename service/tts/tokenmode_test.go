@@ -105,7 +105,7 @@ func runTokenMode(t *testing.T, synth *tokenStreamingSynth, send ...frames.Frame
 	t.Helper()
 	var mu sync.Mutex
 	var got []frames.Frame
-	base := tts.New("TokenTTS", synth, tts.WithTextAggregationMode(tts.TextAggregationModeToken))
+	base := newTestTTS("TokenTTS", synth, tts.WithTextAggregationMode(tts.TextAggregationModeToken))
 	task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})
@@ -249,7 +249,7 @@ func TestTokenModeWithoutWordTimestampsRecordsEachSentenceOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		convo := frames.NewLLMContext("")
 		pair := aggregators.New(convo)
-		base := tts.New("PlainTTS", &plainSynth{rate: 24000, chunk: []byte{1, 2, 3, 4}},
+		base := newTestTTS("PlainTTS", &plainSynth{rate: 24000, chunk: []byte{1, 2, 3, 4}},
 			tts.WithTextAggregationMode(tts.TextAggregationModeToken))
 
 		runFrames(t, []frames.Frame{
@@ -333,7 +333,7 @@ func TestSegmentAnnouncementPrecedesItsProgress(t *testing.T) {
 		}}
 		var mu sync.Mutex
 		var got []frames.Frame
-		task := pipeline.NewWorker(pipeline.New(tts.New("TimedTTS", synth)), pipeline.WorkerConfig{
+		task := pipeline.NewWorker(pipeline.New(newTestTTS("TimedTTS", synth)), pipeline.WorkerConfig{
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {

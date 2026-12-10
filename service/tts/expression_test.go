@@ -189,7 +189,7 @@ func runExpressive(
 }
 
 func newBase(syn tts.Synthesizer, mode frames.TextType) *tts.Base {
-	return tts.New("ExpressiveTTS", syn, tts.WithTextAggregationMode(tts.TextAggregationMode(mode)))
+	return newTestTTS("ExpressiveTTS", syn, tts.WithTextAggregationMode(tts.TextAggregationMode(mode)))
 }
 
 // contextAfter is the last message the conversation holds once feed is spoken.
@@ -529,7 +529,7 @@ func TestAReplyOfOnlyWhitespaceSaysNothingInTokenMode(t *testing.T) {
 func TestAServiceKeepsItsOwnTagsWholeToo(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// It keeps its own tags whole, as Cartesia keeps <spell> tags.
-		base := tts.New("SpellingTTS", &pushTextSynth{adapter: bracketAdapter{}})
+		base := newTestTTS("SpellingTTS", &pushTextSynth{adapter: bracketAdapter{}})
 		base.SetTextAggregator(ttstext.NewSkipTagsAggregator(frames.TextTypeSentence, "",
 			[]ttstext.StartEndTags{{Start: "<spell>", End: "</spell>"}}))
 		requests := recordRequests(base)
@@ -760,7 +760,7 @@ func (s *styleSynth) RunTTS(ctx context.Context, text, contextID string, yield f
 func newStyleService() (*tts.Base, *styleSynth) {
 	syn := &styleSynth{}
 	syn.adapter = styleAdapter{}
-	syn.base = tts.New("StyleTTS", syn)
+	syn.base = newTestTTS("StyleTTS", syn)
 	return syn.base, syn
 }
 
@@ -1133,7 +1133,7 @@ func TestUninterruptibleSpeechKeepsItsDeliveryThroughAnInterruption(t *testing.T
 		speech := frames.NewTTSSpeakFrame("<<calm>> One two three four five six.")
 		speech.SetInterruptible(false)
 		syn := &streamingSynth{}
-		base := tts.New("StreamingTTS", syn)
+		base := newTestTTS("StreamingTTS", syn)
 
 		down, _ := runExpressive(t, false, []frames.Frame{
 			speech, pipelinetest.NewSleepFrame(150 * time.Millisecond),
@@ -1184,7 +1184,7 @@ func metadataFrames(fs []frames.Frame) []*frames.TTSMetadataFrame {
 func TestMetadataIsBroadcastBothWaysAtStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// The LLM sits upstream of the TTS, so the metadata goes both ways.
-		base := tts.New("SilentTTS", &declaringSynth{})
+		base := newTestTTS("SilentTTS", &declaringSynth{})
 		down, up := runExpressive(t, false, nil, base)
 
 		d, u := metadataFrames(down), metadataFrames(up)
@@ -1196,7 +1196,7 @@ func TestMetadataIsBroadcastBothWaysAtStart(t *testing.T) {
 
 func TestAServiceDeclaresNoExpressionByDefault(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		down, _ := runExpressive(t, false, nil, tts.New("SilentTTS", &declaringSynth{}))
+		down, _ := runExpressive(t, false, nil, newTestTTS("SilentTTS", &declaringSynth{}))
 
 		if d := metadataFrames(down); len(d) != 1 || d[0].Expression != nil {
 			t.Fatalf("metadata = %v", d)
@@ -1213,7 +1213,7 @@ func TestAServiceBroadcastsTheExpressionItDeclares(t *testing.T) {
 			Emphasis:      true,
 			DeliveryScope: expressive.DeliveryScopeSentence,
 		}
-		down, _ := runExpressive(t, false, nil, tts.New("SilentTTS", &declaringSynth{capabilities: capabilities}))
+		down, _ := runExpressive(t, false, nil, newTestTTS("SilentTTS", &declaringSynth{capabilities: capabilities}))
 
 		if d := metadataFrames(down); len(d) != 1 || !reflect.DeepEqual(d[0].Expression, capabilities) {
 			t.Fatalf("metadata = %v", d)
@@ -1240,7 +1240,7 @@ func TestAModelChangeToOneWithoutExpressionIsBroadcast(t *testing.T) {
 
 		_, up := runExpressive(t, false, []frames.Frame{
 			frames.NewTTSUpdateSettingsFrame(&settings.TTS{Model: settings.Set("plain")}),
-		}, tts.New("ModelTTS", syn))
+		}, newTestTTS("ModelTTS", syn))
 
 		metadata := metadataFrames(up)
 		if len(metadata) != 2 || metadata[0].Expression == nil || metadata[1].Expression != nil {
@@ -1255,7 +1255,7 @@ func TestAChangeThatKeepsTheExpressionIsNotBroadcast(t *testing.T) {
 
 		_, up := runExpressive(t, false, []frames.Frame{
 			frames.NewTTSUpdateSettingsFrame(&settings.TTS{Model: settings.Set("basic")}),
-		}, tts.New("ModelTTS", syn))
+		}, newTestTTS("ModelTTS", syn))
 
 		if metadata := metadataFrames(up); len(metadata) != 1 {
 			t.Fatalf("metadata = %v, want only the one at start", metadata)
@@ -1266,7 +1266,7 @@ func TestAChangeThatKeepsTheExpressionIsNotBroadcast(t *testing.T) {
 func TestNothingIsBroadcastWithoutExpressiveConversation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		capabilities := &expressive.ExpressionCapabilities{Emphasis: true}
-		down, up := runExpressive(t, true, nil, tts.New("SilentTTS", &declaringSynth{capabilities: capabilities}))
+		down, up := runExpressive(t, true, nil, newTestTTS("SilentTTS", &declaringSynth{capabilities: capabilities}))
 
 		if got := metadataFrames(append(down, up...)); len(got) != 0 {
 			t.Fatalf("metadata = %v", got)
@@ -1303,7 +1303,7 @@ func TestWordsReportedBeforeTheAudioGoOutAheadOfIt(t *testing.T) {
 func TestAModelChangeRelabelsTheMetrics(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &modelSynth{settingsSynth{store: settings.TTS{Model: settings.Set("expressive")}}}
-		svc := tts.New("ModelTTS", syn)
+		svc := newTestTTS("ModelTTS", syn)
 		runExpressive(t, false, []frames.Frame{
 			frames.NewTTSUpdateSettingsFrame(&settings.TTS{Model: settings.Set("plain")}),
 		}, svc)

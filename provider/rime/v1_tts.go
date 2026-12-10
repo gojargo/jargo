@@ -250,6 +250,7 @@ func newV1TTS(cfg V1TTSConfig, opts ...tts.Option) (*tts.Base, *v1Synthesizer, e
 		failedContexts: map[string]bool{},
 	}
 	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushTextFrames(false)}, opts...)
 	b := tts.New("RimeV1TTS", s, opts...)
 	s.base = b
 	s.ws = tts.NewWebsocket(b, s, cfg.Websocket)

@@ -194,12 +194,12 @@ func newRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) (*tts.Base, *real
 		live:                   newTTSSettings(cfg),
 		contextTexts:           map[string]string{},
 		contextsWithTimestamps: map[string]bool{},
-		contextsCreated:        map[string]bool{},
 	}
 	s.write = func(ctx context.Context, conn wsservice.Connection, payload []byte) error {
 		return conn.Write(ctx, websocket.MessageText, payload)
 	}
 	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
+	opts = append([]tts.Option{tts.WithPushTextFrames(false)}, opts...)
 	b := tts.New("InworldRealtimeTTS", s, opts...)
 	s.svc = b
 	s.ws = tts.NewWebsocket(b, s, cfg.Websocket)
@@ -253,9 +253,6 @@ type realtimeSynthesizer struct {
 	// there is no telling which part was heard.
 	contextTexts           map[string]string
 	contextsWithTimestamps map[string]bool
-	// contextsCreated holds the contexts created on the server over this
-	// connection. The first text a context is given creates it.
-	contextsCreated map[string]bool
 }
 
 // SetAudioContextHost records the host this provider appends its audio to,
@@ -365,7 +362,6 @@ func (s *realtimeSynthesizer) DisconnectWebsocket(ctx context.Context) error {
 	s.cumulativeTime, s.generationEndTime = 0, 0
 	clear(s.contextTexts)
 	clear(s.contextsWithTimestamps)
-	clear(s.contextsCreated)
 	s.mu.Unlock()
 	return nil
 }
@@ -494,9 +490,6 @@ func (s *realtimeSynthesizer) OnAudioContextInterrupted(ctx context.Context, con
 	ctx = context.WithoutCancel(ctx)
 	s.maybePushFallbackText(ctx, contextID)
 	s.closeContext(ctx, contextID, true)
-	s.mu.Lock()
-	delete(s.contextsCreated, contextID)
-	s.mu.Unlock()
 }
 
 // maybePushFallbackText reports a context's whole text as spoken when the
@@ -670,9 +663,6 @@ func (s *realtimeSynthesizer) handleTimestamps(ctxID string, info *timestampInfo
 func (s *realtimeSynthesizer) handleContextClosed(ctx context.Context, ctxID string) {
 	slog.Debug("inworld tts: context closed on server", "context", ctxID)
 	s.maybePushFallbackText(ctx, ctxID)
-	s.mu.Lock()
-	delete(s.contextsCreated, ctxID)
-	s.mu.Unlock()
 	stopped := frames.NewTTSStoppedFrame()
 	stopped.ContextID = ctxID
 	s.host.AppendToAudioContext(ctxID, stopped)
@@ -779,8 +769,9 @@ func (s *realtimeSynthesizer) send(ctx context.Context, msg map[string]any) erro
 	return s.write(ctx, conn, payload)
 }
 
-// RunTTS sends one sentence on the turn's context, creating the context on the
-// server with its first text. It yields nothing: the call returns once the text
+// RunTTS sends one sentence on the turn's context, opening the context the
+// first time it is used: the audio context with its started frame, and the
+// context on the server. It yields nothing else: the call returns once the text
 // is sent, and the audio arrives on the receive loop, which appends it to the
 // context it belongs to.
 func (s *realtimeSynthesizer) RunTTS(
@@ -801,7 +792,7 @@ func (s *realtimeSynthesizer) RunTTS(
 		return errWebsocketUnavailable
 	}
 
-	if err := s.sendTurnText(ctx, text, contextID); err != nil {
+	if err := s.sendTurnText(ctx, text, contextID, yield); err != nil {
 		if yield != nil {
 			stopped := frames.NewTTSStoppedFrame()
 			stopped.ContextID = contextID
@@ -812,17 +803,19 @@ func (s *realtimeSynthesizer) RunTTS(
 	return nil
 }
 
-// sendTurnText creates the context on the server if this is its first text,
-// then sends the text on it.
-func (s *realtimeSynthesizer) sendTurnText(ctx context.Context, text, contextID string) error {
-	s.mu.Lock()
-	created := s.contextsCreated[contextID]
-	s.mu.Unlock()
-	if !created {
+// sendTurnText opens the context if it is not open, then sends the text on it.
+func (s *realtimeSynthesizer) sendTurnText(
+	ctx context.Context, text, contextID string, yield func(f frames.Frame) error,
+) error {
+	if !s.host.AudioContextAvailable(contextID) {
 		s.resetGenerationTiming()
-		s.mu.Lock()
-		s.contextsCreated[contextID] = true
-		s.mu.Unlock()
+		s.host.CreateAudioContext(contextID)
+		s.host.StartTTFBMetrics(time.Time{})
+		if yield != nil {
+			started := frames.NewTTSStartedFrame()
+			started.ContextID = contextID
+			_ = yield(started)
+		}
 		if err := s.sendContext(ctx, contextID); err != nil {
 			return err
 		}
@@ -837,19 +830,6 @@ func (s *realtimeSynthesizer) sendTurnText(ctx context.Context, text, contextID 
 	return nil
 }
 
-// RunTTSTimed sends the sentence like RunTTS, implementing tts.WordTimestamps.
-// The timings arrive on the receive loop with the audio, so the word callback
-// is not used here; implementing the interface is what puts the base on the
-// word-aligned path.
-func (s *realtimeSynthesizer) RunTTSTimed(
-	ctx context.Context,
-	text, contextID string,
-	yield func(f frames.Frame) error,
-	_ func(words []align.WordTiming, opts tts.WordTimingOptions) error,
-) error {
-	return s.RunTTS(ctx, text, contextID, yield)
-}
-
 // Compile-time checks that the synthesizer answers to everything the base asks
 // of a provider whose audio arrives on a receive loop of its own.
 var (
@@ -860,7 +840,6 @@ var (
 	_ tts.AudioFlusher            = (*realtimeSynthesizer)(nil)
 	_ tts.TurnContextCompleter    = (*realtimeSynthesizer)(nil)
 	_ tts.AudioContextInterrupter = (*realtimeSynthesizer)(nil)
-	_ tts.WordTimestamps          = (*realtimeSynthesizer)(nil)
 	_ tts.Describer               = (*realtimeSynthesizer)(nil)
 	_ tts.TrailingSpaceRequirer   = (*realtimeSynthesizer)(nil)
 	_ tts.PronunciationFormatter  = (*realtimeSynthesizer)(nil)

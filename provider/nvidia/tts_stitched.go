@@ -9,6 +9,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/provider/nvidia/internal/rivapb"
+	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/tasks"
 )
 
@@ -48,14 +49,16 @@ type streamText struct {
 	close bool
 }
 
-// runStitched queues a sentence on the reply's stream, opening the stream for
-// the reply's first sentence. The audio arrives on the stream's own task, so
-// nothing is yielded.
-func (s *ttsSynthesizer) runStitched(ctx context.Context, text, contextID string) error {
+// runStitched queues a sentence on the reply's stream. The reply's first
+// sentence opens its audio context, with its started frame, and its stream.
+// The audio arrives on the stream's own task, so nothing else is yielded.
+func (s *ttsSynthesizer) runStitched(
+	ctx context.Context, text, contextID string, yield func(f frames.Frame) error,
+) error {
 	if s.host == nil || s.tasks == nil {
 		return errNoStreamHost
 	}
-	if contextID != s.streamContext {
+	if s.openContext(contextID, yield) {
 		if err := s.startStream(ctx, contextID); err != nil {
 			return err
 		}
@@ -67,6 +70,7 @@ func (s *ttsSynthesizer) runStitched(ctx context.Context, text, contextID string
 	for _, chunk := range pronounceableChunks(text) {
 		st.text.Put(streamText{text: chunk})
 	}
+	tts.StartUsageMetrics(ctx, text)
 	return nil
 }
 
@@ -79,7 +83,7 @@ func (s *ttsSynthesizer) startStream(ctx context.Context, contextID string) erro
 		return err
 	}
 	st := &synthesisStream{contextID: contextID, text: tasks.NewQueue[streamText]()}
-	s.stream, s.streamContext = st, contextID
+	s.stream = st
 	// The settings are read once: a change applies from the next reply.
 	req := s.request("")
 	callCtx, cancel := context.WithCancel(s.outgoingContext(context.WithoutCancel(ctx)))

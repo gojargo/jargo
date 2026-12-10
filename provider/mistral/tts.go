@@ -80,6 +80,7 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 	if cfg.Model == "" {
 		cfg.Model = ttsDefaultModel
 	}
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	return tts.New("MistralTTS", newTTSSynthesizer(cfg, awaitio.Client(nil)), opts...)
 }
 

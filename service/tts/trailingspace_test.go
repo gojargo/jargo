@@ -73,7 +73,7 @@ func (s *unspacedSynth) texts() []string {
 func speakThrough(t *testing.T, syn tts.Synthesizer, agg ttstext.Aggregator, text string) {
 	t.Helper()
 
-	base := tts.New("SpacingTTS", syn, aggregatedAs(agg)...)
+	base := newTestTTS("SpacingTTS", syn, aggregatedAs(agg)...)
 	if agg != nil {
 		base.SetTextAggregator(agg)
 	}
@@ -135,7 +135,7 @@ func TestTrailingSpaceIsNotDoubled(t *testing.T) {
 		syn := &spacedSynth{requires: true}
 		// The aggregator hands sentences over without their trailing space, so the
 		// text is fed straight to the service instead.
-		base := tts.New("SpacingTTS", syn)
+		base := newTestTTS("SpacingTTS", syn)
 		task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})

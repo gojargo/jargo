@@ -24,7 +24,7 @@ func (s *storeSynth) Settings() any { return &s.store }
 func TestUpdatedSettingsGiveTheServiceAnotherChance(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
-		b := New("FakeTTS", &storeSynth{})
+		b := newTestBase("FakeTTS", &storeSynth{})
 		b.SetUsable(ctx, false)
 
 		delta := &settings.TTS{Model: settings.Set("another-model")}
@@ -40,7 +40,7 @@ func TestUpdatedSettingsGiveTheServiceAnotherChance(t *testing.T) {
 func TestUnchangedSettingsLeaveTheServiceAlone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
-		b := New("FakeTTS", &storeSynth{})
+		b := newTestBase("FakeTTS", &storeSynth{})
 		b.SetUsable(ctx, false)
 
 		b.updateSettings(ctx, frames.NewTTSUpdateSettingsFrame(&settings.TTS{}))

@@ -177,6 +177,11 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 	}
 	s := &synthesizer{cfg: cfg, http: awaitio.Client(nil), live: newTTSSettings(cfg)}
 	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
+	opts = append([]tts.Option{
+		tts.WithPushStartFrame(true),
+		tts.WithPushStopFrames(true),
+		tts.WithPushTextFrames(false),
+	}, opts...)
 	b := tts.New("ElevenLabsTTS", s, opts...)
 	s.expressive = b.ExpressiveConversation
 	return b

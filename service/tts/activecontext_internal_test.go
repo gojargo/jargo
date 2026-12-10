@@ -15,7 +15,7 @@ import (
 // with a newer one open behind it.
 func TestTheActiveContextIsTheOnePlayingWhileItTakesAudio(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b := New("ActiveTTS", &chunkSynth{})
+		b := newTestBase("ActiveTTS", &chunkSynth{})
 		b.CreateAudioContext("a")
 		b.CreateAudioContext("b")
 		b.setPlayingContextID("a")
@@ -31,7 +31,7 @@ func TestTheActiveContextIsTheOnePlayingWhileItTakesAudio(t *testing.T) {
 // the next context, which is the one it belongs to.
 func TestAnEndedContextStillPlayingGivesWayToTheNextOne(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b := New("ActiveTTS", &chunkSynth{})
+		b := newTestBase("ActiveTTS", &chunkSynth{})
 		b.CreateAudioContext("a")
 		b.setPlayingContextID("a")
 		b.RemoveAudioContext("a")
@@ -48,7 +48,7 @@ func TestAnEndedContextStillPlayingGivesWayToTheNextOne(t *testing.T) {
 // context put back, though playback has not taken it up yet.
 func TestAnOpenContextIsActiveBeforePlaybackTakesItUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b := New("ActiveTTS", &chunkSynth{})
+		b := newTestBase("ActiveTTS", &chunkSynth{})
 		b.CreateAudioContext("speak")
 
 		if got := b.ActiveAudioContextID(); got != "speak" {
@@ -61,7 +61,7 @@ func TestAnOpenContextIsActiveBeforePlaybackTakesItUp(t *testing.T) {
 // at the start of a turn, before any context is open.
 func TestTheTurnContextIsActiveWhenNoneIsOpen(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b := New("ActiveTTS", &chunkSynth{})
+		b := newTestBase("ActiveTTS", &chunkSynth{})
 		b.setTurnContextID("turn")
 
 		if got := b.ActiveAudioContextID(); got != "turn" {
@@ -74,7 +74,7 @@ func TestTheTurnContextIsActiveWhenNoneIsOpen(t *testing.T) {
 // still reported once it has ended, when there is no other to report.
 func TestAnEndedContextIsActiveWhenNothingElseIs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b := New("ActiveTTS", &chunkSynth{})
+		b := newTestBase("ActiveTTS", &chunkSynth{})
 		b.CreateAudioContext("a")
 		b.setPlayingContextID("a")
 		b.RemoveAudioContext("a")
@@ -90,7 +90,7 @@ func TestAnEndedContextIsActiveWhenNothingElseIs(t *testing.T) {
 // none, is left as it is.
 func TestRenewTurnContextMovesOnlyTheTurnOnTheContextEnded(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b := New("ActiveTTS", &chunkSynth{})
+		b := newTestBase("ActiveTTS", &chunkSynth{})
 
 		b.RenewTurnContext("ended")
 		if got := b.TurnContextID(); got != "" {

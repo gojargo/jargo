@@ -110,6 +110,7 @@ func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *httpSynthesi
 		Temperature: cfg.Temperature,
 		IPAKey:      cfg.IPAKey,
 	})}
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	return tts.New("NeuphonicHTTPTTS", s, opts...), s
 }
 

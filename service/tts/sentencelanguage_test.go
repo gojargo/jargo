@@ -55,7 +55,7 @@ func newLanguageTTS(lang string) (*tts.Base, *languageSynth) {
 	if lang != "" {
 		syn.store.Language = settings.Set(lang)
 	}
-	syn.base = tts.New("LanguageTTS", syn)
+	syn.base = newTestTTS("LanguageTTS", syn)
 	return syn.base, syn
 }
 
@@ -116,7 +116,7 @@ func TestTTSPreservesLanguageBeforeProviderConversion(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				syn := &providerCodeSynth{}
 				syn.store.Language = settings.Set(string(language.German))
-				svc := tts.New("LanguageTTS", syn, tts.WithTextAggregationMode(mode))
+				svc := newTestTTS("LanguageTTS", syn, tts.WithTextAggregationMode(mode))
 
 				if v, _ := syn.store.Language.Value(); v != "provider-de" {
 					t.Errorf("stored language = %q, want provider-de", v)

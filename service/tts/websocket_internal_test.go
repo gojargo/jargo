@@ -191,7 +191,7 @@ func (s *wsSynth) RunTTS(ctx context.Context, _, contextID string, _ func(frames
 
 // newWSService builds a websocket TTS service around syn, interruptible or not.
 func newWSService(syn *wsSynth, interruptible bool) *Base {
-	b := New("WebsocketTTS", syn)
+	b := newTestBase("WebsocketTTS", syn)
 	b.stopFrameTimeout = 300 * time.Millisecond
 	if interruptible {
 		syn.ws = NewInterruptibleWebsocket(b, syn, wsservice.Options{})
@@ -550,7 +550,7 @@ func (s silentWSSynth) RunTTS(_ context.Context, _, contextID string, _ func(fra
 func TestSilentTurnResumesFrameProcessing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := silentWSSynth{newWSSynth()}
-		b := New("WebsocketTTS", syn)
+		b := newTestBase("WebsocketTTS", syn)
 		syn.ws = NewInterruptibleWebsocket(b, syn, wsservice.Options{})
 		b.SetPauseFrameProcessing(PauseOptions{Enabled: true})
 		down := runBase(t, b,
@@ -662,7 +662,7 @@ func (s *streamingWSSynth) RunTTS(_ context.Context, text, _ string, _ func(fram
 func TestInterruptedReplyStaysInterruptibleBehindUninterruptibleSpeech(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &streamingWSSynth{wsSynth: newWSSynth()}
-		b := New("WebsocketTTS", syn)
+		b := newTestBase("WebsocketTTS", syn)
 		b.stopFrameTimeout = 200 * time.Millisecond
 		b.SetPauseFrameProcessing(PauseOptions{Enabled: true})
 		syn.b = b
@@ -811,7 +811,7 @@ func TestAConnectionWithoutContextStateLeavesTheContextsAlone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := newWSSynth()
 		syn.reconnectAfter = 1
-		b := New("WebsocketTTS", syn)
+		b := newTestBase("WebsocketTTS", syn)
 		b.stopFrameTimeout = 300 * time.Millisecond
 		syn.ws = NewWebsocketConnection(b, syn, wsservice.Options{})
 		down := speakTwoSentences(t, b)

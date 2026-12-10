@@ -68,14 +68,14 @@ func newTTS(cfg Config, opts ...tts.Option) (*tts.Base, *synthesizer) {
 	cfg = ttsDefaults(cfg)
 
 	s := &synthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: newTTSSettings(cfg)}
-	ts := &timedSynthesizer{synthesizer: s}
-	// Always word-aligned: Cartesia reports when each word is spoken, so the
-	// base emits each word's text as its audio plays and the conversation keeps
-	// only what was heard before an interruption.
+	// Cartesia reports when each word is spoken, so the base emits each word's
+	// text as its audio plays and the conversation keeps only what was heard
+	// before an interruption.
 	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
-	b := tts.New("CartesiaTTS", ts, opts...)
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushTextFrames(false)}, opts...)
+	b := tts.New("CartesiaTTS", s, opts...)
 	s.base = b
-	s.ws = tts.NewWebsocket(b, ts, cfg.Websocket)
+	s.ws = tts.NewWebsocket(b, s, cfg.Websocket)
 	// Always hold off on a sentence boundary inside a spell tag. The tag is full
 	// of periods that end no sentence, and splitting it would hand Cartesia half
 	// a tag. The preferred way to use Cartesia's markup is to have a text
@@ -152,12 +152,6 @@ type synthesizer struct {
 func newSynthesizer(cfg Config) *synthesizer {
 	_, s := newTTS(cfg)
 	return s
-}
-
-// timedSynthesizer adds word-timestamp streaming on top of synthesizer. It
-// implements tts.WordTimestamps.
-type timedSynthesizer struct {
-	*synthesizer
 }
 
 // SetAudioContextHost records the host this provider appends its audio to,
@@ -528,19 +522,6 @@ func (s *synthesizer) request(text, contextID string, more bool) map[string]any 
 	return msg
 }
 
-// RunTTSTimed sends the sentence like RunTTS, implementing tts.WordTimestamps.
-// The timings arrive on the reader with the audio, so the word callback is not
-// used here; implementing the interface is what puts the base on the
-// word-aligned path.
-func (s *timedSynthesizer) RunTTSTimed(
-	ctx context.Context,
-	text, contextID string,
-	yield func(f frames.Frame) error,
-	_ func(words []align.WordTiming, opts tts.WordTimingOptions) error,
-) error {
-	return s.RunTTS(ctx, text, contextID, yield)
-}
-
 // wsMessage is the subset of a Cartesia WebSocket message we read.
 type wsMessage struct {
 	Type           string         `json:"type"`
@@ -569,9 +550,7 @@ var (
 	_ tts.AudioContextInterrupter = (*synthesizer)(nil)
 	_ tts.Starter                 = (*synthesizer)(nil)
 	_ tts.Describer               = (*synthesizer)(nil)
-	_ tts.WordTimestamps          = (*timedSynthesizer)(nil)
-	_ tts.ContextSynthesizer      = (*timedSynthesizer)(nil)
-	_ tts.WebsocketService        = (*timedSynthesizer)(nil)
+	_ tts.WebsocketService        = (*synthesizer)(nil)
 )
 
 // cartesiaLanguages are the languages Cartesia supports, each under the code

@@ -148,6 +148,11 @@ func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer) {
 		opened:     map[string]bool{},
 	}
 	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
+	opts = append([]tts.Option{
+		tts.WithPushStartFrame(true),
+		tts.WithPushStopFrames(true),
+		tts.WithPushTextFrames(false),
+	}, opts...)
 	b := tts.New("PlivoTTS", s, opts...)
 	s.svc = b
 	s.ws = tts.NewWebsocket(b, s, cfg.Websocket)
@@ -526,19 +531,6 @@ func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, _ func
 	return nil
 }
 
-// RunTTSTimed sends the text like RunTTS, implementing tts.WordTimestamps. The
-// timings arrive on the receive loop with the audio, so neither callback is
-// used here; implementing the interface is what puts the base on the
-// word-aligned path.
-func (s *synthesizer) RunTTSTimed(
-	ctx context.Context,
-	text, contextID string,
-	yield func(f frames.Frame) error,
-	_ func(words []align.WordTiming, opts tts.WordTimingOptions) error,
-) error {
-	return s.RunTTS(ctx, text, contextID, yield)
-}
-
 // AwaitsIO reports that everything the synthesizer waits on is its websocket
 // connection, which lets go of the session's loop, implementing tts.IOAwaiter.
 func (s *synthesizer) AwaitsIO() bool { return true }
@@ -547,7 +539,6 @@ func (s *synthesizer) AwaitsIO() bool { return true }
 // of a provider whose audio arrives on a receive loop of its own.
 var (
 	_ tts.ContextSynthesizer      = (*synthesizer)(nil)
-	_ tts.WordTimestamps          = (*synthesizer)(nil)
 	_ tts.AudioFlusher            = (*synthesizer)(nil)
 	_ tts.AudioContextInterrupter = (*synthesizer)(nil)
 	_ tts.Starter                 = (*synthesizer)(nil)

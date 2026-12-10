@@ -93,7 +93,7 @@ func newGeminiService(t *testing.T, cfg GeminiTTSConfig, api *geminiAPI, server 
 	if server != nil {
 		syn.clientOptions = server.clientOptions(t)
 	}
-	b := tts.New("GeminiTTS", syn)
+	b := tts.New("GeminiTTS", syn, tts.WithPushStartFrame(true), tts.WithPushStopFrames(true))
 	syn.expressionSettings = b.ExpressionSettings
 	return b
 }

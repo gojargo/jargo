@@ -223,6 +223,7 @@ func newTTS(cfg Config, deps dependencies, opts ...tts.Option) (*tts.Base, *synt
 	s.voice = model
 	s.voiceRate = rate
 	s.sampleRate = cfg.SampleRate
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	b := tts.New("PiperTTS", s, opts...)
 	s.svc = b
 	return b, s, nil

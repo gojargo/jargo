@@ -33,6 +33,12 @@ const defaultStopFrameTimeout = 3 * time.Second
 // marked it final. Base implements it; it may gain methods in a minor release,
 // so implement it only as a test double.
 type AudioContextHost interface {
+	// CreateAudioContext opens a context, for a provider that opens its own in
+	// RunTTS rather than leaving it to the base (see WithPushStartFrame).
+	CreateAudioContext(contextID string)
+	// StartTTFBMetrics starts the wait for a context's first audio, for a
+	// provider that opens its own context.
+	StartTTFBMetrics(start time.Time)
 	// AppendToAudioContext adds a frame to an existing context's queue.
 	AppendToAudioContext(contextID string, f frames.Frame)
 	// AppendWordToAudioContext adds one spoken token to a context's queue, with
@@ -1301,7 +1307,7 @@ func (b *Base) handleAudioContext(ctx context.Context, t *tasks.Task, contextID 
 		}
 		switch fr := it.frame.(type) {
 		case *frames.TTSStartedFrame:
-			shouldPushStop = true
+			shouldPushStop = b.pushStopFrames
 			// Stamped here rather than where the frame is built: this is the one
 			// point every started frame passes through, the base's own and the ones
 			// a provider emits for itself.
@@ -1437,7 +1443,7 @@ func (b *Base) stampLLMResponseFrame(f frames.Frame) {
 		b.replyStartPTS = b.wordLastPTS
 		b.audioCtxMu.Unlock()
 	case frames.AnyLLMFullResponseEndFrame:
-		if !b.wordPath() {
+		if b.pushTextFrames {
 			return
 		}
 		b.audioCtxMu.Lock()

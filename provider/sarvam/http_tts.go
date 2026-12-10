@@ -133,6 +133,7 @@ func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *httpSynthesi
 		mc:         mc,
 		live:       newHTTPTTSSettings(cfg, mc),
 	}
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	return tts.New("SarvamHTTPTTS", s, opts...), s
 }
 

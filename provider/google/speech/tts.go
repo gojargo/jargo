@@ -126,6 +126,7 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 		cfg:          cfg,
 		live:         newTTSSettings(cfg),
 	}
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	return tts.New("GoogleTTS", syn, opts...)
 }
 

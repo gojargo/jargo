@@ -191,6 +191,11 @@ func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer) {
 		now:                  time.Now,
 	}
 	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
+	opts = append([]tts.Option{
+		tts.WithPushStartFrame(true),
+		tts.WithPushStopFrames(true),
+		tts.WithPushTextFrames(false),
+	}, opts...)
 	b := tts.New("AssemblyAITTS", s, opts...)
 	s.svc = b
 	s.ws = tts.NewWebsocket(b, s, cfg.Websocket)
@@ -973,19 +978,6 @@ func splitRunes(text string, size int) []string {
 	return parts
 }
 
-// RunTTSTimed sends the text like RunTTS, implementing tts.WordTimestamps. The
-// timings arrive on the receive loop with the audio, so neither callback is
-// used here; implementing the interface is what puts the base on the
-// word-aligned path.
-func (s *synthesizer) RunTTSTimed(
-	ctx context.Context,
-	text, contextID string,
-	yield func(f frames.Frame) error,
-	_ func(words []align.WordTiming, opts tts.WordTimingOptions) error,
-) error {
-	return s.RunTTS(ctx, text, contextID, yield)
-}
-
 // ttsServerMessage is the subset of a Streaming TTS server message we read.
 type ttsServerMessage struct {
 	Type string `json:"type"`
@@ -1054,7 +1046,6 @@ func assemblyaiTTSLanguage(l language.Language) string {
 // of a provider whose audio arrives on a receive loop of its own.
 var (
 	_ tts.ContextSynthesizer         = (*synthesizer)(nil)
-	_ tts.WordTimestamps             = (*synthesizer)(nil)
 	_ tts.AudioFlusher               = (*synthesizer)(nil)
 	_ tts.AudioContextInterrupter    = (*synthesizer)(nil)
 	_ tts.AudioContextCompleter      = (*synthesizer)(nil)

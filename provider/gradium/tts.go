@@ -117,6 +117,11 @@ func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *ttsSynthesizer) {
 		cfg.VoiceID = defaultVoiceID
 	}
 	s := &ttsSynthesizer{cfg: cfg, live: newTTSSettings(cfg), setupContexts: map[string]bool{}}
+	opts = append([]tts.Option{
+		tts.WithPushStartFrame(true),
+		tts.WithPushStopFrames(true),
+		tts.WithPushTextFrames(false),
+	}, opts...)
 	b := tts.New("GradiumTTS", s, opts...)
 	s.base = b
 	s.ws = tts.NewWebsocket(b, s, cfg.Websocket)
@@ -437,19 +442,6 @@ func (s *ttsSynthesizer) sendText(ctx context.Context, text, contextID string) e
 	return s.send(ctx, textMessage(text, contextID))
 }
 
-// RunTTSTimed sends the text like RunTTS, implementing tts.WordTimestamps.
-// Gradium reports when each word is spoken, on the receive loop with the
-// audio, so the word callback is not used here; implementing the interface is
-// what puts the base on the word-aligned path.
-func (s *ttsSynthesizer) RunTTSTimed(
-	ctx context.Context,
-	text, contextID string,
-	yield func(f frames.Frame) error,
-	_ func(words []align.WordTiming, opts tts.WordTimingOptions) error,
-) error {
-	return s.RunTTS(ctx, text, contextID, yield)
-}
-
 // FlushAudio ends the request of the context, implementing tts.AudioFlusher:
 // Gradium generates what it is still holding and closes the request with an
 // end_of_stream. With no context named it ends the one playing, or the
@@ -484,7 +476,6 @@ func (s *ttsSynthesizer) OnAudioContextInterrupted(ctx context.Context, _ string
 // of a provider whose audio arrives on a receive loop of its own.
 var (
 	_ tts.ContextSynthesizer      = (*ttsSynthesizer)(nil)
-	_ tts.WordTimestamps          = (*ttsSynthesizer)(nil)
 	_ tts.AudioFlusher            = (*ttsSynthesizer)(nil)
 	_ tts.AudioContextInterrupter = (*ttsSynthesizer)(nil)
 	_ tts.Starter                 = (*ttsSynthesizer)(nil)

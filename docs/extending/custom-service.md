@@ -156,7 +156,10 @@ type TTSService struct {
 
 func NewTTS(cfg Config) *TTSService {
     s := &TTSService{}
-    s.Base = tts.New("MyTTS", &synthesizer{cfg: cfg}, tts.WithSelf(s))
+    s.Base = tts.New("MyTTS", &synthesizer{cfg: cfg}, tts.WithSelf(s),
+        // The provider returns its audio from RunTTS, so the base opens each
+        // request's audio context and pushes its stop frame.
+        tts.WithPushStartFrame(true), tts.WithPushStopFrames(true))
     return s
 }
 
@@ -194,6 +197,20 @@ common mistake in a TTS integration.
 
 `tts.Base` handles chunking, the `TTSStartedFrame` / `TTSStoppedFrame` bracket,
 `TTSAudioRawFrame`s, and TTFA measured from the first *audible* sample.
+
+Three options say what the base does around your provider:
+
+- `tts.WithPushStartFrame(true)` has the base open each request's audio
+  context, with its `TTSStartedFrame`, before calling `RunTTS`. Leave it off for
+  a provider that opens its own: on its first text for a context, `RunTTS` calls
+  `CreateAudioContext` and `StartTTFBMetrics` on its `AudioContextHost` and
+  yields the `TTSStartedFrame` itself.
+- `tts.WithPushStopFrames(true)` has the base push the `TTSStoppedFrame` when a
+  context ends or goes quiet. Leave it off for a provider that appends its own
+  when the server marks the context done.
+- `tts.WithPushTextFrames(false)` is for a provider that reports word timings
+  (see below): the spoken text is then pushed word by word as it is heard,
+  instead of whole behind the audio.
 
 A websocket TTS service built on `tts.Websocket` keeps no connection field of
 its own: `ConnectWebsocket` hands the connection it dials to the base with

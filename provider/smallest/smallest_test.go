@@ -268,6 +268,10 @@ func (h *fakeHost) PushError(_ context.Context, msg string, _ error, _ ...proces
 
 func (h *fakeHost) ResetActiveAudioContext() {}
 
+func (h *fakeHost) CreateAudioContext(string) {}
+
+func (h *fakeHost) StartTTFBMetrics(time.Time) {}
+
 func (h *fakeHost) audioFor(id string) []byte {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -340,8 +344,8 @@ func TestWordTimestampsEnabledByDefault(t *testing.T) {
 	if !s.wordTimestamps {
 		t.Fatal("word timestamps are off by default")
 	}
-	if _, ok := s.driven().(tts.WordTimestamps); !ok {
-		t.Error("the base is not on the word-aligned path")
+	if b, _ := newTTS(Config{APIKey: "k"}); b.PushTextFrames() {
+		t.Error("the base pushes the whole text, want the word timings to drive it")
 	}
 	if got := s.buildMsg("hi", "", true)["word_timestamps"]; got != true {
 		t.Errorf("word_timestamps = %v, want true", got)
@@ -355,8 +359,8 @@ func TestWordTimestampsDisabledPushesWholeText(t *testing.T) {
 	if s.wordTimestamps {
 		t.Fatal("word timestamps are on though turned off")
 	}
-	if _, ok := s.driven().(tts.WordTimestamps); ok {
-		t.Error("the base is on the word-aligned path")
+	if b, _ := newTTS(Config{APIKey: "k", WordTimestamps: &off}); !b.PushTextFrames() {
+		t.Error("the base does not push the whole text")
 	}
 	if _, present := s.buildMsg("hi", "", true)["word_timestamps"]; present {
 		t.Error("word_timestamps was sent though turned off")

@@ -89,7 +89,7 @@ type silenceHarness struct {
 func newSilenceHarness(t *testing.T, limit int, syn *silentSynth) *silenceHarness {
 	t.Helper()
 
-	base := tts.New("SilentTTS", syn)
+	base := newTestTTS("SilentTTS", syn)
 	base.SetZeroAudioContextLimit(limit)
 
 	h := &silenceHarness{base: base, syn: syn, runDone: make(chan error, 1)}
@@ -276,7 +276,7 @@ func TestBecomingUsableAgainClearsTheSilentCount(t *testing.T) {
 func TestAnInterruptedContextIsNotCounted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &unansweredSynth{called: make(chan struct{}, 1)}
-		base := tts.New("UnansweredTTS", syn, tts.WithStopFrameTimeout(unansweredTimeout))
+		base := newTestTTS("UnansweredTTS", syn, tts.WithStopFrameTimeout(unansweredTimeout))
 		base.SetZeroAudioContextLimit(1)
 
 		var mu sync.Mutex
@@ -356,7 +356,7 @@ func (s *unansweredSynth) RunTTS(context.Context, string, string, func(frames.Fr
 func TestASilentContextLiftsThePauseItTook(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := newSilentSynth()
-		base := tts.New("SilentPausingTTS", syn)
+		base := newTestTTS("SilentPausingTTS", syn)
 		base.SetPauseFrameProcessing(tts.PauseOptions{Enabled: true})
 		base.SetZeroAudioContextLimit(0)
 

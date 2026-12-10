@@ -41,6 +41,7 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 	if cfg.SampleRate == 0 {
 		cfg.SampleRate = modelSampleRate(cfg.Model)
 	}
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	return tts.New("CambTTS", newSynthesizer(cfg, awaitio.Client(nil)), opts...)
 }
 

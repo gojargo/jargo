@@ -322,11 +322,10 @@ func TestRealtimeTTSSentenceBoundaryNotRequested(t *testing.T) {
 func TestRealtimeTTSContextIsCreatedWithFirstText(t *testing.T) {
 	t.Parallel()
 	f := newFakeInworld(t, &fakeInworld{silent: true})
-	b, s := testRealtimeTTS(f, RealtimeTTSConfig{})
+	_, s := testRealtimeTTS(f, RealtimeTTSConfig{})
 	ctx := context.Background()
 	t.Cleanup(func() { s.Disconnect(ctx) })
 
-	b.CreateAudioContext("ctx-1")
 	for _, text := range []string{"Hello there. ", "How are you? "} {
 		if err := s.RunTTS(ctx, text, "ctx-1", nil); err != nil {
 			t.Fatalf("run tts: %v", err)
@@ -430,10 +429,9 @@ func TestRealtimeTTSInterruptionAfterTurnCompletedCancelsContext(t *testing.T) {
 func TestRealtimeTTSDisconnectCancelsOpenContexts(t *testing.T) {
 	t.Parallel()
 	f := newFakeInworld(t, &fakeInworld{silent: true})
-	b, s := testRealtimeTTS(f, RealtimeTTSConfig{})
+	_, s := testRealtimeTTS(f, RealtimeTTSConfig{})
 	ctx := context.Background()
 
-	b.CreateAudioContext("ctx-1")
 	if err := s.RunTTS(ctx, "Hello there. ", "ctx-1", nil); err != nil {
 		t.Fatalf("run tts: %v", err)
 	}

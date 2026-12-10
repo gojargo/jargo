@@ -43,6 +43,7 @@ func buildPocketTTS(cfg PocketTTSConfig, opts ...tts.Option) *tts.Base {
 	if cfg.Voice != "" {
 		live.Voice = settings.Set(cfg.Voice)
 	}
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	return tts.New("PocketTTS", &pocketSynthesizer{cfg: cfg, http: awaitio.Client(nil), live: live}, opts...)
 }
 

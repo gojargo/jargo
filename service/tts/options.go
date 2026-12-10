@@ -13,6 +13,31 @@ type options struct {
 	self                processor.Processor
 	stopFrameTimeout    time.Duration
 	textAggregationMode TextAggregationMode
+	pushTextFrames      *bool
+	pushStopFrames      bool
+	pushStartFrame      bool
+}
+
+// WithPushTextFrames says whether the base pushes the text it speaks as
+// TTSTextFrames, whole units queued behind their audio. It is on by default.
+// A provider that reports when each word is spoken turns it off: its words
+// are pushed as they are spoken instead.
+func WithPushTextFrames(push bool) Option {
+	return func(o *options) { o.pushTextFrames = &push }
+}
+
+// WithPushStopFrames says whether the base pushes a TTSStoppedFrame when an
+// audio context ends, or goes quiet for the stop frame timeout. It is off by
+// default: the provider pushes its own.
+func WithPushStopFrames(push bool) Option {
+	return func(o *options) { o.pushStopFrames = push }
+}
+
+// WithPushStartFrame says whether the base opens an audio context, with its
+// TTSStartedFrame, before each request it hands the provider. It is off by
+// default: the provider opens its own, in RunTTS.
+func WithPushStartFrame(push bool) Option {
+	return func(o *options) { o.pushStartFrame = push }
 }
 
 // TextAggregationMode controls how incoming text is aggregated before

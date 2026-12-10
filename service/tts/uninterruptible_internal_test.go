@@ -155,7 +155,7 @@ func TestUninterruptibleSpeechSurvivesBeforeAudio(t *testing.T) {
 				if delivery == "tokens" {
 					opts = append(opts, WithTextAggregationMode(TextAggregationModeToken))
 				}
-				base := New("HeldTTS", syn, opts...)
+				base := newTestBase("HeldTTS", syn, opts...)
 
 				down := runBase(t, base,
 					uninterruptibleSpeak("Mm-hmm.", false),
@@ -207,7 +207,7 @@ func TestUninterruptibleSpeechSurvivesBeforeAudio(t *testing.T) {
 func TestQueuedUninterruptibleSynthesisSurvivesAnInterruptedContext(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		held := newHeldSynth(false)
-		base := New("QueuedTTS", held)
+		base := newTestBase("QueuedTTS", held)
 
 		down := runBase(t, base,
 			frames.NewTTSSpeakFrame("Drop this."),
@@ -296,7 +296,7 @@ func TestWordsAfterAnInterruptionFollowUninterruptibleWordsStillToPlay(t *testin
 			{{Word: "Keep", Offset: 0}, {Word: "this.", Offset: 5}},
 			{{Word: "Next.", Offset: 0}},
 		}}
-		base := New("LaterTTS", synth)
+		base := newTestBase("LaterTTS", synth)
 
 		next := frames.NewTTSSpeakFrame("Next.")
 		next.AppendToContext = false
@@ -360,7 +360,7 @@ func TestSerializationQueuePreservesUninterruptibleFramesOnInterruption(t *testi
 		speak := frames.NewTTSSpeakFrame("hello")
 		speak.AppendToContext = false
 
-		down := runBase(t, New("SilentTTS", silentSynth{}),
+		down := runBase(t, newTestBase("SilentTTS", silentSynth{}),
 			speak,
 			sleepFor(50*time.Millisecond),
 			newMarkerFrame("will_be_dropped", true),

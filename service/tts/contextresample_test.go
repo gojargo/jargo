@@ -126,7 +126,7 @@ func speakResampledAt(t *testing.T, outRate int, syn tts.Synthesizer, after ...f
 	t.Helper()
 	var mu sync.Mutex
 	var got []frames.Frame
-	task := pipeline.NewWorker(pipeline.New(tts.New("ResampleTTS", syn)), pipeline.WorkerConfig{
+	task := pipeline.NewWorker(pipeline.New(newTestTTS("ResampleTTS", syn)), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		Params:                  pipeline.Params{AudioOutSampleRate: outRate},
 	})

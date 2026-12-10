@@ -10,7 +10,6 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
-	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/workers"
 )
 
@@ -34,7 +33,7 @@ func TestAnErrorInTheStreamIsPushedAsAnError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var mu sync.Mutex
 		var down, up []frames.Frame
-		task := pipeline.NewWorker(pipeline.New(tts.New("ErroringTTS", erroringSynth{})), pipeline.WorkerConfig{
+		task := pipeline.NewWorker(pipeline.New(newTestTTS("ErroringTTS", erroringSynth{})), pipeline.WorkerConfig{
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 			ReachedUpstreamFilter:   pipeline.AnyFrame,
 		})

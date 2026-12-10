@@ -18,7 +18,6 @@ import (
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/text"
-	"github.com/gojargo/jargo/text/align"
 )
 
 // dialogueTTSPath is the multi-context Text-to-Dialogue endpoint.
@@ -218,6 +217,7 @@ func newDialogueTTS(cfg DialogueTTSConfig, opts ...tts.Option) (*tts.Base, *dial
 	}
 	// Verbatim concatenation plus the trailing space means a token-sized input
 	// would insert a space mid-word.
+	opts = append([]tts.Option{tts.WithPushTextFrames(false)}, opts...)
 	b := tts.New("ElevenLabsDialogueTTS", s, append(opts, tts.WithTextAggregationMode(tts.TextAggregationModeSentence))...)
 	b.SetPauseFrameProcessing(tts.PauseOptions{Enabled: *s.cfg.PauseFrameProcessing})
 	s.svc = b
@@ -423,12 +423,6 @@ func (s *dialogueSynthesizer) sendKeepalive(ctx context.Context) error {
 		return nil
 	}
 	return s.send(ctx, map[string]any{keyContextID: dialogueKeepaliveContextID, "keep_alive": true})
-}
-
-// contextOpened reports whether the context has been registered on this
-// connection, open or closing.
-func (s *dialogueSynthesizer) contextOpened(contextID string) bool {
-	return s.context(contextID) != nil
 }
 
 // sendContextInit opens a context, registering the voice it speaks with.
@@ -651,22 +645,9 @@ func (s *dialogueSynthesizer) handleSpeech(id string, c *dialogueContext, msg *d
 	return nil
 }
 
-// RunTTSTimed sends the sentence like RunTTS, implementing tts.WordTimestamps.
-// The timings arrive on the receive loop with the audio, so neither callback is
-// used here.
-func (s *dialogueSynthesizer) RunTTSTimed(
-	ctx context.Context,
-	text, contextID string,
-	yield func(f frames.Frame) error,
-	_ func(words []align.WordTiming, opts tts.WordTimingOptions) error,
-) error {
-	return s.RunTTS(ctx, text, contextID, yield)
-}
-
 var (
 	_ tts.Synthesizer             = (*dialogueSynthesizer)(nil)
 	_ tts.ContextSynthesizer      = (*dialogueSynthesizer)(nil)
-	_ tts.WordTimestamps          = (*dialogueSynthesizer)(nil)
 	_ tts.WebsocketService        = (*dialogueSynthesizer)(nil)
 	_ tts.KeepaliveHandler        = (*dialogueSynthesizer)(nil)
 	_ tts.Starter                 = (*dialogueSynthesizer)(nil)

@@ -134,6 +134,11 @@ func newRealtimeTTS(cfg RealtimeTTSConfig, opts ...tts.Option) (*tts.Base, *real
 		},
 	}
 	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
+	opts = append([]tts.Option{
+		tts.WithPushStartFrame(true),
+		tts.WithPushStopFrames(true),
+		tts.WithPushTextFrames(false),
+	}, opts...)
 	b := tts.New("AzureRealtimeTTS", s, opts...)
 	s.base = b
 	s.speech.createTask = b.CreateTask
@@ -579,19 +584,6 @@ func (s *realtimeSynthesizer) RunTTS(
 	return nil
 }
 
-// RunTTSTimed synthesizes like RunTTS, implementing tts.WordTimestamps. The
-// words are reported by the word processor as the synthesis reaches them, so
-// the word callback is not used here; implementing the interface is what puts
-// the base on the word-aligned path.
-func (s *realtimeSynthesizer) RunTTSTimed(
-	ctx context.Context,
-	text, contextID string,
-	yield func(f frames.Frame) error,
-	_ func(words []align.WordTiming, opts tts.WordTimingOptions) error,
-) error {
-	return s.RunTTS(ctx, text, contextID, yield)
-}
-
 // queue is an unbounded FIFO queue. A put never blocks, so the task reading
 // the connection is never held up by a consumer.
 type queue[T any] struct {
@@ -624,7 +616,6 @@ func (q *queue[T]) drain() {
 
 // Compile-time checks that the synthesizer answers to what the base asks of it.
 var (
-	_ tts.WordTimestamps            = (*realtimeSynthesizer)(nil)
 	_ tts.Starter                   = (*realtimeSynthesizer)(nil)
 	_ tts.Closer                    = (*realtimeSynthesizer)(nil)
 	_ tts.TurnContextCompleter      = (*realtimeSynthesizer)(nil)

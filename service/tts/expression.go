@@ -89,67 +89,28 @@ func expressiveTextType(t frames.TextType) bool {
 	return t == frames.TextTypeSentence || t == frames.TextTypeToken
 }
 
-// pushSpeech speaks a TTSSpeakFrame's text on contextID, the context the frame
-// opened. With expressive conversation on it is read as text of its own, apart
-// from any response it is spoken in the middle of.
-func (b *Base) pushSpeech(ctx context.Context, agg ttstext.Aggregation, contextID string, interruptible bool) error {
-	if b.exprFormatter == nil || !expressiveTextType(agg.Type) {
-		return b.pushTTSFrames(ctx, agg, contextID, interruptible, false)
-	}
-	b.exprFormatter.RestateDelivery()
-	err := b.pushTTSFrames(ctx, agg, contextID, interruptible, true)
-	b.exprFormatter.RestateDelivery()
-	return err
-}
-
 // speakExpression speaks a unit of text with expression tags in it.
 //
 // The unit stays one frame: its words without the tags, for clients, and its
 // text as the LLM wrote it, for the context. The request is built from its
-// segments: the words transformed, and the tags formatted in the provider's
-// markup. whole says the text stands on its own, apart from the response, such
-// as a TTSSpeakFrame's.
+// segments. whole says the text stands on its own, apart from the response,
+// such as a TTSSpeakFrame's.
 func (b *Base) speakExpression(
-	ctx context.Context, agg ttstext.Aggregation, contextID string, interruptible, whole bool,
-) error {
-	streaming := b.isStreamingTokens()
-	text := agg.Text
-	if agg.Type != frames.TextTypeToken {
+	ctx context.Context, src *frames.AggregatedTextFrame, contextID string, whole bool,
+) {
+	if b.exprFormatter == nil {
+		return
+	}
+	text := src.Text
+	if src.TextType != frames.TextTypeToken {
 		text = strings.TrimSpace(text)
 	}
 	segments := b.exprFormatter.Parse(text, whole)
-	unit := ttstext.Aggregation{Text: formatter.ShownText(segments, agg.Type), Type: agg.Type, RawText: text}
-	shown, ok := b.trimIncomingWhitespace(unit.Text, streaming)
-	if !ok {
-		shown = ""
-	}
-
-	transform := func(words string, by frames.TextType) (string, bool) { return b.transformUnit(ctx, words, by) }
-	trim := func(words string) (string, bool) { return b.trimIncomingWhitespace(words, streaming) }
-	request := b.exprFormatter.Format(segments, agg.Type, transform, trim)
-	b.setExpressionSettings(request.Settings)
-	prepared := request.Text
-	if prepared != "" {
-		// The formatter trims a sentence's request, so a provider that needs
-		// its inputs to end in a space gets it back here.
-		prepared = b.prepareText(prepared)
-		// A TTSSpeakFrame sets up its context before its text gets here.
-		b.ttsContextOrDefault(contextID, ttsContext{appendToContext: true, interruptible: interruptible})
-		b.spokenExpression(contextID).Add(text, request.Spans)
-		return b.speakText(ctx, unit, contextID, spokenText{text: shown, raw: text}, prepared, interruptible)
-	}
-	if strings.TrimSpace(text) == "" {
-		return nil
-	}
-	// A unit with nothing to say, such as a tag alone, still reaches the context
-	// as the LLM wrote it, in order with the text around it.
-	tc := b.ttsContextOrDefault(contextID, ttsContext{appendToContext: true, interruptible: interruptible})
-	aggregated := b.aggregatedFrame(unit, contextID)
-	b.pushSequencerFrames(ctx, b.sequencer.RegisterSpoken(
-		aggregated, contextID, "", tc.appendToContext, b.wordPath(), false, b.TextAggregationLanguage()),
-		contextID)
-	b.pushSpokenText(ctx, aggregated, spokenText{raw: text}, contextID, tc.appendToContext)
-	return nil
+	f := frames.NewAggregatedTextFrame(formatter.ShownText(segments, src.TextType), src.TextType)
+	f.RawText = text
+	f.SetInterruptible(frames.Interruptible(src))
+	trimmed, _ := b.trimText(f.Text)
+	b.speakText(ctx, f, trimmed, contextID, segments, true)
 }
 
 // spokenExpression is the delivery and sounds of the words spoken in a context,

@@ -73,6 +73,7 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 func newTTS(cfg Config, opts ...tts.Option) (*tts.Base, *synthesizer) {
 	s := newSynthesizer(cfg)
 	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	b := tts.New("AsyncAITTS", s, opts...)
 	// The audio of a request is labeled by the context it names, but the next
 	// request's frames are still held until this one's audio has played.

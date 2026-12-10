@@ -276,6 +276,14 @@ func (h *fakeTTSHost) PushError(_ context.Context, msg string, _ error, _ ...pro
 
 func (h *fakeTTSHost) ResetActiveAudioContext() {}
 
+func (h *fakeTTSHost) CreateAudioContext(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.open[id] = true
+}
+
+func (h *fakeTTSHost) StartTTFBMetrics(time.Time) {}
+
 // audioFor is the PCM appended to the context.
 func (h *fakeTTSHost) audioFor(id string) []byte {
 	h.mu.Lock()

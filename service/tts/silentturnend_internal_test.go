@@ -18,7 +18,7 @@ import (
 // inline, whose contexts end shortly after their audio.
 func runInlineReplies(t *testing.T, send ...frames.Frame) []frames.Frame {
 	t.Helper()
-	b := New("InlineTTS", &slowSynth{})
+	b := newTestBase("InlineTTS", &slowSynth{})
 	b.stopFrameTimeout = 100 * time.Millisecond
 	return runBase(t, b, send...)
 }

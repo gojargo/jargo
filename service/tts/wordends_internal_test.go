@@ -77,7 +77,7 @@ func TestNextContextWordsStartWherePreviousWordsEnd(t *testing.T) {
 			{{Word: "Hello", Offset: 0.0, End: 0.3}, {Word: "there.", Offset: 0.3, End: 0.8}},
 			{{Word: "Bye", Offset: 0.0, End: 0.2}, {Word: "now.", Offset: 0.2, End: 0.5}},
 		}}
-		down := runBase(t, New("WordEndsTTS", synth),
+		down := runBase(t, newTestBase("WordEndsTTS", synth),
 			unrecordedSpeak("Hello there."),
 			unrecordedSpeak("Bye now."),
 			sleepFor(100*time.Millisecond),
@@ -99,7 +99,7 @@ func TestInterruptionForgetsWhereDroppedWordsEnd(t *testing.T) {
 			{{Word: "Hello.", Offset: 0.0, End: 30.0}},
 			{{Word: "Bye.", Offset: 0.0, End: 0.2}},
 		}}
-		down := runBase(t, New("WordEndsTTS", synth),
+		down := runBase(t, newTestBase("WordEndsTTS", synth),
 			unrecordedSpeak("Hello."),
 			sleepFor(100*time.Millisecond),
 			frames.NewInterruptionFrame(),
@@ -121,7 +121,7 @@ func TestInterruptionForgetsWhereDroppedWordsEnd(t *testing.T) {
 // start after the last word's end, not its start.
 func TestWordTimingStartsWhereTheWordsBeforeEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b := New("WordEndsTTS", &perCallWordSynth{})
+		b := newTestBase("WordEndsTTS", &perCallWordSynth{})
 		first := newAudioContext(context.Background(), nil)
 		first.startWordTimestamps(b.wordTimingBaseline(10 * time.Second))
 		last, _ := first.wordPTS(1.0)
@@ -141,7 +141,7 @@ func TestWordTimingStartsWhereTheWordsBeforeEnd(t *testing.T) {
 // starts after the words before it ended is timed from now.
 func TestWordTimingStartsNowOnceTheWordsBeforeHaveEnded(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b := New("WordEndsTTS", &perCallWordSynth{})
+		b := newTestBase("WordEndsTTS", &perCallWordSynth{})
 		first := newAudioContext(context.Background(), nil)
 		first.startWordTimestamps(b.wordTimingBaseline(10 * time.Second))
 		end, _ := first.wordPTS(1.5)

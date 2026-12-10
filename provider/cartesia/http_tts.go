@@ -123,6 +123,7 @@ func buildHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) *tts.Base {
 	// the session's loop, so the caller's own is left as it is.
 	cfg.Client = awaitio.Client(cfg.Client)
 	s := newHTTPSynthesizer(cfg)
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushStopFrames(true)}, opts...)
 	b := tts.New("CartesiaHTTPTTS", s, opts...)
 	s.expressionSettings = b.ExpressionSettings
 	return b

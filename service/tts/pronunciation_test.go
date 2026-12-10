@@ -34,7 +34,7 @@ func speak(t *testing.T, supported bool, texts ...string) []string {
 	t.Helper()
 	syn := &pronouncingSynth{}
 	syn.supported.Store(supported)
-	base := tts.New("PronounceTTS", syn)
+	base := newTestTTS("PronounceTTS", syn)
 	upper := tts.TextTransformer{
 		TextType: frames.AnyTextType,
 		Transform: func(_ context.Context, text string, _ frames.TextType) (string, error) {
@@ -92,7 +92,7 @@ func TestPronunciationsAreSkippedWhenTheProviderCannotReadThem(t *testing.T) {
 // A service whose provider takes no pronunciations speaks every word as written.
 func TestAServiceWithoutAFormatterPronouncesNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		base := tts.New("PlainTTS", &spacedSynth{})
+		base := newTestTTS("PlainTTS", &spacedSynth{})
 		tr := base.PronunciationTransformIPA(map[string]string{"Metformin": "mɛtˈfɔɹmɪn"})
 		got, err := tr.Transform(context.Background(), "Metformin", frames.AnyTextType)
 		if err != nil || got != "Metformin" {

@@ -49,7 +49,7 @@ func TestContextReuseWithinTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for _, reuse := range []bool{true, false} {
 			syn := &idSynth{closeEach: !reuse}
-			b := New("ContextReuseTTS", syn)
+			b := newTestBase("ContextReuseTTS", syn)
 			b.stopFrameTimeout = 200 * time.Millisecond
 			b.SetReuseContextIDWithinTurn(reuse)
 			down := runBase(t, b,

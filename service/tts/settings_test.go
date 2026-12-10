@@ -101,7 +101,7 @@ func waitForTTSUpdates(t *testing.T, syn *settingsSynth, n int) {
 func TestTTSSettingsUpdateReachesTheProvider(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &settingsSynth{store: settings.TTS{Voice: settings.Set("alice")}}
-		svc := tts.New("FakeTTS", syn)
+		svc := newTestTTS("FakeTTS", syn)
 		task, stop := runTTSService(t, svc)
 		defer stop()
 
@@ -126,7 +126,7 @@ func TestTTSSettingsUpdateReachesTheProvider(t *testing.T) {
 func TestTTSSettingsUpdateNamesTheLanguageTheProvidersWay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &settingsSynth{names: true}
-		svc := tts.New("FakeTTS", syn)
+		svc := newTestTTS("FakeTTS", syn)
 		task, stop := runTTSService(t, svc)
 		defer stop()
 
@@ -146,7 +146,7 @@ func TestTTSSettingsUpdateNamesTheLanguageTheProvidersWay(t *testing.T) {
 func TestTTSLanguageUpdateLeavesTheCallersDeltaUnchanged(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &settingsSynth{names: true}
-		svc := tts.New("FakeTTS", syn)
+		svc := newTestTTS("FakeTTS", syn)
 		task, stop := runTTSService(t, svc)
 		defer stop()
 
@@ -173,7 +173,7 @@ func TestTTSSettingsUpdatePassesAnUnrecognizedLanguageAsItIs(t *testing.T) {
 		t.Cleanup(func() { slog.SetDefault(prev) })
 
 		syn := &settingsSynth{names: true}
-		svc := tts.New("FakeTTS", syn)
+		svc := newTestTTS("FakeTTS", syn)
 		task, stop := runTTSService(t, svc)
 		defer stop()
 
@@ -200,7 +200,7 @@ func TestTTSSettingsUpdatePassesAnUnrecognizedLanguageAsItIs(t *testing.T) {
 func TestTTSSettingsUpdateToTheSameLanguageIsNotAChange(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &settingsSynth{names: true, store: settings.TTS{Language: settings.Set("fr")}}
-		svc := tts.New("FakeTTS", syn)
+		svc := newTestTTS("FakeTTS", syn)
 		task, stop := runTTSService(t, svc)
 		defer stop()
 
@@ -227,7 +227,7 @@ func TestTTSSettingsUpdateToTheSameLanguageIsNotAChange(t *testing.T) {
 func TestTTSSettingsUpdateResolvesTheVoiceAlias(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &settingsSynth{store: settings.TTS{Voice: settings.Set("alice")}}
-		svc := tts.New("FakeTTS", syn)
+		svc := newTestTTS("FakeTTS", syn)
 		task, stop := runTTSService(t, svc)
 		defer stop()
 
@@ -245,7 +245,7 @@ func TestTTSSettingsUpdateResolvesTheVoiceAlias(t *testing.T) {
 func TestTTSSettingsUpdateForAnotherServiceIsNotApplied(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &settingsSynth{store: settings.TTS{Voice: settings.Set("alice")}}
-		svc := tts.New("FakeTTS", syn)
+		svc := newTestTTS("FakeTTS", syn)
 		task, stop := runTTSService(t, svc)
 		defer stop()
 
@@ -278,7 +278,7 @@ func TestTTSSettingsUpdateAddressedToTheServiceIsApplied(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		syn := &settingsSynth{store: settings.TTS{Voice: settings.Set("alice")}}
 		svc := &settingsTTSProvider{}
-		svc.Base = tts.New("FakeTTS", syn, tts.WithSelf(svc))
+		svc.Base = newTestTTS("FakeTTS", syn, tts.WithSelf(svc))
 		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
 		done := make(chan error, 1)
 		go func() { done <- task.Run(context.Background(), workers.Params{}) }()

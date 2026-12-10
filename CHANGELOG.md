@@ -22,6 +22,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ElevenLabs WebSocket `AutoMode` follows it: on for sentences, off for tokens.
 - Deepgram Flux (`FluxTTSConfig`) takes a `TextAggregationMode`, token by
   default.
+- **`tts.WithPushStartFrame`**, **`tts.WithPushStopFrames`** and
+  **`tts.WithPushTextFrames`**: the TTS base takes whether it opens each
+  request's audio context with its `TTSStartedFrame` (off by default), whether
+  it pushes a context's `TTSStoppedFrame` (off by default), and whether it
+  pushes the spoken text as whole `TTSTextFrame`s (on by default; off for a
+  provider reporting word timings). Every provider sets them as its service
+  does. `Base.PushTextFrames` returns the last.
+- `tts.AudioContextHost` has `CreateAudioContext` and `StartTTFBMetrics`, for
+  a provider that opens its own audio context in `RunTTS`.
 
 ### Changed
 
@@ -37,6 +46,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Breaking:** the ElevenLabs Text-to-Dialogue service no longer overrides
   `SetTextAggregator`; a `DialogueTTSConfig.TextAggregationMode` other than
   sentence is logged as ignored.
+- **Breaking:** a TTS base built with `tts.New` no longer opens an audio context
+  for every request nor pushes a stop frame for every context: a provider
+  returning its audio from `RunTTS` passes `tts.WithPushStartFrame(true)` and
+  `tts.WithPushStopFrames(true)`. Whether the base pushes the spoken text whole
+  is `tts.WithPushTextFrames`, no longer whether the synthesizer implements
+  `tts.WordTimestamps`.
+- The ElevenLabs WebSocket and Text-to-Dialogue, Rime realtime, Inworld
+  realtime, Resemble AI and NVIDIA services open their audio context in
+  `RunTTS`, and send the context's opening message when they do. A sentence on
+  a context whose audio timed out mid-turn reopens it.
+- NVIDIA in stitched mode reports TTS usage for each sentence.
+- An unusable TTS service leaves the context it opened to end when it goes
+  quiet, rather than closing it at once.
+- Streaming tokens, each request is logged at trace level as
+  `Generating TTS [text]`, and the reply's whole text at debug level when it
+  ends; sentences are logged at debug level.
 
 ### Fixed
 
@@ -45,6 +70,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   language. The base now builds it in the settings language.
 - The Rime services stored their own language code in the settings, so the base
   found sentences in it (`fra`) rather than in the language given (`fr`).
+- With expressive conversation on and tokens streamed, TTS usage was never
+  reported: the streamed text was not gathered.
+- A service pushing its own text frames recorded an incoming sentence's text in
+  the conversation rather than its raw text, and a pattern-pair sentence lost
+  its surrounding whitespace.
+- A whitespace-only remainder flushed at the end of a reply is spoken (streaming
+  tokens, once something else was) or skipped by its type, as any other text.
 
 ## [1.7.0] - 2026-12-09
 

@@ -264,6 +264,14 @@ func (h *fakeHost) PushError(_ context.Context, msg string, _ error, _ ...proces
 
 func (h *fakeHost) ResetActiveAudioContext() {}
 
+func (h *fakeHost) CreateAudioContext(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.open[id] = true
+}
+
+func (h *fakeHost) StartTTFBMetrics(time.Time) {}
+
 func (h *fakeHost) audioFor(id string) []byte {
 	h.mu.Lock()
 	defer h.mu.Unlock()

@@ -165,16 +165,11 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 // newTTS builds the service and returns its synthesizer alongside it.
 func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *ttsSynthesizer) {
 	s := newTTSSynthesizer(cfg)
-	var syn tts.WebsocketService = s
-	if s.cfg.wordTimestamps() {
-		// Only the timestamp-aware type implements tts.WordTimestamps, so the base
-		// takes the word-aligned path solely when timings were requested.
-		syn = &timedTTSSynthesizer{ttsSynthesizer: s}
-	}
 	opts = append([]tts.Option{tts.WithTextAggregationMode(s.cfg.TextAggregationMode)}, opts...)
-	b := tts.New("SonioxTTS", syn, opts...)
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushTextFrames(false)}, opts...)
+	b := tts.New("SonioxTTS", s, opts...)
 	s.svc = b
-	s.ws = tts.NewWebsocket(b, syn, s.cfg.Websocket)
+	s.ws = tts.NewWebsocket(b, s, s.cfg.Websocket)
 	return b, s
 }
 
@@ -254,25 +249,6 @@ type ttsSynthesizer struct {
 type partialWord struct {
 	word  string
 	start float64
-}
-
-// timedTTSSynthesizer adds word-timestamp streaming on top of ttsSynthesizer.
-// It implements tts.WordTimestamps.
-type timedTTSSynthesizer struct {
-	*ttsSynthesizer
-}
-
-// RunTTSTimed sends the sentence like RunTTS, implementing tts.WordTimestamps.
-// The timings arrive on the receive loop with the audio, so the word callback
-// is not used here; implementing the interface is what puts the base on the
-// word-aligned path.
-func (s *timedTTSSynthesizer) RunTTSTimed(
-	ctx context.Context,
-	text, contextID string,
-	yield func(f frames.Frame) error,
-	_ func(words []align.WordTiming, opts tts.WordTimingOptions) error,
-) error {
-	return s.RunTTS(ctx, text, contextID, yield)
 }
 
 // SetAudioContextHost records the host this provider appends its audio to,
@@ -867,6 +843,4 @@ var (
 	_ tts.TurnContextCreator      = (*ttsSynthesizer)(nil)
 	_ tts.TurnContextCompleter    = (*ttsSynthesizer)(nil)
 	_ tts.Describer               = (*ttsSynthesizer)(nil)
-	_ tts.WordTimestamps          = (*timedTTSSynthesizer)(nil)
-	_ tts.WebsocketService        = (*timedTTSSynthesizer)(nil)
 )

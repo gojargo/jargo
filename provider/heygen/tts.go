@@ -198,6 +198,7 @@ func newTTS(cfg TTSConfig, opts ...tts.Option) (*tts.Base, *synthesizer) {
 		wordClocks:        map[string]*wordClock{},
 	}
 	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
+	opts = append([]tts.Option{tts.WithPushStartFrame(true), tts.WithPushTextFrames(false)}, opts...)
 	b := tts.New("HeyGenTTS", s, opts...)
 	s.svc = b
 	s.ws = tts.NewWebsocket(b, s, cfg.Websocket)
@@ -780,24 +781,10 @@ func (s *synthesizer) sendText(ctx context.Context, text, contextID string) erro
 	return nil
 }
 
-// RunTTSTimed sends the text like RunTTS, implementing tts.WordTimestamps. The
-// timings arrive on the receive loop with the audio, so neither callback is
-// used here; implementing the interface is what puts the base on the
-// word-aligned path.
-func (s *synthesizer) RunTTSTimed(
-	ctx context.Context,
-	text, contextID string,
-	yield func(f frames.Frame) error,
-	_ func(words []align.WordTiming, opts tts.WordTimingOptions) error,
-) error {
-	return s.RunTTS(ctx, text, contextID, yield)
-}
-
 // Compile-time checks that the synthesizer answers to everything the base asks
 // of a provider whose audio arrives on a receive loop of its own.
 var (
 	_ tts.ContextSynthesizer         = (*synthesizer)(nil)
-	_ tts.WordTimestamps             = (*synthesizer)(nil)
 	_ tts.AudioFlusher               = (*synthesizer)(nil)
 	_ tts.TurnContextCompleter       = (*synthesizer)(nil)
 	_ tts.AudioContextInterrupter    = (*synthesizer)(nil)

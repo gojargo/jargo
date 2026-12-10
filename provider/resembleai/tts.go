@@ -489,13 +489,23 @@ func (s *synthesizer) OnAudioContextInterrupted(ctx context.Context, _ string) {
 }
 
 // RunTTS sends one sentence as a request of its own and returns: the audio
-// arrives on the receive loop. A connection that has closed is opened again
+// arrives on the receive loop. The audio context is opened, with its started
+// frame, the first time it is used. A connection that has closed is opened again
 // first. A send that fails ends the context's synthesis with a stop frame, is
 // reported, and resets the connection, whose state on the server is unknown
 // from here.
 func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
 	if !s.Connected() {
 		s.Connect(ctx)
+	}
+	if !s.host.AudioContextAvailable(contextID) {
+		s.host.CreateAudioContext(contextID)
+		s.host.StartTTFBMetrics(time.Time{})
+		if yield != nil {
+			started := frames.NewTTSStartedFrame()
+			started.ContextID = contextID
+			_ = yield(started)
+		}
 	}
 
 	s.stateMu.Lock()

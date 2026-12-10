@@ -166,7 +166,6 @@ func TestDialogueQuietContextIsNotRegisteredAgain(t *testing.T) {
 	// What the base does when an audio context reaches its idle timeout.
 	host.RemoveAudioContext("ctx-1")
 	s.OnAudioContextCompleted(t.Context(), "ctx-1")
-	host.openContext("ctx-1")
 
 	if err := s.RunTTS(t.Context(), "The rest of the turn.", "ctx-1", nil); err != nil {
 		t.Fatal(err)

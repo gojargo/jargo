@@ -92,7 +92,7 @@ func chunkedServer(t *testing.T) (*httptest.Server, func()) {
 // yielded, whether it ran on the session's loop.
 func speakOver(t *testing.T, syn *httpSynth) []bool {
 	t.Helper()
-	syn.base = tts.New("HTTPTTS", syn)
+	syn.base = newTestTTS("HTTPTTS", syn)
 	seq := runTTSBase(t, syn.base, syn.SampleRate(), func(task *pipeline.Worker) {
 		task.QueueFrame(frames.NewLLMFullResponseStartFrame())
 		task.QueueFrame(frames.NewLLMTextFrame("Hello world."))

@@ -71,7 +71,7 @@ func (s *lateAudioSynth) RunTTS(_ context.Context, _, contextID string, _ func(f
 }
 
 func newNoAudioBase(syn Synthesizer, opts ...Option) *Base {
-	b := New("NoAudioTTS", syn, opts...)
+	b := newTestBase("NoAudioTTS", syn, opts...)
 	b.stopFrameTimeout = noAudioStopTimeout
 	return b
 }

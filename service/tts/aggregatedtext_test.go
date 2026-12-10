@@ -10,7 +10,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
-	"github.com/gojargo/jargo/service/tts"
+	"github.com/gojargo/jargo/processor/aggregators"
 	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/workers"
 )
@@ -27,7 +27,7 @@ func collectAggregated(
 		for range syn.spoken {
 		}
 	}()
-	base := tts.New("AggTTS", syn, aggregatedAs(aggregator)...)
+	base := newTestTTS("AggTTS", syn, aggregatedAs(aggregator)...)
 	if aggregator != nil {
 		base.SetTextAggregator(aggregator)
 	}
@@ -195,5 +195,42 @@ func TestABotBackchannelMadeInterruptibleIsSpokenSo(t *testing.T) {
 		if len(got) == 0 || !frames.Interruptible(got[0]) {
 			t.Errorf("aggregated = %v, want interruptible text", got)
 		}
+	})
+}
+
+// A sentence that arrives already aggregated, with the text the LLM wrote in
+// its raw text, is recorded as written by a service that pushes its own text
+// frames, as it is by one reporting word timings.
+func TestAnIncomingSentenceIsRecordedWithItsRawText(t *testing.T) {
+	feed := func() []frames.Frame {
+		sentence := frames.NewAggregatedTextFrame("4111 1111", frames.TextTypeSentence)
+		sentence.RawText = "<card>4111 1111</card>"
+		return []frames.Frame{frames.NewLLMFullResponseStartFrame(), sentence, frames.NewLLMFullResponseEndFrame()}
+	}
+	const written = "<card>4111 1111</card>"
+
+	t.Run("text frame", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var raws []string
+			for _, f := range runFrames(t, feed(), newTestTTS("RawTTS", &longSynth{})) {
+				if tf, ok := f.(*frames.TTSTextFrame); ok {
+					raws = append(raws, tf.RawText)
+				}
+			}
+			if len(raws) != 1 || raws[0] != written {
+				t.Errorf("TTSTextFrame raw texts = %q, want [%q]", raws, written)
+			}
+		})
+	})
+	t.Run("context", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			convo := frames.NewLLMContext("")
+			pair := aggregators.New(convo)
+			runFrames(t, feed(), newTestTTS("RawTTS", &longSynth{}), pair.Assistant())
+			msgs := convo.Messages()
+			if len(msgs) == 0 || msgs[len(msgs)-1].Text != written {
+				t.Errorf("messages = %+v, want the sentence as written", msgs)
+			}
+		})
 	})
 }
