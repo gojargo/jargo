@@ -25,8 +25,6 @@ func newSegmentBuffer(preSpeech time.Duration, maxDuration *time.Duration) *audi
 
 func join(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
 
-func ptr(d time.Duration) *time.Duration { return &d }
-
 func TestASegmentStartsWithTheLastPreSpeechBeforeIt(t *testing.T) {
 	b := newSegmentBuffer(time.Second, nil)
 
@@ -56,7 +54,7 @@ func TestStoppingEmptiesTheBufferForTheNextSegment(t *testing.T) {
 }
 
 func TestASegmentKeepsItsLastMax(t *testing.T) {
-	b := newSegmentBuffer(time.Second, ptr(2*time.Second))
+	b := newSegmentBuffer(time.Second, new(2*time.Second))
 
 	b.Append(seconds(1, 1))
 	b.Start()
@@ -76,7 +74,7 @@ func TestASegmentCapsPreSpeechAudioWithoutNewAudio(t *testing.T) {
 		{400 * time.Millisecond, seconds(2, 0.4)},
 		{1500 * time.Millisecond, join(seconds(1, 0.5), seconds(2, 0.5))},
 	} {
-		b := newSegmentBuffer(time.Second, ptr(c.max))
+		b := newSegmentBuffer(time.Second, new(c.max))
 		b.Append(seconds(1, 0.5))
 		b.Append(seconds(2, 0.5))
 		b.Start()
