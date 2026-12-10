@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-10
+
 ### Added
 
 - **`tts.TextAggregationMode`** and **`tts.WithTextAggregationMode`**: the TTS
@@ -11404,7 +11406,8 @@ framework for Go, ported from [Pipecat](https://github.com/pipecat-ai/pipecat).
   tracing) and `twiliobot` bots, plus `examples/voice/<provider>` — one small
   bot per provider, each wiring its STT/LLM/TTS explicitly in Go.
 
-[Unreleased]: https://github.com/gojargo/jargo/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/gojargo/jargo/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/gojargo/jargo/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/gojargo/jargo/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/gojargo/jargo/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/gojargo/jargo/compare/v1.4.0...v1.5.0
