@@ -55,9 +55,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Pocket TTS, Rime, xAI and Zoom stream their audio through it. Pocket TTS
   frames no longer split a sample, and every provider reads chunks of the
   service's chunk size.
+- **`stt.TranscriptionRuns`** splits a final result into one result per
+  speaker run, with **`stt.Result.MoreRuns`** set on every run but the last.
+  The runs share one timestamp, and only the last can end the turn or take a
+  pending finalize. AssemblyAI, AWS Transcribe, NVIDIA, Smallest, Soniox and
+  xAI build their runs with it.
+- The Deepgram streaming service splits a final result by speaker when
+  `Diarize` is on, and labels its transcripts with the language Deepgram
+  detected.
 
 ### Changed
 
+- A streaming STT service whose speaker runs answer a finalize marks the last
+  run finalized, not the first.
+- The Smallest and AWS Transcribe services no longer finalize every final
+  transcript: neither confirms a finalize, so the pipeline's turn detection
+  decides where the turn ends.
 - The language an STT service is built with is converted to the provider's own
   code, as one given in a settings update is.
 - **Breaking:** the provider config field `TextAggregation frames.TextType` is

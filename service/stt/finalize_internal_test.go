@@ -323,3 +323,58 @@ func TestInterimResultDoesNotConfirmTheFinalize(t *testing.T) {
 		}
 	})
 }
+
+// A finalized transcript ends the turn, so earlier runs must not be finalized.
+func TestPushTranscriptionRunsFinalizesOnlyTheLastRun(t *testing.T) {
+	t.Parallel()
+	for _, confirmed := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			s := NewStream("FinalizingSTT", &confirmingConnector{stream: &confirmingStream{}}, 16000)
+			s.userID = "session-user"
+			pushed := pushedFrames(s)
+			if confirmed {
+				s.finalizeRequested = true
+				s.confirmFinalize()
+			}
+
+			runs := []SpeakerRun{{Speaker: "0", Text: "Hi."}, {Speaker: "1", Text: "Hello."}}
+			for _, r := range TranscriptionRuns(runs, Result{Final: true, EndOfTurn: !confirmed}) {
+				s.emit(context.Background(), r)
+			}
+
+			got := pushed()
+			if len(got) != 2 {
+				t.Fatalf("confirmed=%v: pushed %v, want one transcript per run", confirmed, got)
+			}
+			want := []struct {
+				speaker frames.TranscriptionSpeaker
+				text    string
+				final   bool
+			}{
+				{frames.TranscriptionSpeaker{Label: "0", Number: 1}, "Hi.", false},
+				{frames.TranscriptionSpeaker{Label: "1", Number: 2}, "Hello.", true},
+			}
+			var timestamp string
+			for i, f := range got {
+				tf, ok := f.(*frames.TranscriptionFrame)
+				if !ok {
+					t.Fatalf("confirmed=%v: pushed %v, want transcripts", confirmed, f)
+				}
+				if tf.Speaker == nil || *tf.Speaker != want[i].speaker || tf.Text != want[i].text ||
+					tf.Finalized != want[i].final {
+					t.Errorf("confirmed=%v: run %d = (%v, %q, %v), want (%v, %q, %v)", confirmed, i,
+						tf.Speaker, tf.Text, tf.Finalized, want[i].speaker, want[i].text, want[i].final)
+				}
+				if tf.UserID != "session-user" {
+					t.Errorf("confirmed=%v: run %d user = %q, want session-user", confirmed, i, tf.UserID)
+				}
+				if i == 0 {
+					timestamp = tf.Timestamp
+				} else if tf.Timestamp != timestamp {
+					t.Errorf("confirmed=%v: run %d timestamp = %q, want the first run's %q",
+						confirmed, i, tf.Timestamp, timestamp)
+				}
+			}
+		})
+	}
+}

@@ -438,7 +438,7 @@ func TestTurnSpeakers(t *testing.T) {
 	res = recvTurn(t, s, got, final("Hello there. Hi!", "A",
 		word("Hello", "A"), word("there.", "A"), word("Hi!", "B")))
 	want := []stt.Result{
-		{Text: "Hello there.", Final: true, Speaker: "A", Language: "en"},
+		{Text: "Hello there.", Final: true, Speaker: "A", Language: "en", MoreRuns: true},
 		{Text: "Hi!", Final: true, EndOfTurn: true, Speaker: "B", Language: "en", Speech: stt.SpeechStopped},
 	}
 	for i := range res {

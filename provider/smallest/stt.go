@@ -461,17 +461,9 @@ func (s *sttStream) finalResults(text string, m sttMessage) []stt.Result {
 		}
 		runs = stt.SpeakerRuns(text, words)
 	}
-	if len(runs) == 0 {
-		return []stt.Result{{Text: text, Final: true, EndOfTurn: true, Language: m.Language}}
-	}
-	res := make([]stt.Result, 0, len(runs))
-	for i, run := range runs {
-		label, _ := run.Speaker.(string)
-		res = append(res, stt.Result{
-			Text: run.Text, Final: true, EndOfTurn: i == len(runs)-1, Language: m.Language, Speaker: label,
-		})
-	}
-	return res
+	// Pulse never confirms a finalize, so its transcripts close no utterance:
+	// the pipeline's turn detection decides where the turn ends.
+	return stt.TranscriptionRuns(runs, stt.Result{Text: text, Final: true, Language: m.Language})
 }
 
 // speakerLabel is a speaker as Smallest numbers it, as a label, or nil for

@@ -125,7 +125,7 @@ func TestSTTDiarizedUtteranceFinalEmitsOneResultPerSpeakerRun(t *testing.T) {
 	}
 
 	want := []stt.Result{
-		{Text: "Hi there.", Final: true, Language: "en", Speaker: "0"},
+		{Text: "Hi there.", Final: true, Language: "en", Speaker: "0", MoreRuns: true},
 		{Text: "Hello.", Final: true, EndOfTurn: true, Language: "en", Speaker: "1"},
 	}
 	if !slices.Equal(got, want) {

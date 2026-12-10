@@ -696,20 +696,8 @@ func (s *stream) flush(results []stt.Result) []stt.Result {
 			slog.Debug("soniox stt: could not split the result by speaker, emitting it unsplit")
 		}
 	}
-	if len(runs) == 0 {
-		return append(results, stt.Result{Text: text, Final: true, EndOfTurn: true, Language: lang, Raw: raw})
-	}
-	for i, r := range runs {
-		results = append(results, stt.Result{
-			Text:      r.Text,
-			Final:     true,
-			EndOfTurn: i == len(runs)-1,
-			Language:  lang,
-			Speaker:   fmt.Sprint(r.Speaker),
-			Raw:       raw,
-		})
-	}
-	return results
+	return append(results, stt.TranscriptionRuns(runs,
+		stt.Result{Text: text, Final: true, EndOfTurn: true, Language: lang, Raw: raw})...)
 }
 
 // speakerWords is each token with Soniox's speaker label for it, nil where it

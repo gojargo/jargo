@@ -324,19 +324,9 @@ func (s *stream) results(segments []types.Result) []stt.Result {
 			slog.Debug("transcribe: could not split the result by speaker, emitting it unsplit")
 		}
 	}
-	if len(runs) == 0 {
-		return []stt.Result{{Text: text, Final: final, EndOfTurn: final, Language: lang, Raw: r}}
-	}
-	// Only the last run ends the segment: the turn must not close before
-	// every run has arrived.
-	results := make([]stt.Result, 0, len(runs))
-	for i, run := range runs {
-		label, _ := run.Speaker.(string)
-		results = append(results, stt.Result{
-			Text: run.Text, Final: true, EndOfTurn: i == len(runs)-1, Language: lang, Raw: r, Speaker: label,
-		})
-	}
-	return results
+	// Transcribe never confirms a finalize, so its transcripts close no
+	// utterance: the pipeline's turn detection decides where the turn ends.
+	return stt.TranscriptionRuns(runs, stt.Result{Text: text, Final: final, Language: lang, Raw: r})
 }
 
 // speakerWords are an alternative's spoken words with the speaker of each.

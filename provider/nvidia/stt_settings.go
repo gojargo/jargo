@@ -2,7 +2,6 @@ package nvidia
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 
 	"github.com/gojargo/jargo/language"
@@ -212,13 +211,7 @@ func finalResults(text, lang string, words []stt.SpeakerWord) []stt.Result {
 		slog.Debug("nvidia stt: could not split the result by speaker, emitting it unsplit")
 		return whole
 	}
-	out := make([]stt.Result, 0, len(runs))
-	for i, r := range runs {
-		out = append(out, stt.Result{
-			Text: r.Text, Final: true, EndOfTurn: i == len(runs)-1, Language: lang, Speaker: fmt.Sprint(r.Speaker),
-		})
-	}
-	return out
+	return stt.TranscriptionRuns(runs, whole[0])
 }
 
 // newSTTSettings is the starting state of the streaming service, taken from

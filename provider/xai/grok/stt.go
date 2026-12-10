@@ -456,14 +456,7 @@ func (s *sttStream) final(m *sttMessage, raw map[string]any) []stt.Result {
 		slog.Debug("xai stt: could not split the result by speaker, emitting it unsplit")
 		return whole
 	}
-	results := make([]stt.Result, 0, len(runs))
-	for i, r := range runs {
-		results = append(results, stt.Result{
-			Text: r.Text, Final: true, EndOfTurn: i == len(runs)-1, Language: s.lang, Speaker: fmt.Sprint(r.Speaker),
-			Raw: raw,
-		})
-	}
-	return results
+	return stt.TranscriptionRuns(runs, whole[0])
 }
 
 // Close tells xAI the audio is complete, then tears the session down.

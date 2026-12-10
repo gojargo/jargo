@@ -891,18 +891,17 @@ func (s *stream) turnResults(m turnMessage, data []byte) []stt.Result {
 	if !s.finalTurn(m) {
 		return []stt.Result{{Text: m.Transcript, Language: lang, Raw: raw}}
 	}
-	res := turnRuns(m)
-	for i := range res {
-		res[i].Language, res[i].Raw = lang, raw
-	}
-	last := &res[len(res)-1]
+	whole := stt.Result{Text: m.Transcript, Final: true, Language: lang, Raw: raw, Speaker: assignedSpeaker(m.Speaker)}
 	if s.forceTurns {
 		// The pipeline decides where the turn ends: the turn closes the
 		// utterance only as the answer to a ForceEndpoint.
-		last.EndOfTurn = false
-		last.FromFinalize = m.TurnIsFormatted
+		whole.FromFinalize = m.TurnIsFormatted
 	} else {
-		last.Speech = stt.SpeechStopped
+		whole.EndOfTurn = true
+	}
+	res := stt.TranscriptionRuns(turnRuns(m), whole)
+	if !s.forceTurns {
+		res[len(res)-1].Speech = stt.SpeechStopped
 	}
 	s.endedTurns = append(s.endedTurns, res)
 	return res
@@ -954,11 +953,11 @@ func (s *stream) finalTurn(m turnMessage) bool {
 	return m.EndOfTurn && (!formatTurns || m.TurnIsFormatted)
 }
 
-// turnRuns splits a final turn into results by speaker, only the last closing
-// the turn. A word whose speaker is not assigned yet takes the turn's label.
-// Without word speakers, or when the words cannot be matched to the
-// transcript, the whole turn goes to the turn's label.
-func turnRuns(m turnMessage) []stt.Result {
+// turnRuns splits a final turn into its speaker runs. A word whose speaker is
+// not assigned yet takes the turn's label. Without word speakers, or when the
+// words cannot be matched to the transcript, it is nil and the whole turn goes
+// to the turn's label.
+func turnRuns(m turnMessage) []stt.SpeakerRun {
 	turnLabel := assignedSpeaker(m.Speaker)
 	var runs []stt.SpeakerRun
 	if slices.ContainsFunc(m.Words, func(w turnWord) bool { return w.Speaker != "" }) {
@@ -976,15 +975,7 @@ func turnRuns(m turnMessage) []stt.Result {
 		}
 		runs = stt.SpeakerRuns(m.Transcript, words)
 	}
-	if len(runs) == 0 {
-		return []stt.Result{{Text: m.Transcript, Final: true, EndOfTurn: true, Speaker: turnLabel}}
-	}
-	res := make([]stt.Result, 0, len(runs))
-	for i, run := range runs {
-		label, _ := run.Speaker.(string)
-		res = append(res, stt.Result{Text: run.Text, Final: true, EndOfTurn: i == len(runs)-1, Speaker: label})
-	}
-	return res
+	return runs
 }
 
 // assignedSpeaker is a speaker label, or "" for one not assigned yet.

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"testing"
 
 	"github.com/coder/websocket"
@@ -178,6 +179,59 @@ func TestRecvKeepsAnEmptyFinalizeAnswer(t *testing.T) {
 	}
 	if len(res) != 1 || res[0].Text != "" || !res[0].Final || !res[0].FromFinalize {
 		t.Fatalf("result = %+v, want an empty result confirming the finalize", res)
+	}
+}
+
+// With diarization on, a final result goes out as one transcript per speaker
+// run, labeled with the language Deepgram detected; only the last run can end
+// the turn.
+func TestRecvSplitsADiarizedFinalBySpeaker(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close(websocket.StatusNormalClosure, "") }()
+		data, _ := json.Marshal(map[string]any{
+			"type": msgResults, "is_final": true,
+			"channel": map[string]any{"alternatives": []map[string]any{{
+				"transcript": "Hi there. Hello.",
+				"languages":  []string{"en"},
+				"words": []map[string]any{
+					{"word": "hi", "punctuated_word": "Hi", "speaker": 0},
+					{"word": "there", "punctuated_word": "there.", "speaker": 0},
+					{"word": "hello", "punctuated_word": "Hello.", "speaker": 1},
+				},
+			}}},
+		})
+		_ = c.Write(r.Context(), websocket.MessageText, data)
+	}))
+	defer srv.Close()
+
+	conn := &connector{cfg: Config{APIKey: "k", BaseURL: srv.URL}, live: newSettings(Config{Diarize: new(true)})}
+	ctx, cancel := context.WithCancel(context.Background())
+	stream, err := conn.Connect(ctx, 16000)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer func() { cancel(); _ = stream.Close() }()
+
+	res, err := stream.Recv()
+	if err != nil {
+		t.Fatalf("Recv: %v", err)
+	}
+	type run struct {
+		speaker, text, lang string
+		moreRuns            bool
+	}
+	var got []run
+	for _, r := range res {
+		got = append(got, run{r.Speaker, r.Text, r.Language, r.MoreRuns})
+	}
+	want := []run{{"0", "Hi there.", "en", true}, {"1", "Hello.", "en", false}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("runs = %+v, want %+v", got, want)
 	}
 }
 

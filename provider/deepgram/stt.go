@@ -192,9 +192,9 @@ type BaseSTTSettings struct {
 
 	// DetectEntities enables named-entity detection.
 	DetectEntities settings.Opt[bool] `settings:"detect_entities"`
-	// Diarize labels speakers in the transcript. The segmented service emits
-	// each contiguous speaker run of a result as its own frame, with Deepgram's
-	// speaker number ("0", "1", ...) as its speaker label.
+	// Diarize labels speakers in the transcript. Each contiguous speaker run of
+	// a final result goes out as its own frame, with Deepgram's speaker number
+	// ("0", "1", ...) as its speaker label.
 	Diarize settings.Opt[bool] `settings:"diarize"`
 	// Dictation converts spoken commands (e.g. "comma") to punctuation.
 	Dictation settings.Opt[bool] `settings:"dictation"`
@@ -463,6 +463,7 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 		conn: conn, ctx: ctx, closeWait: c.closeStreamTimeout,
 		requestFinalize: c.requestFinalize,
 		tasks:           c.taskManager(),
+		diarize:         c.live.Diarize.Or(false),
 	}
 	s.keepaliveTask = s.tasks.CreateTask(ctx, "keepalive", s.keepaliveTaskHandler)
 	return s, nil
@@ -490,6 +491,9 @@ type stream struct {
 	// requestFinalize records a finalize asked for with the service; nil for a
 	// stream built outside Connect.
 	requestFinalize func()
+	// diarize is whether the session labels speakers, which splits a final
+	// result into one transcript per speaker run.
+	diarize bool
 }
 
 // dgMessage is the subset of Deepgram's live transcription result we use.
@@ -497,7 +501,9 @@ type dgMessage struct {
 	Type    string `json:"type"`
 	Channel struct {
 		Alternatives []struct {
-			Transcript string `json:"transcript"`
+			Transcript string       `json:"transcript"`
+			Languages  []string     `json:"languages"`
+			Words      []listenWord `json:"words"`
 		} `json:"alternatives"`
 	} `json:"channel"`
 	IsFinal bool `json:"is_final"`
@@ -555,11 +561,45 @@ func (s *stream) Recv() ([]stt.Result, error) {
 		}
 		var raw map[string]any
 		_ = json.Unmarshal(data, &raw)
-		return []stt.Result{{
+		alt := m.Channel.Alternatives[0]
+		var lang string
+		if len(alt.Languages) > 0 {
+			lang = alt.Languages[0]
+		}
+		r := stt.Result{
 			Text: text, Final: m.IsFinal, FromFinalize: m.FromFinalize,
-			PushFinalized: text == "" && confirms, Raw: raw,
-		}}, nil
+			PushFinalized: text == "" && confirms, Language: lang, Raw: raw,
+		}
+		if !m.IsFinal || text == "" {
+			return []stt.Result{r}, nil
+		}
+		return stt.TranscriptionRuns(s.speakerRuns(text, alt.Words), r), nil
 	}
+}
+
+// speakerRuns splits a final transcript by speaker when the session labels
+// speakers, nil when it does not or the words cannot be matched to it.
+func (s *stream) speakerRuns(text string, words []listenWord) []stt.SpeakerRun {
+	if !s.diarize {
+		return nil
+	}
+	speakerWords := make([]stt.SpeakerWord, 0, len(words))
+	for _, w := range words {
+		word := w.PunctuatedWord
+		if word == "" {
+			word = w.Word
+		}
+		var speaker any
+		if w.Speaker != nil {
+			speaker = *w.Speaker
+		}
+		speakerWords = append(speakerWords, stt.SpeakerWord{Text: word, Speaker: speaker})
+	}
+	runs := stt.SpeakerRuns(text, speakerWords)
+	if len(runs) == 0 {
+		slog.Debug("deepgram stt: could not split the result by speaker, emitting it unsplit")
+	}
+	return runs
 }
 
 // Finalize asks Deepgram to transcribe what it is holding rather than wait on
