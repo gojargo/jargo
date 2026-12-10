@@ -136,6 +136,14 @@ type FramePushHandler interface {
 	OnPushFrame(ctx context.Context, f frames.Frame, dir processor.Direction)
 }
 
+// InterruptionHandler is an optional interface a Synthesizer implements to act
+// on every interruption, such as stopping a synthesis still running. The
+// service calls OnInterruption once it has handled the interruption itself,
+// whether or not a context was open.
+type InterruptionHandler interface {
+	OnInterruption(ctx context.Context)
+}
+
 // AudioContextInterrupter is an optional interface a Synthesizer implements when
 // it has cleanup to do for a context an interruption cut short, such as telling
 // the provider to stop generating into it.

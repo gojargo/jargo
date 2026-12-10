@@ -511,10 +511,11 @@ func (s *realtimeSynthesizer) OnPushFrame(_ context.Context, f frames.Frame, _ p
 	}
 }
 
-// OnAudioContextInterrupted stops the synthesis in progress, so no more of its
-// words are reported, and drops what it had already queued, implementing
-// tts.AudioContextInterrupter.
-func (s *realtimeSynthesizer) OnAudioContextInterrupted(ctx context.Context, _ string) {
+// OnInterruption stops the synthesis in progress, so no more of its words are
+// reported, and drops what it had already queued, implementing
+// tts.InterruptionHandler.
+func (s *realtimeSynthesizer) OnInterruption(ctx context.Context) {
+	s.base.StopAllMetrics(ctx)
 	if err := s.speech.stopSpeaking(context.WithoutCancel(ctx)); err != nil {
 		s.base.PushError(ctx, fmt.Sprintf("Unknown error occurred: %v", err), err)
 	}
@@ -621,7 +622,7 @@ var (
 	_ tts.Starter                   = (*realtimeSynthesizer)(nil)
 	_ tts.Closer                    = (*realtimeSynthesizer)(nil)
 	_ tts.FramePushHandler          = (*realtimeSynthesizer)(nil)
-	_ tts.AudioContextInterrupter   = (*realtimeSynthesizer)(nil)
+	_ tts.InterruptionHandler       = (*realtimeSynthesizer)(nil)
 	_ tts.Describer                 = (*realtimeSynthesizer)(nil)
 	_ tts.ExpressionAdapterProvider = (*realtimeSynthesizer)(nil)
 	_ tts.IOAwaiter                 = (*realtimeSynthesizer)(nil)

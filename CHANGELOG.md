@@ -33,6 +33,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a provider that opens its own audio context in `RunTTS`.
 - **`tts.FramePushHandler`**: a provider is told of every frame its service
   pushes, once pushed.
+- **`tts.InterruptionHandler`**: a provider is told of every interruption,
+  once its service has handled it. The Azure realtime service stops its
+  synthesis and its metrics there, on every interruption, rather than once per
+  open context.
 - The Inworld HTTP service times its words: it asks for word timestamps
   (`Config.TimestampTransportStrategy`, `"ASYNC"` by default) and reports the
   spoken text from them. `Config.Streaming` set to false uses the endpoint

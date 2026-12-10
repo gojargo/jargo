@@ -1295,6 +1295,9 @@ func (b *Base) handleInterruption(ctx context.Context) {
 	// own, so frames held for them are released here.
 	b.holdFramesWhileAudioContextsOpen()
 	b.releaseFramesIfAudioContextsEnded()
+	if h, ok := b.syn.(InterruptionHandler); ok {
+		b.callProvider(func() { h.OnInterruption(ctx) })
+	}
 }
 
 // handleSpeak speaks fixed text immediately, bypassing sentence aggregation.

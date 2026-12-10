@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -238,6 +239,33 @@ func TestAProviderIsToldOfEveryFramePushed(t *testing.T) {
 		want := []string{"*frames.TTSStartedFrame", "*frames.TTSStoppedFrame", "*frames.InterruptionFrame"}
 		if !slices.Equal(order, want) {
 			t.Errorf("told of %v, want %v: %s", order, want, frameNames(syn.pushed))
+		}
+	})
+}
+
+// interruptionCountingSynth counts the interruptions it is told of.
+type interruptionCountingSynth struct {
+	pushRecordingSynth
+	interruptions atomic.Int32
+}
+
+func (s *interruptionCountingSynth) OnInterruption(context.Context) { s.interruptions.Add(1) }
+
+// The provider is told of every interruption once, whether or not a context
+// was open.
+func TestAProviderIsToldOfEveryInterruption(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		syn := &interruptionCountingSynth{}
+		runBase(t, newTestBase("InterruptionTTS", syn),
+			frames.NewInterruptionFrame(),
+			sleepFor(50*time.Millisecond),
+			frames.NewTTSSpeakFrame("Hello there."),
+			sleepFor(100*time.Millisecond),
+			frames.NewInterruptionFrame(),
+			sleepFor(50*time.Millisecond),
+		)
+		if n := syn.interruptions.Load(); n != 2 {
+			t.Errorf("told of %d interruptions, want 2", n)
 		}
 	})
 }
