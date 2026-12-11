@@ -68,6 +68,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A TTS span covers the synthesis: it ends when the provider appends its
+  `TTSStoppedFrame` or removes the context, with the context playing out as
+  the fallback, rather than always once its audio has played. Its text and
+  `metrics.character_count` are recorded before the provider runs, so a
+  synthesis cut off keeps the sentence it was given, and `metrics.ttfb` is
+  recorded the moment it is measured, so an interrupted span keeps it.
 - An STT span whose wait for the closing transcript timed out closes at the
   last transcript without being marked `stt.incomplete`: its wait was
   measured. When the user turn ends with that wait still running, the wait is
