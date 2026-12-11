@@ -683,3 +683,77 @@ func TestTurnHeldTwiceReportsBothWaits(t *testing.T) {
 		}
 	}
 }
+
+// TestAnInterruptionDiscardsTheCycle covers frames from a canceled cycle: they
+// do not reach the next one.
+func TestAnInterruptionDiscardsTheCycle(t *testing.T) {
+	d := newCycleDriver(t, nil)
+
+	d.push(frames.NewVADUserStoppedSpeakingFrame(0.02, d.now()), "VAD#0")
+	d.push(frames.NewTranscriptionFrame("wait", "u", ""), "STT#0")
+	d.push(frames.NewLLMFullResponseStartFrame(), "LLM#0")
+	d.wait(300 * time.Millisecond)
+	d.push(frames.NewInterruptionFrame(), "source")
+
+	d.silenceAt = d.now().Add(-20 * time.Millisecond)
+	d.push(frames.NewVADUserStoppedSpeakingFrame(0.02, d.now()), "VAD#0")
+	d.push(frames.NewTranscriptionFrame("go", "u", ""), "STT#0")
+	d.push(frames.NewLLMFullResponseStartFrame(), "LLM#0")
+	d.wait(20 * time.Millisecond)
+	d.push(d.ttfb("LLM#0", 20*time.Millisecond), "source")
+	d.push(frames.NewLLMTextFrame("Hi."), "LLM#0")
+	d.wait(20 * time.Millisecond)
+	d.push(frames.NewTTSAudioRawFrame(nil, 24000, 1), "TTS#0")
+	d.push(frames.NewBotStartedSpeakingFrame(), "Transport#0")
+	d.spokeAt = d.now()
+
+	b := d.last()
+	var total time.Duration
+	for _, c := range b.Contributions {
+		total += c.Duration
+	}
+	if want := d.spokeAt.Sub(d.silenceAt); total != want {
+		t.Errorf("contributions sum to %s, want the measured %s", total, want)
+	}
+	// The abandoned inference is not in the timeline it preceded.
+	inferences := 0
+	for _, c := range b.Contributions {
+		if c.Label == "LLM inference" {
+			inferences++
+		}
+	}
+	if inferences != 1 {
+		t.Errorf("LLM inference contributions = %d, want 1: %v", inferences, labels(b))
+	}
+}
+
+// TestOneCycleDoesNotReachTheNext covers back to back turns: each is measured
+// independently.
+func TestOneCycleDoesNotReachTheNext(t *testing.T) {
+	d := newCycleDriver(t, nil)
+
+	held := aTurn()
+	held.hold = true
+	held.holdFor = time.Second
+	first := d.completeTurn(held)
+	var firstTotal time.Duration
+	for _, c := range first.Contributions {
+		firstTotal += c.Duration
+	}
+
+	second := d.completeTurn(aTurn())
+	var secondTotal time.Duration
+	for _, c := range second.Contributions {
+		secondTotal += c.Duration
+	}
+
+	if want := d.spokeAt.Sub(d.silenceAt); secondTotal != want {
+		t.Errorf("second cycle sums to %s, want the measured %s", secondTotal, want)
+	}
+	if secondTotal >= firstTotal {
+		t.Errorf("second cycle = %s, want less than the held first one (%s)", secondTotal, firstTotal)
+	}
+	if hasLabel(second, "waiting for user") {
+		t.Errorf("the second cycle carries the first one's hold: %v", labels(second))
+	}
+}
