@@ -3,10 +3,12 @@ package observers_test
 import (
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/observers"
+	"github.com/gojargo/jargo/pipeline/pipelinetest"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/telemetry/tracing"
 	"go.opentelemetry.io/otel"
@@ -394,4 +396,47 @@ func TestTurnTraceOpensTheConversationOnlyOnTheFirstTurn(t *testing.T) {
 		t.Error("the first turn did not open the conversation")
 	}
 	o.EndConversation()
+}
+
+// TestTurnTraceInterruptedTurnMarked covers a turn the user cut into, through
+// a running pipeline: its span is marked interrupted.
+func TestTurnTraceInterruptedTurnMarked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rec := recordSpans(t)
+		turnTracker := observers.NewTurnTracking(observers.TurnTrackingConfig{TurnEndTimeout: new(200 * time.Millisecond)})
+		latencyTracker := observers.NewUserBotLatency(observers.LatencyConfig{})
+		traceObserver := observers.NewTurnTrace(turnTracker, latencyTracker,
+			observers.TurnTraceConfig{Tracing: tracing.NewContext()})
+
+		pipelinetest.RunTest(t, processor.NewIdentityFilter(""), pipelinetest.Options{
+			FramesToSend: []frames.Frame{
+				frames.NewUserStartedSpeakingFrame(),
+				frames.NewUserStoppedSpeakingFrame(),
+				frames.NewBotStartedSpeakingFrame(),
+				// User interrupts
+				frames.NewUserStartedSpeakingFrame(),
+				pipelinetest.NewSleepFrame(400 * time.Millisecond),
+			},
+			ExpectedDownFrames: []frames.Frame{
+				&frames.UserStartedSpeakingFrame{},
+				&frames.UserStoppedSpeakingFrame{},
+				&frames.BotStartedSpeakingFrame{},
+				&frames.UserStartedSpeakingFrame{},
+			},
+			Observers: []processor.Observer{turnTracker, latencyTracker, traceObserver},
+		})
+
+		// End the conversation to flush the remaining spans.
+		traceObserver.EndConversation()
+
+		var interrupted int
+		for _, s := range rec.Ended() {
+			if v, ok := attrOf(s, "turn.was_interrupted"); s.Name() == "turn" && ok && v.AsBool() {
+				interrupted++
+			}
+		}
+		if interrupted < 1 {
+			t.Errorf("interrupted turn spans = %d, want at least one (spans: %v)", interrupted, spanNames(rec))
+		}
+	})
 }
