@@ -68,6 +68,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- An STT span whose wait for the closing transcript timed out closes at the
+  last transcript without being marked `stt.incomplete`: its wait was
+  measured. When the user turn ends with that wait still running, the wait is
+  stopped at the last transcript first, so the span records `metrics.ttfb` and
+  closes there; only a span still open after that is marked incomplete. The
+  segmented service now closes its span at the end of the user turn too.
 - The tools an LLM span and the OpenAI Realtime setup span record include the
   built-in tools (asynchronous tool cancellation, for one), as the request
   carries them. The new `adapter.FromStandardTools` merges them before

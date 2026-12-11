@@ -30,12 +30,13 @@ const DefaultTTFBTimeout = 2 * time.Second
 // when there was none: a service that did not answer has no latency to give.
 type ttfbTracker struct {
 	svc *processor.Base
-	// onGiveUp is told when the deadline passed without the transcript the wait
-	// was for, and the moment the wait was measured to. It is how the segment
-	// being traced learns when to close: nothing else will close it. A wait that
-	// ends on the closing transcript, or on the service's confirmation that
-	// nothing more is coming, leaves the segment to what closes it.
-	onGiveUp func(end time.Time)
+	// onStoppedAt is told when the measurement was stopped at the moment the
+	// last transcript arrived rather than now: the deadline passed without the
+	// transcript the wait was for, or the user turn ended with the wait still
+	// running. The segment being traced closes there. A wait that ends on the
+	// closing transcript, or on the service's confirmation that nothing more is
+	// coming, leaves the segment to what closes it.
+	onStoppedAt func(end time.Time)
 
 	mu      sync.Mutex
 	timeout time.Duration
@@ -172,8 +173,29 @@ func (t *ttfbTracker) ttfbTimeoutHandler(ctx context.Context, timeout time.Durat
 	// A transcript that predates the end of speech belongs to an earlier
 	// segment the service finalized on its own endpointing; the metrics
 	// collector refuses it rather than report the negative interval.
-	t.svc.StopTTFBMetrics(ctx, last)
-	if t.onGiveUp != nil {
-		t.onGiveUp(last)
+	t.stopAt(ctx, last)
+}
+
+// measuring reports whether a measurement is running.
+func (t *ttfbTracker) measuring() bool {
+	c, ok := t.svc.Metrics().(interface{ TTFBStarted() bool })
+	return ok && c.TTFBStarted()
+}
+
+// forceStop ends a measurement still running at the end of the user turn,
+// measured to the last transcript that arrived, or to now when none did.
+func (t *ttfbTracker) forceStop(ctx context.Context) {
+	t.mu.Lock()
+	last := t.lastTranscript
+	t.mu.Unlock()
+	t.stopAt(ctx, last)
+}
+
+// stopAt ends the measurement at end, or now when end is zero, and tells
+// onStoppedAt when it was given a moment of its own to end at.
+func (t *ttfbTracker) stopAt(ctx context.Context, end time.Time) {
+	t.svc.StopTTFBMetrics(ctx, end)
+	if !end.IsZero() && t.onStoppedAt != nil {
+		t.onStoppedAt(end)
 	}
 }

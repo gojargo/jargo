@@ -137,6 +137,13 @@ func (m *FrameProcessorMetrics) TTFB() (time.Duration, bool) {
 	return 0, false
 }
 
+// TTFBStarted reports whether a time-to-first-byte measurement is running.
+func (m *FrameProcessorMetrics) TTFBStarted() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return !m.startTTFB.IsZero()
+}
+
 // SetCoreMetricsData sets the processor and model every measurement is
 // attributed to.
 func (m *FrameProcessorMetrics) SetCoreMetricsData(data frames.BaseMetricsData) {
