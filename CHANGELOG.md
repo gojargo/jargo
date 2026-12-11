@@ -40,6 +40,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     `LatencyMeasured` are gone.
 - `ServiceMetrics` reads the clock for each record it builds, not once per
   frame.
+- **Breaking:** a cancelled function call is reported as
+  `"function_call_cancelled"`, not `"function_call_canceled"`, and its kind is
+  `observers.FunctionCallCancelled` (was `FunctionCallCanceled`).
 - **The ONNX Runtime comes from Microsoft's GitHub release again.** The
   repository is back, and the release archives hold the same
   `libonnxruntime.so` as the NuGet package. `make deps-onnx` and the runtime

@@ -258,7 +258,7 @@ func TestDeadlineAndInterruptionSettleACallDifferently(t *testing.T) {
 	if got, want := r.at(t, 1).Kind, observers.FunctionCallTimedOut; got != want {
 		t.Errorf("kind = %s, want %s", got, want)
 	}
-	if got, want := r.at(t, 3).Kind, observers.FunctionCallCanceled; got != want {
+	if got, want := r.at(t, 3).Kind, observers.FunctionCallCancelled; got != want {
 		t.Errorf("kind = %s, want %s", got, want)
 	}
 }
@@ -367,5 +367,22 @@ func TestFramesFromElsewhereAreIgnored(t *testing.T) {
 
 	if got := r.all(); len(got) != 0 {
 		t.Errorf("events = %v, want none", got)
+	}
+}
+
+// TestFunctionCallEventKindsAreNamedAsTheyTravel pins the value of each kind,
+// which is what a consumer reading the serialized events matches on.
+func TestFunctionCallEventKindsAreNamedAsTheyTravel(t *testing.T) {
+	for kind, want := range map[observers.FunctionCallEventKind]string{
+		observers.FunctionCallStarted:    "function_call_started",
+		observers.FunctionCallInProgress: "function_call_in_progress",
+		observers.FunctionCallCompleted:  "function_call_completed",
+		observers.FunctionCallFailed:     "function_call_failed",
+		observers.FunctionCallTimedOut:   "function_call_timed_out",
+		observers.FunctionCallCancelled:  "function_call_cancelled",
+	} {
+		if string(kind) != want {
+			t.Errorf("kind = %q, want %q", kind, want)
+		}
 	}
 }

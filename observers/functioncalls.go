@@ -30,7 +30,7 @@ const (
 	FunctionCallCompleted  FunctionCallEventKind = "function_call_completed"
 	FunctionCallFailed     FunctionCallEventKind = "function_call_failed"
 	FunctionCallTimedOut   FunctionCallEventKind = "function_call_timed_out"
-	FunctionCallCanceled   FunctionCallEventKind = "function_call_canceled"
+	FunctionCallCancelled  FunctionCallEventKind = "function_call_cancelled"
 )
 
 // FunctionCallEvent is one moment in the life of a function call.
@@ -244,7 +244,7 @@ func (o *FunctionCalls) eventsFor(f frames.Frame) []FunctionCallEvent {
 	case *frames.FunctionCallCancelFrame:
 		// Inference is asked for by the deadline that settled the call, and by
 		// nothing else that cancels one.
-		kind := FunctionCallCanceled
+		kind := FunctionCallCancelled
 		if f.RunLLM {
 			kind = FunctionCallTimedOut
 		}
