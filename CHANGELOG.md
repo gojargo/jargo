@@ -40,6 +40,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     `LatencyMeasured` are gone.
 - `ServiceMetrics` reads the clock for each record it builds, not once per
   frame.
+- The observers' records (`FunctionCallEvent`, `SpeechEvent`, `ErrorEvent`,
+  `ServiceLatencyRecord`, `ServiceUsageRecord`) serialize to JSON as their
+  upstream models do: snake_case keys, times as Unix timestamps in seconds,
+  durations in seconds, and null for what a record leaves unset.
 - **Breaking:** a cancelled function call is reported as
   `"function_call_cancelled"`, not `"function_call_canceled"`, and its kind is
   `observers.FunctionCallCancelled` (was `FunctionCallCanceled`).
