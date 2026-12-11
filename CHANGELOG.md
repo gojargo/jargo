@@ -44,6 +44,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `ServiceLatencyRecord`, `ServiceUsageRecord`) serialize to JSON as their
   upstream models do: snake_case keys, times as Unix timestamps in seconds,
   durations in seconds, and null for what a record leaves unset.
+- The latency contributions name the endpointing and text aggregation settings
+  `config: VAD stop_secs` and `config: text_aggregation_mode` (were
+  `config: VAD StopSecs` and `config: text aggregator`).
 - **Breaking:** a cancelled function call is reported as
   `"function_call_cancelled"`, not `"function_call_canceled"`, and its kind is
   `observers.FunctionCallCancelled` (was `FunctionCallCanceled`).

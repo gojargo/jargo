@@ -285,7 +285,7 @@ func TestCompleteTurnNamesEachStage(t *testing.T) {
 	}
 
 	endpointing := b.Contributions[0]
-	if endpointing.Owner != "config: VAD StopSecs" {
+	if endpointing.Owner != "config: VAD stop_secs" {
 		t.Errorf("endpointing owner = %q, want the VAD setting", endpointing.Owner)
 	}
 	if endpointing.OwnerKind != observers.OwnerSetting {
@@ -364,7 +364,7 @@ func TestTurnContributionLinesOrderAndTotal(t *testing.T) {
 		Contributions: []observers.LatencyContribution{
 			{
 				Key: "endpointing_wait", Label: "endpointing wait",
-				Owner: "config: VAD StopSecs", OwnerKind: observers.OwnerSetting,
+				Owner: "config: VAD stop_secs", OwnerKind: observers.OwnerSetting,
 				Duration: 200 * time.Millisecond,
 			},
 			{
@@ -462,7 +462,7 @@ func TestSentenceAggregationListedOnlyWhenItWaits(t *testing.T) {
 	if !near(aggregation.Duration, 50*time.Millisecond, 10*time.Millisecond) {
 		t.Errorf("sentence aggregation = %s, want about 50ms", aggregation.Duration)
 	}
-	if aggregation.Owner != "config: text aggregator" {
+	if aggregation.Owner != "config: text_aggregation_mode" {
 		t.Errorf("owner = %q, want the text aggregator setting", aggregation.Owner)
 	}
 	synthesis := labeled(t, b, "speech synthesis")
