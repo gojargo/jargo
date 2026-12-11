@@ -2,12 +2,17 @@ package observers_test
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/observers"
+	"github.com/gojargo/jargo/pipeline/pipelinetest"
 	"github.com/gojargo/jargo/processor"
 )
 
@@ -303,4 +308,105 @@ func TestTurnTrackingZeroTimeoutEndsTheTurnWhenTheBotStops(t *testing.T) {
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("the turn did not end at once: zero waited for the default timeout")
 	}
+}
+
+// turnEvents records the turn events an observer raises as upstream's tests
+// write them.
+func turnEvents(o *observers.TurnTracking) *[]string {
+	var events []string
+	event.On(&o.Registry, observers.EventTurnStarted, func(_ context.Context, turn int) {
+		events = append(events, fmt.Sprintf("Turn %d started", turn))
+	})
+	o.Add(observers.EventTurnEnded, func(_ context.Context, _ any, args ...any) {
+		turn, _ := args[0].(int)
+		interrupted, _ := args[2].(bool)
+		events = append(events, fmt.Sprintf("Turn %d ended (interrupted: %v)", turn, interrupted))
+	})
+	return &events
+}
+
+// TestTurnTrackingNormalConversationFlow covers two complete turns, the second
+// starting while the first waits out its turn-end timeout: the user speaking
+// inside that window ends the first turn, uninterrupted, and starts the next.
+func TestTurnTrackingNormalConversationFlow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := observers.NewTurnTracking(observers.TurnTrackingConfig{TurnEndTimeout: new(200 * time.Millisecond)})
+		events := turnEvents(o)
+
+		pipelinetest.RunTest(t, processor.NewIdentityFilter(""), pipelinetest.Options{
+			FramesToSend: []frames.Frame{
+				// Turn 1
+				frames.NewUserStartedSpeakingFrame(),
+				frames.NewUserStoppedSpeakingFrame(),
+				frames.NewBotStartedSpeakingFrame(),
+				frames.NewBotStoppedSpeakingFrame(),
+				pipelinetest.NewSleepFrame(50 * time.Millisecond), // < the turn-end timeout
+				// Turn 2
+				frames.NewUserStartedSpeakingFrame(), // New turn starts
+				frames.NewUserStoppedSpeakingFrame(),
+				frames.NewBotStartedSpeakingFrame(),
+				frames.NewBotStoppedSpeakingFrame(),
+				pipelinetest.NewSleepFrame(400 * time.Millisecond), // > the turn-end timeout
+			},
+			ExpectedDownFrames: []frames.Frame{
+				&frames.UserStartedSpeakingFrame{},
+				&frames.UserStoppedSpeakingFrame{},
+				&frames.BotStartedSpeakingFrame{},
+				&frames.BotStoppedSpeakingFrame{},
+				&frames.UserStartedSpeakingFrame{},
+				&frames.UserStoppedSpeakingFrame{},
+				&frames.BotStartedSpeakingFrame{},
+				&frames.BotStoppedSpeakingFrame{},
+			},
+			Observers: []processor.Observer{o},
+		})
+
+		want := []string{
+			"Turn 1 started",
+			"Turn 1 ended (interrupted: false)",
+			"Turn 2 started",
+			"Turn 2 ended (interrupted: false)",
+		}
+		if !slices.Equal(*events, want) {
+			t.Errorf("events = %q, want %q", *events, want)
+		}
+	})
+}
+
+// TestTurnTrackingEndFrameWithNoActiveTurn covers an EndFrame arriving after
+// the turn has already ended on its timeout: it ends nothing more.
+func TestTurnTrackingEndFrameWithNoActiveTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := observers.NewTurnTracking(observers.TurnTrackingConfig{TurnEndTimeout: new(200 * time.Millisecond)})
+		events := turnEvents(o)
+
+		pipelinetest.RunTest(t, processor.NewIdentityFilter(""), pipelinetest.Options{
+			FramesToSend: []frames.Frame{
+				// Complete a turn normally
+				frames.NewUserStartedSpeakingFrame(),
+				frames.NewUserStoppedSpeakingFrame(),
+				frames.NewBotStartedSpeakingFrame(),
+				frames.NewBotStoppedSpeakingFrame(),
+				pipelinetest.NewSleepFrame(400 * time.Millisecond), // Let turn end naturally due to timeout
+				// RunTest sends the EndFrame when no turn is active
+			},
+			ExpectedDownFrames: []frames.Frame{
+				&frames.UserStartedSpeakingFrame{},
+				&frames.UserStoppedSpeakingFrame{},
+				&frames.BotStartedSpeakingFrame{},
+				&frames.BotStoppedSpeakingFrame{},
+			},
+			Observers:    []processor.Observer{o},
+			SendEndFrame: new(true),
+		})
+
+		// Only the turn that ended on its timeout: the EndFrame adds no end.
+		want := []string{
+			"Turn 1 started",
+			"Turn 1 ended (interrupted: false)",
+		}
+		if !slices.Equal(*events, want) {
+			t.Errorf("events = %q, want %q", *events, want)
+		}
+	})
 }
