@@ -345,9 +345,8 @@ func (a *Adapter) LLMInvocationParams(
 	out = append(out, converted...)
 
 	params := Params{Messages: out, ToolChoice: convo.ToolChoice()}
-	if tools := a.WithBuiltins(convo.ToolsSchema()); len(tools.Standard) > 0 ||
-		len(tools.Custom) > 0 {
-		params.Tools = a.ToProviderToolsFormat(tools)
+	if tools := adapter.FromStandardTools(a, convo.ToolsSchema()); len(tools) > 0 {
+		params.Tools = tools
 	}
 	return params, nil
 }

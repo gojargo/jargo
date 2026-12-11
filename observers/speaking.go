@@ -1,9 +1,11 @@
 package observers
 
 import (
+	"context"
 	"sync"
 	"time"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 )
@@ -44,13 +46,18 @@ type SpeechEvent struct {
 	StartedAt time.Time
 }
 
+// EventSpeechEvent is the event a Speaking observer raises for each moment, with
+// a SpeechEvent. Each handler runs as a task of its own (see package event):
+//
+//	event.On(&speaking.Registry, observers.EventSpeechEvent,
+//		func(ctx context.Context, e observers.SpeechEvent) { … })
+const EventSpeechEvent = "on_speech_event"
+
 // SpeakingConfig configures a Speaking observer.
 type SpeakingConfig struct {
 	// Now reads the current time. Nil uses time.Now. Supplying one lets a test
 	// place moments without waiting.
 	Now func() time.Time
-	// OnSpeechEvent is called for each moment, as a SpeechEvent.
-	OnSpeechEvent func(e SpeechEvent)
 }
 
 // Speaking reports the speaking lifecycle of a conversation.
@@ -64,7 +71,11 @@ type SpeakingConfig struct {
 // What a turn is stays with the reader. A turn built here would freeze one
 // definition into every record, where the moments themselves can be grouped
 // again later, differently, over the same history.
+//
+// It raises EventSpeechEvent.
 type Speaking struct {
+	event.Registry
+
 	cfg SpeakingConfig
 
 	mu sync.Mutex
@@ -75,10 +86,19 @@ type Speaking struct {
 
 // NewSpeaking builds a Speaking observer.
 func NewSpeaking(cfg SpeakingConfig) *Speaking {
-	return &Speaking{
+	o := &Speaking{
 		cfg:  cfg,
 		open: map[SpeechEventKind]time.Time{},
 	}
+	o.Register(EventSpeechEvent, false)
+	return o
+}
+
+// Cleanup waits for the event handlers still running. It implements
+// processor.CleanupObserver.
+func (o *Speaking) Cleanup(ctx context.Context) error {
+	o.Registry.Cleanup(ctx)
+	return nil
 }
 
 // now reads the clock the observer was configured with.
@@ -103,8 +123,7 @@ type speechMoment struct {
 }
 
 // momentOf builds the moment a frame represents, reporting false for a frame
-// that is not part of the speaking lifecycle. It reads no state, so a frame that
-// turns out to be a duplicate has changed nothing by reaching here.
+// that is not part of the speaking lifecycle. It reads no state.
 func momentOf(f frames.Frame, now time.Time) (speechMoment, bool) {
 	switch f := f.(type) {
 	case *frames.VADUserStartedSpeakingFrame:
@@ -160,10 +179,11 @@ func (o *Speaking) OnPushFrame(data processor.FramePushed) {
 	}
 	o.mu.Unlock()
 
-	if o.cfg.OnSpeechEvent != nil {
-		o.cfg.OnSpeechEvent(e)
-	}
+	o.Call(context.Background(), EventSpeechEvent, o, e)
 }
 
-// Compile-time interface check.
-var _ processor.Observer = (*Speaking)(nil)
+// Compile-time interface checks.
+var (
+	_ processor.Observer        = (*Speaking)(nil)
+	_ processor.CleanupObserver = (*Speaking)(nil)
+)

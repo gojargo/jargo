@@ -231,9 +231,8 @@ func newSegment(
 			Settings: s.set.traceSettings(),
 		}
 	})
-	// A wait that ended without the transcript it was for leaves a segment
-	// nothing will close, so it is closed here at the moment measured to.
-	s.ttfb.onGiveUp = s.tracer.abandon
+	// A wait stopped at the last transcript closes the segment at that moment.
+	s.ttfb.onStoppedAt = s.tracer.stoppedAt
 	return s
 }
 
@@ -384,10 +383,24 @@ func (s *SegmentService) ProcessFrame(ctx context.Context, f frames.Frame, dir p
 		// The utterance being measured is not the one that matters any more.
 		s.ttfb.interrupted()
 		return s.PushFrame(ctx, f, dir)
+	case *frames.UserStoppedSpeakingFrame:
+		return s.handleUserStoppedSpeaking(ctx, fr, dir)
 	default:
 		s.callAssistantTurn(ctx, f)
 		return s.PushFrame(ctx, f, dir)
 	}
+}
+
+// handleUserStoppedSpeaking passes the end of the turn on, then closes the
+// segment no finalized transcript closed.
+func (s *SegmentService) handleUserStoppedSpeaking(
+	ctx context.Context, f *frames.UserStoppedSpeakingFrame, dir processor.Direction,
+) error {
+	if err := s.PushFrame(ctx, f, dir); err != nil {
+		return err
+	}
+	s.tracer.userTurnEnded(ctx, s.ttfb)
+	return nil
 }
 
 // setMuted mutes or unmutes the service.

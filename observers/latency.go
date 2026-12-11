@@ -1,9 +1,11 @@
 package observers
 
 import (
+	"context"
 	"sync"
 	"time"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 )
@@ -80,6 +82,30 @@ type LatencyBreakdown struct {
 	Total time.Duration
 }
 
+// The events a UserBotLatency observer raises. Attach handlers with its Add, or
+// with event.On for their single value:
+//
+//	event.On(&latency.Registry, observers.EventLatencyMeasured,
+//		func(ctx context.Context, d time.Duration) { … })
+//
+// Each handler runs as a task of its own (see package event).
+const (
+	// EventLatencyMeasured fires with the time from the user stopping speaking
+	// to the bot starting (a time.Duration): the user-perceived response
+	// latency.
+	EventLatencyMeasured = "on_latency_measured"
+	// EventLatencyBreakdown fires with the per-service account of the same cycle
+	// (a LatencyBreakdown), alongside every latency the observer reports. It is
+	// empty of measurements unless the pipeline collects metrics.
+	EventLatencyBreakdown = "on_latency_breakdown"
+	// EventFirstBotSpeechLatency fires once, with the time from the client
+	// connecting to the bot first speaking (a time.Duration). It does not fire
+	// at all when the user speaks first: the figure means the greeting was slow,
+	// and there is no greeting to measure once the conversation has started
+	// without one.
+	EventFirstBotSpeechLatency = "on_first_bot_speech_latency"
+)
+
 // LatencyConfig configures a UserBotLatency observer.
 type LatencyConfig struct {
 	// MinContribution is the shortest stretch reported in its own right. Nil
@@ -90,18 +116,6 @@ type LatencyConfig struct {
 	// Now reads the current time. Nil uses time.Now. Supplying one lets a test
 	// drive a cycle without waiting out the intervals it describes.
 	Now func() time.Time
-	// OnLatency is called with the time from the user stopping speaking to the
-	// bot starting: the user-perceived response latency.
-	OnLatency func(d time.Duration)
-	// OnBreakdown is called with the per-service account of the same cycle,
-	// alongside every latency the observer reports. It is empty of measurements
-	// unless the pipeline collects metrics.
-	OnBreakdown func(b LatencyBreakdown)
-	// OnFirstBotSpeechLatency is called once, with the time from the client
-	// connecting to the bot first speaking. It is not called at all when the
-	// user speaks first: the figure means the greeting was slow, and there is no
-	// greeting to measure once the conversation has started without one.
-	OnFirstBotSpeechLatency func(d time.Duration)
 }
 
 // UserBotLatency measures the response latency of each turn: the gap between the
@@ -109,9 +123,14 @@ type LatencyConfig struct {
 // reports a LatencyBreakdown accounting for where that time went, and it reports
 // separately on the first thing the bot says after a client connects.
 //
+// It raises EventLatencyMeasured, EventLatencyBreakdown and
+// EventFirstBotSpeechLatency.
+//
 // It watches downstream frames only. A frame broadcast in both directions is
 // therefore counted once, on the way down.
 type UserBotLatency struct {
+	event.Registry
+
 	cfg LatencyConfig
 
 	mu      sync.Mutex
@@ -181,7 +200,17 @@ func (o *UserBotLatency) OnPipelineStarted() {
 func NewUserBotLatency(cfg LatencyConfig) *UserBotLatency {
 	o := &UserBotLatency{cfg: cfg}
 	o.resetAccumulators()
+	o.Register(EventLatencyMeasured, false)
+	o.Register(EventLatencyBreakdown, false)
+	o.Register(EventFirstBotSpeechLatency, false)
 	return o
+}
+
+// Cleanup waits for the event handlers still running. It implements
+// processor.CleanupObserver.
+func (o *UserBotLatency) Cleanup(ctx context.Context) error {
+	o.Registry.Cleanup(ctx)
+	return nil
 }
 
 // ObserveEveryPush implements processor.EveryPushObserver: a frame is counted
@@ -329,50 +358,45 @@ func (o *UserBotLatency) forget(kind momentKind) {
 func (o *UserBotLatency) botStartedSpeaking() {
 	report := false
 
+	ctx := context.Background()
 	if !o.clientConnected.IsZero() && !o.firstSpeechDone {
 		o.firstSpeechDone = true
-		if o.cfg.OnFirstBotSpeechLatency != nil {
-			o.cfg.OnFirstBotSpeechLatency(o.now().Sub(o.clientConnected))
-		}
+		o.Call(ctx, EventFirstBotSpeechLatency, o, o.now().Sub(o.clientConnected))
 		report = true
 	}
 
 	if !o.stopped.IsZero() {
 		d := o.now().Sub(o.stopped)
 		o.stopped = time.Time{}
-		if o.cfg.OnLatency != nil {
-			o.cfg.OnLatency(d)
-		}
+		o.Call(ctx, EventLatencyMeasured, o, d)
 		report = true
 	}
 
 	if !report {
 		return
 	}
-	if o.cfg.OnBreakdown != nil {
-		contributions := o.buildContributions()
-		var total time.Duration
-		for _, c := range contributions {
-			total += c.Duration
-		}
-		measuredFrom := MeasuredFromNothing
-		if len(contributions) > 0 {
-			measuredFrom = MeasuredFromClientConnected
-			if !o.turnStart.IsZero() {
-				measuredFrom = MeasuredFromUserSilence
-			}
-		}
-		o.cfg.OnBreakdown(LatencyBreakdown{
-			TTFB:            append([]TTFBBreakdown(nil), o.ttfb...),
-			TextAggregation: o.textAgg,
-			UserTurnStart:   o.turnStart,
-			UserTurn:        o.turn,
-			FunctionCalls:   append([]FunctionCallMetrics(nil), o.calls...),
-			Contributions:   contributions,
-			MeasuredFrom:    measuredFrom,
-			Total:           total,
-		})
+	contributions := o.buildContributions()
+	var total time.Duration
+	for _, c := range contributions {
+		total += c.Duration
 	}
+	measuredFrom := MeasuredFromNothing
+	if len(contributions) > 0 {
+		measuredFrom = MeasuredFromClientConnected
+		if !o.turnStart.IsZero() {
+			measuredFrom = MeasuredFromUserSilence
+		}
+	}
+	o.Call(ctx, EventLatencyBreakdown, o, LatencyBreakdown{
+		TTFB:            append([]TTFBBreakdown(nil), o.ttfb...),
+		TextAggregation: o.textAgg,
+		UserTurnStart:   o.turnStart,
+		UserTurn:        o.turn,
+		FunctionCalls:   append([]FunctionCallMetrics(nil), o.calls...),
+		Contributions:   contributions,
+		MeasuredFrom:    measuredFrom,
+		Total:           total,
+	})
 	o.resetAccumulators()
 }
 

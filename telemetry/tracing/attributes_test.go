@@ -218,3 +218,34 @@ func TestSetOpenAIRealtimeAttributes(t *testing.T) {
 		}
 	}
 }
+
+// TestAnUnknownModelIsNamedSo checks that a span whose service knows no model,
+// or no voice, says so rather than recording an empty name.
+func TestAnUnknownModelIsNamedSo(t *testing.T) {
+	setters := map[string]func(context.Context){
+		"llm": func(ctx context.Context) {
+			tracing.SetLLMAttributes(spanOf(ctx), tracing.LLMAttributes{Service: "OpenAILLM"})
+		},
+		"stt": func(ctx context.Context) {
+			tracing.SetSTTAttributes(spanOf(ctx), tracing.STTAttributes{Service: "DeepgramSTT"})
+		},
+		"tts": func(ctx context.Context) {
+			tracing.SetTTSAttributes(spanOf(ctx), tracing.TTSAttributes{Service: "CartesiaTTS"})
+		},
+		"gemini live": func(ctx context.Context) {
+			tracing.SetGeminiLiveAttributes(spanOf(ctx), tracing.GeminiLiveAttributes{Service: "GeminiLive"})
+		},
+		"openai realtime": func(ctx context.Context) {
+			tracing.SetOpenAIRealtimeAttributes(spanOf(ctx), tracing.OpenAIRealtimeAttributes{Service: "OpenAIRealtime"})
+		},
+	}
+	for name, set := range setters {
+		attrs := stringAttrs(t, set)
+		if got := attrs["gen_ai.request.model"]; got != "unknown" {
+			t.Errorf("%s: gen_ai.request.model = %q, want unknown", name, got)
+		}
+		if name == "tts" && attrs["voice_id"] != "unknown" {
+			t.Errorf("tts: voice_id = %q, want unknown", attrs["voice_id"])
+		}
+	}
+}

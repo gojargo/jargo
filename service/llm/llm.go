@@ -42,6 +42,7 @@ import (
 	"github.com/gojargo/jargo/telemetry/tracing"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -1113,7 +1114,7 @@ func (b *Base) traceRequest(span trace.Span, convo *frames.LLMContext) {
 		Model:              b.tracedModelName(),
 		Stream:             true,
 		Messages:           b.traceMessages(convo),
-		SystemInstructions: b.traceSystemInstruction(convo),
+		SystemInstructions: b.TracedSystemInstruction(convo),
 		Parameters:         b.traceParameters(),
 	}
 	if tools, n := b.traceTools(convo); tools != "" {
@@ -1129,25 +1130,44 @@ func traceOutput(span trace.Span, text string) {
 	}
 }
 
-// traceSystemInstruction is the system instruction the generation ran under: the
-// service's composed instruction, and the conversation's own system prompt when
-// the service has none of its own. The service's takes priority because that is
-// what it sends.
+// TracedSystemInstruction is the system instruction a span records for a
+// generation over convo: the service's composed instruction, and the
+// conversation's own system prompt when the service has none of its own. The
+// service's takes priority because that is what it sends.
 //
 // A conversation's own prompt is its system field or, failing that, a system
 // message at the head of its messages, where a conversation set message by
-// message carries it.
-func (b *Base) traceSystemInstruction(convo *frames.LLMContext) string {
+// message carries it. A nil convo has none.
+func (b *Base) TracedSystemInstruction(convo *frames.LLMContext) string {
 	if s := b.SystemInstruction(); s != "" {
 		return s
+	}
+	if convo == nil {
+		return ""
 	}
 	if s := convo.System(); s != "" {
 		return s
 	}
 	if msgs := convo.Messages(); len(msgs) > 0 && msgs[0].Role == frames.RoleSystem && !msgs[0].IsLLMSpecific() {
-		return msgs[0].Text
+		return systemMessageText(msgs[0])
 	}
 	return ""
+}
+
+// systemMessageText is the text of a system message: its text, or the text of
+// each of its text parts joined with a space when its content is a list of
+// parts.
+func systemMessageText(m frames.Message) string {
+	if len(m.Content) == 0 {
+		return m.Text
+	}
+	texts := make([]string, 0, len(m.Content))
+	for _, p := range m.Content {
+		if p.Type == frames.ContentPartText {
+			texts = append(texts, p.Text)
+		}
+	}
+	return strings.Join(texts, " ")
 }
 
 // traceParameters renders the service's settings as the generation parameters.
@@ -1826,6 +1846,14 @@ func (b *Base) run(ctx context.Context, convo *frames.LLMContext) error {
 	return b.runText(ctx, convo)
 }
 
+// failSpan records a failed generation on its span: the error as an event, and
+// an error status naming its type, so a trace backend filtering on status finds
+// it. A cancellation is not a failure and is not recorded.
+func failSpan(span trace.Span, err error) {
+	span.RecordError(err)
+	span.SetStatus(codes.Error, fmt.Sprintf("%T: %v", err, err))
+}
+
 // runText is the text-only path: brackets the streamed deltas with response
 // start/end frames.
 func (b *Base) runText(ctx context.Context, convo *frames.LLMContext) error {
@@ -1845,7 +1873,7 @@ func (b *Base) runText(ctx context.Context, convo *frames.LLMContext) error {
 		return b.pushLLMText(ctx, text)
 	}
 	if err := b.gen.Generate(ctx, convo, emit); err != nil && ctx.Err() == nil {
-		span.RecordError(err)
+		failSpan(span, err)
 		b.reportGenerationFailure(ctx, convo, err)
 	}
 	traceOutput(span, out.String())
@@ -1909,6 +1937,7 @@ func (b *Base) runWithTools(ctx context.Context, convo *frames.LLMContext, tg To
 	launch := func() {}
 	genErr := tg.GenerateWithTools(ctx, convo, s)
 	if genErr != nil && ctx.Err() == nil {
+		failSpan(span, genErr)
 		b.reportGenerationFailure(ctx, convo, genErr)
 	}
 	// A response that failed may have finished some calls before it did. The

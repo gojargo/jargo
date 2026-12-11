@@ -178,8 +178,8 @@ func (a *Adapter) invocationParams(convo *frames.LLMContext, opts adapter.Option
 	if err != nil {
 		return Params{}, err
 	}
-	if tools := a.WithBuiltins(convo.ToolsSchema()); !tools.Empty() {
-		params.Tools = a.ToProviderToolsFormat(tools)
+	if tools := adapter.FromStandardTools(a, convo.ToolsSchema()); len(tools) > 0 {
+		params.Tools = tools
 	}
 	return params, nil
 }

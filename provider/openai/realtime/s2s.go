@@ -333,6 +333,13 @@ func (s *LLMService) connect(ctx context.Context) error {
 // along either way. Without one, the session carries the configured tools and
 // the built-in ones.
 func (s *LLMService) sendSessionUpdate(ctx context.Context) {
+	_ = s.updateSession(ctx)
+}
+
+// updateSession sends the session update sendSessionUpdate describes, and
+// returns the failure to convert the conversation for it, which it has already
+// reported.
+func (s *LLMService) updateSession(ctx context.Context) error {
 	sp := s.sessionProperties().Copy()
 	s.mu.Lock()
 	convo := s.convo
@@ -344,16 +351,17 @@ func (s *LLMService) sendSessionUpdate(ctx context.Context) {
 		})
 		if err != nil {
 			s.PushError(ctx, "openai realtime: converting the conversation", err)
-			return
+			return err
 		}
 		if params.SystemInstruction != "" {
 			sp.Instructions = params.SystemInstruction
 		}
 		sp.WireTools = params.Tools
 	} else {
-		sp.WireTools = s.adapter.ToProviderToolsFormat(s.adapter.WithBuiltins(sp.Tools))
+		sp.WireTools = adapter.FromStandardTools(&s.adapter, sp.Tools)
 	}
 	s.sendEvent(ctx, protocol.NewSessionUpdateEvent(s.stripUnsupportedReasoning(sp)))
+	return nil
 }
 
 // PushFrame pushes a frame, delivering function call outcomes to the session on
@@ -972,8 +980,7 @@ func (s *LLMService) handleEvent(ctx context.Context, ev *protocol.ServerEvent) 
 		return false
 	case ev.Type == "session.created":
 		// The session exists, so it is configured now.
-		s.traceSetup(ctx)
-		s.sendSessionUpdate(ctx)
+		s.traceSetup(ctx, s.updateSession)
 	case ev.Type == "session.updated":
 		s.mu.Lock()
 		s.sessionReady = true

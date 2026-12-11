@@ -2,6 +2,8 @@ package llm_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -13,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/workers"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
@@ -93,13 +96,31 @@ func TestGenerationEmitsSpan(t *testing.T) {
 // attributes of the LLM span it recorded.
 func llmSpanAttrs(t *testing.T, convo *frames.LLMContext) map[string]string {
 	t.Helper()
+	return llmSpanAttrsWith(t, convo, func(*llm.Base) {})
+}
+
+// llmSpanAttrsWith is llmSpanAttrs with the service set up by setup first.
+func llmSpanAttrsWith(t *testing.T, convo *frames.LLMContext, setup func(*llm.Base)) map[string]string {
+	t.Helper()
+	svc := llm.New("FakeLLM", &fakeGen{deltas: []string{"Hi"}})
+	setup(svc)
+	attrs := map[string]string{}
+	for _, kv := range llmSpan(t, svc, convo).Attributes() {
+		attrs[string(kv.Key)] = kv.Value.String()
+	}
+	return attrs
+}
+
+// llmSpan runs one traced generation of svc over convo and returns the LLM
+// span it recorded.
+func llmSpan(t *testing.T, svc *llm.Base, convo *frames.LLMContext) sdktrace.ReadOnlySpan {
+	t.Helper()
 	rec := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
 	prev := otel.GetTracerProvider()
 	otel.SetTracerProvider(tp)
 	defer otel.SetTracerProvider(prev)
 
-	svc := llm.New("FakeLLM", &fakeGen{deltas: []string{"Hi"}})
 	done := make(chan struct{}, 1)
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		EnableTracing:           true,
@@ -126,15 +147,52 @@ func llmSpanAttrs(t *testing.T, convo *frames.LLMContext) map[string]string {
 
 	for _, s := range rec.Ended() {
 		if s.Name() == "llm" {
-			attrs := map[string]string{}
-			for _, kv := range s.Attributes() {
-				attrs[string(kv.Key)] = kv.Value.String()
-			}
-			return attrs
+			return s
 		}
 	}
 	t.Fatalf("no llm span recorded; got %d spans", len(rec.Ended()))
 	return nil
+}
+
+// brokenGen fails every generation, with tools or without.
+type brokenGen struct{}
+
+//nolint:gochecknoglobals // sentinel error
+var errProviderDown = errors.New("provider down")
+
+func (brokenGen) Generate(context.Context, *frames.LLMContext, llm.Emit) error {
+	return errProviderDown
+}
+
+func (brokenGen) GenerateWithTools(context.Context, *frames.LLMContext, llm.Sink) error {
+	return errProviderDown
+}
+
+// A failed generation marks its span as an error, with the error recorded on
+// it, on the path with tools as on the one without.
+func TestAFailedGenerationMarksItsSpanAsAnError(t *testing.T) {
+	for _, tools := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tools=%t", tools), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				convo := frames.NewLLMContext("")
+				convo.SetMessages([]frames.Message{{Role: frames.RoleUser, Text: "x"}})
+				if tools {
+					convo.SetTools([]frames.Tool{{Name: "lookup"}})
+				}
+				span := llmSpan(t, llm.New("FailingLLM", brokenGen{}), convo)
+				if got := span.Status(); got.Code != codes.Error || !strings.Contains(got.Description, "provider down") {
+					t.Errorf("status = %+v, want an error naming the failure", got)
+				}
+				var recorded bool
+				for _, e := range span.Events() {
+					recorded = recorded || e.Name == "exception"
+				}
+				if !recorded {
+					t.Error("the failure was not recorded on the span")
+				}
+			})
+		})
+	}
 }
 
 // With no instruction of the service's own and no system field, a system
@@ -148,6 +206,51 @@ func TestTraceFallsBackToContextSystemMessage(t *testing.T) {
 		})
 		if got := llmSpanAttrs(t, convo)["gen_ai.system_instructions"]; got != "from context" {
 			t.Errorf("gen_ai.system_instructions = %q, want the leading system message", got)
+		}
+	})
+}
+
+// The service's own instruction takes priority over a system message in the
+// conversation, matching what the service sends.
+func TestTraceSettingsSystemInstructionTakesPriority(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		convo.SetMessages([]frames.Message{
+			{Role: frames.RoleSystem, Text: "from context"},
+			{Role: frames.RoleUser, Text: "x"},
+		})
+		attrs := llmSpanAttrsWith(t, convo, func(svc *llm.Base) { svc.SetSystemInstruction("from settings") })
+		if got := attrs["gen_ai.system_instructions"]; got != "from settings" {
+			t.Errorf("gen_ai.system_instructions = %q, want the service's own", got)
+		}
+	})
+}
+
+// A system message whose content is a list of parts names the text of each
+// text part, joined with a space.
+func TestTraceContextMultipartSystemMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		convo.SetMessages([]frames.Message{
+			{Role: frames.RoleSystem, Content: []frames.ContentPart{
+				{Type: frames.ContentPartText, Text: "part one."},
+				{Type: frames.ContentPartText, Text: "part two."},
+			}},
+			{Role: frames.RoleUser, Text: "x"},
+		})
+		if got := llmSpanAttrs(t, convo)["gen_ai.system_instructions"]; got != "part one. part two." {
+			t.Errorf("gen_ai.system_instructions = %q, want the parts joined", got)
+		}
+	})
+}
+
+// With no instruction anywhere, the span carries none.
+func TestTraceNoneWhenNoInstructionAnywhere(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		convo.SetMessages([]frames.Message{{Role: frames.RoleUser, Text: "x"}})
+		if got, ok := llmSpanAttrs(t, convo)["gen_ai.system_instructions"]; ok {
+			t.Errorf("gen_ai.system_instructions = %q, want none", got)
 		}
 	})
 }

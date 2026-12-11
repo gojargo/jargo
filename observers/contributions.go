@@ -73,9 +73,9 @@ const (
 // The settings that govern time nobody's code is spending.
 const (
 	ownerTurnCompletion = "config: filter_incomplete_user_turns"
-	ownerVADStopSecs    = "config: VAD StopSecs"
+	ownerVADStopSecs    = "config: VAD stop_secs"
 	ownerTurnStrategies = "config: user turn strategies"
-	ownerTextAggregator = "config: text aggregator"
+	ownerTextAggregator = "config: text_aggregation_mode"
 	// ownerBotCode is the application's own code rather than any setting.
 	ownerBotCode = "bot"
 	// ownerPipeline is the framework itself, which is what unnamed time is.

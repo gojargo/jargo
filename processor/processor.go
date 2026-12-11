@@ -92,11 +92,14 @@ type WorkerRunnerHost interface {
 	WorkerRunner() any
 }
 
-// TurnTracker reports where the conversation's turns end.
+// TurnTracker reports where the conversation's turns begin and end. It is the
+// worker's turn tracking observer (observers.TurnTracking), seen from a package
+// that cannot name it: attach handlers to its events (observers.EventTurnStarted,
+// observers.EventTurnEnded) with Add.
 type TurnTracker interface {
-	// OnTurnEnded adds a listener called when a turn ends, with the turn number,
-	// how long it lasted, and whether an interruption cut it short.
-	OnTurnEnded(fn func(turn int, duration time.Duration, interrupted bool))
+	// Add attaches h to the event named name and returns the id that removes it
+	// again.
+	Add(name string, h event.Handler) event.HandlerID
 }
 
 // Setup carries the shared components a processor needs, propagated down the

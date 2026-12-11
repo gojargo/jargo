@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/audio/resample"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/observers"
 	"github.com/gojargo/jargo/processor"
 )
 
@@ -417,7 +418,10 @@ func (p *Processor) attachTurnTracker() {
 			"so no turn audio will be reported", "processor", p.Name())
 		return
 	}
-	tracker.OnTurnEnded(func(turn int, _ time.Duration, _ bool) { p.emitTurnAudio(turn) })
+	tracker.Add(observers.EventTurnEnded, func(_ context.Context, _ any, args ...any) {
+		turn, _ := args[0].(int)
+		p.emitTurnAudio(turn)
+	})
 	p.turnTrackerAttached = true
 }
 

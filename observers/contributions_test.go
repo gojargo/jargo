@@ -1,6 +1,7 @@
 package observers_test
 
 import (
+	"context"
 	"encoding/json"
 	"sort"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/observers"
 	"github.com/gojargo/jargo/processor"
@@ -67,11 +69,11 @@ func newDriver(t *testing.T, minContribution *time.Duration, realClock bool) *cy
 	d.o = observers.NewUserBotLatency(observers.LatencyConfig{
 		Now:             now,
 		MinContribution: minContribution,
-		OnBreakdown: func(b observers.LatencyBreakdown) {
-			d.mu.Lock()
-			defer d.mu.Unlock()
-			d.breakdowns = append(d.breakdowns, b)
-		},
+	})
+	event.On(&d.o.Registry, observers.EventLatencyBreakdown, func(_ context.Context, b observers.LatencyBreakdown) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.breakdowns = append(d.breakdowns, b)
 	})
 	return d
 }
@@ -113,6 +115,7 @@ func (d *cycleDriver) push(f frames.Frame, source string) {
 		Source:    d.source(source),
 		Direction: processor.Downstream,
 	})
+	observers.Settle(d.o)
 }
 
 // ttfb is the metrics frame a service reports its time to first byte in.
@@ -282,7 +285,7 @@ func TestCompleteTurnNamesEachStage(t *testing.T) {
 	}
 
 	endpointing := b.Contributions[0]
-	if endpointing.Owner != "config: VAD StopSecs" {
+	if endpointing.Owner != "config: VAD stop_secs" {
 		t.Errorf("endpointing owner = %q, want the VAD setting", endpointing.Owner)
 	}
 	if endpointing.OwnerKind != observers.OwnerSetting {
@@ -361,7 +364,7 @@ func TestTurnContributionLinesOrderAndTotal(t *testing.T) {
 		Contributions: []observers.LatencyContribution{
 			{
 				Key: "endpointing_wait", Label: "endpointing wait",
-				Owner: "config: VAD StopSecs", OwnerKind: observers.OwnerSetting,
+				Owner: "config: VAD stop_secs", OwnerKind: observers.OwnerSetting,
 				Duration: 200 * time.Millisecond,
 			},
 			{
@@ -459,7 +462,7 @@ func TestSentenceAggregationListedOnlyWhenItWaits(t *testing.T) {
 	if !near(aggregation.Duration, 50*time.Millisecond, 10*time.Millisecond) {
 		t.Errorf("sentence aggregation = %s, want about 50ms", aggregation.Duration)
 	}
-	if aggregation.Owner != "config: text aggregator" {
+	if aggregation.Owner != "config: text_aggregation_mode" {
 		t.Errorf("owner = %q, want the text aggregator setting", aggregation.Owner)
 	}
 	synthesis := labeled(t, b, "speech synthesis")
@@ -678,5 +681,79 @@ func TestTurnHeldTwiceReportsBothWaits(t *testing.T) {
 		if w.Duration != 5*time.Second {
 			t.Errorf("wait = %s, want exactly 5s", w.Duration)
 		}
+	}
+}
+
+// TestAnInterruptionDiscardsTheCycle covers frames from a canceled cycle: they
+// do not reach the next one.
+func TestAnInterruptionDiscardsTheCycle(t *testing.T) {
+	d := newCycleDriver(t, nil)
+
+	d.push(frames.NewVADUserStoppedSpeakingFrame(0.02, d.now()), "VAD#0")
+	d.push(frames.NewTranscriptionFrame("wait", "u", ""), "STT#0")
+	d.push(frames.NewLLMFullResponseStartFrame(), "LLM#0")
+	d.wait(300 * time.Millisecond)
+	d.push(frames.NewInterruptionFrame(), "source")
+
+	d.silenceAt = d.now().Add(-20 * time.Millisecond)
+	d.push(frames.NewVADUserStoppedSpeakingFrame(0.02, d.now()), "VAD#0")
+	d.push(frames.NewTranscriptionFrame("go", "u", ""), "STT#0")
+	d.push(frames.NewLLMFullResponseStartFrame(), "LLM#0")
+	d.wait(20 * time.Millisecond)
+	d.push(d.ttfb("LLM#0", 20*time.Millisecond), "source")
+	d.push(frames.NewLLMTextFrame("Hi."), "LLM#0")
+	d.wait(20 * time.Millisecond)
+	d.push(frames.NewTTSAudioRawFrame(nil, 24000, 1), "TTS#0")
+	d.push(frames.NewBotStartedSpeakingFrame(), "Transport#0")
+	d.spokeAt = d.now()
+
+	b := d.last()
+	var total time.Duration
+	for _, c := range b.Contributions {
+		total += c.Duration
+	}
+	if want := d.spokeAt.Sub(d.silenceAt); total != want {
+		t.Errorf("contributions sum to %s, want the measured %s", total, want)
+	}
+	// The abandoned inference is not in the timeline it preceded.
+	inferences := 0
+	for _, c := range b.Contributions {
+		if c.Label == "LLM inference" {
+			inferences++
+		}
+	}
+	if inferences != 1 {
+		t.Errorf("LLM inference contributions = %d, want 1: %v", inferences, labels(b))
+	}
+}
+
+// TestOneCycleDoesNotReachTheNext covers back to back turns: each is measured
+// independently.
+func TestOneCycleDoesNotReachTheNext(t *testing.T) {
+	d := newCycleDriver(t, nil)
+
+	held := aTurn()
+	held.hold = true
+	held.holdFor = time.Second
+	first := d.completeTurn(held)
+	var firstTotal time.Duration
+	for _, c := range first.Contributions {
+		firstTotal += c.Duration
+	}
+
+	second := d.completeTurn(aTurn())
+	var secondTotal time.Duration
+	for _, c := range second.Contributions {
+		secondTotal += c.Duration
+	}
+
+	if want := d.spokeAt.Sub(d.silenceAt); secondTotal != want {
+		t.Errorf("second cycle sums to %s, want the measured %s", secondTotal, want)
+	}
+	if secondTotal >= firstTotal {
+		t.Errorf("second cycle = %s, want less than the held first one (%s)", secondTotal, firstTotal)
+	}
+	if hasLabel(second, "waiting for user") {
+		t.Errorf("the second cycle carries the first one's hold: %v", labels(second))
 	}
 }

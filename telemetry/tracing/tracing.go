@@ -2,11 +2,13 @@
 //
 // The service processors emit spans through the global tracer, so
 // instrumentation costs nothing until a TracerProvider is installed: without
-// one, Tracer returns a no-op. Call Init at startup to export spans over OTLP,
-// and let the task trace the session so the conversation, its turns and the STT,
-// LLM and TTS calls of each turn nest under a single trace:
+// one, Tracer returns a no-op. Call Init at startup with the exporter the spans
+// go to, and let the task trace the session so the conversation, its turns and
+// the STT, LLM and TTS calls of each turn nest under a single trace:
 //
-//	shutdown, err := tracing.Init(ctx, tracing.Config{ServiceName: "voicebot"})
+//	exporter, err := otlptracehttp.New(ctx)
+//	...
+//	shutdown, err := tracing.Init(ctx, tracing.Config{ServiceName: "voicebot", Exporter: exporter})
 //	defer shutdown(context.Background())
 //	...
 //	task := pipeline.NewWorker(pipe, pipeline.WorkerConfig{
@@ -24,7 +26,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+	"go.opentelemetry.io/otel/exporters/stdout/stdouttrace"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
@@ -51,40 +53,23 @@ type Config struct {
 	// Environment labels the traces with the deployment they come from
 	// (deployment.environment); defaults to "development".
 	Environment string
-	// Exporter is where the spans go. Nil exports them over OTLP HTTP, as the
-	// fields below configure.
+	// Exporter is where the spans go, an OTLP exporter for one. Nil exports
+	// them nowhere but to the console, when ConsoleExport asks for it: the spans
+	// are still created.
 	Exporter sdktrace.SpanExporter
-	// Endpoint overrides the OTLP HTTP endpoint (host:port). Empty honors the
-	// standard OTEL_EXPORTER_OTLP_ENDPOINT environment variable.
-	Endpoint string
-	// Insecure sends over plain HTTP instead of HTTPS.
-	Insecure bool
+	// ConsoleExport also writes every span to standard output, which is useful
+	// for debugging.
+	ConsoleExport bool
 	// SampleRatio is the head-sampling ratio in (0,1]. Zero (or less) always
 	// samples: jargo traces are low-volume, one trace per session.
 	SampleRatio float64
 }
 
-// Init installs a global TracerProvider that batches spans to an OTLP HTTP
-// collector, and returns a shutdown function that flushes and stops it. Call the
-// returned function on exit. The service processors begin emitting spans as soon
-// as the provider is installed.
-func Init(ctx context.Context, cfg Config) (func(context.Context) error, error) {
-	exp := cfg.Exporter
-	if exp == nil {
-		var opts []otlptracehttp.Option
-		if cfg.Endpoint != "" {
-			opts = append(opts, otlptracehttp.WithEndpoint(cfg.Endpoint))
-		}
-		if cfg.Insecure {
-			opts = append(opts, otlptracehttp.WithInsecure())
-		}
-		otlp, err := otlptracehttp.New(ctx, opts...)
-		if err != nil {
-			return nil, err
-		}
-		exp = otlp
-	}
-
+// Init installs a global TracerProvider that batches spans to the console, when
+// asked, and to the given exporter, and returns a shutdown function that flushes
+// and stops it. Call the returned function on exit. The service processors begin
+// emitting spans as soon as the provider is installed.
+func Init(_ context.Context, cfg Config) (func(context.Context) error, error) {
 	attrs := []attribute.KeyValue{
 		attribute.String("service.name", or(cfg.ServiceName, "jargo")),
 		attribute.String("service.instance.id", or(cfg.InstanceID, "unknown")),
@@ -99,11 +84,21 @@ func Init(ctx context.Context, cfg Config) (func(context.Context) error, error) 
 		sampler = sdktrace.TraceIDRatioBased(cfg.SampleRatio)
 	}
 
-	tp := sdktrace.NewTracerProvider(
-		sdktrace.WithBatcher(exp),
+	opts := []sdktrace.TracerProviderOption{
 		sdktrace.WithResource(resource.NewSchemaless(attrs...)),
 		sdktrace.WithSampler(sampler),
-	)
+	}
+	if cfg.ConsoleExport {
+		console, err := stdouttrace.New()
+		if err != nil {
+			return nil, err
+		}
+		opts = append(opts, sdktrace.WithBatcher(console))
+	}
+	if cfg.Exporter != nil {
+		opts = append(opts, sdktrace.WithBatcher(cfg.Exporter))
+	}
+	tp := sdktrace.NewTracerProvider(opts...)
 	otel.SetTracerProvider(tp)
 	return tp.Shutdown, nil
 }

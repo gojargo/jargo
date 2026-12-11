@@ -193,6 +193,40 @@ func (t *segmentTracer) addUsage(u frames.STTUsage) {
 	t.usage.AudioSeconds += u.AudioSeconds
 }
 
+// stoppedAt closes an open span at end, the moment the time to the transcript
+// was measured to. The segment is not marked incomplete: the wait for its
+// transcript was measured, to the last one that arrived.
+func (t *segmentTracer) stoppedAt(end time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.span == nil {
+		return
+	}
+	t.closeLocked(end)
+}
+
+// userTurnEnded closes a segment no finalized transcript closed, once the user
+// turn is over: a provider that never marks a transcript as the last one leaves
+// it open. A measurement of the time to the transcript still running is stopped
+// first, measured to the last transcript, so the span gets its metrics.ttfb and
+// closes at that moment. Only a segment still open after that is closed as one
+// that never finalized.
+func (t *segmentTracer) userTurnEnded(ctx context.Context, ttfb *ttfbTracker) {
+	if !t.svc.TracingEnabled() {
+		return
+	}
+	t.mu.Lock()
+	open := t.span != nil
+	t.mu.Unlock()
+	if !open {
+		return
+	}
+	if ttfb.measuring() {
+		ttfb.forceStop(ctx)
+	}
+	t.abandon(time.Time{})
+}
+
 // abandon closes an open span that no finalized transcript ever closed, ending
 // it at end (or now, when end is zero). The segment is marked incomplete: the
 // service was still expected to say what it heard, and stopped without doing so.

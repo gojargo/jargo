@@ -46,6 +46,7 @@ import (
 	"github.com/gojargo/jargo/workers"
 	"github.com/pion/webrtc/v4"
 	"github.com/spf13/viper"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 )
 
 //go:embed static
@@ -95,6 +96,16 @@ func run() error {
 	return http.ListenAndServe(addr, nil)
 }
 
+// initTracing exports the spans over OTLP HTTP, to the collector the standard
+// OTEL_EXPORTER_OTLP_ENDPOINT environment variable names.
+func initTracing() (func(context.Context) error, error) {
+	exporter, err := otlptracehttp.New(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	return tracing.Init(context.Background(), tracing.Config{ServiceName: "jargo-voicebot", Exporter: exporter})
+}
+
 // setupTelemetry installs OpenTelemetry tracing and metrics exporters when an
 // OTLP endpoint is configured, returning a shutdown function (a no-op when
 // telemetry is off).
@@ -103,7 +114,7 @@ func setupTelemetry(v *viper.Viper) func() {
 		return func() {}
 	}
 	var shutdowns []func(context.Context) error
-	if sd, err := tracing.Init(context.Background(), tracing.Config{ServiceName: "jargo-voicebot"}); err != nil {
+	if sd, err := initTracing(); err != nil {
 		slog.Error("tracing init failed", "err", err)
 	} else {
 		shutdowns = append(shutdowns, sd)

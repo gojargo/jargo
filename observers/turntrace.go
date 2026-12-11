@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/telemetry/tracing"
@@ -31,9 +32,9 @@ type TurnTraceConfig struct {
 // it, and the service spans of that turn nest under it in turn, so one session
 // is one trace shaped like the conversation it recorded.
 //
-// It observes only the pipeline start; the turns themselves are reported to it
-// by a TurnTracking observer, and the response latency by a UserBotLatency
-// observer, through TurnStarted, TurnEnded and LatencyMeasured.
+// It observes only the pipeline start; the turns themselves come from the
+// TurnTracking observer it is built with, and the response latency from the
+// UserBotLatency one, whose events it handles.
 type TurnTrace struct {
 	cfg TurnTraceConfig
 
@@ -48,9 +49,25 @@ type TurnTrace struct {
 	spans map[int]trace.SpanContext
 }
 
-// NewTurnTrace builds a TurnTrace observer.
-func NewTurnTrace(cfg TurnTraceConfig) *TurnTrace {
-	return &TurnTrace{cfg: cfg, spans: map[int]trace.SpanContext{}}
+// NewTurnTrace builds a TurnTrace observer following the turns turnTracker
+// reports and the latencies latencyTracker measures. Both must be observing the
+// same pipeline as the TurnTrace.
+func NewTurnTrace(turnTracker *TurnTracking, latencyTracker *UserBotLatency, cfg TurnTraceConfig) *TurnTrace {
+	o := &TurnTrace{cfg: cfg, spans: map[int]trace.SpanContext{}}
+	turnTracker.Add(EventTurnStarted, func(_ context.Context, _ any, args ...any) {
+		turn, _ := args[0].(int)
+		o.handleTurnStarted(turn)
+	})
+	turnTracker.Add(EventTurnEnded, func(_ context.Context, _ any, args ...any) {
+		turn, _ := args[0].(int)
+		d, _ := args[1].(time.Duration)
+		interrupted, _ := args[2].(bool)
+		o.handleTurnEnded(turn, d, interrupted)
+	})
+	event.On(&latencyTracker.Registry, EventLatencyMeasured, func(_ context.Context, d time.Duration) {
+		o.handleLatencyMeasured(d)
+	})
+	return o
 }
 
 // OnPushFrame implements processor.Observer. The conversation span opens on the
@@ -126,9 +143,8 @@ func (o *TurnTrace) EndConversation() {
 	o.cfg.Tracing.SetConversationContext(trace.SpanContext{}, "")
 }
 
-// TurnStarted opens the span for a turn. Wire it to a TurnTracking observer's
-// OnTurnStarted.
-func (o *TurnTrace) TurnStarted(turn int) {
+// handleTurnStarted opens the span for a turn.
+func (o *TurnTrace) handleTurnStarted(turn int) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if turn == 1 && o.conversation == nil {
@@ -172,9 +188,9 @@ func (o *TurnTrace) TurnContext(turn int) trace.SpanContext {
 	return o.spans[turn]
 }
 
-// TurnEnded closes the span for a turn, recording how long it ran and whether it
-// was cut short. Wire it to a TurnTracking observer's OnTurnEnded.
-func (o *TurnTrace) TurnEnded(turn int, d time.Duration, interrupted bool) {
+// handleTurnEnded closes the span for a turn, recording how long it ran and
+// whether it was cut short.
+func (o *TurnTrace) handleTurnEnded(turn int, d time.Duration, interrupted bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	// A turn that is not the one being traced is a late report of one already
@@ -191,9 +207,9 @@ func (o *TurnTrace) TurnEnded(turn int, d time.Duration, interrupted bool) {
 	o.cfg.Tracing.SetTurnContext(trace.SpanContext{})
 }
 
-// LatencyMeasured records the user-perceived response latency on the turn it was
-// measured in. Wire it to a UserBotLatency observer's OnLatency.
-func (o *TurnTrace) LatencyMeasured(d time.Duration) {
+// handleLatencyMeasured records the user-perceived response latency on the turn
+// it was measured in.
+func (o *TurnTrace) handleLatencyMeasured(d time.Duration) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.turn == nil {

@@ -1,9 +1,11 @@
 package observers
 
 import (
+	"context"
 	"sync"
 	"time"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 )
@@ -100,15 +102,25 @@ type ServiceUsageRecord struct {
 	OutputTextTokens *int64
 }
 
+// The events a ServiceMetrics observer raises. Each handler runs as a task of its
+// own (see package event):
+//
+//	event.On(&metrics.Registry, observers.EventServiceLatency,
+//		func(ctx context.Context, r observers.ServiceLatencyRecord) { … })
+const (
+	// EventServiceLatency fires for each measurement of a service's own time,
+	// with a ServiceLatencyRecord.
+	EventServiceLatency = "on_service_latency"
+	// EventServiceUsage fires for each report of what a service consumed, with a
+	// ServiceUsageRecord.
+	EventServiceUsage = "on_service_usage"
+)
+
 // ServiceMetricsConfig configures a ServiceMetrics observer.
 type ServiceMetricsConfig struct {
 	// Now reads the current time. Nil uses time.Now. Supplying one lets a test
 	// place records without waiting.
 	Now func() time.Time
-	// OnServiceLatency is called for each measurement of a service's own time.
-	OnServiceLatency func(r ServiceLatencyRecord)
-	// OnServiceUsage is called for each report of what a service consumed.
-	OnServiceUsage func(r ServiceUsageRecord)
 }
 
 // ServiceMetrics reports each metric a service publishes as its own record.
@@ -127,7 +139,11 @@ type ServiceMetricsConfig struct {
 // deliberately absent: aggregation already appears as a span in
 // [LatencyBreakdown], and the other two describe how work was done rather than
 // what it cost the person waiting.
+//
+// It raises EventServiceLatency and EventServiceUsage.
 type ServiceMetrics struct {
+	event.Registry
+
 	cfg ServiceMetricsConfig
 
 	mu sync.Mutex
@@ -135,7 +151,17 @@ type ServiceMetrics struct {
 
 // NewServiceMetrics builds a ServiceMetrics observer.
 func NewServiceMetrics(cfg ServiceMetricsConfig) *ServiceMetrics {
-	return &ServiceMetrics{cfg: cfg}
+	o := &ServiceMetrics{cfg: cfg}
+	o.Register(EventServiceLatency, false)
+	o.Register(EventServiceUsage, false)
+	return o
+}
+
+// Cleanup waits for the event handlers still running. It implements
+// processor.CleanupObserver.
+func (o *ServiceMetrics) Cleanup(ctx context.Context) error {
+	o.Registry.Cleanup(ctx)
+	return nil
 }
 
 // ObserveEveryPush implements processor.EveryPushObserver: a frame's metrics are
@@ -144,6 +170,8 @@ func (o *ServiceMetrics) ObserveEveryPush() bool { return false }
 
 // now reads the clock the observer was configured with.
 func (o *ServiceMetrics) now() time.Time {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	if o.cfg.Now != nil {
 		return o.cfg.Now()
 	}
@@ -151,31 +179,25 @@ func (o *ServiceMetrics) now() time.Time {
 }
 
 // OnPushFrame implements processor.Observer. It reports the metrics a frame
-// carries, the first time that frame is seen: every processor that passes it
-// along reports it.
+// carries.
 //
-// Metrics travel in one direction, so a frame is identified by its id alone.
+// Metrics travel in one direction. A frame broadcast both ways would arrive as
+// two frames, and would be reported twice.
 func (o *ServiceMetrics) OnPushFrame(data processor.FramePushed) {
 	f, ok := data.Frame.(*frames.MetricsFrame)
 	if !ok {
 		return
 	}
 
-	o.mu.Lock()
-	at := o.now()
-	o.mu.Unlock()
-
+	ctx := context.Background()
 	for _, m := range f.Data {
-		if r, ok := latencyRecord(m, at); ok {
-			if o.cfg.OnServiceLatency != nil {
-				o.cfg.OnServiceLatency(r)
-			}
+		// Each record reads the clock when it is built.
+		if r, ok := latencyRecord(m, o.now()); ok {
+			o.Call(ctx, EventServiceLatency, o, r)
 			continue
 		}
-		if r, ok := usageRecord(m, at); ok {
-			if o.cfg.OnServiceUsage != nil {
-				o.cfg.OnServiceUsage(r)
-			}
+		if r, ok := usageRecord(m, o.now()); ok {
+			o.Call(ctx, EventServiceUsage, o, r)
 		}
 	}
 }
@@ -243,5 +265,8 @@ func usageRecord(m frames.MetricsData, at time.Time) (ServiceUsageRecord, bool) 
 	return r, true
 }
 
-// Compile-time interface check.
-var _ processor.Observer = (*ServiceMetrics)(nil)
+// Compile-time interface checks.
+var (
+	_ processor.Observer        = (*ServiceMetrics)(nil)
+	_ processor.CleanupObserver = (*ServiceMetrics)(nil)
+)

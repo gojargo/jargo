@@ -1,11 +1,13 @@
 package observers
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"time"
 
 	"github.com/gojargo/jargo/errclass"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 )
@@ -33,13 +35,18 @@ type ErrorEvent struct {
 	Timestamp time.Time
 }
 
+// EventError is the event an Errors observer raises for each error, with an
+// ErrorEvent. Each handler runs as a task of its own (see package event):
+//
+//	event.On(&errs.Registry, observers.EventError,
+//		func(ctx context.Context, e observers.ErrorEvent) { … })
+const EventError = "on_error"
+
 // ErrorConfig configures an Errors observer.
 type ErrorConfig struct {
 	// Now reads the current time. Nil uses time.Now. Supplying one lets a test
 	// place failures without waiting.
 	Now func() time.Time
-	// OnError is called for each error, as an ErrorEvent.
-	OnError func(e ErrorEvent)
 }
 
 // Errors reports each error a pipeline raises, once, where it is raised.
@@ -53,7 +60,11 @@ type ErrorConfig struct {
 //
 // An error is reported at its origin rather than where it ends up, and named for
 // the processor that raised it rather than the one that passed it along.
+//
+// It raises EventError.
 type Errors struct {
+	event.Registry
+
 	cfg ErrorConfig
 
 	mu sync.Mutex
@@ -61,7 +72,16 @@ type Errors struct {
 
 // NewErrors builds an Errors observer.
 func NewErrors(cfg ErrorConfig) *Errors {
-	return &Errors{cfg: cfg}
+	o := &Errors{cfg: cfg}
+	o.Register(EventError, false)
+	return o
+}
+
+// Cleanup waits for the event handlers still running. It implements
+// processor.CleanupObserver.
+func (o *Errors) Cleanup(ctx context.Context) error {
+	o.Registry.Cleanup(ctx)
+	return nil
 }
 
 // ObserveEveryPush implements processor.EveryPushObserver: an error is reported
@@ -113,10 +133,7 @@ func (o *Errors) OnPushFrame(data processor.FramePushed) {
 		exceptionType = fmt.Sprintf("%T", ef.Err)
 	}
 
-	if o.cfg.OnError == nil {
-		return
-	}
-	o.cfg.OnError(ErrorEvent{
+	o.Call(context.Background(), EventError, o, ErrorEvent{
 		Message:         ef.Error,
 		Category:        category,
 		ExceptionType:   exceptionType,
@@ -126,5 +143,8 @@ func (o *Errors) OnPushFrame(data processor.FramePushed) {
 	})
 }
 
-// Compile-time interface check.
-var _ processor.Observer = (*Errors)(nil)
+// Compile-time interface checks.
+var (
+	_ processor.Observer        = (*Errors)(nil)
+	_ processor.CleanupObserver = (*Errors)(nil)
+)

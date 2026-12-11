@@ -1,12 +1,18 @@
 package observers_test
 
 import (
+	"context"
+	"fmt"
+	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/observers"
+	"github.com/gojargo/jargo/pipeline/pipelinetest"
 	"github.com/gojargo/jargo/processor"
 )
 
@@ -19,6 +25,7 @@ type turnEnd struct {
 // turnRecorder collects the turn boundaries an observer reports, from whichever
 // goroutine reports them: the turn-end timer fires on its own.
 type turnRecorder struct {
+	o       *observers.TurnTracking
 	mu      sync.Mutex
 	started []int
 	ended   []turnEnd
@@ -29,27 +36,34 @@ func newTurnRecorder() *turnRecorder {
 	return &turnRecorder{endSig: make(chan struct{}, 8)}
 }
 
-func (r *turnRecorder) config(timeout time.Duration) observers.TurnTrackingConfig {
-	return observers.TurnTrackingConfig{
-		TurnEndTimeout: new(timeout),
-		OnTurnStarted: func(turn int) {
-			r.mu.Lock()
-			defer r.mu.Unlock()
-			r.started = append(r.started, turn)
-		},
-		OnTurnEnded: func(turn int, _ time.Duration, interrupted bool) {
-			r.mu.Lock()
-			r.ended = append(r.ended, turnEnd{turn, interrupted})
-			r.mu.Unlock()
-			select {
-			case r.endSig <- struct{}{}:
-			default:
-			}
-		},
-	}
+// track builds a TurnTracking observer with the given turn-end timeout, whose
+// events the recorder records.
+func (r *turnRecorder) track(timeout time.Duration) *observers.TurnTracking {
+	r.o = observers.NewTurnTracking(observers.TurnTrackingConfig{TurnEndTimeout: new(timeout)})
+	r.o.Add(observers.EventTurnStarted, func(_ context.Context, _ any, args ...any) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		turn, _ := args[0].(int)
+		r.started = append(r.started, turn)
+	})
+	r.o.Add(observers.EventTurnEnded, func(_ context.Context, _ any, args ...any) {
+		r.mu.Lock()
+		turn, _ := args[0].(int)
+		interrupted, _ := args[2].(bool)
+		r.ended = append(r.ended, turnEnd{turn, interrupted})
+		r.mu.Unlock()
+		select {
+		case r.endSig <- struct{}{}:
+		default:
+		}
+	})
+	return r.o
 }
 
+// snapshot is what the recorder holds once the handlers of the events raised so
+// far have run.
 func (r *turnRecorder) snapshot() ([]int, []turnEnd) {
+	observers.Settle(r.o)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]int(nil), r.started...), append([]turnEnd(nil), r.ended...)
@@ -74,7 +88,7 @@ const turnEndTimeoutTest = 100 * time.Millisecond
 // turn-end timeout.
 func TestTurnTrackingEndsATurnAfterTheBotFinishes(t *testing.T) {
 	r := newTurnRecorder()
-	o := observers.NewTurnTracking(r.config(turnEndTimeoutTest))
+	o := r.track(turnEndTimeoutTest)
 
 	push(o, frames.NewStartFrame(), processor.Downstream)
 	push(o, frames.NewUserStartedSpeakingFrame(), processor.Downstream)
@@ -102,7 +116,7 @@ func TestTurnTrackingEndsATurnAfterTheBotFinishes(t *testing.T) {
 // delivered in pieces is one turn rather than several.
 func TestTurnTrackingRearmsWhileTheBotSpeaksInBursts(t *testing.T) {
 	r := newTurnRecorder()
-	o := observers.NewTurnTracking(r.config(turnEndTimeoutTest))
+	o := r.track(turnEndTimeoutTest)
 
 	push(o, frames.NewStartFrame(), processor.Downstream)
 	push(o, frames.NewUserStartedSpeakingFrame(), processor.Downstream)
@@ -135,7 +149,7 @@ func TestTurnTrackingRearmsWhileTheBotSpeaksInBursts(t *testing.T) {
 // second utterance belongs to it rather than opening another.
 func TestTurnTrackingCountsSpeechBeforeTheBotAsOneTurn(t *testing.T) {
 	r := newTurnRecorder()
-	o := observers.NewTurnTracking(r.config(turnEndTimeoutTest))
+	o := r.track(turnEndTimeoutTest)
 
 	push(o, frames.NewStartFrame(), processor.Downstream)
 	push(o, frames.NewUserStartedSpeakingFrame(), processor.Downstream)
@@ -155,7 +169,7 @@ func TestTurnTrackingCountsSpeechBeforeTheBotAsOneTurn(t *testing.T) {
 // accounted for rather than lost.
 func TestTurnTrackingFlushesTheOpenTurnOnShutdown(t *testing.T) {
 	r := newTurnRecorder()
-	o := observers.NewTurnTracking(r.config(turnEndTimeoutTest))
+	o := r.track(turnEndTimeoutTest)
 
 	push(o, frames.NewStartFrame(), processor.Downstream)
 	push(o, frames.NewUserStartedSpeakingFrame(), processor.Downstream)
@@ -174,7 +188,7 @@ func TestTurnTrackingFlushesTheOpenTurnOnShutdown(t *testing.T) {
 // nothing running there is nothing to flush, and no turn is invented.
 func TestTurnTrackingIgnoresShutdownWithNoOpenTurn(t *testing.T) {
 	r := newTurnRecorder()
-	o := observers.NewTurnTracking(r.config(turnEndTimeoutTest))
+	o := r.track(turnEndTimeoutTest)
 
 	push(o, frames.NewEndFrame(), processor.Downstream)
 
@@ -190,7 +204,7 @@ func TestTurnTrackingIgnoresShutdownWithNoOpenTurn(t *testing.T) {
 // and opens the next.
 func TestTurnTrackingStartsWithThePipelineAndEndsOnABargeIn(t *testing.T) {
 	r := newTurnRecorder()
-	o := observers.NewTurnTracking(r.config(turnEndTimeoutTest))
+	o := r.track(turnEndTimeoutTest)
 
 	push(o, frames.NewStartFrame(), processor.Downstream)
 	push(o, frames.NewBotStartedSpeakingFrame(), processor.Upstream)
@@ -210,9 +224,11 @@ func TestTurnTrackingStartsWithThePipelineAndEndsOnABargeIn(t *testing.T) {
 // pipeline clock rather than from when the observer happened to be told.
 func TestTurnTrackingTimesTurnsOnThePipelineClock(t *testing.T) {
 	var got time.Duration
-	o := observers.NewTurnTracking(observers.TurnTrackingConfig{
-		TurnEndTimeout: new(turnEndTimeoutTest),
-		OnTurnEnded:    func(_ int, d time.Duration, _ bool) { got = d },
+	o := observers.NewTurnTracking(observers.TurnTrackingConfig{TurnEndTimeout: new(turnEndTimeoutTest)})
+	o.Add(observers.EventTurnEnded, func(_ context.Context, _ any, args ...any) {
+		if turn, _ := args[0].(int); turn == 1 {
+			got, _ = args[1].(time.Duration)
+		}
 	})
 
 	pushAt(o, frames.NewStartFrame(), processor.Downstream, time.Second)
@@ -230,21 +246,24 @@ func TestTurnTrackingTimesTurnsOnThePipelineClock(t *testing.T) {
 // turn that ends on the timeout is measured to the moment the bot fell silent.
 func TestTurnTrackingEndsATimedOutTurnWhenTheBotFellSilent(t *testing.T) {
 	r := newTurnRecorder()
+	var mu sync.Mutex
 	var got time.Duration
-	cfg := r.config(turnEndTimeoutTest)
-	ended := cfg.OnTurnEnded
-	cfg.OnTurnEnded = func(turn int, d time.Duration, interrupted bool) {
-		got = d
-		ended(turn, d, interrupted)
-	}
-	o := observers.NewTurnTracking(cfg)
+	o := r.track(turnEndTimeoutTest)
+	o.Add(observers.EventTurnEnded, func(_ context.Context, _ any, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		got, _ = args[1].(time.Duration)
+	})
 
 	pushAt(o, frames.NewStartFrame(), processor.Downstream, time.Second)
 	pushAt(o, frames.NewBotStartedSpeakingFrame(), processor.Upstream, 2*time.Second)
 	pushAt(o, frames.NewBotStoppedSpeakingFrame(), processor.Upstream, 3*time.Second)
 
 	r.waitForEnd(t)
+	observers.Settle(o)
 
+	mu.Lock()
+	defer mu.Unlock()
 	if got != 2*time.Second {
 		t.Errorf("turn duration = %s, want 2s: the wait for more speech is not part of the turn", got)
 	}
@@ -256,7 +275,7 @@ func TestTurnTrackingEndsATimedOutTurnWhenTheBotFellSilent(t *testing.T) {
 // the run.
 func TestTurnTrackingCleanupCancelsThePendingTurnEnd(t *testing.T) {
 	r := newTurnRecorder()
-	o := observers.NewTurnTracking(r.config(turnEndTimeoutTest))
+	o := r.track(turnEndTimeoutTest)
 
 	push(o, frames.NewStartFrame(), processor.Downstream)
 	push(o, frames.NewBotStartedSpeakingFrame(), processor.Upstream)
@@ -277,7 +296,7 @@ func TestTurnTrackingCleanupCancelsThePendingTurnEnd(t *testing.T) {
 // stops, rather than after the default wait.
 func TestTurnTrackingZeroTimeoutEndsTheTurnWhenTheBotStops(t *testing.T) {
 	r := newTurnRecorder()
-	o := observers.NewTurnTracking(r.config(0))
+	o := r.track(0)
 
 	push(o, frames.NewStartFrame(), processor.Downstream)
 	push(o, frames.NewUserStartedSpeakingFrame(), processor.Downstream)
@@ -289,4 +308,105 @@ func TestTurnTrackingZeroTimeoutEndsTheTurnWhenTheBotStops(t *testing.T) {
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("the turn did not end at once: zero waited for the default timeout")
 	}
+}
+
+// turnEvents records the turn events an observer raises as upstream's tests
+// write them.
+func turnEvents(o *observers.TurnTracking) *[]string {
+	var events []string
+	event.On(&o.Registry, observers.EventTurnStarted, func(_ context.Context, turn int) {
+		events = append(events, fmt.Sprintf("Turn %d started", turn))
+	})
+	o.Add(observers.EventTurnEnded, func(_ context.Context, _ any, args ...any) {
+		turn, _ := args[0].(int)
+		interrupted, _ := args[2].(bool)
+		events = append(events, fmt.Sprintf("Turn %d ended (interrupted: %v)", turn, interrupted))
+	})
+	return &events
+}
+
+// TestTurnTrackingNormalConversationFlow covers two complete turns, the second
+// starting while the first waits out its turn-end timeout: the user speaking
+// inside that window ends the first turn, uninterrupted, and starts the next.
+func TestTurnTrackingNormalConversationFlow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := observers.NewTurnTracking(observers.TurnTrackingConfig{TurnEndTimeout: new(200 * time.Millisecond)})
+		events := turnEvents(o)
+
+		pipelinetest.RunTest(t, processor.NewIdentityFilter(""), pipelinetest.Options{
+			FramesToSend: []frames.Frame{
+				// Turn 1
+				frames.NewUserStartedSpeakingFrame(),
+				frames.NewUserStoppedSpeakingFrame(),
+				frames.NewBotStartedSpeakingFrame(),
+				frames.NewBotStoppedSpeakingFrame(),
+				pipelinetest.NewSleepFrame(50 * time.Millisecond), // < the turn-end timeout
+				// Turn 2
+				frames.NewUserStartedSpeakingFrame(), // New turn starts
+				frames.NewUserStoppedSpeakingFrame(),
+				frames.NewBotStartedSpeakingFrame(),
+				frames.NewBotStoppedSpeakingFrame(),
+				pipelinetest.NewSleepFrame(400 * time.Millisecond), // > the turn-end timeout
+			},
+			ExpectedDownFrames: []frames.Frame{
+				&frames.UserStartedSpeakingFrame{},
+				&frames.UserStoppedSpeakingFrame{},
+				&frames.BotStartedSpeakingFrame{},
+				&frames.BotStoppedSpeakingFrame{},
+				&frames.UserStartedSpeakingFrame{},
+				&frames.UserStoppedSpeakingFrame{},
+				&frames.BotStartedSpeakingFrame{},
+				&frames.BotStoppedSpeakingFrame{},
+			},
+			Observers: []processor.Observer{o},
+		})
+
+		want := []string{
+			"Turn 1 started",
+			"Turn 1 ended (interrupted: false)",
+			"Turn 2 started",
+			"Turn 2 ended (interrupted: false)",
+		}
+		if !slices.Equal(*events, want) {
+			t.Errorf("events = %q, want %q", *events, want)
+		}
+	})
+}
+
+// TestTurnTrackingEndFrameWithNoActiveTurn covers an EndFrame arriving after
+// the turn has already ended on its timeout: it ends nothing more.
+func TestTurnTrackingEndFrameWithNoActiveTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := observers.NewTurnTracking(observers.TurnTrackingConfig{TurnEndTimeout: new(200 * time.Millisecond)})
+		events := turnEvents(o)
+
+		pipelinetest.RunTest(t, processor.NewIdentityFilter(""), pipelinetest.Options{
+			FramesToSend: []frames.Frame{
+				// Complete a turn normally
+				frames.NewUserStartedSpeakingFrame(),
+				frames.NewUserStoppedSpeakingFrame(),
+				frames.NewBotStartedSpeakingFrame(),
+				frames.NewBotStoppedSpeakingFrame(),
+				pipelinetest.NewSleepFrame(400 * time.Millisecond), // Let turn end naturally due to timeout
+				// RunTest sends the EndFrame when no turn is active
+			},
+			ExpectedDownFrames: []frames.Frame{
+				&frames.UserStartedSpeakingFrame{},
+				&frames.UserStoppedSpeakingFrame{},
+				&frames.BotStartedSpeakingFrame{},
+				&frames.BotStoppedSpeakingFrame{},
+			},
+			Observers:    []processor.Observer{o},
+			SendEndFrame: new(true),
+		})
+
+		// Only the turn that ended on its timeout: the EndFrame adds no end.
+		want := []string{
+			"Turn 1 started",
+			"Turn 1 ended (interrupted: false)",
+		}
+		if !slices.Equal(*events, want) {
+			t.Errorf("events = %q, want %q", *events, want)
+		}
+	})
 }

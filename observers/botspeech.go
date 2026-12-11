@@ -1,24 +1,30 @@
 package observers
 
 import (
+	"context"
 	"strings"
 	"sync"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 )
 
-// BotSpeechConfig configures a BotSpeech observer. The callbacks run in order
-// on the observer's task, so they need to be fast.
-type BotSpeechConfig struct {
-	// OnBotText is called with each TTSTextFrame the bot will speak.
-	OnBotText func(f *frames.TTSTextFrame)
-	// OnBotSpeechEnded is called once after the text reported since it was
-	// last called, when the bot stops speaking or is interrupted, with whether
-	// it was interrupted. Text reported before an interrupted end may not have
+// The events a BotSpeech observer raises. Both are synchronous: their handlers
+// run inline and in order on the observer's task, so they need to be fast.
+// Attach handlers with event.On on the observer's Registry:
+//
+//	event.On(&speech.Registry, observers.EventBotText,
+//		func(ctx context.Context, f *frames.TTSTextFrame) { … })
+const (
+	// EventBotText fires with each TTSTextFrame the bot will speak.
+	EventBotText = "on_bot_text"
+	// EventBotSpeechEnded fires once after the text reported since it last
+	// fired, when the bot stops speaking or is interrupted, with whether it was
+	// interrupted (a bool). Text reported before an interrupted end may not have
 	// been heard.
-	OnBotSpeechEnded func(interrupted bool)
-}
+	EventBotSpeechEnded = "on_bot_speech_ended"
+)
 
 // BotSpeech reports the text the bot speaks, as the TTS service produces it.
 //
@@ -36,7 +42,7 @@ type BotSpeechConfig struct {
 // It observes every push of a frame: text the output transport releases tells
 // whether it played any audio.
 type BotSpeech struct {
-	cfg BotSpeechConfig
+	event.Registry
 
 	mu sync.Mutex
 	// speaking is whether text was reported since speech last ended.
@@ -49,7 +55,12 @@ type BotSpeech struct {
 }
 
 // NewBotSpeech builds a BotSpeech observer.
-func NewBotSpeech(cfg BotSpeechConfig) *BotSpeech { return &BotSpeech{cfg: cfg} }
+func NewBotSpeech() *BotSpeech {
+	o := &BotSpeech{}
+	o.Register(EventBotText, true)
+	o.Register(EventBotSpeechEnded, true)
+	return o
+}
 
 // OnPushFrame implements processor.Observer, reporting the bot's text and the
 // end of its speech.
@@ -102,9 +113,7 @@ func (o *BotSpeech) onText(data processor.FramePushed, f *frames.TTSTextFrame) {
 	if data.FirstPush {
 		o.speaking = true
 		o.mu.Unlock()
-		if o.cfg.OnBotText != nil {
-			o.cfg.OnBotText(f)
-		}
+		o.Call(context.Background(), EventBotText, o, f)
 		return
 	}
 	botSpeaking := o.botSpeaking
@@ -139,7 +148,5 @@ func (o *BotSpeech) endSpeech(interrupted bool) {
 	}
 	o.speaking = false
 	o.mu.Unlock()
-	if o.cfg.OnBotSpeechEnded != nil {
-		o.cfg.OnBotSpeechEnded(interrupted)
-	}
+	o.Call(context.Background(), EventBotSpeechEnded, o, interrupted)
 }

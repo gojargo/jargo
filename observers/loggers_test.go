@@ -3,6 +3,7 @@ package observers_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -80,6 +81,30 @@ func TestDebugLogRendersTheContentsOfAFrame(t *testing.T) {
 	for _, want := range []string{"TranscriptionFrame", "hello there", "user-1", src.Name(), dst.Name()} {
 		if !strings.Contains(got, want) {
 			t.Errorf("logged %q, want it to mention %q", got, want)
+		}
+	}
+}
+
+// TestDebugLogRendersTheFieldsEveryFrameCarries covers the frame base's fields,
+// which come first, with the unset ones left out.
+func TestDebugLogRendersTheFieldsEveryFrameCarries(t *testing.T) {
+	var buf bytes.Buffer
+	o := observers.NewDebugLog(observers.DebugLogConfig{Logger: debugLog(&buf)})
+
+	f := frames.NewTextFrame("hello")
+	f.SetPTS(42)
+	f.SetTransportDestination("phone")
+	handover(o, newPlain("Src"), newPlain("Dst"), f, processor.Downstream)
+
+	got := buf.String()
+	want := fmt.Sprintf(`ID: %d, Name: \"%s\", PTS: 42, Metadata: map[], `+
+		`TransportDestination: \"phone\", Interruptible: true, Text: \"hello\"`, f.ID(), f.Name())
+	if !strings.Contains(got, want) {
+		t.Errorf("logged %q, want it to carry %q", got, want)
+	}
+	for _, unset := range []string{"BroadcastSiblingID", "TransportSource"} {
+		if strings.Contains(got, unset) {
+			t.Errorf("logged %q, want the unset %s left out", got, unset)
 		}
 	}
 }

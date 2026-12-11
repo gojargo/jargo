@@ -1,6 +1,7 @@
 package observers_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -16,8 +17,10 @@ func push(o processor.Observer, f frames.Frame, dir processor.Direction) {
 
 // pushAt reports one frame as having been handed over at the given point on the
 // pipeline clock, which is what the observers time turns against.
+// It returns once the handlers of the events the frame raised have run.
 func pushAt(o processor.Observer, f frames.Frame, dir processor.Direction, at time.Duration) {
 	o.OnPushFrame(processor.FramePushed{Frame: f, Direction: dir, Timestamp: at})
+	observers.Settle(o)
 }
 
 // TestBroadcastSiblingCountedOnce pins the invariant that a broadcast pair (two
@@ -30,10 +33,9 @@ func pushAt(o processor.Observer, f frames.Frame, dir processor.Direction, at ti
 // a regression in this one.
 func TestBroadcastSiblingCountedOnce(t *testing.T) {
 	var started, ended int
-	o := observers.NewTurnTracking(observers.TurnTrackingConfig{
-		OnTurnStarted: func(int) { started++ },
-		OnTurnEnded:   func(int, time.Duration, bool) { ended++ },
-	})
+	o := observers.NewTurnTracking(observers.TurnTrackingConfig{})
+	o.Add(observers.EventTurnStarted, func(context.Context, any, ...any) { started++ })
+	o.Add(observers.EventTurnEnded, func(context.Context, any, ...any) { ended++ })
 
 	// Turn one begins with the pipeline and the bot starts speaking.
 	push(o, frames.NewStartFrame(), processor.Downstream)

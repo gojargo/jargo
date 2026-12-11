@@ -1,11 +1,13 @@
 package observers_test
 
 import (
+	"context"
 	"encoding/json"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/observers"
 	"github.com/gojargo/jargo/processor"
@@ -69,8 +71,11 @@ func (r *callRecorder) at(t *testing.T, n int) observers.FunctionCallEvent {
 // newFunctionCalls builds an observer reporting into the recorder, on its clock.
 func newFunctionCalls(r *callRecorder, cfg observers.FunctionCallConfig) *observers.FunctionCalls {
 	cfg.Now = r.now
-	cfg.OnFunctionCallEvent = r.record
-	return observers.NewFunctionCalls(cfg)
+	o := observers.NewFunctionCalls(cfg)
+	event.On(&o.Registry, observers.EventFunctionCallEvent, func(_ context.Context, e observers.FunctionCallEvent) {
+		r.record(e)
+	})
+	return o
 }
 
 // testArgs is the arguments every call in these tests was made with.
@@ -253,7 +258,7 @@ func TestDeadlineAndInterruptionSettleACallDifferently(t *testing.T) {
 	if got, want := r.at(t, 1).Kind, observers.FunctionCallTimedOut; got != want {
 		t.Errorf("kind = %s, want %s", got, want)
 	}
-	if got, want := r.at(t, 3).Kind, observers.FunctionCallCanceled; got != want {
+	if got, want := r.at(t, 3).Kind, observers.FunctionCallCancelled; got != want {
 		t.Errorf("kind = %s, want %s", got, want)
 	}
 }
@@ -362,5 +367,23 @@ func TestFramesFromElsewhereAreIgnored(t *testing.T) {
 
 	if got := r.all(); len(got) != 0 {
 		t.Errorf("events = %v, want none", got)
+	}
+}
+
+// TestFunctionCallEventKindsAreNamedAsTheyTravel pins the value of each kind,
+// which is what a consumer reading the serialized events matches on.
+func TestFunctionCallEventKindsAreNamedAsTheyTravel(t *testing.T) {
+	for kind, want := range map[observers.FunctionCallEventKind]string{
+		observers.FunctionCallStarted:    "function_call_started",
+		observers.FunctionCallInProgress: "function_call_in_progress",
+		observers.FunctionCallCompleted:  "function_call_completed",
+		observers.FunctionCallFailed:     "function_call_failed",
+		observers.FunctionCallTimedOut:   "function_call_timed_out",
+		//nolint:misspell // the value consumers match on
+		observers.FunctionCallCancelled: "function_call_cancelled",
+	} {
+		if string(kind) != want {
+			t.Errorf("kind = %q, want %q", kind, want)
+		}
 	}
 }

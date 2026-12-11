@@ -16,22 +16,26 @@ Three layers, each answering a different question:
 ## Observers
 
 Observers watch frames without modifying them. They are the cheapest way to get
-conversation-level signal.
+conversation-level signal. An observer reports what it found through events:
+attach handlers to its `Registry` (see package `event`).
 
 ```go
-task := pipeline.NewWorker(pipe, pipeline.WorkerConfig{
-    Observers: []processor.Observer{
-        observers.NewTurnTracking(observers.TurnTrackingConfig{
-            OnTurnEnded: func(turn int, d time.Duration, interrupted bool) {
-                slog.Info("turn", "n", turn, "dur", d, "interrupted", interrupted)
-            },
-        }),
-        observers.NewUserBotLatency(observers.LatencyConfig{
-            OnLatency: func(d time.Duration) {
-                slog.Info("response latency", "d", d)
-            },
-        }),
-    },
+latency := observers.NewUserBotLatency(observers.LatencyConfig{})
+event.On(&latency.Registry, observers.EventLatencyMeasured,
+    func(_ context.Context, d time.Duration) {
+        slog.Info("response latency", "d", d)
+    })
+
+worker := pipeline.NewWorker(pipe, pipeline.WorkerConfig{
+    Observers: []processor.Observer{latency},
+})
+
+// The worker tracks turns itself.
+worker.TurnTracking().Add(observers.EventTurnEnded, func(_ context.Context, _ any, args ...any) {
+    turn, _ := args[0].(int)
+    d, _ := args[1].(time.Duration)
+    interrupted, _ := args[2].(bool)
+    slog.Info("turn", "n", turn, "dur", d, "interrupted", interrupted)
 })
 ```
 
@@ -55,16 +59,16 @@ reports a `LatencyBreakdown`, and it reports separately on the first thing the b
 says after a client connects, which is the greeting rather than a reply:
 
 ```go
-observers.NewUserBotLatency(observers.LatencyConfig{
-    OnFirstBotSpeechLatency: func(d time.Duration) {
+event.On(&latency.Registry, observers.EventFirstBotSpeechLatency,
+    func(_ context.Context, d time.Duration) {
         slog.Info("greeting latency", "d", d)
-    },
-    OnBreakdown: func(b observers.LatencyBreakdown) {
-        for _, line := range b.ChronologicalEvents() {
-            slog.Info("latency", "event", line)
+    })
+event.On(&latency.Registry, observers.EventLatencyBreakdown,
+    func(_ context.Context, b observers.LatencyBreakdown) {
+        for _, line := range b.TurnContributionLines(false) {
+            slog.Info("latency", "part", line)
         }
-    },
-})
+    })
 ```
 
 The breakdown accounts for the user turn (the silence window, the transcriber
@@ -80,13 +84,13 @@ authenticating, loading a model. `StartupTiming` times that per processor and
 reports once the pipeline is up.
 
 ```go
-observers.NewStartupTiming(observers.StartupTimingConfig{
-    OnStartupTimingReport: func(r observers.StartupTimingReport) {
+startup := observers.NewStartupTiming(observers.StartupTimingConfig{})
+event.On(&startup.Registry, observers.EventStartupTimingReport,
+    func(_ context.Context, r observers.StartupTimingReport) {
         for _, t := range r.ProcessorTimings {
             slog.Info("started", "processor", t.ProcessorName, "took", t.Duration)
         }
-    },
-})
+    })
 ```
 
 Pass `Track` to narrow the report to the processors worth measuring; by default
@@ -95,14 +99,13 @@ it covers everything but the pipeline plumbing.
 The other half of a cold start is the transport, reported separately:
 
 ```go
-observers.NewStartupTiming(observers.StartupTimingConfig{
-    OnTransportTimingReport: func(r observers.TransportTimingReport) {
+event.On(&startup.Registry, observers.EventTransportTimingReport,
+    func(_ context.Context, r observers.TransportTimingReport) {
         if r.BotConnected != nil {
             slog.Info("bot joined", "after", *r.BotConnected)
         }
         slog.Info("client connected", "after", r.ClientConnected)
-    },
-})
+    })
 ```
 
 It is built from two frames the transports push into the pipeline:
@@ -224,7 +227,9 @@ forwards them to a client.
 Spans per conversation, per turn and per service call, over OpenTelemetry:
 
 ```go
-shutdown, err := tracing.Init(ctx, tracing.Config{ /* … */ })
+exporter, err := otlptracehttp.New(ctx) // or any other span exporter
+// ...
+shutdown, err := tracing.Init(ctx, tracing.Config{ServiceName: "voicebot", Exporter: exporter})
 defer shutdown(ctx)
 
 task := pipeline.NewWorker(pipe, pipeline.WorkerConfig{
@@ -239,6 +244,10 @@ task := pipeline.NewWorker(pipe, pipeline.WorkerConfig{
 })
 task.Run(ctx, workers.Params{})
 ```
+
+`tracing.Init` exports to the exporter it is given. With none, the spans are
+created but exported nowhere; `ConsoleExport: true` also writes each one to
+standard output, which is handy while debugging.
 
 The session is one trace, shaped like the conversation it recorded:
 

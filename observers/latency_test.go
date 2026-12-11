@@ -1,12 +1,14 @@
 package observers_test
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/observers"
 	"github.com/gojargo/jargo/processor"
@@ -20,24 +22,26 @@ type latencyRecorder struct {
 	firstSpeech []time.Duration
 }
 
-func (r *latencyRecorder) config() observers.LatencyConfig {
-	return observers.LatencyConfig{
-		OnLatency: func(d time.Duration) {
-			r.mu.Lock()
-			defer r.mu.Unlock()
-			r.latencies = append(r.latencies, d)
-		},
-		OnBreakdown: func(b observers.LatencyBreakdown) {
-			r.mu.Lock()
-			defer r.mu.Unlock()
-			r.breakdowns = append(r.breakdowns, b)
-		},
-		OnFirstBotSpeechLatency: func(d time.Duration) {
-			r.mu.Lock()
-			defer r.mu.Unlock()
-			r.firstSpeech = append(r.firstSpeech, d)
-		},
-	}
+// track builds a UserBotLatency observer with the given configuration, whose
+// events the recorder records.
+func (r *latencyRecorder) track(cfg observers.LatencyConfig) *observers.UserBotLatency {
+	o := observers.NewUserBotLatency(cfg)
+	event.On(&o.Registry, observers.EventLatencyMeasured, func(_ context.Context, d time.Duration) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.latencies = append(r.latencies, d)
+	})
+	event.On(&o.Registry, observers.EventLatencyBreakdown, func(_ context.Context, b observers.LatencyBreakdown) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.breakdowns = append(r.breakdowns, b)
+	})
+	event.On(&o.Registry, observers.EventFirstBotSpeechLatency, func(_ context.Context, d time.Duration) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.firstSpeech = append(r.firstSpeech, d)
+	})
+	return o
 }
 
 // vadStopped is a VAD stop frame reporting speech that ended just now, after the
@@ -63,7 +67,7 @@ func ttfb(processorName string, d time.Duration) frames.TTFBMetricsData {
 // the user waited between falling silent and hearing an answer.
 func TestUserBotLatencyMeasuresTheGapToTheBot(t *testing.T) {
 	var r latencyRecorder
-	o := observers.NewUserBotLatency(r.config())
+	o := r.track(observers.LatencyConfig{})
 
 	push(o, vadStopped(), processor.Downstream)
 	time.Sleep(10 * time.Millisecond)
@@ -81,7 +85,7 @@ func TestUserBotLatencyMeasuresTheGapToTheBot(t *testing.T) {
 // single reply: each user-to-bot cycle is measured on its own.
 func TestUserBotLatencyMeasuresEveryExchange(t *testing.T) {
 	var r latencyRecorder
-	o := observers.NewUserBotLatency(r.config())
+	o := r.track(observers.LatencyConfig{})
 
 	for range 2 {
 		push(o, vadStopped(), processor.Downstream)
@@ -97,7 +101,7 @@ func TestUserBotLatencyMeasuresEveryExchange(t *testing.T) {
 // own accord. Nobody was waiting, so there is no response latency to report.
 func TestUserBotLatencyMeasuresNothingWithoutTheUser(t *testing.T) {
 	var r latencyRecorder
-	o := observers.NewUserBotLatency(r.config())
+	o := r.track(observers.LatencyConfig{})
 
 	push(o, frames.NewBotStartedSpeakingFrame(), processor.Downstream)
 
@@ -110,7 +114,7 @@ func TestUserBotLatencyMeasuresNothingWithoutTheUser(t *testing.T) {
 // went: each service's own contribution, in the order it was reported.
 func TestUserBotLatencyBreaksTheDelayDown(t *testing.T) {
 	var r latencyRecorder
-	o := observers.NewUserBotLatency(r.config())
+	o := r.track(observers.LatencyConfig{})
 
 	textAgg := frames.TextAggregationMetricsData{
 		Processor: "TTS#0",
@@ -147,7 +151,7 @@ func TestUserBotLatencyBreaksTheDelayDown(t *testing.T) {
 // than charged to the reply that follows.
 func TestUserBotLatencyDropsMeasurementsOfAnInterruptedReply(t *testing.T) {
 	var r latencyRecorder
-	o := observers.NewUserBotLatency(r.config())
+	o := r.track(observers.LatencyConfig{})
 
 	push(o, vadStopped(), processor.Downstream)
 	push(o, metrics(ttfb("LLM#0", 245*time.Millisecond)), processor.Downstream)
@@ -173,7 +177,7 @@ func TestUserBotLatencyDropsMeasurementsOfAnInterruptedReply(t *testing.T) {
 // ones after it overlap audio already playing.
 func TestUserBotLatencyKeepsTheFirstTextAggregation(t *testing.T) {
 	var r latencyRecorder
-	o := observers.NewUserBotLatency(r.config())
+	o := r.track(observers.LatencyConfig{})
 
 	agg := func(d time.Duration) frames.TextAggregationMetricsData {
 		return frames.TextAggregationMetricsData{
@@ -203,7 +207,7 @@ func TestUserBotLatencyKeepsTheFirstTextAggregation(t *testing.T) {
 // and any wait on an end-of-turn analyzer.
 func TestUserBotLatencyMeasuresTheUserTurn(t *testing.T) {
 	var r latencyRecorder
-	o := observers.NewUserBotLatency(r.config())
+	o := r.track(observers.LatencyConfig{})
 
 	push(o, vadStopped(), processor.Downstream)
 	time.Sleep(20 * time.Millisecond)
@@ -230,7 +234,7 @@ func TestUserBotLatencyMeasuresTheUserTurn(t *testing.T) {
 // nothing to measure, which is distinct from measuring nothing.
 func TestUserBotLatencyReportsNoUserTurnWithoutARelease(t *testing.T) {
 	var r latencyRecorder
-	o := observers.NewUserBotLatency(r.config())
+	o := r.track(observers.LatencyConfig{})
 
 	push(o, vadStopped(), processor.Downstream)
 	push(o, frames.NewBotStartedSpeakingFrame(), processor.Downstream)
@@ -247,7 +251,7 @@ func TestUserBotLatencyReportsNoUserTurnWithoutARelease(t *testing.T) {
 // how long after a client connected the bot first said anything.
 func TestUserBotLatencyMeasuresTheGreeting(t *testing.T) {
 	var r latencyRecorder
-	o := observers.NewUserBotLatency(r.config())
+	o := r.track(observers.LatencyConfig{})
 
 	push(o, frames.NewClientConnectedFrame(), processor.Downstream)
 	push(o, metrics(ttfb("LLM#0", 250*time.Millisecond)), processor.Downstream)
@@ -269,7 +273,7 @@ func TestUserBotLatencyMeasuresTheGreeting(t *testing.T) {
 // figure describes the greeting, and there is only ever one of those.
 func TestUserBotLatencyMeasuresTheGreetingOnce(t *testing.T) {
 	var r latencyRecorder
-	o := observers.NewUserBotLatency(r.config())
+	o := r.track(observers.LatencyConfig{})
 
 	push(o, frames.NewClientConnectedFrame(), processor.Downstream)
 	push(o, frames.NewBotStartedSpeakingFrame(), processor.Downstream)
@@ -286,7 +290,7 @@ func TestUserBotLatencyMeasuresTheGreetingOnce(t *testing.T) {
 // figure for something that never happened.
 func TestUserBotLatencySkipsTheGreetingWhenTheUserSpeaksFirst(t *testing.T) {
 	var r latencyRecorder
-	o := observers.NewUserBotLatency(r.config())
+	o := r.track(observers.LatencyConfig{})
 
 	push(o, frames.NewClientConnectedFrame(), processor.Downstream)
 	push(o, frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()), processor.Downstream)
@@ -303,7 +307,7 @@ func TestUserBotLatencySkipsTheGreetingWhenTheUserSpeaksFirst(t *testing.T) {
 // accounted for by name.
 func TestUserBotLatencyTimesToolCalls(t *testing.T) {
 	var r latencyRecorder
-	o := observers.NewUserBotLatency(r.config())
+	o := r.track(observers.LatencyConfig{})
 
 	args := json.RawMessage(`{"location":"Atlanta"}`)
 	push(o, vadStopped(), processor.Downstream)
@@ -331,7 +335,7 @@ func TestUserBotLatencyTimesToolCalls(t *testing.T) {
 // a reply that was cut short, which are dropped with the rest of its account.
 func TestUserBotLatencyDropsToolCallsOfAnInterruptedReply(t *testing.T) {
 	var r latencyRecorder
-	o := observers.NewUserBotLatency(r.config())
+	o := r.track(observers.LatencyConfig{})
 
 	args := json.RawMessage(`{}`)
 	push(o, vadStopped(), processor.Downstream)
@@ -352,7 +356,7 @@ func TestUserBotLatencyDropsToolCallsOfAnInterruptedReply(t *testing.T) {
 // directions. Counting both halves would measure every cycle twice.
 func TestUserBotLatencyIgnoresUpstreamHandovers(t *testing.T) {
 	var r latencyRecorder
-	o := observers.NewUserBotLatency(r.config())
+	o := r.track(observers.LatencyConfig{})
 
 	push(o, vadStopped(), processor.Downstream)
 	push(o, frames.NewBotStartedSpeakingFrame(), processor.Upstream)

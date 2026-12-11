@@ -5,9 +5,30 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
+)
+
+// The events a TurnTracking observer raises. Attach handlers with its Add:
+//
+//	tracker.Add(observers.EventTurnEnded, func(ctx context.Context, _ any, args ...any) {
+//		turn, _ := args[0].(int)
+//		d, _ := args[1].(time.Duration)
+//		interrupted, _ := args[2].(bool)
+//		…
+//	})
+//
+// Each handler runs as a task of its own (see package event).
+const (
+	// EventTurnStarted fires when a turn begins, with the 1-based turn number
+	// (an int).
+	EventTurnStarted = "on_turn_started"
+	// EventTurnEnded fires when a turn ends, with the turn number (an int), how
+	// long it lasted (a time.Duration) and whether an interruption cut it short
+	// (a bool).
+	EventTurnEnded = "on_turn_ended"
 )
 
 // TurnTrackingConfig configures a TurnTracking observer.
@@ -17,22 +38,20 @@ type TurnTrackingConfig struct {
 	// survive a brief gap between bot utterances (an HTTP TTS boundary, a
 	// function call) without splitting into two turns.
 	TurnEndTimeout *time.Duration
-	// OnTurnStarted is called when a turn begins, with the 1-based turn number.
-	OnTurnStarted func(turn int)
-	// OnTurnEnded is called when a turn ends, with the turn number, its duration,
-	// and whether it was cut short by an interruption.
-	OnTurnEnded func(turn int, duration time.Duration, interrupted bool)
 }
 
 // TurnTracking tracks conversational turns. The first turn starts with the
 // pipeline; a turn ends when the bot finishes speaking (after TurnEndTimeout) or
-// is interrupted by the user, at which point the next turn starts.
+// is interrupted by the user, at which point the next turn starts. It raises
+// EventTurnStarted and EventTurnEnded.
 //
 // A turn is timed on the pipeline clock, from the frame that opened it to the
 // frame that closed it. A turn ended by the timeout is therefore measured to the
 // moment the bot fell silent, not to the moment the timer fired: the wait exists
 // to tell a pause apart from an ending, and it is not part of the turn.
 type TurnTracking struct {
+	event.Registry
+
 	cfg TurnTrackingConfig
 
 	mu       sync.Mutex
@@ -42,22 +61,6 @@ type TurnTracking struct {
 	count    int
 	start    time.Duration
 	timer    *time.Timer
-	// ended are the listeners added with OnTurnEnded, on top of the one the
-	// config carries. A processor that needs to know where a turn ended, the
-	// audio buffer recording per-turn audio say, subscribes here rather than
-	// taking the single config callback away from the application.
-	ended []func(turn int, duration time.Duration, interrupted bool)
-}
-
-// OnTurnEnded adds a listener called when a turn ends, alongside the one the
-// config carries and any added before it.
-func (o *TurnTracking) OnTurnEnded(fn func(turn int, duration time.Duration, interrupted bool)) {
-	if fn == nil {
-		return
-	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.ended = append(o.ended, fn)
 }
 
 // NewTurnTracking builds a TurnTracking observer.
@@ -65,7 +68,10 @@ func NewTurnTracking(cfg TurnTrackingConfig) *TurnTracking {
 	if cfg.TurnEndTimeout == nil {
 		cfg.TurnEndTimeout = new(defaultTurnEndTimeout)
 	}
-	return &TurnTracking{cfg: cfg}
+	o := &TurnTracking{cfg: cfg}
+	o.Register(EventTurnStarted, false)
+	o.Register(EventTurnEnded, false)
+	return o
 }
 
 // ObserveEveryPush implements processor.EveryPushObserver: a frame is counted
@@ -104,16 +110,17 @@ func (o *TurnTracking) OnPushFrame(data processor.FramePushed) {
 	}
 }
 
-// Cleanup cancels the pending turn-end timer. It implements
-// processor.CleanupObserver.
+// Cleanup cancels the pending turn-end timer, then waits for the event handlers
+// still running. It implements processor.CleanupObserver.
 //
 // The pipeline can be torn down before this observer receives its EndFrame or
 // CancelFrame, and the timer would then fire on a finished pipeline, ending a
 // turn after the run, while its callback keeps the pipeline in memory.
-func (o *TurnTracking) Cleanup(context.Context) error {
+func (o *TurnTracking) Cleanup(ctx context.Context) error {
 	o.mu.Lock()
-	defer o.mu.Unlock()
 	o.cancelTimer()
+	o.mu.Unlock()
+	o.Registry.Cleanup(ctx)
 	return nil
 }
 
@@ -141,9 +148,7 @@ func (o *TurnTracking) startTurn(at time.Duration) {
 	o.botSpoke = false
 	o.count++
 	o.start = at
-	if o.cfg.OnTurnStarted != nil {
-		o.cfg.OnTurnStarted(o.count)
-	}
+	o.Call(context.Background(), EventTurnStarted, o, o.count)
 }
 
 func (o *TurnTracking) endTurn(at time.Duration, interrupted bool) {
@@ -152,13 +157,7 @@ func (o *TurnTracking) endTurn(at time.Duration, interrupted bool) {
 	}
 	d := at - o.start
 	o.active = false
-	turn := o.count
-	if o.cfg.OnTurnEnded != nil {
-		o.cfg.OnTurnEnded(turn, d, interrupted)
-	}
-	for _, fn := range o.ended {
-		fn(turn, d, interrupted)
-	}
+	o.Call(context.Background(), EventTurnEnded, o, o.count, d, interrupted)
 }
 
 // scheduleEnd arms the turn-end timer for the current turn, to end it as of at,

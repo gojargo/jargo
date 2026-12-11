@@ -184,7 +184,7 @@ func (a *Adapter) LLMInvocationParams(
 	}
 	params := Params{
 		Messages:   messages,
-		Tools:      a.ToProviderToolsFormat(a.WithBuiltins(convo.ToolsSchema())),
+		Tools:      adapter.FromStandardTools(a, convo.ToolsSchema()),
 		ToolChoice: convo.ToolChoice(),
 	}
 	if system := a.ResolveSystemInstruction(fromContext, opts.SystemInstruction, true); system != "" {

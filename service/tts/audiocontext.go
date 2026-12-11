@@ -21,6 +21,7 @@ import (
 	"github.com/gojargo/jargo/telemetry/tracing"
 	"github.com/gojargo/jargo/text/align"
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -205,10 +206,6 @@ type ctxItem struct {
 // where both kinds of provider meet: one returns its audio inline, the other
 // delivers it later on its own receive loop, and only the queue sees both.
 type audioContext struct {
-	// traceAttrs is what the context's span was opened with: the service, the
-	// model, the voice and the settings at the time.
-	traceAttrs tracing.TTSAttributes
-
 	mu    sync.Mutex
 	items []ctxItem
 	// ready is set while there may be an item to take.
@@ -223,11 +220,15 @@ type audioContext struct {
 	// splits into several synthesis calls, so the span reports the utterance
 	// rather than whichever sentence happened to be last.
 	texts []string
-	// ttfb and ttfa are the service's time to first byte and to first audible
-	// sample measured while this context played, nil until they were, read off
-	// the measurements the service pushed for the span.
-	ttfb, ttfa *time.Duration
-	span       trace.Span
+	// ttfbRecorded and ttfaRecorded are set once the span carries the service's
+	// time to first byte and to first audible sample measured while this
+	// context played: only the first of each is recorded.
+	ttfbRecorded, ttfaRecorded bool
+	// spanEnded is set once span is closed, by whichever of the synthesis
+	// ending, the context being removed or played out, or an interruption came
+	// first.
+	spanEnded bool
+	span      trace.Span
 	// spanCtx carries span, so the usage recorded when the context finishes
 	// lands on the span that covered it.
 	spanCtx context.Context //nolint:containedctx // the span outlives the call that opened it
@@ -251,34 +252,47 @@ func newAudioContext(spanCtx context.Context, span trace.Span) *audioContext {
 	}
 }
 
-// addText records a sentence sent on this context, and the characters it cost.
-// Providers bill per character, and the count is in runes because that is the
-// unit they bill in: an accented character is one character, not the two bytes
-// it occupies.
+// addText records a sentence sent on this context, and the characters it cost,
+// and puts the utterance so far on the open span. Providers bill per character,
+// and the count is in runes because that is the unit they bill in: an accented
+// character is one character, not the two bytes it occupies.
 func (c *audioContext) addText(text string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.texts = append(c.texts, text)
 	c.chars += utf8.RuneCountInString(text)
+	if !c.spanEnded {
+		c.span.SetAttributes(
+			attribute.String("text", strings.Join(c.texts, " ")),
+			attribute.Int("metrics.character_count", c.chars),
+		)
+	}
 }
 
-// recordMetrics keeps, for the span, the first time to first byte and to first
-// audible sample in the measurements the service pushed while this context
-// played.
+// recordMetrics puts on the open span the first time to first byte and to
+// first audible sample in the measurements the service pushed while this
+// context played. A measurement arriving after the span closed is not
+// recorded.
 func (c *audioContext) recordMetrics(name string, f *frames.MetricsFrame) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.spanEnded {
+		return
+	}
 	for _, d := range f.Data {
 		switch m := d.(type) {
 		case frames.TTFBMetricsData:
-			if m.Processor == name && c.ttfb == nil {
-				v := m.Value
-				c.ttfb = &v
+			if m.Processor == name && !c.ttfbRecorded {
+				c.span.SetAttributes(attribute.Float64("metrics.ttfb", m.Value.Seconds()))
+				c.ttfbRecorded = true
 			}
 		case frames.TTFAMetricsData:
-			if m.Processor == name && c.ttfa == nil {
-				v := m.TTFA
-				c.ttfa = &v
+			// Time to the first audible sample has no key in the GenAI
+			// conventions, which measure the response rather than when it
+			// starts being heard.
+			if m.Processor == name && !c.ttfaRecorded {
+				c.span.SetAttributes(attribute.Float64("metrics.ttfa", m.TTFA.Seconds()))
+				c.ttfaRecorded = true
 			}
 		}
 	}
@@ -317,20 +331,6 @@ func (c *audioContext) holdWord(it ctxItem) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.pendingWords = append(c.pendingWords, it)
-}
-
-// measurement reports what the context cost, once it has finished draining.
-func (c *audioContext) measurement() (chars int, ttfb, ttfa *time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.chars, c.ttfb, c.ttfa
-}
-
-// spoken is everything sent on this context, as one utterance.
-func (c *audioContext) spoken() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return strings.Join(c.texts, " ")
 }
 
 // push appends an item and wakes the audio context task. It never blocks.
@@ -664,7 +664,7 @@ func (b *Base) setPlayingContextID(id string) {
 }
 
 // removeInterruptedAudioContext forgets a context an interruption dropped and
-// closes its span as cut off.
+// closes its span as cut off, if it is still open.
 func (b *Base) removeInterruptedAudioContext(contextID string) {
 	b.audioCtxMu.Lock()
 	c := b.audioContexts[contextID]
@@ -673,7 +673,7 @@ func (b *Base) removeInterruptedAudioContext(contextID string) {
 	delete(b.ttsContexts, contextID)
 	b.audioCtxMu.Unlock()
 	if c != nil {
-		b.abandonAudioContext(c)
+		b.endSpan(c, true)
 	}
 }
 
@@ -688,7 +688,7 @@ func (b *Base) abandonOpenAudioContexts() {
 	b.audioContexts = map[string]*audioContext{}
 	b.audioCtxMu.Unlock()
 	for _, c := range open {
-		b.abandonAudioContext(c)
+		b.endSpan(c, true)
 	}
 }
 
@@ -736,22 +736,21 @@ func (b *Base) CreateAudioContext(contextID string) {
 	// that opened it was processed, so the span is parented explicitly to the
 	// turn being spoken rather than through a context that is already gone.
 	spanCtx, span := b.StartSpan(context.Background(), "tts")
-	// The settings are rendered here, on the frame task, once: the span is
-	// closed on the audio context task, where a settings update could be
-	// writing them, so it reuses these rather than reading them again.
-	attrs := tracing.TTSAttributes{
+	tracing.SetTTSAttributes(span, tracing.TTSAttributes{
 		Service:  b.TypeName(),
 		Model:    b.meta.Model,
 		VoiceID:  b.meta.VoiceID,
 		Settings: b.traceSettings(),
-	}
-	tracing.SetTTSAttributes(span, attrs)
+	})
 	b.audioCtxMu.Lock()
 	if b.audioContexts == nil {
 		b.audioContexts = map[string]*audioContext{}
 	}
 	c := newAudioContext(spanCtx, span)
-	c.traceAttrs = attrs
+	// Text sent before the context was opened, by a provider that opens it
+	// inside the synthesis call, is what the span starts with.
+	pending := b.pendingTexts[contextID]
+	delete(b.pendingTexts, contextID)
 	if old, ok := b.audioContexts[contextID]; ok {
 		// A context opened again under the same id keeps its place.
 		c.seq = old.seq
@@ -766,9 +765,32 @@ func (b *Base) CreateAudioContext(contextID string) {
 	tc, known := b.ttsContexts[contextID]
 	uninterruptible := known && !tc.interruptible
 	b.audioCtxMu.Unlock()
+	for _, text := range pending {
+		c.addText(text)
+	}
 	if serial != nil {
 		serial.push(serialItem{contextID: contextID, uninterruptible: uninterruptible})
 	}
+}
+
+// attachText records text sent for synthesis on its context before the
+// provider runs, so the span carries every sentence handed to the provider,
+// the one an interruption cut off included. Text for a context not opened yet
+// waits for it: a provider may open its context inside the synthesis call.
+func (b *Base) attachText(contextID, text string) {
+	if text == "" || !b.TracingEnabled() {
+		return
+	}
+	if c := b.audioContextFor(contextID); c != nil {
+		c.addText(text)
+		return
+	}
+	b.audioCtxMu.Lock()
+	defer b.audioCtxMu.Unlock()
+	if b.pendingTexts == nil {
+		b.pendingTexts = map[string][]string{}
+	}
+	b.pendingTexts[contextID] = append(b.pendingTexts[contextID], text)
 }
 
 // AppendToAudioContext adds a frame to an open context.
@@ -799,6 +821,8 @@ func (b *Base) AppendToAudioContext(contextID string, f frames.Frame) {
 		// The context's audio ends here, so a held-back partial sample must be
 		// queued before the stop frame that follows it.
 		b.flushAudioRemainder(contextID, c)
+		// The synthesis is over, and so is its span.
+		b.endSpan(c, false)
 	}
 	c.push(ctxItem{frame: f})
 }
@@ -908,6 +932,7 @@ func (b *Base) RemoveAudioContext(contextID string) {
 		// The context's audio ends here, so a held-back partial sample must be
 		// queued before the end marker.
 		b.flushAudioRemainder(contextID, c)
+		b.endSpan(c, false)
 		c.push(ctxItem{end: true})
 	}
 }
@@ -1352,7 +1377,7 @@ func (b *Base) handleAudioContext(ctx context.Context, t *tasks.Task, contextID 
 		stopped.ContextID = contextID
 		_ = b.PushFrame(ctx, stopped, processor.Downstream)
 	}
-	b.finishAudioContext(c)
+	b.endSpan(c, false)
 	b.recordContextAudioOutcome(ctx, contextID, receivedAudio)
 	return true
 }
@@ -1469,43 +1494,25 @@ func (b *Base) stampLLMResponseFrame(f frames.Frame) {
 	}
 }
 
-// finishAudioContext records what the context cost and closes its span.
-func (b *Base) finishAudioContext(c *audioContext) {
-	chars, ttfb, ttfa := c.measurement()
-	// What the span was opened with, as it was then: the settings are not read
-	// again on this goroutine.
-	attrs := c.traceAttrs
-	attrs.Text = c.spoken()
-	attrs.CharacterCount = &chars
-	if ttfb != nil {
-		seconds := ttfb.Seconds()
-		attrs.TTFB = &seconds
+// endSpan closes the context's span the first time it is called: when the
+// provider reports the synthesis over, when the context is removed, once it
+// has played out, or when an interruption drops it, whichever comes first. A
+// context cut off is marked so; one that ran its course records the
+// characters it cost as its usage.
+func (b *Base) endSpan(c *audioContext, interrupted bool) {
+	c.mu.Lock()
+	if c.spanEnded {
+		c.mu.Unlock()
+		return
 	}
-	if ttfa != nil {
-		// Time to the first audible sample has no key in the GenAI conventions,
-		// which measure the response rather than when it starts being heard.
-		attrs.Extra = map[string]any{"metrics.ttfa": ttfa.Seconds()}
+	c.spanEnded = true
+	chars := c.chars
+	c.mu.Unlock()
+	if interrupted {
+		c.span.SetAttributes(attribute.Bool("tts.interrupted", true))
+	} else {
+		tracing.SetTTSUsage(c.spanCtx, b.meta.Model, chars)
 	}
-	tracing.SetTTSAttributes(c.span, attrs)
-	tracing.SetTTSUsage(c.spanCtx, b.meta.Model, chars)
-	c.span.End()
-}
-
-// abandonAudioContext closes the span of a context an interruption dropped
-// before it was ever played. The contexts queued behind the one being spoken are
-// discarded whole when the user cuts in, and without this their spans would stay
-// open and never be exported.
-func (b *Base) abandonAudioContext(c *audioContext) {
-	chars, _, _ := c.measurement()
-	tracing.SetTTSAttributes(c.span, tracing.TTSAttributes{
-		Service:        b.TypeName(),
-		Model:          b.meta.Model,
-		VoiceID:        b.meta.VoiceID,
-		Text:           c.spoken(),
-		CharacterCount: &chars,
-		Settings:       b.traceSettings(),
-		Extra:          map[string]any{"tts.interrupted": true},
-	})
 	c.span.End()
 }
 

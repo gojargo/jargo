@@ -325,7 +325,11 @@ type Base struct {
 	// audioRemainders holds, per context, the trailing bytes of a sample split
 	// across audio chunks. See alignAudioFrame.
 	audioRemainders map[string]audioRemainder
-	serial          *serialQueue
+	// pendingTexts holds the text sent for a context before it was opened, for
+	// a provider that opens its context inside the synthesis call. See
+	// attachText.
+	pendingTexts map[string][]string
+	serial       *serialQueue
 	// audioContextTask plays the audio contexts and the frames between them,
 	// in order. See audioContextTaskHandler.
 	audioContextTask *tasks.Task
@@ -1792,6 +1796,9 @@ func (b *Base) synthesizeText(ctx context.Context, text, contextID string) {
 // onTurnContextCompleted, which closes it once the turn's remaining frames are
 // queued.
 func (b *Base) ttsProcessGenerator(ctx context.Context, contextID, text string) {
+	// Before the provider runs, so a synthesis cut off still has its text on
+	// the span.
+	b.attachText(contextID, text)
 	// A provider run off the loop (see callProvider) hands back what it yields
 	// and the words it times from there, so they take the loop to be appended.
 	yielding := false
@@ -1831,13 +1838,10 @@ func (b *Base) ttsProcessGenerator(ctx context.Context, contextID, text string) 
 	if ctx.Err() != nil {
 		return
 	}
-	if c := b.audioContextFor(contextID); c != nil {
-		c.addText(text)
-		if err != nil {
+	if err != nil {
+		if c := b.audioContextFor(contextID); c != nil {
 			c.span.RecordError(err)
 		}
-	}
-	if err != nil {
 		b.PushError(ctx, "tts synthesis failed", err)
 	}
 	b.setYieldsSync(yielding)

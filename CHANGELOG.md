@@ -12,6 +12,52 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** `tracing.Init` exports to the `Exporter` it is given and
+  nowhere else: a nil `Exporter` no longer builds an OTLP HTTP exporter, and
+  the `Endpoint` and `Insecure` fields are gone. Build the exporter yourself
+  (`otlptracehttp.New(ctx, ...)`) and pass it. The new `ConsoleExport` also
+  writes every span to standard output.
+- **Breaking:** the observers report through events instead of config
+  callbacks. Each observer embeds an `event.Registry`, declares its events
+  under their upstream names and fires them with `Call`; attach handlers with
+  `Add` or `event.On`. Every event runs each handler as a task of its own,
+  except the `BotSpeech` ones, which run inline. `Cleanup` waits for the
+  handlers still running. What to use instead:
+  - `TurnTrackingConfig.OnTurnStarted`/`OnTurnEnded` and
+    `TurnTracking.OnTurnEnded`: `observers.EventTurnStarted` and
+    `observers.EventTurnEnded`, which any number of handlers can now follow on
+    the worker's own tracker (`Worker.TurnTracking()`).
+  - `LatencyConfig.OnLatency`/`OnBreakdown`/`OnFirstBotSpeechLatency`:
+    `EventLatencyMeasured`, `EventLatencyBreakdown`,
+    `EventFirstBotSpeechLatency`.
+  - `StartupTimingConfig.OnStartupTimingReport`/`OnTransportTimingReport`:
+    `EventStartupTimingReport`, `EventTransportTimingReport`.
+  - `BotSpeechConfig` is gone (`NewBotSpeech()` takes nothing):
+    `EventBotText`, `EventBotSpeechEnded`.
+  - `ErrorConfig.OnError`: `EventError`. `FunctionCallConfig.OnFunctionCallEvent`:
+    `EventFunctionCallEvent`. `SpeakingConfig.OnSpeechEvent`:
+    `EventSpeechEvent`. `ServiceMetricsConfig.OnServiceLatency`/`OnServiceUsage`:
+    `EventServiceLatency`, `EventServiceUsage`.
+  - `processor.TurnTracker` is `Add(name, handler)`: subscribe to
+    `observers.EventTurnEnded` on it.
+  - `NewTurnTrace` takes the turn tracker and the latency observer it follows,
+    and handles their events itself; `TurnStarted`, `TurnEnded` and
+    `LatencyMeasured` are gone.
+- `ServiceMetrics` reads the clock for each record it builds, not once per
+  frame.
+- The observers' records (`FunctionCallEvent`, `SpeechEvent`, `ErrorEvent`,
+  `ServiceLatencyRecord`, `ServiceUsageRecord`) serialize to JSON as their
+  upstream models do: snake_case keys, times as Unix timestamps in seconds,
+  durations in seconds, and null for what a record leaves unset.
+- The latency contributions name the endpointing and text aggregation settings
+  `config: VAD stop_secs` and `config: text_aggregation_mode` (were
+  `config: VAD StopSecs` and `config: text aggregator`).
+- `DebugLog` logs the fields every frame carries ahead of the frame's own: its
+  id, name, PTS, broadcast sibling, metadata, transport source and destination
+  and whether it is interruptible, leaving out the unset ones.
+- **Breaking:** a cancelled function call is reported as
+  `"function_call_cancelled"`, not `"function_call_canceled"`, and its kind is
+  `observers.FunctionCallCancelled` (was `FunctionCallCanceled`).
 - **The ONNX Runtime comes from Microsoft's GitHub release again.** The
   repository is back, and the release archives hold the same
   `libonnxruntime.so` as the NuGet package. `make deps-onnx` and the runtime
@@ -24,6 +70,52 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   deps-piper` builds libpiper 1.9.0 (from 1.8.0). Both are drop-in: the ONNX
   binding falls back to the C API the runtime serves, and libpiper's only API
   change is a field it reads only when the caller sizes for it.
+
+### Fixed
+
+- The `llm_setup` spans of Gemini Live and OpenAI Realtime wrap the setup
+  work: they last as long as it, parent what it does, and the OpenAI one
+  records a conversation that cannot be converted as an error. They opened
+  and closed before the work ran.
+- The Gemini Live `llm_setup` span records every setting given a value under
+  `settings.*`, with `settings.vad.disabled`, `settings.vad.start_sensitivity`
+  and `settings.vad.end_sensitivity`, in place of a fixed four keys, two of
+  them not settings. Its `gen_ai.system_instructions` is the first 500
+  characters of the instruction, with no marker; it was cut at 500 bytes and
+  marked with "...". The instruction falls back to the conversation's leading
+  system message as an LLM span's does (`llm.Base.TracedSystemInstruction`).
+- A service span records `gen_ai.request.model` as `unknown` when the service
+  knows no model, and a TTS span its `voice_id` as `unknown` when it knows no
+  voice, rather than an empty string. `tracing.ModelName` applies the
+  fallback.
+- An LLM span whose generation failed has an error status naming the failure,
+  with the error recorded on it, with tools as without. It only recorded the
+  error, and with tools not even that.
+- A TTS span covers the synthesis: it ends when the provider appends its
+  `TTSStoppedFrame` or removes the context, with the context playing out as
+  the fallback, rather than always once its audio has played. Its text and
+  `metrics.character_count` are recorded before the provider runs, so a
+  synthesis cut off keeps the sentence it was given, and `metrics.ttfb` is
+  recorded the moment it is measured, so an interrupted span keeps it.
+- An STT span whose wait for the closing transcript timed out closes at the
+  last transcript without being marked `stt.incomplete`: its wait was
+  measured. When the user turn ends with that wait still running, the wait is
+  stopped at the last transcript first, so the span records `metrics.ttfb` and
+  closes there; only a span still open after that is marked incomplete. The
+  segmented service now closes its span at the end of the user turn too.
+- The tools an LLM span and the OpenAI Realtime setup span record include the
+  built-in tools (asynchronous tool cancellation, for one), as the request
+  carries them. The new `adapter.FromStandardTools` merges them before
+  rendering, and every adapter renders its tools through it.
+- An LLM span names the system instruction of a leading system message whose
+  content is a list of parts, joining the text of its text parts with a space.
+  It named none.
+
+### Added
+
+- `examples/turn-management/turn-management-turn-tracking-observer`: logs each
+  turn from the worker's turn tracker, its user-to-bot latency and where it
+  went, and the startup costs.
 
 ## [1.8.0] - 2026-12-10
 

@@ -108,17 +108,37 @@ type Identifier interface {
 	IDForLLMSpecificMessages() string
 }
 
-// ToolsForLogging renders the advertised toolset in the provider's own format,
-// boxed so that a caller which cannot name that provider's tool type can still
-// carry it. It is for a log or a trace, where what matters is showing the
-// toolset the model was actually sent rather than the universal form it was
-// converted from.
+// builtinMerger is implemented by an adapter that carries tools the service
+// implements itself. [Base] satisfies it, so every adapter embedding it does.
+type builtinMerger interface {
+	WithBuiltins(frames.ToolsSchema) frames.ToolsSchema
+}
+
+// FromStandardTools renders the toolset in a's provider format. The tools the
+// service implements itself are merged in before the conversion, so every
+// request carries them without the application declaring them; when the
+// toolset is empty, they are the toolset.
+//
+// It is a function rather than a method of [Base] because the conversion is
+// the adapter's own, which the base it embeds cannot reach.
+func FromStandardTools[P, T any](a LLMAdapter[P, T], schema frames.ToolsSchema) []T {
+	if m, ok := a.(builtinMerger); ok {
+		schema = m.WithBuiltins(schema)
+	}
+	return a.ToProviderToolsFormat(schema)
+}
+
+// ToolsForLogging renders the toolset as [FromStandardTools] does, boxed so
+// that a caller which cannot name that provider's tool type can still carry it.
+// It is for a log or a trace, where what matters is showing the toolset the
+// model was actually sent, built-in tools included, rather than the universal
+// form it was converted from.
 //
 // It is a function rather than a method because an adapter's tool type is a
 // parameter of its interface, and a service reporting on itself is reached
 // through an interface that cannot name it.
 func ToolsForLogging[P, T any](a LLMAdapter[P, T], schema frames.ToolsSchema) []any {
-	tools := a.ToProviderToolsFormat(schema)
+	tools := FromStandardTools(a, schema)
 	out := make([]any, len(tools))
 	for i, t := range tools {
 		out[i] = t

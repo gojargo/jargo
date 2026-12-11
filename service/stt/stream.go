@@ -730,9 +730,8 @@ func NewStream(name string, conn Connector, sampleRate int, opts ...Option) *Str
 			Settings: s.traceSettings(),
 		}
 	})
-	// A wait that ended without the transcript it was for leaves a segment
-	// nothing will close, so it is closed here at the moment measured to.
-	s.ttfb.onGiveUp = s.tracer.abandon
+	// A wait stopped at the last transcript closes the segment at that moment.
+	s.ttfb.onStoppedAt = s.tracer.stoppedAt
 	return s
 }
 
@@ -1428,8 +1427,9 @@ func (s *StreamService) handleVADUserStoppedSpeaking(
 	return nil
 }
 
-// handleUserStoppedSpeaking runs a reopen deferred while the user spoke, then
-// passes the end of the turn on.
+// handleUserStoppedSpeaking runs a reopen deferred while the user spoke, passes
+// the end of the turn on, then closes the segment no finalized transcript
+// closed.
 func (s *StreamService) handleUserStoppedSpeaking(
 	ctx context.Context, f *frames.UserStoppedSpeakingFrame, dir processor.Direction,
 ) error {
@@ -1437,10 +1437,7 @@ func (s *StreamService) handleUserStoppedSpeaking(
 	if err := s.PushFrame(ctx, f, dir); err != nil {
 		return err
 	}
-	// A provider that never marks a transcript as the last one leaves the
-	// segment open. The user turn is over, so whatever it heard is what it
-	// heard, and the segment is closed as one that never finalized.
-	s.tracer.abandon(time.Time{})
+	s.tracer.userTurnEnded(ctx, s.ttfb)
 	return nil
 }
 
