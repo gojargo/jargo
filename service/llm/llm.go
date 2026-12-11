@@ -42,6 +42,7 @@ import (
 	"github.com/gojargo/jargo/telemetry/tracing"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -1842,6 +1843,14 @@ func (b *Base) run(ctx context.Context, convo *frames.LLMContext) error {
 	return b.runText(ctx, convo)
 }
 
+// failSpan records a failed generation on its span: the error as an event, and
+// an error status naming its type, so a trace backend filtering on status finds
+// it. A cancellation is not a failure and is not recorded.
+func failSpan(span trace.Span, err error) {
+	span.RecordError(err)
+	span.SetStatus(codes.Error, fmt.Sprintf("%T: %v", err, err))
+}
+
 // runText is the text-only path: brackets the streamed deltas with response
 // start/end frames.
 func (b *Base) runText(ctx context.Context, convo *frames.LLMContext) error {
@@ -1861,7 +1870,7 @@ func (b *Base) runText(ctx context.Context, convo *frames.LLMContext) error {
 		return b.pushLLMText(ctx, text)
 	}
 	if err := b.gen.Generate(ctx, convo, emit); err != nil && ctx.Err() == nil {
-		span.RecordError(err)
+		failSpan(span, err)
 		b.reportGenerationFailure(ctx, convo, err)
 	}
 	traceOutput(span, out.String())
@@ -1925,6 +1934,7 @@ func (b *Base) runWithTools(ctx context.Context, convo *frames.LLMContext, tg To
 	launch := func() {}
 	genErr := tg.GenerateWithTools(ctx, convo, s)
 	if genErr != nil && ctx.Err() == nil {
+		failSpan(span, genErr)
 		b.reportGenerationFailure(ctx, convo, genErr)
 	}
 	// A response that failed may have finished some calls before it did. The

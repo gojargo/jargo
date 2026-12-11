@@ -2,6 +2,8 @@ package llm_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -13,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/workers"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
@@ -99,14 +102,25 @@ func llmSpanAttrs(t *testing.T, convo *frames.LLMContext) map[string]string {
 // llmSpanAttrsWith is llmSpanAttrs with the service set up by setup first.
 func llmSpanAttrsWith(t *testing.T, convo *frames.LLMContext, setup func(*llm.Base)) map[string]string {
 	t.Helper()
+	svc := llm.New("FakeLLM", &fakeGen{deltas: []string{"Hi"}})
+	setup(svc)
+	attrs := map[string]string{}
+	for _, kv := range llmSpan(t, svc, convo).Attributes() {
+		attrs[string(kv.Key)] = kv.Value.String()
+	}
+	return attrs
+}
+
+// llmSpan runs one traced generation of svc over convo and returns the LLM
+// span it recorded.
+func llmSpan(t *testing.T, svc *llm.Base, convo *frames.LLMContext) sdktrace.ReadOnlySpan {
+	t.Helper()
 	rec := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
 	prev := otel.GetTracerProvider()
 	otel.SetTracerProvider(tp)
 	defer otel.SetTracerProvider(prev)
 
-	svc := llm.New("FakeLLM", &fakeGen{deltas: []string{"Hi"}})
-	setup(svc)
 	done := make(chan struct{}, 1)
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		EnableTracing:           true,
@@ -133,15 +147,52 @@ func llmSpanAttrsWith(t *testing.T, convo *frames.LLMContext, setup func(*llm.Ba
 
 	for _, s := range rec.Ended() {
 		if s.Name() == "llm" {
-			attrs := map[string]string{}
-			for _, kv := range s.Attributes() {
-				attrs[string(kv.Key)] = kv.Value.String()
-			}
-			return attrs
+			return s
 		}
 	}
 	t.Fatalf("no llm span recorded; got %d spans", len(rec.Ended()))
 	return nil
+}
+
+// brokenGen fails every generation, with tools or without.
+type brokenGen struct{}
+
+//nolint:gochecknoglobals // sentinel error
+var errProviderDown = errors.New("provider down")
+
+func (brokenGen) Generate(context.Context, *frames.LLMContext, llm.Emit) error {
+	return errProviderDown
+}
+
+func (brokenGen) GenerateWithTools(context.Context, *frames.LLMContext, llm.Sink) error {
+	return errProviderDown
+}
+
+// A failed generation marks its span as an error, with the error recorded on
+// it, on the path with tools as on the one without.
+func TestAFailedGenerationMarksItsSpanAsAnError(t *testing.T) {
+	for _, tools := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tools=%t", tools), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				convo := frames.NewLLMContext("")
+				convo.SetMessages([]frames.Message{{Role: frames.RoleUser, Text: "x"}})
+				if tools {
+					convo.SetTools([]frames.Tool{{Name: "lookup"}})
+				}
+				span := llmSpan(t, llm.New("FailingLLM", brokenGen{}), convo)
+				if got := span.Status(); got.Code != codes.Error || !strings.Contains(got.Description, "provider down") {
+					t.Errorf("status = %+v, want an error naming the failure", got)
+				}
+				var recorded bool
+				for _, e := range span.Events() {
+					recorded = recorded || e.Name == "exception"
+				}
+				if !recorded {
+					t.Error("the failure was not recorded on the span")
+				}
+			})
+		})
+	}
 }
 
 // With no instruction of the service's own and no system field, a system

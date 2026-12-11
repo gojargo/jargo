@@ -68,6 +68,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- An LLM span whose generation failed has an error status naming the failure,
+  with the error recorded on it, with tools as without. It only recorded the
+  error, and with tools not even that.
 - A TTS span covers the synthesis: it ends when the provider appends its
   `TTSStoppedFrame` or removes the context, with the context playing out as
   the fallback, rather than always once its audio has played. Its text and
