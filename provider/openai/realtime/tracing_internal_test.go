@@ -2,6 +2,7 @@ package realtime
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/gojargo/jargo/clock"
@@ -9,8 +10,10 @@ import (
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/telemetry/tracing"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // spanRecorder installs a tracer provider recording the spans that end.
@@ -150,7 +153,7 @@ func TestSetupSpanRecordsTheConversationTools(t *testing.T) {
 	s.mu.Lock()
 	s.convo = convo
 	s.mu.Unlock()
-	s.traceSetup(context.Background())
+	s.traceSetup(context.Background(), func(context.Context) error { return nil })
 	spans := spanAttrs(rec, "llm_setup")
 	if len(spans) != 1 || spans[0]["tools.names"] != "get_weather" || spans[0]["tools.count"] != "1" {
 		t.Fatalf("setup spans = %v, want the conversation's tool", spans)
@@ -164,6 +167,37 @@ func TestSetupSpanRecordsTheConversationTools(t *testing.T) {
 		}
 	}
 }
+
+// The setup span covers the setup: the work runs inside it, and a setup that
+// fails marks the span as an error.
+func TestSetupSpanWrapsTheSetupAndRecordsItsFailure(t *testing.T) {
+	s, rec := tracedService(t)
+
+	var inside trace.SpanContext
+	s.traceSetup(context.Background(), func(ctx context.Context) error {
+		inside = trace.SpanContextFromContext(ctx)
+		return errConversion
+	})
+
+	var setup sdktrace.ReadOnlySpan
+	for _, sp := range rec.Ended() {
+		if sp.Name() == "llm_setup" {
+			setup = sp
+		}
+	}
+	if setup == nil {
+		t.Fatal("no llm_setup span")
+	}
+	if inside.SpanID() != setup.SpanContext().SpanID() {
+		t.Errorf("the setup ran under span %v, want the llm_setup span %v", inside.SpanID(), setup.SpanContext().SpanID())
+	}
+	if got := setup.Status(); got.Code != codes.Error || got.Description != errConversion.Error() {
+		t.Errorf("status = %+v, want an error carrying the failure", got)
+	}
+}
+
+//nolint:gochecknoglobals // sentinel error
+var errConversion = errors.New("conversation cannot be converted")
 
 // The user's transcript is the input of the reply it is answered by, not a
 // transcription span of its own.

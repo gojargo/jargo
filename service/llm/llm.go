@@ -1114,7 +1114,7 @@ func (b *Base) traceRequest(span trace.Span, convo *frames.LLMContext) {
 		Model:              b.tracedModelName(),
 		Stream:             true,
 		Messages:           b.traceMessages(convo),
-		SystemInstructions: b.traceSystemInstruction(convo),
+		SystemInstructions: b.TracedSystemInstruction(convo),
 		Parameters:         b.traceParameters(),
 	}
 	if tools, n := b.traceTools(convo); tools != "" {
@@ -1130,17 +1130,20 @@ func traceOutput(span trace.Span, text string) {
 	}
 }
 
-// traceSystemInstruction is the system instruction the generation ran under: the
-// service's composed instruction, and the conversation's own system prompt when
-// the service has none of its own. The service's takes priority because that is
-// what it sends.
+// TracedSystemInstruction is the system instruction a span records for a
+// generation over convo: the service's composed instruction, and the
+// conversation's own system prompt when the service has none of its own. The
+// service's takes priority because that is what it sends.
 //
 // A conversation's own prompt is its system field or, failing that, a system
 // message at the head of its messages, where a conversation set message by
-// message carries it.
-func (b *Base) traceSystemInstruction(convo *frames.LLMContext) string {
+// message carries it. A nil convo has none.
+func (b *Base) TracedSystemInstruction(convo *frames.LLMContext) string {
 	if s := b.SystemInstruction(); s != "" {
 		return s
+	}
+	if convo == nil {
+		return ""
 	}
 	if s := convo.System(); s != "" {
 		return s

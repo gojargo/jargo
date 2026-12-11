@@ -728,7 +728,11 @@ func (s *LLMService) inferenceOnContextInitialization() bool {
 // seeded again, so the new session has what the old one had before it takes
 // input. Otherwise the conversation has yet to arrive, and seeding waits for it.
 func (s *LLMService) handleSessionReady(ctx context.Context) {
-	s.traceSetup(ctx)
+	s.traceSetup(ctx, s.sessionReady)
+}
+
+// sessionReady is the work of handleSessionReady.
+func (s *LLMService) sessionReady(ctx context.Context) {
 	s.mu.Lock()
 	s.ready.Store(true)
 	s.connectedAt = time.Now()

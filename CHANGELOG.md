@@ -68,6 +68,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The `llm_setup` spans of Gemini Live and OpenAI Realtime wrap the setup
+  work: they last as long as it, parent what it does, and the OpenAI one
+  records a conversation that cannot be converted as an error. They opened
+  and closed before the work ran.
+- The Gemini Live `llm_setup` span records every setting given a value under
+  `settings.*`, with `settings.vad.disabled`, `settings.vad.start_sensitivity`
+  and `settings.vad.end_sensitivity`, in place of a fixed four keys, two of
+  them not settings. Its `gen_ai.system_instructions` is the first 500
+  characters of the instruction, with no marker; it was cut at 500 bytes and
+  marked with "...". The instruction falls back to the conversation's leading
+  system message as an LLM span's does (`llm.Base.TracedSystemInstruction`).
 - A service span records `gen_ai.request.model` as `unknown` when the service
   knows no model, and a TTS span its `voice_id` as `unknown` when it knows no
   voice, rather than an empty string. `tracing.ModelName` applies the

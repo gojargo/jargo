@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // The llm_setup span is the one span the service raises itself. The model's
@@ -71,7 +72,7 @@ func TestSetupSpanRecordsToolsAndSystemInstruction(t *testing.T) {
 		}}},
 	}, true)
 
-	s.traceSetup(context.Background())
+	s.traceSetup(context.Background(), func(context.Context) {})
 
 	spans := spansNamed(rec, "llm_setup")
 	if len(spans) != 1 {
@@ -96,10 +97,96 @@ func TestSetupSpanRecordsToolsAndSystemInstruction(t *testing.T) {
 func TestSetupSpanTracingDisabledRecordsNothing(t *testing.T) {
 	s, rec := tracedService(t, Config{Model: "gemini-live-test"}, false)
 
-	s.traceSetup(context.Background())
+	s.traceSetup(context.Background(), func(context.Context) {})
 
 	if got := rec.Ended(); len(got) != 0 {
 		t.Errorf("spans = %d, want none on a pipeline that is not traced", len(got))
+	}
+}
+
+// The setup span records every setting given a value, the language the session
+// speaks and the server's voice activity detection, and nothing that is not a
+// setting.
+func TestSetupSpanRecordsTheSettings(t *testing.T) {
+	disabled := false
+	s, rec := tracedService(t, Config{
+		Model:       "gemini-live-test",
+		Voice:       "Puck",
+		Temperature: new(0.4),
+		VAD:         &VADParams{Disabled: &disabled, StartSensitivity: StartSensitivityHigh},
+	}, true)
+
+	s.traceSetup(context.Background(), func(context.Context) {})
+
+	spans := spansNamed(rec, "llm_setup")
+	if len(spans) != 1 {
+		t.Fatalf("llm_setup spans = %v, want one", spans)
+	}
+	want := map[string]string{
+		"language":                         "en-US",
+		"settings.model":                   "gemini-live-test",
+		"settings.voice":                   "Puck",
+		"settings.temperature":             "0.4",
+		"settings.max_tokens":              "4096",
+		"settings.language":                "en-US",
+		"settings.modalities":              string(ModalityAudio),
+		"settings.vad.disabled":            "false",
+		"settings.vad.start_sensitivity":   string(StartSensitivityHigh),
+		"settings.enable_affective_dialog": "false",
+	}
+	for k, v := range want {
+		if spans[0][k] != v {
+			t.Errorf("attr %q = %q, want %q (all: %v)", k, spans[0][k], v, spans[0])
+		}
+	}
+	for _, absent := range []string{
+		"settings.response_modalities", "settings.input_transcription", "settings.output_transcription",
+		"settings.vad.end_sensitivity", "settings.system_instruction", "settings.top_p",
+	} {
+		if v, ok := spans[0][absent]; ok {
+			t.Errorf("attr %q = %q, want it left out", absent, v)
+		}
+	}
+}
+
+// The setup span covers the setup itself: the work runs inside it, and so is
+// parented to it.
+func TestSetupSpanWrapsTheSetup(t *testing.T) {
+	s, rec := tracedService(t, Config{Model: "gemini-live-test"}, true)
+
+	var inside trace.SpanContext
+	s.traceSetup(context.Background(), func(ctx context.Context) {
+		inside = trace.SpanContextFromContext(ctx)
+	})
+
+	var setup sdktrace.ReadOnlySpan
+	for _, sp := range rec.Ended() {
+		if sp.Name() == "llm_setup" {
+			setup = sp
+		}
+	}
+	if setup == nil {
+		t.Fatal("no llm_setup span")
+	}
+	if inside.SpanID() != setup.SpanContext().SpanID() {
+		t.Errorf("the setup ran under span %v, want the llm_setup span %v", inside.SpanID(), setup.SpanContext().SpanID())
+	}
+}
+
+// The setup span carries the first 500 characters of the system instruction.
+func TestSetupSpanCutsTheInstructionToItsFirstCharacters(t *testing.T) {
+	long := strings.Repeat("é", 600)
+	s, rec := tracedService(t, Config{Model: "gemini-live-test", Instructions: long}, true)
+
+	s.traceSetup(context.Background(), func(context.Context) {})
+
+	spans := spansNamed(rec, "llm_setup")
+	if len(spans) != 1 {
+		t.Fatalf("llm_setup spans = %v, want one", spans)
+	}
+	if got := spans[0]["gen_ai.system_instructions"]; got != strings.Repeat("é", 500) {
+		t.Errorf("gen_ai.system_instructions = %d characters (%q...), want the first 500",
+			len([]rune(got)), got[:min(len(got), 20)])
 	}
 }
 
