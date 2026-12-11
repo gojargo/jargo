@@ -68,6 +68,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The tools an LLM span and the OpenAI Realtime setup span record include the
+  built-in tools (asynchronous tool cancellation, for one), as the request
+  carries them. The new `adapter.FromStandardTools` merges them before
+  rendering, and every adapter renders its tools through it.
 - An LLM span names the system instruction of a leading system message whose
   content is a list of parts, joining the text of its text parts with a space.
   It named none.

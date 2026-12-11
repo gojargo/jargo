@@ -351,7 +351,7 @@ func (s *LLMService) sendSessionUpdate(ctx context.Context) {
 		}
 		sp.WireTools = params.Tools
 	} else {
-		sp.WireTools = s.adapter.ToProviderToolsFormat(s.adapter.WithBuiltins(sp.Tools))
+		sp.WireTools = adapter.FromStandardTools(&s.adapter, sp.Tools)
 	}
 	s.sendEvent(ctx, protocol.NewSessionUpdateEvent(s.stripUnsupportedReasoning(sp)))
 }

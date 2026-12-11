@@ -97,11 +97,11 @@ func (a *Adapter) FromStandardTools(tools frames.ToolsSchema, providerTools []an
 	if providerTools != nil {
 		return a.ProviderTools(providerTools)
 	}
-	withBuiltins := a.WithBuiltins(tools)
-	if withBuiltins.Empty() {
+	rendered := adapter.FromStandardTools(a, tools)
+	if len(rendered) == 0 {
 		return nil
 	}
-	return toolList(a.ToProviderToolsFormat(withBuiltins))
+	return toolList(rendered)
 }
 
 // toolList widens rendered tools to the list a session carries.

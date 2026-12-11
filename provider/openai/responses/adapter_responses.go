@@ -289,9 +289,8 @@ func (a *Adapter) LLMInvocationParams(
 			params.Instructions = instruction
 		}
 	}
-	if tools := a.WithBuiltins(convo.ToolsSchema()); len(tools.Standard) > 0 ||
-		len(tools.Custom) > 0 {
-		params.Tools = a.ToProviderToolsFormat(tools)
+	if tools := adapter.FromStandardTools(a, convo.ToolsSchema()); len(tools) > 0 {
+		params.Tools = tools
 	}
 	return params, nil
 }

@@ -147,8 +147,8 @@ func (a *Adapter) LLMInvocationParams(
 		SystemInstruction: a.ResolveSystemInstruction(contextSystem, opts.SystemInstruction, true),
 		Input:             steps,
 	}
-	if tools := a.WithBuiltins(convo.ToolsSchema()); !tools.Empty() {
-		params.Tools = a.ToProviderToolsFormat(tools)
+	if tools := adapter.FromStandardTools(a, convo.ToolsSchema()); len(tools) > 0 {
+		params.Tools = tools
 	}
 	return params, nil
 }

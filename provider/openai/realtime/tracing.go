@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/gojargo/jargo/service/llm/adapter"
 	"github.com/gojargo/jargo/telemetry/tracing"
 )
 
@@ -25,7 +26,7 @@ func (s *LLMService) traceSetup(ctx context.Context) {
 	s.mu.Unlock()
 	if convo != nil {
 		if schema := convo.ToolsSchema(); !schema.Empty() {
-			tools := s.adapter.ToProviderToolsFormat(schema)
+			tools := adapter.FromStandardTools(&s.adapter, schema)
 			attrs.Tools = toolNamesOf(tools)
 			if data, err := json.Marshal(tools); err == nil {
 				attrs.ToolsSerialized = string(data)

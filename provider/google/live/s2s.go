@@ -605,7 +605,7 @@ func (s *LLMService) sessionInstructionAndTools(ctx context.Context) (string, []
 	convo := s.convo
 	s.mu.Unlock()
 	if convo == nil {
-		return s.SystemInstruction(), s.adapter.ToProviderToolsFormat(s.adapter.WithBuiltins(s.cfg.Tools)), nil
+		return s.SystemInstruction(), adapter.FromStandardTools(&s.adapter, s.cfg.Tools), nil
 	}
 	params, err := s.sessionParams(ctx, convo)
 	if err != nil {

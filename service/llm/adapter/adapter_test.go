@@ -2,6 +2,7 @@ package adapter_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
 	"strings"
@@ -175,5 +176,50 @@ func TestProviderToolsPassThrough(t *testing.T) {
 	b.ProviderTools(native)
 	if n := strings.Count(buf.String(), "could not be injected"); n != 1 {
 		t.Errorf("warned %d times, want once", n)
+	}
+}
+
+// namingAdapter renders each tool as its name.
+type namingAdapter struct{ adapter.Base }
+
+func (*namingAdapter) IDForLLMSpecificMessages() string { return "naming" }
+
+func (*namingAdapter) LLMInvocationParams(
+	context.Context, *frames.LLMContext, adapter.Options,
+) (struct{}, error) {
+	return struct{}{}, nil
+}
+
+func (*namingAdapter) ToProviderToolsFormat(schema frames.ToolsSchema) []string {
+	return names(schema.Standard)
+}
+
+func (*namingAdapter) MessagesForLogging(*frames.LLMContext) []map[string]any { return nil }
+
+// TestFromStandardToolsMergesTheBuiltins checks the tools the service
+// implements itself reach the provider format with the conversation's own, and
+// are the toolset when the conversation has none.
+func TestFromStandardToolsMergesTheBuiltins(t *testing.T) {
+	a := &namingAdapter{}
+	a.SetBuiltin(adapter.Builtin{Tool: frames.Tool{Name: "cancel"}})
+
+	got := adapter.FromStandardTools(a, frames.ToolsSchema{Standard: []frames.Tool{{Name: "watch"}}})
+	if strings.Join(got, ",") != "watch,cancel" {
+		t.Errorf("tools = %v, want [watch cancel]", got)
+	}
+	if got := adapter.FromStandardTools(a, frames.ToolsSchema{}); strings.Join(got, ",") != "cancel" {
+		t.Errorf("tools with none of the conversation's own = %v, want [cancel]", got)
+	}
+}
+
+// TestToolsForLoggingShowsTheBuiltins checks a log or trace shows the toolset
+// the model was actually sent, the built-in tools included.
+func TestToolsForLoggingShowsTheBuiltins(t *testing.T) {
+	a := &namingAdapter{}
+	a.SetBuiltin(adapter.Builtin{Tool: frames.Tool{Name: "cancel"}})
+
+	got := adapter.ToolsForLogging(a, frames.ToolsSchema{Standard: []frames.Tool{{Name: "watch"}}})
+	if len(got) != 2 || got[0] != "watch" || got[1] != "cancel" {
+		t.Errorf("tools = %v, want [watch cancel]", got)
 	}
 }
