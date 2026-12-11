@@ -6,12 +6,15 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/observers"
+	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/pipeline/pipelinetest"
 	"github.com/gojargo/jargo/processor"
 )
 
@@ -60,6 +63,11 @@ func pushFrom(o processor.Observer, f frames.Frame, source processor.Processor) 
 //
 //nolint:gochecknoglobals // sentinel error
 var errNoRoute = errors.New("no route to host")
+
+// errInvalidAPIKey stands in for a provider rejecting the credentials.
+//
+//nolint:gochecknoglobals // sentinel error
+var errInvalidAPIKey = errors.New("invalid api key")
 
 // raised builds the error frame a processor's PushError would produce: the
 // source and the category are settled by the time the frame travels.
@@ -204,5 +212,92 @@ func TestNonErrorFramesAreNotReported(t *testing.T) {
 
 	if got := r.all(); len(got) != 0 {
 		t.Errorf("events = %v, want none", got)
+	}
+}
+
+// failingProcessor fails the way a service does, on being given work.
+type failingProcessor struct {
+	*processor.Base
+	err      error
+	category errclass.Category
+}
+
+func newFailingProcessor(err error, category errclass.Category) *failingProcessor {
+	p := &failingProcessor{err: err, category: category}
+	p.Base = processor.New("stt", p)
+	return p
+}
+
+func (p *failingProcessor) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	if err := p.Base.ProcessFrame(ctx, f, dir); err != nil {
+		return err
+	}
+	if _, ok := f.(*frames.TextFrame); ok {
+		var opts []processor.ErrorOption
+		if p.category != errclass.Unset {
+			opts = append(opts, processor.WithErrorCategory(p.category))
+		}
+		p.PushError(ctx, "the provider said no", p.err, opts...)
+		return nil
+	}
+	return p.PushFrame(ctx, f, dir)
+}
+
+// errorsFrom runs a pipeline whose only processor fails on the work it is
+// given, and returns what an Errors observer reported.
+func errorsFrom(t *testing.T, err error, category errclass.Category) (*failingProcessor, []observers.ErrorEvent) {
+	t.Helper()
+	var r errorRecorder
+	o := r.track(observers.ErrorConfig{})
+	failing := newFailingProcessor(err, category)
+	synctest.Test(t, func(t *testing.T) {
+		pipelinetest.RunTest(t, pipeline.New(failing), pipelinetest.Options{
+			FramesToSend:       []frames.Frame{frames.NewTextFrame("work"), pipelinetest.NewSleepFrame(100 * time.Millisecond)},
+			ExpectedDownFrames: []frames.Frame{},
+			Observers:          []processor.Observer{o},
+		})
+	})
+	return failing, r.all()
+}
+
+// TestAnErrorIsReportedWhereItIsRaised covers an error raised in a running
+// pipeline: it is named for the processor that failed, not the ones it travels
+// through, and its category is worked out from the error, since the processor
+// named none.
+func TestAnErrorIsReportedWhereItIsRaised(t *testing.T) {
+	failing, events := errorsFrom(t, &net.OpError{Op: "dial", Err: errNoRoute}, errclass.Unset)
+	if len(events) != 1 {
+		t.Fatalf("events = %d, want 1", len(events))
+	}
+	e := events[0]
+	if e.Processor != failing.Name() {
+		t.Errorf("processor = %q, want %q", e.Processor, failing.Name())
+	}
+	if e.Message != "the provider said no" {
+		t.Errorf("message = %q, want the processor's", e.Message)
+	}
+	if e.ExceptionType != "*net.OpError" {
+		t.Errorf("exception type = %q, want *net.OpError", e.ExceptionType)
+	}
+	if e.Category != errclass.Connectivity {
+		t.Errorf("category = %q, want %q", e.Category, errclass.Connectivity)
+	}
+}
+
+// TestARecoverableFailureLeavesTheProcessorUsableInAPipeline covers an
+// unreachable service, which may well answer the next request.
+func TestARecoverableFailureLeavesTheProcessorUsableInAPipeline(t *testing.T) {
+	_, events := errorsFrom(t, &net.OpError{Op: "dial", Err: errNoRoute}, errclass.Unset)
+	if len(events) != 1 || !events[0].ProcessorUsable {
+		t.Errorf("events = %+v, want one leaving the processor usable", events)
+	}
+}
+
+// TestAPermanentFailureCostsTheProcessorItsUsabilityInAPipeline covers rejected
+// credentials, which stay rejected, so the capability is gone.
+func TestAPermanentFailureCostsTheProcessorItsUsabilityInAPipeline(t *testing.T) {
+	_, events := errorsFrom(t, errInvalidAPIKey, errclass.Authentication)
+	if len(events) != 1 || events[0].ProcessorUsable {
+		t.Errorf("events = %+v, want one costing the processor its usability", events)
 	}
 }
