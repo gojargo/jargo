@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -139,16 +140,53 @@ func (o *DebugLog) shouldLog(data processor.FramePushed) bool {
 	return false
 }
 
-// fields renders the exported fields of a frame, leaving out the excluded ones
-// and anything unset.
+// fields renders the fields of a frame, leaving out the excluded ones and
+// anything unset: first the ones every frame carries, then its own exported
+// fields.
 func fields(f frames.Frame, exclude map[string]struct{}) string {
-	return strings.Join(structFields(reflect.Indirect(reflect.ValueOf(f)), exclude), ", ")
+	parts := baseFields(f, exclude)
+	parts = append(parts, structFields(reflect.Indirect(reflect.ValueOf(f)), exclude)...)
+	return strings.Join(parts, ", ")
+}
+
+// baseFields renders the fields every frame carries, in the order the frame
+// base declares them, leaving out the excluded ones and anything unset. They are
+// read from a copy of the base state, so logging a frame changes nothing on it.
+func baseFields(f frames.Frame, exclude map[string]struct{}) []string {
+	state := f.Base().State()
+	var parts []string
+	add := func(name, rendered string) {
+		if _, skip := exclude[name]; !skip {
+			parts = append(parts, name+": "+rendered)
+		}
+	}
+	add("ID", strconv.FormatUint(state.ID, 10))
+	add("Name", strconv.Quote(f.Name()))
+	if state.PTS != nil {
+		add("PTS", strconv.FormatInt(*state.PTS, 10))
+	}
+	if state.BroadcastSiblingID != nil {
+		add("BroadcastSiblingID", strconv.FormatUint(*state.BroadcastSiblingID, 10))
+	}
+	metadata := state.Metadata
+	if metadata == nil {
+		metadata = map[string]any{}
+	}
+	add("Metadata", fmt.Sprint(metadata))
+	if state.TransportSource != "" {
+		add("TransportSource", strconv.Quote(state.TransportSource))
+	}
+	if state.TransportDestination != "" {
+		add("TransportDestination", strconv.Quote(state.TransportDestination))
+	}
+	add("Interruptible", strconv.FormatBool(frames.Interruptible(f)))
+	return parts
 }
 
 // structFields collects one struct's exported fields, descending into whatever
 // it embeds. A frame that builds on another (a transcript on a text frame)
-// carries what it inherited there, and the frame bases contribute nothing: what
-// they hold is unexported.
+// carries what it inherited there. The frame base contributes nothing here:
+// what it holds is unexported, and baseFields renders it.
 func structFields(v reflect.Value, exclude map[string]struct{}) []string {
 	if v.Kind() != reflect.Struct {
 		return nil

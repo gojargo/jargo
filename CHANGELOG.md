@@ -47,6 +47,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The latency contributions name the endpointing and text aggregation settings
   `config: VAD stop_secs` and `config: text_aggregation_mode` (were
   `config: VAD StopSecs` and `config: text aggregator`).
+- `DebugLog` logs the fields every frame carries ahead of the frame's own: its
+  id, name, PTS, broadcast sibling, metadata, transport source and destination
+  and whether it is interruptible, leaving out the unset ones.
 - **Breaking:** a cancelled function call is reported as
   `"function_call_cancelled"`, not `"function_call_canceled"`, and its kind is
   `observers.FunctionCallCancelled` (was `FunctionCallCanceled`).
