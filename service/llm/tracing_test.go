@@ -93,6 +93,12 @@ func TestGenerationEmitsSpan(t *testing.T) {
 // attributes of the LLM span it recorded.
 func llmSpanAttrs(t *testing.T, convo *frames.LLMContext) map[string]string {
 	t.Helper()
+	return llmSpanAttrsWith(t, convo, func(*llm.Base) {})
+}
+
+// llmSpanAttrsWith is llmSpanAttrs with the service set up by setup first.
+func llmSpanAttrsWith(t *testing.T, convo *frames.LLMContext, setup func(*llm.Base)) map[string]string {
+	t.Helper()
 	rec := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
 	prev := otel.GetTracerProvider()
@@ -100,6 +106,7 @@ func llmSpanAttrs(t *testing.T, convo *frames.LLMContext) map[string]string {
 	defer otel.SetTracerProvider(prev)
 
 	svc := llm.New("FakeLLM", &fakeGen{deltas: []string{"Hi"}})
+	setup(svc)
 	done := make(chan struct{}, 1)
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		EnableTracing:           true,
@@ -148,6 +155,51 @@ func TestTraceFallsBackToContextSystemMessage(t *testing.T) {
 		})
 		if got := llmSpanAttrs(t, convo)["gen_ai.system_instructions"]; got != "from context" {
 			t.Errorf("gen_ai.system_instructions = %q, want the leading system message", got)
+		}
+	})
+}
+
+// The service's own instruction takes priority over a system message in the
+// conversation, matching what the service sends.
+func TestTraceSettingsSystemInstructionTakesPriority(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		convo.SetMessages([]frames.Message{
+			{Role: frames.RoleSystem, Text: "from context"},
+			{Role: frames.RoleUser, Text: "x"},
+		})
+		attrs := llmSpanAttrsWith(t, convo, func(svc *llm.Base) { svc.SetSystemInstruction("from settings") })
+		if got := attrs["gen_ai.system_instructions"]; got != "from settings" {
+			t.Errorf("gen_ai.system_instructions = %q, want the service's own", got)
+		}
+	})
+}
+
+// A system message whose content is a list of parts names the text of each
+// text part, joined with a space.
+func TestTraceContextMultipartSystemMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		convo.SetMessages([]frames.Message{
+			{Role: frames.RoleSystem, Content: []frames.ContentPart{
+				{Type: frames.ContentPartText, Text: "part one."},
+				{Type: frames.ContentPartText, Text: "part two."},
+			}},
+			{Role: frames.RoleUser, Text: "x"},
+		})
+		if got := llmSpanAttrs(t, convo)["gen_ai.system_instructions"]; got != "part one. part two." {
+			t.Errorf("gen_ai.system_instructions = %q, want the parts joined", got)
+		}
+	})
+}
+
+// With no instruction anywhere, the span carries none.
+func TestTraceNoneWhenNoInstructionAnywhere(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		convo.SetMessages([]frames.Message{{Role: frames.RoleUser, Text: "x"}})
+		if got, ok := llmSpanAttrs(t, convo)["gen_ai.system_instructions"]; ok {
+			t.Errorf("gen_ai.system_instructions = %q, want none", got)
 		}
 	})
 }

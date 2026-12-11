@@ -1145,9 +1145,25 @@ func (b *Base) traceSystemInstruction(convo *frames.LLMContext) string {
 		return s
 	}
 	if msgs := convo.Messages(); len(msgs) > 0 && msgs[0].Role == frames.RoleSystem && !msgs[0].IsLLMSpecific() {
-		return msgs[0].Text
+		return systemMessageText(msgs[0])
 	}
 	return ""
+}
+
+// systemMessageText is the text of a system message: its text, or the text of
+// each of its text parts joined with a space when its content is a list of
+// parts.
+func systemMessageText(m frames.Message) string {
+	if len(m.Content) == 0 {
+		return m.Text
+	}
+	texts := make([]string, 0, len(m.Content))
+	for _, p := range m.Content {
+		if p.Type == frames.ContentPartText {
+			texts = append(texts, p.Text)
+		}
+	}
+	return strings.Join(texts, " ")
 }
 
 // traceParameters renders the service's settings as the generation parameters.

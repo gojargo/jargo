@@ -66,6 +66,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   binding falls back to the C API the runtime serves, and libpiper's only API
   change is a field it reads only when the caller sizes for it.
 
+### Fixed
+
+- An LLM span names the system instruction of a leading system message whose
+  content is a list of parts, joining the text of its text parts with a space.
+  It named none.
+
 ### Added
 
 - `examples/turn-management/turn-management-turn-tracking-observer`: logs each
