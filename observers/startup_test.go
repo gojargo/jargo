@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/event"
@@ -552,4 +553,81 @@ func TestProcessorTimingSplitsSetupFromStart(t *testing.T) {
 	if sum := timing.SetupDuration + timing.StartDuration; sum != timing.Duration {
 		t.Errorf("the halves add up to %s, want the %s the processor cost", sum, timing.Duration)
 	}
+}
+
+// walkStartFrame sends a StartFrame through the processors one after another:
+// it reaches the first at firstArrival, and each spends each on it.
+func walkStartFrame(o *observers.StartupTiming, procs []processor.Processor, firstArrival, each time.Duration) {
+	f := frames.NewStartFrame()
+	arrival := firstArrival
+	for _, p := range procs {
+		o.OnProcessFrame(processor.FrameProcessed{
+			Processor: p, Frame: f, Direction: processor.Downstream, Timestamp: arrival,
+		})
+		arrival += each
+		o.OnPushFrame(processor.FramePushed{
+			Source: p, Destination: p, Frame: f, Direction: processor.Downstream, Timestamp: arrival,
+		})
+	}
+}
+
+// TestStartupPhasesSplitTheSpanWhereSettingUpEnds covers setting up ending
+// with the last processor to finish connecting. Three processors connect
+// together, so the concurrent phase runs to the last of them and the
+// StartFrame's trip through the pipeline is what follows.
+func TestStartupPhasesSplitTheSpanWhereSettingUpEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRecorder[observers.StartupTimingReport]()
+		o := observers.NewStartupTiming(observers.StartupTimingConfig{})
+		event.On(&o.Registry, observers.EventStartupTimingReport, r.on)
+
+		start := time.Now()
+		o.OnPipelineSetupStarted(start)
+		procs := []processor.Processor{
+			processor.NewIdentityFilter(""), processor.NewIdentityFilter(""), processor.NewIdentityFilter(""),
+		}
+		for _, p := range procs {
+			o.OnProcessorSetup(processor.SetupTiming{
+				Processor: p, StartedAt: start, FinishedAt: start.Add(500 * time.Millisecond),
+			})
+		}
+		walkStartFrame(o, procs, 500*time.Millisecond, 100*time.Millisecond)
+
+		time.Sleep(900 * time.Millisecond)
+		o.OnPipelineStarted()
+		observers.Settle(o)
+
+		got := r.snapshot()
+		if len(got) != 1 {
+			t.Fatalf("reports = %d, want 1", len(got))
+		}
+		report := got[0]
+		if report.TotalDuration != 900*time.Millisecond {
+			t.Errorf("TotalDuration = %s, want 900ms", report.TotalDuration)
+		}
+		if report.SetupPhase != 500*time.Millisecond {
+			t.Errorf("SetupPhase = %s, want 500ms", report.SetupPhase)
+		}
+		// Everything after that is the frame's trip, the 0.3s the processors
+		// spent on it and the 0.1s the pipeline spent carrying it between them.
+		if report.StartPhase != 400*time.Millisecond {
+			t.Errorf("StartPhase = %s, want 400ms", report.StartPhase)
+		}
+
+		// The frame reached them one after another, so their offsets step.
+		if len(report.ProcessorTimings) != len(procs) {
+			t.Fatalf("processor timings = %d, want %d", len(report.ProcessorTimings), len(procs))
+		}
+		for i, timing := range report.ProcessorTimings {
+			if timing.SetupDuration != 500*time.Millisecond {
+				t.Errorf("processor %d SetupDuration = %s, want 500ms", i, timing.SetupDuration)
+			}
+			if timing.StartDuration != 100*time.Millisecond {
+				t.Errorf("processor %d StartDuration = %s, want 100ms", i, timing.StartDuration)
+			}
+			if want := time.Duration(i) * 100 * time.Millisecond; timing.StartOffset != want {
+				t.Errorf("processor %d StartOffset = %s, want %s", i, timing.StartOffset, want)
+			}
+		}
+	})
 }
