@@ -54,8 +54,17 @@ func (s *LLMService) traceSetup(ctx context.Context, setup func(context.Context)
 // given a value, and of the server's voice activity detection whether it is
 // disabled and its two sensitivities. A setting holding no value (an empty
 // text, a nil group) is left out.
+//
+// The settings are read whole under the settings lock: the system instruction
+// is recomposed into them while the session runs.
 func (s *LLMService) traceSettings() map[string]any {
-	given, err := settings.Given(s.live)
+	var given map[string]any
+	var vad *VADParams
+	var err error
+	s.ReadSettings(func() {
+		given, err = settings.Given(s.live)
+		vad, _ = s.live.VAD.Value()
+	})
 	if err != nil {
 		return nil
 	}
@@ -65,7 +74,7 @@ func (s *LLMService) traceSettings() map[string]any {
 		}
 	}
 	delete(given, "vad")
-	if vad, _ := s.live.VAD.Value(); vad != nil {
+	if vad != nil {
 		group := map[string]any{}
 		if vad.Disabled != nil {
 			group["disabled"] = *vad.Disabled
