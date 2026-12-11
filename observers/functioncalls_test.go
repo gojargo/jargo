@@ -379,7 +379,8 @@ func TestFunctionCallEventKindsAreNamedAsTheyTravel(t *testing.T) {
 		observers.FunctionCallCompleted:  "function_call_completed",
 		observers.FunctionCallFailed:     "function_call_failed",
 		observers.FunctionCallTimedOut:   "function_call_timed_out",
-		observers.FunctionCallCancelled:  "function_call_cancelled",
+		//nolint:misspell // the value consumers match on
+		observers.FunctionCallCancelled: "function_call_cancelled",
 	} {
 		if string(kind) != want {
 			t.Errorf("kind = %q, want %q", kind, want)

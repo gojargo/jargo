@@ -30,7 +30,8 @@ const (
 	FunctionCallCompleted  FunctionCallEventKind = "function_call_completed"
 	FunctionCallFailed     FunctionCallEventKind = "function_call_failed"
 	FunctionCallTimedOut   FunctionCallEventKind = "function_call_timed_out"
-	FunctionCallCancelled  FunctionCallEventKind = "function_call_cancelled"
+	//nolint:misspell // the value consumers match on
+	FunctionCallCancelled FunctionCallEventKind = "function_call_cancelled"
 )
 
 // FunctionCallEvent is one moment in the life of a function call.
