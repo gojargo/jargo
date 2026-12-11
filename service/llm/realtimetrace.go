@@ -375,7 +375,7 @@ func (t *realtimeTracer) openReply() {
 	reply := &realtimeReply{span: span, start: start, answersSpeech: answersSpeech, seq: t.seq}
 	span.SetAttributes(
 		attribute.String("gen_ai.provider.name", tracing.ProviderName(t.svc.TypeName(), "LLM")),
-		attribute.String("gen_ai.request.model", t.svc.tracedModelName()),
+		attribute.String("gen_ai.request.model", tracing.ModelName(t.svc.tracedModelName())),
 		attribute.String("gen_ai.operation.name", "chat"),
 	)
 	// Data that arrived before the start frame belongs to this reply.

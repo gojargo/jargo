@@ -127,6 +127,22 @@ type TTSAttributes struct {
 	Extra map[string]any
 }
 
+// unknown is what a span records for a model or voice the service does not
+// know.
+const unknown = "unknown"
+
+// ModelName is the model a span is labeled with: model, or "unknown" when the
+// service knows none.
+func ModelName(model string) string { return orUnknown(model) }
+
+// orUnknown is s, or "unknown" when it is empty.
+func orUnknown(s string) string {
+	if s == "" {
+		return unknown
+	}
+	return s
+}
+
 // SetTTSAttributes records a synthesis on its span.
 func SetTTSAttributes(span trace.Span, a TTSAttributes) {
 	operation := a.OperationName
@@ -135,10 +151,10 @@ func SetTTSAttributes(span trace.Span, a TTSAttributes) {
 	}
 	std := []attribute.KeyValue{
 		attribute.String("gen_ai.provider.name", ProviderName(a.Service, "TTS")),
-		attribute.String("gen_ai.request.model", a.Model),
+		attribute.String("gen_ai.request.model", ModelName(a.Model)),
 		attribute.String("gen_ai.operation.name", operation),
 		attribute.String("gen_ai.output.type", "speech"),
-		attribute.String("voice_id", a.VoiceID),
+		attribute.String("voice_id", orUnknown(a.VoiceID)),
 	}
 	if a.Text != "" {
 		std = append(std, attribute.String("text", a.Text))
@@ -190,7 +206,7 @@ func SetSTTAttributes(span trace.Span, a STTAttributes) {
 	}
 	std := []attribute.KeyValue{
 		attribute.String("gen_ai.provider.name", ProviderName(a.Service, "STT")),
-		attribute.String("gen_ai.request.model", a.Model),
+		attribute.String("gen_ai.request.model", ModelName(a.Model)),
 		attribute.String("gen_ai.operation.name", operation),
 		attribute.Bool("vad_enabled", a.VADEnabled),
 	}
@@ -267,7 +283,7 @@ type LLMAttributes struct {
 func SetLLMAttributes(span trace.Span, a LLMAttributes) {
 	std := []attribute.KeyValue{
 		attribute.String("gen_ai.provider.name", ProviderName(a.Service, "LLM")),
-		attribute.String("gen_ai.request.model", a.Model),
+		attribute.String("gen_ai.request.model", ModelName(a.Model)),
 		attribute.String("gen_ai.operation.name", "chat"),
 		attribute.String("gen_ai.output.type", "text"),
 		attribute.Bool("stream", a.Stream),
@@ -382,7 +398,7 @@ type GeminiLiveAttributes struct {
 func SetGeminiLiveAttributes(span trace.Span, a GeminiLiveAttributes) {
 	std := []attribute.KeyValue{
 		attribute.String("gen_ai.provider.name", ProviderName(a.Service, "LLM")),
-		attribute.String("gen_ai.request.model", a.Model),
+		attribute.String("gen_ai.request.model", ModelName(a.Model)),
 		attribute.String("gen_ai.operation.name", a.Operation),
 		attribute.String("service.operation", a.Operation),
 	}
@@ -454,7 +470,7 @@ type OpenAIRealtimeAttributes struct {
 func SetOpenAIRealtimeAttributes(span trace.Span, a OpenAIRealtimeAttributes) {
 	std := []attribute.KeyValue{
 		attribute.String("gen_ai.provider.name", ProviderName(a.Service, "LLM")),
-		attribute.String("gen_ai.request.model", a.Model),
+		attribute.String("gen_ai.request.model", ModelName(a.Model)),
 		attribute.String("gen_ai.operation.name", a.Operation),
 		attribute.String("service.operation", a.Operation),
 	}

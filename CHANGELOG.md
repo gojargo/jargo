@@ -68,6 +68,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A service span records `gen_ai.request.model` as `unknown` when the service
+  knows no model, and a TTS span its `voice_id` as `unknown` when it knows no
+  voice, rather than an empty string. `tracing.ModelName` applies the
+  fallback.
 - An LLM span whose generation failed has an error status naming the failure,
   with the error recorded on it, with tools as without. It only recorded the
   error, and with tools not even that.
