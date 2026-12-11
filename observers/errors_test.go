@@ -1,6 +1,7 @@
 package observers_test
 
 import (
+	"context"
 	"errors"
 	"net"
 	"sync"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/errclass"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/observers"
 	"github.com/gojargo/jargo/processor"
@@ -19,10 +21,16 @@ type errorRecorder struct {
 	events []observers.ErrorEvent
 }
 
-func (r *errorRecorder) record(e observers.ErrorEvent) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.events = append(r.events, e)
+// track builds an Errors observer with the given configuration, whose events
+// the recorder records.
+func (r *errorRecorder) track(cfg observers.ErrorConfig) *observers.Errors {
+	o := observers.NewErrors(cfg)
+	event.On(&o.Registry, observers.EventError, func(_ context.Context, e observers.ErrorEvent) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.events = append(r.events, e)
+	})
+	return o
 }
 
 func (r *errorRecorder) all() []observers.ErrorEvent {
@@ -44,6 +52,7 @@ func (r *errorRecorder) only(t *testing.T) observers.ErrorEvent {
 // pushFrom reports one frame to an observer as a handover from source.
 func pushFrom(o processor.Observer, f frames.Frame, source processor.Processor) {
 	o.OnPushFrame(processor.FramePushed{Frame: f, Source: source, Direction: processor.Upstream})
+	observers.Settle(o)
 }
 
 // errNoRoute stands in for the failure a provider's client reports when it
@@ -63,10 +72,10 @@ func raised(msg string, source frames.ErrorSource, err error, category errclass.
 }
 
 // TestEachErrorIsItsOwnEvent covers a processor that fails twice having failed
-// twice, which the deduplication must not flatten into one.
+// twice, which must not be flattened into one.
 func TestEachErrorIsItsOwnEvent(t *testing.T) {
 	var r errorRecorder
-	o := observers.NewErrors(observers.ErrorConfig{OnError: r.record})
+	o := r.track(observers.ErrorConfig{})
 
 	failing := processor.NewIdentityFilter("tts")
 	pushFrom(o, raised("first", failing, nil, errclass.Server), failing)
@@ -83,9 +92,8 @@ func TestEachErrorIsItsOwnEvent(t *testing.T) {
 func TestErrorReportsWhenItHappened(t *testing.T) {
 	var r errorRecorder
 	at := time.Date(2026, time.September, 13, 10, 0, 0, 0, time.UTC)
-	o := observers.NewErrors(observers.ErrorConfig{
-		Now:     func() time.Time { return at },
-		OnError: r.record,
+	o := r.track(observers.ErrorConfig{
+		Now: func() time.Time { return at },
 	})
 
 	pushFrom(o, frames.NewErrorFrame("failed"), processor.NewIdentityFilter("llm"))
@@ -101,7 +109,7 @@ func TestErrorReportsWhenItHappened(t *testing.T) {
 // unknown rather than leaving either blank.
 func TestErrorAssembledByHandIsAttributedToItsPusher(t *testing.T) {
 	var r errorRecorder
-	o := observers.NewErrors(observers.ErrorConfig{OnError: r.record})
+	o := r.track(observers.ErrorConfig{})
 
 	pusher := processor.NewIdentityFilter("llm")
 	pushFrom(o, frames.NewErrorFrame("failed"), pusher)
@@ -122,7 +130,7 @@ func TestErrorAssembledByHandIsAttributedToItsPusher(t *testing.T) {
 // rather than by a message carrying the particulars of one occurrence.
 func TestErrorReportsTheTypeBehindIt(t *testing.T) {
 	var r errorRecorder
-	o := observers.NewErrors(observers.ErrorConfig{OnError: r.record})
+	o := r.track(observers.ErrorConfig{})
 
 	failing := processor.NewIdentityFilter("stt")
 	err := &net.OpError{Op: "dial", Err: errNoRoute}
@@ -141,7 +149,7 @@ func TestErrorReportsTheTypeBehindIt(t *testing.T) {
 // event carries: an unreachable service may well answer the next request.
 func TestRecoverableFailureLeavesTheProcessorUsable(t *testing.T) {
 	var r errorRecorder
-	o := observers.NewErrors(observers.ErrorConfig{OnError: r.record})
+	o := r.track(observers.ErrorConfig{})
 
 	failing := processor.NewIdentityFilter("stt")
 	pushFrom(o, raised("no route to host", failing, nil, errclass.Connectivity), failing)
@@ -157,7 +165,7 @@ func TestRecoverableFailureLeavesTheProcessorUsable(t *testing.T) {
 // so the observer reads the verdict that came with the error.
 func TestPermanentFailureCostsTheProcessorItsUsability(t *testing.T) {
 	var r errorRecorder
-	o := observers.NewErrors(observers.ErrorConfig{OnError: r.record})
+	o := r.track(observers.ErrorConfig{})
 
 	failing := processor.NewIdentityFilter("stt")
 	failing.SetUsable(t.Context(), false)
@@ -173,7 +181,7 @@ func TestPermanentFailureCostsTheProcessorItsUsability(t *testing.T) {
 // on the concrete type would miss the worst failures a pipeline has.
 func TestFatalErrorIsReported(t *testing.T) {
 	var r errorRecorder
-	o := observers.NewErrors(observers.ErrorConfig{OnError: r.record})
+	o := r.track(observers.ErrorConfig{})
 
 	failing := processor.NewIdentityFilter("llm")
 	ff := frames.NewFatalErrorFrame("the session cannot continue")
@@ -190,7 +198,7 @@ func TestFatalErrorIsReported(t *testing.T) {
 // stream.
 func TestNonErrorFramesAreNotReported(t *testing.T) {
 	var r errorRecorder
-	o := observers.NewErrors(observers.ErrorConfig{OnError: r.record})
+	o := r.track(observers.ErrorConfig{})
 
 	pushFrom(o, frames.NewTextFrame("hello"), processor.NewIdentityFilter("llm"))
 

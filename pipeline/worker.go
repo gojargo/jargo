@@ -551,32 +551,20 @@ func (t *Worker) buildObservers() {
 		return
 	}
 
+	t.turnTracking = observers.NewTurnTracking(observers.TurnTrackingConfig{})
+	t.observers = append(t.observers, t.turnTracking)
+
 	if t.cfg.EnableTracing {
+		// The pipeline's own tracing context, and the latency measurement the
+		// turn spans carry.
 		t.tracing = tracing.NewContext()
-		t.turnTrace = observers.NewTurnTrace(observers.TurnTraceConfig{
+		latency := observers.NewUserBotLatency(observers.LatencyConfig{})
+		t.turnTrace = observers.NewTurnTrace(t.turnTracking, latency, observers.TurnTraceConfig{
 			Tracing:        t.tracing,
 			ConversationID: t.cfg.ConversationID,
 			Attributes:     t.cfg.AdditionalSpanAttributes,
 		})
-	}
-
-	// The turn tracking feeds the tracing when there is any, and stands on its
-	// own when there is not.
-	cfg := observers.TurnTrackingConfig{}
-	if t.turnTrace != nil {
-		cfg.OnTurnStarted = t.turnTrace.TurnStarted
-		cfg.OnTurnEnded = t.turnTrace.TurnEnded
-	}
-	t.turnTracking = observers.NewTurnTracking(cfg)
-	t.observers = append(t.observers, t.turnTracking)
-
-	if t.turnTrace != nil {
-		t.observers = append(t.observers,
-			observers.NewUserBotLatency(observers.LatencyConfig{
-				OnLatency: t.turnTrace.LatencyMeasured,
-			}),
-			t.turnTrace,
-		)
+		t.observers = append(t.observers, latency, t.turnTrace)
 	}
 }
 

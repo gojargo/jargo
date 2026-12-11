@@ -1,10 +1,12 @@
 package observers_test
 
 import (
+	"context"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/observers"
 	"github.com/gojargo/jargo/processor"
@@ -74,10 +76,11 @@ func (r *speakingRecorder) of(t *testing.T, kind observers.SpeechEventKind) obse
 
 // newSpeaking builds an observer reporting into the recorder, on its clock.
 func newSpeaking(r *speakingRecorder) *observers.Speaking {
-	return observers.NewSpeaking(observers.SpeakingConfig{
-		Now:           r.now,
-		OnSpeechEvent: r.record,
+	o := observers.NewSpeaking(observers.SpeakingConfig{Now: r.now})
+	event.On(&o.Registry, observers.EventSpeechEvent, func(_ context.Context, e observers.SpeechEvent) {
+		r.record(e)
 	})
+	return o
 }
 
 // sameKinds compares two sequences of moments.

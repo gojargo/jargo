@@ -257,6 +257,7 @@ the bot describes the image, then talks by voice.
 | [`turn-management-filter-incomplete-turns-user-idle`](turn-management/turn-management-filter-incomplete-turns-user-idle) | Filtering incomplete turns combined with user idle re-prompts. | Deepgram, Cartesia, OpenAI |
 | [`turn-management-interruption-config`](turn-management/turn-management-interruption-config) | Requiring three words before the user interrupts, with a transcription log. | Deepgram, Cartesia, OpenAI |
 | [`turn-management-smart-turn-local`](turn-management/turn-management-smart-turn-local) | Local Smart Turn end-of-turn detection, logging the turn metrics. | Deepgram, Cartesia, OpenAI |
+| [`turn-management-turn-tracking-observer`](turn-management/turn-management-turn-tracking-observer) | Logging each turn, its user-to-bot latency and where it went, and the startup costs. | Deepgram, Cartesia, OpenAI |
 | [`turn-management-user-assistant-turns`](turn-management/turn-management-user-assistant-turns) | A transcript kept from the user and assistant turn events. | Deepgram, Cartesia, OpenAI |
 | [`turn-management-user-mute-strategy`](turn-management/turn-management-user-mute-strategy) | Muting the user until the first bot reply and during tool calls. | Deepgram, OpenAI |
 

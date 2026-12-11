@@ -1,10 +1,12 @@
 package observers_test
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"testing"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/observers"
 	"github.com/gojargo/jargo/processor"
@@ -14,9 +16,12 @@ import (
 // text, and each end.
 func botSpeechObserver() (*observers.BotSpeech, *[]string) {
 	var events []string
-	o := observers.NewBotSpeech(observers.BotSpeechConfig{
-		OnBotText:        func(f *frames.TTSTextFrame) { events = append(events, f.Text) },
-		OnBotSpeechEnded: func(interrupted bool) { events = append(events, fmt.Sprintf("ended %v", interrupted)) },
+	o := observers.NewBotSpeech()
+	event.On(&o.Registry, observers.EventBotText, func(_ context.Context, f *frames.TTSTextFrame) {
+		events = append(events, f.Text)
+	})
+	event.On(&o.Registry, observers.EventBotSpeechEnded, func(_ context.Context, interrupted bool) {
+		events = append(events, fmt.Sprintf("ended %v", interrupted))
 	})
 	return o, &events
 }

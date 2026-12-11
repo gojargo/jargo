@@ -16,6 +16,16 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// newTurnTrace builds a TurnTrace following trackers of its own, for a test
+// that drives it directly.
+func newTurnTrace(cfg observers.TurnTraceConfig) *observers.TurnTrace {
+	return observers.NewTurnTrace(
+		observers.NewTurnTracking(observers.TurnTrackingConfig{}),
+		observers.NewUserBotLatency(observers.LatencyConfig{}),
+		cfg,
+	)
+}
+
 // recordSpans installs a recording tracer provider for the test.
 func recordSpans(t *testing.T) *tracetest.SpanRecorder {
 	t.Helper()
@@ -76,7 +86,7 @@ func startFrame() processor.FramePushed {
 func TestTurnTraceNestsTurnsUnderConversation(t *testing.T) {
 	rec := recordSpans(t)
 	tc := tracing.NewContext()
-	o := observers.NewTurnTrace(observers.TurnTraceConfig{
+	o := newTurnTrace(observers.TurnTraceConfig{
 		Tracing:        tc,
 		ConversationID: "sess-1",
 		Attributes: []attribute.KeyValue{
@@ -93,7 +103,7 @@ func TestTurnTraceNestsTurnsUnderConversation(t *testing.T) {
 		t.Fatalf("ConversationID() = %q, want sess-1", id)
 	}
 
-	o.TurnStarted(1)
+	o.HandleTurnStarted(1)
 	turn := tc.TurnContext()
 	if !turn.IsValid() {
 		t.Fatal("a started turn should be the current tracing context")
@@ -102,8 +112,8 @@ func TestTurnTraceNestsTurnsUnderConversation(t *testing.T) {
 		t.Fatal("the turn should be in the conversation's trace")
 	}
 
-	o.LatencyMeasured(250 * time.Millisecond)
-	o.TurnEnded(1, 3*time.Second, false)
+	o.HandleLatencyMeasured(250 * time.Millisecond)
+	o.HandleTurnEnded(1, 3*time.Second, false)
 	if tc.TurnContext().IsValid() {
 		t.Fatal("an ended turn should no longer be the current tracing context")
 	}
@@ -155,10 +165,10 @@ func TestTurnTraceNestsTurnsUnderConversation(t *testing.T) {
 func TestTurnTraceEndsOpenTurn(t *testing.T) {
 	rec := recordSpans(t)
 	tc := tracing.NewContext()
-	o := observers.NewTurnTrace(observers.TurnTraceConfig{Tracing: tc})
+	o := newTurnTrace(observers.TurnTraceConfig{Tracing: tc})
 
 	o.OnPushFrame(startFrame())
-	o.TurnStarted(1)
+	o.HandleTurnStarted(1)
 	o.EndConversation()
 
 	turnSpan := spanNamed(t, rec, "turn")
@@ -178,13 +188,13 @@ func TestTurnTraceEndsOpenTurn(t *testing.T) {
 func TestTurnTraceLateTurnEndIgnored(t *testing.T) {
 	rec := recordSpans(t)
 	tc := tracing.NewContext()
-	o := observers.NewTurnTrace(observers.TurnTraceConfig{Tracing: tc})
+	o := newTurnTrace(observers.TurnTraceConfig{Tracing: tc})
 
 	o.OnPushFrame(startFrame())
-	o.TurnStarted(1)
-	o.TurnEnded(1, time.Second, true)
-	o.TurnStarted(2)
-	o.TurnEnded(1, time.Second, true) // late report of the turn already closed
+	o.HandleTurnStarted(1)
+	o.HandleTurnEnded(1, time.Second, true)
+	o.HandleTurnStarted(2)
+	o.HandleTurnEnded(1, time.Second, true) // late report of the turn already closed
 
 	if !tc.TurnContext().IsValid() {
 		t.Fatal("turn 2 should still be open")
@@ -199,7 +209,7 @@ func TestTurnTraceLateTurnEndIgnored(t *testing.T) {
 func TestTurnTraceGeneratesConversationID(t *testing.T) {
 	recordSpans(t)
 	tc := tracing.NewContext()
-	o := observers.NewTurnTrace(observers.TurnTraceConfig{Tracing: tc})
+	o := newTurnTrace(observers.TurnTraceConfig{Tracing: tc})
 
 	o.OnPushFrame(startFrame())
 	if tc.ConversationID() == "" {
@@ -213,7 +223,7 @@ func TestTurnTraceGeneratesConversationID(t *testing.T) {
 func TestTurnTraceStartsConversationOnce(t *testing.T) {
 	rec := recordSpans(t)
 	tc := tracing.NewContext()
-	o := observers.NewTurnTrace(observers.TurnTraceConfig{Tracing: tc})
+	o := newTurnTrace(observers.TurnTraceConfig{Tracing: tc})
 
 	o.OnPushFrame(startFrame())
 	first := tc.ConversationContext()
@@ -232,13 +242,13 @@ func TestTurnTraceStartsConversationOnce(t *testing.T) {
 func TestTurnTraceSpansEveryTurn(t *testing.T) {
 	rec := recordSpans(t)
 	tc := tracing.NewContext()
-	o := observers.NewTurnTrace(observers.TurnTraceConfig{Tracing: tc, ConversationID: "sess-1"})
+	o := newTurnTrace(observers.TurnTraceConfig{Tracing: tc, ConversationID: "sess-1"})
 
 	o.OnPushFrame(startFrame())
 	conversation := tc.ConversationContext()
 	for turn := 1; turn <= 3; turn++ {
-		o.TurnStarted(turn)
-		o.TurnEnded(turn, time.Second, false)
+		o.HandleTurnStarted(turn)
+		o.HandleTurnEnded(turn, time.Second, false)
 	}
 	o.EndConversation()
 
@@ -268,7 +278,7 @@ func TestTurnTraceConcurrentPipelinesIsolated(t *testing.T) {
 	rec := recordSpans(t)
 	build := func(id string) (*observers.TurnTrace, *tracing.Context) {
 		tc := tracing.NewContext()
-		return observers.NewTurnTrace(observers.TurnTraceConfig{Tracing: tc, ConversationID: id}), tc
+		return newTurnTrace(observers.TurnTraceConfig{Tracing: tc, ConversationID: id}), tc
 	}
 	a, _ := build("conv-a")
 	b, _ := build("conv-b")
@@ -278,9 +288,9 @@ func TestTurnTraceConcurrentPipelinesIsolated(t *testing.T) {
 		wg.Go(func() {
 			o.OnPushFrame(startFrame())
 			for turn := 1; turn <= 3; turn++ {
-				o.TurnStarted(turn)
-				o.LatencyMeasured(100 * time.Millisecond)
-				o.TurnEnded(turn, time.Second, false)
+				o.HandleTurnStarted(turn)
+				o.HandleLatencyMeasured(100 * time.Millisecond)
+				o.HandleTurnEnded(turn, time.Second, false)
 			}
 			o.EndConversation()
 		})
@@ -333,7 +343,7 @@ var _ processor.Observer = (*observers.TurnTrace)(nil)
 // to an earlier turn can still parent its span to that turn.
 func TestTurnTraceKeepsEveryTurnContext(t *testing.T) {
 	tc := tracing.NewContext()
-	o := observers.NewTurnTrace(observers.TurnTraceConfig{Tracing: tc})
+	o := newTurnTrace(observers.TurnTraceConfig{Tracing: tc})
 
 	if o.CurrentTurnContext().IsValid() {
 		t.Error("a turn context was reported with no turn open")
@@ -342,10 +352,10 @@ func TestTurnTraceKeepsEveryTurnContext(t *testing.T) {
 		t.Error("a turn context was reported for a turn that was never traced")
 	}
 
-	o.TurnStarted(1)
+	o.HandleTurnStarted(1)
 	first := o.CurrentTurnContext()
-	o.TurnEnded(1, time.Second, false)
-	o.TurnStarted(2)
+	o.HandleTurnEnded(1, time.Second, false)
+	o.HandleTurnStarted(2)
 	second := o.CurrentTurnContext()
 
 	if got := o.TurnContext(1); got.SpanID() != first.SpanID() {
@@ -368,18 +378,18 @@ func TestTurnTraceKeepsEveryTurnContext(t *testing.T) {
 func TestTurnTraceOpensTheConversationOnlyOnTheFirstTurn(t *testing.T) {
 	rec := recordSpans(t)
 	tc := tracing.NewContext()
-	o := observers.NewTurnTrace(observers.TurnTraceConfig{Tracing: tc})
+	o := newTurnTrace(observers.TurnTraceConfig{Tracing: tc})
 
-	o.TurnStarted(2)
+	o.HandleTurnStarted(2)
 	if tc.ConversationContext().IsValid() {
 		t.Error("a second turn opened a conversation")
 	}
-	o.TurnEnded(2, time.Second, false)
+	o.HandleTurnEnded(2, time.Second, false)
 	if got := spanNames(rec); len(got) != 1 || got[0] != "turn" {
 		t.Errorf("ended spans = %v, want the turn alone", got)
 	}
 
-	o.TurnStarted(1)
+	o.HandleTurnStarted(1)
 	if !tc.ConversationContext().IsValid() {
 		t.Error("the first turn did not open the conversation")
 	}

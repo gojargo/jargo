@@ -1,9 +1,11 @@
 package observers
 
 import (
+	"context"
 	"sync"
 	"time"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 )
@@ -64,18 +66,28 @@ type TransportTimingReport struct {
 	ClientConnected time.Duration
 }
 
+// The events a StartupTiming observer raises. Attach handlers with its Add, or
+// with event.On for their single value:
+//
+//	event.On(&startup.Registry, observers.EventStartupTimingReport,
+//		func(ctx context.Context, r observers.StartupTimingReport) { … })
+//
+// Each handler runs as a task of its own (see package event).
+const (
+	// EventStartupTimingReport fires once, when the pipeline has started, with
+	// what each processor cost (a StartupTimingReport).
+	EventStartupTimingReport = "on_startup_timing_report"
+	// EventTransportTimingReport fires once, when the first client connects,
+	// with how long the transport took to get there (a TransportTimingReport).
+	EventTransportTimingReport = "on_transport_timing_report"
+)
+
 // StartupTimingConfig configures a StartupTiming observer.
 type StartupTimingConfig struct {
 	// Track selects the processors to measure. When nil every processor is
 	// measured except the pipeline plumbing: the pipelines themselves, and the
 	// sources they wrap the head of their chains in.
 	Track func(processor.Processor) bool
-	// OnStartupTimingReport is called once, when the pipeline has started, with
-	// what each processor cost. It is not called when nothing was measured.
-	OnStartupTimingReport func(r StartupTimingReport)
-	// OnTransportTimingReport is called once, when the first client connects,
-	// with how long the transport took to get there.
-	OnTransportTimingReport func(r TransportTimingReport)
 }
 
 // startFrameInfo is what the observer locks onto: the first StartFrame it sees,
@@ -103,7 +115,11 @@ type arrivalInfo struct {
 // It reports separately on the transport, which is the other half of how long a
 // call takes to become answerable: how long after the pipeline started the bot
 // joined the session, and how long until the first client did.
+//
+// It raises EventStartupTimingReport and EventTransportTimingReport.
 type StartupTiming struct {
+	event.Registry
+
 	cfg StartupTimingConfig
 
 	mu         sync.Mutex
@@ -126,11 +142,21 @@ type StartupTiming struct {
 
 // NewStartupTiming builds a StartupTiming observer.
 func NewStartupTiming(cfg StartupTimingConfig) *StartupTiming {
-	return &StartupTiming{
+	o := &StartupTiming{
 		cfg:            cfg,
 		arrivals:       map[uint64]arrivalInfo{},
 		setupDurations: map[uint64]time.Duration{},
 	}
+	o.Register(EventStartupTimingReport, false)
+	o.Register(EventTransportTimingReport, false)
+	return o
+}
+
+// Cleanup waits for the event handlers still running. It implements
+// processor.CleanupObserver.
+func (o *StartupTiming) Cleanup(ctx context.Context) error {
+	o.Registry.Cleanup(ctx)
+	return nil
 }
 
 // shouldTrack reports whether p is measured. The caller holds o.mu.
@@ -272,11 +298,8 @@ func (o *StartupTiming) handleClientConnected(data processor.FramePushed) {
 		return
 	}
 	o.transportReported = true
-	if o.cfg.OnTransportTimingReport == nil {
-		return
-	}
 	clientConnected := data.Timestamp
-	o.cfg.OnTransportTimingReport(TransportTimingReport{
+	o.Call(context.Background(), EventTransportTimingReport, o, TransportTimingReport{
 		// Both offsets are elapsed pipeline-clock time, which starts before this
 		// observer hears anything, so the wall clock they are offsets from comes
 		// from the same reading rather than from a second one of its own.
@@ -300,9 +323,6 @@ func (o *StartupTiming) emitReport() {
 		total = time.Since(o.setupStartedAt)
 	}
 	startedAt := o.setupStartedAt
-	if o.cfg.OnStartupTimingReport == nil {
-		return
-	}
 
 	// Setting up ends when the last processor is set up. The StartFrame goes
 	// out while they are still being set up, so the moment it entered the
@@ -312,7 +332,7 @@ func (o *StartupTiming) emitReport() {
 		setupPhase = min(max(o.setupFinishedAt.Sub(startedAt), 0), total)
 	}
 
-	o.cfg.OnStartupTimingReport(StartupTimingReport{
+	o.Call(context.Background(), EventStartupTimingReport, o, StartupTimingReport{
 		StartTime:        startedAt,
 		TotalDuration:    total,
 		SetupPhase:       setupPhase,
@@ -324,6 +344,7 @@ func (o *StartupTiming) emitReport() {
 // Compile-time interface checks.
 var (
 	_ processor.Observer                = (*StartupTiming)(nil)
+	_ processor.CleanupObserver         = (*StartupTiming)(nil)
 	_ processor.ProcessObserver         = (*StartupTiming)(nil)
 	_ processor.PipelineStartedObserver = (*StartupTiming)(nil)
 )

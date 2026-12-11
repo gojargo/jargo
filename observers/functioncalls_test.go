@@ -1,11 +1,13 @@
 package observers_test
 
 import (
+	"context"
 	"encoding/json"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/observers"
 	"github.com/gojargo/jargo/processor"
@@ -69,8 +71,11 @@ func (r *callRecorder) at(t *testing.T, n int) observers.FunctionCallEvent {
 // newFunctionCalls builds an observer reporting into the recorder, on its clock.
 func newFunctionCalls(r *callRecorder, cfg observers.FunctionCallConfig) *observers.FunctionCalls {
 	cfg.Now = r.now
-	cfg.OnFunctionCallEvent = r.record
-	return observers.NewFunctionCalls(cfg)
+	o := observers.NewFunctionCalls(cfg)
+	event.On(&o.Registry, observers.EventFunctionCallEvent, func(_ context.Context, e observers.FunctionCallEvent) {
+		r.record(e)
+	})
+	return o
 }
 
 // testArgs is the arguments every call in these tests was made with.

@@ -1,6 +1,7 @@
 package observers_test
 
 import (
+	"context"
 	"encoding/json"
 	"sort"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/observers"
 	"github.com/gojargo/jargo/processor"
@@ -67,11 +69,11 @@ func newDriver(t *testing.T, minContribution *time.Duration, realClock bool) *cy
 	d.o = observers.NewUserBotLatency(observers.LatencyConfig{
 		Now:             now,
 		MinContribution: minContribution,
-		OnBreakdown: func(b observers.LatencyBreakdown) {
-			d.mu.Lock()
-			defer d.mu.Unlock()
-			d.breakdowns = append(d.breakdowns, b)
-		},
+	})
+	event.On(&d.o.Registry, observers.EventLatencyBreakdown, func(_ context.Context, b observers.LatencyBreakdown) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.breakdowns = append(d.breakdowns, b)
 	})
 	return d
 }
@@ -113,6 +115,7 @@ func (d *cycleDriver) push(f frames.Frame, source string) {
 		Source:    d.source(source),
 		Direction: processor.Downstream,
 	})
+	observers.Settle(d.o)
 }
 
 // ttfb is the metrics frame a service reports its time to first byte in.

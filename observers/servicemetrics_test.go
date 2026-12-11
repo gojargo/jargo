@@ -1,10 +1,12 @@
 package observers_test
 
 import (
+	"context"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/observers"
 	"github.com/gojargo/jargo/processor"
@@ -74,11 +76,14 @@ func (r *metricsRecorder) onlyUsage(t *testing.T) observers.ServiceUsageRecord {
 
 // newServiceMetrics builds an observer reporting into the recorder.
 func newServiceMetrics(r *metricsRecorder) *observers.ServiceMetrics {
-	return observers.NewServiceMetrics(observers.ServiceMetricsConfig{
-		Now:              r.now,
-		OnServiceLatency: r.recordLatency,
-		OnServiceUsage:   r.recordUsage,
+	o := observers.NewServiceMetrics(observers.ServiceMetricsConfig{Now: r.now})
+	event.On(&o.Registry, observers.EventServiceLatency, func(_ context.Context, rec observers.ServiceLatencyRecord) {
+		r.recordLatency(rec)
 	})
+	event.On(&o.Registry, observers.EventServiceUsage, func(_ context.Context, rec observers.ServiceUsageRecord) {
+		r.recordUsage(rec)
+	})
+	return o
 }
 
 // base names the processor and model every metric here is attributed to.

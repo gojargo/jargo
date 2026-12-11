@@ -1,10 +1,12 @@
 package observers
 
 import (
+	"context"
 	"encoding/json"
 	"sync"
 	"time"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 )
@@ -73,6 +75,14 @@ type FunctionCallEvent struct {
 	Error string
 }
 
+// EventFunctionCallEvent is the event a FunctionCalls observer raises for each
+// moment of a call, with a FunctionCallEvent. Each handler runs as a task of its
+// own (see package event):
+//
+//	event.On(&calls.Registry, observers.EventFunctionCallEvent,
+//		func(ctx context.Context, e observers.FunctionCallEvent) { … })
+const EventFunctionCallEvent = "on_function_call_event"
+
 // FunctionCallConfig configures a FunctionCalls observer.
 type FunctionCallConfig struct {
 	// IncludeArguments reports the arguments a call was made with. Nil leaves it
@@ -84,8 +94,6 @@ type FunctionCallConfig struct {
 	// Now reads the current time. Nil uses time.Now. Supplying one lets a test
 	// place moments without waiting.
 	Now func() time.Time
-	// OnFunctionCallEvent is called for each moment, as a FunctionCallEvent.
-	OnFunctionCallEvent func(e FunctionCallEvent)
 }
 
 // FunctionCalls reports each function call a conversation makes, from start to
@@ -101,7 +109,11 @@ type FunctionCallConfig struct {
 //
 // Arguments and results are where a call holds whatever the conversation was
 // about, so each is a choice. Arguments travel by default and results do not.
+//
+// It raises EventFunctionCallEvent.
 type FunctionCalls struct {
+	event.Registry
+
 	cfg FunctionCallConfig
 
 	mu sync.Mutex
@@ -113,11 +125,20 @@ type FunctionCalls struct {
 
 // NewFunctionCalls builds a FunctionCalls observer.
 func NewFunctionCalls(cfg FunctionCallConfig) *FunctionCalls {
-	return &FunctionCalls{
+	o := &FunctionCalls{
 		cfg:          cfg,
 		startedAt:    map[string]time.Time{},
 		inProgressAt: map[string]time.Time{},
 	}
+	o.Register(EventFunctionCallEvent, false)
+	return o
+}
+
+// Cleanup waits for the event handlers still running. It implements
+// processor.CleanupObserver.
+func (o *FunctionCalls) Cleanup(ctx context.Context) error {
+	o.Registry.Cleanup(ctx)
+	return nil
 }
 
 // now reads the clock the observer was configured with.
@@ -138,20 +159,6 @@ func (o *FunctionCalls) includeResults() bool {
 	return o.cfg.IncludeResults != nil && *o.cfg.IncludeResults
 }
 
-// partOfACall reports whether a frame is part of a function call's life. It is
-// asked before the frame is deduplicated, so a frame that is none of the
-// observer's business does not crowd one that is out of the window of recent
-// ids.
-func partOfACall(f frames.Frame) bool {
-	switch f.(type) {
-	case *frames.FunctionCallsStartedFrame, *frames.FunctionCallInProgressFrame,
-		*frames.FunctionCallResultFrame, *frames.FunctionCallCancelFrame:
-		return true
-	default:
-		return false
-	}
-}
-
 // ObserveEveryPush implements processor.EveryPushObserver: a moment is reported
 // once, on the first push of the frame that represents it.
 func (o *FunctionCalls) ObserveEveryPush() bool { return false }
@@ -164,19 +171,12 @@ func (o *FunctionCalls) OnPushFrame(data processor.FramePushed) {
 	if skipBroadcastSibling(data.Frame, data.Direction) {
 		return
 	}
-	if !partOfACall(data.Frame) {
-		return
-	}
-
 	o.mu.Lock()
 	events := o.eventsFor(data.Frame)
 	o.mu.Unlock()
 
-	if o.cfg.OnFunctionCallEvent == nil {
-		return
-	}
 	for _, e := range events {
-		o.cfg.OnFunctionCallEvent(e)
+		o.Call(context.Background(), EventFunctionCallEvent, o, e)
 	}
 }
 
@@ -271,5 +271,8 @@ func (o *FunctionCalls) settles(kind FunctionCallEventKind, name, toolCallID str
 	}
 }
 
-// Compile-time interface check.
-var _ processor.Observer = (*FunctionCalls)(nil)
+// Compile-time interface checks.
+var (
+	_ processor.Observer        = (*FunctionCalls)(nil)
+	_ processor.CleanupObserver = (*FunctionCalls)(nil)
+)

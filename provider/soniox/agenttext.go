@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/observers"
 	"github.com/gojargo/jargo/processor"
@@ -146,10 +147,9 @@ func (c *connector) updateAgentTextObserver(ctx context.Context) {
 		slog.Warn("soniox stt: echo cancellation needs a pipeline worker to observe the bot's speech")
 		return
 	}
-	o := observers.NewBotSpeech(observers.BotSpeechConfig{
-		OnBotText:        c.onBotText,
-		OnBotSpeechEnded: c.onBotSpeechEnded,
-	})
+	o := observers.NewBotSpeech()
+	event.On(&o.Registry, observers.EventBotText, c.onBotText)
+	event.On(&o.Registry, observers.EventBotSpeechEnded, c.onBotSpeechEnded)
 	c.mu.Lock()
 	c.observer = o
 	c.mu.Unlock()
@@ -178,7 +178,7 @@ func (c *connector) stopAgentTextObserver(ctx context.Context) {
 
 // onBotText times a word the bot will say against its playback, or sends
 // untimed text now.
-func (c *connector) onBotText(f *frames.TTSTextFrame) {
+func (c *connector) onBotText(_ context.Context, f *frames.TTSTextFrame) {
 	if pts, ok := f.PTS(); ok && pts != 0 {
 		c.queueAgentText(f, pts)
 		return
@@ -197,7 +197,7 @@ func (c *connector) onBotText(f *frames.TTSTextFrame) {
 // onBotSpeechEnded closes the turn's segment, and on an interruption drops the
 // words not yet sent. Each word still queued is dropped as the sender reaches
 // it, because the transport drops its audio too.
-func (c *connector) onBotSpeechEnded(interrupted bool) {
+func (c *connector) onBotSpeechEnded(_ context.Context, interrupted bool) {
 	if interrupted {
 		c.mu.Lock()
 		old := c.turnEvent()

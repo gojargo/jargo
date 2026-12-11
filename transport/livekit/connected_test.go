@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/observers"
 	"github.com/gojargo/jargo/pipeline"
@@ -136,9 +137,9 @@ func TestConnectionsAreReportedIntoThePipeline(t *testing.T) {
 func TestTheRoomConnectionsAreTimedByAnObserver(t *testing.T) {
 	t.Parallel()
 	reports := make(chan observers.TransportTimingReport, 4)
-	o := observers.NewStartupTiming(observers.StartupTimingConfig{
-		OnTransportTimingReport: func(r observers.TransportTimingReport) { reports <- r },
-	})
+	o := observers.NewStartupTiming(observers.StartupTimingConfig{})
+	event.On(&o.Registry, observers.EventTransportTimingReport,
+		func(_ context.Context, r observers.TransportTimingReport) { reports <- r })
 
 	conn := &Connection{}
 	tr := newTransport(conn, transport.DefaultParams())

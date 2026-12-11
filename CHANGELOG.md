@@ -12,6 +12,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** the observers report through events instead of config
+  callbacks. Each observer embeds an `event.Registry`, declares its events
+  under their upstream names and fires them with `Call`; attach handlers with
+  `Add` or `event.On`. Every event runs each handler as a task of its own,
+  except the `BotSpeech` ones, which run inline. `Cleanup` waits for the
+  handlers still running. What to use instead:
+  - `TurnTrackingConfig.OnTurnStarted`/`OnTurnEnded` and
+    `TurnTracking.OnTurnEnded`: `observers.EventTurnStarted` and
+    `observers.EventTurnEnded`, which any number of handlers can now follow on
+    the worker's own tracker (`Worker.TurnTracking()`).
+  - `LatencyConfig.OnLatency`/`OnBreakdown`/`OnFirstBotSpeechLatency`:
+    `EventLatencyMeasured`, `EventLatencyBreakdown`,
+    `EventFirstBotSpeechLatency`.
+  - `StartupTimingConfig.OnStartupTimingReport`/`OnTransportTimingReport`:
+    `EventStartupTimingReport`, `EventTransportTimingReport`.
+  - `BotSpeechConfig` is gone (`NewBotSpeech()` takes nothing):
+    `EventBotText`, `EventBotSpeechEnded`.
+  - `ErrorConfig.OnError`: `EventError`. `FunctionCallConfig.OnFunctionCallEvent`:
+    `EventFunctionCallEvent`. `SpeakingConfig.OnSpeechEvent`:
+    `EventSpeechEvent`. `ServiceMetricsConfig.OnServiceLatency`/`OnServiceUsage`:
+    `EventServiceLatency`, `EventServiceUsage`.
+  - `processor.TurnTracker` is `Add(name, handler)`: subscribe to
+    `observers.EventTurnEnded` on it.
+  - `NewTurnTrace` takes the turn tracker and the latency observer it follows,
+    and handles their events itself; `TurnStarted`, `TurnEnded` and
+    `LatencyMeasured` are gone.
+- `ServiceMetrics` reads the clock for each record it builds, not once per
+  frame.
 - **The ONNX Runtime comes from Microsoft's GitHub release again.** The
   repository is back, and the release archives hold the same
   `libonnxruntime.so` as the NuGet package. `make deps-onnx` and the runtime
@@ -24,6 +52,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   deps-piper` builds libpiper 1.9.0 (from 1.8.0). Both are drop-in: the ONNX
   binding falls back to the C API the runtime serves, and libpiper's only API
   change is a field it reads only when the caller sizes for it.
+
+### Added
+
+- `examples/turn-management/turn-management-turn-tracking-observer`: logs each
+  turn from the worker's turn tracker, its user-to-bot latency and where it
+  went, and the startup costs.
 
 ## [1.8.0] - 2026-12-10
 

@@ -1059,9 +1059,9 @@ func TestClientConnectedComesBeforeAnythingRead(t *testing.T) {
 func TestTheConnectionIsTimedByAnObserver(t *testing.T) {
 	t.Parallel()
 	reports := make(chan observers.TransportTimingReport, 4)
-	o := observers.NewStartupTiming(observers.StartupTimingConfig{
-		OnTransportTimingReport: func(r observers.TransportTimingReport) { reports <- r },
-	})
+	o := observers.NewStartupTiming(observers.StartupTimingConfig{})
+	event.On(&o.Registry, observers.EventTransportTimingReport,
+		func(_ context.Context, r observers.TransportTimingReport) { reports <- r })
 
 	c := dialTuned(t, &testSerializer{}, params(), func(cfg *pipeline.WorkerConfig) {
 		cfg.Observers = append(cfg.Observers, o)
