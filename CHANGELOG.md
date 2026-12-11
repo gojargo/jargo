@@ -12,6 +12,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** `tracing.Init` exports to the `Exporter` it is given and
+  nowhere else: a nil `Exporter` no longer builds an OTLP HTTP exporter, and
+  the `Endpoint` and `Insecure` fields are gone. Build the exporter yourself
+  (`otlptracehttp.New(ctx, ...)`) and pass it. The new `ConsoleExport` also
+  writes every span to standard output.
 - **Breaking:** the observers report through events instead of config
   callbacks. Each observer embeds an `event.Registry`, declares its events
   under their upstream names and fires them with `Call`; attach handlers with

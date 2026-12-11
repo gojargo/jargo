@@ -205,3 +205,45 @@ func TestInitExportsToTheGivenExporter(t *testing.T) {
 		}
 	}
 }
+
+// TestInitWithoutAnExporterExportsNowhere checks that with no exporter and no
+// console the spans are still created, and that nothing is dialed for them.
+func TestInitWithoutAnExporterExportsNowhere(t *testing.T) {
+	prev := otel.GetTracerProvider()
+	defer otel.SetTracerProvider(prev)
+
+	shutdown, err := tracing.Init(context.Background(), tracing.Config{ServiceName: "bot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, span := tracing.Tracer().Start(context.Background(), "turn")
+	recording := span.IsRecording()
+	span.End()
+	if !recording {
+		t.Error("the span was not created")
+	}
+	if err := shutdown(context.Background()); err != nil {
+		t.Errorf("shutdown = %v, want nothing to flush to fail", err)
+	}
+}
+
+// TestInitWithTheConsoleOnly checks ConsoleExport alone installs a provider
+// that records the spans, for the console exporter to write out.
+func TestInitWithTheConsoleOnly(t *testing.T) {
+	prev := otel.GetTracerProvider()
+	defer otel.SetTracerProvider(prev)
+
+	shutdown, err := tracing.Init(context.Background(), tracing.Config{ServiceName: "bot", ConsoleExport: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, span := tracing.Tracer().Start(context.Background(), "turn")
+	recording := span.IsRecording()
+	span.End()
+	if !recording {
+		t.Error("the span was not created")
+	}
+	if err := shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}

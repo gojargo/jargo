@@ -227,7 +227,9 @@ forwards them to a client.
 Spans per conversation, per turn and per service call, over OpenTelemetry:
 
 ```go
-shutdown, err := tracing.Init(ctx, tracing.Config{ /* … */ })
+exporter, err := otlptracehttp.New(ctx) // or any other span exporter
+// ...
+shutdown, err := tracing.Init(ctx, tracing.Config{ServiceName: "voicebot", Exporter: exporter})
 defer shutdown(ctx)
 
 task := pipeline.NewWorker(pipe, pipeline.WorkerConfig{
@@ -242,6 +244,10 @@ task := pipeline.NewWorker(pipe, pipeline.WorkerConfig{
 })
 task.Run(ctx, workers.Params{})
 ```
+
+`tracing.Init` exports to the exporter it is given. With none, the spans are
+created but exported nowhere; `ConsoleExport: true` also writes each one to
+standard output, which is handy while debugging.
 
 The session is one trace, shaped like the conversation it recorded:
 
