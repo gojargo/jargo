@@ -241,6 +241,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The WebRTC transport drops output audio at once while no client is
+  connected or the bot is leaving, rather than pacing it in real time into a
+  track nobody receives.
 - The WebRTC transport routes a data channel message as a signaling message
   only when its `message` holds something, so `{"type":"signalling",
   "message":{}}` is an application message. A message that is not a JSON

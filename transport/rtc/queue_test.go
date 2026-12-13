@@ -11,9 +11,9 @@ import (
 	"github.com/gojargo/jargo/transport"
 )
 
-// newTestOutput builds an output transport over an unconnected peer connection.
-// Writes go to a track with nothing bound to it, which is enough to exercise the
-// sender's own behavior.
+// newTestOutput builds an output transport over a peer connection that reports
+// itself connected without a peer. Writes go to a track with nothing bound to
+// it, which is enough to exercise the sender's own behavior.
 func newTestOutput(t *testing.T) *outputTransport {
 	t.Helper()
 	conn, err := NewConnection(WithICEServers())
@@ -21,6 +21,7 @@ func newTestOutput(t *testing.T) *outputTransport {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
+	markConnected(conn)
 
 	params := transport.DefaultParams()
 	params.AudioOutSampleRate = opus.SampleRate
@@ -102,5 +103,48 @@ func TestAMessageIsDiscardedWhileClosing(t *testing.T) {
 	out.conn.mu.Unlock()
 	if queued != 0 {
 		t.Errorf("%d messages queued, want none", queued)
+	}
+}
+
+// markConnected has conn report itself connected for the rest of the test, as
+// if the pipeline had started and the client kept pinging.
+func markConnected(conn *Connection) {
+	conn.mu.Lock()
+	conn.connectInvoked = true
+	conn.lastReceived = time.Now().Add(time.Hour)
+	conn.mu.Unlock()
+}
+
+// Audio written with no client connected is dropped at once, unpaced, rather
+// than queued for a track nobody receives.
+func TestAudioIsDroppedWhileNoClientIsConnected(t *testing.T) {
+	out := newTestOutput(t)
+	out.conn.mu.Lock()
+	out.conn.connectInvoked = false
+	out.conn.mu.Unlock()
+
+	pcm := make([]byte, opus.FrameBytes(1)*queuedFrames*3)
+	started := time.Now()
+	written, err := out.WriteFrame(context.Background(), frames.NewOutputAudioRawFrame(pcm, 48000, 1))
+	if err != nil || written {
+		t.Fatalf("written = %v, %v; want the audio declined", written, err)
+	}
+	if elapsed := time.Since(started); elapsed >= opus.FrameDuration {
+		t.Errorf("declining the audio took %v: it was paced", elapsed)
+	}
+	if got := out.queued.Load(); got != 0 {
+		t.Errorf("%d frames queued, want none", got)
+	}
+}
+
+// Audio written once the bot is leaving is dropped at once as well.
+func TestAudioIsDroppedWhileClosing(t *testing.T) {
+	out := newTestOutput(t)
+	out.closing.Store(true)
+
+	written, err := out.WriteFrame(context.Background(),
+		frames.NewOutputAudioRawFrame(make([]byte, opus.FrameBytes(1)), 48000, 1))
+	if err != nil || written {
+		t.Fatalf("written = %v, %v; want the audio declined", written, err)
 	}
 }

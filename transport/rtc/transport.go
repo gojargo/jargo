@@ -949,6 +949,11 @@ func (out *outputTransport) nextChunk(
 // would instead keep the queue empty and starve the sender. Audio that does not
 // fill a whole frame is held until the next call.
 func (out *outputTransport) writeAudioFrame(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
+	// With no client to hear it, or the bot leaving, the audio is dropped at
+	// once rather than paced into a track nobody receives.
+	if !out.client.canSend() {
+		return false, nil
+	}
 	pcm := f.AudioData().Audio
 
 	out.mu.Lock()
