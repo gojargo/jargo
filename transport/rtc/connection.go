@@ -200,6 +200,9 @@ type Connection struct {
 	connectingTimer    *time.Timer
 	dataChannelTimer   *time.Timer
 
+	// liveTracks are the client's tracks that started and have not ended.
+	liveTracks map[*webrtc.TrackRemote]struct{}
+
 	dc                 *webrtc.DataChannel
 	dataChannelEnabled bool
 	outgoing           [][]byte
@@ -209,6 +212,7 @@ type Connection struct {
 	onNew          []func()
 	onConnecting   []func()
 	onTrackStarted []func(*webrtc.TrackRemote)
+	onTrackEnded   []func(*webrtc.TrackRemote)
 	onConnected    []func()
 	onDisconnected []func()
 	onClosed       []func()
@@ -428,6 +432,8 @@ func (c *Connection) initializeLocked() error {
 		close(c.replaced)
 	}
 	c.stopTracksLocked()
+	c.endTracksLocked()
+	c.liveTracks = map[*webrtc.TrackRemote]struct{}{}
 	c.remoteVideo = map[*webrtc.RTPReceiver]*webrtc.TrackRemote{}
 	c.remoteVideoReady = make(chan struct{})
 	c.replaced = make(chan struct{})
@@ -467,6 +473,7 @@ func (c *Connection) setupListeners(pc *webrtc.PeerConnection, gen int) {
 		if gen != c.gen {
 			return
 		}
+		c.liveTracks[tr] = struct{}{}
 		started := append([]func(*webrtc.TrackRemote){}, c.onTrackStarted...)
 		c.events.run(func() {
 			for _, h := range started {
@@ -1239,6 +1246,46 @@ func (c *Connection) OnTrackStarted(h func(*webrtc.TrackRemote)) {
 	c.onTrackStarted = append(c.onTrackStarted, h)
 }
 
+// OnTrackEnded registers a handler for a track the client sends ending: its
+// reading stopped, or the peer connection closed or restarted.
+func (c *Connection) OnTrackEnded(h func(*webrtc.TrackRemote)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.onTrackEnded = append(c.onTrackEnded, h)
+}
+
+// trackEnded runs the OnTrackEnded handlers for a track of the client that
+// has ended, once.
+func (c *Connection) trackEnded(tr *webrtc.TrackRemote) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.endTrackLocked(tr)
+}
+
+// endTrackLocked raises the track-ended handlers for tr if it is live. c.mu
+// must be held.
+func (c *Connection) endTrackLocked(tr *webrtc.TrackRemote) {
+	if _, ok := c.liveTracks[tr]; !ok {
+		return
+	}
+	delete(c.liveTracks, tr)
+	slog.Debug("rtc: track ended", "kind", tr.Kind().String())
+	ended := append([]func(*webrtc.TrackRemote){}, c.onTrackEnded...)
+	c.events.run(func() {
+		for _, h := range ended {
+			h(tr)
+		}
+	})
+}
+
+// endTracksLocked ends every live track, as closing the peer connection
+// stops every receiver. c.mu must be held.
+func (c *Connection) endTracksLocked() {
+	for tr := range c.liveTracks {
+		c.endTrackLocked(tr)
+	}
+}
+
 // OnConnected registers a handler for the peer connection being established,
 // raised once the pipeline has connected (see Connect).
 func (c *Connection) OnConnected(h func()) {
@@ -1444,6 +1491,7 @@ func (c *Connection) Close() error {
 		c.renegotiationTimer = nil
 	}
 	c.stopTracksLocked()
+	c.endTracksLocked()
 	c.outgoing = nil
 	c.pendingApp = nil
 	c.mu.Unlock()

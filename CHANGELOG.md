@@ -337,6 +337,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `rtc.Connection.OnTrackEnded` registers a handler for a track the client
+  sends ending: its reading stopped, or the peer connection closed or
+  restarted. It is the counterpart of `OnTrackStarted`.
 - `rtc.Transport.CaptureParticipantAudio` starts reading the client's
   microphone if it is not read already. The WebRTC transport now reads the
   client's audio only with audio input enabled, instead of decoding every

@@ -547,6 +547,7 @@ func (in *inputTransport) readAudio(
 		// that is how the session survives the client restarting its peer
 		// connection.
 		slog.Warn("rtc: audio track stopped, waiting for a new one", "err", err)
+		in.conn.trackEnded(track)
 		track, err = in.conn.nextRemoteAudioTrack(ctx, track)
 		if err != nil {
 			return nil, nil, true

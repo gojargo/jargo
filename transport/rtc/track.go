@@ -266,6 +266,7 @@ func (t *Track) read() {
 				continue
 			}
 			slog.Debug("rtc: video track ended", "err", err)
+			t.conn.trackEnded(remote)
 			return
 		}
 		if !t.isReceiving() {
