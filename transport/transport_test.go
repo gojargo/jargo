@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -390,7 +391,11 @@ func newFakeOutput(p transport.Params) *fakeOutput {
 	return o
 }
 
-func (o *fakeOutput) WriteAudio(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
+func (o *fakeOutput) WriteFrame(ctx context.Context, fr frames.Frame) (bool, error) {
+	f, ok := fr.(frames.OutputAudioFrame)
+	if !ok {
+		return false, nil
+	}
 	pcm := f.AudioData().Audio
 	cp := make([]byte, len(pcm))
 	copy(cp, pcm)
@@ -552,7 +557,11 @@ func newFlagOutput(p transport.Params) *flagOutput {
 	return o
 }
 
-func (o *flagOutput) WriteAudio(_ context.Context, f frames.OutputAudioFrame) (bool, error) {
+func (o *flagOutput) WriteFrame(_ context.Context, fr frames.Frame) (bool, error) {
+	f, ok := fr.(frames.OutputAudioFrame)
+	if !ok {
+		return false, nil
+	}
 	o.flags <- frames.Interruptible(f)
 	return true, nil
 }
@@ -617,7 +626,10 @@ func newPacedOutput(p transport.Params) *pacedOutput {
 	return o
 }
 
-func (o *pacedOutput) WriteAudio(ctx context.Context, _ frames.OutputAudioFrame) (bool, error) {
+func (o *pacedOutput) WriteFrame(ctx context.Context, f frames.Frame) (bool, error) {
+	if _, ok := f.(frames.OutputAudioFrame); !ok {
+		return false, nil
+	}
 	_ = tasks.Sleep(ctx, 3*time.Millisecond) // stand in for real-time pacing
 	o.writes.Add(1)
 	return true, nil
@@ -1006,7 +1018,10 @@ func newBlockingOutput(p transport.Params) *blockingOutput {
 	return o
 }
 
-func (o *blockingOutput) WriteAudio(ctx context.Context, _ frames.OutputAudioFrame) (bool, error) {
+func (o *blockingOutput) WriteFrame(ctx context.Context, f frames.Frame) (bool, error) {
+	if _, ok := f.(frames.OutputAudioFrame); !ok {
+		return false, nil
+	}
 	o.writes.Add(1)
 	select {
 	case o.entered <- struct{}{}:
@@ -1195,7 +1210,10 @@ func (o *readyOutput) StartWriting(context.Context) error {
 	return nil
 }
 
-func (o *readyOutput) WriteAudio(context.Context, frames.OutputAudioFrame) (bool, error) {
+func (o *readyOutput) WriteFrame(_ context.Context, f frames.Frame) (bool, error) {
+	if _, ok := f.(frames.OutputAudioFrame); !ok {
+		return false, nil
+	}
 	o.record("WriteAudio")
 	return true, nil
 }
@@ -1275,7 +1293,11 @@ func (o *multiDestOutput) RegisterAudioDestination(_ context.Context, destinatio
 	return nil
 }
 
-func (o *multiDestOutput) WriteAudio(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
+func (o *multiDestOutput) WriteFrame(ctx context.Context, fr frames.Frame) (bool, error) {
+	f, ok := fr.(frames.OutputAudioFrame)
+	if !ok {
+		return false, nil
+	}
 	pcm := f.AudioData().Audio
 	cp := make([]byte, len(pcm))
 	copy(cp, pcm)
@@ -1420,7 +1442,11 @@ func newMixerBargeInOutput(p transport.Params) *mixerBargeInOutput {
 	return o
 }
 
-func (o *mixerBargeInOutput) WriteAudio(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
+func (o *mixerBargeInOutput) WriteFrame(ctx context.Context, fr frames.Frame) (bool, error) {
+	f, ok := fr.(frames.OutputAudioFrame)
+	if !ok {
+		return false, nil
+	}
 	o.hold.Do(func() {
 		select {
 		case o.entered <- struct{}{}:
@@ -1763,37 +1789,36 @@ func TestEndWorkerFrameEndsTask(t *testing.T) {
 //nolint:gochecknoglobals // sentinel error
 var errClosedForTest = errors.New("connection closed")
 
-// failingMessageOutput is an output whose message sending always fails, the way
-// a closed connection does.
-type failingMessageOutput struct {
+// failingWriteOutput is an output whose write of a UserStartedSpeakingFrame
+// always fails.
+type failingWriteOutput struct {
 	*transport.BaseOutput
 }
 
-func newFailingMessageOutput(params transport.Params) *failingMessageOutput {
-	o := &failingMessageOutput{}
+func newFailingWriteOutput(params transport.Params) *failingWriteOutput {
+	o := &failingWriteOutput{}
 	o.BaseOutput = transport.NewBaseOutput("FailingOutput", params, o)
 	return o
 }
 
-func (o *failingMessageOutput) SendMessage(context.Context, frames.OutputTransportMessage) error {
-	return errClosedForTest
-}
-
-func (o *failingMessageOutput) WriteAudio(context.Context, frames.OutputAudioFrame) (bool, error) {
+func (o *failingWriteOutput) WriteFrame(_ context.Context, f frames.Frame) (bool, error) {
+	if _, ok := f.(*frames.UserStartedSpeakingFrame); ok {
+		return false, errClosedForTest
+	}
 	return true, nil
 }
 
-// A message that cannot be sent must not become an error frame. Anything that
-// reports errors to the client would turn that into another message to send,
-// and with the connection down the pipeline would feed itself errors without
-// end.
-func TestBaseOutputDoesNotEscalateSendFailures(t *testing.T) {
+// A frame the transport fails to write right away is reported as an error of
+// the frame's processing. A transport that would carry the report on the same
+// failed connection catches its own send failures instead (see the WebSocket
+// and LiveKit outputs), so the pipeline does not feed itself errors.
+func TestBaseOutputReportsAFailedImmediateWrite(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		params := transport.DefaultParams()
 		params.AudioOutSampleRate = 48000
 
 		errs := make(chan string, 8)
-		o := newFailingMessageOutput(params)
+		o := newFailingWriteOutput(params)
 		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
 			ReachedUpstreamFilter: pipeline.AnyFrame,
 		})
@@ -1808,15 +1833,18 @@ func TestBaseOutputDoesNotEscalateSendFailures(t *testing.T) {
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-		task.QueueFrame(frames.NewOutputTransportMessageUrgentFrame("hello"))
+		task.QueueFrame(frames.NewUserStartedSpeakingFrame())
 		time.Sleep(200 * time.Millisecond)
 		task.StopWhenDone()
 		<-runDone
 
 		select {
 		case got := <-errs:
-			t.Fatalf("a failed send produced an error frame (%q); it would feed itself", got)
+			if !strings.Contains(got, "Error processing frame") {
+				t.Errorf("error = %q, want it reported as an error processing the frame", got)
+			}
 		default:
+			t.Fatal("the failed write was not reported")
 		}
 	})
 }
@@ -1872,7 +1900,10 @@ func newDecliningOutput(p transport.Params) *decliningOutput {
 	return o
 }
 
-func (o *decliningOutput) WriteAudio(context.Context, frames.OutputAudioFrame) (bool, error) {
+func (o *decliningOutput) WriteFrame(_ context.Context, f frames.Frame) (bool, error) {
+	if _, ok := f.(frames.OutputAudioFrame); !ok {
+		return false, nil
+	}
 	o.asked.Add(1)
 	return false, nil
 }
@@ -2059,7 +2090,10 @@ func newWedgedOutput(p transport.Params, delay time.Duration) *wedgedOutput {
 	return o
 }
 
-func (o *wedgedOutput) WriteAudio(ctx context.Context, _ frames.OutputAudioFrame) (bool, error) {
+func (o *wedgedOutput) WriteFrame(ctx context.Context, f frames.Frame) (bool, error) {
+	if _, ok := f.(frames.OutputAudioFrame); !ok {
+		return false, nil
+	}
 	o.writes.Add(1)
 	if o.delay > 0 {
 		if err := tasks.Sleep(ctx, o.delay); err != nil {

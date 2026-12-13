@@ -17,12 +17,6 @@ import (
 	"github.com/gojargo/jargo/processor"
 )
 
-// errNativeDTMFUnimplemented is returned by a transport that reports native DTMF
-// support without providing it.
-//
-//nolint:gochecknoglobals // sentinel error
-var errNativeDTMFUnimplemented = errors.New("transport: native DTMF reported as supported but not implemented")
-
 const (
 	// botVADStop is how long a speech stream has to stay silent before the
 	// bot counts as having stopped speaking. It applies only to a speech stream,
@@ -80,13 +74,16 @@ type BaseOutput struct {
 
 	sendersMu sync.RWMutex
 	senders   map[string]*mediaSender
+	// senderOrder is the destinations of senders, the default one first.
+	senderOrder []string
 }
 
 // NewBaseOutput builds a BaseOutput. self is the embedding transport, used to
-// dispatch WriteAudio and to process frames.
+// write frames and to process them.
 func NewBaseOutput(name string, params Params, self OutputDriver) *BaseOutput {
 	bo := &BaseOutput{params: params, self: self, filter: params.AudioOutFilter, senders: map[string]*mediaSender{}}
 	bo.Base = processor.New(name, self)
+	warnDeprecatedHooks(self)
 	return bo
 }
 
@@ -118,38 +115,69 @@ func (bo *BaseOutput) ChunkSize() int { return bo.chunkSize }
 // Params returns the transport parameters.
 func (bo *BaseOutput) Params() Params { return bo.params }
 
-// WriteAudio is the default no-op; a concrete transport overrides it. A base
-// with no transport under it sends nothing, so it reports the audio as unsent.
-func (bo *BaseOutput) WriteAudio(context.Context, frames.OutputAudioFrame) (bool, error) {
+// WriteFrame is the default for a base with no transport under it: it writes
+// nothing, so it reports every frame as unwritten.
+func (bo *BaseOutput) WriteFrame(context.Context, frames.Frame) (bool, error) {
 	return false, nil
-}
-
-// SendMessage is the default no-op; a concrete transport overrides it.
-func (bo *BaseOutput) SendMessage(context.Context, frames.OutputTransportMessage) error {
-	return nil
 }
 
 // SupportsNativeDTMF reports whether the transport signals a keypress itself.
 // The default is false, so the keys are sounded as audio instead. A transport
-// whose protocol carries keypresses overrides this and WriteDTMFNative, which
-// keeps the keys out of the audio a recording would capture.
+// whose protocol carries keypresses overrides this and writes the DTMF frames
+// it is given in WriteFrame, which keeps the keys out of the audio a recording
+// would capture.
 func (bo *BaseOutput) SupportsNativeDTMF() bool { return false }
 
-// WriteDTMFNative signals the keys over the transport's own protocol. A
-// transport that answers true to SupportsNativeDTMF overrides this; the default
-// says it did not, which is what makes claiming support without implementing it
-// an error rather than silence.
-func (bo *BaseOutput) WriteDTMFNative(context.Context, frames.DTMFOutput) error {
-	return errNativeDTMFUnimplemented
+// writeFrameOrOverride writes f through WriteFrame, or through the deprecated
+// per-kind hook the transport still implements for it.
+func (bo *BaseOutput) writeFrameOrOverride(ctx context.Context, f frames.Frame) (bool, error) {
+	audio, isAudio := f.(frames.OutputAudioFrame)
+	image, isVideo := f.(*frames.OutputImageRawFrame)
+	message, isMessage := f.(frames.OutputTransportMessage)
+	if isAudio {
+		if w, ok := bo.self.(AudioFrameWriter); ok {
+			return w.WriteAudio(ctx, audio)
+		}
+	}
+	if isVideo {
+		if w, ok := bo.self.(VideoFrameWriter); ok {
+			return w.WriteVideoFrame(ctx, image)
+		}
+	}
+	if isMessage {
+		if w, ok := bo.self.(MessageSender); ok {
+			return true, w.SendMessage(ctx, message)
+		}
+	}
+	if !isAudio && !isVideo && !isMessage {
+		if w, ok := bo.self.(TransportFrameWriter); ok {
+			return true, w.WriteTransportFrame(ctx, f)
+		}
+	}
+	return bo.self.WriteFrame(ctx, f)
 }
 
-// WriteDTMF sends the keys the frame carries, natively when the transport can
-// and as audio when it cannot.
-func (bo *BaseOutput) WriteDTMF(ctx context.Context, f frames.DTMFOutput) error {
+// handleDTMFFrame sends the keys a DTMF frame carries, natively when the
+// transport can and as audio when it cannot.
+func (bo *BaseOutput) handleDTMFFrame(ctx context.Context, f frames.DTMFOutput) error {
 	if bo.self.SupportsNativeDTMF() {
-		return bo.self.WriteDTMFNative(ctx, f)
+		return bo.writeDTMFNative(ctx, f)
 	}
 	return bo.writeDTMFAudio(ctx, f)
+}
+
+// writeDTMFNative hands the DTMF frame to the transport's WriteFrame, warning
+// when the transport claims native DTMF but does not write it.
+func (bo *BaseOutput) writeDTMFNative(ctx context.Context, f frames.DTMFOutput) error {
+	written, err := bo.self.WriteFrame(ctx, f)
+	if err != nil {
+		return err
+	}
+	if !written {
+		slog.Warn("transport supports native DTMF, but WriteFrame didn't write the frame",
+			"processor", bo.Name(), "frame", f.Name())
+	}
+	return nil
 }
 
 // writeDTMFAudio sounds each key in turn as a tone and writes it like any other
@@ -161,15 +189,12 @@ func (bo *BaseOutput) writeDTMFAudio(ctx context.Context, f frames.DTMFOutput) e
 			return err
 		}
 		audio := frames.NewOutputAudioRawFrame(pcm, bo.sampleRate, 1)
-		if _, err := bo.self.WriteAudio(ctx, audio); err != nil {
+		if _, err := bo.writeFrameOrOverride(ctx, audio); err != nil {
 			return err
 		}
 	}
 	return nil
 }
-
-// WriteTransportFrame is the default no-op; a concrete transport overrides it.
-func (bo *BaseOutput) WriteTransportFrame(context.Context, frames.Frame) error { return nil }
 
 // SendAudio queues an audio frame into the output, as if it had come down the
 // pipeline. It may be called from any goroutine.
@@ -209,13 +234,6 @@ func (bo *BaseOutput) RegisterAudioDestination(context.Context, string) error { 
 // RegisterVideoDestination is the default no-op; a concrete transport overrides
 // it to open the outgoing video stream a destination names.
 func (bo *BaseOutput) RegisterVideoDestination(context.Context, string) error { return nil }
-
-// WriteVideoFrame is the default no-op; a concrete transport that sends video
-// overrides it. A base with no transport under it sends nothing, so it reports
-// the image as unsent.
-func (bo *BaseOutput) WriteVideoFrame(context.Context, *frames.OutputImageRawFrame) (bool, error) {
-	return false, nil
-}
 
 // Setup resolves the rate the transport writes at. A rate configured on the
 // transport wins; otherwise it takes the pipeline's output rate, which it knows
@@ -268,6 +286,9 @@ func (bo *BaseOutput) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 	if err := bo.Base.ProcessFrame(ctx, f, dir); err != nil {
 		return err
 	}
+	_, isSystem := f.(frames.SystemFrame)
+	_, isOutput := f.(frames.OutputFrame)
+	_, isInput := f.(frames.InputFrame)
 	switch fr := f.(type) {
 	case *frames.StartFrame:
 		return bo.handleStart(ctx, f, dir)
@@ -279,45 +300,46 @@ func (bo *BaseOutput) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 		if err := bo.PushFrame(ctx, f, dir); err != nil {
 			return err
 		}
-		// The barge-in cuts the stream the frame names. Another destination is
-		// carrying something else (background audio, say), and cutting that too
-		// would silence what the interruption was never about.
-		if s := bo.senderFor(f); s != nil {
-			s.handleInterruption(ctx)
-		}
-		return nil
-	case *frames.OutputDTMFUrgentFrame:
-		// Urgent, so the keys go out ahead of the audio already queued, for a
-		// keypress answering a prompt that is still playing.
-		if err := bo.WriteDTMF(ctx, fr); err != nil {
+		return bo.handleFrame(ctx, f)
+	}
+	switch {
+	case isOutput && isSystem:
+		// Written from either direction, so a processor after the transport can
+		// reach it by pushing one upstream. It goes no further.
+		return bo.handleFrame(ctx, f)
+	case isInput:
+		return bo.PushFrame(ctx, f, dir)
+	case dir == processor.Upstream:
+		if err := bo.PushFrame(ctx, f, dir); err != nil {
 			return err
 		}
-		return nil
-	case *frames.OutputTransportMessageUrgentFrame:
-		// Urgent, so it goes out at once, ahead of whatever is queued, and is
-		// not forwarded on.
-		bo.sendTransportMessage(ctx, fr)
-		return nil
-	case frames.SystemFrame:
-		// A system frame outranks the queue and is forwarded as it arrives.
-		return bo.PushFrame(ctx, f, dir)
-	default:
-		if dir != processor.Downstream {
-			return bo.PushFrame(ctx, f, dir)
+		return bo.handleUpstreamFrame(ctx, f)
+	case isSystem:
+		if err := bo.PushFrame(ctx, f, dir); err != nil {
+			return err
 		}
+		return bo.handleFrame(ctx, f)
+	default:
 		return bo.handleFrame(ctx, f)
 	}
 }
 
-// handleFrame routes one downstream frame to the sender for the destination it
-// names. Audio is buffered and chunked, a mixer control reaches that stream's
-// mixer, a frame carrying a presentation timestamp waits on the clock, and
-// anything else is queued behind the audio already there so it is forwarded in
-// step with playback rather than as it arrives.
+// handleFrame routes a frame to the sender for the destination it names. An
+// interruption cuts that stream, a system frame is written right away, audio is
+// buffered and chunked, a frame carrying a presentation timestamp waits on the
+// clock, and anything else is queued behind the audio already there, so it is
+// written and forwarded in step with playback rather than as it arrives.
 func (bo *BaseOutput) handleFrame(ctx context.Context, f frames.Frame) error {
 	s := bo.senderFor(f)
 	if s == nil {
 		return nil
+	}
+	if _, ok := f.(*frames.InterruptionFrame); ok {
+		s.handleInterruption(ctx)
+		return nil
+	}
+	if _, ok := f.(frames.SystemFrame); ok {
+		return s.handleImmediateFrame(ctx, f)
 	}
 	switch fr := f.(type) {
 	case frames.OutputAudioFrame:
@@ -328,10 +350,6 @@ func (bo *BaseOutput) handleFrame(ctx context.Context, f frames.Frame) error {
 			// It goes on, to be written into the conversation by the assistant
 			// aggregator.
 			s.handleSyncFrame(ctx, f)
-		}
-	case frames.MixerControlFrame:
-		if s.mixer != nil {
-			_ = s.mixer.ProcessFrame(ctx, fr)
 		}
 	case *frames.TTSStoppedFrame:
 		return s.handleTTSStopped(ctx, fr)
@@ -345,14 +363,33 @@ func (bo *BaseOutput) handleFrame(ctx context.Context, f frames.Frame) error {
 	return nil
 }
 
+// handleUpstreamFrame writes a frame that came from downstream right away.
+// Output frames from upstream go on unwritten unless they are system frames
+// (those were written already), as do the audio control frames, which only
+// mean something in order with the audio going downstream.
+func (bo *BaseOutput) handleUpstreamFrame(ctx context.Context, f frames.Frame) error {
+	if _, ok := f.(frames.OutputFrame); ok {
+		return nil
+	}
+	switch f.(type) {
+	case frames.MixerControlFrame, frames.FilterControlFrame, *frames.VolumeFrame, *frames.VolumeGainFrame:
+		return nil
+	}
+	if s := bo.senderFor(f); s != nil {
+		return s.handleImmediateFrame(ctx, f)
+	}
+	return nil
+}
+
 // Cleanup stops the senders, the output filter and the processor.
 //
 // The senders are torn down on the session's loop, as one step among its
 // tasks: the pipeline cleans up from a goroutine of its own, and the frame
 // that ended the session may still be stopping the same tasks.
 func (bo *BaseOutput) Cleanup(ctx context.Context) error {
+	var senderErr error
 	bo.EventLoop().Run(func() {
-		bo.eachSender(func(s *mediaSender) { s.cleanup(ctx) })
+		bo.eachSender(func(s *mediaSender) { senderErr = errors.Join(senderErr, s.cleanup(ctx)) })
 		// Paired with the start in Setup, and made even when the filter
 		// failed, to release whatever its Start acquired before failing. The
 		// audio tasks have finished by now, so no Filter call can race with
@@ -366,7 +403,7 @@ func (bo *BaseOutput) Cleanup(ctx context.Context) error {
 	// no in-flight resample touches a freed native resampler.
 	err := bo.Base.Cleanup(ctx)
 	bo.eachSender(func(s *mediaSender) { s.closeResampler() })
-	return err
+	return errors.Join(senderErr, err)
 }
 
 // senderFor returns the sender serving the destination f names. A frame for a
@@ -387,16 +424,21 @@ func (bo *BaseOutput) senderFor(f frames.Frame) *mediaSender {
 	return s
 }
 
+// allSenders returns every sender, the default one first and the others in the
+// order their destinations were registered.
+func (bo *BaseOutput) allSenders() []*mediaSender {
+	bo.sendersMu.RLock()
+	defer bo.sendersMu.RUnlock()
+	senders := make([]*mediaSender, 0, len(bo.senderOrder))
+	for _, d := range bo.senderOrder {
+		senders = append(senders, bo.senders[d])
+	}
+	return senders
+}
+
 // eachSender runs fn over every sender.
 func (bo *BaseOutput) eachSender(fn func(*mediaSender)) {
-	bo.sendersMu.RLock()
-	senders := make([]*mediaSender, 0, len(bo.senders))
-	for _, s := range bo.senders {
-		senders = append(senders, s)
-	}
-	bo.sendersMu.RUnlock()
-
-	for _, s := range senders {
+	for _, s := range bo.allSenders() {
 		fn(s)
 	}
 }
@@ -457,7 +499,11 @@ func (bo *BaseOutput) handleStart(ctx context.Context, f frames.Frame, dir proce
 // order and nothing the transport sends as it ends races the pipeline's
 // teardown.
 func (bo *BaseOutput) handleEnd(ctx context.Context, f *frames.EndFrame, dir processor.Direction) error {
-	bo.eachSender(func(s *mediaSender) { s.stop(ctx, f) })
+	for _, s := range bo.allSenders() {
+		if err := s.stop(ctx, f); err != nil {
+			return err
+		}
+	}
 	if err := bo.self.StopWriting(ctx, f); err != nil {
 		return err
 	}
@@ -467,7 +513,11 @@ func (bo *BaseOutput) handleEnd(ctx context.Context, f *frames.EndFrame, dir pro
 // handleCancel cancels the senders, lets the transport end its media path, and
 // only then pushes the CancelFrame on.
 func (bo *BaseOutput) handleCancel(ctx context.Context, f *frames.CancelFrame, dir processor.Direction) error {
-	bo.eachSender(func(s *mediaSender) { s.cancel(ctx) })
+	for _, s := range bo.allSenders() {
+		if err := s.cancel(ctx); err != nil {
+			return err
+		}
+	}
 	if err := bo.self.CancelWriting(ctx, f); err != nil {
 		return err
 	}
@@ -524,38 +574,15 @@ func (bo *BaseOutput) setTransportReady(ctx context.Context) error {
 	for _, d := range destinations {
 		bo.senders[d] = newMediaSender(bo, d)
 	}
-	senders := make([]*mediaSender, 0, len(bo.senders))
-	for _, s := range bo.senders {
-		senders = append(senders, s)
-	}
+	bo.senderOrder = destinations
 	bo.sendersMu.Unlock()
 
-	for _, s := range senders {
-		s.start(ctx)
+	for _, s := range bo.allSenders() {
+		if err := s.start(ctx); err != nil {
+			return err
+		}
 	}
 	return nil
-}
-
-// sendTransportMessage hands a message frame to the concrete transport, which
-// encodes it. It serves both message frames: the ordered one, which reaches here
-// in step with the surrounding audio, and the urgent one, which is a system
-// frame and so arrives ahead of anything queued.
-//
-// The frame travels rather than an encoded payload, so a transport whose wire
-// format is supplied as a serializer can hand the frame to it. That is also
-// where a message the wire does not carry is dropped: the RTVI protocol a
-// browser client speaks means nothing on a telephony provider's media stream,
-// and only the serializer knows which of the two it is writing to.
-//
-// A failure is logged, not returned. A returned error becomes an ErrorFrame, and
-// anything that reports errors to the client turns that into another message to
-// send: if the connection is what failed, sending the report fails too and the
-// pipeline feeds itself errors until it runs out of memory. A connection that
-// cannot carry a message cannot carry the complaint about it either.
-func (bo *BaseOutput) sendTransportMessage(ctx context.Context, f frames.OutputTransportMessage) {
-	if err := bo.self.SendMessage(ctx, f); err != nil && !canceled(ctx) {
-		slog.Error("send transport message", "processor", bo.Name(), "err", err)
-	}
 }
 
 // outputAudio extracts the PCM, sample rate and channel count from a bot audio

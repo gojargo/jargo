@@ -136,7 +136,7 @@ func (s *mediaSender) cancelClockTask(ctx context.Context) {
 	s.clockFrame = nil
 }
 
-// clockTaskHandler pushes each frame of the clock queue downstream once the
+// clockTaskHandler writes each frame of the clock queue and pushes it downstream once the
 // clock reaches its timestamp. A frame whose timestamp has already passed goes
 // at once. An EndFrame ends the task, once everything due before it has gone.
 func (s *mediaSender) clockTaskHandler(ctx context.Context) {
@@ -156,6 +156,7 @@ func (s *mediaSender) clockTaskHandler(ctx context.Context) {
 				return
 			}
 		}
+		s.writeQueued(ctx, it.frame)
 		_ = s.out.PushFrame(ctx, it.frame, processor.Downstream)
 		s.clockFrame = nil
 	}

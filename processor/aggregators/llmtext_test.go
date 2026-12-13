@@ -435,17 +435,17 @@ func newMessageOutput() *messageOutput {
 	return o
 }
 
-func (o *messageOutput) WriteAudio(context.Context, frames.OutputAudioFrame) (bool, error) {
-	return true, nil
-}
-
-func (o *messageOutput) SendMessage(_ context.Context, f frames.OutputTransportMessage) error {
-	if m, ok := f.TransportMessage().(rtvi.Message); ok {
+func (o *messageOutput) WriteFrame(_ context.Context, f frames.Frame) (bool, error) {
+	msg, ok := f.(frames.OutputTransportMessage)
+	if !ok {
+		return true, nil
+	}
+	if m, ok := msg.TransportMessage().(rtvi.Message); ok {
 		o.mu.Lock()
 		o.sent = append(o.sent, m)
 		o.mu.Unlock()
 	}
-	return nil
+	return true, nil
 }
 
 func (o *messageOutput) botOutput() []string {

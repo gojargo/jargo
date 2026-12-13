@@ -216,8 +216,5 @@ func (s *mediaSender) drawImage(ctx context.Context, image *frames.OutputImageRa
 			frame.SetTransportDestination(s.destination)
 		}
 	}
-	if _, err := s.out.self.WriteVideoFrame(ctx, frame); err != nil && !canceled(ctx) {
-		slog.Error("write video to transport",
-			"processor", s.out.Name(), "destination", s.destination, "err", err)
-	}
+	s.writeQueued(ctx, frame)
 }

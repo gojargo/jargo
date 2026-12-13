@@ -28,8 +28,8 @@ func TestInt16ToPCMRoundTrip(t *testing.T) {
 func TestFillDrainsThenPads(t *testing.T) {
 	out := newOutput(nil, transport.DefaultParams())
 	chunk := frames.NewOutputAudioRawFrame(int16ToPCM([]int16{100, -200}), 24000, 1)
-	if _, err := out.WriteAudio(context.Background(), chunk); err != nil {
-		t.Fatalf("WriteAudio: %v", err)
+	if _, err := out.WriteFrame(context.Background(), chunk); err != nil {
+		t.Fatalf("WriteFrame: %v", err)
 	}
 
 	got := make([]int16, 4) // ask for more than is queued
@@ -65,8 +65,8 @@ func TestWriteAudioCapsBacklog(t *testing.T) {
 	out := newOutput(nil, transport.DefaultParams())
 	capacity := maxBufferBytes(0)
 	chunk := frames.NewOutputAudioRawFrame(make([]byte, capacity+4096), 24000, 1)
-	if _, err := out.WriteAudio(context.Background(), chunk); err != nil {
-		t.Fatalf("WriteAudio: %v", err)
+	if _, err := out.WriteFrame(context.Background(), chunk); err != nil {
+		t.Fatalf("WriteFrame: %v", err)
 	}
 	if len(out.buf) > capacity {
 		t.Fatalf("buffer len = %d, want <= %d", len(out.buf), capacity)

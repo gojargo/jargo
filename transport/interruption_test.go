@@ -45,7 +45,11 @@ func newGatedOutput(p transport.Params) *gatedOutput {
 	return o
 }
 
-func (o *gatedOutput) WriteAudio(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
+func (o *gatedOutput) WriteFrame(ctx context.Context, fr frames.Frame) (bool, error) {
+	f, ok := fr.(frames.OutputAudioFrame)
+	if !ok {
+		return false, nil
+	}
 	select {
 	case o.entered <- struct{}{}:
 	default:

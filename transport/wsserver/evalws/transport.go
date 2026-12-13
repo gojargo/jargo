@@ -139,11 +139,19 @@ func (out *OutputTransport) ProcessFrame(ctx context.Context, f frames.Frame, di
 		return err
 	}
 	if _, ok := f.(frames.OutputImageFrame); ok {
-		if _, err := out.WriteFrame(ctx, f); err != nil {
-			return err
-		}
+		out.SendFrame(ctx, f)
 	}
 	return nil
+}
+
+// WriteFrame leaves the output images to ProcessFrame, which sends them
+// whether or not the bot enabled video output; every other frame is written
+// as the WebSocket output writes it.
+func (out *OutputTransport) WriteFrame(ctx context.Context, f frames.Frame) (bool, error) {
+	if _, ok := f.(*frames.OutputImageRawFrame); ok {
+		return false, nil
+	}
+	return out.OutputTransport.WriteFrame(ctx, f)
 }
 
 // Transport is the eval transport over a WebSocket the bot accepted itself.

@@ -801,6 +801,56 @@ func TestAControlFrameThatFailsToSendIsLogged(t *testing.T) {
 	}
 }
 
+// failingMessageSerializer fails on every transport message.
+type failingMessageSerializer struct {
+	*testSerializer
+}
+
+func (s failingMessageSerializer) Serialize(f frames.Frame) (wsserver.Message, error) {
+	if _, ok := f.(frames.OutputTransportMessage); ok {
+		return wsserver.Message{}, errSerialize
+	}
+	return s.testSerializer.Serialize(f)
+}
+
+// TestAMessageThatFailsToSendIsNotAnError checks a message the transport could
+// not send is logged and not reported as an error. Anything that reports errors
+// to the client would turn the report into another message to send, and with
+// the connection failing the pipeline would feed itself errors without end.
+func TestAMessageThatFailsToSendIsNotAnError(t *testing.T) {
+	logs := capturedLogs(t)
+	errs := make(chan string, 8)
+	c := dialTuned(t, failingMessageSerializer{&testSerializer{}}, params(), func(cfg *pipeline.WorkerConfig) {
+		cfg.ReachedUpstreamFilter = pipeline.AnyFrame
+	})
+	defer c.shutdown(t)
+	event.On(&c.task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
+		if fr, ok := f.(*frames.ErrorFrame); ok {
+			select {
+			case errs <- fr.Error:
+			default:
+			}
+		}
+	})
+
+	c.ready(t)
+	c.task.QueueFrame(frames.NewOutputTransportMessageUrgentFrame(map[string]any{"hello": "world"}))
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(logs(), "exception sending data") {
+		if time.Now().After(deadline) {
+			t.Fatalf("logged %q, want the failed send", logs())
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case got := <-errs:
+		t.Fatalf("a failed send produced an error frame (%q); it would feed itself", got)
+	default:
+	}
+}
+
 // TestEndFrameReachesSerializer checks the serializer sees the end of the
 // pipeline, which is its cue to hang the call up. The assertion is on what the
 // serializer produced rather than what arrived on the socket, because the

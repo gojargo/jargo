@@ -260,7 +260,7 @@ func (out *outputTransport) openStream() error {
 // for the device to take what it queued.
 const drainPoll = 2 * time.Millisecond
 
-// WriteAudio queues one chunk of S16 PCM for playback and waits until the device
+// writeAudioFrame queues one chunk of S16 PCM for playback and waits until the device
 // has taken all but the last chunk of it, so audio is written at the rate it
 // plays rather than the rate it is produced. Without that wait a whole turn is
 // queued at once, and a barge-in can only drop what the device has not already
@@ -270,7 +270,7 @@ const drainPoll = 2 * time.Millisecond
 // wait is on the backlog draining instead of on a write returning, polled with
 // the rest of the session running in between. It ends early if the stream
 // closes or the pipeline stops, so a stop is never held up.
-func (out *outputTransport) WriteAudio(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
+func (out *outputTransport) writeAudioFrame(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
 	pcm := f.AudioData().Audio
 
 	out.mu.Lock()
@@ -299,9 +299,12 @@ func (out *outputTransport) WriteAudio(ctx context.Context, f frames.OutputAudio
 	}
 }
 
-// SendMessage is a no-op: the local transport has no client data channel.
-func (out *outputTransport) SendMessage(context.Context, frames.OutputTransportMessage) error {
-	return nil
+// WriteFrame plays audio on the output device; the device takes nothing else.
+func (out *outputTransport) WriteFrame(ctx context.Context, f frames.Frame) (bool, error) {
+	if af, ok := f.(frames.OutputAudioFrame); ok {
+		return out.writeAudioFrame(ctx, af)
+	}
+	return false, nil
 }
 
 // fill supplies the next samples to PulseAudio, draining the queued PCM and

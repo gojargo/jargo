@@ -532,15 +532,19 @@ func (out *OutputTransport) Cleanup(ctx context.Context) error {
 	return err
 }
 
-// SendMessage sends a transport message over the connection.
-func (out *OutputTransport) SendMessage(ctx context.Context, f frames.OutputTransportMessage) error {
-	_, err := out.WriteFrame(ctx, f)
-	return err
+// WriteFrame writes a frame to the connection through the serializer. Audio is
+// paced as if played by an audio device; any other frame is handed to the
+// serializer as it arrives.
+func (out *OutputTransport) WriteFrame(ctx context.Context, f frames.Frame) (bool, error) {
+	if af, ok := f.(frames.OutputAudioFrame); ok {
+		return out.writeAudioFrame(ctx, af)
+	}
+	return out.SendFrame(ctx, f)
 }
 
-// WriteAudio writes an audio frame to the connection, with a WAV header when
-// the transport adds one, and waits for it to play.
-func (out *OutputTransport) WriteAudio(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
+// writeAudioFrame writes an audio frame to the connection, with a WAV header
+// when the transport adds one, and waits for it to play.
+func (out *OutputTransport) writeAudioFrame(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
 	if out.session.IsClosing() || !out.session.IsConnected() {
 		return false, nil
 	}
@@ -552,7 +556,7 @@ func (out *OutputTransport) WriteAudio(ctx context.Context, f frames.OutputAudio
 			audio.PCMToWAV(frame.Audio, frame.SampleRate, frame.NumChannels), frame.SampleRate, frame.NumChannels)
 	}
 
-	if ok, err := out.WriteFrame(ctx, frame); !ok || err != nil {
+	if ok, err := out.SendFrame(ctx, frame); !ok || err != nil {
 		return false, err
 	}
 
@@ -561,10 +565,10 @@ func (out *OutputTransport) WriteAudio(ctx context.Context, f frames.OutputAudio
 	return true, nil
 }
 
-// WriteFrame serializes a frame and sends it. It reports whether the transport
+// SendFrame serializes a frame and sends it. It reports whether the transport
 // took the frame: a serializer that emits no payload has still taken it, see
 // wsserver.Serializer.
-func (out *OutputTransport) WriteFrame(ctx context.Context, f frames.Frame) (bool, error) {
+func (out *OutputTransport) SendFrame(ctx context.Context, f frames.Frame) (bool, error) {
 	if out.session.IsClosing() || !out.session.IsConnected() {
 		return false, nil
 	}

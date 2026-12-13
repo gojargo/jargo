@@ -97,7 +97,7 @@ func TestOutputPressesKeysNatively(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := out.WriteDTMFNative(t.Context(), press); err != nil {
+	if _, err := out.WriteFrame(t.Context(), press); err != nil {
 		t.Errorf("an invalid key = %v, want it refused quietly", err)
 	}
 }

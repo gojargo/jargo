@@ -619,7 +619,11 @@ func newTestOutput(enabled bool) *testOutput {
 	return o
 }
 
-func (o *testOutput) WriteAudio(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
+func (o *testOutput) WriteFrame(ctx context.Context, fr frames.Frame) (bool, error) {
+	f, ok := fr.(frames.OutputAudioFrame)
+	if !ok {
+		return false, nil
+	}
 	o.mu.Lock()
 	gate, index := o.gate, o.n
 	o.n++

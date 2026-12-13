@@ -273,7 +273,11 @@ func newVideoOutput(p transport.Params) *videoOutput {
 	return o
 }
 
-func (o *videoOutput) WriteVideoFrame(ctx context.Context, f *frames.OutputImageRawFrame) (bool, error) {
+func (o *videoOutput) WriteFrame(ctx context.Context, fr frames.Frame) (bool, error) {
+	f, ok := fr.(*frames.OutputImageRawFrame)
+	if !ok {
+		return false, nil
+	}
 	select {
 	case o.videos <- f:
 		return true, nil

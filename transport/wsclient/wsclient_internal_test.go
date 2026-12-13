@@ -148,7 +148,7 @@ func TestEveryFrameIsPacedWhenPayloadsAreCoalesced(t *testing.T) {
 	frame := frames.NewOutputAudioRawFrame(make([]byte, 320), 16000, 1)
 	start := time.Now()
 	for i := range 9 {
-		written, err := out.WriteAudio(t.Context(), frame)
+		written, err := out.WriteFrame(t.Context(), frame)
 		if err != nil || !written {
 			t.Fatalf("frame %d written = %v, %v; want true", i, written, err)
 		}

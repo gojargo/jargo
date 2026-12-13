@@ -115,7 +115,7 @@ func newMediaSender(out *BaseOutput, destination string) *mediaSender {
 }
 
 // start brings the sender up: its tasks, and the mixer blended into its audio.
-func (s *mediaSender) start(ctx context.Context) {
+func (s *mediaSender) start(ctx context.Context) error {
 	s.bufMu.Lock()
 	s.clearAudioBuffer()
 	s.bufMu.Unlock()
@@ -125,8 +125,11 @@ func (s *mediaSender) start(ctx context.Context) {
 	s.createAudioTask(ctx)
 
 	if s.mixer != nil {
-		_ = s.mixer.Start(ctx, s.sampleRate)
+		if err := s.mixer.Start(ctx, s.sampleRate); err != nil {
+			return fmt.Errorf("start the audio mixer: %w", err)
+		}
 	}
+	return nil
 }
 
 // stop ends the sender for a graceful end: the audio task and the clock task
@@ -137,7 +140,7 @@ func (s *mediaSender) start(ctx context.Context) {
 //
 // A bot still holding the floor is not reported as stopping: the session is
 // ending, not the bot's turn, and nothing downstream is left to act on it.
-func (s *mediaSender) stop(ctx context.Context, f *frames.EndFrame) {
+func (s *mediaSender) stop(ctx context.Context, f *frames.EndFrame) error {
 	// Let the tasks process their queues until they reach the EndFrame.
 	s.clockQueue.put(endPTS, f)
 	if s.audioQueue != nil {
@@ -152,29 +155,35 @@ func (s *mediaSender) stop(ctx context.Context, f *frames.EndFrame) {
 	s.forgetBotSpeaking()
 
 	if s.mixer != nil {
-		_ = s.mixer.Stop(ctx)
+		if err := s.mixer.Stop(ctx); err != nil {
+			return fmt.Errorf("stop the audio mixer: %w", err)
+		}
 	}
 
 	// The video task can go now.
 	s.cancelVideoTask(ctx)
+	return nil
 }
 
 // cancel ends the sender at once, for a CancelFrame: whatever is still queued
 // is dropped.
-func (s *mediaSender) cancel(ctx context.Context) {
-	s.cleanup(ctx)
+func (s *mediaSender) cancel(ctx context.Context) error {
+	return s.cleanup(ctx)
 }
 
 // cleanup cancels the sender's tasks and stops its mixer, so it generates
 // nothing more. Since everything is being canceled, the order does not matter.
-func (s *mediaSender) cleanup(ctx context.Context) {
+func (s *mediaSender) cleanup(ctx context.Context) error {
 	s.forgetBotSpeaking()
 	s.cancelAudioTask(ctx)
 	s.cancelClockTask(ctx)
 	s.cancelVideoTask(ctx)
 	if s.mixer != nil {
-		_ = s.mixer.Stop(ctx)
+		if err := s.mixer.Stop(ctx); err != nil {
+			return fmt.Errorf("stop the audio mixer: %w", err)
+		}
 	}
+	return nil
 }
 
 // forgetBotSpeaking clears the bot-speaking state without reporting it, for a
@@ -286,8 +295,16 @@ func (s *mediaSender) handleSyncFrame(ctx context.Context, f frames.Frame) {
 	s.audioQueue.push(f)
 }
 
+// handleImmediateFrame writes a frame to the transport right away: a system
+// frame, or a frame that came from downstream. A failed write is returned, for
+// the output to report.
+func (s *mediaSender) handleImmediateFrame(ctx context.Context, f frames.Frame) error {
+	_, err := s.writeFrame(ctx, f)
+	return err
+}
+
 // handleTimedFrame queues a frame carrying a presentation timestamp on the
-// clock, to be pushed downstream when the clock reaches it.
+// clock, to be written and pushed downstream when the clock reaches it.
 func (s *mediaSender) handleTimedFrame(pts int64, f frames.Frame) {
 	s.clockQueue.put(time.Duration(pts), f)
 }
@@ -535,7 +552,7 @@ func (s *mediaSender) botCurrentlySpeaking(ctx context.Context) {
 	s.botMu.Unlock()
 
 	if due {
-		_ = s.out.BroadcastFrame(ctx, func() frames.Frame { return frames.NewBotSpeakingFrame() })
+		s.writeAndBroadcast(ctx, func() frames.Frame { return frames.NewBotSpeakingFrame() })
 	}
 }
 
@@ -550,9 +567,8 @@ func (s *mediaSender) botStartedSpeaking(ctx context.Context) {
 	s.botSpeaking = true
 	s.botMu.Unlock()
 
-	_ = s.out.BroadcastFrame(ctx, func() frames.Frame {
-		return s.address(frames.NewBotStartedSpeakingFrame())
-	})
+	slog.DebugContext(ctx, "bot started speaking", "processor", s.out.Name(), "destination", s.destination)
+	s.writeAndBroadcast(ctx, func() frames.Frame { return frames.NewBotStartedSpeakingFrame() })
 }
 
 // botStoppedSpeaking broadcasts that the bot gave up the floor. Whatever is left
@@ -575,18 +591,31 @@ func (s *mediaSender) botStoppedSpeaking(ctx context.Context) {
 	s.bufMu.Unlock()
 	s.resetResampler()
 
-	_ = s.out.BroadcastFrame(ctx, func() frames.Frame {
-		return s.address(frames.NewBotStoppedSpeakingFrame())
-	})
+	slog.DebugContext(ctx, "bot stopped speaking", "processor", s.out.Name(), "destination", s.destination)
+	s.writeAndBroadcast(ctx, func() frames.Frame { return frames.NewBotStoppedSpeakingFrame() })
 }
 
-// ttsStopped ends the bot's turn on a TTSStoppedFrame, but only when TTS audio
-// actually arrived for that turn.
-func (s *mediaSender) ttsStopped(ctx context.Context) {
+// writeAndBroadcast writes one of the bot speaking frames to the transport,
+// then sends it both ways, each copy addressed to this sender's destination.
+func (s *mediaSender) writeAndBroadcast(ctx context.Context, build func() frames.Frame) {
+	down, up := s.address(build()), s.address(build())
+	down.Base().SetBroadcastSiblingID(up.ID())
+	up.Base().SetBroadcastSiblingID(down.ID())
+
+	s.writeQueued(ctx, down)
+	_ = s.out.PushFrame(ctx, down, processor.Downstream)
+	_ = s.out.PushFrame(ctx, up, processor.Upstream)
+}
+
+// ttsStopped writes a TTSStoppedFrame taken from the queue and ends the bot's
+// turn on it, but only when TTS audio actually arrived for that turn.
+func (s *mediaSender) ttsStopped(ctx context.Context, f *frames.TTSStoppedFrame) {
+	s.writeQueued(ctx, f)
 	s.botMu.Lock()
 	received := s.ttsAudioReceived
 	s.botMu.Unlock()
 	if received {
+		slog.DebugContext(ctx, "bot stopped speaking based on TTSStoppedFrame", "processor", s.out.Name())
 		s.botStoppedSpeaking(ctx)
 	}
 }
@@ -767,11 +796,11 @@ func (s *mediaSender) sendEndSilence(ctx context.Context) {
 		make([]byte, s.sampleRate*sampleWidth*secs), s.sampleRate, 1)
 	silence.SetTransportDestination(s.destination)
 
-	s.writeAudio(ctx, silence)
+	s.writeQueued(ctx, silence)
 }
 
-// writeAudio hands one chunk to the transport, bounded, and reports whether the
-// transport took it.
+// writeFrame hands one frame to the transport, bounded, and reports whether the
+// transport wrote it, and the error it failed with.
 //
 // A peer that stops reading blocks the write on socket buffers that never drain.
 // Nothing about that is an error the transport can report, so the only signal
@@ -781,28 +810,53 @@ func (s *mediaSender) sendEndSilence(ctx context.Context) {
 // inside the transport, since it is forwarded only once the stop returns.
 //
 // Reporting the timeout costs the transport its usability, and a write is
-// skipped while it is unusable, so a peer is written off once however much audio
-// is still queued behind it rather than once per chunk.
-func (s *mediaSender) writeAudio(ctx context.Context, af frames.OutputAudioFrame) bool {
+// skipped while it is unusable, so a peer is written off once however much is
+// still queued behind it rather than once per frame.
+func (s *mediaSender) writeFrame(ctx context.Context, f frames.Frame) (bool, error) {
 	if !s.out.Usable() {
-		return false
+		return false, nil
 	}
-	timeout := s.out.params.AudioOutWrite()
+	timeout := s.out.params.EffectiveWriteTimeout()
 	writeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	sent, err := s.out.self.WriteAudio(writeCtx, af)
+	written, err := s.routeWrite(writeCtx, f)
 	if errors.Is(writeCtx.Err(), context.DeadlineExceeded) && !canceled(ctx) {
 		s.out.PushError(ctx, fmt.Sprintf(
-			"timed out after %s writing audio to the transport, the peer has stopped reading",
-			timeout), writeCtx.Err(), processor.ForceTreatAsPermanent())
-		return false
+			"%s timed out after %s writing %s to the transport; the peer has stopped reading",
+			s.out.Name(), timeout, f.Name()), writeCtx.Err(), processor.ForceTreatAsPermanent())
+		return false, nil
 	}
-	if err != nil && !canceled(ctx) {
-		slog.Error("write audio to transport",
-			"processor", s.out.Name(), "destination", s.destination, "err", err)
+	if err != nil {
+		if canceled(ctx) {
+			return false, nil
+		}
+		return false, err
 	}
-	return sent && err == nil
+	return written, nil
+}
+
+// writeQueued writes a frame one of the sender's tasks took over, logging a
+// write that failed: there is no caller to report it to.
+func (s *mediaSender) writeQueued(ctx context.Context, f frames.Frame) bool {
+	written, err := s.writeFrame(ctx, f)
+	if err != nil {
+		slog.Error("error writing frame to transport", "processor", s.out.Name(),
+			"destination", s.destination, "frame", f.Name(), "err", err)
+	}
+	return written
+}
+
+// routeWrite writes a frame: the DTMF frames through the DTMF handling, every
+// other frame through the transport's WriteFrame.
+func (s *mediaSender) routeWrite(ctx context.Context, f frames.Frame) (bool, error) {
+	if d, ok := f.(frames.DTMFOutput); ok {
+		if w, ok := s.out.self.(DTMFWriter); ok {
+			return true, w.WriteDTMF(ctx, d)
+		}
+		return true, s.out.handleDTMFFrame(ctx, d)
+	}
+	return s.out.writeFrameOrOverride(ctx, f)
 }
 
 // setVolume applies a volume frame taken from the queue: a VolumeFrame sets the
@@ -816,10 +870,10 @@ func (s *mediaSender) setVolume(f frames.Frame) {
 	}
 }
 
-// handleQueuedFrame plays one queued frame: it applies the frame's own effect,
-// writes whatever audio it carries to the transport, and forwards it downstream.
-// A frame whose audio the transport did not send is not forwarded, so nothing
-// downstream treats it as having been heard.
+// handleQueuedFrame plays one queued frame: it applies the frame's own effect
+// or writes it to the transport, and forwards it downstream. Audio the
+// transport did not write is not forwarded, so nothing downstream treats it as
+// having been heard.
 //
 // It reports whether the task that called it should carry on. Cancellation ends
 // it: the task is being torn down by a stop, so the frame it was holding will
@@ -833,44 +887,13 @@ func (s *mediaSender) handleQueuedFrame(ctx context.Context, f frames.Frame) boo
 		return true
 	}
 
+	s.handleFrame(ctx, f)
+
 	pushDownstream := true
-
-	switch af := f.(type) {
-	case frames.OutputAudioFrame:
-		s.handleBotSpeech(ctx, f)
-
-		// The mixer has already been blended in where this frame was taken
-		// from the queue, so what the frame carries is what goes out, destination and all.
-		//
-		// Audio the transport had nowhere to put is no more heard than audio a
-		// failed write dropped, so neither is forwarded.
-		pushDownstream = s.writeAudio(ctx, af)
-	case *frames.OutputTransportMessageFrame:
-		// The ordered message: it waited behind the audio around it, so it
-		// reaches the client in step with what the client is hearing.
-		s.out.sendTransportMessage(ctx, af)
-	case *frames.TTSStoppedFrame:
-		s.ttsStopped(ctx)
-	case frames.FilterControlFrame:
-		s.handleFilterControl(ctx, af)
-	case *frames.VolumeFrame, *frames.VolumeGainFrame:
-		s.setVolume(f)
-	case frames.OutputImageFrame, *frames.SpriteFrame:
-		// An image synced with the audio, shown once the audio ahead of it
-		// has been sent.
-		s.showQueuedImage(f)
-	case *frames.OutputDTMFFrame:
-		// The keys waited behind the audio around them, so they land where the
-		// caller meant them rather than over what was still being said.
-		if err := s.out.WriteDTMF(ctx, af); err != nil && !canceled(ctx) {
-			slog.Error("write dtmf to transport",
-				"processor", s.out.Name(), "destination", s.destination, "err", err)
-		}
-	default:
-		// A frame that carries no audio has waited behind the audio it belongs
-		// to (a word-aligned text frame, say). Give the concrete transport a
-		// chance to act on it now that that audio has played.
-		s.writeTransportFrame(ctx, f)
+	if _, ok := f.(frames.OutputAudioFrame); ok {
+		// The mixer has already been blended in where this frame was taken from
+		// the queue, so what the frame carries is what goes out.
+		pushDownstream = s.writeQueued(ctx, f)
 	}
 
 	// Whichever of those calls the cancellation landed in, and whether or not it
@@ -885,27 +908,36 @@ func (s *mediaSender) handleQueuedFrame(ctx context.Context, f frames.Frame) boo
 	return true
 }
 
-// handleFilterControl applies a filter control frame taken from the queue. It
-// waited behind the audio queued ahead of it, so a setting takes effect from
-// the audio after it. With no filter here it is the concrete transport's, like
-// any other frame.
-func (s *mediaSender) handleFilterControl(ctx context.Context, f frames.FilterControlFrame) {
-	if s.filter == nil {
-		s.writeTransportFrame(ctx, f)
-		return
-	}
-	if err := s.filter.ProcessFrame(ctx, f); err != nil && !canceled(ctx) {
-		slog.Error("audio output filter control",
-			"processor", s.out.Name(), "frame", f.Name(), "err", err)
-	}
-}
-
-// writeTransportFrame gives the concrete transport a frame that carries no
-// audio, once the audio queued ahead of it has played.
-func (s *mediaSender) writeTransportFrame(ctx context.Context, f frames.Frame) {
-	if err := s.out.self.WriteTransportFrame(ctx, f); err != nil && !canceled(ctx) {
-		slog.Error("write transport frame",
-			"processor", s.out.Name(), "frame", f.Name(), "err", err)
+// handleFrame applies a frame taken from the queue once the audio ahead of it
+// has been sent: audio updates the bot speaking state, an image is shown, the
+// audio control frames take effect, and any other frame is written to the
+// transport.
+func (s *mediaSender) handleFrame(ctx context.Context, f frames.Frame) {
+	switch fr := f.(type) {
+	case frames.OutputAudioFrame:
+		s.handleBotSpeech(ctx, f)
+	case frames.OutputImageFrame, *frames.SpriteFrame:
+		s.showQueuedImage(f)
+	case *frames.TTSStoppedFrame:
+		s.ttsStopped(ctx, fr)
+	case frames.FilterControlFrame:
+		if s.filter != nil {
+			if err := s.filter.ProcessFrame(ctx, fr); err != nil && !canceled(ctx) {
+				slog.Error("audio output filter control",
+					"processor", s.out.Name(), "frame", f.Name(), "err", err)
+			}
+		}
+	case frames.MixerControlFrame:
+		if s.mixer != nil {
+			if err := s.mixer.ProcessFrame(ctx, fr); err != nil && !canceled(ctx) {
+				slog.Error("audio output mixer control",
+					"processor", s.out.Name(), "frame", f.Name(), "err", err)
+			}
+		}
+	case *frames.VolumeFrame, *frames.VolumeGainFrame:
+		s.setVolume(f)
+	default:
+		s.writeQueued(ctx, f)
 	}
 }
 

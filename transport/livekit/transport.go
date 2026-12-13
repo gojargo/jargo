@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"sync"
@@ -649,26 +650,44 @@ func (out *outputTransport) Cleanup(ctx context.Context) error {
 	return err
 }
 
-// SendMessage publishes an application message to the room. The payload is
+// WriteFrame writes the frames the room carries: audio on the bot's track,
+// transport messages as data packets, and DTMF as SIP telephone events. It
+// reports any other frame as not written.
+func (out *outputTransport) WriteFrame(ctx context.Context, f frames.Frame) (bool, error) {
+	switch fr := f.(type) {
+	case frames.OutputAudioFrame:
+		return out.writeAudioFrame(ctx, fr)
+	case frames.OutputTransportMessage:
+		return true, out.sendMessage(ctx, fr)
+	case frames.DTMFOutput:
+		out.writeDTMF(ctx, fr)
+		return true, nil
+	}
+	return false, nil
+}
+
+// sendMessage publishes an application message to the room. The payload is
 // encoded here rather than by the base, because what a wire carries is the
 // transport's own business: a message that is already text is published as it
 // is, and anything else is marshaled to JSON.
-func (out *outputTransport) SendMessage(_ context.Context, f frames.OutputTransportMessage) error {
+func (out *outputTransport) sendMessage(_ context.Context, f frames.OutputTransportMessage) error {
 	data, err := encodeMessage(f.TransportMessage())
 	if err != nil {
 		return err
 	}
 	// Publishing waits off the loop.
-	tasks.Await(func() { err = out.conn.SendMessage(data) })
-	return err
+	tasks.Await(func() { out.conn.SendMessage(data) })
+	return nil
 }
 
 // SupportsNativeDTMF reports that LiveKit carries keypresses itself, as SIP
 // telephone events.
 func (out *outputTransport) SupportsNativeDTMF() bool { return true }
 
-// WriteDTMFNative presses each key in order on the room's SIP legs.
-func (out *outputTransport) WriteDTMFNative(_ context.Context, f frames.DTMFOutput) error {
+// writeDTMF presses each key in order on the room's SIP legs. LiveKit sends a
+// single tone per call, so each key is published in turn; a failure is
+// reported as an error and the remaining keys are not sent.
+func (out *outputTransport) writeDTMF(ctx context.Context, f frames.DTMFOutput) {
 	var err error
 	// Publishing waits off the loop.
 	tasks.Await(func() {
@@ -678,7 +697,9 @@ func (out *outputTransport) WriteDTMFNative(_ context.Context, f frames.DTMFOutp
 			}
 		}
 	})
-	return err
+	if err != nil {
+		out.PushError(ctx, fmt.Sprintf("Error sending DTMF: %v", err), err)
+	}
 }
 
 // encodeMessage encodes an application message for the room.
@@ -689,13 +710,13 @@ func encodeMessage(message any) ([]byte, error) {
 	return json.Marshal(message)
 }
 
-// WriteAudio encodes PCM at the output sample rate into 20 ms Opus frames and
+// writeAudioFrame encodes PCM at the output sample rate into 20 ms Opus frames and
 // sends them, paced to
 // wall-clock time. LiveKit's sample track packetizes and sends a frame the
 // instant it is called, so writing a whole utterance back-to-back floods the
 // client's jitter buffer; we pace explicitly, exactly as the Pion transport
 // does. Audio that does not fill a whole frame is held until the next call.
-func (out *outputTransport) WriteAudio(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
+func (out *outputTransport) writeAudioFrame(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
 	pcm := f.AudioData().Audio
 	ch := channels(out.Params().AudioOutChannels)
 	if out.enc == nil {

@@ -540,9 +540,9 @@ func TestVideoClockPacesAt30FramesPerSecond(t *testing.T) {
 
 func TestWriteVideoFrameNeedsAnOutputTrack(t *testing.T) {
 	v := newVideoInput(t, videoParams())
-	ok, err := v.tr.out.WriteVideoFrame(context.Background(), frames.NewOutputImageRawFrame(nil, 1, 1, "RGB"))
+	ok, err := v.tr.out.WriteFrame(context.Background(), frames.NewOutputImageRawFrame(nil, 1, 1, "RGB"))
 	if ok || err != nil {
-		t.Fatalf("WriteVideoFrame = %t, %v with no client", ok, err)
+		t.Fatalf("WriteFrame = %t, %v with no client", ok, err)
 	}
 }
 

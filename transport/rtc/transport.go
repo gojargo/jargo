@@ -660,20 +660,35 @@ func (out *outputTransport) disconnect(context.Context) {
 	})
 }
 
-// WriteVideoFrame queues an image on the outgoing video track, already sized to
+// WriteFrame writes the frames the WebRTC connection carries: audio and video
+// on their tracks, and transport messages over the data channel. It reports
+// any other frame as not written.
+func (out *outputTransport) WriteFrame(ctx context.Context, f frames.Frame) (bool, error) {
+	switch fr := f.(type) {
+	case frames.OutputAudioFrame:
+		return out.writeAudioFrame(ctx, fr)
+	case frames.OutputImageFrame:
+		return out.writeVideoFrame(fr.OutputImage()), nil
+	case frames.OutputTransportMessage:
+		return true, out.sendMessage(ctx, fr)
+	}
+	return false, nil
+}
+
+// writeVideoFrame queues an image on the outgoing video track, already sized to
 // the video output size by the base. It reports false when there is nowhere to
 // send it: the client is not connected, the bot is leaving, or the transport
 // sends no video.
-func (out *outputTransport) WriteVideoFrame(_ context.Context, f *frames.OutputImageRawFrame) (bool, error) {
-	return out.client.writeVideoFrame(f), nil
+func (out *outputTransport) writeVideoFrame(f *frames.OutputImageRawFrame) bool {
+	return out.client.writeVideoFrame(f)
 }
 
-// SendMessage sends an application message over the data channel. The payload is
+// sendMessage sends an application message over the data channel. The payload is
 // encoded here rather than by the base, because what a wire carries is the
 // transport's own business: this one speaks JSON to a browser client, which
 // parses every message it receives, so every message is marshaled, a string
 // included.
-func (out *outputTransport) SendMessage(_ context.Context, f frames.OutputTransportMessage) error {
+func (out *outputTransport) sendMessage(_ context.Context, f frames.OutputTransportMessage) error {
 	data, err := encodeMessage(f.TransportMessage())
 	if err != nil {
 		return err
@@ -879,12 +894,12 @@ func (out *outputTransport) nextChunk(
 	}
 }
 
-// WriteAudio hands PCM to the sender a frame at a time. It waits, off the loop,
+// writeAudioFrame hands PCM to the sender a frame at a time. It waits, off the loop,
 // only when the sender is already as far ahead as the queue allows, which is
 // what paces the pipeline to real time; waiting on each frame individually
 // would instead keep the queue empty and starve the sender. Audio that does not
 // fill a whole frame is held until the next call.
-func (out *outputTransport) WriteAudio(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
+func (out *outputTransport) writeAudioFrame(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
 	pcm := f.AudioData().Audio
 
 	out.mu.Lock()

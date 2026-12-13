@@ -125,6 +125,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Gemini Live no longer takes a lock around opening, closing and reopening its
   session.
 
+- **Breaking:** an output transport writes every frame through one hook,
+  `WriteFrame(ctx, frame) (bool, error)`, which reports whether it wrote the
+  frame. `transport.OutputDriver` loses `WriteAudio`, `WriteVideoFrame`,
+  `WriteTransportFrame`, `SendMessage`, `WriteDTMF` and `WriteDTMFNative`, and
+  `BaseOutput` no longer has them: a transport switches on the frame's type in
+  `WriteFrame`. `SupportsNativeDTMF` stays; a native DTMF frame `WriteFrame`
+  does not write is logged as a warning. A transport that still implements one
+  of the old hooks keeps receiving its frames through it, and is warned that
+  the hook is deprecated (see `transport.AudioFrameWriter` and the other
+  deprecated interfaces). The WebSocket transports' serializing write is
+  `SendFrame`.
+- **Breaking:** a frame the transport fails to write as it arrives (a system
+  frame, an urgent message, a frame from downstream) is reported as an error
+  of the frame's processing, not dropped. The WebSocket server logs a failed
+  send as a warning and counts the frame as written, and a frame it cannot
+  serialize as an error; LiveKit logs a failed data publish and sends nothing
+  while the bot is not in the room. Neither returns the failure, so a dropped
+  connection does not turn into error messages for it to carry.
+- The output writes every frame it handles to the transport when it takes
+  effect: system frames and frames from downstream right away (passing the
+  upstream ones on), `TTSStoppedFrame`, timed frames once due, and the bot
+  speaking frames, which are now addressed to the sender's destination like
+  the started and stopped ones. Input frames are passed on unwritten, and
+  output, mixer, filter and volume frames from downstream are passed on
+  without being written.
 - The mixer and filter control frames are uninterruptible: an interruption no
   longer drops one still queued.
 - **Breaking:** `tracing.Init` exports to the `Exporter` it is given and
@@ -188,6 +213,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A mixer control frame takes effect in order with the audio queued before it,
+  and is passed on, instead of reaching the mixer ahead of that audio.
+- A filter control frame on an output without a filter is no longer written to
+  the transport.
+- A failed LiveKit DTMF publish for a queued `OutputDTMFFrame` is reported as
+  an error, as it is for the urgent frame.
 - The `llm_setup` spans of Gemini Live and OpenAI Realtime wrap the setup
   work: they last as long as it, parent what it does, and the OpenAI one
   records a conversation that cannot be converted as an error. They opened
@@ -228,6 +259,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`transport.Params.WriteTimeout`** bounds every write to the transport
+  (10 s by default, `transport.DefaultWriteTimeout`), not just audio: a peer
+  that stops reading is written off whatever frame the write was carrying.
+  `AudioOutWriteTimeout` and `DefaultAudioOutWriteTimeout` are deprecated and
+  still honoured.
 - **`frames.InputFrame`** and **`frames.OutputFrame`** mark the frames that come
   in through an input transport and the frames an output transport writes out.
   Embed `frames.InputFrameMixin` or `frames.OutputFrameMixin` to declare one.
