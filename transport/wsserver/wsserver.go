@@ -18,7 +18,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -469,6 +471,25 @@ func (s *Session) signalDone() {
 	s.doneOnce.Do(func() { close(s.done) })
 }
 
+// logCloseError reports how closing the connection failed: at debug level a
+// peer already gone, which is the ordinary race on a hang-up, and as an error
+// anything else. A close that went through logs nothing.
+func logCloseError(err error) {
+	if err == nil {
+		return
+	}
+	if ce, ok := errors.AsType[websocket.CloseError](err); ok {
+		slog.Debug(fmt.Sprintf("wsserver: peer already disconnected while closing the websocket: %T (code=%d)",
+			ce, ce.Code))
+		return
+	}
+	if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
+		slog.Debug(fmt.Sprintf("wsserver: peer already disconnected while closing the websocket: %T (%v)", err, err))
+		return
+	}
+	slog.Error(fmt.Sprintf("wsserver: exception while closing the websocket: %T (%v)", err, err))
+}
+
 // Close sends the client a normal close, ends the receive task, takes the
 // socket down and signals Done. It is idempotent.
 //
@@ -492,7 +513,7 @@ func (s *Session) Close() {
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
-		_ = s.conn.Close(websocket.StatusNormalClosure, "")
+		logCloseError(s.conn.Close(websocket.StatusNormalClosure, ""))
 		s.endRead()
 		_ = s.conn.CloseNow()
 	}()

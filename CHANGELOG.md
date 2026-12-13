@@ -216,6 +216,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The WebSocket server logs how closing the connection failed: a peer already
+  gone at debug level, with the close code, and any other failure as an
+  error, with its type. A failed close was silent.
 - A LiveKit participant who publishes their microphone again no longer looks
   gone: the late unsubscribe of the replaced track is ignored, so
   `EventAudioTrackUnsubscribed` is not raised and the new track's audio keeps
