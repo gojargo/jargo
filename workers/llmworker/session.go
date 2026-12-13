@@ -101,9 +101,7 @@ func (s *BackendSession) Open(ctx context.Context) error {
 		waitCtx, cancel = context.WithTimeout(ctx, s.timeout)
 		defer cancel()
 	}
-	var first jobcontext.GroupEvent
-	var ok bool
-	tasks.Await(func() { first, ok = group.NextEvent(waitCtx) })
+	first, ok := group.NextEvent(waitCtx)
 
 	s.mu.Lock()
 	s.group = group
@@ -198,16 +196,12 @@ func (s *BackendSession) nextEvent(ctx context.Context, group *jobcontext.Group)
 	if first != nil {
 		return *first, true
 	}
-	var e jobcontext.GroupEvent
-	var ok bool
-	tasks.Await(func() { e, ok = group.NextEvent(ctx) })
-	return e, ok
+	return group.NextEvent(ctx)
 }
 
 // ended says how the stream ended, once the group has finished.
 func (s *BackendSession) ended(ctx context.Context, group *jobcontext.Group) error {
-	var err error
-	tasks.Await(func() { err = group.Wait(ctx) })
+	err := group.Wait(ctx)
 	if err == nil {
 		return io.EOF
 	}
@@ -245,9 +239,7 @@ func (s *BackendSession) Send(ctx context.Context, request string) (string, erro
 
 // ask runs one short job on the backend and returns its response.
 func (s *BackendSession) ask(ctx context.Context, req jobcontext.Request) (map[string]any, error) {
-	var job *jobcontext.Job
-	var err error
-	tasks.Await(func() { job, err = jobcontext.RunJob(ctx, s.requester, s.backendName, req, nil) })
+	job, err := jobcontext.RunJob(ctx, s.requester, s.backendName, req, nil)
 	if err != nil {
 		var response map[string]any
 		if job != nil {

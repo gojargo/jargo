@@ -24,6 +24,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `TaskManager` keeps it, and one run with no runner still builds a loop of its
   own. `workers.Base` gains `SetupTaskManager`, which settles the manager a
   worker with a `Run` of its own runs on.
+- A task waiting on a job group (`Group.Wait`, `Group.NextEvent`, and so
+  `RunJob` and a backend session's requests and stream) waits on its loop and
+  is woken by the task that answers the job, in the loop's next turn, rather
+  than as a wait on the network that is taken in only where an iteration ends.
+  A frontend delegating to its backend now hears the backend's answer before
+  anything the backend does after giving it, so the backend's work no longer
+  lost its finished frame when the delegation was slow to resume.
+
 - **Breaking:** `tracing.Init` exports to the `Exporter` it is given and
   nowhere else: a nil `Exporter` no longer builds an OTLP HTTP exporter, and
   the `Endpoint` and `Insecure` fields are gone. Build the exporter yourself
