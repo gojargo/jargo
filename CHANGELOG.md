@@ -128,6 +128,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `transport.DefaultParams` (and `wsserver.DefaultParams`) keep the default
   output chunking: audio is written 40 ms at a time, not 20 ms. Set
   `AudioOut10msChunks` to 2 for the former size.
+- **Breaking:** `rtc.NewConnection` uses no ICE servers by default, only host
+  candidates; it used Google's public STUN server. Pass
+  `rtc.WithICEServers` or the new `rtc.WithICEServerURLs` for a connection
+  across a NAT. The WhatsApp client keeps the public STUN server as its own
+  default, and `Connection.ICEServers` reports the servers in use.
 - **Breaking:** an input transport stops on an end and on a cancel through
   separate hooks, `StopReading(ctx, *frames.EndFrame)` and
   `CancelReading(ctx, *frames.CancelFrame)`, and an error from either is

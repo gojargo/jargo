@@ -327,12 +327,15 @@ type webhookCall struct {
 	} `json:"session"`
 }
 
-// iceServerOptions configures the ICE servers of a call's connection: the
-// connection's default public STUN server when servers is nil, and exactly
-// servers otherwise.
+// defaultICEServerURL is the public STUN server a call's connection uses when
+// the client is given no ICE servers.
+const defaultICEServerURL = "stun:stun.l.google.com:19302"
+
+// iceServerOptions configures the ICE servers of a call's connection: Google's
+// public STUN server when servers is nil, and exactly servers otherwise.
 func iceServerOptions(servers []webrtc.ICEServer) []rtc.Option {
 	if servers == nil {
-		return nil
+		return []rtc.Option{rtc.WithICEServerURLs(defaultICEServerURL)}
 	}
 	return []rtc.Option{rtc.WithICEServers(servers...)}
 }

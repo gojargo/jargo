@@ -62,3 +62,33 @@ func TestTheProcessorsKeepTheirDefaultNamesUnnamed(t *testing.T) {
 		t.Errorf("output name = %q, want PionOutput#n", got)
 	}
 }
+
+// A connection uses no ICE servers unless it is given some, by the servers or
+// by their URLs.
+func TestAConnectionUsesTheICEServersItIsGiven(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts []rtc.Option
+		want []string
+	}{
+		{"none", nil, nil},
+		{
+			"urls",
+			[]rtc.Option{rtc.WithICEServerURLs("stun:stun.example.com", "stun:stun2.example.com")},
+			[]string{"stun:stun.example.com", "stun:stun2.example.com"},
+		},
+	} {
+		conn, err := rtc.NewConnection(tc.opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, s := range conn.ICEServers() {
+			got = append(got, s.URLs...)
+		}
+		_ = conn.Close()
+		if strings.Join(got, " ") != strings.Join(tc.want, " ") {
+			t.Errorf("%s: ICE servers %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

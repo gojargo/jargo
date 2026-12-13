@@ -313,10 +313,27 @@ func terminateBody(callID string) []byte {
 // ICE servers keeps the connection's public STUN server, so a bot behind NAT
 // still offers reachable candidates, while an empty list asks for none.
 func TestNilICEServersKeepTheDefaultSTUNServer(t *testing.T) {
-	if opts := iceServerOptions(nil); len(opts) != 0 {
-		t.Errorf("nil ICE servers gave %d options, want none, so the default STUN server stays", len(opts))
-	}
-	if opts := iceServerOptions([]webrtc.ICEServer{}); len(opts) != 1 {
-		t.Errorf("an empty ICE server list gave %d options, want the one that clears the servers", len(opts))
+	for _, tc := range []struct {
+		name    string
+		servers []webrtc.ICEServer
+		want    []webrtc.ICEServer
+	}{
+		{"nil", nil, []webrtc.ICEServer{{URLs: []string{defaultICEServerURL}}}},
+		{"empty", []webrtc.ICEServer{}, nil},
+		{
+			"given",
+			[]webrtc.ICEServer{{URLs: []string{"stun:stun2.example.com"}}},
+			[]webrtc.ICEServer{{URLs: []string{"stun:stun2.example.com"}}},
+		},
+	} {
+		conn, err := rtc.NewConnection(iceServerOptions(tc.servers)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := conn.ICEServers()
+		_ = conn.Close()
+		if len(got) != len(tc.want) || (len(got) > 0 && got[0].URLs[0] != tc.want[0].URLs[0]) {
+			t.Errorf("%s ICE servers: the connection uses %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -255,11 +256,22 @@ func (e *serialExecutor) run(fn func()) {
 // Option configures a Connection.
 type Option func(*Connection)
 
-// WithICEServers sets the ICE servers used for connectivity. Passing none (or
-// an empty list) disables STUN, leaving only host candidates (useful for
-// same-host connections and tests).
+// WithICEServers sets the STUN and TURN servers used for connectivity. With
+// none, the default, only host candidates are gathered (enough for same-host
+// connections and tests).
 func WithICEServers(servers ...webrtc.ICEServer) Option {
 	return func(c *Connection) { c.iceServers = servers }
+}
+
+// WithICEServerURLs sets the ICE servers by their URLs alone, one server for
+// each, as WithICEServers does.
+func WithICEServerURLs(urls ...string) Option {
+	return func(c *Connection) {
+		c.iceServers = nil
+		for _, url := range urls {
+			c.iceServers = append(c.iceServers, webrtc.ICEServer{URLs: []string{url}})
+		}
+	}
 }
 
 // WithVideoCodecs locates the native libraries video is decoded and encoded
@@ -274,12 +286,11 @@ func WithConnectionTimeout(d time.Duration) Option {
 	return func(c *Connection) { c.connectionTimeout = d }
 }
 
-// NewConnection creates a peer connection with an outgoing Opus audio track. By
-// default a public STUN server is configured so it works across NATs; override
-// with WithICEServers.
+// NewConnection creates a peer connection with an outgoing Opus audio track. It
+// uses no ICE servers unless WithICEServers names some: a connection across a
+// NAT needs a STUN server, and one through a firewall a TURN server.
 func NewConnection(opts ...Option) (*Connection, error) {
 	c := &Connection{
-		iceServers:        []webrtc.ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}}},
 		connectionTimeout: defaultConnectionTimeout,
 		name:              fmt.Sprintf("Connection#%d", connectionCount.Add(1)-1),
 		connected:         make(chan struct{}),
@@ -1291,6 +1302,11 @@ func (c *Connection) SendMessage(data []byte) error {
 // held.
 func (c *Connection) dataChannelOpenLocked() bool {
 	return c.dc != nil && c.dc.ReadyState() == webrtc.DataChannelStateOpen
+}
+
+// ICEServers returns the STUN and TURN servers the connection uses.
+func (c *Connection) ICEServers() []webrtc.ICEServer {
+	return slices.Clone(c.iceServers)
 }
 
 // SendAppMessage encodes message as JSON and sends it like SendMessage.
