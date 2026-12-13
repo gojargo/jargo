@@ -2,6 +2,7 @@ package rtc
 
 import (
 	"testing"
+	"time"
 
 	"github.com/pion/webrtc/v4"
 )
@@ -44,5 +45,54 @@ func TestDataChannelMessagesAreRoutedByTypeAndContent(t *testing.T) {
 		if got := queued == 1; got != tc.app {
 			t.Errorf("%s: delivered as an app message = %t, want %t", tc.message, got, tc.app)
 		}
+	}
+}
+
+// A lapse in connectivity, disconnected then connected again, is no change of
+// state: the connection stays connected, and neither a disconnection nor a
+// second connection is reported. A lapse that ends in failure is.
+func TestALapseInConnectivityIsNoChangeOfState(t *testing.T) {
+	conn, err := NewConnection()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	events := make(chan string, 8)
+	conn.OnConnected(func() { events <- "connected" })
+	conn.OnDisconnected(func() { events <- "disconnected" })
+	conn.OnFailed(func() { events <- "failed" })
+	conn.mu.Lock()
+	gen := conn.gen
+	conn.connectInvoked = true
+	conn.mu.Unlock()
+	next := func() string {
+		select {
+		case e := <-events:
+			return e
+		case <-time.After(100 * time.Millisecond):
+			return ""
+		}
+	}
+
+	conn.handleConnectionState(gen, webrtc.PeerConnectionStateConnected)
+	if e := next(); e != "connected" {
+		t.Fatalf("event %q, want connected", e)
+	}
+	conn.handleConnectionState(gen, webrtc.PeerConnectionStateDisconnected)
+	conn.mu.Lock()
+	connected := conn.isConnectedLocked()
+	conn.mu.Unlock()
+	if !connected {
+		t.Error("the connection reports itself disconnected during a lapse")
+	}
+	conn.handleConnectionState(gen, webrtc.PeerConnectionStateConnected)
+	if e := next(); e != "" {
+		t.Errorf("a lapse that resumed reported %q", e)
+	}
+
+	conn.handleConnectionState(gen, webrtc.PeerConnectionStateDisconnected)
+	conn.handleConnectionState(gen, webrtc.PeerConnectionStateFailed)
+	if e := next(); e != "failed" {
+		t.Errorf("a lapse that failed reported %q, want failed", e)
 	}
 }

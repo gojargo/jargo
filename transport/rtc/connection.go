@@ -195,6 +195,9 @@ type Connection struct {
 	// lastReceived is when the client's last keep-alive ping arrived.
 	lastReceived  time.Time
 	renegotiating bool
+	// lapsed is set while the peer connection is disconnected: its
+	// connectivity checks lapsed, and it may yet resume.
+	lapsed bool
 
 	renegotiationTimer *time.Timer
 	connectingTimer    *time.Timer
@@ -448,6 +451,7 @@ func (c *Connection) initializeLocked() error {
 	c.trackReady = make(chan struct{})
 	c.dc = nil
 	c.renegotiating = false
+	c.lapsed = false
 	c.lastReceived = time.Time{}
 	c.outgoing = nil
 	c.dataChannelEnabled = true
@@ -947,8 +951,9 @@ func (c *Connection) isConnectedLocked() bool {
 	}
 	if c.lastReceived.IsZero() {
 		// A client that never pings may not have created a data channel at all,
-		// so the peer connection's own state is all there is to go on.
-		return c.pc.ConnectionState() == webrtc.PeerConnectionStateConnected
+		// so the peer connection's own state is all there is to go on. A lapse
+		// in connectivity leaves it connected until it fails.
+		return c.pc.ConnectionState() == webrtc.PeerConnectionStateConnected || c.lapsed
 	}
 	return time.Since(c.lastReceived) < pingWindow
 }
@@ -968,6 +973,10 @@ func (c *Connection) handleConnectionState(gen int, s webrtc.PeerConnectionState
 	if s == webrtc.PeerConnectionStateConnected && c.dataChannelTimer == nil {
 		c.startDataChannelTimeoutLocked(gen)
 	}
+	if c.lapseLocked(s) {
+		c.mu.Unlock()
+		return
+	}
 	invoked := c.connectInvoked
 	c.mu.Unlock()
 
@@ -982,8 +991,6 @@ func (c *Connection) handleConnectionState(gen int, s webrtc.PeerConnectionState
 	switch s {
 	case webrtc.PeerConnectionStateConnected:
 		c.emit(c.connectedHandlers())
-	case webrtc.PeerConnectionStateDisconnected:
-		c.emit(c.disconnectedHandlers())
 	case webrtc.PeerConnectionStateFailed:
 		c.emit(c.failedHandlers())
 		slog.Warn("rtc: connection failed, closing peer connection")
@@ -997,6 +1004,26 @@ func (c *Connection) handleConnectionState(gen int, s webrtc.PeerConnectionState
 		c.emit(c.handlers(&c.onConnecting))
 	default:
 	}
+}
+
+// lapseLocked tracks a lapse in connectivity, and reports whether state s is
+// part of one. A peer connection whose connectivity checks lapse goes
+// disconnected, then connected again if they resume or failed if they do not.
+// The connection treats the lapse as no change of state: only failing, or the
+// client closing or restarting, ends the connection. c.mu must be held.
+func (c *Connection) lapseLocked(s webrtc.PeerConnectionState) bool {
+	switch {
+	case s == webrtc.PeerConnectionStateDisconnected:
+		c.lapsed = true
+		slog.Debug("rtc: connectivity lapsed, waiting for it to resume or fail")
+		return true
+	case s == webrtc.PeerConnectionStateConnected && c.lapsed:
+		c.lapsed = false
+		slog.Debug("rtc: connectivity resumed")
+		return true
+	}
+	c.lapsed = false
+	return false
 }
 
 // monitorConnectingStateLocked closes the peer connection if it stays in the
@@ -1310,8 +1337,10 @@ func (c *Connection) OnConnected(h func()) {
 	c.onConnected = append(c.onConnected, h)
 }
 
-// OnDisconnected registers a handler for the peer connection being lost. The
-// session may still recover, through ICE or a restart.
+// OnDisconnected registers a handler for the client restarting its peer
+// connection: the old one is closed, and the session carries on over a new
+// one. A lapse in connectivity that the peer connection recovers from is not
+// reported.
 func (c *Connection) OnDisconnected(h func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

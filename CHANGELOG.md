@@ -125,6 +125,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Gemini Live no longer takes a lock around opening, closing and reopening its
   session.
 
+- A lapse in WebRTC connectivity that recovers (the peer connection going
+  disconnected, then connected again) is no change of state: the connection
+  stays connected and sends on, `rtc.Connection.OnDisconnected` is not run,
+  and the client's tracks are kept. `OnDisconnected` now runs only as the
+  client restarts its peer connection; a lapse that ends in failure still
+  closes the connection.
 - `transport.DefaultParams` (and `wsserver.DefaultParams`) keep the default
   output chunking: audio is written 40 ms at a time, not 20 ms. Set
   `AudioOut10msChunks` to 2 for the former size.
