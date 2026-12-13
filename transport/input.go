@@ -50,10 +50,11 @@ type BaseInput struct {
 }
 
 // NewBaseInput builds a BaseInput. self is the embedding transport, used to
-// dispatch StartReading/StopReading and to process frames.
-func NewBaseInput(name string, params Params, self InputDriver) *BaseInput {
+// dispatch StartReading/StopReading and to process frames. opts are the
+// processor's, processor.WithName among them.
+func NewBaseInput(name string, params Params, self InputDriver, opts ...processor.Option) *BaseInput {
 	bi := &BaseInput{params: params, self: self, filter: params.AudioInFilter}
-	bi.Base = processor.New(name, self)
+	bi.Base = processor.New(name, self, opts...)
 
 	var unsupported []string
 	for source := range params.VideoInSources {

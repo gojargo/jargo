@@ -195,7 +195,7 @@ func pushParticipants(t *testing.T, opts options, audio []participantAudio) []fr
 	params := transport.DefaultParams()
 	params.AudioInSampleRate = 16000
 	params.AudioInPassthrough = new(true)
-	in := newInput(&Connection{closed: make(chan struct{})}, params, opts)
+	in := newInput(&Connection{closed: make(chan struct{})}, params, opts, "")
 	rec := newAudioRecorder()
 	w := pipeline.NewWorker(pipeline.New(in, rec), pipeline.WorkerConfig{
 		Params: pipeline.Params{AudioInSampleRate: 16000},
@@ -360,7 +360,7 @@ func TestEachParticipantKeepsOnlyTheirOwnAudio(t *testing.T) {
 // A participant whose audio track is gone has their resampler released.
 func TestAParticipantWhoseAudioTrackIsGoneIsReleased(t *testing.T) {
 	t.Parallel()
-	in := newInput(&Connection{}, transport.DefaultParams(), options{audioInUserTracks: true})
+	in := newInput(&Connection{}, transport.DefaultParams(), options{audioInUserTracks: true}, "")
 	in.resamplers = map[string]*resample.Resampler{}
 	if _, err := in.resamplerFor("alice"); err != nil {
 		t.Fatal(err)
@@ -380,7 +380,7 @@ func TestDisabledAudioInputDoesNotReadTheTrack(t *testing.T) {
 	params := transport.DefaultParams()
 	params.AudioInEnabled = false
 	conn := &Connection{closed: make(chan struct{})}
-	in := newInput(conn, params, options{audioInUserTracks: true})
+	in := newInput(conn, params, options{audioInUserTracks: true}, "")
 	if err := in.StartReading(t.Context()); err != nil {
 		t.Fatal(err)
 	}

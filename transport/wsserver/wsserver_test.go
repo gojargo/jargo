@@ -30,6 +30,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/workers"
 )
@@ -1582,6 +1583,38 @@ func TestAFailedSendDoesNotHideTheHangUp(t *testing.T) {
 	if got := hangups.Load(); got != 1 {
 		t.Errorf("the hang-up was reported %d times, want once", got)
 	}
+}
+
+// TestTheInputAndOutputProcessorsTakeTheirOwnNames checks the names the
+// transport is given reach its processors.
+func TestTheInputAndOutputProcessorsTakeTheirOwnNames(t *testing.T) {
+	t.Parallel()
+	checked := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(checked)
+		tr, err := wsserver.Accept(w, r, &testSerializer{}, params(),
+			transport.WithInputName("ws-in"), transport.WithOutputName("ws-out"))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if got := tr.Input().Name(); got != "ws-in" {
+			t.Errorf("input name = %q, want ws-in", got)
+		}
+		if got := tr.Output().Name(); got != "ws-out" {
+			t.Errorf("output name = %q, want ws-out", got)
+		}
+	}))
+	defer srv.Close()
+	c, resp, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-checked
+	_ = c.CloseNow()
 }
 
 // TestEndingTheSessionIsNotAHangUp checks the event means what it says. A

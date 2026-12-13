@@ -304,6 +304,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- A transport's input and output processors can be named:
+  `transport.WithInputName` and `transport.WithOutputName` for
+  `wsserver.NewTransport`, `wsserver.Accept` and `rtc.NewTransport`, and
+  `livekit.WithInputName` and `livekit.WithOutputName` for LiveKit. Unnamed,
+  a processor keeps its type and an instance count (`PionInput#0`).
+  `transport.BaseTransport` holds the names, and `NewBaseInput` and
+  `NewBaseOutput` take processor options.
 - **`BaseInput.SetAudioInFilter`** replaces the input audio filter after the
   transport is built, and **`BaseInput.AudioInFilter`** returns the filter in
   use (nil once it failed).

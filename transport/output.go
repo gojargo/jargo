@@ -79,10 +79,11 @@ type BaseOutput struct {
 }
 
 // NewBaseOutput builds a BaseOutput. self is the embedding transport, used to
-// write frames and to process them.
-func NewBaseOutput(name string, params Params, self OutputDriver) *BaseOutput {
+// write frames and to process them. opts are the processor's,
+// processor.WithName among them.
+func NewBaseOutput(name string, params Params, self OutputDriver, opts ...processor.Option) *BaseOutput {
 	bo := &BaseOutput{params: params, self: self, filter: params.AudioOutFilter, senders: map[string]*mediaSender{}}
-	bo.Base = processor.New(name, self)
+	bo.Base = processor.New(name, self, opts...)
 	warnDeprecatedHooks(self)
 	return bo
 }

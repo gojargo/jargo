@@ -387,6 +387,30 @@ const (
 type BaseTransport struct {
 	// Name labels the transport in the warnings the defaults log.
 	Name string
+	// InputName and OutputName name the transport's input and output
+	// processors. Empty keeps the processor's default name, its type and an
+	// instance count.
+	InputName  string
+	OutputName string
+}
+
+// Option sets one of the BaseTransport fields a transport is built with.
+type Option func(*BaseTransport)
+
+// WithName names the transport.
+func WithName(name string) Option { return func(b *BaseTransport) { b.Name = name } }
+
+// WithInputName names the transport's input processor.
+func WithInputName(name string) Option { return func(b *BaseTransport) { b.InputName = name } }
+
+// WithOutputName names the transport's output processor.
+func WithOutputName(name string) Option { return func(b *BaseTransport) { b.OutputName = name } }
+
+// Apply sets the fields opts name, for a transport's constructor.
+func (b *BaseTransport) Apply(opts ...Option) {
+	for _, opt := range opts {
+		opt(b)
+	}
 }
 
 // transportBase seals Transport: a type is a transport by embedding

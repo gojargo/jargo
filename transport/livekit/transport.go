@@ -36,6 +36,7 @@ type Transport struct {
 // options are the LiveKit-specific settings of a Transport.
 type options struct {
 	audioInUserTracks bool
+	base              []transport.Option
 }
 
 // Option sets a LiveKit-specific setting of a Transport.
@@ -51,6 +52,16 @@ type Option func(*options)
 // participants publish a microphone.
 func WithAudioInUserTracks(enabled bool) Option {
 	return func(o *options) { o.audioInUserTracks = enabled }
+}
+
+// WithInputName names the transport's input processor.
+func WithInputName(name string) Option {
+	return func(o *options) { o.base = append(o.base, transport.WithInputName(name)) }
+}
+
+// WithOutputName names the transport's output processor.
+func WithOutputName(name string) Option {
+	return func(o *options) { o.base = append(o.base, transport.WithOutputName(name)) }
 }
 
 // The participant events a LiveKit transport raises, with the participant's
@@ -123,11 +134,10 @@ func newTransport(conn *Connection, params transport.Params, opts ...Option) *Tr
 	for _, opt := range opts {
 		opt(&o)
 	}
-	t := &Transport{
-		Name: "LiveKitTransport",
-		in:   newInput(conn, params, o),
-		out:  newOutput(conn, params),
-	}
+	t := &Transport{Name: "LiveKitTransport"}
+	t.Apply(o.base...)
+	t.in = newInput(conn, params, o, t.InputName)
+	t.out = newOutput(conn, params, t.OutputName)
 	ev := t.in.Events()
 	for _, name := range []string{
 		EventParticipantConnected, EventParticipantDisconnected, EventParticipantLeft,
@@ -283,9 +293,9 @@ type inputTransport struct {
 	readerTasks []*tasks.Task
 }
 
-func newInput(conn *Connection, params transport.Params, opts options) *inputTransport {
+func newInput(conn *Connection, params transport.Params, opts options, name string) *inputTransport {
 	in := &inputTransport{conn: conn, opts: opts, participants: map[string]struct{}{}}
-	in.BaseInput = transport.NewBaseInput("LiveKitInput", params, in)
+	in.BaseInput = transport.NewBaseInput("LiveKitInput", params, in, processor.WithName(name))
 	return in
 }
 
@@ -660,9 +670,9 @@ type outputTransport struct {
 	nextSend   time.Time
 }
 
-func newOutput(conn *Connection, params transport.Params) *outputTransport {
+func newOutput(conn *Connection, params transport.Params, name string) *outputTransport {
 	out := &outputTransport{conn: conn}
-	out.BaseOutput = transport.NewBaseOutput("LiveKitOutput", params, out)
+	out.BaseOutput = transport.NewBaseOutput("LiveKitOutput", params, out, processor.WithName(name))
 	return out
 }
 

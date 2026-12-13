@@ -51,12 +51,14 @@ type Transport struct {
 	closing atomic.Bool
 }
 
-// NewTransport builds a WebRTC transport over conn.
-func NewTransport(conn *Connection, params transport.Params) *Transport {
+// NewTransport builds a WebRTC transport over conn. opts name the transport and
+// its processors (see transport.WithInputName).
+func NewTransport(conn *Connection, params transport.Params, opts ...transport.Option) *Transport {
 	t := &Transport{Name: "RTCTransport", conn: conn}
+	t.Apply(opts...)
 	t.client = &client{conn: conn, params: params, closing: &t.closing}
-	t.in = newInput(conn, params, t.client)
-	t.out = newOutput(conn, params, &t.closing, t.client)
+	t.in = newInput(conn, params, t.client, t.InputName)
+	t.out = newOutput(conn, params, &t.closing, t.client, t.OutputName)
 
 	ev := t.in.Events()
 	ev.Register(transport.EventAppMessage, false)
@@ -236,14 +238,14 @@ func (in *inputTransport) readContext() context.Context {
 	return in.readCtx
 }
 
-func newInput(conn *Connection, params transport.Params, c *client) *inputTransport {
+func newInput(conn *Connection, params transport.Params, c *client, name string) *inputTransport {
 	in := &inputTransport{
 		conn:          conn,
 		client:        c,
 		videoSamplers: transport.NewVideoInSamplers(),
 		receiveVideo:  map[string]*tasks.Task{},
 	}
-	in.BaseInput = transport.NewBaseInput("PionInput", params, in)
+	in.BaseInput = transport.NewBaseInput("PionInput", params, in, processor.WithName(name))
 	in.pushVideoFrame = in.PushVideoFrame
 	return in
 }
@@ -600,9 +602,11 @@ type outputTransport struct {
 	closing *atomic.Bool
 }
 
-func newOutput(conn *Connection, params transport.Params, closing *atomic.Bool, c *client) *outputTransport {
+func newOutput(
+	conn *Connection, params transport.Params, closing *atomic.Bool, c *client, name string,
+) *outputTransport {
 	out := &outputTransport{conn: conn, closing: closing, client: c}
-	out.BaseOutput = transport.NewBaseOutput("PionOutput", params, out)
+	out.BaseOutput = transport.NewBaseOutput("PionOutput", params, out, processor.WithName(name))
 	return out
 }
 

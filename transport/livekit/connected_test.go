@@ -244,3 +244,16 @@ func TestActiveSpeakerHeldUntilAHandler(t *testing.T) {
 		t.Fatalf("speakers reported = %v, want the latest, bob", got)
 	}
 }
+
+// TestTheInputAndOutputProcessorsTakeTheirOwnNames checks the names the
+// transport is given reach its processors.
+func TestTheInputAndOutputProcessorsTakeTheirOwnNames(t *testing.T) {
+	t.Parallel()
+	tr := newTransport(&Connection{}, transport.Params{}, WithInputName("lk-in"), WithOutputName("lk-out"))
+	if got := tr.Input().Name(); got != "lk-in" {
+		t.Errorf("input name = %q, want lk-in", got)
+	}
+	if got := tr.Output().Name(); got != "lk-out" {
+		t.Errorf("output name = %q, want lk-out", got)
+	}
+}

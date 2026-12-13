@@ -54,7 +54,7 @@ func TestNewTransportProcessors(t *testing.T) {
 // session that ends cannot leave one decoding into a closed pipeline.
 func TestStartAndStopReading(t *testing.T) {
 	t.Parallel()
-	in := newInput(&Connection{}, transport.Params{}, options{audioInUserTracks: true})
+	in := newInput(&Connection{}, transport.Params{}, options{audioInUserTracks: true}, "")
 
 	if err := in.StartReading(t.Context()); err != nil {
 		t.Fatalf("StartReading: %v", err)
@@ -156,7 +156,7 @@ func TestOnMessageDeliversWhatArrivedFirst(t *testing.T) {
 // jitter buffer.
 func TestPaceHoldsOutputAtRealTime(t *testing.T) {
 	t.Parallel()
-	out := newOutput(&Connection{}, transport.Params{})
+	out := newOutput(&Connection{}, transport.Params{}, "")
 	ctx := t.Context()
 
 	// The first send goes immediately: there is nothing to be behind.
@@ -181,7 +181,7 @@ func TestPaceHoldsOutputAtRealTime(t *testing.T) {
 // what follows is the start of a new utterance, not a late part of the last one.
 func TestPaceResetsAfterAGap(t *testing.T) {
 	t.Parallel()
-	out := newOutput(&Connection{}, transport.Params{})
+	out := newOutput(&Connection{}, transport.Params{}, "")
 	ctx := t.Context()
 
 	out.pace(ctx)
@@ -199,7 +199,7 @@ func TestPaceResetsAfterAGap(t *testing.T) {
 // pipeline tearing down is not held for the frame it was waiting to place.
 func TestPaceStopsOnCancel(t *testing.T) {
 	t.Parallel()
-	out := newOutput(&Connection{}, transport.Params{})
+	out := newOutput(&Connection{}, transport.Params{}, "")
 	out.pace(t.Context())
 
 	ctx, cancel := context.WithCancel(t.Context())

@@ -89,7 +89,7 @@ func TestDTMFCodes(t *testing.T) {
 // touching the room.
 func TestOutputPressesKeysNatively(t *testing.T) {
 	t.Parallel()
-	out := newOutput(&Connection{}, transport.Params{})
+	out := newOutput(&Connection{}, transport.Params{}, "")
 	if !out.SupportsNativeDTMF() {
 		t.Fatal("the output does not press keys natively")
 	}

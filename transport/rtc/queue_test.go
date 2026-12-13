@@ -25,7 +25,7 @@ func newTestOutput(t *testing.T) *outputTransport {
 	params := transport.DefaultParams()
 	params.AudioOutSampleRate = opus.SampleRate
 	closing := &atomic.Bool{}
-	out := newOutput(conn, params, closing, &client{conn: conn, params: params, closing: closing})
+	out := newOutput(conn, params, closing, &client{conn: conn, params: params, closing: closing}, "")
 	if err := out.startSending(); err != nil {
 		t.Fatal(err)
 	}

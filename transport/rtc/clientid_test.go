@@ -1,6 +1,7 @@
 package rtc_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/gojargo/jargo/transport"
@@ -22,5 +23,42 @@ func TestGetClientIDIsThePeerConnectionID(t *testing.T) {
 	}
 	if got := tr.GetClientID("not a connection"); got != "" {
 		t.Errorf("client id %q for something that is not a connection, want none", got)
+	}
+}
+
+// TestTheInputAndOutputProcessorsTakeTheirOwnNames checks the names the
+// transport is given reach its processors.
+func TestTheInputAndOutputProcessorsTakeTheirOwnNames(t *testing.T) {
+	conn, err := rtc.NewConnection(rtc.WithICEServers())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	tr := rtc.NewTransport(conn, transport.Params{},
+		transport.WithInputName("webrtc-in"), transport.WithOutputName("webrtc-out"))
+
+	if got := tr.Input().Name(); got != "webrtc-in" {
+		t.Errorf("input name = %q, want webrtc-in", got)
+	}
+	if got := tr.Output().Name(); got != "webrtc-out" {
+		t.Errorf("output name = %q, want webrtc-out", got)
+	}
+}
+
+// TestTheProcessorsKeepTheirDefaultNamesUnnamed checks a transport given no
+// names leaves its processors with their type and an instance count.
+func TestTheProcessorsKeepTheirDefaultNamesUnnamed(t *testing.T) {
+	conn, err := rtc.NewConnection(rtc.WithICEServers())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	tr := rtc.NewTransport(conn, transport.Params{})
+
+	if got := tr.Input().Name(); !strings.HasPrefix(got, "PionInput#") {
+		t.Errorf("input name = %q, want PionInput#n", got)
+	}
+	if got := tr.Output().Name(); !strings.HasPrefix(got, "PionOutput#") {
+		t.Errorf("output name = %q, want PionOutput#n", got)
 	}
 }

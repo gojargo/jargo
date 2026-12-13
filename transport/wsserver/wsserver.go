@@ -183,12 +183,14 @@ var ErrOriginNotAllowed = errors.New("wsserver: origin not allowed")
 // A request whose origin params.AllowedOrigins does not name is refused before
 // the upgrade, with ErrOriginNotAllowed and no reply written. The caller
 // answers it, so that an endpoint can choose what to tell a rejected client.
-func Accept(w http.ResponseWriter, r *http.Request, ser Serializer, params Params) (*Transport, error) {
+func Accept(
+	w http.ResponseWriter, r *http.Request, ser Serializer, params Params, opts ...transport.Option,
+) (*Transport, error) {
 	c, err := AcceptConn(w, r, params)
 	if err != nil {
 		return nil, err
 	}
-	return NewTransport(c, ser, params), nil
+	return NewTransport(c, ser, params, opts...), nil
 }
 
 // AcceptConn is the upgrade Accept does, origin check included, for a transport
@@ -207,20 +209,23 @@ func AcceptConn(w http.ResponseWriter, r *http.Request, params Params) (*websock
 // NewTransport builds a Transport on a WebSocket that has already been
 // accepted, using ser for the wire format. Messages a server read off the
 // socket before, such as a provider's opening messages it told the provider
-// from, are not handed to the transport.
-func NewTransport(c *websocket.Conn, ser Serializer, params Params) *Transport {
+// from, are not handed to the transport. opts name the transport and its
+// processors (see transport.WithInputName).
+func NewTransport(c *websocket.Conn, ser Serializer, params Params, opts ...transport.Option) *Transport {
 	c.SetReadLimit(readLimit)
 	sess := &Session{conn: c, done: make(chan struct{}), closeTimeout: defaultCloseTimeout}
 	sess.readCtx, sess.cancelRead = context.WithCancel(context.Background())
 	if params.CloseTimeout != nil {
 		sess.closeTimeout = *params.CloseTimeout
 	}
-	return &Transport{
+	t := &Transport{
 		Name:   "WebSocketServerTransport",
 		sess:   sess,
 		ser:    ser,
 		params: params,
 	}
+	t.Apply(opts...)
+	return t
 }
 
 // Input returns the input processor: the InputTransport, or the input built on
@@ -569,7 +574,7 @@ func NewInputTransport(t *Transport, self transport.InputDriver) *InputTransport
 	if self == nil {
 		self = in
 	}
-	in.BaseInput = transport.NewBaseInput("WSInput", t.params.Params, self)
+	in.BaseInput = transport.NewBaseInput("WSInput", t.params.Params, self, processor.WithName(t.InputName))
 	in.Events().Register(EventClientConnected, false)
 	in.Events().Register(EventClientDisconnected, false)
 	in.Events().Register(EventSessionTimeout, false)
@@ -804,7 +809,7 @@ func NewOutputTransport(t *Transport, self transport.OutputDriver) *OutputTransp
 	if self == nil {
 		self = out
 	}
-	out.BaseOutput = transport.NewBaseOutput("WSOutput", t.params.Params, self)
+	out.BaseOutput = transport.NewBaseOutput("WSOutput", t.params.Params, self, processor.WithName(t.OutputName))
 	return out
 }
 
