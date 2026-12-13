@@ -119,6 +119,10 @@ type Connection struct {
 	pendingAudio []remoteAudio
 	unsubHandler func(participant string)
 	pendingUnsub []string
+	// audioTracks is the SID of each participant's current audio track. A
+	// participant who publishes again is subscribed to the new track before
+	// the old one is unsubscribed.
+	audioTracks map[string]string
 
 	speakerMu      sync.Mutex
 	speakerHandler func(identity string)
@@ -139,19 +143,22 @@ func newConnection(cfg Config, audioOutChannels int) *Connection {
 	}
 
 	cb := lksdk.NewRoomCallback()
-	cb.OnTrackSubscribed = func(track *webrtc.TrackRemote, _ *lksdk.RemoteTrackPublication, rp *lksdk.RemoteParticipant) {
-		if track.Kind() != webrtc.RTPCodecTypeAudio {
-			return
-		}
-		c.subscribedAudio(track, rp.Identity())
-	}
-	cb.OnTrackUnsubscribed = func(
-		track *webrtc.TrackRemote, _ *lksdk.RemoteTrackPublication, rp *lksdk.RemoteParticipant,
+	cb.OnTrackSubscribed = func(
+		track *webrtc.TrackRemote, pub *lksdk.RemoteTrackPublication, rp *lksdk.RemoteParticipant,
 	) {
 		if track.Kind() != webrtc.RTPCodecTypeAudio {
 			return
 		}
-		c.deliverAudioUnsubscribed(rp.Identity())
+		c.subscribedAudio(track, pub.SID(), rp.Identity())
+	}
+	cb.OnTrackUnsubscribed = func(
+		track *webrtc.TrackRemote, pub *lksdk.RemoteTrackPublication, rp *lksdk.RemoteParticipant,
+	) {
+		slog.Info("livekit: track unsubscribed", "track", pub.SID(), "participant", rp.Identity())
+		if track.Kind() != webrtc.RTPCodecTypeAudio {
+			return
+		}
+		c.unsubscribedAudio(pub.SID(), rp.Identity())
 	}
 	cb.OnDataPacket = func(data lksdk.DataPacket, params lksdk.DataReceiveParams) {
 		switch p := data.(type) {
@@ -338,7 +345,13 @@ type remoteAudio struct {
 
 // subscribedAudio records a remote audio track the room subscribed to and
 // hands it on.
-func (c *Connection) subscribedAudio(track *webrtc.TrackRemote, participant string) {
+func (c *Connection) subscribedAudio(track *webrtc.TrackRemote, sid, participant string) {
+	c.audioMu.Lock()
+	if c.audioTracks == nil {
+		c.audioTracks = make(map[string]string)
+	}
+	c.audioTracks[participant] = sid
+	c.audioMu.Unlock()
 	c.mu.Lock()
 	c.remoteAudio = track
 	c.mu.Unlock()
@@ -391,6 +404,21 @@ func (c *Connection) OnAudioTrackUnsubscribed(h func(participant string)) {
 	for _, p := range pending {
 		h(p)
 	}
+}
+
+// unsubscribedAudio handles a participant's audio track being unsubscribed.
+// The unsubscribe of a track a republish already replaced is ignored: the
+// participant's audio is still there, on the new track.
+func (c *Connection) unsubscribedAudio(sid, participant string) {
+	c.audioMu.Lock()
+	if current, ok := c.audioTracks[participant]; ok && current != sid {
+		c.audioMu.Unlock()
+		slog.Debug("livekit: ignoring unsubscribe of replaced audio track", "track", sid)
+		return
+	}
+	delete(c.audioTracks, participant)
+	c.audioMu.Unlock()
+	c.deliverAudioUnsubscribed(participant)
 }
 
 // deliverAudioUnsubscribed reports one unsubscription to the handler, holding

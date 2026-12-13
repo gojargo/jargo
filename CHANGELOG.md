@@ -213,6 +213,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A LiveKit participant who publishes their microphone again no longer looks
+  gone: the late unsubscribe of the replaced track is ignored, so
+  `EventAudioTrackUnsubscribed` is not raised and the new track's audio keeps
+  its resampler.
 - A WhatsApp client configured without ICE servers uses Google's public STUN
   server, as documented, instead of none: the bot's answer offered only host
   candidates, so calls behind NAT could fail to connect. An empty, non-nil

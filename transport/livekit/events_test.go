@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/workers"
+	"github.com/pion/webrtc/v4"
 )
 
 // TestOnParticipantDisconnectedDeliversWhoLeftFirst checks a departure before
@@ -305,5 +306,30 @@ func TestRoomEventsAreRaised(t *testing.T) {
 	case e := <-got:
 		t.Errorf("unexpected event %q after the disconnect", e)
 	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// TestLateUnsubscribeOfAReplacedAudioTrackIsIgnored covers a participant who
+// publishes again: the new track is subscribed before the old one's
+// unsubscribe arrives, which must leave the participant's audio as it is.
+// Only the unsubscribe of the current track is reported.
+func TestLateUnsubscribeOfAReplacedAudioTrackIsIgnored(t *testing.T) {
+	t.Parallel()
+	conn := &Connection{remoteCh: make(chan *webrtc.TrackRemote, 1), closed: make(chan struct{})}
+	conn.OnAudioTrack(func(*webrtc.TrackRemote, string) {})
+	var unsubscribed []string
+	conn.OnAudioTrackUnsubscribed(func(participant string) { unsubscribed = append(unsubscribed, participant) })
+
+	conn.subscribedAudio(nil, "audio-track-old", "caller")
+	conn.subscribedAudio(nil, "audio-track-new", "caller")
+
+	conn.unsubscribedAudio("audio-track-old", "caller")
+	if len(unsubscribed) != 0 {
+		t.Fatalf("the replaced track's unsubscribe was reported: %q", unsubscribed)
+	}
+
+	conn.unsubscribedAudio("audio-track-new", "caller")
+	if len(unsubscribed) != 1 || unsubscribed[0] != "caller" {
+		t.Errorf("unsubscribed = %q, want the current track's, once", unsubscribed)
 	}
 }
