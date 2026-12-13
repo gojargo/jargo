@@ -701,7 +701,9 @@ func TestTrackStatusTurnsTracksOnAndOff(t *testing.T) {
 		`{"type":"trackStatus","receiver_index":1,"enabled":false}`,
 		`{"type":"trackStatus","receiver_index":0,"enabled":false}`,
 	} {
-		conn.handleSignalingMessage(json.RawMessage(m))
+		if err := conn.handleSignalingMessage(json.RawMessage(m)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	select {
 	case <-done:

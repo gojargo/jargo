@@ -241,6 +241,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The WebRTC transport routes a data channel message as a signaling message
+  only when its `message` holds something, so `{"type":"signalling",
+  "message":{}}` is an application message. A message that is not a JSON
+  object with a `type` is dropped with an error, and so is a signaling message
+  that is not a complete track status (it was a warning).
 - The WebRTC transport disconnects from the peer when its input or output is
   cleaned up, so a pipeline torn down without an end or cancel frame reaching
   the output no longer leaves the peer connection open.

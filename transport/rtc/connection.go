@@ -70,6 +70,13 @@ var errConnectionClosed = errors.New("rtc: connection closed")
 // ErrNoAnswer is returned when a connection has no SDP answer to give.
 var ErrNoAnswer = errors.New("rtc: connection produced no SDP answer")
 
+// errNoMessageType is a data channel message with no type.
+var errNoMessageType = errors.New("rtc: message has no type")
+
+// errInvalidSignalingMessage is a signaling message that is not a complete
+// track status.
+var errInvalidSignalingMessage = errors.New("rtc: invalid signaling message")
+
 const (
 	// signalingType is the message type that carries signaling over the data
 	// channel rather than an application message. The wire spelling is the
@@ -1037,16 +1044,21 @@ func (c *Connection) handleDataChannelMessage(gen int, msg webrtc.DataChannelMes
 	}
 	c.mu.Unlock()
 
-	var envelope struct {
-		Type    string          `json:"type"`
-		Message json.RawMessage `json:"message"`
-	}
+	// Every message is a JSON object with a type: anything else is dropped.
+	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
 		slog.Error("rtc: error parsing JSON message", "message", string(msg.Data), "err", err)
 		return
 	}
-	if envelope.Type == signalingType && len(envelope.Message) > 0 && string(envelope.Message) != "null" {
-		c.handleSignalingMessage(envelope.Message)
+	typ, ok := envelope["type"]
+	if !ok {
+		slog.Error("rtc: error parsing JSON message", "message", string(msg.Data), "err", errNoMessageType)
+		return
+	}
+	if string(typ) == `"`+signalingType+`"` && jsonTruthy(envelope["message"]) {
+		if err := c.handleSignalingMessage(envelope["message"]); err != nil {
+			slog.Error("rtc: error parsing JSON message", "message", string(msg.Data), "err", err)
+		}
 		return
 	}
 
@@ -1061,13 +1073,37 @@ func (c *Connection) handleDataChannelMessage(gen int, msg webrtc.DataChannelMes
 	c.emitAppMessage(msg.Data)
 }
 
-// handleSignalingMessage acts on a signaling message from the client.
-func (c *Connection) handleSignalingMessage(raw json.RawMessage) {
+// jsonTruthy reports whether a JSON value is set to something: not absent,
+// null, false, zero, or an empty string, array or object.
+func jsonTruthy(raw json.RawMessage) bool {
+	var v any
+	if len(raw) == 0 || json.Unmarshal(raw, &v) != nil {
+		return false
+	}
+	switch v := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return v
+	case float64:
+		return v != 0
+	case string:
+		return v != ""
+	case []any:
+		return len(v) > 0
+	case map[string]any:
+		return len(v) > 0
+	}
+	return true
+}
+
+// handleSignalingMessage acts on a signaling message from the client. The
+// only one a client sends is a track status; anything else fails to parse.
+func (c *Connection) handleSignalingMessage(raw json.RawMessage) error {
 	slog.Debug("rtc: signaling message received", "message", string(raw))
-	var m trackStatusMessage
-	if err := json.Unmarshal(raw, &m); err != nil || m.Type != "trackStatus" {
-		slog.Warn("rtc: unsupported signaling message", "message", string(raw))
-		return
+	m, err := parseTrackStatus(raw)
+	if err != nil {
+		return err
 	}
 	var track *Track
 	switch m.ReceiverIndex {
@@ -1087,6 +1123,24 @@ func (c *Connection) handleSignalingMessage(raw json.RawMessage) {
 			h(m.ReceiverIndex, m.Enabled)
 		}
 	})
+	return nil
+}
+
+// parseTrackStatus parses a track status message, every field of which is
+// required.
+func parseTrackStatus(raw json.RawMessage) (trackStatusMessage, error) {
+	var m struct {
+		Type          *string `json:"type"`
+		ReceiverIndex *int    `json:"receiver_index"`
+		Enabled       *bool   `json:"enabled"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return trackStatusMessage{}, err
+	}
+	if m.Type == nil || *m.Type != "trackStatus" || m.ReceiverIndex == nil || m.Enabled == nil {
+		return trackStatusMessage{}, errInvalidSignalingMessage
+	}
+	return trackStatusMessage{Type: *m.Type, ReceiverIndex: *m.ReceiverIndex, Enabled: *m.Enabled}, nil
 }
 
 // AskToRenegotiate asks the client to send a new offer. A request made while a
