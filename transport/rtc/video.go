@@ -259,6 +259,29 @@ type client struct {
 	// clientConnected is set once the client first connects. A restart moves
 	// the media to a new peer connection, but it is still the same client.
 	clientConnected bool
+
+	disconnectOnce sync.Once
+}
+
+// disconnect tells the client the bot has left and closes the connection,
+// once. The output calls it once its audio has drained, and both processors
+// again at cleanup, for a pipeline torn down without an end or cancel frame
+// reaching the output.
+//
+// Closing the connection waits off the loop.
+func (c *client) disconnect() {
+	c.disconnectOnce.Do(func() {
+		select {
+		case <-c.conn.Done():
+			// The client is already gone.
+			return
+		default:
+		}
+		slog.Info("rtc: disconnecting from the peer")
+		c.closing.Store(true)
+		tasks.Await(func() { _ = c.conn.Disconnect() })
+		c.handlePeerDisconnected()
+	})
 }
 
 // track is the input track of a video source.

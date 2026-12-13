@@ -423,11 +423,15 @@ func (in *inputTransport) CancelReading(ctx context.Context, _ *frames.CancelFra
 	return in.teardown(ctx)
 }
 
-// Cleanup cleans the input up, then tears it down for a pipeline that never
-// delivered an end or cancel frame (see teardown).
+// Cleanup cleans the input up, then tears it down and disconnects, for a
+// pipeline that never delivered an end or cancel frame (see teardown and
+// client.disconnect).
 func (in *inputTransport) Cleanup(ctx context.Context) error {
 	err := in.BaseInput.Cleanup(ctx)
-	in.EventLoop().Run(func() { _ = in.teardown(ctx) })
+	in.EventLoop().Run(func() {
+		_ = in.teardown(ctx)
+		in.client.disconnect()
+	})
 	return err
 }
 
@@ -616,7 +620,6 @@ type outputTransport struct {
 	// wait for them rather than cutting the last words off.
 	queued atomic.Int64
 
-	disconnectOnce sync.Once
 	// closing is the transport's flag that the bot is disconnecting.
 	closing *atomic.Bool
 }
@@ -667,24 +670,23 @@ func (out *outputTransport) CancelWriting(ctx context.Context, _ *frames.CancelF
 	return nil
 }
 
-// disconnect tells the client the bot has left and closes the connection, once.
-// It happens on the output rather than on the input, which sees the EndFrame
-// first: closing there would cut off the audio the output is still draining.
-//
-// Closing the connection waits off the loop.
+// disconnect tells the client the bot has left and closes the connection, once
+// (see client.disconnect). It happens on the output rather than on the input,
+// which sees the EndFrame first: closing there would cut off the audio the
+// output is still draining.
 func (out *outputTransport) disconnect(context.Context) {
-	out.disconnectOnce.Do(func() {
-		select {
-		case <-out.conn.Done():
-			// The client is already gone.
-			return
-		default:
-		}
-		slog.Info("rtc: disconnecting from the peer")
-		out.closing.Store(true)
-		tasks.Await(func() { _ = out.conn.Disconnect() })
-		out.client.handlePeerDisconnected()
+	out.client.disconnect()
+}
+
+// Cleanup cleans the output up, then disconnects, for a pipeline torn down
+// without an end or cancel frame reaching the output.
+func (out *outputTransport) Cleanup(ctx context.Context) error {
+	err := out.BaseOutput.Cleanup(ctx)
+	out.EventLoop().Run(func() {
+		out.stopSending()
+		out.client.disconnect()
 	})
+	return err
 }
 
 // WriteFrame writes the frames the WebRTC connection carries: audio and video

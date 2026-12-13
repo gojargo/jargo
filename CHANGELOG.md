@@ -236,6 +236,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The WebRTC transport disconnects from the peer when its input or output is
+  cleaned up, so a pipeline torn down without an end or cancel frame reaching
+  the output no longer leaves the peer connection open.
 - The WebRTC transport checks the data channel is open on every send, as the
   channel reports it, so a message after the client closed the channel is
   queued rather than failing.

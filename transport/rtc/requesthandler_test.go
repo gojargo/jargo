@@ -439,6 +439,28 @@ func TestAMessageAfterTheClientClosedTheChannelIsNotAnError(t *testing.T) {
 	}
 }
 
+// TestCleanupDisconnectsThePeer checks a transport whose pipeline is torn down
+// without an end or cancel frame reaching it still leaves the call: the
+// cleanup of either processor tells the client and closes the connection.
+func TestCleanupDisconnectsThePeer(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cleanup func(*rtc.Transport) error
+	}{
+		{"input", func(tr *rtc.Transport) error { return tr.Input().Cleanup(context.Background()) }},
+		{"output", func(tr *rtc.Transport) error { return tr.Output().Cleanup(context.Background()) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, _ := connectedPair(t, nil, nil)
+			tr := rtc.NewTransport(conn, transport.DefaultParams())
+			if err := tc.cleanup(tr); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, conn.Done(), "the connection to close")
+		})
+	}
+}
+
 // TestAppMessagesWaitForConnect covers messages from the client that arrive
 // before the pipeline is ready: they are held until Connect, then delivered.
 func TestAppMessagesWaitForConnect(t *testing.T) {
