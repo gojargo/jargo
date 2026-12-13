@@ -125,6 +125,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Gemini Live no longer takes a lock around opening, closing and reopening its
   session.
 
+- The mixer and filter control frames are uninterruptible: an interruption no
+  longer drops one still queued.
 - **Breaking:** `tracing.Init` exports to the `Exporter` it is given and
   nowhere else: a nil `Exporter` no longer builds an OTLP HTTP exporter, and
   the `Endpoint` and `Insecure` fields are gone. Build the exporter yourself

@@ -570,14 +570,24 @@ func catalog() []catalogEntry {
 			build: func() frames.Frame { return built(frames.NewOutputDTMFUrgentFrame(frames.KeypadNine)) },
 		},
 		{
-			label: "MixerUpdateSettingsFrame", cat: control,
+			label: "MixerUpdateSettingsFrame", cat: control, uninterruptible: true,
 			build: func() frames.Frame {
 				return frames.NewMixerUpdateSettingsFrame(map[string]any{"volume": 0.5})
 			},
 		},
 		{
-			label: "MixerEnableFrame", cat: control,
+			label: "MixerEnableFrame", cat: control, uninterruptible: true,
 			build: func() frames.Frame { return frames.NewMixerEnableFrame(true) },
+		},
+		{
+			label: "FilterUpdateSettingsFrame", cat: control, uninterruptible: true,
+			build: func() frames.Frame {
+				return frames.NewFilterUpdateSettingsFrame(map[string]any{"strength": 0.5})
+			},
+		},
+		{
+			label: "FilterEnableFrame", cat: control, uninterruptible: true,
+			build: func() frames.Frame { return frames.NewFilterEnableFrame(true) },
 		},
 		{
 			label: "VolumeFrame", cat: control, uninterruptible: true,
