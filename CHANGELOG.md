@@ -213,6 +213,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A WhatsApp client configured without ICE servers uses Google's public STUN
+  server, as documented, instead of none: the bot's answer offered only host
+  candidates, so calls behind NAT could fail to connect. An empty, non-nil
+  `ICEServers` still asks for none.
 - The local audio transport reports the local user connected when it starts:
   it raises `transport.EventClientConnected` (with a nil client) and pushes a
   `ClientConnectedFrame`, so handlers that start the conversation on connect

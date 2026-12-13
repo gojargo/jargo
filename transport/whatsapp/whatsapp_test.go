@@ -308,3 +308,15 @@ func terminateBody(callID string) []byte {
 	b, _ := json.Marshal(env)
 	return b
 }
+
+// TestNilICEServersKeepTheDefaultSTUNServer checks a configuration that sets no
+// ICE servers keeps the connection's public STUN server, so a bot behind NAT
+// still offers reachable candidates, while an empty list asks for none.
+func TestNilICEServersKeepTheDefaultSTUNServer(t *testing.T) {
+	if opts := iceServerOptions(nil); len(opts) != 0 {
+		t.Errorf("nil ICE servers gave %d options, want none, so the default STUN server stays", len(opts))
+	}
+	if opts := iceServerOptions([]webrtc.ICEServer{}); len(opts) != 1 {
+		t.Errorf("an empty ICE server list gave %d options, want the one that clears the servers", len(opts))
+	}
+}
