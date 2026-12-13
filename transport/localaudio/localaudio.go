@@ -64,6 +64,12 @@ type Config struct {
 	AppName string
 	// Params configures audio input and output; see transport.DefaultParams.
 	Params transport.Params
+	// InputDevice is the name of the PulseAudio source to capture from; ""
+	// uses the default source.
+	InputDevice string
+	// OutputDevice is the name of the PulseAudio sink to play to; "" uses the
+	// default sink.
+	OutputDevice string
 }
 
 // Transport captures from the microphone and plays to the speaker over a single
@@ -89,8 +95,8 @@ func New(cfg Config) (*Transport, error) {
 	t := &Transport{
 		Name:   "LocalAudioTransport",
 		client: client,
-		in:     newInput(client, cfg.Params),
-		out:    newOutput(client, cfg.Params),
+		in:     newInput(client, cfg.Params, cfg.InputDevice),
+		out:    newOutput(client, cfg.Params, cfg.OutputDevice),
 	}
 	t.in.Events().Register(transport.EventClientConnected, false)
 	t.in.onClientConnected = t.onClientConnected
@@ -122,6 +128,8 @@ func (t *Transport) Close() { t.client.Close() }
 type inputTransport struct {
 	*transport.BaseInput
 	client *pulse.Client
+	// device is the source to capture from, "" for the default.
+	device string
 	// onClientConnected raises the transport's client connected event.
 	onClientConnected func(ctx context.Context)
 
@@ -130,8 +138,8 @@ type inputTransport struct {
 	ctx    context.Context
 }
 
-func newInput(client *pulse.Client, params transport.Params) *inputTransport {
-	in := &inputTransport{client: client}
+func newInput(client *pulse.Client, params transport.Params, device string) *inputTransport {
+	in := &inputTransport{client: client, device: device}
 	in.BaseInput = transport.NewBaseInput("LocalAudioInput", params, in)
 	return in
 }
@@ -154,11 +162,19 @@ func (in *inputTransport) StartReading(ctx context.Context) error {
 		err    error
 	)
 	tasks.Await(func() {
-		stream, err = in.client.NewRecord(
-			pulse.Int16Writer(in.onSamples),
+		opts := []pulse.RecordOption{
 			pulse.RecordSampleRate(rate),
 			pulse.RecordChannels(channelMap(in.Params().AudioInChannels)),
-		)
+		}
+		if in.device != "" {
+			var source *pulse.Source
+			if source, err = in.client.SourceByID(in.device); err != nil {
+				err = fmt.Errorf("find source %q: %w", in.device, err)
+				return
+			}
+			opts = append(opts, pulse.RecordSource(source))
+		}
+		stream, err = in.client.NewRecord(pulse.Int16Writer(in.onSamples), opts...)
 	})
 	if err != nil {
 		return fmt.Errorf("localaudio: open capture stream: %w", err)
@@ -216,14 +232,16 @@ func (in *inputTransport) StopReading(context.Context) error {
 type outputTransport struct {
 	*transport.BaseOutput
 	client *pulse.Client
+	// device is the sink to play to, "" for the default.
+	device string
 
 	mu     sync.Mutex
 	stream *pulse.PlaybackStream
 	buf    []byte
 }
 
-func newOutput(client *pulse.Client, params transport.Params) *outputTransport {
-	out := &outputTransport{client: client}
+func newOutput(client *pulse.Client, params transport.Params, device string) *outputTransport {
+	out := &outputTransport{client: client, device: device}
 	out.BaseOutput = transport.NewBaseOutput("LocalAudioOutput", params, out)
 	return out
 }
@@ -268,11 +286,19 @@ func (out *outputTransport) openStream() error {
 		err    error
 	)
 	tasks.Await(func() {
-		stream, err = out.client.NewPlayback(
-			pulse.Int16Reader(out.fill),
+		opts := []pulse.PlaybackOption{
 			pulse.PlaybackSampleRate(rate),
 			pulse.PlaybackChannels(channelMap(out.Params().AudioOutChannels)),
-		)
+		}
+		if out.device != "" {
+			var sink *pulse.Sink
+			if sink, err = out.client.SinkByID(out.device); err != nil {
+				err = fmt.Errorf("find sink %q: %w", out.device, err)
+				return
+			}
+			opts = append(opts, pulse.PlaybackSink(sink))
+		}
+		stream, err = out.client.NewPlayback(pulse.Int16Reader(out.fill), opts...)
 	})
 	if err != nil {
 		return fmt.Errorf("localaudio: open playback stream: %w", err)

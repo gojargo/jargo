@@ -26,7 +26,7 @@ func TestInt16ToPCMRoundTrip(t *testing.T) {
 // remainder with silence, always filling the whole request so the stream keeps
 // running.
 func TestFillDrainsThenPads(t *testing.T) {
-	out := newOutput(nil, transport.DefaultParams())
+	out := newOutput(nil, transport.DefaultParams(), "")
 	chunk := frames.NewOutputAudioRawFrame(int16ToPCM([]int16{100, -200}), 24000, 1)
 	if _, err := out.WriteFrame(context.Background(), chunk); err != nil {
 		t.Fatalf("WriteFrame: %v", err)
@@ -62,7 +62,7 @@ func TestFillDrainsThenPads(t *testing.T) {
 // TestWriteAudioCapsBacklog checks the playback backlog is bounded so a stalled
 // speaker cannot grow the buffer without limit.
 func TestWriteAudioCapsBacklog(t *testing.T) {
-	out := newOutput(nil, transport.DefaultParams())
+	out := newOutput(nil, transport.DefaultParams(), "")
 	capacity := maxBufferBytes(0, 1)
 	chunk := frames.NewOutputAudioRawFrame(make([]byte, capacity+4096), 24000, 1)
 	if _, err := out.WriteFrame(context.Background(), chunk); err != nil {

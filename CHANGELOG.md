@@ -280,6 +280,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`BaseInput.SetAudioInFilter`** replaces the input audio filter after the
   transport is built, and **`BaseInput.AudioInFilter`** returns the filter in
   use (nil once it failed).
+- **`localaudio.Config.InputDevice`** and **`OutputDevice`** pick the
+  PulseAudio source and sink by name; empty uses the defaults.
 - **`transport.Params.WriteTimeout`** bounds every write to the transport
   (10 s by default, `transport.DefaultWriteTimeout`), not just audio: a peer
   that stops reading is written off whatever frame the write was carrying.
