@@ -128,6 +128,21 @@ func setUpOutput(t *testing.T, out *OutputTransport, sampleRate int) {
 	t.Cleanup(func() { _ = out.BaseOutput.Cleanup(context.Background()) })
 }
 
+// TestTheSendIntervalAt48kHzStereo checks the client paces each chunk for the
+// time it plays, as the server does: 40 ms of stereo at 48 kHz.
+func TestTheSendIntervalAt48kHzStereo(t *testing.T) {
+	params := Params{AudioOutEnabled: true, AudioOutChannels: 2, AudioOut10msChunks: 4}
+	srv := newTestServer(t, nil)
+	out := NewTransport(srv.url, params).outputTransport()
+	if err := out.Setup(t.Context(), processor.Setup{AudioOutSampleRate: 48000}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = out.Cleanup(context.Background()) })
+	if out.sendInterval != 40*time.Millisecond {
+		t.Errorf("send interval = %v, want 40ms", out.sendInterval)
+	}
+}
+
 // TestEveryFrameIsPacedWhenPayloadsAreCoalesced checks a serializer that buffers
 // audio across calls, and so emits no payload on most of them, has every frame
 // paced. Those frames have still been written, so pacing follows the frames
