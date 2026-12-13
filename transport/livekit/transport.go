@@ -173,6 +173,40 @@ func (t *Transport) GetClientID(client any) string {
 // Output returns the output processor.
 func (t *Transport) Output() processor.Processor { return t.out }
 
+// ParticipantID is the bot's own identity in the room, "" before it joined.
+func (t *Transport) ParticipantID() string { return t.in.conn.ParticipantID() }
+
+// GetParticipants returns the identities of the other participants in the
+// room.
+func (t *Transport) GetParticipants() []string { return t.in.conn.GetParticipants() }
+
+// GetParticipantMetadata returns what the room says about a participant, and
+// the zero value for one not in it.
+func (t *Transport) GetParticipantMetadata(participantID string) ParticipantMetadata {
+	return t.in.conn.GetParticipantMetadata(participantID)
+}
+
+// SetMetadata sets the bot's own metadata in the room.
+func (t *Transport) SetMetadata(metadata string) { t.in.conn.SetParticipantMetadata(metadata) }
+
+// MuteParticipant stops the bot hearing a participant.
+func (t *Transport) MuteParticipant(participantID string) error {
+	return t.in.conn.MuteParticipant(participantID)
+}
+
+// UnmuteParticipant lets the bot hear a participant again.
+func (t *Transport) UnmuteParticipant(participantID string) error {
+	return t.in.conn.UnmuteParticipant(participantID)
+}
+
+// SendAudio queues audio on the output, to be played after what is queued
+// already.
+func (t *Transport) SendAudio(ctx context.Context, f *frames.OutputAudioRawFrame) error {
+	var err error
+	t.out.EventLoop().Run(func() { err = t.out.QueueFrame(ctx, f, processor.Downstream) })
+	return err
+}
+
 // SendMessage sends message to the participant whose identity is
 // participantID, or to the whole room when it is "", writing it right away.
 func (t *Transport) SendMessage(ctx context.Context, message any, participantID string) error {

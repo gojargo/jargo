@@ -292,6 +292,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   message to one participant (`ParticipantID`), or to the whole room when it
   is empty; `Transport.SendMessage` and `SendMessageUrgent` write one right
   away. `Connection.SendMessage` takes the participant to send to.
+- **The LiveKit participant API**: `Transport.ParticipantID`,
+  `GetParticipants`, `GetParticipantMetadata`, `SetMetadata`,
+  `MuteParticipant` and `UnmuteParticipant` (which unsubscribe from and
+  subscribe to a participant's audio), and `SendAudio`, which queues audio on
+  the output.
 - **`transport.Params.WriteTimeout`** bounds every write to the transport
   (10 s by default, `transport.DefaultWriteTimeout`), not just audio: a peer
   that stops reading is written off whatever frame the write was carrying.

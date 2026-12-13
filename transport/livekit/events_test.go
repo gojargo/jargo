@@ -375,3 +375,26 @@ func TestMessageFramesCarryTheirParticipant(t *testing.T) {
 		t.Error("the message is not an output frame")
 	}
 }
+
+// TestParticipantAPIBeforeJoining checks the participant calls are harmless
+// before the bot is in the room: there is nobody to list, describe or mute.
+func TestParticipantAPIBeforeJoining(t *testing.T) {
+	t.Parallel()
+	conn := &Connection{}
+	if id := conn.ParticipantID(); id != "" {
+		t.Errorf("ParticipantID = %q before joining, want none", id)
+	}
+	if ids := conn.GetParticipants(); len(ids) != 0 {
+		t.Errorf("GetParticipants = %q before joining, want none", ids)
+	}
+	if md := conn.GetParticipantMetadata("caller"); md != (ParticipantMetadata{}) {
+		t.Errorf("GetParticipantMetadata = %+v before joining, want the zero value", md)
+	}
+	if err := conn.MuteParticipant("caller"); err != nil {
+		t.Errorf("MuteParticipant: %v", err)
+	}
+	if err := conn.UnmuteParticipant("caller"); err != nil {
+		t.Errorf("UnmuteParticipant: %v", err)
+	}
+	conn.SetParticipantMetadata("{}")
+}
