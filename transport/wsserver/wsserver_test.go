@@ -1551,6 +1551,39 @@ func TestTheClientHangingUpIsReported(t *testing.T) {
 	}
 }
 
+// TestAFailedSendDoesNotHideTheHangUp checks a send that fails before the read
+// sees the client leave leaves the session open to the hang-up: it is still
+// reported, once, because this side did not start the close.
+func TestAFailedSendDoesNotHideTheHangUp(t *testing.T) {
+	t.Parallel()
+	c := dial(t, &payloadSerializer{audioErr: errSerialize}, params())
+	defer c.shutdown(t)
+
+	var hangups atomic.Int32
+	gone := make(chan struct{}, 1)
+	event.On(c.tr.Events(), wsserver.EventClientDisconnected,
+		func(context.Context, struct{}) {
+			hangups.Add(1)
+			gone <- struct{}{}
+		})
+
+	c.ready(t)
+	// The send fails while the read is still waiting on the client.
+	c.task.QueueFrame(frames.NewTTSAudioRawFrame(make([]byte, 160), 8000, 1))
+	time.Sleep(100 * time.Millisecond)
+	_ = c.client.CloseNow()
+
+	select {
+	case <-gone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the client hung up after a failed send and nothing was reported")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := hangups.Load(); got != 1 {
+		t.Errorf("the hang-up was reported %d times, want once", got)
+	}
+}
+
 // TestEndingTheSessionIsNotAHangUp checks the event means what it says. A
 // pipeline that ends its own session has not been hung up on, and an endpoint
 // that treated the two alike would report every ordinary shutdown as one.
