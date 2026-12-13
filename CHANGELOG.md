@@ -213,6 +213,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The local audio transport captures and plays the configured number of
+  channels (`AudioInChannels`, `AudioOutChannels`) instead of always mono, and
+  labels the captured frames with it.
 - A WebRTC client that restarts its peer connection is still the same client:
   `EventClientConnected` and the `ClientConnectedFrame` come once, when it
   first connects, not again after each restart or reconnect.

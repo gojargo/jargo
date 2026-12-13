@@ -63,12 +63,30 @@ func TestFillDrainsThenPads(t *testing.T) {
 // speaker cannot grow the buffer without limit.
 func TestWriteAudioCapsBacklog(t *testing.T) {
 	out := newOutput(nil, transport.DefaultParams())
-	capacity := maxBufferBytes(0)
+	capacity := maxBufferBytes(0, 1)
 	chunk := frames.NewOutputAudioRawFrame(make([]byte, capacity+4096), 24000, 1)
 	if _, err := out.WriteFrame(context.Background(), chunk); err != nil {
 		t.Fatalf("WriteFrame: %v", err)
 	}
 	if len(out.buf) > capacity {
 		t.Fatalf("buffer len = %d, want <= %d", len(out.buf), capacity)
+	}
+}
+
+// TestChannelMapFollowsTheChannelCount checks the streams open with the
+// configured number of channels, mono when none is set.
+func TestChannelMapFollowsTheChannelCount(t *testing.T) {
+	for _, tc := range []struct{ channels, want int }{{0, 1}, {1, 1}, {2, 2}, {4, 4}} {
+		if got := len(channelMap(tc.channels)); got != tc.want {
+			t.Errorf("channelMap(%d) has %d channels, want %d", tc.channels, got, tc.want)
+		}
+	}
+}
+
+// TestStereoBacklogHoldsAsMuchTime checks the playback backlog of a stereo
+// output holds as many seconds as a mono one.
+func TestStereoBacklogHoldsAsMuchTime(t *testing.T) {
+	if mono, stereo := maxBufferBytes(24000, 1), maxBufferBytes(24000, 2); stereo != 2*mono {
+		t.Errorf("stereo backlog = %d bytes, want twice the mono %d", stereo, mono)
 	}
 }

@@ -42,10 +42,21 @@ const (
 	maxBufferSeconds = 10
 )
 
-// monoMap is a single-channel (mono) PulseAudio channel map.
-//
-//nolint:gochecknoglobals // immutable
-var monoMap = proto.ChannelMap{proto.ChannelMono}
+// channelMap is the PulseAudio channel map of a stream of n interleaved
+// channels: mono, stereo, or auxiliary channels beyond that.
+func channelMap(n int) proto.ChannelMap {
+	switch n = max(n, 1); n {
+	case 1:
+		return proto.ChannelMap{proto.ChannelMono}
+	case 2:
+		return proto.ChannelMap{proto.ChannelFrontLeft, proto.ChannelFrontRight}
+	}
+	m := make(proto.ChannelMap, n)
+	for i := range m {
+		m[i] = byte(proto.ChannelAux0 + i)
+	}
+	return m
+}
 
 // Config configures the local-audio transport.
 type Config struct {
@@ -135,7 +146,7 @@ func (in *inputTransport) StartReading(ctx context.Context) error {
 		stream, err = in.client.NewRecord(
 			pulse.Int16Writer(in.onSamples),
 			pulse.RecordSampleRate(rate),
-			pulse.RecordChannels(monoMap),
+			pulse.RecordChannels(channelMap(in.Params().AudioInChannels)),
 		)
 	})
 	if err != nil {
@@ -148,8 +159,8 @@ func (in *inputTransport) StartReading(ctx context.Context) error {
 	return nil
 }
 
-// onSamples receives captured mono S16 samples from PulseAudio and pushes them
-// downstream as an input audio frame.
+// onSamples receives captured interleaved S16 samples from PulseAudio and
+// pushes them downstream as an input audio frame.
 func (in *inputTransport) onSamples(samples []int16) (int, error) {
 	in.mu.Lock()
 	ctx := in.ctx
@@ -162,7 +173,7 @@ func (in *inputTransport) onSamples(samples []int16) (int, error) {
 		rate = defaultInRate
 	}
 	pcm := int16ToPCM(samples)
-	in.PushAudioFrame(ctx, frames.NewInputAudioRawFrame(pcm, rate, 1))
+	in.PushAudioFrame(ctx, frames.NewInputAudioRawFrame(pcm, rate, max(in.Params().AudioInChannels, 1)))
 	return len(samples), nil
 }
 
@@ -243,7 +254,7 @@ func (out *outputTransport) openStream() error {
 		stream, err = out.client.NewPlayback(
 			pulse.Int16Reader(out.fill),
 			pulse.PlaybackSampleRate(rate),
-			pulse.PlaybackChannels(monoMap),
+			pulse.PlaybackChannels(channelMap(out.Params().AudioOutChannels)),
 		)
 	})
 	if err != nil {
@@ -275,7 +286,7 @@ func (out *outputTransport) writeAudioFrame(ctx context.Context, f frames.Output
 
 	out.mu.Lock()
 	out.buf = append(out.buf, pcm...)
-	if limit := maxBufferBytes(out.SampleRate()); len(out.buf) > limit {
+	if limit := maxBufferBytes(out.SampleRate(), out.Params().AudioOutChannels); len(out.buf) > limit {
 		out.buf = out.buf[len(out.buf)-limit:]
 	}
 	out.mu.Unlock()
@@ -347,9 +358,9 @@ func int16ToPCM(samples []int16) []byte {
 	return pcm
 }
 
-func maxBufferBytes(rate int) int {
+func maxBufferBytes(rate, channels int) int {
 	if rate == 0 {
 		rate = defaultOutRate
 	}
-	return rate * 2 * maxBufferSeconds
+	return rate * 2 * max(channels, 1) * maxBufferSeconds
 }
