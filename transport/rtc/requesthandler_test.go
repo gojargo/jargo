@@ -127,7 +127,7 @@ func request(o webrtc.SessionDescription) rtc.Request {
 }
 
 // runEcho runs the echo pipeline over conn until the test ends.
-func runEcho(t *testing.T, conn *rtc.Connection) {
+func runEcho(t *testing.T, conn *rtc.Connection) *rtc.Transport {
 	t.Helper()
 	params := transport.DefaultParams()
 	params.AudioInSampleRate = opus.SampleRate
@@ -147,6 +147,7 @@ func runEcho(t *testing.T, conn *rtc.Connection) {
 			t.Error("task did not shut down")
 		}
 	})
+	return tr
 }
 
 func waitFor(t *testing.T, ch <-chan struct{}, what string) {
@@ -193,14 +194,19 @@ func TestRenegotiationReusesTheConnection(t *testing.T) {
 // TestRestartKeepsTheSession covers restart_pc: the client replaces its peer
 // connection, the server answers on a new one under a new pc_id, and the same
 // session carries on. The reader parks on the old, dead track and resumes on
-// the fresh one, so audio still makes the round trip.
+// the fresh one, so audio still makes the round trip. The client is the same
+// one: it is reported connected once, and never disconnected.
 func TestRestartKeepsTheSession(t *testing.T) {
 	h := rtc.NewRequestHandler(rtc.RequestHandlerConfig{})
 	t.Cleanup(func() { _ = h.Close() })
-	var sessions atomic.Int32
+	var sessions, connected, disconnected atomic.Int32
 	onConn := func(c *rtc.Connection) error {
 		sessions.Add(1)
-		runEcho(t, c)
+		tr := runEcho(t, c)
+		tr.Events().Add(transport.EventClientConnected, func(context.Context, any, ...any) { connected.Add(1) })
+		tr.Events().Add(transport.EventClientDisconnected, func(context.Context, any, ...any) {
+			disconnected.Add(1)
+		})
 		return nil
 	}
 
@@ -238,6 +244,12 @@ func TestRestartKeepsTheSession(t *testing.T) {
 
 	if n := sessions.Load(); n != 1 {
 		t.Fatalf("connection callback ran %d times, want 1", n)
+	}
+	if n := connected.Load(); n != 1 {
+		t.Errorf("client connected %d times, want once", n)
+	}
+	if n := disconnected.Load(); n != 0 {
+		t.Errorf("client disconnected %d times, want never", n)
 	}
 }
 

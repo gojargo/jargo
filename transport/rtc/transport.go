@@ -28,9 +28,9 @@ const readDeadline = 500 * time.Millisecond
 // Transport is a WebRTC transport backed by a Pion connection. It provides the
 // input and output processors for a pipeline.
 //
-// It raises transport.EventClientConnected when the peer connection is
-// established (again after a restart), transport.EventClientDisconnected when
-// the client goes away, and transport.EventAppMessage for each message the
+// It raises transport.EventClientConnected when the peer connection is first
+// established (a restart keeps the same client),
+// transport.EventClientDisconnected when the client goes away, and transport.EventAppMessage for each message the
 // client sends. The client passed to the first two is the *Connection.
 //
 // With video input enabled, the client's camera is read from the start and its
@@ -123,7 +123,11 @@ func (t *Transport) clientConnected() {
 	if ctx == nil {
 		return
 	}
-	t.client.handleClientConnected()
+	// A restart reconnect needs the tracks picked up again, but it is not a new
+	// client.
+	if !t.client.handleClientConnected() {
+		return
+	}
 	params := t.in.Params()
 	for _, videoSource := range configuredVideoSources(params) {
 		if !t.in.SupportsVideoInSource(videoSource) {

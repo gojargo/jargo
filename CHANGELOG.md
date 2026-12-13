@@ -213,6 +213,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A WebRTC client that restarts its peer connection is still the same client:
+  `EventClientConnected` and the `ClientConnectedFrame` come once, when it
+  first connects, not again after each restart or reconnect.
 - A mixer control frame takes effect in order with the audio queued before it,
   and is passed on, instead of reaching the mixer ahead of that audio.
 - A filter control frame on an output without a filter is no longer written to

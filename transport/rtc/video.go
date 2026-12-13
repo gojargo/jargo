@@ -256,6 +256,9 @@ type client struct {
 	videoInputTrack  videoInputTrack
 	screenVideoTrack videoInputTrack
 	videoOutputTrack *rawVideoTrack
+	// clientConnected is set once the client first connects. A restart moves
+	// the media to a new peer connection, but it is still the same client.
+	clientConnected bool
 }
 
 // track is the input track of a video source.
@@ -407,8 +410,9 @@ func (c *client) canSend() bool {
 }
 
 // handleClientConnected picks up the client's video tracks, and starts the
-// bot's own video when the transport sends video.
-func (c *client) handleClientConnected() {
+// bot's own video when the transport sends video. It reports whether the
+// client connected for the first time.
+func (c *client) handleClientConnected() (first bool) {
 	videoInputTrack := inputTrack(c.conn.VideoInputTrack())
 	screenVideoTrack := inputTrack(c.conn.ScreenVideoInputTrack())
 	var output *rawVideoTrack
@@ -427,10 +431,13 @@ func (c *client) handleClientConnected() {
 	c.videoInputTrack = videoInputTrack
 	c.screenVideoTrack = screenVideoTrack
 	c.videoOutputTrack = output
+	first = !c.clientConnected
+	c.clientConnected = true
 	c.mu.Unlock()
 	if previous != nil {
 		previous.stopTrack()
 	}
+	return first
 }
 
 // handlePeerDisconnected forgets the client's tracks and stops the bot's
