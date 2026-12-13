@@ -43,6 +43,20 @@ type Config struct {
 	RoomName string `validate:"required_without=Token"`
 	// Identity is this participant's identity. Required without Token.
 	Identity string `validate:"required_without=Token"`
+	// RoomOptions are the options the room is joined with
+	// (lksdk.WithAutoSubscribe, lksdk.WithICETransportPolicy, ...). Unset, the
+	// bot subscribes to every track automatically. With auto subscribe off it
+	// hears a participant only once it subscribes to their tracks itself.
+	RoomOptions []lksdk.ConnectOption
+}
+
+// roomOptions are the options the room is joined with: the configured ones,
+// or automatic subscription when none are.
+func (c Config) roomOptions() []lksdk.ConnectOption {
+	if c.RoomOptions != nil {
+		return c.RoomOptions
+	}
+	return []lksdk.ConnectOption{lksdk.WithAutoSubscribe(true)}
 }
 
 // Joining the room is tried connectAttempts times, waiting between attempts
@@ -190,14 +204,14 @@ func newConnection(cfg Config, audioOutChannels int) *Connection {
 		room := lksdk.NewRoom(c.cb)
 		var err error
 		if cfg.Token != "" {
-			err = room.JoinWithToken(cfg.URL, cfg.Token)
+			err = room.JoinWithToken(cfg.URL, cfg.Token, cfg.roomOptions()...)
 		} else {
 			err = room.Join(cfg.URL, lksdk.ConnectInfo{
 				APIKey:              cfg.APIKey,
 				APISecret:           cfg.APISecret,
 				RoomName:            cfg.RoomName,
 				ParticipantIdentity: cfg.Identity,
-			})
+			}, cfg.roomOptions()...)
 		}
 		if err != nil {
 			return err

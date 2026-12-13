@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/workers"
+	lksdk "github.com/livekit/server-sdk-go/v2"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -331,5 +332,21 @@ func TestLateUnsubscribeOfAReplacedAudioTrackIsIgnored(t *testing.T) {
 	conn.unsubscribedAudio("audio-track-new", "caller")
 	if len(unsubscribed) != 1 || unsubscribed[0] != "caller" {
 		t.Errorf("unsubscribed = %q, want the current track's, once", unsubscribed)
+	}
+}
+
+// TestRoomOptionsReachTheRoomConnection checks the room is joined with the
+// options configured, and subscribes automatically when none are.
+func TestRoomOptionsReachTheRoomConnection(t *testing.T) {
+	t.Parallel()
+	configured := []lksdk.ConnectOption{
+		lksdk.WithAutoSubscribe(false),
+		lksdk.WithICETransportPolicy(webrtc.ICETransportPolicyRelay),
+	}
+	if got := (Config{RoomOptions: configured}).roomOptions(); len(got) != len(configured) {
+		t.Errorf("joined with %d options, want the %d configured", len(got), len(configured))
+	}
+	if got := (Config{}).roomOptions(); len(got) != 1 {
+		t.Errorf("joined with %d options by default, want automatic subscription alone", len(got))
 	}
 }
