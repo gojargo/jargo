@@ -171,3 +171,56 @@ func TestNoAudioIsSentWithoutAudioOutput(t *testing.T) {
 		t.Error("the audio sender runs with audio output disabled")
 	}
 }
+
+// A write waiting on the sender ends when the audio output is dropped, or it
+// would only end once the whole chunk had been paced into a track nobody
+// receives.
+func TestADroppedAudioOutputEndsTheWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		drop func(*Transport)
+	}{
+		{"stopping the sender", func(tr *Transport) { tr.out.stopSending() }},
+		{"the peer disconnecting", func(tr *Transport) { tr.client.handlePeerDisconnected() }},
+		{"the client closing", func(tr *Transport) { tr.clientClosed() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, err := NewConnection(WithICEServers())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			markConnected(conn)
+			params := transport.DefaultParams()
+			params.AudioOutEnabled = true
+			params.AudioOutSampleRate = opus.SampleRate
+			tr := NewTransport(conn, params)
+			if err := tr.out.startSending(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(tr.out.stopSending)
+
+			// A second of audio, far more than the queue holds.
+			pcm := make([]byte, opus.FrameBytes(1)*50)
+			type result struct {
+				written bool
+				err     error
+			}
+			done := make(chan result, 1)
+			go func() {
+				written, err := tr.out.WriteFrame(context.Background(), frames.NewOutputAudioRawFrame(pcm, 48000, 1))
+				done <- result{written, err}
+			}()
+			time.Sleep(5 * opus.FrameDuration) // the write is waiting on the sender
+			tc.drop(tr)
+			select {
+			case r := <-done:
+				if r.err != nil || r.written {
+					t.Errorf("written = %v, %v; want the write ended unsent", r.written, r.err)
+				}
+			case <-time.After(300 * time.Millisecond):
+				t.Fatal("the write still waits after the audio output was dropped")
+			}
+		})
+	}
+}

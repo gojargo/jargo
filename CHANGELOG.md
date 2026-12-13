@@ -241,6 +241,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A WebRTC audio write waiting on the sender ends, unsent, when the sender
+  stops, the peer disconnects or the client closes, and the audio queued is
+  discarded as the peer disconnects. It waited until the whole chunk had
+  been paced into a track nobody received.
 - The WebRTC transport reads the client's audio only while the client is
   connected, from the client connected event until the peer disconnects. It
   warns when no audio arrives for 2 s while the client is connected with its

@@ -63,6 +63,7 @@ func NewTransport(conn *Connection, params transport.Params, opts ...transport.O
 	t.client = &client{conn: conn, params: params, closing: &t.closing}
 	t.in = newInput(conn, params, t.client, t.InputName)
 	t.out = newOutput(conn, params, &t.closing, t.client, t.OutputName)
+	t.client.dropAudioOutput = t.out.dropAudio
 
 	ev := t.in.Events()
 	ev.Register(transport.EventAppMessage, false)
@@ -684,6 +685,9 @@ type outputTransport struct {
 	// queued counts frames handed over but not yet sent, so a graceful end can
 	// wait for them rather than cutting the last words off.
 	queued atomic.Int64
+	// dropped is closed when the audio output is dropped, ending the writes
+	// waiting on the sender: the sender stopped, or the peer disconnected.
+	dropped chan struct{}
 
 	// closing is the transport's flag that the bot is disconnecting.
 	closing *atomic.Bool
@@ -854,6 +858,7 @@ func (out *outputTransport) startSending() error {
 	out.enc = enc
 	out.frameBytes = opus.FrameBytesAt(rate, ch)
 	out.queue = make(chan []byte, queuedFrames)
+	out.dropped = make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
 	out.cancel = cancel
 	out.running = true
@@ -868,12 +873,29 @@ func (out *outputTransport) stopSending() {
 	cancel := out.cancel
 	out.cancel = nil
 	out.running = false
+	if out.dropped != nil {
+		close(out.dropped)
+		out.dropped = nil
+	}
 	out.mu.Unlock()
 	if cancel == nil {
 		return
 	}
 	cancel()
 	tasks.Await(out.sendWG.Wait)
+}
+
+// dropAudio drops the audio output while the peer is disconnected: the writes
+// waiting on the sender end, and what is queued is discarded. The sender keeps
+// running, for the peer reconnecting.
+func (out *outputTransport) dropAudio() {
+	out.mu.Lock()
+	if out.dropped != nil {
+		close(out.dropped)
+		out.dropped = make(chan struct{})
+	}
+	out.mu.Unlock()
+	out.discardQueued()
 }
 
 // discardQueued drops audio that has not been sent yet. A barge-in has to take
@@ -1026,7 +1048,7 @@ func (out *outputTransport) writeAudioFrame(ctx context.Context, f frames.Output
 	pcm := f.AudioData().Audio
 
 	out.mu.Lock()
-	q, running := out.queue, out.running
+	q, running, dropped := out.queue, out.running, out.dropped
 	if !running {
 		out.mu.Unlock()
 		// The outgoing track is not live, so there is nowhere to send it.
@@ -1060,6 +1082,11 @@ func (out *outputTransport) writeAudioFrame(ctx context.Context, f frames.Output
 				out.queued.Add(-1)
 				// The connection went away with the chunk part queued, so the
 				// rest of it is never heard.
+				sent = false
+				return
+			case <-dropped:
+				out.queued.Add(-1)
+				// The audio output was dropped: nobody hears the rest.
 				sent = false
 				return
 			}

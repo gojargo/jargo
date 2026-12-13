@@ -264,6 +264,8 @@ type client struct {
 	// while it is set.
 	audioInput      bool
 	audioInputReady chan struct{}
+	// dropAudioOutput drops the bot's audio as the peer disconnects, when set.
+	dropAudioOutput func()
 
 	disconnectOnce sync.Once
 }
@@ -472,8 +474,8 @@ func (c *client) handleClientConnected() (first bool) {
 	return first
 }
 
-// handlePeerDisconnected forgets the client's tracks and stops the bot's
-// video.
+// handlePeerDisconnected forgets the client's tracks, stops the bot's video
+// and drops its audio.
 func (c *client) handlePeerDisconnected() {
 	c.mu.Lock()
 	output := c.videoOutputTrack
@@ -484,9 +486,13 @@ func (c *client) handlePeerDisconnected() {
 		c.audioInput = false
 		c.audioInputReady = nil
 	}
+	dropAudio := c.dropAudioOutput
 	c.mu.Unlock()
 	if output != nil {
 		output.stopTrack()
+	}
+	if dropAudio != nil {
+		dropAudio()
 	}
 }
 
