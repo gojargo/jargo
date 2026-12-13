@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/pipeline/pipelinetest"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
@@ -378,28 +379,30 @@ func TestAnAppendedMessageIsAddedOnceAndTheAssistantAsksToRun(t *testing.T) {
 	})
 }
 
-// The session ends right behind an interruption, before the assistant closes
-// the turn the interruption cut short. The end then closes both halves in
-// pipeline order: the user's pending message first, then the assistant's,
-// reported as interrupted.
-func TestRealtimeSessionEndRightAfterAnInterruptionWritesUserThenAssistant(t *testing.T) {
+// An interruption cuts the assistant's answer short and the session ends
+// right behind it. The message the assistant wrote is in the context after the
+// user's, and its turn is reported once, as interrupted.
+//
+// The interruption and the end are sent together, as one batch from the
+// pipeline's own loop: the end is queued before the assistant closes the turn
+// the interruption cut short, so the end closes both halves in pipeline order,
+// the user's pending message first. An end that came later, once the
+// assistant had closed the turn, would write the assistant's message first.
+func TestInterruptionWritesAssistantImmediately(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		convo := frames.NewLLMContext("")
 		pair := aggregators.New(convo, aggregators.WithRealtimeServiceMode(true))
 		log := watchAssistant(pair.Assistant())
-		task := pipeline.NewWorker(pipeline.New(pair.User(), pair.Assistant()), pipeline.WorkerConfig{})
-		runDone := make(chan error, 1)
-		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
-		task.QueueFrames([]frames.Frame{
-			frames.NewTranscriptionFrame("Hi!", "", "now"),
-			frames.NewLLMFullResponseStartFrame(),
-			frames.NewLLMTextFrame("Hello "),
+		pipelinetest.RunTest(t, pipeline.New(pair.User(), pair.Assistant()), pipelinetest.Options{
+			FramesToSend: []frames.Frame{
+				frames.NewTranscriptionFrame("Hi!", "", "now"),
+				frames.NewLLMFullResponseStartFrame(),
+				frames.NewLLMTextFrame("Hello "),
+				pipelinetest.NewSleepFrame(),
+				frames.NewInterruptionFrame(),
+			},
 		})
-		time.Sleep(200 * time.Millisecond)
-		task.QueueFrame(frames.NewInterruptionFrame())
-		task.StopWhenDone()
-		<-runDone
 		settle()
 
 		var got []string
