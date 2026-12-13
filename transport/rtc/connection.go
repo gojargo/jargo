@@ -193,7 +193,6 @@ type Connection struct {
 	dataChannelTimer   *time.Timer
 
 	dc                 *webrtc.DataChannel
-	dcOpen             bool
 	dataChannelEnabled bool
 	outgoing           [][]byte
 	pendingApp         [][]byte
@@ -421,7 +420,6 @@ func (c *Connection) initializeLocked() error {
 	c.remoteAudio = nil
 	c.trackReady = make(chan struct{})
 	c.dc = nil
-	c.dcOpen = false
 	c.renegotiating = false
 	c.lastReceived = time.Time{}
 	c.outgoing = nil
@@ -990,7 +988,7 @@ func (c *Connection) startDataChannelTimeoutLocked(gen int) {
 	c.dataChannelTimer = time.AfterFunc(dataChannelTimeout, func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if gen != c.gen || c.dcOpen {
+		if gen != c.gen || c.dataChannelOpenLocked() {
 			return
 		}
 		slog.Warn("rtc: data channel not established after connection, " +
@@ -1269,7 +1267,7 @@ func (c *Connection) emitAppMessage(m []byte) {
 // messages are discarded.
 func (c *Connection) SendMessage(data []byte) error {
 	c.mu.Lock()
-	if c.dc != nil && c.dcOpen {
+	if c.dataChannelOpenLocked() {
 		dc := c.dc
 		c.mu.Unlock()
 		return dc.SendText(string(data))
@@ -1286,6 +1284,13 @@ func (c *Connection) SendMessage(data []byte) error {
 		slog.Warn("rtc: message queue is full, discarding message", "size", maxMessageQueueSize)
 	}
 	return nil
+}
+
+// dataChannelOpenLocked reports whether the data channel is open now, as the
+// channel itself says: one the client has since closed is not. c.mu must be
+// held.
+func (c *Connection) dataChannelOpenLocked() bool {
+	return c.dc != nil && c.dc.ReadyState() == webrtc.DataChannelStateOpen
 }
 
 // SendAppMessage encodes message as JSON and sends it like SendMessage.
@@ -1306,7 +1311,6 @@ func (c *Connection) flushMessageQueue(gen int) {
 		return
 	}
 	c.cancelDataChannelTimerLocked()
-	c.dcOpen = true
 	dc := c.dc
 	out := c.outgoing
 	c.outgoing = nil

@@ -407,6 +407,38 @@ func TestMessagesSentBeforeTheChannelOpensAreFlushedInOrder(t *testing.T) {
 	}
 }
 
+// TestAMessageAfterTheClientClosedTheChannelIsNotAnError checks a send reads
+// whether the data channel is open from the channel itself: one the client has
+// closed falls back to queueing rather than failing every send.
+func TestAMessageAfterTheClientClosedTheChannelIsNotAnError(t *testing.T) {
+	conn, client := connectedPair(t, nil, nil)
+	closed := make(chan struct{})
+	client.dc.OnClose(func() { close(closed) })
+	if err := client.dc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, closed, "the client's data channel to close")
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		err := conn.SendAppMessage(map[string]string{"type": "server-message"})
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("sending after the client closed the data channel failed: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Once the bot's side has seen the close, every send is taken.
+	time.Sleep(300 * time.Millisecond)
+	for range 3 {
+		if err := conn.SendAppMessage(map[string]string{"type": "server-message"}); err != nil {
+			t.Fatalf("a send after the data channel closed failed: %v", err)
+		}
+	}
+}
+
 // TestAppMessagesWaitForConnect covers messages from the client that arrive
 // before the pipeline is ready: they are held until Connect, then delivered.
 func TestAppMessagesWaitForConnect(t *testing.T) {
