@@ -48,6 +48,7 @@ type InputImageFrame interface {
 // carried in TransportDestination. It is a data frame.
 type OutputImageRawFrame struct {
 	BaseDataFrame
+	OutputFrameMixin
 	ImageRawData
 	// SyncWithAudio queues the image with the audio, so it is only shown once
 	// the audio ahead of it has been sent. False shows it as soon as the output
@@ -118,6 +119,7 @@ func NewAssistantImageRawFrame(image []byte, width, height int, format string) *
 // video, at the transport's video output framerate.
 type SpriteFrame struct {
 	BaseDataFrame
+	OutputFrameMixin
 	// Images are the frames of the animation, in order.
 	Images []*OutputImageRawFrame
 }
@@ -137,6 +139,7 @@ func (f *SpriteFrame) String() string {
 // TransportSource. It is a system frame.
 type InputImageRawFrame struct {
 	BaseSystemFrame
+	InputFrameMixin
 	ImageRawData
 }
 

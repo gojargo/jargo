@@ -65,6 +65,7 @@ func (a *AudioRawData) NumFrames() int {
 // TransportSource. It is a system frame.
 type InputAudioRawFrame struct {
 	BaseSystemFrame
+	InputFrameMixin
 	AudioRawData
 }
 
@@ -90,6 +91,7 @@ func (f *InputAudioRawFrame) String() string {
 // carried in TransportDestination. It is a data frame.
 type OutputAudioRawFrame struct {
 	BaseDataFrame
+	OutputFrameMixin
 	AudioRawData
 }
 

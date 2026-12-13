@@ -644,6 +644,7 @@ func (f *TranslationFrame) String() string {
 // has one set of base fields.
 type InputTextRawFrame struct {
 	TextFrame
+	InputFrameMixin
 }
 
 func (*InputTextRawFrame) isSystemFrame() {}

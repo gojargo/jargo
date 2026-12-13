@@ -382,6 +382,29 @@ func NewBaseControlFrame(typeName string) BaseControlFrame {
 // Mixins
 //
 
+// InputFrame marks the frames that came in through an input transport, so
+// either side of a transport can tell them apart by type. Embed InputFrameMixin
+// to declare one.
+type InputFrame interface {
+	isInputFrame()
+}
+
+// InputFrameMixin is embedded to mark a frame type as an InputFrame.
+type InputFrameMixin struct{}
+
+func (InputFrameMixin) isInputFrame() {}
+
+// OutputFrame marks the frames an output transport writes out. Embed
+// OutputFrameMixin to declare one.
+type OutputFrame interface {
+	isOutputFrame()
+}
+
+// OutputFrameMixin is embedded to mark a frame type as an OutputFrame.
+type OutputFrameMixin struct{}
+
+func (OutputFrameMixin) isOutputFrame() {}
+
 // Uninterruptible marks a frame type as uninterruptible by default: a frame of
 // the type is kept queued through an interruption, and any task processing it is
 // never canceled, unless SetInterruptible says otherwise for that frame. Embed

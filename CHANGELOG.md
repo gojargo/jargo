@@ -226,6 +226,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`frames.InputFrame`** and **`frames.OutputFrame`** mark the frames that come
+  in through an input transport and the frames an output transport writes out.
+  Embed `frames.InputFrameMixin` or `frames.OutputFrameMixin` to declare one.
 - `examples/turn-management/turn-management-turn-tracking-observer`: logs each
   turn from the worker's turn tracker, its user-to-bot latency and where it
   went, and the startup costs.
