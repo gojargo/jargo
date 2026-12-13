@@ -413,11 +413,30 @@ func (in *inputTransport) StartReading(ctx context.Context) error {
 	return nil
 }
 
-// StopReading stops the reading tasks and waits for them.
+// StopReading tears the input down on a graceful end (see teardown).
+func (in *inputTransport) StopReading(ctx context.Context, _ *frames.EndFrame) error {
+	return in.teardown(ctx)
+}
+
+// CancelReading tears the input down on a cancel (see teardown).
+func (in *inputTransport) CancelReading(ctx context.Context, _ *frames.CancelFrame) error {
+	return in.teardown(ctx)
+}
+
+// Cleanup cleans the input up, then tears it down for a pipeline that never
+// delivered an end or cancel frame (see teardown).
+func (in *inputTransport) Cleanup(ctx context.Context) error {
+	err := in.BaseInput.Cleanup(ctx)
+	in.EventLoop().Run(func() { _ = in.teardown(ctx) })
+	return err
+}
+
+// teardown stops the reading tasks and waits for them. It can be called more
+// than once.
 //
 // The audio task is waited for without a bound: its read gives up within
 // readDeadline, and the resampler it uses is closed right after.
-func (in *inputTransport) StopReading(ctx context.Context) error {
+func (in *inputTransport) teardown(ctx context.Context) error {
 	in.mu.Lock()
 	cancel := in.readCancel
 	in.readCtx = nil

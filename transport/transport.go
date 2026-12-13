@@ -444,10 +444,20 @@ func (b BaseTransport) CaptureParticipantVideo(context.Context, string, int, str
 // PushAudioFrame may be called from anywhere: it queues and never blocks.
 type InputDriver interface {
 	processor.Processor
-	// StartReading begins reading media from the transport.
+	// StartReading connects the transport and begins reading media from it.
+	// The base calls it as the StartFrame arrives, once the frame has gone on,
+	// and makes the transport ready for audio (see BaseInput.SetTransportReady)
+	// once it returns. An error is reported as the frame's.
 	StartReading(ctx context.Context) error
-	// StopReading stops reading media from the transport.
-	StopReading(ctx context.Context) error
+	// StopReading stops reading media from the transport on a graceful end.
+	// The base calls it once the EndFrame has gone on and the audio task has
+	// stopped. An error is reported as the frame's. The default does nothing.
+	StopReading(ctx context.Context, f *frames.EndFrame) error
+	// CancelReading stops reading media from the transport on a cancel. The
+	// base calls it once the audio task has stopped, and pushes the
+	// CancelFrame on only after it returns; an error is reported as the
+	// frame's, and the frame is not pushed on. The default does nothing.
+	CancelReading(ctx context.Context, f *frames.CancelFrame) error
 	// StartAudioStreaming begins streaming audio from the transport's source,
 	// for a transport that does not start streaming as soon as it connects. It
 	// is driven by an InputTransportStartAudioStreamingFrame; the default does

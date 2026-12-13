@@ -429,11 +429,18 @@ func newClientInputTransport(t *wsclient.Transport, recorder *ClientRecorder) *C
 	return in
 }
 
-// StopReading stops the gap-fill stream as an end or a cancel stops the input,
-// then disconnects the session.
-func (i *ClientInputTransport) StopReading(ctx context.Context) error {
+// StopReading stops the gap-fill stream as an end stops the input, then
+// disconnects the session.
+func (i *ClientInputTransport) StopReading(ctx context.Context, f *frames.EndFrame) error {
 	i.cancelFillTask(ctx)
-	return i.RTVIInputTransport.StopReading(ctx)
+	return i.RTVIInputTransport.StopReading(ctx, f)
+}
+
+// CancelReading stops the gap-fill stream as a cancel stops the input, then
+// disconnects the session.
+func (i *ClientInputTransport) CancelReading(ctx context.Context, f *frames.CancelFrame) error {
+	i.cancelFillTask(ctx)
+	return i.RTVIInputTransport.CancelReading(ctx, f)
 }
 
 // ProcessFrame passes a frame on. When audio is enabled the start begins the

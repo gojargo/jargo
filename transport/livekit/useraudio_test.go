@@ -384,7 +384,7 @@ func TestDisabledAudioInputDoesNotReadTheTrack(t *testing.T) {
 	if err := in.StartReading(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = in.StopReading(context.Background()) })
+	t.Cleanup(func() { _ = in.StopReading(context.Background(), frames.NewEndFrame()) })
 
 	// A nil track would crash a reader started on it.
 	conn.deliverAudioTrack(nil, "alice")

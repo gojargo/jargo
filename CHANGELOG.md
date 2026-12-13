@@ -128,6 +128,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `transport.DefaultParams` (and `wsserver.DefaultParams`) keep the default
   output chunking: audio is written 40 ms at a time, not 20 ms. Set
   `AudioOut10msChunks` to 2 for the former size.
+- **Breaking:** an input transport stops on an end and on a cancel through
+  separate hooks, `StopReading(ctx, *frames.EndFrame)` and
+  `CancelReading(ctx, *frames.CancelFrame)`, and an error from either is
+  reported as the frame's rather than dropped. `BaseInput` defaults both to
+  doing nothing. The base no longer stops the reading at cleanup: a transport
+  with a connection to tear down then does so in its own `Cleanup`, after
+  `BaseInput.Cleanup`, which now cleans the processor up first. The audio task
+  starts once `StartReading` returns, or when the transport calls the new
+  `BaseInput.SetTransportReady`; audio pushed before then is dropped.
+  The local audio input closes its capture stream at cleanup, not on an end.
 - **Breaking:** `wsserver.Serializer.Serialize` returns the payloads to send
   for a frame, `[]wsserver.Message`, in order and empty when there is nothing
   to send, instead of a single `Message`, so a frame can become several wire

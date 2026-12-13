@@ -461,13 +461,31 @@ func (in *inputTransport) dataReceived(ctx context.Context, raw []byte, sender s
 	in.Events().Call(ctx, EventDataReceived, in, raw, sender)
 }
 
-// StopReading lets go of the room, then stops the reading tasks and waits for
-// them. The base calls it as an end or a cancel stops the input, and again at
-// cleanup; the room is left once the output has let go of it too.
+// StopReading tears the input down on a graceful end (see teardown).
+func (in *inputTransport) StopReading(ctx context.Context, _ *frames.EndFrame) error {
+	return in.teardown(ctx)
+}
+
+// CancelReading tears the input down on a cancel (see teardown).
+func (in *inputTransport) CancelReading(ctx context.Context, _ *frames.CancelFrame) error {
+	return in.teardown(ctx)
+}
+
+// Cleanup cleans the input up, then tears it down for a pipeline that never
+// delivered an end or cancel frame (see teardown).
+func (in *inputTransport) Cleanup(ctx context.Context) error {
+	err := in.BaseInput.Cleanup(ctx)
+	in.EventLoop().Run(func() { _ = in.teardown(ctx) })
+	return err
+}
+
+// teardown lets go of the room, then stops the reading tasks and waits for
+// them. It runs as an end or a cancel stops the input, and again at cleanup;
+// the room is left once the output has let go of it too.
 //
 // The audio task is waited for without a bound, since the resamplers it uses
 // are closed right after; it ends as soon as it is canceled.
-func (in *inputTransport) StopReading(ctx context.Context) error {
+func (in *inputTransport) teardown(ctx context.Context) error {
 	ctx = context.WithoutCancel(ctx)
 	_ = in.conn.disconnect()
 	in.mu.Lock()

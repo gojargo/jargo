@@ -145,7 +145,8 @@ func newInput(client *pulse.Client, params transport.Params, device string) *inp
 }
 
 // StartReading opens the capture stream at the input sample rate and starts
-// it, then reports the local user connected.
+// it, makes the input ready for its audio, then reports the local user
+// connected.
 func (in *inputTransport) StartReading(ctx context.Context) error {
 	rate := in.SampleRate()
 	if rate == 0 {
@@ -183,6 +184,7 @@ func (in *inputTransport) StartReading(ctx context.Context) error {
 	in.stream = stream
 	in.mu.Unlock()
 	tasks.Await(stream.Start)
+	in.SetTransportReady(ctx)
 
 	// The local user is present from the start.
 	if in.onClientConnected != nil {
@@ -210,19 +212,24 @@ func (in *inputTransport) onSamples(samples []int16) (int, error) {
 	return len(samples), nil
 }
 
-// StopReading stops and closes the capture stream.
-func (in *inputTransport) StopReading(context.Context) error {
+// Cleanup cleans the input up, then stops and closes the capture stream. An
+// end or a cancel leaves the stream open: the audio it captures after the
+// audio task has stopped goes nowhere.
+func (in *inputTransport) Cleanup(ctx context.Context) error {
+	err := in.BaseInput.Cleanup(ctx)
 	in.mu.Lock()
 	stream := in.stream
 	in.stream = nil
 	in.mu.Unlock()
 	if stream != nil {
-		tasks.Await(func() {
-			stream.Stop()
-			stream.Close()
+		in.EventLoop().Run(func() {
+			tasks.Await(func() {
+				stream.Stop()
+				stream.Close()
+			})
 		})
 	}
-	return nil
+	return err
 }
 
 //

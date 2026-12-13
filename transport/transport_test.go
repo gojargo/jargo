@@ -44,6 +44,7 @@ func (in *fakeInput) StartAudioStreaming(context.Context) error {
 }
 
 func (in *fakeInput) StartReading(ctx context.Context) error {
+	in.SetTransportReady(ctx)
 	go func() {
 		for range in.frames {
 			f := frames.NewInputAudioRawFrame(make([]byte, 1920), 48000, 1)

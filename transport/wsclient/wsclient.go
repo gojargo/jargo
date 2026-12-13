@@ -400,17 +400,22 @@ func (in *InputTransport) Setup(ctx context.Context, s processor.Setup) error {
 	return in.session.Connect(ctx)
 }
 
-// Cleanup disconnects the session and cleans the transport up. The base's
-// cleanup stops the reading, and StopReading is what disconnects.
+// Cleanup cleans the input up, disconnects the session and cleans the
+// transport up.
 func (in *InputTransport) Cleanup(ctx context.Context) error {
 	err := in.BaseInput.Cleanup(ctx)
+	in.EventLoop().Run(func() { _ = in.session.Disconnect(ctx) })
 	in.transport.cleanup(ctx)
 	return err
 }
 
-// StopReading disconnects the session as an end or cancel frame stops the
-// input: after the EndFrame has gone on, and before the CancelFrame does.
-func (in *InputTransport) StopReading(ctx context.Context) error {
+// StopReading disconnects the session once the EndFrame has gone on.
+func (in *InputTransport) StopReading(ctx context.Context, _ *frames.EndFrame) error {
+	return in.session.Disconnect(ctx)
+}
+
+// CancelReading disconnects the session before the CancelFrame goes on.
+func (in *InputTransport) CancelReading(ctx context.Context, _ *frames.CancelFrame) error {
 	return in.session.Disconnect(ctx)
 }
 

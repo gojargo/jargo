@@ -643,15 +643,36 @@ func (in *InputTransport) StartReading(ctx context.Context) error {
 	return nil
 }
 
-// StopReading stops delivering inbound frames and gives back the input's hold on
-// the connection.
+// StopReading tears the input down on a graceful end (see teardown).
+func (in *InputTransport) StopReading(ctx context.Context, _ *frames.EndFrame) error {
+	in.teardown(ctx)
+	return nil
+}
+
+// CancelReading tears the input down on a cancel (see teardown).
+func (in *InputTransport) CancelReading(ctx context.Context, _ *frames.CancelFrame) error {
+	in.teardown(ctx)
+	return nil
+}
+
+// Cleanup cleans the input up, then tears it down for a pipeline that never
+// delivered an end or cancel frame (see teardown).
+func (in *InputTransport) Cleanup(ctx context.Context) error {
+	err := in.BaseInput.Cleanup(ctx)
+	in.EventLoop().Run(func() { in.teardown(ctx) })
+	return err
+}
+
+// teardown stops delivering inbound frames, stops the session timeout and
+// gives back the input's hold on the connection. It can be called more than
+// once.
 //
 // It neither ends the read nor waits for it. The output may still have audio to
 // send, and ending the read would close the connection out from under it, so
 // that is left to whichever side releases its hold last. On a pipeline built
 // without the output in it that is this call, and the connection closes here as
 // it always did.
-func (in *InputTransport) StopReading(ctx context.Context) error {
+func (in *InputTransport) teardown(ctx context.Context) {
 	in.mu.Lock()
 	in.stopping = true
 	monitorTask := in.monitorTask
@@ -663,7 +684,6 @@ func (in *InputTransport) StopReading(ctx context.Context) error {
 	if in.released.CompareAndSwap(false, true) {
 		in.sess.release()
 	}
-	return nil
 }
 
 // stopped reports that the pipeline has stopped and the receive task is no

@@ -143,7 +143,19 @@ func (bi *BaseInput) SetAudioInFilter(f audio.Filter) {
 func (bi *BaseInput) StartReading(context.Context) error { return nil }
 
 // StopReading is the default no-op; a concrete transport overrides it.
-func (bi *BaseInput) StopReading(context.Context) error { return nil }
+func (bi *BaseInput) StopReading(context.Context, *frames.EndFrame) error { return nil }
+
+// CancelReading is the default no-op; a concrete transport overrides it.
+func (bi *BaseInput) CancelReading(context.Context, *frames.CancelFrame) error { return nil }
+
+// SetTransportReady makes the input ready for the audio it reads: it starts
+// the audio task, with an empty queue, if audio input is enabled. A transport
+// calls it once it is connected, at the end of its StartReading; the base calls
+// it again as StartReading returns, which does nothing if the transport did.
+// Audio pushed before it is dropped.
+func (bi *BaseInput) SetTransportReady(ctx context.Context) {
+	bi.createAudioTask(ctx)
+}
 
 // StartAudioStreaming is the default no-op; a concrete transport overrides it to
 // begin streaming audio from its source.
@@ -281,7 +293,9 @@ func (bi *BaseInput) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 		}
 		return bi.startStreaming(ctx)
 	case *frames.CancelFrame:
-		bi.stopStreaming(ctx)
+		if err := bi.cancel(ctx, fr); err != nil {
+			return err
+		}
 		return bi.PushFrame(ctx, f, dir)
 	case frames.InputAudioFrame:
 		// Audio pushed in from upstream (by the RTVI processor, say) goes down
@@ -302,8 +316,7 @@ func (bi *BaseInput) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 		if err := bi.PushFrame(ctx, f, dir); err != nil {
 			return err
 		}
-		bi.stopStreaming(ctx)
-		return nil
+		return bi.stop(ctx, fr)
 	case *frames.StopFrame:
 		if err := bi.PushFrame(ctx, f, dir); err != nil {
 			return err
@@ -325,14 +338,18 @@ func (bi *BaseInput) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 	}
 }
 
-// Cleanup stops the audio task, the input filter and the processor.
+// Cleanup cleans the processor up, then stops the audio task and the input
+// filter. It does not stop the transport's reading: a transport with a
+// connection to tear down at cleanup does so in a Cleanup of its own, after
+// this one.
 //
-// The teardown runs on the session's loop, as one step among its tasks: the
-// pipeline cleans up from a goroutine of its own, and the frame that ended the
-// session may still be stopping the same task.
+// The audio task and the filter stop on the session's loop, as one step among
+// its tasks: the pipeline cleans up from a goroutine of its own, and the frame
+// that ended the session may still be stopping the same task.
 func (bi *BaseInput) Cleanup(ctx context.Context) error {
+	err := bi.Base.Cleanup(ctx)
 	bi.EventLoop().Run(func() {
-		bi.stopStreaming(ctx)
+		bi.cancelAudioTask(ctx)
 
 		// Paired with the start in Setup, and made even when the filter
 		// failed, to release whatever its Start acquired before failing. The
@@ -343,19 +360,21 @@ func (bi *BaseInput) Cleanup(ctx context.Context) error {
 			_ = bi.params.AudioInFilter.Stop(ctx)
 		}
 	})
-	return bi.Base.Cleanup(ctx)
+	return err
 }
 
-// startStreaming starts the transport: the audio task first, then the
-// driver's reading, so the first audio read has a queue to go to.
+// startStreaming starts the transport: the driver's reading, which connects
+// it, then the audio task, once the transport is ready for the audio it reads.
 func (bi *BaseInput) startStreaming(ctx context.Context) error {
 	bi.mu.Lock()
 	bi.paused = false
 	bi.mu.Unlock()
 
-	bi.createAudioTask(ctx)
-
-	return bi.self.StartReading(ctx)
+	if err := bi.self.StartReading(ctx); err != nil {
+		return err
+	}
+	bi.SetTransportReady(ctx)
+	return nil
 }
 
 // pause stops received audio from reaching the pipeline while leaving the
@@ -373,10 +392,18 @@ func (bi *BaseInput) pause(ctx context.Context) {
 	bi.createAudioTask(ctx)
 }
 
-// stopStreaming stops the driver's reading and the audio task.
-func (bi *BaseInput) stopStreaming(ctx context.Context) {
-	_ = bi.self.StopReading(ctx)
+// stop ends the input on a graceful end: the audio task, then the driver's
+// reading.
+func (bi *BaseInput) stop(ctx context.Context, f *frames.EndFrame) error {
 	bi.cancelAudioTask(ctx)
+	return bi.self.StopReading(ctx, f)
+}
+
+// cancel ends the input on a cancel: the audio task, then the driver's
+// reading.
+func (bi *BaseInput) cancel(ctx context.Context, f *frames.CancelFrame) error {
+	bi.cancelAudioTask(ctx)
+	return bi.self.CancelReading(ctx, f)
 }
 
 // createAudioTask starts the audio task with an empty queue, if audio input is

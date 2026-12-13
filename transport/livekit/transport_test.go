@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/audio/opus"
+	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/transport"
 )
 
@@ -61,7 +62,7 @@ func TestStartAndStopReading(t *testing.T) {
 	}
 
 	done := make(chan error, 1)
-	go func() { done <- in.StopReading(t.Context()) }()
+	go func() { done <- in.StopReading(t.Context(), frames.NewEndFrame()) }()
 	select {
 	case err := <-done:
 		if err != nil {
