@@ -86,17 +86,25 @@ func New(cfg Config) (*Transport, error) {
 	if err != nil {
 		return nil, fmt.Errorf("localaudio: connect to PulseAudio: %w", err)
 	}
-	return &Transport{
+	t := &Transport{
 		Name:   "LocalAudioTransport",
 		client: client,
 		in:     newInput(client, cfg.Params),
 		out:    newOutput(client, cfg.Params),
-	}, nil
+	}
+	t.in.Events().Register(transport.EventClientConnected, false)
+	t.in.onClientConnected = t.onClientConnected
+	return t, nil
 }
 
-// Events returns the registry of the events the transport raises. A local
-// device has no clients, so it raises none of the client events.
+// Events returns the registry of the events the transport raises. The local
+// user is present from the start, so transport.EventClientConnected is raised
+// once the input starts, with a nil client.
 func (t *Transport) Events() *event.Registry { return t.in.Events() }
+
+func (t *Transport) onClientConnected(ctx context.Context) {
+	t.in.Events().Call(ctx, transport.EventClientConnected, t, nil)
+}
 
 // Input returns the input processor.
 func (t *Transport) Input() processor.Processor { return t.in }
@@ -114,6 +122,8 @@ func (t *Transport) Close() { t.client.Close() }
 type inputTransport struct {
 	*transport.BaseInput
 	client *pulse.Client
+	// onClientConnected raises the transport's client connected event.
+	onClientConnected func(ctx context.Context)
 
 	mu     sync.Mutex
 	stream *pulse.RecordStream
@@ -126,7 +136,8 @@ func newInput(client *pulse.Client, params transport.Params) *inputTransport {
 	return in
 }
 
-// StartReading opens the capture stream at the input sample rate and starts it.
+// StartReading opens the capture stream at the input sample rate and starts
+// it, then reports the local user connected.
 func (in *inputTransport) StartReading(ctx context.Context) error {
 	rate := in.SampleRate()
 	if rate == 0 {
@@ -156,6 +167,12 @@ func (in *inputTransport) StartReading(ctx context.Context) error {
 	in.stream = stream
 	in.mu.Unlock()
 	tasks.Await(stream.Start)
+
+	// The local user is present from the start.
+	if in.onClientConnected != nil {
+		in.onClientConnected(ctx)
+	}
+	in.PushClientConnected(ctx)
 	return nil
 }
 

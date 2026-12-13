@@ -213,6 +213,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The local audio transport reports the local user connected when it starts:
+  it raises `transport.EventClientConnected` (with a nil client) and pushes a
+  `ClientConnectedFrame`, so handlers that start the conversation on connect
+  run.
 - The local audio transport captures and plays the configured number of
   channels (`AudioInChannels`, `AudioOutChannels`) instead of always mono, and
   labels the captured frames with it.
