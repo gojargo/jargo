@@ -124,6 +124,20 @@ func (bi *BaseInput) SampleRate() int { return bi.sampleRate }
 // Params returns the transport parameters.
 func (bi *BaseInput) Params() Params { return bi.params }
 
+// AudioInFilter is the input audio filter while it works: nil when none is
+// set, and once it fails, when audio passes through unfiltered.
+func (bi *BaseInput) AudioInFilter() audio.Filter { return bi.filter }
+
+// SetAudioInFilter replaces the input audio filter, nil for none. Set it before
+// the transport starts: the filter is started with the transport and stopped
+// with it.
+func (bi *BaseInput) SetAudioInFilter(f audio.Filter) {
+	// The params hold the filter to stop with the transport, even after it
+	// fails and stops being applied.
+	bi.params.AudioInFilter = f
+	bi.filter = f
+}
+
 // StartReading is the default no-op; a concrete transport overrides it.
 func (bi *BaseInput) StartReading(context.Context) error { return nil }
 
