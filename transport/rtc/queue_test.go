@@ -85,3 +85,22 @@ func TestWriteAudioBlocksOncePastTheCushion(t *testing.T) {
 			"should have waited for: output is not paced", nFrames, elapsed, least)
 	}
 }
+
+// A message sent once the bot is disconnecting is discarded: it is neither
+// sent nor queued for a data channel that may still open.
+func TestAMessageIsDiscardedWhileClosing(t *testing.T) {
+	out := newTestOutput(t)
+	out.closing.Store(true)
+
+	written, err := out.WriteFrame(context.Background(),
+		frames.NewOutputTransportMessageUrgentFrame(map[string]any{"type": "server-message"}))
+	if err != nil || !written {
+		t.Fatalf("written = %v, %v; want the message taken and dropped", written, err)
+	}
+	out.conn.mu.Lock()
+	queued := len(out.conn.outgoing)
+	out.conn.mu.Unlock()
+	if queued != 0 {
+		t.Errorf("%d messages queued, want none", queued)
+	}
+}

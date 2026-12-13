@@ -715,7 +715,15 @@ func (out *outputTransport) writeVideoFrame(f *frames.OutputImageRawFrame) bool 
 // transport's own business: this one speaks JSON to a browser client, which
 // parses every message it receives, so every message is marshaled, a string
 // included.
+//
+// A message sent once the bot is disconnecting is discarded: the peer
+// connection is closing.
 func (out *outputTransport) sendMessage(_ context.Context, f frames.OutputTransportMessage) error {
+	if out.closing.Load() {
+		slog.Debug("rtc: discarding app message: peer connection is closing",
+			"type", messageType(f.TransportMessage()))
+		return nil
+	}
 	data, err := encodeMessage(f.TransportMessage())
 	if err != nil {
 		return err
@@ -723,6 +731,18 @@ func (out *outputTransport) sendMessage(_ context.Context, f frames.OutputTransp
 	// The send waits off the loop, for a data channel with no room left.
 	tasks.Await(func() { err = out.conn.SendMessage(data) })
 	return err
+}
+
+// messageType names an application message for a log: its "type" when it is
+// an object that has one, its Go type otherwise.
+func messageType(message any) string {
+	if m, ok := message.(map[string]any); ok {
+		if typ, ok := m["type"]; ok {
+			return fmt.Sprint(typ)
+		}
+		return "unknown"
+	}
+	return fmt.Sprintf("%T", message)
 }
 
 // encodeMessage encodes an application message for the data channel as JSON.

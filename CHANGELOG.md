@@ -236,6 +236,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The WebRTC transport checks the data channel is open on every send, as the
+  channel reports it, so a message after the client closed the channel is
+  queued rather than failing.
+- The WebRTC transport discards an application message once the bot is
+  disconnecting, with a debug log, rather than sending or queuing it.
 - The WebSocket server's session timeout stops when the input does, so a call
   that is ending, its goodbye still playing, is no longer reported as having
   run too long. Once it is running, the timeout fires even if the connection
