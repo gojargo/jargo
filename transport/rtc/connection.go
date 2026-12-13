@@ -202,6 +202,9 @@ type Connection struct {
 
 	// liveTracks are the client's tracks that started and have not ended.
 	liveTracks map[*webrtc.TrackRemote]struct{}
+	// audioInputDisabled is set while the client reports its microphone off.
+	// It goes with the input tracks, so it is cleared along with them.
+	audioInputDisabled bool
 
 	dc                 *webrtc.DataChannel
 	dataChannelEnabled bool
@@ -765,6 +768,15 @@ func (c *Connection) stopTracksLocked() {
 		t.Stop()
 	}
 	c.trackMap = nil
+	c.audioInputDisabled = false
+}
+
+// AudioInputEnabled reports whether the client's microphone is on, as far as
+// it has said: a client that reported no status has it on.
+func (c *Connection) AudioInputEnabled() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.audioInputDisabled
 }
 
 // remoteVideoTrack waits for the incoming video track of receiver, from the
@@ -1114,6 +1126,10 @@ func (c *Connection) handleSignalingMessage(raw json.RawMessage) error {
 	}
 	var track *Track
 	switch m.ReceiverIndex {
+	case AudioTransceiverIndex:
+		c.mu.Lock()
+		c.audioInputDisabled = !m.Enabled
+		c.mu.Unlock()
 	case VideoTransceiverIndex:
 		track = c.VideoInputTrack()
 	case ScreenVideoTransceiverIndex:

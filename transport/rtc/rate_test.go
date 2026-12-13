@@ -38,6 +38,11 @@ type rateRecorder struct {
 	mu      sync.Mutex
 	rates   map[int]int
 	samples int
+	// connected is set once the client connected frame went by; early counts
+	// the audio frames before it, and noPTS those without a timestamp.
+	connected bool
+	early     int
+	noPTS     int
 }
 
 func newRateRecorder() *rateRecorder {
@@ -50,10 +55,21 @@ func (r *rateRecorder) ProcessFrame(ctx context.Context, f frames.Frame, dir pro
 	if err := r.Base.ProcessFrame(ctx, f, dir); err != nil {
 		return err
 	}
+	if _, ok := f.(*frames.ClientConnectedFrame); ok {
+		r.mu.Lock()
+		r.connected = true
+		r.mu.Unlock()
+	}
 	if in, ok := f.(*frames.InputAudioRawFrame); ok {
 		r.mu.Lock()
 		r.rates[in.SampleRate]++
 		r.samples += len(in.Audio) / 2
+		if !r.connected {
+			r.early++
+		}
+		if _, has := in.PTS(); !has {
+			r.noPTS++
+		}
 		r.mu.Unlock()
 		out := frames.NewOutputAudioRawFrame(in.Audio, in.SampleRate, in.NumChannels)
 		return r.PushFrame(ctx, out, processor.Downstream)
@@ -245,6 +261,18 @@ func TestWebRTCConvertsToThePipelineRates(t *testing.T) {
 			t.Errorf("the pipeline received %d samples per frame, want about %d at %d Hz",
 				per, inRate/50, inRate)
 		}
+	}
+
+	// The audio is read only once the client has connected, and each frame
+	// keeps the timestamp of the packet it was decoded from.
+	rec.mu.Lock()
+	early, noPTS := rec.early, rec.noPTS
+	rec.mu.Unlock()
+	if early > 0 {
+		t.Errorf("%d audio frames reached the pipeline before the client connected", early)
+	}
+	if noPTS > 0 {
+		t.Errorf("%d audio frames carry no timestamp", noPTS)
 	}
 
 	if pitch := ear.pitch(); pitch < toneHz*0.85 || pitch > toneHz*1.15 {

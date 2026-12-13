@@ -800,3 +800,56 @@ func TestTheAudioIsReadOnlyWithAudioInputEnabled(t *testing.T) {
 		}
 	}
 }
+
+// The audio is to be read from the client connecting until the peer
+// disconnects, and again once it reconnects.
+func TestTheAudioIsReadOnlyWhileTheClientIsConnected(t *testing.T) {
+	v := newVideoInput(t, videoParams())
+	c := v.tr.client
+	waits := func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		return c.waitAudioInput(ctx) != nil
+	}
+	if !waits() {
+		t.Fatal("the audio is read before the client connected")
+	}
+	c.handleClientConnected()
+	if waits() {
+		t.Fatal("the audio is not read once the client connected")
+	}
+	c.handlePeerDisconnected()
+	if !waits() {
+		t.Fatal("the audio is read while the peer is disconnected")
+	}
+	c.handleClientConnected()
+	if waits() {
+		t.Fatal("the audio is not read once the client reconnected")
+	}
+}
+
+// A track status for the microphone records whether it is on, until the input
+// tracks are dropped.
+func TestTheMicrophoneStatusIsRecorded(t *testing.T) {
+	conn, err := NewConnection()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if !conn.AudioInputEnabled() {
+		t.Fatal("the microphone is off before the client said anything")
+	}
+	if err := conn.handleSignalingMessage(json.RawMessage(
+		`{"type":"trackStatus","receiver_index":0,"enabled":false}`)); err != nil {
+		t.Fatal(err)
+	}
+	if conn.AudioInputEnabled() {
+		t.Fatal("the microphone is on after the client turned it off")
+	}
+	conn.mu.Lock()
+	conn.stopTracksLocked()
+	conn.mu.Unlock()
+	if !conn.AudioInputEnabled() {
+		t.Fatal("the microphone status outlived the input tracks")
+	}
+}

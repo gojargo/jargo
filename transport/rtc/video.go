@@ -259,6 +259,11 @@ type client struct {
 	// clientConnected is set once the client first connects. A restart moves
 	// the media to a new peer connection, but it is still the same client.
 	clientConnected bool
+	// audioInput is set while the client's audio is to be read: from the
+	// client connecting until the peer disconnects. audioInputReady is closed
+	// while it is set.
+	audioInput      bool
+	audioInputReady chan struct{}
 
 	disconnectOnce sync.Once
 }
@@ -456,6 +461,10 @@ func (c *client) handleClientConnected() (first bool) {
 	c.videoOutputTrack = output
 	first = !c.clientConnected
 	c.clientConnected = true
+	if !c.audioInput {
+		c.audioInput = true
+		close(c.audioInputReadyLocked())
+	}
 	c.mu.Unlock()
 	if previous != nil {
 		previous.stopTrack()
@@ -471,9 +480,36 @@ func (c *client) handlePeerDisconnected() {
 	c.videoInputTrack = nil
 	c.screenVideoTrack = nil
 	c.videoOutputTrack = nil
+	if c.audioInput {
+		c.audioInput = false
+		c.audioInputReady = nil
+	}
 	c.mu.Unlock()
 	if output != nil {
 		output.stopTrack()
+	}
+}
+
+// audioInputReadyLocked is the channel closed while the audio is to be read.
+// c.mu must be held.
+func (c *client) audioInputReadyLocked() chan struct{} {
+	if c.audioInputReady == nil {
+		c.audioInputReady = make(chan struct{})
+	}
+	return c.audioInputReady
+}
+
+// waitAudioInput waits until the client's audio is to be read, or ctx is
+// done.
+func (c *client) waitAudioInput(ctx context.Context) error {
+	c.mu.Lock()
+	ready := c.audioInputReadyLocked()
+	c.mu.Unlock()
+	select {
+	case <-ready:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

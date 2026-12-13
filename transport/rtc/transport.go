@@ -25,6 +25,10 @@ import (
 // cancellation between packets.
 const readDeadline = 500 * time.Millisecond
 
+// noAudioTimeout is how long the client's audio may be silent before the
+// input warns that none is arriving.
+const noAudioTimeout = 2 * time.Second
+
 // Transport is a WebRTC transport backed by a Pion connection. It provides the
 // input and output processors for a pipeline.
 //
@@ -236,8 +240,11 @@ type inputTransport struct {
 
 	// receiveAudioTask reads the client's audio.
 	receiveAudioTask *tasks.Task
-	mu               sync.Mutex // guards readCancel, readCtx and receiveVideo
-	readCancel       context.CancelFunc
+	// lastAudio is when the audio reader last received audio, or started
+	// waiting for it. Only the reader uses it.
+	lastAudio  time.Time
+	mu         sync.Mutex // guards readCancel, readCtx and receiveVideo
+	readCancel context.CancelFunc
 	// readCtx is the context the input reads under, nil while it is not.
 	readCtx context.Context //nolint:containedctx // the reading's lifetime, for the connection's callbacks
 }
@@ -502,30 +509,43 @@ func (in *inputTransport) sampleRate() int {
 // ctx is done or the connection closes. The reading and the decoding are done
 // off the loop; only the queueing is done holding it.
 func (in *inputTransport) receiveAudio(ctx context.Context) {
-	var (
-		track *webrtc.TrackRemote
-		err   error
-	)
-	tasks.Await(func() { track, err = in.conn.RemoteAudioTrack(ctx) })
-	if err != nil {
-		return
-	}
 	ch := channels(in.Params().AudioInChannels)
 	rate := in.sampleRate()
 
+	var track *webrtc.TrackRemote
 	for ctx.Err() == nil {
+		// The audio is read only while the client is connected: its track is
+		// picked up as the client connects and forgotten as the peer
+		// disconnects.
 		var (
 			pcm  []byte
+			pts  uint32
 			gone bool
 		)
-		tasks.Await(func() { pcm, track, gone = in.readAudio(ctx, track) })
+		tasks.Await(func() {
+			if in.client.waitAudioInput(ctx) != nil {
+				gone = true
+				return
+			}
+			if track == nil {
+				var err error
+				if track, err = in.conn.RemoteAudioTrack(ctx); err != nil {
+					gone = true
+					return
+				}
+				in.lastAudio = time.Now()
+			}
+			pcm, pts, track, gone = in.readAudio(ctx, track)
+		})
 		if gone {
 			return
 		}
 		if len(pcm) == 0 {
 			continue
 		}
-		in.PushAudioFrame(ctx, frames.NewInputAudioRawFrame(pcm, rate, ch))
+		f := frames.NewInputAudioRawFrame(pcm, rate, ch)
+		f.SetPTS(int64(pts))
+		in.PushAudioFrame(ctx, f)
 	}
 }
 
@@ -534,13 +554,14 @@ func (in *inputTransport) receiveAudio(ctx context.Context) {
 // decode this time, the track to read from next, and whether reading is over.
 func (in *inputTransport) readAudio(
 	ctx context.Context, track *webrtc.TrackRemote,
-) (pcm []byte, next *webrtc.TrackRemote, gone bool) {
+) (pcm []byte, pts uint32, next *webrtc.TrackRemote, gone bool) {
 	_ = track.SetReadDeadline(time.Now().Add(readDeadline))
 	pkt, _, err := track.ReadRTP()
 	if err != nil {
 		// A deadline lets us re-check ctx.
 		if errors.Is(err, os.ErrDeadlineExceeded) {
-			return nil, track, false
+			in.warnNoAudio()
+			return nil, 0, track, false
 		}
 		// Any other error means the track is gone. Reading it again would
 		// fail the same way, so park until a restart brings a fresh one;
@@ -550,20 +571,34 @@ func (in *inputTransport) readAudio(
 		in.conn.trackEnded(track)
 		track, err = in.conn.nextRemoteAudioTrack(ctx, track)
 		if err != nil {
-			return nil, nil, true
+			return nil, 0, nil, true
 		}
-		return nil, track, false
+		in.lastAudio = time.Now()
+		return nil, 0, track, false
 	}
+	in.lastAudio = time.Now()
 	if len(pkt.Payload) == 0 {
-		return nil, track, false
+		return nil, 0, track, false
 	}
 	pcm, err = in.dec.Decode(pkt.Payload)
 	if err != nil {
-		return nil, track, false
+		return nil, 0, track, false
 	}
 	// The codec always decodes at 48 kHz; the pipeline gets the rate it asked
-	// for.
-	return in.resampler.Process(pcm), track, false
+	// for. The frame keeps the packet's timestamp.
+	return in.resampler.Process(pcm), pkt.Timestamp, track, false
+}
+
+// warnNoAudio warns, every noAudioTimeout without audio, that none is arriving
+// while the client is connected with its microphone on.
+func (in *inputTransport) warnNoAudio() {
+	if time.Since(in.lastAudio) < noAudioTimeout {
+		return
+	}
+	if in.conn.IsConnected() && in.conn.AudioInputEnabled() {
+		slog.Warn("rtc: timeout, no audio frame received within the specified time")
+	}
+	in.lastAudio = time.Now()
 }
 
 // queuedFrames is how far the writer may run ahead of the sender. It has to be

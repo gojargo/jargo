@@ -241,6 +241,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The WebRTC transport reads the client's audio only while the client is
+  connected, from the client connected event until the peer disconnects. It
+  warns when no audio arrives for 2 s while the client is connected with its
+  microphone on, and each input audio frame keeps its packet's timestamp as
+  its PTS. A track status for the microphone is recorded, and
+  `rtc.Connection.AudioInputEnabled` reports it.
 - The WebRTC transport sends no audio, silence included, with audio output
   disabled.
 - The WebRTC transport drops output audio at once while no client is
