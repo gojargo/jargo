@@ -180,10 +180,15 @@ func writeTestParams() transport.Params {
 	return params
 }
 
+// writeTestChunk is the size of the chunks an output with writeTestParams
+// writes: 40 ms of 16 kHz mono. It is spelled out rather than read from the
+// output, whose setup sets it on a goroutine of its own.
+const writeTestChunk = 16000 / 100 * 2 * 4
+
 // chunkOf returns one chunk of 16 kHz audio of the output, every byte set to
 // fill.
-func chunkOf(o *writingOutput, fill byte) *frames.OutputAudioRawFrame {
-	return frames.NewOutputAudioRawFrame(bytes.Repeat([]byte{fill}, o.ChunkSize()), 16000, 1)
+func chunkOf(_ *writingOutput, fill byte) *frames.OutputAudioRawFrame {
+	return frames.NewOutputAudioRawFrame(bytes.Repeat([]byte{fill}, writeTestChunk), 16000, 1)
 }
 
 func TestBaseOutputDownstreamSystemFramesAreWrittenRightAway(t *testing.T) {
@@ -262,7 +267,7 @@ func TestBaseOutputUpstreamOutputAndAudioControlFramesArePassedOnUnwritten(t *te
 			t.Fatal(err)
 		}
 		sent := []frames.Frame{
-			frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{1}, o.ChunkSize()), 16000, 1),
+			frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{1}, writeTestChunk), 16000, 1),
 			image,
 			frames.NewSpriteFrame([]*frames.OutputImageRawFrame{image}),
 			frames.NewOutputTransportMessageFrame(map[string]any{"hello": "world"}),
@@ -340,7 +345,7 @@ func TestBaseOutputBotSpeakingFramesAreWrittenAroundTheAudio(t *testing.T) {
 		o := newWritingOutput(writeTestParams())
 		run := runWriting(t, o)
 
-		run.worker.QueueFrame(frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{1}, o.ChunkSize()), 16000, 1))
+		run.worker.QueueFrame(frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{1}, writeTestChunk), 16000, 1))
 		run.worker.QueueFrame(frames.NewTTSStoppedFrame())
 		time.Sleep(100 * time.Millisecond)
 
