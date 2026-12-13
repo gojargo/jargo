@@ -173,6 +173,19 @@ func (t *Transport) GetClientID(client any) string {
 // Output returns the output processor.
 func (t *Transport) Output() processor.Processor { return t.out }
 
+// SendMessage sends message to the participant whose identity is
+// participantID, or to the whole room when it is "", writing it right away.
+func (t *Transport) SendMessage(ctx context.Context, message any, participantID string) error {
+	_, err := t.out.WriteFrame(ctx, NewLiveKitOutputTransportMessageFrame(message, participantID))
+	return err
+}
+
+// SendMessageUrgent is SendMessage with an urgent message frame.
+func (t *Transport) SendMessageUrgent(ctx context.Context, message any, participantID string) error {
+	_, err := t.out.WriteFrame(ctx, NewLiveKitOutputTransportMessageUrgentFrame(message, participantID))
+	return err
+}
+
 func channels(n int) int {
 	if n == 0 {
 		return 1
@@ -676,7 +689,8 @@ func (out *outputTransport) sendMessage(_ context.Context, f frames.OutputTransp
 		return err
 	}
 	// Publishing waits off the loop.
-	tasks.Await(func() { out.conn.SendMessage(data) })
+	destination := messageDestination(f)
+	tasks.Await(func() { out.conn.SendMessage(data, destination) })
 	return nil
 }
 

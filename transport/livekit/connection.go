@@ -719,20 +719,23 @@ func (c *Connection) activeSpeakersChanged(identities []string) {
 	}
 }
 
-// SendMessage publishes an application message to the room, reliably, so the
-// messages arrive, and in the order they were sent. Nothing is sent while the
-// bot is not in the room, and a publish that fails is logged, not returned.
-func (c *Connection) SendMessage(data []byte) {
+// SendMessage publishes an application message, reliably, so the messages
+// arrive, and in the order they were sent: to the participant whose identity
+// is participantID, or to the whole room when it is "". Nothing is sent while
+// the bot is not in the room, and a publish that fails is logged, not
+// returned.
+func (c *Connection) SendMessage(data []byte, participantID string) {
 	c.disconnectMu.Lock()
 	connected := c.connected
 	c.disconnectMu.Unlock()
 	if !connected {
 		return
 	}
-	err := c.Room().LocalParticipant.PublishDataPacket(
-		&lksdk.UserDataPacket{Payload: data}, lksdk.WithDataPublishReliable(true),
-	)
-	if err != nil {
+	opts := []lksdk.DataPublishOption{lksdk.WithDataPublishReliable(true)}
+	if participantID != "" {
+		opts = append(opts, lksdk.WithDataPublishDestination([]string{participantID}))
+	}
+	if err := c.Room().LocalParticipant.PublishDataPacket(&lksdk.UserDataPacket{Payload: data}, opts...); err != nil {
 		slog.Error("livekit: error sending data", "err", err)
 	}
 }

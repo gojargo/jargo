@@ -350,3 +350,28 @@ func TestRoomOptionsReachTheRoomConnection(t *testing.T) {
 		t.Errorf("joined with %d options by default, want automatic subscription alone", len(got))
 	}
 }
+
+// TestMessageFramesCarryTheirParticipant checks a LiveKit message frame is
+// sent to the participant it names, a plain message frame to the whole room,
+// and that the urgent one is written ahead of the queue like any urgent
+// message.
+func TestMessageFramesCarryTheirParticipant(t *testing.T) {
+	t.Parallel()
+	queued := NewLiveKitOutputTransportMessageFrame(map[string]any{"hello": "world"}, "participant-1")
+	urgent := NewLiveKitOutputTransportMessageUrgentFrame("hello", "participant-2")
+	for f, want := range map[frames.OutputTransportMessage]string{
+		queued: "participant-1",
+		urgent: "participant-2",
+		frames.NewOutputTransportMessageFrame("hello"): "",
+	} {
+		if got := messageDestination(f); got != want {
+			t.Errorf("%s is for %q, want %q", f.Name(), got, want)
+		}
+	}
+	if _, ok := frames.Frame(urgent).(frames.SystemFrame); !ok {
+		t.Error("the urgent message is not a system frame")
+	}
+	if _, ok := frames.Frame(queued).(frames.OutputFrame); !ok {
+		t.Error("the message is not an output frame")
+	}
+}

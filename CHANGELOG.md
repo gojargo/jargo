@@ -288,6 +288,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`livekit.RESTHelper`** calls the LiveKit server API with a short-lived
   token signed by the API key and secret; `DeleteRoomByName` deletes a room
   and everyone in it.
+- **`livekit.LiveKitOutputTransportMessageFrame`** and its urgent form send a
+  message to one participant (`ParticipantID`), or to the whole room when it
+  is empty; `Transport.SendMessage` and `SendMessageUrgent` write one right
+  away. `Connection.SendMessage` takes the participant to send to.
 - **`transport.Params.WriteTimeout`** bounds every write to the transport
   (10 s by default, `transport.DefaultWriteTimeout`), not just audio: a peer
   that stops reading is written off whatever frame the write was carrying.
