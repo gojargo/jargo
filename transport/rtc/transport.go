@@ -204,6 +204,18 @@ func (t *Transport) CaptureParticipantVideo(
 	return nil
 }
 
+// CaptureParticipantAudio starts reading the client's audio source, the
+// microphone when audioSource is "", if it is not read already. Audio input
+// has to be enabled for it to be read at all; it is read from the start
+// when it is.
+func (t *Transport) CaptureParticipantAudio(_ context.Context, audioSource string) error {
+	if audioSource == "" {
+		audioSource = micAudioSource
+	}
+	t.in.captureParticipantMedia(audioSource, 0)
+	return nil
+}
+
 // inputTransport reads Opus RTP from the connection, decodes it to PCM, and
 // pushes InputAudioRawFrames into the pipeline at the input sample rate. It
 // also reads the client's video sources, as UserImageRawFrames.
@@ -357,6 +369,11 @@ func (in *inputTransport) removeAllVideo(ctx context.Context) {
 // (0 for only the frames that answer image requests, transport.EveryFrame for
 // every frame), read from now on. The microphone is read from the start.
 func (in *inputTransport) captureParticipantMedia(source string, framerate int) {
+	if source == micAudioSource {
+		// Start reading the audio if it is not read already.
+		in.startReceiveAudio()
+		return
+	}
 	if !in.SupportsVideoInSource(source) {
 		return
 	}
@@ -364,6 +381,18 @@ func (in *inputTransport) captureParticipantMedia(source string, framerate int) 
 	if in.Params().VideoInEnabled {
 		in.startReceiveVideo(source)
 	}
+}
+
+// startReceiveAudio starts the task reading the client's audio, if audio input
+// is enabled, the input is reading, and the task is not running already.
+func (in *inputTransport) startReceiveAudio() {
+	in.mu.Lock()
+	readCtx := in.readCtx
+	in.mu.Unlock()
+	if in.receiveAudioTask != nil || readCtx == nil || !in.Params().AudioInEnabled {
+		return
+	}
+	in.receiveAudioTask = in.CreateTask(readCtx, "receive_audio", in.receiveAudio)
 }
 
 func channels(n int) int {
@@ -395,7 +424,7 @@ func (in *inputTransport) StartReading(ctx context.Context) error {
 	in.readCancel = cancel
 	in.readCtx = readCtx
 	in.mu.Unlock()
-	in.receiveAudioTask = in.CreateTask(readCtx, "receive_audio", in.receiveAudio)
+	in.startReceiveAudio()
 
 	// The camera is read from the start; the screen share once something
 	// captures it.

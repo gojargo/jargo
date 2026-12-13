@@ -335,6 +335,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `rtc.Transport.CaptureParticipantAudio` starts reading the client's
+  microphone if it is not read already. The WebRTC transport now reads the
+  client's audio only with audio input enabled, instead of decoding every
+  packet and dropping the result.
 - A transport's input and output processors can be named:
   `transport.WithInputName` and `transport.WithOutputName` for
   `wsserver.NewTransport`, `wsserver.Accept` and `rtc.NewTransport`, and

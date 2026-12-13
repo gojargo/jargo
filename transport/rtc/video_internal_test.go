@@ -779,3 +779,24 @@ func TestRestartStopsTheTracks(t *testing.T) {
 		t.Fatal("the restarted connection did not hand out a new track")
 	}
 }
+
+// The client's audio is read only with audio input enabled: capturing the
+// microphone starts the reader then, and does nothing otherwise.
+func TestTheAudioIsReadOnlyWithAudioInputEnabled(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		params := videoParams()
+		params.AudioInEnabled = enabled
+		v := newVideoInput(t, params)
+		if err := v.tr.CaptureParticipantAudio(context.Background(), ""); err != nil {
+			t.Fatal(err)
+		}
+		reading := v.in.receiveAudioTask != nil
+		if reading {
+			_ = v.in.CancelTask(context.Background(), v.in.receiveAudioTask, 0)
+			v.in.receiveAudioTask = nil
+		}
+		if reading != enabled {
+			t.Errorf("audio input enabled %t: reading the audio = %t, want %t", enabled, reading, enabled)
+		}
+	}
+}
