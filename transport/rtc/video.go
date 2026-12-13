@@ -291,6 +291,18 @@ func (c *client) disconnect() {
 	})
 }
 
+// connect tells the connection the pipeline is ready for it, unless the
+// client is connected already. The connected event is raised now if the peer
+// is connected, or when it connects, and the client's messages held until
+// then are released.
+func (c *client) connect() {
+	if c.conn.IsConnected() {
+		return
+	}
+	slog.Info("rtc: connecting to the client")
+	c.conn.Connect()
+}
+
 // track is the input track of a video source.
 func (c *client) track(videoSource string) videoInputTrack {
 	c.mu.Lock()

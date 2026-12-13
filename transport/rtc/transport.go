@@ -241,6 +241,9 @@ type inputTransport struct {
 
 	// receiveAudioTask reads the client's audio.
 	receiveAudioTask *tasks.Task
+	// setupRate is the rate the input reads at as the pipeline set it up,
+	// before its StartFrame settles it.
+	setupRate int
 	// lastAudio is when the audio reader last received audio, or started
 	// waiting for it. Only the reader uses it.
 	lastAudio  time.Time
@@ -410,8 +413,17 @@ func channels(n int) int {
 	return n
 }
 
-// StartReading starts the task reading the client's audio.
-func (in *inputTransport) StartReading(ctx context.Context) error {
+// Setup builds the audio decoding, then connects to the client: a peer that is
+// already connected is reported now, and the messages it sent so far are
+// released.
+func (in *inputTransport) Setup(ctx context.Context, s processor.Setup) error {
+	if err := in.BaseInput.Setup(ctx, s); err != nil {
+		return err
+	}
+	in.setupRate = in.Params().AudioInSampleRate
+	if in.setupRate == 0 {
+		in.setupRate = s.AudioInSampleRate
+	}
 	ch := channels(in.Params().AudioInChannels)
 	dec, err := opus.NewDecoder(ch)
 	if err != nil {
@@ -432,6 +444,13 @@ func (in *inputTransport) StartReading(ctx context.Context) error {
 	in.readCancel = cancel
 	in.readCtx = readCtx
 	in.mu.Unlock()
+
+	in.client.connect()
+	return nil
+}
+
+// StartReading starts the tasks reading the client's audio and camera.
+func (in *inputTransport) StartReading(context.Context) error {
 	in.startReceiveAudio()
 
 	// The camera is read from the start; the screen share once something
@@ -442,11 +461,6 @@ func (in *inputTransport) StartReading(ctx context.Context) error {
 			in.startReceiveVideo(screenVideoSource)
 		}
 	}
-
-	// The pipeline is ready for the connection now. The connected event is
-	// raised now if the peer is already connected, or when it connects, and
-	// the client's messages held until this point are released.
-	in.conn.Connect()
 	return nil
 }
 
@@ -502,6 +516,9 @@ func (in *inputTransport) teardown(ctx context.Context) error {
 func (in *inputTransport) sampleRate() int {
 	if r := in.SampleRate(); r > 0 {
 		return r
+	}
+	if in.setupRate > 0 {
+		return in.setupRate
 	}
 	return opus.SampleRate
 }
@@ -699,6 +716,16 @@ func newOutput(
 	out := &outputTransport{conn: conn, closing: closing, client: c}
 	out.BaseOutput = transport.NewBaseOutput("PionOutput", params, out, processor.WithName(name))
 	return out
+}
+
+// Setup connects to the client, as the input does: whichever comes first
+// connects, and the other finds the client connected.
+func (out *outputTransport) Setup(ctx context.Context, s processor.Setup) error {
+	if err := out.BaseOutput.Setup(ctx, s); err != nil {
+		return err
+	}
+	out.client.connect()
+	return nil
 }
 
 // StartWriting brings the sender up with audio output enabled, so the

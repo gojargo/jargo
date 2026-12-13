@@ -1,0 +1,51 @@
+package rtc
+
+import (
+	"context"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gojargo/jargo/event"
+	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/transport"
+)
+
+// The transport connects to the client as the pipeline sets it up: a peer
+// that is already connected is reported then, before any StartFrame, and once
+// only although the input and the output both connect.
+func TestAPeerAlreadyConnectedIsReportedAtSetup(t *testing.T) {
+	conn, err := NewConnection(WithICEServers())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	conn.mu.Lock()
+	conn.lastReceived = time.Now().Add(time.Hour) // the client keeps pinging
+	conn.mu.Unlock()
+
+	tr := NewTransport(conn, videoParams())
+	var connected atomic.Int32
+	reported := make(chan struct{}, 2)
+	event.On(tr.Events(), transport.EventClientConnected, func(context.Context, *Connection) {
+		connected.Add(1)
+		reported <- struct{}{}
+	})
+	ctx := context.Background()
+	if err := tr.in.Setup(ctx, processor.Setup{AudioInSampleRate: 16000}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tr.in.teardown(ctx) })
+	select {
+	case <-reported:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the connected peer was not reported at setup")
+	}
+	if err := tr.out.Setup(ctx, processor.Setup{AudioOutSampleRate: 16000}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := connected.Load(); n != 1 {
+		t.Errorf("the client was reported connected %d times, want once", n)
+	}
+}

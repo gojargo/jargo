@@ -125,6 +125,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Gemini Live no longer takes a lock around opening, closing and reopening its
   session.
 
+- The WebRTC transport connects to the client as the pipeline sets it up,
+  from both its input and its output, rather than once the StartFrame reaches
+  the input. A peer already connected is reported then, and the messages it
+  sent are released, before the StartFrame; the frames this pushes wait for
+  it. The audio decoding is built at setup too.
 - A lapse in WebRTC connectivity that recovers (the peer connection going
   disconnected, then connected again) is no change of state: the connection
   stays connected and sends on, `rtc.Connection.OnDisconnected` is not run,
