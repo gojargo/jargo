@@ -7,14 +7,14 @@ import (
 	"github.com/gojargo/jargo/frames"
 )
 
-// FrameEncoder turns a frame into the bytes that stand for it on a wire, or nil
-// for a frame it does not send.
+// FrameEncoder turns a frame into the payloads that stand for it on a wire, in
+// order, or none for a frame it does not send.
 //
 // It is the part of a transport serializer this processor needs, declared here
 // so the processor does not depend on the transport layer. Any serializer with
 // the same method satisfies it.
 type FrameEncoder interface {
-	Serialize(f frames.Frame) ([]byte, error)
+	Serialize(f frames.Frame) ([][]byte, error)
 }
 
 // AsyncGeneratorProcessor passes every frame through unchanged and, alongside,
@@ -42,7 +42,7 @@ func NewAsyncGeneratorProcessor(name string, encoder FrameEncoder) *AsyncGenerat
 	return p
 }
 
-// ProcessFrame pushes the frame on and queues its serialized form.
+// ProcessFrame pushes the frame on and queues each of its serialized payloads.
 func (p *AsyncGeneratorProcessor) ProcessFrame(ctx context.Context, f frames.Frame, dir Direction) error {
 	if err := p.Base.ProcessFrame(ctx, f, dir); err != nil {
 		return err
@@ -59,11 +59,11 @@ func (p *AsyncGeneratorProcessor) ProcessFrame(ctx context.Context, f frames.Fra
 		return nil
 	}
 
-	data, err := p.encoder.Serialize(f)
+	payloads, err := p.encoder.Serialize(f)
 	if err != nil {
 		return err
 	}
-	if len(data) > 0 {
+	for _, data := range payloads {
 		p.put(data)
 	}
 	return nil

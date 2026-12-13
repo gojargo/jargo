@@ -82,7 +82,7 @@ func (s *Serializer) AudioOutSampleRate() int { return s.codec.AudioOutSampleRat
 func (s *Serializer) Close() { s.codec.Close() }
 
 // Serialize converts an outbound frame to an Exotel message.
-func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
+func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 	switch fr := f.(type) {
 	case *frames.InterruptionFrame:
 		s.codec.ResetOut()
@@ -96,11 +96,11 @@ func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 		// dropped here: it is the protocol a browser client speaks, and a
 		// provider expecting its own control messages has no use for it.
 		if s.ShouldIgnoreFrame(f) {
-			return wsserver.Message{}, nil
+			return nil, nil
 		}
 		return wsserver.TextMessage(json.Marshal(fr.TransportMessage()))
 	default:
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 }
 
@@ -177,14 +177,14 @@ func deserializeDTMF(message map[string]any) (frames.Frame, error) {
 	return frames.NewInputDTMFFrame(key), nil
 }
 
-func (s *Serializer) media(a *frames.AudioRawData) (wsserver.Message, error) {
+func (s *Serializer) media(a *frames.AudioRawData) ([]wsserver.Message, error) {
 	pcm, err := s.codec.Encode(a.Audio, a.SampleRate, wsserver.EncodingLinear)
 	if err != nil {
-		return wsserver.Message{}, err
+		return nil, err
 	}
 	if len(pcm) == 0 {
 		// The conversion has nothing to emit yet; no audio, no message.
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 	out := mediaOut{Event: eventMedia, StreamSID: s.streamSID}
 	out.Media.Payload = base64.StdEncoding.EncodeToString(pcm)

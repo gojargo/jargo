@@ -248,13 +248,13 @@ type botImageData struct {
 // Serialize encodes an outbound frame for the harness. Only RTVI server
 // messages go out, plus the bot's audio and the size and format of its images
 // when the harness asked for them.
-func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
+func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 	switch fr := f.(type) {
 	case frames.OutputTransportMessage:
 		return s.Serializer.Serialize(f)
 	case frames.OutputAudioFrame:
 		if !s.captureAudio.Load() {
-			return wsserver.Message{}, nil
+			return nil, nil
 		}
 		a := fr.AudioData()
 		return wsserver.TextMessage(json.Marshal(rtvi.Message{
@@ -267,7 +267,7 @@ func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 		}))
 	case frames.OutputImageFrame:
 		if !s.captureImages.Load() {
-			return wsserver.Message{}, nil
+			return nil, nil
 		}
 		img := fr.ImageData()
 		return wsserver.TextMessage(json.Marshal(rtvi.Message{
@@ -276,7 +276,7 @@ func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 			Data:  botImageData{Width: img.Width, Height: img.Height, Format: img.Format},
 		}))
 	}
-	return wsserver.Message{}, nil
+	return nil, nil
 }
 
 // Deserialize decodes an inbound JSON RTVI message into a frame: an

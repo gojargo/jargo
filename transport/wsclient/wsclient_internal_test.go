@@ -98,19 +98,19 @@ type coalescingSerializer struct {
 func (*coalescingSerializer) Setup(processor.Setup) error { return nil }
 
 // Serialize emits the accumulated block on every third audio frame.
-func (s *coalescingSerializer) Serialize(f frames.Frame) (wsserver.Message, error) {
+func (s *coalescingSerializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 	af, ok := f.(frames.OutputAudioFrame)
 	if !ok {
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.seen++
 	if s.seen%3 != 0 {
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 	a := af.AudioData().Audio
-	return wsserver.Message{Data: append(append(append([]byte(nil), a...), a...), a...), Binary: true}, nil
+	return wsserver.BinaryMessage(append(append(append([]byte(nil), a...), a...), a...), nil)
 }
 
 // Deserialize is unused; only the output transport is exercised here.
@@ -168,6 +168,46 @@ func TestEveryFrameIsPacedWhenPayloadsAreCoalesced(t *testing.T) {
 	case m := <-conn.received:
 		t.Errorf("a fourth payload was sent: %d bytes", len(m))
 	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// listSerializer serializes a text frame as the payloads it holds, and nothing
+// else.
+type listSerializer struct {
+	coalescingSerializer
+	payloads []wsserver.Message
+}
+
+func (s *listSerializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
+	if _, ok := f.(*frames.TextFrame); ok {
+		return s.payloads, nil
+	}
+	return nil, nil
+}
+
+// TestEveryPayloadOfAListIsSentInOrder checks a frame that serializes to
+// several payloads has each of them sent, in order.
+func TestEveryPayloadOfAListIsSentInOrder(t *testing.T) {
+	srv := newTestServer(t, nil)
+	ser := &listSerializer{payloads: []wsserver.Message{
+		{Data: []byte("first")},
+		{Data: []byte("second"), Binary: true},
+	}}
+	out := NewTransport(srv.url, Params{Serializer: ser}).outputTransport()
+	setUpOutput(t, out, 16000)
+	if err := out.session.Connect(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = out.session.Disconnect(context.Background()) })
+
+	if written, err := out.WriteFrame(t.Context(), frames.NewTextFrame("hello")); err != nil || !written {
+		t.Fatalf("written = %v, %v; want true", written, err)
+	}
+	conn := srv.conn(t, 0)
+	for _, want := range []string{"first", "second"} {
+		if got := string(conn.next(t)); got != want {
+			t.Fatalf("payload = %q, want %q", got, want)
+		}
 	}
 }
 

@@ -46,14 +46,15 @@ const readLimit = 16 << 20
 type Serializer interface {
 	// Setup captures pipeline configuration from the StartFrame.
 	Setup(s processor.Setup) error
-	// Serialize converts an outbound frame to a wire message, or an empty
-	// Message when there is nothing to send for this frame: the serializer does
-	// not send it at all, or it is holding the frame's audio back and will emit
-	// it on a later call. Interruption, end and cancel frames are passed in so
-	// the serializer can emit a "clear" message or hang up the call, and so are
-	// application messages, which the serializer encodes for its own wire after
-	// asking BaseSerializer.ShouldIgnoreFrame whether they belong on it.
-	Serialize(f frames.Frame) (Message, error)
+	// Serialize converts an outbound frame to the wire messages to send for
+	// it, in order. It returns none when there is nothing to send for this
+	// frame: the serializer does not send it at all, or it is holding the
+	// frame's audio back and will emit it on a later call. Interruption, end
+	// and cancel frames are passed in so the serializer can emit a "clear"
+	// message or hang up the call, and so are application messages, which the
+	// serializer encodes for its own wire after asking
+	// BaseSerializer.ShouldIgnoreFrame whether they belong on it.
+	Serialize(f frames.Frame) ([]Message, error)
 	// Deserialize converts an inbound wire message to a frame, or (nil, nil) for
 	// messages that carry no frame (handshake, marks, stop). A serializer that
 	// needs to know whether the message came as text or as binary implements
@@ -923,8 +924,11 @@ func (out *OutputTransport) SendFrame(ctx context.Context, f frames.Frame) bool 
 	if out.sess.closed() {
 		return false
 	}
-	msg, err := out.ser.Serialize(f)
-	if err == nil && !msg.Empty() {
+	payloads, err := out.ser.Serialize(f)
+	for _, msg := range payloads {
+		if err != nil {
+			break
+		}
 		err = out.write(ctx, msg)
 	}
 	if err != nil {

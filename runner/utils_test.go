@@ -371,8 +371,8 @@ func TestCreateTransportEvalConnectBuildsTheEvalTransportWithItsFlags(t *testing
 	}
 	// The bot's audio is captured: it goes out to the harness.
 	out, err := ser.Serialize(frames.NewOutputAudioRawFrame([]byte{0, 0}, 16000, 1))
-	if err != nil || out.Empty() {
-		t.Fatalf("bot audio = %q, %v, want it captured", out.Data, err)
+	if err != nil || len(out) != 1 {
+		t.Fatalf("bot audio = %d payloads, %v, want it captured", len(out), err)
 	}
 }
 

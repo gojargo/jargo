@@ -183,14 +183,14 @@ func (s *Serializer) Close() { s.codec.Close() }
 // raw PCM in a binary message: a text message would be read by jambonz as a
 // command rather than as audio. The disconnect and killAudio commands and
 // application messages go out as JSON text.
-func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
+func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 	switch f.(type) {
 	case *frames.EndFrame, *frames.CancelFrame:
 		if s.cfg.disconnectOnEnd() && !s.disconnectSent {
 			s.disconnectSent = true
 			return wsserver.TextMessage(json.Marshal(command{Type: "disconnect"}))
 		}
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 	switch fr := f.(type) {
 	case *frames.InterruptionFrame:
@@ -204,11 +204,11 @@ func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 		// RTVI is dropped here: it is the protocol a browser client speaks,
 		// and jambonz would read it as a command.
 		if s.ShouldIgnoreFrame(f) {
-			return wsserver.Message{}, nil
+			return nil, nil
 		}
 		return wsserver.TextMessage(json.Marshal(fr.TransportMessage()))
 	default:
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 }
 
@@ -358,18 +358,18 @@ func decode(data []byte) (any, bool) {
 // media converts outgoing audio to the rate jambonz reads it at and sends it
 // as raw PCM in a binary message. Audio is dropped, and logged at warning,
 // while there is no rate to send it at.
-func (s *Serializer) media(a *frames.AudioRawData) (wsserver.Message, error) {
+func (s *Serializer) media(a *frames.AudioRawData) ([]wsserver.Message, error) {
 	if s.codec.AudioOutSampleRate() <= 0 {
 		slog.Warn("jambonz: dropping audio: no audio preamble has arrived yet")
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 	pcm, err := s.codec.Encode(a.Audio, a.SampleRate, wsserver.EncodingLinear)
 	if err != nil {
-		return wsserver.Message{}, err
+		return nil, err
 	}
 	if len(pcm) == 0 {
 		// The conversion has nothing to emit yet; no audio, no message.
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 	return wsserver.BinaryMessage(pcm, nil)
 }

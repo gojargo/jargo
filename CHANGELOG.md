@@ -128,6 +128,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `transport.DefaultParams` (and `wsserver.DefaultParams`) keep the default
   output chunking: audio is written 40 ms at a time, not 20 ms. Set
   `AudioOut10msChunks` to 2 for the former size.
+- **Breaking:** `wsserver.Serializer.Serialize` returns the payloads to send
+  for a frame, `[]wsserver.Message`, in order and empty when there is nothing
+  to send, instead of a single `Message`, so a frame can become several wire
+  messages. The WebSocket server and client send each one, and the server cuts
+  each into fixed-size packets on its own, the remainder carried into the
+  next. `wsserver.TextMessage` and `wsserver.BinaryMessage` return a
+  one-payload list, so `return wsserver.TextMessage(json.Marshal(m))` keeps
+  working; a serializer that returned `wsserver.Message{}` returns `nil`.
+  `processor.FrameEncoder.Serialize` returns `[][]byte` the same way, and the
+  async generator yields each payload.
 - **Breaking:** an output transport writes every frame through one hook,
   `WriteFrame(ctx, frame) (bool, error)`, which reports whether it wrote the
   frame. `transport.OutputDriver` loses `WriteAudio`, `WriteVideoFrame`,

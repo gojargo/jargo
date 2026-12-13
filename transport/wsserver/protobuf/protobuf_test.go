@@ -18,13 +18,14 @@ import (
 // that matters on a wire with a client at the other end.
 func roundtrip(t *testing.T, s *protobuf.Serializer, f frames.Frame) frames.Frame {
 	t.Helper()
-	msg, err := s.Serialize(f)
+	payloads, err := s.Serialize(f)
 	if err != nil {
 		t.Fatalf("Serialize(%T): %v", f, err)
 	}
-	if msg.Empty() {
-		t.Fatalf("Serialize(%T) produced nothing", f)
+	if len(payloads) != 1 {
+		t.Fatalf("Serialize(%T) produced %d payloads, want one", f, len(payloads))
 	}
+	msg := payloads[0]
 	if !msg.Binary {
 		t.Errorf("Serialize(%T) produced a text message; the encoding is binary", f)
 	}
@@ -125,12 +126,15 @@ func TestAudioTimestampSerialization(t *testing.T) {
 			f.SetPTS(*pts)
 		}
 
-		msg, err := protobuf.New().Serialize(f)
+		payloads, err := protobuf.New().Serialize(f)
 		if err != nil {
 			t.Fatalf("Serialize: %v", err)
 		}
+		if len(payloads) != 1 {
+			t.Fatalf("Serialize produced %d payloads, want one", len(payloads))
+		}
 		var wire framepb.Frame
-		if err := proto.Unmarshal(msg.Data, &wire); err != nil {
+		if err := proto.Unmarshal(payloads[0].Data, &wire); err != nil {
 			t.Fatalf("Unmarshal: %v", err)
 		}
 
@@ -176,7 +180,7 @@ func TestUnsentFramesProduceNothing(t *testing.T) {
 		frames.NewTTSAudioRawFrame([]byte{0, 0}, 16000, 1),
 	} {
 		msg, err := s.Serialize(f)
-		if err != nil || !msg.Empty() {
+		if err != nil || len(msg) != 0 {
 			t.Errorf("Serialize(%T) = %v, %v; want nothing to send", f, msg, err)
 		}
 	}

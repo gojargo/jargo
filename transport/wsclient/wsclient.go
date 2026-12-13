@@ -575,11 +575,11 @@ func (out *OutputTransport) SendFrame(ctx context.Context, f frames.Frame) (bool
 	if out.params.Serializer == nil {
 		return false, nil
 	}
-	payload, err := out.params.Serializer.Serialize(f)
+	payloads, err := out.params.Serializer.Serialize(f)
 	if err != nil {
 		return false, err
 	}
-	if !payload.Empty() {
+	for _, payload := range payloads {
 		out.session.Send(ctx, payload)
 	}
 	return true, nil

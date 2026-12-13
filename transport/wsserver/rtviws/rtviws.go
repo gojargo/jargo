@@ -71,15 +71,15 @@ func (*Serializer) Setup(processor.Setup) error { return nil }
 
 // Serialize turns an outbound RTVI server message into its JSON. Every other
 // frame is dropped, bot audio included: it is not streamed over this channel.
-func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
+func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 	m, ok := f.(frames.OutputTransportMessage)
 	if !ok || s.ShouldIgnoreFrame(f) {
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 	msg := m.TransportMessage()
 	if !wsserver.IsRTVIMessage(msg) {
 		// Not an RTVI message; this wire carries nothing else.
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 	return wsserver.TextMessage(json.Marshal(msg))
 }

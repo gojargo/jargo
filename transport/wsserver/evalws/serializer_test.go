@@ -316,10 +316,14 @@ func TestNonJSONDropped(t *testing.T) {
 
 func TestRTVIServerMessageSerializedToJSON(t *testing.T) {
 	message := rtvi.Message{Label: rtvi.MessageLabel, Type: rtvi.TypeBotLLMStarted}
-	out, err := evalws.NewSerializer().Serialize(frames.NewOutputTransportMessageUrgentFrame(message))
+	payloads, err := evalws.NewSerializer().Serialize(frames.NewOutputTransportMessageUrgentFrame(message))
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(payloads) != 1 {
+		t.Fatalf("Serialize produced %d payloads, want one", len(payloads))
+	}
+	out := payloads[0]
 	var got map[string]any
 	if err := json.Unmarshal(out.Data, &got); err != nil {
 		t.Fatalf("Serialize produced %q: %v", out.Data, err)
@@ -344,8 +348,8 @@ func assertDropped(t *testing.T, s *evalws.Serializer, f frames.Frame) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !out.Empty() {
-		t.Fatalf("Serialize(%T) = %q, want nothing", f, out.Data)
+	if len(out) != 0 {
+		t.Fatalf("Serialize(%T) = %v, want nothing", f, out)
 	}
 }
 
@@ -418,8 +422,11 @@ func TestEvalSerializerBotImages(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if len(out) != 1 {
+			t.Fatalf("Serialize produced %d payloads, want one", len(out))
+		}
 		var message map[string]any
-		if err := json.Unmarshal(out.Data, &message); err != nil {
+		if err := json.Unmarshal(out[0].Data, &message); err != nil {
 			t.Fatal(err)
 		}
 		if message["type"] != evalws.BotImageType {

@@ -239,11 +239,14 @@ func TestAudioIsSentAsRawPCMInABinaryMessage(t *testing.T) {
 		frames.NewTTSAudioRawFrame(pcm(), wireRate, 1),
 		frames.NewInputAudioRawFrame(pcm(), wireRate, 1),
 	} {
-		m, err := s.Serialize(f)
+		payloads, err := s.Serialize(f)
 		if err != nil {
 			t.Fatalf("Serialize(%T): %v", f, err)
 		}
-		if !m.Binary || !bytes.Equal(m.Data, pcm()) {
+		if len(payloads) != 1 {
+			t.Fatalf("Serialize(%T) produced %d payloads, want one", f, len(payloads))
+		}
+		if m := payloads[0]; !m.Binary || !bytes.Equal(m.Data, pcm()) {
 			t.Errorf("Serialize(%T) = binary %t, %d bytes; want the PCM as a binary message", f, m.Binary, len(m.Data))
 		}
 	}
@@ -253,10 +256,14 @@ func TestAnInterruptionClearsTheConnectorBuffer(t *testing.T) {
 	t.Parallel()
 	s := ready(t, Config{}, wireRate)
 
-	m, err := s.Serialize(frames.NewInterruptionFrame())
+	payloads, err := s.Serialize(frames.NewInterruptionFrame())
 	if err != nil {
 		t.Fatalf("Serialize: %v", err)
 	}
+	if len(payloads) != 1 {
+		t.Fatalf("Serialize produced %d payloads, want one", len(payloads))
+	}
+	m := payloads[0]
 	var got map[string]any
 	if err := json.Unmarshal(m.Data, &got); err != nil {
 		t.Fatalf("Serialize produced %q: %v", m.Data, err)
@@ -274,10 +281,14 @@ func TestAnApplicationMessageIsSentAsJSONText(t *testing.T) {
 		frames.NewOutputTransportMessageFrame(map[string]any{"action": "notify", "payload": "x"}),
 		frames.NewOutputTransportMessageUrgentFrame(map[string]any{"action": "notify", "payload": "x"}),
 	} {
-		m, err := s.Serialize(f)
+		payloads, err := s.Serialize(f)
 		if err != nil {
 			t.Fatalf("Serialize(%T): %v", f, err)
 		}
+		if len(payloads) != 1 {
+			t.Fatalf("Serialize(%T) produced %d payloads, want one", f, len(payloads))
+		}
+		m := payloads[0]
 		var got map[string]any
 		if err := json.Unmarshal(m.Data, &got); err != nil {
 			t.Fatalf("Serialize(%T) produced %q: %v", f, m.Data, err)
@@ -288,8 +299,8 @@ func TestAnApplicationMessageIsSentAsJSONText(t *testing.T) {
 	}
 
 	rtviMsg := rtvi.Message{Label: rtvi.MessageLabel, Type: rtvi.TypeBotReady}
-	if m, err := s.Serialize(frames.NewOutputTransportMessageUrgentFrame(rtviMsg)); err != nil || !m.Empty() {
-		t.Errorf("Serialize(RTVI message) = %q, %v; want nothing", m.Data, err)
+	if m, err := s.Serialize(frames.NewOutputTransportMessageUrgentFrame(rtviMsg)); err != nil || len(m) != 0 {
+		t.Errorf("Serialize(RTVI message) = %v, %v; want nothing", m, err)
 	}
 }
 
@@ -297,8 +308,8 @@ func TestTheEndOfThePipelineSendsNothing(t *testing.T) {
 	t.Parallel()
 	s := ready(t, Config{}, wireRate)
 	for _, f := range []frames.Frame{frames.NewEndFrame(), frames.NewCancelFrame()} {
-		if m, err := s.Serialize(f); err != nil || !m.Empty() {
-			t.Errorf("Serialize(%T) = %q, %v; want nothing", f, m.Data, err)
+		if m, err := s.Serialize(f); err != nil || len(m) != 0 {
+			t.Errorf("Serialize(%T) = %v, %v; want nothing", f, m, err)
 		}
 	}
 }
@@ -321,11 +332,13 @@ func TestConvertsBetweenWireAndPipelineRates(t *testing.T) {
 
 	sent := 0
 	for range chunks {
-		m, err := s.Serialize(frames.NewTTSAudioRawFrame(make([]byte, samples*2), pipelineRate, 1))
+		payloads, err := s.Serialize(frames.NewTTSAudioRawFrame(make([]byte, samples*2), pipelineRate, 1))
 		if err != nil {
 			t.Fatalf("Serialize: %v", err)
 		}
-		sent += len(m.Data) / 2
+		for _, m := range payloads {
+			sent += len(m.Data) / 2
+		}
 	}
 	if want := chunks * wireSamples; sent < want*9/10 || sent > want {
 		t.Errorf("outbound produced %d samples, want about %d", sent, want)

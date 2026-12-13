@@ -144,10 +144,14 @@ func TestNonRTVIDropped(t *testing.T) {
 
 func TestOutputAudioBecomesRawAudio(t *testing.T) {
 	f := frames.NewOutputAudioRawFrame([]byte{0x01, 0x02, 0x03, 0x04}, 16000, 1)
-	m, err := rtviclient.New().Serialize(f)
+	payloads, err := rtviclient.New().Serialize(f)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(payloads) != 1 {
+		t.Fatalf("raw audio serialized to %d payloads, want one", len(payloads))
+	}
+	m := payloads[0]
 	var out struct {
 		Label string `json:"label"`
 		Type  string `json:"type"`
@@ -179,10 +183,14 @@ func TestClientMessagePassthrough(t *testing.T) {
 		"id":    "1",
 		"data":  map[string]any{"content": "hi", "options": map[string]any{"run_immediately": true}},
 	}
-	m, err := rtviclient.New().Serialize(frames.NewOutputTransportMessageFrame(msg))
+	payloads, err := rtviclient.New().Serialize(frames.NewOutputTransportMessageFrame(msg))
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(payloads) != 1 {
+		t.Fatalf("Serialize produced %d payloads, want one", len(payloads))
+	}
+	m := payloads[0]
 	var out map[string]any
 	if err := json.Unmarshal(m.Data, &out); err != nil {
 		t.Fatalf("%s: %v", m.Data, err)
@@ -194,7 +202,7 @@ func TestClientMessagePassthrough(t *testing.T) {
 
 func TestNonRTVITransportMessageDropped(t *testing.T) {
 	m, err := rtviclient.New().Serialize(frames.NewOutputTransportMessageFrame(map[string]any{"foo": "bar"}))
-	if err != nil || !m.Empty() {
-		t.Errorf("Serialize(non-RTVI) = %q, %v; want nothing", m.Data, err)
+	if err != nil || len(m) != 0 {
+		t.Errorf("Serialize(non-RTVI) = %v, %v; want nothing", m, err)
 	}
 }

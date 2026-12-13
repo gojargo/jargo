@@ -25,8 +25,7 @@ const HangUpErrorBodyLimit = 64 << 10
 // transport's, because one wire can carry both: a provider that takes raw PCM
 // as binary still takes its control messages as JSON text.
 type Message struct {
-	// Data is the encoded message. Empty means the serializer had nothing to
-	// send for the frame, which is not an error.
+	// Data is the encoded message.
 	Data []byte
 	// Binary frames the message as binary rather than text.
 	Binary bool
@@ -57,26 +56,27 @@ func DeserializeMessage(s Serializer, m Message) (frames.Frame, error) {
 	return s.Deserialize(m.Data)
 }
 
-// Empty reports that there is nothing to write.
+// Empty reports that the message carries no data.
 func (m Message) Empty() bool { return len(m.Data) == 0 }
 
-// TextMessage builds a text wire message. It takes an error alongside the data
-// so that it can wrap an encoder call whole:
+// TextMessage builds the payloads of a frame sent as one text wire message. It
+// takes an error alongside the data so that it can wrap an encoder call whole:
 //
 //	return wsserver.TextMessage(json.Marshal(answer))
-func TextMessage(data []byte, err error) (Message, error) {
+func TextMessage(data []byte, err error) ([]Message, error) {
 	if err != nil {
-		return Message{}, err
+		return nil, err
 	}
-	return Message{Data: data}, nil
+	return []Message{{Data: data}}, nil
 }
 
-// BinaryMessage builds a binary wire message. See TextMessage.
-func BinaryMessage(data []byte, err error) (Message, error) {
+// BinaryMessage builds the payloads of a frame sent as one binary wire
+// message. See TextMessage.
+func BinaryMessage(data []byte, err error) ([]Message, error) {
 	if err != nil {
-		return Message{}, err
+		return nil, err
 	}
-	return Message{Data: data, Binary: true}, nil
+	return []Message{{Data: data, Binary: true}}, nil
 }
 
 // BaseSerializer holds the behavior every Serializer shares. Embed it to get
