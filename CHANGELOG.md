@@ -285,6 +285,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`livekit.Config.RoomOptions`** passes connect options to the room join
   (`lksdk.WithAutoSubscribe`, `lksdk.WithICETransportPolicy`, ...). Unset, the
   bot subscribes to every track automatically, as before.
+- **`livekit.RESTHelper`** calls the LiveKit server API with a short-lived
+  token signed by the API key and secret; `DeleteRoomByName` deletes a room
+  and everyone in it.
 - **`transport.Params.WriteTimeout`** bounds every write to the transport
   (10 s by default, `transport.DefaultWriteTimeout`), not just audio: a peer
   that stops reading is written off whatever frame the write was carrying.
