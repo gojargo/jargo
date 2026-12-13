@@ -36,9 +36,9 @@ import (
 	"github.com/gojargo/jargo/transport"
 )
 
-// readLimit bounds a single inbound WebSocket message. Telephony media messages
-// are small, but a generous limit keeps any provider's control messages safe.
-const readLimit = 1 << 20
+// readLimit bounds a single inbound WebSocket message, at the 16 MiB an ASGI
+// server allows by default.
+const readLimit = 16 << 20
 
 // Serializer converts between jargo frames and a provider's WebSocket wire
 // format. One Serializer serves one session; it is not safe for concurrent use
@@ -673,7 +673,10 @@ func (in *InputTransport) receiveMessages(ctx context.Context) {
 	for {
 		msg, err := in.sess.read(ctx)
 		if err != nil {
-			in.reportPeerGone(ctx) // socket closed or context canceled
+			if !peerDisconnected(ctx, err) {
+				slog.Error(fmt.Sprintf("wsserver: exception receiving data: %T (%v)", err, err), "processor", in.Name())
+			}
+			in.reportPeerGone(ctx)
 			return
 		}
 		if in.stopped() {
@@ -702,6 +705,24 @@ func (in *InputTransport) receiveMessages(ctx context.Context) {
 		}
 		_ = in.PushFrame(ctx, f, processor.Downstream)
 	}
+}
+
+// peerDisconnected reports a read that ended because the connection did: the
+// peer closing it, or going away without a word, or this side shutting the
+// read down. Any other failure, a message over the read limit say, is worth
+// logging.
+func peerDisconnected(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	if _, ok := errors.AsType[websocket.CloseError](err); ok {
+		return true
+	}
+	if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	_, isNetErr := errors.AsType[*net.OpError](err)
+	return isNetErr
 }
 
 // reportPeerGone ends the call when the read stopped because the peer did. A

@@ -3,7 +3,9 @@ package wsserver
 import (
 	"bytes"
 	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"strings"
 	"testing"
 
@@ -55,5 +57,26 @@ func TestACloseThatSucceedsLogsNothing(t *testing.T) {
 	logCloseError(nil)
 	if got := logs.String(); got != "" {
 		t.Errorf("logged %q, want nothing", got)
+	}
+}
+
+// A read that ended with the connection is the peer leaving, not a failure to
+// log; anything else is.
+func TestOnlyAReadThatOutlivedTheConnectionIsLogged(t *testing.T) {
+	ctx := t.Context()
+	for _, tc := range []struct {
+		err  error
+		gone bool
+	}{
+		{websocket.CloseError{Code: websocket.StatusNormalClosure}, true},
+		{websocket.CloseError{Code: websocket.StatusGoingAway}, true},
+		{io.EOF, true},
+		{net.ErrClosed, true},
+		{&net.OpError{Op: "read", Err: errBoom}, true},
+		{errBoom, false},
+	} {
+		if got := peerDisconnected(ctx, tc.err); got != tc.gone {
+			t.Errorf("peerDisconnected(%v) = %t, want %t", tc.err, got, tc.gone)
+		}
 	}
 }

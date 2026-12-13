@@ -216,6 +216,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The WebSocket server logs a read that fails for any reason but the peer
+  leaving (a message over the read limit, say) as an error before reporting
+  the client disconnected, and allows inbound messages of up to 16 MiB (was
+  1 MiB).
 - The WebSocket server acts on an interruption from either direction: one a
   processor after the output pushes upstream now clears the client's audio and
   restarts the pacing clock too.
