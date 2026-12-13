@@ -29,6 +29,14 @@ Sessions stay independent. Each has its own loop, and the loops run in parallel
 on every core, so a server holding a thousand sessions still uses every CPU it
 is given. Within one session, the work takes turns.
 
+A session is what one `workers.Runner` hosts. Every worker the runner runs that
+was not built with a task manager of its own takes turns on the runner's loop:
+a frontend and the backend it hands work to, or two agents handing a
+conversation back and forth, are one session, so what one of them sends the
+other is taken in at a predictable point rather than whenever the other's loop
+happens to get to it. A pipeline worker run on its own, with no runner, builds
+a loop for itself.
+
 ## Tasks
 
 A **task** is a goroutine started through the session's
@@ -102,7 +110,8 @@ to each:
 
 - A processor's `ProcessFrame`, `Setup` and `Cleanup`, and anything they call.
 - A function call handler, its result callbacks and the function call events.
-- A job handler of a pipeline worker.
+- A job handler of a worker, and a wait on a job group (`Group.Wait`,
+  `NextEvent`), which lets go of the loop until the job is answered.
 - An observer's `OnPushFrame`.
 - A handler of an asynchronous event (`event.On`) fired from the session.
 - A transport's `InputDriver` and `OutputDriver` methods.

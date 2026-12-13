@@ -12,6 +12,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** the workers of a runner take turns on one loop. A pipeline
+  worker built with no `TaskManager` now runs its session on the runner's task
+  manager when the runner runs it, as a bus-only worker already did, instead of
+  on a loop of its own; the runner's task manager is built on a loop, which the
+  runner closes once it has finished. A frontend and the backend it hands work
+  to, or two agents passing a conversation between them, are therefore one
+  session, and what one sends the other is taken in at a predictable point. The
+  tasks left on the runner's task manager are the runner's to report, so a
+  worker running on it reports none itself. A worker built with a
+  `TaskManager` keeps it, and one run with no runner still builds a loop of its
+  own. `workers.Base` gains `SetupTaskManager`, which settles the manager a
+  worker with a `Run` of its own runs on.
 - **Breaking:** `tracing.Init` exports to the `Exporter` it is given and
   nowhere else: a nil `Exporter` no longer builds an OTLP HTTP exporter, and
   the `Endpoint` and `Insecure` fields are gone. Build the exporter yourself

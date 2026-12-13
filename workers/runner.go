@@ -53,9 +53,10 @@ type RunnerConfig struct {
 	// CheckDanglingTasks warns, once every worker has finished, about the
 	// tasks still running on the runner's task manager; nil defaults to true.
 	CheckDanglingTasks *bool
-	// TaskManager creates the tasks the runner runs its workers as; nil builds
-	// one. The runner is not a session: its workers run side by side, so the
-	// manager should have no loop (see tasks.NewManager).
+	// TaskManager creates the tasks the runner runs its workers as, and is the
+	// one a worker built with none of its own runs its tasks on, so that the
+	// workers of a runner take turns on one loop; nil builds one on a loop of
+	// its own.
 	TaskManager *tasks.Manager
 }
 
@@ -115,11 +116,14 @@ func (e *workerEntry) finished() bool {
 type Runner struct {
 	event.Registry
 
-	name    string
-	msgBus  *bus.Bus
-	reg     *registry.WorkerRegistry
-	tm      *tasks.Manager
-	forceGC bool
+	name   string
+	msgBus *bus.Bus
+	reg    *registry.WorkerRegistry
+	tm     *tasks.Manager
+	// ownsLoop is whether the runner built its task manager's loop, and so
+	// closes it once it has finished.
+	ownsLoop bool
+	forceGC  bool
 	// checkDanglingTasks is whether the run reports the tasks left on tm once
 	// every worker has finished.
 	checkDanglingTasks bool
@@ -171,7 +175,8 @@ func NewRunner(cfg RunnerConfig) *Runner {
 		r.msgBus = bus.NewAsyncQueueBus().Bus
 	}
 	if r.tm == nil {
-		r.tm = tasks.NewManager(nil)
+		r.tm = tasks.NewManager(tasks.New(tasks.Config{}))
+		r.ownsLoop = true
 	}
 	r.reg = registry.New(r.name)
 
@@ -316,6 +321,9 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) error {
 	// Reported once everything has been torn down, so only what was truly left
 	// behind is named.
 	r.printDanglingTasks()
+	if r.ownsLoop {
+		r.tm.EventLoop().Close()
+	}
 
 	slog.Debug("runner finished", "runner", r.name)
 	return nil
@@ -485,7 +493,11 @@ func (r *Runner) startWorker(ctx context.Context, entry *workerEntry) {
 	defer r.mu.Unlock()
 	task := r.tm.CreateTask(ctx, "task_"+entry.worker.Name(), func(context.Context) {
 		defer r.maybeAutoEnd(entry)
-		if err := entry.worker.Run(ctx, Params{TaskManager: r.tm}); err != nil {
+		// The worker's own tasks take turns on the loop while it runs; its Run
+		// waits for them, so it lets the loop go meanwhile.
+		var err error
+		tasks.Await(func() { err = entry.worker.Run(ctx, Params{TaskManager: r.tm}) })
+		if err != nil {
 			slog.Error("worker stopped with an error",
 				"runner", r.name, "worker", entry.worker.Name(), "error", err)
 			r.Call(ctx, EventRunnerError, r, entry.worker.Name(), err)

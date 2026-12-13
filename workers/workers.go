@@ -519,11 +519,7 @@ func (w *Base) Attach(_ context.Context, reg *registry.WorkerRegistry, b *bus.Bu
 // worker with a runtime of its own overrides it. A worker built with no task
 // manager takes the one in params.
 func (w *Base) Run(ctx context.Context, params Params) error {
-	w.mu.Lock()
-	if w.tm == nil {
-		w.tm = params.TaskManager
-	}
-	w.mu.Unlock()
+	w.SetupTaskManager(params)
 
 	if err := w.self.Start(ctx); err != nil {
 		return err
@@ -538,6 +534,17 @@ func (w *Base) Run(ctx context.Context, params Params) error {
 	w.self.Stop(context.WithoutCancel(ctx))
 	w.printDanglingTasks()
 	return nil
+}
+
+// SetupTaskManager settles the task manager the worker creates its tasks with
+// as it starts running: the one it was built with, or else the one in params.
+// Run calls it; a worker with a runtime of its own calls it from its own Run.
+func (w *Base) SetupTaskManager(params Params) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.tm == nil {
+		w.tm = params.TaskManager
+	}
 }
 
 // printDanglingTasks warns about the tasks left on the task manager the worker

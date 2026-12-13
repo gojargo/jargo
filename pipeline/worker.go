@@ -233,9 +233,10 @@ type WorkerConfig struct {
 	// running on its task manager; nil enables it.
 	CheckDanglingTasks *bool
 	// TaskManager creates and cancels the session's tasks, and its loop runs
-	// them; nil builds one on a loop of the worker's own. A manager given here
-	// is the caller's: the worker does not close its loop, and workers sharing
-	// one take turns on that loop.
+	// them; nil takes the runner's when the worker runs, so the workers of a
+	// runner take turns on one loop, and builds one on a loop of the worker's
+	// own when it is run with none. A manager given here is the caller's: the
+	// worker does not close its loop, and reports the tasks left on it.
 	TaskManager *tasks.Manager
 	// RTVIProcessor is the processor to add when RTVI is enabled and the
 	// pipeline does not already contain one; nil builds a default one.
@@ -327,11 +328,16 @@ type Worker struct {
 	params   Params
 	clk      clock.Clock
 	// loop runs the session's tasks one at a time, or is nil when they run in
-	// parallel. taskManager creates and cancels those tasks. ownsLoop is
-	// whether the worker built the loop, and so closes it.
-	loop        *tasks.Loop
-	taskManager *tasks.Manager
-	ownsLoop    bool
+	// parallel. taskManager creates and cancels those tasks. Both are settled
+	// when the worker runs (see Run), and read through eventLoop and
+	// tasksManager by whatever may reach the worker from another goroutine.
+	// ownsLoop is whether the worker built the loop, and so closes it;
+	// ownsTaskManager whether the manager is its own rather than its runner's,
+	// and so whether it reports the tasks left on it.
+	loop            *tasks.Loop
+	taskManager     *tasks.Manager
+	ownsLoop        bool
+	ownsTaskManager bool
 
 	pushQueue *frameQueue
 
@@ -474,18 +480,15 @@ func NewWorker(pipe processor.Processor, cfg WorkerConfig) *Worker {
 		reachedDownFilter: cfg.ReachedDownstreamFilter,
 		reachedUpFilter:   cfg.ReachedUpstreamFilter,
 	}
-	t.taskManager = cfg.TaskManager
-	if t.taskManager == nil {
-		t.taskManager = tasks.NewManager(tasks.New(tasks.Config{}))
-		t.ownsLoop = true
+	if cfg.TaskManager != nil {
+		t.useTaskManager(cfg.TaskManager)
+		t.ownsTaskManager = true
 	}
-	t.loop = t.taskManager.EventLoop()
-	t.monitors.tm = t.taskManager
 	t.Base = workers.New(workers.Config{
 		Name:               cfg.Name,
 		TypeName:           cmp.Or(cfg.TypeName, "PipelineWorker"),
 		Active:             cfg.Active,
-		TaskManager:        t.taskManager,
+		TaskManager:        cfg.TaskManager,
 		CheckDanglingTasks: cfg.CheckDanglingTasks,
 	}, t)
 	t.registerEvents()
@@ -624,7 +627,7 @@ func (t *Worker) QueueFrame(f frames.Frame, dir ...processor.Direction) {
 	if len(dir) > 0 && dir[0] == processor.Upstream {
 		// Straight into the sink, the far end of the pipeline, rather than the
 		// queue the run loop drains from the near end.
-		t.loop.Run(func() { _ = t.sink.QueueFrame(t.runContext(), f, processor.Upstream) })
+		t.eventLoop().Run(func() { _ = t.sink.QueueFrame(t.runContext(), f, processor.Upstream) })
 		return
 	}
 	t.pushQueue.push(f)
@@ -744,7 +747,7 @@ func (t *Worker) registerEvents() {
 // the message is handled through this worker's loop, as one step among the
 // session's tasks.
 func (t *Worker) OnBusMessage(ctx context.Context, m bus.Message) {
-	t.loop.Run(func() { t.onBusMessage(ctx, m) })
+	t.eventLoop().Run(func() { t.onBusMessage(ctx, m) })
 }
 
 // onBusMessage is OnBusMessage, on the worker's loop.
@@ -1165,7 +1168,7 @@ func (t *Worker) cancelOnContextEnd(ctx context.Context) frames.Frame {
 		cancelFrame.Reason = "context canceled"
 	}
 	var err error
-	t.loop.Run(func() { err = t.pipeline.QueueFrame(ctx, cancelFrame, processor.Downstream) })
+	t.eventLoop().Run(func() { err = t.pipeline.QueueFrame(ctx, cancelFrame, processor.Downstream) })
 	if err != nil {
 		// The pipeline will not carry the frame, so nothing else is going to
 		// report the run over. Say so here rather than leave the caller waiting
@@ -1341,11 +1344,11 @@ func (t *Worker) HasFinished() bool {
 // completes its journey through the pipeline, or ctx is canceled. It then
 // cleans up the pipeline. Run blocks until the pipeline has finished.
 //
-// The task manager in params is not used. A pipeline is a session, and a
-// session runs its tasks on a loop of its own rather than on the one the
-// runner shares among its workers: WorkerConfig.TaskManager, or one the worker
-// builds. The worker owns it, and so reports its dangling tasks itself.
-func (t *Worker) Run(ctx context.Context, _ workers.Params) error {
+// The pipeline's tasks run on WorkerConfig.TaskManager, or else on the task
+// manager in params, which a runner sets to its own so that the workers it
+// hosts share one loop. A worker run with neither builds a loop of its own.
+func (t *Worker) Run(ctx context.Context, params workers.Params) error {
+	t.settleTaskManager(params)
 	t.mu.Lock()
 	if t.finished {
 		t.mu.Unlock()
@@ -1542,6 +1545,48 @@ func (t *Worker) endUnstarted(pipeCtx context.Context) {
 	t.mu.Unlock()
 }
 
+// useTaskManager makes tm the one the worker runs its tasks on. t.mu must not
+// be held.
+func (t *Worker) useTaskManager(tm *tasks.Manager) {
+	t.mu.Lock()
+	t.taskManager = tm
+	t.loop = tm.EventLoop()
+	t.mu.Unlock()
+	t.monitors.tm = tm
+}
+
+// settleTaskManager settles the task manager the worker runs on: the one it was
+// built with, or else the one in params, or else a new one on a loop of its
+// own. The worker's base takes the same one.
+func (t *Worker) settleTaskManager(params workers.Params) {
+	if t.tasksManager() == nil {
+		tm := params.TaskManager
+		if tm == nil {
+			tm = tasks.NewManager(tasks.New(tasks.Config{}))
+			t.ownsLoop = true
+			t.ownsTaskManager = true
+		}
+		t.useTaskManager(tm)
+	}
+	t.Base.SetupTaskManager(workers.Params{TaskManager: t.tasksManager()})
+}
+
+// tasksManager is the task manager the worker runs on, nil before it runs
+// when it was built with none.
+func (t *Worker) tasksManager() *tasks.Manager {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.taskManager
+}
+
+// eventLoop is the loop the worker runs on, nil before it runs when it was
+// built with no task manager. A nil loop runs what it is given at once.
+func (t *Worker) eventLoop() *tasks.Loop {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.loop
+}
+
 // closeLoop closes the session's loop once its pipeline is torn down, when the
 // worker built it.
 func (t *Worker) closeLoop() {
@@ -1554,7 +1599,7 @@ func (t *Worker) closeLoop() {
 // manager once its pipeline has stopped: work something started and never
 // ended.
 func (t *Worker) printDanglingTasks() {
-	if t.cfg.CheckDanglingTasks != nil && !*t.cfg.CheckDanglingTasks {
+	if t.cfg.CheckDanglingTasks != nil && !*t.cfg.CheckDanglingTasks || !t.ownsTaskManager {
 		return
 	}
 	var names []string
