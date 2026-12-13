@@ -241,6 +241,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The WebRTC transport sends no audio, silence included, with audio output
+  disabled.
 - The WebRTC transport drops output audio at once while no client is
   connected or the bot is leaving, rather than pacing it in real time into a
   track nobody receives.

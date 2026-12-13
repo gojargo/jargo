@@ -148,3 +148,26 @@ func TestAudioIsDroppedWhileClosing(t *testing.T) {
 		t.Fatalf("written = %v, %v; want the audio declined", written, err)
 	}
 }
+
+// Without audio output the sender is never started, so not even silence goes
+// out on the audio track.
+func TestNoAudioIsSentWithoutAudioOutput(t *testing.T) {
+	conn, err := NewConnection(WithICEServers())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	params := transport.Params{AudioOutSampleRate: opus.SampleRate}
+	closing := &atomic.Bool{}
+	out := newOutput(conn, params, closing, &client{conn: conn, params: params, closing: closing}, "")
+	if err := out.StartWriting(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(out.stopSending)
+	out.mu.Lock()
+	running := out.running
+	out.mu.Unlock()
+	if running {
+		t.Error("the audio sender runs with audio output disabled")
+	}
+}

@@ -661,9 +661,13 @@ func newOutput(
 	return out
 }
 
-// StartWriting brings the sender up, so the outgoing track is running before the
-// base starts queueing audio for it.
+// StartWriting brings the sender up with audio output enabled, so the
+// outgoing track is running before the base starts queueing audio for it.
 func (out *outputTransport) StartWriting(context.Context) error {
+	// Without audio output there is no audio to send, silence included.
+	if !out.Params().AudioOutEnabled {
+		return nil
+	}
 	return out.startSending()
 }
 
