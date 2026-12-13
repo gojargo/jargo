@@ -949,9 +949,9 @@ func (out *OutputTransport) ProcessFrame(ctx context.Context, f frames.Frame, di
 	if err := out.BaseOutput.ProcessFrame(ctx, f, dir); err != nil {
 		return err
 	}
-	if dir != processor.Downstream {
-		return nil
-	}
+	// An interruption is the output's to act on from either direction, as the
+	// base does: a processor after the transport reaches it by pushing one
+	// upstream.
 	if _, ok := f.(*frames.InterruptionFrame); ok {
 		out.dropBufferedPacket()
 		out.sendControl(ctx, f)

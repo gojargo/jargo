@@ -851,6 +851,27 @@ func TestAMessageThatFailsToSendIsNotAnError(t *testing.T) {
 	}
 }
 
+// TestAnInterruptionFromUpstreamClearsTheClient checks an interruption pushed
+// upstream into the output, by a processor after the transport, is sent to the
+// client like one from upstream of it.
+func TestAnInterruptionFromUpstreamClearsTheClient(t *testing.T) {
+	t.Parallel()
+	ser := &testSerializer{}
+	c := dial(t, ser, params())
+	defer c.shutdown(t)
+
+	c.ready(t)
+	c.task.QueueFrame(frames.NewInterruptionFrame(), processor.Upstream)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !ser.sent("clear") {
+		if time.Now().After(deadline) {
+			t.Fatal("the interruption from upstream never reached the serializer")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 // TestEndFrameReachesSerializer checks the serializer sees the end of the
 // pipeline, which is its cue to hang the call up. The assertion is on what the
 // serializer produced rather than what arrived on the socket, because the
