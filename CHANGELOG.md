@@ -125,6 +125,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Gemini Live no longer takes a lock around opening, closing and reopening its
   session.
 
+- `transport.DefaultParams` (and `wsserver.DefaultParams`) keep the default
+  output chunking: audio is written 40 ms at a time, not 20 ms. Set
+  `AudioOut10msChunks` to 2 for the former size.
 - **Breaking:** an output transport writes every frame through one hook,
   `WriteFrame(ctx, frame) (bool, error)`, which reports whether it wrote the
   frame. `transport.OutputDriver` loses `WriteAudio`, `WriteVideoFrame`,

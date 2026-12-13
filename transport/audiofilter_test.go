@@ -25,10 +25,10 @@ import (
 // written.
 
 // filterTestRate gives one-chunk frames of filterChunk bytes: 10 ms at 48 kHz
-// is 960 bytes, written two at a time.
+// is 960 bytes, written four at a time.
 const (
 	filterTestRate = 48000
-	filterChunk    = 1920
+	filterChunk    = 3840
 )
 
 // invertingFilter inverts every byte and records its calls in order: a chunk

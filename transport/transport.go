@@ -257,18 +257,14 @@ func (p Params) VideoOutFormat() string {
 }
 
 // DefaultParams returns Params with audio input and output enabled and mono
-// audio each way.
-//
-// It asks for 20 ms output chunks rather than leaving the parameter at its own
-// default of 40 ms: it is the shape a WebRTC transport writes in, so the audio
-// is handed over already framed and the transport does not re-split it.
+// audio each way. Everything else keeps its default: output audio is written
+// 40 ms at a time.
 func DefaultParams() Params {
 	return Params{
-		AudioInEnabled:     true,
-		AudioInChannels:    1,
-		AudioOutEnabled:    true,
-		AudioOutChannels:   1,
-		AudioOut10msChunks: 2,
+		AudioInEnabled:   true,
+		AudioInChannels:  1,
+		AudioOutEnabled:  true,
+		AudioOutChannels: 1,
 	}
 }
 

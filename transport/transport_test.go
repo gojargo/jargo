@@ -518,7 +518,7 @@ func TestBaseInputAppliesFilter(t *testing.T) {
 func TestBaseOutputChunksAudio(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		params := transport.DefaultParams()
-		params.AudioOutSampleRate = 48000 // chunk size = 480 samples/10ms * 2 * 2 = 1920 bytes
+		params.AudioOutSampleRate = 48000 // chunk size = 480 samples/10ms * 2 bytes * 4 = 3840 bytes
 
 		o := newFakeOutput(params)
 		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
@@ -527,13 +527,13 @@ func TestBaseOutputChunksAudio(t *testing.T) {
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
 		// Two chunks worth of audio in a single frame.
-		task.QueueFrame(frames.NewOutputAudioRawFrame(make([]byte, 3840), 48000, 1))
+		task.QueueFrame(frames.NewOutputAudioRawFrame(make([]byte, 7680), 48000, 1))
 
 		for i := range 2 {
 			select {
 			case chunk := <-o.writes:
-				if len(chunk) != 1920 {
-					t.Fatalf("chunk %d = %d bytes, want 1920", i, len(chunk))
+				if len(chunk) != 3840 {
+					t.Fatalf("chunk %d = %d bytes, want 3840", i, len(chunk))
 				}
 			case <-time.After(3 * time.Second):
 				t.Fatalf("timed out waiting for chunk %d", i)
@@ -572,6 +572,7 @@ func (o *flagOutput) WriteFrame(_ context.Context, fr frames.Frame) (bool, error
 func TestBaseOutputChunksCarryTheFlagOfTheirAudio(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		params := transport.DefaultParams()
+		params.AudioOut10msChunks = 2     // the sizes below are 20 ms chunks
 		params.AudioOutSampleRate = 48000 // 1920-byte chunks
 		const chunk, half = 1920, 960
 
@@ -641,6 +642,7 @@ func (o *pacedOutput) WriteFrame(ctx context.Context, f frames.Frame) (bool, err
 func TestBaseOutputEndFrameDrainsAudio(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		params := transport.DefaultParams()
+		params.AudioOut10msChunks = 2     // the sizes below are 20 ms chunks
 		params.AudioOutSampleRate = 48000 // 1920-byte chunks
 		// This is about the queued audio surviving the end, so leave the closing
 		// silence out of the count; TestBaseOutputSendsClosingSilence covers that.
@@ -780,6 +782,7 @@ func TestBaseOutputCancelDoesNotReportBotStopped(t *testing.T) {
 func TestBaseOutputFlushesTailOnTurnEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		params := transport.DefaultParams()
+		params.AudioOut10msChunks = 2     // the sizes below are 20 ms chunks
 		params.AudioOutSampleRate = 48000 // 1920-byte chunks
 
 		o := newFakeOutput(params)
@@ -823,6 +826,7 @@ func TestBaseOutputFlushesTailOnTurnEnd(t *testing.T) {
 func TestBaseOutputFlushedTailKeepsItsChannelCount(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		params := transport.DefaultParams()
+		params.AudioOut10msChunks = 2 // the sizes below are 20 ms chunks
 		params.AudioOutSampleRate = 48000
 		params.AudioOutChannels = 2 // 3840-byte chunks
 
@@ -860,6 +864,7 @@ func TestBaseOutputFlushedTailKeepsItsChannelCount(t *testing.T) {
 func TestBaseOutputShortTurnSignalsBotSpeaking(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		params := transport.DefaultParams()
+		params.AudioOut10msChunks = 2     // the sizes below are 20 ms chunks
 		params.AudioOutSampleRate = 48000 // 1920-byte chunks
 
 		var mu sync.Mutex
@@ -950,6 +955,7 @@ func TestBaseOutputShortTurnSignalsBotSpeaking(t *testing.T) {
 func TestBaseOutputSendsClosingSilence(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		params := transport.DefaultParams()
+		params.AudioOut10msChunks = 2     // the sizes below are 20 ms chunks
 		params.AudioOutSampleRate = 48000 // 1920-byte chunks
 		params.AudioOutEndSilenceSecs = new(1)
 
@@ -1119,6 +1125,7 @@ func newMarkerFrame() *markerFrame {
 // however much audio is buffered.
 func TestBaseOutputOrdersSyncFramesWithAudio(t *testing.T) {
 	params := transport.DefaultParams()
+	params.AudioOut10msChunks = 2     // the sizes below are 20 ms chunks
 	params.AudioOutSampleRate = 48000 // 1920-byte chunks
 
 	var mu sync.Mutex
@@ -1319,6 +1326,7 @@ func (o *multiDestOutput) WriteFrame(ctx context.Context, fr frames.Frame) (bool
 func TestBaseOutputRoutesByDestination(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		params := transport.DefaultParams()
+		params.AudioOut10msChunks = 2 // the sizes below are 20 ms chunks
 		params.AudioOutSampleRate = 48000
 		params.AudioOutDestinations = []string{"side"}
 
@@ -1577,6 +1585,7 @@ func TestBaseOutputShutdownIsNotHeldByAWriteInFlight(t *testing.T) {
 func TestBaseOutputInterruptionDiscardsTail(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		params := transport.DefaultParams()
+		params.AudioOut10msChunks = 2     // the sizes below are 20 ms chunks
 		params.AudioOutSampleRate = 48000 // 1920-byte chunks
 
 		o := newFakeOutput(params)
@@ -1918,6 +1927,7 @@ func TestBaseOutputDoesNotForwardAudioTheTransportDeclined(t *testing.T) {
 		logged := captureErrorLogs(t)
 
 		params := transport.DefaultParams()
+		params.AudioOut10msChunks = 2     // the sizes below are 20 ms chunks
 		params.AudioOutSampleRate = 48000 // 1920-byte chunks
 
 		forwarded := make(chan struct{}, 4)
