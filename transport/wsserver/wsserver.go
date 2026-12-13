@@ -550,6 +550,8 @@ type InputTransport struct {
 	// after it is not delivered and the read ending is not mistaken for the
 	// peer hanging up.
 	stopping bool
+	// monitorTask is the session timeout monitor while the input runs.
+	monitorTask *tasks.Task
 
 	holdOnce sync.Once
 	// released is set by the first release of the input's hold. It is a flag
@@ -579,10 +581,6 @@ func NewInputTransport(t *Transport, self transport.InputDriver) *InputTransport
 // begins carrying conversation rather than from the socket being accepted.
 func (in *InputTransport) monitorWebsocket(ctx context.Context) {
 	if tasks.Sleep(ctx, in.sessionTimeout) != nil {
-		return
-	}
-	if in.sess.closed() {
-		// The session ended as the timeout passed; there is nothing to report.
 		return
 	}
 	in.Events().Call(ctx, EventSessionTimeout, in, struct{}{})
@@ -615,9 +613,14 @@ func (in *InputTransport) StartReading(ctx context.Context) error {
 	// send: on a call that ends politely, the goodbye. The read is ended by the
 	// session instead, when the connection is closed.
 	readCtx := context.WithoutCancel(ctx)
+	// The session timeout only runs while the input does: stopping it stops
+	// the monitor.
 	var monitorTask *tasks.Task
 	if in.sessionTimeout > 0 {
-		monitorTask = in.CreateTask(readCtx, "monitor_websocket", in.monitorWebsocket)
+		monitorTask = in.CreateTask(ctx, "monitor_websocket", in.monitorWebsocket)
+		in.mu.Lock()
+		in.monitorTask = monitorTask
+		in.mu.Unlock()
 	}
 
 	// The socket was accepted before the pipeline was built, so the client is
@@ -642,10 +645,15 @@ func (in *InputTransport) StartReading(ctx context.Context) error {
 // that is left to whichever side releases its hold last. On a pipeline built
 // without the output in it that is this call, and the connection closes here as
 // it always did.
-func (in *InputTransport) StopReading(context.Context) error {
+func (in *InputTransport) StopReading(ctx context.Context) error {
 	in.mu.Lock()
 	in.stopping = true
+	monitorTask := in.monitorTask
+	in.monitorTask = nil
 	in.mu.Unlock()
+	if monitorTask != nil {
+		_ = in.CancelTask(ctx, monitorTask, processor.DefaultCancelTaskTimeout)
+	}
 	if in.released.CompareAndSwap(false, true) {
 		in.sess.release()
 	}

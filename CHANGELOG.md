@@ -216,6 +216,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The WebSocket server's session timeout stops when the input does, so a call
+  that is ending, its goodbye still playing, is no longer reported as having
+  run too long. Once it is running, the timeout fires even if the connection
+  has closed.
 - The WebSocket server logs a read that fails for any reason but the peer
   leaving (a message over the read limit, say) as an error before reporting
   the client disconnected, and allows inbound messages of up to 16 MiB (was

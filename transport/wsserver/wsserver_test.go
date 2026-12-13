@@ -1261,6 +1261,32 @@ func TestSessionTimeoutFires(t *testing.T) {
 	}
 }
 
+// TestSessionTimeoutStopsWithTheInput checks the timeout is over once the
+// input has stopped: a call that is ending, its goodbye still playing out, is
+// not reported as running too long.
+func TestSessionTimeoutStopsWithTheInput(t *testing.T) {
+	t.Parallel()
+	p := params()
+	p.SessionTimeout = 300 * time.Millisecond
+	c := dial(t, &testSerializer{}, p)
+	defer c.shutdown(t)
+
+	fired := make(chan struct{}, 1)
+	event.On(c.tr.Events(), wsserver.EventSessionTimeout,
+		func(context.Context, struct{}) { fired <- struct{}{} })
+
+	c.ready(t)
+	// A second of goodbye, then the end: the input stops at once, while the
+	// output takes the second to play the audio out.
+	c.task.QueueFrame(frames.NewTTSAudioRawFrame(make([]byte, 16000), 8000, 1))
+	c.task.QueueFrame(frames.NewEndFrame())
+	select {
+	case <-fired:
+		t.Error("the session timed out after its input had stopped")
+	case <-time.After(800 * time.Millisecond):
+	}
+}
+
 // TestSessionTimeoutDoesNotFireEarly checks a session inside its allowance is
 // left alone, so the event means what it says.
 func TestSessionTimeoutDoesNotFireEarly(t *testing.T) {
