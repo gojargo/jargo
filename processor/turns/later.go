@@ -20,12 +20,13 @@ func callLater(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return tm.CreateTask(ctx, name, func(ctx context.Context) {
+	task := tm.CreateTask(ctx, name, func(ctx context.Context) {
 		if tasks.Sleep(ctx, d) != nil {
 			return
 		}
 		fn()
-	}).Cancel
+	})
+	return func() { task.Cancel() }
 }
 
 // taskManagerOf returns the task manager of v when it has one: a processor

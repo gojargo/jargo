@@ -12,7 +12,8 @@ import (
 )
 
 // The orders these tests pin are asyncio's, taken from running the same
-// scenario with asyncio on Python 3.12 and 3.14. Each wait under test is raced
+// scenario with asyncio on Python 3.12 and 3.14. Python 3.11 wakes the caller
+// of wait_for a turn later, and is not what is pinned here. Each wait under test is raced
 // against a chain of tasks woken one by another (X wakes Y, Y wakes Z), so the
 // turn in which the waiter is made ready shows in where it lands in the chain.
 
@@ -56,6 +57,23 @@ func (o *orderTest) chain(names ...string) *tasks.Event {
 		})
 	}
 	return &evs[0]
+}
+
+// stuck starts a task T that takes a first cancel and then waits in its cleanup
+// on an event nobody sets. A second cancel ends that, and sets onSecond if
+// there is one.
+func (o *orderTest) stuck(onSecond *tasks.Event) *tasks.Task {
+	return o.spawn(func(ctx context.Context, task *tasks.Task) {
+		_ = tasks.Sleep(ctx, time.Hour)
+		o.rec.add("T cancel 1")
+		var never tasks.Event
+		if !never.Wait(context.WithoutCancel(ctx), task) {
+			o.rec.add("T cancel 2")
+			if onSecond != nil {
+				onSecond.Set()
+			}
+		}
+	})
 }
 
 // build runs fn, which starts the scenario's tasks, as one step on the loop, so
@@ -380,4 +398,203 @@ func TestACanceledMutexWaiterPassesTheLockOn(t *testing.T) {
 			o.want(tc.want)
 		})
 	}
+}
+
+// asyncio: t.cancel() sent a second time ends the wait the task is in by then,
+// and makes it ready at once, as the first did.
+func TestASecondCancelEndsTheWaitOfATaskInItsCleanup(t *testing.T) {
+	o := newOrderTest(t)
+	o.build(func() {
+		start := o.chain("X", "Y", "Z")
+		victim := o.stuck(nil)
+		o.spawn(func(_ context.Context, task *tasks.Task) {
+			task.Yield()
+			victim.Cancel()
+			o.rec.add("K cancel 1")
+			task.Yield()
+			victim.Cancel()
+			o.rec.add("K cancel 2")
+			start.Set()
+		})
+	})
+	o.want("K cancel 1,T cancel 1,K cancel 2,T cancel 2,X,Y,Z")
+}
+
+// asyncio: a task canceled while it waits in cancel_task is not woken. The
+// cancel goes to the task it waits for, and it is woken in the turn after that
+// task has finished, with or without a timeout.
+func TestACancelOfTheCancelerGoesToTheTaskItWaitsFor(t *testing.T) {
+	for _, timeout := range []time.Duration{0, 5 * time.Second} {
+		t.Run(timeout.String(), func(t *testing.T) {
+			o := newOrderTest(t)
+			o.build(func() {
+				start := o.chain("X", "Y", "Z", "Q")
+				victim := o.stuck(start)
+				canceler := o.spawn(func(ctx context.Context, task *tasks.Task) {
+					task.Yield()
+					o.rec.add("C cancels T")
+					if err := o.mgr.CancelTask(ctx, victim, timeout); err == nil {
+						o.rec.add("C carried on")
+						return
+					}
+					o.rec.add("C canceled")
+				})
+				o.spawn(func(_ context.Context, task *tasks.Task) {
+					for range 4 {
+						task.Yield()
+					}
+					canceler.Cancel()
+					o.rec.add("K cancels C")
+				})
+			})
+			o.want("C cancels T,T cancel 1,K cancels C,T cancel 2,X,C canceled,Y,Z,Q")
+		})
+	}
+}
+
+// asyncio: the timeout of cancel_task, due while another task holds the loop,
+// is observed where the iteration ends, and its callback cancels the task
+// again: that task runs in the turn after, and the canceler in the turn after
+// it has finished.
+func TestTheTimeoutOfCancelTaskCancelsTheTaskAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOrderTest(t)
+		o.build(func() {
+			start := o.chain("X", "Y", "Z", "Q")
+			victim := o.stuck(nil)
+			o.spawn(func(ctx context.Context, _ *tasks.Task) {
+				o.rec.add("C cancels T")
+				if err := o.mgr.CancelTask(ctx, victim, 10*time.Millisecond); err != nil {
+					t.Errorf("CancelTask: %v", err)
+				}
+				o.rec.add("C returned")
+			})
+			o.spawn(func(_ context.Context, task *tasks.Task) {
+				task.Yield()
+				task.Yield()
+				// Holding the loop while the timeout comes due.
+				time.Sleep(30 * time.Millisecond)
+				start.Set()
+				o.rec.add("H")
+			})
+		})
+		o.want("C cancels T,T cancel 1,H,X,Y,T cancel 2,Z,C returned,Q")
+	})
+}
+
+// asyncio: a second cancel that lands after the event the task waits on in its
+// cleanup is set, but before the task has resumed, wins over that wake.
+func TestASecondCancelWinsOverAWakeNotYetTaken(t *testing.T) {
+	o := newOrderTest(t)
+	o.build(func() {
+		var ev tasks.Event
+		victim := o.spawn(func(ctx context.Context, task *tasks.Task) {
+			_ = tasks.Sleep(ctx, time.Hour)
+			o.rec.add("T cancel 1")
+			if ev.Wait(context.WithoutCancel(ctx), task) {
+				o.rec.add("T cleanup done")
+			} else {
+				o.rec.add("T cancel 2")
+			}
+		})
+		o.spawn(func(_ context.Context, task *tasks.Task) {
+			task.Yield()
+			victim.Cancel()
+			task.Yield()
+			ev.Set()
+			victim.Cancel()
+			o.rec.add("K set and cancel 2")
+		})
+	})
+	o.want("T cancel 1,K set and cancel 2,T cancel 2")
+}
+
+// asyncio: a task canceled while it runs gets the cancel in its next wait that
+// suspends it, and not in one that does not.
+func TestACancelOfARunningTaskEndsItsNextWait(t *testing.T) {
+	o := newOrderTest(t)
+	o.build(func() {
+		o.spawn(func(ctx context.Context, task *tasks.Task) {
+			detached := context.WithoutCancel(ctx)
+			task.Cancel()
+			o.rec.add("T canceled itself")
+			var set, never tasks.Event
+			set.Set()
+			if set.Wait(detached, task) {
+				o.rec.add("T passed a set event")
+			}
+			if !never.Wait(detached, task) {
+				o.rec.add("T canceled at the wait")
+			}
+		})
+	})
+	o.want("T canceled itself,T passed a set event,T canceled at the wait")
+}
+
+// asyncio: a task canceled while it awaits another is not woken. The cancel
+// goes to the task it awaits, and it is woken in the turn after that task has
+// finished.
+func TestACancelOfAWaiterGoesToTheTaskItWaitsFor(t *testing.T) {
+	o := newOrderTest(t)
+	o.build(func() {
+		start := o.chain("X", "Y", "Z")
+		awaited := o.spawn(func(ctx context.Context, task *tasks.Task) {
+			var never tasks.Event
+			never.Wait(ctx, task)
+			o.rec.add("T canceled")
+			start.Set()
+		})
+		waiter := o.spawn(func(ctx context.Context, _ *tasks.Task) {
+			if awaited.Wait(ctx) == nil {
+				o.rec.add("W carried on")
+				return
+			}
+			o.rec.add("W canceled")
+		})
+		o.spawn(func(_ context.Context, task *tasks.Task) {
+			task.Yield()
+			waiter.Cancel()
+			o.rec.add("K cancels W")
+		})
+	})
+	o.want("K cancels W,T canceled,X,W canceled,Y,Z")
+}
+
+// asyncio: wait_for(t, timeout) cancels the task when the timeout elapses and
+// goes on waiting for it. The timeout's callback runs where the iteration
+// ends, the task in the turn after, and the waiter in the turn after the task
+// has finished.
+func TestTheTimeoutOfAWaitForATaskCancelsIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newOrderTest(t)
+		o.build(func() {
+			start := o.chain("X", "Y", "Z", "Q")
+			awaited := o.spawn(func(ctx context.Context, task *tasks.Task) {
+				var never tasks.Event
+				never.Wait(ctx, task)
+				o.rec.add("T canceled")
+			})
+			o.spawn(func(ctx context.Context, _ *tasks.Task) {
+				finished, err := awaited.WaitFor(ctx, 10*time.Millisecond)
+				if finished || err != nil {
+					t.Errorf("WaitFor = %v, %v, want a timeout", finished, err)
+				}
+				select {
+				case <-awaited.Done():
+					o.rec.add("W timeout, T done")
+				default:
+					o.rec.add("W timeout, T running")
+				}
+			})
+			o.spawn(func(_ context.Context, task *tasks.Task) {
+				task.Yield()
+				task.Yield()
+				// Holding the loop while the timeout comes due.
+				time.Sleep(30 * time.Millisecond)
+				start.Set()
+				o.rec.add("H")
+			})
+		})
+		o.want("H,X,Y,T canceled,Z,W timeout, T done,Q")
+	})
 }

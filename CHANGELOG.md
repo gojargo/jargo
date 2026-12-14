@@ -12,6 +12,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** canceling a task can be repeated, and `CancelTask` no longer
+  gives up. `Task.Cancel` ends the wait of the `tasks` package the task is in
+  each time it is called, whatever context that wait was given, so a second
+  cancel reaches a task that is waiting in its cleanup. `CancelTask` cancels the
+  task again when its timeout elapses, logs it, and goes on waiting until the
+  task has finished, where it used to return and leave the task running.
+  `Task.WaitFor` cancels the task when its timeout elapses and waits for it,
+  where it used to return without canceling. A caller canceled while it waits in `CancelTask`, `Task.Wait` or `Gather` passes
+  that cancel on to the tasks it waits for and goes on waiting for them. Code
+  that blocks on something its context does not end (a handler, a
+  `ProcessFrame`) now holds up whoever cancels it until it returns: `Bus.Stop`
+  and an interruption wait for it. The `ctx` of `CancelTask` only bounds a
+  caller that is not a task. A wait that a cancel ends reports
+  `context.Canceled` when its own context is still live. `Task.Cancel` reports
+  whether the task was still running, `Task.Canceling` counts the cancels a task
+  has been sent, and `Manager.WaitCanceled` waits like `CancelTask` for a task
+  already canceled.
 - **Breaking:** the workers of a runner take turns on one loop. A pipeline
   worker built with no `TaskManager` now runs its session on the runner's task
   manager when the runner runs it, as a bus-only worker already did, instead of

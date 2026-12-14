@@ -58,38 +58,32 @@ func (e *Event) Clear() {
 	}
 }
 
-// Wait blocks until the event is set or ctx is done, and reports whether it
-// was set. t is the calling task, or nil when the caller is not one; a caller
-// that did not keep its task passes [Current].
+// Wait blocks until the event is set, ctx is done or the calling task is
+// canceled, and reports whether it was set. t is the calling task, or nil when
+// the caller is not one; a caller that did not keep its task passes [Current].
 func (e *Event) Wait(ctx context.Context, t *Task) bool {
-	return e.wait(ctx, t, nil) == woken
+	return e.wait(t, &parking{ctx: ctx}) == woken
 }
 
-// wait is Wait with timer as its timeout, reporting what ended it.
-func (e *Event) wait(ctx context.Context, t *Task, timer <-chan time.Time) wake {
+// wait is Wait as the wait p, reporting what ended it.
+func (e *Event) wait(t *Task, p *parking) wake {
 	e.mu.Lock()
 	if e.set {
 		e.mu.Unlock()
 		return woken
 	}
-	if t = t.usable(); t != nil {
-		e.waiters = append(e.waiters, t)
+	if u := t.usable(); u != nil {
+		e.waiters = append(e.waiters, u)
 		e.mu.Unlock()
-		return t.park(ctx, timer, func() bool { return e.withdraw(t) })
+		p.withdraw = func() bool { return e.withdraw(u) }
+		return u.park(p)
 	}
 	if e.ch == nil {
 		e.ch = make(chan struct{})
 	}
 	ch := e.ch
 	e.mu.Unlock()
-	select {
-	case <-ch:
-		return woken
-	case <-ctx.Done():
-		return canceled
-	case <-timer:
-		return timedOut
-	}
+	return t.block(p, ch)
 }
 
 // withdraw takes t off the waiters and reports whether it was still there.
@@ -106,8 +100,8 @@ func (e *Event) withdraw(t *Task) bool {
 }
 
 // WaitFor is [Event.Wait] with a timeout. It reports whether the event was
-// set; when it was not, err tells a timeout (nil) from ctx ending the wait
-// (the context's error). A timeout of zero or less does not wait.
+// set; when it was not, err tells a timeout (nil) from ctx or a cancel of the
+// calling task ending the wait. A timeout of zero or less does not wait.
 //
 // It is asyncio.wait_for on the event's wait: the timeout is observed where
 // the loop's iteration ends, as asyncio fires its due timers.
@@ -117,11 +111,11 @@ func (e *Event) WaitFor(ctx context.Context, t *Task, timeout time.Duration) (se
 	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
-	switch e.wait(ctx, t, timer.C) {
+	switch e.wait(t, &parking{ctx: ctx, timer: timer.C}) {
 	case woken:
 		return true, nil
 	case canceled:
-		return false, ctx.Err()
+		return false, canceledErr(ctx)
 	default:
 		return false, nil
 	}

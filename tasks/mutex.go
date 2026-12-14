@@ -37,45 +37,55 @@ type lockWaiter struct {
 	woken bool
 }
 
-// Lock locks m, letting the other tasks run while it waits.
+// Lock locks m, letting the other tasks run while it waits. It has no way to
+// report a cancel of the calling task, so it does not take one: the cancel
+// ends the task's next wait instead.
 func (m *Mutex) Lock() {
-	_ = m.Acquire(context.Background())
+	_ = m.acquire(&parking{shielded: true})
 }
 
 // Acquire locks m, letting the other tasks run while it waits, unless ctx ends
-// first: then it returns ctx's error and m is not locked. It is asyncio's
-// Lock.acquire, canceled with its task: a waiter given up on leaves the queue,
-// and one the lock had already been handed to passes it on to the next.
+// or the calling task is canceled first: then it returns an error and m is not
+// locked. It is asyncio's Lock.acquire, canceled with its task: a waiter given
+// up on leaves the queue, and one the lock had already been handed to passes it
+// on to the next.
 func (m *Mutex) Acquire(ctx context.Context) error {
+	if m.acquire(&parking{ctx: ctx}) {
+		return nil
+	}
+	return canceledErr(ctx)
+}
+
+// acquire is Acquire as the wait p, and reports whether m was locked.
+func (m *Mutex) acquire(p *parking) bool {
 	m.mu.Lock()
 	if !m.locked && len(m.waiters) == 0 {
 		m.locked = true
 		m.mu.Unlock()
-		return nil
+		return true
 	}
-	w := &lockWaiter{t: Current().usable()}
+	cur := Current()
+	w := &lockWaiter{t: cur.usable()}
 	if w.t == nil {
 		w.ch = make(chan struct{})
 	}
 	m.waiters = append(m.waiters, w)
 	m.mu.Unlock()
 
+	var how wake
 	if w.t != nil {
-		w.t.park(ctx, nil, func() bool { return m.withdraw(w) })
-	} else {
-		select {
-		case <-w.ch:
-		case <-ctx.Done():
-			m.withdraw(w)
-		}
+		p.withdraw = func() bool { return m.withdraw(w) }
+		how = w.t.park(p)
+	} else if how = cur.block(p, w.ch); how == canceled {
+		m.withdraw(w)
 	}
 
 	m.mu.Lock()
 	m.remove(w)
-	if ctx.Err() == nil {
+	if how != canceled {
 		m.locked = true
 		m.mu.Unlock()
-		return nil
+		return true
 	}
 	// Given up on, woken or not: the lock is passed on if it is free.
 	var next *lockWaiter
@@ -84,7 +94,7 @@ func (m *Mutex) Acquire(ctx context.Context) error {
 	}
 	m.mu.Unlock()
 	next.wake()
-	return ctx.Err()
+	return false
 }
 
 // withdraw takes w off the queue unless the lock has been handed to it, and

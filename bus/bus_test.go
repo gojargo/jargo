@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/bus"
@@ -619,22 +620,6 @@ func (s *onMessage) Name() string { return s.name }
 
 func (s *onMessage) OnBusMessage(ctx context.Context, m bus.Message) { s.fn(ctx, m) }
 
-// returnsWithin fails the test if fn has not returned after d. A call that hangs
-// is left behind rather than hanging the suite.
-func returnsWithin(t *testing.T, d time.Duration, what string, fn func()) {
-	t.Helper()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		fn()
-	}()
-	select {
-	case <-done:
-	case <-time.After(d):
-		t.Fatalf("%s did not return within %v", what, d)
-	}
-}
-
 // A subscriber may leave the bus, or stop it, from its own handler: the task
 // delivering to it is not waited for, since it cannot wait for itself, and the
 // call returns at once rather than after the cancel timeout.
@@ -677,21 +662,35 @@ func TestUnsubscribeOrStopFromAHandlerReturns(t *testing.T) {
 	}
 }
 
-// A handler that ignores its context holds Stop up for the cancel timeout at
-// most, and is then left behind.
-func TestAHandlerIgnoringItsContextCannotHangStop(t *testing.T) {
-	b := bus.NewAsyncQueueBus()
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	defer close(release)
-	b.Subscribe(&onMessage{name: "stuck", fn: func(context.Context, bus.Message) {
-		close(entered)
-		<-release
-	}})
-	start(t, b)
+// A handler that ignores its context holds Stop up until it returns: the
+// cancel timeout cancels its task again, and Stop goes on waiting.
+func TestStopWaitsForAHandlerIgnoringItsContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := bus.NewAsyncQueueBus()
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		b.Subscribe(&onMessage{name: "stuck", fn: func(context.Context, bus.Message) {
+			close(entered)
+			<-release
+		}})
+		start(t, b)
 
-	b.Send(t.Context(), data("runner"))
-	<-entered
+		b.Send(t.Context(), data("runner"))
+		<-entered
 
-	returnsWithin(t, processor.DefaultCancelTaskTimeout+2*time.Second, "Stop", b.Stop)
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			b.Stop()
+		}()
+		time.Sleep(processor.DefaultCancelTaskTimeout + time.Second)
+		synctest.Wait()
+		select {
+		case <-stopped:
+			t.Fatal("Stop returned while the handler was still running")
+		default:
+		}
+		close(release)
+		<-stopped
+	})
 }

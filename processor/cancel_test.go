@@ -40,33 +40,35 @@ func (s *stubborn) ProcessFrame(ctx context.Context, f frames.Frame, dir process
 	return nil
 }
 
-// An interruption gives up on a ProcessFrame that ignores its context once the
-// cancel timeout has passed, so the frames that follow are handled while the
-// stuck one is still inside.
-func TestInterruptionGivesUpOnAProcessFrameThatIgnoresItsContext(t *testing.T) {
-	if testing.Short() {
-		t.Skip("holds a frame for several seconds")
-	}
-	s := &stubborn{stuckFor: 3500 * time.Millisecond, entered: make(chan struct{})}
-	s.Base = processor.New("Stubborn", s)
-	ctx := t.Context()
-	linkChain(t, ctx, processor.Setup{Clock: clock.NewSystem()}, s, newCapture())
+// An interruption waits for a ProcessFrame that ignores its context: the frames
+// that follow are handled once the stuck one has returned, not beside it.
+func TestInterruptionWaitsForAProcessFrameThatIgnoresItsContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &stubborn{stuckFor: 3500 * time.Millisecond, entered: make(chan struct{})}
+		s.Base = processor.New("Stubborn", s)
+		ctx := t.Context()
+		linkChain(t, ctx, processor.Setup{Clock: clock.NewSystem()}, s, newCapture())
 
-	queue(t, ctx, s, frames.NewStartFrame())
-	queue(t, ctx, s, frames.NewTextFrame("stuck"))
-	<-s.entered
-	stuckSince := time.Now()
-	queue(t, ctx, s, frames.NewInterruptionFrame())
-	for range 4 {
-		queue(t, ctx, s, frames.NewTextFrame("after"))
-	}
+		queue(t, ctx, s, frames.NewStartFrame())
+		queue(t, ctx, s, frames.NewTextFrame("stuck"))
+		<-s.entered
+		queue(t, ctx, s, frames.NewInterruptionFrame())
+		for range 4 {
+			queue(t, ctx, s, frames.NewTextFrame("after"))
+		}
 
-	if !waitFor(t, func() bool { return s.handled.Load() == 4 }) {
-		t.Fatalf("handled %d of the frames sent after the interruption, want 4", s.handled.Load())
-	}
-	if waited := time.Since(stuckSince); waited >= s.stuckFor {
-		t.Fatalf("the frames were handled after %v, once the stuck frame had returned", waited)
-	}
+		// Past the cancel timeout, with the stuck frame still inside.
+		time.Sleep(s.stuckFor - time.Millisecond)
+		synctest.Wait()
+		if n := s.handled.Load(); n != 0 {
+			t.Fatalf("handled %d frames while the stuck frame was still inside, want 0", n)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if n := s.handled.Load(); n != 4 {
+			t.Fatalf("handled %d of the frames sent after the interruption, want 4", n)
+		}
+	})
 }
 
 // selfInterrupter interrupts itself from its own frame handling when it sees

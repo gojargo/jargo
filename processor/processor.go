@@ -46,10 +46,8 @@ func (d Direction) String() string {
 	return "downstream"
 }
 
-// inputCancelTimeout bounds how long tearing a processor down waits for its
-// input goroutine to exit after its context is canceled. It guards against a
-// ProcessFrame implementation that ignores cancellation while handling a system
-// frame.
+// inputCancelTimeout is how long tearing a processor down gives its input task
+// to exit before it cancels it again and logs it.
 const inputCancelTimeout = 3 * time.Second
 
 // PipelineWorker is the pipeline a processor belongs to, for the few things a
@@ -555,14 +553,10 @@ func (b *Base) Cleanup(ctx context.Context) error {
 	return b.metrics.Cleanup(ctx)
 }
 
-// cancelInputTask cancels the input goroutine and waits for it to exit, bounded
-// by inputCancelTimeout.
+// cancelInputTask cancels the input task and waits for it to exit.
 //
-// The bound is what keeps one stuck processor from holding up the whole
-// shutdown. Canceling the context only unblocks the loop between frames: a
-// system frame is handled on this goroutine, so a ProcessFrame that blocks
-// leaves the loop inside the call, where cancellation cannot reach it. Waiting
-// for it without a bound would hang teardown for good.
+// A system frame is handled on that task, so a ProcessFrame that blocks on
+// something its context does not end holds the teardown up until it returns.
 func (b *Base) cancelInputTask() {
 	b.baseMu.RLock()
 	cancel, inputTask := b.baseCancel, b.inputTask
@@ -856,10 +850,9 @@ func (b *Base) TaskManager() *tasks.Manager { return b.setupState().taskManager 
 // when they run in parallel.
 func (b *Base) EventLoop() *tasks.Loop { return b.TaskManager().EventLoop() }
 
-// DefaultCancelTaskTimeout is how long CancelTask is usually given to wait for
-// a task to finish. It guards against a task that never returns from a call
-// that ignores its context, which would otherwise hold its canceler up for
-// good.
+// DefaultCancelTaskTimeout is how long CancelTask usually gives a task to
+// finish before it cancels it again and logs it. The wait itself has no bound:
+// a task that never returns holds its canceler up.
 const DefaultCancelTaskTimeout = time.Second
 
 // CreateTask starts fn as a task of this processor, named after it, and
@@ -875,7 +868,8 @@ func (b *Base) CreateTask(ctx context.Context, name string, fn func(ctx context.
 }
 
 // CancelTask cancels a task this processor created and waits for it to
-// finish, for at most timeout, or without a bound when timeout is zero. Pass
+// finish. A task still running after timeout is canceled again and logged, and
+// the wait goes on; a timeout of zero never does that. Pass
 // DefaultCancelTaskTimeout unless the task is known to need longer. See
 // [tasks.Manager.CancelTask] for what ctx is for and what the error means.
 func (b *Base) CancelTask(ctx context.Context, task *tasks.Task, timeout time.Duration) error {
@@ -1216,9 +1210,9 @@ func (b *Base) cancelProcessTask() {
 // the goroutine itself takes, with the wait left until after the lock is
 // released.
 //
-// The wait is bounded by DefaultCancelTaskTimeout. A ProcessFrame that ignores
-// its context is given up on after that: it is logged, and it finishes the
-// frame it holds beside whatever handles the frames that follow.
+// A ProcessFrame still running after DefaultCancelTaskTimeout is canceled
+// again and logged, and the wait goes on until it has returned: the frames that
+// follow are handled after the one it holds.
 //
 // A request made from the process goroutine itself is ignored, since waiting
 // for itself to exit would never return.
@@ -1240,7 +1234,9 @@ func (b *Base) stopProcessTask() (wait func()) {
 	b.procMu.Unlock()
 
 	task.Cancel()
-	return func() { _ = b.CancelTask(context.Background(), task, DefaultCancelTaskTimeout) }
+	return func() {
+		_ = b.TaskManager().WaitCanceled(context.Background(), task, DefaultCancelTaskTimeout)
+	}
 }
 
 // onProcessGoroutine reports whether the caller is running on this processor's

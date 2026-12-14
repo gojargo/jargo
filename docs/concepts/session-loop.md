@@ -48,6 +48,13 @@ p.task = p.CreateTask(ctx, "poll", p.poll)          // named "<processor>::poll"
 _ = p.CancelTask(ctx, p.task, processor.DefaultCancelTaskTimeout)
 ```
 
+`CancelTask` waits until the task has finished. A cancel ends whichever wait of
+the `tasks` package the task is in, and ends its context, which is what reaches
+it inside `tasks.Await`. A task still running after the timeout is canceled a
+second time and logged, and the wait goes on: a task that blocks on something
+its context does not end holds up whoever cancels it, so make every blocking
+call answer its context.
+
 The framework's own work is tasks too: each processor's input and process
 goroutines, the setup of each processor, the delivery to each observer, every
 function call and its timeout, every handler of an asynchronous event, a

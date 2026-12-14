@@ -28,9 +28,17 @@ type Task struct {
 	holding bool
 	gid     atomic.Uint64
 
-	// pmu guards parked, the wait the task is parked in, if any.
-	pmu    sync.Mutex
+	// pmu guards the fields below.
+	pmu sync.Mutex
+	// parked is the wait the task is in, if any.
 	parked *parking
+	// cancels counts the times the task has been asked to cancel.
+	cancels int
+	// mustCancel says a cancel has been asked for that no wait has been ended
+	// by yet: it ends the next one.
+	mustCancel bool
+	// awaiting says the task has let go of the loop in [Task.Await].
+	awaiting bool
 
 	// cancel ends the context the task's function runs under, and done is
 	// closed when that function has returned. Both are nil for the short-lived
@@ -81,17 +89,91 @@ func (t *Task) Loop() *Loop {
 	return t.l
 }
 
-// Cancel asks the task to stop by ending the context its function runs under.
-// It does not wait; see [Manager.CancelTask].
+// Cancel asks the task to stop, and reports false when it has already
+// finished. It does not wait; see [Manager.CancelTask].
 //
-// A task parked in a wait of this package that the cancellation ends is made
-// ready by this call, as task.cancel() makes it ready in asyncio, rather than
-// whenever its goroutine notices.
-func (t *Task) Cancel() {
-	if t != nil && t.cancel != nil {
-		t.cancel()
-		t.wakeCanceled()
+// It is asyncio's task.cancel(), and like it can be sent again. Each call ends
+// the wait of this package the task is in, whatever context that wait was
+// given, and makes the task ready from this call rather than whenever its
+// goroutine notices. A task waiting for other tasks ([Manager.CancelTask],
+// [Gather]) passes the cancel on to them and waits on. A task that is in no
+// wait gets the cancel in its next one.
+//
+// The first call also ends the context the task's function runs under, which
+// stays ended. That is how the cancel reaches a task blocked in [Task.Await],
+// which nothing else can interrupt: a later cancel that finds the task there
+// ends its next wait instead.
+func (t *Task) Cancel() bool {
+	if t == nil || t.cancel == nil || t.isFinished() {
+		return false
 	}
+	t.pmu.Lock()
+	t.cancels++
+	p := t.parked
+	switch {
+	case p == nil:
+		// The context delivers a first cancel to a task that is off the loop.
+		if (t.l != nil && !t.awaiting) || t.cancels > 1 {
+			t.mustCancel = true
+		}
+	case p.forward == nil && !p.shielded:
+		t.parked = nil
+	}
+	t.pmu.Unlock()
+	t.cancel()
+	if p != nil && !t.deliver(p) {
+		// The wait is ending, or cannot take the cancel: it is raised when the
+		// task resumes.
+		t.setMustCancel()
+	}
+	return true
+}
+
+// deliver gives a cancel of t to p, the wait it is in, and reports false when
+// the wait could not take it.
+func (t *Task) deliver(p *parking) bool {
+	switch {
+	case p.forward != nil:
+		return p.forward()
+	case p.shielded:
+		return false
+	case p.interrupt != nil:
+		close(p.interrupt)
+	case p.withdraw():
+		p.how = canceled
+		t.l.enqueue(t)
+	default:
+		// The waker got there first.
+		return false
+	}
+	return true
+}
+
+// Canceling is how many times the task has been asked to cancel. A caller
+// compares two readings to tell whether a cancel arrived in between.
+func (t *Task) Canceling() int {
+	if t == nil {
+		return 0
+	}
+	t.pmu.Lock()
+	defer t.pmu.Unlock()
+	return t.cancels
+}
+
+func (t *Task) isFinished() bool {
+	t.fmu.Lock()
+	defer t.fmu.Unlock()
+	return t.finished
+}
+
+// canceledErr is the error of a wait a cancel ended: ctx's when ctx has ended,
+// and otherwise [context.Canceled], since a cancel ends a wait whatever context
+// it was given.
+func canceledErr(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return context.Canceled
 }
 
 // Done is closed when the task's function has returned.
@@ -100,21 +182,42 @@ func (t *Task) Done() <-chan struct{} {
 }
 
 // Wait blocks until the task has finished or ctx is done, letting the other
-// tasks run. It returns ctx's error when ctx ended the wait. It is asyncio's
-// await task: the caller is made ready when the task finishes.
+// tasks run. It is asyncio's await task: the caller is made ready when the task
+// finishes, and a cancel of the caller is passed on to the task, which Wait
+// goes on waiting for. It returns an error when ctx ended the wait or the
+// caller was canceled during it.
 func (t *Task) Wait(ctx context.Context) error {
-	if !t.fin.Wait(ctx, Current()) {
-		return ctx.Err()
+	cur := Current()
+	requested := cur.Canceling()
+	how := t.fin.wait(cur, &parking{ctx: ctx, forward: t.Cancel})
+	if how != woken || cur.Canceling() > requested {
+		return canceledErr(ctx)
 	}
 	return nil
 }
 
-// WaitFor is Wait bounded by timeout: asyncio.wait_for on the task, except that
-// the task is not canceled when the timeout elapses. It reports whether the task
-// finished, and ctx's error when ctx ended the wait. A timeout of zero or less
-// only reports whether the task has finished.
+// WaitFor is Wait bounded by timeout: asyncio.wait_for on the task. When the
+// timeout elapses the task is canceled, and WaitFor goes on waiting until it
+// has finished. It reports whether the task finished before the timeout, and an
+// error as Wait does. A timeout of zero or less only reports whether the task
+// has finished.
 func (t *Task) WaitFor(ctx context.Context, timeout time.Duration) (bool, error) {
-	return t.fin.WaitFor(ctx, Current(), timeout)
+	if timeout <= 0 {
+		return t.fin.IsSet(), nil
+	}
+	cur := Current()
+	requested := cur.Canceling()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	var timedOut atomic.Bool
+	how := t.fin.wait(cur, &parking{ctx: ctx, forward: t.Cancel, timer: timer.C, onTimer: func() {
+		timedOut.Store(true)
+		t.Cancel()
+	}})
+	if how != woken || cur.Canceling() > requested {
+		return false, canceledErr(ctx)
+	}
+	return !timedOut.Load(), nil
 }
 
 // finish marks the task's function as returned: Done is closed, the tasks
@@ -193,8 +296,20 @@ func (t *Task) Await(fn func()) {
 		fn()
 		return
 	}
+	t.pmu.Lock()
+	t.awaiting = true
+	if t.cancels == 1 {
+		// The context delivers a first cancel in here.
+		t.mustCancel = false
+	}
+	t.pmu.Unlock()
 	t.release()
-	defer t.acquireReturned()
+	defer func() {
+		t.acquireReturned()
+		t.pmu.Lock()
+		t.awaiting = false
+		t.pmu.Unlock()
+	}()
 	fn()
 }
 
@@ -216,9 +331,9 @@ func (t *Task) Yield() {
 	t.holding = true
 }
 
-// Sleep waits for d or until ctx is done, letting the other tasks run. It
-// returns ctx's error when ctx ended the wait. A sleep of zero lets every task
-// that is ready run and returns.
+// Sleep waits for d, until ctx is done or until the caller is canceled, letting
+// the other tasks run. It returns an error when the sleep was cut short. A
+// sleep of zero lets every task that is ready run and returns.
 //
 // The end of the sleep is observed where the loop's iteration ends, as asyncio
 // fires its due timers.
@@ -229,18 +344,18 @@ func Sleep(ctx context.Context, d time.Duration) error {
 	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
-	if t := Current().usable(); t != nil {
-		if t.park(ctx, timer.C, func() bool { return true }) == canceled {
-			return ctx.Err()
-		}
-		return nil
+	cur := Current()
+	p := &parking{ctx: ctx, timer: timer.C, withdraw: func() bool { return true }}
+	var how wake
+	if t := cur.usable(); t != nil {
+		how = t.park(p)
+	} else {
+		how = cur.block(p, nil)
 	}
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	if how == canceled {
+		return canceledErr(ctx)
 	}
+	return nil
 }
 
 // Gather runs every fn as a task beside the calling one and returns once they
@@ -248,23 +363,36 @@ func Sleep(ctx context.Context, d time.Duration) error {
 // first run in the order they were given.
 //
 // It is asyncio.gather: the caller is made ready in the turn after the last of
-// them finishes, the turn asyncio takes to run gather's completion callback.
+// them finishes, the turn asyncio takes to run gather's completion callback,
+// and a cancel of the caller is passed on to those still running, which Gather
+// goes on waiting for.
 func Gather(ctx context.Context, fns ...func(ctx context.Context)) {
 	cur := Current()
 	children := make([]*Task, 0, len(fns))
 	for _, fn := range fns {
-		child := &Task{name: "gather", done: make(chan struct{})}
+		childCtx, cancel := context.WithCancel(ctx)
+		child := &Task{name: "gather", cancel: cancel, done: make(chan struct{})}
 		children = append(children, child)
 		start(cur.Loop(), child, func() {
 			defer child.finish()
-			fn(ctx)
+			defer cancel()
+			fn(childCtx)
 		})
 	}
-	waitAll(context.WithoutCancel(ctx), cur, nil, children)
+	waitAll(cur, children, &parking{forward: func() bool {
+		running := false
+		for _, child := range children {
+			if child.Cancel() {
+				running = true
+			}
+		}
+		return running
+	}})
 }
 
-// Wait waits until every task in ts has finished, timeout has elapsed or ctx
-// is done, letting the other tasks run, and reports whether they all finished.
+// Wait waits until every task in ts has finished, timeout has elapsed, ctx is
+// done or the caller is canceled, letting the other tasks run, and reports
+// whether they all finished.
 // A timeout of zero or less waits without a bound. The tasks are not canceled
 // when the wait ends without them.
 //
@@ -275,17 +403,17 @@ func Gather(ctx context.Context, fns ...func(ctx context.Context)) {
 // already still suspends the caller for those two turns, as asyncio's does; a
 // wait on no task at all returns at once.
 func Wait(ctx context.Context, timeout time.Duration, ts ...*Task) bool {
-	var timer <-chan time.Time
+	p := &parking{ctx: ctx}
 	if timeout > 0 {
 		tm := time.NewTimer(timeout)
 		defer tm.Stop()
-		timer = tm.C
+		p.timer = tm.C
 	}
-	return waitAll(ctx, Current(), timer, ts)
+	return waitAll(Current(), ts, p)
 }
 
-// waitAll is [Wait] for cur, the calling task, with timer as its timeout.
-func waitAll(ctx context.Context, cur *Task, timer <-chan time.Time, ts []*Task) bool {
+// waitAll is [Wait] for cur, the calling task or nil, as the wait p.
+func waitAll(cur *Task, ts []*Task, p *parking) bool {
 	if len(ts) == 0 {
 		// asyncio.wait refuses an empty set, so its callers never wait on one.
 		return true
@@ -312,17 +440,12 @@ func waitAll(ctx context.Context, cur *Task, timer <-chan time.Time, ts []*Task)
 			t.l.enqueueCallback(t)
 		}
 		w.mu.Unlock()
-		return t.park(ctx, timer, w.abandon) == woken
+		p.withdraw = w.abandon
+		return t.park(p) == woken
 	}
 	w.ch = make(chan struct{})
 	w.mu.Unlock()
-	select {
-	case <-w.ch:
-		return true
-	case <-timer:
-	case <-ctx.Done():
-	}
-	return !w.abandon()
+	return cur.block(p, w.ch) == woken || !w.abandon()
 }
 
 // allFinished counts the tasks a [Wait] or [Gather] waits for down to zero.
