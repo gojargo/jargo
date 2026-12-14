@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"testing/synctest"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/service/llm"
@@ -43,91 +44,103 @@ func novaResult(final, run bool) *frames.FunctionCallResultFrame {
 }
 
 func TestAnIntermediateResultGoesInAsInteractiveText(t *testing.T) {
-	h, st := liveStream(t)
-	before := len(st.texts())
-	h.s.handleFunctionCallResult(context.Background(), novaResult(false, true))
+	synctest.Test(t, func(t *testing.T) {
+		h, st := liveStream(t)
+		before := len(st.texts())
+		h.s.handleFunctionCallResult(context.Background(), novaResult(false, true))
 
-	texts := textsAfterSetup(st, before)
-	if len(texts) != 1 || !texts[0].interactive {
-		t.Fatalf("texts = %+v, want one interactive", texts)
-	}
-	p, ok := frames.ParseAsyncToolMessage(frames.Message{Role: frames.RoleDeveloper, Text: texts[0].text})
-	if !ok || p.Kind != frames.AsyncToolIntermediate {
-		t.Errorf("text = %q, want the intermediate result envelope", texts[0].text)
-	}
-	if n := st.toolResults(); n != 0 {
-		t.Errorf("tool results sent = %d, want none", n)
-	}
+		texts := textsAfterSetup(st, before)
+		if len(texts) != 1 || !texts[0].interactive {
+			t.Fatalf("texts = %+v, want one interactive", texts)
+		}
+		p, ok := frames.ParseAsyncToolMessage(frames.Message{Role: frames.RoleDeveloper, Text: texts[0].text})
+		if !ok || p.Kind != frames.AsyncToolIntermediate {
+			t.Errorf("text = %q, want the intermediate result envelope", texts[0].text)
+		}
+		if n := st.toolResults(); n != 0 {
+			t.Errorf("tool results sent = %d, want none", n)
+		}
+	})
 }
 
 func TestASilentResultGoesInWithoutAskingForAReply(t *testing.T) {
-	h, st := liveStream(t)
-	before := len(st.texts())
-	h.s.handleFunctionCallResult(context.Background(), novaResult(false, false))
-	if texts := textsAfterSetup(st, before); len(texts) != 1 || texts[0].interactive {
-		t.Fatalf("texts = %+v, want one not interactive", texts)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h, st := liveStream(t)
+		before := len(st.texts())
+		h.s.handleFunctionCallResult(context.Background(), novaResult(false, false))
+		if texts := textsAfterSetup(st, before); len(texts) != 1 || texts[0].interactive {
+			t.Fatalf("texts = %+v, want one not interactive", texts)
+		}
+	})
 }
 
 func TestAFinalResultSettlesTheCall(t *testing.T) {
-	h, st := liveStream(t)
-	before := len(st.texts())
-	h.s.handleFunctionCallResult(context.Background(), novaResult(true, true))
-	if texts := textsAfterSetup(st, before); len(texts) != 0 {
-		t.Errorf("texts = %+v, want none", texts)
-	}
-	if n := st.toolResults(); n != 1 {
-		t.Errorf("tool results sent = %d, want one", n)
-	}
-	if !h.s.completed("call_1") {
-		t.Error("the call is not settled")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h, st := liveStream(t)
+		before := len(st.texts())
+		h.s.handleFunctionCallResult(context.Background(), novaResult(true, true))
+		if texts := textsAfterSetup(st, before); len(texts) != 0 {
+			t.Errorf("texts = %+v, want none", texts)
+		}
+		if n := st.toolResults(); n != 1 {
+			t.Errorf("tool results sent = %d, want one", n)
+		}
+		if !h.s.completed("call_1") {
+			t.Error("the call is not settled")
+		}
+	})
 }
 
 func TestAnAppendedMessageGoesInAsTextInteractiveAsAsked(t *testing.T) {
-	h, st := liveStream(t)
-	before := len(st.texts())
-	run := frames.NewLLMMessagesAppendFrame([]frames.Message{{Role: frames.RoleDeveloper, Text: "Backend: On it."}})
-	run.RunLLM = true
-	quiet := frames.NewLLMMessagesAppendFrame(
-		[]frames.Message{{Role: frames.RoleDeveloper, Text: "Backend (working): read_file()"}})
-	h.s.handleMessagesAppend(context.Background(), run)
-	h.s.handleMessagesAppend(context.Background(), quiet)
+	synctest.Test(t, func(t *testing.T) {
+		h, st := liveStream(t)
+		before := len(st.texts())
+		run := frames.NewLLMMessagesAppendFrame([]frames.Message{{Role: frames.RoleDeveloper, Text: "Backend: On it."}})
+		run.RunLLM = true
+		quiet := frames.NewLLMMessagesAppendFrame(
+			[]frames.Message{{Role: frames.RoleDeveloper, Text: "Backend (working): read_file()"}})
+		h.s.handleMessagesAppend(context.Background(), run)
+		h.s.handleMessagesAppend(context.Background(), quiet)
 
-	want := []sentText{
-		{role: "USER", text: "Backend: On it.", interactive: true},
-		{role: "USER", text: "Backend (working): read_file()", interactive: false},
-	}
-	got := textsAfterSetup(st, before)
-	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
-		t.Errorf("texts = %+v, want %+v", got, want)
-	}
+		want := []sentText{
+			{role: "USER", text: "Backend: On it.", interactive: true},
+			{role: "USER", text: "Backend (working): read_file()", interactive: false},
+		}
+		got := textsAfterSetup(st, before)
+		if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+			t.Errorf("texts = %+v, want %+v", got, want)
+		}
+	})
 }
 
 func TestNothingIsAppendedBeforeTheSessionIsSetUp(t *testing.T) {
-	h, st := liveStream(t)
-	// A stream and a prompt, but the audio input not opened yet.
-	h.s.mu.Lock()
-	h.s.audioInputStarted = false
-	h.s.mu.Unlock()
-	before := len(st.texts())
+	synctest.Test(t, func(t *testing.T) {
+		h, st := liveStream(t)
+		// A stream and a prompt, but the audio input not opened yet.
+		h.s.mu.Lock()
+		h.s.audioInputStarted = false
+		h.s.mu.Unlock()
+		before := len(st.texts())
 
-	run := frames.NewLLMMessagesAppendFrame([]frames.Message{{Role: frames.RoleDeveloper, Text: "Backend: On it."}})
-	run.RunLLM = true
-	h.s.handleMessagesAppend(context.Background(), run)
+		run := frames.NewLLMMessagesAppendFrame([]frames.Message{{Role: frames.RoleDeveloper, Text: "Backend: On it."}})
+		run.RunLLM = true
+		h.s.handleMessagesAppend(context.Background(), run)
 
-	if got := textsAfterSetup(st, before); len(got) != 0 {
-		t.Errorf("texts = %+v, want none", got)
-	}
+		if got := textsAfterSetup(st, before); len(got) != 0 {
+			t.Errorf("texts = %+v, want none", got)
+		}
+	})
 }
 
 // A usage event reports its delta, the speech and text tokens of each direction
 // added together.
 
 func TestCanGenerateMetrics(t *testing.T) {
-	if !New(Config{}).CanGenerateMetrics() {
-		t.Error("the service should report metrics")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		if !New(Config{}).CanGenerateMetrics() {
+			t.Error("the service should report metrics")
+		}
+	})
 }
 
 // usage is the token usage the service reported.
@@ -148,45 +161,51 @@ func (r *recorder) usage() []frames.LLMTokenUsage {
 }
 
 func TestUsageEventReportsCollapsedDelta(t *testing.T) {
-	h := newHarness(t, Config{})
-	h.drive(t, "usageEvent", map[string]any{"details": map[string]any{
-		"delta": map[string]any{
-			"input":  map[string]any{"speechTokens": 0, "textTokens": 3},
-			"output": map[string]any{"speechTokens": 20, "textTokens": 0},
-		},
-		"total": map[string]any{
-			"input":  map[string]any{"speechTokens": 288, "textTokens": 3443},
-			"output": map[string]any{"speechTokens": 694, "textTokens": 203},
-		},
-	}})
-	got := h.down.usage()
-	if len(got) != 1 {
-		t.Fatalf("usage = %+v, want one report", got)
-	}
-	if u := got[0]; u.PromptTokens != 3 || u.CompletionTokens != 20 || u.TotalTokens != 23 {
-		t.Errorf("usage = %+v, want 3 prompt, 20 completion, 23 total", u)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t, Config{})
+		h.drive(t, "usageEvent", map[string]any{"details": map[string]any{
+			"delta": map[string]any{
+				"input":  map[string]any{"speechTokens": 0, "textTokens": 3},
+				"output": map[string]any{"speechTokens": 20, "textTokens": 0},
+			},
+			"total": map[string]any{
+				"input":  map[string]any{"speechTokens": 288, "textTokens": 3443},
+				"output": map[string]any{"speechTokens": 694, "textTokens": 203},
+			},
+		}})
+		got := h.down.usage()
+		if len(got) != 1 {
+			t.Fatalf("usage = %+v, want one report", got)
+		}
+		if u := got[0]; u.PromptTokens != 3 || u.CompletionTokens != 20 || u.TotalTokens != 23 {
+			t.Errorf("usage = %+v, want 3 prompt, 20 completion, 23 total", u)
+		}
+	})
 }
 
 func TestUsageEventWithNoTokensIsSkipped(t *testing.T) {
-	h := newHarness(t, Config{})
-	h.drive(t, "usageEvent", map[string]any{"details": map[string]any{
-		"delta": map[string]any{
-			"input":  map[string]any{"speechTokens": 0, "textTokens": 0},
-			"output": map[string]any{"speechTokens": 0, "textTokens": 0},
-		},
-	}})
-	if got := h.down.usage(); len(got) != 0 {
-		t.Errorf("usage = %+v, want none", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t, Config{})
+		h.drive(t, "usageEvent", map[string]any{"details": map[string]any{
+			"delta": map[string]any{
+				"input":  map[string]any{"speechTokens": 0, "textTokens": 0},
+				"output": map[string]any{"speechTokens": 0, "textTokens": 0},
+			},
+		}})
+		if got := h.down.usage(); len(got) != 0 {
+			t.Errorf("usage = %+v, want none", got)
+		}
+	})
 }
 
 func TestUsageEventWithMissingDetailsIsSafe(t *testing.T) {
-	h := newHarness(t, Config{})
-	h.drive(t, "usageEvent", map[string]any{})
-	if got := h.down.usage(); len(got) != 0 {
-		t.Errorf("usage = %+v, want none", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t, Config{})
+		h.drive(t, "usageEvent", map[string]any{})
+		if got := h.down.usage(); len(got) != 0 {
+			t.Errorf("usage = %+v, want none", got)
+		}
+	})
 }
 
 // The service-tool sync cases, bound to Nova Sonic. A plain list of standard
@@ -204,28 +223,34 @@ func sampleTools() frames.ToolsSchema {
 }
 
 func TestServiceSchemaHandlerRegisters(t *testing.T) {
-	s := New(Config{Tools: sampleTools()})
-	s.SyncToolHandlers(context.Background(), frames.ToolsSchema{})
-	if !s.HasFunction("sample") {
-		t.Error("the configured tool's handler was not registered")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := New(Config{Tools: sampleTools()})
+		s.SyncToolHandlers(context.Background(), frames.ToolsSchema{})
+		if !s.HasFunction("sample") {
+			t.Error("the configured tool's handler was not registered")
+		}
+	})
 }
 
 func TestServiceAsyncToolOptionHonored(t *testing.T) {
-	keep := false
-	tools := sampleTools()
-	tools.Standard[0].CancelOnInterruption = &keep
-	s := New(Config{Tools: tools})
-	s.SyncToolHandlers(context.Background(), frames.ToolsSchema{})
-	if !s.FunctionIsAsync("sample") {
-		t.Error("a configured tool not canceled on interruption should register as async")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		keep := false
+		tools := sampleTools()
+		tools.Standard[0].CancelOnInterruption = &keep
+		s := New(Config{Tools: tools})
+		s.SyncToolHandlers(context.Background(), frames.ToolsSchema{})
+		if !s.FunctionIsAsync("sample") {
+			t.Error("a configured tool not canceled on interruption should register as async")
+		}
+	})
 }
 
 func TestNoServiceToolsIsSafe(t *testing.T) {
-	s := New(Config{})
-	s.SyncToolHandlers(context.Background(), frames.ToolsSchema{})
-	if s.HasFunction("sample") {
-		t.Error("nothing should be registered")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := New(Config{})
+		s.SyncToolHandlers(context.Background(), frames.ToolsSchema{})
+		if s.HasFunction("sample") {
+			t.Error("nothing should be registered")
+		}
+	})
 }

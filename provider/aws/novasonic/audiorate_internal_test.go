@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/audio/resample"
@@ -68,35 +69,39 @@ func sendUserAudio(t *testing.T, h *harness, audio []byte, rate int) {
 // Audio at another rate than the session declares is resampled to the declared
 // rate, not sent as it is under a rate it is not at.
 func TestNovaSonicSendsUserAudioAtTheDeclaredInputRate(t *testing.T) {
-	h, st := liveStream(t)
-	clip := tone(24000, 4800)
+	synctest.Test(t, func(t *testing.T) {
+		h, st := liveStream(t)
+		clip := tone(24000, 4800)
 
-	sendUserAudio(t, h, clip, 24000)
+		sendUserAudio(t, h, clip, 24000)
 
-	if got, want := lastUserAudio(t, st), resampledTone(t, clip, 24000, 16000); !bytes.Equal(got, want) {
-		t.Errorf("sent %d bytes, want the clip resampled to the declared 16 kHz (%d bytes)", len(got), len(want))
-	}
+		if got, want := lastUserAudio(t, st), resampledTone(t, clip, 24000, 16000); !bytes.Equal(got, want) {
+			t.Errorf("sent %d bytes, want the clip resampled to the declared 16 kHz (%d bytes)", len(got), len(want))
+		}
+	})
 }
 
 // The user's audio is dropped while the trigger plays, so the audio after it is
 // resampled as the start of a fresh stream rather than carrying on from the
 // audio before.
 func TestNovaSonicUserAudioAfterTheTriggerIsANewStream(t *testing.T) {
-	h := newHarness(t, Config{Model: firstGenerationModel})
-	h.s.triggerAudio = make([]byte, 1280)
-	h.seed(t, frames.NewLLMContext(AwaitTriggerAssistantResponseInstruction))
-	h.s.mu.Lock()
-	h.s.connectedTime = time.Now().Add(-time.Second)
-	h.s.mu.Unlock()
-	st := h.client.stream(t, 0)
-	before, after := tone(24000, 4800), tone(24000, 4800)
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t, Config{Model: firstGenerationModel})
+		h.s.triggerAudio = make([]byte, 1280)
+		h.seed(t, frames.NewLLMContext(AwaitTriggerAssistantResponseInstruction))
+		h.s.mu.Lock()
+		h.s.connectedTime = time.Now().Add(-time.Second)
+		h.s.mu.Unlock()
+		st := h.client.stream(t, 0)
+		before, after := tone(24000, 4800), tone(24000, 4800)
 
-	sendUserAudio(t, h, before, 24000)
-	// The trigger plays here, and the user's audio is dropped while it does.
-	h.s.TriggerAssistantResponse(context.Background())
-	sendUserAudio(t, h, after, 24000)
+		sendUserAudio(t, h, before, 24000)
+		// The trigger plays here, and the user's audio is dropped while it does.
+		h.s.TriggerAssistantResponse(context.Background())
+		sendUserAudio(t, h, after, 24000)
 
-	if got, want := lastUserAudio(t, st), resampledTone(t, after, 24000, 16000); !bytes.Equal(got, want) {
-		t.Error("the audio after the trigger carries on from the audio before it, want a fresh stream")
-	}
+		if got, want := lastUserAudio(t, st), resampledTone(t, after, 24000, 16000); !bytes.Equal(got, want) {
+			t.Error("the audio after the trigger carries on from the audio before it, want a fresh stream")
+		}
+	})
 }
