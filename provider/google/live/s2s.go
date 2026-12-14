@@ -134,9 +134,6 @@ type LLMService struct {
 	prerollSecs   float64
 	prerollPinned bool
 
-	// connMu serializes opening and closing the session, which the frame
-	// goroutine and a reconnection after a failed read can both do.
-	connMu sync.Mutex
 	// stopped says the pipeline is ending, so a failed session is not opened
 	// again.
 	stopped atomic.Bool
@@ -341,8 +338,6 @@ func (s *LLMService) Setup(ctx context.Context, setup processor.Setup) error {
 	if err := s.Base.Setup(ctx, setup); err != nil {
 		return err
 	}
-	s.lockConn()
-	defer s.connMu.Unlock()
 	if err := s.connect(ctx); err != nil {
 		s.PushError(ctx, "gemini live: initialization error", err)
 	}
@@ -362,16 +357,7 @@ func (s *LLMService) Cleanup(ctx context.Context) error {
 // again.
 func (s *LLMService) stop(ctx context.Context) {
 	s.stopped.Store(true)
-	s.lockConn()
-	defer s.connMu.Unlock()
 	s.disconnect(ctx)
-}
-
-// lockConn takes connMu with the loop let go: opening and closing the session
-// wait on the network while holding it, so a task waiting for it must not hold
-// the loop its holder needs back.
-func (s *LLMService) lockConn() {
-	tasks.Await(s.connMu.Lock)
 }
 
 // callLater starts a task that sleeps for d and then runs fn, unless it is
@@ -1005,8 +991,6 @@ func (s *LLMService) sendTurnComplete(ctx context.Context, content map[string]an
 // reconnect opens the session again, so its setup carries what the conversation
 // settled, and resumes it from the last handle the server gave.
 func (s *LLMService) reconnect(ctx context.Context) {
-	s.lockConn()
-	defer s.connMu.Unlock()
 	if s.stopped.Load() {
 		return
 	}
