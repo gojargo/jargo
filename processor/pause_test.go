@@ -2,6 +2,7 @@ package processor_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/clock"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // pausePair links an echo to a capture, sets both up and starts them, returning
@@ -277,12 +279,9 @@ func TestPauseUntilReadyHoldsFramesAndReleasesThem(t *testing.T) {
 		up, down := linkAndStart(t, e)
 		_ = up
 
-		ready := make(chan struct{})
+		var ready tasks.Event
 		e.PauseProcessingAllFramesUntil(func(ctx context.Context) {
-			select {
-			case <-ready:
-			case <-ctx.Done():
-			}
+			ready.Wait(ctx, tasks.Current())
 		}, 5*time.Second)
 
 		ctx := context.Background()
@@ -296,7 +295,7 @@ func TestPauseUntilReadyHoldsFramesAndReleasesThem(t *testing.T) {
 			t.Fatalf("frames %v got through while the processor was holding them", got)
 		}
 
-		close(ready)
+		ready.Set()
 
 		var got []string
 		deadline := time.After(3 * time.Second)
@@ -325,7 +324,7 @@ func TestPauseUntilReadyGivesUp(t *testing.T) {
 		_, down := linkAndStart(t, e)
 
 		// A condition that never holds.
-		e.PauseProcessingAllFramesUntil(func(ctx context.Context) { <-ctx.Done() }, 100*time.Millisecond)
+		e.PauseProcessingAllFramesUntil(neverReady, 100*time.Millisecond)
 
 		if err := e.QueueFrame(context.Background(), frames.NewTextFrame("one"), processor.Downstream); err != nil {
 			t.Fatal(err)
@@ -355,7 +354,7 @@ func TestPauseUntilReadyIsLiftedAtCleanup(t *testing.T) {
 		e := newEcho()
 		_, _ = linkAndStart(t, e)
 
-		e.PauseProcessingAllFramesUntil(func(ctx context.Context) { <-ctx.Done() }, time.Hour)
+		e.PauseProcessingAllFramesUntil(neverReady, time.Hour)
 
 		done := make(chan error, 1)
 		go func() { done <- e.Cleanup(context.Background()) }()
@@ -375,7 +374,7 @@ func TestPauseUntilReadyHoldsBothQueues(t *testing.T) {
 		e := newEcho()
 		_, down := linkAndStart(t, e)
 
-		e.PauseProcessingAllFramesUntil(func(ctx context.Context) { <-ctx.Done() }, 5*time.Second)
+		e.PauseProcessingAllFramesUntil(neverReady, 5*time.Second)
 
 		ctx := context.Background()
 		// A system frame and a data frame: one is held on each queue.
@@ -399,7 +398,7 @@ func TestPauseUntilReadyIsANoOpInDirectMode(t *testing.T) {
 		e := newEchoDirect()
 		_, down := linkAndStart(t, e)
 
-		e.PauseProcessingAllFramesUntil(func(ctx context.Context) { <-ctx.Done() }, 5*time.Second)
+		e.PauseProcessingAllFramesUntil(neverReady, 5*time.Second)
 
 		if err := e.QueueFrame(context.Background(), frames.NewTextFrame("through"), processor.Downstream); err != nil {
 			t.Fatal(err)
@@ -414,6 +413,32 @@ func TestPauseUntilReadyIsANoOpInDirectMode(t *testing.T) {
 			case <-deadline:
 				t.Fatal("a direct-mode processor held frames it has no queue for")
 			}
+		}
+	})
+}
+
+// neverReady is a condition that never holds: it waits, on the loop, until ctx
+// ends.
+func neverReady(ctx context.Context) {
+	var never tasks.Event
+	never.Wait(ctx, tasks.Current())
+}
+
+// The condition is waited for on the processor's watcher task, under the
+// timeout, rather than off the loop: whatever it waits for wakes it in the
+// loop's next turn, as it would any other task of the session.
+func TestPauseUntilReadyWaitsOnTheWatcherTask(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newEcho()
+		_, _ = linkAndStart(t, e)
+
+		ran := make(chan string, 1)
+		e.PauseProcessingAllFramesUntil(func(ctx context.Context) {
+			ran <- tasks.Current().Name()
+		}, 5*time.Second)
+
+		if name := <-ran; !strings.HasSuffix(name, "pause_watcher") {
+			t.Errorf("ready ran on task %q, want the processor's pause watcher", name)
 		}
 	})
 }

@@ -528,7 +528,7 @@ func (b *Base) Setup(ctx context.Context, s Setup) error {
 	if !b.directMode {
 		// The goroutine exists from here, but drains nothing until the StartFrame
 		// opens the gate below.
-		inputTask := b.CreateTask(baseCtx, "input", func(context.Context) { b.inputLoop() })
+		inputTask := b.CreateTask(baseCtx, "input", b.inputLoop)
 		b.baseMu.Lock()
 		b.inputTask = inputTask
 		b.baseMu.Unlock()
@@ -643,9 +643,8 @@ func (b *Base) maybeOpenStartGate() {
 // inputLoop handles every frame queued to the processor. System frames are
 // processed immediately; data and control frames are forwarded to the process
 // queue for in-order processing.
-func (b *Base) inputLoop() {
+func (b *Base) inputLoop(ctx context.Context) {
 	t := tasks.Current()
-	ctx := b.baseContext()
 	// Nothing is drained until the StartFrame arrives, so a processor never acts
 	// on a frame before it has been started. Processors are set up concurrently,
 	// so one that connects during setup can push frames at a processor that has

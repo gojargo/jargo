@@ -2,6 +2,7 @@ package processor
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -154,8 +155,10 @@ const DefaultPauseUntilReadyTimeout = 5 * time.Second
 // when timeout elapses, or at cleanup, whichever comes first. A timeout of zero
 // takes DefaultPauseUntilReadyTimeout.
 //
-// ready is called on a goroutine of its own and should return once the processor
-// can work, or when ctx ends.
+// ready is called on a task of the processor's and should return once the
+// processor can work, or when ctx ends. It runs on the session's loop, so it
+// waits the way a task does: on a tasks.Event, say, rather than on a channel,
+// which would hold the loop.
 func (b *Base) PauseProcessingAllFramesUntil(ready func(ctx context.Context), timeout time.Duration) {
 	if b.directMode {
 		slog.Warn("cannot hold frames: this processor runs in direct mode", "processor", b.name)
@@ -177,26 +180,20 @@ func (b *Base) PauseProcessingAllFramesUntil(ready func(ctx context.Context), ti
 	b.pauseMu.Unlock()
 }
 
-// watchUntilReady waits for ready, the timeout or cancellation, then lifts the
-// pause whichever it was.
+// watchUntilReady waits for ready, bounded by timeout, then lifts the pause. A
+// canceled watcher leaves lifting it to whoever canceled it.
 func (b *Base) watchUntilReady(ctx context.Context, ready func(ctx context.Context), timeout time.Duration) {
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ready(ctx)
-	}()
-
-	tasks.Await(func() {
-		timer := time.NewTimer(timeout)
-		defer timer.Stop()
-		select {
-		case <-done:
-		case <-timer.C:
-			slog.Warn("still not ready, resuming frame processing anyway",
-				"processor", b.name, "timeout", timeout)
-		case <-ctx.Done():
-		}
-	})
+	readyCtx, cancel := context.WithTimeout(ctx, timeout)
+	ready(readyCtx)
+	timedOut := errors.Is(readyCtx.Err(), context.DeadlineExceeded)
+	cancel()
+	if ctx.Err() != nil {
+		return
+	}
+	if timedOut {
+		slog.Warn("still not ready, resuming frame processing anyway",
+			"processor", b.name, "timeout", timeout)
+	}
 	b.resumeProcessingAllFrames()
 }
 
