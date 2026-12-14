@@ -21,7 +21,7 @@ var errNoSink = errors.New("no sink")
 // settingUpObserver is set up by the worker it watches. Its setup waits for
 // release, or for its context to end, and then fails with err when that is set.
 type settingUpObserver struct {
-	release chan struct{}
+	release tasks.Event
 	err     error
 
 	mu       sync.Mutex
@@ -35,9 +35,9 @@ type settingUpObserver struct {
 }
 
 func newSettingUpObserver(hold bool) *settingUpObserver {
-	o := &settingUpObserver{release: make(chan struct{})}
+	o := &settingUpObserver{}
 	if !hold {
-		close(o.release)
+		o.release.Set()
 	}
 	return o
 }
@@ -47,9 +47,7 @@ func (o *settingUpObserver) Setup(ctx context.Context, tm *tasks.Manager) error 
 	o.calls++
 	o.tm = tm
 	o.mu.Unlock()
-	select {
-	case <-o.release:
-	case <-ctx.Done():
+	if !o.release.Wait(ctx, tasks.Current()) {
 		o.mu.Lock()
 		o.canceled = true
 		o.mu.Unlock()
@@ -108,7 +106,7 @@ func TestObserversAreSetUpBeforeThePipelineReportsToThem(t *testing.T) {
 func TestAnObserverBlockingItsSetupTimesTheSetupOut(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		o := newSettingUpObserver(true)
-		defer close(o.release)
+		defer o.release.Set()
 		recorder := newStartRecorder(time.Now(), 0)
 		w := pipeline.NewWorker(pipeline.New(recorder), pipeline.WorkerConfig{
 			Observers:    []processor.Observer{o},
@@ -163,6 +161,8 @@ func TestAnObserverFailingItsSetupEndsTheRun(t *testing.T) {
 		if _, ok := recorder.startedAt(); ok {
 			t.Error("the pipeline started though an observer failed to set up")
 		}
-		mustBeStopped(t, w)
+		if !w.HasFinished() {
+			t.Error("HasFinished() = false after the run returned, want true")
+		}
 	})
 }

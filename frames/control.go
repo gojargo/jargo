@@ -3,8 +3,9 @@ package frames
 import (
 	"errors"
 	"fmt"
-	"sync"
 	"time"
+
+	"github.com/gojargo/jargo/tasks"
 )
 
 // EndFrame indicates the pipeline has ended and processors should shut down. As
@@ -46,7 +47,7 @@ func NewStopFrame() *StopFrame {
 //
 // A flush makes three legs, each pushed as a new probe: down to the worker's
 // sink, back up to the source, and down to the sink again, where the worker
-// closes Done. All three probes carry the same FlushID. By then every frame
+// sets Event. All three probes carry the same FlushID. By then every frame
 // queued ahead of the flush has been processed, along with anything a processor
 // started by pushing upstream. The extra leg is what makes the flush wait for
 // that second kind of work: an LLM run triggered by a function call result, say,
@@ -59,19 +60,20 @@ func NewStopFrame() *StopFrame {
 // emit and drops the rest, so the probe that went down through it would be
 // dropped on its way back up.
 //
-// Waiting on Done therefore means the pipeline has settled, which is useful after
+// Waiting on Event therefore means the pipeline has settled, which is useful after
 // an interruption before injecting new work.
 //
 // It is uninterruptible so the probe survives an InterruptionFrame and the flush
-// still completes its trip; otherwise a waiter would block forever. Done is
-// carried on the frame so concurrent flushes stay isolated, each awaiting its
-// own.
+// still completes its trip; otherwise a waiter would block forever.
 type PipelineFlushFrame struct {
 	BaseControlFrame
 	UninterruptibleMixin
-	// Done is closed by the worker once the last probe of the flush reaches the
-	// sink. The probes of all three legs share it.
-	Done chan struct{}
+	// Event is set by the worker when the last probe of the flush reaches the
+	// sink. The initiator waits on it to know the pipeline has drained. Carried
+	// on the frame, and shared by the probes of all three legs, so concurrent
+	// flushes stay isolated, each waiting on its own. A probe nobody here waits
+	// on, one decoded from another process say, has none.
+	Event *tasks.Event
 	// Returning reports that the probe is on the last leg, back downstream
 	// after the flush has been up to the source.
 	Returning bool
@@ -81,21 +83,12 @@ type PipelineFlushFrame struct {
 	Origin string
 	// FlushID identifies the flush, shared by the probes of all its legs.
 	FlushID uint64
-
-	// closeOnce closes Done once, whichever probe of the flush does it. Shared
-	// by the probes of all its legs.
-	closeOnce *sync.Once
 }
 
-// NewPipelineFlushFrame builds the first probe of a flush, with a fresh Done
-// channel and a FlushID of its own. Wait on Done (against a context) to know
-// the pipeline has drained.
+// NewPipelineFlushFrame builds the first probe of a flush, with a FlushID of
+// its own. The worker the flush is asked of gives it its Event.
 func NewPipelineFlushFrame() *PipelineFlushFrame {
-	f := &PipelineFlushFrame{
-		BaseControlFrame: NewBaseControlFrame("PipelineFlushFrame"),
-		Done:             make(chan struct{}),
-		closeOnce:        &sync.Once{},
-	}
+	f := &PipelineFlushFrame{BaseControlFrame: NewBaseControlFrame("PipelineFlushFrame")}
 	f.FlushID = f.ID()
 	return f
 }
@@ -105,36 +98,11 @@ func NewPipelineFlushFrame() *PipelineFlushFrame {
 func (f *PipelineFlushFrame) NextLeg(returning bool) *PipelineFlushFrame {
 	return &PipelineFlushFrame{
 		BaseControlFrame: NewBaseControlFrame("PipelineFlushFrame"),
-		Done:             f.Done,
+		Event:            f.Event,
 		Returning:        returning,
 		Origin:           f.Origin,
 		FlushID:          f.FlushID,
-		closeOnce:        f.closeOnce,
 	}
-}
-
-// CloseDone closes Done, releasing whoever is waiting on the flush. The worker
-// calls it when the last probe completes the trip. Unlike the rest of a frame's
-// state this is safe to call from any goroutine, and more than once, on any
-// probe of the flush: the probe is a deliberate handoff between the waiter and
-// the pipeline. A probe with no Done channel, decoded from another process, has
-// nobody here to release.
-func (f *PipelineFlushFrame) CloseDone() {
-	if f.Done == nil {
-		return
-	}
-	if f.closeOnce == nil {
-		f.closeOnce = &sync.Once{}
-	}
-	f.closeOnce.Do(func() { close(f.Done) })
-}
-
-// ResetDone gives the flush a fresh Done channel, open. A worker starting a
-// flush with a probe its caller built calls it, since it waits on Done, so a
-// probe used for an earlier flush is not taken for settled already.
-func (f *PipelineFlushFrame) ResetDone() {
-	f.Done = make(chan struct{})
-	f.closeOnce = &sync.Once{}
 }
 
 // String implements fmt.Stringer.

@@ -20,7 +20,7 @@ var errSetupFailed = errors.New("setup failed")
 type setupRecordingObserver struct {
 	failSetup bool
 	// finishSetup holds a setup until it is closed.
-	finishSetup chan struct{}
+	finishSetup tasks.Event
 	// setupStarted gets a value as each setup begins.
 	setupStarted chan struct{}
 	// pushes gets a value as each push is delivered.
@@ -36,12 +36,11 @@ type setupRecordingObserver struct {
 func newSetupRecordingObserver(holdSetup, failSetup bool) *setupRecordingObserver {
 	o := &setupRecordingObserver{
 		failSetup:    failSetup,
-		finishSetup:  make(chan struct{}),
 		setupStarted: make(chan struct{}, 8),
 		pushes:       make(chan struct{}, 8),
 	}
 	if !holdSetup {
-		close(o.finishSetup)
+		o.finishSetup.Set()
 	}
 	return o
 }
@@ -52,9 +51,7 @@ func (o *setupRecordingObserver) Setup(ctx context.Context, tm *tasks.Manager) e
 	o.tm = tm
 	o.mu.Unlock()
 	o.setupStarted <- struct{}{}
-	select {
-	case <-o.finishSetup:
-	case <-ctx.Done():
+	if !o.finishSetup.Wait(ctx, tasks.Current()) {
 		return ctx.Err()
 	}
 	if o.failSetup {
@@ -120,7 +117,7 @@ func TestAnObserverIsSetUpBeforeItsEvents(t *testing.T) {
 			t.Fatalf("the observer was told about %d pushes while setting up, want none", len(pushed))
 		}
 
-		close(o.finishSetup)
+		o.finishSetup.Set()
 		receive(t, o.pushes, "the push")
 		_, _, pushed, gotTM := o.state()
 		if len(pushed) != 1 || !pushed[0] {

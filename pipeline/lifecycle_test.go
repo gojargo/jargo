@@ -3,6 +3,7 @@ package pipeline_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -533,11 +534,11 @@ type startBlocker struct {
 	*processor.Base
 	reached chan struct{}
 	once    sync.Once
-	release chan struct{}
+	block   tasks.Event
 }
 
 func newStartBlocker() *startBlocker {
-	b := &startBlocker{reached: make(chan struct{}), release: make(chan struct{})}
+	b := &startBlocker{reached: make(chan struct{})}
 	b.Base = processor.New("StartBlocker", b)
 	return b
 }
@@ -548,7 +549,9 @@ func (b *startBlocker) ProcessFrame(ctx context.Context, f frames.Frame, dir pro
 	}
 	if _, ok := f.(*frames.StartFrame); ok {
 		b.once.Do(func() { close(b.reached) })
-		tasks.Await(func() { <-b.release })
+		if !b.block.Wait(ctx, tasks.Current()) {
+			return ctx.Err()
+		}
 	}
 	return b.PushFrame(ctx, f, dir)
 }
@@ -572,11 +575,7 @@ func TestCancelBeforeStartReachesSink(t *testing.T) {
 
 		<-blocker.reached
 		task.Cancel(t.Context(), "")
-
-		// The blocker is still wedged inside ProcessFrame, which no context
-		// cancellation can reach, so teardown has to wait out its bound before the
-		// run can return.
-		waitDoneWithin(t, done, 10*time.Second)
+		waitDoneWithin(t, done, time.Second)
 		if !task.HasFinished() {
 			t.Error("HasFinished() = false, want true")
 		}
@@ -586,7 +585,6 @@ func TestCancelBeforeStartReachesSink(t *testing.T) {
 			t.Errorf("the worker reported a timeout for %T, want none", f)
 		default:
 		}
-		close(blocker.release)
 	})
 }
 
@@ -741,6 +739,55 @@ func TestStopFrameLeavesTheProcessorsUp(t *testing.T) {
 				t.Errorf("processor cleanups = %d, want %d", got, tt.wantCleanup)
 			}
 		})
+	}
+}
+
+// The StartFrame has reached the sink, so the pipeline has started: canceling
+// must push a CancelFrame and report it as finished, however soon the handler
+// cancels.
+func TestCancelFromOnPipelineStarted(t *testing.T) {
+	cancelAfter := func(t *testing.T, yields int) {
+		t.Helper()
+		synctest.Test(t, func(t *testing.T) {
+			rec := newFrameRecorder()
+			w := pipeline.NewWorker(pipeline.New(rec), pipeline.WorkerConfig{
+				CancelTimeout: time.Second,
+			})
+
+			event.On(&w.Registry, pipeline.EventPipelineStarted, func(ctx context.Context, _ *frames.StartFrame) {
+				for range yields {
+					tasks.Current().Yield()
+				}
+				w.Cancel(ctx, "")
+			})
+			var mu sync.Mutex
+			var finished []frames.Frame
+			event.On(&w.Registry, pipeline.EventPipelineFinished, func(_ context.Context, f frames.Frame) {
+				mu.Lock()
+				finished = append(finished, f)
+				mu.Unlock()
+			})
+
+			waitDoneWithin(t, runTask(t, w), 2*time.Second)
+
+			if !w.HasFinished() {
+				t.Error("HasFinished() = false, want true")
+			}
+			if !rec.sawCancel() {
+				t.Error("the CancelFrame never went through the pipeline")
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(finished) != 1 {
+				t.Fatalf("the pipeline was reported finished %d times, want once", len(finished))
+			}
+			if _, ok := finished[0].(*frames.CancelFrame); !ok {
+				t.Errorf("the pipeline was reported finished with %T, want a CancelFrame", finished[0])
+			}
+		})
+	}
+	for yields := range 4 {
+		t.Run(fmt.Sprintf("yields=%d", yields), func(t *testing.T) { cancelAfter(t, yields) })
 	}
 }
 

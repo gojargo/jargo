@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // Sample concrete frames, defined the way downstream code will: embed a
@@ -168,38 +169,28 @@ func TestTransportSourceDest(t *testing.T) {
 	}
 }
 
-// TestPipelineFlushDone checks the probe's Done channel closes once and stays
-// safe to close again, since the Task may see the probe more than once.
-func TestPipelineFlushDone(t *testing.T) {
+// TestPipelineFlushLegsShareTheFlush checks every leg of a flush carries the
+// event its initiator waits on, so setting it from the last probe releases the
+// wait, and that a fresh probe has none until a worker gives it one.
+func TestPipelineFlushLegsShareTheFlush(t *testing.T) {
 	probe := frames.NewPipelineFlushFrame()
-	select {
-	case <-probe.Done:
-		t.Fatal("Done should be open on a fresh probe")
-	default:
+	if probe.Event != nil {
+		t.Fatal("a fresh probe carries an event, want none until a worker starts the flush")
 	}
+	probe.Event = &tasks.Event{}
+	probe.Origin = "origin"
 
-	probe.CloseDone()
-	probe.CloseDone() // must not panic
-
-	select {
-	case <-probe.Done:
-	default:
-		t.Error("Done should be closed after CloseDone")
+	up := probe.NextLeg(false)
+	back := up.NextLeg(true)
+	if up.Event != probe.Event || back.Event != probe.Event {
+		t.Fatal("a leg of the flush does not carry its event")
 	}
-
-	// A worker starting another flush with the same probe gives it a fresh
-	// Done, which closes again when that flush settles.
-	probe.ResetDone()
-	select {
-	case <-probe.Done:
-		t.Fatal("Done should be open after ResetDone")
-	default:
+	if back.FlushID != probe.FlushID || back.Origin != probe.Origin || !back.Returning {
+		t.Errorf("last leg = %v, want the flush's id and origin, returning", back)
 	}
-	probe.CloseDone()
-	select {
-	case <-probe.Done:
-	default:
-		t.Error("Done should close again after ResetDone")
+	back.Event.Set()
+	if !probe.Event.IsSet() {
+		t.Error("setting the last leg's event did not release the flush")
 	}
 }
 
