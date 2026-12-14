@@ -135,6 +135,78 @@ func TestWaitWakesItsCallerAfterItsCompletionCallback(t *testing.T) {
 	o.want("T,X,Y,W,Z")
 }
 
+// asyncio: waiting on a task that has already finished still takes the turn of
+// its completion callback, scheduled when the wait adds it, and wakes the
+// caller in the turn after.
+func TestWaitOnAFinishedTaskStillTakesItsCallbackTurn(t *testing.T) {
+	o := newOrderTest(t)
+	o.build(func() {
+		finished := o.spawn(func(context.Context, *tasks.Task) { o.rec.add("T") })
+		o.spawn(func(_ context.Context, task *tasks.Task) {
+			task.Yield() // T runs and finishes.
+			o.spawn(func(ctx context.Context, _ *tasks.Task) {
+				o.rec.add("W waits")
+				if !tasks.Wait(ctx, 0, finished) {
+					t.Error("Wait reported the task as not finished")
+				}
+				o.rec.add("W")
+			})
+			o.spawn(func(_ context.Context, task *tasks.Task) {
+				o.rec.add("X")
+				task.Yield()
+				o.rec.add("Y")
+				task.Yield()
+				o.rec.add("Z")
+			})
+		})
+	})
+	o.want("T,W waits,X,Y,W,Z")
+}
+
+// asyncio: wait_for(t, timeout) on a task wakes as await t does, in the turn
+// after it finishes.
+func TestAWaitForATaskWithATimeoutIsWokenInTheTurnAfterItFinishes(t *testing.T) {
+	o := newOrderTest(t)
+	o.build(func() {
+		start := o.chain("X", "Y")
+		finisher := o.spawn(func(_ context.Context, task *tasks.Task) {
+			task.Yield()
+			start.Set()
+			o.rec.add("T")
+		})
+		o.spawn(func(ctx context.Context, _ *tasks.Task) {
+			if finished, err := finisher.WaitFor(ctx, 10*time.Second); !finished || err != nil {
+				t.Errorf("WaitFor = %v, %v", finished, err)
+			}
+			o.rec.add("W")
+		})
+	})
+	o.want("T,X,W,Y")
+}
+
+// asyncio: a task canceled after the event it waits on is set, but before it
+// has resumed, is canceled: the cancel wins over the wake it has not taken yet.
+func TestACancelLandingBeforeAWokenTaskResumesWins(t *testing.T) {
+	o := newOrderTest(t)
+	o.build(func() {
+		var ev tasks.Event
+		waiter := o.spawn(func(ctx context.Context, task *tasks.Task) {
+			if ev.Wait(ctx, task) {
+				o.rec.add("W woken")
+			} else {
+				o.rec.add("W canceled")
+			}
+		})
+		o.spawn(func(_ context.Context, task *tasks.Task) {
+			task.Yield() // W is waiting.
+			ev.Set()
+			waiter.Cancel()
+			o.rec.add("S set and canceled")
+		})
+	})
+	o.want("S set and canceled,W canceled")
+}
+
 // asyncio: a task that still holds an asyncio.Lock it released waits behind
 // the tasks already waiting for it.
 func TestAMutexIsTakenInTheOrderItWasAskedFor(t *testing.T) {
@@ -268,8 +340,8 @@ func TestACanceledMutexWaiterPassesTheLockOn(t *testing.T) {
 		afterRelease bool
 		want         string
 	}{
-		{"while queued", false, "A cancels B,A releases,B cancelled,C"},
-		{"after release", true, "A releases,A cancels B,B cancelled,C"},
+		{"while queued", false, "A cancels B,A releases,B canceled,C"},
+		{"after release", true, "A releases,A cancels B,B canceled,C"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := newOrderTest(t)
@@ -295,7 +367,7 @@ func TestACanceledMutexWaiterPassesTheLockOn(t *testing.T) {
 					return o.spawn(func(ctx context.Context, task *tasks.Task) {
 						task.Yield()
 						if mu.Acquire(ctx) != nil {
-							o.rec.add(name + " cancelled")
+							o.rec.add(name + " canceled")
 							return
 						}
 						o.rec.add(name)

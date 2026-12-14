@@ -108,6 +108,25 @@ func (m *Manager) CancelTask(ctx context.Context, task *Task, timeout time.Durat
 	return nil
 }
 
+// CancelAll cancels every task still on the manager and waits for them all, as
+// asyncio.run does with the tasks left on its loop once its main coroutine has
+// returned. The owner of a loop calls it as it shuts the loop down, so a task
+// left behind is ended rather than leaked. Called from a task, that task is
+// left alone.
+func (m *Manager) CancelAll(ctx context.Context) {
+	cur := Current()
+	var left []*Task
+	for _, t := range m.CurrentTasks() {
+		if t != cur {
+			t.Cancel()
+			left = append(left, t)
+		}
+	}
+	if len(left) > 0 {
+		Wait(context.WithoutCancel(ctx), 0, left...)
+	}
+}
+
 // CurrentTasks returns the tasks that have been created and have not finished.
 func (m *Manager) CurrentTasks() []*Task {
 	if m == nil {

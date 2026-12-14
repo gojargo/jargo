@@ -403,6 +403,11 @@ func (t *Task) park(ctx context.Context, timer <-chan time.Time, withdraw func()
 	}
 	t.unpark(p)
 	t.holding = true
+	if p.how != canceled && ctx.Err() != nil {
+		// Woken, or timed out, but canceled before it resumed: asyncio raises
+		// the cancellation when the task resumes, whatever woke it.
+		p.how = canceled
+	}
 	return p.how
 }
 

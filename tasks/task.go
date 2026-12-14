@@ -109,6 +109,14 @@ func (t *Task) Wait(ctx context.Context) error {
 	return nil
 }
 
+// WaitFor is Wait bounded by timeout: asyncio.wait_for on the task, except that
+// the task is not canceled when the timeout elapses. It reports whether the task
+// finished, and ctx's error when ctx ended the wait. A timeout of zero or less
+// only reports whether the task has finished.
+func (t *Task) WaitFor(ctx context.Context, timeout time.Duration) (bool, error) {
+	return t.fin.WaitFor(ctx, Current(), timeout)
+}
+
 // finish marks the task's function as returned: Done is closed, the tasks
 // waiting for it are made ready, and the completion callbacks run. It is called
 // on the task's goroutine, while it still holds the loop.
@@ -263,7 +271,9 @@ func Gather(ctx context.Context, fns ...func(ctx context.Context)) {
 // It is asyncio.wait with ALL_COMPLETED. The caller is made ready in the turn
 // after the last task finishes, the turn asyncio takes to run wait's
 // completion callback, and a timeout is observed where the loop's iteration
-// ends, as asyncio fires its due timers.
+// ends, as asyncio fires its due timers. A wait on tasks that have all finished
+// already still suspends the caller for those two turns, as asyncio's does; a
+// wait on no task at all returns at once.
 func Wait(ctx context.Context, timeout time.Duration, ts ...*Task) bool {
 	var timer <-chan time.Time
 	if timeout > 0 {
@@ -276,6 +286,10 @@ func Wait(ctx context.Context, timeout time.Duration, ts ...*Task) bool {
 
 // waitAll is [Wait] for cur, the calling task, with timer as its timeout.
 func waitAll(ctx context.Context, cur *Task, timer <-chan time.Time, ts []*Task) bool {
+	if len(ts) == 0 {
+		// asyncio.wait refuses an empty set, so its callers never wait on one.
+		return true
+	}
 	w := &allFinished{}
 	w.mu.Lock()
 	for _, t := range ts {
@@ -283,12 +297,20 @@ func waitAll(ctx context.Context, cur *Task, timer <-chan time.Time, ts []*Task)
 			w.left++
 		}
 	}
-	if w.left == 0 {
+	t := cur.usable()
+	if w.left == 0 && t == nil {
 		w.mu.Unlock()
 		return true
 	}
-	if t := cur.usable(); t != nil {
+	if t != nil {
 		w.waiter = t
+		if w.left == 0 {
+			// Every task has already finished. asyncio still adds a completion
+			// callback to each, which runs in the next turn and wakes the
+			// waiter in the turn after: the wait is a suspension all the same.
+			w.done = true
+			t.l.enqueueCallback(t)
+		}
 		w.mu.Unlock()
 		return t.park(ctx, timer, w.abandon) == woken
 	}
@@ -300,10 +322,7 @@ func waitAll(ctx context.Context, cur *Task, timer <-chan time.Time, ts []*Task)
 	case <-timer:
 	case <-ctx.Done():
 	}
-	if w.abandon() {
-		return false
-	}
-	return true
+	return !w.abandon()
 }
 
 // allFinished counts the tasks a [Wait] or [Gather] waits for down to zero.
