@@ -283,8 +283,11 @@ type Base struct {
 	parent   string
 	children []Worker
 
-	startedAt  float64
-	finished   chan struct{}
+	startedAt float64
+	// finished is set when the worker finishes, and finishedCh closed then for
+	// goroutines that are not tasks.
+	finished   tasks.Event
+	finishedCh chan struct{}
 	finishOnce sync.Once
 
 	// activeJobs are the job requests this worker is working on, by job id, so
@@ -292,14 +295,14 @@ type Base struct {
 	activeJobs map[string]*bus.JobRequestMessage
 	// jobHandlers are the running handlers, by job id, so one can be called off
 	// on its own.
-	jobHandlers map[string]*runningJob
+	jobHandlers map[string]*tasks.Task
 	// groups are the job groups this worker launched, by job id.
 	groups map[string]*jobcontext.Group
 	// handlers are the named job handlers this worker declared.
 	handlers map[string]jobHandler
-	// sequential holds, per job name, the turn the next sequential request
-	// waits for. See runJobHandler.
-	sequential map[string]chan struct{}
+	// jobLocks are the locks the requests of a sequential job take turns
+	// with, by job name.
+	jobLocks map[string]*tasks.Mutex
 	// readyHandlers are the per-worker ready handlers this worker declared.
 	readyHandlers map[string]ReadyHandler
 	// readySeq numbers the waits for a worker to become ready, so two waits for
@@ -317,12 +320,12 @@ func New(cfg Config, self Worker) *Base {
 		checkDanglingTasks: cfg.CheckDanglingTasks == nil || *cfg.CheckDanglingTasks,
 		ownsTaskManager:    cfg.TaskManager != nil,
 		active:             cfg.Active == nil || *cfg.Active,
-		finished:           make(chan struct{}),
+		finishedCh:         make(chan struct{}),
 		activeJobs:         make(map[string]*bus.JobRequestMessage),
-		jobHandlers:        make(map[string]*runningJob),
+		jobHandlers:        make(map[string]*tasks.Task),
 		groups:             make(map[string]*jobcontext.Group),
 		handlers:           make(map[string]jobHandler),
-		sequential:         make(map[string]chan struct{}),
+		jobLocks:           make(map[string]*tasks.Mutex),
 		readyHandlers:      make(map[string]ReadyHandler),
 	}
 	w.pendingActivation = w.active
@@ -524,10 +527,7 @@ func (w *Base) Run(ctx context.Context, params Params) error {
 	if err := w.self.Start(ctx); err != nil {
 		return err
 	}
-	select {
-	case <-w.finished:
-	case <-ctx.Done():
-	}
+	w.finished.Wait(ctx, tasks.Current())
 	// Stopped on a context that is still live, so a worker cut short still gets
 	// to answer the jobs it was holding rather than leaving its requesters
 	// waiting on a worker that has gone.
@@ -631,12 +631,15 @@ func (w *Base) Stop(ctx context.Context) {
 				"worker", w.name, "job", jobID, "error", err)
 		}
 	}
-	// The handlers still running are stopped here because the worker owns the
-	// goroutines it started for them; nothing else would.
-	for _, job := range w.takeRunningJobs() {
-		job.stop()
+	// Every handler still running is canceled, including one that has already
+	// answered but lives on.
+	for _, task := range w.takeRunningJobs() {
+		_ = w.TaskManager().CancelTask(ctx, task, 0)
 	}
-	w.finishOnce.Do(func() { close(w.finished) })
+	w.finishOnce.Do(func() {
+		close(w.finishedCh)
+		w.finished.Set()
+	})
 }
 
 // Cleanup releases the worker and stops it. It waits for the handlers of the
@@ -649,14 +652,11 @@ func (w *Base) Cleanup(ctx context.Context) {
 
 // Wait blocks until the worker finishes, or ctx ends.
 func (w *Base) Wait(ctx context.Context) {
-	select {
-	case <-w.finished:
-	case <-ctx.Done():
-	}
+	w.finished.Wait(ctx, tasks.Current())
 }
 
 // Finished is closed when the worker finishes.
-func (w *Base) Finished() <-chan struct{} { return w.finished }
+func (w *Base) Finished() <-chan struct{} { return w.finishedCh }
 
 // End asks for the session to end gracefully.
 func (w *Base) End(ctx context.Context, reason string) {

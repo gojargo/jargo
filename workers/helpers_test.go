@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/bus"
 	"github.com/gojargo/jargo/pipeline/jobcontext"
 	"github.com/gojargo/jargo/registry"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/workers"
 )
 
@@ -52,6 +53,44 @@ func newTestEnv(t *testing.T) *testEnv {
 func (e *testEnv) setup(w workers.Worker) {
 	w.Attach(e.ctx, e.registry, e.bus.Bus, nil)
 	e.registry.Register(e.ctx, registry.WorkerReadyData{WorkerName: w.Name(), Runner: runnerName})
+}
+
+// loopEnv is a testEnv whose workers run their tasks on a loop, as a runner's
+// do, and whose test drives them from the loop.
+type loopEnv struct {
+	*testEnv
+	loop *tasks.Loop
+	tm   *tasks.Manager
+}
+
+func newLoopEnv(t *testing.T) *loopEnv {
+	t.Helper()
+	loop := tasks.New(tasks.Config{})
+	t.Cleanup(loop.Close)
+	return &loopEnv{testEnv: newTestEnv(t), loop: loop, tm: tasks.NewManager(loop)}
+}
+
+// setup is testEnv.setup for a worker that creates its tasks on the loop, as
+// running it would settle.
+func (e *loopEnv) setup(w interface {
+	workers.Worker
+	SetupTaskManager(params workers.Params)
+}) {
+	w.SetupTaskManager(workers.Params{TaskManager: e.tm})
+	e.testEnv.setup(w)
+}
+
+// do runs fn as one step on the loop.
+func (e *loopEnv) do(fn func()) { e.loop.Run(fn) }
+
+// eventually is eventually with cond checked on the loop.
+func (e *loopEnv) eventually(t *testing.T, msg string, cond func() bool) {
+	t.Helper()
+	eventually(t, msg, func() bool {
+		var ok bool
+		e.do(func() { ok = cond() })
+		return ok
+	})
 }
 
 // register registers worker names as ready without a worker behind them, so a

@@ -97,9 +97,9 @@ type Group struct {
 	// started the first time it is asked for.
 	events     chan GroupEvent
 	eventsOnce sync.Once
-	// stopTimeout calls off the group's timeout, and is nil when it is running
-	// without one.
-	stopTimeout func()
+	// timeoutTask is the task that calls the group off on timeout, nil when it
+	// has none.
+	timeoutTask *tasks.Task
 }
 
 // NewGroup builds a group for the named workers. A name listed twice is one
@@ -125,32 +125,21 @@ func NewGroup(jobID string, workerNames []string, cancelOnError bool) *Group {
 	}
 }
 
-// SetTimeout records how to call off the group's timeout. The worker running
-// the group starts the timeout and hands the cancellation here, so completing
-// in time can stop it.
-func (g *Group) SetTimeout(stop func()) {
+// SetTimeoutTask records the task that calls the group off on timeout. The
+// worker running the group starts it, and cancels it when the group finishes
+// or is called off first.
+func (g *Group) SetTimeoutTask(t *tasks.Task) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.stopTimeout = stop
+	g.timeoutTask = t
 }
 
-// HasTimeout reports whether the group is running under a timeout.
-func (g *Group) HasTimeout() bool {
+// TimeoutTask is the task that calls the group off on timeout, or nil when the
+// group runs without a timeout.
+func (g *Group) TimeoutTask() *tasks.Task {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.stopTimeout != nil
-}
-
-// CancelTimeout calls off the group's timeout, if it has one. It is a no-op
-// otherwise, and calling it twice is harmless.
-func (g *Group) CancelTimeout() {
-	g.mu.Lock()
-	stop := g.stopTimeout
-	g.stopTimeout = nil
-	g.mu.Unlock()
-	if stop != nil {
-		stop()
-	}
+	return g.timeoutTask
 }
 
 // IsDone reports whether the group has finished, either way.
