@@ -74,7 +74,7 @@ type LLMService struct {
 	assistantResponding bool
 	// retrievals are the callers waiting on a conversation item, by item id.
 	// Guarded by mu.
-	retrievals map[string][]chan retrieval
+	retrievals map[string][]*pendingRetrieval
 
 	// convo is the conversation this session is part of, as the pipeline last
 	// reported it. The model generates continuously and so never re-reads it,
@@ -192,7 +192,7 @@ func NewWithConnector(name string, conn Connector, cfg Config, opts ...llm.Optio
 		connector:              conn,
 		pendingCalls:           map[string]string{},
 		addedManually:          map[string]bool{},
-		retrievals:             map[string][]chan retrieval{},
+		retrievals:             map[string][]*pendingRetrieval{},
 		needsConversationSetup: true,
 		sentResults:            map[string]bool{},
 		openCalls:              map[string]bool{},
@@ -688,16 +688,23 @@ type retrieval struct {
 	err  error
 }
 
+// pendingRetrieval is one caller's wait for a conversation item: the outcome,
+// and the event set once it is known.
+type pendingRetrieval struct {
+	done tasks.Event
+	r    retrieval
+}
+
 // errRetrieve reports an item the server could not retrieve.
 var errRetrieve = errors.New("openairealtime: retrieving a conversation item")
 
 // RetrieveConversationItem asks the server for a conversation item and waits
 // for it. Callers asking for the same item share one request.
 func (s *LLMService) RetrieveConversationItem(ctx context.Context, itemID string) (*protocol.ConversationItem, error) {
-	ch := make(chan retrieval, 1)
+	p := &pendingRetrieval{}
 	s.mu.Lock()
 	inFlight := len(s.retrievals[itemID]) > 0
-	s.retrievals[itemID] = append(s.retrievals[itemID], ch)
+	s.retrievals[itemID] = append(s.retrievals[itemID], p)
 	s.mu.Unlock()
 	if !inFlight {
 		ev := protocol.NewConversationItemRetrieveEvent(itemID)
@@ -705,23 +712,11 @@ func (s *LLMService) RetrieveConversationItem(ctx context.Context, itemID string
 		ev.EventID = "rci_" + itemID
 		s.sendEvent(ctx, ev)
 	}
-	var (
-		r   retrieval
-		err error
-	)
-	// The wait lets the other tasks of the session run, the one reading the
-	// answer among them.
-	tasks.Await(func() {
-		select {
-		case r = <-ch:
-		case <-ctx.Done():
-			err = ctx.Err()
-		}
-	})
-	if err != nil {
-		return nil, err
+	// Woken by the task reading the answer, in the loop's next turn.
+	if !p.done.Wait(ctx, tasks.Current()) {
+		return nil, ctx.Err()
 	}
-	return r.item, r.err
+	return p.r.item, p.r.err
 }
 
 // resolveRetrieval hands a retrieved item, or the error retrieving it, to the
@@ -731,8 +726,9 @@ func (s *LLMService) resolveRetrieval(itemID string, r retrieval) {
 	waiting := s.retrievals[itemID]
 	delete(s.retrievals, itemID)
 	s.mu.Unlock()
-	for _, ch := range waiting {
-		ch <- r
+	for _, p := range waiting {
+		p.r = r
+		p.done.Set()
 	}
 }
 
