@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/clock"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // errFakeClosed is what a fake stream's Recv returns once it is closed.
@@ -227,12 +228,18 @@ func newHarness(t *testing.T, cfg Config) *harness {
 	h.up.Link(h.s)
 	h.s.Link(h.down)
 	ctx := context.Background()
+	// The service's tasks take turns on a loop, as they do in a pipeline.
+	loop := tasks.New(tasks.Config{})
 	if err := h.s.Setup(ctx, processor.Setup{
 		Clock: clock.NewSystem(), EnableMetrics: true, EnableUsageMetrics: true,
+		TaskManager: tasks.NewManager(loop),
 	}); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
-	t.Cleanup(func() { _ = h.s.Cleanup(ctx) })
+	t.Cleanup(func() {
+		_ = h.s.Cleanup(ctx)
+		loop.Close()
+	})
 	return h
 }
 

@@ -20,13 +20,16 @@ import (
 
 const runnerName = "test-runner"
 
-// testEnv is a bus, a registry and the recorder watching them, which is what
-// every test here starts from.
+// testEnv is a bus, a registry, the recorder watching them and a loop for the
+// workers' tasks to take turns on, as a runner's do, which is what every test
+// here starts from.
 type testEnv struct {
 	ctx      context.Context
 	bus      *bus.AsyncQueueBus
 	registry *registry.WorkerRegistry
 	recorder *recorder
+	loop     *tasks.Loop
+	tm       *tasks.Manager
 }
 
 // newTestEnv builds a running bus with a recorder on it, and stops the bus when
@@ -40,6 +43,9 @@ func newTestEnv(t *testing.T) *testEnv {
 		registry: registry.New(runnerName),
 		recorder: &recorder{name: "recorder"},
 	}
+	env.loop = tasks.New(tasks.Config{})
+	t.Cleanup(env.loop.Close)
+	env.tm = tasks.NewManager(env.loop)
 	env.bus.Subscribe(env.recorder)
 	if err := env.bus.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -48,37 +54,23 @@ func newTestEnv(t *testing.T) *testEnv {
 	return env
 }
 
-// setup attaches a worker to the bus and registry and registers it as ready,
-// which is what a runner would do for it.
+// setup settles the loop's task manager on a worker that takes one, attaches
+// it to the bus and registry and registers it as ready, which is what a runner
+// would do for it.
 func (e *testEnv) setup(w workers.Worker) {
+	if s, ok := w.(interface{ SetupTaskManager(params workers.Params) }); ok {
+		s.SetupTaskManager(workers.Params{TaskManager: e.tm})
+	}
 	w.Attach(e.ctx, e.registry, e.bus.Bus, nil)
 	e.registry.Register(e.ctx, registry.WorkerReadyData{WorkerName: w.Name(), Runner: runnerName})
 }
 
-// loopEnv is a testEnv whose workers run their tasks on a loop, as a runner's
-// do, and whose test drives them from the loop.
-type loopEnv struct {
-	*testEnv
-	loop *tasks.Loop
-	tm   *tasks.Manager
-}
+// loopEnv is a testEnv whose test drives its workers from the loop.
+type loopEnv struct{ *testEnv }
 
 func newLoopEnv(t *testing.T) *loopEnv {
 	t.Helper()
-	loop := tasks.New(tasks.Config{})
-	t.Cleanup(loop.Close)
-	return &loopEnv{testEnv: newTestEnv(t), loop: loop, tm: tasks.NewManager(loop)}
-}
-
-// setup is testEnv.setup for a worker that creates its tasks on the loop, as
-// running it would settle.
-func (e *loopEnv) setup(w interface {
-	workers.Worker
-	SetupTaskManager(params workers.Params)
-},
-) {
-	w.SetupTaskManager(workers.Params{TaskManager: e.tm})
-	e.testEnv.setup(w)
+	return &loopEnv{testEnv: newTestEnv(t)}
 }
 
 // do runs fn as one step on the loop.
