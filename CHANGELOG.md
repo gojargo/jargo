@@ -31,6 +31,75 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   A frontend delegating to its backend now hears the backend's answer before
   anything the backend does after giving it, so the backend's work no longer
   lost its finished frame when the delegation was slow to resume.
+- A task waiting on another task of its session is woken the way asyncio wakes
+  it: in the loop's next turn, rather than as a wait taken in only where an
+  iteration ends. This covers `Task.Wait`, `CancelTask`, `tasks.Gather`, a
+  `tasks.Event`, `tasks.Sleep` and `tasks.Mutex`. A task canceled while parked
+  on its own context in any of these waits is woken at once, and one canceled
+  after its wait was woken but before it resumed is canceled, as asyncio raises
+  the cancellation when the task resumes. New: `tasks.Wait(ctx, timeout,
+  ts...)` waits for several tasks, as `asyncio.wait` does, still suspending the
+  caller when they have all finished already; `Task.WaitFor(ctx, timeout)` is
+  `asyncio.wait_for` on a task, without canceling it; and `Manager.CancelAll`
+  cancels and waits for every task left on a manager.
+- **Breaking:** `tasks.Mutex` is a fair lock that waits on the loop, like
+  `asyncio.Lock`: it is handed on in the order it was asked for, and the new
+  `Acquire(ctx)` gives up when ctx ends, passing the lock on if it was free.
+  `Unlock` on an unlocked mutex panics, and `TryLock` fails while a task is
+  waiting.
+- **Breaking:** a worker's job handlers, its sequential job locks, a job
+  group's timeout and the wait for workers to be ready all run as tasks on the
+  worker's loop. `jobcontext.Group.SetTimeout`, `HasTimeout` and
+  `CancelTimeout` are gone: the timeout is a task, set with `SetTimeoutTask`
+  and read with `TimeoutTask`. `workers.Base` gains `SetFinished`, for a worker
+  with a runtime of its own to mark itself finished.
+- **Breaking:** a pipeline worker's run is a task of its session. `Run` takes
+  its turns on the loop, and the runner calls each worker's `Run` on the loop
+  instead of from `tasks.Await`. Setting the pipeline up, starting it, watching
+  the setup, pushing the queued frames and the heartbeat and idle monitors are
+  the worker's tasks, created and canceled on the loop. `Cancel` runs on the
+  loop. A run whose observer fails to set up returns the error without
+  marking the worker finished for `Wait` and `Finished`, though `HasFinished`
+  reports true.
+- A worker or runner that built its own loop cancels and waits for the tasks
+  still on it once it is done, as `asyncio.run` does, instead of leaving them
+  running.
+- A processor's input task stops when it is canceled, rather than only when
+  the processor is cleaned up.
+- Canceling a pipeline worker ends the context its processors were set up
+  with only while the pipeline has not started. A cancel that lands as the
+  pipeline starts, while its setup task is still finishing, leaves the
+  processors running, so its `CancelFrame` still goes through them. A worker
+  canceled, sent a bus message or a frame upstream before it runs takes it in
+  before the run starts, never alongside it.
+- The runner waits for its shutdown and for its workers on the loop, so `Run`
+  can itself run as a task. The eval client runs its runner as a task on the
+  pipeline's loop, and waits for it to wind down as `asyncio.wait_for` does.
+- `event.Registry.Cleanup` waits for the handlers still running together, as
+  `asyncio.wait` does, rather than one after the other.
+- **Breaking:** `PauseProcessingAllFramesUntil` calls `ready` on the
+  processor's watcher task, under the timeout, rather than on a goroutine of
+  its own: `ready` waits the way a task does (on a `tasks.Event`, say).
+- The flows action manager, the perception reader and the backend worker's
+  attach job wait on the loop. `BackendSession.Open` only sends the attach job,
+  and no longer waits for the backend's first update: the jobs a worker is sent
+  are handled in the order they arrive.
+- **Breaking:** `frames.PipelineFlushFrame` carries the flush's `Event`, a
+  `*tasks.Event` the worker sets once the flush settles, in place of the `Done`
+  channel; `CloseDone` and `ResetDone` are gone. A probe has no event until the
+  worker it is flushed through gives it one, and a flush is woken in the
+  loop's next turn after it settles.
+- Nova Sonic disconnects by closing the stream, waiting a second, then
+  canceling the receive task, waiting up to a second for it to end. The
+  session monitor is canceled through the service, and closing a session
+  handed over waits for its receive task on the loop. `Cleanup` no longer
+  waits for the tasks the service started in the background (a handover, a
+  reset, closing a session handed over).
+- `RetrieveConversationItem` on the OpenAI realtime service, the Rime realtime
+  service's wait for a reply to start and the STT stream service's drain wait
+  on the loop.
+- Gemini Live no longer takes a lock around opening, closing and reopening its
+  session.
 
 - **Breaking:** `tracing.Init` exports to the `Exporter` it is given and
   nowhere else: a nil `Exporter` no longer builds an OTLP HTTP exporter, and

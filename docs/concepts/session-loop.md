@@ -73,12 +73,21 @@ So everything that waits goes through package `tasks`.
 
 | To wait for | Use |
 |---|---|
-| Anything else that blocks: HTTP, a database, a vendor SDK, a channel, a file, a heavy computation | `tasks.Await(func() { ... })` |
+| Anything outside the session that blocks: HTTP, a database, a vendor SDK, a file, a heavy computation | `tasks.Await(func() { ... })` |
 | A pause | `tasks.Sleep(ctx, d)` |
 | A flag set by another task, optionally with a timeout | `tasks.Event`: `Wait`, `WaitFor` |
 | Items handed over by other tasks or by outside code | `tasks.Queue`: `Put` never blocks, `Get` waits |
 | Several pieces of work running side by side | `tasks.Gather(ctx, fns...)` |
-| A task to finish | `Base.CancelTask`, or `Task.Wait` |
+| A task to finish | `Task.Wait`, or `Base.CancelTask` to stop it first |
+| Several tasks to finish, optionally with a timeout | `tasks.Wait(ctx, timeout, ts...)` |
+| A lock held across a wait | `tasks.Mutex`: `Acquire(ctx)` or `Lock`, then `Unlock` |
+
+Something another task of the session does is never waited for through
+`tasks.Await`, a channel or a `sync` lock: the waiting task would let go of the
+loop and be taken back only where an iteration ends, in a different order from
+the one the other task woke it in. `Task.Wait`, `tasks.Wait`, `tasks.Event`,
+`tasks.Queue` and `tasks.Mutex` wake the waiting task in the loop's next turn,
+as asyncio does.
 
 `tasks.Await` is the general tool. It lets go of the loop, runs the function,
 and takes the loop back before returning, so the session keeps running while
@@ -196,7 +205,9 @@ Never hold a mutex across a wait (`tasks.Await`, `tasks.Sleep`, an `Event`, a
 `Queue`, `EventLoop().Run`) if another task of the session takes that mutex. The
 task waiting for the mutex holds the loop, and the one holding the mutex waits
 for the loop to come back: the session deadlocks. Take the lock, copy what you
-need, release it, then wait.
+need, release it, then wait. A lock that has to be held across a wait is a
+`tasks.Mutex`, which waits on the loop: it hands itself on in the order it was
+asked for, and a task canceled while waiting for it leaves the queue.
 
 ## Finding mistakes
 
