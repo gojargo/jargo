@@ -3,10 +3,10 @@ package workers_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1180,23 +1180,37 @@ func TestSequentialIsPerJobName(t *testing.T) {
 type namedAfterItsType struct{ *workers.Base }
 
 // A worker built without a name is named after its own type and its number
-// among the unnamed workers of that type, counted from 0, which suits one
-// taking no part in worker-to-worker messaging.
+// among the unnamed workers of that type, which suits one taking no part in
+// worker-to-worker messaging.
 func TestWorkerWithoutANameIsNamedAfterItsType(t *testing.T) {
 	t.Parallel()
 
-	for i := range 2 {
-		w := &namedAfterItsType{}
-		w.Base = workers.New(workers.Config{}, w)
-		if want := fmt.Sprintf("namedAfterItsType#%d", i); w.Name() != want {
-			t.Errorf("name = %q, want %q", w.Name(), want)
+	// The number counts the workers of a type built by the process, so only how
+	// it moves from one worker to the next is checked.
+	numbers := func(prefix string, build func() *workers.Base) {
+		t.Helper()
+		var got [2]int
+		for i := range got {
+			name := build().Name()
+			suffix, found := strings.CutPrefix(name, prefix+"#")
+			n, err := strconv.Atoi(suffix)
+			if !found || err != nil {
+				t.Fatalf("name = %q, want %s#<n>", name, prefix)
+			}
+			got[i] = n
+		}
+		if got[1] != got[0]+1 {
+			t.Errorf("two %s were numbered %d and %d, want consecutive numbers", prefix, got[0], got[1])
 		}
 	}
-
-	typed := workers.New(workers.Config{TypeName: "TestWorkerNamesTyped"}, nil)
-	if typed.Name() != "TestWorkerNamesTyped#0" {
-		t.Errorf("name = %q, want TestWorkerNamesTyped#0", typed.Name())
-	}
+	numbers("namedAfterItsType", func() *workers.Base {
+		w := &namedAfterItsType{}
+		w.Base = workers.New(workers.Config{}, w)
+		return w.Base
+	})
+	numbers("TestWorkerNamesTyped", func() *workers.Base {
+		return workers.New(workers.Config{TypeName: "TestWorkerNamesTyped"}, nil)
+	})
 	if base := workers.New(workers.Config{}, nil); !strings.HasPrefix(base.Name(), "BaseWorker#") {
 		t.Errorf("name = %q, want a bare base named BaseWorker#<n>", base.Name())
 	}
